@@ -1,0 +1,425 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"crypto/sha256"
+	"database/sql"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+
+	_ "github.com/lib/pq"
+
+	"github.com/openova-io/openova/core/services/notification/internal/caller"
+	"github.com/openova-io/openova/core/services/notification/internal/catalogue"
+	"github.com/openova-io/openova/core/services/notification/internal/channel"
+	"github.com/openova-io/openova/core/services/notification/internal/clock"
+	"github.com/openova-io/openova/core/services/notification/internal/credential"
+	"github.com/openova-io/openova/core/services/notification/internal/migrations"
+	"github.com/openova-io/openova/core/services/notification/internal/notice"
+	"github.com/openova-io/openova/core/services/notification/internal/quota"
+	"github.com/openova-io/openova/core/services/notification/internal/store"
+)
+
+const (
+	code   = "918273"
+	secret = "not-a-real-password"
+)
+
+func env(change map[string]string) func(string) string {
+	all := map[string]string{
+		"NOTIFY_MODE": "own", "DATABASE_URL": "postgres://u:" + secret + "@db.example.org/n",
+		"KEY_DIR": "/keys", "NATS_URL": "nats://nats.example.org:4222", "VALKEY_ADDR": "valkey.example.org:6379",
+		"SMTP_HOST": "mail.example.org", "SMTP_FROM": "no-reply@example.org", "SMTP_BOUNCE_DOMAIN": "example.org",
+		"SMTP_USER_FILE": "/smtp/user", "SMTP_PASSWORD_FILE": "/smtp/password",
+	}
+	for k, v := range change {
+		all[k] = v
+	}
+	return func(name string) string { return all[name] }
+}
+
+func TestConfigOwn(t *testing.T) {
+	c, err := loadConfig(env(map[string]string{
+		"OFFER_OUTSIDE": "true", "PUBLIC_URL": "https://notification.example.org/",
+		"ADMIN_SUBJECTS": "system:serviceaccount:a:b, system:serviceaccount:c:d", "QUOTA_CREDENTIALS": "7, 3s",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Port != "8080" || c.Audience != "notification" || c.Mail.Port != "587" || c.Mail.Host != "mail.example.org" {
+		t.Errorf("defaults or mail settings are wrong: port %s audience %s mail %s:%s", c.Port, c.Audience, c.Mail.Host, c.Mail.Port)
+	}
+	if !c.Caller.OfferOutside || c.Caller.PublicURL != "https://notification.example.org" || len(c.Caller.AdminSubjects) != 2 {
+		t.Errorf("caller settings: %+v", c.Caller)
+	}
+	if c.Limits.Credentials != (quota.Rate{Burst: 7, Every: 3 * time.Second}) || c.Limits.Notices.Burst == 0 {
+		t.Errorf("limits: %+v", c.Limits)
+	}
+}
+
+func TestConfigParentServesNoChild(t *testing.T) {
+	c, err := loadConfig(env(map[string]string{
+		"NOTIFY_MODE": "parent", "ORIGIN_PARENT_NOTIFY_URL": "https://notification.example.org",
+		"PARENT_TOKEN_FILE": "/token", "OFFER_OUTSIDE": "true", "SMTP_HOST": "",
+	}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Caller.OfferOutside {
+		t.Error("a Sovereign that sends through a parent offers the service to children")
+	}
+	if c.Parent.BaseURL != "https://notification.example.org" || c.Parent.TokenFile != "/token" {
+		t.Errorf("parent settings: %+v", c.Parent)
+	}
+}
+
+func TestConfigRefuses(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change map[string]string
+		says   string
+	}{
+		"no mode":              {map[string]string{"NOTIFY_MODE": ""}, "NOTIFY_MODE"},
+		"unknown mode":         {map[string]string{"NOTIFY_MODE": "relay"}, "NOTIFY_MODE"},
+		"no database":          {map[string]string{"DATABASE_URL": ""}, "DATABASE_URL_FILE"},
+		"missing file":         {map[string]string{"DATABASE_URL_FILE": "/not/there"}, "DATABASE_URL_FILE"},
+		"parent without https": {map[string]string{"NOTIFY_MODE": "parent", "PARENT_TOKEN_FILE": "/t", "ORIGIN_PARENT_NOTIFY_URL": "http://u:" + secret + "@example.org"}, "ORIGIN_PARENT_NOTIFY_URL"},
+		"offer without url":    {map[string]string{"OFFER_OUTSIDE": "true"}, "PUBLIC_URL"},
+		"offer unreadable":     {map[string]string{"OFFER_OUTSIDE": "maybe"}, "OFFER_OUTSIDE"},
+		"rate without time":    {map[string]string{"QUOTA_RECIPIENT": "5"}, "QUOTA_RECIPIENT"},
+		"rate of nothing":      {map[string]string{"QUOTA_LOCAL": "0,1s"}, "QUOTA_LOCAL"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			_, err := loadConfig(env(tc.change))
+			if err == nil {
+				t.Fatal("accepted")
+			}
+			if !strings.Contains(err.Error(), tc.says) {
+				t.Errorf("the error does not name %s: %v", tc.says, err)
+			}
+			if strings.Contains(err.Error(), secret) {
+				t.Error("the error repeats a password")
+			}
+		})
+	}
+}
+
+func TestDatabaseFromFile(t *testing.T) {
+	file := filepath.Join(t.TempDir(), "url")
+	if err := os.WriteFile(file, []byte("postgres://db.example.org/n\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c, err := loadConfig(env(map[string]string{"DATABASE_URL_FILE": file}))
+	if err != nil || c.DatabaseURL != "postgres://db.example.org/n" {
+		t.Errorf("url %q, error %v", c.DatabaseURL, err)
+	}
+}
+
+func TestOneChannelPerMode(t *testing.T) {
+	for mode, want := range map[string]string{modeOwn: "mail", modeParent: catalogue.Parent} {
+		if got := newChannel(config{Mode: mode}, nil, clock.System{}).Name(); got != want {
+			t.Errorf("mode %s sends by %s, want %s", mode, got, want)
+		}
+	}
+}
+
+// outlet stands for the way to the parent.
+type outlet struct {
+	mu     sync.Mutex
+	name   string
+	closed int // probes that fail before one succeeds
+	probes int
+	sent   []channel.Message
+}
+
+func (o *outlet) Name() string                     { return o.name }
+func (o *outlet) Carries(to notice.Recipient) bool { return to.Mail != "" }
+
+func (o *outlet) Render(context.Context, channel.Message) (channel.Rendered, error) {
+	return channel.Rendered{}, nil
+}
+
+func (o *outlet) Send(_ context.Context, m channel.Message, _ channel.Rendered) (channel.Result, error) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.sent = append(o.sent, m)
+	return channel.Result{State: notice.Sent}, nil
+}
+
+func (o *outlet) Probe(context.Context) error {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.probes++
+	if o.probes <= o.closed {
+		return errors.New("no answer")
+	}
+	return nil
+}
+
+func (o *outlet) count() (probes, sent int) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	return o.probes, len(o.sent)
+}
+
+func TestPathIsProbedOnlyWhileClosed(t *testing.T) {
+	o := &outlet{name: catalogue.Parent, closed: 2}
+	p := newPath(o)
+	p.first = time.Millisecond
+	if p.state() != "closed" {
+		t.Errorf("before the first probe the path is %q", p.state())
+	}
+	p.watch(context.Background())
+	if probes, _ := o.count(); probes != 3 || p.state() != "open" {
+		t.Errorf("%d probes, path %q", probes, p.state())
+	}
+	if own := newPath(&outlet{name: "mail"}); own.state() != "" {
+		t.Errorf("the mode own shows a path %q", own.state())
+	}
+}
+
+type testCallers struct{}
+
+func (testCallers) Authenticate(_ context.Context, bearer string) (caller.Caller, error) {
+	if bearer != "console" {
+		return caller.Caller{}, caller.ErrUnauthenticated
+	}
+	return caller.Caller{ID: "console", Kind: caller.Service, DisplayName: "Example"}, nil
+}
+
+type openQuota struct{}
+
+func (openQuota) Take(context.Context, quota.Ask) (quota.Decision, error) {
+	return quota.Decision{Allowed: true}, nil
+}
+
+type testVault struct{}
+
+func turn(in []byte) []byte {
+	out := make([]byte, len(in))
+	for i, b := range in {
+		out[i] = b ^ 0xff
+	}
+	return out
+}
+
+func (testVault) Seal(_ string, plain []byte) (credential.Sealed, error) {
+	return credential.Sealed{KeyID: "k1", Data: turn(plain)}, nil
+}
+func (testVault) Open(_ string, s credential.Sealed) ([]byte, error) { return turn(s.Data), nil }
+func (testVault) RequestMAC(id string, canonical []byte) (credential.MAC, error) {
+	sum := sha256.Sum256(append([]byte(id+"|"), canonical...))
+	return credential.MAC{KeyID: "k1", Sum: sum[:]}, nil
+}
+func (v testVault) SameRequest(id string, canonical []byte, m credential.MAC) (bool, error) {
+	own, err := v.RequestMAC(id, canonical)
+	return bytes.Equal(own.Sum, m.Sum), err
+}
+func (testVault) RecipientHash(to notice.Recipient) ([]byte, error) {
+	sum := sha256.Sum256([]byte(to.Mail))
+	return sum[:], nil
+}
+
+type testEvents struct{}
+
+func (testEvents) PublishRaw(context.Context, string, string, []byte) error { return nil }
+
+// logged is a log that two goroutines may write.
+type logged struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (l *logged) Write(b []byte) (int, error) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.Write(b)
+}
+
+func (l *logged) String() string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.buf.String()
+}
+
+func testDatabase(t *testing.T) (*sql.DB, string) {
+	t.Helper()
+	dsn := os.Getenv("DATABASE_URL")
+	if dsn == "" {
+		t.Skip("DATABASE_URL is not set: this test needs PostgreSQL")
+	}
+	u, err := url.Parse(dsn)
+	if err != nil {
+		t.Fatal("DATABASE_URL is not a URL")
+	}
+	name := fmt.Sprintf("notices_%d", time.Now().UnixNano())
+	q := u.Query()
+	q.Set("search_path", name)
+	u.RawQuery = q.Encode()
+	database, err := sql.Open("postgres", u.String())
+	if err != nil {
+		t.Fatalf("open: %v", err)
+	}
+	if _, err := database.Exec(`CREATE SCHEMA ` + name); err != nil {
+		t.Fatalf("create schema: %v", err)
+	}
+	t.Cleanup(func() {
+		_, _ = database.Exec(`DROP SCHEMA ` + name + ` CASCADE`)
+		_ = database.Close()
+	})
+	if err := migrations.Apply(context.Background(), database); err != nil {
+		t.Fatal(err)
+	}
+	return database, u.String()
+}
+
+func call(t *testing.T, method, target, bearer, key, body string) (int, string) {
+	t.Helper()
+	req, err := http.NewRequest(method, target, strings.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bearer != "" {
+		req.Header.Set("Authorization", "Bearer "+bearer)
+	}
+	if key != "" {
+		req.Header.Set("Idempotency-Key", key)
+		req.Header.Set("Prefer", "wait=8")
+		req.Header.Set("Content-Type", "application/json")
+	}
+	res, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	out, err := io.ReadAll(res.Body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return res.StatusCode, string(out)
+}
+
+// The whole command but its adapters: a notice comes in over HTTP, goes out by
+// the channel, and the caller who waits hears that it was sent.
+func TestNoticeGoesThroughTheService(t *testing.T) {
+	database, dsn := testDatabase(t)
+	log := &logged{}
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewJSONHandler(log, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+
+	signals, err := store.Listen(dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = signals.Close() }()
+	texts, err := catalogue.New()
+	if err != nil {
+		t.Fatal(err)
+	}
+	out := &outlet{name: catalogue.Parent}
+	s := newService(database, parts{
+		Callers: testCallers{}, Registry: caller.NewPostgres(database, clock.System{}), Quota: openQuota{},
+		Catalogue: texts, Vault: testVault{}, Channel: out, Events: testEvents{}, Signals: signals, Clock: clock.System{},
+	})
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	base := "http://" + l.Addr().String()
+	ctx, stop := context.WithCancel(context.Background())
+	ended := make(chan error, 1)
+	go func() { ended <- s.serve(ctx, l) }()
+
+	key, err := store.NewID(time.Now())
+	if err != nil {
+		t.Fatal(err)
+	}
+	body, err := json.Marshal(map[string]any{
+		"notice": "sign-in-code", "to": map[string]any{"mail": "owner@example.org"}, "language": "en",
+		"values":    map[string]any{"code": code, "validMinutes": 10},
+		"expiresAt": time.Now().Add(10 * time.Minute).UTC().Format(time.RFC3339),
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	status, answer := call(t, http.MethodPost, base+"/v1/notices", "console", key, string(body))
+	if status/100 != 2 || !strings.Contains(answer, `"sent"`) {
+		t.Errorf("status %d, answer says sent: %t", status, strings.Contains(answer, `"sent"`))
+	}
+	if again, _ := call(t, http.MethodPost, base+"/v1/notices", "console", key, string(body)); again/100 != 2 {
+		t.Errorf("the repeat answers %d", again)
+	}
+	if _, sent := out.count(); sent != 1 {
+		t.Errorf("sent %d times", sent)
+	}
+	if status, _ := call(t, http.MethodPost, base+"/v1/notices", "stranger", key, string(body)); status != http.StatusUnauthorized {
+		t.Errorf("a stranger gets %d", status)
+	}
+	if status, _ := call(t, http.MethodGet, base+"/v1/quota", "console", "", ""); status != http.StatusNotFound {
+		t.Errorf("a route that is not built answers %d", status)
+	}
+	if status, _ := call(t, http.MethodGet, base+"/healthz", "", "", ""); status != http.StatusOK {
+		t.Errorf("healthz %d", status)
+	}
+	if status, answer := call(t, http.MethodGet, base+"/readyz", "", "", ""); status != http.StatusOK || !strings.Contains(answer, `"path":"open"`) {
+		t.Errorf("readyz %d %s", status, answer)
+	}
+
+	stop()
+	select {
+	case err := <-ended:
+		if err != nil {
+			t.Errorf("stop: %v", err)
+		}
+	case <-time.After(30 * time.Second):
+		t.Fatal("the service does not stop")
+	}
+	if strings.Contains(log.String(), code) || strings.Contains(log.String(), "owner@example.org") {
+		t.Error("the log repeats a code or a recipient")
+	}
+}
+
+func TestReadyDependsOnTheDatabaseOnly(t *testing.T) {
+	database, _ := testDatabase(t)
+	handler := ready(database, newPath(&outlet{name: catalogue.Parent, closed: 1 << 30}))
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: time.Second}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	go func() { _ = server.Serve(l) }()
+	defer func() { _ = server.Close() }()
+	target := "http://" + l.Addr().String() + "/readyz"
+	if status, answer := call(t, http.MethodGet, target, "", "", ""); status != http.StatusOK || !strings.Contains(answer, `"path":"closed"`) {
+		t.Errorf("with a closed path: %d %s", status, answer)
+	}
+	if err := database.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if status, _ := call(t, http.MethodGet, target, "", "", ""); status != http.StatusServiceUnavailable {
+		t.Errorf("without a database: %d", status)
+	}
+}
+
+// Closing the database in the test above keeps its schema on a throwaway
+// server; a broker that is away answers with an error and stops nothing.
+func TestBrokerAwayIsAnError(t *testing.T) {
+	b := &broker{url: "nats://127.0.0.1:1"}
+	defer b.Close()
+	if err := b.PublishRaw(context.Background(), "catalyst.notification.accepted.v1", "1", nil); err == nil {
+		t.Error("published without a broker")
+	}
+}
