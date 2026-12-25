@@ -50,12 +50,14 @@ import (
 // validKubeconfigYAML — k3s-style kubeconfig used across PUT tests.
 // Realistic enough that a sentinel grep on the JSON record proves
 // the redaction invariant (the cluster-CA / server-token markers
-// would only be in the record if the plaintext leaked).
+// would only be in the record if the plaintext leaked). The server is a
+// closed port of this machine: a check that builds a real client from
+// the document is refused at once instead of waiting out its timeout.
 const validKubeconfigYAML = `apiVersion: v1
 kind: Config
 clusters:
 - cluster:
-    server: https://203.0.113.10:6443
+    server: https://127.0.0.1:1
     certificate-authority-data: TESTxCAxMARKERxx
   name: default
 contexts:
