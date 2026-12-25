@@ -18,7 +18,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/billing/packages"
 	"github.com/openova-io/openova/core/services/billing/store"
-	"github.com/openova-io/openova/core/services/shared/auth/tokenreview"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"

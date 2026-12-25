@@ -124,7 +124,7 @@ on:
       - 'core/controllers/pkg/offer/offer.go'
       - 'core/services/alert-relay/relay/relay.go'
       - 'core/services/rule-loader/loader/clients.go'
-      - 'core/services/shared/auth/tokenreview/tokenreview.go'
+      - 'core/services/shared/tokenreview/tokenreview.go'
       - 'core/services/shared/events/bridge_subscriber.go'
       - 'core/services/shared/events/nats.go'
       - 'docs/contracts/C3-event-subjects.yaml'

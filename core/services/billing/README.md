@@ -137,7 +137,7 @@ route is the only way it does so (ADR-0028 B4).
 
 - **Caller.** Only the engine. The bearer is its projected ServiceAccount
   token with audience `billing-wallet`. Billing judges it with one
-  `TokenReview` (`core/services/shared/auth/tokenreview`, standard library only; the pod's
+  `TokenReview` (`core/services/shared/tokenreview`, standard library only; the pod's
   own token and the cluster CA come from the projected volume
   `kube-api-access` in `billing.yaml`, the right to create a TokenReview from
   `billing-tokenreview-rbac.yaml`) and admits only the account `WALLET_CALLER`.

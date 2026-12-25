@@ -12,7 +12,7 @@ import (
 	"github.com/openova-io/openova/core/services/billing/handlers"
 	"github.com/openova-io/openova/core/services/billing/packages"
 	"github.com/openova-io/openova/core/services/billing/store"
-	"github.com/openova-io/openova/core/services/shared/auth/tokenreview"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
@@ -130,7 +130,7 @@ func main() {
 		// carried no Authorization header → silent 401 → voucher email
 		// never delivered despite voucher row persisting.
 		JWTSecret: jwtSecret,
-		// The debit port's caller check (shared/auth/tokenreview).
+		// The debit port's caller check (shared/tokenreview).
 		WalletReviewer: walletReviewer,
 		WalletCaller:   walletCaller,
 	}
@@ -227,7 +227,7 @@ var publicBillingPaths = map[string]bool{
 // debitPortPath is the engine's debit port. Its bearer is a projected
 // ServiceAccount token, not a session JWT, so it is served outside the
 // session check; the handler admits only the account WALLET_CALLER after a
-// TokenReview (shared/auth/tokenreview).
+// TokenReview (shared/tokenreview).
 const debitPortPath = "/billing/metering/record"
 
 // newOutboxRelay wires the event outbox relay to the store and the bus. A

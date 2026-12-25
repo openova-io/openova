@@ -381,7 +381,7 @@ version: 0.5.46
 # 0.9.16: the agenity source is agenity 0.9.5. The sign-in screen no longer
 # reports a failure after a sign-in that worked, no agent writes over
 # ~/.claude/CLAUDE.md, and the program reports its version.
-appVersion: "0.9.17"
+appVersion: "0.9.16"
 keywords:
   - agenity
   - agent-runtime

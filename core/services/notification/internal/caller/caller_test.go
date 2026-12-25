@@ -19,7 +19,7 @@ import (
 
 	"github.com/golang-jwt/jwt/v5"
 
-	"github.com/openova-io/openova/core/services/shared/auth/tokenreview"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 )
 
 const (

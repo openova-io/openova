@@ -35,7 +35,7 @@ import (
 	"github.com/openova-io/openova/core/services/notification/internal/migrations"
 	"github.com/openova-io/openova/core/services/notification/internal/quota"
 	"github.com/openova-io/openova/core/services/notification/internal/store"
-	"github.com/openova-io/openova/core/services/shared/auth/tokenreview"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"

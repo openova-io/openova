@@ -12,7 +12,7 @@
 #      projected volume kube-api-access holds the pod's own token (no
 #      audience: the API server's) and the cluster CA, mounted read-only.
 #   4. The mounted files are the ones the code reads: DefaultPodJWTFile and
-#      DefaultClusterCAFile of core/services/shared/auth/tokenreview/tokenreview.go.
+#      DefaultClusterCAFile of core/services/shared/tokenreview/tokenreview.go.
 #   5. With the marketplace off the binding does not render.
 # On the chart before BSS-124 cases 1 to 4 fail.
 #
@@ -44,7 +44,7 @@ render "${tmp}/off.yaml" --set ingress.marketplace.enabled=false
 q() { yq ea "$1" "$2"; }   # one expression over every document of a render, collected
 go_const() {  # the string value of a Go constant in tokenreview.go
   sed -n 's/^[[:space:]]*'"$1"'[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' \
-    "${repo_root}/core/services/shared/auth/tokenreview/tokenreview.go"
+    "${repo_root}/core/services/shared/tokenreview/tokenreview.go"
 }
 binds_sa='[select((.kind == "ClusterRoleBinding" or .kind == "RoleBinding") and ((.subjects // []) | map(select(.kind == "ServiceAccount" and .name == "billing" and .namespace == "org-services")) | length) > 0)]'
 crb='[select(.kind == "ClusterRoleBinding" and .metadata.name == "org-services-billing-tokenreview")]'
