@@ -1,6 +1,6 @@
 # ADR-0044 — The notification service a Sovereign offers to its children
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-25
 
 Written for the founder's design of 25 December 2026. A new Sovereign must be able to send its first sign-in code on day 1, on every cloud. This record says how: one notification service with one request shape, which every Sovereign runs, and which a parent Sovereign also offers to the Sovereigns it created. It decides the service, the trust between child and parent, the message templates, the DNS records and what happens at the hand-over. It contains no code; the code stories stand under "Shipped via".
@@ -51,6 +51,7 @@ The sovereign-admin orders the channels per kind of recipient. The caller gives 
 3. *Rotation.* The kubelet renews the token. When the cluster gets a new signing key, the child publishes the new key set with `PUT /v1/caller/keys`, authenticated by a token of a key that is still registered; old and new overlap until the last old token has expired. If the child has lost all registered keys, the parent's sovereign-admin registers the new set.
 4. *Least privilege.* The registration permits sending notices to that caller's quota and reading that caller's own notices. It opens no other API of the parent. A foreign notice id answers 404.
 5. *End.* The wipe of the child, the move to its own service (N9) or a sovereign-admin deletes the registration. It takes effect at the next call.
+6. *A child that exists already.* A Sovereign created before its parent offered the service is registered the same way, without a new create: while the parent still holds the child's kubeconfig it reads the keys as in step 1; afterwards the parent's sovereign-admin registers the key set the child's sovereign-admin hands over (`PUT /v1/callers/{id}`). The child then changes to the mode `parent` by configuration.
 
 Inside a Sovereign a caller is checked by TokenReview; an Organization is derived from the namespace of the service account, never from a field of the request.
 
@@ -114,7 +115,7 @@ An error has the form `{"error": "<code>", "message": "<one sentence>"}` and nev
 | `GET /v1/quota` | limits and use of the caller | none |
 | `PUT /v1/caller/keys` | the caller's new public keys | `database` |
 | `POST /v1/recipient-erasures` | erase one recipient; a body, so that no address stands in a URL | `database` |
-| `PUT /v1/callers/{id}`, `DELETE /v1/callers/{id}` | sovereign-admin: quota, suspend, remove | `database` |
+| `PUT /v1/callers/{id}`, `DELETE /v1/callers/{id}` | sovereign-admin: register a caller with its public keys, quota, suspend, remove | `database` |
 
 `POST /notification/send` is removed with its last caller. The OpenAPI document of these routes is published in `docs/contracts/`.
 
