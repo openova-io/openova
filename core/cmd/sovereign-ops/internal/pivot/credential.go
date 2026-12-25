@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ownerwait"
 )
 
 // ownKeyPath is where the Sovereign's own cloud key is kept, below the KV
@@ -66,8 +67,9 @@ func (p *pivot) ownKeyHolds(ctx context.Context) (bool, string, error) {
 }
 
 // installCredential puts the own key at its path; a key already there is
-// kept. In mode supplied the owner writes it, and until then the step fails
-// as transient. In mode minted provider-identity makes a second key of the
+// kept. In mode supplied the owner writes it; until then, and as long as the
+// cloud refuses the key the owner wrote, the run waits for the owner.
+// In mode minted provider-identity makes a second key of the
 // Sovereign's identity under one request id per deployment, so a repeat
 // replaces the key that request made; a value at the path that is not a
 // usable key is someone else's, and the step does not write over it.
@@ -77,12 +79,26 @@ func (p *pivot) installCredential(ctx context.Context) (string, map[string]strin
 		return "", nil, err
 	}
 	facts := map[string]string{}
+	if creds != nil && p.kit.mode == "supplied" {
+		probed, err := p.probeSupplied(ctx, creds)
+		if err != nil {
+			return "", nil, err
+		}
+		// The owner may replace the key until a plan has passed with it.
+		facts[ownerwait.KeyRequest] = ""
+		if p.status[subKey(stepPlan)] != "done" {
+			facts[ownerwait.KeyRequest] = ownerwait.RequestValue(p.kit.provider, sortedKeys(p.boot))
+		}
+		facts[ownerwait.KeyWait], facts[ownerwait.KeyStep] = "", ""
+		p.own = creds
+		return "the own key is at " + kvMount + "/" + p.ownKeyPath() + " already; it is kept; " + probed, facts, nil
+	}
 	if creds != nil {
 		p.own = creds
 		return "the own key is at " + kvMount + "/" + p.ownKeyPath() + " already; it is kept", facts, nil
 	}
 	if p.kit.mode == "supplied" {
-		return "", nil, ops.Transient(fmt.Errorf("CredentialRequired: CLOUD_CREDENTIAL_MODE is supplied and %s; the owner writes a key of the owner's own cloud account there, as an object credentials with the keys %s, and the step runs again",
+		return "", nil, p.waitForOwner(ownerwait.OwnKeyRequired, fmt.Errorf("CredentialRequired: CLOUD_CREDENTIAL_MODE is supplied and %s; the owner supplies a key of the owner's own cloud account in the console, with the fields %s, and the step runs again",
 			why, strings.Join(sortedKeys(p.boot), ", ")))
 	}
 	if present {
@@ -127,6 +143,46 @@ func (p *pivot) installCredential(ctx context.Context) (string, map[string]strin
 	}
 	p.own = minted.Credentials
 	return fmt.Sprintf("minted key %s of identity %s, stored at %s/%s", minted.KeyID, minted.Identity, kvMount, p.ownKeyPath()), facts, nil
+}
+
+// waitForOwner is a run that ends because the owner has a key to supply.
+func (p *pivot) waitForOwner(reason string, err error) error {
+	return &ownerwait.Error{Reason: reason, Provider: p.kit.provider, Fields: sortedKeys(p.boot), Err: ops.Transient(err)}
+}
+
+// probeSupplied asks the cloud whether it accepts the key the owner supplied,
+// so that a mistyped key is said to the owner here and not by a failed plan. A
+// pack that cannot probe leaves the judgement to the plan gate.
+func (p *pivot) probeSupplied(ctx context.Context, creds map[string]string) (string, error) {
+	in, err := json.Marshal(map[string]interface{}{"credentials": creds})
+	if err != nil {
+		return "", err
+	}
+	out, errOut, code, err := p.d.identity.run(ctx, p.work, p.env(), in, "probe", "--provider", p.kit.provider)
+	if err != nil {
+		return "", fmt.Errorf("provider-identity probe: %w", err)
+	}
+	accepted := false
+	switch code {
+	case 0:
+		var v struct {
+			Accepted *bool `json:"accepted"`
+		}
+		if json.Unmarshal(out, &v) != nil || v.Accepted == nil {
+			return "", ops.Transient(errors.New("provider-identity probe answered without a verdict on the own key"))
+		}
+		accepted = *v.Accepted
+	case 3:
+	case 4:
+		return "the pack " + p.kit.provider + " cannot probe a key, the plan gate judges it", nil
+	default:
+		return "", ops.Transient(fmt.Errorf("provider-identity probe exited %d, whether the cloud accepts the own key is not known: %s", code, lastLines(errOut)))
+	}
+	if !accepted {
+		return "", p.waitForOwner(ownerwait.OwnKeyRefused, fmt.Errorf("CredentialRefused: the cloud %s refuses the key at %s/%s; the owner supplies another key in the console, and the step runs again",
+			p.kit.provider, kvMount, p.ownKeyPath()))
+	}
+	return "the cloud accepts it", nil
 }
 
 // sameKey tells whether a holds the key b; an empty b, the bootstrap key of a

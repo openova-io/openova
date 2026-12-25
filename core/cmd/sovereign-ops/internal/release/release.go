@@ -59,6 +59,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ownerwait"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/storetls"
@@ -247,6 +248,9 @@ type step struct {
 	do    func(ctx context.Context) (string, map[string]string, error)
 }
 
+// chainStep is the cutover step that runs this command.
+const chainStep = "parent-release"
+
 func subKey(name string) string { return "release." + name }
 
 // run runs the four sub-steps in order. A sub-step recorded as done is
@@ -278,6 +282,9 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 				msg = msg[:1000]
 			}
 			_ = d.cluster.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, map[string]string{"rotation.lastError": msg})
+		}
+		if patch := ownerwait.Patch(err, chainStep, d.now(), red.clean, status); patch != nil {
+			_ = d.cluster.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, patch)
 		}
 	}()
 	k, err := readKit(ctx, d.cluster)

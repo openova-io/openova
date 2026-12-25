@@ -19,6 +19,7 @@ import (
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ownerwait"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
 )
@@ -358,9 +359,9 @@ func (r *releaser) credentialRevoke(ctx context.Context) (string, map[string]str
 					return "", err
 				}
 				if warn != "" {
-					return "", fmt.Errorf("%w; the bring-up drivers of every region run on the own key, but one thing still uses the bootstrap key and stops when it is deleted in the cloud's console: %s", rotation.ErrOldCredentialStillValid, warn)
+					return "", r.waitForOwner(ownerwait.BootstrapKeyInUse, fmt.Errorf("%w; the bring-up drivers of every region run on the own key, but one thing still uses the bootstrap key and stops when it is deleted in the cloud's console: %s", rotation.ErrOldCredentialStillValid, warn))
 				}
-				return "", fmt.Errorf("%w; the bring-up drivers of every region run on the own key, so the bootstrap key may now be deleted in the cloud's console", rotation.ErrOldCredentialStillValid)
+				return "", r.waitForOwner(ownerwait.BootstrapKeyStillValid, fmt.Errorf("%w; the bring-up drivers of every region run on the own key, so the bootstrap key may now be deleted in the cloud's console", rotation.ErrOldCredentialStillValid))
 			}
 			return "a probe with the bootstrap key is rejected", nil
 		},
@@ -387,7 +388,17 @@ func (r *releaser) credentialRevoke(ctx context.Context) (string, map[string]str
 	if err != nil {
 		return "", nil, err
 	}
-	return strings.Join(ev, "; "), nil, nil
+	return strings.Join(ev, "; "), map[string]string{ownerwait.KeyBootstrapDeadAt: r.d.now().UTC().Format(ownerwait.TimeLayout)}, nil
+}
+
+// waitForOwner is a run that ends because the bootstrap key still works at
+// the cloud and only the owner can delete it there. In mode minted the hand-over
+// revokes the key itself, so there a key that still works is a failure.
+func (r *releaser) waitForOwner(reason string, err error) error {
+	if r.kit.mode != "supplied" {
+		return err
+	}
+	return &ownerwait.Error{Reason: reason, Provider: r.kit.provider, Err: err}
 }
 
 // etcdSnapshots is bringup.SnapshotWarning of the regions whose object storage
