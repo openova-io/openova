@@ -7,21 +7,19 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/go-chi/chi/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifycallers"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 func registerCaller(h *Handler, id string, admin bool) *httptest.ResponseRecorder {
 	router := chi.NewRouter()
-	router.Post("/api/v1/deployments/{id}/notification-caller", h.RegisterNotificationCaller)
+	router.Post("/api/v1/deployments/{id}/notification-caller", RegisterNotificationCaller(h))
 	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments/"+id+"/notification-caller", nil)
 	if admin {
 		r = withAdmin(r)
@@ -84,7 +82,7 @@ func TestWipeRemovesTheCaller(t *testing.T) {
 			runStub5193Wipe(t, "notifywipe", &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, ProviderPurge: map[string][]string{}})
 			want := 1
 			if status != http.StatusNoContent {
-				want = notifyRemoveTries
+				want = notifycallers.RemoveTries
 			}
 			waitForNotify(t, "the caller is removed or given up", func() bool { return len(stub.requests()) == want })
 			if r := stub.requests()[0]; r.method != http.MethodDelete || r.path != "/v1/callers/notifywipe" {
@@ -112,57 +110,11 @@ func TestWipeDuringARegistration(t *testing.T) {
 		w.WriteHeader(http.StatusNoContent)
 	})
 	withNotifySeams(t, nil)
-	if _, err := h.putNotifyCaller(context.Background(), dep); !errors.Is(err, errNotifyGone) {
+	if _, err := notifyRegistrar(h).Put(context.Background(), notifyChild(h, dep)); !errors.Is(err, notifycallers.ErrGone) {
 		t.Errorf("err = %v", err)
 	}
 	waitForNotify(t, "the caller is removed again", func() bool {
 		seen := stub.requests()
 		return len(seen) == 2 && seen[1].method == http.MethodDelete
 	})
-}
-
-type zoneList struct {
-	stubPowerDNSClient
-	zones []string
-}
-
-func (z *zoneList) ZoneExists(_ context.Context, name string) (bool, error) {
-	for _, zone := range z.zones {
-		if zone == name {
-			return true, nil
-		}
-	}
-	return false, nil
-}
-
-// TestPublishNotifyDomain: the records of the offered sender domain go into the
-// closest zone that holds the name.
-func TestPublishNotifyDomain(t *testing.T) {
-	records := []powerdns.RRSet{{Name: "notify.parent.example.org.", Type: "TXT", TTL: 300, ChangeType: "REPLACE", Records: []powerdns.Record{{Content: `"v=spf1 -all"`}}}}
-	prev := NotifyDomainRecords
-	t.Cleanup(func() { NotifyDomainRecords = prev })
-	asked := ""
-	NotifyDomainRecords = func(_ context.Context, domain string) ([]powerdns.RRSet, error) {
-		asked = domain
-		return records, nil
-	}
-	dns := &zoneList{zones: []string{"example.org", "parent.example.org"}}
-	h := &Handler{log: silentLogger(), powerdnsZoneClient: dns}
-	if err := h.publishNotifyDomain(context.Background(), "notify.parent.example.org"); err != nil {
-		t.Fatal(err)
-	}
-	if asked != "notify.parent.example.org" || len(dns.patches) != 1 || dns.patches[0].Zone != "parent.example.org" || !reflect.DeepEqual(dns.patches[0].RRSets, records) {
-		t.Errorf("asked %q, wrote %+v", asked, dns.patches)
-	}
-	if err := h.publishNotifyDomain(context.Background(), "notify.example.net"); err == nil {
-		t.Error("a domain outside every zone was taken")
-	}
-	records = nil
-	if err := h.publishNotifyDomain(context.Background(), "notify.parent.example.org"); err == nil {
-		t.Error("an empty records document was taken")
-	}
-	// Without a DNS client nothing is offered and nothing is repeated.
-	if err := (&Handler{log: silentLogger()}).publishNotifyDomain(context.Background(), "notify.parent.example.org"); err != nil {
-		t.Errorf("without a DNS client: %v", err)
-	}
 }

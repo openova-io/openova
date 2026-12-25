@@ -1,7 +1,7 @@
-// signin_notice.go — the sign-in code through this Sovereign's notification
-// service (ADR-0044), used only when MAIL_MODE is "parent". The modes "local"
-// and "relay" send the mail themselves (sendPinEmailDefault).
-package handler
+// notice.go sends the sign-in code through this Sovereign's notification
+// service (ADR-0044), only when MAIL_MODE is "parent". The modes "local"
+// and "relay" send the mail themselves (Send).
+package signinmail
 
 import (
 	"bytes"
@@ -25,9 +25,9 @@ const (
 	signinNoticeTimeout = 12 * time.Second
 )
 
-// errNoticeRecipient says that the address itself was refused: a repeat does
+// ErrRecipient says that the address itself was refused: a repeat does
 // not help, the user corrects the address.
-var errNoticeRecipient = errors.New("the notification service refused this recipient")
+var ErrRecipient = errors.New("the notification service refused this recipient")
 
 // signinNotice is the body of POST /v1/notices for a sign-in code.
 type signinNotice struct {
@@ -61,8 +61,8 @@ func sendPinNotice(to, pin string) error {
 		Notice:    "sign-in-code",
 		To:        signinNoticeTo{Mail: to},
 		Language:  "en",
-		Values:    signinNoticeValues{Code: pin, ValidMinutes: int(pinTTL.Minutes())},
-		ExpiresAt: now.Add(pinTTL).Format(time.RFC3339),
+		Values:    signinNoticeValues{Code: pin, ValidMinutes: int(CodeTTL.Minutes())},
+		ExpiresAt: now.Add(CodeTTL).Format(time.RFC3339),
 	})
 	if err != nil {
 		return err
@@ -116,7 +116,7 @@ func signinNoticeOutcome(status int, answer []byte) error {
 	if status != http.StatusAccepted && status != http.StatusOK {
 		code := notifycallers.ErrorCode(bytes.NewReader(answer))
 		if status == http.StatusUnprocessableEntity && code == "invalid-recipient" {
-			return errNoticeRecipient
+			return ErrRecipient
 		}
 		return fmt.Errorf("sign-in notice: the notification service answered %d %s", status, code)
 	}
@@ -132,7 +132,7 @@ func signinNoticeOutcome(status int, answer []byte) error {
 		return nil
 	case "failed":
 		if notice.Reason == "recipient-refused" {
-			return errNoticeRecipient
+			return ErrRecipient
 		}
 		return fmt.Errorf("sign-in notice: failed: %s", notifycallers.Word(notice.Reason))
 	}

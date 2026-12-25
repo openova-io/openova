@@ -21,8 +21,8 @@ import (
 // makes the pauses short.
 func withNotifySeams(t *testing.T, read func(path string) ([]byte, error)) {
 	t.Helper()
-	prevKeys, prevDelay := notifyJWKS, notifyRetryDelay
-	notifyRetryDelay = func(int) time.Duration { return time.Millisecond }
+	prevKeys, prevDelay := notifyJWKS, notifycallers.RetryDelay
+	notifycallers.RetryDelay = func(int) time.Duration { return time.Millisecond }
 	notifyJWKS = func(_ context.Context, _ *Handler, path string) ([]byte, error) {
 		if read != nil {
 			return read(path)
@@ -31,7 +31,7 @@ func withNotifySeams(t *testing.T, read func(path string) ([]byte, error)) {
 	}
 	t.Cleanup(func() {
 		waitForRegistrations(t)
-		notifyJWKS, notifyRetryDelay = prevKeys, prevDelay
+		notifyJWKS, notifycallers.RetryDelay = prevKeys, prevDelay
 	})
 }
 
@@ -50,11 +50,7 @@ func waitForNotify(t *testing.T, what string, done func() bool) {
 
 func waitForRegistrations(t *testing.T) {
 	t.Helper()
-	waitForNotify(t, "the registration loops end", func() bool {
-		notifyRegistrations.mu.Lock()
-		defer notifyRegistrations.mu.Unlock()
-		return len(notifyRegistrations.run) == 0
-	})
+	waitForNotify(t, "the registration loops end", notifycallers.Idle)
 }
 
 // registered gives "cluster=kid" of each key in the newest registration.
@@ -167,7 +163,7 @@ func TestRegistrationSurvivesARestart(t *testing.T) {
 	for id, status := range map[string]string{"d1": "ready", "d2": "ready", "d3": "wiped"} {
 		h.deployments.Store(id, &Deployment{ID: id, Status: status, Request: provisioner.Request{SovereignFQDN: id + ".example.org"}})
 	}
-	h.StartNotificationCallers(context.Background())
+	StartNotificationCallers(h)
 	waitForRegistrations(t)
 	seen := stub.requests()
 	if len(seen) != 1 || seen[0].path != "/v1/callers/d1" || registered(t, seen[0]) != "primary=d1.yaml region-b-1=d1-region-b-1.yaml" {

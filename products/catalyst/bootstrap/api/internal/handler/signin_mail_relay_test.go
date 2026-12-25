@@ -163,7 +163,7 @@ func TestSendPinEmail_ThroughRelay(t *testing.T) {
 	relay := startTestRelay(t, "t2", "issued-for-t2")
 
 	relaySovereign(t, relay.addr, "sovereign-mail-relay", "t2", "issued-for-t2")
-	if err := sendPinEmailDefault("owner@t2.example.test", "482913"); err != nil {
+	if err := signinmail.Send("owner@t2.example.test", "482913"); err != nil {
 		t.Fatalf("send through the relay: %v", err)
 	}
 	from, rcpt, data := relay.delivered()
@@ -175,7 +175,7 @@ func TestSendPinEmail_ThroughRelay(t *testing.T) {
 	}
 
 	relaySovereign(t, relay.addr, "sovereign-mail-relay", "t3", "issued-for-t3")
-	if err := sendPinEmailDefault("owner@t2.example.test", "735204"); err == nil {
+	if err := signinmail.Send("owner@t2.example.test", "735204"); err == nil {
 		t.Fatal("a credential issued for another Sovereign was accepted")
 	}
 	if _, _, data := relay.delivered(); len(data) != 1 {
@@ -190,7 +190,7 @@ func TestSendPinEmail_ThroughRelay(t *testing.T) {
 func TestSendPinEmail_RelaySecretNotMountedIsRefused(t *testing.T) {
 	relay := startTestRelay(t, "t2", "issued-for-t2")
 	relaySovereign(t, relay.addr, "another-relay", "t2", "issued-for-t2")
-	err := sendPinEmailDefault("owner@t2.example.test", "482913")
+	err := signinmail.Send("owner@t2.example.test", "482913")
 	if err == nil {
 		t.Fatal("a relay Secret the chart does not mount was accepted")
 	}

@@ -84,7 +84,7 @@ func TestLocalAndRelayUnchanged(t *testing.T) {
 	stub := startNoticeStub(t, noticeAnswer(http.StatusAccepted, `{"state":"sent"}`))
 	server := startTestRelay(t, "t2", "issued-for-t2")
 	relaySovereign(t, server.addr, "sovereign-mail-relay", "t2", "issued-for-t2")
-	if err := sendPinEmailDefault("owner@t2.example.test", "482913"); err != nil {
+	if err := signinmail.Send("owner@t2.example.test", "482913"); err != nil {
 		t.Fatalf("relay: %v", err)
 	}
 
@@ -100,7 +100,7 @@ func TestLocalAndRelayUnchanged(t *testing.T) {
 	signinmail.ClientFor = func() (kubernetes.Interface, error) {
 		return fake.NewSimpleClientset(local, mailModeDocument("local")), nil
 	}
-	if err := sendPinEmailDefault("owner@t2.example.test", "482913"); err != nil {
+	if err := signinmail.Send("owner@t2.example.test", "482913"); err != nil {
 		t.Fatalf("local: %v", err)
 	}
 
@@ -747,7 +747,7 @@ func TestPinVerify_RequestIDMismatch(t *testing.T) {
 
 // TestSendPinEmail_NoMagicLinkURL asserts the email body contains
 // no magic-link URL, no clickable token, and the spaced-digit format.
-// The body is rebuilt from the exact format string sendPinEmailDefault
+// The body is rebuilt from the exact format string signinmail.Send
 // uses; if the format changes, this test is the canary.
 func TestSendPinEmail_NoMagicLinkURL(t *testing.T) {
 	pin := "372458"
@@ -806,13 +806,13 @@ func TestSendPinEmail_NoMagicLinkURL(t *testing.T) {
 func TestPinEmail_SovereignFQDNRoutesLoginURL(t *testing.T) {
 	t.Run("chroot mode routes to sovereign console", func(t *testing.T) {
 		t.Setenv("SOVEREIGN_FQDN", "t38.omani.works")
-		got := pinEmailLoginURL()
+		got := signinmail.LoginURL()
 		want := "https://console.t38.omani.works/login"
 		if got != want {
-			t.Errorf("pinEmailLoginURL: got %q want %q", got, want)
+			t.Errorf("signinmail.LoginURL: got %q want %q", got, want)
 		}
 
-		plain := pinEmailPlainText("123456", got)
+		plain := signinmail.PlainText("123456", got)
 		if !strings.Contains(plain, want) {
 			t.Errorf("plain body missing %q: %s", want, plain)
 		}
@@ -820,7 +820,7 @@ func TestPinEmail_SovereignFQDNRoutesLoginURL(t *testing.T) {
 			t.Errorf("plain body must NOT contain openova.io on a Sovereign: %s", plain)
 		}
 
-		html := pinEmailHTML("123456", got)
+		html := signinmail.HTML("123456", got)
 		if !strings.Contains(html, want) {
 			t.Errorf("html body missing %q href", want)
 		}
@@ -839,24 +839,24 @@ func TestPinEmail_SovereignFQDNRoutesLoginURL(t *testing.T) {
 
 	t.Run("chroot mode writes the host as a console origin", func(t *testing.T) {
 		t.Setenv("SOVEREIGN_FQDN", "T38.Omani.Works.")
-		if got, want := pinEmailLoginURL(), "https://console.t38.omani.works/login"; got != want {
-			t.Errorf("pinEmailLoginURL: got %q want %q", got, want)
+		if got, want := signinmail.LoginURL(), "https://console.t38.omani.works/login"; got != want {
+			t.Errorf("signinmail.LoginURL: got %q want %q", got, want)
 		}
 	})
 
 	t.Run("mothership mode keeps openova.io target", func(t *testing.T) {
 		t.Setenv("SOVEREIGN_FQDN", "")
-		got := pinEmailLoginURL()
+		got := signinmail.LoginURL()
 		want := "https://console.openova.io/sovereign/login"
 		if got != want {
-			t.Errorf("pinEmailLoginURL: got %q want %q", got, want)
+			t.Errorf("signinmail.LoginURL: got %q want %q", got, want)
 		}
 	})
 
 	t.Run("a blank SOVEREIGN_FQDN is mothership mode", func(t *testing.T) {
 		t.Setenv("SOVEREIGN_FQDN", "  ")
-		if got, want := pinEmailLoginURL(), "https://console.openova.io/sovereign/login"; got != want {
-			t.Errorf("pinEmailLoginURL: got %q want %q", got, want)
+		if got, want := signinmail.LoginURL(), "https://console.openova.io/sovereign/login"; got != want {
+			t.Errorf("signinmail.LoginURL: got %q want %q", got, want)
 		}
 	})
 }

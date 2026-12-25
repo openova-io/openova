@@ -123,8 +123,8 @@ func (c *Client) Put(ctx context.Context, id string, reg Registration) error {
 	return c.call(ctx, http.MethodPut, id, body)
 }
 
-// Delete removes the caller id. A caller the service does not know is removed.
-func (c *Client) Delete(ctx context.Context, id string) error {
+// Remove removes the caller id. A caller the service does not know is removed.
+func (c *Client) Remove(ctx context.Context, id string) error {
 	return c.call(ctx, http.MethodDelete, id, nil)
 }
 

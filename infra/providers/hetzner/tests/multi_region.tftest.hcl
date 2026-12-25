@@ -1407,7 +1407,7 @@ run "post_back_render_fits_the_size_guards_with_room" {
       "ORIGIN_PARENT_FQDN"                 = "vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
       "ORIGIN_PARENT_MODEL_UPSTREAM"       = "true"
       "ORIGIN_PARENT_MODEL_URL"            = "https://models.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
-      "ORIGIN_PARENT_NOTIFY_URL"           = "https://notification.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.example.org"
+      "ORIGIN_PARENT_NOTIFY_URL"           = "https://notification.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
       "ORIGIN_PROXY_ENDPOINTS_JSON"        = "{}"
       "ORIGIN_REGISTRY_CA_B64"             = ""
       "ORIGIN_REGISTRY_HOST"               = "registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"

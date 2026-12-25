@@ -83,6 +83,7 @@ package handler
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"io"
@@ -97,6 +98,8 @@ import (
 	"gopkg.in/yaml.v3"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifycallers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -652,7 +655,7 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 
 	// Every region's kubeconfig renews the child's right to send notices: its
 	// keys are read through it. This does not wait (ADR-0044).
-	h.registerNotifyCaller(dep)
+	registerNotifyCaller(h, dep)
 
 	// The Phase-1 watch launch happens ONCE per deployment, on
 	// the primary CP's PUT. Secondary-region PUTs just deposit the
@@ -728,4 +731,81 @@ func writeFileAtomic0600(path string, data []byte) error {
 		return fmt.Errorf("rename: %w", err)
 	}
 	return nil
+}
+
+// notifyJWKS reads the published signing keys of the cluster behind a
+// kubeconfig file. A test replaces it: a fake clientset has no raw request.
+var notifyJWKS = func(ctx context.Context, h *Handler, path string) ([]byte, error) {
+	cs, err := h.clientsetFromKubeconfigPath(path)
+	if err != nil {
+		return nil, err
+	}
+	return cs.Discovery().RESTClient().Get().AbsPath("/openid/v1/jwks").DoRaw(ctx)
+}
+
+func notifyRegistrar(h *Handler) notifycallers.Registrar {
+	return notifycallers.Registrar{Log: h.log, Keys: func(ctx context.Context, path string) ([]byte, error) { return notifyJWKS(ctx, h, path) }}
+}
+
+// notifyChild shows dep to the registrar: whether it is gone, and the stored
+// kubeconfig of each region (the recorded ones and those a restart left on disk).
+func notifyChild(h *Handler, dep *Deployment) notifycallers.Child {
+	return notifycallers.Child{ID: dep.ID, FQDN: dep.Request.SovereignFQDN,
+		Gone: func() bool {
+			dep.mu.Lock()
+			defer dep.mu.Unlock()
+			return dep.wipeInFlight || dep.Status == "wiping" || dep.Status == "wiped" || dep.Status == lifecycle.StatusReleased
+		},
+		Kubeconfigs: func() map[string]string {
+			paths := map[string]string{}
+			for _, region := range onDiskSecondaryKubeconfigKeys(h.kubeconfigsDir, dep.ID) {
+				paths[region] = filepath.Join(h.kubeconfigsDir, dep.ID+"-"+region+".yaml")
+			}
+			dep.mu.Lock()
+			for region, path := range dep.secondaryKubeconfigPaths {
+				paths[region] = path
+			}
+			dep.mu.Unlock()
+			if path, ok := h.resolvePrimaryKubeconfigPath(dep); ok {
+				paths[notifycallers.PrimaryCluster] = path
+			}
+			return paths
+		}}
+}
+
+// registerNotifyCaller makes a child a caller of this Sovereign's notification
+// service (ADR-0044) and does not wait. A console never registers itself.
+func registerNotifyCaller(h *Handler, dep *Deployment) {
+	if !h.chrootServesDeployment(dep) {
+		notifyRegistrar(h).Register(notifyChild(h, dep))
+	}
+}
+
+// StartNotificationCallers registers every child whose kubeconfig is stored here.
+func StartNotificationCallers(h *Handler) {
+	h.deployments.Range(func(_, val any) bool {
+		if dep, ok := val.(*Deployment); ok {
+			registerNotifyCaller(h, dep)
+		}
+		return true
+	})
+}
+
+// RegisterNotificationCaller serves POST /api/v1/deployments/{id}/notification-caller
+// for a sovereign-admin: the registration of an existing child, made now.
+func RegisterNotificationCaller(h *Handler) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if !callerIsSovereignAdmin(r) {
+			writeJSON(w, http.StatusForbidden, map[string]string{"error": "forbidden", "message": "only a sovereign-admin registers a notification caller"})
+			return
+		}
+		val, ok := h.deployments.Load(chi.URLParam(r, "id"))
+		if !ok {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "not-found", "message": "no such deployment"})
+			return
+		}
+		if dep := val.(*Deployment); !refuseReleased(w, dep) {
+			notifyRegistrar(h).Serve(w, r, notifyChild(h, dep))
+		}
+	}
 }

@@ -746,10 +746,6 @@ func main() {
 	// through the in-process running flag (tryStartRun).
 	resumeAfterRestart(ctx, h)
 
-	// The children whose kubeconfig is stored here may send notices through
-	// this Sovereign's notification service (ADR-0044).
-	h.StartNotificationCallers(ctx)
-
 	// #5642 — always-on, loopback-ONLY pprof. catalyst-api OOMKills on a
 	// ~60-minute metronome on one Sovereign and the retaining allocation cannot be
 	// named without a heap profile of the LEAKING process. The pre-existing

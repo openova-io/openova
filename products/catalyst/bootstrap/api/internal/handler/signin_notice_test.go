@@ -3,12 +3,14 @@ package handler
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"io"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"sync"
@@ -157,7 +159,7 @@ func TestPinIssueThroughTheService(t *testing.T) {
 			if len(seen) != c.calls {
 				t.Fatalf("%d requests, want %d", len(seen), c.calls)
 			}
-			var sent signinNotice
+			var sent struct{ Values struct{ Code string } }
 			if err := json.Unmarshal(seen[0].body, &sent); err != nil {
 				t.Fatal("the body is not a notice")
 			}
@@ -178,7 +180,7 @@ func TestSigninNoticeRequest(t *testing.T) {
 	withMailMode(t, "parent")
 	stub := startNoticeStub(t, noticeAnswer(202, `{"state":"sent"}`))
 	before := time.Now()
-	if err := sendPinEmailDefault("owner@example.org", "482913"); err != nil {
+	if err := signinmail.Send("owner@example.org", "482913"); err != nil {
 		t.Fatal(err)
 	}
 	r := stub.requests()[0]
@@ -193,18 +195,18 @@ func TestSigninNoticeRequest(t *testing.T) {
 	if key := r.header.Get("Idempotency-Key"); !regexp.MustCompile(`^[0-7][0-9A-HJKMNP-TV-Z]{25}$`).MatchString(key) {
 		t.Errorf("the key %q is no ULID", key)
 	}
-	var got signinNotice
+	var got map[string]any
 	if err := json.Unmarshal(r.body, &got); err != nil {
 		t.Fatal("the body is not a notice")
 	}
-	expires, err := time.Parse(time.RFC3339, got.ExpiresAt)
+	expires, err := time.Parse(time.RFC3339, fmt.Sprint(got["expiresAt"]))
 	if err != nil || expires.Before(before.Add(pinTTL-2*time.Second)) || expires.After(time.Now().Add(pinTTL)) {
-		t.Errorf("expiresAt = %q", got.ExpiresAt)
+		t.Errorf("expiresAt = %v", got["expiresAt"])
 	}
-	got.ExpiresAt = ""
-	want := signinNotice{Notice: "sign-in-code", To: signinNoticeTo{Mail: "owner@example.org"}, Language: "en",
-		Values: signinNoticeValues{Code: "482913", ValidMinutes: 10}}
-	if got != want {
+	delete(got, "expiresAt")
+	want := map[string]any{"notice": "sign-in-code", "to": map[string]any{"mail": "owner@example.org"}, "language": "en",
+		"values": map[string]any{"code": "482913", "validMinutes": 10.0}}
+	if !reflect.DeepEqual(got, want) {
 		t.Error("the notice differs from the contract")
 	}
 }
@@ -212,23 +214,8 @@ func TestSigninNoticeRequest(t *testing.T) {
 func TestSigninNoticeWithoutAService(t *testing.T) {
 	withMailMode(t, "parent")
 	t.Setenv(notifycallers.EnvURL, "")
-	err := sendPinEmailDefault("owner@example.org", "482913")
+	err := signinmail.Send("owner@example.org", "482913")
 	if err == nil || !strings.Contains(err.Error(), notifycallers.EnvURL) || strings.Contains(err.Error(), "482913") {
 		t.Error("want a refusal that names the missing address of the service and not the code")
-	}
-}
-
-func TestNewULID(t *testing.T) {
-	first, err := newULID(time.UnixMilli(1469918176385))
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The time part of the example in the ULID specification.
-	if len(first) != 26 || first[:10] != "01ARYZ6S41" {
-		t.Errorf("ulid = %q", first)
-	}
-	second, _ := newULID(time.UnixMilli(1469918176386))
-	if second <= first {
-		t.Errorf("%q does not sort after %q", second, first)
 	}
 }

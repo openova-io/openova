@@ -43,7 +43,7 @@ func TestKeysOf(t *testing.T) {
 	}
 }
 
-func TestPutAndDelete(t *testing.T) {
+func TestPutAndRemove(t *testing.T) {
 	file := filepath.Join(t.TempDir(), "token")
 	write := func(s string) {
 		if err := os.WriteFile(file, []byte(s), 0o600); err != nil {
@@ -73,12 +73,12 @@ func TestPutAndDelete(t *testing.T) {
 	}
 	// The token is read again at each call.
 	write("two")
-	if err := c.Delete(context.Background(), "d1"); err != nil || method != http.MethodDelete || bearer != "Bearer two" {
+	if err := c.Remove(context.Background(), "d1"); err != nil || method != http.MethodDelete || bearer != "Bearer two" {
 		t.Errorf("delete: %v, %s with %q", err, method, bearer)
 	}
 
 	status = http.StatusNotFound
-	if err := c.Delete(context.Background(), "d1"); err != nil {
+	if err := c.Remove(context.Background(), "d1"); err != nil {
 		t.Errorf("an unknown caller is removed: %v", err)
 	}
 	if err := c.Put(context.Background(), "d1", reg); err == nil {
@@ -92,7 +92,7 @@ func TestPutAndDelete(t *testing.T) {
 		t.Errorf("a registration without keys: %v", err)
 	}
 	write("")
-	if err := c.Delete(context.Background(), "d1"); err == nil {
+	if err := c.Remove(context.Background(), "d1"); err == nil {
 		t.Error("an empty token was sent")
 	}
 }
