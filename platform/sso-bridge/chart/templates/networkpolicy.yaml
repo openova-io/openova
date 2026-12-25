@@ -115,4 +115,7 @@ spec:
       ports:
         - protocol: TCP
           port: {{ .Values.networkPolicy.openbaoPort }}
+        # The TLS listener of the store (SEC-330).
+        - protocol: TCP
+          port: 8202
 {{- end }}

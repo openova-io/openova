@@ -1,0 +1,20 @@
+# The pack's constant kit keys (CLD-202), applied by the Kustomization
+# provider-variables of the template root; never part of the overlay root.
+#
+# Slot 55e, the cloud controller, is applied here too, in front of the kit.
+# On this cloud its route controller makes the pods on workers reachable from
+# the control plane, so it is a prerequisite of every consumer of the pod
+# network. provider-variables depends only on bootstrap-secrets (the pull
+# secret of the chart source), waits until the release is ready, and
+# bootstrap-kit depends on it. One pod runs in front of it, the seed Job
+# behind bootstrap-secrets: it needs no route, because the workers are tainted
+# until the controller has taken them over, so it runs on the control plane.
+# A ready release does not prove that every node has its route. Only kinds
+# that exist before the kit may be listed here: an apply is refused as a whole
+# when one kind is unknown.
+apiVersion: kustomize.config.k8s.io/v1beta1
+kind: Kustomization
+resources:
+  - provider-variables.yaml
+  - ../../../bootstrap-kit/55e-bp-aws-cloud-controller-source.yaml
+  - ../../../bootstrap-kit/55e-bp-aws-cloud-controller.yaml

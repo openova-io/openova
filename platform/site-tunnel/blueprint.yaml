@@ -1,0 +1,42 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-site-tunnel
+spec:
+  version: 0.1.1
+  card:
+    title: Site tunnel
+    summary: A WireGuard link between the gateway node of a region and the gateway node of its paired region on another cloud. One provider renders nothing.
+    documentation: ./README.md
+  visibility: unlisted              # mandatory infra, installed by bootstrap-kit slot 26c
+  class: platform-component
+  lifecycle: experimental
+  owner:
+    team: platform
+    contact: platform@openova.io
+  configSchema:
+    type: object
+    properties: {}
+  placementSchema:
+    modes: [single-region, active-active]
+    default: active-active           # one end of the link in each region of a pair; nothing for one provider
+  manifests:
+    chart: ./chart
+  depends:
+    - blueprint: bp-cilium           # the CNI the link and its routes sit beside (slot 01)
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ''
+          clusters: [A, B]
+          roles:
+            A: singleton
+            B: singleton
+  endpoints: []
+  multiInstance:
+    enabled: false

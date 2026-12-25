@@ -40,6 +40,11 @@ on:
     paths:
       - 'products/chargeback/**'
       - '.github/workflows/build-chargeback.yaml'
+      - 'docs/contracts/C3-entitlement-decision-v1.schema.json'
+      - 'docs/contracts/commerce-offer.schema.json'
+      - 'platform/virtual-machine/chart/templates/_helpers.tpl'
+      - 'products/catalyst/chart/crds/organization.yaml'
+      - 'scripts/helm-dep.sh'
   workflow_dispatch:
 
 env:
@@ -204,7 +209,7 @@ jobs:
           context: products/chargeback
           file: products/chargeback/Containerfile
           # The binary reports `version` (/api/v1/auth/me, the listening log);
-          # without the build-arg every pushed tag says "dev" — hw307 did.
+          # without the build-arg every pushed tag says "dev" — a live installation's did.
           build-args: |
             VERSION=${{ steps.vars.outputs.app_version }}
           load: true
@@ -224,7 +229,7 @@ jobs:
           set -euo pipefail
           IMG="${{ env.IMAGE }}:${{ steps.vars.outputs.app_version }}"
           KEY="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
-          docker run -d --name cb-smoke --network host \
+          docker run -d --name "cb-smoke-${GITHUB_RUN_ID}" --network host \
             -e LISTEN_ADDR=":18080" \
             -e DATABASE_URL="postgres://chargeback:chargeback@127.0.0.1:15432/chargeback?sslmode=disable" \
             -e APP_ENCRYPTION_KEY="$KEY" \
@@ -238,21 +243,21 @@ jobs:
               echo "healthz OK"
               curl -fsS http://127.0.0.1:18080/readyz >/dev/null
               echo "readyz OK"
-              curl -fsS http://127.0.0.1:18080/ | grep -q '<div id="root">'
+              curl -fsS http://127.0.0.1:18080/ | grep '<div id="root">' >/dev/null
               echo "embedded UI OK"
               code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/v1/auth/me)
-              [ "$code" = "401" ] || { echo "FAIL: unauthenticated /api/v1/auth/me returned $code, want 401"; docker logs cb-smoke; exit 1; }
+              [ "$code" = "401" ] || { echo "FAIL: unauthenticated /api/v1/auth/me returned $code, want 401"; docker logs "cb-smoke-${GITHUB_RUN_ID}"; exit 1; }
               echo "auth gate OK"
-              if docker logs cb-smoke 2>&1 | grep -q "$KEY"; then
+              if docker logs "cb-smoke-${GITHUB_RUN_ID}" 2>&1 | grep "$KEY" >/dev/null; then
                 echo "FAIL: APP_ENCRYPTION_KEY leaked into the logs"; exit 1
               fi
-              docker rm -f cb-smoke
+              docker rm -f "cb-smoke-${GITHUB_RUN_ID}"
               echo "smoke gate PASSED"
               exit 0
             fi
             sleep 2
           done
-          echo "FAIL: /healthz never served"; docker logs cb-smoke; docker rm -f cb-smoke; exit 1
+          echo "FAIL: /healthz never served"; docker logs "cb-smoke-${GITHUB_RUN_ID}"; docker rm -f "cb-smoke-${GITHUB_RUN_ID}"; exit 1
 
       - name: Push image (only after smoke gate is green)
         id: push

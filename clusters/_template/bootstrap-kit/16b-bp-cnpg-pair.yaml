@@ -347,7 +347,7 @@ spec:
       # Lockstep slot 16b pin -> 0.2.27.
       # 0.2.29: opt-in CNPG distributed topology for the planned cross-region
       # switchover (cnpgPair.distributed below). Lockstep slot 16b pin -> 0.2.29.
-      version: 0.2.43
+      version: 0.2.47
       sourceRef:
         kind: HelmRepository
         name: bp-cnpg-pair
@@ -404,6 +404,8 @@ spec:
       valuesKey: bp-cnpg-pair.yaml
       optional: true
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     cnpgPair:
       # ── ClusterMesh-gated enable (NOT raw 2-region) ─────────────────
       # SAFE-BY-DEFAULT: false → chart renders ZERO resources → byte-

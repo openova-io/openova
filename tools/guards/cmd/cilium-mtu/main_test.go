@@ -235,6 +235,50 @@ func TestAPackMayWriteTheLocalOrItsValue(t *testing.T) {
 	}
 }
 
+// A region with a site tunnel (a peer region in another provider group) gives
+// Cilium the tunnel's MTU: the registry reads local.cilium_mtu, which chooses
+// between the one tunnel MTU and the node interface MTU, and the first-boot
+// CILIUM_MTU reads the same tunnel MTU. The passing text is spelled out here,
+// not built from the guard's own constants, so a constant that accepted a
+// literal would fail this test.
+func TestASiteTunnelGivesCiliumTheTunnelsMTU(t *testing.T) {
+	hw := "infra/providers/huawei/main.tf"
+	old := "  node_interface_mtu = 1500\n\n  network_registry = {\n    podSupernet      = local.pod_supernet\n    mtu              = local.node_interface_mtu"
+	choice := "local.site_tunnel_enabled ? local.site_tunnel_mtu : local.node_interface_mtu"
+	paired := "  node_interface_mtu = 1500\n  site_tunnel_mtu = 1420\n  cilium_mtu = " + choice + "\n" +
+		"  cilium_mtu_substitute = local.site_tunnel_enabled ? \"CILIUM_MTU: \\\"${local.site_tunnel_mtu}\\\"\\n\" : \"\"\n\n" +
+		"  network_registry = {\n    podSupernet      = local.pod_supernet\n    mtu              = local.cilium_mtu"
+	code, out := runOn(t, edit(t, hw, old, paired))
+	if code != 0 || !strings.Contains(out, "OK tunnel huawei: a region with a site tunnel gives Cilium the tunnel's MTU 1420") {
+		t.Fatalf("the site tunnel form: exit %d, want 0 and the tunnel's MTU\n%s", code, out)
+	}
+	for _, c := range []struct{ name, old, new, want string }{
+		{"cilium_mtu takes the tunnel MTU alone", "cilium_mtu = " + choice, "cilium_mtu = local.site_tunnel_mtu",
+			"FAIL tunnel " + hw + ":10: mtu is local.cilium_mtu, but the module does not state cilium_mtu once"},
+		{"cilium_mtu takes a literal", "cilium_mtu = " + choice, "cilium_mtu = local.site_tunnel_enabled ? 1420 : local.node_interface_mtu",
+			"FAIL tunnel " + hw + ":10: mtu is local.cilium_mtu, but the module does not state cilium_mtu once"},
+		{"the first-boot CILIUM_MTU is a literal", "${local.site_tunnel_mtu}", "1420",
+			"FAIL tunnel " + hw + ":6: mtu is local.cilium_mtu, but the module does not state cilium_mtu_substitute once"},
+		{"the first-boot CILIUM_MTU is absent", "  cilium_mtu_substitute = ", "  other_substitute = ",
+			"FAIL tunnel " + hw + ":10: mtu is local.cilium_mtu, but the module does not state cilium_mtu_substitute once"},
+		{"the tunnel MTU is absent", "  site_tunnel_mtu = 1420\n", "",
+			"FAIL tunnel " + hw + ":9: mtu is local.cilium_mtu, but the module states site_tunnel_mtu 0 times"},
+		{"the tunnel MTU is a subtraction", "site_tunnel_mtu = 1420", "site_tunnel_mtu = 1500 - 80",
+			"FAIL subtraction " + hw + ":4: site_tunnel_mtu is written as a subtraction (1500 - 80)"},
+		{"the tunnel MTU is a reference", "site_tunnel_mtu = 1420", "site_tunnel_mtu = var.mtu",
+			"FAIL tunnel " + hw + ":4: site_tunnel_mtu is \"var.mtu\", not a plain integer"},
+		{"the tunnel MTU is out of range", "site_tunnel_mtu = 1420", "site_tunnel_mtu = 900",
+			"FAIL tunnel " + hw + ":4: site_tunnel_mtu 900 is not from 1280 to 9000"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			code, out := runOn(t, edit(t, hw, old, strings.Replace(paired, c.old, c.new, 1)))
+			if code != 1 || !strings.Contains(out, c.want) {
+				t.Fatalf("exit %d, want 1 with %q\n%s", code, c.want, out)
+			}
+		})
+	}
+}
+
 func TestNothingToJudgeIsNotAPass(t *testing.T) {
 	tree := goodTree()
 	for p := range tree {

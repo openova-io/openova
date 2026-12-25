@@ -58,7 +58,7 @@ spec:
   chart:
     spec:
       chart: bp-stalwart-sovereign
-      version: 0.1.4
+      version: 0.1.6
       sourceRef:
         kind: HelmRepository
         name: bp-flux

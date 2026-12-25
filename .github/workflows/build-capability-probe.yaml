@@ -54,7 +54,7 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: core/cmd/capability-probe/go.mod
-          cache-dependency-path: core/cmd/capability-probe/go.sum
+          cache: false
 
       - name: Start the S3 server the tests run against
         run: |
@@ -189,9 +189,17 @@ jobs:
 
       - name: Install yq
         run: |
-          sudo wget -qO /usr/local/bin/yq \
-            https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
-          sudo chmod +x /usr/local/bin/yq
+          set -euo pipefail
+          # This job runs on the machine itself, beside workflows that start yq: the program is
+          # never written in place ("Text file busy"), only renamed into place, and only when
+          # the machine does not have this version.
+          if ! yq --version 2> /dev/null | grep -E ' v4\.44\.3$' > /dev/null; then
+            d="$RUNNER_TEMP/yq-tool"
+            mkdir -p "$d"
+            wget -qO "$d/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+            sudo install -m 0755 "$d/yq" "/usr/local/bin/.yq.$$"
+            sudo mv -f "/usr/local/bin/.yq.$$" /usr/local/bin/yq
+          fi
 
       - name: Pin the image tag in values.yaml
         env:

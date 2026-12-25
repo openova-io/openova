@@ -22,6 +22,8 @@ on:
       - 'core/services/billing/**'
       - 'core/services/shared/**'
       - '.github/workflows/test-billing-integration.yaml'
+      - 'core/controllers/pkg/offer/default-offer.json'
+      - 'core/controllers/pkg/offer/testdata/verdicts.json'
   workflow_dispatch:
 
 jobs:
@@ -54,7 +56,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.22'
-          cache-dependency-path: core/services/billing/go.sum
+          cache: false
 
       - name: Download modules
         run: go mod download

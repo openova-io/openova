@@ -25,9 +25,9 @@ import (
 const orgSimFQDN = "otech.example"
 
 // orgFluxSim stands in for Flux in the handler tests of the Organization
-// routes (CTL-180). The routes commit the Organization's file to Git;
-// orgFluxSim applies each committed Organization file to the test's fake
-// cluster at once (Flux's prune for a deleted file), and its cache reads that
+// routes (CTL-180). The routes commit the Organization's file to Git, with the
+// files of its owners' grants; orgFluxSim applies each committed file to the
+// test's fake cluster at once (Flux's prune for a deleted file), and its cache reads that
 // cluster. The first call of the routes' dependencies writes the file of
 // every Organization the test seeded, as the adoption at start does.
 type orgFluxSim struct {
@@ -47,8 +47,13 @@ func (f *orgFluxSim) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Re
 	if err != nil || !res.Committed || f.off {
 		return res, err
 	}
-	orgs := f.cluster().Resource(organizationGVR())
 	for _, fc := range c.Files {
+		// A create commits the grants of the Organization's owners with it
+		// (intent.CreateOrganization); they go to their own kind.
+		orgs := f.cluster().Resource(organizationGVR())
+		if strings.HasPrefix(fc.Path, intent.AccessDir(orgSimFQDN)+"/") {
+			orgs = f.cluster().Resource(simUserAccessGVR)
+		}
 		name := strings.TrimSuffix(path.Base(fc.Path), ".yaml")
 		cur, gerr := orgs.Get(ctx, name, metav1.GetOptions{})
 		if fc.Op == gitwrite.OpDelete {
@@ -82,12 +87,21 @@ func (f *orgFluxSim) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Re
 	return res, nil
 }
 
-// Get reads the Organizations of the fake cluster; it holds no other kind.
+// simUserAccessGVR is the kind of the owner grants the sim applies.
+var simUserAccessGVR = schema.GroupVersionResource{Group: "access.openova.io", Version: "v1alpha1", Resource: "useraccesses"}
+
+// Get reads the Organizations and the owner grants of the fake cluster; it
+// holds no other kind.
 func (f *orgFluxSim) Get(_, kind, _, name string) *unstructured.Unstructured {
-	if kind != "organization" {
+	gvr := organizationGVR()
+	switch kind {
+	case "organization":
+	case "useraccess":
+		gvr = simUserAccessGVR
+	default:
 		return nil
 	}
-	o, err := f.cluster().Resource(organizationGVR()).Get(context.Background(), name, metav1.GetOptions{})
+	o, err := f.cluster().Resource(gvr).Get(context.Background(), name, metav1.GetOptions{})
 	if err != nil {
 		return nil
 	}

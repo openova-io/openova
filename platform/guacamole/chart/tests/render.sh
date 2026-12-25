@@ -155,7 +155,8 @@ same "the HelmRelease the Application names" \
   "$(yq -N 'select(.kind == "Application") | .spec.helmRelease.namespace + "/" + .spec.helmRelease.name' "$TMP/slot-render.yaml")" \
   "flux-system/bp-guacamole"
 
-# 3. The Deployment.
+# 3. The Deployment. Slot 52 sets the kit's default stage both-clients-plain
+# (SEC-330), so the store address is the plain one; section 12 renders each stage.
 yq 'select(.kind == "Deployment")' "$TMP/slot-render.yaml" > "$TMP/deploy.yaml"
 pod() { yq -N -o=json -I=0 ".spec.template.spec$1" "$TMP/deploy.yaml"; }
 same "the image" "$(pod '.containers[0].image')" "\"$REPO@$DIGEST\""
@@ -167,7 +168,8 @@ same "the flags" "$(pod '.containers[0].args')" "$(printf '%s' '["--http-address
   '"--token-issuer=https://auth.t1.omani.works/realms/sovereign","--token-audience=guacamole-gate",' \
   '"--token-keys-url=https://auth.t1.omani.works/realms/sovereign/protocol/openid-connect/certs","--leader-elect=true",' \
   '"--recording-binding-dir=/bindings/recordings","--openbao-address=http://openbao.openbao.svc.cluster.local:8200",' \
-  '"--openbao-role=access-binder","--openbao-token-file=/var/run/secrets/openbao/token","--transit-key=access-recordings",' \
+  '"--openbao-role=access-binder","--openbao-token-file=/var/run/secrets/openbao/token",' \
+  '"--openbao-ca-file=/etc/openbao-listener-ca/ca.crt","--transit-key=access-recordings",' \
   '"--review-rules-file=/etc/access/review/rules.yaml","--review-address=:8082","--review-model-alias=",' \
   '"--review-model-namespace=model-gateway","--review-agent-namespace=","--review-agent-service-account=",' \
   '"--disposition-account=system:serviceaccount:catalyst-system:catalyst-api-cutover-driver"]')"
@@ -213,10 +215,12 @@ same "the volumes" "$(pod '.volumes')" "$(printf '%s' \
   '[{"name":"proxy-ca","secret":{"secretName":"k8s-ws-proxy-authority","optional":true,"items":[{"key":"ca.crt","path":"ca.crt"}]}},' \
   '{"name":"recordings","csi":{"driver":"secrets-store.csi.k8s.io","readOnly":true,"volumeAttributes":{"secretProviderClass":"access-recordings"}}},' \
   '{"name":"openbao-token","projected":{"sources":[{"serviceAccountToken":{"audience":"openbao","expirationSeconds":600,"path":"token"}}]}},' \
+  '{"name":"openbao-listener-ca","configMap":{"name":"openbao-listener-ca","optional":true}},' \
   '{"name":"review-rules","configMap":{"name":"access-review-rules"}}]')"
 same "the mounts" "$(pod '.containers[0].volumeMounts')" "$(printf '%s' \
   '[{"name":"proxy-ca","mountPath":"/etc/access/proxy-ca","readOnly":true},{"name":"recordings","mountPath":"/bindings/recordings","readOnly":true},' \
-  '{"name":"openbao-token","mountPath":"/var/run/secrets/openbao","readOnly":true},{"name":"review-rules","mountPath":"/etc/access/review","readOnly":true}]')"
+  '{"name":"openbao-token","mountPath":"/var/run/secrets/openbao","readOnly":true},{"name":"openbao-listener-ca","mountPath":"/etc/openbao-listener-ca","readOnly":true},' \
+  '{"name":"review-rules","mountPath":"/etc/access/review","readOnly":true}]')"
 # The review rules (ACC-202): the chart's rule file byte for byte at the key the
 # flag's file is, and its checksum on the pod, which rolls it on a change.
 yq 'select(.kind == "ConfigMap" and .metadata.name == "access-review-rules")' "$TMP/slot-render.yaml" > "$TMP/rules-cm.yaml"
@@ -537,11 +541,18 @@ for bad in binding-evidence/e1 binding-recordings/e0 binding-recordings/e1/x ../
   grep -qF "access.recording.binding \"$bad\" is not binding-recordings/e<N>" "$TMP/bad-binding.err" || fail "the binding [$bad] failed for another reason: $(cat "$TMP/bad-binding.err")"
   echo "PASS: the binding [$bad] fails the render"
 done
-if render "$TMP/no-bao.yaml" --set access.recording.openbaoAddress= 2> "$TMP/no-bao.err"; then
-  fail "no OpenBao address rendered"
-fi
-grep -qF 'access.recording.openbaoAddress is empty' "$TMP/no-bao.err" || fail "no OpenBao address failed for another reason: $(cat "$TMP/no-bao.err")"
-echo "PASS: no OpenBao address fails the render"
+# An empty OpenBao address is the store's address at the listener stage (SEC-330),
+# in the mount class and in the controller's flag alike.
+bao_of() {
+  echo "$(yq -N 'select(.kind == "SecretProviderClass" and .metadata.name == "access-recordings") | .spec.parameters.openbaoAddress' "$1")" \
+    "$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.containers[].args[]? | select(test("^--openbao-address="))' "$1")"
+}
+render "$TMP/no-bao.yaml" --set access.recording.openbaoAddress= --set global.openbaoListenerStage=tls
+same "an empty OpenBao address at stage tls" "$(bao_of "$TMP/no-bao.yaml")" \
+  "https://openbao.openbao.svc.cluster.local:8202 --openbao-address=https://openbao.openbao.svc.cluster.local:8202"
+render "$TMP/plain-bao.yaml" --set access.recording.openbaoAddress= --set global.openbaoListenerStage=both-clients-plain
+same "an empty OpenBao address at stage both-clients-plain" "$(bao_of "$TMP/plain-bao.yaml")" \
+  "http://openbao.openbao.svc.cluster.local:8200 --openbao-address=http://openbao.openbao.svc.cluster.local:8200"
 
 # 13. The disposition of a finding (ACC-204): the broker takes it from the one
 # account catalyst-api runs as, in the namespace slot 13 installs it to, and

@@ -74,12 +74,14 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-          cache-dependency-path: products/catalyst/bootstrap/api/go.sum
+          cache: false
 
       - name: Set up kind cluster
         uses: helm/kind-action@v1.10.0
         with:
-          cluster_name: g117-int
+          cluster_name: g117-int-${{ github.run_id }}
+          # A failed delete in the post step is not a job failure: the runner removes leftover kind clusters after the job.
+          ignore_failed_clean: true
           wait: 120s
 
       # G117.3c follow-up #2797 — helm/kind-action@v1.10.0 writes the kind

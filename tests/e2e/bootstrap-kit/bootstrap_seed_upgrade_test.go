@@ -820,6 +820,12 @@ func TestBootstrapSeedUpgradeKeepsTheKitReconciling(t *testing.T) {
 			k := m["bootstrap-kit"]
 			k.dependsOn = without(k.dependsOn, "bootstrap-secrets")
 			m["bootstrap-kit"] = k
+			// CLD-202: the kit also waits for provider-variables, which waits
+			// for bootstrap-secrets; cut that edge too, or the kit still waits.
+			if p, ok := m["provider-variables"]; ok {
+				p.dependsOn = without(p.dependsOn, "bootstrap-secrets")
+				m["provider-variables"] = p
+			}
 		},
 		"no bootstrap-seed": func(m map[string]fluxKustomization) { delete(m, "bootstrap-seed") },
 	} {
@@ -954,6 +960,9 @@ func sortedKeys(m map[string]string) []string {
 }
 
 // firstBootSeedKeys are the keys of bootstrap-seed.env in the first-boot template.
+// The entry's folder depends on the form: the old form writes the file under
+// /var/lib/catalyst, the new form under its staging folder; both forms share
+// the one entry and so the one list of keys.
 func firstBootSeedKeys(t *testing.T, root string) []string {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(root, seedTemplate)) //nolint:gosec // a file of this repository
@@ -962,9 +971,10 @@ func firstBootSeedKeys(t *testing.T, root string) []string {
 	}
 	lines := strings.Split(string(b), "\n")
 	key := regexp.MustCompile(`^\s+([A-Z][A-Z0-9_]*)=\$\{base64encode\(`)
+	entry := regexp.MustCompile(`^- path: (/var/lib/catalyst|\$\{node_content_version == "" \? "/var/lib/catalyst" : "/var/lib/node-firstboot"\})/bootstrap-seed\.env$`)
 	var out []string
 	for i, l := range lines {
-		if strings.TrimSpace(l) != "- path: /var/lib/catalyst/bootstrap-seed.env" {
+		if !entry.MatchString(strings.TrimSpace(l)) {
 			continue
 		}
 		for _, l := range lines[i+1:] {

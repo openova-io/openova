@@ -1,0 +1,156 @@
+{{- /*
+Function test of bp-vm-migration (docs/RUNBOOKS.md section 4.5). `helm test` runs it.
+
+The Pod runs the controller's own image as `vm-migration-controller
+function-test` (cmd/controller/functiontest.go), with no shell. It creates a
+SourceProvider of type image in this namespace, which needs no source and no
+login, and waits up to three minutes until the controller of the release marks
+it Ready for its current generation. Then it removes it and waits until it is
+gone; the NetworkPolicy the controller made for it goes with it through its
+owner reference. Its last line is "FUNCTION-TEST pass bp-vm-migration ..." or
+"FUNCTION-TEST fail bp-vm-migration <cause>".
+
+The test proves the controller is running and reconciles; it does not copy a
+disk or land a machine (the acceptance checks MIG-G01 and MIG-G02 do).
+
+A Role of this file lets the test create, read and delete SourceProviders in
+this namespace. The namespace is under the platform's default-deny policy, so
+a CiliumNetworkPolicy of this file lets the test Pod reach the Kubernetes API
+and cluster DNS, and nothing else. Every policy that constrains egress names
+cluster DNS (scripts/check-netpol-egress-completeness.py).
+
+It renders only when the chart renders the controller (images.controller is
+set), like every other template of the chart.
+*/ -}}
+{{- if .Values.images.controller }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "function-test") | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "function-test") | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+rules:
+  - apiGroups: ["migration.openova.io"]
+    resources: ["sourceproviders"]
+    verbs: ["create", "get", "delete"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "function-test") | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+subjects:
+  - kind: ServiceAccount
+    name: {{ .Release.Name }}-function-test
+    namespace: {{ .Release.Namespace }}
+roleRef:
+  kind: Role
+  name: {{ .Release.Name }}-function-test
+  apiGroup: rbac.authorization.k8s.io
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "function-test") | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/instance: {{ .Release.Name }}
+      catalyst.openova.io/function-test: "true"
+  egress:
+    - toEntities: [kube-apiserver]
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "function-test") | nindent 4 }}
+    catalyst.openova.io/function-test: "true"
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  serviceAccountName: {{ .Release.Name }}-function-test
+  restartPolicy: Never
+  activeDeadlineSeconds: 300
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 65532
+    runAsGroup: 65532
+    seccompProfile:
+      type: RuntimeDefault
+  containers:
+    - name: function-test
+      image: {{ include "vm-migration.image" (dict "root" $ "name" "controller") }}
+      imagePullPolicy: IfNotPresent
+      args:
+        - function-test
+        - --wait=3m
+        - --pass-line=FUNCTION-TEST pass {{ .Chart.Name }} {reason}
+        - --fail-line=FUNCTION-TEST fail {{ .Chart.Name }} {reason}
+      env:
+        - name: POD_NAMESPACE
+          valueFrom:
+            fieldRef:
+              fieldPath: metadata.namespace
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          cpu: 100m
+          memory: 128Mi
+      securityContext:
+        readOnlyRootFilesystem: true
+        allowPrivilegeEscalation: false
+        capabilities:
+          drop: ["ALL"]
+{{- end }}

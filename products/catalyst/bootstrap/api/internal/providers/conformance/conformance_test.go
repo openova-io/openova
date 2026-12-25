@@ -69,6 +69,7 @@ const (
 var portAttributes = map[string]bool{
 	"port": true, "destination_port": true, "listen_port": true, "protocol_port": true,
 	"port_range_min": true, "port_range_max": true, "internal": true, "external": true,
+	"from_port": true, "to_port": true,
 }
 
 // repoRoot is the root of this repository, seven directories above this
@@ -523,6 +524,57 @@ func checkContractTest(moduleDir string, body []byte) []string {
 	_, after, _ := strings.Cut(text, contractMarker)
 	if after != string(body) {
 		return []string{"tests/contract.tftest.hcl differs after the marker line from _contract/contract.tftest.body.hcl"}
+	}
+	return nil
+}
+
+// rolesNotOffered reads spec.rolesNotOffered of the pack's pack.yaml (schema:
+// _contract/pack.schema.json, which allows the role control-plane).
+func rolesNotOffered(moduleDir string) ([]string, error) {
+	raw, err := os.ReadFile(filepath.Clean(filepath.Join(moduleDir, "pack.yaml")))
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Spec struct {
+			RolesNotOffered []string `json:"rolesNotOffered"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(raw, &doc); err != nil {
+		return nil, fmt.Errorf("pack.yaml: %w", err)
+	}
+	return doc.Spec.RolesNotOffered, nil
+}
+
+// checkNotOfferedTest: a pack whose pack.yaml lists control-plane in
+// spec.rolesNotOffered carries tests/not-offered.tftest.hcl: the module's own
+// header, the marker line once, and then _contract/not-offered.tftest.body.hcl
+// byte for byte. That body plans the two-region fixture with a control-plane
+// size in each region and expects the plan to fail on the validation of
+// var.regions, so OpenTofu fails the module's tests when the pack lists the
+// role and the module still plans it. A pack that lists no role carries no
+// such file.
+func checkNotOfferedTest(moduleDir string, roles []string, body []byte) []string {
+	data, err := os.ReadFile(filepath.Clean(filepath.Join(moduleDir, "tests", "not-offered.tftest.hcl")))
+	if !slices.Contains(roles, "control-plane") {
+		switch {
+		case err == nil:
+			return []string{"tests/not-offered.tftest.hcl exists, but pack.yaml lists no role in spec.rolesNotOffered"}
+		case !errors.Is(err, fs.ErrNotExist):
+			return []string{fmt.Sprintf("tests/not-offered.tftest.hcl cannot be read: %v", err)}
+		}
+		return nil
+	}
+	if err != nil {
+		return []string{fmt.Sprintf("pack.yaml lists control-plane in spec.rolesNotOffered, but tests/not-offered.tftest.hcl cannot be read: %v", err)}
+	}
+	text := string(data)
+	if n := strings.Count(text, contractMarker); n != 1 {
+		return []string{fmt.Sprintf("tests/not-offered.tftest.hcl holds the marker line %q %d times, not once", strings.TrimSpace(contractMarker), n)}
+	}
+	_, after, _ := strings.Cut(text, contractMarker)
+	if after != string(body) {
+		return []string{"tests/not-offered.tftest.hcl differs after the marker line from _contract/not-offered.tftest.body.hcl"}
 	}
 	return nil
 }
@@ -1288,6 +1340,499 @@ func report(t *testing.T, problems []string) {
 	}
 }
 
+// TestNotOfferedTestFindsEachBreach: a pack that lists control-plane in
+// spec.rolesNotOffered and lacks the run that asks for a control plane, or
+// carries it changed (for example without expect_failures, so a module that
+// plans the role passes), fails; so does a pack that lists no role and
+// carries the file.
+func TestNotOfferedTestFindsEachBreach(t *testing.T) {
+	body := "run \"contract_control_plane_not_offered\" {\n  command = plan\n\n  expect_failures = [var.regions]\n}\n"
+	exact := "mock_provider \"example\" {}\n\n" + contractMarker + body
+	cases := []struct {
+		name   string
+		listed bool
+		file   string // "" = no tests/not-offered.tftest.hcl
+		want   string // "" = no problem; otherwise a part of the one problem
+	}{
+		{"lists the role and carries the exact run", true, exact, ""},
+		{"lists no role and carries no file", false, "", ""},
+		{"lists the role without the run", true, "", "cannot be read"},
+		{"lists the role with the run changed", true, strings.Replace(exact, "  expect_failures = [var.regions]\n", "", 1), "differs after the marker line"},
+		{"lists the role with the marker twice", true, contractMarker + exact, "not once"},
+		{"lists no role and carries the run", false, exact, "lists no role"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			pack := "spec:\n  contractVersion: \"1\"\n"
+			if c.listed {
+				pack += "  rolesNotOffered: [control-plane]\n"
+			}
+			if err := os.WriteFile(filepath.Join(dir, "pack.yaml"), []byte(pack), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if c.file != "" {
+				if err := os.MkdirAll(filepath.Join(dir, "tests"), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "tests", "not-offered.tftest.hcl"), []byte(c.file), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			roles, err := rolesNotOffered(dir)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := slices.Contains(roles, "control-plane"); got != c.listed {
+				t.Fatalf("rolesNotOffered lists control-plane: %v, want %v", got, c.listed)
+			}
+			problems := checkNotOfferedTest(dir, roles, []byte(body))
+			switch {
+			case c.want == "" && len(problems) != 0:
+				t.Errorf("want no problem, got %q", problems)
+			case c.want != "" && (len(problems) != 1 || !strings.Contains(problems[0], c.want)):
+				t.Errorf("want one problem with %q, got %q", c.want, problems)
+			}
+		})
+	}
+}
+
+// peerSourceAttributes are the attributes through which a firewall rule of a
+// module names its source.
+var peerSourceAttributes = []string{"cidr_ipv4", "remote_ip_prefix", "source_ips"}
+
+// checkPeers (rule 20): a module admits the peers of its Sovereign
+// (var.peer_registry_json, the registry entries of the regions that other
+// modules build) one address each. The variable carries a validation, which
+// refuses a range; every block driven by a local.peer_* value writes its
+// source as "${address}/32", a template of one expression and the literal
+// "/32" or a for expression whose value is one; a module that declares a
+// security group or a firewall holds at least one such block; and
+// tests/peers.tftest.hcl holds a run that expects var.peer_registry_json to be
+// refused.
+func checkPeers(m *module) []string {
+	variable, declared := m.variables["peer_registry_json"]
+	if !declared {
+		return nil // rule 5 reports the missing variable
+	}
+	var problems []string
+	validated := false
+	for _, b := range variable.Body.Blocks {
+		validated = validated || b.Type == "validation"
+	}
+	if !validated {
+		problems = append(problems, "variable peer_registry_json has no validation: a peer given as a range would reach the firewall")
+	}
+	firewalls, admits := 0, 0
+	var walk func(owner string, body *hclsyntax.Body, driven bool)
+	walk = func(owner string, body *hclsyntax.Body, driven bool) {
+		if attr, has := body.Attributes["for_each"]; has && refersTo(attr.Expr, "local", isPeerLocal) {
+			driven = true
+		}
+		if driven {
+			for _, name := range peerSourceAttributes {
+				attr, has := body.Attributes[name]
+				if !has {
+					continue
+				}
+				admits++
+				if !singleAddress(attr.Expr) {
+					problems = append(problems, fmt.Sprintf("resource %s admits a peer through %s without the form \"${address}/32\": a peer is admitted by its one address, never a range", owner, name))
+				}
+			}
+		}
+		for _, b := range body.Blocks {
+			walk(owner, b.Body, driven)
+		}
+	}
+	for _, r := range m.resources {
+		if isFirewallKind(r.Labels[0]) {
+			firewalls++
+		}
+		walk(r.Labels[0]+"."+r.Labels[1], r.Body, false)
+	}
+	if firewalls > 0 && admits == 0 {
+		problems = append(problems, "the module declares a security group or a firewall, and no block of it admits the peers of var.peer_registry_json")
+	}
+	data, err := os.ReadFile(filepath.Join(m.dir, "tests", "peers.tftest.hcl"))
+	if err != nil {
+		return append(problems, fmt.Sprintf("tests/peers.tftest.hcl cannot be read: %v", err))
+	}
+	if !refusesPeerInput(data) {
+		problems = append(problems, "tests/peers.tftest.hcl holds no run whose expect_failures names var.peer_registry_json: nothing shows that a peer given as a range is refused")
+	}
+	return problems
+}
+
+// isPeerLocal tells whether a local value holds the peers.
+func isPeerLocal(name string) bool { return strings.HasPrefix(name, "peer_") }
+
+// isFirewallKind tells whether a resource type is a security group or a
+// firewall.
+func isFirewallKind(kind string) bool {
+	return strings.HasSuffix(kind, "_security_group") || strings.HasSuffix(kind, "_secgroup") || strings.HasSuffix(kind, "_firewall")
+}
+
+// refersTo tells whether expr reads <root>.<name> for a name that match accepts.
+func refersTo(expr hclsyntax.Expression, root string, match func(string) bool) bool {
+	for _, traversal := range expr.Variables() {
+		if traversal.RootName() != root || len(traversal) < 2 {
+			continue
+		}
+		if step, isAttr := traversal[1].(hcl.TraverseAttr); isAttr && match(step.Name) {
+			return true
+		}
+	}
+	return false
+}
+
+// singleAddress tells whether expr writes one address as "${address}/32": a
+// template of one expression and the literal "/32", or a for expression whose
+// value is such a template.
+func singleAddress(expr hclsyntax.Expression) bool {
+	switch e := expr.(type) {
+	case *hclsyntax.ForExpr:
+		return singleAddress(e.ValExpr)
+	case *hclsyntax.TemplateExpr:
+		if len(e.Parts) != 2 {
+			return false
+		}
+		if _, literal := e.Parts[0].(*hclsyntax.LiteralValueExpr); literal {
+			return false
+		}
+		suffix, literal := e.Parts[1].(*hclsyntax.LiteralValueExpr)
+		return literal && suffix.Val.Type() == cty.String && suffix.Val.AsString() == "/32"
+	}
+	return false
+}
+
+// refusesPeerInput tells whether a test file holds a run whose
+// expect_failures names var.peer_registry_json.
+func refusesPeerInput(data []byte) bool {
+	f, diags := hclsyntax.ParseConfig(data, "peers.tftest.hcl", hcl.InitialPos)
+	if diags.HasErrors() {
+		return false
+	}
+	body, isSyntax := f.Body.(*hclsyntax.Body)
+	if !isSyntax {
+		return false
+	}
+	for _, b := range body.Blocks {
+		if b.Type != "run" {
+			continue
+		}
+		attr, has := b.Body.Attributes["expect_failures"]
+		if has && refersTo(attr.Expr, "var", func(name string) bool { return name == "peer_registry_json" }) {
+			return true
+		}
+	}
+	return false
+}
+
+// TestPeersCheckFindsEachBreach: a module that admits a peer as a range,
+// leaves var.peer_registry_json without a validation, declares a firewall and
+// admits no peer, or lacks the run of tests/peers.tftest.hcl that refuses a
+// range, fails.
+func TestPeersCheckFindsEachBreach(t *testing.T) {
+	validation := "  validation {\n    condition     = var.peer_registry_json == \"\"\n    error_message = \"No peer.\"\n  }\n"
+	variable := "variable \"peer_registry_json\" {\n  type    = string\n  default = \"\"\n" + validation + "}\n"
+	rule := "resource \"example_security_group\" \"region\" {}\n\nresource \"example_rule\" \"peer\" {\n  for_each  = local.peer_rules\n  cidr_ipv4 = \"${each.value.address}/32\"\n}\n"
+	dynamic := "resource \"example_firewall\" \"main\" {\n  dynamic \"rule\" {\n    for_each = local.peer_ports\n    content {\n      source_ips = [for a in local.peer_addresses : \"${a}/32\"]\n    }\n  }\n}\n"
+	test := "run \"peer_range_refused\" {\n  command = plan\n\n  expect_failures = [var.peer_registry_json]\n}\n"
+	cases := []struct {
+		name, variables, main, test string
+		want                        string // "" = no problem; otherwise a part of the one problem
+	}{
+		{"admits each peer by its address", variable, rule, test, ""},
+		{"admits each peer by its address in a dynamic rule", variable, dynamic, test, ""},
+		{"declares no firewall and admits no peer", variable, "", test, ""},
+		{"admits a peer as the range it was given", variable, strings.Replace(rule, "\"${each.value.address}/32\"", "each.value.address", 1), test, "never a range"},
+		{"admits a peer as a /24", variable, strings.Replace(rule, "/32", "/24", 1), test, "never a range"},
+		{"admits the peers as ranges in a dynamic rule", variable, strings.Replace(dynamic, "[for a in local.peer_addresses : \"${a}/32\"]", "local.peer_addresses", 1), test, "never a range"},
+		{"leaves the variable without a validation", strings.Replace(variable, validation, "", 1), rule, test, "no validation"},
+		{"declares a firewall and admits no peer", variable, "resource \"example_security_group\" \"region\" {}\n", test, "no block of it admits"},
+		{"carries no peers test", variable, rule, "", "cannot be read"},
+		{"carries the peers test without the refused range", variable, rule, strings.Replace(test, "  expect_failures = [var.peer_registry_json]\n", "", 1), "no run"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "variables.tf"), []byte(c.variables), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "main.tf"), []byte(c.main), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if c.test != "" {
+				if err := os.MkdirAll(filepath.Join(dir, "tests"), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "tests", "peers.tftest.hcl"), []byte(c.test), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m, ok, err := parseModule(dir)
+			if err != nil || !ok {
+				t.Fatalf("parseModule: ok %v, err %v", ok, err)
+			}
+			problems := checkPeers(m)
+			switch {
+			case c.want == "" && len(problems) != 0:
+				t.Errorf("want no problem, got %q", problems)
+			case c.want != "" && (len(problems) != 1 || !strings.Contains(problems[0], c.want)):
+				t.Errorf("want one problem with %q, got %q", c.want, problems)
+			}
+		})
+	}
+}
+
+// siteTunnelFields are the fields of regions[].siteTunnel of the network
+// registry and the type of each: the one shape of the entry that every pack
+// declaring the site tunnel publishes (PROVIDER-INTERFACE.md section 2.3).
+var siteTunnelFields = map[string]string{
+	"endpoint":       "string",
+	"gatewayAddress": "string",
+	"mtu":            "number",
+	"port":           "number",
+	"tunnelAddress":  "string",
+}
+
+// checkSiteTunnel (rule 21): a pack offers the site tunnel to the regions of
+// another pack when an object of its *.tf files has the key siteTunnel (the
+// entry of regions[] in the network registry). Such a pack carries
+// tests/site-tunnel.tftest.hcl, and a pack without the key carries no such
+// file; the object holds exactly the fields of siteTunnelFields, and no field
+// holds a value the source fixes as another type than the field's; and
+// document, the text of PROVIDER-INTERFACE.md, names `siteTunnel`. How a pack
+// builds the tunnel's resources is the pack's own business: nothing here
+// reads them.
+func checkSiteTunnel(m *module, document []byte) []string {
+	locals := map[string]hclsyntax.Expression{}
+	variables := map[string]string{}
+	var entries []hclsyntax.Expression
+	for _, body := range m.bodies {
+		for _, b := range body.Blocks {
+			switch {
+			case b.Type == "locals":
+				for name, attr := range b.Body.Attributes {
+					locals[name] = attr.Expr
+				}
+			case b.Type == "variable" && len(b.Labels) == 1 && b.Body.Attributes["type"] != nil:
+				variables[b.Labels[0]] = hcl.ExprAsKeyword(b.Body.Attributes["type"].Expr)
+			}
+		}
+		_ = hclsyntax.VisitAll(body, func(n hclsyntax.Node) hcl.Diagnostics {
+			if object, isObject := n.(*hclsyntax.ObjectConsExpr); isObject {
+				for _, item := range object.Items {
+					if objectKey(item.KeyExpr) == "siteTunnel" {
+						entries = append(entries, item.ValueExpr)
+					}
+				}
+			}
+			return nil
+		})
+	}
+	_, statErr := os.Stat(filepath.Join(m.dir, "tests", "site-tunnel.tftest.hcl"))
+	tested := statErr == nil
+	switch {
+	case len(entries) == 0 && !tested:
+		return nil
+	case len(entries) == 0:
+		return []string{"tests/site-tunnel.tftest.hcl exists and no object of the module has the key siteTunnel: the network registry publishes no site tunnel"}
+	}
+	var problems []string
+	if !tested {
+		problems = append(problems, "the network registry names siteTunnel and tests/site-tunnel.tftest.hcl does not exist: nothing holds the site tunnel's resources, nor that a module of one cloud plans none")
+	}
+	var fields []string
+	for field := range siteTunnelFields {
+		fields = append(fields, field)
+	}
+	sort.Strings(fields)
+	for _, entry := range entries {
+		object := resolveObject(entry, locals, 0)
+		if object == nil {
+			problems = append(problems, "regions[].siteTunnel is not an object of literal keys, directly or through a local value")
+			continue
+		}
+		var keys []string
+		for _, item := range object.Items {
+			key := objectKey(item.KeyExpr)
+			keys = append(keys, key)
+			want, isField := siteTunnelFields[key]
+			if got := valueType(item.ValueExpr, locals, variables, 0); isField && got != "" && got != want {
+				problems = append(problems, fmt.Sprintf("regions[].siteTunnel.%s is a %s, not a %s", key, got, want))
+			}
+		}
+		sort.Strings(keys)
+		if strings.Join(keys, ",") != strings.Join(fields, ",") {
+			problems = append(problems, fmt.Sprintf("regions[].siteTunnel holds the keys %q, not exactly the fields %q", keys, fields))
+		}
+	}
+	if !strings.Contains(string(document), "`siteTunnel`") {
+		problems = append(problems, "PROVIDER-INTERFACE.md does not name `siteTunnel`: the field is not part of the contract")
+	}
+	return problems
+}
+
+// objectKey is the name of a key of an object constructor: a bare word or a
+// literal string; "" for any other key.
+func objectKey(expr hclsyntax.Expression) string {
+	if key, isKey := expr.(*hclsyntax.ObjectConsKeyExpr); isKey {
+		if word := hcl.ExprAsKeyword(key.Wrapped); word != "" {
+			return word
+		}
+		expr = key.Wrapped
+	}
+	val, diags := expr.Value(nil)
+	if diags.HasErrors() || !val.IsKnown() || val.IsNull() || val.Type() != cty.String {
+		return ""
+	}
+	return val.AsString()
+}
+
+// resolveObject follows expr through parentheses, an index, the value of a
+// for expression and a local value to the object constructor it yields, or
+// nil.
+func resolveObject(expr hclsyntax.Expression, locals map[string]hclsyntax.Expression, depth int) *hclsyntax.ObjectConsExpr {
+	if depth > 8 {
+		return nil
+	}
+	switch e := expr.(type) {
+	case *hclsyntax.ObjectConsExpr:
+		return e
+	case *hclsyntax.ParenthesesExpr:
+		return resolveObject(e.Expression, locals, depth+1)
+	case *hclsyntax.IndexExpr:
+		return resolveObject(e.Collection, locals, depth+1)
+	case *hclsyntax.ForExpr:
+		return resolveObject(e.ValExpr, locals, depth+1)
+	case *hclsyntax.ScopeTraversalExpr:
+		if e.Traversal.RootName() != "local" || len(e.Traversal) < 2 {
+			return nil
+		}
+		step, isAttr := e.Traversal[1].(hcl.TraverseAttr)
+		if !isAttr || locals[step.Name] == nil {
+			return nil
+		}
+		return resolveObject(locals[step.Name], locals, depth+1)
+	}
+	return nil
+}
+
+// valueType is the type, "string", "number" or "bool", that the source fixes
+// for expr: a literal, a template, an arithmetic or comparing operation, a
+// function that returns one type, a variable of a declared primitive type,
+// or a local value or conditional that comes to one of those. It is "" when
+// the source does not fix the type, as for an attribute of a resource or an
+// element of a collection.
+func valueType(expr hclsyntax.Expression, locals map[string]hclsyntax.Expression, variables map[string]string, depth int) string {
+	if expr == nil || depth > 8 {
+		return ""
+	}
+	switch e := expr.(type) {
+	case *hclsyntax.LiteralValueExpr:
+		switch e.Val.Type() {
+		case cty.String:
+			return "string"
+		case cty.Number:
+			return "number"
+		case cty.Bool:
+			return "bool"
+		}
+	case *hclsyntax.TemplateExpr:
+		return "string"
+	case *hclsyntax.TemplateWrapExpr:
+		return valueType(e.Wrapped, locals, variables, depth+1)
+	case *hclsyntax.ParenthesesExpr:
+		return valueType(e.Expression, locals, variables, depth+1)
+	case *hclsyntax.BinaryOpExpr:
+		switch e.Op {
+		case hclsyntax.OpAdd, hclsyntax.OpSubtract, hclsyntax.OpMultiply, hclsyntax.OpDivide, hclsyntax.OpModulo:
+			return "number"
+		}
+		return "bool"
+	case *hclsyntax.ConditionalExpr:
+		if t := valueType(e.TrueResult, locals, variables, depth+1); t == valueType(e.FalseResult, locals, variables, depth+1) {
+			return t
+		}
+	case *hclsyntax.FunctionCallExpr:
+		switch e.Name {
+		case "tostring", "cidrhost", "format", "join", "lower", "upper", "trimspace":
+			return "string"
+		case "tonumber", "parseint", "floor", "ceil", "max", "min", "abs":
+			return "number"
+		}
+	case *hclsyntax.ScopeTraversalExpr:
+		if len(e.Traversal) != 2 {
+			return ""
+		}
+		step, isAttr := e.Traversal[1].(hcl.TraverseAttr)
+		switch {
+		case !isAttr:
+			return ""
+		case e.Traversal.RootName() == "local":
+			return valueType(locals[step.Name], locals, variables, depth+1)
+		case e.Traversal.RootName() == "var":
+			return variables[step.Name]
+		}
+	}
+	return ""
+}
+
+// TestSiteTunnelCheckFindsEachBreach: a pack that publishes siteTunnel
+// without its test, carries the test without the field, publishes other
+// fields, gives a field a value of another type, or is not named by the
+// interface document, fails; a pack with neither passes, and so does a pack
+// that publishes the entry and builds no resource of any given form.
+func TestSiteTunnelCheckFindsEachBreach(t *testing.T) {
+	registry := "locals {\n  tunnel_by_region = {\n    for c in local.region_keys : c => {\n      endpoint       = \"203.0.113.10\"\n      port           = 51820\n      gatewayAddress = \"10.20.1.10\"\n      tunnelAddress  = \"10.191.255.1\"\n      mtu            = local.tunnel_mtu\n    }\n  }\n  tunnel_mtu = 1420\n}\n\noutput \"network_registry\" {\n  value = jsonencode({ regions = [for c in local.region_keys : merge({ code = c }, { siteTunnel = local.tunnel_by_region[c] })] })\n}\n"
+	document := "### 2.3 The site tunnel (`siteTunnel`)\n"
+	cases := []struct {
+		name, main, document string
+		test                 bool
+		want                 string // "" = no problem; otherwise a part of the one problem
+	}{
+		{"publishes the site tunnel, carries its test and builds no resource of a given form", registry, document, true, ""},
+		{"offers no site tunnel", "resource \"example_rule\" \"peer\" {}\n", document, false, ""},
+		{"publishes the site tunnel without its test", registry, document, false, "does not exist"},
+		{"carries the test without the field", "resource \"example_rule\" \"peer\" {}\n", document, true, "no object of the module"},
+		{"publishes a field too few", strings.Replace(registry, "      tunnelAddress  = \"10.191.255.1\"\n", "", 1), document, true, "not exactly"},
+		{"publishes a field too many", strings.Replace(registry, "      port           = 51820\n", "      port           = 51820\n      peers          = []\n", 1), document, true, "not exactly"},
+		{"publishes a value that is no object", strings.Replace(registry, "{ siteTunnel = local.tunnel_by_region[c] }", "{ siteTunnel = c }", 1), document, true, "not an object"},
+		{"publishes the port as a string", strings.Replace(registry, "port           = 51820", "port           = \"51820\"", 1), document, true, "siteTunnel.port is a string, not a number"},
+		{"publishes the mtu from a variable of another type", strings.Replace(registry, "local.tunnel_mtu\n", "var.tunnel_mtu\n", 1) + "variable \"tunnel_mtu\" {\n  type = string\n}\n", document, true, "siteTunnel.mtu is a string, not a number"},
+		{"is not named by the interface document", registry, "| `regions[].meshEndpoint` | object | The mesh |\n", true, "does not name"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, "main.tf"), []byte(c.main), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if c.test {
+				if err := os.MkdirAll(filepath.Join(dir, "tests"), 0o750); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "tests", "site-tunnel.tftest.hcl"), []byte("run \"paired_region\" {\n  command = plan\n}\n"), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			m, ok, err := parseModule(dir)
+			if err != nil || !ok {
+				t.Fatalf("parseModule: ok %v, err %v", ok, err)
+			}
+			problems := checkSiteTunnel(m, []byte(c.document))
+			switch {
+			case c.want == "" && len(problems) != 0:
+				t.Errorf("want no problem, got %q", problems)
+			case c.want != "" && (len(problems) != 1 || !strings.Contains(problems[0], c.want)):
+				t.Errorf("want one problem with %q, got %q", c.want, problems)
+			}
+		})
+	}
+}
+
 // TestProviderPacks checks every pack below providersDir() against module
 // contract version 1.
 func TestProviderPacks(t *testing.T) {
@@ -1304,6 +1849,10 @@ func TestProviderPacks(t *testing.T) {
 		t.Fatalf("contract.json: version %q with %d variables, %d outputs and %d template inputs", contract.Version, len(contract.Variables), len(contract.Outputs), len(contract.TemplateInputs))
 	}
 	body, err := os.ReadFile(filepath.Clean(filepath.Join(dir, cloudprofile.ContractDir, "contract.tftest.body.hcl")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	notOfferedBody, err := os.ReadFile(filepath.Clean(filepath.Join(dir, cloudprofile.ContractDir, "not-offered.tftest.body.hcl")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1357,6 +1906,13 @@ func TestProviderPacks(t *testing.T) {
 			t.Run("boot data", func(t *testing.T) { report(t, checkBootData(m)) })
 			t.Run("no node port", func(t *testing.T) { report(t, checkNoNodePort(m)) })
 			t.Run("contract test", func(t *testing.T) { report(t, checkContractTest(m.dir, body)) })
+			t.Run("roles not offered", func(t *testing.T) {
+				roles, err := rolesNotOffered(m.dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				report(t, checkNotOfferedTest(m.dir, roles, notOfferedBody))
+			})
 			t.Run("seal", func(t *testing.T) {
 				problems, err := checkSeal(profile, m)
 				if err != nil {
@@ -1370,6 +1926,42 @@ func TestProviderPacks(t *testing.T) {
 			// provider-identity answers mint, rotate and revoke of any other
 			// adapter with exit code 4, and ownership-pivot then cannot install
 			// a key of the Sovereign's own.
+			t.Run("control plane needs node content", func(t *testing.T) {
+				if !profile.Spec.Bootstrap.ControlPlaneNeedsNodeContent {
+					return
+				}
+				dir, err := os.Getwd()
+				if err != nil {
+					t.Fatal(err)
+				}
+				for {
+					if _, err := os.Stat(filepath.Join(dir, "infra", "providers", name, "variables.tf")); err == nil {
+						dir = filepath.Join(dir, "infra", "providers", name)
+						break
+					}
+					parent := filepath.Dir(dir)
+					if parent == dir {
+						t.Fatalf("the module of %s cannot be found", name)
+					}
+					dir = parent
+				}
+				roles, err := rolesNotOffered(dir)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if slices.Contains(roles, "control-plane") {
+					t.Fatalf("spec.bootstrap.controlPlaneNeedsNodeContent is true, but pack.yaml does not offer the control plane")
+				}
+				vars, err := os.ReadFile(filepath.Join(dir, "variables.tf")) // #nosec G304 -- a file of a pack folder of the repository
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, v := range []string{"node_content_digest", "node_content_version"} {
+					if !strings.Contains(string(vars), "variable \""+v+"\"") {
+						t.Fatalf("spec.bootstrap.controlPlaneNeedsNodeContent is true, but the module does not declare the input %s", v)
+					}
+				}
+			})
 			t.Run("identity mode", func(t *testing.T) {
 				p, err := providers.Get(name)
 				if err != nil {
@@ -1497,6 +2089,18 @@ func TestProviderPacks(t *testing.T) {
 				}
 				report(t, problems)
 			})
+			// Rule 20: the peers of the Sovereign, one address each.
+			t.Run("peers", func(t *testing.T) {
+				report(t, checkPeers(m))
+			})
+			// Rule 21: the site tunnel to the regions of another pack.
+			t.Run("site tunnel", func(t *testing.T) {
+				document, err := os.ReadFile(filepath.Clean(filepath.Join(dir, "PROVIDER-INTERFACE.md")))
+				if err != nil {
+					t.Fatal(err)
+				}
+				report(t, checkSiteTunnel(m, document))
+			})
 		})
 	}
 }
@@ -1521,6 +2125,17 @@ type recordedAnswer struct {
 	Request string          `json:"request"`
 	Status  int             `json:"status"`
 	Body    json.RawMessage `json:"body"`
+}
+
+// text is the body to send: a body recorded as a JSON string is sent as the
+// text it holds (an answer that is not JSON, such as XML), any other body as
+// recorded.
+func (a recordedAnswer) text() string {
+	var s string
+	if err := json.Unmarshal(a.Body, &s); err == nil {
+		return s
+	}
+	return string(a.Body)
 }
 
 // readInventoryFixture reads and checks the fixture at path.
@@ -1596,7 +2211,7 @@ func (r *replay) RoundTrip(req *http.Request) (*http.Response, error) {
 	if a, ok := r.answers[key]; n == r.fail {
 		resp, err = r.failure()
 	} else if ok {
-		resp = recorded(a.Status, string(a.Body))
+		resp = recorded(a.Status, a.text())
 	} else {
 		return nil, fmt.Errorf("no recorded answer to %s", key)
 	}

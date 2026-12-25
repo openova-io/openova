@@ -41,6 +41,16 @@ on:
       - 'core/controllers/go.mod'
       - 'core/controllers/go.sum'
       - '.github/workflows/build-application-controller.yaml'
+      - 'docs/contracts/**'
+      - 'keys/release-cosign.pub'
+      - 'platform/stalwart-tenant/blueprint.yaml'
+      - 'platform/wordpress-tenant/blueprint.yaml'
+      - 'products/agenity/blueprint.yaml'
+      - 'products/catalyst/chart/crds/blueprint.yaml'
+      - 'products/catalyst/chart/crds/partnerclient.yaml'
+      - 'products/chargeback/internal/offerpub/testdata/published-default-offer.json'
+      - 'infra/providers/_shared/cloudinit-control-plane.tftpl'
+      - 'platform/plane-isolation/chart/values.yaml'
   workflow_dispatch:
 
 env:
@@ -78,8 +88,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-          cache-dependency-path: |
-            core/controllers/go.sum
+          cache: false
 
       - name: go vet
         working-directory: core/controllers

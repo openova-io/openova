@@ -9,7 +9,7 @@
  *         kinds=node,pod,deployment,statefulset,daemonset,
  *               replicaset,service,ingress,namespace,
  *               persistentvolumeclaim,persistentvolume,
- *               configmap,endpointslice,server.hcloud,volume.hcloud
+ *               configmap,endpointslice,gateway,httproute,networkpolicy
  *         &initialState=1
  *
  * Wire frame: `data: {cluster,kind,type,object,at}\n\n` per the SSE
@@ -64,9 +64,6 @@ export const GRAPH_K8S_KINDS = [
   'gateway',
   'httproute',
   'networkpolicy',
-  // Crossplane bridge — the cloud-side counterpart to PV via volume.hcloud
-  'server.hcloud',
-  'volume.hcloud',
 ] as const
 
 export type K8sKind = (typeof GRAPH_K8S_KINDS)[number]
@@ -150,8 +147,8 @@ export interface K8sObject {
  * doesn't collide, AND the SAME `{ns}/{name}` in two REGIONS doesn't
  * collide either (#5571).
  *
- * Cluster-scoped kinds (Namespace, Node, PV, server.hcloud,
- * volume.hcloud) use `{kind}:{name}@{cluster}` (empty namespace).
+ * Cluster-scoped kinds (Namespace, Node, PV) use
+ * `{kind}:{name}@{cluster}` (empty namespace).
  *
  * 🛑 The `@{cluster}` suffix is load-bearing (#5571). A 2-region
  * Sovereign runs the SAME chart in both regions, so a large share of
@@ -186,7 +183,7 @@ export interface UseK8sCacheStreamOptions {
 
 /**
  * Compose the composite snapshot key from raw coordinates. Empty
- * namespace for cluster-scoped kinds so PV / Node / server.hcloud all
+ * namespace for cluster-scoped kinds so PV / Node / Namespace all
  * key on `{kind}:{name}` cleanly.
  *
  * `cluster` is REQUIRED (#5571) — it is appended as a `@{cluster}`

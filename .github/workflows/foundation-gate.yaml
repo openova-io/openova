@@ -122,6 +122,9 @@ on:
       nodes_requested:
         description: "The nodes the deployment request asked for, per region id: <regionA>=6,<regionB>=6"
         default: ''
+      providers_requested:
+        description: "The provider the deployment request names, per region id: <regionA>=<provider>,<regionB>=<provider>. An installation in two clouds must state it; empty: every region must report the provider of the first."
+        default: ''
       capabilities:
         description: Further capability flags this environment has, comma separated. multi-region is always declared.
         default: ''
@@ -157,6 +160,9 @@ on:
       nodes_requested:
         type: string
         default: ''
+      providers_requested:
+        type: string
+        default: ''
       capabilities:
         type: string
         default: ''
@@ -166,6 +172,11 @@ on:
       discovery:
         type: boolean
         default: false
+      # The bound of the job live, in minutes. A caller whose runner kills the whole run at a limit (release-gate.yaml:
+      # 12 hours) passes less than the default, so that its own last job still runs.
+      live_minutes:
+        type: number
+        default: 1080
     outputs:
       result:
         description: The result of the record, PASS or FAIL; NOT-MEASURED when the discovery could not reach the Sovereign (no record), the hand-over chain was not complete (halted, failed or not ended; the record is not committed) or the run is a discovery run (the record is never committed); FAIL when no valid record was written
@@ -181,16 +192,20 @@ on:
         required: false
       RELEASE_WRITER_KEY:
         required: false
+      BASTION_HARBOR_ROBOT_TOKEN: # the job candidate's verify reads the origin's hosted project as the warmup's robot (read only)
+        required: false
+      OWNCI_REGISTRY_TOKEN: # the same verify reads the first-party images at ghcr.io with it on the own runner; empty on GitHub
+        required: false
   pull_request:
     paths:
       - 'tests/acceptance/sovereign/**'
       - 'scripts/acceptance-sovereign.sh'
       - 'scripts/acceptance-gate.py'
       - 'scripts/acceptance_record.py'
-      - 'scripts/intent-lock-report.py'
       - 'scripts/gate-run-outcome.py'
       - 'scripts/gate-outside-dial.py'
       - 'scripts/check-zero-change-plan.sh'
+      - 'tools/guards/cmd/zero-change-judge/**' # the judge of that script
       - 'scripts/gate-parent-job.sh'
       - '.github/workflows/foundation-gate.yaml'
       - 'products/catalyst/bootstrap/ui/e2e/gate/**'
@@ -222,6 +237,40 @@ on:
       - 'platform/network-policies/chart/**'
       - 'platform/crossplane-claims/chart/**'
       - 'platform/capability-probe/chart/**'
+      - 'clusters/_template/**'
+      - 'core/cmd/sovereign-ops/**'
+      - 'core/controllers/pkg/offer/default-offer.json'
+      - 'infra/providers/_contract/**'
+      - 'infra/providers/_shared/**'
+      - 'infra/providers/*/day2/objectbucket/**'
+      - 'infra/providers/*/day2/postgresinstance/outputs.tf'
+      - 'infra/providers/*/day2/postgresinstance/variables.tf'
+      # The suite's unit tests read the profiles of the packs (the local pack; the lifecycle in TestCLDG14Gate): a change to them must meet those tests.
+      - 'infra/providers/*/profile.yaml'
+      - 'platform/_capabilities/object-storage.yaml'
+      - 'platform/_capabilities/postgres.yaml'
+      - 'platform/cluster-classes/**'
+      - 'platform/secrets-lib/**'
+      - 'platform/self-sovereign-cutover/chart/templates/**'
+      - 'products/agents-service-management/evals/**'
+      - 'products/catalyst/bootstrap/api/**'
+      - 'products/catalyst/bootstrap/ui/e2e/**'
+      - 'products/catalyst/chart/templates/catalog-seed/blueprints.yaml'
+      - 'products/chargeback/internal/collector/focusfile/testdata/focus-1.0.csv'
+      - 'products/vm-migration/chart/Chart.yaml'
+      - 'products/vm-migration/deploy/helmrelease.yaml'
+      - 'scripts/check-live-node-encryption.sh'
+      - 'scripts/check-live-nodeports.sh'
+      - 'scripts/check-provider-contract.sh'
+      - 'scripts/check-provider-leaks.py'
+      - 'scripts/expected-bootstrap-deps.yaml'
+      - 'scripts/fetch-prometheusrule-crd.sh'
+      - 'scripts/local-pack.sh'
+      - 'scripts/secret-guard-baselines/secret-object-register.yaml'
+      - 'scripts/sso-zero-click-probe.mjs'
+      - 'scripts/standing-update.sh'
+      - 'tests/waf/corpus/**'
+      - 'tools/guards/**'
   merge_group:
   schedule:
     - cron: '0 23 * * *' # the nightly record (AIP-135), 03:00 in Muscat (UTC+4)
@@ -249,6 +298,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
+          cache: false
           go-version: '1.23'
       - name: Install OpenTofu (the start-up data test of INF-G03 runs it)
         uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
@@ -284,6 +334,7 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
+          cache: false
           go-version-file: tools/guards/go.mod
       - name: row map guard self-test (every rule can fail)
         run: cd tools/guards && go test -count=1 ./cmd/check-uat-row-map && go run ./cmd/check-uat-row-map --self-test
@@ -331,8 +382,16 @@ jobs:
         run: |
           set -e
           pip install --quiet pyyaml
-          sudo wget -q https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_amd64 -O /usr/local/bin/yq
-          sudo chmod +x /usr/local/bin/yq
+          # Called by a workflow that runs on the machine itself, beside workflows that start yq:
+          # the program is never written in place ("Text file busy"), only renamed into place,
+          # and only when the machine does not have this version.
+          if ! yq --version 2> /dev/null | grep -E ' v4\.45\.1$' > /dev/null; then
+            d="$RUNNER_TEMP/yq-tool"
+            mkdir -p "$d"
+            wget -qO "$d/yq" https://github.com/mikefarah/yq/releases/download/v4.45.1/yq_linux_amd64
+            sudo install -m 0755 "$d/yq" "/usr/local/bin/.yq.$$"
+            sudo mv -f "/usr/local/bin/.yq.$$" /usr/local/bin/yq
+          fi
           yq --version
           helm version --short
       # verify runs the coherence check, whose check 5 reads the origin's hosted project as the
@@ -342,6 +401,10 @@ jobs:
         id: verify
         env:
           GH_TOKEN: ${{ github.token }}
+          # Check 5 also reads first-party images at ghcr.io: on the own runner GH_TOKEN is the API
+          # token, which cannot read a package, so the read has the registry's own login.
+          GHCR_USER: ${{ github.actor }}
+          GHCR_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN || github.token }}
           ORIGIN_USER: 'robot$openova-warmup'
           ORIGIN_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
           CANDIDATE_ID: ${{ inputs.candidate_id }}
@@ -506,7 +569,13 @@ jobs:
     environment: gate
     env:
       GATE_DISCOVERY: ${{ inputs.discovery == true }}
-    timeout-minutes: 330
+    # 330 minutes for the wait of the hand-over chain, the suite and the steps after it, plus 750 for
+    # the worst case of gate check SOV-G15, the child walk, from its own budgets (check_child_walk.go,
+    # two regions): 45 for mothership mode, 40 for the egress policy and its probe, 240 until the child
+    # is Independent, 10 for the checks on the child, 70 for the install, 45 for the node pool and 300
+    # for the cleanup. A machine hosted by GitHub ends any job after 6 hours, whatever this says. A caller may bound it
+    # lower (the input live_minutes; release-gate.yaml passes 540, which leaves less than that worst case of SOV-G15).
+    timeout-minutes: ${{ inputs.live_minutes || 1080 }}
     concurrency: # one live run per Sovereign: two would move the same Primary under each other
       group: foundation-gate-${{ inputs.env || github.event_name == 'schedule' && vars.GATE_NIGHTLY_ENV || '' }}
       cancel-in-progress: false
@@ -526,6 +595,7 @@ jobs:
           persist-credentials: false
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
+          cache: false
           go-version: '1.23'
       - uses: azure/setup-kubectl@776406bce94f63e41d621b960d78ee25c8b76ede # v4.0.1
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
@@ -593,8 +663,13 @@ jobs:
           ACCEPT_PREVIOUS_WIPE_ORPHANS: ${{ inputs.previous_wipe_orphans }}
           ACCEPT_PREFLIGHT: ${{ inputs.preflight }}
           ACCEPT_NODES_REQUESTED: ${{ inputs.nodes_requested }}
+          ACCEPT_PROVIDERS_REQUESTED: ${{ inputs.providers_requested }}
           ACCEPT_API_PORT_OUTSIDE: ${{ needs.outside.outputs.outcome }}
           ACCEPT_PEER_PORTS_OUTSIDE: ${{ needs.outside.outputs.peer }}
+          # The body of the request for the child of gate check SOV-G15. The path is relative to the
+          # checkout of the commit under test, where the suite runs in both executions; the Job on the
+          # parent gets every ACCEPT_* but the listed paths (scripts/gate-parent-job.sh).
+          ACCEPT_CHILD_REQUEST: tests/acceptance/sovereign/fixtures/child-request.json
           MORE_CAPABILITIES: ${{ github.event_name == 'schedule' && 'model-simulation' || inputs.capabilities }}
           ENV_LABEL: ${{ env.GATE_ENV }}
           EXECUTION: ${{ steps.mode.outputs.execution }}

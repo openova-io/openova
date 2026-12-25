@@ -1,0 +1,246 @@
+# Build the node-content artifact: the files a Sovereign node carries on its disk so that its
+# first boot fetches nothing (infra/node-content/manifest.yaml holds the pinned inputs,
+# infra/node-content/Containerfile the assembly).
+#
+# Every run builds the artifact TWICE from nothing (no cache) and compares the two digests: a
+# difference fails the run, so an input or a build step that is not reproducible is caught
+# before anything is published. The first-boot program is built from the tree of the run
+# (core/cmd/sovereign-ops), so a build reads only public sources and needs no secret: a
+# pull-request run builds and compares, publishes nothing and is given no secret. Only on
+# main the registry login runs, the second build is pushed, signed through the shared signing
+# action, and its digest and the content version it built (contentVersion of the manifest) are
+# recorded as the values provisioner.nodeContentDigest and provisioner.nodeContentVersion of the
+# parent's chart (products/catalyst/chart/values.yaml) on the pending-release branch, the way
+# catalyst-build.yaml records the API's image tag there; the release cut applies them, and the
+# API passes them to every deployment as the module inputs node_content_digest and
+# node_content_version.
+name: Build node-content
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'infra/node-content/**'
+      - '.github/workflows/build-node-content.yaml'
+      # The first-boot program the artifact carries, and the module files and shared
+      # packages it builds from (the Containerfile copies the same ones).
+      - 'core/cmd/sovereign-ops/**'
+      - 'core/controllers/go.mod'
+      - 'core/controllers/go.sum'
+      - 'core/controllers/pkg/**'
+      # The sources of the first-boot defaults (manifest.yaml firstbootDefaults): the
+      # provisioner, the Terraform files of every pack in the packs' folder, and the
+      # variables schema.
+      - 'products/catalyst/bootstrap/api/internal/provisioner/provisioner.go'
+      - 'infra/providers/**/*.tf'
+      - 'core/controllers/pkg/upstream/contract/c5-upstream-variables.schema.json'
+  pull_request:
+    paths:
+      - 'infra/node-content/**'
+      - '.github/workflows/build-node-content.yaml'
+      - 'core/cmd/sovereign-ops/**'
+      - 'core/controllers/go.mod'
+      - 'core/controllers/go.sum'
+      - 'core/controllers/pkg/**'
+      - 'products/catalyst/bootstrap/api/internal/provisioner/provisioner.go'
+      - 'infra/providers/**/*.tf'
+      - 'core/controllers/pkg/upstream/contract/c5-upstream-variables.schema.json'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/openova-io/openova/node-content
+  # The time of the image config and of every file in its layer (rewrite-timestamp).
+  SOURCE_DATE_EPOCH: "0"
+
+jobs:
+  build:
+    name: Build twice, compare, publish on main
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      # The manifest and the Containerfile carry the same values: every input URL and sha256,
+      # the content version, the fetch image and the program's source and builder image. A
+      # value in one and not in the other fails here, before a build.
+      - name: Check the manifest and the Containerfile agree
+        run: |
+          set -euo pipefail
+          m=infra/node-content/manifest.yaml
+          c=infra/node-content/Containerfile
+          fail=0
+          inputs="$(grep -c '^  - name: ' "$m")"
+          values=0
+          for v in $(grep -E '^    (url|sha256): ' "$m" | sed -E 's/^    (url|sha256): //'); do
+            values=$((values + 1))
+            if ! grep -qF -- "$v" "$c"; then
+              echo "::error file=$c::$v is in $m and not in $c"
+              fail=1
+            fi
+          done
+          if [ "$values" != $((inputs * 2)) ]; then
+            echo "::error file=$m::$inputs inputs but $values url and sha256 values"
+            fail=1
+          fi
+          wgets="$(grep -c 'wget -q -O ' "$c")"
+          sums="$(grep -cE '^      [0-9a-f]{64} ' "$c")"
+          if [ "$wgets" != "$inputs" ] || [ "$sums" != "$inputs" ]; then
+            echo "::error file=$c::$inputs inputs in $m, $wgets downloads and $sums checksums in $c"
+            fail=1
+          fi
+          version="$(sed -n -E 's/^contentVersion: //p' "$m")"
+          fetch="$(sed -n -E 's/^fetchImage: //p' "$m")"
+          source="$(sed -n -E '/^program:/,/^[a-z]/s/^  source: //p' "$m")"
+          builder="$(sed -n -E '/^program:/,/^[a-z]/s/^  builderImage: //p' "$m")"
+          grep -qF "echo ${version} > /out/etc/node-content/version" "$c" || { echo "::error file=$c::content version ${version} is not the version file"; fail=1; }
+          grep -qF "org.opencontainers.image.version=\"${version}\"" "$c" || { echo "::error file=$c::content version ${version} is not the version label"; fail=1; }
+          grep -qx "FROM ${fetch} AS assemble" "$c" || { echo "::error file=$c::the fetch image is not ${fetch}"; fail=1; }
+          for image in "${fetch}" "${builder}"; do
+            grep -qE '@sha256:[0-9a-f]{64}$' <<< "${image}" || { echo "::error file=$m::${image:-an image} is not pinned by digest"; fail=1; }
+          done
+          grep -qx "FROM ${builder} AS program" "$c" || { echo "::error file=$c::the program's builder image is not ${builder}"; fail=1; }
+          grep -qx "WORKDIR /src/${source}" "$c" || { echo "::error file=$c::the program is not built from ${source}"; fail=1; }
+          test -f "${source}/go.mod" || { echo "::error file=$m::${source:-the program source} has no go.mod in this tree"; fail=1; }
+          grep -qx "  image: ${IMAGE}" "$m" || { echo "::error file=$m::the artifact image is not ${IMAGE}"; fail=1; }
+          defaults="$(sed -n -E '/^firstbootDefaults:/,/^[a-z]/s/^  path: //p' "$m")"
+          grep -qx "COPY --from=program /out/firstboot-defaults.json /out${defaults}" "$c" || { echo "::error file=$c::the defaults file is not ${defaults:-the path of the manifest}"; fail=1; }
+          # A source that ends in "/" is a folder (the packs'): copied whole, and its Terraform
+          # files trigger this workflow.
+          n=0
+          while IFS= read -r s; do
+            n=$((n + 1))
+            if [ "${s%/}" != "$s" ]; then
+              copy="COPY ${s} /src/${s}" trigger="- '${s}**/*.tf'"
+            else
+              copy="COPY ${s} /src/$(dirname "$s")/" trigger="- '${s}'"
+            fi
+            grep -qx -- "$copy" "$c" || { echo "::error file=$c::the defaults source ${s} is not copied"; fail=1; }
+            grep -qF -- "$trigger" .github/workflows/build-node-content.yaml || { echo "::error::the defaults source ${s} does not trigger this workflow"; fail=1; }
+          done < <(sed -n -E '/^firstbootDefaults:/,/^[a-z]/{/^  sources:/,/^  [a-z]/s/^    - //p}' "$m")
+          test "$n" -gt 0 || { echo "::error file=$m::firstbootDefaults lists no sources"; fail=1; }
+          test "$fail" = 0
+          echo "manifest and Containerfile agree: ${inputs} inputs, content ${version}, program built from ${source} in ${builder}"
+
+      - name: Compute short SHA
+        id: vars
+        run: echo "sha_short=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+
+      # The builds read public sources only; the login serves the push on main alone.
+      - name: Login to GHCR (main only)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      # The build context is the checkout: the Containerfile takes the program's sources from
+      # it and nothing else.
+      - name: Build twice and compare the digests
+        id: build
+        env:
+          TAG: ${{ steps.vars.outputs.sha_short }}
+          PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+        run: |
+          set -euo pipefail
+          build() {
+            start="$(date +%s)"
+            docker buildx build --no-cache --pull --platform linux/amd64 \
+              --provenance=false --sbom=false \
+              --file infra/node-content/Containerfile \
+              --output "type=image,name=${IMAGE}:${TAG},push=$2,oci-mediatypes=true,rewrite-timestamp=true" \
+              --metadata-file "$RUNNER_TEMP/$1.json" \
+              "${GITHUB_WORKSPACE}"
+            echo "build $1 took $(( $(date +%s) - start ))s"
+            jq -r '."containerimage.digest"' "$RUNNER_TEMP/$1.json"
+          }
+          build first false
+          build second "${PUBLISH}"
+          first="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/first.json")"
+          second="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/second.json")"
+          grep -qxE 'sha256:[0-9a-f]{64}' <<< "${first}"
+          if [ "${first}" != "${second}" ]; then
+            echo "::error::the two builds differ: ${first} and ${second}; the artifact is not reproducible"
+            exit 1
+          fi
+          echo "digest=${second}" >> "$GITHUB_OUTPUT"
+          echo "both builds are ${second}"
+
+      # The artifact's defaults file holds exactly the constants of the parent, with the
+      # values of the tree of the run: the program the artifact carries checks the file the
+      # artifact carries against this checkout. The build reads public sources only.
+      - name: Check the artifact's defaults against the repository
+        run: |
+          set -euo pipefail
+          docker buildx build --platform linux/amd64 --provenance=false --sbom=false \
+            --file infra/node-content/Containerfile \
+            --output "type=local,dest=${RUNNER_TEMP}/content" \
+            "${GITHUB_WORKSPACE}"
+          "${RUNNER_TEMP}/content/usr/local/bin/sovereign-ops" firstboot defaults \
+            --repo "${GITHUB_WORKSPACE}" \
+            --check "${RUNNER_TEMP}/content/etc/node-content/firstboot-defaults.json"
+          (cd "${RUNNER_TEMP}/content" && sha256sum -c --quiet usr/local/share/node-content/SHA256SUMS)
+
+      - name: Sign and attest the artifact
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE }}
+          digest: ${{ steps.build.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+
+      # The parent's chart holds exactly one nodeContentDigest and one nodeContentVersion line;
+      # the digest of the signed artifact and the contentVersion of the manifest (the one source
+      # of the version) replace them, together.
+      - name: Record the artifact digest in the manifest
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          m=infra/node-content/manifest.yaml
+          f=products/catalyst/chart/values.yaml
+          test "$(grep -c '^contentVersion: ' "$m")" = 1
+          VERSION="$(sed -n -E 's/^contentVersion: *"?([^"]*)"? *$/\1/p' "$m")"
+          test -n "${VERSION}"
+          test "$(grep -c '^  nodeContentDigest: ' "$f")" = 1
+          test "$(grep -c '^  nodeContentVersion: ' "$f")" = 1
+          sed -i -E "s|^  nodeContentDigest: .*\$|  nodeContentDigest: \"${DIGEST}\"|" "$f"
+          sed -i -E "s|^  nodeContentVersion: .*\$|  nodeContentVersion: \"${VERSION}\"|" "$f"
+          grep -qx "  nodeContentDigest: \"${DIGEST}\"" "$f"
+          grep -qx "  nodeContentVersion: \"${VERSION}\"" "$f"
+          git diff -- "$f"
+
+      - name: Push the artifact pin
+        id: deploy_commit
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/deploy-bump
+        with:
+          paths: products/catalyst/chart/values.yaml
+          commit-message: "deploy: pin node-content artifact ${{ steps.build.outputs.digest }} (built from ${{ steps.vars.outputs.sha_short }})"
+          release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
+
+      - name: Summary
+        if: always()
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAG: ${{ steps.vars.outputs.sha_short }}
+          PUSHED: ${{ steps.deploy_commit.outputs.pushed }}
+        run: |
+          {
+            echo "## node-content"
+            echo "- image: \`${IMAGE}\`"
+            echo "- digest of both builds: \`${DIGEST:-none}\`"
+            echo "- program: built from core/cmd/sovereign-ops at \`${TAG:-unknown}\`"
+            echo "- pin pushed: ${PUSHED:-no}"
+          } >> "$GITHUB_STEP_SUMMARY"

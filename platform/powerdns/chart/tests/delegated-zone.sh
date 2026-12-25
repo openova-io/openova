@@ -14,7 +14,9 @@
 # referral until 30 s before the Job's deadline, counted from the Job's start,
 # and fails without it (kit slot 49 depends on this release, so no
 # certificate is asked for before the delegation); on an upgrade it reads it
-# once and goes on. Every other issuer keeps the central path.
+# once and goes on. Every other issuer keeps the central path. With two or
+# more regions this Job, which Helm waits for, waits for no other region: the
+# ordinary Jobs powerdns-zone-writer and powerdns-zone-replica do.
 #
 # Cases:
 #   D1 the default render holds no delegated zone (no SOVEREIGN_ZONE).
@@ -38,16 +40,23 @@
 #   D7 a zone that exists: its NS set is written again.
 #   D8 a Job that started 100 s before a deadline of 60 s: the script fails
 #      at once with its reason, because the wait counts from the Job's start.
-#   D9 two regions, the writer (the registry's first region): the transfer
-#      key is the store entry zone-transfer-key, read as a file the CSI driver
-#      mounts (no sha256sum in the Job); each zone an unsigned Master with
-#      that key, updates signed with it, and the apex and *.<zone> a LUA
-#      record over the edges in region order.
-#   D10 two regions, a secondary: the same mounted key; each zone a Slave of
-#      the writer's address on port 53, the same update metadata, retrieved
-#      at once.
-#   D11 a secondary rendered before the network registry exists skips its
-#      zones and ends well.
+#   D9 two regions, the writer (the registry's first region): the hook Job
+#      mounts no transfer key and makes each zone an unsigned Master; the Job
+#      powerdns-zone-writer, no hook, reads the key, the store entry
+#      zone-transfer-key, as a file the CSI driver mounts (no sha256sum in the
+#      Job) and gives it to each zone, updates signed with it. The apex and
+#      *.<zone> are a LUA record over the edges in region order.
+#   D10 two regions, a secondary whose render knows the registry: its hook Job
+#      mounts no key and touches no zone; the Job powerdns-zone-replica, no
+#      hook, has the same mounted key and holds each zone as a Slave of the
+#      writer's edge address, the one that serves port 53, on that port, the
+#      same update metadata, retrieved at once.
+#      D9 and D10 also: the key of the certificate challenges (store entry
+#      acme-solver-key) is a second mounted file of both Jobs; each installs
+#      it and each zone accepts updates signed with it, transfers still only
+#      with the other key. It reaches the namespace cert-manager as a Secret.
+#   D11 a secondary rendered before the network registry exists: its hook Job
+#      mounts no key, touches no zone and ends well (D18 holds the zones).
 #   D12 one region listed renders the Job as before.
 #   D13 two regions, the writer: bao-<region>.<zone> is an A record of that
 #      region's own edge address, one per region (SEC-252, the name OpenBao
@@ -63,6 +72,24 @@
 #      the most specific zone that holds it, as ifportup over the edges of its
 #      regions in its order; an item with one known edge is not written; a
 #      name no zone here holds is skipped; a secondary writes none.
+#   D17 the writer of two regions rendered before the network registry exists:
+#      the hook Job writes no bao-<region>.<zone> and does not wait (Helm
+#      waits for a hook); the Job powerdns-region-names, no hook, waits for
+#      the ConfigMap of the registry and writes both names on its arrival. It
+#      waits on while the registry holds fewer edge addresses than regions. It
+#      may read that one ConfigMap. No such Job in a secondary, with one
+#      region, or when the registry is a value.
+#   D18 a secondary rendered before the network registry exists: the Job
+#      powerdns-zone-replica, no hook, waits for the ConfigMap of the registry
+#      and then holds each zone as D10 does. It waits on while an edge address
+#      is missing and does a failed pass again. No such Job in the writer or
+#      with one region.
+#   D19 an install of two regions, the writer: the hook Job ends well while
+#      the parent does not delegate the zone; the Job powerdns-zone-writer
+#      waits for the delegation without a deadline and writes the glue of
+#      both name servers. No such Job in a secondary or with one region.
+#   D20 a secondary says that every zone is held only once its own name server
+#      knows the serial of each; until then it waits and says for which zone.
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -153,9 +180,23 @@ done
 case "$url" in
   https://kubernetes.default.svc/apis/batch/v1/namespaces/powerdns/jobs/powerdns-zone-bootstrap)
     printf '{"kind":"Job","status":{"startTime":"%s","active":1}}' "$FAKE_JOB_START"; exit 0 ;;
+  https://kubernetes.default.svc/api/v1/namespaces/flux-system/configmaps/sovereign-network-registry)
+    # The registry arrives after $FAKE_LATE reads; each read is a line of $FAKE_READS.
+    echo read >> "$FAKE_READS"
+    if [ "$(wc -l < "$FAKE_READS")" -le "$FAKE_LATE" ]; then echo '{"kind":"Status","code":404}' > "$out"; printf 404
+    else cat "$FAKE_REGISTRY" > "$out"; printf 200; fi
+    exit 0 ;;
 esac
 echo "$method $url $data" >> "$FAKE_CALLS"
 [ -z "$out" ] || echo '{}' > "$out"
+case "$url" in
+  *"?rrsets=false")
+    # A zone whose transfer is only asked for has the serial 0: so it is for
+    # the first $FAKE_ARRIVES looks.
+    n=2026010101
+    [ "$(grep -c 'rrsets=false' "$FAKE_CALLS")" -gt "${FAKE_ARRIVES:-0}" ] || n=0
+    printf '{"edited_serial":7,"kind":"Slave","notified_serial":5,"serial":%s}' "$n" > "$out" ;;
+esac
 for z in ${FAKE_NOZONE:-}; do
   case "$url" in */zones/"$z".) printf 404; exit 0 ;; esac
 done
@@ -194,6 +235,20 @@ reply() {
   { bytes $((n / 256)) $((n % 256)); cat "$tmp/msg"; } > "$tmp/reply"
 }
 
+# reply2: the referral for t1.sov.test with the NS ns1 and ns2 and both glue.
+reply2() {
+  {
+    bytes 83 16 128 0 0 1 0 0 0 2 0 2
+    dname t1.sov.test; bytes 0 2 0 1
+    bytes 192 12 0 2 0 1 0 0 1 44 0 17; dname ns1.t1.sov.test
+    bytes 192 12 0 2 0 1 0 0 1 44 0 17; dname ns2.t1.sov.test
+    bytes 192 41 0 1 0 1 0 0 1 44 0 4 203 0 113 1
+    bytes 192 70 0 1 0 1 0 0 1 44 0 4 203 0 113 2
+  } > "$tmp/msg"
+  local n; n=$(wc -c < "$tmp/msg")
+  { bytes $((n / 256)) $((n % 256)); cat "$tmp/msg"; } > "$tmp/reply"
+}
+
 script() { # the Job's script of render $1, its /tmp files moved into the test folder
   yq "$job | .spec.template.spec.containers[0].command[2]" "$1" | sed "s#/tmp/#$tmp/#g" > "$tmp/job.sh"
 }
@@ -208,7 +263,7 @@ run() {
   # shellcheck disable=SC2086
   timeout 25 env -i PATH="$tmp/bin:$PATH" HOME="$tmp" FAKE_CALLS="$tmp/calls" FAKE_QUERY="$tmp/query" FAKE_REPLY="$tmp/reply" FAKE_CREATE="${2:-201}" \
     FAKE_JOB_START="${JOB_START:-$(date -u +%Y-%m-%dT%H:%M:%SZ)}" FAKE_NOZONE="${NOZONE:-}" GEO_RECORDS="$(envof "$1" GEO_RECORDS)" \
-    $env TSIG_KEY_FILE="$tmp/tsig-key" POWERDNS_API=http://powerdns:8081 POWERDNS_API_KEY=k JOB_DEADLINE_SECONDS="${DEADLINE:-31}" sh "$tmp/job.sh" > "$tmp/out" 2>&1
+    $env TSIG_KEY_FILE="$tmp/tsig-key" CHALLENGE_KEY_FILE="$tmp/solver-key" POWERDNS_API=http://powerdns:8081 POWERDNS_API_KEY=k JOB_DEADLINE_SECONDS="${DEADLINE:-31}" sh "$tmp/job.sh" > "$tmp/out" 2>&1
 }
 
 # D4
@@ -266,74 +321,137 @@ multi --set regions.role=secondary --set regions.self=b > "$tmp/lonely.yaml"
 # The transfer key as the CSI driver mounts it: the store entry's value, a file.
 tk=TransferKeyOfTheStore0123456789abcdefghijklmnopqrstuvwxyzABCDEF
 printf '%s' "$tk" > "$tmp/tsig-key"
+# The challenge key, the same way.
+ck=ChallengeKeyOfTheStore0123456789abcdefghijklmnopqrstuvwxyzABCDE
+printf '%s' "$ck" > "$tmp/solver-key"
 spc='select(.kind == "SecretProviderClass" and .metadata.name == "powerdns-zone-transfer")'
-mounted() { # mounted <render> <D>: the Job reads the key as a mounted store file, never derives one
-  [ "$(yq "$job | .spec.template.spec.volumes[] | select(.name == \"zone-transfer\") | .csi.driver + \" \" + .csi.volumeAttributes.secretProviderClass" "$1")" = "secrets-store.csi.k8s.io powerdns-zone-transfer" ] \
+ces='select(.kind == "ExternalSecret" and .metadata.name == "acme-solver-key")'
+cpush='select(.kind == "PushSecret" and .metadata.name == "acme-solver-key-e1")'
+# The ordinary Job of a region of two or more: no hook, no deadline.
+peerjob='select(.kind == "Job" and (.metadata.name | test("^powerdns-zone-(writer|replica)-")))'
+peerenv() { yq "$peerjob | .spec.template.spec.containers[0].env[] | select(.name == \"$2\") | .value" "$1"; }
+answer() { printf '{"kind":"ConfigMap","metadata":{"managedFields":[{"fieldsV1":{"f:data":{"f:NETWORK_REGISTRY_JSON":{}}}}]},"data":{"NETWORK_REGISTRY_JSON":"%s"}}\n' "$(sed 's/"/\\"/g' "$1")" > "$tmp/registry-answer"; }
+# peer <render> <seconds>: runs the script of that Job with its env. $LATE reads
+# find no registry, $ARRIVES looks no zone; $CREATE is the answer to a POST.
+peer() {
+  local env
+  : > "$tmp/calls"; : > "$tmp/reads"
+  yq "$peerjob | .spec.template.spec.containers[0].command[2]" "$1" | sed "s#/tmp/#$tmp/#g" > "$tmp/peer.sh"
+  [ -s "$tmp/peer.sh" ] || fail "$1 has no Job powerdns-zone-writer or powerdns-zone-replica"
+  mapfile -t env < <(yq "$peerjob | .spec.template.spec.containers[0].env[] | select(.value != null) | .name + \"=\" + .value" "$1")
+  timeout "$2" env -i PATH="$tmp/bin:$PATH" FAKE_CALLS="$tmp/calls" FAKE_READS="$tmp/reads" FAKE_LATE="${LATE:-0}" FAKE_REGISTRY="$tmp/registry-answer" \
+    FAKE_CREATE="${CREATE:-201}" FAKE_ARRIVES="${ARRIVES:-0}" FAKE_QUERY="$tmp/query" FAKE_REPLY="$tmp/reply" \
+    "${env[@]}" TSIG_KEY_FILE="$tmp/tsig-key" CHALLENGE_KEY_FILE="$tmp/solver-key" POWERDNS_API=http://powerdns:8081 POWERDNS_API_KEY=k sh "$tmp/peer.sh" > "$tmp/out" 2>&1
+}
+nokey() { # nokey <render> <D>: the hook Job, which Helm waits for, needs no transfer key
+  [ -z "$(yq "$job | .spec.template.spec.volumes[] | select(.name == \"zone-transfer\") | .name" "$1")" ] \
+    && [ -z "$(yq "$job | .spec.template.spec.containers[0].volumeMounts[] | select(.name == \"zone-transfer\") | .name" "$1")" ] \
+    && [ -z "$(envof "$1" TSIG_KEY_FILE)" ] \
+    || fail "$2: the hook Job, which Helm waits for, waits for the transfer key at its mount"
+}
+mounted() { # mounted <render> <D>: the ordinary Job reads the key as a mounted store file, never derives one
+  [ "$(yq "$peerjob | .metadata.annotations[\"helm.sh/hook\"]" "$1") $(yq "$peerjob | .spec.activeDeadlineSeconds" "$1")" = "null null" ] \
+    || fail "$2: the Job that needs another region is missing, a hook or has a deadline"
+  [ "$(yq "$peerjob | .spec.template.spec.volumes[] | select(.name == \"zone-transfer\") | .csi.driver + \" \" + .csi.volumeAttributes.secretProviderClass" "$1")" = "secrets-store.csi.k8s.io powerdns-zone-transfer" ] \
     || fail "$2: the Job has no CSI volume of SecretProviderClass powerdns-zone-transfer"
-  [ "$(yq "$job | .spec.template.spec.containers[0].volumeMounts[] | select(.name == \"zone-transfer\") | .mountPath" "$1")" = /var/run/secrets/zone-transfer ] \
+  [ "$(yq "$peerjob | .spec.template.spec.containers[0].volumeMounts[] | select(.name == \"zone-transfer\") | .mountPath" "$1")" = /var/run/secrets/zone-transfer ] \
     || fail "$2: the volume zone-transfer is not mounted at /var/run/secrets/zone-transfer"
-  [ "$(envof "$1" TSIG_KEY_FILE)" = /var/run/secrets/zone-transfer/key ] || fail "$2: TSIG_KEY_FILE is '$(envof "$1" TSIG_KEY_FILE)'"
+  [ "$(peerenv "$1" TSIG_KEY_FILE)" = /var/run/secrets/zone-transfer/key ] || fail "$2: TSIG_KEY_FILE is '$(peerenv "$1" TSIG_KEY_FILE)'"
   [ "$(yq "$spc | .spec.parameters.objects" "$1" | yq '.[0].objectName + " " + .[0].secretPath + " " + .[0].secretKey')" = "key mounted/data/powerdns/sa/powerdns-zone-bootstrap/zone-transfer-key/e1 password" ] \
     || fail "$2: the SecretProviderClass does not read the store entry zone-transfer-key: $(yq "$spc | .spec.parameters.objects" "$1")"
-  [ "$(yq "$job" "$1" | grep -c sha256sum)" = 0 ] || fail "$2: the Job computes a key with sha256sum: $(yq "$job" "$1" | grep sha256sum)"
+  [ "$(peerenv "$1" CHALLENGE_KEY_NAME) $(peerenv "$1" CHALLENGE_KEY_FILE)" = "acme-challenge /var/run/secrets/zone-transfer/challenge" ] \
+    || fail "$2: the challenge key's name and file are '$(peerenv "$1" CHALLENGE_KEY_NAME) $(peerenv "$1" CHALLENGE_KEY_FILE)'"
+  [ "$(yq "$spc | .spec.parameters.objects" "$1" | yq '.[1].objectName + " " + .[1].secretPath + " " + .[1].secretKey')" = "challenge mounted/data/powerdns/sa/powerdns-zone-bootstrap/acme-solver-key/e1 password" ] \
+    || fail "$2: the SecretProviderClass does not read the store entry acme-solver-key: $(yq "$spc | .spec.parameters.objects" "$1")"
+  # The issuer of a region that does not write the zone signs with the Secret
+  # of the same name in the namespace cert-manager.
+  [ "$(yq "$ces | .spec.target.name + \" \" + .spec.data[0].remoteRef.key + \" \" + .spec.target.template.data.password + \" \" + .spec.target.template.metadata.annotations[\"reflector.v1.k8s.emberstack.com/reflection-auto-namespaces\"]" "$1")" = 'acme-solver-key openova/apps/powerdns/acme-solver-key/e1 {{ .password }} cert-manager' ] \
+    || fail "$2: no ExternalSecret acme-solver-key whose Secret is copied into the namespace cert-manager: $(yq "$ces | .spec" "$1")"
+  grep -qF 'powerdns/sa/powerdns-zone-bootstrap/acme-solver-key/e1 ' "$1" || fail "$2: no birth Job writes the mounted copy of acme-solver-key"
+  [ "$(yq "$peerjob" "$1" | grep -c sha256sum)" = 0 ] || fail "$2: the Job computes a key with sha256sum: $(yq "$peerjob" "$1" | grep sha256sum)"
 }
 api=http://powerdns:8081/api/v1/servers/localhost
 has() { grep -qxF "$1" "$tmp/calls" || fail "$2: no call '$1' in: $(cat "$tmp/calls")"; }
 replicated() { # replicated <zone> <D>: the three metadata of updates
-  has "PUT $api/zones/$1/metadata/TSIG-ALLOW-DNSUPDATE {\"kind\":\"TSIG-ALLOW-DNSUPDATE\",\"metadata\":[\"zone-transfer\"]}" "$2"
+  has "PUT $api/zones/$1/metadata/TSIG-ALLOW-DNSUPDATE {\"kind\":\"TSIG-ALLOW-DNSUPDATE\",\"metadata\":[\"zone-transfer\",\"acme-challenge\"]}" "$2"
   has "PUT $api/zones/$1/metadata/NOTIFY-DNSUPDATE {\"kind\":\"NOTIFY-DNSUPDATE\",\"metadata\":[\"1\"]}" "$2"
   has "PUT $api/zones/$1/metadata/ALLOW-DNSUPDATE-FROM {\"kind\":\"ALLOW-DNSUPDATE-FROM\",\"metadata\":[\"10.0.0.0/8\",\"172.16.0.0/12\",\"192.168.0.0/16\"]}" "$2"
 }
 
 # D9
-reply 128 yes
-[ "$(envof "$tmp/writer.yaml" NAME_SERVER_COUNT) $(envof "$tmp/writer.yaml" ZONE_ROLE) $(envof "$tmp/writer.yaml" WRITER_ADDRESS)" = "2 writer 10.1.0.5" ] \
-  || fail "D9 the writer's env: $(envof "$tmp/writer.yaml" NAME_SERVER_COUNT) $(envof "$tmp/writer.yaml" ZONE_ROLE) $(envof "$tmp/writer.yaml" WRITER_ADDRESS)"
+reply2
+[ "$(envof "$tmp/writer.yaml" NAME_SERVER_COUNT) $(peerenv "$tmp/writer.yaml" NAME_SERVER_COUNT) $(peerenv "$tmp/writer.yaml" ZONE_ROLE)" = "2 2 writer" ] \
+  || fail "D9 the writer's env: $(envof "$tmp/writer.yaml" NAME_SERVER_COUNT) $(peerenv "$tmp/writer.yaml" NAME_SERVER_COUNT) $(peerenv "$tmp/writer.yaml" ZONE_ROLE)"
+nokey "$tmp/writer.yaml" D9
 mounted "$tmp/writer.yaml" D9
 grep -qF 'powerdns/sa/powerdns-zone-bootstrap/zone-transfer-key/e1 64 0 - all' "$tmp/writer.yaml" \
-  && grep -qF '{name: PEERS, value: "b=http://openbao-b.openbao.svc.cluster.local:8200"}' "$tmp/writer.yaml" \
+  && grep -qF '{name: PEERS, value: "b=https://openbao-b.openbao.svc.cluster.local:8202"}' "$tmp/writer.yaml" \
   || fail "D9 the primary's birth does not write the random zone-transfer-key into its own store and region b's"
 run "$tmp/writer.yaml" || fail "D9 the writer's script failed: $(tail -5 "$tmp/out")"
-has "POST $api/tsigkeys {\"name\":\"zone-transfer\",\"algorithm\":\"hmac-sha256\",\"key\":\"$tk\"}" D9
-has "PUT $api/tsigkeys/zone-transfer. {\"name\":\"zone-transfer\",\"algorithm\":\"hmac-sha256\",\"key\":\"$tk\"}" D9
+grep -q -e tsigkeys -e tsig_key "$tmp/calls" && fail "D9 the hook Job uses the transfer key: $(grep -e tsigkeys -e tsig_key "$tmp/calls")"
 grep -qF '"name":"t1.sov.test.","kind":"Native","masters":[],"nameservers":["ns1.t1.sov.test.","ns2.t1.sov.test."],"dnssec":false,' "$tmp/calls" \
   || fail "D9 the own zone is not created unsigned with ns1 and ns2: $(grep -F '"kind":"Native"' "$tmp/calls")"
+for z in t1.sov.test. sov.test.; do
+  has "PUT $api/zones/$z {\"kind\":\"Master\",\"masters\":[],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}" "D9 $z"
+done
+lua='{"content":"A \"ifportup(443, {{'"'"'192.0.2.21'"'"'},{'"'"'192.0.2.22'"'"'}})\"","disabled":false}'
+has "PATCH $api/zones/t1.sov.test. {\"rrsets\":[{\"name\":\"t1.sov.test.\",\"type\":\"A\",\"changetype\":\"DELETE\"},{\"name\":\"*.t1.sov.test.\",\"type\":\"A\",\"changetype\":\"DELETE\"},{\"name\":\"t1.sov.test.\",\"type\":\"LUA\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[$lua]},{\"name\":\"*.t1.sov.test.\",\"type\":\"LUA\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[$lua]}]}" D9
+peer "$tmp/writer.yaml" 25 || fail "D9 the Job powerdns-zone-writer failed: $(tail -5 "$tmp/out")"
+has "POST $api/tsigkeys {\"name\":\"zone-transfer\",\"algorithm\":\"hmac-sha256\",\"key\":\"$tk\"}" D9
+has "PUT $api/tsigkeys/zone-transfer. {\"name\":\"zone-transfer\",\"algorithm\":\"hmac-sha256\",\"key\":\"$tk\"}" D9
+has "POST $api/tsigkeys {\"name\":\"acme-challenge\",\"algorithm\":\"hmac-sha256\",\"key\":\"$ck\"}" D9
+has "PUT $api/tsigkeys/acme-challenge. {\"name\":\"acme-challenge\",\"algorithm\":\"hmac-sha256\",\"key\":\"$ck\"}" D9
+grep -q 'tsig_key_ids.*acme-challenge' "$tmp/calls" && fail "D9 the challenge key may transfer a zone: $(grep 'tsig_key_ids.*acme-challenge' "$tmp/calls")"
+[ "$(yq "$cpush | .spec.updatePolicy + \" \" + (.spec.secretStoreRefs | map(.name) | join(\",\"))" "$tmp/writer.yaml")" = "IfNotExists openbao,vault-b" ] \
+  || fail "D9 the primary does not write acme-solver-key once into its own store and region b's: $(yq "$cpush | .spec" "$tmp/writer.yaml")"
 for z in t1.sov.test. sov.test.; do
   has "PUT $api/zones/$z {\"kind\":\"Master\",\"masters\":[],\"master_tsig_key_ids\":[\"zone-transfer.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}" "D9 $z"
   replicated "$z" "D9 $z"
 done
-lua='{"content":"A \"ifportup(443, {{'"'"'192.0.2.21'"'"'},{'"'"'192.0.2.22'"'"'}})\"","disabled":false}'
-has "PATCH $api/zones/t1.sov.test. {\"rrsets\":[{\"name\":\"t1.sov.test.\",\"type\":\"A\",\"changetype\":\"DELETE\"},{\"name\":\"*.t1.sov.test.\",\"type\":\"A\",\"changetype\":\"DELETE\"},{\"name\":\"t1.sov.test.\",\"type\":\"LUA\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[$lua]},{\"name\":\"*.t1.sov.test.\",\"type\":\"LUA\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[$lua]}]}" D9
 grep -q 'axfr-retrieve' "$tmp/calls" && fail "D9 the writer retrieves a zone: $(grep axfr-retrieve "$tmp/calls")"
-pass "D9 two regions, the writer: the transfer key read from its mounted store file, unsigned Masters with it, updates signed with it, the apex and *.<zone> fail over by port 443 in region order"
+pass "D9 two regions, the writer: the hook needs no transfer key; the ordinary Job reads it from its mounted store file; unsigned Masters with it, updates signed with it, the apex and *.<zone> fail over by port 443 in region order"
 
 # D10
+nokey "$tmp/secondary.yaml" D10
 mounted "$tmp/secondary.yaml" D10
 grep -qF 'zone-transfer-key/e1 64' "$tmp/secondary.yaml" && fail "D10 a secondary generates a zone-transfer-key of its own"
-run "$tmp/secondary.yaml" || fail "D10 the secondary's script failed: $(tail -5 "$tmp/out")"
+[ -z "$(yq "$cpush | .metadata.name" "$tmp/secondary.yaml")" ] || fail "D10 a secondary generates an acme-solver-key of its own"
+run "$tmp/secondary.yaml" || fail "D10 the secondary's hook Job failed: $(tail -5 "$tmp/out")"
+grep -q -e /tsigkeys -e /zones "$tmp/calls" && fail "D10 the secondary's hook Job touches a key or a zone: $(cat "$tmp/calls")"
+[ "$(peerenv "$tmp/secondary.yaml" ZONE_ROLE) $(peerenv "$tmp/secondary.yaml" WRITER_ADDRESS)" = "secondary 192.0.2.21" ] \
+  || fail "D10 the secondary's env: $(peerenv "$tmp/secondary.yaml" ZONE_ROLE) $(peerenv "$tmp/secondary.yaml" WRITER_ADDRESS)"
+peer "$tmp/secondary.yaml" 25 || fail "D10 the Job powerdns-zone-replica failed: $(tail -5 "$tmp/out")"
+[ ! -s "$tmp/reads" ] || fail "D10 the Job reads the registry though the render knows the writer's address"
 has "POST $api/tsigkeys {\"name\":\"zone-transfer\",\"algorithm\":\"hmac-sha256\",\"key\":\"$tk\"}" D10
+has "PUT $api/tsigkeys/acme-challenge. {\"name\":\"acme-challenge\",\"algorithm\":\"hmac-sha256\",\"key\":\"$ck\"}" D10
+grep -q 'tsig_key_ids.*acme-challenge' "$tmp/calls" && fail "D10 the challenge key may transfer a zone: $(grep 'tsig_key_ids.*acme-challenge' "$tmp/calls")"
 grep -qF '"kind":"Native"' "$tmp/calls" && fail "D10 a secondary creates a zone of its own: $(grep -F '"kind":"Native"' "$tmp/calls")"
 grep -q -e PATCH -e LUA "$tmp/calls" && fail "D10 a secondary writes records: $(grep -e PATCH -e LUA "$tmp/calls")"
-slave='"kind":"Slave","masters":["10.1.0.5:53"],"slave_tsig_key_ids":["zone-transfer."]'
+slave='"kind":"Slave","masters":["192.0.2.21:53"],"slave_tsig_key_ids":["zone-transfer."]'
 for z in t1.sov.test. sov.test.; do
   has "POST $api/zones {\"name\":\"$z\",$slave,\"nameservers\":[]}" "D10 $z"
   has "PUT $api/zones/$z {$slave,\"dnssec\":false}" "D10 $z"
   replicated "$z" "D10 $z"
   has "PUT $api/zones/$z/axfr-retrieve " "D10 $z"
 done
-pass "D10 two regions, a secondary: the primary's key from its mounted store file, each zone a Slave of the writer's address on port 53, retrieved at once"
+pass "D10 two regions, a secondary: the hook touches no zone; the ordinary Job has the primary's key from its mounted store file, each zone a Slave of the writer's address on port 53, retrieved at once"
 
 # D11
 run "$tmp/lonely.yaml" || fail "D11 a secondary without the writer's address failed: $(tail -5 "$tmp/out")"
-grep -q -e '/zones ' -e '/zones/' "$tmp/calls" && fail "D11 a zone call without the writer's address: $(grep /zones "$tmp/calls")"
-[ "$(grep -c '\[SKIP\]' "$tmp/out")" = 2 ] || fail "D11 the skips are not said: $(cat "$tmp/out")"
-pass "D11 a secondary rendered before the network registry exists skips its zones and ends well"
+grep -q -e /tsigkeys -e /zones "$tmp/calls" && fail "D11 a zone or key call without the writer's address: $(cat "$tmp/calls")"
+nokey "$tmp/lonely.yaml" D11
+grep -q 'The Job powerdns-zone-replica holds' "$tmp/out" || fail "D11 who holds the zones is not said: $(cat "$tmp/out")"
+pass "D11 a secondary rendered before the network registry exists: its hook Job needs no key, touches no zone and ends well"
 
 # D12
 "$helm" template powerdns "$chart_dir" -n powerdns -f "$tmp/values.yaml" --is-upgrade --set-file "regions.json=$tmp/one.json" \
   --set-file "regions.registry=$tmp/registry.json" > "$tmp/one.yaml"
 diff <(yq "$job" "$tmp/upgrade.yaml") <(yq "$job" "$tmp/one.yaml") > /dev/null || fail "D12 one region listed changes the Job"
+[ -z "$(yq "$peerjob | .metadata.name" "$tmp/one.yaml")$(yq "$peerjob | .metadata.name" "$tmp/install.yaml")" ] || fail "D12 one region has a Job for the other regions"
 grep -q -e 'primary=yes' -e 'secondary=yes' "$tmp/one.yaml" || fail "D12 the server is not ready to replicate"
+for f in one install; do
+  grep -qi -e 'acme-challenge' -e 'acme-solver-key' "$tmp/$f.yaml" && fail "D12 one region has a challenge key: $(grep -i -m 3 -e 'acme-challenge' -e 'acme-solver-key' "$tmp/$f.yaml")"
+done
 pass "D12 one region renders the Job as before"
 
 # D13
@@ -363,27 +481,31 @@ pass "D13 two regions, the writer: bao-<region>.<zone> answers each region's own
 
 # D14: region b holds the writer value; its first-boot role says secondary.
 multi --set-file "regions.registry=$tmp/registry.json" --set regions.role=secondary --set regions.self=b --set regions.writer=b > "$tmp/promoted.yaml"
-[ "$(envof "$tmp/promoted.yaml" ZONE_ROLE) $(envof "$tmp/promoted.yaml" WRITER_ADDRESS) $(envof "$tmp/promoted.yaml" ENTRY_SETS)" = "writer 10.2.0.5 {'192.0.2.22'},{'192.0.2.21'}" ] \
-  || fail "D14 the promoted region's env: $(envof "$tmp/promoted.yaml" ZONE_ROLE) $(envof "$tmp/promoted.yaml" WRITER_ADDRESS) $(envof "$tmp/promoted.yaml" ENTRY_SETS)"
+[ "$(peerenv "$tmp/promoted.yaml" ZONE_ROLE) $(envof "$tmp/promoted.yaml" ENTRY_SETS)" = "writer {'192.0.2.22'},{'192.0.2.21'}" ] \
+  || fail "D14 the promoted region's env: $(peerenv "$tmp/promoted.yaml" ZONE_ROLE) $(envof "$tmp/promoted.yaml" ENTRY_SETS)"
 run "$tmp/promoted.yaml" || fail "D14 the promoted region's script failed: $(tail -5 "$tmp/out")"
 for z in t1.sov.test. sov.test.; do
-  has "PUT $api/zones/$z {\"kind\":\"Master\",\"masters\":[],\"master_tsig_key_ids\":[\"zone-transfer.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}" "D14 $z"
+  has "PUT $api/zones/$z {\"kind\":\"Master\",\"masters\":[],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}" "D14 $z"
 done
 lua='{"content":"A \"ifportup(443, {{'"'"'192.0.2.22'"'"'},{'"'"'192.0.2.21'"'"'}})\"","disabled":false}'
 grep -qF "\"type\":\"LUA\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[$lua]" "$tmp/calls" || fail "D14 the apex does not answer the writer's edge first: $(grep LUA "$tmp/calls")"
 grep -q 'axfr-retrieve' "$tmp/calls" && fail "D14 the promoted region retrieves a zone: $(grep axfr-retrieve "$tmp/calls")"
+peer "$tmp/promoted.yaml" 25 || fail "D14 the promoted region's Job powerdns-zone-writer failed: $(tail -5 "$tmp/out")"
+for z in t1.sov.test. sov.test.; do
+  has "PUT $api/zones/$z {\"kind\":\"Master\",\"masters\":[],\"master_tsig_key_ids\":[\"zone-transfer.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}" "D14 $z"
+done
 # A writer value that names no listed region is ignored: the first-boot role decides.
 multi --set-file "regions.registry=$tmp/registry.json" --set regions.self=a --set regions.writer=gone > "$tmp/unknown.yaml"
-[ "$(envof "$tmp/unknown.yaml" ZONE_ROLE) $(envof "$tmp/unknown.yaml" WRITER_ADDRESS)" = "writer 10.1.0.5" ] \
-  || fail "D14 a writer value naming no region: $(envof "$tmp/unknown.yaml" ZONE_ROLE) $(envof "$tmp/unknown.yaml" WRITER_ADDRESS)"
+[ "$(peerenv "$tmp/unknown.yaml" ZONE_ROLE) $(envof "$tmp/unknown.yaml" ENTRY_SETS)" = "writer {'192.0.2.21'},{'192.0.2.22'}" ] \
+  || fail "D14 a writer value naming no region: $(peerenv "$tmp/unknown.yaml" ZONE_ROLE) $(envof "$tmp/unknown.yaml" ENTRY_SETS)"
 pass "D14 the region the writer value names writes, its edge first, its zones Masters without masters"
 
 # D15: region a, first-boot role primary, after the writer value moved to b.
 multi --set-file "regions.registry=$tmp/registry.json" --set regions.self=a --set regions.writer=b > "$tmp/demoted.yaml"
-[ "$(envof "$tmp/demoted.yaml" ZONE_ROLE) $(envof "$tmp/demoted.yaml" WRITER_ADDRESS)" = "secondary 10.2.0.5" ] \
-  || fail "D15 the former writer's env: $(envof "$tmp/demoted.yaml" ZONE_ROLE) $(envof "$tmp/demoted.yaml" WRITER_ADDRESS)"
-run "$tmp/demoted.yaml" || fail "D15 the former writer's script failed: $(tail -5 "$tmp/out")"
-has "PUT $api/zones/t1.sov.test. {\"kind\":\"Slave\",\"masters\":[\"10.2.0.5:53\"],\"slave_tsig_key_ids\":[\"zone-transfer.\"],\"dnssec\":false}" D15
+[ "$(peerenv "$tmp/demoted.yaml" ZONE_ROLE) $(peerenv "$tmp/demoted.yaml" WRITER_ADDRESS)" = "secondary 192.0.2.22" ] \
+  || fail "D15 the former writer's env: $(peerenv "$tmp/demoted.yaml" ZONE_ROLE) $(peerenv "$tmp/demoted.yaml" WRITER_ADDRESS)"
+peer "$tmp/demoted.yaml" 25 || fail "D15 the former writer's script failed: $(tail -5 "$tmp/out")"
+has "PUT $api/zones/t1.sov.test. {\"kind\":\"Slave\",\"masters\":[\"192.0.2.22:53\"],\"slave_tsig_key_ids\":[\"zone-transfer.\"],\"dnssec\":false}" D15
 grep -q -e PATCH -e LUA "$tmp/calls" && fail "D15 a secondary writes records: $(grep -e PATCH -e LUA "$tmp/calls")"
 pass "D15 the writer value names another region: this region is a Slave of the writer's address"
 
@@ -408,3 +530,113 @@ grep -qF '[OK]  wp.t1.sov.test follows its Primary (zone t1.sov.test)' "$tmp/out
   && ! grep -qF 'x.other.test follows' "$tmp/out" || fail "D16 the output: $(grep -e follows -e 'no zone' "$tmp/out")"
 [ -z "$(envof "$tmp/items-secondary.yaml" GEO_RECORDS)" ] || fail "D16 a secondary renders items"
 pass "D16 the writer writes each item into the zone that holds it, its Primary first; one known edge or no zone: not written"
+
+# D17: the registry is no value and no ConfigMap where the chart renders.
+multi --set regions.self=a > "$tmp/early.yaml"
+[ "$(envof "$tmp/early.yaml" SOVEREIGN_ZONE)" = t1.sov.test ] && [ -z "$(envof "$tmp/early.yaml" BAO_HOSTS)" ] || fail "D17 the hook Job of a render without a registry: zone '$(envof "$tmp/early.yaml" SOVEREIGN_ZONE)', BAO_HOSTS '$(envof "$tmp/early.yaml" BAO_HOSTS)'"
+names='select(.kind == "Job" and .metadata.labels["catalyst.openova.io/component"] == "zone-bootstrap" and (.metadata.name | test("^powerdns-region-names")))'
+name="$(yq "$names | .metadata.name" "$tmp/early.yaml")"
+grep -qE '^powerdns-region-names-[0-9a-f]{10}$' <<<"$name" || fail "D17 the writer rendered before the registry exists has no Job that waits for it: '$name'"
+[ "$(yq "$names | .metadata.annotations[\"helm.sh/hook\"]" "$tmp/early.yaml") $(yq "$names | .spec.activeDeadlineSeconds" "$tmp/early.yaml")" = "null null" ] \
+  || fail "D17 the Job that waits is a hook or has a deadline"
+[ "$(yq "$names | .spec.template.metadata.labels[\"catalyst.openova.io/component\"] + \" \" + .spec.template.spec.serviceAccountName" "$tmp/early.yaml")" = "zone-bootstrap powerdns-region-names" ] \
+  || fail "D17 the pod's label or service account"
+[ "$(yq 'select(.kind == "Role" and .metadata.name == "powerdns-region-names-registry") | .metadata.namespace + " " + .rules[0].resources[0] + " " + .rules[0].resourceNames[0] + " " + .rules[0].verbs[0] + " " + (.rules | length | tostring)' "$tmp/early.yaml")" = "flux-system configmaps sovereign-network-registry get 1" ] \
+  && [ "$(yq 'select(.kind == "RoleBinding" and .metadata.name == "powerdns-region-names-registry") | .metadata.namespace + " " + .roleRef.name + " " + .subjects[0].namespace + "/" + .subjects[0].name' "$tmp/early.yaml")" = "flux-system powerdns-region-names-registry powerdns/powerdns-region-names" ] \
+  || fail "D17 the Job may not read exactly the ConfigMap of the registry"
+yq "$names | .spec.template.spec.containers[0].command[2]" "$tmp/early.yaml" | sed "s#/tmp/#$tmp/#g" > "$tmp/names.sh"
+names() { # names <reads without a registry> <seconds>: runs the Job's script with its env
+  : > "$tmp/calls"; : > "$tmp/reads"
+  timeout "$2" env -i PATH="$tmp/bin:$PATH" FAKE_CALLS="$tmp/calls" FAKE_READS="$tmp/reads" FAKE_LATE="$1" FAKE_REGISTRY="$tmp/registry-answer" POWERDNS_API_KEY=k \
+    POWERDNS_API="$(yq "$names | .spec.template.spec.containers[0].env[] | select(.name == \"POWERDNS_API\") | .value" "$tmp/early.yaml")" \
+    SOVEREIGN_ZONE="$(yq "$names | .spec.template.spec.containers[0].env[] | select(.name == \"SOVEREIGN_ZONE\") | .value" "$tmp/early.yaml")" \
+    DELEGATED_ZONE_TTL="$(yq "$names | .spec.template.spec.containers[0].env[] | select(.name == \"DELEGATED_ZONE_TTL\") | .value" "$tmp/early.yaml")" \
+    REGION_IDS="$(yq "$names | .spec.template.spec.containers[0].env[] | select(.name == \"REGION_IDS\") | .value" "$tmp/early.yaml")" \
+    sh "$tmp/names.sh" > "$tmp/out" 2>&1
+}
+answer "$tmp/registry.json"
+names 3 25 || fail "D17 the Job did not end on the arrival of the registry: $(tail -5 "$tmp/out")"
+for p in a=192.0.2.21 b=192.0.2.22; do
+  has "PATCH $api/zones/t1.sov.test. {\"rrsets\":[{\"name\":\"bao-${p%%=*}.t1.sov.test.\",\"type\":\"A\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[{\"content\":\"${p#*=}\",\"disabled\":false}]}]}" "D17 bao-${p%%=*}"
+done
+[ "$(wc -l < "$tmp/calls") $(wc -l < "$tmp/reads") $(grep -c '^waiting: .*HTTP 404' "$tmp/out")" = "2 4 1" ] || fail "D17 calls, reads and waiting lines: $(cat "$tmp/calls" "$tmp/out")"
+answer "$tmp/noedge.json"
+rc=0; names 0 3 || rc=$?
+[ "$rc" = 124 ] && [ ! -s "$tmp/calls" ] && grep -q '^waiting: the network registry holds 1 edge addresses for the 2 regions a b$' "$tmp/out" \
+  || fail "D17 a registry without region b's edge address: exit $rc, $(cat "$tmp/calls" "$tmp/out")"
+for r in writer secondary lonely one upgrade; do
+  [ -z "$(yq "$names | .metadata.name" "$tmp/$r.yaml")" ] || fail "D17 the render $r carries the Job that waits for the registry"
+done
+pass "D17 the writer rendered before the registry exists: a Job that is no hook waits for the registry and writes bao-<region>.<zone> for every region on its arrival"
+
+# D18: the same, a secondary.
+replica='select(.kind == "Job" and (.metadata.name | test("^powerdns-zone-replica")))'
+name="$(yq "$replica | .metadata.name" "$tmp/lonely.yaml")"
+grep -qE '^powerdns-zone-replica-[0-9a-f]{10}$' <<<"$name" || fail "D18 a secondary rendered before the registry exists has no Job that holds its zones on the arrival of the registry: '$name'"
+[ "$(yq "$replica | .metadata.annotations[\"helm.sh/hook\"]" "$tmp/lonely.yaml") $(yq "$replica | .spec.activeDeadlineSeconds" "$tmp/lonely.yaml")" = "null null" ] \
+  || fail "D18 the Job that waits is a hook or has a deadline"
+[ "$(yq "$replica | .spec.template.spec.serviceAccountName + \" \" + .spec.template.spec.restartPolicy" "$tmp/lonely.yaml")" = "powerdns-zone-bootstrap Never" ] \
+  || fail "D18 the Job does not run as the service account the key's store entry belongs to, or keeps a pod whose token ended"
+[ "$(yq "$replica | .spec.template.spec.volumes[] | select(.name == \"zone-transfer\") | .csi.volumeAttributes.secretProviderClass" "$tmp/lonely.yaml")" = powerdns-zone-transfer ] \
+  || fail "D18 the Job does not mount the transfer key"
+[ "$(yq 'select(.kind == "Role" and .metadata.name == "powerdns-zone-replica-registry") | .metadata.namespace + " " + .rules[0].resources[0] + " " + .rules[0].resourceNames[0] + " " + .rules[0].verbs[0] + " " + (.rules | length | tostring)' "$tmp/lonely.yaml")" = "flux-system configmaps sovereign-network-registry get 1" ] \
+  && [ "$(yq 'select(.kind == "RoleBinding" and .metadata.name == "powerdns-zone-replica-registry") | .metadata.namespace + " " + .roleRef.name + " " + .subjects[0].namespace + "/" + .subjects[0].name' "$tmp/lonely.yaml")" = "flux-system powerdns-zone-replica-registry powerdns/powerdns-zone-bootstrap" ] \
+  || fail "D18 the Job may not read exactly the ConfigMap of the registry"
+answer "$tmp/registry.json"
+LATE=3 peer "$tmp/lonely.yaml" 25 || fail "D18 the Job did not end on the arrival of the registry: $(tail -5 "$tmp/out")"
+has "POST $api/tsigkeys {\"name\":\"zone-transfer\",\"algorithm\":\"hmac-sha256\",\"key\":\"$tk\"}" D18
+for z in t1.sov.test. sov.test.; do
+  has "POST $api/zones {\"name\":\"$z\",$slave,\"nameservers\":[]}" "D18 $z"
+  has "PUT $api/zones/$z {$slave,\"dnssec\":false}" "D18 $z"
+  replicated "$z" "D18 $z"
+  has "PUT $api/zones/$z/axfr-retrieve " "D18 $z"
+done
+[ "$(wc -l < "$tmp/reads") $(grep -c '^waiting: .*HTTP 404' "$tmp/out")" = "4 1" ] || fail "D18 reads and waiting lines: $(cat "$tmp/out")"
+rc=0; CREATE=500 peer "$tmp/lonely.yaml" 3 || rc=$?
+[ "$rc" = 124 ] && [ "$(sort -u "$tmp/calls" | wc -l)" = 1 ] && [ "$(wc -l < "$tmp/calls")" -gt 1 ] && ! grep -q 'Every zone is held' "$tmp/out" \
+  || fail "D18 a name server that refuses the key: exit $rc, $(cat "$tmp/calls" "$tmp/out")"
+answer "$tmp/noedge.json"
+rc=0; peer "$tmp/lonely.yaml" 3 || rc=$?
+[ "$rc" = 124 ] && [ ! -s "$tmp/calls" ] && grep -q '^waiting: the network registry holds 1 edge addresses for the 2 regions a b$' "$tmp/out" \
+  || fail "D18 a registry without region b's edge address: exit $rc, $(cat "$tmp/calls" "$tmp/out")"
+for r in writer early one upgrade; do
+  [ -z "$(yq "$replica | .metadata.name" "$tmp/$r.yaml")" ] || fail "D18 the render $r carries the Job of a secondary"
+done
+pass "D18 a secondary rendered before the registry exists: a Job that is no hook waits for the registry and holds every zone as a Slave of the writer on its arrival"
+
+# D19: a first install of two regions, the writer, with and without the registry.
+two() { "$helm" template powerdns "$chart_dir" -n powerdns -f "$tmp/values.yaml" --set-file "regions.json=$tmp/two.json" --set regions.self=a "$@"; }
+two --set-file "regions.registry=$tmp/registry.json" > "$tmp/first.yaml"
+two > "$tmp/first-early.yaml"
+for r in first first-early; do
+  nokey "$tmp/$r.yaml" "D19 $r"
+  mounted "$tmp/$r.yaml" "D19 $r"
+  # The parent delegates nothing before the other region answers.
+  reply 128 no
+  run "$tmp/$r.yaml" || fail "D19 $r: the hook Job of an install waits for the delegation, which needs the other region: $(tail -3 "$tmp/out")"
+  grep -q 'tsig' "$tmp/calls" && fail "D19 $r: the hook Job uses the transfer key: $(grep tsig "$tmp/calls")"
+  rc=0; peer "$tmp/$r.yaml" 4 || rc=$?
+  [ "$rc" = 124 ] && grep -q 'waiting for the parent to delegate t1.sov.test: ' "$tmp/out" && ! grep -q 'delegated\.$' "$tmp/out" \
+    || fail "D19 $r: the Job powerdns-zone-writer does not wait for the delegation: exit $rc, $(tail -3 "$tmp/out")"
+  reply2
+  peer "$tmp/$r.yaml" 25 || fail "D19 $r: the Job powerdns-zone-writer failed: $(tail -5 "$tmp/out")"
+  has "PATCH $api/zones/t1.sov.test. {\"rrsets\":[{\"name\":\"ns1.t1.sov.test.\",\"type\":\"A\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[{\"content\":\"203.0.113.1\",\"disabled\":false}]},{\"name\":\"ns2.t1.sov.test.\",\"type\":\"A\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[{\"content\":\"203.0.113.2\",\"disabled\":false}]}]}" "D19 $r"
+done
+rc=0; CREATE=500 peer "$tmp/first.yaml" 3 || rc=$?
+[ "$rc" = 124 ] && [ "$(sort -u "$tmp/calls" | wc -l)" = 1 ] && [ "$(wc -l < "$tmp/calls")" -gt 1 ] \
+  || fail "D19 a name server that refuses the key: exit $rc, $(cat "$tmp/calls" "$tmp/out")"
+for r in secondary lonely one upgrade install; do
+  d19names="$(yq "$peerjob | .metadata.name" "$tmp/$r.yaml")"
+  ! grep -q writer <<<"$d19names" || fail "D19 the render $r carries the Job of the writer"
+done
+pass "D19 an install of two regions: the hook Job ends without the other region; an ordinary Job waits for the delegation and writes the glue of both name servers"
+
+# D20
+ARRIVES=3 peer "$tmp/secondary.yaml" 25 || fail "D20 the Job did not end once the zones had arrived: $(tail -5 "$tmp/out")"
+[ "$(grep -c '^waiting: zone t1.sov.test has not arrived from the writer 192.0.2.21$' "$tmp/out")" = 1 ] \
+  && [ "$(grep -cF "GET $api/zones/t1.sov.test.?rrsets=false" "$tmp/calls")" = 4 ] && [ "$(grep -cF "GET $api/zones/sov.test.?rrsets=false" "$tmp/calls")" = 1 ] \
+  && [ "$(tail -1 "$tmp/out")" = "Every zone is held." ] || fail "D20 the looks and what was said: $(cat "$tmp/calls" "$tmp/out")"
+rc=0; ARRIVES=1000 peer "$tmp/secondary.yaml" 4 || rc=$?
+[ "$rc" = 124 ] && grep -q '^waiting: zone t1.sov.test has not arrived' "$tmp/out" && ! grep -q 'Every zone is held' "$tmp/out" \
+  || fail "D20 a zone that has not arrived is said to be held: exit $rc, $(cat "$tmp/out")"
+pass "D20 a secondary ends only when its own name server knows the serial of every zone, and says which one it waits for"

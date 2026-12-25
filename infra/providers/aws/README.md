@@ -1,0 +1,171 @@
+# Catalyst Sovereign — AWS bootstrap module
+
+OpenTofu module that provisions a Catalyst Sovereign on AWS. It honours the
+cross-provider contract of `../PROVIDER-INTERFACE.md` (contract version 1):
+the 31 contract variables, the 8 outputs and the shared control-plane
+cloud-init `../_shared/cloudinit-control-plane.tftpl`. The pack is described
+by `pack.yaml` and its cloud profile by `profile.yaml`
+(`docs/generated/providers.md` is generated from both).
+
+Lifecycle: **unproven** — the module plans against a mocked provider and its
+control plane is refused at plan by the validation of the input `regions` (below); no Sovereign
+has been installed with it yet.
+
+## Topology
+
+| Resource | Per region | Notes |
+|---|---|---|
+| VPC | 1 | a /20 of `node_cidr` (default `172.20.0.0/16`), two subnets in two zones |
+| VPC peering | 1 per pair of regions | every Sovereign region runs in the cloud region of `regions[0]` |
+| Security group | 1 | 443/80 from anywhere, 6443 from `admin_cidrs` + `provisioner_cidrs`, 22 from `ssh_allowed_cidrs`, the clustermesh proxy port, WireGuard |
+| EC2 control plane | 1 | Elastic IP; the user data names its first-boot document in the bucket below, and nothing of the installation; boots the machine image of the pinned node content (`node_content_digest`, `node_content_version`); refused at plan while the parent passes none |
+| EC2 workers | `worker_count` | private, whole cloud-init in user data, refused above 16384 bytes; it names the node registry file and the region label file in the bucket of the first-boot documents |
+| NLB | 2 | gateway (443, 80) and console (8443, 8080); the control-plane machine is the target, on its host ports |
+| S3 bucket | 1 per Sovereign | the object storage of the Sovereign, reached through the VPC gateway endpoint |
+| S3 bucket of the first-boot documents | 1 per Sovereign | private, encrypted, TLS only; one object per control plane, which only that machine's role reads, and the workers' node registry file and one region label file per region, which only the workers' role reads (`first-boot.tf`) |
+| IAM role | 1 per control plane, 1 for the workers | the same two policies; a control plane's also reads its own first-boot document, the workers' also reads their node registry file and the region label files |
+
+A worker's user data is the rendered file itself, and it fits (the first-boot
+size guard holds its AWS rows). The control-plane render of the shell first
+boot does not fit (its worst case measures 27,075 to 28,440 bytes).
+
+The workers' node registry file (`/etc/rancher/k3s/registries.yaml`) is the
+same map and login the control plane has, built from the variables document and
+`harbor_robot_token` (`local.registry_mirror_yaml_aws`). It names registries and
+holds the pull login, so it is an object of the first-boot bucket and not part
+of the user data. A worker reads it on its first boot with its own role over
+TLS, checks its sha256 and tries ten times; without the file the boot stops,
+because k3s has no other place to pull an image from. A pod that reaches the
+metadata service of a worker can read this file too, and the module's state
+holds it in clear.
+
+Every node of a region carries `openova.io/region` with the one value
+`local.region_label`. The control plane takes it from its first-boot document.
+A worker, whose user data may not hold a name of the product, takes it from the
+region label file (`worker/config.yaml.d/region-<n>.yaml` in the same bucket), read in the
+same step into `/etc/rancher/k3s/config.yaml.d`. A day-2 pool reads the same
+file: its address, sha256 and instance profile are the fact
+`node_label_files_json`. Its machines start with the workers' profile, so the
+identity that makes the pool needs `iam:PassRole` for the workers' role, as
+the one that runs this module does. A pool that has only older facts joins without the
+label, and its plan warns.
+
+A control plane's user data is one call of the first-boot program of its
+machine image, about 300 bytes. It names an object (its address, the region of
+its bucket, its sha256), and the object holds the render, the image form of
+first boot. This cloud may store the company's name and the product's name in
+no name, tag, description, policy or user data, and the render carries both
+(addresses, registry paths, label keys). No value of the parent is in the user
+data, so no value can put a word there. The program reads the object with the
+machine's own role (IMDSv2, a signed read over TLS), refuses a redirect and
+another sha256, takes only the files and the one call it knows, and then runs
+as it does where user data holds the render. A read that fails for ten minutes
+stops the boot; its reason is in the machine's console output.
+
+The document holds the first-boot credentials, as the user data did. It stays
+while the module's state lists it (an object that expired would be a planned
+create, which the hand-over's plan gate refuses), and destroying the region
+removes it. A pod that reaches the metadata service of a control-plane node
+(hop limit 2) can take the role's keys and read it, as it could read the user
+data itself. The module's state holds the whole document in clear (the
+content of `aws_s3_object.boot`), so whoever reads the state reads those
+credentials.
+
+The identity that applies the pack (`aws_access_key`) needs these API actions
+for the bucket (`node-boot-*`), the control planes' roles and their instance
+profiles (both `node-identity-cp-*`) of `first-boot.tf`, listed from the
+resources and what the provider calls to create, read back and delete them:
+
+- the bucket: `s3:CreateBucket`, `s3:DeleteBucket`, `s3:ListBucket`,
+  `s3:ListBucketVersions`, `s3:PutBucketTagging`, `s3:GetBucketTagging`,
+  `s3:PutBucketPublicAccessBlock`, `s3:GetBucketPublicAccessBlock`,
+  `s3:PutBucketOwnershipControls`, `s3:GetBucketOwnershipControls`,
+  `s3:PutEncryptionConfiguration`, `s3:GetEncryptionConfiguration`,
+  `s3:PutBucketPolicy`, `s3:GetBucketPolicy`, `s3:DeleteBucketPolicy`, and the
+  settings the provider reads of every bucket: `s3:GetBucketAcl`,
+  `s3:GetBucketCORS`, `s3:GetBucketWebsite`, `s3:GetBucketVersioning`,
+  `s3:GetBucketLogging`, `s3:GetBucketRequestPayment`,
+  `s3:GetAccelerateConfiguration`, `s3:GetLifecycleConfiguration`,
+  `s3:GetReplicationConfiguration`, `s3:GetBucketObjectLockConfiguration`;
+- its objects: `s3:PutObject`, `s3:GetObject`, `s3:PutObjectTagging`,
+  `s3:GetObjectTagging`, `s3:DeleteObject`, `s3:DeleteObjectVersion`;
+- the roles: `iam:CreateRole`, `iam:TagRole`, `iam:GetRole`, `iam:DeleteRole`,
+  `iam:PutRolePolicy`, `iam:GetRolePolicy`, `iam:DeleteRolePolicy`,
+  `iam:ListRolePolicies`, `iam:ListAttachedRolePolicies`,
+  `iam:ListInstanceProfilesForRole`, and `iam:PassRole` to put a role in its
+  profile and start the machine with it;
+- the instance profiles: `iam:CreateInstanceProfile`,
+  `iam:TagInstanceProfile`, `iam:GetInstanceProfile`,
+  `iam:AddRoleToInstanceProfile`, `iam:RemoveRoleFromInstanceProfile`,
+  `iam:DeleteInstanceProfile`.
+
+The pinned node content reaches the pack as two inputs of the
+provider contract, `node_content_digest` and `node_content_version`, which the
+parent writes into every deployment from its own settings (the chart values
+`provisioner.nodeContentDigest` and `provisioner.nodeContentVersion`, which
+the release cut sets from the node content's build). The pack reads no file
+of the repository for them.
+
+- Both empty: the shell form, nothing looked up, and the validation of the
+  input `regions` refuses every region whose `control_plane_size` is not
+  empty, before anything is created, with the message "The control-plane user
+  data is larger than the 16384 bytes this cloud takes: a control plane on
+  this cloud is refused until first boot is smaller". Empty sizes plan the
+  network and the workers only.
+- Both set: the refusal is lifted and the control plane boots the machine
+  image of this account whose name is `noble-k3s-node-<node_content_version>`
+  and whose tag `<tag prefix>/content-digest` equals `node_content_digest` (the
+  node-image module writes that tag from the digest it baked), the newest of
+  two such images, in the image form of first boot (the document's one call is
+  `sovereign-ops firstboot run --want=<node_content_version>`), without the parent's six constants,
+  which the image carries. The name stays readable by version; the identity is
+  the digest. No image of the pinned digest fails the plan by name ("no
+  machine image holds the pinned node content ..."); nothing falls back, not
+  to another image, an older one of the same name, `image_id`, nor a stock one.
+  A content version before `v1.35.10-k3s1-2` is refused at plan with both
+  versions in the message: its first-boot program does not read the document
+  the user data names, and would stop at its first command. The first version
+  that reads it is `program.readsDocumentSince` of
+  `infra/node-content/manifest.yaml`.
+- One set without the other: refused by name at plan.
+
+Workers stay on the stock image with the shell form. The precondition on
+`aws_instance.cp` still refuses a render above the cap. `pack.yaml` offers
+every role (no `spec.rolesNotOffered`): the shared contract test plans the
+fixtures' control planes with the fixtures' pinned node content.
+`tests/pinned.tftest.hcl` tests each state, and `tests/refusals.tftest.hcl`
+the refusal among the module's own.
+
+The gateway is served on the host ports of the hostNetwork envoy pods. No
+load-balancer target, listener or security-group rule uses a port of the node
+port range 30000-32767; the conformance test and `scripts/check-no-nodeports.sh`
+enforce it.
+
+## Refusals (tests/refusals.tftest.hcl)
+
+| Input | Refused when |
+|---|---|
+| `regions` | two entries name different `cloud_region`; an entry names a `control_plane_size` (a control plane, refused until first boot is smaller) |
+| `node_cidr` | inside `10.0.0.0/8` (pod and service ranges) or a prefix longer than /17 |
+| `clustermesh_proxy_port` | 30000 or above, 2379 or 2380 |
+| `image_id` | not empty and not an `ami-` id |
+| `admin_cidrs`, `provisioner_cidrs` | `0.0.0.0/0` or not in canonical CIDR form |
+| worker user data | larger than the 16384 bytes this cloud takes (comment lines removed, as the size guard measures it) |
+| control-plane user data | larger than the 16384 bytes this cloud takes |
+
+## Limits
+
+- One AWS region per Sovereign: the regions of the Sovereign are networks of
+  that one cloud region, joined by peering.
+- Each NLB sits in the first zone of its region.
+- Cilium MTU 1500 (WireGuard over the peering).
+- Credentials are supplied (`aws_access_key`, `aws_secret_key`); the
+  catalyst-api adapter and the cluster overlay of the pack are separate work.
+
+## Test
+
+```bash
+cd infra/providers/aws
+tofu init -backend=false
+tofu test
+```

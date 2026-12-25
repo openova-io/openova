@@ -1,12 +1,11 @@
-apiVersion: catalyst.openova.io/v1alpha1
+apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
   name: bp-continuum
   labels:
-    catalyst.openova.io/section: pts-9-disaster-recovery
     openova.io/category: customer-facing-capability
 spec:
-  version: 0.2.27
+  version: 0.2.29
   card:
     title: Continuum
     summary: |
@@ -15,8 +14,11 @@ spec:
       Git files and waits on CNPG / Flux / Application status. Runs in
       every region with a Git lease and region-loss detection.
     icon: continuum.svg
-    category: disaster-recovery
-  visibility: listed
+  # The controller of the DR moves: slot 62 of the bootstrap kit installs it,
+  # no Organization does, so it is platform-component and unlisted.
+  visibility: unlisted
+  class: platform-component
+  lifecycle: experimental
 
   # ADR-0015 D8 — enabled by slot 62 on a multi-region Sovereign; one release
   # per region (bootstrap-kit renders every region).

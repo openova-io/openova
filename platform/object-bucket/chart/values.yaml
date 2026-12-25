@@ -38,7 +38,8 @@ seaweedfs:
   image: harbor.openova.io/proxy-dockerhub/chrislusf/seaweedfs:4.22
 
 openbao:
-  addr: http://openbao.openbao.svc.cluster.local:8200
+  # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+  addr: ""
   kubernetesAuthPath: kubernetes
   # Producer "binding" of bp-openbao (platform/openbao/chart/values.yaml, producers): it binds
   # serviceAccount below in seaweedfs.namespace, may create and update +/shared/binding-* and read

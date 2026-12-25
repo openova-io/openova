@@ -27,6 +27,8 @@ func intentTestReconciler(fg *fakeRegionGit) *Reconciler {
 		FluxNamespace:     "flux-system", FluxIntervalSeconds: 60, Branch: "main",
 		FluxGiteaSecretRef: "openova-org-tenants-git-auth",
 		Regions:            testRegions, RegionGit: fg,
+
+		OpenBaoListenerStage: "tls",
 	}
 }
 
@@ -95,7 +97,7 @@ func TestPerOrgFlux_Intent_AccountAndPathMatchTheOrgRepo(t *testing.T) {
 		t.Fatalf("home region renders %d objects, want 7", len(objs))
 	}
 	account, ks := objs[5], objs[6]
-	files, err := gitops.Render(gitops.Inputs{Slug: "acme", Tier: "org", PlanSlug: "s", SovereignFQDN: "t99.omani.works", HostCluster: "hz-fsn-rtz-prod", VClusterChartVersion: "0.33.4"})
+	files, err := gitops.Render(gitops.Inputs{Slug: "acme", Tier: "org", PlanSlug: "s", SovereignFQDN: "t99.omani.works", HostCluster: "hz-fsn-rtz-prod", VClusterChartVersion: "0.33.4", OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatal(err)
 	}

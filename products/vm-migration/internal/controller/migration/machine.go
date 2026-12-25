@@ -150,7 +150,9 @@ func (p *pass) prepare(ctx context.Context, m *migrationv1alpha1.MachineStatus) 
 	if p.provider.Spec.Type == migrationv1alpha1.SourceProviderTypeImage {
 		return p.fetch(ctx, m, t)
 	}
-	if p.plan.Spec.Type != migrationv1alpha1.MigrationTypeWarm {
+	// A cold machine is copied in its cutover, from its fenced source; a
+	// rehearsal fences none, so it copies the running source once first.
+	if p.plan.Spec.Type != migrationv1alpha1.MigrationTypeWarm && !p.mig.Spec.Rehearsal {
 		p.setPhase(m, migrationv1alpha1.MachinePhaseAwaitingCutover)
 		return nil
 	}
@@ -262,11 +264,25 @@ func (p *pass) land(ctx context.Context, m *migrationv1alpha1.MachineStatus, t *
 	m.Workspace = name
 	ready, outputs, message := landing.Observe(ws)
 	if ready {
-		m.Port = &migrationv1alpha1.LandedPort{
+		port := &migrationv1alpha1.LandedPort{
 			ID:  outputs[landing.OutputPortID],
 			MAC: outputs[landing.OutputMACAddress],
 			IP:  outputs[landing.VarPrivateAddress],
 		}
+		// A rehearsal asks for no address and keeps the one the port reports.
+		switch {
+		case p.mig.Spec.Rehearsal:
+		case p.r.Config.FixedAddress && port.IP != t.address:
+			p.fail(m, migrationv1alpha1.ReasonPortFailed, fmt.Sprintf(
+				"the port of the landing Workspace %q has the address %q, not the asked %s, and the pack honours private_address (landing.fixedAddress)", name, port.IP, t.address))
+			return false, nil
+		case !p.r.Config.FixedAddress:
+			// The pack gives the port no address of the machine's: the
+			// machine keeps the address it asked for until its server
+			// reports its own.
+			port.IP = t.address
+		}
+		m.Port = port
 		m.Error = nil
 		return true, nil
 	}
@@ -314,6 +330,16 @@ func (p *pass) createWorkspace(ctx context.Context, m *migrationv1alpha1.Machine
 		p.fail(m, migrationv1alpha1.ReasonPortFailed, err.Error())
 		return nil
 	}
+	// The Workspace reads copies of the pack's variable files: without them
+	// no Workspace is made, and the machine waits and says why.
+	if problem, err := p.copyVarFiles(ctx); err != nil || problem != "" {
+		if problem != "" {
+			m.Error = &migrationv1alpha1.MachineError{Phase: migrationv1alpha1.MachinePhasePending, Message: cut(problem)}
+			p.after(waitPoll)
+		}
+		return err
+	}
+	m.Error = nil
 	if err := p.r.Client.Create(ctx, ws); err != nil && !apierrors.IsAlreadyExists(err) {
 		return err
 	}
@@ -359,7 +385,7 @@ func (p *pass) claims(ctx context.Context, m *migrationv1alpha1.MachineStatus, t
 			p.fail(m, "", fmt.Sprintf("the claim %q of the disk %d is lost or belongs to another object", disk.Claim, d.Key))
 			return nil, nil
 		}
-		if pvc.Status.Phase == corev1.ClaimBound && disk.Volume == "" {
+		if pvc.Status.Phase == corev1.ClaimBound && (disk.Volume == "" || disk.VolumeID == "") {
 			if err := p.retain(ctx, pvc, &disk); err != nil {
 				return nil, err
 			}
@@ -403,7 +429,9 @@ func (p *pass) createClaim(ctx context.Context, id string, disk migrationv1alpha
 }
 
 // retain sets the reclaim policy of a bound claim's volume to Retain and
-// records the volume.
+// records the volume and its id: the volume handle of a volume of a CSI
+// driver, and the volume's own name for any other, such as the host-path
+// volumes of the local pack.
 func (p *pass) retain(ctx context.Context, pvc *corev1.PersistentVolumeClaim, disk *migrationv1alpha1.MachineDisk) error {
 	pv := &corev1.PersistentVolume{}
 	if err := p.r.Reader.Get(ctx, client.ObjectKey{Name: pvc.Spec.VolumeName}, pv); err != nil {
@@ -416,7 +444,7 @@ func (p *pass) retain(ctx context.Context, pvc *corev1.PersistentVolumeClaim, di
 			return err
 		}
 	}
-	disk.Volume = pv.Name
+	disk.Volume, disk.VolumeID = pv.Name, pv.Name
 	if pv.Spec.CSI != nil {
 		disk.VolumeID = pv.Spec.CSI.VolumeHandle
 	}

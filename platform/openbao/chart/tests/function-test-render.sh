@@ -18,34 +18,42 @@ if [ ! -d charts ] || [ -z "$(ls -A charts 2>/dev/null)" ]; then
   helm dependency build >/dev/null
 fi
 
-echo "[function-test] Case 1: the kit's shape (a seal stanza, baoAddress set) carries the test"
+echo "[function-test] Case 1: the kit's shape (a seal stanza; a leftover plain baoAddress is ignored) carries the test"
 printf 'seal "static" {\n  current_key_id = "k1"\n  current_key    = "file:///openbao/seal/openbao-seal-k1.key"\n}\n' > "$TMP/seal.hcl"
 SEAL=(--set-file seal.stanza="$TMP/seal.hcl")
+# Charts before the TLS listener read baoAddress; this chart reads the stage and ignores the value.
 KIT=("${SEAL[@]}" --set baoAddress=http://openbao.openbao.svc.cluster.local:8200)
 helm template openbao . --namespace openbao "${KIT[@]}" > "$TMP/kit.yaml"
 python3 "$CHECK" --chart bp-openbao --release openbao < "$TMP/kit.yaml"
 helm template openbao . --namespace openbao "${KIT[@]}" --show-only "$TEST" > "$TMP/kit-test.yaml"
-grep -q -F 'value: "http://openbao.openbao.svc.cluster.local:8200"' "$TMP/kit-test.yaml" || fail "the test does not dial baoAddress"
+grep -q -F 'value: "https://openbao.openbao.svc.cluster.local:8202"' "$TMP/kit-test.yaml" || fail "the test does not dial the listener of the stage (it read baoAddress)"
+grep -q -F 'openbao.openbao.svc.cluster.local:8200' "$TMP/kit.yaml" && fail "a template of the chart reads baoAddress"
 grep -q -F '/v1/sys/health?standbyok=true' "$TMP/kit-test.yaml" || fail "the test does not ask the health endpoint"
 grep -q -F '"initialized":true' "$TMP/kit-test.yaml" || fail "the test does not require an initialised store"
 grep -q -F '"sealed":false' "$TMP/kit-test.yaml" || fail "the test does not require an unsealed store"
-grep -A1 -F 'name: CHECK_LOGIN' "$TMP/kit-test.yaml" | grep -q -F 'value: "yes"' || fail "the test does not ask the Kubernetes-auth login"
-grep -A1 -F 'name: AUTH_ROLE' "$TMP/kit-test.yaml" | grep -q -F 'value: "external-secrets"' || fail "the login does not name the role of External Secrets"
-if grep -q -F 'secretName:' "$TMP/kit-test.yaml"; then
-  fail "the test mounts a Secret"
+grep -A1 -F 'name: CHECK_LOGIN' "$TMP/kit-test.yaml" | grep -F 'value: "yes"' >/dev/null || fail "the test does not ask the Kubernetes-auth login"
+grep -A1 -F 'name: AUTH_ROLE' "$TMP/kit-test.yaml" | grep -F 'value: "external-secrets"' >/dev/null || fail "the login does not name the role of External Secrets"
+# SEC-330: the only Secret the test mounts is the listener certificate, and of it only the public ca.crt.
+if grep -F 'secretName:' "$TMP/kit-test.yaml" | grep -v -F 'secretName: openbao-listener-tls' >/dev/null; then
+  fail "the test mounts a Secret other than the listener certificate"
 fi
+grep -F -- '- {key:' "$TMP/kit-test.yaml" | grep -v -F -- '- {key: ca.crt, path: ca.crt}' >/dev/null && fail "the test mounts a key of the listener certificate other than ca.crt"
+grep -q -F -- '- {key: ca.crt, path: ca.crt}' "$TMP/kit-test.yaml" || fail "the test does not mount the CA of the listener"
+grep -A1 -F 'name: BAO_CACERT' "$TMP/kit-test.yaml" | grep -F 'value: /etc/openbao-listener/ca.crt' >/dev/null || fail "the test does not trust the CA of the listener"
+grep -A1 -F 'name: STAGE' "$TMP/kit-test.yaml" | grep -F 'value: "tls"' >/dev/null || fail "the default listener stage is not tls"
+grep -A1 -F 'name: PODS' "$TMP/kit-test.yaml" | grep -F 'openbao-0.openbao-internal.openbao.svc.cluster.local' >/dev/null || fail "the test does not dial each server pod"
 
-echo "[function-test] Case 2: no baoAddress: the test dials the subchart's own Service"
+echo "[function-test] Case 2: another release and namespace: the test dials the subchart's own Service"
 helm template bao . --namespace vault "${SEAL[@]}" > "$TMP/other.yaml"
 python3 "$CHECK" --chart bp-openbao --release bao < "$TMP/other.yaml"
 helm template bao . --namespace vault "${SEAL[@]}" --show-only "$TEST" > "$TMP/other-test.yaml"
-grep -q -F 'value: "http://bao-openbao.vault.svc.cluster.local:8200"' "$TMP/other-test.yaml" || fail "the default address is not the subchart's Service"
+grep -q -F 'value: "https://bao-openbao.vault.svc.cluster.local:8202"' "$TMP/other-test.yaml" || fail "the default address is not the subchart's Service"
 grep -q -E '^  name: bao-openbao$' "$TMP/other.yaml" || fail "the subchart renders no Service bao-openbao"
 
 echo "[function-test] Case 3: Kubernetes auth off: only the health question is asked"
 helm template openbao . --namespace openbao "${KIT[@]}" --set kubernetesAuth.enabled=false \
   --show-only "$TEST" > "$TMP/noauth-test.yaml"
-grep -A1 -F 'name: CHECK_LOGIN' "$TMP/noauth-test.yaml" | grep -q -F 'value: "no"' || fail "the login is asked while Kubernetes auth is off"
+grep -A1 -F 'name: CHECK_LOGIN' "$TMP/noauth-test.yaml" | grep -F 'value: "no"' >/dev/null || fail "the login is asked while Kubernetes auth is off"
 
 echo "[function-test] Case 4: no seal stanza (chart default) renders no test"
 helm template openbao . --namespace openbao > "$TMP/default.yaml"
@@ -98,8 +106,9 @@ case "$url" in
 esac
 EOF
 mkdir -p "$TMP/etc"; printf 'a.b.c' > "$TMP/etc/token"
-runs pass "the test does not wait for the role the openbao-config Deployment writes" MISSING=3 SECONDS=0 BAO_ADDR=http://openbao:8200 AUTH_MOUNT=kubernetes AUTH_ROLE=external-secrets CHECK_LOGIN=yes
-runs fail "the test passes while the role is never written" MISSING=1000000 SECONDS=239 BAO_ADDR=http://openbao:8200 AUTH_MOUNT=kubernetes AUTH_ROLE=external-secrets CHECK_LOGIN=yes
+TLS=(BAO_ADDR=https://openbao:8202 BAO_CACERT="$TMP/etc/ca.crt" STAGE=tls PODS=)
+runs pass "the test does not wait for the role the openbao-config Deployment writes" MISSING=3 SECONDS=0 "${TLS[@]}" AUTH_MOUNT=kubernetes AUTH_ROLE=external-secrets CHECK_LOGIN=yes
+runs fail "the test passes while the role is never written" MISSING=1000000 SECONDS=239 "${TLS[@]}" AUTH_MOUNT=kubernetes AUTH_ROLE=external-secrets CHECK_LOGIN=yes
 grep -q -F 'the role external-secrets, which the Deployment openbao-config writes, is not on auth/kubernetes within 240 seconds' "$TMP/run.out" || fail "without functionTest.timeoutSeconds the wait for the role does not end at second 240 of 300"
 
 echo "[function-test] Case 5: functionTest.timeoutSeconds is the bound T: the Pod ends at T and the waits 60 seconds before it"
@@ -107,15 +116,24 @@ grep -q -x '  activeDeadlineSeconds: 300' "$TMP/run.yaml" || fail "without funct
 helm template openbao . --namespace openbao "${KIT[@]}" --set functionTest.timeoutSeconds=900 --show-only "$TEST" > "$TMP/bound.yaml"
 grep -q -x '  activeDeadlineSeconds: 900' "$TMP/bound.yaml" || fail "with functionTest.timeoutSeconds=900 the test Pod does not end at 900 seconds"
 pod_script "$TMP/bound.yaml" > "$TMP/run.sh"
-LOGIN=(BAO_ADDR=http://openbao:8200 AUTH_MOUNT=kubernetes AUTH_ROLE=external-secrets CHECK_LOGIN=yes)
+LOGIN=("${TLS[@]}" AUTH_MOUNT=kubernetes AUTH_ROLE=external-secrets CHECK_LOGIN=yes)
 rm -f "$TMP/count.health"
 runs pass "under T 900 the test does not wait for a store that answers after second 600" DOWN=3 MISSING=0 SECONDS=600 "${LOGIN[@]}"
 grep -q -x 4 "$TMP/count.health" || fail "under T 900 the test did not ask the health endpoint again until the store answered"
 runs pass "under T 900 the test does not wait for the role that openbao-config writes after second 600" MISSING=3 SECONDS=600 "${LOGIN[@]}"
 runs fail "under T 900 the test passes while the store never answers" DOWN=1000000 MISSING=0 SECONDS=839 "${LOGIN[@]}"
-grep -q -F 'the store did not answer GET http://openbao:8200/v1/sys/health with 200 within 840 seconds' "$TMP/run.out" || fail "under T 900 the failure does not name the health endpoint and the wait of 840 seconds"
+grep -q -F 'the store did not answer GET https://openbao:8202/v1/sys/health with 200 within 840 seconds' "$TMP/run.out" || fail "under T 900 the failure does not name the health endpoint and the wait of 840 seconds"
 runs fail "under T 900 the test passes while the role is never written" MISSING=1000000 SECONDS=839 "${LOGIN[@]}"
 grep -q -F 'the role external-secrets, which the Deployment openbao-config writes, is not on auth/kubernetes within 840 seconds' "$TMP/run.out" || fail "under T 900 the failure does not name the role and the wait of 840 seconds"
+
+echo "[function-test] Case 5b: SEC-330: every server pod answers TLS on 8202 under the Service name, and plain 8200 is gone in stage tls"
+# The stand-in curl answers every health request, plain 8200 included: a pod that still serves plain http after the move to tls.
+runs fail "in stage tls the test passes while a server pod still serves plain http on 8200" MISSING=0 SECONDS=0 BAO_ADDR=https://openbao:8202 BAO_CACERT="$TMP/etc/ca.crt" STAGE=tls PODS=p0 AUTH_MOUNT=kubernetes AUTH_ROLE=external-secrets CHECK_LOGIN=no
+grep -q -F 'the server pod p0 still serves plain http on 8200 in stage tls' "$TMP/run.out" || fail "the failure does not name the pod that still serves plain http"
+runs pass "in stage both-clients-tls the test fails a pod that serves both listeners" MISSING=0 SECONDS=0 BAO_ADDR=https://openbao:8202 BAO_CACERT="$TMP/etc/ca.crt" STAGE=both-clients-tls PODS=p0 AUTH_MOUNT=kubernetes AUTH_ROLE=external-secrets CHECK_LOGIN=no
+for bad in plain both mtls; do
+  helm template openbao . --namespace openbao "${KIT[@]}" --set listenerStage=$bad --show-only "$TEST" > /dev/null 2>&1 && fail "listenerStage=$bad renders"
+done
 
 echo "[function-test] Case 6: self-initialisation off renders no test"
 helm template openbao . --namespace openbao "${KIT[@]}" --set selfInit.enabled=false > "$TMP/noinit.yaml"

@@ -54,7 +54,7 @@
 // operator already wiped via the wizard (Status=wiped, we just clean
 // orphans), or (b) the operator forgot and the per-cloud orphan-sweep
 // CronJob in the Sovereign chart picks the leftovers up" — was WRONG
-// for phase-1-failed provs (#5327, hw284 dep 383db23ccaf13be5): a prov
+// for phase-1-failed provs (#5327, dep 383db23ccaf13be5): a prov
 // that failed in phase 1 has no functioning Sovereign to run that
 // CronJob, and the mothership's own cloud sweeps are log-only by
 // default, so reaping the record + tofu state converted a still-alive
@@ -100,12 +100,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -250,7 +252,7 @@ func (h *Handler) runJanitorPass(tofuWorkDir string, failedMaxAge, wipedMaxAge t
 	})
 
 	for _, t := range toReap {
-		// #5327 (hw284) — an ungated "failed-too-long" reap deletes the
+		// #5327 — an ungated "failed-too-long" reap deletes the
 		// record, the tofu workdir INCLUDING STATE (the only destroy
 		// capability), and the kubeconfigs WITHOUT any cloud destroy, while
 		// markPhase1Done deliberately leaves a failed prov's infra alive
@@ -386,8 +388,17 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 		}
 	}
 
-	// Tofu workdir.
+	// Tofu workdir, then the directories of any further provider groups.
 	addErr("remove tofu workdir", os.RemoveAll(filepath.Join(tofuWorkDir, id)))
+	if v, ok := h.deployments.Load(id); ok {
+		if dep, ok := v.(*Deployment); ok && dep != nil {
+			groups := provisioner.ProviderGroups(&dep.Request)
+			for k := 1; k < len(groups); k++ {
+				dir := providergroup.Dir(tofuWorkDir, id, dep.Request, groups[k])
+				addErr("remove tofu workdir "+filepath.Base(dir), os.RemoveAll(dir))
+			}
+		}
+	}
 
 	// On-disk record.
 	if h.store != nil {
@@ -408,12 +419,12 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 }
 
 // gateFailedReap decides whether a "failed-too-long" reap target may proceed
-// to reapDeployment. #5327 (hw284, dep 383db23ccaf13be5): reapDeployment
+// to reapDeployment. #5327 (dep 383db23ccaf13be5): reapDeployment
 // deletes the record json, the tofu workdir INCLUDING STATE (the only handle
 // that can ever `tofu destroy` the env), and the kubeconfigs — while
 // markPhase1Done deliberately leaves a failed prov's cloud infra ALIVE for
 // forensics/resume (DEBUG-BEFORE-WIPE). Ungated, the 24h reap stranded
-// hw284's live 8-server 2-region env with no owner: the canonical wipe
+// the #5327 deployment's live 8-server 2-region env with no owner: the canonical wipe
 // endpoint 404'd (record gone), tofu could no longer destroy (state gone),
 // and teardown needed a raw Huawei-API break-glass (#5328/PR #5329).
 //
@@ -512,29 +523,13 @@ func (h *Handler) gateFailedReap(id, tofuWorkDir string) bool {
 // tag servers (Wave 5.4) the tag-scoped ListServers returns zero for a live
 // deployment, and the prober lists by name prefix instead. Every error path, and a
 // record that names no provider, reports alive=true (fail-closed: never
-// authorise a reap on a probe that could not actually see the cloud).
+// authorise a reap on a probe that could not actually see the cloud). Per provider group.
 func (h *Handler) failedDeploymentInfraAlive(ctx context.Context, dep *Deployment, tofuWorkDir string) (bool, error) {
 	providerName := provisioner.ResolveProvider(&dep.Request)
 	if providerName == "" {
 		return true, errors.New("provider unknown: no provider in the record")
 	}
-	cp, err := providers.Get(providerName)
-	if err != nil {
-		return true, fmt.Errorf("providers.Get(%s): %w", providerName, err)
-	}
-	creds := providers.ProviderCreds{Raw: h.janitorWipeCredsRaw(cp, providerName, dep, tofuWorkDir)}
-	servers, err := cp.ListServers(ctx, dep.ID, dep.Request.SovereignFQDN, creds)
-	if err != nil {
-		return true, fmt.Errorf("%s ListServers: %w", providerName, err)
-	}
-	if len(servers) > 0 {
-		return true, nil
-	}
-	prober, ok, err := providers.As[providers.LivenessProber](providerName)
-	if err != nil || !ok {
-		return false, err
-	}
-	return prober.HasLiveInfrastructure(ctx, dep.ID, dep.Request.SovereignFQDN, creds)
+	return providergroup.InfraAlive(ctx, dep.ID, dep.Request.SovereignFQDN, janitorCalls(h.log, dep, tofuWorkDir))
 }
 
 // destroyFailedDeploymentInfra is the production destroy behind gateFailedReap
@@ -544,40 +539,35 @@ func (h *Handler) failedDeploymentInfraAlive(ctx context.Context, dep *Deploymen
 // workdir + provider orphan sweep + object-storage purge) — with the same
 // body-less credential resolution. Any error, including a Wipe that reports
 // per-resource errors, is surfaced so the caller preserves record + state.
+// Provider groups go in the reverse order of the apply; the first error stops there.
 func (h *Handler) destroyFailedDeploymentInfra(ctx context.Context, dep *Deployment, tofuWorkDir string) error {
-	providerName := provisioner.ResolveProvider(&dep.Request)
-	cp, err := providers.Get(providerName)
-	if err != nil {
-		return fmt.Errorf("providers.Get(%s): %w", providerName, err)
-	}
-	res, werr := cp.Wipe(ctx, providers.WipeSpec{
-		DeploymentID:  dep.ID,
-		SovereignFQDN: dep.Request.SovereignFQDN,
-		Creds:         providers.ProviderCreds{Raw: h.janitorWipeCredsRaw(cp, providerName, dep, tofuWorkDir)},
-		ProtectedIDs:  h.buildActivePrefixes(),
-	}, func(msg string) {
-		h.log.Info("[JANITOR] failed-reap destroy: " + providerName + ": " + msg)
+	return providergroup.Destroy(ctx, dep.ID, dep.Request.SovereignFQDN, janitorCalls(h.log, dep, tofuWorkDir), h.buildActivePrefixes(), func(msg string) {
+		h.log.Info("[JANITOR] failed-reap destroy: " + msg)
 	})
-	if werr != nil {
-		return werr
-	}
-	if res != nil && len(res.Errors) > 0 {
-		return fmt.Errorf("%s wipe reported %d error(s): %s", providerName, len(res.Errors), strings.Join(res.Errors, "; "))
-	}
-	return nil
 }
 
 // janitorWipeCredsRaw is the wipe handler's body-less credential resolution
-// (deploymentCredentials) for the janitor's background probe + destroy: the
+// (providergroup.Credentials) for the janitor's background probe + destroy: the
 // record, then the durable per-deployment variables file on the PVC (#5135 —
 // the failed dep's workdir still exists precisely BECAUSE gateFailedReap
 // preserved it), then the operator's configuration (#5193).
 func (h *Handler) janitorWipeCredsRaw(cp providers.CloudProvider, providerName string, dep *Deployment, tofuWorkDir string) map[string]string {
-	creds, fe := deploymentCallCredentials(cp, providerName, nil, dep.Request, filepath.Join(tofuWorkDir, dep.ID))
+	creds, fe := providergroup.CallCredentials(cp, providerName, nil, dep.Request, filepath.Join(tofuWorkDir, dep.ID))
 	if fe != nil {
 		h.log.Warn("[JANITOR] the cloud calls of the deployment get no installation, so the adapter refuses them", "id", dep.ID, "err", fe.Error())
 	}
 	return creds
+}
+
+// janitorCalls is janitorWipeCredsRaw per provider group of dep, in the group's own directory.
+func janitorCalls(log *slog.Logger, dep *Deployment, tofuWorkDir string) []providergroup.Call {
+	calls := providergroup.Calls(dep.ID, dep.Request, tofuWorkDir, nil, providergroup.CallCredentials)
+	for _, c := range calls {
+		if c.Err != nil {
+			log.Warn("[JANITOR] the cloud calls of the deployment get no installation, so the adapter refuses them", "id", dep.ID, "provider", c.Provider(), "err", c.Err.Error())
+		}
+	}
+	return calls
 }
 
 // activeIDSet returns the union of deployment IDs known in-memory or
@@ -744,31 +734,39 @@ func (h *Handler) cleanCloudOrphans(tofuWorkDir string) []sweptKind {
 // name runs under: those of the first record of that provider, by id, whose
 // credentials (janitorWipeCredsRaw) hold every field its cloud profile marks
 // required, else the operator's configuration alone (#4466: the last wipe
-// deletes its own variables file). ok is false when neither resolves.
+// deletes its own variables file). ok is false when neither resolves. A record
+// counts when one of its provider groups is of provider name, and the
+// credentials are that group's own (providergroup.CallFor), never another provider's.
 func (h *Handler) sweepCredentials(cp providers.CloudProvider, name, tofuWorkDir string) (map[string]string, bool) {
 	var deps []*Deployment
 	h.deployments.Range(func(_, v any) bool {
-		if dep, ok := v.(*Deployment); ok && dep != nil && provisioner.ResolveProvider(&dep.Request) == name {
+		if dep, ok := v.(*Deployment); ok && dep != nil && providergroup.IndexOf(&dep.Request, name) >= 0 {
 			deps = append(deps, dep)
 		}
 		return true
 	})
 	slices.SortFunc(deps, func(a, b *Deployment) int { return strings.Compare(a.ID, b.ID) })
 	for _, dep := range deps {
-		if creds := h.janitorWipeCredsRaw(cp, name, dep, tofuWorkDir); missingCredential(name, dep.Request.Installation, creds) == nil {
-			return creds, true
+		groups := provisioner.ProviderGroups(&dep.Request)
+		c := providergroup.CallFor(dep.ID, dep.Request, groups, providergroup.IndexOf(&dep.Request, name), tofuWorkDir, nil, cp, providergroup.CallCredentials)
+		if c.Err != nil {
+			h.log.Warn("[JANITOR] the cloud calls of the deployment get no installation, so the adapter refuses them", "id", dep.ID, "err", c.Err.Error())
+		}
+		if providergroup.MissingCredential(name, c.Request.Installation, c.Creds) == nil {
+			return c.Creds, true
 		}
 	}
-	creds, fe := deploymentCallCredentials(cp, name, nil, provisioner.Request{}, "")
+	creds, fe := providergroup.CallCredentials(cp, name, nil, provisioner.Request{}, "")
 	if fe != nil {
 		h.log.Warn("[JANITOR] the orphan sweep of the operator's account gets no installation", "provider", name, "err", fe.Error())
 		return nil, false
 	}
-	return creds, missingCredential(name, "", creds) == nil
+	return creds, providergroup.MissingCredential(name, "", creds) == nil
 }
 
 // cleanOrphanTofuWorkdirs walks tofuWorkDir and deletes any sub-dir
-// whose name (deployment ID) has no matching deployment.
+// whose name (deployment ID, or the directory of one of its further provider
+// groups) has no matching deployment.
 func (h *Handler) cleanOrphanTofuWorkdirs(tofuWorkDir string, activeIDs map[string]struct{}) int {
 	if tofuWorkDir == "" {
 		return 0
@@ -792,7 +790,7 @@ func (h *Handler) cleanOrphanTofuWorkdirs(tofuWorkDir string, activeIDs map[stri
 		if strings.HasPrefix(id, "_") {
 			continue
 		}
-		if _, ok := activeIDs[id]; ok {
+		if _, ok := activeIDs[providergroup.DeploymentIDOfWorkdir(id)]; ok {
 			continue
 		}
 		path := filepath.Join(tofuWorkDir, id)

@@ -2,8 +2,8 @@ apiVersion: v2
 name: bp-vm-migration
 description: Moves virtual machines from VMware into the Sovereign's cloud with their addresses; the definitions of a migration and the values its controller reads.
 type: application
-version: 0.1.3
-appVersion: "0.1.0"
+version: 0.1.5
+appVersion: "0.1.1"
 annotations:
   # The migrator is OpenOva's own program (products/vm-migration); there is no upstream chart.
   catalyst.openova.io/no-upstream: "true"

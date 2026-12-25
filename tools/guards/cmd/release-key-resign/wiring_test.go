@@ -138,22 +138,36 @@ func same(t *testing.T, what string, got, want any) {
 // the signing and the last check, and the step of tree-guards that runs these tests.
 func TestWorkflowWiring(t *testing.T) {
 	wf := workflow(t, "release-key-resign.yaml")
-	same(t, "on", wf["on"], yamlMap{"workflow_dispatch": nil})
+	same(t, "on", wf["on"], yamlMap{"workflow_dispatch": yamlMap{"inputs": yamlMap{"all": yamlMap{
+		"description": "Sign every row again, also one that verifies already (a rotation of the release key).", "required": "false", "default": "false", "type": "boolean"}}}})
 	jobs := wf["jobs"].(yamlMap)
 	same(t, "the number of jobs", len(jobs), 3)
 	list, sign, verify := jobs["list"].(yamlMap), jobs["sign"].(yamlMap), jobs["verify"].(yamlMap)
-	same(t, "if of list and of sign", []any{list["if"], sign["if"]}, []any{nil, nil})
+	same(t, "if of list and of sign", []any{list["if"], sign["if"]}, []any{nil, "${{ needs.list.outputs.sign != '{\"include\":[]}' }}"})
 	onMain, refusal := step(t, list, "name", "Refuse a run that is not on main")
 	same(t, "the step that refuses another ref", refusal, yamlMap{"name": "Refuse a run that is not on main",
 		"run": `cd tools/guards && go run ./cmd/release-key-resign on-main -ref "$GITHUB_REF"`})
 	same(t, "the place of that step, after checkout and setup-go and before the build", onMain, 2)
-	_, listStep := step(t, list, "id", "list")
+	same(t, "outputs of list", list["outputs"], yamlMap{"matrix": "${{ steps.list.outputs.matrix }}", "sign": "${{ steps.unsigned.outputs.sign }}"})
+	listAt, listStep := step(t, list, "id", "list")
 	same(t, "run of the list", listStep["run"], "set -euo pipefail\n"+
 		`(cd tools/guards && go run ./cmd/release-key-resign list -release "$RUNNER_TEMP/release/release.yaml") > "$RUNNER_TEMP/matrix.json"`+"\n"+
 		`{ printf 'matrix='; cat "$RUNNER_TEMP/matrix.json"; } >> "$GITHUB_OUTPUT"`+"\n")
+	unsignedAt, unsignedStep := step(t, list, "id", "unsigned")
+	same(t, "the step that leaves out a row that verifies", unsignedStep, yamlMap{"name": "Leave out of the signing every row that verifies already with keys/release-cosign.pub",
+		"id": "unsigned", "env": yamlMap{"ALL": "${{ inputs.all }}"},
+		"run": "set -euo pipefail\n" +
+			`(cd tools/guards && go run ./cmd/release-key-resign unsigned -matrix "$RUNNER_TEMP/matrix.json" \` + "\n" +
+			`  -key "$GITHUB_WORKSPACE/keys/release-cosign.pub" -cosign "$RUNNER_TEMP/cosign/cosign" -all="$ALL") > "$RUNNER_TEMP/sign.json"` + "\n" +
+			`{ printf 'sign='; cat "$RUNNER_TEMP/sign.json"; } >> "$GITHUB_OUTPUT"` + "\n"})
+	const install = "Install cosign v2.4.1, the version of the shared action (checksum-verified)"
+	installAt, inList := step(t, list, "name", install)
+	_, inVerify := step(t, verify, "name", install)
+	same(t, "the cosign of list, against the one of verify", inList, inVerify)
+	same(t, "the order of the list, cosign and the selection", listAt < installAt && installAt < unsignedAt, true)
 	same(t, "needs of sign", sign["needs"], "list")
 	same(t, "permissions of sign", sign["permissions"], yamlMap{"contents": "read", "packages": "write", "id-token": "write"})
-	same(t, "strategy of sign", sign["strategy"], yamlMap{"fail-fast": "false", "max-parallel": "8", "matrix": "${{ fromJSON(needs.list.outputs.matrix) }}"})
+	same(t, "strategy of sign", sign["strategy"], yamlMap{"fail-fast": "false", "max-parallel": "8", "matrix": "${{ fromJSON(needs.list.outputs.sign) }}"})
 	_, pull := step(t, sign, "id", "chart")
 	same(t, "the step that refuses another chart digest", pull, yamlMap{"name": "Pull the chart and check that its digest is the listed one",
 		"id": "chart", "if": "matrix.kind == 'chart'",

@@ -3,6 +3,7 @@ package suite
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"regexp"
 	"slices"
@@ -22,10 +23,15 @@ import (
 //     SSH certificate authority, the HardeningBaseline catalyst-infra/virtual-machines
 //     its policy names, and the Machines of catalyst-infra: at least one is of class
 //     virtual-machine, in phase Active and has a primary address;
-//  2. creates in every region a ScanPolicy inf-g05-<run> that selects class
+//  2. commits through the console's intent route, PUT
+//     /api/v1/sovereign/machine-ops/scanpolicies/catalyst-infra/inf-g05-<run>
+//     with the spec as its body, a ScanPolicy that selects class
 //     virtual-machine with the profiles inventory, hardening and vulnerability,
-//     the default HardeningBaseline virtual-machines and no schedule, and a
-//     MachineRun inf-g05-<run> of kind facts for it;
+//     the default HardeningBaseline virtual-machines and no schedule: 202 and
+//     committed. It waits, at most 11 minutes, until Flux has applied it in
+//     every region, then creates in every region a MachineRun inf-g05-<run> of
+//     kind facts for it. The intent lock refuses a ScanPolicy that is not
+//     written by Flux, so the check never creates one directly;
 //  3. waits until the run of every region has a final phase, at most 15 minutes
 //     in all; each must be Succeeded;
 //  4. judges every such machine: its target is Succeeded and says the
@@ -46,8 +52,12 @@ import (
 //     the policy whose one target is the first such machine, and waits for it as
 //     in step 3: a machine with pinned host keys is never enrolled again with a
 //     password, so each run must end Failed and its target Refused not-eligible;
-//  9. deletes the runs and the policy in every region it sent a create to, also
-//     when the create returned an error, whatever happened before.
+//  9. deletes the runs in every region it sent a create to, also when the
+//     create returned an error, whatever happened before; then removes the
+//     policy through the console's intent route, DELETE of the same path: 202,
+//     or 404 not-found when no region holds it, also when the commit returned
+//     an error. When the removal passed it waits, at most 11 minutes, until
+//     Flux has pruned the policy from every region.
 const (
 	infCertID        = "INF-G05"
 	infCertNamespace = "catalyst-infra"
@@ -67,13 +77,16 @@ const (
 	infCertTrigger   = "machine-created"
 )
 
-// infCertPolicy and infCertRun are the objects the check creates: namespace, name
-// (and for the run its kind and the policy's name).
-const infCertPolicy = `{"apiVersion": "machines.openova.io/v1alpha1", "kind": "ScanPolicy",
-  "metadata": {"namespace": %q, "name": %q, "labels": {"app.kubernetes.io/managed-by": "acceptance-suite"}},
-  "spec": {"machineSelector": {"matchLabels": {"machines.openova.io/class": "virtual-machine"}},
-    "profiles": ["inventory", "hardening", "vulnerability"], "hardeningBaselineRef": {"name": "` + infCertBaseline + `"}, "triggers": []}}`
+// infCertPolicySpec is the spec of the policy the check commits, the body of
+// its PUT.
+const infCertPolicySpec = `{"machineSelector": {"matchLabels": {"machines.openova.io/class": "virtual-machine"}},
+  "profiles": ["inventory", "hardening", "vulnerability"], "hardeningBaselineRef": {"name": "` + infCertBaseline + `"}, "triggers": []}`
 
+// infCertPolicyObject is the policy as the intent routes name it.
+var infCertPolicyObject = infPatchObject{"scanpolicies", infCertPolicies, "ScanPolicy"}
+
+// infCertRun is a run the check creates: namespace, name, its kind and the
+// policy's name.
 const infCertRun = `{"apiVersion": "machines.openova.io/v1alpha1", "kind": "MachineRun",
   "metadata": {"namespace": %q, "name": %q, "labels": {"app.kubernetes.io/managed-by": "acceptance-suite"}},
   "spec": {"kind": %q, "policyRef": {"kind": "ScanPolicy", "name": %q},
@@ -424,12 +437,13 @@ func infCertSelects(p, m kube.Object) bool {
 }
 
 func (c infCertCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) error {
-	if len(cc.Regions) == 0 {
-		return fmt.Errorf("the check needs one region")
+	if len(cc.Regions) == 0 || cc.API == nil {
+		return errors.New("the check needs one region and a session of the console")
 	}
 	name := "inf-g05-" + strings.ToLower(NewRunID(c.now()))
 	machines, runs := map[string][]string{}, map[string]kube.Object{}
 	created := []kube.Region{}
+	committed := false
 	var from, to time.Time
 
 	ok := checkStep(rec, infCertID, 1, "ConfigMap "+infCertNamespace+"/"+infCertAccess+" gives the first boot the SSH certificate authority and an Active virtual machine has an address", func(ev Evidence) error {
@@ -442,18 +456,25 @@ func (c infCertCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 		}
 		return nil
 	})
-	ok = ok && checkStep(rec, infCertID, 2, "a ScanPolicy of class "+infCertClass+" and a MachineRun of kind facts are created in every region", func(ev Evidence) error {
-		ev["run"], from = name, c.now()
+	ok = ok && checkStep(rec, infCertID, 2, "a ScanPolicy of class "+infCertClass+" is committed through the console and applied in every region, and a MachineRun of kind facts is created in every region", func(ev Evidence) error {
+		ev["run"] = name
+		committed = true // a commit whose answer is lost may still have written: step 9 removes
+		id, err := infPatchCommit(ctx, cc.API, infCertPolicyObject, name, infCertPolicySpec)
+		if err != nil {
+			return err
+		}
+		ev["change"] = id
+		// the policy first: the run names it
+		if err := infPatchCheck(c).converge(ctx, cc.Regions, name, true, infCertPolicyObject); err != nil {
+			return err
+		}
+		from = c.now()
 		for _, region := range cc.Regions {
 			// a create whose answer is lost may still have stored the object: step 9
 			// deletes in every region a create was sent to (--ignore-not-found)
 			created = append(created, region)
-			// the policy first: the run names it
-			for _, o := range [][2]string{{"ScanPolicy", fmt.Sprintf(infCertPolicy, infCertNamespace, name)},
-				{"MachineRun", fmt.Sprintf(infCertRun, infCertNamespace, name, "facts", name)}} {
-				if _, err := c.kubectl(region, ctx, strings.NewReader(o[1]), "create", "-f", "-"); err != nil {
-					return fmt.Errorf("[%s] create %s %s/%s: %w", region.ID, o[0], infCertNamespace, name, err)
-				}
+			if _, err := c.kubectl(region, ctx, strings.NewReader(fmt.Sprintf(infCertRun, infCertNamespace, name, "facts", name)), "create", "-f", "-"); err != nil {
+				return fmt.Errorf("[%s] create MachineRun %s/%s: %w", region.ID, infCertNamespace, name, err)
 			}
 		}
 		return nil
@@ -534,20 +555,26 @@ func (c infCertCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 			return nil
 		})
 	}
-	if len(created) > 0 {
-		checkStep(rec, infCertID, 9, "the runs and the policy the check created are deleted", func(ev Evidence) error {
-			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
+	if committed {
+		checkStep(rec, infCertID, 9, "the runs the check created are deleted, and its policy is removed through the console and from every region", func(ev Evidence) error {
+			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), infPatchApplied+time.Minute)
 			defer cancel()
 			deleted, failed := []string{}, []string{}
 			for _, region := range created {
-				for _, kind := range [][]string{{infCertRuns, name, scan, enrol}, {infCertPolicies, name}} {
-					if _, err := c.kubectl(region, cleanup, nil, append(append([]string{"delete"}, kind...), "-n", infCertNamespace,
-						"--wait=false", "--ignore-not-found")...); err != nil {
-						failed = append(failed, fmt.Sprintf("[%s] delete %s %s/%s: %v", region.ID, kind[0], infCertNamespace, strings.Join(kind[1:], ","), err))
-						continue // the other objects are still deleted
-					}
-					deleted = append(deleted, region.ID+" "+kind[0])
+				if _, err := c.kubectl(region, cleanup, nil, "delete", infCertRuns, name, scan, enrol, "-n", infCertNamespace,
+					"--wait=false", "--ignore-not-found"); err != nil {
+					failed = append(failed, fmt.Sprintf("[%s] delete %s %s/%s: %v", region.ID, infCertRuns, infCertNamespace, strings.Join([]string{name, scan, enrol}, ","), err))
+					continue // the runs of the other regions are still deleted
 				}
+				deleted = append(deleted, region.ID+" "+infCertRuns)
+			}
+			// the policy after the runs that name it, whatever happened to them
+			if err := infPatchRemove(cleanup, cc.API, infCertPolicyObject, name); err != nil {
+				failed = append(failed, err.Error())
+			} else if err := infPatchCheck(c).converge(cleanup, cc.Regions, name, false, infCertPolicyObject); err != nil {
+				failed = append(failed, err.Error())
+			} else {
+				deleted = append(deleted, infCertPolicies)
 			}
 			ev["deleted"] = deleted
 			if len(failed) > 0 {

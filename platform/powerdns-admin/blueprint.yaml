@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-powerdns-admin
 spec:
-  version: 0.1.27
+  version: 0.1.31
   card:
     title: PowerDNS-Admin
     summary: Web UI for per-Sovereign PowerDNS zone + record management. CNPG-backed metadata, Catalyst SSO via Keycloak, drives the authoritative server via the bp-powerdns REST API.
@@ -13,6 +13,10 @@ spec:
   lifecycle: experimental
   manifests:
     chart: bp-powerdns-admin
+    # The names the chart gives its CNPG Clusters (docs/RUNBOOKS.md, databaseClusters).
+    databaseClusters:
+      value: postgres.cluster.name
+      default: pda-pg
   topology:
     supported: [singleton]
     defaults:
@@ -39,9 +43,9 @@ spec:
       # at /oidc/login, which redirects the browser to OIDC_OAUTH_AUTHORIZE_URL
       # (already carries ?kc_idp_hint=catalyst-pin — see chart
       # sso-oauth-source-externalsecret.yaml) → silent PIN re-use → operator
-      # lands inside PDA with no login form. NOT installed on hw124 (only the
-      # bp-powerdns DNS server is) — confirm the exact route against the running
-      # url_map when PDA is first provisioned.
+      # lands inside PDA with no login form. Not confirmed on an
+      # installation when this was written — confirm the exact route against
+      # the running url_map when PDA is first provisioned.
       ssoInitPath: "/oidc/login"
   sso:
     realm: sovereign

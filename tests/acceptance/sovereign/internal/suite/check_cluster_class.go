@@ -18,19 +18,23 @@ import (
 
 // Check NET-G17, the conformance profile of a cluster class (ADR-0037 MC6).
 // The profile is one probe per capability flag of the schema of the class
-// files (cluster_class.go). The check reads the class of the regions of the run
-// and runs, in every region, the probe of every flag that the class declares
+// files (cluster_class.go). The check reads the class of a region of the run
+// and runs, in every region, the probe of every flag that its class declares
 // true; a declared true that probes false fails the check. A flag that the
 // class declares false is not applicable: its probe is not run, and step 1
 // names it in its evidence (not_applicable), as the gate's needs field treats
 // a check whose needed flag the run does not declare.
 //
-// The class of every region of the run is clusterClassCheck.class, the reference
-// class: the suite drives the regions of the Sovereign's control plane (region
+// The class of every control-plane region is clusterClassCheck.class, the
+// reference class: the suite drives the regions of the Sovereign's control plane (region
 // A Primary, region B Standby), and only a class that declares
 // mayHostControlPlane true may run it (ADR-0037 MC5). Step 1 fails when the
-// class file breaks the schema or declares mayHostControlPlane false. A region
-// of a managed class joins the run with package NET-329.
+// class file breaks the schema or declares mayHostControlPlane false.
+//
+// A run with a workload region (workload_region.go) judges it after them, with
+// the same probes and against its own class file, which --workload-class names.
+// One step reads that class; it may declare mayHostControlPlane false, because
+// the region holds no control plane.
 //
 // Per region the check records: the nodes run the class's distribution; the
 // probe objects are in place; one step per flag declared true, in the order
@@ -154,24 +158,11 @@ func (c clusterClassCheck) Run(ctx context.Context, cc *CheckContext, rec StepRe
 			return err
 		}
 		flags = schema.Flags
-		probed, na, unknown := []string{}, []string{}, []string{}
-		for _, f := range flags {
-			_, has := probeFor(f)
-			switch {
-			case !class.Capabilities[f]:
-				na = append(na, f)
-			case !has:
-				unknown = append(unknown, f)
-			default:
-				probed = append(probed, f)
-			}
-		}
-		ev["class"], ev["kind"], ev["distribution"], ev["probed"], ev["not_applicable"] = class.Name, class.Kind, class.Distribution, probed, na
-		if len(unknown) > 0 {
-			return fmt.Errorf("the class declares %v true, and the suite has no probe for them", unknown)
+		if err := describeClass(class, flags, ev); err != nil {
+			return err
 		}
 		if !class.MayHostControlPlane {
-			return fmt.Errorf("the class %s declares mayHostControlPlane false, and every region of the run runs the Sovereign's control plane", class.Name)
+			return fmt.Errorf("the class %s declares mayHostControlPlane false, and every control-plane region of the run runs the Sovereign's control plane", class.Name)
 		}
 		return nil
 	})
@@ -182,6 +173,37 @@ func (c clusterClassCheck) Run(ctx context.Context, cc *CheckContext, rec StepRe
 	n := 1
 	for _, region := range cc.Regions {
 		n = c.runRegion(ctx, cc, rec, region, class, flags, run, n)
+	}
+	if w := cc.Workload; w != nil {
+		n++
+		if checkStep(rec, clusterClassID, n, "the class "+w.Class.Name+" of the workload region "+w.Region.ID+" is a valid class file", func(ev Evidence) error {
+			ev["class_file"] = w.ClassFile
+			return describeClass(w.Class, flags, ev)
+		}) {
+			c.runRegion(ctx, cc, rec, w.Region, w.Class, flags, run, n)
+		}
+	}
+	return nil
+}
+
+// describeClass records what the class declares: the flags the check probes and
+// the flags that are not applicable. It fails for a true flag without a probe.
+func describeClass(class *Class, flags []string, ev Evidence) error {
+	probed, na, unknown := []string{}, []string{}, []string{}
+	for _, f := range flags {
+		_, has := probeFor(f)
+		switch {
+		case !class.Capabilities[f]:
+			na = append(na, f)
+		case !has:
+			unknown = append(unknown, f)
+		default:
+			probed = append(probed, f)
+		}
+	}
+	ev["class"], ev["kind"], ev["distribution"], ev["probed"], ev["not_applicable"] = class.Name, class.Kind, class.Distribution, probed, na
+	if len(unknown) > 0 {
+		return fmt.Errorf("the class declares %v true, and the suite has no probe for them", unknown)
 	}
 	return nil
 }
@@ -250,10 +272,17 @@ func (c clusterClassCheck) runRegion(ctx context.Context, cc *CheckContext, rec 
 	return n
 }
 
+// managedKubeletRE is the kubelet version of a node of the managed distribution:
+// the upstream version and the release of the provider, as v1.32.9-r20.
+var managedKubeletRE = regexp.MustCompile(`^v\d+\.\d+\.\d+-r\d+`)
+
 // distributionRules say how a node shows its distribution.
 var distributionRules = map[string]func(node kube.Object) bool{
 	"k3s": func(node kube.Object) bool {
 		return strings.Contains(node.Str("status", "nodeInfo", "kubeletVersion"), "+k3s")
+	},
+	"cce-standard-vpc": func(node kube.Object) bool {
+		return managedKubeletRE.MatchString(node.Str("status", "nodeInfo", "kubeletVersion"))
 	},
 }
 

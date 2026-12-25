@@ -19,11 +19,13 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/go-logr/logr"
@@ -37,6 +39,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
@@ -55,6 +58,9 @@ type fakeKeycloak struct {
 	calls     int
 	groupID   string
 	groupPath string
+
+	members    map[string][]string // group id -> e-mails last given
+	membersErr error               // when set, EnsureGroupMembers returns it
 
 	// Per-Org realm surface (#3084 Part 2).
 	realms           map[string]bool // realm name -> exists
@@ -80,6 +86,19 @@ type fakeKeycloak struct {
 	profileApplyCalls int
 	profiles          map[string]RealmProfile
 	profileApplyErr   error // when set, ApplyRealmProfile returns it
+}
+
+func (f *fakeKeycloak) EnsureGroupMembers(ctx context.Context, groupID string, emails []string) error {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.membersErr != nil {
+		return f.membersErr
+	}
+	if f.members == nil {
+		f.members = map[string][]string{}
+	}
+	f.members[groupID] = emails
+	return nil
 }
 
 func (f *fakeKeycloak) ApplyRealmProfile(ctx context.Context, realm string, p RealmProfile) error {
@@ -596,6 +615,8 @@ func makeReconciler(t *testing.T, objs ...client.Object) (*Reconciler, *giteaSer
 		Branch:                    "main",
 		UserAccessNamespace:       "catalyst-system",
 		Offer:                     staticOffer{doc: offer.Default()},
+
+		OpenBaoListenerStage: "tls",
 	}
 	return r, gs, kc
 }
@@ -706,9 +727,15 @@ func TestReconcile_HappyPath(t *testing.T) {
 	// #3084 Part 2 added the PerOrgRealmProvisioned condition — rendered
 	// as Status=False / Reason=RealmDisabled in unit tests where
 	// PerOrgRealmEnabled is not opted in on the base makeReconciler.
-	if len(got.Status.Conditions) != 9 {
-		t.Fatalf("expected 9 conditions (Ready + 2 federation + IacRepoBootstrapped + PerOrgRealmProvisioned + DNSReady + IdentityReady + TLSReady + PlanKnown), got %d: %+v",
+	if len(got.Status.Conditions) != 10 {
+		t.Fatalf("expected 10 conditions (Ready + 2 federation + IacRepoBootstrapped + PerOrgRealmProvisioned + DNSReady + IdentityReady + TLSReady + PlanKnown + OwnerGrantsReady), got %d: %+v",
 			len(got.Status.Conditions), got.Status.Conditions)
+	}
+	// The owner grants are catalyst-api's to commit; none runs in this fake
+	// cluster, so the condition names them as pending.
+	if c := got.Status.Conditions[9]; c.Type != OwnerGrantsReadyCondition || c.Status != "False" || c.Reason != "OwnerGrantPending" ||
+		!strings.Contains(c.Message, "acme-ceo-at-acme-com") || !strings.Contains(c.Message, "acme-ops-at-acme-com") {
+		t.Errorf("expected OwnerGrantsReady=False/OwnerGrantPending naming both grants at index 9, got %+v", c)
 	}
 	// CTL-203: the identity step ran; the Organization has no console host of
 	// its own, so it registered nothing.
@@ -746,7 +773,8 @@ func TestReconcile_HappyPath(t *testing.T) {
 			got.Status.Conditions[2])
 	}
 
-	// UserAccess: 2 CRs (one per owner).
+	// UserAccess: none. The controller writes no grant (catalyst-api commits
+	// them to Git).
 	uaList := unstructured.UnstructuredList{}
 	uaList.SetGroupVersionKind(schema.GroupVersionKind{
 		Group: "access.openova.io", Version: "v1alpha1", Kind: "UserAccessList",
@@ -754,14 +782,25 @@ func TestReconcile_HappyPath(t *testing.T) {
 	if err := r.List(context.Background(), &uaList); err != nil {
 		t.Fatalf("list UserAccess: %v", err)
 	}
-	if len(uaList.Items) != 2 {
-		t.Errorf("expected 2 UserAccess CRs, got %d", len(uaList.Items))
+	if len(uaList.Items) != 0 {
+		t.Errorf("expected no UserAccess written by the controller, got %d", len(uaList.Items))
 	}
-	for _, ua := range uaList.Items {
-		if !strings.HasPrefix(ua.GetName(), "acme-") {
-			t.Errorf("UserAccess name should be acme-prefixed, got %q", ua.GetName())
-		}
+}
+
+// ownerGrantsOf are the grants of the owners of org as Flux applies them from
+// the files catalyst-api commits: cluster-scoped, named <slug>-<sanitized
+// e-mail>, with no owner reference.
+func ownerGrantsOf(org *orgapi.Organization) []client.Object {
+	var out []client.Object
+	for _, o := range org.Spec.Owners {
+		ua := &unstructured.Unstructured{}
+		ua.SetGroupVersionKind(userAccessGVK)
+		ua.SetName(ownerGrantName(org.Spec.Slug, o.Email))
+		ua.SetLabels(map[string]string{"openova.io/organization": org.Spec.Slug, "openova.io/managed-by": "organization-controller", "app.kubernetes.io/managed-by": "flux"})
+		ua.Object["spec"] = map[string]any{"user": map[string]any{"keycloakSubject": o.Email}, "sovereignRef": org.Spec.Slug}
+		out = append(out, ua)
 	}
+	return out
 }
 
 // TestReconcile_ReadyOnlyWhenVClusterHRReady — #3687 (fold #3669) C4
@@ -794,8 +833,9 @@ func TestReconcile_ReadyOnlyWhenVClusterHRReady(t *testing.T) {
 		map[string]any{"type": "Ready", "status": "True"},
 	}, "status", "conditions")
 
-	r, _, _ := makeReconciler(t, org, ns, hr,
-		boundaryLimitRange("acme"), boundaryResourceQuota("acme"), platformResourceQuota("acme"))
+	objs := append([]client.Object{org, ns, hr,
+		boundaryLimitRange("acme"), boundaryResourceQuota("acme"), platformResourceQuota("acme")}, ownerGrantsOf(org)...)
+	r, _, _ := makeReconciler(t, objs...)
 
 	res, err := r.Reconcile(context.Background(), ctrl.Request{
 		NamespacedName: types.NamespacedName{Name: "acme"},
@@ -804,7 +844,7 @@ func TestReconcile_ReadyOnlyWhenVClusterHRReady(t *testing.T) {
 		t.Fatalf("reconcile error: %v", err)
 	}
 	if res.RequeueAfter != 0 {
-		t.Errorf("a Ready vCluster HR must stop the requeue, got %v", res)
+		t.Errorf("a Ready vCluster HR with every owner grant present must stop the requeue, got %v", res)
 	}
 
 	var got orgapi.Organization
@@ -967,105 +1007,100 @@ func TestReconcile_Missing_NoError(t *testing.T) {
 	}
 }
 
-// TestUpsertUserAccess_ClusterScoped — Refs #4773.
-//
-// UserAccess flipped from a namespaced Crossplane Claim to a plain
-// CLUSTER-scoped CRD (the useraccess-controller owns cross-namespace
-// RoleBindings + cluster-scoped ClusterRoleBindings via ownerRefs, which
-// a namespaced owner cannot do). The upsert path therefore writes the CR
-// with NO metadata.namespace and Get/Create route to the cluster path.
-//
-// This test asserts:
-//  1. Upsert writes the UserAccess CR cluster-scoped (Get with
-//     `client.ObjectKey{Name: name}`, no namespace).
-//  2. The CR carries an EMPTY metadata.namespace.
-//  3. The owner-per-CR mapping holds (1 owner = 1 CR).
-func TestUpsertUserAccess_ClusterScoped(t *testing.T) {
-	t.Parallel()
-	org := sampleOrg()
-	r, _, _ := makeReconciler(t, org)
-
-	res, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: "acme"},
+// refuseUserAccessWrites wraps the fake client of r so that every create,
+// update and patch of a UserAccess is refused as the lock of stage access
+// refuses it at deny, and counts them; other objects pass.
+func refuseUserAccessWrites(t *testing.T, r *Reconciler) *atomic.Int32 {
+	t.Helper()
+	var writes atomic.Int32
+	isUA := func(obj client.Object) bool {
+		return obj.GetObjectKind().GroupVersionKind().GroupKind() == userAccessGVK.GroupKind()
+	}
+	refused := func(obj client.Object) error {
+		writes.Add(1)
+		return apierrors.NewForbidden(userAccessGVR.GroupResource(), obj.GetName(), errors.New("desired state of UserAccess is owned by Git"))
+	}
+	r.Client = interceptor.NewClient(r.Client.(client.WithWatch), interceptor.Funcs{
+		Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+			if isUA(obj) {
+				return refused(obj)
+			}
+			return c.Create(ctx, obj, opts...)
+		},
+		Update: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.UpdateOption) error {
+			if isUA(obj) {
+				return refused(obj)
+			}
+			return c.Update(ctx, obj, opts...)
+		},
+		Patch: func(ctx context.Context, c client.WithWatch, obj client.Object, p client.Patch, opts ...client.PatchOption) error {
+			if isUA(obj) {
+				return refused(obj)
+			}
+			return c.Patch(ctx, obj, p, opts...)
+		},
 	})
-	if err != nil {
-		t.Fatalf("reconcile failed: %v", err)
-	}
-	// #3687 (fold #3669): the reconcile requeues while the vCluster HR is
-	// still provisioning (no HR/namespace seeded in this fake cluster).
-	// That is correct convergence behavior — the UserAccess writes below
-	// still happen on this pass; this test asserts their scope, not the
-	// requeue cadence.
-	_ = res
-
-	// Assert every UserAccess CR is cluster-scoped (empty namespace).
-	uaList := unstructured.UnstructuredList{}
-	uaList.SetGroupVersionKind(schema.GroupVersionKind{
-		Group: "access.openova.io", Version: "v1alpha1", Kind: "UserAccessList",
-	})
-	if err := r.List(context.Background(), &uaList); err != nil {
-		t.Fatalf("list UserAccess: %v", err)
-	}
-	if len(uaList.Items) != 2 {
-		t.Fatalf("expected 2 UserAccess CRs (one per owner), got %d", len(uaList.Items))
-	}
-	for _, ua := range uaList.Items {
-		if ua.GetNamespace() != "" {
-			t.Errorf("UserAccess %s: namespace = %q, want %q (cluster-scoped CR carries no namespace)",
-				ua.GetName(), ua.GetNamespace(), "")
-		}
-	}
-
-	// Idempotency: a second reconcile MUST not error (would error if the
-	// Get path still used the empty-namespace key).
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: "acme"},
-	}); err != nil {
-		t.Fatalf("second reconcile errored (regression — empty-namespace key on Get path?): %v", err)
-	}
-
-	// Listing must still see exactly 2 (no duplicates from a re-create
-	// path triggered by an empty-namespace Get returning IsNotFound on
-	// the live API server).
-	uaList2 := unstructured.UnstructuredList{}
-	uaList2.SetGroupVersionKind(schema.GroupVersionKind{
-		Group: "access.openova.io", Version: "v1alpha1", Kind: "UserAccessList",
-	})
-	if err := r.List(context.Background(), &uaList2); err != nil {
-		t.Fatalf("list UserAccess (post-second-reconcile): %v", err)
-	}
-	if len(uaList2.Items) != 2 {
-		t.Errorf("post-second-reconcile expected 2 UserAccess CRs, got %d (duplicates indicate the find-or-create path re-creates)", len(uaList2.Items))
-	}
+	return &writes
 }
 
-// TestUpsertUserAccess_ClusterScopedRegardlessOfNamespaceField — Refs
-// #4773. UserAccess is cluster-scoped, so the upsert path writes the CR
-// with NO namespace regardless of the (now-vestigial) UserAccessNamespace
-// field. Setting it must not leak a namespace onto the cluster-scoped CR.
-func TestUpsertUserAccess_ClusterScopedRegardlessOfNamespaceField(t *testing.T) {
+// TestReconcile_WritesNoUserAccessAndGoesOn: with every write of a UserAccess
+// refused (the lock of stage access at deny), a reconcile of an otherwise
+// fully provisioned Organization whose owners have no grant yet sends no such
+// write, reaches federation and status, and holds OwnerGrantsReady False with
+// no timer: the grant's create wakes it (organization_watches.go). Once Flux
+// has applied the grants catalyst-api commits, the condition is True.
+func TestReconcile_WritesNoUserAccessAndGoesOn(t *testing.T) {
 	t.Parallel()
 	org := sampleOrg()
-	r, _, _ := makeReconciler(t, org)
-	r.UserAccessNamespace = "catalyst-system" // vestigial; must be ignored
+	r, _, _ := makeReconciler(t, org, &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "acme"}}, readyVClusterHR("acme"),
+		boundaryLimitRange("acme"), boundaryResourceQuota("acme"), platformResourceQuota("acme"))
+	writes := refuseUserAccessWrites(t, r)
 
-	if _, err := r.Reconcile(context.Background(), ctrl.Request{
-		NamespacedName: types.NamespacedName{Name: "acme"},
-	}); err != nil {
-		t.Fatalf("reconcile must succeed: %v", err)
+	res, err := r.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}})
+	if err != nil {
+		t.Fatalf("reconcile error: %v", err)
 	}
-	uaList := unstructured.UnstructuredList{}
-	uaList.SetGroupVersionKind(schema.GroupVersionKind{
-		Group: "access.openova.io", Version: "v1alpha1", Kind: "UserAccessList",
-	})
-	if err := r.List(context.Background(), &uaList); err != nil {
-		t.Fatalf("list UserAccess: %v", err)
+	if n := writes.Load(); n != 0 {
+		t.Fatalf("the reconcile sent %d writes of UserAccess; want none", n)
 	}
-	for _, ua := range uaList.Items {
-		if ua.GetNamespace() != "" {
-			t.Errorf("UserAccess %s: namespace = %q, want %q (cluster-scoped — the UserAccessNamespace field must not leak onto the CR)",
-				ua.GetName(), ua.GetNamespace(), "")
+	if res.RequeueAfter != 0 || res.Requeue {
+		t.Errorf("a pending owner grant must set no timer (the watch wakes the Organization), got %v", res)
+	}
+	var got orgapi.Organization
+	if err := r.Get(context.Background(), client.ObjectKey{Name: "acme"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.Status.ObservedGeneration != 1 {
+		t.Errorf("observedGeneration = %d; want 1: the status step must run", got.Status.ObservedGeneration)
+	}
+	if c := conditionOf(&got, "IdentityProviderConfigured"); c == nil || c.Reason != "NoFederation" {
+		t.Errorf("IdentityProviderConfigured = %+v; want the federation step to have run", c)
+	}
+	if c := conditionOf(&got, "Ready"); c == nil || c.Reason == "UserAccessFailed" {
+		t.Errorf("Ready = %+v; a missing grant must not fail the reconcile", c)
+	}
+	if c := conditionOf(&got, OwnerGrantsReadyCondition); c == nil || c.Status != "False" || c.Reason != "OwnerGrantPending" {
+		t.Errorf("OwnerGrantsReady = %+v; want False/OwnerGrantPending", c)
+	}
+
+	// The grants appear (Flux applies the files): the next reconcile reads
+	// them, still writes none, and the condition is True.
+	for _, ua := range ownerGrantsOf(org) {
+		if err := r.Client.(client.WithWatch).Create(context.Background(), ua); err == nil {
+			t.Fatal("the interceptor let a UserAccess create through")
 		}
+	}
+	writes.Store(0)
+	r2, _, _ := makeReconciler(t, append([]client.Object{sampleOrg()}, ownerGrantsOf(org)...)...)
+	writes2 := refuseUserAccessWrites(t, r2)
+	if _, err := r2.Reconcile(context.Background(), ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}}); err != nil {
+		t.Fatalf("reconcile with the grants present: %v", err)
+	}
+	if err := r2.Get(context.Background(), client.ObjectKey{Name: "acme"}, &got); err != nil {
+		t.Fatal(err)
+	}
+	if c := conditionOf(&got, OwnerGrantsReadyCondition); c == nil || c.Status != "True" || writes2.Load() != 0 {
+		t.Errorf("OwnerGrantsReady = %+v with %d writes; want True and none", c, writes2.Load())
 	}
 }
 

@@ -1,5 +1,5 @@
 # bp-huawei-evs-csi — Catalyst bootstrap-kit Blueprint #55b (#3971 follow-up).
-# (Tier 5 — Cloud Integration). The Huawei (HCS / kom4dc) storage sibling of
+# (Tier 5 — Cloud Integration). The Huawei (HCS, the first cloud) storage sibling of
 # slot 55a (bp-hcloud-csi). Installs the open-source huaweicloud-csi-driver
 # EVS block-storage plugin (evs.csi.huaweicloud.com) + the durable `evs-ssd`
 # default StorageClass so every fresh Huawei Sovereign's PVCs land on real EVS
@@ -17,8 +17,8 @@
 # sat Pending forever → the vCluster StatefulSets never scheduled → the
 # plane vCluster kubeconfig secrets were never created → every in-vCluster
 # app failed `could not get KubeConfig secret` → the whole
-# bp-catalyst-platform spine froze at ~40/50 HRs. Confirmed live on hw174
-# (ea30d1d816f2eee2): `kubectl get sc` + `get csidrivers` → "No resources
+# bp-catalyst-platform spine froze at ~40/50 HRs. Confirmed live on one Sovereign
+# of the first cloud: `kubectl get sc` + `get csidrivers` → "No resources
 # found", 12 PVCs Pending. This slot installs the missing CSI so those PVCs
 # bind and the spine resumes.
 #
@@ -29,9 +29,9 @@
 # cloud-config, infeasible on bare k3s. The open-source
 # github.com/huaweicloud/huaweicloud-csi-driver EVS plugin is purpose-built
 # for self-managed clusters: portable AK/SK INI cloud-config (which we have)
-# + OpenStack-metadata node-identity (no CCM needed). Live-probed on hw174:
-# 169.254.169.254/openstack/latest/meta_data.json → uuid + AZ me-east-215a,
-# and evs.me-east-215.kom4dc.nationalcloud.om answers (IAM-token gated).
+# + OpenStack-metadata node-identity (no CCM needed). Live-probed on one
+# Sovereign: 169.254.169.254/openstack/latest/meta_data.json → uuid + the AZ,
+# and the cloud's EVS endpoint of the region answers (IAM-token gated).
 #
 # The release part of slot 55b. The shared kit does not list this file: the
 # overlay of the Huawei provider pack, clusters/_template/providers/huawei/
@@ -51,10 +51,10 @@
 #   - The `evs-ssd` StorageClass — reclaimPolicy Delete (#4350: Retain on the
 #     cluster-default class LEAKED EVS volumes — every churned PVC left a
 #     Released PV whose backing volume stayed alive + billed + counting against
-#     Huawei's project-wide 400-volume hard quota, until kom4dc hit EVS.1034 /
+#     Huawei's project-wide 400-volume hard quota, until the cloud hit EVS.1034 /
 #     413 VolumeLimitExceeded and every new PVC went Pending), volumeBindingMode
 #     WaitForFirstConsumer (the volume lands in the consuming Pod's AZ),
-#     allowVolumeExpansion true, type SSD (HCS me-east-215 exposes SSD / SAS only).
+#     allowVolumeExpansion true, type SSD (the first cloud's region exposes SSD / SAS only).
 #   - VolumeSnapshotClass `evs-snapshots` (storage-level DR).
 #   - A pre-install/pre-upgrade hook Job (#4350) that reconciles the evs-ssd SC
 #     reclaimPolicy: if the live SC still carries the OLD immutable Retain, it
@@ -82,7 +82,7 @@
 # so the kubelet pulled `evs-csi-plugin` anonymously → 401 Unauthorized →
 # ImagePullBackOff that does NOT self-heal once the secret later lands (a pod in
 # pull-backoff is never re-resolved against newly-arrived imagePullSecrets; it
-# needs a recreate). Live evidence hw179 (f06e6dd2e8e6dc52, region B,
+# needs a recreate). Live evidence on one Sovereign (region B,
 # 2026-06-21): ghcr-pull reflected into huawei-evs-csi at T+~9m but all three
 # CSI pods stayed ImagePullBackOff 11m+ with the last pull attempt 10m stale.
 # Gating on bp-reflector guarantees the secret exists before the pods are
@@ -99,8 +99,6 @@ metadata:
   labels:
     catalyst.openova.io/slot: "55b"
     catalyst.openova.io/ring: provider
-  annotations:
-    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   # #4038-followup — gate on bp-reflector so the `ghcr-pull` imagePullSecret has
   # been mirrored into `huawei-evs-csi` BEFORE the private-image CSI pods are
@@ -133,8 +131,8 @@ spec:
       # 1.0.5 (#4350 follow-up): a pre-install/pre-upgrade hook DELETES + lets
       # Helm RECREATE the evs-ssd SC when its live reclaimPolicy is still the OLD
       # Retain — reclaimPolicy is IMMUTABLE so the 1.0.4 values-flip alone STALLS
-      # the HR on a live Sovereign that already had the Retain SC (the kom4dc
-      # convergence gate). Idempotent (no-op when already Delete / on fresh prov);
+      # the HR on a live Sovereign that already had the Retain SC (the first
+      # cloud's convergence gate). Idempotent (no-op when already Delete / on fresh prov);
       # existing Bound PVs/PVCs are unaffected.
       # 1.0.6 (#4350 follow-up): the 1.0.5 reclaim-reconcile hook Job carries the
       # `app.kubernetes.io/managed-by: flux` label so the kyverno `flux-managed`
@@ -150,13 +148,13 @@ spec:
       # Pods (the imageRegistry:'' seam below is what step-07 patches).
       # 1.0.9 (#4973 Refs #3379): the six sig-storage CSI sidecar images ALSO
       # honour global.imageRegistry. 1.0.8 pivoted only the driver; the sidecars
-      # stayed on harbor.openova.io/proxy-k8s/*, the MOTHERSHIP Harbor — a residual
+      # stayed on the proxy-k8s project of the MOTHERSHIP Harbor — a residual
       # tether the step-08 deny-egress hold blocks, so a controller/node roll under
       # the hold could not pull them and the EVS attach/provision path broke on any
-      # pod restart (live hw237 step-08). Now all images host-swap through the same
+      # pod restart (seen live at step-08). Now all images host-swap through the same
       # seam. This HR is already in the step-07 imageRegistryPivot.additionalHRs
       # set, so no cutover-side change is needed.
-      version: 1.0.16
+      version: 1.0.17
       sourceRef:
         kind: HelmRepository
         name: bp-huawei-evs-csi
@@ -166,16 +164,16 @@ spec:
   # default-class flip hook so evs-ssd is the cluster's ONE default class
   # (local-path is FORBIDDEN by --disable=local-storage).
   #
-  # ✅ ON — the HCS IAM auth fix landed and is LIVE-PROVEN on hw174 (2026-06-21). The driver image is the
+  # ✅ ON — the HCS IAM auth fix landed and is LIVE-PROVEN on one Sovereign (2026-06-21). The driver image is the
   # OpenOva-patched fork (platform/huawei-evs-csi/driver-src) carrying the
   # `idc` no-Keystone bypass: when cloud-config idc=true (the chart default)
   # the driver SKIPS the upfront Keystone catalog/token fetch — the calls HCS
-  # me-east-215's IAM APIGW returns APIGW.0101 "API does not exist" for, which
+  # region's IAM APIGW returns APIGW.0101 "API does not exist" for, which
   # CrashLooped the off-the-shelf driver — and signs every EVS/ECS request
   # directly with SDK-HMAC-SHA256 AK/SK request signing. The EVS data API works
   # fine with AK/SK (tofu provisions EVS disks the same way).
   #
-  # Live proof on hw174 (ea30d1d816f2eee2, region A): the patched controller
+  # Live proof on that Sovereign (region A): the patched controller
   # ran 6/6 with 0 restarts (NO CrashLoop), `Successfully published volume ...
   # to EVS ... Got device path: /dev/vdb` appeared in the driver log (real
   # signed EVS/ECS calls, real project-id f27698137... in the URL, zero
@@ -215,10 +213,29 @@ spec:
     # #4030: the VolumeSnapshotClass kind needs the snapshot.storage.k8s.io CRDs,
     # which the bootstrap-kit installs nowhere — rendering it fails `helm install`
     # at manifest-build, so the whole EVS-CSI release never installs and evs-ssd
-    # never lands (Huawei storage re-wedged zero-touch on hw176 even with the
+    # never lands (Huawei storage re-wedged zero-touch on a Sovereign even with the
     # 1.0.1 idc driver). Chart 1.0.2 defaults this false; pinned explicit here.
     volumeSnapshotClass:
       enabled: false
+  # The roll onto a new cloud key (the hand-over and each rotation; package
+  # bringup of sovereign-ops, infra/providers/huawei/workspaces/
+  # bring-up-readers.yaml): Reloader (kit slot 28) rolls the controller and the
+  # node DaemonSet when the Secret cloud-config, rendered from cloud-credentials,
+  # changes. The node DaemonSet updates OnDelete: its Pods are replaced only at
+  # each node's drain (the chart's node roll), and the hand-over names those nodes.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target: {kind: Deployment, name: csi-evs-controller}
+            patch: |-
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata: {name: csi-evs-controller, annotations: {secret.reloader.stakater.com/reload: cloud-config}}
+          - target: {kind: DaemonSet, name: csi-evs-node}
+            patch: |-
+              apiVersion: apps/v1
+              kind: DaemonSet
+              metadata: {name: csi-evs-node, annotations: {secret.reloader.stakater.com/reload: cloud-config}}
   # ── AK/SK wiring ─────────────────────────────────────────────────────
   # Pull the four Huawei creds from the canonical flux-system/cloud-credentials
   # Secret (cloud-init Phase 0) into the chart values. Flux dereferences

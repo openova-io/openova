@@ -1046,8 +1046,8 @@ run "pod_certificate_gates_from_k3s_1_35" {
   }
 
   assert {
-    condition     = strcontains(local.control_plane_cloud_init, " --kube-apiserver-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kube-scheduler-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --write-kubeconfig-mode=0600")
-    error_message = "AIP-201: on k3s 1.35 the control-plane cloud-init must start k3s with the five gate flags after k3s_extra_args."
+    condition     = strcontains(local.control_plane_cloud_init, "\n    G=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true\n    for i in 1 2 3 4 5; do\n") && strcontains(local.control_plane_cloud_init, " --kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G --write-kubeconfig-mode=0600")
+    error_message = "AIP-201: on k3s 1.35 the control-plane cloud-init must start k3s with the five gate flags after k3s_extra_args (SOV-153: the gate string written once, as G, before the install loop)."
   }
 
   assert {
@@ -1084,7 +1084,7 @@ run "node_registry_file_follows_the_variables_document" {
   }
 
   assert {
-    condition     = strcontains(local.control_plane_cloud_init, "\n  - path: /etc/rancher/k3s/registries.yaml\n    permissions: '0600'\n    encoding: gz+b64\n    content: ${base64gzip(format("%s\n", local.registry_mirror_yaml_hetzner))}\n") && strcontains(local.control_plane_cloud_init, " --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=")
+    condition     = strcontains(local.control_plane_cloud_init, "\n  - path: /etc/rancher/k3s/registries.yaml\n    permissions: '0600'\n    content: |\n      ${indent(6, chomp(local.registry_mirror_yaml_hetzner))}\n") && strcontains(local.control_plane_cloud_init, " --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=")
     error_message = "SOV-132: the control plane must write the registry file and start k3s with --disable-default-registry-endpoint."
   }
 
@@ -1189,7 +1189,7 @@ run "catalog_is_the_verified_kit_artifact" {
   command = plan
 
   assert {
-    condition     = alltrue([for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) : strcontains(doc, "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(doc, "\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify:\n    provider: cosign\n    secretRef:\n      name: release-signing-key\n") && !strcontains(doc, "insecure") && !strcontains(doc, "GitRepository") && !strcontains(doc, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(doc, "\n  sourceRef:\n    kind: OCIRepository\n    name: catalog\n")])
+    condition     = alltrue([for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) : strcontains(doc, "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(doc, "\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify: {provider: cosign,secretRef: {name: release-signing-key}}\n") && !strcontains(doc, "insecure") && !strcontains(doc, "GitRepository") && !strcontains(doc, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(doc, "\n  sourceRef: {kind: OCIRepository,name: catalog}\n")])
     error_message = "SOV-510: every control plane's flux bootstrap must read the catalogue from the verified OCIRepository catalog at the tag of RELEASE_VERSION, with no Git source and no kit key FIRE_CUTOVER_ON_HANDOVER."
   }
 }
@@ -1238,8 +1238,25 @@ run "variables_kit_key_reaches_variables_env" {
   command = plan
 
   assert {
-    condition     = var.variables["SOVEREIGN_CNPG_INSTANCES"] == "3" && strcontains(local.control_plane_cloud_init, "\n  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    encoding: gz+b64\n    content: ${base64gzip(join("", [for k in sort(keys(var.variables)) : "${k}=${var.variables[k]}\n"]))}\n")
-    error_message = "SOV-761: the kit key SOVEREIGN_CNPG_INSTANCES of variables must reach /var/lib/catalyst/variables.env of the control-plane cloud-init as the line SOVEREIGN_CNPG_INSTANCES=3."
+    condition     = var.variables["SOVEREIGN_CNPG_INSTANCES"] == "3" && strcontains(local.control_plane_cloud_init, "\n  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    content: |\n${join("", [for k in sort(keys(var.variables)) : "      ${k}=${var.variables[k]}\n" if !contains(["SOVEREIGN_MODE", "HANDOVER_HOLD_SECONDS", "ORIGIN_REGISTRY_CA_B64", "REGISTRY_PULL_SECRET", "REGISTRY_PATH_PROVIDER_PACKS", "REGISTRY_PATH_XPKG", "REGISTRY_PATH_TOFU_PROVIDERS", "RELEASE_VERSION", "RELEASE_SYNC_SCHEDULE", "DNS_MODE", "DNS_UPSTREAM_API_URL", "MAIL_RELAY_HOST", "MAIL_RELAY_PORT", "MAIL_FROM", "MAIL_RELAY_SECRET", "K3S_UPGRADE_CONCURRENCY", "CLOUD_CREDENTIAL_ROTATION_SCHEDULE", "CLOUD_CREDENTIAL_ROTATION_NONCE", "KURED_START_TIME", "KURED_END_TIME", "KURED_TIME_ZONE"], k)])}\n  - path: /var/lib/catalyst/oci_fetch\n")
+    error_message = "SOV-761, SOV-153 (E3): the kit key SOVEREIGN_CNPG_INSTANCES of variables must reach /var/lib/catalyst/variables.env of the control-plane cloud-init as the line SOVEREIGN_CNPG_INSTANCES=3, beside every key whose value is not its contract default (HANDOVER_AUTO=false), and the 21 keys of this document equal to their default must not be written."
+  }
+}
+
+# ── CLD-202: a value that is the same on every Sovereign of the pack is read
+# from Git (clusters/_template/providers/hetzner/variables), never written at
+# first boot. No control-plane render (variables.env and the ConfigMap
+# sovereign-variables) carries one of the eight moved keys or the three dead
+# ones; the substitutes text is still there (CLOUD_STORAGE_DRIVER), so the
+# check reads a render that holds it.
+run "first_boot_has_no_pack_literals" {
+  command = plan
+
+  assert {
+    condition = alltrue([for c in concat([local.control_plane_cloud_init], values(local.secondary_region_cloud_init)) :
+      strcontains(c, "CLOUD_STORAGE_DRIVER: \"csi.hetzner.cloud\"") && length(regexall("(?m)^\\s*(CILIUM_LB_IPAM_ENABLED|CILIUM_CLUSTERMESH_PROXY_ENABLED|POWERDNS_DNSDIST_HOSTPORT|CILIUM_GATEWAY_HOSTNETWORK_ENABLED|CONSOLE_GATEWAY_HTTPS_PORT|CONSOLE_GATEWAY_HTTP_PORT|SOVEREIGN_GATEWAY_HTTPS_PORT|SOVEREIGN_GATEWAY_HTTP_PORT|HUAWEI_HR_SUSPEND|HCLOUD_HR_SUSPEND|HUAWEI_VPC_ROUTES_ENABLED)\\s*[:=]", c)) == 0
+    ])
+    error_message = "CLD-202: a control-plane render of the Hetzner pack writes a pack literal at first boot (a moved key belongs in clusters/_template/providers/hetzner/variables/provider-variables.yaml; a dead key belongs nowhere)."
   }
 }
 
@@ -1300,11 +1317,11 @@ run "variables_refuses_a_value_with_a_control_character" {
 # lengths too (64 characters; 15, the longest IPv4 form). The plan fails by
 # itself when a render is over its guard (32576 bytes for the primary, 32256
 # for a secondary region), and the asserts state the same bound. On main
-# before #7893 this render was about 34100 and 35300 bytes; with the Flux
-# bootstrap document and the Cilium values packed it fits. The fixed Secrets
-# and the provider-injected files travel packed (gz+b64); the last assert
-# shows that the packed cloud-credentials file is the provider's Secret body
-# without its comment lines, as the plain file was.
+# before #7893 this render was about 34100 and 35300 bytes; it fits plain
+# since SOV-153 (the worker user data, the repeated text and the default
+# keys left it), and no entry is packed. An assert below shows that the
+# cloud-credentials file is the provider's Secret body without its comment
+# lines, as cloud-init writes it.
 run "post_back_render_fits_the_size_guards_with_room" {
   command = plan
 
@@ -1487,8 +1504,8 @@ run "post_back_render_fits_the_size_guards_with_room" {
   }
 
   assert {
-    condition     = strcontains(local.control_plane_cloud_init, "    encoding: gz+b64\n    content: ${base64gzip(format("%s\n", chomp(replace(local.cloud_credentials_secret_yaml_hetzner_primary, "/(?m)^[ ]*#( |$).*\n/", ""))))}\n")
-    error_message = "CLD-185: the packed cloud-credentials file of the primary render must be the provider's Secret body without its comment lines."
+    condition     = strcontains(local.control_plane_cloud_init, "\n  - path: /var/lib/catalyst/cloud-credentials-secret.yaml\n    permissions: '0600'\n    content: |\n${replace("      ${indent(6, chomp(local.cloud_credentials_secret_yaml_hetzner_primary))}\n", "/(?m)^[ ]*#( |$).*\n/", "")}")
+    error_message = "CLD-185, SOV-153: the cloud-credentials file of the primary render, written plain, must be the provider's Secret body without its comment lines."
   }
 
   assert {
@@ -1503,9 +1520,9 @@ run "post_back_render_fits_the_size_guards_with_room" {
         "      OBJECT_STORAGE_SECRET_KEY=${base64encode(var.object_storage_secret_key)}\n",
       ]))
       && !strcontains(local.secondary_region_cloud_init["nbg1-1"], "ghcr-pull-secret.yaml") && !strcontains(local.secondary_region_cloud_init["nbg1-1"], "object-storage-secret.yaml")
-      && strcontains(local.secondary_region_cloud_init["nbg1-1"], "\n  - path: /var/lib/catalyst/cloud-credentials-secret.yaml\n    permissions: '0600'\n    encoding: gz+b64\n    content: ")
+      && strcontains(local.secondary_region_cloud_init["nbg1-1"], "\n  - path: /var/lib/catalyst/cloud-credentials-secret.yaml\n    permissions: '0600'\n    content: |\n")
     )
-    error_message = "SEC-154: the secondary render must carry the values of ghcr-pull and object-storage in the seed file, no manifest of either, and the packed cloud-credentials file as on main."
+    error_message = "SEC-154, SOV-153: the secondary render must carry the values of ghcr-pull and object-storage in the seed file, no manifest of either, and the cloud-credentials file written plain."
   }
 
   # SOV-132: this document has no origin per name and its origin host is not a

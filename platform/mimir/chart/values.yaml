@@ -445,9 +445,16 @@ mimir-distributed:
   # — SA + Role/RoleBinding + webhook ClusterRole/Binding + Service + Deployment
   # (with BOTH probes on `/ready`) + the proxied image — is rendered by this
   # umbrella in `templates/devcluster-workloads.yaml`. It keeps the exact
-  # `<release>-rollout-operator` Service name that the webhook-gate hook polls
-  # and that the upstream `prepare-downscale-mimir.grafana.com` MutatingWebhook
-  # routes to.
+  # `<release>-rollout-operator` Service name that the webhook-gate hook polls.
+  #
+  # A disabled subchart installs no crds/, so the two kinds this operator
+  # watches are shipped in this chart's own crds/, unchanged from the subchart.
+  # tests/rollout-operator-kinds.sh fails when the image tag below, those files
+  # and the bundled subchart are not of one version.
+  #
+  # The subchart's four webhook configurations are NOT rendered here. They act
+  # on zone-aware StatefulSets and on ZoneAwarePodDisruptionBudgets; this chart
+  # renders neither. Turning zone awareness on needs them.
   rollout_operator:
     enabled: false
     replicas: 1
@@ -495,7 +502,7 @@ alertRelay:
   # the zero digest, which names no image.
   image:
     repository: ghcr.io/openova-io/openova/services-alert-relay
-    digest: sha256:ed6f47c6a39f6a7647ebce090771a1177bbd7c7d5db544ed3484dfe2dada7d33
+    digest: sha256:215401981e2aa817603ff22f6ab73a8d70bf83797689d2ae4aef65cf39e22cd0
   # The login the Pod pulls the image with: ghcr-pull, which the kit reflects
   # into every namespace (clusters/_template/bootstrap-secrets/ghcr-pull.yaml).
   imagePullSecrets:
@@ -531,7 +538,7 @@ ruleLoader:
   # the zero digest, which names no image.
   image:
     repository: ghcr.io/openova-io/openova/services-rule-loader
-    digest: sha256:c235c99e93ad8d10c89037bfd5c484e1a58483f5193b23c3db7fa11bc4bdf678
+    digest: sha256:1380fe6de644c1d375b63d639fa9e4288e489c035fa6545bd98f1013b7147a06
   # The login the Pod pulls the image with: ghcr-pull, which the kit reflects
   # into every namespace (clusters/_template/bootstrap-secrets/ghcr-pull.yaml).
   imagePullSecrets:

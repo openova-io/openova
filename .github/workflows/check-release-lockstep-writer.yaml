@@ -29,6 +29,7 @@ on:
       - '.github/workflows/blueprint-release.yaml'
       - '.github/workflows/check-release-lockstep-writer.yaml'
       - 'scripts/check-release-lockstep-writer.py'
+      - 'tools/guards/cmd/release-cut/**'
       - 'scripts/chart-package-diff.py'
       - 'scripts/lib/version_order.py'
       - 'scripts/lib/helm-dep-repos.sh'
@@ -38,12 +39,17 @@ on:
       - 'scripts/generate-catalog.py'
       - 'products/catalyst/chart/templates/catalog-seed/blueprints.yaml'
       - 'clusters/_template/bootstrap-kit/**'
+      - 'platform/keycloak/**'
+      - 'platform/postgres/**'
+      - 'products/continuum/**'
+      - 'scripts/check-catalog-seed-lockstep.sh'
   push:
     branches: [main]
     paths:
       - '.github/workflows/blueprint-release.yaml'
       - '.github/workflows/check-release-lockstep-writer.yaml'
       - 'scripts/check-release-lockstep-writer.py'
+      - 'tools/guards/cmd/release-cut/**'
       - 'scripts/chart-package-diff.py'
       - 'scripts/lib/version_order.py'
       - 'scripts/lib/helm-dep-repos.sh'

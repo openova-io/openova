@@ -325,7 +325,7 @@ export type NodeFamily =
   | 'cilium' // cilium / network                  — cyan
   | 'coreK8s' // apps / core / batch               — slate
   | 'catalyst' // *.openova.io                      — brand-green
-  | 'cloud' // hcloud / huawei                   — orange
+  | 'cloud' // cloud provider resources          — orange
 
 export const ALL_FAMILIES: NodeFamily[] = [
   'flux',
@@ -435,7 +435,6 @@ export function familyForApiGroup(group: string | undefined): NodeFamily | undef
   if (g.includes('external-secrets.io')) return 'externalSecrets'
   if (g.includes('cilium.io')) return 'cilium'
   if (g.includes('openova.io')) return 'catalyst'
-  if (g.includes('hcloud') || g.includes('huawei') || g.includes('hetzner')) return 'cloud'
   if (g === 'apps' || g === 'batch' || g === 'v1' || g === 'core' || g.includes('networking.k8s.io') || g.includes('gateway.networking.k8s.io')) {
     return 'coreK8s'
   }

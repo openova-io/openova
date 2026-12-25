@@ -34,7 +34,7 @@ pass() { echo "  PASS  $1"; }
 fail() { echo "  FAIL  $1"; FAIL=1; }
 A="hw-me-east-215-a-rtz-prod"; B="hw-me-east-215-b-rtz-prod"
 # pl <render> <api path>: the payload of that op, or nothing when the render has none.
-pl() { { grep -E "^  $(printf '%s' "$2" | tr '/' '.' | sed 's/\./\\./g')\\.json: " "$1" || true; } | head -n 1 | sed 's/^[^:]*: //' | jq -r . ; }
+pl() { { grep -E "^  $(printf '%s' "$2" | tr '/' '.' | sed 's/\./\\./g')\\.json: " "$1" || true; } | sed -n 1p | sed 's/^[^:]*: //' | jq -r . ; }
 man() { awk '/^  manifest: \|/ { on = 1; next } on && /^  [^ ]/ { exit } on { sub(/^    /, ""); if ($0 != "") print $2 }' "$1"; }
 
 helm template openbao . --namespace openbao > "$TMP/one.yaml"

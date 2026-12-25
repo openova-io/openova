@@ -112,6 +112,10 @@ type ProvisionSpec struct {
 	Creds         ProviderCreds // keys from the profile's credential schema
 	StorageClass  string        // "" = profile spec.storage.defaultClass
 	ObjectStorage ObjectStorageSpec
+	// DNSEdgeOnly asks the module to serve port 53 on the edge pool only
+	// (NET-186). The handler sets it for a deployment it creates; an
+	// installed record lacks it, so its var-file never holds the switch.
+	DNSEdgeOnly bool
 }
 
 // ObjectStorageSpec is the object-storage part of a ProvisionSpec.
@@ -245,7 +249,9 @@ type WipeResult struct {
 	// Errors — human-readable error messages from each step
 	// that failed. A non-empty slice does NOT necessarily mean
 	// total failure (the canonical handler treats partial
-	// success as 200 with a non-empty errors body).
+	// success as 200 with a non-empty errors body). A provider that
+	// repeats its purge reports the errors of the last pass; the errors a
+	// later pass superseded are lines of the progress stream.
 	Errors []string
 
 	// G103 (Refs #2670) — Post-wipe orphan-verification residuals.
@@ -261,7 +267,7 @@ type WipeResult struct {
 	//   - 0 EIPs (besides bastion)
 	//   - 0 NAT gateways (besides bastion)
 	//   - 0 ECSs (besides bastion)
-	//   - 0 keypairs (besides bastion-openova-kp)
+	//   - 0 keypairs (besides the bastion's)
 	//
 	// Providers that implement orphan verification populate this map;
 	// providers that don't leave it nil. The wipe handler logs any
@@ -322,11 +328,16 @@ type LeftoverSpec struct {
 
 // LeftoverKind is the result for one kind of resource. Used counts every
 // resource of the kind in the account; Leftovers names, sorted, those the
-// wiped deployment left (never nil).
+// wiped deployment left (never nil). NotCounted names, sorted, what looks
+// abandoned but carries no identity of the deployment: it is for a person to
+// read and is no part of LeftoverCount. Note says what the listing could not
+// establish.
 type LeftoverKind struct {
-	Kind      string   `json:"kind"`
-	Used      int      `json:"used"`
-	Leftovers []string `json:"leftovers"`
+	Kind       string   `json:"kind"`
+	Used       int      `json:"used"`
+	Leftovers  []string `json:"leftovers"`
+	NotCounted []string `json:"notThisDeploymentsNotCounted,omitempty"`
+	Note       string   `json:"note,omitempty"`
 }
 
 // LeftoverReport is a complete listing; NamePrefix names the deployment's resources.

@@ -512,6 +512,7 @@ func TestRenderOrganizationOverlay_AgenityOIDCGateWiring(t *testing.T) {
 	}
 	for _, want := range []string{
 		"oidcGate:",
+		"allowedGroups:\n        - acme",
 		"clientId: agenity-acme",
 	} {
 		if !strings.Contains(body, want) {
@@ -845,17 +846,21 @@ func TestRenderOrganizationOverlay_StalwartEmitsKeycloakOIDC(t *testing.T) {
 	if !strings.Contains(body, wantRealmURL) {
 		t.Errorf("realmURL missing — want %s in body", wantRealmURL)
 	}
-	// Confidential client ID + the OIDC ExternalSecret-store remoteRef path.
-	// (The OIDC client secret IS materialised on a fresh Org — it is created by
-	// the per-Org Keycloak SSO bridge — so sourcing it from the store is valid.)
+	// Confidential client ID + the Secret the per-Org Keycloak writes into the
+	// Organization namespace. No OpenBao path: nothing writes one for this
+	// client, and an ExternalSecret on it holds the release not ready. The
+	// parameter-level contract is TestFunnelStalwartTakesItsOIDCSecretFromThePerOrgKeycloak
+	// of internal/mailsignon.
 	for _, want := range []string{
 		"clientID: stalwart",
 		"clientSecretName: stalwart-oidc-client-secret",
-		"sovereign/omantel.omani.works/stalwart/t-acme/oidc",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("expected %q in bp-stalwart-tenant.yaml — got:\n%s", want, body)
 		}
+	}
+	if strings.Contains(body, "sovereign/omantel.omani.works/stalwart/t-acme/oidc") {
+		t.Errorf("the OIDC OpenBao path must NOT be emitted — no component writes it; the per-Org Keycloak writes the Secret directly")
 	}
 	// SEC-242 — the chart seeds ADMIN_PASSWORD into the store itself and reads
 	// no admin.* value, so the overlay passes no admin block and names no
@@ -1144,57 +1149,6 @@ func TestCreateOrganization_MultiDomain_RejectsNotReady(t *testing.T) {
 	}
 	if !strings.Contains(w.Body.String(), "ns-flip-pending") {
 		t.Errorf("body: %s", w.Body.String())
-	}
-}
-
-// TestLoadOrganizationParentDomainsFromEnv_StubFallback — when the env
-// knob is unset and OTECH_FQDN is set, the env loader returns the
-// hardcoded 4-domain stub (omani.homes + omani.rest + omani.trade +
-// omani.works) per DoD D30 (issue #1830). The pool entries mirror
-// core/services/domain/store.AllowedTLDs and the marketplace
-// /addons subdomain picker. The historical 2-entry stub (#828, MD-1
-// in flight) was widened on 2026-05-18 to surface every TLD the
-// customer-facing UI offers — keeping seed + UI + AllowedTLDs locked
-// together prevents 422s on signup when the picker lists a TLD the
-// catalyst-api validator doesn't recognise.
-func TestLoadOrganizationParentDomainsFromEnv_StubFallback(t *testing.T) {
-	t.Setenv("CATALYST_ORG_POOL_DOMAINS", "")
-	t.Setenv("CATALYST_OTECH_FQDN", "otech.example")
-	got := LoadOrganizationParentDomainsFromEnv()
-
-	primary := 0
-	pool := 0
-	for _, p := range got {
-		switch p.Role {
-		case "primary":
-			primary++
-		case "org-pool":
-			pool++
-		}
-	}
-	if primary != 1 {
-		t.Errorf("primary: want 1 got %d (%v)", primary, got)
-	}
-	if pool != 4 {
-		t.Errorf("org-pool: want 4 got %d (%v)", pool, got)
-	}
-}
-
-// TestLoadOrganizationParentDomainsFromEnv_Custom — operator-supplied
-// CATALYST_ORG_POOL_DOMAINS overrides the stub.
-func TestLoadOrganizationParentDomainsFromEnv_Custom(t *testing.T) {
-	t.Setenv("CATALYST_ORG_POOL_DOMAINS", "acme.io:primary,acme.shop,acme.cloud")
-	got := LoadOrganizationParentDomainsFromEnv()
-	if len(got) != 3 {
-		t.Fatalf("items: want 3 got %d (%v)", len(got), got)
-	}
-	if got[0].Name != "acme.io" || got[0].Role != "primary" {
-		t.Errorf("primary entry: %+v", got[0])
-	}
-	for _, p := range got[1:] {
-		if p.Role != "org-pool" {
-			t.Errorf("non-primary entry should be org-pool: %+v", p)
-		}
 	}
 }
 

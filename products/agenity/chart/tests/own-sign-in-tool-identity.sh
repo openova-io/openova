@@ -19,8 +19,8 @@
 #      the key set by rename, never prints the bearer, keeps the old bearer on
 #      a refusal, and waits a third of the life after a pass, 30 s after a
 #      failed one;
-#   8. every container has both probes, and the egress policy keeps HTTPS and
-#      DNS.
+#   8. every container has both probes, and the egress policy keeps the console
+#      and DNS (its hosts: egress-named-hosts-render.sh).
 # Needs helm, yq and bash; no cluster.
 set -euo pipefail
 
@@ -41,6 +41,7 @@ render() {
     --set sovereignFqdn=acme.omani.homes \
     --set "httpRoute.hostnames[0]=agenity.acme.omani.homes" \
     --set oidcGate.issuerHost=t99.omani.works \
+    --set "oidcGate.allowedGroups[0]=acme" \
     --api-versions cilium.io/v2 \
     --api-versions external-secrets.io/v1 \
     --api-versions gateway.networking.k8s.io/v1 \
@@ -189,7 +190,7 @@ run_script refused "$loop" >/dev/null
 echo "[own-sign-in] 8. probes, egress, switches"
 [ "$(yq '[.spec.template.spec.containers[] | select((has("livenessProbe") and has("readinessProbe")) | not)] | length' <<<"$sts")" = 0 ] || fail "a container lacks a probe (kyverno probes-present)"
 eg="$(yq 'select(.kind == "CiliumNetworkPolicy" and .metadata.name == "agenity-bp-agenity-external-egress")' <<<"$all")"
-[ "$(yq '[.spec.egress[] | select(.toEntities[]? == "world") | .toPorts[].ports[] | select(.port == "443")] | length' <<<"$eg")" = 1 ] || fail "the egress policy does not reach HTTPS hosts"
+[ "$(yq '[.spec.egress[] | select(.toFQDNs[]?.matchName == "console.acme.omani.homes") | .toPorts[].ports[] | select(.port == "443")] | length' <<<"$eg")" = 1 ] || fail "the egress policy does not reach the console"
 [ "$(yq '[.spec.egress[].toPorts[].ports[] | select(.port == "53")] | length' <<<"$eg")" = 2 ] || fail "the egress policy lost DNS"
 nomcp="$(sts_of "$(render --set openovaMCP.enabled=false)")"
 [ "$(yq '[.spec.template.spec.initContainers[].name, .spec.template.spec.containers[].name] | join(" ")' <<<"$nomcp")" = "workspace-home chepherd" ] || fail "without the tool server the tool identity still renders"

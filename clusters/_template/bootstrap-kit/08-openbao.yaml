@@ -79,6 +79,15 @@ spec:
     # cross-ns (flux-system).
     - name: bp-cnpg
       namespace: flux-system
+    # SEC-330: the listener certificate is a cert-manager Certificate
+    # (templates/listener-tls.yaml); the CRDs and the controller come from
+    # bp-cert-manager. Its authority is the chart's own (a self-signed Issuer
+    # and the ClusterIssuer openbao-listener-ca of that template), so no
+    # issuer of bp-cert-manager-issuers is needed: depending on that release
+    # would pull it into every kit that holds this one, the local pack's too,
+    # where the mesh test makes sovereign-mesh-ca itself.
+    - name: bp-cert-manager
+      namespace: flux-system
   chart:
     spec:
       chart: bp-openbao
@@ -177,7 +186,7 @@ spec:
       #   trusting it into /ui/vault/secrets, instead of trusting a
       #   client-side-only tokenExpirationEpoch that can't see a server-side
       #   revoke — closes the "no login form but 403 on mounts" gap.
-      version: 1.2.125
+      version: 1.2.131
       sourceRef:
         kind: HelmRepository
         name: bp-openbao
@@ -252,12 +261,16 @@ spec:
     # zero-touch on every fresh Sovereign.
     sso:
       sovereignFqdn: ${SOVEREIGN_FQDN}
-    # Issue #517: with spec.releaseName=openbao the upstream openbao chart's
-    # `fullname` is just `openbao` (Release.Name contains the chart name), so
-    # the Service is `openbao` in the openbao namespace. The chart's own
-    # clients (configuration reconciler, sign-on reconciler, function test)
-    # dial this address.
-    baoAddress: http://openbao.openbao.svc.cluster.local:8200
+    # SEC-330: the listener stage (tls, both-clients-plain, both-clients-tls;
+    # platform/openbao values listenerStage). The chart's own clients dial
+    # the Service openbao of the stage (Issue #517: with
+    # spec.releaseName=openbao the fullname is just `openbao`). The kit's
+    # default is the first stage, both-clients-plain: the server serves both
+    # ports and the clients dial the plain one. The chart hands the address
+    # and the CA file of the stage to the raw manifests of
+    # clusters/_template/infrastructure in the ConfigMap openbao-client-vars.
+    # docs/RUNBOOKS.md section 2.29 orders the later stages.
+    listenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # Issue #517 (Phase-8a single-node): openbao upstream chart's
     # 3-replica StatefulSet uses required pod-anti-affinity by hostname.
     # On single-node Phase-8a Sovereigns this leaves 2/3 pods Pending
@@ -308,7 +321,7 @@ spec:
           repository: proxy-quay/openbao/openbao-csi-provider
           tag: "2.0.3"
         resources:
-          requests: { cpu: 20m, memory: 64Mi }
+          requests: { cpu: 10m, memory: 64Mi }
           limits: { cpu: 200m, memory: 128Mi }
     # ADR-0015 (Refs #7067) — peer-region trust: every region keeps its own
     # OpenBao; a multi-region Application's primary writes its shared material

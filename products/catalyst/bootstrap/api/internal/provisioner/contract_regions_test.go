@@ -115,7 +115,7 @@ func TestAddCloudRegionIfMissing(t *testing.T) {
 		if err := os.WriteFile(path, []byte(`{"huawei_region": "eu-test-9", "obs_bucket_name": "kept", `+oldShape+`}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := addCloudRegionIfMissing(path, Request{Provider: "huawei", Credentials: map[string]string{"region": "not-read"}}); err != nil {
+		if err := addCloudRegionIfMissing(path, Request{Provider: "huawei", Credentials: map[string]string{"region": "not-read"}}, "huawei_region"); err != nil {
 			t.Fatal(err)
 		}
 		vars := read(t, path)
@@ -134,7 +134,7 @@ func TestAddCloudRegionIfMissing(t *testing.T) {
 		if err := os.WriteFile(path, []byte(`{`+oldShape+`}`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := addCloudRegionIfMissing(path, Request{Provider: "huawei", Credentials: map[string]string{"region": "eu-test-7"}}); err != nil {
+		if err := addCloudRegionIfMissing(path, Request{Provider: "huawei", Credentials: map[string]string{"region": "eu-test-7"}}, "huawei_region"); err != nil {
 			t.Fatal(err)
 		}
 		if got := cloudRegions(read(t, path)); !reflect.DeepEqual(got, []any{"eu-test-7", "eu-test-7"}) {
@@ -148,7 +148,7 @@ func TestAddCloudRegionIfMissing(t *testing.T) {
 		if err := os.WriteFile(path, body, 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := addCloudRegionIfMissing(path, Request{}); err != nil {
+		if err := addCloudRegionIfMissing(path, Request{}, "huawei_region"); err != nil {
 			t.Fatal(err)
 		}
 		raw, err := os.ReadFile(filepath.Clean(path))
@@ -165,7 +165,7 @@ func TestAddCloudRegionIfMissing(t *testing.T) {
 		if err := os.WriteFile(path, []byte(`{`), 0o600); err != nil {
 			t.Fatal(err)
 		}
-		if err := addCloudRegionIfMissing(path, Request{}); err == nil {
+		if err := addCloudRegionIfMissing(path, Request{}, "huawei_region"); err == nil {
 			t.Fatal("want an error for a file that is not JSON")
 		}
 	})

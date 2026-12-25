@@ -9,6 +9,7 @@ resources:
   - bootstrap-secrets.yaml
   - bootstrap-kit.yaml
   - provider-pack.yaml
+  - provider-variables.yaml
   - sovereign-tls.yaml
   - bootstrap-kit-crs.yaml
   - sovereign-region-bootstrap.yaml

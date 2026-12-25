@@ -55,7 +55,7 @@ yq ea "$JOB | .spec.template.spec.containers[0].args[]" "$TMP/ctx.yaml" > "$TMP/
 for want in bind "--context=$KEY" --binding-path=mounted/data/shared-data/shared/binding-database/e1 \
   --cluster=shared-pg --namespace=shared-data "--database=$ROLE" "--role=$ROLE" \
   --host=shared-pg-rw.shared-data.svc.cluster.local --port=5432 --sslmode=require --provider=bp-postgres \
-  --openbao-addr=http://openbao.openbao.svc.cluster.local:8200 --openbao-auth-path=kubernetes \
+  --openbao-addr=https://openbao.openbao.svc.cluster.local:8202 --openbao-auth-path=kubernetes \
   --openbao-role=postgres-binding --wait=8m; do
   grep -q -x -F -- "$want" "$TMP/args.txt" || fail "the binding Job lacks the argument $want"
 done
@@ -160,7 +160,8 @@ expect_fail() { # <reason> <expected text> <helm arguments...>
   grep -q -F -- "$text" "$TMP/f.err" || { cat "$TMP/f.err" >&2; fail "$why: the error does not say: $text"; }
 }
 V=(-f "$TMP/ctx.values.yaml")
-expect_fail "empty tag" "capabilityBinding.image.tag is empty" "${V[@]}"
+# The empty tag is set here: the chart's default is the pin the capability-probe build writes.
+expect_fail "empty tag" "capabilityBinding.image.tag is empty" "${V[@]}" --set capabilityBinding.image.tag=
 expect_fail "capability" 'databases[0]: capability "redis", want postgres' "${TAG[@]}" "${V[@]}" --set 'databases[0].capability=redis'
 expect_fail "contract" 'databases[0]: contract "v2", want v1' "${TAG[@]}" "${V[@]}" --set 'databases[0].contract=v2'
 expect_fail "alias" 'databases[0]: alias "Data" is not an alias' "${TAG[@]}" "${V[@]}" --set 'databases[0].alias=Data'
@@ -250,5 +251,65 @@ for bad in "shop|mounted/data/shared-data/shared/binding-database/e3|$GONE_RES" 
   fi
   grep -q -F "holds a Context $GONE_RES that is not a Context of this chart" "$TMP/bad.err" || { cat "$TMP/bad.err" >&2; fail "the foreign entry ($bad) is not named"; }
 done
+
+echo "[capability-contexts] Case 12: a Job that dials OpenBao's TLS listener verifies it with the listener's CA"
+CA=shared-pg-postgres-binding-openbao-ca
+trust_of() { # <file> <select of the Job>: address, CA file, mount and ConfigMap key the Job uses
+  yq ea "$2 | .spec.template.spec | [
+    (.containers[0].args[] | select(test(\"^--openbao-(addr|ca-file)=\"))),
+    (.containers[0].volumeMounts[] | select(.name == \"openbao-listener-ca\") | .mountPath + \" ro=\" + (.readOnly | tostring)),
+    (.volumes[] | select(.name == \"openbao-listener-ca\") | .configMap.name + \"/\" + .configMap.items[0].key)] | join(\" \")" "$1"
+}
+mirrors() { yq ea '[select(.kind == "ConfigMap" and .metadata.annotations."reflector.v1.k8s.emberstack.com/reflects" == "openbao/openbao-listener-ca" and (.metadata.name | test("postgres-binding"))) | .metadata.namespace + "/" + .metadata.name + "=" + (.metadata.annotations."helm.sh/hook" // "none")] | sort | join(" ")' "$1"; }
+PLAIN=--openbao-addr=http://openbao.openbao.svc.cluster.local:8200
+TLS="--openbao-addr=https://openbao.openbao.svc.cluster.local:8202 --openbao-ca-file=/etc/openbao-listener-ca/ca.crt /etc/openbao-listener-ca ro=true"
+for stage in "" tls both-clients-tls both-clients-plain; do
+  helm template shared-pg "$TMP/chart" --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$TMP/ctx.values.yaml" -f "$TMP/prev.values.yaml" \
+    --set "global.openbaoListenerStage=$stage" > "$TMP/stage.yaml"
+  bind="$TLS $CA/ca.crt" remove="$TLS $CA-hook/ca.crt" cms="shared-data/$CA-hook=pre-upgrade shared-data/$CA=none"
+  if [ "$stage" = both-clients-plain ]; then bind="$PLAIN" remove="$PLAIN" cms=""; fi
+  got="$(trust_of "$TMP/stage.yaml" "$JOB")"; [ "$got" = "$bind" ] || fail "stage '$stage', bind Job: got '$got', want '$bind'"
+  got="$(trust_of "$TMP/stage.yaml" "$RM")"; [ "$got" = "$remove" ] || fail "stage '$stage', removal Job: got '$got', want '$remove'"
+  got="$(mirrors "$TMP/stage.yaml")"; [ "$got" = "$cms" ] || fail "stage '$stage', CA mirrors: got '$got', want '$cms'"
+done
+# An address of the caller's own: its CA is not the listener's.
+helm template shared-pg . --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$TMP/ctx.values.yaml" \
+  --set capabilityBinding.openbao.addr=https://store.example.com:8200 > "$TMP/addr.yaml"
+got="$(trust_of "$TMP/addr.yaml" "$JOB")$(mirrors "$TMP/addr.yaml")"
+[ "$got" = --openbao-addr=https://store.example.com:8200 ] || fail "an address of the caller's own: got '$got'"
+
+echo "[capability-contexts] Case 13: every container of every Job and test Pod of the chart names its CPU and memory limit"
+# The baseline policy resource-limits (platform/kyverno-policies) reads the Job
+# object, so a default that a LimitRange gives the Pod does not count.
+unlimited() { # <file>: one line "Kind/name container resource" per limit that is not named
+  yq ea -o=json -I=0 'select(.kind == "Job" or .kind == "CronJob" or .kind == "Pod")' "$1" | jq -r '
+    (.kind + "/" + .metadata.name) as $o
+    | (.spec.jobTemplate.spec.template.spec // .spec.template.spec // .spec)
+    | (.containers + (.initContainers // []))[] | . as $c | ("cpu", "memory")
+    | select(($c.resources.limits[.] // "") == "") | "\($o) \($c.name) \(.)"'
+}
+cat > "$TMP/gate.values.yaml" <<'YAML'
+enabled: false
+retireGate:
+  enabled: true
+  consumers:
+    - { namespace: shop, kind: Deployment, name: shop, secrets: [shop-db], static: shop-static }
+YAML
+helm template shared-pg-retire . --namespace shared-data "${API[@]}" -f "$TMP/gate.values.yaml" > "$TMP/gate.yaml"
+helm template shared-pg . --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$TMP/ctx.values.yaml" \
+  --set databaseCredentials.functionTest=true > "$TMP/login.yaml"
+# rm.yaml holds the binding Job, the removal Job and the function test, gate.yaml
+# the retire gate, login.yaml the Job that declares the database logins in OpenBao.
+for f in rm gate login; do
+  got="$(unlimited "$TMP/$f.yaml")"; [ -z "$got" ] || fail "a container names no limit: $got"
+done
+[ "$(count "$TMP/gate.yaml" 'select(.kind == "Job")')" = 1 ] || fail "the retire gate's Job is not rendered (the case misses it)"
+[ "$(count "$TMP/login.yaml" 'select(.kind == "Job")')" -ge 2 ] || fail "the Job of the database logins is not rendered (the case misses it)"
+[ "$(count "$TMP/rm.yaml" 'select(.kind == "Pod")')" -ge 1 ] || fail "the function test's Pod is not rendered (the case misses it)"
+# Control: without the CPU limit both binding Jobs are named.
+helm template shared-pg "$TMP/chart" --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$TMP/ctx.values.yaml" -f "$TMP/prev.values.yaml" \
+  --set capabilityBinding.resources.limits.cpu=null > "$TMP/nolimit.yaml"
+[ "$(unlimited "$TMP/nolimit.yaml" | grep -c '^Job/.* binding cpu$')" = 2 ] \
+  || fail "without the CPU limit the case does not name the binding Job and the removal Job: $(unlimited "$TMP/nolimit.yaml")"
 
 echo "[capability-contexts] PASS"

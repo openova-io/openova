@@ -14,7 +14,7 @@ Egress for the chargeback outbound legs (mirrors bp-openova-mcp / bp-agenity
     :6443 and Cilium enforces the POST-DNAT port, so the packet is dropped and
     the call times out rather than being refused (measured on hw307
     2026-09-02 with the DSN-sync Job this chart had before SEC-300).
-  - OpenBao's server pods :8200 — the engine logs in with its projected
+  - OpenBao's server pods :8200 and :8202 (TLS, SEC-330) — the engine logs in with its projected
     token and reads its database users at db/creds/ (SEC-300,
     internal/baocreds); OpenBao's namespace admits namespace chargeback
     (bp-plane-isolation).
@@ -96,6 +96,8 @@ spec:
       toPorts:
         - ports:
             - port: "8200"
+              protocol: TCP
+            - port: "8202"
               protocol: TCP
     {{- if .Values.nats.url }}
     # BSS-090 — the bus of the region, NATS on 4222 in namespace nats-system:

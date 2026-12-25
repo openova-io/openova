@@ -51,7 +51,7 @@ spec:
         - name: reconciler
           # #2940 Pillar 5: registry host is composed from
           # global.registryMirror (single source of truth) by the
-          # bp-sso-bridge.image helper — no hardcoded harbor.openova.io.
+          # bp-sso-bridge.image helper — no hardcoded origin-registry host.
           image: "{{ include "bp-sso-bridge.image" . }}"
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           # G109 #2705: container-level securityContext is mandatory under
@@ -95,8 +95,14 @@ spec:
               value: {{ .Values.keycloak.masterAdminUser | quote }}
             - name: KC_MASTER_CREDENTIAL_FILE
               value: /var/run/secrets/keycloak-admin/password
+            - name: APP_REG_PLATFORM_NAMESPACES
+              value: {{ join " " .Values.appRegistration.platformNamespaces | quote }}
+            - name: APP_REG_RELEASE_NAMESPACES
+              value: {{ join " " .Values.appRegistration.releaseNamespaces | quote }}
+            - name: APP_REG_REALM_NAMESPACES
+              value: {{ join " " .Values.appRegistration.realmNamespaces | quote }}
             - name: OPENBAO_ADDR
-              value: {{ .Values.openbao.addr | quote }}
+              value: {{ .Values.openbao.addr | default (include "openova.openbao.address" $) | quote }}
             - name: OPENBAO_KV_MOUNT
               value: {{ .Values.openbao.kvMount | quote }}
             - name: OPENBAO_K8S_AUTH_PATH
@@ -144,7 +150,16 @@ spec:
             - name: keycloak-admin
               mountPath: /var/run/secrets/keycloak-admin
               readOnly: true
+            # SEC-330: every curl to OpenBao trusts only the listener CA,
+            # reflected here by bp-openbao (listenerTLS.reflectTo).
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
       volumes:
+        - name: openbao-listener-ca
+          configMap:
+            name: openbao-listener-ca
+            optional: true
         # SEC-224: the Secrets of templates/generated-secrets.yaml. optional,
         # so the Pod starts before the ExternalSecrets first sync; the
         # reconciler skips a tick while a file is empty.

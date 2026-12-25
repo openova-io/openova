@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -128,8 +129,13 @@ func (orgDBStorageCheck) Run(ctx context.Context, cc *CheckContext, rec StepReco
 		return nil
 	}
 
+	regions := slices.Clone(cc.Regions)
+	// The database of J1 lives in the workload region of a run that has one.
+	if w := cc.Workload; w != nil && len(runVolumes[w.Region.ID]) > 0 {
+		regions = append(regions, w.Region)
+	}
 	judged := 0
-	for _, region := range cc.Regions {
+	for _, region := range regions {
 		rec.Step(next(), "per-Organization database volumes are Bound with the storage class of region "+region.ID, func(ev Evidence) error {
 			vars, source, err := sovereignVariables(ctx, region)
 			if err != nil {

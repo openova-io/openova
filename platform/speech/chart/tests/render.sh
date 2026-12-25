@@ -110,13 +110,13 @@ render "${HF[@]}" --show-only templates/serviceaccount.yaml > "$TMP/sa.yaml"
 echo "[render] Case 4: rule 7: no secretKeyRef, the hub token is one CSI file of the fetch"
 if grep -r -q 'secretKeyRef' templates; then fail "a template contains secretKeyRef"; fi
 if grep -q 'secretKeyRef' "$TMP/hf.yaml"; then fail "the render contains secretKeyRef"; fi
-if yq '.spec.template.spec.volumes[].csi' "$TMP/dep.yaml" | grep -q -v '^null$'; then fail "a CSI volume renders without hubToken"; fi
+if yq '.spec.template.spec.volumes[].csi' "$TMP/dep.yaml" | grep -v '^null$' >/dev/null; then fail "a CSI volume renders without hubToken"; fi
 render "${HF[@]}" --set hubToken.secretProviderClass=speech-hub --show-only templates/deployment.yaml > "$TMP/token.yaml"
 [ "$(yq '.spec.template.spec.volumes[3].csi.driver' "$TMP/token.yaml")" = "secrets-store.csi.k8s.io" ] || fail "the hub token is not a CSI volume"
 [ "$(yq '.spec.template.spec.volumes[3].csi.volumeAttributes.secretProviderClass' "$TMP/token.yaml")" = "speech-hub" ] || fail "the CSI volume does not name the SecretProviderClass"
 [ "$(env_of "$TMP/token.yaml" "$i" HF_TOKEN_PATH)" = "/var/run/secrets/openova/hf-token" ] || fail "HF_TOKEN_PATH does not name the file"
 [ "$(yq "$i.volumeMounts[2].mountPath" "$TMP/token.yaml")" = "/var/run/secrets/openova" ] || fail "the token is not mounted at /var/run/secrets/openova"
-if yq "$c.volumeMounts[].name" "$TMP/token.yaml" | grep -q -x hub-token; then fail "the server mounts the hub token"; fi
+if yq "$c.volumeMounts[].name" "$TMP/token.yaml" | grep -x hub-token >/dev/null; then fail "the server mounts the hub token"; fi
 
 echo "[render] Case 5: the network policy admits only the gateway and the test, and sends to the hub only when asked"
 render "${HF[@]}" --show-only templates/networkpolicy.yaml > "$TMP/np.yaml"

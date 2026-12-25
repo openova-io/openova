@@ -137,13 +137,14 @@ type Outbox interface {
 	// Unsubscribe deletes the subscription id of the client and cancels its pending and dead
 	// deliveries, or returns an error that wraps ErrNoSubscription.
 	Unsubscribe(ctx context.Context, clientID, id string) error
-	// Poll publishes the client's own unpublished events named in ack and setErrs (setErrs keeps
-	// the error the client reported), cancels their pending deliveries, and returns at most max
-	// of the client's unpublished events, oldest first, with whether more are left. Another
-	// client's or an unknown identifier is ignored. max is 0 to PollLimit.
+	// Poll publishes the client's own unpublished events named in ack and setErrs (an event the
+	// client reported an error for reached it too; the error text is not kept), cancels their
+	// pending and dead deliveries, so a replay never pushes an event the client has, and returns at
+	// most max of the client's unpublished events, oldest first, with whether more are left.
+	// Another client's or an unknown identifier is ignored. max is 0 to PollLimit.
 	Poll(ctx context.Context, clientID string, ack []string, setErrs map[string]string, max int) ([]Event, bool, error)
-	// Claim leases at most max due pending deliveries whose client has a callback address: their
-	// next attempt moves to the end of the lease.
+	// Claim leases at most max due pending deliveries of unpublished events whose client has a
+	// callback address: their next attempt moves to the end of the lease.
 	Claim(ctx context.Context, lease time.Duration, max int) ([]Delivery, error)
 	// Delivered records the partner's answer of success, status, and publishes the event.
 	Delivered(ctx context.Context, d Delivery, status int) error
@@ -171,14 +172,15 @@ func checkClaim(lease time.Duration, max int) error {
 	return nil
 }
 
-// acks merges the acknowledgements and the reported errors of a poll: jti to error text.
-func acks(ack []string, setErrs map[string]string) map[string]string {
-	out := make(map[string]string, len(ack)+len(setErrs))
+// acked returns the identifiers a poll acknowledges: those of ack and those the client reported an
+// error for.
+func acked(ack []string, setErrs map[string]string) map[string]bool {
+	out := make(map[string]bool, len(ack)+len(setErrs))
 	for _, j := range ack {
-		out[j] = ""
+		out[j] = true
 	}
-	for j, e := range setErrs {
-		out[j] = e
+	for j := range setErrs {
+		out[j] = true
 	}
 	return out
 }
@@ -186,8 +188,7 @@ func acks(ack []string, setErrs map[string]string) map[string]string {
 // The outbox of Memory. The caller of every function below that has no context holds m.mu.
 
 type memEvent struct {
-	ev     Event
-	ackErr string
+	ev Event
 }
 
 type memDelivery struct {
@@ -312,15 +313,14 @@ func (m *Memory) Poll(_ context.Context, clientID string, ack []string, setErrs 
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	now := m.now()
-	done := acks(ack, setErrs)
+	done := acked(ack, setErrs)
 	for i := range m.events {
 		e := &m.events[i]
-		text, named := done[e.ev.JTI]
-		if !named || e.ev.ClientID != clientID || !e.ev.PublishedAt.IsZero() {
+		if !done[e.ev.JTI] || e.ev.ClientID != clientID || !e.ev.PublishedAt.IsZero() {
 			continue
 		}
-		e.ev.PublishedAt, e.ackErr = now, text
-		m.cancel(clientID, i, now, deliveryPending)
+		e.ev.PublishedAt = now
+		m.cancel(clientID, i, now, deliveryPending, deliveryDead)
 	}
 	var out []Event
 	more := false
@@ -356,7 +356,7 @@ func (m *Memory) Claim(_ context.Context, lease time.Duration, max int) ([]Deliv
 		}
 		ev := m.events[d.event].ev
 		s, ok := m.subs[ev.ClientID]
-		if !ok || s.CallbackURL == "" {
+		if !ok || s.CallbackURL == "" || !ev.PublishedAt.IsZero() {
 			continue
 		}
 		d.nextAt, d.lease = now.Add(lease), name
@@ -513,31 +513,30 @@ func (p *Postgres) Unsubscribe(ctx context.Context, clientID, id string) error {
 	})
 }
 
-// pollAckSQL publishes the client's own unpublished events named in $3, with the errors $4, and
-// cancels their pending deliveries.
+// pollAckSQL publishes the client's own unpublished events named in $3 and cancels their pending
+// and dead deliveries.
 const pollAckSQL = `WITH acked AS (
-		UPDATE outbox SET published_at = $2, ack_error = a.err
-		FROM unnest($3::text[], $4::text[]) AS a(jti, err)
-		WHERE outbox.client_id = $1 AND outbox.jti = a.jti AND outbox.published_at IS NULL
-		RETURNING outbox.id
+		UPDATE outbox SET published_at = $2
+		WHERE client_id = $1 AND jti = ANY($3::text[]) AND published_at IS NULL
+		RETURNING id
 	)
 	UPDATE delivery SET state = 'cancelled', at = $2, lease = NULL
-	WHERE state = 'pending' AND outbox_id IN (SELECT id FROM acked)`
+	WHERE state IN ('pending', 'dead') AND outbox_id IN (SELECT id FROM acked)`
 
 // Poll implements Outbox.
 func (p *Postgres) Poll(ctx context.Context, clientID string, ack []string, setErrs map[string]string, max int) ([]Event, bool, error) {
 	if err := checkPoll(max); err != nil {
 		return nil, false, err
 	}
-	done := acks(ack, setErrs)
-	jtis, errs := make([]string, 0, len(done)), make([]*string, 0, len(done))
-	for j, e := range done {
-		jtis, errs = append(jtis, j), append(errs, nullText(e))
+	done := acked(ack, setErrs)
+	jtis := make([]string, 0, len(done))
+	for j := range done {
+		jtis = append(jtis, j)
 	}
 	var out []Event
 	err := pgx.BeginFunc(ctx, p.pool, func(tx pgx.Tx) error {
 		if len(jtis) > 0 {
-			if _, err := tx.Exec(ctx, pollAckSQL, clientID, p.stamp(), jtis, errs); err != nil {
+			if _, err := tx.Exec(ctx, pollAckSQL, clientID, p.stamp(), jtis); err != nil {
 				return fmt.Errorf("store: acknowledge the events of %s: %w", clientID, err)
 			}
 		}
@@ -566,13 +565,13 @@ func (p *Postgres) Poll(ctx context.Context, clientID string, ack []string, setE
 	return out, false, nil
 }
 
-// claimSQL leases the due pending deliveries of clients with a callback address. Rows another
-// claim holds are skipped, so two relays never claim the same delivery.
+// claimSQL leases the due pending deliveries of unpublished events of clients with a callback
+// address. Rows another claim holds are skipped, so two relays never claim the same delivery.
 const claimSQL = `WITH due AS (
 		SELECT d.id FROM delivery d
 		JOIN outbox o ON o.id = d.outbox_id
 		JOIN event_subscription s ON s.client_id = o.client_id
-		WHERE d.state = 'pending' AND d.next_at <= $1 AND s.callback_url IS NOT NULL
+		WHERE d.state = 'pending' AND d.next_at <= $1 AND s.callback_url IS NOT NULL AND o.published_at IS NULL
 		ORDER BY d.next_at, d.id
 		LIMIT $3
 		FOR UPDATE OF d SKIP LOCKED

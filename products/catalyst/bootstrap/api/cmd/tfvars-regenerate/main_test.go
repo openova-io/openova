@@ -94,7 +94,7 @@ func request(provider string) provisioner.Request {
 			{Name: "orgs.example.net", Role: provisioner.ParentDomainRoleOrgPool, RegistrarKind: "dynadot", RegistrarCredsRef: "registrar-example-net", AddedAt: addedAt},
 		},
 		Provider:  provider,
-		HAEnabled: true, MarketplaceEnabled: true, EnableSharedPostgres: true, QATestEnabled: true,
+		HAEnabled: true, MarketplaceEnabled: true, EnableSharedPostgres: true, QATestEnabled: true, DNSEdgeOnly: true,
 		AdminCIDRs:          []string{"192.0.2.0/28"},
 		QAFixturesNamespace: "fixtures-custom", QAOrganization: "org-custom",
 		SSHPublicKey:  "ssh-ed25519 AAAAregeneratetestkey owner@example.com",
@@ -108,7 +108,8 @@ func request(provider string) provisioner.Request {
 		ConsoleIsolationEnabled: &off, FireCutoverOnHandover: &off,
 		ClusterMeshName: "mesh-custom", ClusterMeshID: 9, GitopsBranch: "rc/20260102T030405Z-0123abc", ReleaseVersion: "20260102T030405Z-0123abc",
 		KitKeys: map[string]string{"SOVEREIGN_CNPG_INSTANCES": "3"}, RingsDisabled: []string{"ai"}, ZoneDelegation: provisioner.ZoneDelegation{Decision: provisioner.ZoneDelegated, WrittenInto: "omani.works."},
-		OrgNames: provisioner.OrgNames{Local: true, PoolZones: []string{"omani.homes"}, Delegated: []string{"omani.homes"}},
+		OrgNames:          provisioner.OrgNames{Local: true, PoolZones: []string{"omani.homes"}, Delegated: []string{"omani.homes"}},
+		NodeContentDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", NodeContentVersion: "v9.99.0-k3s1-1",
 	}
 	r.CloudCredentialMode, r.CloudIdentity = provisioner.CredentialModeSupplied, provisioner.CloudIdentity{Identity: "sov-rg", KeyID: "key-rg", Revoked: true} // SOV-405
 	switch provider {
@@ -192,6 +193,42 @@ func TestRoundTrip(t *testing.T) {
 				t.Errorf("the probe left %d entries in the temporary directory", len(left))
 			}
 		})
+	}
+}
+
+// TestRebuildKeepsTheDNSEdgeOnlySwitch (NET-186): the command rebuilds the
+// request through the record, so a deployment fired with the switch dns_edge_only
+// on is written again with it on, and one fired with it off without it. It
+// fails when the record or the command drops the switch: the file written
+// again would lose dns_edge_only and silently move port 53 back.
+func TestRebuildKeepsTheDNSEdgeOnlySwitch(t *testing.T) {
+	pinEnv(t)
+	for _, on := range []bool{true, false} {
+		req := request("huawei")
+		req.DNSEdgeOnly = on
+		recordPath, work := deployment(t, req)
+		t.Setenv("TMPDIR", t.TempDir())
+		var rec store.Record
+		if err := readJSON(recordPath, &rec); err != nil {
+			t.Fatal(err)
+		}
+		if got := fromRecord(rec).DNSEdgeOnly; got != on {
+			t.Errorf("switch %v: the request rebuilt from the record has DNSEdgeOnly %v", on, got)
+		}
+		var stdout, stderr bytes.Buffer
+		if code := run([]string{"-record", recordPath, "-dir", work}, &stdout, &stderr); code != 0 {
+			t.Fatalf("switch %v: exit code %d, stderr: %s", on, code, stderr.String())
+		}
+		if stdout.Len() != 0 {
+			t.Errorf("switch %v: reported differences: %q", on, stdout.String())
+		}
+		var file map[string]any
+		if err := json.Unmarshal(readFile(t, filepath.Join(work, tfvarsName)), &file); err != nil {
+			t.Fatalf("decode the file written again: %v", err)
+		}
+		if got, held := file["dns_edge_only"]; held != on || (on && got != true) {
+			t.Errorf("switch %v: the file written again holds dns_edge_only %v (present %v)", on, got, held)
+		}
 	}
 }
 

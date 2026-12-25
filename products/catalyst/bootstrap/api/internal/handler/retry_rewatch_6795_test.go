@@ -37,7 +37,7 @@ func postRetryPhase(t *testing.T, h *Handler, id, phase string) (*httptest.Respo
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", id)
 	rctx.URLParams.Add("phase", phase)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/deployments/"+id+"/phases/"+phase+"/retry", nil)
+	req := adminRequest(http.MethodPost, "/api/v1/deployments/"+id+"/phases/"+phase+"/retry", nil)
 	req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, rctx))
 	rr := httptest.NewRecorder()
 	h.RetryPhase(rr, req)

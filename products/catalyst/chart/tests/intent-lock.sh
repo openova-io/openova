@@ -35,6 +35,14 @@
 #      LockProbe of compose.openova.io, locked in this case alone, shows that
 #      Crossplane may set its spec.crossplane but neither add a key of spec
 #      nor remove one, spec.crossplane included.
+#   8. With stage access at deny, the grant of an owner of an Organization
+#      (the shape catalyst-api commits, its CRD rendered from
+#      bp-crossplane-claims): a create by the organization-controller's
+#      account is refused by the lock, the same object applied server-side
+#      by Flux's account (kustomize-controller) is admitted, a label change
+#      by the controller's account is admitted, and a role change by it is
+#      refused. The controller writes no grant since the owner grants moved
+#      to Git; this is the refusal it would meet if it did.
 #
 # Usage: bash tests/intent-lock.sh [CHART_DIR] [--apiserver]
 set -euo pipefail
@@ -201,5 +209,27 @@ k -n lock-test patch lockprobes.compose.openova.io kept --type merge -p '{"spec"
 refused_patch lockprobes.compose.openova.io kept '{"spec":{"b":"y"}}' "desired state of LockProbe is owned by Git" "${CROSSPLANE[@]}"
 refused_patch lockprobes.compose.openova.io kept '{"spec":{"a":null}}' "desired state of LockProbe is owned by Git" "${CROSSPLANE[@]}"
 refused_patch lockprobes.compose.openova.io kept '{"spec":{"crossplane":null}}' "desired state of LockProbe is owned by Git" "${CROSSPLANE[@]}"
+echo "  PASS"
+
+echo "[intent-lock] case 8: at access deny, an owner grant is Flux's to write, not the organization-controller's"
+GRANT='{"apiVersion":"access.openova.io/v1alpha1","kind":"UserAccess","metadata":{"name":"acme-ceo-at-acme-com","labels":{"openova.io/organization":"acme","openova.io/sovereign":"t1.omani.works","openova.io/managed-by":"organization-controller","app.kubernetes.io/managed-by":"flux"}},"spec":{"user":{"keycloakSubject":"ceo@acme.com"},"sovereignRef":"acme","applications":[{"app":"acme","role":"admin","namespaces":["acme"]}]}}'
+GRANT_MSG="desired state of UserAccess is owned by Git"
+# The lock judges the account by its name; only accounts of flux-system that
+# it names are writers, so the controller's namespace does not change the verdict.
+ORG_CTL=(--as=system:serviceaccount:catalyst-system:catalyst-organization-controller --as-group=system:masters)
+FLUX=(--as=system:serviceaccount:flux-system:kustomize-controller --as-group=system:masters)
+helm template crossplane-claims "$CLAIMS" --set userAccess.enabled=true --show-only templates/crds/useraccess.yaml | k apply --server-side -f -
+k wait --for=condition=Established crd/useraccesses.access.openova.io --timeout=60s
+render --set intentLock.stages.access=deny > "$TMP/access.yaml"
+k apply -f - < "$TMP/access.yaml"
+until_dry_run "denied request" "$GRANT"
+if out="$(printf '%s\n' "$GRANT" | k create -f - "${ORG_CTL[@]}" 2>&1)"; then fail "a create of an owner grant by the organization-controller was admitted at deny"; fi
+grep -qF "$GRANT_MSG" <<<"$out" || fail "the controller's create was refused, but not by the lock: $out"
+out="$(printf '%s\n' "$GRANT" | k apply --server-side --field-manager=kustomize-controller -f - "${FLUX[@]}" 2>&1)" \
+  || fail "Flux's apply of the owner grant was refused at deny: $out"
+[ "$(k get useraccesses.access.openova.io acme-ceo-at-acme-com -o jsonpath='{.spec.applications[0].role}')" = admin ] || fail "the owner grant Flux applied is not there"
+k label useraccesses.access.openova.io acme-ceo-at-acme-com intent-lock-test=label-only "${ORG_CTL[@]}" \
+  || fail "the lock refused the controller a label change, which leaves spec unchanged"
+refused_patch useraccesses.access.openova.io acme-ceo-at-acme-com '{"spec":{"applications":[{"app":"acme","role":"viewer","namespaces":["acme"]}]}}' "$GRANT_MSG" "${ORG_CTL[@]}"
 echo "  PASS"
 echo "[intent-lock] all cases passed"

@@ -36,10 +36,17 @@ func TestConfigValidateRefusesEachMissingValue(t *testing.T) {
 		{"no worker image", func(c *Config) { c.WorkerImage = "" }, "the worker image is empty"},
 		{"no landing module source", func(c *Config) { c.ModuleSource = " " }, "the landing module source is empty"},
 		{"no landing image", func(c *Config) { c.Image = "" }, "the landing image is empty"},
+		{"landing off without an image or a module source", func(c *Config) { c.LandingOff, c.Image, c.ModuleSource = true, "", "" }, ""},
 		{"an image out of the catalogue", func(c *Config) { c.Image = "debian-12" }, `the landing image "debian-12" is not in the image catalogue`},
 		{"no volume mode", func(c *Config) { c.VolumeMode = "" }, `the volume mode "" is not Block or Filesystem`},
 		{"an unknown volume mode", func(c *Config) { c.VolumeMode = "Raw" }, `the volume mode "Raw" is not Block or Filesystem`},
 		{"a negative disk limit", func(c *Config) { c.MaxDisksPerWorker = -1 }, "the most disks per worker is -1, below 0"},
+		{"variable files of ConfigMaps and inline", func(c *Config) {
+			c.VarFiles = []json.RawMessage{json.RawMessage(`{"source":"ConfigMapKey","configMapKeyRef":{"name":"a","key":"k"}}`), json.RawMessage(`{"source":"Inline","inline":"x = 1"}`)}
+		}, ""},
+		{"a variable file of a Secret", func(c *Config) {
+			c.VarFiles = []json.RawMessage{json.RawMessage(`{"source":"SecretKey","secretKeyRef":{"name":"s","key":"k"}}`)}
+		}, "landing.varFiles[0] reads a Secret: the migration controller holds no credential, so a landing variable file is a ConfigMap or inline"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -852,5 +859,99 @@ func (h *harness) applyMachine(mig, id string) {
 	p := &landingtest.Provider{Client: h.c}
 	if err := p.Reconcile(h.ctx, types.NamespacedName{Namespace: testNS, Name: landing.Name(mig, id, false)}); err != nil {
 		h.t.Fatal(err)
+	}
+}
+
+// TestAPackThatGivesAddressesKeepsTheAskedAddressAtThePort: on a pack with
+// landing.fixedAddress false, whose port reports no address, the machine
+// keeps the address it asked for and copies on.
+func TestAPackThatGivesAddressesKeepsTheAskedAddressAtThePort(t *testing.T) {
+	h := newHarness(t)
+	p := h.localPack()
+	h.install(newWorld())
+	h.migration(migName, nil)
+	h.reconcile(migName)
+	h.applyWith(p, migName)
+	if _, outputs, _ := landing.Observe(h.workspace(h.wsName(migName))); outputs[landing.VarPrivateAddress] != "" {
+		t.Fatalf("the port reports the address %q; the test needs none", outputs[landing.VarPrivateAddress])
+	}
+	h.reconcile(migName)
+	m := h.machine(migName, vmID)
+	if m.Phase != migrationv1alpha1.MachinePhaseInitialCopy || m.Port == nil || m.Port.IP != "10.0.0.5" {
+		t.Fatalf("the machine is %s with the port %+v and %+v; want InitialCopy on the asked 10.0.0.5", m.Phase, m.Port, m.Error)
+	}
+}
+
+// TestAPackThatHonoursTheAddressFailsAPortOnAnother: on a pack with
+// landing.fixedAddress true, a port without the asked address fails the
+// machine before any claim or Job, so the source is never touched.
+func TestAPackThatHonoursTheAddressFailsAPortOnAnother(t *testing.T) {
+	for _, address := range []string{"", "10.9.9.9"} {
+		t.Run(address, func(t *testing.T) {
+			h := newHarness(t)
+			h.install(newWorld())
+			h.migration(migName, nil)
+			h.reconcile(migName)
+			h.applyWith(&landingtest.Provider{Client: h.c, ExtraOutputs: map[string]interface{}{"private_address": address}}, migName)
+			h.reconcile(migName)
+			m := h.machine(migName, vmID)
+			want := fmt.Sprintf("has the address %q, not the asked 10.0.0.5, and the pack honours private_address (landing.fixedAddress)", address)
+			if m.Phase != migrationv1alpha1.MachinePhaseFailed || m.Error == nil || m.Error.Reason != migrationv1alpha1.ReasonPortFailed ||
+				!strings.Contains(m.Error.Message, want) {
+				t.Fatalf("the machine is %s with %+v; want Failed with PortFailed: %q", m.Phase, m.Error, want)
+			}
+			if h.claim(migName, rootKey) != nil || h.claim(migName, dataKey) != nil {
+				t.Error("a claim exists for a machine whose port failed")
+			}
+			h.wantJobs(migName)
+		})
+	}
+}
+
+// TestANonCSIVolumeIsRecordedByItsName: a host-path volume, as the local
+// pack's storage gives, has no volume handle; the volume's name is its id,
+// so the server stage gets a boot volume.
+func TestANonCSIVolumeIsRecordedByItsName(t *testing.T) {
+	h := newHarness(t)
+	pv := &corev1.PersistentVolume{
+		ObjectMeta: metav1.ObjectMeta{Name: "pvc-local-1"},
+		Spec: corev1.PersistentVolumeSpec{
+			PersistentVolumeReclaimPolicy: corev1.PersistentVolumeReclaimDelete,
+			PersistentVolumeSource: corev1.PersistentVolumeSource{HostPath: &corev1.HostPathVolumeSource{
+				Path: "/opt/local-path-provisioner/pvc-local-1"}},
+		},
+	}
+	h.create(pv)
+	pvc := &corev1.PersistentVolumeClaim{Spec: corev1.PersistentVolumeClaimSpec{VolumeName: pv.Name}}
+	p := &pass{r: h.reconciler()}
+	disk := migrationv1alpha1.MachineDisk{Key: rootKey}
+	if err := p.retain(h.ctx, pvc, &disk); err != nil {
+		t.Fatal(err)
+	}
+	if disk.Volume != "pvc-local-1" || disk.VolumeID != "pvc-local-1" {
+		t.Fatalf("retain recorded the volume %q with the id %q; want pvc-local-1 for both", disk.Volume, disk.VolumeID)
+	}
+}
+
+// TestAVolumeRecordedWithoutItsIDGetsItOnTheNextPass: a machine that
+// recorded its volume and no id, as every host-path volume was recorded
+// before, gets the id on its next pass.
+func TestAVolumeRecordedWithoutItsIDGetsItOnTheNextPass(t *testing.T) {
+	h := newHarness(t)
+	h.install(newWorld())
+	h.migration(migName, nil)
+	h.copying(migName)
+	h.bindHostPath(migName)
+	h.reconcile(migName)
+	mig := h.get(migName)
+	for i := range mig.Status.VMs[0].Disks {
+		mig.Status.VMs[0].Disks[i].VolumeID = ""
+	}
+	h.status(mig)
+	h.reconcile(migName)
+	for _, d := range h.machine(migName, vmID).Disks {
+		if want := fmt.Sprintf("pvc-local-%d", d.Key); d.Volume != want || d.VolumeID != want {
+			t.Errorf("the disk %d is on the volume %q with the id %q; want %s for both", d.Key, d.Volume, d.VolumeID, want)
+		}
 	}
 }

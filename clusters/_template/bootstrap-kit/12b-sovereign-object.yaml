@@ -25,15 +25,29 @@
 # only. A new registry gives a new name, so Flux creates the new Job and
 # prunes the old one. force: true lets a new image tag replace the Job.
 #
+# The writer also runs again when the regions change. The Job's pod template
+# carries SOVEREIGN_CONFIGURED_REGIONS_YAML of the ConfigMap
+# flux-system/sovereign-variables, which the route that adds a region writes
+# with SOVEREIGN_REGIONS_JSON (products/catalyst/bootstrap/api/internal/
+# lifecycle/regions.go, appendRegionLists). A Job's pod template cannot
+# change, so force: true makes Flux recreate the Job, and the writer writes
+# the new list into spec.regions of sovereign-self (SOV-970, gate check
+# SOV-G16 step 4). Without that source the Job stayed as it was and
+# spec.regions kept the regions of the first boot.
+#
 # The one inline variable SOVEREIGN_OBJECT_SLOT is read by nothing. It is here
 # because Flux substitutes only when the set of variables is not empty
 # (fluxcd/pkg kustomize/kustomize_varsub.go, SubstituteVariables:
 # `if len(vars) > 0`). Before hand-over the ConfigMap does not exist, so
 # without it the set is empty, ${NETWORK_REGISTRY_REVISION:=bootstrap} is not
-# replaced, and the API server refuses the Job name (hw307, 16 Nov 2026,
-# #7936). An inline variable overrides every substituteFrom source, so the
-# revision itself must never be set here: it would pin the Job name.
-# Guarded by scripts/tests/test-kit-flux-substitution.py.
+# replaced, and the API server refuses the Job name (16 Nov 2026, #7936).
+# sovereign-variables, which exists from the first boot, now also makes the
+# set non-empty; the inline variable stays so that the default never depends
+# on that ConfigMap. An inline variable overrides every substituteFrom source,
+# so neither the revision nor the list of regions may ever be set here: it
+# would pin the Job. Guarded by scripts/tests/test-kit-flux-substitution.py
+# and, for the regions, tests/e2e/bootstrap-kit/
+# sovereign_object_regions_sov970_test.go.
 #
 # The image tag below is written by .github/workflows/build-sovereign-ops.yaml
 # after every image built on main.
@@ -58,11 +72,13 @@ spec:
     name: catalog
   images:
     - name: ghcr.io/openova-io/openova/sovereign-ops
-      newTag: f6f603d
+      newTag: d258b2d
   postBuild:
     substitute:
       SOVEREIGN_OBJECT_SLOT: "12b"
     substituteFrom:
+      - kind: ConfigMap
+        name: sovereign-variables
       - kind: ConfigMap
         name: sovereign-network-registry
         optional: true

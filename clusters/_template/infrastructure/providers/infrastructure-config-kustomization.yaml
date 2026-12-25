@@ -30,7 +30,8 @@
 # Kustomization infrastructure-providers does, for the three kit keys
 # OBJECT_STORAGE_BUCKET, OBJECT_STORAGE_ENDPOINT and OBJECT_STORAGE_REGION that
 # the state back end of the ClusterProviderConfig cloud names
-# (../base/provider-config-cloud.yaml).
+# (../base/provider-config-cloud.yaml), and openbao-client-vars for the address
+# of OpenBao (SEC-330).
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
 metadata:
@@ -61,11 +62,16 @@ spec:
   # .github/workflows/build-sovereign-ops.yaml after every main build.
   images:
     - name: ghcr.io/openova-io/openova/sovereign-ops
-      newTag: f6f603d
+      newTag: d258b2d
   postBuild:
     substituteFrom:
       - kind: ConfigMap
         name: sovereign-variables
+      # SEC-330: the address of OpenBao at the listener stage, for the stores
+      # and the credential rotation of ../base; written by bp-openbao
+      # (platform/openbao/chart/templates/client-vars.yaml), not optional.
+      - kind: ConfigMap
+        name: openbao-client-vars
       # SOV-510: the version of the kit artifact (RELEASE_RUNNING_VERSION,
       # GITOPS_REVISION), which the kit itself writes; absent until it is applied.
       - kind: ConfigMap

@@ -13,6 +13,19 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 )
 
+// newClient is powerdns.New pointed at srv, with srv's own transport. New
+// leaves the Transport empty, so every client of this test binary would share
+// http.DefaultTransport, and each httptest.Server.Close calls
+// DefaultTransport.CloseIdleConnections: a parallel test's Close then closes
+// this test's connection in the moment the transport pools it, before it
+// hands the response over, and the request fails with "CloseIdleConnections
+// called". New's timeout and the rest of its client are kept.
+func newClient(srv *httptest.Server, apiKey, serverID string) *powerdns.Client {
+	c := powerdns.New(srv.URL, apiKey, serverID)
+	c.HTTP.Transport = srv.Client().Transport
+	return c
+}
+
 // TestCreateZone_Created — happy path: PowerDNS returns 201 Created, the
 // client returns nil error, and the request body looks the way the
 // PowerDNS API contract expects (trailing-dot zone name, sane defaults
@@ -40,7 +53,7 @@ func TestCreateZone_Created(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := powerdns.New(srv.URL, "test-key", "")
+	c := newClient(srv, "test-key", "")
 	err := c.CreateZone(context.Background(), powerdns.ZoneSpec{
 		Name:   "omani.works",
 		DNSSEC: true,
@@ -83,7 +96,7 @@ func TestCreateZone_409Conflict(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := powerdns.New(srv.URL, "test-key", "")
+	c := newClient(srv, "test-key", "")
 	err := c.CreateZone(context.Background(), powerdns.ZoneSpec{Name: "omani.works"})
 	if !errors.Is(err, powerdns.ErrZoneAlreadyExists) {
 		t.Fatalf("expected ErrZoneAlreadyExists; got %v", err)
@@ -102,7 +115,7 @@ func TestCreateZone_412PreconditionFailed(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := powerdns.New(srv.URL, "test-key", "")
+	c := newClient(srv, "test-key", "")
 	err := c.CreateZone(context.Background(), powerdns.ZoneSpec{Name: "omani.works"})
 	if !errors.Is(err, powerdns.ErrZoneAlreadyExists) {
 		t.Fatalf("expected ErrZoneAlreadyExists for 412; got %v", err)
@@ -121,7 +134,7 @@ func TestCreateZone_5xx(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := powerdns.New(srv.URL, "test-key", "")
+	c := newClient(srv, "test-key", "")
 	err := c.CreateZone(context.Background(), powerdns.ZoneSpec{Name: "omani.works"})
 	if err == nil {
 		t.Fatal("expected error for 500; got nil")
@@ -182,7 +195,7 @@ func TestCreateZone_CustomNameservers(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := powerdns.New(srv.URL, "test-key", "")
+	c := newClient(srv, "test-key", "")
 	err := c.CreateZone(context.Background(), powerdns.ZoneSpec{
 		Name:        "omani.trade",
 		Nameservers: []string{"a.iana-servers.net.", "b.iana-servers.net."},
@@ -211,7 +224,7 @@ func TestCreateZone_CustomServerID(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := powerdns.New(srv.URL, "test-key", "tenant-omantel")
+	c := newClient(srv, "test-key", "tenant-omantel")
 	err := c.CreateZone(context.Background(), powerdns.ZoneSpec{Name: "omani.works"})
 	if err != nil {
 		t.Fatalf("CreateZone: %v", err)
@@ -234,7 +247,7 @@ func TestZoneExists_200(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := powerdns.New(srv.URL, "test-key", "")
+	c := newClient(srv, "test-key", "")
 	exists, err := c.ZoneExists(context.Background(), "omani.works")
 	if err != nil {
 		t.Fatalf("ZoneExists: %v", err)
@@ -254,7 +267,7 @@ func TestZoneExists_404(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	c := powerdns.New(srv.URL, "test-key", "")
+	c := newClient(srv, "test-key", "")
 	exists, err := c.ZoneExists(context.Background(), "omani.works")
 	if err != nil {
 		t.Fatalf("ZoneExists: %v", err)

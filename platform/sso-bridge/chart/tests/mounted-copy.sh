@@ -14,8 +14,12 @@
 #   4. control, mountedCopy false: no login and no write below mounted/;
 #   5. the login is refused: nothing is written and the call fails;
 #   6. the write is refused (403): the call fails.
+#   7. SEC-330: every request to OpenBao (the reconciler's login and write, the
+#      producer's login and write) carries --cacert of the listener CA mounted
+#      from ConfigMap openbao-listener-ca, and the script holds no insecure
+#      flag (-k, --insecure).
 # On the chart before SEC-344 cases 1, 2 and 3 fail (5 and 6 then fail too,
-# because the call succeeds without writing).
+# because the call succeeds without writing); before SEC-330 case 7 fails.
 #
 # Usage: bash tests/mounted-copy.sh [CHART_DIR]
 # shellcheck disable=SC2016  # ${T_DIR} is expanded by the script under test
@@ -39,6 +43,9 @@ check "1 the reconciler's producer role and token file" \
 check "1 volume openbao-token is a projected token for audience openbao, mounted read-only at /var/run/secrets/openbao" \
   "$(yq ea "${c}"' | (.volumes[] | select(.name == "openbao-token") | .projected.sources[0].serviceAccountToken | .audience + " " + .path) + " " + (.containers[0].volumeMounts[] | select(.name == "openbao-token") | .mountPath + " " + (.readOnly | tostring))' "${TMP}/render.yaml")" \
   "openbao token /var/run/secrets/openbao true"
+check "7 volume openbao-listener-ca is ConfigMap openbao-listener-ca, mounted read-only at /etc/openbao-listener-ca" \
+  "$(yq ea "${c}"' | (.volumes[] | select(.name == "openbao-listener-ca") | .configMap.name) + " " + (.containers[0].volumeMounts[] | select(.name == "openbao-listener-ca") | .mountPath + " " + (.readOnly | tostring))' "${TMP}/render.yaml")" \
+  "openbao-listener-ca /etc/openbao-listener-ca true"
 
 # reconcile.sh: the block of the reconciler ConfigMap, its 4 spaces of indent off; the functions only.
 awk '
@@ -49,7 +56,9 @@ awk '
   blk { blk = 0 }
   doc && /^  reconcile.sh: \|$/ { blk = 1 }
 ' "${TMP}/render.yaml" | sed -e 's#/tmp/#${T_DIR}/#g' | sed -n '1,/^# ─── main loop/p' >"${TMP}/funcs.sh"
-for f in openbao_put emit_external_secret reconcile_one upsert_client; do
+check "7 the script holds no insecure flag" \
+  "$(grep -cE -- '(^|[[:space:]])(-k|--insecure)([[:space:]]|$)' "${TMP}/funcs.sh")" 0
+for f in openbao_login openbao_put emit_external_secret reconcile_one upsert_client; do
   grep -q "^${f}() {" "${TMP}/funcs.sh" || { echo "FAIL: reconcile.sh no longer defines ${f}, which this test replaces or calls"; exit 1; }
 done
 
@@ -58,32 +67,43 @@ cat >"${TMP}/bin/curl" <<'EOF'
 #!/bin/sh
 # OpenBao. Records "<url> <X-Vault-Token or -> <-d body>" per request.
 # LOGIN=fail answers the login without a token; PUT_CODE sets the code of a write.
-url=""; tok="-"; body=""; prev=""
+# Records "<url> <--cacert value or ->" per request in cacerts, "insecure" for -k.
+url=""; tok="-"; body=""; prev=""; ca="-"
 for a in "$@"; do
   case "${prev}" in
     -H) case "${a}" in "X-Vault-Token: "*) tok="${a#X-Vault-Token: }" ;; esac ;;
     -d) body="${a}" ;;
+    --cacert) ca="${a}" ;;
   esac
-  case "${a}" in http*) url="${a}" ;; esac
+  case "${a}" in http*) url="${a}" ;; -k|--insecure) ca="insecure" ;; esac
   prev="${a}"
 done
 printf '%s %s %s\n' "${url}" "${tok}" "${body}" >>"${T_DIR}/requests"
+printf '%s %s\n' "${url}" "${ca}" >>"${T_DIR}/cacerts"
 case "${url}" in
   */v1/auth/kubernetes/login) [ "${LOGIN:-}" = fail ] && { echo '{"errors":["permission denied"]}'; exit 22; }
     echo '{"auth":{"client_token":"producer-token-1"}}' ;;
   */v1/mounted/*) printf '%s' "${PUT_CODE:-204}" ;;
+  */v1/secret/*) printf '{}\n204' ;;
 esac
 exit 0
 EOF
-chmod +x "${TMP}/bin/curl"
+cat >"${TMP}/bin/kubectl" <<'EOF'
+#!/bin/sh
+# The namespace of the platform's releases, which reconcile_one reads.
+case "$*" in *"get namespace flux-system"*) echo '{"metadata":{"name":"flux-system","labels":{}}}' ;; esac
+exit 0
+EOF
+chmod +x "${TMP}/bin/curl" "${TMP}/bin/kubectl"
 cat >"${TMP}/overrides.sh" <<'EOF'
 openbao_put() { printf '%s\n' "$1" >>"${T_DIR}/legacy"; }
 upsert_client() { :; }
+app_reg_lookup() { echo null; }
 EOF
 
 run() {  # $1 = run name, $2 = shell code to run after the functions; the rest: VAR=value
   local d="${TMP}/$1" code="$2"; shift 2
-  mkdir -p "${d}" && : >"${d}/requests" && : >"${d}/legacy"
+  mkdir -p "${d}" && : >"${d}/requests" && : >"${d}/legacy" && : >"${d}/cacerts"
   printf 'client-secret-of-test\n' >"${d}/grafana.secret" && printf 'https://auth.t01.omani.works/realms/sovereign\n' >"${d}/grafana.issuer"
   printf 'projected-jwt-1' >"${d}/token"
   printf '%s\n' "${code}" >"${d}/run.sh"
@@ -91,7 +111,7 @@ run() {  # $1 = run name, $2 = shell code to run after the functions; the rest: 
     OPENBAO_ADDR=http://openbao.test OPENBAO_KV_MOUNT=secret OPENBAO_K8S_AUTH_PATH=kubernetes OPENBAO_K8S_AUTH_ROLE=sso-bridge \
     INTERVAL_SECONDS=77 TIMEOUT_SECONDS=600 SOVEREIGN_FQDN_CM_NS=catalyst SOVEREIGN_FQDN_CM_NAME=sovereign-fqdn \
     SOVEREIGN_FQDN_ORG_EMAIL_KEY=orgEmail SOVEREIGN_FQDN_SOVEREIGN_FQDN_KEY=sovereignFQDN RECONCILER_NAMESPACE=sso-bridge \
-    OPENBAO_PRODUCER_ROLE=producer-sso-bridge OPENBAO_PRODUCER_JWT_FILE="${d}/token" "$@" \
+    OPENBAO_PRODUCER_ROLE=producer-sso-bridge OPENBAO_PRODUCER_JWT_FILE="${d}/token" APP_REG_RELEASE_NAMESPACES=flux-system "$@" \
     bash -c '. "$1"; . "$2"; . "$3"' run "${TMP}/funcs.sh" "${TMP}/overrides.sh" "${d}/run.sh" >"${d}/log" 2>&1
   echo $? >"${d}/rc"
 }
@@ -122,6 +142,16 @@ check "5 the login is refused: nothing is written below mounted/" "$(req nologin
 
 run denied 'emit_external_secret grafana grafana true true' PUT_CODE=403
 check "6 the write is refused: the call fails" "$(cat "${TMP}/denied/rc")" 1
+
+# 7: the reconciler's own login and write (openbao_put without the override)
+# and the producer's login and write of case 3; each carries the listener CA.
+run store '. "${FUNCS}"; openbao_login; openbao_put sso/grafana "{\"client_id\":\"grafana\"}"' FUNCS="${TMP}/funcs.sh"
+ca=/etc/openbao-listener-ca/ca.crt
+check "7 the reconciler logs in and writes, each with --cacert ${ca}" \
+  "$(tr '\n' ' ' <"${TMP}/store/cacerts")" \
+  "http://openbao.test/v1/auth/kubernetes/login ${ca} http://openbao.test/v1/secret/data/sso/grafana ${ca} "
+check "7 the producer logs in and writes, each with --cacert ${ca}" \
+  "$(cut -d' ' -f2 "${TMP}/on/cacerts" | tr '\n' ' ')" "${ca} ${ca} "
 
 if [ "${FAILURES}" -ne 0 ]; then echo "[mounted-copy] ${FAILURES} case(s) FAILED"; exit 1; fi
 echo "[mounted-copy] all cases PASS"

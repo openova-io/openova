@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-k8s-ws-proxy
 spec:
-  version: 0.1.21
+  version: 0.1.23
   card:
     title: k8s-ws-proxy
     summary: Per-node WebSocket exec proxy bridging HMAC-signed callers (catalyst-api, Guacamole) onto the local kube-apiserver pods/exec stream. DaemonSet with node-local internalTrafficPolicy.

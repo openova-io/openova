@@ -29,6 +29,7 @@ import (
 
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 	"github.com/openova-io/openova/core/controllers/pkg/offer"
+	"github.com/openova-io/openova/core/controllers/pkg/storetls"
 )
 
 // Inputs is the subset of Organization spec the renderer needs. The
@@ -189,6 +190,21 @@ type Inputs struct {
 	// from it (planQuotaIn, growTops). Nil is the default offer embedded in
 	// core/controllers/pkg/offer: the Sovereign has published none.
 	Offer *offer.Document
+
+	// OpenBaoAddr is the address of this region's OpenBao at the listener
+	// stage, the controller's OPENBAO_ADDR, which the chart derives from the
+	// one stage value (SEC-330): the Organization's SecretStore dials it.
+	// Empty is the address of the stage (storetls.AddressOf).
+	OpenBaoAddr string
+
+	// OpenBaoListenerStage is that one stage value, the controller's
+	// OPENBAO_LISTENER_STAGE, which the chart passes beside OPENBAO_ADDR. The
+	// Organization's releases get it as global.openbaoListenerStage, and the
+	// namespace's egress to the store admits the ports the store serves at it
+	// (storetls.ServedPorts). Empty is read from OpenBaoAddr
+	// (storetls.StageOf); a stage that disagrees with the address, or neither
+	// value given, fails the render: there is no default.
+	OpenBaoListenerStage string
 }
 
 // RetiredPlanFlexi is the pay-per-use plan the commercial model retired
@@ -1493,8 +1509,11 @@ spec:
 //   - default-deny: an empty podSelector selects all pods; absent Ingress
 //     rules deny all ingress. The companion allow re-opens same-namespace.
 //   - same-Org-allow: pods may talk to pods in the same namespace (the Org's
-//     own Environments/Applications) + DNS egress. Cross-Org traffic — which
-//     would land in a DIFFERENT host ns after sync — is denied.
+//     own Environments/Applications) and ask the cluster DNS pods, port 53 to
+//     no other address. Cross-Org traffic — which would land in a DIFFERENT
+//     host ns after sync — is denied. Products installed as releases beside
+//     each other in the host ns are closed to each other by the release fence
+//     of the application-controller.
 const networkPolicyTemplate = `apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -1529,8 +1548,22 @@ spec:
     # Same-Org pod-to-pod.
     - to:
         - podSelector: {}
-    # DNS resolution (cluster CoreDNS).
-    - ports:
+    # DNS resolution: the DNS pods of the cluster and of the virtual cluster,
+    # and no other address.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: kube-dns
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: kube-system
+          podSelector:
+            matchLabels:
+              k8s-app: vcluster-kube-dns
+      ports:
         - protocol: UDP
           port: 53
         - protocol: TCP
@@ -1731,13 +1764,16 @@ spec:
     - toEndpoints:
         - {}
     # THE SECRETS STORE (SEC-265): the seed and birth Jobs of the secrets
-    # library (platform/secrets-lib) log in and write at OpenBao on 8200, here
-    # at openbao.openbao.svc and at a peer at openbao-<peer>.openbao.svc, which
-    # ClusterMesh routes to that region's server Pods. The cluster label term
+    # library (platform/secrets-lib) log in and write at OpenBao on the ports
+    # it serves at the listener stage (SEC-330, storetls.ServedPorts): the plain
+    # 8200 and the TLS 8202 at the two transitional stages, where a chart pinned
+    # before the stage still dials 8200, and 8202 alone at tls. They dial it
+    # here at openbao.openbao.svc and at a peer at openbao-<peer>.openbao.svc,
+    # which ClusterMesh routes to that region's server Pods. The cluster label term
     # keeps Cilium from narrowing the selector to the local cluster (the
     # selector of the store's own egress to its peers,
     # platform/openbao/chart/templates/peer-trust.yaml). Only the server Pods,
-    # only 8200. The pods the vCluster syncs stay closed to the store: the
+    # only the stage's ports. The pods the vCluster syncs stay closed to the store: the
     # organization fence (org-fence.yaml) denies them egress to every namespace
     # but this one and OrgFenceAllowNamespaces, and a deny wins.
     - toEndpoints:
@@ -1750,8 +1786,10 @@ spec:
               operator: Exists
       toPorts:
         - ports:
-            - port: "8200"
+{{- range .OpenBaoPorts }}
+            - port: "{{ . }}"
               protocol: TCP
+{{- end }}
     # THE MODEL GATEWAY AND THE TOOL SERVER (AIP-202): one rule per entry of
     # agentPlaneServices. Every pod of the Organization reaches them, the pods
     # of every namespace of its vCluster as well as its agent runtime on the
@@ -2272,7 +2310,7 @@ subjects:
 `
 
 // esoStoresDoc is the host-apps-tree filename of the Organization namespace's
-// External Secrets reader (SEC-205). It holds the same two objects the library
+// External Secrets reader (SEC-205). It holds the same three objects the library
 // chart secrets-lib renders for a platform namespace
 // (platform/secrets-lib/chart/templates/_secret-stores.tpl):
 //
@@ -2280,11 +2318,17 @@ subjects:
 //     it in every namespace (platform/openbao/chart/templates/_config.tpl).
 //   - SecretStore openbao: mount secret/, logged in as eso-reader through role
 //     eso-ns, whose policy admits only keys under openova/apps/<namespace>/.
+//     It dials Inputs.OpenBaoAddr, the address of the listener stage, and
+//     trusts the listener CA through caProvider (SEC-330).
+//   - ConfigMap openbao-listener-trust: the reflector's mirror of
+//     openbao/openbao-listener-ca; its ca.crt is the CA the store reads. The
+//     listener's issuer signs for the store's own namespace only, so the
+//     Organization holds a copy of the public CA, never a certificate.
 //
 // There is no store for mount mounted/: a tier B value is written only by a
 // birth Job, never by External Secrets (SEC-140 step 2). An Organization
 // namespace never gets the cluster-wide store (ADR-0018 S10). The file is in
-// the host-apps tree because both objects belong in the host `<slug>`
+// the host-apps tree because all three objects belong in the host `<slug>`
 // namespace, where External Secrets runs; inside the vCluster there is none.
 const esoStoresDoc = "eso-stores.yaml"
 
@@ -2310,7 +2354,11 @@ metadata:
 spec:
   provider:
     vault:
-      server: "http://openbao.openbao.svc.cluster.local:8200"
+      server: "{{ .OpenBaoAddr }}"
+      caProvider:
+        type: ConfigMap
+        name: openbao-listener-trust
+        key: ca.crt
       path: secret
       version: v2
       auth:
@@ -2319,6 +2367,18 @@ spec:
           role: eso-ns
           serviceAccountRef:
             name: eso-reader
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: openbao-listener-trust
+  namespace: {{ .Slug }}
+  labels:
+    openova.io/organization: {{ .Slug }}
+    openova.io/managed-by: catalyst
+    app.kubernetes.io/component: openbao-listener-trust
+  annotations:
+    reflector.v1.k8s.emberstack.com/reflects: openbao/openbao-listener-ca
 `
 
 // appsNamespaceTemplate creates the vcluster-INTERNAL target namespace for the
@@ -2426,6 +2486,9 @@ metadata:
 // quota + the apps-tree namespace the NetworkPolicy targets.
 type renderView struct {
 	Inputs
+	// OpenBaoPorts is the ports the store serves at the listener stage
+	// (storetls.ServedPorts), the namespace's egress to it.
+	OpenBaoPorts []int
 	// Quota is the resolved plan cap (planQuotaIn(.Offer, .PlanSlug)) — what the
 	// customer purchased.
 	Quota PlanQuota
@@ -2637,6 +2700,15 @@ func Render(in Inputs) (map[string][]byte, error) {
 	if in.ControllerNamespace == "" {
 		in.ControllerNamespace = DefaultControllerNamespace
 	}
+	stage, addr, err := storetls.Listener(in.OpenBaoListenerStage, in.OpenBaoAddr)
+	if err != nil {
+		return nil, err
+	}
+	in.OpenBaoListenerStage, in.OpenBaoAddr = stage, addr
+	openBaoPorts, err := storetls.ServedPorts(stage)
+	if err != nil {
+		return nil, err
+	}
 	if len(in.OrgFenceAllowNamespaces) == 0 {
 		in.OrgFenceAllowNamespaces = strings.Split(DefaultOrgFenceAllowNamespaces, ",")
 	}
@@ -2667,6 +2739,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 	view := renderView{
 		AppStorageQuotaName: AppStorageQuotaName,
 		Inputs:              in,
+		OpenBaoPorts:        openBaoPorts,
 		Quota:               quota,
 		ControlPlane:        vclusterControlPlane,
 		OverheadText:        vclusterControlPlaneOverhead.String(),

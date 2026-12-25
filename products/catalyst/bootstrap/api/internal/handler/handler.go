@@ -30,6 +30,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/rungroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/startgate"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
@@ -128,6 +129,7 @@ type Handler struct {
 	// observable side effect is the persist. Join with WaitOrphanReleases.
 	restored startgate.Gate
 
+	Provisioning rungroup.Group // the provisioning runs a create or a retry starts; the SIGTERM drain and tests join them (Wait)
 	// pdm — pool-domain-manager client. Required in production; tests can
 	// inject a fake via NewWithPDM. The default URL points at the in-cluster
 	// service FQDN so a stock Catalyst-Zero deployment "just works" without

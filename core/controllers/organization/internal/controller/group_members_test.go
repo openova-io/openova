@@ -1,0 +1,220 @@
+package controller
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"slices"
+	"strconv"
+	"strings"
+	"sync"
+	"testing"
+
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+)
+
+// simGroupKC is a Keycloak that holds accounts and the members of one group.
+type simGroupKC struct {
+	mu        sync.Mutex
+	users     map[string]string // e-mail -> id
+	members   []string          // e-mails, in order
+	created   []map[string]any
+	writes    int
+	raceOn    string // a create of this e-mail answers 409: a sign-in was first
+	refuse    string // a request whose "METHOD path" starts with it answers 403
+	pagesRead int
+}
+
+func (s *simGroupKC) emailOf(id string) string {
+	for e, i := range s.users {
+		if i == id {
+			return e
+		}
+	}
+	return ""
+}
+
+func (s *simGroupKC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	answer := func(v any) { _ = json.NewEncoder(w).Encode(v) }
+	if r.URL.Path == "/realms/sovereign/protocol/openid-connect/token" {
+		answer(map[string]string{"access_token": "t"})
+		return
+	}
+	if s.refuse != "" && strings.HasPrefix(r.Method+" "+r.URL.Path, s.refuse) {
+		http.Error(w, "refused", http.StatusForbidden)
+		return
+	}
+	path := strings.TrimPrefix(r.URL.Path, "/admin/realms/sovereign")
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	switch {
+	case r.Method == http.MethodGet && path == "/groups/g1/members":
+		s.pagesRead++
+		first, _ := strconv.Atoi(r.URL.Query().Get("first"))
+		limit, _ := strconv.Atoi(r.URL.Query().Get("max"))
+		out := []kcUser{}
+		for i := first; i < len(s.members) && i < first+limit; i++ {
+			out = append(out, kcUser{ID: s.users[s.members[i]], Email: s.members[i]})
+		}
+		answer(out)
+	case r.Method == http.MethodGet && path == "/users":
+		out := []kcUser{}
+		if id, ok := s.users[r.URL.Query().Get("email")]; ok && r.URL.Query().Get("exact") == "true" {
+			out = append(out, kcUser{ID: id, Email: r.URL.Query().Get("email")})
+		}
+		answer(out)
+	case r.Method == http.MethodPost && path == "/users":
+		s.writes++
+		var u map[string]any
+		_ = json.NewDecoder(r.Body).Decode(&u)
+		email, _ := u["email"].(string)
+		s.users[email] = "id-" + email
+		if s.raceOn == email {
+			http.Error(w, "exists", http.StatusConflict)
+			return
+		}
+		s.created = append(s.created, u)
+		w.WriteHeader(http.StatusCreated)
+	case len(parts) == 4 && parts[0] == "users" && parts[2] == "groups" && parts[3] == "g1":
+		s.writes++
+		email := s.emailOf(parts[1])
+		if r.Method == http.MethodPut {
+			s.members = append(s.members, email)
+		} else {
+			s.members = slices.DeleteFunc(s.members, func(m string) bool { return m == email })
+		}
+		w.WriteHeader(http.StatusNoContent)
+	default:
+		http.Error(w, "unexpected "+r.Method+" "+r.URL.Path, http.StatusTeapot)
+	}
+}
+
+func newSimGroupKC(t *testing.T, members ...string) (*simGroupKC, *LiveKeycloak) {
+	t.Helper()
+	s := &simGroupKC{users: map[string]string{}}
+	for _, m := range members {
+		s.users[m] = "id-" + m
+		s.members = append(s.members, m)
+	}
+	srv := httptest.NewServer(s)
+	t.Cleanup(srv.Close)
+	return s, NewLiveKeycloak(srv.URL, "sovereign", "org-controller", "secret")
+}
+
+func TestEnsureGroupMembers_MakesTheGroupTheRoster(t *testing.T) {
+	t.Parallel()
+	s, kc := newSimGroupKC(t, "stays@acme.example", "left@acme.example")
+	s.users["known@acme.example"] = "id-known@acme.example"
+
+	roster := []string{" Stays@acme.example", "known@acme.example", "new@acme.example", "NEW@acme.example", ""}
+	if err := kc.EnsureGroupMembers(context.Background(), "g1", roster); err != nil {
+		t.Fatalf("EnsureGroupMembers: %v", err)
+	}
+	want := []string{"stays@acme.example", "known@acme.example", "new@acme.example"}
+	if !slices.Equal(s.members, want) {
+		t.Errorf("members = %v, want %v", s.members, want)
+	}
+	if len(s.created) != 1 {
+		t.Fatalf("created %d accounts, want 1 (only the person without one)", len(s.created))
+	}
+	u := s.created[0]
+	if u["username"] != "new@acme.example" || u["enabled"] != true || u["emailVerified"] != true {
+		t.Errorf("created account = %v", u)
+	}
+
+	// Steady state: a second pass writes nothing.
+	before := s.writes
+	if err := kc.EnsureGroupMembers(context.Background(), "g1", roster); err != nil {
+		t.Fatalf("second pass: %v", err)
+	}
+	if s.writes != before {
+		t.Errorf("a second pass made %d writes, want 0", s.writes-before)
+	}
+}
+
+func TestEnsureGroupMembers_ReadsEveryPage(t *testing.T) {
+	t.Parallel()
+	var people []string
+	for i := range groupMembersPage + 3 {
+		people = append(people, fmt.Sprintf("p%03d@acme.example", i))
+	}
+	s, kc := newSimGroupKC(t, people...)
+	// Only the last one leaves: it is on the second page.
+	if err := kc.EnsureGroupMembers(context.Background(), "g1", people[:len(people)-1]); err != nil {
+		t.Fatalf("EnsureGroupMembers: %v", err)
+	}
+	if s.pagesRead != 2 || s.writes != 1 || len(s.members) != len(people)-1 {
+		t.Errorf("pages read %d, writes %d, members %d; want 2, 1, %d", s.pagesRead, s.writes, len(s.members), len(people)-1)
+	}
+}
+
+func TestEnsureGroupMembers_AccountCreatedByASignInMeanwhile(t *testing.T) {
+	t.Parallel()
+	s, kc := newSimGroupKC(t)
+	s.raceOn = "new@acme.example"
+	if err := kc.EnsureGroupMembers(context.Background(), "g1", []string{"new@acme.example"}); err != nil {
+		t.Fatalf("EnsureGroupMembers: %v", err)
+	}
+	if !slices.Equal(s.members, []string{"new@acme.example"}) {
+		t.Errorf("members = %v", s.members)
+	}
+}
+
+func TestEnsureGroupMembers_EveryRefusalIsAnError(t *testing.T) {
+	t.Parallel()
+	for name, refuse := range map[string]string{
+		"read members": "GET /admin/realms/sovereign/groups/",
+		"find account": "GET /admin/realms/sovereign/users",
+		"create":       "POST /admin/realms/sovereign/users",
+		"add":          "PUT /admin/realms/sovereign/users/",
+		"remove":       "DELETE /admin/realms/sovereign/users/",
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			s, kc := newSimGroupKC(t, "left@acme.example")
+			s.refuse = refuse
+			err := kc.EnsureGroupMembers(context.Background(), "g1", []string{"new@acme.example"})
+			if err == nil || !strings.Contains(err.Error(), "HTTP 403") {
+				t.Errorf("error = %v, want the refusal of Keycloak", err)
+			}
+		})
+	}
+	_, kc := newSimGroupKC(t)
+	if err := kc.EnsureGroupMembers(context.Background(), " ", nil); err == nil {
+		t.Error("an empty group id was accepted")
+	}
+}
+
+func TestReconcile_OwnersAreTheMembersOfTheGroup(t *testing.T) {
+	t.Parallel()
+	r, _, kc := makeReconciler(t, sampleOrg())
+	kc.groupID = "kc-acme"
+	kc.groupPath = "/acme"
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}}
+	if _, err := r.Reconcile(context.Background(), req); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if want := []string{"ceo@acme.com", "ops@acme.com"}; !slices.Equal(kc.members["kc-acme"], want) {
+		t.Errorf("members of the group = %v, want the owners %v", kc.members["kc-acme"], want)
+	}
+}
+
+func TestReconcile_GroupMembersRefused(t *testing.T) {
+	t.Parallel()
+	r, _, kc := makeReconciler(t, sampleOrg())
+	kc.membersErr = errors.New("keycloak says no")
+	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}}
+	res, err := r.Reconcile(context.Background(), req)
+	if err != nil || res.RequeueAfter == 0 {
+		t.Errorf("reconcile = %+v, %v; want another try", res, err)
+	}
+	ready := getAcme(t, r).Status.Conditions[0]
+	if ready.Type != "Ready" || ready.Status != "False" || ready.Reason != "KeycloakGroupMembersFailed" || ready.Message != "keycloak says no" {
+		t.Errorf("condition = %+v, want Ready=False with the refusal", ready)
+	}
+}

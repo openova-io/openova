@@ -122,7 +122,7 @@ spec:
       #   host-ns Kyverno probes-present Enforce policy (post-#4325). Refs #4347 #4325.
       # 1.0.18: deploymentStrategy Recreate — single-replica RWO grafana
       # deadlocked cutover step-08's forced roll on Multi-Attach (#5022).
-      version: 1.0.24
+      version: 1.0.28
       sourceRef:
         kind: HelmRepository
         name: bp-grafana
@@ -208,6 +208,8 @@ spec:
       valuesKey: bp-grafana.yaml
       optional: true
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # ── Bootstrap self-registration (#3687, extends #3370) ──────────────
     # The chart self-registers the Application CR for grafana (the
     # canonical instance representation every console surface reads),

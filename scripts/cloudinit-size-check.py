@@ -18,8 +18,8 @@ stops the render too.
 The worst-case values: the lengths every provider shares are below, the rest are in
 infra/providers/<p>/user_data_worst_case.py; each says what its length stands for and where that length comes from.
 The cloud's user-data limit stands only in the pack's profile.yaml (spec.bootstrap.userDataLimitBytes): this program
-reads it and calls worst_case(c, limit), and a worst-case file holds a surface lower only by a precondition of its
-module. Every token and key is a deterministic filler of the right length and alphabet (filler()), never a secret.
+reads it and calls worst_case(c, limit, n) with n = 2 regions, then n = the file's MOST_REGIONS (the most its module
+accepts), and a worst-case file holds a surface lower only by a precondition of its module. Every token and key is a deterministic filler of the right length and alphabet (filler()), never a secret.
 
 Usage: cloudinit-size-check.py <provider> [--dump DIR] | --write-fixtures | --check-profiles | --self-test
 --check-profiles compares each pack's profile.yaml limit with its worst-case file (check_profiles below; a render
@@ -52,8 +52,7 @@ def filler(name, n, alphabet):
     """n characters of alphabet, deterministic per name, never a real secret.
 
     The characters are drawn from SHA-256 of the name and a counter, so the
-    text is as hard to compress as a real random token: the packed (gz+b64)
-    entries that carry it grow as they would with a real one.
+    text looks like a real random token.
     """
     out, i = [], 0
     while len(out) < n:
@@ -436,8 +435,6 @@ def module_locals(src):
     return out
 
 
-
-
 def code_of(expr, chunks):
     return " ".join(expr[a:b] for a, b, code in chunks if code)
 
@@ -455,10 +452,10 @@ def rewrite(expr, chunks, resource_types):
     return "".join(out)
 
 
-def render(provider, dump=None):
+def render(provider, dump=None, n=2):
     pdir = os.path.join(REPO, "infra", "providers", provider)
     src = open(os.path.join(pdir, "main.tf")).read()
-    variables, res, standins, roots, surfaces = provider_module(provider).worst_case(sys.modules[__name__], profile_limit(provider))
+    variables, res, standins, roots, surfaces = provider_module(provider).worst_case(sys.modules[__name__], profile_limit(provider), n)
     res = dict(res, module={"seal": seal_hook(provider, res["random_password"]["k3s_server_token"])})  # module.seal of main.tf
     locals_ = module_locals(src)
     needed, todo = [], list(roots)
@@ -606,7 +603,7 @@ def main():
         sys.stderr.write(f"cloudinit-size-check: the worst-case variables in {os.path.relpath(path, REPO)} are not the "
                          "ones this program measures; run scripts/cloudinit-size-check.py --write-fixtures and commit the file\n")
         return 1
-    for label_, size, limit in render(args[0], dump):
+    for label_, size, limit in (row for n in sorted({2, provider_module(args[0]).MOST_REGIONS}) for row in render(args[0], dump, n)):
         print(f"{label_}\t{size}\t{limit}")
     return 0
 

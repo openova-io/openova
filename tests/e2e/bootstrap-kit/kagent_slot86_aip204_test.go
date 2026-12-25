@@ -3,8 +3,8 @@ package bootstrapkit
 // AIP-204: kit slot 86 installs the agent platform (bp-kagent) in cluster mode,
 // and its post-render step is what deletes the substrate's cluster-wide read of
 // Secrets, narrows its controller, gives the API server a database URL with no
-// password, mounts the CA pools from OpenBao and admits the Organization
-// controller to the API server. A post-render patch that selects nothing is a
+// password, mounts the CA pools from OpenBao and admits the agent-space Pods of
+// the Organization controller to the API server. A post-render patch that selects nothing is a
 // silent no-op: the release still installs. So the releases substrate and
 // substrate-atelet of the slot are rendered here as helm-controller installs
 // them (helm template with the release's name, namespace and values, the
@@ -31,6 +31,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -53,7 +54,8 @@ const (
 var k86Asserted = map[string][]string{
 	"substrate-atelet": {"atelet-label"},
 	"substrate": {"dsn", "router-config", "credential-policy", "secret-reader", "controller-rules",
-		"api-server-ingress", "ca-pools", "enforced-label", "idp-requests", "egress-liveness",
+		"api-server-ingress", "ca-pools", "api-pools", "idp-pools", "egress-pools", "store-key", "bucket-key",
+		"enforced-label", "idp-requests", "egress-liveness",
 		"router-liveness", "credential-liveness", "rustfs-probes"},
 }
 
@@ -71,11 +73,13 @@ const k86ControllerRules = `[
  {"apiGroups":["networking.k8s.io"],"resources":["networkpolicies"],"verbs":["get","list","watch"]}]`
 
 // k86IngressRule is the one rule the API server's policy gains: TCP 443 from
-// the Organization controller's pods of catalyst-system and from each
-// Organization's kagent controller.
+// the pods of catalyst-system that call it, the agent-space Deployment of the
+// Organization controller, and from each Organization's kagent controller.
+// TestOrganizationAgentSpace_AdmittedByTheAPIServer renders the umbrella's
+// Deployment beside it and holds the two to the same label.
 const k86IngressRule = `{"from":[
  {"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"catalyst-system"}},
-  "podSelector":{"matchLabels":{"app.kubernetes.io/name":"organization-controller"}}},
+  "podSelector":{"matchLabels":{"app.kubernetes.io/name":"organization-agent-space-controller"}}},
  {"namespaceSelector":{"matchLabels":{"openova.io/tier":"org"}},
   "podSelector":{"matchLabels":{"app.kubernetes.io/name":"kagent","app.kubernetes.io/component":"controller"}}}],
  "ports":[{"protocol":"TCP","port":443}]}`
@@ -110,6 +114,9 @@ func k86Load(t *testing.T) *k86Kit {
 	if err != nil {
 		t.Fatal(err)
 	}
+	// Flux fills in the listener stage before Helm reads the values; a stage the
+	// chart does not know is refused.
+	raw = regexp.MustCompile(`\$\{OPENBAO_LISTENER_STAGE:=([a-z-]+)\}`).ReplaceAll(raw, []byte("$1"))
 	k := &k86Kit{docs: k86Docs(t, raw), releases: map[string]k86Release{}, upstream: map[string][]map[string]any{}}
 	dir := filepath.Join(root, k86Chart)
 	k86Deps(t, helmBin, dir)
@@ -336,11 +343,134 @@ func k86Findings(sub, up, atelet, docs []map[string]any) []string {
 			add("ca-pools", "podcertificate-controller volume %s reads a Secret", k86Str(k86Get(v, "name")))
 		}
 	}
-	spc := k86Find(docs, "SecretProviderClass", "podcertificate-controller-ca-pools")
+	// The SecretProviderClass is rendered by the release, never a raw object of
+	// the slot: its CRD comes from a release of the kit, and a raw object of
+	// that kind fails the kit's dry-run on a fresh cluster. It reads only the
+	// signer's own subtree of mounted/, which OpenBao's role workload lets that
+	// one ServiceAccount read.
+	spc := k86Find(sub, "SecretProviderClass", "podcertificate-controller-ca-pools")
+	sa := k86Str(k86Get(pc, "spec", "template", "spec", "serviceAccountName"))
+	wantPath := "mounted/data/" + k86NS + "/sa/" + sa + "/ca-pools"
+	if k86Find(docs, "SecretProviderClass", "podcertificate-controller-ca-pools") != nil {
+		add("ca-pools", "the slot holds the SecretProviderClass podcertificate-controller-ca-pools as a raw object")
+	}
 	if spc == nil || k86Str(k86Get(spc, "metadata", "namespace")) != k86NS || k86Str(k86Get(spc, "spec", "provider")) != "openbao" {
-		add("ca-pools", "the slot holds no SecretProviderClass podcertificate-controller-ca-pools of the provider openbao in %s", k86NS)
-	} else if k86Get(spc, "spec", "secretObjects") != nil {
-		add("ca-pools", "the SecretProviderClass podcertificate-controller-ca-pools syncs a Secret object")
+		add("ca-pools", "the release renders no SecretProviderClass podcertificate-controller-ca-pools of the provider openbao in %s", k86NS)
+	} else {
+		if k86Get(spc, "spec", "secretObjects") != nil {
+			add("ca-pools", "the SecretProviderClass podcertificate-controller-ca-pools syncs a Secret object")
+		}
+		var objs []map[string]any
+		if err := yaml.Unmarshal([]byte(k86Str(k86Get(spc, "spec", "parameters", "objects"))), &objs); err != nil || len(objs) != 3 {
+			add("ca-pools", "the SecretProviderClass podcertificate-controller-ca-pools does not list the three pools (%v)", err)
+		}
+		for _, o := range objs {
+			if p := k86Str(o["secretPath"]); sa == "" || p != wantPath {
+				add("ca-pools", "the pool %v is read from %q, want the signer's own subtree %q", o["objectName"], p, wantPath)
+			}
+		}
+	}
+	// The entry has its writer in the same release, a Job that waits for the
+	// store: nothing else makes the pools.
+	writers := 0
+	for _, j := range k86All(sub, "Job") {
+		pod := k86Get(j, "spec", "template", "spec")
+		for _, c := range k86List(k86Get(pod, "containers")) {
+			env := map[string]string{}
+			for _, e := range k86List(k86Get(c, "env")) {
+				env[k86Str(k86Get(e, "name"))] = k86Str(k86Get(e, "value"))
+			}
+			if env["CA_POOLS_PATH"] == "" || "mounted/data/"+env["CA_POOLS_PATH"] != wantPath {
+				continue
+			}
+			writers++
+			if got := k86Str(k86Get(pod, "serviceAccountName")); got != "substrate-secrets-birth" || env["BAO_ROLE"] != "secrets-birth" {
+				add("ca-pools", "the writer of the CA pools logs in as %q with the role %q, want a birth Job's", got, env["BAO_ROLE"])
+			}
+			if k86Get(j, "spec", "activeDeadlineSeconds") != nil {
+				add("ca-pools", "the writer of the CA pools has a deadline; it must wait for the store")
+			}
+		}
+	}
+	if writers != 1 {
+		add("ca-pools", "%d Jobs of the release write %s, want one", writers, wantPath)
+	}
+
+	// The actors' signing pools: a mounted file of the workload's own subtree of
+	// OpenBao, and one Job that writes those subtrees.
+	pools := map[string]string{}
+	for _, c := range []struct{ name, deploy, volume, class, files, writer string }{
+		{"api-pools", "ate-api-server", "actor-id-jwt-pool", "ate-api-server-actor-id-jwt-pool", "pool.json=actor-id-jwt-pool", "API_SERVER_SERVICE_ACCOUNT"},
+		{"api-pools", "ate-api-server", "actor-id-ca-pool", "ate-api-server-actor-id-ca-pool", "pool.json=actor-id-ca-pool", "API_SERVER_SERVICE_ACCOUNT"},
+		{"idp-pools", "ate-idp-server", "actor-id-jwt-pool", "ate-idp-server-actor-id-jwt-pool", "pool.json=actor-id-jwt-pool", "IDP_SERVER_SERVICE_ACCOUNT"},
+		{"egress-pools", "atenet-egress", "egress-mitm", "atenet-egress-mitm", "tls.crt=egress-mitm-tls.crt tls.key=egress-mitm-tls.key", "EGRESS_SERVICE_ACCOUNT"},
+		{"egress-pools", "atenet-egress", "actor-id-ca-certs", "atenet-egress-actor-id-ca-certs", "ca.crt=actor-id-ca.crt", "EGRESS_SERVICE_ACCOUNT"},
+	} {
+		pod := k86Get(deploy(c.deploy), "spec", "template", "spec")
+		want := map[string]any{"name": c.volume, "csi": map[string]any{"driver": "secrets-store.csi.k8s.io", "readOnly": true,
+			"volumeAttributes": map[string]any{"secretProviderClass": c.class}}}
+		if got := k86Norm(k86Named(k86Get(pod, "volumes"), c.volume)); !reflect.DeepEqual(got, k86Norm(want)) {
+			add(c.name, "%s volume %s is %v, want %v", c.deploy, c.volume, got, want)
+		}
+		podSA := k86Str(k86Get(pod, "serviceAccountName"))
+		pools[c.writer] = podSA
+		class := k86Find(sub, "SecretProviderClass", c.class)
+		if k86Str(k86Get(class, "spec", "provider")) != "openbao" || k86Get(class, "spec", "secretObjects") != nil {
+			add(c.name, "the SecretProviderClass %s is missing, not of the provider openbao, or syncs a Secret object", c.class)
+			continue
+		}
+		var files []map[string]string
+		if err := yaml.Unmarshal([]byte(k86Str(k86Get(class, "spec", "parameters", "objects"))), &files); err != nil {
+			add(c.name, "the objects of %s do not parse: %v", c.class, err)
+		}
+		var got []string
+		for _, f := range files {
+			got = append(got, f["objectName"]+"="+f["secretKey"])
+			if p := "mounted/data/" + k86NS + "/sa/" + podSA + "/actor-pools"; f["secretPath"] != p {
+				add(c.name, "%s reads %q, want the workload's own subtree %q", c.class, f["secretPath"], p)
+			}
+		}
+		if strings.Join(got, " ") != c.files {
+			add(c.name, "%s holds the files %v, want %s", c.class, got, c.files)
+		}
+	}
+	writers = 0
+	for _, j := range k86All(sub, "Job") {
+		c := k86Container(j, "actor-pools")
+		if c == nil {
+			continue
+		}
+		writers++
+		for name, want := range pools {
+			if got := k86Str(k86Get(k86Named(k86Get(c, "env"), name), "value")); got != want {
+				add("pool-writer", "the Job of the actors' pools writes for %s=%q, the workload runs as %q", name, got, want)
+			}
+		}
+	}
+	if writers != 1 {
+		add("pool-writer", "%d Jobs of the release make the actors' pools, want one", writers)
+	}
+
+	// The object store and its bucket Job read the key the node agent reads.
+	for _, c := range []struct{ name, kind, object, container, id, key string }{
+		{"store-key", "Deployment", "rustfs", "rustfs", "RUSTFS_ACCESS_KEY", "RUSTFS_SECRET_KEY"},
+		{"bucket-key", "Job", "rustfs-bucket-init", "create-bucket", "AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY"},
+	} {
+		env := k86Get(k86Container(k86Find(sub, c.kind, c.object), c.container), "env")
+		for v, key := range map[string]string{c.id: "AWS_ACCESS_KEY_ID", c.key: "AWS_SECRET_ACCESS_KEY"} {
+			e := k86Named(env, v)
+			ref := k86Get(e, "valueFrom", "secretKeyRef")
+			if k86Get(e, "value") != nil || k86Str(k86Get(ref, "name")) != "kagent-rustfs-credentials" || k86Str(k86Get(ref, "key")) != key {
+				add(c.name, "%s %s variable %s does not come from the key %s of kagent-rustfs-credentials alone", c.kind, c.object, v, key)
+			}
+		}
+	}
+
+	// maker: whatever a Pod of the two releases mounts or reads is made by them.
+	for _, s := range k86Sources(sub, atelet) {
+		if s.maker == "" {
+			add("maker", "%s reads %s %s, which nothing makes", s.pod, s.kind, s.name)
+		}
 	}
 
 	// enforced-label and atelet-label: every workload under Cilium's mutual authentication.
@@ -404,6 +534,111 @@ func TestKagentSlot86_PostRenderResult(t *testing.T) {
 			if _, smp := v.(map[string]any); smp && k86Get(p, "target") != nil {
 				t.Errorf("release %s: the strategic merge of %s %s carries a target", name, k86Str(k86Get(v, "kind")), k86Str(k86Get(v, "metadata", "name")))
 			}
+		}
+	}
+}
+
+// k86Source is one object a Pod needs before it starts, and who makes it.
+type k86Source struct{ pod, kind, name, maker string }
+
+// k86OutsideMakers are the sources another release of the kit makes: the login
+// of the image registry, reflected into every namespace of the kit, and the two
+// ConfigMaps the Organization controller derives, asserted by router-config and
+// credential-policy.
+var k86OutsideMakers = map[string]string{
+	"Secret ghcr-pull":                               "the kit's reflected registry login",
+	"ConfigMap atenet-router-agent-spaces":           "the Organization controller",
+	"ConfigMap k8s-credential-provider-agent-spaces": "the Organization controller",
+}
+
+// k86Sources lists every Secret, ConfigMap and SecretProviderClass the Pods of
+// the releases name, with the object that makes it; the maker of a source that
+// nothing makes is empty. An optional source is left out.
+func k86Sources(releases ...[]map[string]any) []k86Source {
+	makers := map[string]string{}
+	for k, v := range k86OutsideMakers {
+		makers[k] = v
+	}
+	for _, objs := range releases {
+		for _, o := range objs {
+			kind, name := k86Str(o["kind"]), k86Str(k86Get(o, "metadata", "name"))
+			switch kind {
+			case "ConfigMap", "SecretProviderClass":
+				makers[kind+" "+name] = "the chart"
+			case "ExternalSecret":
+				if target := k86Str(k86Get(o, "spec", "target", "name")); target != "" {
+					name = target
+				}
+				makers["Secret "+name] = "the chart's ExternalSecret"
+			}
+		}
+	}
+	var out []k86Source
+	for _, objs := range releases {
+		for _, o := range objs {
+			pod := k86Get(o, "spec", "template", "spec")
+			if pod == nil {
+				continue
+			}
+			owner := k86Str(o["kind"]) + "/" + k86Str(k86Get(o, "metadata", "name"))
+			seen := map[string]bool{}
+			need := func(kind string, name, optional any) {
+				n := k86Str(name)
+				if n == "" || optional == true || seen[kind+" "+n] {
+					return
+				}
+				seen[kind+" "+n] = true
+				out = append(out, k86Source{owner, kind, n, makers[kind+" "+n]})
+			}
+			for _, s := range k86List(k86Get(pod, "imagePullSecrets")) {
+				need("Secret", k86Get(s, "name"), nil)
+			}
+			for _, v := range k86List(k86Get(pod, "volumes")) {
+				need("Secret", k86Get(v, "secret", "secretName"), k86Get(v, "secret", "optional"))
+				need("ConfigMap", k86Get(v, "configMap", "name"), k86Get(v, "configMap", "optional"))
+				need("SecretProviderClass", k86Get(v, "csi", "volumeAttributes", "secretProviderClass"), nil)
+				for _, p := range k86List(k86Get(v, "projected", "sources")) {
+					need("Secret", k86Get(p, "secret", "name"), k86Get(p, "secret", "optional"))
+					need("ConfigMap", k86Get(p, "configMap", "name"), k86Get(p, "configMap", "optional"))
+				}
+			}
+			for _, field := range []string{"initContainers", "containers"} {
+				for _, c := range k86List(k86Get(pod, field)) {
+					for _, e := range k86List(k86Get(c, "env")) {
+						need("Secret", k86Get(e, "valueFrom", "secretKeyRef", "name"), k86Get(e, "valueFrom", "secretKeyRef", "optional"))
+						need("ConfigMap", k86Get(e, "valueFrom", "configMapKeyRef", "name"), k86Get(e, "valueFrom", "configMapKeyRef", "optional"))
+					}
+					for _, e := range k86List(k86Get(c, "envFrom")) {
+						need("Secret", k86Get(e, "secretRef", "name"), k86Get(e, "secretRef", "optional"))
+						need("ConfigMap", k86Get(e, "configMapRef", "name"), k86Get(e, "configMapRef", "optional"))
+					}
+				}
+			}
+		}
+	}
+	return out
+}
+
+// TestKagentSlot86_EverySourceHasAMaker prints the table of what every Pod of
+// the slot needs, and fails on a source nothing makes: such a Pod never starts.
+func TestKagentSlot86_EverySourceHasAMaker(t *testing.T) {
+	k := k86Load(t)
+	var rendered [][]map[string]any
+	for _, rel := range []string{"substrate", "substrate-atelet"} {
+		objs, err := k86PostRender(t, k.upstream[rel], k.releases[rel].renders)
+		if err != nil {
+			t.Fatalf("%s: %v", rel, err)
+		}
+		rendered = append(rendered, objs)
+	}
+	sources := k86Sources(rendered...)
+	if len(sources) == 0 {
+		t.Fatal("no Pod of the slot names a source: the reading is broken")
+	}
+	for _, s := range sources {
+		t.Logf("| %s | %s %s | %s |", s.pod, s.kind, s.name, s.maker)
+		if s.maker == "" {
+			t.Errorf("%s reads %s %s, which nothing makes", s.pod, s.kind, s.name)
 		}
 	}
 }

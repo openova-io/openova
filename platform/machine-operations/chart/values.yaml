@@ -95,7 +95,8 @@ evidence:
 
 openbao:
   # The OpenBao the CSI provider reads the binding from.
-  address: http://openbao.openbao.svc.cluster.local:8200
+  # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+  address: ""
 
 runs:
   # How long a finished MachineRun is kept before the controller deletes it.
@@ -123,6 +124,15 @@ testing:
   # TestScope says. A test run sends traffic only to the resolved address of
   # each selected machine, on the ports of its TestScope.
   enabled: false
+
+events:
+  # The NATS server whose stream CATALYST_ORG carries the phases of migrated
+  # machines (catalyst.migration.vm_phase_changed.v1). From Landed until a
+  # terminal phase, the machine on the landed server gets no Job of any
+  # policy: its target is refused with migration-in-progress. No Job starts
+  # until the controller has read the stream, nor while it cannot reach it.
+  # Empty: no machine is held.
+  natsURL: nats://nats-jetstream.nats-system.svc.cluster.local:4222
 
 defaults:
   nodeScan:

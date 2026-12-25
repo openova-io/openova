@@ -308,7 +308,7 @@ bopt="$(printf '%s\n' "$bj" | yq '[.spec.template.spec.volumes[] | select(has("s
 if [ "$(imp "$TMP/a.yaml")" = keycloak-keycloak-config-cli ] && [ -z "$(imp "$TMP/b.yaml")" ] \
    && [ "$(spcs "$TMP/a.yaml")" = "keycloak-admin keycloak-sso-clients " ] && [ "$(spcs "$TMP/b.yaml")" = "keycloak-admin " ] \
    && [ "$aj" = null ] && [ "$bdl" = null ] && [ "$bopt" = "catalyst-api-server/false,catalyst-pin-broker/false,keycloak-admin/false" ]; then
-  pass "M5 two regions: the secondary renders no realm import Job and no keycloak-sso-clients; its birth Job only copies Secret keycloak-admin and the received values of catalyst-api-server and the pin broker (volumes that are not optional) and has no deadline; the primary's has none either (it waits for its store to bind its ServiceAccount)"
+  pass "M5 two regions: the secondary renders no realm import Job and no keycloak-sso-clients; its birth Job only copies Secret keycloak-admin and the received values of catalyst-api-server and the pin broker (volumes that are not optional; the OpenBao listener CA is a ConfigMap volume) and has no deadline; the primary's has none either (it waits for its store to bind its ServiceAccount)"
 else
   fail "M5 two regions: import Jobs '$(imp "$TMP/a.yaml")'/'$(imp "$TMP/b.yaml")', classes '$(spcs "$TMP/a.yaml")'/'$(spcs "$TMP/b.yaml")', deadlines '$aj'/'$bdl', secondary copy volumes '$bopt'"
 fi
@@ -404,7 +404,7 @@ for m in sovereign tenant; do
      && grep -q -F '"automountServiceAccountToken":false' "$TMP/our.json" && grep -q -F '@sha256:0000' "$TMP/our.json"; then
     pass "M10 ($m) equal to the upstream Job but for KEYCLOAK_PASSWORD (SPRING_CONFIG_IMPORT in its place) and the admin volumes; $probes probe values carried"
   else
-    fail "M10 ($m) the chart's Job differs from the upstream Job beyond the password: $(diff <(tr ',' '\n' <"$TMP/up.json") <(tr ',' '\n' <"$TMP/our.json") | head -n 8 | tr '\n' ' ')"
+    fail "M10 ($m) the chart's Job differs from the upstream Job beyond the password: $(diff <(tr ',' '\n' <"$TMP/up.json") <(tr ',' '\n' <"$TMP/our.json") | sed -n '1,8p' | tr '\n' ' ')"
   fi
 done
 

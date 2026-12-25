@@ -1,0 +1,82 @@
+# One run of `sovereign-ops seed-repo` (FND-142), in the writer region only.
+# It commits, in one commit per region, every region's root to the repository
+# openova/sovereign-regions of this region's Gitea, unless the root is there
+# already. The writer's own root comes from this cluster; each follower's root
+# from the follower's cluster, read with get only through the kubeconfig the
+# Secret catalyst/cutover-secondary-kubeconfigs holds for it: the same Secret
+# and the same mount path as the last cutover step (egress-block-test). A
+# follower that cannot be read fails the run, naming the region, before
+# anything is committed. The image tag comes from the images entry of the
+# Kustomization seed-repo.
+#
+# Exit code 1 is a failure that a retry does not change: the Job fails at
+# once. Any other failure (75, transient) is retried up to backoffLimit. A
+# finished Job is removed after ttlSecondsAfterFinished, and Flux applies it
+# again at the next interval: a run after the seed finds every root and
+# commits nothing.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: seed-repo
+  namespace: catalyst
+  labels:
+    app.kubernetes.io/name: seed-repo
+    app.kubernetes.io/part-of: sovereign-ops
+spec:
+  backoffLimit: 6
+  ttlSecondsAfterFinished: 300
+  podFailurePolicy:
+    rules:
+      - action: FailJob
+        onExitCodes:
+          containerName: seed-repo
+          operator: In
+          values: [1]
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: seed-repo
+        app.kubernetes.io/part-of: sovereign-ops
+    spec:
+      serviceAccountName: seed-repo
+      # The node may hold no login for the registry of this image.
+      imagePullSecrets:
+        - name: ghcr-pull
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: seed-repo
+          image: ghcr.io/openova-io/openova/sovereign-ops
+          args:
+            - seed-repo
+            - --region=${SOVEREIGN_REGION_CANONICAL_LABEL}
+            - --followers=${SOVEREIGN_REPLICA_REGION:=}
+            - --peer-kubeconfigs=/secondary-kubeconfigs
+            - --git-url=http://gitea-http.gitea.svc.cluster.local:3000
+            - --git-token-secret=catalyst-system/catalyst-gitea-token
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              memory: 64Mi
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          terminationMessagePolicy: FallbackToLogsOnError
+          volumeMounts:
+            - name: secondary-kubeconfigs
+              mountPath: /secondary-kubeconfigs
+              readOnly: true
+      volumes:
+        - name: secondary-kubeconfigs
+          secret:
+            secretName: cutover-secondary-kubeconfigs
+            optional: true

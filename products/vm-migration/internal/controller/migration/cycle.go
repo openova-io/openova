@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"strconv"
+	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -36,6 +37,13 @@ type ledger struct {
 	LastCycleAt *metav1.Time `json:"lastCycleAt,omitempty"`
 	LastError   string       `json:"lastError,omitempty"`
 	Disks       []ledgerDisk `json:"disks,omitempty"`
+	// FinalFrom is the first cycle run with the source powered off: it is
+	// set when the fence is recorded, and every cycle from it on is a final
+	// one.
+	FinalFrom *int `json:"finalFrom,omitempty"`
+	// Convert is the name of the convert Job once it was made or seen. A
+	// Job that is gone before its end was read is not made a second time.
+	Convert string `json:"convert,omitempty"`
 }
 
 type ledgerDisk struct {
@@ -169,8 +177,22 @@ func (p *pass) sync(ctx context.Context, m *migrationv1alpha1.MachineStatus) err
 
 // advance moves the machine by its ledger: to Syncing after the first good
 // cycle, and to Failed once the failed cycles in a row pass the limit of its
-// phase. It says whether the machine failed.
+// phase. A machine in FinalSync goes to Converting once a final cycle
+// succeeded, and fails after maxCycleFailures retries with its source still
+// fenced. It says whether the machine left its copy phase.
 func (p *pass) advance(m *migrationv1alpha1.MachineStatus, l *ledger) bool {
+	if m.Phase == migrationv1alpha1.MachinePhaseFinalSync {
+		switch {
+		case l.Failures > maxCycleFailures:
+			p.fail(m, "", l.LastError+"; the source stays fenced")
+			return true
+		case l.FinalFrom != nil && l.Cycle > *l.FinalFrom && l.Failures == 0:
+			p.setPhase(m, migrationv1alpha1.MachinePhaseConverting)
+			p.after(time.Second)
+			return true
+		}
+		return false
+	}
 	if m.Phase == migrationv1alpha1.MachinePhaseInitialCopy && l.Syncs > 0 {
 		p.setPhase(m, migrationv1alpha1.MachinePhaseSyncing)
 	}
@@ -231,6 +253,12 @@ func (p *pass) record(l *ledger, res *jobResult) {
 // newest cycle succeeded: after a failed cycle it synchronises again first,
 // until a good cycle or the limit of failed cycles in a row.
 func (p *pass) schedule(ctx context.Context, m *migrationv1alpha1.MachineStatus, t *target, l *ledger, in jobs.Inputs, root *corev1.PersistentVolumeClaim) error {
+	if m.Phase == migrationv1alpha1.MachinePhaseSyncing && p.mig.Spec.Rehearsal && l.Failures == 0 {
+		// A rehearsal converts its first good copy at once: it awaits no
+		// cutover, as it fences no source.
+		p.rehearse(m)
+		return nil
+	}
 	if c := p.mig.Spec.Cutover; m.Phase == migrationv1alpha1.MachinePhaseSyncing && c != nil && !p.mig.Spec.Rehearsal {
 		switch {
 		case p.now.Before(c):
@@ -291,6 +319,9 @@ func (p *pass) sourceArgs() []string {
 func (p *pass) syncArgs(id string, t *target, l *ledger, again bool) []string {
 	args := append([]string{"sync"}, p.sourceArgs()...)
 	args = append(args, "--vm", id, "--cycle", strconv.Itoa(l.Cycle), "--migration", p.mig.Name)
+	if l.FinalFrom != nil && l.Cycle >= *l.FinalFrom {
+		args = append(args, "--powered-off")
+	}
 	for _, d := range t.disks {
 		disk := fmt.Sprintf("%d=%s", d.Key, jobs.DevicePath(p.r.Config.VolumeMode, d.Key))
 		switch since := l.disk(d.Key).ChangeID; {

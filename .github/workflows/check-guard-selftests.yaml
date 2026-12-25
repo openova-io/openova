@@ -15,7 +15,7 @@ name: check — every self-test-capable guard actually runs (#6114)
 #    CI. The one that motivated the sweep is check-per-region-role-secrets.sh
 #    (#6021): it carries a full decision + coverage self-test for the
 #    per-region role-Secret split that has now recurred six times (#5394,
-#    #5406, #5414, #5416, #5487, #5499) and, on hw293, left region B's
+#    #5406, #5414, #5416, #5487, #5499) and, on a live installation, left region B's
 #    shared-data holding zero of region A's consumer hub Secrets. The detector
 #    was correct and merged. Nothing ran it.
 #
@@ -31,7 +31,11 @@ on:
       - 'products/catalyst/bootstrap/ui/src/**'
       - 'scripts/check-*.sh'
       - 'scripts/chart-tests-pr-matrix.sh'
+      - 'tools/guards/cmd/chart-suites/**'
+      - 'tools/guards/internal/pathscan/**'
       - 'infra/providers/**'
+      - 'platform/**/*.yaml'
+      - 'products/**/*.yaml'
       - '.github/workflows/**'
   pull_request:
     paths:
@@ -39,8 +43,26 @@ on:
       - 'products/catalyst/bootstrap/ui/src/**'
       - 'scripts/check-*.sh'
       - 'scripts/chart-tests-pr-matrix.sh'
+      - 'tools/guards/cmd/chart-suites/**'
       - 'infra/providers/**'
+      - 'platform/**/*.yaml'
+      - 'products/**/*.yaml'
       - '.github/workflows/**'
+      - 'clusters/_template/bootstrap-kit/**'
+      - 'core/controllers/continuum/**'
+      - 'platform/cilium/**'
+      - 'platform/gitea/**'
+      - 'platform/keycloak/chart/templates/configmap-sovereign-realm.yaml'
+      - 'platform/kyverno-policies/chart/templates/baseline/24-forbid-nodeport-service.yaml'
+      - 'platform/kyverno-policies/chart/tests/forbid-nodeport-service/policy.yaml'
+      - 'platform/wordpress-tenant/**'
+      - 'products/agenity/**'
+      - 'products/catalyst/bootstrap/api/internal/catalog/blueprints.json'
+      - 'products/catalyst/chart/**'
+      - 'products/continuum/chart/templates/rbac.yaml'
+      - 'scripts/check-umbrella-republish-gate.py'
+      - 'scripts/generate-catalog.py'
+      - 'tools/guards/**'
   workflow_dispatch:
 
 permissions:
@@ -103,14 +125,26 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      - name: Set up the Go of tools/guards (the chart suite selection)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+
       # The #6021 detector this sweep started from. Its --self-test proves it
       # distinguishes AGREE / MINT-ABSENT / DIVERGE / NOT-CONSUMED and that a
       # one-region fixture cannot pass as covered.
       - name: per-region role Secrets (#6021)
         run: bash scripts/check-per-region-role-secrets.sh --self-test
 
-      - name: per-region secret mint
+      # #5480 (A16) — the self-test alone never read a chart, so the
+      # repository was red from the check's first commit (dd2a8b9312) with
+      # nothing reporting it. The scan reads every platform/ and products/
+      # YAML; those paths are in the triggers above for that reason.
+      - name: per-region secret mint — self-test
         run: bash scripts/check-per-region-secret-mint.sh --self-test
+      - name: per-region secret mint — scan
+        run: bash scripts/check-per-region-secret-mint.sh
 
       - name: guacamole cross-region drift
         run: bash scripts/check-guacamole-crossregion-drift.sh --self-test
@@ -195,6 +229,8 @@ jobs:
       # at all, so a silent regression in it looks exactly like "no chart needed
       # testing". chart-tests-pr.yaml runs this same self-test, but only when a
       # chart changed — this entry runs it whenever the predicate itself does.
+      # The predicate is the Go command tools/guards/cmd/chart-suites; the
+      # self-test is its table tests (go test -count=1).
       - name: chart-tests-pr matrix predicate (#6235)
         run: bash scripts/chart-tests-pr-matrix.sh --self-test
 

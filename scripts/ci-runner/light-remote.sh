@@ -49,7 +49,11 @@ if [ ! -f "$run/.copied-$name" ]; then
 fi
 
 u="ownci-wf-${PR}-$(printf '%.12s' "$HEAD_SHA")-$(printf '%s' "$stem" | tr -c 'A-Za-z0-9_-' '_' | cut -c1-60)"
-if ! $SSH "root@$addr" "systemd-run --quiet --unit='$u' --collect --property=TimeoutStopSec=180 --property=KillMode=control-group \
+# Without --collect: it unloads a unit that failed the moment it ends, and systemctl show answers
+# for an unloaded unit with the defaults, ExecMainStatus 0: a workflow that had died in its first
+# second was reported "exit 0". The failed unit stays until its status is read below; one that an
+# earlier run left under this name is cleared first (systemd-run refuses a name that is loaded).
+if ! $SSH "root@$addr" "systemctl reset-failed '$u' 2> /dev/null; systemd-run --quiet --unit='$u' --property=TimeoutStopSec=180 --property=KillMode=control-group \
   --property=StandardOutput='file:$run/out-$stem.txt' --property=StandardError='file:$run/out-$stem.txt' \
   --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
   --setenv=OWNCI_PRIORITY='${OWNCI_PRIORITY:-1.9999999999}' \
@@ -58,7 +62,7 @@ if ! $SSH "root@$addr" "systemd-run --quiet --unit='$u' --collect --property=Tim
   local_run
 fi
 echo "light-remote: $wf runs on $name ($u)"
-trap '$SSH "root@$addr" "systemctl stop '"'$u'"'" < /dev/null; exit 143' TERM INT
+trap '$SSH "root@$addr" "systemctl stop '"'$u'"'; systemctl reset-failed '"'$u'"' 2> /dev/null" < /dev/null; exit 143' TERM INT
 
 lost=0
 while :; do
@@ -77,13 +81,29 @@ while :; do
   case "$st" in active | activating | deactivating | reloading) continue ;; esac
   break
 done
-code="$($SSH "root@$addr" "systemctl show -p ExecMainStatus --value '$u' 2> /dev/null || echo 1" < /dev/null)"
+# How the unit ended: ExecMainCode 1 is an exit, with its code in ExecMainStatus; 2 and 3 are an
+# end by a signal, with the signal there. A unit that succeeded is unloaded: 0 and 0. An answer
+# that cannot be read is no success.
+how="$($SSH "root@$addr" "systemctl show -p ExecMainCode -p ExecMainStatus '$u'; systemctl reset-failed '$u' 2> /dev/null" < /dev/null)"
+code="$(printf '%s\n' "$how" | awk -F= '$1 == "ExecMainCode" {c = $2} $1 == "ExecMainStatus" {s = $2}
+  END {if (c == "" || s == "") print 1; else if (c == 2 || c == 3) print 128 + s; else print s}')"
 # The output, the job logs and the results of this workflow come back here.
 rsync -a -e "$SSH" "root@$addr:$run/out-$stem.txt" "$run/out-$stem.txt.remote" < /dev/null && {
   cat "$run/out-$stem.txt.remote"
   rm -f "$run/out-$stem.txt.remote"
 }
-rsync -a --exclude 'run-*' --exclude 'state' --exclude 'results.tsv' -e "$SSH" "root@$addr:$work/" "$work/" < /dev/null || true
-$SSH "root@$addr" "awk -F'\t' -v wf='$wf' '\$1 == wf' '$run/results.tsv' 2> /dev/null" < /dev/null >> "$run/results.tsv" || true
-echo "light-remote: $wf ended on $name (exit ${code:-1})"
-[ "${code:-1}" = 0 ]
+# Only this workflow's own files, by the names its results lines give, and never over a newer file
+# here: the whole head folder of the other machine (rsync -a) put a stale copy over a log a job
+# here still wrote (19 December).
+$SSH "root@$addr" "awk -F'\t' -v wf='$wf' '\$1 == wf' '$run/results.tsv' 2> /dev/null" < /dev/null > "$run/results-$stem.remote" || true
+ownci fetch-logs -ssh "$SSH" -from "root@$addr" -logdir "$work" -lines "$run/results-$stem.remote" < /dev/null || true
+cat "$run/results-$stem.remote" >> "$run/results.tsv"
+rm -f "$run/results-$stem.remote"
+echo "light-remote: $wf ended on $name (exit $code)"
+# 143 is this script's own word for "this run was stopped" (the trap above). A unit that was
+# stopped on the other machine while this run goes on is a workflow that did not run to its end.
+if [ "$code" = 143 ]; then
+  echo "light-remote: $wf was stopped on $name"
+  exit 1
+fi
+exit "$code"

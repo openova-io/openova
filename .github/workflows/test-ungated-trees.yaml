@@ -64,13 +64,20 @@ on:
       - 'products/fingate/**'
       - 'products/ops-records/**'
       - 'tools/chart-upgrade/**'
-      - 'scripts/ci-runner/ownci/**'
+      - 'scripts/ci-runner/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
       - '**/go.mod'
       - 'docs/ledger/untested-modules.txt'
       - 'scripts/check-modules-tested.py'
       - 'scripts/check-console-bundle.sh'
+      - 'clusters/_template/bootstrap-kit/11-powerdns.yaml'
+      - 'clusters/_template/bootstrap-kit/34-velero.yaml'
+      - 'platform/*-csi/chart/**'
+      - 'platform/openbao/chart/**'
+      - 'platform/powerdns/chart/**'
+      - 'platform/secrets-lib/chart/**'
+      - 'platform/velero/chart/**'
   push:
     branches: [main]
     paths:
@@ -89,7 +96,7 @@ on:
       - 'products/fingate/**'
       - 'products/ops-records/**'
       - 'tools/chart-upgrade/**'
-      - 'scripts/ci-runner/ownci/**'
+      - 'scripts/ci-runner/**'
       - '.github/workflows/test-ungated-trees.yaml'
       - '.github/workflows/**'
       - '**/go.mod'
@@ -149,7 +156,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: ${{ matrix.module }}/go.mod
-          cache-dependency-path: ${{ matrix.module }}/go.sum
+          cache: false
 
       # `-count=1` defeats the test cache so a green here always means the
       # suite actually ran on this SHA rather than replaying a cached result.
@@ -222,7 +229,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: tools/chart-upgrade/go.mod
-          cache-dependency-path: tools/chart-upgrade/go.sum
+          cache: false
       # The Helm of blueprint-release.yaml (its azure/setup-helm version).
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
@@ -232,6 +239,75 @@ jobs:
         env:
           UPGRADE_PROOF: required
         run: go test -count=1 -v ./...
+
+  # scripts/ci-runner/run-push.sh: the runner's loop over a push of main, run
+  # for real against a scratch "GitHub" repository with the release workflows
+  # stubbed (test-run-push.sh): five merges run each workflow once; a refused
+  # hand push withholds only the workflows its paths select and to-rerun runs
+  # them for the head; an API that cannot answer is judged again at the next
+  # poll, and on GitHub's spent rate limit not before the reset, a time the
+  # push's state keeps. The judgement itself is `ownci push-judge`, built here
+  # from source; it reads the push's commits from the range.log run-push.sh
+  # writes and runs no git.
+  runner-push-chain:
+    name: sh test — scripts/ci-runner/run-push.sh (with ownci push-judge)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: scripts/ci-runner/ownci/go.mod
+          cache: false
+      - name: build ownci
+        working-directory: scripts/ci-runner/ownci
+        run: go build -o "$RUNNER_TEMP/bin/ownci" .
+      - name: test-run-push.sh
+        run: OWNCI_BIN="$RUNNER_TEMP/bin/ownci" sh scripts/ci-runner/test-run-push.sh
+
+  # The runner's tool as its deploy builds it. deploy-runner.sh takes scripts/ci-runner of the
+  # commit alone (git archive into /opt/ownci/releases/<commit>.stage/src) and runs go vet, go test
+  # and go build in src/ownci; the go-modules entry above tests the same module inside the whole
+  # checkout, where a test that reads the repository around it (publish_test.go read
+  # ../../../.github/workflows, merged with #11196) or the machine passes and the deploy then
+  # refuses the release. This job runs the deploy's own build function (--build) into a folder
+  # outside the checkout, so such a test fails on the pull request.
+  runner-tool-as-deployed:
+    name: ownci built and tested as deploy-runner.sh does (scripts/ci-runner alone)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: scripts/ci-runner/ownci/go.mod
+          cache: false
+      - name: deploy-runner.sh --build
+        run: sh scripts/ci-runner/deploy-runner.sh --build . HEAD "$(mktemp -d)/release"
+
+  # A check of the repository, not of the tool: every workflow under .github/workflows that
+  # publishes what a Sovereign pulls is a run line or a reasoned line of push-run.txt, and
+  # push-secrets.txt gives each only the names its own file declares (`ownci publishes`, which
+  # also fails when it reads no workflow that publishes). The tool's own tests check the rule on
+  # trees they write.
+  runner-publishes:
+    name: ownci publishes — every workflow that publishes is in push-run.txt
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: scripts/ci-runner/ownci/go.mod
+          cache: false
+      - name: build ownci
+        working-directory: scripts/ci-runner/ownci
+        run: go build -o "$RUNNER_TEMP/bin/ownci" .
+      - name: ownci publishes on this checkout
+        run: >-
+          "$RUNNER_TEMP/bin/ownci" publishes -repo .
+          -list scripts/ci-runner/push-run.txt -secrets scripts/ci-runner/push-secrets.txt
+          -not-run scripts/ci-runner/not-run.txt -job-drop scripts/ci-runner/job-drop-push.txt
 
   pool-domain-manager:
     name: go test — core/pool-domain-manager (+ Postgres reservation integration)
@@ -263,7 +339,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: core/pool-domain-manager/go.mod
-          cache-dependency-path: core/pool-domain-manager/go.sum
+          cache: false
 
       # Same vacuity discipline as the go-modules matrix above, PLUS a hard
       # failure on any skip. This job exists specifically to give the 7
@@ -338,7 +414,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: products/ops-records/go.mod
-          cache-dependency-path: products/ops-records/go.sum
+          cache: false
 
       # The same discipline as the pool-domain-manager job above: no test may
       # be skipped, because a skip here means the database did not reach the

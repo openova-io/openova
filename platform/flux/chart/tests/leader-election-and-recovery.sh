@@ -68,7 +68,7 @@ for ctl in helm-controller kustomize-controller source-controller; do
   for flag in "leader-election-lease-duration=60s" "leader-election-renew-deadline=40s" "leader-election-retry-period=5s"; do
     if ! grep -q -- "--$flag" "$ctl_doc"; then
       echo "FAIL: $ctl Deployment missing --$flag (issue #925 regression — leader-election storms not mitigated)." >&2
-      grep -E "args|leader|--" "$ctl_doc" | head -30 >&2
+      grep -E "args|leader|--" "$ctl_doc" | sed -n '1,30p' >&2
       exit 1
     fi
   done
@@ -92,7 +92,7 @@ for ctl in helm-controller kustomize-controller source-controller; do
   done
   if ! grep -q "memory: ${expected_mem[$ctl]}" "$ctl_doc"; then
     echo "FAIL: $ctl memory limit not ${expected_mem[$ctl]} (issue #925 regression — OOMKill-induced leader handoffs not prevented)." >&2
-    grep -A 5 "resources:" "$ctl_doc" | head -10 >&2
+    grep -A 5 "resources:" "$ctl_doc" | sed -n '1,10p' >&2
     exit 1
   fi
   echo "  PASS: $ctl memory limit = ${expected_mem[$ctl]}"
@@ -113,7 +113,7 @@ echo "  PASS: bp-flux-stuck-hr-recovery CronJob present"
 # ── Case 4 — recovery RBAC is present and minimal ────────────────────────
 echo "[leader-election-925] Case 4: recovery RBAC binds the recovery SA cluster-wide for HR list/patch + Secret read"
 for verb in '"get"' '"list"' '"watch"' '"patch"'; do
-  if ! grep -B 5 'helmreleases' "$TMP/render.yaml" | grep -q "$verb"; then
+  if ! grep -B 5 'helmreleases' "$TMP/render.yaml" | grep "$verb" >/dev/null; then
     echo "  (skipping fine-grained verb check; RBAC presence verified below)"
     break
   fi

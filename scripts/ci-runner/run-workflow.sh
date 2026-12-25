@@ -45,16 +45,29 @@ done || true)"
 # job's names only, so two runs of one workflow under the same name removed each other's
 # containers (exit code 137 on pull request 9475), and a workflow could run only once at a time
 # on a machine. The steps still read the original name: GITHUB_WORKFLOW (play below), and
-# github.workflow is read only in concurrency groups, which act does not apply.
-WF_NAME="$(yq -r '.name // ""' "$file")"
+# github.workflow is read only in concurrency groups, which act does not apply. The name ends
+# in the time and the attempt (1, and 2 when the workflow runs once more): the second attempt
+# under the first one's name met the first one's job container whose removal had timed out,
+# "removal of container ... is already in progress" and "volume is in use", and failed in Set up
+# job (pull request 10954). The time parts two plays of one process id: the disk-full requeue
+# below runs this script again by exec, same process and run folder; a reused id is another
+# run's. act has no option that names its containers.
+WF_NAME="$(yq -r '.name // ""' "$file")" || {
+  echo "run-workflow: the name of $wf could not be read (yq, exit $?): the workflow does not run"
+  exit 1
+}
 [ -n "$WF_NAME" ] || WF_NAME=".github/workflows/$wf"
 mkdir -p "$run/variants"
 cp "$file" "$run/variants/$wf"
-N="$WF_NAME #$PR $(printf '%.7s' "$HEAD_SHA") $$" yq -i '.name = strenv(N)' "$run/variants/$wf"
+N="$WF_NAME #$PR $(printf '%.7s' "$HEAD_SHA") $$ $(date +%s) 1" yq -i '.name = strenv(N)' "$run/variants/$wf"
 {
   if [ -n "$maps" ]; then
     printf '%s\n' "$maps" | while read -r from to; do
-      F="$from" T="$to" yq -i '(.jobs[].steps[]? | select(.uses == strenv(F)) | .uses) = strenv(T)' "$run/variants/$wf"
+      # Only the jobs that have steps: an update through .jobs[].steps[]? gave a job that calls
+      # a reusable workflow (uses: at the job level) `steps: []`, and act refuses a job with both
+      # before anything runs: blueprint-release.yaml, "Line: 1812 ... Unknown Property uses" (21
+      # December). act runs the calling job itself; it reads the called workflow from the checkout.
+      F="$from" T="$to" yq -i '(.jobs[] | select(has("steps")) | .steps[] | select(.uses == strenv(F)) | .uses) = strenv(T)' "$run/variants/$wf"
       echo "run-workflow: $wf runs $to where it names $from (uses-map.txt)"
     done
   fi
@@ -126,23 +139,25 @@ fi
 # The secrets of this workflow (job-secrets.txt; push-secrets.txt in push mode): act reads each one named by -s NAME from its
 # own environment, so a value never passes through a dotenv file (a regex would be mangled)
 # and never sits on a command line. A job gets no GITHUB_TOKEN unless its workflow has a line
-# for it (OWNCI_DEFAULT_JOB_TOKEN can name a file to change that); "-" is no token.
+# for it (OWNCI_DEFAULT_JOB_TOKEN can name a file to change that); "-" is no token. ownci
+# secrets reads the list: a line marked unless-dry-run is left out of a dispatch with dry_run
+# true, and a secret whose file is missing refuses the run ("is missing", exit 2).
 secret_flags=""
 leak_pairs=""
 token_src="${OWNCI_DEFAULT_JOB_TOKEN:--}"
-while read -r w name src; do
-  case "$w" in "" | "#"*) continue ;; esac
-  [ "$w" = "$wf" ] || [ "$w" = "*" ] || continue
-  case "$name" in *[!A-Z0-9_]* | "") echo "run-workflow: bad secret name '$name' in job-secrets.txt"; exit 2 ;; esac
+plan="$(ownci secrets -file "$here/$( [ "$EVENT" = pull_request ] && echo job-secrets.txt || echo push-secrets.txt )" -workflow "$wf" -event "$run/event.json")" || exit 2
+while read -r name src; do
+  [ -n "$name" ] || continue
   if [ "$name" = GITHUB_TOKEN ]; then
     token_src="$src"
     continue
   fi
-  [ -s "$src" ] || { echo "run-workflow: the secret $name of $wf: $src is missing"; exit 2; }
   eval "$name=\$(cat \"\$src\"); export $name"
   secret_flags="$secret_flags -s $name"
   leak_pairs="$leak_pairs $name=$src"
-done < "$here/$( [ "$EVENT" = pull_request ] && echo job-secrets.txt || echo push-secrets.txt )"
+done <<EOF
+$plan
+EOF
 if [ "$token_src" != - ]; then
   GITHUB_TOKEN="$(cat "$token_src")"
   export GITHUB_TOKEN
@@ -150,19 +165,27 @@ if [ "$token_src" != - ]; then
   leak_pairs="$leak_pairs GITHUB_TOKEN=$token_src"
 fi
 
+# The variables of this workflow (vars.NAME) on a push or dispatch run: push-vars.txt names them
+# per workflow, the machine's variables file holds the values (ownci vars). A pull request gets
+# none: ownci vars prints nothing for its event. A workflow that names one refuses to start when
+# the file or the value is missing (exit 2). act gets each as one --var NAME=value argument.
+vars_plan="$(ownci vars -list "$here/push-vars.txt" -file "${OWNCI_VARS_FILE:-/etc/ownci/vars}" -workflow "$wf" -event-name "$EVENT")" || exit 2
+
+# How long the whole run may take before timeout(1) ends it: the machine's limit
+# (OWNCI_WORKFLOW_TIMEOUT, 4h), or on a push or dispatch run the timeout=<n><s|m|h|d> that
+# push-run.txt states on this workflow's line (ownci timeout), for this workflow only.
+wf_timeout="$(ownci timeout -list "$here/push-run.txt" -workflow "$wf" -event-name "$EVENT" -default "${OWNCI_WORKFLOW_TIMEOUT:-4h}")" || exit 2
+
 # The time each job may run (ownci watch ends the run past it, with error "timed out on the
 # runner"): its timeout-minutes, or 90 minutes when it sets none or an expression.
 yq -r '.jobs | to_entries[] | .key + " " + ((.value."timeout-minutes" // "") | tostring)' "$file" > "$run/timeouts-$stem.txt" 2> /dev/null || : > "$run/timeouts-$stem.txt"
 
-# act's artifact server listens on 127.0.0.1:<port>; a port another run holds (run-main.sh and a
-# run of a pull request picked 34901 both, 3 December: "bind: address already in use") moves on
-# to the next free one.
-free_port() {
-  while ss -ltnH "( sport = :$port )" 2> /dev/null | grep -q .; do port=$((port + 1)); done
-}
-
+# act's artifact server gets its port from ownci watch (--artifact-server-port 0): the kernel
+# assigns it and ownci holds it until act ends (ownci/port.go). A port the scripts picked and
+# checked (34600 and up, in the kernel's ephemeral range) was taken between the check and act's
+# bind: "bind: address already in use" (34901 on 3 December, 36902 on 19 December, 39328 on 20
+# December). The <port> argument is no longer used for it.
 play() {
-  free_port
   # A value with newlines (the registry file) reaches the job only as one "--env NAME=value"
   # argument: act gives "--env NAME" without a value an empty one (measured on pull request 9493).
   # GitHub sets GITHUB_WORKFLOW_REF and a unique GITHUB_RUN_ID; act leaves the first empty and
@@ -175,20 +198,35 @@ play() {
   copts="--label $label"
   if [ "$EVENT" != pull_request ]; then
     # gh workflow run is recorded here for the runner (image/gh-dispatch.sh).
-    set -- "$@" --env OWNCI_DISPATCH_DIR=/ownci-dispatch
-    copts="$copts -v $run/dispatch:/ownci-dispatch"
+    if [ "$onhost" = true ]; then
+      # On the machine the same shim records into the run's folder: a link named gh to it, in a
+      # folder first on the steps' PATH (act's --env wins over the machine's own environment), so
+      # a gh of the machine is never reached.
+      mkdir -p "$run/gh-shim"
+      ln -sf "$here/image/gh-dispatch.sh" "$run/gh-shim/gh"
+      set -- "$@" --env "OWNCI_DISPATCH_DIR=$run/dispatch" --env "PATH=$run/gh-shim:$PATH"
+    else
+      set -- "$@" --env OWNCI_DISPATCH_DIR=/ownci-dispatch
+      copts="$copts -v $run/dispatch:/ownci-dispatch"
+    fi
   fi
   if [ -n "${LOCAL_PACK_REGISTRY_MIRROR:-}" ]; then
     set -- "$@" --env "LOCAL_PACK_REGISTRY_MIRROR=$LOCAL_PACK_REGISTRY_MIRROR"
   fi
+  while IFS= read -r v; do
+    [ -z "$v" ] || set -- "$@" --var "$v"
+  done <<EOF
+$vars_plan
+EOF
   mkdir -p "$run/artifacts/$stem"
   cd "$run"
   # The files act reads from its working folder (.env, .secrets, .vars, .input, .actrc) are
-  # named explicitly, so that a pull request cannot hand act its own. --verbose: act logs its
+  # named explicitly, so that a pull request cannot hand act its own (the variables a push run
+  # receives come as --var from ownci vars above, never from a file). --verbose: act logs its
   # decision to skip a job (its if is false) only at debug level; ownci watch keeps that line,
   # the one evidence of a skip, and drops the rest of the debug log.
   # shellcheck disable=SC2086 # $platforms and $secret_flags are lists of flags
-  timeout --kill-after=60 "${OWNCI_WORKFLOW_TIMEOUT:-4h}" \
+  timeout --kill-after=60 "$wf_timeout" \
     ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -dry="${OWNCI_DRY:-false}" \
     -timeouts "$run/timeouts-$stem.txt" -attempt "${attempt:-1}" -try "$((${OWNCI_DISK_REQUEUE:-0} * 2 + ${attempt:-1}))" -- \
     act "$EVENT" \
@@ -208,7 +246,7 @@ play() {
     --concurrent-jobs "${OWNCI_CONCURRENT_JOBS:-2}" \
     --artifact-server-path "$run/artifacts/$stem" \
     --artifact-server-addr "${SERVE_ADDR:-127.0.0.1}" \
-    --artifact-server-port "$port" \
+    --artifact-server-port 0 \
     --cache-server-addr "${SERVE_ADDR:-127.0.0.1}" \
     --network "${ACT_NETWORK:-host}" \
     --cache-server-path /var/lib/ci/cache \
@@ -395,7 +433,12 @@ sweep_leftovers() {
       docker rm -f "$id" > /dev/null 2>&1 && echo "run-workflow: removed the leftover container $name (created $created, before every job that runs here)"
     done
   for c in $cnames; do
-    docker rm -f "$c" > /dev/null 2>&1 && echo "run-workflow: removed the leftover container $c (a fixed name of $wf)"
+    # A name of the run (lock-k3s-$GITHUB_RUN_ID) gives the prefix lock-k3s-: its leftovers end in digits.
+    re="$(printf '%s' "$c" | sed 's/[.]/[.]/g')"
+    case "$c" in *-) re="${re}[0-9]+" ;; esac
+    docker ps -a --format '{{.Names}}' | awk -v re="^$re\$" '$0 ~ re' | while read -r n; do
+      docker rm -f "$n" > /dev/null 2>&1 && echo "run-workflow: removed the leftover container $n (a name of $wf)"
+    done
   done
   return 0
 }
@@ -434,7 +477,8 @@ fi
 # intent-lock-apiserver.yaml) runs alone among the workflows that use that name on this
 # machine, and a container of that name found before an attempt is a leftover: a stopped run
 # left lock-k3s on ci-runner-1 for 7 hours and every later run failed "container name already
-# in use" (9517, 3 December).
+# in use" (9517, 3 December). Since the workflows name their containers per run
+# (--name "lock-k3s-${GITHUB_RUN_ID}"), the name here is the prefix lock-k3s-.
 cnames="$(grep -E 'docker( container)? (run|create)[^#]*--name[ =]' "$file" |
   sed -n -E 's/.*--name[ =]"?([A-Za-z0-9][A-Za-z0-9_.-]*).*/\1/p' | sort -u)"
 for c in $cnames; do take_lock "name-$c" "the container name $c"; done
@@ -462,6 +506,7 @@ if [ "$rc" -eq 75 ]; then
   echo "run-workflow: a job of $wf failed in a setup step: the workflow runs once more"
   attempt=2
   rc=0
+  N="$WF_NAME #$PR $(printf '%.7s' "$HEAD_SHA") $$ $(date +%s) 2" yq -i '.name = strenv(N)' "$file"
   if [ "$uses_kind" = true ]; then
     for c in $(kind get clusters 2> /dev/null || true); do
       printf '%s\n' "$before" | grep -q -x -F -- "$c" || kind delete cluster --name "$c" > /dev/null 2>&1 || true

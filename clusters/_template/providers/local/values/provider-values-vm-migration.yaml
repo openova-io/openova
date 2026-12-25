@@ -21,6 +21,20 @@
 # "": the pack has no isolated subnet, so rehearsal is not offered. The label
 # reconcile.fluxcd.io/watch: Enabled makes helm-controller upgrade the release
 # as soon as this document changes, not at the release's next interval.
+#
+# landing.image and landing.machineImages are not in this document. A landed
+# machine boots the pack's machine image, which each install builds or is
+# given (infra/providers/local/main.tf, local machine_image) and publishes as
+# image_ref of the ConfigMap infrastructure-facts; no variable the
+# Kustomization provider-pack substitutes carries it, so this document cannot
+# name it without inventing it. The release's own values add both:
+# landing.image, a key, and landing.machineImages, that key's entry (schema
+# infra/providers/_contract/machine-images.schema.json) whose refs.native is
+# the install's image_ref. Until they do, a release that renders the
+# controller fails with "landing.image is required when landing.enabled is
+# true", and a controller given these values alone stops at start with
+# "landing.image is empty while landing.enabled is true": it never validates
+# plans for the cloud-server route while no Migration moves.
 apiVersion: v1
 kind: ConfigMap
 metadata:

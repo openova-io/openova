@@ -37,8 +37,9 @@ cm="charts/harbor/templates/registry/registry-cm.yaml"
 redirect_disable() {
   # Render only the registry configmap, then read the `redirect: { disable: X }`
   # line inside the embedded config.yml.
-  "$helm" template smoke "$chart_dir" "$@" --show-only "$cm" 2>&1 \
-    | awk '/redirect:/{f=1;next} f&&/disable:/{print $2;exit}'
+  local rendered
+  rendered="$("$helm" template smoke "$chart_dir" "$@" --show-only "$cm" 2>&1)" || return
+  awk '/redirect:/{f=1;next} f&&/disable:/{print $2;exit}' <<<"$rendered"
 }
 
 # ── Case 1: sovereign overlay → redirect disabled ─────────────────────

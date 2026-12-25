@@ -1,0 +1,9 @@
+# The constant kit keys of this pack (CLD-202), read first by bootstrap-kit.
+# A later source wins: a key in sovereign-variables keeps its value there.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: provider-variables
+  namespace: flux-system
+data:
+  POWERDNS_DNSDIST_HOSTPORT: "true"

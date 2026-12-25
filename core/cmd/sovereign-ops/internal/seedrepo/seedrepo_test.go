@@ -8,12 +8,14 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
+	"sigs.k8s.io/yaml"
 )
 
 const (
@@ -128,14 +130,29 @@ func TestSeedRepoNeverOverwritesNewerCommit(t *testing.T) {
 	}
 }
 
+// inlineValue is the value of every refused inline key: no error may print it.
+const inlineValue = "value-never-printed"
+
+// setInline sets the inline postBuild.substitute of a root Kustomization.
+func setInline(c *fakeCluster, name string, substitute interface{}) {
+	c.objects["Kustomization/"+name]["spec"].(map[string]interface{})["postBuild"] = map[string]interface{}{
+		"substituteFrom": []interface{}{map[string]interface{}{"kind": "ConfigMap", "name": "sovereign-variables"}}, "substitute": substitute}
+}
+
 // TestSeedRepoRefusals: each refusal commits nothing and names its cause.
 func TestSeedRepoRefusals(t *testing.T) {
 	data := func(c *fakeCluster) map[string]interface{} {
 		return c.objects["ConfigMap/sovereign-variables"]["data"].(map[string]interface{})
 	}
 	for want, change := range map[string]func(*fakeCluster, *fake.Writer){
-		"Kustomization flux-system/sovereign-tls carries an inline postBuild.substitute map": func(c *fakeCluster, _ *fake.Writer) {
-			c.objects["Kustomization/sovereign-tls"]["spec"].(map[string]interface{})["postBuild"] = map[string]interface{}{"substitute": map[string]interface{}{}}
+		"the inline substitute key DNS_API_TOKEN of Kustomization flux-system/sovereign-tls names a secret value": func(c *fakeCluster, _ *fake.Writer) {
+			setInline(c, "sovereign-tls", map[string]interface{}{"CILIUM_MESH_ENABLED": "true", "DNS_API_TOKEN": inlineValue})
+		},
+		"the inline substitute key SITE_TUNNEL_JSON of Kustomization flux-system/bootstrap-kit is not a string": func(c *fakeCluster, _ *fake.Writer) {
+			setInline(c, "bootstrap-kit", map[string]interface{}{"SITE_TUNNEL_JSON": []interface{}{inlineValue}})
+		},
+		"the inline postBuild.substitute of Kustomization flux-system/bootstrap-kit is not a map": func(c *fakeCluster, _ *fake.Writer) {
+			setInline(c, "bootstrap-kit", inlineValue)
 		},
 		"the key POWERDNS_API_KEY of ConfigMap":         func(c *fakeCluster, _ *fake.Writer) { data(c)["POWERDNS_API_KEY"] = "x" },
 		"does not exist or has no value SOVEREIGN_FQDN": func(c *fakeCluster, _ *fake.Writer) { delete(data(c), "SOVEREIGN_FQDN") },
@@ -153,14 +170,17 @@ func TestSeedRepoRefusals(t *testing.T) {
 		if err == nil || !strings.Contains(err.Error(), want) || len(w.Commits()) != 0 {
 			t.Errorf("error %v, %d commits; want an error with %q and none", err, len(w.Commits()), want)
 		}
+		if err != nil && strings.Contains(err.Error(), inlineValue) {
+			t.Errorf("the error prints the value it refuses: %v", err)
+		}
 		w.Close()
 	}
 }
 
-// TestSeedRepoRingPatches (SOV-765): the committed bootstrap-kit carries one
-// delete patch per ring the ConfigMap's RINGS_DISABLED_JSON lists, keeps a
-// patch that is not a ring's, drops a ring patch the key no longer lists, and
-// leaves the object read from the cluster unchanged.
+// TestSeedRepoRingPatches (SOV-765, SOV-153): the committed bootstrap-kit
+// carries one delete patch for the rings the ConfigMap's RINGS_DISABLED_JSON
+// lists, keeps a patch that is not a ring's, drops a ring patch of the old form
+// one patch per ring, and leaves the object read from the cluster unchanged.
 func TestSeedRepoRingPatches(t *testing.T) {
 	w := fake.New()
 	defer w.Close()
@@ -176,9 +196,8 @@ func TestSeedRepoRingPatches(t *testing.T) {
 	k := read(t, w, "bootstrap-kit.yaml")
 	del := "      $patch: delete\n      apiVersion: helm.toolkit.fluxcd.io/v2\n      kind: HelmRelease\n      metadata:\n        name: any\n"
 	want := "  patches:\n  - patch: keep-me\n    target:\n      kind: HelmRelease\n      name: bp-x\n" +
-		"  - patch: |\n" + del + "    target:\n      kind: HelmRelease\n      labelSelector: catalyst.openova.io/ring=ai\n" +
-		"  - patch: |\n" + del + "    target:\n      kind: HelmRelease\n      labelSelector: catalyst.openova.io/ring=commerce\n"
-	if !strings.Contains(k, want) || strings.Contains(k, "ring=access") {
+		"  - patch: |\n" + del + "    target:\n      kind: HelmRelease\n      labelSelector: catalyst.openova.io/ring in (ai,commerce)\n"
+	if !strings.Contains(k, want) || strings.Contains(k, "ring=") || strings.Count(k, "$patch: delete") != 1 {
 		t.Fatalf("bootstrap-kit.yaml:\n%s\nwant it to hold:\n%s", k, want)
 	}
 	if got := c.objects["Kustomization/bootstrap-kit"]["spec"].(map[string]interface{})["patches"].([]interface{}); len(got) != 2 {
@@ -256,5 +275,117 @@ func TestSeedRepoRegionWithoutTheKitArtifact(t *testing.T) {
 	delete(c.objects, "OCIRepository/catalog")
 	if _, err := seed(c, w); err != nil || len(w.Commits()) != 1 || strings.Contains(strings.Join(w.Commits()[0].Paths, " "), "catalog") {
 		t.Fatalf("error %v, commits %v", err, w.Commits())
+	}
+}
+
+// TestSeedRegionsKeepsTheInlineSubstitutes: the parent writes the site tunnel,
+// the mesh, the database pair and the follower's database hosts inline into the
+// root Kustomizations of a paired region. Each Kustomization is committed with
+// its own inline map and its substituteFrom unchanged, the two Kustomizations
+// of one region may differ, and no inline value moves into sovereign-variables.
+func TestSeedRegionsKeepsTheInlineSubstitutes(t *testing.T) {
+	inline := func(region, kustomization string) map[string]interface{} {
+		peer := map[string]string{"region-a": "mesh-b", "region-b": "mesh-a"}[region]
+		m := map[string]interface{}{"CILIUM_MESH_ENABLED": "true", "CILIUM_MESH_AUTH_MODE": "cluster",
+			"CILIUM_MESH_PEERS_JSON": `[{"name":"` + peer + `","port":2379,"ips":["192.0.2.10"]}]`}
+		if kustomization == "sovereign-tls" {
+			return m
+		}
+		m["SITE_TUNNEL_ENABLED"] = "true"
+		m["SITE_TUNNEL_JSON"] = `[{"listenPort":51820,"peers":[{"name":"` + peer + `","publicKey":"cHVibGlj","keepalive":25}]}]`
+		m["SOVEREIGN_ENABLE_CNPG_PAIR"] = "true"
+		m["SOVEREIGN_PEER_CLUSTERMESH_NAMES"] = peer
+		if region == "region-b" {
+			m["SOVEREIGN_GITEA_PG_HOST"] = "shared-pg-mesh-rw.example.invalid"
+		}
+		return m
+	}
+	clusters := map[string]*fakeCluster{"region-a": regionCluster("a", "region-a"), "region-b": regionCluster("b", "region-b")}
+	for region, c := range clusters {
+		for _, name := range []string{"bootstrap-kit", "sovereign-tls"} {
+			setInline(c, name, inline(region, name))
+		}
+	}
+	w := fake.New()
+	defer w.Close()
+	if _, err := seedRegions(clusters["region-a"], []Peer{{Key: "b", Cluster: clusters["region-b"]}}, w, "region-b"); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(w.Commits()); n != 1 {
+		t.Fatalf("%d commits, want both regions in one", n)
+	}
+	for region := range clusters {
+		committed := func(name string) map[string]interface{} {
+			b, _, err := w.Read(context.Background(), gitwrite.RegionPlatform(fqdn, []string{"root"}, []string{region}), repo,
+				"clusters/"+fqdn+"/regions/"+region+"/platform/root/"+name+".yaml")
+			if err != nil {
+				t.Fatalf("%s: read %s: %v", region, name, err)
+			}
+			var obj map[string]interface{}
+			if err := yaml.Unmarshal(b, &obj); err != nil {
+				t.Fatalf("%s: %s: %v", region, name, err)
+			}
+			return obj
+		}
+		for _, name := range []string{"bootstrap-kit", "sovereign-tls"} {
+			want := map[string]interface{}{"substitute": inline(region, name),
+				"substituteFrom": []interface{}{map[string]interface{}{"kind": "ConfigMap", "name": "sovereign-variables"}}}
+			if got := committed(name)["spec"].(map[string]interface{})["postBuild"]; !reflect.DeepEqual(got, want) {
+				t.Errorf("%s: %s has postBuild %v, want %v", region, name, got, want)
+			}
+		}
+		data := committed("sovereign-variables")["data"].(map[string]interface{})
+		for k := range inline(region, "bootstrap-kit") {
+			if _, moved := data[k]; moved {
+				t.Errorf("%s: the inline key %s moved into sovereign-variables", region, k)
+			}
+		}
+	}
+}
+
+// TestSeedRegionsWaitsForTheSiteTunnel: the parent writes the site tunnel in
+// passes, the first with no peer, and the mesh keys only when the tunnel
+// answers in both directions. Until bootstrap-kit carries the mesh key the run
+// is transient and commits nothing, not even the region that is finished: Git
+// would keep putting the unfinished tunnel back. The next run then seeds the
+// finished values.
+func TestSeedRegionsWaitsForTheSiteTunnel(t *testing.T) {
+	const finished = `[{"listenPort":51820,"peers":[{"name":"mesh-a","publicKey":"cHVibGlj"}]}]`
+	kit := func(tunnel string) map[string]interface{} {
+		return map[string]interface{}{"SITE_TUNNEL_ENABLED": "true", "SITE_TUNNEL_JSON": tunnel}
+	}
+	done := func() map[string]interface{} {
+		m := kit(finished)
+		m["CILIUM_MESH_PEERS_JSON"] = `[{"name":"mesh-a","port":2379,"ips":["192.0.2.10"]}]`
+		return m
+	}
+	for name, unfinished := range map[string]map[string]interface{}{
+		"no peer yet":                     kit(`[{"listenPort":51820,"peers":[]}]`),
+		"a peer that does not answer yet": kit(finished),
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := fake.New()
+			defer w.Close()
+			a, b := regionCluster("a", "region-a"), regionCluster("b", "region-b")
+			setInline(a, "bootstrap-kit", done())
+			setInline(b, "bootstrap-kit", unfinished)
+			peers := []Peer{{Key: "b", Cluster: b}}
+			_, err := seedRegions(a, peers, w, "region-b")
+			if !errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), "the site tunnel of region region-b is not finished") {
+				t.Errorf("error = %v, want a transient one (exit 75, the Job retries) naming region-b", err)
+			}
+			if n := len(w.Commits()); n != 0 {
+				t.Fatalf("%d commits with an unfinished tunnel, want none", n)
+			}
+			setInline(b, "bootstrap-kit", done())
+			if _, err := seedRegions(a, peers, w, "region-b"); err != nil || len(w.Commits()) != 1 {
+				t.Fatalf("finished tunnel: error %v, %d commits, want one", err, len(w.Commits()))
+			}
+			file, _, err := w.Read(context.Background(), gitwrite.RegionPlatform(fqdn, []string{"root"}, []string{"region-b"}), repo,
+				"clusters/"+fqdn+"/regions/region-b/platform/root/bootstrap-kit.yaml")
+			if err != nil || !strings.Contains(string(file), "publicKey") {
+				t.Fatalf("region-b: error %v, committed bootstrap-kit.yaml without the peer:\n%s", err, file)
+			}
+		})
 	}
 }

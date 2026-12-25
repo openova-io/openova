@@ -1,0 +1,183 @@
+{{- /*
+Function test of bp-axon (docs/RUNBOOKS.md section 4.5). `helm test` runs it. It
+renders where Axon runs: in the primary region.
+
+It asks the model port what a caller would: the list of the models, which must
+hold every name of axon.modelMap, and then it keeps a small text file, reads it
+back byte for byte and deletes it. An Axon that restarts or is full in between
+gets two more tries. It asks no model, because a fresh install has no login yet,
+and sends no credential. It runs in Axon's own image, which has Node.
+
+Two CiliumNetworkPolicies go with it, hooks of the test like the Pod: one lets
+the test Pod reach cluster DNS and Axon's model port, one lets Axon admit it
+there. They go when the test has passed, and after a failed test at the next run.
+
+The script never writes two dollar signs in a row: Kubernetes turns them into
+one in a container's args.
+*/ -}}
+{{- if not .Values.secondary }}
+{{- $test := printf "%s-function-test" .Release.Name }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $test }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: axon-function-test
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  endpointSelector:
+    matchLabels:
+      app.kubernetes.io/name: axon-function-test
+      app.kubernetes.io/instance: {{ .Release.Name }}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            {{- include "axon.selectorLabels" . | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "3000"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $test }}-axon
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: axon-function-test
+    app.kubernetes.io/instance: {{ .Release.Name }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "axon.selectorLabels" . | nindent 6 }}
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            app.kubernetes.io/name: axon-function-test
+            app.kubernetes.io/instance: {{ .Release.Name }}
+      toPorts:
+        - ports:
+            - port: "3000"
+              protocol: TCP
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $test }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: axon-function-test
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    catalyst.openova.io/function-test: "true"
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: 300
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  imagePullSecrets:
+    {{- toYaml .Values.imagePullSecrets | nindent 4 }}
+  containers:
+    - name: function-test
+      image: "{{ .Values.image.repository }}@{{ .Values.image.digest }}"
+      imagePullPolicy: IfNotPresent
+      resources:
+        requests:
+          cpu: 10m
+          memory: 64Mi
+        limits:
+          cpu: 100m
+          memory: 128Mi
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+        seccompProfile:
+          type: RuntimeDefault
+      env:
+        - name: BASE_URL
+          value: {{ printf "http://axon.%s.svc.cluster.local:3000/v1" .Release.Namespace | quote }}
+        - name: MODELS
+          value: {{ keys (.Values.axon.modelMap | default dict) | sortAlpha | toJson | quote }}
+      command: ["node", "--input-type=module", "-e"]
+      args:
+        - |
+          const base = process.env.BASE_URL, models = JSON.parse(process.env.MODELS);
+          const end = (code, line) => { console.log(line); process.exit(code); };
+          const fail = (why) => end(1, "FUNCTION-TEST fail {{ .Chart.Name }} " + why);
+          let step = "the wait for GET " + base + "/models";
+          process.on("SIGTERM", () => fail("the bound of 300 seconds ended during " + step));
+          process.on("uncaughtException", (err) => fail(step + ": " + err.message));
+          // Answers the status and the body, as text; status 0 and the reason when Axon did not answer.
+          const ask = async (path, init) => {
+            try {
+              const r = await fetch(base + path, { ...init, headers: { "x-openova-organization": "function-test" }, signal: AbortSignal.timeout(20000) });
+              return { status: r.status, body: await r.text() };
+            } catch (err) {
+              return { status: 0, body: String(err.cause?.message ?? err.message) };
+            }
+          };
+          const must = async (what, path, init) => {
+            const r = await ask(path, init);
+            if (r.status !== 200) throw new Error(what + " answered " + r.status + ": " + r.body.slice(0, 200));
+            return r.body;
+          };
+          const pause = (ms) => new Promise((next) => setTimeout(next, ms));
+
+          const until = Date.now() + 240000;
+          let list = await ask("/models");
+          while (list.status !== 200) {
+            if (Date.now() >= until) fail("GET " + base + "/models did not answer 200 within 240 seconds (last: " + list.status + " " + list.body.slice(0, 200) + ")");
+            await pause(5000);
+            list = await ask("/models");
+          }
+          const listed = JSON.parse(list.body).data.map((m) => m.id);
+          for (const m of models) if (!listed.includes(m)) fail("GET " + base + "/models does not name the model " + m);
+
+          step = "the file";
+          const sent = "function test of bp-axon " + (process.env.HOSTNAME ?? "");
+          const keep = async () => {
+            const form = new FormData();
+            form.set("purpose", "user_data");
+            form.set("file", new Blob([sent]), "function-test.txt");
+            const { id } = JSON.parse(await must("POST of a file", "/files", { method: "POST", body: form }));
+            const back = await must("GET of the file's content", "/files/" + id + "/content");
+            if (back !== sent) fail("the file did not come back as it was kept");
+            await must("DELETE of the file", "/files/" + id, { method: "DELETE" });
+          };
+          for (const wait of [10000, 20000, 0]) {
+            try {
+              await keep();
+              break;
+            } catch (err) {
+              if (!wait) fail(err.message);
+              await pause(wait);
+            }
+          }
+          end(0, "FUNCTION-TEST pass {{ .Chart.Name }} the models " + models.join(", ") + " are listed, and a file came back as it was kept");
+{{- end }}

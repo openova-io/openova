@@ -392,12 +392,12 @@ type RegionSpec struct {
 	// empty (mirroring the ControlPlaneSize/WorkerSize per-region→singular
 	// derivation), and writeTfvars threads that one umbrella value into the
 	// `default_storage_class` tofu var → the cloud-init
-	// `SOVEREIGN_CNPG_STORAGE_CLASS` substitute. Per-region cloud-init
-	// rendering of distinct classes (the mixed-provider multi-region case)
-	// would also require extending the tofu `regions` object type and the
-	// template substitute, which is out of scope here — so a value set on a
-	// non-primary region is currently accepted but not independently
-	// rendered. Kept on the struct so that extension is additive.
+	// `SOVEREIGN_CNPG_STORAGE_CLASS` substitute. A value set on a
+	// non-primary region is accepted but not rendered on its own: rendering
+	// distinct classes per region needs the tofu `regions` object type and
+	// the template substitute to carry one. When the regions use more than
+	// one provider, an explicit class does not apply to the other provider's
+	// group, which takes that provider's default (groupRequest).
 	StorageClass string `json:"storageClass,omitempty"`
 
 	// ClusterMeshName — Cilium ClusterMesh peer name override for this
@@ -437,7 +437,7 @@ type Request struct {
 	// (SOV-765), such as ["ai","commerce"]. Validate refuses a name that is
 	// not a switchable ring and a name given twice; childVariables writes the
 	// list as RINGS_DISABLED_JSON of the variables document, and the first
-	// boot puts one delete patch per ring on the kit's Kustomization.
+	// boot puts one delete patch for those rings on the kit's Kustomization.
 	RingsDisabled []string `json:"ringsDisabled,omitempty"`
 
 	// ParentDomains — the canonical multi-domain payload introduced by
@@ -466,11 +466,18 @@ type Request struct {
 	// deployment, one of providers.Names(). Required: Validate() returns a
 	// *providers.FieldError on "provider" for an empty value and
 	// `unsupported provider "<x>"; known: <names>` for an unknown one. It is
-	// never defaulted and never inferred from the credentials present.
+	// never defaulted and never inferred from the credentials present. Each
+	// entry of Regions names its own provider (RegionSpec.Provider), and
+	// ProviderGroups derives the groups of the request from them: when the
+	// regions name more than one provider, Provider is derived as the one of
+	// Regions[0] (ResolveProvider), and Validate refuses the request by name
+	// until groups of different providers are enabled.
 	Provider string `json:"provider,omitempty"`
 
 	// Installation — the installation document laid over the pack profile of
-	// Provider (its metadata.name). Empty: the pack profile alone.
+	// Provider (its metadata.name). Empty: the pack profile alone. It applies
+	// to the home provider's group only; another provider's group reads that
+	// provider's own profile.
 	Installation string `json:"installation,omitempty"`
 
 	// Credentials — the credential map of the provider, keyed by the
@@ -482,6 +489,14 @@ type Request struct {
 	// taken from a body. The stored record keeps the keys and redacts every
 	// value.
 	Credentials map[string]string `json:"credentials,omitempty"`
+
+	// CredentialsByProvider — the credential map of each provider the regions
+	// use, keyed by provider name; CredentialsFor reads it. A one-provider
+	// request needs none: Credentials stays the home provider's map, and
+	// Validate folds an entry for the home provider into it. An entry for a
+	// provider no region uses is refused, and so is a server-only key in any
+	// entry (RefuseServerOnlyCredentials).
+	CredentialsByProvider map[string]map[string]string `json:"credentialsByProvider,omitempty"`
 
 	// Legacy singular fields. When Regions is non-empty Validate()
 	// derives these from Regions[0] so writeTfvars()'s single-region
@@ -793,6 +808,13 @@ type Request struct {
 	// 0o600.
 	GHCRPullToken string `json:"-"`
 
+	// NodeContentDigest and NodeContentVersion are the pinned node content
+	// (node_content.go), stamped from the parent's own settings in
+	// Provision() before writeTfvars(). json:"-": the wizard payload never
+	// sets them.
+	NodeContentDigest  string `json:"-"`
+	NodeContentVersion string `json:"-"`
+
 	// HarborRobotToken — central Harbor proxy-cache robot account secret
 	// (issue #557). Stamped server-side from Provisioner.HarborRobotToken
 	// (env CATALYST_HARBOR_ROBOT_TOKEN). Interpolated by
@@ -896,6 +918,14 @@ type Request struct {
 	// value of CATALYST_GITOPS_BRANCH, or "main" when that is unset. Any
 	// other value must match gitopsBranchPattern (see resolveGitopsBranch).
 	GitopsBranch string `json:"gitopsBranch,omitempty"`
+
+	// DNSEdgeOnly is the module's switch dns_edge_only (NET-186): port 53
+	// on the edge pool only. CreateDeployment sets it for a deployment it
+	// creates (ForNewDeployment); the record of an installed Sovereign lacks
+	// the key, so a later apply keeps its DNS where its glue points until
+	// the runbook entry "moving an installed Sovereign" (docs/RUNBOOKS.md)
+	// moves it.
+	DNSEdgeOnly bool `json:"dnsEdgeOnly,omitempty"`
 
 	// ReleaseVersion is the release the new Sovereign installs (SOV-510):
 	// its first boot reads the kit artifact of this release and verifies it
@@ -1035,7 +1065,15 @@ func (r *Request) Validate() error {
 	// The adapter of the provider validates and normalises the request
 	// (CLD-103): the required credentials, the region capabilities and every
 	// provider rule are applied by its Normalize, read from the effective
-	// cloud profile.
+	// cloud profile. A request whose regions use more than one provider is
+	// refused by name first; the credentials of the home provider given in
+	// credentialsByProvider are folded into Credentials.
+	if err := refuseIncompleteGroups(r); err != nil {
+		return err
+	}
+	if err := foldCredentialsByProvider(r); err != nil {
+		return err
+	}
 	if err := r.normalize(); err != nil {
 		return err
 	}
@@ -1268,12 +1306,16 @@ func regionsProvider(regions []RegionSpec) string {
 
 // ResolveProvider returns the lower-case provider of r: the top-level
 // Provider, else the one provider every regions[] entry names (the wizard
-// names it per region, StepReview.tsx), else "". The create handler calls it
-// before it stamps any server-side value, so both request shapes take one
-// path; normalize calls it too.
+// names it per region, StepReview.tsx), else, when the entries name more than
+// one, the provider of Regions[0] (the home provider of ProviderGroups), else
+// "". The create handler calls it before it stamps any server-side value, so
+// both request shapes take one path; normalize calls it too.
 func ResolveProvider(r *Request) string {
 	if name := strings.ToLower(strings.TrimSpace(r.Provider)); name != "" {
 		return name
+	}
+	if mixedProviders(r.Regions) {
+		return firstRegionsProvider(r.Regions)
 	}
 	return regionsProvider(r.Regions)
 }
@@ -1300,8 +1342,19 @@ func newUnheldSSHPublicKey() (string, error) {
 // canonical lower-case name. The sizes and worker counts that Normalize sets
 // are copied back into r. Region codes, cloud regions and zones are not:
 // writeTfvars takes them from the adapter's Normalize of its own (moduleSpec),
-// and the rest of the engine keeps the request's.
+// and the rest of the engine keeps the request's. It runs once per provider
+// group (ProviderGroups): a one-provider request is one group, normalised as
+// it always was (normalizeOne); otherwise each group is normalised with its
+// own provider's adapter (normalizeGroups).
 func (r *Request) normalize() error {
+	if groups := ProviderGroups(r); len(groups) > 1 {
+		return r.normalizeGroups(groups)
+	}
+	return r.normalizeOne()
+}
+
+// normalizeOne is normalize for a request of one provider group.
+func (r *Request) normalizeOne() error {
 	name := ResolveProvider(r)
 	if name == "" {
 		return &providers.FieldError{Field: "provider", Message: "required; known: " + strings.Join(providers.Names(), ", ")}
@@ -1342,6 +1395,15 @@ func (r *Request) normalize() error {
 	return nil
 }
 
+// ForNewDeployment is req as CreateDeployment records it for a deployment it
+// creates. NET-186: such a deployment serves port 53 on the edge pool only
+// (the module's dns_edge_only); the body cannot turn it off. An installed
+// record, which lacks the key, keeps the old path.
+func ForNewDeployment(req Request) Request {
+	req.DNSEdgeOnly = true
+	return req
+}
+
 // providerSpec is what the adapter of r sees of the request (section 4.1 of
 // the port): the credentials map, the Object Storage fields and one RegionSpec
 // per entry of Regions, or one built from the legacy singular fields when
@@ -1368,6 +1430,7 @@ func (r *Request) providerSpec() providers.ProvisionSpec {
 			AccessKey: r.ObjectStorageAccessKey,
 			SecretKey: r.ObjectStorageSecretKey,
 		},
+		DNSEdgeOnly: r.DNSEdgeOnly,
 	}
 	for i, rs := range regions {
 		role := "secondary"
@@ -1413,13 +1476,23 @@ var ServerOnlyCredentialKeys = []string{"access_key", "secret_key", "project_id"
 
 // RefuseServerOnlyCredentials returns a *providers.FieldError on
 // "credentials.<key>" when the credentials map of r names a server-only key
-// (ServerOnlyCredentialKeys). The create handler calls it on the decoded body
-// before it stamps anything, so a body never chooses the keys, or the region
-// and with it the endpoints, that the operator's credentials are used against.
+// (ServerOnlyCredentialKeys), and on "credentialsByProvider.<provider>.<key>"
+// when an entry of CredentialsByProvider does. The create handler calls it on
+// the decoded body before it stamps anything, so a body never chooses the
+// keys, or the region and with it the endpoints, that the operator's
+// credentials are used against.
 func RefuseServerOnlyCredentials(r *Request) *providers.FieldError {
+	const serverOnly = "server-only: set from the operator's configuration, never from a request"
 	for _, key := range ServerOnlyCredentialKeys {
 		if _, named := r.Credentials[key]; named {
-			return &providers.FieldError{Field: "credentials." + key, Message: "server-only: set from the operator's configuration, never from a request"}
+			return &providers.FieldError{Field: "credentials." + key, Message: serverOnly}
+		}
+	}
+	for _, name := range slices.Sorted(maps.Keys(r.CredentialsByProvider)) {
+		for _, key := range ServerOnlyCredentialKeys {
+			if _, named := r.CredentialsByProvider[name][key]; named {
+				return &providers.FieldError{Field: "credentialsByProvider." + providerName(name) + "." + key, Message: serverOnly}
+			}
 		}
 	}
 	return nil
@@ -1803,6 +1876,20 @@ type Result struct {
 	// renders a non-empty Error as a hard failure (the #4486 NB), and this
 	// condition is non-fatal by design.
 	ConsoleDegradedDetail string `json:"consoleDegradedDetail,omitempty"`
+
+	// Groups — the provider groups of a deployment of more than one provider
+	// (ProviderGroups), in their order of provisioning: each with its regions,
+	// the name of its working directory, whether its module was applied and
+	// the error that stopped it (GroupStatus). Empty for a deployment of one
+	// provider.
+	Groups []GroupStatus `json:"groups,omitempty"`
+
+	// NetworkRegistry — the network registry merged from every group's
+	// module outputs (mergeGroupOutputs), as JSON: per region its contract
+	// fields (code, clusterName, nodeCIDR, podCIDR, meshEndpoint, siteTunnel).
+	// The parent's wiring reads its site-tunnel entries from it
+	// (Result.RegistryEntries). Empty for a deployment of one provider.
+	NetworkRegistry string `json:"networkRegistry,omitempty"`
 }
 
 // Clone returns a copy of r that shares no map, slice or time pointer with r,
@@ -1824,6 +1911,7 @@ func (r *Result) Clone() *Result {
 	c.PreCreated = slices.Clone(r.PreCreated)
 	c.Regions = slices.Clone(r.Regions)
 	c.SecondaryFluxCRDAbsentRegions = slices.Clone(r.SecondaryFluxCRDAbsentRegions)
+	c.Groups = cloneGroups(r.Groups)
 	return &c
 }
 
@@ -1868,19 +1956,45 @@ type PartialRegionMaterialisationError struct {
 	// broken — but the data is useful for the operator-console
 	// PartialFailure render.
 	Result *Result
+	// Cloud — the short name of the cloud (providers.ShortNamer), for the
+	// words that send the reader to its quotas. Empty for an adapter that
+	// declares none.
+	Cloud string
+	// Cause — for a deployment of more than one provider, what stopped it
+	// half way: the error of the provider group whose regions are missing,
+	// or the peer rules that were not applied (provisionGroups). Nil when
+	// every module was applied and the readback found a region missing.
+	Cause error
 }
 
 func (e *PartialRegionMaterialisationError) Error() string {
+	if e.Cause != nil {
+		return fmt.Sprintf(
+			"partial failure: declared %d regions %v, %d materialised %v (missing: %v): %v. "+
+				"Nothing was destroyed: a retry continues from the provider group that did not finish.",
+			len(e.DeclaredRegions), e.DeclaredRegions,
+			len(e.MaterializedRegions), e.MaterializedRegions,
+			e.MissingRegions, e.Cause,
+		)
+	}
+	likely, whose := "", "the cloud's"
+	if e.Cloud != "" {
+		likely, whose = e.Cloud+" ", e.Cloud
+	}
 	return fmt.Sprintf(
 		"partial-region materialisation: declared %d regions %v, only %d materialised %v (missing: %v) — "+
-			"likely HCS Common.0021 / quota cascade. Sovereign violates Pillar 2 (multi-region BCP) + Pillar 3 "+
-			"(zero-tx-loss). Operator action required: inspect HCS quotas + decide whether to retain the partial "+
+			"likely %sCommon.0021 / quota cascade. Sovereign violates Pillar 2 (multi-region BCP) + Pillar 3 "+
+			"(zero-tx-loss). Operator action required: inspect %s quotas + decide whether to retain the partial "+
 			"prov (single-region usable) or wipe + retry. Auto-destroy was NOT performed (operator decision per G117 #2840).",
 		len(e.DeclaredRegions), e.DeclaredRegions,
 		len(e.MaterializedRegions), e.MaterializedRegions,
-		e.MissingRegions,
+		e.MissingRegions, likely, whose,
 	)
 }
+
+// Unwrap returns Cause, so errors.Is and errors.As reach the error of the
+// provider group that stopped the deployment.
+func (e *PartialRegionMaterialisationError) Unwrap() error { return e.Cause }
 
 // detectPartialRegionMaterialisation compares the operator's declared
 // regions (the region code of each req.Regions[] entry, regionCode) against
@@ -2113,6 +2227,11 @@ type Provisioner struct {
 	// authenticate either. Stamped onto every Request before tfvars.
 	HarborRobotToken string
 
+	// NodeContent is the pinned node content, read once at New() from
+	// CATALYST_NODE_CONTENT_DIGEST and CATALYST_NODE_CONTENT_VERSION
+	// (node_content.go). Stamped onto every Request before tfvars.
+	NodeContent NodeContent
+
 	// OperatorCredentials — per provider name, the credentials of the
 	// operator's own cloud account by credential key, read once at New()
 	// (ReadOperatorCredentials). The handler stamps the same values onto
@@ -2159,6 +2278,17 @@ type Provisioner struct {
 
 	// IdentityRun runs provider-identity; nil runs identityCommand (SOV-405).
 	IdentityRun func(ctx context.Context, verb, provider string, stdin []byte) ([]byte, error)
+
+	// tofu runs the tofu commands of a deployment; nil runs the tofu binary.
+	tofu tofuRunner
+}
+
+// tofuRunner runs a tofu command in a working folder. Run streams the
+// command's output through emit (phase, level, message) the way runTofu does;
+// Output returns what the command printed on its standard output.
+type tofuRunner interface {
+	Run(ctx context.Context, dir string, args []string, emit func(phase, level, msg string)) error
+	Output(ctx context.Context, dir string, args []string) ([]byte, error)
 }
 
 // New returns a Provisioner with paths read from environment.
@@ -2178,12 +2308,11 @@ func New() *Provisioner {
 		// symlink so any explicit CATALYST_TOFU_MODULE_PATH=/infra/hetzner
 		// overrides set on older Sovereigns still resolve.
 		//
-		// Wave 4 (#2140): ModulePath is now the FALLBACK shared across every
-		// provider — Provision()/Destroy() override it per-request via
-		// resolveModulePath() which swaps the trailing directory to match
-		// req.Provider. The env-mounted override remains authoritative when
-		// set (air-gap operators pinning a custom module location).
-		ModulePath: env("CATALYST_TOFU_MODULE_PATH", "/infra/providers/hetzner"),
+		// Wave 4 (#2140): Provision()/Destroy() resolve the module per
+		// request (resolveModulePath): <root>/<req.Provider>. Empty means the
+		// root is cloudprofile.DefaultDir; an env-mounted override (a custom
+		// module location) gives the root as its parent directory.
+		ModulePath: env("CATALYST_TOFU_MODULE_PATH", ""),
 		WorkDir:    env("CATALYST_TOFU_WORKDIR", "/var/lib/catalyst/tofu"),
 		// #3126 — provider plugin cache on the persistent deployments PVC
 		// (sibling of WorkDir's /var/lib/catalyst/tofu). First prov fills
@@ -2192,6 +2321,7 @@ func New() *Provisioner {
 		TofuPluginCacheDir: env("CATALYST_TF_PLUGIN_CACHE_DIR", "/var/lib/catalyst/tofu-plugin-cache"),
 		GHCRPullToken:      os.Getenv("CATALYST_GHCR_PULL_TOKEN"),
 		HarborRobotToken:   os.Getenv("CATALYST_HARBOR_ROBOT_TOKEN"),
+		NodeContent:        nodeContentFromEnv(),
 		// #3716 — the operator credentials backstop (see field docs).
 		OperatorCredentials: operatorCredentials(),
 	}
@@ -2310,49 +2440,29 @@ func operatorCredentials() map[string]map[string]string {
 	return creds
 }
 
-// resolveModulePath returns the OpenTofu module directory for the
-// supplied provider name. Wave 4 (#2140) wired this in so the same
-// *Provisioner instance can drive a Hetzner provision AND a Huawei
-// provision in the same process — no per-provider Provisioner
-// duplication, no env mutation between calls.
-//
-// Resolution rules, in order:
-//
-//  1. If CATALYST_TOFU_MODULE_PATH was set explicitly via env, honour
-//     it verbatim AND swap the trailing directory to match the
-//     provider so an air-gapped operator pinning the root layout
-//     (e.g. "/mnt/iac/infra/providers/hetzner") still picks up the
-//     Huawei sibling at "/mnt/iac/infra/providers/huawei". This keeps
-//     custom mount points working while still supporting per-provider
-//     dispatch.
-//  2. Otherwise fall back to the canonical layout shipped by the
-//     catalyst-api container image: /infra/providers/<provider>/.
-//
-// The provider name is lower-cased and trimmed; Validate() guarantees
-// it's one of the registered names by the time this is called, so an
-// empty / unknown value here is a programmer error — log + fall back
-// to hetzner to preserve byte-equivalent behaviour for the back-compat
-// path.
+// resolveModulePath returns the OpenTofu module directory of the named
+// provider: <root>/<provider>, so one *Provisioner drives every registered
+// cloud (#2140). The root is the parent of CATALYST_TOFU_MODULE_PATH when
+// that is set (a custom mount such as "/mnt/iac/infra/providers/<any>"),
+// else cloudprofile.DefaultDir, the layout the catalyst-api image ships.
+// The name is trimmed and lower-cased. An empty name gives the empty path,
+// which the callers refuse (errNoProvider): no provider is the default one.
 func (p *Provisioner) resolveModulePath(provider string) string {
 	provider = strings.ToLower(strings.TrimSpace(provider))
 	if provider == "" {
-		provider = "hetzner"
+		return ""
 	}
-	base := p.ModulePath
-	if base == "" {
-		base = "/infra/providers/hetzner"
+	root := cloudprofile.DefaultDir
+	if base := strings.TrimRight(strings.TrimSpace(p.ModulePath), "/"); base != "" {
+		if parent := filepath.Dir(base); parent != "" && parent != "." {
+			root = parent
+		}
 	}
-	// Strip the trailing directory and re-append the provider name.
-	// filepath.Dir handles trailing-slash variants ("/a/b" and "/a/b/")
-	// equivalently.
-	parent := filepath.Dir(strings.TrimRight(base, "/"))
-	if parent == "" || parent == "." {
-		// Unexpected — env-supplied path was a single segment.
-		// Fall through to the canonical layout.
-		return "/infra/providers/" + provider
-	}
-	return filepath.Join(parent, provider)
+	return filepath.Join(root, provider)
 }
+
+// errNoProvider: a request that names no provider has no module to run.
+var errNoProvider = errors.New("resolve tofu module: the request names no provider")
 
 // Provision runs the full sequence. Emits events into the channel; returns
 // Result on success.
@@ -2369,6 +2479,7 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 	if strings.TrimSpace(req.HarborRobotToken) == "" {
 		req.HarborRobotToken = p.HarborRobotToken
 	}
+	stampNodeContent(&req, p.NodeContent)
 	// #3716 — backstop the operator credentials of the request's provider
 	// (loaded once at New()) onto the Request, mirroring the GHCR/Harbor
 	// pattern above: every key the request leaves empty is filled, so the
@@ -2414,6 +2525,15 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 		}
 	}
 
+	// The provider groups of the request (ProviderGroups): one for a
+	// deployment of one provider, which runs the sequence below unchanged; a
+	// deployment of several runs it once per group (provisionGroups). A
+	// minted identity is one provider's: with several groups it is refused.
+	groups := ProviderGroups(&req)
+	if len(groups) > 1 && req.CloudCredentialMode == CredentialModeMinted {
+		return nil, mintedServesOneProvider()
+	}
+
 	// SOV-405, mode minted: mint first, revoke on a failure; no text holds a secret.
 	minted, err := p.mintIdentity(ctx, req, events)
 	if minted != nil {
@@ -2425,50 +2545,190 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 		return nil, err
 	}
 
+	// The outputs of the module: of its one working directory
+	// (provisionOne), or of every group's, merged into one (provisionGroups),
+	// with each group's status. A group that failed after an earlier group
+	// was applied is a PartialRegionMaterialisationError with its Result.
+	var out *tofuOutputs
+	var preCreated []providers.StateImport
+	var statuses []GroupStatus
+	if len(groups) > 1 {
+		out, preCreated, statuses, err = p.provisionGroups(ctx, req, groups, emit)
+	} else {
+		out, preCreated, err = p.provisionOne(ctx, req, minted, emit)
+	}
+	if err != nil {
+		var partial *PartialRegionMaterialisationError
+		if errors.As(err, &partial) {
+			return partial.Result, err
+		}
+		return nil, err
+	}
+
+	emit("flux-bootstrap", "info", "Cloud-init has bootstrapped Flux + Crossplane in the new cluster — Flux will now reconcile clusters/"+req.SovereignFQDN+"/ from the public OpenOva monorepo, installing the 11-component bootstrap kit and bp-catalyst-platform umbrella in dependency order. The wizard's progress page will poll Flux Kustomizations on the new cluster for steady-state.")
+
+	// G117 #2840 — post-condition partial-region rollback defense.
+	//
+	// `tofu apply` returning nil-error guarantees the OpenTofu state is
+	// internally consistent — NOT that every declared region produced
+	// a working primary CP node. On HCS Kom4DC the scheduler can
+	// silently refuse a secondary region when a per-AZ/per-flavor cell
+	// is unhealthy (Common.0021 / quota cascade); the per-region
+	// resource block then evaluates to an empty `for` expression, the
+	// per-region EIP map output ends up with fewer entries than
+	// expected, and tofu happily reports SUCCESS.
+	//
+	// Without this gate the deployment proceeds to commitPDMWithRetry +
+	// runPhase1Watch on a Sovereign that violates Pillar 2 (multi-region
+	// BCP) + Pillar 3 (zero-tx-loss) — exactly what happened on hw86
+	// (Refs #2840). Operator sees a green "ready" wizard pill but the
+	// Sovereign is single-region under the hood.
+	//
+	// Detection runs only when the operator declared >=2 regions AND
+	// the per-provider readback populated a per-region map. Huawei
+	// emits `control_plane_ips_per_region` keyed by cloudRegion verbatim;
+	// Hetzner emits the same output name but keyed by `<cloudRegion>-<index>`
+	// for secondaries + literal `primary` for the primary CP (the
+	// same-region-duplicates test constraint — fsn1-mgmt + fsn1-dataplane
+	// are legal). normalisePerRegionKeys() collapses both shapes to the
+	// cloudRegion form before detection runs. When the post-condition
+	// fails we return a typed PartialRegionMaterialisationError carrying
+	// the partial Result — the handler stamps Deployment.status =
+	// "partial-failure" but does NOT auto-`tofu destroy`. The operator
+	// decides.
+	normalisedPerRegion := normalisePerRegionKeys(req.Regions, out.ControlPlaneIPsPerRegion)
+	materialised, missing := detectPartialRegionMaterialisation(req.Regions, normalisedPerRegion)
+	declared := make([]string, 0, len(req.Regions))
+	for _, r := range req.Regions {
+		if code := strings.TrimSpace(regionCode(r)); code != "" {
+			declared = append(declared, code)
+		}
+	}
+
+	// SOV-310: the name server of the zone in each region, when the parent
+	// delegates the zone (ZoneDelegation). NET-186: at the region's edge
+	// address when the module emits edge_addresses, else at its control-plane
+	// address (nameServerAddresses); an edge address left empty is refused.
+	var nameServers []NameServer
+	var nsErr error
+	if req.ZoneDelegation.Delegated() {
+		var perRegion map[string]string
+		if perRegion, nsErr = nameServerAddresses(out.EdgeAddresses, normalisedPerRegion); nsErr == nil {
+			nameServers, nsErr = DelegationNameServers(req.SovereignFQDN, moduleRegions(req), perRegion)
+		}
+	}
+	if nsErr != nil {
+		emit("dns-delegation", "warn", "the zone of "+req.SovereignFQDN+" cannot be delegated to its own name servers: "+nsErr.Error())
+	}
+
+	result := &Result{
+		SovereignFQDN:         req.SovereignFQDN,
+		ControlPlaneIP:        out.ControlPlaneIP,
+		LoadBalancerIP:        out.LoadBalancerIP,
+		ConsoleLoadBalancerIP: out.ConsoleLoadBalancerIP, // #4053 — "" when module pre-dates #4053
+		ConsoleURL:            fmt.Sprintf("https://console.%s", req.SovereignFQDN),
+		GitOpsRepoURL:         fmt.Sprintf("https://gitea.%s", req.SovereignFQDN),
+		MaterializedRegions:   materialised,
+		NameServers:           nameServers,
+		PreCreated:            preCreated,
+		Groups:                cloneGroups(statuses), // nil for one provider
+	}
+	if len(groups) > 1 {
+		result.NetworkRegistry = out.NetworkRegistry // the hand-over to the parent's site tunnel
+	}
+
+	// Only enforce when the operator declared >=2 regions AND the
+	// per-provider readback was populated (single-region Hetzner and
+	// any pre-G117 readback that didn't surface the map skip the
+	// check). The admission gate at Validate() already rejects a
+	// SUBMISSION of bcpTopology=active-hotstandby + len(regions)<2;
+	// this gate catches the downstream tofu-apply partial.
+	if len(declared) >= 2 && len(out.ControlPlaneIPsPerRegion) > 0 && len(missing) > 0 {
+		emit("tofu-apply", "error", fmt.Sprintf(
+			"G117 #2840 partial-region materialisation detected — declared %d regions %v, only %d materialised %v (missing %v). "+
+				"Marking deployment as partial-failure; auto-destroy was NOT performed so the operator can inspect the partial infra "+
+				"and decide whether to retain it (single-region usable) or wipe + retry against a different AZ/flavor.",
+			len(declared), declared, len(materialised), materialised, missing,
+		))
+		return result, &PartialRegionMaterialisationError{
+			DeclaredRegions:     declared,
+			MaterializedRegions: materialised,
+			MissingRegions:      missing,
+			Result:              result,
+			Cloud:               cloudShortName(req.Provider),
+		}
+	}
+
+	return result, nil
+}
+
+// provisionOne provisions a deployment of one provider in its one working
+// directory and returns the outputs of its module.
+func (p *Provisioner) provisionOne(ctx context.Context, req Request, minted *mintedIdentity, emit func(phase, level, msg string)) (*tofuOutputs, []providers.StateImport, error) {
 	// Per-deployment workdir keyed by Sovereign FQDN — re-running with the
 	// same FQDN is idempotent (tofu apply on existing state).
 	deployDir := filepath.Join(p.WorkDir, req.workdirKey())
-	if err := os.MkdirAll(deployDir, 0o700); err != nil {
-		return nil, fmt.Errorf("create workdir: %w", err)
-	}
-
-	// Stage the module by symlinking — keeps state isolated per deployment
-	// while sharing the canonical module source.
-	//
-	// Wave 4 (#2140): the per-Request Provider field selects the per-cloud
-	// tofu module under infra/providers/<provider>/. The Provisioner's
-	// ModulePath default ("/infra/providers/hetzner") covers the
-	// back-compat path when Provider is empty/hetzner; a non-hetzner
-	// Provider swaps to the matching directory under the same root.
-	// Validate() guarantees req.Provider is one of the registered names
-	// at this point.
-	modulePath := p.resolveModulePath(req.Provider)
-	if err := stageModule(modulePath, deployDir); err != nil {
-		return nil, fmt.Errorf("stage tofu module: %w", err)
-	}
-	// CLD-176: the pack's bootstrap units, read before any tofu command so a
-	// wrong pack declaration stops the prov before a cloud resource exists.
-	units, err := bootstrapUnits(modulePath)
+	modulePath, units, err := p.prepareDir(req, deployDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// AIP-321: the virtual key of this Sovereign's model gateway for the new
 	// one, before the variables file that hands it down is written.
 	if req.ModelUpstreamKey, err = modelUpstreamKey(ctx, deployDir, req); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	// Write tofu.auto.tfvars.json — OpenTofu auto-loads any *.auto.tfvars.json
 	// in the working directory at apply time.
 	// Mode minted: from the child request, refused if they hold an account value.
 	if err := writeTfvars(deployDir, minted.child(req)); err != nil {
-		return nil, fmt.Errorf("write tfvars: %w", err)
+		return nil, nil, fmt.Errorf("write tfvars: %w", err)
 	}
 	if err := minted.guard(deployDir); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
+	inState, preCreated, err := p.preflightDir(ctx, req, deployDir, emit)
+	if err != nil {
+		return nil, nil, err
+	}
+	return p.applyDir(ctx, req, deployDir, modulePath, units, inState, preCreated, emit)
+}
+
+// prepareDir makes the working directory dir of req, stages req's provider
+// module into it and returns the module's path and its bootstrap units.
+func (p *Provisioner) prepareDir(req Request, deployDir string) (string, []string, error) {
+	if err := os.MkdirAll(deployDir, 0o700); err != nil {
+		return "", nil, fmt.Errorf("create workdir: %w", err)
+	}
+
+	// Stage a copy of the module, which keeps the state isolated per
+	// deployment.
+	//
+	// Wave 4 (#2140): the per-Request Provider field selects the per-cloud
+	// tofu module under <root>/<provider>/ (resolveModulePath). Validate()
+	// guarantees req.Provider is one of the registered names at this point.
+	modulePath := p.resolveModulePath(req.Provider)
+	if modulePath == "" {
+		return "", nil, errNoProvider
+	}
+	if err := stageModule(modulePath, deployDir); err != nil {
+		return "", nil, fmt.Errorf("stage tofu module: %w", err)
+	}
+	// CLD-176: the pack's bootstrap units, read before any tofu command so a
+	// wrong pack declaration stops the prov before a cloud resource exists.
+	units, err := bootstrapUnits(modulePath)
+	if err != nil {
+		return "", nil, err
+	}
+	return modulePath, units, nil
+}
+
+// preflightDir reads the addresses already in the state of deployDir and runs
+// the checks of req's provider adapter before `tofu init`; it returns the
+// addresses and the objects the adapter created for the plan.
+func (p *Provisioner) preflightDir(ctx context.Context, req Request, deployDir string, emit func(string, string, string)) (map[string]bool, []providers.StateImport, error) {
 	// The adapter's checks before `tofu init` (providers.Preflighter): a limit
 	// of the cloud that cannot be raised from code is refused here, before any
 	// resource exists, instead of minutes into `tofu apply`. ProtectedIDs holds
@@ -2477,7 +2737,7 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 	// plan are imported after `tofu init` (precreated.go).
 	inState, err := stateAddresses(deployDir)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	var preCreated []providers.StateImport
 	if pf, ok, _ := providers.As[providers.Preflighter](req.Provider); ok {
@@ -2489,23 +2749,29 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 		}
 		res, err := pf.Preflight(ctx, in)
 		if err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		preCreated = res.Imports
 	}
+	return inState, preCreated, nil
+}
 
+// applyDir runs init, the imports of preCreated, plan, apply with its retries,
+// the adapter's post-apply step and the bootstrap units in deployDir, the
+// working directory of req, and reads the outputs.
+func (p *Provisioner) applyDir(ctx context.Context, req Request, deployDir, modulePath string, units []string, inState map[string]bool, preCreated []providers.StateImport, emit func(string, string, string)) (*tofuOutputs, []providers.StateImport, error) {
 	emit("tofu-init", "info", "Initialising OpenTofu working directory")
 	if err := p.runTofuInitWithRetry(ctx, deployDir, emit); err != nil {
-		return nil, fmt.Errorf("tofu init: %w", err)
+		return nil, nil, fmt.Errorf("tofu init: %w", err)
 	}
-	preCreated, err = p.importPreCreated(ctx, deployDir, preCreated, inState, emit)
+	preCreated, err := p.importPreCreated(ctx, deployDir, preCreated, inState, emit)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	emit("tofu-plan", "info", "Planning cloud resources (network, firewall, servers, load balancers, DNS)")
 	if err := p.runTofu(ctx, deployDir, []string{"plan", "-input=false", "-no-color", "-out=tfplan"}, emit); err != nil {
-		return nil, fmt.Errorf("tofu plan: %w", err)
+		return nil, nil, fmt.Errorf("tofu plan: %w", err)
 	}
 
 	emit("tofu-apply", "info", "Applying — this provisions real cloud resources, please wait")
@@ -2567,7 +2833,7 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 			// it is unhealthy, and the remaining backoffs would be spent on a
 			// doomed prov.
 			if stuck := failed.record(class); len(stuck) > 0 {
-				return nil, fmt.Errorf("%s: %d resource address(es) failed in 3 or more consecutive attempts despite the per-retry name salt — %v. The cloud's capacity for that zone and flavor is unhealthy. Retry later, or try another zone or flavor (deployment_id=%s)", class.Reason, len(stuck), stuck, req.DeploymentID)
+				return nil, nil, fmt.Errorf("%s: %d resource address(es) failed in 3 or more consecutive attempts despite the per-retry name salt — %v. The cloud's capacity for that zone and flavor is unhealthy. Retry later, or try another zone or flavor (deployment_id=%s)", class.Reason, len(stuck), stuck, req.DeploymentID)
 			}
 			backoff := baseBackoff * time.Duration(1<<(attempt-1))
 			emit("tofu-apply", "warn", fmt.Sprintf("%s — attempt %d/%d, re-planning + retrying in %s", class.Reason, attempt, maxApplyRetries, backoff))
@@ -2585,14 +2851,14 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 			// Re-plan so the next attempt builds a fresh tfplan
 			// that captures any state mutations from the partial apply.
 			if perr := p.runTofu(ctx, deployDir, []string{"plan", "-input=false", "-no-color", "-out=tfplan"}, emit); perr != nil {
-				return nil, fmt.Errorf("tofu plan (retry): %w", perr)
+				return nil, nil, fmt.Errorf("tofu plan (retry): %w", perr)
 			}
 			continue
 		}
-		return nil, fmt.Errorf("tofu apply: %w", err)
+		return nil, nil, fmt.Errorf("tofu apply: %w", err)
 	}
 	if lastErr != nil {
-		return nil, fmt.Errorf("tofu apply: %w", lastErr)
+		return nil, nil, fmt.Errorf("tofu apply: %w", lastErr)
 	}
 
 	// The adapter's step after a successful `tofu apply` (providers.PostApplier),
@@ -2604,12 +2870,12 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 			Progress: func(msg string) { emit("post-apply", "info", msg) },
 		})
 		if err != nil {
-			return nil, fmt.Errorf("post-apply: %w", err)
+			return nil, nil, fmt.Errorf("post-apply: %w", err)
 		}
 		if res.ReapplyNeeded {
 			emit("tofu-apply", "info", "Applying once more, as the cloud adapter asked after its post-apply step")
 			if err := p.runTofu(ctx, deployDir, []string{"apply", "-input=false", "-no-color", "-auto-approve", "-parallelism=2"}, emit); err != nil {
-				return nil, fmt.Errorf("tofu apply (after post-apply): %w", err)
+				return nil, nil, fmt.Errorf("tofu apply (after post-apply): %w", err)
 			}
 		}
 	}
@@ -2617,100 +2883,15 @@ func (p *Provisioner) Provision(ctx context.Context, req Request, events chan<- 
 	// CLD-176: the bootstrap units, right after the bootstrap module, each
 	// with its own state (applyBootstrapUnits).
 	if err := p.applyBootstrapUnits(ctx, modulePath, deployDir, units, emit); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 
 	emit("tofu-output", "info", "Reading OpenTofu outputs")
 	out, err := p.readOutputs(ctx, deployDir)
 	if err != nil {
-		return nil, fmt.Errorf("read tofu outputs: %w", err)
+		return nil, nil, fmt.Errorf("read tofu outputs: %w", err)
 	}
-
-	emit("flux-bootstrap", "info", "Cloud-init has bootstrapped Flux + Crossplane in the new cluster — Flux will now reconcile clusters/"+req.SovereignFQDN+"/ from the public OpenOva monorepo, installing the 11-component bootstrap kit and bp-catalyst-platform umbrella in dependency order. The wizard's progress page will poll Flux Kustomizations on the new cluster for steady-state.")
-
-	// G117 #2840 — post-condition partial-region rollback defense.
-	//
-	// `tofu apply` returning nil-error guarantees the OpenTofu state is
-	// internally consistent — NOT that every declared region produced
-	// a working primary CP node. On HCS Kom4DC the scheduler can
-	// silently refuse a secondary region when a per-AZ/per-flavor cell
-	// is unhealthy (Common.0021 / quota cascade); the per-region
-	// resource block then evaluates to an empty `for` expression, the
-	// per-region EIP map output ends up with fewer entries than
-	// expected, and tofu happily reports SUCCESS.
-	//
-	// Without this gate the deployment proceeds to commitPDMWithRetry +
-	// runPhase1Watch on a Sovereign that violates Pillar 2 (multi-region
-	// BCP) + Pillar 3 (zero-tx-loss) — exactly what happened on hw86
-	// (Refs #2840). Operator sees a green "ready" wizard pill but the
-	// Sovereign is single-region under the hood.
-	//
-	// Detection runs only when the operator declared >=2 regions AND
-	// the per-provider readback populated a per-region map. Huawei
-	// emits `control_plane_ips_per_region` keyed by cloudRegion verbatim;
-	// Hetzner emits the same output name but keyed by `<cloudRegion>-<index>`
-	// for secondaries + literal `primary` for the primary CP (the
-	// same-region-duplicates test constraint — fsn1-mgmt + fsn1-dataplane
-	// are legal). normalisePerRegionKeys() collapses both shapes to the
-	// cloudRegion form before detection runs. When the post-condition
-	// fails we return a typed PartialRegionMaterialisationError carrying
-	// the partial Result — the handler stamps Deployment.status =
-	// "partial-failure" but does NOT auto-`tofu destroy`. The operator
-	// decides.
-	normalisedPerRegion := normalisePerRegionKeys(req.Regions, out.ControlPlaneIPsPerRegion)
-	materialised, missing := detectPartialRegionMaterialisation(req.Regions, normalisedPerRegion)
-	declared := make([]string, 0, len(req.Regions))
-	for _, r := range req.Regions {
-		if code := strings.TrimSpace(regionCode(r)); code != "" {
-			declared = append(declared, code)
-		}
-	}
-
-	// SOV-310: the name server of the zone at the control-plane address of
-	// the one region, when the parent delegates the zone (ZoneDelegation).
-	var nameServers []NameServer
-	var nsErr error
-	if req.ZoneDelegation.Delegated() {
-		nameServers, nsErr = DelegationNameServers(req.SovereignFQDN, moduleRegions(req), normalisedPerRegion)
-	}
-	if nsErr != nil {
-		emit("dns-delegation", "warn", "the zone of "+req.SovereignFQDN+" cannot be delegated to its own name servers: "+nsErr.Error())
-	}
-
-	result := &Result{
-		SovereignFQDN:         req.SovereignFQDN,
-		ControlPlaneIP:        out.ControlPlaneIP,
-		LoadBalancerIP:        out.LoadBalancerIP,
-		ConsoleLoadBalancerIP: out.ConsoleLoadBalancerIP, // #4053 — "" when module pre-dates #4053
-		ConsoleURL:            fmt.Sprintf("https://console.%s", req.SovereignFQDN),
-		GitOpsRepoURL:         fmt.Sprintf("https://gitea.%s", req.SovereignFQDN),
-		MaterializedRegions:   materialised,
-		NameServers:           nameServers,
-		PreCreated:            preCreated,
-	}
-
-	// Only enforce when the operator declared >=2 regions AND the
-	// per-provider readback was populated (single-region Hetzner and
-	// any pre-G117 readback that didn't surface the map skip the
-	// check). The admission gate at Validate() already rejects a
-	// SUBMISSION of bcpTopology=active-hotstandby + len(regions)<2;
-	// this gate catches the downstream tofu-apply partial.
-	if len(declared) >= 2 && len(out.ControlPlaneIPsPerRegion) > 0 && len(missing) > 0 {
-		emit("tofu-apply", "error", fmt.Sprintf(
-			"G117 #2840 partial-region materialisation detected — declared %d regions %v, only %d materialised %v (missing %v). "+
-				"Marking deployment as partial-failure; auto-destroy was NOT performed so the operator can inspect the partial infra "+
-				"and decide whether to retain it (single-region usable) or wipe + retry against a different AZ/flavor.",
-			len(declared), declared, len(materialised), materialised, missing,
-		))
-		return result, &PartialRegionMaterialisationError{
-			DeclaredRegions:     declared,
-			MaterializedRegions: materialised,
-			MissingRegions:      missing,
-			Result:              result,
-		}
-	}
-
-	return result, nil
+	return out, preCreated, nil
 }
 
 // Destroy runs `tofu destroy -auto-approve` against the per-deployment
@@ -2754,8 +2935,19 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 		return err
 	}
 
-	deployDir := filepath.Join(p.WorkDir, req.workdirKey())
+	// A request of more than one provider group destroys each group's
+	// working directory, the last group first (destroyGroups).
+	if groups := ProviderGroups(&req); len(groups) > 1 {
+		return p.destroyGroups(ctx, req, groups, emit)
+	}
+	return p.destroyDir(ctx, req, filepath.Join(p.WorkDir, req.workdirKey()), nil, emit)
+}
 
+// destroyDir destroys what the tofu working directory deployDir holds for
+// req and removes the directory once the destroy succeeded. place is the
+// group place of req's variables document (writeVariables), nil for a
+// deployment of one provider.
+func (p *Provisioner) destroyDir(ctx context.Context, req Request, deployDir string, place *groupPlace, emit func(phase, level, msg string)) error {
 	// If the workdir doesn't exist, there's no tofu state to destroy —
 	// either the deployment never made it past CreateDeployment, or it
 	// was already cleaned up. Nothing to do; let the caller continue
@@ -2770,26 +2962,27 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 
 	// Re-stage the module + tfvars so a partially-cleaned workdir still
 	// has what tofu needs to destroy. Same provider-aware resolution as
-	// Provision() — a Huawei deployment destroys against
-	// infra/providers/huawei/, not the default Hetzner module.
+	// Provision(): each deployment destroys against its own provider's module.
 	modulePath := p.resolveModulePath(req.Provider)
+	if modulePath == "" {
+		return errNoProvider
+	}
 	if err := stageModule(modulePath, deployDir); err != nil {
 		return fmt.Errorf("stage tofu module: %w", err)
 	}
 	// #3140: the wipe-time req is often reconstructed without the topology
 	// (regions/ssh_public_key/org_email/obs_bucket_name). Overwriting the
 	// complete provision-time tofu.auto.tfvars.json with it makes `tofu destroy`
-	// fail variable-validation, forcing the providerPurge fallback. For Huawei
-	// (creds come from the operator's credential files, not the tfvars file), when
-	// req lacks the regions AND the complete file is already present, PRESERVE
-	// it instead of clobbering. Hetzner keeps the re-write (its token is
-	// re-prompted into req at wipe time). A partially-cleaned workdir (file
+	// fail variable-validation, forcing the providerPurge fallback. An adapter
+	// that declares providers.KeptVariables (its credentials come from the
+	// credential files, not the tfvars file) keeps the complete file when req
+	// lacks the regions; any other adapter's file is written again (its token
+	// is re-prompted into req at wipe time). A partially-cleaned workdir (file
 	// removed) still falls through to writeTfvars.
 	tfvarsPath := filepath.Join(deployDir, "tofu.auto.tfvars.json")
 	_, tfvarsStatErr := os.Stat(tfvarsPath)
-	preserveExistingTfvars := strings.EqualFold(strings.TrimSpace(req.Provider), "huawei") &&
-		len(req.Regions) == 0 && tfvarsStatErr == nil
-	if preserveExistingTfvars {
+	kept, keepsVariables := keptVariables(req.Provider)
+	if keepsVariables && len(req.Regions) == 0 && tfvarsStatErr == nil {
 		emit("tofu-destroy", "info", "#3140: preserving complete provision-time tofu.auto.tfvars.json (wipe req lacks topology)")
 		// SOV-131, SOV-338: a kept file may lack the module input
 		// `variables` or hold a document of an older contract, and
@@ -2800,7 +2993,7 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 		// CLD-090: a kept file written before module contract version 1
 		// has `regions` entries without cloud_region, and the module no
 		// longer accepts them.
-		if err := addCloudRegionIfMissing(tfvarsPath, req); err != nil {
+		if err := addCloudRegionIfMissing(tfvarsPath, req, kept.RegionVariable()); err != nil {
 			return fmt.Errorf("add cloud_region to tfvars: %w", err)
 		}
 		// CLD-162: a kept file written before the installation values became
@@ -2809,7 +3002,7 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 		if err := RegenerateInstallationVariables(tfvarsPath, req); err != nil {
 			return fmt.Errorf("add installation values to tfvars: %w", err)
 		}
-	} else if err := writeTfvars(deployDir, req); err != nil {
+	} else if err := writeVariables(deployDir, req, place); err != nil {
 		return fmt.Errorf("write tfvars: %w", err)
 	}
 
@@ -3071,6 +3264,9 @@ func (p *Provisioner) runTofu(ctx context.Context, deployDir string, args []stri
 	if cliConfig != "" {
 		cmd.Env = append(cmd.Env, cliConfig)
 	}
+	if p.tofu != nil {
+		return p.tofu.Run(ctx, deployDir, args, emit)
+	}
 
 	stdout, err := cmd.StdoutPipe()
 	if err != nil {
@@ -3182,22 +3378,48 @@ type tofuOutputs struct {
 	// (secondaries-only, primary excluded) is still emitted for any
 	// consumer that already reads it.
 	ControlPlaneIPsPerRegion map[string]string `json:"control_plane_ips_per_region"`
+	// EdgeAddresses — map<region-code, edge address>: the public address of
+	// each region's gateway balancer (output edge_addresses), whose listeners
+	// on 53/UDP and 53/TCP carry the zone's name server (NET-186). Nil for a
+	// module that does not emit it.
+	EdgeAddresses map[string]string `json:"edge_addresses"`
+	// NetworkRegistry — the contract's output network_registry: a JSON
+	// document of the network the module built ("" when it emits none). The
+	// engine reads it only when a deployment spans more than one provider.
+	NetworkRegistry string `json:"network_registry"`
 }
 
 func (p *Provisioner) readOutputs(ctx context.Context, deployDir string) (*tofuOutputs, error) {
-	cmd := exec.CommandContext(ctx, "tofu", "output", "-json", "-no-color")
+	out, err := p.tofuOutput(ctx, deployDir, "output", "-json", "-no-color")
+	if err != nil {
+		return nil, err
+	}
+	return parseOutputs(out)
+}
+
+// tofuOutput runs `tofu <args>` in deployDir and returns its standard output,
+// with the mothership's own CLI configuration when it has one (SOV-810).
+func (p *Provisioner) tofuOutput(ctx context.Context, deployDir string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "tofu", args...)
 	cmd.Dir = deployDir
 	cliConfig, err := tofuCLIConfigEnv(p.ownDoc, p.ownDocFound, deployDir)
 	if err != nil {
 		return nil, err
 	}
+	if p.tofu != nil {
+		return p.tofu.Output(ctx, deployDir, args)
+	}
 	if cliConfig != "" {
 		cmd.Env = append(os.Environ(), cliConfig)
 	}
-	out, err := cmd.Output()
-	if err != nil {
-		return nil, err
-	}
+	return cmd.Output()
+}
+
+// parseOutputs decodes the document of `tofu output -json`. The values of
+// edge_addresses are kept as given, an empty one included, so that
+// nameServerAddresses refuses a region the module gave no edge address
+// (NET-186) instead of the map looking absent.
+func parseOutputs(out []byte) (*tofuOutputs, error) {
 	// tofu output -json wraps each output in {"value": ..., "type": ..., "sensitive": ...}
 	var raw map[string]struct {
 		Value any `json:"value"`
@@ -3221,7 +3443,7 @@ func (p *Provisioner) readOutputs(ctx context.Context, deployDir string) (*tofuO
 	// surfaces the keys that DID land (which is the whole point of the
 	// G117 #2840 partial-region detection — we need to enumerate what
 	// came up before we can name what didn't).
-	asStringMap := func(key string) map[string]string {
+	asStringMap := func(key string, keepEmpty bool) map[string]string {
 		v, ok := raw[key]
 		if !ok || v.Value == nil {
 			return nil
@@ -3232,7 +3454,10 @@ func (p *Provisioner) readOutputs(ctx context.Context, deployDir string) (*tofuO
 		}
 		out := make(map[string]string, len(m))
 		for k, val := range m {
-			if s, ok := val.(string); ok && s != "" {
+			s, isString := val.(string)
+			if keepEmpty && (val == nil || isString) {
+				out[k] = s
+			} else if isString && s != "" {
 				out[k] = s
 			}
 		}
@@ -3242,7 +3467,9 @@ func (p *Provisioner) readOutputs(ctx context.Context, deployDir string) (*tofuO
 		ControlPlaneIP:           asString("control_plane_ip"),
 		LoadBalancerIP:           asString("load_balancer_ip"),
 		ConsoleLoadBalancerIP:    asString("console_load_balancer_ip"), // #4053 — "" when module pre-dates #4053
-		ControlPlaneIPsPerRegion: asStringMap("control_plane_ips_per_region"),
+		ControlPlaneIPsPerRegion: asStringMap("control_plane_ips_per_region", false),
+		EdgeAddresses:            asStringMap("edge_addresses", true),
+		NetworkRegistry:          asString("network_registry"),
 	}, nil
 }
 
@@ -3250,26 +3477,43 @@ func (p *Provisioner) readOutputs(ctx context.Context, deployDir string) (*tofuO
 // module's variables.tf declares every key here; the JSON format is auto-
 // loaded by tofu without any -var-file flag.
 func writeTfvars(deployDir string, req Request) error {
-	gitopsBranch, err := resolveGitopsBranch(req)
+	return writeVariables(deployDir, req, nil)
+}
+
+// writeVariables is writeTfvars for the request of one provider group of a
+// deployment of several (place non-nil): each region then carries its global
+// position, and the document carries the total and the peers' registry
+// (groupPlace). A nil place writes the document of a one-group deployment.
+func writeVariables(deployDir string, req Request, place *groupPlace) error {
+	raw, err := variablesDocument(req, place)
 	if err != nil {
 		return err
 	}
+	return os.WriteFile(filepath.Join(deployDir, "tofu.auto.tfvars.json"), raw, 0o600)
+}
+
+// variablesDocument is the document writeVariables writes for req and place.
+func variablesDocument(req Request, place *groupPlace) ([]byte, error) {
+	gitopsBranch, err := resolveGitopsBranch(req)
+	if err != nil {
+		return nil, err
+	}
 	defaultStorageClass, err := storageClass(req)
 	if err != nil {
-		return fmt.Errorf("default storage class: %w", err)
+		return nil, fmt.Errorf("default storage class: %w", err)
 	}
 	apiURL := parentAPIURL()
 	doc, err := childVariables(req, apiURL)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	// `regions` in the shape of module contract version 1 (CLD-090), each
 	// region placed by the adapter (moduleSpec).
 	adapter, profile, spec, err := moduleSpec(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	regions := contractRegions(req, spec)
+	regions := contractRegions(req, spec, place)
 	vars := map[string]any{
 		// Identity
 		"sovereign_fqdn":      req.SovereignFQDN,
@@ -3628,6 +3872,17 @@ func writeTfvars(deployDir string, req Request) error {
 		vars["provider_api_cidrs"] = append([]string{}, cidrs...)
 	}
 
+	// The pinned node content (module contract: node_content_digest,
+	// node_content_version; node_content.go), from the parent's own settings.
+	// Written only when the parent's chart pins it; unset leaves both to their
+	// default in the module contract, the empty string every module declares,
+	// so an unpinned deployment's variables document is main's byte for byte.
+	// One set without the other is written as it is: the module refuses it.
+	if req.NodeContentDigest != "" || req.NodeContentVersion != "" {
+		vars["node_content_digest"] = req.NodeContentDigest
+		vars["node_content_version"] = req.NodeContentVersion
+	}
+
 	// Wave 5.139 — initial value for the retry-loop salt; the catalyst-
 	// api Provision retry loop (provisioner.go:1220) bumps this between
 	// attempts via bumpRetryAttempt(). Tofu uses it as one input to the
@@ -3637,21 +3892,27 @@ func writeTfvars(deployDir string, req Request) error {
 	// Common.0021 on the prior attempt.
 	vars["retry_attempt"] = 0
 
+	// A group of a deployment of several providers: the number of regions of
+	// the whole deployment, every region of it in the order of its position
+	// and the registry entries of the other groups' regions (module contract:
+	// region_count_total, regions_total_json, peer_registry_json).
+	if place != nil {
+		vars["region_count_total"] = place.total
+		vars["regions_total_json"] = place.regions
+		vars["peer_registry_json"] = place.peers
+	}
+
 	// The adapter's own variables (class 3 of module contract version 1):
 	// the engine writes no variable that belongs to one cloud.
 	own, err := adapter.TfVars(spec, profile)
 	if err != nil {
-		return fmt.Errorf("%s variables: %w", req.Provider, err)
+		return nil, fmt.Errorf("%s variables: %w", req.Provider, err)
 	}
 	if err := mergeAdapterVariables(vars, own); err != nil {
-		return err
+		return nil, err
 	}
 
-	raw, err := json.MarshalIndent(vars, "", "  ")
-	if err != nil {
-		return err
-	}
-	return os.WriteFile(filepath.Join(deployDir, "tofu.auto.tfvars.json"), raw, 0o600)
+	return json.MarshalIndent(vars, "", "  ")
 }
 
 // moduleK3sVersion is the default of variable k3s_version in both provider
@@ -3878,8 +4139,10 @@ func readOwnVariables(ctx context.Context) (upstream.Variables, bool, error) {
 // every proxy name from that parent, never from its provider's address; a
 // parent without a document keeps the provider's in-cloud address. The kit
 // keys of the request (kitKeys, SOV-761) are added to it: a contract key there
-// is refused, and upstream.FromMap refuses a key that is not a kit key. It
-// fails when the document breaks the contract.
+// is refused, and upstream.FromMap refuses a key that is not a kit key. For a
+// parent without a document, CATALOG_URL becomes the address of the kit at the
+// origin registry of req.Provider (catalogAtOrigin). It fails when the
+// document breaks the contract.
 //
 // The parent's document is req.OwnDoc, the one read of the create or the run:
 // the create handler (which passes it on to Provision), the Provision of a
@@ -3950,6 +4213,9 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 			return nil, fmt.Errorf("variables document: kitKeys holds %s, a key of contract C5", key)
 		}
 		doc[key] = value
+	}
+	if catalog := doc[CatalogKitKey]; catalog != "" && !found {
+		doc[CatalogKitKey] = catalogAtOrigin(catalog, own.LocalRegistryHost, v)
 	}
 	// SOV-330: the one switch of the child's writers of Organization names and
 	// the pool domains it serves, set by the parent's kept decision alone.
@@ -4105,81 +4371,118 @@ func bumpRetryAttempt(deployDir string, newAttempt int) error {
 	return os.WriteFile(path, out, 0o600)
 }
 
-// stageModule copies the canonical module's *.tf files into the per-deployment
-// workdir. We copy rather than symlink so each deployment can have its own
-// .terraform/ + state, and so OpenTofu's working-directory model works as
-// expected.
+// stageModule stages the provider module src into the per-deployment workdir
+// dst. It copies rather than symlinks, so each deployment has its own
+// .terraform/ and state.
+//
+// The workdir holds the module as OpenTofu understands it: every file its
+// configuration can read, in the repository's relative layout. A module may
+// read any file below path.module (file, templatefile, fileset, a child module,
+// a build context), so no list of names or extensions says what belongs to it;
+// notStaged names the few kinds that do not.
+//
+// #3145: the cloud-agnostic cloud-init lives in infra/providers/_shared/ and
+// each module reads it as "${path.module}/../_shared/...", so _shared is staged
+// as a sibling of the workdir.
 func stageModule(src, dst string) error {
-	if err := copyTfFiles(src, dst); err != nil {
+	if err := stageTree(src, dst); err != nil {
 		return err
 	}
-	// #3145: the cloud-agnostic cloud-init lives in infra/providers/_shared/
-	// and each provider module references it via
-	// templatefile("${path.module}/../_shared/cloudinit-control-plane.tftpl").
-	// In-repo that resolves (sibling dir), but the per-deployment tofu workdir
-	// stages ONLY the provider module, so `../_shared/` would be missing at
-	// apply time (caught live on hw119: "no file exists at ./../_shared/..."").
-	// Stage _shared as a sibling of the workdir so the cross-module reference
-	// resolves identically in-repo and at prov time.
-	sharedSrc := filepath.Join(filepath.Dir(src), "_shared")
-	if fi, err := os.Stat(sharedSrc); err == nil && fi.IsDir() {
-		sharedDst := filepath.Join(filepath.Dir(dst), "_shared")
-		if err := os.MkdirAll(sharedDst, 0o700); err != nil {
-			return err
-		}
-		if err := copyTfFiles(sharedSrc, sharedDst); err != nil {
-			return err
+	shared := filepath.Join(filepath.Dir(src), "_shared")
+	if fi, err := os.Stat(shared); err != nil || !fi.IsDir() {
+		return nil
+	}
+	return stageTree(shared, filepath.Join(filepath.Dir(dst), "_shared"))
+}
+
+// stageUnit stages the unit module <modulePath>/day2/<unit> into its folder of
+// deployDir and returns that folder. The folder is as deep below deployDir as
+// the unit is below the pack's module, so a path that climbs out of the unit
+// ("${path.module}/../../profile.yaml") finds the staged pack.
+func stageUnit(modulePath, deployDir, unit string) (string, error) {
+	unitDir := filepath.Join(deployDir, bootstrapUnitsDir, unit)
+	if err := stageTree(filepath.Join(modulePath, unitModulesDir, unit), unitDir); err != nil {
+		return "", fmt.Errorf("stage the unit module: %w", err)
+	}
+	return unitDir, nil
+}
+
+// notStaged tells whether an entry of a module folder stays out of the workdir.
+// Everything else is staged.
+func notStaged(name string, dir bool) bool {
+	// Hidden entries: .terraform/ and the lock file of a run in the repository.
+	// `tofu init` writes the workdir's own.
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	// Test folders: OpenTofu reads them only for `tofu test`, and they hold
+	// variables files and fixtures of invented deployments.
+	if dir {
+		return name == "tests" || name == "testdata"
+	}
+	for _, pattern := range []string{
+		"*.tftest.hcl", "*.tofutest.hcl", // tests beside the module
+		"*.tfstate", "*.tfstate.*", "tfplan", "*.tfplan", // the state or plan of another run
+		"*.tfvars", "*.tfvars.json", // OpenTofu loads *.auto.tfvars* as values of this deployment
+	} {
+		if ok, _ := filepath.Match(pattern, name); ok {
+			return true
 		}
 	}
-	// SEC-150: the seal hook of a provider pack is the child module
-	// <module>/seal, and the pack's main.tf calls it with source "./seal"
-	// (contract C8, docs/contracts/c8-seal-provider.md). copyTfFiles does not
-	// descend into directories, so stage that one directory beside the
-	// module's own files. Without it `tofu init` fails in the workdir with an
-	// unreadable module directory, although it passes in the repository.
-	sealSrc := filepath.Join(src, "seal")
-	if fi, err := os.Stat(sealSrc); err == nil && fi.IsDir() {
-		sealDst := filepath.Join(dst, "seal")
-		if err := os.MkdirAll(sealDst, 0o700); err != nil {
+	return false
+}
+
+// stageTree copies the folder src into dst with its subfolders, without the
+// entries notStaged names. It adds and updates files and never removes one: dst
+// also holds the deployment's own state and variables file. A file that already
+// has the same content is not written again: _shared is one folder for all
+// deployments, and another run may be reading it.
+func stageTree(src, dst string) error {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		info, err := os.Stat(from) // a link counts as what it points to
+		if err != nil {
 			return err
 		}
-		if err := copyTfFiles(sealSrc, sealDst); err != nil {
+		if notStaged(e.Name(), info.IsDir()) {
+			continue
+		}
+		if info.IsDir() {
+			err = stageTree(from, to)
+		} else {
+			err = stageFile(from, to, info.Mode())
+		}
+		if err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// copyTfFiles copies the .tf/.tftpl files from src into dst (non-recursive),
-// skipping unchanged files. Shared by the provider-module + _shared staging
-// (#3145) so both go through one code path.
-func copyTfFiles(src, dst string) error {
-	entries, err := os.ReadDir(src)
+// stageFile copies the file from, whose mode is fromMode, to to, readable by
+// its owner only; an executable file stays executable.
+func stageFile(from, to string, fromMode os.FileMode) error {
+	if !fromMode.IsRegular() {
+		return fmt.Errorf("%s is neither a file nor a folder: a provider module holds nothing else", from)
+	}
+	raw, err := os.ReadFile(from) //nolint:gosec // a file of the provider module in the image
 	if err != nil {
 		return err
 	}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".tf") && !strings.HasSuffix(e.Name(), ".tftpl") {
-			continue
-		}
-		from := filepath.Join(src, e.Name())
-		to := filepath.Join(dst, e.Name())
-		// Skip if already there and unchanged — re-runs of the same wizard
-		// flow shouldn't re-copy module files.
-		srcInfo, _ := os.Stat(from)
-		dstInfo, _ := os.Stat(to)
-		if dstInfo != nil && dstInfo.ModTime() == srcInfo.ModTime() && dstInfo.Size() == srcInfo.Size() {
-			continue
-		}
-		raw, err := os.ReadFile(from)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(to, raw, 0o600); err != nil {
+	mode := 0o600 | fromMode.Perm()&0o100
+	if have, err := os.ReadFile(to); err != nil || !bytes.Equal(have, raw) { //nolint:gosec // a file of the deployment's own workdir
+		if err := os.WriteFile(to, raw, mode); err != nil {
 			return err
 		}
 	}
-	return nil
+	return os.Chmod(to, mode)
 }
 
 // ── Bootstrap units (CLD-176) ─────────────────────────────────────────────
@@ -4337,12 +4640,9 @@ func tfvarsValues(path string) (map[string]json.RawMessage, error) {
 // writes the unit's variables file there from sources, in order (the first
 // source holding a variable gives its value). It returns the unit's folder.
 func prepareBootstrapUnit(modulePath, deployDir, unit string, sources ...map[string]json.RawMessage) (string, error) {
-	unitDir := filepath.Join(deployDir, bootstrapUnitsDir, unit)
-	if err := os.MkdirAll(unitDir, 0o700); err != nil {
-		return "", fmt.Errorf("create the unit folder: %w", err)
-	}
-	if err := copyTfFiles(filepath.Join(modulePath, unitModulesDir, unit), unitDir); err != nil {
-		return "", fmt.Errorf("stage the unit module: %w", err)
+	unitDir, err := stageUnit(modulePath, deployDir, unit)
+	if err != nil {
+		return "", err
 	}
 	vars, err := unitVariables(unitDir)
 	if err != nil {
@@ -4755,13 +5055,26 @@ func regionCode(rs RegionSpec) string {
 	return rs.CloudRegion
 }
 
-// cloudRegionVariable is the adapter variable that carried the cloud region
-// of a Sovereign whose cloud names its region once, before module contract
-// version 1. The module reads regions[].cloud_region now; that adapter still
-// returns the variable from TfVars, because the wipe and the janitor read it
-// from the stored variables file. The engine only reads it from a kept file
-// (addCloudRegionIfMissing).
-const cloudRegionVariable = "huawei_region"
+// keptVariables returns the adapter of the named provider when it declares
+// providers.KeptVariables: Destroy keeps that adapter's provision-time
+// variables file when the request has no regions, and reads the variable it
+// names (RegionVariable) from the kept file (addCloudRegionIfMissing).
+func keptVariables(provider string) (providers.KeptVariables, bool) {
+	kept, ok, _ := providers.As[providers.KeptVariables](provider)
+	if !ok || kept.RegionVariable() == "" {
+		return nil, false
+	}
+	return kept, true
+}
+
+// cloudShortName returns the short name the named provider's adapter declares
+// (providers.ShortNamer), or "" when it declares none.
+func cloudShortName(provider string) string {
+	if n, ok, _ := providers.As[providers.ShortNamer](provider); ok {
+		return n.ShortName()
+	}
+	return ""
+}
 
 // contractRegions returns the module input `regions` in the shape of module
 // contract version 1 (infra/providers/_contract/contract.json), the one shape
@@ -4783,7 +5096,12 @@ const cloudRegionVariable = "huawei_region"
 // the adapter's Normalize gave spec (moduleSpec): a cloud that names its
 // region once for the whole Sovereign sets it there. The sizes and the count
 // are the request's, which Validate set from the same Normalize.
-func contractRegions(req Request, spec providers.ProvisionSpec) []map[string]any {
+//
+// With a group place (a deployment of several providers, groupPlace) each
+// entry also carries index, its position in the regions of the whole
+// deployment, and the role is "primary" only at global position 0. A nil
+// place writes no index, the document of a one-group deployment.
+func contractRegions(req Request, spec providers.ProvisionSpec, gp *groupPlace) []map[string]any {
 	regions := req.Regions
 	if len(regions) == 0 {
 		regions = []RegionSpec{{
@@ -4803,7 +5121,7 @@ func contractRegions(req Request, spec providers.ProvisionSpec) []map[string]any
 		if i < len(spec.Regions) {
 			place = spec.Regions[i]
 		}
-		out = append(out, map[string]any{
+		entry := map[string]any{
 			"code":               place.Code,
 			"cloud_region":       place.CloudRegion,
 			"availability_zone":  place.Zone,
@@ -4811,7 +5129,17 @@ func contractRegions(req Request, spec providers.ProvisionSpec) []map[string]any
 			"control_plane_size": r.ControlPlaneSize,
 			"worker_size":        r.WorkerSize,
 			"worker_count":       r.WorkerCount,
-		})
+		}
+		if gp != nil {
+			index := gp.position(i)
+			entry["index"] = index
+			if index == 0 {
+				entry["role"] = "primary"
+			} else {
+				entry["role"] = "secondary"
+			}
+		}
+		out = append(out, entry)
 	}
 	return out
 }
@@ -4894,11 +5222,12 @@ func mergeAdapterVariables(vars, own map[string]any) error {
 // addCloudRegionIfMissing brings the module input `regions` of a kept
 // tofu.auto.tfvars.json to the shape of module contract version 1 (CLD-090).
 // A file written before that contract has entries without cloud_region, and
-// the Huawei module no longer accepts them. Such an entry gets the file's own
-// cloudRegionVariable, or the cloud region the adapter gives the request's
-// primary region (moduleSpec) when the file has none.
+// the module no longer accepts them. Such an entry gets the file's own
+// regionVariable (the adapter's KeptVariables.RegionVariable), or the cloud
+// region the adapter gives the request's primary region (moduleSpec) when the
+// file has none.
 // Nothing else changes. A file whose entries all have cloud_region is not written.
-func addCloudRegionIfMissing(path string, req Request) error {
+func addCloudRegionIfMissing(path string, req Request, regionVariable string) error {
 	raw, err := os.ReadFile(filepath.Clean(path))
 	if err != nil {
 		return err
@@ -4911,7 +5240,7 @@ func addCloudRegionIfMissing(path string, req Request) error {
 	if !isList {
 		return nil
 	}
-	cloudRegion, _ := vars[cloudRegionVariable].(string)
+	cloudRegion, _ := vars[regionVariable].(string)
 	if strings.TrimSpace(cloudRegion) == "" {
 		if _, _, spec, err := moduleSpec(req); err == nil && len(spec.Regions) > 0 {
 			cloudRegion = spec.Regions[0].CloudRegion

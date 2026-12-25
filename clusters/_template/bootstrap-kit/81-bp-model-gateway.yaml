@@ -70,20 +70,37 @@ spec:
   chart:
     spec:
       chart: bp-model-gateway
-      version: 0.1.18
+      version: 0.1.19
       sourceRef:
         kind: HelmRepository
         name: bp-flux
         namespace: flux-system
+  # The meter lists organizations.orgs.openova.io, a definition only
+  # bp-catalyst-platform (slot 13) brings; this release cannot depend on slot 13
+  # (above). Until the definition exists the meter runs, is not ready and keeps
+  # asking (core/services/model-meter/main.go), so the install waits for the
+  # workload, as long as slot 13 needs to arrive, and is retried without end.
+  # tests/e2e/bootstrap-kit/later_definition_wait_test.go holds it.
   install:
-    timeout: 10m
+    timeout: 60m
     remediation:
-      retries: 5
+      retries: -1
   upgrade:
-    timeout: 10m
+    timeout: 60m
     remediation:
       retries: 3
+  # The function test: the meter is ready and the gateway judges a request.
+  # Its bound is the install timeout, stated once as
+  # values.functionTest.timeoutSeconds (docs/RUNBOOKS.md section 4.5).
+  test:
+    enable: true
+    ignoreFailures: true
+    timeout: 60m
   values:
+    functionTest:
+      timeoutSeconds: 3600
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     crdsAndController: false
     secondary: ${SECONDARY_HR_SUSPEND:=false}
     auth:

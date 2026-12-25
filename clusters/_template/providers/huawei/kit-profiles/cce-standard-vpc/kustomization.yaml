@@ -11,10 +11,6 @@
 #   01-cilium.yaml (network plug-in): from the first boot
 #   01a-gateway-api.yaml (network plug-in): from the first boot
 #   50-cluster-autoscaler-source.yaml (control plane and node pools): left out
-#   55-bp-hcloud-ccm-source.yaml (control plane and node pools): left out
-#   55a-bp-hcloud-csi-source.yaml (storage class): left out
-#   55b-bp-huawei-evs-csi-source.yaml (storage class): left out
-#   55c-bp-huawei-cloud-controller-source.yaml (control plane and node pools): left out
 # A slot left out installs what the managed service runs itself. The
 # field kind of the class file decides these slots and no other: every
 # other slot is kept. A Flux Kustomization applies this folder with the
@@ -70,6 +66,7 @@ resources:
   - ../../../../bootstrap-kit/25-grafana.yaml
   - ../../../../bootstrap-kit/26-network-policies.yaml
   - ../../../../bootstrap-kit/26b-bp-plane-isolation.yaml
+  - ../../../../bootstrap-kit/26c-bp-site-tunnel.yaml
   - ../../../../bootstrap-kit/27-kyverno.yaml
   - ../../../../bootstrap-kit/27a-kyverno-policies.yaml
   - ../../../../bootstrap-kit/28-reloader.yaml

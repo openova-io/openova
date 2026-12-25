@@ -34,7 +34,9 @@
 # A run that is lost (its machine was rebooted, or is unreachable for OWNCI_LOST_POLLS (3)
 # polls) is queued again: its head starts again on a reachable machine. A head counts as
 # having a run once /var/lib/ci/<pr>/<sha>/.started exists here; .machine names its machine;
-# run-pr.sh writes .done there when it ends.
+# run-pr.sh writes .done there when it ends. run-pr.sh also claims the head across the machines
+# (ownci claim, OWNCI_STARTED_BY=poll): a run of the head that is alive anywhere (one started by
+# hand) keeps it, and this start does not run; a lost machine's claim is dropped here.
 # OWNCI_POLL_DRY=1 prints what it would stop and start and does nothing.
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -265,6 +267,7 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
     echo "$n" > "$h/.unanswered"
     if [ "$n" -ge "$LOST_POLLS" ] && [ "$DRY" != 1 ]; then
       log "pull request $pr: $m did not answer $n polls: its run of $sha is queued again"
+      ownci claim -pr "$pr" -sha "$sha" -machine "$m" -mode drop < /dev/null || log "pull request $pr: the claim of $sha by $m could not be dropped"
       rm -f "$h/.started" "$h/.machine" "$h/.unanswered"
     fi
     continue
@@ -274,7 +277,9 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
   if on "$a" "test -f '$h/.done'" < /dev/null; then
     [ "$DRY" != 1 ] || continue
     if [ "$a" != local ]; then
-      rsync -a --exclude 'run-*/src' --exclude 'run-*/variants' -e "$SSH" "root@$a:$h/" "$h/" < /dev/null || log "pull request $pr: the logs of $sha could not be copied from $m"
+      # Never over a newer file here (rsync --update): a whole-folder rsync -a put a stale copy over
+      # a log a job still wrote (19 December).
+      ownci fetch-logs -ssh "$SSH" -from "root@$a" -logdir "$h" < /dev/null || log "pull request $pr: the logs of $sha could not be copied from $m"
     fi
     : > "$h/.done"
     log "pull request $pr: the run of $sha on $m ended; its logs are here"
@@ -313,7 +318,7 @@ awk -F'\t' -v OFS='\t' '$5 == "ok" {
 # The load of each machine that answers: its installs (host workflows queued or running,
 # run-workflow.sh ... host) and its runs. A head goes to the machine with the fewest runs, then
 # the fewest installs: its light workflows (up to 14 at once on a machine) are what a merge
-# waits for (ruling 275: the install runs after them, it is no gate). A head started in this
+# waits for (the install-after-merge rule: the install runs after them, it is no gate). A head started in this
 # poll counts as one install and one run.
 : > "$tmp/load"
 while read -r m a role; do
@@ -358,7 +363,7 @@ EOF
     --property=TimeoutStopSec=180 --property=KillMode=control-group \
     --property=StandardOutput='append:$CI/$pr/$sha/run-pr.out' --property=StandardError='append:$CI/$pr/$sha/run-pr.out' \
     --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
-    --setenv=OWNCI_PRIORITY='$prio' --setenv=OWNCI_EXPECT_SHA='$sha' \
+    --setenv=OWNCI_PRIORITY='$prio' --setenv=OWNCI_EXPECT_SHA='$sha' --setenv=OWNCI_STARTED_BY=poll \
     /bin/sh /opt/ownci/src/run-pr.sh '$pr'" < /dev/null; then
     echo "$m" > "$CI/$pr/$sha/.machine"
     : > "$CI/$pr/$sha/.started"
@@ -386,6 +391,10 @@ if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
   if [ -z "$last_main" ]; then
     echo "$main_head" > "$LAST_MAIN"
     log "main at $main_head: the release side runs from the next push"
+  # FND-143: a push judged again on GitHub's spent rate limit waits here, in no process and with
+  # no lock: ownci push-judge recorded the reset in its state and says whether it is still to come.
+  elif not_before="$(ownci push-judge -due -ci "$CI" -before "$last_main")" && [ -n "$not_before" ]; then
+    log "main moved $last_main -> $main_head: GitHub's rate limit is spent, so the push since $last_main is judged after $not_before"
   else
     api "repos/$REPO/compare/$last_main...$main_head?per_page=100" |
       jq -r '.commits[] | [.sha, (.commit.message | test("\\[(skip ci|ci skip|no ci|skip actions|actions skip)\\]") | tostring)] | @tsv' > "$tmp/pushes" || : > "$tmp/pushes"
@@ -397,6 +406,9 @@ if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
       [ -e "$CI/push/$c/.pushed" ] || new=1
     done < "$tmp/pushes"
     [ "$new" = 1 ] || target=""
+    # FND-143: a push that starts no workflow ([skip ci]) still has its commits judged by the
+    # check of release-owned lines: run-push.sh runs only that check for such a push.
+    if [ -z "$target" ] && [ -s "$tmp/pushes" ] && [ ! -e "$CI/push/$main_head/.pushed" ]; then target="$main_head"; fi
     if [ ! -s "$tmp/pushes" ]; then
       log "main moved $last_main -> $main_head and the comparison could not be read: the next poll tries again"
     elif [ -z "$target" ]; then
@@ -409,7 +421,9 @@ if [ -n "$main_head" ] && [ "$main_head" != "$last_main" ] && [ "$DRY" != 1 ] &&
         --property=StandardOutput="append:$CI/push/chain-auto.log" --property=StandardError="append:$CI/push/chain-auto.log" \
         --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
         --setenv=OWNCI_PUSH_BEFORE="$last_main" /bin/sh "$here/run-push.sh" "$target"; then
-        echo "$main_head" > "$LAST_MAIN"
+        # The chain judges the commits up to $target; the [skip ci] commits after it are
+        # judged by the next chain (FND-143), so last-main stops at $target.
+        echo "$target" > "$LAST_MAIN"
         log "main moved $last_main -> $main_head: the release chain of $target starts ($u, the paths since $last_main)"
       fi
     fi

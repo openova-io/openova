@@ -23,7 +23,8 @@ on:
       # tests/contract.tftest.hcl.
       - 'infra/providers/_contract/**'
       - '.github/workflows/infra-huawei-tofu.yaml'
-      - 'scripts/check-vpc-cidr-no-pod-overlap.py'
+      - 'tools/guards/cmd/vpc-cidr-overlap/**'
+      - 'tools/guards/go.mod'
       - 'scripts/check-network-registry.py'
       - 'scripts/tests/check-network-registry/**'
   pull_request:
@@ -34,7 +35,9 @@ on:
       # tests/contract.tftest.hcl.
       - 'infra/providers/_contract/**'
       - '.github/workflows/infra-huawei-tofu.yaml'
-      - 'scripts/check-vpc-cidr-no-pod-overlap.py'
+      - 'scripts/check-tofu-flux-envsubst.sh'
+      - 'tools/guards/cmd/vpc-cidr-overlap/**'
+      - 'tools/guards/go.mod'
       - 'scripts/check-network-registry.py'
       - 'scripts/tests/check-network-registry/**'
   workflow_dispatch:
@@ -55,7 +58,7 @@ jobs:
         uses: actions/checkout@v4
 
       - name: Install OpenTofu
-        uses: opentofu/setup-opentofu@v1
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
         with:
           # CLD-090 — 1.11.6, the version the Hetzner sibling workflow,
           # catalyst-build.yaml and infra-local-tofu.yaml use. The shared
@@ -63,6 +66,8 @@ jobs:
           # variables block, which OpenTofu 1.8.5 refuses. Lockstep so a
           # future OpenTofu bump moves both providers atomically.
           tofu_version: 1.11.6
+          # The plain binary, as the acceptance job of work-package.yaml.
+          tofu_wrapper: false
 
       - name: tofu init (backend=false — no real state for module-local checks)
         run: tofu init -backend=false
@@ -84,18 +89,23 @@ jobs:
         working-directory: ${{ github.workspace }}
         run: ./scripts/check-tofu-flux-envsubst.sh
 
-      # #6786 (hw306 e68e79721ecbde62, VPC.2812): the hashed node-VPC CIDR
+      # #6786 (e68e79721ecbde62, VPC.2812): the hashed node-VPC CIDR
       # base can land on the FIXED k3s pod/service overlay (10.42+idx /
       # 10.96+idx) — a defect that only exists for specific hash bytes, so
       # validate/test/render all pass over it. The guard parses the formula
       # literals out of main.tf and enumerates every hash byte x N=1..6
       # (NET-100: at most six regions; from three on the node base also
       # stays out of the pod supernet 10.40.0.0/13).
+      - name: Go for tools/guards
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
       - name: node-VPC CIDR never on the pod/service overlay (#6786)
-        working-directory: ${{ github.workspace }}
+        working-directory: ${{ github.workspace }}/tools/guards
         run: |
-          python3 scripts/check-vpc-cidr-no-pod-overlap.py --self-test
-          python3 scripts/check-vpc-cidr-no-pod-overlap.py
+          go test -count=1 ./cmd/vpc-cidr-overlap
+          go run ./cmd/vpc-cidr-overlap -main-tf ../../infra/providers/huawei/main.tf
 
       # NET-100: the module test compares output network_registry with the
       # documents under scripts/tests/check-network-registry/; this self-test

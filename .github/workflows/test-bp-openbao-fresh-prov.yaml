@@ -8,10 +8,16 @@ name: Test — bp-openbao fresh install, static seal, self-initialisation
 #
 #   F1  the server reports sealed=false, initialized=true, seal type static
 #       (not shamir) and no recovery key;
+#   F1b the listener at the kit's default stage (SEC-330): Certificate
+#       openbao/openbao-listener-tls is Ready, signed by the CA of
+#       ClusterIssuer openbao-listener-ca, with the names the clients dial;
+#       8202 answers over TLS verified by that CA and refuses plain HTTP;
+#       8200 answers plain HTTP;
 #   F2  none of the four Secrets of the old init flow exists (unseal keys,
 #       root token, init trace, recovery seed), and no Job exists in namespace
 #       openbao but the bootstrap Job openbao-pki-bootstrap-<hash> (SEC-310:
-#       it makes the SSH authority of engines.ssh), which is gone within 300 s;
+#       it makes the SSH authority of engines.ssh), which is gone within 300 s,
+#       and the Jobs of the chart's CronJob openbao-listener-ca (SEC-330);
 #   F3  the audit device stdout/ is listed, and a request the test makes
 #       appears in the server's standard output;
 #   F4  the self-initialisation wrote policy openbao-config-admin (equal to
@@ -36,11 +42,26 @@ name: Test — bp-openbao fresh install, static seal, self-initialisation
 #       key; principal mr-other and a request naming no principal are refused
 #       with 400, and role node-admin with 403.
 #
-# Test-only wiring, not part of the chart: images from quay.io and Docker Hub
-# (there is no Harbor here), and one more configuration directory with an
-# initialize block that makes an orphan inspector token, so that the test can
-# list audit devices and read the policy. The chart's own extraArgs and
-# extraVolumes are read from its values.yaml and extended, not replaced.
+# The slot's shape (SEC-330): bp-cert-manager (slot 02, its definitions and
+# its controller, with slot 02's values) is installed first, as slot 08's
+# dependsOn orders it; the listener stage is the kit's default, read from
+# slot 08; the config reconciler runs the chart's image (curl with a CA
+# file). The chart itself issues the listener's certificate: its Issuer
+# openbao-listener-selfsigned signs the CA Certificate openbao-listener-ca,
+# whose ClusterIssuer of the same name signs openbao/openbao-listener-tls;
+# the pods mount that Secret without `optional` and wait until it exists.
+#
+# Test-only wiring, not part of the charts: images from quay.io and Docker Hub
+# (there is no Harbor here: the chart's default with the proxy prefix taken
+# off), helm --wait on bp-cert-manager in place of Flux's install retries of
+# slot 08, and one more configuration directory with an initialize block that
+# makes an orphan inspector token, so that the test can list audit devices and
+# read the policy. The chart's own extraArgs and extraVolumes are read from its
+# values.yaml and extended, not replaced. A shell in the store's pod passes
+# -address=https://127.0.0.1:8202: at the roll stages 8200 is the plain
+# listener (the SEC-330 note above openbao.server.extraVolumes in
+# values.yaml), and the CLI trusts the CA through BAO_CACERT. The Jobs of
+# CronJob openbao-listener-ca pull an image from Harbor and cannot run here.
 # No Service of type NodePort: HTTP probes go through kubectl port-forward.
 
 on:
@@ -48,17 +69,27 @@ on:
     paths:
       - 'platform/openbao/chart/**'
       - 'platform/openbao/blueprint.yaml'
+      - 'platform/cert-manager/chart/**'
+      - 'platform/kube-access-lib/chart/**'
+      - 'clusters/_template/bootstrap-kit/02-cert-manager.yaml'
       - 'clusters/_template/bootstrap-kit/08-openbao.yaml'
       - '.github/workflows/test-bp-openbao-fresh-prov.yaml'
       - 'scripts/helm-dep.sh'
+      - 'tools/guards/cmd/release-cut/**'
+      - 'tools/guards/go.mod'
     branches: [main]
   pull_request:
     paths:
       - 'platform/openbao/chart/**'
       - 'platform/openbao/blueprint.yaml'
+      - 'platform/cert-manager/chart/**'
+      - 'platform/kube-access-lib/chart/**'
+      - 'clusters/_template/bootstrap-kit/02-cert-manager.yaml'
       - 'clusters/_template/bootstrap-kit/08-openbao.yaml'
       - '.github/workflows/test-bp-openbao-fresh-prov.yaml'
       - 'scripts/helm-dep.sh'
+      - 'tools/guards/cmd/release-cut/**'
+      - 'tools/guards/go.mod'
   workflow_dispatch:
 
 permissions:
@@ -71,19 +102,37 @@ jobs:
     env:
       KIND_VERSION: v0.29.0
       KIND_NODE_IMAGE: kindest/node:v1.33.1
-      CLUSTER: openbao-fresh
-      NODE: openbao-fresh-control-plane
+      CLUSTER: openbao-fresh-${{ github.run_id }}
+      NODE: openbao-fresh-${{ github.run_id }}-control-plane
       NS: openbao
       PF_PORT: "18200"
+      PF_TLS_PORT: "18202"
+      IN_POD_ADDR: https://127.0.0.1:8202
     steps:
       - name: Checkout
         uses: actions/checkout@v4
+
+      # FND-143 (C1, C4): between two cuts main's image pins name images older than main's
+      # code; the newer pins wait on release/pending and the cut releases with them. A Job of
+      # the chart runs one of those images (listenerCA.image), so the install below takes the
+      # pending pins, as chart-tests-pr.yaml does (release-cut pending-pins writes them onto
+      # this tree; no release/pending: main's pins).
+      - name: Go for release-cut (pending image pins)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+      - name: Pending image pins (FND-143 C4)
+        run: |
+          set -euo pipefail
+          (cd tools/guards && go build -o "$RUNNER_TEMP/release-cut" ./cmd/release-cut)
+          "$RUNNER_TEMP/release-cut" pending-pins -repo "$GITHUB_WORKSPACE"
 
       - name: Tools (kind ${{ env.KIND_VERSION }}, kubectl, helm, yq, jq)
         timeout-minutes: 6
         run: |
           set -euo pipefail
-          if ! kind version 2>/dev/null | grep -q "${KIND_VERSION}"; then
+          if ! kind version 2>/dev/null | grep "${KIND_VERSION}" >/dev/null; then
             curl -fsSL --retry 5 --retry-all-errors -o "$RUNNER_TEMP/kind" "https://kind.sigs.k8s.io/dl/${KIND_VERSION}/kind-linux-amd64"
             sudo install -m 0755 "$RUNNER_TEMP/kind" /usr/local/bin/kind
           fi
@@ -95,6 +144,27 @@ jobs:
           set -euo pipefail
           kind create cluster --name "$CLUSTER" --image "$KIND_NODE_IMAGE" --wait 120s
           kubectl label node "$NODE" catalyst.openova.io/role=control-plane --overwrite
+
+      - name: bp-cert-manager first, as slot 08 depends on slot 02 (SEC-330)
+        timeout-minutes: 8
+        run: |
+          set -euo pipefail
+          # Slot 02's release name, namespace and values; the crd-gate hook's
+          # image is the chart's default from Docker Hub. --wait (and the
+          # chart's post-install hooks startupapicheck and crd-gate) stands in
+          # for Flux's install retries of slot 08: the webhook answers before
+          # bp-openbao applies its Issuer and Certificates.
+          yq 'select(.kind == "HelmRelease") | .spec.values' clusters/_template/bootstrap-kit/02-cert-manager.yaml > "$RUNNER_TEMP/cm-values.yaml"
+          cat "$RUNNER_TEMP/cm-values.yaml"
+          gate=$(yq '.crdGate.image' platform/cert-manager/chart/values.yaml)
+          case "$gate" in */proxy-dockerhub/*) ;; *) echo "FAIL crdGate.image '$gate' is not a Docker Hub image through the registry's proxy"; exit 1 ;; esac
+          scripts/helm-dep.sh build platform/cert-manager/chart
+          helm install cert-manager platform/cert-manager/chart --namespace cert-manager --create-namespace \
+            -f "$RUNNER_TEMP/cm-values.yaml" --set crdGate.image="docker.io/${gate#*/proxy-dockerhub/}" \
+            --wait --timeout 6m
+          kubectl wait --for=condition=Established --timeout=60s \
+            crd/certificates.cert-manager.io crd/issuers.cert-manager.io crd/clusterissuers.cert-manager.io
+          kubectl -n cert-manager get deploy
 
       - name: Seal key file on the node and the seal stanza (contract C8)
         run: |
@@ -118,6 +188,8 @@ jobs:
           echo "::add-mask::$tok"
           echo "INSPECTOR=$tok" >> "$GITHUB_ENV"
           kubectl create namespace "$NS"
+          # Flux's namespace on a Sovereign: the chart writes openbao-client-vars there.
+          kubectl create namespace flux-system
           cat > "$RUNNER_TEMP/inspector.hcl" <<EOF
           initialize "fresh-prov-test" {
             request "inspector-token" {
@@ -137,7 +209,18 @@ jobs:
           ARGS="$args" yq -n '.openbao.server.extraArgs = strenv(ARGS)' > "$RUNNER_TEMP/test-values.yaml"
           yq -i ".openbao.server.extraVolumes = $(yq -o=json -I=0 '.openbao.server.extraVolumes' "$v") + [{\"type\": \"configMap\", \"name\": \"fresh-prov-inspector\"}]" "$RUNNER_TEMP/test-values.yaml"
           yq -i '.openbao.server.image.registry = "quay.io" | .openbao.server.image.repository = "openbao/openbao"' "$RUNNER_TEMP/test-values.yaml"
-          yq -i '.config.image = "docker.io/library/alpine:3.20" | .config.intervalSeconds = 10' "$RUNNER_TEMP/test-values.yaml"
+          # The reconciler's image is the chart's default (curl, SEC-330) from Docker Hub.
+          cimg=$(yq '.config.image' "$v")
+          case "$cimg" in */proxy-dockerhub/*) ;; *) echo "FAIL config.image '$cimg' is not a Docker Hub image through the registry's proxy"; exit 1 ;; esac
+          CIMG="docker.io/${cimg#*/proxy-dockerhub/}" yq -i '.config.image = strenv(CIMG) | .config.intervalSeconds = 10' "$RUNNER_TEMP/test-values.yaml"
+          # The listener stage is the kit's default, the one slot 08 substitutes
+          # when the Sovereign sets none.
+          raw=$(yq 'select(.kind == "HelmRelease") | .spec.values.listenerStage' clusters/_template/bootstrap-kit/08-openbao.yaml)
+          case "$raw" in "\${OPENBAO_LISTENER_STAGE:="*"}") ;; *) echo "FAIL slot 08 listenerStage '$raw' has no default"; exit 1 ;; esac
+          stage=${raw#*:=}
+          stage=${stage%\}}
+          echo "STAGE=$stage" >> "$GITHUB_ENV"
+          STAGE="$stage" yq -i '.listenerStage = strenv(STAGE)' "$RUNNER_TEMP/test-values.yaml"
           cat "$RUNNER_TEMP/test-values.yaml"
 
       - name: Install bp-openbao (the slot's shape, one replica)
@@ -146,10 +229,9 @@ jobs:
           set -euo pipefail
           scripts/helm-dep.sh build platform/openbao/chart
           helm template openbao platform/openbao/chart --namespace "$NS" --set-file seal.stanza="$RUNNER_TEMP/stanza.hcl" \
-            > "$RUNNER_TEMP/render.yaml"
+            -f "$RUNNER_TEMP/test-values.yaml" > "$RUNNER_TEMP/render.yaml"
           helm install openbao platform/openbao/chart --namespace "$NS" \
             --set-file seal.stanza="$RUNNER_TEMP/stanza.hcl" \
-            --set baoAddress=http://openbao.openbao.svc.cluster.local:8200 \
             --set openbao.server.ha.replicas=1 --set openbao.server.affinity="" \
             --set sso.enabled=false \
             -f "$RUNNER_TEMP/test-values.yaml"
@@ -160,16 +242,63 @@ jobs:
         run: |
           set -euo pipefail
           end=$(( $(date +%s) + 300 ))
-          until [ "$(kubectl -n "$NS" exec openbao-0 -c openbao -- bao status -format=json 2>/dev/null | jq -r .sealed)" = false ]; do
-            [ "$(date +%s)" -lt "$end" ] || { echo "FAIL F1 openbao-0 is not unsealed after 300 s"; exit 1; }
+          until [ "$(kubectl -n "$NS" exec openbao-0 -c openbao -- bao status -address="$IN_POD_ADDR" -format=json 2>/dev/null | jq -r .sealed)" = false ]; do
+            [ "$(date +%s)" -lt "$end" ] || { echo "FAIL F1 openbao-0 is not unsealed after 300 s"; kubectl -n "$NS" get pods; kubectl -n "$NS" describe pod openbao-0 | tail -20 || true; exit 1; }
             sleep 2
           done
-          kubectl -n "$NS" exec openbao-0 -c openbao -- bao status -format=json > "$RUNNER_TEMP/status.json"
+          kubectl -n "$NS" exec openbao-0 -c openbao -- bao status -address="$IN_POD_ADDR" -format=json > "$RUNNER_TEMP/status.json"
           jq -c '{type, initialized, sealed, t, n, recovery_seal_type, version}' "$RUNNER_TEMP/status.json"
           [ "$(jq -r '.type' "$RUNNER_TEMP/status.json")" = static ] || { echo "FAIL F1 seal type is not static"; exit 1; }
           [ "$(jq -r '.initialized' "$RUNNER_TEMP/status.json")" = true ] || { echo "FAIL F1 not initialised"; exit 1; }
           [ "$(jq -r '.n' "$RUNNER_TEMP/status.json")" = 0 ] || { echo "FAIL F1 recovery keys exist"; exit 1; }
           echo "PASS F1 sealed=false, initialized=true, type static, no recovery key"
+
+      - name: F1b the listener's certificate and both ports at the kit's default stage (SEC-330)
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          # The two roll stages serve 8202 over TLS and 8200 in plain HTTP;
+          # stage tls has no plain listener, and this check would need another
+          # shape for it.
+          case "$STAGE" in both-clients-plain|both-clients-tls) ;; *) echo "FAIL F1b slot 08's default stage is '$STAGE', not a roll stage this check knows"; exit 1 ;; esac
+          kubectl wait --for=condition=Ready --timeout=120s clusterissuer/openbao-listener-ca
+          kubectl -n "$NS" wait --for=condition=Ready --timeout=120s certificate/openbao-listener-tls
+          by=$(kubectl -n "$NS" get certificate openbao-listener-tls -o jsonpath='{.spec.issuerRef.kind}/{.spec.issuerRef.name}')
+          [ "$by" = ClusterIssuer/openbao-listener-ca ] || { echo "FAIL F1b certificate openbao-listener-tls names issuer $by"; exit 1; }
+          casecret=$(kubectl get clusterissuer openbao-listener-ca -o jsonpath='{.spec.ca.secretName}')
+          kubectl -n cert-manager get secret "$casecret" -o jsonpath='{.data.tls\.crt}' | base64 -d > "$RUNNER_TEMP/issuer-ca.crt"
+          kubectl -n "$NS" get secret openbao-listener-tls -o jsonpath='{.data.ca\.crt}' | base64 -d > "$RUNNER_TEMP/ca.crt"
+          kubectl -n "$NS" get secret openbao-listener-tls -o jsonpath='{.data.tls\.crt}' | base64 -d > "$RUNNER_TEMP/tls.crt"
+          cafp=$(openssl x509 -noout -fingerprint -sha256 -in "$RUNNER_TEMP/ca.crt")
+          [ "$cafp" = "$(openssl x509 -noout -fingerprint -sha256 -in "$RUNNER_TEMP/issuer-ca.crt")" ] || { echo "FAIL F1b ca.crt of openbao-listener-tls ($cafp) is not the CA of ClusterIssuer openbao-listener-ca (cert-manager/$casecret)"; exit 1; }
+          openssl verify -CAfile "$RUNNER_TEMP/ca.crt" "$RUNNER_TEMP/tls.crt"
+          sans=$(openssl x509 -noout -ext subjectAltName -in "$RUNNER_TEMP/tls.crt" | sed 1d | tr ',' '\n' | sed 's/^ *//')
+          for want in DNS:openbao.openbao.svc DNS:openbao.openbao.svc.cluster.local "IP Address:127.0.0.1"; do
+            printf '%s\n' "$sans" | grep -xF "$want" >/dev/null || { echo "FAIL F1b the certificate does not name $want; it names: $sans"; exit 1; }
+          done
+          pf() { kubectl -n "$NS" port-forward pod/openbao-0 "$PF_TLS_PORT:8202" "$PF_PORT:8200" >> "$RUNNER_TEMP/pf1b.log" 2>&1 & echo $! > "$RUNNER_TEMP/pf1b.pid"; }
+          trap 'kill "$(cat "$RUNNER_TEMP/pf1b.pid" 2>/dev/null)" 2>/dev/null || true' EXIT
+          pf
+          T="https://openbao.openbao.svc:$PF_TLS_PORT/v1/sys/health?standbyok=true"
+          R=(--resolve "openbao.openbao.svc:$PF_TLS_PORT:127.0.0.1" --cacert "$RUNNER_TEMP/ca.crt")
+          end=$(( $(date +%s) + 60 ))
+          until curl -s -o /dev/null "${R[@]}" "$T"; do
+            [ "$(date +%s)" -lt "$end" ] || { echo "FAIL F1b no verified TLS answer on 8202 in 60 s:"; curl -sS -o /dev/null "${R[@]}" "$T" || true; cat "$RUNNER_TEMP/pf1b.log"; exit 1; }
+            kill -0 "$(cat "$RUNNER_TEMP/pf1b.pid")" 2>/dev/null || { echo "port-forward exited, starting it again: $(tail -1 "$RUNNER_TEMP/pf1b.log")"; pf; }
+            sleep 0.5
+          done
+          code=$(curl -s -o /dev/null -w '%{http_code}' "${R[@]}" "$T")
+          [ "$code" = 200 ] || { echo "FAIL F1b https on 8202 answered $code, want 200"; exit 1; }
+          served=$( { openssl s_client -connect "127.0.0.1:$PF_TLS_PORT" -servername openbao.openbao.svc < /dev/null 2>/dev/null || true; } | openssl x509 -noout -fingerprint -sha256 2>/dev/null || true)
+          held=$(openssl x509 -noout -fingerprint -sha256 -in "$RUNNER_TEMP/tls.crt")
+          if [ -z "$served" ] || [ "$served" != "$held" ]; then echo "FAIL F1b 8202 serves '${served:-no certificate}', Secret openbao-listener-tls holds '$held'"; exit 1; fi
+          # Plain HTTP on the TLS port: Go's server answers 400, or the
+          # handshake fails and the connection closes (000). Never a page.
+          plain=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PF_TLS_PORT/v1/sys/health?standbyok=true" || true)
+          case "$plain" in 400|000) ;; *) echo "FAIL F1b plain HTTP on 8202 answered $plain, want a refusal (400 or no answer)"; exit 1 ;; esac
+          code=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$PF_PORT/v1/sys/health?standbyok=true")
+          [ "$code" = 200 ] || { echo "FAIL F1b plain HTTP on 8200 answered $code, want 200 at stage $STAGE"; exit 1; }
+          echo "PASS F1b stage $STAGE: certificate Ready from ClusterIssuer openbao-listener-ca, verified, names the service and 127.0.0.1; 8202 serves it (200 verified), refuses plain HTTP ($plain); 8200 plain answers 200"
 
       - name: F2 no unseal, root, trace or seed Secret; no Job
         timeout-minutes: 7
@@ -183,17 +312,21 @@ jobs:
           done
           # SEC-310: the bootstrap Job makes the SSH authority and is deleted as
           # soon as it finishes (ttlSecondsAfterFinished 0), failed or not: F7
-          # proves it succeeded. Any other Job fails at once.
+          # proves it succeeded. SEC-330: the Jobs CronJob openbao-listener-ca
+          # starts (matched by their owner, not by name) are the chart's own
+          # schedule and are left out. Any other Job fails at once.
           end=$(( $(date +%s) + 300 ))
           while :; do
-            jobs=$(kubectl -n "$NS" get job -o name)
+            jobs=$(kubectl -n "$NS" get job -o json | jq -r '.items[]
+              | select([.metadata.ownerReferences[]? | select(.kind == "CronJob" and .name == "openbao-listener-ca")] | length == 0)
+              | "job.batch/" + .metadata.name')
             [ -n "$jobs" ] || break
             other=$(printf '%s\n' "$jobs" | grep -vE '^job\.batch/openbao-pki-bootstrap-[0-9a-f]{10}$' || true)
             [ -z "$other" ] || { echo "FAIL F2 Jobs exist: $other"; exit 1; }
             [ "$(date +%s)" -lt "$end" ] || { echo "FAIL F2 the bootstrap Job is still there after 300 s: $jobs"; kubectl -n "$NS" logs "$jobs" --tail=20 || true; exit 1; }
             sleep 5
           done
-          echo "PASS F2 none of the four Secrets and no Job in namespace $NS"
+          echo "PASS F2 none of the four Secrets and no Job in namespace $NS but those of CronJob openbao-listener-ca"
 
       - name: F3 to F5 through a port-forward to openbao-0
         timeout-minutes: 6
@@ -215,7 +348,7 @@ jobs:
           rid=""
           for _ in $(seq 30); do
             rid=$(kubectl -n "$NS" logs openbao-0 -c openbao | jq -R -r --arg p "secret/data/$probe" \
-              'select(startswith("{")) | fromjson? | objects | select(.type == "response" and .request.path == $p) | .request.id' | head -1 || true)
+              'select(startswith("{")) | fromjson? | objects | select(.type == "response" and .request.path == $p) | .request.id' | sed -n 1p || true)
             [ -z "$rid" ] || break
             sleep 2
           done
@@ -235,7 +368,7 @@ jobs:
           done
           [ "$roots" = 1 ] || { echo "FAIL F4 $roots root tokens alive; only the test's inspector may be"; exit 1; }
           end=$(( $(date +%s) + 180 ))
-          until kubectl -n "$NS" logs deploy/openbao-config 2>/dev/null | grep -q 'converged ('; do
+          until kubectl -n "$NS" logs deploy/openbao-config 2>/dev/null | grep 'converged (' >/dev/null; do
             [ "$(date +%s)" -lt "$end" ] || { echo "FAIL F4 the reconciler did not converge"; kubectl -n "$NS" logs deploy/openbao-config --tail=30 || true; exit 1; }
             sleep 3
           done
@@ -256,7 +389,7 @@ jobs:
           t0=$(date +%s)
           kubectl -n "$NS" delete pod openbao-0 --wait=false
           until [ "$(kubectl -n "$NS" get pod openbao-0 -o jsonpath='{.metadata.uid}' 2>/dev/null)" != "$old" ] \
-            && [ "$(kubectl -n "$NS" exec openbao-0 -c openbao -- bao status -format=json 2>/dev/null | jq -r .sealed)" = false ]; do
+            && [ "$(kubectl -n "$NS" exec openbao-0 -c openbao -- bao status -address="$IN_POD_ADDR" -format=json 2>/dev/null | jq -r .sealed)" = false ]; do
             [ $(( $(date +%s) - t0 )) -le 60 ] || { echo "FAIL F6 openbao-0 is not unsealed 60 s after the delete"; kubectl -n "$NS" get pods; exit 1; }
             sleep 1
           done
@@ -376,3 +509,6 @@ jobs:
           kubectl -n "$NS" describe pod openbao-0 | tail -40 || true
           kubectl -n "$NS" logs openbao-0 -c openbao --tail=80 | grep -v '^{' || true
           kubectl -n "$NS" logs deploy/openbao-config --tail=40 || true
+          kubectl get certificate,certificaterequest,issuer,clusterissuer -A -o wide || true
+          kubectl -n cert-manager get pods -o wide || true
+          kubectl -n cert-manager logs deploy/cert-manager --tail=40 || true

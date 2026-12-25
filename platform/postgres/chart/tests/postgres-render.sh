@@ -31,6 +31,9 @@ set -euo pipefail
 # gating the bp-postgres helm-push (no 0.2.3/0.2.4 ever published). Absolute-izing
 # here makes every `$CHART_DIR/...` reference stable regardless of the cd.
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
+# The repository root, so that a read outside the chart is written from it and
+# the trigger-reads guard and the suite selection see it.
+REPO_ROOT="$(cd "$(dirname "$0")/../../../.." && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
@@ -123,7 +126,7 @@ echo "[render] Case 3b: #3283 — every reflected Secret in shared-data (push-so
 secret_ns_in_shared=$(es_where "$TMP/shared.yaml" '.metadata.namespace' shared-data)
 [ "$secret_ns_in_shared" -eq 4 ] || fail "#3283: expected 4 Secrets in shared-data (2 role + 2 hub), got $secret_ns_in_shared"
 # NO Secret may target the consumer namespaces directly — that is the bug.
-if grep -E '^  namespace: "?(gitea|harbor)"?$' "$TMP/shared.yaml" | grep -q .; then
+if grep -E '^  namespace: "?(gitea|harbor)"?$' "$TMP/shared.yaml" | grep . >/dev/null; then
   fail "#3283 REGRESSION: a Secret targets a consumer namespace (gitea/harbor) directly — re-introduces the deadlock"
 fi
 # Each hub Secret must carry the push-source annotations naming its
@@ -144,7 +147,9 @@ done
 # killed it live on hw130 — no retry for late sources; mirrors can't be
 # push sources). The hub now renders its data DIRECTLY; assert the
 # password is present and matches the role Secret's contract instead.
-grep -q 'reflector.v1.k8s.emberstack.com/reflects:' "$TMP/shared.yaml" \
+# A ConfigMap is left out: the OpenBao listener CA reaches a namespace as a
+# mirrored ConfigMap (SEC-330), never a Secret.
+yq 'select(.kind != "ConfigMap")' "$TMP/shared.yaml" | grep 'reflector.v1.k8s.emberstack.com/reflects:' >/dev/null \
   && fail "#3285 REGRESSION: a reflects: pull annotation re-appeared — that pattern is dead (see role-secrets.yaml header)"
 # SEC-231: the password is the owner's value from the store, the same in every
 # copy: each Secret's template writes it, and each hub reads its owner's key.
@@ -227,7 +232,7 @@ if grep -q 'topologyKey: topology.kubernetes.io/region' "$TMP/ahs.yaml"; then
   fail "ahs primary leaked the old stretched-cluster topologyKey antiAffinity (hw126 fallacy)"
 fi
 # Database CR + role still render on the primary side.
-grep -cE '^kind: Database$' "$TMP/ahs.yaml" | grep -q '^1$' || fail "ahs primary expected 1 Database CR"
+grep -cE '^kind: Database$' "$TMP/ahs.yaml" | grep '^1$' >/dev/null || fail "ahs primary expected 1 Database CR"
 # NetworkPolicy carve-out renders (replication path + own-cluster + operator).
 grep -q 'allow-replication-to-primary' "$TMP/ahs.yaml" || fail "ahs primary missing replication NetworkPolicy"
 
@@ -1072,9 +1077,9 @@ if grep -qE '^  placement: active-hotstandby$' "$TMP/ahs-appcr.yaml"; then
   fail "#3375 REGRESSION: Application CR re-introduced the banned 'active-hotstandby' placement spelling"
 fi
 # (b) blueprint.yaml placementSchema.modes — canonical 4-mode set, no legacy.
-BP_YAML="$CHART_DIR/../blueprint.yaml"
+BP_YAML="$REPO_ROOT/platform/postgres/blueprint.yaml"
 [ -f "$BP_YAML" ] || fail "#3375: blueprint.yaml not found at $BP_YAML"
-modes_line=$(grep -E '^[[:space:]]*modes:[[:space:]]*\[' "$BP_YAML" | head -1)
+modes_line=$(grep -E '^[[:space:]]*modes:[[:space:]]*\[' "$BP_YAML" | sed -n 1p)
 [ -n "$modes_line" ] || fail "#3375: placementSchema.modes line not found in blueprint.yaml"
 for canon in singleton active-active active-hot-standby active-passive; do
   grep -qw "$canon" <<<"$modes_line" \
@@ -1087,7 +1092,7 @@ fi
 if grep -qE '\bactive-hotstandby\b' <<<"$modes_line"; then
   fail "#3375 REGRESSION: placementSchema.modes lists the banned 'active-hotstandby' (use canonical 'active-hot-standby')"
 fi
-default_line=$(grep -E '^[[:space:]]*default:[[:space:]]' "$BP_YAML" | head -1)
+default_line=$(grep -E '^[[:space:]]*default:[[:space:]]' "$BP_YAML" | sed -n 1p)
 if grep -qE '\bsingle-region\b' <<<"$default_line"; then
   fail "#3375 REGRESSION: placementSchema.default is the banned 'single-region' (use canonical 'singleton')"
 fi
@@ -1471,11 +1476,11 @@ echo "  PASS (3 renders: a Cluster each, no promoter / failback / readiness prob
 
 # ── Case 20d: #5623 — the promoted VALUE drives replica.enabled (both directions) ─
 echo "[render] Case 20d: #5623 replica.enabled follows topology.promoted (default replica, promoted->primary)"
-awk '/^kind: Cluster$/{c=1} c&&/^  name: shared-pg-replica$/{r=1} r&&/^    enabled: /{print; exit}' "$TMP/drpair-replica.yaml" | grep -q 'enabled: true' \
+awk '/^kind: Cluster$/{c=1} c&&/^  name: shared-pg-replica$/{r=1} r&&/^    enabled: /{print; exit}' "$TMP/drpair-replica.yaml" | grep 'enabled: true' >/dev/null \
   || fail "#5623 default (promoted absent/false) replica half must render replica.enabled: true"
 helm template shared-pg . -f "$TMP/drpair-replica.values.yaml" --set topology.promoted=true \
   --namespace shared-data --api-versions postgresql.cnpg.io/v1 > "$TMP/prom-promoted.yaml" 2>&1 || fail "#5623 promoted render errored"
-awk '/^kind: Cluster$/{c=1} c&&/^  name: shared-pg-replica$/{r=1} r&&/^    enabled: /{print; exit}' "$TMP/prom-promoted.yaml" | grep -q 'enabled: false' \
+awk '/^kind: Cluster$/{c=1} c&&/^  name: shared-pg-replica$/{r=1} r&&/^    enabled: /{print; exit}' "$TMP/prom-promoted.yaml" | grep 'enabled: false' >/dev/null \
   || fail "#5623 topology.promoted=true must render replica.enabled: false (CNPG promotes the survivor)"
 echo "  PASS (promoted:false -> replica.enabled:true; promoted:true -> replica.enabled:false)"
 
@@ -1576,9 +1581,9 @@ done
 # would turn the LEGITIMATE pre-sync window into an infinite install-remediation
 # loop on every fresh 2-region prov — trading a silent wedge for a self-inflicted
 # outage. The probe may only report that the loop is alive.
-awk '/readinessProbe:/{f=1} f&&/command:/{print; exit}' "$TMP/sentinel-replica.yaml" | grep -q 'test -f /tmp/alive' \
+awk '/readinessProbe:/{f=1} f&&/command:/{print; exit}' "$TMP/sentinel-replica.yaml" | grep 'test -f /tmp/alive' >/dev/null \
   || fail "#6114 readiness probe must test only loop liveness (test -f /tmp/alive)"
-if awk '/readinessProbe:/{f=1} f&&/command:/{print; exit}' "$TMP/sentinel-replica.yaml" | grep -qE 'get secret|EXPECTED_SECRETS'; then
+if awk '/readinessProbe:/{f=1} f&&/command:/{print; exit}' "$TMP/sentinel-replica.yaml" | grep -E 'get secret|EXPECTED_SECRETS' >/dev/null; then
   fail "#6114 readiness probe gates on Secret presence — with install.remediation.retries:-1 that is an INFINITE install-remediation loop, not a guard"
 fi
 
@@ -1630,7 +1635,7 @@ grep -q 'policy.cilium.io/enforced: "true"' "$TMP/sentinel-replica.yaml" \
   || fail "#6114 sentinel Pod template lacks policy.cilium.io/enforced — kyverno cilium-l7-mtls (Enforce) DENIES it at admission (#3238)"
 grep -q 'runAsUser: 65534' "$TMP/sentinel-replica.yaml" \
   || fail "#6114 sentinel must run as 65534, the non-root UID of this alpine/k8s image"
-awk '/name: HOME/{getline; print; exit}' "$TMP/sentinel-replica.yaml" | grep -q '/tmp' \
+awk '/name: HOME/{getline; print; exit}' "$TMP/sentinel-replica.yaml" | grep '/tmp' >/dev/null \
   || fail "#6114 sentinel needs HOME=/tmp — kubectl writes its cache under \$HOME and the rootfs is read-only"
 grep -q '"/bin/bash"' "$TMP/sentinel-replica.yaml" \
   && fail "#6114 sentinel invokes /bin/bash, but alpine/k8s is Alpine — use /bin/sh"
@@ -1715,7 +1720,7 @@ echo "  PASS (-replica-mesh published rw on the replica side + stubbed on the pr
 echo "[render] Case 21c: #6149 topology.demoted renders the REJOIN shape (replica of region-B)"
 helm template shared-pg . -f "$TMP/failback.values.yaml" --set topology.demoted=true \
   --namespace shared-data --api-versions postgresql.cnpg.io/v1 > "$TMP/failback-demoted.yaml" 2>&1 || fail "#6149 demoted render errored"
-awk '/^kind: Cluster$/{c=1} c&&/^  name: shared-pg$/{r=1} r&&/^    enabled: /{print; exit}' "$TMP/failback-demoted.yaml" | grep -q 'enabled: true' \
+awk '/^kind: Cluster$/{c=1} c&&/^  name: shared-pg$/{r=1} r&&/^    enabled: /{print; exit}' "$TMP/failback-demoted.yaml" | grep 'enabled: true' >/dev/null \
   || fail "#6149 topology.demoted=true must render replica.enabled: true on the primary Cluster (the region-A rejoin)"
 grep -q 'pg_basebackup:' "$TMP/failback-demoted.yaml" \
   || fail "#6149 the demoted shape must bootstrap by pg_basebackup — a TL-N line cannot follow a TL-M source, so the stale timeline has to be discarded"
@@ -2371,7 +2376,7 @@ helm template org-pg . --namespace acme --set instance.name=org-pg --set instanc
   --api-versions postgresql.cnpg.io/v1 --set openova.topology.mode=active-hot-standby \
   --set openova.topology.self=$A23 --set openova.topology.primary=$A23 --set "openova.topology.peers={$B23}" > "$TMP/c23-org-contract.yaml"
 cmp -s "$TMP/c23-org-nocontract.yaml" "$TMP/c23-org-contract.yaml" || {
-  diff "$TMP/c23-org-nocontract.yaml" "$TMP/c23-org-contract.yaml" | head -20 >&2
+  diff "$TMP/c23-org-nocontract.yaml" "$TMP/c23-org-contract.yaml" | sed -n '1,20p' >&2
   echo "FAIL: Case 23 a contract without member pins changed the render." >&2; exit 1; }
 python3 - "$TMP" "$A23" "$B23" <<'PYEOF' || { echo "FAIL: Case 23 contract assertions failed." >&2; exit 1; }
 import sys, yaml

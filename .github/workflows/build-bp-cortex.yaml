@@ -28,6 +28,7 @@ on:
       - 'products/cortex/go.sum'
       - 'products/cortex/Containerfile'
       - '.github/workflows/build-bp-cortex.yaml'
+      - 'products/cortex/**'
   workflow_dispatch:
 
 env:
@@ -59,7 +60,7 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: products/cortex/go.mod
-          cache-dependency-path: products/cortex/go.sum
+          cache: false
 
       - name: Unit tests
         working-directory: products/cortex

@@ -40,8 +40,8 @@ grep -q 'refresh_kc_credentials() {' <<<"$RENDER" \
 SCRIPT="$(awk '/refresh_kc_credentials$/{print "CALL"} /mint_kc_token \|\| \{ warn "skipping tick/{print "MINT"}' <<<"$RENDER")"
 # The first non-definition occurrence must be the bare call, and it must
 # precede the loop's mint_kc_token guard.
-CALL_LINE="$(grep -n '^      refresh_kc_credentials$' <<<"$RENDER" | head -1 | cut -d: -f1)"
-MINT_LINE="$(grep -n 'mint_kc_token || { warn "skipping tick' <<<"$RENDER" | head -1 | cut -d: -f1)"
+CALL_LINE="$(grep -n '^      refresh_kc_credentials$' <<<"$RENDER" | sed -n 1p | cut -d: -f1)"
+MINT_LINE="$(grep -n 'mint_kc_token || { warn "skipping tick' <<<"$RENDER" | sed -n 1p | cut -d: -f1)"
 [ -n "$CALL_LINE" ] || fail "refresh_kc_credentials is never CALLED in the loop"
 [ -n "$MINT_LINE" ] || fail "mint_kc_token loop guard not found"
 [ "$CALL_LINE" -lt "$MINT_LINE" ] \
@@ -61,9 +61,9 @@ fi
 #    its own namespace there, and carries no secretKeyRef; the ClusterRole
 #    grants no Secret right.
 DEPLOY="$(helm template sso-bridge "$CHART_DIR" --set enabled=true --show-only templates/deployment.yaml)"
-grep -A1 'name: KC_SA_CREDENTIAL_FILE' <<<"$DEPLOY" | grep -qF 'value: /var/run/secrets/catalyst-api-server/client-secret' \
+grep -A1 'name: KC_SA_CREDENTIAL_FILE' <<<"$DEPLOY" | grep -F 'value: /var/run/secrets/catalyst-api-server/client-secret' >/dev/null \
   || fail "KC_SA_CREDENTIAL_FILE does not name the mounted catalyst-api-server file"
-grep -A1 'name: KC_MASTER_CREDENTIAL_FILE' <<<"$DEPLOY" | grep -qF 'value: /var/run/secrets/keycloak-admin/password' \
+grep -A1 'name: KC_MASTER_CREDENTIAL_FILE' <<<"$DEPLOY" | grep -F 'value: /var/run/secrets/keycloak-admin/password' >/dev/null \
   || fail "KC_MASTER_CREDENTIAL_FILE does not name the mounted keycloak-admin file"
 for s in catalyst-api-server keycloak-admin; do
   # The mount path of the volume made from Secret ${s}, paired by volume name.

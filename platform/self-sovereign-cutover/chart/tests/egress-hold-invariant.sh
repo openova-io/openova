@@ -172,8 +172,8 @@ extract_block "${TMP}/render.yaml" 'if [ -f /work/egress-deny.yaml ]; then' "${T
   fail "could not extract the region-A apply block from the render"; echo "RESULT: FAIL (${FAILURES})"; exit 1
 }
 if grep -q 'kubectl delete ciliumclusterwidenetworkpolicy cutover-egress-block --ignore-not-found=true' "${TMP}/apply.sh" \
-   && [ "$(grep -n 'kubectl delete ciliumclusterwidenetworkpolicy' "${TMP}/apply.sh" | head -1 | cut -d: -f1)" \
-        -lt "$(grep -n 'kubectl apply -f /work/egress-deny.yaml' "${TMP}/apply.sh" | head -1 | cut -d: -f1)" ]; then
+   && [ "$(grep -n 'kubectl delete ciliumclusterwidenetworkpolicy' "${TMP}/apply.sh" | sed -n 1p | cut -d: -f1)" \
+        -lt "$(grep -n 'kubectl apply -f /work/egress-deny.yaml' "${TMP}/apply.sh" | sed -n 1p | cut -d: -f1)" ]; then
   pass "region-A leg deletes a stale cutover-egress-block BEFORE applying"
 else
   fail "region-A leg applies without deleting first — a leaked hold turns the apply into a PATCH (#6309)"

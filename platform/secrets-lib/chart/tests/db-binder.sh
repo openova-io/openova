@@ -19,6 +19,12 @@
 #       API token and the cluster CA, the roles ConfigMap and its script;
 #   B4  the Job's name moves when an entry changes and stays when nothing
 #       does; with no entry nothing renders;
+#   B5  on a cluster with Cilium the rule that lets the OpenBao server pods
+#       reach this Cluster's instances on 5432 renders beside the Job, with
+#       exactly the text below (a default deny is never started by it);
+#       without the API, or with no entry, it does not render;
+#   B6  the Job never gives up (restartPolicy OnFailure, the largest
+#       backoffLimit): nothing else would run it again;
 #   F1-F14 each refused input fails the render with its message.
 #
 # Then the Job's script runs (sh, as the image runs it) with stand-ins for
@@ -93,7 +99,8 @@ else fail "B2 identity: '$sa' rules '$rules' binding '$bind'"; fi
 JOBSEL='select(.kind == "Job") | .spec.template.spec'
 job="$(one "$TMP/r.yaml" 'select(.kind == "Job") | .metadata.name')"
 env="$(one "$TMP/r.yaml" "$JOBSEL"' | .containers[0].env[] | .name + "=" + .value')"
-want_env='BAO_ADDR=http://openbao.openbao.svc.cluster.local:8200
+want_env='BAO_ADDR=https://openbao.openbao.svc.cluster.local:8202
+BAO_CACERT=/etc/openbao-listener/ca.crt
 BAO_K8S_AUTH_PATH=kubernetes
 BAO_ROLE=db-binder
 JWT_FILE=/var/run/secrets/openova-db-bind/jwt
@@ -106,12 +113,12 @@ WORK_DIR=/work
 HOME=/work
 KUBECACHEDIR=/cache'
 spec="$(one "$TMP/r.yaml" "$JOBSEL"' | .serviceAccountName + " " + (.automountServiceAccountToken | tostring) + " " + .containers[0].image')"
-vols="$(one "$TMP/r.yaml" "$JOBSEL"' | [.volumes[] | .name + ":" + (.emptyDir.medium // .emptyDir.sizeLimit // .configMap.name // ([.projected.sources[] | (.serviceAccountToken.audience // "api") + "/" + (.serviceAccountToken.path // .configMap.name)] | join(",")))] | join(" ")')"
+vols="$(one "$TMP/r.yaml" "$JOBSEL"' | [.volumes[] | .name + ":" + (.emptyDir.medium // .emptyDir.sizeLimit // .configMap.name // .secret.secretName // ([.projected.sources[] | (.serviceAccountToken.audience // "api") + "/" + (.serviceAccountToken.path // .configMap.name)] | join(",")))] | join(" ")')"
 scm="$(one "$TMP/r.yaml" 'select(.kind == "ConfigMap" and .metadata.name == "'"$job"'") | .data | keys | join(",")')"
 bad_env="$(printf '%s\n' "$env" | cut -d= -f1 | grep -E 'PASSWORD|TOKEN|KEY|SECRET' || true)"
 if grep -q -x -E 'openbao-db-bind-[0-9a-f]{10}' <<<"$job" && [ "$env" = "$want_env" ] && [ -z "$bad_env" ] \
   && [ "$spec" = "fx-openbao-db-binder false harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" ] \
-  && [ "$vols" = "script:$job roles:wordpress-db-openbao-db-roles jwt:openbao/jwt kube:api/token,api/kube-root-ca.crt work:Memory cache:64Mi" ] \
+  && [ "$vols" = "script:$job roles:wordpress-db-openbao-db-roles jwt:openbao/jwt kube:api/token,api/kube-root-ca.crt work:Memory cache:64Mi openbao-ca:wordpress-db-openbao-db-ca" ] \
   && [ "$scm" = "bind.sh" ]; then
   pass "B3 Job $job: its identity, image, environment, tokens, roles and script"
 else fail "B3 Job '$job': spec '$spec' volumes '$vols' script keys '$scm' env names refused '$bad_env' env: $(printf '%s ' $env)"; fi
@@ -125,6 +132,25 @@ j3="$(one "$TMP/r3.yaml" 'select(.kind == "Job") | .metadata.name')"
 if [ -n "$j2" ] && [ "$j2" != "$job" ] && [ "$j3" = "$job" ] && [ "$(grep -c '^kind:' "$TMP/r4.yaml" || true)" = 0 ]; then
   pass "B4 a changed entry renames the Job ($job -> $j2), an unchanged render keeps it, no entry renders nothing"
 else fail "B4 Job names '$job' '$j2' '$j3'; objects with no entry: $(grep -c '^kind:' "$TMP/r4.yaml" || true)"; fi
+
+# B5
+CILIUM=(--api-versions cilium.io/v2)
+render "${CILIUM[@]}" > "$TMP/r5.yaml"
+render "${CILIUM[@]}" --set 'static=null' --set 'dynamic=null' > "$TMP/r6.yaml"
+render "${CILIUM[@]}" --set openova.secrets.openbaoNamespace=store > "$TMP/r7.yaml"
+RULESEL='select(.kind == "CiliumNetworkPolicy")'
+rule="$(one "$TMP/r5.yaml" "$RULESEL"' | .metadata.namespace + "/" + .metadata.name + " " + (.spec | del(.description) | tojson)' | tr -d ' \n')"
+want_rule='acme/wordpress-db-openbao-db-engine{"endpointSelector":{"matchLabels":{"cnpg.io/cluster":"wordpress-db"}},"enableDefaultDeny":{"ingress":false},"ingress":[{"fromEndpoints":[{"matchLabels":{"k8s:io.kubernetes.pod.namespace":"openbao","app.kubernetes.io/name":"openbao","component":"server"}}],"toPorts":[{"ports":[{"port":"5432","protocol":"TCP"}]}]}]}'
+rule_ns="$(one "$TMP/r7.yaml" "$RULESEL"' | .spec.ingress[0].fromEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"]')"
+if [ "$rule" = "$want_rule" ] && [ "$rule_ns" = store ] && ! grep -q 'kind: CiliumNetworkPolicy' "$TMP/r.yaml" \
+  && ! grep -q '^kind:' "$TMP/r6.yaml"; then
+  pass "B5 the rule for the OpenBao server pods on 5432 renders beside the Job, for this Cluster's instances only"
+else fail "B5 rule: '$rule' namespace setting: '$rule_ns' without the API: $(grep -c 'kind: CiliumNetworkPolicy' "$TMP/r.yaml" || true) with no entry: $(grep -c '^kind:' "$TMP/r6.yaml" || true)"; fi
+
+# B6
+retry="$(one "$TMP/r.yaml" 'select(.kind == "Job") | .spec.template.spec.restartPolicy + " " + (.spec.backoffLimit | tostring)')"
+if [ "$retry" = "OnFailure 2147483647" ]; then pass "B6 the Job runs again until it succeeds ($retry)"
+else fail "B6 the Job gives up: '$retry'"; fi
 
 # F1-F14
 refuse() {  # $1 label $2 message, rest: helm flags
@@ -181,18 +207,20 @@ cat > "$TMP/bin/curl" <<'EOF'
 # curl stand-in: OpenBao. Logs the arguments, the method and path of every
 # call, and keeps the body of each path.
 printf 'curl %s\n' "$*" >> "$FAKE/args"
-m=GET; url=""; data=""; w=""; hdr=""
+m=GET; url=""; data=""; w=""; hdr=""; ca=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -X) m="$2"; shift 2 ;;
     -H) hdr="$2"; shift 2 ;;
     --data-binary) data="$2"; shift 2 ;;
     -w) w="$2"; shift 2 ;;
+    --cacert) ca="$2"; shift 2 ;;
     --max-time|--retry) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
 done
+[ -n "$ca" ] && [ "$ca" = "${BAO_CACERT:-}" ] || url="no-cacert"
 path="${url#http://bao.test:8200/v1/}"
 body=""
 case "$data" in @-|@/dev/stdin) body="$(cat)" ;; @*) body="$(cat "${data#@}")" ;; esac
@@ -219,7 +247,7 @@ run() {  # $1 case directory, rest: VAR=value of the case; the exit code, the lo
   rm -rf "$d"; mkdir -p "$d/work" "$d/kube"
   printf 'jwt-of-the-binder' > "$d/jwt"; printf 'api-of-the-binder' > "$d/kube/token"; printf 'ca' > "$d/kube/ca.crt"
   local rc=0
-  env -i PATH="$TMP/bin:$PATH" FAKE="$d" BAO_ADDR=http://bao.test:8200 BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=db-binder \
+  env -i PATH="$TMP/bin:$PATH" FAKE="$d" BAO_ADDR=http://bao.test:8200 BAO_CACERT=/etc/openbao-listener/ca.crt BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=db-binder \
     JWT_FILE="$d/jwt" KUBE_API=https://kubernetes.default.svc KUBE_DIR="$d/kube" DB_NAMESPACE=acme DB_CLUSTER=wordpress-db \
     ROLES_DIR="$TMP/roles" WORK_DIR="$d/work" HOME="$d/work" "$@" sh "$TMP/bind.sh" > "$d/log" 2>&1 || rc=$?
   echo "$rc"
@@ -285,7 +313,7 @@ if [ "$rc" = 0 ] && diff -u "$TMP/calls.want" "$D/calls" > "$TMP/calls.diff" \
   && [ "$dy" = "$want_dy" ] && [ -z "$leak" ] && ! grep -q -i -E 'REASSIGN|DROP OWNED' "$D/body.db_roles_acme.reports.wordpress.ro"; then
   pass "S1 probe, login, rights, setup step, connection, static role, dynamic role, revocation; the password of 40 is only in the setup step and the connection"
 else
-  fail "S1 exit $rc, password of ${#pw}, leaks in '$leak'; $(cat "$TMP/calls.diff" "$TMP/setup.diff" 2>/dev/null | head -n 30 | tr '\n' '|') cfg $cfg static $st dynamic $dy log: $(tail -n 3 "$D/log" | tr '\n' '|')"
+  fail "S1 exit $rc, password of ${#pw}, leaks in '$leak'; $(cat "$TMP/calls.diff" "$TMP/setup.diff" 2>/dev/null | sed -n '1,30p' | tr '\n' '|') cfg $cfg static $st dynamic $dy log: $(tail -n 3 "$D/log" | tr '\n' '|')"
 fi
 
 # S2

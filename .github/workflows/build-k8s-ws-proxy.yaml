@@ -62,8 +62,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-          cache-dependency-path: |
-            core/cmd/k8s-ws-proxy/go.sum
+          cache: false
 
       - name: Run unit tests — k8s-ws-proxy
         working-directory: core/cmd/k8s-ws-proxy

@@ -3,10 +3,10 @@ kind: Blueprint
 metadata:
   name: bp-kyverno-policies
 spec:
-  version: 1.0.93
+  version: 1.0.95
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   card:
     title: Kyverno Policy Library
     summary: The Sovereign's curated Kyverno ClusterPolicy set — image-signature enforcement, namespace guardrails, and resource-hygiene rules applied at admission time.

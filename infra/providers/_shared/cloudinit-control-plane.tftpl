@@ -1,4 +1,5 @@
 #cloud-config
+%{ if node_content_version == "" ~}
 # Catalyst Sovereign control-plane bootstrap — CLOUD-AGNOSTIC (#3145).
 #
 # Sovereign: ${sovereign_fqdn}
@@ -46,13 +47,11 @@
 # ─────────────────────────────────────────────────────────────────────────────
 
 package_update: true
-package_upgrade: false
 packages:
   - curl
   - iptables
   - jq
   - ca-certificates
-  - git
 %{ if enable_fail2ban ~}
   - fail2ban
 %{ endif ~}
@@ -65,7 +64,6 @@ write_files:
   # Kernel inotify limits — Flux + bao init churn watches; bump so future
   # blueprints never hit "too many open files".
   - path: /etc/sysctl.d/99-catalyst-inotify.conf
-    permissions: '0644'
     content: |
       fs.inotify.max_user_instances = 8192
       fs.inotify.max_user_watches = 1048576
@@ -105,7 +103,6 @@ write_files:
   # address pinned in /etc/hosts (SOV-152 removed the GitHub host pins).
   # Huawei-gated → the byte-tight Hetzner render stays byte-identical.
   - path: /etc/sysctl.d/99-catalyst-disable-ipv6.conf
-    permissions: '0644'
     content: |
       net.ipv6.conf.all.disable_ipv6 = 1
       net.ipv6.conf.default.disable_ipv6 = 1
@@ -116,7 +113,6 @@ write_files:
   # The operator's only valid path in is the cloud-project SSH key injected
   # via cloud-init authorized_keys. Password auth + root password login off.
   - path: /etc/ssh/sshd_config.d/99-catalyst-hardening.conf
-    permissions: '0644'
     content: |
       # Managed by Catalyst Sovereign cloud-init — do not edit by hand.
       PasswordAuthentication no
@@ -139,7 +135,6 @@ write_files:
 %{ if enable_fail2ban ~}
   # ── fail2ban: sshd jail (defence-in-depth) ────────────────────────────
   - path: /etc/fail2ban/jail.d/catalyst-sshd.local
-    permissions: '0644'
     content: |
       [sshd]
       enabled = true
@@ -157,17 +152,17 @@ write_files:
   # origin second, and the wildcard "*" with this region's registry alone.
   # k3s reads this at start to configure containerd.
   #
-  # CLD-185: this file and two more below (the cloud-credentials Secret and
-  # the Crossplane provider) travel packed:
-  # `encoding: gz+b64`, the text gzipped and base64-encoded in the template.
-  # cloud-init writes the decoded text, the same bytes the plain file had, so
-  # the Hetzner render stays under its user_data cap. A provider-injected
-  # body loses its comment lines before packing, as the modules strip them
-  # from the plain render, and ends with one newline, as the plain block did.
+  # SOV-153: every entry of this list is written plain, as a YAML literal
+  # block; none is packed (gzipped and base64-encoded). A provider-injected
+  # body is indented six spaces with its trailing newlines cut, so the block
+  # ends with one newline (YAML clip chomping), and the modules strip its
+  # comment lines with those of the whole render. The node gets the same
+  # bytes the packed entries gave; the golden file hashes in
+  # infra/providers/_shared/tests prove it.
   - path: /etc/rancher/k3s/registries.yaml
     permissions: '0600'
-    encoding: gz+b64
-    content: ${base64gzip(format("%s\n", chomp(replace(registry_mirror_yaml, "/(?m)^[ ]*#( |$).*\n/", ""))))}
+    content: |
+      ${indent(6, chomp(registry_mirror_yaml))}
 
   # ── etcd snapshots to the Sovereign's bucket (FND-182, ADR-0036 B1, B3) ─
   # k3s reads every file of /etc/rancher/k3s/config.yaml.d at start, each key
@@ -180,6 +175,32 @@ write_files:
   # is cut off; http:// turns on etcd-s3-insecure. A bucket that cannot be
   # reached does not stop k3s: it builds its S3 client in the background, and
   # a failed upload keeps the snapshot on the server's disk.
+%{ else ~}
+# Control-plane first boot, IMAGE form (node_content_version set). The machine
+# image carries every first-boot step as one program, sovereign-ops firstboot,
+# so this user data carries only the values of this installation, the files
+# that hold its secrets, the content version and one call of the program. The
+# program compares the version it is called with against the image's own
+# version file and stops before k3s on a mismatch. Nothing here is compressed,
+# encoded beyond the staged seal files, or fetched. The per-cloud shell helpers
+# of the pack stay values of the pack and reach the program through its values
+# file. The files both forms write alike (the object-storage file, the seed,
+# the cloud credentials, the Crossplane provider document, the seal key files
+# and the seal profile) are the entries after this fork: the template holds
+# each once, in the order of the shell form, and the blank line and comment
+# before each belong to the shell form alone. The join file is the shell
+# form's alone: the program renders it from k3s_agent_token in the values. The
+# image form adds its companion file oci_fetch and its values file after them.
+# The image form writes every file the program places into one staging folder,
+# /var/lib/node-firstboot, which is the same on every cloud; the program moves
+# each to its final path and mode. The object-storage file goes straight to
+# the k3s folder, and the seal key files to /run/node-firstboot/seal, under
+# /run so that the key stays in memory as in the shell form; the program
+# installs them where the values file's seal_files says and empties that
+# folder (the size guard allows the encoded key files in the two seal stage
+# folders alone).
+write_files:
+%{ endif ~}
   - path: /etc/rancher/k3s/config.yaml.d/etcd-s3.yaml
     permissions: '0600'
     content: |
@@ -195,6 +216,7 @@ write_files:
       etcd-s3-folder: ${jsonencode("etcd/${region_canonical_label}")}
       etcd-s3-access-key: ${jsonencode(object_storage_access_key)}
       etcd-s3-secret-key: ${jsonencode(object_storage_secret_key)}
+%{ if node_content_version == "" ~}
 
   # ── flux-system/bootstrap-seed: the raw values of the bootstrap Secrets ──
   # SEC-153: one KEY=value line per value, the value base64-encoded so that
@@ -214,7 +236,7 @@ write_files:
   # SEC-154: GHCR_PULL_DOCKERCONFIGJSON is the whole .dockerconfigjson, one value
   # under one name; the five OBJECT_STORAGE_* values fill the ten keys of
   # object-storage. cloud-credentials is not in the seed: its manifest is the
-  # packed file below, as before.
+  # file below, as before.
   # SEC-060: KEYCLOAK_CLIENT_SECRET_SALT, the salt of the derived Keycloak
   # client secrets, is rendered into no Secret: the HelmReleases of kit slots 09
   # and 13 read that key of the seed with valuesFrom (optional: a Sovereign
@@ -224,10 +246,22 @@ write_files:
   # into OpenBao for the meter.
   - path: /var/lib/catalyst/bootstrap-seed.env
     permissions: '0600'
+%{ else ~}
+  # Each staged file has its path written whole, with its own mode on the next
+  # line: the program's staging test reads today's mode of each path from here.
+  # With parent_defaults_from_image the seed carries no
+  # GHCR_PULL_DOCKERCONFIGJSON: the pull account's name is the parent's
+  # constant, read from the image's defaults; only its token, the part that
+  # differs per installation, is in the values file (ghcr_pull_token).
+  - path: /var/lib/node-firstboot/bootstrap-seed.env
+    permissions: '0600'
+%{ endif ~}
     content: |
       HARBOR_ROBOT_TOKEN=${base64encode(harbor_robot_token)}
       HANDOVER_JWT_PUBLIC_KEY=${base64encode(handover_jwt_public_key)}
+%{ if !(node_content_version != "" && parent_defaults_from_image) ~}
       GHCR_PULL_DOCKERCONFIGJSON=${base64encode(jsonencode({ auths = { "ghcr.io" = { username = ghcr_pull_username, password = ghcr_pull_token, auth = ghcr_pull_auth_b64 } } }))}
+%{ endif ~}
       OBJECT_STORAGE_ENDPOINT=${base64encode(object_storage_endpoint)}
       OBJECT_STORAGE_REGION=${base64encode(object_storage_region)}
       OBJECT_STORAGE_BUCKET=${base64encode(object_storage_bucket_name)}
@@ -235,22 +269,28 @@ write_files:
       OBJECT_STORAGE_SECRET_KEY=${base64encode(object_storage_secret_key)}
       KEYCLOAK_CLIENT_SECRET_SALT=${base64encode(keycloak_client_secret_salt)}
       MODEL_UPSTREAM_KEY=${base64encode(model_upstream_key)}
+%{ if node_content_version == "" ~}
 
   # ── flux-system/cloud-credentials Secret — PROVIDER-INJECTED ──────────
   # Vendor-agnostic name (#425). Body composed per-provider in main.tf:
   #   Hetzner → hcloud-token (+ autoscaler hcloud-* keys).
   #   Huawei  → huawei-ak / huawei-sk / huawei-project-id / huawei-region.
-  # Crossplane Provider + any Day-2 controller reads these keys.
+  # Bring-up kit slots 50, 55, 55a-c read them; class K.
   - path: /var/lib/catalyst/cloud-credentials-secret.yaml
     permissions: '0600'
-    encoding: gz+b64
-    content: ${base64gzip(format("%s\n", chomp(replace(cloud_credentials_secret_yaml, "/(?m)^[ ]*#( |$).*\n/", ""))))}
+%{ else ~}
+  - path: /var/lib/node-firstboot/cloud-credentials-secret.yaml
+    permissions: '0600'
+%{ endif ~}
+    content: |
+      ${indent(6, chomp(cloud_credentials_secret_yaml))}
+%{ if node_content_version == "" ~}
 
   # ── catalyst-infra/k3s-join: the join token of the day-2 node pools ───
   # CLD-173: Secret catalyst-infra/k3s-join, key token, holds this region's
   # agent token (SEC-020), the token its node pools join with. A unit
   # Workspace takes a sensitive variable only from a Secret key: register
-  # entry k3s-join (class T, removal SEC-198). The token never leaves this
+  # entry k3s-join (class K, kept). The token never leaves this
   # region. The file also declares Namespace catalyst-infra, which kit slot 64
   # declares again: first boot runs before Flux. Applied server-side with the
   # bootstrap Secrets below, so no value lands in an annotation, and shredded
@@ -262,15 +302,22 @@ write_files:
       ---
       {apiVersion: v1, kind: Secret, metadata: {name: k3s-join, namespace: catalyst-infra}, data: {token: ${base64encode(k3s_agent_token)}}}
 
+%{ endif ~}
 %{ if crossplane_provider_yaml != "" ~}
   # ── Crossplane Provider + ProviderConfig — PROVIDER-INJECTED ──────────
   # Applied (best-effort) after Flux brings up bp-crossplane core CRDs.
   # Empty string on providers without a Crossplane provider package yet.
+%{ if node_content_version == "" ~}
   - path: /var/lib/catalyst/crossplane-provider.yaml
     permissions: '0644'
-    encoding: gz+b64
-    content: ${base64gzip(format("%s\n", chomp(replace(crossplane_provider_yaml, "/(?m)^[ ]*#( |$).*\n/", ""))))}
+%{ else ~}
+  - path: /var/lib/node-firstboot/crossplane-provider.yaml
+    permissions: '0644'
 %{ endif ~}
+    content: |
+      ${indent(6, chomp(crossplane_provider_yaml))}
+%{ endif ~}
+%{ if node_content_version == "" ~}
 
   # ── OpenBao seal: key files and seal profile (contract C8, SEC-152) ───
   # docs/contracts/c8-seal-provider.md, actions 1 and 4. The four inputs
@@ -281,16 +328,26 @@ write_files:
   # Action 1: each node file is staged under /run (memory-backed, so the key
   # never touches the system disk); the runcmd step before the k3s install
   # moves it to its path under /var/lib/catalyst/seal.
+%{ endif ~}
 %{ for f in seal_node_files ~}
+%{ if node_content_version == "" ~}
   - path: /run/catalyst-seal-stage/${basename(f.path)}
     permissions: '0400'
+%{ else ~}
+  - path: /run/node-firstboot/seal/${basename(f.path)}
+    permissions: '0400'
+%{ endif ~}
     encoding: b64
     content: ${f.content_b64}
 %{ endfor ~}
+%{ if node_content_version == "" ~}
   # Action 4: ConfigMap flux-system/sovereign-seal-profile, applied with the
   # bootstrap Secrets below. It holds no key bytes: the stanza names the key
   # file, which the bp-openbao chart mounts from /var/lib/catalyst/seal.
   - path: /var/lib/catalyst/sovereign-seal-profile.yaml
+%{ else ~}
+  - path: /var/lib/node-firstboot/sovereign-seal-profile.yaml
+%{ endif ~}
     content: |
       apiVersion: v1
       kind: ConfigMap
@@ -301,6 +358,7 @@ write_files:
         kind: ${seal_kind}
         stanza: |
           ${indent(10, chomp(seal_stanza))}
+%{ if node_content_version == "" ~}
 
   # ── Cilium Helm values (one structured file; same on every cloud) ─────
   # kubeProxyReplacement + gateway-api + envoy + wireguard node-encryption.
@@ -309,23 +367,27 @@ write_files:
   # before the helm install — because some clouds (Huawei HCS) assign the
   # private IP via non-deterministic DHCP, so a tofu-baked guess is wrong.
   # node_ip_cmd discovers it identically on every cloud (hard-dependency-free).
-  # #7893: packed (gz+b64) as flux-bootstrap.yaml below is, with the same
-  # expression and the same rules for the body; the runcmd sed that sets
-  # NODE_IP_PLACEHOLDER runs on the file cloud-init has written.
   - path: /var/lib/catalyst/cilium-values.yaml
-    permissions: '0644'
-    encoding: gz+b64
-    content: ${base64gzip(format("%s\n", chomp(replace(replace(<<CILIUMVALUES
-      cluster:
-        name: "${cluster_mesh_name}"
-        id: ${cluster_mesh_id}
+    content: |
+      # The values the kit's release of slot 01 (bp-cilium) holds, so that its
+      # first reconcile changes nothing in the agent's Pod template and in
+      # cilium-config: an agent replaced after the first Pods started can leave
+      # one of them without the API server. A value the two hold differently
+      # fails cilium_values_parity_test.go. A value that is the upstream
+      # chart's own default is not written here (user data has a size cap).
+      cluster: {name: "${cluster_mesh_name}",id: ${cluster_mesh_id}}
       kubeProxyReplacement: true
       k8sServiceHost: NODE_IP_PLACEHOLDER
       k8sServicePort: 6443
+      k8s: {apiServerURLs: null}
+      debug: {verbose: null}
+      nodePort: {addresses: null}
+      policyCIDRMatchMode: null
       # #4656: NATIVE routing (not vxlan) so WireGuard node-encryption does not
       # double-encapsulate. VXLAN-inside-WireGuard is unfixable by any MTU —
-      # pinning MTU makes cilium derive wg0 = MTU-80, so pod(MTU)+50(VXLAN)
-      # always exceeds wg0 (proven live on hw224: host 1370 + 50 > wg0 1290).
+      # pinning MTU makes cilium derive wg0 = MTU-95 (MTU-80 until 1.19), so
+      # pod(MTU)+50(VXLAN) always exceeds wg0 (proven live on hw224: host 1370
+      # + 50 > wg0 1290).
       # Nodes are L2-adjacent within a region so autoDirectNodeRoutes installs
       # cross-node pod routes with no tunnel. The native CIDR is the pod
       # supernet of the Sovereign (NET-110), the range the Flux release of
@@ -333,72 +395,56 @@ write_files:
       routingMode: native
       ipv4NativeRoutingCIDR: "${pod_supernet}"
       autoDirectNodeRoutes: true
-      bpf:
-        masquerade: true
-      ipam:
-        mode: kubernetes
-      encryption:
-        enabled: true
-        type: wireguard
-      gatewayAPI:
-        enabled: true
-        gatewayClass:
-          # Force GatewayClass creation regardless of CRD presence at Helm
-          # render time (cilium-gateway-race #503). "auto" skips creation
-          # when the gateway.networking.k8s.io CRDs are not yet present.
-          create: "true"
-%{ if gateway_host_network ~}
-        # #4706 no-CCM Huawei: envoy binds node:443/:80; ELB targets them.
-        # Lockstep w/ CILIUM_GATEWAY_HOSTNETWORK_ENABLED (parity test).
-        hostNetwork:
-          enabled: true
-%{ endif ~}
-      envoy:
-        enabled: true
-
-      envoyConfig:
-        enabled: true
-      l7Proxy: true
-      hubble:
-        enabled: true
-        relay:
-          enabled: false
-        ui:
-          enabled: false
-        metrics:
-          enabled: null
-          serviceMonitor:
-            enabled: false
-      l2announcements:
-        enabled: false
-      operator:
-        replicas: 1
-      resources:
-        requests:
-          cpu: 100m
-          memory: 256Mi
-        limits:
-          memory: 1Gi
-      prometheus:
-        enabled: false
-        serviceMonitor:
-          enabled: false
-CILIUMVALUES
-    , "/(?m)^[ ]*#( |$).*\n/", ""), "/(?m)^      /", ""))))}
+      # The substitute CILIUM_MTU of the pack, else the default of slot 01.
+      MTU: ${try(yamldecode(provider_substitutes_yaml).CILIUM_MTU, 1500)}
+      bpf: {masquerade: true,preallocateMaps: true}
+      socketLB: {hostNamespaceOnly: true}
+      ipam: {mode: kubernetes}
+      encryption: {enabled: true,type: wireguard,nodeEncryption: true}
+      # gatewayClass.create "true" forces the GatewayClass regardless of the
+      # CRDs at Helm render time (cilium-gateway-race #503). "auto" skips it
+      # when the gateway.networking.k8s.io CRDs are not yet present.
+      gatewayAPI: {enabled: true,enableAlpn: true,enableAppProtocol: true,gatewayClass: {create: "true"},hostNetwork: {enabled: ${gateway_host_network},nodes: {matchLabels: {catalyst.openova.io/node-role: edge}}}}
+      nodeIPAM: {enabled: ${gateway_host_network}}
+      envoyConfig: {enabled: true}
+      envoy: {streamIdleTimeoutDurationSeconds: 3600,log: {accessLogEnabled: false},securityContext: {capabilities: {envoy: [NET_ADMIN,SYS_ADMIN,NET_BIND_SERVICE],keepCapNetBindService: true}},extraHostPathMounts: [{name: coraza-filter,mountPath: &c /var/lib/openova/coraza-filter,hostPath: *c,hostPathType: DirectoryOrCreate,readOnly: true}],tolerations: &t [{key: catalyst.openova.io/edge,operator: Exists,effect: NoSchedule},{operator: Exists}]}
+      tolerations: *t
+      # A_/ stands for container.apparmor.security.beta.kubernetes.io/; the
+      # install step writes it out together with the node's address.
+      podAnnotations: {A_/cilium-agent: &u unconfined,A_/config: *u,A_/mount-cgroup: *u,A_/apply-sysctl-overwrites: *u,A_/mount-bpf-fs: *u,A_/clean-cilium-state: *u,A_/install-cni-binaries: *u}
+      hubble: {metrics: {enabled: [dns,drop,flow,policy]},redact: {enabled: true,http: {urlQuery: true,userInfo: true}}}
+      operator: {replicas: 1,rollOutPods: true}
+      resources: {requests: {cpu: 100m,memory: 384Mi},limits: {memory: 1Gi}}
 
   # ── Variables document (contract C5) ──────────────────────────────────
   # SOV-134: the template input `variables`, the variables document of
   # contract C5 (docs/contracts/c5-upstream-variables.schema.json), one
-  # KEY=value line per key in key order. No key holds a secret. It travels
-  # packed (gz+b64), as the files above; cloud-init writes the plain text.
+  # KEY=value line per key in key order. No key holds a secret.
+  # SOV-153 (E3): a key of the map below whose value equals its contract C5
+  # default is not written. Every reader of these keys (the kit's `:=`
+  # forms, the programs, the node) holds the same default, and the contract
+  # lists none of them as required; a value other than the default is
+  # written. The table of readers is docs/ledger/plan/found/SOV-153.md.
   # The runcmd item that applies flux-bootstrap.yaml first creates ConfigMap
   # flux-system/sovereign-variables from this file with `kubectl create`,
   # which records no last-applied state, so the apply that follows adds the
   # kit keys of flux-bootstrap.yaml and removes none of these keys.
   - path: /var/lib/catalyst/variables.env
     permissions: '0600'
-    encoding: gz+b64
-    content: ${base64gzip(join("", [for k, v in variables : "${k}=${v}\n"]))}
+    content: |
+%{ for k, v in { for k, v in variables : k => v if lookup({
+      SOVEREIGN_MODE = "sovereign", HANDOVER_AUTO = "true", HANDOVER_HOLD_SECONDS = "600",
+      ORIGIN_REGISTRY_CA_B64 = "", REGISTRY_PULL_SECRET = "ghcr-pull",
+      REGISTRY_PATH_PROVIDER_PACKS = "openova-io/provider-packs", REGISTRY_PATH_XPKG = "proxy-xpkg",
+      REGISTRY_PATH_TOFU_PROVIDERS = "tofu-providers", RELEASE_VERSION = "",
+      RELEASE_SYNC_SCHEDULE = "0 3 * * *", DNS_MODE = "delegated", DNS_UPSTREAM_API_URL = "",
+      MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587", MAIL_FROM = "", MAIL_RELAY_SECRET = "",
+      K3S_UPGRADE_CONCURRENCY = "1", CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *",
+      CLOUD_CREDENTIAL_ROTATION_NONCE = "", KURED_START_TIME = "01:00", KURED_END_TIME = "05:00",
+      KURED_TIME_ZONE = ""
+    }, k, null) != v } ~}
+      ${k}=${v}
+%{ endfor ~}
 
   # ── Node artifacts from the origin registry ───────────────────────────
   # SOV-142: oci_fetch <repository> <tag> <output> <upstream address>
@@ -417,12 +463,11 @@ CILIUMVALUES
   # last command. Three artifacts, called in runcmd below, all before Flux
   # exists: k3s-install (tag: k3s_version with + as -), and
   # gateway-api-experimental-install and flux-install (tag: the upstream
-  # release). Packed like its neighbours, so the script holds no comment;
-  # SOV-153 writes it plain with the other packed entries.
+  # release). The script holds no comment line: the modules strip every line
+  # that starts with "# " from the render.
   - path: /var/lib/catalyst/oci_fetch
     permissions: '0700'
-    encoding: gz+b64
-    content: ${base64gzip(<<-EOT
+    content: |
       #!/bin/sh
       NODE_ARTIFACT_FALLBACK=true
       v() { sed -n "s/^$1=//p" /var/lib/catalyst/variables.env; }
@@ -447,38 +492,21 @@ CILIUMVALUES
         echo "oci_fetch: $1:$2 not at the origin ($s), fallback $NODE_ARTIFACT_FALLBACK: $4" >&2
         [ "$NODE_ARTIFACT_FALLBACK" = true ] && curl -fsSL --max-time 60 $4 -o $3
       fi
-      EOT
-    )}
 
   # ── Flux bootstrap: the OCIRepository catalog + one root Kustomization ──
   # From here Flux owns the cluster. The postBuild.substitute map threads
   # every Sovereign-shape value into clusters/_template/bootstrap-kit/*.
-  # The substitutes that differ per cloud (HCLOUD_HR_SUSPEND vs
-  # HUAWEI_HR_SUSPEND, the registry-mirror endpoint) are
+  # The substitutes that differ per cloud (the registry-mirror endpoint,
+  # the storage class) are
   # the input provider_substitutes_yaml (CLD-131): each provider module
   # renders its own provider-substitutes.yaml.tftpl and passes the text,
   # which the ConfigMap sovereign-variables below writes in.
-  #
-  # #7893: this document travels packed (`encoding: gz+b64`), as the files
-  # above do since CLD-185. It was about 7,160 of the 30,850 bytes of the
-  # reference control-plane render, and a real two-region Huawei
-  # installation rendered 32,931 bytes, over the 32,768 bytes of raw
-  # user data the Huawei ECS API accepts. Packed it is about 2,300 bytes.
-  # The body below is the same text as before, indented six spaces as the
-  # YAML literal block was. Before packing, the expression drops its comment
-  # lines with the regex the modules apply to the plain render, removes the
-  # six-space indent the YAML parser removed, and ends it with one newline
-  # (YAML clip chomping). cloud-init writes the decoded text, so the file on
-  # the node is byte for byte the file the plain block gave; the golden
-  # file hashes in infra/providers/_shared/tests prove it. Keep every body
-  # line indented at least six spaces (a directive line at column 0 is
-  # fine: it renders no text), and keep the marker line FLUXBOOTSTRAP
-  # alone at column 0.
+  # Keep every body line indented at least six spaces (a directive line at
+  # column 0 is fine: it renders no text).
   # SEC-040: mode 0600; runcmd shreds the file once its apply succeeded.
   - path: /var/lib/catalyst/flux-bootstrap.yaml
     permissions: '0600'
-    encoding: gz+b64
-    content: ${base64gzip(format("%s\n", chomp(replace(replace(<<FLUXBOOTSTRAP
+    content: |
       # SOV-510: the catalogue is the kit artifact of the release that the
       # parent resolved at create time (RELEASE_VERSION of the variables
       # document): an OCI artifact signed with the release key, which Flux
@@ -509,10 +537,7 @@ CILIUMVALUES
 %{ endfor ~}
         ref:
           tag: "${variables["RELEASE_VERSION"] != "" ? variables["RELEASE_VERSION"] : "RELEASE_VERSION-is-empty"}"
-        verify:
-          provider: cosign
-          secretRef:
-            name: release-signing-key
+        verify: {provider: cosign,secretRef: {name: release-signing-key}}
       ---
       # SOV-154: the one root Kustomization. Its children (bootstrap-secrets,
       # bootstrap-kit, sovereign-tls, bootstrap-kit-crs, sovereign-region-bootstrap,
@@ -522,41 +547,37 @@ CILIUMVALUES
       # overlay. No wait (false) and no timeout: it never holds a child behind health.
       apiVersion: kustomize.toolkit.fluxcd.io/v1
       kind: Kustomization
-      metadata:
-        name: sovereign-root
-        namespace: flux-system
+      metadata: {name: sovereign-root,namespace: flux-system}
       spec:
         interval: 5m
         retryInterval: 1m
         path: %{ if render_region_kustomization }./clusters/_template/root/%{ if replica_region_canonical_label == "" }base%{ else }%{ if region_canonical_label == primary_region_canonical_label }multi-region%{ else }multi-region-follower%{ endif }%{ endif }-%{ else }${provider_overlay_path}/root/%{ endif }${sovereign_region_role}
         prune: true
-        sourceRef:
-          kind: OCIRepository
-          name: catalog
+        sourceRef: {kind: OCIRepository,name: catalog}
         postBuild:
           substituteFrom:
             - kind: ConfigMap
               name: sovereign-variables
 %{ if length(jsondecode(coalesce(lookup(variables, "RINGS_DISABLED_JSON", ""), "[]"))) > 0 ~}
-        # SOV-765: one delete patch on the kit per ring in RINGS_DISABLED_JSON
+        # SOV-765: a delete patch on the kit for the rings in RINGS_DISABLED_JSON
         # (the group kustomize.toolkit.fluxcd.io has one kind, Kustomization).
+        # SOV-153: ONE patch with a set-based selector, the rings sorted, the
+        # text rings.Patches of core/controllers writes (TestTemplateRingPatch).
         patches:
           - target: {group: kustomize.toolkit.fluxcd.io, name: bootstrap-kit}
             patch: |
               - op: add
                 path: /spec/patches
                 value:
-%{ for r in sort(jsondecode(lookup(variables, "RINGS_DISABLED_JSON", "[]"))) ~}
                   - target:
                       kind: HelmRelease
-                      labelSelector: catalyst.openova.io/ring=${r}
+                      labelSelector: catalyst.openova.io/ring in (${join(",", sort(jsondecode(lookup(variables, "RINGS_DISABLED_JSON", "[]"))))})
                     patch: |
                       $patch: delete
                       apiVersion: helm.toolkit.fluxcd.io/v2
                       kind: HelmRelease
                       metadata:
                         name: any
-%{ endfor ~}
 %{ endif ~}
       ---
       # SOV-130: ConfigMap sovereign-variables holds every value that the
@@ -566,9 +587,7 @@ CILIUMVALUES
       # It holds no secret value (SOV-311).
       apiVersion: v1
       kind: ConfigMap
-      metadata:
-        name: sovereign-variables
-        namespace: flux-system
+      metadata: {name: sovereign-variables,namespace: flux-system}
       data:
             SOVEREIGN_FQDN: ${sovereign_fqdn}
             SOVEREIGN_FQDN_DASHED: ${sovereign_fqdn_slug}
@@ -824,8 +843,6 @@ CILIUMVALUES
             ${indent(12, chomp(provider_substitutes_yaml))}
 %{ endif ~}
             WILDCARD_CERT_ISSUER: "${wildcard_cert_issuer}"
-FLUXBOOTSTRAP
-    , "/(?m)^[ ]*#( |$).*\n/", ""), "/(?m)^      /", ""))))}
 
 runcmd:
   - swapoff -a
@@ -850,7 +867,7 @@ runcmd:
 %{ endif ~}
 
   # ── NET-185: the node's own resolver leaves port 53 to dnsdist ─────────
-  # dnsdist holds host port 53 on every node (POWERDNS_DNSDIST_HOSTPORT), and
+  # dnsdist may hold host port 53 here (POWERDNS_DNSDIST_HOSTPORT), and
   # Cilium's socket balancer in the host namespace (socketLB.hostNamespaceOnly)
   # sends a host process's packet for any 127.0.0.0/8 address on port 53 to
   # that Pod. Through systemd-resolved's stub (127.0.0.53) the node's own
@@ -867,8 +884,7 @@ runcmd:
      printf '[Resolve]\nDNSStubListener=no\n' >/etc/systemd/resolved.conf.d/90-no-stub.conf
      systemctl restart systemd-resolved
      ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
-     echo "[resolver] stub off: $(grep -c ^nameserver /etc/resolv.conf) servers"
-    else echo "[resolver] systemd-resolved not active: unchanged"; fi
+    fi
 
   # ── PROVIDER PRELUDE (injected) ───────────────────────────────────────
   # Runs BEFORE k3s. Only hard cloud-dependency setup that must precede the
@@ -926,6 +942,10 @@ runcmd:
   # and kubelet, and serves certificates.k8s.io/v1beta1. The gVisor runtime of
   # agent runs needs these two APIs (lab test AIP-030). Below 1.35 a k3s server
   # with the gates does not start, so the condition follows k3s_version.
+  # Under the same condition the API server gets MutatingAdmissionPolicy and
+  # admissionregistration.k8s.io/v1beta1 (off by default until they are GA):
+  # the policy of bp-cilium that keeps every gateway Service without node
+  # ports is served from the first start.
   #
   # #3971 — `--disable=local-storage` FORBIDS the k3s local-path provisioner
   # entirely: it is NEVER installed on a fresh prov. local-path is ephemeral
@@ -983,8 +1003,13 @@ runcmd:
     [ -n "$${NODE_IP}" ] || { echo "[k3s] FATAL: no private IP" >&2; exit 86; }
     # Substitute the runtime-detected private IP into the cilium values +
     # bootstrap-kit substitute map (the NODE_IP_PLACEHOLDER sentinel) so Cilium
-    # reaches its OWN apiserver on a real address on every cloud.
-    sed -i "s|NODE_IP_PLACEHOLDER|$${NODE_IP}|g" /var/lib/catalyst/cilium-values.yaml /var/lib/catalyst/flux-bootstrap.yaml
+    # reaches its OWN apiserver on a real address on every cloud. A_/ is the
+    # short form of the AppArmor annotation's prefix in the cilium values.
+    # cloud-init writes all runcmd items into ONE shell script, so this `cd` and
+    # the KUBECONFIG export below hold for every later item; each byte counts
+    # against the user-data cap.
+    cd /var/lib/catalyst
+    sed -i "s|NODE_IP_PLACEHOLDER|$${NODE_IP}|g;s|A_/|container.apparmor.security.beta.kubernetes.io/|g" cilium-values.yaml flux-bootstrap.yaml
     # #5042: k3s is the bootstrap foundation. Old `curl get.k3s.io | ... sh -`
     # silently no-ops on a transient DNS/CDN miss (pipe masks curl's exit; empty
     # stdin → `sh -` exit 0 → k3s never installs → healthz spins forever, hw247
@@ -1000,11 +1025,15 @@ runcmd:
     # registries.yaml containerd asks the peers first, the name's endpoints
     # after them, so a Pod a drain moves pulls from a node that holds its
     # image. Agents take the setting from the server; workers pass no flag.
+    # SOV-153: the Pod Certificate feature-gate string is written once, as G.
+%{ if tonumber(split(".", k3s_version)[1]) >= 35 ~}
+    G=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true
+%{ endif ~}
     for i in 1 2 3 4 5; do
-      sh /var/lib/catalyst/oci_fetch k3s-install ${replace(k3s_version, "+", "-")} /var/lib/catalyst/k3s-install.sh https://get.k3s.io \
+      sh oci_fetch k3s-install ${replace(k3s_version, "+", "-")} k3s-install.sh https://get.k3s.io \
         && INSTALL_K3S_VERSION=${k3s_version} K3S_TOKEN=${k3s_server_token} \
-           INSTALL_K3S_EXEC="server --cluster-init --secrets-encryption --secrets-encryption-provider=secretbox --flannel-backend=none --disable-network-policy --disable-kube-proxy --disable=traefik --disable=servicelb --embedded-registry --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=${cluster_cidr} --service-cidr=${service_cidr} --node-ip=$${NODE_IP} --node-external-ip=$${NODE_EXTERNAL_IP} --advertise-address=$${NODE_IP} --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --tls-san=${sovereign_fqdn} --tls-san=$${NODE_IP} --tls-san=$${NODE_EXTERNAL_IP} --node-label catalyst.openova.io/role=control-plane --node-label openova.io/region=${region_canonical_label} --agent-token=${k3s_agent_token} ${k3s_extra_args} %{ if tonumber(split(".", k3s_version)[1]) >= 35 }--kube-apiserver-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kube-scheduler-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true %{ endif }--write-kubeconfig-mode=0600" \
-           sh /var/lib/catalyst/k3s-install.sh \
+           INSTALL_K3S_EXEC="server --cluster-init --secrets-encryption --secrets-encryption-provider=secretbox --flannel-backend=none --disable-network-policy --disable-kube-proxy --disable=traefik --disable=servicelb --embedded-registry --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=${cluster_cidr} --service-cidr=${service_cidr} --node-ip=$${NODE_IP} --node-external-ip=$${NODE_EXTERNAL_IP} --advertise-address=$${NODE_IP} --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --tls-san=${sovereign_fqdn} --tls-san=$${NODE_IP} --tls-san=$${NODE_EXTERNAL_IP} --node-label catalyst.openova.io/role=control-plane --node-label openova.io/region=${region_canonical_label} --agent-token=${k3s_agent_token} ${k3s_extra_args} %{ if tonumber(split(".", k3s_version)[1]) >= 35 }--kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G %{ endif }--write-kubeconfig-mode=0600" \
+           sh k3s-install.sh \
         && break
       [ "$i" = 5 ] && { echo "[k3s] FATAL: install failed after 5 attempts" >&2; ${fail_mark_cmd}k3s-install-FAILED||true; exit 88; }
       sleep $((i*10))
@@ -1051,28 +1080,7 @@ runcmd:
   # client-certificate lines removed and the token as the user's credential.
   # It exists only until the post-back has run: the item after the post-back
   # deletes it. Fail-loud: sentinel parent-bootstrap-FAILED + exit 98.
-  # Written tight: every byte counts against the 32 KiB user-data cap.
-  - |
-    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml N=parent-bootstrap S=kube-system K=/var/lib/catalyst/parent-bootstrap.kubeconfig
-    for i in $(seq 60); do kubectl apply -f- <<E >/dev/null && T=$(kubectl -n $S get secret $N-token -o jsonpath='{.data.token}') && [ "$T" ] && break
-    apiVersion: v1
-    kind: ServiceAccount
-    metadata: {name: $N, namespace: $S}
-    ---
-    apiVersion: rbac.authorization.k8s.io/v1
-    kind: ClusterRoleBinding
-    metadata: {name: $N}
-    roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: cluster-admin}
-    subjects: [{kind: ServiceAccount, name: $N, namespace: $S}]
-    ---
-    apiVersion: v1
-    kind: Secret
-    type: kubernetes.io/service-account-token
-    metadata: {name: $N-token, namespace: $S, annotations: {kubernetes.io/service-account.name: $N}}
-    E
-    sleep 2; done
-    [ "$T" ] && (umask 077; sed /client-/d $KUBECONFIG >$K) && kubectl --kubeconfig=$K config set-credentials default --token="$(echo $T|base64 -d)" || { sh /var/lib/catalyst/mark $N-FAILED || touch /var/lib/catalyst/$N-FAILED; exit 98; }
-%{ if sovereign_region_role != "primary" ~}
+  #
   # SOV-141 — the peer token. A region that is not the primary also creates
   # ServiceAccount kube-system/handover-peer (cluster-admin; its token Secret
   # kube-system/handover-peer-token has no expiry) and writes its kubeconfig
@@ -1080,8 +1088,11 @@ runcmd:
   # peerKubeconfig; the parent gives it to the primary at hand-over. It
   # survives the deletion of parent-bootstrap. The item after the post-back
   # deletes the file. Fail-loud: sentinel handover-peer-FAILED + exit 97.
+  # SOV-153: one loop writes both accounts (T is reset for each account).
+  # Written tight: every byte counts against the 32 KiB user-data cap.
   - |
-    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml N=handover-peer S=kube-system K=/var/lib/catalyst/handover-peer.kubeconfig
+    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml S=kube-system
+    for N in parent-bootstrap%{ if sovereign_region_role != "primary" } handover-peer%{ endif }; do K=/var/lib/catalyst/$N.kubeconfig T=
     for i in $(seq 60); do kubectl apply -f- <<E >/dev/null && T=$(kubectl -n $S get secret $N-token -o jsonpath='{.data.token}') && [ "$T" ] && break
     apiVersion: v1
     kind: ServiceAccount
@@ -1099,8 +1110,8 @@ runcmd:
     metadata: {name: $N-token, namespace: $S, annotations: {kubernetes.io/service-account.name: $N}}
     E
     sleep 2; done
-    [ "$T" ] && (umask 077; sed /client-/d $KUBECONFIG >$K) && kubectl --kubeconfig=$K config set-credentials default --token="$(echo $T|base64 -d)" || { sh /var/lib/catalyst/mark $N-FAILED || touch /var/lib/catalyst/$N-FAILED; exit 97; }
-%{ endif ~}
+    [ "$T" ] && (umask 077; sed /client-/d $KUBECONFIG >$K) && kubectl --kubeconfig=$K config set-credentials default --token="$(echo $T|base64 -d)" || { sh /var/lib/catalyst/mark $N-FAILED || touch /var/lib/catalyst/$N-FAILED; %{ if sovereign_region_role != "primary" }[ $N = handover-peer ] && exit 97; %{ endif }exit 98; }
+    done
   ${indent(2, kubeconfig_put_block)}
   - rm -f /var/lib/catalyst/parent-bootstrap.kubeconfig
 %{ if sovereign_region_role != "primary" ~}
@@ -1111,10 +1122,9 @@ runcmd:
   # ── gateway-api CRDs: ONE official bundle apply (Flux's bp-gateway-api
   # re-applies post-bootstrap; this just unblocks the Cilium gateway-controller).
   # #5042: retried (a single-shot CDN miss killed the whole remaining runcmd).
-  # ONE shell so KUBECONFIG is exported once — keeps the byte-tight Hetzner render.
   - |
     export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
-    for i in 1 2 3 4 5; do sh /var/lib/catalyst/oci_fetch gateway-api-experimental-install v1.1.0 /var/lib/catalyst/gwapi.yaml https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.1.0/experimental-install.yaml && kubectl apply -f /var/lib/catalyst/gwapi.yaml && break; [ "$i" = 5 ] && { ${fail_mark_cmd}gwapi-apply-FAILED||true; exit 95; }; sleep 15; done
+    for i in 1 2 3 4 5; do sh oci_fetch gateway-api-experimental-install v1.6.1 gwapi.yaml https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.1/experimental-install.yaml && kubectl apply --server-side -f gwapi.yaml && break; [ "$i" = 5 ] && { ${fail_mark_cmd}gwapi-apply-FAILED||true; exit 95; }; sleep 15; done
     kubectl wait --for=condition=Established crd/tlsroutes.gateway.networking.k8s.io --timeout=60s
 
   # ── Cilium CNI: helm upgrade --install + retry/fail-fast (#4503) ───────
@@ -1134,12 +1144,10 @@ runcmd:
   # the instant it's Ready) while still failing loud on a genuinely dead CNI.
   - |
     set -e
-    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
     rt(){ for i in 1 2 3 4 5;do "$@"&&return;sleep 10;done;return 1;}
     rt sh -c 'curl -sSL https://raw.githubusercontent.com/helm/helm/main/scripts/get-helm-3|bash'
     rt helm repo add cilium https://helm.cilium.io/
-    rt helm repo update
-    rt helm upgrade --install cilium cilium/cilium --version 1.19.3 -n kube-system -f /var/lib/catalyst/cilium-values.yaml
+    rt helm upgrade --install cilium cilium/cilium --version 1.20.4 -n kube-system -f /var/lib/catalyst/cilium-values.yaml
     rt kubectl -n kube-system rollout status ds/cilium --timeout=240s || { ${fail_mark_cmd}cilium-bootstrap-FAILED||true;exit 91;}
   # #4503 root cause: on
   # the IPv4-only kom4dc path a single transient failure of get-helm-3 /
@@ -1184,15 +1192,13 @@ runcmd:
   # CTL-620: the Flux 2.8.8 install.yaml also runs source-watcher, which nothing
   # uses and bp-flux leaves off (platform/flux/chart/values.yaml); delete it too.
   - |
-    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
     n=0
     until kubectl get crd helmreleases.helm.toolkit.fluxcd.io >/dev/null 2>&1; do
      n=$((n+1)); [ "$n" -gt 10 ] && { ${fail_mark_cmd}flux-install-FAILED||true; exit 93; }
-     sh /var/lib/catalyst/oci_fetch flux-install v2.8.8 /var/lib/catalyst/flux.yaml https://github.com/fluxcd/flux2/releases/download/v2.8.8/install.yaml && kubectl apply -f /var/lib/catalyst/flux.yaml || true
+     sh oci_fetch flux-install v2.8.8 flux.yaml https://github.com/fluxcd/flux2/releases/download/v2.8.8/install.yaml && kubectl apply -f flux.yaml || true
      sleep $((n*10))
     done
-    kubectl -n flux-system delete networkpolicy allow-egress allow-scraping allow-webhooks --ignore-not-found || true
-    kubectl -n flux-system delete deployment,service,serviceaccount source-watcher --ignore-not-found || true
+    kubectl -n flux-system delete netpol/allow-egress netpol/allow-scraping netpol/allow-webhooks deploy/source-watcher svc/source-watcher sa/source-watcher --ignore-not-found || true
     for j in 1 2; do kubectl -n flux-system wait --for=condition=Available --timeout=300s deployment --all && break; [ "$j" = 2 ] && { ${fail_mark_cmd}flux-wait-FAILED||true; exit 94; }; done
 
   # Apply the bootstrap secrets BEFORE Flux reconciles bootstrap-kit (each
@@ -1233,7 +1239,6 @@ runcmd:
   # no recovery seed for OpenBao: the bp-openbao chart creates that Secret
   # when it is absent (platform/openbao/chart/templates/recovery-seed-bootstrap.yaml).
   - |
-    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
     kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -
     cd /var/lib/catalyst
     kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml
@@ -1258,12 +1263,11 @@ runcmd:
   # catalog verifies the kit artifact with: RELEASE_PUBLIC_KEY_B64 of
   # variables.env, decoded. The key travels once, in that file.
   - |
-    export KUBECONFIG=/etc/rancher/k3s/k3s.yaml
 %{ if crossplane_provider_yaml != "" ~}
     kubectl apply -f /var/lib/catalyst/crossplane-provider.yaml || true
 %{ endif ~}
-    kubectl -n flux-system create cm sovereign-variables --from-env-file=/var/lib/catalyst/variables.env && kubectl -n flux-system create secret generic release-signing-key --from-literal=cosign.pub="$(sed -n s/^RELEASE_PUBLIC_KEY_B64=//p /var/lib/catalyst/variables.env|base64 -d)" && kubectl apply -f /var/lib/catalyst/flux-bootstrap.yaml || { ${fail_mark_cmd}flux-bootstrap-FAILED||true; exit 92; }
-    shred -u /var/lib/catalyst/flux-bootstrap.yaml
+    kubectl -n flux-system create cm sovereign-variables --from-env-file=variables.env && kubectl -n flux-system create secret generic release-signing-key --from-literal=cosign.pub="$(sed -n s/^RELEASE_PUBLIC_KEY_B64=//p /var/lib/catalyst/variables.env|base64 -d)" && kubectl apply -f flux-bootstrap.yaml || { ${fail_mark_cmd}flux-bootstrap-FAILED||true; exit 92; }
+    shred -u flux-bootstrap.yaml
 %{ if crossplane_provider_yaml != "" ~}
     nohup bash -c "deadline=\$((SECONDS+1800)); while [ \$SECONDS -lt \$deadline ]; do kubectl apply -f /var/lib/catalyst/crossplane-provider.yaml >/dev/null 2>&1 && break; sleep 30; done" >/dev/null 2>&1 &
 %{ endif ~}
@@ -1282,7 +1286,6 @@ runcmd:
     touch /etc/cloud/cloud-init.disabled
 
   # Marker for the catalyst-api provisioner to detect cloud-init is done.
-  - mkdir -p /var/lib/catalyst
   - touch /var/lib/catalyst/cloud-init-complete
   # #5042(b): the final mark on the success path. Where fail_mark_cmd is a
   # helper that pushes the log (the huawei provider_prelude writes it), this is
@@ -1290,5 +1293,130 @@ runcmd:
   # and can expire before a slow 2-region bootstrap finishes. Re-touching
   # cloud-init-complete is an idempotent no-op.
   - ${fail_mark_cmd}cloud-init-complete||true
+%{ else ~}
+  # The node artifact fetcher, the file of the shell form but for one line: it
+  # reads the variables.env in its own folder, where the program writes it, so
+  # it names no folder. The program places it from the staging folder and
+  # calls it by its full path for k3s-install, gateway-api-experimental-install
+  # and flux-install.
+  - path: /var/lib/node-firstboot/oci_fetch
+    permissions: '0700'
+    content: |
+      #!/bin/sh
+      NODE_ARTIFACT_FALLBACK=true
+      v() { sed -n "s/^$1=//p" "$(dirname "$0")/variables.env"; }
+      h=$(v ORIGIN_REGISTRY_HOST) r=$(v REGISTRY_PATH_NODE_ARTIFACTS)/$1 o=$3.oci s= t=
+      u=$(v ORIGIN_REGISTRY_SCHEME)://$h/v2/$r
+      trap 'rm -f $o $o.h' 0
+      c="curl -sS --connect-timeout 10 -m 300"
+      m="Accept: application/vnd.oci.image.manifest.v1+json"
+      if [ -n "$h" ]; then
+        s=$($c -o $o -D $o.h -w '%%{http_code}' -H "$m" $u/manifests/$2)
+        if [ "$s" = 401 ]; then
+          t=$($c -f "$(tr -d '\r' < $o.h | sed -n 's/.*realm="\([^"]*\)",service="\([^"]*\)".*/\1?service=\2/p')&scope=repository:$r:pull" | jq -r .token)
+          s=$($c -o $o -w '%%{http_code}' -H "$m" -H "Authorization: Bearer $t" $u/manifests/$2)
+        fi
+      fi
+      if [ "$s" = 200 ]; then
+        d=$(jq -r '.layers[0].digest' $o)
+        $c -fL -o $o $${t:+-H "Authorization: Bearer $t"} $u/blobs/$d && [ "sha256:$(sha256sum $o | cut -d' ' -f1)" = "$d" ] && mv $o $3 && exit
+        echo "oci_fetch: $1:$2: bad layer $d" >&2
+        false
+      else
+        echo "oci_fetch: $1:$2 not at the origin ($s), fallback $NODE_ARTIFACT_FALLBACK: $4" >&2
+        [ "$NODE_ARTIFACT_FALLBACK" = true ] && curl -fsSL --max-time 60 $4 -o $3
+      fi
+  # The values of this installation the program reads, keyed by the name of
+  # the template input, at the path the program reads. The variables are
+  # values: the program writes variables.env from them, without a key that
+  # holds its default, as the shell form does. The pack adds
+  # firstboot_sources, the sources of what differs per installation or per
+  # node: the registry's host, the pull user and its password (the program
+  # renders the mirror document); the kubeconfig post-back's address (the
+  # bearer is kubeconfig_bearer_token; the program does the request); the
+  # k3s flags that differ per installation or per node (the program adds
+  # the flags that are the same everywhere). The pack substitutes lose their
+  # comment lines by the rule each pack applies to the whole render, so the
+  # node receives the substitutes the shell form writes, no comment more.
+  # seal_files names each staged seal key file with the owner and mode the
+  # program installs it with, and seal_volume_device the volume the program
+  # puts the seal folder on (empty: none). The failure mark is the program's
+  # own path, so no command for it is here. When parent_defaults_from_image is
+  # true, the six constants of the parent (its API address, the origin
+  # registry's host, the pull user, the GitOps repository's address and the
+  # two registry paths of the charts and the release) are left out: the
+  # program reads them from the defaults file the image carries. The seed
+  # then carries no GHCR_PULL_DOCKERCONFIGJSON, whose account name is such a
+  # constant: ghcr_pull_token, its secret part, is in the values instead.
+  - path: /var/lib/node-firstboot/values.json
+    permissions: '0600'
+    content: |
+      ${jsonencode(merge({
+        bcp_topology                      = bcp_topology,
+        cluster_cidr                      = cluster_cidr,
+        cluster_mesh_id                   = cluster_mesh_id,
+        cluster_mesh_name                 = cluster_mesh_name,
+        console_isolation_enabled         = console_isolation_enabled,
+        console_load_balancer_ipv4        = console_load_balancer_ipv4,
+        continuum_enabled                 = continuum_enabled,
+        crossplane_provider_yaml          = crossplane_provider_yaml,
+        deployment_id                     = deployment_id,
+        enable_hot_standby                = enable_hot_standby,
+        enable_shared_pg                  = enable_shared_pg,
+        gateway_host_network              = gateway_host_network,
+        k3s_agent_token                   = k3s_agent_token,
+        k3s_server_token                  = k3s_server_token,
+        k3s_version                       = k3s_version,
+        kubeconfig_bearer_token           = kubeconfig_bearer_token,
+        load_balancer_ipv4                = load_balancer_ipv4,
+        marketplace_enabled               = marketplace_enabled,
+        mesh_peers_json                   = mesh_peers_json,
+        node_external_ip_cmd              = node_external_ip_cmd,
+        node_ip_cmd                       = node_ip_cmd,
+        object_storage_bucket_name        = object_storage_bucket_name,
+        object_storage_endpoint           = object_storage_endpoint,
+        object_storage_region             = object_storage_region,
+        org_email                         = org_email,
+        org_name                          = org_name,
+        parent_domains_yaml               = parent_domains_yaml,
+        pod_supernet                      = pod_supernet,
+        primary_region_canonical_label    = primary_region_canonical_label,
+        provider                          = provider,
+        provider_api_cidrs_yaml           = provider_api_cidrs_yaml,
+        provider_id_cmd                   = provider_id_cmd,
+        provider_overlay_path             = provider_overlay_path,
+        provider_prelude                  = provider_prelude,
+        provider_substitutes_yaml         = replace(provider_substitutes_yaml, "/(?m)^[ ]*#( |$).*\n/", ""),
+        qa_fixtures_enabled               = qa_fixtures_enabled,
+        region_canonical_label            = region_canonical_label,
+        render_region_kustomization       = render_region_kustomization,
+        replica_region_canonical_label    = replica_region_canonical_label,
+        seal_files                        = [for f in seal_node_files : { name = basename(f.path), owner = f.owner, permissions = f.permissions }],
+        seal_volume_device                = seal_volume_device,
+        service_cidr                      = service_cidr,
+        sovereign_cnpg_instances          = sovereign_cnpg_instances,
+        sovereign_configured_regions_yaml = sovereign_configured_regions_yaml,
+        sovereign_fqdn                    = sovereign_fqdn,
+        sovereign_fqdn_slug               = sovereign_fqdn_slug,
+        sovereign_region_key              = sovereign_region_key,
+        sovereign_region_role             = sovereign_region_role,
+        sovereign_regions_json            = sovereign_regions_json,
+        variables                         = { for k, v in variables : k => v if lookup({
+          SOVEREIGN_MODE = "sovereign", HANDOVER_AUTO = "true", HANDOVER_HOLD_SECONDS = "600",
+          ORIGIN_REGISTRY_CA_B64 = "", REGISTRY_PULL_SECRET = "ghcr-pull",
+          REGISTRY_PATH_PROVIDER_PACKS = "openova-io/provider-packs", REGISTRY_PATH_XPKG = "proxy-xpkg",
+          REGISTRY_PATH_TOFU_PROVIDERS = "tofu-providers", RELEASE_VERSION = "",
+          RELEASE_SYNC_SCHEDULE = "0 3 * * *", DNS_MODE = "delegated", DNS_UPSTREAM_API_URL = "",
+          MAIL_RELAY_HOST = "", MAIL_RELAY_PORT = "587", MAIL_FROM = "", MAIL_RELAY_SECRET = "",
+          K3S_UPGRADE_CONCURRENCY = "1", CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *",
+          CLOUD_CREDENTIAL_ROTATION_NONCE = "", KURED_START_TIME = "01:00", KURED_END_TIME = "05:00",
+          KURED_TIME_ZONE = ""
+        }, k, null) != v && !(parent_defaults_from_image && contains(["ORIGIN_REGISTRY_HOST", "GITOPS_REPO_URL", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"], k)) },
+        wildcard_cert_issuer              = wildcard_cert_issuer,
+        }, { for k, v in { catalyst_api_url = catalyst_api_url } : k => v if !parent_defaults_from_image },
+        { for k, v in { ghcr_pull_token = ghcr_pull_token } : k => v if parent_defaults_from_image },
+        { for k, v in firstboot_sources : k => v if !(parent_defaults_from_image && k == "registry_pull_user") }))}
 
-final_message: "Catalyst CP bootstrap done; Flux reconciling ${sovereign_fqdn}"
+runcmd:
+  - [sovereign-ops, firstboot, run, --want=${node_content_version}]
+%{ endif ~}

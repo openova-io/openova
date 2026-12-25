@@ -112,8 +112,11 @@ metadata:
 spec:
   description: "Allow world + cluster traffic to reach the Cilium Gateway listener; default-deny would otherwise drop all public requests at the gateway."
   endpointSelector:
-    matchLabels:
-      reserved.ingress: ""
+    # The form of Cilium's own example. The dotted label spelling matches
+    # no endpoint since Cilium 1.20.
+    matchExpressions:
+      - key: reserved:ingress
+        operator: Exists
   ingress:
     - fromEntities:
         - world
@@ -274,6 +277,8 @@ spec:
       toPorts:
         - ports:
             - port: "8200"
+              protocol: TCP
+            - port: "8202"
               protocol: TCP
 ---
 # 9/12 — qa-omantel: allow Gitea (Application-controller flux pulls)

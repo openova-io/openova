@@ -1,0 +1,123 @@
+{{- /*
+No node port on the Service of a Gateway that is served on host ports.
+
+In host-network mode Envoy listens on ports 80 and 443 of the edge nodes and
+the Service that Cilium's operator creates for each Gateway carries no traffic.
+Up to 1.19 the operator gave it the type ClusterIP. Since 1.20 it gives it the
+type NodePort, to have an address for the Gateway's status, and with it one node
+port for each listener port:
+
+  operator/pkg/model/translation/gateway-api/translator.go, v1.20.4:
+  "If hostNetwork is enabled, it returns ServiceTypeNodePort."
+
+That line comes before the class parameters are read, and those know only the
+types LoadBalancer and NodePort: no setting of Cilium takes the ports away. The
+operator also writes the whole spec at every pass, so a change made after the
+write is put back.
+
+This policy changes the write itself, in the API server. The type becomes
+LoadBalancer without node ports. nodePort is stated as 0 because an omitted one
+keeps the port that was allocated before. The operator keeps a
+loadBalancerClass and the annotations it finds, so its next pass writes the
+same object and changes nothing. ClusterIP would be shorter, but the operator
+of 1.20 cannot read a Gateway's status from it and retries without end.
+
+The Gateway needs an address, or it stays Programmed=False with the reason
+AddressNotAssigned. For a NodePort Service the operator reads the addresses of
+the nodes itself; for a LoadBalancer it copies status.loadBalancer.ingress and
+nothing else (operator/pkg/gateway-api/status_gateway.go). So the class is
+io.cilium/node, Cilium's own Node IPAM: it writes the addresses of the nodes
+into that field, needs no address pool, and opens nothing. Cloud controllers and
+LB-IPAM leave the class alone. It runs in the operator, only with
+cilium.nodeIPAM.enabled=true: set that wherever the host network is on.
+
+  io.cilium.nodeipam/match-node-labels  the nodes on which Envoy listens, the
+                                        same selector as the host network's
+  service.cilium.io/type: ClusterIP     the agents build no load-balancer entry
+                                        for the node addresses, which would take
+                                        ports 80 and 443 away from the listener
+
+A webhook could not do this: Kyverno's leaves kube-system out, because a
+webhook that answers through the network must not stand in the way of the
+network. This policy runs inside the API server and needs no network.
+
+Kubernetes 1.34 and 1.35 serve the kind only with the feature gate
+MutatingAdmissionPolicy and admissionregistration.k8s.io/v1beta1 in the API
+server's runtime-config. First boot sets both; an installed region gets them
+from the Plan api-admission-gate of bp-system-upgrade-controller, which then has
+this chart rendered again. A server without the kind gets no policy.
+*/ -}}
+{{- $gwapi := dig "gatewayAPI" (dict) (.Values.cilium | default dict) -}}
+{{- if and (dig "enabled" false $gwapi) (dig "hostNetwork" "enabled" false $gwapi) -}}
+{{- $version := "" -}}
+{{- range $v := list "v1beta1" "v1" -}}
+{{- if $.Capabilities.APIVersions.Has (printf "admissionregistration.k8s.io/%s/MutatingAdmissionPolicy" $v) -}}
+{{- $version = $v -}}
+{{- end -}}
+{{- end -}}
+{{- $nodes := list -}}
+{{- range $k, $v := dig "hostNetwork" "nodes" "matchLabels" (dict) $gwapi -}}
+{{- $nodes = append $nodes (printf "%s=%s" $k $v) -}}
+{{- end -}}
+{{- if $version -}}
+apiVersion: admissionregistration.k8s.io/{{ $version }}
+kind: MutatingAdmissionPolicy
+metadata:
+  name: gateway-service-without-node-ports
+  labels:
+    app.kubernetes.io/name: gateway-service-without-node-ports
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  failurePolicy: Fail
+  reinvocationPolicy: IfNeeded
+  matchConstraints:
+    objectSelector:
+      matchExpressions:
+        - key: io.cilium.gateway/owning-gateway
+          operator: Exists
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["services"]
+  matchConditions:
+    - name: type-with-node-ports
+      expression: "object.spec.type == 'NodePort'"
+  mutations:
+    - patchType: ApplyConfiguration
+      applyConfiguration:
+        expression: >-
+          Object{
+            metadata: Object.metadata{
+              annotations: {
+                {{- if $nodes }}
+                "io.cilium.nodeipam/match-node-labels": {{ join "," $nodes | quote }},
+                {{- end }}
+                "service.cilium.io/type": "ClusterIP"
+              }
+            },
+            spec: Object.spec{
+              type: "LoadBalancer",
+              allocateLoadBalancerNodePorts: false,
+              loadBalancerClass: "io.cilium/node",
+              ports: object.spec.ports.map(p, Object.spec.ports{
+                port: p.port,
+                protocol: p.protocol,
+                nodePort: 0
+              })
+            }
+          }
+---
+apiVersion: admissionregistration.k8s.io/{{ $version }}
+kind: MutatingAdmissionPolicyBinding
+metadata:
+  name: gateway-service-without-node-ports
+  labels:
+    app.kubernetes.io/name: gateway-service-without-node-ports
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+spec:
+  policyName: gateway-service-without-node-ports
+{{- end }}
+{{- end }}

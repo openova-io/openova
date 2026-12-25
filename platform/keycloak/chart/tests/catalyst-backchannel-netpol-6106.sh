@@ -134,7 +134,7 @@ fi
 # copy of the same string and turns a legitimate host change into a red gate
 # that says nothing about the pairing. Case 1 already derives the policy side
 # from the same value, so the chain values -> policy -> realm stays closed.
-backchannel="$(grep -E '^catalystAPIInternalURL:' "$chart_dir/values.yaml" | head -1 | sed 's/^[^:]*: *//; s/"//g; s|/*$||')"
+backchannel="$(grep -E '^catalystAPIInternalURL:' "$chart_dir/values.yaml" | sed -n 1p | sed 's/^[^:]*: *//; s/"//g; s|/*$||')"
 if [ -z "$backchannel" ]; then
   echo "FAIL: catalystAPIInternalURL is absent from values.yaml — this pairing check would be vacuous." >&2
   exit 1
@@ -165,7 +165,7 @@ if ! grep -q "\"authorizationUrl\"" <<<"$realm"; then
   echo "FAIL: authorizationUrl absent from the realm — the control has no subject." >&2
   exit 1
 fi
-auth_line="$(grep '"authorizationUrl"' <<<"$realm" | head -1)"
+auth_line="$(grep '"authorizationUrl"' <<<"$realm" | sed -n 1p)"
 if ! grep -q "https://api.${fqdn}/oidc/auth" <<<"$auth_line"; then
   echo "FAIL: authorizationUrl is no longer the public https://api.${fqdn}/oidc/auth. It is a BROWSER redirect; an in-cluster URL is unresolvable from the User's machine. Got: ${auth_line}" >&2
   exit 1
@@ -174,7 +174,7 @@ if grep -qF "$backchannel_host" <<<"$auth_line"; then
   echo "FAIL: authorizationUrl was moved to the in-cluster backchannel host — the frontchannel must stay public (#6087)." >&2
   exit 1
 fi
-issuer_line="$(grep '"issuer"' <<<"$realm" | head -1)"
+issuer_line="$(grep '"issuer"' <<<"$realm" | sed -n 1p)"
 if ! grep -q "https://api.${fqdn}" <<<"$issuer_line"; then
   echo "FAIL: catalyst-pin issuer is no longer public https://api.${fqdn}. It is compared against the iss claim catalyst-api mints from SOVEREIGN_FQDN; pointing it inward trades a connectivity failure for a validation failure. Got: ${issuer_line}" >&2
   exit 1
@@ -191,7 +191,7 @@ if ! grep -q 'key: io.cilium.k8s.policy.cluster' <<<"$egress_block"; then
   echo "FAIL: io.cilium.k8s.policy.cluster is not named. Cilium AND-injects cluster=<local> into a bare toEndpoints, so a region-B Keycloak Pod's dial to the ClusterMesh-resolved region-A catalyst-api is silently denied — the policy renders clean and half the Sovereign's brokered logins stay dark (#6106)." >&2
   exit 1
 fi
-if ! grep -A1 'key: io.cilium.k8s.policy.cluster' <<<"$egress_block" | grep -q 'operator: Exists'; then
+if ! grep -A1 'key: io.cilium.k8s.policy.cluster' <<<"$egress_block" | grep 'operator: Exists' >/dev/null; then
   echo "FAIL: io.cilium.k8s.policy.cluster is named but not with operator Exists — the suppression of the AND-injection is the whole point (#6106)." >&2
   exit 1
 fi

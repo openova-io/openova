@@ -3,14 +3,14 @@ kind: Blueprint
 metadata:
   name: bp-crossplane-claims
 spec:
-  version: 1.3.21
+  version: 1.3.24
   card:
     title: Crossplane Claims
     summary: Sovereign-scoped Crossplane Composite Resource claims (XRDs + Compositions) — the in-cluster contract the control plane uses to request infrastructure from bp-crossplane.
     icon: crossplane.svg
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-crossplane-claims
   topology:

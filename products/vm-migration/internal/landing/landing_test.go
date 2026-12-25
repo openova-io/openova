@@ -312,7 +312,7 @@ func TestRenderWritesTheVariablesOfEveryLandingModule(t *testing.T) {
 	for _, v := range vars(t, ws) {
 		port[v[0]] = v[1]
 	}
-	patch, err := landing.ToServer(ws, "vol-boot", []string{"vol-data"}, "linux", "bios")
+	patch, err := landing.ToServer(ws, "vol-boot", []string{"vol-data"}, "linux", "bios", false)
 	if err != nil || patch == nil {
 		t.Fatalf("ToServer: %v", err)
 	}
@@ -481,7 +481,7 @@ func TestObserve(t *testing.T) {
 	}
 	atServer := func(t *testing.T) *unstructured.Unstructured {
 		ws := render(t, inputs())
-		if _, err := landing.ToServer(ws, "vol-boot", nil, "linux", "bios"); err != nil {
+		if _, err := landing.ToServer(ws, "vol-boot", nil, "linux", "bios", false); err != nil {
 			t.Fatal(err)
 		}
 		return ws
@@ -592,7 +592,7 @@ func TestObserveReturnsOutputsThatAreNotStringsAsJSON(t *testing.T) {
 
 	// A null cloud id is no cloud id: stage server is not ready.
 	server := render(t, inputs())
-	if _, err := landing.ToServer(server, "vol-boot", nil, "linux", "bios"); err != nil {
+	if _, err := landing.ToServer(server, "vol-boot", nil, "linux", "bios", false); err != nil {
 		t.Fatal(err)
 	}
 	server = withStatus(t, server, 2,
@@ -614,7 +614,7 @@ func TestToServerMovesTheSameWorkspaceToStageServer(t *testing.T) {
 	}
 	external := ws.GetAnnotations()["crossplane.io/external-name"]
 
-	patch, err := landing.ToServer(ws, "vol-boot", []string{"vol-data-1", "vol-data-2"}, "windows", "efi")
+	patch, err := landing.ToServer(ws, "vol-boot", []string{"vol-data-1", "vol-data-2"}, "windows", "efi", true)
 	if err != nil {
 		t.Fatalf("ToServer: %v", err)
 	}
@@ -637,6 +637,9 @@ func TestToServerMovesTheSameWorkspaceToStageServer(t *testing.T) {
 	if moved.GetName() != key.Name || moved.GetAnnotations()["crossplane.io/external-name"] != external {
 		t.Errorf("the move changed the name or the state: %s %v", moved.GetName(), moved.GetAnnotations())
 	}
+	if got, want := landing.ManagementPolicies(moved), []string{"Observe", "Create", "Update", "LateInitialize"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("management policies = %v, want %v: the server is kept when the Workspace is deleted", got, want)
+	}
 	if moved.GetGeneration() != 2 {
 		t.Errorf("generation = %d, want 2", moved.GetGeneration())
 	}
@@ -655,7 +658,7 @@ func TestToServerMovesTheSameWorkspaceToStageServer(t *testing.T) {
 
 	// Moving again replaces the values and adds no second var.
 	again := get(t, c, key)
-	if _, err := landing.ToServer(again, "vol-boot-2", nil, "linux", "bios"); err != nil {
+	if _, err := landing.ToServer(again, "vol-boot-2", nil, "linux", "bios", false); err != nil {
 		t.Fatalf("ToServer again: %v", err)
 	}
 	count := map[string]int{}
@@ -673,6 +676,15 @@ func TestToServerMovesTheSameWorkspaceToStageServer(t *testing.T) {
 	}
 	if got["boot_volume_id"] != "vol-boot-2" || got["data_volume_ids"] != "[]" || got["guest"] != `{"family":"linux","firmware":"bios"}` {
 		t.Errorf("second move vars = %v", got)
+	}
+
+	// A deletion Release did not start, as the garbage collector's, keeps the server.
+	if err := c.Delete(ctx, get(t, c, key)); err != nil {
+		t.Fatal(err)
+	}
+	reconcile(t, p, key)
+	if len(p.Destroyed) > 0 || !reflect.DeepEqual(p.Orphaned, []string{key.Name}) {
+		t.Errorf("the deleted Workspace destroyed %v and kept %v, want %s kept", p.Destroyed, p.Orphaned, key.Name)
 	}
 }
 
@@ -699,7 +711,7 @@ func TestToServerRejectsBadInputs(t *testing.T) {
 				ws.Object["spec"].(map[string]interface{})["forProvider"].(map[string]interface{})["vars"] = []interface{}{}
 			}
 			before := ws.DeepCopy()
-			patch, err := landing.ToServer(ws, c.boot, c.data, c.family, c.firmware)
+			patch, err := landing.ToServer(ws, c.boot, c.data, c.family, c.firmware, false)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
 				t.Fatalf("ToServer error = %v, want one containing %q", err, c.want)
 			}
@@ -711,7 +723,7 @@ func TestToServerRejectsBadInputs(t *testing.T) {
 			}
 		})
 	}
-	if _, err := landing.ToServer(nil, "vol-boot", nil, "linux", "bios"); err == nil {
+	if _, err := landing.ToServer(nil, "vol-boot", nil, "linux", "bios", false); err == nil {
 		t.Error("ToServer(nil) = nil error")
 	}
 }
@@ -725,7 +737,7 @@ func TestToServerPatchFailsWhenTheWorkspaceChanged(t *testing.T) {
 	if get(t, c, key).GetResourceVersion() == stale.GetResourceVersion() {
 		t.Fatal("the provider's reconcile left the resource version as it was")
 	}
-	patch, err := landing.ToServer(stale, "vol-boot", nil, "linux", "bios")
+	patch, err := landing.ToServer(stale, "vol-boot", nil, "linux", "bios", false)
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -46,6 +46,7 @@ on:
       - 'scripts/check-registry-drain.sh'
       - 'tests/registry-drain/**'
       - '.github/workflows/registry-drain.yaml'
+      - 'platform/self-sovereign-cutover/chart/**'
   push:
     branches: [main]
     paths:
@@ -79,6 +80,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     # The cases keep their files in $RUNNER_TEMP/registry-drain (the script's default).
+    # The runners run about twenty jobs at once (load 15 to 25): every wait for something to come
+    # up gets twice its quiet-machine bound and still ends on the event; the checks that something
+    # does NOT happen and the roll's limits (a gap of 10 s, a pull of 9 s) keep their times
+    # (scripts/check-registry-drain.sh, REGISTRY_DRAIN_SLOW).
+    env:
+      REGISTRY_DRAIN_SLOW: "2"
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -92,13 +99,21 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: core/controllers/go.mod
-          cache-dependency-path: core/controllers/go.sum
+          cache: false
 
       - name: Install yq v4.44.3 (the pin of blueprint-release.yaml)
         run: |
           set -euo pipefail
-          sudo wget -qO /usr/local/bin/yq https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
-          sudo chmod +x /usr/local/bin/yq
+          # This job runs on the machine itself, beside workflows that start yq: the program is
+          # never written in place ("Text file busy"), only renamed into place, and only when
+          # the machine does not have this version.
+          if ! yq --version 2> /dev/null | grep -E ' v4\.44\.3$' > /dev/null; then
+            d="$RUNNER_TEMP/yq-tool"
+            mkdir -p "$d"
+            wget -qO "$d/yq" https://github.com/mikefarah/yq/releases/download/v4.44.3/yq_linux_amd64
+            sudo install -m 0755 "$d/yq" "/usr/local/bin/.yq.$$"
+            sudo mv -f "/usr/local/bin/.yq.$$" /usr/local/bin/yq
+          fi
           yq --version | grep -F 'v4.44.3'
 
       - name: Self-test

@@ -1,0 +1,116 @@
+{{- /*
+listener-tls.yaml — the certificates of OpenBao's TLS listener on 8202
+(SEC-330), the four-object chain of platform/k8s-ws-proxy/chart/templates/
+certs.yaml:
+
+  Issuer      openbao-listener-selfsigned  (ns cert-manager)  signs the CA once
+  Certificate openbao-listener-ca          (ns cert-manager)  the listener CA
+  ClusterIssuer openbao-listener-ca                           signs from that CA
+  Certificate openbao-listener-tls         (ns openbao)       the server leaf
+
+The CA issuer is cluster-wide, and templates/listener-issuer-scope.yaml
+refuses a Certificate of it outside this namespace. A client reads the CA
+from ConfigMap openbao-listener-ca, which the CronJob of
+templates/listener-ca.yaml writes from the public ca.crt of this leaf in
+this namespace: reflector copies it to listenerTLS.reflectTo, and a
+secrets-lib client namespace holds a mirror of it (openbao-listener-trust),
+the trust-bundle mechanism the kit already uses; no key is copied. A
+ClusterIssuer reads its CA Secret from cert-manager's
+cluster resource namespace, so the selfSigned Issuer and the CA Certificate
+live there. The server mounts Secret openbao-listener-tls
+(openbao.server.extraVolumes) at /openbao/userconfig/openbao-listener-tls/,
+and listener.hcl of ConfigMap openbao-seal-config names its files. The leaf
+carries every name a caller dials: the Service's four forms, the global
+Service openbao-<self> of templates/peer-trust.yaml, each pod under the
+headless Service <svc>-internal (the HA api address of values.yaml and the
+per-pod dial of the function test) and 127.0.0.1 (the server's own CLI).
+Both Secrets are registered in
+scripts/secret-guard-baselines/secret-object-register.yaml.
+The issued leaf is read at server start: a renewed leaf is served after the
+next pod restart (OnDelete), well inside its renewBefore window.
+*/ -}}
+{{- $l := .Values.listenerTLS | default dict -}}
+{{- $caNs := $l.caNamespace | default "cert-manager" -}}
+{{- $svc := $l.serviceName | default "openbao" -}}
+{{- $ns := .Release.Namespace -}}
+{{- $pt := include "openbao.peerTrust" . | fromJson -}}
+{{- $_ := include "openbao.listenerStage" . -}}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: openbao-listener-selfsigned
+  namespace: {{ $caNs }}
+  labels:
+    catalyst.openova.io/blueprint: bp-openbao
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: openbao-listener-ca
+  namespace: {{ $caNs }}
+  labels:
+    catalyst.openova.io/blueprint: bp-openbao
+spec:
+  isCA: true
+  secretName: openbao-listener-ca
+  commonName: {{ printf "ca.%s.%s" $svc $ns | quote }}
+  duration: {{ $l.caDuration | default "87600h" }}
+  renewBefore: {{ $l.caRenewBefore | default "720h" }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  issuerRef:
+    name: openbao-listener-selfsigned
+    kind: Issuer
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: openbao-listener-ca
+  labels:
+    catalyst.openova.io/blueprint: bp-openbao
+spec:
+  ca:
+    secretName: openbao-listener-ca
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: openbao-listener-tls
+  namespace: {{ $ns }}
+  labels:
+    catalyst.openova.io/blueprint: bp-openbao
+spec:
+  secretName: openbao-listener-tls
+  duration: {{ $l.duration | default "2160h" }}
+  renewBefore: {{ $l.renewBefore | default "720h" }}
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+    rotationPolicy: Always
+  usages:
+    - digital signature
+    - key encipherment
+    - server auth
+  dnsNames:
+    - {{ $svc }}
+    - {{ printf "%s.%s" $svc $ns }}
+    - {{ printf "%s.%s.svc" $svc $ns }}
+    - {{ printf "%s.%s.svc.cluster.local" $svc $ns }}
+    {{- with $pt.self }}
+    - {{ printf "openbao-%s.%s.svc.cluster.local" . $ns }}
+    {{- end }}
+    - {{ printf "*.%s-internal" $svc | quote }}
+    - {{ printf "*.%s-internal.%s.svc" $svc $ns | quote }}
+    - {{ printf "*.%s-internal.%s.svc.cluster.local" $svc $ns | quote }}
+  ipAddresses:
+    - 127.0.0.1
+  issuerRef:
+    name: openbao-listener-ca
+    kind: ClusterIssuer
+{{- /* The chart's own clients (the reconcilers, the jobs, the function
+test) run in this namespace and read the CA from the leaf's ca.crt. */ -}}

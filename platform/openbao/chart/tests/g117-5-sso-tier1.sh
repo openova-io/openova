@@ -48,8 +48,8 @@ echo "  PASS"
 
 echo "[g117-5-sso-tier1] Case 2: sso-configure Deployment + RBAC renders"
 for k in 'ServiceAccount' 'Role' 'RoleBinding' 'ConfigMap' 'Deployment'; do
-  if ! grep -B1 "name: openbao-sso-configure" "${tmpdir}/default.yaml" | grep -q "kind: ${k}" \
-     && ! grep -B1 "name: ${k,,}" "${tmpdir}/default.yaml" | grep -q "name: openbao-sso-configure"; then
+  if ! grep -B1 "name: openbao-sso-configure" "${tmpdir}/default.yaml" | grep "kind: ${k}" >/dev/null \
+     && ! grep -B1 "name: ${k,,}" "${tmpdir}/default.yaml" | grep "name: openbao-sso-configure" >/dev/null; then
     # Fallback: just check the openbao-sso-configure name appears
     if ! grep -q "name: openbao-sso-configure" "${tmpdir}/default.yaml"; then
       echo "FAIL: openbao-sso-configure ${k} not rendered" >&2; exit 1

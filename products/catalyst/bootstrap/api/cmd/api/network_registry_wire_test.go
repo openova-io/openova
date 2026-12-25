@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -9,6 +10,8 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -21,6 +24,9 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -116,6 +122,85 @@ func TestSetK8sCacheStartsTheNetworkRegistryPass(t *testing.T) {
 	}
 }
 
+// wireDocument is the registry document the region's ConfigMap carries, ""
+// when absent.
+func wireDocument(c *dynamicfake.FakeDynamicClient) string {
+	obj, err := c.Tracker().Get(schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, "flux-system", "sovereign-network-registry")
+	if err != nil {
+		return ""
+	}
+	doc, _, _ := unstructured.NestedString(obj.(*unstructured.Unstructured).Object, "data", "NETWORK_REGISTRY_JSON")
+	return doc
+}
+
+// TestARestartedParentKeepsEveryProviderGroupsRegions: a ready pair whose two
+// regions are on two providers has two provider groups, each with its own
+// OpenTofu state: group 0's in <id>, group 1's in <id>~r1. The start pass that
+// runs at every start of the parent writes, into both regions, the registry
+// of both groups' states: the document the hand-over delivered
+// (providergroup.DeliveredState), never the registry of group 0's state alone.
+func TestARestartedParentKeepsEveryProviderGroupsRegions(t *testing.T) {
+	t.Setenv("SOVEREIGN_FQDN", "")
+	depDir, stateDir := t.TempDir(), t.TempDir()
+	t.Setenv("CATALYST_DEPLOYMENTS_DIR", depDir)
+	t.Setenv("CATALYST_TOFU_WORKDIR", stateDir)
+	st, err := store.New(depDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	const pair = "cccc000000000003"
+	req := provisioner.Request{Regions: []provisioner.RegionSpec{
+		{Provider: "huawei", CloudRegion: "region-1"},
+		{Provider: "aws", CloudRegion: "region-2"},
+	}}
+	if err := st.Save(store.Record{ID: pair, Status: "ready", Request: store.Redact(req)}); err != nil {
+		t.Fatal(err)
+	}
+	for dir, doc := range map[string]string{
+		pair:         `{"schema":"openova.io/network-registry/v1","mtu":1450,"regions":[{"key":"region-a"}]}`,
+		pair + "~r1": `{"schema":"openova.io/network-registry/v1","mtu":1400,"regions":[{"key":"region-b"}]}`,
+	} {
+		value, _ := json.Marshal(doc)
+		state := `{"version":4,"outputs":{"network_registry":{"value":` + string(value) + `,"type":"string"}},"resources":[]}`
+		if err := os.MkdirAll(filepath.Join(stateDir, dir), 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(stateDir, dir, "terraform.tfstate"), []byte(state), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	delivered, _, err := providergroup.DeliveredState(stateDir, pair, req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want, err := lifecycle.NetworkRegistryFromState(delivered)
+	if err != nil || !strings.Contains(want, `"region-a"`) || !strings.Contains(want, `"region-b"`) {
+		t.Fatalf("the hand-over's registry %q, %v: want both regions", want, err)
+	}
+
+	regions := map[string]*dynamicfake.FakeDynamicClient{pair: wireRegion(), pair + "-region-b-1": wireRegion()}
+	refs := make([]k8scache.ClusterRef, 0, len(regions))
+	for id, c := range regions {
+		refs = append(refs, k8scache.ClusterRef{ID: id, DynamicClient: c})
+	}
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	f, err := k8scache.NewFactory(k8scache.Config{Logger: log, Registry: k8scache.NewRegistry(), Clusters: refs})
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := &handler.Handler{}
+	h.SetK8sCache(f, k8scache.NewSARCache(), "")
+
+	if ids := newNetworkRegistry(log, h).ReconcileReady(context.Background()); !reflect.DeepEqual(ids, []string{pair}) {
+		t.Fatalf("judged %q", ids)
+	}
+	for id, c := range regions {
+		if got := wireDocument(c); got != want {
+			t.Errorf("%s holds the registry %s, want the registry of both provider groups %s", id, got, want)
+		}
+	}
+}
+
 // TestStoreRecordsReadTheDeploymentStore: the registry reads id, status and
 // owner of the store's records, and an unknown id is os.ErrNotExist.
 func TestStoreRecordsReadTheDeploymentStore(t *testing.T) {
@@ -123,7 +208,8 @@ func TestStoreRecordsReadTheDeploymentStore(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Save(store.Record{ID: "aaaa000000000001", Status: "ready", OwnerEmail: "owner@example.org"}); err != nil {
+	req := provisioner.Request{Regions: []provisioner.RegionSpec{{Provider: "huawei", CloudRegion: "region-1"}, {Provider: "aws", CloudRegion: "region-2"}}}
+	if err := st.Save(store.Record{ID: "aaaa000000000001", Status: "ready", OwnerEmail: "owner@example.org", Request: store.Redact(req)}); err != nil {
 		t.Fatal(err)
 	}
 	recs := storeRecords{st: st}
@@ -131,11 +217,15 @@ func TestStoreRecordsReadTheDeploymentStore(t *testing.T) {
 	if err != nil || rec.ID != "aaaa000000000001" || rec.Status != "ready" || rec.OwnerEmail != "owner@example.org" {
 		t.Fatalf("Load: %+v, %v", rec, err)
 	}
+	// The regions name the provider groups whose states the registry reads.
+	if got := provisioner.ProviderGroups(&rec.Request); len(got) != 2 {
+		t.Errorf("Load restores %d provider groups from %+v, want 2", len(got), rec.Request.Regions)
+	}
 	if _, err := recs.Load("ffff000000000009"); !errors.Is(err, os.ErrNotExist) {
 		t.Errorf("unknown id: %v", err)
 	}
 	all, err := recs.LoadAll()
-	if err != nil || len(all) != 1 || all[0] != rec {
+	if err != nil || len(all) != 1 || !reflect.DeepEqual(all[0], rec) {
 		t.Errorf("LoadAll: %+v, %v", all, err)
 	}
 }

@@ -6,6 +6,8 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+
+	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
 // Check FND-G03, Nodes: the Ready nodes of each region equal the number that
@@ -35,15 +37,7 @@ func (nodesCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) e
 			if err != nil {
 				return err
 			}
-			ready, notReady := 0, []string{}
-			for _, node := range nodes {
-				if status, _, _, _ := node.Condition("Ready"); status == "True" {
-					ready++
-				} else {
-					notReady = append(notReady, node.Name())
-				}
-			}
-			sort.Strings(notReady)
+			ready, notReady := readyNodes(nodes)
 			ev["nodes"], ev["ready"], ev["not_ready"] = len(nodes), ready, notReady
 			want, said := requested[region.ID]
 			if !said {
@@ -71,6 +65,21 @@ func (nodesCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) e
 		})
 	}
 	return nil
+}
+
+// readyNodes counts the nodes whose condition Ready is True and returns the
+// names of the others, sorted.
+func readyNodes(nodes []kube.Object) (int, []string) {
+	ready, notReady := 0, []string{}
+	for _, node := range nodes {
+		if status, _, _, _ := node.Condition("Ready"); status == "True" {
+			ready++
+		} else {
+			notReady = append(notReady, node.Name())
+		}
+	}
+	sort.Strings(notReady)
+	return ready, notReady
 }
 
 // parseNodesRequested reads "<region id>=<nodes>,<region id>=<nodes>".

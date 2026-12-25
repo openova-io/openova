@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
@@ -106,6 +107,9 @@ type world struct {
 	clock            time.Time
 	rnd              countReader
 	srv              *httptest.Server
+	stage, ca        string
+	served           int
+	ports            []int
 	sigc             chan<- os.Signal
 	sigAt            *regexp.Regexp
 	exited           chan int
@@ -168,8 +172,12 @@ func newWorld(t *testing.T) *world {
 		exited:   make(chan int, 1),
 	}
 	w.raft = raftSnapshot(t, map[string]string{"meta.json": "{}", "state.bin": "raft"}, fmt.Sprintf("%s  meta.json\n%s  state.bin\n", hexSum("{}"), hexSum("raft")))
-	w.srv = httptest.NewServer(http.HandlerFunc(w.serveBao))
+	// The server speaks TLS on its TLS port, as at the kit's default stage; the client of the
+	// deps trusts nothing, so only the listener CA read from the ConfigMap lets a request through.
+	w.srv = httptest.NewTLSServer(http.HandlerFunc(w.serveBao))
 	t.Cleanup(w.srv.Close)
+	w.served = tlsPort
+	w.ca = string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: w.srv.Certificate().Raw}))
 	writeFixture(t, w.policy, "path \"sys/policies/acl/*\" {\n  capabilities = [\"read\"]\n}\n")
 	writeFixture(t, w.pgp, base64.StdEncoding.EncodeToString([]byte{0x99, 0x01, 0x02}))
 	return w
@@ -182,7 +190,7 @@ func (w *world) args(extra ...string) []string {
 
 func (w *world) deps(out io.Writer) deps {
 	return deps{run: w.run, forward: w.forward, sleep: func(d time.Duration) { w.clock = w.clock.Add(d) },
-		now: func() time.Time { return w.clock }, rand: &w.rnd, hc: w.srv.Client(), out: out,
+		now: func() time.Time { return w.clock }, rand: &w.rnd, hc: &http.Client{Timeout: time.Minute}, out: out,
 		notify: func(c chan<- os.Signal) func() { w.sigc = c; return func() {} },
 		exit:   func(code int) { w.exited <- code }}
 }
@@ -263,8 +271,12 @@ func (w *world) checkCustody(t *testing.T) {
 	}
 }
 
-func (w *world) forward(_ trustroot.Kube, _, pod string) (string, func(), error) {
-	return w.srv.URL + "/" + pod, func() {}, nil
+func (w *world) forward(_ trustroot.Kube, _, pod string, port int) (string, func(), error) {
+	w.ports = append(w.ports, port)
+	if port != w.served {
+		return "", nil, fmt.Errorf("port-forward to %s: nothing listens on port %d", pod, port)
+	}
+	return strings.TrimPrefix(strings.TrimPrefix(w.srv.URL, "https://"), "http://") + "/" + pod, func() {}, nil
 }
 
 func (w *world) trip(s string, after bool) error {
@@ -404,6 +416,12 @@ func (w *world) onKube(ns string, a []string, in []byte, out io.Writer) error {
 			"containers": []any{map[string]any{"name": "openbao", "image": w.sts}}}}}})
 	case a[0] == "get" && a[1] == "statefulset":
 		_, err := io.WriteString(out, "2")
+		return err
+	case a[0] == "get" && a[1] == "configmap" && a[2] == "sovereign-variables":
+		_, err := io.WriteString(out, w.stage)
+		return err
+	case a[0] == "get" && a[1] == "configmap" && a[2] == listenerCAMap:
+		_, err := io.WriteString(out, w.ca)
 		return err
 	case a[0] == "get" && a[1] == "configmap":
 		_, err := io.WriteString(out, w.hcl)

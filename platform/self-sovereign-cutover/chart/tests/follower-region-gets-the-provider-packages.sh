@@ -33,7 +33,11 @@
 #          follower_harbor_own_database_when_shared_pg_is_off in
 #          infra/providers/<pack>/tests/multi_region.tftest.hcl (workflow infra-<pack>-tofu).
 #          This script checks that every pack whose kit has a Harbor carries both runs, and
-#          names the packs whose kit leaves out bp-harbor (no registry in any region).
+#          names the packs whose kit leaves out bp-harbor (no registry in any region). A pack
+#          whose pack.yaml lists control-plane under spec.rolesNotOffered has no cluster in
+#          any region, so no follower: it is not selected, and it must instead carry
+#          tests/not-offered.tftest.hcl, the shared not-offered body after its marker (the
+#          contract's proof that the role is refused at plan).
 #   DB     the template turns enable_shared_pg into Harbor's seams in a two-region render,
 #          the alias equals clustermesh.go's, slot 19 turns the seams into the database host
 #          and a harbor-pg of its own or none.
@@ -61,6 +65,7 @@ SLOT=clusters/_template/bootstrap-kit/19-harbor.yaml
 OBJ=clusters/_template/bootstrap-secrets/object-storage.yaml
 MESH_GO=products/catalyst/bootstrap/api/internal/handler/clustermesh.go
 LAYER=clusters/_template/root/base-primary/infrastructure-providers.yaml
+NOT_OFFERED=infra/providers/_contract/not-offered.tftest.body.hcl
 RUNS="follower_harbor_shares_the_primarys_registry_store follower_harbor_own_database_when_shared_pg_is_off"
 TMP="$(mktemp -d)"
 trap 'rm -rf "${TMP}"' EXIT
@@ -148,8 +153,17 @@ check_render() {
   all=$(packs "${root}")
   [ -n "${all}" ] || { echo "  FAIL — RENDER: no folder under infra/providers renders ${TPL}"; return 1; }
   for pack in ${all}; do
+    # A pack that lists control-plane under spec.rolesNotOffered has no cluster in any region,
+    # so no follower registry: exempt only where its contract proves the refusal.
+    if yq '.spec.rolesNotOffered // [] | .[]' "${root}/infra/providers/${pack}/pack.yaml" 2>/dev/null | grep -x control-plane >/dev/null; then
+      t="infra/providers/${pack}/tests/not-offered.tftest.hcl"
+      if [ -f "${root}/${t}" ] && awk 'f; /^# --- contract body ---$/ { f = 1 }' "${root}/${t}" | cmp -s - "${root}/${NOT_OFFERED}"; then
+        echo "  info — RENDER ${pack}: not applicable: the control-plane role is not offered (refusal proven by tests/not-offered.tftest.hcl)"
+      else echo "  FAIL — RENDER ${pack}: pack.yaml lists control-plane under spec.rolesNotOffered, but ${t} is not the shared not-offered body after its marker: nothing proves the refusal"; bad=1; fi
+      continue
+    fi
     ex="infra/providers/${pack}/kit-exclude.txt"; at=""
-    [ -f "${root}/${ex}" ] && at=$(grep -n -x 'bp-harbor' "${root}/${ex}" | head -1 | cut -d: -f1)
+    [ -f "${root}/${ex}" ] && at=$(grep -n -x 'bp-harbor' "${root}/${ex}" | sed -n 1p | cut -d: -f1)
     if [ -n "${at}" ]; then
       echo "  info — RENDER ${pack}: its kit leaves out bp-harbor (${ex}:${at}): no region has a registry, so step 03 copies into none and no follower is served by one"
       continue
@@ -257,7 +271,7 @@ check_list() {
   for d in "${root}"/clusters/_template/root/* "${root}"/clusters/_template/providers/*/root/*; do
     [ -f "${d}/kustomization.yaml" ] || continue
     case "$(basename "${d}")" in *primary) role=primary ;; *secondary) role=secondary ;; *) continue ;; esac
-    if flux_children "$(cd "${d}" && pwd)" | grep -qx infrastructure-providers; then has=yes; else has=no; fi
+    if flux_children "$(cd "${d}" && pwd)" | grep -x infrastructure-providers >/dev/null; then has=yes; else has=no; fi
     if [ "${role}:${has}" = "primary:yes" ] || [ "${role}:${has}" = "secondary:no" ]; then echo "  ok   — LIST: ${d#"${root}"/} (${role}) applies infrastructure-providers: ${has}"
     else echo "  FAIL — LIST: ${d#"${root}"/} (${role}) applies infrastructure-providers: ${has}"; bad=1; fi
   done
@@ -271,14 +285,14 @@ for c in ${PARTS}; do "${c}" "${REPO_ROOT}" || FAILURES=$((FAILURES + 1)); done
 # ── Control, then mutants: each switches one guarantee off and must turn its part red ──
 mirror() { # $1=dest: the files the four parts read, copied from REPO_ROOT
   local p pack
-  for p in "${TPL}" "${SLOT}" "${OBJ}" "${MESH_GO}" clusters/_template/root clusters/_template/infrastructure/providers; do
+  for p in "${TPL}" "${SLOT}" "${OBJ}" "${MESH_GO}" "${NOT_OFFERED}" clusters/_template/root clusters/_template/infrastructure/providers; do
     mkdir -p "$1/$(dirname "${p}")"; cp -R "${REPO_ROOT}/${p}" "$1/${p}"
   done
   for p in "${REPO_ROOT}"/clusters/_template/providers/*/root; do
     mkdir -p "$1/${p#"${REPO_ROOT}"/}"; cp -R "${p}/." "$1/${p#"${REPO_ROOT}"/}/"
   done
   for pack in $(packs "${REPO_ROOT}"); do
-    for p in main.tf kit-exclude.txt tests/multi_region.tftest.hcl; do
+    for p in main.tf pack.yaml kit-exclude.txt tests/multi_region.tftest.hcl tests/not-offered.tftest.hcl; do
       [ -f "${REPO_ROOT}/infra/providers/${pack}/${p}" ] || continue
       mkdir -p "$1/infra/providers/${pack}/$(dirname "${p}")"; cp "${REPO_ROOT}/infra/providers/${pack}/${p}" "$1/infra/providers/${pack}/${p}"
     done
@@ -302,6 +316,14 @@ mutant() { # $1=label $2=check $3=file (relative) $4=sed program $5=the start of
   if "$2" "${m}" >"${m}.out" 2>&1; then fail "mutant '$1' stays green: ${2#check_} cannot see it"; sed 's/^/      /' "${m}.out"; return; fi
   if grep -qF -- "  FAIL — $5" "${m}.out"; then pass "mutant '$1' turns ${2#check_} red where it aims: $(grep -m1 -F -- "  FAIL — $5" "${m}.out" | sed 's/^  FAIL — //')"
   else fail "mutant '$1' turns ${2#check_} red, but not with a line starting '$5'"; sed 's/^/      /' "${m}.out"; fi
+}
+exempt() { # a pack that lists control-plane as not offered and carries the not-offered test is exempt, whatever its name
+  local m="${TMP}/exempt"
+  mirror "${m}"
+  yq -i '.spec.rolesNotOffered = ["control-plane"]' "${m}/infra/providers/hetzner/pack.yaml"; rm -f "${m}/infra/providers/hetzner/tests/multi_region.tftest.hcl"
+  { echo '# --- contract body ---'; cat "${m}/${NOT_OFFERED}"; } >"${m}/infra/providers/hetzner/tests/not-offered.tftest.hcl"
+  if check_render "${m}" >"${m}.out" 2>&1 && grep -qF "  info — RENDER hetzner: not applicable" "${m}.out"; then pass "a pack listing control-plane as not offered, with the not-offered test and no multi-region runs, is exempt: $(grep -m1 -F 'RENDER hetzner' "${m}.out" | sed 's/^  info — //')"
+  else fail "a pack listing control-plane as not offered, with the not-offered test, is not exempt"; sed 's/^/      /' "${m}.out"; fi
 }
 MUT=0
 echo "[follower-packages] control and mutants"
@@ -333,6 +355,10 @@ if control; then
   mutant "the huawei pack drops its shared-pg-off run" check_render infra/providers/huawei/tests/multi_region.tftest.hcl \
     's|^run "follower_harbor_own_database_when_shared_pg_is_off" {|run "renamed" {|' \
     "RENDER huawei: its kit has a Harbor"
+  exempt
+  mutant "a pack lists control-plane as not offered without the not-offered test" check_render infra/providers/hetzner/pack.yaml \
+    '/^spec:$/a\  rolesNotOffered: [control-plane]' \
+    "RENDER hetzner: pack.yaml lists control-plane under spec.rolesNotOffered"
 fi
 
 echo

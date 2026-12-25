@@ -35,8 +35,8 @@ func registerPublicDeployments(r chi.Router, d routeDeps) {
 
 	// #3132 — the control-plane cloud-init pushes /var/log/cloud-init-output.log
 	// here on a loop (same bearer router as the kubeconfig PUT; cloud-init has no
-	// session cookie). The log cannot be PULLED on kom4dc HCS — no ECS
-	// console-output API, no reachable sshd (verified hw106) — so the node pushes
+	// session cookie). The log cannot be PULLED on the first cloud — no ECS
+	// console-output API, no reachable sshd (verified on one Sovereign) — so the node pushes
 	// it; this is the only diagnosis path for a Phase-1 cloud-init failure (#3129).
 	r.Put("/api/v1/deployments/{id}/cloudinit-log", h.PutCloudInitLog)
 }
@@ -104,7 +104,7 @@ func registerSessionDeployments(rg chi.Router, d routeDeps) {
 	// that writes the CURRENT CanonicalSovereignSubdomains list into the
 	// parent PowerDNS zone for an EXISTING deployment.  Used when the
 	// canonical subdomain list grows after a Sovereign was provisioned (e.g.
-	// hw126 was provisioned before #3265 added "newapi" + "pdns-admin"), so
+	// one Sovereign was provisioned before #3265 added "newapi" + "pdns-admin"), so
 	// operators can pick up the new A records WITHOUT a full re-provision.
 	// Inputs (FQDN, LB IP, parent zones) are reconstructed entirely from
 	// the persisted Deployment record — no external API calls.  The

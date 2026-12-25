@@ -30,12 +30,11 @@ import (
 	"net/http"
 	"os"
 	"strings"
-	"time"
 )
 
 // Client is a thin wrapper around the OpenBao HTTP API.
 type Client struct {
-	// Addr is the OpenBao base address, e.g. https://openbao.openbao.svc:8200.
+	// Addr is the OpenBao base address, e.g. https://openbao.openbao.svc.cluster.local:8202.
 	// No trailing slash required — the client trims defensively.
 	Addr string
 
@@ -49,14 +48,15 @@ type Client struct {
 	HTTP *http.Client
 }
 
-// New returns a Client with a 15s HTTP timeout. The caller is responsible
-// for sourcing the token from a Kubernetes ServiceAccount projected token
-// (production wiring) or a test fixture.
+// New returns a Client of HTTPClient: a 15s timeout and the listener CA of
+// CATALYST_OPENBAO_CA_FILE. The caller is responsible for sourcing the token
+// from a Kubernetes ServiceAccount projected token (production wiring) or a
+// test fixture.
 func New(addr, token string) *Client {
 	return &Client{
 		Addr:  addr,
 		Token: token,
-		HTTP:  &http.Client{Timeout: 15 * time.Second},
+		HTTP:  HTTPClient(),
 	}
 }
 

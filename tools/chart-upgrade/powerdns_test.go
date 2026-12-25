@@ -70,6 +70,9 @@ const (
 	pdnsConfig    = "ConfigMap/dnsdist-config"
 	pdnsDaemonSet = "DaemonSet/dnsdist"
 	pdnsHostPort  = "${POWERDNS_DNSDIST_HOSTPORT:=false}"
+	// The switch of the move to the edge balancer (NET-186): false, the value
+	// an installed Sovereign keeps, so the DaemonSet stays on every node.
+	pdnsEdgeOnly = "${POWERDNS_DNSDIST_EDGE_ONLY:=false}"
 	// The one backend line of dnsdist.conf before and after the change.
 	pdnsBackendOld = `newServer({ address = backend .. ":5353", name = 'powerdns-auth' })`
 	pdnsBackendNew = `newServer({ address = backend .. ":53", name = 'powerdns-auth' })`
@@ -214,7 +217,9 @@ func pdnsSlotValues(t *testing.T, slot []byte) string {
 				Values map[string]any `json:"values"`
 			} `json:"spec"`
 		}
-		if err := yaml.Unmarshal(bytes.ReplaceAll(doc, []byte(pdnsHostPort), []byte("true")), &hr); err != nil {
+		doc = bytes.ReplaceAll(doc, []byte(pdnsHostPort), []byte("true"))
+		doc = bytes.ReplaceAll(doc, []byte(pdnsEdgeOnly), []byte("false"))
+		if err := yaml.Unmarshal(doc, &hr); err != nil {
 			t.Fatal(err)
 		}
 		if hr.Kind == "HelmRelease" && hr.Metadata.Name == "bp-powerdns" {

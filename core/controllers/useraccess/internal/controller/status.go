@@ -32,7 +32,7 @@ func newStatusPatch(ua *unstructured.Unstructured, phase string, count int, read
 
 // newStatusPatchWithTier extends newStatusPatch with the EPIC-3 slice
 // T3 + C5-followup conditions:
-//   - EnforcedScopeApplied — tier auto-injection outcome
+//   - EnforcedScopeApplied — tier enforced-scope outcome (bound, never written)
 //   - TierResolved         — tier ClusterRole lookup outcome
 //   - BindingsReconciled   — emission outcome (legacy or tier path)
 //

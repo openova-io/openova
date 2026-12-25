@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-system-upgrade-controller
 spec:
-  version: 0.1.0
+  version: 0.1.5
   card:
     title: system-upgrade-controller
     summary: Upgrades k3s on every node to the Sovereign's chosen version, control plane first, one node at a time inside the upgrade window.

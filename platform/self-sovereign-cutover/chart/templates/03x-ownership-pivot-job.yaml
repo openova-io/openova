@@ -7,19 +7,9 @@ own infrastructure from the provisioning engine to the Sovereign, in five
 sub-steps it records in the cutover's status ConfigMap (pivot.<name>):
 credential-install, state-push, plan-gate, base-inputs and base-commit.
 
-base-inputs writes the hand-over inputs once to the Sovereign's OpenBao at
-openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1, and the cloud values
-the provider pack names in workspaces/cloud-values.yaml to each reader path in
-the store of this region and of every peer region (a path that already holds the
-value is left as it is; a pack without the map writes nothing there).
-base-commit commits the base Workspace, its facts and its plain inputs to the
-Sovereign repository in Gitea. No value passes through an environment variable,
-an argument or a log: the step reads the bucket's key pair and the bootstrap
-cloud key from their Secrets in flux-system (the cloud key's keys are those the
-pack's module writes, read from the fetched tree) and the Gitea token, each through the
-API server into memory, and every other value from the store. It mounts no
-Secret: the Secrets are in flux-system, and a Pod mounts only those of its own
-namespace.
+What base-inputs and base-commit write and where the step reads each value is in
+DESIGN.md, step 4. No value passes through an environment variable, an argument
+or a log, and the step mounts no Secret but the peer regions' kubeconfigs.
 
 The step runs under its own ServiceAccount, sovereign-ops (rbac.yaml), whose
 token of audience openbao is the step's OpenBao login. Its last line is the
@@ -59,17 +49,21 @@ data:
           - ownership-pivot
           - --status-configmap={{ .Values.status.configMapName }}
           - --workdir=/work
-          - --openbao-addr={{ .Values.ownershipPivot.openbaoAddr }}
+          - --openbao-addr={{ .Values.ownershipPivot.openbaoAddr | default (include "ssc.openbao.address" $) }}
           - --openbao-role={{ .Values.ownershipPivot.serviceAccountName }}
           - --openbao-jwt=/var/run/secrets/openbao/token
           - --bucket-credentials-secret=flux-system/{{ .Values.ownershipPivot.objectStorageSecretName }}
           - --bootstrap-credentials-secret=flux-system/{{ .Values.ownershipPivot.cloudCredentialsSecretName }}
+          - --kubeconfig-dir=/secondary-kubeconfigs
           - --git-url={{ .Values.sovereign.giteaInternalURL }}
           - --repo={{ .Values.upstreamFlip.repo }}
           - --git-token-secret={{ .Values.gitRepositorySecretRef.patSourceNamespace }}/{{ .Values.gitRepositorySecretRef.patSourceSecretName }}/{{ .Values.gitRepositorySecretRef.patSourceKey }}
         volumeMounts:
           - {name: work, mountPath: /work}
           - {name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true}
+          - {name: secondary-kubeconfigs, mountPath: /secondary-kubeconfigs, readOnly: true}
+          - {name: openbao-listener-ca, mountPath: /etc/openbao-listener-ca, readOnly: true}
+          - {name: openbao-listener-peer-ca, mountPath: /etc/openbao-listener-peer-ca, readOnly: true}
         resources:
           requests: { cpu: 100m, memory: 256Mi }
           limits:   { memory: 1Gi }
@@ -86,3 +80,6 @@ data:
         projected:
           sources:
             - serviceAccountToken: {audience: openbao, expirationSeconds: 3600, path: token}
+      - {name: openbao-listener-ca, configMap: {name: openbao-listener-ca, optional: true}}
+      - {name: openbao-listener-peer-ca, configMap: {name: openbao-listener-peer-ca, optional: true}}
+      - {name: secondary-kubeconfigs, secret: {secretName: {{ .Values.secondaryRegions.kubeconfigSecretName }}, optional: true}}

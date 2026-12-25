@@ -3,19 +3,23 @@ kind: Blueprint
 metadata:
   name: bp-powerdns
 spec:
-  version: 1.2.48
+  version: 1.2.54
   card:
     title: PowerDNS
     summary: Authoritative DNS for every Sovereign zone — per-zone DNSSEC, lua-records for geo + health-checked failover, dnsdist rate-limiting. See docs/MULTI-REGION-DNS.md.
     icon: powerdns.svg
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region]
     default: single-region
   manifests:
     chart: bp-powerdns
+    # The names the chart gives its CNPG Clusters (docs/RUNBOOKS.md, databaseClusters).
+    databaseClusters:
+      value: postgres.cluster.name
+      default: pdns-pg
   upgrades:
     from: ["0.x"]
   topology:

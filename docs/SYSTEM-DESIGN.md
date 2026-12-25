@@ -234,30 +234,37 @@ graph TB
     JAN["janitor (fail-closed orphan-sweep)"]; CUT["cutover trigger + status"]; MESH["clustermesh (region-b kubeconfig, global svc)"]
   end
   subgraph Controllers["core/controllers — CRD reconcilers (one Deployment each)"]
-    OC["organization"]; EC["environment"]; AC["application"]; BC["blueprint"]; CC["continuum (DR)"]; UC["useraccess"]
+    OC["organization"]; EC["environment"]; AC["application"]; CC["continuum (DR)"]; UC["useraccess"]; XC["access"]
   end
   subgraph Services["core/services — microservices (all run IN each Sovereign)"]
     AUTH["auth"]; BILL["billing (own vouchers/showback)"]; CATS["catalog / catalyst-catalog"]
     DOM["domain"]; GW["gateway"]; NOTIF["notification (PIN mail)"]; TEN["tenant"]; MET["metering-sidecar"]
   end
   Brain -->|write CRs + git commit| Controllers
-  Controllers -->|render HelmRelease, read status back| FLUX["Flux (§5)"]
+  Controllers -->|render desired state, read status back| FLUX["Flux (§5)"]
   Services -. events .- NATS["NATS JetStream (§7)"]
   PDM["pool-domain-manager (cmd/pdm) — .omani.* subdomains"] --> DOM
 ```
 
-- **7 controllers** (`core/controllers/*`): `organization`, `environment`, `application`, `blueprint`,
-  `continuum`, `useraccess` (+ `sandbox` legacy). Each drives one CRD to `Ready` by rendering a `HelmRelease`
-  and **reading its status back** — never reporting `Ready` over orphaned bytes (#3687).
+- **6 controllers** (`core/controllers/*`): `organization`, `environment`, `application`,
+  `continuum`, `useraccess`, `access`. Each of the first five drives one CRD to `Ready` and **reads back
+  the state of what it wrote** — never reporting `Ready` over orphaned bytes (#3687). `organization` and
+  `application` render a `HelmRelease`, `environment` a Flux `GitRepository`, `useraccess` role bindings;
+  `continuum` changes the placement and observes the `HelmRelease` of each member.
+  `access` reconciles `AccessTarget`, `AccessGrant` and `AccessSession`.
 - **11 microservices** (`core/services/*`): `auth`, **`billing`** (per-Sovereign BSS), `catalog` +
   `catalyst-catalog`, `domain`, `gateway`, `metering-sidecar` (showback), `notification`, `provisioning`,
   `tenant`, `shared`.
-- **CRD types** live in `core/pkg/apis/<kind>/v1alpha1/`. Groups: `apps.openova.io` (Application),
+- **CRDs** are the manifests in `products/catalyst/chart/crds/`; the Go types that exist are in
+  `core/controllers/pkg/apis/<kind>/v1alpha1/` (`application`, `blueprint`, `partnerclient`) and in the `api/`
+  folder of `access` and `environment`. Groups: `apps.openova.io` (Application),
   `orgs.openova.io` (Organization), `catalyst.openova.io` (Blueprint), `dr.openova.io` (Continuum).
 
 ---
 
 ## 7. The streaming / event architecture (NATS JetStream + projector + SSE — CQRS)
+
+> [ADR-0021](adr/0021-git-first-write-path-and-event-backbone.md) (C11, C12) is newer than this section and wins where they differ: Kubernetes state goes from the informers to the browser as server-sent events with no broker between, and domain events use the one stream `CATALYST_ORG`.
 
 The control plane is **event-driven**. Services don't poll each other — they publish to and consume from
 **NATS JetStream**. The read side is **CQRS**: a **projector** materialises a live view into **NATS JetStream KV**,

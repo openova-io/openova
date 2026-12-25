@@ -80,26 +80,35 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 		return false
 	}
 
-	ok = r.step("D0", "D0.2", "regions: each kubeconfig IS the region it claims; ids from the region registry", func(ev Evidence) error {
-		keyA, ipsA, err := regionIdentity(ctx, r.A)
-		if err != nil {
-			return err
+	// The title counts the regions of the control plane, not the workload region.
+	identity := "regions: each kubeconfig IS the region it claims; ids from the region registry"
+	if r.single {
+		identity = "region: the kubeconfig IS the region it claims; its id from the region registry"
+	}
+	ok = r.step("D0", "D0.2", identity, func(ev Evidence) error {
+		var keys []string
+		known := map[string][]string{}
+		for _, reg := range r.regions() {
+			key, ips, err := regionIdentity(ctx, reg)
+			if err != nil {
+				return err
+			}
+			if _, same := known[key]; same {
+				return fmt.Errorf("both kubeconfigs report region %s — they point at the same cluster", key)
+			}
+			keys, known[key] = append(keys, key), ips
 		}
-		keyB, ipsB, err := regionIdentity(ctx, r.B)
-		if err != nil {
-			return err
+		if r.cfg.RegionA != "" && r.cfg.RegionA != keys[0] {
+			return fmt.Errorf("--region-a %s but kubeconfig-a is region %s", r.cfg.RegionA, keys[0])
 		}
-		if keyA == keyB {
-			return fmt.Errorf("both kubeconfigs report region %s — they point at the same cluster", keyA)
+		subject := map[string]string{"A": keys[0]}
+		r.A.ID, ev["regionA"] = keys[0], keys[0]
+		if !r.single {
+			if r.cfg.RegionB != "" && r.cfg.RegionB != keys[1] {
+				return fmt.Errorf("--region-b %s but kubeconfig-b is region %s", r.cfg.RegionB, keys[1])
+			}
+			r.B.ID, ev["regionB"], subject["B"] = keys[1], keys[1], keys[1]
 		}
-		if r.cfg.RegionA != "" && r.cfg.RegionA != keyA {
-			return fmt.Errorf("--region-a %s but kubeconfig-a is region %s", r.cfg.RegionA, keyA)
-		}
-		if r.cfg.RegionB != "" && r.cfg.RegionB != keyB {
-			return fmt.Errorf("--region-b %s but kubeconfig-b is region %s", r.cfg.RegionB, keyB)
-		}
-		r.A.ID, r.B.ID = keyA, keyB
-		ev["regionA"], ev["regionB"] = keyA, keyB
 		ev["identity_source"] = TEMPORARY + ": SOVEREIGN_REGION_KEY of the bootstrap variables per kubeconfig"
 
 		// D3 target: the Sovereign's region list is the registry.
@@ -111,15 +120,25 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 		case res.Status == 200:
 			ids := regionIDsFromRegistry(res.Body)
 			ev["registry"] = ids
-			for _, k := range []string{keyA, keyB} {
+			for _, k := range keys {
 				if !contains(ids, k) {
 					return fmt.Errorf("region %s is not in the Sovereign's region registry %v", k, ids)
+				}
+			}
+			if r.workload != nil {
+				id := r.workload.Region.ID
+				if contains(keys, id) {
+					return fmt.Errorf("--workload-region %s is a region of the control plane of this Sovereign", id)
+				}
+				if !contains(ids, id) {
+					return fmt.Errorf("workload region %s is not in the Sovereign's region registry %v", id, ids)
 				}
 			}
 		default:
 			return fmt.Errorf("GET regions registry: HTTP %d", res.Status)
 		}
-		// The console's own topology source must list both regions.
+		// The console's own topology source must list both regions, or the one
+		// region of a one-region run and no other.
 		var topo struct {
 			Topology struct {
 				Regions []struct {
@@ -130,12 +149,18 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 		if _, err := r.api.Get(ctx, "/api/v1/deployments/"+url.PathEscape(r.dep)+"/infrastructure/topology", &topo); err != nil {
 			return err
 		}
-		names := []string{}
+		all, names := []string{}, []string{}
 		for _, x := range topo.Topology.Regions {
-			names = append(names, x.Name)
+			all = append(all, x.Name)
+			if r.workload == nil || x.Name != r.workload.Region.ID {
+				names = append(names, x.Name)
+			}
 		}
-		ev["console_topology_regions"] = names
-		if len(names) < 2 {
+		ev["console_topology_regions"] = all
+		if r.single && len(names) != 1 {
+			return fmt.Errorf("console topology lists %d region(s) %v — the capability single-region needs exactly 1", len(names), names)
+		}
+		if !r.single && len(names) < 2 {
 			return fmt.Errorf("console topology lists %d region(s) — an active-hot-standby journey needs 2", len(names))
 		}
 
@@ -144,10 +169,17 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 			return err
 		}
 		if len(m) == 0 {
-			m = map[string][]string{keyA: ipsA, keyB: ipsB}
+			m = known
 			ev["region_ips_source"] = TEMPORARY + ": CILIUM_LB_IPAM_CIDRS of the bootstrap variables per region (override: ACCEPT_REGION_IPS)"
 		} else {
 			ev["region_ips_source"] = "ACCEPT_REGION_IPS"
+		}
+		if r.single {
+			for id := range m {
+				if id != r.A.ID && (r.workload == nil || id != r.workload.Region.ID) {
+					return fmt.Errorf("--region-ips names region %s, but the one region of this run is %s", id, r.A.ID)
+				}
+			}
 		}
 		r.regionIPs = m
 		ev["region_ips"] = m
@@ -163,7 +195,7 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 			}
 		}
 		ev["shared_ingress_ips"] = r.sharedIngressIPs
-		r.run.Subject["regions"] = map[string]string{"A": keyA, "B": keyB}
+		r.run.Subject["regions"] = subject
 		return nil
 	})
 	if !ok {
@@ -190,13 +222,17 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 		return false
 	}
 
-	ok = r.journeyStep("D0.4", "Environment of that Org spanning both regions", func(ev Evidence) error {
+	ok = r.journeyStep("D0.4", r.title("Environment of that Org spanning both regions", "Environment of that Org on the one region"), func(ev Evidence) error {
 		envs, src, err := r.listEnvironments(ctx)
 		if err != nil {
 			return err
 		}
 		ev["source"] = src
-		e, err := PickEnvironment(envs, r.org.Subdomain, r.cfg.Environment)
+		pick := PickEnvironment
+		if r.oneRegionApp() {
+			pick = pickOneRegionEnvironment
+		}
+		e, err := pick(envs, r.org.Subdomain, r.cfg.Environment)
 		if err != nil {
 			return err
 		}
@@ -209,7 +245,7 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 		return false
 	}
 
-	okBP := r.journeyStep("D0.5", "Blueprint exists and declares active-hot-standby", func(ev Evidence) error {
+	okBP := r.journeyStep("D0.5", "Blueprint exists and declares "+r.topology(), func(ev Evidence) error {
 		bp := strings.TrimPrefix(r.cfg.Blueprint, "bp-")
 		var item struct {
 			Name    string `json:"name"`
@@ -233,8 +269,8 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 		sup := full.Raw.Spec.Topology.Supported
 		ev["blueprint"], ev["version"], ev["supported"] = item.Name, item.Version, sup
 		r.run.Subject["blueprint"] = item.Name + "@" + item.Version
-		if len(sup) > 0 && !contains(sup, "active-hot-standby") {
-			return fmt.Errorf("%s@%s supports %v — not active-hot-standby (the console disables that option)", item.Name, item.Version, sup)
+		if len(sup) > 0 && !contains(sup, r.topology()) {
+			return fmt.Errorf("%s@%s supports %v — not %s (the console disables that option)", item.Name, item.Version, sup, r.topology())
 		}
 		return nil
 	})
@@ -243,7 +279,7 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 	// say WHICH delivery was measured, pass or fail.
 	okImgs := r.step("D0", "D0.6", "delivered control-plane images (what this run certifies)", func(ev Evidence) error {
 		imgs := map[string]map[string]string{}
-		for _, reg := range []kube.Region{r.A, r.B} {
+		for _, reg := range r.regions() {
 			deps, err := reg.GetList(ctx, "deployments", "catalyst-system")
 			if err != nil {
 				return err
@@ -263,6 +299,10 @@ func (r *runner) discoverSteps(ctx context.Context) bool {
 		r.run.Subject["delivered_images"] = imgs
 		return nil
 	})
+	// One region has no peer: the mesh step is left out of the record.
+	if r.single {
+		return okBP && okImgs
+	}
 	// D0.10 — a two-region app is served through the shared ingress in one
 	// region and, after a move, by pods in the other. Every Cilium agent must
 	// therefore know each peer-region node's gateway source IP as
@@ -423,7 +463,8 @@ func (r *runner) probeSteps(ctx context.Context) {
 		ev[TransitionKind+"_jobs"] = kinds[TransitionKind]
 		return nil
 	})
-	r.step("D0", "D0.8", "Application list/get/placement answer for an existing multi-region app", func(ev Evidence) error {
+	r.step("D0", "D0.8", r.title("Application list/get/placement answer for an existing multi-region app",
+		"Application list/get/placement answer for an existing one-region app"), func(ev Evidence) error {
 		var list struct {
 			Items []struct {
 				Name      string `json:"name"`
@@ -436,7 +477,7 @@ func (r *runner) probeSteps(ctx context.Context) {
 		}
 		ev["applications"] = len(list.Items)
 		for _, a := range list.Items {
-			if a.Placement != "active-hot-standby" {
+			if a.Placement != r.topology() {
 				continue
 			}
 			q := "?namespace=" + url.QueryEscape(a.Namespace)
@@ -455,7 +496,7 @@ func (r *runner) probeSteps(ctx context.Context) {
 			ev["sample_targets"] = pl.Targets
 			return nil
 		}
-		return fmt.Errorf("no active-hot-standby Application to sample the get/placement shape from")
+		return fmt.Errorf("no %s Application to sample the get/placement shape from", r.topology())
 	})
 	r.step("D0", "D0.9", "create rejects an unknown Organization — NOT probed in discover (it is a POST)", func(ev Evidence) error {
 		ev["note"] = "J1.0 asserts 422 + no namespace; discover mode never POSTs"

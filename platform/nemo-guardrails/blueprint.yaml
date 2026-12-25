@@ -2,6 +2,10 @@ apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
   name: bp-nemo-guardrails
+  annotations:
+    # Not a member of a release while no build publishes the image (see
+    # visibility below).
+    catalyst.openova.io/image-state: not-built
 spec:
   version: 1.0.0
   card:
@@ -18,8 +22,9 @@ spec:
   # exists: the package 404s, there is no Containerfile, and no workflow
   # references it. `listed` put an UNINSTALLABLE entry in the customer
   # marketplace grid (a customer install can only ImagePullBackOff) AND made
-  # it CONTRACTUAL for the cutover's #5442 A3 guard, failing hw291 at step-03.
-  # Restore to `listed` in the same commit that ships the build.
+  # it CONTRACTUAL for the cutover's #5442 A3 guard, failing an installation at step-03.
+  # Restore to `listed`, and remove the annotation image-state above, in the
+  # same commit that ships the build.
   visibility: unlisted
   class: ai-service
   lifecycle: experimental

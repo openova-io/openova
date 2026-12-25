@@ -17,6 +17,12 @@ qa-omantel, while they are on (PDNS_API_URL of templates/qa-fixtures/pdm-qa.yaml
 of that chart). The CNPG operator reads the status of pdns-pg on 8000; the kubelet
 probes 53, 8081 and 8000. dnsdist reaches the server on 5353 in this
 namespace.
+In, on 5353 over UDP and TCP, to the PowerDNS server only: the controller of
+cert-manager. In a region that holds the zones as copies the DNS-01 solver is
+cert-manager's own: it sends a signed dynamic update to the Service powerdns on
+53, the server's 5353 (templates/clusterissuer.yaml of
+bp-cert-manager-powerdns-webhook, value ownZone.update.nameserver). The rule
+stands in every region, because a promotion moves the writer.
 In, on 53 over UDP and TCP, from the internet, to the dnsdist pods only
 (label app.kubernetes.io/name=dnsdist, the list pods): the Sovereign's name
 servers answer the world (NET-185: every provider pack sets
@@ -24,20 +30,52 @@ POWERDNS_DNSDIST_HOSTPORT, so dnsdist binds the host port 53 in its own pod
 network namespace, templates/dnsdist.yaml lines 88 to 98, and a query from
 outside arrives with the identity world; SOV-310: the parent delegates the
 Sovereign's zone to them; gate check NET-G19 asks them an SOA over UDP and
-TCP from outside).
-Out: OpenBao on 8200 (the seed Job); the API server (the zone-bootstrap Job,
-the seed Job, the CNPG instances). From the zone-bootstrap Job only (label
+TCP from outside). The PowerDNS server of a peer region asks here too, for the
+transfer and with the updates it forwards; its packets leave with an address of
+its node, which carries the identity remote-node once the mesh knows the node,
+so the rule names that entity beside world.
+Out: OpenBao on 8200, of either region by the key io.cilium.k8s.policy.cluster
+(the seed Job of the primary region logs in at every region's store before it
+makes the zone-transfer key, platform/secrets-lib/chart/templates/_birth.tpl;
+a selector without the key holds the pods of this region alone, the Cilium
+default policyDefaultLocalCluster); the API server (the zone-bootstrap Job,
+the seed Job, the CNPG instances). From the PowerDNS server only (label
+app.kubernetes.io/name=powerdns, the list pods): UDP and TCP 53 at the edge
+address of each region. A region that holds a zone as its secondary asks the
+writer's edge address for the SOA and transfers the zone from it, and the
+writer sends its NOTIFY to the edge addresses of the others; a secondary
+forwards a signed update of a certificate challenge to the same address
+(templates/zone-bootstrap-job.yaml of that chart). The addresses are
+regions[].edgeAddress of the network registry (value networkRegistry, or the
+ConfigMap flux-system/sovereign-network-registry where the release renders, as
+bp-powerdns reads it), this region's own among them; an address that a node of
+the peer holds carries the identity remote-node, which a rule by range does
+not select (allow/kube-system.yaml). A render before the registry is written
+has no such rule, and the next upgrade of the release adds it: enforce this
+namespace on a Sovereign whose registry is written. From the zone-bootstrap
+Job only (label
 catalyst.openova.io/component=zone-bootstrap, the list pods): TCP 53 at the
 name servers of the parent zone, whose referral for the delegated zone it
 reads without recursion (templates/zone-bootstrap-job.yaml lines 509 to 517,
 called at 583). The parent writes the delegation into a zone of its own
 PowerDNS (products/catalyst/bootstrap/api/internal/provisioner/delegation.go),
-whose name servers are those the pool-domain manager writes,
-ns1.openova.io, ns2.openova.io and ns3.openova.io (PDM_NAMESERVERS unset,
-core/pool-domain-manager/cmd/pdm/main.go line 235); the Job looks their
+whose name servers are the default ones of the pool-domain manager
+(PDM_NAMESERVERS unset, core/pool-domain-manager/cmd/pdm/main.go line 235),
+the three names of the rule; the Job looks their
 addresses up through the cluster resolver, so the names admit them.
 */ -}}
 {{- define "allow.powerdns.rules" }}
+{{- $doc := .Values.networkRegistry | default "" }}
+{{- if not $doc }}
+{{- $cm := lookup "v1" "ConfigMap" "flux-system" "sovereign-network-registry" | default dict }}
+{{- $doc = get (default dict $cm.data) "NETWORK_REGISTRY_JSON" | default "" }}
+{{- end }}
+{{- $edges := list }}
+{{- if $doc }}
+{{- range (default list (fromJson (toString $doc)).regions) }}
+{{- with .edgeAddress }}{{- $edges = append $edges (toString .) }}{{- end }}
+{{- end }}
+{{- end }}
 ingress:
   - fromEntities: [ingress, host, remote-node]
     toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
@@ -48,15 +86,29 @@ ingress:
   - fromEntities: [host]
     toPorts: [{ports: [{port: "53", protocol: TCP}, {port: "8000", protocol: TCP}]}]
 egress:
-  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
-    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
 pods:
   - matchLabels: {app.kubernetes.io/name: dnsdist}
     ingress:
-      - fromEntities: [world]
+      - fromEntities: [world, remote-node]
         toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]
+  - matchLabels: {app.kubernetes.io/name: powerdns}
+    ingress:
+      - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cert-manager, app.kubernetes.io/name: cert-manager, app.kubernetes.io/component: controller}}]
+        toPorts: [{ports: [{port: "5353", protocol: UDP}, {port: "5353", protocol: TCP}]}]
+    {{- with $edges }}
+    egress:
+      - toCIDR:
+          {{- range . }}
+          - {{ ternary (printf "%s/128" .) (printf "%s/32" .) (contains ":" .) | quote }}
+          {{- end }}
+        toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]
+      - toEntities: [remote-node]
+        toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]
+    {{- end }}
   - matchLabels: {catalyst.openova.io/component: zone-bootstrap}
     egress:
       - toFQDNs: [{matchName: "ns1.openova.io"}, {matchName: "ns2.openova.io"}, {matchName: "ns3.openova.io"}]

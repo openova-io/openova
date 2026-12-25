@@ -1164,7 +1164,7 @@ func TestBuildRegionSlots_SecondaryConventionalFallback(t *testing.T) {
 		Request: provisioner.Request{Regions: regions}}
 
 	// Empty secondaryPaths map mimics the post-restore state.
-	slots := h.buildRegionSlots(dep, regions, primaryPath, map[string]string{})
+	slots := h.buildRegionSlots(dep, regions, nil, primaryPath, map[string]string{})
 	if len(slots) != 2 {
 		t.Fatalf("expected 2 slots, got %d", len(slots))
 	}
@@ -1211,7 +1211,7 @@ func TestBuildRegionSlots_PrimaryConventionalFallback(t *testing.T) {
 		dep := &Deployment{ID: depID, Status: "ready",
 			Request: provisioner.Request{Regions: regions}}
 		// Empty primaryKubeconfigPath mimics dep.Result==nil after a restart.
-		slots := h.buildRegionSlots(dep, regions, "", map[string]string{})
+		slots := h.buildRegionSlots(dep, regions, nil, "", map[string]string{})
 		if len(slots) != 2 {
 			t.Fatalf("expected 2 slots, got %d", len(slots))
 		}
@@ -1230,7 +1230,7 @@ func TestBuildRegionSlots_PrimaryConventionalFallback(t *testing.T) {
 		// existing "kubeconfig path empty" error slot).
 		dep := &Deployment{ID: "ghostdepnofile", Status: "ready",
 			Request: provisioner.Request{Regions: regions}}
-		slots := h.buildRegionSlots(dep, regions, "", map[string]string{})
+		slots := h.buildRegionSlots(dep, regions, nil, "", map[string]string{})
 		if len(slots) != 2 {
 			t.Fatalf("expected 2 slots, got %d", len(slots))
 		}

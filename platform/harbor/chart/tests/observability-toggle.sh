@@ -30,7 +30,7 @@ echo "[observability-toggle] Case 1: default render produces no ServiceMonitor"
 helm template smoke-harbor . > "$TMP/default.yaml"
 if grep -q "monitoring.coreos.com" "$TMP/default.yaml"; then
   echo "FAIL: default render of bp-harbor contains monitoring.coreos.com references." >&2
-  grep -n "monitoring.coreos.com" "$TMP/default.yaml" | head -5 >&2
+  grep -n "monitoring.coreos.com" "$TMP/default.yaml" | sed -n '1,5p' >&2
   exit 1
 fi
 if grep -q "kind: ServiceMonitor" "$TMP/default.yaml"; then

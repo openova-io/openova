@@ -266,6 +266,9 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 	}
 	sort.SliceStable(waiting, func(i, j int) bool { return dueAt(waiting[i]).Before(dueAt(waiting[j])) })
 	var wake time.Time
+	// holdErr: the machines under migration are not known, so nothing more starts; what the
+	// pass collected is still written, and the reconcile then fails on it.
+	var holdErr error
 	for _, t := range waiting {
 		if at := dueAt(t); at.After(now) {
 			wake = at
@@ -275,6 +278,10 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 			break
 		}
 		started, err := r.start(ctx, run, policy, t, stamp)
+		if errors.Is(err, ErrMigrationHoldNotSynced) {
+			holdErr = err
+			break
+		}
 		if err != nil {
 			return ctrl.Result{}, err
 		}
@@ -338,6 +345,8 @@ func (r *RunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.R
 		return ctrl.Result{}, err
 	}
 	switch {
+	case holdErr != nil:
+		return ctrl.Result{}, holdErr
 	case final(run.Status.Phase):
 		return ctrl.Result{RequeueAfter: r.Settings.Retention}, nil
 	case !wake.IsZero():
@@ -469,6 +478,9 @@ func (r *RunReconciler) start(ctx context.Context, run *v1alpha1.MachineRun, pol
 	}
 	if m == nil {
 		return refuse(MessageNotEligible)
+	}
+	if stop, err := r.migrating(m, t, at); stop {
+		return false, err
 	}
 	if ok, err := r.eligible(ctx, run.Spec.Kind, u, m); err != nil || !ok {
 		if err != nil {

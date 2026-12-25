@@ -130,8 +130,8 @@ log "  1d PASS — StorageClass verification gate present"
 #     bootstrap apply (`kubectl apply -f /var/lib/catalyst/flux-bootstrap.yaml`),
 #     so the bootstrap-kit Kustomization sees a default class on its first
 #     reconciliation.
-PATCH_LINE=$(grep -nE 'patch[[:space:]]+storageclass[[:space:]]+local-path' "${TEMPLATE}" | head -1 | cut -d: -f1)
-FLUX_LINE=$(grep -nE 'kubectl[^#]*apply[[:space:]]+-f[[:space:]]+/var/lib/catalyst/flux-bootstrap\.yaml' "${TEMPLATE}" | head -1 | cut -d: -f1)
+PATCH_LINE=$(grep -nE 'patch[[:space:]]+storageclass[[:space:]]+local-path' "${TEMPLATE}" | sed -n 1p | cut -d: -f1)
+FLUX_LINE=$(grep -nE 'kubectl[^#]*apply[[:space:]]+-f[[:space:]]+/var/lib/catalyst/flux-bootstrap\.yaml' "${TEMPLATE}" | sed -n 1p | cut -d: -f1)
 if [ -z "${PATCH_LINE}" ] || [ -z "${FLUX_LINE}" ]; then
   log "FAIL — could not locate patch line (${PATCH_LINE}) and/or Flux apply line (${FLUX_LINE})"
   exit 1
@@ -185,7 +185,7 @@ log "  cluster up"
 export KUBECONFIG="${KUBECONFIG_FILE}"
 
 # 2a. Default StorageClass exists.
-DEFAULT_SC=$(kubectl get sc -o jsonpath='{range .items[?(@.metadata.annotations.storageclass\.kubernetes\.io/is-default-class=="true")]}{.metadata.name}{"\n"}{end}' | head -1)
+DEFAULT_SC=$(kubectl get sc -o jsonpath='{range .items[?(@.metadata.annotations.storageclass\.kubernetes\.io/is-default-class=="true")]}{.metadata.name}{"\n"}{end}' | sed -n 1p)
 if [ -z "${DEFAULT_SC}" ]; then
   log "FAIL — kind cluster has no default StorageClass"
   log "       this would replicate the omantel.omani.works deadlock on a real Sovereign."

@@ -194,11 +194,16 @@ func TestSecInjectPasses(t *testing.T) {
 		t.Error("the SecretProviderClass sets secretObjects")
 	}
 	params, _ := json.Marshal(spc["spec"])
-	for _, w := range []string{`"provider":"openbao"`, `"roleName":"workload"`, `"audience":"openbao"`, `"openbaoAddress":"http://openbao.openbao.svc.cluster.local:8200"`,
+	for _, w := range []string{`"provider":"openbao"`, `"roleName":"workload"`, `"audience":"openbao"`,
 		`secretPath: mounted/data/sec-g08-`} {
 		if !strings.Contains(string(params), w) {
 			t.Errorf("the SecretProviderClass lacks %s: %s", w, params)
 		}
+	}
+	// The provider dials the TLS listener with the listener CA (SEC-330); an
+	// address in the class would override it.
+	if strings.Contains(string(params), "openbaoAddress") {
+		t.Errorf("the SecretProviderClass names an openbaoAddress: %s", params)
 	}
 }
 

@@ -171,7 +171,9 @@ func Policy(kind string, p Plan, s *accessv1.AccessSession, env Env) *unstructur
 }
 
 // MountClass is the session's SecretProviderClass. It never sets
-// secretObjects, so the mount driver writes no Secret.
+// secretObjects, so the mount driver writes no Secret. It names no address
+// (SEC-330): the provider dials the TLS listener it is configured with and
+// trusts the listener CA (platform/openbao/chart/values.yaml, csi).
 func MountClass(kind string, p Plan, s *accessv1.AccessSession) *unstructured.Unstructured {
 	objects := []map[string]any{}
 	for _, o := range p.Objects {
@@ -180,7 +182,7 @@ func MountClass(kind string, p Plan, s *accessv1.AccessSession) *unstructured.Un
 	list, _ := json.Marshal(objects)
 	return object(map[string]any{"apiVersion": "secrets-store.csi.x-k8s.io/v1", "kind": "SecretProviderClass", "metadata": meta(kind, p, s),
 		"spec": map[string]any{"provider": "openbao", "parameters": map[string]string{"roleName": p.RoleName,
-			"vaultAddress": "http://openbao.openbao.svc.cluster.local:8200", "audience": "openbao", "objects": string(list)}}})
+			"audience": "openbao", "objects": string(list)}}})
 }
 
 func meta(kind string, p Plan, s *accessv1.AccessSession) map[string]any {

@@ -10,6 +10,8 @@ import (
 	"sort"
 	"strings"
 	"testing"
+
+	"sigs.k8s.io/yaml"
 )
 
 func TestParse(t *testing.T) {
@@ -60,17 +62,14 @@ func TestEncode(t *testing.T) {
 	}
 }
 
-// TestPatchesForm holds the one form a disabled ring takes: a delete patch on
-// the ring's HelmReleases, selected by the kit's ring label.
+// TestPatchesForm holds the one form the disabled rings take: one delete patch
+// on their HelmReleases, selected by a set-based selector on the kit's ring
+// label, the rings sorted (SOV-153).
 func TestPatchesForm(t *testing.T) {
 	got := Patches([]string{"commerce", "ai"})
 	want := []interface{}{
 		map[string]interface{}{
-			"target": map[string]interface{}{"kind": "HelmRelease", "labelSelector": "catalyst.openova.io/ring=ai"},
-			"patch":  "$patch: delete\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: any\n",
-		},
-		map[string]interface{}{
-			"target": map[string]interface{}{"kind": "HelmRelease", "labelSelector": "catalyst.openova.io/ring=commerce"},
+			"target": map[string]interface{}{"kind": "HelmRelease", "labelSelector": "catalyst.openova.io/ring in (ai,commerce)"},
 			"patch":  "$patch: delete\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: any\n",
 		},
 	}
@@ -79,6 +78,27 @@ func TestPatchesForm(t *testing.T) {
 	}
 	if got := Patches(nil); len(got) != 0 {
 		t.Errorf("Patches(nil) = %v; want none", got)
+	}
+	if got := Patches([]string{"access"})[0].(map[string]interface{})["target"].(map[string]interface{})["labelSelector"]; got != "catalyst.openova.io/ring in (access)" {
+		t.Errorf("the selector of one ring = %q; want the set-based form", got)
+	}
+}
+
+// TestApplyReplacesTheFormOfOnePatchPerRing: a Kustomization written before
+// SOV-153 holds one delete patch per ring; Apply replaces all of them with the
+// one set-based patch, in the place of the first.
+func TestApplyReplacesTheFormOfOnePatchPerRing(t *testing.T) {
+	legacy := func(r string) interface{} {
+		return map[string]interface{}{"target": map[string]interface{}{"kind": "HelmRelease", "labelSelector": Label + "=" + r}, "patch": deletePatch}
+	}
+	other := map[string]interface{}{"target": map[string]interface{}{"kind": "Deployment"}, "patch": "x"}
+	k := kustomization(legacy("ai"), other, legacy("commerce"))
+	if err := Apply(k, []string{"commerce", "ai"}); err != nil {
+		t.Fatal(err)
+	}
+	want := append(Patches([]string{"ai", "commerce"}), other)
+	if got := k["spec"].(map[string]interface{})["patches"]; !reflect.DeepEqual(got, want) {
+		t.Fatalf("patches after Apply on the old form = %#v; want %#v", got, want)
 	}
 }
 
@@ -131,6 +151,13 @@ func TestApply(t *testing.T) {
 		patch(map[string]interface{}{"kind": "HelmRelease", "name": "bp-x", "labelSelector": Label + "=access"}, deletePatch),
 		patch(map[string]interface{}{"kind": "HelmRelease", "labelSelector": Label + "=foundation"}, deletePatch),
 		map[string]interface{}{"target": map[string]interface{}{"kind": "HelmRelease", "labelSelector": Label + "=access"}, "patch": deletePatch, "options": "x"},
+		patch(map[string]interface{}{"kind": "HelmRelease", "labelSelector": Label + " in (access,foundation)"}, deletePatch),
+		patch(map[string]interface{}{"kind": "HelmRelease", "labelSelector": Label + " in (access, ai)"}, deletePatch),
+		patch(map[string]interface{}{"kind": "HelmRelease", "labelSelector": Label + " in (access,access)"}, deletePatch),
+		patch(map[string]interface{}{"kind": "HelmRelease", "labelSelector": Label + " in ()"}, deletePatch),
+		patch(map[string]interface{}{"kind": "HelmRelease", "labelSelector": Label + " in (access"}, deletePatch),
+		patch(map[string]interface{}{"kind": "HelmRelease", "labelSelector": Label + " notin (access)"}, deletePatch),
+		patch(map[string]interface{}{"kind": "HelmRelease", "labelSelector": Label + " in (access)"}, "old"),
 	}
 	k = kustomization(slices.Clone(near)...)
 	if err := Apply(k, []string{"access"}); err != nil {
@@ -179,6 +206,60 @@ func TestApplyRefusals(t *testing.T) {
 		}
 		if after, _ := json.Marshal(tc.k); string(after) != string(before) {
 			t.Errorf("%s: a refused Apply changed the object: %s -> %s", name, before, after)
+		}
+	}
+}
+
+// templateRingList is the expression of the shared control-plane template that
+// lists the disabled rings; the first boot sorts them, as Patches does.
+const templateRingList = `${join(",", sort(jsondecode(lookup(variables, "RINGS_DISABLED_JSON", "[]"))))}`
+
+// TestTemplateRingPatch holds the delete patch the first boot writes on the
+// kit (infra/providers/_shared/cloudinit-control-plane.tftpl) to the text
+// Patches writes, the text the seed repository and the console commit: the
+// list under /spec/patches, its ring list put in, equals Patches of the rings.
+func TestTemplateRingPatch(t *testing.T) {
+	b, err := os.ReadFile("../../../../../infra/providers/_shared/cloudinit-control-plane.tftpl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(string(b), "\n")
+	start := slices.IndexFunc(lines, func(l string) bool { return strings.TrimSpace(l) == "path: /spec/patches" })
+	if start < 0 || start+1 >= len(lines) || strings.TrimSpace(lines[start+1]) != "value:" {
+		t.Fatal("the template has no add of /spec/patches followed by its value")
+	}
+	var block []string
+	for _, l := range lines[start+2:] {
+		if strings.HasPrefix(l, "%{") {
+			break
+		}
+		block = append(block, l)
+	}
+	if len(block) == 0 {
+		t.Fatal("the value under /spec/patches is empty")
+	}
+	text := strings.Join(block, "\n") + "\n"
+	if strings.Count(text, templateRingList) != 1 {
+		t.Fatalf("the value under /spec/patches must name the rings once as %s:\n%s", templateRingList, text)
+	}
+	indent := len(block[0]) - len(strings.TrimLeft(block[0], " "))
+	var dedented []string
+	for _, l := range strings.Split(text, "\n") {
+		if len(l) >= indent && strings.TrimSpace(l[:indent]) == "" {
+			l = l[indent:]
+		}
+		dedented = append(dedented, l)
+	}
+	for _, disabled := range [][]string{{"access"}, {"commerce", "ai"}, {"operations", "ai", "observability", "security-scanning", "commerce", "access"}} {
+		sorted := slices.Clone(disabled)
+		sort.Strings(sorted)
+		rendered := strings.ReplaceAll(strings.Join(dedented, "\n"), templateRingList, strings.Join(sorted, ","))
+		var got []interface{}
+		if err := yaml.Unmarshal([]byte(rendered), &got); err != nil {
+			t.Fatalf("the value under /spec/patches is not YAML: %v\n%s", err, rendered)
+		}
+		if want := Patches(disabled); !reflect.DeepEqual(got, want) {
+			t.Errorf("rings %v: the template writes %#v; Patches writes %#v", disabled, got, want)
 		}
 	}
 }

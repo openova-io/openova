@@ -27,7 +27,8 @@ products/*/chart/Chart.lock
 # folder cannot fetch; Flux fetches only a dependency missing from charts/
 # (Refs #9147).
 !platform/keycloak/chart/charts/
-!platform/keycloak/chart/charts/**
+platform/keycloak/chart/charts/*
+!platform/keycloak/chart/charts/keycloak-25.2.0.tgz
 
 # Node + dev artifacts (untracked already, listed here for clarity).
 **/node_modules/

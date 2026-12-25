@@ -43,13 +43,16 @@ type n331Pack struct{ file, httpPort, httpsPort string }
 
 var n331Key = regexp.MustCompile(`^\s*(CILIUM_GATEWAY_HOSTNETWORK_ENABLED|CONSOLE_GATEWAY_HTTP_PORT|CONSOLE_GATEWAY_HTTPS_PORT)\s*[:=]\s*"([^"]*)"`)
 
-// n331Packs reads the substitutes of every provider pack and keeps those that
-// set CILIUM_GATEWAY_HOSTNETWORK_ENABLED "true"; each must set both console
-// ports. None found is a failure, not an empty pass.
+// n331Packs reads the substitutes of every provider pack, and the fixed pack
+// values each overlay carries in Git (clusters/_template/providers/<pack>/
+// variables/provider-variables.yaml, CLD-202), and keeps those that set
+// CILIUM_GATEWAY_HOSTNETWORK_ENABLED "true"; each must set both console ports.
+// None found is a failure, not an empty pass.
 func n331Packs(t *testing.T, root string) []n331Pack {
 	t.Helper()
 	var files []string
-	for _, g := range []string{"infra/providers/*/provider-substitutes.yaml.tftpl", "infra/providers/*/main.tf"} {
+	for _, g := range []string{"infra/providers/*/provider-substitutes.yaml.tftpl", "infra/providers/*/main.tf",
+		"clusters/_template/providers/*/variables/provider-variables.yaml"} {
 		m, err := filepath.Glob(filepath.Join(root, g))
 		if err != nil {
 			t.Fatal(err)

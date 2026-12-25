@@ -12,6 +12,10 @@ type Config struct {
 
 	KubeconfigA, KubeconfigB string
 	RegionA, RegionB         string
+	// The workload region: a region that runs Applications and no control
+	// plane. The three are given together or not at all (workload_region.go);
+	// WorkloadClass is the path of a class file in the checkout under test.
+	WorkloadKubeconfig, WorkloadRegion, WorkloadClass string
 
 	Org, Environment, Blueprint, AppName string
 	RegionIPs                            string
@@ -27,11 +31,18 @@ type Config struct {
 	// when it is empty no check is selected. Capabilities is a comma list.
 	RunIn, Manifest, CandidateID, RepoRoot, Capabilities string
 	// NodesRequested is what the deployment request asked for:
-	// "<region id>=<nodes>,<region id>=<nodes>". Check FND-G03 reads it.
+	// "<region id>=<nodes>,<region id>=<nodes>". Checks FND-G03, CLD-G14
+	// and CLD-G16 read it.
 	NodesRequested string
+	// ProvidersRequested is the provider the deployment request names per region:
+	// "<region id>=<provider>,<region id>=<provider>". Step D0.11 compares each
+	// region with it. An installation in two clouds must state it; when it is
+	// empty every region must report the provider of the first one.
+	ProvidersRequested string
 	// The wipe that this fire follows: the deployment that was wiped, and the
 	// number of its resources that a listing of the cloud account still found
-	// after the wipe. Both are given, or neither. Check FND-G13 reads them.
+	// after the wipe. Both are given, or neither. Checks FND-G13, CLD-G14
+	// and CLD-G16 read them.
 	PreviousDeploymentID, PreviousWipeOrphans string
 	// Preflight is the numbers of the flight checklist, read before the fire:
 	// "<UTC time>;<kind>=<used>/<allowed>/<left>,..." (see parsePreflight).

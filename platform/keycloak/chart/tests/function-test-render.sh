@@ -38,7 +38,7 @@ grep -q -F 'value: "https://auth.t1.omani.works/realms/acme"' "$TMP/other.yaml" 
 
 echo "[function-test] Case 3: no gateway.host: any issuer of the realm is accepted"
 helm template keycloak . --namespace keycloak --show-only "$TEST" > "$TMP/nohost-test.yaml" 2>/dev/null
-grep -A1 -F 'name: WANT_ISSUER' "$TMP/nohost-test.yaml" | grep -q -F 'value: ""' || fail "an issuer is demanded while gateway.host is empty"
+grep -A1 -F 'name: WANT_ISSUER' "$TMP/nohost-test.yaml" | grep -F 'value: ""' >/dev/null || fail "an issuer is demanded while gateway.host is empty"
 
 echo "[function-test] Case 4: sovereignRealm.enabled=false renders no test"
 helm template keycloak . --namespace keycloak "${KIT[@]}" --set sovereignRealm.enabled=false > "$TMP/norealm.yaml" 2>/dev/null

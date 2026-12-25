@@ -9,15 +9,27 @@
 #   1. lists the paths the commit changed (its first parent to it, or OWNCI_PUSH_BEFORE to it:
 #      poll.sh runs main's newest commit for every push since the last chain) and selects the workflows
 #      with a push trigger whose branch and path filters match (ownci select -event push);
-#   2. runs those named in push-run.txt, in that file's order (blueprint-release.yaml first,
-#      then the image builds), one at a time, from a checkout of the commit, with the event a
+#   2. runs those named in push-run.txt, in that file's order (the image builds; since
+#      FND-143 blueprint-release.yaml has no push trigger and runs only by -dispatch),
+#      one at a time, from a checkout of the commit, with the event a
 #      push of it; the others are listed with the reason they are not run here;
 #   3. a run's `gh workflow run ...` (image/gh-dispatch.sh records it) is started next, as a
 #      workflow_dispatch on main's head, and a release commit on main without [skip ci] as a
 #      push of that commit: the follow-ons GitHub started, the runner starts in turn;
-#   4. stops at the first workflow that fails, and says what the chain had done.
+#   4. stops at the first workflow that fails, and says what the chain had done; but
+#      check-release-owned-lines.yaml (FND-143) runs first and `ownci push-judge` judges the push
+#      from its verdict of each commit (ownci/pushjudge.go). A refused commit withholds, for the
+#      whole push, the release workflows its own paths select, also for the merges of the push
+#      that select them; every other release workflow of the push runs once, and to-rerun of the
+#      push runs the withheld ones for the head once a person has judged the commit. A commit
+#      GitHub's API could not answer runs nothing of the push and the poller judges it again (on
+#      a spent rate limit, not before GitHub's reset: push-judge records the time in the push's
+#      state and never waits, so push.lock is not held). The chain goes on with its later items,
+#      and ends with exit 1. push-judge runs no git: it reads the commits of the push and their
+#      paths from range.log, which git writes here.
 # A commit whose message holds [skip ci] (or [ci skip], [no ci], [skip actions], [actions skip])
-# starts no workflow, as on GitHub. With -dispatch the chain starts with that workflow as a
+# starts no other workflow, as on GitHub; check-release-owned-lines.yaml runs for it all the same
+# (FND-143: a hand push cannot hide from the check with [skip ci]). With -dispatch the chain starts with that workflow as a
 # workflow_dispatch on main's head (what `gh workflow run <workflow> --ref main -f ...` started):
 # the way the pipeline releases a chart of main again (blueprint=<name> tree=<platform|products>).
 # One release chain at a time on this machine (/var/lib/ci/push.lock). Logs go to
@@ -28,11 +40,12 @@
 # the selection, and for blueprint-release.yaml its release set, each chart's version and the
 # version it would publish (from the registry, read only), the sites its release commit moves,
 # and the follow-ons.
+# OWNCI_PUSH_CI: the runner's folder, /var/lib/ci by default (test-run-push.sh uses a scratch one).
 set -eu
 here="$(cd "$(dirname "$0")" && pwd)"
 . "$here/versions.env"
 REPO="${OWNCI_REPO:-openova-io/openova}"
-CI=/var/lib/ci
+CI="${OWNCI_PUSH_CI:-/var/lib/ci}"
 HEADER_FILE=/root/.config/ownci/auth.header
 DRY="${OWNCI_PUSH_DRY:-0}"
 first="${1:?usage: run-push.sh <commit on main> [workflow file ...] | -dispatch <workflow file> [input=value ...]}"
@@ -47,6 +60,8 @@ HOME="${HOME:-/root}"
 export HOME
 log() { printf '%s run-push: %s\n' "$(date -u +%H:%M:%S)" "$*"; }
 api() { curl -fsS --retry 3 -H @"$HEADER_FILE" -H 'Accept: application/vnd.github+json' "https://api.github.com/$1"; }
+# FND-143: the check of release-owned lines, judged per commit by `ownci push-judge`.
+OWNED_CHECK=check-release-owned-lines.yaml
 
 mkdir -p "$CI/push"
 if [ "$DRY" != 1 ] && [ "${OWNCI_PUSH_LOCKED:-}" != 1 ]; then
@@ -84,6 +99,10 @@ else
 fi
 done_items=0
 failed=""
+# FND-143: the pushes whose commits $OWNED_CHECK refused, and those judged again (push-judge).
+refused=""
+again=""
+skipci=0
 
 # new_run <commit> <name>: a run folder with a checkout of the commit (every branch fetched,
 # as a checkout with fetch-depth 0 has them; origin is GitHub).
@@ -91,6 +110,7 @@ new_run() {
   work="$CI/push/$1"
   run="$work/run-$(date -u +%Y%m%dT%H%M%SZ)-$$-$2"
   mkdir -p "$run"
+  : > "$run/judged.txt"
   git clone -q "$CI/repo.git" "$run/src"
   git -C "$run/src" remote set-url origin "https://github.com/$REPO.git"
   git -C "$run/src" checkout -q --detach "$1"
@@ -102,60 +122,20 @@ new_run() {
   } > "$run/head.env"
 }
 
-# plan_release <run>: what blueprint-release.yaml would publish for this push (dry mode).
+# plan_release <run>: what this push releases (dry mode). Since FND-143 a push releases
+# nothing: the charts it changed are released at the next cut of a release candidate
+# (tools/guards/cmd/release-cut batch), leaves first and the umbrella last.
 plan_release() {
   (
     cd "$1/src"
     before="$2"
     bash -c '. scripts/lib/chart-file-deps.sh; git diff --name-only "$0" HEAD | release_set' "$before" > "$1/release-set.txt" 2> "$1/release-set.err" || true
     if [ ! -s "$1/release-set.txt" ]; then
-      echo "  blueprint-release.yaml: its release set is empty: nothing is published"
+      echo "  its release set is empty: the next cut releases nothing for it"
       return 0
     fi
     while read -r path; do
-      cy="$path/chart/Chart.yaml"
-      [ -f "$cy" ] || { echo "  $path: no chart: nothing is published"; continue; }
-      name="$(awk '/^name:/{print $2; exit}' "$cy" | tr -d '"')"
-      cur="$(awk '/^version:/{print $2; exit}' "$cy" | tr -d '"')"
-      old="$(git show "$before:$cy" 2> /dev/null | awk '/^version:/{print $2; exit}' | tr -d '"')"
-      main_ver="$(git show "origin/main:$cy" | awk '/^version:/{print $2; exit}' | tr -d '"')"
-      case "$path" in
-        products/catalyst | platform/guacamole | platform/k8s-ws-proxy)
-          if [ -n "$(git diff --name-only "$before" HEAD -- "$path/chart")" ]; then
-            echo "  $name: versioned by its own build workflow, which dispatches blueprint-release: nothing published by this push"
-            continue
-          fi
-          ;;
-      esac
-      if [ -z "$old" ]; then
-        echo "  $name: new in this push: $cur would be published as it stands"
-        continue
-      fi
-      if [ "$old" != "$cur" ]; then
-        echo "  $name: its version moved in this push ($old -> $cur): $cur would be published as it stands"
-        continue
-      fi
-      top="$cur"
-      if [ "$(python3 scripts/lib/version_order.py "$main_ver" "$cur")" = higher ]; then top="$main_ver"; fi
-      next="${top%.*}.$((${top##*.} + 1))"
-      while helm show chart "oci://ghcr.io/openova-io/$name" --version "$next" > /dev/null 2>&1; do
-        echo "  $name: the registry holds $next already: skipped"
-        next="${next%.*}.$((${next##*.} + 1))"
-      done
-      if helm show chart "oci://ghcr.io/openova-io/$name" --version "$cur" > /dev/null 2>&1; then held="the registry holds $cur"; else held="the registry does not hold $cur"; fi
-      echo "  $name: $cur at this commit, $main_ver on main ($held): the release writer would publish $next"
-      sites=""
-      for f in $(grep -l -E "chart: *$name\$" clusters/_template/bootstrap-kit/*.yaml 2> /dev/null); do sites="$sites $f"; done
-      [ -f "$path/blueprint.yaml" ] && sites="$sites $path/blueprint.yaml"
-      for f in products/catalyst/chart/templates/catalog-seed/blueprints.yaml products/catalyst/bootstrap/api/internal/catalog/blueprints.json products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts; do
-        grep -q -F "$name" "$f" 2> /dev/null && sites="$sites $f"
-      done
-      echo "    its release commit on main ('deploy($name): lockstep ... -> $next [skip ci]') moves $cy and:$sites"
-      if printf '%s\n' "$sites" | grep -q catalog-seed; then
-        uv="$(awk '/^version:/{print $2; exit}' products/catalyst/chart/Chart.yaml | tr -d '"')"
-        umain="$(git show origin/main:products/catalyst/chart/Chart.yaml | awk '/^version:/{print $2; exit}' | tr -d '"')"
-        echo "    a catalogue pin moves: umbrella-follow would bump bp-catalyst-platform (on main $umain, here $uv) to its next free version and dispatch blueprint-release.yaml blueprint=catalyst tree=products"
-      fi
+      echo "  $path: released at the next cut of a release candidate, not by this push"
     done < "$1/release-set.txt"
   )
 }
@@ -207,11 +187,12 @@ while [ -s "$chain" ]; do
   main_before="$(git -C "$CI/repo.git" rev-parse refs/heads/main)"
   if [ "$kind" = push ]; then
     sha="$1"
+    skipci=0
     case "$(git -C "$CI/repo.git" log -1 --format=%B "$sha")" in
       *"[skip ci]"* | *"[ci skip]"* | *"[no ci]"* | *"[skip actions]"* | *"[actions skip]"*)
-        log "push of $sha: its message holds [skip ci], so GitHub starts no workflow for it: nothing runs"
-        done_items=$((done_items + 1))
-        continue
+        # FND-143: skip-ci is not honoured for the check of release-owned lines, only for the rest.
+        log "push of $sha: its message holds [skip ci], so GitHub starts no workflow for it: only $OWNED_CHECK runs"
+        skipci=1
         ;;
     esac
     before="$(git -C "$CI/repo.git" rev-parse "$sha^1")"
@@ -223,6 +204,9 @@ while [ -s "$chain" ]; do
     # .pushed: a chain ran this push (poll.sh starts none for it again); a dry run leaves none.
     [ "$DRY" = 1 ] || : > "$CI/push/$sha/.pushed"
     git -C "$run/src" diff --name-only --no-renames "$before" "$sha" > "$run/changed.txt"
+    # FND-143: the commits of the push and the paths each changed against its first parent, for
+    # ownci push-judge, which runs no git.
+    git -C "$run/src" log --first-parent -m --no-renames --name-only --format='commit %H' "$before..$sha" > "$run/range.log"
     ownci select -repo "$run/src" -changed "$run/changed.txt" -event push -base-ref main \
       -host-jobs "$here/host-jobs.txt" -not-run "$here/not-run.txt" -all > "$run/selection-all.tsv"
     jq -n --slurpfile repo "$CI/push/repo.json" --arg before "$before" --arg after "$sha" \
@@ -264,6 +248,7 @@ while [ -s "$chain" ]; do
     case "$wf" in "" | "#"*) continue ;; esac
     grep -q -x -F "$wf" "$run/selected.txt" || continue
     if [ -n "$only" ] && ! printf ' %s ' "$only" | grep -q -F " $wf "; then continue; fi
+    if [ "$event" = push ] && [ "$skipci" = 1 ] && [ "$wf" != "$OWNED_CHECK" ]; then continue; fi
     echo "$wf" >> "$run/workflows.txt"
   done < "$here/push-run.txt"
   echo "  workflows GitHub would start for this $event:"
@@ -273,10 +258,20 @@ while [ -s "$chain" ]; do
       echo "    RUN  $wf ($reason)"
     else
       why="$(awk -v wf="$wf" '$1 == "#" && $2 == wf {$1 = ""; $2 = ""; sub(/^ +/, ""); print; exit}' "$here/push-run.txt")"
-      case "$reason" in
-        *"write contents"* | *"write packages"* | *",contents"* | *",packages"* | *"contents,"* | *"packages,"*) ;;
-        *) why="${why:-a check: it publishes and commits nothing, and push mode runs what releases}" ;;
-      esac
+      if [ -z "$why" ]; then
+        # Whether it publishes is judged on EVERY job by `ownci publishes` (publish.go), never on
+        # the first job's permissions in $reason: access-controller-build.yaml's first job (test)
+        # writes nothing and its second (build) pushes its image.
+        pub="$(ownci publishes -repo "$run/src" -workflow "$wf")" || pub=""
+        if [ -n "$pub" ]; then
+          why="it publishes (${pub%%; *}) and push-run.txt has no line for it"
+        else
+          case "$reason" in
+            *"write contents"* | *",contents"* | *"contents,"*) ;;
+            *) why="a check: it publishes and commits nothing, and push mode runs what releases" ;;
+          esac
+        fi
+      fi
       echo "    not run here: $wf ($reason)${why:+: $why}"
     fi
   done < "$run/selected.txt"
@@ -302,6 +297,10 @@ while [ -s "$chain" ]; do
   fi
 
   for wf in $(cat "$run/workflows.txt"); do
+    if grep -q -x -F "withhold $wf" "$run/judged.txt"; then
+      log "WITHHELD: $wf ($event of $sha): a commit $OWNED_CHECK refused selects it; $CI/push/$sha/to-rerun runs it"
+      continue
+    fi
     log "runs $wf ($event of $sha)"
     rc=0
     OWNCI_EVENT="$event" OWNCI_DRY=true OWNCI_PRIORITY=0.00000 OWNCI_CONCURRENT_JOBS=1 \
@@ -334,49 +333,48 @@ while [ -s "$chain" ]; do
     main_before="$(git -C "$CI/repo.git" rev-parse refs/heads/main)"
     # The latest try of each job decides (ownci results): a line of an earlier try is history.
     if [ "$rc" -ne 0 ] || ! ownci results -file "$run/results.tsv" -workflow "$wf" -select "$run/selection.tsv" -check > /dev/null 2>&1; then
+      if [ "$wf" = "$OWNED_CHECK" ]; then
+        # FND-143: judged per commit (ownci push-judge, header item 4); the later items of the
+        # chain still run.
+        log "$OWNED_CHECK failed for the push of $sha (see $run/out-${wf%.y*ml}.txt)"
+        ownci push-judge -ci "$CI" -run "$run" -before "$before" -sha "$sha" -here "$here" -range "$run/range.log" > "$run/judged.txt" || {
+          failed="ownci push-judge ($event of $sha), run $run"
+          break 2
+        }
+        if grep -q -x again "$run/judged.txt"; then
+          again="${again}${again:+; }$sha, run $run"
+          break
+        fi
+        refused="${refused}${refused:+; }$sha, run $run"
+        continue
+      fi
       failed="$wf ($event of $sha), run $run"
       break 2
+    fi
+    if [ "$wf" = "$OWNED_CHECK" ] && [ "$event" = push ]; then
+      ownci push-judge -ci "$CI" -run "$run" -before "$before" -sha "$sha" -here "$here" -range "$run/range.log" -passed > "$run/judged.txt" || {
+        failed="ownci push-judge ($event of $sha), run $run"
+        break 2
+      }
     fi
   done
   done_items=$((done_items + 1))
 done
 
-# The chain ends on main's umbrella: every catalogue-seed pin must be carried by a version of
-# bp-catalyst-platform (scripts/check-umbrella-republish-gate.py, the umbrella-follow job's own
-# gate). A pin a release moved after the umbrella's last version gets the umbrella released
-# again (a dispatch of blueprint-release.yaml for products/catalyst: the next version,
-# published, signed, its release commit on main), at most twice; a gate still red fails the
-# chain, loudly.
-if [ -z "$failed" ] && [ "$DRY" != 1 ] && [ "${OWNCI_PUSH_NO_GATE:-}" != 1 ]; then
-  round=0
-  while :; do
-    fetch_main
-    g="$(mktemp -d)"
-    git clone -q "$CI/repo.git" "$g/src"
-    git -C "$g/src" checkout -q --detach refs/heads/main
-    if (cd "$g/src" && python3 scripts/check-umbrella-republish-gate.py --ref HEAD) > "$g/gate.txt" 2>&1; then
-      log "main $(git -C "$g/src" rev-parse --short HEAD): $(grep -E '^PASS' "$g/gate.txt" | cut -c1-200)"
-      rm -rf "$g"
-      break
-    fi
-    grep -E 'FAIL|pin' "$g/gate.txt" | head -n 8
-    rm -rf "$g"
-    round=$((round + 1))
-    if [ "$round" -gt 2 ]; then
-      failed="main's umbrella-republish gate is still red after two releases of the umbrella"
-      break
-    fi
-    log "main's umbrella-republish gate is red: the umbrella follows (release $round of at most 2)"
-    if ! OWNCI_PUSH_LOCKED=1 OWNCI_PUSH_NO_GATE=1 sh "$0" -dispatch blueprint-release.yaml blueprint=catalyst tree=products; then
-      failed="the umbrella follow (blueprint-release.yaml, products/catalyst) failed"
-      break
-    fi
-  done
-fi
+# FND-143: the chain no longer ends by releasing the umbrella when main's
+# umbrella-republish gate is red: the cut of a release candidate releases the
+# umbrella last, after the leaves whose catalogue pins it carries.
 
+if [ -n "$refused" ]; then
+  log "REFUSED by $OWNED_CHECK (the release workflows the refused commits select did not run; see to-rerun of each push): $refused"
+fi
+if [ -n "$again" ]; then
+  log "JUDGED AGAIN by the poller, at its next poll or after GitHub's rate limit resets (GitHub's API could not answer; none of their release workflows ran): $again"
+fi
 if [ -n "$failed" ]; then
   log "STOPPED at the first failure: $failed"
   log "not started: $(wc -l < "$chain") item(s): $(tr '\n' ';' < "$chain")"
   exit 1
 fi
+[ -z "$refused$again" ] || exit 1
 log "chain done: $done_items item(s)"

@@ -22,15 +22,14 @@ name: check-chart-version-forward
 # OTHER, never that the version moved forward relative to origin/main.
 # Self-consistent is not the same as correct (the #5741 distinction).
 #
-# scripts/bump-chart-version.sh + scripts/push-chart-version-bump.sh (now
-# called by BOTH deploy-bots) are the PREVENTIVE fix. This workflow is the
+# Since FND-143 neither deploy bot pushes a chart version to main (the cut of
+# a release candidate bumps the chart in its one commit, and
+# scripts/push-chart-version-bump.sh is gone). This workflow stays the
 # DETECTIVE backstop: it runs scripts/tests/test-chart-version-forward.sh,
 # which proves scripts/check-chart-version-forward.sh rejects the REAL
 # historical incident pair (not a synthetic `2.0.0 -> 1.0.0` fixture —
 # docs/PRINCIPLES.md A18: a guard proven only against synthetic input failed
-# to catch the very commit that motivated it) and that the fixed atomic
-# mechanism converges instead of repeating the incident under a real
-# concurrent push race against a bare repo.
+# to catch the very commit that motivated it).
 
 on:
   push:
@@ -38,7 +37,6 @@ on:
     paths:
       - 'scripts/check-chart-version-forward.sh'
       - 'scripts/bump-chart-version.sh'
-      - 'scripts/push-chart-version-bump.sh'
       - 'scripts/tests/test-chart-version-forward.sh'
       - 'scripts/tests/test-bump-chart-version-open-pr-claims.sh'
       - 'scripts/check-chart-version-not-claimed-by-open-pr.py'
@@ -51,7 +49,6 @@ on:
     paths:
       - 'scripts/check-chart-version-forward.sh'
       - 'scripts/bump-chart-version.sh'
-      - 'scripts/push-chart-version-bump.sh'
       - 'scripts/tests/test-chart-version-forward.sh'
       - 'scripts/tests/test-bump-chart-version-open-pr-claims.sh'
       - 'scripts/check-chart-version-not-claimed-by-open-pr.py'

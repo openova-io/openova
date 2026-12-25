@@ -111,7 +111,7 @@ func TestAdoptCommittedOffer(t *testing.T) {
 				}
 			}
 			clients := 0
-			err := adoptCommittedOffer(ctx, tc.adapterOn, st, func() (kubernetes.Interface, error) {
+			_, err := adoptCommittedOffer(ctx, tc.adapterOn, st, func() (kubernetes.Interface, error) {
 				clients++
 				if tc.clientErr != nil {
 					return nil, tc.clientErr
@@ -230,7 +230,7 @@ func TestStartWithoutAReadableOffer(t *testing.T) {
 			if n := packageSettings(t, st); n != 0 {
 				t.Errorf("%d package settings written while the committed offer is awaited", n)
 			}
-			w := &openova.OfferWatch{Repo: st, Import: importWhenWanted(st)}
+			w := &openova.OfferWatch{Repo: st, Import: importWhenWanted(st, true, nil)}
 			w.Observe(ctx, committedOfferConfigMap(t, ""))
 			w.Observe(ctx, committedOfferConfigMap(t, ""))
 			var imports int

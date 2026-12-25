@@ -21,7 +21,7 @@ platform/<chart>/ of every spec.charts replace CHART_ALLOW. With no pack.yaml, T
 they are. A pack.yaml that cannot be read, or whose spec.leakTokens or spec.charts is not a list of names, ends
 every mode with exit 2. TIER1 and TIER2 stay the built-in rules: other guards import them.
 
-Generated files (ruling 147): a file that scripts/generator_registry.py lists (a generator of the job "regenerate
+Generated files (the generated-files rule): a file that scripts/generator_registry.py lists (a generator of the job "regenerate
 and prove no diff" writes it) is judged at its sources, not as a copy: --check and --update do not count it when
 it has sources and each is scanned or lies in a plug-in path. Its lines are counted in those sources. A listed
 file with a source outside the scan is counted, with a note. --report keeps every file in its totals line and
@@ -183,7 +183,7 @@ def ratchet(repo, update):
     """--check (exit 1) or --update (exit 2, nothing written) when a shared file is above the baseline or not in it."""
     (counts, left_out, notes), base = gated_counts(repo), read_baseline(repo)
     for p, generator in sorted(left_out.items()):
-        print(f"generated {p}: not counted; {generator} writes it and its sources are scanned (ruling 147)")
+        print(f"generated {p}: not counted; {generator} writes it and its sources are scanned (the generated-files rule of scripts/generator_registry.py)")
     for note in notes:
         print(note)
     for p in sorted(p for p in base if counts.get(p, 0) < base[p]):

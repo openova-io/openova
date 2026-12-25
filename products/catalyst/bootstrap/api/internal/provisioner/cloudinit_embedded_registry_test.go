@@ -24,8 +24,9 @@
 //     setting from the server);
 //  3. the k3s release every provider pins has the flag (it arrived in
 //     v1.29.1);
-//  4. the registries.yaml of every cloud provider has the wildcard entry "*",
-//     so every name is shared, not only the listed ones.
+//  4. the registries.yaml a pack builds has the wildcard entry "*", so every
+//     name is shared, not only the listed ones; and a pack that builds none is
+//     named in packsWithoutRegistryMap with its reason, never skipped.
 package provisioner
 
 import (
@@ -178,24 +179,78 @@ func TestEmbeddedRegistry_PinnedK3sHasTheFlag(t *testing.T) {
 	}
 }
 
+// packsWithoutRegistryMap names every pack whose module builds no
+// registries.yaml, with the reason. The workers of such a pack have no mirror
+// and no login: they share no image with their peers, and a Pod there pulls a
+// private image only with its own Secret (raw_manifest_pull_secret_test.go
+// and tools/guards/cmd/pull-credentials hold that every first-party Pod names
+// one).
+var packsWithoutRegistryMap = map[string]string{
+	"local": "the machines are containers of the test host, and the harness gives the body in registry_mirror_yaml",
+}
+
+var registryMapLocal = regexp.MustCompile(`(?m)^  registry_mirror_yaml_[a-z0-9]+ = jsonencode\(\{`)
+
+// registryMapProblem judges the main.tf of one pack: without is the pack's
+// reason in packsWithoutRegistryMap, or "".
+func registryMapProblem(mainTF, without string) string {
+	const wildcard = `{ "*" = { endpoint = [`
+	loc := registryMapLocal.FindStringIndex(mainTF)
+	switch {
+	case loc == nil && without == "":
+		return "builds no registries.yaml, so its nodes have no mirror and no login, and packsWithoutRegistryMap does not name it with a reason"
+	case loc == nil:
+		return ""
+	case without != "":
+		return "builds a registries.yaml: remove it from packsWithoutRegistryMap"
+	}
+	body, _, _ := strings.Cut(mainTF[loc[1]:], "\n  })\n")
+	if !strings.Contains(body, wildcard) {
+		return "has no wildcard entry " + strconv.Quote(wildcard) + " in its registries.yaml: the peers share only the names that have an entry"
+	}
+	return ""
+}
+
 // TestEmbeddedRegistry_EveryNameIsMirrored: fact 4.
 func TestEmbeddedRegistry_EveryNameIsMirrored(t *testing.T) {
-	local := regexp.MustCompile(`(?m)^  registry_mirror_yaml_[a-z0-9]+ = jsonencode\(\{`)
-	wildcard := `{ "*" = { endpoint = [`
-	clouds := 0
+	packs := map[string]bool{}
 	for _, f := range providerGlob(t, filepath.Join("*", "main.tf")) {
-		text := readProviderFile(t, f)
-		loc := local.FindStringIndex(text)
-		if loc == nil {
-			continue
-		}
-		clouds++
-		body, _, _ := strings.Cut(text[loc[1]:], "\n  })\n")
-		if !strings.Contains(body, wildcard) {
-			t.Errorf("SOV-136: the registries.yaml of %s has no wildcard entry %q: the peers share only the names that have an entry", f, wildcard)
+		pack := filepath.Dir(f)
+		packs[pack] = true
+		without := packsWithoutRegistryMap[pack]
+		if p := registryMapProblem(readProviderFile(t, f), without); p != "" {
+			t.Errorf("SOV-136: %s %s", f, p)
+		} else if without != "" {
+			t.Logf("SOV-136: %s builds no registries.yaml: %s", f, without)
 		}
 	}
-	if clouds < 2 {
-		t.Errorf("SOV-136: expected the registries.yaml of every cloud provider under infra/providers, found %d", clouds)
+	for pack := range packsWithoutRegistryMap {
+		if !packs[pack] {
+			t.Errorf("SOV-136: packsWithoutRegistryMap names %s, which is no pack of infra/providers", pack)
+		}
+	}
+	if n := len(packs) - len(packsWithoutRegistryMap); n < 2 {
+		t.Errorf("SOV-136: expected at least two packs that build a registries.yaml under infra/providers, found %d", n)
+	}
+}
+
+// TestEmbeddedRegistry_APackWithoutAMapIsReported: fact 4 can fail.
+func TestEmbeddedRegistry_APackWithoutAMapIsReported(t *testing.T) {
+	const (
+		none = "locals {\n  other = 1\n}\n"
+		full = "locals {\n  registry_mirror_yaml_x = jsonencode({\n    mirrors = merge(\n      { \"*\" = { endpoint = [local.r] } },\n    )\n  })\n}\n"
+		bare = "locals {\n  registry_mirror_yaml_x = jsonencode({\n    mirrors = {}\n  })\n}\n"
+	)
+	for _, c := range []struct{ name, mainTF, without, want string }{
+		{"a pack without a map that nobody named", none, "", "builds no registries.yaml"},
+		{"a pack without a map, named", none, "a reason", ""},
+		{"a map with the wildcard", full, "", ""},
+		{"a map without the wildcard", bare, "", "has no wildcard entry"},
+		{"a named pack that gained a map", full, "a reason", "remove it from packsWithoutRegistryMap"},
+	} {
+		got := registryMapProblem(c.mainTF, c.without)
+		if (c.want == "") != (got == "") || !strings.Contains(got, c.want) {
+			t.Errorf("%s: got %q, want %q", c.name, got, c.want)
+		}
 	}
 }

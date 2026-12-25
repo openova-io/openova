@@ -93,6 +93,28 @@ keycloak:
   masterRealm: master
   masterAdminUser: admin
 
+# Which namespaces may register sign-in clients in the platform's own realm
+# (keycloak.realm) with a ConfigMap labelled sso.openova.io/app-registration.
+# An Organization's namespace needs no entry: it registers in the realm of its
+# Organization. The list is closed: values.schema.json names every namespace it
+# may hold, and a namespace that carries the label openova.io/organization is
+# never treated as a platform namespace, listed or not.
+appRegistration:
+  platformNamespaces:
+    # bp-cilium: the Hubble UI gate.
+    - kube-system
+    # bp-oidc-gate: the gates in front of the platform's own consoles.
+    - oidc-gate
+  # A HelmRelease with values.sso gets its client only from these namespaces
+  # (the namespace of the HelmRelease itself, not its targetNamespace).
+  releaseNamespaces:
+    # The platform's own releases of the bootstrap kit.
+    - flux-system
+  # A ConfigMap that creates an Organization's realm is read only from these.
+  realmNamespaces:
+    # bp-keycloak renders the per-Organization realm ConfigMaps here.
+    - keycloak
+
 # SEC-224: the two keycloak values this reconciler reads, each a reader copy
 # that bp-keycloak's seed Job writes in every region
 # (openova/apps/sso-bridge/<name>/e<epoch>); here they are only read (source
@@ -124,7 +146,8 @@ generatedSecrets:
 # OpenBao endpoint. Default matches platform/external-secrets-stores
 # values.yaml `clusterSecretStore.server`.
 openbao:
-  addr: "http://openbao.openbao.svc.cluster.local:8200"
+  # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+  addr: ""
   # KV v2 mount path under which we write `secret/sso/<clientId>` entries.
   # Defaults to the `secret` mount the bp-openbao chart sets up at
   # bootstrap time (clusterSecretStore.path).

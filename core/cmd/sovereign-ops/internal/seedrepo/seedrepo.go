@@ -14,10 +14,21 @@
 // Git wins once the root is there: when platform/root/kustomization.yaml
 // exists, seed-repo commits nothing, so a commit made after the seed is
 // never overwritten. When the folder holds files but no kustomization.yaml,
-// it fails and names them. It also fails, and commits nothing, when a root
-// Kustomization carries an inline postBuild.substitute map or a key of the
-// ConfigMap names a secret value: no value reaches Git except through the
-// ConfigMap, and no secret at all.
+// it fails and names them. It also fails, and commits nothing, when a key of
+// the ConfigMap names a secret value.
+//
+// A root Kustomization may carry an inline postBuild.substitute map: the parent
+// writes the keys of the site tunnel, the mesh and the database pair there on
+// every paired region. It is committed unchanged, on the Kustomization that
+// holds it: an inline value wins over sovereign-variables for that
+// Kustomization alone, so moving it into the ConfigMap would change the others.
+// The run fails, and commits nothing, when an inline value is not a string or
+// an inline key names a secret value; the error names the key, never the value.
+//
+// The parent writes the tunnel in passes, the first with no peer, and the mesh
+// keys only when the tunnel answers in both directions. While bootstrap-kit has
+// the tunnel but not the mesh key, the run is transient and commits nothing:
+// Git would keep putting an unfinished tunnel back.
 //
 // SOV-510: with them it commits the catalogue source as the first boot created
 // it, the OCIRepository flux-system/catalog (source-catalog.yaml), which reads
@@ -25,6 +36,14 @@
 // That Secret is not committed: the commit library refuses every Secret object
 // (contract C4), and the one the first boot created stays. A region whose first
 // boot predates the kit artifact has no catalog and commits none.
+//
+// FND-142: the Job runs in the writer region only and seeds every region
+// (SeedRegions, peers.go). A follower's root comes from the follower's own
+// cluster, read through the kubeconfig the Secret
+// catalyst/cutover-secondary-kubeconfigs holds for it, the peer access the last
+// cutover step already uses. Every region's root is read before anything is
+// committed, and all of them go into one commit: a follower that cannot be
+// read fails the run, naming the region, and nothing is committed.
 package seedrepo
 
 import (
@@ -71,32 +90,92 @@ type Cluster interface {
 // client for the Sovereign with the given FQDN. The evidence names the
 // commit and each file written, or the file that shows the root is seeded.
 func Seed(ctx context.Context, c Cluster, newWriter func(fqdn string) (gitwrite.Writer, error), region string, repo gitwrite.Repo) ([]string, error) {
+	changeID := gitwrite.NewChangeID()
+	r, err := readRoot(ctx, c, newWriter, region, repo, changeID)
+	if err != nil {
+		return nil, err
+	}
+	return commitRoots(ctx, []seedRoot{r}, repo, changeID)
+}
+
+// seedRoot is the root of one region as read from its cluster and not yet
+// committed: either seeded (the evidence that its kustomization.yaml exists,
+// and no file) or the files to write into its empty folder.
+type seedRoot struct {
+	region, fqdn, dir, seeded string
+	w                         gitwrite.Writer
+	files                     []gitwrite.FileChange
+}
+
+// commitRoots writes the files of every root not seeded yet in ONE commit,
+// so a seed is whole or absent. Nothing is committed when every root is
+// seeded already. The evidence names the commit and each file written, then
+// each root seeded already.
+func commitRoots(ctx context.Context, roots []seedRoot, repo gitwrite.Repo, changeID string) ([]string, error) {
+	var (
+		seeded, regions, dirs []string
+		files                 []gitwrite.FileChange
+		w                     gitwrite.Writer
+		fqdn                  string
+	)
+	for _, r := range roots {
+		if r.seeded != "" {
+			seeded = append(seeded, r.seeded)
+			continue
+		}
+		regions, dirs, files = append(regions, r.region), append(dirs, r.dir), append(files, r.files...)
+		w, fqdn = r.w, r.fqdn
+	}
+	if len(files) == 0 {
+		return seeded, nil
+	}
+	summary := "seed-repo: root of region " + regions[0]
+	if len(regions) > 1 {
+		summary = "seed-repo: root of regions " + strings.Join(regions, ", ")
+	}
+	ch := gitwrite.Change{Scope: gitwrite.RegionPlatform(fqdn, []string{"root"}, regions), Repo: repo, Summary: summary,
+		ChangeID: changeID, Via: gitwrite.ViaController, Files: files}
+	res, err := w.Commit(ctx, ch)
+	if err != nil {
+		return nil, gitError("commit "+strings.Join(dirs, ", "), err)
+	}
+	evidence := []string{"commit " + res.Commit}
+	for _, f := range ch.Files {
+		evidence = append(evidence, "wrote "+f.Path)
+	}
+	return append(evidence, seeded...), nil
+}
+
+// readRoot reads the root of one region from its cluster and builds the files
+// that seed it, with the annotation change-id changeID; it commits nothing.
+func readRoot(ctx context.Context, c Cluster, newWriter func(fqdn string) (gitwrite.Writer, error), region string,
+	repo gitwrite.Repo, changeID string) (seedRoot, error) {
 	vars, err := c.Get(ctx, "v1", "ConfigMap", "flux-system", "sovereign-variables")
 	if err != nil {
-		return nil, fmt.Errorf("read ConfigMap flux-system/sovereign-variables: %w", err)
+		return seedRoot{}, fmt.Errorf("read ConfigMap flux-system/sovereign-variables: %w", err)
 	}
 	data, _ := vars["data"].(map[string]interface{})
 	fqdn, _ := data["SOVEREIGN_FQDN"].(string)
 	if vars == nil || fqdn == "" {
-		return nil, errors.New("ConfigMap flux-system/sovereign-variables does not exist or has no value SOVEREIGN_FQDN")
+		return seedRoot{}, errors.New("ConfigMap flux-system/sovereign-variables does not exist or has no value SOVEREIGN_FQDN")
 	}
 	scope := gitwrite.RegionPlatform(fqdn, []string{"root"}, []string{region})
 	if len(scope.Prefixes) != 1 {
-		return nil, fmt.Errorf("%q and %q do not name one region folder", fqdn, region)
+		return seedRoot{}, fmt.Errorf("%q and %q do not name one region folder", fqdn, region)
 	}
 	dir := scope.Prefixes[0]
 	w, err := newWriter(fqdn)
 	if err != nil {
-		return nil, err
+		return seedRoot{}, err
 	}
 	if _, sha, err := w.Read(ctx, scope, repo, dir+"kustomization.yaml"); err == nil {
-		return []string{"seeded already: " + dir + "kustomization.yaml is blob " + sha}, nil
+		return seedRoot{region: region, seeded: "seeded already: " + dir + "kustomization.yaml is blob " + sha}, nil
 	} else if !errors.Is(err, gitwrite.ErrNotFound) {
-		return nil, gitError("read "+dir+"kustomization.yaml", err)
+		return seedRoot{}, gitError("read "+dir+"kustomization.yaml", err)
 	}
 	entries, err := w.List(ctx, scope, repo, dir)
 	if err != nil {
-		return nil, gitError("list "+dir, err)
+		return seedRoot{}, gitError("list "+dir, err)
 	}
 	if len(entries) > 0 {
 		var names []string
@@ -104,17 +183,16 @@ func Seed(ctx context.Context, c Cluster, newWriter func(fqdn string) (gitwrite.
 			names = append(names, e.Path)
 		}
 		sort.Strings(names)
-		return nil, fmt.Errorf("%s holds %s but no kustomization.yaml; seed-repo writes only into an empty folder", dir, strings.Join(names, ", "))
+		return seedRoot{}, fmt.Errorf("%s holds %s but no kustomization.yaml; seed-repo writes only into an empty folder", dir, strings.Join(names, ", "))
 	}
-	changeID := gitwrite.NewChangeID()
-	ch := gitwrite.Change{Scope: scope, Repo: repo, Summary: "seed-repo: root of region " + region, ChangeID: changeID, Via: gitwrite.ViaController}
+	built := seedRoot{region: region, fqdn: fqdn, dir: dir, w: w}
 	var resources []interface{}
 	add := func(name string, obj map[string]interface{}) error {
 		b, err := yaml.Marshal(obj)
 		if err != nil {
 			return fmt.Errorf("encode %s: %w", name, err)
 		}
-		ch.Files = append(ch.Files, gitwrite.FileChange{Path: dir + name, Op: gitwrite.OpUpsert, Content: b, IfMatch: gitwrite.AbsentSHA})
+		built.files = append(built.files, gitwrite.FileChange{Path: dir + name, Op: gitwrite.OpUpsert, Content: b, IfMatch: gitwrite.AbsentSHA})
 		resources = append(resources, name)
 		return nil
 	}
@@ -125,60 +203,102 @@ func Seed(ctx context.Context, c Cluster, newWriter func(fqdn string) (gitwrite.
 	sort.Strings(keys)
 	for _, k := range keys {
 		if namesSecret(k) {
-			return nil, fmt.Errorf("the key %s of ConfigMap flux-system/sovereign-variables names a secret value; nothing is committed", k)
+			return seedRoot{}, fmt.Errorf("the key %s of ConfigMap flux-system/sovereign-variables names a secret value; nothing is committed", k)
 		}
 	}
 	cm := clean(vars, changeID)
 	delete(cm, "binaryData")
 	cm["metadata"].(map[string]interface{})["annotations"].(map[string]interface{})["kustomize.toolkit.fluxcd.io/substitute"] = "disabled"
 	if err := add("sovereign-variables.yaml", cm); err != nil {
-		return nil, err
+		return seedRoot{}, err
 	}
 	cat, err := c.Get(ctx, "source.toolkit.fluxcd.io/v1", "OCIRepository", "flux-system", "catalog")
 	if err != nil {
-		return nil, fmt.Errorf("read OCIRepository flux-system/catalog: %w", err)
+		return seedRoot{}, fmt.Errorf("read OCIRepository flux-system/catalog: %w", err)
 	}
 	if cat != nil {
 		if err := add("source-catalog.yaml", clean(cat, changeID)); err != nil {
-			return nil, err
+			return seedRoot{}, err
 		}
 	}
 	for _, name := range RootKustomizations {
 		obj, err := c.Get(ctx, "kustomize.toolkit.fluxcd.io/v1", "Kustomization", "flux-system", name)
 		if err != nil {
-			return nil, fmt.Errorf("read Kustomization flux-system/%s: %w", name, err)
+			return seedRoot{}, fmt.Errorf("read Kustomization flux-system/%s: %w", name, err)
 		}
 		if obj == nil {
 			continue
 		}
-		spec, _ := obj["spec"].(map[string]interface{})
-		postBuild, _ := spec["postBuild"].(map[string]interface{})
-		if _, inline := postBuild["substitute"]; inline {
-			return nil, fmt.Errorf("the Kustomization flux-system/%s carries an inline postBuild.substitute map; nothing is committed", name)
+		if err := checkInline(name, obj); err != nil {
+			return seedRoot{}, err
 		}
 		out := clean(obj, changeID)
 		if name == "bootstrap-kit" {
+			if !tunnelFinished(obj) {
+				return seedRoot{}, ops.Transient(fmt.Errorf("the site tunnel of region %s is not finished: Kustomization flux-system/%s has the inline key %s but no %s; nothing is committed",
+					region, name, tunnelEnabledKey, meshPeersKey))
+			}
 			if err := applyRings(out, data); err != nil {
-				return nil, err
+				return seedRoot{}, err
 			}
 		}
 		if err := add(name+".yaml", out); err != nil {
-			return nil, err
+			return seedRoot{}, err
 		}
 	}
 	if err := add("kustomization.yaml", map[string]interface{}{"apiVersion": "kustomize.config.k8s.io/v1beta1",
 		"kind": "Kustomization", "resources": resources}); err != nil {
-		return nil, err
+		return seedRoot{}, err
 	}
-	res, err := w.Commit(ctx, ch)
-	if err != nil {
-		return nil, gitError("commit "+dir, err)
+	return built, nil
+}
+
+// checkInline refuses an inline postBuild.substitute of the root Kustomization
+// name that must not go into Git: one that is not a map of strings, or a key
+// that names a secret value. The error names the key and never prints a value.
+func checkInline(name string, obj map[string]interface{}) error {
+	spec, _ := obj["spec"].(map[string]interface{})
+	postBuild, _ := spec["postBuild"].(map[string]interface{})
+	raw, ok := postBuild["substitute"]
+	if !ok {
+		return nil
 	}
-	evidence := []string{"commit " + res.Commit}
-	for _, f := range ch.Files {
-		evidence = append(evidence, "wrote "+f.Path)
+	inline, ok := raw.(map[string]interface{})
+	if !ok {
+		return fmt.Errorf("the inline postBuild.substitute of Kustomization flux-system/%s is not a map; nothing is committed", name)
 	}
-	return evidence, nil
+	keys := make([]string, 0, len(inline))
+	for k := range inline {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if namesSecret(k) {
+			return fmt.Errorf("the inline substitute key %s of Kustomization flux-system/%s names a secret value; nothing is committed", k, name)
+		}
+		if _, ok := inline[k].(string); !ok {
+			return fmt.Errorf("the inline substitute key %s of Kustomization flux-system/%s is not a string; nothing is committed", k, name)
+		}
+	}
+	return nil
+}
+
+// The inline keys of bootstrap-kit that show how far the parent is with the site
+// tunnel (package sitetunnel of catalyst-api): it writes the first with the
+// tunnel's first pass, the second last, when the tunnel answers both ways.
+const (
+	tunnelEnabledKey = "SITE_TUNNEL_ENABLED"
+	meshPeersKey     = "CILIUM_MESH_PEERS_JSON"
+)
+
+// tunnelFinished reports whether the Kustomization bootstrap-kit has no site
+// tunnel, or one the parent has finished.
+func tunnelFinished(kit map[string]interface{}) bool {
+	spec, _ := kit["spec"].(map[string]interface{})
+	postBuild, _ := spec["postBuild"].(map[string]interface{})
+	inline, _ := postBuild["substitute"].(map[string]interface{})
+	peers, _ := inline[meshPeersKey].(string)
+	return inline[tunnelEnabledKey] != "true" || peers != ""
 }
 
 // namesSecret reports whether rule 5 of contract C5 refuses the key name.
@@ -231,10 +351,11 @@ func clean(obj map[string]interface{}, changeID string) map[string]interface{} {
 	return out
 }
 
-// applyRings sets on the committed Kustomization bootstrap-kit one delete
-// patch per ring that the key RINGS_DISABLED_JSON of the ConfigMap lists
-// (SOV-765), and drops the ring patches the key no longer lists, so the
-// committed kit switches off what the first boot switched off. A value that
+// applyRings sets on the committed Kustomization bootstrap-kit the one delete
+// patch for the rings that the key RINGS_DISABLED_JSON of the ConfigMap lists
+// (SOV-765, one patch since SOV-153), and drops the ring patches the key no
+// longer lists, so the committed kit switches off what the first boot
+// switched off. A value that
 // is not a list of switchable rings fails and nothing is committed. The spec
 // is copied first: the object read from the cluster is never changed.
 func applyRings(kit map[string]interface{}, data map[string]interface{}) error {

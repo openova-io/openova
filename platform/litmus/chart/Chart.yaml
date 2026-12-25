@@ -12,7 +12,7 @@ description: |
   against Catalyst Sovereigns to validate SRE invariants. Pairs with
   bp-grafana for chaos-experiment dashboards.
 type: application
-version: 1.0.0
+version: 1.0.1
 appVersion: "3.28.0"
 keywords: [catalyst, blueprint, litmus, chaos, resilience, sre]
 maintainers:

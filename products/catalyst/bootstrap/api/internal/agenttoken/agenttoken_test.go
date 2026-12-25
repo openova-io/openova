@@ -34,6 +34,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
 )
 
 // The caller of the tests and its entry.
@@ -801,7 +802,7 @@ func TestActingPersonTierIsReadAtIssue(t *testing.T) {
 		t.Fatalf("admin: %d %v", code, out)
 	}
 	demoted := organization("acme", "ana@acme.example", "developer")
-	if _, err := dyn.Resource(organizationResource).Update(context.Background(), demoted, metav1.UpdateOptions{}); err != nil {
+	if _, err := dyn.Resource(orgroster.Resource).Update(context.Background(), demoted, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if code, out := issue(t, f.tokens, "projected", actingBody("ana@acme.example")); code != http.StatusForbidden || out["error"] != "acting-person-not-admin" {

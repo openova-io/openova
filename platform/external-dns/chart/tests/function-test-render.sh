@@ -37,6 +37,10 @@ helm template external-dns . --namespace external-dns --api-versions cilium.io/v
 grep -q -F 'name: external-dns-function-test-ingress' "$TMP/cilium-test.yaml" || fail "no ingress policy for the test"
 grep -q -F 'port: "7979"' "$TMP/cilium-test.yaml" || fail "the ingress policy does not name port 7979"
 
+echo "[function-test] Case 3: external-dns publishes no private, shared, link-local or loopback address"
+for net in 10.0.0.0/8 172.16.0.0/12 192.168.0.0/16 100.64.0.0/10 169.254.0.0/16 127.0.0.0/8 fc00::/7 fe80::/10 ::1/128; do
+  grep -q -E -- "^ +- --exclude-target-net=$net\$" "$TMP/default.yaml" || fail "the Deployment does not exclude targets in $net: a Gateway's node address would be published in a public zone"
+done
 
 echo "[function-test] Against stand-ins: the rendered script waits for a service that comes up late and fails one that never does"
 # pod_script <render>: the script of the test Pod as Kubernetes hands it to the shell. It is the block under args, with

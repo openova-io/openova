@@ -78,6 +78,9 @@ generatedSecrets:            # map; key = <name>, pattern [a-z0-9-]+
                              # with several releases in one namespace; that
                              # name, and a copy's <release name>-<copy>, at
                              # most 63 characters of [a-z0-9-]; no readers
+    onlyWithPeers: false     # true = a value only two or more regions have:
+                             # a call without peers renders nothing of it,
+                             # as if the entry were not there
 
 delivery mounted, scope sa:     mounted/<ns>/sa/<serviceAccount>/<name>/e<epoch>
 delivery mounted, scope shared: mounted/<ns>/shared/<name>/e<epoch>
@@ -179,13 +182,15 @@ ServiceAccount (the Job's template cannot change in place). No Job has an
 activeDeadlineSeconds. Each waits, however late, for this region's store to
 bind its ServiceAccount (a bp-openbao from before binds only secrets-birth,
 and nothing orders its upgrade before this library's): until then it logs in
-again every 30 s and writes nothing (openova.birthScript). A Job whose plan
+again every 30 s and writes nothing (openova.birthScript). A Job with a value
+that reaches the peers waits in the same way for each peer's store to answer
+and to trust this region. A Job whose plan
 only copies Secrets into mounted/ (mountedCopies; the plan of a region that
 is not the primary) also waits for each Secret, a volume that is not
 optional, however late it lands (SEC-341).
 
 Settings, under .Values.openova.secrets (all optional):
-  openbaoAddress   default http://openbao.openbao.svc.cluster.local:8200
+  openbaoAddress   default the listener of the stage, openova.openbao.address (SEC-330)
   openbaoNamespace default openbao (the peers: openbao-<peer>.<ns>.svc)
   birthImage       default harbor.openova.io/proxy-dockerhub/curlimages/curl:8.10.1
   birthReaders     default [] (SEC-224): this region's bp-openbao
@@ -197,7 +202,7 @@ Settings, under .Values.openova.secrets (all optional):
 {{- $ctx := .ctx -}}
 {{- $ns := include "openova.secretsNamespace" (dict "in" . "ctx" $ctx) -}}
 {{- $s := ($ctx.Values.openova | default dict).secrets | default dict -}}
-{{- $addr := $s.openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" -}}
+{{- $addr := $s.openbaoAddress | default (include "openova.openbao.address" $ctx) -}}
 {{- $baoNs := $s.openbaoNamespace | default "openbao" -}}
 {{- $image := $s.birthImage | default "harbor.openova.io/proxy-dockerhub/curlimages/curl:8.10.1" -}}
 {{- $peers := .peers | default list -}}
@@ -222,7 +227,16 @@ Settings, under .Values.openova.secrets (all optional):
 {{- $scopies := list -}}
 {{- $bReaders := $s.birthReaders | default list -}}
 {{- if not (kindIs "slice" $bReaders) }}{{ fail "openova.generatedSecrets: openova.secrets.birthReaders must be the list of bp-openbao birthReaders" }}{{ end -}}
-{{- $all := .secrets | default dict -}}
+{{- /* The values of this call: an onlyWithPeers value is none of them without peers. */ -}}
+{{- $all := dict -}}
+{{- range $n, $sp := (.secrets | default dict) -}}
+{{- $only := false -}}
+{{- if kindIs "map" $sp }}{{ if hasKey $sp "onlyWithPeers" -}}
+{{- if not (kindIs "bool" $sp.onlyWithPeers) }}{{ fail (printf "openova.generatedSecrets: generatedSecrets.%s: onlyWithPeers must be true or false" $n) }}{{ end -}}
+{{- $only = $sp.onlyWithPeers -}}
+{{- end }}{{ end -}}
+{{- if or $peers (not $only) }}{{ $_ := set $all $n $sp }}{{ end -}}
+{{- end -}}
 {{- /* SEC-219: each value that another synced value joins, and that value. */ -}}
 {{- $joined := dict -}}
 {{- range $n, $sp := $all }}{{ if kindIs "map" $sp }}{{ if and (eq (toString $sp.delivery) "synced") (kindIs "slice" $sp.join) }}{{ range $sp.join }}{{ if ne (toString .) $n }}{{ $_ := set $joined (toString .) $n }}{{ end }}{{ end }}{{ end }}{{ end }}{{ end -}}
@@ -558,7 +572,8 @@ subjects:
     name: {{ $sa }}
     namespace: {{ $ns | quote }}
 {{- end }}
-{{- $job := dict "ns" $ns "image" $image "addr" $addr "self" $self "peers" $peers "baoNs" $baoNs "sa" $sa }}
+{{- $job := dict "ns" $ns "image" $image "addr" $addr "self" $self "peers" $peers "baoNs" $baoNs "sa" $sa "stage" (include "openova.openbao.listenerStage" $ctx) "trust" (printf "%s-openbao-ca" $sa) }}
+{{- if or $plan $splan }}{{ include "openova.openbao.listenerTrust" (dict "name" (printf "%s-openbao-ca" $sa) "namespace" $ns) }}{{ end }}
 {{- if $plan }}
 {{- include "openova.secretsBirthJob" (merge (dict "prefix" "secrets-birth" "mount" "mounted" "plan" $plan "readsApi" (gt (len $seeds) 0) "copies" $copies) $job) }}
 {{- end }}
@@ -583,17 +598,18 @@ one without a line of source received:<file> or epoch:<file> (SEC-224: the
 value the primary pushed to this region, or a copy of it, from its Secret
 volume) as before SEC-224. No Job has
 an activeDeadlineSeconds: each waits for its store to bind its
-ServiceAccount, and a plan of copies alone also for its Secrets (SEC-341).
+ServiceAccount, a plan of copies alone also for its Secrets (SEC-341), and a
+plan with a value that reaches the peers also for each peer's store.
 */ -}}
 {{- define "openova.secretsBirthJob" -}}
-{{- $ns := .ns -}}{{- $image := .image -}}{{- $addr := .addr -}}{{- $self := .self -}}{{- $baoNs := .baoNs -}}{{- $sa := .sa -}}
+{{- $ns := .ns -}}{{- $image := .image -}}{{- $addr := .addr -}}{{- $self := .self -}}{{- $baoNs := .baoNs -}}{{- $sa := .sa -}}{{- $stage := .stage -}}
 {{- $plan := .plan -}}{{- $copies := .copies -}}{{- $seeds := .readsApi -}}
 {{- $peerList := list -}}
 {{- $anyAll := false -}}
 {{- range $plan }}{{ if eq (index (splitList " " .) 4) "all" }}{{ $anyAll = true }}{{ end }}{{ end -}}
 {{- if $anyAll -}}
 {{- if eq (toString $self) "" }}{{ fail "openova.generatedSecrets: self (or openova.topology.self) is required when a shared value goes to the peers" }}{{ end -}}
-{{- range .peers }}{{ $peerList = append $peerList (printf "%s=http://openbao-%s.%s.svc.cluster.local:8200" . . $baoNs) }}{{ end -}}
+{{- range .peers }}{{ $peerList = append $peerList (printf "%s=%s" . (include "openova.openbao.listenerAddress" (dict "stage" $stage "host" (printf "openbao-%s.%s.svc.cluster.local" . $baoNs)))) }}{{ end -}}
 {{- end -}}
 {{- /* SEC-341: a plan that only copies Secrets (each source a file) waits for them with no deadline. */ -}}
 {{- $copyOnly := true -}}
@@ -602,7 +618,7 @@ ServiceAccount, and a plan of copies alone also for its Secrets (SEC-341).
 {{- $recvd := false -}}
 {{- range $plan }}{{ if regexMatch "^(received|epoch):" (index (splitList " " .) 3) }}{{ $recvd = true }}{{ end }}{{ end -}}
 {{- $planText := printf "%s\n" (join "\n" $plan) -}}
-{{- $script := include "openova.birthScript" (dict "readsApi" .readsApi "readers" .readers "received" $recvd) -}}
+{{- $script := include "openova.birthScript" (dict "readsApi" .readsApi "readers" .readers "received" $recvd "peers" (gt (len $peerList) 0)) -}}
 {{- $hash := sha256sum (printf "%s|%s|%s|%s|%s|%s" $planText $script $image (join " " $peerList) $addr $sa) | trunc 10 -}}
 {{- $jobName := printf "%s-%s" .prefix $hash }}
 ---
@@ -647,6 +663,11 @@ spec:
 {{- else if $copyOnly }}
   # No deadline: this Job only copies Secrets into mounted/, and its Pod
   # waits for each (a volume that is not optional) however late it lands.
+{{- else if $peerList }}
+  # No deadline: its Pod waits for this region's store to bind its
+  # ServiceAccount and for the store of each peer region to answer and to
+  # trust this region (birth.sh step 1) however late, logs on every try what
+  # it waits for, and writes nothing before.
 {{- else }}
   # No deadline: its Pod waits for this region's store to bind its
   # ServiceAccount (birth.sh step 1) however late, and writes nothing before.
@@ -683,6 +704,7 @@ spec:
           args: ["/etc/secrets-birth/plan/birth.sh"]
           env:
             - {name: BAO_ADDR, value: {{ $addr | quote }}}
+            - {name: BAO_CACERT, value: /etc/openbao-listener/ca.crt}
             - {name: BAO_K8S_AUTH_PATH, value: kubernetes}
 {{- if .readers }}
             - {name: BAO_ROLE, value: {{ printf "secrets-birth-readers-%s" $ns | quote }}}
@@ -718,6 +740,7 @@ spec:
             - {name: plan, mountPath: /etc/secrets-birth/plan, readOnly: true}
             - {name: jwt, mountPath: /var/run/secrets/openova-birth, readOnly: true}
             - {name: work, mountPath: /work}
+            - {name: openbao-ca, mountPath: /etc/openbao-listener, readOnly: true}
 {{- if $seeds }}
             - {name: kube, mountPath: /var/run/secrets/openova-birth-kube, readOnly: true}
 {{- end }}
@@ -735,6 +758,18 @@ spec:
                   audience: openbao
                   expirationSeconds: 600
                   path: jwt
+        - name: openbao-ca
+{{- if $peerList }}
+          # The listener CA of this region and of each peer (SEC-330): the
+          # openbao peer job writes it, and the Pod waits until it has.
+          configMap:
+            name: openbao-listener-peer-ca
+            items: [{key: ca.crt, path: ca.crt}]
+{{- else }}
+          configMap:
+            name: {{ .trust }}
+            items: [{key: ca.crt, path: ca.crt}]
+{{- end }}
         - name: work
           emptyDir:
             medium: Memory

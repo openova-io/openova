@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, createCheckout, getQuote, startProvisioning, checkSlug, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, type User, type QuoteResponse } from '../lib/api';
+  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, createCheckout, getQuote, startProvisioning, checkSlug, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, InsufficientCreditError, VoucherRefusedError, type User, type QuoteResponse } from '../lib/api';
   import { readCart, clearCart, cartForOrder, settleCart, tenantCacheKey, CART_STRINGS } from '../lib/cart';
   import { formatOMR } from '../lib/currency';
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
-  import { creditCoversOrder, chargesCustomer } from '../lib/checkoutPaymentGate';
+  import { creditCoversOrder, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
   import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
   import PinInput6 from './PinInput6.svelte';
 
@@ -95,12 +95,6 @@
   let promoCode = $state(
     (typeof localStorage !== 'undefined' && localStorage.getItem('org-pending-voucher')) || '',
   );
-  type PayMethod = 'applepay' | 'mastercard' | 'visa';
-  let payMethod = $state<PayMethod | null>(null);
-
-  function togglePayMethod(m: PayMethod) {
-    payMethod = payMethod === m ? null : m;
-  }
 
   // ── PIN UX ────────────────────────────────────────────────────────────
   // Single PinInput6 component (Svelte 5 port of the canonical React
@@ -195,82 +189,58 @@
     }
   });
 
-  // Credit balance (shown only when signed in). The billing API emits the
-  // balance as baisa (`credit_baisa`); `getCreditBalance` in lib/api.ts
-  // normalises legacy `credit_omr` fallbacks. Every comparison against
-  // `totalCost` (also baisa) stays in the same unit — no more omr→baisa
-  // conversion inline.
-  let creditBaisa = $state<number>(0);
-  // Org-checkout (Pillar 1): a voucher-redeemed credit applies through
-  // `creditCovers` below, which depends on this fetch. The prior silent
-  // `.catch(() => {})` swallowed any failure, leaving creditBaisa=0 → the
-  // voucher never applies and the total never drops to 0 (the
-  // disabled-Purchase / "voucher not applying" symptom seen on the
-  // org-checkout walk). Surface the error so the real root (credit API
-  // failure vs voucher not crediting the balance) is visible, not masked.
-  let creditError = $state<string | null>(null);
+  // Credit (shown only when signed in): the customer's balance, and what the
+  // code in the voucher field adds to it. Billing redeems the code only inside
+  // the /billing/checkout transaction, so a voucher never shows in the balance
+  // beforehand: its worth comes from the redeem preview (#3057). Both are in
+  // baisa, like `totalCost`. null = not read: still being read, or the read
+  // failed and `balanceError` / `voucherError` says why. A failed read is not
+  // "no credit".
+  let balanceBaisa = $state<number | null>(null);
+  let balanceError = $state<string | null>(null);
+  let balanceReads = $state(0); // raised to read the balance again
   $effect(() => {
+    void balanceReads;
     if (!user) return;
-    creditError = null;
-    // Effective credit = committed ledger balance + the pending voucher's grant.
-    // The voucher (promoCode) only COMMITS at the /billing/checkout POST, so for a
-    // fresh 100%-voucher order the ledger balance alone is 0 — without folding in
-    // the voucher preview here, creditCovers stays false and the UI shows the card
-    // path even though the backend's CreditOnlyCheckout would cover it (#3057).
-    const code = promoCode.trim();
-    Promise.all([
-      getCreditBalance()
-        .then(b => b.credit_baisa || 0)
-        .catch((e) => {
-          creditError = e instanceof Error ? e.message : String(e);
-          console.error('[checkout] getCreditBalance failed — voucher credit will not apply:', e);
-          return 0;
-        }),
-      // #5634: an unknown/expired code resolves to null and quietly contributes
-      // 0. A THROTTLED preview rejects instead — say so, rather than showing a
-      // silently reduced total the customer cannot explain.
-      code
-        ? redeemVoucherPreview(code)
-            .then(p => p?.credit_baisa ?? 0)
-            .catch((e) => {
-              creditError = e instanceof Error ? e.message : String(e);
-              return 0;
-            })
-        : Promise.resolve(0),
-    ]).then(([ledger, voucher]) => { creditBaisa = ledger + voucher; });
+    balanceBaisa = null;
+    balanceError = null;
+    let stale = false;
+    getCreditBalance()
+      .then(b => { if (!stale) balanceBaisa = b.credit_baisa; })
+      .catch(e => { if (!stale) balanceError = e instanceof Error ? e.message : String(e); });
+    return () => { stale = true; };
   });
 
-  const creditCovers = $derived(creditCoversOrder(totalCost, creditBaisa));
-  const creditPartial = $derived(creditBaisa > 0 && creditBaisa < totalCost);
-  // UAT row 85: the payment-method picker + the Stripe redirect line render
-  // ONLY when the customer is actually charged. Gating them on `totalCost > 0`
-  // alone showed card chrome beside "Due now OMR 0.000" on a fully
-  // voucher-covered order. The voucher input below is deliberately NOT gated
-  // on this — it is additive credit, not a payment method.
-  const willCharge = $derived(chargesCustomer(totalCost, creditBaisa));
-
-  // Handle return from Stripe checkout — redirect straight to console so the
-  // user watches real-time provisioning on the Jobs page.
+  let voucher = $state<Voucher | null>({ kind: 'none' });
+  let voucherError = $state<string | null>(null);
+  const broughtCode = promoCode.trim(); // from /redeem: complete, read at once
   $effect(() => {
-    const params = new URLSearchParams(window.location.search);
-    const orderId = params.get('order_id');
-    if (orderId) {
-      const savedTenantId = localStorage.getItem('org-checkout-tenant');
-      // TBD-V10 #2001: re-stamp the active-org-slug on Stripe return so
-      // the cross-origin round-trip doesn't strand us with a stale slug
-      // from a previous workspace. The slug was persisted alongside the
-      // id before the Stripe hop in handleCheckout() below.
-      const savedTenantSlug = localStorage.getItem('org-checkout-tenant-slug');
-      if (savedTenantId) {
-        setActiveOrg(savedTenantId);
-        if (savedTenantSlug) setActiveOrgSlug(savedTenantSlug);
-        localStorage.removeItem('org-checkout-tenant');
-        localStorage.removeItem('org-checkout-tenant-slug');
-        clearCart();
-        redirectToConsole(savedTenantSlug || undefined);
-      }
-    }
+    const code = promoCode.trim();
+    if (!user) return;
+    voucherError = null;
+    if (!code) { voucher = { kind: 'none' }; return; }
+    voucher = null;
+    let stale = false;
+    const read = () => {
+      redeemVoucherPreview(code)
+        .then(v => { if (!stale) voucher = v; })
+        .catch(e => { if (!stale) voucherError = e instanceof Error ? e.message : String(e); });
+    };
+    // A code being typed is read once the customer pauses: one read per key
+    // would call every prefix invalid and use up the preview's rate limit.
+    const timer = code !== broughtCode ? setTimeout(read, 400) : null;
+    if (!timer) read();
+    return () => { stale = true; if (timer) clearTimeout(timer); };
   });
+
+  const creditReading = $derived((balanceBaisa === null && !balanceError) || (voucher === null && !voucherError));
+  const creditError = $derived(balanceError ?? voucherError);
+  const creditBaisa = $derived((balanceBaisa ?? 0) + (voucher?.kind === 'usable' ? voucher.creditBaisa : 0));
+  const creditCovers = $derived(creditCoversOrder(totalCost, creditBaisa));
+  // Why billing would refuse this order (lib/checkoutPaymentGate states its
+  // rules), or null. It holds Purchase: the order could only be refused. When
+  // the credit could not be read there is no answer here and billing decides.
+  const problem = $derived(quote && !creditReading ? paymentProblem(totalCost, balanceBaisa, voucher) : null);
 
   function redirectToConsole(slug?: string) {
     const tok = localStorage.getItem('org-token') || '';
@@ -279,8 +249,8 @@
     // `console.<slug>.<sov-fqdn>` (per-tenant) instead of
     // `console.<sov-fqdn>` (operator). If `slug` is undefined the helper
     // falls back to the slug persisted in localStorage by
-    // `setActiveOrgSlug` (see api.ts) — covers the Stripe-return path
-    // when the function is called without an explicit argument.
+    // `setActiveOrgSlug` (see api.ts) when the function is called without
+    // an explicit argument.
     //
     // #4182/#4186: hand off via the SECURE /auth/org-handover endpoint —
     // catalyst-api burns the token into an HttpOnly cookie and 302s to a
@@ -464,13 +434,16 @@
       }
       tenantId = tenant.id;
 
-      // Step 2: Billing checkout — promo code is additive (credit first, card
-      // covers the remainder). Always send if the user entered one. #116:
+      // Step 2: Billing checkout — billing redeems the voucher into the credit
+      // balance and settles the order from credit, or refuses the order and
+      // leaves the voucher unredeemed (the catch below says why). Always send
+      // the code if the user entered one, as billing stores it when the
+      // preview told us. #116:
       // a code arriving via the /redeem landing was stashed in
       // `org-pending-voucher`; once submitted to /billing/checkout we
       // clear the stash so a future signup does not silently carry over
       // somebody else's voucher.
-      const trimmedPromo = promoCode ? promoCode.trim() : '';
+      const trimmedPromo = voucher?.kind === 'usable' ? voucher.code : promoCode.trim();
       const billing = await createCheckout({
         plan_id: order.planId,
         apps: cart.apps,
@@ -489,19 +462,6 @@
       });
       if (trimmedPromo) {
         try { localStorage.removeItem('org-pending-voucher'); } catch (_) {}
-      }
-
-      if (billing.session_url) {
-        // Stripe is configured + credit did not cover total — redirect to Stripe.
-        // TBD-V10 #2001: persist BOTH id + slug so the cross-origin return
-        // can re-stamp the active-org-slug and compose the per-tenant
-        // console host. Without the slug, the return path would degrade
-        // to `console.<sov-fqdn>` (operator console) and bounce the user
-        // to the wrong workspace surface.
-        localStorage.setItem('org-checkout-tenant', tenant.id);
-        localStorage.setItem('org-checkout-tenant-slug', tenant.slug);
-        window.location.href = billing.session_url;
-        return;
       }
 
       if (!billing.paid_by_credit) {
@@ -531,6 +491,18 @@
       redirectToConsole(tenant.slug);
     } catch (e: any) {
       provisionError = e.message || 'Failed to create Organization';
+      if (e instanceof InsufficientCreditError) {
+        // What is missing after the voucher that was sent, if one was. The
+        // credit on the page was out of date: read it again.
+        if (voucher?.kind === 'none') provisionError = voucherNeededMessage(e.missingBaisa);
+        else if (voucher?.kind === 'usable') provisionError = voucherTooSmallMessage(voucher.creditBaisa, e.missingBaisa);
+        balanceReads += 1;
+      } else if (e instanceof VoucherRefusedError) {
+        // The preview does not know the customer, so only the order finds a
+        // code this customer already used: count it no longer.
+        voucher = { kind: 'refused', problem: e.problem };
+        voucherError = null;
+      }
       checkoutLoading = false;
     }
   }
@@ -764,108 +736,59 @@
             {:else if quote?.overage_mode}
               <p class="text-xs text-[var(--color-text-dim)]" data-testid="checkout-overage" data-mode="capped">{overage.title}</p>
             {/if}
+            {#if creditBaisa < 0}
+              <div class="flex justify-between text-[var(--color-danger)]">
+                <span>Balance owed</span>
+                <span>{formatOMR(-creditBaisa)}</span>
+              </div>
+            {/if}
             {#if creditBaisa > 0}
               <div class="flex justify-between text-[var(--color-success)]">
                 <span>Credit available</span>
                 <span>{formatOMR(-creditBaisa)}</span>
               </div>
               <div class="flex justify-between border-t border-dashed border-[var(--color-border)] pt-2 text-sm font-semibold">
-                <span class="text-[var(--color-text-strong)]">Due now</span>
+                <span class="text-[var(--color-text-strong)]">{problem && !creditCovers ? 'Still missing' : 'Due now'}</span>
                 <span class="text-[var(--color-text-strong)]">
                   {formatOMR(Math.max(0, totalCost - creditBaisa))}
                 </span>
               </div>
               {#if creditCovers}
                 <p class="text-xs text-[var(--color-success)]">✓ Credit covers this order — no card charge needed.</p>
-              {:else if creditPartial}
-                <p class="text-xs text-[var(--color-text-dim)]">Credit is applied first; the remainder is charged to your card.</p>
               {/if}
             {/if}
             {#if creditError}
               <p class="text-xs text-[var(--color-danger)]">
-                Couldn't load your voucher credit ({creditError}) — a redeemed voucher may not be reflected in the total above. Retry, or re-redeem the voucher if you expected free credit.
+                {balanceError ? "Couldn't load your credit balance" : "Couldn't check this voucher"} ({creditError}), so it is not counted above. It is checked again when you place the order.
               </p>
             {/if}
           </div>
         </div>
 
-        <!-- Payment method picker -->
-        {#if totalCost > 0}
+        <!-- How the order is paid: from credit — the balance plus this voucher,
+             the only payment billing takes. Stays visible on a fully-covered
+             order so a mistyped code can still be corrected or cleared. -->
+        {#if totalCost > 0 || problem}
           <div class="mb-6">
-            <!-- Payment chrome renders ONLY when the order actually charges the
-                 customer (UAT row 85). On a fully voucher-covered order the
-                 tiles + the Stripe redirect line contradicted "Due now OMR
-                 0.000" and the "Launch my Organization" button beside them. -->
-            {#if willCharge}
-            <div class="mb-2 text-xs font-semibold uppercase tracking-wide text-[var(--color-text-dim)]">Payment method</div>
-
-            <!-- Three brand tiles in one row — click a tile to select (radio-group behaviour, no separate dot) -->
-            <div class="grid grid-cols-3 gap-3">
-              <!-- Apple Pay -->
-              <button
-                type="button"
-                onclick={() => togglePayMethod('applepay')}
-                aria-pressed={payMethod === 'applepay'}
-                class="flex h-16 items-center justify-center rounded-xl border-2 transition-all
-                  {payMethod === 'applepay' ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/10 ring-2 ring-[var(--color-accent)]/40' : 'border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-border-strong)] opacity-60 hover:opacity-100'}"
-              >
-                <svg class="h-8" viewBox="0 0 165.52 105.97" aria-label="Apple Pay" xmlns="http://www.w3.org/2000/svg">
-                  <path fill="currentColor" class="text-[var(--color-text)]" d="M150.7 0H14.82C14.26 0 13.7 0 13.13.01c-.47 0-.94.01-1.42.02-1.03.03-2.06.09-3.09.27a10.42 10.42 0 0 0-2.94.97A9.93 9.93 0 0 0 1.27 5.67c-.46.9-.77 1.86-.97 2.94-.18 1.02-.24 2.06-.27 3.08-.01.47-.02.95-.02 1.42C0 13.67 0 14.24 0 14.8v76.36c0 .57 0 1.13.01 1.7 0 .47.01.94.02 1.42.03 1.02.09 2.06.27 3.08.18 1.08.5 2.03.97 2.94a9.67 9.67 0 0 0 1.83 2.5c.76.76 1.6 1.38 2.5 1.83.92.47 1.86.78 2.95.98 1.03.18 2.08.23 3.08.26.48.01.95.02 1.42.02.57.01 1.13.01 1.7.01h135.88c.56 0 1.13 0 1.69-.01.47 0 .95 0 1.42-.02 1.04-.03 2.05-.08 3.08-.26 1.1-.2 2.03-.5 2.94-.98a9.97 9.97 0 0 0 4.33-4.33c.47-.9.78-1.86.98-2.94.18-1.02.23-2.06.26-3.08.01-.48.02-.95.02-1.42.01-.56.01-1.13.01-1.7V14.81c0-.56 0-1.13-.01-1.69 0-.47-.01-.95-.02-1.42-.03-1.02-.08-2.06-.26-3.08-.2-1.08-.5-2.04-.98-2.94a9.96 9.96 0 0 0-4.33-4.4 10.42 10.42 0 0 0-2.94-.97c-1.03-.18-2.04-.24-3.08-.27-.47 0-.95-.01-1.42-.02-.56-.01-1.13-.01-1.69-.01z"/>
-                  <path fill="currentColor" class="text-[var(--color-bg)]" d="M150.69 3.53l1.68.01c.45 0 .9 0 1.35.02.79.02 1.71.06 2.57.22.75.13 1.38.34 1.99.65a6.36 6.36 0 0 1 2.81 2.81c.31.61.52 1.23.65 1.99.15.85.2 1.77.22 2.57.01.45.02.9.02 1.36v78.05c0 .46-.01.91-.02 1.37a15.1 15.1 0 0 1-.22 2.56c-.13.76-.34 1.38-.65 1.99a6.38 6.38 0 0 1-2.81 2.81c-.61.31-1.24.52-1.98.65-.89.15-1.82.2-2.56.22-.46.01-.91.02-1.38.02-.56.01-1.12.01-1.68.01H14.83c-.56 0-1.12 0-1.69-.01-.46 0-.9-.01-1.36-.02-.77-.03-1.7-.07-2.55-.22-.76-.13-1.39-.34-2-.65a6.38 6.38 0 0 1-2.81-2.81c-.31-.6-.52-1.23-.65-1.99a14.86 14.86 0 0 1-.22-2.56c-.01-.45-.02-.9-.02-1.35V13c0-.46.01-.91.02-1.36a15.1 15.1 0 0 1 .22-2.56c.13-.76.34-1.39.65-1.99a6.38 6.38 0 0 1 2.81-2.81c.6-.31 1.23-.52 1.99-.65.85-.15 1.78-.2 2.56-.22.45-.01.91-.02 1.36-.02h135.86"/>
-                  <path fill="currentColor" class="text-[var(--color-text)]" d="M45.2 35.63c1.41-1.77 2.37-4.14 2.12-6.57-2.07.1-4.59 1.37-6.05 3.14-1.31 1.52-2.47 4-2.17 6.32 2.32.2 4.64-1.17 6.1-2.89m2.09 3.35c-3.37-.2-6.23 1.91-7.84 1.91-1.61 0-4.07-1.81-6.74-1.76a9.94 9.94 0 0 0-8.44 5.13c-3.62 6.24-.95 15.48 2.57 20.56 1.71 2.51 3.77 5.28 6.48 5.18 2.57-.1 3.57-1.66 6.69-1.66s4.02 1.66 6.74 1.61c2.82-.05 4.58-2.51 6.29-5.03 1.96-2.86 2.76-5.63 2.81-5.78-.05-.05-5.43-2.11-5.48-8.3-.05-5.18 4.22-7.64 4.42-7.79-2.41-3.57-6.19-3.97-7.49-4.07m29.12-7.71c7.11 0 12.06 4.9 12.06 12.03 0 7.16-5.05 12.08-12.24 12.08h-7.88v12.51h-5.69V31.27h13.75zm-8.06 19.33h6.53c4.95 0 7.77-2.66 7.77-7.28 0-4.62-2.82-7.26-7.75-7.26h-6.55v14.54zm21.61 9.13c0-4.67 3.58-7.54 9.93-7.89l7.31-.43v-2.06c0-2.97-2.01-4.75-5.36-4.75-3.18 0-5.16 1.52-5.64 3.91h-5.18c.3-4.83 4.42-8.39 11.02-8.39 6.47 0 10.61 3.43 10.61 8.78v18.4h-5.26v-4.39h-.13c-1.55 2.97-4.93 4.85-8.43 4.85-5.24 0-8.87-3.25-8.87-8.04m17.24-2.42v-2.11l-6.58.41c-3.28.23-5.13 1.68-5.13 3.96 0 2.34 1.93 3.86 4.88 3.86 3.83 0 6.83-2.64 6.83-6.13m10.31 17.58v-4.44c.4.1 1.32.1 1.78.1 2.54 0 3.91-1.07 4.75-3.81 0-.05.48-1.63.48-1.66l-9.65-26.75h5.94l6.75 21.72h.1l6.75-21.72h5.79l-10 28.1c-2.29 6.48-4.93 8.56-10.46 8.56-.45 0-1.83-.05-2.24-.1"/>
-                </svg>
-              </button>
-              <!-- Mastercard -->
-              <button
-                type="button"
-                onclick={() => togglePayMethod('mastercard')}
-                aria-pressed={payMethod === 'mastercard'}
-                class="flex h-16 items-center justify-center rounded-xl border-2 transition-all
-                  {payMethod === 'mastercard' ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/10 ring-2 ring-[var(--color-accent)]/40' : 'border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-border-strong)] opacity-60 hover:opacity-100'}"
-              >
-                <svg class="h-9" viewBox="0 0 131.39 86.9" aria-label="Mastercard" xmlns="http://www.w3.org/2000/svg">
-                  <path fill="#FF5F00" d="M48.37 15.14h34.66v53.34H48.37z"/>
-                  <path fill="#EB001B" d="M51.94 41.81a33.83 33.83 0 0 1 12.93-26.67 33.89 33.89 0 1 0 0 53.34 33.83 33.83 0 0 1-12.93-26.67z"/>
-                  <path fill="#F79E1B" d="M117.19 62.83v-1.09h.47v-.23h-1.13v.23h.45v1.09h.21zm2.2 0v-1.32h-.34l-.39.94-.4-.94h-.34v1.32h.25v-1l.37.86h.25l.37-.86v1zm.41-20.98A33.89 33.89 0 0 1 64.87 68.5a33.89 33.89 0 0 0 0-53.34 33.89 33.89 0 0 1 54.94 26.67z"/>
-                </svg>
-              </button>
-              <!-- Visa -->
-              <button
-                type="button"
-                onclick={() => togglePayMethod('visa')}
-                aria-pressed={payMethod === 'visa'}
-                class="flex h-16 items-center justify-center rounded-xl border-2 transition-all visa-tile
-                  {payMethod === 'visa' ? 'border-[var(--color-accent)] bg-[var(--color-accent)]/10 ring-2 ring-[var(--color-accent)]/40' : 'border-[var(--color-border)] bg-[var(--color-surface)] hover:border-[var(--color-border-strong)] opacity-60 hover:opacity-100'}"
-              >
-                <svg class="h-6" viewBox="0 0 100 32" aria-label="Visa" xmlns="http://www.w3.org/2000/svg">
-                  <text x="50" y="24" font-family="Arial Black,Helvetica,Arial,sans-serif" font-size="22" font-weight="900" font-style="italic" fill="currentColor" text-anchor="middle" letter-spacing="1">VISA</text>
-                </svg>
-              </button>
-            </div>
-
-            <p class="mt-3 text-xs text-[var(--color-text-dim)]">
-              On <strong class="text-[var(--color-text)]">Purchase</strong>, you'll be redirected to Stripe's PCI-compliant checkout to complete payment securely.
-            </p>
-            {/if}
-
-            <!-- Additive voucher — not a payment method, it applies credit
-                 against the total. Stays visible on a fully-covered order so a
-                 mistyped code can still be corrected or cleared. -->
             <div class="mt-4 rounded-xl border border-dashed border-[var(--color-border)] bg-[var(--color-bg)] p-3">
               <label class="flex items-center gap-2 text-xs font-medium text-[var(--color-text-dim)]">
                 <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="1.5">
                   <path stroke-linecap="round" stroke-linejoin="round" d="M9 12h6m2 5H7a2 2 0 01-2-2V5a2 2 0 012-2h5.586a1 1 0 01.707.293l5.414 5.414a1 1 0 01.293.707V19a2 2 0 01-2 2z"/>
                 </svg>
-                Voucher or promo code <span class="opacity-60">(optional)</span>
+                Voucher or promo code {#if !problem}<span class="opacity-60">(optional)</span>{/if}
               </label>
               <div class="mt-2 flex gap-2">
                 <input
                   bind:value={promoCode}
+                  disabled={checkoutLoading}
                   placeholder="e.g. OPENOVA-DEV-2026"
                   class="flex-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]"
                 />
               </div>
-              <p class="mt-1 text-[11px] text-[var(--color-text-dimmer)]">Credit is applied first. If the voucher doesn't cover the full amount, the remainder is charged to your card at Stripe.</p>
+              <p class="mt-1 text-[11px] text-[var(--color-text-dimmer)]">Orders are paid from your credit: your balance plus one voucher.</p>
+              {#if problem}
+                <p class="mt-2 text-xs text-[var(--color-danger)]" role="status" data-testid="checkout-voucher-needed">{problem}</p>
+              {/if}
             </div>
           </div>
         {/if}
@@ -876,7 +799,7 @@
 
         <button
           onclick={handleCheckout}
-          disabled={checkoutLoading || !cart.packageSku || cart.apps.length === 0 || !quote}
+          disabled={checkoutLoading || !cart.packageSku || cart.apps.length === 0 || !quote || creditReading || problem !== null}
           class="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-6 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
         >
           {#if checkoutLoading}
@@ -884,6 +807,8 @@
             Processing…
           {:else if !quote}
             {QUOTE_STRINGS.pricing}
+          {:else if creditReading}
+            Checking your credit…
           {:else if totalCost === 0 || creditCovers}
             Launch my Organization
             <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2">
@@ -897,7 +822,7 @@
           {/if}
         </button>
         <p class="mt-3 text-center text-[11px] text-[var(--color-text-dimmer)]">
-          After payment is confirmed, your Organization will be created automatically.
+          Once your credit covers the order, your Organization is created automatically.
         </p>
       </div>
     {/if}

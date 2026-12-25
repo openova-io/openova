@@ -1,0 +1,23 @@
+{{- if .Values.enabled }}
+# The ONE object the agent writes: the ConfigMap that carries the node's
+# public key, listen port, readiness and per-peer state.
+#   get, update, delete: limited by name to that ConfigMap.
+#   create: Kubernetes cannot limit `create` by resourceNames (the name is
+#   not known to the authorizer before the object exists), so it is granted
+#   on configmaps of this namespace only; the agent creates one name.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: site-tunnel
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "site-tunnel.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ .Values.statusName | quote }}]
+    verbs: ["get", "update", "delete"]
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["create"]
+{{- end }}

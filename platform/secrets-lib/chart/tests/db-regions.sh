@@ -115,7 +115,8 @@ else fail "R1 one region differs or renders an object of the regions"; fi
 # R2
 COPY=app-db-copy-$(printf '%s' acme.app.appdb | sha256sum | cut -c1-10)
 BASE=$(printf '%s' 'acme|app' | sha256sum | cut -c1-10)
-want_a="ConfigMap app-db-openbao-db-roles
+want_a="ConfigMap app-db-openbao-db-ca
+ConfigMap app-db-openbao-db-roles
 ConfigMap openbao-db-bind-HASH
 ConfigMap openbao-db-reap-$BASE
 ConfigMap openbao-db-rotate-$BASE
@@ -138,7 +139,7 @@ K=openova/apps/acme/db.static/acme/app/appdb
   && pass "R2 the copy's PushSecret writes username and password at $K into vault-region1 and vault-b, every minute, replacing, never deleting" \
   || fail "R2 copy PushSecret: $(ps "$TMP/a.yaml" "$COPY")"
 gen="$(one "$TMP/a.yaml" "select(.kind == \"VaultDynamicSecret\") | .spec | [.method, .path, .resultType, .provider.server, .provider.auth.kubernetes.mountPath, .provider.auth.kubernetes.role, .provider.auth.kubernetes.serviceAccountRef.name, (.provider.auth.kubernetes.serviceAccountRef.audiences | join(\",\"))] | join(\" \")")"
-[ "$gen" = "GET db/static-creds/acme.app.appdb Data http://openbao.openbao.svc.cluster.local:8200 kubernetes workload app openbao" ] \
+[ "$gen" = "GET db/static-creds/acme.app.appdb Data https://openbao.openbao.svc.cluster.local:8202 kubernetes workload app openbao" ] \
   && pass "R2 the copy's generator reads db/static-creds/acme.app.appdb of this region's store as service account app, audience openbao" \
   || fail "R2 generator: $gen"
 [ "$(ps "$TMP/a.yaml" app-db-region-view)" = "1m Replace None ClusterSecretStore/vault-region1,ClusterSecretStore/vault-b Fake/app-db-region-view primary>openova/apps/acme/db.regions/app/a#primary" ] \
@@ -147,7 +148,7 @@ gen="$(one "$TMP/a.yaml" "select(.kind == \"VaultDynamicSecret\") | .spec | [.me
   || fail "R2 view: $(ps "$TMP/a.yaml" app-db-region-view) $(one "$TMP/a.yaml" 'select(.kind == "Fake") | .spec.data.primary')"
 cj() { one "$1" "select(.kind == \"CronJob\" and .metadata.name == \"$2\") | .spec | [.schedule, .concurrencyPolicy, .jobTemplate.metadata.labels[\"app.kubernetes.io/managed-by\"], (.jobTemplate.spec.backoffLimit | tostring), .jobTemplate.spec.template.spec.serviceAccountName, (.jobTemplate.spec.template.spec.containers[0].env | map(.name + \"=\" + .value) | join(\",\")), (.jobTemplate.spec.template.spec.volumes | map(.name) | join(\",\"))] | join(\" \")"; }
 ENV_COMMON="KUBE_API=https://kubernetes.default.svc,KUBE_DIR=/var/run/secrets/openova-db-bind-kube,DB_NAMESPACE=acme,DB_CLUSTER=app-db,ROLES_DIR=/etc/openbao-db-bind/roles,WORK_DIR=/work,HOME=/work,KUBECACHEDIR=/cache"
-want_rot="*/10 * * * * Forbid flux 0 fx-openbao-db-binder BAO_ADDR=http://openbao.openbao.svc.cluster.local:8200,BAO_K8S_AUTH_PATH=kubernetes,BAO_ROLE=db-binder,JWT_FILE=/var/run/secrets/openova-db-bind/jwt,PAIR_NAME=app,SELF_REGION=a,PRIMARY_REGION=a,PEER_REGIONS=b,ROTATE_EVERY=2592000,STATUS_NAME=app-openbao-db-rotation,$ENV_COMMON script,roles,jwt,kube,work,cache"
+want_rot="*/10 * * * * Forbid flux 0 fx-openbao-db-binder BAO_ADDR=https://openbao.openbao.svc.cluster.local:8202,BAO_CACERT=/etc/openbao-listener/ca.crt,BAO_K8S_AUTH_PATH=kubernetes,BAO_ROLE=db-binder,JWT_FILE=/var/run/secrets/openova-db-bind/jwt,PAIR_NAME=app,SELF_REGION=a,PRIMARY_REGION=a,PEER_REGIONS=b,ROTATE_EVERY=2592000,STATUS_NAME=app-openbao-db-rotation,$ENV_COMMON script,roles,jwt,kube,work,cache,openbao-ca"
 [ "$(cj "$TMP/a.yaml" "openbao-db-rotate-$BASE")" = "$want_rot" ] && pass "R2 the rotator runs every 10 minutes as the binder's identity with exactly its environment, its Jobs labelled managed by Flux" \
   || fail "R2 rotator: $(cj "$TMP/a.yaml" "openbao-db-rotate-$BASE")"
 MARK_A=$(printf '%s' a | sha256sum | cut -c1-6)
@@ -159,7 +160,8 @@ rules="$(one "$TMP/a.yaml" 'select(.kind == "Role") | .rules[] | ((.apiGroups | 
   && pass "R2 the Role adds only get on pushsecrets, create on configmaps and get and patch on the status ConfigMap" || fail "R2 Role: $rules"
 
 # R3
-want_b="ConfigMap app-db-openbao-db-roles
+want_b="ConfigMap app-db-openbao-db-ca
+ConfigMap app-db-openbao-db-roles
 ConfigMap openbao-db-rotate-$BASE
 CronJob openbao-db-rotate-$BASE
 Fake app-db-region-view
@@ -204,16 +206,18 @@ EOF
 # curl: OpenBao grants every path; the body of each write to db/ is kept in $R/<path with _ for />.
 cat > "$B5/curl" <<'EOF'
 #!/bin/sh
-m=GET; data=""; url=""
+m=GET; data=""; url=""; ca=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -X) m="$2"; shift 2 ;;
     --data-binary) data="$2"; shift 2 ;;
+    --cacert) ca="$2"; shift 2 ;;
     -H|-w|--max-time|--retry) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
 done
+[ -n "$ca" ] && [ "$ca" = "${BAO_CACERT:-}" ] || url="no-cacert"
 p="${url#*/v1/}"; b=""
 case "$data" in @-|@/dev/stdin) b="$(cat)" ;; @*) b="$(cat "${data#@}")" ;; esac
 echo "$m $p" >> "$R/calls"
@@ -233,7 +237,7 @@ binder() {
     one "$1" "select(.kind == \"ConfigMap\" and .metadata.name == \"app-db-openbao-db-roles\") | .data[\"$k\"]" > "$R/roles/$k"
   done
   set +e
-  env R="$R" PATH="$B5:$PATH" BAO_ADDR=http://bao BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=db-binder JWT_FILE="$R/jwt" \
+  env R="$R" PATH="$B5:$PATH" BAO_ADDR=http://bao BAO_CACERT=/etc/openbao-listener/ca.crt BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=db-binder JWT_FILE="$R/jwt" \
     KUBE_API=https://kube KUBE_DIR="$R/kube" DB_NAMESPACE=acme DB_CLUSTER=app-db ROLES_DIR="$R/roles" WORK_DIR="$R/work" HOME="$R/work" \
     sh "$R/bind.sh" > "$R/log" 2>&1
   echo $? > "$R/rc"
@@ -295,16 +299,18 @@ printf '%s\n' '#!/bin/sh' 'cat "$S/now"' > "$BIN/date"
 # readonly, fail-<call>; every call is logged in $S/calls.
 cat > "$BIN/curl" <<'EOF'
 #!/bin/sh
-m=GET; data=""; url=""
+m=GET; data=""; url=""; ca=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -X) m="$2"; shift 2 ;;
     --data-binary) data="$2"; shift 2 ;;
+    --cacert) ca="$2"; shift 2 ;;
     -H|-w|--max-time|--retry) shift 2 ;;
     -*) shift ;;
     *) url="$1"; shift ;;
   esac
 done
+[ -n "$ca" ] && [ "$ca" = "${BAO_CACERT:-}" ] || url="no-cacert"
 p="${url#*/v1/}"
 [ "$data" = "@-" ] && cat > /dev/null
 iso() { jq -n -r --argjson e "$1" '$e | todate | sub("Z$"; ".123456789Z")'; }
@@ -355,7 +361,7 @@ done
 rot() {
   local S="$1"; mkdir -p "$S/w"; : > "$S/calls"; rm -f "$S/status.json"
   set +e
-  env S="$S" PATH="$BIN:$PATH" BAO_ADDR=http://bao BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=db-binder JWT_FILE="$TMP/jwt" \
+  env S="$S" PATH="$BIN:$PATH" BAO_ADDR=http://bao BAO_CACERT=/etc/openbao-listener/ca.crt BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=db-binder JWT_FILE="$TMP/jwt" \
     PAIR_NAME=app SELF_REGION="$2" PRIMARY_REGION="$3" PEER_REGIONS="$4" ROTATE_EVERY=2592000 STATUS_NAME=app-openbao-db-rotation \
     KUBE_API=https://kube KUBE_DIR="$TMP/kube" DB_NAMESPACE=acme DB_CLUSTER=app-db ROLES_DIR="$TMP/roles" WORK_DIR="$S/w" \
     sh "$TMP/rotate.sh" > "$S/log" 2>&1

@@ -932,6 +932,29 @@ func TestRefusedAddresses(t *testing.T) {
 	}
 }
 
+// An address that carries an IPv4 address is judged by the address it carries: one row per
+// prefix, for a public and a private address carried.
+func TestRefusedWrappedAddresses(t *testing.T) {
+	for _, c := range []struct{ prefix, addr, want string }{
+		{"64:ff9b::/96", "64:ff9b::808:808", ""},
+		{"64:ff9b::/96", "64:ff9b::a00:1", "a private address in a NAT64 address"},
+		{"64:ff9b::/96", "64:ff9b::7f00:1", "a loopback address in a NAT64 address"},
+		{"64:ff9b::/96", "64:ff9b::a9fe:a9fe%eth0", "a link-local address in a NAT64 address"},
+		{"64:ff9b:1::/48", "64:ff9b:1:808:8:800::", "a local-use NAT64 address"},
+		{"64:ff9b:1::/48", "64:ff9b:1:a00:0:100::", "a local-use NAT64 address"},
+		{"2002::/16", "2002:808:808::1", ""},
+		{"2002::/16", "2002:c0a8:101::1", "a private address in a 6to4 address"},
+		{"2002::/16", "2002:6440:1::1", "a shared address in a 6to4 address"},
+	} {
+		if got := refused(netip.MustParseAddr(c.addr)); got != c.want {
+			t.Errorf("%s: refused(%s) = %q, want %q", c.prefix, c.addr, got, c.want)
+		}
+	}
+	if err := control("tcp", "[64:ff9b::a00:1]:443", nil); err == nil || !strings.Contains(err.Error(), "a private address in a NAT64 address") {
+		t.Errorf("control(NAT64 of 10.0.0.1) = %v", err)
+	}
+}
+
 func TestControl(t *testing.T) {
 	for address, why := range map[string]string{
 		"127.0.0.1:443":   "a loopback address",

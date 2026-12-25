@@ -10,7 +10,7 @@
 #       shared, selector = the active OpenBao server, ClusterIP) and a
 #       selector-less stub openbao-<B> (global, shared=false); B mirrors it;
 #   P2  A's declarative desired state (ConfigMap openbao-config-desired):
-#       issuer = http://openbao-<A>…:8200, identity role aud =
+#       issuer = https://openbao-<A>…:8202, identity role aud =
 #       openbao-peer-push + claim openova_region=<A>; per PEER a jwt mount +
 #       config whose oidc_discovery_url is the PEER's issuer (and probes it)
 #       and a role binding openova_region=<peer> — never self;
@@ -20,7 +20,7 @@
 #       openbao-peer-token only) and the main external-secrets role keeps
 #       exactly read + push; the openbao-config Deployment applies it;
 #   P5  ingress CNP admits ESO + peer OpenBao from any ClusterMesh cluster on
-#       8200 only; egress CNP lets OpenBao reach peers' OpenBao on 8200;
+#       8202 only; egress CNP lets OpenBao reach peers' OpenBao on 8202;
 #   P6  no Service of type NodePort and no nodePort field anywhere;
 #   P7  single region / self unset / self not in the registry ⇒ NOTHING of
 #       the above renders (and the desired state has no peer op);
@@ -45,7 +45,7 @@
 #   P13 a namespace name that is not a DNS label fails the render;
 #   P14 the ingress admits the cutover's ownership-pivot step (namespace
 #       catalyst AND pod label cutover.openova.io/step=ownership-pivot) from
-#       any ClusterMesh cluster on 8200, and no catalyst Pod without it.
+#       any ClusterMesh cluster on 8202, and no catalyst Pod without it.
 #
 # Vacuity: P1's assertions run against the single-region render must fail.
 set -euo pipefail
@@ -66,7 +66,6 @@ REG1='[{"cloudRegion":"'"$A"'"}]'
 render() {  # $1 out, $2 self, $3 regions — passed exactly as Flux substitutes them (a string)
   python3 -c 'import json,sys; print(json.dumps({"peerTrust": {"selfRegion": sys.argv[1], "regions": sys.argv[2]}}))' "$2" "$3" > "$1.values.json"
   helm template openbao . --namespace openbao \
-    --set baoAddress=http://openbao.openbao.svc.cluster.local:8200 \
     -f "$1.values.json" > "$1"
 }
 render "$TMP/a.yaml" "$A" "$REG2"
@@ -112,7 +111,7 @@ if mode == "peers":
     man = [l.split() for l in d.get("manifest", "").splitlines() if l.strip()]
     pl = lambda path: json.loads(d.get(path.replace("/", ".") + ".json", "{}"))
     if cm:
-        ok(pl("identity/oidc/config").get("issuer") == f"http://{host(self_id)}:8200", "P2 issuer must be this region's openbao-<self>")
+        ok(pl("identity/oidc/config").get("issuer") == f"https://{host(self_id)}:8202", "P2 issuer must be this region's openbao-<self>")
         role = pl("identity/oidc/role/openbao-peer-push")
         ok(role.get("client_id") == "openbao-peer-push" and role.get("key") == "openbao-peer-push", "P2 identity role aud/key")
         ok(json.loads(role.get("template", "{}")) == {"openova_region": self_id}, "P2 identity token must claim openova_region=<self>")
@@ -121,7 +120,7 @@ if mode == "peers":
         ok(mounts == sorted(f"sys/auth/jwt-peer-{p}" for p in peers), f"P2/P8 jwt mounts {mounts} != peers {peers}")
         ok(all(f"jwt-peer-{self_id}" not in o[1] for o in man), "P2 a region must not trust ITSELF as a peer")
         for p in peers:
-            disc = f"http://{host(p)}:8200/v1/identity/oidc"
+            disc = f"https://{host(p)}:8202/v1/identity/oidc"
             c = pl(f"auth/jwt-peer-{p}/config")
             ok(c.get("oidc_discovery_url") == disc, f"P2 jwt-peer-{p} must discover the PEER issuer, got {c}")
             ops = [o for o in man if f"jwt-peer-{p}" in o[1]]
@@ -149,13 +148,13 @@ if mode == "peers":
     if ing:
         rule = ing["spec"]["ingress"][0]
         ports = [p["port"] for tp in rule["toPorts"] for p in tp["ports"]]
-        ok(ports == ["8200"], f"P5 ingress ports {ports}")
+        ok(ports == ["8202"], f"P5 ingress ports {ports}")
         frm = rule["fromEndpoints"]
         ok(any(f["matchLabels"].get("k8s:io.kubernetes.pod.namespace") == "external-secrets-system" for f in frm), "P5 ingress must admit ESO")
         ok(all(any(e["key"] == "io.cilium.k8s.policy.cluster" for e in f.get("matchExpressions", [])) for f in frm), "P5 ingress must match any ClusterMesh cluster")
     if egr:
         ports = [p["port"] for r in egr["spec"]["egress"] for tp in r["toPorts"] for p in tp["ports"]]
-        ok(ports == ["8200"], f"P5 egress ports {ports}")
+        ok(ports == ["8202"], f"P5 egress ports {ports}")
     # P9 (#7901): both policies only add an allow. A CiliumNetworkPolicy with
     # rules and no enableDefaultDeny denies everything else in its direction
     # for the pods it selects; these two must never be what closes the server.
@@ -207,9 +206,9 @@ must_not "P2 vacuity: A's render does not trust A as a peer"     peers "$TMP/a.y
 # Shell only: jq on the payloads of the desired-state ConfigMap.
 rbn() {  # $1 out, $2 self, $3 regions, $4 birthNamespaces (JSON list)
   jq -n --arg s "$2" --arg g "$3" --argjson n "$4" '{peerTrust: {selfRegion: $s, regions: $g, birthNamespaces: $n}}' > "$1.values.json"
-  helm template openbao . --namespace openbao --set baoAddress=http://openbao.openbao.svc.cluster.local:8200 -f "$1.values.json" > "$1" 2> "$1.err"
+  helm template openbao . --namespace openbao -f "$1.values.json" > "$1" 2> "$1.err"
 }
-pl() { grep -E "^  $(printf '%s' "$2" | tr '/' '.' | sed 's/\./\\./g')\\.json: " "$1" | head -n 1 | sed 's/^[^:]*: //' | jq -r . ; }
+pl() { grep -E "^  $(printf '%s' "$2" | tr '/' '.' | sed 's/\./\\./g')\\.json: " "$1" | sed -n 1p | sed 's/^[^:]*: //' | jq -r . ; }
 man() { awk '/^  manifest: \|/ { on = 1; next } on && /^  [^ ]/ { exit } on { sub(/^    /, ""); if ($0 != "") print $2 }' "$1"; }
 rbn "$TMP/ba.yaml" "$A" "$REG2" '["acme","kube-x","acme"]'
 rbn "$TMP/bs.yaml" "$A" "$REG1" '["acme"]'
@@ -229,10 +228,10 @@ awk '/^kind: CiliumNetworkPolicy/ { on = 1 } on && /^  name: openbao-allow-peer-
 grep -A6 -x "            k8s:app.kubernetes.io/name: secrets-birth" "$TMP/ing.yaml" > "$TMP/ing-birth.txt" || true
 if grep -q -x "            - key: k8s:io.kubernetes.pod.namespace" "$TMP/ing-birth.txt" \
    && grep -q -x "            - key: io.cilium.k8s.policy.cluster" "$TMP/ing-birth.txt"; then
-  pass "P11 the ingress admits the birth Job (secrets-birth) of any namespace and any ClusterMesh cluster on 8200"
+  pass "P11 the ingress admits the birth Job (secrets-birth) of any namespace and any ClusterMesh cluster on 8202"
 else echo "  FAIL  P11 the ingress does not admit the birth Job"; FAIL=1; fi
 # P14 (SOV-420): one entry admits the ownership-pivot step, namespace catalyst
-# AND its pod label, from any ClusterMesh cluster, on 8200 only; no entry
+# AND its pod label, from any ClusterMesh cluster, on 8202 only; no entry
 # admits a catalyst Pod that lacks the label (bare: an entry whose every
 # constraint a Pod labelled only with namespace catalyst meets). The check
 # must flag the render with the step label removed.
@@ -247,12 +246,12 @@ bare() { entries "$1" | awk -F'|' '{ c = 0; k = 0; for (i = 2; i <= NF; i++) { s
 grep -v -x "            k8s:cutover.openova.io/step: ownership-pivot" "$TMP/ing.yaml" > "$TMP/ing-nolabel.yaml"
 p14=""
 [ "$(entries "$TMP/ing.yaml" | grep -c -x -F 'm|k8s:io.kubernetes.pod.namespace: catalyst|k8s:cutover.openova.io/step: ownership-pivot|matchExpressions:|- key: io.cilium.k8s.policy.cluster|operator: Exists')" = 1 ] || p14="$p14 selector"
-[ "$(grep -E '^ +- port: ' "$TMP/ing.yaml" | sed 's/^ *//')" = '- port: "8200"' ] || p14="$p14 port"
+[ "$(grep -E '^ +- port: ' "$TMP/ing.yaml" | sed 's/^ *//')" = '- port: "8202"' ] || p14="$p14 port"
 [ "$(bare "$TMP/ing.yaml")" = 0 ] || p14="$p14 bare-catalyst-admitted"
 [ "$(bare "$TMP/ing-nolabel.yaml")" = 1 ] || p14="$p14 vacuous"
-[ -z "$p14" ] && pass "P14 the ingress admits the ownership-pivot step (namespace catalyst + cutover.openova.io/step=ownership-pivot) of any ClusterMesh cluster on 8200, and no catalyst Pod without the label" || { echo "  FAIL  P14:$p14"; FAIL=1; }
+[ -z "$p14" ] && pass "P14 the ingress admits the ownership-pivot step (namespace catalyst + cutover.openova.io/step=ownership-pivot) of any ClusterMesh cluster on 8202, and no catalyst Pod without the label" || { echo "  FAIL  P14:$p14"; FAIL=1; }
 p12=""
-man "$TMP/bs.yaml" | grep -q 'secrets-birth-peer\|openbao-peer-birth' && p12="$p12 peer-ops"
+man "$TMP/bs.yaml" | grep 'secrets-birth-peer\|openbao-peer-birth' >/dev/null && p12="$p12 peer-ops"
 [ "$(pl "$TMP/bs.yaml" sys/policies/acl/secrets-birth | jq -r .policy)" = "$(printf 'path "mounted/data/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["create"]\n}\npath "mounted/metadata/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["read"]\n}\npath "secret/data/openova/apps/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["create"]\n}\npath "secret/metadata/openova/apps/{{identity.entity.aliases.AUTH_ACCESSOR_KUBERNETES.metadata.service_account_namespace}}/*" {\n  capabilities = ["read"]\n}')" ] || p12="$p12 local-policy"
 [ "$(pl "$TMP/bs.yaml" auth/kubernetes/role/secrets-birth | jq -cS .)" = '{"audience":"openbao","bound_service_account_names":["secrets-birth","*-secrets-birth"],"bound_service_account_namespaces":["*"],"max_ttl":"1h","policies":["secrets-birth"],"ttl":"15m"}' ] || p12="$p12 local-role"
 [ -z "$p12" ] && pass "P12 one region: role secrets-birth (create + metadata read below mounted/<ns>/ and openova/apps/<ns>/, audience openbao), no peer role and no identity token" || { echo "  FAIL  P12:$p12"; FAIL=1; }

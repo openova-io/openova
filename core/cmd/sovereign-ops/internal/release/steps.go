@@ -17,6 +17,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
@@ -72,6 +73,9 @@ type releaser struct {
 	status map[string]string
 	red    *redactor
 	git    *pivot.Git // made at the first use
+	// The object storage's key pair in the own key and in the bootstrap key;
+	// nil when the object storage does not sign with the cloud key.
+	storageOwn, storageBoot map[string]string
 }
 
 // accessGit is the bootstrap units ownership-pivot recorded and the root of
@@ -127,11 +131,37 @@ func (r *releaser) ownKey(ctx context.Context) (map[string]string, error) {
 	return own, nil
 }
 
+// bootRecord is the bootstrap key recorded in the own store before the
+// bootstrap Secret was written with the own key; nil when there is no record.
+func (r *releaser) bootRecord(ctx context.Context) (map[string]string, error) {
+	path := pivot.BootRecordPath(r.kit.provider)
+	rec, err := r.bao.get(ctx, path)
+	if err != nil {
+		return nil, err
+	}
+	creds, _ := rec["credentials"].(map[string]interface{})
+	if len(creds) == 0 {
+		return nil, nil
+	}
+	out := map[string]string{}
+	for k, v := range creds {
+		s, _ := v.(string)
+		if strings.TrimSpace(s) == "" {
+			return nil, fmt.Errorf("the bootstrap key recorded at %s has no value for %s", path, k)
+		}
+		out[k] = strings.TrimSpace(s)
+		r.red.add(s)
+	}
+	return out, nil
+}
+
 // bootKey is the bootstrap cloud key in the Sovereign, by credential field,
 // read under the keys of the bootstrap Secret that the ownership pivot
 // recorded from the pack (pivot.BootstrapSecretKeys: one mapping, never a
-// copy). It is empty only when the pack declares no bootstrap key; a Secret
-// that is gone, or a mapped key that is absent or empty, is an error.
+// copy). Once the key is recorded in the own store, it is read from that
+// record: from then on the bootstrap Secret holds the own key. It is empty only
+// when the pack declares no bootstrap key; a Secret that is gone, or a mapped
+// key that is absent or empty, is an error.
 func (r *releaser) bootKey(ctx context.Context) (map[string]string, error) {
 	keys, err := pivot.BootstrapSecretKeys(r.status)
 	if err != nil {
@@ -139,6 +169,20 @@ func (r *releaser) bootKey(ctx context.Context) (map[string]string, error) {
 	}
 	if len(keys) == 0 {
 		return map[string]string{}, nil
+	}
+	rec, err := r.bootRecord(ctx)
+	if err != nil {
+		return nil, fmt.Errorf("cannot read the bootstrap key: %w", err)
+	}
+	if rec != nil {
+		boot := map[string]string{}
+		for f := range keys {
+			if rec[f] == "" {
+				return nil, fmt.Errorf("cannot read the bootstrap key: its record at %s has no credential field %s", pivot.BootRecordPath(r.kit.provider), f)
+			}
+			boot[f] = rec[f]
+		}
+		return boot, nil
 	}
 	ns, name, _ := strings.Cut(r.cfg.bootSecret, "/")
 	data, err := r.d.cluster.secretData(ctx, ns, name)
@@ -225,7 +269,78 @@ func (r *releaser) credentialRevoke(ctx context.Context) (string, map[string]str
 	if r.kit.mode == "minted" && sameKey(own, boot) {
 		return "", nil, errors.New("the Sovereign's own cloud key is the bootstrap key: ownership-pivot has not replaced it")
 	}
+	if sameKey(own, boot) {
+		return "", nil, errors.New("the Sovereign's own cloud key is the bootstrap key: the bring-up drivers would keep the key this step proves dead")
+	}
+	keys, err := pivot.BootstrapSecretKeys(r.status)
+	if err != nil {
+		return "", nil, err
+	}
+	readers, err := pivot.BringUpReaders(r.status)
+	if err != nil {
+		return "", nil, err
+	}
+	next := map[string]string{}
+	for f := range keys {
+		if own[f] == "" {
+			return "", nil, fmt.Errorf("the Sovereign's own cloud key has no credential field %s, which the bootstrap Secret holds", f)
+		}
+		next[f] = own[f]
+	}
+	// The plan gate is checked before the own key reaches any driver.
+	if r.status["pivot.plan-gate"] != "done" {
+		return "", nil, errors.New("verify-new: ownership-pivot has not passed a plan of sovereign-base with the own key")
+	}
+	fields, err := pivot.ObjectStorageFields(r.status)
+	if err != nil {
+		return "", nil, err
+	}
+	// The object storage moves with the cloud key only where it signs with it.
+	if a, b := pivot.ObjectStoragePair(fields, own), pivot.ObjectStoragePair(fields, boot); a != nil && b != nil {
+		r.storageOwn, r.storageBoot = a, b
+	}
+	regs, err := r.bringUpRegions(ctx)
+	if err != nil {
+		return "", nil, err
+	}
+	if refused, err := r.refusedBefore(ctx, keys, next, boot, regs); refused || err != nil {
+		return "", nil, err
+	}
 	stages := map[rotation.Stage]rotation.Func{
+		// Store: the cloud must accept the own key first; then the bootstrap
+		// key is recorded, so a run that stops after any write still reads
+		// it; then the bring-up Secret of every region gets the own key.
+		// Nothing is revoked yet: both keys work.
+		rotation.Store: func(ctx context.Context) (string, error) {
+			dead, err := r.oldKeyDead(ctx, own)
+			if err != nil {
+				return "", err
+			}
+			if dead {
+				return "", errors.New("the cloud refuses the own key (a probe with it is rejected): no bring-up Secret is written and the bootstrap key stays valid")
+			}
+			return r.storeBringUp(ctx, boot, keys, next, regs)
+		},
+		// Propagate: every bring-up reader of every region runs on the own
+		// key; a reader that reports the cloud refuses it puts the bootstrap
+		// key back.
+		rotation.Propagate: func(ctx context.Context) (string, error) {
+			ev, err := r.propagateBringUp(ctx, keys, next, readers, regs)
+			if errors.Is(err, rotation.ErrRefused) {
+				return "", r.rollBack(ctx, keys, next, boot, readers, regs, err)
+			}
+			if err != nil {
+				return "", err
+			}
+			warn, err := r.etcdSnapshots(ctx, regs)
+			if err != nil {
+				return "", err
+			}
+			if warn != "" {
+				ev += "; WARNING: " + warn
+			}
+			return ev, nil
+		},
 		rotation.VerifyNew: func(context.Context) (string, error) {
 			if r.status["pivot.plan-gate"] != "done" {
 				return "", errors.New("ownership-pivot has not passed a plan of sovereign-base with the own key")
@@ -238,7 +353,14 @@ func (r *releaser) credentialRevoke(ctx context.Context) (string, map[string]str
 				return "", err
 			}
 			if !dead {
-				return "", rotation.ErrOldCredentialStillValid
+				warn, err := r.etcdSnapshots(ctx, regs)
+				if err != nil {
+					return "", err
+				}
+				if warn != "" {
+					return "", fmt.Errorf("%w; the bring-up drivers of every region run on the own key, but one thing still uses the bootstrap key and stops when it is deleted in the cloud's console: %s", rotation.ErrOldCredentialStillValid, warn)
+				}
+				return "", fmt.Errorf("%w; the bring-up drivers of every region run on the own key, so the bootstrap key may now be deleted in the cloud's console", rotation.ErrOldCredentialStillValid)
 			}
 			return "a probe with the bootstrap key is rejected", nil
 		},
@@ -248,7 +370,18 @@ func (r *releaser) credentialRevoke(ctx context.Context) (string, map[string]str
 		if id == "" {
 			return "", nil, fmt.Errorf("the bootstrap key has no field %s that names the key to revoke", r.cfg.keyIDField)
 		}
-		stages[rotation.RevokeOld] = func(ctx context.Context) (string, error) { return r.revoke(ctx, own, id) }
+		// No person stands between this stage and the loss of the etcd
+		// snapshots, so it waits until no node uploads them with the key.
+		stages[rotation.RevokeOld] = func(ctx context.Context) (string, error) {
+			warn, err := r.etcdSnapshots(ctx, regs)
+			if err != nil {
+				return "", err
+			}
+			if warn != "" {
+				return "", ops.Transient(fmt.Errorf("the bootstrap key is not revoked and stays valid: %s; once every one of these nodes is recorded so, the next run of the hand-over revokes the bootstrap key", warn))
+			}
+			return r.revoke(ctx, own, id)
+		}
 	}
 	ev, err := rotation.Run(ctx, stages)
 	if err != nil {
@@ -256,6 +389,205 @@ func (r *releaser) credentialRevoke(ctx context.Context) (string, map[string]str
 	}
 	return strings.Join(ev, "; "), nil, nil
 }
+
+// etcdSnapshots is bringup.SnapshotWarning of the regions whose object storage
+// has the own key, written to the status ConfigMap; a run that finds nothing to
+// warn of clears it there. It is "" where the object storage does not sign with
+// the cloud key.
+func (r *releaser) etcdSnapshots(ctx context.Context, regs []bringup.Region) (string, error) {
+	if r.storageOwn == nil {
+		return "", nil
+	}
+	warn, err := bringup.SnapshotWarning(ctx, regs, r.storageOwn, "secret/catalyst/cloud/"+r.kit.provider+"/sovereign")
+	if err != nil {
+		return "", err
+	}
+	if err := r.d.cluster.patchConfigMap(ctx, r.cfg.statusNS, r.cfg.statusName, map[string]string{bringup.StatusSnapshots: warn}); err != nil {
+		return "", err
+	}
+	return warn, nil
+}
+
+// keyPropagatedAt is the status key that says when the bring-up drivers of
+// every region last ran on the own key, written as Propagate passes.
+const keyPropagatedAt = "release.bringUpPropagatedAt"
+
+// bringUpRegions are the own region and every peer of the own provider: the
+// key this step replaces is that provider's, and a region of another provider
+// keeps its own provider's key. A peer is reached with the
+// token the Sovereign stored for it (access-revoke stores it) and, before that
+// step, with the token of its kubeconfig.
+func (r *releaser) bringUpRegions(ctx context.Context) ([]bringup.Region, error) {
+	peers, err := r.d.peers(r.kit)
+	if err != nil {
+		return nil, err
+	}
+	out := []bringup.Region{{Name: r.kit.self, API: r.d.cluster}}
+	for _, g := range peers {
+		switch r.kit.providers[g.name] {
+		case r.kit.provider:
+		case "":
+			return nil, fmt.Errorf("SOVEREIGN_REGIONS_JSON names no provider of region %s; the %s key is written only into the regions of its own provider", g.name, r.kit.provider)
+		default:
+			continue
+		}
+		rec, err := r.bao.get(ctx, peerTokenPath+g.name)
+		if err != nil {
+			return nil, err
+		}
+		c := g.c
+		if tok, _ := rec["token"].(string); strings.TrimSpace(tok) != "" {
+			r.red.add(tok)
+			c = g.withToken(tok)
+		}
+		out = append(out, bringup.Region{Name: g.name, API: c})
+	}
+	return out, nil
+}
+
+// writeKey gives key to the bootstrap Secret of every region and pair, unless
+// nil, to its object storage. It returns how many of each it wrote.
+func (r *releaser) writeKey(ctx context.Context, regs []bringup.Region, keys, key, pair map[string]string) (up, storage int, err error) {
+	ns, name, _ := strings.Cut(r.cfg.bootSecret, "/")
+	for _, g := range regs {
+		w, err := bringup.Write(ctx, g.API, ns, name, keys, key)
+		if err != nil {
+			return up, storage, fmt.Errorf("region %s: %w", g.Name, err)
+		}
+		if w {
+			up++
+		}
+	}
+	if pair == nil {
+		return up, storage, nil
+	}
+	for _, g := range regs {
+		w, err := bringup.WriteObjectStorage(ctx, g.API, pair)
+		if err != nil {
+			return up, storage, fmt.Errorf("region %s: %w", g.Name, err)
+		}
+		if w {
+			storage++
+		}
+	}
+	return up, storage, nil
+}
+
+// consumers are what must run on key, and on pair unless nil, in every region.
+func (r *releaser) consumers(regs []bringup.Region, keys map[string]string, readers []bringup.Reader, pair map[string]string) ([]rotation.Consumer, error) {
+	ns, name, _ := strings.Cut(r.cfg.bootSecret, "/")
+	cs, err := bringup.Consumers(regs, ns, name, keys, readers)
+	if err != nil || pair == nil {
+		return cs, err
+	}
+	return append(cs, bringup.Pinned(bringup.ObjectStorageConsumers(regs), bringup.Fingerprint(pair))...), nil
+}
+
+// storeBringUp records the bootstrap key in the own store, then writes the own
+// key into the bootstrap Secret of every region. A record that exists is kept:
+// boot was read from it.
+func (r *releaser) storeBringUp(ctx context.Context, boot, keys, next map[string]string, regs []bringup.Region) (string, error) {
+	path := pivot.BootRecordPath(r.kit.provider)
+	rec, err := r.bootRecord(ctx)
+	if err != nil {
+		return "", err
+	}
+	said := "the bootstrap key was recorded at " + path + " before"
+	if rec == nil {
+		creds := map[string]interface{}{}
+		for k, v := range boot {
+			creds[k] = v
+		}
+		if err := r.bao.put(ctx, path, map[string]interface{}{"credentials": creds, "state": "stored",
+			"recordedAt": r.d.now().UTC().Format(time.RFC3339)}); err != nil {
+			return "", fmt.Errorf("record the bootstrap key at %s: %w", path, err)
+		}
+		said = "the bootstrap key is recorded at " + path
+	}
+	up, storage, err := r.writeKey(ctx, regs, keys, next, r.storageOwn)
+	if err != nil {
+		return "", err
+	}
+	said = fmt.Sprintf("%s; the bring-up Secret %s holds the own key in %d regions, written in %d", said, r.cfg.bootSecret, len(regs), up)
+	if r.storageOwn == nil {
+		return said + "; the object storage has a key pair of its own, which this step does not replace", nil
+	}
+	return fmt.Sprintf("%s; the object storage has the own key in %d regions, written in %d", said, len(regs), storage), nil
+}
+
+// propagateBringUp waits until, in every region, the bootstrap Secret and each
+// of the pack's bring-up readers hold the own key and every workload that
+// reads one has rolled, then records when.
+func (r *releaser) propagateBringUp(ctx context.Context, keys, next map[string]string, readers []bringup.Reader, regs []bringup.Region) (string, error) {
+	cs, err := r.consumers(regs, keys, readers, r.storageOwn)
+	if err != nil {
+		return "", err
+	}
+	ev, err := rotation.Wait(ctx, cs, bringup.Fingerprint(next), stepClock{r.d}, r.cfg.propagateInterval, r.cfg.propagateDeadline)
+	if errors.Is(err, rotation.ErrRefused) {
+		return "", err
+	}
+	if err != nil {
+		return "", ops.Transient(fmt.Errorf("the bootstrap key stays valid and nothing is revoked: %w; once each of them runs on the own key, the next run of the hand-over goes on from here", err))
+	}
+	if err := r.d.cluster.patchConfigMap(ctx, r.cfg.statusNS, r.cfg.statusName, map[string]string{keyPropagatedAt: r.d.now().UTC().Format(time.RFC3339)}); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("the bring-up drivers run on the own key in %d regions: %s", len(regs), ev), nil
+}
+
+// keyRefused is the status key that names the own key the bring-up drivers
+// refused, as "<fingerprint> <reason>": a run with the same key stops before
+// it writes anything.
+const keyRefused = "release.bringUpRefused"
+
+// rollBack puts the bootstrap key back after a reader reported the cloud
+// refuses the own key: the refusal is recorded first, so a run that stops on
+// the way finds it and moves no driver again; then the bootstrap key is written
+// into every region and the step waits until the drivers run on it. It returns
+// the error the step ends with.
+func (r *releaser) rollBack(ctx context.Context, keys, next, boot map[string]string, readers []bringup.Reader, regs []bringup.Region, cause error) error {
+	reason := r.red.clean(cause.Error())
+	if len(reason) > 600 {
+		reason = reason[:600]
+	}
+	if err := r.d.cluster.patchConfigMap(ctx, r.cfg.statusNS, r.cfg.statusName, map[string]string{keyRefused: bringup.Fingerprint(next) + " " + reason}); err != nil {
+		return ops.Transient(fmt.Errorf("%w; and the refusal could not be recorded, so nothing was written back yet: %v", cause, err))
+	}
+	r.status[keyRefused] = bringup.Fingerprint(next) + " " + reason
+	if _, _, err := r.writeKey(ctx, regs, keys, boot, r.storageBoot); err != nil {
+		return ops.Transient(fmt.Errorf("%w; writing the bootstrap key back failed, the next run writes it again: %v", cause, err))
+	}
+	cs, err := r.consumers(regs, keys, readers, r.storageBoot)
+	if err != nil {
+		return err
+	}
+	if _, err := rotation.Wait(ctx, cs, bringup.Fingerprint(boot), stepClock{r.d}, r.cfg.propagateInterval, r.cfg.propagateDeadline); err != nil {
+		return ops.Transient(fmt.Errorf("%w; the bootstrap key is written back in every region and stays valid, and the drivers have not all rolled back yet: %v", cause, err))
+	}
+	return fmt.Errorf("%w; the bootstrap key is written back in every region, the drivers run on it again and it stays valid: replace the own key at secret/catalyst/cloud/%s/sovereign with one the drivers accept (mode supplied: the owner writes it), and the next run moves the drivers again", cause, r.kit.provider)
+}
+
+// refusedBefore ends a run whose own key the drivers refused before: it makes
+// sure every region holds the bootstrap key again and fails with the recorded
+// reason, so the step does not move the drivers onto the same key again.
+func (r *releaser) refusedBefore(ctx context.Context, keys, next, boot map[string]string, regs []bringup.Region) (bool, error) {
+	fp, why, _ := strings.Cut(r.status[keyRefused], " ")
+	if fp == "" || fp != bringup.Fingerprint(next) {
+		return false, nil
+	}
+	if _, _, err := r.writeKey(ctx, regs, keys, boot, r.storageBoot); err != nil {
+		return true, err
+	}
+	return true, fmt.Errorf("%w: the bring-up drivers refused this own key in an earlier run (%s); every region holds the bootstrap key, which stays valid: replace the own key at secret/catalyst/cloud/%s/sovereign with one the drivers accept, and the next run moves the drivers again", rotation.ErrRefused, why, r.kit.provider)
+}
+
+// stepClock is the step's clock as a wait reads it.
+type stepClock struct{ d deps }
+
+func (c stepClock) Now() time.Time { return c.d.now() }
+
+func (c stepClock) Sleep(ctx context.Context, d time.Duration) error { return c.d.sleep(ctx, d) }
 
 // revoke deletes the key id with the own key as signer.
 func (r *releaser) revoke(ctx context.Context, own map[string]string, id string) (string, error) {

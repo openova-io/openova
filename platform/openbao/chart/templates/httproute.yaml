@@ -170,7 +170,36 @@ sign-intermediate are served on this region's own name bao-<region>.<pki.domain>
             value: {{ .Values.gateway.path | default "/" | quote }}
       backendRefs:
         - name: {{ .Values.gateway.backendService | default (ternary .Release.Name (printf "%s-openbao" .Release.Name) (contains "openbao" .Release.Name)) | quote }}
-          port: {{ .Values.gateway.backendPort | default 8200 }}
+          port: {{ .Values.gateway.backendPort | default (ternary 8200 8202 (eq (include "openbao.listenerStage" $) "both-clients-plain")) }}
+{{- end }}
+{{- /* SEC-330: at 8202 the gateway dials the listener over TLS and checks it
+against the listener CA (ConfigMap openbao-listener-ca, key ca.crt) under the
+Service's DNS name, which the listener certificate carries. The policy belongs
+to the route above: without gateway.host no route dials the listener and no
+policy renders. */}}
+{{- $bePort := int (.Values.gateway.backendPort | default (ternary 8200 8202 (eq (include "openbao.listenerStage" .) "both-clients-plain"))) }}
+{{- $beSvc := .Values.gateway.backendService | default (ternary .Release.Name (printf "%s-openbao" .Release.Name) (contains "openbao" .Release.Name)) }}
+{{- if and .Values.gateway.host (eq $bePort 8202) }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: BackendTLSPolicy
+metadata:
+  name: {{ printf "%s-listener" (.Values.gateway.name | default "openbao") | quote }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-openbao
+    catalyst.openova.io/component: openbao
+spec:
+  targetRefs:
+    - group: ""
+      kind: Service
+      name: {{ $beSvc | quote }}
+  validation:
+    caCertificateRefs:
+      - group: ""
+        kind: ConfigMap
+        name: openbao-listener-ca
+    hostname: {{ printf "%s.%s.svc.cluster.local" $beSvc .Release.Namespace | quote }}
 {{- end }}
 {{- end }}
 {{- /* SEC-252 — this region's own name bao-<region>.<pki.domain> (spike SEC-251):
@@ -222,6 +251,9 @@ spec:
         - path:
             type: Exact
             value: /v1/identity/oidc/.well-known/keys
+        - path:
+            type: Exact
+            value: /v1/pki/issuer/openbao-listener/pem
         {{- if $signer }}
         {{- range $pt.peers }}
         - path:
@@ -234,6 +266,6 @@ spec:
         {{- end }}
       backendRefs:
         - name: {{ .Values.gateway.backendService | default (ternary .Release.Name (printf "%s-openbao" .Release.Name) (contains "openbao" .Release.Name)) | quote }}
-          port: {{ .Values.gateway.backendPort | default 8200 }}
+          port: {{ .Values.gateway.backendPort | default (ternary 8200 8202 (eq (include "openbao.listenerStage" $) "both-clients-plain")) }}
 {{- end }}
 {{- end }}

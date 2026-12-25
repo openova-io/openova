@@ -64,7 +64,7 @@ rules:
   # this RBAC, so on a fresh prov EVERY Org create 403'd:
   #   namespaces is forbidden: User system:serviceaccount:catalyst-system:
   #   catalyst-api-cutover-driver cannot create resource "namespaces" at
-  #   the cluster scope (namespace-ensure-failed) — caught live on hw150.
+  #   the cluster scope (namespace-ensure-failed) — caught live on one Sovereign.
   # catalyst-api runs permanently as this SA (api-deployment.yaml), so the
   # fix is the missing verb, not an SA swap. The matching get/list/watch
   # lives in the SOVEREIGN ENDPOINT READS block below. `create` MUST be in
@@ -138,7 +138,7 @@ rules:
   # `cutover-secondary-kubeconfigs` Secret in the cutover namespace, so
   # the bp-self-sovereign-cutover step Jobs (05/06/08 region-B legs,
   # chart 0.1.151) can pivot + deny-egress-prove EVERY region — not
-  # just the control-plane one (the hw288 false-positive cc=true).
+  # just the control-plane one (the false-positive cc=true seen live).
   # `create` MUST be in its own Rule WITHOUT resourceNames per
   # feedback_rbac_create_no_resourcenames.md; the mutating/removal
   # verbs are name-scoped to the ONE bridge Secret. `get` on secrets
@@ -236,7 +236,7 @@ rules:
   #     dyn.Resource(CronJobGVR).List() returned a 403, the reader's
   #     `if err == nil` guard skipped the whole CronJob pass, and ZERO
   #     cron-kind rows ever appeared. A real Failed openbao-snapshot-save
-  #     CronJob was INVISIBLE on the hw158 #3646 walk — the exact
+  #     CronJob was INVISIBLE on the #3646 walk — the exact
   #     "invisible failing class" the canvas exists to kill.
   #   - kustomize.toolkit.fluxcd.io/kustomizations had no rule at all, so
   #     Flux Kustomization reconcile-<name> leaves never surfaced either.
@@ -453,6 +453,15 @@ rules:
   - apiGroups: ["access.openova.io"]
     resources: ["accesstargets", "accessgrants", "accesssessions"]
     verbs: ["get", "list", "watch"]
+  # MIG-152, MIG-153 — the k8scache informers of bp-vm-migration's kinds
+  # (sourceprovider, networkmap, storagemap, migrationplan, migration). The
+  # Sources, Plans and Migrations pages of the console list them, and the
+  # actions of a migration read its live status; without this rule the
+  # informers are refused and every list answers 404. Read-only: the intent
+  # routes of the migration area write to Git, and Flux applies.
+  - apiGroups: ["migration.openova.io"]
+    resources: ["sourceproviders", "networkmaps", "storagemaps", "migrationplans", "migrations"]
+    verbs: ["get", "list", "watch"]
   # SOV-740 — the base Workspace (catalyst-infra/sovereign-base). The route
   # that closes its maintenance window reads Ready and Synced of this region's
   # base before the close commit. Read-only, one object: the window opens and
@@ -608,7 +617,7 @@ rules:
   # step-08 hold policy on ANY step exit (success/fail/watch-loss/deadline)
   # because the Job's TERM/EXIT trap cannot run on a SIGKILLed pod and a
   # watch-loss abandons the Job — the leaked CCNP froze CSI attaches 3x on
-  # hw242 (2026-07-12). delete is resourceNames-scoped to the ONE hold
+  # one Sovereign (2026-07-12). delete is resourceNames-scoped to the ONE hold
   # policy object; the read-only posture above is otherwise unchanged.
   - apiGroups: ["cilium.io"]
     resources: ["ciliumclusterwidenetworkpolicies"]
@@ -627,7 +636,7 @@ rules:
   # #3188 many-to-many Data-instances (PR #3348): the instances endpoint
   # enumerates live CNPG Clusters + Databases cluster-wide; without
   # these the list 403s and the card renders empty (caught live on
-  # hw130 — API 0 rows with 7 clusters running). dr.openova.io
+  # one Sovereign — API 0 rows with 7 clusters running). dr.openova.io
   # cnpgpairs quiets the topology informer's forbidden spam.
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters", "databases"]
@@ -671,7 +680,7 @@ rules:
     resources: ["certificates"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["external-secrets.io"]
-    resources: ["externalsecrets"]
+    resources: ["externalsecrets", "pushsecrets"]
     verbs: ["get", "list", "watch"]
   - apiGroups: ["source.toolkit.fluxcd.io"]
     resources: ["gitrepositories"]
@@ -697,7 +706,7 @@ rules:
   #   source.toolkit.fluxcd.io/{gitrepositories,ocirepositories,
   #                             helmrepositories,helmcharts}
   #
-  # Caught live on hw174 (UAT rows 196/197): every action 502'd with
+  # Caught live on one Sovereign (UAT rows 196/197): every action 502'd with
   #   helmreleases.helm.toolkit.fluxcd.io is forbidden: ServiceAccount
   #   "catalyst-api-cutover-driver" cannot patch resource "helmreleases"
   # because the SA had only get/list/watch on the Flux kinds above and
@@ -757,7 +766,7 @@ rules:
   # command (PR #6905). The sovereign-admin API merge-patches
   # spec.suspended + spec.suspendReason on the cluster-scoped Organization
   # CR; the org-controller then parks the per-Org Flux Kustomizations.
-  # Measured on hw307 2026-09-10 14:30Z: the first live suspend answered
+  # Measured on one Sovereign 2026-09-10 14:30Z: the first live suspend answered
   # 502 `organization-cr-patch-failed` because this ClusterRole had
   # get/list/watch/create/delete on organizations but never PATCH.
   # ───────────────────────────────────────────────────────────────
@@ -768,7 +777,7 @@ rules:
   # ───────────────────────────────────────────────────────────────
   # Issue #5426 — ORGANIZATION DELETE. The create verb above landed with
   # #4921; the matching DELETE never did, so the teardown half of the
-  # same lifecycle was 403'd on every call. Measured on hw293
+  # same lifecycle was 403'd on every call. Measured on one Sovereign
   # 2026-08-10:
   #
   #   kubectl auth can-i delete organizations.orgs.openova.io \
@@ -828,7 +837,7 @@ rules:
   # the same reconcileOrgConsoleTLSOnce ticker pass as the console half,
   # makes a secondary region able to SERVE the Org's purchased-app hosts
   # instead of resetting/404-ing roughly half of all fresh connections
-  # (measured on hw292: wordpress.uatco.omani.homes 9/20 reachable, the
+  # (measured on one Sovereign: wordpress.uatco.omani.homes 9/20 reachable, the
   # failures TLS handshake resets; every *.<sovereignFQDN> host on the SAME
   # shared EIP 4/4). It is the runtime equivalent of what
   # bp-catalyst-edge-routes renders statically at bootstrap-kit slot 13b for

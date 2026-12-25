@@ -93,7 +93,7 @@ else fail "I4 mountPath k8s: $(tr '\n' ';' < "$TMP/i4.txt") login on $(cat "$TMP
 # I5
 render "$TMP/off.yaml" openbao --set selfInit.enabled=false
 yq 'select(.kind == "ConfigMap" and .metadata.name == "openbao-seal-config") | .data | keys | join(",")' "$TMP/off.yaml" > "$TMP/keys.txt"
-if [ "$(cat "$TMP/keys.txt")" = "seal.hcl,audit.hcl" ]; then pass "I5 selfInit.enabled=false renders no initialize.hcl"
+if [ "$(cat "$TMP/keys.txt")" = "seal.hcl,listener.hcl,audit.hcl" ]; then pass "I5 selfInit.enabled=false renders no initialize.hcl"
 else fail "I5 keys with selfInit off: $(cat "$TMP/keys.txt")"; fi
 
 # Vacuity

@@ -72,7 +72,7 @@ check "3 the grafana container takes its environment from ConfigMap grafana-sso-
 check "4 one SecretProviderClass grafana-sso in namespace grafana" "$(q "${spc}"' | length' "${f}")" 1
 check "4 its provider, role, audience and address" \
   "$(q "${spc}"' | .[0].spec | .provider + " " + .parameters.roleName + " " + .parameters.audience + " " + .parameters.openbaoAddress' "${f}")" \
-  "openbao workload openbao http://openbao.openbao.svc.cluster.local:8200"
+  "openbao workload openbao https://openbao.openbao.svc.cluster.local:8202"
 check "4 its one object is client_secret of mounted/data/grafana/shared/sso-oidc/e1" \
   "$(q "${spc}"' | .[0].spec.parameters.objects | from_yaml | to_json(0)' "${f}")" \
   '[{"objectName":"client-secret","secretPath":"mounted/data/grafana/shared/sso-oidc/e1","secretKey":"client_secret"}]'

@@ -57,8 +57,8 @@
 #       at openova/apps/catalyst-infra/sovereign-base-secret-inputs/e1, and is
 #       refused a neighbouring name of catalyst-infra, its listing, the
 #       inputs' metadata delete and the same name in another namespace;
-#       (SEC-229) writes velero/velero-objectstorage-credentials/e1 of
-#       handoverReaders and is refused velero/other/e1;
+#       (SEC-229) writes machine-ops/cloud-credential/e1 of
+#       handoverReaders and is refused machine-ops/other/e1;
 #       reads the hand-over archive and
 #       cannot rewrite it; is refused every other catalyst/ value, the
 #       mothership cloud path, sso/, the metadata listing, the inputs'
@@ -148,6 +148,11 @@ export PATH="$TMP/bin:$PATH"
 # Bounded network in every wget the chart scripts run.
 printf 'tries = 2\ntimeout = 10\n' > "$TMP/wgetrc"; export WGETRC="$TMP/wgetrc"
 CURL=(curl -s --max-time 10)
+# The reconciler requires BAO_CACERT and passes it to every curl (SEC-330). The
+# dev servers here listen in plain http, where curl never reads the file; a
+# throwaway CA stands in for the mounted listener CA.
+openssl req -x509 -newkey rsa:2048 -nodes -keyout "$TMP/listener-ca.key" -out "$TMP/listener-ca.crt" \
+  -subj /CN=openbao-live-test -days 1 >/dev/null 2>&1 || { echo "FAIL: openssl could not make the stand-in CA"; exit 2; }
 
 FAIL=0
 pass() { echo "  PASS  $1"; }
@@ -190,11 +195,18 @@ A="hw-me-east-215-a-rtz-prod"; B="hw-me-east-215-b-rtz-prod"
 read -r PA PB PE PK PP < <(freeports 5)   # PE, PE+1: etcd; PK: kube-apiserver (L11); PP: dev server C (L12)
 
 # ── render the chart once per region ──────────────────────────────────────
+# The addresses of the desired state (the peer issuers and the probes of their
+# discovery URLs) derive from listenerStage. The dev servers here listen in
+# plain http, so the render takes the kit's default stage, both-clients-plain,
+# whose addresses are http on 8200: those are the ones the rewrite below maps
+# to the local servers. The chart's own default ("", TLS on 8202) would leave
+# every probe on an in-cluster name and no reconciler would converge.
+STAGE=both-clients-plain
 helm dependency build "$CHART" >/dev/null 2>&1 || ls "$CHART"/charts/*.tgz >/dev/null 2>&1 || die "helm dependency build failed"
 REG="$(python3 -c 'import json,sys; print(json.dumps([{"cloudRegion": a} for a in sys.argv[1:]]))' "$A" "$B")"
 for r in A B; do
   self="$A"; [ "$r" = B ] && self="$B"
-  python3 -c 'import json,sys; print(json.dumps({"baoAddress":"http://x","peerTrust":{"selfRegion":sys.argv[1],"regions":sys.argv[2]}}))' "$self" "$REG" > "$TMP/v$r.json"
+  python3 -c 'import json,sys; print(json.dumps({"baoAddress":"http://x","listenerStage":sys.argv[3],"peerTrust":{"selfRegion":sys.argv[1],"regions":sys.argv[2]}}))' "$self" "$REG" "$STAGE" > "$TMP/v$r.json"
   helm template openbao "$CHART" --namespace openbao -f "$TMP/v$r.json" --set 'transitKeys[0]=a/x/sig' > "$TMP/render-$r.yaml"
 done
 printf 'seal "static" {\n  current_key_id = "k1"\n}\n' > "$TMP/stanza.hcl"
@@ -259,7 +271,7 @@ run_reconciler() {  # $1 port $2 desired dir → exit code of one tick
   local rc=0
   mint system:serviceaccount:openbao:openbao-config > "$TMP/sa-config.jwt"
   BAO_ADDR="http://127.0.0.1:$1" BAO_K8S_AUTH_PATH=login-jwt BAO_ROLE=openbao-config-admin \
-    INTERVAL_SECONDS=0 MAX_TICKS=1 CONFIG_DIR="$2" SA_TOKEN_FILE="$TMP/sa-config.jwt" \
+    INTERVAL_SECONDS=0 MAX_TICKS=1 CONFIG_DIR="$2" SA_TOKEN_FILE="$TMP/sa-config.jwt" BAO_CACERT="$TMP/listener-ca.crt" \
     HEARTBEAT_FILE="$TMP/hb" timeout 120 sh "$TMP/reconcile.sh" >> "$TMP/reconcile-$1.log" 2>&1 || rc=$?
   return "$rc"
 }
@@ -303,7 +315,7 @@ run_reconciler "$PA" "$TMP/desired-A" || true
 if run_reconciler "$PB" "$TMP/desired-B" && run_reconciler "$PA" "$TMP/desired-A"; then
   pass "L1 both reconcilers converge against real OpenBao (B then A)"
 else
-  fail "L1 reconciler did not converge"; tail -15 "$TMP"/reconcile-*.log
+  fail "L1 reconciler did not converge"; tail -n 15 "$TMP"/reconcile-*.log
 fi
 python3 - "$PA" "$TMP/desired-A" <<'PYEOF' && pass "L1 every desired policy reads back exactly; every desired role/mount exists" || fail "L1 desired state not applied exactly"
 import json, re, sys, urllib.request
@@ -346,7 +358,7 @@ snapshot "$PB" "$TMP/desired-B" > "$TMP/snapB2.json"
 if cmp -s "$TMP/snap1.json" "$TMP/snap2.json" && cmp -s "$TMP/snapB1.json" "$TMP/snapB2.json"; then
   pass "L2 round 2 is a no-op (policy listing + bodies, role reads, auth and secrets mounts identical on A and B)"
 else
-  fail "L2 round 2 changed state"; diff <(python3 -m json.tool "$TMP/snap1.json") <(python3 -m json.tool "$TMP/snap2.json") | head -20
+  fail "L2 round 2 changed state"; diff <(python3 -m json.tool "$TMP/snap1.json") <(python3 -m json.tool "$TMP/snap2.json") | sed -n '1,20p'
 fi
 if [ "$(grep -c -F 'enabled secrets mount secret/' "$TMP/reconcile-$PA.log")" = 1 ] && [ "$(grep -c -F 'enabled secrets mount secret/' "$TMP/reconcile-$PB.log")" = 1 ]; then
   pass "L2 secret/ was enabled once on each server over all rounds"
@@ -431,7 +443,7 @@ done
 login_as() {  # $1 stand-in role, $2 namespace, $3 service account -> client token
   "${CURL[@]}" -X POST -d "{\"role\":\"sim-$1\",\"jwt\":\"$(mint "system:serviceaccount:$2:$3")\"}" "$BAO_ADDR/v1/auth/login-jwt/login" | sed -n 's/.*"client_token":"\([^"]*\)".*/\1/p'
 }
-has() { printf '%s' "$1" | grep -q -F -- "$2"; }   # $1 text, $2 fixed string
+has() { printf '%s' "$1" | grep -F -- "$2" >/dev/null; }   # $1 text, $2 fixed string
 K="$("${CURL[@]}" "${RT[@]}" "$BAO_ADDR/v1/transit/keys/tofu-state")"
 has "$K" '"type":"aes256-gcm96"' && has "$K" '"exportable":true' && has "$K" '"allow_plaintext_backup":true' && has "$K" '"deletion_allowed":false' \
   && pass "L8 key transit/keys/tofu-state: aes256-gcm96, exportable, plaintext backup allowed, not deletable" || fail "L8 state key $K"
@@ -593,11 +605,11 @@ for p in other/e1 sovereign-base-secret-inputs-x/e1; do "${CURL[@]}" "${RT[@]}" 
   && pass "L10 sovereign-ops is refused a neighbouring name of catalyst-infra (other, sovereign-base-secret-inputs-x), the listing, the inputs' metadata delete and the same name in another namespace" \
   || fail "L10 sovereign-ops reached beyond the hand-over inputs of catalyst-infra"
 # SEC-229: a reader path of handoverReaders, and no other name of its namespace.
-VE="$BAO_ADDR/v1/secret/data/openova/apps/velero"
-[ "$(code "${O[@]}" -X POST -d '{"data":{"password":"one"}}' "$VE/velero-objectstorage-credentials/e1")" = 200 ] \
-  && [ "$(code "${O[@]}" -X POST -d '{"data":{"password":"x"}}' "$VE/other/e1")" = 403 ] \
-  && pass "L10 sovereign-ops writes the reader path velero/velero-objectstorage-credentials/e1 of handoverReaders and is refused velero/other/e1" \
-  || fail "L10 sovereign-ops could not write velero/velero-objectstorage-credentials/e1, or wrote velero/other/e1"
+HR="$BAO_ADDR/v1/secret/data/openova/apps/machine-ops"
+[ "$(code "${O[@]}" -X POST -d '{"data":{"password":"one"}}' "$HR/cloud-credential/e1")" = 200 ] \
+  && [ "$(code "${O[@]}" -X POST -d '{"data":{"password":"x"}}' "$HR/other/e1")" = 403 ] \
+  && pass "L10 sovereign-ops writes the reader path machine-ops/cloud-credential/e1 of handoverReaders and is refused machine-ops/other/e1" \
+  || fail "L10 sovereign-ops could not write machine-ops/cloud-credential/e1, or wrote machine-ops/other/e1"
 for p in catalyst/tofu-phase0-archive catalyst/other/x sso/x; do "${CURL[@]}" "${RT[@]}" -X POST -o /dev/null -d '{"data":{"bundle":"b"}}' "$BAO_ADDR/v1/secret/data/$p"; done
 has "$("${CURL[@]}" "${O[@]}" "$AR")" '"data":{"bundle":"b"}' && [ "$(code "${O[@]}" -X POST -d '{"data":{"bundle":"x"}}' "$AR")" = 403 ] \
   && [ "$(code "${O[@]}" "$BAO_ADDR/v1/secret/metadata/catalyst/tofu-phase0-archive")" = 200 ] \
@@ -861,14 +873,14 @@ run_reconciler_k8s() {  # $1 port $2 desired dir: one tick, logged in through au
   local rc=0
   "${K[@]}" -n openbao create token openbao-config > "$TMP/sa-config-k8s.jwt"
   BAO_ADDR="http://127.0.0.1:$1" BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=openbao-config-admin \
-    INTERVAL_SECONDS=0 MAX_TICKS=1 CONFIG_DIR="$2" SA_TOKEN_FILE="$TMP/sa-config-k8s.jwt" \
+    INTERVAL_SECONDS=0 MAX_TICKS=1 CONFIG_DIR="$2" SA_TOKEN_FILE="$TMP/sa-config-k8s.jwt" BAO_CACERT="$TMP/listener-ca.crt" \
     HEARTBEAT_FILE="$TMP/hb" timeout 120 sh "$TMP/reconcile.sh" >> "$TMP/reconcile-k8s-$1.log" 2>&1 || rc=$?
   return "$rc"
 }
 if run_reconciler_k8s "$PB" "$TMP/desired-B" && run_reconciler_k8s "$PA" "$TMP/desired-A"; then
   pass "L11 both reconcilers converge logged in through Kubernetes auth (policies carry that mount's accessor)"
 else
-  fail "L11 the reconciler did not converge through Kubernetes auth"; tail -15 "$TMP"/reconcile-k8s-*.log
+  fail "L11 the reconciler did not converge through Kubernetes auth"; tail -n 15 "$TMP"/reconcile-k8s-*.log
 fi
 kube_login() {  # $1 port $2 role $3 namespace $4 service account [$5 audience] -> client token, or the error text
   local aud=() jwt

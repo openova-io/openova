@@ -7,14 +7,42 @@
 # writes no file into the working tree.
 #
 #   cut [--commit <sha>] [--dry-run]
-#     Default commit: origin/main. Runs scripts/check-train-coherent.sh in a checkout of the
+#     Without --commit the cut first makes the release writer's one commit on main through
+#     tools/guards/cmd/release-cut batch: it refuses to start (exit 1, before it writes anything)
+#     without all a whole cut needs (RC_REGISTRY, a signing key, the release guards, helm, cosign,
+#     syft and the release writer's SSH signing key); it applies the held pins of
+#     release/pending:pins.jsonl, releases the charts whose files changed after their version
+#     and the charts a kit slot or the catalogue pins at a version the registry does not hold,
+#     passes the release guards in a checkout of the commit BEFORE the first chart is published,
+#     publishes and signs the charts, pushes the commit to main as a fast forward and drops the pins it applied from release/pending. A rerun that finds a cut's
+#     commit whose release is incomplete completes it. With nothing to write it makes no commit and
+#     the cut takes origin/main. The commit carries "Candidate-Cut: <time>", and a rerun
+#     takes that time again, so it names the same rc/<id>. A refusal of that step is exit 1;
+#     the batch command names the line or the guard on stderr and nothing reaches main.
+#     With --commit no commit is made: the commit given is cut.
+#     Either way a commit whose node content is not pinned (or half pinned) while a provider's
+#     profile needs it is refused (exit 1), named with the build that fills the pin.
+#     Then it runs scripts/check-train-coherent.sh in a checkout of the
 #     commit, then scripts/check-chart-content-after-version.py (the copy beside this tool)
 #     on the history of the commit. Compares the upstream version of each kernel component
 #     with the newest earlier candidate. Creates and pushes rc/<id>. With --dry-run it pushes
-#     nothing.
+#     and publishes nothing: the commit of the cut is made and judged but not pushed. Each pin
+#     whose chart it would not publish is read, and one the registry lacks is refused (exit 1);
+#     scripts/check-train-coherent.sh runs before the push without the registry and the origin,
+#     and whole once the commit is pushed; that whole run first copies to the origin the
+#     first-party images the commit pins and the origin lacks (skopeo on PATH, ORIGIN_USER and
+#     ORIGIN_TOKEN), and a copy that fails is exit 1 with the registry's words. A dry run signs nothing, so it needs
+#     none of the signing key, its password, keyless signing, the release writer's SSH key,
+#     cosign, syft or a git identity; with RC_REGISTRY it reads the published versions for
+#     real and says each version it would publish and sign, and that the cut's commit is not
+#     signed and the start check (a signed scratch commit, a probe push) does not run.
 #     Exit 0: created (or, with --dry-run, would be created); <id> is the only line on stdout.
-#     Exit 1: the pins are not coherent (the coherence output names the pin).
-#     Exit 2: more than one kernel component moved (named on stderr).
+#     Exit 1: the pins are not coherent (the coherence output names the pin), or the commit
+#             of the cut was refused (a line of release/pending that is not a version, no pinned
+#             node content where a provider needs it, or a release guard that failed on it).
+#     Exit 2: more than one kernel component moved (named on stderr), unless one accepted
+#             decision record of docs/adr allows exactly that transition (ADR-0040, asked
+#             through tools/guards/cmd/kernel-exception, which names the record or the reason).
 #     Exit 3: the ref rc/<id> exists.
 #     Exit 4: the tool could not run (argument, commit not on origin/main, unreadable
 #             input, a shallow history, failed fetch or push), or a kernel chart at the
@@ -48,10 +76,18 @@
 #     type: library (exit 4 otherwise). It is no part of the version, so a library
 #     dependency that appears or goes between two candidates is no move.
 #
-# Two variables exist only for scripts/test-release-candidate.sh. No workflow sets them.
+# The workflow .github/workflows/cut-release-candidate.yaml sets two variables for the cut:
+#   RC_REGISTRY       the registry the cut releases charts to (oci://ghcr.io/<org>); unset,
+#                     a cut without --commit and without --dry-run refuses to start (exit 1).
+#   RC_SIGN_KEY       the release key the charts are signed with besides keyless signing; a
+#                     dry run does not use it.
+#
+# Three variables exist only for scripts/test-release-candidate.sh. No workflow sets them.
 #   RC_COHERENCE_CMD  replaces the coherence command; it runs with bash -c in the checkout.
 #                     It does not replace scripts/check-chart-content-after-version.py.
 #   RC_CUT_TIME       fixes the time part of <id> (yyyymmddThhmmssZ).
+#   RC_CUT_GUARDS     replaces the release guards of the cut's commit (one a line; empty:
+#                     none).
 set -euo pipefail
 
 KERNEL_CHARTS="cilium flux crossplane openbao kyverno cnpg keycloak cert-manager"
@@ -75,8 +111,10 @@ cleanup() {
 }
 trap cleanup EXIT
 
+# Without git's background maintenance: its worktree prune, still running after the fetch, can
+# delete the entry of the work tree that the cut or the coherence check adds next.
 fetch() {
-  git fetch --quiet --prune origin '+refs/heads/main:refs/remotes/origin/main' \
+  git -c maintenance.auto=false fetch --quiet --prune origin '+refs/heads/main:refs/remotes/origin/main' \
     '+refs/heads/rc/*:refs/remotes/origin/rc/*'
 }
 
@@ -85,20 +123,24 @@ candidates() {
   git for-each-ref --format='%(refname:strip=4)' refs/remotes/origin/rc/ | { grep -E "$ID_RE" || true; } | sort
 }
 
-# coherence <sha>: run the coherence command in a checkout of <sha> and return its exit code.
+# coherence <sha> [1]: run the coherence command in a checkout of <sha> and return its exit code.
+# With 1 its check 5 first copies to the origin the first-party images the commit pins and the
+# origin lacks (ORIGIN_COPY_MISSING of scripts/check-train-coherent.sh; a commit older than that
+# variable ignores it). Only a cut that is no dry run asks for it; every other call sets 0, so an
+# inherited value writes nothing.
 # COHERENCE_RAN is 0 when the command could not be started at all.
 COHERENCE_RAN=0
 coherence() {
-  local rc=0
+  local rc=0 copy="${2:-0}"
   COHERENCE_RAN=0
   TMP="$(mktemp -d)"
   git worktree add --quiet --detach "$TMP/tree" "$1" >&2 || return 1
   if [ -n "${RC_COHERENCE_CMD:-}" ]; then
     COHERENCE_RAN=1
-    (cd "$TMP/tree" && bash -c "$RC_COHERENCE_CMD") >&2 || rc=$?
+    (cd "$TMP/tree" && ORIGIN_COPY_MISSING="$copy" bash -c "$RC_COHERENCE_CMD") >&2 || rc=$?
   elif [ -f "$TMP/tree/scripts/check-train-coherent.sh" ]; then
     COHERENCE_RAN=1
-    (cd "$TMP/tree" && bash scripts/check-train-coherent.sh) >&2 || rc=$?
+    (cd "$TMP/tree" && ORIGIN_COPY_MISSING="$copy" bash scripts/check-train-coherent.sh) >&2 || rc=$?
   else
     say "scripts/check-train-coherent.sh does not exist at $1"
     rc=1
@@ -189,8 +231,45 @@ libraries() {
   return "$bad"
 }
 
+# batch <time> <dry>: the release writer's one commit on main (tools/guards/cmd/release-cut batch,
+# beside this tool): its commit is the only line on stdout. Its exit: 0 made (or nothing to
+# write), 1 refused, 2 could not run.
+batch() {
+  local args=(batch -repo "$ROOT" -time "$1" -content-check "$HERE/check-chart-content-after-version.py") g bin rc=0
+  [ "$2" -eq 0 ] || args+=(-dry-run)
+  [ -z "${RC_REGISTRY:-}" ] || args+=(-registry "$RC_REGISTRY" -sign-key "${RC_SIGN_KEY:-}")
+  while IFS= read -r g; do [ -z "$g" ] || args+=(-guard "$g"); done <<< "${RC_CUT_GUARDS-$CUT_GUARDS}"
+  # Built, not `go run`: go run turns every exit of the program into 1.
+  bin="$(mktemp -d)"
+  (cd "$HERE/../tools/guards" && go build -o "$bin/release-cut" ./cmd/release-cut) >&2 || rc=2
+  [ "$rc" -ne 0 ] || "$bin/release-cut" "${args[@]}" || rc=$?
+  rm -rf "$bin"
+  return "$rc"
+}
+
+# node_content <commit>: the node content of a commit given with --commit (batch judges its own).
+node_content() {
+  local bin rc=0
+  bin="$(mktemp -d)"
+  (cd "$HERE/../tools/guards" && go build -o "$bin/release-cut" ./cmd/release-cut) >&2 || rc=2
+  [ "$rc" -ne 0 ] || "$bin/release-cut" node-content -repo "$ROOT" -commit "$1" || rc=$?
+  rm -rf "$bin"
+  return "$rc"
+}
+
+# The release guards the cut's commit passes in a checkout of it BEFORE its first chart is
+# published, one a line, the quick ones first: a failing one refuses the cut, nothing is published
+# and nothing reaches main. None may need a chart this cut publishes: what reads the registry for
+# them is the whole coherence check after the push.
+# shellcheck disable=SC2016
+CUT_GUARDS='cd tools/guards && go run ./cmd/sovereign-ops-pin
+cd tools/guards && go run ./cmd/release-push
+bash scripts/check-train-coherent.sh --no-ghcr --no-fetch >&2
+KIT_RENDER_DIR="$(mktemp -d)" bash scripts/check-freshprov-image-registry.sh --list-images >/dev/null
+python3 scripts/check-release-lockstep-writer.py --scratch-dir "$(mktemp -d)"'
+
 cmd_cut() {
-  local commit="refs/remotes/origin/main" dry=0 sha t id prev rc moved n old new
+  local commit="" dry=0 sha t id prev rc moved n old new cut pushed=1 bin why
   while [ "$#" -gt 0 ]; do
     case "$1" in
       --commit) [ "$#" -ge 2 ] || die "--commit needs a value"; commit="$2"; shift 2 ;;
@@ -201,13 +280,35 @@ cmd_cut() {
   t="${RC_CUT_TIME:-$(date -u +%Y%m%dT%H%M%SZ)}"
   [[ "$t" =~ ^[0-9]{8}T[0-9]{6}Z$ ]] || die "the time $t is not yyyymmddThhmmssZ"
   fetch || die "git fetch origin failed"
-  sha="$(git rev-parse --verify --quiet "${commit}^{commit}")" || die "cannot resolve $commit"
-  git merge-base --is-ancestor "$sha" refs/remotes/origin/main || die "commit $sha is not on origin/main"
+  if [ -n "$commit" ]; then
+    sha="$(git rev-parse --verify --quiet "${commit}^{commit}")" || die "cannot resolve $commit"
+    rc=0; node_content "$sha" || rc=$?
+    if [ "$rc" -eq 1 ]; then say "refused: the node content of $sha (named above); nothing was cut"; exit 1; fi
+    [ "$rc" -eq 0 ] || die "the node content of $sha could not be judged (exit $rc)"
+  else
+    rc=0; sha="$(batch "$t" "$dry")" || rc=$?
+    if [ "$rc" -eq 1 ]; then say "refused: the cut's commit (named above); nothing reached main"; exit 1; fi
+    [ "$rc" -eq 0 ] || die "the cut's commit could not be made (release-cut batch exit $rc)"
+    fetch || die "git fetch origin failed"
+  fi
+  if ! git merge-base --is-ancestor "$sha" refs/remotes/origin/main; then
+    if [ -n "$commit" ] || [ "$dry" -eq 0 ]; then die "commit $sha is not on origin/main"; fi
+    pushed=0
+  fi
+  # A commit of the cut carries its time; a rerun after a lost step gets the same id.
+  cut="$(git log -1 --format='%(trailers:key=Candidate-Cut,valueonly)' "$sha")"
+  cut="${cut%%$'\n'*}"
+  if [[ "$cut" =~ ^[0-9]{8}T[0-9]{6}Z$ ]]; then t="$cut"; fi
   id="$t-${sha:0:7}"
   say "candidate rc/$id at commit $sha"
 
-  rc=0; coherence "$sha" || rc=$?
-  [ "$COHERENCE_RAN" -eq 1 ] || die "the coherence command could not run at $sha"
+  rc=0
+  if [ "$pushed" -eq 0 ]; then
+    say "dry run: the commit of the cut is not pushed, so the versions it would publish are not in the registry: each chart pin it does not publish was read above; the coherence checks that read the registry and the origin run when it is pushed"
+  else
+    coherence "$sha" "$((1 - dry))" || rc=$?
+    [ "$COHERENCE_RAN" -eq 1 ] || die "the coherence command could not run at $sha"
+  fi
   if [ "$rc" -eq 2 ]; then
     say "refused: the pins at $sha could not all be measured (coherence exit 2, CANNOT READ): not a missing or incoherent pin; nothing was cut; cut again"
     exit 5
@@ -233,9 +334,18 @@ cmd_cut() {
       <(printf '%s\n' "$old") <(printf '%s\n' "$new"))"
     n="$(printf '%s' "$moved" | grep -c . || true)"
     if [ "$n" -gt 1 ]; then
-      say "refused: $n kernel components moved since rc/$prev, at most one may:"
-      printf '%s\n' "$moved" | sed 's/^/  /' >&2
-      exit 2
+      # One accepted decision record at the commit may allow exactly this transition (ADR-0040).
+      bin="$(mktemp -d)"; rc=0; why=""
+      (cd "$HERE/../tools/guards" && go build -o "$bin/kernel-exception" ./cmd/kernel-exception) >&2 || rc=2
+      [ "$rc" -ne 0 ] || why="$(printf '%s\n' "$moved" | "$bin/kernel-exception" -root "$ROOT" -rev "$sha" -after "rc/$prev")" || rc=$?
+      rm -rf "$bin"
+      if [ "$rc" -ne 0 ]; then
+        say "refused: $n kernel components moved since rc/$prev, at most one may:"
+        printf '%s\n' "$moved" | sed 's/^/  /' >&2
+        [ -z "$why" ] || printf '%s\n' "$why" | sed 's/^/  /' >&2
+        exit 2
+      fi
+      say "$why"
     fi
     say "kernel components moved since rc/$prev: ${moved:-none}"
   fi
@@ -314,6 +424,6 @@ case "${1:-}" in
   cut) shift; cmd_cut "$@" ;;
   verify) shift; cmd_verify "$@" ;;
   prune) shift; cmd_prune "$@" ;;
-  -h|--help) sed -n '2,50p' "$0" ;;
+  -h|--help) sed -n '2,52p' "$0" ;;
   *) say "usage: release-candidate.sh cut [--commit <sha>] [--dry-run] | verify <id> | prune [--dry-run]"; exit 4 ;;
 esac

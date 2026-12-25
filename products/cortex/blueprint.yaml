@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-cortex
 spec:
-  version: 0.1.3
+  version: 0.1.4
   class: ai-service
   lifecycle: experimental
   visibility: listed

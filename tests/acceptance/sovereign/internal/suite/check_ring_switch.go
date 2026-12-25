@@ -13,8 +13,8 @@ import (
 )
 
 // Check SOV-G18, Ring switch by commit: the rings a Sovereign has switched off
-// are one key of its variables, RINGS_DISABLED_JSON, and one delete patch per
-// ring in the kit's Flux Kustomization, which the route
+// are one key of its variables, RINGS_DISABLED_JSON, and one delete patch for
+// them in the kit's Flux Kustomization (SOV-153), which the route
 // PUT /api/v1/sovereign/rings changes in one commit and seed-repo writes first.
 //
 // For each region the check reads the ConfigMap flux-system/sovereign-variables,
@@ -25,9 +25,10 @@ import (
 //     list of names;
 //   - the rings of the delete patches of bootstrap-kit differ from that list. A
 //     delete patch is the exact form the route and seed-repo write: a target of
-//     only kind HelmRelease and label selector catalyst.openova.io/ring=<ring>
-//     for one ring, and the patch ringSwitchDelete; a patch of any other form
-//     names no ring;
+//     only kind HelmRelease and label selector catalyst.openova.io/ring in
+//     (<ring>,<ring>...), or catalyst.openova.io/ring=<ring> of a kit written
+//     before SOV-153, and the patch ringSwitchDelete; a patch of any other
+//     form names no ring;
 //   - a HelmRelease labelled with a ring of the list still exists;
 //   - no HelmRelease carries the ring label at all: the kit is not applied, and
 //     the check never passes on a region it could not compare.
@@ -57,6 +58,36 @@ func (ringSwitchCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 		})
 	}
 	return nil
+}
+
+// ringSwitchSelected returns the rings a delete patch's label selector names:
+// catalyst.openova.io/ring in (<ring>,<ring>...), the one patch rings.Patches
+// writes since SOV-153, or catalyst.openova.io/ring=<ring>, the patch per ring
+// a kit written before holds. Any other selector names no ring.
+func ringSwitchSelected(selector string) ([]string, bool) {
+	if ring, ok := strings.CutPrefix(selector, ringSwitchLabel+"="); ok {
+		return ringSwitchNames([]string{ring})
+	}
+	set, ok := strings.CutPrefix(selector, ringSwitchLabel+" in (")
+	if !ok {
+		return nil, false
+	}
+	set, ok = strings.CutSuffix(set, ")")
+	if !ok {
+		return nil, false
+	}
+	return ringSwitchNames(strings.Split(set, ","))
+}
+
+// ringSwitchNames reports false when a name is empty or carries a character
+// of a selector's syntax.
+func ringSwitchNames(names []string) ([]string, bool) {
+	for _, n := range names {
+		if n == "" || strings.ContainsAny(n, ",=!() ") {
+			return nil, false
+		}
+	}
+	return names, true
 }
 
 func ringSwitchRegion(ctx context.Context, region kube.Region, ev Evidence) error {
@@ -92,10 +123,10 @@ func ringSwitchRegion(ctx context.Context, region kube.Region, ev Evidence) erro
 		kitFound = true
 		for _, p := range k.Objects("spec", "patches") {
 			target, _ := p.Get("target").(map[string]any)
-			ring, ok := strings.CutPrefix(p.Str("target", "labelSelector"), ringSwitchLabel+"=")
-			if ok && len(target) == 2 && p.Str("target", "kind") == "HelmRelease" && ring != "" && !strings.ContainsAny(ring, ",=!() ") &&
+			rings, ok := ringSwitchSelected(p.Str("target", "labelSelector"))
+			if ok && len(target) == 2 && p.Str("target", "kind") == "HelmRelease" &&
 				strings.TrimSpace(p.Str("patch")) == strings.TrimSpace(ringSwitchDelete) {
-				patched = append(patched, ring)
+				patched = append(patched, rings...)
 			}
 		}
 	}

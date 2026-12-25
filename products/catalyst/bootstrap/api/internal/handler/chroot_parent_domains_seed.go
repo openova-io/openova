@@ -18,12 +18,10 @@
 // missing TLD on the picker hits a 422 invalid-parent-domain at Organization
 // tenant signup because FindParentDomain doesn't recognise the TLD.
 //
-// PR #1861 widened LoadOrganizationParentDomainsFromEnv() to seed all 4
-// entries, but that's the *env-stub fallback* path used by the Organization
-// tenant create handler's startup wiring (OrganizationDeps.ParentDomains).
-// The /api/v1/sovereign/parent-domains HTTP surface reads from the
-// adopted Deployment's persistent Request.ParentDomains slice, NOT
-// the env stub. The mother-written record bypasses the fallback.
+// The set the chart hands over (LoadOrganizationParentDomainsFromEnv) is the
+// create handler's startup wiring (OrganizationDeps.ParentDomains). The full
+// /api/v1/sovereign/parent-domains list also reads the adopted Deployment's
+// persistent Request.ParentDomains slice, which the mother wrote.
 //
 // Fix shape
 // ---------
@@ -69,8 +67,7 @@ import (
 // canonicalOrgPoolDomains — the four .omani.X TLDs the marketplace
 // UI offers in its /addons subdomain picker. Locked to
 // core/services/domain/store.AllowedTLDs (asserted via a
-// compile-time-style test below). Order is intentional and matches
-// the env-stub fallback in sovereign_parent_domains.go so the wire
+// compile-time-style test below). Order is intentional so the wire
 // shape is deterministic.
 var canonicalOrgPoolDomains = []string{
 	"omani.homes",

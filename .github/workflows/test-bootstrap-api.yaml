@@ -24,6 +24,15 @@ name: Test — Bootstrap API (Go)
 #                                                     CRDs (ACC-121); the routes of
 #                                                     internal/accessintent check their
 #                                                     rules too (ACC-202)
+#   products/vm-migration/chart/crds/**               the migration CRDs, whose schemas
+#                                                     the routes of internal/migration
+#                                                     validate against (MIG-151)
+#   products/vm-migration/api/v1alpha1/testdata/examples.yaml
+#                                                     the example objects the tests of
+#                                                     internal/migration submit (MIG-151)
+#   products/vm-migration/api/v1alpha1/testdata/migrationwave.yaml
+#                                                     the example MigrationWave the tests
+#                                                     of internal/migration submit (MIG-170)
 # The test TestDefaultsAreTheContracts of internal/sovself reads the published
 # schema of the variables document (SOV-180):
 #   docs/contracts/c5-upstream-variables.schema.json
@@ -55,6 +64,10 @@ name: Test — Bootstrap API (Go)
 #   scripts/check-zero-change-plan.sh
 #   infra/providers/_contract/**
 #   infra/providers/*/profile.yaml
+# The test TestTheSecretRegisterCopyIsCurrent of internal/compliance compares
+# the register of Secret objects that the API embeds with its source, so a
+# change of the source alone runs it:
+#   scripts/secret-guard-baselines/**
 on:
   push:
     paths:
@@ -70,14 +83,19 @@ on:
       - 'products/continuum/chart/crds/**'
       - 'platform/crossplane-claims/chart/templates/crds/**'
       - 'platform/guacamole/chart/crds/**'
+      - 'products/vm-migration/chart/crds/**'
+      - 'products/vm-migration/api/v1alpha1/testdata/examples.yaml'
+      - 'products/vm-migration/api/v1alpha1/testdata/migrationwave.yaml'
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'platform/_schemas/blueprint.schema.json'
+      - 'platform/nats-jetstream/chart/values.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
       - 'platform/self-sovereign-cutover/chart/files/release/**'
       - 'platform/self-sovereign-cutover/chart/templates/rbac.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/_helpers.tpl'
       - 'products/catalyst/chart/templates/clusterrole-cutover-driver.yaml'
       - 'scripts/tests/check-network-registry/valid-two-regions.json'
+      - 'scripts/secret-guard-baselines/**'
       - '.github/workflows/test-bootstrap-api.yaml'
     branches: [main]
   pull_request:
@@ -94,15 +112,61 @@ on:
       - 'products/continuum/chart/crds/**'
       - 'platform/crossplane-claims/chart/templates/crds/**'
       - 'platform/guacamole/chart/crds/**'
+      - 'products/vm-migration/chart/crds/**'
+      - 'products/vm-migration/api/v1alpha1/testdata/examples.yaml'
+      - 'products/vm-migration/api/v1alpha1/testdata/migrationwave.yaml'
       - 'docs/contracts/c5-upstream-variables.schema.json'
       - 'platform/_schemas/blueprint.schema.json'
+      - 'platform/nats-jetstream/chart/values.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
       - 'platform/self-sovereign-cutover/chart/files/release/**'
       - 'platform/self-sovereign-cutover/chart/templates/rbac.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/_helpers.tpl'
       - 'products/catalyst/chart/templates/clusterrole-cutover-driver.yaml'
       - 'scripts/tests/check-network-registry/valid-two-regions.json'
+      - 'scripts/secret-guard-baselines/**'
       - '.github/workflows/test-bootstrap-api.yaml'
+      - 'clusters/_template/**'
+      - 'core/cmd/sovereign-ops/internal/firstboot/steps.go'
+      - 'core/cmd/sovereign-ops/internal/sovereignobject/**'
+      - 'core/controllers/pkg/offer/default-offer.json'
+      - 'core/controllers/pkg/upstream/contract/c5-kit-keys.txt'
+      - 'core/services/catalog/handlers/seed.go'
+      - 'core/services/provisioning/handlers/consumer.go'
+      - 'core/services/tenant/handlers/handlers.go'
+      - 'docs/contracts/C3-entitlement-decision-v1.schema.json'
+      - 'docs/contracts/C9-mutating-routes.yaml'
+      - 'docs/contracts/c5-kit-keys-settable.txt'
+      - 'docs/contracts/c5-kit-keys.txt'
+      - 'infra/node-content/Containerfile'
+      - 'infra/node-content/manifest.yaml'
+      - 'infra/providers/**'
+      - 'keys/release-cosign.pub'
+      - 'platform/_capabilities/**'
+      - 'platform/_schemas/capability.schema.json'
+      - 'platform/cilium/chart/Chart.yaml'
+      - 'platform/cilium/chart/values.yaml'
+      - 'platform/cluster-classes/**'
+      - 'platform/cnpg/**'
+      - 'platform/crossplane-claims/chart/templates/xrds/nodepool.yaml'
+      - 'platform/crossplane-claims/chart/templates/xrds/virtualmachinesnapshot.yaml'
+      - 'platform/crossplane-claims/chart/templates/xrds/webapplicationfirewall.yaml'
+      - 'platform/crossplane-claims/chart/values.yaml'
+      - 'platform/gateway-api/chart/Chart.yaml'
+      - 'platform/keycloak/chart/values.yaml'
+      - 'platform/kyverno-policies/chart/**'
+      - 'platform/machine-operations/chart/**'
+      - 'platform/object-bucket/**'
+      - 'platform/self-sovereign-cutover/**'
+      - 'platform/wordpress-tenant/**'
+      - 'products/catalyst/bootstrap/ui/src/pages/sovereign/posture/history-answer.json'
+      - 'products/catalyst/chart/templates/api-deployment-kustomize.yaml'
+      - 'products/catalyst/chart/values.yaml'
+      - 'products/chargeback/internal/offerpub/testdata/published-offer.json'
+      - 'products/machine-runner/content/playbooks/**'
+      - 'products/openova-mcp/**'
+      - 'scripts/oscal/oscal_assessment-results_schema.json'
+      - 'scripts/oscal/oscal_component_schema.json'
   workflow_dispatch:
 
 jobs:
@@ -138,7 +202,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-          cache-dependency-path: products/catalyst/bootstrap/api/go.sum
+          cache: false
 
       - name: Download modules
         run: go mod download

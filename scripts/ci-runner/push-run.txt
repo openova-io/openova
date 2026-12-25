@@ -1,9 +1,112 @@
 # The workflows run-push.sh runs in push mode, in this order, when GitHub would start them for
 # a push to main (or a dispatch). A line "# <workflow> <reason>" says why one is not run here.
+# Started only by `run-push.sh -dispatch` since FND-143 (no push trigger: a merge releases
+# nothing; the cut of a release candidate releases every changed chart), to release one chart again.
 blueprint-release.yaml
+# The check of release-owned lines (FND-143, release-cut push-check), FIRST: it judges each
+# commit of the push by what it is (a merged pull request, a signed cut, or no release-owned
+# line changed) after the push has landed; it reports, it refuses nothing before the push. It
+# runs for a [skip ci] push too, alone. `ownci push-judge` judges per commit: a refused commit
+# withholds, for the whole push (its merges too), the release workflows below that its own paths
+# select, and the push's to-rerun runs them for the head once a person has judged the commit;
+# every other one runs once. A commit GitHub's API could not answer runs nothing of the push and
+# the poller judges it again (on GitHub's spent rate limit not before the reset GitHub gives,
+# at most 90 minutes on: the time is kept in the push's state and nothing waits on it; after
+# OWNCI_PUSH_RETRIES judgments it counts as refused). Loud either way; the chain goes on and ends
+# with exit 1.
+check-release-owned-lines.yaml
 catalyst-build.yaml
 services-build.yaml
+# The sovereign-ops image and its pin in the kit (slots 06c and 12b, the cutover chart): without
+# this run the pin stays on the image of 2 December, which lacks every subcommand added since
+# (release-sync, closure-copy, upstream-flip, parent-release), so those Jobs end "unknown
+# subcommand" (FND-142).
+build-sovereign-ops.yaml
+# The other images a Sovereign runs, each rebuilt by a push to its own paths; its promote job
+# pins the new tag or digest with deploy-bump, in a [skip ci] commit (its push starts no build).
+# Without its line a merge changed the source and the pin stayed on the old image; bp-fingate's
+# tag stayed "" and its chart refuses to render. After build-sovereign-ops, so a failing one
+# stops none of the four above.
+build-bp-fingate.yaml
+build-bp-cortex.yaml
+build-access-frame-renderer.yaml
+build-access-session-agent.yaml
+build-bp-guacamole.yaml
+build-application-controller.yaml
+build-environment-controller.yaml
+build-organization-controller.yaml
+build-continuum-controller.yaml
+build-k8s-ws-proxy.yaml
+build-capability-probe.yaml
+build-bp-wordpress-tenant-pg.yaml
+build-site-tunnel.yaml
+# The images below had no line until 20 December 2026, so a push to their paths ended "not run
+# here" and the runner rebuilt none of them (it even called access-controller-build.yaml "a
+# check": its first job, test, writes nothing; its second, build, pushes). `ownci publishes`
+# (publish.go) fails when a workflow that publishes has neither a line here nor a reasoned line.
+access-controller-build.yaml
+useraccess-controller-build.yaml
+catalyst-catalog-build.yaml
+build-machine-runner.yaml
+admin-build.yaml
+marketplace-build.yaml
+console-build.yaml
+agenity-build.yaml
+axon-build.yaml
+build-bp-huawei-evs-csi.yaml
+build-catalyst-migrator.yaml
+build-cert-manager-dynadot-webhook.yaml
+build-chargeback.yaml
+build-docrender.yaml
+build-conformance.yaml
+build-keycloak-fapi.yaml
+build-openova-mcp.yaml
+build-ops-records.yaml
+build-vm-migration.yaml
+build-node-content.yaml
+# build-projector.yaml its pin is controllers.projector of the catalyst chart, whose values ship it off (enabled: false), so no Sovereign runs the image
 # Started only by `run-push.sh -dispatch` (its one trigger is workflow_dispatch, so no push
 # selects it): step 5 of a rotation of the release key (docs/RUNBOOKS.md 2.16) signs again,
-# with the key of the runner, every chart and image a release of main lists (FND-065).
-release-key-resign.yaml
+# with the key of the runner, every chart and image a release of main lists (FND-065); without all=true it
+# signs only those that do not verify yet. Its worst case is a full matrix, 256 legs, 8 at once: 32 rounds
+# between the jobs list and verify, which may take 60 minutes each. The 4 hours of a line without a bound
+# leave a round under 4 minutes; 12 hours, the most a line may state, leave it 18 (a leg is cut at 30).
+release-key-resign.yaml timeout=12h
+# Started only by `run-push.sh -dispatch` (no push trigger; a merge releases nothing): the cut
+# of a release candidate (FND-015, FND-143) releases every changed chart, leaves first and the
+# umbrella last, and pushes rc/<id> with the release writer's key; with dry_run=true it runs
+# every check and pushes nothing. Its secrets: push-secrets.txt.
+cut-release-candidate.yaml
+# Started only by `run-push.sh -dispatch ... commit=<sha>` (on GitHub a workflow_run after
+# services-build, which the runner does not start): pins the meter image of bp-model-gateway.
+build-bp-model-gateway.yaml
+# Started only by `run-push.sh -dispatch release-train.yaml candidate_id=<id>` (no push trigger): verifies
+# the given candidate, runs the size gate on it, stages its release and signs what it staged; it installs
+# nothing. Without candidate_id the cut refuses before it writes (step-drop.txt; a cut is the dispatch of
+# cut-release-candidate.yaml above); publish=true promotes nothing (job-drop-push.txt). Its secrets:
+# push-secrets.txt. The jobs cut and stage may take 270 minutes, more than the 4 hours of a line without a bound.
+release-train.yaml timeout=12h
+# foundation-gate.yaml it runs the gate's tests against a Sovereign; release-gate.yaml below calls it, with the kubeconfigs that dispatch's lines of push-secrets.txt give
+# Started only by `run-push.sh -dispatch release-gate.yaml flight_run=<run> env=<label> ...` (the line a flight prints, or
+# a gate alone): the gate of an installation that runs (host-jobs.txt bind). Past 12 hours the run is killed and its last
+# job, which shreds the parent kubeconfig, would not run: it bounds the gate's job live to 540 minutes to end inside them.
+release-gate.yaml timeout=12h
+# Started only by `run-push.sh -dispatch release-flight.yaml wipe_existing=<id> candidate_id=<id> ...` (docs/RUNBOOKS.md 0.8):
+# the flight wipes the installation and installs the candidate (host-jobs.txt bind); only with confirm_wipe=<the id it wipes>;
+# any other dispatch is a rehearsal: it does every read and check and stops before the wipe. Its jobs end inside 640 minutes (rules 90, flight 240, ready 300, end 10), so
+# the 12 hours never kill its last job, which shreds the keys.
+release-flight.yaml timeout=12h
+# Started by `run-push.sh -dispatch warmup-bastion-harbor.yaml ref=<ref>` (no push trigger; the
+# cut's commit carries [skip ci]) and run as the job warmup-bastion-harbor of catalyst-build and
+# blueprint-release: it copies every first-party image the ref pins from ghcr into the parent
+# cluster's Harbor, from which the nodes of a fresh Sovereign pull. Its secrets: push-secrets.txt.
+warmup-bastion-harbor.yaml
+# Not an image: the OpenTofu provider packages the clouds' tofu-providers.txt files list, each pushed
+# only when its version is absent at the origin and never moved. The cutover of a Sovereign copies
+# every one of them, so a listed package that is not published stops it. The job publish does not
+# run on a pull request; `run-push.sh -dispatch` publishes what is missing by hand.
+mirror-tofu-providers.yaml
+# mirror-crossplane-packages.yaml it copies third-party Crossplane provider packages, not an image built here, into the parent cluster's Harbor with the robot's login, only when its own file changes or by hand; the runner does not run it yet (the warm-up's repair enabled only what images built on main and the cut need)
+# foundation-gate-standing.yaml it has no push trigger and updates a standing Sovereign with the acceptance kubeconfigs (ACCEPTANCE_PARENT_KUBECONFIG, ACCEPTANCE_KUBECONFIG_A and _B), which the runner does not hold
+# pool-domain-manager-build.yaml its image runs in the Deployment of clusters/contabo-mkt/apps/pool-domain-manager (the workflow's header), outside this repository; no chart here pins it, so no Sovereign runs it
+# build-d31-acceptance.yaml its image is the region-kill harness a person starts by hand against a Sovereign (platform/cnpg-pair/tests/acceptance/README.md); no chart pins it, so no Sovereign runs it

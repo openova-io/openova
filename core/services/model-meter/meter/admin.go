@@ -2,7 +2,8 @@
 // proxy's, and offers four routes:
 //
 //	GET /healthz                      200 while the process runs
-//	GET /readyz                       200 when the spool directory takes a new file, else 503
+//	GET /readyz                       200 when the Organization objects are listed (rule 7) and
+//	                                  the spool directory takes a new file, else 503
 //	GET /metrics                      the five metric families, Prometheus text format
 //	GET /internal/events/{requestId}  the ring entry of the request, or 404
 //
@@ -91,13 +92,18 @@ func (p *SpoolPublisher) Ready() error {
 	return closeErr
 }
 
-// NewAdmin returns the handler of the admin listener for the proxy h and its publisher p.
-func NewAdmin(h *Handler, p *SpoolPublisher) http.Handler {
+// NewAdmin returns the handler of the admin listener for the proxy h and its publisher p. listed
+// tells whether the Organization objects have been listed (OrgWatch.Listed).
+func NewAdmin(h *Handler, p *SpoolPublisher, listed func() bool) http.Handler {
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = io.WriteString(w, "ok\n")
 	})
 	mux.HandleFunc("GET /readyz", func(w http.ResponseWriter, _ *http.Request) {
+		if !listed() {
+			http.Error(w, "the Organization objects are not listed yet", http.StatusServiceUnavailable)
+			return
+		}
 		if err := p.Ready(); err != nil {
 			h.log.Warn("meter: not ready, the spool directory does not take a file", "error", err)
 			http.Error(w, "the spool directory is not writable", http.StatusServiceUnavailable)

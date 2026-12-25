@@ -102,7 +102,9 @@ func TestValidate_NonEmptyRegions_MirrorsIndex0ToSingularFields(t *testing.T) {
 	r := validBase()
 	r.Regions = []RegionSpec{
 		{Provider: "hetzner", CloudRegion: "fsn1", ControlPlaneSize: "cx42", WorkerSize: "cx32", WorkerCount: 2},
-		{Provider: "aws", CloudRegion: "eu-west-1", ControlPlaneSize: "m6i.xlarge", WorkerSize: "m6i.xlarge", WorkerCount: 0},
+		// One provider: a request whose regions use two is refused by name
+		// (TestValidate_MixedProviders_RefusedByName).
+		{Provider: "hetzner", CloudRegion: "hel1", ControlPlaneSize: "cx42", WorkerSize: "cx32", WorkerCount: 0},
 	}
 	// validBase() declares single-region (#4706); this test is 2-region —
 	// clear it so Validate auto-derives active-hotstandby.
@@ -229,8 +231,9 @@ func TestNew_TolerantOfMissingGHCRPullToken(t *testing.T) {
 	}
 	// And the Provisioner must still be wired with the other fields the
 	// rest of the code path reads — proves the whole struct didn't
-	// short-circuit on the missing env.
-	if p.ModulePath == "" || p.WorkDir == "" {
+	// short-circuit on the missing env. ModulePath is empty by default:
+	// the module is the request's provider under cloudprofile.DefaultDir.
+	if p.WorkDir == "" {
 		t.Fatalf("New() returned an under-populated Provisioner: %+v", p)
 	}
 }

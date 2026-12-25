@@ -82,6 +82,9 @@ func fakeKubectl(scenario string, args []string) int {
 		if !ok {
 			continue
 		}
+		if text == "" { // `get <name> --ignore-not-found` that finds nothing
+			return 0
+		}
 		if text == fakeNotServed {
 			fmt.Fprintf(os.Stderr, "error: the server doesn't have a resource type %q\n", resource)
 			return 1

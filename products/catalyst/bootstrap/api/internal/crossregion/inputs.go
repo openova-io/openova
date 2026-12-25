@@ -18,6 +18,7 @@ import (
 	"k8s.io/client-go/kubernetes"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regiontrust"
 )
 
 // Follower-region inputs (#7902 defects 3, 4, 5).
@@ -131,10 +132,10 @@ var CopiedSecrets = []CopiedSecret{
 
 // Follower is one follower region as the orchestrator reaches it.
 type Follower struct {
-	// Key is the region key ("me-east-215-b-1").
+	// Key is the region key: the cloud region and its number, joined by "-".
 	Key    string
 	Client kubernetes.Interface
-	// Dynamic builds the region's dynamic client; called once per pass.
+	// Dynamic builds the region's dynamic client.
 	Dynamic func() (dynamic.Interface, error)
 }
 
@@ -189,9 +190,11 @@ func (d *Deliveries) At(deploymentID, region, secret string) time.Time {
 type InputSync struct {
 	DeploymentID string
 	// Primary is the primary region's client: the source of every copy.
-	Primary   kubernetes.Interface
-	Followers []Follower
-	Copy      Copier
+	Primary kubernetes.Interface
+	// PrimaryDynamic builds the primary region's dynamic client.
+	PrimaryDynamic func() (dynamic.Interface, error)
+	Followers      []Follower
+	Copy           Copier
 	// Deliveries is shared across passes (a field of the handler).
 	Deliveries *Deliveries
 	// CallTimeout bounds each API call.
@@ -216,7 +219,19 @@ func (s InputSync) emit(level, message string) {
 	}
 }
 
-// Run copies CopiedSecrets to every follower, then looks at each follower:
+// exchangeTrust has the primary sign what a follower's certificate authority
+// waits for, first of all: the mesh, and with it every later input, needs it.
+func (s InputSync) exchangeTrust(ctx context.Context) {
+	x := regiontrust.Exchange{DeploymentID: s.DeploymentID, Primary: regiontrust.Region{Key: "primary", Client: s.Primary, Dynamic: s.PrimaryDynamic},
+		CallTimeout: s.CallTimeout, Log: s.Log, Emit: s.Emit}
+	for _, f := range s.Followers {
+		x.Followers = append(x.Followers, regiontrust.Region{Key: f.Key, Client: f.Client, Dynamic: f.Dynamic})
+	}
+	x.Run(ctx)
+}
+
+// Run exchanges the regions' trust (exchangeTrust), copies CopiedSecrets to
+// every follower, then looks at each follower:
 // failed Jobs that read a Secret whose bytes arrived after the Job began
 // are run again, and stalled releases get a fresh attempt (HealReleases).
 //
@@ -228,6 +243,7 @@ func (s InputSync) Run(ctx context.Context) {
 		return
 	}
 	startedAt := s.now()
+	s.exchangeTrust(ctx)
 
 	for _, cs := range CopiedSecrets {
 		from := cs.source()

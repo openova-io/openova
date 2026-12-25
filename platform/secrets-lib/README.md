@@ -46,9 +46,15 @@ member of group role `<database>_<mode>` and takes that role at login.
 It renders ConfigMap `<cluster>-openbao-db-roles` (one key per OpenBao role,
 its JSON object: the work list, readable by any other controller), the
 binder's identity `<release>-openbao-db-binder` (ServiceAccount, and Role and
-RoleBinding with get and list on pods and create on `pods/exec`) and Job
-`openbao-db-bind-<hash>`, whose name carries a hash of every input. The Job
-runs psql as the superuser inside the Cluster's primary instance (local
+RoleBinding with get and list on pods and create on `pods/exec`), the network
+rule `<cluster>-openbao-db-engine` (a CiliumNetworkPolicy, where the cluster
+has that API: the server pods of OpenBao, in `openova.secrets.openbaoNamespace`,
+default `openbao`, reach this Cluster's instances on 5432; it only adds and
+starts no default deny, so no calling chart has to open that flow) and Job
+`openbao-db-bind-<hash>`, whose name carries a hash of every input. A
+prerequisite that is not there yet ends the run, and kubelet starts it again
+in the same pod after its growing pause (at most 5 minutes) until it succeeds.
+The Job runs psql as the superuser inside the Cluster's primary instance (local
 socket: no Secret holds a superuser password), makes the management role
 `openbao_dbadmin` outside `managed.roles` with a new random password and only
 the ADMIN OPTION (INHERIT FALSE, SET FALSE) on the group roles and the static
@@ -310,6 +316,15 @@ generatedSecrets:
   refused: a reader's path has one value. Not per release: `serviceAccount`,
   `seedFrom` and the stores (`openova.secretStores`). Absent or `false`: as
   before, byte for byte.
+- **`onlyWithPeers: true`** — a value that only a Sovereign of two or more
+  regions has (a key one region signs with and another checks). A call whose
+  `peers` is empty renders nothing of it, as if the entry were not in the map;
+  a call that names peers renders it as any other value. So the chart keeps one
+  map, `.Values.generatedSecrets`, and passes that same map in both cases: a map
+  merged in the template would hide from a reader of the chart, and from the
+  guards, which values the library receives. A value that joins it is
+  `onlyWithPeers` too: without peers the join names a value that is not there
+  and the render fails. Absent or `false`: as before, byte for byte.
 - **The birth identity is always per release**: ServiceAccount
   `<release>-secrets-birth` (the birth and seed Jobs run as it) and, with a
   seed, Role and RoleBinding `<release>-secrets-birth-seed`, whatever
@@ -339,7 +354,7 @@ generatedSecrets:
 
 ```yaml
 generatedSecrets:
-  velero-objectstorage-credentials:
+  object-store-credentials:
     delivery: synced
     source: external
     registerId: <register entry>
@@ -412,7 +427,8 @@ outside `[a-z0-9-]+`, keys that are empty, not Secret keys or repeated, a
 chart that is not a chart name, and one reader path for two values; and
 (SEC-264) a `perRelease` that is not a boolean, a per-release name (or a
 copy's) longer than 63 characters or outside `[a-z0-9-]`, one that is the
-name of another value, and `readers` on a per-release value; and (SEC-341)
+name of another value, and `readers` on a per-release value; an
+`onlyWithPeers` that is not a boolean; and (SEC-341)
 a `pushToPeers` that is not a boolean, and on a shared seeded value of
 `pushToPeers` `readers`, a value that joins it and template data whose
 `password` is not `{{ .password }}`.
@@ -489,7 +505,7 @@ readers sets `openova.secrets.birthReaders` to that same list of its region
   and the birth Job that only copies; R20 and F93 to F95 the birth identity
   per release; R22, F90, F96 and F97 the readers of a pushToPeers value
   (SEC-224): the primary's plan, the peer's reader step, a peer without
-  `birthReaders`.
+  `birthReaders`; R24, F99 and F100 `onlyWithPeers`.
 - `chart/tests/db-binder.sh` — `openova.dbBinder` (SEC-290): the roles
   ConfigMap, the binder's identity and Job, every refused input (B1 to B4,
   F1 to F14), and the Job's script run under stand-ins for kubectl and

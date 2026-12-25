@@ -2,7 +2,8 @@
 The writer lock of the label that marks an Organization's namespaces
 (SEC-259; values.yaml organizationNamespaces). Roles org-birth-<tier> of this
 chart admit, by that label, the Jobs of every namespace that carries it, and
-bp-plane-isolation admits the same namespaces to the store on 8200. So
+bp-plane-isolation admits the same namespaces to the store on its listener
+ports (8202; 8200 too during the listener roll, SEC-330). So
 setting the label (a Namespace created with it, or an update that adds it or
 changes its value) is refused unless the request comes from one of
 `labelWriters`: Flux's kustomize-controller, which applies the Namespaces of

@@ -2,6 +2,8 @@ package main
 
 import (
 	"bufio"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"flag"
@@ -116,6 +118,8 @@ type watcher struct {
 	minFree  float64
 	free     func() float64
 	diskFull []string
+	// tag names the run and this machine in the name of every log it writes (attemptTag).
+	tag string
 }
 
 // exitRunAgain is the exit code of ownci watch that asks run-workflow.sh to run the workflow
@@ -135,12 +139,13 @@ func freeGB(path string) float64 {
 	return float64(st.Bavail) * float64(st.Bsize) / (1 << 30)
 }
 
-var setupStepRe = regexp.MustCompile(`(?i)^([^|]*\| )?(post |set ?up |install |actions/checkout|actions/setup-|[^ ]*/setup-[^ ]*@|docker pull|pull |download )`)
+var setupStepRe = regexp.MustCompile(`(?i)^([^|]*\| )?(post |set ?up |install |actions/checkout|actions/setup-|[^ ]*/setup-[^ ]*@|docker pull|pull |download |fetch )`)
 
 // setupStep is true for a step of the runner's making rather than the check itself: a
 // checkout, a setup-* action, a "Set up ..." or "Install ..." step, a "Post ..." step, an image
-// pull or a download. Under load these fail on the machine, not on the code (pull request
-// 9482: actions/checkout@v4 twice; 9474: Post Set up kind).
+// pull, a download or act's fetch of an action. Under load these fail on the machine, not on
+// the code (pull request 9482: actions/checkout@v4 twice; 9474: Post Set up kind; 11003:
+// github.com answered 503 to the fetch of actions/setup-go@v5).
 func setupStep(step string) bool {
 	return step != "" && setupStepRe.MatchString(step)
 }
@@ -223,6 +228,7 @@ func runWatch(args []string) error {
 	attempt := fs.Int("attempt", 2, "1 for a first run that may be run again (run-workflow.sh); 2 (default) writes every failure")
 	try := fs.Int("try", 0, "the number of this run of the workflow in the run folder, higher for each later one (default: -attempt)")
 	minFree := fs.Float64("min-free-gb", 5, "a job that ends unsuccessfully with less free space on / is written error 'runner disk full' and the workflow is queued again (exit 76)")
+	runID := fs.String("run", "", "the run, named in every log's name with this machine (default: the run folder of -results, run-<time>-<pid>)")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -237,9 +243,12 @@ func runWatch(args []string) error {
 	if *results == "" {
 		*results = filepath.Join(*logdir, "results.tsv")
 	}
+	if r := filepath.Base(filepath.Dir(*results)); *runID == "" && strings.HasPrefix(r, "run-") {
+		*runID = r
+	}
 	w := &watcher{p: newPoster(*repo, *sha, *tokenFile, *dry), logdir: *logdir, results: *results, workflow: *wfFile, runner: *runner,
 		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}, limits: readLimits(*timeouts), attempt: *attempt, try: *try,
-		minFree: *minFree, free: func() float64 { return freeGB("/") }}
+		minFree: *minFree, free: func() float64 { return freeGB("/") }, tag: attemptTag(*runID, *runner)}
 	files := map[string]map[string]bool{}
 	for i := range all {
 		j := &all[i]
@@ -263,7 +272,7 @@ func runWatch(args []string) error {
 	if err := os.MkdirAll(filepath.Join(*logdir, "state"), 0o750); err != nil {
 		return err
 	}
-	raw, rawPath, err := createAttempt(*logdir, "act-"+stem(*wfFile), ".jsonl")
+	raw, rawPath, err := createAttempt(*logdir, "act-"+stem(*wfFile), w.tag, ".jsonl")
 	if err != nil {
 		return err
 	}
@@ -275,6 +284,15 @@ func runWatch(args []string) error {
 	// and pending until it has one (latestResults).
 	w.result("", "", "start", 0, rawPath)
 
+	// The port of act's artifact server: the kernel's, held until act has ended (port.go).
+	cmdArgs, port, release, err := reserveArtifactPort(cmdArgs)
+	if err != nil {
+		return err
+	}
+	defer release()
+	if port != 0 {
+		fmt.Fprintf(os.Stderr, "ownci: act's artifact server gets the port %d, reserved until act ends\n", port)
+	}
 	cmd := exec.Command(cmdArgs[0], cmdArgs[1:]...) //nolint:gosec // G204: the command is the caller's (run-workflow.sh runs act)
 	pr, pw, err := os.Pipe()
 	if err != nil {
@@ -480,7 +498,7 @@ func (w *watcher) entryOf(j *selJob, matrix map[string]any, announce bool) *entr
 	if w.dupNames[j.Name] {
 		name += "--" + fileName(stem(w.workflow))
 	}
-	f, path, err := createAttempt(w.logdir, name, ".log")
+	f, path, err := createAttempt(w.logdir, logName(name), w.tag, ".log")
 	e.logPath = path
 	if err == nil {
 		e.log = f
@@ -559,6 +577,12 @@ func (w *watcher) handle(b []byte) {
 		}
 		e.failedStep = strings.TrimPrefix(s, "Main ")
 	}
+	// act fetches an action before its step runs (stage "Pre"); a failed fetch prints an error
+	// line of that step and no "❌  Failure - " line (pull request 11003: "failed to fetch
+	// \"https://github.com/actions/setup-go\" version \"v5\": ... status code: 503").
+	if !l.Raw && l.Level == "error" && l.Stage == "Pre" && strings.HasPrefix(l.Msg, "failed to fetch ") && e.failedStep == "" {
+		e.failedStep = "fetch " + l.Step
+	}
 	if l.JobResult != "" && e.result == "" {
 		res := l.JobResult
 		// act keeps one result for all combinations of a matrix, and its end message follows
@@ -585,7 +609,7 @@ func (w *watcher) complete(e *entry, res, note string) {
 			}
 			w.diskFull = append(w.diskFull, e.context)
 			w.result(e.job.ID, e.context, "error", e.seconds, e.logPath)
-			w.report(e, "error", fmt.Sprintf("runner disk full: %.1f GB free on %s when the job ended; queued again; log %s", gb, w.runner, e.logPath))
+			w.report(e, "error", fmt.Sprintf("runner disk full: %.1f GB free on %s when the job ended; queued again; log %s", gb, w.runner, filepath.Base(e.logPath)))
 			return
 		}
 	}
@@ -638,7 +662,9 @@ func (w *watcher) complete(e *entry, res, note string) {
 	if note != "" {
 		d += note
 	}
-	d += "; log " + e.logPath
+	// The log by its name in the head folder (/var/lib/ci/<pr>/<sha>/, known from the pull
+	// request and the head): the whole path cut the name off at GitHub's 140 characters.
+	d += "; log " + filepath.Base(e.logPath)
 	w.result(e.job.ID, e.context, state, e.seconds, e.logPath)
 	w.report(e, state, d)
 }
@@ -909,22 +935,29 @@ var errRunAgain = errors.New("a job failed in a setup step: run the workflow onc
 // errDiskFull makes ownci watch exit with exitDiskFull.
 var errDiskFull = errors.New("a job ended while the runner's disk was full: queue the workflow again")
 
-// createAttempt creates the log of one attempt, <dir>/<name>.<n><ext> with n one more than
-// the last attempt there, and points the link <dir>/<name><ext> at it: a run again of a job
-// never overwrites the log of an earlier one (a second install of pull request 9492's head
-// overwrote the first one's log).
-func createAttempt(dir, name, ext string) (*os.File, string, error) {
+// createAttempt creates the log of one attempt, <dir>/<name>.<tag>.<n><ext> (<dir>/<name>.<n><ext>
+// without a tag) with n one more than the last attempt of that name and tag there, and points the
+// link <dir>/<name><ext> at it: a run again of a job never overwrites the log of an earlier one (a
+// second install of pull request 9492's head overwrote the first one's log). The tag names the run
+// and the machine (attemptTag): n alone was chosen per machine, and on 19 December two runs of
+// head fe62044d1e of pull request 11011 both wrote <job>.1.log, one on ci-runner-1 and one on
+// ci-runner-3, which the copies between the machines then put over each other.
+func createAttempt(dir, name, tag, ext string) (*os.File, string, error) {
+	prefix := name + "."
+	if tag != "" {
+		prefix += tag + "."
+	}
 	n := 1
-	if m, _ := filepath.Glob(filepath.Join(dir, name+".*"+ext)); len(m) > 0 {
+	if m, _ := filepath.Glob(filepath.Join(dir, prefix+"*"+ext)); len(m) > 0 {
 		for _, p := range m {
-			mid := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), name+"."), ext)
+			mid := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(p), prefix), ext)
 			if k, err := strconv.Atoi(mid); err == nil && k >= n {
 				n = k + 1
 			}
 		}
 	}
 	for ; n < 10000; n++ {
-		path := filepath.Join(dir, fmt.Sprintf("%s.%d%s", name, n, ext))
+		path := filepath.Join(dir, fmt.Sprintf("%s%d%s", prefix, n, ext))
 		f, err := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o644) //nolint:gosec // G304: the log folder is the caller's, the name is made here
 		if errors.Is(err, os.ErrExist) {
 			continue
@@ -941,4 +974,31 @@ func createAttempt(dir, name, ext string) (*os.File, string, error) {
 		return f, path, nil
 	}
 	return nil, "", fmt.Errorf("no free attempt number for %s", name)
+}
+
+// attemptTag is the part of a log's name that names its run (the run folder run-<time>-<pid>,
+// without "run-") and the machine that writes it, so that no two runs and no two machines write
+// one file: <job>.20261219T125357Z-3176779.ci-runner-3.1.log.
+func attemptTag(run, machine string) string {
+	var parts []string
+	for _, p := range []string{strings.TrimPrefix(run, "run-"), machine} {
+		if p != "" {
+			parts = append(parts, fileName(p))
+		}
+	}
+	return strings.Join(parts, ".")
+}
+
+// maxLogName is the most characters of a job's part of a log's name: with the run, the machine
+// and the try, the name stays short enough for the status to name it whole.
+const maxLogName = 40
+
+// logName is a job's part of its log's name: the name itself, or a longer one's first characters
+// and a short hash of it (two long names with the same start still differ).
+func logName(name string) string {
+	if len(name) <= maxLogName {
+		return name
+	}
+	sum := sha256.Sum256([]byte(name))
+	return name[:maxLogName-8] + "-" + hex.EncodeToString(sum[:])[:7]
 }

@@ -97,3 +97,29 @@ behaviour out of the box.
 {{- define "bp-cert-manager-powerdns-webhook.imageTag" -}}
 {{- default .Chart.AppVersion .Values.webhook.image.tag -}}
 {{- end }}
+
+{{/*
+"true" when another region of the Sovereign writes the zones of ownZone, else
+empty. The same rule as bp-powerdns (templates/zone-bootstrap-job.yaml,
+$secondary), so that a region sends updates exactly where its PowerDNS holds
+copies: two or more regions listed, and the writer value names another listed
+region; where it names none, the role is not primary.
+*/}}
+{{- define "bp-cert-manager-powerdns-webhook.zoneWriterElsewhere" -}}
+{{- $reg := (.Values.ownZone | default dict).regions | default dict -}}
+{{- $list := list -}}
+{{- if $reg.json }}{{- $list = fromJsonArray (toString $reg.json) }}{{- end -}}
+{{- if gt (len $list) 1 -}}
+{{- $self := toString (default "" $reg.self) -}}
+{{- $writer := toString (default "" $reg.writer) -}}
+{{- $listed := false -}}
+{{- range $list -}}
+{{- $id := . -}}
+{{- if kindIs "map" . }}{{- $id = .cloudRegion | default "" }}{{- end -}}
+{{- if and $writer (eq ($id | toString | trim) $writer) }}{{- $listed = true }}{{- end -}}
+{{- end -}}
+{{- if and $self $listed -}}
+{{- if ne $self $writer }}true{{ end -}}
+{{- else if ne (default "primary" $reg.role) "primary" }}true{{ end -}}
+{{- end -}}
+{{- end -}}

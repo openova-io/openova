@@ -75,15 +75,16 @@ knativeOverlay:
   # ─── KnativeServing custom resource (the actual Knative install) ────────
   # The knative-operator chart ships only the operator + CRDs. To get a
   # running Knative install, an `operator.knative.dev/v1beta1.KnativeServing`
-  # CR must be applied; this Catalyst-curated overlay does that by default
-  # so a single Helm install gets you a functional Knative Serving in
-  # istio-less mode.
+  # CR must be applied. This Catalyst-curated overlay renders one in
+  # istio-less mode when `knativeServing.create` is true.
   #
-  # Cluster overlays MAY set `knativeServing.create: false` and ship their
+  # Off by default: the CR needs the Sovereign's domain, and the chart has
+  # no default for it. An install that wants Knative Serving sets
+  # `create: true` and `sovereignFqdn` together. An install that ships its
   # own KnativeServing CR (e.g. multi-region active-active with a bespoke
-  # autoscaler config).
+  # autoscaler config) leaves `create` false.
   knativeServing:
-    create: true
+    create: false
     name: knative-serving
     # Target namespace for the KnativeServing CR. The KnativeServing CR is
     # cluster-scoped in name but its namespace controls where Knative
@@ -96,10 +97,10 @@ knativeOverlay:
     version: "1.21.1"
     # Sovereign FQDN — Knative Serving uses this to template route URLs:
     #   <service>.<namespace>.<sovereign-fqdn>
-    # REQUIRED — per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode)
-    # cluster overlays MUST set this to the Sovereign's FQDN. Empty
-    # string in default values → render fails with a clear error
-    # (see templates/knativeserving.yaml).
+    # REQUIRED when `create` is true — per docs/INVIOLABLE-PRINCIPLES.md #4
+    # (never hardcode) cluster overlays MUST then set this to the
+    # Sovereign's FQDN. `create: true` with an empty string → render fails
+    # with a clear error (see templates/knativeserving.yaml).
     sovereignFqdn: ""
     # Ingress class — Catalyst defaults to Cilium native Gateway-API
     # (istio-less). Cluster overlays MAY override to another ingress class.

@@ -87,7 +87,7 @@ cortex:
 secrets:
   credential: librechat-env
   openbao:
-    addr: http://openbao.openbao.svc.cluster.local:8200
+    addr: https://openbao.openbao.svc.cluster.local:8202
     role: workload
 
 identity:

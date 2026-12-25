@@ -1657,81 +1657,75 @@ func TestCatalogSeed_DisplayVersionNotBehindDeliveryPin(t *testing.T) {
 	t.Logf("catalog-seed display-version guard: %d card versions checked against component charts, %d card-vs-delivery pairs checked; all aligned", checkedChart, checkedPair)
 }
 
-// TestBootstrapKit_LbIpamSharingCrossNamespace guards the #4765 residue
-// fixed in bp-cilium 1.4.16 (live-proven hw255, 2026-07-15): Cilium
-// LB-IPAM (≥1.16) only lets two LoadBalancer Services share one VIP
-// ACROSS namespaces when BOTH carry
-// `lbipam.cilium.io/sharing-cross-namespace` allowing the peer's
-// namespace — the `lbipam.cilium.io/sharing-key` alone is same-namespace
-// only (docs.cilium.io lb-ipam: "The annotation must be present on both
-// services"). The sovereign-vip rider of the template lives in powerdns
-// (powerdns-anycast :53); the mesh API server's Service in kube-system rode
-// it until NET-131 made that Service ClusterIP. Any annotation block that
-// opts into the shared EIP via the sharing-key
-// MUST also carry the cross-namespace grant, or the first-created rider
-// takes the single /32 and every later rider starves forever
-// (IPAMRequestSatisfied=False reason=out_of_ips, EXTERNAL-IP <pending>).
-// The grant must be an explicit namespace list — never "*", which would
-// let ANY tenant/Org LoadBalancer Service co-locate onto the sovereign
-// EIP by annotation hijack.
-func TestBootstrapKit_LbIpamSharingCrossNamespace(t *testing.T) {
+// TestBootstrapKit_NoLbIpamPoolRiders guards NET-186: the Cilium LB-IPAM
+// pool `sovereign-vip` is deleted, and DNS :53 is served by dnsdist's host
+// port on the edge nodes behind each region's balancer. No slot of the kit
+// may still enable the pool or ask it for an address: an
+// `lbipam.cilium.io/sharing-key` or `sharing-cross-namespace` annotation, or
+// the `CILIUM_LB_IPAM_*` substitutes, would request an address from a pool
+// that no longer exists and leave the Service at EXTERNAL-IP <pending>. The
+// powerdns slot keeps its anycast LoadBalancer Service switched off.
+func TestBootstrapKit_NoLbIpamPoolRiders(t *testing.T) {
 	root := repoRoot(t)
 
-	// Every file that participates in the sovereign-vip sharing contract.
 	// filepath.Glob over clusters/*/bootstrap-kit/*.yaml covers _template
 	// plus every per-Sovereign copy.
-	var files []string
-	for _, pat := range []string{
-		filepath.Join(root, "clusters", "*", "bootstrap-kit", "*.yaml"),
-	} {
-		matches, err := filepath.Glob(pat)
-		if err != nil {
-			t.Fatalf("glob %s: %v", pat, err)
-		}
-		files = append(files, matches...)
+	files, err := filepath.Glob(filepath.Join(root, "clusters", "*", "bootstrap-kit", "*.yaml"))
+	if err != nil {
+		t.Fatalf("glob: %v", err)
 	}
-
-	const (
-		keyAnno   = "lbipam.cilium.io/sharing-key:"
-		crossAnno = "lbipam.cilium.io/sharing-cross-namespace:"
-	)
-
-	checked := 0
+	forbidden := []string{
+		"lbipam.cilium.io/sharing-key:",
+		"lbipam.cilium.io/sharing-cross-namespace:",
+		"${CILIUM_LB_IPAM_",
+	}
+	var powerdns string
 	for _, f := range files {
 		raw, err := os.ReadFile(f)
 		if err != nil {
 			t.Fatalf("read %s: %v", f, err)
 		}
-		var keys, crosses, wildcards int
+		if filepath.Base(f) == "11-powerdns.yaml" && filepath.Base(filepath.Dir(filepath.Dir(f))) == "_template" {
+			powerdns = string(raw)
+		}
 		for i, line := range strings.Split(string(raw), "\n") {
 			trimmed := strings.TrimSpace(line)
 			if strings.HasPrefix(trimmed, "#") {
-				continue // prose about the annotation, not the annotation
+				continue // prose about the pool, not a rider of it
 			}
-			switch {
-			case strings.HasPrefix(trimmed, keyAnno):
-				keys++
-			case strings.HasPrefix(trimmed, crossAnno):
-				crosses++
-				val := strings.Trim(strings.TrimSpace(strings.TrimPrefix(trimmed, crossAnno)), `"'`)
-				if val == "*" {
-					wildcards++
-					t.Errorf("%s:%d: lbipam.cilium.io/sharing-cross-namespace is %q — the wildcard grant lets ANY namespace's LB Service co-locate onto the sovereign EIP (annotation hijack); list the peer namespace explicitly", f, i+1, "*")
+			for _, bad := range forbidden {
+				if strings.Contains(trimmed, bad) {
+					t.Errorf("%s:%d: %q rides the deleted LB-IPAM pool sovereign-vip (NET-186); DNS :53 is dnsdist's host port on the edge nodes", f, i+1, bad)
 				}
 			}
 		}
-		if keys > 0 {
-			checked++
-			if crosses < keys {
-				t.Errorf("%s: %d `%s sovereign-vip` annotation(s) but only %d `%s` grant(s) — without the cross-namespace grant on BOTH riders Cilium refuses the share and the later Service starves (out_of_ips, EXTERNAL-IP <pending>; #4765 residue, hw255 2026-07-15). Add `%s \"<peer-namespace>\"` next to each sharing-key.",
-					f, keys, keyAnno, crosses, crossAnno, crossAnno)
-			}
-		}
 	}
-	if checked < 1 {
-		t.Fatalf("only %d files carry the sovereign-vip sharing-key — expected ≥1 (template 11-powerdns; template 01-cilium carries none since NET-131); the guard's file enumeration is broken", checked)
+	if powerdns == "" {
+		t.Fatalf("clusters/_template/bootstrap-kit/11-powerdns.yaml was not among the %d files read; the file enumeration is broken", len(files))
 	}
-	t.Logf("sovereign-vip sharing contract: %d files checked, every sharing-key has its cross-namespace grant, zero wildcard grants", checked)
+	if !regexp.MustCompile(`(?m)^    anycast:\n      enabled: false$`).MatchString(powerdns) {
+		t.Errorf("clusters/_template/bootstrap-kit/11-powerdns.yaml must set anycast.enabled: false: the powerdns-anycast LoadBalancer Service has no pool to take an address from")
+	}
+	t.Logf("%d kit files read: no rider of the deleted sovereign-vip pool, powerdns anycast off", len(files))
+}
+
+// TestBootstrapKit_PowerdnsFrontDoorOnTheEdgePool guards NET-186: the
+// powerdns slot puts dnsdist's host port 53 on the edge nodes only when the
+// module's own switch says so (the substitute POWERDNS_DNSDIST_EDGE_ONLY,
+// written from dns_edge_only), default false. The switch is never an older
+// key such as CILIUM_GATEWAY_HOSTNETWORK_ENABLED, which every installed
+// Huawei Sovereign already carries: a release delivery would then take
+// dnsdist off the control-plane addresses its glue still names.
+func TestBootstrapKit_PowerdnsFrontDoorOnTheEdgePool(t *testing.T) {
+	path := filepath.Join(repoRoot(t), "clusters", "_template", "bootstrap-kit", "11-powerdns.yaml")
+	raw, err := os.ReadFile(filepath.Clean(path))
+	if err != nil {
+		t.Fatalf("read %s: %v", path, err)
+	}
+	block := regexp.MustCompile(`(?m)^    dnsdist:\n      hostPortMode: \$\{POWERDNS_DNSDIST_HOSTPORT:=false\}\n      edgeNodesOnly: \$\{POWERDNS_DNSDIST_EDGE_ONLY:=false\}$`)
+	if !block.Match(raw) {
+		t.Errorf("%s: the dnsdist values must be hostPortMode: ${POWERDNS_DNSDIST_HOSTPORT:=false} and edgeNodesOnly: ${POWERDNS_DNSDIST_EDGE_ONLY:=false}, so dnsdist leaves the control-plane addresses only when the module's switch is on", path)
+	}
 }
 
 // TestBootstrapKit_McpSecondaryEdgeArmedBothLegs — #5394 / #5341 render guard.

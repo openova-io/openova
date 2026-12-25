@@ -1,0 +1,30 @@
+# FND-142: the seed Job. It commits the root of every region into the
+# Sovereign's repository openova/sovereign-regions once (sovereign-ops
+# seed-repo), and nothing when the roots are there. It runs after
+# seed-repo-gate, by dependsOn. The follower overlay deletes it: only the
+# writer region writes the repository.
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata:
+  name: seed-repo
+  namespace: flux-system
+spec:
+  dependsOn:
+    - name: seed-repo-gate
+  interval: 1h
+  retryInterval: 2m
+  timeout: 5m
+  path: ./clusters/_template/sovereign-region/seed-repo/job
+  prune: true
+  wait: true
+  force: true
+  sourceRef:
+    kind: OCIRepository
+    name: catalog
+  images:
+    - name: ghcr.io/openova-io/openova/sovereign-ops
+      newTag: d258b2d
+  postBuild:
+    substituteFrom:
+      - kind: ConfigMap
+        name: sovereign-variables

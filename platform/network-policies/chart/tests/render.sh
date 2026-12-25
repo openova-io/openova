@@ -5,10 +5,11 @@
 # without the helm test Pod (helm template --skip-tests), except R2, which
 # judges the whole render; the test Pod is judged by
 # tests/function-test-render.sh.
-#   R1  Default values render exactly ONE object, and it is exactly the
-#       object `baseline-deny-metadata` written out below: a cluster-wide
-#       egress deny to 169.254.169.254/32 that puts no pod under default
-#       deny. No pod is under default deny.
+#   R1  Default values render exactly the two objects written out below:
+#       `baseline-deny-metadata`, a cluster-wide egress deny to
+#       169.254.169.254/32 that puts no pod under default deny, and
+#       `baseline-hubble-relay`, which closes the Hubble relay to every pod
+#       but the Hubble page. No other pod is under default deny.
 #   R2  enabled=false renders nothing at all, also with enforced namespaces.
 #   R3  enforcedNamespaces={alpha,beta} adds exactly the object
 #       `baseline-default-deny` written out below: those two namespaces,
@@ -35,12 +36,26 @@
 #       server (label k8s-app=clustermesh-apiserver) no egress of its own
 #       with meshPeers empty, and for one peer exactly the egress written
 #       out below: the peer's address and the entity remote-node on its port.
+#       The file powerdns.yaml names openbao of either region (the term
+#       io.cilium.k8s.policy.cluster Exists), as openbao.yaml names powerdns,
+#       and gives the PowerDNS server (label app.kubernetes.io/name=powerdns)
+#       exactly the egress written out below for a network registry, UDP and
+#       TCP 53 at each region's edge address and the entity remote-node, and
+#       none without one, and in either case the ingress of the cert-manager
+#       controller on 5353, which cert-manager.yaml lets out to it; dnsdist
+#       admits the world and the entity remote-node; chargeback.yaml names openbao of this region alone.
 #       The file machine-ops.yaml lets each of the two controllers (labels
 #       app.kubernetes.io/component operations and inventory), and no other
-#       pod of machine-ops, out to the OpenBao server on 8200, and the
+#       pod of machine-ops, out to the OpenBao server on 8200 and 8202, and the
 #       inventory controller alone besides to the migration controller of
-#       catalyst-infra on 8080; each rule is judged with its own port. The
-#       file openbao.yaml admits machine-ops on 8200 alone, in one rule.
+#       catalyst-infra on 8080, and the operations controller alone besides to
+#       the bus of nats-system on 4222; each rule is judged with its own port. The
+#       file openbao.yaml admits machine-ops on 8200 and 8202 alone, in one rule, and
+#       the file nats-system.yaml the operations controller of machine-ops
+#       alone, by its labels, on 4222 alone. The file falco.yaml lets falcoctl
+#       out by name to exactly four hosts, on 443 alone: its index, its
+#       registry, the registry's blob host and the Sigstore mirror its
+#       signature check reads.
 #   R5  The allow helper stops the render, with its message, on each broken
 #       rule of the list broken.txt below (no peer, no port, port 0 in any
 #       spelling, a range of every port, an entity other than ingress,
@@ -79,8 +94,8 @@ CHART_DIR="$(cd "$CHART_DIR" && pwd)"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 
-# The one object of the default render, without the `---` line and the
-# `# Source:` comment that helm adds.
+# The two objects of the default render, without the `---` lines and the
+# `# Source:` comments that helm adds.
 cat > "$TMP/expected.yaml" <<'EOF'
 apiVersion: cilium.io/v2
 kind: CiliumClusterwideNetworkPolicy
@@ -99,6 +114,42 @@ spec:
   egressDeny:
     - toCIDR:
         - 169.254.169.254/32
+apiVersion: cilium.io/v2
+kind: CiliumClusterwideNetworkPolicy
+metadata:
+  name: baseline-hubble-relay
+spec:
+  endpointSelector:
+    matchLabels:
+      io.kubernetes.pod.namespace: kube-system
+      k8s-app: hubble-relay
+  enableDefaultDeny:
+    ingress: true
+    egress: false
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: kube-system
+            k8s-app: hubble-ui
+      toPorts:
+        - ports:
+            - port: "4245"
+              protocol: TCP
+    - fromEntities:
+        - host
+      toPorts:
+        - ports:
+            - port: "4222"
+              protocol: TCP
+  ingressDeny:
+    - fromEndpoints:
+        - matchLabels:
+            io.kubernetes.pod.namespace: kube-system
+          matchExpressions:
+            - key: k8s-app
+              operator: NotIn
+              values:
+                - hubble-ui
 EOF
 
 # The object baseline-default-deny for enforcedNamespaces={alpha,beta}.
@@ -364,6 +415,63 @@ cat > "$TMP/expected-mesh.yaml" <<'EOF'
             protocol: TCP
 EOF
 
+# The egress of the PowerDNS server (label app.kubernetes.io/name=powerdns) for
+# a network registry of two regions: each region's edge address and, on the
+# same port, the entity remote-node, which a range does not select. A region
+# whose edge address is not known yet gives no range.
+EDGE_REGISTRY='{"regions":[{"cluster":"t99-zonea","edgeAddress":"198.51.100.7"},{"cluster":"t99-zoneb","edgeAddress":"2001:db8::7","meshEndpoint":{"ips":["203.0.113.9"]}},{"cluster":"t99-zonec"}]}'
+cat > "$TMP/expected-edge.yaml" <<'EOF'
+    egress:
+      - toCIDR:
+        - 198.51.100.7/32
+        - 2001:db8::7/128
+        toPorts:
+        - ports:
+          - port: "53"
+            protocol: UDP
+          - port: "53"
+            protocol: TCP
+      - toEntities:
+        - remote-node
+        toPorts:
+        - ports:
+          - port: "53"
+            protocol: UDP
+          - port: "53"
+            protocol: TCP
+EOF
+
+# The egress of the cert-manager controller to that server.
+cat > "$TMP/expected-solver-out.yaml" <<'EOF'
+      - toEndpoints:
+        - matchLabels:
+            app.kubernetes.io/name: powerdns
+            io.kubernetes.pod.namespace: powerdns
+        toPorts:
+        - ports:
+          - port: "5353"
+            protocol: UDP
+          - port: "5353"
+            protocol: TCP
+EOF
+
+# The ingress of the PowerDNS server: the controller of cert-manager, whose
+# solver in a region with copies of the zones sends signed updates.
+cat > "$TMP/expected-solver-in.yaml" <<'EOF'
+    ingress:
+      - fromEndpoints:
+        - matchLabels:
+            app.kubernetes.io/component: controller
+            app.kubernetes.io/name: cert-manager
+            io.kubernetes.pod.namespace: cert-manager
+        toPorts:
+        - ports:
+          - port: "5353"
+            protocol: UDP
+          - port: "5353"
+            protocol: TCP
+EOF
+
 # The broken rules of R5: <name>|<what the helper must say>|<rules>. @P@ is
 # a valid port list, so that each case breaks one rule only.
 P='toPorts: [{ports: [{port: "443", protocol: TCP}]}]'
@@ -503,6 +611,21 @@ podspec() {
   ' "$1" > "$3"
 }
 
+# eitherregion <namespace> <object>: "<k> of <n>", the n endpoint selectors of
+# an object that name the namespace by its label, and the k of them that hold
+# the term io.cilium.k8s.policy.cluster Exists, which selects the pods of
+# every region; without it a selector holds the pods of this region alone.
+eitherregion() {
+  awk -v want="io.kubernetes.pod.namespace: $1" '
+    function flush() { if (named) { n++; if (term && exists) k++ } named = term = exists = 0 }
+    /^ *- (matchExpressions|matchLabels):/ || /^ *(toPorts|endpointSelector):/ || /^ *- (from|to)[A-Z]/ { flush() }
+    index($0, want) && $2 == substr(want, index(want, " ") + 1) { named = 1 }
+    /key: io.cilium.k8s.policy.cluster$/ { term = 1 }
+    /operator: Exists$/ { exists = 1 }
+    END { flush(); printf "%d of %d", k, n }
+  ' "$2"
+}
+
 # peerports <entry>: one pair per rule of an entry of specs, the namespaces
 # its peers name ("-" for none) and its ports ("-" for none), the pairs
 # sorted and joined by spaces, so that a port moved to another rule shows.
@@ -531,7 +654,7 @@ check_chart() {
     return 1
   fi
   if ! cmp -s "$w/default.yaml" "$TMP/expected.yaml"; then
-    echo "R1: the default render is not exactly the object baseline-deny-metadata"
+    echo "R1: the default render is not exactly the objects baseline-deny-metadata and baseline-hubble-relay"
     bad=1
   fi
 
@@ -558,7 +681,7 @@ check_chart() {
     echo "R3: the render with enforcedNamespaces={alpha,beta} failed: $(cat "$w/enforced.yaml.err")"
     return 1
   fi
-  if [ "$(names "$w/enforced.yaml")" != "baseline-default-deny baseline-deny-metadata" ]; then
+  if [ "$(names "$w/enforced.yaml")" != "baseline-default-deny baseline-deny-metadata baseline-hubble-relay" ]; then
     echo "R3: enforcedNamespaces={alpha,beta} renders: $(names "$w/enforced.yaml")"
     bad=1
   fi
@@ -584,7 +707,7 @@ check_chart() {
       echo "R4: the render with enforcedNamespaces={net-other} failed: $(cat "$w/other-$ns.yaml.err")"
       return 1
     fi
-    if [ "$(names "$w/other-$ns.yaml")" != "baseline-default-deny baseline-deny-metadata" ]; then
+    if [ "$(names "$w/other-$ns.yaml")" != "baseline-default-deny baseline-deny-metadata baseline-hubble-relay" ]; then
       echo "R4: templates/allow/$ns.yaml renders while $ns is not enforced: $(names "$w/other-$ns.yaml")"
       bad=1
     fi
@@ -592,7 +715,7 @@ check_chart() {
       echo "R4: the render with enforcedNamespaces={$ns} failed: $(cat "$w/own-$ns.yaml.err")"
       return 1
     fi
-    if [ "$(names "$w/own-$ns.yaml")" != "allow-$ns baseline-default-deny baseline-deny-metadata" ]; then
+    if [ "$(names "$w/own-$ns.yaml")" != "allow-$ns baseline-default-deny baseline-deny-metadata baseline-hubble-relay" ]; then
       echo "R4: templates/allow/$ns.yaml does not render exactly allow-$ns while $ns is enforced: $(names "$w/own-$ns.yaml")"
       bad=1
     fi
@@ -608,12 +731,12 @@ check_chart() {
     echo "R4: the render with an entry of cloudDrivers failed: $(tr '\n' ' ' < "$w/drv-own.yaml.err" | cut -c1-200)"
     bad=1
   else
-    if [ "$(names "$w/drv-other.yaml")" != "baseline-default-deny baseline-deny-metadata" ]; then
+    if [ "$(names "$w/drv-other.yaml")" != "baseline-default-deny baseline-deny-metadata baseline-hubble-relay" ]; then
       echo "R4: cloud-drivers.yaml renders for net-drv while net-drv is not enforced: $(names "$w/drv-other.yaml")"
       bad=1
     fi
     object "$w/drv-own.yaml" allow-net-drv "$w/drv.yaml"
-    if [ "$(names "$w/drv-own.yaml")" != "allow-net-drv baseline-default-deny baseline-deny-metadata" ] || ! cmp -s "$w/drv.yaml" "$TMP/expected-drv.yaml"; then
+    if [ "$(names "$w/drv-own.yaml")" != "allow-net-drv baseline-default-deny baseline-deny-metadata baseline-hubble-relay" ] || ! cmp -s "$w/drv.yaml" "$TMP/expected-drv.yaml"; then
       echo "R4: the object allow-net-drv of cloud-drivers.yaml is not exactly the one written out in this test: $(names "$w/drv-own.yaml")"
       bad=1
     fi
@@ -668,6 +791,80 @@ check_chart() {
       fi
     fi
   fi
+  # The stores of a pair. The seed Job of powerdns logs in at the store of
+  # each region, so its egress names openbao of either region and the store
+  # admits powerdns of either region: a selector without the cluster key holds
+  # this region alone. The seed Job of chargeback writes its own region's store
+  # only, so its egress stays without the key.
+  if [ -e "$chart/templates/allow/powerdns.yaml" ] && [ -e "$chart/templates/allow/openbao.yaml" ] && [ -e "$chart/templates/allow/chargeback.yaml" ]; then
+    if ! render "$chart" "$w/edge-none.yaml" --skip-tests --set 'enforcedNamespaces={powerdns,openbao,chargeback}' \
+      || ! render "$chart" "$w/edge-two.yaml" --skip-tests --set 'enforcedNamespaces={powerdns,openbao,chargeback}' --set-json "networkRegistry=$(printf '%s' "$EDGE_REGISTRY" | jq -Rs .)"; then
+      echo "R4: the render of powerdns, openbao and chargeback failed: $(cat "$w/edge-none.yaml.err" "$w/edge-two.yaml.err" 2>/dev/null | tr '\n' ' ' | cut -c1-200)"
+      bad=1
+    else
+      object "$w/edge-none.yaml" allow-powerdns "$w/edge-none-obj.yaml"
+      object "$w/edge-two.yaml" allow-powerdns "$w/edge-two-obj.yaml"
+      object "$w/edge-none.yaml" allow-openbao "$w/edge-store.yaml"
+      object "$w/edge-none.yaml" allow-chargeback "$w/edge-charge.yaml"
+      if [ "$(eitherregion openbao "$w/edge-none-obj.yaml")" != "1 of 1" ]; then
+        echo "R4: the egress of powerdns to openbao is not one selector that holds the cluster key, so the store of a peer region is closed to its seed Job"
+        bad=1
+      fi
+      if [ "$(eitherregion powerdns "$w/edge-store.yaml")" != "1 of 1" ]; then
+        echo "R4: openbao does not admit powerdns by one selector that holds the cluster key, so the seed Job of a peer region is refused"
+        bad=1
+      fi
+      if [ "$(eitherregion openbao "$w/edge-charge.yaml")" != "0 of 1" ]; then
+        echo "R4: the egress of chargeback to openbao is not one selector of this region alone"
+        bad=1
+      fi
+      # The PowerDNS server: no egress of its own without a registry, and
+      # with one exactly that of expected-edge.yaml. With and without one it
+      # admits the controller of cert-manager on 5353, and dnsdist admits the
+      # nodes of a peer region beside the world.
+      local server='        app.kubernetes.io/name: powerdns'
+      podspec "$w/edge-none-obj.yaml" "$server" "$w/edge-none-pod.yaml"
+      podspec "$w/edge-two-obj.yaml" "$server" "$w/edge-two-pod.yaml"
+      sed -n '/^    egress:$/,$p' "$w/edge-two-pod.yaml" > "$w/edge-two-egress.yaml"
+      if grep -q '^    egress:$' "$w/edge-none-pod.yaml"; then
+        echo "R4: without a network registry the PowerDNS server has an egress list of its own"
+        bad=1
+      fi
+      local which
+      for which in none two; do
+        sed -n '/^    ingress:$/,$p' "$w/edge-$which-pod.yaml" | sed '/^    egress:$/,$d' > "$w/edge-$which-ingress.yaml"
+        if ! cmp -s "$w/edge-$which-ingress.yaml" "$TMP/expected-solver-in.yaml"; then
+          echo "R4: the ingress of the PowerDNS server (registry: $which) is not exactly that of expected-solver-in.yaml, so a region with copies of the zones gets no certificate"
+          bad=1
+        fi
+      done
+      podspec "$w/edge-two-obj.yaml" '        app.kubernetes.io/name: dnsdist' "$w/edge-front.yaml"
+      if ! grep -q '^        - world$' "$w/edge-front.yaml" || ! grep -q '^        - remote-node$' "$w/edge-front.yaml"; then
+        echo "R4: dnsdist does not admit both the world and the nodes of a peer region"
+        bad=1
+      fi
+      if ! cmp -s "$w/edge-two-egress.yaml" "$TMP/expected-edge.yaml"; then
+        echo "R4: the egress of the PowerDNS server for a network registry of two edge addresses is not exactly that of expected-edge.yaml"
+        bad=1
+      fi
+    fi
+  fi
+  # The other side of the updates: the controller of cert-manager reaches the
+  # PowerDNS server on 5353, beside the resolvers of its self-check on 53.
+  if [ -e "$chart/templates/allow/cert-manager.yaml" ]; then
+    if ! render "$chart" "$w/challenge.yaml" --skip-tests --set 'enforcedNamespaces={cert-manager}'; then
+      echo "R4: the render of cert-manager failed: $(tr '\n' ' ' < "$w/challenge.yaml.err" | cut -c1-200)"
+      bad=1
+    else
+      object "$w/challenge.yaml" allow-cert-manager "$w/solver-obj.yaml"
+      podspec "$w/solver-obj.yaml" '        app.kubernetes.io/component: controller' "$w/solver-pod.yaml"
+      sed -n '/^      - toEndpoints:$/,$p' "$w/solver-pod.yaml" > "$w/solver-egress.yaml"
+      if ! cmp -s "$w/solver-egress.yaml" "$TMP/expected-solver-out.yaml"; then
+        echo "R4: the egress of the cert-manager controller to PowerDNS is not exactly that of expected-solver-out.yaml"
+        bad=1
+      fi
+    fi
+  fi
   # The frame renderer of guacamole (ACC-205): in, the access controller as
   # its one endpoint on 8090; out, the S3 gateway of seaweedfs on 8333, which
   # admits that one pod of guacamole and not the namespace.
@@ -701,9 +898,11 @@ check_chart() {
     fi
   fi
   # The two controllers of machine-ops: each, chosen by its own labels, is let
-  # out to the OpenBao server on 8200 (INF-460), and the inventory controller
+  # out to the OpenBao server on 8200 and 8202 (INF-460, SEC-330), and the inventory controller
   # alone besides to the migration controller of catalyst-infra on 8080, for a
-  # source of type hypervisor (INF-930); the namespace's own rules, which every
+  # source of type hypervisor (INF-930), and the operations controller alone
+  # besides to the bus of nats-system on 4222, for the phases of the migrated
+  # machines (INF-495); the namespace's own rules, which every
   # pod of it holds, name neither. Each rule is judged as a pair: its peer's
   # namespace with its ports.
   if [ -e "$chart/templates/allow/machine-ops.yaml" ]; then
@@ -714,8 +913,8 @@ check_chart() {
       object "$w/mops.yaml" allow-machine-ops "$w/mops-obj.yaml"
       for flag in operations inventory; do
         podspec "$w/mops-obj.yaml" "        app.kubernetes.io/component: $flag" "$w/mops-$flag.yaml"
-        want='openbao "8200" '
-        [ "$flag" = inventory ] && want='catalyst-infra "8080" openbao "8200" '
+        want='nats-system "4222" openbao "8200""8202" '
+        [ "$flag" = inventory ] && want='catalyst-infra "8080" openbao "8200""8202" '
         if ! grep -q -x -F '        app.kubernetes.io/name: bp-machine-operations' "$w/mops-$flag.yaml" \
           || [ "$(peerports "$w/mops-$flag.yaml")" != "$want" ] \
           || ! grep -q -x -F '            app.kubernetes.io/name: openbao' "$w/mops-$flag.yaml" \
@@ -731,17 +930,18 @@ check_chart() {
       fi
       sed -n '/^spec:$/,/^specs:$/p' "$w/mops-obj.yaml" > "$w/mops-ns.yaml"
       if [ "$(grep -c -x -F '  - endpointSelector:' "$w/mops-obj.yaml")" != 2 ] \
-        || [ ! -s "$w/mops-ns.yaml" ] || grep -q -F -e 'openbao' -e 'catalyst-infra' "$w/mops-ns.yaml" \
+        || [ ! -s "$w/mops-ns.yaml" ] || grep -q -F -e 'openbao' -e 'catalyst-infra' -e 'nats-system' "$w/mops-ns.yaml" \
         || [ "$(grep -c -F 'io.kubernetes.pod.namespace: openbao' "$w/mops-obj.yaml")" != 2 ] \
-        || [ "$(grep -c -F 'port: "8080"' "$w/mops-obj.yaml")" != 1 ]; then
-        echo "R4: machine-ops lets another pod than its two controllers out to OpenBao, or another than the inventory controller out on 8080"
+        || [ "$(grep -c -F 'port: "8080"' "$w/mops-obj.yaml")" != 1 ] \
+        || [ "$(grep -c -F 'io.kubernetes.pod.namespace: nats-system' "$w/mops-obj.yaml")" != 1 ]; then
+        echo "R4: machine-ops lets another pod than its two controllers out to OpenBao, another than the inventory controller out on 8080, or another than the operations controller out to the bus"
         bad=1
       fi
     fi
   fi
   # OpenBao's own rules, once openbao is under default deny, admit machine-ops
-  # on 8200 alone (INF-460): one ingress rule names the namespace, and that
-  # rule's only port is 8200.
+  # on 8200 and 8202 alone (INF-460, SEC-330): one ingress rule names the
+  # namespace, and that rule's only ports are 8200 and 8202.
   if [ -e "$chart/templates/allow/openbao.yaml" ]; then
     if ! render "$chart" "$w/bao.yaml" --skip-tests --set 'enforcedNamespaces={openbao}'; then
       echo "R4: the render of openbao failed: $(tr '\n' ' ' < "$w/bao.yaml.err" | cut -c1-200)"
@@ -764,8 +964,69 @@ check_chart() {
         END { flush() }
       ' "$w/bao-obj.yaml" > "$w/bao-in.txt"
       if [ "$(grep -c -F ' machine-ops ' "$w/bao-in.txt")" != 1 ] \
-        || ! grep -F ' machine-ops ' "$w/bao-in.txt" | grep -q '^"8200" '; then
-        echo "R4: openbao does not admit machine-ops on 8200 alone, in exactly one rule: $(tr '\n' '|' < "$w/bao-in.txt" | cut -c1-300)"
+        || ! grep -F ' machine-ops ' "$w/bao-in.txt" | grep '^"8200""8202" ' >/dev/null; then
+        echo "R4: openbao does not admit machine-ops on 8200 and 8202 alone, in exactly one rule: $(tr '\n' '|' < "$w/bao-in.txt" | cut -c1-300)"
+        bad=1
+      fi
+    fi
+  fi
+  # The bus's own rules, once nats-system is under default deny, admit of
+  # machine-ops the operations controller alone, chosen by its labels, on 4222
+  # alone (INF-495): one peer names the namespace, with exactly those labels,
+  # in a rule whose only port is 4222.
+  if [ -e "$chart/templates/allow/nats-system.yaml" ]; then
+    if ! render "$chart" "$w/nats.yaml" --skip-tests --set 'enforcedNamespaces={nats-system}'; then
+      echo "R4: the render of nats-system failed: $(tr '\n' ' ' < "$w/nats.yaml.err" | cut -c1-200)"
+      bad=1
+    else
+      object "$w/nats.yaml" allow-nats-system "$w/nats-obj.yaml"
+      # One line per peer of an ingress rule of the namespace's own rules: the
+      # rule's ports, then the peer's labels.
+      awk '
+        function flush() {
+          for (i = 1; i <= n; i++) print (port == "" ? "-" : port) peer[i]
+          n = 0; port = ""
+        }
+        /^spec:$/ { inspec = 1; next }
+        /^[a-z]/ { flush(); inspec = 0; ining = 0 }
+        inspec && /^  [a-z]/ { flush(); ining = ($0 == "  ingress:"); next }
+        ining && /^    - / { flush() }
+        ining && /^ *- matchLabels:$/ { n++; peer[n] = ""; next }
+        ining && n && /^ +[a-z0-9-]+\.[a-z0-9.\/-]+: / { peer[n] = peer[n] " " $1 $2 }
+        ining && /^ *- port: / { port = port $3 }
+        END { flush() }
+      ' "$w/nats-obj.yaml" > "$w/nats-in.txt"
+      if [ "$(grep -c -F 'io.kubernetes.pod.namespace:machine-ops' "$w/nats-in.txt")" != 1 ] \
+        || ! grep -q -x -F '"4222" app.kubernetes.io/component:operations app.kubernetes.io/name:bp-machine-operations io.kubernetes.pod.namespace:machine-ops' "$w/nats-in.txt"; then
+        echo "R4: nats-system does not admit the operations controller of machine-ops alone on 4222 alone: $(tr '\n' '|' < "$w/nats-in.txt" | cut -c1-300)"
+        bad=1
+      fi
+    fi
+  fi
+  # The init step falcoctl-artifact-install of every falco pod fetches the
+  # rules and the plugin and verifies their signatures before it ends. One host
+  # short, and the pod waits in that step for ever: without the Sigstore mirror
+  # it stops at "error updating to TUF remote mirror".
+  if [ -e "$chart/templates/allow/falco.yaml" ]; then
+    if ! render "$chart" "$w/falco.yaml" --skip-tests --set 'enforcedNamespaces={falco}'; then
+      echo "R4: the render of falco failed: $(tr '\n' ' ' < "$w/falco.yaml.err" | cut -c1-200)"
+      bad=1
+    else
+      object "$w/falco.yaml" allow-falco "$w/falco-obj.yaml"
+      # One line per name of a rule by name, with the ports of that rule.
+      awk '
+        function flush() {
+          for (i = 1; i <= n; i++) print name[i] port
+          n = 0; port = ""; byname = 0
+        }
+        /^ *- to(FQDNs|Endpoints|Entities|CIDR|CIDRSet):/ { flush(); byname = /toFQDNs/; next }
+        byname && /match(Name|Pattern): / { v = $NF; gsub(/"/, "", v); name[++n] = v; next }
+        byname && /^ *- port: / { port = port " " $3 }
+        END { flush() }
+      ' "$w/falco-obj.yaml" | LC_ALL=C sort > "$w/falco-names.txt"
+      printf '%s "443"\n' falcosecurity.github.io ghcr.io pkg-containers.githubusercontent.com tuf-repo-cdn.sigstore.dev > "$w/falco-want.txt"
+      if ! cmp -s "$w/falco-names.txt" "$w/falco-want.txt"; then
+        echo "R4: falco is not let out by name to exactly the index, the registry, its blob host and the Sigstore mirror on 443: $(tr '\n' '|' < "$w/falco-names.txt" | cut -c1-300)"
         bad=1
       fi
     fi
@@ -775,14 +1036,14 @@ check_chart() {
   mkdir -p "$w/dummy/templates/allow"
   cp "$TMP/net-dummy.yaml" "$w/dummy/templates/allow/net-dummy.yaml"
   if ! render "$w/dummy" "$w/dummy-default.yaml" --skip-tests || ! cmp -s "$w/dummy-default.yaml" "$TMP/expected.yaml"; then
-    echo "R4: with an allow file, the default render is not exactly the object baseline-deny-metadata"
+    echo "R4: with an allow file, the default render is not exactly the objects baseline-deny-metadata and baseline-hubble-relay"
     bad=1
   fi
   if ! render "$w/dummy" "$w/dummy-other.yaml" --skip-tests --set 'enforcedNamespaces={net-other}'; then
     echo "R4: the render of the dummy with enforcedNamespaces={net-other} failed: $(cat "$w/dummy-other.yaml.err")"
     return 1
   fi
-  if [ "$(names "$w/dummy-other.yaml")" != "baseline-default-deny baseline-deny-metadata" ]; then
+  if [ "$(names "$w/dummy-other.yaml")" != "baseline-default-deny baseline-deny-metadata baseline-hubble-relay" ]; then
     echo "R4: the dummy allow file renders while net-dummy is not enforced: $(names "$w/dummy-other.yaml")"
     bad=1
   fi
@@ -790,7 +1051,7 @@ check_chart() {
     echo "R4: the render of the dummy with net-dummy enforced failed: $(cat "$w/dummy-own.yaml.err")"
     return 1
   fi
-  if [ "$(names "$w/dummy-own.yaml")" != "allow-net-dummy baseline-default-deny baseline-deny-metadata" ]; then
+  if [ "$(names "$w/dummy-own.yaml")" != "allow-net-dummy baseline-default-deny baseline-deny-metadata baseline-hubble-relay" ]; then
     echo "R4: the dummy allow file does not render exactly allow-net-dummy while net-dummy is enforced: $(names "$w/dummy-own.yaml")"
     bad=1
   fi
@@ -829,7 +1090,7 @@ check_chart() {
     if ! render "$w/dummy" "$w/accepted-$name.yaml" --skip-tests --set 'enforcedNamespaces={net-dummy}'; then
       echo "R5: the accepted rule of the case $name does not render: $(tr '\n' ' ' < "$w/accepted-$name.yaml.err" | cut -c1-200)"
       bad=1
-    elif [ "$(names "$w/accepted-$name.yaml")" != "allow-net-dummy baseline-default-deny baseline-deny-metadata" ]; then
+    elif [ "$(names "$w/accepted-$name.yaml")" != "allow-net-dummy baseline-default-deny baseline-deny-metadata baseline-hubble-relay" ]; then
       echo "R5: the accepted rule of the case $name renders: $(names "$w/accepted-$name.yaml")"
       bad=1
     fi
@@ -916,12 +1177,17 @@ mutant() {
 }
 
 D=templates/baseline-deny-metadata.yaml
+P=templates/baseline-hubble-relay.yaml
 B=templates/baseline-default-deny.yaml
 H=templates/allow/_helpers.tpl
 mutant address        R1 "$D" 's|169\.254\.169\.254/32|169.254.0.0/16|'
 mutant default-deny   R1 "$D" 's|^    egress: false$|    egress: true|'
 mutant selector       R1 "$D" 's|operator: NotIn|operator: In|'
 mutant enforced-value R1 values.yaml 's|^enforcedNamespaces: \[\]$|enforcedNamespaces: [default]|'
+mutant relay-peer     R1 "$P" 's|k8s-app: hubble-ui$|k8s-app: hubble-other|'
+mutant relay-open     R1 "$P" 's|^    ingress: true$|    ingress: false|'
+mutant relay-no-deny  R1 "$P" 's|operator: NotIn|operator: Exists|'
+mutant relay-ungated  R2 "$P" 's|^{{- if \.Values\.enabled }}$|{{- if true }}|'
 mutant deny-ungated   R2 "$D" 's|^{{- if \.Values\.enabled }}$|{{- if true }}|'
 mutant test-ungated   R2 templates/tests/function-test.yaml 's|^{{- if \.Values\.enabled }}$|{{- if true }}|'
 mutant base-ungated   R2 "$B" 's|^{{- if \.Values\.enabled }}$|{{- if true }}|'
@@ -961,9 +1227,9 @@ mutant drv-ungated    R4 "$C" 's|{{- if and \$root\.Values\.enabled (has \$d\.na
 mutant drv-no-kubelet R4 "$C" 's|^  - fromEntities: \[host\]$|  - fromEntities: [ingress]|'
 mutant drv-twice-ok   R6 "$C" 's|{{- if hasKey \$seen \$d\.namespace }}|{{- if false }}|'
 
-if [ "$mutants" != "41" ]; then
-  echo "FAIL: self-test ran $mutants changed copies, expected 41." >&2
+if [ "$mutants" != "45" ]; then
+  echo "FAIL: self-test ran $mutants changed copies, expected 45." >&2
   exit 1
 fi
-echo "  PASS: self-test, 41 changed copies of the chart each fail their rule"
+echo "  PASS: self-test, 45 changed copies of the chart each fail their rule"
 echo "[render] all green."

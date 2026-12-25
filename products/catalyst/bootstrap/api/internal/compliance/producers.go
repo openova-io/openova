@@ -497,6 +497,7 @@ type clusterRow struct {
 	Exemptions     []exemptionRow    `json:"exemptions"` // null unless the region is delivered
 	BreakGlass     BreakGlassAnswer  `json:"breakGlass"` // the uses of the console's break-glass write (CMP-152)
 	Access         AccessAnswer      `json:"access"`     // the access signals, shown and never scored (CMP-155)
+	Secrets        SecretsAnswer     `json:"secrets"`    // the secrets signals, shown and never scored (CMP-154)
 }
 
 // clusterRows is route R18 for the regions, and the instant, per region, at
@@ -506,7 +507,7 @@ func (rm *ReadModel) clusterRows(regions []string, now time.Time) ([]clusterRow,
 	for _, c := range regions {
 		sync, held := rm.sync(c)
 		wakes[c] = time.Time{}
-		row := clusterRow{RegionAnswer: rm.Region(c), LockReason: ReasonLockNotPublished, Conformance: rm.conformance(c, sync, held), Access: rm.access(c, sync, held, now)}
+		row := clusterRow{RegionAnswer: rm.Region(c), LockReason: ReasonLockNotPublished, Conformance: rm.conformance(c, sync, held), Access: rm.access(c, sync, held, now), Secrets: rm.secrets(c, sync, held, now)}
 		for _, p := range Producers {
 			pr := p.answer(rm.facts(p, c, sync, held), now)
 			row.Producers = append(row.Producers, pr)
@@ -529,11 +530,11 @@ func (rm *ReadModel) clusterRows(regions []string, now time.Time) ([]clusterRow,
 // R18 GET /clusters: every region of the Sovereign with the answer of its
 // findings, its five producers, the lock violations (not known: no count is
 // published in the cluster), the group "Platform conformance" and the
-// exemptions of its model, its access signals (CMP-155), and the break-glass
-// uses of each region, with those whose region is not known beside them
-// (CMP-152). It sets the stream to send a frame of kind producer when a
-// producer that reports now turns stale, and drops the instant of a region
-// where none reports.
+// exemptions of its model, its access signals (CMP-155), its secrets signals
+// (CMP-154), and the break-glass uses of each region, with those whose region
+// is not known beside them (CMP-152). It sets the stream to send a frame of
+// kind producer when a producer that reports now turns stale, and drops the
+// instant of a region where none reports.
 func (d Deps) clusters(w http.ResponseWriter, r *http.Request) {
 	t, ok := d.target(w, r)
 	if !ok {

@@ -59,12 +59,17 @@ spec:
     kind: OCIRepository
     name: catalog
   wait: false
-  # SOV-130: reads sovereign-variables like the Kustomizations above. The
-  # providers tree names no variable today, so nothing in it changes.
+  # SOV-130: reads sovereign-variables like the Kustomizations above.
   postBuild:
     substituteFrom:
       - kind: ConfigMap
         name: sovereign-variables
+      # SEC-330: the address of OpenBao and the CA file at the listener stage,
+      # for the engine pod of provider-opentofu; written by bp-openbao
+      # (platform/openbao/chart/templates/client-vars.yaml). Not optional: the
+      # tree waits for bp-openbao rather than lose the address.
+      - kind: ConfigMap
+        name: openbao-client-vars
       # SOV-510: the version of the kit artifact (RELEASE_RUNNING_VERSION,
       # GITOPS_REVISION), which the kit itself writes; absent until it is applied.
       - kind: ConfigMap
@@ -73,7 +78,7 @@ spec:
   # #4600 — NO XPKG_REGISTRY postBuild substitution on ANY cloud.
   # provider-opentofu pulls DIRECTLY from xpkg.upbound.io (the manifest's
   # XPKG_REGISTRY := xpkg.upbound.io default) on Hetzner AND Huawei.
-  # The former Huawei-only `harbor.openova.io/proxy-xpkg` substitution
+  # The former Huawei-only `proxy-xpkg` substitution of the mother registry
   # (#4488/#4491/#4542) was an ARTIFICIAL bastion-Harbor tether whose
   # `proxy-xpkg` project never existed → 401 → provider-opentofu
   # Installed=False → adoption seam inert. Its "poisoned NAT" premise is

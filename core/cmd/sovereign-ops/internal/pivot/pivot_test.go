@@ -174,8 +174,8 @@ func TestBaseKeepsSecretsInTheStore(t *testing.T) {
 	}
 	// Each reader path holds the own key's value, in both regions, and no more.
 	want := map[string]string{
-		cloudvalues.ReaderPath("velero/velero-objectstorage-credentials"): ownKeyFix["access_key"],
-		cloudvalues.ReaderPath("velero/s3-secret-key"):                    ownKeyFix["secret_key"],
+		cloudvalues.ReaderPath("cluster-autoscaler/cloud-credential"): ownKeyFix["access_key"],
+		cloudvalues.ReaderPath("machine-ops/cloud-credential"):        ownKeyFix["secret_key"],
 	}
 	if len(first.peer) != len(want) {
 		t.Errorf("the peer region holds %d values, want %d: %v", len(first.peer), len(want), first.peer)
@@ -533,10 +533,10 @@ func TestFlags(t *testing.T) {
 	cfg := config{}
 	fs, tofu, identity := flags(&cfg, &bytes.Buffer{})
 	must(t, fs.Parse(nil))
-	want := config{statusName: "self-sovereign-cutover-status", workdir: "/work", baoAddr: "http://openbao.openbao.svc.cluster.local:8200",
-		baoRole: "sovereign-ops", jwtFile: "/var/run/secrets/openbao/token", bucketCreds: "/var/run/secrets/openova/object-storage",
+	want := config{statusName: "self-sovereign-cutover-status", workdir: "/work", baoAddr: "https://openbao.openbao.svc.cluster.local:8202",
+		caFile: "/etc/openbao-listener-ca/ca.crt", peerCAFile: "/etc/openbao-listener-peer-ca/ca.crt", baoRole: "sovereign-ops", jwtFile: "/var/run/secrets/openbao/token", bucketCreds: "/var/run/secrets/openova/object-storage",
 		bootstrapCreds: "/var/run/secrets/openova/bootstrap-credential", gitURL: "http://gitea-http.gitea.svc.cluster.local:3000",
-		repo: "openova/sovereign-regions", gitTokenSecret: "catalyst-system/catalyst-gitea-token/token"}
+		repo: "openova/sovereign-regions", gitTokenSecret: "catalyst-system/catalyst-gitea-token/token", kubeconfigDir: "/secondary-kubeconfigs"}
 	if cfg != want || *tofu != "tofu" || *identity != "provider-identity" {
 		t.Errorf("defaults %+v %s %s, want %+v", cfg, *tofu, *identity, want)
 	}

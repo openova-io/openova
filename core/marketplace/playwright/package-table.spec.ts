@@ -399,8 +399,10 @@ test.describe('review and checkout carry the package and its add-ons (#6971)', (
     await page.route('**/api/auth/me', (route) =>
       route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ user: { id: 'user-1', email: 'demo@example.com', name: 'Demo User' } }) }),
     )
+    // Billing settles an order from credit only, so the customer holds enough
+    // credit for the order: with less, Purchase stays disabled.
     await page.route('**/api/billing/balance', (route) =>
-      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ credit_baisa: 0, entries: [] }) }),
+      route.fulfill({ status: 200, contentType: 'application/json', body: JSON.stringify({ credit_baisa: 100000, entries: [] }) }),
     )
     await page.addInitScript(() => {
       try {

@@ -91,7 +91,13 @@ or `unit`.
   C5) and names the repository `openova/provider-pack` in the region's own Git
   server. `GITOPS_REVISION` is the tag `v<release>` in the ConfigMap
   `flux-system/sovereign-release`. That repository is filled from the pack
-  artifact by the closure copy of area SOV (SOV-230), and by nothing else.
+  artifact by the closure copy of area SOV (SOV-230), and by nothing else: the
+  CronJob `catalyst/pack-push` of the writer region runs `sovereign-ops
+  pack-push`, which pushes the provider packs of the running release, a
+  candidate too, as the tag `GITOPS_REVISION` when the tag is absent, each
+  under `infra/providers/<pack>`, the path the module source names. It reads
+  the packs from the registry `SOVEREIGN_CONSUME` names, so the repository is
+  filled before the cutover too.
   The first package that commits a remote module (CLD-174) depends on SOV-230.
 - `spec.providerConfigRef: {kind: ClusterProviderConfig, name: cloud}`.
 - External name: `<namespace>-<resource name>`; `sovereign-base` for the base.
@@ -126,6 +132,12 @@ exists.
 - The join token of a node pool is not a fact: it is Secret
   `catalyst-infra/k3s-join`, key `token`, which first boot writes in every
   region from that region's agent token.
+- A unit Workspace of the migration controller in `vm-migration-system` reads
+  the pack's variable files there, as copies the migration controller keeps
+  equal to the ConfigMaps of `catalyst-infra` they name (the facts, the base
+  inputs and the access document). It reads each source by name and writes
+  only in its own namespace. It never copies a Secret: a variable file of a
+  Secret stops the controller at start.
 - Until the base Workspace exists, that ConfigMap is applied by the same
   post-hand-over step that applies adoption claims today. After that the
   hand-over writes it.
@@ -208,8 +220,8 @@ impossible.
   `infra/providers/<pack>/tofu-providers.txt`: the versions its lock file
   pins. `go run ./cmd/tofu-providers check` (in `tools/guards`) fails when a
   version a module requires, a lock file pins or a pack names is not listed.
-  The workflow `mirror-tofu-providers` publishes every listed package at the
-  origin before the change that lists it merges, and fails when a digest
+  On main, the workflow `mirror-tofu-providers` publishes every listed package
+  that is absent at the origin (a pull request only checks), and fails when a digest
   differs from the list.
 
 ## Packages

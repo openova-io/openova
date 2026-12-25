@@ -2,6 +2,7 @@ package providers
 
 import (
 	"regexp"
+	"strings"
 	"testing"
 )
 
@@ -19,6 +20,8 @@ func TestNodePoolLimitsAcceptsFlavor(t *testing.T) {
 		{"list wins over the pattern", NodePoolLimits{Flavors: []string{"small"}, FlavorPattern: dotted}, "a.b", false},
 		{"matches the pattern", NodePoolLimits{FlavorPattern: dotted}, "a.b", true},
 		{"misses the pattern", NodePoolLimits{FlavorPattern: dotted}, "ab", false},
+		{"as long as the definition admits", NodePoolLimits{FlavorPattern: dotted}, "a." + strings.Repeat("b", MaxNodePoolFlavorLength-2), true},
+		{"longer than the definition admits", NodePoolLimits{FlavorPattern: dotted}, "a." + strings.Repeat("b", MaxNodePoolFlavorLength-1), false},
 		{"neither list nor pattern", NodePoolLimits{}, "small", false},
 	} {
 		if got := c.limits.AcceptsFlavor(c.flavor); got != c.want {

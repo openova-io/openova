@@ -226,11 +226,39 @@ func rooted(addr string) string {
 var (
 	sharedSpace = netip.MustParsePrefix("100.64.0.0/10") // carrier-grade NAT
 	thisNetwork = netip.MustParsePrefix("0.0.0.0/8")
+	// An address of these two prefixes carries an IPv4 address that a translator or a relay then
+	// connects to, so the rule applies to the IPv4 address it carries.
+	nat64     = netip.MustParsePrefix("64:ff9b::/96") // the well-known NAT64 prefix, RFC 6052
+	sixToFour = netip.MustParsePrefix("2002::/16")    // 6to4, RFC 3056
+	// localNAT64 is the NAT64 prefix for local use, RFC 8215. Its translator may use it at any
+	// length RFC 6052 allows, and the length moves the IPv4 address it carries, so no one reading
+	// of the address is safe: it is refused whole. The registry of special addresses marks it as
+	// not reachable globally.
+	localNAT64 = netip.MustParsePrefix("64:ff9b:1::/48")
 )
+
+// carried returns the IPv4 address that ip of the NAT64 or the 6to4 prefix carries and the name
+// of its prefix; the name is "" for any other address.
+func carried(ip netip.Addr) (netip.Addr, string) {
+	b := ip.As16()
+	switch {
+	case nat64.Contains(ip):
+		return netip.AddrFrom4([4]byte(b[12:16])), "NAT64"
+	case sixToFour.Contains(ip):
+		return netip.AddrFrom4([4]byte(b[2:6])), "6to4"
+	}
+	return netip.Addr{}, ""
+}
 
 // refused returns why the relay never connects to ip, or "".
 func refused(ip netip.Addr) string {
-	ip = ip.Unmap()
+	ip = ip.Unmap().WithZone("")
+	if v4, prefix := carried(ip); prefix != "" {
+		if why := refused(v4); why != "" {
+			return why + " in a " + prefix + " address"
+		}
+		return ""
+	}
 	switch {
 	case ip.IsUnspecified():
 		return "an unspecified address"
@@ -246,6 +274,8 @@ func refused(ip netip.Addr) string {
 		return "a shared address"
 	case thisNetwork.Contains(ip):
 		return "an address of this network"
+	case localNAT64.Contains(ip):
+		return "a local-use NAT64 address"
 	case !ip.IsGlobalUnicast():
 		return "an address that is not global"
 	}

@@ -1,0 +1,66 @@
+# Slot 55e: the cloud controller of an AWS region (bp-aws-cloud-controller,
+# the upstream AWS cloud controller manager). The variables folder of the AWS
+# provider pack (clusters/_template/providers/aws/variables) applies this
+# release and its source part 55e-bp-aws-cloud-controller-source.yaml in front
+# of the kit; the kit lists neither, so the first and second cloud never
+# render it.
+#
+# The node controller and the route controller run (--controllers=
+# cloud-node,route); the service controller never starts, so no cloud load
+# balancer is created for a Service. The route controller writes each node's
+# pod range into the region's public route table (the pack tags it
+# kubernetes.io/cluster/<id>), so the control plane reaches pods on workers in
+# another zone. It owns only the routes inside --cluster-cidr, the region's
+# own pod range REGION_POD_CIDR that the pack substitutes, never the supernet
+# of every region. The values set the whole argument list (Helm replaces a
+# list), so they hold with the published chart. The controller calls the
+# cloud with the node's instance profile (infra/providers/aws/iam.tf); no key
+# is stored.
+#
+# The pack writes REGION_POD_CIDR and REGION_CLOUD_ROUTES="true" together into
+# the values of the region's first boot, beside the cluster tag on the
+# machines and the table. A region whose first boot predates them has neither
+# key: the route controller is then off (--configure-cloud-routes=false, the
+# controller manager never reads the empty --cluster-cidr) and the node
+# controller runs as before. --allow-untagged-cloud=true keeps that node
+# controller running on machines without the cluster tag; on a tagged machine
+# the controller takes its cluster id from the tag and the option is not read.
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-aws-cloud-controller
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "55e"
+    catalyst.openova.io/ring: provider
+spec:
+  interval: 15m
+  releaseName: aws-cloud-controller
+  targetNamespace: kube-system
+  install:
+    timeout: 15m
+    remediation:
+      retries: -1
+  upgrade:
+    timeout: 15m
+    remediation:
+      retries: 3
+  chart:
+    spec:
+      chart: bp-aws-cloud-controller
+      version: 1.0.2
+      sourceRef:
+        kind: HelmRepository
+        name: bp-aws-cloud-controller
+        namespace: flux-system
+  values:
+    enabled: true
+    aws-cloud-controller-manager:
+      args:
+        - --v=2
+        - --cloud-provider=aws
+        - --allow-untagged-cloud=true
+        - --controllers=cloud-node,route
+        - --configure-cloud-routes=${REGION_CLOUD_ROUTES:=false}
+        - --cluster-cidr=${REGION_POD_CIDR:=}

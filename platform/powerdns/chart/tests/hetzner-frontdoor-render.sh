@@ -32,6 +32,18 @@
 #   5. §854 hard guard: anycast.serviceType=NodePort FAILS the render (the
 #      template's explicit `fail`), so a NodePort can never be reintroduced by
 #      an overlay value.
+#   6. EDGE POOL (NET-186; the kit sets dnsdist.edgeNodesOnly where the
+#      gateway runs on the edge node pool, and turns the anycast VIP off with
+#      the LB-IPAM pool): the hostPort DaemonSet selects
+#      catalyst.openova.io/node-role=edge, keeps the tolerate-all and both
+#      hostPort:53 ports; Hetzner (hostPortMode alone) carries no nodeSelector;
+#      edgeNodesOnly without hostPortMode leaves the Deployment unchanged.
+#   7. THE MOVE to the edge balancer: host port on, edge off, so the DaemonSet
+#      runs on every node.
+#   8. ITS PLACE: a pod bound to one node cannot go elsewhere when that node is
+#      full, so every host-port form carries priorityClassName
+#      system-node-critical and the scheduler preempts ordinary pods for it.
+#      The Deployment, which can run on any node, carries no class.
 
 set -euo pipefail
 
@@ -153,5 +165,80 @@ if "$helm" template smoke "$chart_dir" --set anycast.serviceType=NodePort \
   exit 1
 fi
 echo "[bp-powerdns] Case 5: PASS"
+
+# ── Case 6: edge-pool front door (NET-186) — edgeNodesOnly narrows the
+#    DaemonSet to the edge nodes; Hetzner (hostPortMode alone) stays on every
+#    node; edgeNodesOnly without hostPortMode changes nothing ──
+echo "[bp-powerdns] Case 6: edgeNodesOnly=true => nodeSelector node-role=edge on the hostPort DaemonSet only"
+edge_dnsdist=$("$helm" template smoke "$chart_dir" --set dnsdist.hostPortMode=true \
+               --set dnsdist.edgeNodesOnly=true --show-only templates/dnsdist.yaml 2>&1)
+if ! grep -qE '^kind: DaemonSet$' <<<"$edge_dnsdist"; then
+  echo "FAIL: hostPortMode=true + edgeNodesOnly=true must still produce a dnsdist DaemonSet"
+  exit 1
+fi
+edge_sel=$(grep -A1 -E '^ *nodeSelector:$' <<<"$edge_dnsdist" | grep -cE '^ *catalyst\.openova\.io/node-role: edge$' || true)
+if [ "$edge_sel" -ne 1 ]; then
+  echo "FAIL: edgeNodesOnly=true must select catalyst.openova.io/node-role: edge (got $edge_sel)"
+  echo "$edge_dnsdist" | grep -A2 -E 'nodeSelector' || true
+  exit 1
+fi
+if ! grep -qE '^ *- operator: Exists$' <<<"$edge_dnsdist"; then
+  echo "FAIL: the edge DaemonSet must tolerate all taints (the edge pool is tainted catalyst.openova.io/edge)"
+  exit 1
+fi
+if [ "$(echo "$edge_dnsdist" | grep -cE '^ *hostPort: 53([^0-9]|$)' || true)" -ne 2 ]; then
+  echo "FAIL: the edge DaemonSet must keep hostPort:53 on BOTH the UDP and TCP ports"
+  exit 1
+fi
+if grep -qE 'nodeSelector:' <<<"$hz_dnsdist"; then
+  echo "FAIL: hostPortMode=true alone (Hetzner) must not narrow the DaemonSet — the LB targets every node"
+  exit 1
+fi
+dep_edge=$("$helm" template smoke "$chart_dir" --set dnsdist.edgeNodesOnly=true \
+           --show-only templates/dnsdist.yaml 2>&1)
+if ! grep -qE '^kind: Deployment$' <<<"$dep_edge" || grep -qE 'nodeSelector:' <<<"$dep_edge"; then
+  echo "FAIL: edgeNodesOnly=true without hostPortMode must leave the Deployment unchanged (no nodeSelector)"
+  exit 1
+fi
+echo "[bp-powerdns] Case 6: PASS"
+
+# ── Case 7: the move to the edge balancer (NET-186) — host port on, edge
+#    off (the kit's POWERDNS_DNSDIST_EDGE_ONLY=false of an installed Huawei
+#    Sovereign): the DaemonSet carries no selector and tolerates every taint,
+#    so it runs on the control-plane AND the edge nodes and both paths answer ──
+echo "[bp-powerdns] Case 7: hostPortMode=true, edgeNodesOnly=false => DaemonSet on every node (control plane and edge)"
+move_dnsdist=$("$helm" template smoke "$chart_dir" --set dnsdist.hostPortMode=true \
+               --set dnsdist.edgeNodesOnly=false --show-only templates/dnsdist.yaml 2>&1)
+if ! grep -qE '^kind: DaemonSet$' <<<"$move_dnsdist"; then
+  echo "FAIL: hostPortMode=true + edgeNodesOnly=false must produce a dnsdist DaemonSet"
+  exit 1
+fi
+if grep -qE 'nodeSelector:|nodeAffinity:' <<<"$move_dnsdist"; then
+  echo "FAIL: edgeNodesOnly=false must not narrow the DaemonSet — during the move the control-plane nodes answer on 53 too"
+  exit 1
+fi
+if ! grep -qE '^ *- operator: Exists$' <<<"$move_dnsdist"; then
+  echo "FAIL: the DaemonSet must tolerate every taint (control-plane and edge taints) during the move"
+  exit 1
+fi
+if [ "$(echo "$move_dnsdist" | grep -cE '^ *hostPort: 53([^0-9]|$)' || true)" -ne 2 ]; then
+  echo "FAIL: the DaemonSet must keep hostPort:53 on BOTH the UDP and TCP ports during the move"
+  exit 1
+fi
+echo "[bp-powerdns] Case 7: PASS"
+
+# ── Case 8: the host-port front takes its place on a full node ──
+echo "[bp-powerdns] Case 8: every host-port form carries system-node-critical, the Deployment carries no class"
+for form in hz_dnsdist edge_dnsdist move_dnsdist; do
+  if [ "$(grep -cE '^      priorityClassName: system-node-critical$' <<<"${!form}" || true)" -ne 1 ]; then
+    echo "FAIL: $form: the host-port DaemonSet must carry priorityClassName: system-node-critical, or it stays Pending (Insufficient cpu, no preemption victims) on a node that ordinary pods filled first"
+    exit 1
+  fi
+done
+if grep -qE 'priorityClassName:' <<<"$def_dnsdist$dep_edge"; then
+  echo "FAIL: the dnsdist Deployment is bound to no node and must not carry a node-critical class"
+  exit 1
+fi
+echo "[bp-powerdns] Case 8: PASS"
 
 echo "[bp-powerdns] All Hetzner front-door render-contract cases PASS"

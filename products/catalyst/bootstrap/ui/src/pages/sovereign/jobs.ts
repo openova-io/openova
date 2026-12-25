@@ -175,12 +175,12 @@ export function deriveJobs(
   }
   const TOFU_ORDER = ['tofu-init', 'tofu-plan', 'tofu-apply', 'tofu-output'] as const
   for (const phase of TOFU_ORDER) {
-    const evs = tofuByPhase[phase] ?? []
+    const phaseEvents = tofuByPhase[phase] ?? []
     // Sub-steps for tofu-apply: synthesise one row per resource type
     // captured during the run so the operator can track which resource
     // family is currently being created. Synthesised steps come AFTER
     // the raw event log so chronology is preserved.
-    const baseSteps = evs.map((ev, i) => eventToStep(ev, i))
+    const baseSteps = phaseEvents.map((ev, i) => eventToStep(ev, i))
     const synthSteps: JobStep[] = []
     if (phase === 'tofu-apply') {
       for (const family of state.infra.seenResources) {
@@ -199,9 +199,9 @@ export function deriveJobs(
       // implicitly done; if it's failed we cannot tell which sub-phase
       // failed without level=error in the bucket — keep `pending` for
       // sub-phases without their own events.
-      state.infra.status === 'failed' && evs.some((e) => e.level === 'error') ? 'failed' :
+      state.infra.status === 'failed' && phaseEvents.some((e) => e.level === 'error') ? 'failed' :
       state.infra.status === 'done' ? 'succeeded' :
-      evs.length > 0 ? 'running' :
+      phaseEvents.length > 0 ? 'running' :
       'pending'
     out.push({
       id: `infrastructure:${phase}`,

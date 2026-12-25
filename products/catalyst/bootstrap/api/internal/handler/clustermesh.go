@@ -55,8 +55,10 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/meshagents"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/meshidentity"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/meshstatus"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sitetunnel"
 )
 
 // ClusterMeshStatus and PeerStatus are the per-region summary of the mesh
@@ -72,7 +74,7 @@ var clusterMeshAgents = meshagents.Demote
 // regionSlot is a per-region intermediate the orchestrator carries from
 // the kubeconfig resolution to the mesh read.
 type regionSlot struct {
-	key            string               // e.g. "fsn1-1", "hel1-2", "" for primary
+	key            string               // the secondary region's key, "" for primary
 	kubeconfigPath string               // on-disk path to the region's kubeconfig YAML
 	clusterName    string               // Cilium cluster.name for this region
 	clusterID      int                  // Cilium cluster.id (1..255)
@@ -86,7 +88,7 @@ const (
 	clusterMeshPhase       = "clustermesh-progress"
 )
 
-// Level-triggered ClusterMesh reconcile defaults (#3241). hw126
+// Level-triggered ClusterMesh reconcile defaults (#3241). A test Sovereign
 // (c986326a77d391d4) proved a one-shot pass loses the race against the
 // regions coming up: nothing ever re-ran the pass (next trigger =
 // handover), so a healthy cluster stayed partially meshed forever — and
@@ -108,7 +110,7 @@ const (
 	// runAutoEstablishClusterMesh does NOT exit — it keeps re-running the
 	// idempotent establish at this low frequency for as long as the
 	// deployment stays status=ready, so a replica-auth Secret that gets
-	// collaterally deleted from the replica's namespace (hw144: convergence
+	// collaterally deleted from the replica's namespace (live: convergence
 	// churn's gitea/harbor uninstall-remediation loops wiped the freshly
 	// copied shared-pg `<name>-replication`/`-ca` Secrets out of shared-data,
 	// and nothing re-copied because the loop had already exited) is re-copied
@@ -166,8 +168,8 @@ const (
 	// clusterMeshPeerClusterMeshNamesSubstituteKey (#4846, Refs #4656 #4275)
 	// carries the Cilium ClusterMesh cluster.name(s) of the OTHER region(s)
 	// for the region whose bootstrap-kit Kustomization it is stamped onto,
-	// as a YAML flow-sequence string (e.g. `[hw228-me-east-b]` on region-A;
-	// `[hw228-mesh]` on region-B). bp-postgres (16a/16c/16d) + bp-cnpg-pair
+	// as a YAML flow-sequence string (e.g. `[<name>-me-east-b]` on region-A;
+	// `[<name>-mesh]` on region-B). bp-postgres (16a/16c/16d) + bp-cnpg-pair
 	// (16b) consume it as `crossRegionPeerClusters:
 	// ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:-[]}` to render the cross-region DR
 	// CiliumNetworkPolicy that admits the ClusterMesh remote replica by
@@ -175,7 +177,7 @@ const (
 	// ipBlock: a k8s-NetworkPolicy ipBlock matches only a CIDR identity
 	// (assigned solely to NON-endpoint IPs), so a ClusterMesh remote pod — a
 	// KNOWN endpoint with its own pod identity — is `match none` → deny
-	// (proven with cilium-dbg on hw228). It is stamped alongside the
+	// (proven with cilium-dbg on a test Sovereign). It is stamped alongside the
 	// SOVEREIGN_ENABLE_CNPG_PAIR flip below (the crossRegion netpol half only
 	// renders once that gate is on), so the CNP appears exactly when the
 	// cross-region datapath activates; single-region provs never reach this
@@ -213,7 +215,7 @@ const (
 	// `redis.type: internal` gave each region its OWN redis StatefulSet. A
 	// session minted by whichever region handled /c/oidc/callback was invisible
 	// to the other, so `/api/v2.0/users/current` 401'd on every request that
-	// landed on the other region (measured live on hw290 dep 31106b6aa4a7e8e7:
+	// landed on the other region (measured live on dep 31106b6aa4a7e8e7:
 	// region-A 200 + region-B 401 in the SAME second of one page-load).
 	//
 	// Harbor's OTHER two stateful stores are ALREADY anchored in the active
@@ -430,7 +432,7 @@ func setClusterMeshTestDynamicClientFactory(fn clusterMeshDynamicClientFactory) 
 // call site + test relies on. The reconcile loop calls the internal
 // autoEstablishClusterMesh directly so it can also observe whether the
 // #3236 cnpg-pair flip landed (the missing convergence signal that left
-// hw126 partially flipped — see runAutoEstablishClusterMesh).
+// a test Sovereign partially flipped — see runAutoEstablishClusterMesh).
 func (h *Handler) AutoEstablishClusterMesh(ctx context.Context, dep *Deployment) ([]ClusterMeshStatus, error) {
 	statuses, _, err := h.autoEstablishClusterMesh(ctx, dep)
 	return statuses, err
@@ -443,7 +445,7 @@ func (h *Handler) AutoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 // the mesh fully established AND the slot-16b flip fully landed. It is
 // false when the mesh is fully meshed but the flip refused/failed (e.g.
 // the primary postgres hasn't minted its replica-auth Secrets yet — the
-// exact hw126 state), so the reconcile loop keeps retrying instead of
+// exact partially-flipped state), so the reconcile loop keeps retrying instead of
 // declaring victory on mesh-only readiness.
 func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment) ([]ClusterMeshStatus, bool, error) {
 	if dep == nil {
@@ -453,7 +455,7 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 	// Resolve the primary kubeconfig path via the CONVENTIONAL fallback
 	// (#3241): dep.Result.KubeconfigPath carries json `omitempty` and is
 	// lost when a mothership roll / catalyst-api restart persists a
-	// rehydrated record before PutKubeconfig stamped it — the exact hw128
+	// rehydrated record before PutKubeconfig stamped it — the exact live
 	// failure where the primary mesh slot got an empty path → "kubeconfig
 	// path empty" → the secondary never peered → fullyMeshed=0 →
 	// SOVEREIGN_ENABLE_CNPG_PAIR stayed OFF. resolvePrimaryKubeconfigPath
@@ -470,7 +472,8 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 	primaryKubeconfigPath, _ := h.resolvePrimaryKubeconfigPath(dep)
 
 	dep.mu.Lock()
-	regions := append([]provisioner.RegionSpec(nil), dep.Request.Regions...)
+	regions, published := append([]provisioner.RegionSpec(nil), dep.Request.Regions...), dep.Result.RegistryEntries(dep.Request) // the record is read under dep.mu
+	tunnelEntries := sitetunnel.EntriesOf(published)
 	secondaryPaths := make(map[string]string, len(dep.secondaryKubeconfigPaths))
 	for k, v := range dep.secondaryKubeconfigPaths {
 		secondaryPaths[k] = v
@@ -487,32 +490,21 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 		return nil, true, nil
 	}
 
-	slots := h.buildRegionSlots(dep, regions, primaryKubeconfigPath, secondaryPaths)
+	slots := h.buildRegionSlots(dep, regions, published, primaryKubeconfigPath, secondaryPaths)
 	if len(slots) < 2 {
 		h.log.Warn("clustermesh: fewer than 2 reachable regions, skipping",
 			"id", dep.ID,
 			"reachableRegions", len(slots),
 		)
-		// Multi-region request but <2 reachable regions — the mesh cannot
-		// be established, so this is NOT a converged state; the loop's
-		// len(statuses)>=2 guard also rejects it, but report false so the
-		// flip-convergence signal is never misread as success.
+		// <2 reachable regions is NOT converged: report false so the flip-convergence signal is never misread as success.
 		return nil, false, nil
 	}
 
 	h.emitClusterMeshProgress(dep, "info",
 		fmt.Sprintf("ClusterMesh auto-establish: starting fan-out across %d regions", len(slots)))
 
-	// Surface slots that failed during buildRegionSlots (kubeconfig
-	// path empty / unreadable / client-build failure) BEFORE the
-	// fan-out. These slots enter the mesh read with err pre-set — on hw126
-	// (#3241) region-A failed exactly here and produced ZERO events
-	// while region-B reported 0/1 peers; the operator had no way to tell
-	// the region's failure-
-	// source from the stream. G91 lesson: a call whose failure has
-	// domain meaning must never vanish into a server-side log only —
-	// every per-region failure emits a clustermesh-progress warn event
-	// carrying the region key + error string.
+	// Slots that failed in buildRegionSlots are surfaced BEFORE the fan-out as a warn event with region key and
+	// error (#3241: on a test Sovereign region-A failed here with ZERO events; G91: a failure never stays in a server log only).
 	for i := range slots {
 		s := &slots[i]
 		if s.err == nil {
@@ -534,7 +526,7 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 		return h.copySecretAcrossClusters(ctx, src, dst, ns) // no guard: the follower inputs are copied as before
 	},
 		Deliveries: &h.followerDeliveries, CallTimeout: clusterMeshCallTimeout, Log: h.log,
-		Emit: func(level, msg string) { h.emitClusterMeshProgress(dep, level, msg) }}
+		Emit: func(level, msg string) { h.emitClusterMeshProgress(dep, level, msg) }, PrimaryDynamic: func() (dynamic.Interface, error) { return h.clusterMeshDynamicClient(slots[0].kubeconfigPath) }}
 	for i := 1; i < len(slots); i++ {
 		s := &slots[i]
 		inputs.Followers = append(inputs.Followers, crossregion.Follower{Key: s.key, Client: s.clientset,
@@ -542,10 +534,17 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 	}
 	inputs.Run(ctx)
 
-	// The mesh step only reads the mesh (meshstatus.Observe): each region's
-	// Cilium configuration, its peer Secret and its clustermesh-apiserver.
-	// Cilium connects the regions itself; this step writes nothing into
-	// kube-system.
+	// Regions in two provider groups: the site tunnel answers both ways before the mesh is wired (sitetunnel.Wiring).
+	tunnel := sitetunnel.Wiring{Entries: tunnelEntries, Dynamic: h.clusterMeshDynamicClient, Write: patchKustomization, CallTimeout: clusterMeshCallTimeout,
+		Emit: func(level, msg string) { h.emitClusterMeshProgress(dep, level, msg) }}
+	for _, s := range slots {
+		tunnel.Clusters = append(tunnel.Clusters, sitetunnel.Cluster{Key: s.key, Name: s.clusterName, Kubeconfig: s.kubeconfigPath, Core: s.clientset, Err: s.err})
+	}
+	if err := tunnel.Run(ctx); err != nil {
+		return nil, false, err
+	}
+
+	// The mesh step then only reads the mesh (meshstatus.Observe); Cilium connects the regions itself.
 	observed := make([]meshstatus.Region, len(slots))
 	for i, s := range slots {
 		observed[i] = meshstatus.Region{Key: s.key, Client: s.clientset, Err: s.err}
@@ -601,7 +600,7 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 	)
 
 	// ── ClusterMesh-gated cnpg-pair enable (#3236) ──────────────────
-	// 🛑 ANTI-PATTERN GUARD (hw124/#3196): slot 16b (bp-cnpg-pair)
+	// 🛑 ANTI-PATTERN GUARD (#3196): slot 16b (bp-cnpg-pair)
 	// gates on its OWN substitute SOVEREIGN_ENABLE_CNPG_PAIR precisely
 	// because flipping on raw 2-region-ness (SOVEREIGN_ENABLE_HOT_
 	// STANDBY) rendered a replica that could never stream its
@@ -614,7 +613,7 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 	// cnpgPairConverged is true only when the mesh is fully established
 	// AND the slot-16b flip lands on every region. When the mesh is meshed
 	// but the flip refuses (e.g. the primary postgres hasn't minted its
-	// replica-auth Secrets yet — the hw126 22:38 state), this stays false
+	// replica-auth Secrets yet — the live 22:38 state), this stays false
 	// so the reconcile loop keeps retrying instead of stopping on
 	// mesh-only readiness.
 	cnpgPairConverged := false
@@ -635,15 +634,17 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 // substitute value for the region at slots[idx] — a YAML flow-sequence string
 // listing EVERY OTHER region's Cilium cluster.name (the identity the
 // cross-region DR CiliumNetworkPolicy matches via io.cilium.k8s.policy.cluster,
-// #4846). Each slot's clusterName was already derived (buildRegionSlots) via
+// #4846). Each slot's clusterName was already set by buildRegionSlots: for a
+// deployment of more than one provider, the clusterName the region's pack
+// published in the merged network registry; for one provider, derived via
 // provisioner.DeriveClusterMeshName (primary = `<label>-mesh`) /
-// DeriveSecondaryClusterMeshName (`<stem>-<region-no-digits>`), so this reuses
-// the SAME strings cilium-config carries on each cluster — the identity the
-// remote pods actually present.
+// DeriveSecondaryClusterMeshName (`<stem>-<region-no-digits>`) as the single
+// pack derives it. So this reuses the SAME strings cilium-config carries on
+// each cluster — the identity the remote pods actually present.
 //
 // Returns "[]" when there is no peer (single-region, or every other slot's
 // clusterName is empty), so the chart renders NO CiliumNetworkPolicy. Emitted
-// as a flow sequence (e.g. "[hw228-me-east-b]") so the slot's
+// as a flow sequence (e.g. "[<name>-me-east-b]") so the slot's
 // `crossRegionPeerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:-[]}` substitutes
 // to a valid YAML list.
 func buildPeerClusterMeshNamesValue(slots []regionSlot, idx int) string {
@@ -698,7 +699,7 @@ func buildPeerClusterMeshNamesValue(slots []regionSlot, idx int) string {
 // primary postgres must initdb before CNPG can mint the Secrets the
 // replica streams with. The pre-#3241 shape (sync gates ALL patches)
 // deadlocked the first flip on a fresh env: the Secrets could never
-// appear while the gate stayed OFF everywhere (hw128 live). A refusal
+// appear while the gate stayed OFF everywhere (seen live). A refusal
 // at either stage logs loudly and returns NOT-converged; the
 // level-triggered reconcile / post-handover finalisation re-runs and
 // converges.
@@ -716,7 +717,7 @@ func buildPeerClusterMeshNamesValue(slots []regionSlot, idx int) string {
 //
 // Returns true ONLY when the flip fully landed (every region's
 // bootstrap-kit Kustomization patched ON). Any refusal/failure returns
-// false so the #3241 level-trigger keeps retrying: on hw126 the mesh was
+// false so the #3241 level-trigger keeps retrying: on a test Sovereign the mesh was
 // fully established at 22:38 but the replica-auth Secrets had not been
 // minted yet, so this function correctly refused — yet the reconcile
 // loop treated "mesh meshed" as converged and STOPPED, leaving the flip
@@ -734,7 +735,7 @@ func (h *Handler) enableCNPGPairAfterFullMesh(ctx context.Context, dep *Deployme
 	// Build a dynamic client + read the bootstrap-kit Kustomization in
 	// EVERY region and verify the region-substitute precondition before
 	// patching anything. Any gap refuses the whole flip — a half-
-	// flipped split-side pair is the hw126 broken topology.
+	// flipped split-side pair is the broken topology seen live.
 	type flipTarget struct {
 		regionKey   string
 		dyn         dynamic.Interface
@@ -840,9 +841,9 @@ func (h *Handler) enableCNPGPairAfterFullMesh(ctx context.Context, dep *Deployme
 	// primary postgres initdb's, and the primary postgres only renders
 	// once its region's gate flips ON. Gating ALL patches on the Secret
 	// sync (the pre-#3241 shape) therefore DEADLOCKED the FIRST flip on
-	// a fresh env: hw128 sat with the level-trigger refusing forever
+	// a fresh env: one test Sovereign sat with the level-trigger refusing forever
 	// ("source Secret unavailable on primary — refusing flip") while
-	// cnpg stayed empty in both regions. hw126 never hit this because
+	// cnpg stayed empty in both regions. Another never hit this because
 	// its gate was already ON before the sync landed (#3254).
 	//
 	// Stage 1 flips every PRIMARY-side region unconditionally. Stage 2
@@ -852,9 +853,6 @@ func (h *Handler) enableCNPGPairAfterFullMesh(ctx context.Context, dep *Deployme
 	// find. A Stage-2 refusal returns false so the level-trigger
 	// re-runs: the primary initdb proceeds meanwhile, the Secrets
 	// appear, the idempotent re-run syncs + flips the replicas.
-	// JSON merge patch (RFC 7386) merges nested objects key-by-key, so
-	// sibling substitute keys + existing annotations are preserved —
-	// only the gate key and the reconcile-request stamp change.
 	stamp := time.Now().UTC().Format(time.RFC3339Nano)
 	// Per-region patch: SOVEREIGN_ENABLE_CNPG_PAIR is identical for every
 	// region, but SOVEREIGN_PEER_CLUSTERMESH_NAMES (#4846) differs — each
@@ -889,10 +887,7 @@ func (h *Handler) enableCNPGPairAfterFullMesh(ctx context.Context, dep *Deployme
 				"id", dep.ID, "region", t.regionKey, "err", err)
 			return false
 		}
-		patchCtx, cancelPatch := context.WithTimeout(ctx, clusterMeshCallTimeout)
-		_, patchErr := t.dyn.Resource(fluxKustomizationGVR).Namespace(fluxSystemNamespace).
-			Patch(patchCtx, bootstrapKitKustomizationName, types.MergePatchType, patchBytes, metav1.PatchOptions{})
-		cancelPatch()
+		patchErr := patchKustomization(ctx, t.dyn, bootstrapKitKustomizationName, patchBytes)
 		if patchErr != nil {
 			h.log.Warn("clustermesh: cnpg-pair gate: Patch bootstrap-kit Kustomization failed",
 				"id", dep.ID, "region", t.regionKey, "err", patchErr)
@@ -1242,7 +1237,7 @@ func (h *Handler) syncSharedPGReplicaAuthSecrets(ctx context.Context, dep *Deplo
 // Upstream's `redis.type: internal` default gave EACH region its own redis
 // while ONE shared wildcard VIP fans registry.<fqdn> at both regions' envoys,
 // so a session minted in one region 401'd in the other on a per-request basis
-// (hw290, dep 31106b6aa4a7e8e7: region-A users/current 200 + region-B 401 in
+// (dep 31106b6aa4a7e8e7: region-A users/current 200 + region-B 401 in
 // the same second of one page-load). bp-harbor ≥1.2.45 publishes
 // `harbor-redis-mesh` as a Cilium ClusterMesh global Service on BOTH regions;
 // this gate flips the SECONDARY's upstream redis to `external` pointing at it,
@@ -1355,10 +1350,7 @@ func (h *Handler) patchSecondaryCrossRegionHosts(ctx context.Context, dep *Deplo
 				"id", dep.ID, "region", regionLabel, "err", err)
 			continue
 		}
-		patchCtx, cancelPatch := context.WithTimeout(ctx, clusterMeshCallTimeout)
-		_, patchErr := dyn.Resource(fluxKustomizationGVR).Namespace(fluxSystemNamespace).
-			Patch(patchCtx, bootstrapKitKustomizationName, types.MergePatchType, patchBytes, metav1.PatchOptions{})
-		cancelPatch()
+		patchErr := patchKustomization(ctx, dyn, bootstrapKitKustomizationName, patchBytes)
 		if patchErr != nil {
 			h.log.Warn("clustermesh: secondary PG-host patch: Patch bootstrap-kit Kustomization failed — skipping (best-effort, re-run converges)",
 				"id", dep.ID, "region", regionLabel, "err", patchErr)
@@ -1467,6 +1459,15 @@ func (h *Handler) updateCopiedSecret(ctx context.Context, desired *corev1.Secret
 	return changed, nil
 }
 
+// patchKustomization is the parent's one merge patch of a flux-system Kustomization in a region (cnpg-pair gate, secondary PG hosts, site tunnel).
+func patchKustomization(ctx context.Context, dyn dynamic.Interface, name string, body []byte) error {
+	patchCtx, cancelPatch := context.WithTimeout(ctx, clusterMeshCallTimeout)
+	defer cancelPatch()
+	_, err := dyn.Resource(fluxKustomizationGVR).Namespace(fluxSystemNamespace).
+		Patch(patchCtx, name, types.MergePatchType, body, metav1.PatchOptions{})
+	return err
+}
+
 // clusterMeshDynamicClient builds a dynamic.Interface for the cluster
 // behind the given kubeconfig path, honouring the test-only factory
 // override the same way buildRegionSlots does for typed clients.
@@ -1488,11 +1489,18 @@ func (h *Handler) clusterMeshDynamicClient(kubeconfigPath string) (dynamic.Inter
 // `<kubeconfigsDir>/<id>-<region>.yaml`. The first non-empty region in
 // dep.Request.Regions is treated as the primary.
 //
+// published is the merged network registry the provider groups' packs
+// published (Result.RegistryEntries: nil for a deployment of one provider).
+// Each region's clusterName and clusterID are meshidentity.OfRegion's: the
+// published ones for a pair, derived as the single pack derives them
+// otherwise; a region it gives no name to is an already-failed slot.
+//
 // Regions whose kubeconfig is missing on disk are returned as
 // already-failed slots so the per-peer status surfaces the gap.
 func (h *Handler) buildRegionSlots(
 	dep *Deployment,
 	regions []provisioner.RegionSpec,
+	published []provisioner.RegistryEntry,
 	primaryKubeconfigPath string,
 	secondaryPaths map[string]string,
 ) []regionSlot {
@@ -1519,31 +1527,11 @@ func (h *Handler) buildRegionSlots(
 		return ""
 	}
 
-	// Cilium cluster IDs are deterministic: primary gets the derived id,
-	// each secondary gets primary+1, primary+2, … (matching infra
-	// /hetzner/main.tf's allocation). When dep.Request.ClusterMeshID is
-	// unset (operator submitted the canonical multi-region body without
-	// pinning IDs), derive via the same hash main.tf uses so the
-	// orchestrator + tofu + cilium-config agree byte-identically.
-	// Caught on t125 (2026-05-16): primaryID stayed 0 → every peer's
-	// clusterName fell back to dep.Request.ClusterMeshName which was
-	// also empty → empty-string key in cilium-clustermesh Secret →
-	// "Invalid value" Create rejection.
-	primaryID := provisioner.DeriveClusterMeshID(dep.Request)
-
-	// Derive primary mesh name once for consistent secondary suffixing.
-	// Same trio of fallbacks as the per-region loop below, but lifted
-	// out so secondaries don't re-derive on every iteration.
-	primaryMeshName := strings.TrimSpace(dep.Request.ClusterMeshName)
-	if primaryMeshName == "" {
-		primaryMeshName = provisioner.DeriveClusterMeshName(dep.Request)
-	}
-
 	// pickPrimaryPath mirrors pickPath's filesystem fallback for the
 	// PRIMARY slot. dep.Result.KubeconfigPath (the passed-in
 	// primaryKubeconfigPath) is empty when catalyst-api restarted /
 	// deploy-bot rolled and dep.Result wasn't re-hydrated — the exact
-	// hw128 (#3241) failure: the primary mesh slot (cluster=primaryMeshName)
+	// The live (#3241) failure: the primary mesh slot (the primary's cluster)
 	// got an empty path → "kubeconfig path empty" → the secondary never
 	// peered with the primary → fullyMeshed=0 → SOVEREIGN_ENABLE_CNPG_PAIR
 	// stayed OFF (blocks north-star row 1 region-kill). The secondaries
@@ -1570,45 +1558,26 @@ func (h *Handler) buildRegionSlots(
 
 	for idx, rs := range regions {
 		key := regionKeyFromSpec(rs, idx)
-		isPrimary := idx == 0
 		kc := ""
-		if isPrimary {
+		if idx == 0 {
 			kc = pickPrimaryPath()
 		} else {
 			kc = pickPath(key, rs.CloudRegion)
 		}
 
-		clusterName := strings.TrimSpace(rs.ClusterMeshName)
-		if clusterName == "" {
-			if isPrimary {
-				clusterName = primaryMeshName
-			} else {
-				// Match tofu's `secondary_region_cluster_mesh_name`
-				// local exactly: `<sovereign-stem>-<region-stem-no-digits>`
-				// (e.g. `t129-nbg`). Tofu sets the SECONDARY's
-				// cilium-config cluster.name to this value via
-				// CLUSTER_MESH_NAME envsubst; the orchestrator MUST
-				// use the same string as the peer-name key in
-				// `cilium-clustermesh` so the agent's
-				// `cilium/cluster-config/v1/<peer-name>` etcd query
-				// hits an existing key. Caught on t129 (2026-05-16):
-				// orchestrator used `<primary>-<region-key>` (e.g.
-				// `t129-mesh-nbg1-1`) but actual cluster.name was
-				// `t129-nbg` → agent got
-				// `failed to retrieve cluster configuration: not found`.
-				clusterName = provisioner.DeriveSecondaryClusterMeshName(dep.Request, rs)
-			}
-		}
-
+		// The region's cluster name and id: published by its pack for a
+		// deployment of more than one provider, derived otherwise.
+		clusterName, clusterID, identityErr := meshidentity.OfRegion(dep.Request, published, rs, idx)
 		slot := regionSlot{
 			key:            key,
 			kubeconfigPath: kc,
 			clusterName:    clusterName,
+			clusterID:      clusterID,
 		}
-		if isPrimary {
-			slot.clusterID = primaryID
-		} else if primaryID != 0 {
-			slot.clusterID = primaryID + idx
+		if identityErr != nil {
+			slot.err = identityErr
+			out = append(out, slot)
+			continue
 		}
 
 		if kc == "" {
@@ -1752,7 +1721,7 @@ func (h *Handler) resolvePrimaryKubeconfigPath(dep *Deployment) (string, bool) {
 // deployment needs the level-triggered ClusterMesh reconcile loop
 // kicked at catalyst-api startup (#3241): status=ready AND >1 region
 // AND the primary kubeconfig file still readable on the PVC. This is
-// what heals an hw126-shaped Sovereign zero-touch on the next
+// what heals a partially-meshed Sovereign zero-touch on the next
 // mothership roll — Phase 1 terminated long ago, so nothing else ever
 // re-fires the establish, and a partially-meshed cluster would
 // otherwise stay partial until handover.
@@ -1761,7 +1730,7 @@ func (h *Handler) resolvePrimaryKubeconfigPath(dep *Deployment) (string, bool) {
 // (resolvePrimaryKubeconfigPath): a record restored from the PVC loses
 // the `omitempty` Result.KubeconfigPath FIELD, but the kubeconfig FILE
 // survives at `<kubeconfigsDir>/<id>.yaml` — without this fallback an
-// hw126-shaped Sovereign would warn "primary kubeconfig path empty" and
+// partially-meshed Sovereign would warn "primary kubeconfig path empty" and
 // skip the mesh reconcile forever. The guard stays warn-and-skip, not
 // fail: a record whose file was genuinely lost across the restart (PVC
 // unmount / wipe race) returns false rather than spinning the whole
@@ -1797,15 +1766,15 @@ func (h *Handler) shouldStartupClusterMeshReconcile(dep *Deployment) bool {
 // is exactly the bug that left region-b ClusterMesh 0/1 across every OOM
 // restart.
 //
-// ready, OR failed-by-TIMEOUT (#3285/hw130): a timeout record's cluster keeps
+// ready, OR failed-by-TIMEOUT (#3285): a timeout record's cluster keeps
 // converging under Flux — abandoning its mesh forever contradicted the
 // never-wipe-a-timeout doctrine.
 //
 // #6040 also accepts failed+OutcomeFailed on a MULTI-REGION record — the
-// component-census signature (hw293, dep a0077ba47e3720e5). OutcomeFailed means
+// component-census signature (dep a0077ba47e3720e5). OutcomeFailed means
 // Phase 1 RAN and WATCHED components to a terminal census, which is only
 // possible when both regions' apiservers answered throughout; it is a statement
-// about HelmReleases, not about reachability. On hw293 exactly ONE of 67
+// about HelmReleases, not about reachability. On that dep exactly ONE of 67
 // components failed — self-sovereign-cutover, DORMANT by design, failed solely
 // because its Helm release Secret exceeded the 1 MiB object ceiling (#6004) —
 // and that single row excluded the deployment from every mesh path, so
@@ -1827,7 +1796,7 @@ func (h *Handler) shouldStartupClusterMeshReconcile(dep *Deployment) bool {
 // never reached Phase 1 at all (a tofu-stage failure has no clusters to mesh).
 //
 // #5253 also accepts failed+OutcomeReady — the pre-#5253 console-downgrade
-// signature (hw276): the PRIMARY fully converged (OutcomeReady is granted only
+// signature (seen live): the PRIMARY fully converged (OutcomeReady is granted only
 // when every primary HelmRelease installed — the primary-converged proof) but
 // the #4706 console-reachability gate latched the record "failed", which
 // structurally excluded it from every mesh path, leaving the cross-region
@@ -1871,7 +1840,7 @@ func (h *Handler) clusterMeshReconcileStatusGate(dep *Deployment) bool {
 //
 // Both previously tested `status != "ready"`, so a record admitted by the
 // widened entry gate would still have abandoned the mesh after a single
-// attempt — converging zero times on the hw293 shape.
+// attempt — converging zero times on the census shape.
 //
 // What those checks EXIST for is the wipe: once a deployment is wiping/wiped
 // the kubeconfigs are gone or going, and hurling establish attempts at a

@@ -102,6 +102,44 @@ func TestHold(t *testing.T) {
 	}
 }
 
+// TestHoldTakesTheContractDefault (SOV-153): the first boot does not write
+// HANDOVER_HOLD_SECONDS when it holds the default of contract C5, so an absent,
+// empty or blank key is a window of 600 seconds, never the bare duration; a
+// written value is used, and one that is not a number fails the phase.
+func TestHoldTakesTheContractDefault(t *testing.T) {
+	absent := "absent"
+	for _, c := range []struct {
+		name     string
+		hold     string
+		duration int
+		want     string // the window, or in the error
+		fails    bool
+	}{
+		{"absent, no duration", absent, 0, "600", false},
+		{"empty", "", 0, "600", false},
+		{"blank", " \t", 30, "600", false},
+		{"absent, a longer duration", absent, 1200, "1200", false},
+		{"a written value below the default", "30", 0, "30", false},
+		{"a written value above the default", " 900 ", 600, "900", false},
+		{"not a number", "10m", 600, `HANDOVER_HOLD_SECONDS of flux-system/sovereign-variables is "10m", not a number of seconds`, true},
+		{"negative", "-5", 600, `"-5", not a number of seconds`, true},
+	} {
+		f := newFake()
+		f.status = map[string]string{} // only what the hold records
+		if c.hold != absent {
+			f.vars["HANDOVER_HOLD_SECONDS"] = c.hold
+		}
+		p := f.prober(t)
+		ev, err := p.Hold(context.Background(), p.named("primary"), c.duration)
+		switch {
+		case c.fails && (err == nil || !strings.Contains(err.Error(), c.want) || len(f.status) != 0):
+			t.Errorf("%s: %v %v, status %v; want the error %q and nothing recorded", c.name, ev, err, f.status, c.want)
+		case !c.fails && (err != nil || len(ev) == 0 || ev[len(ev)-1] != c.want):
+			t.Errorf("%s: %v %v; want the window %s", c.name, ev, err, c.want)
+		}
+	}
+}
+
 // TestProbes: the probes run and are recorded; each region that still holds
 // the deny-egress policy at the end records holdSeconds from its holdStart,
 // one that lost it records policyReadBack false and fails the phase; a probe

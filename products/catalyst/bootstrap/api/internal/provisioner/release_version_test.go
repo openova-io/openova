@@ -361,9 +361,10 @@ func TestAdmitReleaseGitopsBranch(t *testing.T) {
 }
 
 // The child's variables document carries the resolved release and the
-// committed release key; a candidate's CATALOG_URL passes as a kit key. A
-// request can set neither the key nor CATALOG_URL: the first is a contract key
-// and the second is no settable kit key.
+// committed release key; a candidate's CATALOG_URL passes as a kit key
+// (TestChildVariablesKitAddress holds its value). A request can set neither the
+// key nor CATALOG_URL: the first is a contract key and the second is no
+// settable kit key.
 func TestChildVariablesCarryTheReleaseAndTheKey(t *testing.T) {
 	req := cpsRequest()
 	req.ReleaseVersion = testCandidate
@@ -372,7 +373,7 @@ func TestChildVariablesCarryTheReleaseAndTheKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if doc["RELEASE_VERSION"] != testCandidate || doc["RELEASE_PUBLIC_KEY_B64"] != upstream.ReleasePublicKeyB64() || doc[CatalogKitKey] != req.KitKeys[CatalogKitKey] {
+	if doc["RELEASE_VERSION"] != testCandidate || doc["RELEASE_PUBLIC_KEY_B64"] != upstream.ReleasePublicKeyB64() || !strings.HasSuffix(doc[CatalogKitKey], "/"+testCands+"/catalyst-kit") {
 		t.Errorf("RELEASE_VERSION %q, RELEASE_PUBLIC_KEY_B64 %q, CATALOG_URL %q", doc["RELEASE_VERSION"], doc["RELEASE_PUBLIC_KEY_B64"], doc[CatalogKitKey])
 	}
 	req.KitKeys = map[string]string{"RELEASE_PUBLIC_KEY_B64": "a2V5"}
@@ -399,10 +400,74 @@ func TestChildVariablesCarryTheReleaseAndTheKey(t *testing.T) {
 	}
 }
 
+// A child has no login at first boot, so a parent installed from Git hands it
+// the kit of a candidate at the origin registry of its own provider, under the
+// proxy project of the parent's registry. The request keeps the address the
+// parent checked, for the next provider group. A parent with a registry of its
+// own hands the address as it is, and a release version carries none.
+func TestChildVariablesKitAddress(t *testing.T) {
+	const (
+		near   = "http://origin.nearcloud.example:5000"
+		far    = "https://origin.farcloud.example"
+		apiURL = "https://console.parent.example/sovereign"
+	)
+	for name, address := range map[string]string{"nearcloud": near, "farcloud": far} {
+		OriginRegistryByProvider[name] = address
+		t.Cleanup(func() { delete(OriginRegistryByProvider, name) })
+	}
+	_, legacy, err := legacyOwnVariables(apiURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	upstreamKit := "https://" + legacy.LocalRegistryHost + "/" + testCands + "/catalyst-kit"
+	ownKit := "https://" + ownRegistry + "/" + testCands + "/catalyst-kit"
+	kitKeys := func(url string) map[string]string { return map[string]string{CatalogKitKey: url} }
+	own := &OwnDocResult{Own: ownDocument(t, "mothership"), Found: true}
+	for _, tc := range []struct {
+		name, provider, version string
+		kitKeys                 map[string]string
+		own                     *OwnDocResult
+		want                    string
+	}{
+		{"an origin over plain http", "nearcloud", testCandidate, kitKeys(upstreamKit), nil, near + "/proxy-ghcr/" + testCands + "/catalyst-kit"},
+		{"an origin over https", "farcloud", testCandidate, kitKeys(upstreamKit), nil, far + "/proxy-ghcr/" + testCands + "/catalyst-kit"},
+		{"a provider without an address of its own", "plaincloud", testCandidate, kitKeys(upstreamKit), nil, legacyOriginRegistry + "/proxy-ghcr/" + testCands + "/catalyst-kit"},
+		{"a registry the parent proxies nothing of", "nearcloud", testCandidate, kitKeys(ownKit), nil, ownKit},
+		{"a parent whose own registry serves the kit", "nearcloud", testCandidate, kitKeys(ownKit), own, ownKit},
+		{"a release version", "nearcloud", testVersion, nil, nil, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := cpsRequest()
+			req.Provider, req.ReleaseVersion, req.KitKeys, req.OwnDoc = tc.provider, tc.version, tc.kitKeys, tc.own
+			if req.OwnDoc == nil {
+				req.OwnDoc = &OwnDocResult{}
+			}
+			before := req.KitKeys[CatalogKitKey]
+			doc, err := childVariables(req, apiURL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got, ok := doc[CatalogKitKey]; got != tc.want || ok != (tc.want != "") {
+				t.Errorf("CATALOG_URL %q (set: %v), want %q", got, ok, tc.want)
+			}
+			if req.KitKeys[CatalogKitKey] != before {
+				t.Errorf("the request now holds %q, want the address the parent checked, %q", req.KitKeys[CatalogKitKey], before)
+			}
+		})
+	}
+}
+
 // NewReleaseSource reads what its children read: the parent's registry and
-// release repository, and the committed release key.
+// release repository, and the committed release key; it signs in with the pull
+// token of the parent, and has no login without one.
 func TestNewReleaseSourceIsWhatChildrenRead(t *testing.T) {
-	s := NewReleaseSource(" openova-io/release-candidates/ ", nil)
+	if s := NewReleaseSource("", " \n", nil); s.User != "" || s.Password != "" {
+		t.Errorf("a blank pull token gives the login %q, want none", s.User)
+	}
+	s := NewReleaseSource(" openova-io/release-candidates/ ", " fixture-pull-token\n", nil)
+	if s.User != "openova-bot" || s.Password != "fixture-pull-token" {
+		t.Errorf("the pull token gives the user %q and the password %q", s.User, s.Password)
+	}
 	_, own, _ := legacyOwnVariables("https://console.openova.io/sovereign")
 	key, _ := base64.StdEncoding.DecodeString(upstream.ReleasePublicKeyB64())
 	if s.Scheme != "https" || s.Host != own.LocalRegistryHost || s.ReleasePath != own.PathRelease || s.CandidatesPath != testCands || string(s.PublicKey) != string(key) {

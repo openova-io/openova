@@ -187,7 +187,7 @@ spec:
           # values.yaml `images.catalystApi.tag` is also bumped (but
           # unused for catalyst-api; kept for Organization services that DO read
           # from values).
-          image: "ghcr.io/openova-io/openova/catalyst-api:c3a950a"
+          image: "ghcr.io/openova-io/openova/catalyst-api:d258b2d"
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080
@@ -538,6 +538,24 @@ spec:
                   name: catalyst-provisioner
                   key: default-admin-cidrs
                   optional: true
+            # CATALYST_NODE_CONTENT_DIGEST / CATALYST_NODE_CONTENT_VERSION —
+            # the pinned node content that catalyst-api writes into every
+            # deployment as the module inputs node_content_digest and
+            # node_content_version, from the keys node-content-digest and
+            # node-content-version of the same ConfigMap. Without them both
+            # inputs are empty.
+            - name: CATALYST_NODE_CONTENT_DIGEST
+              valueFrom:
+                configMapKeyRef:
+                  name: catalyst-provisioner
+                  key: node-content-digest
+                  optional: true
+            - name: CATALYST_NODE_CONTENT_VERSION
+              valueFrom:
+                configMapKeyRef:
+                  name: catalyst-provisioner
+                  key: node-content-version
+                  optional: true
             # CATALYST_POWERDNS_API_KEY — contabo PowerDNS API key (PR
             # #681 followup). The value is interpolated into the new
             # Sovereign's `cert-manager/powerdns-api-credentials` Secret
@@ -801,6 +819,17 @@ spec:
             # entry and the agent workspace of each Organization.
             - name: CATALYST_AGENT_TOKEN_CALLERS
               value: '[{"caller": "system:serviceaccount:catalyst-system:catalyst-conformance", "organizations": ["conformance"], "maxTier": "viewer", "agents": ["conformance-probe"]}, {"caller": "system:serviceaccount:{organization}:agenity", "organizations": ["{organization}"], "maxTier": "developer", "agents": ["agenity"]}]'
+            # CATALYST_OPENBAO_CA_FILE (SEC-330) — empty, as the Helm twin
+            # renders it without global.sovereignFQDN: this copy runs no store
+            # listener, and a store client trusts the system roots.
+            - name: CATALYST_OPENBAO_CA_FILE
+              value: ""
+            # CATALYST_INTERNAL_ORG_CREATE_SA_USERNAMES — empty, as the Helm
+            # twin renders it without global.sovereignFQDN: the mothership is
+            # never a cutover subject, so no independence proof calls the
+            # internal Organization route here.
+            - name: CATALYST_INTERNAL_ORG_CREATE_SA_USERNAMES
+              value: ""
             # SOVEREIGN_FQDN — Sovereign's public FQDN. The /auth/handover
             # validator (auth_handover.go) reads this to compute the expected
             # JWT audience claim ("https://console." + SOVEREIGN_FQDN). When
@@ -881,6 +910,15 @@ spec:
                   name: sovereign-fqdn
                   key: orgEmail
                   optional: true
+            # The mailboxes, comma-separated, whose sign-in on this parent has the
+            # sovereign-admin tier. The parent's sovereign-admin provides the
+            # ConfigMap; without it nobody has the tier through this list.
+            - name: CATALYST_PARENT_ADMIN_EMAILS
+              valueFrom:
+                configMapKeyRef:
+                  name: catalyst-parent-admins
+                  key: emails
+                  optional: true
             - name: SOVEREIGN_CONTROL_PLANE_IP
               valueFrom:
                 configMapKeyRef:
@@ -916,6 +954,10 @@ spec:
                   name: sovereign-fqdn
                   key: fqdn
                   optional: true
+            # The parent's org-pool domains: orgServices.provisioning.seededPoolDomains of
+            # values.yaml (tests/org-dns-switch.sh holds the two equal).
+            - name: CATALYST_ORG_POOL_DOMAINS
+              value: "omani.homes,omani.rest,omani.trade,omani.works"
             # CATALYST_SELF_DEPLOYMENT_ID — the deployment-record id this
             # Sovereign was provisioned under on the contabo orchestrator.
             # Read by HandleSovereignSelf (sovereign_self.go) so the
@@ -1378,6 +1420,9 @@ spec:
             # in the manifest itself rather than only in Go source.
             - name: CATALYST_CATALOG_URL
               value: "http://catalyst-catalog.catalyst-system.svc.cluster.local:8080"
+            # The public catalog Organization (services.catalog.publicOrg in values.yaml).
+            - name: CATALOG_PUBLIC_ORG
+              value: "catalog"
             # CATALYST_MIMIR_URL — bp-mimir (bootstrap-kit slot 23)
             # query-frontend HTTP API base. Consumed by
             # internal/handler/k8s_resource_metrics_mimir.go to drive a

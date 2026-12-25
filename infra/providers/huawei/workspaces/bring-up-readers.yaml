@@ -1,0 +1,46 @@
+# The bring-up readers of this pack: each Secret a bring-up release of the
+# pack renders from the bring-up Secret flux-system/cloud-credentials, which
+# first boot writes in every region. The hand-over step parent-release and
+# rotate-credential of sovereign-ops (package internal/bringup) write the
+# Sovereign's own key into that Secret, then wait, in every region, until each
+# Secret below holds it and every Deployment and DaemonSet of its namespace
+# that reads it has rolled, and only then revoke the old key. `fields` maps
+# each credential field of ../profile.yaml to the key of the rendered Secret
+# that holds it; with `iniKey`, that one key holds an INI document and
+# `fields` names the INI field.
+#
+# The rolls come from the kit's Reloader, into which the releases of slots 55b
+# and 55c opt each workload below (their spec.postRenderers). The node DaemonSet csi-evs-node updates OnDelete: its
+# Pod is replaced at its node's drain (the node roll of the chart), and the
+# step names those nodes until then.
+readers:
+  # Kit slot 55b, the disk driver: the controller Deployment csi-evs-controller
+  # and the node DaemonSet csi-evs-node mount it as a file and read it once at
+  # start (platform/huawei-evs-csi/chart/templates/cloud-config-secret.yaml).
+  - namespace: huawei-evs-csi
+    secret: cloud-config
+    iniKey: cloud-config
+    fields:
+      access_key: access-key
+      secret_key: secret-key
+      project_id: project-id
+  # Kit slot 55c, the cloud controller: the Deployment cloud-controller mounts
+  # it as files and the Deployment vpc-podcidr-route-reconciler takes it as
+  # environment (platform/huawei-cloud-controller/chart/templates/).
+  - namespace: kube-system
+    secret: vpc-podcidr-route-reconciler-credentials
+    fields:
+      access_key: HW_AK
+      secret_key: HW_SK
+      project_id: HW_PROJECT_ID
+    # The cloud controller writes the outcome of each reconcile under gateway
+    # and console of this ConfigMap ({"reconciledAt", "error"};
+    # products/catalyst/bootstrap/api/cmd/cloud-controller/main.go). A call
+    # after the roll without an error proves the key works; an error with the
+    # cloud's own answer to a refused key (HTTP 401, error code APIGW.0301, as
+    # provider-identity's probe reads it) or to a key without the right (HTTP
+    # 403) makes the step write the previous key back.
+    report:
+      configMap: kube-system/cloud-controller-status
+      keys: [gateway, console]
+      refusals: ["status 401: ", "status 403: ", "APIGW.0301"]

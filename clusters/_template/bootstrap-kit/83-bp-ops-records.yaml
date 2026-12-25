@@ -63,7 +63,7 @@ spec:
       chart: bp-ops-records
       # 0.1.0 (AIP-226): first release. Lockstep with
       # products/ops-records/chart/Chart.yaml and blueprint.yaml.
-      version: 0.1.3
+      version: 0.1.6
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -86,5 +86,6 @@ spec:
     # The step-07 cutover pivots global.imageRegistry by a sed that matches
     # `^      imageRegistry:`, so the 6-space indent is REQUIRED.
     global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
       imageRegistry: ''
       sovereignFQDN: ${SOVEREIGN_FQDN}

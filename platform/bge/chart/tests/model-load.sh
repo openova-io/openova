@@ -26,8 +26,7 @@ BUSYBOX=docker.io/library/busybox:1.36.1-musl
 REGISTRY_IMAGE=docker.io/library/registry:2.8.3
 fail() { echo "FAIL: $1" >&2; exit 1; }
 cleanup() {
-  for c in "$RUN-hf" "$RUN-oci" "$RUN-registry"; do "$D" rm -f "$c" >/dev/null 2>&1 || true; done
-  "$D" run --rm -v "$TMP:/t" "$BUSYBOX" rm -rf /t/ctx >/dev/null 2>&1 || true
+  for c in "$RUN-hf" "$RUN-oci" "$RUN-registry" "$RUN-pack"; do "$D" rm -f "$c" >/dev/null 2>&1 || true; done
   for v in "$RUN-hf" "$RUN-oci" "$RUN-hf-tmp" "$RUN-oci-tmp"; do "$D" volume rm -f "$v" >/dev/null 2>&1 || true; done
   rm -rf "$TMP"
 }
@@ -35,10 +34,9 @@ trap cleanup EXIT
 for tool in helm yq jq curl "$D"; do command -v "$tool" >/dev/null || fail "$tool is required"; done
 "$D" info >/dev/null 2>&1 || fail "the container runtime $D does not answer"
 PODMAN=false
-if "$D" --version 2>/dev/null | grep -q -i podman; then PODMAN=true; fi
+if "$D" --version 2>/dev/null | grep -i podman >/dev/null; then PODMAN=true; fi
 TLS=()
-OWNER=(--user "$(id -u):$(id -g)")
-if $PODMAN; then TLS=(--tls-verify=false); OWNER=(--userns=keep-id --user "$(id -u):$(id -g)"); fi
+if $PODMAN; then TLS=(--tls-verify=false); fi
 
 cd "$CHART_DIR"
 if [ ! -d charts ] || [ -z "$(ls -A charts 2>/dev/null)" ]; then
@@ -118,8 +116,14 @@ for role in embedding reranker; do
   src="$(yq ".$role.source" values.yaml | sed 's#^hf://##')"
   rev="$(yq ".$role.revision" values.yaml)"
   mkdir -p "$TMP/ctx/$role"
-  "$D" run --rm "${OWNER[@]}" -v "$RUN-hf:/models:ro" -v "$TMP/ctx/$role:/out" "$BUSYBOX" \
-    sh -c "cp -RL /models/hf/hub/models--${src%%/*}--${src#*/}/snapshots/$rev /out/model && chmod -R a+rX /out/model"
+  # The model folder is made in the build context by `cp` out of a container, which the client receives and writes,
+  # never by a bind mount of "$TMP": a CI job that runs in a container and talks to the host's daemon has its "$TMP"
+  # where the daemon does not look, so a bind mount filled a folder on the host and the build found no model.
+  "$D" run -d --name "$RUN-pack" -v "$RUN-hf:/models:ro" "$BUSYBOX" \
+    sh -c "mkdir /pack && cp -RL /models/hf/hub/models--${src%%/*}--${src#*/}/snapshots/$rev /pack/model && chmod -R a+rX /pack/model" >/dev/null
+  [ "$("$D" wait "$RUN-pack")" = 0 ] || fail "the $role model could not be copied out of the hf:// cache"
+  "$D" cp "$RUN-pack:/pack/model" "$TMP/ctx/$role/model" >/dev/null
+  "$D" rm -f "$RUN-pack" >/dev/null
   printf 'FROM %s AS tools\nFROM scratch\nCOPY --from=tools /bin/busybox /bin/cp\nCOPY model /model\n' "$BUSYBOX" > "$TMP/ctx/$role/Containerfile"
   "$D" build -q -f "$TMP/ctx/$role/Containerfile" -t "127.0.0.1:$RP/bge-test/$role:packed" "$TMP/ctx/$role" >/dev/null
   "$D" push -q "${TLS[@]}" "127.0.0.1:$RP/bge-test/$role:packed" >/dev/null

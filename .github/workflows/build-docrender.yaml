@@ -36,6 +36,8 @@ on:
       # The docrender policy gate renders this chart, so a policy change runs it.
       - 'platform/kyverno-policies/chart/**'
       - '.github/workflows/build-docrender.yaml'
+      - 'products/chargeback/internal/api/**'
+      - 'scripts/helm-dep.sh'
   push:
     branches: [main]
     # A chart or document change cannot change the image, so it starts no build
@@ -75,7 +77,7 @@ jobs:
       - uses: actions/setup-go@v5
         with:
           go-version-file: products/chargeback/docrender/go.mod
-          cache-dependency-path: products/chargeback/docrender/go.sum
+          cache: false
 
       # ─────────────────────────────────────────────────────────────────
       # GATE — the renderer module
@@ -183,8 +185,8 @@ jobs:
         id: vars
         run: |
           set -euo pipefail
-          echo "sha_short=$(echo $GITHUB_SHA | head -c 7)" >> "$GITHUB_OUTPUT"
-          APPVER=$(grep -E '^appVersion:' products/chargeback/docrender/chart/Chart.yaml | head -1 | sed -E 's/appVersion:[[:space:]]*"?([^"]+)"?/\1/')
+          echo "sha_short=${GITHUB_SHA:0:7}" >> "$GITHUB_OUTPUT"
+          APPVER=$(grep -E '^appVersion:' products/chargeback/docrender/chart/Chart.yaml | sed -n 1p | sed -E 's/appVersion:[[:space:]]*"?([^"]+)"?/\1/')
           [ -n "$APPVER" ] || { echo "could not read appVersion"; exit 1; }
           echo "app_version=${APPVER}" >> "$GITHUB_OUTPUT"
 
@@ -218,7 +220,7 @@ jobs:
           set -euo pipefail
           IMG="${{ env.IMAGE }}:${{ steps.vars.outputs.app_version }}"
           TOKEN="$(head -c 24 /dev/urandom | base64 | tr -d '\n')"
-          docker run -d --name dr-smoke --network host \
+          docker run -d --name "dr-smoke-${GITHUB_RUN_ID}" --network host \
             -e LISTEN_ADDR=":18081" \
             -e RENDER_TOKEN="$TOKEN" \
             "$IMG"
@@ -227,7 +229,7 @@ jobs:
             if curl -fsS http://127.0.0.1:18081/healthz >/dev/null 2>&1; then ok=1; break; fi
             sleep 1
           done
-          [ "$ok" = "1" ] || { echo "FAIL: /healthz never served"; docker logs dr-smoke; exit 1; }
+          [ "$ok" = "1" ] || { echo "FAIL: /healthz never served"; docker logs "dr-smoke-${GITHUB_RUN_ID}"; exit 1; }
           echo "healthz OK"
 
           curl -fsS http://127.0.0.1:18081/readyz >/dev/null
@@ -238,7 +240,7 @@ jobs:
             -H 'Content-Type: application/json' \
             --data @products/chargeback/docrender/testdata/invoice.json \
             http://127.0.0.1:18081/v1/render)
-          [ "$code" = "401" ] || { echo "FAIL: unauthenticated render returned $code, want 401"; docker logs dr-smoke; exit 1; }
+          [ "$code" = "401" ] || { echo "FAIL: unauthenticated render returned $code, want 401"; docker logs "dr-smoke-${GITHUB_RUN_ID}"; exit 1; }
           echo "token gate OK"
 
           # With it, a real PDF — for the BSS's own document, not just a fixture.
@@ -247,7 +249,7 @@ jobs:
             -H "X-Render-Token: $TOKEN" \
             --data @products/chargeback/docrender/testdata/bss-invoice.json \
             -o /tmp/smoke.pdf http://127.0.0.1:18081/v1/render
-          head -c 5 /tmp/smoke.pdf | grep -q '%PDF-' || { echo "FAIL: the response is not a PDF"; head -c 200 /tmp/smoke.pdf; exit 1; }
+          head -c 5 /tmp/smoke.pdf | grep '%PDF-' >/dev/null || { echo "FAIL: the response is not a PDF"; head -c 200 /tmp/smoke.pdf; exit 1; }
           size=$(stat -c%s /tmp/smoke.pdf)
           [ "$size" -gt 1200 ] || { echo "FAIL: the rendered document is only $size bytes"; exit 1; }
           # The TEXT LAYER carries the invoice: a blank page of the right size
@@ -270,12 +272,12 @@ jobs:
           echo "body cap OK"
 
           # The secret must never reach the logs.
-          if docker logs dr-smoke 2>&1 | grep -q "$TOKEN"; then
+          if docker logs "dr-smoke-${GITHUB_RUN_ID}" 2>&1 | grep "$TOKEN" >/dev/null; then
             echo "FAIL: RENDER_TOKEN leaked into the logs"; exit 1
           fi
           echo "no secret in logs OK"
 
-          docker rm -f dr-smoke
+          docker rm -f "dr-smoke-${GITHUB_RUN_ID}"
           echo "smoke gate PASSED"
 
       - name: Login to GHCR

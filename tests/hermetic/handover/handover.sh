@@ -442,6 +442,29 @@ handover_judge() {
   esac
 }
 
+# bringup_judge: stdin is the data of the status ConfigMap self-sovereign-cutover-status as JSON.
+# The bring-up drivers read the cloud key from flux-system/cloud-credentials; parent-release
+# revokes the bootstrap key only once they run on the own key (credential-revoke's stages store
+# and propagate), and records release.bringUpPropagatedAt as propagate passes. Exit 0 when
+# credential-revoke is not done yet, or is done and either the pack declares no bootstrap key
+# (pivot.bootstrapSecretKeys {} and pivot.bringUpReaders []) or the drivers were seen on the own
+# key; exit 1 with the reason otherwise: a step that revoked without that wait, or a pivot that
+# recorded no bring-up readers. Exit 2 when stdin is not such data.
+bringup_judge() {
+  local v
+  v=$(jq -r '
+    if type != "object" then error("not the data of a ConfigMap") else . end
+    | (.["pivot.bootstrapSecretKeys"] // "") as $keys | (.["pivot.bringUpReaders"] // "") as $readers
+    | if (.["release.credential-revoke"] // "") != "done" then "ok credential-revoke has not run"
+      elif $readers == "" then "failed the ownership pivot recorded no bring-up readers (pivot.bringUpReaders): the step cannot have waited for the drivers"
+      elif $keys == "{}" and $readers == "[]" then "ok the pack declares no bootstrap key"
+      elif $keys == "{}" then "failed the pack declares no bootstrap key and lists bring-up readers"
+      elif (.["release.bringUpPropagatedAt"] // "") == "" then "failed credential-revoke is done and the bring-up drivers were never seen on the own key before the revoke"
+      else "ok the bring-up drivers ran on the own key at \(.["release.bringUpPropagatedAt"]) before the revoke" end') || return 2
+  echo "${v#* }"
+  case "$v" in ok\ *) return 0 ;; *) return 1 ;; esac
+}
+
 # server_host <kubeconfig>: the IPv4 address of its API server (the host of its one server line).
 # Exit 1 when the server is not an IPv4 address or there is not exactly one.
 server_host() {
@@ -892,6 +915,9 @@ cmd_handover() {
     die "the start route answered $code, not 200"
   fi
   follow_flip "$REGION_A" "$ROOT/$HERE/fixtures/handover-steps.txt" "$DIR/cutover-status.json" "$DIR/handover-steps.txt"
+  kubectl --kubeconfig "$d/$REGION_A.kubeconfig" --request-timeout=30s -n "$CUTOVER_NS" get configmap self-sovereign-cutover-status \
+    -o json | jq -c '.data // {}' > "$DIR/cutover-status-data.json" || die "$REGION_A: the status ConfigMap of the cutover cannot be read"
+  bringup_judge < "$DIR/cutover-status-data.json" || die "$REGION_A: the bootstrap key's revoke did not wait for the bring-up drivers"
 }
 
 # now_s: the clock of follow_flip, seconds since 1970; nap <seconds>: its pause. The self-test
@@ -1446,6 +1472,17 @@ failed  false 111111333131'
   same "assert_manifest: the manifest the suite gets holds the checks of the area SOV only" "SOV-G01 SOV-G02 SOV-G03 SOV-G09 SOV-G17 SOV-G21 SOV-G20" \
     bash -c "$(declare -f assert_manifest); assert_manifest < '$t/gates.json' | jq -r '[.checks[].id] | join(\" \")'"
   expect 5 "assert_manifest: input that is not a gate manifest is an error" assert_manifest < "$t/hr-empty.json"
+
+  # bringup_judge: the revoke of the bootstrap key waits for the bring-up drivers. The old order
+  # (revoke with no wait: no release.bringUpPropagatedAt, no pivot.bringUpReaders) fails.
+  local keys='"pivot.bootstrapSecretKeys":"{\"access_key\":\"huawei-ak\"}"' readers='"pivot.bringUpReaders":"[{\"namespace\":\"kube-system\",\"secret\":\"routes\",\"fields\":{\"access_key\":\"HW_AK\"}}]"'
+  expect 0 "bringup_judge: credential-revoke not run yet" bringup_judge <<< "{$keys}"
+  expect 0 "bringup_judge: the drivers ran on the own key before the revoke" bringup_judge <<< "{$keys,$readers,\"release.credential-revoke\":\"done\",\"release.bringUpPropagatedAt\":\"2026-12-20T10:00:00Z\"}"
+  expect 1 "bringup_judge: the old order, revoked with no wait for the drivers, fails" bringup_judge <<< "{$keys,$readers,\"release.credential-revoke\":\"done\"}"
+  expect 1 "bringup_judge: the old order, a pivot that records no bring-up readers, fails" bringup_judge <<< "{$keys,\"release.credential-revoke\":\"done\",\"release.bringUpPropagatedAt\":\"x\"}"
+  expect 0 "bringup_judge: the local pack declares no bootstrap key and no reader" bringup_judge <<< '{"pivot.bootstrapSecretKeys":"{}","pivot.bringUpReaders":"[]","release.credential-revoke":"done"}'
+  expect 1 "bringup_judge: the local pack's status of the old image (no reader record) fails" bringup_judge <<< '{"pivot.bootstrapSecretKeys":"{}","release.credential-revoke":"done"}'
+  expect 2 "bringup_judge: not the data of a ConfigMap" bringup_judge <<< '[]'
 
   echo "self-test: $n cases, $fail failed"
   [ "$fail" = 0 ]

@@ -24,7 +24,7 @@ openbao:
   # The platform's in-cluster address of OpenBao (platform/openbao/chart/values.yaml): the mount
   # driver and the registrar both use it. The registrar accepts plain http only to a Service of the
   # cluster (.svc, .svc.cluster.local) and https anywhere else.
-  addr: http://openbao.openbao.svc.cluster.local:8200
+  addr: https://openbao.openbao.svc.cluster.local:8202
   # The role of the database binding.
   role: workload
   # The role whose policy issues the serving certificate (pki-partner/issue/fingate-server).
@@ -32,13 +32,19 @@ openbao:
   # The registrar's own sign-in role at OpenBao; it signs partner certificates through it.
   registrarRole: fingate-registrar
 
-# The signature of the answers of payments and recurring payments (the configSchema's signing): key,
+# The signature of the answers of payments, recurring payments and events (the configSchema's signing): key,
 # version, kid, issuer and trustAnchor, all of them or none. fingate-api signs with version `version`
 # of transit key <namespace>.fingate-api.<key> of OpenBao, signing in at openbao.role with its
 # projected service-account token; the policy of that role signs with the keys of its own namespace
 # and service account only, and the platform's transitKeys list (<namespace>/fingate-api/<key>)
-# writes the key. Empty: payments and recurring payments answer 503.
+# writes the key. Empty: payments, recurring payments and events answer 503 and no relay runs.
 signing: {}
+
+# fingate-relay, which runs once signing is set and the definitions serve the events family:
+# financialId is the x-fapi-financial-id header of every push, the bank's id at the partners;
+# empty takes signing.issuer.
+events:
+  financialId: ""
 
 identity:
   # The issuer of the partners' access tokens; empty takes openova.identity.issuerURL.
@@ -75,5 +81,8 @@ resources:
     requests: {cpu: 20m, memory: 32Mi}
     limits: {memory: 128Mi}
   portal:
+    requests: {cpu: 20m, memory: 32Mi}
+    limits: {memory: 128Mi}
+  relay:
     requests: {cpu: 20m, memory: 32Mi}
     limits: {memory: 128Mi}

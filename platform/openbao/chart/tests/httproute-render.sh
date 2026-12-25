@@ -207,9 +207,10 @@ region
 bp-powerdns-zone-bootstrap
 1
 Exact /v1/identity/oidc/.well-known/keys
+Exact /v1/pki/issuer/openbao-listener/pem
 Exact /v1/auth/jwt-pki-b/login
 Exact /v1/pki-root/root/sign-intermediate
-openbao:8200'
+openbao:8202'
 got="$(region_route "$tmp7/p.yaml")"
 if [ "$got" != "$want_p" ]; then
   echo "FAIL: the primary's route openbao-region is:"; echo "$got"; echo "want:"; echo "$want_p"; exit 1
@@ -219,7 +220,8 @@ region
 bp-powerdns-zone-bootstrap
 1
 Exact /v1/identity/oidc/.well-known/keys
-openbao:8200'
+Exact /v1/pki/issuer/openbao-listener/pem
+openbao:8202'
 got="$(region_route "$tmp7/s.yaml")"
 if [ "$got" != "$want_s" ]; then
   echo "FAIL: the secondary's route openbao-region is:"; echo "$got"; echo "want:"; echo "$want_s"; exit 1

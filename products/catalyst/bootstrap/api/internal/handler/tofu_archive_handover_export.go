@@ -1,7 +1,7 @@
 // tofu_archive_handover_export.go — mother-side phase0 tofu-archive
 // transfer at handover (Refs #3052 #933 #3376).
 //
-// FUNNEL gap (hw130, walked live 2026-06-13, #3376): a stranger with a
+// FUNNEL gap (walked live 2026-06-13, #3376): a stranger with a
 // voucher never lands signed-in in their own Org console because the
 // tenant-Org provisioning chain is wedged at exactly ONE unbuilt wire —
 // the mother→child phase0 tofu-archive push.
@@ -33,7 +33,7 @@
 // (jobs_handover_export.go): a standalone exportTofuArchiveToChild fired
 // as a goroutine from fireHandover (auto-handover) AND from
 // MintHandoverToken (operator re-mint recovery — an env whose handover
-// predates this wire, like hw130, receives its archive on the next
+// predates this wire, like the one of #3376, receives its archive on the next
 // re-mint with NO re-prov). Re-mint re-fires the push; the child's seal
 // is idempotent (PutKVv2 overwrites). Best-effort with backoff per
 // docs/PRINCIPLES.md — the mother stays the source of truth and a
@@ -48,6 +48,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -69,6 +70,11 @@ func (h *Handler) exportTofuArchiveToChild(depID, fqdn string) {
 	prov := provisioner.New()
 	workdir := filepath.Join(prov.WorkDir, depID)
 	archive, err := buildTofuArchive(workdir)
+	// The directories of any further provider groups go with it, each under
+	// its own name, so the archive holds the state of every group.
+	if dep, ok := (custodyChildren{h}).dep(depID); ok && err == nil {
+		err = providergroup.AddArchives(archive, prov.WorkDir, depID, dep.Request, buildTofuArchive)
+	}
 	if err != nil {
 		h.log.Error("tofu-archive-export: build archive failed",
 			"id", depID, "workdir", workdir, "err", err,

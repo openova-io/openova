@@ -101,8 +101,8 @@ echo "[g117-5c-app-registration-watcher] Case 3: app-registration runs AFTER per
 # them — so reconcile_per_org_realms must be invoked BEFORE
 # reconcile_app_registrations in the main loop. We extract main-loop
 # line numbers and assert ordering.
-realm_line="$(grep -n '^[[:space:]]*reconcile_per_org_realms[[:space:]]*||' "$TMP/reconcile.sh" | head -n1 | cut -d: -f1 || true)"
-app_line="$(grep -n '^[[:space:]]*reconcile_app_registrations[[:space:]]*||' "$TMP/reconcile.sh" | head -n1 | cut -d: -f1 || true)"
+realm_line="$(grep -n '^[[:space:]]*reconcile_per_org_realms[[:space:]]*||' "$TMP/reconcile.sh" | sed -n 1p | cut -d: -f1 || true)"
+app_line="$(grep -n '^[[:space:]]*reconcile_app_registrations[[:space:]]*||' "$TMP/reconcile.sh" | sed -n 1p | cut -d: -f1 || true)"
 if [ -z "$realm_line" ] || [ -z "$app_line" ]; then
   echo "FAIL: could not locate main-loop invocations of reconcile_per_org_realms / reconcile_app_registrations" >&2
   exit 1

@@ -484,3 +484,12 @@ products/catalyst/bootstrap/api/internal/provisioner/adoption_kinds_test.go
 products/catalyst/bootstrap/api/internal/provisioner/adoption_test.go
 scripts/check-adoption-claims-compose.py
 scripts/check-adoption-endpoint-region.sh
+platform/self-sovereign-cutover/chart/templates/11-mirror-resync-cronjob.yaml
+platform/self-sovereign-cutover/chart/templates/12-daytwo-harbor-pin-reconciler.yaml
+platform/self-sovereign-cutover/chart/tests/daytwo-closure.sh
+platform/self-sovereign-cutover/chart/tests/daytwo-shipped-defaults.sh
+platform/self-sovereign-cutover/chart/tests/daytwo-source-host-lint.sh
+scripts/sovereign-daytwo-bootstrap.sh
+scripts/tests/test-sovereign-daytwo-bootstrap-refuse.sh
+.github/workflows/check-sovereign-daytwo-bootstrap-refuse.yaml
+products/catalyst/bootstrap/api/cmd/verify-purge

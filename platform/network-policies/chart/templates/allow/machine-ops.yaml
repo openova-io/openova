@@ -17,6 +17,9 @@ vm-migration-controller.<namespace of the MachineSource>.svc:8080, and the
 console writes the machine sources in catalyst-infra, so that is the
 controller's namespace here. The migration controller's own policy (bp-vm-migration
 templates/networkpolicy.yaml) admits these pods alone.
+The operations controller alone also reads the bus, nats-jetstream.nats-system.svc:4222
+(--nats-url of slot 64): the phases of the migrated machines on the stream
+CATALYST_ORG, which hold a machine under migration from every Job (INF-495).
 */ -}}
 {{- define "allow.machine-ops.rules" }}
 ingress:
@@ -35,11 +38,13 @@ pods:
   - matchLabels: {app.kubernetes.io/name: bp-machine-operations, app.kubernetes.io/component: operations}
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}}]
-        toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+        toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: nats-system}}]
+        toPorts: [{ports: [{port: "4222", protocol: TCP}]}]
   - matchLabels: {app.kubernetes.io/name: bp-machine-operations, app.kubernetes.io/component: inventory}
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}}]
-        toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+        toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-infra, app.kubernetes.io/name: bp-vm-migration, app.kubernetes.io/component: controller}}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
 {{- end }}

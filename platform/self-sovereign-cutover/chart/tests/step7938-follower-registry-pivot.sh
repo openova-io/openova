@@ -122,9 +122,9 @@ tail2=$(grep -v '^[[:space:]]*$' "${TMP}/s03.sh" | tail -n 2)
 [ "$(printf '%s\n' "${tail2}" | sed -n 1p)" = 'fi' ] \
   && [ "$(printf '%s\n' "${tail2}" | sed -n 2p)" = 'sh /follower-registry-pivot/follower-registry-pivot.sh || exit 1' ] \
   && pass "the secondary-region leg closes, then the follower leg runs, failing the step" || fail "step 03 does not end with the secondary-region leg and the follower leg: $(printf '%s' "${tail2}" | tr '\n' '|')"
-cc_at=$(grep -n '^/ops/sovereign-ops closure-copy "\$@" ||' "${TMP}/s03.sh" | head -n 1 | cut -d: -f1)
-sec_at=$(grep -n 'Harbor-prewarm Job \${jobname} did not succeed within' "${TMP}/s03.sh" | head -n 1 | cut -d: -f1)
-fl_at=$(grep -n -F 'sh /follower-registry-pivot/follower-registry-pivot.sh || exit 1' "${TMP}/s03.sh" | head -n 1 | cut -d: -f1)
+cc_at=$(grep -n '^/ops/sovereign-ops closure-copy "\$@" ||' "${TMP}/s03.sh" | sed -n 1p | cut -d: -f1)
+sec_at=$(grep -n 'Harbor-prewarm Job \${jobname} did not succeed within' "${TMP}/s03.sh" | sed -n 1p | cut -d: -f1)
+fl_at=$(grep -n -F 'sh /follower-registry-pivot/follower-registry-pivot.sh || exit 1' "${TMP}/s03.sh" | sed -n 1p | cut -d: -f1)
 [ -n "${cc_at}" ] && [ -n "${sec_at}" ] && [ -n "${fl_at}" ] && [ "${cc_at}" -lt "${sec_at}" ] && [ "${sec_at}" -lt "${fl_at}" ] \
   && pass "the closure copy (line ${cc_at}), then the secondary regions' verdict (line ${sec_at}), then the follower leg (line ${fl_at})" \
   || fail "step 03 does not run closure-copy, then the secondary verdict, then the follower leg (lines: '${cc_at}' '${sec_at}' '${fl_at}')"

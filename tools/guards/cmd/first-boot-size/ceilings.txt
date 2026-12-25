@@ -1,0 +1,71 @@
+# The ceilings of the first-boot user data (SOV-153, the architect's decision of
+# 19 December). Read by tools/guards/cmd/first-boot-size; one row per line,
+# fields separated by ONE tab, a line starting with # is a comment.
+#
+#   ceiling         <provider> <surface label> <ceiling bytes> <hard limit bytes>
+#   allow-encoding  <encoding> <path globs> <most bytes in one render> <reason>
+#   allow-decoder   <exact command fragment> <reason>
+#
+# The path globs of an allow-encoding row (path.Match, separated by spaces) name
+# the files it covers, each glob matching a whole path; the entries it covers
+# carry their content on one line and at most its bytes in one render.
+# A surface label is the label scripts/cloudinit-size-check.py prints for the
+# worst-case render (for aws, the label this guard's mode worst-case prints):
+# today's two regions, and the most regions the product accepts (six:
+# infra/providers/huawei/variables.tf, "At most six regions").
+# A ceiling is the size measured when the last packed entry left, rounded up to
+# the next 100 bytes. It is LOWERED by whoever makes the surface smaller and
+# raised only by decision: a change that raises a ceiling, raises a hard limit, removes
+# a row, adds an allow row, or adds a path glob or bytes to the allow-encoding
+# rows of an encoding fails unless its pull request body carries a line
+# "Decision: ADR-NNNN" naming an accepted decision record that holds the line
+# "Unfreezes: first-boot-size". A new surface enters at most 1,000 bytes under
+# its hard limit.
+#
+# hetzner: the hard limits are what the module accepts at plan time (its
+# preconditions; infra/providers/hetzner/user_data_worst_case.py).
+ceiling	hetzner	control-plane, primary region (worst case)	28800	32576
+ceiling	hetzner	control-plane, secondary region (worst case)	29600	32256
+ceiling	hetzner	worker, primary region (worst case)	6000	30720
+ceiling	hetzner	worker, secondary region (worst case)	6000	30720
+ceiling	hetzner	control-plane, primary region, 6 regions (worst case)	29400	32576
+ceiling	hetzner	control-plane, secondary region, 6 regions (worst case)	30200	32256
+ceiling	hetzner	worker, primary region, 6 regions (worst case)	6000	30720
+ceiling	hetzner	worker, secondary region, 6 regions (worst case)	6000	30720
+# huawei: the cloud's limit of profile.yaml (userDataLimitBytes).
+ceiling	huawei	control-plane, primary region (worst case)	30600	32768
+ceiling	huawei	control-plane, secondary region (worst case)	30200	32768
+ceiling	huawei	worker, primary region (worst case)	8100	32768
+ceiling	huawei	worker, secondary region (worst case)	8100	32768
+ceiling	huawei	control-plane, primary region, 6 regions (worst case)	31600	32768
+ceiling	huawei	control-plane, secondary region, 6 regions (worst case)	31200	32768
+ceiling	huawei	worker, primary region, 6 regions (worst case)	8100	32768
+ceiling	huawei	worker, secondary region, 6 regions (worst case)	8100	32768
+# aws: the cloud's limit of profile.yaml (userDataLimitBytes, 16384); the worst
+# case is Go (tools/guards/cmd/first-boot-size, mode worst-case). Only the
+# workers have rows. The AWS control plane is NOT admitted (the architect's
+# decision of 20 December): it measures about 27,200 bytes, larger than the
+# 16384 bytes this cloud takes, so the validation of the module's input regions
+# (infra/providers/aws/variables.tf) refuses a control-plane plan until first
+# boot is smaller, and this guard refuses a control-plane row of that shell
+# form. The image form of the control plane (the pinned node content,
+# node_content_digest and node_content_version set: the image carries the
+# first-boot steps as the program sovereign-ops firstboot, the user data
+# carries one call of it, which names the object that holds the values and the
+# secret-bearing files) has its own rows;
+# the pack renders it when the parent pins the node content, and the refusal
+# stands while it does not.
+ceiling	aws	worker, primary region (worst case)	3200	16384
+ceiling	aws	worker, secondary region (worst case)	3200	16384
+ceiling	aws	worker, primary region, 6 regions (worst case)	3200	16384
+ceiling	aws	worker, secondary region, 6 regions (worst case)	3200	16384
+ceiling	aws	control-plane image form, primary region (worst case)	400	16384
+ceiling	aws	control-plane image form, secondary region (worst case)	400	16384
+ceiling	aws	control-plane image form, primary region, 6 regions (worst case)	400	16384
+ceiling	aws	control-plane image form, secondary region, 6 regions (worst case)	400	16384
+#
+# Plain: every write_files entry has no encoding or text/plain, and no command
+# decodes inline data. The exceptions, each with its reason:
+allow-encoding	b64	/run/catalyst-seal-stage/openbao-seal-*.key /run/node-firstboot/seal/openbao-seal-*.key	44	the seal key may be binary bytes; written b64 by contract C8 (SEC-152), one key of 32 bytes (44 encoded) per node, not packing; the shell form stages it in /run/catalyst-seal-stage, the image form in /run/node-firstboot/seal, both in memory
+allow-decoder	--token="$(echo $T|base64 -d)"	decodes a ServiceAccount token read at run time from the Kubernetes API, not data carried in the user data
+allow-decoder	--from-literal=cosign.pub="$(sed -n s/^RELEASE_PUBLIC_KEY_B64=//p /var/lib/catalyst/variables.env|base64 -d)"	decodes inline data: the release public key, a multi-line PEM carried as the contract key RELEASE_PUBLIC_KEY_B64 of the one-line-per-key variables document (SOV-510), about 240 bytes, not packing; written plain only by a change of the contract

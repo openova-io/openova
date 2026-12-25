@@ -22,8 +22,10 @@ follower, whether the default branch heads of writer and follower are equal:
 the health of the copy.
 
 Rendered only in the writer region (the gates of platform-repos-job.yaml) and
-only with followers. A plain Job, not a hook: slot 10 installs with
-disableWait. The name hash runs it again when an input or the chart version
+only with followers. On a Sovereign of one region the kit's empty value reaches
+the chart as null (the Kustomization's build drops the quotes), and toString of
+a null is the text "<nil>", so it is defaulted to "" first.
+A plain Job, not a hook: slot 10 installs with disableWait. The name hash runs it again when an input or the chart version
 changes.
 */ -}}
 {{- $pr := .Values.platformRepos }}
@@ -31,7 +33,7 @@ changes.
 {{- $follower := eq (toString $pr.follower) "true" }}
 {{- $writer := or (not $pr.writerRegionId) (eq (toString $pr.regionId) (toString $pr.writerRegionId)) }}
 {{- $followers := list }}
-{{- range splitList " " (toString $m.followers) }}{{ if . }}{{ $followers = append $followers . }}{{ end }}{{ end }}
+{{- range splitList " " (toString ($m.followers | default "")) }}{{ if . }}{{ $followers = append $followers . }}{{ end }}{{ end }}
 {{- if and (not $follower) $writer $followers }}
 {{- $svc := printf "%s-http" (ternary .Release.Name (printf "%s-gitea" .Release.Name) (contains "gitea" .Release.Name)) }}
 {{- $hash := printf "%s|%s|%s|%s|%s" (join " " $followers) $m.image $m.interval (join " " $m.skipRepos) .Chart.Version | sha256sum | trunc 8 }}

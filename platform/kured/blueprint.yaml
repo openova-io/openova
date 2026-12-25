@@ -10,7 +10,7 @@ spec:
     documentation: ./README.md
   visibility: unlisted              # cluster plumbing, installed by a bootstrap-kit slot
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   owner:
     team: platform
     contact: platform@openova.io

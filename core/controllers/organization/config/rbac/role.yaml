@@ -38,9 +38,10 @@ rules:
   - apiGroups: ["orgs.openova.io"]
     resources: ["organizations/finalizers"]
     verbs: ["update"]
+  # Owner grants are committed to Git by catalyst-api; the controller reads them.
   - apiGroups: ["access.openova.io"]
     resources: ["useraccesses"]
-    verbs: ["get", "list", "watch", "create", "update", "patch"]
+    verbs: ["get", "list", "watch"]
   # #3376 fix: the reconciler renders a per-Organization Gateway-API
   # HTTPRoute for `console.<slug>.<parentDomain>` (tenant_route.go,
   # issue #1629 follow-up) AND the per-Org vCluster Flux loop

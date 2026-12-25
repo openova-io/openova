@@ -24,7 +24,9 @@ clusterSecretStore:
   # vCluster + its syncer-mangled `openbao-x-openbao-x-mgmt-vcluster.mgmt.svc`
   # are gone, so the openbao Service is the plain host-ns name (the
   # Catalyst-Zero host-side address — now the only address).
-  server: "http://openbao.openbao.svc.cluster.local:8200"
+  # SEC-330: empty = the address helper's choice for
+  # global.openbaoListenerStage (https on 8202 unless both-clients-plain).
+  server: ""
   path: secret
   version: v2
   kubernetesAuth:

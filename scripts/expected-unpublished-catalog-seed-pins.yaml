@@ -38,5 +38,4 @@
 #
 # Refs #5559 #4432 #960
 
-# Empty since SVC-162: the two charts it named were scaffolds, and their Blueprints are deleted.
 unpublished: []

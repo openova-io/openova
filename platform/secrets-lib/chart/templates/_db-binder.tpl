@@ -64,6 +64,9 @@ With no entry nothing renders. Else, in the namespace:
              this namespace, to run psql as the database superuser inside the
              primary instance (local peer login), so no Secret holds a
              superuser password; bp-openbao's role db-binder binds the name.
+  CiliumNetworkPolicy <cluster>-openbao-db-engine   the OpenBao server pods
+             reach this Cluster's instances on 5432, and nothing else; in
+             every region, beside the Job that needs it.
   ConfigMap and Job openbao-db-bind-<hash>   the binder: its script, and the
              Job named with a hash of every input (the roles, the cluster, the
              script, the image, the address, the identity), so a change runs
@@ -84,8 +87,11 @@ With no entry nothing renders. Else, in the namespace:
 
 What the Job does (openova.dbBinderScript), in order. It never polls: a
 prerequisite that is not there yet ends the run with exit 1 before anything
-is changed, and the Job runs it again after Kubernetes' growing pause
-(backoffLimit 10, about 35 minutes in all); every other failure exits 1 too:
+is changed, and kubelet runs it again in the same pod after its growing pause
+(10 seconds up to 5 minutes), without an end: nothing else would run this Job
+again, and a first boot must heal by itself. Every other failure exits 1 too,
+so a lasting fault stays visible as a Job that is not complete, its message in
+the log of the last run:
   1. needs the Cluster's primary instance (label
      cnpg.io/instanceRole=primary, Running, not in recovery, PostgreSQL 16
      or later), every static role (the operator creates it from
@@ -115,11 +121,14 @@ is changed, and the Job runs it again after Kubernetes' growing pause
      revocation ends the user's sessions, then DROP ROLE IF EXISTS only, no
      REASSIGN OWNED and no DROP OWNED); then revokes its own token.
 It never deletes a role it no longer lists, never reads a credential and
-never calls rotate-root. The Cluster's namespace must admit the OpenBao
-server pods on port 5432 (the calling chart renders that policy).
+never calls rotate-root. The CiliumNetworkPolicy above admits the OpenBao
+server pods on port 5432, so no calling chart has to; on a cluster without
+Cilium (no cilium.io/v2 API) it does not render, and a default deny there must
+admit them itself.
 
 Settings, under .Values.openova.secrets (all optional):
-  openbaoAddress   default http://openbao.openbao.svc.cluster.local:8200
+  openbaoAddress   default the listener of the stage, openova.openbao.address (SEC-330)
+  openbaoNamespace default openbao, the namespace of the server pods admitted
   dbBinderImage    default harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4
                    (kubectl, curl and jq)
 */ -}}
@@ -127,7 +136,7 @@ Settings, under .Values.openova.secrets (all optional):
 {{- $ctx := .ctx -}}
 {{- $ns := include "openova.secretsNamespace" (dict "in" . "ctx" $ctx) -}}
 {{- $s := ($ctx.Values.openova | default dict).secrets | default dict -}}
-{{- $addr := $s.openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" -}}
+{{- $addr := $s.openbaoAddress | default (include "openova.openbao.address" $ctx) -}}
 {{- $image := $s.dbBinderImage | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" -}}
 {{- $cluster := toString (.cluster | default "") -}}
 {{- if or (gt (len $cluster) 50) (not (regexMatch "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$" $cluster)) }}{{ fail (printf "openova.dbBinder: cluster %q is not a CloudNativePG Cluster name ([a-z0-9-], at most 50 characters)" $cluster) }}{{ end -}}
@@ -204,6 +213,7 @@ Settings, under .Values.openova.secrets (all optional):
 {{- range $names }}{{ $lines = append $lines (printf "%s=%s" . (index $roles .)) }}{{ end -}}
 {{- $hash := sha256sum (printf "%s|%s|%s|%s|%s|%s|%s" $ns $cluster (join "\n" $lines) $script $image $addr $sa) | trunc 10 -}}
 {{- $job := printf "openbao-db-bind-%s" $hash }}
+{{- include "openova.openbao.listenerTrust" (dict "name" (printf "%s-openbao-db-ca" $cluster) "namespace" $ns) }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -217,6 +227,39 @@ metadata:
 data:
 {{- range $names }}
   {{ . }}: {{ index $roles . | quote }}
+{{- end }}
+{{- if $ctx.Capabilities.APIVersions.Has "cilium.io/v2" }}
+---
+# OpenBao opens the connection itself while db/config is written, and at every
+# rotation after it. Without this rule a namespace with a default deny drops
+# that flow. enableDefaultDeny false: the rule only adds, it never starts a
+# default deny for the instances of a namespace that has none.
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ printf "%s-openbao-db-engine" $cluster }}
+  namespace: {{ $ns | quote }}
+  labels:
+    app.kubernetes.io/name: openbao-db-binder
+    secrets.openova.io/library: secrets-lib
+    secrets.openova.io/db-cluster: {{ $cluster | quote }}
+spec:
+  description: "OpenBao's server pods reach the instances of the bound database cluster on 5432."
+  endpointSelector:
+    matchLabels:
+      cnpg.io/cluster: {{ $cluster | quote }}
+  enableDefaultDeny:
+    ingress: false
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ $s.openbaoNamespace | default "openbao" | quote }}
+            app.kubernetes.io/name: openbao
+            component: server
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
 {{- end }}
 ---
 apiVersion: v1
@@ -298,9 +341,9 @@ automountServiceAccountToken: false
 {{- $e := index $roles $n | fromJson }}
 {{- if hasKey $e "namespace" }}
 {{- $copy := include "openova.dbCopyName" (dict "cluster" $cluster "n" $n) }}
-{{- include "openova.dbCopyObjects" (dict "name" $copy "ns" $ns "n" $n "e" $e "addr" $addr "labels" $copyLabels "stores" (list "vault-region1")) }}
+{{- include "openova.dbCopyObjects" (dict "name" $copy "ns" $ns "n" $n "e" $e "addr" $addr "trust" (printf "%s-openbao-db-ca" $cluster) "labels" $copyLabels "stores" (list "vault-region1")) }}
 {{- range $peer := $peers }}
-{{- include "openova.dbCopyObjects" (dict "name" (printf "%s-%s" $copy $peer) "ns" $ns "n" $n "e" $e "addr" $addr "labels" $copyLabels "stores" (list (printf "vault-%s" $peer))) }}
+{{- include "openova.dbCopyObjects" (dict "name" (printf "%s-%s" $copy $peer) "ns" $ns "n" $n "e" $e "addr" $addr "trust" (printf "%s-openbao-db-ca" $cluster) "labels" $copyLabels "stores" (list (printf "vault-%s" $peer))) }}
 {{- end }}
 {{- end }}
 {{- end }}
@@ -330,14 +373,17 @@ metadata:
     secrets.openova.io/db-cluster: {{ $cluster | quote }}
 spec:
   # The retries are the wait for the Cluster, its roles and OpenBao (bind.sh).
-  backoffLimit: 10
+  # Nothing else runs this Job again, so it never gives up (the largest
+  # backoffLimit there is): one pod, its container restarted in place with
+  # kubelet's growing pause of at most 5 minutes.
+  backoffLimit: 2147483647
   template:
     metadata:
       labels:
         app.kubernetes.io/name: openbao-db-binder
         secrets.openova.io/library: secrets-lib
     spec:
-      restartPolicy: Never
+      restartPolicy: OnFailure
       serviceAccountName: {{ $sa }}
       automountServiceAccountToken: false
       securityContext:
@@ -354,6 +400,7 @@ spec:
           args: ["/etc/openbao-db-bind/script/bind.sh"]
           env:
             - {name: BAO_ADDR, value: {{ $addr | quote }}}
+            - {name: BAO_CACERT, value: /etc/openbao-listener/ca.crt}
             - {name: BAO_K8S_AUTH_PATH, value: kubernetes}
             - {name: BAO_ROLE, value: db-binder}
             - {name: JWT_FILE, value: /var/run/secrets/openova-db-bind/jwt}
@@ -385,6 +432,7 @@ spec:
             - {name: kube, mountPath: /var/run/secrets/openova-db-bind-kube, readOnly: true}
             - {name: work, mountPath: /work}
             - {name: cache, mountPath: /cache}
+            - {name: openbao-ca, mountPath: /etc/openbao-listener, readOnly: true}
       volumes:
         - name: script
           configMap:
@@ -416,9 +464,13 @@ spec:
         - name: cache
           emptyDir:
             sizeLimit: 64Mi
+        - name: openbao-ca
+          configMap:
+            name: {{ printf "%s-openbao-db-ca" $cluster }}
+            items: [{key: ca.crt, path: ca.crt}]
 {{- end }}
 {{- if $rg.multi }}
-{{- include "openova.dbRegionsObjects" (dict "ctx" $ctx "ns" $ns "cluster" $cluster "rg" $rg "sa" $sa "roles" $roles "image" $image "addr" $addr) }}
+{{- include "openova.dbRegionsObjects" (dict "ctx" $ctx "ns" $ns "cluster" $cluster "rg" $rg "sa" $sa "roles" $roles "image" $image "addr" $addr "trust" (printf "%s-openbao-db-ca" $cluster)) }}
 {{- end }}
 {{- end -}}
 {{- end -}}
@@ -453,7 +505,7 @@ errors() { printf '%s\n' "$1" | grep -E '(ERROR|FATAL):' | grep -v -E '^ *LINE [
 # req <method> <url> [curl args]: the body, then the status.
 req() {
   _m="$1"; _u="$2"; shift 2
-  curl -sS --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
+  curl -sS --cacert "$BAO_CACERT" --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
 }
 # bao <method> <path> [file]: one call of this region's OpenBao with the token.
 bao() {
@@ -462,14 +514,14 @@ bao() {
 }
 cleanup() {
   if [ -f "$WORK_DIR/bao-auth" ]; then
-    curl -sS --max-time 10 -H "@$WORK_DIR/bao-auth" -X POST "$BAO_ADDR/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
+    curl -sS --cacert "$BAO_CACERT" --max-time 10 -H "@$WORK_DIR/bao-auth" -X POST "$BAO_ADDR/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
   fi
   rm -f "$WORK_DIR/bao-auth" "$WORK_DIR/mgmt" "$WORK_DIR/setup.sql" "$WORK_DIR/config.json"
 }
 trap cleanup EXIT
 # later <what>: a prerequisite is not there yet. Nothing is changed before
-# every prerequisite is there: exit 1, and the Job runs the script again after
-# Kubernetes' growing pause (backoffLimit 10, about 35 minutes in all).
+# every prerequisite is there: exit 1, and Kubernetes runs the script again in
+# the same pod after its growing pause (at most 5 minutes), until it succeeds.
 later() { echo "openbao-db-bind: FATAL: $1; the Job tries again" >&2; exit 1; }
 ident() { printf '%s\n' "$1" | grep -q -x -E '[a-z_][a-z0-9_]{0,62}' || die "$2 '$1' is not a role or database name"; }
 # quoted <word>...: the words as a list of SQL string literals.

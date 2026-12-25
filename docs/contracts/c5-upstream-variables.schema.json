@@ -1,16 +1,14 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Contract C5: the variables document",
-  "description": "The data of ConfigMap flux-system/sovereign-variables, one per region cluster. Every value is a string. The keys listed in docs/contracts/c5-kit-keys.txt are kit keys: they are removed before this schema is applied, so a document holds exactly the keys below plus kit keys. Cross-field rules 1 to 7 are enforced by the Go package core/controllers/pkg/upstream (FromMap and Validate) and by scripts/check-variables-documents.sh.",
+  "description": "The data of ConfigMap flux-system/sovereign-variables, one per region cluster. Every value is a string. The keys listed in docs/contracts/c5-kit-keys.txt are kit keys: they are removed before this schema is applied, so a document holds exactly the keys below plus kit keys. A key that is absent reads as its default: first boot writes no key whose value equals its default when every reader holds that default (SOV-153). Cross-field rules 1 to 7 are enforced by the Go package core/controllers/pkg/upstream (FromMap and Validate) and by scripts/check-variables-documents.sh.",
   "type": "object",
   "additionalProperties": false,
   "required": [
-    "SOVEREIGN_MODE", "SOVEREIGN_CONSUME", "HANDOVER_AUTO", "HANDOVER_HOLD_SECONDS", "REGISTRY_HOST", "REGISTRY_SCHEME",
-    "LOCAL_REGISTRY_HOST", "ORIGIN_REGISTRY_HOST", "ORIGIN_REGISTRY_SCHEME", "REGISTRY_PULL_SECRET", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE",
-    "REGISTRY_PATH_PROVIDER_PACKS", "REGISTRY_PATH_XPKG", "REGISTRY_PATH_TOFU_PROVIDERS", "REGISTRY_PATH_NODE_ARTIFACTS", "REGISTRY_PROXY_PROJECTS_JSON", "RELEASE_PUBLIC_KEY_B64",
-    "RELEASE_CHANNEL", "RELEASE_VERSION", "RELEASE_AUTO", "RELEASE_SYNC_SCHEDULE", "ORIGIN_PARENT_FQDN", "ORIGIN_PARENT_API_URL",
-    "DNS_MODE", "MAIL_MODE", "K3S_VERSION", "K3S_UPGRADE_CONCURRENCY", "CLOUD_CREDENTIAL_MODE", "CLOUD_CREDENTIAL_ROTATION_SCHEDULE",
-    "CLOUD_CREDENTIAL_ROTATION_NONCE", "GITOPS_REPO_URL"
+    "SOVEREIGN_CONSUME", "REGISTRY_HOST", "REGISTRY_SCHEME", "LOCAL_REGISTRY_HOST", "ORIGIN_REGISTRY_HOST", "ORIGIN_REGISTRY_SCHEME",
+    "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE", "REGISTRY_PATH_NODE_ARTIFACTS", "REGISTRY_PROXY_PROJECTS_JSON", "RELEASE_PUBLIC_KEY_B64", "RELEASE_CHANNEL",
+    "RELEASE_AUTO", "ORIGIN_PARENT_FQDN", "ORIGIN_PARENT_API_URL", "MAIL_MODE", "K3S_VERSION", "CLOUD_CREDENTIAL_MODE",
+    "GITOPS_REPO_URL"
   ],
   "properties": {
     "SOVEREIGN_MODE": {"type": "string", "enum": ["sovereign", "mothership"], "default": "sovereign", "description": "mothership turns on the provisioning routes, the wizard and the pool-domain manager."},

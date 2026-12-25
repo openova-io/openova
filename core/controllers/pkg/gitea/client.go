@@ -599,6 +599,9 @@ type File struct {
 	SHA           string `json:"sha"`
 	ContentBase64 string `json:"content"`
 	Type          string `json:"type"`
+	// LastCommitSHA is the commit that last changed the file on the
+	// branch read, as Gitea's contents API reports it.
+	LastCommitSHA string `json:"last_commit_sha"`
 }
 
 // Decoded returns the file's raw bytes (decoding ContentBase64). Gitea

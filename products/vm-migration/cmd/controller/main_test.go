@@ -38,6 +38,7 @@ import (
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/maps"
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/plan"
 	"github.com/openova-io/openova/products/vm-migration/internal/controller/provider"
+	landingmodule "github.com/openova-io/openova/products/vm-migration/internal/landing"
 	"github.com/openova-io/openova/products/vm-migration/internal/validate"
 )
 
@@ -46,7 +47,7 @@ const (
 	// chartLanding is what the chart renders into LANDING_JSON from its
 	// default landing values (helm's toJson sorts the keys).
 	chartLanding = `{"applyTimeoutSeconds":1800,"enabled":false,"firmware":["bios"],"fixedAddress":true,` +
-		`"maxDisksPerWorker":0,"moduleSource":"","rehearsalCidr":"","rehearsalSubnetId":"",` +
+		`"image":"","machineImages":{},"maxDisksPerWorker":0,"moduleSource":"","rehearsalCidr":"","rehearsalSubnetId":"",` +
 		`"securityGroupIds":[],"varFiles":[],"volumeMode":"Block"}`
 )
 
@@ -78,7 +79,7 @@ func TestLoadConfigReadsTheChartEnvironment(t *testing.T) {
 		RegistryHost:   "registry.example.test",
 		WorkerImage:    testWorker,
 		WorkerPool:     "migration",
-		OpenBaoAddress: "http://openbao.openbao.svc.cluster.local:8200",
+		OpenBaoAddress: "",
 		Landing: landing{
 			Enabled:             false,
 			ModuleSource:        "",
@@ -89,6 +90,7 @@ func TestLoadConfigReadsTheChartEnvironment(t *testing.T) {
 			FixedAddress:        true,
 			SecurityGroupIDs:    []string{},
 			ApplyTimeoutSeconds: 1800,
+			MachineImages:       map[string]landingmodule.MachineImage{},
 		},
 		Database: validate.DefaultDatabasePattern,
 	}
@@ -102,10 +104,13 @@ func TestLoadConfigTrimsAndTakesTheOpenBaoOverride(t *testing.T) {
 	env["WORKER_POOL"] = "  migration-large \n"
 	env["OPENBAO_ADDRESS"] = " https://openbao.example.test:8200 "
 	env["DATABASE_NAME_PATTERN"] = " ^db- \n"
+	env["WORKER_DEADLINE_SECONDS"] = " 172800 "
+	env["SNAPSHOTS_STALE_AFTER_MINUTES"] = "45\n"
 	env["LANDING_JSON"] = `{"enabled":true,"moduleSource":"git::https://git.example.test/landing.git?ref=v1",` +
 		`"varFiles":[{"source":"Inline","format":"HCL","inline":"x = 1"}],"volumeMode":"Filesystem",` +
 		`"maxDisksPerWorker":2,"firmware":["bios","efi"],"fixedAddress":false,"securityGroupIds":["sg-1"],` +
-		`"rehearsalSubnetId":"subnet-9","rehearsalCidr":"10.9.0.0/24","applyTimeoutSeconds":600}`
+		`"rehearsalSubnetId":"subnet-9","rehearsalCidr":"10.9.0.0/24","applyTimeoutSeconds":600,` +
+		`"image":"img","machineImages":{"img":{"refs":{"native":"r"}}}}`
 	cfg, err := loadConfig(getenv(env))
 	if err != nil {
 		t.Fatal(err)
@@ -118,6 +123,9 @@ func TestLoadConfigTrimsAndTakesTheOpenBaoOverride(t *testing.T) {
 	}
 	if cfg.Database != "^db-" {
 		t.Errorf("database name pattern = %q, want the custom pattern ^db-", cfg.Database)
+	}
+	if mc := migrationConfig(cfg); mc.DeadlineSeconds != 172800 || mc.StaleAfterMinutes != 45 {
+		t.Errorf("the Migration reconciler gets a deadline of %d s and a snapshot age of %d min, want 172800 and 45", mc.DeadlineSeconds, mc.StaleAfterMinutes)
 	}
 	l := cfg.Landing
 	if !l.Enabled || l.ModuleSource != "git::https://git.example.test/landing.git?ref=v1" || l.VolumeMode != "Filesystem" ||
@@ -154,6 +162,8 @@ func TestLoadConfigRefuses(t *testing.T) {
 			"landing.maxDisksPerWorker is 0 while landing.enabled is true"},
 		{"enabled without module", map[string]string{"LANDING_JSON": `{"enabled":true,"moduleSource":" ","volumeMode":"Block","maxDisksPerWorker":1}`},
 			"landing.moduleSource is empty while landing.enabled is true"},
+		{"enabled without image", map[string]string{"LANDING_JSON": `{"enabled":true,"moduleSource":"git::m","volumeMode":"Block","maxDisksPerWorker":1,"image":" "}`},
+			"landing.image is empty while landing.enabled is true"},
 		{"negative disks", map[string]string{"LANDING_JSON": `{"volumeMode":"Block","maxDisksPerWorker":-1}`},
 			"landing.maxDisksPerWorker is -1, below 0"},
 		{"volume mode", map[string]string{"LANDING_JSON": `{"volumeMode":"block"}`},
@@ -165,6 +175,9 @@ func TestLoadConfigRefuses(t *testing.T) {
 			"landing.rehearsalSubnetId is set without landing.rehearsalCidr"},
 		{"database pattern that does not compile", map[string]string{"DATABASE_NAME_PATTERN": "(db"},
 			`DATABASE_NAME_PATTERN "(db" is not a regular expression`},
+		{"worker deadline of 0", map[string]string{"WORKER_DEADLINE_SECONDS": "0"}, `WORKER_DEADLINE_SECONDS "0" is not a whole number above 0`},
+		{"worker deadline in exponent form", map[string]string{"WORKER_DEADLINE_SECONDS": "1e+06"}, `WORKER_DEADLINE_SECONDS "1e+06" is not a whole number above 0`},
+		{"negative snapshot age", map[string]string{"SNAPSHOTS_STALE_AFTER_MINUTES": "-5"}, `SNAPSHOTS_STALE_AFTER_MINUTES "-5" is not a whole number above 0`},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -193,6 +206,7 @@ func TestLandingRulesReportEveryBreach(t *testing.T) {
 		`landing.firmware names "uefi"`,
 		"landing.maxDisksPerWorker is 0 while landing.enabled is true",
 		"landing.moduleSource is empty while landing.enabled is true",
+		"landing.image is empty while landing.enabled is true",
 		"landing.rehearsalSubnetId is set without landing.rehearsalCidr",
 	} {
 		if !strings.Contains(err.Error(), want) {
@@ -203,7 +217,8 @@ func TestLandingRulesReportEveryBreach(t *testing.T) {
 
 func TestLandingRulesAccept(t *testing.T) {
 	for name, l := range map[string]landing{
-		"enabled with disks":     {Enabled: true, ModuleSource: "git::m", VolumeMode: "Block", MaxDisksPerWorker: 2, Firmware: []string{"bios", "efi"}},
+		"enabled with disks": {Enabled: true, ModuleSource: "git::m", VolumeMode: "Block", MaxDisksPerWorker: 2, Firmware: []string{"bios", "efi"},
+			Image: "ubuntu-22", MachineImages: ubuntu()},
 		"disabled with no disks": {VolumeMode: "Filesystem"},
 		"subnet with range":      {VolumeMode: "Block", RehearsalSubnetID: "subnet-9", RehearsalCIDR: "10.9.0.0/24"},
 	} {
@@ -359,7 +374,7 @@ func TestSetupManagerAddsTheChecksAndTheInternalServer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := setupManager(rec, cfg, quiet()); err != nil {
+	if err := setupManager(rec, cfg, discoveryOf(allResources...), quiet()); err != nil {
 		t.Fatal(err)
 	}
 	if !reflect.DeepEqual(rec.healthz, []string{"ping"}) || !reflect.DeepEqual(rec.ready, []string{"ping"}) {
@@ -376,8 +391,9 @@ func TestSetupManagerAddsTheChecksAndTheInternalServer(t *testing.T) {
 		}
 	}
 	// setupManager registers the reconcilers itself.
-	if len(controllers) != 4 {
-		t.Errorf("%d controllers added by setupManager, want the source provider, network map, storage map and migration plan controllers", len(controllers))
+	// The migration controller starts whatever the landing switch says.
+	if len(controllers) != 6 {
+		t.Errorf("%d controllers added by setupManager, want the source provider, network map, storage map, migration plan, migration wave and migration controllers", len(controllers))
 	}
 	if len(servers) != 1 {
 		t.Fatalf("%d internal servers added, want 1", len(servers))
@@ -431,7 +447,7 @@ func TestRegisterReconcilersAddsTheSourceProviderController(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := registerReconcilers(rec, cfg); err != nil {
+	if err := registerReconcilers(rec, cfg, discoveryOf(allResources...), quiet()); err != nil {
 		t.Fatal(err)
 	}
 	var controllers []controller.Controller
@@ -441,7 +457,7 @@ func TestRegisterReconcilersAddsTheSourceProviderController(t *testing.T) {
 		}
 	}
 	want := [][2]string{{"sourceprovider", "SourceProvider"}, {"networkmap", "NetworkMap"}, {"storagemap", "StorageMap"},
-		{"migrationplan", "MigrationPlan"}}
+		{"migrationplan", "MigrationPlan"}, {"migrationwave", "MigrationWave"}, {"migration", "Migration"}}
 	if len(controllers) != len(want) {
 		t.Fatalf("%d controllers added, want %d", len(controllers), len(want))
 	}
@@ -537,7 +553,8 @@ func TestPlanReconcilerAndMachinesTakeTheConfiguration(t *testing.T) {
 	cfg := config{
 		Namespace: "vm-migration-system", WriterRegion: "region-a", RegistryHost: "registry.example.test",
 		WorkerImage: testWorker, WorkerPool: "migration", OpenBaoAddress: "https://openbao.example.test:8200",
-		Landing:  landing{Enabled: true, ModuleSource: "git::m", VolumeMode: "Block", MaxDisksPerWorker: 3, Firmware: []string{"bios", "efi"}},
+		Landing: landing{Enabled: true, ModuleSource: "git::m", VolumeMode: "Block", MaxDisksPerWorker: 3, Firmware: []string{"bios", "efi"},
+			Image: "ubuntu-22", MachineImages: ubuntu()},
 		Database: "^db-",
 	}
 	asker, err := planAsker(mgr, cfg)
@@ -549,7 +566,7 @@ func TestPlanReconcilerAndMachinesTakeTheConfiguration(t *testing.T) {
 	want := plan.Config{
 		Namespace: "vm-migration-system", WorkerImage: testWorker, WorkerPool: "migration", WriterRegion: "region-a",
 		RegistryHost: "registry.example.test",
-		Landing:      validate.Landing{Enabled: true, MaxDisksPerWorker: 3, Firmware: []string{"bios", "efi"}},
+		Landing:      validate.Landing{Enabled: true, Image: "ubuntu-22", MaxDisksPerWorker: 3, Firmware: []string{"bios", "efi"}},
 		Database:     "^db-",
 	}
 	for _, got := range []struct {
@@ -600,6 +617,9 @@ type lockedInformers struct {
 	*informertest.FakeInformers
 	mu      sync.Mutex
 	indexes map[string]client.IndexerFunc
+	// handlers counts the event handlers added to the informer of each kind:
+	// one per watch of a started controller.
+	handlers map[schema.GroupVersionKind]int
 }
 
 func (c *lockedInformers) IndexField(ctx context.Context, obj client.Object, field string, extract client.IndexerFunc) error {
@@ -633,7 +653,11 @@ func (c *lockedInformers) GetInformer(ctx context.Context, obj client.Object, op
 	if err != nil {
 		return nil, err
 	}
-	return lockedInformer{Informer: i, mu: &c.mu}, nil
+	gvk, err := apiutil.GVKForObject(obj, c.Scheme)
+	if err != nil {
+		return nil, err
+	}
+	return lockedInformer{Informer: i, cache: c, gvk: gvk}, nil
 }
 
 func (c *lockedInformers) GetInformerForKind(ctx context.Context, gvk schema.GroupVersionKind, opts ...cache.InformerGetOption) (cache.Informer, error) {
@@ -643,7 +667,14 @@ func (c *lockedInformers) GetInformerForKind(ctx context.Context, gvk schema.Gro
 	if err != nil {
 		return nil, err
 	}
-	return lockedInformer{Informer: i, mu: &c.mu}, nil
+	return lockedInformer{Informer: i, cache: c, gvk: gvk}, nil
+}
+
+// handlersOf is the count of event handlers added to the informer of gvk.
+func (c *lockedInformers) handlersOf(gvk schema.GroupVersionKind) int {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.handlers[gvk]
 }
 
 // lockedInformer is a fake informer behind the lock of its cache: controllers
@@ -651,12 +682,17 @@ func (c *lockedInformers) GetInformerForKind(ctx context.Context, gvk schema.Gro
 // same time, and the fake informer appends them without a lock of its own.
 type lockedInformer struct {
 	cache.Informer
-	mu *sync.Mutex
+	cache *lockedInformers
+	gvk   schema.GroupVersionKind
 }
 
 func (i lockedInformer) AddEventHandler(h toolscache.ResourceEventHandler) (toolscache.ResourceEventHandlerRegistration, error) {
-	i.mu.Lock()
-	defer i.mu.Unlock()
+	i.cache.mu.Lock()
+	defer i.cache.mu.Unlock()
+	if i.cache.handlers == nil {
+		i.cache.handlers = map[schema.GroupVersionKind]int{}
+	}
+	i.cache.handlers[i.gvk]++
 	return i.Informer.AddEventHandler(h)
 }
 
@@ -702,14 +738,20 @@ func TestControllerWatchesSourceProvidersAndTheirJobs(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := registerReconcilers(mgr, cfg); err != nil {
+	if err := registerReconcilers(mgr, cfg, discoveryOf(allResources...), quiet()); err != nil {
 		t.Fatal(err)
 	}
 	kind := migrationv1alpha1.GroupVersion.WithKind
 	want := map[schema.GroupVersionKind]bool{
 		kind("SourceProvider"): true, kind("NetworkMap"): true, kind("StorageMap"): true, kind("MigrationPlan"): true,
+		kind("MigrationWave"): true, kind("Migration"): true,
 		batchv1.SchemeGroupVersion.WithKind("Job"):            true,
 		storagev1.SchemeGroupVersion.WithKind("StorageClass"): true,
+		// The migration controller, which starts whatever the landing switch
+		// says, also watches the copy's pods and claims and the Workspaces.
+		{Version: "v1", Kind: "Pod"}:                                            true,
+		{Version: "v1", Kind: "PersistentVolumeClaim"}:                          true,
+		{Group: "opentofu.m.upbound.io", Version: "v1beta1", Kind: "Workspace"}: true,
 	}
 
 	ctx, cancel := context.WithCancel(context.Background())
@@ -882,5 +924,42 @@ func TestInternalServerRunsOnEveryReplicaAndStops(t *testing.T) {
 	}
 	if err := (internalServer{addr: "127.0.0.1:-1", handler: http.NotFoundHandler()}).Start(context.Background()); err == nil {
 		t.Fatal("a bad address was accepted")
+	}
+}
+
+// TestLoadConfigRefusesAVariableFileOfASecret: the controller holds no
+// credential, so it does not start with a landing variable file that reads a
+// Secret; ConfigMaps and inline files are accepted.
+func TestLoadConfigRefusesAVariableFileOfASecret(t *testing.T) {
+	landingWith := func(files string) map[string]string {
+		env := fullEnv()
+		env["LANDING_JSON"] = `{"volumeMode":"Block","varFiles":[` + files + `]}`
+		return env
+	}
+	configMap := `{"source":"ConfigMapKey","format":"JSON","configMapKeyRef":{"name":"infrastructure-facts","key":"facts.auto.tfvars.json"}}`
+	refused := `{"source":"SecretKey","format":"JSON","secretKeyRef":{"name":"sovereign-base-secret-inputs","key":"secret.auto.tfvars.json"}}`
+	if _, err := loadConfig(getenv(landingWith(configMap + `,{"source":"Inline","inline":"x = 1"}`))); err != nil {
+		t.Fatalf("a ConfigMap and an inline file are refused: %v", err)
+	}
+	_, err := loadConfig(getenv(landingWith(configMap + "," + refused)))
+	if want := "landing.varFiles[1] reads a Secret: the migration controller holds no credential"; err == nil || !strings.Contains(err.Error(), want) {
+		t.Fatalf("a Secret variable file gives %v; want %q", err, want)
+	}
+}
+
+// TestMigrationConfigTakesTheAddressRule: landing.fixedAddress reaches the
+// Migration reconciler, which decides by it whose address a landed machine
+// keeps.
+func TestMigrationConfigTakesTheAddressRule(t *testing.T) {
+	for value, fixed := range map[string]bool{"true": true, "false": false} {
+		env := fullEnv()
+		env["LANDING_JSON"] = `{"volumeMode":"Block","fixedAddress":` + value + `}`
+		cfg, err := loadConfig(getenv(env))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := migrationConfig(cfg).FixedAddress; got != fixed {
+			t.Errorf("landing.fixedAddress %s reaches the Migration reconciler as %v", value, got)
+		}
 	}
 }

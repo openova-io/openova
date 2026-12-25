@@ -66,6 +66,7 @@ jobs:
 
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
+          cache: false
           go-version-file: core/controllers/go.mod
 
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
@@ -77,21 +78,22 @@ jobs:
 
       - name: Start one k3s server as a container
         run: |
-          docker run -d --name org-k3s --hostname org-k3s --privileged \
+          docker run -d --name "org-k3s-${GITHUB_RUN_ID}" --hostname org-k3s --privileged \
             --tmpfs /run --tmpfs /var/run --ulimit nofile=65535:65535 \
             docker.io/rancher/k3s:v1.35.10-k3s1 server \
             --disable=traefik --disable=servicelb --disable=local-storage --disable=metrics-server \
             --kube-proxy-arg=conntrack-max-per-core=0
           for _ in $(seq 1 90); do
-            docker exec org-k3s kubectl get --raw /readyz > /dev/null 2>&1 && break
+            docker exec "org-k3s-${GITHUB_RUN_ID}" kubectl get --raw /readyz > /dev/null 2>&1 && break
             sleep 2
           done
-          docker exec org-k3s kubectl get --raw /readyz
+          docker exec "org-k3s-${GITHUB_RUN_ID}" kubectl get --raw /readyz
+          echo "ORG_SOURCE_KUBECTL=docker exec -i org-k3s-${GITHUB_RUN_ID} kubectl" >> "$GITHUB_ENV"
 
       - name: Load the image into the server
         run: |
-          docker save docker.io/library/org-hook:ci | docker exec -i org-k3s ctr -n k8s.io images import -
-          docker exec org-k3s ctr -n k8s.io images ls -q | grep -x 'docker.io/library/org-hook:ci'
+          docker save docker.io/library/org-hook:ci | docker exec -i "org-k3s-${GITHUB_RUN_ID}" ctr -n k8s.io images import -
+          docker exec "org-k3s-${GITHUB_RUN_ID}" ctr -n k8s.io images ls -q | grep -x 'docker.io/library/org-hook:ci'
 
       - name: Install the Flux release the cloud-init pins
         run: |
@@ -102,21 +104,21 @@ jobs:
           fi
           echo "pinned Flux: $url"
           curl -fsSL "$url" -o "$RUNNER_TEMP/flux.yaml"
-          docker exec -i org-k3s kubectl apply -f - < "$RUNNER_TEMP/flux.yaml"
+          docker exec -i "org-k3s-${GITHUB_RUN_ID}" kubectl apply -f - < "$RUNNER_TEMP/flux.yaml"
           # As the cloud-init does: no Flux NetworkPolicies, no source-watcher.
-          docker exec org-k3s kubectl -n flux-system delete networkpolicy allow-egress allow-scraping allow-webhooks --ignore-not-found
-          docker exec org-k3s kubectl -n flux-system delete deployment,service,serviceaccount source-watcher --ignore-not-found
-          docker exec org-k3s kubectl -n flux-system rollout status deployment/source-controller --timeout=300s
-          docker exec org-k3s kubectl -n flux-system rollout status deployment/kustomize-controller --timeout=300s
+          docker exec "org-k3s-${GITHUB_RUN_ID}" kubectl -n flux-system delete networkpolicy allow-egress allow-scraping allow-webhooks --ignore-not-found
+          docker exec "org-k3s-${GITHUB_RUN_ID}" kubectl -n flux-system delete deployment,service,serviceaccount source-watcher --ignore-not-found
+          docker exec "org-k3s-${GITHUB_RUN_ID}" kubectl -n flux-system rollout status deployment/source-controller --timeout=300s
+          docker exec "org-k3s-${GITHUB_RUN_ID}" kubectl -n flux-system rollout status deployment/kustomize-controller --timeout=300s
 
       - name: Reach the server on its bridge address; serve the fixture on the bridge gateway
         run: |
-          ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' org-k3s)"
-          gw="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' org-k3s)"
+          ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "org-k3s-${GITHUB_RUN_ID}")"
+          gw="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.Gateway}}{{end}}' "org-k3s-${GITHUB_RUN_ID}")"
           if [ -z "$ip" ] || [ -z "$gw" ]; then
             echo "no bridge address: '$ip' '$gw'"; exit 1
           fi
-          docker exec org-k3s cat /etc/rancher/k3s/k3s.yaml \
+          docker exec "org-k3s-${GITHUB_RUN_ID}" cat /etc/rancher/k3s/k3s.yaml \
             | sed "s#^\( *\)server: https://127.0.0.1:6443#\1server: https://${ip}:6443\n\1tls-server-name: localhost#" \
             > "$RUNNER_TEMP/kubeconfig"
           chmod 600 "$RUNNER_TEMP/kubeconfig"
@@ -128,15 +130,14 @@ jobs:
       - name: Upgrade, fail, upgrade and roll back the release that holds the source
         working-directory: tests/hermetic/org-tenants-source
         env:
-          ORG_SOURCE_KUBECTL: docker exec -i org-k3s kubectl
           ORG_SOURCE_HELM: helm
           ORG_SOURCE_HOOK_IMAGE: docker.io/library/org-hook:ci
         run: go test -count=1 -v -timeout 35m .
 
       - name: The last log lines of k3s
         if: failure()
-        run: docker logs --tail 60 org-k3s 2>&1 | cut -c1-300
+        run: docker logs --tail 60 "org-k3s-${GITHUB_RUN_ID}" 2>&1 | cut -c1-300
 
       - name: Remove the server
         if: always()
-        run: docker rm -f -v org-k3s || true
+        run: docker rm -f -v "org-k3s-${GITHUB_RUN_ID}" || true

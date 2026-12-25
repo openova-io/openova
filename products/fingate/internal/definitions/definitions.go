@@ -28,9 +28,10 @@ import (
 
 // Released lists the API families an installation may serve. A family is added here only by
 // the package that releases it. Payments, funds confirmation and recurring payments (vrp) are
-// released together with the payment signing settings of the fingate-api command; the event
-// families are not released yet.
-var Released = []string{"accounts", "payments", "funds-confirmation", "vrp"}
+// released together with the payment signing settings of the fingate-api command. Events (the
+// subscriptions, the poll and the pushed notifications of the fingate-relay command) are released
+// with the relay, which the chart runs beside the api once the signing settings are given.
+var Released = []string{"accounts", "payments", "funds-confirmation", "vrp", "events"}
 
 // MaxPartners is the largest number of partners a document may hold.
 const MaxPartners = 1000

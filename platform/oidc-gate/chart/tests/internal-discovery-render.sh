@@ -62,7 +62,7 @@ echo "  PASS"
 # ── Case 2: backchannel never dials the public EIP host ─────────────────────
 echo "[internal-discovery] Case 2: no backchannel arg points at the public auth host"
 for bc in redeem-url oidc-jwks-url profile-url; do
-  line="$(echo "$on" | grep -E -- "--${bc}=" | head -1)"
+  line="$(echo "$on" | grep -E -- "--${bc}=" | sed -n 1p)"
   if grep -qF "auth.${fqdn}" <<<"$line"; then
     echo "FAIL: --${bc} dials the public EIP host (auth.${fqdn}) — hairpin bug not fixed" >&2
     echo "$line" >&2; exit 1

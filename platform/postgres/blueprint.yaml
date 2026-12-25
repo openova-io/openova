@@ -20,24 +20,24 @@ spec:
   # password, so every consumer got 28P01 while CNPG reported reconciled.
   # 0.2.17 (#5639): both active-hot-standby halves FAIL CLOSED on an
   # unresolvable region instead of rendering `openova.io/region In [""]` — an
-  # unsatisfiable nodeAffinity that left hw292's per-Org primary unschedulable
+  # unsatisfiable nodeAffinity that left a per-Org primary unschedulable
   # for 7h behind an `install succeeded` HelmRelease. configSchema gains
   # topology.primary.region, which the per-Org install door now emits.
   # 0.2.18 (#5623): region-B AUTOMATIC DR promotion for the shared-pg pairs — a
   # ported bp-cnpg-pair dr-promoter + failover-readiness probe + topology.promoted
   # HR-value seam on the active-hot-standby replica half, so a region-A kill
   # auto-promotes the survivor (keycloak et al. writable in region-B) instead of
-  # leaving it pg_is_in_recovery()=t for the whole outage (hw292 G12). sync-only
+  # leaving it pg_is_in_recovery()=t for the whole outage (measured in G12). sync-only
   # data fence; default-OFF preserved for singleton/primary/async.
   # 0.2.20 (#6114): replica-side hub sentinel — reaps a stale CNPG initdb Job
   # that CNPG never recreates (a Job pod template is immutable, so #6016's spec
   # repair could not heal the generation-1 Pod: 12h in
-  # CreateContainerConfigError on hw293), and reports the cross-mesh
+  # CreateContainerConfigError, measured live), and reports the cross-mesh
   # consumer-hub sync's absence as a Warning Event + status ConfigMap instead
   # of leaving 14 Secrets silently missing behind a green release. Readiness
   # never gates on the synced state, so it cannot wedge Helm wait.
   # 0.2.22 (#6149): region-A AUTOMATIC DR FAILBACK — the symmetric half of
-  # 0.2.18, plus the invariant that makes it non-optional. hw293 G12
+  # 0.2.18, plus the invariant that makes it non-optional. The G12 run
   # (2026-08-11) shipped 4 dr-promoters against 1 dr-failback and left
   # shared-pg (keycloak's database) and shared-pg-b permanently DUAL-WRITABLE
   # on divergent timelines with nothing scheduled to reconcile them: 0.2.18 had
@@ -48,29 +48,29 @@ spec:
   # failback is not expressible. New: topology.demoted, topology.failback.*.
   # 0.2.24 — #6627 (Refs #4846 #6106): SINGLETON cross-region shared-consumer
   #   admission CNP — the region-B keycloak → region-A shared-pg primary cross-mesh
-  #   DROP that 500'd ~50% of per-app SSO /auth on hw304 (the singleton mirror of
+  #   DROP that 500'd ~50% of per-app SSO /auth, measured live (the singleton mirror of
   #   #4846's active-hot-standby carve-out; identity-based, gated on sharedConsumers).
   # 0.2.25 — #6753 (Refs #6149 #3629 #4460): the consumer `-mesh`/`-mesh-rw` global
   #   aliases FOLLOW a #6149 automatic DR promotion (they select the promoted
   #   `<instance>-replica`, not the demoted `<instance>`), so region-A grafana/
   #   powerdns resolve `-mesh-rw` to region-B's writable survivor instead of
-  #   NXDOMAIN-crashlooping (measured hw305). Steady render byte-identical.
+  #   NXDOMAIN-crashlooping (measured live). Steady render byte-identical.
   # 0.2.26 — #6796 (Refs #4460 #6627 #6753 #5224): the PRE-FLIP secondary
   #   `-mesh`/`-mesh-rw` stub selected the LOCAL #4460 placeholder singleton (its
   #   selector equals CNPG's own `-rw` selector, and the placeholder's primary Pod
   #   satisfies it), so with `affinity: local` region-B writes landed on the
-  #   throwaway DB → keycloak 28P01 (hw307). In that window the stub selector now
+  #   throwaway DB → keycloak 28P01 (measured live). In that window the stub selector now
   #   carries a term no Pod carries → zero local backends by construction → cross-
   #   mesh to region A. Every other render byte-identical.
   # 0.2.27 — #6874 D1 (Refs #6149 #5245): a Cluster the dr-failback actor deletes
   #   for the re-clone is now RE-CREATED — the actor forces the HR render
   #   (reconcile.fluxcd.io/forceAt = requestedAt) right after every recloned-at
-  #   record and re-forces every ~120s while the Cluster is absent. hw307: the
+  #   record and re-forces every ~120s while the Cluster is absent. Measured: the
   #   annotation alone left shared-pg-rw absent on region A for 75 min because the
   #   HR's stored release already held the demoted manifest ("in-sync"). Script-only.
   # 0.2.28 — #6874 D2 (Refs #5178 #5473): the region-B dr-promoter tells a CNPG
   #   LOCAL failover apart from a region kill. `<instance>-mesh` is the primary-only
-  #   alias, so it went dark with no elected primary; hw307 (2026-09-07 06:02Z) lost
+  #   alias, so it went dark with no elected primary; a Sovereign (2026-09-07 06:02Z) lost
   #   one Pod of three inside a healthy region and the 120s hold cross-region-
   #   promoted before CNPG's own failover finished. New `<instance>-mesh-any`
   #   all-instances alias (every multi-region shape) + autoPromote.
@@ -79,7 +79,7 @@ spec:
   # 0.2.29 — #6874 D3 (Refs #3629 #4460 #6753): the consumer hub Secrets' `host`/
   #   `uri` name the ClusterMesh-global `<instance>-mesh-rw` write alias whenever
   #   the render publishes it (activeHotStandby OR the multi-region
-  #   meshGlobalServices signal), not only after the late crossRegion flip. hw307
+  #   meshGlobalServices signal), not only after the late crossRegion flip. Measured
   #   (2026-09-07): after the dr-failback actor demoted region A, the region-local
   #   `shared-pg-rw` was a read-only standby and region-A consumers on that host
   #   hit `cannot execute ... in a read-only transaction` until a manual
@@ -90,7 +90,7 @@ spec:
   #   consistent streaming replica again (replica.enabled=true +
   #   ConsistentSystemID=True + walreceiver streaming), and the actor releases
   #   its own stale suspend latch (un-suspend + dr-auto-promote* annotations
-  #   dropped) when no promotion drives the HR. hw307 (2026-09-07): after the
+  #   dropped) when no promotion drives the HR. Measured (2026-09-07): after the
   #   switchback the stale marker re-froze region B's HR within a tick of every
   #   un-suspend and blocked the chart upgrade. A latch on a promoted HR is
   #   never touched; the diverged self-heal arm never fires on a consistent
@@ -100,11 +100,11 @@ spec:
   #   on :5432 (`namespaceSelector: {}`), mirroring the primary side. After a
   #   #6149 promote the promoted Cluster is the writable primary behind
   #   `-mesh-rw`, yet its policy admitted only the DR actors, its own instances
-  #   and peer-region identities — hw307 region-B keycloak-0 sat at 5,168
+  #   and peer-region identities — a region-B keycloak-0 sat at 5,168
   #   restarts (`Policy denied DROPPED` on :5432) and region-B SSO was dead for
   #   every app. Unconditional on the replica side; singleton + primary renders
   #   byte-identical.
-  version: 0.2.48
+  version: 0.2.52
   card:
     title: PostgreSQL
     summary: A reusable, shareable PostgreSQL data-instance. Each install is ONE CNPG Cluster — the engine — and a first-class App card. Consumers SHARE it via isolated databases + per-consumer roles (ADR-0010).
@@ -120,7 +120,9 @@ spec:
   # App cards.
   visibility: listed
   class: data-service
-  lifecycle: experimental
+  lifecycle: supported
+  storefront:
+    sold: false
   # Implements capability postgres, contract v1 (platform/_capabilities/postgres.yaml): a
   # databases[] entry that carries `capability: postgres` gets its own database and login role,
   # and its contract keys are written to the binding path in OpenBao (ADR-0020, S7).
@@ -228,7 +230,7 @@ spec:
     # `placementSchema.modes` — CatalogDetail.readTopologies). #3768 unified
     # the CRD / canonicaliser / TS editors but missed THIS source, which
     # still served the BANNED legacy dialect `single-region` / `active-active`
-    # (2 of 4 modes, both legacy spellings) — exactly what the hw158 #3375
+    # (2 of 4 modes, both legacy spellings) — exactly what the live #3375
     # walk caught on the wire. Aligned to placement.CanonicalModes
     # (singleton / active-active / active-hot-standby / active-passive) so the
     # picker offers all four canonical classes and never a banned spelling.
@@ -240,6 +242,12 @@ spec:
     default: singleton
   manifests:
     chart: bp-postgres
+    # The names the chart gives its CNPG Clusters (docs/RUNBOOKS.md, databaseClusters).
+    databaseClusters:
+      value: instance.name
+      default: postgres
+      suffixes: ["", "-replica"]
+      truncate: 63
   upgrades:
     from: ["0.x"]
   # ── Topology — multi-region BCP ─────────────────────────────────────

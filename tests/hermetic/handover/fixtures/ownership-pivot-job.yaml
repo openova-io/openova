@@ -34,7 +34,8 @@ spec:
           args:
             - ownership-pivot
             - --workdir=/work
-            - --openbao-addr=http://openbao.openbao.svc.cluster.local:8200
+            - --openbao-addr=https://openbao.openbao.svc.cluster.local:8202
+            - --openbao-ca-file=/etc/openbao-listener-ca/ca.crt
             - --openbao-role=sovereign-ops
             - --openbao-jwt=/var/run/secrets/openbao/token
             - --bucket-credentials=/var/run/secrets/openova/object-storage
@@ -46,6 +47,7 @@ spec:
           volumeMounts:
             - {name: work, mountPath: /work}
             - {name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true}
+            - {name: openbao-listener-ca, mountPath: /etc/openbao-listener-ca, readOnly: true}
             - {name: object-storage, mountPath: /var/run/secrets/openova/object-storage, readOnly: true}
             - {name: bootstrap-credential, mountPath: /var/run/secrets/openova/bootstrap-credential, readOnly: true}
       volumes:
@@ -55,6 +57,8 @@ spec:
           projected:
             sources:
               - serviceAccountToken: {audience: openbao, expirationSeconds: 3600, path: token}
+        - name: openbao-listener-ca
+          configMap: {name: openbao-listener-ca}
         - name: object-storage
           secret:
             secretName: object-storage

@@ -1572,11 +1572,10 @@ function OverviewPanel({
       {/*
         Region availability — #3659. Sourced from the Sovereign's OWN live
         infrastructure topology (see `availableRegions` above), NOT a
-        hardcoded Hetzner placeholder. On a Huawei prov this surfaces the
-        real me-east-215-a/-b cluster codes; on a Hetzner prov the hz-*
-        clusters the operator actually provisioned. When the topology call
-        hasn't resolved a single region we show an explicit empty state
-        rather than a misleading hardcoded list.
+        hardcoded placeholder. On every provider this surfaces the real
+        cluster codes of the regions the Sovereign actually provisioned.
+        When the topology call hasn't resolved a single region we show an
+        explicit empty state rather than a misleading hardcoded list.
       */}
       <section className="section" data-testid="sov-section-regions">
         <h2>Available regions</h2>

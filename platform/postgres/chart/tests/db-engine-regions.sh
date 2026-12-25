@@ -62,7 +62,7 @@ r none-pair "${L[@]}"
 r single -f "$TMP/entries.yaml"
 g1=0
 [ -z "$(one "$TMP/none.yaml" "$engine")" ] && [ -z "$(one "$TMP/none-pair.yaml" "$engine")" ] || g1=1
-[ "$(ids "$TMP/single.yaml")" = "ConfigMap openbao-db-bind-H;ConfigMap shared-pg-openbao-db-roles;Job openbao-db-bind-H;Role shared-pg-openbao-db-binder;RoleBinding shared-pg-openbao-db-binder;ServiceAccount shared-pg-openbao-db-binder;" ] || g1=1
+[ "$(ids "$TMP/single.yaml")" = "ConfigMap openbao-db-bind-H;ConfigMap shared-pg-openbao-db-ca;ConfigMap shared-pg-openbao-db-roles;Job openbao-db-bind-H;Role shared-pg-openbao-db-binder;RoleBinding shared-pg-openbao-db-binder;ServiceAccount shared-pg-openbao-db-binder;" ] || g1=1
 [ "$(one "$TMP/single.yaml" 'select(.kind == "Cluster" and .metadata.name == "shared-pg") | .spec.managed.roles | map(.name + ":" + (.login | tostring) + ":" + ((.inRoles // []) | join(",")) + ":" + (.passwordSecret.name // "-")) | join(" ")')" = "app:true::shared-pg-app app_user:true:app:-" ] || g1=1
 [ "$g1" = 0 ] && pass "G1 nothing without an entry; one region renders the binder of one region, and the Cluster declares app_user without a password Secret beside the owner" \
   || fail "G1 $(ids "$TMP/single.yaml") / $(one "$TMP/single.yaml" 'select(.kind == "Cluster") | .metadata.name + " " + (.spec.managed.roles | to_json(0))')"

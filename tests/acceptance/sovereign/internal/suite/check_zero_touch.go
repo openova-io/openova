@@ -138,7 +138,7 @@ func zeroTouchStart(ctx context.Context, r *runner, checks []Check) []*Step {
 		return nil
 	}
 	look := &runner{out: r.out, run: &Run{}}
-	for i, region := range []kube.Region{r.A, r.B} {
+	for i, region := range r.regions() {
 		look.step(zeroTouchID, zeroTouchID+".start."+strconv.Itoa(i+1),
 			"first look, before the journeys: no tracked object of region "+region.ID+" was changed by hand",
 			func(ev Evidence) error { return zeroTouchLook(ctx, region, ev) })

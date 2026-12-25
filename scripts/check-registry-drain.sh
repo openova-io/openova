@@ -80,7 +80,15 @@
 # body.
 #
 # Every wait is bounded. A command that does not return within its bound is a named failure
-# ("HANG: <what> did not return within <n> s"), never the time limit of the job.
+# ("HANG: <what> did not return within <n> s"), never the time limit of the job. A wait for
+# something to come up ends on the event and logs how long it took ("<what>: <n> s (bound <b> s)");
+# its bound is multiplied by REGISTRY_DRAIN_SLOW, so a loaded runner gets room without a quiet
+# machine waiting longer. A check that something does NOT happen (control stuck, roll-control's
+# gap, the silent peer's hang and TLS answer) and the limits that are the kit's own property
+# (SILENT_MAX, the roll budget of step 08, and the roll's promise: no gap without an answer above
+# GAP_MAX s, a pull answered within PULL_LIMIT s) are never multiplied. A busy runner that stalls
+# the probe's own client is told apart instead (see probe_once): a stalled pull is not counted as
+# a gap of the registry, and a roll the client stalled through fails as not measured.
 #
 # Usage:
 #   check-registry-drain.sh --self-test     ten cases; no Docker, no cluster, no firewall
@@ -91,6 +99,8 @@
 #   REGISTRY_DRAIN_DRY=1       read and judge the kit's facts for <case>, then stop
 #   REGISTRY_DRAIN_ANY_HOST=1  run a case outside GitHub Actions: a case runs privileged
 #                              containers and changes the host's firewall (sudo iptables)
+#   REGISTRY_DRAIN_SLOW=<n>    multiply the bound of every wait for something to come up by n
+#                              (default 1; a runner that runs many jobs at once sets 2)
 #   TEMPLATE, PIVOT, EFFECTIVE_FILE   read another server template, pivot template or
 #                              --effective line (the self-test uses them)
 # Tools: bash, awk, jq, yq, helm, go; the cases also docker, sudo iptables, openssl and curl, and
@@ -110,10 +120,18 @@ CUTOVER_CHART="$ROOT/platform/self-sovereign-cutover/chart"
 CONTROLLERS="$ROOT/core/controllers"
 ROLL_TEST="$ROOT/platform/harbor/chart/tests/roll-strategy.sh"
 
-RECOVER=420 REBOOT_DOWN=60 GAP_MAX=10 PROBE_EVERY=2 PULL_LIMIT=9
+SLOW="${REGISTRY_DRAIN_SLOW:-1}"
+case "$SLOW" in '' | *[!0-9]* | 0*) echo "REGISTRY_DRAIN_SLOW must be a whole number above 0, not '$SLOW'" >&2; exit 2 ;; esac
+# GAP_MAX and PULL_LIMIT measure the roll's promise and never scale (a longer PULL_LIMIT would let
+# a late answer hide a gap: an answered pull counts at its start). STALL_RMI: see probe_once.
+RECOVER=420 REBOOT_DOWN=60 GAP_MAX=10 PROBE_EVERY=2 PULL_LIMIT=9 STALL_RMI=5
 NET=rd-net SUBNET=172.29.139.0/24 IP_SERVER=172.29.139.10
 REG_HOST=registry.test SVC_IP=10.43.139.139 NS=registry-drain
 NODES="rd-server rd-agent-1 rd-agent-2"
+# The seed registry: one container name per run and case (each case is its own run of this
+# script), so a seed whose removal did not complete never holds the name of the next case's
+# seed (pull request 10957: "The container name /rd-seed is already in use").
+SEED="rd-seed-${GITHUB_RUN_ID:-local}-$$"
 REG_IMAGE=docker.io/library/registry:2.8.3 TEST_IMAGE=docker.io/library/busybox:1.36.1
 PROBE_IMAGE="$REG_HOST/probe/drain:1" OUTSIDE_IMAGE=docker.io/library/alpine:3.20.3
 CERTS_D=/var/lib/rancher/k3s/agent/etc/containerd/certs.d
@@ -244,22 +262,27 @@ judge_pods() {
         | "not started again: Pod \($n) container \(.name) runs since \(.state.running.startedAt)")' "$1"
 }
 
-# judge_gaps <attempts> <from> <to> <max>: the attempts file holds "<start epoch> <ok|fail|hang>
-# <seconds>" lines in any order. The longest gap between two answered pulls that overlaps
-# [from, to], counted from the last answer at or before <from> to the first at or after <to>.
-# Prints it; exit 1 when it exceeds <max> or when no answer frames the window.
+# judge_gaps <attempts> <from> <to> <max>: the attempts file holds "<start epoch>
+# <ok|fail|hang|stall> <seconds> ..." lines in any order. The longest gap without an answer that
+# overlaps [from, to], counted from the last answer at or before <from> to the first at or after
+# <to>. A gap ends at an answered pull or at a stalled one: a stall (the client did not come back,
+# see probe_once) tells nothing of the registry, so it is neither an answer nor a gap; a refusal or
+# a hang is a gap. Prints it with the stalls; exit 1 when it exceeds <max>, when no answer frames
+# the window, or when the pulls inside [from, to] stalled at least as often as they measured.
 judge_gaps() {
   awk -v from="$2" -v to="$3" -v max="$4" '
-    $2 != "ok" { next }
-    $1 <= from { last = $1; framed = 1; next }
+    $1 >= from && $1 <= to { if ($2 == "stall") st++; else m++ }
+    $2 != "ok" && $2 != "stall" { next }
+    $1 <= from { if ($2 == "ok") framed = 1; if (framed) last = $1; next }
     !framed { print "no answered pull at or before " from; bad = 1; exit }
     done { next }
-    { g = $1 - last; if (g > best) { best = g; a = last; b = $1 }; last = $1; if ($1 >= to) done = 1 }
+    { g = $1 - last; if (g > best) { best = g; a = last; b = $1 }; last = $1; if ($1 >= to && $2 == "ok") done = 1 }
     END {
       if (bad) exit 1
       if (!framed) { print "no answered pull at or before " from; exit 1 }
       if (!done) { print "no answered pull at or after " to " (the last at " last ")"; exit 1 }
-      printf "longest gap between two answered pulls: %d s, from %d to %d\n", best, a, b
+      if (st > 0 && st >= m) { printf "not measured: %d pulls inside the window stalled, %d did not\n", st, m; exit 1 }
+      printf "longest gap without an answer: %d s, from %d to %d (%d stalled pulls not counted)\n", best, a, b, st
       exit (best > max)
     }' <<< "$(sort -n -k1,1 "$1")"
 }
@@ -363,7 +386,7 @@ cleanup() {
   [ -z "$PROBE_STOP" ] || touch "$PROBE_STOP"
   [ -z "$PROBE_PID" ] || kill "$PROBE_PID" 2>/dev/null || true
   # shellcheck disable=SC2086
-  docker rm -f -v $NODES rd-seed > /dev/null 2>&1 || true
+  docker rm -f -v $NODES "$SEED" > /dev/null 2>&1 || true
   docker network rm "$NET" > /dev/null 2>&1 || true
   for i in 1 2 3 4 5; do sudo -n iptables -D DOCKER-USER "${RULE[@]}" 2>/dev/null || break; done
 }
@@ -418,7 +441,7 @@ images() {
 seed() {
   local t
   mkdir -p "$CASE_DIR/registry-data" "$CASE_DIR/probe"
-  bounded 60 "the seed registry" docker run -d --name rd-seed --network host -e REGISTRY_HTTP_ADDR=127.0.0.1:5139 \
+  bounded 60 "the seed registry" docker run -d --name "$SEED" --network host -e REGISTRY_HTTP_ADDR=127.0.0.1:5139 \
     -v "$CASE_DIR/registry-data:/var/lib/registry" "$REG_IMAGE" > /dev/null
   t=$(($(now) + 30))
   until curl -fsS -o /dev/null --max-time 2 http://127.0.0.1:5139/v2/; do
@@ -429,7 +452,7 @@ seed() {
   tar -C "$CASE_DIR/probe" -cf "$CASE_DIR/probe.tar" probe.txt
   bounded 60 "docker import of the probe image" docker import "$CASE_DIR/probe.tar" 127.0.0.1:5139/probe/drain:1 > /dev/null
   bounded 120 "docker push of the probe image" docker push -q 127.0.0.1:5139/probe/drain:1 > /dev/null
-  docker rm -f rd-seed > /dev/null
+  docker rm -f "$SEED" > /dev/null
 }
 
 # start <node> <ip> <k3s arguments...>
@@ -449,14 +472,18 @@ start() {
 
 # wait_for <seconds> <what> <command...>: the command until it succeeds, every 3 s; each try of a
 # predicate below is bounded by t20.
+# Every use is a wait for something to come up: the bound is multiplied by SLOW, and the time the
+# event took goes to the log, so a failure shows whether the machine was slow or the thing wrong.
 wait_for() {
-  local s="$1" what="$2" t
+  local s=$(($1 * SLOW)) what="$2" t0 t
   shift 2
-  t=$(($(now) + s))
+  t0=$(now)
+  t=$((t0 + s))
   until "$@" > /dev/null 2>&1; do
     [ "$(now)" -lt "$t" ] || fail "$what: not within $s s"
     sleep 3
   done
+  say "$what: $(($(now) - t0)) s (bound $s s)"
 }
 api_ready() { t20 docker exec rd-server kubectl get --raw /readyz; }
 nodes_ready() {
@@ -558,12 +585,17 @@ deploy() {
     "$DIR/registry-deployment.yaml" > "$CASE_DIR/registry-deployment.yaml"
   kci apply --server-side -f - < "$CASE_DIR/registry-deployment.yaml" > /dev/null
   if [ "${2:-}" = bystander ]; then kci apply --server-side -f - < "$DIR/bystander.yaml" > /dev/null; fi
-  bounded 300 "the first rollout of the registry" docker exec rd-server kubectl -n "$NS" rollout status deployment/registry --timeout=240s > /dev/null \
-    || fail "the registry did not become Ready on its first rollout"
-  if [ "${2:-}" = bystander ]; then
-    bounded 300 "the first rollout of the bystander" docker exec rd-server kubectl -n "$NS" rollout status deployment/bystander --timeout=240s > /dev/null \
-      || fail "the bystander did not become Ready on its first rollout"
-  fi
+  rollout registry "the first rollout of the registry"
+  if [ "${2:-}" = bystander ]; then rollout bystander "the first rollout of the bystander"; fi
+}
+# rollout <deployment> <what>: wait for the rollout to complete (a wait for something to come up:
+# the bound scales with SLOW and the time goes to the log).
+rollout() {
+  local t0
+  t0=$(now)
+  bounded $((300 * SLOW)) "$2" docker exec rd-server kubectl -n "$NS" rollout status "deployment/$1" --timeout=$((240 * SLOW))s > /dev/null \
+    || fail "$2 did not complete within $((240 * SLOW)) s"
+  say "$2: $(($(now) - t0)) s (bound $((240 * SLOW)) s)"
 }
 pods() { kc get pods -A -o json > "$CASE_DIR/pods.json"; }
 registry_nodes() { words "$(kc -n "$NS" get pods -l registry-drain.test/copy=registry -o jsonpath='{range .items[*]}{.spec.nodeName}{" "}{end}')"; }
@@ -580,9 +612,9 @@ case_drain() {
   [ "$(grep -c -x -F -e rd-agent-1 <<< "$nodes")" = 3 ] || fail "the test Pods run on $(words "$nodes"), expected rd-agent-1 three times"
   say "the registry and two bystanders run on rd-agent-1, the only node that holds their images"
   t=$(now)
-  bounded 200 "the drain of rd-agent-1" docker exec rd-server kubectl drain rd-agent-1 --ignore-daemonsets \
-    --delete-emptydir-data --timeout=180s > /dev/null || fail "the drain of rd-agent-1 did not finish"
-  say "rd-agent-1 drained in $(($(now) - t)) s; the registry's replacement is on $(registry_nodes)"
+  bounded $((200 * SLOW)) "the drain of rd-agent-1" docker exec rd-server kubectl drain rd-agent-1 --ignore-daemonsets \
+    --delete-emptydir-data --timeout=$((180 * SLOW))s > /dev/null || fail "the drain of rd-agent-1 did not finish"
+  say "rd-agent-1 drained in $(($(now) - t)) s (bound $((180 * SLOW)) s); the registry's replacement is on $(registry_nodes)"
   bounded 60 "docker stop rd-agent-1" docker stop -t 20 rd-agent-1 > /dev/null
   say "rd-agent-1 is down for $REBOOT_DOWN s (the reboot)"
   sleep "$REBOOT_DOWN"
@@ -652,13 +684,22 @@ case_restart() {
 }
 
 # probe: every PROBE_EVERY s the server pulls the probe image through registry.test and removes it.
+# A line: <start> <ok|fail|hang|stall> <seconds> <seconds of the pull> <seconds of the rmi>. A pull
+# without an answer within PULL_LIMIT s is a hang, unless the client itself did not come back: the
+# node's own PULL_LIMIT did not return by the outer bound, or the rmi, which stays on the node and
+# never reaches the registry, took more than STALL_RMI s. That is a stall: on a loaded runner the
+# probe's client stopped (pull request 11005: eight pulls, both old copies Ready and not yet
+# deleted, ended with their rmi together 22 s later), and it tells nothing of the registry.
 probe_once() {
-  local s rc=0 r
+  local s p e rc=0 r
   s=$(now)
   timeout -k 2 $((PULL_LIMIT + 3)) docker exec rd-server timeout "$PULL_LIMIT" crictl pull "$PROBE_IMAGE" > /dev/null 2>&1 || rc=$?
+  p=$(now)
   case "$rc" in 0) r=ok ;; 124|137) r=hang ;; *) r=fail ;; esac
   timeout -k 2 10 docker exec rd-server crictl rmi "$PROBE_IMAGE" > /dev/null 2>&1 || true
-  echo "$s $r $(($(now) - s))" >> "$CASE_DIR/attempts"
+  e=$(now)
+  if [ "$r" = hang ] && { [ $((p - s)) -ge $((PULL_LIMIT + 3)) ] || [ $((e - p)) -gt "$STALL_RMI" ]; }; then r=stall; fi
+  echo "$s $r $((e - s)) $((p - s)) $((e - p))" >> "$CASE_DIR/attempts"
 }
 probe_loop() {
   while [ ! -e "$PROBE_STOP" ]; do
@@ -671,7 +712,7 @@ answered() { [ "$(grep -c ' ok ' "$CASE_DIR/attempts" || true)" -ge 3 ]; }
 probe_done() { ! kill -0 "$PROBE_PID" 2>/dev/null; }
 
 case_roll() {
-  local from to verdict rc=0 live want copies
+  local from to verdict rc=0 live want copies g1 g2
   up "rd-agent-1 rd-agent-2"
   deploy "$EFF"
   copies="$(jq .replicas <<< "$EFF")"
@@ -706,10 +747,16 @@ case_roll() {
   touch "$PROBE_STOP"
   wait_for 30 "the end of the probe" probe_done
   PROBE_PID=""
-  say "probe: $(grep -c ' ok ' "$CASE_DIR/attempts" || true) answered, $(grep -c ' fail ' "$CASE_DIR/attempts" || true) refused, $(grep -c ' hang ' "$CASE_DIR/attempts" || true) without an answer within $PULL_LIMIT s"
+  say "probe: $(grep -c ' ok ' "$CASE_DIR/attempts" || true) answered, $(grep -c ' fail ' "$CASE_DIR/attempts" || true) refused, $(grep -c ' hang ' "$CASE_DIR/attempts" || true) without an answer within $PULL_LIMIT s, $(grep -c ' stall ' "$CASE_DIR/attempts" || true) stalled (the client did not come back)"
   rc=0
   verdict="$(judge_gaps "$CASE_DIR/attempts" "$from" "$to" "$GAP_MAX")" || rc=$?
   say "$verdict (the roll from $from to $to)"
+  # The pulls that started inside the longest gap, so a failure shows whether the registry refused
+  # (no copy answered) or a copy did not answer in time (hang).
+  read -r g1 g2 <<< "$(sed -n 's/.*, from \([0-9][0-9]*\) to \([0-9][0-9]*\).*/\1 \2/p' <<< "$verdict")"
+  if [ -n "$g1" ]; then
+    say "pulls started inside it (start result seconds pull rmi): $(sort -n "$CASE_DIR/attempts" | awk -v a="$g1" -v b="$g2" '$1 >= a && $1 <= b { printf "%s%s", s, $0; s = "; " }')"
+  fi
   if [ "$CASE" = roll ]; then
     [ "$rc" = 0 ] || fail "the registry did not keep answering through the roll: $verdict"
   else
@@ -720,8 +767,24 @@ case_roll() {
 }
 
 pull_on() { t20 docker exec "$1" crictl pull "$2"; }
+# no_registry: no copy of the registry can answer: every registry Pod is being deleted (none
+# replaces it) and no node's container runtime runs a registry container. It reads that state, not
+# the removal of the Pod objects: on a loaded runner a Pod stayed Terminating 62 s after its
+# container was killed (5 s grace), its port refusing connections for the last 20 s of them
+# (pull request 11005, "no copy of the registry runs: not within 60 s").
 no_registry() {
-  [ "$(t20 docker exec rd-server kubectl -n "$NS" get pods -l registry-drain.test/copy=registry -o json | jq '.items | length')" = 0 ]
+  local n c
+  t20 docker exec rd-server kubectl -n "$NS" get pods -l registry-drain.test/copy=registry -o json \
+    | jq -e 'all(.items[]; .metadata.deletionTimestamp != null)' > /dev/null || return 1
+  for n in $NODES; do
+    c="$(t20 docker exec "$n" crictl ps -q --state running --label "io.kubernetes.pod.namespace=$NS" \
+      --label io.kubernetes.container.name=registry)" || return 1
+    [ -z "$c" ] || return 1
+  done
+}
+# live_registry_nodes: the nodes of the registry Pods that are not being deleted.
+live_registry_nodes() {
+  words "$(kc -n "$NS" get pods -l registry-drain.test/copy=registry -o json | jq -r '.items[] | select(.metadata.deletionTimestamp == null) | .spec.nodeName')"
 }
 # lacks <node> <digest>: the node's content store, listed, holds no blob <digest>.
 lacks() {
@@ -773,9 +836,9 @@ case_silent() {
   on rd-agent-2 crictl rmi "$d" > /dev/null
   wait_for 30 "rd-agent-2 no longer holds the probe's manifest" lacks rd-agent-2 "${d#*@}"
   kc -n "$NS" scale deployment/registry --replicas=1 > /dev/null
-  bounded 300 "the rollout of the registry" docker exec rd-server kubectl -n "$NS" rollout status deployment/registry --timeout=240s > /dev/null \
-    || fail "the registry did not become Ready again"
-  [ "$(registry_nodes)" = rd-agent-2 ] || fail "the registry runs on '$(registry_nodes)' again, expected rd-agent-2"
+  rollout registry "the rollout of the registry after the scale to 1"
+  # The Pod scaled away may still be Terminating (see no_registry): only the live copy counts.
+  [ "$(live_registry_nodes)" = rd-agent-2 ] || fail "the registry runs on '$(live_registry_nodes)' again, expected rd-agent-2"
   ip="$(node_ip rd-agent-1)"
   ip2="$(node_ip rd-agent-2)"
   port="$(mirror_port rd-agent-1)"
@@ -891,14 +954,18 @@ self_test() {
     st 0 "$name"
   else st 1 "$name" "slicer exit $rc $(tail -n 3 "$T/step08.err")"; fi
 
-  name="the probe judge passes a longest gap of $GAP_MAX s and fails 11 s, naming its start and end"
-  rc=0 rc11=0
+  name="the probe judge passes a longest gap of $GAP_MAX s and fails 11 s, naming its start and end; a stalled pull is not counted as a gap, and a window the client stalled through fails as not measured"
+  rc=0 rc11=0 rcs=0 rcn=0
   out="$(judge_gaps "$F/attempts-gap10.txt" 1004 1030 "$GAP_MAX")" || rc=$?
   out11="$(judge_gaps "$F/attempts-gap11.txt" 1004 1030 "$GAP_MAX")" || rc11=$?
-  if [ "$rc" = 0 ] && [ "$out" = "longest gap between two answered pulls: 10 s, from 1008 to 1018" ] \
-    && [ "$rc11" = 1 ] && [ "$out11" = "longest gap between two answered pulls: 11 s, from 1008 to 1019" ]; then
+  outs="$(judge_gaps "$F/attempts-stall.txt" 1004 1030 "$GAP_MAX")" || rcs=$?
+  outn="$(judge_gaps "$F/attempts-stall.txt" 1008 1014 "$GAP_MAX")" || rcn=$?
+  if [ "$rc" = 0 ] && [ "$out" = "longest gap without an answer: 10 s, from 1008 to 1018 (0 stalled pulls not counted)" ] \
+    && [ "$rc11" = 1 ] && [ "$out11" = "longest gap without an answer: 11 s, from 1008 to 1019 (0 stalled pulls not counted)" ] \
+    && [ "$rcs" = 0 ] && [ "$outs" = "longest gap without an answer: 6 s, from 1014 to 1020 (4 stalled pulls not counted)" ] \
+    && [ "$rcn" = 1 ] && [ "$outn" = "not measured: 4 pulls inside the window stalled, 0 did not" ]; then
     st 0 "$name"
-  else st 1 "$name" "10 s: exit $rc $out; 11 s: exit $rc11 $out11"; fi
+  else st 1 "$name" "10 s: exit $rc $out; 11 s: exit $rc11 $out11; stall: exit $rcs $outs; stalled through: exit $rcn $outn"; fi
 
   name="harbor-registry rolls with RollingUpdate and maxUnavailable 0 by roll-strategy.sh --effective, and a reading of Recreate makes case roll refuse to run"
   rc=0 refused=0

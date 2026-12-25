@@ -57,7 +57,7 @@ spec:
   chart:
     spec:
       chart: bp-bge
-      version: 1.0.1
+      version: 1.0.3
       sourceRef:
         kind: HelmRepository
         name: bp-flux

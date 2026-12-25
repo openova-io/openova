@@ -22,8 +22,10 @@ func rgKitPath(region string) string {
 }
 
 // rgKitSeed is the kit's Kustomization as seed-repo commits it, with one patch
-// that is not a ring's, the ring patch of access, and a patch on the label of
-// operations that is not a delete patch, so not a ring's either.
+// that is not a ring's, the ring patch of access in the form of one patch per
+// ring written before SOV-153 (a switch replaces it with the one set-based
+// patch), and a patch on the label of operations that is not a delete patch,
+// so not a ring's either.
 const rgKitSeed = "apiVersion: kustomize.toolkit.fluxcd.io/v1\nkind: Kustomization\nmetadata:\n  annotations:\n" +
 	"    catalyst.openova.io/change-id: seed\n  name: bootstrap-kit\n  namespace: flux-system\nspec:\n" +
 	"  patches:\n  - patch: keep-me\n    target:\n      kind: HelmRelease\n      name: bp-x\n" +
@@ -124,7 +126,7 @@ func TestRingsCommitKeyAndKitInOneCommit(t *testing.T) {
 			t.Fatalf("%s data %v change-id %q", region, data, changeID)
 		}
 		targets, kitChange := rgKit(t, w, region)
-		if want := []string{"bp-x", "catalyst.openova.io/ring=ai", "catalyst.openova.io/ring=commerce", rgKeptByRing}; !reflect.DeepEqual(targets, want) || kitChange != changeID {
+		if want := []string{"bp-x", "catalyst.openova.io/ring in (ai,commerce)", rgKeptByRing}; !reflect.DeepEqual(targets, want) || kitChange != changeID {
 			t.Fatalf("%s kit patches %q change-id %q, want %q and %q", region, targets, kitChange, want, changeID)
 		}
 	}

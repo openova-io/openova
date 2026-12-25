@@ -54,6 +54,8 @@ type rotIdentity struct {
 	probe      string
 	planned    bool // a plan with the new key ran before the revoke
 	valid      map[string]bool
+	newProbes  []string // the access key of each probe of a new key
+	refuseNew  bool     // the cloud refuses every new key
 }
 
 // keys is the valid keys, sorted.
@@ -69,8 +71,32 @@ func (f *rotIdentity) keys() string {
 func (f *rotIdentity) run(_ context.Context, _ string, env []string, stdin []byte, args ...string) ([]byte, []byte, int, error) {
 	w := f.w
 	w.envs = append(w.envs, env)
+	if len(args) > 0 && w.up != nil {
+		// The bring-up drivers of every region, as the call finds them.
+		var on []string
+		for _, id := range []string{selfFix, peerID} {
+			if u := w.up[id]; u != nil {
+				on = append(on, u.on())
+			}
+		}
+		w.upLog = append(w.upLog, args[0]+" ("+strings.Join(on, ",")+")")
+	}
 	if len(args) != 3 || args[1] != "--provider" || args[2] != "huawei" {
 		w.t.Errorf("provider-identity %v: the arguments are the verb and --provider <pack>, nothing else", args)
+	}
+	if args[0] == "probe" {
+		// The probe of the new key, before it is written anywhere: told apart
+		// from verify-old-dead's by the old key the run keeps at -previous.
+		var in struct{ Credentials map[string]string }
+		_ = json.Unmarshal(stdin, &in)
+		prev := w.kv[w.ownPath()+"-previous"]
+		if prev["state"] != "stored" || jsonOf(prev["credentials"]) != jsonOf(in.Credentials) {
+			f.newProbes = append(f.newProbes, in.Credentials["access_key"])
+			if f.refuseNew {
+				return []byte(`{"accepted":false}`), nil, 3, nil
+			}
+			return []byte(`{"accepted":true}`), nil, 0, nil
+		}
 	}
 	f.calls = append(f.calls, args[0])
 	f.stdins[args[0]] = stdin
@@ -222,7 +248,18 @@ func (w *world) rotateWith(id *rotIdentity, c *syncClock, requestID string, lf *
 		login: func(context.Context) (store, string, error) {
 			w.logins++
 			return kv, baoTokenFix, nil
-		}}
+		}, bringUp: w.upRegions(&w.upLog)}
+	// The pivot recorded the keys of the bootstrap Secret, which the bring-up
+	// stages of a rotation write.
+	if _, ok := w.status()[KeyBootstrapSecretKeys]; !ok {
+		w.status()[KeyBootstrapSecretKeys] = `{"access_key":"huawei-ak","secret_key":"huawei-sk","project_id":"huawei-project-id"}`
+	}
+	if w.upFrozen != "" {
+		for _, r := range []string{selfFix, peerID} {
+			_, _ = w.upRegions(&w.upLog)(context.Background(), nil, kit{self: selfFix, regions: []string{selfFix, peerID}})
+			w.up[r].frozen = w.up[r].name == w.upFrozen
+		}
+	}
 	d.now = func() time.Time { return time.Date(2026, 12, 6, 9, 0, 0, 0, time.UTC) }
 	d.identityBin, d.lookPath = "provider-identity", w.lookPath
 	ev, err := rotate(context.Background(), w.cfg, d, rotateOpts{nonce: "20261206t090000z", requestID: requestID, pod: "pod-1",
@@ -280,7 +317,7 @@ func TestRotate(t *testing.T) {
 					t.Errorf("the secret inputs do not carry the new key alone")
 				}
 				for _, st := range []map[string]map[string]interface{}{w.kv, w.peer} {
-					if !strings.Contains(jsonOf(st[cloudvalues.ReaderPath("velero/s3-secret-key")]), newKeyFix["secret_key"]) {
+					if !strings.Contains(jsonOf(st[cloudvalues.ReaderPath("machine-ops/cloud-credential")]), newKeyFix["secret_key"]) {
 						t.Errorf("a region's reader does not carry the new key")
 					}
 				}
@@ -632,7 +669,7 @@ func TestLeaseAPI(t *testing.T) {
 	}))
 	defer srv.Close()
 	a := &apiServer{base: srv.URL, token: "t", client: srv.Client()}
-	if rotateDeps(config{}, a, http.DefaultClient, "tofu", "provider-identity").leases != leases(a) {
+	if rotateDeps(config{}, a, http.DefaultClient, "tofu", "provider-identity", t.TempDir()).leases != leases(a) {
 		t.Errorf("the rotation does not take its Lease from the API server")
 	}
 	ctx, plain := context.Background(), errors.New("not transient")

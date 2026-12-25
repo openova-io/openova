@@ -91,6 +91,15 @@
 // of 23 Nov 2026 could not pair); warm the ref again. Exit 0 every image is there;
 // 1 at least one is missing or carries another image (each is named); 2 a
 // registry could not be read, so nothing is concluded.
+//
+// origin-copy reads the same refs with the same flags and credentials and copies
+// from ghcr to the origin each image the origin lacks, with the skopeo on PATH.
+// It writes only where the origin has nothing under the tag, or has ghcr's index
+// without its linux/amd64 image: an image already there costs two reads and no
+// write, and a tag that carries another digest is left for origin-has to name.
+// The source is the digest it read, never the tag. Exit 0 every image it had to
+// copy was copied; 1 a copy failed (skopeo's words are on the line); 2 a registry
+// could not be read. It judges nothing: run origin-has after it.
 package main
 
 import (
@@ -1340,7 +1349,7 @@ func runResolve(args []string, stdout, stderr io.Writer) int {
 
 func run(args []string, in io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
-		sayln(stderr, "usage: image-path probe|origin-has|resolve|subst|stub ...")
+		sayln(stderr, "usage: image-path probe|origin-has|origin-copy|resolve|subst|stub ...")
 		return 2
 	}
 	switch args[0] {
@@ -1348,6 +1357,8 @@ func run(args []string, in io.Reader, stdout, stderr io.Writer) int {
 		return runProbe(args[1:], in, stdout, stderr)
 	case "origin-has":
 		return runOriginHas(args[1:], in, stdout, stderr)
+	case "origin-copy":
+		return runOriginCopy(args[1:], in, stdout, stderr)
 	case "resolve":
 		return runResolve(args[1:], stdout, stderr)
 	case "subst":

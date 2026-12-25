@@ -1,146 +1,245 @@
-{{- if .Values.vllm.enabled -}}
+{{- /*
+The one server of the release: vLLM's OpenAI-compatible server for ONE chat
+model, with tool calls on (--enable-auto-tool-choice with the model's
+--tool-call-parser). One replica; Recreate, because the weights claim is
+ReadWriteOnce and a GPU node holds one copy of the model.
+
+The model: an hf:// model is fetched by vLLM itself at start, pinned to the
+commit model.revision (weights and tokenizer), into the weights claim; an
+oci:// model image is copied by the init container (an exec of /bin/cp, no
+shell) into /models/<first 40 characters of its digest>, then served from there
+with the hub switched off.
+
+The API key (apiKey.secretProviderClass): vLLM 0.6.4 reads a key only from an
+argument or an environment value. The chart never puts a credential in either:
+the SecretProviderClass mounts config.yaml (the one line `api-key: "<key>"`), which
+vLLM reads as its config file (--config). vLLM puts a config file's entries
+right after the FIRST argument, so the first argument is the flag
+--enable-auto-tool-choice, which takes no value. vLLM logs its parsed
+arguments at INFO, which would print the key, so with a key the server runs
+with the logging config of templates/configmap.yaml, which keeps that one
+logger at WARNING.
+
+GPU (gpu.count above 0): the Pod runs on the pool gpu.pool, tolerates
+openova.io/gpu=true:NoSchedule, takes gpu.count GPUs of one node and splits the
+model over them (--tensor-parallel-size). gpu.count 0 runs on CPU (--device
+cpu), a smoke test only.
+*/ -}}
+{{- include "bp-vllm.validate" . }}
+{{- if include "bp-vllm.serving" . }}
+{{- $count := int .Values.gpu.count }}
+{{- $kind := include "bp-vllm.kind" . }}
+{{- $key := (.Values.apiKey | default dict).secretProviderClass | default "" }}
+{{- $token := (.Values.hubToken | default dict).secretProviderClass | default "" }}
+{{- $securityContext := dict "allowPrivilegeEscalation" false "readOnlyRootFilesystem" true "capabilities" (dict "drop" (list "ALL")) }}
+{{- $resources := deepCopy (.Values.resources | default dict) }}
+{{- if gt $count 0 }}
+{{- $limits := deepCopy (get $resources "limits" | default dict) }}
+{{- $_ := set $limits "nvidia.com/gpu" $count }}
+{{- $_ := set $resources "limits" $limits }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
   name: {{ include "bp-vllm.fullname" . }}
+  namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-vllm.labels" . | nindent 4 }}
 spec:
-  replicas: {{ .Values.vllm.replicas }}
+  replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       {{- include "bp-vllm.selectorLabels" . | nindent 6 }}
-  strategy:
-    type: RollingUpdate
-    rollingUpdate:
-      maxSurge: 0
-      maxUnavailable: 1
   template:
     metadata:
       labels:
-        {{- include "bp-vllm.selectorLabels" . | nindent 8 }}
-      annotations:
-        prometheus.io/scrape: "true"
-        prometheus.io/port: {{ .Values.vllm.port | quote }}
-        prometheus.io/path: "/metrics"
+        {{- include "bp-vllm.podLabels" . | nindent 8 }}
     spec:
-      serviceAccountName: {{ include "bp-vllm.serviceAccountName" . }}
+      serviceAccountName: {{ include "bp-vllm.fullname" . }}
+      automountServiceAccountToken: false
+      enableServiceLinks: false
       securityContext:
-        {{- toYaml .Values.vllm.podSecurityContext | nindent 8 }}
-      {{- with .Values.vllm.gpu.nodeSelector }}
-      {{- if .Values.vllm.gpu.enabled }}
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        fsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      {{- if gt $count 0 }}
       nodeSelector:
-        {{- toYaml . | nindent 8 }}
-      {{- end }}
-      {{- end }}
-      {{- with .Values.vllm.gpu.tolerations }}
-      {{- if $.Values.vllm.gpu.enabled }}
+        catalyst.openova.io/pool: {{ .Values.gpu.pool | quote }}
       tolerations:
-        {{- toYaml . | nindent 8 }}
+        - key: openova.io/gpu
+          operator: Equal
+          value: "true"
+          effect: NoSchedule
       {{- end }}
+      {{- if eq $kind "oci" }}
+      initContainers:
+        - name: model
+          image: {{ trimPrefix "oci://" (toString .Values.model.source) | quote }}
+          command:
+            - /bin/cp
+            - -R
+            - /model/.
+            - {{ include "bp-vllm.modelArg" . | quote }}
+          resources:
+            requests:
+              cpu: 100m
+              memory: 128Mi
+            limits:
+              memory: 1Gi
+          securityContext:
+            {{- toYaml $securityContext | nindent 12 }}
+          volumeMounts:
+            - name: models
+              mountPath: /models
       {{- end }}
       containers:
         - name: vllm
-          image: "{{ .Values.vllm.image.repository }}:{{ .Values.vllm.image.tag }}"
-          imagePullPolicy: {{ .Values.vllm.image.pullPolicy }}
-          # vLLM CLI: model + every operator-tunable arg from values.yaml.
-          # Per docs/INVIOLABLE-PRINCIPLES.md #4 nothing is hardcoded —
-          # the model, context length, GPU memory fraction, dtype, and
-          # quantization are all overlay-driven.
+          image: {{ .Values.image | quote }}
           args:
-            - "--model"
-            - {{ .Values.vllm.model | quote }}
-            - "--host"
-            - "0.0.0.0"
-            - "--port"
-            - {{ .Values.vllm.port | quote }}
-            - "--max-model-len"
-            - {{ .Values.vllm.args.maxModelLen | quote }}
-            - "--gpu-memory-utilization"
-            - {{ .Values.vllm.args.gpuMemoryUtilization | quote }}
-            - "--dtype"
-            - {{ .Values.vllm.args.dtype | quote }}
-            - "--tensor-parallel-size"
-            - {{ .Values.vllm.args.tensorParallelSize | quote }}
-            {{- if .Values.vllm.args.quantization }}
-            - "--quantization"
-            - {{ .Values.vllm.args.quantization | quote }}
+            - --enable-auto-tool-choice
+            {{- if $key }}
+            - --config
+            - /var/run/secrets/openova/api/config.yaml
             {{- end }}
-            {{- if .Values.vllm.args.enablePrefixCaching }}
-            - "--enable-prefix-caching"
+            - --tool-call-parser
+            - {{ .Values.model.toolCallParser | quote }}
+            - --host
+            - 0.0.0.0
+            - --port
+            - {{ .Values.port | quote }}
+            - --model
+            - {{ include "bp-vllm.modelArg" . | quote }}
+            {{- if eq $kind "hf" }}
+            - --revision
+            - {{ .Values.model.revision | quote }}
+            - --tokenizer-revision
+            - {{ .Values.model.revision | quote }}
+            - --download-dir
+            - /models/hf
             {{- end }}
-            {{- if not .Values.vllm.gpu.enabled }}
-            # CPU-only mode — vLLM device flag picks up CPU. This path is
-            # smoke-test only; production traffic on CPU is non-viable.
-            - "--device"
-            - "cpu"
+            - --served-model-name
+            - {{ .Values.model.servedName | quote }}
+            - --max-model-len
+            - {{ int .Values.model.contextLength | quote }}
+            {{- if .Values.model.quantization }}
+            - --quantization
+            - {{ .Values.model.quantization | quote }}
             {{- end }}
-            {{- range .Values.vllm.args.extraArgs }}
-            - {{ . | quote }}
+            {{- if gt $count 0 }}
+            - --tensor-parallel-size
+            - {{ $count | quote }}
+            - --gpu-memory-utilization
+            - {{ .Values.gpu.memoryUtilization | default 0.9 | quote }}
+            {{- else }}
+            - --device
+            - cpu
             {{- end }}
+            - --disable-log-requests
           env:
-            {{- if .Values.vllm.huggingfaceToken.enabled }}
-            - name: HUGGING_FACE_HUB_TOKEN
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.vllm.huggingfaceToken.secretName | quote }}
-                  key: {{ .Values.vllm.huggingfaceToken.secretKey | quote }}
-            {{- end }}
+            - name: HOME
+              value: /tmp
+            - name: HF_HUB_CACHE
+              value: /models/hf
+            - name: HF_HUB_DISABLE_TELEMETRY
+              value: "1"
+            - name: VLLM_NO_USAGE_STATS
+              value: "1"
             - name: VLLM_DO_NOT_TRACK
               value: "1"
-            - name: HF_HOME
-              value: "/data/hf-cache"
+            {{- if eq $kind "oci" }}
+            - name: HF_HUB_OFFLINE
+              value: "1"
+            {{- end }}
+            {{- if $token }}
+            - name: HF_TOKEN_PATH
+              value: /var/run/secrets/openova/hub/hf-token
+            {{- end }}
+            {{- if $key }}
+            - name: VLLM_LOGGING_CONFIG_PATH
+              value: /etc/vllm/logging.json
+            {{- end }}
           ports:
             - name: http
-              containerPort: {{ .Values.vllm.port }}
+              containerPort: {{ .Values.port }}
               protocol: TCP
-          resources:
-            {{- include "bp-vllm.resources" . | nindent 12 }}
-          securityContext:
-            {{- toYaml .Values.vllm.containerSecurityContext | nindent 12 }}
-          livenessProbe:
+          startupProbe:
             httpGet:
-              path: {{ .Values.vllm.probes.liveness.path }}
+              path: /health
               port: http
-            initialDelaySeconds: {{ .Values.vllm.probes.liveness.initialDelaySeconds }}
-            periodSeconds: {{ .Values.vllm.probes.liveness.periodSeconds }}
-            timeoutSeconds: {{ .Values.vllm.probes.liveness.timeoutSeconds }}
+            periodSeconds: 10
+            failureThreshold: {{ div (add (mul 3 (int .Values.startup.loadSeconds)) 19) 20 }}
           readinessProbe:
             httpGet:
-              path: {{ .Values.vllm.probes.readiness.path }}
+              path: /health
               port: http
-            initialDelaySeconds: {{ .Values.vllm.probes.readiness.initialDelaySeconds }}
-            periodSeconds: {{ .Values.vllm.probes.readiness.periodSeconds }}
-            timeoutSeconds: {{ .Values.vllm.probes.readiness.timeoutSeconds }}
+            periodSeconds: 10
+          livenessProbe:
+            httpGet:
+              path: /health
+              port: http
+            periodSeconds: 30
+            timeoutSeconds: 10
+            failureThreshold: 3
+          resources:
+            {{- toYaml $resources | nindent 12 }}
+          securityContext:
+            {{- toYaml $securityContext | nindent 12 }}
           volumeMounts:
-            - name: model-cache
-              mountPath: /data
+            - name: models
+              mountPath: /models
+              {{- if eq $kind "oci" }}
+              readOnly: true
+              {{- end }}
+            - name: tmp
+              mountPath: /tmp
             - name: dshm
               mountPath: /dev/shm
-            {{- if .Values.configMap.enabled }}
-            {{- if .Values.configMap.chatTemplate }}
-            - name: config
-              mountPath: /etc/vllm/chat-template.jinja
-              subPath: chat-template.jinja
+            {{- if $key }}
+            - name: api-key
+              mountPath: /var/run/secrets/openova/api
+              readOnly: true
+            - name: logging
+              mountPath: /etc/vllm
               readOnly: true
             {{- end }}
+            {{- if $token }}
+            - name: hub-token
+              mountPath: /var/run/secrets/openova/hub
+              readOnly: true
             {{- end }}
       volumes:
-        - name: model-cache
-          {{- if eq .Values.vllm.modelCache.type "pvc" }}
+        - name: models
           persistentVolumeClaim:
-            claimName: {{ .Values.vllm.modelCache.pvc.claimName | default (printf "%s-model-cache" (include "bp-vllm.fullname" .)) | quote }}
-          {{- else }}
+            claimName: {{ include "bp-vllm.claim" . }}
+        - name: tmp
           emptyDir:
-            sizeLimit: 100Gi
-          {{- end }}
+            sizeLimit: 4Gi
         - name: dshm
           emptyDir:
             medium: Memory
-            sizeLimit: 16Gi
-        {{- if .Values.configMap.enabled }}
-        - name: config
+            sizeLimit: {{ .Values.shmSize | default "8Gi" }}
+        {{- if $key }}
+        - name: api-key
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ $key | quote }}
+        - name: logging
           configMap:
-            name: {{ include "bp-vllm.fullname" . }}-config
+            name: {{ include "bp-vllm.fullname" . }}-logging
+        {{- end }}
+        {{- if $token }}
+        - name: hub-token
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ $token | quote }}
         {{- end }}
 {{- end }}

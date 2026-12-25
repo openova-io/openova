@@ -14,12 +14,14 @@
 #       no OpenBao rule in a NetworkPolicy;
 #   E2  region a, primary a: the binder of member <fullname>-primary with the
 #       regions name <fullname>, self a, primary a, peer b; the Job, the copy
-#       and the reaper; the member declares app_user (login, member of app,
+#       and the reaper; the ConfigMap <member>-openbao-db-ca, the mirror of
+#       the listener CA they trust (SEC-330, secrets-lib openova.dbBinder);
+#       the member declares app_user (login, member of app,
 #       no passwordSecret); its NetworkPolicy admits the OpenBao server pods
 #       on 5432;
 #   E3  region b, primary a: member <fullname>-replica declares app_user too
-#       and admits OpenBao; the rotator and the view of b (primary a); no
-#       Job, no copy, no reaper;
+#       and admits OpenBao; the rotator and the view of b (primary a) with
+#       their CA mirror <member>-openbao-db-ca; no Job, no copy, no reaper;
 #   E4  the switch both ways: primary b moves the Job, the copy and the
 #       reaper to region b (member <fullname>-replica) and out of region a,
 #       primary a moves them back; the copy's key is the same in all;
@@ -79,7 +81,7 @@ done
 RULE='{"app.kubernetes.io/name":"openbao","component":"server"} [{"port":5432,"protocol":"TCP"}]'
 ROLE='[{"name":"app_user","ensure":"present","login":true,"inRoles":["app"]}]'
 ids_a="$(one "$TMP/a.yaml" "$engine" | sed -E 's/-[0-9a-f]{10}$/-H/' | sort | tr '\n' ';')"
-if [ "$ids_a" = "ConfigMap $F-primary-openbao-db-roles;ConfigMap openbao-db-bind-H;ConfigMap openbao-db-reap-H;ConfigMap openbao-db-rotate-H;CronJob openbao-db-reap-H;CronJob openbao-db-rotate-H;Fake $F-db-region-view;Job openbao-db-bind-H;PushSecret $F-db-copy-H;PushSecret $F-db-region-view;Role cnpg-pair-openbao-db-binder;RoleBinding cnpg-pair-openbao-db-binder;ServiceAccount cnpg-pair-openbao-db-binder;VaultDynamicSecret $F-db-copy-H;" ] \
+if [ "$ids_a" = "ConfigMap $F-primary-openbao-db-ca;ConfigMap $F-primary-openbao-db-roles;ConfigMap openbao-db-bind-H;ConfigMap openbao-db-reap-H;ConfigMap openbao-db-rotate-H;CronJob openbao-db-reap-H;CronJob openbao-db-rotate-H;Fake $F-db-region-view;Job openbao-db-bind-H;PushSecret $F-db-copy-H;PushSecret $F-db-region-view;Role cnpg-pair-openbao-db-binder;RoleBinding cnpg-pair-openbao-db-binder;ServiceAccount cnpg-pair-openbao-db-binder;VaultDynamicSecret $F-db-copy-H;" ] \
   && [ "$(envs "$TMP/a.yaml" Job openbao-db-bind "$JOBENV")" = "DB_CLUSTER=$F-primary" ] \
   && [ "$(envs "$TMP/a.yaml" CronJob openbao-db-rotate "$CJENV")" = "PAIR_NAME=$F,SELF_REGION=$A,PRIMARY_REGION=$A,PEER_REGIONS=$B,DB_CLUSTER=$F-primary" ] \
   && [ "$(roles "$TMP/a.yaml")" = "$F-primary $ROLE" ] \
@@ -89,7 +91,7 @@ else fail "E2 region a: $ids_a / $(envs "$TMP/a.yaml" CronJob openbao-db-rotate 
 
 # E3
 ids_b="$(one "$TMP/b.yaml" "$engine" | sed -E 's/-[0-9a-f]{10}$/-H/' | sort | tr '\n' ';')"
-if [ "$ids_b" = "ConfigMap $F-replica-openbao-db-roles;ConfigMap openbao-db-rotate-H;CronJob openbao-db-rotate-H;Fake $F-db-region-view;PushSecret $F-db-region-view;Role cnpg-pair-openbao-db-binder;RoleBinding cnpg-pair-openbao-db-binder;ServiceAccount cnpg-pair-openbao-db-binder;" ] \
+if [ "$ids_b" = "ConfigMap $F-replica-openbao-db-ca;ConfigMap $F-replica-openbao-db-roles;ConfigMap openbao-db-rotate-H;CronJob openbao-db-rotate-H;Fake $F-db-region-view;PushSecret $F-db-region-view;Role cnpg-pair-openbao-db-binder;RoleBinding cnpg-pair-openbao-db-binder;ServiceAccount cnpg-pair-openbao-db-binder;" ] \
   && [ "$(envs "$TMP/b.yaml" CronJob openbao-db-rotate "$CJENV")" = "PAIR_NAME=$F,SELF_REGION=$B,PRIMARY_REGION=$A,PEER_REGIONS=$A,DB_CLUSTER=$F-replica" ] \
   && [ "$(one "$TMP/b.yaml" 'select(.kind == "Fake") | .spec.data.primary')" = "$A" ] \
   && [ "$(roles "$TMP/b.yaml")" = "$F-replica $ROLE" ] \

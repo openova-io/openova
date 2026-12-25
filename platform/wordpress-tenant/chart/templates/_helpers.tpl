@@ -535,9 +535,9 @@ Resolved OIDC clientSecretName. Same fold pattern as oidcIssuerURL.
 {{- define "bp-wordpress-tenant.oidcClientSecretName" -}}
 {{- $modern := .Values.oidc.clientSecretName -}}
 {{- $legacy := .Values.keycloak.clientSecretName -}}
-{{- if and (eq $modern "wordpress-oidc-client-secret") (include "bp-wordpress-tenant.ssoFromIdentity" .) -}}
-{{- /* bp-sso-bridge delivers this Secret (ExternalSecret off the
-       AppRegistration), per instance. */ -}}
+{{- if and (eq $modern "wordpress-oidc-client-secret") (or (include "bp-wordpress-tenant.ssoFromIdentity" .) (include "bp-wordpress-tenant.ssoFromStore" .)) -}}
+{{- /* Delivered per instance: by bp-sso-bridge (ExternalSecret off the
+       AppRegistration), or by sso-client-secret.yaml from the store. */ -}}
 {{- printf "%s-oidc" (include "bp-wordpress-tenant.fullname" .) -}}
 {{- else if and (eq $modern "wordpress-oidc-client-secret") $legacy -}}
 {{- $legacy -}}
@@ -602,11 +602,66 @@ ADR-0015 D2 (Refs #7067) — "true" when the application-controller rendered
 then registered in that realm by bp-sso-bridge, which also DELIVERS the client
 secret (ExternalSecret declared on the AppRegistration), so the chart neither
 invents a realm nor generates a secret Keycloak never learns.
+Not when the issuer is the Organization's own Keycloak (ssoFromOrgKeycloak):
+the issuer, the client and its secret always come from one Keycloak.
 */}}
 {{- define "bp-wordpress-tenant.ssoFromIdentity" -}}
 {{- $r := dig "openova" "identity" "realm" "" (.Values | toJson | fromJson) -}}
 {{- $i := dig "openova" "identity" "issuerURL" "" (.Values | toJson | fromJson) -}}
-{{- if and $r $i -}}true{{- end -}}
+{{- if and $r $i (not (include "bp-wordpress-tenant.ssoFromOrgKeycloak" .)) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when the issuer is the Keycloak the Organization controller gives this
+Organization: https://keycloak.<slug>.<pool>/realms/org-<slug>, the namespace
+being <slug> (core/controllers/organization/internal/gitops/org_tenant.go). Its
+realm holds the client `wordpress` (platform/keycloak/chart/templates/
+configmap-tenant-realm.yaml), so this chart uses that client and its secret.
+*/}}
+{{- define "bp-wordpress-tenant.ssoFromOrgKeycloak" -}}
+{{- $issuer := include "bp-wordpress-tenant.oidcIssuerURL" . -}}
+{{- $slug := .Release.Namespace -}}
+{{- if and (hasPrefix (printf "https://keycloak.%s." $slug) $issuer) (hasSuffix (printf "/realms/org-%s" $slug) $issuer) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+"true" when a multi-region release reads that client secret from its region's
+store (sso-client-secret.yaml): the Organization's Keycloak runs in one region
+and publishes the value to every region's store. A client secret Secret that
+the operator names (oidc.clientSecretName) is used as it is.
+*/}}
+{{- define "bp-wordpress-tenant.ssoFromStore" -}}
+{{- $default := "wordpress-oidc-client-secret" -}}
+{{- if and (include "bp-wordpress-tenant.multiRegion" .) (include "bp-wordpress-tenant.ssoFromOrgKeycloak" .) (eq (.Values.oidc.clientSecretName | toString) $default) (has (.Values.keycloak.clientSecretName | default $default) (list $default)) -}}true{{- end -}}
+{{- end -}}
+
+{{/* The store key of that value: platform/keycloak/chart/templates/configmap-tenant-realm.yaml writes it. */}}
+{{- define "bp-wordpress-tenant.ssoStoreKey" -}}
+{{- printf "openova/apps/%s/oidc/%s" .Release.Namespace (include "bp-wordpress-tenant.oidcClientId" .) -}}
+{{- end -}}
+
+{{/*
+#5480 (A16): what a multi-region release without the identity contract lacks.
+sso-secret.yaml fails the render with it when the release holds no client
+secret yet and the cluster can be read (it never mints one per region);
+NOTES.txt prints it for a release installed before that rule, which keeps the
+Secret each region minted.
+*/}}
+{{- define "bp-wordpress-tenant.ssoIdentityMissing" -}}
+a multi-region WordPress takes its sign-on client secret from the identity contract, which this release lacks: set openova.identity.realm and openova.identity.issuerURL (the application controller sets both once the Organization's realm is Ready, and bp-sso-bridge then delivers one client secret to every region), or set oidc.issuerURL to the Organization's own Keycloak (the application controller sets it for every Organization that has one, and that Keycloak publishes one client secret to every region), or set oidc.enabled=false (#5480)
+{{- end -}}
+
+{{/*
+#5480: "true" when the render can read the cluster, so a `lookup` that finds
+nothing means the object is absent. An install or upgrade lists at least one
+Node; `helm template` and a client-side dry run have no cluster, `lookup`
+returns an empty map there and this is "". A Node list the release may not
+read fails the render (helm returns every lookup error but NotFound). The
+precedent is system-upgrade-controller.plansWanted (SOV-720): "Where the
+cluster cannot be read (helm template), the Plans are rendered."
+*/}}
+{{- define "bp-wordpress-tenant.clusterReadable" -}}
+{{- if dig "items" (list) (lookup "v1" "Node" "" "") -}}true{{- end -}}
 {{- end -}}
 
 {{/*

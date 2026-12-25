@@ -16,7 +16,7 @@
 #   1. TLS — the Sovereign wildcard cert is `*.<sov>` (single label). A
 #      2-level host `admin.dns.<sov>` is NOT covered → the browser hits a
 #      cert-name-mismatch and silent-SSO never even starts (caught live on
-#      hw124: `curl admin.dns.hw124.omani.works` → SSL alt-name mismatch).
+#      a test Sovereign: `curl admin.dns.<sovereign>.omani.works` → SSL alt-name mismatch).
 #   2. OIDC redirect_uri — bp-sso-bridge registers the Keycloak client's
 #      redirectUris from the Blueprint endpoint `hostnameTemplate`
 #      (`pdns-admin.<sov>`). PowerDNS-Admin (authlib) builds redirect_uri
@@ -118,14 +118,14 @@ spec:
       # point at preferred_username (catalyst-pin carries no given_name).
       # 0.1.7 (#2737, 2026-06-11): add `policy.cilium.io/enforced: "true"` to
       # the Pod template — kyverno cilium-l7-mtls Enforce denied the Deployment
-      # on the hw126 fresh prov (first time it reached admission).
+      # on a fresh test Sovereign (first time it reached admission).
       # 0.1.8 (#2737, 2026-06-11): full kyverno-Enforce compliance re-cut.
       # Whole-chart audit vs the live baseline policies confirms every
       # container the chart ships already passes harbor-proxy-pull (proxy
       # glob), image-tag-pinned (0.4.2 / postgresql:16), probes-present
       # (both probes on the app container) and cilium-l7-mtls (enforced
       # label, 0.1.7). Re-cut publishes the corrected chart so the FIX
-      # propagates past the stale pre-0.1.7 artifact hw126 first admitted.
+      # propagates past the stale pre-0.1.7 artifact that test Sovereign first admitted.
       # Adds the bp-gitea/bp-harbor Capabilities guard to the CNPG Cluster
       # template so a cold install can't half-render before bp-cnpg's CRD.
       # 0.1.9 (2026-06-12, founder): root-URL zero-click — /login -> /oidc/login.
@@ -146,22 +146,24 @@ spec:
       # the Secret exists on a fresh prov, and envFrom is start-time-only, so
       # without the roll the OIDC env stays empty -> authlib `Missing
       # authorize_url` -> bare-URL 302 lands on PDA's own HTTP 500 (measured
-      # live hw136). Reloader roll -> /oidc/login 302s to KC -> owner lands
+      # live on a test Sovereign). Reloader roll -> /oidc/login 302s to KC -> owner lands
       # on /dashboard/ signed-in.
       # 0.1.16 (#3374): the Reloader annotation proved UNRELIABLE on a fresh
-      # prov (measured live hw138: annotation present, Pod NEVER rolled, OIDC
+      # prov (measured live on a test Sovereign: annotation present, Pod NEVER rolled, OIDC
       # env empty 108min -> /oidc/login 500). Added a `wait-for-oidc`
       # initContainer that blocks the main container until
       # pda-sso-oidc-credentials is populated, so `envFrom` is never empty at
       # first serve and /oidc/login deterministically 302s to KC from t=0.
       # 0.1.17: #3852 — SQLALCHEMY_ENGINE_OPTIONS pool_pre_ping survives CNPG SSL recycling.
-      version: 0.1.27
+      version: 0.1.31
       sourceRef:
         kind: HelmRepository
         name: bp-powerdns-admin
         namespace: flux-system
       interval: 15m
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # Per-Sovereign overlays supply:
     #   gateway.host           — e.g. pdns-admin.${SOVEREIGN_FQDN}
     #   sso.sovereignFqdn      — e.g. ${SOVEREIGN_FQDN}
@@ -201,7 +203,7 @@ spec:
     # `reflects:` pull was edge-triggered and raced the HR
     # uninstall/reinstall remediation churn, leaving the mirror empty and
     # looping the install forever (which wedged bootstrap-kit → sovereign-tls
-    # → the wildcard cert → console HTTP 000 on hw134). Cloud-init computes
+    # → the wildcard cert → console HTTP 000 on a test Sovereign). Cloud-init computes
     # OWN_CLUSTER=false + the secret flip from the SAME enable_shared_pg var
     # that turns slot 16c ON: PDA then reads username/password/uri straight
     # from the reflector-PUSHED pda-shared-database-secret hub (shared-pg-b's

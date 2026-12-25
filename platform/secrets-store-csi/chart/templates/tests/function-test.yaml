@@ -46,7 +46,7 @@ overrides it.
 {{- $bound := int ($ft.timeoutSeconds | default 300) }}
 {{- $wait := sub $bound 60 }}
 {{- $ns := required "functionTest.namespace names the store's namespace" $ft.namespace }}
-{{- $addr := required "functionTest.openbaoAddress names the store" $ft.openbaoAddress }}
+{{- $addr := $ft.openbaoAddress | default (include "sscsi.openbao.address" $) }}
 {{- $image := $ft.image | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" }}
 apiVersion: v1
 kind: ServiceAccount
@@ -169,6 +169,9 @@ spec:
       volumeMounts:
         - name: tmp
           mountPath: /tmp
+        - name: listener-ca
+          mountPath: /etc/openbao-listener-ca
+          readOnly: true
       command: ["/bin/bash", "-c"]
       args:
         - |
@@ -177,7 +180,7 @@ spec:
           k() { kubectl --request-timeout=15s -n "${TEST_NAMESPACE}" "$@"; }
           oneline() { [ -f "$1" ] && tr '\n' ' ' < "$1" | cut -c1-200; }
           # bao METHOD PATH [FILE]: the HTTP code of a call to the store; the answer is in /tmp/answer.
-          bao() { curl -sS --max-time 10 -o /tmp/answer -w '%{http_code}' -X "$1" -H "X-Vault-Token: ${tok}" ${3:+--data @"$3"} "${BAO_ADDR}/v1/$2" 2>/tmp/error; }
+          bao() { curl -sS --cacert /etc/openbao-listener-ca/ca.crt --max-time 10 -o /tmp/answer -w '%{http_code}' -X "$1" -H "X-Vault-Token: ${tok}" ${3:+--data @"$3"} "${BAO_ADDR}/v1/$2" 2>/tmp/error; }
           tok=""
           cleanup() {
             k delete pod "${READER}" --ignore-not-found --wait=false > /dev/null 2>&1
@@ -191,7 +194,7 @@ spec:
           jwt="$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)" || fail "the Pod has no service-account token"
           printf '{"role":"eso-ns","jwt":"%s"}' "${jwt}" > /tmp/login-request
           while :; do
-            code="$(curl -sS --max-time 10 -o /tmp/login -w '%{http_code}' -X POST --data @/tmp/login-request "${BAO_ADDR}/v1/auth/kubernetes/login" 2>/tmp/error)" || code=000
+            code="$(curl -sS --cacert /etc/openbao-listener-ca/ca.crt --max-time 10 -o /tmp/login -w '%{http_code}' -X POST --data @/tmp/login-request "${BAO_ADDR}/v1/auth/kubernetes/login" 2>/tmp/error)" || code=000
             case "${code}" in
               200) break ;;
               000 | 5[0-9][0-9]) ;;
@@ -238,3 +241,7 @@ spec:
   volumes:
     - name: tmp
       emptyDir: {}
+    # The CA of the store's listener, the ConfigMap bp-openbao writes (SEC-330).
+    - name: listener-ca
+      configMap:
+        name: openbao-listener-ca

@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-fingate
 spec:
-  version: 0.1.7
+  version: 0.1.9
   class: application
   lifecycle: experimental
   visibility: listed
@@ -32,9 +32,10 @@ spec:
       visibility: public
   # The parameters of an Application of bp-fingate: the definitions document the program reads
   # (products/fingate/internal/definitions). The released families are accounts, payments,
-  # funds-confirmation and vrp (recurring payments), the list Released of that package; the event
-  # families are not released yet. Payments and recurring payments answer 503 until signing names
-  # the OpenBao transit key that signs their answers; funds confirmation needs no signature.
+  # funds-confirmation, vrp (recurring payments) and events, the list Released of that package.
+  # Payments, recurring payments and events answer 503 until signing names the OpenBao transit key
+  # that signs their answers; funds confirmation needs no signature. With signing given and events
+  # served, the chart runs fingate-relay, which pushes the signed events to the partners' callbacks.
   # The application controller refuses an Application whose parameters do not match.
   configSchema:
     type: object
@@ -65,7 +66,7 @@ spec:
           products:
             type: array
             description: "The API families served; unset: every released family."
-            items: {type: string, enum: [accounts, payments, funds-confirmation, vrp]}
+            items: {type: string, enum: [accounts, payments, funds-confirmation, vrp, events]}
           partners:
             type: array
             maxItems: 1000
@@ -109,7 +110,7 @@ spec:
                       products:
                         type: array
                         minItems: 1
-                        items: {type: string, enum: [accounts, payments, funds-confirmation, vrp]}
+                        items: {type: string, enum: [accounts, payments, funds-confirmation, vrp, events]}
       portal:
         type: object
         additionalProperties: false
@@ -123,10 +124,16 @@ spec:
         type: object
         required: [key, version, kid, issuer, trustAnchor]
         additionalProperties: false
-        description: "The signature of the answers of payments and recurring payments, all of it or none: without it they answer 503. fingate-api signs with transit key <namespace>.fingate-api.<key> of OpenBao, which the platform's transitKeys list writes as <namespace>/fingate-api/<key>."
+        description: "The signature of the answers of payments, recurring payments and events, and of the events fingate-relay pushes, all of it or none: without it they answer 503 and no relay runs. fingate-api and fingate-relay sign with transit key <namespace>.fingate-api.<key> of OpenBao, which the platform's transitKeys list writes as <namespace>/fingate-api/<key>."
         properties:
           key: {type: string, pattern: '^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$', description: "The key's own name, the last part of the transit key's name."}
           version: {type: integer, minimum: 1, maximum: 999999999, description: "The version of the key that signs."}
           kid: {type: string, pattern: '^[A-Za-z0-9._-]{1,200}$', description: "The kid of the key in the bank's published key set."}
           issuer: {type: string, pattern: '^[^\s]{1,200}$', description: "The iss of the signatures, the bank."}
           trustAnchor: {type: string, pattern: '^[^\s]{1,200}$', description: "The tan of the signatures, which a partner's signature carries too."}
+      events:
+        type: object
+        additionalProperties: false
+        description: "The pushed event notifications of fingate-relay."
+        properties:
+          financialId: {type: string, pattern: '^[^\s]{1,200}$', description: "The x-fapi-financial-id header of every push, the bank's id at the partners; unset: signing.issuer."}

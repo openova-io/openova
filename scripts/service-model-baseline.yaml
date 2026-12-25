@@ -4,19 +4,19 @@ schema: openova.io/service-model-baseline/v1
 counts:
   G1.name-without-bp-prefix: 0
   G2.visibility-missing: 0
-  G2.api-version-not-v1: 1
+  G2.api-version-not-v1: 0
   G3.wizard-groups-entries: 0
   G3.hand-seed-blueprints: 0
   G3.storefront-seed-rows: 3
   G3.provisioning-map-keys: 0
   G4.bp-literal-lines-api: 38
   G4.bp-literal-lines-controllers: 13
-  G5.card-category: 1
+  G5.card-category: 0
   G5.card-family: 0
   G5.label-category: 0
   G5.label-tier: 0
-  G5.label-section: 1
-  G6.function-test-charts: 44
+  G5.label-section: 0
+  G6.function-test-charts: 48
   G7.seed-exclusions: 15
   G8.slots-without-ring: 0
   G8.ring-edges-outside: 0

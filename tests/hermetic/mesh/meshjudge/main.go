@@ -36,8 +36,12 @@ const usage = `usage: meshjudge <command> [arguments]
   owned <helmrelease.json>          stdin: the policy and its binding (a List); both belong to the
                                     release of the HelmRelease and carry no resource policy
   programmed                        stdin: a Gateway; Programmed for its generation
-  order <minor> <helmrelease.json>  stdin: the ReplicaSets of the Cilium operator (a List); the first
-                                    one of the minor came after the HelmRelease deployed its release
+  node-ports                        stdin: the Services of the Gateways (a List); at least one, none
+                                    of type NodePort and none that holds a node port
+  order <minor> <helmrelease.json> <definitions.json>
+                                    stdin: the ReplicaSets of the Cilium operator (a List); the first
+                                    one of the minor came after the HelmRelease deployed its release,
+                                    or after the seven Gateway API definitions served v1
   denied <exit> <file> <exit> <file> the dry runs of HTTPRoute's definition as stored (admitted) and
                                     as v1.3.0 (refused by safe-upgrades.gateway.networking.k8s.io)
   operator-log <exit> <log> <errors> the read of the Cilium operator's log succeeded and read lines,
@@ -95,7 +99,7 @@ func run(args []string, stdin io.Reader) result {
 	case "refusal":
 		return refusal(rest)
 	}
-	known := map[string]bool{"images": true, "versions": true, "stored": true, "owned": true, "programmed": true, "order": true}
+	known := map[string]bool{"images": true, "versions": true, "stored": true, "owned": true, "programmed": true, "node-ports": true, "order": true}
 	if !known[cmd] {
 		return wrong("meshjudge: no command %s\n%s", quote(cmd), usage)
 	}
@@ -114,6 +118,8 @@ func run(args []string, stdin io.Reader) result {
 		return owned(rest, in)
 	case "programmed":
 		return programmed(rest, in)
+	case "node-ports":
+		return nodePorts(rest, in)
 	default:
 		return order(rest, in)
 	}
@@ -776,15 +782,169 @@ func programmed(args []string, in []byte) result {
 	return judged([]string{line}, c.Status != "True" || g.Metadata.Generation == 0 || c.ObservedGeneration != g.Metadata.Generation)
 }
 
+// --- node-ports -----------------------------------------------------------------------------
+
+// nodePorts passes when the Services of the Gateways hold no node port. It prints one line that
+// names each Service with its type, class, node ports and number of addresses, so that a node port
+// left behind and a Service that got no address are told apart.
+func nodePorts(args []string, in []byte) result {
+	if len(args) != 0 {
+		return wrong("usage: meshjudge node-ports < services.json")
+	}
+	var l struct {
+		Items []struct {
+			Metadata struct {
+				Name      string `json:"name"`
+				Namespace string `json:"namespace"`
+			} `json:"metadata"`
+			Spec struct {
+				Type                string `json:"type"`
+				LoadBalancerClass   string `json:"loadBalancerClass"`
+				HealthCheckNodePort int    `json:"healthCheckNodePort"`
+				Ports               []struct {
+					Port     int `json:"port"`
+					NodePort int `json:"nodePort"`
+				} `json:"ports"`
+			} `json:"spec"`
+			Status struct {
+				LoadBalancer struct {
+					Ingress []json.RawMessage `json:"ingress"`
+				} `json:"loadBalancer"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(in, &l); err != nil {
+		return wrong("meshjudge node-ports: stdin is not a List of Services: %v", err)
+	}
+	if len(l.Items) == 0 {
+		return bad("no Service of a Gateway was found")
+	}
+	var out []string
+	failed := false
+	for _, s := range l.Items {
+		var held []string
+		for _, p := range s.Spec.Ports {
+			if p.NodePort != 0 {
+				held = append(held, fmt.Sprintf("%d->%d", p.Port, p.NodePort))
+			}
+		}
+		if s.Spec.HealthCheckNodePort != 0 {
+			held = append(held, fmt.Sprintf("health check->%d", s.Spec.HealthCheckNodePort))
+		}
+		ports := "no node port"
+		if len(held) > 0 {
+			ports = "node ports " + strings.Join(held, ", ")
+		}
+		if len(held) > 0 || s.Spec.Type == "NodePort" {
+			failed = true
+		}
+		out = append(out, fmt.Sprintf("Service %s/%s: type %s, class %s, %s, %d addresses", s.Metadata.Namespace, s.Metadata.Name,
+			s.Spec.Type, quote(s.Spec.LoadBalancerClass), ports, len(s.Status.LoadBalancer.Ingress)))
+	}
+	return judged([]string{strings.Join(out, "; ")}, failed)
+}
+
 // --- order ----------------------------------------------------------------------------------
 
-// order passes when the HelmRelease is Ready and the first ReplicaSet of the Cilium operator
-// whose image carries the minor was created at or after the HelmRelease first deployed its release
-// (the earliest deployed or superseded snapshot of its history): the operator of the minor did not
-// run before the definitions it needs were written.
+// definitionsBefore says whether each of the seven definitions served v1 at the time at: the
+// definition was created, and Established, at or before it, and serves v1 in the spec it was created
+// with (metadata.generation 1; the API server raises it with every change of the spec). A definition
+// that was created early in an older version and raised later has a higher generation: when it began
+// to serve v1 is not on the cluster, so its age proves nothing. The line names the last definition to
+// come and its time, or each definition that breaks the rule.
+func definitionsBefore(path string, at time.Time) (string, bool) {
+	raw, err := readFile(path)
+	if err != nil {
+		return "the Gateway API definitions: " + err.Error(), false
+	}
+	var list struct {
+		Items []struct {
+			Metadata struct {
+				Name              string `json:"name"`
+				CreationTimestamp string `json:"creationTimestamp"`
+				Generation        int64  `json:"generation"`
+			} `json:"metadata"`
+			Spec struct {
+				Versions []struct {
+					Name   string `json:"name"`
+					Served bool   `json:"served"`
+				} `json:"versions"`
+			} `json:"spec"`
+			Status struct {
+				Conditions []struct {
+					Type               string `json:"type"`
+					Status             string `json:"status"`
+					LastTransitionTime string `json:"lastTransitionTime"`
+				} `json:"conditions"`
+			} `json:"status"`
+		} `json:"items"`
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		return "the Gateway API definitions could not be read: " + err.Error(), false
+	}
+	var faults []string
+	var last string
+	var lastAt time.Time
+	for _, p := range gatewayDefinitions {
+		name := p + ".gateway.networking.k8s.io"
+		found, served := false, false
+		var generation int64
+		var created, established string
+		for _, it := range list.Items {
+			if it.Metadata.Name != name {
+				continue
+			}
+			found, created, generation = true, it.Metadata.CreationTimestamp, it.Metadata.Generation
+			for _, v := range it.Spec.Versions {
+				served = served || (v.Name == "v1" && v.Served)
+			}
+			for _, c := range it.Status.Conditions {
+				if c.Type == "Established" && c.Status == "True" {
+					established = c.LastTransitionTime
+				}
+			}
+		}
+		createdAt, createdErr := time.Parse(time.RFC3339, created)
+		establishedAt, establishedErr := time.Parse(time.RFC3339, established)
+		switch {
+		case !found:
+			faults = append(faults, name+": no such definition")
+		case !served:
+			faults = append(faults, name+": v1 is not served")
+		case createdErr != nil:
+			faults = append(faults, fmt.Sprintf("%s: creationTimestamp %s", name, quote(created)))
+		case createdAt.After(at):
+			faults = append(faults, fmt.Sprintf("%s: created at %s", name, stamp(createdAt)))
+		case generation != 1:
+			faults = append(faults, fmt.Sprintf("%s: created at %s, its spec changed since (generation %d), so since when it serves v1 is unknown", name, stamp(createdAt), generation))
+		case establishedErr != nil:
+			faults = append(faults, name+": not Established")
+		case establishedAt.After(at):
+			faults = append(faults, fmt.Sprintf("%s: Established at %s", name, stamp(establishedAt)))
+		}
+		for _, t := range []time.Time{createdAt, establishedAt} {
+			if last == "" || t.After(lastAt) {
+				last, lastAt = name, t
+			}
+		}
+	}
+	if len(faults) > 0 {
+		return strings.Join(faults, "; "), false
+	}
+	return fmt.Sprintf("the %d Gateway API definitions served v1, the last of them %s at %s", len(gatewayDefinitions), last, stamp(lastAt)), true
+}
+
+func stamp(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+
+// order holds the rule that the operator of the minor never starts on a cluster that does not serve
+// the Gateway API definitions it needs. The HelmRelease must be Ready with a deployed release, and the
+// first ReplicaSet of the Cilium operator whose image carries the minor must have one of two proofs:
+// it was created at or after the HelmRelease first deployed its release (the earliest deployed or
+// superseded snapshot of its history), which is what an upgrade by Flux alone gives; or at or after
+// the seven definitions served v1, which is what a first boot gives that lays them itself.
 func order(args []string, in []byte) result {
-	if len(args) != 2 || !minorRe.MatchString(args[0]) {
-		return wrong("usage: meshjudge order <minor> <helmrelease.json> < replicasets.json")
+	if len(args) != 3 || !minorRe.MatchString(args[0]) {
+		return wrong("usage: meshjudge order <minor> <helmrelease.json> <definitions.json> < replicasets.json")
 	}
 	minor := args[0]
 	h, err := readRelease(args[1])
@@ -854,13 +1014,16 @@ func order(args []string, in []byte) result {
 	if first == "" {
 		return bad(fmt.Sprintf("no ReplicaSet of the Cilium operator runs Cilium %s", minor))
 	}
-	ts := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
-	if firstAt.Before(depAt) {
-		return bad(fmt.Sprintf("ReplicaSet %s (Cilium %s) was created at %s, before HelmRelease %s/%s first deployed %s %s at %s",
-			first, firstVer, ts(firstAt), h.Metadata.Namespace, h.Metadata.Name, dep.ChartName, dep.ChartVersion, ts(depAt)))
+	created := fmt.Sprintf("ReplicaSet %s (Cilium %s) was created at %s", first, firstVer, stamp(firstAt))
+	deployed := fmt.Sprintf("HelmRelease %s/%s first deployed %s %s at %s", h.Metadata.Namespace, h.Metadata.Name, dep.ChartName, dep.ChartVersion, stamp(depAt))
+	if !firstAt.Before(depAt) {
+		return ok(fmt.Sprintf("%s, after %s; %s", created, deployed, readyLine))
 	}
-	return ok(fmt.Sprintf("ReplicaSet %s (Cilium %s) was created at %s, after HelmRelease %s/%s first deployed %s %s at %s; %s",
-		first, firstVer, ts(firstAt), h.Metadata.Namespace, h.Metadata.Name, dep.ChartName, dep.ChartVersion, ts(depAt), readyLine))
+	line, before := definitionsBefore(args[2], firstAt)
+	if before {
+		return ok(fmt.Sprintf("%s, after %s (laid by the first boot: %s); %s", created, line, deployed, readyLine))
+	}
+	return bad(fmt.Sprintf("%s, before %s, and not every Gateway API definition is proven to have served v1 by then: %s", created, deployed, line))
 }
 
 // --- denied, operator-log, refusal ---------------------------------------------------------------

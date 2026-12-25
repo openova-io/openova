@@ -2252,7 +2252,7 @@ data:
             deadline=$((start + DURATION_SECONDS))
             poll_interval=30
             new_failures=0
-            : > /work/secondary_failed_regions.txt
+            : > /work/secondary_failed_regions.txt; : > /work/own_region_failed.txt
 
             while [ "$(date +%s)" -lt "${deadline}" ]; do
               hr_not_ready=$(kubectl get helmreleases.helm.toolkit.fluxcd.io -A \
@@ -2282,12 +2282,12 @@ data:
                 echo "[egress-block-test] NEW NotReady at $(($(date +%s) - start))s (regression):"
                 [ -n "${new_hr}" ] && echo "${new_hr}" | sed 's/^/  NEW HR /'
                 [ -n "${new_ks}" ] && echo "${new_ks}" | sed 's/^/  NEW KS /'
-                new_failures=$((new_failures+1))
+                new_failures=$((new_failures+1)); echo "helmreleases-kustomizations" >> /work/own_region_failed.txt
               fi
               {{- /* SOV-344 — a cloud Workspace that was Ready and Synced before the hold must stay so. */}}
               if ! ws_regressed primary ""; then
                 echo "[egress-block-test] cloud Workspace(s) of region primary not Ready and Synced at $(($(date +%s) - start))s (regression)"
-                new_failures=$((new_failures+1))
+                new_failures=$((new_failures+1)); echo "workspaces" >> /work/own_region_failed.txt
               fi
 
               {{- /*
@@ -2353,18 +2353,17 @@ data:
               secondary_policy_teardown
               echo "[egress-block-test] #5359 secondary egressDeny removed (${SECONDARY_POLICY_APPLIED} )"
             fi
-            {{- /* #5359 — per-region durable verdict on the status ConfigMap. */}}
+            {{- /* #5359 — per-region durable verdict on the status ConfigMap, by kubeconfig name. SOV-610 — sovereign-ops (independence-proof --phase region-verdict, proof/verdict.go) writes it again under each region's SOVEREIGN_REGION_KEY, this region's too (failed when its HelmReleases, Kustomizations or Workspaces regressed: /work/own_region_failed.txt); a region without the key is named and gets no line, and the phase never fails the step. */}}
+            # region-verdict BEGIN
             for sv_kc in /secondary-kubeconfigs/*.yaml; do
               [ -e "${sv_kc}" ] || continue
               sv_region=$(basename "${sv_kc}" .yaml)
-              if grep -qxF "${sv_region}" /work/secondary_failed_regions.txt 2>/dev/null; then
-                sv_result="failed"
-              else
-                sv_result="success"
-              fi
+              grep -qxF "${sv_region}" /work/secondary_failed_regions.txt 2>/dev/null && sv_result="failed" || sv_result="success"
               status_record "step.egress-block-test.region.${sv_region}.result" "${sv_result}" \
                 "step.egress-block-test.region.${sv_region}.finishedAt" "$(date -u +%Y-%m-%dT%H:%M:%SZ)"
             done
+            /ops/sovereign-ops independence-proof --phase region-verdict --failed-regions /work/secondary_failed_regions.txt --own-region-failures /work/own_region_failed.txt || echo "[egress-block-test] WARNING: sovereign-ops did not write the per-region verdicts under SOVEREIGN_REGION_KEY"
+            # region-verdict END
             if [ "${new_failures}" -gt 0 ]; then
               echo "[egress-block-test] cluster developed NEW NotReady items or front-door failures during the window (any region) — sovereignty proof FAILED"
               exit 1

@@ -113,6 +113,12 @@ func (w *Writer) Read(ctx context.Context, s gitwrite.Scope, r gitwrite.Repo, pa
 	return w.client.Read(ctx, s, r, path)
 }
 
+// LastCommit returns the commit that last changed the file at path: a
+// commit made through Commit, or the head a Put moved to.
+func (w *Writer) LastCommit(ctx context.Context, s gitwrite.Scope, r gitwrite.Repo, path string) (string, error) {
+	return w.client.LastCommit(ctx, s, r, path)
+}
+
 // List returns the entries directly under dir. A missing dir returns an empty slice.
 func (w *Writer) List(ctx context.Context, s gitwrite.Scope, r gitwrite.Repo, dir string) ([]gitwrite.Entry, error) {
 	return w.client.List(ctx, s, r, dir)

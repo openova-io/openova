@@ -16,7 +16,40 @@
 # /opt/ownci/deployed names the commit of each machine. A release chain that runs keeps its own
 # run-push.sh, but the workflows it starts after the switch run the new release: deploy when no
 # ownci-push-* unit runs, or check that chain's verdict after.
+#
+# deploy-runner.sh --build <git dir> <ref> <folder>: step 1 alone, into <folder> (which must not
+# exist), from the commit <ref> of the repository <git dir>; nothing else is read or changed. The
+# pull-request check "ownci built and tested as deploy-runner.sh does" (test-ungated-trees.yaml)
+# runs it, so a test of the tool that reads past scripts/ci-runner (the repository around it) or
+# the machine fails there and not here.
 set -eu
+
+# build <git dir> <commit> <folder>: <folder>/src is scripts/ci-runner of <commit> and nothing
+# else of the repository (from src/ownci, ../../.. is the folder above <folder>); ownci is vetted,
+# tested and built in src/ownci, into <folder>/ownci.
+build() {
+  mkdir -p "$3"
+  git -C "$1" archive "$2" scripts/ci-runner | tar -x -C "$3"
+  mv "$3/scripts/ci-runner" "$3/src"
+  rmdir "$3/scripts"
+  (
+    cd "$3/src/ownci"
+    go vet ./...
+    go test -count=1 ./...
+    CGO_ENABLED=0 go build -trimpath -o "$3/ownci" .
+  )
+}
+if [ "${1:-}" = --build ]; then
+  if [ $# -ne 4 ] || [ -e "$4" ]; then
+    echo "usage: deploy-runner.sh --build <git dir> <ref> <folder that does not exist>" >&2
+    exit 2
+  fi
+  commit="$(git -C "$2" rev-parse --verify "$3^{commit}")"
+  build "$2" "$commit" "$4"
+  echo "deploy-runner: the release of $commit is built and tested in $4"
+  exit 0
+fi
+
 ref="${1:-main}"
 CI=/var/lib/ci
 MACHINES=/etc/ownci/machines
@@ -33,16 +66,7 @@ mkdir -p /opt/ownci/releases
 if [ ! -x "$rel/ownci" ]; then
   stage="$rel.stage"
   rm -rf "$stage"
-  mkdir -p "$stage"
-  git -C "$CI/repo.git" archive "$sha" scripts/ci-runner | tar -x -C "$stage"
-  mv "$stage/scripts/ci-runner" "$stage/src"
-  rmdir "$stage/scripts"
-  (
-    cd "$stage/src/ownci"
-    go vet ./...
-    go test -count=1 ./...
-    CGO_ENABLED=0 go build -trimpath -o "$stage/ownci" .
-  )
+  build "$CI/repo.git" "$sha" "$stage"
   rm -rf "$rel"
   mv "$stage" "$rel"
 fi

@@ -1,0 +1,70 @@
+# One line of a values file before and after a change, and what release-cut reads in it. Both
+# release-cut (masked and tokens of apply.go) and scripts/check-release-owned-lines.py (value)
+# read these rows; TestValueLinesBothTools holds them (the Python tool through its pr command).
+#
+# <release-cut's verdict> TAB <the line before> TAB <the line after>
+#   same     no version value moved
+#   moved    only version values moved: a pin the hold takes and the cut applies
+#   refused  more than a version value moved ("more than a version value moved")
+# check-release-owned-lines.py reads `same` as the same value, `moved` and `refused` as a changed one.
+#
+# An empty quoted value is a value slot (a build fills it with its commit, as
+# products/fingate/chart/values.yaml's tag: ""), in double and in single quotes, with a comment.
+moved	tag: ""	tag: "abc1234"
+moved	tag: ''	tag: 'abc1234'
+moved	tag: ""	tag: abc1234
+moved	tag: "" # the build writes the commit	tag: "abc1234" # the build writes the commit
+moved	    tag: ""	    tag: "0123456789abcdef0123456789abcdef01234567"
+moved	  tag: ""	  tag: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+moved	tag: "abc1234"	tag: ""
+# The pin of the node content (build-node-content.yaml) on the parent's chart: the digest and the
+# contentVersion it built, both written by one step and applied by the cut.
+moved	  nodeContentDigest: ""	  nodeContentDigest: "sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+moved	  nodeContentVersion: ""	  nodeContentVersion: "v1.35.10-k3s1-1"
+same	tag: ""	tag: ""
+same	tag: ""	tag: ''
+same	tag: ""	tag: "" # a comment
+same	tag: "" 	tag: ""
+same	tag: "" # "a quoted comment"	tag: ""
+same	tag: ''	tag: ""  # two blanks before the comment
+same	tag: ""   	tag: ''
+moved	tag: ""   	tag: "abc1234"
+same	tag: ""  # a comment	tag: ""
+# A value in quotes is what stands between them (YAML): '""' is the two characters "" and "''" the
+# two characters '', neither empty nor a version value, so a move to or from either is refused.
+refused	tag: ""	tag: '""'
+refused	tag: ''	tag: '""'
+refused	tag: ""	tag: "''"
+refused	tag: '""'	tag: ""
+refused	tag: '""'	tag: "abc1234"
+same	tag: '""'	tag: '""' # a comment
+# ~ and null are YAML null, as the bare empty value: not an empty string, no value slot.
+refused	tag: ""	tag: ~
+refused	tag: ""	tag: null
+refused	tag: ~	tag: "abc1234"
+refused	tag: null	tag: abc1234
+same	tag: ~	tag: ~ # a comment
+same	tag: null # a comment	tag: null
+# A bare empty value (YAML null) is not an empty string and holds no value slot.
+same	tag:	tag:
+same	tag:	tag: # a comment
+refused	tag:	tag: ""
+refused	tag:	tag: ''
+refused	tag:	tag: "abc1234"
+refused	tag:	tag: abc1234
+refused	tag: # a comment	tag: "abc1234" # a comment
+# A slot holds a version value only: a name is more than a value, and so is a moved key.
+refused	tag: ""	tag: "latest"
+refused	tag: ""	tag: latest
+refused	tag: ""	image: "abc1234"
+refused	tag: "abc1234"	image: "abc1234"
+refused	tag: ""	tag: "" "abc1234"
+# Quoted and unquoted values, and comments, as before.
+moved	version: 1.0.3	version: 1.0.4
+moved	version: "1.0.3"	version: '1.0.4'
+same	version: "1.0.3"	version: '1.0.3'
+same	version: "1.0.3"	version: 1.0.3
+same	version: 1.0.3 # a	version: 1.0.3 # b
+same	tag: "abc1234"	tag: abc1234
+refused	name: "a#b"	name: "a#c"
+same	name: "a#b"	name: "a#b" # c

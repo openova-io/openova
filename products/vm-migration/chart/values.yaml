@@ -7,15 +7,17 @@ events:
 images:
   controller: ""              # string, required, by digest. Written by the release train.
   worker: ""                  # string, required, by digest.
-  relay: ""                   # string, required, by digest.
+  relay: ""                   # string, by digest. Not read and not required yet: no template runs a relay; it joins
+                              #   the list of vm-migration.required with the relay's template.
 worker:
-  deadlineSeconds: 86400      # integer. activeDeadlineSeconds of a worker Job.
+  deadlineSeconds: 86400      # integer above 0. activeDeadlineSeconds of a worker Job.
   pool: migration             # string. Value of node label catalyst.openova.io/pool the workers select.
 landing:                      # Supplied by the pack overlay through the optional ConfigMap provider-values-vm-migration
                               #   (the pack's provider values). The chart never receives a provider name.
   enabled: false              # boolean. false: every plan of route cloud-server gets concern RouteNotOffered.
   moduleSource: ""            # string. Module address of the pack's day2/virtualmachine unit module, in the form the pack's
-                              #   own Compositions use.
+                              #   own Compositions use. Keep it set when enabled turns false: the landing rule
+                              #   admits the writes of a rollback on a landed machine only for this module.
   varFiles: []                # list. The varFiles of the pack's virtualmachine-native Composition, verbatim.
   volumeMode: Block           # string. Enum Block | Filesystem. How a worker receives a target disk.
   maxDisksPerWorker: 0        # integer >= 0. Volumes one worker node can hold beside its own. 0 with enabled true is refused at start.
@@ -25,7 +27,12 @@ landing:                      # Supplied by the pack overlay through the optiona
   rehearsalSubnetId: ""       # string. Installation value: an isolated subnet for rehearsals. "" = rehearsal not offered.
   rehearsalCidr: ""           # string. The range of that subnet. Required when rehearsalSubnetId is set.
   applyTimeoutSeconds: 1800   # integer. How long the controller waits for a landing Workspace at one stage.
+  image: ""                   # string. Key of machineImages every landed machine boots. Required when enabled is true:
+                              #   without it the controller would run no Migration reconciler, so the chart refuses
+                              #   to render and the controller refuses to start.
+  machineImages: {}           # map. The image catalogue passed to the landing module, its variable machine_images (schema
+                              #   infra/providers/_contract/machine-images.schema.json). image must be one of its keys.
 validation:
   databaseNamePattern: "(?i)(sql|ora|db|pg|mongo)"   # string, RE2.
 snapshots:
-  staleAfterMinutes: 120      # integer. Worker snapshots older than this with no running Job are removed and alerted.
+  staleAfterMinutes: 120      # integer above 0. Worker snapshots older than this with no running Job are removed and alerted.

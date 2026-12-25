@@ -57,8 +57,93 @@ every change under this folder.
 
 ## Operational notes
 
-None yet: the product is not built. Backups, scaling and multi-region behaviour
-are written here when the controller and the chart exist.
+Backups, scaling and multi-region behaviour are written here when the chart is
+released.
+
+### The pack's variable files
+
+A landing Workspace runs in the controller's namespace and reads the pack's
+variable files (`landing.varFiles`) there. Their writers keep them in
+`catalyst-infra`, so before it makes a landing Workspace, and again before it
+moves one to its server, the controller copies each ConfigMap a file names into
+its own namespace, labelled `migration.openova.io/copy-of: catalyst-infra`. It
+never overwrites a ConfigMap of that name without the label, and it starts with
+no variable file of a Secret. A source that does not exist yet keeps the machine
+Pending and its error says which; at the server stage it fails the landing.
+
+### A rollback that needs a person
+
+A rollback gives a landed machine back to its source: the target stops, the
+source is unfenced and probed on its own address, then the target is destroyed.
+When the unfence or the probe fails, the source is fenced again and the target
+runs again. When that fence also fails, nobody knows whether the source runs:
+the machine's `status.vms[].rollback.phase` is `NeedsAPerson`, the target stays
+stopped and the machine's error says so.
+
+The controller tries the fence again every 10 minutes
+(`rollback.attempts`, `rollback.lastError`, `rollback.nextAttemptAt`); a fence
+that succeeds starts the target again by itself. While a try runs,
+`rollback.job.startedAt` says since when and `rollback.job.outcome` is empty;
+`rollback.nextAttemptAt` says when the next try starts. A source or provider that only
+did not answer never leads here: that is tried again with a growing delay in the
+same phase. Until a fence succeeds, a person decides, after checking on the
+vSphere host:
+
+- the power state of the source machine;
+- its network cards: a fenced machine has every card disconnected and carries
+  the annotation lines `openova.io/migration-fenced` and
+  `openova.io/migration-fenced-cards`;
+- whether the machine answers on its own address.
+
+Each time a machine needs a person, its status asks a new question: read its
+id from `status.machines[].rollback.ask.id` (with `ask.what` and `ask.since`).
+Then set one entry in the Migration's spec, keyed by the machine, that carries
+the choice and the id of the question it answers:
+
+```yaml
+spec:
+  resolve:
+    vm-1:
+      choice: source-is-off   # or source-is-on
+      ask: 7                  # status.machines[].rollback.ask.id
+```
+
+Only an entry whose `ask` is the machine's open question is taken. Any other
+(no question open, the id of an earlier question or of one not yet asked) is
+refused, recorded in `rollback.refused` with the reason and a `ResolveRefused`
+warning event, and stays refused whatever else changes in the spec. Neither
+value acts on a person's word alone:
+
+- `source-is-off`: the source is powered off, or is disconnected and cannot
+  serve. The fence try that runs is cleared first, then one probe of the
+  source's address must not answer (phase `CheckingSourceOff`). If it does not
+  answer, the target runs again and nothing is destroyed: the machine's
+  rollback ends `RollbackFailed` and the Migration `Failed`. If it answers, the
+  entry is refused with that reason, the machine stays in `NeedsAPerson` and a
+  new question is asked. A probe that gets no verdict is tried again with a
+  growing delay.
+- `source-is-on`: the source runs and serves. The fence try that runs is
+  cleared, the phase becomes `Probing`, and only a probe that answers destroys
+  the target, so the machine and the Migration end `RolledBack`. A probe that
+  fails fences the source again: then the target runs again, or the entry is
+  refused with the reason, the machine's error says the probe did not confirm
+  it, and a new question is asked. A probe that gets no answer is tried again
+  with a growing delay.
+
+The entry may be written while a try runs: it is taken once that try has
+ended, its Job is deleted and no pod of it runs, so a try cannot act after the
+decision. A try that succeeds wins over the entry; a try that fenced the source
+and then failed or was cut off makes the probe fail, so the target is not
+destroyed.
+
+The choice, the question it answered, who set it (the field manager of the
+write) and when are kept in `rollback.decision`. An entry answers one question
+only: once the machine leaves `NeedsAPerson` and is asked again, the new
+question has a new id, so read it again and write a new entry. To write the
+same choice for the same question after a refusal, remove the entry first,
+wait until `rollback.refused` is empty, then set it again. Once the whole
+Migration has ended, the controller no longer reads the Migration: an entry
+set then changes nothing and is not recorded.
 
 `vmcopy sync` against vSphere (`--provider-url`) cannot read a disk yet: the
 reader that uses the vendor's disk library comes with its own story. Until then

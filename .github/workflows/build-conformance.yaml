@@ -14,7 +14,9 @@ name: Build conformance
 # Every run builds the image and starts it: the image must hold the files this job built, every
 # tool must start, and the program must refuse a run in self that names no image digest. Only a
 # run on main pushes the image and signs it through .github/actions/sign-and-attest, with the
-# release key; the digest is written to the summary of the run.
+# release key; the digest is written to the summary of the run, and the tag and digest in the
+# slot clusters/_template/bootstrap-kit/99-bp-conformance.yaml move to the image through
+# .github/actions/deploy-bump.
 #
 # Every action is pinned by its commit; the comment names the release that commit is.
 
@@ -26,6 +28,9 @@ on:
       - 'scripts/acceptance-gate.py'
       - 'docs/ledger/gates.yaml'
       - '.github/workflows/build-conformance.yaml'
+      - 'docs/adr/**'
+      - 'products/catalyst/bootstrap/ui/e2e/gate/**'
+      - 'scripts/sso-zero-click-probe.mjs'
   push:
     branches: [main]
     paths:
@@ -123,7 +128,7 @@ jobs:
           out="$(docker run --rm --network none "$REF" run --env smoke --run-in self 2>&1)" || code=$?
           printf '%s\n' "$out"
           test "$code" = 3
-          printf '%s\n' "$out" | grep -q -F -- '--suite-image-digest must be sha256'
+          printf '%s\n' "$out" | grep -F -- '--suite-image-digest must be sha256' >/dev/null
           echo "the image holds the files of the build context, SUITE_GIT_SHA=${sha}, and every tool starts"
 
       - name: Login to GHCR
@@ -167,3 +172,33 @@ jobs:
         env:
           DIGEST: ${{ steps.push.outputs.digest }}
         run: echo "Signed ${IMAGE}@${DIGEST} (tag ${{ steps.vars.outputs.sha_short }}, SUITE_GIT_SHA ${GITHUB_SHA})" >> "$GITHUB_STEP_SUMMARY"
+
+      # The slot of bp-conformance names the image by its tag and its digest
+      # (FND-152); both move together with every image this job pushes. They
+      # are pins of the kit, so the deploy-bump action writes them to main at
+      # once, signed by the release writer, and tools/guards/cmd/published-pins
+      # fails a build that pushes this image without these two steps.
+      - name: Pin the image in the slot of bp-conformance
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        env:
+          SHA_SHORT: ${{ steps.vars.outputs.sha_short }}
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          set -euo pipefail
+          test -n "$DIGEST"
+          f=clusters/_template/bootstrap-kit/99-bp-conformance.yaml
+          test "$(grep -c '^      tag: "[0-9a-f]\{7,40\}"$' "$f")" = 1
+          test "$(grep -c '^      digest: sha256:[0-9a-f]\{64\}$' "$f")" = 1
+          sed -i "s/^      tag: \"[0-9a-f]\{7,40\}\"\$/      tag: \"${SHA_SHORT}\"/" "$f"
+          sed -i "s/^      digest: sha256:[0-9a-f]\{64\}\$/      digest: ${DIGEST}/" "$f"
+          grep -x "      tag: \"${SHA_SHORT}\"" "$f"
+          grep -x "      digest: ${DIGEST}" "$f"
+
+      - name: Push the pin
+        id: deploy_commit
+        if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+        uses: ./.github/actions/deploy-bump
+        with:
+          paths: clusters/_template/bootstrap-kit/99-bp-conformance.yaml
+          commit-message: "deploy: pin conformance ${{ steps.vars.outputs.sha_short }} in the slot of bp-conformance (Refs FND-152)"
+          release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}

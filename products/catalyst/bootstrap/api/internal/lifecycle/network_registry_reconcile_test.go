@@ -195,7 +195,7 @@ func parentBootstrapRules(t *testing.T) []rbacv1.PolicyRule {
 		t.Fatal(err)
 	}
 	text := string(b)
-	start := strings.Index(text, "N=parent-bootstrap S=kube-system")
+	start := strings.Index(text, "for N in parent-bootstrap")
 	if start < 0 {
 		t.Fatalf("%s mints no ServiceAccount parent-bootstrap", path)
 	}

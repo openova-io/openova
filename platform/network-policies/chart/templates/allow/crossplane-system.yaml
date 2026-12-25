@@ -58,7 +58,7 @@ egress:
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
-    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
   {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 2 }}
 pods:
   - matchLabels: {app: crossplane}

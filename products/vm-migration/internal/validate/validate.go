@@ -24,8 +24,13 @@ const DefaultDatabasePattern = `(?i)(sql|ora|db|pg|mongo)`
 
 // Landing is what the landing route of the Sovereign offers.
 type Landing struct {
-	// Enabled says whether the cloud-server route is offered.
+	// Enabled says whether landing is switched on. The cloud-server route is
+	// offered only when it is and Image is set.
 	Enabled bool
+	// Image is the key of the image catalogue a landed machine boots. Empty
+	// with Enabled, the controller refuses to start, so the route is not
+	// offered.
+	Image string
 	// MaxDisksPerWorker is the most disks one worker attaches; 0 when no
 	// route is offered, and then no machine is measured against it.
 	MaxDisksPerWorker int
@@ -122,9 +127,15 @@ func planConcerns(spec *migrationv1alpha1.MigrationPlanSpec, in Inputs) []migrat
 		cs = append(cs, critical(migrationv1alpha1.ConcernCodeRegionNotSupported,
 			fmt.Sprintf("target region %q is not the writer region %q", spec.Target.Region, in.WriterRegion)))
 	}
-	if spec.Target.Route == migrationv1alpha1.TargetRouteCloudServer && !in.Landing.Enabled {
-		cs = append(cs, critical(migrationv1alpha1.ConcernCodeRouteNotOffered,
-			"the cloud-server route is not offered on this Sovereign"))
+	if spec.Target.Route == migrationv1alpha1.TargetRouteCloudServer {
+		switch {
+		case !in.Landing.Enabled:
+			cs = append(cs, critical(migrationv1alpha1.ConcernCodeRouteNotOffered,
+				"the cloud-server route is not offered on this Sovereign"))
+		case strings.TrimSpace(in.Landing.Image) == "":
+			cs = append(cs, critical(migrationv1alpha1.ConcernCodeRouteNotOffered,
+				"the cloud-server route is not offered on this Sovereign: landing names no image (landing.image) for a landed machine to boot"))
+		}
 	}
 	for _, h := range spec.Hooks {
 		if !strings.HasPrefix(h.Image, in.RegistryHost+"/") {

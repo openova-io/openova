@@ -3,7 +3,7 @@
 
   python3 scripts/generator_registry.py [--repo DIR]    one line per file: <file><TAB><generator><TAB><sources>
 
-Ruling 147 (18 November 2026): a file that a registered generator writes is judged at its source, not as a copy.
+The generated-files rule (the architect's decision of 18 November 2026): a file that a registered generator writes is judged at its source, not as a copy.
 The registry is the job named "regenerate and prove no diff" of a workflow under .github/workflows/: the check
 that runs the generators and is red when a committed output differs from what they write. Everything below is
 read from that job at run time; there is no list of paths here.

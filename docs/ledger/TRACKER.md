@@ -4,8 +4,8 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-18T07:00:04Z` |
-| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 7m ago) |
+| Last refreshed | `2026-12-25T18:45:03Z` |
+| Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
 | Open TBD-* regressions | 0 |
@@ -200,54 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10449](https://github.com/openova-io/openova/issues/10449) | INF-330 Account source on by default, coverage rule; flip INF-G04 | Other |
-| [#10454](https://github.com/openova-io/openova/issues/10454) | BSS-160 The platform collector meters a virtual machine Application | Other |
-| [#10455](https://github.com/openova-io/openova/issues/10455) | SEC-252 A secondary region's issuers are signed by the primary | Other |
-| [#10462](https://github.com/openova-io/openova/issues/10462) | INF-420 Runner SSH mode, trust on declared machines, identity rules; check INF-G | Other |
-| [#10468](https://github.com/openova-io/openova/issues/10468) | PRD-701 Portal: catalogue from the documents, application form, status, sandbox  | Other |
-| [#10474](https://github.com/openova-io/openova/issues/10474) | MIG-111 vmcopy: copy loop, result format, file reader, fetch | Other |
-| [#10477](https://github.com/openova-io/openova/issues/10477) | AIP-244 Coordinator and problem-manager, with their rule functions | Other |
-| [#10483](https://github.com/openova-io/openova/issues/10483) | INF-260 Console: Virtual machines | Other |
-| [#10488](https://github.com/openova-io/openova/issues/10488) | ACC-222 Kind rdp | Other |
-| [#10495](https://github.com/openova-io/openova/issues/10495) | ACC-203 Tool server for the review agents | Other |
-| [#10504](https://github.com/openova-io/openova/issues/10504) | CTL-810 Delete the legacy promoter and failback templates | Other |
-| [#10506](https://github.com/openova-io/openova/issues/10506) | PRD-702 Bank-admin screens: approvals, pins, delivery replay | Other |
-| [#10511](https://github.com/openova-io/openova/issues/10511) | MIG-113 vSphere control and change tracking | Other |
-| [#10512](https://github.com/openova-io/openova/issues/10512) | NET-140 Delete mesh establishment from the API | Other |
-| [#10517](https://github.com/openova-io/openova/issues/10517) | MIG-112 Worker image and conversion | Other |
-| [#10526](https://github.com/openova-io/openova/issues/10526) | BSS-302 An instance reports its usage (child side) | Other |
-| [#10529](https://github.com/openova-io/openova/issues/10529) | INF-430 Scans over SSH; flip INF-G05 | Other |
-| [#10533](https://github.com/openova-io/openova/issues/10533) | AIP-245 Fixer; tool propose_change; change-proposal route; change_links | Other |
-| [#10550](https://github.com/openova-io/openova/issues/10550) | ACC-204 End and hold; dispositions; review screen | Other |
-| [#10552](https://github.com/openova-io/openova/issues/10552) | NET-259 The console shows each Gateway's firewall state and commits the sovereig | Other |
-| [#10556](https://github.com/openova-io/openova/issues/10556) | PRD-607 OpenBao: transit signing lines for an Application | Other |
-| [#10560](https://github.com/openova-io/openova/issues/10560) | ACC-245 Machines as SSH targets | Other |
-| [#10561](https://github.com/openova-io/openova/issues/10561) | INF-440 Runner patch task | Other |
-| [#10567](https://github.com/openova-io/openova/issues/10567) | SOV-311 The central DNS provider's key and endpoint are deleted from the kit, th | Other |
-| [#10576](https://github.com/openova-io/openova/issues/10576) | BSS-303 The standalone installation option is proven in CI | Other |
-| [#10580](https://github.com/openova-io/openova/issues/10580) | CTL-610 Rebuild-from-Git drill | Other |
-| [#10588](https://github.com/openova-io/openova/issues/10588) | MIG-121 Controller manager, SourceProvider reconciler, chart templates | Other |
-| [#10591](https://github.com/openova-io/openova/issues/10591) | PRD-601 Domestic payments with detached signatures and idempotency | Other |
-| [#10597](https://github.com/openova-io/openova/issues/10597) | CMP-155 Access signals on the posture hub | Other |
-| [#10599](https://github.com/openova-io/openova/issues/10599) | INF-450 MaintenanceWindow, PatchPolicy and the roll-out logic | Other |
-| [#10608](https://github.com/openova-io/openova/issues/10608) | BSS-125 A credited wallet settles open invoices at once | Other |
-| [#10617](https://github.com/openova-io/openova/issues/10617) | ACC-211 Kind web: a recorded browser per session | Other |
-| [#10624](https://github.com/openova-io/openova/issues/10624) | NET-228 Cutover branches, generator branch and stale comments | Other |
-| [#10630](https://github.com/openova-io/openova/issues/10630) | PRD-703 Release the portal | Other |
-| [#10633](https://github.com/openova-io/openova/issues/10633) | SOV-810 Mothership mode complete | Other |
-| [#10644](https://github.com/openova-io/openova/issues/10644) | MIG-128 NetworkMap and StorageMap reconcilers | Other |
-| [#10647](https://github.com/openova-io/openova/issues/10647) | PRD-602 Domestic scheduled payments and standing orders | Other |
-| [#10649](https://github.com/openova-io/openova/issues/10649) | SOV-520 release-sync: closure first, then the local tag | Other |
-| [#10651](https://github.com/openova-io/openova/issues/10651) | MIG-124 Landing contract on the local pack | Other |
-| [#10656](https://github.com/openova-io/openova/issues/10656) | SEC-272 Image-signature rule for platform images, in audit, verified with the re | Other |
-| [#10663](https://github.com/openova-io/openova/issues/10663) | SOV-420 ownership-pivot, part 2: facts and base Workspace committed, step added  | Other |
-| [#10666](https://github.com/openova-io/openova/issues/10666) | NET-258 An hourly proof of WAF-1 and WAF-2 for each firewall writes its status | Other |
-| [#10669](https://github.com/openova-io/openova/issues/10669) | ACC-212 Sign-in fill for web targets | Other |
-| [#10673](https://github.com/openova-io/openova/issues/10673) | INF-455 Run routes; check INF-G06 | Other |
-| [#10677](https://github.com/openova-io/openova/issues/10677) | MIG-120 Package landing: the landing Workspace in Go | Other |
-| [#10680](https://github.com/openova-io/openova/issues/10680) | SOV-250 registry-pivot only removes the origin endpoint | Other |
-| [#10682](https://github.com/openova-io/openova/issues/10682) | PRD-605 Outbox relay and the events operations | Other |
-| [#10683](https://github.com/openova-io/openova/issues/10683) | SEC-273 Image verification denies; check SEC-G14 | Other |
 | [#10690](https://github.com/openova-io/openova/issues/10690) | MIG-122 Plan validation | Other |
 | [#10699](https://github.com/openova-io/openova/issues/10699) | SEC-274 Delete the second image verifier: kit slot 32 and platform/sigstore | Other |
 | [#10715](https://github.com/openova-io/openova/issues/10715) | SEC-224 Roll-out: products/catalyst | Other |
@@ -300,6 +252,54 @@ flowchart LR
 | [#10914](https://github.com/openova-io/openova/issues/10914) | PRD-604 Release payments, funds confirmation and recurring payments | Other |
 | [#10926](https://github.com/openova-io/openova/issues/10926) | SOV-610 Lifecycle journey L1, zero touch, on the train | Other |
 | [#10929](https://github.com/openova-io/openova/issues/10929) | PRD-606 Release events | Other |
+| [#10931](https://github.com/openova-io/openova/issues/10931) | SEC-263 External Secrets to the current 2.x minor | Other |
+| [#10935](https://github.com/openova-io/openova/issues/10935) | SOV-910 Decommission by the owner, outside the cluster | Other |
+| [#10943](https://github.com/openova-io/openova/issues/10943) | INF-495 Hold operations on a machine under migration | Other |
+| [#10950](https://github.com/openova-io/openova/issues/10950) | NET-186 DNS front end on the edge pool | Other |
+| [#10952](https://github.com/openova-io/openova/issues/10952) | FND-142 The upgrade leg | Other |
+| [#10966](https://github.com/openova-io/openova/issues/10966) | SOV-620 Freeze the proven lifecycle paths | Other |
+| [#10971](https://github.com/openova-io/openova/issues/10971) | SOV-820 The child walk with company hosts blocked | Other |
+| [#10976](https://github.com/openova-io/openova/issues/10976) | MIG-125 Cutover and landing | Other |
+| [#10978](https://github.com/openova-io/openova/issues/10978) | SOV-153 The gz+b64 packing of the control-plane user data is removed | Other |
+| [#10984](https://github.com/openova-io/openova/issues/10984) | SOV-970 Add a region by Git commit | Other |
+| [#10996](https://github.com/openova-io/openova/issues/10996) | SOV-540 The refresh refusal and the day-two reconcilers are deleted | Other |
+| [#10999](https://github.com/openova-io/openova/issues/10999) | FND-143 Release-writer commits batch at the cut | Other |
+| [#11001](https://github.com/openova-io/openova/issues/11001) | SOV-920 A replacement mothership is provisioned and proven | Other |
+| [#11007](https://github.com/openova-io/openova/issues/11007) | MIG-126 Rollback, acceptance, cancel, rehearsal | Other |
+| [#11025](https://github.com/openova-io/openova/issues/11025) | CLD-164 Installation-literal check | Other |
+| [#11030](https://github.com/openova-io/openova/issues/11030) | SOV-265 Lock stage flux to deny | Other |
+| [#11031](https://github.com/openova-io/openova/issues/11031) | SOV-930 Child records and public names move to the replacement | Other |
+| [#11065](https://github.com/openova-io/openova/issues/11065) | AIP-291 bp-vllm with tool-call parser, API key file and model cache on a GPU poo | Other |
+| [#11066](https://github.com/openova-io/openova/issues/11066) | MIG-127 Hermetic journeys on the local pack; function test | Other |
+| [#11067](https://github.com/openova-io/openova/issues/11067) | MIG-152 Console: Sources and Plans pages | Other |
+| [#11071](https://github.com/openova-io/openova/issues/11071) | INF-540 Lock stage machine-ops to deny | Other |
+| [#11075](https://github.com/openova-io/openova/issues/11075) | SOV-940 The Kustomize twins and the transitional keys are deleted | Other |
+| [#11078](https://github.com/openova-io/openova/issues/11078) | CTL-209 Lock stage organizations to deny | Other |
+| [#11081](https://github.com/openova-io/openova/issues/11081) | CTL-213 Lock stage environments to deny | Other |
+| [#11083](https://github.com/openova-io/openova/issues/11083) | MIG-151 Intent routes, credentials route, route-table entries | Other |
+| [#11088](https://github.com/openova-io/openova/issues/11088) | CTL-212 Lock stage access to deny | Other |
+| [#11091](https://github.com/openova-io/openova/issues/11091) | CLD-147 Remove the prune protection | Other |
+| [#11099](https://github.com/openova-io/openova/issues/11099) | CLD-182 Re-prove Hetzner, single region | Other |
+| [#11106](https://github.com/openova-io/openova/issues/11106) | SEC-198 Remove the transitional cloud-credential Secrets | Other |
+| [#11111](https://github.com/openova-io/openova/issues/11111) | CTL-264 Lock stage flux to deny | Other |
+| [#11114](https://github.com/openova-io/openova/issues/11114) | CLD-212 Hard-zero directories; retire the old guard | Other |
+| [#11115](https://github.com/openova-io/openova/issues/11115) | SEC-330 TLS on the OpenBao listener | Other |
+| [#11125](https://github.com/openova-io/openova/issues/11125) | CLD-184 Second provider: front doors declared by the module on host ports; the v | Other |
+| [#11129](https://github.com/openova-io/openova/issues/11129) | NET-166 Enforce everywhere and delete the old policy charts | Other |
+| [#11131](https://github.com/openova-io/openova/issues/11131) | NET-166 Enforce everywhere and delete the old policy charts | Other |
+| [#11136](https://github.com/openova-io/openova/issues/11136) | MIG-153 Console: Migrations page | Other |
+| [#11142](https://github.com/openova-io/openova/issues/11142) | MIG-170 MigrationWave | Other |
+| [#11145](https://github.com/openova-io/openova/issues/11145) | MIG-156 Intent round-trip check | Other |
+| [#11154](https://github.com/openova-io/openova/issues/11154) | AIP-293 Delete Axon, slot 82, the credential routes and their guard entries | Other |
+| [#11166](https://github.com/openova-io/openova/issues/11166) | CLD-201 AWS bootstrap module | Other |
+| [#11191](https://github.com/openova-io/openova/issues/11191) | CLD-202 AWS profile, adapter and overlay | Other |
+| [#11195](https://github.com/openova-io/openova/issues/11195) | CLD-203 AWS unit module nodepool and its Composition | Other |
+| [#11233](https://github.com/openova-io/openova/issues/11233) | Axon: a pool of several logins, picked per run by usage (least-utilized, fill-fi | Other |
+| [#11252](https://github.com/openova-io/openova/issues/11252) | A new chart turns the catalogue pin check red on every later pull request until  | Other |
+| [#11255](https://github.com/openova-io/openova/issues/11255) | feat(axon): OpenAI/vLLM parity, cache-aware stateless turns, cache-affine login  | Other |
+| [#11289](https://github.com/openova-io/openova/issues/11289) | CMP-154 Secrets axis: the signals of the secrets area | Other |
+| [#11301](https://github.com/openova-io/openova/issues/11301) | bp-agenity: a restart of the workspace Pod loses the daemon's data | Other |
+| [#11310](https://github.com/openova-io/openova/issues/11310) | bp-agenity: the sign-in screen reports a failure after a sign-in that worked, an | Other |
 
 ---
 
@@ -307,36 +307,36 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
-| 2026-12-18T06:59 | [#10928](https://github.com/openova-io/openova/pull/10928) | #7087 | docs(ledger): plan update |
-| 2026-12-18T06:54 | [#10925](https://github.com/openova-io/openova/pull/10925) | #7087 | docs(ledger): plan update |
-| 2026-12-18T06:22 | [#10924](https://github.com/openova-io/openova/pull/10924) | #7087 | docs(ledger): plan update |
-| 2026-12-18T05:31 | [#10923](https://github.com/openova-io/openova/pull/10923) | #7087 | docs(ledger): plan update |
-| 2026-12-18T05:26 | [#10922](https://github.com/openova-io/openova/pull/10922) | #10817 | fix(kit): slot 52 reads the writer region with the fallback  |
-| 2026-12-18T03:45 | [#10921](https://github.com/openova-io/openova/pull/10921) | #7087 | docs(ledger): plan update |
-| 2026-12-18T01:46 | [#10920](https://github.com/openova-io/openova/pull/10920) | #10810 | fix(kyverno-policies): the model render test counts the chec |
-| 2026-12-18T00:07 | [#10919](https://github.com/openova-io/openova/pull/10919) | #7087 | docs(ledger): plan update |
-| 2026-12-18T00:31 | [#10918](https://github.com/openova-io/openova/pull/10918) | fix(organization): the test scheme knows the kinds Reconcile |  |
-| 2026-12-18T04:03 | [#10917](https://github.com/openova-io/openova/pull/10917) | test(sovereign-ops): the dispatch test builds the list of su |  |
-| 2026-12-17T21:25 | [#10916](https://github.com/openova-io/openova/pull/10916) | #7087 | docs(ledger): plan update |
-| 2026-12-18T03:28 | [#10915](https://github.com/openova-io/openova/pull/10915) | #10914 | feat(fingate): release payments, funds confirmation and recu |
-| 2026-12-17T20:58 | [#10913](https://github.com/openova-io/openova/pull/10913) | #7087 | docs(ledger): plan update |
-| 2026-12-17T21:16 | [#10912](https://github.com/openova-io/openova/pull/10912) | fix(api): wait for the policy report before reading the by-n |  |
-| 2026-12-17T20:10 | [#10911](https://github.com/openova-io/openova/pull/10911) | #7087 | docs(ledger): plan update |
-| 2026-12-17T18:41 | [#10910](https://github.com/openova-io/openova/pull/10910) | #7087 | docs(ledger): plan update |
-| 2026-12-18T03:23 | [#10909](https://github.com/openova-io/openova/pull/10909) | #10870 | feat(sovereign-ops): rotate the cloud credential on schedule |
-| 2026-12-18T02:11 | [#10908](https://github.com/openova-io/openova/pull/10908) | #10903 | feat(machines): patch Windows before 2022 over HTTPS remote  |
-| 2026-12-17T23:17 | [#10907](https://github.com/openova-io/openova/pull/10907) | #10904 | feat(vm-migration): the two migration events, registered and |
-| 2026-12-17T22:38 | [#10906](https://github.com/openova-io/openova/pull/10906) | #5193 | fix(api): the handler tests answer Gitea and Hetzner inside  |
-| 2026-12-18T05:35 | [#10905](https://github.com/openova-io/openova/pull/10905) | #10882 | refactor(substrate): delete the read-only adoption path and  |
-| 2026-12-17T18:18 | [#10901](https://github.com/openova-io/openova/pull/10901) | #7087 | docs(ledger): plan update |
-| 2026-12-18T04:27 | [#10900](https://github.com/openova-io/openova/pull/10900) | #10873 | feat(api): node scaling by Git commit (SOV-710) |
-| 2026-12-17T22:35 | [#10899](https://github.com/openova-io/openova/pull/10899) | #10875 | fix(sovereign): nodes get an SSH key no one holds and the ke |
-| 2026-12-17T19:12 | [#10898](https://github.com/openova-io/openova/pull/10898) | #10868 | refactor(sovereign-ops): the pivot moves the bootstrap unit  |
-| 2026-12-18T03:20 | [#10897](https://github.com/openova-io/openova/pull/10897) | #10890 | feat(machines): agent tool and approval screens for test run |
-| 2026-12-17T17:25 | [#10896](https://github.com/openova-io/openova/pull/10896) | #7087 | docs(ledger): plan update |
-| 2026-12-17T17:21 | [#10895](https://github.com/openova-io/openova/pull/10895) | #7087 | docs(ledger): plan update |
-| 2026-12-17T17:14 | [#10893](https://github.com/openova-io/openova/pull/10893) | #7087 | docs(ledger): plan update |
-| 2026-12-17T17:09 | [#10892](https://github.com/openova-io/openova/pull/10892) | #7087 | docs(ledger): plan update |
+| 2026-12-25T09:03 | [#11368](https://github.com/openova-io/openova/pull/11368) | #7087 | fix(cloud-init): the first boot installs the network agent's |
+| 2026-12-25T00:15 | [#11365](https://github.com/openova-io/openova/pull/11365) | #7087 | fix(infrastructure): no setting of the infrastructure provid |
+| 2026-12-25T00:06 | [#11364](https://github.com/openova-io/openova/pull/11364) | #7087 | fix(powerdns): the zone job's Pod is no longer an address of |
+| 2026-12-24T20:28 | [#11363](https://github.com/openova-io/openova/pull/11363) | #7087 | fix(aws): every machine raises the file-watch limits before  |
+| 2026-12-24T14:49 | [#11362](https://github.com/openova-io/openova/pull/11362) | #7087 | fix(infra): give AWS worker nodes their region label |
+| 2026-12-24T12:07 | [#11361](https://github.com/openova-io/openova/pull/11361) | #7087 | fix(catalyst-api): a parent uses its own credentials for a s |
+| 2026-12-24T11:20 | [#11360](https://github.com/openova-io/openova/pull/11360) | #11335 | test(mesh): wait for the restart of KVStoreMesh before judgi |
+| 2026-12-24T11:10 | [#11359](https://github.com/openova-io/openova/pull/11359) | #7087 | fix(cilium): flow records hold no header value and no query, |
+| 2026-12-24T15:47 | [#11358](https://github.com/openova-io/openova/pull/11358) | #7087 | fix(kit): the agents on every machine ask for the CPU they u |
+| 2026-12-24T10:36 | [#11357](https://github.com/openova-io/openova/pull/11357) | #7087 | fix(harbor,keycloak): carry Harbor 2.14.6 and keep the passw |
+| 2026-12-24T10:34 | [#11356](https://github.com/openova-io/openova/pull/11356) | #7087 | fix(catalyst-api): the list of curatable Blueprints asks the |
+| 2026-12-24T11:18 | [#11355](https://github.com/openova-io/openova/pull/11355) | #7087 | fix(kagent): the agent platform's release makes the four oth |
+| 2026-12-24T10:14 | [#11354](https://github.com/openova-io/openova/pull/11354) | #7087 | fix(bp-postgres): the database binding Jobs name their CPU l |
+| 2026-12-24T09:58 | [#11352](https://github.com/openova-io/openova/pull/11352) | #7087 | fix(sovereign-ops): fill the Sovereign's provider-pack repos |
+| 2026-12-24T08:35 | [#11351](https://github.com/openova-io/openova/pull/11351) | #4010 | fix(agenity): only the sign-in gate reaches the workspace, a |
+| 2026-12-24T08:16 | [#11350](https://github.com/openova-io/openova/pull/11350) | #7087 | fix(release-cut): a cut starts no background git maintenance |
+| 2026-12-24T08:34 | [#11349](https://github.com/openova-io/openova/pull/11349) | #7087 | docs(ledger): plan update for products as catalog items |
+| 2026-12-24T12:13 | [#11348](https://github.com/openova-io/openova/pull/11348) | #8442 | fix: a bound database is reachable for the secret store, the |
+| 2026-12-24T07:13 | [#11347](https://github.com/openova-io/openova/pull/11347) | #7087 | fix(sso-bridge): serve a client without a secret, and only w |
+| 2026-12-24T06:45 | [#11346](https://github.com/openova-io/openova/pull/11346) | #7087 | fix(network-policies): let the falco detector read the Sigst |
+| 2026-12-24T14:08 | [#11345](https://github.com/openova-io/openova/pull/11345) | #7087 | fix(catalog): a new card reaches the catalog, and its chart  |
+| 2026-12-24T06:59 | [#11344](https://github.com/openova-io/openova/pull/11344) | #7087 | fix(release): the machine scan Jobs run on an installed envi |
+| 2026-12-24T04:58 | [#11343](https://github.com/openova-io/openova/pull/11343) | #7087 | fix(sso-bridge): the client of an app registration no longer |
+| 2026-12-24T04:09 | [#11342](https://github.com/openova-io/openova/pull/11342) | #11328 | feat(axon): a function test for the chart, and a card for th |
+| 2026-12-24T06:32 | [#11341](https://github.com/openova-io/openova/pull/11341) | #7087 | fix(first-boot): five repairs from the last fresh install: p |
+| 2026-12-24T03:46 | [#11340](https://github.com/openova-io/openova/pull/11340) | #7087 | fix: the certificate bootstrap names the listener issuer on  |
+| 2026-12-24T06:49 | [#11339](https://github.com/openova-io/openova/pull/11339) | #7087 | fix: the message server delivers after a restored stream, an |
+| 2026-12-24T03:17 | [#11338](https://github.com/openova-io/openova/pull/11338) | #11327 | fix(powerdns): the DNS front takes its place on a node that  |
+| 2026-12-24T03:10 | [#11337](https://github.com/openova-io/openova/pull/11337) | #7087 | fix(provisioner): stage the whole provider module into the w |
+| 2026-12-24T02:16 | [#11336](https://github.com/openova-io/openova/pull/11336) | fix(sso-bridge): bind every app registration to the namespac |  |
 
 ---
 

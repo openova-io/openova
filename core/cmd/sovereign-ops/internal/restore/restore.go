@@ -25,6 +25,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -39,6 +40,7 @@ const (
 	// probes is how often the drill asks the scratch OpenBao whether it is
 	// up, one pause apart.
 	probes = 50
+	ports  = 5 // the ports the scratch OpenBao is started on before a taken one is an error
 	pause  = 200 * time.Millisecond
 )
 
@@ -170,39 +172,20 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 		return nil, err
 	}
 	defer func() { _ = os.RemoveAll(work) }()
-	tok := make([]byte, 16)
-	if _, err := rand.Read(tok); err != nil {
-		return nil, err
+	b, c, opened, err := openKey(ctx, cfg.bao, work, backup, d)
+	if c != nil {
+		defer func() {
+			c.kill()
+			evidence = append(evidence, fmt.Sprintf("the scratch OpenBao (pid %d) is stopped", c.pid))
+		}()
 	}
-	token := hex.EncodeToString(tok)
-	addr, err := d.listen()
-	if err != nil {
-		return nil, fmt.Errorf("find a free loopback port: %w", err)
-	}
-	c, err := d.start(cfg.bao, work, addr, token)
-	if err != nil {
-		return nil, err
-	}
-	defer func() {
-		c.kill()
-		evidence = append(evidence, fmt.Sprintf("the scratch OpenBao (pid %d) is stopped", c.pid))
-	}()
-	b := bao{addr: "http://" + addr, token: token, client: d.client}
-	n, err := b.ready(ctx, c, d.pause)
+	evidence = append(evidence, opened...)
 	if err != nil {
 		return evidence, err
 	}
-	evidence = append(evidence, fmt.Sprintf("a scratch OpenBao in dev mode answers on %s after %d probes", addr, n))
-	if err := b.post(ctx, "sys/mounts/transit", map[string]string{"type": "transit"}); err != nil {
-		return evidence, fmt.Errorf("mount the transit engine of the scratch OpenBao: %w", err)
-	}
-	if err := b.post(ctx, "transit/restore/"+transitKey, map[string]string{"backup": backup}); err != nil {
-		return evidence, fmt.Errorf("restore the key backup: %w", err)
-	}
-	evidence = append(evidence, "the key backup is restored as the transit key "+transitKey)
 	files := map[string]string{
-		"bao-token":      token,
-		"s3-credentials": "[default]\naws_access_key_id = " + access + "\naws_secret_access_key = " + secret + "\n",
+		"bao-token":      b.token,
+		"s3-credentials": s3Credentials(access, secret),
 		"main.tf":        workspace(cfg, b.addr, filepath.Join(work, "bao-token"), filepath.Join(work, "s3-credentials")),
 	}
 	for name, body := range files {
@@ -237,6 +220,67 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 		return evidence, fmt.Errorf("the state at %s holds %d resources, the cutover recorded %d", where, len(*st.Resources), cfg.expect)
 	}
 	return append(evidence, fmt.Sprintf("the number of resources matches the recorded %d", cfg.expect)), nil
+}
+
+// openKey starts the scratch OpenBao in work and restores the key backup into
+// its transit engine as the key tofu-state. The caller stops the child it
+// returns, which is nil when none started.
+func openKey(ctx context.Context, bin, work, backup string, d deps) (bao, *child, []string, error) {
+	tok := make([]byte, 16)
+	if _, err := rand.Read(tok); err != nil {
+		return bao{}, nil, nil, err
+	}
+	b, c, n, err := serve(ctx, bin, work, hex.EncodeToString(tok), d)
+	if err != nil {
+		return b, c, nil, err
+	}
+	evidence := []string{fmt.Sprintf("a scratch OpenBao in dev mode answers on %s after %d probes", strings.TrimPrefix(b.addr, "http://"), n)}
+	if err := b.post(ctx, "sys/mounts/transit", map[string]string{"type": "transit"}); err != nil {
+		return b, c, evidence, fmt.Errorf("mount the transit engine of the scratch OpenBao: %w", err)
+	}
+	if err := b.post(ctx, "transit/restore/"+transitKey, map[string]string{"backup": backup}); err != nil {
+		return b, c, evidence, fmt.Errorf("restore the key backup: %w", err)
+	}
+	return b, c, append(evidence, "the key backup is restored as the transit key "+transitKey), nil
+}
+
+// serve starts the scratch OpenBao on a free loopback port and waits until it
+// answers. OpenBao takes an address, not an open socket, so the port is free
+// again between the choice and its own listen, and another process can take
+// it there: an OpenBao that ended because its port was taken is started again
+// on another one, at most ports times. Every other end is the caller's error.
+func serve(ctx context.Context, bin, work, token string, d deps) (bao, *child, int, error) {
+	for try := 1; ; try++ {
+		addr, err := d.listen()
+		if err != nil {
+			return bao{}, nil, 0, fmt.Errorf("find a free loopback port: %w", err)
+		}
+		c, err := d.start(bin, work, addr, token)
+		if err != nil {
+			return bao{}, nil, 0, err
+		}
+		b := bao{addr: "http://" + addr, token: token, client: d.client}
+		n, err := b.ready(ctx, c, d.pause)
+		if err == nil || try == ports || !c.portTaken() {
+			return b, c, n, err
+		}
+	}
+}
+
+// portTaken tells whether the child ended because another process held its
+// address (EADDRINUSE, in the words of the Go runtime OpenBao is built with).
+func (c *child) portTaken() bool {
+	select {
+	case <-c.done:
+		return strings.Contains(tail(c.log), "address already in use")
+	default:
+		return false
+	}
+}
+
+// s3Credentials is the shared credentials file of the bucket's key pair.
+func s3Credentials(access, secret string) string {
+	return "[default]\naws_access_key_id = " + access + "\naws_secret_access_key = " + secret + "\n"
 }
 
 // readFile reads a file of the drill's inputs; an error names the file and
@@ -317,13 +361,31 @@ func tofu(ctx context.Context, r runner, dir, where string, args ...string) ([]b
 
 type execRunner struct{ bin, cliConfig string }
 
-func (e execRunner) run(ctx context.Context, dir string, args ...string) ([]byte, []byte, int, error) {
+// stopGrace is how long a run that stops waits for OpenTofu after the
+// interrupt before it kills it: an interrupted destroy finishes the calls in
+// flight and writes the state, and a killed one loses from the state what it
+// destroyed since the last write.
+const stopGrace = 2 * time.Minute
+
+// command is OpenTofu in dir. A run that stops (Ctrl-C, SIGTERM) interrupts
+// it once, and kills it only after stopGrace; its own process group keeps
+// the terminal's Ctrl-C from reaching it as a second interrupt, which
+// OpenTofu reads as exit at once.
+func (e execRunner) command(ctx context.Context, dir string, args ...string) *exec.Cmd {
 	cmd := exec.CommandContext(ctx, e.bin, args...) // #nosec G204 -- tofu with arguments of this package, no credential among them
 	cmd.Dir = dir
 	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "HOME=" + dir, "TF_IN_AUTOMATION=1", "CHECKPOINT_DISABLE=1"}
 	if e.cliConfig != "" {
 		cmd.Env = append(cmd.Env, "TF_CLI_CONFIG_FILE="+e.cliConfig)
 	}
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	cmd.Cancel = func() error { return cmd.Process.Signal(os.Interrupt) }
+	cmd.WaitDelay = stopGrace
+	return cmd
+}
+
+func (e execRunner) run(ctx context.Context, dir string, args ...string) ([]byte, []byte, int, error) {
+	cmd := e.command(ctx, dir, args...)
 	var out, errOut bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &out, &errOut
 	err := cmd.Run()

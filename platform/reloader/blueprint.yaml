@@ -6,7 +6,7 @@ spec:
   version: 1.0.7
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   card:
     title: Reloader
     summary: Watches ConfigMap/Secret changes and triggers rolling restarts of the Deployments/StatefulSets that consume them — keeps workloads in sync with rotated credentials.

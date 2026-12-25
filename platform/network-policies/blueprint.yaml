@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-network-policies
 spec:
-  version: 1.0.33
+  version: 1.0.38
   card:
     title: Network Policies (zero-trust baseline)
     summary: |
@@ -13,7 +13,7 @@ spec:
     documentation: ./README.md
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   owner:
     team: platform
     contact: platform@openova.io

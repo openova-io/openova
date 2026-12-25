@@ -9,9 +9,9 @@ parent wrote the network registry. It fails unless:
       primary: the gap this slot closes.
   K2  in both regions the kit holds exactly one Flux Kustomization flux-system/sovereign-object; it is not suspended,
       applies ./clusters/_template/sovereign-object from the OCIRepository catalog with prune, force and without
-      wait, substitutes from the ConfigMap sovereign-network-registry, optional, sets at least one inline variable
+      wait, substitutes from sovereign-variables, then sovereign-network-registry, optional, sets an inline variable
       and none of the registry's keys inline (an inline variable overrides the ConfigMap), and pins the image
-      ghcr.io/openova-io/openova/sovereign-ops to a commit id.
+      ghcr.io/openova-io/openova/sovereign-ops to a commit id (the regions: tests/e2e/bootstrap-kit, SOV-970).
   K3  the folder renders the Sovereign kind as the file products/catalyst/chart/crds/sovereign.yaml with exactly the
       two annotations prune disabled and substitute disabled, a service account, its rights and one Job; nothing else.
   K4  the rights are those the writer uses: sovereigns get, list, create, patch; sovereigns/status get, patch; get of
@@ -156,8 +156,8 @@ def main():
         check(s.get("path") == "./" + FOLDER and s.get("sourceRef") == {"kind": "OCIRepository", "name": "catalog"},
               "K2 %s: it applies ./%s from the OCIRepository catalog" % (region, FOLDER))
         check(s.get("prune") is True and s.get("force") is True and s.get("wait") is False, "K2 %s: prune, force, no wait" % region)
-        check(((s.get("postBuild") or {}).get("substituteFrom") or []) == [{"kind": "ConfigMap", "name": "sovereign-network-registry", "optional": True}],
-              "K2 %s: it substitutes from the optional ConfigMap sovereign-network-registry only" % region)
+        check(((s.get("postBuild") or {}).get("substituteFrom") or []) == [{"kind": "ConfigMap", "name": "sovereign-variables"}, {"kind": "ConfigMap", "name": "sovereign-network-registry", "optional": True}],
+              "K2 %s: it substitutes from the ConfigMap sovereign-variables, then the optional sovereign-network-registry" % region)
         own = (s.get("postBuild") or {}).get("substitute") or {}
         check(bool(own) and all(isinstance(v, str) for v in own.values()) and not set(own) & set(REGISTRY),
               "K2 %s: it sets an inline variable, so Flux substitutes before the registry exists, and none of the "
@@ -174,8 +174,8 @@ def main():
     want["metadata"]["annotations"] = {"kustomize.toolkit.fluxcd.io/prune": "disabled", DISABLED: "disabled"}
     check(inline.get("primary") == inline.get("follower"), "K2 the inline variables are the same in both regions")
     own = inline.get("primary") or {}
-    for case, values, job in (("before the registry", dict(own), "sovereign-object-bootstrap"),
-                              ("after the registry", dict(REGISTRY, **own), "sovereign-object-3f2a9c1b0d4e")):
+    for case, values, job in (("before the registry", dict(primary, **own), "sovereign-object-bootstrap"),
+                              ("after the registry", dict(primary, **dict(REGISTRY, **own)), "sovereign-object-3f2a9c1b0d4e")):
         docs = render(folder, values)
         kinds = sorted("%s/%s" % (d["kind"], d["metadata"]["name"]) for d in docs)
         check(kinds == sorted(["CustomResourceDefinition/sovereigns.catalyst.openova.io", "ServiceAccount/sovereign-object",

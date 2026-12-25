@@ -77,7 +77,7 @@ if [ ! -f "$CLOUDINIT_TPL" ]; then
   echo "FAIL: cloud-init template missing at $CLOUDINIT_TPL — cannot validate version pin." >&2
   exit 1
 fi
-cloudinit_url=$(grep -oE 'https://github.com/fluxcd/flux2/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/install.yaml' "$CLOUDINIT_TPL" | head -1)
+cloudinit_url=$(grep -oE 'https://github.com/fluxcd/flux2/releases/download/v[0-9]+\.[0-9]+\.[0-9]+/install.yaml' "$CLOUDINIT_TPL" | sed -n 1p)
 if [ -z "$cloudinit_url" ]; then
   echo "FAIL: cloud-init template at $CLOUDINIT_TPL does not pin a flux2 install.yaml URL with explicit v-tag (e.g. v2.4.0)." >&2
   exit 1
@@ -100,7 +100,8 @@ if [ ! -f "$subchart_tgz" ] && [ ! -d "$subchart_dir" ]; then
   }
 fi
 if [ -f "$subchart_tgz" ]; then
-  app_version=$(tar -xzOf "$subchart_tgz" flux2/Chart.yaml | awk '/^appVersion:/ {gsub(/"/, "", $2); print $2; exit}')
+  flux2_chart_yaml=$(tar -xzOf "$subchart_tgz" flux2/Chart.yaml)
+  app_version=$(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2; exit}' <<<"$flux2_chart_yaml")
 elif [ -d "$subchart_dir" ]; then
   app_version=$(awk '/^appVersion:/ {gsub(/"/, "", $2); print $2; exit}' "$subchart_dir/Chart.yaml")
 else

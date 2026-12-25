@@ -73,8 +73,9 @@ jobs:
   # meter. After the build of a commit of main, this job reads the digest of
   # the relay image of that commit from the registry, writes it into
   # platform/mimir/chart/values.yaml (alertRelay.image.digest, the only line
-  # it changes) in a deploy commit, and dispatches blueprint-release.yaml,
-  # which publishes bp-mimir with that digest. A digest equal to the one
+  # it changes) in a deploy commit held on release/pending (FND-143); the next
+  # cut of a release candidate applies it to main and publishes bp-mimir with
+  # that digest. A digest equal to the one
   # pinned writes nothing; a build that failed pins nothing. The chart test
   # platform/mimir/chart/tests/alert-relay.sh checks that IMAGE and VALUES
   # name the chart's image and values file.
@@ -87,8 +88,6 @@ jobs:
       contents: write
       # The read of the image's digest on ghcr.io.
       packages: read
-      # The dispatch of blueprint-release.yaml.
-      actions: write
     env:
       IMAGE: ghcr.io/openova-io/openova/services-alert-relay
       VALUES: platform/mimir/chart/values.yaml
@@ -113,7 +112,7 @@ jobs:
             exit 1
           fi
           digest="$(printf '%s\n' "${manifest}" | jq -r '.digest' || true)"
-          if ! printf '%s\n' "${digest}" | grep -qxE 'sha256:[0-9a-f]{64}'; then
+          if ! printf '%s\n' "${digest}" | grep -xE 'sha256:[0-9a-f]{64}' >/dev/null; then
             echo "::error::${IMAGE}:${tag} has no digest on the registry (got '${digest}')"
             exit 1
           fi
@@ -155,23 +154,12 @@ jobs:
           commit-message: "deploy: bump alert-relay image of bp-mimir to ${{ steps.digest.outputs.tag }}"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
-      - name: Dispatch blueprint-release for the chart
-        if: steps.deploy_commit.outputs.pushed == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh workflow run blueprint-release.yaml \
-            --repo "${GITHUB_REPOSITORY}" \
-            --ref main \
-            -f blueprint=mimir \
-            -f tree=platform
-
   # The rule loader runs in the chart of the metric store by digest (FND-209,
   # ADR-0035 O9), pinned the way pin-alert-relay pins the relay: after the
   # build of a commit of main this job reads the digest of the loader image of
   # that commit from the registry, writes it into
   # platform/mimir/chart/values.yaml (ruleLoader.image.digest, the only line it
-  # changes) in a deploy commit, and dispatches blueprint-release.yaml. It runs
+  # changes) in a deploy commit held on release/pending (FND-143). It runs
   # after pin-alert-relay, whatever that job did, so the two deploy commits of
   # one build never race on the values file. The chart test
   # platform/mimir/chart/tests/rule-loader.sh checks that IMAGE and VALUES name
@@ -185,8 +173,6 @@ jobs:
       contents: write
       # The read of the image's digest on ghcr.io.
       packages: read
-      # The dispatch of blueprint-release.yaml.
-      actions: write
     env:
       IMAGE: ghcr.io/openova-io/openova/services-rule-loader
       VALUES: platform/mimir/chart/values.yaml
@@ -211,7 +197,7 @@ jobs:
             exit 1
           fi
           digest="$(printf '%s\n' "${manifest}" | jq -r '.digest' || true)"
-          if ! printf '%s\n' "${digest}" | grep -qxE 'sha256:[0-9a-f]{64}'; then
+          if ! printf '%s\n' "${digest}" | grep -xE 'sha256:[0-9a-f]{64}' >/dev/null; then
             echo "::error::${IMAGE}:${tag} has no digest on the registry (got '${digest}')"
             exit 1
           fi
@@ -253,61 +239,19 @@ jobs:
           commit-message: "deploy: bump rule-loader image of bp-mimir to ${{ steps.digest.outputs.tag }}"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
-      - name: Dispatch blueprint-release for the chart
-        if: steps.deploy_commit.outputs.pushed == 'true'
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          gh workflow run blueprint-release.yaml \
-            --repo "${GITHUB_REPOSITORY}" \
-            --ref main \
-            -f blueprint=mimir \
-            -f tree=platform
-
   deploy:
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      # contents: write — push the SHA + Chart.yaml patch bump back to main.
+      # contents: write — hold the image-tag commit on release/pending
+      # (FND-143). The next cut of a release candidate applies it to main,
+      # bumps bp-catalyst-platform and releases it; nothing here bumps a
+      # chart version or starts a release.
       contents: write
-      # actions: write — required for `gh workflow run` to dispatch
-      # blueprint-release.yaml after the deploy commit lands. Without
-      # this, the dispatch step returns HTTP 403 "Resource not
-      # accessible by integration" and blueprint-release never fires
-      # for deploy commits (issues #872, #712 — same root cause as the
-      # catalyst-build dispatch fix in PR #720).
-      actions: write
-      # pull-requests: read — #5583. scripts/bump-chart-version.sh enumerates
-      # OPEN PRs so it never hands this deploy commit a version an open branch
-      # already claims. Without this scope `gh pr list` 403s and the bump step
-      # FAILS LOUDLY rather than quietly falling back to the colliding
-      # main-only answer. See the matching note in catalyst-build.yaml.
-      pull-requests: read
     steps:
       - name: Checkout
         uses: actions/checkout@v4
 
-      # ──────────────────────────────────────────────────────────────
-      # Helper: bump the Chart.yaml patch version atomically with the
-      # SHA-tag rewrite so blueprint-release publishes a single coherent
-      # chart that bundles the freshly committed image refs.
-      #
-      # Why this exists (issue #872): without the bump, the merge commit
-      # for a chart-version-bumping PR triggers blueprint-release IN
-      # PARALLEL with services-build. blueprint-release packages the
-      # working tree at the merge SHA — which still has the OLD image
-      # SHA in templates/org-services/*.yaml because services-build has
-      # not yet committed its deploy update. The chart at that version
-      # ships with stale images, and a manual no-op chart bump PR is
-      # the only way to republish (PR #865 chasing PR #864 was the live
-      # incident).
-      #
-      # By having the deploy step bump the patch version itself, the
-      # dispatched blueprint-release publishes a NEW chart version that
-      # — by construction — was packaged AFTER the SHA rewrite. No race.
-      # The manual chart-version field in the PR becomes the floor; the
-      # CI auto-bumps from there.
-      # ──────────────────────────────────────────────────────────────
       - name: Update deployment manifests
         id: rewrite
         run: |
@@ -374,158 +318,20 @@ jobs:
           fi
           sed -i "s|^  orgTag: \"[A-Za-z0-9_.-]*\"$|  orgTag: \"${SHA}\"|" "${VALUES_YAML}"
           echo "Bumped ${VALUES_YAML} images.orgTag to ${SHA}"
+          echo "sha=${SHA}" >> "$GITHUB_OUTPUT"
 
-          # #5743: Chart.yaml `version:`/`appVersion:` used to be patch-
-          # bumped right here (and again inside this step's own retry
-          # closure below) with hand-rolled arithmetic that read ONLY
-          # `version:`, never `appVersion:`, into lockstep. catalyst-
-          # build.yaml bumped the SAME file with a SEPARATE hand-rolled
-          # implementation that routed through the generic `deploy-bump`
-          # composite action's last-writer-wins `-X theirs` cherry-pick —
-          # correct for an image tag, wrong for a monotonic counter. The
-          # two independent implementations racing each other on one field
-          # produced the incident: commit b76f3ca7b (catalyst-build.yaml's
-          # bump) landed version=1.4.1324 as a direct child of a23de78d9
-          # (THIS workflow's bump, version=1.4.1325) — a lower, later-
-          # published version number that carried FEWER fixes than the
-          # higher, earlier-published one it clobbered.
-          #
-          # The bump now happens in its own dedicated step below
-          # ("Atomically bump Chart.yaml version"), via the SAME two
-          # shared scripts catalyst-build.yaml now calls
-          # (scripts/bump-chart-version.sh + scripts/push-chart-version-
-          # bump.sh) — one implementation, one guard
-          # (scripts/check-chart-version-forward.sh), so the two
-          # deploy-bots can never diverge on "what is the next version"
-          # again.
-
-      - name: "Release writer: push with the release-writer key"
-        uses: ./.github/actions/use-release-writer
-        with:
-          key: ${{ secrets.RELEASE_WRITER_KEY }}
+      # FND-143: the image-tag commit is held on release/pending by the shared
+      # deploy-bump action (its retry loop and last-writer-wins conflict
+      # policy suit an image tag); it never lands on main between cuts. The
+      # chart version bump this job used to push to main is gone: the cut
+      # bumps and releases bp-catalyst-platform in its one commit.
       - name: Commit and push manifest updates
         id: deploy_commit
-        run: |
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          SHA=$(echo $GITHUB_SHA | head -c 7)
-          DEPLOY_DIR="products/catalyst/chart/templates/org-services"
-          VALUES_YAML="products/catalyst/chart/values.yaml"
+        uses: ./.github/actions/deploy-bump
+        with:
+          paths: |
+            products/catalyst/chart/values.yaml
+            products/catalyst/chart/templates/org-services
+          commit-message: "deploy: update org service images to ${{ steps.rewrite.outputs.sha }}"
+          release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
-          # Idempotent reset-and-rewrite. Parallel/back-to-back CI runs
-          # both try to update the same `image:` lines — `git pull
-          # --rebase` would hit content conflicts. Idempotent reset-to-
-          # origin + re-apply is conflict-free by construction.
-          #
-          # Issue #953: rewrite() must mirror the values.yaml orgTag
-          # bump that the rewrite step does — otherwise a retry that
-          # reset-to-origin/main would leave values.yaml (the sole
-          # source of truth for all 8 templated org-services post-#4885)
-          # on the OLD SHA, recreating the original stale-image bug under
-          # any push-conflict scenario. The literal-image loop below is a
-          # no-op (every template is now templated) but is kept in
-          # lockstep with the rewrite step for defensive symmetry.
-          rewrite() {
-            for svc in auth catalog gateway tenant domain billing provisioning notification; do
-              FILE="${DEPLOY_DIR}/${svc}.yaml"
-              if [ -f "$FILE" ]; then
-                sed -i "s|image: ${IMAGE_BASE}-${svc}:.*|image: ${IMAGE_BASE}-${svc}:${SHA}|" "$FILE"
-              fi
-            done
-            if ! grep -Eq '^  orgTag: "[A-Za-z0-9_.-]*"$' "${VALUES_YAML}"; then
-              echo "::error title=orgTag field missing on retry::Expected '  orgTag: \"<sha>\"' line in ${VALUES_YAML}."
-              exit 1
-            fi
-            sed -i "s|^  orgTag: \"[A-Za-z0-9_.-]*\"$|  orgTag: \"${SHA}\"|" "${VALUES_YAML}"
-          }
-
-          git add products/
-          if git diff --staged --quiet; then
-            echo "No changes to commit"
-            echo "pushed=false" >> "$GITHUB_OUTPUT"
-            exit 0
-          fi
-          git commit -m "deploy: update org service images to ${SHA} [skip ci]"
-
-          # TBD-V32 / openova-io/openova#2062 — race-safe push loop.
-          # NOTE: this workflow deliberately does NOT use the shared
-          # `./.github/actions/deploy-bump` composite action — its
-          # `-X theirs` cherry-pick conflict policy is a deliberate
-          # last-writer-wins choice, correct for image tags but WRONG for
-          # the chart version counter this job used to also carry (#5743);
-          # now that Chart.yaml moved to its own step, plain reset-and-
-          # reapply is sufficient here again. Bumping the max-attempts
-          # ceiling from 3 to 5 matches the composite action default.
-          for i in 1 2 3 4 5; do
-            if git push; then
-              echo "pushed=true" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            echo "push attempt $i failed — resetting to origin/main and re-applying rewrite"
-            git fetch origin main
-            git reset --hard origin/main
-            rewrite
-            git add products/
-            if git diff --staged --quiet; then
-              echo "no changes after re-fetch — another run already shipped this SHA"
-              echo "pushed=false" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-            git commit -m "deploy: update org service images to ${SHA} [skip ci]"
-            sleep $((i * 2))
-          done
-          echo "push failed after 5 attempts"
-          exit 1
-
-      # ──────────────────────────────────────────────────────────────
-      # ATOMIC CHART VERSION BUMP (Refs #5743)
-      # ──────────────────────────────────────────────────────────────
-      # See the matching step in catalyst-build.yaml for the full
-      # rationale. Runs regardless of whether the image-tag commit above
-      # actually pushed anything (mirrors this workflow's previous
-      # unconditional per-run bump behaviour) — deriving from fresh
-      # origin/main on every attempt via scripts/bump-chart-version.sh
-      # means a no-op image-tag run still safely advances the chart
-      # version by exactly one step, in lockstep, never regressing either
-      # field.
-      - name: "Atomically bump products/catalyst/chart/Chart.yaml version"
-        id: bump_chart_version
-        env:
-          # #5583 — see the matching note in catalyst-build.yaml. `gh` reads
-          # GH_TOKEN; without it bump-chart-version.sh cannot enumerate open PR
-          # claims and fails loudly rather than picking a colliding version.
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git config user.name "github-actions[bot]"
-          git config user.email "github-actions[bot]@users.noreply.github.com"
-          NEXT="$(scripts/push-chart-version-bump.sh \
-            products/catalyst/chart/Chart.yaml \
-            "deploy(bp-catalyst-platform): bump chart version")"
-          if [ -n "${NEXT}" ]; then
-            echo "pushed=true" >> "$GITHUB_OUTPUT"
-            echo "next_version=${NEXT}" >> "$GITHUB_OUTPUT"
-          else
-            echo "pushed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      # GITHUB_TOKEN-authored pushes do NOT re-trigger workflows by
-      # design, so a `push` path-trigger on blueprint-release.yaml is
-      # not enough on its own — we must explicitly dispatch. Same
-      # mechanism catalyst-build.yaml uses (PR #720) to publish the
-      # bp-catalyst-platform OCI artifact for the bumped chart.
-      #
-      # #5743: gated on the CHART VERSION bump's own push outcome, not the
-      # image-tag commit's — publishing only makes sense once Chart.yaml's
-      # version actually moved.
-      - name: Trigger blueprint-release for the chart bump
-        if: steps.bump_chart_version.outputs.pushed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh workflow run blueprint-release.yaml \
-            --repo "${{ github.repository }}" \
-            --ref main \
-            -f blueprint=catalyst \
-            -f tree=products
-          echo "blueprint-release dispatched for products/catalyst @ main (chart ${{ steps.bump_chart_version.outputs.next_version }})"

@@ -57,7 +57,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-          cache-dependency-path: core/controllers/go.sum
+          cache: false
 
       - name: go vet
         working-directory: core/controllers

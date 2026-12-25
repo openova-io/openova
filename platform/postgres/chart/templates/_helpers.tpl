@@ -879,13 +879,27 @@ ClusterMesh-global write alias wherever the render emits one). */ -}}
 {{- end -}}
 
 {{- /*
+bp-postgres.bindingListenerTrust: the ConfigMap with the CA of OpenBao's TLS
+listener that the binding Jobs mount, a mirror of its own per release
+(openova.openbao.listenerTrust; capability-contexts.yaml renders it). Empty
+where a Job dials no such listener: at stage both-clients-plain, and at an
+address of capabilityBinding.openbao.addr, whose CA this chart does not know.
+*/ -}}
+{{- define "bp-postgres.bindingListenerTrust" -}}
+{{- if and (not .Values.capabilityBinding.openbao.addr) (hasPrefix "https://" (include "openova.openbao.address" .)) -}}
+{{- printf "%s-openbao-ca" (include "bp-postgres.bindingServiceAccount" .) -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
 bp-postgres.capabilityJob: the Job of one Context, which runs
 `capability-probe bind` or `capability-probe remove` (core/cmd/capability-probe,
 bind.go). Arguments: root (the chart context), ctx (an element of
 bp-postgres.capabilityContexts), mode (bind or remove), name, hook (a Helm
 hook or empty). Two projected tokens: one of audience openbao for the OpenBao
 login of role postgres-binding (platform/openbao), one for the Kubernetes API,
-through which the Job finds the primary and runs psql in it.
+through which the Job finds the primary and runs psql in it. A hook runs before
+the release's own objects, so it mounts a trust ConfigMap of its own (-hook).
 */ -}}
 {{- define "bp-postgres.capabilityJob" -}}
 {{- $root := .root -}}
@@ -893,6 +907,8 @@ through which the Job finds the primary and runs psql in it.
 {{- $b := $root.Values.capabilityBinding -}}
 {{- $inst := include "bp-postgres.instanceName" $root -}}
 {{- $ns := include "bp-postgres.namespace" $root -}}
+{{- $trust := include "bp-postgres.bindingListenerTrust" $root -}}
+{{- if and $trust .hook -}}{{- $trust = printf "%s-hook" $trust -}}{{- end -}}
 apiVersion: batch/v1
 kind: Job
 metadata:
@@ -948,7 +964,10 @@ spec:
             - --sslmode=require
             - --provider=bp-postgres
             {{- end }}
-            - --openbao-addr={{ $b.openbao.addr | trimSuffix "/" }}
+            - --openbao-addr={{ $b.openbao.addr | default (include "openova.openbao.address" $root) | trimSuffix "/" }}
+            {{- if $trust }}
+            - --openbao-ca-file=/etc/openbao-listener-ca/ca.crt
+            {{- end }}
             - --openbao-auth-path={{ $b.openbao.kubernetesAuthPath }}
             - --openbao-role={{ $b.openbao.role }}
             - --wait={{ $b.wait }}
@@ -966,7 +985,22 @@ spec:
             - name: kube-api
               mountPath: /var/run/secrets/kube
               readOnly: true
+            {{- if $trust }}
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
+            {{- end }}
       volumes:
+        {{- if $trust }}
+        # The mirror holds no data until the reflector has copied the CA: the
+        # key is named, so the Pod waits for it.
+        - name: openbao-listener-ca
+          configMap:
+            name: {{ $trust }}
+            items:
+              - key: ca.crt
+                path: ca.crt
+        {{- end }}
         - name: openbao-token
           projected:
             sources:

@@ -25,6 +25,7 @@ type nsBehaviour struct {
 	ra     bool   // sets RA in every reply
 	open   bool   // answers a name outside sov.test with an A record
 	rcode  uint16 // the rcode of the reply to a name of sov.test
+	empty  bool   // answers a name of sov.test NOERROR with no record
 }
 
 // fakeNameServers replaces nameServersDial. A dial of "<network> <address>"
@@ -130,6 +131,7 @@ func fakeDNSReply(q []byte, b nsBehaviour) []byte {
 	}
 	answer := []byte(nil)
 	switch {
+	case inZone && b.empty:
 	case inZone && b.rcode == 0:
 		answer = append([]byte{0xc0, 0x0c, 0, dnsTypeSOA, 0, 1, 0, 0, 0x0e, 0x10, 0, 26, 0xc0, 0x0c, 0xc0, 0x0c}, make([]byte, 20)...)
 	case inZone:
@@ -155,6 +157,9 @@ func TestNameServersCheck(t *testing.T) {
 	if nameServersTimeout != 5*time.Second {
 		t.Fatalf("each query must be bounded by 5 seconds, it is %s", nameServersTimeout)
 	}
+	if nameServersSwitch != "POWERDNS_DNSDIST_EDGE_ONLY" {
+		t.Fatalf("the switch is %q, want the key the powerdns chart reads", nameServersSwitch)
+	}
 	// fails runs the check on scenario with the fake name servers answering as
 	// behaviours says, and wants a FAIL whose reason holds each part of want.
 	fails := func(t *testing.T, scenario string, behaviours map[string]nsBehaviour, want ...string) *runner {
@@ -178,9 +183,9 @@ func TestNameServersCheck(t *testing.T) {
 		t.Cleanup(func() { nameServersTimeout = saved })
 	}
 
-	t.Run("the external address of each regions control plane is asked", func(t *testing.T) {
+	t.Run("with no switch the external address of each regions control plane is asked", func(t *testing.T) {
 		dialled := fakeNameServers(t, nil)
-		runCheck(t, "peer-ports", nameServersCheck{}, &CheckContext{}, discovered()...)
+		runCheck(t, "name-servers-no-switch", nameServersCheck{}, &CheckContext{}, discovered()...)
 		got := append([]string{}, *dialled...)
 		sort.Strings(got)
 		want := []string{"tcp 203.0.113.1:53", "tcp 203.0.113.1:53", "tcp 203.0.113.2:53", "tcp 203.0.113.2:53",
@@ -192,7 +197,7 @@ func TestNameServersCheck(t *testing.T) {
 
 	t.Run("answers over udp and tcp pass", func(t *testing.T) {
 		fakeNameServers(t, nil)
-		r := runCheck(t, "peer-ports", nameServersCheck{}, &CheckContext{}, discovered()...)
+		r := runCheck(t, "name-servers", nameServersCheck{}, &CheckContext{}, discovered()...)
 		if got := r.run.Checks[0]; got.Status != Pass {
 			t.Fatalf("want PASS, got %+v", got)
 		}
@@ -220,7 +225,7 @@ func TestNameServersCheck(t *testing.T) {
 
 	t.Run("no answer within 5 seconds fails", func(t *testing.T) {
 		short(t)
-		r := fails(t, "peer-ports", map[string]nsBehaviour{"udp 203.0.113.1:53": {silent: true}},
+		r := fails(t, "name-servers", map[string]nsBehaviour{"udp 203.0.113.1:53": {silent: true}},
 			"region region-a: [203.0.113.1:53 over udp: no answer within 300ms")
 		// The evidence records how long each query waited, a timeout included.
 		queries, _ := r.run.Steps[1].Evidence["queries"].([]nameServersQuery)
@@ -236,23 +241,23 @@ func TestNameServersCheck(t *testing.T) {
 
 	t.Run("an answer over udp only fails", func(t *testing.T) {
 		short(t)
-		fails(t, "peer-ports", map[string]nsBehaviour{"tcp 203.0.113.2:53": {silent: true}},
+		fails(t, "name-servers", map[string]nsBehaviour{"tcp 203.0.113.2:53": {silent: true}},
 			"region region-b: [203.0.113.2:53 over tcp: no answer within 300ms")
 	})
 
 	t.Run("an answer that offers recursion fails", func(t *testing.T) {
-		fails(t, "peer-ports", map[string]nsBehaviour{"udp 203.0.113.2:53": {ra: true}},
+		fails(t, "name-servers", map[string]nsBehaviour{"udp 203.0.113.2:53": {ra: true}},
 			"203.0.113.2:53 over udp: the answer to sov.test. offers recursion (RA)")
 	})
 
 	t.Run("an outside name that gets an answer fails", func(t *testing.T) {
-		fails(t, "peer-ports", map[string]nsBehaviour{"tcp 203.0.113.1:53": {open: true}},
+		fails(t, "name-servers", map[string]nsBehaviour{"tcp 203.0.113.1:53": {open: true}},
 			"203.0.113.1:53 over tcp: example.com. got 1 answer record(s): the server resolves names outside the Sovereign's zones")
 	})
 
 	t.Run("a region without an external address fails as not measured", func(t *testing.T) {
 		fakeNameServers(t, nil)
-		r := runCheck(t, "peer-ports-no-address", nameServersCheck{}, &CheckContext{}, discovered()...)
+		r := runCheck(t, "name-servers-no-address", nameServersCheck{}, &CheckContext{}, discovered()...)
 		want := []string{"no control-plane node of region region-b has an ExternalIP address: not measured"}
 		if got := failedSteps(r); !reflect.DeepEqual(got, want) || r.run.Checks[0].Status != Fail {
 			t.Errorf("want only region b failed as not measured, got %q (%+v)", got, r.run.Checks[0])
@@ -260,7 +265,7 @@ func TestNameServersCheck(t *testing.T) {
 	})
 
 	t.Run("a reply of servfail fails", func(t *testing.T) {
-		fails(t, "peer-ports", map[string]nsBehaviour{"tcp 203.0.113.2:53": {rcode: 2}},
+		fails(t, "name-servers", map[string]nsBehaviour{"tcp 203.0.113.2:53": {rcode: 2}},
 			"203.0.113.2:53 over tcp: the answer to sov.test. is SERVFAIL")
 	})
 
@@ -269,22 +274,146 @@ func TestNameServersCheck(t *testing.T) {
 		// A server that drops an outside name is no open resolver: only the
 		// query of the Sovereign's own domain must be answered.
 		fakeNameServers(t, map[string]nsBehaviour{"udp 203.0.113.1:53": {drop: true}, "tcp 203.0.113.2:53": {drop: true}})
-		if got := runCheck(t, "peer-ports", nameServersCheck{}, &CheckContext{}, discovered()...).run.Checks[0]; got.Status != Pass {
+		if got := runCheck(t, "name-servers", nameServersCheck{}, &CheckContext{}, discovered()...).run.Checks[0]; got.Status != Pass {
 			t.Errorf("want PASS, got %+v", got)
 		}
 	})
 
 	t.Run("a region that cannot be read fails", func(t *testing.T) {
-		fails(t, "peer-ports-region-b-unreachable", nil, "[region-b] kubectl get nodes")
+		fails(t, "name-servers-region-b-unreachable", nil, "[region-b] kubectl get nodes")
+	})
+
+	// Only the addresses of the switch's set answer; every other dial is
+	// refused, so asking the wrong set fails the run and shows in the dials.
+	cpAnswer := map[string]nsBehaviour{"udp 203.0.113.1:53": {}, "tcp 203.0.113.1:53": {}, "udp 203.0.113.2:53": {}, "tcp 203.0.113.2:53": {}}
+	dials := func(n *edgeNet) []string {
+		got := append([]string{}, n.dns...)
+		sort.Strings(got)
+		return got
+	}
+	twice := func(a, b string) []string {
+		return []string{"tcp " + a + ":53", "tcp " + a + ":53", "tcp " + b + ":53", "tcp " + b + ":53",
+			"udp " + a + ":53", "udp " + a + ":53", "udp " + b + ":53", "udp " + b + ":53"}
+	}
+
+	t.Run("the switch on asks the edge address of each region and no control-plane address", func(t *testing.T) {
+		n := fakeEdgeNet(t, edgesAnswer(nil))
+		r := runCheck(t, "name-servers-edge", nameServersCheck{}, &CheckContext{}, discovered()...)
+		if got := r.run.Checks[0]; got.Status != Pass {
+			t.Fatalf("want PASS with only the edge addresses answering, got %+v", got)
+		}
+		if got, want := dials(n), twice(efEdgeA, efEdgeB); !reflect.DeepEqual(got, want) {
+			t.Errorf("dialled %q, want only the edge addresses %q", got, want)
+		}
+		ev := r.run.Steps[2].Evidence
+		if !reflect.DeepEqual(ev["addresses"], []string{efEdgeB}) || ev["edgeOnly"] != "true" {
+			t.Errorf("the evidence of region b is %v, want its edge address and the switch", ev)
+		}
+	})
+
+	t.Run("the switch off asks the control-plane addresses and no edge address", func(t *testing.T) {
+		n := fakeEdgeNet(t, cpAnswer)
+		r := runCheck(t, "name-servers", nameServersCheck{}, &CheckContext{}, discovered()...)
+		if got := r.run.Checks[0]; got.Status != Pass {
+			t.Fatalf("want PASS with only the control-plane addresses answering, got %+v", got)
+		}
+		if got, want := dials(n), twice("203.0.113.1", "203.0.113.2"); !reflect.DeepEqual(got, want) {
+			t.Errorf("dialled %q, want only the control-plane addresses %q", got, want)
+		}
+		if ev := r.run.Steps[1].Evidence; ev["edgeOnly"] != "false" {
+			t.Errorf("the evidence of region a is %v, want the switch false", ev)
+		}
+	})
+
+	// edgeFails runs the check on scenario with only answering answering, and
+	// wants a FAIL whose reason holds each part of want.
+	edgeFails := func(t *testing.T, scenario string, answering map[string]nsBehaviour, want ...string) {
+		t.Helper()
+		fakeEdgeNet(t, answering)
+		got := runCheck(t, scenario, nameServersCheck{}, &CheckContext{}, discovered()...).run.Checks[0]
+		if got.Status != Fail {
+			t.Fatalf("want FAIL, got %+v", got)
+		}
+		for _, w := range want {
+			if !strings.Contains(got.Reason, w) {
+				t.Errorf("want the reason to hold %q, got %q", w, got.Reason)
+			}
+		}
+	}
+
+	t.Run("the switch on with an edge address that offers recursion fails", func(t *testing.T) {
+		edgeFails(t, "name-servers-edge", edgesAnswer(map[string]nsBehaviour{"udp 198.51.100.2:53": {ra: true}}),
+			"region region-b: [198.51.100.2:53 over udp: the answer to sov.test. offers recursion (RA)")
+	})
+
+	t.Run("the switch on with an edge address that resolves an outside name fails", func(t *testing.T) {
+		edgeFails(t, "name-servers-edge", edgesAnswer(map[string]nsBehaviour{"tcp 198.51.100.1:53": {open: true}}),
+			"198.51.100.1:53 over tcp: example.com. got 1 answer record(s): the server resolves names outside the Sovereign's zones")
+	})
+
+	t.Run("the switch on with no edge address for a region fails as not measured", func(t *testing.T) {
+		edgeFails(t, "name-servers-edge-one", edgesAnswer(nil),
+			"POWERDNS_DNSDIST_EDGE_ONLY is true and the network registry lists no edge address for region region-b: not measured")
+	})
+
+	t.Run("a switch neither true nor false fails", func(t *testing.T) {
+		edgeFails(t, "name-servers-bad-switch", edgesAnswer(cpAnswer),
+			`POWERDNS_DNSDIST_EDGE_ONLY of flux-system/sovereign-variables is "yes", neither true nor false`)
 	})
 
 	t.Run("a run that did not learn the name fails", func(t *testing.T) {
 		fakeNameServers(t, nil)
-		got := runCheck(t, "peer-ports", nameServersCheck{}, &CheckContext{}, priorStep("D0", "D0.1", Pass, "")).run.Checks[0]
+		got := runCheck(t, "name-servers", nameServersCheck{}, &CheckContext{}, priorStep("D0", "D0.1", Pass, "")).run.Checks[0]
 		if got.Status != Fail || !strings.Contains(got.Reason, "step D0.1 recorded no sovereignFQDN") {
 			t.Errorf("want FAIL for a run without the name, got %+v", got)
 		}
 	})
+}
+
+// The scenarios of check NET-G19 are added in init(), so that the fake has
+// them when it runs as kubectl.
+func init() { nameServersScenarios() }
+
+// nameServersScenarios adds the scenarios of check NET-G19: the nodes of
+// scenario peer-ports (built here, as the init of check_peer_ports_test.go
+// runs after this one), and in region a the ConfigMaps
+// flux-system/sovereign-variables (with the switch, or without it for "") and
+// the network registry with edges.
+func nameServersScenarios() {
+	base := map[string]string{
+		"a nodes": kubeList(
+			peerNode("a-cp1", "control-plane", "InternalIP", "10.20.0.5", "ExternalIP", "203.0.113.1"),
+			peerNode("a-w1", "", "InternalIP", "10.20.0.6", "ExternalIP", "198.51.100.9"),
+		),
+		"b nodes": kubeList(
+			peerNode("b-cp1", "control-plane", "InternalIP", "10.30.0.5", "ExternalIP", "203.0.113.2"),
+			peerNode("b-cp2", "control-plane", "InternalIP", "10.30.0.7", "ExternalIP", "203.0.113.2"),
+		),
+	}
+	noAddressB := kubeList(peerNode("b-cp1", "control-plane", "InternalIP", "10.30.0.5"))
+	maps := func(value string, edges ...string) string {
+		data := obj{}
+		if value != "" {
+			data[nameServersSwitch] = value
+		}
+		regions := []string{}
+		for _, e := range edges {
+			regions = append(regions, `{"edgeAddress":"`+e+`"}`)
+		}
+		return kubeList(obj{"metadata": obj{"name": "sovereign-variables", "namespace": "flux-system"}, "data": data},
+			obj{"metadata": obj{"name": "sovereign-network-registry", "namespace": "flux-system"},
+				"data": obj{"NETWORK_REGISTRY_JSON": `{"regions":[` + strings.Join(regions, ",") + `]}`}})
+	}
+	with := func(b, configMaps string) map[string]string {
+		return map[string]string{"a nodes": base["a nodes"], "b nodes": b, "a configmaps flux-system": configMaps}
+	}
+	fakeAnswers["name-servers"] = with(base["b nodes"], maps("false", efEdgeA, efEdgeB))
+	fakeAnswers["name-servers-no-switch"] = with(base["b nodes"], maps("", efEdgeA, efEdgeB))
+	fakeAnswers["name-servers-edge"] = with(base["b nodes"], maps("true", efEdgeA, efEdgeB))
+	fakeAnswers["name-servers-edge-one"] = with(base["b nodes"], maps("true", efEdgeA))
+	fakeAnswers["name-servers-bad-switch"] = with(base["b nodes"], maps("yes", efEdgeA, efEdgeB))
+	fakeAnswers["name-servers-no-address"] = with(noAddressB, maps("", efEdgeA, efEdgeB))
+	fakeAnswers["name-servers-region-b-unreachable"] = map[string]string{"a nodes": base["a nodes"], "a configmaps flux-system": maps("false")}
 }
 
 // TestDNSQueryMessage: the query is the RFC 1035 wire form, and a reply is

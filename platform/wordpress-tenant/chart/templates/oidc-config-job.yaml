@@ -1,5 +1,6 @@
 {{- if and .Values.wordpress.enabled .Values.oidc.enabled (include "bp-wordpress-tenant.isPrimary" .) }}
 {{- /* ADR-0015 D2: this hook WRITES the WordPress database, so it renders only in the region whose CNPG member is the primary (always, without a multi-region openova.topology). The data it writes replicates to every peer. */ -}}
+{{- /* #5480 (A16): in a multi-region topology the client secret is the one bp-sso-bridge delivers to every region through the identity contract, or the one the Organization's own Keycloak publishes to every region's store (sso-client-secret.yaml). Without either sso-secret.yaml fails the render unless the release already holds its Secret (installed before that rule), so this hook runs there only with a kept Secret and keeps that release's sign-on. */ -}}
 {{- /*
 Helm post-install / post-upgrade Job that:
 

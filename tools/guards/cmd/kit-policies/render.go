@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+
+	"github.com/openova-io/openova/tools/guards/internal/fluxvalues"
 )
 
 // kitDir is the folder of the kit under the root of a tree.
@@ -31,6 +33,7 @@ type env struct {
 	kyverno          string
 	imagePath        string
 	helmRepos        string
+	configMaps       []obj // those of the kit, substituted
 }
 
 // release is one HelmRelease of the kit and the objects its render holds.
@@ -165,6 +168,12 @@ func (e *env) renderKit() ([]release, error) {
 	for _, v := range e.vars {
 		vargs = append(vargs, "-vars", v)
 	}
+	e.configMaps = nil
+	for _, f := range files {
+		if err := e.readConfigMaps(filepath.Join(dir, f), vargs); err != nil {
+			return nil, fmt.Errorf("%s: %v", f, err)
+		}
+	}
 	var out []release
 	for _, f := range files {
 		path := filepath.Join(dir, f)
@@ -201,6 +210,27 @@ func (e *env) renderKit() ([]release, error) {
 		return nil, fmt.Errorf("the kit %s holds no HelmRelease", kitDir)
 	}
 	return out, nil
+}
+
+// readConfigMaps keeps the ConfigMaps of a kit file, substituted: a release may
+// read its values from one (fluxvalues). A path that is not a file is refused by
+// the caller's loop over the releases.
+func (e *env) readConfigMaps(path string, vargs []string) error {
+	b, err := os.ReadFile(path) // #nosec G304 -- a file of the kit
+	if err != nil || !bytes.Contains(b, []byte("kind: ConfigMap")) {
+		return nil
+	}
+	text, err := e.cmd(nil, "", nil, "yq", `select(.kind == "ConfigMap") | ... comments=""`, path)
+	if err != nil || len(bytes.TrimSpace(text)) == 0 {
+		return err
+	}
+	sub, err := e.cmd(text, "", nil, e.imagePath, append([]string{"subst"}, vargs...)...)
+	if err != nil {
+		return err
+	}
+	cms, err := e.objects(sub)
+	e.configMaps = append(e.configMaps, cms...)
+	return err
 }
 
 var chartName = regexp.MustCompile(`(?m)^name:\s*(\S+)\s*$`)
@@ -253,7 +283,11 @@ func (e *env) render(file string, hr obj, charts map[string]string) (release, er
 	if err := e.dependencies(dir); err != nil {
 		return r, fmt.Errorf("%s: the dependencies of %s cannot be built: %v", file, r.chart, err)
 	}
-	values, err := json.Marshal(orEmpty(dig(hr, "spec", "values")))
+	merged, err := fluxvalues.Of(hr, e.configMaps, e.objects)
+	if err != nil {
+		return r, fmt.Errorf("%s: %s: %v", file, r.chart, err)
+	}
+	values, err := json.Marshal(merged)
 	if err != nil {
 		return r, err
 	}
@@ -306,13 +340,6 @@ func (e *env) render(file string, hr obj, charts map[string]string) (release, er
 		}
 	}
 	return r, nil
-}
-
-func orEmpty(v any) any {
-	if v == nil {
-		return obj{}
-	}
-	return v
 }
 
 // testFiltered reports whether the release's spec.test.filters leave the test

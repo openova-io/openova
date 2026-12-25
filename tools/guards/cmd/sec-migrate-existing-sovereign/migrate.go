@@ -40,7 +40,7 @@ const (
 // deps are the outside world of a run; the tests replace them.
 type deps struct {
 	run     trustroot.Runner
-	forward func(k trustroot.Kube, ns, pod string) (base string, stop func(), err error)
+	forward func(k trustroot.Kube, ns, pod string, port int) (addr string, stop func(), err error)
 	sleep   func(time.Duration)
 	now     func() time.Time
 	rand    io.Reader
@@ -544,12 +544,11 @@ func (m *migration) activePod() (string, error) {
 // withBao reaches pod through a port forward with the migration token, which lives at least
 // minTTL more.
 func (m *migration) withBao(pod string, minTTL time.Duration, fn func(b *bao) error) error {
-	base, stop, err := m.d.forward(m.k, m.cfg.ns, pod)
+	b, stop, err := m.reach(pod)
 	if err != nil {
 		return err
 	}
 	defer stop()
-	b := &bao{base: base, hc: m.d.hc}
 	if err := m.baoToken(b, minTTL); err != nil {
 		return err
 	}
@@ -1229,12 +1228,12 @@ func (m *migration) revokeToken() error {
 	if err != nil {
 		return err
 	}
-	base, stop, err := m.d.forward(m.k, m.cfg.ns, pod)
+	b, stop, err := m.reach(pod)
 	if err != nil {
 		return err
 	}
 	defer stop()
-	b := &bao{base: base, token: strings.TrimSpace(string(data)), hc: m.d.hc}
+	b.token = strings.TrimSpace(string(data))
 	if err := b.revokeSelf(); err != nil && !isForbidden(err) {
 		return err
 	}
@@ -1519,11 +1518,11 @@ func (m *migration) migratePod(p string) error {
 		if err != nil {
 			return err
 		}
-		base, stop, err := m.d.forward(m.k, m.cfg.ns, p)
+		b, stop, err := m.reach(p)
 		if err != nil {
 			return err
 		}
-		err = (&bao{base: base, hc: m.d.hc}).unsealMigrate(keys)
+		err = b.unsealMigrate(keys)
 		stop()
 		if err != nil {
 			return err

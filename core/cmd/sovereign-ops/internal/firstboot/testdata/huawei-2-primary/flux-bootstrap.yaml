@@ -1,0 +1,111 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: catalog
+  namespace: flux-system
+spec:
+  interval: 10m
+  url: oci://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz/openova-io/release/catalyst-kit
+  ref:
+    tag: "RELEASE_VERSION-is-empty"
+  verify: {provider: cosign,secretRef: {name: release-signing-key}}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: sovereign-root,namespace: flux-system}
+spec:
+  interval: 5m
+  retryInterval: 1m
+  path: ./clusters/_template/root/multi-region-primary
+  prune: true
+  sourceRef: {kind: OCIRepository,name: catalog}
+  postBuild:
+    substituteFrom:
+      - kind: ConfigMap
+        name: sovereign-variables
+  patches:
+    - target: {group: kustomize.toolkit.fluxcd.io, name: bootstrap-kit}
+      patch: |
+        - op: add
+          path: /spec/patches
+          value:
+            - target:
+                kind: HelmRelease
+                labelSelector: catalyst.openova.io/ring in (access,ai,commerce,observability,operations,security-scanning)
+              patch: |
+                $patch: delete
+                apiVersion: helm.toolkit.fluxcd.io/v2
+                kind: HelmRelease
+                metadata:
+                  name: any
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: sovereign-variables,namespace: flux-system}
+data:
+      SOVEREIGN_FQDN: ae1r3b3eqk10j5wbg8ul.omani.works
+      SOVEREIGN_FQDN_DASHED: ae1r3b3eqk10j5wbg8ul-omani-works
+      PROVIDER: huawei
+      PROVIDER_OVERLAY_PATH: ./clusters/_template/providers/huawei
+      PROVIDER_API_CIDRS_YAML: '["149.104.149.0/24","141.131.193.0/24","117.133.108.0/24","171.108.110.0/24"]'
+      SOVEREIGN_DEPLOYMENT_ID: 63ccf96f83c59e51
+      SOVEREIGN_CONSOLE_LB_IP: "133.140.142.146"
+      SOVEREIGN_CONSOLE_GATEWAY: "cilium-gateway-console"
+      SOVEREIGN_LB_IP: 135.103.112.113
+      SOVEREIGN_OWNER_EMAIL: "bkzitohxvpztjrswdqdfeabizcvnzixuevmihzkweoxgwumfqanrpcrfsbqvadii@puzeqhhzsnzqdxw9e76xanom0auqgruadge9gj3m5swml9pin0ctkj4pyxzwwoj.vskqogyim6cpkz3kygtk4sb9d5n73ierktp1yh3fixs06u61qzo5ga6nyoa47nl.jpvqlp3kcdxlicem3icpgrdvhkq3gbvq0afmz4y7czjaksfvbhgjxvj89o.om"
+      ORG_NAME: "Omani National Sovereign Cloud Services & Data Platforms Company (Closed Joint Stock) & Partners LLC"
+      SOVEREIGN_REGION_KEY: hw-xx-east-900-a-rtz-prod
+      MARKETPLACE_ENABLED: "true"
+      QA_FIXTURES_ENABLED: "true"
+      PARENT_DOMAINS_YAML: '[{name: "ae1r3b3eqk10j5wbg8ul.omani.works", role: "primary"}, {name: "omani.homes", role: "org-pool"}, {name: "omani.rest", role: "org-pool"}, {name: "omani.trade", role: "org-pool"}]'
+      PARENT_DOMAINS_FILTER: '["ae1r3b3eqk10j5wbg8ul.omani.works","omani.homes","omani.rest","omani.trade"]'
+      TENANT_PARENT_DOMAIN: 'omani.homes'
+      SOVEREIGN_CNPG_INSTANCES: "2"
+      CONTINUUM_ENABLED: "true"
+      CLUSTER_MESH_NAME: "ae1r3b3eqk10j5wbg8ul-me-east-a"
+      CLUSTER_MESH_ID: "1"
+      CILIUM_MESH_ENABLED: "true"
+      CILIUM_MESH_PEERS_JSON: '[{"ips":["107.100.106.141"],"name":"ae1r3b3eqk10j5wbg8ul-me-east-b","port":12379}]'
+      CILIUM_MESH_AUTH_MODE: "cluster"
+      CILIUM_K8S_SERVICE_HOST: "NODE_IP_PLACEHOLDER"
+      CILIUM_NATIVE_ROUTING_CIDR: "10.42.0.0/15"
+      SOVEREIGN_REGION_CANONICAL_LABEL: "hw-xx-east-900-a-rtz-prod"
+      SOVEREIGN_PRIMARY_REGION: "hw-xx-east-900-a-rtz-prod"
+      SOVEREIGN_REPLICA_REGION: "hw-xx-east-900-b-rtz-prod"
+      SOVEREIGN_ENABLE_HOT_STANDBY: "true"
+      SOVEREIGN_ENABLE_SHARED_PG: "true"
+      SOVEREIGN_GITEA_PG_OWN_CLUSTER: "false"
+      SOVEREIGN_HARBOR_PG_OWN_CLUSTER: "false"
+      SOVEREIGN_GITEA_PG_HOST: "shared-pg-mesh-rw.shared-data.svc.cluster.local"
+      SOVEREIGN_GITEA_PG_SECRET: "gitea-database-secret"
+      SOVEREIGN_HARBOR_PG_HOST: "shared-pg-mesh-rw.shared-data.svc.cluster.local"
+      SOVEREIGN_KEYCLOAK_PG_HOST: "shared-pg-mesh-rw.shared-data.svc.cluster.local"
+      SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER: "false"
+      SOVEREIGN_GRAFANA_DB_SECRET_OPTIONAL: "false"
+      SOVEREIGN_PDA_PG_OWN_CLUSTER: "false"
+      SOVEREIGN_PDA_PG_SECRET: "pda-shared-database-secret"
+      SOVEREIGN_SME_PG_OWN_CLUSTER: "false"
+      SOVEREIGN_SME_PG_HOST: "shared-pg-c-rw.shared-data.svc.cluster.local"
+      SOVEREIGN_SME_PG_SECRET: "sme-database-secret"
+      SOVEREIGN_BCP_TOPOLOGY: "active-hotstandby"
+      SOVEREIGN_REGION_ROLE: "primary"
+      SECONDARY_HR_SUSPEND: "false"
+      SECONDARY_EDGE_SUSPEND: "true"
+      SOVEREIGN_REGIONS_JSON: '[{"cloudRegion":"hw-xx-east-900-a-rtz-prod","controlPlaneSize":"s7n.large.4","provider":"huawei","workerCount":50,"workerSize":"m7n.xlarge.8"},{"cloudRegion":"hw-xx-east-900-b-rtz-prod","controlPlaneSize":"s7n.large.4","provider":"huawei","workerCount":50,"workerSize":"m7n.xlarge.8"}]'
+      SOVEREIGN_CONFIGURED_REGIONS_YAML: '["hw-xx-east-900-a-rtz-prod","hw-xx-east-900-b-rtz-prod"]'
+      OBJECT_STORAGE_BUCKET: "catalyst-ae1r3b3eqk10j5wbg8ul-omani-works-63ccf96f"
+      OBJECT_STORAGE_ENDPOINT: "https://obs.xx-east-900.rfufvl7utheoii7.uhawpvpyte7i6u2.t4xc68v63l4dipe.ufgoaagjlw90265"
+      OBJECT_STORAGE_REGION: "xx-east-900"
+      CLOUD_API_DOMAIN: "rfufvl7utheoii7.uhawpvpyte7i6u2.t4xc68v63l4dipe.ufgoaagjlw90265"
+      CLOUD_AUTH_URL: "https://iam.xx-east-900.rfufvl7utheoii7.uhawpvpyte7i6u2.t4xc68v63l4dipe.ufgoaagjlw90265/v3"
+      CLOUD_REGION: "xx-east-900"
+      CLOUD_API_INSECURE_TLS: "true"
+      CLOUD_INSTALLATION: "m2tskwfdtt4iyf66yh87vsibxa94rwfpv2td8a7nbum86sbi5ulyd83c4wvtid6"
+      CLOUD_STORAGE_DRIVER: "evs.csi.huaweicloud.com"
+      CLOUD_OBJECT_CHECKSUM_ALGORITHM: ""
+      SOVEREIGN_CNPG_STORAGE_CLASS: "evs-ssd"
+      CILIUM_LB_IPAM_CIDRS: "149.128.133.138/32"
+      CILIUM_CLUSTERMESH_PROXY_PORT: "12379"
+      HARBOR_PROXY_MIRROR_ENDPOINT: "http://100.121.171.197:5000"
+      POWERDNS_DNSDIST_EDGE_ONLY: "false"
+      WILDCARD_CERT_ISSUER: "letsencrypt-dns01-staging-own-zone"

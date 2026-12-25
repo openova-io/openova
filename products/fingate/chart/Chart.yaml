@@ -11,8 +11,8 @@ description: |
   portal at fingate-portal.<the Organization's domain> takes developers' requests; a partner comes
   to be only by the bank admin's approval, a commit of the Application's parameters.
 type: application
-version: 0.1.7
-appVersion: "0.1.8"
+version: 0.1.9
+appVersion: "0.1.9"
 annotations:
   # No upstream chart: the workloads run the fingate image of this repo (products/fingate).
   catalyst.openova.io/no-upstream: "true"

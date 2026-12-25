@@ -56,6 +56,79 @@ const (
 	FenceStateReleased FenceState = "Released"
 )
 
+// RollbackPhase is the position of one machine's rollback. The forward path
+// is StoppingTarget, UnfencingSource, Probing, DestroyDecided, Destroying,
+// RolledBack. An unfence or probe the source answered with a failure turns to
+// the undoing path: Undoing-RefencingSource, Undoing-StartingTarget,
+// RollbackFailed. A re-fence the source refused moves to NeedsAPerson, where
+// the re-fence is still tried at the longest delay and a person's answer to
+// the open question (spec.resolve) leads on: source-is-on to Probing,
+// source-is-off to CheckingSourceOff. A source that cannot be reached is no
+// answer: the phase stays and its action is tried again. RolledBack and
+// RollbackFailed are terminal.
+// +kubebuilder:validation:Enum=StoppingTarget;UnfencingSource;Probing;DestroyDecided;Destroying;RolledBack;Undoing-RefencingSource;Undoing-StartingTarget;RollbackFailed;NeedsAPerson;CheckingSourceOff
+type RollbackPhase string
+
+const (
+	// RollbackPhaseStoppingTarget stops the target machine.
+	RollbackPhaseStoppingTarget RollbackPhase = "StoppingTarget"
+	// RollbackPhaseUnfencingSource undoes the fence of the source.
+	RollbackPhaseUnfencingSource RollbackPhase = "UnfencingSource"
+	// RollbackPhaseProbing checks the source answers on its own address.
+	RollbackPhaseProbing RollbackPhase = "Probing"
+	// RollbackPhaseDestroyDecided records that the target may be destroyed.
+	RollbackPhaseDestroyDecided RollbackPhase = "DestroyDecided"
+	// RollbackPhaseDestroying destroys the target machine.
+	RollbackPhaseDestroying RollbackPhase = "Destroying"
+	// RollbackPhaseRolledBack is terminal: the source runs.
+	RollbackPhaseRolledBack RollbackPhase = "RolledBack"
+	// RollbackPhaseUndoingRefencingSource fences the source again.
+	RollbackPhaseUndoingRefencingSource RollbackPhase = "Undoing-RefencingSource"
+	// RollbackPhaseUndoingStartingTarget starts the target again.
+	RollbackPhaseUndoingStartingTarget RollbackPhase = "Undoing-StartingTarget"
+	// RollbackPhaseRollbackFailed is terminal: the target runs again.
+	RollbackPhaseRollbackFailed RollbackPhase = "RollbackFailed"
+	// RollbackPhaseNeedsAPerson holds the target stopped while the source's
+	// state is not known: the re-fence is tried again, and a person decides.
+	RollbackPhaseNeedsAPerson RollbackPhase = "NeedsAPerson"
+	// RollbackPhaseCheckingSourceOff probes the source's address once after a
+	// person answered source-is-off: no answer starts the target again, an
+	// answer refuses the entry and asks a new question in NeedsAPerson.
+	RollbackPhaseCheckingSourceOff RollbackPhase = "CheckingSourceOff"
+)
+
+// RollbackJobOutcome is the outcome of a rollback phase's Job, recorded when
+// first seen.
+// +kubebuilder:validation:Enum=Succeeded;Failed;Lost
+type RollbackJobOutcome string
+
+const (
+	// RollbackJobOutcomeSucceeded means the Job succeeded.
+	RollbackJobOutcomeSucceeded RollbackJobOutcome = "Succeeded"
+	// RollbackJobOutcomeFailed means the source answered and the action failed.
+	RollbackJobOutcomeFailed RollbackJobOutcome = "Failed"
+	// RollbackJobOutcomeLost means no answer: the Job was gone, could not run
+	// or did not reach the source. The phase stays and its Job runs again.
+	RollbackJobOutcomeLost RollbackJobOutcome = "Lost"
+)
+
+// RollbackDecision is a person's decision on a machine whose rollback needs a
+// person.
+// +kubebuilder:validation:Enum=source-is-off;source-is-on
+type RollbackDecision string
+
+const (
+	// RollbackDecisionSourceIsOff: the person says the source is powered off.
+	// One probe of the source's address must get no answer; then the target
+	// runs again and the Migration ends RollbackFailed. An answer refuses the
+	// entry and a new question is asked.
+	RollbackDecisionSourceIsOff RollbackDecision = "source-is-off"
+	// RollbackDecisionSourceIsOn: the person says the source runs. The probe
+	// of the source's address must answer; then the target stays stopped and
+	// is destroyed and the Migration ends RolledBack.
+	RollbackDecisionSourceIsOn RollbackDecision = "source-is-on"
+)
+
 // HookResult is the outcome of one hook run.
 // +kubebuilder:validation:Enum=Passed;Failed;TimedOut
 type HookResult string
@@ -134,6 +207,37 @@ type MigrationSpec struct {
 	// +kubebuilder:default={}
 	// +optional
 	Cancel []string `json:"cancel,omitempty"`
+
+	// Resolve is a person's answer per machine identifier to the question a
+	// rollback in NeedsAPerson asks (status rollback.ask). An entry is taken
+	// only when its ask is the id of the machine's open question; any other
+	// entry (no question open, an older or a future id) is recorded as
+	// refused with the reason and a Warning event, and stays refused whatever
+	// else changes in the spec.
+	// +kubebuilder:validation:MaxProperties=200
+	// +optional
+	Resolve map[string]RollbackResolve `json:"resolve,omitempty"`
+
+	// Wave is the name of a MigrationWave in the same namespace. The wave
+	// adds its window, its limit of machines in flight and its order to the
+	// cutover rules above. Absent: the Migration is in no wave.
+	// +kubebuilder:validation:MaxLength=63
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$`
+	// +optional
+	Wave string `json:"wave,omitempty"`
+}
+
+// RollbackResolve is a person's answer to one question of a rollback.
+type RollbackResolve struct {
+	// Choice is the answer.
+	// +kubebuilder:validation:Required
+	Choice RollbackDecision `json:"choice"`
+
+	// Ask is the id of the question answered, read from the machine's
+	// status rollback.ask.id.
+	// +kubebuilder:validation:Required
+	// +kubebuilder:validation:Minimum=1
+	Ask int64 `json:"ask"`
 }
 
 // MigrationRollback requests a rollback.
@@ -244,6 +348,148 @@ type MachineStatus struct {
 	// Error is the machine's failure, absent when there is none.
 	// +optional
 	Error *MachineError `json:"error,omitempty"`
+
+	// Rollback is the position of the machine's rollback, absent until a
+	// rollback has decided where it starts.
+	// +optional
+	Rollback *MachineRollback `json:"rollback,omitempty"`
+}
+
+// MachineRollback is the position of one machine's rollback. A reconcile reads
+// the phase, does that phase's one action and moves the phase by a status
+// write; the Jobs are effects of the phases and never decide the position.
+type MachineRollback struct {
+	// Phase is the rollback's position.
+	// +optional
+	Phase RollbackPhase `json:"phase,omitempty"`
+
+	// Since is when the rollback entered its phase.
+	// +optional
+	Since *metav1.Time `json:"since,omitempty"`
+
+	// Job is the Job of the current phase, or of the last phase that had one,
+	// with its outcome once seen.
+	// +optional
+	Job *RollbackJob `json:"job,omitempty"`
+
+	// Attempts counts the tries of the current phase that got no answer: the
+	// provider or the source could not be reached, or the Job could not run.
+	// In NeedsAPerson it counts the refences tried again, failed ones too.
+	// +optional
+	Attempts int32 `json:"attempts,omitempty"`
+
+	// LastError is the newest failure of the current phase while it retries.
+	// +optional
+	LastError string `json:"lastError,omitempty"`
+
+	// FailingSince is when the current phase first got no answer.
+	// +optional
+	FailingSince *metav1.Time `json:"failingSince,omitempty"`
+
+	// NextAttemptAt is when the current phase's action is tried again; the
+	// delay doubles with each try, up to ten minutes.
+	// +optional
+	NextAttemptAt *metav1.Time `json:"nextAttemptAt,omitempty"`
+
+	// Generation counts the phases the rollback entered; the Job of a phase
+	// carries it, so a Job of an earlier phase can be told apart.
+	// +optional
+	Generation int32 `json:"generation,omitempty"`
+
+	// MigrationGeneration is the Migration's generation when the rollback
+	// began; the Jobs of the rollback carry it.
+	// +optional
+	MigrationGeneration int64 `json:"migrationGeneration,omitempty"`
+
+	// Ask is the question open while the machine is in NeedsAPerson; each
+	// entry into NeedsAPerson asks a new one with a new id.
+	// +optional
+	Ask *RollbackQuestion `json:"ask,omitempty"`
+
+	// Decision is the person's answer taken for the open question, kept while
+	// the phases it led to run.
+	// +optional
+	Decision *RollbackDecisionRecord `json:"decision,omitempty"`
+
+	// Refused is the last spec.resolve entry for the machine that was not
+	// followed, with the reason: it named no open question, an older or a
+	// future one, or the probe of the source's address contradicted it. It
+	// changes nothing and is cleared when the entry is removed or an entry
+	// that replaced it is taken.
+	// +optional
+	Refused *RollbackDecisionRecord `json:"refused,omitempty"`
+
+	// Message says why the rollback turned to undoing, or what kept it from
+	// ending clean.
+	// +optional
+	Message string `json:"message,omitempty"`
+}
+
+// RollbackQuestion is the question a rollback in NeedsAPerson asks a person.
+type RollbackQuestion struct {
+	// ID names the question; an answer in spec.resolve carries it.
+	// +kubebuilder:validation:Required
+	ID int64 `json:"id"`
+
+	// What is asked.
+	// +optional
+	What string `json:"what,omitempty"`
+
+	// Since is when the question was asked.
+	// +optional
+	Since *metav1.Time `json:"since,omitempty"`
+}
+
+// RollbackDecisionRecord is a person's answer as the controller read it.
+type RollbackDecisionRecord struct {
+	// Choice is the answer.
+	// +kubebuilder:validation:Required
+	Choice RollbackDecision `json:"choice"`
+
+	// Ask is the id of the question the entry named.
+	// +optional
+	Ask int64 `json:"ask,omitempty"`
+
+	// By is who wrote spec.resolve, from the managed fields; an annotation's
+	// name stands beside it, marked not attested.
+	// +optional
+	By string `json:"by,omitempty"`
+
+	// At is when the controller read the entry.
+	// +optional
+	At *metav1.Time `json:"at,omitempty"`
+
+	// Reason says why a refused entry was not followed.
+	// +optional
+	Reason string `json:"reason,omitempty"`
+}
+
+// RollbackJob is the Job a rollback phase started.
+type RollbackJob struct {
+	// Phase is the rollback phase that started the Job.
+	// +optional
+	Phase RollbackPhase `json:"phase,omitempty"`
+
+	// Generation is the rollback's generation when the Job started.
+	// +optional
+	Generation int32 `json:"generation,omitempty"`
+
+	// Name is the Job's name.
+	// +optional
+	Name string `json:"name,omitempty"`
+
+	// StartedAt is when the controller started the Job: while Outcome is
+	// absent, a try runs since then.
+	// +optional
+	StartedAt *metav1.Time `json:"startedAt,omitempty"`
+
+	// Outcome is the Job's outcome, absent until first seen.
+	// +optional
+	Outcome RollbackJobOutcome `json:"outcome,omitempty"`
+
+	// Message describes the outcome.
+	// +optional
+	Message string `json:"message,omitempty"`
 }
 
 // Downtime is the outage of one machine.

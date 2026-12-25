@@ -2,6 +2,7 @@ package release
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +11,7 @@ import (
 	"go/token"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -21,6 +23,7 @@ import (
 
 	sigyaml "sigs.k8s.io/yaml"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
@@ -44,14 +47,201 @@ type fakeCluster struct {
 	objects map[string]bool
 	list    []secretItem
 	created []string
+	// The bring-up part of the region: its name, the run's log of writes and
+	// cloud calls, the clock, when each Secret last changed and its version,
+	// and when the Pods of the reader workload kube-system/routes started.
+	// The region's releases render the bootstrap Secret into kube-system/routes
+	// and Reloader rolls the workload as the Secret changes, unless frozen.
+	name    string
+	log     *[]string
+	clock   *time.Time
+	changed map[string]time.Time
+	rv      map[string]int
+	podsAt  time.Time
+	frozen  bool
+	failPut int // the next writes refused as written by another writer
+	labels  map[string]map[string]string
+	// The region's control-plane nodes, by name, with the mark that says which
+	// key pair the k3s file of their etcd snapshots holds ("" none, as first
+	// boot leaves them). The file follows the seed, as if a step rewrote it on
+	// each node, unless firstBoot leaves the nodes as they are.
+	cpNodes   map[string]string
+	firstBoot bool
+	// refusedAK is an access key the region's cloud controller reports the
+	// cloud refuses, once rolled onto it.
+	refusedAK string
 }
 
 func newCluster() *fakeCluster {
-	f := &fakeCluster{cms: map[string]map[string]string{}, data: map[string]map[string]string{}, objects: map[string]bool{}}
+	f := &fakeCluster{cms: map[string]map[string]string{}, data: map[string]map[string]string{}, objects: map[string]bool{},
+		changed: map[string]time.Time{}, rv: map[string]int{}, log: &[]string{}, labels: map[string]map[string]string{}}
 	for _, p := range parentObjects {
 		f.objects[p] = true
 	}
 	return f
+}
+
+// readersRec is the pivot's record of the bring-up readers of the fixture's
+// pack: one Secret, kube-system/routes, that one Deployment reads.
+const readersRec = `[{"namespace":"kube-system","secret":"routes","fields":{"access_key":"HW_AK","secret_key":"HW_SK"}}]`
+
+func (f *fakeCluster) secretJSON(id string, list bool) []byte {
+	ns, name, _ := strings.Cut(id, "/")
+	d := map[string]string{}
+	for k, v := range f.data[id] {
+		d[k] = base64.StdEncoding.EncodeToString([]byte(v))
+	}
+	obj := map[string]interface{}{"apiVersion": "v1", "kind": "Secret", "data": d, "metadata": map[string]interface{}{"name": name, "namespace": ns, "labels": f.labels[id],
+		"resourceVersion": strconv.Itoa(f.rv[id] + 1), "creationTimestamp": "2026-01-01T00:00:00Z",
+		"managedFields": []interface{}{map[string]interface{}{"time": f.changed[id].UTC().Format(time.RFC3339)}}}}
+	if list {
+		items := []interface{}{}
+		if f.data[id] != nil {
+			items = append(items, obj)
+		}
+		obj = map[string]interface{}{"items": items}
+	}
+	b, _ := json.Marshal(obj)
+	return b
+}
+
+// Get answers the reads of the bring-up stages.
+func (f *fakeCluster) Get(_ context.Context, path string) (int, []byte, error) {
+	p, q, _ := strings.Cut(path, "?")
+	parts := strings.Split(strings.Trim(p, "/"), "/")
+	switch {
+	case len(parts) == 6 && parts[4] == "secrets":
+		if f.data[parts[3]+"/"+parts[5]] == nil {
+			return http.StatusNotFound, []byte(`{"message":"not found"}`), nil
+		}
+		return http.StatusOK, f.secretJSON(parts[3]+"/"+parts[5], false), nil
+	case len(parts) == 5 && parts[4] == "secrets":
+		v, _ := url.ParseQuery(q)
+		return http.StatusOK, f.secretJSON(parts[3]+"/"+strings.TrimPrefix(v.Get("fieldSelector"), "metadata.name="), true), nil
+	case path == "/apis/apps/v1/namespaces/kube-system/deployments":
+		return http.StatusOK, []byte(`{"items":[{"metadata":{"name":"routes","generation":1},"spec":{"replicas":1,"selector":{"matchLabels":{"app":"routes"}},` +
+			`"template":{"spec":{"containers":[{"envFrom":[{"secretRef":{"name":"routes"}}]}]}}},` +
+			`"status":{"observedGeneration":1,"replicas":1,"updatedReplicas":1,"availableReplicas":1}}]}`), nil
+	case len(parts) == 6 && parts[4] == "configmaps":
+		if f.cms[parts[3]+"/"+parts[5]] == nil {
+			return http.StatusNotFound, nil, nil
+		}
+		b, _ := json.Marshal(map[string]interface{}{"data": f.cms[parts[3]+"/"+parts[5]]})
+		return http.StatusOK, b, nil
+	case path == "/api/v1/namespaces/kube-system/pods?labelSelector=app%3Droutes":
+		return http.StatusOK, []byte(`{"items":[{"metadata":{"name":"routes-1","creationTimestamp":"` + f.podsAt.UTC().Format(time.RFC3339) + `"}}]}`), nil
+	case path == "/api/v1/nodes?labelSelector=node-role.kubernetes.io%2Fcontrol-plane%3Dtrue":
+		items := []interface{}{}
+		for name, mark := range f.cpNodes {
+			meta := map[string]interface{}{"name": name}
+			if mark != "" {
+				meta["annotations"] = map[string]string{"catalyst.openova.io/etcd-snapshot-key": mark}
+			}
+			items = append(items, map[string]interface{}{"metadata": meta})
+		}
+		b, _ := json.Marshal(map[string]interface{}{"items": items})
+		return http.StatusOK, b, nil
+	case len(parts) == 6 && parts[0] == "apis":
+		return http.StatusOK, []byte(`{"items":[]}`), nil
+	}
+	return http.StatusNotFound, []byte(`{"message":"no such path in the fake"}`), nil
+}
+
+// Put replaces a Secret, refusing a stale version; a change of the bootstrap
+// Secret is rendered and rolled at once unless the region is frozen.
+func (f *fakeCluster) Put(_ context.Context, path string, body []byte) (int, []byte, error) {
+	parts := strings.Split(strings.Trim(path, "/"), "/")
+	id := parts[3] + "/" + parts[5]
+	var o struct {
+		Metadata struct {
+			ResourceVersion string
+			Labels          map[string]string
+		}
+		Data map[string][]byte
+	}
+	if err := json.Unmarshal(body, &o); err != nil || len(parts) != 6 || parts[4] != "secrets" {
+		return http.StatusBadRequest, nil, nil
+	}
+	if f.failPut > 0 {
+		f.failPut--
+		return http.StatusConflict, []byte(`{"message":"the object has been modified"}`), nil
+	}
+	if o.Metadata.ResourceVersion != strconv.Itoa(f.rv[id]+1) {
+		return http.StatusConflict, []byte(`{"message":"the object has been modified"}`), nil
+	}
+	f.rv[id]++
+	f.labels[id] = o.Metadata.Labels
+	f.data[id] = map[string]string{}
+	for k, v := range o.Data {
+		f.data[id][k] = string(v)
+	}
+	f.changed[id] = *f.clock
+	*f.log = append(*f.log, f.name+" update "+id)
+	if id == seedPath && !f.frozen {
+		f.renderStorage()
+	}
+	if id == bootPath && !f.frozen {
+		f.data["kube-system/routes"] = map[string]string{"HW_AK": f.data[id]["huawei-ak"], "HW_SK": f.data[id]["huawei-sk"]}
+		f.changed["kube-system/routes"] = *f.clock
+		f.podsAt = f.clock.Add(time.Second)
+		// The rolled controller calls the cloud and reports the outcome.
+		report := map[string]string{"reconciledAt": f.podsAt.Add(time.Second).UTC().Format(time.RFC3339), "error": ""}
+		if f.refusedAK == f.data[id]["huawei-ak"] {
+			report["error"] = `update members: status 401: {"error_code":"APIGW.0301"}`
+		}
+		b, _ := json.Marshal(report)
+		f.cms["kube-system/cc-status"] = map[string]string{"gateway": string(b)}
+	}
+	return http.StatusOK, body, nil
+}
+
+const (
+	seedPath    = "flux-system/bootstrap-seed"
+	storagePath = "flux-system/object-storage"
+	veleroPath  = "velero/velero-objectstorage-credentials"
+)
+
+// regionsFix is SOVEREIGN_REGIONS_JSON of the regions r1, of huawei, and r2.
+func regionsFix(peer string) string {
+	return `[{"cloudRegion":"r1","provider":"huawei"},{"cloudRegion":"r2","provider":"` + peer + `"}]`
+}
+
+// setSeed puts a key pair of the object storage into the seed, as first boot
+// does, and renderStorage is Flux rendering it into object-storage, the
+// registry's and the backup's release that one into their own Secrets, and the
+// reflector its two copies.
+func (f *fakeCluster) setSeed(ak, sk string) {
+	b := func(s string) string { return base64.StdEncoding.EncodeToString([]byte(s)) }
+	f.data[seedPath] = map[string]string{"OBJECT_STORAGE_ACCESS_KEY": b(ak), "OBJECT_STORAGE_SECRET_KEY": b(sk)}
+	f.renderStorage()
+}
+
+func (f *fakeCluster) renderStorage() {
+	d := func(k string) string {
+		b, _ := base64.StdEncoding.DecodeString(f.data[seedPath][k])
+		return string(b)
+	}
+	ak, sk := d("OBJECT_STORAGE_ACCESS_KEY"), d("OBJECT_STORAGE_SECRET_KEY")
+	if !f.firstBoot {
+		f.cpNodes = map[string]string{f.name + "-cp1": bringup.Fingerprint(map[string]string{bringup.StorageAccessKey: ak, bringup.StorageSecretKey: sk})}
+	}
+	f.data[storagePath] = map[string]string{"s3-access-key": ak, "s3-secret-key": sk}
+	f.data["harbor/harbor-objectstorage-credentials"] = map[string]string{"REGISTRY_STORAGE_S3_ACCESSKEY": ak, "REGISTRY_STORAGE_S3_SECRETKEY": sk}
+	f.data["crossplane-system/object-storage"], f.data["openbao/object-storage"] = f.data[storagePath], f.data[storagePath]
+	f.data[veleroPath] = map[string]string{"cloud": "[default]\naws_access_key_id=" + ak + "\naws_secret_access_key=" + sk + "\n"}
+}
+
+// driversOn names the key the region's reader runs on: own when the rendered
+// Secret holds the own key and its Pods started after it changed.
+func (f *fakeCluster) driversOn() string {
+	r := f.data["kube-system/routes"]
+	switch {
+	case r["HW_AK"] == "own-ak" && r["HW_SK"] == "own-sk" && !f.podsAt.Before(f.changed["kube-system/routes"]):
+		return "own"
+	case r["HW_AK"] == "own-ak":
+		return "own key rendered, Pods not rolled"
+	}
+	return "boot"
 }
 
 func (f *fakeCluster) configMap(_ context.Context, ns, name string) (map[string]string, error) {
@@ -148,10 +338,18 @@ type fakeIdentity struct {
 	probes   []map[string]string
 	revoked  bool
 	accepted bool
+	// log and drivers write each call into the run's log with the key the
+	// bring-up drivers of every region run on at that moment.
+	log     *[]string
+	drivers func() string
+	refuse  map[string]bool // access keys the cloud never accepts
 }
 
 func (f *fakeIdentity) run(_ context.Context, _ string, _ []string, stdin []byte, args ...string) ([]byte, []byte, int, error) {
 	f.calls = append(f.calls, args[0])
+	if f.log != nil {
+		*f.log = append(*f.log, args[0]+" ("+f.drivers()+")")
+	}
 	switch args[0] {
 	case "revoke":
 		var in struct{ KeyID string }
@@ -166,7 +364,10 @@ func (f *fakeIdentity) run(_ context.Context, _ string, _ []string, stdin []byte
 			return nil, []byte("bad input"), 1, nil
 		}
 		f.probes = append(f.probes, in.Credentials)
-		if f.accepted || !f.revoked {
+		// The cloud rejects a key it never had (refuse) and, once revoked or
+		// deleted, the bootstrap key; it accepts every other key.
+		boot := in.Credentials["access_key"] == "boot-ak" || in.Credentials["hcloud_token"] == "boot-tok"
+		if !f.refuse[in.Credentials["access_key"]] && (f.accepted || !f.revoked || !boot) {
 			return []byte(`{"accepted":true}`), nil, 0, nil
 		}
 		return []byte(`{"accepted":false}`), nil, 3, nil
@@ -185,6 +386,7 @@ type fixture struct {
 	d         deps
 	git       *fake.Writer // the regions repository in the Sovereign's Gitea
 	gitCalls  int
+	log       *[]string // the bring-up writes and the cloud calls, in order
 }
 
 const (
@@ -246,10 +448,27 @@ func newFixture(t *testing.T, mode string) *fixture {
 	t.Cleanup(srv.Close)
 	f.own.cms["flux-system/sovereign-variables"] = map[string]string{"PROVIDER": "huawei", "SOVEREIGN_DEPLOYMENT_ID": "dep-1",
 		"CLOUD_CREDENTIAL_MODE": mode, "ORIGIN_PARENT_API_URL": srv.URL, "SOVEREIGN_REGION_CANONICAL_LABEL": "r1",
-		"SOVEREIGN_FQDN": "t1.omani.works"}
+		"SOVEREIGN_FQDN": "t1.omani.works", "SOVEREIGN_REGIONS_JSON": regionsFix("huawei")}
 	f.own.cms["flux-system/sovereign-release"] = map[string]string{"GITOPS_REVISION": "main"}
 	f.own.cms[statusKey] = map[string]string{"pivot.stateSerial": "3", "pivot.stateLineage": "lin-1", "pivot.plan-gate": "done",
-		pivot.KeyBootstrapSecretKeys: huaweiKeys, pivot.KeyBootstrapUnits: `["provisioner-access"]`}
+		pivot.KeyBootstrapSecretKeys: huaweiKeys, pivot.KeyBootstrapUnits: `["provisioner-access"]`, pivot.KeyBringUpReaders: readersRec,
+		pivot.KeyObjectStorageFields: `{"access-key":"access_key","secret-key":"secret_key"}`}
+	// Both regions: the bootstrap Secret with the bootstrap key, the reader
+	// rendered from it, its Pods started an hour before; one log, one clock.
+	clock := time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC)
+	log := []string{}
+	f.log = &log
+	f.own.name, f.peer.name = "r1", "r2"
+	for _, c := range []*fakeCluster{f.own, f.peer} {
+		c.log, c.clock = f.log, &clock
+		c.data[bootPath] = map[string]string{"huawei-ak": "boot-ak", "huawei-sk": "boot-sk", "huawei-project-id": "p-1"}
+		c.data["kube-system/routes"] = map[string]string{"HW_AK": "boot-ak", "HW_SK": "boot-sk"}
+		c.setSeed("boot-ak", "boot-sk")
+		c.changed[bootPath], c.changed["kube-system/routes"] = clock.Add(-2*time.Hour), clock.Add(-2*time.Hour)
+		c.podsAt = clock.Add(-time.Hour)
+	}
+	f.identity.log = f.log
+	f.identity.drivers = func() string { return "r1 " + f.own.driversOn() + ", r2 " + f.peer.driversOn() }
 	f.git = fake.New()
 	t.Cleanup(f.git.Close)
 	f.git.Put(gitwrite.Repo{Owner: "openova", Name: "sovereign-regions"}, inputsPath, inputsDoc(unitVars))
@@ -262,7 +481,7 @@ func newFixture(t *testing.T, mode string) *fixture {
 		custodyPath:                        {"deploymentId": "dep-1", "releaseToken": "rel-tok"},
 	}}
 	f.cfg = config{statusNS: "catalyst", statusName: "self-sovereign-cutover-status", workdir: t.TempDir(),
-		bootSecret: bootPath, keyIDField: "access_key", repo: regionsRepo}
+		bootSecret: bootPath, keyIDField: "access_key", repo: regionsRepo, propagateDeadline: 10 * time.Minute, propagateInterval: 30 * time.Second}
 	f.d = deps{
 		git: func(_ context.Context, fqdn string) (gitwrite.Writer, string, error) {
 			f.gitCalls++
@@ -278,8 +497,11 @@ func newFixture(t *testing.T, mode string) *fixture {
 		login:    func(context.Context) (store, string, error) { return f.store, "bao-token", nil },
 		identity: f.identity,
 		http:     srv.Client(),
-		now:      func() time.Time { return time.Date(2026, 12, 17, 10, 0, 0, 0, time.UTC) },
-		sleep:    func(context.Context, time.Duration) error { return nil },
+		now:      func() time.Time { return *f.own.clock },
+		sleep: func(_ context.Context, d time.Duration) error {
+			*f.own.clock = f.own.clock.Add(d)
+			return nil
+		},
 	}
 	return f
 }
@@ -337,12 +559,16 @@ func TestReleaseRunsEveryStepInOrder(t *testing.T) {
 	if len(ev) != 4 || f.calls != 1 {
 		t.Fatalf("evidence %q, parent calls %d", ev, f.calls)
 	}
-	// revoke-old, verify-old-dead, then custody-proof's own probe, each with
-	// the bootstrap key read under the pack's keys.
-	if got := strings.Join(f.identity.calls, ","); got != "revoke,probe,probe" {
+	// The probe of the own key before any bring-up write, then revoke-old,
+	// verify-old-dead and custody-proof's own probe, each with the bootstrap
+	// key read under the pack's keys.
+	if got := strings.Join(f.identity.calls, ","); got != "probe,revoke,probe,probe" {
 		t.Fatalf("provider-identity calls %s", got)
 	}
-	for _, p := range f.identity.probes {
+	if !reflect.DeepEqual(f.identity.probes[0], map[string]string{"access_key": "own-ak", "secret_key": "own-sk"}) {
+		t.Fatalf("the first probe is of %v, not the own key", f.identity.probes[0])
+	}
+	for _, p := range f.identity.probes[1:] {
 		if !reflect.DeepEqual(p, map[string]string{"access_key": "boot-ak", "secret_key": "boot-sk"}) {
 			t.Fatalf("probe key %v", p)
 		}
@@ -652,16 +878,21 @@ func TestBootKeyReadThroughThePivotsMapping(t *testing.T) {
 	f := newFixture(t, "supplied")
 	f.own.cms["flux-system/sovereign-variables"]["PROVIDER"] = "hetzner"
 	f.status()[pivot.KeyBootstrapSecretKeys] = `{"hcloud_token":"hcloud-token"}`
+	f.status()[pivot.KeyBringUpReaders] = "[]"
 	f.own.data[bootPath] = map[string]string{"hcloud-token": "boot-tok"}
+	f.peer.data[bootPath] = map[string]string{"hcloud-token": "boot-tok"}
 	f.identity.revoked = true
 	if _, err := run(ctx, f.cfg, f.d); err != nil {
 		t.Fatalf("hetzner: %v", err)
 	}
 	// Mode supplied revokes nothing itself: the owner did, the probe proves it.
-	if got := strings.Join(f.identity.calls, ","); got != "probe,probe" || len(f.identity.probes) != 2 {
+	if got := strings.Join(f.identity.calls, ","); got != "probe,probe,probe" || len(f.identity.probes) != 3 {
 		t.Fatalf("hetzner provider-identity calls %q, probes %v", got, f.identity.probes)
 	}
-	for _, p := range f.identity.probes {
+	if !reflect.DeepEqual(f.identity.probes[0], map[string]string{"hcloud_token": "own-tok"}) {
+		t.Fatalf("hetzner: the first probe is of %v, not the own key", f.identity.probes[0])
+	}
+	for _, p := range f.identity.probes[1:] {
 		if !reflect.DeepEqual(p, map[string]string{"hcloud_token": "boot-tok"}) {
 			t.Fatalf("hetzner probe key %v", p)
 		}

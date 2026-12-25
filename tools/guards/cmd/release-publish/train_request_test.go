@@ -27,7 +27,7 @@ var trainPairs = map[string]string{
 var trainOn = []string{"KEYCLOAK_OPEN_BANKING", "MODEL_PLANE_EMBEDDINGS", "MODEL_PLANE_TRANSCRIPTION"}
 
 // trainFaults judges TRAIN_CAPABILITIES (caps) and TRAIN_PROVISION_REQUEST (request) of
-// release-train.yaml: one line per broken rule, headed by its name. closed is the closed list of
+// release-flight.yaml: one line per broken rule, headed by its name. closed is the closed list of
 // needs of scripts/acceptance-gate.py (a record that declares another value is refused); settable
 // is the list of kit keys a create request may set (the API refuses another key, after the wipe).
 func trainFaults(caps, request string, closed, settable []string) []string {
@@ -119,7 +119,7 @@ func TestTrainFaults(t *testing.T) {
 	}
 }
 
-// TestTheTrainSwitchesTranscriptionOn holds the env of release-train.yaml to trainFaults (the train
+// TestTheTrainSwitchesTranscriptionOn holds the env of release-flight.yaml to trainFaults (the flight
 // switches transcription, the AI hub's embeddings and the open-banking profile of Keycloak on),
 // against the closed list of scripts/acceptance-gate.py and docs/contracts/c5-kit-keys-settable.txt.
 func TestTheTrainSwitchesTranscriptionOn(t *testing.T) {
@@ -143,10 +143,10 @@ func TestTheTrainSwitchesTranscriptionOn(t *testing.T) {
 			settable = append(settable, l)
 		}
 	}
-	env, _ := workflow(t, "release-train.yaml")["env"].(yamlMap)
+	env, _ := workflow(t, "release-flight.yaml")["env"].(yamlMap)
 	caps, _ := env["TRAIN_CAPABILITIES"].(string)
 	request, _ := env["TRAIN_PROVISION_REQUEST"].(string)
 	for _, f := range trainFaults(caps, request, closed, settable) {
-		t.Errorf("release-train.yaml: %s", f)
+		t.Errorf("release-flight.yaml: %s", f)
 	}
 }

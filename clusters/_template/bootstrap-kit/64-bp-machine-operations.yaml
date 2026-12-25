@@ -75,7 +75,7 @@ spec:
   chart:
     spec:
       chart: bp-machine-operations
-      version: 0.1.12
+      version: 0.1.14
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -101,10 +101,12 @@ spec:
       valuesKey: values.yaml
       optional: true
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     enabled: true
-    image: ghcr.io/openova-io/openova/catalyst-api:8ec7d5a
+    image: ghcr.io/openova-io/openova/catalyst-api:d258b2d
     runner:
-      image: ghcr.io/openova-io/openova/machine-runner:03d25cc@sha256:424bbd191d547a558f27ac3ff8d9e7f2d81d4b0c550d7e3506b869bc68c7625e
+      image: ghcr.io/openova-io/openova/machine-runner:3bb3914@sha256:ea9e3e52d953874f044d7dd1fce6189d5499a981921a3ae5a52d081d5f26bb11
     evidence:
       endpoint: http://seaweedfs-s3.seaweedfs.svc.cluster.local:8333
       region: us-east-1

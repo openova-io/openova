@@ -260,10 +260,14 @@ dnsRecords:
 # Its image is not the server's: the server image has no curl. curl 8.10.1
 # is the image the other charts of this repository use for the same kind of
 # Job; the digest is its image index on Docker Hub. `global.imageRegistry`
-# replaces `registry` for both images. The deadline is long enough for the
-# certificate of the submission host to be issued, since the server pod
-# starts only when it is (templates/statefulset.yaml); the release never
-# waits for the Job.
+# replaces `registry` for both images. The server pod starts only when the
+# certificate of the submission host is issued (templates/statefulset.yaml),
+# and on a first boot the issuer comes with a later slot of the bootstrap kit
+# than this release: about 50 minutes, more when an order is retried. The
+# deadline is therefore 6 hours, and the retries (one run waits 5 to 7
+# minutes for the server) outlast it, so the deadline is the one bound. A Job
+# that failed is never run again under the same name. The release never waits
+# for the Job.
 setupJob:
   enabled: true
   image:
@@ -272,8 +276,8 @@ setupJob:
     tag: "8.10.1"
     digest: "sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b"
     pullPolicy: IfNotPresent
-  activeDeadlineSeconds: 1800
-  backoffLimit: 6
+  activeDeadlineSeconds: 21600
+  backoffLimit: 72
   resources:
     requests:
       cpu: 10m

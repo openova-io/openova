@@ -378,7 +378,7 @@ echo
 echo "[flux-source-host-lint] allowSources — one named object, reported, never a host"
 
 # 20. The default render passes the default entry to the lint.
-if grep -A1 -F -- '- name: FLUX_SOURCE_ALLOW_OBJECTS' "${TMP}/render.yaml" | grep -q -F 'value: "gitrepositories/flux-system/local-path-provisioner"'; then
+if grep -A1 -F -- '- name: FLUX_SOURCE_ALLOW_OBJECTS' "${TMP}/render.yaml" | grep -F 'value: "gitrepositories/flux-system/local-path-provisioner"' >/dev/null; then
   pass "the render sets FLUX_SOURCE_ALLOW_OBJECTS to the local-path provisioner source"
 else
   fail "the render does not pass allowSources to the lint as FLUX_SOURCE_ALLOW_OBJECTS"
@@ -417,7 +417,8 @@ expect "the declared namespace and name of another kind" FAIL "${got}"
 # lint must report exactly those two until the closure-copy story moves them:
 #   - OCIRepository flux-system/catalog: cloud-init applies it once with the
 #     create-time REGISTRY_HOST (infra/providers/_shared/cloudinit-control-
-#     plane.tftpl, block FLUXBOOTSTRAP), so no substitution ever changes it;
+#     plane.tftpl, file /var/lib/catalyst/flux-bootstrap.yaml), so no
+#     substitution ever changes it;
 #   - HelmRepository vcluster-system/loft: slot 60 renders it at
 #     https://charts.loft.sh, a literal.
 # Neither is a declared exception. The graph is DERIVED, never listed here: the
@@ -524,10 +525,15 @@ graph() {
   url="${url//'${variables["REGISTRY_SCHEME"]}'/https}"
   url="${url//'${variables["REGISTRY_HOST"]}'/${host}}"
   url="${url//'${variables["REGISTRY_PATH_RELEASE"]}'/${rel}}"
-  sed -n '/<<FLUXBOOTSTRAP$/,/^FLUXBOOTSTRAP/p' "${tftpl}" | sed -n '/^      apiVersion: source.toolkit.fluxcd.io\/v1$/,/^      ---$/p' |
+  # The document is the write_files entry /var/lib/catalyst/flux-bootstrap.yaml,
+  # written plain (SOV-153): it runs to the next entry or the next top-level key.
+  sed -n -E '/^  - path: \/var\/lib\/catalyst\/flux-bootstrap\.yaml$/,/^(  - path: |[a-z_]+:)/p' "${tftpl}" |
+    sed -n '/^      apiVersion: source.toolkit.fluxcd.io\/v1$/,/^      ---$/p' |
     sed -E -e '/^%/d' -e '/^      ---$/d' -e 's/^      //' -e "s#^  url: oci://.*#  url: oci://${url#https://}#" \
       -e '/^  insecure: true$/d' -e 's#^(    tag: ).*#\1"RELEASE_VERSION"#' >"${G}/catalog.yaml"
   case "${url}" in https://*/*) ;; *) echo "  cannot derive the catalogue url from ${tftpl} [${url}]"; return 1 ;; esac
+  [ "$(yq -N 'select(.kind == "OCIRepository") | .metadata.namespace + "/" + .metadata.name' "${G}/catalog.yaml")" = "flux-system/catalog" ] ||
+    { echo "  cannot extract the OCIRepository flux-system/catalog from the write_files entry /var/lib/catalyst/flux-bootstrap.yaml of ${tftpl}"; return 1; }
   { echo "---"; cat "${G}/catalog.yaml"; } >>"${out}"
 }
 

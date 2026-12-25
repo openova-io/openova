@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-dragonfly
 spec:
-  version: 0.1.7
+  version: 0.1.8
   card:
     title: Dragonfly
     description: >-
@@ -19,7 +19,7 @@ spec:
     docs: https://d7y.io/docs/
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   configSchema:
     type: object
     properties:

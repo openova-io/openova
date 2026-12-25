@@ -94,6 +94,37 @@ spec:
                 x-kubernetes-validations:
                 - message: spec.rehearsal is immutable
                   rule: self == oldSelf
+              resolve:
+                additionalProperties:
+                  description: RollbackResolve is a person's answer to one question
+                    of a rollback.
+                  properties:
+                    ask:
+                      description: |-
+                        Ask is the id of the question answered, read from the machine's
+                        status rollback.ask.id.
+                      format: int64
+                      minimum: 1
+                      type: integer
+                    choice:
+                      description: Choice is the answer.
+                      enum:
+                      - source-is-off
+                      - source-is-on
+                      type: string
+                  required:
+                  - ask
+                  - choice
+                  type: object
+                description: |-
+                  Resolve is a person's answer per machine identifier to the question a
+                  rollback in NeedsAPerson asks (status rollback.ask). An entry is taken
+                  only when its ask is the id of the machine's open question; any other
+                  entry (no question open, an older or a future id) is recorded as
+                  refused with the reason and a Warning event, and stays refused whatever
+                  else changes in the spec.
+                maxProperties: 200
+                type: object
               rollback:
                 description: Rollback requests a rollback.
                 properties:
@@ -122,6 +153,14 @@ spec:
                 maxItems: 200
                 minItems: 1
                 type: array
+              wave:
+                description: |-
+                  Wave is the name of a MigrationWave in the same namespace. The wave
+                  adds its window, its limit of machines in flight and its order to the
+                  cutover rules above. Absent: the Migration is in no wave.
+                maxLength: 63
+                pattern: ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$
+                type: string
             required:
             - plan
             type: object
@@ -423,6 +462,204 @@ spec:
                           type: string
                         mac:
                           description: MAC is the port's hardware address.
+                          type: string
+                      type: object
+                    rollback:
+                      description: |-
+                        Rollback is the position of the machine's rollback, absent until a
+                        rollback has decided where it starts.
+                      properties:
+                        ask:
+                          description: |-
+                            Ask is the question open while the machine is in NeedsAPerson; each
+                            entry into NeedsAPerson asks a new one with a new id.
+                          properties:
+                            id:
+                              description: ID names the question; an answer in spec.resolve
+                                carries it.
+                              format: int64
+                              type: integer
+                            since:
+                              description: Since is when the question was asked.
+                              format: date-time
+                              type: string
+                            what:
+                              description: What is asked.
+                              type: string
+                          required:
+                          - id
+                          type: object
+                        attempts:
+                          description: |-
+                            Attempts counts the tries of the current phase that got no answer: the
+                            provider or the source could not be reached, or the Job could not run.
+                            In NeedsAPerson it counts the refences tried again, failed ones too.
+                          format: int32
+                          type: integer
+                        decision:
+                          description: |-
+                            Decision is the person's answer taken for the open question, kept while
+                            the phases it led to run.
+                          properties:
+                            ask:
+                              description: Ask is the id of the question the entry
+                                named.
+                              format: int64
+                              type: integer
+                            at:
+                              description: At is when the controller read the entry.
+                              format: date-time
+                              type: string
+                            by:
+                              description: |-
+                                By is who wrote spec.resolve, from the managed fields; an annotation's
+                                name stands beside it, marked not attested.
+                              type: string
+                            choice:
+                              description: Choice is the answer.
+                              enum:
+                              - source-is-off
+                              - source-is-on
+                              type: string
+                            reason:
+                              description: Reason says why a refused entry was not
+                                followed.
+                              type: string
+                          required:
+                          - choice
+                          type: object
+                        failingSince:
+                          description: FailingSince is when the current phase first
+                            got no answer.
+                          format: date-time
+                          type: string
+                        generation:
+                          description: |-
+                            Generation counts the phases the rollback entered; the Job of a phase
+                            carries it, so a Job of an earlier phase can be told apart.
+                          format: int32
+                          type: integer
+                        job:
+                          description: |-
+                            Job is the Job of the current phase, or of the last phase that had one,
+                            with its outcome once seen.
+                          properties:
+                            generation:
+                              description: Generation is the rollback's generation
+                                when the Job started.
+                              format: int32
+                              type: integer
+                            message:
+                              description: Message describes the outcome.
+                              type: string
+                            name:
+                              description: Name is the Job's name.
+                              type: string
+                            outcome:
+                              description: Outcome is the Job's outcome, absent until
+                                first seen.
+                              enum:
+                              - Succeeded
+                              - Failed
+                              - Lost
+                              type: string
+                            phase:
+                              description: Phase is the rollback phase that started
+                                the Job.
+                              enum:
+                              - StoppingTarget
+                              - UnfencingSource
+                              - Probing
+                              - DestroyDecided
+                              - Destroying
+                              - RolledBack
+                              - Undoing-RefencingSource
+                              - Undoing-StartingTarget
+                              - RollbackFailed
+                              - NeedsAPerson
+                              - CheckingSourceOff
+                              type: string
+                            startedAt:
+                              description: |-
+                                StartedAt is when the controller started the Job: while Outcome is
+                                absent, a try runs since then.
+                              format: date-time
+                              type: string
+                          type: object
+                        lastError:
+                          description: LastError is the newest failure of the current
+                            phase while it retries.
+                          type: string
+                        message:
+                          description: |-
+                            Message says why the rollback turned to undoing, or what kept it from
+                            ending clean.
+                          type: string
+                        migrationGeneration:
+                          description: |-
+                            MigrationGeneration is the Migration's generation when the rollback
+                            began; the Jobs of the rollback carry it.
+                          format: int64
+                          type: integer
+                        nextAttemptAt:
+                          description: |-
+                            NextAttemptAt is when the current phase's action is tried again; the
+                            delay doubles with each try, up to ten minutes.
+                          format: date-time
+                          type: string
+                        phase:
+                          description: Phase is the rollback's position.
+                          enum:
+                          - StoppingTarget
+                          - UnfencingSource
+                          - Probing
+                          - DestroyDecided
+                          - Destroying
+                          - RolledBack
+                          - Undoing-RefencingSource
+                          - Undoing-StartingTarget
+                          - RollbackFailed
+                          - NeedsAPerson
+                          - CheckingSourceOff
+                          type: string
+                        refused:
+                          description: |-
+                            Refused is the last spec.resolve entry for the machine that was not
+                            followed, with the reason: it named no open question, an older or a
+                            future one, or the probe of the source's address contradicted it. It
+                            changes nothing and is cleared when the entry is removed or an entry
+                            that replaced it is taken.
+                          properties:
+                            ask:
+                              description: Ask is the id of the question the entry
+                                named.
+                              format: int64
+                              type: integer
+                            at:
+                              description: At is when the controller read the entry.
+                              format: date-time
+                              type: string
+                            by:
+                              description: |-
+                                By is who wrote spec.resolve, from the managed fields; an annotation's
+                                name stands beside it, marked not attested.
+                              type: string
+                            choice:
+                              description: Choice is the answer.
+                              enum:
+                              - source-is-off
+                              - source-is-on
+                              type: string
+                            reason:
+                              description: Reason says why a refused entry was not
+                                followed.
+                              type: string
+                          required:
+                          - choice
+                          type: object
+                        since:
+                          description: Since is when the rollback entered its phase.
+                          format: date-time
                           type: string
                       type: object
                     serverId:

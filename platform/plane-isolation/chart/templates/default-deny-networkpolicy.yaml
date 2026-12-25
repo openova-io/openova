@@ -72,9 +72,18 @@ spec:
     {{- /* SEC-259: the namespaces that carry a label (key, one of values),
            created at run time, on the listed TCP ports only. A missing part
            fails the render: an empty value list or port list would admit
-           nothing the entry meant, or everything. */}}
+           nothing the entry meant, or everything. SEC-330: an entry may
+           instead give its ports per OpenBao listener stage
+           (portsByListenerStage), picked by global.openbaoListenerStage,
+           "" meaning tls; an unknown stage fails the render. */}}
     {{- with .allowIngressFromLabelledNamespaces }}
-    {{- if not (and .key .values .ports) }}{{ fail (printf "components[%s].allowIngressFromLabelledNamespaces needs key, values and ports" $ns) }}{{ end }}
+    {{- $ports := .ports }}
+    {{- with .portsByListenerStage }}
+    {{- $stage := (($.Values.global | default dict).openbaoListenerStage | default "tls") }}
+    {{- if not (hasKey . $stage) }}{{ fail (printf "components[%s].allowIngressFromLabelledNamespaces has no ports for listener stage %q" $ns $stage) }}{{ end }}
+    {{- $ports = index . $stage }}
+    {{- end }}
+    {{- if not (and .key .values $ports) }}{{ fail (printf "components[%s].allowIngressFromLabelledNamespaces needs key, values and ports" $ns) }}{{ end }}
     - from:
         - namespaceSelector:
             matchExpressions:
@@ -85,7 +94,7 @@ spec:
                   - {{ . | quote }}
                   {{- end }}
       ports:
-        {{- range .ports }}
+        {{- range $ports }}
         - port: {{ . }}
           protocol: TCP
         {{- end }}

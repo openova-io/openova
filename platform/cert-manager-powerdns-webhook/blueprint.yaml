@@ -3,14 +3,14 @@ kind: Blueprint
 metadata:
   name: bp-cert-manager-powerdns-webhook
 spec:
-  version: 1.1.6
+  version: 1.1.8
   card:
     title: cert-manager PowerDNS Webhook
     summary: ACME DNS-01 solver webhook that lets cert-manager satisfy Let's Encrypt DNS-01 challenges against the Sovereign's own PowerDNS authoritative zones.
     icon: cert-manager.svg
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-cert-manager-powerdns-webhook
   outputs:

@@ -132,7 +132,8 @@
                 "controlPlane": {"$ref": "#/$defs/floor"},
                 "worker": {"$ref": "#/$defs/floor"}
               }
-            }
+            },
+            "nodeRegionLabels": {"type": "array", "items": {"type": "string", "minLength": 1}, "description": "Node labels this cloud sets with the node's region, read after the two standard topology labels when a node carries neither. Reader: the API's node listing (handler k8s.go, CLD-212)."}
           }
         },
         "storage": {
@@ -201,7 +202,18 @@
           "additionalProperties": false,
           "required": ["userDataLimitBytes"],
           "properties": {
-            "userDataLimitBytes": {"type": "integer", "minimum": 0, "description": "0: no limit. Reader: scripts/cloudinit-size-check.sh (CLD-132)."}
+            "userDataLimitBytes": {"type": "integer", "minimum": 0, "description": "0: no limit. Reader: scripts/cloudinit-size-check.sh (CLD-132)."},
+      "controlPlaneNeedsNodeContent": {"type": "boolean", "description": "true: the pack's control plane boots only from the machine image of the parent's pinned node content (the image form of first boot); the parent's admission refuses a request with a control plane on this pack while CATALYST_NODE_CONTENT_DIGEST and CATALYST_NODE_CONTENT_VERSION are not both set. Absent: false. Reader: products/catalyst/bootstrap/api/internal/provisioner/node_content_admission.go."}
+          }
+        },
+        "naming": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["resourceNamePrefix", "tagKeyPrefix"],
+          "description": "Installation field. What the pack writes into the names, the tag keys and the node label keys it gives the cloud. Absent: the pack's own words. Reader: infra/providers/aws/main.tf and infra/providers/aws/day2/nodepool/main.tf.",
+          "properties": {
+            "resourceNamePrefix": {"type": "string", "pattern": "^[a-z][a-z0-9]{0,7}$", "description": "First word of every resource name, and the directory below /var/lib a machine keeps its marks in."},
+            "tagKeyPrefix": {"type": "string", "maxLength": 19, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$", "description": "Prefix of every tag key and node label key, before the slash: a DNS subdomain."}
           }
         },
         "capabilities": {

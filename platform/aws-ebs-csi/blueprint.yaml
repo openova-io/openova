@@ -1,0 +1,66 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-aws-ebs-csi
+  annotations:
+    catalyst.openova.io/provider: aws
+spec:
+  version: 1.0.0
+  card:
+    title: AWS block storage
+    summary: |
+      The block storage of a Sovereign region on AWS: the upstream EBS CSI
+      driver and the cluster's default StorageClass, encrypted general-purpose
+      volumes created in the zone of the first consumer. The driver calls the
+      cloud with the node's instance profile; no key is stored. Bootstrap-kit
+      slot 55d, listed only by the AWS provider overlay, installs it.
+    documentation: ./README.md
+  visibility: unlisted
+  class: platform-component
+  lifecycle: experimental
+  owner:
+    team: platform
+    contact: platform@openova.io
+  configSchema:
+    type: object
+    properties:
+      enabled:
+        type: boolean
+        default: false
+        description: Master gate. Default off; the release of bootstrap-kit slot 55d sets it true on AWS Sovereigns only.
+      defaultStorageClass:
+        type: boolean
+        default: false
+        description: Mark the first class of catalystStorageClasses as the cluster's default. Slot 55d sets it true.
+      catalystStorageClasses:
+        type: array
+        default: []
+        description: The StorageClasses the chart renders (name, reclaimPolicy, volumeBindingMode, allowVolumeExpansion, parameters). The first is named by the cloud profile (storage.defaultClass); its parameters are type gp3 and encrypted "true".
+  placementSchema:
+    modes: [single-region, active-active, active-hotstandby]
+    default: single-region
+    minRegions: 1
+    maxRegions: 5
+  manifests:
+    chart: ./chart
+  depends: []
+  upgrades:
+    from: ["0.x"]
+  topology:
+    supported:
+      - singleton
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ''
+          clusters:
+            - A
+            - B
+          roles:
+            A: singleton
+            B: singleton
+  multiInstance:
+    enabled: false

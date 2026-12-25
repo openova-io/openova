@@ -18,6 +18,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/apis/v1alpha1"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/runresult"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 )
 
 // Settings are the facts the operations controller gets from its arguments.
@@ -31,6 +32,10 @@ type Settings struct {
 	VulnerabilityDB  string        // the OCI repository of the vulnerability database; empty: Trivy's own
 	OpenBaoAddress   string        // OpenBao, which signs the SSH certificates (runner.CheckEndpoint); empty: no SSH run
 	TestingEnabled   bool          // whether test runs may start Jobs; off: every test run is refused
+
+	// Migration knows the machines under migration, which get no Job (migrationhold.go); nil:
+	// none is held.
+	Migration *MigrationHold
 }
 
 // The fixed parts of an SSH-mode runner Job.
@@ -260,7 +265,8 @@ func (s Settings) SSHServiceAccountObject(machineNamespace string) *corev1.Servi
 // SSHJob builds the Job of one run on one machine reached over SSH: one container per
 // task, each as a user other than root with a read-only root file system, under the
 // service account of the machine's namespace, whose projected token (audience openbao)
-// is the runner's only credential for OpenBao. It gets no token of the Kubernetes API, a
+// is the runner's only credential for OpenBao, and the listener CA of OpenBao, which the
+// runner trusts for its calls there. It gets no token of the Kubernetes API, a
 // memory volume per task as the work folder and the evidence binding as a CSI volume.
 // The policy of Egress lets it reach the machine, OpenBao, the evidence store and DNS
 // only.
@@ -284,12 +290,16 @@ func (s Settings) SSHJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, tasks []
 			{Name: "openbao-token", VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{
 				ServiceAccountToken: &corev1.ServiceAccountTokenProjection{Audience: TokenAudience, ExpirationSeconds: &life, Path: runner.TokenName},
 			}}}}},
+			{Name: "openbao-listener-ca", VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+				LocalObjectReference: corev1.LocalObjectReference{Name: runner.StoreCAConfigMap}, Optional: &yes,
+			}}},
 		},
 	}
 	for _, t := range tasks {
 		pod.Volumes = append(pod.Volumes, corev1.Volume{Name: "work-" + t.Name, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{Medium: corev1.StorageMediumMemory}}})
 		pod.Containers = append(pod.Containers, corev1.Container{
 			Name: t.Name, Image: s.RunnerImage, Args: t.Args,
+			Env:                    []corev1.EnvVar{{Name: openbao.CAFileEnv, Value: runner.StoreCAPath}},
 			Resources:              requests(NodeTaskCPU, NodeTaskMemory),
 			TerminationMessagePath: corev1.TerminationMessagePathDefault,
 			SecurityContext: &corev1.SecurityContext{ReadOnlyRootFilesystem: &yes, AllowPrivilegeEscalation: &no,
@@ -298,6 +308,7 @@ func (s Settings) SSHJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, tasks []
 				{Name: "work-" + t.Name, MountPath: WorkMountPath},
 				{Name: "evidence-store", MountPath: EvidenceMountPath, ReadOnly: true},
 				{Name: "openbao-token", MountPath: IdentityMountPath, ReadOnly: true},
+				{Name: "openbao-listener-ca", MountPath: runner.StoreCADir, ReadOnly: true},
 			},
 		})
 	}
@@ -308,6 +319,19 @@ func (s Settings) SSHJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, tasks []
 			Template: corev1.PodTemplateSpec{ObjectMeta: metav1.ObjectMeta{Labels: labels, Annotations: annotations}, Spec: pod},
 		},
 	}
+}
+
+// onNode lets a pod run on the Node of this name alone and leaves the placing to the
+// scheduler, the way a DaemonSet's pods are placed. A pod that names its Node itself
+// passes the scheduler by: on a Node without room the kubelet refuses it at once
+// (OutOfcpu), which fails the Job. Through the scheduler it waits until the Node has
+// room, at most until the Job's deadline.
+func onNode(name string) *corev1.Affinity {
+	return &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+			MatchFields: []corev1.NodeSelectorRequirement{{Key: metav1.ObjectNameField, Operator: corev1.NodeSelectorOpIn, Values: []string{name}}},
+		}}},
+	}}
 }
 
 // NodeJob builds the Job of one run on one Machine of class node: one container per
@@ -322,7 +346,7 @@ func (s Settings) NodeJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, tasks [
 	pod := corev1.PodSpec{
 		ServiceAccountName:           NodeServiceAccount,
 		AutomountServiceAccountToken: &no,
-		NodeName:                     m.Spec.ExternalID,
+		Affinity:                     onNode(m.Spec.ExternalID),
 		RestartPolicy:                corev1.RestartPolicyNever,
 		EnableServiceLinks:           &no,
 		Tolerations:                  []corev1.Toleration{{Operator: corev1.TolerationOpExists}},

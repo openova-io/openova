@@ -127,8 +127,7 @@ upstream:
   # side effect of the mirror. After cutoverComplete a later release candidate
   # arrives by PUT /api/v1/sovereign/release (#7938): it merges the candidate into
   # this branch in every region, keeping the Sovereign's own commits, prewarms what
-  # it pins with step 03 and then fast-forwards the branch. The day-two CATALOG
-  # leg force-pushes and stays refused after cutover (#5759).
+  # it pins with step 03 and then fast-forwards the branch.
   branch: "main"
   # Gitea pull-mirror poll interval. Format = Go duration string parsed
   # by Gitea (e.g. "10m0s", "1h0m0s"). Set to 10m by default — short
@@ -187,8 +186,8 @@ gitea:
 # into THIS chart's release namespace (`catalyst`).
 #
 # WHY THIS EXISTS. Every cutover step Job that needs the Gitea admin
-# credential (09-gitea-token-mint, 11-mirror-resync and the follower mirror
-# script) is
+# credential (09-gitea-token-mint and 11-mirror-resync, both deleted since,
+# and the follower mirror script) is
 # stamped by catalyst-api into the cutover release namespace (`catalyst`) and
 # reads `gitea-admin-secret` via a Kubernetes `secretKeyRef`. A secretKeyRef
 # resolves ONLY in the Pod's own namespace — there is no cross-namespace
@@ -270,9 +269,8 @@ giteaAdminSecretBridge:
 # The `catalyst-gitea-token` PAT (key `token`) that bp-catalyst-platform's
 # pre-install hook mints at BOOTSTRAP, long before cutover fires. A Gitea PAT is
 # accepted as the HTTP git password (bp-gitea sets REQUIRE_SIGNIN_VIEW=true, so
-# an anonymous clone 401s). Step 01 (gitea-mirror), step 03 and the day-two
-# reconciler read it at runtime via kubectl and embed `<username>:<PAT>@` in the
-# git remote URL; step 05 (upstream-flip) copies it into a file of its pod's own
+# an anonymous clone 401s). Step 01 (gitea-mirror) and step 03 read it at
+# runtime via kubectl and embed `<username>:<PAT>@` in the git remote URL; step 05 (upstream-flip) copies it into a file of its pod's own
 # memory volume and commits the flipped variables documents with it.
 gitRepositorySecretRef:
   # Source PAT Secret minted at bootstrap by bp-catalyst-platform
@@ -546,13 +544,12 @@ offlineMirror:
 # their copies went with the resolver; docs/ledger/plan/found/SOV-260.md
 # records their removal.
 prewarm:
-  # #3944: the per-`skopeo copy` command timeout (Go duration) of step 08 and
-  # the Day-2 pin reconciler. A copy whose connection stalls mid-blob never
+  # #3944: the per-`skopeo copy` command timeout (Go duration) of step 08. A copy whose connection stalls mid-blob never
   # errors, so `--retry-times` never fires; this bounds each copy so it fails
   # fast and the outer retry runs it again.
   skopeoCommandTimeout: "1200s"
-  # #4529: TLS verification on the skopeo copy DESTINATION of step 08 and the
-  # Day-2 pin reconciler, the in-cluster Harbor at registry.<fqdn>. DEFAULT
+  # #4529: TLS verification on the skopeo copy DESTINATION of step 08, the
+  # in-cluster Harbor at registry.<fqdn>. DEFAULT
   # false: a fresh Sovereign serves a staging certificate and a Job Pod has no
   # node trust store. The source is always verified. Step 03's closure-copy
   # verifies its destination; closureCopy.toCAB64 names a private CA for it.
@@ -696,10 +693,10 @@ prewarm:
   # components — the cutover does not roll itself to new tags, so their
   # running IS their desired, exactly like the suspended-HR case above.
   #
-  # Left in scope, one of them deadlocks the whole cutover. Measured live
+  # Left in scope, one of them deadlocked the whole cutover. Measured live
   # on hw295 (dep 952c564cab38d320): Deployment/catalyst/
-  # cutover-daytwo-harbor-reconciler installs at PROV and stays 0/1
-  # Running because its readiness probe (`grep -qx READY
+  # cutover-daytwo-harbor-reconciler (deleted since, SOV-540) installed at
+  # PROV and stayed 0/1 Running because its readiness probe (`grep -qx READY
   # /tmp/daytwo-work/health`) withholds READY until the local Harbor holds
   # every workload image — it logs `MISSING local Harbor image:
   # registry.<fqdn>/proxy-dockerhub/goharbor/harbor-core:v2.14.3 (HTTP
@@ -838,9 +835,8 @@ prewarm:
   settledRollPreflight:
     enabled: true
   # #5095: the attempts budget and the doubling backoff base (seconds) of the
-  # former proxy-sourced skopeo copies. No template reads them: step 03, its
-  # follower prewarm and the day-two reconciler copy by `sovereign-ops
-  # closure-copy` (closureCopy below).
+  # former proxy-sourced skopeo copies. No template reads them: step 03 and its
+  # follower prewarm copy by `sovereign-ops closure-copy` (closureCopy below).
   proxyCopyAttempts: 6
   proxyBackoffBaseSeconds: 30
 
@@ -997,7 +993,7 @@ images:
   # the one slot 12b runs; build-sovereign-ops.yaml moves both on every build.
   sovereignOps:
     repository: "ghcr.io/openova-io/openova/sovereign-ops"
-    tag: "f6f603d"  # sovereign-ops pin
+    tag: "d258b2d"  # sovereign-ops pin
 
 # registry-pivot DaemonSet — runs from chart install to converge each node's
 # containerd registry mirror onto the local Dragonfly dfdaemon (#4639). The
@@ -1123,7 +1119,10 @@ egressTest:
     variablesName: sovereign-variables
     certNamespace: cert-manager
     certTimeout: 5m
-    apiURL: http://catalyst-api.catalyst.svc.cluster.local:8080
+    # catalyst-api is installed by kit slot 13 (release catalyst-platform) into
+    # the namespace catalyst-system; the cutover itself runs in catalyst (slot
+    # 06a), so the address names the API's own namespace explicitly.
+    apiURL: http://catalyst-api.catalyst-system.svc.cluster.local:8080
     planSlug: s
     orgTimeout: 10m
     pullSecretNamespace: flux-system
@@ -1724,471 +1723,6 @@ egressTest:
 status:
   configMapName: "self-sovereign-cutover-status"
 
-# #5265 + #5640 — POST-CUTOVER DAY-2 local-Harbor reconciler (template
-# 12-daytwo-harbor-pin-reconciler.yaml).
-#
-# THE GAP. step-03 harbor-prewarm pushes every pinned chart AND every workload
-# image into local Harbor EXACTLY ONCE at cutover. Post-cutover the local Harbor
-# is the ONLY registry that matters (step-04 pivots node containerd certs.d,
-# step-06 repoints every HelmRepository), so anything published upstream AFTER
-# step-03 ran cannot reach the Sovereign. Two live proofs of one structure:
-#   • #5265 CHART half — the local Gitea mirror re-syncs upstream pin bumps on
-#     the operator's schedule and Flux moves the HR to the new pin, but local
-#     Harbor still holds only the cutover-time versions, so the HelmChart cannot
-#     reconcile and the HR upgrade wedges (hw277: region-b bp-continuum HR wanted
-#     chart 0.1.12 that local Harbor lacked).
-#   • #5640 IMAGE half — a chart version that DOES reconcile installs workload
-#     templates pinned to image tags published after cutover (hw292 2026-08-03:
-#     registry.<fqdn>/v2/openova-io/openova/catalyst-ui/tags/list returned only
-#     ["fad88bd"]; the freshly-pinned d674a94 404'd and its Pod sat in
-#     ImagePullBackOff). merge → build → publish → deploy-bot pin is complete for
-#     a PRE-cutover Sovereign and silently incomplete for a post-cutover one.
-# The Git leg has a companion (step-01's re-runnable mirror); the Harbor leg had
-# none. This is that companion for BOTH artifact kinds — a Deployment (NOT a
-# CronJob: region-kill canon #5157 — the loop must survive the control-plane
-# region dying) that enumerates the frozen bootstrap-kit chart pins via the SAME
-# 03b `bootstrapkit_pins` extractor step-03/step-06 use AND the declared image
-# set via the SAME 03a `offlinemirror_local_paths` resolver step-03/step-08 use,
-# diffs both against local Harbor, and closes the drift.
-#
-# SOVEREIGNTY. #5640 flips `enabled` to TRUE by default. The property that
-# mattered was never "no Deployment" — it was "no upstream egress by default",
-# and mode=detect (the default) holds that literally: the loop reaches ONLY the
-# local Gitea mirror and the local Harbor, never downloads skopeo, never dials an
-# upstream registry. What it DOES do is publish the exact missing set to a
-# durable ConfigMap + loud logs, which is what "today nothing notices" (#5640)
-# needed. Reaching upstream stays opt-in behind mode=warm, exactly as before.
-# The design of template 12-daytwo-harbor-pin-reconciler.yaml, its header until SOV-343,
-# word for word (a template's comments are stored in every Helm release Secret, #6004):
-#
-# #5265 + #5640 — POST-CUTOVER DAY-2 local-Harbor reconciler.
-#
-# The gap
-# ───────
-# `bp-self-sovereign-cutover` mirrors the public catalog into the local Gitea
-# (step-01) and prewarms every pinned chart+image into the local Harbor
-# (step-03) EXACTLY ONCE at cutover time. Post-cutover the local Harbor is the
-# ONLY registry that matters — step-04 pivots node containerd `certs.d` and
-# step-06 repoints every HelmRepository at it — so anything published UPSTREAM
-# after step-03 ran can never reach the Sovereign.
-#
-#   • #5265 (the CHART half). On the operator's chosen schedule the local Gitea
-#     RE-SYNCS upstream pin bumps (CLAUDE.md §Customer-Sync) and Flux picks the
-#     new pin up — verified live hw277 (dep 1708c340ffc0e3f2, 2026-07-19): after
-#     cc=true, catalog merges #5258/#5260 landed, the mirror re-synced, the
-#     bootstrap-kit pin moved (region-b bp-continuum HR spec.chart.spec.version=
-#     0.1.12) — but the local Harbor still held ONLY the versions the one-time
-#     step-03 prewarm pushed. The HelmChart could not reconcile → the HR upgrade
-#     wedged.
-#
-#   • #5640 (the IMAGE half). The SAME structure, one layer down and strictly
-#     worse: a chart version that DOES reconcile installs workload templates
-#     pinned to image tags published after cutover. Verified live hw292 (dep
-#     1c56518035a83e03, cutoverComplete=true, 2026-08-03) —
-#
-#         curl -sk -u admin:*** https://registry.<fqdn>/v2/openova-io/openova/catalyst-ui/tags/list
-#         {"name":"openova-io/openova/catalyst-ui","tags":["fad88bd"]}
-#         d674a94 -> 404      # the tag deploy-bot pinned today
-#         fad88bd -> 200      # CONTROL: same probe, the tag deployed at cutover
-#
-#     …and the Pod pinned to `catalyst-ui:d674a94` sat in ImagePullBackOff. The
-#     delivery chain merge → build → publish → deploy-bot pin is complete for a
-#     PRE-cutover Sovereign and SILENTLY incomplete for a post-cutover one:
-#     main is green, the GHCR tag exists, the pin is committed, and nothing on
-#     the repo side reveals a thing.
-#
-# The Git leg has a companion (step-01's re-runnable mirror + the operator's
-# sync schedule). The Harbor leg had none — this reconciler IS that companion,
-# for BOTH artifact kinds, in ONE loop.
-#
-# Why a Deployment, not a CronJob
-# ───────────────────────────────
-# `reference_region_local_reconciler_must_be_deployment_not_cronjob_survives_
-# region_kill.md` (#5157): a CronJob's scheduler lives in the control-plane
-# region; when that region is killed the CronJob stops firing and the loop dies
-# silently. A Deployment (replicas: 1, Recreate) is rescheduled onto a surviving
-# node by the kube scheduler, so the Day-2 loop keeps running across a region
-# kill — exactly the failure the multi-region Sovereign is built to survive.
-# (The #1899 gitea-mirror-resync CronJob predates this canon.)
-#
-# Why region-local, not a mothership-side push (#5640 shape choice)
-# ─────────────────────────────────────────────────────────────────
-# The alternative shape — the deploy-bot pin commit triggering a push FROM the
-# mothership INTO each Sovereign's Harbor — requires OpenOva to hold a standing
-# write credential for every customer-run Sovereign and to reach it on demand.
-# That is a permanent INBOUND tether from the mothership into the Sovereign: the
-# exact inverse of Pillar 5 / ADR-0002, and structurally impossible for an
-# air-gapped Sovereign. It also cannot be substituted by Harbor pull-through:
-# step-02 creates `openova-io` as a PUSH-mode project (no `registry_id`, see
-# 02-harbor-projects-job.yaml) and step-06 pivots the workload refs onto exactly
-# that project, so no proxy-cache sits behind the path that 404'd on hw292.
-# Keeping the loop ON the Sovereign keeps the Sovereign self-sufficient.
-#
-# Single-source discipline — nothing here is a second mechanism
-# ─────────────────────────────────────────────────────────────
-#   • chart pins  ← the SAME 03b `bootstrapkit_pins` extractor step-03 (Phase
-#     A2-pins) and step-06 (Phase 3a-pin) use, mounted from the
-#     `cutover-bootstrap-kit-pins` ConfigMap (03b's documented #5265 reuse seam).
-#   • image → local path  ← the SAME 03a `offlinemirror_local_paths` resolver
-#     step-03 (skopeo push dest) and step-08 (pre-hold completeness HEAD) use,
-#     mounted from the `cutover-offline-mirror-resolver` ConfigMap. THREE
-#     consumers, ONE mapping function.
-#   • image enumeration  ← running Pods ∪ declared workload templates
-#     (Deployments/StatefulSets/DaemonSets/CronJobs/Jobs), the #3944 completeness
-#     union step-03 Phase A performs, so a scaled-to-zero or ImagePullBackOff
-#     workload is still seen (which is the whole point here — the hw292 Pod was
-#     NOT Running).
-#   • image copy  ← the SAME copy (offlinemirror_copy, --multi-arch all: a list
-#     as its entries, then its own bytes), the SAME #5095 mothership-proxy → DIRECT
-#     inverse-coverage-map fallback, and the SAME #5525 scarf.sh → mothership-
-#     proxy forward-map fallback that step-03 `copy_one` and step-08's #5194
-#     self-heal already run. skopeo acquisition reuses step-08's pinned static
-#     build verbatim.
-#   • presence probe ← the Harbor artifact API for charts (#5030 durable probe)
-#     and the local `/v2/<repo>/manifests/<ref>` HEAD for images (step-08's).
-#
-# Sovereignty — this NEVER weakens the Pillar-5 guarantee
-# ───────────────────────────────────────────────────────
-#   • mode=detect (THE DEFAULT) — the loop reaches ONLY the local Gitea mirror
-#     and the local Harbor. ZERO external egress: skopeo is never downloaded, no
-#     upstream registry is dialled, no `helm pull` runs. It emits the exact set
-#     of pinned charts AND declared images MISSING from local Harbor to a durable
-#     ConfigMap + loud logs. That set IS the air-gapped Sovereign's offline-media
-#     manifest (side-load exactly these) and it turns the previously-SILENT
-#     strand into a visible, actionable signal — the #5640 "today nothing
-#     notices" defect, closed.
-#
-#   • mode=request (THE DEFAULT) — detect's behaviour EXACTLY until an operator
-#     files a delivery request, and detect's behaviour again the moment that one
-#     request is consumed. This is the shape the sovereignty argument actually
-#     wants: an explicitly operator-INITIATED, scope-BOUNDED, credential-SCOPED,
-#     AUDITED, ONE-SHOT pull is a different object from a standing mirror.
-#       – initiated: nothing happens without a ConfigMap the operator creates.
-#       – bounded: only the refs that request names (or ALL_MISSING), capped at
-#         request.maxRefsPerRequest; an over-size scope is REFUSED, not truncated.
-#       – credential-scoped: step-06 strips the cutover's own ghcr auth, so the
-#         credential can only be one the operator provisioned and can revoke.
-#       – audited: every attempt appends to the delivery ConfigMap with
-#         timestamp, requestId, requestedBy, source, destination and outcome.
-#       – one-shot: the consumed requestId is recorded durably, so re-applying
-#         the same request does NOT re-open the window. A new window needs a new
-#         requestId — the window cannot stay open because someone forgot.
-#     Because a request-less cycle dials nothing, this is safe as a DEFAULT in a
-#     way `warm` is not, and an operator needing one stale image does not have to
-#     edit the chart, roll the reconciler, and remember to turn it off again.
-#
-#   • mode=warm — an ALWAYS-ON mirror: every cycle, forever, unbounded in scope,
-#     with a standing credential. Legitimate for an operator who has chosen to
-#     track upstream continuously, but it IS a standing outbound tether and is
-#     NOT the sovereignty-preserving option. Kept, documented as such, not the
-#     default.
-#
-# Both delivery modes are fail-SOFT (a failed fetch is logged and left in the
-# missing manifest) so the loop never crash-loops and workloads keep running on
-# the installed version.
-#
-# #5640 flips `daytwoReconciler.enabled` to TRUE by default. The severance-safe
-# property that mattered was never "no Deployment" — it was "no upstream egress
-# by default", and detect/request both hold that with zero egress. Shipping the
-# loop OFF would have shipped a knob nobody turns on, leaving the failure exactly
-# as silent as the issue describes.
-#
-# Why the enumerated ref must be INVERTED before it is copied (#5640)
-# ───────────────────────────────────────────────────────────────────
-# step-07's pod-spec sweep (sweep_one_workload -> podspec_pivot_ref) rewrites
-# every workload image to `registry.<fqdn>/<local-path>`. Post-cutover, therefore,
-# the refs this loop reads off the LIVE cluster carry NO upstream host — which is
-# the ONLY shape the hw292 defect appears in. Handing such a ref to skopeo as the
-# SOURCE copies the local registry to itself, for an artifact the local registry
-# just 404'd: it can never deliver, and it fails as "copy error" rather than as
-# "I do not know where this came from". The copy therefore inverts the SHARED 03a
-# map first (`offlinemirror_upstream_ref`, the exact inverse of
-# `offlinemirror_local_paths` — one function, one place) and REFUSES the copy
-# outright when the map cannot name an upstream.
-#
-# The FAIL-CLOSED surface (#5640)
-# ───────────────────────────────
-# A missing pin used to be a log line plus a ConfigMap, i.e. still a silent
-# freeze — the operator found out when a UAT row would not go green. The loop now
-# writes a readiness verdict from the MEASURED cycle outcome, and the container
-# carries a readinessProbe on it. READY requires every enabled leg to have
-# completed AND zero missing artifacts; "I could not check" is NOT-READY, never
-# all-clear. `kubectl get deploy cutover-daytwo-harbor-reconciler` reading 0/1 is
-# then the visible statement "this Sovereign holds a pin its registry cannot
-# serve". No livenessProbe: the correct response is to go not-ready, not restart.
-#
-# NOT a cutover-step ConfigMap: no `bp.openova.io/cutover-order` label, so it does
-# NOT count toward the 11-step contract (tests/cutover-contract.sh Case 2/4).
-#
-# Image phase: pre — like the #1899 mirror-resync CronJob, this workload is
-# created at chart-install time and uses the upstream-public image reference;
-# because it RENDERS at install time, step-03 Phase A's declared-workload-template
-# enumeration mirrors that very image into local Harbor, and post-cutover the node
-# containerd (step-04 registries.yaml v2) resolves the reference from there. The
-# loop's own image is therefore self-contained either way.
-#
-# From 12-daytwo-harbor-pin-reconciler.yaml, the comment "#5759 CONTINUOUS SOURCE-HOST DRIFT LINT", word for word:
-#   ── #5759 CONTINUOUS SOURCE-HOST DRIFT LINT ──────────────────────
-#   Same host-classification shape as step-08's egressTest.
-#   fluxSourceHostLint (08-egress-block-test-job.yaml,
-#   run_flux_source_host_lint) — reused, not forked (single-source
-#   discipline: one allowlist, egressTest.fluxSourceHostLint.
-#   allowHosts, feeds both). The difference is WHEN it runs. That
-#   lint fires ONCE, inside the 600s deny-egress hold, at the
-#   ORIGINAL cutover, and is torn down with the hold — proving
-#   nothing about a re-render minutes, days or months later. This
-#   reconciler is a standing Deployment (#5157: a CronJob's
-#   scheduler dies with its region on a region-kill, so this is a
-#   Deployment on purpose), so its own copy keeps watching for the
-#   Sovereign's entire post-cutover life — INTERVAL-INDEPENDENT,
-#   per #5759 item 2 — and catches a revert from ANY cause: this
-#   reconciler's own (now-refused) CATALOG leg, a sovereign-admin
-#   re-stamping an unfixed step-01 PodSpec ConfigMap by hand via
-#   scripts/sovereign-daytwo-bootstrap.sh (chart-embedded fixes
-#   only protect a Sovereign already upgraded past this release),
-#   or a cause nobody has written yet. Measured live on hw292 (dep
-#   1c56518035a83e03) 2026-08-06: 69/69 local HelmRepositories fell
-#   to 7/69 (62 reverted to ghcr.io) with nothing standing watch.
-#
-# From 12-daytwo-harbor-pin-reconciler.yaml, the comment "#5640 SOURCE INVERSION", word for word:
-#   ── #5640 SOURCE INVERSION ────────────────────────────────────
-#   Post-cutover, step-07's pod-spec sweep has ALREADY rewritten
-#   this workload's image to registry.<fqdn>/<local-path>, so the
-#   ref enumerated off the live cluster carries NO upstream host.
-#   Copying it as the SOURCE asks skopeo to copy the local registry
-#   to itself, for an artifact the local registry just 404'd — it
-#   can never deliver anything, and it would report "copy failed"
-#   rather than "I do not know where this came from". That is the
-#   hw292 class exactly: catalyst-ui was pinned to a tag published
-#   after cutover, and its live ref was the pivoted one. Invert the
-#   SHARED 03a map (offlinemirror_upstream_ref) to recover the true
-#   upstream before copying.
-#
-# From 12-daytwo-harbor-pin-reconciler.yaml, the comment "#5759 — REFUSE-BY-DEFAULT. The push below is `git push --force`", word for word:
-#   #5759 — REFUSE-BY-DEFAULT. The push below is `git push --force`
-#   of a bare upstream clone (step-01's refspec shape): a ref
-#   overwrite, not a merge. After cutover the local
-#   ${UPSTREAM_BRANCH} holds this Sovereign's own commits (step-06's
-#   HelmRepository pivot among them); the overwrite discards them
-#   and re-tethers every chart to ghcr.io with no credential left
-#   (hw292, dep 1c56518035a83e03, 2026-08-06: 62 of 69
-#   HelmRepositories reverted, 44 of 72 HelmReleases not Ready). A
-#   later release reaches a cut-over Sovereign by merge instead:
-#   PUT /api/v1/sovereign/release (#7938). Gated on the LITERAL
-#   'false': an unreadable status counts as cut over (fail-closed,
-#   as step-08's per-region lint, #5359).
-daytwoReconciler:
-  # Master switch. false => the whole template renders to nothing.
-  #
-  # #5640 flipped the default false -> true. Shipping OFF meant shipping a knob
-  # nobody turns on, leaving the post-cutover delivery gap exactly as silent as
-  # the issue describes. Default mode is detect (zero external egress), so a
-  # canonical fresh-prov Sovereign gains the SIGNAL without gaining a tether;
-  # the step-08 deny-egress proof and the "no automatic upstream tether"
-  # contract are untouched. Operators who want nothing at all still set false.
-  enabled: true
-  # Reconcile loop interval (seconds). 300 = 5 min.
-  intervalSeconds: 300
-  # detect | request | warm.
-  #
-  #   detect — reaches ONLY the local Gitea mirror + local Harbor (ZERO
-  #     external egress). Reports the exact pinned (chart, version) artifacts
-  #     and declared IMAGE refs MISSING from local Harbor to the manifest
-  #     ConfigMap + logs. That set IS the air-gapped Sovereign's offline-media
-  #     side-load list, and it turns the previously-SILENT strand into a
-  #     visible, actionable signal. It delivers NOTHING.
-  #
-  #   request (DEFAULT, #5640) — detect's behaviour EXACTLY, plus a delivery
-  #     path the operator opens deliberately, one request at a time. With no
-  #     request present the mode is byte-for-byte detect: no upstream host is
-  #     dialled, skopeo is never downloaded, the step-08 deny-egress proof and
-  #     the no-automatic-tether contract are untouched. It is therefore a safe
-  #     DEFAULT in a way `warm` is not — and it means an operator who needs one
-  #     stale image does NOT have to edit the chart, roll the reconciler, and
-  #     remember to turn it off again.
-  #
-  #     To deliver, the operator creates ONE ConfigMap naming the exact refs:
-  #
-  #       kubectl -n <release-ns> create configmap \
-  #         self-sovereign-cutover-daytwo-request \
-  #         --from-literal=requestId=2026-08-04-catalyst-api-leak-fix \
-  #         --from-literal=requestedBy=ops@customer.example \
-  #         --from-literal=scope='ghcr.io/openova-io/openova/catalyst-api:e3342f9'
-  #
-  #     The loop consumes that requestId ONCE — scope-bounded (only the listed
-  #     refs, capped at request.maxRefsPerRequest), audited (every attempt is
-  #     appended to the delivery ConfigMap with timestamp, requestId,
-  #     requestedBy, source, destination and outcome), and then CLOSED: the
-  #     same requestId never fires again, so the egress window does not stay
-  #     open because someone forgot. `scope=ALL_MISSING` delivers the whole
-  #     current missing set for operators who want that, and is still one-shot.
-  #
-  #   warm — an ALWAYS-ON managed-update posture: every cycle, forever,
-  #     unbounded in scope, with a standing credential. It is a legitimate
-  #     choice for an operator who has decided to track upstream continuously,
-  #     but be clear-eyed that it IS a standing outbound tether and is NOT the
-  #     sovereignty-preserving option. Prefer `request` unless you specifically
-  #     want continuous tracking.
-  #
-  # Both delivery modes are fail-SOFT: a failed fetch is logged + left in the
-  # missing manifest; the loop never crash-loops and workloads keep running on
-  # the installed version.
-  mode: request
-  # #5640 — the operator-gated delivery request (mode=request only).
-  request:
-    # ConfigMap the operator creates to open ONE delivery window. Absent =>
-    # zero egress. Keys: requestId (required, the one-shot key), requestedBy
-    # (recorded in the audit trail), scope (newline-separated refs, or the
-    # literal ALL_MISSING).
-    configMapName: "self-sovereign-cutover-daytwo-request"
-    # Durable append-only audit + one-shot state. `state` carries the last
-    # consumed requestId (so consumption survives a Pod restart); `audit.log`
-    # carries the per-ref outcome lines. Never deleted by the loop.
-    auditConfigMapName: "self-sovereign-cutover-daytwo-delivery"
-    # Upper bound on refs ONE request may deliver. A scope this size is an
-    # operator mistake, not an intent; the request is refused rather than
-    # silently truncated (truncation is how a bounded window becomes an
-    # unbounded one nobody notices).
-    maxRefsPerRequest: 50
-    # Audit lines retained in the ConfigMap (it is capped at 1 MiB by the
-    # apiserver). Oldest lines roll off; the Pod log keeps the full history.
-    auditMaxLines: 500
-  # Durable ConfigMap (release namespace) the loop writes the missing-artifact
-  # manifest into each cycle. An empty manifest (ALL_PINS_PRESENT) is the
-  # all-clear. Air-gapped operators consume this as the offline-media manifest.
-  # Lines are `CHART\t<chart>\t<version>`, `IMAGE\t<upstream-ref>\t<local-path>
-  # \t<http-code>` and `UNMAPPED\t<ref>\t<host>`.
-  missingManifestConfigMapName: "self-sovereign-cutover-daytwo-missing"
-  # #5640 leg 0 — the CATALOG (git) pin. THE HEAD OF THE CHAIN.
-  #
-  # THE GAP THIS CLOSES. The chart leg below enumerates its pin set from the
-  # LOCAL GITEA MIRROR. Post-cutover that mirror is FROZEN — no re-sync of it
-  # exists, the deliberate Principle-14 severance, and
-  # nothing else re-runs step-01. So on a steady-state cut-over Sovereign the
-  # chart and image legs are STRUCTURALLY a no-op: they can only ever deliver
-  # artifacts for pins that ALREADY EXIST in the frozen mirror, and the frozen
-  # mirror by definition never names a version published after cutover. The
-  # chart leg then correctly reports ALL_PINS_PRESENT forever — every frozen
-  # pin genuinely IS present — which is precisely why #5640 was invisible.
-  #
-  # Measured on hw292 (dep 1c56518035a83e03, cutoverComplete=true, 2026-08-06):
-  # local Gitea main@7bcd1d59 with bootstrap-kit slot 06a still pinning
-  # bp-self-sovereign-cutover 0.1.159 while upstream main had reached 0.1.169.
-  # Ten chart versions published, zero arrived, nothing reported wrong.
-  #
-  # SOVEREIGNTY. This leg is NOT a re-tether and NOT a revival of the banned
-  # */5 resync CronJob. It fires ONLY inside the same operator-gated window the
-  # artifact legs use — one-shot, scope-bounded, audited — and only when the
-  # request scope names the literal `CATALOG`. It writes INTO the local Gitea
-  # mirror; it does NOT repoint any Flux source. After the window closes Flux
-  # still reconciles EXCLUSIVELY from local Gitea + local Harbor, so Principle
-  # #11 / ADR-0002 hold literally: what P11 forbids is "reconciling Flux from
-  # github.com/openova-io/openova", not an operator refreshing their own mirror
-  # on their own schedule — which CLAUDE.md §Customer-Sync makes canon
-  # ("Sovereigns pull on their own schedule"). What #3606 correctly killed was
-  # the UNATTENDED CronJob, which was a standing tether and also breached the
-  # step-08 600s deny-egress hold. An air-gapped Sovereign simply never files a
-  # CATALOG request; its offline-media list stays the missing manifest.
-  #
-  # `ALL_MISSING` deliberately does NOT imply `CATALOG` — see the reconciler's
-  # catalog_in_scope comment. Different blast radius, so a separate opt-in.
-  catalog:
-    # Master switch for the leg. false => the loop never syncs the mirror even
-    # when a request names CATALOG. The upstream it syncs FROM is
-    # `upstream.repoURL` (the same value step-01 uses), so an operator who
-    # mirrors the catalog into their OWN forge points that at it and this leg
-    # follows without further configuration.
-    #
-    # #5759 — REFUSE-BY-DEFAULT, NOT GATED BY THIS SWITCH. Even with catalog.
-    # enabled=true, reconcile_catalog_once() now refuses its force-push
-    # outright once this Sovereign's cutoverComplete=true (no override knob —
-    # see the template's #5759 comment for why). Measured live on hw292 (dep
-    # 1c56518035a83e03) 2026-08-06: an identical force-push, fired via
-    # scripts/sovereign-daytwo-bootstrap.sh rather than this leg, discarded
-    # step-06's durable HelmRepository-pivot commit and reverted 62/69
-    # region-a HelmRepositories to ghcr.io with no credential left to reach
-    # it. This leg shares the exact mechanism (same refspec, same target
-    # branch, same local Gitea repo) whenever an operator's request names
-    # CATALOG post-cutover, or in mode=warm every cycle — so it is refused the
-    # same way, unconditionally. The merge-preserving path for a later release
-    # is PUT /api/v1/sovereign/release (#7938). Setting this false silences the
-    # leg entirely (no refusal message either); leaving it true keeps the loud,
-    # audited refusal visible.
-    enabled: true
-  # #5759 — CONTINUOUS post-advance property assertion, run every cycle once
-  # this Sovereign is cutoverComplete=true: zero HelmRepository / GitRepository
-  # / OCIRepository may resolve to a non-Sovereign host. Same host-
-  # classification shape + allowlist as step-08's egressTest.fluxSourceHostLint
-  # (reused via that SAME allowHosts list — single-source discipline, not a
-  # second exception list to keep in sync), but INTERVAL-INDEPENDENT: step-08's
-  # lint runs ONCE, inside the torn-down 600s deny-egress hold, at the
-  # ORIGINAL cutover. This reconciler is a standing Deployment (#5157 — a
-  # CronJob's scheduler dies with its region on a region-kill), so its own
-  # copy keeps watching for the Sovereign's entire post-cutover life, catching
-  # a revert from ANY cause: this reconciler's own (now-refused) CATALOG leg,
-  # a sovereign-admin re-stamping an unfixed step-01 ConfigMap by hand via
-  # scripts/sovereign-daytwo-bootstrap.sh (chart-embedded fixes only protect a
-  # Sovereign already upgraded past this release), or a cause nobody has
-  # written yet. A drift folds into this Deployment's readiness (0/1 READY),
-  # unlike catalog.enabled's leg status, because "the registry contract is
-  # silently broken" is a durable STATE, not a one-off event.
-  sourceHostLint:
-    enabled: true
-  # #5265 leg — the frozen bootstrap-kit CHART pins.
-  charts:
-    enabled: true
-  # #5640 leg — the declared IMAGE set. Enumerates running Pods ∪ declared
-  # workload templates (the #3944 completeness union step-03 Phase A performs;
-  # the declared half is load-bearing because the hw292 offender was in
-  # ImagePullBackOff and had no running container), maps each ref through the
-  # SAME 03a offlinemirror_local_paths resolver step-03/step-08 use, and asserts
-  # local Harbor serves it.
-  images:
-    enabled: true
-    # Per-image copy attempts for a NON-proxy source in warm mode. Mirrors
-    # step-03's PREWARM_COPY_ATTEMPTS default; proxy-sourced refs use
-    # prewarm.proxyCopyAttempts (single-source with step-03/step-08).
-    copyAttempts: 3
-    # Upper bound on refs probed per cycle, so a Sovereign with hundreds of
-    # per-Org workloads cannot make one cycle unbounded. Raise on a large
-    # Sovereign; the cycle is idempotent so the remainder is picked up next pass.
-    maxRefsPerCycle: 400
-  # SOV-343 leg — the listed OpenTofu provider packages (tofuProviders): one
-  # the local registry lacks is copied by digest from the origin when the
-  # delivery gate of the image leg is open, else named in the manifest.
-  tofuProviders:
-    enabled: true
-  warm:
-    # Upstream OCI prefix missing charts are pulled from in warm mode. Default
-    # is the public openova-io catalog; an operator who mirrors the catalog to
-    # their OWN registry points this (and registryHost) at that mirror instead
-    # — the workloads still pull EXCLUSIVELY from local Harbor either way.
-    upstreamOciPrefix: "oci://ghcr.io/openova-io"
-    # Bare host of upstreamOciPrefix — the `helm registry login` target.
-    registryHost: "ghcr.io"
-    # OPERATOR-SUPPLIED upstream credential for the delivery modes (request and
-    # warm). The cutover strips its own ghcr auth from ghcr-pull (step-06
-    # mothershipAuthsToStrip lists ghcr.io / harbor.openova.io / xpkg.upbound.io,
-    # by design), so on a cutover Sovereign there is NO inherited credential and
-    # NO path for one to appear without the operator provisioning it. That is
-    # the intended shape: delivery is credential-scoped to something the
-    # operator owns, chose to create, and can revoke by deleting this Secret.
-    # Empty name => anonymous pulls only (openova-io packages are PRIVATE, so
-    # they stay in the missing manifest until a credential is supplied or the
-    # operator side-loads via that manifest).
-    # The credential applies to warm.registryHost — it is NOT hard-wired to
-    # ghcr.io, so an operator mirroring the catalog into their OWN registry
-    # points registryHost + upstreamOciPrefix there and this Secret authenticates
-    # BOTH the chart leg and the image leg against it.
-    credentialSecret:
-      name: ""
-      # Defaults to the release namespace when empty (the reconciler Pod's own
-      # namespace, so a secretKeyRef would resolve — but the loop reads it via
-      # kubectl, so any namespace the runner SA can `secrets get` works).
-      namespace: ""
-      usernameKey: "username"
-      passwordKey: "password"
-
 # Per-step Job-stamp tuning. Each value lands inside the corresponding
 # PodSpec ConfigMap; catalyst-api copies it onto the stamped Job.
 stepTimeouts:
@@ -2266,8 +1800,17 @@ stepTimeouts:
   # Gitea commit.
   ownershipPivotSeconds: 1800
   # Step 07 (parent-release): key revocation and probes, the access revocation
-  # in every region, one call to the parent and the custody proof.
+  # in every region, one call to the parent and the custody proof: the step's
+  # work besides the wait below.
   parentReleaseSeconds: 900
+  # Step 07's wait for the bring-up drivers of every region to run on the own
+  # key before the bootstrap key is revoked (credential-revoke, stage
+  # propagate): a 15-minute interval of the bring-up releases, should the watch
+  # label not render them at once, a roll and a margin. The template passes it
+  # as --propagate-deadline and sets the Job's deadline to it plus
+  # parentReleaseSeconds, so the step reaches the end of its wait and says
+  # which drivers still run on the old key, instead of being killed.
+  parentReleasePropagateSeconds: 2400
   # 600s deny survival window + up to 300s #3526 bounded pivot-poll
   # (force-reconcile GitRepository + bootstrap-kit Kustomization and wait
   # for Step-06's durable git-push to converge BEFORE the window opens)
@@ -2305,7 +1848,8 @@ upstreamFlip:
 # The keys of each provider are in core/cmd/sovereign-ops/internal/pivot.
 ownershipPivot:
   serviceAccountName: "sovereign-ops"
-  openbaoAddr: "http://openbao.openbao.svc.cluster.local:8200"
+  # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+  openbaoAddr: ""
   objectStorageSecretName: "object-storage"
   cloudCredentialsSecretName: "cloud-credentials"
 
@@ -2606,8 +2150,7 @@ rebootHold:
 # <the Sovereign's registry>/localPath/<namespace>/<type>:<version>; step 11
 # moves the mirror address of cliConfigFile in the local Git server to that
 # registry, the host step 06 merges into the pull Secret the provider pod
-# mounts; the day-two reconciler copies a listed package the registry lacks.
-# provider-pivot.sh (step 11) carries the same three last values as defaults
+# mounts. provider-pivot.sh (step 11) carries the same three last values as defaults
 # for the release stage, which re-applies its rewrite.
 #
 # The rules, in the code they govern (these comments sit here because a
@@ -2673,15 +2216,6 @@ rebootHold:
 #   host, is taken from the candidate; after the merge, where the branch the
 #   region runs names that registry in the file, the rewrite is applied again,
 #   and the stage refuses when the file then names any other mirror.
-#
-# The day-two reconciler (daytwoReconciler.tofuProviders.enabled). A listed
-#   version whose tag does not serve the listed digest is copied by digest from
-#   the origin through offlinemirror_copy, behind the same delivery gate as the
-#   image leg (daytwo_delivery_allowed: mode warm, or an open request), and must
-#   then serve it; otherwise it is a TOFU line of the missing manifest. A tag at
-#   another digest is never copied over. A list that cannot be read is
-#   NOT-READY (tofu-leg-unreadable); a missing package is NOT-READY
-#   (unservable-tofu-providers=<n>).
 tofuProviders:
   namespace: "crossplane-system"
   listConfigMapName: "opentofu-providers"
@@ -2691,7 +2225,7 @@ tofuProviders:
   cliConfigFile: "clusters/_template/infrastructure/providers/base/opentofu-cli-config.yaml"
 
 # The pull secret of the chart's two ServiceAccounts, so every Pod that runs as
-# one names it: the day-two reconciler Deployment, the step Jobs catalyst-api
+# one names it: the step Jobs catalyst-api
 # stamps from the PodSpec ConfigMaps (step 03 among them), the registry-pivot
 # DaemonSet and the upstream-flip Job. sovereign-ops is a private first-party
 # image, and ghcr-pull is the credential every first-party workload of the kit

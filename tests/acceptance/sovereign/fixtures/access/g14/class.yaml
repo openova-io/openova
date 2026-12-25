@@ -3,7 +3,9 @@
 # objects from one call of pki/issue/access-exec for the URI name of a fixed
 # target. The check fills in ${NAMESPACE}, ${NAME} and ${UID}, creates the class
 # in namespace guacamole and a copy in its own namespace, and deletes both. It
-# names no secretObjects, so the driver writes no Secret.
+# names no secretObjects, so the driver writes no Secret. It names no
+# openbaoAddress: the provider dials the TLS listener with the listener CA
+# (SEC-330).
 apiVersion: secrets-store.csi.x-k8s.io/v1
 kind: SecretProviderClass
 metadata:
@@ -14,7 +16,6 @@ metadata:
 spec:
   provider: openbao
   parameters:
-    openbaoAddress: http://openbao.openbao.svc.cluster.local:8200
     roleName: access-session-platform
     audience: openbao
     objects: |

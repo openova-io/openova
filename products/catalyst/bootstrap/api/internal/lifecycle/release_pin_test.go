@@ -52,20 +52,50 @@ func pinDoc(region, scheme, host, extra string) []byte {
 	return []byte("apiVersion: v1\nkind: ConfigMap\nmetadata:\n  annotations:\n    catalyst.openova.io/change-id: seed\n" +
 		"  name: sovereign-variables\n  namespace: flux-system\ndata:\n  REGISTRY_HOST: " + host + "\n" +
 		"  REGISTRY_PATH_RELEASE: openova-io/release\n" + extra + "  REGISTRY_SCHEME: " + scheme + "\n  RELEASE_AUTO: \"false\"\n" +
-		"  RELEASE_CHANNEL: stable\n  RELEASE_VERSION: \"\"\n  SOVEREIGN_REGION_ID: " + region + "\n  SOVEREIGN_REGION_KEY: " + pinKey(region) + "\n")
+		"  RELEASE_CHANNEL: stable\n  RELEASE_PUBLIC_KEY_B64: " + pinKeyB64 + "\n  RELEASE_VERSION: \"\"\n  SOVEREIGN_REGION_ID: " + region +
+		"\n  SOVEREIGN_REGION_KEY: " + pinKey(region) + "\n")
 }
+
+// pinReleasePEM is the release public key every region's document carries;
+// the route hands it to the kit's verifier.
+const pinReleasePEM = "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAE\n-----END PUBLIC KEY-----\n"
+
+var pinKeyB64 = base64.StdEncoding.EncodeToString([]byte(pinReleasePEM))
 
 func pinSeed(region, host string) []byte { return pinDoc(region, "https", host, "") }
 
 var pinHosts = map[string]string{"alpha": pinRegistryAlpha, "beta": pinRegistryBeta}
 
+// catPath is a region's catalogue in the fleet repository.
+func catPath(region string) string {
+	return "clusters/" + kkFQDN + "/regions/" + region + "/" + CatalogFile
+}
+
+// catSeed is a region's catalogue as sovereign-ops seed-repo commits it: the
+// OCIRepository flux-system/catalog first boot applied, without its status.
+func catSeed(tag, url string) []byte {
+	return []byte("apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  annotations:\n" +
+		"    catalyst.openova.io/change-id: seed\n  labels:\n    app.kubernetes.io/managed-by: flux\n" +
+		"  name: catalog\n  namespace: flux-system\nspec:\n  interval: 10m\n  ref:\n    tag: " + tag + "\n  url: " + url + "\n" +
+		"  verify:\n    provider: cosign\n    secretRef:\n      name: release-signing-key\n")
+}
+
+// pinRoot seeds beside a region's document its catalogue at the tag first
+// boot renders for an empty RELEASE_VERSION, and its base Workspace with a
+// window open.
+func pinRoot(w *gitfake.Writer, region, host string) {
+	w.Put(FleetRepo, catPath(region), catSeed("RELEASE_VERSION-is-empty", "oci://"+host+"/openova-io/release/catalyst-kit"))
+	w.Put(FleetRepo, winPath(region), winSeed(true))
+}
+
 // pinWriter seeds the documents of the regions alpha and beta, each naming
-// its own registry.
+// its own registry, with their catalogues and open windows.
 func pinWriter(t *testing.T) *gitfake.Writer {
 	w := gitfake.New()
 	t.Cleanup(w.Close)
 	for region, host := range pinHosts {
 		w.Put(FleetRepo, kkPath(region), pinSeed(region, host))
+		pinRoot(w, region, host)
 	}
 	return w
 }
@@ -183,7 +213,7 @@ type bomCall struct {
 // region beta's cluster followerCluster(nil). The registry of each host in
 // held holds the tags of catalyst-bom listed there; any other host cannot be
 // read. Every check is recorded in calls.
-func pinRoute(g gitwrite.Writer, cs kubernetes.Interface, held map[string][]string, calls *[]bomCall) *ReleaseRoute {
+func pinRoute(g releaseGit, cs kubernetes.Interface, held map[string][]string, calls *[]bomCall) *ReleaseRoute {
 	rt := route(cs, nil)
 	rt.Git, rt.FQDN = g, kkFQDN
 	rt.bomPresent = func(_ context.Context, scheme, host, repo, tag string, login registryLogin) (bool, error) {
@@ -195,7 +225,13 @@ func pinRoute(g gitwrite.Writer, cs kubernetes.Interface, held map[string][]stri
 		return repo == pinBOM && slices.Contains(tags, tag), nil
 	}
 	rt.followerClients = followers(map[string]kubernetes.Interface{"beta": followerCluster(nil)})
+	rt.kitVerified = signedKits
 	return rt
+}
+
+// signedKits is a verifier for which every kit verifies.
+func signedKits(context.Context, string, string, string, string, registryLogin, []byte) error {
+	return nil
 }
 
 func bothHold(tags ...string) map[string][]string {
@@ -217,7 +253,7 @@ func TestReleasePinCommitsEveryRegion(t *testing.T) {
 		t.Fatalf("%d commits, want 1", len(commits))
 	}
 	c := commits[0]
-	if want := []string{kkPath("alpha"), kkPath("beta")}; !reflect.DeepEqual(c.Paths, want) {
+	if want := []string{kkPath("alpha"), kkPath("beta"), catPath("alpha"), catPath("beta")}; !reflect.DeepEqual(c.Paths, want) {
 		t.Fatalf("commit paths %v, want %v", c.Paths, want)
 	}
 	if c.Author.Email != admin.Email || !strings.HasPrefix(c.Message, "release: set RELEASE_VERSION, RELEASE_CHANNEL, RELEASE_AUTO\n") {
@@ -233,7 +269,7 @@ func TestReleasePinCommitsEveryRegion(t *testing.T) {
 	for region, host := range pinHosts {
 		data, changeID := kkData(t, w, region)
 		want := map[string]string{"REGISTRY_HOST": host, "REGISTRY_PATH_RELEASE": "openova-io/release", "REGISTRY_SCHEME": "https",
-			"RELEASE_AUTO": "true", "RELEASE_CHANNEL": "edge", "RELEASE_VERSION": "2.3.0", "SOVEREIGN_REGION_ID": region, "SOVEREIGN_REGION_KEY": pinKey(region)}
+			"RELEASE_AUTO": "true", "RELEASE_CHANNEL": "edge", "RELEASE_PUBLIC_KEY_B64": pinKeyB64, "RELEASE_VERSION": "2.3.0", "SOVEREIGN_REGION_ID": region, "SOVEREIGN_REGION_KEY": pinKey(region)}
 		if !reflect.DeepEqual(data, want) {
 			t.Fatalf("%s data %v, want %v", region, data, want)
 		}
@@ -291,9 +327,11 @@ func TestReleasePinReadsEachRegistryWithItsRegionsLogin(t *testing.T) {
 			t.Cleanup(w.Close)
 			w.Put(FleetRepo, kkPath("alpha"), pinDoc("alpha", "http", hostA, ""))
 			w.Put(FleetRepo, kkPath("beta"), pinDoc("beta", "http", hostB, extra))
+			pinRoot(w, "alpha", hostA)
+			pinRoot(w, "beta", hostB)
 			// This cluster's pull Secret holds alpha's robot for both hosts.
 			rt := route(pinCluster(pullSecret("ghcr-pull", map[string]string{hostA: "robot-a:pw-a", hostB: "robot-a:pw-a"})), nil)
-			rt.Git, rt.FQDN, rt.bomPresent = w, kkFQDN, probeBOM
+			rt.Git, rt.FQDN, rt.bomPresent, rt.kitVerified = w, kkFQDN, probeBOM, signedKits
 			rt.followerClients = followers(map[string]kubernetes.Interface{"beta": followerCluster(follower)})
 			rec := put(t, rt, admin, `{"version":"2.3.0"}`)
 			if rec.Code != http.StatusAccepted || len(w.Commits()) != 1 || len(a.asked) != 1 || len(b.asked) != 1 {
@@ -315,6 +353,7 @@ func TestReleasePinOneRegistryOneRead(t *testing.T) {
 				t.Cleanup(w.Close)
 				for _, region := range []string{"alpha", "beta"} {
 					w.Put(FleetRepo, kkPath(region), pinSeed(region, pinRegistryAlpha))
+					pinRoot(w, region, pinRegistryAlpha)
 				}
 				var calls []bomCall
 				cs := pinCluster(regionVariables(pinKey(own)), pullSecret("ghcr-pull", map[string]string{pinRegistryAlpha: "robot-" + own + ":pw"}))
@@ -397,7 +436,7 @@ func TestReleasePinRefusals(t *testing.T) {
 		{name: "not a sovereign-admin", body: `{"version":"2.3.0"}`, claims: viewer, code: 403, errCode: "forbidden"},
 		{name: "unknown field", body: `{"version":"2.3.0","force":true}`, code: 400, errCode: "bad-body"},
 		{name: "two documents", body: `{"auto":true}{"auto":false}`, code: 400, errCode: "bad-body"},
-		{name: "a candidate id", body: `{"version":"` + testCandidate + `"}`, code: 400, errCode: "bad-version", want: `{"candidate": "<id>"}`},
+		{name: "a candidate id", body: `{"version":"` + testCandidate + `"}`, code: 400, errCode: "bad-version", want: "region alpha was not installed from the candidates (its document holds no CATALOG_URL)"},
 		{name: "not a version", body: `{"version":"latest"}`, code: 400, errCode: "bad-version"},
 		{name: "a v prefix", body: `{"version":"v2.3.0"}`, code: 400, errCode: "bad-version"},
 		{name: "an empty version", body: `{"version":""}`, code: 400, errCode: "bad-version"},
@@ -542,10 +581,17 @@ func TestReleasePinNoRegion(t *testing.T) {
 func TestReleasePinGitUnreachable(t *testing.T) {
 	t.Parallel()
 	var calls []bomCall
-	rec := put(t, pinRoute(downWriter{}, nil, nil, &calls), admin, `{"auto":true}`)
+	rec := put(t, pinRoute(downRelease{}, nil, nil, &calls), admin, `{"auto":true}`)
 	if rec.Code != http.StatusServiceUnavailable || !strings.Contains(rec.Body.String(), `"git-unavailable"`) {
 		t.Fatalf("status %d body %s, want 503 git-unavailable", rec.Code, rec.Body)
 	}
+}
+
+// downRelease is a fleet repository that cannot be reached for any read.
+type downRelease struct{ downWriter }
+
+func (downRelease) LastCommit(context.Context, gitwrite.Scope, gitwrite.Repo, string) (string, error) {
+	return "", gitwrite.ErrUnavailable
 }
 
 // The body chooses the form: candidate makes it the candidate form, whatever
@@ -825,5 +871,11 @@ func TestNewReleaseRouteWiresTheReads(t *testing.T) {
 	}
 	if reflect.ValueOf(rt.followerClients).Pointer() != reflect.ValueOf(kubeconfigClients).Pointer() {
 		t.Fatal("followerClients is not kubeconfigClients")
+	}
+	if reflect.ValueOf(rt.kitVerified).Pointer() != reflect.ValueOf(verifyKit).Pointer() {
+		t.Fatal("kitVerified is not verifyKit")
+	}
+	if reflect.ValueOf(rt.fluxGet).Pointer() != reflect.ValueOf(fluxRead).Pointer() {
+		t.Fatal("fluxGet is not fluxRead")
 	}
 }

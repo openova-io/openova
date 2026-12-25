@@ -165,7 +165,7 @@ spec:
       # + post-upgrade catch-up write the guacamole_user_group_member row binding
       # SSO users into sovereign-admins → admin DETERMINISTIC. 0.2.16 had the
       # USER_GROUP+ADMINISTER but the membership table stayed empty so the owner
-      # got no admin menu (#3475). Proven live on hw133.
+      # got no admin menu (#3475). Proven live on a test Sovereign.
       # 0.2.21 — #3642 host-bridge: CNPG Cluster gate honours explicit
       # database.cluster.enabled=false so the placement host-bridge can suppress
       # the in-vCluster Cluster CR (host-rendered instead). Default byte-identical.
@@ -179,7 +179,7 @@ spec:
       # server-side; the webapp consumes the gate's X-Forwarded-Email via
       # guacamole-auth-header. The chart no longer renders its own
       # HTTPRoute (gate owns the hostname) and the native openid implicit
-      # flow (fragment-replay "invalid/old nonce" on hw288, UAT rows
+      # flow (fragment-replay "invalid/old nonce" on a test Sovereign, UAT rows
       # 35/115) is retired from the canonical path — values below drop
       # httproute + oidc.issuer accordingly.
       # 0.2.34 (#5598): API_SESSION_TIMEOUT=10080 — the webapp REST token
@@ -187,7 +187,7 @@ spec:
       # oidc-gate session lives ~168h, so any >60-min revisit reused the
       # dead cached GUAC_AUTH token → 403 PERMISSION_DENIED on every
       # session API call → bare "An error has occurred" page (UAT rows
-      # 35/115 on hw292). Session lifetime now matches the gate cookie.
+      # 35/115 on a test Sovereign). Session lifetime now matches the gate cookie.
       #
       # 0.2.38 (#5991 / UAT row 115): the connection PRODUCER. Nothing had
       # ever inserted into `guacamole_connection`, so a signed-in
@@ -196,7 +196,7 @@ spec:
       # Sovereign's own node, address from the downward API) and the
       # per-minute enroll CronJob re-converges it. Credentials come from an
       # optional Secret, never from values.
-      version: 0.2.78
+      version: 0.2.80
       sourceRef:
         kind: HelmRepository
         name: bp-guacamole
@@ -244,6 +244,7 @@ spec:
     # file — the sed matches `^      imageRegistry:`, so the 6-space indent is
     # REQUIRED. Empty default = verbatim ghcr.io (byte-identical pre-cutover).
     global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
       imageRegistry: ''
     # ── Access plane (ADR-0033) ─────────────────────────────────────────
     # The source of the access controller's events is

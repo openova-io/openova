@@ -91,26 +91,30 @@ jobs:
           : > "${cred}/model-credential"
           chmod 0755 "${cred}"
           chmod 0644 "${cred}/model-credential"
-          docker run -d --name smoke -p 127.0.0.1:13001:3001 \
+          docker run -d --name "smoke-${GITHUB_RUN_ID}" -p 127.0.0.1::3001 \
             --read-only --tmpfs /home/axon:rw,mode=1777 \
             -e HOME=/home/axon -e TMPDIR=/home/axon \
             -v "${cred}:/var/run/secrets/openova:ro" \
             ${{ env.IMAGE }}:test
+          # A free host port docker chose: two runs on one machine never share it.
+          port="$(docker port "smoke-${GITHUB_RUN_ID}" 3001/tcp | sed -n 1p)"; port="${port##*:}"
           ok=0
           for _ in $(seq 1 30); do
-            if curl -fsS http://127.0.0.1:13001/health > /tmp/health.json 2>/dev/null; then ok=1; break; fi
+            if curl -fsS "http://127.0.0.1:${port}/health" > /tmp/health.json 2>/dev/null; then ok=1; break; fi
             sleep 1
           done
           if [ "$ok" != 1 ]; then
             echo "::error::the admin port never answered GET /health"
-            docker logs smoke
+            docker logs "smoke-${GITHUB_RUN_ID}"
             exit 1
           fi
           jq -e '.status == "ok"' /tmp/health.json
-          curl -fsS http://127.0.0.1:13001/healthz | jq -e '.status == "alive"'
-          curl -fsS http://127.0.0.1:13001/stats | jq -e '.credential.state == "absent"'
-          docker logs smoke
-          docker rm -f smoke
+          curl -fsS "http://127.0.0.1:${port}/healthz" | jq -e '.status == "alive"'
+          curl -fsS "http://127.0.0.1:${port}/stats" | jq -e '.credential.state == "absent"'
+          # PID 1 must reap what killed children leave behind, which node does not.
+          docker exec "smoke-${GITHUB_RUN_ID}" grep -qx tini /proc/1/comm
+          docker logs "smoke-${GITHUB_RUN_ID}"
+          docker rm -f "smoke-${GITHUB_RUN_ID}"
           echo "Smoke test passed: /healthz, /health and /stats on the admin port, read-only root"
 
       - name: Push image
@@ -142,7 +146,7 @@ jobs:
         run: |
           set -euo pipefail
           VALUES=products/axon/chart/values.yaml
-          if ! printf '%s\n' "${DIGEST}" | grep -qxE 'sha256:[0-9a-f]{64}'; then
+          if ! printf '%s\n' "${DIGEST}" | grep -xE 'sha256:[0-9a-f]{64}' >/dev/null; then
             echo "::error::the push gave no digest (got '${DIGEST}')"
             exit 1
           fi

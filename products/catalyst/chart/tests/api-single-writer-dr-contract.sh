@@ -58,7 +58,7 @@ helm template smoke . \
   --show-only templates/api-deployment.yaml > "$TMP/api.yaml"
 
 # Deployment-level spec.replicas — top-level two-space indent in rendered YAML.
-REPLICAS_LINE="$(grep -E '^[[:space:]]{2}replicas:' "$TMP/api.yaml" | head -1 || true)"
+REPLICAS_LINE="$(grep -E '^[[:space:]]{2}replicas:' "$TMP/api.yaml" | sed -n 1p || true)"
 if [ -z "$REPLICAS_LINE" ]; then
   echo "FAIL: catalyst-api Deployment no longer renders an explicit 'replicas:' — the single-writer contract must stay explicit, see ${DOC_REF}" >&2
   exit 1

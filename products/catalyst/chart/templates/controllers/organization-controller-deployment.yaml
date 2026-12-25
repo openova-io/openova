@@ -79,6 +79,12 @@ spec:
             - "--metrics-bind-address=:8080"
             - "--health-probe-bind-address=:8081"
             - "--org-fence-allow-namespaces=kube-system,keycloak"
+            # AIP-204: who owns the agent-space finalizer. Off, this controller
+            # drops it after its own teardown of a deleted Organization; on, the
+            # agent-space Deployment does, and the wait is condition Deleting,
+            # reason WaitingForAgentSpace. The same test as the one that renders
+            # organization-agent-space-deployment.yaml.
+            - "--agent-space-enabled={{ if .Values.controllers.organization.agentSpace.enabled }}true{{ else }}false{{ end }}"
           env:
             - name: LEADER_ELECT_NS
               valueFrom:
@@ -91,6 +97,18 @@ spec:
                   fieldPath: metadata.namespace
             - name: CATALYST_HOST_CLUSTER
               value: {{ .Values.global.sovereignFQDN | default "catalyst-zero" | quote }}
+            # SEC-330: the store of the robot tokens dials OpenBao at the
+            # listener stage's address and trusts only the listener CA, ca.crt
+            # of the ConfigMap openbao-listener-ca bp-openbao reflects here.
+            - name: OPENBAO_ADDR
+              value: {{ include "openova.openbao.address" . | quote }}
+            # The stage that address derives from: the controller hands it to
+            # every Organization's releases (global.openbaoListenerStage) and
+            # opens the stage's ports in the Organization's egress.
+            - name: OPENBAO_LISTENER_STAGE
+              value: {{ include "openova.openbao.listenerStage" . | quote }}
+            - name: OPENBAO_CA_FILE
+              value: /etc/openbao-listener-ca/ca.crt
             # CLOUD_PROVIDER — the provider pack of this Sovereign (contract C2),
             # the provider of the Environment the controller ensures per
             # Organization. Empty: the Environment carries no provider.
@@ -297,11 +315,11 @@ spec:
             - name: CATALYST_CONSOLE_TLS_CLUSTER_ISSUER
               value: {{ required "global.wildcardCertIssuer (the issuer of the own zone) is required when global.orgDNS is local" .Values.global.wildcardCertIssuer | quote }}
             {{- end }}
-            # AIP-204: the agent platform of kit slot 86. The controller writes each
-            # Organization's space there over mTLS with the Pod certificate mounted
-            # below (agent_space.go); unset, no space is written.
-            - name: CATALYST_AGENT_SPACE_API_URL
-              value: "https://api.ate-system.svc:443"
+            # AIP-204: no CATALYST_AGENT_SPACE_API_URL and no agent-platform
+            # certificate here. The agent-space Deployment
+            # (organization-agent-space-deployment.yaml) writes each
+            # Organization's space, so this Pod starts and reconciles whether
+            # kit slot 86 is installed, healthy or neither.
             {{- range $k, $v := .Values.controllers.organization.env }}
             - name: {{ $k | quote }}
               value: {{ $v | quote }}
@@ -339,14 +357,8 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openova-token
               readOnly: true
-            # AIP-204: the Pod certificate the agent platform's API attributes this
-            # controller by, and the CA of that API's serving certificate. Neither
-            # is a Secret object: the kubelet projects both.
-            - name: podidentity
-              mountPath: /run/podidentity.podcert.ate.dev
-              readOnly: true
-            - name: servicedns-ca
-              mountPath: /run/servicedns-ca
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
               readOnly: true
             {{- if $orgDNSLocal }}
             - name: org-dns
@@ -361,22 +373,11 @@ spec:
                   audience: openbao
                   expirationSeconds: 3600
                   path: token
-        - name: podidentity
-          projected:
-            sources:
-              - podCertificate:
-                  signerName: podidentity.podcert.ate.dev/identity
-                  keyType: ECDSAP256
-                  credentialBundlePath: credential-bundle.pem
-        - name: servicedns-ca
-          projected:
-            sources:
-              - clusterTrustBundle:
-                  signerName: servicedns.podcert.ate.dev/identity
-                  labelSelector:
-                    matchLabels:
-                      podcert.ate.dev/canarying: live
-                  path: trust-bundle.pem
+        # SEC-330: the listener CA (optional: the Pod starts before the copy lands).
+        - name: openbao-listener-ca
+          configMap:
+            name: openbao-listener-ca
+            optional: true
         {{- if $orgDNSLocal }}
         # SOV-330: the reflected copy of the key bp-powerdns generates (optional: the Pod starts first).
         - name: org-dns

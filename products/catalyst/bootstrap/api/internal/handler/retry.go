@@ -66,7 +66,7 @@ var phase1Phases = map[string]bool{
 // status=failed, phase1Outcome=timeout) on a Sovereign that later
 // converged on its own (both clusters alive, HelmReleases Ready,
 // console 200) has no honest retry path: the Phase-0 retry re-runs
-// `tofu apply`, which is NOT idempotent on kom4dc once the prov-time
+// `tofu apply`, which is NOT idempotent on the cloud once the prov-time
 // NAT-EIP rotation left region B's SNAT rule + EIP outside tofu state
 // (plan "2 to add" → VPC.20xx, record stays failed forever), and the
 // Phase-1 advisory branch above only prints an event. `phase1-watch`
@@ -75,7 +75,7 @@ var phase1Phases = map[string]bool{
 // (markPhase1Done → status=ready → fireHandover). Kept out of
 // phase1Phases so the Flux-owned advisory branch stays as it is.
 //
-// Measured live 2026-09-02 on hw307 (dep 9a1f230f320d7ff9): region A
+// Measured live 2026-09-02 on a two-region Sovereign (dep 9a1f230f320d7ff9): region A
 // 64/66 HelmReleases Ready, console 200, record failed/timeout, and
 // the only offered retry would have re-applied tofu.
 var rewatchPhases = map[string]bool{
@@ -88,7 +88,9 @@ var rewatchPhases = map[string]bool{
 //
 //	200 — retry accepted, streamURL points to the (refreshed) SSE channel
 //	400 — unknown phase id
-//	404 — unknown deployment id
+//	403 — a Phase-0 retry whose request lacks a credential that only a
+//	      sovereign-admin may have filled from the parent's own
+//	404 — unknown deployment id, or one the caller does not own
 //	409 — deployment is still in-flight; can't retry while running
 //	409 — `phase1-watch` only: a watch is already attached, or the
 //	      watcher's inputs (Result + kubeconfig) were never produced;
@@ -103,11 +105,12 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
-	if refuseReleased(w, dep) {
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
 		return
 	}
 
 	dep.mu.Lock()
+	request := dep.Request
 	stillRunning := dep.Status == "provisioning" || dep.Status == "tofu-applying"
 	dep.mu.Unlock()
 	if stillRunning {
@@ -119,6 +122,11 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 
 	switch {
 	case phase0Phases[phase]:
+		// The provisioner fills an empty credential of the stored request from
+		// the parent's own, exactly as the create does.
+		if !admitParentCredentials(h, w, r, &request) {
+			return
+		}
 		RecordRetryCall(h, dep, "", retrycall.RoutePhase, "phase "+phase, r)
 		h.retryPhase0(w, dep, phase)
 	case phase1Phases[phase]:
@@ -170,7 +178,7 @@ func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase stri
 	// would silently no-op from the user's view.
 	h.persistDeployment(dep)
 
-	go h.runProvisioningRetry(dep, phase)
+	h.Provisioning.Go(func() { h.runProvisioningRetry(dep, phase) })
 
 	writeJSON(w, http.StatusOK, map[string]string{
 		"id":        dep.ID,
@@ -293,6 +301,7 @@ func (h *Handler) retryPhase1Rewatch(w http.ResponseWriter, r *http.Request, dep
 	dep.done = make(chan struct{})
 	dep.mu.Unlock()
 	RecordRetryCall(h, dep, "", retrycall.RoutePhase, "phase "+phase, r)
+	takeUpDelegation(h, dep) // one that stopped after the last watch ended
 
 	// Record the banner into the durable buffer (this also persists the
 	// phase1-watching flip, so a Pod restart mid-watch rehydrates as
@@ -416,7 +425,7 @@ func (h *Handler) runProvisioningRetry(dep *Deployment, retriedPhase string) {
 	// operator's "Retry phase" button could stamp a deployment READY
 	// with **no DNS records committed and no Phase-1 watch** — a green
 	// wizard pill over a Sovereign whose console FQDN does not resolve
-	// (observed on hw289: console./api./hw289.omani.works all NXDOMAIN
+	// (observed live: console./api./<sovereign-fqdn> all NXDOMAIN
 	// while the record claimed a terminal status). Marking ready without
 	// the DNS commit is the same fabricated-verdict class as the #5381
 	// region-truncation bug this ticket fixed; both make the control

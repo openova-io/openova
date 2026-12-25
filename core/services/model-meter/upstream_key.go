@@ -3,12 +3,15 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"time"
@@ -23,8 +26,12 @@ import (
 // Configuration (environment):
 //
 //	UPSTREAM_KEY_FILE   the key handed down, default "/var/run/secrets/model-upstream-key/key"
-//	OPENBAO_ADDR        default "http://openbao.openbao.svc.cluster.local:8200"
-//	OPENBAO_ROLE        the Kubernetes auth role, default "producer-model-upstream-key"
+//	OPENBAO_ADDR        default "https://openbao.openbao.svc.cluster.local:8202", the TLS listener
+//	OPENBAO_CA_FILE     the CA of the listener, the key ca.crt of the ConfigMap
+//	                    openbao-listener-ca, default "/etc/openbao-listener-ca/ca.crt"; an https
+//	                    address is dialled trusting this CA and nothing else, never skipping
+//	                    verification; a plain address (listener stage both-clients-plain) reads none
+//	OPENBAO_ROLE       the Kubernetes auth role, default "producer-model-upstream-key"
 //	OPENBAO_TOKEN_FILE  the projected service account token of audience openbao,
 //	                    default "/var/run/secrets/openbao/token"
 //	OPENBAO_PATH        required: the path below the mount mounted, e.g.
@@ -44,6 +51,35 @@ var virtualKey = regexp.MustCompile(`^ovk_[A-Z2-7]{40}$`)
 // openBaoPath is the form of OPENBAO_PATH: segments of lower-case letters, digits and hyphens.
 var openBaoPath = regexp.MustCompile(`^[a-z0-9-]+(/[a-z0-9-]+)*$`)
 
+// defaultOpenBaoCAFile is where the Job mounts the key ca.crt of the ConfigMap
+// openbao-listener-ca, the CA of the OpenBao listener.
+const defaultOpenBaoCAFile = "/etc/openbao-listener-ca/ca.crt"
+
+// openBaoClient is the HTTP client of timeout for the OpenBao at addr. For an https address it
+// trusts the CA of caFile and nothing else, and it never skips verification; a missing file or
+// one without a PEM certificate is an error. For a plain address, the listener stage
+// both-clients-plain, it reads no CA.
+func openBaoClient(addr, caFile string, timeout time.Duration) (*http.Client, error) {
+	if !strings.HasPrefix(addr, "https://") {
+		return &http.Client{Timeout: timeout}, nil
+	}
+	pem, err := os.ReadFile(filepath.Clean(caFile))
+	if err != nil {
+		return nil, fmt.Errorf("read the CA of the OpenBao listener in %s: %w", caFile, err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(pem) {
+		return nil, fmt.Errorf("the file %s holds no PEM certificate of the OpenBao listener's CA", caFile)
+	}
+	base, ok := http.DefaultTransport.(*http.Transport)
+	if !ok {
+		return nil, errors.New("the default HTTP transport is not an *http.Transport")
+	}
+	tr := base.Clone()
+	tr.TLSClientConfig = &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
+	return &http.Client{Timeout: timeout, Transport: tr}, nil
+}
+
 // upstreamKeyConfig is the configuration of the subcommand upstream-key.
 type upstreamKeyConfig struct {
 	KeyFile   string
@@ -59,12 +95,17 @@ type upstreamKeyConfig struct {
 func upstreamKeyCmd(stderr io.Writer) int {
 	cfg := upstreamKeyConfig{
 		KeyFile:   getEnv("UPSTREAM_KEY_FILE", "/var/run/secrets/model-upstream-key/key"),
-		Addr:      getEnv("OPENBAO_ADDR", "http://openbao.openbao.svc.cluster.local:8200"),
+		Addr:      getEnv("OPENBAO_ADDR", "https://openbao.openbao.svc.cluster.local:8202"),
 		Role:      getEnv("OPENBAO_ROLE", "producer-model-upstream-key"),
 		TokenFile: getEnv("OPENBAO_TOKEN_FILE", "/var/run/secrets/openbao/token"),
 		Path:      os.Getenv("OPENBAO_PATH"),
-		Client:    &http.Client{Timeout: 15 * time.Second},
 	}
+	client, err := openBaoClient(cfg.Addr, getEnv("OPENBAO_CA_FILE", defaultOpenBaoCAFile), 15*time.Second)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "model-meter upstream-key: %v\n", err)
+		return 1
+	}
+	cfg.Client = client
 	ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 	defer cancel()
 	if err := storeUpstreamKey(ctx, cfg); err != nil {

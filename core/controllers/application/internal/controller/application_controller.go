@@ -215,7 +215,7 @@ const (
 	// — "it says it is broken" and "I could not look" are different facts, and
 	// neither may be reported as Ready. The predecessor gate swallowed the
 	// second case as healthy, which is how an Application reported Ready over
-	// a database with zero ready instances on hw292.
+	// a database with zero ready Pods on a test Sovereign.
 	ReasonBackingUnverifiable = "BackingReadinessUnverifiable"
 
 	// ReasonInvalidTopology — G117.6 (W2.C1, Refs #2745). Stamped on
@@ -316,7 +316,7 @@ type Config struct {
 	// this repo. #3988 (UAT row 222): left unset, helm-controller applies
 	// 5m, which is not enough for a per-Org Application on a cold Sovereign
 	// — bp-wordpress-tenant failed at exactly 300s with `context deadline
-	// exceeded` on hw296, for the platform's own install as well as an
+	// exceeded` on a test Sovereign, for the platform's own install as well as an
 	// agent-created one.
 	HelmReleaseTimeoutSeconds int
 
@@ -334,6 +334,11 @@ type Config struct {
 	// stamps on rendered HelmReleases when the Blueprint doesn't
 	// supply one.
 	CatalogSourceRef string
+
+	// OpenBaoListenerStage is the store's listener stage of the Sovereign
+	// (env OPENBAO_LISTENER_STAGE, SEC-330), written into every rendered
+	// release as global.openbaoListenerStage. Empty writes nothing.
+	OpenBaoListenerStage string
 
 	// SovereignBcpTopology — the Sovereign-wide BCP topology this
 	// catalyst-platform was provisioned under (G93.1, Refs #2666). One
@@ -904,6 +909,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 			// (same lookup as the per-region path below).
 			fanoutSourceKind, _, _ := unstructured.NestedString(bp.Object, "spec", "manifests", "source", "kind")
 			fanoutSourceRef, _, _ := unstructured.NestedString(bp.Object, "spec", "manifests", "source", "ref")
+			// The Blueprint's word for its source is not Flux's word: the
+			// one translation both render paths share (pkg/render).
+			fanoutFluxKind, serr := render.FluxSourceKind(fanoutSourceKind, fanoutSourceRef)
+			if serr != nil {
+				return r.markDegraded(ctx, app, ReasonRenderError, fmt.Sprintf("topology fan-out: %v", serr))
+			}
 
 			// #3373 — Application.spec.placement.clusters narrows the
 			// topology variant's PlacementSpec.Clusters for THIS
@@ -915,12 +926,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 			// Flux HelmRelease edges. A bootstrap-owned backing instance
 			// (shared-pg) resolves to its slot HR (spec.helmRelease,
 			// e.g. flux-system/bp-postgres-shared); a controller-managed
-			// backing instance resolves to its per-cluster
-			// HRNameFor(<backing>, cluster) HR in the backing CR's
-			// namespace. Unresolvable refs fall back to the per-cluster
-			// convention so a late-created backing CR still gates the
-			// consumer (Flux dependsOn on a missing HR = wait, which is
-			// the correct conservative behaviour).
+			// backing instance resolves to the release it recorded in the
+			// cluster's region (dependencyRelease). Unresolvable refs fall
+			// back to the per-cluster convention so a late-created backing
+			// CR still gates the consumer (Flux dependsOn on a missing HR =
+			// wait, which is the correct conservative behaviour).
+			//
+			// ADR-0015 D3 — every leg's region, from the one registry,
+			// in the order the Application picked its regions. An
+			// instance that names its clusters (spec.placement.clusters)
+			// names registry letters, so its legs keep that mapping.
+			legRegionFor := r.regionFor(spec.PlacementTargets, pickedRegionsFor(spec))
 			var fanoutDependsOnFor func(cluster string) []topo.HRDependsOn
 			if len(spec.DependsOn) > 0 {
 				appNamespace := app.GetNamespace()
@@ -932,8 +948,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 						if ns == "" {
 							ns = appNamespace
 						}
-						if target, terr := r.Dynamic.Resource(ApplicationGVR).Namespace(ns).
-							Get(ctx, d.Name, metav1.GetOptions{}); terr == nil && isBootstrapOwned(target) {
+						target, terr := r.Dynamic.Resource(ApplicationGVR).Namespace(ns).
+							Get(ctx, d.Name, metav1.GetOptions{})
+						if terr != nil {
+							target = nil
+						}
+						if target != nil && isBootstrapOwned(target) {
 							thn, _, _ := unstructured.NestedString(target.Object, "spec", "helmRelease", "name")
 							thns, _, _ := unstructured.NestedString(target.Object, "spec", "helmRelease", "namespace")
 							if thn != "" {
@@ -944,10 +964,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 								continue
 							}
 						}
-						out = append(out, topo.HRDependsOn{
-							Name:      topo.HRNameFor(d.Name, cluster),
-							Namespace: ns,
-						})
+						if name, ok := dependencyRelease(target, d.Name, cluster, legRegionFor(cluster), r.Cfg.Regions.Canonical); ok {
+							out = append(out, topo.HRDependsOn{Name: name, Namespace: ns})
+						}
 					}
 					return out
 				}
@@ -989,24 +1008,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 				Chart:         firstNonEmpty(blueprintChart(bp), spec.BlueprintName),
 				ChartVersion:  spec.BlueprintVersion,
 				SourceRefName: ifEmpty(fanoutSourceRef, r.Cfg.CatalogSourceRef),
-				// #4079 — default the source kind when the Blueprint omits
-				// spec.manifests.source.kind. The catalog source
-				// (`openova-catalog`) is a Flux v1 HelmRepository; an empty
-				// sourceRef.kind renders an invalid HelmRelease.
-				SourceRefKind:      ifEmpty(fanoutSourceKind, "HelmRepository"),
+				// #4079 — a Blueprint that omits spec.manifests.source.kind
+				// gets HelmRepository, the kind of the catalog source.
+				SourceRefKind:      fanoutFluxKind,
 				SourceRefNamespace: r.Cfg.SourceNamespace,
-				// ADR-0015 D3 — every leg's region, from the one registry,
-				// in the order the Application picked its regions. An
-				// instance that names its clusters (spec.placement.clusters)
-				// names registry letters, so its legs keep that mapping.
-				RegionFor:       r.regionFor(spec.PlacementTargets, pickedRegionsFor(spec)),
-				DependsOnFor:    fanoutDependsOnFor,
-				IntervalSeconds: r.Cfg.HelmReleaseIntervalSeconds,
+				RegionFor:          legRegionFor,
+				DependsOnFor:       fanoutDependsOnFor,
+				IntervalSeconds:    r.Cfg.HelmReleaseIntervalSeconds,
 				// #3988 (UAT row 222) — without these three the rendered HR
 				// inherits helm-controller's 5m timeout and retries=0, so a
 				// per-Org Application that needs longer than 5m to install
 				// fails once with `context deadline exceeded` and is then
-				// Stalled/RetriesExceeded forever. Measured live on hw296.
+				// Stalled/RetriesExceeded forever. Measured live on a test Sovereign.
 				TimeoutSeconds: r.Cfg.HelmReleaseTimeoutSeconds,
 				InstallRetries: &fanoutInstallRetries,
 				UpgradeRetries: &fanoutUpgradeRetries,
@@ -1252,9 +1265,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	//     two labels: the controller's HelmRelease watch maps a change of
 	//     the release to exactly this Application by them.
 	regionfile.SetApplicationOwner(deliveries, app.GetName(), app.GetNamespace())
+	// SEC-330: the Sovereign's store listener stage, the one value every store
+	// client's address derives from. Written here, where the fan-out's and the
+	// per-region releases are one list, so no render path can leave it out.
+	if serr := render.SetListenerStage(deliveries, r.Cfg.OpenBaoListenerStage); serr != nil {
+		return r.markDegraded(ctx, app, ReasonRenderError, serr.Error())
+	}
 	files, ferr := topo.RegionFiles(deliveries)
 	if ferr != nil {
 		return r.markDegraded(ctx, app, ReasonRenderError, ferr.Error())
+	}
+	// Every release rides with its fence: its pods open no other release and
+	// no other database of the namespace. An own name that could not be read
+	// is retried, and nothing is committed until it is known.
+	files, ferr = r.withReleaseFences(ctx, app, bp, spec, deliveries, files)
+	if ferr != nil {
+		return ferr
 	}
 	if governed {
 		// ADR-0015 D8 — the Continuum rides in every region file, and the
@@ -1424,7 +1450,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	// workload came up". Anything that fails AFTER admission leaves the HR
 	// legitimately Ready over a dead workload, so readiness derived solely
 	// from HelmRelease readiness paints a green badge over nothing. Walked
-	// live on hw292: uat-ahs-pg reported "installed across 2 region(s);
+	// live on a test Sovereign: uat-ahs-pg reported "installed across 2 region(s);
 	// Ready=True from downstream HelmRelease(s)" while its backing CNPG
 	// Cluster carried status.conditions[Ready]=False with status.readyInstances
 	// absent entirely — on 2 of 2 per-Org Postgres clusters.
@@ -1444,7 +1470,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	//                         a silent pass. #5513's gate collapsed this state
 	//                         into "healthy", which is why it could not fail
 	//                         on a Sovereign whose controller SA has no grant
-	//                         on the backing kind — the live hw292 shape.
+	//                         on the backing kind — the shape seen live on a test Sovereign.
 	if finalReady == "True" {
 		switch v := r.observeBackingReadiness(ctx, app, perClusterStatus); v.state {
 		case backingNotReady:
@@ -1572,9 +1598,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	// deliveries (perClusterStatus → fanoutHRRefs); the fan-out below runs
 	// over the DECLARED plan. When the topology fan-out collapses to fewer
 	// clusters than the plan declares regions (the #5513 condition, live on
-	// hw292/uat-ahs-pg: ONE HelmRelease `uat-ahs-pg-rtz-a`, TWO declared
+	// uat-ahs-pg on a test Sovereign: ONE HelmRelease `uat-ahs-pg-rtz-a`, TWO declared
 	// regions), the aggregate PhaseReady earned by the deliveries that DO
-	// exist was stamped onto every declared region — so me-east-215-b, which
+	// exist was stamped onto every declared region — so the second declared region, which
 	// holds no namespace, no HelmRelease and no workload, published
 	// `status.targets[].ready: true` + `standbyType: Hot` while
 	// `status.regions[]` for the SAME region published `replicas: 0,
@@ -1622,7 +1648,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 // This is the asymmetry the defect demands: `ready` is the OBSERVED half of
 // a status whose region/role/standbyType identity is DECLARED intent, so
 // over-claiming readiness fabricates a hot standby that does not exist
-// (hw292/uat-ahs-pg published `ready: true` for a region with no
+// (uat-ahs-pg on a test Sovereign published `ready: true` for a region with no
 // namespace). Over-claiming DEGRADED is at worst noisy — it never invents a
 // working replica — so the degraded fan-out is deliberately left alone.
 //
@@ -2110,7 +2136,7 @@ func (r *Reconciler) cascadeDeleteFanoutHelmReleases(ctx context.Context, app *u
 		// Kustomization prune is the delete. Deleting it here RACED Flux:
 		// the Kustomization re-created it from the still-applied revision,
 		// a fresh install started (a new CNPG Cluster), and the prune then
-		// waited out the 15-minute install (live hw307 run 12, J5.2).
+		// waited out the 15-minute install (live on a test Sovereign, run 12, J5.2).
 		if labels[fluxKustomizeNameLabel] != "" {
 			continue
 		}
@@ -2925,8 +2951,15 @@ func placementValueEqual(want, got interface{}) bool {
 }
 
 // bootstrapStatusUnchanged reports whether the Application's current
-// status already carries the given adoption phase + Ready condition.
+// status already carries the given adoption phase + Ready condition for the
+// current generation. An upgrade of the adopted release changes the spec
+// (blueprintRef.version) but often neither phase nor message; a status left at
+// the old generation reads as "still in progress" to kstatus whatever its
+// conditions say, so the new generation is a change (one write per generation).
 func bootstrapStatusUnchanged(app *unstructured.Unstructured, phase, message, ready string) bool {
+	if observed, _, _ := unstructured.NestedInt64(app.Object, "status", "observedGeneration"); observed != app.GetGeneration() {
+		return false
+	}
 	curPhase, _, _ := unstructured.NestedString(app.Object, "status", "phase")
 	if curPhase != phase {
 		return false
@@ -3520,7 +3553,8 @@ var wordpressTenantBlueprints = map[string]bool{
 // injectOrgDerivedParameters fills in the per-Org WordPress parameters the
 // console 'New instance' dialog + the marketplace funnel never collect —
 // orgDomain (the Org's public hostname) and adminUser.{email,displayName}
-// (the Org owner identity) — from the parent Organization CR (#4936).
+// (the Org owner identity) — from the parent Organization CR (#4936), and
+// oidc.issuerURL from the Organization's own Keycloak (deriveOrgKeycloakIssuer).
 //
 // It is a no-op unless the Blueprint is the per-Org WordPress chart, and it
 // never overwrites a value the operator supplied explicitly (operator
@@ -3565,7 +3599,49 @@ func injectOrgDerivedParameters(blueprintName string, org *unstructured.Unstruct
 	if len(admin) > 0 {
 		out["adminUser"] = admin
 	}
+
+	// oidc.issuerURL — the Organization's own Keycloak, when it has one and
+	// the parameters name no issuer.
+	if issuer := deriveOrgKeycloakIssuer(org); issuer != "" {
+		oidc, isMap := out["oidc"].(map[string]interface{})
+		if _, set := out["oidc"]; !set || isMap {
+			if v, _ := oidc["issuerURL"].(string); strings.TrimSpace(v) == "" {
+				merged := map[string]interface{}{"issuerURL": issuer}
+				for k, v := range oidc {
+					if k != "issuerURL" {
+						merged[k] = v
+					}
+				}
+				out["oidc"] = merged
+			}
+		}
+	}
 	return out
+}
+
+// deriveOrgKeycloakIssuer returns the issuer of the Keycloak the
+// organization-controller gives an Organization of the signup funnel (labels
+// openova.io/source and openova.io/tenant-id):
+// https://keycloak.<slug>.<pool>/realms/org-<slug>, the pool being
+// spec.tenantPublic.parentDomain, else spec.sovereignRef. It mirrors
+// orgTenantInputs and orgTenantKeycloakTemplate of that controller, and is the
+// issuer the funnel's own WordPress carries. "" for any other Organization: it
+// has no Keycloak of its own.
+func deriveOrgKeycloakIssuer(org *unstructured.Unstructured) string {
+	labels := org.GetLabels()
+	if labels["openova.io/source"] != "org-tenant-funnel" || strings.TrimSpace(labels["openova.io/tenant-id"]) == "" {
+		return ""
+	}
+	field := func(path ...string) string {
+		v, _, _ := unstructured.NestedString(org.Object, path...)
+		return strings.TrimSpace(v)
+	}
+	slug := field("spec", "slug")
+	pool := firstNonEmpty(field("spec", "tenantPublic", "parentDomain"), field("spec", "sovereignRef"))
+	if slug == "" || pool == "" {
+		return ""
+	}
+	return "https://keycloak." + slug + "." + pool + "/realms/org-" + slug
 }
 
 // deriveOrgDomain returns `<subdomain||slug>.<parentDomain>` from the

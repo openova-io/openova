@@ -55,11 +55,18 @@ variable "regions" {
     control_plane_size = string
     worker_size        = string
     worker_count       = number
+    index              = optional(number, -1)
   }))
   description = "One entry per region; index 0 is the primary. Each region is one cluster: one control-plane machine and worker_count worker machines."
   validation {
-    condition     = length(var.regions) >= 1 && var.regions[0].role == "primary"
-    error_message = "regions must have at least one entry and regions[0].role must be \"primary\"."
+    condition     = length(var.regions) >= 1 && try(var.regions[0].role == "primary" || var.regions[0].index > 0, false)
+    error_message = "regions must have at least one entry, and regions[0].role must be \"primary\" unless regions[0].index places it after the first region of the Sovereign."
+  }
+  # index is the position of the region in the whole Sovereign when more than
+  # one pack builds its regions; -1 is its place in this list.
+  validation {
+    condition     = alltrue([for r in var.regions : r.index == -1 || (r.index >= 0 && r.index <= 5 && floor(r.index) == r.index)]) && length(distinct([for i, r in var.regions : r.index >= 0 ? r.index : i])) == length(var.regions)
+    error_message = "regions[].index must be -1 or a whole number from 0 to 5, and no two regions may have the same position."
   }
   validation {
     condition     = alltrue([for r in var.regions : contains(["primary", "secondary"], r.role)])
@@ -219,6 +226,29 @@ variable "enable_fail2ban" {
   type        = bool
   description = "Node hardening on the control-plane machines."
   default     = true
+}
+
+variable "node_content_version" {
+  type        = string
+  description = "Content version of the machine image that carries the first-boot program. Empty renders the shell first boot; set, the control plane's user data carries only the values of this installation and one call of the program."
+  default     = ""
+
+  validation {
+    condition     = var.node_content_version == "" || can(regex("^[0-9A-Za-z][0-9A-Za-z._-]{0,63}$", var.node_content_version))
+    error_message = "node_content_version is empty or 1 to 64 letters, digits, dots, underscores and hyphens, starting with a letter or digit."
+  }
+}
+
+variable "node_content_digest" {
+  type        = string
+  description = "The digest of the pinned node content the parent passes with node_content_version (both set or both empty). This pack does not boot from it: a digest set makes the pack ignore the pair and render the shell first boot, as with both empty."
+  default     = ""
+}
+
+variable "parent_defaults_from_image" {
+  type        = bool
+  description = "With node_content_version set: true leaves the parent's six constants out of the user data (its API address, the origin registry's host, the pull user, the GitOps repository's address and the two registry paths of the charts and the release), because the machine image carries them in its defaults file. False carries them in the user data. No effect on the shell first boot."
+  default     = false
 }
 
 variable "enable_unattended_upgrades" {
@@ -385,4 +415,33 @@ variable "seal_key_generation" {
   description = "Generation of the OpenBao seal key (contract C8). The seal hook makes a new key when this number is raised. Keep it at 1: the hook does not yet hand over the previous key, so a store sealed with the old key could not be opened."
   type        = number
   default     = 1
+}
+
+variable "region_count_total" {
+  type        = number
+  description = "The number of regions of the whole Sovereign when more than one pack builds its regions; 0 means the length of regions. It sizes the pod supernet."
+  default     = 0
+  validation {
+    condition     = var.region_count_total >= 0 && var.region_count_total <= 6 && floor(var.region_count_total) == var.region_count_total
+    error_message = "region_count_total must be a whole number from 0 to 6."
+  }
+}
+
+variable "peer_registry_json" {
+  type        = string
+  description = "The network registry entries (a JSON list of regions[] entries) of the regions of the same Sovereign that other packs build. Each region's firewall admits every peer address, egressAddresses and meshEndpoint.ips, one address each, never a range; an entry whose code is a region of this pack is skipped. Empty: no peer."
+  default     = ""
+  validation {
+    condition = var.peer_registry_json == "" || try(alltrue([
+      for a in flatten([for p in jsondecode(var.peer_registry_json) : concat(try(p.egressAddresses, []), try(p.meshEndpoint.ips, []))]) :
+      !strcontains(a, "/") && cidrhost("${a}/32", 0) == a
+    ]), false)
+    error_message = "peer_registry_json must be empty or a JSON list of registry entries whose egressAddresses and meshEndpoint.ips are single IPv4 addresses, never a range."
+  }
+}
+
+variable "regions_total_json" {
+  type        = string
+  description = "Every region of the whole Sovereign in the order of its position, a JSON list of {provider, cloudRegion, controlPlaneSize, workerSize, workerCount}; cloudRegion is the region's canonical label. Declared for the contract; this pack does not read it yet: its labels come from its own regions. Empty: the list of this pack's own regions."
+  default     = ""
 }

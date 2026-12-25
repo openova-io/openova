@@ -22,34 +22,37 @@ package chartupgrade
 // checkout, the kit key CLOUD_OBJECT_CHECKSUM_ALGORITHM (which the slot reads
 // from the ConfigMap sovereign-variables through valuesFrom) taken from the
 // profile of the cloud's provider pack, and judges, for each cloud:
-//   - nothing of the deployed release leaves the manifest but the credentials
-//     Secret, so Helm deletes no object (no BackupStorageLocation, no
-//     Deployment); the Secret leaves it since SEC-247, and Helm keeps it
-//     because the chart's pre-upgrade hook marks the live Secret
-//     helm.sh/resource-policy: keep before Helm deletes anything (without the
-//     mark, the known answer, Helm deletes it);
+//   - nothing of the deployed release leaves the manifest, so Helm deletes
+//     no object (no BackupStorageLocation, no Secret, no Deployment);
 //   - each object of a kind the model knows converges under Helm's three-way
 //     patch; the BackupStorageLocation (a custom kind: Helm sends it a JSON
 //     merge patch from the deployed to the new render) is compared as
-//     rendered, and the ExternalSecret and the SecretStore are new;
-//   - the new render holds no Secret: its ExternalSecret writes the kept one
-//     (same name, same type) and, once the ownership step of the hand-over
-//     has written the cloud values of the pack's map
-//     (infra/providers/<pack>/workspaces/cloud-values.yaml) at the paths it
-//     reads, the same bytes in key cloud: no second Secret and no new value;
+//     rendered;
+//   - the one credentials Secret keeps its name and its data: no second
+//     Secret and no new value;
 //   - every difference between the two renders, metadata included, is one of
-//     a list this case names, and every object only the new render holds is
-//     one of the store's (veleroAdded). Where the fork ran
-//     nothing else differs: the pod template of the Velero Deployment
-//     (strategy Recreate, so a change would stop the server) and the
-//     BackupStorageLocation stay as they were. On the other cloud it is the
-//     two images that move to the shared registry prefix and the checksum
-//     line, whose value CRC32 is the plugin's default.
+//     a list this case names. Where the fork ran that is the label and the
+//     comment of the credentials Secret that name the fork, nothing else:
+//     the pod template of the Velero Deployment (strategy Recreate, so a
+//     change would stop the server) and the BackupStorageLocation stay as
+//     they were. On the other cloud it is the two images that move to the
+//     shared registry prefix and the checksum line, whose value CRC32 is the
+//     plugin's default. On both, the Secret gains the annotation that names
+//     its entry of the secret-object register.
 //
-// TestVeleroKeepSecretHook runs the hook's script (files/keep-secret.sh) with
-// curl against a stand-in API server: it marks a Secret that exists, does
-// nothing for one that does not, and fails on any other answer, so the
-// upgrade stops before Helm deletes the Secret.
+// The release renders the credentials Secret itself, from the two keys slot 34
+// passes from flux-system/object-storage: the velero pod mounts it without
+// `optional`, and the first step of the hand-over (harbor-prewarm, cutover
+// order 1) refuses while a platform workload is unready, so a writer that runs
+// later in the hand-over (the ownership step, order 4) cannot be its source.
+// Chart 1.2.4 to 1.2.7 took the Secret out of the release and left it to such
+// a writer; on a fresh install the pod never started and the chain never began.
+// A Sovereign on one of those versions holds no such Secret (installed on
+// them, its pod waiting) or the one its earlier release rendered, marked
+// helm.sh/resource-policy: keep and still carrying Helm's ownership metadata
+// of the release velero, which this chart's upgrade adopts. That case renders
+// the release before 1.2.4; TestVeleroSecretAfterTheStoreRelease judges the
+// upgrade from 1.2.7 for each state its Secret can be in.
 //
 // TestVeleroChecksumAlgorithmTable is one table of every value the kit key can
 // take, each cell either the value the BackupStorageLocation renders or the
@@ -68,13 +71,10 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
-	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
 	"maps"
-	"net/http"
-	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -83,11 +83,10 @@ import (
 	"sort"
 	"strconv"
 	"strings"
-	"sync"
 	"testing"
-	"text/template"
 
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 	"sigs.k8s.io/yaml"
@@ -102,26 +101,7 @@ const (
 	veleroKey       = "CLOUD_OBJECT_CHECKSUM_ALGORITHM"
 	veleroBSL       = "BackupStorageLocation/default"
 	veleroINIObject = "Secret/velero-objectstorage-credentials"
-	veleroES        = "ExternalSecret/velero-objectstorage-credentials"
-	veleroKeepJob   = "Job/velero-keep-credentials"
 )
-
-// The objects of the release's manifest only the chart under test renders
-// (SEC-247): the namespace's store and its reader, and the ExternalSecret that
-// takes the credentials Secret over. The hook that keeps that Secret is not in
-// the manifest (Parse drops hooks); veleroKeepHook reads it from the render.
-var veleroAdded = []string{veleroES, "SecretStore/openbao", "ServiceAccount/eso-reader"}
-
-// The input of each pack whose value flux-system/object-storage carries under
-// each key: the shared cloud-init writes s3-access-key and s3-secret-key from
-// object_storage_access_key and object_storage_secret_key
-// (infra/providers/_shared/cloudinit-control-plane.tftpl), which the pack
-// sets from these variables (infra/providers/hetzner/main.tf 924-925,
-// infra/providers/huawei/main.tf 1287-1288).
-var veleroInputs = map[string]map[string]string{
-	"hetzner": {"s3-access-key": "object_storage_access_key", "s3-secret-key": "object_storage_secret_key"},
-	"huawei":  {"s3-access-key": "huawei_access_key", "s3-secret-key": "huawei_secret_key"},
-}
 
 // What the Secret flux-system/object-storage hands the release through
 // valuesFrom: a stand-in value for each of its keys.
@@ -130,17 +110,24 @@ var veleroObjectStorage = map[string]string{
 	"s3-access-key": "access-a", "s3-secret-key": "secret-a",
 }
 
+// The annotation the chart under test adds to the credentials Secret: it names
+// the Secret's entry in the secret-object register. Metadata only, so the data
+// Helm patches stays the deployed bytes.
+const veleroRegisterID = veleroINIObject + ` metadata.annotations.secrets.openova.io/register-id: missing, the new render holds "velero-objectstorage-credentials"`
+
 // The differences between the render before and the render after, for each
 // cloud; nothing else may differ.
-// Since SEC-247 the credentials Secret is in neither list: it leaves the
-// release, kept, and Helm no longer patches it (the label and the comment
-// that named the fork were the changes Helm made to it before).
 var veleroChanges = map[string][]string{
-	"huawei": nil,
+	"huawei": {
+		veleroINIObject + ` metadata.annotations.catalyst.openova.io/comment: "AWS-CLI INI shape derived from flux-system/object-storage\n(Huawei OBS S3 credentials, seeded by\ninfra/providers/huawei/cloudinit-control-plane.tftpl) via Flux\nvaluesFrom. Mounted into the velero pod at /credentials/cloud\nby the upstream chart's existingSecret path.\n", want "AWS-CLI INI shape derived from flux-system/object-storage\nvia Flux valuesFrom. Mounted into the velero pod at\n/credentials/cloud by the upstream chart's existingSecret path.\n"`,
+		veleroRegisterID,
+		veleroINIObject + ` metadata.labels.catalyst.openova.io/blueprint: "bp-velero-hcs", want "bp-velero"`,
+	},
 	"hetzner": {
 		veleroBSL + ` spec.config.checksumAlgorithm: missing, the new render holds "CRC32"`,
 		`Deployment/velero spec.template.spec.containers[0].image: "docker.io/velero/velero:v1.18.0", want "harbor.openova.io/proxy-dockerhub/velero/velero:v1.18.0"`,
 		`Deployment/velero spec.template.spec.initContainers[0].image: "velero/velero-plugin-for-aws:v1.14.0", want "harbor.openova.io/proxy-dockerhub/velero/velero-plugin-for-aws:v1.14.0"`,
+		veleroRegisterID,
 	},
 }
 
@@ -168,39 +155,17 @@ func TestVeleroTakesOverInPlace(t *testing.T) {
 				t.Fatal(refused)
 			}
 			next := render(t, chart, veleroRelease, []string{"-f", newValues})
-			veleroTakeover(t, root, c.pack, deployed, next, veleroHooks(t, chart, []string{"-f", newValues}))
+			veleroTakeover(t, c.pack, deployed, next)
 		})
 	}
 }
 
 // veleroTakeover judges the upgrade of deployed (also the live objects) to next.
-func veleroTakeover(t *testing.T, root, pack string, deployed, next, hooks map[string]Object) {
+func veleroTakeover(t *testing.T, pack string, deployed, next map[string]Object) {
 	t.Helper()
-	if _, ok := deployed[veleroINIObject]; !ok {
-		t.Fatalf("the deployed release holds no %s", veleroINIObject)
-	}
-	if !bytes.Contains(veleroField(t, deployed[veleroINIObject], "stringData"), []byte("aws_access_key_id="+veleroObjectStorage["s3-access-key"])) {
-		t.Errorf("%s of the deployed release does not hold the access key of flux-system/object-storage", veleroINIObject)
-	}
 	for k := range deployed {
-		if _, ok := next[k]; ok {
-			continue
-		}
-		if k != veleroINIObject {
+		if _, ok := next[k]; !ok {
 			t.Errorf("%s is in the deployed release and not in the new render: Helm deletes it", k)
-			continue
-		}
-		live := stored(t, deployed[k])
-		if !helmDeletes(t, deployed, next, live) {
-			t.Errorf("known answer: %s of the deployed release carries keep already; Helm would delete it without the hook", k)
-		}
-		veleroKeepHook(t, hooks, live.Name)
-		if live.Annotations == nil {
-			live.Annotations = map[string]string{}
-		}
-		live.Annotations["helm.sh/resource-policy"] = "keep"
-		if helmDeletes(t, deployed, next, live) {
-			t.Errorf("%s marked keep by the hook: Helm deletes it all the same", k)
 		}
 	}
 	known, custom := map[string]Object{}, map[string]Object{}
@@ -211,8 +176,8 @@ func veleroTakeover(t *testing.T, root, pack string, deployed, next, hooks map[s
 			known[k] = o
 		}
 	}
-	if want := []string{veleroBSL, veleroES, "SecretStore/openbao"}; !slices.Equal(veleroKeys(custom), slices.Sorted(slices.Values(want))) {
-		t.Errorf("the objects of a custom kind are %v; want %v", veleroKeys(custom), want)
+	if _, ok := custom[veleroBSL]; !ok || len(custom) != 1 {
+		t.Errorf("the objects of a custom kind are %v; want %s alone", veleroKeys(custom), veleroBSL)
 	}
 	live := map[string]Object{}
 	for k := range known {
@@ -228,19 +193,21 @@ func veleroTakeover(t *testing.T, root, pack string, deployed, next, hooks map[s
 			secrets = append(secrets, k)
 		}
 	}
-	if len(secrets) != 0 {
-		t.Errorf("the new render holds the Secrets %v; want none (the ExternalSecret writes %s)", secrets, veleroINIObject)
+	if len(secrets) != 1 || secrets[0] != veleroINIObject {
+		t.Errorf("the new render holds the Secrets %v; want %s alone", secrets, veleroINIObject)
 	}
-	if got, want := veleroTakenOver(t, root, pack, next, stored(t, deployed[veleroINIObject])), stored(t, deployed[veleroINIObject]).Data["cloud"]; got != string(want) {
-		t.Errorf("after the hand-over writes the cloud values, %s writes key cloud %q; the kept Secret holds %q", veleroES, got, want)
+	for _, field := range []string{"data", "stringData"} {
+		d, n := veleroField(t, deployed[veleroINIObject], field), veleroField(t, next[veleroINIObject], field)
+		if !bytes.Equal(d, n) {
+			t.Errorf("%s: its %s changes: %s, want %s", veleroINIObject, field, n, d)
+		}
+	}
+	if !bytes.Contains(veleroField(t, next[veleroINIObject], "stringData"), []byte("aws_access_key_id="+veleroObjectStorage["s3-access-key"])) {
+		t.Errorf("%s: its stringData does not hold the access key of flux-system/object-storage", veleroINIObject)
 	}
 
-	var got, added []string
+	var got []string
 	for _, k := range veleroKeys(next) {
-		if _, ok := deployed[k]; !ok {
-			added = append(added, k)
-			continue
-		}
 		var d, n map[string]any
 		if err := json.Unmarshal(deployed[k].JSON, &d); err != nil {
 			t.Fatal(err)
@@ -260,302 +227,155 @@ func veleroTakeover(t *testing.T, root, pack string, deployed, next, hooks map[s
 	if !slices.Equal(got, want) {
 		t.Errorf("the renders before and after differ in:\n  %s\nwant exactly:\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
-	if !slices.Equal(added, slices.Sorted(slices.Values(veleroAdded))) {
-		t.Errorf("the objects only the new render holds are %v; want %v", added, slices.Sorted(slices.Values(veleroAdded)))
-	}
-	t.Logf("%s: %d objects, the differences: %q, new: %q", pack, len(next), got, added)
+	t.Logf("%s: %d objects, the differences: %q", pack, len(next), got)
 }
 
-// veleroHooks is the hooks of the render of chart with values, by kind/name:
-// the objects Parse leaves out of the manifest.
-func veleroHooks(t *testing.T, chart string, values []string) map[string]Object {
-	t.Helper()
-	out, stderr, err := veleroTemplate(chart, values)
-	if err != nil {
-		t.Fatalf("helm template: %v\n%s", err, stderr)
-	}
-	hooks := map[string]Object{}
-	r := utilyaml.NewYAMLReader(bufio.NewReader(bytes.NewReader(out)))
-	for {
-		doc, err := r.Read()
-		if errors.Is(err, io.EOF) {
-			return hooks
-		}
-		if err != nil {
-			t.Fatal(err)
-		}
-		j, err := yaml.YAMLToJSON(doc)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if string(bytes.TrimSpace(j)) == "null" {
-			continue
-		}
-		var head struct {
-			APIVersion string `json:"apiVersion"`
-			Kind       string `json:"kind"`
-			Metadata   struct {
-				Name        string            `json:"name"`
-				Annotations map[string]string `json:"annotations"`
-			} `json:"metadata"`
-		}
-		if err := json.Unmarshal(j, &head); err != nil {
-			t.Fatal(err)
-		}
-		if _, hook := head.Metadata.Annotations["helm.sh/hook"]; !hook {
-			continue
-		}
-		gv, err := schema.ParseGroupVersion(head.APIVersion)
-		if err != nil {
-			t.Fatal(err)
-		}
-		o := Object{GVK: gv.WithKind(head.Kind), Name: head.Metadata.Name, JSON: j}
-		hooks[o.Key()] = o
-	}
-}
-
-// veleroKeepHook: the hooks of the render hold the one that keeps Secret
-// name: a Job of the pre-upgrade hook alone, run before the upgrade changes or
-// deletes anything, that patches that Secret of the release's namespace, and
-// a Role that lets it.
-func veleroKeepHook(t *testing.T, hooks map[string]Object, name string) {
-	t.Helper()
-	o, ok := hooks[veleroKeepJob]
-	if !ok {
-		t.Errorf("the new render holds no hook %s: nothing marks %s keep before Helm deletes it", veleroKeepJob, name)
-		return
-	}
-	var role struct {
-		Rules []struct {
-			Resources     []string `json:"resources"`
-			ResourceNames []string `json:"resourceNames"`
-			Verbs         []string `json:"verbs"`
-		} `json:"rules"`
-	}
-	if err := json.Unmarshal(hooks["Role/velero-keep-credentials"].JSON, &role); err != nil {
-		t.Errorf("the hook's Role/velero-keep-credentials: %v", err)
-	}
-	allowed := false
-	for _, r := range role.Rules {
-		allowed = allowed || (slices.Contains(r.Resources, "secrets") && slices.Contains(r.ResourceNames, name) && slices.Contains(r.Verbs, "patch"))
-	}
-	if !allowed {
-		t.Errorf("the hook's Role/velero-keep-credentials does not let it patch Secret %s: %+v", name, role.Rules)
-	}
-	var job struct {
-		Metadata struct {
-			Annotations map[string]string `json:"annotations"`
-		} `json:"metadata"`
-		Spec struct {
-			Template struct {
-				Spec struct {
-					Containers []struct {
-						Env []struct {
-							Name  string `json:"name"`
-							Value string `json:"value"`
-						} `json:"env"`
-					} `json:"containers"`
-				} `json:"spec"`
-			} `json:"template"`
-		} `json:"spec"`
-	}
-	if err := json.Unmarshal(o.JSON, &job); err != nil {
-		t.Fatal(err)
-	}
-	if h := job.Metadata.Annotations["helm.sh/hook"]; h != "pre-upgrade" {
-		t.Errorf("%s is the hook %q; want pre-upgrade", veleroKeepJob, h)
-	}
-	env := map[string]string{}
-	for _, c := range job.Spec.Template.Spec.Containers {
-		for _, e := range c.Env {
-			env[e.Name] = e.Value
-		}
-	}
-	if env["SECRET_NAME"] != name || env["KUBE_NAMESPACE"] != veleroRelease {
-		t.Errorf("%s keeps Secret %s/%s; want %s/%s", veleroKeepJob, env["KUBE_NAMESPACE"], env["SECRET_NAME"], veleroRelease, name)
-	}
-}
-
-// veleroTakenOver is the key cloud the ExternalSecret of the release under
-// test writes into the kept Secret once the ownership step of the hand-over
-// has written the pack's cloud values: each value it reads, through its
-// remote path openova/apps/<reader>/e1, to the input of the pack's map
-// (cloud-values.yaml) that lists the reader, to the key of
-// flux-system/object-storage that input fills (veleroInputs), whose stand-in
-// value the deployed release was rendered with; the template executed over
-// them (the external-secrets template engine v2 is Go text/template). It
-// also checks that the ExternalSecret owns the kept Secret's name and sets its
-// type (a Secret's type cannot change).
-func veleroTakenOver(t *testing.T, root, pack string, next map[string]Object, live corev1.Secret) string {
-	t.Helper()
-	var es struct {
-		Spec struct {
-			Target struct {
-				Name           string `json:"name"`
-				CreationPolicy string `json:"creationPolicy"`
-				Template       struct {
-					Type string            `json:"type"`
-					Data map[string]string `json:"data"`
-				} `json:"template"`
-			} `json:"target"`
-			Data []struct {
-				SecretKey string `json:"secretKey"`
-				RemoteRef struct {
-					Key      string `json:"key"`
-					Property string `json:"property"`
-				} `json:"remoteRef"`
-			} `json:"data"`
-		} `json:"spec"`
-	}
-	if err := json.Unmarshal(next[veleroES].JSON, &es); err != nil {
-		t.Fatal(err)
-	}
-	if es.Spec.Target.Name != live.Name || es.Spec.Target.CreationPolicy != "Owner" {
-		t.Fatalf("%s writes Secret %q as %q; want the kept %q as Owner", veleroES, es.Spec.Target.Name, es.Spec.Target.CreationPolicy, live.Name)
-	}
-	if typ := corev1.SecretType(es.Spec.Target.Template.Type); typ != live.Type {
-		t.Fatalf("%s sets type %q on the kept Secret of type %q", veleroES, typ, live.Type)
-	}
-	var m struct {
-		Values []struct {
-			Input   string   `json:"input"`
-			Readers []string `json:"readers"`
-		} `json:"values"`
-	}
-	if err := yaml.Unmarshal(veleroRead(t, filepath.Join(root, "infra/providers", pack, "workspaces/cloud-values.yaml")), &m); err != nil {
-		t.Fatal(err)
-	}
-	input := map[string]string{}
-	for _, v := range m.Values {
-		for _, r := range v.Readers {
-			input["openova/apps/"+r+"/e1"] = v.Input
-		}
-	}
-	values := map[string]string{}
-	for _, d := range es.Spec.Data {
-		if d.RemoteRef.Property != "password" {
-			t.Fatalf("%s reads property %q of %s; the ownership step writes key password", veleroES, d.RemoteRef.Property, d.RemoteRef.Key)
-		}
-		in, ok := input[d.RemoteRef.Key]
-		if !ok {
-			t.Fatalf("%s reads %s, which the map of pack %s writes no input to", veleroES, d.RemoteRef.Key, pack)
-		}
-		found := false
-		for key, i := range veleroInputs[pack] {
-			if i == in {
-				values[d.SecretKey], found = veleroObjectStorage[key], true
-			}
-		}
-		if !found {
-			t.Fatalf("%s reads %s, the input %s of pack %s, which fills no key of flux-system/object-storage", veleroES, d.RemoteRef.Key, in, pack)
-		}
-	}
-	if len(es.Spec.Target.Template.Data) != 1 {
-		t.Fatalf("%s writes keys %v; want cloud alone", veleroES, slices.Sorted(maps.Keys(es.Spec.Target.Template.Data)))
-	}
-	tmpl, err := template.New("cloud").Option("missingkey=error").Parse(es.Spec.Target.Template.Data["cloud"])
-	if err != nil {
-		t.Fatalf("%s: template of key cloud: %v", veleroES, err)
-	}
-	var out strings.Builder
-	if err := tmpl.Execute(&out, values); err != nil {
-		t.Fatalf("%s: template of key cloud: %v", veleroES, err)
-	}
-	return out.String()
-}
-
-// TestVeleroKeepSecretHook runs files/keep-secret.sh of the chart under test,
-// the script of the pre-upgrade hook, with sh and curl against a stand-in
-// Kubernetes API (TLS, the cluster CA in KUBE_DIR/ca.crt as the projected
-// volume gives it): each answer of the API, the requests the script sends and
-// its exit code.
-func TestVeleroKeepSecretHook(t *testing.T) {
+// TestVeleroSecretAfterTheStoreRelease judges the upgrade from chart 1.2.7,
+// the last whose release holds no credentials Secret but ExternalSecret
+// velero-objectstorage-credentials (creationPolicy Owner), for each state the
+// live Secret of that name can be in.
+//
+// Read in helm-controller v1.5.5 (Flux 2.8.8, the kit's) and its Helm v4.2.0:
+// an upgrade takes ownership of a live object the deployed release does not
+// hold, whatever its metadata says (internal/action/upgrade.go, TakeOwnership;
+// pkg/action/validate.go, requireAdoption), and the new manifest stands in for
+// the deployed one, so the patch changes only what the manifest names. Then
+// Helm deletes, with propagation Background, each object that left the release
+// (pkg/kube/client.go, update), and the garbage collector deletes an object
+// whose every owner is gone.
+//
+// The External Secrets Operator owns the Secret only where the ownership step
+// of the hand-over wrote the two store values: it keeps Helm's metadata and
+// sets the ExternalSecret as controller owner (platform/secrets-lib/chart/
+// tests/eso-takeover, T1). No manifest can take an ownerReference away (its
+// patch merges them by uid), so on such a Sovereign this upgrade deletes the
+// Secret it has just adopted: the known answer below. The running pod keeps
+// the file it mounted; a new pod waits. The next upgrade of the release (flux
+// reconcile helmrelease bp-velero --force) renders the Secret again, with no
+// owner, which the case shows too.
+func TestVeleroSecretAfterTheStoreRelease(t *testing.T) {
 	root := needTools(t)
-	for _, tool := range []string{"sh", "curl"} {
-		if _, err := exec.LookPath(tool); err != nil {
-			if os.Getenv("UPGRADE_PROOF") == "required" {
-				t.Fatalf("%s: %v", tool, err)
-			}
-			t.Skipf("%s: %v", tool, err)
+	const version = "1.2.7"
+	commit := releaseCommit(t, root, veleroChart, version)
+	t.Logf("deployed: %s %s (commit %s)", veleroChart, version, commit)
+	kit := map[string]string{veleroKey: veleroPackChecksum(t, root, "huawei")}
+	oldValues, _, refused := veleroValues(t, []byte(git(t, root, "show", commit+":"+veleroSlot)), kit)
+	if refused != "" {
+		t.Fatal(refused)
+	}
+	deployed := render(t, withDependencies(t, veleroStoreChart(t, root, commit)), veleroRelease, []string{"-f", oldValues})
+	const externalSecret = "ExternalSecret/velero-objectstorage-credentials"
+	if _, ok := deployed[veleroINIObject]; ok {
+		t.Fatalf("the release of %s holds %s", version, veleroINIObject)
+	}
+	if _, ok := deployed[externalSecret]; !ok {
+		t.Fatalf("the release of %s holds no %s", version, externalSecret)
+	}
+	newValues, _, refused := veleroValues(t, veleroRead(t, filepath.Join(root, veleroSlot)), kit)
+	if refused != "" {
+		t.Fatal(refused)
+	}
+	next := render(t, veleroChartUnderTest(t, root), veleroRelease, []string{"-f", newValues})
+	secret, ok := next[veleroINIObject]
+	if !ok {
+		t.Fatalf("the new render holds no %s", veleroINIObject)
+	}
+	if _, ok := next[externalSecret]; ok {
+		t.Fatalf("the new render holds %s: two writers of one Secret", externalSecret)
+	}
+	want := stored(t, secret).Data["cloud"]
+
+	kept := func(cloud string) *corev1.Secret {
+		return &corev1.Secret{
+			TypeMeta: metav1.TypeMeta{APIVersion: "v1", Kind: "Secret"},
+			ObjectMeta: metav1.ObjectMeta{
+				Name: "velero-objectstorage-credentials", Namespace: veleroRelease,
+				Labels: map[string]string{"app.kubernetes.io/managed-by": "Helm"},
+				Annotations: map[string]string{
+					"meta.helm.sh/release-name": veleroRelease, "meta.helm.sh/release-namespace": veleroRelease,
+					"helm.sh/resource-policy": "keep",
+				},
+			},
+			Type: corev1.SecretTypeOpaque,
+			Data: map[string][]byte{"cloud": []byte(cloud)},
 		}
 	}
-	script := filepath.Join(chartUnderTest(root, veleroChart), "files/keep-secret.sh")
-	const (
-		token = "token-of-the-hook"
-		path  = "/api/v1/namespaces/velero/secrets/velero-objectstorage-credentials"
-		patch = `{"metadata":{"annotations":{"helm.sh/resource-policy":"keep"}}}`
-	)
+	yes := true
+	owned := kept("[default]\naws_access_key_id=from-the-store\naws_secret_access_key=from-the-store\n")
+	owned.Labels["reconcile.external-secrets.io/managed"] = "true"
+	owned.OwnerReferences = []metav1.OwnerReference{{
+		APIVersion: "external-secrets.io/v1", Kind: "ExternalSecret", Name: owned.Name, UID: "uid-of-the-external-secret",
+		Controller: &yes, BlockOwnerDeletion: &yes,
+	}}
 	for _, c := range []struct {
-		name       string
-		get, patch int  // the API's answer to each
-		noToken    bool // the token file is not mounted
-		exit       int
-		requests   []string // method of each request the API receives
+		name      string
+		live      *corev1.Secret
+		collected bool // the garbage collector deletes the Secret after the upgrade
 	}{
-		{name: "the Secret exists: marked keep", get: 200, patch: 200, exit: 0, requests: []string{"GET", "PATCH"}},
-		{name: "no Secret: nothing to keep", get: 404, exit: 0, requests: []string{"GET"}},
-		{name: "reading it is refused", get: 403, exit: 1, requests: []string{"GET"}},
-		{name: "marking it is refused", get: 200, patch: 422, exit: 1, requests: []string{"GET", "PATCH"}},
-		{name: "no token mounted", noToken: true, exit: 1},
+		{"no Secret: a Sovereign installed on 1.2.7 whose pod waits", nil, false},
+		{"the Secret of a release before 1.2.4, kept", kept("[default]\naws_access_key_id=older\naws_secret_access_key=older\n"), false},
+		{"known answer: the Secret the External Secrets Operator owns goes with its ExternalSecret", owned, true},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			var (
-				mu   sync.Mutex
-				seen []string
-			)
-			srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				body, _ := io.ReadAll(r.Body)
-				mu.Lock()
-				seen = append(seen, r.Method)
-				mu.Unlock()
-				if r.URL.Path != path || r.Header.Get("Authorization") != "Bearer "+token {
-					t.Errorf("%s %s with Authorization %q; want %s with the mounted token", r.Method, r.URL.Path, r.Header.Get("Authorization"), path)
-				}
-				switch r.Method {
-				case http.MethodGet:
-					w.WriteHeader(c.get)
-				case http.MethodPatch:
-					if ct := r.Header.Get("Content-Type"); ct != "application/merge-patch+json" || string(body) != patch {
-						t.Errorf("PATCH %s of %s; want %s of application/merge-patch+json", body, ct, patch)
-					}
-					w.WriteHeader(c.patch)
-				default:
-					t.Errorf("method %s", r.Method)
-					w.WriteHeader(http.StatusMethodNotAllowed)
-				}
-			}))
-			defer srv.Close()
-			dir := t.TempDir()
-			ca := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw})
-			if err := os.WriteFile(filepath.Join(dir, "ca.crt"), ca, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			if !c.noToken {
-				if err := os.WriteFile(filepath.Join(dir, "token"), []byte(token), 0o600); err != nil {
+			var live, original *Object
+			if c.live != nil {
+				j, err := json.Marshal(c.live)
+				if err != nil {
 					t.Fatal(err)
 				}
+				live, original = &Object{GVK: secret.GVK, Name: secret.Name, JSON: j}, &secret
 			}
-			cmd := exec.Command("sh", script) // #nosec G204 -- the script of the chart under test
-			cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "KUBE_API=" + srv.URL, "KUBE_NAMESPACE=velero", "KUBE_DIR=" + dir, "SECRET_NAME=velero-objectstorage-credentials"}
-			out, err := cmd.CombinedOutput()
-			code := 0
-			var exit *exec.ExitError
-			if errors.As(err, &exit) {
-				code = exit.ExitCode()
-			} else if err != nil {
-				t.Fatal(err)
+			after := veleroSecretAfter(t, original, live, secret, want)
+			collected := len(after.OwnerReferences) > 0
+			for _, o := range after.OwnerReferences {
+				k := o.Kind + "/" + o.Name
+				_, was := deployed[k]
+				_, is := next[k]
+				collected = collected && was && !is
 			}
-			srv.Close()
-			mu.Lock()
-			defer mu.Unlock()
-			if code != c.exit || !slices.Equal(seen, c.requests) {
-				t.Errorf("exit %d after %v; want exit %d after %v\n%s", code, seen, c.exit, c.requests, out)
+			if collected != c.collected {
+				t.Fatalf("the Secret has the owners %+v after the upgrade: the garbage collector deletes it: %t, want %t", after.OwnerReferences, collected, c.collected)
 			}
-			if strings.Contains(string(out), token) {
-				t.Errorf("the token is in the output:\n%s", out)
+			if !collected {
+				return
+			}
+			again := veleroSecretAfter(t, &secret, nil, secret, want)
+			if len(again.OwnerReferences) != 0 {
+				t.Errorf("the next upgrade renders the Secret with the owners %+v", again.OwnerReferences)
 			}
 		})
 	}
+}
+
+// veleroSecretAfter is the credentials Secret after Helm's step for it, which
+// must be accepted and leave the bytes want under key cloud.
+func veleroSecretAfter(t *testing.T, original, live *Object, next Object, want []byte) corev1.Secret {
+	t.Helper()
+	o, err := Upgrade(original, live, next)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if o.Refusal != "" {
+		t.Fatalf("the upgrade is refused: %s", o.Refusal)
+	}
+	s := stored(t, o.Object)
+	if len(want) == 0 || !bytes.Equal(s.Data["cloud"], want) {
+		t.Fatalf("key cloud after the upgrade is %q; want the slot's keys, %q", s.Data["cloud"], want)
+	}
+	return s
+}
+
+// veleroStoreChart is the chart at a commit whose Chart.yaml names the library
+// file://../../secrets-lib/chart, with that library beside it as at the commit.
+func veleroStoreChart(t *testing.T, root, commit string) string {
+	t.Helper()
+	top := t.TempDir()
+	for _, chart := range []string{veleroChart, "platform/secrets-lib/chart"} {
+		if err := os.CopyFS(filepath.Join(top, chart), os.DirFS(extract(t, root, chart, commit))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	return filepath.Join(top, veleroChart)
 }
 
 func TestVeleroChecksumAlgorithmTable(t *testing.T) {
@@ -652,11 +472,10 @@ func TestVeleroChecksumAlgorithmTable(t *testing.T) {
 
 // TestVeleroImagesAndHooks: every image of the render, hooks included, is
 // pulled through the shared registry prefix (the policy harbor-proxy-pull),
-// and the hook Jobs upgrade-crds and keep-credentials (SEC-247) ask for CPU
-// and memory (the policy resource-requests). The values of slot 34 render the
-// server, the plugin, the upgrade-crds hook and the keep-credentials hook;
-// with namespace.labels set the chart also renders the label-namespace hook,
-// the one reader of the kubectl image.
+// and the upgrade-crds hook Job asks for CPU and memory (the policy
+// resource-requests). The values of slot 34 render the server, the plugin and
+// the upgrade-crds hook; with namespace.labels set the chart also renders the
+// label-namespace hook, the one reader of the kubectl image.
 func TestVeleroImagesAndHooks(t *testing.T) {
 	root := needTools(t)
 	chart := veleroChartUnderTest(t, root)
@@ -671,8 +490,7 @@ func TestVeleroImagesAndHooks(t *testing.T) {
 		images []string // the containers that must render, kind/name/container
 	}{
 		{"the values of slot 34", []string{"-f", file}, []string{
-			"Deployment/velero/velero-plugin-for-aws", "Deployment/velero/velero", "Job/velero-upgrade-crds/velero",
-			"Job/velero-keep-credentials/keep"}},
+			"Deployment/velero/velero-plugin-for-aws", "Deployment/velero/velero", "Job/velero-upgrade-crds/velero"}},
 		{"with namespace.labels", []string{"-f", file, "--set", "velero.namespace.labels.probe=on"}, []string{
 			"Job/velero-label-namespace/label-namespace"}},
 	} {
@@ -725,7 +543,7 @@ func TestVeleroImagesAndHooks(t *testing.T) {
 					if !strings.HasPrefix(k.Image, "harbor.openova.io/proxy-") {
 						t.Errorf("%s: image %s is not pulled through harbor.openova.io/proxy-*", id, k.Image)
 					}
-					if (strings.HasPrefix(id, "Job/velero-upgrade-crds/") || strings.HasPrefix(id, veleroKeepJob+"/")) && (k.Resources.Requests.Cpu().IsZero() || k.Resources.Requests.Memory().IsZero()) {
+					if strings.HasPrefix(id, "Job/velero-upgrade-crds/") && (k.Resources.Requests.Cpu().IsZero() || k.Resources.Requests.Memory().IsZero()) {
 						t.Errorf("%s asks for no CPU or no memory: %v", id, k.Resources.Requests)
 					}
 				}
@@ -767,71 +585,14 @@ func veleroReleaseCommit(t *testing.T, root, before, chartPath, version string) 
 	return ""
 }
 
-// veleroChartUnderTest is a copy of the chart under test with its
-// dependencies built from their sources (cleanCopy).
+// veleroChartUnderTest is a copy of the chart under test with its dependency.
 func veleroChartUnderTest(t *testing.T, root string) string {
 	t.Helper()
-	return withDependencies(t, cleanCopy(t, chartUnderTest(root, veleroChart), veleroChart))
-}
-
-// cleanCopy copies the chart at src to rel under a new temporary root, and
-// each local dependency its Chart.yaml names (a file:// repository, a path
-// relative to the chart's folder: file://../../secrets-lib/chart since
-// SEC-247) to the same relative place, so that helm dependency build of the
-// copy finds it as it does in the repository. It removes charts/ and
-// Chart.lock from every folder it copies: neither is tracked (.gitignore), so
-// what a checkout holds there is the output of an earlier build (scripts/
-// helm-dep.sh build of the chart, as acceptance A2 and the chart tests run it)
-// that withDependencies would take as built. The dependencies of the copy are
-// always built from the sources, as in a fresh checkout.
-func cleanCopy(t *testing.T, src, rel string) string {
-	t.Helper()
-	top := t.TempDir()
-	dst := filepath.Join(top, rel)
-	cleanCopyChart(t, src, dst, top)
-	return dst
-}
-
-func cleanCopyChart(t *testing.T, src, dst, top string) {
-	t.Helper()
-	if err := os.MkdirAll(filepath.Dir(dst), 0o750); err != nil {
+	copied := filepath.Join(t.TempDir(), "chart")
+	if err := os.CopyFS(copied, os.DirFS(chartUnderTest(root, veleroChart))); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.CopyFS(dst, os.DirFS(src)); err != nil {
-		t.Fatalf("copy %s: %v", src, err)
-	}
-	for _, built := range []string{"charts", "Chart.lock"} {
-		p := filepath.Join(dst, built)
-		if _, err := os.Lstat(p); err != nil {
-			continue
-		}
-		t.Logf("%s/%s is the output of an earlier build: removed from the copy", src, built)
-		if err := os.RemoveAll(p); err != nil {
-			t.Fatal(err)
-		}
-	}
-	var c struct {
-		Dependencies []struct {
-			Repository string `json:"repository"`
-		} `json:"dependencies"`
-	}
-	if err := yaml.Unmarshal(veleroRead(t, filepath.Join(dst, "Chart.yaml")), &c); err != nil {
-		t.Fatal(err)
-	}
-	for _, d := range c.Dependencies {
-		path, local := strings.CutPrefix(d.Repository, "file://")
-		if !local {
-			continue
-		}
-		to := filepath.Join(dst, path)
-		if r, err := filepath.Rel(top, to); filepath.IsAbs(path) || err != nil || !filepath.IsLocal(r) {
-			t.Fatalf("%s names the local dependency %s, which is not a relative path inside the copy's root %s", src, d.Repository, top)
-		}
-		if _, err := os.Stat(to); err == nil {
-			continue
-		}
-		cleanCopyChart(t, filepath.Join(src, path), to, top)
-	}
+	return withDependencies(t, copied)
 }
 
 func veleroRead(t *testing.T, path string) []byte {

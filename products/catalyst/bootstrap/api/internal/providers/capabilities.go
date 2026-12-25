@@ -10,6 +10,7 @@ package providers
 import (
 	"context"
 	"errors"
+	"strings"
 )
 
 // Preflighter runs before `tofu plan`. Replaces VPCQuotaHook and VPCReclaimHook.
@@ -83,6 +84,22 @@ type ApplyErrorClass struct {
 	StopOnRepeat bool
 }
 
+// RegionLabeler states the region label the provider's module derives, which
+// every module of a deployment of more than one provider is told.
+type RegionLabeler interface {
+	// RegionLabel is the label of the region of code and cloudRegion, "" when
+	// the part it is made of is empty.
+	RegionLabel(code, cloudRegion string) string
+}
+
+// RegionLabelOf is the label <prefix>-<word>-rtz-prod, "" for an empty word.
+func RegionLabelOf(prefix, word string) string {
+	if strings.TrimSpace(word) == "" {
+		return ""
+	}
+	return prefix + "-" + word + "-rtz-prod"
+}
+
 // OrphanSweeper replaces the five SweepOrphan* methods.
 type OrphanSweeper interface {
 	SweepKinds() []string // stable kind names, for logs and reports
@@ -106,6 +123,23 @@ type SweepResult struct{ Deleted map[string]int } // kind -> count
 // resources".
 type LivenessProber interface {
 	HasLiveInfrastructure(ctx context.Context, deploymentID, sovereignFQDN string, creds ProviderCreds) (bool, error)
+}
+
+// KeptVariables marks an adapter whose provision-time variables file is kept
+// at destroy when the request has no regions: its credentials come from the
+// credential files, not from that file. RegionVariable names the variable
+// that held the one cloud region before module contract version 1; a kept
+// file's regions entries without cloud_region take its value. An empty name
+// means that no file is kept.
+type KeptVariables interface {
+	RegionVariable() string
+}
+
+// ShortNamer gives the short name of the cloud that its error texts and its
+// operators use. The engine puts it in a message that sends a person to that
+// cloud's quotas; without it the message says "the cloud".
+type ShortNamer interface {
+	ShortName() string
 }
 
 // FrontDoorReconciler replaces the gateway and console load-balancer member
@@ -148,6 +182,9 @@ type FrontDoorInput struct {
 	OwnNetwork string
 	HTTPSPort  int
 	HTTPPort   int
+	// DNSPort is the host port of the door's name-server pools (dnsdist, 53
+	// on the gateway); 0 leaves those pools alone (the console has none).
+	DNSPort    int
 	SweepStale bool
 	Progress   func(msg string)
 }

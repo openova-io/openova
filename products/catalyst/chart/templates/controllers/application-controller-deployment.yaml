@@ -108,6 +108,11 @@ spec:
               value: {{ .Values.controllers.application.sourceNamespace | default "flux-system" | quote }}
             - name: CATALOG_SOURCE_REF
               value: {{ .Values.controllers.application.catalogSourceRef | default "openova-catalog" | quote }}
+            # SEC-330: the store's listener stage, the one value every store
+            # client's address derives from; written into each release as
+            # global.openbaoListenerStage.
+            - name: OPENBAO_LISTENER_STAGE
+              value: {{ include "openova.openbao.listenerStage" . | quote }}
             - name: HELMRELEASE_INTERVAL
               value: {{ .Values.controllers.application.helmReleaseIntervalSeconds | default 600 | quote }}
             # #3988 (UAT row 222) — spec.timeout + install/upgrade
@@ -116,7 +121,7 @@ spec:
             # a per-Org Application that needs longer than 5m fails once
             # with `context deadline exceeded` and is then Stalled /
             # RetriesExceeded forever, never self-healing. Measured on
-            # hw296 2026-08-14 (bp-wordpress-tenant, 00:24:21Z→00:29:21Z).
+            # a test Sovereign 2026-08-14 (bp-wordpress-tenant, 00:24:21Z→00:29:21Z).
             - name: HELMRELEASE_TIMEOUT_SECONDS
               value: {{ .Values.controllers.application.helmReleaseTimeoutSeconds | default 900 | quote }}
             - name: HELMRELEASE_INSTALL_RETRIES

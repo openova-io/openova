@@ -38,14 +38,14 @@ stalwart:
   # /opt/stalwart/etc/config.toml: expected value at line 1 column 2` (the
   # JSON-style parser choking on `[server]`). The WORKING bp-stalwart-sovereign
   # chart runs v0.15.5 against the SAME TOML shape and stays 1/1 Running.
-  # Validated live on the omantel.biz demo Org (kom4dc): hand-patching the
+  # Validated live on a demo Org: hand-patching the
   # StatefulSet to v0.15.5 + the --config arg + the TLS mount brought the pod
   # to 1/1 Running. Digest intentionally cleared — the `.image` helper honours
   # `tag` when `digest` is empty, and we did not have a verified v0.15.5 digest
   # at fix time. A per-Sovereign overlay may re-pin a digest if desired.
   image:
     # #4139 — pull through the Sovereign Harbor proxy-dockerhub project so the
-    # kom4dc node cold-pull does NOT traverse the public internet to docker.io
+    # node's cold-pull does NOT traverse the public internet to docker.io
     # (which ImagePullBackOffs on a fresh prov, mirroring the #3859 vcluster
     # coredns + #4137 valkey bitnamilegacy fixes). A per-Sovereign overlay
     # may still rewrite this via `global.imageRegistry` post-handover.
@@ -104,7 +104,7 @@ stalwart:
   #
   # CPU right-sized 1 -> 500m (2026-07-07): a guaranteed FULL core for an idle
   # per-Org mailserver was 50% of the entire S-plan quota (plan-quota caps
-  # requests.cpu at 2). Live on hw228 walk-stranger (S-plan): stalwart-0 at 1000m
+  # requests.cpu at 2). Live on an S-plan Organization: stalwart-0 at 1000m
   # + mysql 250m + wordpress 100m + webmail 250m = 1600m used, leaving only 400m
   # — so bp-openclaw's controller (requests 500m) was quota-DENIED
   # ('exceeded quota: plan-quota, requested cpu=500m, used=1600m, limited=2') and
@@ -364,10 +364,13 @@ webmail:
     # Sovereign overlay may rewrite via global.imageRegistry post-handover.
     registry: harbor.openova.io/proxy-dockerhub
     repository: djmaze/snappymail
-    # Pin upstream (Inviolable Principle #4 — no floating tags). v2.38.2 is a
-    # current stable SnappyMail release; an overlay may re-pin a digest.
-    tag: "v2.38.2"
-    digest: ""
+    # Pin upstream by digest (Inviolable Principle #4 — no floating tags): the
+    # publisher removes tags from Docker Hub, v2.38.2 among them. With a digest
+    # the chart renders <repository>@<digest>; the tag then names the release
+    # for the reader. An overlay that sets another tag also sets its digest, or
+    # "" to pull by tag.
+    tag: "v3.3.3.1"
+    digest: "sha256:fde20b42f6f9fcfdba0b7304abd6d341cb4461943e657e6c5110ca3ef6e3e28f"
     pullPolicy: IfNotPresent
     # Per-Sovereign Harbor pull secret — empty by default; the bootstrap-kit
     # overlay reflects the org-namespace ghcr/dockercfg secret name.
@@ -565,7 +568,7 @@ mailboxProvisioner:
       # #4139 — the mailbox-provision-job template composes `repository:tag`
       # directly (no registry field), so the harbor proxy path is carried in
       # the repository value, matching the StatefulSet's registry default and
-      # avoiding the docker.io cold-pull ImagePullBackOff on kom4dc.
+      # avoiding the docker.io cold-pull ImagePullBackOff on a fresh node.
       # #4148 — PINNED to v0.15.5 in lockstep with the StatefulSet image so the
       # setup-Job's stalwart-cli / curl bytes trace back to the SAME running
       # image. Digest cleared (tag-pinned) per the StatefulSet note above.

@@ -22,6 +22,15 @@
               {"required": ["catalyst.openova.io/section"]}
             ]
           }
+        },
+        "annotations": {
+          "type": "object",
+          "properties": {
+            "catalyst.openova.io/image-state": {
+              "description": "The image of the Blueprint itself is not published by any build yet. The release builder leaves such a Blueprint out of a release. Allowed on an unlisted Blueprint only.",
+              "const": "not-built"
+            }
+          }
         }
       }
     },
@@ -136,5 +145,15 @@
         }
       ]
     }
-  }
+  },
+  "if": {
+    "required": ["metadata"],
+    "properties": {
+      "metadata": {
+        "required": ["annotations"],
+        "properties": {"annotations": {"type": "object", "required": ["catalyst.openova.io/image-state"]}}
+      }
+    }
+  },
+  "then": {"properties": {"spec": {"properties": {"visibility": {"const": "unlisted"}}}}}
 }

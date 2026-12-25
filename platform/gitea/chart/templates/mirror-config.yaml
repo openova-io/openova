@@ -11,7 +11,7 @@ additionalConfigFromEnvs with toYaml, so a value cannot be templated into it.
 {{- $follower := eq (toString .Values.platformRepos.follower) "true" }}
 {{- $hosts := list }}
 {{- if not $follower }}
-{{- range splitList " " (toString .Values.mirror.followers) }}
+{{- range splitList " " (toString (.Values.mirror.followers | default "")) }}
 {{- if . }}
 {{- $hosts = append $hosts (printf "gitea-%s.gitea.svc.cluster.local" .) }}
 {{- end }}

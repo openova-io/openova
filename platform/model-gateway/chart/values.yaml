@@ -124,7 +124,7 @@ meter:
   # main here. The stub back end runs the same image (subcommand stub).
   image:
     repository: ghcr.io/openova-io/openova/services-model-meter
-    digest: sha256:23698cf723447ff5b147b7e0d2c5ec7036327e8ac212b1895df2c42f55142662
+    digest: sha256:84e89c75e23a972e60d7ecc13e22b8b1b8e6f38b2b0f2cd7e1642c22d739fae8
 
 # Publishes the gateway to this Sovereign's children (AIP-321): an HTTPRoute
 # model-gateway on the shared Gateway kube-system/cilium-gateway sends
@@ -144,7 +144,15 @@ publish:
 # when backends.upstream.enabled is true; the form is
 # http://<service>.<namespace>.svc.cluster.local:<port>.
 openbao:
-  address: http://openbao.openbao.svc.cluster.local:8200
+  # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+  address: ""
+
+# The function test (templates/tests/function-test.yaml). timeoutSeconds is the
+# bound T of docs/RUNBOOKS.md section 4.5; the kit slot states it. image is the
+# path and tag on the registry host of proxy.image.registry.
+functionTest:
+  image: proxy-dockerhub/alpine/k8s:1.31.4
+  timeoutSeconds: 300
 
 # The cluster's OpenTelemetry collector (bp-opentelemetry, OTLP over gRPC) the
 # gateway exports a trace of every request to, through its policy

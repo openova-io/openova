@@ -43,8 +43,18 @@
 #   hetzner  primary control plane 32576, secondary control plane 32256,
 #            worker 30720 (the preconditions in infra/providers/hetzner/main.tf,
 #            all under the API's hard cap of 32768, issue #966)
+#   aws      worker 16384 (the EC2 user-data limit and the module's
+#            precondition). The control plane is not admitted: its render is
+#            larger than 16384 bytes, the validation of the module's input
+#            regions refuses a control-plane plan, and the Go guard renders the worst
+#            case infra/providers/aws/user_data_worst_case.json states and
+#            judges the four worker surfaces only (CLD-201).
 # The reference render with the short values is still printed, for
 # comparison, and is not gated.
+#
+# First boot is written plain and only shrinks (SOV-153): every worst-case
+# render, of two regions and of six, goes to tools/guards/cmd/first-boot-size,
+# which holds it to its ceiling in that guard's table and fails a packed entry.
 #
 # Every surface is rendered from the REAL templates (the ONE shared
 # cloud-agnostic control-plane template + each provider's worker template),
@@ -66,13 +76,14 @@
 # USAGE:
 #   scripts/cloudinit-size-check.sh hetzner
 #   scripts/cloudinit-size-check.sh huawei
-#   scripts/cloudinit-size-check.sh both      # check both, aggregate exit status
+#   scripts/cloudinit-size-check.sh aws
+#   scripts/cloudinit-size-check.sh both      # check every pack, aggregate exit status
 #
 # EXIT: 0 = every worst-case surface for the target provider(s) is within its limit.
 #       1 = at least one surface EXCEEDS its limit (or a render failed).
 #       2 = bad invocation / missing tool.
 #
-# REQUIREMENTS: tofu (templatefile rendering — no providers needed), python3.
+# REQUIREMENTS: tofu (templatefile rendering — no providers needed), python3, go.
 set -u
 
 # A worst-case surface within this many bytes of its limit gets a warning.
@@ -109,7 +120,7 @@ die()  { printf '%s[cloudinit-size] FATAL%s %s\n' "${C_RED}" "${C_RST}" "$*" >&2
 # inside GitHub Actions (so local runs stay clean).
 gha() { [ -n "${GITHUB_ACTIONS:-}" ] && printf '%s\n' "$*"; return 0; }
 
-for t in "${TOFU_BIN}" "${PY_BIN}"; do
+for t in "${TOFU_BIN}" "${PY_BIN}" go; do
   command -v "${t}" >/dev/null 2>&1 || die "required tool not found on PATH: ${t}"
 done
 
@@ -262,6 +273,9 @@ fixture_cp_hetzner() {
     seal_volume_device          = ""
     # NET-131: this module passes no mesh peers.
     mesh_peers_json             = ""
+    node_content_version        = ""
+    firstboot_sources           = {}
+    parent_defaults_from_image  = false
     node_external_ip_cmd = "curl -fsSL --retry 30 --retry-delay 2 http://169.254.169.254/hetzner/v1/metadata/public-ipv4"
     node_ip_cmd          = "echo 10.0.1.2"
     k3s_extra_args       = "--kube-apiserver-arg=oidc-issuer-url=https://auth.t99.omani.works/realms/sovereign --disable-cloud-controller --node-taint node-role.kubernetes.io/control-plane=true:NoSchedule"
@@ -287,7 +301,6 @@ fixture_cp_hetzner() {
       type: Opaque
       stringData:
         hcloud-token: hcloudTESTtoken0001
-        hcloud-cloud-init: IyEvYmluL3NoCmVjaG8gd29ya2Vy
         hcloud-network-name: t99-omani-works-primary
     CREDS
     crossplane_provider_yaml = <<-XP
@@ -337,6 +350,9 @@ fixture_cp_huawei() {
     seal_volume_device          = "/dev/vdb"
     # NET-131: the mesh peers of a two-region Sovereign, as the module passes them.
     mesh_peers_json             = "[{\"ips\":[\"203.0.113.11\"],\"name\":\"t99-omani-works-b\",\"port\":12379}]"
+    node_content_version        = ""
+    firstboot_sources           = {}
+    parent_defaults_from_image  = false
     node_external_ip_cmd = "printf '%s' '203.0.113.10'"
     node_ip_cmd          = "ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1"
     k3s_extra_args       = "--node-label=topology.kubernetes.io/region=test-region-a --node-label=catalyst.openova.io/provider=huawei --kube-apiserver-arg=default-watch-cache-size=200 --kube-apiserver-arg=watch-cache-sizes=secrets#500,configmaps#500 --etcd-snapshot-retention=5"
@@ -408,35 +424,13 @@ fixture_cp_huawei() {
         HOSTNAME=$(hostname)
         PRIMARY_HOST='catalyst-t99-omani-works-testdep0-test-region-a-cp1-abc123'
         if [ -n "test-dep-0001" ] && [ -n "kubeconfigTESTbearer0001" ] && [ "$${HOSTNAME}" = "$${PRIMARY_HOST}" ]; then
-          sed "s|server: https://127.0.0.1:6443|server: https://203.0.113.10:6443|" /etc/rancher/k3s/k3s.yaml > /tmp/kubeconfig-rewritten.yaml
-          LAST_CODE=000
-          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12; do
-            LAST_CODE=$(curl -sk -o /dev/null -w '%%{http_code}' -X PUT \
-              -H "Authorization: Bearer kubeconfigTESTbearer0001" \
-              -H "Content-Type: application/x-yaml" \
-              --data-binary @/tmp/kubeconfig-rewritten.yaml \
-              --max-time 15 \
-              "https://console.openova.io/sovereign/api/v1/deployments/test-dep-0001/kubeconfig" || echo "000")
-            echo "primary kubeconfig PUT-back attempt $${attempt} -> HTTP $${LAST_CODE}"
-            case "$${LAST_CODE}" in 2*) break;; esac
-            sleep 30
-          done
-          case "$${LAST_CODE}" in
-            2*) ;;
-            *)
-              echo "PRIMARY-KUBECONFIG-CAPTURE-FAILED region=test-region-a lastHTTP=$${LAST_CODE} after 12 attempts; GET /api/v1/deployments/test-dep-0001/kubeconfig stays 409 until this is repaired"
-              export MY_NODE_IP=$(ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1)
-              python3 -c "import json,os; print(json.dumps({'deploymentId':'test-dep-0001','regionKey':'test-region-a','kubeconfigYaml':open('/tmp/kubeconfig-rewritten.yaml').read(),'nodeInternalIp':os.environ.get('MY_NODE_IP','')}))" > /tmp/primary-kubeconfig-body.json
-              FALLBACK_CODE=$(curl -sk -o /dev/null -w '%%{http_code}' -X POST \
-                -H "Authorization: Bearer kubeconfigTESTbearer0001" \
-                -H "Content-Type: application/json" \
-                --data-binary @/tmp/primary-kubeconfig-body.json \
-                --max-time 15 \
-                "https://console.openova.io/sovereign/api/v1/sovereign/secondary-kubeconfig" || echo "000")
-              echo "PRIMARY-KUBECONFIG-FALLBACK per-region-channel regionKey=test-region-a -> HTTP $${FALLBACK_CODE}"
-              rm -f /tmp/primary-kubeconfig-body.json
-              sh /var/lib/catalyst/mark kubeconfig-put-FAILED || true
-              ;;
+          sed -i "s|https://127.0.0.1:6443|https://203.0.113.10:6443|" /var/lib/catalyst/parent-bootstrap.kubeconfig
+          LAST_CODE=$(curl -fsSk --retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -o /dev/null -w '%%{http_code}' -X PUT -H "Authorization: Bearer kubeconfigTESTbearer0001" -H "Content-Type: application/x-yaml" --data-binary @/var/lib/catalyst/parent-bootstrap.kubeconfig "https://console.openova.io/sovereign/api/v1/deployments/test-dep-0001/kubeconfig")
+          echo "primary kubeconfig PUT-back -> HTTP $${LAST_CODE}"
+          case "$${LAST_CODE}" in 2*) ;; *)
+            echo "PRIMARY-KUBECONFIG-CAPTURE-FAILED region=test-region-a lastHTTP=$${LAST_CODE} after 12 retries; GET /api/v1/deployments/test-dep-0001/kubeconfig stays 409 until this is repaired"
+            jq -n --arg ip "$(ip -4 -o addr show dev eth0 | awk '{print $4}' | cut -d/ -f1)" --rawfile kc /var/lib/catalyst/parent-bootstrap.kubeconfig '{deploymentId:"test-dep-0001",regionKey:"test-region-a",kubeconfigYaml:$kc,nodeInternalIp:$ip}' | curl -sSk --max-time 15 -o /dev/null -w 'PRIMARY-KUBECONFIG-FALLBACK per-region-channel regionKey=test-region-a -> HTTP %%{http_code}\n' -X POST -H "Authorization: Bearer kubeconfigTESTbearer0001" -H "Content-Type: application/json" --data-binary @- "https://console.openova.io/sovereign/api/v1/sovereign/secondary-kubeconfig"
+            sh /var/lib/catalyst/mark kubeconfig-put-FAILED || true;;
           esac
         fi
     PUT
@@ -474,6 +468,77 @@ fixture_worker_huawei() {
     node_taint                 = "catalyst.openova.io/edge=true:NoSchedule"
 HCL
   printf '    registry_mirror_yaml       = file("%s")\n' "${WORKER_REGISTRY_FILE}"
+}
+
+# CLD-201: the aws worker, as infra/providers/aws/main.tf passes it.
+fixture_worker_aws() {
+  cat <<'HCL'
+    cp_private_ip              = "10.0.1.2"
+    node_ip                    = "10.0.2.20"
+    region                     = "test-region-a"
+    zone                       = "test-region-b"
+    k3s_token                  = "0123456789abcdef0123456789abcdef"
+    k3s_release_url            = "https://github.com/k3s-io/k3s/releases/download/v1.31.5%2Bk3s1"
+    k3s_version                = "v1.31.5+k3s1"
+    machine_resolver           = ""
+    label_key_prefix           = "plat.example-labels"
+    state_dir                  = "/var/lib/platdata"
+    worker_files_url           = "https://plat-boot-0123456789abcdef.s3.test-region-a.provider.test/worker"
+    registries_region          = "test-region-a"
+    registries_sha256          = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    label_path                 = "config.yaml.d/region-0.yaml"
+    label_sha256               = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+HCL
+}
+# label_key_prefix and state_dir above are the longest values the pack's
+# variables tag_key_prefix (19 characters) and resource_name_prefix (8) allow.
+
+# CLD-201: the aws control plane, as infra/providers/aws/main.tf passes it.
+# Its reference render is printed only; the module refuses a control-plane
+# plan while the render is over the EC2 user-data limit.
+fixture_cp_aws() {
+  fixture_cp_common
+  fixture_substitutes
+  cat <<'HCL'
+    provider                    = "aws"
+    node_ipv4_only              = false
+    fail_mark_cmd               = "touch /var/lib/catalyst/"
+    render_region_kustomization = true
+    gateway_host_network        = true
+    seal_volume_device          = ""
+    mesh_peers_json             = ""
+    node_content_version        = ""
+    firstboot_sources           = {}
+    parent_defaults_from_image  = false
+    node_external_ip_cmd = "printf '%s' '203.0.113.10'"
+    node_ip_cmd          = "printf '%s' '10.0.1.2'"
+    k3s_extra_args       = "--kube-apiserver-arg=oidc-issuer-url=https://auth.t99.omani.works/realms/sovereign --disable-cloud-controller --node-label=topology.kubernetes.io/region=test-region-a --node-label=catalyst.openova.io/node-role=edge"
+    registry_mirror_yaml = ""
+    cloud_credentials_secret_yaml = <<-CREDS
+      apiVersion: v1
+      kind: Secret
+      metadata:
+        name: cloud-credentials
+        namespace: flux-system
+      type: Opaque
+      stringData:
+        aws-access-key-id: "awsTESTaccesskey0001"
+        aws-secret-access-key: "awsTESTsecretkey0001"
+        aws-region: "test-region-a"
+    CREDS
+    crossplane_provider_yaml = ""
+    provider_id_cmd          = ""
+    provider_prelude         = ""
+    kubeconfig_put_block = <<-PUT
+      - 'sed -i "s|https://127.0.0.1:6443|https://$${NODE_EXTERNAL_IP}:6443|g" /var/lib/catalyst/parent-bootstrap.kubeconfig'
+      - |
+        curl -fsSL --retry 60 --retry-delay 10 --retry-all-errors -X PUT \
+          -H "Authorization: Bearer kubeconfigTESTbearer0001" \
+          -H "Content-Type: application/x-yaml" \
+          --data-binary @/var/lib/catalyst/parent-bootstrap.kubeconfig \
+          "https://console.t98.omani.works/sovereign/api/v1/deployments/test-dep-0001/kubeconfig"
+    PUT
+HCL
 }
 
 # ─────────────────────────────────────────────────────────────────────────────
@@ -534,7 +599,7 @@ judge() {
   pct="$(awk -v s="${size}" -v c="${limit}" 'BEGIN{printf "%.1f", (s*100.0)/c}')"
   if [ "${size}" -gt "${limit}" ]; then
     err "${provider} ${label}: ${size} bytes EXCEEDS the limit ${limit} by $((-margin)) B (${pct}% of the limit)"
-    gha "::error title=cloud-init-size ${provider} ${label} OVER LIMIT::${provider} ${label} rendered ${size} bytes, $((-margin)) B over the ${limit}-byte limit a real installation meets (${pct}%). Pack or move bytes out of the template. See #7893."
+    gha "::error title=cloud-init-size ${provider} ${label} OVER LIMIT::${provider} ${label} rendered ${size} bytes, $((-margin)) B over the ${limit}-byte limit a real installation meets (${pct}%). Move bytes out of the template (to Git, to the secret store, to a chart); never pack them. See #7893."
     return 1
   fi
   if [ "${margin}" -lt "${WARN_MARGIN_BYTES}" ]; then
@@ -561,7 +626,15 @@ check_provider() {
   # "<label><TAB><bytes><TAB><limit>". DUMP_DIR, when set, keeps the renders.
   out="$(mktemp "${TMPDIR:-/tmp}/cloudinit-size-worst.XXXXXX")"
   dump="${DUMP_DIR:-$(mktemp -d "${TMPDIR:-/tmp}/cloudinit-size-dump.XXXXXX")}"
-  if ! TOFU_BIN="${TOFU_BIN}" "${PY_BIN}" "${SCRIPT_DIR}/cloudinit-size-check.py" "${provider}" --dump "${dump}" > "${out}"; then
+  # CLD-201: a pack whose worst case is the data file user_data_worst_case.json
+  # is rendered by the Go guard itself, which runs tofu from PATH; it admits
+  # the surfaces the data admits and names each refused one on stderr.
+  if [ -f "${PROVIDERS_DIR}/${provider}/user_data_worst_case.json" ]; then
+    worst() { (dir="$(cd "${dump}" && pwd)" && tofu_dir="$(dirname "$(command -v "${TOFU_BIN}")")" && cd "${REPO_ROOT}/tools/guards" && PATH="${tofu_dir}:${PATH}" go run ./cmd/first-boot-size worst-case -provider "${provider}" -dir "${dir}"); }
+  else
+    worst() { TOFU_BIN="${TOFU_BIN}" "${PY_BIN}" "${SCRIPT_DIR}/cloudinit-size-check.py" "${provider}" --dump "${dump}"; }
+  fi
+  if ! worst > "${out}"; then
     err "${provider}: the worst-case render FAILED (see above)"
     gha "::error title=cloud-init-size ${provider}::the worst-case render failed — see job log"
     rm -f "${out}"; [ -n "${DUMP_DIR:-}" ] || rm -rf "${dump}"; return 1
@@ -573,8 +646,11 @@ check_provider() {
        f == 1 && $0 == "    content: |" {f = 2; next}
        f == 2 && /^      / {print substr($0, 7); next}
        f == 2 {exit}' "${dump}/${provider}_worker_primary_region_worst_case.yaml" > "${WORKER_REGISTRY_FILE}"
+  (dir="$(cd "${dump}" && pwd)" && cd "${REPO_ROOT}/tools/guards" && go run ./cmd/first-boot-size renders -provider "${provider}" -dir "${dir}") < "${out}" || rc=1
   [ -n "${DUMP_DIR:-}" ] || rm -rf "${dump}"
-  if [ ! -s "${WORKER_REGISTRY_FILE}" ]; then
+  # A worker template that takes no registry file (aws: its machine reads the
+  # file from the first-boot bucket) has none to pass.
+  if grep -q 'registry_mirror_yaml' "${worker_tftpl}" && [ ! -s "${WORKER_REGISTRY_FILE}" ]; then
     err "${provider}: the worst-case worker render writes no /etc/rancher/k3s/registries.yaml"
     rc=1
   fi
@@ -587,7 +663,11 @@ check_provider() {
       reference_surface "huawei control-plane, reference" "${shared_cp}" fixture_cp_huawei || rc=1
       reference_surface "huawei worker, reference" "${worker_tftpl}" fixture_worker_huawei || rc=1
       ;;
-    *) err "unknown provider: ${provider} (want hetzner|huawei)"; rm -f "${out}" "${WORKER_REGISTRY_FILE}"; return 2 ;;
+    aws)
+      reference_surface "aws control-plane, reference (not admitted)" "${shared_cp}" fixture_cp_aws || rc=1
+      reference_surface "aws worker, reference" "${worker_tftpl}" fixture_worker_aws || rc=1
+      ;;
+    *) err "unknown provider: ${provider} (want hetzner|huawei|aws)"; rm -f "${out}" "${WORKER_REGISTRY_FILE}"; return 2 ;;
   esac
   rm -f "${WORKER_REGISTRY_FILE}"
   surfaces=0
@@ -598,10 +678,14 @@ check_provider() {
     judge "${provider}" "${label}" "${size}" "${limit}" || rc=1
   done < "${out}"
   rm -f "${out}"
-  # Four surfaces per provider: the control plane and the worker of the
-  # primary and of the secondary region. Fewer means something was not measured.
-  if [ "${surfaces}" -ne 4 ]; then
-    err "${provider}: the worst-case render gave ${surfaces} surfaces, not 4"
+  # Eight surfaces per provider: the control plane and the worker of the
+  # primary and of the secondary region, with two regions and with six.
+  # For aws, whose shell-form control plane is not admitted (CLD-201), the
+  # control plane is its image form (node_content_version set).
+  # Fewer means something was not measured.
+  want=8
+  if [ "${surfaces}" -ne "${want}" ]; then
+    err "${provider}: the worst-case render gave ${surfaces} surfaces, not ${want}"
     rc=1
   fi
   return "${rc}"
@@ -610,18 +694,20 @@ check_provider() {
 # ─────────────────────────────────────────────────────────────────────────────
 # main
 # ─────────────────────────────────────────────────────────────────────────────
-usage() { say "usage: $(basename "$0") <hetzner|huawei|both>"; }
+usage() { say "usage: $(basename "$0") <hetzner|huawei|aws|both>"; }
 
 target="${1:-}"
 [ -n "${target}" ] || { usage; exit 2; }
 
 rc_total=0
 case "${target}" in
-  hetzner|huawei) check_provider "${target}" || rc_total=1 ;;
+  hetzner|huawei|aws) check_provider "${target}" || rc_total=1 ;;
   both|all)
     check_provider hetzner || rc_total=1
     say ""
     check_provider huawei  || rc_total=1
+    say ""
+    check_provider aws     || rc_total=1
     ;;
   -h|--help|help) usage; exit 0 ;;
   *) err "unknown target: ${target}"; usage; exit 2 ;;

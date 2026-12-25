@@ -3,14 +3,14 @@ kind: Blueprint
 metadata:
   name: bp-external-secrets
 spec:
-  version: 1.1.8
+  version: 1.1.10
   card:
     title: External Secrets Operator
     summary: Syncs secrets from OpenBao into Kubernetes Secrets via ExternalSecret CRs. The materialisation layer every app's SSO/DB credential flows through.
     icon: external-secrets.svg
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region]
     default: single-region

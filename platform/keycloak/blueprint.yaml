@@ -6,9 +6,9 @@ spec:
   # 1.5.13 — #6870 (Refs #6509): catalyst-ui `post.logout.redirect.uris` = `+`
   #   (Keycloak expands it to the client's redirectUris), so sign-out from a
   #   per-Org console returns to that console's /login instead of 400 "Invalid
-  #   redirect uri" (hw307). Single-zone Sovereigns: same behaviour, the
+  #   redirect uri". Single-zone Sovereigns: same behaviour, the
   #   sovereign-admin host is the first redirectUri.
-  version: 1.5.34
+  version: 1.5.38
   card:
     title: Keycloak
     summary: Open-source Identity and Access Management. OIDC + SAML + social login + realm-per-Organization.
@@ -19,7 +19,7 @@ spec:
     docs: https://www.keycloak.org/documentation
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
 
   configSchema:
     type: object

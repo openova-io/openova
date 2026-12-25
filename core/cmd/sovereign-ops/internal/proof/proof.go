@@ -1,15 +1,18 @@
 // Package proof is the independence proof of the step egress-block-test,
-// run under the deny-egress hold. The subcommand independence-proof has three
+// run under the deny-egress hold. The subcommand independence-proof has four
 // phases: call-home dials every mothership host, none of which may answer;
 // hold reads each region's hold back and gives the window length; probes runs
-// the four probes of independence. independence-begin opens an attempt of the
-// step: it removes every record the proof owns and names the attempt's run
-// id. origin-login-drop, the last command of a step that passed, removes the
-// login of the origin registry from the pull Secret of every region and
-// records the attempt's success.
+// the four probes of independence; region-verdict, after the hold, writes each
+// region's result under its SOVEREIGN_REGION_KEY. independence-begin opens an
+// attempt of the step: it removes every record the proof owns and names the
+// attempt's run id. origin-login-drop, the last command of a step that passed,
+// removes the login of the origin registry from the pull Secret of every
+// region and records the attempt's success.
 //
-// Every record is stamped "<run>:<value>" with the run id of the attempt that
-// wrote it, so the gate (SOV-G07) judges one attempt. A probe records "pass"
+// Every record of the proof is stamped "<run>:<value>" with the run id of the
+// attempt that wrote it, so the gate (SOV-G07) judges one attempt; the
+// per-region verdicts of region-verdict are not, as the step's own verdict
+// lines are not (check SOV-G02 reads them as they are). A probe records "pass"
 // only when it ran and its object was accepted, made Ready and removed again;
 // anything else is "fail:<reason>". A probe that did not pass is a record the
 // gate judges, not a failure of the step: the phase probes fails only when it
@@ -118,16 +121,20 @@ var Keys = []string{"proof.certificate", "proof.mail", "proof.organization", "pr
 
 var runRE = regexp.MustCompile(`^[a-z0-9]{1,24}$`)
 
-const usage = "usage: independence-proof [--phase call-home|hold|probes] [--hosts <urls>] [--call-home-timeout <s>] [--regions <names>] [--duration <s>] [--new-failures <n>] [--fqdn <fqdn>] [--run <id>] [--status-namespace <ns>] [--status-configmap <name>] [--variables-namespace <ns>] [--variables-name <configmap>] [--secondary-kubeconfigs <dir>] [--pull-secret-namespace <ns>] [--cert-namespace <ns>] [--cert-timeout <d>] [--mail-timeout <d>] [--api-url <url>] [--token-file <file>] [--plan-slug <plan>] [--org-timeout <d>] [--interval <d>] [--cleanup-timeout <d>]"
+const usage = "usage: independence-proof [--phase call-home|hold|probes|region-verdict] [--hosts <urls>] [--call-home-timeout <s>] [--regions <names>] [--duration <s>] [--new-failures <n>] [--fqdn <fqdn>] [--run <id>] [--status-namespace <ns>] [--status-configmap <name>] [--variables-namespace <ns>] [--variables-name <configmap>] [--secondary-kubeconfigs <dir>] [--pull-secret-namespace <ns>] [--cert-namespace <ns>] [--cert-timeout <d>] [--mail-timeout <d>] [--api-url <url>] [--token-file <file>] [--plan-slug <plan>] [--org-timeout <d>] [--interval <d>] [--cleanup-timeout <d>] [--failed-regions <file>] [--own-region-failures <file>]"
 
 // phaseArgs are the flags of the phases.
 type phaseArgs struct {
 	phase, hosts, regions          string
 	timeout, duration, newFailures int
+	// failedRegions and ownFailures are the step's record files the phase
+	// region-verdict reads.
+	failedRegions, ownFailures string
 }
 
 // valid reports whether a phase has what it needs: hold and probes write the
-// status ConfigMap and read the variables document; probes names the zone.
+// status ConfigMap and read the variables document; probes names the zone;
+// region-verdict writes the status ConfigMap from the step's two record files.
 func valid(c Config, a phaseArgs) bool {
 	if !runRE.MatchString(c.Run) || a.timeout <= 0 || a.duration < 0 {
 		return false
@@ -140,6 +147,8 @@ func valid(c Config, a phaseArgs) bool {
 		return status
 	case "probes":
 		return status && c.FQDN != ""
+	case "region-verdict":
+		return c.StatusNamespace != "" && c.StatusName != "" && a.failedRegions != "" && a.ownFailures != ""
 	}
 	return false
 }
@@ -169,12 +178,14 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 	fs.StringVar(&c.CertNamespace, "cert-namespace", "cert-manager", "")
 	fs.DurationVar(&c.CertTimeout, "cert-timeout", 5*time.Minute, "")
 	fs.DurationVar(&c.MailTimeout, "mail-timeout", time.Minute, "")
-	fs.StringVar(&c.APIURL, "api-url", "http://catalyst-api.catalyst.svc.cluster.local:8080", "")
+	fs.StringVar(&c.APIURL, "api-url", "http://catalyst-api.catalyst-system.svc.cluster.local:8080", "")
 	fs.StringVar(&c.TokenFile, "token-file", "/var/run/secrets/kubernetes.io/serviceaccount/token", "")
 	fs.StringVar(&c.PlanSlug, "plan-slug", "s", "")
 	fs.DurationVar(&c.OrgTimeout, "org-timeout", 10*time.Minute, "")
 	fs.DurationVar(&c.Interval, "interval", 5*time.Second, "")
 	fs.DurationVar(&c.CleanupTimeout, "cleanup-timeout", 20*time.Second, "")
+	fs.StringVar(&a.failedRegions, "failed-regions", "", "")
+	fs.StringVar(&a.ownFailures, "own-region-failures", "", "")
 	if err := fs.Parse(args); err != nil || fs.NArg() != 0 || !valid(c, a) {
 		return nil, errors.New(usage)
 	}
@@ -185,8 +196,12 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		return p.CallHome(ctx, strings.Fields(a.hosts))
 	case "hold":
 		return p.Hold(ctx, p.named(a.regions), a.duration)
+	case "region-verdict":
+		return p.Verdict(ctx, Regions(c.SecondaryDir), a.failedRegions, a.ownFailures), nil
+	case "probes":
+		return p.Probes(ctx, p.named(a.regions), a.newFailures)
 	}
-	return p.Probes(ctx, p.named(a.regions), a.newFailures)
+	return nil, errors.New(usage)
 }
 
 // errProbeFailed is the error of Run when a probe did not pass.

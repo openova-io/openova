@@ -33,6 +33,9 @@ on:
       - 'products/catalyst/bootstrap/api/go.sum'
       - 'products/catalyst/bootstrap/api/cmd/provider-identity/**'
       - 'products/catalyst/bootstrap/api/internal/**'
+      # read by the firstboot package's test of every consumer of the
+      # composed registry login (consumers_test.go).
+      - 'tests/acceptance/sovereign/internal/suite/check_parent_release_test.go'
       - '.github/workflows/build-sovereign-ops.yaml'
   pull_request:
     paths:
@@ -51,6 +54,39 @@ on:
       - 'products/catalyst/bootstrap/api/internal/**'
       - 'platform/system-upgrade-controller/chart/templates/node-ssh-trust.yaml'
       - '.github/workflows/build-sovereign-ops.yaml'
+      - 'clusters/_template/**'
+      # read by the firstboot package's test of every consumer of the
+      # composed registry login (consumers_test.go).
+      - 'tests/acceptance/sovereign/internal/suite/check_parent_release_test.go'
+      - 'core/controllers/application/internal/controller/dns_items.go'
+      - 'core/controllers/pkg/regionfile/**'
+      - 'infra/providers/**'
+      # read by the releasebuild package's test of every Blueprint's chart
+      # reference (release_forms_test.go).
+      - 'platform/*/blueprint.yaml'
+      - 'products/*/blueprint.yaml'
+      # read by the releasebuild package's test of the images a controller
+      # starts (handed_test.go).
+      - 'platform/guacamole/chart/**'
+      - 'platform/machine-operations/chart/**'
+      - 'platform/_capabilities/object-storage.yaml'
+      - 'platform/openbao/chart/values.yaml'
+      - 'platform/kagent/chart/values.yaml'
+      - 'platform/openbao/chart/templates/listener-ca.yaml'
+      - 'platform/postgres/chart/templates/retire-gate.yaml'
+      - 'platform/self-sovereign-cutover/**'
+      - 'scripts/release-tool'
+      - 'scripts/tests/check-network-registry/valid-two-regions.json'
+      - 'tests/fixtures/release/**'
+      - 'tests/fixtures/variables/today.env'
+      - 'tests/hermetic/handover/fixtures/ownership-pivot-job.yaml'
+      # The guard that renders the first-boot documents the firstboot
+      # package's test real_document_test.go reads, and what it reads.
+      - 'tools/guards/cmd/first-boot-size/**'
+      - 'tools/guards/internal/**'
+      - 'tools/guards/go.mod'
+      - 'tools/guards/go.sum'
+      - 'docs/contracts/c5-upstream-variables.schema.json'
   workflow_dispatch:
 
 env:
@@ -167,6 +203,13 @@ jobs:
       # SOV-730: the credential rotation's CronJob and Job run it in the primary
       # region; the Kustomization infrastructure-config holds exactly one
       # newTag line.
+      # FND-142: the Job seed-repo runs it in the writer region; the
+      # Kustomization seed-repo holds exactly one newTag line.
+      # SEC-330: the CronJob openbao-listener-ca of bp-openbao runs it in every
+      # region; its pin in the openbao chart values moves with it, one line
+      # marked sovereign-ops pin.
+      # The Job podcert-ca-pools of bp-kagent runs it once per region; its pin in
+      # the kagent chart values moves with it, one line marked sovereign-ops pin.
       - name: Pin the image in the slot of the Sovereign object writer
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         env:
@@ -197,18 +240,30 @@ jobs:
           test "$(grep -c '^    tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$s")" = 1
           sed -i "s/^    tag: \"[0-9a-f]\{7,40\}\"  # sovereign-ops pin\$/    tag: \"${SHA_SHORT}\"  # sovereign-ops pin/" "$s"
           grep -x "    tag: \"${SHA_SHORT}\"  # sovereign-ops pin" "$s"
+          o=platform/openbao/chart/values.yaml
+          test "$(grep -c '^    tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$o")" = 1
+          sed -i "s/^    tag: \"[0-9a-f]\{7,40\}\"  # sovereign-ops pin\$/    tag: \"${SHA_SHORT}\"  # sovereign-ops pin/" "$o"
+          grep -x "    tag: \"${SHA_SHORT}\"  # sovereign-ops pin" "$o"
+          p=platform/kagent/chart/values.yaml
+          test "$(grep -c '^    tag: "[0-9a-f]\{7,40\}"  # sovereign-ops pin$' "$p")" = 1
+          sed -i "s/^    tag: \"[0-9a-f]\{7,40\}\"  # sovereign-ops pin\$/    tag: \"${SHA_SHORT}\"  # sovereign-ops pin/" "$p"
+          grep -x "    tag: \"${SHA_SHORT}\"  # sovereign-ops pin" "$p"
           k=clusters/_template/infrastructure/providers/infrastructure-config-kustomization.yaml
           test "$(grep -c '^      newTag: [0-9a-f]\{7,40\}$' "$k")" = 1
           sed -i "s/^      newTag: [0-9a-f]\{7,40\}\$/      newTag: ${SHA_SHORT}/" "$k"
           grep -x "      newTag: ${SHA_SHORT}" "$k"
+          e=clusters/_template/sovereign-region/base/seed-repo-kustomization.yaml
+          test "$(grep -c '^      newTag: [0-9a-f]\{7,40\}$' "$e")" = 1
+          sed -i "s/^      newTag: [0-9a-f]\{7,40\}\$/      newTag: ${SHA_SHORT}/" "$e"
+          grep -x "      newTag: ${SHA_SHORT}" "$e"
 
       - name: Push the pin
         id: deploy_commit
         if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
         uses: ./.github/actions/deploy-bump
         with:
-          paths: clusters/_template/bootstrap-kit/12b-sovereign-object.yaml clusters/_template/bootstrap-kit/06c-release-sync.yaml platform/self-sovereign-cutover/chart/values.yaml platform/cilium/chart/values.yaml platform/harbor/chart/values.yaml platform/system-upgrade-controller/chart/values.yaml clusters/_template/infrastructure/providers/infrastructure-config-kustomization.yaml
-          commit-message: "deploy: pin sovereign-ops ${{ steps.vars.outputs.sha_short }} in the Sovereign object writer, release-sync and its login, cutover step 05, the Coraza filter placer, the node SSH trust Plan and the credential rotation (Refs SOV-175 SOV-520 SOV-240 NET-254 ACC-240 SOV-730)"
+          paths: clusters/_template/bootstrap-kit/12b-sovereign-object.yaml clusters/_template/bootstrap-kit/06c-release-sync.yaml platform/self-sovereign-cutover/chart/values.yaml platform/cilium/chart/values.yaml platform/harbor/chart/values.yaml platform/system-upgrade-controller/chart/values.yaml platform/openbao/chart/values.yaml platform/kagent/chart/values.yaml clusters/_template/infrastructure/providers/infrastructure-config-kustomization.yaml clusters/_template/sovereign-region/base/seed-repo-kustomization.yaml
+          commit-message: "deploy: pin sovereign-ops ${{ steps.vars.outputs.sha_short }} in the Sovereign object writer, release-sync and its login, cutover step 05, the Coraza filter placer, the node SSH trust Plan, the OpenBao listener CA writer, the agent platform's CA pools, the credential rotation and the region repository seed (Refs SOV-175 SOV-520 SOV-240 NET-254 ACC-240 SEC-330 SOV-730 FND-142)"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
       # The pin commit is pushed with a key that starts no workflow, so the
@@ -238,3 +293,65 @@ jobs:
             --ref main \
             -f blueprint=system-upgrade-controller \
             -f tree=platform
+
+      # And for the moved pin of the openbao chart: its CronJob
+      # openbao-listener-ca writes the listener's authority for the store's
+      # clients (SEC-330), and reaches a Sovereign only through this release.
+      - name: Dispatch blueprint-release for the openbao chart
+        if: steps.deploy_commit.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run blueprint-release.yaml \
+            --repo "${GITHUB_REPOSITORY}" \
+            --ref main \
+            -f blueprint=openbao \
+            -f tree=platform
+
+      # And for the moved pin of the kagent chart: its Job makes the CA pools of
+      # the agent platform's certificate signer.
+      - name: Dispatch blueprint-release for the kagent chart
+        if: steps.deploy_commit.outputs.pushed == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh workflow run blueprint-release.yaml \
+            --repo "${GITHUB_REPOSITORY}" \
+            --ref main \
+            -f blueprint=kagent \
+            -f tree=platform
+
+  # The first-boot program (internal/firstboot) must write, byte for byte,
+  # the files today's control-plane template writes. This job renders the
+  # template with OpenTofu for every golden layout and holds the program and
+  # the committed goldens to it, so a template change the program does not
+  # follow turns the pull request red. It also renders the first-boot document
+  # of every control plane whose user data only names it, in every layout, and
+  # feeds each to the program's strict parser (real_document_test.go). It
+  # publishes nothing.
+  firstboot:
+    name: first boot follows the template
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Go
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/cmd/sovereign-ops/go.mod
+          cache: false
+
+      - name: Set up OpenTofu
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
+        with:
+          tofu_wrapper: false
+
+      - name: Program against the template
+        working-directory: core/cmd/sovereign-ops
+        env:
+          FIRSTBOOT_TEMPLATE_CHECK: required
+        run: go test -count=1 -race ./internal/firstboot/...

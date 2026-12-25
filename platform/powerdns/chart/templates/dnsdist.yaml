@@ -22,19 +22,27 @@ data:
     {{- tpl .Values.dnsdist.config . | nindent 4 }}
 ---
 {{- /*
-Workload kind (#5086, Refs #4765). DEFAULT: a Deployment fronted by the
-Cilium LB-IPAM anycast VIP (anycast-endpoint.yaml). On Hetzner the LB-IPAM
-`sovereign-vip` pool is gated OFF and hcloud-ccm cannot materialise the
-anycast Service (no location annotation, no nodePort), and on the reference
-cloud the EIP's 1:1 NAT never delivers to the VIP, so node:53 never binds via
-the VIP path. `dnsdist.hostPortMode: true` (the substitute
-POWERDNS_DNSDIST_HOSTPORT, which every provider pack sets since NET-185) flips
-dnsdist to a DaemonSet whose container claims hostPort:53 on EVERY node (a
-balancer or a 1:1 NAT may target any node — CP + workers), giving public port
-53 a real listener. §854-clean: hostPort ONLY, NEVER a NodePort (#4765). Deliberately
-NO hostNetwork — dnsdist binds :53 inside the pod netns (Cilium
-kube-proxy-replacement DNATs node:53 -> pod), so it never collides with the
-Ubuntu-24.04 systemd-resolved stub already holding 127.0.0.53:53 on the host.
+Workload kind (#5086, Refs #4765). DEFAULT: a Deployment (chart-only renders
+and the anycast-endpoint.yaml Service a caller may still enable).
+`dnsdist.hostPortMode: true` (the substitute POWERDNS_DNSDIST_HOSTPORT, which
+every provider pack sets since NET-185) flips dnsdist to a DaemonSet whose
+container claims hostPort:53, giving public port 53 a real listener on the
+node. `dnsdist.edgeNodesOnly: true` (NET-186; the bootstrap kit drives it from
+POWERDNS_DNSDIST_EDGE_ONLY, which the Huawei module writes from its switch
+dns_edge_only) keeps that DaemonSet on the edge nodes
+(catalyst.openova.io/node-role=edge) only: each region's balancer forwards
+53/UDP and 53/TCP to node:53 of its edge nodes, and port 53 is closed on every
+other node. Without it the DaemonSet runs on EVERY node, the control-plane
+nodes AND the edge nodes (no nodeSelector; the Exists toleration covers the
+edge taint): on Hetzner, whose balancer targets every node, and on a Huawei
+Sovereign during the move to the edge balancer, where the glue still names
+the control-plane address while the edge listeners already forward to the
+edge nodes, so both paths answer (docs/RUNBOOKS.md §2.25). The LB-IPAM VIP path left with the
+`sovereign-vip` pool (NET-186). §854-clean: hostPort ONLY, NEVER a NodePort
+(#4765). Deliberately NO hostNetwork — dnsdist binds :53 inside the pod netns
+(Cilium kube-proxy-replacement DNATs node:53 -> pod), so it never collides with
+the Ubuntu-24.04 systemd-resolved stub already holding 127.0.0.53:53 on the
+host.
 */}}
 {{- $hostPort := .Values.dnsdist.hostPortMode | default false }}
 apiVersion: apps/v1
@@ -63,9 +71,20 @@ spec:
         checksum/config: {{ tpl .Values.dnsdist.config . | sha256sum }}
     spec:
       {{- if $hostPort }}
-      # DNS front door on EVERY node the Hetzner LB targets (CP + workers).
-      # Tolerate all taints so the CP node (an LB :53 target) is covered too —
-      # mirrors bp-cilium's every-node clustermesh-proxy host-socket DaemonSet.
+      # No other node can take this Pod: when ordinary Pods filled its node
+      # first, it preempts one instead of staying Pending. The parent zone's
+      # delegation, and every certificate after it, waits for its answer. The
+      # class is Kubernetes' own, so it exists before this chart installs.
+      priorityClassName: system-node-critical
+      {{- if .Values.dnsdist.edgeNodesOnly }}
+      # DNS front door on the edge nodes only (NET-186): the region's
+      # balancer targets node:53 of the edge pool, nothing else listens.
+      nodeSelector:
+        catalyst.openova.io/node-role: edge
+      {{- end }}
+      # Tolerate all taints: the edge pool's catalyst.openova.io/edge taint,
+      # and on Hetzner the CP node (an LB :53 target) — mirrors bp-cilium's
+      # every-node clustermesh-proxy host-socket DaemonSet.
       tolerations:
         - operator: Exists
       {{- end }}

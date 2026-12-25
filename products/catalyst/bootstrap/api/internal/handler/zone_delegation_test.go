@@ -5,14 +5,19 @@ package handler
 // and nothing more for one never delegated; the start takes up an owed one.
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/powerdns"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -151,6 +156,53 @@ func TestWipeOfASovereignNeverDelegatedSendsTheRequestsOfBefore(t *testing.T) {
 	}
 }
 
+// NET-186: a deployment the parent CREATES from now on serves port 53 on the
+// edge pool only (Request.DNSEdgeOnly, written as the module's dns_edge_only),
+// whatever the body says; a deployment created before keeps its record
+// without the switch, so its DNS stays where its glue points.
+func TestCreateDeploymentSetsTheDNSEdgeOnlySwitch(t *testing.T) {
+	t.Setenv("CATALYST_EGRESS_CIDRS", "192.0.2.10/32")
+	t.Setenv("DYNADOT_MANAGED_DOMAINS", "omani.works")
+	t.Setenv("CATALYST_HARBOR_ROBOT_TOKEN", "harbor_TEST_PLACEHOLDER")
+	operatorCredentialFiles(t, "huawei", huaweiOperator)
+	pdm.ResetManagedDomains()
+	h := NewWithPDM(slog.Default(), &fakePDM{})
+	body, err := json.Marshal(map[string]any{
+		"provider": "huawei", "installation": "test-installation",
+		"sovereignFQDN": "hcs.example.om", "sovereignDomainMode": "byo", "sovereignSubdomain": "hcs",
+		"region": "me-east-215", "orgName": "Example HCS Customer", "bcpTopology": "single-region",
+		"orgEmail": "ops@example.om", "sshPublicKey": "ssh-ed25519 AAAA test",
+		"objectStorageRegion": "me-east-215", "objectStorageAccessKey": "TESTAK1234567890",
+		"objectStorageSecretKey": "TESTSKABCDEFGHIJKLMNOPQRSTUVWXYZ1234567890",
+		"dnsEdgeOnly":            false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	w := httptest.NewRecorder()
+	h.CreateDeployment(w, adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body)))
+	if w.Code != http.StatusCreated {
+		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
+	}
+	var resp struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(w.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	val, ok := h.deployments.Load(resp.ID)
+	if !ok {
+		t.Fatalf("deployment %s missing", resp.ID)
+	}
+	if dep := val.(*Deployment); !dep.Request.DNSEdgeOnly {
+		t.Error("a deployment created now has Request.DNSEdgeOnly false: its module would keep port 53 on the control-plane nodes")
+	}
+	var installed provisioner.Request
+	if err := json.Unmarshal([]byte(`{"sovereignFQDN":"t1.omani.works"}`), &installed); err != nil || installed.DNSEdgeOnly {
+		t.Errorf("a record written before the switch existed reads DNSEdgeOnly %t, %v; want false", installed.DNSEdgeOnly, err)
+	}
+}
+
 // At its start the parent takes up every delegation decided and not
 // completed, with the same write, once its PowerDNS client is wired (main.go
 // builds the handler, whose restoreFromStore takes them up, and wires the
@@ -171,7 +223,7 @@ func TestRestoreTakesUpADelegationDecidedAndNotCompleted(t *testing.T) {
 		decision     provisioner.ZoneDelegation
 	}{
 		"take0310owed0000": {"towed.omani.works", "ready", owed},
-		"take0310done0000": {"tdone.omani.works", "ready", provisioner.ZoneDelegation{Decision: provisioner.ZoneDelegated, WrittenInto: "omani.works."}},
+		"take0310done0000": {"tdone.omani.works", "ready", provisioner.ZoneDelegation{Decision: provisioner.ZoneDelegated, WrittenInto: "omani.works.", WrittenAddresses: "ns1.tdone.omani.works.=203.0.113.1"}},
 		"take0310bfor0000": {"tbfor.omani.works", "ready", provisioner.ZoneDelegation{}},
 		"take0310wipd0000": {"twipd.omani.works", "wiped", owed},
 	} {
@@ -191,8 +243,8 @@ func TestRestoreTakesUpADelegationDecidedAndNotCompleted(t *testing.T) {
 			break
 		}
 	}
-	if rec.Request.ZoneDelegation != (provisioner.ZoneDelegation{Decision: provisioner.ZoneDelegated, WrittenInto: "omani.works."}) {
-		t.Fatalf("the record keeps %+v, want the decision completed into omani.works.", rec.Request.ZoneDelegation)
+	if rec.Request.ZoneDelegation != (provisioner.ZoneDelegation{Decision: provisioner.ZoneDelegated, WrittenInto: "omani.works.", WrittenAddresses: "ns1.towed.omani.works.=203.0.113.1"}) {
+		t.Fatalf("the record keeps %+v, want the decision completed into omani.works. with the glue written", rec.Request.ZoneDelegation)
 	}
 	want := []patchCall{{zone: "omani.works.", rrsets: []powerdns.RRSet{
 		{Name: "towed.omani.works.", Type: "NS", TTL: provisioner.DelegationTTL, ChangeType: "REPLACE", Records: []powerdns.Record{{Content: "ns1.towed.omani.works."}}},

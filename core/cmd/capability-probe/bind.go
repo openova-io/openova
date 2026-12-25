@@ -73,7 +73,7 @@ var (
 type bindConfig struct {
 	verb, context, path, cluster, namespace, database, role string
 	host, port, sslmode, provider                           string
-	baoAddr, baoAuthPath, baoRole, baoJWTFile               string
+	baoAddr, baoCAFile, baoAuthPath, baoRole, baoJWTFile    string
 	kubeAPI, kubeTokenFile, kubeCAFile                      string
 	wait                                                    time.Duration
 }
@@ -99,6 +99,7 @@ func runBinding(ctx context.Context, verb string, args []string, out io.Writer) 
 	fs.StringVar(&c.sslmode, "sslmode", "require", "key sslmode")
 	fs.StringVar(&c.provider, "provider", "", "key provider")
 	fs.StringVar(&c.baoAddr, "openbao-addr", "", "OpenBao address")
+	fs.StringVar(&c.baoCAFile, "openbao-ca-file", "", "CA of OpenBao's TLS listener; empty: the system's roots")
 	fs.StringVar(&c.baoAuthPath, "openbao-auth-path", "kubernetes", "OpenBao Kubernetes auth mount")
 	fs.StringVar(&c.baoRole, "openbao-role", "", "OpenBao role of the Job")
 	fs.StringVar(&c.baoJWTFile, "openbao-jwt-file", "/var/run/secrets/openbao/token", "projected token for OpenBao")
@@ -187,7 +188,7 @@ func (c bindConfig) check() (map[string]string, error) {
 	}
 	// ca.crt is written empty: the probe chart mounts every key of the contract (one
 	// CSI object each, and the OpenBao CSI provider fails the mount on an absent
-	// key), and an empty file stands for an absent optional key (readBinding).
+	// key), and an empty file is a key without a value (readBinding).
 	keys := map[string]string{"type": "postgresql", "provider": c.provider, "host": c.host, "port": c.port,
 		"database": c.database, "username": c.role, "password": "-", "sslmode": c.sslmode, "ca.crt": ""}
 	if _, err := checkPostgres(keys); err != nil {
@@ -392,20 +393,28 @@ type kube struct {
 	client *http.Client
 }
 
+// trust verifies a server against the certificates of caFile and no others.
+func trust(server, caFile string) (*tls.Config, error) {
+	ca, err := os.ReadFile(caFile) // #nosec G304 -- a CA file the Job mounts, named by its own arguments
+	if err != nil {
+		return nil, fmt.Errorf("reading the %s CA: %v", server, err)
+	}
+	pool := x509.NewCertPool()
+	if !pool.AppendCertsFromPEM(ca) {
+		return nil, fmt.Errorf("the %s CA %s holds no PEM certificate", server, caFile)
+	}
+	return &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}, nil
+}
+
 func newKube(c bindConfig) (*kube, error) {
 	token, err := os.ReadFile(c.kubeTokenFile)
 	if err != nil {
 		return nil, fmt.Errorf("reading the Kubernetes token: %v", err)
 	}
-	ca, err := os.ReadFile(c.kubeCAFile)
+	t, err := trust("Kubernetes", c.kubeCAFile)
 	if err != nil {
-		return nil, fmt.Errorf("reading the Kubernetes CA: %v", err)
+		return nil, err
 	}
-	pool := x509.NewCertPool()
-	if !pool.AppendCertsFromPEM(ca) {
-		return nil, fmt.Errorf("the Kubernetes CA %s holds no PEM certificate", c.kubeCAFile)
-	}
-	t := &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}
 	return &kube{api: c.kubeAPI, token: strings.TrimSpace(string(token)), tls: t,
 		client: &http.Client{Timeout: 30 * time.Second, Transport: &http.Transport{TLSClientConfig: t}}}, nil
 }
@@ -633,6 +642,13 @@ func baoLogin(ctx context.Context, c bindConfig) (*openBao, error) {
 		return nil, fmt.Errorf("OpenBao token: %v", err)
 	}
 	b := &openBao{addr: c.baoAddr, client: &http.Client{Timeout: 30 * time.Second}}
+	if c.baoCAFile != "" {
+		t, err := trust("OpenBao", c.baoCAFile)
+		if err != nil {
+			return nil, err
+		}
+		b.client.Transport = &http.Transport{TLSClientConfig: t}
+	}
 	var resp struct {
 		Auth struct {
 			ClientToken string `json:"client_token"`

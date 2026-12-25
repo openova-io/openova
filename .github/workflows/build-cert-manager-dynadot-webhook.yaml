@@ -30,6 +30,13 @@ on:
       - 'core/cmd/cert-manager-dynadot-webhook/**'
       - 'core/pkg/dynadot-client/**'
       - '.github/workflows/build-cert-manager-dynadot-webhook.yaml'
+      - 'clusters/_template/**'
+      - 'docs/contracts/c5-upstream-variables.schema.json'
+      - 'platform/external-secrets-stores/chart/**'
+      - 'platform/guacamole/chart/**'
+      - 'platform/openbao/chart/**'
+      - 'scripts/helm-dep.sh'
+      - 'scripts/secret-guard-baselines/secret-object-register.yaml'
   workflow_dispatch:
 
 env:
@@ -61,8 +68,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-          cache-dependency-path: |
-            core/cmd/cert-manager-dynadot-webhook/go.sum
+          cache: false
 
       - name: Run unit tests — webhook
         working-directory: core/cmd/cert-manager-dynadot-webhook

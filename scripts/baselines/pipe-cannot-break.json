@@ -1,3 +1,18 @@
 {
-  "allow": []
+  "allow": [
+    {
+      "path": "platform/self-sovereign-cutover/chart/tests/cutover-contract.sh",
+      "rule": "grep-q",
+      "count": 1,
+      "owner": "#6235",
+      "reason": "Case 0 runs the raw early-exit reader on purpose (tagged c0-raw-control) to prove the hazard reproduces on the runner; the test fails if that raw form ever answers 0"
+    },
+    {
+      "path": "platform/self-sovereign-cutover/chart/tests/cutover-contract.sh",
+      "rule": "head",
+      "count": 1,
+      "owner": "#6235",
+      "reason": "Case 0 runs the raw early-exit reader on purpose (tagged c0-raw-control) to prove the hazard reproduces on the runner; the test fails if that raw form ever answers 0"
+    }
+  ]
 }

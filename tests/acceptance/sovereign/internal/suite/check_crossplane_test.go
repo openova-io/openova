@@ -5,25 +5,20 @@ import (
 	"testing"
 )
 
-// fakeCrossplaneClaim is a fixture CloudAdoption claim. composite is the value
-// of spec.resourceRef.name; "" leaves spec.resourceRef out.
-func fakeCrossplaneClaim(name, composite string, conds ...string) obj {
-	spec := obj{"parameters": obj{"resourceKind": "server", "resourceId": "id-" + name}}
-	if composite != "" {
-		spec["resourceRef"] = obj{"apiVersion": "compose.openova.io/v1alpha1", "kind": "XCloudAdoption", "name": composite}
+// fakeCrossplaneWorkspace is a fixture Workspace of the namespaced kind.
+// config is the kind/name of its spec.providerConfigRef; "" leaves it out.
+func fakeCrossplaneWorkspace(namespace, name, config string, conds ...string) obj {
+	spec := obj{}
+	if kind, ref, ok := strings.Cut(config, "/"); ok {
+		spec["providerConfigRef"] = obj{"kind": kind, "name": ref}
 	}
-	return obj{"kind": "CloudAdoption", "metadata": obj{"namespace": "crossplane-system", "name": name},
+	return obj{"kind": "Workspace", "metadata": obj{"namespace": namespace, "name": name},
 		"spec": spec, "status": obj{"conditions": kubeConditions(conds...)}}
 }
 
-// fakeCrossplaneWorkspace is a fixture Workspace. composite is the value of
-// the label crossplane.io/composite; "" gives a Workspace without labels.
-func fakeCrossplaneWorkspace(name, composite string, conds ...string) obj {
-	meta := obj{"name": name}
-	if composite != "" {
-		meta["labels"] = obj{crossplaneCompositeLabel: composite, "crossplane.io/claim-name": "not-read"}
-	}
-	return obj{"kind": "Workspace", "metadata": meta, "status": obj{"conditions": kubeConditions(conds...)}}
+// fakeCrossplaneConfig is a fixture ClusterProviderConfig.
+func fakeCrossplaneConfig(name string) obj {
+	return obj{"kind": crossplaneConfigKind, "metadata": obj{"name": name}}
 }
 
 // fakeCrossplanePackage is a fixture provider or function with its package reference.
@@ -33,27 +28,28 @@ func fakeCrossplanePackage(name, pkg string) obj {
 }
 
 // The primary region is region a, the first of the run; region b is a
-// follower. A follower holds no claim and serves no Workspace kind: the
-// healthy scenario answers its claim list empty and leaves its Workspace
-// question unanswered, so a check that asked it would fail.
+// follower. A follower holds no Workspace: the healthy scenario answers its
+// Workspace list empty and leaves its ClusterProviderConfig question
+// unanswered, so a check that asked it would fail.
 func init() {
 	ok := []string{"Synced", "True", "Ready", "True"}
-	claims := kubeList(
-		fakeCrossplaneClaim("adopt-lb", "adopt-lb-x7k2p", ok...),
-		fakeCrossplaneClaim("adopt-server", "adopt-server-q9w4m", ok...))
+	cloud := crossplaneConfigKind + "/" + crossplaneConfigName
+	canary := func(config string, conds ...string) obj {
+		return fakeCrossplaneWorkspace(crossplaneCanaryNS, crossplaneCanaryName, config, conds...)
+	}
+	configs := kubeList(fakeCrossplaneConfig(crossplaneConfigName))
 	workspaces := kubeList(
-		fakeCrossplaneWorkspace("adopt-id-adopt-lb", "adopt-lb-x7k2p", ok...),
-		fakeCrossplaneWorkspace("adopt-id-adopt-server", "adopt-server-q9w4m", ok...),
-		fakeCrossplaneWorkspace("base", "", "Synced", "False", "Ready", "False"),                 // composed by no claim: not judged
-		fakeCrossplaneWorkspace("other", "xnodepool-abc12", "Synced", "False", "Ready", "False")) // another composite: not judged
+		canary(cloud, ok...),
+		fakeCrossplaneWorkspace(crossplaneCanaryNS, "sovereign-base", cloud, ok...),
+		fakeCrossplaneWorkspace(crossplaneCanaryNS, "nodes-a", cloud, "Synced", "False", "Ready", "False")) // a unit: not judged
 	providers := kubeList(fakeCrossplanePackage("provider-opentofu", "xpkg.upbound.io/upbound/provider-opentofu:v1.1.3"))
 	functions := kubeList(fakeCrossplanePackage("function-patch-and-transform", "harbor.example/crossplane/function-patch-and-transform:v0.8.2"))
 	// The OpenTofu CLI configuration of a Sovereign before its cutover: the origin.
 	cli, status := kubeList(fakeCLIConfig(fakeTofurc(crossplaneTofuOrigin))), kubeList(fakeCutoverStatus("false"))
 	good := map[string]string{
-		"a " + crossplaneClaimResource: claims, "a " + crossplaneWorkspaceResource: workspaces,
-		"b " + crossplaneClaimResource:    kubeList(),
-		"* " + crossplaneProviderResource: providers, "* " + crossplaneFunctionResource: functions,
+		"a " + crossplaneConfigResource: configs, "a " + crossplaneWorkspaceResource: workspaces,
+		"b " + crossplaneWorkspaceResource: kubeList(),
+		"* " + crossplaneProviderResource:  providers, "* " + crossplaneFunctionResource: functions,
 		"a configmaps " + crossplaneCLINamespace: cli, "a configmaps catalyst": status,
 	}
 	with := func(question, answer string) map[string]string {
@@ -65,56 +61,43 @@ func init() {
 		}
 		return out
 	}
-	claimA := func(c obj) map[string]string {
-		return with("a "+crossplaneClaimResource, kubeList(fakeCrossplaneClaim("adopt-lb", "adopt-lb-x7k2p", ok...), c))
+	without := func(question string) map[string]string {
+		out := map[string]string{}
+		for k, v := range good {
+			if k != question {
+				out[k] = v
+			}
+		}
+		return out
 	}
-	workspacesA := func(list ...obj) map[string]string {
-		return with("a "+crossplaneWorkspaceResource, kubeList(append([]obj{fakeCrossplaneWorkspace("adopt-id-adopt-lb", "adopt-lb-x7k2p", ok...)}, list...)...))
-	}
+	workspacesA := func(list ...obj) map[string]string { return with("a "+crossplaneWorkspaceResource, kubeList(list...)) }
 	fakeAnswers["crossplane-healthy"] = good
-	fakeAnswers["crossplane-claim-not-synced"] = claimA(fakeCrossplaneClaim("adopt-server", "adopt-server-q9w4m", "Synced", "False", "Ready", "True"))
-	fakeAnswers["crossplane-claim-not-ready"] = claimA(fakeCrossplaneClaim("adopt-server", "adopt-server-q9w4m", "Synced", "True", "Ready", "False"))
-	fakeAnswers["crossplane-claim-no-conditions"] = claimA(fakeCrossplaneClaim("adopt-server", "adopt-server-q9w4m"))
-	fakeAnswers["crossplane-claim-no-composite"] = claimA(fakeCrossplaneClaim("adopt-server", "", ok...))
+	fakeAnswers["crossplane-canary-not-synced"] = workspacesA(canary(cloud, "Synced", "False", "Ready", "True"))
+	fakeAnswers["crossplane-canary-not-ready"] = workspacesA(canary(cloud, "Synced", "True", "Ready", "False"))
+	fakeAnswers["crossplane-canary-no-conditions"] = workspacesA(canary(cloud))
+	fakeAnswers["crossplane-canary-names-default"] = workspacesA(canary("ProviderConfig/default", ok...))
+	fakeAnswers["crossplane-canary-names-nothing"] = workspacesA(canary("", ok...))
+	fakeAnswers["crossplane-unit-names-default"] = workspacesA(canary(cloud, ok...),
+		fakeCrossplaneWorkspace("org-a", "bucket-1", "ProviderConfig/default", ok...))
+	// A Workspace of the canary's name in another namespace is not the canary.
+	fakeAnswers["crossplane-canary-elsewhere"] = workspacesA(fakeCrossplaneWorkspace("default", crossplaneCanaryName, cloud, ok...))
 	fakeAnswers["crossplane-no-workspace"] = workspacesA()
-	fakeAnswers["crossplane-two-workspaces"] = workspacesA(
-		fakeCrossplaneWorkspace("adopt-id-adopt-server", "adopt-server-q9w4m", ok...),
-		fakeCrossplaneWorkspace("adopt-id-adopt-server-2", "adopt-server-q9w4m", ok...))
-	fakeAnswers["crossplane-workspace-by-claim-name"] = workspacesA(fakeCrossplaneWorkspace("adopt-id-adopt-server", "adopt-server", ok...))
-	fakeAnswers["crossplane-workspace-not-synced"] = workspacesA(fakeCrossplaneWorkspace("adopt-id-adopt-server", "adopt-server-q9w4m", "Synced", "False", "Ready", "True"))
-	fakeAnswers["crossplane-workspace-not-ready"] = workspacesA(fakeCrossplaneWorkspace("adopt-id-adopt-server", "adopt-server-q9w4m", "Synced", "True", "Ready", "False"))
-	fakeAnswers["crossplane-workspace-no-conditions"] = workspacesA(fakeCrossplaneWorkspace("adopt-id-adopt-server", "adopt-server-q9w4m"))
-	// The placeholder claim the template shipped until it was removed: its
-	// composite never composes the Workspace.
-	fakeAnswers["crossplane-placeholder-claim"] = claimA(fakeCrossplaneClaim("adoption-placeholder", "adoption-placeholder-njsdd", "Synced", "True", "Ready", "False"))
-	fakeAnswers["crossplane-no-claim"] = with("a "+crossplaneClaimResource, kubeList())
-	fakeAnswers["crossplane-claims-unread"] = map[string]string{
-		"b " + crossplaneClaimResource: kubeList(), "a " + crossplaneWorkspaceResource: workspaces,
-		"* " + crossplaneProviderResource: providers, "* " + crossplaneFunctionResource: functions,
-	}
-	fakeAnswers["crossplane-workspaces-unread"] = map[string]string{
-		"a " + crossplaneClaimResource: claims, "b " + crossplaneClaimResource: kubeList(),
-		"* " + crossplaneProviderResource: providers, "* " + crossplaneFunctionResource: functions,
-	}
+	fakeAnswers["crossplane-no-config"] = with("a "+crossplaneConfigResource, kubeList())
+	fakeAnswers["crossplane-other-config"] = with("a "+crossplaneConfigResource, kubeList(fakeCrossplaneConfig("default")))
+	fakeAnswers["crossplane-configs-unread"] = without("a " + crossplaneConfigResource)
+	fakeAnswers["crossplane-workspaces-unread"] = without("a " + crossplaneWorkspaceResource)
 	fakeAnswers["crossplane-packages-unread"] = map[string]string{
-		"a " + crossplaneClaimResource: claims, "a " + crossplaneWorkspaceResource: workspaces,
-		"b " + crossplaneClaimResource:           kubeList(),
+		"a " + crossplaneConfigResource: configs, "a " + crossplaneWorkspaceResource: workspaces,
+		"b " + crossplaneWorkspaceResource:       kubeList(),
 		"a configmaps " + crossplaneCLINamespace: cli, "a configmaps catalyst": status,
 	}
-	// The follower region of the run of 15 November 2026: the claim kind is
-	// served (bp-crossplane-claims runs in every region), no claim, and no
-	// Workspace kind.
-	fakeAnswers["crossplane-follower-no-workspace-kind"] = with("b "+crossplaneWorkspaceResource, fakeNotServed)
-	// A follower that does not serve the claim kind holds no claim either.
-	fakeAnswers["crossplane-follower-claim-kind-not-served"] = with("b "+crossplaneClaimResource, fakeNotServed)
-	// A claim in a follower observes a second time what the primary observes.
-	fakeAnswers["crossplane-follower-holds-claim"] = with("b "+crossplaneClaimResource, kubeList(fakeCrossplaneClaim("adopt-lb", "adopt-lb-x7k2p", ok...)))
-	// A follower whose claims cannot be read is not measured.
-	fakeAnswers["crossplane-follower-claims-unread"] = map[string]string{
-		"a " + crossplaneClaimResource: claims, "a " + crossplaneWorkspaceResource: workspaces,
-		"* " + crossplaneProviderResource: providers, "* " + crossplaneFunctionResource: functions,
-		"a configmaps " + crossplaneCLINamespace: cli, "a configmaps catalyst": status,
-	}
+	// The follower region of the run of 15 November 2026: no Workspace kind is
+	// served (provider-opentofu is the primary region's).
+	fakeAnswers["crossplane-follower-kind-not-served"] = with("b "+crossplaneWorkspaceResource, fakeNotServed)
+	// A Workspace in a follower acts on the cloud a second time.
+	fakeAnswers["crossplane-follower-holds-workspace"] = with("b "+crossplaneWorkspaceResource, kubeList(canary(cloud, ok...)))
+	// A follower whose Workspaces cannot be read is not measured.
+	fakeAnswers["crossplane-follower-workspaces-unread"] = without("b " + crossplaneWorkspaceResource)
 	// SOV-343: the OpenTofu CLI configuration, after and before the cutover.
 	local := "registry." + fakeCLIFQDN + crossplaneTofuLocalPath
 	vars := kubeList(obj{"metadata": kubeMeta("flux-system", "sovereign-variables"), "data": obj{"SOVEREIGN_FQDN": fakeCLIFQDN}})
@@ -142,7 +125,7 @@ func init() {
 	fakeAnswers["crossplane-cli-no-mirror"] = cutover("false", "provider_installation {\n}\n")
 	// A configuration that cannot be read is not judged absent.
 	fakeAnswers["crossplane-cli-unread"] = map[string]string{
-		"a " + crossplaneClaimResource: claims, "a " + crossplaneWorkspaceResource: workspaces, "b " + crossplaneClaimResource: kubeList(),
+		"a " + crossplaneConfigResource: configs, "a " + crossplaneWorkspaceResource: workspaces, "b " + crossplaneWorkspaceResource: kubeList(),
 		"a configmaps catalyst": status,
 	}
 }
@@ -237,30 +220,32 @@ func TestCrossplaneCheck(t *testing.T) {
 	if _, ok := registry[crossplaneID]; !ok || crossplaneID != "CLD-G06" {
 		t.Fatalf("check %s is not registered", crossplaneID)
 	}
+	// The fixtures answer by these constants, so their values are held here by the literal names.
+	if crossplaneWorkspaceResource != "workspaces.opentofu.m.upbound.io" || crossplaneConfigResource != "clusterproviderconfigs.opentofu.m.upbound.io" {
+		t.Fatalf("the check reads %s and %s, not the namespaced Workspace kind and ClusterProviderConfig", crossplaneWorkspaceResource, crossplaneConfigResource)
+	}
+	canary := crossplaneCanaryNS + "/" + crossplaneCanaryName
 	for scenario, tc := range map[string]struct {
 		want     string // "" is PASS
 		failStep int    // the index of the one step that fails
 	}{
-		"crossplane-healthy":                        {"", 0},
-		"crossplane-packages-unread":                {"", 0},
-		"crossplane-follower-no-workspace-kind":     {"", 0},
-		"crossplane-follower-claim-kind-not-served": {"", 0},
-		"crossplane-claim-not-synced":               {"claim crossplane-system/adopt-server is Synced=False (Fixture)", 0},
-		"crossplane-claim-not-ready":                {"claim crossplane-system/adopt-server is Ready=False (Fixture)", 0},
-		"crossplane-claim-no-conditions":            {"claim crossplane-system/adopt-server has no Synced condition and has no Ready condition", 0},
-		"crossplane-claim-no-composite":             {"claim crossplane-system/adopt-server has no spec.resourceRef.name", 0},
-		"crossplane-no-workspace":                   {"claim crossplane-system/adopt-server composes 0 Workspaces with crossplane.io/composite=adopt-server-q9w4m, want 1", 0},
-		"crossplane-two-workspaces":                 {"claim crossplane-system/adopt-server composes 2 Workspaces with crossplane.io/composite=adopt-server-q9w4m, want 1", 0},
-		"crossplane-workspace-by-claim-name":        {"claim crossplane-system/adopt-server composes 0 Workspaces", 0},
-		"crossplane-workspace-not-synced":           {"Workspace adopt-id-adopt-server of claim crossplane-system/adopt-server is Synced=False (Fixture)", 0},
-		"crossplane-workspace-not-ready":            {"Workspace adopt-id-adopt-server of claim crossplane-system/adopt-server is Ready=False (Fixture)", 0},
-		"crossplane-workspace-no-conditions":        {"Workspace adopt-id-adopt-server of claim crossplane-system/adopt-server has no Synced condition and has no Ready condition", 0},
-		"crossplane-placeholder-claim":              {"claim crossplane-system/adoption-placeholder composes 0 Workspaces with crossplane.io/composite=adoption-placeholder-njsdd, want 1", 0},
-		"crossplane-no-claim":                       {"no CloudAdoption claim was found: nothing was measured", 0},
-		"crossplane-claims-unread":                  {"[region-a] kubectl get " + crossplaneClaimResource, 0},
-		"crossplane-workspaces-unread":              {"[region-a] kubectl get " + crossplaneWorkspaceResource, 0},
-		"crossplane-follower-holds-claim":           {"follower region region-b holds 1 CloudAdoption claims (crossplane-system/adopt-lb): the adoption seam is the primary region's alone", 1},
-		"crossplane-follower-claims-unread":         {"[region-b] kubectl get " + crossplaneClaimResource, 1},
+		"crossplane-healthy":                    {"", 0},
+		"crossplane-packages-unread":            {"", 0},
+		"crossplane-follower-kind-not-served":   {"", 0},
+		"crossplane-canary-not-synced":          {"the canary Workspace " + canary + " is Synced=False (Fixture)", 0},
+		"crossplane-canary-not-ready":           {"the canary Workspace " + canary + " is Ready=False (Fixture)", 0},
+		"crossplane-canary-no-conditions":       {"the canary Workspace " + canary + " has no Synced condition and has no Ready condition", 0},
+		"crossplane-canary-names-default":       {"Workspace " + canary + " names ProviderConfig/default, not ClusterProviderConfig/cloud", 0},
+		"crossplane-canary-names-nothing":       {"Workspace " + canary + " names /, not ClusterProviderConfig/cloud", 0},
+		"crossplane-unit-names-default":         {"Workspace org-a/bucket-1 names ProviderConfig/default, not ClusterProviderConfig/cloud", 0},
+		"crossplane-canary-elsewhere":           {"the canary Workspace " + canary + " does not exist: nothing was measured", 0},
+		"crossplane-no-workspace":               {"the canary Workspace " + canary + " does not exist: nothing was measured", 0},
+		"crossplane-no-config":                  {"ClusterProviderConfig cloud does not exist: no Workspace has its state back end", 0},
+		"crossplane-other-config":               {"ClusterProviderConfig cloud does not exist", 0},
+		"crossplane-configs-unread":             {"[region-a] kubectl get " + crossplaneConfigResource, 0},
+		"crossplane-workspaces-unread":          {"[region-a] kubectl get " + crossplaneWorkspaceResource, 0},
+		"crossplane-follower-holds-workspace":   {"follower region region-b holds 1 Workspaces (" + canary + "): the Workspaces are the primary region's alone", 1},
+		"crossplane-follower-workspaces-unread": {"[region-b] kubectl get " + crossplaneWorkspaceResource, 1},
 	} {
 		r := runCheck(t, scenario, crossplaneCheck{}, &CheckContext{})
 		got := r.run.Checks[0]
@@ -280,14 +265,15 @@ func TestCrossplaneCheck(t *testing.T) {
 			}
 		}
 	}
-	// The evidence: the claims, the Workspaces, which Workspace each claim
-	// composes, and the package references, which are not judged.
+	// The evidence: the ClusterProviderConfig and the canary were found, every
+	// Workspace is named (the unit that is not Ready is not judged), and the
+	// package references are recorded, not judged.
 	r := runCheck(t, "crossplane-healthy", crossplaneCheck{}, &CheckContext{})
 	ev := r.run.Steps[0].Evidence
-	composed, _ := ev["composed"].(map[string]string)
+	names, _ := ev["workspace_names"].([]string)
 	packages, _ := ev["packages"].(map[string]string)
-	if ev["claims"] != 2 || ev["workspaces"] != 4 || len(composed) != 2 || composed["crossplane-system/adopt-lb"] != "adopt-id-adopt-lb" {
-		t.Errorf("the step does not hold the claim evidence: %+v", ev)
+	if ev["provider_config"] != true || ev["canary"] != true || ev["workspaces"] != 3 || len(names) != 3 || names[0] != "catalyst-infra/nodes-a" {
+		t.Errorf("the step does not hold the Workspace evidence: %+v", ev)
 	}
 	if len(packages) != 2 || packages["provider/provider-opentofu"] != "xpkg.upbound.io/upbound/provider-opentofu:v1.1.3" ||
 		packages["function/function-patch-and-transform"] != "harbor.example/crossplane/function-patch-and-transform:v0.8.2" {
@@ -296,8 +282,8 @@ func TestCrossplaneCheck(t *testing.T) {
 	if _, unread := ev["packages_unread"]; unread {
 		t.Errorf("a healthy run records unread packages: %+v", ev)
 	}
-	// The follower's step records its claim count and its packages.
-	if fev := r.run.Steps[1].Evidence; fev["claims"] != 0 || len(fev["packages"].(map[string]string)) != 2 {
+	// The follower's step records its Workspace count and its packages.
+	if fev := r.run.Steps[1].Evidence; fev["workspaces"] != 0 || len(fev["packages"].(map[string]string)) != 2 {
 		t.Errorf("the follower step does not hold its evidence: %+v", fev)
 	}
 	// Packages that cannot be read are recorded, and the step still passes.
@@ -305,10 +291,10 @@ func TestCrossplaneCheck(t *testing.T) {
 	if unread, _ := r.run.Steps[1].Evidence["packages_unread"].([]string); len(unread) != 2 {
 		t.Errorf("want the two unread package lists in the evidence, got %+v", r.run.Steps[1].Evidence)
 	}
-	// A follower that does not serve the claim kind says so.
-	r = runCheck(t, "crossplane-follower-claim-kind-not-served", crossplaneCheck{}, &CheckContext{})
-	if served, set := r.run.Steps[1].Evidence["claims_served"]; !set || served != false {
-		t.Errorf("want claims_served=false for a follower that does not serve the kind, got %+v", r.run.Steps[1].Evidence)
+	// A follower that does not serve the Workspace kind says so.
+	r = runCheck(t, "crossplane-follower-kind-not-served", crossplaneCheck{}, &CheckContext{})
+	if served, set := r.run.Steps[1].Evidence["workspaces_served"]; !set || served != false {
+		t.Errorf("want workspaces_served=false for a follower that does not serve the kind, got %+v", r.run.Steps[1].Evidence)
 	}
 	// The steps are numbered per region.
 	if r.run.Steps[0].ID != "CLD-G06.1" || r.run.Steps[1].ID != "CLD-G06.2" {

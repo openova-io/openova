@@ -158,6 +158,7 @@ func buildRouter(d routeDeps) chi.Router {
 		registerSessionOrg(rg, d)
 		registerSessionOrganizations(rg, d)
 		registerSessionUserCredential(rg, d)
+		registerSessionMigration(rg, d)
 		registerSessionBilling(rg, d)
 		registerSessionSovereign(rg, d)
 		registerSessionOps(rg, d)

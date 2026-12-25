@@ -283,6 +283,7 @@ func TestOnlyAParentRunsTheRegistrarStepOfAPoolDomain(t *testing.T) {
 		t.Setenv("POOL_DOMAIN_MANAGER_URL", c.url)
 		t.Setenv("SOVEREIGN_FQDN", c.own)
 		dep := poolDeployment("take0330chld0000", "t330k.omani.works", local("omani.homes", false))
+		h.deployments.Store(dep.ID, dep)
 		startPoolZoneDelegation(h, dep, dep.Result)
 		got := ""
 		for _, ev := range dep.eventsBuf {
@@ -318,7 +319,7 @@ func createBody(fqdn string) []byte {
 // createOn posts the create body to h.
 func createOn(h *Handler, body []byte) *httptest.ResponseRecorder {
 	w := httptest.NewRecorder()
-	h.CreateDeployment(w, httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body)))
+	h.CreateDeployment(w, adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body)))
 	return w
 }
 

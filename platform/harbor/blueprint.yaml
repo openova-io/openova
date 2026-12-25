@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-harbor
 spec:
-  version: 1.2.69
+  version: 1.2.75
   card:
     title: Harbor
     summary: Per-Sovereign OCI registry. Keycloak SSO via OIDC. One Harbor per Catalyst control plane.
@@ -11,7 +11,7 @@ spec:
     icon: harbor.svg
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [singleton, active-hot-standby]
     default: singleton
@@ -19,6 +19,10 @@ spec:
 
   manifests:
     chart: bp-harbor
+    # The names the chart gives its CNPG Clusters (docs/RUNBOOKS.md, databaseClusters).
+    databaseClusters:
+      value: postgres.cluster.name
+      default: harbor-pg
   upgrades:
     from: ["0.x", "1.0.x"]
 
@@ -93,7 +97,7 @@ spec:
       # a GET to /c/oidc/login with no code 302s straight to Keycloak
       # (auth.<sov>/realms/sovereign/...?kc_idp_hint=catalyst-pin) → silent PIN
       # re-use → operator lands inside Harbor with no login form. Verified live
-      # on hw124: GET /c/oidc/login → 302 auth.hw124.omani.works/realms/sovereign.
+      # on an installed Sovereign: GET /c/oidc/login → 302 auth.<sov>/realms/sovereign.
       ssoInitPath: "/c/oidc/login"
     - name: registry
       hostnameTemplate: "registry.{{.SovereignFQDN}}"

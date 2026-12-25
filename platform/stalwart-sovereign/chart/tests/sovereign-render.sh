@@ -39,7 +39,7 @@ grep -q "kind: NetworkPolicy" <<<"$out"  || { echo "FAIL: no NetworkPolicy"; exi
 # block whose name matches.
 if echo "$out" \
   | awk '/^---$/{f=0} /^kind: ConfigMap$/{f=1} f && /name: .*dns-records-required/' \
-  | grep -q dns-records-required; then
+  | grep dns-records-required >/dev/null; then
   echo "FAIL: dns-records ConfigMap rendered without sovereignFQDN"
   exit 1
 fi

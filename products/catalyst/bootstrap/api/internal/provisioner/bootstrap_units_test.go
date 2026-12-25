@@ -66,7 +66,7 @@ func unitPackModule(t *testing.T, units []string, mods map[string]string) string
 	module := filepath.Join(t.TempDir(), "local")
 	err := os.MkdirAll(module, 0o700)
 	if err == nil {
-		err = copyTfFiles(filepath.Join(ProvidersDir, "local"), module)
+		err = stageTree(filepath.Join(ProvidersDir, "local"), module)
 	}
 	pack, rerr := os.ReadFile(filepath.Join(ProvidersDir, "local", cloudprofile.PackFile))
 	if err = errors.Join(err, rerr); err != nil {

@@ -156,21 +156,33 @@ type ReleaseRoute struct {
 
 	// Git commits the version form to the fleet repository (pin); nil
 	// refuses that form. FQDN is this Sovereign's, the folder clusters/<fqdn>/.
-	Git  gitwrite.Writer
+	Git  releaseGit
 	FQDN string
 	// bomPresent reports whether the registry at scheme://host holds the
 	// manifest repo:tag, read with login, or why it could not be read.
 	bomPresent func(ctx context.Context, scheme, host, repo, tag string, login registryLogin) (bool, error)
+	// kitVerified answers nil when the kit repo:tag at scheme://host carries
+	// a signature that verifies with publicKey, read with login.
+	kitVerified func(ctx context.Context, scheme, host, repo, tag string, login registryLogin, publicKey []byte) error
+	// fluxGet reads a Flux object by its API path from a region's cluster.
+	fluxGet func(ctx context.Context, cs kubernetes.Interface, path string) ([]byte, error)
 	// followerClients is a client of a follower region's cluster, built
 	// from its kubeconfig.
 	followerClients func(kubeconfig []byte) (kubernetes.Interface, error)
+}
+
+// releaseGit is the commit library as the release route uses it: a repeated
+// move answers the commit that made it, the last commit of a catalogue it wrote.
+type releaseGit interface {
+	gitwrite.Writer
+	LastCommit(ctx context.Context, s gitwrite.Scope, r gitwrite.Repo, path string) (string, error)
 }
 
 // NewReleaseRoute returns the route with the cluster this pod runs in.
 func NewReleaseRoute(log *slog.Logger) *ReleaseRoute {
 	return &ReleaseRoute{log: log, clients: jobauth.InCluster, now: time.Now, getenv: os.Getenv,
 		checkCredential: registryProbe{client: &http.Client{Timeout: registryCheckDeadline}}.check,
-		bomPresent:      probeBOM, followerClients: kubeconfigClients}
+		bomPresent:      probeBOM, followerClients: kubeconfigClients, kitVerified: verifyKit, fluxGet: fluxRead}
 }
 
 // SovereignAdmin reports whether a session may deliver a release: the realm
@@ -581,7 +593,11 @@ func (rt *ReleaseRoute) Status(w http.ResponseWriter, r *http.Request) {
 	ns := rt.namespace()
 	st, err := cs.CoreV1().ConfigMaps(ns).Get(ctx, ReleaseStatusConfigMap, metav1.GetOptions{})
 	if apierrors.IsNotFound(err) {
-		writeJSON(w, http.StatusOK, map[string]any{"phase": "none", "status": map[string]string{}})
+		view := map[string]any{"phase": "none", "status": map[string]string{}}
+		if regions := rt.regionStates(r.Context(), cs); regions != nil {
+			view["regions"] = regions
+		}
+		writeJSON(w, http.StatusOK, view)
 		return
 	} else if err != nil {
 		refuse(w, http.StatusBadGateway, "status-read-failed", err.Error())
@@ -607,17 +623,27 @@ func (rt *ReleaseRoute) Status(w http.ResponseWriter, r *http.Request) {
 			pods = append(pods, pl.Items...)
 		}
 	}
-	writeJSON(w, http.StatusOK, releaseView(st.Data, job, pods))
+	view := releaseView(st.Data, job, pods)
+	if regions := rt.regionStates(r.Context(), cs); regions != nil {
+		view["regions"] = regions
+	}
+	writeJSON(w, http.StatusOK, view)
 }
 
 // The version form of PUT /api/v1/sovereign/release (SOV-520), {"version":
 // "2.3.0", "channel": "stable", "auto": false} with one field at least, sets
 // RELEASE_VERSION, RELEASE_CHANNEL and RELEASE_AUTO in the sovereign-variables
 // of every region in one commit; the CronJob release-sync reads the channel and
-// auto, nothing in the kit reads RELEASE_VERSION. A version is committed only
-// when every region's registry holds <REGISTRY_PATH_RELEASE>/catalyst-bom:<version>
-// (release-sync copies the closure before the tag) and it is not lower than the
-// running release. A body with candidate is the candidate form of Request.
+// auto. A version also moves, in that commit, every region's catalogue
+// platform/root/source-catalog.yaml to its tag (release_catalog.go, FND-142):
+// Flux applies the kit of that tag. A version is committed only when every
+// moving region's registry holds <REGISTRY_PATH_RELEASE>/catalyst-bom:<version>
+// (release-sync copies the closure before the tag) and a kit of that tag signed
+// by the region's release key, every moving region has a maintenance window
+// open, the last move converged, and it is not lower than the running release;
+// {"version": <previous>, "rollback": true} goes back while a move has not
+// converged. A version may be a candidate id only on a Sovereign installed
+// from the candidates. A body with candidate is the candidate form of Request.
 
 // releaseChannels are the values of RELEASE_CHANNEL.
 var releaseChannels = []string{"stable", "candidate", "edge"}
@@ -627,9 +653,10 @@ const manifestAccept = "application/vnd.oci.image.manifest.v1+json, application/
 	"application/vnd.docker.distribution.manifest.v2+json, application/vnd.docker.distribution.manifest.list.v2+json"
 
 type releasePin struct {
-	Version *string `json:"version"`
-	Channel *string `json:"channel"`
-	Auto    *bool   `json:"auto"`
+	Version  *string `json:"version"`
+	Channel  *string `json:"channel"`
+	Auto     *bool   `json:"auto"`
+	Rollback *bool   `json:"rollback"`
 }
 
 // pinForm reports whether body is of the version form: a JSON object with
@@ -643,7 +670,7 @@ func pinForm(body []byte) bool {
 	if _, ok := fields["candidate"]; ok {
 		return false
 	}
-	for _, k := range []string{"version", "channel", "auto"} {
+	for _, k := range []string{"version", "channel", "auto", "rollback"} {
 		if _, ok := fields[k]; ok {
 			return true
 		}
@@ -662,15 +689,16 @@ func (rt *ReleaseRoute) pin(w http.ResponseWriter, r *http.Request, claims *auth
 	}
 	var keys, values []string
 	if req.Version != nil {
-		switch v := *req.Version; {
-		case upstream.IsCandidateID(v):
-			refuse(w, http.StatusBadRequest, "bad-version", v+` is a candidate id: a candidate is delivered with the body {"candidate": "<id>"}, and version names a release`)
-			return
-		case !upstream.IsReleaseVersion(v):
-			refuse(w, http.StatusBadRequest, "bad-version", "version is a release version, <major>.<minor>.<patch> with an optional -<pre-release>")
+		if v := *req.Version; !upstream.IsCandidateID(v) && !upstream.IsReleaseVersion(v) {
+			refuse(w, http.StatusBadRequest, "bad-version", "version is a release version, <major>.<minor>.<patch> with an optional -<pre-release>, or the id of a staged candidate on a Sovereign installed from the candidates")
 			return
 		}
 		keys, values = append(keys, "RELEASE_VERSION"), append(values, *req.Version)
+	}
+	rollback := req.Rollback != nil && *req.Rollback
+	if rollback && req.Version == nil {
+		refuse(w, http.StatusBadRequest, "bad-body", "a rollback names the version it goes back to: the release that ran before the move")
+		return
 	}
 	if req.Channel != nil {
 		if !slices.Contains(releaseChannels, *req.Channel) {
@@ -696,10 +724,6 @@ func (rt *ReleaseRoute) pin(w http.ResponseWriter, r *http.Request, claims *auth
 		var err error
 		if cs, err = rt.clients(); err != nil {
 			refuse(w, http.StatusServiceUnavailable, "cluster-unreachable", err.Error())
-			return
-		}
-		if code, errCode, detail := rt.versionRule(ctx, cs, *req.Version); code != 0 {
-			refuse(w, code, errCode, detail)
 			return
 		}
 	}
@@ -730,9 +754,10 @@ func (rt *ReleaseRoute) pin(w http.ResponseWriter, r *http.Request, claims *auth
 		}
 		docs = append(docs, regionDoc{id: id, path: path, content: content, sha: sha})
 	}
+	var catalogs []gitwrite.FileChange
 	if req.Version != nil {
-		if code, errCode, detail := rt.closureCopied(ctx, cs, docs, *req.Version); code != 0 {
-			refuse(w, code, errCode, detail)
+		var ok bool
+		if catalogs, ok = rt.planMove(ctx, w, cs, scope, docs, *req.Version, rollback, change.ChangeID); !ok {
 			return
 		}
 	}
@@ -748,10 +773,23 @@ func (rt *ReleaseRoute) pin(w http.ResponseWriter, r *http.Request, claims *auth
 		change.Files = append(change.Files, gitwrite.FileChange{Path: d.path, Op: gitwrite.OpUpsert, Content: out, IfMatch: d.sha})
 		paths = append(paths, d.path)
 	}
+	for _, c := range catalogs {
+		change.Files = append(change.Files, c)
+		paths = append(paths, c.Path)
+	}
 	res, err := rt.Git.Commit(ctx, change)
 	if err != nil {
 		gitRefuse(w, "commit", err)
 		return
+	}
+	if !res.Committed && req.Version != nil {
+		// The move was made before: the answer is the commit that made it, the
+		// last commit of the catalogue it wrote, not the head of the branch.
+		p := "clusters/" + rt.FQDN + "/regions/" + regions[0] + "/" + CatalogFile
+		if res.Commit, err = rt.Git.LastCommit(ctx, scope, FleetRepo, p); err != nil {
+			gitRefuse(w, "read the last commit of "+p, err)
+			return
+		}
 	}
 	if rt.log != nil {
 		rt.log.Info("release set by commit", "keys", keys, "values", values, "regions", regions, "commit", res.Commit, "committed", res.Committed)
@@ -759,8 +797,9 @@ func (rt *ReleaseRoute) pin(w http.ResponseWriter, r *http.Request, claims *auth
 	writeJSON(w, http.StatusAccepted, map[string]any{"commit": res.Commit, "paths": paths})
 }
 
-// versionRule answers why version may not be committed, or the code 0: it is
-// lower than the running release, or that release is unreadable or a candidate.
+// versionRule answers why version, a release version or a candidate id, may
+// not be committed, or the code 0: the release it carries is lower than the
+// running release, or that release is unreadable or a candidate.
 // A Sovereign installed from Git runs no release, so no version is lower.
 func (rt *ReleaseRoute) versionRule(ctx context.Context, cs kubernetes.Interface, version string) (int, string, string) {
 	ctx, cancel := context.WithTimeout(ctx, releaseReadTimeout)
@@ -775,7 +814,7 @@ func (rt *ReleaseRoute) versionRule(ctx context.Context, cs kubernetes.Interface
 		return http.StatusConflict, "running-candidate", "this Sovereign runs the candidate " + running + ", which no release version is ordered against; nothing was committed"
 	case !upstream.IsReleaseVersion(running):
 		return http.StatusServiceUnavailable, "release-not-read", fmt.Sprintf("RELEASE_RUNNING_VERSION of the ConfigMap flux-system/sovereign-release is %q, neither a release version nor a candidate id", running)
-	case compareRelease(version, running) < 0:
+	case compareRelease(releaseOf(version), running) < 0:
 		return http.StatusConflict, "release-older", version + " is lower than the release " + running + " this Sovereign runs, and a release only moves forward; nothing was committed"
 	}
 	return 0, "", ""
@@ -794,9 +833,12 @@ type regionDoc struct {
 // else the group's first region.
 type registryGroup struct {
 	addr, scheme, host, repo string
+	kitRepo                  string // the kit beside the bill of materials
+	publicKey                []byte // the PEM the regions' kits are verified with
 	regions                  []string
 	from, key, pull          string // the region read from, its SOVEREIGN_REGION_KEY and REGISTRY_PULL_SECRET
 	own                      bool   // from is the region of the API's own cluster
+	open                     bool   // host is not from's REGISTRY_HOST but an origin registry (CATALOG_URL), which answers without a login
 }
 
 // registryLogin is a registry login and the chain its registry is trusted by,
@@ -813,11 +855,7 @@ type registryLogin struct {
 // bp-harbor writes it under LOCAL_REGISTRY_HOST), so a registry no region of
 // that cluster reads is read with the login and chain of a region that reads
 // it, from that region's cluster through its follower kubeconfig.
-func (rt *ReleaseRoute) closureCopied(ctx context.Context, cs kubernetes.Interface, docs []regionDoc, version string) (int, string, string) {
-	ownKey, err := ownRegionKey(ctx, cs)
-	if err != nil {
-		return http.StatusServiceUnavailable, "region-unknown", err.Error() + ", so which region's registry login this cluster holds is not known; nothing was committed"
-	}
+func (rt *ReleaseRoute) closureCopied(ctx context.Context, cs kubernetes.Interface, ownKey string, docs []regionDoc, version string) (int, string, string) {
 	var groups []*registryGroup
 	for _, d := range docs {
 		data, err := documentData(d.content)
@@ -830,16 +868,24 @@ func (rt *ReleaseRoute) closureCopied(ctx context.Context, cs kubernetes.Interfa
 				return http.StatusConflict, "bad-document", d.path + " holds no " + k + ", so how region " + d.id + " reads its registry is not known"
 			}
 		}
-		repo := reg[2] + "/catalyst-bom"
-		addr := reg[0] + "://" + reg[1] + "/" + repo
+		scheme, host, kitRepo, err := splitKit(regionKitURL(data))
+		if err != nil {
+			return http.StatusConflict, "bad-document", d.path + ": " + err.Error()
+		}
+		key, err := releaseKey(data)
+		if err != nil {
+			return http.StatusConflict, "bad-document", d.path + " " + err.Error() + ", so whether region " + d.id + "'s kit is signed cannot be checked"
+		}
+		repo := bomRepoOf(kitRepo)
+		addr := scheme + "://" + host + "/" + repo + " " + string(key)
 		i := slices.IndexFunc(groups, func(g *registryGroup) bool { return g.addr == addr })
 		if i < 0 {
-			groups, i = append(groups, &registryGroup{addr: addr, scheme: reg[0], host: reg[1], repo: repo}), len(groups)
+			groups, i = append(groups, &registryGroup{addr: addr, scheme: scheme, host: host, repo: repo, kitRepo: kitRepo, publicKey: key}), len(groups)
 		}
 		g := groups[i]
 		g.regions = append(g.regions, d.id)
 		if g.key == "" || reg[3] == ownKey {
-			g.from, g.key, g.own = d.id, reg[3], reg[3] == ownKey
+			g.from, g.key, g.own, g.open = d.id, reg[3], reg[3] == ownKey, host != reg[1]
 			g.pull = cmp.Or(strings.TrimSpace(data["REGISTRY_PULL_SECRET"]), defaultPullSecret)
 		}
 	}
@@ -857,6 +903,9 @@ func (rt *ReleaseRoute) closureCopied(ctx context.Context, cs kubernetes.Interfa
 			return http.StatusBadGateway, "registry-unreadable", fmt.Sprintf("%s: whether %s/%s:%s is copied cannot be read: %v", names, g.host, g.repo, version, err)
 		case !ok:
 			return http.StatusConflict, "release-not-copied", fmt.Sprintf("%s: the registry %s holds no %s:%s. release-sync copies the closure of a release before its tag, and this release is not copied there yet; nothing was committed", names, g.host, g.repo, version)
+		}
+		if err := rt.kitVerified(ctx, g.scheme, g.host, g.kitRepo, version, login, g.publicKey); err != nil {
+			return kitRefusal(names, g.host, g.kitRepo, version, err)
 		}
 	}
 	return 0, "", ""
@@ -881,14 +930,16 @@ func ownRegionKey(ctx context.Context, cs kubernetes.Interface) (string, error) 
 // loginOf reads the login for g.host and the chain of region g.from's
 // cluster. The API's own cluster holds neither before its cutover, so there
 // the registry is read without them; any other region's registry is its own
-// Harbor, so a missing kubeconfig or login refuses, naming the region.
+// Harbor, so a missing kubeconfig or login refuses, naming the region. A kit
+// at an origin registry (g.open) is read without a login when there is none,
+// as first boot read it.
 func (rt *ReleaseRoute) loginOf(ctx context.Context, cs kubernetes.Interface, g *registryGroup) (registryLogin, int, string, string) {
 	ctx, cancel := context.WithTimeout(ctx, releaseReadTimeout)
 	defer cancel()
 	if !g.own {
 		var code int
 		var errCode, detail string
-		if cs, code, errCode, detail = rt.follower(ctx, cs, g); code != 0 {
+		if cs, code, errCode, detail = rt.follower(ctx, cs, g.from, g.key, "the login of its registry "+g.host); code != 0 {
 			return registryLogin{}, code, errCode, detail
 		}
 	}
@@ -908,7 +959,7 @@ func (rt *ReleaseRoute) loginOf(ctx context.Context, cs kubernetes.Interface, g 
 		return registryLogin{}, http.StatusBadGateway, "registry-login-unread", fmt.Sprintf("region %s: the Secret %s/%s holds no registry configuration", g.from, registryNamespace, g.pull)
 	}
 	entry := cfg.Auths[g.host]
-	if !g.own && entry.Username == "" {
+	if !g.own && !g.open && entry.Username == "" {
 		return registryLogin{}, http.StatusBadGateway, "registry-login-missing", fmt.Sprintf("region %s: the Secret %s/%s of its cluster holds no login for %s, the registry it reads releases from; nothing was committed", g.from, registryNamespace, g.pull, g.host)
 	}
 	chain := data[1][registryChainKey]
@@ -918,24 +969,25 @@ func (rt *ReleaseRoute) loginOf(ctx context.Context, cs kubernetes.Interface, g 
 	return registryLogin{user: entry.Username, password: entry.Password, chain: chain}, 0, "", ""
 }
 
-// follower is a client of region g.from's cluster, built from its kubeconfig
-// <SOVEREIGN_REGION_KEY>.yaml in the Secret the release Job reads too.
-func (rt *ReleaseRoute) follower(ctx context.Context, cs kubernetes.Interface, g *registryGroup) (kubernetes.Interface, int, string, string) {
+// follower is a client of region's cluster, built from its kubeconfig
+// <SOVEREIGN_REGION_KEY>.yaml (key) in the Secret the release Job reads too;
+// what names what is read there.
+func (rt *ReleaseRoute) follower(ctx context.Context, cs kubernetes.Interface, region, key, what string) (kubernetes.Interface, int, string, string) {
 	ns := rt.namespace()
 	sec, err := cs.CoreV1().Secrets(ns).Get(ctx, secondaryKubeconfigs, metav1.GetOptions{})
 	var kubeconfig []byte
 	switch {
 	case err == nil:
-		kubeconfig = sec.Data[g.key+".yaml"]
+		kubeconfig = sec.Data[key+".yaml"]
 	case !apierrors.IsNotFound(err):
-		return nil, http.StatusBadGateway, "registry-login-unread", fmt.Sprintf("region %s: read the Secret %s/%s: %v", g.from, ns, secondaryKubeconfigs, err)
+		return nil, http.StatusBadGateway, "registry-login-unread", fmt.Sprintf("region %s: read the Secret %s/%s: %v", region, ns, secondaryKubeconfigs, err)
 	}
 	if len(kubeconfig) == 0 {
-		return nil, http.StatusBadGateway, "follower-kubeconfig-missing", fmt.Sprintf("region %s: the Secret %s/%s holds no kubeconfig %s.yaml, so the login of its registry %s cannot be read; nothing was committed", g.from, ns, secondaryKubeconfigs, g.key, g.host)
+		return nil, http.StatusBadGateway, "follower-kubeconfig-missing", fmt.Sprintf("region %s: the Secret %s/%s holds no kubeconfig %s.yaml, so %s cannot be read; nothing was committed", region, ns, secondaryKubeconfigs, key, what)
 	}
 	fc, err := rt.followerClients(kubeconfig)
 	if err != nil {
-		return nil, http.StatusBadGateway, "follower-kubeconfig-missing", fmt.Sprintf("region %s: its kubeconfig %s.yaml of the Secret %s/%s builds no client; nothing was committed", g.from, g.key, ns, secondaryKubeconfigs)
+		return nil, http.StatusBadGateway, "follower-kubeconfig-missing", fmt.Sprintf("region %s: its kubeconfig %s.yaml of the Secret %s/%s builds no client; nothing was committed", region, key, ns, secondaryKubeconfigs)
 	}
 	return fc, 0, "", ""
 }

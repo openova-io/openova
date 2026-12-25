@@ -70,7 +70,7 @@ role_grants() {
     echo "FAIL: the Role's rule is not core configmaps get: $(yq -o=json -I=0 '.rules[0]' "$file")"
     fail=1
   fi
-  if ! yq -r '.rules[0].resourceNames[]' "$file" | grep -qx -- "$KC_NAME"; then
+  if ! yq -r '.rules[0].resourceNames[]' "$file" | grep -x -- "$KC_NAME" >/dev/null; then
     echo "FAIL: the Role does not name $KC_NAME, the ConfigMap the Keycloak chart renders: the controller's read is refused"
     fail=1
   fi

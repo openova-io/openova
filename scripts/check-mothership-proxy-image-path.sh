@@ -56,6 +56,10 @@
 #                the default of variable k3s_version of the huawei module;
 #        phase0  what cloud-init pulls before Flux: the cilium chart version
 #                it installs (infra/providers/_shared/cloudinit-control-plane.tftpl).
+#      A line of a source that is not an image reference FAILS the list (exit 2)
+#      and is named with its source and file: a list that holds a non-image is
+#      not the list. It is read after the `images:` overrides, so an image whose
+#      tag comes from an override is a reference.
 #      `--list-only` prints the list (`--first-party`: only the images
 #      ghcr.io/openova-io/openova/*, which the node takes from the hosted
 #      project). The same list feeds .github/workflows/warmup-bastion-harbor.yaml
@@ -126,8 +130,8 @@
 #      MIRROR_TF, CLOUDINIT, HARBOR_ROBOT_USER,
 #      KIT_VALUE_SETS (see check-freshprov-image-registry.sh).
 # Exit: 0 every image resolved whole; 1 at least one failed; 2 nothing could be
-#       judged (no credential, no variables document, a source without image,
-#       a list that could not be built).
+#       judged (no credential, no variables document, a source without image
+#       or with a line that is none, a list that could not be built).
 # Credentials are NEVER printed. Refs #6778 #6795.
 
 set -uo pipefail
@@ -142,6 +146,10 @@ PROBE_FILL_MAX_BYTES="${PROBE_FILL_MAX_BYTES:-16777216}"
 MIRROR_TF="${MIRROR_TF:-${REPO_ROOT}/infra/providers/huawei/main.tf}"
 MODULE_REL="$(dirname "${MIRROR_TF#"${REPO_ROOT}"/}")"   # the module folder, under the repository root
 FIRST_PARTY_RE='^ghcr\.io/openova-io/openova/'
+# An image reference: [host[:port]/]path[:tag][@sha256:digest]. Each part of the
+# path starts and ends with a letter or a digit, so a YAML document separator,
+# a flow collection or an unfilled placeholder is none.
+IMAGE_REF_RE='^([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?/)?[a-z0-9]+([._-]+[a-z0-9]+)*(/[a-z0-9]+([._-]+[a-z0-9]+)*)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$'
 
 IMAGES_FILE=""; MODE="probe"; RESOLVE_REF=""; FIRST_PARTY=0; LIST_ROOT="$REPO_ROOT"
 LIST_SOURCES="kit raw k3s phase0"
@@ -248,8 +256,8 @@ tftest_document() {
 }
 
 # ─── The sources of the image list ────────────────────────────────────────
-# Each writes refs, one a line, to stdout; nothing printed is a source that
-# yielded no image.
+# Each writes one line a ref to stdout, "<file it comes from><TAB><ref>";
+# nothing printed is a source that yielded no image.
 
 # value_args <set> — the -vars arguments of `image-path subst` for one value set.
 value_args() {
@@ -259,13 +267,14 @@ value_args() {
 }
 
 src_kit() {
-  ROOT="$LIST_ROOT" IMAGE_PATH_BIN="$TOOL" KIT_VALUE_SETS="$VALUE_SETS" \
-    bash "${SCRIPT_DIR}/check-freshprov-image-registry.sh" --list-images 2>"${WORK}/kit.err" \
+  ROOT="$LIST_ROOT" IMAGE_PATH_BIN="$TOOL" KIT_VALUE_SETS="$VALUE_SETS" KIT_IMAGE_ORIGINS="${WORK}/kit-origins.tsv" \
+    bash "${SCRIPT_DIR}/check-freshprov-image-registry.sh" --list-images 2>"${WORK}/kit.err" >/dev/null \
     || { echo "  the kit could not be rendered:" >&2; grep -v '^WARNING: Kubernetes' "${WORK}/kit.err" | sed 's/^/    /' >&2; return 2; }
+  cat "${WORK}/kit-origins.tsv"
 }
 
 src_raw() {
-  local kdir="${LIST_ROOT}/clusters/_template" p f set found="${WORK}/raw-found.tsv" ov="${WORK}/raw-overrides.jsonl"
+  local kdir="${LIST_ROOT}/clusters/_template" p f set img found="${WORK}/raw-found.tsv" ov="${WORK}/raw-overrides.jsonl"
   local -a folders vargs
   : > "$found"; : > "$ov"
   mapfile -t folders < <(grep -rhoE 'path: \./clusters/_template/[A-Za-z0-9._/-]+' "$kdir" "${LIST_ROOT}/infra/providers/_shared" 2>/dev/null \
@@ -286,20 +295,22 @@ src_raw() {
         yq 'select(.kind != "HelmRelease") | ... comments=""' "$f" 2>/dev/null > "${WORK}/raw.yaml" \
           && "$TOOL" subst "${vargs[@]}" < "${WORK}/raw.yaml" > "${WORK}/raw.sub.yaml" 2>"${WORK}/raw.err" \
           || { echo "  raw: ${f#"${LIST_ROOT}"/} cannot be read or substituted: $(head -1 "${WORK}/raw.err")" >&2; return 2; }
-        yq '(.. | select(tag == "!!map") | (.image, .imageName) | select(tag == "!!str")),
+        # -N (--no-doc): without it yq prints "---" between the results of two documents.
+        yq -N '(.. | select(tag == "!!map") | (.image, .imageName) | select(tag == "!!str")),
           (select(((.apiVersion // "") | test("^pkg\.crossplane\.io/")) and (.kind == "Provider" or .kind == "Function" or .kind == "Configuration"))
-            | .spec.package | select(tag == "!!str"))' "${WORK}/raw.sub.yaml" 2>/dev/null \
-          | while IFS= read -r img; do [ -n "$img" ] && printf '%s\t%s\n' "$p" "$img"; done >> "$found"
+            | .spec.package | select(tag == "!!str"))' "${WORK}/raw.sub.yaml" > "${WORK}/raw.images" 2>"${WORK}/raw.err" \
+          || { echo "  raw: the images of ${f#"${LIST_ROOT}"/} cannot be read: $(head -1 "${WORK}/raw.err")" >&2; return 2; }
+        while IFS= read -r img; do [ -z "$img" ] || printf '%s\t%s\t%s\n' "$p" "${f#"${LIST_ROOT}"/}" "$img"; done < "${WORK}/raw.images" >> "$found"
       done
     done < <(find "$kdir/$p" -type f \( -name '*.yaml' -o -name '*.yml' \) ! -name kustomization.yaml | sort)
   done
   # An override of the Kustomization that applies the folder: newName, then a
   # digest or newTag (kustomize's images transformer).
   sort -u "$found" | jq -R -r --slurpfile ov "$ov" '
-    split("\t") as [$folder, $img]
-    | ($img | capture("^(?<name>[^@]+?)(:(?<tag>[^:/@]+))?(@(?<digest>.+))?$")) as $r
+    split("\t") | .[0] as $folder | .[1] as $file | (.[2:] | join("\t")) as $img
+    | (($img | capture("^(?<name>[^@]+?)(:(?<tag>[^:/@]+))?(@(?<digest>.+))?$")) // {name: $img}) as $r
     | ([$ov[] | select(.path == $folder) | .images[] | select(.name == $r.name)] | first) as $o
-    | if $o == null then $img
+    | $file + "\t" + if $o == null then $img
       else ($o.newName // $r.name) + (if $o.digest then "@" + $o.digest elif $o.newTag then ":" + ($o.newTag | tostring) elif $r.tag then ":" + $r.tag else "" end)
       end'
 }
@@ -312,34 +323,46 @@ src_k3s() {
     echo "  k3s: no image list is pinned for k3s '${v:-?}' (the release's k3s-images.txt as infra/providers/_shared/k3s-images/${v:-?}.txt)" >&2
     return 0
   fi
-  sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$f"
+  sed -e 's/#.*//' -e 's/[[:space:]]//g' -e '/^$/d' "$f" | awk -v f="${f#"${LIST_ROOT}"/}" '{print f "\t" $0}'
 }
 
 src_phase0() {
-  local cv
+  local cv at="${CLOUDINIT#"${LIST_ROOT}"/}"
   [ -s "$CLOUDINIT" ] || { echo "  phase0: no cloud-init template at $CLOUDINIT" >&2; return 0; }
-  awk '/for img in \\$/{f=1; next} f && /; do/{f=0} f{gsub(/[[:space:]\\]/,""); if ($0!="") print}' "$CLOUDINIT"
+  awk '/for img in \\$/{f=1; next} f && /; do/{f=0} f{gsub(/[[:space:]\\]/,""); if ($0!="") print at "\t" $0}' at="$at" "$CLOUDINIT"
   cv="$(grep -oE 'helm upgrade --install cilium cilium/cilium --version [0-9][0-9.]*' "$CLOUDINIT" | head -1 | awk '{print $NF}')"
-  if [ -n "$cv" ]; then printf 'quay.io/cilium/cilium:v%s\nquay.io/cilium/operator-generic:v%s\n' "$cv" "$cv"; fi
+  if [ -n "$cv" ]; then printf '%s\tquay.io/cilium/cilium:v%s\n%s\tquay.io/cilium/operator-generic:v%s\n' "$at" "$cv" "$at" "$cv"; fi
 }
 
 # build_image_list <out> — the list of a fresh install; one count line per
-# source into ${WORK}/counts. 2 when a source failed or yielded no image.
+# source into ${WORK}/counts. 2 when a source failed, yielded no image or holds a
+# line that is not an image reference.
 build_image_list() {
-  local out="$1" s n fp rc
+  local out="$1" s n fp rc bad
   : > "$out"; : > "${WORK}/counts"
   for s in $LIST_SOURCES; do
     case "$s" in kit|raw|k3s|phase0) ;; *) echo "  unknown source '$s'" >> "${WORK}/counts"; return 2 ;; esac
-    rc=0; "src_$s" > "${WORK}/src-$s.txt" || rc=$?
-    sed -i -e 's/^[[:space:]]*//' -e 's/[[:space:]]*$//' -e '/^$/d' "${WORK}/src-$s.txt"
+    rc=0; "src_$s" > "${WORK}/src-$s.tsv" || rc=$?
+    sed -i -E -e 's/\t[[:space:]]+/\t/' -e 's/[[:space:]]+$//' -e '/\t/!d' "${WORK}/src-$s.tsv"
+    cut -f2- "${WORK}/src-$s.tsv" > "${WORK}/src-$s.txt"
     n="$(sort -u "${WORK}/src-$s.txt" | wc -l)"
     fp="$(sort -u "${WORK}/src-$s.txt" | grep -cE "$FIRST_PARTY_RE")"
     echo "  ℹ source ${s}: ${n} image(s), ${fp} first-party" >> "${WORK}/counts"
     if [ "$rc" -ne 0 ]; then echo "IMAGE-PATH FAIL 0/0: the source '${s}' could not be read" >> "${WORK}/counts"; return 2; fi
     if [ "$n" -eq 0 ]; then echo "IMAGE-PATH FAIL 0/0: the source '${s}' yielded no image (a list that lost a source is not the list)" >> "${WORK}/counts"; return 2; fi
+    bad="$(sort -u "${WORK}/src-$s.txt" | LC_ALL=C grep -vE "$IMAGE_REF_RE")"
+    if [ -n "$bad" ]; then
+      BAD="$bad" awk -v s="$s" 'BEGIN {n = split(ENVIRON["BAD"], b, "\n"); for (i = 1; i <= n; i++) bad[b[i]] = 1}
+        {ref = substr($0, index($0, "\t") + 1); at = substr($0, 1, index($0, "\t") - 1)}
+        (ref in bad) && !seen[$0]++ {print "IMAGE-PATH FAIL 0/0: the source \047" s "\047 holds a line that is not an image reference: \"" ref "\" from " at " (a list that holds a non-image is not the list)"}' \
+        "${WORK}/src-$s.tsv" >> "${WORK}/counts"
+      return 2
+    fi
     cat "${WORK}/src-$s.txt" >> "$out"
   done
   sort -u -o "$out" "$out"
+  # A node pulls name:tag, name@digest or name:tag@digest; a bare first-party name (no :latest is published) means a source read half a reference.
+  awk -v fp="$FIRST_PARTY_RE" '$0 ~ fp && !/[{$*?]/ && !/@/ && !/:[^\/]*$/ {print "IMAGE-PATH FAIL 0/0: " $0 " has neither tag nor digest (a node pulls an image by its tag or its digest)"; b=1} END {exit b}' "$out" >> "${WORK}/counts" || return 2
   if [ "$FIRST_PARTY" = "1" ]; then
     grep -E "$FIRST_PARTY_RE" "$out" > "${out}.fp" || true
     mv "${out}.fp" "$out"
@@ -359,11 +382,11 @@ run_probe() {
 if [ "$MODE" = "self-test" ]; then
   st_fail=0
   expect() { # expect <label> <want-rc> <got-rc> <must-contain> <output>
-    if [ "$3" = "$2" ] && printf '%s' "$5" | grep -q -- "$4"; then echo "  ok   $1"
+    if [ "$3" = "$2" ] && grep -q -- "$4" <<< "$5"; then echo "  ok   $1"
     else echo "  FAIL $1 (rc=$3 want $2; output must contain '$4')"; printf '%s\n' "$5" | sed 's/^/       | /'; st_fail=1; fi
   }
   lacks() { # lacks <label> <must-not-contain> <output>
-    if printf '%s' "$3" | grep -q -- "$2"; then echo "  FAIL $1 (output must not contain '$2')"; st_fail=1; else echo "  ok   $1"; fi
+    if grep -q -- "$2" <<< "$3"; then echo "  FAIL $1 (output must not contain '$2')"; st_fail=1; else echo "  ok   $1"; fi
   }
   echo "== self-test: the node's resolution table is the map the provider modules build =="
   P="${REPO_ROOT}/infra/providers"
@@ -464,7 +487,7 @@ if [ "$MODE" = "self-test" ]; then
   F="${WORK}/fixture"
   mkdir -p "$F/clusters/_template/bootstrap-kit" "$F/clusters/_template/fixture-raw" "$F/platform/fixture/chart/templates" \
     "$F/products" "$F/${MODULE_REL}" "$F/infra/providers/_shared/k3s-images" "$F/tests/fixtures/variables"
-  printf 'resources:\n  - 01-fixture.yaml\n  - 02-fixture-base.yaml\n  - 12b-raw.yaml\n' > "$F/clusters/_template/bootstrap-kit/kustomization.yaml"
+  printf 'resources:\n  - 01-fixture.yaml\n  - 02-fixture-base.yaml\n  - 03-fixture-defaults.yaml\n  - 12b-raw.yaml\n' > "$F/clusters/_template/bootstrap-kit/kustomization.yaml"
   cat > "$F/clusters/_template/bootstrap-kit/01-fixture.yaml" <<'YAML'
 # ${A comment the substitution never sees}
 apiVersion: helm.toolkit.fluxcd.io/v2
@@ -504,6 +527,44 @@ spec:
     image: ghcr.io/openova-io/openova/fixture-base:kit1
     package: xpkg.upbound.io/crossplane-contrib/fixture-base-provider:kit1
 YAML
+  # A release only a values document of the kit switches on (valuesFrom without a
+  # targetPath), as the storefront of slot 13 is: spec.values wins over it, and
+  # the optional document no file carries changes nothing.
+  cat > "$F/clusters/_template/bootstrap-kit/03-fixture-defaults.yaml" <<'YAML'
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: fixture-defaults
+  namespace: flux-system
+data:
+  values.yaml: |
+    # the switch of the fixture storefront
+    enabled: ${FIXTURE_STORE_ENABLED:-true}
+    image: ghcr.io/openova-io/openova/fixture-store:document
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-fixture-store
+  namespace: flux-system
+spec:
+  releaseName: fixture-store
+  targetNamespace: fixture
+  chart:
+    spec:
+      chart: bp-fixture
+      version: 1.0.0
+  valuesFrom:
+    - kind: ConfigMap
+      name: fixture-defaults
+      valuesKey: values.yaml
+    - kind: ConfigMap
+      name: fixture-settings
+      optional: true
+  values:
+    image: ghcr.io/openova-io/openova/fixture-store:kit1
+    package: xpkg.upbound.io/crossplane-contrib/fixture-base-provider:kit1
+YAML
   cat > "$F/clusters/_template/bootstrap-kit/12b-raw.yaml" <<'YAML'
 apiVersion: kustomize.toolkit.fluxcd.io/v1
 kind: Kustomization
@@ -529,6 +590,9 @@ YAML
   printf 'enabled: false\nimage: ghcr.io/openova-io/openova/fixture-app:default\npackage: xpkg.upbound.io/crossplane-contrib/fixture-provider:default\n' > "$F/platform/fixture/chart/values.yaml"
   printf '{{- if .Values.enabled }}\napiVersion: v1\nkind: Pod\nmetadata:\n  name: app\nspec:\n  containers:\n    - name: app\n      image: {{ .Values.image }}\n{{- end }}\n' \
     > "$F/platform/fixture/chart/templates/pod.yaml"
+  # A system-upgrade-controller Plan names its image without a tag: the node pulls it at spec.version, "+" as "-".
+  printf '{{- if .Values.enabled }}\napiVersion: upgrade.cattle.io/v1\nkind: Plan\nmetadata:\n  name: fixture\nspec:\n  upgrade:\n    image: ghcr.io/openova-io/openova/fixture-plan\n  version: "v1.0.0+fx1"\n{{- end }}\n' \
+    > "$F/platform/fixture/chart/templates/plan.yaml"
   printf 'variable "k3s_version" {\n  type    = string\n  default = "v9.9.9+k3s1"\n}\n' > "$F/${MODULE_REL}/variables.tf"
   printf '# the release list\ndocker.io/rancher/mirrored-pause:3.6\n' > "$F/infra/providers/_shared/k3s-images/v9.9.9+k3s1.txt"
   printf 'runcmd:\n  - rt helm upgrade --install cilium cilium/cilium --version 9.9.9 -n kube-system\n' > "$F/infra/providers/_shared/cloudinit-control-plane.tftpl"
@@ -543,7 +607,10 @@ YAML
     xpkg.upbound.io/crossplane-contrib/fixture-provider:kit1 xpkg.upbound.io/crossplane-contrib/fixture-fn:v1 ghcr.io/openova-io/openova/fixture-base:kit1; do
     expect "the list holds $img" 0 "$rc" "^${img}$" "$out"
   done
+  expect "the list holds the image of a release only a values document of the kit switches on" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-store:kit1$" "$out"
+  lacks "  and spec.values wins over that document" "fixture-store:document" "$out"
   lacks "  but not the package of a kind that is not a Crossplane package" "fixture-not-an-image" "$out"
+  expect "a Plan's name-only image is listed at the Plan's version, as the node pulls it" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-plan:v1.0.0-fx1$" "$out"
   expect "  and counts each source" 0 "$rc" "^  ℹ source raw: 2 image(s), 1 first-party$" "$out"
   out="$(KIT_VALUE_SETS=tests/fixtures/variables/today.env bash "$0" --list-only --root "$F" 2>&1)"; rc=$?
   expect "with today.env alone the list still builds" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-base:kit1$" "$out"
@@ -551,6 +618,12 @@ YAML
   lacks "  and its Crossplane package" "fixture-provider:kit1" "$out"
   out="$(cd "$F" && env -u KIT_VALUE_SETS ROOT="$F" IMAGE_PATH_BIN="$TOOL" bash "${SCRIPT_DIR}/check-freshprov-image-registry.sh" --list-images 2>&1)"; rc=$?
   expect "the renderer's own default value sets lay the overlay on too" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-app:kit1$" "$out"
+  store="$F/clusters/_template/bootstrap-kit/03-fixture-defaults.yaml"; cp "$store" "${WORK}/store.keep"
+  sed -i 's/^  name: fixture-defaults$/  name: fixture-elsewhere/' "$store"
+  out="$(ls1)"; rc=$?
+  expect "a required values document that no file of the kit carries fails the source" 2 "$rc" "^IMAGE-PATH FAIL 0/0: the source 'kit' could not be read" "$out"
+  expect "  and is named" 2 "$rc" "values document ConfigMap/fixture-defaults values.yaml is required" "$out"
+  cp "${WORK}/store.keep" "$store"
   mkdir -p "$F/clusters/_template/bootstrap-kit/folder-entry"
   cp "$F/clusters/_template/bootstrap-kit/kustomization.yaml" "${WORK}/kustomization.keep"
   printf '  - folder-entry\n' >> "$F/clusters/_template/bootstrap-kit/kustomization.yaml"
@@ -572,12 +645,59 @@ YAML
   out="$(ls1 --first-party)"; rc=$?
   expect "--first-party keeps the first-party images" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-ops:raw1$" "$out"
   lacks "  and drops the others" "mirrored-pause" "$out"
+  dg="sha256:$(printf '%064d' 7)"; pod='apiVersion: v1\nkind: Pod\nmetadata:\n  name: forms\nspec:\n  containers:\n'
+  # shellcheck disable=SC2059
+  printf "${pod}"'    - image: %s\n    - image: %s\n    - image: %s\n' ghcr.io/openova-io/openova/fixture-t:1 "ghcr.io/openova-io/openova/fixture-d@${dg}" "ghcr.io/openova-io/openova/fixture-td:1@${dg}" > "$F/clusters/_template/fixture-raw/forms.yaml"
+  out="$(ls1 --first-party)"; rc=$?
+  for img in ghcr.io/openova-io/openova/fixture-t:1 "ghcr.io/openova-io/openova/fixture-d@${dg}" "ghcr.io/openova-io/openova/fixture-td:1@${dg}"; do
+    expect "a reference by tag, digest or both is listed as written: ${img}" 0 "$rc" "^${img}$" "$out"
+  done
+  # shellcheck disable=SC2059
+  printf "${pod}"'    - image: ghcr.io/openova-io/openova/fixture-bare\n' > "$F/clusters/_template/fixture-raw/bare.yaml"
+  out="$(ls1 --first-party)"; rc=$?
+  expect "a reference with neither tag nor digest FAILS the list" 2 "$rc" "^IMAGE-PATH FAIL 0/0: ghcr.io/openova-io/openova/fixture-bare has neither tag nor digest" "$out"
+  rm "$F/clusters/_template/fixture-raw/forms.yaml" "$F/clusters/_template/fixture-raw/bare.yaml"
+
+  echo "== self-test: a line that is not an image reference is never in the list =="
+  # shellcheck disable=SC2059
+  printf "${pod}"'    - image: %s\n---\n'"${pod}"'    - image: %s\n' ghcr.io/openova-io/openova/fixture-doc-a:1 localhost:5000/fixture/doc-b:1 > "$F/clusters/_template/fixture-raw/two-documents.yaml"
+  out="$(ls1)"; rc=$?
+  for img in ghcr.io/openova-io/openova/fixture-doc-a:1 localhost:5000/fixture/doc-b:1; do
+    expect "a file of two documents that each name an image: the list holds ${img}" 0 "$rc" "^${img}$" "$out"
+  done
+  expect "  and the two images are all it adds to the source" 0 "$rc" "^  ℹ source raw: 4 image(s), 2 first-party$" "$out"
+  lacks "  and the document separator is not in the list" '^---$' "$out"
+  rm "$F/clusters/_template/fixture-raw/two-documents.yaml"
+  notimg() { # notimg <source> <file> <line>: the list of $F fails and names the three
+    out="$(ls1)"; rc=$?
+    expect "a line of the source $1 that is not an image FAILS the list, with its file" 2 "$rc" "^IMAGE-PATH FAIL 0/0: the source '$1' holds a line that is not an image reference: \"$3\" from $2 " "$out"
+  }
+  # shellcheck disable=SC2059
+  printf "${pod}"'    - image: "not an image"\n' > "$F/clusters/_template/fixture-raw/not-an-image.yaml"
+  notimg raw clusters/_template/fixture-raw/not-an-image.yaml "not an image"
+  # shellcheck disable=SC2059
+  printf "${pod}"'    - image: "@"\n' > "$F/clusters/_template/fixture-raw/not-an-image.yaml"
+  notimg raw clusters/_template/fixture-raw/not-an-image.yaml "@"
+  rm "$F/clusters/_template/fixture-raw/not-an-image.yaml"
+  cp "$F/infra/providers/_shared/k3s-images/v9.9.9+k3s1.txt" "${WORK}/k3s.keep"
+  printf -- '---\n' >> "$F/infra/providers/_shared/k3s-images/v9.9.9+k3s1.txt"
+  notimg k3s "infra/providers/_shared/k3s-images/v9.9.9[+]k3s1.txt" "---"
+  cp "${WORK}/k3s.keep" "$F/infra/providers/_shared/k3s-images/v9.9.9+k3s1.txt"
+  cp "$F/infra/providers/_shared/cloudinit-control-plane.tftpl" "${WORK}/cloudinit.keep"
+  printf 'for img in \\\n  docker.io/library/fixture:1 \\\n  --- \\\n  ; do\n' >> "$F/infra/providers/_shared/cloudinit-control-plane.tftpl"
+  notimg phase0 infra/providers/_shared/cloudinit-control-plane.tftpl "---"
+  cp "${WORK}/cloudinit.keep" "$F/infra/providers/_shared/cloudinit-control-plane.tftpl"
+  cp "$F/clusters/_template/bootstrap-kit/02-fixture-base.yaml" "${WORK}/base.keep"
+  sed -i 's#image: ghcr.io/openova-io/openova/fixture-base:kit1#image: "---"#' "$F/clusters/_template/bootstrap-kit/02-fixture-base.yaml"
+  notimg kit "clusters/_template/bootstrap-kit/02-fixture-base.yaml" "---"
+  cp "${WORK}/base.keep" "$F/clusters/_template/bootstrap-kit/02-fixture-base.yaml"
+
   rm "$F/infra/providers/_shared/k3s-images/v9.9.9+k3s1.txt"
   out="$(ls1)"; rc=$?
   expect "a source that yields no image FAILS the list" 2 "$rc" "^IMAGE-PATH FAIL 0/0: the source 'k3s' yielded no image" "$out"
   echo ""
   if [ "$st_fail" -ne 0 ]; then echo "SELF-TEST FAILED — the image-path check is broken." >&2; exit 1; fi
-  echo "SELF-TEST PASSED — builds the map the modules build, walks index, child, config and every layer with the node's login, waits for a blob that is not cached yet, fills at once by a GET at the origin registry itself a blob only a GET fills (within its byte bound), says what it leaves unfilled by design, and never sends that GET to a registry the origin proxies, names a damaged cache entry and a first-party image missing at the origin, refuses to run without a credential, and lists one image of each source."
+  echo "SELF-TEST PASSED — builds the map the modules build, walks index, child, config and every layer with the node's login, waits for a blob that is not cached yet, fills at once by a GET at the origin registry itself a blob only a GET fills (within its byte bound), says what it leaves unfilled by design, and never sends that GET to a registry the origin proxies, names a damaged cache entry and a first-party image missing at the origin, refuses to run without a credential, lists one image of each source, and fails a list that holds a line that is not an image reference."
   exit 0
 fi
 

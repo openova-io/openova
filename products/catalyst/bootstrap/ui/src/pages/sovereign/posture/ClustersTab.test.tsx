@@ -9,6 +9,8 @@
  * known with the reason, by their text; never scored; pushed. The access
  * signals (CMP-155): a number, Not installed in this region, and not known
  * with the reason, by their text; never scored; pushed by the access kinds.
+ * The secrets signals (CMP-154): the same three states, a number with its
+ * limit and "over the limit" in the warning tone; never scored.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react'
@@ -16,7 +18,7 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { Outlet, RouterProvider, createMemoryHistory, createRootRoute, createRoute, createRouter } from '@tanstack/react-router'
 import { PostureLayout } from './PostureLayout'
 import { installFetch } from './fixture'
-import type { AccessAnswer, AccessCount, BreakGlassAnswer, ClusterRow, ClustersAnswer, ProducerRow } from './api'
+import type { AccessAnswer, AccessCount, BreakGlassAnswer, ClusterRow, ClustersAnswer, ProducerRow, SecretCount, SecretsAnswer } from './api'
 import { FakeEventSource } from '@/test/fakeEventSource'
 import { resetLiveStreams } from '@/lib/liveStream'
 
@@ -80,6 +82,16 @@ function withAccess(c1: AccessAnswer | undefined, c2: AccessAnswer | undefined):
   return { ...withUses(n(2), n(0), n(1), SINCE), items: [{ ...C1, access: c1 }, { ...C2, access: c2 }] }
 }
 
+/** The secrets signals of a region with every count at its limit, and with every count above it. */
+const limited = (count: number, limit: number): SecretCount => ({ state: 'counted', count, limit, over: count > limit })
+const SECRETS_AT_LIMIT: SecretsAnswer = { unregistered: limited(387, 387), reviewsOverdue: limited(0, 0), staticOverAge: { ...limited(0, 0), withoutPeriod: 0 } }
+const SECRETS_OVER: SecretsAnswer = { unregistered: limited(388, 387), reviewsOverdue: limited(2, 0), staticOverAge: { ...limited(1, 0), withoutPeriod: 4 } }
+
+/** Route R18 with the secrets signals of c1 and c2; undefined is an API that does not answer them. */
+function withSecrets(c1: SecretsAnswer | undefined, c2: SecretsAnswer | undefined): ClustersAnswer {
+  return { ...withUses(n(2), n(0), n(1), SINCE), items: [{ ...C1, secrets: c1 }, { ...C2, secrets: c2 }] }
+}
+
 let reads: number
 let answer: { status: number; body: unknown } | 'pending'
 beforeEach(() => {
@@ -125,6 +137,9 @@ const value = (tile: string) => text(`posture-tile-${tile}-value`)
 const keys = () => screen.queryAllByTestId('posture-clusters-producers-row').map((r) => r.getAttribute('data-key'))
 const cells = (key: string) => Array.from(screen.getAllByTestId('posture-clusters-producers-row').find((r) => r.getAttribute('data-key') === key)?.children ?? []).map((c) => c.textContent)
 const signal = (k: keyof AccessAnswer) => texts(`posture-clusters-access-${k}`)
+const secrets = (k: keyof SecretsAnswer) => texts(`posture-clusters-secrets-${k}`)
+const secretsRegions = () => screen.queryAllByTestId('posture-clusters-secrets').map((s) => s.querySelector('h3')?.textContent)
+const warned = (k: keyof SecretsAnswer) => screen.getAllByTestId(`posture-clusters-secrets-${k}`).map((e) => e.querySelector('[class*="--color-warn"]')?.textContent ?? null)
 const accessRegions = () => screen.queryAllByTestId('posture-clusters-access').map((s) => s.querySelector('h3')?.textContent)
 
 describe('posture hub — Clusters (S12)', () => {
@@ -311,6 +326,72 @@ describe('posture hub — Clusters (S12)', () => {
     expect(many.regions).toEqual(['c1', 'c2'])
     expect(none).toEqual(many)
     expect(other).toEqual(many)
+  })
+
+  it('secrets signals counted: each region its own counts with their limits, and the static secrets with no stated period', async () => {
+    const c2: SecretsAnswer = { ...SECRETS_AT_LIMIT, unregistered: limited(12, 387), staticOverAge: { ...limited(0, 0), withoutPeriod: 3 } }
+    answer = { status: 200, body: withSecrets(SECRETS_AT_LIMIT, c2) }
+    renderHub('/posture/clusters')
+    await waitFor(() => expect(secretsRegions()).toEqual(['c1', 'c2']))
+    expect(secrets('unregistered')).toEqual(['Secrets not in the exception register: 387 (limit 387)', 'Secrets not in the exception register: 12 (limit 387)'])
+    expect(secrets('reviewsOverdue')).toEqual(Array(2).fill('Register entries with an overdue review: 0 (limit 0)'))
+    expect(secrets('staticOverAge')).toEqual([0, 3].map((k) => `Static secrets older than their rotation period: 0 (limit 0); ${k} with no stated rotation period`))
+    expect(warned('unregistered')).toEqual([null, null])
+    cleanup()
+    renderHub('/posture/clusters?region=c2')
+    await waitFor(() => expect(secretsRegions()).toEqual(['c2']))
+    expect(secrets('unregistered')).toEqual(['Secrets not in the exception register: 12 (limit 387)'])
+  })
+
+  it('secrets signals over the limit: the words "over the limit" in the warning tone, in that region only', async () => {
+    answer = { status: 200, body: withSecrets(SECRETS_OVER, SECRETS_AT_LIMIT) }
+    renderHub('/posture/clusters')
+    await waitFor(() => expect(secretsRegions()).toEqual(['c1', 'c2']))
+    expect(secrets('unregistered')[0]).toBe('Secrets not in the exception register: 388 (limit 387), over the limit')
+    expect(secrets('reviewsOverdue')[0]).toBe('Register entries with an overdue review: 2 (limit 0), over the limit')
+    expect(secrets('staticOverAge')[0]).toBe('Static secrets older than their rotation period: 1 (limit 0), over the limit; 4 with no stated rotation period')
+    for (const k of ['unregistered', 'reviewsOverdue', 'staticOverAge'] as const) expect(warned(k)).toEqual([', over the limit', null])
+  })
+
+  it('secrets signals not installed: the static secrets of a region without the push objects read so, with no number', async () => {
+    answer = { status: 200, body: withSecrets({ ...SECRETS_AT_LIMIT, staticOverAge: { state: 'not-installed', reason: 'pushsecret is not installed in this region' } }, SECRETS_AT_LIMIT) }
+    renderHub('/posture/clusters')
+    await waitFor(() => expect(secretsRegions()).toEqual(['c1', 'c2']))
+    expect(secrets('staticOverAge')[0]).toBe('Static secrets older than their rotation period: Not installed in this region')
+    expect(secrets('unregistered')[0]).toBe('Secrets not in the exception register: 387 (limit 387)')
+  })
+
+  it('secrets signals not known: the reason, never 0, also for an older API and a count without its limit', async () => {
+    const c2: SecretsAnswer = { unregistered: { state: 'not-known', reason: NO_CACHE }, reviewsOverdue: { state: 'not-known' }, staticOverAge: { state: 'counted', count: 0 } }
+    answer = { status: 200, body: withSecrets(undefined, c2) }
+    renderHub('/posture/clusters')
+    const older = 'Not known: This API does not answer the secrets signals.'
+    await waitFor(() => expect(secrets('unregistered')).toEqual([`Secrets not in the exception register: ${older}`, `Secrets not in the exception register: Not known: ${NO_CACHE}.`]))
+    expect(secrets('reviewsOverdue')).toEqual([`Register entries with an overdue review: ${older}`, 'Register entries with an overdue review: Not known: the API gives no reason.'])
+    expect(secrets('staticOverAge')).toEqual([`Static secrets older than their rotation period: ${older}`, 'Static secrets older than their rotation period: Not known: the API gives no reason.'])
+  })
+
+  it('secrets signals are never scored: no tile, order or other text of the view changes with them', async () => {
+    const seen = async (body: ClustersAnswer) => {
+      answer = { status: 200, body }
+      renderHub('/posture/clusters')
+      await waitFor(() => expect(keys()).toHaveLength(8))
+      const rest = screen.getByTestId('posture-clusters').cloneNode(true) as HTMLElement
+      rest.querySelectorAll('[data-testid="posture-clusters-secrets"]').forEach((e) => e.remove())
+      const out = {
+        tiles: ['clusters-reporting', 'clusters-lock', 'clusters-conformance'].map((id) => screen.getByTestId(`posture-tile-${id}`).outerHTML),
+        keys: keys(),
+        header: [text('posture-oldest-input'), ...texts('posture-stale'), ...texts('posture-region-left-out')],
+        rest: rest.outerHTML,
+        regions: secretsRegions(),
+      }
+      cleanup()
+      return out
+    }
+    const over = await seen(withSecrets(SECRETS_OVER, SECRETS_AT_LIMIT))
+    expect(over.regions).toEqual(['c1', 'c2'])
+    expect(await seen(withSecrets(SECRETS_AT_LIMIT, SECRETS_OVER))).toEqual(over)
+    expect(await seen(withSecrets(undefined, undefined))).toEqual(over)
   })
 })
 

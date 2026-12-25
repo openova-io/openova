@@ -90,7 +90,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.23'
-          cache-dependency-path: core/cmd/access-session-agent/go.sum
+          cache: false
       - name: go vet
         working-directory: core/cmd/access-session-agent
         run: go vet ./...
@@ -131,7 +131,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.23'
-          cache-dependency-path: core/cmd/access-session-agent/go.sum
+          cache: false
       # As in a session pod, the three share one network namespace (the
       # PostgreSQL container's): db-proxy reads the dynamic user from /creds and
       # serves it on 127.0.0.1:6432, and psql in the tool container connects
@@ -236,7 +236,8 @@ jobs:
           until case "${greeting}" in "RFB 003."*) true ;; *) false ;; esac; do
             [ "${SECONDS}" -lt "${deadline}" ] || fail "the display of the browser gave no RFB greeting on 127.0.0.1:5900: '${greeting}'"
             running
-            greeting="$(timeout 10 docker run --rm --network "container:${browser}" "${PROBE_IMAGE}" nc -w 2 127.0.0.1 5900 2> /dev/null | head -c 12 || true)"
+            rfb="$(timeout 10 docker run --rm --network "container:${browser}" "${PROBE_IMAGE}" nc -w 2 127.0.0.1 5900 2> /dev/null || true)"
+            greeting="${rfb:0:12}"
           done
           deadline=$((SECONDS + 90))
           top="$(docker top "${browser}" -o pid,args 2>&1 || true)"

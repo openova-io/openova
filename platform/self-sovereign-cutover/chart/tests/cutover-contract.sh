@@ -2706,13 +2706,14 @@ fi
 grep -q 'names a HEALTHY HelmRelease' "$TMP/c95/out.txt" || { echo "FAIL: CONTROL — the platform stale-override rejection lost its class name (#5391/#6273)" >&2; exit 1; }
 echo "  PASS (#6273: BOTH Phase A0 passes partition by ownership — the HelmRelease pass and the override-free wl_pending pass each WARN-and-proceed on Organization namespaces with every offender named, its TERMINAL tag intact and the re-install cost stated; platform offenders stay FATAL, named and classified, are counted alone in the headline, and the VACUITY CONTROL proves that FATAL flips to a warning when the one discriminating input flips; leak controls: identical workloads in harbor still fatal, unlabelled namespaces still fatal, stale override on a platform release still rejected)"
 
-echo "[cutover-contract] Case 96: the ownership-pivot step mounts NO Secret — it reads the two flux-system credential Secrets through the API server, under a Role that names exactly them (SOV-420)"
+echo "[cutover-contract] Case 96: the ownership-pivot step mounts no Secret but the peer regions' kubeconfigs — it reads the two flux-system credential Secrets through the API server, under a Role that names exactly them (SOV-420)"
 # The step's Pod runs in the release namespace. The bucket key pair
 # (object-storage) and the bootstrap cloud key (cloud-credentials) exist only in
 # flux-system, and a Pod cannot mount a Secret of another namespace: a secret
 # volume here leaves the Pod in FailedMount and the cutover stops at this step.
 # A mounted subset of keys also ties the step to one cloud's key names (the
-# Hetzner hcloud-token was never mounted). So: no secret volume, the two
+# Hetzner hcloud-token was never mounted). So: no secret volume but the peer
+# regions' kubeconfigs, which are in the release namespace (Case 97), the two
 # namespace/name flags the program reads through the API server, and a Role in
 # flux-system that grants get on exactly those two names to the step's account.
 c96_spec="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-03x-ownership-pivot") | .data.podSpec' "$TMP/render.yaml" | grep -vx -- --- || true)"
@@ -2725,14 +2726,14 @@ c96_secret_volumes() { # $1 = a podSpec; prints every volume that carries a Secr
   yq '.volumes[] | select(has("projected")) | .projected.sources[] | select(has("secret")) | .secret.name' <<<"$1"
 }
 c96_found="$(c96_secret_volumes "$c96_spec")"
-if [ -n "$c96_found" ]; then
-  echo "FAIL: the ownership-pivot podSpec mounts a Secret ($(printf '%s' "$c96_found" | paste -sd' ' -)); the Pod runs outside flux-system and would sit in FailedMount (SOV-420)" >&2
+if [ "$c96_found" != "secondary-kubeconfigs" ]; then
+  echo "FAIL: the ownership-pivot podSpec mounts the Secrets '$(printf '%s' "$c96_found" | paste -sd' ' -)', want secondary-kubeconfigs alone; the Pod runs outside flux-system and would sit in FailedMount (SOV-420)" >&2
   exit 1
 fi
 # CONTROL — the same podSpec with one secret volume added must be caught, or the
 # predicate above passes because it reads nothing.
 c96_ctl_spec="$(yq '.volumes += [{"name": "c96-control", "secret": {"secretName": "object-storage"}}]' <<<"$c96_spec")"
-if [ "$(c96_secret_volumes "$c96_ctl_spec")" != "c96-control" ]; then
+if [ "$(c96_secret_volumes "$c96_ctl_spec" | paste -sd' ' -)" != "secondary-kubeconfigs c96-control" ]; then
   echo "FAIL: CONTROL — a podSpec with a secret volume added was not caught; Case 96's predicate cannot see a mount (SOV-420)" >&2
   exit 1
 fi
@@ -2749,15 +2750,82 @@ done
 c96_sa="$(yq '.serviceAccountName' <<<"$c96_spec")"
 c96_sa_ns="$(yq "select(.kind == \"ServiceAccount\" and .metadata.name == \"${c96_sa}\") | .metadata.namespace" "$TMP/render.yaml" | grep -vx -- --- || true)"
 c96_rules="$(yq 'select(.kind == "Role" and .metadata.name == "sovereign-ops-credentials" and .metadata.namespace == "flux-system") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.resourceNames | join(",")) + "|" + (.verbs | join(","))' "$TMP/render.yaml" | grep -vx -- --- || true)"
-if [ "$c96_rules" != "|secrets|object-storage,cloud-credentials|get" ]; then
-  echo "FAIL: Role flux-system/sovereign-ops-credentials grants '$c96_rules', want exactly get on the Secrets object-storage and cloud-credentials (SOV-420)" >&2
+# The writes: update on the bootstrap key's Secret cloud-credentials and on the
+# seed bootstrap-seed, from which Flux renders object-storage, by name, with
+# which the hand-over and each rotation move the bring-up drivers and the object
+# storage to the own key before the old key is revoked. One verb on two names.
+c96_want="$(printf '%s\n' '|secrets|object-storage|get' '|secrets|cloud-credentials,bootstrap-seed|get,update')"
+if [ "$c96_rules" != "$c96_want" ]; then
+  echo "FAIL: Role flux-system/sovereign-ops-credentials grants '$c96_rules', want exactly get on the Secret object-storage and get and update on the Secrets cloud-credentials and bootstrap-seed (SOV-420, the bring-up drivers' key at the hand-over)" >&2
   exit 1
 fi
+c96_writes="$(yq 'select((.kind == "Role" or .kind == "ClusterRole") and (.metadata.name | test("^sovereign-ops"))) | .rules[] | select(.verbs[] | test("^(create|update|patch|delete|deletecollection)$")) | (.resources | join(",")) + "|" + ((.resourceNames // []) | join(",")) + "|" + (.verbs | join(","))' "$TMP/render.yaml" | grep -vx -- --- | sort -u || true)"
+c96_writes_want="$(printf '%s\n' 'clusterrolebindings|parent-bootstrap|get,delete' 'configmaps|self-sovereign-cutover-status|get,patch' 'secrets|cloud-credentials,bootstrap-seed|get,update' 'secrets|parent-bootstrap-token|get,delete' 'serviceaccounts|parent-bootstrap|get,delete' | sort -u)"
+if [ "$c96_writes" != "$c96_writes_want" ]; then
+  echo "FAIL: the sovereign-ops Roles write '$c96_writes', want only the status ConfigMap, the parent's bootstrap access and update on cloud-credentials and bootstrap-seed" >&2
+  exit 1
+fi
+c96_reads="$(yq 'select(.kind == "ClusterRole" and .metadata.name == "sovereign-ops-parent-release") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.verbs | join(","))' "$TMP/render.yaml" | grep -vx -- --- || true)"
+# The wait of parent-release for the bring-up drivers ends inside the step's
+# Job: the Job's deadline (which catalyst-api's watch also reads) is the wait's
+# bound plus the step's other work, so the step names the drivers still on the
+# old key itself instead of being killed by DeadlineExceeded.
+c96_pr_spec="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-07-parent-release") | .data.podSpec' "$TMP/render.yaml" | grep -vx -- --- || true)"
+c96_job_deadline="$(yq '.activeDeadlineSeconds' <<<"$c96_pr_spec")"
+c96_wait="$(yq '.containers[0].args[]' <<<"$c96_pr_spec" | sed -n 's/^--propagate-deadline=\([0-9]*\)s$/\1/p')"
+c96_work="$(yq '.stepTimeouts.parentReleaseSeconds' "$CHART_DIR/values.yaml" 2>/dev/null || true)"
+if ! [[ "$c96_job_deadline" =~ ^[0-9]+$ && "$c96_wait" =~ ^[0-9]+$ ]] || [ "$c96_job_deadline" -le "$c96_wait" ] || \
+   { [[ "$c96_work" =~ ^[0-9]+$ ]] && [ "$c96_job_deadline" -ne $((c96_wait + c96_work)) ]; }; then
+  echo "FAIL: parent-release's Job deadline '$c96_job_deadline' must exceed its --propagate-deadline '$c96_wait' by the step's other work '$c96_work' (the wait must end inside the Job)" >&2
+  exit 1
+fi
+for c96_read in "|secrets,pods|list" "|nodes|list" "apps|deployments,daemonsets|list"; do
+  if ! grep -qxF -- "$c96_read" <<<"$c96_reads"; then
+    echo "FAIL: ClusterRole sovereign-ops-parent-release lacks '$c96_read', which the wait for the bring-up drivers or the warning of the etcd snapshots reads" >&2
+    exit 1
+  fi
+done
 c96_binding="$(yq 'select(.kind == "RoleBinding" and .metadata.name == "sovereign-ops-credentials" and .metadata.namespace == "flux-system") | .roleRef.name + "|" + .subjects[0].kind + "|" + .subjects[0].name + "|" + .subjects[0].namespace' "$TMP/render.yaml" | grep -vx -- --- || true)"
 if [ -z "$c96_sa_ns" ] || [ "$c96_binding" != "sovereign-ops-credentials|ServiceAccount|${c96_sa}|${c96_sa_ns}" ]; then
   echo "FAIL: RoleBinding flux-system/sovereign-ops-credentials is '$c96_binding', want the Role bound to ServiceAccount ${c96_sa_ns:-<none>}/${c96_sa} that runs the step (SOV-420)" >&2
   exit 1
 fi
-echo "  PASS (SOV-420: the ownership-pivot podSpec mounts no Secret, CONTROL proves an added secret volume is caught; it passes both flux-system Secrets by namespace/name; Role flux-system/sovereign-ops-credentials grants get on exactly object-storage and cloud-credentials, bound to ${c96_sa_ns}/${c96_sa})"
+echo "  PASS (SOV-420: the ownership-pivot podSpec mounts no Secret but the peer regions' kubeconfigs, CONTROL proves an added secret volume is caught; it passes both flux-system Secrets by namespace/name; Role flux-system/sovereign-ops-credentials grants get on object-storage and get and update on cloud-credentials and bootstrap-seed, the Secret writes of sovereign-ops, bound to ${c96_sa_ns}/${c96_sa}; the bring-up wait reads by list only)"
+
+echo "[cutover-contract] Case 97: every step that runs a sovereign-ops command which reaches the peer regions' APIs carries their kubeconfigs"
+# A command reaches the peers' APIs when it reads the folder of the flag
+# --kubeconfig-dir (core/cmd/sovereign-ops: ownership-pivot, upstream-flip and
+# parent-release; rotate-credential is not a step of this chart). Without the
+# mount it stops at the first peer region, "the kubeconfig of region <id> cannot
+# be read", and a Sovereign of several regions never passes the step. The Secret
+# is optional: a Sovereign of one region has none.
+c97_gap() { # $1 = a podSpec, $2 = its command; prints what the step lacks
+  local dir=/secondary-kubeconfigs vol
+  yq ".containers[] | select(.args[0] == \"$2\") | .args[]" <<<"$1" | grep_q -xF -- "--kubeconfig-dir=$dir" || echo "the argument --kubeconfig-dir=$dir"
+  vol="$(yq ".containers[] | select(.args[0] == \"$2\") | .volumeMounts[] | select(.mountPath == \"$dir\" and .readOnly == true) | .name" <<<"$1")"
+  [ -n "$vol" ] || { echo "a read-only mount at $dir"; return 0; }
+  [ "$(yq ".volumes[] | select(.name == \"$vol\") | .secret.secretName + \"|\" + (.secret.optional | tostring)" <<<"$1")" = "cutover-secondary-kubeconfigs|true" ] \
+    || echo "the optional Secret cutover-secondary-kubeconfigs behind $dir"
+}
+c97_seen=""
+for c97_step in $(yq 'select(.kind == "ConfigMap" and .data.podSpec != null) | .metadata.name' "$TMP/render.yaml" | grep -vx -- ---); do
+  c97_spec="$(yq "select(.kind == \"ConfigMap\" and .metadata.name == \"$c97_step\") | .data.podSpec" "$TMP/render.yaml" | grep -vx -- ---)"
+  for c97_cmd in $(yq '.containers[] | select(.image | test("/sovereign-ops[:@]")) | .args[0] // ""' <<<"$c97_spec" | grep -xE 'ownership-pivot|upstream-flip|parent-release' || true); do
+    c97_seen="$c97_seen $c97_cmd"
+    c97_lacks="$(c97_gap "$c97_spec" "$c97_cmd")"
+    if [ -n "$c97_lacks" ]; then
+      echo "FAIL: $c97_step runs sovereign-ops $c97_cmd, which reaches the peer regions' APIs, and lacks $(printf '%s' "$c97_lacks" | paste -sd, -)" >&2
+      exit 1
+    fi
+    # CONTROL — the same podSpec without the volume's mount is caught.
+    c97_ctl="$(yq 'del(.containers[].volumeMounts[] | select(.mountPath == "/secondary-kubeconfigs"))' <<<"$c97_spec")"
+    [ -n "$(c97_gap "$c97_ctl" "$c97_cmd")" ] || { echo "FAIL: CONTROL — $c97_step without the mount was not caught" >&2; exit 1; }
+  done
+done
+if [ "$(printf '%s\n' $c97_seen | sort | paste -sd' ' -)" != "ownership-pivot parent-release upstream-flip" ]; then
+  echo "FAIL: the steps that reach the peer regions' APIs are '$c97_seen', want ownership-pivot, parent-release and upstream-flip, once each" >&2
+  exit 1
+fi
+echo "  PASS (ownership-pivot, upstream-flip and parent-release each pass --kubeconfig-dir and mount the optional Secret cutover-secondary-kubeconfigs read-only; CONTROL proves a missing mount is caught)"
 
 echo "[cutover-contract] All gates green."

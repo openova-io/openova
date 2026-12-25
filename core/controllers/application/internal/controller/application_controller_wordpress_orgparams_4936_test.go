@@ -143,3 +143,41 @@ func TestDeriveOrgOwnerEmail_FallsBackToFirstOwner(t *testing.T) {
 		t.Fatalf("deriveOrgOwnerEmail = %v, want admin@acme.test (first-owner fallback)", got)
 	}
 }
+
+// An Organization of the signup funnel has its own Keycloak; a WordPress that
+// the console creates in it names that issuer, as the funnel's own does. The
+// chart then reads the client secret that Keycloak publishes to every region
+// (platform/wordpress-tenant/chart/templates/sso-client-secret.yaml).
+func TestInjectOrgDerivedParameters_IssuerOfTheOrganizationsOwnKeycloak(t *testing.T) {
+	const own = "https://keycloak.acme.omani.homes/realms/org-acme"
+	funnel := map[string]string{"openova.io/source": "org-tenant-funnel", "openova.io/tenant-id": "t-1"}
+	pool := map[string]interface{}{"slug": "acme", "tenantPublic": map[string]interface{}{"parentDomain": "omani.homes", "subdomain": "www"}}
+	for _, c := range []struct {
+		name      string
+		blueprint string
+		labels    map[string]string
+		spec      map[string]interface{}
+		params    map[string]interface{}
+		want      interface{}
+	}{
+		{"its own Keycloak", "bp-wordpress-tenant", funnel, pool, nil, own},
+		{"other oidc values stay", "bp-wordpress-tenant", funnel, pool, map[string]interface{}{"oidc": map[string]interface{}{"enabled": true}}, own},
+		{"the zone of the Sovereign without a pool", "bp-wordpress-tenant", funnel, map[string]interface{}{"slug": "acme", "sovereignRef": "sov.example.works"}, nil, "https://keycloak.acme.sov.example.works/realms/org-acme"},
+		{"a named issuer wins", "bp-wordpress-tenant", funnel, pool, map[string]interface{}{"oidc": map[string]interface{}{"issuerURL": "https://id.example.com/realms/x"}}, "https://id.example.com/realms/x"},
+		{"an Organization without its own Keycloak", "bp-wordpress-tenant", nil, pool, nil, nil},
+		{"no tenant id", "bp-wordpress-tenant", map[string]string{"openova.io/source": "org-tenant-funnel"}, pool, nil, nil},
+		{"another Blueprint", "bp-postgres", funnel, pool, map[string]interface{}{}, nil},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			org := orgCR(c.spec)
+			org.SetLabels(c.labels)
+			got, _ := injectOrgDerivedParameters(c.blueprint, org, c.params)["oidc"].(map[string]interface{})
+			if got["issuerURL"] != c.want {
+				t.Fatalf("oidc.issuerURL = %v, want %v", got["issuerURL"], c.want)
+			}
+			if in, ok := c.params["oidc"].(map[string]interface{}); ok && in["enabled"] != got["enabled"] {
+				t.Fatalf("oidc.enabled = %v, want %v", got["enabled"], in["enabled"])
+			}
+		})
+	}
+}

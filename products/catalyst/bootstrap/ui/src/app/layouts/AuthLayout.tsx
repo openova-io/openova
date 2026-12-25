@@ -47,7 +47,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
           <div className="flex flex-col gap-3">
             {[
               { stat: '52', label: 'platform components' },
-              { stat: '6', label: 'cloud regions on Hetzner' },
+              { stat: '6', label: 'cloud regions' },
               { stat: '<5 min', label: 'to a running cluster' },
             ].map(({ stat, label }) => (
               <div key={label} className="flex items-center gap-3">

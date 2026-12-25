@@ -183,12 +183,14 @@ jobs:
 
       - name: Smoke test UI
         run: |
-          docker run -d --name smoke-ui -p 8080:8080 ${{ env.UI_IMAGE }}:test
+          docker run -d --name "smoke-ui-${GITHUB_RUN_ID}" -p 127.0.0.1::8080 ${{ env.UI_IMAGE }}:test
+          # A free host port docker chose: two runs on one machine never share it.
+          port="$(docker port "smoke-ui-${GITHUB_RUN_ID}" 8080/tcp | head -1)"; port="${port##*:}"
           sleep 3
-          STATUS=$(curl -s -o /dev/null -w '%{http_code}' http://localhost:8080/)
+          STATUS=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${port}/")
           if [ "$STATUS" != "200" ]; then
             echo "Smoke test failed: expected 200 from /, got $STATUS"
-            docker stop smoke-ui
+            docker rm -f "smoke-ui-${GITHUB_RUN_ID}"
             exit 1
           fi
           echo "Smoke test (root) passed: HTTP $STATUS"
@@ -225,10 +227,10 @@ jobs:
               component-logos/strongswan.png \
               component-logos/trivy.png ; do
             CODE=$(curl -s -o /dev/null -w '%{http_code}' \
-              "http://localhost:8080/${path}")
+              "http://127.0.0.1:${port}/${path}")
             if [ "$CODE" != "200" ]; then
               echo "Logo smoke FAILED: /${path} returned $CODE"
-              docker stop smoke-ui
+              docker rm -f "smoke-ui-${GITHUB_RUN_ID}"
               exit 1
             fi
             echo "Logo smoke OK: /${path} HTTP $CODE"
@@ -257,15 +259,15 @@ jobs:
           # produced false negatives. Local grep on the copied files
           # removes that whole class of escaping bugs.
           BUNDLE_DIR=$(mktemp -d)
-          docker cp smoke-ui:/usr/share/nginx/html/assets "$BUNDLE_DIR/assets"
+          docker cp "smoke-ui-${GITHUB_RUN_ID}":/usr/share/nginx/html/assets "$BUNDLE_DIR/assets"
           if ! bash scripts/check-console-bundle.sh "$BUNDLE_DIR/assets" ; then
             echo "Bootstrap-kit smoke FAILED"
-            docker stop smoke-ui
+            docker rm -f "smoke-ui-${GITHUB_RUN_ID}"
             exit 1
           fi
           rm -rf "$BUNDLE_DIR"
 
-          docker stop smoke-ui
+          docker rm -f "smoke-ui-${GITHUB_RUN_ID}"
           echo "All smoke tests passed."
 
       - name: Push UI image
@@ -369,7 +371,7 @@ jobs:
           echo "$LISTING"
           for f in main.tf variables.tf outputs.tf versions.tf \
                    cloudinit-worker.tftpl ; do
-            if ! echo "$LISTING" | grep -q " ${f}\$"; then
+            if ! echo "$LISTING" | grep " ${f}\$" >/dev/null; then
               echo "Smoke test FAILED: /infra/providers/hetzner/${f} missing from image"
               exit 1
             fi
@@ -381,7 +383,7 @@ jobs:
           echo "$HUAWEI"
           for f in main.tf variables.tf outputs.tf versions.tf \
                    cloudinit-worker.tftpl ; do
-            if ! echo "$HUAWEI" | grep -q " ${f}\$"; then
+            if ! echo "$HUAWEI" | grep " ${f}\$" >/dev/null; then
               echo "Smoke test FAILED: /infra/providers/huawei/${f} missing from image"
               exit 1
             fi
@@ -393,7 +395,7 @@ jobs:
           SHARED=$(docker run --rm --entrypoint sh ${{ env.API_IMAGE }}:test \
             -c 'ls -la /infra/providers/_shared/')
           echo "$SHARED"
-          if ! echo "$SHARED" | grep -q " cloudinit-control-plane.tftpl\$"; then
+          if ! echo "$SHARED" | grep " cloudinit-control-plane.tftpl\$" >/dev/null; then
             echo "Smoke test FAILED: /infra/providers/_shared/cloudinit-control-plane.tftpl missing from image"
             exit 1
           fi
@@ -402,7 +404,7 @@ jobs:
           LEGACY=$(docker run --rm --entrypoint sh ${{ env.API_IMAGE }}:test \
             -c 'ls -la /infra/hetzner/main.tf')
           echo "$LEGACY"
-          echo "$LEGACY" | grep -q 'main.tf' || (echo "Legacy symlink missing"; exit 1)
+          echo "$LEGACY" | grep 'main.tf' >/dev/null || (echo "Legacy symlink missing"; exit 1)
           echo "All API smoke tests passed."
 
       # tofu CLI smoke test — the runtime image bundles the OpenTofu CLI
@@ -422,7 +424,7 @@ jobs:
           OUT=$(docker run --rm --entrypoint sh ${{ env.API_IMAGE }}:test \
             -c 'tofu version')
           echo "$OUT"
-          if ! echo "$OUT" | grep -q "^OpenTofu v${EXPECTED_TOFU_VERSION}\$"; then
+          if ! echo "$OUT" | grep "^OpenTofu v${EXPECTED_TOFU_VERSION}\$" >/dev/null; then
             echo "Smoke test FAILED: expected 'OpenTofu v${EXPECTED_TOFU_VERSION}', got:"
             echo "$OUT"
             exit 1
@@ -550,9 +552,10 @@ jobs:
   # cold-pulling DIRECT from ghcr on a fresh prov (live: the omantel.biz demo
   # Org's pg-driver image took 20+ min to pull). Here we pass the just-pushed
   # catalyst SHA so the warmup ALSO covers the rolling catalyst-api/ui :<SHA>
-  # tags the parallel deploy job is about to pin. The deploy job does NOT
-  # `needs:` this, so the deploy proceeds in parallel regardless of warmup
-  # outcome; a warmup failure is not continue-on-error, so it shows red here.
+  # tags the parallel deploy-api and deploy-ui jobs are about to pin. Neither
+  # `needs:` this, so both proceed in parallel regardless of warmup outcome;
+  # a warmup failure is not continue-on-error, so it shows red here.
+  # OWNCI_REGISTRY_TOKEN is our runner's registry read credential (empty on GitHub).
   warmup-bastion-harbor:
     needs: [build-ui]
     uses: ./.github/workflows/warmup-bastion-harbor.yaml
@@ -560,9 +563,21 @@ jobs:
       catalyst_sha: ${{ needs.build-ui.outputs.sha_short }}
     secrets:
       bastion_harbor_robot_token: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}
 
-  deploy:
-    needs: [build-ui, build-api]
+  # A build never publishes what it will not pin. Each image holds its own
+  # pin as soon as its own job has pushed and signed it: deploy-api needs
+  # only build-api and deploy-ui needs only build-ui. One deploy job used to
+  # need both, so on 20 December a red console unit test skipped the API pin
+  # after the API image was already published, and every pull request that
+  # touched the values went red on image freshness until the build ran
+  # again. The chart reads the two tags apart (images.catalystApi.tag in
+  # api-deployment.yaml, images.catalystUi.tag in ui-deployment.yaml) and
+  # nothing requires them equal, so each moves with its own image.
+  # tools/guards/cmd/published-pins fails a build whose pin waits on a job
+  # that is not upstream of the image it pins.
+  deploy-api:
+    needs: [build-api]
     runs-on: ubuntu-latest
     permissions:
       # contents: write — push the values.yaml SHA bump back to main
@@ -691,8 +706,9 @@ jobs:
             sleep "${POLL_INTERVAL_SECONDS}"
           done
 
-      - name: Update SHA tags in values.yaml and deployment manifests
-        # The catalyst-ui and catalyst-api images are referenced in two places:
+      - name: Update the catalyst-api tag in values.yaml and the API manifests
+        # The catalyst-api image is referenced in two places (deploy-ui below
+        # moves the catalyst-ui image the same way):
         #
         # 1. products/catalyst/chart/values.yaml — used by the Helm chart path
         #    (bp-catalyst-platform OCI chart on Sovereign clusters). Helm template
@@ -709,18 +725,16 @@ jobs:
         #    InvalidImageName on the contabo-mkt Kustomize path. Fixed here by also
         #    sed-patching the literal image refs in those two deployment files.
         env:
-          SHA_SHORT: ${{ needs.build-ui.outputs.sha_short }}
+          SHA_SHORT: ${{ needs.build-api.outputs.sha_short }}
         run: |
           VALUES="products/catalyst/chart/values.yaml"
           awk -v sha="${SHA_SHORT}" '
             /^  catalystApi:/ { print; in_api=1; next }
-            /^  catalystUi:/  { print; in_ui=1; next }
             in_api && /^ *tag:/ { sub(/"[^"]*"/, "\"" sha "\""); in_api=0 }
-            in_ui  && /^ *tag:/ { sub(/"[^"]*"/, "\"" sha "\""); in_ui=0 }
             { print }
           ' "${VALUES}" > "${VALUES}.tmp" && mv "${VALUES}.tmp" "${VALUES}"
           echo "values.yaml after update:"
-          grep -A2 "catalystUi\|catalystApi" "${VALUES}" | head -10
+          grep -A2 "catalystApi" "${VALUES}" | head -5
 
           # ALSO bump the literal image refs in the chart templates.
           # Sovereigns Helm-install this chart and contabo applies it
@@ -742,15 +756,7 @@ jobs:
           # green. Caught live hw86 walk 2026-05-31: catalyst-api stuck at
           # fd378e3 while ui rolled to 8a6536c. Now sed both files.
           API_KUST_TPL="products/catalyst/chart/templates/api-deployment-kustomize.yaml"
-          # #4563: catalyst-ui got the same dual-file split as catalyst-api —
-          # ui-deployment.yaml is now Helm-templated ({{ .Values.global.
-          # imageRegistry }}, no sed-matchable literal) and the contabo-mkt
-          # Kustomize path consumes ui-deployment-kustomize.yaml (literal).
-          # Sed the kustomize sibling so contabo rolls; Sovereigns roll via
-          # the values.yaml catalystUi.tag awk-bump above.
-          UI_KUST_TPL="products/catalyst/chart/templates/ui-deployment-kustomize.yaml"
           sed -i -E "s|(image: \"ghcr\.io/openova-io/openova/catalyst-api:)[^\"]*\"|\1${SHA_SHORT}\"|" "${API_TPL}" "${API_KUST_TPL}"
-          sed -i -E "s|(image: \"ghcr\.io/openova-io/openova/catalyst-ui:)[^\"]*\"|\1${SHA_SHORT}\"|"  "${UI_KUST_TPL}"
           # qa-loop iter-3 Fix #18 — also bump the CATALYST_BUILD_SHA env
           # literal in the api-deployment so /api/v1/version returns the
           # SHA the Pod is actually running. Without this, the env stays
@@ -762,17 +768,27 @@ jobs:
           # + newline + `              value:`.
           sed -i -E "/name: CATALYST_BUILD_SHA/{n;s|(value: )\"[a-f0-9]+\"|\1\"${SHA_SHORT}\"|;}" "${API_TPL}"
           echo "templates after update:"
-          grep -E "image: \".*catalyst-(api|ui):" "${API_KUST_TPL}" "${UI_KUST_TPL}"
+          grep -E "image: \".*catalyst-api:" "${API_KUST_TPL}"
           grep -A1 "CATALYST_BUILD_SHA" "${API_TPL}" | head -2
           # NET-184: a provider pack's cloud controller chart runs this image; its
           # values.yaml pins the tag on the one line marked `# catalyst-api pin`.
           # The sed moves exactly that line (a second one fails the step); the
-          # glob names no provider. The release step dispatches that chart, whose
-          # writer bumps its version. tools/guards/cmd/build-pins holds all three.
+          # glob names no provider. The deploy-bump step holds the moved line in
+          # the pending file and the next cut releases that chart (FND-143).
+          # tools/guards/cmd/build-pins holds all three.
           n="$(grep -h '^    tag: "[0-9a-f]\{7,40\}"  # catalyst-api pin$' platform/*/chart/values.yaml | grep -c '')"
           test "$n" = 1
           sed -i "s/^    tag: \"[0-9a-f]\{7,40\}\"  # catalyst-api pin\$/    tag: \"${SHA_SHORT}\"  # catalyst-api pin/" platform/*/chart/values.yaml
           test "$(grep -hx "    tag: \"${SHA_SHORT}\"  # catalyst-api pin" platform/*/chart/values.yaml | grep -c '')" = "$n"
+          # INF-160: the slot of bp-machine-operations runs this image too (it
+          # holds the machine-controller binary). Its one image line was written
+          # by hand when the slot landed and nothing moved it since; the
+          # deploy-bump step writes the moved kit line straight to main
+          # (a direct pin of the release cut).
+          MO_SLOT="clusters/_template/bootstrap-kit/64-bp-machine-operations.yaml"
+          test "$(grep -c '^    image: ghcr\.io/openova-io/openova/catalyst-api:[0-9a-f]\{7,40\}$' "${MO_SLOT}")" = 1
+          sed -i "s/^    image: ghcr\.io\/openova-io\/openova\/catalyst-api:[0-9a-f]\{7,40\}\$/    image: ghcr.io\/openova-io\/openova\/catalyst-api:${SHA_SHORT}/" "${MO_SLOT}"
+          grep -x "    image: ghcr.io/openova-io/openova/catalyst-api:${SHA_SHORT}" "${MO_SLOT}"
 
           # Wave 5.48 (#2272) used to bump bp-catalyst-platform Chart.yaml's
           # `version:` right here, in the same working-tree pass as the image
@@ -921,14 +937,13 @@ jobs:
           done
           echo "#2851 sweep: bumped ${bumped}/4 controller pin(s) to latest GHCR."
 
-      # values.yaml + the literal-image Kustomize-sibling templates
-      # (api-deployment-kustomize, ui-deployment-kustomize) are bumped
-      # together so:
-      #   - Sovereigns get the new SHA via the next OCI chart publish
-      #     (blueprint-release fires below).
-      #   - contabo's Kustomize-path Flux reconciles the bumped literal
-      #     within 10 min.
-      # Both surfaces converge on the same SHA on every push.
+      # values.yaml, the literal-image Kustomize-sibling template
+      # api-deployment-kustomize and the slot of bp-machine-operations are
+      # bumped together (deploy-ui moves the catalyst-ui lines). FND-143: deploy-bump holds them on release/pending, never
+      # on main: the next cut of a release candidate applies them to main,
+      # bumps and releases bp-catalyst-platform and the chart whose
+      # `# catalyst-api pin` line moved, and Sovereigns get the new SHA from
+      # that release. Nothing here bumps a chart version or starts a release.
       #
       # TBD-V32 / openova-io/openova#2062: the previous bare `git push`
       # silently lost the deploy commit when a parallel build workflow
@@ -946,103 +961,60 @@ jobs:
             products/catalyst/chart/values.yaml
             products/catalyst/chart/templates/api-deployment.yaml
             products/catalyst/chart/templates/api-deployment-kustomize.yaml
-            products/catalyst/chart/templates/ui-deployment.yaml
-            products/catalyst/chart/templates/ui-deployment-kustomize.yaml
             platform/*/chart/values.yaml
-          commit-message: "deploy: update catalyst images to ${{ needs.build-ui.outputs.sha_short }} (+ #2851 controller sweep)"
+            clusters/_template/bootstrap-kit/64-bp-machine-operations.yaml
+          commit-message: "deploy: update catalyst-api image to ${{ needs.build-api.outputs.sha_short }} (+ #2851 controller sweep)"
           release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
 
-      # FND-017: the chart bump below pushes with the release-writer key; the deploy-bump step sets up its own.
-      - name: "Release writer: push with the release-writer key"
-        uses: ./.github/actions/use-release-writer
-        with:
-          key: ${{ secrets.RELEASE_WRITER_KEY }}
+  # The catalyst-ui half of the deploy: it waits only for build-ui, so a red
+  # gate of the API build never leaves a published console image unpinned
+  # (and the API's pin above never waits for the console's unit tests).
+  # The in-flight provisioning wait stays with deploy-api: only a new
+  # catalyst-api image rolls the Pod that runs the provisioning.
+  deploy-ui:
+    needs: [build-ui]
+    runs-on: ubuntu-latest
+    permissions:
+      # contents: write: the same scope the deploy-api job holds for the
+      # deploy-bump action.
+      contents: write
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
 
-      # ──────────────────────────────────────────────────────────────
-      # ATOMIC CHART VERSION BUMP (Refs #5743)
-      # ──────────────────────────────────────────────────────────────
-      # Runs as its OWN commit, deliberately decoupled from the image/
-      # template bump above: that field is legitimately last-writer-wins
-      # (whichever build's image tag lands last is correct) and stays on
-      # the generic `deploy-bump` composite action. Chart.yaml's
-      # `version:`/`appVersion:` pair is a MONOTONIC COUNTER shared with
-      # services-build.yaml's own bump of the same file — a different
-      # conflict-resolution policy is required, so it gets its own retry
-      # loop via the shared, independently-tested scripts:
-      #
-      #   scripts/bump-chart-version.sh        — read-modify-write: always
-      #     re-reads origin/main's CURRENT version+appVersion (never a
-      #     value snapshotted earlier in this job) and derives
-      #     next = max(version, appVersion) + 1, so it can never regress
-      #     either field and self-heals any pre-existing drift.
-      #   scripts/check-chart-version-forward.sh — the hard guard, called
-      #     internally by bump-chart-version.sh before it writes anything:
-      #     fails loudly unless the new version strictly exceeds BOTH old
-      #     fields and new version == new appVersion.
-      #   scripts/push-chart-version-bump.sh   — commits + pushes with a
-      #     5-attempt retry that resets to fresh origin/main and re-calls
-      #     bump-chart-version.sh on every attempt, so a losing race just
-      #     means "compute a still-higher number and try again" — there is
-      #     no stale intent commit anywhere for a conflict policy to fall
-      #     back on. Proven under a real concurrent race in
-      #     scripts/tests/test-chart-version-forward.sh (T5).
-      - name: "Atomically bump products/catalyst/chart/Chart.yaml version"
-        id: bump_chart_version
+      # values.yaml images.catalystUi.tag feeds ui-deployment.yaml on the
+      # Helm path; ui-deployment-kustomize.yaml carries the literal image for
+      # the Kustomize path (#4563, the same dual-file split as catalyst-api).
+      - name: Update the catalyst-ui tag in values.yaml and the UI manifest
         env:
-          # #5583 — bump-chart-version.sh calls `gh pr list` (via
-          # scripts/check-chart-version-not-claimed-by-open-pr.py) to skip any
-          # version an open PR head already claims. `gh` reads GH_TOKEN; with
-          # no token the step fails loudly instead of computing the colliding
-          # main-only number. A shallow single-branch checkout is fine — the
-          # enumerator fetches PR heads by explicit refspec.
-          GH_TOKEN: ${{ github.token }}
+          SHA_SHORT: ${{ needs.build-ui.outputs.sha_short }}
         run: |
           set -euo pipefail
-          git config user.name  "hatiyildiz"
-          git config user.email "269457768+hatiyildiz@users.noreply.github.com"
-          NEXT="$(scripts/push-chart-version-bump.sh \
-            products/catalyst/chart/Chart.yaml \
-            "deploy(bp-catalyst-platform): bump chart version")"
-          if [ -n "${NEXT}" ]; then
-            echo "pushed=true" >> "$GITHUB_OUTPUT"
-            echo "next_version=${NEXT}" >> "$GITHUB_OUTPUT"
-          else
-            echo "pushed=false" >> "$GITHUB_OUTPUT"
-          fi
+          VALUES="products/catalyst/chart/values.yaml"
+          awk -v sha="${SHA_SHORT}" '
+            /^  catalystUi:/ { print; in_ui=1; next }
+            in_ui && /^ *tag:/ { sub(/"[^"]*"/, "\"" sha "\""); in_ui=0 }
+            { print }
+          ' "${VALUES}" > "${VALUES}.tmp" && mv "${VALUES}.tmp" "${VALUES}"
+          echo "values.yaml after update:"
+          ui_lines="$(grep -A2 "catalystUi" "${VALUES}")"
+          head -5 <<< "${ui_lines}"
+          UI_KUST_TPL="products/catalyst/chart/templates/ui-deployment-kustomize.yaml"
+          sed -i -E "s|(image: \"ghcr\.io/openova-io/openova/catalyst-ui:)[^\"]*\"|\1${SHA_SHORT}\"|" "${UI_KUST_TPL}"
+          echo "template after update:"
+          grep -E "image: \".*catalyst-ui:" "${UI_KUST_TPL}"
 
-      # Closes #712. The push above is made by GITHUB_TOKEN; per GitHub
-      # Actions design, commits authored by GITHUB_TOKEN do NOT re-trigger
-      # workflows. Without this dispatch step, blueprint-release.yaml
-      # never fires for deploy commits and the bp-catalyst-platform OCI
-      # artifact stays stuck on whatever catalyst-api SHA was current at
-      # the last manual chart-touching PR (e.g. otech62-66, 2026-05-03,
-      # were stuck installing catalyst-api:74d08eb six PRs after that
-      # SHA was superseded). Explicit workflow_dispatch reliably re-runs
-      # blueprint-release on every deploy commit, picking up the new
-      # values.yaml SHA tags.
-      #
-      # #5743: gated on the CHART VERSION bump's own push outcome, not the
-      # image/template commit's — publishing only makes sense once
-      # Chart.yaml's version actually moved (it is what blueprint-release
-      # reads to name the OCI artifact).
-      #
-      # NET-184: it also releases the chart whose `# catalyst-api pin` line the
-      # deploy commit moved, read from the files (build-pins rule P5).
-      - name: Trigger blueprint-release for the chart bump
-        if: steps.bump_chart_version.outputs.pushed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh workflow run blueprint-release.yaml \
-            --repo "${{ github.repository }}" \
-            --ref main \
-            -f blueprint=catalyst \
-            -f tree=products
-          echo "blueprint-release dispatched for products/catalyst @ main"
-          pinned="$(grep -l '  # catalyst-api pin$' platform/*/chart/values.yaml | cut -d/ -f2)"
-          gh workflow run blueprint-release.yaml \
-            --repo "${{ github.repository }}" \
-            --ref main \
-            -f blueprint="${pinned}" \
-            -f tree=platform
-          echo "blueprint-release dispatched for platform/${pinned} @ main"
+      # FND-143: deploy-bump holds the moved lines on release/pending, as
+      # in deploy-api; the two jobs append their own lines to the pending
+      # file and the next cut applies both.
+      - name: Commit and push manifest updates
+        id: deploy_commit
+        uses: ./.github/actions/deploy-bump
+        with:
+          paths: |
+            products/catalyst/chart/values.yaml
+            products/catalyst/chart/templates/ui-deployment.yaml
+            products/catalyst/chart/templates/ui-deployment-kustomize.yaml
+          commit-message: "deploy: update catalyst-ui image to ${{ needs.build-ui.outputs.sha_short }}"
+          release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
+

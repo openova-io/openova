@@ -358,7 +358,8 @@ sso:
   clientId: grafana
   # The OpenBao the CSI provider reads the mounted copy from (role workload,
   # audience openbao).
-  openbaoAddress: http://openbao.openbao.svc.cluster.local:8200
+  # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+  openbaoAddress: ""
   # Realm group → Grafana role mapping (JMESPath expression evaluated
   # against the OIDC userinfo response by Grafana's
   # role_attribute_path). The Sovereign owner (deployment orgEmail) is

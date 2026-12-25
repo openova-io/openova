@@ -1,0 +1,50 @@
+# Cloud profile of the AWS pack (contract C2). The schema is
+# infra/providers/_contract/cloudprofile.schema.json. Prices are display only
+# (on-demand Linux, us-east-1). The pack is unproven until a Sovereign runs on it.
+apiVersion: catalyst.openova.io/v1alpha1
+kind: CloudProfile
+metadata:
+  name: aws
+spec:
+  displayName: Amazon Web Services
+  lifecycle: unproven
+  contractVersion: "1"
+  credentials:
+    source: user
+    fields:
+      - {key: aws_access_key, label: Access key ID, secret: true, required: true, pattern: "^[A-Z0-9]{16,128}$"}
+      - {key: aws_secret_key, label: Secret access key, secret: true, required: true, pattern: "^.{40,}$"}
+  regions:
+    - {code: us-east-1, label: US East (N. Virginia), location: "Virginia, USA", zones: [us-east-1a, us-east-1b, us-east-1c], defaultZone: us-east-1a}
+    - {code: eu-central-1, label: Europe (Frankfurt), location: "Frankfurt, Germany", zones: [eu-central-1a, eu-central-1b, eu-central-1c], defaultZone: eu-central-1a}
+    - {code: eu-west-1, label: Europe (Ireland), location: "Dublin, Ireland", zones: [eu-west-1a, eu-west-1b, eu-west-1c], defaultZone: eu-west-1a}
+    - {code: me-central-1, label: Middle East (UAE), location: "United Arab Emirates", zones: [me-central-1a, me-central-1b, me-central-1c], defaultZone: me-central-1a}
+  compute:
+    image: ubuntu-24.04
+    flavors:
+      - {name: t3.large, vcpu: 2, memoryGiB: 8, roles: [control-plane, worker], regions: [], price: {amount: 0.0832, currency: USD, per: hour}}
+      - {name: t3.xlarge, vcpu: 4, memoryGiB: 16, roles: [control-plane, worker], regions: [], price: {amount: 0.1664, currency: USD, per: hour}}
+      - {name: m6i.large, vcpu: 2, memoryGiB: 8, roles: [control-plane, worker], regions: [], price: {amount: 0.096, currency: USD, per: hour}}
+      - {name: m6i.xlarge, vcpu: 4, memoryGiB: 16, roles: [control-plane, worker], regions: [], price: {amount: 0.192, currency: USD, per: hour}}
+      - {name: m6i.2xlarge, vcpu: 8, memoryGiB: 32, roles: [control-plane, worker], regions: [], price: {amount: 0.384, currency: USD, per: hour}}
+      - {name: m6i.4xlarge, vcpu: 16, memoryGiB: 64, roles: [control-plane, worker], regions: [], price: {amount: 0.768, currency: USD, per: hour}}
+      - {name: r6i.xlarge, vcpu: 4, memoryGiB: 32, roles: [control-plane, worker], regions: [], price: {amount: 0.252, currency: USD, per: hour}}
+      - {name: r6i.2xlarge, vcpu: 8, memoryGiB: 64, roles: [control-plane, worker], regions: [], price: {amount: 0.504, currency: USD, per: hour}}
+      # The two sizes an account on the cloud's free plan may start that are
+      # large enough to run a node; the 4 GiB one runs workers only.
+      - {name: m7i-flex.large, vcpu: 2, memoryGiB: 8, roles: [control-plane, worker], regions: [], price: {amount: 0.09576, currency: USD, per: hour}}
+      - {name: c7i-flex.large, vcpu: 2, memoryGiB: 4, roles: [worker], regions: [], price: {amount: 0.08479, currency: USD, per: hour}}
+    defaults: {controlPlaneFlavor: m6i.xlarge, workerFlavor: m6i.xlarge}
+    minWorkerCount: 0
+  storage: {defaultClass: gp3, driver: ebs.csi.aws.com}
+  objectStorage: {checksumAlgorithm: CRC32}
+  network:
+    loadBalancer: {mode: external-hostport}
+  seal: {kind: static-node-file}
+  bootstrap: {userDataLimitBytes: 16384, controlPlaneNeedsNodeContent: true}
+  # The words the pack writes into names, tag keys and node label keys this
+  # cloud stores: generic. An installation may set its own.
+  naming: {resourceNamePrefix: plat, tagKeyPrefix: plat}
+  identity: {mode: supplied}
+  capabilities: {multiRegion: true, multiCloudRegion: false}
+  day2: {contracts: []}

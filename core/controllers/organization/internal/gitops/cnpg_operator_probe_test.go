@@ -21,7 +21,7 @@ import (
 func TestBoundaryPolicyAdmitsTheCNPGOperatorToPlatformDatabases(t *testing.T) {
 	for _, plan := range []string{"s", "m"} {
 		out, err := Render(Inputs{Slug: "g01-w3ojsz0a", DisplayName: "G01", Tier: "org",
-			PlanSlug: plan, SovereignFQDN: "hw307.omani.works", HostCluster: "hz", VClusterChartVersion: "0.33.*"})
+			PlanSlug: plan, SovereignFQDN: "hw307.omani.works", HostCluster: "hz", VClusterChartVersion: "0.33.*", OpenBaoListenerStage: "tls"})
 		if err != nil {
 			t.Fatalf("Render(%s): %v", plan, err)
 		}

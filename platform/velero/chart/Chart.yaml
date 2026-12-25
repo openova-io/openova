@@ -18,11 +18,10 @@ description: |
   the BackupStorageLocation via Flux `valuesFrom` against the canonical
   `flux-system/object-storage` Secret — the Sealed Secret name no
   longer leaks the cloud-provider name. The umbrella's
-  templates/generated-secrets.yaml renders an ExternalSecret on the
-  namespace's store (SEC-247) that writes the velero-namespace Secret
-  with the AWS-CLI INI `cloud` key the upstream chart expects via
-  existingSecret; a pre-upgrade hook keeps the Secret earlier versions
-  rendered until the ExternalSecret takes it over. Adding a future AWS / Azure / GCP / OCI
+  templates/objectstorage-credentials.yaml renders, as part of the
+  release, the velero-namespace Secret with the AWS-CLI INI `cloud` key
+  the upstream chart expects via existingSecret, from the two keys kit
+  slot 34 passes at install. Adding a future AWS / Azure / GCP / OCI
   Sovereign requires only a sibling `infra/<provider>/` Tofu module —
   this chart Just Works.
 type: application
@@ -32,7 +31,7 @@ type: application
 # Sovereign's HR stuck InProgress. Bumping to 1.2.2 forces the workflow to
 # fire and the auto-bump hook to keep clusters/_template/bootstrap-kit in
 # sync. No chart-payload changes.
-version: 1.2.6
+version: 1.2.8
 appVersion: "1.18.0"
 keywords: [catalyst, blueprint, velero, backup, disaster-recovery]
 maintainers:
@@ -46,9 +45,6 @@ dependencies:
   - name: velero
     version: "12.0.1"
     repository: "https://vmware-tanzu.github.io/helm-charts"
-  - name: secrets-lib
-    version: "0.1.0"
-    repository: "file://../../secrets-lib/chart"
 
 annotations:
   # #2935 (2026-06-03): Blueprint-Release hollow-chart guard exemption.

@@ -18,7 +18,7 @@ Rendered when kubernetesAuth.enabled.
 */ -}}
 {{- $kAuth := .Values.kubernetesAuth | default dict -}}
 {{- if $kAuth.enabled }}
-{{- $baoAddr := .Values.baoAddress | default (printf "http://%s-openbao:8200" .Release.Name) -}}
+{{- $baoAddr := include "openbao.baoAddr" (dict "ctx" .) -}}
 {{- $c := .Values.config | default dict -}}
 {{- $ops := include "openbao.configOps" . | fromJsonArray }}
 ---
@@ -96,9 +96,10 @@ spec:
           type: RuntimeDefault
       containers:
         - name: reconcile
-          # `library/` is required on a Docker Hub official image through the
-          # Harbor proxy-cache (see sso-configure-deployment.yaml, #6778).
-          image: {{ $c.image | default "harbor.openova.io/proxy-dockerhub/library/alpine:3.20" | quote }}
+          # The curl image (not an official image, so no `library/`): every call
+          # checks the listener against BAO_CACERT (SEC-330); a probe of a public
+          # name checks the image's own roots.
+          image: {{ $c.image | default "harbor.openova.io/proxy-dockerhub/curlimages/curl:8.10.1" | quote }}
           imagePullPolicy: IfNotPresent
           command: ["/bin/sh"]
           args: ["/etc/openbao-config/script/reconcile.sh"]
@@ -113,6 +114,8 @@ spec:
               value: /etc/openbao-config/desired
             - name: INTERVAL_SECONDS
               value: {{ $c.intervalSeconds | default 60 | quote }}
+            - name: BAO_CACERT
+              value: /etc/openbao-listener/ca.crt
           resources:
             requests:
               cpu: "10m"
@@ -150,6 +153,9 @@ spec:
               readOnly: true
             - name: tmp
               mountPath: /tmp
+            - name: openbao-ca
+              mountPath: /etc/openbao-listener
+              readOnly: true
       volumes:
         - name: desired
           configMap:
@@ -161,4 +167,9 @@ spec:
         - name: tmp
           emptyDir:
             sizeLimit: 8Mi
+        - name: openbao-ca
+          secret:
+            secretName: openbao-listener-tls
+            items:
+              - {key: ca.crt, path: ca.crt}
 {{- end }}

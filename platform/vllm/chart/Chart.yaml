@@ -1,34 +1,28 @@
 apiVersion: v2
 name: bp-vllm
 description: |
-  Catalyst Blueprint scratch chart for vLLM (https://docs.vllm.ai/).
+  Catalyst Blueprint chart for vLLM (https://docs.vllm.ai/): ONE chat model
+  behind vLLM's OpenAI-compatible API, with tool calls on (the model's
+  tool-call parser), on the GPU pool gpu.pool (gpu.count GPUs of one node).
 
-  No upstream Helm chart is published by the vllm-project upstream, so
-  this chart hand-wires the official `vllm/vllm-openai` container as a
-  Deployment + Service + ConfigMap. The container exposes vLLM's
-  OpenAI-compatible REST API on port 8000.
-
-  GPU-aware: when `vllm.gpu.enabled=true` the Deployment requests
-  `nvidia.com/gpu` and runs the full PagedAttention engine. When
-  `vllm.gpu.enabled=false` (default for dev) the container starts in
-  CPU-only mode — useful for solo Sovereigns without GPU hardware,
-  not for production traffic.
-
-  Pairs with bp-kserve (slot 38, in-cluster InferenceService routing),
-  bp-llm-gateway (slot 40, multi-model fan-out), bp-nemo-guardrails
-  (slot 43, prompt-injection rails), and bp-bge (slot 42, embeddings).
+  The model is pinned: an oci:// model image by digest, or an hf:// model
+  at a 40-character commit, kept in a weights claim (cache.sizeGi). The
+  API key, when set, is a file mounted by a SecretProviderClass; the chart
+  holds no credential. The server is reachable only inside the cluster
+  (ClusterIP) and only from the model gateway's namespace, which meters
+  every call (docs/adr/0034-later-products-ai-hub-and-open-banking.md).
 type: application
-version: 1.0.1
-appVersion: "0.6.4"
+version: 1.0.2
+appVersion: "0.6.4.post1"
 keywords: [catalyst, blueprint, vllm, llm, inference, openai-compatible, gpu, ai]
 maintainers:
   - name: OpenOva Catalyst
     email: catalyst@openova.io
 
-# Scratch chart — vllm-project does not publish a Helm chart, so the
-# Catalyst overlay templates (Deployment + Service + ConfigMap +
-# ServiceMonitor + NetworkPolicy + HPA) are entirely in templates/ in
-# this chart. The `sigstore/common` library subchart below is included
+# Scratch chart — vllm-project does not publish a Helm chart, so every
+# template (Deployment, Service, ServiceAccount, weights claim, network
+# policy, logging ConfigMap, function test) is in templates/ in this
+# chart. The `sigstore/common` library subchart below is included
 # ONLY to satisfy the platform-wide blueprint-release.yaml hollow-chart
 # gate (issue #181) — every umbrella MUST declare at least one
 # dependency. `common` is a tiny library chart (helper templates only,

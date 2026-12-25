@@ -23,12 +23,12 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 02a | 02a-bp-cert-manager-issuers.yaml | bp-cert-manager-issuers | cert-manager-issuers | cert-manager | bp-cert-manager-issuers | bp-cert-manager | - | same |
 | 03 | 03-flux.yaml | bp-flux | flux | flux-system | bp-flux | bp-cert-manager | - | same |
 | 04 | 04-crossplane.yaml | bp-crossplane | crossplane | crossplane-system | bp-crossplane | bp-flux | - | same |
-| 04a | 04a-bp-system-upgrade-controller.yaml | bp-system-upgrade-controller | system-upgrade-controller | kube-system | bp-system-upgrade-controller | bp-cilium | - | same |
+| 04a | 04a-bp-system-upgrade-controller.yaml | bp-system-upgrade-controller | system-upgrade-controller | kube-system | bp-system-upgrade-controller | bp-cilium | `values.gatewayAdmission.enabled=${CILIUM_GATEWAY_HOSTNETWORK_ENABLED:=false}` | same |
 | 04b | 04b-bp-kured.yaml | bp-kured | kured | kube-system | bp-kured | bp-cilium | - | same |
 | 05a | 05a-reflector.yaml | bp-reflector | reflector | reflector | bp-reflector | bp-cert-manager | - | same |
 | 06 | 06-bp-dragonfly.yaml | bp-dragonfly | dragonfly | dragonfly | bp-dragonfly | bp-cilium | - | same |
 | 07 | 07-nats-jetstream.yaml | bp-nats-jetstream | nats-jetstream | nats-system | bp-nats-jetstream | storage-ready | - | same |
-| 08 | 08-openbao.yaml | bp-openbao | openbao | openbao | bp-openbao | bp-gateway-api, bp-cnpg | - | same |
+| 08 | 08-openbao.yaml | bp-openbao | openbao | openbao | bp-openbao | bp-gateway-api, bp-cnpg, bp-cert-manager | - | same |
 | 09 | 09-keycloak.yaml | bp-keycloak | keycloak | keycloak | bp-keycloak | bp-cert-manager, bp-gateway-api, bp-postgres-shared, bp-external-secrets-stores, bp-secrets-store-csi | - | same |
 | 10 | 10-gitea.yaml | bp-gitea | gitea | gitea | bp-gitea | bp-keycloak, bp-gateway-api, bp-cnpg, bp-postgres-shared, bp-secrets-store-csi | - | same |
 | 11 | 11-powerdns.yaml | bp-powerdns | powerdns | powerdns | bp-powerdns | bp-cert-manager, bp-gateway-api, bp-cnpg, bp-external-secrets-stores | - | same |
@@ -66,23 +66,20 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 25 | 25-grafana.yaml | bp-grafana | grafana | grafana | bp-grafana | bp-cnpg, bp-loki, bp-mimir, bp-tempo, bp-keycloak, bp-gateway-api, bp-external-secrets, bp-postgres-shared-b, bp-secrets-store-csi | - | same |
 | 26 | 26-network-policies.yaml | bp-network-policies | network-policies | catalyst-system | bp-network-policies | bp-cilium | `values.enabled=true` | same |
 | 26b | 26b-bp-plane-isolation.yaml | bp-plane-isolation | plane-isolation | catalyst-system | bp-plane-isolation | bp-cilium, bp-network-policies | - | same |
+| 26c | 26c-bp-site-tunnel.yaml | bp-site-tunnel | site-tunnel | kube-system | bp-site-tunnel | bp-cilium | `values.enabled=${SITE_TUNNEL_ENABLED:=false}` | same |
 | 27 | 27-kyverno.yaml | bp-kyverno | kyverno | kyverno | bp-kyverno | bp-cilium, bp-cert-manager | - | same |
 | 27a | 27a-kyverno-policies.yaml | bp-kyverno-policies | kyverno-policies | kyverno | bp-kyverno-policies | bp-kyverno | - | same |
 | 28 | 28-reloader.yaml | bp-reloader | reloader | reloader | bp-reloader | - | - | same |
 | 29 | 29-vpa.yaml | bp-vpa | vpa | vpa | bp-vpa | - | - | same |
 | 30 | 30-trivy.yaml | bp-trivy | trivy | trivy-system | bp-trivy | bp-cert-manager | - | same |
 | 31 | 31-falco.yaml | bp-falco | falco | falco | bp-falco | bp-cilium | - | same |
-| 34 | 34-velero.yaml | bp-velero | velero | velero | bp-velero | bp-external-secrets-stores | - | same |
-| 39 | 39-bp-vllm.yaml | bp-vllm | vllm | vllm | bp-vllm | - | `values.vllm.enabled=${SOVEREIGN_VLLM_ENABLED:-false}` | same |
+| 34 | 34-velero.yaml | bp-velero | velero | velero | bp-velero | - | - | same |
+| 39 | 39-bp-vllm.yaml | bp-vllm | vllm | vllm | bp-vllm | - | `values.enabled=${SOVEREIGN_VLLM_ENABLED:=false}` | same |
 | 42 | 42-bp-bge.yaml | bp-bge | bge | model-serving | bp-bge | storage-ready | `values.enabled=${MODEL_PLANE_EMBEDDINGS:=false}` | same |
 | 49 | 49-bp-cert-manager-powerdns-webhook.yaml | bp-cert-manager-powerdns-webhook | cert-manager-powerdns-webhook | cert-manager | bp-cert-manager-powerdns-webhook | bp-cert-manager, bp-powerdns | - | same |
 | 50 | 50-cluster-autoscaler-source.yaml | (none) | - | - | - | - | - | - |
 | 51 | 51-bp-k8s-ws-proxy.yaml | bp-k8s-ws-proxy | k8s-ws-proxy | catalyst-system | bp-k8s-ws-proxy | bp-cilium, bp-cert-manager, bp-reflector | - | same |
 | 52 | 52-bp-guacamole.yaml | bp-guacamole | guacamole | guacamole | bp-guacamole | bp-cilium, bp-cert-manager, bp-keycloak, bp-seaweedfs, bp-k8s-ws-proxy, bp-cnpg, bp-openbao, bp-secrets-store-csi | - | same |
-| 55 | 55-bp-hcloud-ccm-source.yaml | (none) | - | - | - | - | - | - |
-| 55a | 55a-bp-hcloud-csi-source.yaml | (none) | - | - | - | - | - | - |
-| 55b | 55b-bp-huawei-evs-csi-source.yaml | (none) | - | - | - | - | - | - |
-| 55c | 55c-bp-huawei-cloud-controller-source.yaml | (none) | - | - | - | - | - | - |
 | 60 | 60-bp-vcluster-helmrepo.yaml | bp-vcluster-helmrepo | vcluster-helmrepo | flux-system | bp-vcluster-helmrepo | bp-flux | - | same |
 | 62 | 62-bp-continuum.yaml | bp-continuum | continuum | catalyst-system | bp-continuum | - | `values.continuum.enabled=${CONTINUUM_ENABLED:-false}` | same |
 | 63 | 63-bp-object-bucket.yaml | bp-object-bucket | object-bucket | seaweedfs | bp-object-bucket | bp-seaweedfs, bp-openbao | - | same |
@@ -94,7 +91,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 85 | 85-bp-speech.yaml | bp-speech | speech | model-serving | bp-speech | bp-bge, storage-ready | `values.enabled=${MODEL_PLANE_TRANSCRIPTION:=false}` | same |
 | 86 | 86-bp-kagent.yaml | bp-kagent-crds | substrate-crds | ate-system | bp-kagent | bp-cilium | - | same |
 | 86 | 86-bp-kagent.yaml | bp-kagent-atelet | substrate-atelet | ate-system | bp-kagent | bp-kagent-crds | - | same |
-| 86 | 86-bp-kagent.yaml | bp-kagent | substrate | ate-system | bp-kagent | bp-kagent-atelet, bp-openbao, bp-secrets-store-csi | - | same |
+| 86 | 86-bp-kagent.yaml | bp-kagent | substrate | ate-system | bp-kagent | bp-kagent-atelet, bp-openbao, bp-secrets-store-csi, bp-external-secrets-stores | - | same |
 | 95 | 95-bp-stalwart-sovereign.yaml | bp-stalwart-sovereign | bp-stalwart-sovereign | platform | bp-stalwart-sovereign | bp-cert-manager, storage-ready | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |
 | 99 | 99-bp-conformance.yaml | bp-conformance | conformance | catalyst-system | bp-conformance | bp-catalyst-platform | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |
 
@@ -105,10 +102,18 @@ The kit does not apply these files. Flux applies none of them but the release pa
 | File | HelmRelease |
 |---|---|
 | 50-cluster-autoscaler.yaml | bp-cluster-autoscaler-hcloud |
+| 55-bp-hcloud-ccm-source.yaml | (none) |
 | 55-bp-hcloud-ccm.yaml | bp-hcloud-ccm |
+| 55a-bp-hcloud-csi-source.yaml | (none) |
 | 55a-bp-hcloud-csi.yaml | bp-hcloud-csi |
+| 55b-bp-huawei-evs-csi-source.yaml | (none) |
 | 55b-bp-huawei-evs-csi.yaml | bp-huawei-evs-csi |
+| 55c-bp-huawei-cloud-controller-source.yaml | (none) |
 | 55c-bp-huawei-cloud-controller.yaml | bp-huawei-cloud-controller |
+| 55d-bp-aws-ebs-csi-source.yaml | (none) |
+| 55d-bp-aws-ebs-csi.yaml | bp-aws-ebs-csi |
+| 55e-bp-aws-cloud-controller-source.yaml | (none) |
+| 55e-bp-aws-cloud-controller.yaml | bp-aws-cloud-controller |
 
 ## Declared without a slot file
 

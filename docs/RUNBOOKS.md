@@ -26,6 +26,7 @@ This file consolidates five prior runbook documents (`BLUEPRINT-AUTHORING.md`, `
 - [§12 — Debugging cookbook — hard-won lessons](#12--debugging-cookbook--hard-won-lessons)
 - [§13 — Rules of engagement for light testing](#13--rules-of-engagement-for-light-testing)
 - [§14 — Trust-root migration of an existing cluster](#14--trust-root-migration-of-an-existing-cluster)
+- [§15 — Virtual-machine migration](#15--virtual-machine-migration)
 
 ---
 
@@ -156,17 +157,17 @@ A flight is one fresh installation. Every flight runs these three steps in this 
 
 **Certificate limit.** The Let's Encrypt limit that binds is five certificates for the same set of names in seven days. Rotate the parent domain (`omani.works` ↔ `omantel.biz`, §0.3 step 1) before a fire would reach it.
 
-### 0.8 The flight workflow — `.github/workflows/release-train.yaml`
+### 0.8 The flight workflow — `.github/workflows/release-flight.yaml` (the gate: `release-gate.yaml`)
 
 The workflow makes one flight from GitHub: the checklist of §0.7, the fire of a candidate and one gate run. It runs on GitHub's machines in the environment `gate`, which holds two secrets of its own: `CATALYST_MOTHERSHIP_KEY` (the mothership signing key, PEM) and `ACCEPTANCE_PARENT_KUBECONFIG` (the scoped access of FND-079, through which the flight keeps the variables document of the deployment it wipes). The nodes accept the public key of the repository variable `TRAIN_SSH_PUBLIC_KEY` (`gh variable set TRAIN_SSH_PUBLIC_KEY -R openova-io/openova --body "$(cat <key>.pub)"`), unless `TRAIN_PROVISION_REQUEST` carries an `sshPublicKey`. The tools of a run are the workflow's own commit; the candidate is only what is installed.
 
 **One rule orders a flight: everything that can refuse the fire is checked before the wipe.** After the wipe only the end of the wipe, the leftover sweep and the fire of the body stored before the wipe run.
 
-1. **Start it by hand**: `gh workflow run release-train.yaml -R openova-io/openova -f wipe_existing=<live deployment id>`, with `-f candidate_id=<id>` to install a candidate already cut (else it cuts one from the head of `main`). Before anything is wiped, in this order: the job `stage` builds the candidate's release once and the job `sign` signs and attests it (item 7), and the flight's first check is that the candidate's staged artifacts hold the digests `stage` recorded, verify with the release key and are attested (a flight never tests a candidate that cannot be promoted; it still installs from the branch `rc/<id>`); `wipe_existing` is the one live deployment (or, when none is live, the newest failed install of its FQDN); the maintenance window; the standing deployment is seven days old or older; the candidate is verified and its cloud-init size gate passes; the complete fire body is built and has every field the API requires (the SSH key first); the nodes it requests (check FND-G03); the certificate budget of its FQDN; the tools the later steps call; the variables document of the standing deployment is kept; one listing of `scripts/flight-sweep.sh` with it lists the live deployment (the cloud API and its credentials answer), its report reads as the fire reads it, and it leaves the headroom the fire's check 3 needs once the deployment is wiped; the pre-flight checks that need no wiped state pass (§0.3: 1, 2b, 4, 4b, 5, 6, 7 on the candidate's tree); the candidate is not the one the standing deployment follows (its own variables document), unless `stage_exit`; the cloud-init log of the standing deployment is stored as the artifact `cloudinit-log-<id>`, or the mothership answers that it holds none (any other answer, or none, refuses); and the flight is stored as the artifact `flight-<id>`: the fire body and the variables document, sealed with a key derived from `CATALYST_MOTHERSHIP_KEY`, and both signed with that key. Then the wipe, inside the maintenance window again; its end; the sweep; the fire of the stored body, with its whole pre-flight gate (checks 2 and 3 need the wiped state). A refusal before the wipe ends with the line "Nothing was wiped".
+1. **Start it by hand**: `sh scripts/ci-runner/run-push.sh -dispatch release-flight.yaml wipe_existing=<live deployment id> candidate_id=<id> confirm_wipe=<the same live deployment id>`; the candidate is one `release-train.yaml` cut and staged (a flight never cuts). Only `confirm_wipe` holding exactly the id of the deployment it wipes (compared byte for byte, one trailing newline dropped) makes a real flight; any other dispatch (no `confirm_wipe`, an empty one, another id, another case) is a rehearsal: it runs every read and check up to the wipe, says in one line why it stopped, wipes nothing and ends green. The gate is its own dispatch: `sh scripts/ci-runner/run-push.sh -dispatch release-gate.yaml flight_run=<run> env=<label>`. Before anything is wiped, in this order: the job `stage` builds the candidate's release once and the job `sign` signs and attests it (item 7), and the flight's first check is that the candidate's staged artifacts hold the digests `stage` recorded, verify with the release key and are attested (a flight never tests a candidate that cannot be promoted; it still installs from the branch `rc/<id>`); `wipe_existing` is the one live deployment (or, when none is live, the newest failed install of its FQDN); the maintenance window; the standing deployment is seven days old or older; the candidate is verified and its cloud-init size gate passes; the complete fire body is built and has every field the API requires (the SSH key first); the nodes it requests (check FND-G03); the certificate budget of its FQDN; the tools the later steps call; the variables document of the standing deployment is kept; one listing of `scripts/flight-sweep.sh` with it lists the live deployment (the cloud API and its credentials answer), its report reads as the fire reads it, and it leaves the headroom the fire's check 3 needs once the deployment is wiped; the pre-flight checks that need no wiped state pass (§0.3: 1, 2b, 4, 4b, 5, 6, 7 on the candidate's tree); the candidate is not the one the standing deployment follows (its own variables document), unless `stage_exit`; the cloud-init log of the standing deployment is stored as the artifact `cloudinit-log-<id>`, or the mothership answers that it holds none (any other answer, or none, refuses); and the flight is stored as the artifact `flight-<id>`: the fire body and the variables document, sealed with a key derived from `CATALYST_MOTHERSHIP_KEY`, and both signed with that key. Then the wipe, inside the maintenance window again; its end; the sweep; the fire of the stored body, with its whole pre-flight gate (checks 2 and 3 need the wiped state). A refusal before the wipe ends with the line "Nothing was wiped".
 2. **Two flights of one candidate in a row** are made only at the exit of a stage: start the second with `-f stage_exit=true`. It installs the standing candidate again and is not held to the seven days, only when the records on `main` hold exactly one flight of it in a row (a candidate is its commit) and the standing deployment follows it. A third flight of one candidate in a row is refused, and so is a `stage_exit` flight of another candidate, or one whose standing installation no record names.
-3. **A failure after the wipe** (the wipe does not end, leftovers remain, the fire is refused), or a wipe call that was not answered 202 and after which the deployment reads wiping or wiped, ends the run red with one line that names the resume call (a wipe call not answered 202 after which the deployment cannot be read names both ways: read its status first): `gh workflow run release-train.yaml -R openova-io/openova -f resume=true -f wipe_existing=<wiped id> -f candidate_id=<id>`. A resume checks that no deployment but the wiped one is live, that the wiped one is wiping or wiped and the newest of its FQDN, takes the stored flight (only an artifact that a dispatch of this workflow on `main` of this repository stored, whose signature the key verifies; it expires after 14 days; later, install by hand with §0.7), waits for the end of the wipe, repeats the sweep and fires the stored body. When leftovers remain, wipe again first: `scripts/sovereign-lifecycle.sh wipe <wiped id> <fqdn>`. A resume builds nothing: its release work is in item 8, **A resume**.
+3. **A failure after the wipe** (the wipe does not end, leftovers remain, the fire is refused), or a wipe call that was not answered 202 and after which the deployment reads wiping or wiped, ends the run red with one line that names the resume call (a wipe call not answered 202 after which the deployment cannot be read names both ways: read its status first): `sh scripts/ci-runner/run-push.sh -dispatch release-flight.yaml resume=true wipe_existing=<wiped id> candidate_id=<id> confirm_wipe=<wiped id>` (without `confirm_wipe` naming the wiped id a resume is a rehearsal too). A resume checks that no deployment but the wiped one is live, that the wiped one is wiping or wiped and the newest of its FQDN, takes the stored flight (only an artifact that a dispatch of this workflow on `main` of this repository stored, whose signature the key verifies; it expires after 14 days; later, install by hand with §0.7), waits for the end of the wipe, repeats the sweep and fires the stored body. When leftovers remain, wipe again first: `scripts/sovereign-lifecycle.sh wipe <wiped id> <fqdn>`. A resume builds nothing: its release work is in item 8, **A resume**.
 4. **After the fire**, the job `ready` waits for the deployment to be ready. When it is not, the job stores its cloud-init log as the artifact `cloudinit-log-<new id>` before anything can wipe it, and names the next flight, which replaces the failed install. **A cloud-init log artifact is sealed** (a workflow artifact of this public repository can be downloaded by anyone signed in) with the key of the flight's other files and kept 7 days. Open it with the mothership key: `gh run download <run> -R openova-io/openova -n cloudinit-log-<id>`, then `CATALYST_MOTHERSHIP_KEY=<the key, PEM> scripts/sovereign-lifecycle.sh unseal <id>-cloudinit.log.sealed /dev/shm/<id>-cloudinit.log`. When it is ready, the job fails until the gate's region kubeconfigs name it. They are secrets of the environment `gate`, which win over repository secrets of the same names. Set each in two steps, `a` for `ACCEPTANCE_KUBECONFIG_A`, then `b` for `ACCEPTANCE_KUBECONFIG_B`. First fetch it into memory and check it is not empty: `f=/dev/shm/kc-a; (umask 077; scripts/sovereign-lifecycle.sh kubeconfig <new id> a > "$f") && test -s "$f"`. Only when that exits 0, set the secret from the file and delete it: `base64 -w0 "$f" | gh secret set ACCEPTANCE_KUBECONFIG_A --env gate -R openova-io/openova; shred -u "$f"`. Then re-run the failed jobs of the run: nothing is wiped or fired again, and the gate runs with the deployment, the wiped one, its leftover count and the pre-flight numbers the fire printed.
-5. **The weekly run** (Thursday 20:00 UTC, Friday 00:00 in Muscat) fires nothing. It reads the record of the standing deployment, the one live deployment on the mothership's list (it fails when it cannot read the list or the list names not one), and fails when a flight is due: a first-boot file (`infra/providers/`, `clusters/_template/bootstrap-kit/`, `scripts/expected-bootstrap-deps.yaml`) changed since the candidate of the standing deployment, and that deployment is seven days old or older. Then start a flight by hand.
+5. **No schedule**: no flight starts by itself, and no run fires on a timer; a flight is started by hand (item 1).
 6. The fire resets no ledger: the acceptance of a flight is the record of the job `gate`.
 7. **A release is built once, before its flight, and promoted by digest; a release exists only when the job `publish` is green.** Every refusal is `tools/guards/cmd/release-publish`. The version is `1.<yyyymmdd>.<hhmmss>` of the candidate's cut (`20261120T060000Z-4be7a11` is `1.20261120.60000`), so one candidate is one version. A staged candidate and a release carry the same release-key signature, so the signature marks no release: a release is what the release paths (`openova-io/release`, `openova-io/provider-packs`) hold under a version tag, which only a promotion after a passed verdict writes.
    - **`stage`** (after `cut`, before the flight; `packages: write`): when `ghcr.io/openova-io/release-candidates/catalyst-bom:<id>` is not there, it builds the release of the candidate's commit once (`scripts/release-tool release-build`, channel `stable`, the candidate's version), refuses a chart or image of it that does not verify with the release key (`release-key-resign list` and `verify`: `release-key-resign.yaml` has run green on `main` once after the last rotation, §2.16), and pushes into the candidates repository, apart from the releases, the provider packs, the kit and last the bill of materials under the candidate's own tag: the candidate id `<id>` of `rc/<id>` as it is (`ghcr.io/openova-io/release-candidates/catalyst-kit:20261120T060000Z-4be7a11`; provider packs at `…/release-candidates/provider-packs/<cloud>`). A candidate never gets a version tag and is never pushed into `openova-io/release` before its verdict. A candidate staged before (a `stage_exit` flight, a candidate given again, a resume, a re-run) is never built again. It records the digests of everything pushed as outputs of the run and in its summary.
@@ -186,7 +187,7 @@ The workflow makes one flight from GitHub: the checklist of §0.7, the fire of a
 
 | Rule | Held by |
 |---|---|
-| Node start-up data at most 32 KiB on each cloud; never compressed | Checked: the job `cut`, the cloud-init size gate on the candidate (`scripts/cloudinit-size-check.sh both`), before anything is wiped |
+| Node start-up data at most 32 KiB on each cloud; never compressed. Each control-plane surface is written plain and stays at most its ceiling in `tools/guards/cmd/first-boot-size/ceilings.txt`, at two regions and at six; a ceiling is lowered by whoever makes a surface smaller and raised only by a change whose body names an accepted decision record that unfreezes `first-boot-size` | Checked: the job `cut`, the cloud-init size gate on the candidate (`scripts/cloudinit-size-check.sh both`), before anything is wiped; the guard `first-boot-size` in tree-guards, and its ratchet in the frozen-paths job of every pull request |
 | Two certificates per install (one per region, one name set), five per name set in seven days | Checked before the wipe: `sovereign-lifecycle.sh certs` counts the deployments of the FQDN in the last seven days and six hours on the mothership's list. A deployment whose record was deleted there is not counted |
 | The standing environment is down only 22:00 to 06:00 Muscat time, and from Friday 00:00 to Sunday 06:00 | Checked: `rules window`, in `cut` and again just before the wipe; a wipe starts only when the next five hours fit. A resume fires into an environment that is down already and is not held to it |
 | The bastion is never touched | Checked by construction: the only destructive call is the wipe of the deployment `target` names from the mothership's list (the bastion is no deployment), and the lister never counts the bastion's address as a leftover. The workflow has no cloud credentials of its own |
@@ -556,9 +557,11 @@ If overall `CATALYST_PHASE1_WATCH_TIMEOUT` of 60m elapsed, start a fresh wizard 
 
 ### 2.9 Cilium Gateway hostNetwork — world-ingress policy
 
-Cilium's `reserved:ingress` endpoint is not covered by default-deny NotIn-namespace selector → 403 envoy on all public Sovereign hosts.
+A cluster-wide default deny with a "namespace NotIn" selector also selects Cilium's `reserved:ingress` endpoint, which has no namespace label → 403 envoy on all public Sovereign hosts.
 
-**Fix:** CCNP scoped to `reserved.ingress` allowing world / cluster / host / remote-node. PR #1482.
+**Fix:** a `CiliumClusterwideNetworkPolicy` whose `endpointSelector` has the `matchExpressions` key `reserved:ingress` (operator `Exists`), allowing world / cluster / host / remote-node. PR #1482.
+
+The other symptom, 503 "upstream connect error ... connection timeout" on the public hosts of one namespace: the policy of the backend's namespace does not admit the gateway. Its ingress rule must be `fromEntities: [ingress]`. The label form `reserved.ingress: ""` matches nothing since Cilium 1.20; the guard `tools/guards/cmd/reserved-identity-selector` refuses it.
 
 ### 2.10 ClusterMesh `regionKeyFromSpec` off-by-one
 
@@ -568,79 +571,36 @@ Cilium's `reserved:ingress` endpoint is not covered by default-deny NotIn-namesp
 
 ### 2.10a Delivering a newly published chart or image to a cut-over Sovereign (#5640)
 
-After cutover the Sovereign's local Harbor + local Gitea are the **only** sources
-that matter (step-04 pivots node containerd, step-05/06 repoint every Flux
-source). Nothing published upstream afterwards reaches it on its own — that is
-the design, not a defect. Delivery is **operator-initiated, one-shot and
-audited**, never a background pull.
+After cutover the Sovereign's local Harbor and local Gitea are the only sources
+it reconciles from. A new release reaches it through release-sync (SOV-520):
+the CronJob `flux-system/release-sync` (`clusters/_template/release-sync/cronjob.yaml`,
+bootstrap-kit slot `06c-release-sync`) copies the release into the local
+registry before it moves the local channel tag, and `PUT /api/v1/sovereign/release`
+delivers a release on request (chart README, §Release mechanism). An air-gapped
+Sovereign loads an offline bundle (§2.24).
 
-**The delivery chain has three legs, and the git leg is the head of it.** The
-Day-2 reconciler's chart and image legs enumerate their work from the local
-Gitea mirror; if that mirror is frozen (`mirrorResync.enabled: false`, the
-deliberate Principle-14 severance) they can only ever deliver artifacts for pins
-that already exist in it, and will report `ALL_PINS_PRESENT` indefinitely — every
-frozen pin genuinely *is* present. Refresh the catalog first, or the other two
-legs have nothing new to fetch.
-
-**Normal path — in-band, on chart ≥ 0.1.170.** One ConfigMap opens one window:
-
-```bash
-kubectl -n catalyst create configmap self-sovereign-cutover-daytwo-request \
-  --from-literal=requestId=$(date -u +%Y-%m-%d)-catalog-refresh \
-  --from-literal=requestedBy=ops@customer.example \
-  --from-literal=scope=CATALOG
-```
-
-Within one reconcile interval (default 300s) the loop syncs the mirror, then
-delivers the newly-pinned charts and images **in the same window**, then consumes
-the `requestId` and closes. Re-applying the same request is inert; a new window
-needs a new `requestId`.
-
-- `scope=CATALOG` — refresh the catalog pins (and deliver what they newly need).
-- `scope=ALL_MISSING` — deliver the currently-missing artifacts only. It
-  deliberately does **not** imply `CATALOG`: a catalog sync moves the pins
-  themselves and has platform-wide blast radius, so it is a separate opt-in.
-- `scope=<explicit refs>` — one or more `ghcr.io/...:tag` / `<chart>:<version>`
-  lines, capped by `request.maxRefsPerRequest` (over-size requests are refused,
-  never truncated).
-
-Audit trail and one-shot state:
+The cutover chart's day-two reconciler (`daytwoReconciler`), the mirror
+re-sync CronJob (`mirrorResync`) and `scripts/sovereign-daytwo-bootstrap.sh`
+are deleted (SOV-540): a value of either is ignored, and nothing force-pushes
+the local Gitea after cutover. The reconciler's request, delivery and missing
+ConfigMaps are not Helm objects (a sovereign-admin and the reconciler created
+them at run time), so the upgrade does not delete them: they stay on a
+Sovereign that ran it, and nothing reads them. Delete them once:
 
 ```bash
-kubectl -n catalyst get cm self-sovereign-cutover-daytwo-delivery -o jsonpath='{.data.audit\.log}'
-kubectl -n catalyst get cm self-sovereign-cutover-daytwo-missing  -o yaml   # offline-media list
+kubectl -n catalyst delete configmap self-sovereign-cutover-daytwo-request self-sovereign-cutover-daytwo-delivery self-sovereign-cutover-daytwo-missing --ignore-not-found
 ```
 
-Air-gapped Sovereigns never file a request; the missing manifest **is** their
-offline-media side-load list.
+### 2.10b The provider pack repository of the local Gitea
 
-**First delivery to a Sovereign cut over before 0.1.170 — the bootstrapping
-trap.** The catalog leg ships *inside* the cutover chart, and the chart version
-comes from the frozen mirror, so the remedy cannot pass through the gap it
-remedies. That first delivery is operator-initiated by design:
-
-```bash
-scripts/sovereign-daytwo-bootstrap.sh --kubeconfig <sovereign.yaml>            # dry run
-scripts/sovereign-daytwo-bootstrap.sh --kubeconfig <sovereign.yaml> --apply
-```
-
-It re-stamps the cutover's **own** step-01 (gitea-mirror) and step-03
-(harbor-prewarm) from the `cutover-step-*` PodSpec ConfigMaps already on the
-cluster — no new manifests, no patches, no new credential path. Flux then rolls
-the cutover HelmRelease onto the newly-mirrored pin, which carries the catalog
-leg. Needed **once per Sovereign**; after that, use the in-band request above.
-
-Step-06 strips the cutover's own ghcr auth by design, so private `openova-io`
-packages need a credential the operator owns
-(`daytwoReconciler.warm.credentialSecret`) — pointing `warm.registryHost` +
-`warm.upstreamOciPrefix` at the operator's own mirror works identically.
-
-Sovereignty note: none of this repoints a Flux source. The catalog leg writes
-*into* the local Gitea and the artifact legs write *into* the local Harbor;
-after the window closes the Sovereign still reconciles exclusively from its own
-Gitea + Harbor, satisfying Principle #11 / ADR-0002. `mode: warm` exists but is a
-standing outbound tether and is **not** the sovereignty-preserving option —
-prefer `request`.
+The CronJob `catalyst/pack-push` (`clusters/_template/release-sync/pack-push.yaml`,
+bootstrap-kit slot `06c-release-sync`) fills the local repository
+`openova/provider-pack`, from which the Workspaces of the cloud take their
+module: every ten minutes, in the writer region, before and after the cutover,
+it pushes the provider packs of the running release as the tag `v<release>` when
+that tag is absent. Each pack lies under `infra/providers/<pack>` in the tag, the
+path the module addresses of the Workspaces name. When a Workspace reports that it cannot find the tag, read
+the log of the last Job of that CronJob.
 
 ### 2.11 Per-instance verification ledger
 
@@ -945,6 +905,8 @@ A fresh install from this tree runs k3s **v1.35.10+k3s1**, the default of `k3s_v
 
 The key `K3S_VERSION` of the region's variables document (`flux-system/sovereign-variables`) keeps the release of the install, as in §2.15b; this procedure does not change it.
 
+The settings of `MutatingAdmissionPolicy` are not part of this procedure. Where the Gateways listen in the host network, the Plan `api-admission-gate` of `bp-system-upgrade-controller` writes them to `/etc/rancher/k3s/config.yaml.d/admission-policy.yaml` on every control-plane node and restarts `k3s`, one node after another. A region below 1.34 has no such API, so the Plan changes nothing there; it runs again when the pin of its image moves. Before a move to a Kubernetes version that no longer knows the feature gate, take the gate out of the boot template and this file, because an API server does not start with an unknown gate.
+
 No step goes back in place. Before the first server restarts in step 5, nothing has changed. After it, the way back is the snapshot of step 3 with the 1.34 binary and unit: on every node that moved, put `/root/k3s-v1.34` back as `/usr/local/bin/k3s` and the kept unit back in `/etc/systemd/system/`, then run `systemctl daemon-reload`; stop k3s on every server, run `k3s server --cluster-reset --cluster-reset-restore-path=<snapshot>` on the server that took it, delete `/var/lib/rancher/k3s/server/db` on the other servers and start k3s on each. Every write after the snapshot is lost. Until a CI job runs these steps, the train's upgrade proof on a Sovereign is their test.
 
 ### 2.16 Rotating the release signing key
@@ -953,6 +915,7 @@ A rotation replaces the release key pair of [`SECURITY.md`](SECURITY.md) §11.5 
 
 - `keys/release-cosign.pub`, the public half;
 - `platform/kyverno-policies/chart/files/release-cosign.pub`, the copy of the image-signature policy, once that file exists: a guard keeps it byte-equal to `keys/release-cosign.pub`;
+- `infra/providers/aws/node-image/release-cosign.pub`, the copy the node-image capture verifies the signed node content with before it bakes a machine image: its test (`tests/node_image.tftest.hcl`) keeps it byte-equal to `keys/release-cosign.pub`;
 - the line `Release key in use:` of [`SECURITY.md`](SECURITY.md) §11.5, which holds the SHA-256 of the public half;
 - the repository secrets `RELEASE_COSIGN_KEY` and `RELEASE_COSIGN_PASSWORD`.
 
@@ -960,7 +923,7 @@ A rotation replaces the release key pair of [`SECURITY.md`](SECURITY.md) §11.5 
 
 A rotation is not a work package. Its branch is `release-key-rotation/<YYYY-MM-DD>`, and its body has no line `Work-Package:`. The steps named `release-key | ...` of the job `pull-request-guards` judge it instead.
 
-1. Open the rotation pull request. It changes `keys/release-cosign.pub` to the new `cosign.pub`, the copy of the policy (once it exists) to the same bytes, and the SHA-256 of the line `Release key in use:` in [`SECURITY.md`](SECURITY.md) §11.5. When the new pair was made by the custody procedure, it also replaces the paragraph after that line: the date, and that the key has two recovery copies. Its body has this line, with the SHA-256 of the new public half:
+1. Open the rotation pull request. It changes `keys/release-cosign.pub` to the new `cosign.pub`, the copy of the policy (once it exists) and the node-image copy to the same bytes, and the SHA-256 of the line `Release key in use:` in [`SECURITY.md`](SECURITY.md) §11.5. When the new pair was made by the custody procedure, it also replaces the paragraph after that line: the date, and that the key has two recovery copies. Its body has this line, with the SHA-256 of the new public half:
    ```
    Release-Key-Rotation: sha256:<64 hex>
    ```
@@ -977,12 +940,12 @@ A rotation is not a work package. Its branch is `release-key-rotation/<YYYY-MM-D
    gh secret set RELEASE_COSIGN_PASSWORD --repo openova-io/openova
    ```
 4. Merge the rotation pull request through the merge queue. Once the copy of the policy exists, its merge commit starts `blueprint-release.yaml`: wait until that run is green.
-5. Sign again with the new key: start `.github/workflows/release-key-resign.yaml` by hand on `main`, the one start by hand the hold allows (`gh workflow run release-key-resign.yaml --ref main`; while GitHub Actions is disabled for the organization, on the repository's own runner ci-runner-1: `sh scripts/ci-runner/run-push.sh -dispatch release-key-resign.yaml`, which runs it because `scripts/ci-runner/push-run.txt` lists it, and logs under `/var/lib/ci/push/`). It builds the bill of materials of `main` with the release builder and publishes nothing; it signs every chart and image under `ghcr.io/openova-io` that the bill lists, one leg per digest, through the shared signing action, and its last job, `verify`, checks every listed digest against `keys/release-cosign.pub`. Wait until the run is green and `verify` prints `verified N of N`. When a leg fails, run the failed jobs again once (`gh run rerun <run> --failed`); a leg that fails twice the same way is not run again. If its error says the token may not write the package (`denied`, `write_package`), an owner of the organization gives this repository write access to that package (its settings, Manage Actions access), then start a new run. If a chart's leg says `has the digest ..., and the release lists ...`, the chart's tag was pushed again after the job `list` read it, which the hold forbids: stop that push, then start a new run, which lists the digest again. If the run still cannot go green, release the hold (step 6) and open an issue that names the run and the legs that failed: no release train publishes until a run on `main` is green (below).
+5. Sign again with the new key: start `.github/workflows/release-key-resign.yaml` by hand on `main`, the one start by hand the hold allows (`gh workflow run release-key-resign.yaml --ref main -f all=true`; while GitHub Actions is disabled for the organization, on the repository's own runner ci-runner-1: `sh scripts/ci-runner/run-push.sh -dispatch release-key-resign.yaml all=true`, which runs it because `scripts/ci-runner/push-run.txt` lists it, and logs under `/var/lib/ci/push/`). It builds the bill of materials of `main` with the release builder and publishes nothing; with `all=true`, which a rotation uses, it signs every chart and image under `ghcr.io/openova-io` that the bill lists, one leg per digest, through the shared signing action, and its last job, `verify`, checks every listed digest against `keys/release-cosign.pub`. Wait until the run is green and `verify` prints `verified N of N`. Without `all=true` the job `list` leaves out of the signing each digest that already carries a signature of the release key, by the check the release train makes (`cosign verify` with `keys/release-cosign.pub`; the signature, not the attestation), and names each digest it leaves out and each it signs; `verify` still checks every one. Use that default for every run that is not a rotation: the run before a first release (below), a train that refuses a digest without the signature, and a new run after one that was cut (which signs only what is still missing). An answer of the registry that the job cannot read fails it. When a leg fails, run the failed jobs again once (`gh run rerun <run> --failed`); a leg that fails twice the same way is not run again. If its error says the token may not write the package (`denied`, `write_package`), an owner of the organization gives this repository write access to that package (its settings, Manage Actions access), then start a new run. If a chart's leg says `has the digest ..., and the release lists ...`, the chart's tag was pushed again after the job `list` read it, which the hold forbids: stop that push, then start a new run, which lists the digest again. If the run still cannot go green, release the hold (step 6) and open an issue that names the run and the legs that failed: no release train publishes until a run on `main` is green (below).
 6. Release the hold.
 
 From step 3 on, never set the old secrets again. If the rotation pull request fails in the merge queue, the hold stays until a corrected rotation pull request has merged. A run of a commit older than the rotation fails at its verify step, because that commit holds the old public half. Do not run it again.
 
-`release-key-resign.yaml` has run green once on `main` after the last rotation and before the first release train that publishes. The images and charts built before the release key existed carry no signature of it, so the first release needs that run even when the key was never rotated. Until step 5 has run green, no cluster may run the image-signature policy `cosign-verified` at Deny, the local pack included (`clusters/_template/providers/local/kit/policy-values.yaml` holds it at Audit until then). A Sovereign that already holds a digest in its own registry keeps the signatures it copied with that digest, because the closure copy (plan entry SOV-230) skips a digest that is present: after a rotation, the new key's signature reaches it only with the digests it copies afterwards.
+`release-key-resign.yaml` has run green once on `main` after the last rotation and before the first release train that publishes; without a rotation, start it without `all=true`. The images and charts built before the release key existed carry no signature of it, so the first release needs that run even when the key was never rotated. Until step 5 has run green, no cluster may run the image-signature policy `cosign-verified` at Deny, the local pack included (`clusters/_template/providers/local/kit/policy-values.yaml` holds it at Audit until then). A Sovereign that already holds a digest in its own registry keeps the signatures it copied with that digest, because the closure copy (plan entry SOV-230) skips a digest that is present: after a rotation, the new key's signature reaches it only with the digests it copies afterwards.
 
 ### 2.17 Offline backup of the state key
 
@@ -1010,6 +973,46 @@ sovereign-ops restore-drill --key-backup tofu-state.backup --bucket <bucket> --e
 ```
 
 `tofu init` installs the providers the state names. Without internet access, give `--tofu-cli-config` an OpenTofu CLI configuration whose `provider_installation` points at a provider mirror. The drill writes one JSON line with `result` and `evidence` on its standard output, and it exits non-zero when the backup does not open the state, when the bucket holds no state at the key, or when the number of resources differs. Gate SOV-G09 runs the same drill: it reads `pivot.stateResources` in the primary region, takes the inputs from `RESTORE_DRILL_KEY_BACKUP`, `RESTORE_DRILL_BUCKET`, `RESTORE_DRILL_ENDPOINT` and `RESTORE_DRILL_BUCKET_CREDENTIALS` (and, when set, `RESTORE_DRILL_REGION`, `RESTORE_DRILL_STATE_KEY`, `RESTORE_DRILL_TOFU_CLI_CONFIG`, `RESTORE_DRILL_BAO`, `RESTORE_DRILL_TOFU`), and runs the binary `SOVEREIGN_OPS` names or builds one from the checkout.
+
+**Decommission a released Sovereign.** After the release the parent holds no credential of the Sovereign's state, and its wipe answers 409 `released`. The owner destroys the Sovereign with `sovereign-ops decommission`, on the custody machine and outside any cluster: the command refuses to run in a Pod. It needs `bao`, `tofu`, the key backup and a network path to the state bucket and to the cloud's API.
+
+1. While the Sovereign still runs, export the var-files of its Workspaces from namespace `catalyst-infra` into one folder that only you can read. Write the key `inputs.auto.tfvars.json` of ConfigMap `sovereign-base-inputs` as `sovereign-base-inputs.json`. Write the key `secret.auto.tfvars.json` of Secret `sovereign-base-secret-inputs`, decoded, as `sovereign-base-secret-inputs.json`. For each bootstrap unit, write the key `inputs.auto.tfvars.json` of ConfigMap `<unit>-inputs` as `<unit>-inputs.json`. The secret var-file is a credential: keep it with the key backup and delete it when the decommission is done.
+2. Delete every day-2 claim of the Sovereign in its console, and wait until its resources are gone. The command destroys only the base and the bootstrap units of the pack, and it refuses a bucket that holds the state of anything else with resources.
+3. Before this step, run `sovereign-ops restore-drill` (above) and see it open the state from the offline backup: this step deletes the claim of the Sovereign's OpenBao, which holds the key the state is sealed with. While the Sovereign still runs, release what its own controllers made in the cloud: the storage driver one disk `pvc-<uuid>` per PVC, which holds the Sovereign's data, and the cloud controller one balancer with its EIP per Service of type LoadBalancer. They are in no OpenTofu state, so the command does not destroy them and they stay in the cloud, billed; the parent's wipe drains them before its destroy for the same reason. Delete the VolumeSnapshots before the scale-down and wait until no `volumesnapshotcontents` remain, as the first line does, or the cloud snapshots stay billed. Scale `flux-system` first and the other namespaces after it, as the next two lines do, because in name order Flux restores what was scaled before it. Scale to zero every workload outside `kube-system` (the cloud controller), the storage driver's namespace (`huawei-evs-csi` or `hcloud-csi`) and `kyverno` (its webhooks answer the deletes); this stops Flux and the database and other controllers, so nothing makes a Pod or a claim again. Then set every PV to be deleted with its claim, delete the Pods that still mount a claim and the PVCs, wait until no PV is left (`no matching resources found`), delete the Gateways and the Services of type LoadBalancer, and check that the last line prints `0`:
+   ```sh
+   kubectl delete volumesnapshots.snapshot.storage.k8s.io --all -A && kubectl wait --for=delete volumesnapshotcontents --all --timeout=30m
+   kubectl -n flux-system scale deployment,statefulset --all --replicas=0
+   kubectl get ns -o name | cut -d/ -f2 | grep -v -x -e kube-system -e kyverno -e huawei-evs-csi -e hcloud-csi \
+     | xargs -I{} kubectl -n {} scale deployment,statefulset --all --replicas=0
+   kubectl get pv -o name | xargs -r -I{} kubectl patch {} -p '{"spec":{"persistentVolumeReclaimPolicy":"Delete"}}'
+   kubectl get pods -A -o json | jq -r '.items[] | select(any(.spec.volumes[]?; .persistentVolumeClaim))
+     | "-n \(.metadata.namespace) pod/\(.metadata.name)"' | xargs -r -L1 kubectl delete
+   kubectl delete pvc --all -A && kubectl wait --for=delete pv --all --timeout=30m
+   kubectl delete gateways.gateway.networking.k8s.io --all -A
+   kubectl get svc -A -o json | jq -r '.items[] | select(.spec.type == "LoadBalancer")
+     | "-n \(.metadata.namespace) svc/\(.metadata.name)"' | xargs -r -L1 kubectl delete
+   kubectl get svc -A -o json | jq '[.items[] | select(.spec.type == "LoadBalancer")] | length'
+   ```
+   A PV that stays names a disk the storage driver could not delete: delete that disk at the cloud.
+4. Pause the Workspaces, so that none of them applies again while their resources go: `kubectl -n catalyst-infra annotate workspaces.opentofu.m.upbound.io --all crossplane.io/paused=true`.
+5. The lifecycle path (`wipe` on a released Sovereign, below) comes after steps 1 to 4 as this step does, and the command destroys only what the states hold. Check out `infra/providers/<provider>` at the release the Sovereign runs, and run:
+
+```sh
+sovereign-ops decommission --key-backup tofu-state.backup --bucket <bucket> --endpoint <https://S3 endpoint> \
+  --bucket-credentials <folder with the files access-key and secret-key> --module <checkout>/infra/providers/<provider> \
+  --inputs <folder of the var-files> --confirm-fqdn <the Sovereign's FQDN> \
+  [--region <region>] [--tofu-cli-config <file>] [--bao <bin>] [--tofu <bin>]
+```
+
+The command does nothing unless `--confirm-fqdn` is the `sovereign_fqdn` of the base inputs and of the base state. It restores the backup into a scratch OpenBao, as the drill does, and lists the states under `tofu-state/` of the bucket. It refuses before the first destroy in three cases:
+
+- the bucket holds no state `sovereign-base`, or one that pulls as nothing;
+- a state with resources is neither the base nor a bootstrap unit of the pack (`catalyst-infra-<unit>`) nor the state `catalyst-infra-state-canary` of the permanent canary Workspace, or the canary's state holds anything but `terraform_data`;
+- a unit with resources has no var-file.
+
+It destroys the units in the reverse order of `spec.bootstrapUnits` of the pack's `pack.yaml`, then the base, and prints each `tofu destroy` log on its standard error. It writes one JSON line with `result` and `evidence` on its standard output. It destroys only what the states hold: a disk, balancer or EIP that the Sovereign made at run time stays in the cloud unless step 3 released it. Every resource whose `bucket` is the state bucket (the bucket and its settings) is taken out of the state (`tofu state rm`) and not destroyed. The canary's state is not destroyed either: its one `terraform_data` makes nothing in a cloud, and step 2 leaves the canary, which is no day-2 claim. The bucket holds the state of the destroy, and it stays: delete it at the cloud once nothing more is needed from it. The command exits non-zero on a refusal and on a destroy that fails. Run it again after a fix: a destroyed state holds no resources and is skipped.
+
+`scripts/sovereign-lifecycle.sh wipe <deployment id> <fqdn> <decommission flags>` does the same from the lifecycle, and only step 5: do steps 1 to 4 first. It sends the parent's wipe first. On the answer 409 `released`, it runs `sovereign-ops decommission` with the flags that follow the FQDN and `--confirm-fqdn <fqdn>` last; `SOVEREIGN_OPS` names the binary, and the default is the one on the `PATH`. It exits 5 when the decommission destroyed every state, and 6 when it refused or stopped. The parent records no wipe of a released Sovereign.
 
 ### 2.18 Restore OpenBao
 
@@ -1222,6 +1225,151 @@ Gate check SOV-G14 (`tests/acceptance/sovereign/internal/suite/check_offline_bun
 
 Limits: `bundle-make` and `bundle-load` of the check keep their `TMPDIR` on a 32Gi volume of its own and the bundle file on a 16Gi volume, so the whole closure must fit once in 16Gi; the CronJob keeps the 8Gi `/tmp` of its job template. Before the hand-over `SOVEREIGN_CONSUME` is origin, so release-sync reads no loaded release, and the local pack runs the `sovereign-ops` image main pins: the check fails there until that pin carries these subcommands (`tests/acceptance/sovereign/local-pack-expected-fail.txt`).
 
+### 2.25 Moving the name servers of an installed Sovereign to the edge balancer (NET-186)
+
+On a Huawei Sovereign each region's gateway balancer carries 53/UDP and 53/TCP listeners onto node:53 of the region's edge nodes, and the delegation names the balancer's address (module output `edge_addresses`). The module variable `dns_edge_only` is the switch. The module writes it into the kit as `POWERDNS_DNSDIST_EDGE_ONLY`, which drives `dnsdist.edgeNodesOnly` of slot 11. The parent sets it in the record of a deployment it creates (`dnsEdgeOnly`), and every apply writes the var-file from the record. The record of an installed Sovereign does not hold it, so it stays `false`: the region security group keeps 53 open and dnsdist runs on every node. Never a node port.
+
+Make before break. An installed Sovereign the parent still holds moves in this order:
+
+1. Apply the module and write the delegation again, in one call: `POST /api/v1/deployments/{id}/phases/tofu-apply/retry`. The apply keeps the switch off: the edge listeners, pools and monitors open, the region group keeps its 53 rules, and both paths answer. After the apply the parent writes the delegation again, because a completed delegation is owed again when the name-server addresses differ from the glue of its last write. The glue at the registry then shows the edge addresses.
+2. Wait the glue's TTL (300 s).
+3. Setting the switch on has no route yet. No route of the API changes a deployment's variables, and a `dns_edge_only` set by hand in the var-file is reverted by the next apply, which writes the var-file from the record. The Sovereign stays on both paths, and both answer.
+
+A handed-over Sovereign refuses the retry, so the move is not available by these steps yet; it is owed in the validation phase, with the proof of the move itself.
+
+### 2.26 A replacement mothership, provisioned and proven (SOV-920, gate check SOV-G15)
+
+The mothership is a mode, not a different kind of cluster ([ADR-0017](adr/0017-sovereign-lifecycle.md) §10): a Sovereign whose variables say `SOVEREIGN_MODE: mothership` serves the provisioning routes and can be a parent. The present mothership is replaced by a new Sovereign, called M here, made by the standard create path and proven by a child walk. The present mothership is never converted in place, and its own configuration does not change: it acts only as M's parent, as for any Sovereign it creates.
+
+1. **Create M from the present mothership.** `POST /sovereign/api/v1/deployments` on the present mothership's console, with two regions on Huawei kom4dc (§0, §9). The parent writes M's variables document from its own (`upstream.Served` in `core/controllers/pkg/upstream/upstream.go`): `SOVEREIGN_MODE` is `sovereign`, and `ORIGIN_REGISTRY_HOST` is the parent's registry. The present mothership has no variables document of its own (§2.27 step 5), so it hands over the values of `legacyOwnVariables` and `childVariables` (`products/catalyst/bootstrap/api/internal/provisioner/provisioner.go`). Read both keys in M's ConfigMap `flux-system/sovereign-variables` once M boots. They must read:
+   - `ORIGIN_REGISTRY_HOST`: `ghcr.io`, the public build registry;
+   - `ORIGIN_PROXY_ENDPOINTS_JSON`: `https://xpkg.upbound.io` for the proxy name `xpkg.upbound.io` (`legacyOriginByName`), and for each other proxy name of `legacyOwnVariables` the address the Huawei adapter gives, `projectRegistry` in `products/catalyst/bootstrap/api/internal/providers/huawei/origin_registry.go`.
+
+   Both keys name company hosts (`ghcr.io` and the Huawei address), and the cutover does not change them: its step `upstream-flip` changes three other keys of the document and leaves these two as they are (`core/cmd/sovereign-ops/internal/flip/flip.go`, and `Flipped` in `upstream.go`: `SOVEREIGN_CONSUME` becomes `local`, `REGISTRY_HOST` M's own `LOCAL_REGISTRY_HOST` and `REGISTRY_SCHEME` `https`). So they read the same after step 2; SOV-940 removes them with the functions that write them (§2.27). Any other value stops the run. A proxy name with the address of `legacyOriginRegistry`, the present mothership's registry, means the parent did not use the Huawei address.
+2. **Wait until M is Independent.** The phase key of `catalyst/self-sovereign-cutover-status` (`products/catalyst/bootstrap/api/internal/handler/cutover.go`) in M's first region reads `Independent`, and the cutover is complete: every step passed, the deny-egress hold of `egress-block-test` included.
+3. **Set mothership mode on M.** The create request cannot set it: its kit keys refuse a contract key, and `SOVEREIGN_MODE` is one. Commit `SOVEREIGN_MODE: "mothership"` into `platform/root/sovereign-variables.yaml` of the fleet folder of each of M's regions, in M's own Gitea, the source its Flux reads after the cutover. Wait until `flux-system/sovereign-variables` in each region and `GET /api/v1/sovereign/self` on M answer `mothership`. Do this before the walk: when the mode is not set, the walk sets it and afterwards puts the file back as it was, which leaves M a plain Sovereign.
+4. **Run the child walk with M as the parent.** Gate check SOV-G15 (`tests/acceptance/sovereign/internal/suite/check_child_walk.go`) runs against M through the acceptance suite (`tests/acceptance/sovereign/README.md`). The suite runs a gate check only when `ACCEPT_MANIFEST` names a file that holds the gate manifest; without it, it runs the journeys J1 to J5 and no gate check (`tests/acceptance/sovereign/cmd/sovereign-acceptance/main.go`). `ACCEPT_CONSOLE` is M's console, the suite reads M with M's kubeconfig, and `ACCEPT_CHILD_REQUEST`, which `check_child_walk.go` reads and describes, names a file with the JSON body of the create request for the child. The gate's body is `tests/acceptance/sovereign/fixtures/child-request.json`: `sovereignDomainMode` `byo` with the label `t60` and no `sovereignFQDN`, two Huawei regions with their sizes, no `cloudRegion` and no `orgEmail`. A body without `sovereignFQDN` names the child `<label>.<M's FQDN>`, inside M's own zone, as the walk fills it. M's create then asks no pool manager (only a pool request reserves its name there, `CreateDeployment` in `products/catalyst/bootstrap/api/internal/handler/deployments.go`) and needs neither the Dynadot key nor the GHCR pull token, which only a pool request takes, and the delegation finds M's own zone as the one that encloses the child (`ParentZone` in `products/catalyst/bootstrap/api/internal/provisioner/delegation.go`). Not established: that M's catalyst-api has the Secret `powerdns-api-credentials`, without which M writes no delegation, and that the child's `DNS_MODE` is `delegated`. The child lives in M's cloud account, so the walk places each region without a `cloudRegion` in the cloud region of M's region at the same place, read from M's ConfigMap `catalyst-infra/sovereign-base-inputs`. M refuses a request whose `orgEmail` is not the e-mail of the session that sends it, so the walk puts the e-mail of the owner's session into a body that names none. The suite has no option that selects one check: from the whole manifest it runs every check that is `expected-fail` or `required`, lists the run's place in `runs_in` and is implemented in the suite (`SelectChecks` in `tests/acceptance/sovereign/internal/suite/registry.go`), which is many more checks than SOV-G15 against M. So cut the manifest down to SOV-G15, and run from the root of a checkout:
+   ```sh
+   python3 scripts/acceptance-gate.py export > gates.json
+   jq '.checks |= map(select(.id == "SOV-G15"))' gates.json > sov-g15.json
+   ACCEPT_MANIFEST=sov-g15.json ACCEPT_MINT=1 ACCEPT_CHILD_REQUEST=tests/acceptance/sovereign/fixtures/child-request.json \
+     scripts/acceptance-sovereign.sh <M> --record --journeys ''
+   ```
+   `--journeys ''` runs no journey. The suite reads the cut-down manifest as it reads the whole one (`LoadManifest` checks only its schema) and selects SOV-G15 alone from it. The walk denies every company host to M's Pods with the policy `gate-sov-g15-egress`, creates the child through M's API and waits until the child is Independent. It checks from M's custody report that the child was born local, that M holds nothing of it and that M stays silent towards it. It then stops M's API while the child installs an Application, and adds a node to one of the child's node pools. It puts back what it changed on M; the child stays, for diagnosis.
+
+   Once the record is read, remove the child. M's wipe route cannot do it: the child is Independent, so its cutover has run step `parent-release`, whose release call ends M's hold on it (`platform/self-sovereign-cutover/chart/templates/07-parent-release-job.yaml`), and `POST /api/v1/deployments/{id}/wipe` answers 409 `released` for it (`refuseReleased` in `products/catalyst/bootstrap/api/internal/handler/wipe.go`). Remove it as a released Sovereign by §2.17, **Decommission a released Sovereign**, with the child's FQDN from the record. Do these while the child still runs: take the offline backup of its state key (§2.17, steps 1 and 2, then the restore drill), then steps 1 to 4 of the decommission (export the var-files, delete the day-2 claims, release the disks and balancers and scale to zero, pause the Workspaces). Each of them reads or changes the running child. Step 5, `sovereign-ops decommission`, comes after them, on the custody machine. Today step 5 refuses the bucket of every Sovereign: the state `catalyst-infra-state-canary` of the permanent canary Workspace `catalyst-infra/state-canary` (`clusters/_template/infrastructure/base/state-canary.yaml`) holds one resource and is neither the base nor a unit of the pack (`plan` in `core/cmd/sovereign-ops/internal/restore/decommission.go`). Until the command accepts that state, the child stays on the cloud account after the walk: report it.
+
+The run writes its record to `docs/ledger/acceptance/`. A run by hand is not a workflow run and names no candidate: its record shows the walk's result and never counts. The records that count come from the gate workflow `.github/workflows/foundation-gate.yaml`, dispatched with M's environment label and a candidate. `python3 scripts/acceptance-gate.py verdict --check SOV-G15` counts a record only if a workflow produced it, it names a candidate whose commit is on main and is the commit of the ref `rc/<candidate id>`, and, SOV-G15 being a `fresh` check, its provision was fresh. SOV-G15 is green on a pair of such records of one candidate from two different deployments: the older one finished before the newer one started, both say PASS for it, and no newer record says otherwise. M is proven when the walk with M as the parent is a record of that pair. The gate workflow's step that runs the suite sets `ACCEPT_CHILD_REQUEST` to the same file; a candidate older than that file has none, and its walk stops before it creates a child. Its job `live` may run 1080 minutes, the worst case of the walk included (the workflow names each part), and in parent execution the Job on the parent 1070 (`scripts/gate-parent-job.sh`). A machine hosted by GitHub ends any job after 6 hours. A run cut off inside the walk does not put back what the walk changed on M: the policy `gate-sov-g15-egress` and the mode stay in M's fleet until a commit removes them.
+
+Stop rule: a step that needs a hand change on M, such as a `kubectl` edit, a Secret set by hand or a patch outside Git, stops the run. Report it, fix it in the platform and provision M again; never carry the hand change forward. The commit of step 3 goes through Git, the system of record. Whether the mode should come with the create request instead is recorded in `docs/ledger/plan/found/SOV-920.md`.
+
+Moving the public names to M, importing the records of the existing Sovereigns into M and stopping the old mothership's API come after this section, as a separate step (§2.27).
+
+Status: SOV-G15 is `expected-fail` in `docs/ledger/gates.yaml`. Its green pair, with the walk with M as the parent in it, is owed in the validation phase.
+
+### 2.27 Child records and public names move to the replacement (SOV-930)
+
+Once §2.26 has proven M, the present mothership hands its work to M: the records of the Sovereigns it created, three public names (the console `console.openova.io`, the registry `harbor.openova.io` and the DNS interface `pdns.openova.io`) and the allocations of its pool manager. The company's mail does not move: the mail records of the zone stay as they are. The old mothership is stopped, not removed.
+
+Preconditions: the record of the §2.26 walk with M as the parent is younger than 14 days, the founder has approved a change window, and every Sovereign the present mothership created, M apart, is released by its owner or wiped (step 2). Every step is make before break: M answers for a name before the name points at it.
+
+1. List the children and probe them. Read every record the present mothership holds with `GET /sovereign/api/v1/fleet/sovereigns` on `https://console.openova.io`, signed in, page by page (at most 50 rows a page) until the rows reach its `total`. That route lists every record of the API's store, which the API loads from the volume `catalyst-api-deployments` when it starts, with no filter by owner and with the children already handed over (`collectFleetSovereigns` in `products/catalyst/bootstrap/api/internal/handler/fleet.go`). `GET /sovereign/api/v1/deployments` does not give this list: it leaves out every record marked `AdoptedAt`, the children already handed over, and shows a signed-in caller only the records they own (`ListDeployments` in `products/catalyst/bootstrap/api/internal/handler/deployments.go`). For each record, resolve `console.<sovereign FQDN>` and record the address and the HTTPS status of its console page and of its sign-in page. This before-list goes into the change record.
+2. Move the records of the released children to M. Only released children move: a released child keeps a tombstone (its id, names, owner, times and custody fields), with which M answers the wipe with 409 `released`, which leads `scripts/sovereign-lifecycle.sh wipe` to the owner's decommission, and `GET /api/v1/deployments/{id}` with `adoptedAt` and `sovereignFQDN` for the redirect from the public console (`maybeRedirectToCustomerConsole` in `products/catalyst/bootstrap/ui/src/app/router.tsx`). No OpenTofu state, credential, kubeconfig or token moves, and a copy of the store files onto M's volume stays a hand change that is not done. First finish every other child on the present mothership: its owner completes the cutover to its release, or the present mothership wipes it. Then call `POST /sovereign/api/v1/fleet/move-records` with the body `{"replacement":"<M's deployment id>"}` on the present mothership, signed in as its own sovereign-admin (realm role `catalyst-admin` or `catalyst-owner`, or tier `admin` or `owner`, the gate of the release route). The records are about every customer: any other session, the owner of a deployment included, gets the answer of a route that does not exist (`products/catalyst/bootstrap/api/internal/lifecycle/records_move.go`):
+   - a child, M apart, that is held or handed over and not wiped refuses the move with 409 `children-in-custody`, which names each such id, and nothing is sent;
+   - otherwise the present mothership signs, of each released child, only what M reads of it (its id, status, owner's e-mail, FQDN, `adoptedAt`, `releasedAt` and state serial; `MovedRecord`), M's own record and every wiped child left out, with its hand-over signer, and posts them to `https://api.<M's FQDN>/api/v1/internal/deployments/import-released`, again on a connection error or a 5xx. The caller gets the count and the ids; the bundle is never in the answer nor in a log line;
+   - M takes the bundle only in mothership mode and only when it verifies with the key M was born with, its parent's (`/etc/catalyst/handover-jwt-public/public.jwk`, never M's own signer). It refuses the whole bundle for a record that is not a tombstone, a record of its own FQDN, or another content under an id it holds, saves each tombstone and runs nothing for it; the same bundle sent again changes nothing.
+
+   Check with `GET /api/v1/fleet/sovereigns` on M and one `POST /api/v1/deployments/<an imported id>/wipe` on M, which must answer 409 `released`. A child's own copy of its record is never taken. The move needs the route on both sides: M gets it through its own Gitea and registry, the present mothership through its tree, kept outside this repository. Not established: whether the present mothership takes a new image through that tree, how many of its children are still held or handed over (children handed over before the release existed never release by themselves), and whether its hand-over key is still the one M was born with. A key rotated since then makes M refuse every bundle with 401, and only a new M repairs that.
+3. Check each name on M before it moves. For each name, `curl --resolve <name>:443:<M's gateway address>` (the address of M's balancer, never a node port) must answer from M with a certificate valid for that name. M serves none of the three names today, and no key of M's variables makes it serve them: every name M serves lies under M's own FQDN, which its create request fixes. M's console route has one host, `ingress.hosts.console.host` (`products/catalyst/chart/templates/httproute.yaml`), which the kit sets to `console.${SOVEREIGN_FQDN}` (`clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml`); each listener of M's gateways serves a name under M's FQDN or one of M's zones (`clusters/_template/sovereign-tls/cilium-gateway.yaml`, from `platform/sovereign-tls-vars/chart/templates/configmap.yaml`); M's registry is `registry.${SOVEREIGN_FQDN}` (`clusters/_template/bootstrap-kit/19-harbor.yaml`) and its DNS interface `pdns.${SOVEREIGN_FQDN}` (`clusters/_template/bootstrap-kit/11-powerdns.yaml`). Until a change makes M serve the three names the move stops here. The present mothership serves its console and API under the prefix `/sovereign` (`sovereignAPIPublicURL` in `products/catalyst/chart/values.yaml`) and M serves them at the root: every path that people and children call on the present mothership must answer on M too. Then compare what stands behind the names. The DNS interface: `GET /api/v1/servers/localhost/zones` on both holds the same zones, with the same records. The pool manager, reached inside the cluster (`POOL_DOMAIN_MANAGER_URL`): `GET /api/v1/pool/<domain>/list` answers the same on both; no route takes allocations from another pool manager (`core/pool-domain-manager/internal/handler/handler.go`). The registry: the projects `proxy-ghcr` and `proxy-dockerhub` exist on M's registry. A check that fails stops the move.
+4. Move the names. The records of the three names are kept outside this repository. Change them through Git, in one commit that names the old values, and wait for the records' TTL.
+5. Check that the console answers from M. `GET /api/v1/sovereign/self` on `https://console.openova.io` answers `mothership` with M's own `sovereignFQDN`. Only a cluster with the ConfigMap `flux-system/sovereign-variables` answers so; the old mothership has none and is a mothership only by the older marker, an API without `SOVEREIGN_FQDN` (`products/catalyst/bootstrap/api/internal/sovself/sovself.go`).
+6. Stop the old API for 14 days. Set Deployment `catalyst-api` in namespace `catalyst` to 0 replicas in the old mothership's tree, kept outside this repository, and read 0 back from the cluster. If the cluster does not show 0, that tree is not applied there: stop and report it, never a `kubectl scale` by hand. Nothing on the old mothership is deleted before the 14 days end; the volume `catalyst-api-deployments` keeps its records.
+7. Probe the children again. Read every record M now holds as in step 1, with `GET /api/v1/fleet/sovereigns` on M's console, which serves it at the root, every page, and probe each child again. The after-list must equal the before-list: the same children, with the same addresses and answers. Both go into the change record.
+
+Rollback: revert the commits of steps 4 and 6, wait for the records' TTL and probe the children again. After the 14 days SOV-940 removes what only the old mothership needed, `legacyOwnVariables` and `ORIGIN_PROXY_ENDPOINTS_JSON` among them (§2.26 step 1).
+
+Stop rule: as in §2.26, a step that needs a hand change stops the move. The missing import of a child's record and of the pool manager's allocations, and the missing way for M to serve the three names, are recorded in `docs/ledger/plan/found/SOV-930.md`.
+
+Status: the move is not available by these steps yet, because step 2 has no route and M does not serve the three names (step 3). It is owed in the validation phase, with the before-list and the after-list in the change record.
+
+### 2.28 The hand-over waits for the bring-up drivers (credential-revoke)
+
+The disk drivers and cloud controllers of every region read the cloud key from `flux-system/cloud-credentials`. Before parent-release revokes the bootstrap key, its sub-step credential-revoke takes four steps:
+
+1. It probes the own key.
+2. It records the bootstrap key at `secret/catalyst/cloud/<provider>/bootstrap`.
+3. It writes the own key into that Secret in every region.
+4. It waits until every reader of the pack (`infra/providers/<pack>/workspaces/bring-up-readers.yaml`) runs on the own key.
+
+The wait is bounded by `stepTimeouts.parentReleasePropagateSeconds` of the cutover chart. At the bound the step fails as transient. The failure names every reader still on the old key, and the bootstrap key stays valid.
+
+**The node DaemonSet of the first cloud's disk driver.** `csi-evs-node` in namespace `huawei-evs-csi` updates OnDelete. Its chart states that a replaced node Pod drops the stage mount of every volume attached to its node (`platform/huawei-evs-csi/chart/templates/node-daemonset.yaml`, the comment on `updateStrategy`). The step therefore never deletes those Pods; it names the nodes whose Pod still runs on the old key. For each named node, one at a time:
+
+1. `kubectl cordon <node>`, then `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`.
+2. Wait for the Event `NodePodReplaced` of the node roll on DaemonSet `csi-evs-node` (the chart's `csi-evs-node-roll`, README "Upgrading the node plugin").
+3. `kubectl uncordon <node>`.
+
+Then run the hand-over again: the step goes on from where it stopped and sets `release.bringUpPropagatedAt` in the cutover's status ConfigMap. In mode supplied, delete the bootstrap key in the cloud's console only after that.
+
+**The etcd snapshots.** Where the object storage signs with the cloud key, each control-plane node uploads its etcd snapshots with the key pair that first boot wrote into `/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml`. No step rewrites that file. Once the old key is deleted, the snapshots stay on the nodes' own disks and none reaches the bucket. credential-revoke and rotate-credential name the nodes in their evidence and in the key `etcdSnapshots.warning` of the cutover's status ConfigMap. In mode supplied they go on, and the message about the old key says the same. In mode minted they do not revoke the old key while a node is named. To restore the upload, on one control-plane node after the other:
+
+1. Put the key pair of `secret/catalyst/cloud/<provider>/sovereign` into `etcd-s3-access-key` and `etcd-s3-secret-key` of the file.
+2. Restart k3s on the node.
+3. Prove the upload: take a snapshot by hand on the node with `k3s etcd-snapshot save`, and see it arrive under `etcd/<region>/` in the bucket. If it does not arrive, correct the file and start again at step 2. Do not go on to step 4: the annotation clears the warning, and in mode minted it lets the old key be revoked.
+4. Only then record the node with the `kubectl annotate node` command that the warning prints. The annotation `catalyst.openova.io/etcd-snapshot-key` holds a fingerprint of the key pair, never the key.
+
+The next run that finds every node recorded clears the warning.
+
+**A refused own key.** The step stops before it writes anything when the cloud rejects the own key. When a reader with a report (the cloud controller's `kube-system/cloud-controller-status`) answers the own key with one of its refusals after the roll, the step does four things:
+
+1. It records `release.bringUpRefused`.
+2. It writes the bootstrap key back in every region.
+3. It waits until the drivers run on it.
+4. It ends with the cloud's answer.
+
+A later run with the same own key stops at once. Replace the own key at `secret/catalyst/cloud/<provider>/sovereign` with one the drivers accept, and run again. rotate-credential does the same with its old key: it records the refusal at `secret/catalyst/cloud/<provider>/sovereign-refused`. In mode supplied it refuses that key at `-next`. In mode minted it mints nothing until a person deletes the record.
+
+### 2.29 Moving OpenBao's listener to TLS (SEC-330)
+
+OpenBao listens with TLS on 8202 (`listener-tls.hcl` in the seal-config ConfigMap); the certificate is `openbao/openbao-listener-tls`, issued by ClusterIssuer `openbao-listener-ca`. The leaf names the Service, the per-pod names under `openbao-internal` (the HA api address `https://$(HOSTNAME).openbao-internal:8202`) and `127.0.0.1`. A client finds the CA in its own namespace in one of two places:
+
+- a store client of the libraries (SecretStore, VaultDynamicSecret) trusts `ca.crt` of the ConfigMap `openbao-listener-trust` the library renders in that namespace, a reflector mirror of `openbao/openbao-listener-ca` (the source allows mirrors in any namespace, so the namespace needs no entry in `listenerTLS.reflectTo`). No client namespace holds a certificate of the listener CA: the admission policy `openbao-listener-issuer-scope` of bp-openbao refuses a Certificate or CertificateRequest of ClusterIssuer `openbao-listener-ca` outside namespace `openbao`;
+- every other client (the kit's raw manifests, the OpenTofu provider through `VAULT_CACERT`/`BAO_CACERT`, and the Go clients through `--openbao-addr` and `--openbao-ca-file`, default `/etc/openbao-listener-ca/ca.crt`) mounts the ConfigMap `openbao-listener-ca`, key `ca.crt`. The CronJob `openbao-listener-ca` of bp-openbao (`sovereign-ops listener-ca`) writes it from `ca.crt` of `openbao/openbao-listener-tls`, and the reflector copies it to the namespaces listed in `listenerTLS.reflectTo`. With peer regions (`peerTrust`), the same Job writes `openbao-listener-peer-ca` from each peer's issuer at `https://bao-<peer>.<pki.domain>/v1/pki/issuer/openbao-listener/pem`, fetched with the system roots.
+
+The chart issues this certificate itself, in this order (`templates/listener-tls.yaml`): the self-signed Issuer `openbao-listener-selfsigned` in namespace `cert-manager` signs the CA Certificate `openbao-listener-ca` there, the ClusterIssuer `openbao-listener-ca` signs from that CA, and it signs the leaf `openbao/openbao-listener-tls`. So the store needs only cert-manager before it, its CRDs and its controller, which slot 08 takes from `bp-cert-manager` through `dependsOn`; no issuer of `bp-cert-manager-issuers` takes part. The leaf is needed in every stage, the kit's default `both-clients-plain` included, because 8202 always serves TLS: the server pods, the Deployments `openbao-config` and `openbao-sso-configure`, the PKI bootstrap Job and the CronJob `openbao-listener-ca` mount it, not optional, and wait in ContainerCreating until cert-manager has issued it. A cluster without cert-manager refuses the release (no kind `Certificate` in `cert-manager.io/v1`).
+
+One kit variable, `OPENBAO_LISTENER_STAGE`, chooses what the server serves and what the clients dial:
+
+| Value | Server listens | Clients dial |
+|---|---|---|
+| `both-clients-plain` (the kit's default) | 8202 and plain 8200 | `http://<service>:8200` |
+| `both-clients-tls` | 8202 and plain 8200 | `https://<service>:8202` |
+| `tls` (a chart's default when its value is unset) | 8202 only | `https://<service>:8202` |
+
+Any other value fails the render. The StatefulSet rolls `OnDelete`: a new listener stanza takes effect only after its pod is deleted. The chart's function test (`helm test bp-openbao`) checks that every server pod serves what the stage's clients dial and names each pod not yet deleted since the stage moved.
+
+No client holds an address of its own. A chart derives it from the stage in its `listenerAddress` helper. The raw manifests of `clusters/_template/infrastructure` have no template, so bp-openbao derives the address for them (`templates/client-vars.yaml`) and writes it to the ConfigMap `flux-system/openbao-client-vars` as `OPENBAO_CLIENT_ADDRESS`. No value of that ConfigMap may be empty at any stage: Flux applies an empty variable as null, and the API server then refuses the whole Kustomization. The Kustomizations `infrastructure-providers` and `infrastructure-config` substitute from it. They read it as not optional: until bp-openbao has written it, they wait and apply nothing. The two stores name the CA through `caProvider`, the credential rotation through `--openbao-ca-file`. The engine pod of provider-opentofu carries `VAULT_ADDR`, `VAULT_CACERT` and `BAO_CACERT`, which the vault provider of the day-2 modules and the key provider of the state read; the modules name no address. The two CA variables name the mounted file `/etc/openbao-listener-ca/ca.crt` at every stage.
+
+The kit installs the chart versions it pins, and those pins are release-owned. A chart published before this listener (bp-openbao up to 1.2.126) needs a plain value in the kit, and the register in `tools/guards/cmd/openbao-plain-address/register.go` holds each such value (slot, value, pinned version, reason, end). The register is empty: the pins moved past that chart. The guard fails an entry whose slot pins a version past the entry's, an entry that matches nothing, and a default stage past `both-clients-plain` while an entry lives. The release moves the walk in this order; steps 1 and 2 are done, steps 3 to 6 are open:
+
+1. done: publish the charts;
+2. done: the pins move, bp-openbao first or with the others, because a store of a chart of the tree trusts `openbao-listener-ca` through `caProvider`, which only bp-openbao of the tree publishes; the register empties here, and the raw manifests it named follow the stage. bp-openbao 1.2.128 does not write `openbao-client-vars` yet: the first release cut after this change publishes the chart that does, together with its pin and these manifests. A kit taken from the tree before that cut leaves the two infrastructure Kustomizations waiting for the ConfigMap;
+3. default to the second stage (`both-clients-tls`);
+4. every client verified (the function test, and the guard's `-render` of the kit at that stage);
+5. default to `tls`;
+6. the plain values and the plain port leave the kit: the roll stages, their branches in the listener helpers, and the 8200 listener.
+
+A Sovereign installed before SEC-330 walks:
+
+1. Keep `OPENBAO_LISTENER_STAGE` unset or `both-clients-plain`; wait until the kit's releases are Ready. The releases that carry the stage dial 8200. The CSI provider of bp-openbao dials 8202 at every stage, so on a Sovereign whose server still serves 8200 alone (the server rolls `OnDelete`), delete the server Pods first and let them come back with both listeners before any client rolls.
+2. Delete the server pods one at a time: `kubectl -n openbao delete pod openbao-0`; wait for Ready before the next. Run the function test.
+3. Set `both-clients-tls`; wait until the releases are Ready and the client Jobs and pods have rolled. Run the function test.
+4. Set `tls`, wait for Ready, then delete the server pods again as in step 2 and run the function test.
+
+Do not leave `both-clients-plain` while a client remains that cannot load the CA: before step 3 check that `openbao-listener-ca` exists in every namespace of `listenerTLS.reflectTo` (`kubectl get configmap -A --field-selector metadata.name=openbao-listener-ca`). The guard `openbao-plain-address` holds the charts, the Go clients and the render of the kit at zero plain addresses outside the register and zero skip-verify settings. The in-pod CLI keeps the subchart's `BAO_ADDR=https://127.0.0.1:8200` and `BAO_CACERT=/openbao/userconfig/openbao-listener-tls/ca.crt`: in stage `tls` a loopback TLS listener serves that address, so `bao <command>` works as given; in the two roll stages 8200 is the plain listener and a shell in the pod passes `-address=https://127.0.0.1:8202`.
+
+With one replica each pod delete is an outage of the store. Its length was not measured; the configured bounds are a 5 s preStop sleep inside a 10 s termination grace, then the pod's start, auto-unseal, and readiness (first probe after 5 s, every 5 s). Do the deletes in the maintenance window.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
@@ -1314,7 +1462,7 @@ spec:
   manifests:
     source:
       kind: HelmChart
-      ref: oci://ghcr.io/openova-io/bp-wordpress:1.3.0
+      ref: openova-catalog   # the NAME of a HelmRepository; omit for the catalog's own
   upgrades:
     from: [ 1.2.x, 1.1.x ]
     blocks: [ 1.0.x ]
@@ -1332,6 +1480,22 @@ spec:
 
 The console form is generated from `configSchema` — never hand-written. JSON Schema features supported: `type`, `format`, `default`, `enum`, `minimum`, `maximum`, `oneOf`/`anyOf`, `dependencies`, and `x-catalyst-ui-hint` for non-trivial widgets (`password`, `domain-picker`, `application-ref`).
 
+### 3.4a A chart that renders a CNPG Cluster: `databaseClusters`
+
+The application-controller fences the releases of one Organization from each other. A release reaches only the databases it owns, and CNPG labels a database pod with the Cluster name, not with the release. So the Blueprint states how its chart names its Clusters, in `spec.manifests.databaseClusters`:
+
+```yaml
+manifests:
+  chart: bp-postgres
+  databaseClusters:
+    value: instance.name          # the chart value that names the Cluster
+    default: postgres             # the name when that value is empty
+    suffixes: ["", "-replica"]    # one Cluster per ending
+    truncate: 63                  # the chart cuts a name with an ending here
+```
+
+A chart that builds the name with its fullname helper states `fullname: { name: <chart name>, overridable: <true when it takes fullnameOverride> }`. A chart that names the Cluster after the Application states `applicationSuffix`; one that names a Cluster per region states `regionNames`, the path of its map region to name. The CRD describes every field. A test fails when a chart of this repository renders a Cluster and its Blueprint has no declaration, or the other way round. A Blueprint without the declaration is fenced by what the cluster shows: its Clusters are read live, so the first start of its pods waits for that read.
+
 ### 3.5 Dependencies
 
 Hard, conditional, and reference dependencies all supported. Catalyst installs hard deps automatically; conditional deps are skipped if the predicate is false; reference deps resolve to a sibling Application in the same Environment.
@@ -1344,9 +1508,11 @@ Hard, conditional, and reference dependencies all supported. Catalyst installs h
 
 | `manifests.source.kind` | When to use |
 |---|---|
-| `HelmChart` | Most third-party apps with existing Helm charts |
-| `Kustomize` | Small custom apps; full patch control |
-| `OAM` | (Future, not yet supported) |
+| `HelmChart` | Most third-party apps with existing Helm charts; the release reads a Flux `HelmRepository` |
+| `Kustomize` | Small custom apps; full patch control; the release reads a Flux `GitRepository` |
+| `OAM` | (Future, not yet supported: the application controller refuses it) |
+
+`manifests.source.ref` is the **name** of that Flux object in the source namespace (`flux-system`), not a chart address: a card with its own chart repository names its `HelmRepository` there, and a card without `ref` uses the catalog's own, `openova-catalog`. The object must exist on the cluster; a card does not create it. The chart's name is `manifests.chart` and its version is `spec.version`. The Flux word `HelmRepository` is not a value of `manifests.source.kind`: the CRD refuses it.
 
 ### 3.8 Umbrella shape (HARD contract — CI-enforced)
 
@@ -1626,6 +1792,8 @@ What each test asserts:
 | `bp-postgres` | Logged in as the owner of the first entry of `databases[]`, it creates a table, inserts a row, reads it back and drops the table. It passes with the reason `no databases declared` when the list is empty. On a replica side, which holds no role Secret, `pg_isready` must report that the region's Cluster accepts connections. A server in recovery passes after the login. |
 | `bp-valkey` | `SET`, `GET` and `DEL` of a random key on the address consumers dial return the value written. |
 | `bp-seaweedfs` | Through the S3 endpoint it creates a scratch bucket, puts, gets and deletes one object, and deletes the bucket. It renders only when the chart renders its S3 Secret with authentication on. |
+| `bp-model-gateway` | The meter's `/readyz` answers 200 (it has listed the Organization objects) and the gateway answers a chat request without a credential with 401. It renders only where the gateway runs, the primary region. |
+| `bp-axon` | The model port lists every name of `axon.modelMap`, and a small file kept through it comes back byte for byte and is deleted. It asks no model, so it passes before a login is stored. It renders only where Axon runs, the primary region. |
 | `bp-nats-jetstream` | A scratch stream acknowledges one published message, a pull consumer reads it back, and the stream is deleted. |
 
 ---
@@ -3381,6 +3549,115 @@ Then the same command without `-dry-run`. Exit status 0 is done, 1 a failure (ru
 **Check**, at any time, read only: `go run ./cmd/check-live-trust-root [-node-exec "ssh -l root" -node-exec-quote] <kubeconfig> [context ...]` checks the current context, or each context named, and exits 1 while one is not migrated.
 
 **Rollback**: before step 5, restore nothing (the old trust root still holds). After it, restore the OpenBao raft snapshot and the etcd snapshot of step 1 from the work directory; keep the work directory until both regions pass the check. The etcd snapshot (in the work directory and in the snapshot folder of the first server) holds the old unseal key in plain text, and `<region>-old-server-token` is the value an etcd restore needs: delete both once the cluster is accepted. `<region>-recovery-keys.json` stays in the work directory: it is the only copy of the new recovery key.
+
+---
+
+## §15 — Virtual-machine migration
+
+### What it does and what is not proven
+
+Target, not built. The optional Blueprint `bp-vm-migration` ([ADR-0032](adr/0032-vm-migration-is-a-platform-product.md), code in [`products/vm-migration/`](../products/vm-migration/)) is to move existing virtual machines from a vSphere source to cloud servers of the Sovereign. This section describes the path that the code follows, for the sovereign-admin who runs it. It is not a report of a move that took place.
+
+No migration is proven until the gate checks MIG-G04, MIG-G05 and MIG-G06 are required.
+
+**Read the last part first.** No machine can be copied from vSphere with the worker as it is built today, so a real migration stops at the first copy.
+
+**The six Kinds**, all of the API group `migration.openova.io/v1alpha1`, all in the namespace `vm-migration-system`:
+
+| Kind | What it says | Where the sovereign-admin sets it |
+|---|---|---|
+| `SourceProvider` | where the machines are now and how to log in | **Migration → Sources** |
+| `NetworkMap` | which source network becomes which subnet | API only, no page |
+| `StorageMap` | which datastore becomes which storage class | API only, no page |
+| `MigrationPlan` | which machines move, to where, cold or warm | **Migration → Plans** |
+| `MigrationWave` | a time window and an order for several migrations | API only, no page |
+| `Migration` | one run of a plan for some or all of its machines | started by the API only; followed and steered on **Migration → Migrations** |
+
+**How a change is made.** Each change on a page or through the API is a commit in the fleet repository at `clusters/<sovereign-fqdn>/intent/migration/<plural>/<name>.yaml`, and Flux applies it. The API answers `202`: the change is committed, not yet in force. Nobody changes these objects in the cluster by hand. The pages and the API are open to the sovereign-admin only. While the Blueprint is not installed the API answers `404` with `migration-not-installed`. The Blueprint does not put an entry in the left menu by default; the pages are at `/migration/sources`, `/migration/plans` and `/migration/migrations` of the Sovereign console.
+
+### What must be there before
+
+1. **The landing switch.** The chart value `landing.enabled` is `false` by default, and then each plan carries the critical concern `RouteNotOffered`. It is switched on in the provider values of the Sovereign (`provider-values-vm-migration`), not in the chart. A rehearsal also needs `landing.rehearsalSubnetId`.
+2. **The disk library of the vendor.** Its licence does not allow it in a public image. The sovereign-admin puts it as a private image in the registry of the Sovereign and names it by digest in `spec.diskLibrary.image`.
+3. **The source.** On **Sources**, **New source** creates a `SourceProvider` of type `vsphere`: address of the server (`url`), SHA-1 thumbprint of its certificate (`thumbprint`), the disk library image, and the address ranges of the server **and of each hypervisor host** (`networkCIDRs`; the workers reach nothing else at the source). `limits.connectionsPerHost` (default 2) and `limits.machinesInFlight` (default 4) protect the source from too much load.
+4. **The login.** After **Save** the dialog **Login of** the source asks for epoch, user name and password. They go to the secrets area (OpenBao), never into the fleet repository. To replace the login, store it under a higher epoch; an epoch that exists is refused. The source is usable when `Ready` is true; if not, the reason names the cause, for example `LoginFailed`, `ThumbprintMismatch`, `LibraryImageMissing` or `Unreachable`.
+5. **The target Environment.** The Organization, its subnet in the writer region and the storage classes exist before the plan. The plan names the Organization (`spec.target.organization`), region and zone; it has no field for the Environment.
+6. **The maps.** `PUT /api/v1/migration/network-maps/<name>` gives each source network a destination of type `subnet` with `subnetId` and `cidr`. `PUT /api/v1/migration/storage-maps/<name>` gives each datastore a `storageClass`. Check the `cidr` against the cloud yourself: the controller does not ask the cloud, and a wrong value shows only at the landing, as `PortFailed`.
+
+**A subnet that moves whole, in one window, needs no network extension.** Each machine keeps its address, and the way to the subnet changes once, when the last machine has landed. Plan for this. The extension between two sites is needed only while a subnet is split over both; ADR-0032 names it as an optional capability and it has no code.
+
+### Plan and pre-checks
+
+1. On **Plans**, choose **New plan**: source, the two maps, type, target region, zone and Organization, and the machines found with **Search**. Each machine gets a `flavor`. Machines that must move together get the same `group`.
+2. Set `shutdownGraceSeconds` (default 300) to the time the slowest guest needs to shut down.
+3. Set the `probes` of each machine to the ports that prove its Application answers. Without them the check uses only 22 for Linux and 3389 for Windows.
+4. Add hooks where an Application must be stopped or started in order: `PreCutover` hooks run before the source is touched, `PostCutover` hooks after the landed machine answered. The image of a hook is named by digest.
+5. Open the plan and read the concerns of each machine. A plan is `Ready` only without a critical concern.
+
+| Weight | Concerns | What to do |
+|---|---|---|
+| Critical | `NotFound`, `NameMismatch`, `RegionNotSupported`, `RouteNotOffered`, `HookImageNotLocal`, `UnmappedNetwork`, `UnmappedDatastore`, `AddressUnknown`, `AddressOutsideSubnet` | correct the plan, a map or the installation |
+| Critical | `HardwareVersionTooOld`, `FirmwareUnsupported`, `GuestUnsupported`, `PhysicalRawDevice`, `SharedDisk`, `IndependentDisk`, `TooManyDisks`, `MultipleNics` | change the machine at the source, or leave it out of the plan |
+| Warning | `SnapshotsPresent`, `ToolsNotRunning`, `EncryptedDiskSuspected`, `MultipleAddresses` | read each one and decide before the start |
+| Information | `ChangeTrackingOff`, `HardwareAddressChanges`, `ClusterMemberSuspected`, `DatabaseSuspected` | tell the owner of the Application |
+
+### A wave, cold or warm
+
+**Cold or warm.** `spec.type` of the plan decides. `cold`: the disks are copied once, from the machine that is switched off, so the downtime includes the whole copy. `warm`: the disks are copied while the machine runs, then only the changes, every `warm.precopyIntervalMinutes` (default 60); the downtime includes only the last changes, the conversion and the start.
+
+1. **Rehearse.** Start a `Migration` with `"rehearsal": true`. The machine lands in the rehearsal subnet, the source is left running, and the landed copy is removed again by itself. A rehearsal takes no cutover time and is never accepted.
+2. **Make the wave**, if several migrations share a window: `PUT /api/v1/migration/waves/<name>` with `window.notBefore`, `window.notAfter`, `maxInFlight` (machines in cutover at one time, default 5) and `order` (names of migrations; one that is not named goes last). A group larger than `maxInFlight` goes alone.
+3. **Start the migration**: `POST /api/v1/migration/plans/<plan>/migrations` with `name`, and if wanted `vms` (some machines of the plan), `cutover` and `wave`. A plan that is not ready is refused with `plan-not-ready`. The plan and the machines of a migration cannot be changed after the start.
+4. **Follow it** on **Migrations**. A warm machine goes from `Pending` to `InitialCopy` and `Syncing`; a cold one goes straight to `AwaitingCutover` and is copied in its cutover. The page shows the copy cycles, the newest one and the bytes copied. A machine that stays `Pending` with `MachineBusy` waits for another migration that holds it. The condition `SyncLagging` says that the newest good copy is older than `warm.lagAlarmFactor` intervals: do not cut over before it clears.
+
+**Cancel machines** takes a machine out before its cutover: its copies on the target are removed and the source keeps running. Look for the event that names a snapshot left behind, and remove that snapshot in vSphere.
+
+### The cutover and its check
+
+1. **Set the time** with **Schedule cutover** (UTC). A time in the past starts the cutover as soon as the change is applied. In a wave both must be true: the time of the migration is reached and the window is open. After `notAfter` no new cutover begins and the wave shows `WindowMissed`; a new window lets it begin again.
+2. **What then happens**, for the machines of one group together: the `PreCutover` hooks (`onFailure: Abort` stops the group before the source is touched), `Fencing` (the source is shut down and its network cards are disconnected), `FinalSync` (the last changes are read from the machine that is off), `Converting`, `Landing` (the server is made with the address of the source) and `Validating` (the landed address must answer on a probe port). One machine that is still copying, or has failed, holds its whole group.
+3. **Check it yourself** when the phase is `Landed`. The page shows the downtime, from the moment the source was switched off to the first answer of the probe. An answer on a port is not proof that the Application works: sign in to it, read and write a record, and look at its connections to other machines. Read the result of the `PostCutover` hooks too; a hook that failed is recorded and does not undo the landing.
+4. **For a whole subnet**, change the way to it only when `status.readyForGatewayMove` of the wave is true. No code makes that change, and none refuses it when it comes too early.
+
+From `Landed` until the migration is ended, the console refuses machine actions on the landed server.
+
+### The way back
+
+**By itself.** If a machine fails during its cutover, the machines of its group that are in cutover or `Landed` go back too. **By request.** **Roll back** on the page of the migration, with a reason, is open while the condition `RollbackOpen` is true and ends with **Accept**. Data written on the target since the cutover is lost.
+
+The order is fixed: the target is stopped (`StoppingTarget`), the source gets its network cards back and is started (`UnfencingSource`), it must answer (`Probing`), and only then the target is destroyed (`DestroyDecided`, `Destroying`, `RolledBack`). If the source does not answer, the controller fences it again and starts the target again (`Undoing-RefencingSource`, `Undoing-StartingTarget`), and the rollback ends as `RollbackFailed` with the target in service.
+
+**The states in which a person must act:**
+
+- **`NeedsAPerson`**: the source could not be started or did not answer, and it could not be fenced again either. The controller does not know whether the source is on, so it leaves the target stopped: two machines with one address must never run. It tries to fence the source again every 10 minutes, but do not wait for that.
+  1. On the vSphere host itself, look at the power state of the source, at its network cards (a fenced machine has all of them disconnected) and at whether it answers on its address.
+  2. Bring it to one clear state: off, or on and answering.
+  3. Commit the answer in the file of the `Migration` in the fleet repository, under `spec.resolve.<machine>`: `choice` is `source-is-off` or `source-is-on`, and `ask` is the value of `status.vms[].rollback.ask.id` of that machine. No page and no API route does this.
+  4. The controller checks the answer. `source-is-off` is taken only when the source does not answer and vSphere reads it as off; then the target runs again and the rollback ends as `RollbackFailed`. `source-is-on` is taken only when the source answers; then the target is destroyed and the rollback ends as `RolledBack`.
+  5. A refused answer stands in `status.vms[].rollback.refused`, with the event `ResolveRefused`. Remove the entry, wait until `refused` is empty, correct the state and answer again.
+- **`RollbackFailed`**: the target runs again, and the migration has ended as `Failed`. The source is fenced only when the controller fenced it again. After the answer `source-is-off` it is only switched off, and its network cards may be connected: disconnect them in vSphere before you start it to find out why it did not come back.
+- **`Failed`**: read the `error` of the machine. `PortFailed`, `DuplicateAddress` and `AddressNotPreserved` point to the subnet or the network map, `LandingFailed` to the making of the server.
+
+### The end and the clean-up of the source
+
+1. Leave the migration at `Landed` until the owner of the Application agrees and a backup of the landed server exists. Until then the way back is open.
+2. Choose **Accept**. It counts only when each machine that was not canceled is `Landed`; the migration then goes to `Accepted`. The server and its disks stay, and the way back is closed.
+3. **The source is not deleted.** Accept does nothing to it: it stays in vSphere, switched off, with its network cards disconnected. Keep it as long as the Organization wants, make sure that nobody connects and starts it, then remove it in vSphere by hand.
+4. End the account that the migration used in vSphere. The plan, its maps and the `SourceProvider` stay: an object that another one names is refused with `in-use`, and a `Migration` that has run keeps naming its plan.
+
+### What has no code or no measured run
+
+**No code:**
+
+- **The copy from vSphere.** The worker `vmcopy` is built without the reader for vSphere disks. Each copy ends with `LibraryLoadFailed`; for a machine that is running this comes after the snapshot was taken.
+- **A source of type `image`.** Its machines are not described, so neither its maps nor its plan become `Ready`.
+- **Pages.** None creates a `NetworkMap`, a `StorageMap` or a `MigrationWave`, none starts a `Migration`, and none shows or answers `NeedsAPerson`. The answer has no API route either.
+- **The network extension.** A map destination of type `extension` stays at `ExtensionNotReady`.
+- **The landing on a cloud.** Only the provider values of the local pack switch it on; no cloud pack ships such values.
+- **Other target routes.** `cloud-server` is the only one; a landing on KubeVirt (MIG-G11) is not built.
+- **After the end.** The landed server is not taken over into the machines that the Sovereign manages (MIG-G08), nothing removes the source, and no route deletes a `Migration`, so its plan, maps and source object cannot be deleted through the API.
+
+**No measured run**, from [`docs/ledger/gates.yaml`](ledger/gates.yaml): MIG-G01, MIG-G02, MIG-G09 and MIG-G10 have a test and are `expected-fail`; MIG-G03 to MIG-G08 and MIG-G11 are `not-built`. No copy speed, no downtime and no rollback time has been measured, so promise none to an Organization.
 
 ---
 

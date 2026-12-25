@@ -250,7 +250,7 @@ spec:
       #   HelmRepository URLs to oci://harbor.<sov-fqdn>/openova-io,
       #   source-controller hits a 401 on every pull because the
       #   ghcr-pull Secret only carries auth for ghcr.io and
-      #   harbor.openova.io (cloud-init writes those two; harbor.<sov
+      #   the origin registry (cloud-init writes those two; harbor.<sov
       #   -fqdn> is a per-Sovereign coordinate that doesn't exist at
       #   bake time). Manually fixed on omantel 2026-05-10 (session
       #   5c468708) — bp-guacamole / bp-netbird all
@@ -369,7 +369,7 @@ spec:
       #
       # 0.1.35 (TBD-V24 MISS-2, issue #2034, 2026-05-20): step-06
       # Phase-0 now STRIPS mothership-side auth entries (ghcr.io,
-      # harbor.openova.io) from the `ghcr-pull` Secret AFTER merging
+      # the origin registry) from the `ghcr-pull` Secret AFTER merging
       # the local Harbor entry — credential-hygiene close on the
       # Pillar-5 Sovereign-independence claim per CLAUDE.md §3 #11.
       # Strip list lives in .Values.harbor.mothershipAuthsToStrip;
@@ -379,16 +379,16 @@ spec:
       # 0.1.36 (TBD-V24 MISS-1, issue #2034, 2026-05-20): NEW step 10
       # (vcluster-registry-pivot) — pivots the three bp-*-vcluster
       # HelmReleases' `image.repository` from
-      # `harbor.openova.io/proxy-ghcr/loft-sh/vcluster` to
+      # `<origin-registry>/proxy-ghcr/loft-sh/vcluster` to
       # `harbor.<SOVEREIGN_FQDN>/proxy-ghcr/loft-sh/vcluster` so
       # the plane vCluster control-plane Pods pull from the
       # Sovereign-local Harbor mirror post-cutover. Without this step
       # the chart's own comment promise at
       # the plane vCluster chart's values.yaml was unmet
-      # — vCluster Pods kept pulling from `harbor.openova.io`, a direct
-      # violation of Principle #11 (no tether to harbor.openova.io
+      # — vCluster Pods kept pulling from the origin registry, a direct
+      # violation of Principle #11 (no tether to the origin registry
       # after handover). Step 04 (containerd registries.yaml pivot)
-      # does NOT catch it because `harbor.openova.io` is a literal
+      # does NOT catch it because the origin registry's host is a literal
       # endpoint, not an upstream — registries.yaml.v2 only mirrors
       # the 7 canonical upstreams. RBAC also gains
       # helm.toolkit.fluxcd.io.helmreleases [update,patch] (closes a
@@ -440,25 +440,25 @@ spec:
       # still at ghcr.io → cutoverComplete=false. The 5-min force-push
       # loop made G62 "Gitea persist" a no-op architecturally.
       # 0.1.50 (#2951 / #2940 ATTACK#9): Step 10 also pivots the
-      # bp-sso-bridge HR image.repository host harbor.openova.io →
+      # bp-sso-bridge HR image.repository host of the origin registry →
       # harbor.<SOVEREIGN_FQDN> (residual chart-default tether).
       # 0.1.51 (#2951 / #2940 ATTACK#9): Step 10 Phase-1c asserts all
-      # four image HRs (3 vClusters + sso-bridge) are off harbor.openova.io
+      # four image HRs (3 vClusters + sso-bridge) are off the origin registry
       # post-pivot; Job exits 1 on any residual mothership-Harbor tether.
       # 0.1.54 (#3052): auto-trigger Job handles catalyst-api's new HTTP
       # 425 handover-completion gate — the cutover no longer half-pivots
       # the registry at bootstrap on a fresh, un-handed-over prov.
       # 0.1.57 (#3379): chart default egressTest.enforceCIDRBlock now
-      # true (validated on hw136 walk). The explicit overlay below stays
+      # true (validated on a test Sovereign's walk). The explicit overlay below stays
       # for clarity but is redundant-but-harmless — both agree.
       # 0.1.58 (#3526 Refs #3379): Step-08 (egress-block-test) now
       # force-reconciles the GitRepository + bootstrap-kit Kustomization
       # and BOUNDED-POLLS (~5 min) the HelmRepository pivot to convergence
       # BEFORE asserting failure — robust to Step-06's async git-push
-      # window that fail-fast-FAILED the cutover at Step-08 on the hw136
+      # window that fail-fast-FAILED the cutover at Step-08 on the same test Sovereign's
       # walk (59 HRs caught mid Flux-revert). RBAC gains kustomizations
       # {update,patch}; egressBlockTestSeconds 900 → 1200 for poll headroom.
-      # 0.1.59 (#3379, hw138 keystone catch): Step-03 harbor-prewarm skopeo
+      # 0.1.59 (#3379, keystone catch on a test Sovereign): Step-03 harbor-prewarm skopeo
       # native-push was a SILENT NO-OP (skopeo level=fatal missing
       # /etc/containers/policy.json + `skopeo … | sed` masked the exit code)
       # → local Harbor openova-io stayed EMPTY → post-cutover catalyst-api
@@ -469,9 +469,9 @@ spec:
       # catalyst-gitea-token PAT) into GitRepository/openova BEFORE flipping
       # the URL to the local Gitea — without it, REQUIRE_SIGNIN_VIEW=true
       # 401'd every post-pivot clone, Step-06's rewrites never reconciled,
-      # and Step-08's pivot-wait never converged (hw138 keystone catch).
+      # and Step-08's pivot-wait never converged (the same keystone catch on a test Sovereign).
       # RBAC gains secrets:create. (0.1.59 = PR #3535 Defect-A skopeo fix.)
-      # 0.1.61 (#3379 + #3526, hw139 step-03 wedge): Step-03 harbor-prewarm
+      # 0.1.61 (#3379 + #3526, step-03 wedge on a test Sovereign): Step-03 harbor-prewarm
       # DeadlineExceeded — ~29 serial private-image skopeo copies over
       # throttled egress blew 1800s with only 6/29 pushed. Fix: parallelize
       # Phase-A (PREWARM_PARALLELISM=6 concurrent copies + --retry-times 3)
@@ -479,8 +479,8 @@ spec:
       # makes the Job/watch deadline honor THIS per-step value (was capped at
       # the global 15m) AND re-runs a DeadlineExceeded step instead of
       # wedging on it (transient-failure delete+re-run). No step-count change.
-      # 0.1.62 (#3379, hw139 step-08 + step-10 catches): cutover reached 9/11
-      # on hw139 (registry + git tethers pivoted) then stalled on two residual
+      # 0.1.62 (#3379, step-08 + step-10 catches on a test Sovereign): cutover reached 9/11
+      # on that test Sovereign (registry + git tethers pivoted) then stalled on two residual
       # catches now fixed at source. (5) Step-08 deny-egress CCNP never APPLIED
       # — readOnlyRootFilesystem:true blocked the `>/tmp/egress-deny.yaml`
       # write so the cutover-egress-block CCNP was never created + the 600s
@@ -488,16 +488,16 @@ spec:
       # demands); FIX writes the manifest to a writable /work emptyDir so it is
       # genuinely applied. (6) Step-10 vcluster-registry-pivot residual FATAL —
       # its Phase-1c self-check found the un-pivoted spec.values.global.
-      # registryMirror: harbor.openova.io in 4 HRs (the plane vcluster HRs +
+      # registryMirror set to the origin registry in 4 HRs (the plane vcluster HRs +
       # sso-bridge) → BackoffLimitExceeded; FIX adds Phase-1d (live-patch
       # registryMirror host → harbor.<fqdn>) + Phase-2c (persist to the 4 Gitea
       # overlays). Paired catalyst-api change: operator POST /cutover/start now
       # deletes+re-runs a GENUINELY-failed step (the zero-touch re-trigger the
       # timeouts-only auto-resume #3558 won't drive); auto-resume stays
       # fail-closed. No step-count change.
-      # 0.1.63 (Refs #3379 #3526, hw139 strip-before-pivot half-pivot): the
-      # ROOT-CAUSE fix for the half-pivot that froze 8 HRs on hw139 for 10h.
-      # Step-06 used to STRIP ghcr.io/harbor.openova.io auth from ghcr-pull in
+      # 0.1.63 (Refs #3379 #3526, strip-before-pivot half-pivot on a test Sovereign): the
+      # ROOT-CAUSE fix for the half-pivot that froze 8 HRs on that test Sovereign for 10h.
+      # Step-06 used to STRIP ghcr.io and origin-registry auth from ghcr-pull in
       # Phase-0 — BEFORE the Phase-1 HelmRepository URL pivot. Any later-step
       # wedge then left ghcr.io creds gone while HR sources still pointed at
       # ghcr.io → every reconcile failed "no auth config for 'ghcr.io'",
@@ -509,22 +509,22 @@ spec:
       # ghcr.io auth intact, recoverable). Invariant: ghcr.io creds never
       # stripped until every HR pulls Ready from registry.<fqdn>.
       # helmRepositoryPatchesSeconds 600→2400 + new stripReadinessSeconds 600.
-      # 0.1.64 (#3584 Refs #3379, hw144 step-01 gitea-mirror 401): Step-01
+      # 0.1.64 (#3584 Refs #3379, step-01 gitea-mirror 401 on a test Sovereign): Step-01
       # authenticated to the Gitea API with the admin password as BasicAuth.
       # bp-gitea's `openova-sso` OAuth2 login source makes Gitea's apiAuth
       # consult that EXTERNAL source for password creds, so during the cutover
       # window (Keycloak still converging) every step-01 API call hung ~130s
-      # then 401'd (proven live hw144: repo-create POST `401 in 131042ms` →
+      # then 401'd (proven live on a test Sovereign: repo-create POST `401 in 131042ms` →
       # `FATAL: repo create failed`). FIX (chart-only): step-01 now uses the
       # bootstrap-minted `catalyst-gitea-token` PAT via `Authorization: token`
       # (curl) for the API + `gitea_admin:<PAT>@` for the git push — a direct
       # local sha1 lookup that never touches the external OAuth2 source. Same
       # credential + pattern as step-05 #3536; image flips images.git →
       # images.kubectl (alpine/k8s has kubectl+curl+git). No RBAC change.
-      # 0.1.65 (#3588, Refs #3568 #3379 #3526, hw144 step-06 loops-forever;
+      # 0.1.65 (#3588, Refs #3568 #3379 #3526, step-06 loops-forever on a test Sovereign;
       # rebased over 0.1.64's step-01 PAT fix #3584):
       # 0.1.63's Phase-3a readiness wait used the success test `total>0 &&
-      # not_ready==0`. On hw144 the local-Harbor HR set converged then emptied
+      # not_ready==0`. On that test Sovereign the local-Harbor HR set converged then emptied
       # (`61/61 → 1/1 → 0/0 not-Ready: <none>`) and the `total>0` guard meant
       # `0/0` never succeeded — the loop spun out stripReadinessSeconds and then
       # FATAL-refused the strip, wedging cutover at step-06. Fix: add a
@@ -543,7 +543,7 @@ spec:
       # exists). Chart-only.
       # 0.1.67 (#3608, Refs #3568): step-03 harbor-prewarm requested 500m CPU,
       # unschedulable on a tight Sovereign (every node 89–99% CPU-requested →
-      # Pending 22+ min, FailedScheduling Insufficient cpu — live hw145). It is
+      # Pending 22+ min, FailedScheduling Insufficient cpu — live on a test Sovereign). It is
       # a skopeo image-copy Job (I/O-bound, not CPU-bound); right-sized the CPU
       # request 500m → 100m. Memory stays 512Mi. Chart-only.
       # 0.1.70 (#3634, Refs #3379): step-08 egress-block-test (the
@@ -553,10 +553,10 @@ spec:
       # Job died before applying the deny-egress CCNP or running the 600s hold,
       # so cutoverComplete never flipped. Fixed with POSIX `grep -vxF -f` on the
       # writable /work emptyDir. Found auditing the never-run steps 08-11 to
-      # pre-empt hw147's cutover wedge. Chart-only.
+      # pre-empt one test Sovereign's cutover wedge. Chart-only.
       # 0.1.75 — #3376 FUNNEL: step-08 egress-block-test ALSO asserts flux-system/org-tenants
       # Ready BEFORE the 600s hold (woven with #3695's host-GitOps-loop gate; no longer
-      # swallows its NotReady as baseline noise — hw150 declared cutoverComplete while the
+      # swallows its NotReady as baseline noise — a test Sovereign declared cutoverComplete while the
       # customer path was dead, PRINCIPLES A1/A2); step-09 mint stamps the token-source
       # annotation on the no-op path too. Refs #3689 #3379.
       # 0.1.80 (#4325 de-vcluster, Refs #3379 #4291 #4293): the platform planes are no
@@ -572,7 +572,7 @@ spec:
       # copies (Phase A images + Phase A2 charts) gain `--command-timeout`
       # (prewarm.skopeoCommandTimeout, default 1200s) so a silently-stalled
       # connection FAILS FAST instead of hanging the Job "active" for hours —
-      # the symptom seen live on hw171 right after #3927 unstuck step-02.
+      # the symptom seen live on a test Sovereign right after #3927 unstuck step-02.
       # 0.1.78 (#3944 root-cause-2, Refs #3379 #3642): step-03 harbor-prewarm
       # Phase A enumerated openova-io images from RUNNING Pods only — incomplete
       # post-#3642 (a non-pod-syncing vCluster's pods aren't host-visible, and a
@@ -588,10 +588,10 @@ spec:
       # openbao) instead of one dead single-namespace policy — unwedges step-01/
       # 02/03/09 on a de-vclustered Sovereign whose planes are host namespaces.
       # 0.1.81 (#4488): step-11 crossplane-provider-pivot also pivots a Provider
-      # already on the mothership proxy-xpkg prefix (harbor.openova.io/proxy-xpkg)
+      # already on the mothership proxy-xpkg prefix (the origin registry's proxy-xpkg)
       # → harbor.<fqdn>/proxy-xpkg, so the Huawei fresh-prov provider-opentofu
       # package (routed off the poisoned xpkg.upbound.io NAT) leaves no
-      # harbor.openova.io tether at cutover (Principle #11).
+      # origin-registry tether at cutover (Principle #11).
       # 0.1.82 (#4529, Refs #3379): step-03 harbor-prewarm skopeo copies to the
       # IN-CLUSTER Harbor (registry.<sov-fqdn>) now drive --dest-tls-verify from
       # prewarm.destTLSVerify (DEFAULT false) instead of a hardcoded true. The
@@ -605,7 +605,7 @@ spec:
       # 0.1.83 (#4527): step-04 registry-pivot v1 (cold-start) mirror now carries
       # the robot$openova-bot harbor-robot-token auth in its `configs:` block (the
       # same auth the bootstrap node pins) so PRIVATE ghcr.io/openova-io/* pulls
-      # through the ghcr.io → harbor.openova.io/proxy-ghcr redirect authenticate
+      # through the ghcr.io → <origin-registry>/proxy-ghcr redirect authenticate
       # instead of 401-ing ANONYMOUSLY. Without it a fresh catalyst-api image roll
       # (deploy-bot pin bump / pod reschedule) wedged ImagePullBackOff → api.<fqdn>
       # 503 → tofu-archive seal blocked → cutover never armed (live keystone dep
@@ -676,7 +676,7 @@ spec:
       # resolves harbor-core's node-routable ClusterIP and points the v2
       # containerd mirror endpoints at http://<clusterip>:<port> instead of
       # https://registry.<sov-fqdn> (which the node resolver pins to the PUBLIC
-      # gateway EIP). On a no-hairpin cloud (kom4dc) the kubelet could not dial
+      # gateway EIP). On a no-hairpin cloud (the second cloud) the kubelet could not dial
       # its own cluster's public EIP, so step-07 (catalyst-api-env-patch)
       # ErrImagePull'd `dial tcp <EIP>:443: i/o timeout` and the cutover wedged
       # at 54% (live f7464ffc). Superseded by 0.1.93's Dragonfly rewrite.
@@ -715,7 +715,7 @@ spec:
       # ADDITIONAL openova-io HRs (imageRegistryPivot.additionalHRs, default
       # [bp-continuum]) whose chart honours global.imageRegistry — the 2-HR
       # hard-code left ~6 workloads on ghcr.io that 401'd under the step-08
-      # deny-egress hold (cutoverComplete never set, hw232). (D1) the auto-trigger
+      # deny-egress hold (cutoverComplete never set, on a test Sovereign). (D1) the auto-trigger
       # hook is now gated on trigger.fireCutoverOnHandover (wired from
       # ${FIRE_CUTOVER_ON_HANDOVER:-false} below) so an operator's
       # fireCutoverOnHandover=false suppresses the auto-fire, consistent with the
@@ -733,11 +733,11 @@ spec:
       # — Phase-0.9 unions the curated names with every live upstream HR, and Phase-2b
       # durably rewrites their clusters/<fqdn>/org-tenants/**.yaml Gitea source — so the
       # step-08 deny-egress PRE-CHECK no longer wedges on tenant HRs still on ghcr.io
-      # (proven hw232). No step-count / job-mode / RBAC change.
+      # (proven on a test Sovereign). No step-count / job-mode / RBAC change.
       # 0.1.109 (#4955 Refs #3379): step-03 harbor-prewarm normalize_ref() strips the
       # tag from a `name:tag@sha256:…` source ref so skopeo can mirror openova-io
       # images pinned by BOTH tag and digest (wordpress-tenant-pg) — the FATAL that
-      # wedged the hw235 finale at step-03 (push_ok=31 push_fail=1) before step-04.
+      # wedged one test Sovereign's finale at step-03 (push_ok=31 push_fail=1) before step-04.
       # 0.1.110 (#4961 Refs #4885 #3379): step-07 now ALSO pivots the two remaining
       # un-pivoted bootstrap-kit DaemonSets bp-openova-flow-emitter (slot 57) +
       # bp-k8s-ws-proxy (slot 51) — their image helpers are now registry-aware and
@@ -749,7 +749,7 @@ spec:
       # password (execs `gitea admin user change-password` in the live gitea Pod)
       # before the demirror PATCH + git push, so a step-04 gitea-image roll that
       # left the DB password drifted from gitea-admin-secret no longer 401s the
-      # demirror (hw236 wedge). Self-healing, best-effort; no step-count / RBAC change.
+      # demirror (a test Sovereign's wedge). Self-healing, best-effort; no step-count / RBAC change.
       # 0.1.112 (#4969 Refs #4967 #3379): REPUBLISH of the identical 0.1.111 payload —
       # 0.1.111 never published to GHCR (its release FAILED on a TEST-HARNESS SIGPIPE
       # in tests/cutover-contract.sh Case 16c, not a chart defect), so this pin would
@@ -770,7 +770,7 @@ spec:
       # (cilium/*, hubble-*, policy-controller, operator-generic) mirror to local
       # Harbor addressable by their list digest — without it skopeo copies only the
       # running-arch sub-image and Harbor rejects the list-digest PUT `digest invalid`,
-      # fail-closing step-03 (live hw239). Phase A2 chart-OCI copy left single-manifest.
+      # fail-closing step-03 (live on a test Sovereign). Phase A2 chart-OCI copy left single-manifest.
       # 0.1.117 (#4982 Refs #3379): two durable robustness fixes. (A) cutover-contract
       # Case 40 LOCKS that the resolver (03a) + every per-step CM re-render on a helm
       # upgrade (no resource-policy: keep — else a chart-version fix is inert
@@ -778,9 +778,9 @@ spec:
       # Phase A0 settled-roll pre-flight that fail-closes before building the mirror
       # if any host HelmRelease/Deployment/StatefulSet is mid-roll — harbor-prewarm
       # mirrors RUNNING tags but the cutover rolls to DESIRED chart-pinned tags, so
-      # an unsettled env 404s step-06/08 under the deny-egress hold (live hw239).
+      # an unsettled env 404s step-06/08 under the deny-egress hold (live on a test Sovereign).
       # Toggle prewarm.settledRollPreflight.enabled (default true). Still 11 steps.
-      # 0.1.118 (#4994 + #4996 Refs #3379 #4972 #4885): two hw240 cutover-hardening
+      # 0.1.118 (#4994 + #4996 Refs #3379 #4972 #4885): two test-Sovereign cutover-hardening
       # fixes. #4994 — step-03 harbor-prewarm gains content-digest idempotency
       # (skip a copy when local Harbor already serves it; fail-open) + real-time
       # per-image progress + a heartbeat so it can't silently hang re-pushing ~121
@@ -794,7 +794,7 @@ spec:
       # 0.1.119 (#5007 Refs #4682 #3379): step-04 registry-pivot pins registry.<fqdn>
       # on the NODE /etc/hosts to the gateway VIP (LB-ingress IP / HOST_IP
       # hostNetwork fallback) so a fresh-node local-registry pull never depends on
-      # the public DNS wildcard-vs-specific race (hw241 dead `*.omantel.biz`
+      # the public DNS wildcard-vs-specific race (a test Sovereign's dead `*.omantel.biz`
       # 49.12.16.160 ImagePullBackOff). Still 11 steps / 10 job-mode.
       # 0.1.120 (#4973 #4975 #4961 Refs #4885): step-07 Phase 4 comprehensive
       # pod-spec image sweep — rewrites the registry host of EVERY container +
@@ -807,43 +807,43 @@ spec:
       # refspecs (refs/heads/* + refs/tags/*, --force) instead of a mirror-mode
       # push — mirror mode deleted the sovereign-LOCAL branches catalog-sovereign
       # (catalyst-api catalog seed) + org-tenants (org-controller per-Org GitOps
-      # tree) from the local Gitea mid-cutover (hw242), breaking both flux
+      # tree) from the local Gitea mid-cutover (a test Sovereign), breaking both flux
       # GitRepositories. Explicit refspecs never prune remote-only refs. Still 11
       # steps / 10 job-mode.
       # 0.1.122 (#5017 keystone): egressTest.allowProviderCIDRs documented
       # chart default + populated here from PROVIDER_API_CIDRS_YAML;
       # cutover-contract Case 47 asserts the provider-CIDR wiring renders.
-      # 0.1.123 (#5026): mothership harbor.openova.io host-swap guaranteed in the
+      # 0.1.123 (#5026): mothership origin-registry host-swap guaranteed in the
       # offline-mirror coverage map + NEW step-08 pre-hold ref-host lint that
-      # fails loud on ANY residual tether ref (velero-hcs/cnpg on hw243) —
+      # fails loud on ANY residual tether ref (velero-hcs/cnpg on a test Sovereign) —
       # surfaces the whole un-pivoted set in one prov (treadmill-breaker).
       # 0.1.124 (#5030): step-03 harbor-prewarm dest_already_current() now probes
       # the DEST via the Harbor artifact API (durable, never pull-through) instead
       # of `skopeo inspect --raw` — which pull-throughs on a proxy-cache dest and
-      # false-skipped an image step-08's completeness gate then 404'd (hw244
-      # otel-operator; hw243 velero/cnpg). prewarm skip can no longer diverge from
+      # false-skipped an image step-08's completeness gate then 404'd (one test Sovereign's
+      # otel-operator; another's velero/cnpg). prewarm skip can no longer diverge from
       # the gate that judges it.
       # 0.1.125 (#5036 Refs #5007 #4688): steps 02/03 dial the IN-CLUSTER Harbor
       # Service (harbor-core.harbor.svc, always CoreDNS-resolvable pre-pivot) for the
       # control-plane API + skopeo push, not the external registry.<fqdn> — which
-      # NXDOMAIN'd pre-pivot on hw246 (powerdns-zone-bootstrap flake) → curl exit 6.
+      # NXDOMAIN'd pre-pivot on a test Sovereign (powerdns-zone-bootstrap flake) → curl exit 6.
       # 0.1.126 (#5036 Refs #5026 #5027 #4975): step-08 pre-hold ref-host lint is now
-      # REDIRECT-AWARE — a workload ref on a HOST_PROJECT_MAP host (harbor.openova.io
+      # REDIRECT-AWARE — a workload ref on a HOST_PROJECT_MAP host (the origin registry
       # host-swap + ghcr.io/docker.io/… proxy-cache) is exempt because step-04 writes a
       # containerd certs.d redirect for it to registry.<fqdn>, so it pulls locally and
-      # never dials the mothership (already sovereign; live hw246). Only a host with NO
+      # never dials the mothership (already sovereign; live on that test Sovereign). Only a host with NO
       # redirect (raw github.com/…) is a genuine deny-egress offender. Unblocks the ~40
-      # harbor.openova.io/proxy-* chart-default refs step-07 doesn't textually pivot;
+      # <origin-registry>/proxy-* chart-default refs step-07 doesn't textually pivot;
       # the deny-egress hold + completeness gate (authoritative proof) are UNCHANGED.
       # 0.1.127 (#5051 Refs #5037 #5036): step-03 HARBOR_HOST carries an EXPLICIT
       # scheme-derived port (:80 http / :443 https). A bare in-cluster host made
       # containers/image resolve the Harbor auth-token/blob-reuse endpoints
       # https-first onto ClusterIP:443 — unexposed by the harbor-core Service —
-      # and unbacked ClusterIP ports black-hole (no RST): hw250 live step-03 ran
+      # and unbacked ClusterIP ports black-hole (no RST): a test Sovereign's live step-03 ran
       # 40+ min at 0/136 with per-blob token GETs timing out. Contract Case 54.
       # 0.1.128 (#5051 round 2): the :80 attempt was PARTIAL — Harbor's bearer
       # realm is https://<request-host>/service/token (host echoed, scheme
-      # HARD-https, probed live on hw250 across core/nginx/public) and nothing
+      # HARD-https, probed live on that test Sovereign across core/nginx/public) and nothing
       # in-cluster terminates TLS, so NO in-cluster dest can complete the token
       # flow. skopeo dest reverts to HARBOR_PUBLIC_URL (registry.<fqdn>) with a
       # bounded 40x15s readiness probe covering the #5037 pre-pivot DNS flake;
@@ -851,13 +851,13 @@ spec:
       # 0.1.129 (#5007 round 2): step-04 registry-pin VIP derivation splits on
       # Service .spec.type — the §854 ELB-direct model keeps the gateway Service
       # as ClusterIP (no VIP ever), so the pin deferred FOREVER on every
-      # ELB-direct prov (hw250 all night); ClusterIP now pins HOST_IP like the
+      # ELB-direct prov (that test Sovereign, all night); ClusterIP now pins HOST_IP like the
       # absent-Service hostNetwork branch. LoadBalancer semantics unchanged.
       # 0.1.134 (#5007 round 3): TWO step-03 harbor-prewarm durability fixes.
       # (A/DNS) the skopeo push to registry.<fqdn> (dest MUST stay the public host
       # for Harbor's hard-https bearer realm, #5051) was still resolved via PUBLIC
       # DNS behind only a readiness probe — broken by a stale `*.<pool>` wildcard
-      # shadow (hw241) or a mid-push NXDOMAIN flap (hw252 push_ok=131/fail=7). The
+      # shadow (one test Sovereign) or a mid-push NXDOMAIN flap (another, push_ok=131/fail=7). The
       # hardened non-root pod can't write /etc/hosts, so it installs a kube-system
       # coredns-custom `.server` override (registry.<fqdn> -> gateway ClusterIP,
       # merge-patched, NOT .override) before the probe so CoreDNS answers in-cluster;
@@ -871,15 +871,15 @@ spec:
       # force-roll a stateful RWO-EVS singleton (e.g. deployment/gitea, gitea-shared-
       # storage evs-ssd) under the deny-egress hold; its NodeUnstage removed the CSI
       # globalmount while the VolumeAttachment persisted, NodeStage never re-fired and
-      # the replacement pod hung Init:0/3 past the 600s roll budget (live hw253). Rule c
+      # the replacement pod hung Init:0/3 past the 600s roll budget (live on a test Sovereign). Rule c
       # skips any Deployment/StatefulSet mounting an RWO PVC backed by EVS
       # (freshPullProof.rwoEvsExclusion) BEFORE representative selection + Deployment
       # top-up; locality already proven by the #4975 completeness gate + #5026 ref-host
       # lint, so no image-proof value lost. Contract Case 59.
       # 0.1.136 (#5095 Refs #5093): step-03 harbor-prewarm — direct-source fallback
-      # + flap-tolerant pacing for MOTHERSHIP-PROXY-sourced copies. The hw255
+      # + flap-tolerant pacing for MOTHERSHIP-PROXY-sourced copies. On a test Sovereign, the
       # 2026-07-15 Omantel→Cogent per-prefix transit flap toward the mothership /24
-      # FAILed every harbor.openova.io/proxy-dockerhub/* copy exit=1 (ghcr.io fine)
+      # FAILed every copy from the origin registry's proxy-dockerhub/* exit=1 (ghcr.io fine)
       # and the shared 3×5s per-image budget exhausted inside the 35-min window →
       # push_fail=6 → FATAL → a full extra Job re-run. Proxy-sourced refs now (1)
       # retry the SAME image from its canonical direct upstream (docker.io/...,
@@ -900,7 +900,7 @@ spec:
       # FATAL on a miss); step-11 verifies the same durable presence before
       # every spec.package rewrite (fail-loud). Contract Case 65.
       # 0.1.143 (#5232 Refs #5226 #5204): the xpkg leg moves to DIGEST refs
-      # end-to-end. Live hw274: Harbor proxy-cache never records TAGS for
+      # end-to-end. Live on a test Sovereign: Harbor proxy-cache never records TAGS for
       # pulled-through xpkg artifacts (tag-create 401s on proxy projects; a
       # tag manifest GET records nothing either), so the 0.1.142 tag-based
       # Phase A4 durable-verify deterministically FATAL'd at step-03 and a
@@ -914,7 +914,7 @@ spec:
       # digest-based; tag-form live pivots upgraded; DIGEST-MISS FATALs with
       # the exact recovery). Contract Case 65 re-locked.
       # 0.1.144 (#5232 round 2 Refs #5204): the xpkg digest verify + tag->digest
-      # resolution move to the REGISTRY V2 manifest API. Live hw274 (0.1.143
+      # resolution move to the REGISTRY V2 manifest API. Live on a test Sovereign (0.1.143
       # run): the digest was resolved correctly but verified via the Harbor
       # artifact-management API, which for a multi-arch package records only
       # per-arch child manifests and never exposes the top-level OCI index by
@@ -927,7 +927,7 @@ spec:
       # 0.1.145 (#5237 Refs #5007): step-06 helmrepository-patches Phase-3a
       # UNION-WARM-ON-DRIFT — when a sampled pivoted chart is absent from local
       # Harbor because a mid-cutover deploy-bot bump drifted bp-catalyst-platform
-      # one concrete pin ahead of what step-03 prewarm mirrored (LIVE hw274:
+      # one concrete pin ahead of what step-03 prewarm mirrored (LIVE on a test Sovereign:
       # prewarm 1.4.1164, flux redeployed 1.4.1165 pre-step-06, step-06 404'd +
       # stalled → cutover parked), top-up-warm it from the still-reachable
       # upstream (step-06 runs BEFORE the step-08 deny-egress hold) into local
@@ -937,7 +937,7 @@ spec:
       # 0.1.146 (#5262 Refs #5214 #3379): steps 10/11 git-persist authenticates
       # with the step-09 minted `catalyst-gitea-token` PAT (runtime read from
       # catalyst-system, step-01/#3584 + step-05/#3536 pattern), never the
-      # gitea admin password — LIVE hw277: a mid-cutover bp-gitea re-render
+      # gitea admin password — LIVE on a test Sovereign: a mid-cutover bp-gitea re-render
       # rotated gitea-admin-secret while Gitea's DB kept the install-time
       # password → step-10 clone 401'd (git exit 128) and the chain wedged.
       # The #5214 self-heal initContainer is removed from these two steps
@@ -959,7 +959,7 @@ spec:
       # 0.1.150 (#5265 Refs #5237): POST-CUTOVER DAY-2 Harbor pin reconciler —
       # a Deployment (region-kill-survivable, not a CronJob) that enumerates the
       # frozen bootstrap-kit chart pins via the SAME 03b extractor and warms any
-      # version local Harbor lacks after a Day-2 mirror re-sync (LIVE hw277: the
+      # version local Harbor lacks after a Day-2 mirror re-sync (LIVE on a test Sovereign: the
       # mirror re-synced the bp-continuum 0.1.12 pin but local Harbor lacked the
       # chart → HR upgrade wedged). Ships DISABLED (daytwoReconciler.enabled=
       # false — the severance-safe mirrorResync default); detect mode reaches
@@ -967,7 +967,7 @@ spec:
       # missing-artifact manifest, warm mode helm-pulls+pushes on the operator's
       # schedule. No step-count/RBAC change (still 11 steps). Contract Case 69.
       # 0.1.151 (#5359 Refs #5265 #5339): SECONDARY-REGION pivot + proof legs.
-      # hw288 proved cc=true was a FALSE POSITIVE on a 2-region Sovereign —
+      # A test Sovereign proved cc=true was a FALSE POSITIVE on a 2-region Sovereign —
       # only region-A was pivoted; region-B's GitRepository stayed github.com,
       # 64/64 HelmRepositories ghcr.io. Steps 05/06/08 now run a leg per
       # secondary region via the optional cutover-secondary-kubeconfigs Secret
@@ -987,7 +987,7 @@ spec:
       # bp-agenity/bp-keycloak/bp-newapi/bp-openclaw/bp-stalwart-tenant/
       # bp-wordpress-tenant hardcoded to ghcr.io) or one Flux reverted was
       # invisible: Job exited 0, result=success, cutoverComplete reachable
-      # on a still-tethered Sovereign (LIVE hw290 2026-07-27, six flux-system
+      # on a still-tethered Sovereign (LIVE on a test Sovereign 2026-07-27, six flux-system
       # HRs on ghcr.io with the step green). The #5359 secondary leg already
       # had this read-back; region-A now does too — single-shot after
       # Phase-1 and bounded at the head of Phase 3, before the irreversible
@@ -1001,7 +1001,7 @@ spec:
       # MARKETPLACE OFFERS and warms what the PINNED CHARTS DECLARE. Both
       # prior enumerations derived from what is INSTALLED (live HelmReleases,
       # frozen bootstrap-kit pins) while step-06 pivots the catalog resolver
-      # onto local Harbor — hw290 2026-07-27: 14 of 29 `visibility: listed`
+      # onto local Harbor — the same test Sovereign 2026-07-27: 14 of 29 `visibility: listed`
       # entries resolved, 15 404'd against a HOSTED (non-proxy) project. And
       # image tags came from the LIVE CLUSTER while chart versions came from
       # the pins, so a fresh mirror pinning a chart the cluster had not rolled
@@ -1020,10 +1020,10 @@ spec:
       # on the org-services provisioning Deployment so the per-Org GitOps
       # tree generator emits the LOCAL Harbor OCI base post-cutover instead
       # of re-tethering to ghcr on the next org mutation (Pillar 5; the
-      # hw291 step-08 OFFENDER wedge made durable). New values block
+      # a test Sovereign's step-08 OFFENDER wedge made durable). New values block
       # orgProvisioning.*; step count stays 11; contract Case 74.
       # 0.1.161 (#5640 Refs #5265 #4975 #5095 #5525): POST-CUTOVER IMAGE
-      # DELIVERY. hw292 (dep 1c56518035a83e03, cutoverComplete=true,
+      # DELIVERY. A test Sovereign (dep 1c56518035a83e03, cutoverComplete=true,
       # 2026-08-03) proved the local Harbor is the ONLY registry that matters
       # after cutover and NOTHING mirrors what is published afterwards:
       # registry.<fqdn>/v2/openova-io/openova/catalyst-ui/tags/list returned
@@ -1036,8 +1036,8 @@ spec:
       # offlinemirror_local_paths resolver step-03/step-08 use, HEADs the local
       # Harbor manifest, and — in warm mode only — copies with step-03's exact
       # skopeo invocation plus the #5095/#5525 secondary-source fallbacks. It
-      # now ships ENABLED in zero-egress detect mode (see the daytwoReconciler
-      # overlay below): the severance-safe property is "no upstream egress by
+      # shipped ENABLED in zero-egress detect mode (the overlay is deleted with
+      # the reconciler since, SOV-540): the severance-safe property is "no upstream egress by
       # default", which detect holds literally, and shipping it off left the
       # gap as silent as the issue describes. Step count stays 11; no RBAC
       # change. New chart test tests/daytwo-image-leg.sh + contract Case 75.
@@ -1045,7 +1045,7 @@ spec:
       # the Sovereign's OWN external Gitea door (https://gitea.<fqdn>) — the
       # in-cluster mesh candidate is retired (headless gitea-http cannot be
       # mesh-shared and the secondary's own empty Gitea answers that name, the
-      # hw292 gen=2/obs=1 stick), and an empty candidate chain fails loud.
+      # gen=2/obs=1 stick seen on a test Sovereign), and an empty candidate chain fails loud.
       # 0.1.167 (#5391): settled-roll pre-flight gains a NAMED, validated,
       #   audited operator override (annotation contract) + fail-closed gate
       #   reads; re-serialized past main 0.1.166. Lockstep (pin-sync gate).
@@ -1060,7 +1060,7 @@ spec:
       # source-host drift lint (daytwoReconciler.sourceHostLint).
       # 0.1.179 (#6004): the chart could not be INSTALLED at all. Its Helm
       # release Secret had grown to 1,233,060 bytes against Kubernetes' 1048576
-      # cap, so slot 06a failed 10 times on hw293 Phase 1 with `data: Too long`
+      # cap, so slot 06a failed 10 times on a test Sovereign Phase 1 with `data: Too long`
       # and Pillar 5 was unprovable. 5,170 `#` template comments became Helm
       # block comments (stored once instead of twice, no prose lost) and
       # chart/tests/ left the package via .helmignore: 757,264 bytes, 72.2%.
@@ -1074,21 +1074,21 @@ spec:
       # 0.1.196 (#6493): the secondary gitea-mirror Job carries
       #   app.kubernetes.io/managed-by: flux so ns gitea's kyverno flux-managed
       #   ClusterPolicy admits step-01's set -e apply (it excludes ns catalyst but
-      #   not ns gitea); without it the cutover halted at step-01 (hw301).
+      #   not ns gitea); without it the cutover halted at step-01 (a test Sovereign).
       # 0.1.197 (#6490): the region-local gitea-mirror git push/ls-remote (secondary
       #   mirror + primary resync) authenticate with an http.extraHeader
       #   Authorization: Basic — the same header the API calls use — instead of
       #   URL-injecting ${GITEA_USERNAME}:${GITEA_PASSWORD}@, which FATALed the push
-      #   when the region-local Gitea admin password held a URL-special char (hw301
+      #   when the region-local Gitea admin password held a URL-special char (a test Sovereign's
       #   region-B: API basic-auth succeeded, git push "Could not read from remote").
       # 0.1.198 (#6511, Refs #6508): step-01 gitea-mirror activeDeadlineSeconds raised
       #   1200 -> 2700 (45m). The ~470 MB monorepo bare-clone + force-push over a
       #   throttled IPv4-only egress runs ~19 min, and the 20-min ceiling plus the
       #   DNS/PAT readiness waits reaped the Job as DeadlineExceeded before the mirror
-      #   landed (hw302), wedging the cutover at step-01 (G11 / UAT row 166).
+      #   landed (a test Sovereign), wedging the cutover at step-01 (G11 / UAT row 166).
       # 0.1.199 (#6645, Refs #6490): the SECONDARY-region gitea-mirror leg mints a
       #   region-local Gitea PAT and git-auths the push/ls-remote WITH IT (mirroring
-      #   the PRIMARY step-01). hw305 region-B: the curl API accepted the admin
+      #   the PRIMARY step-01). A test Sovereign's region-B: the curl API accepted the admin
       #   password but Gitea's git-over-HTTP refuses a password under an external
       #   login source, so the header-authed PASSWORD push FATALed "Could not read
       #   from remote repository" and wedged the cutover at step-01.
@@ -1101,15 +1101,15 @@ spec:
       #   an in-region Job pushes the same bootstrap-kit rewrite into each
       #   secondary's OWN Gitea (the source its Flux actually consumes since #6490)
       #   and the region's GitRepository is converged onto it before the live
-      #   patch + #5596 assert. hw305 looped FATAL at step 6/11 for 10 days on
+      #   patch + #5596 assert. A test Sovereign looped FATAL at step 6/11 for 10 days on
       #   exactly this (63/65 region-B HelmRepositories reverting to ghcr).
-      # 0.1.204: step-01 gitea-mirror deadline 2700 -> 7200s (two-region mirror of 2,605 branches overran 45m on hw307).
+      # 0.1.204: step-01 gitea-mirror deadline 2700 -> 7200s (two-region mirror of 2,605 branches overran 45m on a test Sovereign).
       # 0.1.203 (#6294): step-03 Phase A de-duplicates its worklist by destination
       #   before the fan-out — the mothership-proxy and direct-upstream forms of one
       #   artifact no longer race one local path (the second push into a proxy-<x>
       #   project answered `unauthorized ... action: push` and FATALed the step for
-      #   an image that was already mirrored; hw296, ~55 min + a retry burned).
-      version: 0.1.270
+      #   an image that was already mirrored; on a test Sovereign, ~55 min + a retry burned).
+      version: 0.1.277
       sourceRef:
         kind: HelmRepository
         name: bp-self-sovereign-cutover
@@ -1133,6 +1133,8 @@ spec:
   # placeholders so smoke renders pass; the real coordinates land
   # here via Flux postBuild ${SOVEREIGN_FQDN} substitution.
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     sovereign:
       fqdn: ${SOVEREIGN_FQDN}
       harborInternalURL: http://harbor-core.harbor.svc.cluster.local
@@ -1175,11 +1177,11 @@ spec:
     # assertion-only fallback — it verifies the post-cutover architectural
     # state (local Flux/Harbor URLs) + polls HR/Ks readiness, but it does
     # NOT actually deny egress, so a HIDDEN runtime tether (a Go constant
-    # dialing harbor.openova.io, an image pull not routed through a
+    # dialing the origin registry, an image pull not routed through a
     # HelmRepository) would pass silently. ADR-0002 + the founder rule are
     # explicit: `cutoverComplete=true` is earned ONLY with the egress-block
     # proof. With this set true, Step-08 resolves github.com / ghcr.io /
-    # harbor.openova.io / xpkg.upbound.io → public /32s and applies a
+    # the origin registry / xpkg.upbound.io → public /32s and applies a
     # cluster-wide CiliumClusterwideNetworkPolicy egressDeny for the
     # survival window (private/loopback IPs are skipped, so intra-cluster
     # traffic is never blocked), then asserts every HelmRelease +
@@ -1204,17 +1206,17 @@ spec:
       allowIntraClusterCIDRs:
         - "${CILIUM_NATIVE_ROUTING_CIDR}"
         - "10.96.0.0/12"
-      # #5017 keystone (hw242, 2026-07-12): the deny-egress hold must ALLOW
+      # #5017 keystone (a test Sovereign, 2026-07-12): the deny-egress hold must ALLOW
       # the IaaS provider control-plane API so the CSI driver can attach
       # volumes for pods that (re)schedule DURING the hold — step-08's own
-      # force-roll guarantees such pods. This was EMPTY on hw242 (the #4596
+      # force-roll guarantees such pods. This was EMPTY on that test Sovereign (the #4596
       # chart comment claimed "cloud-init populates per region" but the
-      # population site never existed) → the CCNP omitted the kom4dc API /24
-      # (212.72.2.0/24 — ecs/evs/obs/iam/vpc/elb.me-east-215.kom4dc.
-      # nationalcloud.om all resolve there) → every EVS attach froze for the
+      # population site never existed) → the CCNP omitted the second cloud's API /24
+      # (one /24 — the ecs/evs/obs/iam/vpc/elb endpoints of one region of the
+      # second cloud all resolve there) → every EVS attach froze for the
       # whole hold. PROVIDER_API_CIDRS_YAML is an inline-YAML array threaded
       # from infra/providers/<cloud>/variables.tf provider_api_cidrs (Huawei
-      # default ["212.72.2.0/24"], Hetzner default []) via the cloud-init
+      # default: the second cloud's API /24, Hetzner default []) via the cloud-init
       # postBuild substitute map. Provider API ranges ONLY — the mothership
       # + bastion live in different ranges and stay denied.
       allowProviderCIDRs: ${PROVIDER_API_CIDRS_YAML:=[]}
@@ -1223,7 +1225,7 @@ spec:
       # harborPublicURL above). The step-08 roll-set classifies a workload as
       # "already local" when its image host contains this substring.
       #   • the chart default `harbor.` was doubly wrong: it EXCLUDED the
-      #     harbor.openova.io/proxy-* mothership tether (the DOMINANT tether) from
+      #     <origin-registry>/proxy-* mothership tether (the DOMINANT tether) from
       #     the roll-set AND did not match the real local host so pivoted refs
       #     were needlessly bounced;
       #   • the former `registry.` (this overlay's prior value) ALSO matched
@@ -1232,11 +1234,11 @@ spec:
       # this from sovereign.harborPublicURL's host when unset, this override is
       # made explicit for clarity but agrees with the derive.
       localRegistryHostSubstr: "registry.${SOVEREIGN_FQDN}"
-    # Wave 5.110 (#2462): bastion mirror endpoint for harbor.openova.io,
+    # Wave 5.110 (#2462): bastion mirror endpoint for the origin registry,
     # substituted from cloudinit's flux-system/bastion-mirror Secret
     # (Huawei provider only; Hetzner leaves the var empty → chart skips
     # the mirror entry). The cloudinit-control-plane.tftpl writes the
-    # Secret with bastionMirrorEndpoint=http://212.72.24.20:5000 on Huawei
+    # Secret with bastionMirrorEndpoint=http://<the bastion's address>:5000 on Huawei
     # provs and empty/missing on Hetzner. Flux's postBuild substituteFrom
     # picks it up at HelmRelease apply time.
     upstream:
@@ -1270,7 +1272,7 @@ spec:
     # #6490 — mirror openova/openova into EACH secondary region's OWN in-cluster
     # Gitea and pivot that region's Flux GitRepository at its in-cluster gitea-http
     # svc, instead of the cross-region external door that truncates the ~472MB ref
-    # advertisement at pkt-line 3 (hw300). Wired from SOVEREIGN_ENABLE_CNPG_PAIR —
+    # advertisement at pkt-line 3 (a test Sovereign). Wired from SOVEREIGN_ENABLE_CNPG_PAIR —
     # the SAME multi-region signal cnpg-pair (16b/16c) + newapi (80) + harbor (19)
     # read, stamped `true` on BOTH regions of a 2-region BCP Sovereign and false on
     # a single-region prov — so single-region Sovereigns leave the whole leg
@@ -1289,27 +1291,7 @@ spec:
       # in-region so step upstream-flip can move region-B off ghcr. Same 2-region gate
       # (SOVEREIGN_ENABLE_CNPG_PAIR) as the gitea mirror above; single-region no-op.
       prewarmSecondaryHarbor: ${SOVEREIGN_ENABLE_CNPG_PAIR:=false}
-    # #5640 (Refs #5265) — POST-CUTOVER artifact delivery. Made explicit here
-    # rather than left to the chart default so the posture of every fresh prov
-    # is readable in the slot the operator actually reviews.
-    #
-    # `enabled: true` + `mode: detect` is a ZERO-EGRESS posture: the loop
-    # reaches only the local Gitea mirror and the local Harbor, never downloads
-    # skopeo and never dials an upstream registry, so the step-08 deny-egress
-    # proof and the "no automatic upstream tether" contract are untouched. What
-    # it adds is the SIGNAL that hw292 lacked — each cycle publishes the exact
-    # set of chart pins and declared images the local Harbor cannot serve to
-    # the durable `self-sovereign-cutover-daytwo-missing` ConfigMap (and to the
-    # Pod log), which is simultaneously the air-gapped Sovereign's
-    # offline-media side-load list.
-    #
-    # An operator on a managed-update posture flips DAYTWO_RECONCILE_MODE=warm
-    # (cloud-init substitution, same seam as FIRE_CUTOVER_ON_HANDOVER above) to
-    # turn the signal into delivery: missing charts are helm-pulled/pushed and
-    # missing images are skopeo-copied into local Harbor on the operator's own
-    # schedule — the exact companion of the Git mirror reaching github.com on
-    # that schedule. Private openova-io artifacts additionally need
-    # daytwoReconciler.warm.credentialSecret.
-    daytwoReconciler:
-      enabled: true
-      mode: ${DAYTWO_RECONCILE_MODE:-detect}
+    # SOV-540: the day-two reconciler (daytwoReconciler) is deleted. A release
+    # reaches a cut-over Sovereign through release-sync (slot 06c, the CronJob
+    # flux-system/release-sync), which copies the release before it moves the
+    # local channel tag; an air-gapped Sovereign loads an offline bundle.

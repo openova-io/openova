@@ -84,7 +84,7 @@ func (m memStore) put(_ context.Context, path string, data map[string]interface{
 const (
 	variablesFix = "variable \"admin_seed\" {\n  type      = string\n  sensitive = true\n}\n\nvariable \"regions\" {\n  type = list(string)\n}\n"
 	baseFix      = "apiVersion: opentofu.m.upbound.io/v1beta1\nkind: Workspace\nmetadata:\n  name: sovereign-base\n  namespace: catalyst-infra\nspec:\n  managementPolicies: [\"Observe\"]\n  forProvider:\n    module: git::${GITOPS_REPO_URL}//infra/providers/huawei?ref=${GITOPS_REVISION}\n"
-	valuesFix    = "values:\n  - input: huawei_access_key\n    readers: [velero/velero-objectstorage-credentials]\n  - input: huawei_secret_key\n    readers: [velero/s3-secret-key]\n"
+	valuesFix    = "values:\n  - input: huawei_access_key\n    readers: [cluster-autoscaler/cloud-credential]\n  - input: huawei_secret_key\n    readers: [machine-ops/cloud-credential]\n"
 	kustomFix    = "apiVersion: kustomize.config.k8s.io/v1beta1\nkind: Kustomization\nresources:\n  - namespace.yaml\n"
 )
 
@@ -121,6 +121,10 @@ type world struct {
 	units    []string                     // the bootstrap units of the pack's pack.yaml; nil: the pack has no pack.yaml
 	buckets  map[string][]byte            // the states of the bucket at a key other than the base's
 	unitPush map[string]int               // the pushes to each key other than the base's
+	up       map[string]*upRegion         // the regions' APIs of the bring-up stages of a rotation
+	upLog    []string                     // their writes and the cloud calls, in order
+	upFrozen string                       // the region whose releases do not render
+	packs    map[string]map[string]string // other providers' pack folders of the fetched tree: provider, then file, then body
 }
 
 // The state of the bootstrap unit provisioner-access the parent ran, and the
@@ -209,7 +213,7 @@ func newWorld(t *testing.T, provider, mode string) *world {
 		"flux-system/sovereign-variables": {"PROVIDER": provider, "SOVEREIGN_DEPLOYMENT_ID": deployment, "SOVEREIGN_FQDN": "t42.omani.works",
 			"CLOUD_CREDENTIAL_MODE": mode, "OBJECT_STORAGE_BUCKET": "t42-state", "OBJECT_STORAGE_ENDPOINT": "https://obs.example.test",
 			"OBJECT_STORAGE_REGION": "me-east-215", "SOVEREIGN_REGION_CANONICAL_LABEL": selfFix,
-			"SOVEREIGN_REGIONS_JSON": `["` + selfFix + `","` + peerID + `"]`},
+			"SOVEREIGN_REGIONS_JSON": regionsFix(provider, provider)},
 		"flux-system/sovereign-release":       {"GITOPS_REVISION": "v1.4.0"},
 		"catalyst-infra/infrastructure-facts": {"facts.auto.tfvars.json": `{"vpc_id":"vpc-fixture"}`},
 	}
@@ -254,7 +258,13 @@ func (w *world) run() ([]string, error) {
 				return nil, "", errors.New("OpenBao POST auth/kubernetes/login: HTTP 403 permission denied")
 			}
 			return w, baoTokenFix, nil
-		}, git: w.git, peer: w.peerLogin})
+		}, git: w.git, peer: w.peerLogin, bringUp: w.upRegions(&w.upLog)})
+}
+
+// regionsFix is SOVEREIGN_REGIONS_JSON of the two regions, the own region of
+// provider self and the peer region of provider peer, as the packs write it.
+func regionsFix(self, peer string) string {
+	return `[{"cloudRegion":"` + selfFix + `","provider":"` + self + `"},{"cloudRegion":"` + peerID + `","provider":"` + peer + `"}]`
 }
 
 // lookPath is PATH of the world's image: provider-identity is on it unless
@@ -439,6 +449,10 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 			must(w.t, err)
 			files[name] = string(b)
 		}
+		// The pack's own list of bring-up readers, which a run records.
+		if b, err := os.ReadFile(filepath.Clean(filepath.Join("..", "..", "..", "..", "..", "infra", "providers", provider, "workspaces", "bring-up-readers.yaml"))); err == nil {
+			files["workspaces/bring-up-readers.yaml"] = string(b)
+		}
 		if w.base != "" {
 			files["workspaces/base.yaml"] = w.base
 		}
@@ -460,6 +474,14 @@ func (f tofuFake) run(_ context.Context, dir string, env []string, _ []byte, arg
 		}
 		for name, body := range files {
 			must(w.t, os.WriteFile(filepath.Join(pack, name), []byte(body), 0o600))
+		}
+		// The tree holds every provider's pack, not only the primary's.
+		for prov, fs := range w.packs {
+			for name, body := range fs {
+				p := filepath.Join(dir, "infra", "providers", prov, name)
+				must(w.t, os.MkdirAll(filepath.Dir(p), 0o700))
+				must(w.t, os.WriteFile(p, []byte(body), 0o600))
+			}
 		}
 		return nil, nil, 0, nil
 	case args[0] == "init":

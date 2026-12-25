@@ -6,31 +6,38 @@ pod label cutover.openova.io/step=<step> (createCutoverJob,
 products/catalyst/bootstrap/api/internal/handler/cutover.go); the release
 route stamps the Jobs of a release with the pod label
 app.kubernetes.io/component=sovereign-release (internal/lifecycle/release_job.go
-and files/release/release-run.sh of the cutover chart); the day-two
-reconciler (component daytwo-harbor-reconciler) runs here too. Written from
+and files/release/release-run.sh of the cutover chart). No other pod of the
+cutover runs here: its day-two reconciler is deleted (SOV-540), and no rule
+of this file selects that component, so a pod given its label later gets the
+rules every pod gets and no outside host. The CronJob pack-push of kit slot 06c
+runs here too: it reads the provider pack of the running release and pushes it
+to the local Gitea. Written from
 the charts, the steps and the code, not yet from a measured flow report: the
 24-hour audit run is its proof (platform/network-policies/audit/README.md).
 In: nothing. No step renders a Service.
 Out, every pod: the local Gitea, gitea-http.gitea.svc on 3000
 (sovereign.giteaInternalURL: the writes of upstream-flip and the release);
 the local Harbor core, harbor-core.harbor.svc (Service port 80, pod 8080;
-sovereign.harborInternalURL: the day-two reconciler); the local registry
-registry.<sovereignFQDN> (sovereign.harborPublicURL of slot 06a: the pushes of
-harbor-prewarm, the day-two reconciler and the release, and the probes of the
-registry pivot) by its DNS name and through the gateway, the entities ingress,
-host and remote-node on 443; the API server.
+sovereign.harborInternalURL; 00-mgmt-isolation-carveout.yaml of the cutover
+chart names harbor-prewarm and egress-block-test as its callers); the local
+registry registry.<sovereignFQDN> (sovereign.harborPublicURL of slot 06a: the
+pushes of harbor-prewarm and the release, and the probes of the registry
+pivot) by its DNS name and through the gateway, the entities ingress, host
+and remote-node on 443; the API server.
 Out, by pod (the list pods): on 443, the origin registry that
-sovereign-ops closure-copy reads in harbor-prewarm, the day-two reconciler
-and the release, closureCopy.originHost (ghcr.io), and the host its blobs
+sovereign-ops closure-copy reads in harbor-prewarm and the release, and
+pack-push until the cutover,
+closureCopy.originHost (ghcr.io), and the host its blobs
 redirect to, pkg-containers.githubusercontent.com; github.com for the release
 alone, whose release-region.sh fetches the upstream (upstream.repoURL);
 console.<sovereignFQDN>, the front-door samples of egress-block-test
 (egressTest.frontDoor.hosts of the cutover's values). On 6443, the API server
 of the follower region: steps harbor-prewarm, upstream-flip (it waits until
 every Flux source and Crossplane package of the follower is Ready off the
-origin), parent-release and egress-block-test, and the release run kubectl
-with the kubeconfigs mounted at /secondary-kubeconfigs (03, 05, 07, 08 and
-release-base-configmap.yaml), whose server is the private address of the
+origin), ownership-pivot (it reads the Secrets of a region of another
+provider), parent-release and egress-block-test, and the release dial it
+with the kubeconfigs mounted at /secondary-kubeconfigs (03, 03x, 05, 07, 08
+and release-base-configmap.yaml), whose server is the private address of the
 follower's control-plane node (handler/cutover_secondary_kubeconfigs.go). No
 value of the kit holds that address (the provider modules derive the
 follower's subnet and do not pass it on); the node is a node of the
@@ -67,6 +74,13 @@ egress:
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
 pods:
+  - matchLabels: {app.kubernetes.io/name: pack-push}
+    egress:
+      - toFQDNs:
+          {{- range $origin }}
+          - matchName: {{ . | quote }}
+          {{- end }}
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
   - matchLabels: {cutover.openova.io/step: harbor-prewarm}
     egress:
       - toFQDNs:
@@ -83,7 +97,9 @@ pods:
   - matchLabels: {cutover.openova.io/step: ownership-pivot}
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
-        toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+        toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
+      - toEntities: [remote-node]
+        toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
   - matchLabels: {cutover.openova.io/step: parent-release}
     egress:
       - toEntities: [remote-node]
@@ -96,13 +112,6 @@ pods:
       - toFQDNs: [{matchName: {{ printf "console.%s" . | quote }}}]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
       {{- end }}
-  - matchLabels: {app.kubernetes.io/component: daytwo-harbor-reconciler}
-    egress:
-      - toFQDNs:
-          {{- range $origin }}
-          - matchName: {{ . | quote }}
-          {{- end }}
-        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
   - matchLabels: {app.kubernetes.io/component: sovereign-release}
     egress:
       - toFQDNs:

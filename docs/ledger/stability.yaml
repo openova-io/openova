@@ -27,7 +27,7 @@ entries:
     evidence:
       date: 2026-11-29
       kind: gate-record
-      ref: "opened for the coding phase by ruling 242; the soak of FND-G10 to FND-G12 is judged in phase 3"
+      ref: "opened for the coding phase by the architect's decision; the soak of FND-G10 to FND-G12 is judged in phase 3"
     soak:
       checks: [FND-G10, FND-G11, FND-G12]
       records: []
@@ -40,7 +40,7 @@ entries:
     evidence:
       date: 2026-11-29
       kind: gate-record
-      ref: "opened for the coding phase by ruling 242; the soak of FND-G10 to FND-G12 is judged in phase 3"
+      ref: "opened for the coding phase by the architect's decision; the soak of FND-G10 to FND-G12 is judged in phase 3"
     soak:
       checks: [FND-G10, FND-G11, FND-G12]
       records: []
@@ -55,7 +55,7 @@ entries:
     evidence:
       date: 2026-11-29
       kind: gate-record
-      ref: "opened for the coding phase by ruling 242; the soak of FND-G10 to FND-G12 is judged in phase 3"
+      ref: "opened for the coding phase by the architect's decision; the soak of FND-G10 to FND-G12 is judged in phase 3"
     soak:
       checks: [FND-G10, FND-G11, FND-G12]
       records: []
@@ -69,7 +69,7 @@ entries:
     evidence:
       date: 2026-11-29
       kind: gate-record
-      ref: "opened for the coding phase by ruling 242; the soak of FND-G10 to FND-G12 is judged in phase 3"
+      ref: "opened for the coding phase by the architect's decision; the soak of FND-G10 to FND-G12 is judged in phase 3"
     soak:
       checks: [FND-G10, FND-G11, FND-G12]
       records: []
@@ -83,7 +83,7 @@ entries:
     evidence:
       date: 2026-11-29
       kind: gate-record
-      ref: "opened for the coding phase by ruling 242; the soak of FND-G10 to FND-G12 is judged in phase 3"
+      ref: "opened for the coding phase by the architect's decision; the soak of FND-G10 to FND-G12 is judged in phase 3"
     soak:
       checks: [FND-G10, FND-G11, FND-G12]
       records: []
@@ -97,7 +97,7 @@ entries:
     evidence:
       date: 2026-11-29
       kind: gate-record
-      ref: "opened for the coding phase by ruling 242; the soak of FND-G10 to FND-G12 is judged in phase 3"
+      ref: "opened for the coding phase by the architect's decision; the soak of FND-G10 to FND-G12 is judged in phase 3"
     soak:
       checks: [FND-G10, FND-G11, FND-G12]
       records: []
@@ -111,7 +111,7 @@ entries:
     evidence:
       date: 2026-11-29
       kind: gate-record
-      ref: "opened for the coding phase by ruling 242; the soak of FND-G10 to FND-G12 is judged in phase 3"
+      ref: "opened for the coding phase by the architect's decision; the soak of FND-G10 to FND-G12 is judged in phase 3"
     soak:
       checks: [FND-G10, FND-G11, FND-G12]
       records: []
@@ -179,7 +179,7 @@ entries:
     evidence:
       date: 2026-11-28
       kind: churn
-      ref: "90 days: 75 files changed by a person, 47 five times or more; narrowed to the slot files among those (ruling 231)"
+      ref: "90 days: 75 files changed by a person, 47 five times or more; narrowed to the slot files among those (by the architect's decision)"
   - id: umbrella-chart
     title: Catalyst platform umbrella chart
     class: thrashing
@@ -191,7 +191,7 @@ entries:
     evidence:
       date: 2026-11-27
       kind: churn
-      ref: "90 days before 27 November, release-writer and deploy commits left out: 174 human commits, 69 fixes; of 145 file touches by a fix, blueprints.yaml 49, Chart.yaml 44, values.yaml 6, no other file above 3 (ruling 194)"
+      ref: "90 days before 27 November, release-writer and deploy commits left out: 174 human commits, 69 fixes; of 145 file touches by a fix, blueprints.yaml 49, Chart.yaml 44, values.yaml 6, no other file above 3 (by the architect's decision)"
   - id: api-handlers
     title: Catalyst API handlers
     class: thrashing
@@ -213,7 +213,7 @@ entries:
     evidence:
       date: 2026-11-28
       kind: churn
-      ref: "90 days: 285 of 535 files changed, 13 changed five times or more; narrowed to those (ruling 229)"
+      ref: "90 days: 285 of 535 files changed, 13 changed five times or more; narrowed to those (by the architect's decision)"
   - id: database-pair-charts
     title: Database pair and Postgres charts
     class: thrashing
@@ -329,7 +329,7 @@ entries:
       date: 2026-11-13
       kind: churn
       ref: "commit 8599f27c1, 90 days: 7 human commits, 1 fixes"
-    notes: They stay as they are; only fixes, tests, guards, deletions and documents change them. core/services/tenant/handlers/handlers.go is left out because its reservedSlugs list is a record that scripts/check-reserved-slugs.py forces with every new platform namespace (ruling 245). The route table and the proxy of the gateway, and a new file beside them (core/services/gateway/main.go, proxy.go and any file this entry does not name), are left out as well, because the design gives the Organization-scoped state stream of the two front ends a route of this gateway (CTL-710) and the register has no field that admits one package to a fix-only entry; the Containerfile, the module files and the rate limiter of the gateway stay fix-only.
+    notes: They stay as they are; only fixes, tests, guards, deletions and documents change them. core/services/tenant/handlers/handlers.go is left out because its reservedSlugs list is a record that scripts/check-reserved-slugs.py forces with every new platform namespace (by the architect's decision). The route table and the proxy of the gateway, and a new file beside them (core/services/gateway/main.go, proxy.go and any file this entry does not name), are left out as well, because the design gives the Organization-scoped state stream of the two front ends a route of this gateway (CTL-710) and the register has no field that admits one package to a fix-only entry; the Containerfile, the module files and the rate limiter of the gateway stay fix-only.
   - id: wrapper-charts
     title: Wrapper charts of upstream projects
     class: settling
@@ -362,3 +362,135 @@ entries:
       kind: churn
       ref: "commit 8599f27c1, 90 days: 0 human commits, 0 fixes"
     notes: Quiet, no function proof.
+  - id: sovereign-bootstrap-file
+    title: Bootstrap file of a Sovereign's control plane
+    class: settling
+    change_policy: open
+    paths:
+      - infra/providers/_shared/cloudinit-control-plane.tftpl
+    evidence:
+      date: 2026-12-18
+      kind: churn
+      ref: "commit c17259576, 90 days: 50 human commits, 17 fixes"
+    soak:
+      checks: [SOV-G01, SOV-G02, SOV-G03]
+      records: []
+    notes: Requested frozen by ADR-0017 decision 1; it becomes frozen (decision-record) once its soak checks pass in two gate records. The guard matches the whole file, so the freeze covers all of it, not only the bootstrap section.
+  - id: sovereign-upstream-variables
+    title: Upstream variables document of a Sovereign (contract C5)
+    class: settling
+    change_policy: open
+    paths:
+      - docs/contracts/c5-upstream-variables.schema.json
+      - core/controllers/pkg/upstream/contract/c5-upstream-variables.schema.json
+    evidence:
+      date: 2026-12-18
+      kind: churn
+      ref: "commit c17259576, 90 days: 8 human commits, 2 fixes"
+    soak:
+      checks: [SOV-G01, SOV-G02, SOV-G03]
+      records: []
+    notes: Requested frozen by ADR-0017 decisions 4 and 5; it becomes frozen (decision-record) once its soak checks pass in two gate records.
+  - id: sovereign-cutover-status
+    title: Hand-over steps, their order and the status they write
+    class: thrashing
+    change_policy: open
+    paths:
+      - products/catalyst/bootstrap/api/internal/cutoverphase/cutoverphase.go
+      - products/catalyst/bootstrap/api/internal/handler/cutover.go
+      - products/catalyst/bootstrap/api/internal/handler/handover.go
+      - platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml
+      - platform/self-sovereign-cutover/chart/templates/03x-ownership-pivot-job.yaml
+      - platform/self-sovereign-cutover/chart/templates/04-registry-pivot-daemonset.yaml
+      - platform/self-sovereign-cutover/chart/templates/05-upstream-flip-job.yaml
+      - platform/self-sovereign-cutover/chart/templates/07-parent-release-job.yaml
+      - platform/self-sovereign-cutover/chart/templates/08-egress-block-test-job.yaml
+    evidence:
+      date: 2026-12-18
+      kind: churn
+      ref: "commit c17259576, 90 days: 52 human commits, 37 fixes"
+    soak:
+      checks: [SOV-G02, SOV-G03, SOV-G07]
+      records: []
+    notes: Requested frozen by ADR-0017 decisions 2 and 14; it becomes frozen (decision-record) once its soak checks pass in two gate records. handler/handover.go writes the phase HandedOver (markHandedOver). The guard matches whole files, so the freeze covers all of handler/cutover.go, of handler/handover.go and of each step file, not only the step order and the status keys.
+  - id: sovereign-repository-files
+    title: The Git root a Sovereign is seeded with
+    class: settling
+    change_policy: open
+    paths:
+      - core/cmd/sovereign-ops/internal/seedrepo/seedrepo.go
+      - core/cmd/sovereign-ops/internal/seedrepo/cluster.go
+    evidence:
+      date: 2026-12-18
+      kind: churn
+      ref: "commit c17259576, 90 days: 3 human commits, 0 fixes"
+    soak:
+      checks: [SOV-G01, SOV-G02, SOV-G03]
+      records: []
+    notes: Requested frozen by ADR-0017 decision 1; it becomes frozen (decision-record) once its soak checks pass in two gate records.
+  - id: sovereign-ops-surface
+    title: Subcommands, flags, exit codes and result line of sovereign-ops
+    class: settling
+    change_policy: open
+    paths:
+      - core/cmd/sovereign-ops/main.go
+      - core/cmd/sovereign-ops/internal/ops/ops.go
+      - core/cmd/sovereign-ops/internal/bundle/bundle.go
+      - core/cmd/sovereign-ops/internal/closure/main.go
+      - core/cmd/sovereign-ops/internal/closure/read.go
+      - core/cmd/sovereign-ops/internal/fileplace/fileplace.go
+      - core/cmd/sovereign-ops/internal/flip/flip.go
+      - core/cmd/sovereign-ops/internal/noderegistries/noderegistries.go
+      - core/cmd/sovereign-ops/internal/nodesshtrust/nodesshtrust.go
+      - core/cmd/sovereign-ops/internal/pivot/pivot.go
+      - core/cmd/sovereign-ops/internal/pivot/rotate.go
+      - core/cmd/sovereign-ops/internal/proof/begin.go
+      - core/cmd/sovereign-ops/internal/proof/proof.go
+      - core/cmd/sovereign-ops/internal/release/release.go
+      - core/cmd/sovereign-ops/internal/releasebuild/build.go
+      - core/cmd/sovereign-ops/internal/releasebuild/kitrefs.go
+      - core/cmd/sovereign-ops/internal/restore/decommission.go
+      - core/cmd/sovereign-ops/internal/restore/restore.go
+      - core/cmd/sovereign-ops/internal/seedrepo/cluster.go
+    evidence:
+      date: 2026-12-18
+      kind: churn
+      ref: "commit c17259576, 90 days: 24 human commits, 2 fixes"
+    soak:
+      checks: [SOV-G02, SOV-G04, SOV-G07, SOV-G09, SOV-G14]
+      records: []
+    notes: Requested frozen by ADR-0017 decision 2; it becomes frozen (decision-record) once its soak checks pass in two gate records. The paths are the subcommand table, the exit codes and the files that define flags; the guard matches whole files, so the freeze covers each file whole.
+  - id: sovereign-custody
+    title: Custody report of the parent, its mothership-only routes, the child's custody status and the wipe it confirms
+    class: settling
+    change_policy: open
+    paths:
+      - products/catalyst/bootstrap/api/internal/lifecycle/custody.go
+      - products/catalyst/bootstrap/api/internal/lifecycle/wipe_confirm.go
+      - products/catalyst/bootstrap/api/cmd/api/custody_wire.go
+      - products/catalyst/bootstrap/api/cmd/api/routes_deployments.go
+      - products/catalyst/bootstrap/api/cmd/api/routes_handover.go
+      - core/cmd/sovereign-ops/internal/release/steps.go
+    evidence:
+      date: 2026-12-18
+      kind: churn
+      ref: "commit c17259576, 90 days: 9 human commits, 3 fixes"
+    soak:
+      checks: [SOV-G02, SOV-G05, SOV-G06, SOV-G08]
+      records: []
+    notes: Requested frozen by ADR-0017 decision 8; it becomes frozen (decision-record) once its soak checks pass in two gate records. cmd/api/routes_deployments.go and cmd/api/routes_handover.go put the custody report and the release behind the gate MothershipOnly; release/steps.go of sovereign-ops writes the child's custody status (custodyHolder, cloudAccount, custodyReportDigest). The guard matches whole files, so the freeze covers every route of both route files and every step of steps.go.
+  - id: handover-scenario
+    title: Hermetic hand-over scenario (job handover-hermetic of the workflow conformance-local)
+    class: settling
+    change_policy: open
+    paths:
+      - .github/workflows/conformance-local.yaml
+      - tests/hermetic/handover/**
+    evidence:
+      date: 2026-12-18
+      kind: churn
+      ref: "commit c17259576, 90 days: 21 human commits, 8 fixes"
+    soak:
+      checks: [SOV-G02]
+      records: []
+    notes: Requested frozen by ADR-0017 decision 3; it becomes frozen (decision-record) once SOV-G02 passes in two gate records. The guard matches whole files, so the freeze covers every job of conformance-local.yaml, not only handover-hermetic.

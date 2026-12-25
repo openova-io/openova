@@ -109,6 +109,7 @@ var n165Edges = []n164Edge{
 	{from: "crossplane-system", to: "entity:kube-apiserver", port: 443},
 	{from: "crossplane-system", to: "entity:kube-apiserver", port: 6443},
 	{from: "crossplane-system", to: "openbao", port: 8200},
+	{from: "crossplane-system", to: "openbao", port: 8202},
 	{from: "crossplane-system/app=crossplane", to: "entity:ingress", port: 443},
 	{from: "crossplane-system/app=crossplane", to: "entity:host", port: 443},
 	{from: "crossplane-system/app=crossplane", to: "entity:remote-node", port: 443},
@@ -126,6 +127,7 @@ var n165Edges = []n164Edge{
 	{from: "external-secrets-system", to: "entity:kube-apiserver", port: 443},
 	{from: "external-secrets-system", to: "entity:kube-apiserver", port: 6443},
 	{from: "external-secrets-system", to: "openbao", port: 8200, peer: true},
+	{from: "external-secrets-system", to: "openbao", port: 8202, peer: true},
 	// kyverno: the webhooks and probes on 9443.
 	{from: "entity:kube-apiserver", to: "kyverno", port: 9443},
 	{from: "entity:remote-node", to: "kyverno", port: 9443},
@@ -147,17 +149,24 @@ var n165Edges = []n164Edge{
 	{from: "cert-manager", to: "entity:kube-apiserver", port: 443},
 	{from: "cert-manager", to: "entity:kube-apiserver", port: 6443},
 	{from: "cert-manager", to: "openbao", port: 8200},
+	{from: "cert-manager", to: "openbao", port: 8202},
 	// The solver writes the records of the Sovereign's own zone into its
 	// PowerDNS (ownZone.host of slot 49, the webhook config of the solvers).
 	{from: n165Solver, to: "powerdns", port: 8081},
 	// openbao: the callers of plane-isolation's entry that no allow file of
 	// rings 1 to 3 names (the mirror adds the others), the peers, the gateway.
 	{from: "axon", to: "openbao", port: 8200},
+	{from: "axon", to: "openbao", port: 8202},
 	{from: "openbao", to: "openbao", port: 8200, peer: true},
+	{from: "openbao", to: "openbao", port: 8202, peer: true},
 	{from: "org", to: "openbao", port: 8200, peer: true},
+	{from: "org", to: "openbao", port: 8202, peer: true},
 	{from: "entity:ingress", to: "openbao", port: 8200},
+	{from: "entity:ingress", to: "openbao", port: 8202},
 	{from: "entity:host", to: "openbao", port: 8200},
+	{from: "entity:host", to: "openbao", port: 8202},
 	{from: "entity:remote-node", to: "openbao", port: 8200},
+	{from: "entity:remote-node", to: "openbao", port: 8202},
 	{from: "entity:ingress", to: "openbao", port: 8080},
 	{from: "entity:host", to: "openbao", port: 8080},
 	{from: "entity:remote-node", to: "openbao", port: 8080},
@@ -168,6 +177,12 @@ var n165Edges = []n164Edge{
 	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "entity:host", port: 443},
 	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "entity:remote-node", port: 443},
 	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "dns:auth." + n164FQDN, port: 443},
+	// The pods of CronJob openbao-listener-ca read the listener CA of every
+	// peer region at https://bao-<peer>.<domain> (SEC-330).
+	{from: "openbao/app.kubernetes.io/name=openbao-listener-ca", to: "entity:ingress", port: 443},
+	{from: "openbao/app.kubernetes.io/name=openbao-listener-ca", to: "entity:host", port: 443},
+	{from: "openbao/app.kubernetes.io/name=openbao-listener-ca", to: "entity:remote-node", port: 443},
+	{from: "openbao/app.kubernetes.io/name=openbao-listener-ca", to: "dns:bao-b." + n164FQDN, port: 443},
 	// flux-system: probes, the vClusters of the Organizations, the local
 	// registry after the cutover.
 	{from: "entity:host", to: "flux-system", port: 9440},
@@ -324,7 +339,7 @@ var n165OrgRules = []string{
 	"flux-system egress 8443/TCP org,corporate local",
 	"keycloak ingress 8080/TCP org,corporate both",
 	"openbao egress 5432/TCP org,corporate local",
-	"openbao ingress 8200/TCP org,corporate both",
+	"openbao ingress 8200/TCP,8202/TCP org,corporate both",
 	"opentelemetry ingress 4317/TCP org,corporate local",
 	"seaweedfs ingress 8333/TCP org,corporate local",
 }

@@ -96,47 +96,47 @@ run "control_plane_user_data_holds_the_kit_and_the_substitutes" {
   }
 
   assert {
-    condition     = alltrue([for k, m in docker_container.control_plane : base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]) == nonsensitive(local.control_plane_flux_bootstrap[local.control_planes[k].region])])
-    error_message = "#7893: the packed Flux bootstrap document in each control-plane user-data must decode to the document of its region with the kit path and the pack substitutes set."
+    condition     = alltrue([for k, m in docker_container.control_plane : one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]) == nonsensitive(local.control_plane_flux_bootstrap[local.control_planes[k].region])])
+    error_message = "#7893: the Flux bootstrap document each control-plane user-data writes (plain, SOV-153) must be the document of its region with the kit path and the pack substitutes set."
   }
 
   assert {
-    condition     = alltrue([for k, m in docker_container.control_plane : length(regexall("(?m)^    - patch: '\\{apiVersion: kustomize\\.toolkit\\.fluxcd\\.io/v1, kind: Kustomization, metadata: \\{name: bootstrap-kit, namespace: flux-system\\}, spec: \\{path: \\./clusters/_template/providers/local/kit\\}\\}'$", base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]))) == 1])
+    condition     = alltrue([for k, m in docker_container.control_plane : length(regexall("(?m)^    - patch: '\\{apiVersion: kustomize\\.toolkit\\.fluxcd\\.io/v1, kind: Kustomization, metadata: \\{name: bootstrap-kit, namespace: flux-system\\}, spec: \\{path: \\./clusters/_template/providers/local/kit\\}\\}'$", one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]))) == 1])
     error_message = "SOV-154: the root Kustomization must patch the path of its child bootstrap-kit to the reduced kit."
   }
 
   assert {
-    condition     = [for k in ["region-a-cp1", "region-b-cp1"] : regex("(?m)^  path: \\./(.+)$", base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in docker_container.control_plane[k].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]))[0]] == ["clusters/_template/root/multi-region-primary", "clusters/_template/root/multi-region-follower-secondary"]
+    condition     = [for k in ["region-a-cp1", "region-b-cp1"] : regex("(?m)^  path: \\./(.+)$", one([for f in yamldecode(nonsensitive(one([for u in docker_container.control_plane[k].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]))[0]] == ["clusters/_template/root/multi-region-primary", "clusters/_template/root/multi-region-follower-secondary"]
     error_message = "SOV-154: the root Kustomization of each region must apply the shared folder of its region layout and role."
   }
 
   assert {
-    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      SOVEREIGN_CNPG_STORAGE_CLASS: \"local-path\"\n")])
+    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      SOVEREIGN_CNPG_STORAGE_CLASS: \"local-path\"\n")])
     error_message = "the ConfigMap sovereign-variables must name the default storage class (the storage gate waits for it)."
   }
 
   assert {
-    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      CLOUD_STORAGE_DRIVER: \"${var.storage_driver}\"\n")])
+    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      CLOUD_STORAGE_DRIVER: \"${var.storage_driver}\"\n")])
     error_message = "the kit key CLOUD_STORAGE_DRIVER must be the input storage_driver, the driver of the profile."
   }
 
   assert {
-    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      POWERDNS_DNSDIST_HOSTPORT: \"true\"\n")])
+    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      POWERDNS_DNSDIST_HOSTPORT: \"true\"\n")])
     error_message = "the DNS server must bind port 53 on the machine's own address."
   }
 
   assert {
-    condition     = strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in docker_container.control_plane["region-a-cp1"].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      CILIUM_LB_IPAM_CIDRS: \"198.51.100.10/32\"\n") && strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in docker_container.control_plane["region-b-cp1"].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      CILIUM_LB_IPAM_CIDRS: \"198.51.100.11/32\"\n")
+    condition     = strcontains(one([for f in yamldecode(nonsensitive(one([for u in docker_container.control_plane["region-a-cp1"].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      CILIUM_LB_IPAM_CIDRS: \"198.51.100.10/32\"\n") && strcontains(one([for f in yamldecode(nonsensitive(one([for u in docker_container.control_plane["region-b-cp1"].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      CILIUM_LB_IPAM_CIDRS: \"198.51.100.11/32\"\n")
     error_message = "the load-balancer pool of each region must be one address of external_cidr, never the machine's own address."
   }
 
   assert {
-    condition     = strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in docker_container.control_plane["region-a-cp1"].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      SECONDARY_HR_SUSPEND: \"false\"\n") && strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in docker_container.control_plane["region-b-cp1"].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      SECONDARY_HR_SUSPEND: \"true\"\n")
+    condition     = strcontains(one([for f in yamldecode(nonsensitive(one([for u in docker_container.control_plane["region-a-cp1"].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      SECONDARY_HR_SUSPEND: \"false\"\n") && strcontains(one([for f in yamldecode(nonsensitive(one([for u in docker_container.control_plane["region-b-cp1"].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      SECONDARY_HR_SUSPEND: \"true\"\n")
     error_message = "the primary-only releases must run in the primary region and be suspended in the secondary."
   }
 
   assert {
-    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(base64gunzip(regex(local.flux_bootstrap_entry_re, nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])))[0]), "\n      PROVIDER: local\n")])
+    condition     = alltrue([for k, m in docker_container.control_plane : strcontains(one([for f in yamldecode(nonsensitive(one([for u in m.upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"]))).write_files : f.content if f.path == local.flux_bootstrap_path]), "\n      PROVIDER: local\n")])
     error_message = "the kit key PROVIDER must be local."
   }
 
@@ -173,8 +173,8 @@ run "pod_certificate_gates_on_every_machine_from_k3s_1_35" {
   }
 
   assert {
-    condition     = [for k in ["region-a-cp1", "region-b-cp1"] : strcontains(nonsensitive(one([for u in docker_container.control_plane[k].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), " --kube-apiserver-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kube-scheduler-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --write-kubeconfig-mode=0600")] == [true, true]
-    error_message = "SOV-724: on k3s 1.35 every control-plane machine must start k3s with the five gate flags."
+    condition     = [for k in ["region-a-cp1", "region-b-cp1"] : alltrue([for s in ["\n    G=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true\n", " --kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G --write-kubeconfig-mode=0600"] : strcontains(nonsensitive(one([for u in docker_container.control_plane[k].upload : u.content if u.file == "/var/lib/cloud/seed/nocloud/user-data"])), s)])] == [true, true]
+    error_message = "SOV-724: on k3s 1.35 every control-plane machine must start k3s with the five gate flags (SOV-153: the gate string written once, as G)."
   }
 
   assert {

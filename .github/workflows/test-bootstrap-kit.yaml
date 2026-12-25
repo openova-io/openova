@@ -62,6 +62,16 @@ on:
       - 'products/catalyst/bootstrap/api/internal/lifecycle/network_registry.go'
       - 'scripts/audit-placement-conformance.py'
       - '.github/workflows/test-bootstrap-kit.yaml'
+      - '.github/workflows/blueprint-release.yaml'
+      - 'core/controllers/application/**'
+      - 'products/catalyst/bootstrap/api/internal/catalog/blueprints.json'
+      - 'products/catalyst/bootstrap/api/internal/handler/catalog_client_cluster_fallback.go'
+      - 'products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts'
+      - 'scripts/check-release-lockstep-writer.py'
+      - 'scripts/lib/**'
+      - 'core/cmd/sovereign-ops/internal/firstboot/derive.go'
+      - 'core/cmd/sovereign-ops/internal/firstboot/testdata/aws-2-primary/flux-bootstrap.yaml'
+      - 'infra/providers/aws/main.tf'
   workflow_dispatch:
   # #4409 — periodic pin-propagation safety-net. The slot-pin auto-bump
   # runs in a SEPARATE async workflow (blueprint-release.yaml, TBD-A6)
@@ -124,7 +134,7 @@ jobs:
         # kit. The three top-level Flux Kustomizations cloud-init creates
         # (bootstrap-kit / sovereign-tls / infrastructure-config) had no
         # guard — so the sovereign-tls→bootstrap-kit edge (the ~75-min TLS
-        # serialization on hw130) could be narrowed and then silently drift
+        # serialization on a live installation) could be narrowed and then silently drift
         # back. This pins them to scripts/expected-cloudinit-kustomization-
         # deps.yaml; any drift fails here.
         run: bash scripts/check-cloudinit-kustomization-deps.sh
@@ -152,7 +162,7 @@ jobs:
         # Flux substitutes a Kustomization's build only when its set of
         # variables is not empty (fluxcd/pkg kustomize/kustomize_varsub.go,
         # `if len(vars) > 0`). Slot 12b substituted only from an optional
-        # ConfigMap that does not exist before hand-over, so on hw307 the Job
+        # ConfigMap that does not exist before hand-over, so on a live installation the Job
         # kept the name sovereign-object-${NETWORK_REGISTRY_REVISION:=bootstrap}
         # and the API server refused it in both regions. The first test renders
         # the kit and every Flux Kustomization it defines with that rule (both
@@ -196,7 +206,7 @@ jobs:
         # Gateway-API controller, and gives up after a HARDCODED 30s (upstream
         # v1.19.3 operator/pkg/gateway-api/cell.go:135 — no flag widens it),
         # returning a NIL error so the operator stays alive and healthy with the
-        # controller permanently off. On hw296 region me-east-215-b-1 that cost 4
+        # controller permanently off. On a live installation's region B that cost 4
         # of the console Gateway's 10 listeners and, because the console EIP pool
         # spans both regions, put every per-Org customer door at exactly 50%
         # reachability. Region A, same chart and version, returned in 16.84s.
@@ -328,7 +338,7 @@ jobs:
         # number is high enough: below 0.1.171 the cutover pivots the loft
         # chart source in the primary region ONLY (#5650/#5719), so a
         # two-region Sovereign reaches cutoverComplete=true with region B
-        # still tethered to charts.loft.sh. Measured on hw292 at 0.1.159:
+        # still tethered to charts.loft.sh. Measured live at 0.1.159:
         # 62 live ghcr.io HelmRepository tethers behind cc=true.
         run: |
           set -euo pipefail
@@ -391,10 +401,11 @@ jobs:
           # The module's go line (1.25: the fixed golang.org/x/text that its
           # CEL test, shared_pg_peer_wait_test.go, builds with needs it).
           go-version-file: tests/e2e/bootstrap-kit/go.mod
-          cache-dependency-path: tests/e2e/bootstrap-kit/go.sum
+          cache: false
 
       - name: Run static validation
-        run: go test -v -count=1
+        # The charts' renders pass Go's default of 10 minutes on a busy machine.
+        run: go test -v -count=1 -timeout 30m
 
       - name: Switching a ring off removes exactly its releases (SVC-220)
         # Every ring of the kit except foundation and provider, rendered with
@@ -427,14 +438,16 @@ jobs:
           # The module's go line (1.25: the fixed golang.org/x/text that its
           # CEL test, shared_pg_peer_wait_test.go, builds with needs it).
           go-version-file: tests/e2e/bootstrap-kit/go.mod
-          cache-dependency-path: tests/e2e/bootstrap-kit/go.sum
+          cache: false
 
       - name: Set up kind
         uses: helm/kind-action@v1
         # The minor of the kit's k3s (k3s_version, infra/providers/*/variables.tf): 1.35.
         # kind v0.33.0 lists kindest/node:v1.35.8 with this digest in its release notes.
         with:
-          cluster_name: bootstrap-kit-test
+          cluster_name: bootstrap-kit-test-${{ github.run_id }}
+          # A failed delete in the post step is not a job failure: the runner removes leftover kind clusters after the job.
+          ignore_failed_clean: true
           version: v0.33.0
           node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
 

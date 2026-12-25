@@ -118,7 +118,7 @@ func drainLoadBalancerServices(ctx context.Context, cs kubernetes.Interface, pro
 		}
 		deleted++
 	}
-	progress(fmt.Sprintf("drain: deleted %d LoadBalancer Service(s) → CCM releasing LB(s)+EIP(s)", deleted))
+	progress(fmt.Sprintf("drain: deleted %d LoadBalancer Service(s) → CCM releasing load balancer(s) and public IP(s)", deleted))
 }
 
 // drainPVCs forces each PV's reclaim policy to Delete then deletes the PVC so

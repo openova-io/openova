@@ -1,0 +1,57 @@
+# Slot 55d: the block storage of an AWS region (bp-aws-ebs-csi, the upstream
+# EBS CSI driver) and the cluster's default StorageClass. The overlay of the
+# AWS provider pack (clusters/_template/providers/aws/kustomization.yaml)
+# applies this release and its source part 55d-bp-aws-ebs-csi-source.yaml; the
+# kit lists neither, so the first and second cloud never render it.
+#
+# The class is named by the cloud profile: the AWS module writes
+# SOVEREIGN_CNPG_STORAGE_CLASS from profile.yaml storage.defaultClass (gp3), the
+# name every database cluster and 15b-storage-ready ask for. It is encrypted,
+# of type gp3, and binds when the first consumer lands, in that consumer's
+# zone. The driver calls the cloud with the node's instance profile
+# (infra/providers/aws/iam.tf); no key is stored.
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-aws-ebs-csi
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "55d"
+    catalyst.openova.io/ring: provider
+spec:
+  interval: 15m
+  releaseName: aws-ebs-csi
+  targetNamespace: kube-system
+  install:
+    timeout: 15m
+    remediation:
+      retries: -1
+  upgrade:
+    timeout: 15m
+    remediation:
+      retries: 3
+  chart:
+    spec:
+      chart: bp-aws-ebs-csi
+      version: 1.0.0
+      sourceRef:
+        kind: HelmRepository
+        name: bp-aws-ebs-csi
+        namespace: flux-system
+  values:
+    enabled: true
+    defaultStorageClass: true
+    catalystStorageClasses:
+      - name: ${SOVEREIGN_CNPG_STORAGE_CLASS}
+        # Delete, as the first cloud's default class (55b, #4350): with Retain
+        # every deleted claim left a Released volume that AWS still bills, and
+        # a wiped installation left them all behind. reclaimPolicy cannot be
+        # changed on an existing class, so it is set before the first install.
+        reclaimPolicy: Delete
+        volumeBindingMode: WaitForFirstConsumer
+        allowVolumeExpansion: true
+        parameters:
+          type: gp3
+          encrypted: "true"
+          csi.storage.k8s.io/fstype: ext4

@@ -57,8 +57,11 @@ const (
 	ReasonPending    = "Pending"
 )
 
-// DefaultOpenBaoAddress is the in-cluster OpenBao service.
-const DefaultOpenBaoAddress = "http://openbao.openbao.svc.cluster.local:8200"
+// DefaultOpenBaoAddress is empty: the SecretProviderClass then names no
+// address and the CSI provider of kit slot 08 dials its own, the listener of
+// the stage with the listener CA (SEC-330, platform/openbao/chart/values.yaml
+// csi). A plain or a TLS address here would be wrong at one of the stages.
+const DefaultOpenBaoAddress = ""
 
 // Kinds the reconciler renders without a Go type of their own.
 var (
@@ -100,7 +103,8 @@ type Config struct {
 	WorkerPool string
 	// OpenBaoAddress is the OpenBao service the SecretProviderClass names.
 	// The caller fills it; the controller's configuration defaults it to
-	// DefaultOpenBaoAddress.
+	// DefaultOpenBaoAddress, empty, and an empty address is left out of the
+	// class so the CSI provider dials its own.
 	OpenBaoAddress string
 }
 
@@ -551,14 +555,17 @@ func (r *Reconciler) loginClassSpec(cred *migrationv1alpha1.SourceCredentials) m
 	for _, key := range []string{"username", "password"} {
 		objects += fmt.Sprintf("- objectName: %s\n  secretPath: %s\n  secretKey: %s\n", key, path, key)
 	}
+	params := map[string]interface{}{
+		"roleName": "workload",
+		"audience": "openbao",
+		"objects":  objects,
+	}
+	if r.Config.OpenBaoAddress != "" {
+		params["openbaoAddress"] = r.Config.OpenBaoAddress
+	}
 	return map[string]interface{}{
-		"provider": "openbao",
-		"parameters": map[string]interface{}{
-			"openbaoAddress": r.Config.OpenBaoAddress,
-			"roleName":       "workload",
-			"audience":       "openbao",
-			"objects":        objects,
-		},
+		"provider":   "openbao",
+		"parameters": params,
 	}
 }
 

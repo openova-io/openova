@@ -16,19 +16,26 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/openova-io/openova/core/controllers/pkg/storetls"
 )
 
 // Client logs in by Kubernetes auth with the projected service-account token
 // in TokenFile, of audience openbao, as Role; the OpenBao token is kept for
-// half its lease and dropped when OpenBao refuses it.
+// half its lease and dropped when OpenBao refuses it. OpenBao listens on TLS
+// (SEC-330): an https Addr is dialled trusting the listener CA of CAFile
+// alone, the key ca.crt of the ConfigMap openbao-listener-ca the pod mounts.
 type Client struct {
-	Addr, Role, TokenFile string
-	HTTP                  *http.Client
-	Now                   func() time.Time
+	Addr, Role, TokenFile, CAFile string
+	HTTP                          *http.Client
+	Now                           func() time.Time
 
 	mu    sync.Mutex
 	token string
 	until time.Time
+
+	once sync.Once
+	made *http.Client
 }
 
 // Post calls path (below /v1/) with in as its JSON body and decodes the
@@ -121,11 +128,14 @@ func (c *Client) now() time.Time {
 	return time.Now()
 }
 
+// client is HTTP when set, else one client, made at the first request, that
+// trusts the listener CA of CAFile for an https address (SEC-330).
 func (c *Client) client() *http.Client {
 	if c.HTTP != nil {
 		return c.HTTP
 	}
-	return &http.Client{Timeout: 10 * time.Second}
+	c.once.Do(func() { c.made = storetls.New(10*time.Second, c.CAFile) })
+	return c.made
 }
 
 // login gives the kept token, or logs in afresh with the service-account

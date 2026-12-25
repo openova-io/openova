@@ -1,14 +1,16 @@
 # Master gate. true (the default) renders the baseline of this chart.
 # false renders nothing at all.
 #
-# The baseline is ONE object, `baseline-deny-metadata`: no pod reaches the
+# The baseline is two objects. `baseline-deny-metadata`: no pod reaches the
 # instance metadata address 169.254.169.254. It puts no pod under default
 # deny, so every other flow of a pod stays as it was. A workload that must
 # read the address sets this label in its own pod template:
 #   network.openova.io/metadata-access: "true"
+# `baseline-hubble-relay`: of all pods only the Hubble page reaches the Hubble
+# relay of kube-system. It selects the relay's pods and no other.
 enabled: true
 
-# The namespaces under default deny. Empty (the default): no pod of the
+# The namespaces under default deny. Empty (the default): no namespace of the
 # cluster is under default deny, and the chart renders the baseline only.
 #
 # A namespace in this list is selected by the object `baseline-default-deny`:
@@ -134,3 +136,12 @@ upstreamResolvers: []
 # remote-node on that port (a peer's node addresses carry that identity once
 # the mesh imports its nodes). Empty (the default, and one region): no rule.
 meshPeers: []
+
+# The network registry, the JSON document of key NETWORK_REGISTRY_JSON of the
+# ConfigMap flux-system/sovereign-network-registry, as text. The allow file of
+# powerdns names regions[].edgeAddress for the PowerDNS server on 53 over UDP
+# and TCP, for the zone transfers and for the signed updates of certificate
+# challenges a secondary forwards. Empty (the default): the ConfigMap is read where the release
+# renders, and without it there is no rule. The kit gives no value: Flux parses
+# a valuesFrom targetPath as --set and splits a JSON document at its commas.
+networkRegistry: ""

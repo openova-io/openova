@@ -89,13 +89,13 @@ type DeploymentInfo struct {
 	ID string
 	// NodesRequested is the number of nodes that the deployment request asked
 	// for, by region id. It is the value of --nodes-requested. It is nil when
-	// the run did not say; check FND-G03 then fails.
+	// the run did not say; checks FND-G03 and CLD-G14 then fail.
 	NodesRequested map[string]int
 	// PreviousDeploymentID is the deployment whose wipe this fire follows, and
 	// PreviousWipeOrphans the number of its resources that the cloud account
 	// still listed after the wipe: the values of --previous-deployment-id and
 	// --previous-wipe-orphans. They are "" and -1 when the run did not say;
-	// check FND-G13 then fails.
+	// checks FND-G13 and CLD-G14 then fail.
 	PreviousDeploymentID string
 	PreviousWipeOrphans  int
 	// Preflight is the value of --preflight: what the flight checklist counted
@@ -121,8 +121,9 @@ type DeploymentInfo struct {
 // CheckContext is what a check may read. A check must not modify it.
 type CheckContext struct {
 	RunIn     RunIn
-	Regions   []kube.Region // every region, primary first
-	API       *api.Client   // nil when there is no console session
+	Regions   []kube.Region   // every region of the control plane, primary first
+	Workload  *WorkloadRegion // the workload region of the run; nil without one
+	API       *api.Client     // nil when there is no console session
 	Candidate Candidate
 	RepoRoot  string // checkout of Candidate.Commit; pins are read from here
 	Deploy    *DeploymentInfo

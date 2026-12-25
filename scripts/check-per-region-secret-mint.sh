@@ -14,7 +14,7 @@
 # each `lookup` sees only its OWN cluster, both find nothing, and each mints
 # DIFFERENT bytes. With one VIP round-robining the two backends, a session
 # minted on region-a is rejected by region-b — the A16 class documented in
-# docs/PRINCIPLES.md and proven live on hw291 (#5480: openbao two leaders,
+# docs/PRINCIPLES.md and proven live on one Sovereign (#5480: openbao two leaders,
 # guacamole 200-then-403 inside a single page load, newapi securecookie
 # "the value is not valid").
 #
@@ -31,7 +31,9 @@
 #
 # Neither is accepted as a mitigation by this guard. A template is only
 # cleared by ALLOWLIST_SEEDED below, which requires a genuine single-authority
-# cross-region seed.
+# cross-region seed, or by ALLOWLIST_PER_REGION, which requires that no reader
+# of the minted value is ever in another region, and then only while the
+# file still carries the entry's guard text verbatim.
 #
 # EXIT CODES
 #   0  no unmitigated template found (or --self-test passed)
@@ -53,18 +55,104 @@ ALLOWLIST_SEEDED=(
   "platform/keycloak/chart/templates/configmap-tenant-realm.yaml"
 )
 
-MINT_RE='randAlphaNum|randAlpha[^N]|randNumeric|derivePassword|uuidv4'
-LOOKUP_RE='lookup "v1" "Secret" \.Release\.Namespace'
+# Templates whose minted value is never read across a region boundary, so
+# two regions holding two values is correct. Entry: "<path>|<guard>". The
+# file is cleared only while it contains <guard> verbatim (the condition that
+# keeps the mint region-local); an empty guard means the file has no such
+# condition and the reason below is the whole case. Each entry names the
+# Secret and every reader of it.
+ALLOWLIST_PER_REGION=(
+  # Secret keycloak-admin: read only by the same release's StatefulSet
+  # (KC_BOOTSTRAP_ADMIN_PASSWORD) and its config-cli Job. Rendered only for an
+  # Organization's own Keycloak, which runs in the Organization's home region
+  # alone (core/controllers/organization/internal/gitops/org_tenant.go); the
+  # Sovereign Keycloak (sovereignMode) does not render it.
+  "platform/keycloak/chart/templates/admin-credentials.yaml|if not (include \"bp-keycloak.sovereignMode\" .)"
+  # Secret keycloak-postgresql: read only by the same release's bundled
+  # postgresql (existingSecret) and by that release's Keycloak. That database
+  # is standalone in each region and nothing replicates it, so each region's
+  # database has, and needs, its own password.
+  "platform/keycloak/chart/templates/postgresql-credentials.yaml|"
+  # Secret wordpress-oidc-client-secret: read by the oidc-config hook, which
+  # writes it into the WordPress options that replicate to every region. It is
+  # minted only WITHOUT a multi-region topology (one region: per-region and
+  # shared are the same value); a multi-region release takes the client
+  # secret from bp-sso-bridge through the identity contract instead. Without
+  # the contract the template only re-renders the value a release installed
+  # before #5480 holds, and fails the render when there is none.
+  "platform/wordpress-tenant/chart/templates/sso-secret.yaml|(not (include \"bp-wordpress-tenant.multiRegion\" .))"
+  # Secret stalwart-sovereign-admin: read only by the same release's Stalwart
+  # (ADMIN_PASSWORD, templates/_helpers.tpl), one replica whose credential
+  # lives in its own RocksDB. The release is installed in the primary region
+  # only (bootstrap-kit 95-bp-stalwart-sovereign.yaml, region-role primary).
+  "platform/stalwart-sovereign/chart/templates/admin-secret.yaml|"
+  # Secret org-services-secrets: JWT_SECRET is read by the auth, billing,
+  # catalog, domain, gateway, notification, organization and provisioning
+  # Deployments of org-services and by catalyst-api through the reflector
+  # mirror in catalyst-system; ADMIN_PASSWORD by auth. All are bp-catalyst-
+  # platform, installed in the primary region only (bootstrap-kit
+  # 13-bp-catalyst-platform.yaml, region-role primary); another region
+  # reaches the gateway through its ClusterMesh global Service (gateway.yaml).
+  "products/catalyst/chart/templates/org-services/org-services-secrets.yaml|"
+  # Secret catalyst-gitea-token: no random value in the template (the word
+  # randAlphaNum is in its comment); the token is the Gitea token its Job mints
+  # against this region's Gitea, read by catalyst-api and the controllers of
+  # bp-catalyst-platform, the primary region only (slot 13 as above). Another
+  # region's Gitea is reached with the admin credential the parent copies.
+  "products/catalyst/chart/templates/catalyst-gitea-token-secret.yaml|"
+)
 
-is_allowlisted() {
-  local rel="$1"
-  for a in "${ALLOWLIST_SEEDED[@]}"; do
-    [ "$rel" = "$a" ] && return 0
+# Templates whose minted value can differ between regions while a reader
+# needs one value, owed a fix in their own chart (the fix is a chart
+# release). Entry: "<path>|<guard>", held like a
+# per-region entry only while the file holds <guard> verbatim (the condition
+# that keeps the mint off the default path). Each names the reader in another
+# region. They are listed in every report, never passed silently, and the
+# list only shrinks.
+KNOWN_SPLIT=(
+  # Secret of hubble-ui-oauth2-proxy (client-secret, cookie-secret): rendered
+  # only with ssoBridgeSync off (values.yaml: on by default). Off on two
+  # regions, the proxy of each region reads its own cookie key behind the one
+  # VIP, so a cookie of one region is refused by the other.
+  "platform/cilium/chart/templates/hubble-ui-oauth2-proxy-secret.yaml|(not \$proxy.ssoBridgeSync.enabled)"
+  # Secret stalwart-oidc-client-secret: rendered without the ExternalSecret of
+  # the client secret. Each region's release mints its own value for its
+  # Stalwart (StatefulSet and mailbox-provision Job), while the stalwart
+  # client of the Organization's realm holds one value in the home region's
+  # Keycloak. Whether a release renders in a second region is not established
+  # here (templates/generated-secrets.yaml says each region seeds its own).
+  "platform/stalwart-tenant/chart/templates/oidc-client-secret.yaml|(not \$esoActive)"
+)
+
+MINT_RE='randAlphaNum|randAlpha[^N]|randNumeric|derivePassword|uuidv4'
+# Any namespace expression: .Release.Namespace, a variable ($namespace) or a
+# call; a lookup written with a variable is the same region-blind read.
+LOOKUP_RE='lookup[[:space:]]+"v1"[[:space:]]+"Secret"[[:space:]]+[^[:space:]]'
+
+# held <rel> <file> <entry>... -> 0 when an entry "<path>|<guard>" names rel
+# and the file holds its guard (an empty guard always holds)
+held() {
+  local rel="$1" file="$2" a path guard
+  shift 2
+  for a in "$@"; do
+    path="${a%%|*}"; guard="${a#*|}"
+    [ "$rel" = "$path" ] || continue
+    [ -z "$guard" ] && return 0
+    grep -qF -- "$guard" "$file" && return 0
   done
   return 1
 }
 
-# scan_dir <root> -> prints offending relative paths
+is_allowlisted() {
+  local rel="$1" file="$2" a
+  for a in "${ALLOWLIST_SEEDED[@]}"; do
+    [ "$rel" = "$a" ] && return 0
+  done
+  held "$rel" "$file" "${ALLOWLIST_PER_REGION[@]}"
+}
+
+# scan_dir <root> -> prints offending relative paths, and "known <path>" for
+# a KNOWN_SPLIT entry whose guard holds
 scan() {
   local root="$1"
   local f rel
@@ -73,23 +161,39 @@ scan() {
     grep -qE "$MINT_RE"   "$f" 2>/dev/null || continue
     grep -qE "$LOOKUP_RE" "$f" 2>/dev/null || continue
     rel="${f#"$root"/}"
-    is_allowlisted "$rel" && continue
+    is_allowlisted "$rel" "$f" && continue
+    if held "$rel" "$f" "${KNOWN_SPLIT[@]}"; then echo "known $rel"; continue; fi
     echo "$rel"
   done < <(find "$root/platform" "$root/products" -name '*.yaml' -type f 2>/dev/null | sort)
 }
 
 # ---------------------------------------------------------------- self-test
 # A detector that has never been shown to fire is indistinguishable from one
-# that cannot. Phase 0 builds four fixtures and pins all four verdicts,
-# including the two false-mitigation shapes.
+# that cannot. Phase 0 builds eight fixtures and pins all eight verdicts,
+# including the two false-mitigation shapes, a per-region entry whose
+# guard text was removed (the entry must stop clearing the file), a lookup
+# whose namespace is a variable, and a known split.
 self_test() {
   local tmp rc=0
+  # The self-test's own per-region entries (dynamic scope: scan sees these,
+  # not the repository's). Same guard on both; only one fixture carries it.
+  local -a ALLOWLIST_PER_REGION=(
+    "platform/guarded/chart/templates/s.yaml|(not (include \"x.multiRegion\" .))"
+    "platform/unguarded/chart/templates/s.yaml|(not (include \"x.multiRegion\" .))"
+  )
+  local -a KNOWN_SPLIT=(
+    "platform/known/chart/templates/s.yaml|(not \$bridge)"
+  )
   tmp="$(mktemp -d)"
   trap 'rm -rf "$tmp"' RETURN
   mkdir -p "$tmp/platform/bad/chart/templates" \
            "$tmp/platform/reflectoronly/chart/templates" \
            "$tmp/platform/existingonly/chart/templates" \
            "$tmp/platform/good/chart/templates" \
+           "$tmp/platform/guarded/chart/templates" \
+           "$tmp/platform/unguarded/chart/templates" \
+           "$tmp/platform/varns/chart/templates" \
+           "$tmp/platform/known/chart/templates" \
            "$tmp/products"
 
   # (1) the defect: local lookup guarding a random mint
@@ -123,6 +227,37 @@ data:
   k: {{ .Values.explicit | b64enc }}
 YAML
 
+  # (5) per-region entry, guard present: the mint cannot render in two regions
+  cat > "$tmp/platform/guarded/chart/templates/s.yaml" <<'YAML'
+{{- if and .Values.on (not (include "x.multiRegion" .)) }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace "x" -}}
+{{- $v := ternary "reuse" (randAlphaNum 64) (not (empty $existing)) -}}
+{{- end }}
+YAML
+
+  # (6) per-region entry, guard removed: the entry no longer clears the file
+  cat > "$tmp/platform/unguarded/chart/templates/s.yaml" <<'YAML'
+{{- if .Values.on }}
+{{- $existing := lookup "v1" "Secret" .Release.Namespace "x" -}}
+{{- $v := ternary "reuse" (randAlphaNum 64) (not (empty $existing)) -}}
+{{- end }}
+YAML
+
+  # (7) the defect with the namespace in a variable (stalwart-tenant's shape)
+  cat > "$tmp/platform/varns/chart/templates/s.yaml" <<'YAML'
+{{- $namespace := .Release.Namespace -}}
+{{- $existing := lookup "v1" "Secret" $namespace "x" -}}
+{{- $v := ternary "reuse" (randAlphaNum 64) (not (empty $existing)) -}}
+YAML
+
+  # (8) a known split, guard present: reported as known, not as a finding
+  cat > "$tmp/platform/known/chart/templates/s.yaml" <<'YAML'
+{{- if (not $bridge) }}
+{{- $existing := lookup "v1" "Secret" $ns "x" -}}
+{{- $v := ternary "reuse" (randAlphaNum 64) (not (empty $existing)) -}}
+{{- end }}
+YAML
+
   local out; out="$(scan "$tmp")"
 
   _want()  { grep -q "^$1$" <<<"$out" || { echo "  SELF-TEST FAIL: expected to FLAG $1"; rc=1; }; }
@@ -132,9 +267,14 @@ YAML
   _want  "platform/reflectoronly/chart/templates/s.yaml"   # reflector ≠ mitigation
   _want  "platform/existingonly/chart/templates/s.yaml"    # existingSecret ≠ mitigation
   _clean "platform/good/chart/templates/s.yaml"
+  _clean "platform/guarded/chart/templates/s.yaml"         # per-region entry, guard held
+  _want  "platform/unguarded/chart/templates/s.yaml"       # per-region entry, guard gone
+  _want  "platform/varns/chart/templates/s.yaml"           # lookup in a variable namespace
+  _want  "known platform/known/chart/templates/s.yaml"     # known split, reported as known
+  _clean "platform/known/chart/templates/s.yaml"
 
   if [ "$rc" -eq 0 ]; then
-    echo "OK — detector self-test passed (flags the mint shape incl. reflector/existingSecret decoys, ignores non-minting templates)."
+    echo "OK — detector self-test passed (flags the mint shape incl. reflector/existingSecret decoys and a variable namespace, ignores non-minting templates, clears a per-region entry only while its guard holds, reports a known split as known)."
   fi
   return "$rc"
 }
@@ -150,10 +290,18 @@ if ! self_test >/dev/null 2>&1; then
   exit 2
 fi
 
-mapfile -t OFFENDERS < <(scan "$REPO_ROOT")
+mapfile -t FOUND < <(scan "$REPO_ROOT")
+OFFENDERS=()
+KNOWN=()
+for o in "${FOUND[@]}"; do
+  case "$o" in "known "*) KNOWN+=("${o#known }") ;; *) OFFENDERS+=("$o") ;; esac
+done
 
 echo "check-per-region-secret-mint (#5480 / A16)"
 echo "  allowlisted as cross-region seeded: ${#ALLOWLIST_SEEDED[@]}"
+echo "  allowlisted as region-local:        ${#ALLOWLIST_PER_REGION[@]}"
+echo "  known splits, owed a chart fix:     ${#KNOWN[@]}"
+for o in "${KNOWN[@]}"; do echo "    - $o"; done
 echo "  unmitigated templates found:        ${#OFFENDERS[@]}"
 
 if [ "${#OFFENDERS[@]}" -eq 0 ]; then

@@ -23,7 +23,7 @@ helm template plane-isolation . --namespace catalyst-system --set renderUncondit
 python3 "$CHECK" --chart bp-plane-isolation --release plane-isolation < "$TMP/default.yaml"
 helm template plane-isolation . --namespace catalyst-system --api-versions cilium.io/v2 --show-only "$TEST" > "$TMP/default-test.yaml"
 sh "$CHART_DIR/../../../scripts/check-kube-access-rendered.sh" "$TMP/default-test.yaml" || fail "the test hook runs kubectl before it sets up its API access through kube-access-lib"
-grep -A1 -F -- '- name: TARGET_PORT' "$TMP/default-test.yaml" | grep -q -F 'value: "7800"' || fail "the test does not probe Keycloak's cluster transport, Pod port 7800 (8080, the issuer, is open to every source by design)"
+grep -A1 -F -- '- name: TARGET_PORT' "$TMP/default-test.yaml" | grep -F 'value: "7800"' >/dev/null || fail "the test does not probe Keycloak's cluster transport, Pod port 7800 (8080, the issuer, is open to every source by design)"
 grep -q -F 'resourceNames: ["keycloak"]' "$TMP/default-test.yaml" || fail "the test Role is not limited to the Endpoints keycloak"
 grep -q -F 'kind: CiliumNetworkPolicy' "$TMP/default-test.yaml" || fail "no egress policy for the test Pod"
 # helm-controller keys a release's test results by hook name, and Helm keeps the CiliumNetworkPolicy after the Pod: under

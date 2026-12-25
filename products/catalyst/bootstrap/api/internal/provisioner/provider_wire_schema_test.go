@@ -332,17 +332,15 @@ func TestResolveModulePath_SwapsProviderDirectory(t *testing.T) {
 			want:       "/infra/providers/huawei",
 		},
 		{
-			name:       "empty-provider-falls-back-to-hetzner",
-			modulePath: "/infra/providers/hetzner",
-			provider:   "",
-			want:       "/infra/providers/hetzner",
-		},
-		{
 			name:       "case-insensitive-provider-lower-cased",
 			modulePath: "/infra/providers/hetzner",
 			provider:   "HUAWEI",
 			want:       "/infra/providers/huawei",
 		},
+		{name: "no-override-hetzner", provider: "hetzner", want: "/infra/providers/hetzner"},
+		{name: "no-override-huawei", provider: "huawei", want: "/infra/providers/huawei"},
+		{name: "no-override-local", provider: "local", want: "/infra/providers/local"},
+		{name: "override-x-hetzner-gives-x-huawei", modulePath: "/x/providers/hetzner", provider: "huawei", want: "/x/providers/huawei"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -353,6 +351,19 @@ func TestResolveModulePath_SwapsProviderDirectory(t *testing.T) {
 					tc.provider, tc.modulePath, got, tc.want)
 			}
 		})
+	}
+	for _, modulePath := range []string{"", "/infra/providers/hetzner"} {
+		p := &Provisioner{ModulePath: modulePath}
+		if got := p.resolveModulePath("  "); got != "" {
+			t.Errorf("resolveModulePath(empty) with ModulePath=%q = %q, want the empty path: no provider is the default", modulePath, got)
+		}
+		// Both callers refuse it before a module is staged.
+		if _, _, err := p.prepareDir(Request{}, t.TempDir()); !errors.Is(err, errNoProvider) {
+			t.Errorf("prepareDir without a provider, ModulePath=%q: err = %v, want errNoProvider", modulePath, err)
+		}
+		if err := p.destroyDir(t.Context(), Request{}, t.TempDir(), nil, func(string, string, string) {}); !errors.Is(err, errNoProvider) {
+			t.Errorf("destroyDir without a provider, ModulePath=%q: err = %v, want errNoProvider", modulePath, err)
+		}
 	}
 }
 

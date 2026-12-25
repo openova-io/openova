@@ -15,7 +15,7 @@
 #   delete-hook AND the create fail with:
 #     no matches for kind "ClusterIssuer" in version "cert-manager.io/v1"
 #   → InstallFailed → Flux remediates (uninstall) → infinite reinstall loop
-#   (verified live on hw157). The crd-gate closed the apiserver-Established
+#   (verified live on a test Sovereign). The crd-gate closed the apiserver-Established
 #   race but NOT the client RESTMapper-cache race.
 #
 # A SEPARATE HelmRelease (this slot) gets a FRESH helm-controller reconcile,
@@ -80,7 +80,7 @@ spec:
       chart: bp-cert-manager-issuers
       # 1.0.0 (issue #3734): initial release. Splits the two Catalyst
       # ClusterIssuers out of bp-cert-manager.
-      version: 1.0.5
+      version: 1.0.6
       sourceRef:
         kind: HelmRepository
         name: bp-cert-manager-issuers
@@ -99,3 +99,7 @@ spec:
     timeout: 15m
     remediation:
       retries: 3
+  values:
+    # SEC-330: the OpenBao listener stage the two vault issuers dial.
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"

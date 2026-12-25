@@ -13,10 +13,10 @@
 #
 #   O1  the operations controller, rendered with the values of kit slot 64 in
 #       the namespace that slot installs it into, is given the Service openbao
-#       of namespace openbao on port 8200.
+#       of namespace openbao on the TLS listener port 8202.
 #   O2  openbao-default-deny, in namespace openbao, has an ingress rule that
-#       admits exactly that namespace on 8200 (a rule without ports, or one
-#       whose ports hold 8200).
+#       admits exactly that namespace on 8202 (a rule without ports, or one
+#       whose ports hold 8202).
 #   O3  the check of O2 can fail: the same render with that namespace taken
 #       out of the openbao entry is refused.
 #
@@ -46,24 +46,25 @@ echo "[bp-plane-isolation] O1: who dials OpenBao from machine-ops"
 yq ea -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-machine-operations")' "$kit/64-bp-machine-operations.yaml" > "$tmp/slot64.yaml"
 mops_ns="$(yq '.spec.targetNamespace' "$tmp/slot64.yaml")"
 [ -n "$mops_ns" ] && [ "$mops_ns" != null ] || die "kit slot 64 names no targetNamespace for bp-machine-operations"
-yq '.spec.values' "$tmp/slot64.yaml" > "$tmp/slot64-values.yaml"
+# The kit leaves the listener stage to the cluster variable; unset is stage tls.
+yq '.spec.values' "$tmp/slot64.yaml" | sed 's|\${OPENBAO_LISTENER_STAGE:=both-clients-plain}||g' > "$tmp/slot64-values.yaml"
 helm template machine-operations "$mops_chart" --namespace "$mops_ns" --skip-tests -f "$tmp/slot64-values.yaml" > "$tmp/mops.yaml"
 got="$(yq ea -N 'select(.kind == "Deployment" and .spec.template.metadata.labels["app.kubernetes.io/component"] == "operations") | .spec.template.spec.containers[] | ((.command // []) + (.args // []))[] | select(test("^--openbao-address="))' "$tmp/mops.yaml")"
-[ "$got" = "--openbao-address=http://openbao.openbao.svc.cluster.local:8200" ] && pass "the operations controller of $mops_ns dials openbao.openbao:8200" || fail "the operations controller is given: '$got'"
+[ "$got" = "--openbao-address=https://openbao.openbao.svc.cluster.local:8202" ] && pass "the operations controller of $mops_ns dials openbao.openbao:8202" || fail "the operations controller is given: '$got'"
 
-# admitted <render file>: the namespaces openbao-default-deny admits on 8200, one per line.
+# admitted <render file>: the namespaces openbao-default-deny admits on 8202, one per line.
 admitted() {
-  yq ea -N 'select(.kind == "NetworkPolicy" and .metadata.name == "openbao-default-deny" and .metadata.namespace == "openbao") | .spec.ingress[] | select(.ports == null or ([.ports[] | select(.port == 8200)] | length) > 0) | .from[] | .namespaceSelector.matchLabels["kubernetes.io/metadata.name"]' "$1" | grep -v -x -F null || true
+  yq ea -N 'select(.kind == "NetworkPolicy" and .metadata.name == "openbao-default-deny" and .metadata.namespace == "openbao") | .spec.ingress[] | select(.ports == null or ([.ports[] | select(.port == 8202)] | length) > 0) | .from[] | .namespaceSelector.matchLabels["kubernetes.io/metadata.name"]' "$1" | grep -v -x -F null || true
 }
 
-echo "[bp-plane-isolation] O2: openbao-default-deny admits $mops_ns on 8200"
-yq ea -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-plane-isolation") | .spec.values' "$kit/26b-bp-plane-isolation.yaml" > "$tmp/slot-values.yaml"
+echo "[bp-plane-isolation] O2: openbao-default-deny admits $mops_ns on 8202"
+yq ea -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-plane-isolation") | .spec.values' "$kit/26b-bp-plane-isolation.yaml" | sed 's|\${OPENBAO_LISTENER_STAGE:=both-clients-plain}||g' > "$tmp/slot-values.yaml"
 n="$(yq '.components | length' "$tmp/slot-values.yaml")"
 [ "$n" = 0 ] || die "kit slot 26b sets $n components of its own; this test reads the chart's"
 helm template plane-isolation "$chart_dir" --api-versions cilium.io/v2 --skip-tests -f "$tmp/slot-values.yaml" > "$tmp/render.yaml"
 admitted "$tmp/render.yaml" > "$tmp/admitted"
 [ -s "$tmp/admitted" ] || die "the render has no NetworkPolicy openbao-default-deny in namespace openbao"
-grep -qxF "$mops_ns" "$tmp/admitted" && pass "openbao-default-deny admits $mops_ns on 8200" || fail "openbao-default-deny does not admit $mops_ns on 8200; it admits: $(tr '\n' ' ' < "$tmp/admitted")"
+grep -qxF "$mops_ns" "$tmp/admitted" && pass "openbao-default-deny admits $mops_ns on 8202" || fail "openbao-default-deny does not admit $mops_ns on 8202; it admits: $(tr '\n' ' ' < "$tmp/admitted")"
 
 echo "[bp-plane-isolation] O3: the check can fail"
 NS="$mops_ns" yq '(.components[] | select(.namespace == "openbao") | .allowIngressFrom) |= map(select(. != strenv(NS)))' "$chart_dir/values.yaml" > "$tmp/without.yaml"

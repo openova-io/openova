@@ -28,8 +28,11 @@ clusterissuer.yaml line 223, ownZone.host of slot 49 line 142); since SOV-311
 the Sovereign holds no key to the parent's PowerDNS (slot 49 powerdns.host is
 empty), so the solver does not reach it. The controller hands a DNS01
 challenge to the solver through the API server and the solver writes the
-record, so the controller, the CA injector and the webhook of cert-manager
-do not reach PowerDNS.
+record. In a region that holds the zones as copies the controller solves the
+challenge itself: a signed dynamic update to the Service powerdns of namespace
+powerdns on 53, the server's 5353 (the rfc2136 solvers of the same template).
+The rule stands in every region, because a promotion moves the writer. The CA
+injector and the webhook of cert-manager do not reach PowerDNS.
 */ -}}
 {{- define "allow.cert-manager.rules" }}
 ingress:
@@ -41,7 +44,7 @@ egress:
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
-    toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
 pods:
   - matchLabels: {app.kubernetes.io/name: cert-manager, app.kubernetes.io/component: controller}
     egress:
@@ -49,6 +52,8 @@ pods:
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
       - toCIDR: ["1.1.1.1/32", "9.9.9.9/32"]
         toPorts: [{ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: powerdns, app.kubernetes.io/name: powerdns}}]
+        toPorts: [{ports: [{port: "5353", protocol: UDP}, {port: "5353", protocol: TCP}]}]
   - matchLabels: {app.kubernetes.io/name: bp-cert-manager-powerdns-webhook}
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: powerdns}}]

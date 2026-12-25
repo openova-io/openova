@@ -78,6 +78,7 @@ on:
       - 'platform/keycloak/chart/values.yaml'
       - 'platform/keycloak/chart/templates/fapi-realm-profile.yaml'
       - 'platform/keycloak/extensions/fapi-consent/**'
+      - 'platform/openbao/chart/values.yaml'
   workflow_dispatch:
 
 env:
@@ -120,8 +121,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-          cache-dependency-path: |
-            core/controllers/go.sum
+          cache: false
 
       - name: Vet
         working-directory: core/controllers

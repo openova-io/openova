@@ -1,0 +1,60 @@
+# The constant kit keys of this pack (CLD-202), read first by bootstrap-kit.
+# A later source wins: a key in sovereign-variables keeps its value there.
+#
+# The pack builds its front door on host ports (profile.yaml
+# spec.network.loadBalancer.mode external-hostport; main.tf
+# gateway_host_network = true): the network load balancer's targets are the
+# control-plane machine on 443, 80 and 53, the console balancer's on 8443 and
+# 8080, and the peer regions dial the machine on the clustermesh proxy port.
+# The kit's defaults for these keys are off, 443 and 80, so each switch the
+# pack relies on is written here. None of them makes a Service of type
+# NodePort or LoadBalancer: every port below is a host port.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: provider-variables
+  namespace: flux-system
+data:
+  # 01-cilium: the clustermesh-apiserver's kvstore proxy on the host port
+  # CILIUM_CLUSTERMESH_PROXY_PORT (the substitutes file writes it). The peer
+  # regions dial control-plane-ip:<that port> (main.tf meshEndpoint and the
+  # security group's mesh rule); the clustermesh-apiserver Service is
+  # ClusterIP, so off, nothing answers there and the mesh never fills.
+  CILIUM_CLUSTERMESH_PROXY_ENABLED: "true"
+  # 11-powerdns: dnsdist binds hostPort 53 on the edge node. The balancer's
+  # dns listener (53 TCP_UDP) targets the control-plane machine on 53; the
+  # anycast LoadBalancer Service stays off.
+  POWERDNS_DNSDIST_HOSTPORT: "true"
+  # 11-powerdns: dnsdist runs on the edge node only (nodeSelector
+  # catalyst.openova.io/node-role: edge; main.tf's node_roles puts that label
+  # on the control-plane machine, the one target of the dns listener). Off,
+  # dnsdist is a DaemonSet that holds host port 53 on every node, and on a
+  # worker Cilium's host-namespace socket balancer hands it the node's own
+  # lookups to the systemd-resolved stub (127.0.0.53), which the worker's first
+  # boot leaves on (main.tf machine_resolver ""): containerd's image pulls then
+  # ask the Sovereign's authoritative server and fail. The kit defaults this
+  # off so that an installed Sovereign keeps its glue; this pack has none.
+  POWERDNS_DNSDIST_EDGE_ONLY: "true"
+  # 01-cilium: the Gateways' envoy listens on the edge node's host ports
+  # (node-role edge; main.tf puts that label on the control-plane machine).
+  # The balancer's targets are that machine on 443 and 80; off, Cilium fronts
+  # each Gateway with a LoadBalancer Service AWS never fills.
+  CILIUM_GATEWAY_HOSTNETWORK_ENABLED: "true"
+  # 12a and 13: the console Gateway's listeners. Under host network they share
+  # the edge node with the sovereign Gateway, so they take 8443 and 8080, the
+  # ports the console balancer targets (main.tf console_listeners). Left at the
+  # kit's 443/80 they would collide with the sovereign Gateway.
+  CONSOLE_GATEWAY_HTTPS_PORT: "8443"
+  CONSOLE_GATEWAY_HTTP_PORT: "8080"
+  # 01-cilium: the sovereign Gateway's listeners, the host ports the region
+  # balancer targets (main.tf gateway_ports https 443 and http 80).
+  SOVEREIGN_GATEWAY_HTTPS_PORT: "443"
+  SOVEREIGN_GATEWAY_HTTP_PORT: "80"
+  # 13f-bp-chargeback: cloudApiEndpointTemplate "https://%s.%s.${CLOUD_API_DOMAIN}"
+  # has no default, and the service refuses an empty domain at start. On the
+  # first cloud the substitutes file writes it per installation; on this cloud
+  # it is the same for every region, so it is a constant of the pack.
+  CLOUD_API_DOMAIN: "amazonaws.com"
+  # CILIUM_LB_IPAM_ENABLED is not written: no slot reads it since the shared
+  # LB-IPAM pool was retired (NET-186), and this pack's front door is the
+  # network load balancer onto host ports, not an address Cilium announces.

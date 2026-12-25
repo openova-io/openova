@@ -37,7 +37,7 @@ const STEP_META = [
   { n: 6, label: 'Review',         desc: 'Confirm and provision' },
 ]
 
-const PROVIDERS = ['Hetzner Cloud', 'Amazon AWS', 'Oracle OCI', 'More soon…']
+const PROVIDERS = ['Sample Cloud', 'Amazon AWS', 'Oracle OCI', 'More soon…']
 const COMPONENTS = [
   { g: 'GUARDIAN', t: 'Security — certs, secrets, policy, IAM', on: true },
   { g: 'CORTEX',   t: 'AI Hub — LLM serving, RAG, vectors',    on: false },
@@ -48,14 +48,14 @@ const COMPONENTS = [
 ]
 const REVIEW_ROWS = [
   ['Organisation', 'Acme Corp · acme.io'],
-  ['Provider',     'Hetzner Cloud'],
-  ['Region',       'Falkenstein, DE (fsn1)'],
+  ['Provider',     'Sample Cloud'],
+  ['Region',       'Falkenstein, DE'],
   ['Control plane','cx31 · 2 vCPU, 8 GB RAM'],
   ['Workers',      '3 × cx31'],
   ['Components',   'GUARDIAN, FABRIC, INSIGHTS, PILOT'],
 ]
 const INFRA_FIELDS = [
-  { l: 'Primary region',  p: 'Falkenstein, DE (fsn1)',     h: 'EU Central — low latency' },
+  { l: 'Primary region',  p: 'Falkenstein, DE',     h: 'EU Central — low latency' },
   { l: 'Control plane',   p: 'cx31 · 2 vCPU, 8 GB RAM',  h: 'Recommended for production' },
   { l: 'Worker nodes',    p: '3 × cx31 (HA topology)',    h: 'Minimum 2 for high availability' },
 ]
@@ -116,7 +116,7 @@ function StepBody({ step, theme, mono = false }: { step: number; theme: Theme; m
   if (step === 3) return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 10 }}>
       <div style={{ display: 'flex', flexDirection: 'column', gap: 5 }}>
-        <label style={{ fontSize: 12, fontWeight: 500, color: theme.muted }}>Hetzner Cloud API token</label>
+        <label style={{ fontSize: 12, fontWeight: 500, color: theme.muted }}>Cloud API token</label>
         <div style={fStyle()}>
           <span style={{ letterSpacing: 3, opacity: 0.25 }}>{'•'.repeat(40)}</span>
         </div>
@@ -124,7 +124,7 @@ function StepBody({ step, theme, mono = false }: { step: number; theme: Theme; m
       <div style={{ padding: '10px 14px', borderRadius: theme.radius, border: `1px solid ${theme.cardBorder}`, background: theme.cardBg }}>
         <div style={{ fontSize: 11, fontWeight: 500, color: theme.muted, marginBottom: 6 }}>How to get a token</div>
         <ol style={{ margin: 0, paddingLeft: 16, display: 'flex', flexDirection: 'column', gap: 4 }}>
-          {['Go to Hetzner Cloud Console', 'Security → API Tokens', 'Generate with Read & Write', 'Paste above'].map((s, i) => (
+          {['Go to the cloud console', 'Security → API Tokens', 'Generate with Read & Write', 'Paste above'].map((s, i) => (
             <li key={i} style={{ fontSize: 11, color: theme.dim }}>{s}</li>
           ))}
         </ol>
@@ -161,7 +161,7 @@ function StepBody({ step, theme, mono = false }: { step: number; theme: Theme; m
         </div>
       ))}
       <div style={{ marginTop: 20, padding: '12px 16px', borderRadius: theme.radius, border: `1px solid ${theme.accent}40`, background: `${theme.accent}0d`, fontSize: 12, color: theme.muted }}>
-        ⚡ Provisioning takes ~8 minutes and runs entirely in your Hetzner account.
+        ⚡ Provisioning takes ~8 minutes and runs entirely in your cloud account.
       </div>
     </div>
   )
@@ -769,7 +769,7 @@ function D12() {
   const TITLES = ['Your organisation', 'Cloud provider', 'Connect credentials', 'Infrastructure', 'Platform components', 'Review & provision']
   const TIPS: Record<number, string[]> = {
     1: ['Used for cluster naming', 'Domain drives TLS certs', 'Email receives alerts'],
-    2: ['Hetzner available now', 'AWS & OCI coming Q3', 'Mix providers across regions'],
+    2: ['First cloud available now', 'AWS & OCI coming Q3', 'Mix providers across regions'],
     3: ['Tokens are never stored', 'Scoped Read & Write only', 'Revoke any time in console'],
     4: ['HA needs 3+ workers', 'cx31 fits most workloads', 'Scale up post-deploy'],
     5: ['Required groups are locked', 'AI group for LLM ops', 'All components open source'],

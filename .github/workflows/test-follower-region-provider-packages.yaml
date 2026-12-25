@@ -23,6 +23,9 @@ on:
       - 'infra/providers/*/main.tf'
       - 'infra/providers/*/kit-exclude.txt'
       - 'infra/providers/*/tests/multi_region.tftest.hcl'
+      - 'infra/providers/*/pack.yaml'
+      - 'infra/providers/*/tests/not-offered.tftest.hcl'
+      - 'infra/providers/_contract/not-offered.tftest.body.hcl'
       - 'clusters/_template/bootstrap-kit/19-harbor.yaml'
       - 'clusters/_template/bootstrap-secrets/object-storage.yaml'
       - 'clusters/_template/root/**'
@@ -30,6 +33,8 @@ on:
       - 'clusters/_template/infrastructure/providers/**'
       - 'products/catalyst/bootstrap/api/internal/handler/clustermesh.go'
       - '.github/workflows/test-follower-region-provider-packages.yaml'
+      - '.github/workflows/blueprint-release.yaml'
+      - 'platform/self-sovereign-cutover/**'
   push:
     branches: [main]
     paths:
@@ -39,6 +44,9 @@ on:
       - 'infra/providers/*/main.tf'
       - 'infra/providers/*/kit-exclude.txt'
       - 'infra/providers/*/tests/multi_region.tftest.hcl'
+      - 'infra/providers/*/pack.yaml'
+      - 'infra/providers/*/tests/not-offered.tftest.hcl'
+      - 'infra/providers/_contract/not-offered.tftest.body.hcl'
       - 'clusters/_template/bootstrap-kit/19-harbor.yaml'
       - 'clusters/_template/bootstrap-secrets/object-storage.yaml'
       - 'clusters/_template/root/**'
@@ -77,7 +85,7 @@ jobs:
           fi
           sudo wget -qO /usr/local/bin/yq "https://github.com/mikefarah/yq/releases/download/${yq_versions}/yq_linux_amd64"
           sudo chmod +x /usr/local/bin/yq
-          yq --version | grep -qF "$yq_versions" || { echo "::error title=yq pin not honoured::Installed yq does not report $yq_versions."; exit 1; }
+          yq --version | grep -F "$yq_versions" >/dev/null || { echo "::error title=yq pin not honoured::Installed yq does not report $yq_versions."; exit 1; }
           echo "yq in PATH: $(yq --version)"
 
       - name: The follower region is served the provider packages, or needs none

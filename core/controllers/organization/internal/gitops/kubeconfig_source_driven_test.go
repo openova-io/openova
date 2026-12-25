@@ -85,7 +85,7 @@ var kcDocSep = regexp.MustCompile(`(?m)^---\s*$`)
 func kcRender(t *testing.T, slug string) map[string][]byte {
 	t.Helper()
 	out, err := Render(Inputs{Slug: slug, DisplayName: slug, Tier: "org", PlanSlug: "s",
-		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.4"})
+		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.4", OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatalf("Render(%s): %v", slug, err)
 	}

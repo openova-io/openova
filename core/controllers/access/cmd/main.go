@@ -53,6 +53,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/access/internal/review"
 	"github.com/openova-io/openova/core/controllers/access/web"
 	"github.com/openova-io/openova/core/controllers/pkg/natsbus"
+	"github.com/openova-io/openova/core/controllers/pkg/storetls"
 )
 
 var (
@@ -227,13 +228,14 @@ func setupSessions(mgr ctrl.Manager, sessionNS, internalAddr, recordingLimit, pr
 // controller's own OpenBao login, by which the transit key signs and
 // verifies the manifests.
 type recordingFlags struct {
-	bindingDir, openbaoAddr, openbaoRole, tokenFile, transitKey string
-	keyVersion                                                  int
+	bindingDir, openbaoAddr, openbaoRole, tokenFile, transitKey, openbaoCAFile string
+	keyVersion                                                                 int
 }
 
 func (c *recordingFlags) bind(fs *flag.FlagSet) {
 	fs.StringVar(&c.bindingDir, "recording-binding-dir", "/bindings/recordings", "Directory of the recording bucket's binding files, mounted from OpenBao.")
 	fs.StringVar(&c.openbaoAddr, "openbao-address", "", "Address of OpenBao, http(s)://host:port.")
+	fs.StringVar(&c.openbaoCAFile, "openbao-ca-file", storetls.DefaultCAFile, "The listener CA of OpenBao (key ca.crt of the ConfigMap openbao-listener-ca), the only CA an https address is trusted by.")
 	fs.StringVar(&c.openbaoRole, "openbao-role", "access-binder", "The controller's Kubernetes auth role in OpenBao.")
 	fs.StringVar(&c.tokenFile, "openbao-token-file", "/var/run/secrets/openbao/token", "The projected service-account token of audience openbao.")
 	fs.StringVar(&c.transitKey, "transit-key", "access-recordings", "The transit key that signs and verifies the manifests.")
@@ -258,7 +260,7 @@ func (c *recordingFlags) open() (recording.S3, openbao.Transit, error) {
 // writes the SSH roles of the targets of kind ssh and revokes, at its close,
 // the token of a database session's pod (ACC-132).
 func (c *recordingFlags) client() *openbao.Client {
-	return &openbao.Client{Addr: c.openbaoAddr, Role: c.openbaoRole, TokenFile: c.tokenFile}
+	return &openbao.Client{Addr: c.openbaoAddr, Role: c.openbaoRole, TokenFile: c.tokenFile, CAFile: c.openbaoCAFile}
 }
 
 // verifier gives the store and what checks the signature of a manifest: the

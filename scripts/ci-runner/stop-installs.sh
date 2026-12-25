@@ -1,6 +1,7 @@
 #!/bin/sh
 # stop-installs.sh: on this machine, ends every install check (host-jobs.txt, third word
-# "install") of a pull request that /var/lib/ci/queue/install-prs does not list (ruling 275),
+# "install") of a pull request that /var/lib/ci/queue/install-prs does not list (the
+# install-after-merge rule of README.md),
 # by its own processes: an install that runs gets its act ended (the timeout child of its
 # run-workflow.sh, whose trap removes the pack), one that waits leaves the queue; its status
 # becomes success "skipped".
@@ -18,7 +19,7 @@ for w in $(awk '$1 !~ /^#/ && $3 == "install" {print $1}' "$here/host-jobs.txt")
     echo "stop-installs: $w of $pr ($sha) ended"
     awk -F'\t' -v w="$w" '$2 == w {print $5}' "$run/selection.tsv" | sort -u | while read -r job; do
       ownci status -repo "$REPO" -sha "$sha" -context "$job" -state success \
-        -description "skipped: the install is judged on main (ruling 275), not on a pull request" > /dev/null
+        -description "skipped: the install is judged on main after merges, not on a pull request" > /dev/null
     done
   done
 done

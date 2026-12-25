@@ -12,7 +12,7 @@
 # push once that namespace EXISTS. With keycloak in the vCluster, its HOST namespace
 # is never created by its own HR, so the push silently no-ops → keycloak-0 hangs
 # Init with `secret "keycloak-database-secret" not found` → bp-keycloak never Ready
-# → bp-gitea/bp-catalyst-platform wait → console 000 (caught live on hw162, frozen
+# → bp-gitea/bp-catalyst-platform wait → console 000 (caught live on a test Sovereign, frozen
 # 49/64). Declaring it here (Flux applies Namespace kinds first) gives the reflector
 # its push target; the vCluster fromHost keycloak/* mirror then delivers it into the
 # vCluster. gitea/harbor/grafana/guacamole/newapi declare theirs; keycloak+openbao
@@ -154,13 +154,13 @@ spec:
       # 1.4.21 (#3150, 2026-06-09): federated user inherits ZERO Keycloak
       # required actions — UPDATE_PASSWORD.defaultAction false +
       # catalyst-pin IdP updateProfileFirstLoginMode off. Live-proven on
-      # hw124 (fresh federation -> requiredActions=[]). Refs #3150.
+      # a test Sovereign (fresh federation -> requiredActions=[]). Refs #3150.
       # 1.4.22 (#3263 #3150 #2737, 2026-06-11): pin KC frontend URL to the
       # public https://auth.${SOVEREIGN_FQDN} (KC_HOSTNAME +
       # KC_HOSTNAME_BACKCHANNEL_DYNAMIC=true) so the OIDC discovery doc emits
       # the PUBLIC authorize endpoint — gitea (and every autodiscovery
       # consumer) no longer 307s the browser to the in-cluster
-      # keycloak.keycloak.svc.cluster.local issuer (hw126 UAT FAIL).
+      # keycloak.keycloak.svc.cluster.local issuer (a test Sovereign's UAT FAIL).
       # 1.4.23 (#3263 #2737, 2026-06-11): kyverno-baseline-Enforce compliance
       # for the keycloak + keycloak-postgresql StatefulSets and the config-cli
       # Job (the IdP for ALL SSO). The #3264 roll recreated keycloak-0 after
@@ -177,10 +177,10 @@ spec:
       # elevate the owner on first SSO login. The catalyst-pin broker
       # auto-links to the pre-seeded user by email (trustEmail=true flow).
       # 1.4.25: hook Job managed-by:flux (kyverno Enforce, #3297 class).
-      # 1.4.26: config-cli right-sized 500m->100m (requests-wedge on hw130).
+      # 1.4.26: config-cli right-sized 500m->100m (requests-wedge on a test Sovereign).
       # 1.4.29: sovereign-realm configmap one-admin-authority (#3374).
       # 1.4.30: powerdns-admin realm client -> /oauth2/callback + aud-mapper,
-      #         matching the bp-oidc-gate AppRegistration (#3741, hw158 row 6).
+      #         matching the bp-oidc-gate AppRegistration (#3741, a test Sovereign's row 6).
       # 1.4.31 (#3687, extends #3370): bootstrap self-registration — the
       # chart renders the canonical apps.openova.io/v1 Application CR for
       # this slot's HelmRelease so the console /apps list, per-app Topology
@@ -189,7 +189,7 @@ spec:
       #         /oauth2/callback AND /oidc/authorized — 1.4.30 over-stripped
       #         the native authlib callback, so the gate's bare-root→/oidc/login
       #         redirect 'Invalid parameter: redirect_uri'd on PDA's own OIDC
-      #         hop (hw167 UAT row 3374-11). Lockstep with bp-oidc-gate 0.1.4.
+      #         hop (a test Sovereign's UAT row 3374-11). Lockstep with bp-oidc-gate 0.1.4.
       # 1.4.36 (#4054/#4070/#3374): per-Org tenant realm now registers the
       #         catalyst-ui public PKCE client so the per-Org console
       #         (console.<slug>.<zone>) OIDC redirect resolves instead of 400ing.
@@ -199,7 +199,7 @@ spec:
       #         force-bounced into /broker/catalyst-pin/login (400 cookie_not_
       #         found → "We are sorry"). The SSO app clients keep the delegating
       #         `browser` flow untouched (gitea/harbor/openbao/oidc-gate). 4th
-      #         SSO-landing surface from the #3642 pivot, caught live hw182.
+      #         SSO-landing surface from the #3642 pivot, caught live on a test Sovereign.
       # 1.4.38 (#4163): FIX the 1.4.37 realm-import regression — `browser-no-idp`
       #         (a custom builtIn:false flow) referenced the built-in `forms`
       #         subflow, which keycloak-config-cli resolves ONLY for builtIn:true
@@ -230,7 +230,7 @@ spec:
       #   jwksUrl from the public api.<fqdn> to catalyst-api.catalyst-system.svc:8080
       #   moved the dial from an allowed hop (world:443) to a denied one, and every
       #   catalyst-pin brokered login ConnectTimeout'd from the moment the realm
-      #   re-imported on hw293. New CiliumNetworkPolicy
+      #   re-imported on a test Sovereign. New CiliumNetworkPolicy
       #   `keycloak-allow-catalyst-api-backchannel-egress`, derived from
       #   catalystAPIInternalURL, with a ClusterMesh-safe toEndpoints selector so the
       #   region-B Keycloak (this slot is NOT SECONDARY_HR_SUSPEND'd) can reach the
@@ -240,7 +240,7 @@ spec:
       #   behind THIS slot. Keycloak accepts a PLAINTEXT identity-provider URL
       #   only while its host resolves to a private address (UriUtils.checkUrl →
       #   SslRequired.EXTERNAL → InetAddress.getByName) and the sovereign realm
-      #   ships sslRequired: external, so on fresh prov hw294 the import 400'd
+      #   ships sslRequired: external, so on a fresh test Sovereign the import 400'd
       #   with `The url [token_url] requires secure connections` and Phase 1
       #   stalled at 51/67 behind 16 HelmReleases. The chart now renders its own
       #   ClusterIP anchor at `catalyst-api-backchannel.catalyst-system` — a
@@ -252,13 +252,13 @@ spec:
       #   every role==org-pool parent zone (threaded via the new `parentZones`
       #   value from ${PARENT_DOMAINS_YAML} above). Without it a customer login
       #   at console.<slug>.<pool-tld> 400'd `Invalid parameter: redirect_uri`
-      #   against the shared sovereign realm (live hw301 console.acme.omani.homes),
+      #   against the shared sovereign realm (live on a test Sovereign, console.acme.omani.homes),
       #   blocking every per-Org login AND the Pillar-4 agentic walk. Single-zone
       #   Sovereigns (no org-pool zone) render byte-identical.
       # 1.5.12 — #6509: the 1.5.11 mid-host wildcard `console.*.<zone>/*` was
       #   INERT — Keycloak 26.3 only honors a TRAILING `*`, so a `*` in the HOST
       #   segment matched literally and pool-domain logins STILL 400'd
-      #   `invalid_redirect_uri` (proven live hw302). catalyst-ui now keeps ONLY
+      #   `invalid_redirect_uri` (proven live on a test Sovereign). catalyst-ui now keeps ONLY
       #   the sovereign-admin host; the organization-controller registers each
       #   Org's CONCRETE callback https://console.<slug>.<pool-tld>/* at reconcile
       #   time (the only shape Keycloak honors for an unbounded Org set).
@@ -266,9 +266,9 @@ spec:
       #   the literal `+` (Keycloak expands it to the client's redirectUris), so
       #   the post-logout list follows the per-Org console hosts the
       #   organization-controller registers; a per-Org console's sign-out no
-      #   longer 400s "Invalid redirect uri" at Keycloak (hw307). Pairs with the
+      #   longer 400s "Invalid redirect uri" at Keycloak (a test Sovereign). Pairs with the
       #   catalyst-api end-session URL fix (public issuer + catalyst-ui + /login).
-      version: 1.5.34
+      version: 1.5.38
       sourceRef:
         kind: HelmRepository
         name: bp-keycloak
@@ -404,6 +404,8 @@ spec:
   # ${VAR:=default} resolves to "sovereign" — backward-compat with
   # overlays that haven't been migrated.
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # ── Bootstrap self-registration (#3687, extends #3370) ──────────────
     # The chart self-registers the Application CR for keycloak (the
     # canonical instance representation every console surface reads),
@@ -440,7 +442,7 @@ spec:
     # https://console.*.<zone>/* on the catalyst-ui client for every
     # role==org-pool zone — without it the per-Org operator console
     # (console.<slug>.<pool-tld>) OIDC login 400s `Invalid parameter:
-    # redirect_uri` against the shared sovereign realm (live hw301
+    # redirect_uri` against the shared sovereign realm (live on a test Sovereign,
     # console.acme.omani.homes). cloud-init always pre-renders the substitute
     # (single-entry primary array in the zero-touch flow) so it is never unset;
     # a single-zone Sovereign has no org-pool zone → catalyst-ui renders
@@ -519,7 +521,7 @@ spec:
         # secretKeyRef), so the cross-region overlay must flip it to the
         # ClusterMesh-global WRITE alias `shared-pg-mesh-rw.shared-data…` —
         # the region-local `-rw` Service NXDOMAINs keycloak in the replica
-        # region (hw146: keycloak-0 JGroups JDBC `UnknownHostException
+        # region (a test Sovereign: keycloak-0 JGroups JDBC `UnknownHostException
         # shared-pg-rw`). bp-postgres 0.2.2 publishes the `-mesh-rw` alias on
         # the primary + a replica stub so the value resolves in BOTH regions.
         host: ${SOVEREIGN_KEYCLOAK_PG_HOST:=shared-pg-rw.shared-data.svc.cluster.local}

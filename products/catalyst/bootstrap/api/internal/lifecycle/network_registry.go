@@ -7,6 +7,12 @@
 // the output into the ConfigMap flux-system/sovereign-network-registry of each
 // region of the deployment that the parent's cluster cache (k8scache) holds:
 // the cluster <deploymentID> (the primary) and every <deploymentID>-<regionKey>.
+//
+// A deployment of several regions gets it before that (DeliverRegistryWhile),
+// from the start of phase 1: the zones of the other regions, and with them the
+// delegation the primary region's own install waits for, follow the address the
+// registry gives. The registry written after a region is ready closes a circle.
+//
 // The cache's dynamic client is the parent's one channel to a child cluster,
 // so this file builds no client of its own.
 // The writer of the Sovereign object, `sovereign-ops sovereign-object`, runs
@@ -21,6 +27,9 @@
 // for one deployment on POST /api/v1/deployments/{id}/network-registry
 // (network_registry_route.go).
 //
+// A later delivery adds the public listener authority of the region's peers
+// under a key of its own (network_registry_authorities.go).
+//
 // The identity of every write is the one of the region's kubeconfig on the
 // parent: ServiceAccount kube-system/parent-bootstrap of that region, bound to
 // cluster-admin (infra/providers/_shared/cloudinit-control-plane.tftpl). No
@@ -34,6 +43,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"sort"
 	"strings"
@@ -45,6 +55,8 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 )
 
 // The ConfigMap that carries the registry, and its two keys. Both key names
@@ -71,6 +83,10 @@ var ErrNoRegionCluster = errors.New("the cluster cache holds no cluster of deplo
 // networkRegistryRegionTimeout bounds the read and the write in one region, so
 // a region that does not answer does not hold up the next one.
 const networkRegistryRegionTimeout = 30 * time.Second
+
+// earlyRegistryRetry is the pause between two passes of DeliverRegistryWhile
+// (a variable for its test).
+var earlyRegistryRetry = 15 * time.Second
 
 var configMapsGVR = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 
@@ -237,6 +253,75 @@ func ReconcileNetworkRegistry(ctx context.Context, state []byte, deploymentID st
 	return rev, out, nil
 }
 
+// DeliverRegistryWhile returns the step that makes every region of the
+// deployment rec carry the network registry, from the states in stateDir
+// (wholeRegistryState). It runs passes while waiting reports true and ends at
+// the first pass that finds or writes the registry in as many clusters as the
+// request names regions: an apply may still run, a region's kubeconfig may
+// reach the cluster cache late, and a call may fail. One log line per outcome
+// that differs from the last.
+func DeliverRegistryWhile(log *slog.Logger, stateDir string, rec DeploymentRecord, clusters Clusters, waiting func() bool) func() {
+	return func() {
+		ctx, last := context.Background(), ""
+		for waiting() {
+			var rev string
+			var regions []RegionResult
+			state, err := wholeRegistryState(stateDir, rec)
+			if err == nil {
+				rev, regions, err = ReconcileNetworkRegistry(ctx, state, rec.ID, clusters)
+			}
+			have := 0
+			for _, region := range regions {
+				if region.Error == "" {
+					have++
+				}
+			}
+			if line := fmt.Sprintf("%d of %d regions hold the registry: %+v, error %v", have, len(rec.Request.Regions), regions, err); line != last {
+				log.Info("network-registry", "id", rec.ID, "trigger", "before-mesh", "revision", rev, "result", line)
+				last = line
+			}
+			if err == nil && have >= len(rec.Request.Regions) {
+				return
+			}
+			_ = Wait(ctx, earlyRegistryRetry, nil)
+		}
+	}
+}
+
+// wholeRegistryState returns the state of the deployment rec once its registry
+// names every region of the request, each with its edge address. While the
+// apply of one provider group runs, the merged state holds the regions of the
+// others alone; a chart that renders with that registry takes a peer for
+// absent, and one that renders without a peer's edge address leaves it out.
+func wholeRegistryState(stateDir string, rec DeploymentRecord) ([]byte, error) {
+	state, _, err := providergroup.DeliveredState(stateDir, rec.ID, rec.Request)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %v", errNoOpenTofuState, err)
+	}
+	registry, err := NetworkRegistryFromState(state)
+	if err != nil {
+		return nil, err
+	}
+	var doc struct {
+		Regions []struct {
+			Code        string `json:"code"`
+			EdgeAddress string `json:"edgeAddress"`
+		} `json:"regions"`
+	}
+	if err := json.Unmarshal([]byte(registry), &doc); err != nil {
+		return nil, fmt.Errorf("regions of the network registry: %w", err)
+	}
+	if have, want := len(doc.Regions), len(rec.Request.Regions); have < want {
+		return nil, fmt.Errorf("the network registry names %d of %d regions", have, want)
+	}
+	for _, r := range doc.Regions {
+		if r.EdgeAddress == "" {
+			return nil, fmt.Errorf("the network registry names region %q without an edge address", r.Code)
+		}
+	}
+	return state, nil
+}
+
 // EnsureNetworkRegistryConfigMap reads the ConfigMap of cm with dyn and writes
 // cm with ApplyConfigMap only when the ConfigMap is absent or its revision or
 // document differs from cm's. It reports whether it wrote. Its calls are a get
@@ -270,12 +355,18 @@ func sameRegistry(live, want *unstructured.Unstructured) bool {
 
 // ApplyConfigMap server-side-applies cm with dyn.
 func ApplyConfigMap(ctx context.Context, dyn dynamic.Interface, cm *unstructured.Unstructured) error {
+	return applyConfigMapAs(ctx, dyn, networkRegistryManager, cm)
+}
+
+// applyConfigMapAs is the one write of the registry. Each part of the registry
+// has its manager, so an apply of one part keeps the other.
+func applyConfigMapAs(ctx context.Context, dyn dynamic.Interface, manager string, cm *unstructured.Unstructured) error {
 	body, err := cm.MarshalJSON()
 	if err != nil {
 		return err
 	}
 	force := true
 	_, err = dyn.Resource(configMapsGVR).Namespace(cm.GetNamespace()).
-		Patch(ctx, cm.GetName(), types.ApplyPatchType, body, metav1.PatchOptions{FieldManager: networkRegistryManager, Force: &force})
+		Patch(ctx, cm.GetName(), types.ApplyPatchType, body, metav1.PatchOptions{FieldManager: manager, Force: &force})
 	return err
 }

@@ -55,12 +55,22 @@ spec:
             - {{ printf "--runs-retention=%s" .Values.runs.retention | quote }}
             - {{ printf "--rematch-schedule=%s" .Values.rematch.schedule | quote }}
             - {{ printf "--testing-enabled=%t" (eq (toString .Values.testing.enabled) "true") | quote }}
-            {{- with .Values.openbao.address }}
+            {{- with include "mops.openbao.storeAddress" $ }}
             - {{ printf "--openbao-address=%s" . | quote }}
+            {{- end }}
+            {{- with .Values.events.natsURL }}
+            - {{ printf "--nats-url=%s" . | quote }}
             {{- end }}
             {{- with .Values.vulnerabilityDb.repository }}
             - {{ printf "--vulnerability-db-repository=%s" . | quote }}
             {{- end }}
+          {{- if include "mops.openbao.storeAddress" $ }}
+          env:
+            # The CA of the OpenBao listener: the controller dials the store
+            # over HTTPS trusting it and nothing else.
+            - name: CATALYST_OPENBAO_CA_FILE
+              value: /etc/openbao-listener-ca/ca.crt
+          {{- end }}
           ports:
             - name: health
               containerPort: 8081
@@ -93,12 +103,15 @@ spec:
             - name: evidence-store
               mountPath: /var/run/secrets/evidence-store
               readOnly: true
-            {{- if .Values.openbao.address }}
+            {{- if include "mops.openbao.storeAddress" $ }}
             # The token the controller logs in to OpenBao with (role
             # machine-controller) to erase the one-time credential of an
             # enrol run once the run ends.
             - name: openbao-token
               mountPath: /var/run/secrets/openova-token
+              readOnly: true
+            - name: openbao-listener-ca
+              mountPath: /etc/openbao-listener-ca
               readOnly: true
             {{- end }}
       volumes:
@@ -108,7 +121,7 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: evidence-store
-        {{- if .Values.openbao.address }}
+        {{- if include "mops.openbao.storeAddress" $ }}
         - name: openbao-token
           projected:
             sources:
@@ -116,5 +129,9 @@ spec:
                   audience: openbao
                   expirationSeconds: 600
                   path: token
+        - name: openbao-listener-ca
+          configMap:
+            name: openbao-listener-ca
+            optional: true
         {{- end }}
 {{- end }}

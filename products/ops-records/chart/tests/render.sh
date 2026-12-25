@@ -106,8 +106,10 @@ out base
 F="$TMP/base.yaml"
 
 echo "R1 what the release renders"
+# The fourth ConfigMap is the mirror of the OpenBao listener CA the binder Job trusts (SEC-330).
+# The second CiliumNetworkPolicy is the binder's: it lets OpenBao reach the Cluster on 5432.
 is "the release renders exactly its objects" "$(kinds "$F")" \
-  "CiliumNetworkPolicy Cluster ConfigMap ConfigMap ConfigMap Deployment Job Role RoleBinding SecretProviderClass Service ServiceAccount ServiceAccount "
+  "CiliumNetworkPolicy CiliumNetworkPolicy Cluster ConfigMap ConfigMap ConfigMap ConfigMap Deployment Job Role RoleBinding SecretProviderClass Service ServiceAccount ServiceAccount "
 is "every object is in the release's namespace" "$(yq -N '.metadata.namespace' "$F" | sort -u | tr '\n' ' ')" "$NS "
 if grep -q -x -E 'kind: (Secret|ExternalSecret|Ingress|HTTPRoute|GRPCRoute|TCPRoute|TLSRoute|Gateway|Namespace)' "$F"; then fail "the release renders a Secret, an Ingress, a route, a Gateway or a Namespace"; else pass "the release renders no Secret, Ingress, route, Gateway or Namespace"; fi
 if grep -q -E '^ *nodePort:' "$F"; then fail "the release sets a node port"; else pass "the release sets no node port"; fi
@@ -120,7 +122,10 @@ out pivot --set global.imageRegistry=registry.t01.example
 is "global.imageRegistry pivots the program's image" "$(get "$TMP/pivot.yaml" Deployment ops-records '.spec.template.spec.containers[0].image')" "registry.t01.example/openova-io/ops-records:$APP"
 is "global.imageRegistry pivots the Cluster's image" "$(get "$TMP/pivot.yaml" Cluster ops-records-pg '.spec.imageName')" "registry.t01.example/proxy-ghcr/cloudnative-pg/postgresql:16.4"
 render > "$TMP/offline.yaml" 2> "$TMP/err" || die "the offline render at the defaults fails: $(cat "$TMP/err")"
-is "the offline render at the defaults, no API given, holds every object" "$(kinds "$TMP/offline.yaml")" "$(kinds "$F")"
+# The binder renders its rule only where the cluster serves cilium.io/v2 (platform/secrets-lib).
+is "the offline render at the defaults, no API given, holds every object but the binder's rule" \
+  "$(kinds "$TMP/offline.yaml")ops-records-pg-openbao-db-engine" \
+  "$(kinds "$F" | sed 's/^CiliumNetworkPolicy //')$(get "$F" CiliumNetworkPolicy ops-records-pg-openbao-db-engine '.metadata.name')"
 
 echo "R2 refusals"
 accepts "the chart's defaults"
@@ -240,8 +245,9 @@ if ! ls "$PI"/charts/*.tgz >/dev/null 2>&1; then
   bash "$REPO/scripts/helm-dep.sh" build "$PI" >/dev/null
   [ "$had_lock" = 1 ] || rm -f "$PI/Chart.lock"
 fi
+# The listener stage as Flux substitutes it when the kit key is unset (SEC-330).
 yq ea -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-plane-isolation") | .spec.values' \
-  "$REPO/clusters/_template/bootstrap-kit/26b-bp-plane-isolation.yaml" > "$TMP/pi-values.yaml"
+  "$REPO/clusters/_template/bootstrap-kit/26b-bp-plane-isolation.yaml" | sed 's|\${OPENBAO_LISTENER_STAGE:=both-clients-plain}||g' > "$TMP/pi-values.yaml"
 helm template plane-isolation "$PI" --api-versions cilium.io/v2 --skip-tests -f "$TMP/pi-values.yaml" > "$TMP/pi.yaml" 2> "$TMP/err" \
   || die "the plane-isolation render fails: $(cat "$TMP/err")"
 is "openbao-default-deny of the kit's plane-isolation admits the release's namespace" \

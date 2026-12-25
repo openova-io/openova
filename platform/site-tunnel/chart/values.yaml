@@ -1,0 +1,72 @@
+# bp-site-tunnel — the WireGuard tunnel between the gateway nodes of two
+# regions on two clouds (bootstrap-kit slot 26c).
+#
+# DEFAULT VALUES RENDER ZERO OBJECTS. A region of one provider never sets
+# `enabled`, so the chart installs nothing there (tests/site-tunnel-render.sh,
+# case 1). The kit slot 26c passes the two values below from the parent's
+# inline postBuild.substitute: SITE_TUNNEL_ENABLED and SITE_TUNNEL_JSON.
+
+# Renders the agent and its objects. false = nothing at all.
+enabled: false
+
+# The tunnel of this region: a list of zero or one object, in the ONE shape
+# with named fields that the parent writes as JSON into SITE_TUNNEL_JSON
+# (products/catalyst/bootstrap/api/internal/sitetunnel) and the agent reads
+# (core/cmd/site-tunnel/config.go, strictly): nodeAddress, tunnelAddress,
+# listenPort, mtu, routeMTU and peers[], each peer with name, publicKey,
+# endpoint, nodeCIDR, podCIDR, tunnelAddress, gatewayAddress and keepalive.
+# The chart passes it into the agent's configuration file unchanged and
+# translates nothing; a missing field fails the render by its name. The
+# golden fixture of the shape (region A of the two-region pair) is
+# products/catalyst/bootstrap/api/internal/sitetunnel/testdata/two-region-pair.json.
+# Enabled with an empty list, the agent runs and removes any old link and its
+# status ConfigMap. More than one entry fails the render.
+tunnel: []
+
+image:
+  repository: ghcr.io/openova-io/openova/site-tunnel
+  # The image digest; the DaemonSet runs repository@digest, never a tag. The
+  # build of the agent (.github/workflows/build-site-tunnel.yaml, step
+  # "Record the image digest") writes this one line on release/pending after
+  # it pushed and signed the image for main, the way services-build.yaml
+  # writes the digests of platform/mimir/chart/values.yaml; the next cut of a
+  # release candidate applies it to main. A digest that is not
+  # sha256:<64 hex> fails an enabled render.
+  digest: "sha256:4a385e73a84d984b78c3ced8da7043c61837254aab4b2303914d81703565ecb2"
+  pullPolicy: IfNotPresent
+
+# The pull Secret of the image, which bp-reflector copies into every namespace.
+# A node may hold no login for the registry; after the cutover none does.
+imagePullSecrets:
+  - name: ghcr-pull
+
+# The folder on the host that holds the private key (private.key). The agent
+# creates the key there on first start and never writes it to the cluster;
+# only the public key leaves the node, in the status ConfigMap.
+keyDir: /var/lib/site-tunnel
+
+# The ConfigMap the agent writes (namespace = the release namespace).
+statusName: site-tunnel-status
+
+# The WireGuard link the agent owns on the gateway node.
+linkName: wg-site
+
+# The readiness probe: the kubelet runs `site-tunnel probe` (an exec probe,
+# no port). It reads the link's handshakes, dials each peer through the tunnel
+# and writes the status ConfigMap when it changed.
+readiness:
+  # One measurement every 10 s.
+  periodSeconds: 10
+  # Above the probe's dial timeout of 5 s per peer (a pair has one peer),
+  # with room for the read and write of the status ConfigMap.
+  timeoutSeconds: 10
+  # One slow or failed run does not make the pod not ready; three in a row
+  # (about 30 s) do.
+  failureThreshold: 3
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 128Mi

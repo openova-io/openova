@@ -1,19 +1,18 @@
 // The one owner of the credential: one refresh timer, check-and-set write-back
-// to OpenBao before the new token is used, the states, and the 503 answer.
+// to OpenBao before the new token is used, the states, the 503 answer, and several
+// owned logins side by side.
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.js";
-import { Credential, DOCUMENT_KEY, guarded, PERSIST_RETRY_MS, RETRY_LAST_MS, RETRY_MS, TOKEN_URL } from "../src/credential.js";
-import { servers } from "../src/index.js";
-import { Turns } from "../src/turns.js";
-import { childEnv } from "../src/upstream.js";
-import { FakeUpstream } from "./fake-upstream.js";
+import { Credential, DOCUMENT_KEY, PERSIST_RETRY_MS, KEY_MEMBER, RETRY_LAST_MS, RETRY_MS, TOKEN_URL } from "../src/credential.js";
+import { HttpError } from "../src/core.js";
+import { OwnedLogin } from "../src/pool.js";
 
-const SECRETS = ["acc-old-7f3a", "ref-old-91c2", "acc-new-55d0", "ref-new-0b8e", "sa-jwt-c4e1", "bao-tok-3a9f"];
-const [ACCESS, REFRESH, NEW_ACCESS, NEW_REFRESH, JWT, BAO] = SECRETS;
+const SECRETS = ["acc-old-7f3a", "ref-old-91c2", "acc-new-55d0", "ref-new-0b8e", "sa-jwt-c4e1", "bao-tok-3a9f", "key-one-44b7"];
+const [ACCESS, REFRESH, NEW_ACCESS, NEW_REFRESH, JWT, BAO, KEY] = SECRETS;
 const T0 = Date.parse("2026-12-01T09:00:00Z");
 const HOUR = 3600000;
-const CFG = loadConfig({}).credential;
+const [CFG, SECOND] = loadConfig({ AXON_CREDENTIAL_LOGINS: "e1,e2" }).credentials;
 const logs: string[] = [];
 const doc = (expiresAt: number) => JSON.stringify({ [DOCUMENT_KEY]: { accessToken: ACCESS, refreshToken: REFRESH, expiresAt, scopes: ["user:inference"] } });
 
@@ -21,7 +20,7 @@ interface Call { url: string; method: string; headers: Record<string, string>; b
 type Answer = { status: number; body: unknown } | Promise<{ status: number; body: unknown }>;
 
 /** A clock, the timers on it, and a fetch that answers the provider and OpenBao as scripted. */
-function rig(file: string | undefined, script: { token?: Answer[]; write?: Answer[] } = {}) {
+function rig(file: string | undefined, script: { token?: Answer[]; write?: Answer[] } = {}, cfg = CFG) {
   const clock = { t: T0 };
   const timers: { fn: () => void; at: number }[] = [];
   const calls: Call[] = [];
@@ -34,10 +33,10 @@ function rig(file: string | undefined, script: { token?: Answer[]; write?: Answe
     return answer(script.write?.shift());
   }) as typeof globalThis.fetch;
   const credential = new Credential({
-    ...CFG,
+    ...cfg,
     fetch,
     now: () => clock.t,
-    readFile: (path) => (path === CFG.file ? file : JWT),
+    readFile: (path) => (path === cfg.file ? file : JWT),
     timers: { set: (fn, ms) => timers.push({ fn, at: clock.t + ms }) && timers[timers.length - 1], clear: (h) => void (timers.includes(h as never) && timers.splice(timers.indexOf(h as never), 1)) },
     log: (line) => logs.push(line),
   });
@@ -50,7 +49,7 @@ function rig(file: string | undefined, script: { token?: Answer[]; write?: Answe
     await settle();
   };
   const of = (pred: (c: Call) => boolean) => calls.filter(pred);
-  return { clock, timers, calls, credential, fire, tokenCalls: () => of((c) => c.url === TOKEN_URL), writes: () => of((c) => c.url.endsWith(CFG.kvPath)) };
+  return { clock, timers, calls, credential, fire, tokenCalls: () => of((c) => c.url === TOKEN_URL), writes: () => of((c) => c.url.endsWith(cfg.kvPath)) };
 }
 
 async function settle(): Promise<void> {
@@ -174,43 +173,77 @@ test("a failed write-back keeps the new token in use and is retried every 30 s w
   assert.deepEqual([r.credential.state().lastPersistError, r.credential.state().lastPersistAt], ["", new Date(r.clock.t).toISOString()]);
 });
 
-test("an absent file sets absent and every step answers 503 simulation_credential_invalid", async () => {
-  for (const file of [undefined, "", '{"other":1}', `{"${DOCUMENT_KEY}":{"accessToken":"${ACCESS}"`]) {
+test("an absent file sets absent and every use answers 503 simulation_credential_invalid", async () => {
+  for (const file of [undefined, "", "null", '{"other":1}', `{"${DOCUMENT_KEY}":{"accessToken":"${ACCESS}"`, `{"${DOCUMENT_KEY}":{"accessToken":"${ACCESS}","refreshToken":"","expiresAt":1}}`]) {
     const r = rig(file);
     r.credential.load();
     await r.credential.start();
     assert.deepEqual(r.credential.state(), { state: "absent" });
     assert.deepEqual([r.calls.length, r.timers.length], [0, 0]);
-    const upstream = new FakeUpstream([]);
-    const turns = new Turns({ upstream, modelMap: { "sim-default": "claude-sonnet-4-6" }, parkTtlMs: 600000, accessToken: () => r.credential.accessToken() });
-    const { model, admin } = await servers(loadConfig({}), guarded(turns, r.credential), false, r.credential);
-    for (const stream of [false, true]) {
-      const res = await model.inject({ method: "POST", url: "/v1/chat/completions", payload: { model: "sim-default", stream, messages: [{ role: "user", content: "hi" }] } });
-      assert.deepEqual([res.statusCode, res.json().error.code], [503, "simulation_credential_invalid"]);
-    }
-    assert.deepEqual((await admin.inject({ url: "/stats" })).json().credential, { state: "absent" });
-    assert.equal(upstream.runs.length, 0);
+    assert.throws(() => r.credential.accessToken(), (err) => err instanceof HttpError && err.status === 503 && err.code === "simulation_credential_invalid");
+    assert.equal(new OwnedLogin("e1", r.credential).token(), undefined);
   }
 });
 
-test("each run gets the access token in use when it starts, and a child gets that token and an empty HOME only", async () => {
+test("a login of the pool gives the access token in use now, and its state", async () => {
   const r = rig(doc(T0 + HOUR), { token: [tokenOk], write: [writeOk(4)] });
   r.credential.load();
   await r.credential.start();
-  const upstream = new FakeUpstream([{ steps: [{ text: "a" }] }, { steps: [{ text: "b" }] }]);
-  const turns = guarded(new Turns({ upstream, modelMap: { "sim-default": "x" }, parkTtlMs: 600000, accessToken: () => r.credential.accessToken() }), r.credential);
-  const req = { model: "sim-default", messages: [{ role: "user" as const, content: "hi" }] };
-  await turns.step(req, "");
+  const login = new OwnedLogin("e1", r.credential);
+  assert.equal(login.token(), ACCESS);
   await r.fire();
-  await turns.step(req, "");
-  assert.deepEqual(upstream.runs.map((run) => run.options.accessToken), [ACCESS, NEW_ACCESS]);
-  const env = childEnv({ HOME: "/home/axon", CLAUDECODE: "1", PATH: "/bin" }, NEW_ACCESS, "/tmp/empty");
-  assert.deepEqual(env, { HOME: "/tmp/empty", PATH: "/bin", CLAUDE_CODE_OAUTH_TOKEN: NEW_ACCESS });
-  const s = await servers(loadConfig({}), turns, false, r.credential);
+  assert.equal(login.token(), NEW_ACCESS);
   const at = new Date(r.clock.t).toISOString();
-  assert.deepEqual((await s.admin.inject({ url: "/stats" })).json().credential, {
-    state: "valid", expiresAt: new Date(r.clock.t + 8 * HOUR).toISOString(), lastRefreshAt: at, lastPersistAt: at, lastPersistError: "",
-  });
+  assert.deepEqual(login.state(), { state: "valid", expiresAt: new Date(r.clock.t + 8 * HOUR).toISOString(), lastRefreshAt: at, lastPersistAt: at, lastPersistError: "" });
+});
+
+test("two owned logins are refreshed apart, each written back to its own path, and one that is refused leaves the other alone", async () => {
+  const first = rig(doc(T0 + HOUR), { token: [{ status: 400, body: { error: "invalid_grant" } }] });
+  const second = rig(doc(T0 + HOUR), { token: [tokenOk], write: [writeOk(4)] }, SECOND);
+  for (const r of [first, second]) {
+    r.credential.load();
+    await r.credential.start();
+    await r.fire();
+  }
+  assert.deepEqual([first.credential.state().state, first.writes().length], ["rejected", 0]);
+  assert.equal(second.credential.accessToken(), NEW_ACCESS);
+  assert.deepEqual(second.writes().map((c) => c.url), [`${CFG.openbaoAddr}/v1/mounted/data/axon/sa/axon/model-credential/e2`]);
+  assert.ok(!second.calls.some((c) => c.url.endsWith("/e1")));
+});
+
+test("a document with a key is valid as it stands: no timer, no request, nothing written back", async () => {
+  const aws = { platform: "aws", region: "eu-west-1", workspaceId: "wrkspc_01Ab" };
+  for (const [more, place] of [[{}, { platform: "anthropic" }], [{ platform: "anthropic", region: "x" }, { platform: "anthropic" }], [aws, aws]] as const) {
+    const r = rig(JSON.stringify({ [KEY_MEMBER]: { key: `${KEY}\n`, ...more } }));
+    r.credential.load();
+    await r.credential.start();
+    const login = new OwnedLogin("e1", r.credential);
+    assert.deepEqual([login.token(), login.key, login.state()], [KEY, place, { state: "valid" }]);
+    assert.deepEqual([r.timers.length, r.calls.length], [0, 0]);
+  }
+  const signIn = rig(doc(T0 + HOUR));
+  signIn.credential.load();
+  assert.equal(new OwnedLogin("e1", signIn.credential).key, undefined);
+});
+
+test("a key that cannot be used leaves the login absent, and the log says what is wrong", () => {
+  const good = { key: KEY, platform: "aws", region: "eu-west-1", workspaceId: "wrkspc_01Ab" };
+  for (const [more, wrong] of [
+    [{ key: "" }, "key"], [{ key: undefined }, "key"], [{ key: `${KEY}\nx: y` }, "key"], [{ platform: "elsewhere" }, "platform"],
+    [{ region: undefined }, "region"], [{ region: "evil.example/eu-west-1" }, "region"], [{ region: "eu-west-1.evil.example" }, "region"], [{ workspaceId: undefined }, "workspaceId"], [{ workspaceId: "a b" }, "workspaceId"],
+  ] as [object, string][]) {
+    const r = rig(JSON.stringify({ [KEY_MEMBER]: { ...good, ...more } }));
+    r.credential.load();
+    assert.deepEqual([r.credential.state(), r.credential.key], [{ state: "absent" }, undefined], JSON.stringify(more));
+    assert.throws(() => r.credential.accessToken(), invalid);
+    assert.match(logs.at(-1)!, new RegExp(`cannot be used \\(${wrong} `));
+  }
+  for (const whole of [KEY, null, 7]) {
+    const r = rig(JSON.stringify({ [KEY_MEMBER]: whole }));
+    r.credential.load();
+    assert.deepEqual(r.credential.state(), { state: "absent" });
+    assert.match(logs.at(-1)!, /it is no object with a member key/);
+  }
 });
 
 test("no log line of these tests contains a token", () => {

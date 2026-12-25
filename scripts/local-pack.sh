@@ -109,7 +109,9 @@
 #            Flux applies anything. The kit charts of the change: first, with the plan of charts
 #            for --changed <file> (without it, every chart is the published one), up writes
 #            LOCAL_PACK_DIR/kit-charts.txt and LOCAL_PACK_DIR/tree-charts.tsv (the TREE releases).
-#            Those are packaged from <commit> into the registry of the run (tree_push), and the
+#            Those are packaged from <commit>, with the image pins that wait for the next cut
+#            when the caller wrote them onto this tree (tree_object), into the registry of the run
+#            (tree_push), and the
 #            kit artifact gives each its chart from there (kit_source, tree_patch); the wait
 #            above also waits until chart_judge finds each of them installed from the tree
 #            (Ready where the region's core needs it). The verdict of each, per region, is
@@ -867,14 +869,29 @@ mesh_layer_inputs() {
 # yaml_docs <file>: one line "<kind> <name>" for each YAML document of <file> that has a
 # metadata.name, at whatever indentation the document starts (the boot template indents its
 # documents); <kind> is ? when the document has no kind or its kind is not a plain word (a template
-# expression). Quotes and trailing comments of a value are dropped; Helm template comments
-# ({{/* */}}), lines that start with a template action ({{ or %{) and YAML comments are skipped.
-# Exit 2 when the file cannot be read.
+# expression). metadata is read as a block and as a flow mapping on its line (metadata: {name: x},
+# the form of the boot template); of a flow mapping only its own name counts, never the name of a
+# mapping inside it, and one that does not close on its line gives the kind ?. Quotes and trailing
+# comments of a value are dropped; Helm template comments ({{/* */}}), lines that start with a
+# template action ({{ or %{) and YAML comments are skipped. Exit 2 when the file cannot be read.
 yaml_docs() {
   [ -r "$1" ] || return 2
   awk -v q="'" '
       function val(v) { v = $0; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t]+#.*$/, "", v); gsub(/"/, "", v); gsub(q, "", v); sub(/[ \t]+$/, "", v); return v }
-      function flush() { if (n != "") print (k ~ /^[A-Za-z0-9]+$/ ? k : "?") " " n; b = -1; k = n = ""; m = 0 }
+      function flush() { if (n != "") print (!u && k ~ /^[A-Za-z0-9]+$/ ? k : "?") " " n; b = -1; k = n = ""; m = u = 0 }
+      function entry(e) { if (sub(/^[ \t]*name[ \t]*:[ \t]+/, "", e)) { sub(/[ \t]+$/, "", e); n = e } }
+      function flow(s,  j, ch, d, e, o) {
+        for (j = index(s, "{"); j <= length(s); j++) {
+          ch = substr(s, j, 1)
+          if (o != "") { if (ch == o) o = ""; else e = e ch; continue }
+          if (ch == "\"" || ch == q) { o = ch; continue }
+          if (ch ~ /[{[]/ && ++d == 1) continue
+          if (ch ~ /[]}]/ && --d == 0) { entry(e); return }
+          if (ch == "," && d == 1) { entry(e); e = ""; continue }
+          e = e ch
+        }
+        entry(e); u = 1
+      }
       BEGIN { b = -1 }
       c { if ($0 ~ /[*]\/[ \t]*-?[}][}]/) c = 0; next }
       /^[ \t]*[{][{]-?[ \t]*\/[*]/ { if ($0 !~ /[*]\/[ \t]*-?[}][}]/) c = 1; next }
@@ -887,6 +904,7 @@ yaml_docs() {
       m && i <= b { m = 0 }
       m { if (mi < 0) mi = i; if (i == mi && /^ *name:/) n = val(); next }
       i == b && /^ *kind:/ { k = val() }
+      i == b && /^ *metadata:[ \t]*[{]/ { flow($0); next }
       i == b && /^ *metadata:/ { m = 1; mi = -1 }
       END { flush() }' "$1"
 }
@@ -1432,17 +1450,33 @@ kit_source() {
   fi
 }
 
+# tree_object <commit> <folder>...: prints the Git tree of <commit> with the edits this checkout holds
+# in the files Git tracks in those folders; no untracked file (a built charts/) is in it. The edits
+# are the image pins that wait for the next cut, which conformance-local.yaml and
+# test-mesh-hermetic.yaml write onto the checkout (release-cut pending-pins, FND-143 C4):
+# `git archive <commit>` alone left them out and the pack ran images older than its charts. The
+# index is a file of LOCAL_PACK_DIR, so the checkout's own index does not change.
+tree_object() {
+  local commit=$1
+  local -x GIT_INDEX_FILE="$DIR/tree-index"
+  shift
+  rm -f "$GIT_INDEX_FILE"
+  git -C "$ROOT" read-tree "$commit" && git -C "$ROOT" add -u -- "$@" && git -C "$ROOT" write-tree
+}
+
 # tree_push <commit> <registry>: packages the chart of every line of LOCAL_PACK_DIR/tree-charts.tsv
-# as it is at <commit> (its folder and the folders of its file:// dependencies, built with
+# as tree_object gives it (its folder and the folders of its file:// dependencies, built with
 # scripts/helm-dep.sh build) and pushes it to <registry>/TREE_CHARTS over plain HTTP. Exit 1
 # naming the chart that did not get there; its log is LOCAL_PACK_DIR/tree-pkg/<release>.log.
 tree_push() {
-  local rel ns chart ver kind name url origin folder because src="$DIR/tree-src" tgz log
+  local rel ns chart ver kind name url origin folder because src="$DIR/tree-src" tgz log tree
+  local -a folders
   rm -rf "$src" "$DIR/tree-pkg" && mkdir -p "$src" "$DIR/tree-pkg" || return 1
   while IFS=$'\t' read -r rel ns chart ver kind name url origin folder because; do
     log="$DIR/tree-pkg/$rel.log"
-    # shellcheck disable=SC2046
-    git -C "$ROOT" archive --format=tar "$1" "$folder" $(chart_deps "$ROOT" "$folder") | tar -x -C "$src" \
+    mapfile -t folders < <(echo "$folder"; chart_deps "$ROOT" "$folder")
+    tree=$(tree_object "$1" "${folders[@]}") \
+      && git -C "$ROOT" archive --format=tar "$tree" "${folders[@]}" | tar -x -C "$src" \
       && bash "$ROOT/scripts/helm-dep.sh" build "$src/$folder" > "$log" 2>&1 \
       && tgz=$(helm package "$src/$folder" -d "$DIR/tree-pkg" 2>> "$log" | sed -n 's/^Successfully packaged chart and saved it to: //p') && [ -n "$tgz" ] \
       && helm push "$tgz" "oci://$2/$TREE_CHARTS" --plain-http >> "$log" 2>&1 \
@@ -2884,6 +2918,27 @@ assert sorted(d) == ["sov-region-a", "sov-region-a-ca.crt", "sov-region-a.crt", 
   cp "$t/out" "$t/mli"; expect 0 "mesh_layer_inputs: ... saying nothing renders boot-vars" grep -q 'nothing renders the ConfigMap boot-vars' "$t/mli"
   sed 's/kind: ConfigMap/kind: Secret/' "$t/boot.tftpl" > "$mt/infra/providers/_shared/cloudinit-control-plane.tftpl"
   expect 2 "mesh_layer_inputs: a boot template that writes boot-vars as a Secret only: an error, not a pass" mesh_layer_inputs "$mt"
+  # The boot template may write metadata as a flow mapping; it is found in that form too, and a flow
+  # form that does not write the ConfigMap boot-vars still fails. boot_flow <metadata> [<kind>]
+  # writes the fixture's document with that metadata.
+  boot_flow() {
+    sed -e "s/kind: ConfigMap/kind: ${2:-ConfigMap}/" -e "s/metadata:\$/metadata: $1/" -e '/^        name: boot-vars$/d' \
+      "$t/boot.tftpl" > "$mt/infra/providers/_shared/cloudinit-control-plane.tftpl"
+  }
+  boot_flow '{name: boot-vars,namespace: n}'
+  expect 0 "mesh_layer_inputs: a boot template that writes boot-vars with flow metadata" mesh_layer_inputs "$mt"
+  cp "$t/out" "$t/mli"; expect 0 "mesh_layer_inputs: ... and says the boot template writes it" grep -q -x -F 'boot-vars boot infra/providers/_shared/cloudinit-control-plane.tftpl' "$t/mli"
+  boot_flow '{ labels: {name: x, l: [a, b]}, "name": "boot-vars" }  # quoted'
+  expect 0 "mesh_layer_inputs: flow metadata with labels before a quoted name is read" mesh_layer_inputs "$mt"
+  boot_flow '{name: other-vars,namespace: n}'
+  expect 2 "mesh_layer_inputs: flow metadata of another name only: an error, not a pass" mesh_layer_inputs "$mt"
+  cp "$t/out" "$t/mli"; expect 0 "mesh_layer_inputs: ... saying nothing renders boot-vars (flow form)" grep -q 'nothing renders the ConfigMap boot-vars' "$t/mli"
+  boot_flow '{name: other-vars,labels: {name: boot-vars}}'
+  expect 2 "mesh_layer_inputs: flow metadata that names boot-vars in a label only: an error, not a pass" mesh_layer_inputs "$mt"
+  boot_flow '{name: boot-vars,namespace: n}' Secret
+  expect 2 "mesh_layer_inputs: flow metadata of a Secret boot-vars only: an error, not a pass" mesh_layer_inputs "$mt"
+  boot_flow '{name: boot-vars,'
+  expect 2 "mesh_layer_inputs: flow metadata that does not close on its line is not read as a ConfigMap: an error, not a pass" mesh_layer_inputs "$mt"
   cp "$t/boot.tftpl" "$mt/infra/providers/_shared/cloudinit-control-plane.tftpl"
   printf 'locals {}\n' > "$mt/infra/providers/local/main.tf"
   expect 2 "mesh_layer_inputs: a boot template the module of the pack does not boot: an error, not a pass" mesh_layer_inputs "$mt"
@@ -3279,6 +3334,24 @@ SH
   expect 0 "charts: a change of the image's paths installs the console release from the tree, and nothing else; a change of none keeps it published" ac_charts
   expect 0 "tree_commit: the commit the tree is checked out at" tree_commit "$(git -C "$ROOT" rev-parse HEAD)"
   expect 1 "tree_commit: any other commit is refused" tree_commit "$(printf 'a%.0s' $(seq 40))"
+  # to_case: on a checkout with one image pin rewritten in its work tree and one untracked file, the
+  # tree of tree_object holds the rewritten pin, not the untracked file, nor an edit of a folder it
+  # was not asked for; the checkout's own index stays as it was; without an edit it is the commit's tree.
+  to_case() { local r="$t/to-tree" c o i
+    mkdir -p "$r/platform/a/chart/charts" "$r/platform/b/chart" "$t/to-dir" && git init -q "$r" || return 1
+    printf 'tag: "aaaaaaa"\n' | tee "$r/platform/a/chart/values.yaml" > "$r/platform/b/chart/values.yaml"
+    git -C "$r" add -A && git -C "$r" -c user.name=t -c user.email=t@example.test -c commit.gpgsign=false commit -q -m t || return 1
+    c=$(git -C "$r" rev-parse HEAD)
+    o=$(DIR="$t/to-dir" ROOT="$r" tree_object "$c" platform/a/chart) && [ "$o" = "$(git -C "$r" rev-parse "$c^{tree}")" ] || return 1
+    printf 'tag: "bbbbbbb"\n' | tee "$r/platform/a/chart/values.yaml" > "$r/platform/b/chart/values.yaml"
+    echo x > "$r/platform/a/chart/charts/x.tgz"
+    i=$(git -C "$r" status --porcelain)
+    o=$(DIR="$t/to-dir" ROOT="$r" tree_object "$c" platform/a/chart) || return 1
+    [ "$(git -C "$r" show "$o:platform/a/chart/values.yaml")" = 'tag: "bbbbbbb"' ] \
+      && [ "$(git -C "$r" show "$o:platform/b/chart/values.yaml")" = 'tag: "aaaaaaa"' ] \
+      && ! git -C "$r" cat-file -e "$o:platform/a/chart/charts/x.tgz" 2> /dev/null \
+      && [ "$(git -C "$r" status --porcelain)" = "$i" ]; }
+  expect 0 "tree_object: a chart of the tree is packaged with the image pins written onto the checkout, and with nothing untracked" to_case
   # ac_console: the console release with its chart from the tree passes; published or missing is
   # refused, saying where its chart comes from.
   ac_console() { [ "$(api_console < "$t/ac-plan")" = "tree ./products/catalyst/chart" ] \

@@ -239,7 +239,7 @@ spec:
       # single-zone Sovereigns; Org-pool Sovereigns name it https-<zone-dashed>).
       # It parents the wildcard listener by hostname like every other route.
       # hw305 live: harbor.<fqdn> 404 (Accepted=False NoMatchingParent) → fixed.
-      version: 1.2.69
+      version: 1.2.75
       sourceRef:
         kind: HelmRepository
         name: bp-harbor
@@ -302,6 +302,20 @@ spec:
                   rollingUpdate:
                     maxUnavailable: 0
                     maxSurge: 1
+          # The registry takes the object storage's key pair as environment,
+          # fixed at its start: Reloader (kit slot 28) rolls it when a
+          # hand-over or a rotation changes the pair, and sovereign-ops
+          # (package bringup) waits for the roll before the old key is revoked.
+          - target:
+              kind: Deployment
+              name: harbor-registry
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: harbor-registry
+                annotations:
+                  secret.reloader.stakater.com/reload: harbor-objectstorage-credentials
           # SEC-292: on the shared database (SOVEREIGN_HARBOR_PG_OWN_CLUSTER
           # false) the core logs in as the static role harbor_app of OpenBao's
           # database engine (kit slot 16a, databaseCredentials.static), with
@@ -424,6 +438,8 @@ spec:
   # - harbor.persistence.imageChartStorage.s3.existingSecret matches the
   #   credentials Secret name templated by the umbrella chart.
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # ── Cross-region session/queue/cache store (#5406) ──────────────────
     # Harbor's OIDC session lives in Redis db 0 (`_REDIS_URL_CORE`), its job
     # queue in db 1, its registry blob-descriptor cache in db 2. On a 2-region

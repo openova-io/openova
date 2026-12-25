@@ -16,7 +16,8 @@
 // suspended release skipped; the chart rendered with its
 // dependencies, upstream sub-charts and their sidecars included, with the
 // release's name, target namespace and values (valuesFrom names objects of the
-// cluster and is not read); then the release's postRenderers (kustomize), where
+// cluster: their content is not read, a placeholder stands at the targetPath of
+// each entry that is not optional, internal/fluxvalues); then the release's postRenderers (kustomize), where
 // a patch that carries a target and selects no object stops the guard, naming
 // the slot and the target (kustomize would skip it in silence); then
 // helm-controller's origin labels; the release namespace on an object of a
@@ -47,6 +48,11 @@
 // render, each kind it matches and each lookup it makes is granted to the
 // controller that acts on it, read from the ClusterRoles of the render.
 //
+// The agents (agents.go). The DaemonSets of the render that run on every
+// machine ask for no more CPU together than agentCeiling: what they ask for is
+// lost to every other Pod on every machine. The render is the shared kit; the
+// kits of the provider packs are not in it.
+//
 // Usage, from tools/guards:
 //
 //	go run ./cmd/kit-policies [-root <tree>] [-gaps <file>] [-vars <file>]...
@@ -55,7 +61,8 @@
 // the Kyverno CLI (-kyverno).
 //
 // Exit codes: 0 nothing is refused outside the register, every row of the
-// register holds and every permission is granted; 1 a finding (each is named);
+// register holds, every permission is granted and the agents stay within their
+// ceiling; 1 a finding (each is named);
 // 2 nothing could be judged: a tool is missing or of another version, a release
 // cannot be rendered, the register cannot be read, or the render holds no
 // enforcing policy, no engine or a policy the guard cannot read.
@@ -153,18 +160,25 @@ func run(args []string, out, errw io.Writer) int {
 		say(errw, "kit-policies: %v\n", err)
 		return 2
 	}
-	findings := report(out, releases, verdict, register, perms)
-	say(out, "kit-policies: %d release render(s), %d object(s); %d enforcing and %d mutating policies, %d exception(s) honoured; %d refusal(s), %d of them in the register; %d matched kind(s) and %d lookup(s) checked; %d finding(s).\n",
-		len(releases), len(all), verdict.enforcing, verdict.mutating, verdict.exceptions, len(verdict.refusals), verdict.known, perms.matched, perms.lookups, findings)
+	agents, err := machineAgents(releases)
+	if err != nil {
+		say(errw, "kit-policies: %v\n", err)
+		return 2
+	}
+	asked, tooMuch := checkAgents(agents, agentCeiling)
+	findings := report(out, releases, verdict, register, append(perms.findings, tooMuch...))
+	say(out, "kit-policies: %d release render(s), %d object(s); %d enforcing and %d mutating policies, %d exception(s) honoured; %d refusal(s), %d of them in the register; %d matched kind(s) and %d lookup(s) checked; %d agent(s) of every machine ask for %dm CPU of at most %dm; %d finding(s).\n",
+		len(releases), len(all), verdict.enforcing, verdict.mutating, verdict.exceptions, len(verdict.refusals), verdict.known, perms.matched, perms.lookups, len(agents), asked, agentCeiling, findings)
 	if findings > 0 {
 		return 1
 	}
 	return 0
 }
 
-// report prints every finding and every refusal the register holds, and
-// returns the number of findings. It sets verdict.known.
-func report(out io.Writer, releases []release, v *verdict, register []gapRow, perms *permissions) int {
+// report prints every finding, those of the other checks included, and every
+// refusal the register holds, and returns the number of findings. It sets
+// verdict.known.
+func report(out io.Writer, releases []release, v *verdict, register []gapRow, others []string) int {
 	origin := map[string][]string{}
 	for _, r := range releases {
 		where := fmt.Sprintf("%s (release %s/%s, chart %s)", r.file, r.namespace, r.name, r.chart)
@@ -207,7 +221,7 @@ func report(out io.Writer, releases []release, v *verdict, register []gapRow, pe
 			lines = append(lines, fmt.Sprintf("kit-policies: GAP ROW %s %s/%s (%s): the policy admits it; delete the row from %s", g.Kind, g.Namespace, g.Name, g.Policy, gapsFile))
 		}
 	}
-	lines = append(lines, perms.findings...)
+	lines = append(lines, others...)
 	sort.Strings(lines)
 	for _, l := range lines {
 		say(out, "%s\n", l)

@@ -3,14 +3,14 @@ kind: Blueprint
 metadata:
   name: bp-external-secrets-stores
 spec:
-  version: 1.0.17
+  version: 1.0.19
   card:
     title: External Secrets — Stores
     summary: ClusterSecretStore + SecretStore CRs binding the External Secrets Operator to the Sovereign's OpenBao backend. The store-configuration companion to bp-external-secrets.
     icon: external-secrets.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   dependsOn:
     - bp-external-secrets
     - bp-openbao

@@ -335,12 +335,13 @@ func registrarNames(servers []NameServer) []string {
 
 // StartPoolZoneDelegation delegates, in the background, each pool zone that
 // PoolZonesOwed returns at its registrar to the names of result's name servers
-// once each answers for the zone over UDP and TCP, until DelegationDeadline,
-// with their one address as glue; StopDelegation(zone) ends a run. Each wait,
+// once each answers for the zone over UDP and TCP, with their one address as
+// glue. A run goes on while holder is being installed and for DelegationDeadline
+// after that, then keeps its reason there; StopDelegation(zone) ends it. Each wait,
 // write and failure is an Event of phase dns-delegation (emit), and written
 // gets each zone set. Without a registrar or that address nothing starts and
 // an error Event names the zones.
-func StartPoolZoneDelegation(reg PoolZoneRegistrar, decision OrgNames, domains []ParentDomain, result *Result, emit func(Event), written func(zone string)) {
+func StartPoolZoneDelegation(reg PoolZoneRegistrar, decision OrgNames, domains []ParentDomain, result *Result, holder DelegationHolder, emit func(Event), written func(zone string)) {
 	if emit == nil {
 		emit = func(Event) {}
 	}
@@ -361,11 +362,11 @@ func StartPoolZoneDelegation(reg PoolZoneRegistrar, decision OrgNames, domains [
 		say("error", "the Organization pool domains "+strings.Join(owed, ", ")+" are not delegated: the Sovereign's name servers name no one address to register them at (glue), and the registrar is never asked without it")
 		return
 	}
-	probe := DelegationProbe // read before the runs, so a test that replaces it never races them
+	// Read before the runs, so a test that replaces them never races the runs.
+	d := Delegator{Probe: DelegationProbe, Every: DelegationEvery, Emit: say}
 	for _, zone := range owed {
 		kind := registrarKindOf(domains, zone)
-		startDelegationRun(canonicalZone(zone), func(ctx context.Context) {
-			d := Delegator{Probe: probe, Emit: say}
+		startDelegationRun(canonicalZone(zone), holder, func(ctx context.Context) {
 			err := d.whenAnswering(ctx, zone, servers, func(emit func(string, string)) error {
 				if err := reg.SetNameServers(ctx, kind, zone, names, glue); err != nil {
 					return fmt.Errorf("set the name servers of %s at its registrar %s: %w", zone, kind, err)
@@ -373,10 +374,7 @@ func StartPoolZoneDelegation(reg PoolZoneRegistrar, decision OrgNames, domains [
 				emit("info", fmt.Sprintf("the parent delegates the Organization pool domain %s at its registrar %s to %s", zone, kind, strings.Join(names, ", ")))
 				return nil
 			})
-			switch {
-			case err != nil:
-				say("error", err.Error())
-			case written != nil:
+			if holder.ended(ctx, zone, err, say) && written != nil {
 				written(zone)
 			}
 		})

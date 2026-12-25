@@ -1,0 +1,640 @@
+# The register of cmd/trigger-reads: what a pull-request check reads that the
+# guard cannot see in the workflow's run: lines or one level down, the gaps
+# accepted with their reason, and the paths that are not reads that matter.
+# Every entry says why (reason:); see main.go for what the guard sees.
+
+# Scripts a workflow runs that no run: line names.
+runs:
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    scripts: platform/*/chart/tests/*.sh
+    reason: the test job runs every chart/tests/*.sh of the charts the matrix
+      selects (for f in "${{ matrix.path }}"/chart/tests/*.sh), a glob the
+      guard does not read
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    scripts: products/*/chart/tests/*.sh
+    reason: the test job runs every chart/tests/*.sh of the charts the matrix
+      selects (for f in "${{ matrix.path }}"/chart/tests/*.sh), a glob the
+      guard does not read
+
+# Reads no literal path shows: a path built from parts, a tofu test, a Go
+# import or embed. The first entries are the cases that broke main after a
+# merge in December 2026.
+reads:
+  - workflow: .github/workflows/cloudinit-golden.yaml
+    path: clusters/_template/bootstrap-kit
+    by: infra/providers/_shared/tests/cloudinit_render.tftest.hcl (output kit_reads)
+    reason: the render test reads every kit file; ACC-250 (#10848) changed the
+      kit and did not start the golden job (fixed by #10922)
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    path: platform/kyverno-policies/chart/model/checks.yaml
+    by: platform/kyverno-policies/chart/tests/model-render.sh (the pinned count of checks)
+    reason: the test pins the number of the model's checks; #10810 and #10839
+      each moved the pin 38 to 39, main went red when both had merged (fixed
+      by #10920)
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    path: core/controllers/pkg/mailsettings/mailsettings.go
+    by: products/catalyst/chart/tests/mail-relay-secret-file.sh (the relay Secret name)
+    reason: SOV-270 (#10835) moved the constant here and did not start the
+      catalyst chart tests (fixed by #10939)
+  - workflow: .github/workflows/foundation-gate.yaml
+    path: platform/kyverno-policies/chart
+    by: tests/acceptance/sovereign/internal/suite/check_policy_window_test.go (path built with filepath.Join)
+    reason: SEC-272 changed the image-signature template and did not start the
+      suite unit tests (fixed by #10687)
+  - workflow: .github/workflows/foundation-gate.yaml
+    path: platform/keycloak/chart
+    by: tests/acceptance/sovereign/internal/suite/check_sec_differ_test.go (path built with filepath.Join)
+    reason: SEC-224 (#10719) changed the realm secrets and did not start the
+      suite unit tests (fixed by #10759)
+  - workflow: .github/workflows/foundation-gate.yaml
+    path: platform/secrets-lib/chart
+    by: tests/acceptance/sovereign/internal/suite/check_sec_differ_test.go (path built with filepath.Join)
+    reason: SEC-224 (#10719) changed the generated secrets and did not start
+      the suite unit tests (fixed by #10759)
+  - workflow: .github/workflows/test-bootstrap-api.yaml
+    path: docs/contracts/c5-kit-keys.txt
+    by: products/catalyst/bootstrap/api/internal/lifecycle/regions_test.go (TestRegionVariableClasses, pull request 10986)
+    reason: the test refuses a variables key its table does not class; a key
+      added to the contract must start it
+  - workflow: .github/workflows/test-bootstrap-api.yaml
+    path: core/controllers/pkg/upstream/contract/c5-kit-keys.txt
+    by: products/catalyst/bootstrap/api/internal/lifecycle/regions_test.go (TestRegionVariableClasses, pull request 10986)
+    reason: the test refuses a variables key its table does not class; a key
+      added to the contract must start it
+
+# Gaps kept: adding the path would start a heavy check (more than ten
+# minutes) on most pull requests. The reason names the cheaper check that
+# covers the read, or says none does.
+accepted:
+  - workflow: .github/workflows/access-controller-build.yaml
+    path: scripts/playwright-chromium-install.sh
+    reason: not changed in 30 days; owed (read by
+      .github/workflows/access-controller-build.yaml:50)
+  - workflow: .github/workflows/build-bp-fingate.yaml
+    path: platform/keycloak/extensions/fapi-consent/src/main/resources/theme-resources/templates/fapi-consent.ftl
+    reason: not changed in 30 days; owed (read by
+      products/fingate/conformance/main_test.go:197)
+  - workflow: .github/workflows/build-bp-fingate.yaml
+    path: platform/keycloak/extensions/fapi-consent/src/main/java/io/openova/keycloak/fapi/FapiConsentClaimMapper.java
+    reason: not changed in 30 days; owed (read by
+      products/fingate/conformance/main_test.go:198)
+  - workflow: .github/workflows/build-docrender.yaml
+    path: products/chargeback/internal/docs
+    reason: not changed in 30 days; owed (read by
+      .github/workflows/build-docrender.yaml:103)
+  - workflow: .github/workflows/build-openova-mcp.yaml
+    path: docs/adr/0013-cross-org-denial-shape.md
+    reason: not changed in 30 days; owed (read by
+      products/openova-mcp/cmd/openova-mcp/cross_org_denial_shape_213_test.go:164)
+  - workflow: .github/workflows/chargeback-e2e.yaml
+    path: scripts/playwright-chromium-install.sh
+    reason: not changed in 30 days; owed (read by
+      .github/workflows/chargeback-e2e.yaml:110)
+# check-catalog-generated-drift.yaml regenerates files, and its path filter is
+# the source list of those files for the generated-files rule of
+# scripts/check-provider-leaks.py (scripts/generator_registry.py): a source that
+# guard does not scan makes it count every provider line of the generated
+# files, and the guard fails.
+# Each read below holds files outside that scan, so it is accepted, not added.
+  - workflow: .github/workflows/check-catalog-generated-drift.yaml
+    path: products/catalyst/chart
+    reason: a trigger path here holds files the provider-leak guard does not
+      scan; the workflow's merge_group trigger has no path filter;
+      no cheaper pull-request check covers the read (read by
+      scripts/generate-catalog.py:8 and :64)
+  - workflow: .github/workflows/check-catalog-generated-drift.yaml
+    path: docs/adr
+    reason: a trigger path here holds files the provider-leak guard does not
+      scan; the workflow's merge_group trigger has no path filter;
+      no cheaper pull-request check covers the read (read by
+      scripts/acceptance-gate.py:118)
+  - workflow: .github/workflows/check-catalog-generated-drift.yaml
+    path: tests/acceptance/sovereign
+    reason: a trigger path here holds files the provider-leak guard does not
+      scan; the workflow's merge_group trigger has no path filter;
+      no cheaper pull-request check covers the read (read by
+      scripts/acceptance-gate.py:149)
+  - workflow: .github/workflows/check-catalog-generated-drift.yaml
+    path: products/catalyst/bootstrap/ui/e2e/gate
+    reason: a trigger path here holds files the provider-leak guard does not
+      scan; the workflow's merge_group trigger has no path filter;
+      no cheaper pull-request check covers the read (read by
+      scripts/acceptance-gate.py:150)
+  - workflow: .github/workflows/check-catalog-generated-drift.yaml
+    path: tests/acceptance/sovereign/internal/suite/registry.go
+    reason: a trigger path here is a test-tree file the provider-leak guard
+      does not scan; the workflow's merge_group trigger has no
+      path filter; no cheaper pull-request check covers the read (read by
+      scripts/acceptance-gate.py:357)
+  - workflow: .github/workflows/check-catalog-generated-drift.yaml
+    path: tests/acceptance/sovereign/internal/suite
+    reason: a trigger path here holds files the provider-leak guard does not
+      scan; the workflow's merge_group trigger has no path filter;
+      no cheaper pull-request check covers the read (read by
+      scripts/acceptance-gate.py:986)
+  - workflow: .github/workflows/check-catalog-generated-drift.yaml
+    path: products/catalyst/bootstrap/api/go.mod
+    reason: a file the provider-leak guard does not scan; the generator takes
+      its module line only, and the workflow's merge_group trigger has no
+      path filter (read by scripts/generators/provider-registry.py:45)
+  - workflow: .github/workflows/check-catalog-generated-drift.yaml
+    path: products/catalyst/bootstrap/api
+    reason: a folder prefix, not a read of every file under it; the generator
+      joins it with go.mod (the entry above) and with internal/providers,
+      where it looks for <adapter>/provider.go, a trigger path (read by
+      scripts/generators/provider-registry.py:33)
+  - workflow: .github/workflows/check-catalog-generated-drift.yaml
+    path: tools/guards/cmd/storefront-list
+    reason: the one file outside the trigger is main_test.go, which the
+      provider-leak guard does not scan; the workflow's merge_group
+      trigger has no path filter (read by
+      .github/workflows/check-catalog-generated-drift.yaml:144)
+  - workflow: .github/workflows/check-catalog-generated-drift.yaml
+    path: core/services/catalog/handlers/storefront.generated.json
+    reason: a JSON file, which the provider-leak guard does not scan; the
+      workflow's merge_group trigger has no path filter; no cheaper
+      pull-request check covers the read (read by
+      tools/guards/cmd/storefront-list/main.go:42)
+  - workflow: .github/workflows/check-catalog-generated-drift.yaml
+    path: tools/guards
+    reason: a trigger path here holds files the provider-leak guard does not
+      scan (README.md, go.mod); the workflow's merge_group trigger
+      has no path filter; no cheaper pull-request check covers the read (read
+      by tools/guards/cmd/storefront-list/main.go:43)
+# mirror-tofu-providers.yaml is a generator workflow of the same register
+# (its regenerate job writes opentofu-providers.yaml); its header says its path
+# filter leaves out the command's *_test.go files for this reason.
+  - workflow: .github/workflows/mirror-tofu-providers.yaml
+    path: tools/guards/cmd/tofu-providers
+    reason: the one file outside the trigger is main_test.go, which the
+      provider-leak guard does not scan; the workflow's header
+      says those tests run in tree-guards on every pull request (read by
+      .github/workflows/mirror-tofu-providers.yaml:82)
+  - workflow: .github/workflows/mirror-tofu-providers.yaml
+    path: tools/guards
+    reason: a trigger path here holds files the provider-leak guard does not
+      scan (README.md, go.mod); no cheaper pull-request check
+      covers the read (read by scripts/check-tofu-init-from-mirror.sh:127)
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    path: tools/guards
+    reason: the Go module folder that scripts/chart-tests-pr-matrix.sh:41
+      enters, not a read of every file under it; the script builds and runs
+      ./cmd/chart-suites, which imports the standard library and
+      ./internal/pathscan only, so tools/guards/cmd/chart-suites/**,
+      tools/guards/internal/pathscan/** and tools/guards/go.mod are in the
+      trigger instead
+  - workflow: .github/workflows/test-bootstrap-api.yaml
+    path: docs/contracts
+    reason: a folder prefix, not a read of every file under it; the test joins
+      it with two names only, c5-upstream-variables.schema.json and
+      c5-kit-keys.txt (products/catalyst/bootstrap/api/internal/lifecycle/regions_test.go:710
+      and :720), and both are in the trigger
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    path: scripts/check-function-test.py
+    reason: not changed in 30 days; owed (read by
+      platform/bge/chart/tests/function-test-render.sh:10)
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    path: scripts/check-secret-object-register.sh
+    reason: not changed in 30 days; owed (read by
+      platform/harbor/chart/tests/database-static-login.sh:129)
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    path: core/controllers/pkg/natsbus/subscriber.go
+    reason: not changed in 30 days; owed (read by
+      platform/nats-jetstream/chart/tests/catalyst-org-stream.sh:58)
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    path: tests/acceptance/sovereign/internal/suite/check_aip_g07.go
+    reason: not changed in 30 days; owed (read by
+      products/catalyst/chart/tests/conformance-account-rbac.sh:17)
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    path: products/catalyst/bootstrap/api/internal/meshstatus/meshstatus.go
+    reason: not changed in 30 days; owed (read by
+      products/catalyst/chart/tests/mesh-agent-status-rbac.sh:39)
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    path: products/catalyst/bootstrap/api/internal/meshagents/meshagents.go
+    reason: not changed in 30 days; owed (read by
+      products/catalyst/chart/tests/mesh-agent-status-rbac.sh:40)
+  - workflow: .github/workflows/check-guard-selftests.yaml
+    path: scripts/check-sibling-chart-builds.py
+    reason: not changed in 30 days; owed (read by
+      .github/workflows/check-guard-selftests.yaml:146)
+  - workflow: .github/workflows/check-guard-selftests.yaml
+    path: scripts/check-chart-version-not-claimed-by-open-pr.py
+    reason: not changed in 30 days; owed (read by
+      scripts/check-train-coherent.sh:1146)
+  - workflow: .github/workflows/check-helm-release-payload-size.yaml
+    path: platform/topology-lib
+    reason: not changed in 30 days; owed (read by
+      scripts/check-helm-release-payload-size.py:258)
+  - workflow: .github/workflows/check-image-pin-writer-targets.yaml
+    path: .github/actions/deploy-bump
+    reason: not changed in 30 days; owed (read by
+      scripts/tests/test-image-pin-writer-targets.sh:99)
+  - workflow: .github/workflows/check-no-banned-object-names.yaml
+    path: docs/GLOSSARY.md
+    reason: not changed in 30 days; owed (read by
+      scripts/check-no-banned-object-names.sh:188)
+  - workflow: .github/workflows/check-release-lockstep-writer.yaml
+    path: products/catalyst/bootstrap/api/internal/catalog/blueprints.json
+    reason: heavy (its longest job took 19 to 26 minutes in its last six
+      pull-request runs, and 25 % of the commits of 30 days change this file),
+      a single file that no narrower glob closes; the job reads it as the
+      generated catalogue the release writer must rewrite in the commit it
+      pushes (check-release-lockstep-writer.py:656 and :1373), and
+      check-catalog-generated-drift.yaml, which starts on this file, holds it
+      equal to the output of scripts/generate-catalog.py, which is in this
+      trigger
+  - workflow: .github/workflows/check-release-lockstep-writer.yaml
+    path: products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts
+    reason: heavy (its longest job took 19 to 26 minutes in its last six
+      pull-request runs, and 25 % of the commits of 30 days change this file),
+      a single file that no narrower glob closes; the job reads it as the
+      generated catalogue the release writer must rewrite in the commit it
+      pushes (check-release-lockstep-writer.py:656 and :1373), and
+      check-catalog-generated-drift.yaml, which starts on this file, holds it
+      equal to the output of scripts/generate-catalog.py, which is in this
+      trigger
+  - workflow: .github/workflows/check-single-replica-rollout.yaml
+    path: .claude
+    reason: not changed in 30 days; owed (read by
+      scripts/check-single-replica-rollout.py:80)
+  - workflow: .github/workflows/foundation-gate.yaml
+    path: products/ops-records/internal/store/migrations/0001_ops_records.up.sql
+    reason: not changed in 30 days; owed (read by
+      tests/acceptance/sovereign/internal/suite/check_aip_g10_test.go:577)
+  - workflow: .github/workflows/foundation-gate.yaml
+    path: scripts/check-secret-object-register.sh
+    reason: not changed in 30 days; owed (read by
+      tests/acceptance/sovereign/internal/suite/check_sec_census.go:38)
+  - workflow: .github/workflows/foundation-gate.yaml
+    path: docs/contracts/C3-alert-changed-v1.schema.json
+    reason: not changed in 30 days; owed (read by
+      tests/acceptance/sovereign/internal/suite/fixture_alert_test.go:45)
+  - workflow: .github/workflows/foundation-gate.yaml
+    path: scripts/standing-gate.py
+    reason: not changed in 30 days; owed (read by scripts/gate-parent-job.sh:832)
+  - workflow: .github/workflows/foundation-gate.yaml
+    path: scripts/playwright-chromium-install.sh
+    reason: not changed in 30 days; owed (read by
+      .github/workflows/foundation-gate.yaml:307)
+  - workflow: .github/workflows/foundation-gate.yaml
+    path: .github/actions/use-release-writer
+    reason: not changed in 30 days; owed (read by
+      .github/workflows/foundation-gate.yaml:1099)
+  - workflow: .github/workflows/foundation-gate.yaml
+    path: scripts/ci/use-release-writer.sh
+    reason: not changed in 30 days; owed (read by
+      .github/actions/use-release-writer/action.yaml:18)
+  - workflow: .github/workflows/helm-lint.yml
+    path: docs/sessions/2026-06-02-per-blueprint-topology-audit.md
+    reason: not changed in 30 days; owed (read by
+      tools/migrate-blueprints-topology.py:5)
+  - workflow: .github/workflows/intent-lock-apiserver.yaml
+    path: core/pool-domain-manager/cmd/pdm/main.go
+    reason: not changed in 30 days; owed (read by
+      tests/e2e/bootstrap-kit/ring3_allow_net164_test.go:1320)
+  - workflow: .github/workflows/intent-lock-apiserver.yaml
+    path: core/services/domain/handlers/whois.go
+    reason: not changed in 30 days; owed (read by
+      tests/e2e/bootstrap-kit/ring3_allow_net164_test.go:1340)
+  - workflow: .github/workflows/org-demo-e2e.yaml
+    path: scripts/playwright-chromium-install.sh
+    reason: not changed in 30 days; owed (read by
+      .github/workflows/org-demo-e2e.yaml:59)
+  - workflow: .github/workflows/playwright-e2e.yml
+    path: scripts/playwright-chromium-install.sh
+    reason: not changed in 30 days; owed (read by
+      .github/workflows/playwright-e2e.yml:136)
+  - workflow: .github/workflows/playwright-smoke.yaml
+    path: scripts/playwright-chromium-install.sh
+    reason: not changed in 30 days; owed (read by
+      .github/workflows/playwright-smoke.yaml:65)
+  - workflow: .github/workflows/preflight-cloudinit-posix.yml
+    path: docs/contracts/c8-seal-provider.md
+    reason: not changed in 30 days; owed (read by
+      scripts/check-cloudinit-exit-codes.py:4)
+  - workflow: .github/workflows/test-bootstrap-api.yaml
+    path: core/services/domain/store/store.go
+    reason: not changed in 30 days; owed (read by
+      products/catalyst/bootstrap/api/internal/handler/chroot_parent_domains_seed_test.go:78)
+  - workflow: .github/workflows/test-bootstrap-api.yaml
+    path: scripts/check-cutover-version-floor.py
+    reason: not changed in 30 days; owed (read by
+      products/catalyst/bootstrap/api/internal/handler/cutover_chart_floor_test.go:366)
+  - workflow: .github/workflows/test-bootstrap-api.yaml
+    path: platform/keycloak/chart/templates/configmap-tenant-realm.yaml
+    reason: not changed in 30 days; owed (read by
+      products/catalyst/bootstrap/api/internal/handler/organization_gitops.go:259)
+  - workflow: .github/workflows/test-mesh-hermetic.yaml
+    path: clusters/_template/bootstrap-kit
+    reason: heavy (its longest job took 30 to 66 minutes in its last six
+      pull-request runs, and 28 % of the commits of 30 days change this
+      folder); up installs the slots of the tree that the local kit lists, and
+      mesh_layer_inputs (scripts/local-pack.sh:855) greps every slot file for the chart of a
+      mesh ConfigMap, so any slot can change the run and no narrower glob
+      closes the read; no cheaper check covers it
+  - workflow: .github/workflows/test-mesh-hermetic.yaml
+    path: clusters/_template
+    reason: heavy (its longest job took 30 to 66 minutes in its last six
+      pull-request runs, and 28 % of the commits of 30 days change this
+      folder); up builds the kit artifact the two regions install from the
+      tree's clusters/_template (kit_build, scripts/local-pack.sh:1484), so
+      every file of it is read and no narrower glob closes the read; no
+      cheaper check covers it
+  - workflow: .github/workflows/test-mesh-hermetic.yaml
+    path: products/catalyst/bootstrap/api/go.sum
+    reason: not changed in 30 days; owed (read by scripts/local-pack.sh:3224)
+  - workflow: .github/workflows/test-mesh-hermetic.yaml
+    path: products/catalyst/bootstrap/api/internal/handler/version.go
+    reason: not changed in 30 days; owed (read by scripts/local-pack.sh:3246)
+  - workflow: .github/workflows/test-provisioning-service.yaml
+    path: docs/GLOSSARY.md
+    reason: not changed in 30 days; owed (read by
+      core/services/provisioning/handlers/customer_facing_copy_5646_test.go:117)
+
+# Paths that are not reads that matter.
+ignore:
+  - path: docs/ledger/**
+    reason: the ledger and the dashboards are written by cron and by the gate;
+      a check that reads them reads generated state, and the change that
+      matters is to the program that writes them
+# A whole area as one read: a step or script that walks it (find, a glob,
+# filepath.Walk) or names it as a base folder. The guard cannot see which of
+# its files the walk reads, and area/** would start the check on most pull
+# requests; the files that matter are reported where a step or script names
+# them. Only the folder itself is ignored, never a path under it.
+  - path: docs
+    reason: a walk over a whole area (6,600 files)
+  - path: platform
+    reason: a walk over a whole area (every Blueprint folder)
+  - path: products
+    reason: a walk over a whole area (every product folder)
+  - path: products/catalyst
+    reason: a walk over a whole area (2,500 files of the catalyst product)
+  - path: core
+    reason: a walk over a whole area (every control-plane module)
+  - path: core/controllers
+    reason: a walk over a whole area (every controller module)
+  - path: tests
+    reason: a walk over a whole area (every test suite and fixture)
+  - path: scripts
+    reason: a walk over a whole area (every script)
+  - path: clusters
+    reason: a walk over a whole area (every cluster template)
+  - path: infra
+    reason: a walk over a whole area (every provider module)
+  - path: infra/providers
+    reason: a walk over a whole area (every provider module)
+  - path: tools
+    reason: a walk over a whole area (every tool module)
+  - path: .github/workflows
+    reason: a walk over every workflow (a check of the workflows themselves)
+# Paths that an added trigger line named and that are no read able to break
+# the check (a document, a message or a comment, a fixture path, an expected
+# string). The lines were cut from the triggers after the cost measurement of
+# 19 December; each entry holds only for its workflow.
+  - workflow: .github/workflows/build-organization-controller.yaml
+    path: README.md
+    reason: not a file of this repository the README of an Organization's
+      repository (per_org_flux.go:220) (named by
+      core/controllers/organization/internal/controller/per_org_flux.go:220)
+  - workflow: .github/workflows/build-organization-controller.yaml
+    path: docs/ARCHITECTURE.md
+    reason: a document that a message or a comment names; no step reads it
+      (named by
+      core/controllers/organization/internal/gitops/plan_quota_included_test.go:565)
+  - workflow: .github/workflows/build-organization-controller.yaml
+    path: docs/SYSTEM-DESIGN.md
+    reason: a document that a message or a comment names; no step reads it
+      (named by
+      core/controllers/organization/internal/gitops/plan_quota_included_test.go:565)
+  - workflow: .github/workflows/build-organization-controller.yaml
+    path: products/chargeback/DESIGN.md
+    reason: a document that a message or a comment names; no step reads it
+      (named by
+      core/controllers/organization/internal/gitops/plan_quota_plus_control_plane_test.go:199)
+  - workflow: .github/workflows/build-organization-controller.yaml
+    path: platform/openbao/chart/templates/peer-trust.yaml
+    reason: a comment in the Go code; the code reads no file of this
+      repository there (named by
+      core/controllers/organization/internal/gitops/manifests.go:1739)
+  - workflow: .github/workflows/build-organization-controller.yaml
+    path: platform/postgres/**
+    reason: a comment in the Go code; the code reads no file of this
+      repository there (named by
+      core/controllers/organization/internal/gitops/manifests.go:1636)
+  - workflow: .github/workflows/build-organization-controller.yaml
+    path: platform/secrets-lib/**
+    reason: a comment in the Go code; the code reads no file of this
+      repository there (named by
+      core/controllers/organization/internal/gitops/manifests.go:1734)
+  - workflow: .github/workflows/build-organization-controller.yaml
+    path: platform/wordpress-tenant/**
+    reason: a comment in the Go code; the code reads no file of this
+      repository there (named by
+      core/controllers/organization/internal/gitops/manifests.go:1637)
+  - workflow: .github/workflows/build-organization-controller.yaml
+    path: tools/guards/cmd/pinned-sources/**
+    reason: named only in a message, a comment or a docstring; no step reads
+      it (named by
+      core/controllers/organization/internal/gitops/plan_quota_plus_platform_stack_test.go:132)
+  - workflow: .github/workflows/build-sovereign-ops.yaml
+    path: platform/guacamole/chart/README.md
+    reason: named only in a message, a comment or a docstring; no step reads
+      it (named by core/cmd/sovereign-ops/internal/releasebuild/layers.go:74)
+  - workflow: .github/workflows/build-sovereign-ops.yaml
+    path: infra/providers/_shared/**
+    reason: a fixture path; the test writes its own copy and never reads the
+      file of this repository (pivot/real_test.go:209-210 writes a marker in a
+      temporary repository) (named by
+      core/cmd/sovereign-ops/internal/pivot/real_test.go:209)
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    path: docs/DOD.md
+    reason: a document that a message or a comment names; no step reads it
+      (named by
+      products/catalyst/chart/tests/api-single-writer-dr-contract.sh:54)
+  - workflow: .github/workflows/chart-tests-pr.yaml
+    path: docs/PRINCIPLES.md
+    reason: a document that a message or a comment names; no step reads it
+      (named by platform/k8s-ws-proxy/chart/tests/mtls-render.sh:119)
+  - workflow: .github/workflows/check-chart-annotations.yaml
+    path: docs/RUNBOOKS.md
+    reason: a document that a message or a comment names; no step reads it
+      (named by scripts/check-chart-annotations.sh:186)
+  - workflow: .github/workflows/check-chart-annotations.yaml
+    path: .github/workflows/blueprint-release.yaml
+    reason: named only in a message, a comment or a docstring; no step reads
+      it (check-chart-annotations.sh:4, 142, 207, 311 are comments and
+      messages) (named by scripts/check-chart-annotations.sh:207)
+  - workflow: .github/workflows/check-netpol-egress-completeness.yaml
+    path: docs/PRINCIPLES.md
+    reason: a document that a message or a comment names; no step reads it
+      (named by scripts/check-netpol-egress-completeness.py:18)
+  - workflow: .github/workflows/blueprint-admission-validate.yml
+    path: scripts/generate-catalog.py
+    reason: named only in a message, a comment or a docstring; no step reads
+      it (named by scripts/check-blueprint-schema.py:4)
+  - workflow: .github/workflows/foundation-gate.yaml
+    path: scripts/gate-parent-access.yaml
+    reason: named only in a message, a comment or a docstring; no step reads
+      it (named by scripts/gate-parent-job.sh:677)
+  - workflow: .github/workflows/foundation-gate.yaml
+    path: scripts/generate-catalog.py
+    reason: named only in a message, a comment or a docstring; no step reads
+      it (named by
+      tests/acceptance/sovereign/internal/suite/check_svc_catalogue_test.go:12)
+  - path: infra/providers/PROVIDER-INTERFACE.md
+    reason: a document that a message or a comment names; no step reads it
+      (named by scripts/check-network-registry.py:9); held for every
+      workflow, because scripts/check-provider-leaks.py refuses a provider
+      name in this register and the one workflow that names it is a
+      provider's own
+  - workflow: .github/workflows/infra-local-tofu.yaml
+    path: .github/workflows/conformance-local.yaml
+    reason: named only in a message, a comment or a docstring; no step reads
+      it (named by scripts/local-pack.sh:1841)
+  - workflow: .github/workflows/infra-local-tofu.yaml
+    path: core/services/shared/**
+    reason: an expected string of the local-pack.sh self-test (the only step
+      of the job): its api_real case reads the Containerfile (in the trigger)
+      and compares its COPY sources to a fixed list (named by
+      scripts/local-pack.sh:3223)
+  - workflow: .github/workflows/infra-local-tofu.yaml
+    path: platform/cluster-classes/**
+    reason: an expected string of the local-pack.sh self-test (the only step
+      of the job): its api_real case reads the Containerfile (in the trigger)
+      and compares its COPY sources to a fixed list (named by
+      scripts/local-pack.sh:3224)
+  - workflow: .github/workflows/infra-local-tofu.yaml
+    path: products/catalyst/bootstrap/api/**
+    reason: an expected string of the local-pack.sh self-test (the only step
+      of the job): its api_real case reads the Containerfile (in the trigger)
+      and compares its COPY sources to a fixed list (named by
+      scripts/local-pack.sh:3224, 3225 and 3246: the folder, go.mod, go.sum,
+      opentofu/docker-credential-catalyst-ghcr, opentofu/tofurc and
+      internal/handler/version.go)
+  - workflow: .github/workflows/infra-local-tofu.yaml
+    path: products/catalyst/chart/values.yaml
+    reason: an expected string of the local-pack.sh self-test (the only step
+      of the job): its api_real case reads the Containerfile (in the trigger)
+      and compares its COPY sources to a fixed list (named by
+      scripts/local-pack.sh:3254)
+  - workflow: .github/workflows/infra-local-tofu.yaml
+    path: products/catalyst/chart/**
+    reason: an expected string of the local-pack.sh self-test (the only step
+      of the job): its api_real case reads the Containerfile (in the trigger)
+      and compares its COPY sources to a fixed list (named by
+      scripts/local-pack.sh:3270)
+  - workflow: .github/workflows/test-mesh-hermetic.yaml
+    path: .github/workflows/conformance-local.yaml
+    reason: named only in a message, a comment or a docstring; no step reads
+      it (named by scripts/local-pack.sh:1841)
+# The three entries below were accepted as heavy gaps until 19 December. The
+# job's up step passes --changed a list of two Chart.yaml files of Cilium and
+# Gateway API, neither a source of the catalyst-api image, so api_plan keeps the
+# pinned image and api_chart the published console chart (local-pack.sh:1223,
+# :1259): the run builds and installs nothing of these paths; kit_plan only maps
+# every chart folder, this one too, to the name of its chart.
+  - workflow: .github/workflows/test-mesh-hermetic.yaml
+    path: products/catalyst/bootstrap/api
+    reason: an expected string of the local-pack.sh self-test (api_real, the
+      sources of the real Containerfile, which is in the trigger), never read
+      by the run (named by scripts/local-pack.sh:3224)
+  - workflow: .github/workflows/test-mesh-hermetic.yaml
+    path: products/catalyst/chart/values.yaml
+    reason: an expected string of the local-pack.sh self-test (an api_plan
+      case: a changed path that keeps the pinned image), never read by the run
+      (named by scripts/local-pack.sh:3254)
+  - workflow: .github/workflows/test-mesh-hermetic.yaml
+    path: products/catalyst/chart
+    reason: an expected string of the local-pack.sh self-test (ac_tree, the
+      console release of a plan whose image comes from the tree); the run
+      installs the published console chart, not this folder (named by
+      scripts/local-pack.sh:3270)
+  - workflow: .github/workflows/intent-lock-apiserver.yaml
+    path: .github/workflows/blueprint-release.yaml
+    reason: named only in a message, a comment or a docstring; no step reads
+      it (named by tests/e2e/bootstrap-kit/main_test.go:341)
+  - workflow: .github/workflows/test-billing-integration.yaml
+    path: core/services/tenant/**
+    reason: named only in a message, a comment or a docstring; no step reads
+      it (the test decodes into its own copy of the shape) (named by
+      core/services/billing/handlers/launch_commerce_test.go:130)
+  - workflow: .github/workflows/test-bootstrap-api.yaml
+    path: README.md
+    reason: a fixture path; the test writes its own copy and never reads the
+      file of this repository (a file of a fake fleet repository,
+      pools_test.go:339) (named by
+      products/catalyst/bootstrap/api/internal/lifecycle/pools_test.go:339)
+  - workflow: .github/workflows/test-bootstrap-api.yaml
+    path: platform/cilium/blueprint.yaml
+    reason: a fixture path; the test writes its own copy and never reads the
+      file of this repository (a key of an in-memory tree, build_test.go:60)
+      (named by
+      products/catalyst/bootstrap/api/internal/capability/build_test.go:66)
+  - workflow: .github/workflows/test-bootstrap-api.yaml
+    path: platform/object-bucket-managed/blueprint.yaml
+    reason: a fixture path; the test writes its own copy and never reads the
+      file of this repository (a key of an in-memory tree, build_test.go:66)
+      (named by
+      products/catalyst/bootstrap/api/internal/capability/build_test.go:60)
+  - workflow: .github/workflows/test-bootstrap-api.yaml
+    path: platform/openbao/chart/Chart.yaml
+    reason: a comment in the Go code; the code reads no file of this
+      repository there (named by
+      products/catalyst/bootstrap/api/internal/handler/organization_gitops.go:291)
+  - workflow: .github/workflows/test-bootstrap-api.yaml
+    path: products/agenity/chart/values.yaml
+    reason: a comment in the Go code; the code reads no file of this
+      repository there (named by
+      products/catalyst/bootstrap/api/internal/handler/organization_gitops.go:395)
+  - workflow: .github/workflows/test-bootstrap-api.yaml
+    path: scripts/release-candidate.sh
+    reason: named only in a message, a comment or a docstring; no step reads
+      it (named by
+      products/catalyst/bootstrap/api/internal/lifecycle/release.go:302)
+  - workflow: .github/workflows/test-bootstrap-kit.yaml
+    path: docs/ARCHITECTURE.md
+    reason: a document that a message or a comment names; no step reads it
+      (named by scripts/check-bootstrap-deps.sh:57)
+  - workflow: .github/workflows/check-guard-selftests.yaml
+    path: platform/self-sovereign-cutover/**
+    reason: named only in a message, a comment or a docstring; no step reads
+      it (a docstring and job names in self-test fixtures; the script opens
+      only the jobs file it is given) (named by
+      scripts/check-sibling-chart-builds.py:20)
+  - workflow: .github/workflows/cut-release-candidate.yaml
+    path: platform/cilium/chart/**
+    reason: a fixture path; the test writes its own copy and never reads the
+      file of this repository (test-release-candidate.sh:210-212 builds its
+      own charts in a throw-away repository) (named by
+      scripts/test-release-candidate.sh:212)
+  - workflow: .github/workflows/check-chart-version-forward.yaml
+    path: products/catalyst/chart/**
+    reason: read only at old named commits (test-chart-version-forward.sh:75,
+      git show <commit>:path), which a change cannot alter; the rest of the
+      script writes a fixture Chart.yaml (named by
+      scripts/tests/test-chart-version-forward.sh:170)
+  - workflow: .github/workflows/test-provider-package-copy-hermetic.yaml
+    path: clusters/_template/bootstrap-kit/**
+    reason: a fixture path; the test writes its own copy and never reads the
+      file of this repository (provider-package-copy-test.sh:150-156 writes
+      the tree under its work folder) (named by
+      tests/hermetic/provider-package-copy/provider-package-copy-test.sh:152)
+  - workflow: .github/workflows/test-provider-package-copy-hermetic.yaml
+    path: products/catalyst/chart/templates/catalog-seed/blueprints.yaml
+    reason: a fixture path; the test writes its own copy and never reads the
+      file of this repository (provider-package-copy-test.sh:150-156 writes
+      the tree under its work folder) (named by
+      tests/hermetic/provider-package-copy/provider-package-copy-test.sh:151)
+  - workflow: .github/workflows/check-catalog-seed-lockstep.yaml
+    path: platform/self-sovereign-cutover/chart/**
+    reason: a fixture path; the test writes its own copy and never reads the
+      file of this repository (test-ghcr-not-measured.sh fixture_chart writes
+      it under its fixture folder) (named by
+      scripts/test-ghcr-not-measured.sh:107)
+  - workflow: .github/workflows/check-catalog-seed-lockstep.yaml
+    path: platform/self-sovereign-cutover/**
+    reason: a fixture path; the test writes its own copy and never reads the
+      file of this repository (test-ghcr-not-measured.sh fixture_chart writes
+      it under its fixture folder) (named by
+      scripts/test-ghcr-not-measured.sh:116)

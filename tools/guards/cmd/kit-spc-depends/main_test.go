@@ -111,6 +111,95 @@ func TestVerdictSuspendedUserNotJudged(t *testing.T) {
 
 // ---------------------------------------------------------------- the packs and the units, without tools
 
+// ---------------------------------------------------------------- the raw objects, without tools
+
+func rawOf(kind, grp, id string) raw { return raw{file: "86-x.yaml", group: grp, kind: kind, id: id} }
+
+func rawJudged(rels []release, raws ...raw) (string, []string) {
+	return rawVerdict("kit K (pack p, primary)", rels, raws)
+}
+
+func oneRawFinding(t *testing.T, rels []release, o raw, want string) {
+	t.Helper()
+	note, findings := rawJudged(rels, o)
+	if note != "" || len(findings) != 1 || !strings.Contains(findings[0], want) {
+		t.Fatalf("note %q, findings %q; want no note and exactly one finding that holds %q", note, findings, want)
+	}
+}
+
+func noRawFinding(t *testing.T, rels []release, raws ...raw) {
+	t.Helper()
+	note, findings := rawJudged(rels, raws...)
+	if len(findings) != 0 || note == "" {
+		t.Fatalf("note %q, findings %q; want a note and no finding", note, findings)
+	}
+}
+
+func TestRawCoreKindsHold(t *testing.T) {
+	note, findings := rawJudged(goodKit(), rawOf("Namespace", "", "ate-system"), rawOf("ConfigMap", "", "ate-system/cfg"))
+	want := "kit-spc-depends: ok kit K (pack p, primary): 2 raw object(s) beside the releases, none of a kind that only a release of the kit installs (1 kind(s) its releases install)"
+	if len(findings) != 0 || note != want {
+		t.Fatalf("note %q, findings %q; want %q and none", note, findings, want)
+	}
+}
+
+// The fault of slot 86 (an audit of 22 December): a SecretProviderClass in
+// the kit beside the driver's release.
+func TestRawSecretProviderClass(t *testing.T) {
+	oneRawFinding(t, goodKit(), rawOf(kindName, kindGroup, "ate-system/pools"),
+		"kit-spc-depends: FINDING kit K (pack p, primary): 86-x.yaml holds the object SecretProviderClass ate-system/pools (secrets-store.csi.x-k8s.io), whose CustomResourceDefinition only flux-system/bp-secrets-store-csi (15b-driver.yaml, chart bp-secrets-store-csi) installs: on a cluster that does not serve the kind yet the kit's server-side dry-run fails")
+}
+
+func TestRawSecretProviderClassWithoutTheDriver(t *testing.T) {
+	k := goodKit()
+	k = append(k[:2], k[3:]...)
+	oneRawFinding(t, k, rawOf(kindName, kindGroup, "ate-system/pools"),
+		"whose CustomResourceDefinition only the chart bp-secrets-store-csi, of which the kit holds no release, installs")
+}
+
+func TestRawSecretProviderClassSuspendedDriver(t *testing.T) {
+	k := goodKit()
+	k[2].suspended = true
+	oneRawFinding(t, k, rawOf(kindName, kindGroup, "ate-system/pools"),
+		"only flux-system/bp-secrets-store-csi (15b-driver.yaml, chart bp-secrets-store-csi, suspended in this role) installs")
+}
+
+// The fault of 24 May 2026: a Certificate in the kit, whose definition a
+// kit release renders.
+func TestRawKindARelease(t *testing.T) {
+	k := goodKit()
+	k[0].crds = []string{"cert-manager.io/Certificate"}
+	oneRawFinding(t, k, rawOf("Certificate", "cert-manager.io", "kube-system/tls"),
+		"86-x.yaml holds the object Certificate kube-system/tls (cert-manager.io), whose CustomResourceDefinition only flux-system/bp-store (08-store.yaml, chart bp-store) installs")
+}
+
+func TestRawKindTwoReleases(t *testing.T) {
+	k := goodKit()
+	k[0].crds = []string{"cert-manager.io/Certificate"}
+	k[4].crds = []string{"cert-manager.io/Certificate"}
+	oneRawFinding(t, k, rawOf("Certificate", "cert-manager.io", "kube-system/tls"),
+		"only flux-system/bp-store (08-store.yaml, chart bp-store) and flux-system/bp-quiet (30-quiet.yaml, chart bp-quiet) installs")
+}
+
+func TestRawKindTheKitDefines(t *testing.T) {
+	k := goodKit()
+	k[0].crds = []string{"cert-manager.io/Certificate"}
+	crd := rawOf("CustomResourceDefinition", "apiextensions.k8s.io", "certificates.cert-manager.io")
+	crd.defines = "cert-manager.io/Certificate"
+	noRawFinding(t, k, crd, rawOf("Certificate", "cert-manager.io", "kube-system/tls"))
+}
+
+func TestRawKindBeforeTheKit(t *testing.T) {
+	k := goodKit()
+	k[0].crds = []string{"gateway.networking.k8s.io/Gateway", "source.toolkit.fluxcd.io/HelmRepository"}
+	noRawFinding(t, k, rawOf("Gateway", "gateway.networking.k8s.io", "kube-system/cilium-gateway"),
+		rawOf("HelmRepository", "source.toolkit.fluxcd.io", "flux-system/bp"))
+}
+
+func TestRawKindNoReleaseInstalls(t *testing.T) {
+	noRawFinding(t, goodKit(), rawOf("Certificate", "cert-manager.io", "kube-system/tls"))
+}
+
 func write(t *testing.T, files map[string]string) string {
 	t.Helper()
 	root := t.TempDir()
@@ -388,6 +477,27 @@ func TestRunEdgeMissing(t *testing.T) {
 		"2 finding(s).")
 }
 
+// The switch stands only in a values document of the kit, which the release
+// reads through valuesFrom: the render must see it, as the cluster does.
+func TestRunSwitchInAValuesDocument(t *testing.T) {
+	needTools(t)
+	f := fixture()
+	f["clusters/_template/bootstrap-kit/25-app.yaml"] = `apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: app-defaults
+  namespace: flux-system
+data:
+  values.yaml: |
+    sso:
+      enabled: ${APP_SSO:=false}
+---
+` + hr("25", "bp-app", "bp-app", "  valuesFrom:\n    - kind: ConfigMap\n      name: app-defaults\n")
+	expect(t, f, 1,
+		"kit-spc-depends: FINDING "+shared+" (pack alpha, primary): flux-system/bp-app (clusters/_template/bootstrap-kit/25-app.yaml, chart bp-app) renders SecretProviderClass app/app-sso, and its spec.dependsOn does not name flux-system/bp-secrets-store-csi",
+		"2 finding(s).")
+}
+
 func TestRunPackKitWithoutTheDriver(t *testing.T) {
 	needTools(t)
 	f := fixture()
@@ -439,6 +549,51 @@ func TestRunStaleOutsideEntry(t *testing.T) {
 	f := fixture()
 	f[beta] = "resources:\n  - ../../../bootstrap-kit/08-store.yaml\n  - ../../../bootstrap-kit/15b-driver.yaml\n  - ../../../bootstrap-kit/13-console.yaml\n"
 	expect(t, f, 1, "kit-spc-depends: STALE outsideTree names flux-system/local-path, which no kit holds")
+}
+
+// A raw SecretProviderClass in a kit file beside the driver's release fails
+// the shared kit in both roles; the pack's own kit does not hold the file.
+func TestRunRawSecretProviderClass(t *testing.T) {
+	needTools(t)
+	f := fixture()
+	f["clusters/_template/bootstrap-kit/25-app.yaml"] += "---\n" + strings.Replace(spc, "{{ .Release.Name }}-sso\n", "pools\n  namespace: app\n", 1)
+	expect(t, f, 1,
+		"kit-spc-depends: FINDING "+shared+" (pack alpha, primary): clusters/_template/bootstrap-kit/25-app.yaml holds the object SecretProviderClass app/pools (secrets-store.csi.x-k8s.io), whose CustomResourceDefinition only flux-system/bp-secrets-store-csi (clusters/_template/bootstrap-kit/15b-driver.yaml, chart bp-secrets-store-csi) installs",
+		"kit-spc-depends: FINDING "+shared+" (pack alpha, secondary): clusters/_template/bootstrap-kit/25-app.yaml holds the object SecretProviderClass app/pools",
+		"2 finding(s).")
+}
+
+// A definition in a chart's crds/ folder is read (helm template
+// --include-crds), and a raw object of its kind in the kit is a finding.
+func TestRunRawKindOfAChartsCRDsFolder(t *testing.T) {
+	needTools(t)
+	f := fixture()
+	f["platform/store/chart/crds/stores.yaml"] = `apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  name: stores.store.example.org
+spec:
+  group: store.example.org
+  names: {kind: Store, plural: stores}
+  scope: Namespaced
+  versions: [{name: v1, served: true, storage: true, schema: {openAPIV3Schema: {type: object}}}]
+`
+	f["clusters/_template/bootstrap-kit/13-console.yaml"] += "---\napiVersion: store.example.org/v1\nkind: Store\nmetadata:\n  name: main\n  namespace: console\n"
+	expect(t, f, 1,
+		"kit-spc-depends: FINDING "+shared+" (pack alpha, primary): clusters/_template/bootstrap-kit/13-console.yaml holds the object Store console/main (store.example.org), whose CustomResourceDefinition only flux-system/bp-store (clusters/_template/bootstrap-kit/08-store.yaml, chart bp-store) installs",
+		"kit-spc-depends: FINDING "+beta+" (pack beta, primary): clusters/_template/bootstrap-kit/13-console.yaml holds the object Store console/main",
+		"4 finding(s).")
+}
+
+// install.crds Skip keeps a chart's crds/ folder off the cluster, so the
+// release does not install the kind.
+func TestRunRawKindCRDsSkipped(t *testing.T) {
+	needTools(t)
+	f := fixture()
+	f["platform/store/chart/crds/stores.yaml"] = "apiVersion: apiextensions.k8s.io/v1\nkind: CustomResourceDefinition\nmetadata:\n  name: stores.store.example.org\nspec:\n  group: store.example.org\n  names: {kind: Store, plural: stores}\n  scope: Namespaced\n  versions: [{name: v1, served: true, storage: true}]\n"
+	f["clusters/_template/bootstrap-kit/08-store.yaml"] = hr("08", "bp-store", "bp-store", "  install:\n    crds: Skip\n")
+	f["clusters/_template/bootstrap-kit/13-console.yaml"] += "---\napiVersion: store.example.org/v1\nkind: Store\nmetadata:\n  name: main\n  namespace: console\n"
+	expect(t, f, 0, "0 finding(s).")
 }
 
 func TestRunKitEntryNotAFile(t *testing.T) {

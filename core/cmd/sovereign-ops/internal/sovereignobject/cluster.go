@@ -42,13 +42,24 @@ type apiServer struct {
 	client      *http.Client
 }
 
+// InCluster returns the Kubernetes API of the Pod's own cluster under the
+// field manager sovereign-ops. listener-ca (SEC-330) writes its ConfigMaps
+// through it.
+func InCluster() (Cluster, error) {
+	a, err := inCluster()
+	if err != nil {
+		return nil, err
+	}
+	return a, nil
+}
+
 func inCluster() (*apiServer, error) {
 	host, port := os.Getenv("KUBERNETES_SERVICE_HOST"), os.Getenv("KUBERNETES_SERVICE_PORT")
 	token, terr := os.ReadFile(serviceAccount + "/token")
 	ca, cerr := os.ReadFile(serviceAccount + "/ca.crt")
 	pool := x509.NewCertPool()
 	if host == "" || port == "" || terr != nil || cerr != nil || !pool.AppendCertsFromPEM(ca) {
-		return nil, errors.New("sovereign-object runs in a Pod of the region's cluster: no Kubernetes service address or service account")
+		return nil, errors.New("sovereign-ops runs in a Pod of the region's cluster: no Kubernetes service address or service account")
 	}
 	tr := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: pool, MinVersion: tls.VersionTLS12}}
 	return &apiServer{base: "https://" + net.JoinHostPort(host, port), token: strings.TrimSpace(string(token)),
@@ -79,8 +90,8 @@ func (a *apiServer) Get(ctx context.Context, path string) (map[string]interface{
 
 // Apply sends body as a server-side apply patch to path, under the field
 // manager sovereign-ops, taking over fields another manager holds. A 404 means
-// the kind is not served yet (its definition is still being installed), so
-// the caller may retry.
+// the kind is not served yet (its definition is still being installed) or the
+// namespace does not exist yet, so the caller may retry.
 func (a *apiServer) Apply(ctx context.Context, path string, body []byte) error {
 	q := url.Values{"fieldManager": {FieldManager}, "force": {"true"}}
 	code, out, err := a.do(ctx, http.MethodPatch, path+"?"+q.Encode(), "application/apply-patch+yaml", body)
@@ -88,7 +99,7 @@ func (a *apiServer) Apply(ctx context.Context, path string, body []byte) error {
 		return err
 	}
 	if code == http.StatusNotFound {
-		return ops.Transient(fmt.Errorf("PATCH %s: HTTP 404, the Sovereign kind is not served yet", path))
+		return ops.Transient(fmt.Errorf("PATCH %s: HTTP 404, the kind or the namespace is not served yet", path))
 	}
 	return status("PATCH", path, code, out)
 }

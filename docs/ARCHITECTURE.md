@@ -5,7 +5,7 @@
 > **Authority**: PERMANENT canon. Reviewed PRs only. Reconciled into a single file on 2026-05-20 from the former ARCHITECTURE / PLATFORM-TECH-STACK / NAMING-CONVENTION / EPICS-1-6-unified-design / BOOTSTRAP-KIT-EXPANSION-PLAN set.
 >
 > **Pointers**:
-> - User-global engineering principles → `~/.claude/CLAUDE.md`
+> - Generic engineering principles → [`PRINCIPLES.md`](PRINCIPLES.md) Part IV; standards of a backend service → Part VI
 > - Inviolable engineering rules → [`docs/PRINCIPLES.md`](PRINCIPLES.md)
 > - 5-pillar Definition of Done → [`docs/DOD.md`](DOD.md)
 > - What exists in code today vs design → [`docs/STATUS.md`](STATUS.md)
@@ -139,7 +139,7 @@ graph TB
   end
   subgraph Mgt["Platform zone — Catalyst control plane (primary region only)"]
     API["catalyst-api: console · marketplace · projector"]
-    CTRL["controllers: organization / environment / application / blueprint / continuum / useraccess"]
+    CTRL["controllers: organization / environment / application / continuum / useraccess / access"]
     IDP["Keycloak · OpenBao · NATS JetStream · Gitea"]
   end
   subgraph Engine["GitOps + IaC engine (every region)"]
@@ -168,12 +168,11 @@ openova/
 ├── core/                   # Catalyst control-plane application (Go — one module per component)
 │   ├── console/            # per-Organization tenant console (`org-console`, Astro + Svelte)
 │   ├── marketplace/        # customer storefront + funnel (`org-marketplace`)
-│   ├── marketplace-api/    # marketplace REST API
 │   ├── controllers/        # CRD reconcilers: organization / environment / application /
-│   │                       # blueprint / continuum / useraccess
+│   │                       # continuum / useraccess / access
 │   ├── pool-domain-manager/# subdomain-pool reconciler (.omani.* etc.)
-│   ├── pkg/apis/           # CRD types: Sovereign, Organization, Environment, Application,
-│   │                       # Blueprint, EnvironmentPolicy, SecretPolicy, Runbook, Continuum
+│   ├── controllers/pkg/apis/ # compiled CRD types; the CRDs are written by hand in
+│   │                       # products/catalyst/chart/crds
 │   ├── cmd/                # per-binary entry points (main.go)
 │   ├── services/           # per-microservice scaffolding (e.g. catalog)
 │   └── admin/              # admin tooling
@@ -200,6 +199,8 @@ Each subfolder of `platform/` and `products/` is the **source of one Blueprint**
 ---
 
 ## §3 — Tech stack by layer
+
+This section is the one list of supported technologies. The short answer for a backend, the standards its code is checked against and the way a new technology gets in are in [`PRINCIPLES.md`](PRINCIPLES.md) Part VI.
 
 Components are categorized by where they run:
 
@@ -237,7 +238,7 @@ The **same upstream technology** can serve in multiple categories. For example: 
 | Mail | **Stalwart** | Modern, programmable; per-Org vCluster, not host-cluster |
 | AI runtime | **Knative** → **KServe** → **vLLM**; **bge** for embeddings, **llm-gateway** + **anthropic-adapter**, **nemo-guardrails** | KServe model serving on Knative serverless; vLLM inference; bge embeddings; LLM gateway for subscription proxy and adapter; guardrails for safety |
 | AI observability | **Langfuse** | CNPG-backed; OIDC via Keycloak |
-| Observability (general) | **Grafana Alloy** + **Loki** + **Mimir** + **Tempo** + **Grafana** | OTel-native, multi-tenant, cost-efficient at scale. SeaweedFS-backed |
+| Observability (general) | **OpenTelemetry Collector** + **Loki** + **Mimir** + **Tempo** + **Grafana** | OTel-native, multi-tenant, cost-efficient at scale. SeaweedFS-backed |
 | Container registry | **Harbor** | Per-host registry, proxy-cache for upstream, signature verification |
 | Sovereignty pivot | **bp-self-sovereign-cutover** | 9-tether pivot from mothership to local Gitea + local Harbor. ADR-0002. Principle #11 |
 | Failover | **Continuum** (custom CRD + controller) | Lease-based (Cloudflare KV witness or 3-DNS-quorum), low-TTL lua-record flip. Replaced README-only `failover-controller` per Phase 0 #11 |
@@ -952,7 +953,7 @@ To change a logo:
 The 58 logo files currently in `public/component-logos/` (44 SVG + 14 PNG) are sourced from the canonical upstream:
 
 - **CNCF artwork repo** — cert-manager, cilium, cnpg (cloudnativepg), crossplane, envoy, external-secrets, falco, flux, harbor, keda, keycloak, knative, kserve, kyverno, litmus, opentelemetry, opentofu, sigstore, strimzi, vpa.
-- **Project repos** (each upstream's own brand page or repository) — alloy, clickhouse, debezium, ferretdb, frpc, gitea, grafana, iceberg, langfuse, librechat, livekit, loki, matrix, milvus, mimir, neo4j, netbird, ntfy, openbao, openmeter, opensearch, reloader, seaweedfs, stalwart, strongswan, stunner, superset, syft-grype, temporal, tempo, trivy, valkey, vcluster, velero, vllm, flink, coraza.
+- **Project repos** (each upstream's own brand page or repository) — clickhouse, debezium, ferretdb, frpc, gitea, grafana, iceberg, langfuse, librechat, livekit, loki, matrix, milvus, mimir, neo4j, netbird, ntfy, openbao, openmeter, opensearch, reloader, seaweedfs, stalwart, strongswan, stunner, superset, syft-grype, temporal, tempo, trivy, valkey, vcluster, velero, vllm, flink, coraza.
 - **OpenOva-curated** (no upstream brand) — axon, bge, continuum, specter. These ship as in-house marks under the OpenOva license.
 
 The catalog references one additional component (`powerdns`) whose catalog entry sets `logoUrl: null` — PowerDNS has no single-glyph upstream brand mark suitable for a square card tile, so the wizard renders the letter-mark fallback by design.
@@ -995,7 +996,6 @@ The table records the canonical upstream logo source for each component for re-v
 | cert-manager        | cert-manager          | https://github.com/cncf/artwork/tree/main/projects/cert-manager              | CNCF graduated |
 | grafana             | Grafana               | https://grafana.com/brand                                                    | AGPL-3.0; brand-guidelines apply |
 | opentelemetry       | OpenTelemetry         | https://github.com/cncf/artwork/tree/main/projects/opentelemetry             | CNCF graduated |
-| alloy               | Grafana Alloy         | https://grafana.com/brand                                                    | AGPL-3.0 |
 | loki                | Grafana Loki          | https://grafana.com/brand                                                    | AGPL-3.0 |
 | mimir               | Grafana Mimir         | https://grafana.com/brand                                                    | AGPL-3.0 |
 | tempo               | Grafana Tempo         | https://grafana.com/brand                                                    | AGPL-3.0 |

@@ -46,7 +46,7 @@ echo "[shared-pg] Case 1: own-cluster default → bundled CNPG + sync Job + harb
   || fail "own-cluster: expected 1 bundled CNPG Cluster"
 grep -q 'name: harbor-database-secret-sync$' "$tmp/own.yaml" \
   || fail "own-cluster: sync Job missing"
-grep -A4 'name: POSTGRESQL_PASSWORD' "$tmp/own.yaml" | grep -q 'name: harbor-database-secret' \
+grep -A4 'name: POSTGRESQL_PASSWORD' "$tmp/own.yaml" | grep 'name: harbor-database-secret' >/dev/null \
   || fail "own-cluster: POSTGRESQL_PASSWORD must read harbor-database-secret"
 grep -q 'POSTGRESQL_HOST: "harbor-pg-rw.harbor.svc.cluster.local"' "$tmp/own.yaml" \
   || fail "own-cluster: DB host must be harbor-pg-rw.harbor"
@@ -70,12 +70,12 @@ echo "[shared-pg] Case 2: TRUE shared-pg → no bundled Cluster, no sync Job, re
 grep -q 'name: harbor-database-secret-sync$' "$tmp/shared.yaml" \
   && fail "SHARED: sync Job must NOT render (no harbor-pg-app to poll)" || true
 # placeholder harbor-database-secret Secret resource must NOT render in SHARED.
-if awk '/^kind: Secret$/{k=1;next} k&&/^  name: harbor-database-secret$/{print "x"} /^---$/{k=0}' "$tmp/shared.yaml" | grep -q x; then
+if awk '/^kind: Secret$/{k=1;next} k&&/^  name: harbor-database-secret$/{print "x"} /^---$/{k=0}' "$tmp/shared.yaml" | grep x >/dev/null; then
   fail "SHARED: placeholder harbor-database-secret Secret must NOT render"
 fi
-grep -A4 'name: POSTGRESQL_PASSWORD' "$tmp/shared.yaml" | grep -q 'name: harbor-database-secret' \
+grep -A4 'name: POSTGRESQL_PASSWORD' "$tmp/shared.yaml" | grep 'name: harbor-database-secret' >/dev/null \
   || fail "SHARED: POSTGRESQL_PASSWORD must read the reflected harbor-database-secret"
-grep -A4 'name: POSTGRESQL_PASSWORD' "$tmp/shared.yaml" | grep -q 'key: password' \
+grep -A4 'name: POSTGRESQL_PASSWORD' "$tmp/shared.yaml" | grep 'key: password' >/dev/null \
   || fail "SHARED: POSTGRESQL_PASSWORD key must be 'password'"
 grep -q 'POSTGRESQL_HOST: "shared-pg-rw.shared-data.svc.cluster.local"' "$tmp/shared.yaml" \
   || fail "SHARED: DB host must point at the shared engine -rw Service"
@@ -106,7 +106,7 @@ grep -q 'name: harbor-database-secret-sync$' "$tmp/hostbridge.yaml" \
 grep -q 'value: "harbor-pg-app"' "$tmp/hostbridge.yaml" \
   || fail "host-bridge: sync Job SOURCE_SECRET must be harbor-pg-app"
 # SEC-234: the Job is the one writer of harbor-database-secret; no placeholder.
-if awk '/^kind: Secret$/{k=1;next} k&&/^  name: harbor-database-secret$/{print "x"} /^---$/{k=0}' "$tmp/hostbridge.yaml" | grep -q x; then
+if awk '/^kind: Secret$/{k=1;next} k&&/^  name: harbor-database-secret$/{print "x"} /^---$/{k=0}' "$tmp/hostbridge.yaml" | grep x >/dev/null; then
   fail "host-bridge: the chart renders a Secret harbor-database-secret; since SEC-234 the sync Job creates it"
 fi
 echo "  PASS"

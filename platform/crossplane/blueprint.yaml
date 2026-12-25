@@ -3,14 +3,14 @@ kind: Blueprint
 metadata:
   name: bp-crossplane
 spec:
-  version: 1.1.12
+  version: 1.1.13
   card:
     title: Crossplane
     summary: Control-plane day-2 infrastructure provisioning. Renders Composite Resources (XRs) into cloud + in-cluster resources the Sovereign never surfaces to Users directly.
     icon: crossplane.svg
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-crossplane
   topology:

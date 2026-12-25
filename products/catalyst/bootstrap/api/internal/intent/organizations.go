@@ -98,11 +98,13 @@ func organizationSummary(verb, slug string) string {
 }
 
 // CreateOrganization commits obj, an Organization, at its OrganizationPath
-// with IfMatch gitwrite.AbsentSHA, and waits up to SyncWait until the cache
-// shows it carrying the change. A file of that name is a
-// *gitwrite.ConflictError; a live Organization of that name without a file is
-// ErrOrganizationExists. obj is checked against the schema of its kind before
-// the commit: a refusal is a *SchemaError and commits nothing.
+// with IfMatch gitwrite.AbsentSHA, and in the same commit the grant of each
+// of its owners (OwnerGrants) at its AccessPath, and waits up to SyncWait
+// until the cache shows them all carrying the change. A file of that name is
+// a *gitwrite.ConflictError; a live Organization of that name without a file
+// is ErrOrganizationExists. obj and the grants are checked against the schema
+// of their kinds before the commit: a refusal is a *SchemaError and commits
+// nothing.
 func CreateOrganization(ctx context.Context, d Deps, obj *unstructured.Unstructured, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
 	if err := organizationDeps(d); err != nil {
 		return Outcome{}, err
@@ -116,8 +118,23 @@ func CreateOrganization(ctx context.Context, d Deps, obj *unstructured.Unstructu
 			return Outcome{}, fmt.Errorf("%w: Organization %s", ErrOrganizationExists, slug)
 		}
 	}
-	return Submit(ctx, d, scope, OfferRepo, []*unstructured.Unstructured{obj}, nil, organizationPathOf(d.FQDN),
+	grants := OwnerGrants(obj)
+	if err := checkOwnerGrants(grants); err != nil {
+		return Outcome{}, err
+	}
+	return Submit(ctx, d, scope, OfferRepo, append([]*unstructured.Unstructured{obj}, grants...), nil, organizationOrGrantPathOf(d.FQDN),
 		organizationSummary("Create", slug), author, via, gitwrite.AbsentSHA, nil)
+}
+
+// organizationOrGrantPathOf is the file of an Organization or of the grant of
+// one of its owners.
+func organizationOrGrantPathOf(fqdn string) func(*unstructured.Unstructured) string {
+	return func(obj *unstructured.Unstructured) string {
+		if obj.GetKind() == "UserAccess" {
+			return AccessPath(fqdn, obj.GetName())
+		}
+		return OrganizationPath(fqdn, obj.GetName())
+	}
 }
 
 // ReadOrganization reads the file of Organization slug as Git holds it: the
@@ -181,7 +198,9 @@ func UpdateOrganization(ctx context.Context, d Deps, slug, ifMatch string, mutat
 }
 
 // DeleteOrganization deletes the file of Organization slug and, in the same
-// commit, the files of its Environments (organizationEnvironmentTargets);
+// commit, the files of its Environments (organizationEnvironmentTargets) and
+// of the grants of its owners (organizationOwnerGrantTargets: a file carries
+// no owner reference, so the garbage collector does not delete such a grant);
 // Flux prunes the objects, and the organization-controller's finalizers then
 // remove the Organization in every region. A live Organization without a
 // file (one the storefront's provisioning service created after the
@@ -211,7 +230,11 @@ func DeleteOrganization(ctx context.Context, d Deps, slug string, author gitwrit
 	if err != nil {
 		return Outcome{}, err
 	}
-	targets := append([]Target{{APIVersion: "orgs.openova.io/v1", Kind: "Organization", Name: slug, Path: path}}, envs...)
+	grants, err := organizationOwnerGrantTargets(ctx, d, slug)
+	if err != nil {
+		return Outcome{}, err
+	}
+	targets := append(append([]Target{{APIVersion: "orgs.openova.io/v1", Kind: "Organization", Name: slug, Path: path}}, envs...), grants...)
 	d.Cache = deleting{d.Cache}
 	return Submit(ctx, d, scope, OfferRepo, nil, targets, nil, organizationSummary("Delete", slug), author, via, "", nil)
 }

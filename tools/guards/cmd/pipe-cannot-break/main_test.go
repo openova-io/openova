@@ -28,7 +28,9 @@ func TestScan(t *testing.T) {
 		{"head after echo", `echo "$out" | head -3 >&2`, []string{"head"}},
 		{"head after printf of a braced variable", `first_map="$(printf '%s\n' "${maps}" | head -1)"`, []string{"head"}},
 		{"head after echo of a positional parameter", `echo "$1" | head -n1`, []string{"head"}},
-		{"head in a condition", `if echo "$out" | head -1 | grep -q x; then :; fi`, []string{"head"}},
+		// head is itself a writer: a first line longer than its buffer
+		// leaves in more than one write, and grep -q can stop after the first.
+		{"head in a condition", `if echo "$out" | head -1 | grep -q x; then :; fi`, []string{"head", "grep-q"}},
 		{"head in a one-line function", `first() { echo "$1" | head -1; }`, []string{"head"}},
 		{"head in a case arm", "case \"$x\" in\n  a) echo \"$out\" | head -1 ;;\nesac", []string{"head"}},
 		{"head after a here-document whose body has a quote", "cat <<EOF >x\ndon't\nEOF\necho \"$out\" | head -1", []string{"head"}},
@@ -84,11 +86,30 @@ func TestScan(t *testing.T) {
 		{"sed that prints a substitution", `n=$(printf '%s\n' "${OUT}" | sed -n 's/^READ=\([0-9]*\).*/\1/p')`, nil},
 		{"sed with q in the text of a substitution", `printf '%s' "${repo}" | sed 's#%2Fq/#/#g'`, nil},
 
-		// Not covered by this guard (see the comment of main.go).
-		{"a command as the writer is not judged", `helm template x . | head -1`, nil},
-		{"a command as the writer of grep -q is not judged", `if ! awk '/egress:/,0' "$f" | grep -q x; then :; fi`, nil},
-		{"a filter between the variable and the reader is not judged", `echo "$out" | grep -A1 X | head -5 >&2`, nil},
-		{"a filter between the variable and grep -q is not judged", `printf '%s' "$x" | grep -A1 k | grep -q v`, nil},
+		// Any writer: a command, a filter between, a loop, a group, a subshell
+		// (the cutover chart's org-tenants-retired.sh, the grafana and keycloak
+		// chart tests).
+		{"a command as the writer", `helm template x . | head -1`, []string{"head"}},
+		{"yq into grep -qx (org-tenants-retired.sh)", `if ! yq -r '.spec.postBuild.substituteFrom[].name' "${KS}" | grep -qx 'sovereign-variables'; then exit 1; fi`, []string{"grep-q"}},
+		{"a command as the writer of grep -q", `if ! awk '/egress:/,0' "$f" | grep -q x; then :; fi`, []string{"grep-q"}},
+		{"a filter between the variable and the reader", `echo "$out" | grep -A1 X | head -5 >&2`, []string{"head"}},
+		{"a filter between the variable and grep -q", `printf '%s' "$x" | grep -A1 k | grep -q v`, []string{"grep-q"}},
+		{"a command inside a quoted substitution", `v="$(helm template x . --show-only a.yaml | head -n1)"`, []string{"head"}},
+		{"a command on the line before a line that starts with the reader", "tar -xzOf c.tgz k/Chart.yaml |\n  awk '/^appVersion:/{print $2; exit}' >v", []string{"awk-exit"}},
+		{"a loop as the writer", `for f in *.yaml; do cat "$f"; done | head -1`, []string{"head"}},
+		{"a brace group as the writer", `{ echo a; cat "$f"; } | grep -q x`, []string{"grep-q"}},
+		{"a subshell as the writer", `( cd d && cat f ) | grep -m1 x >/dev/null`, []string{"grep-m"}},
+		{"a group of constants writes more than once", `{ echo a; echo b; } | head -1`, []string{"head"}},
+
+		// The repaired forms of a command: the output first, or a reader that
+		// reads the whole stream.
+		{"a command's output first, then grep -qx on a here-string", "names=\"$(yq -r '.a[].name' \"${KS}\")\"\ngrep -qx 'b' <<<\"$names\"", nil},
+		{"a command into grep to /dev/null", `helm template x . | grep 'kind: Job' >/dev/null`, nil},
+		{"a command into grep -F to /dev/null in a condition", `if ! yq --version | grep -F 'v4.' >/dev/null; then exit 1; fi`, nil},
+		{"a command into sed -n 1p", `v="$(helm template x . | sed -n 1p)"`, nil},
+		{"a command into head with a negative count", `helm template x . | head -n -1`, nil},
+		{"a command into awk with a flag in place of exit", `helm template x . | awk '/cpu:/ && !n {print $2; n=1}'`, nil},
+		{"a command into grep -c", `n=$(helm template x . | grep -c 'kind: Job')`, nil},
 
 		// Not a variable piped into a reader.
 		{"a literal", `echo hello | head -1`, nil},
@@ -125,6 +146,42 @@ func TestWithoutPipefail(t *testing.T) {
 	}
 	if f := scan("#!/usr/bin/env bash\nset -o errexit -o pipefail\necho \"$out\" | head -1\n"); len(f) != 1 {
 		t.Errorf("findings %v, want one", f)
+	}
+}
+
+// A run: block is judged when GitHub runs it under pipefail: `shell: bash` on
+// the step, else on the job's or the workflow's defaults.run.shell, or a set
+// line in the block. A step without a shell runs as `bash -e {0}`.
+func TestScanWorkflow(t *testing.T) {
+	const pipe = `helm template x . | grep -q Job`
+	cases := []struct {
+		name  string
+		doc   string
+		lines []int
+	}{
+		{"shell: bash after run", "jobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - name: s\n        run: |\n          echo start\n          " + pipe + "\n        shell: bash\n", []int{8}},
+		{"shell: bash before run", "jobs:\n  a:\n    steps:\n      - shell: bash\n        run: |\n          " + pipe + "\n", []int{6}},
+		{"no shell and no set line", "jobs:\n  a:\n    steps:\n      - name: s\n        run: |\n          " + pipe + "\n", nil},
+		{"a set line in the block", "jobs:\n  a:\n    steps:\n      - name: s\n        run: |\n          set -euo pipefail\n          " + pipe + "\n", []int{7}},
+		{"a one-line run under shell: bash", "jobs:\n  a:\n    steps:\n      - run: " + pipe + "\n        shell: bash\n", []int{4}},
+		{"the job's defaults", "jobs:\n  a:\n    defaults:\n      run:\n        shell: bash\n    steps:\n      - run: |\n          " + pipe + "\n", []int{8}},
+		{"the workflow's defaults", "defaults:\n  run:\n    shell: bash\njobs:\n  a:\n    steps:\n      - run: |\n          " + pipe + "\n", []int{8}},
+		{"another job's defaults do not cover it", "jobs:\n  a:\n    defaults:\n      run:\n        shell: bash\n    steps:\n      - run: echo a\n  b:\n    steps:\n      - run: |\n          " + pipe + "\n", nil},
+		{"the step's shell: sh over the job's bash", "jobs:\n  a:\n    defaults:\n      run:\n        shell: bash\n    steps:\n      - shell: sh\n        run: |\n          " + pipe + "\n", nil},
+		{"the next step's shell is not this one's", "jobs:\n  a:\n    steps:\n      - run: |\n          " + pipe + "\n      - run: echo b\n        shell: bash\n", nil},
+		{"a composite action's step", "runs:\n  using: composite\n  steps:\n    - shell: bash\n      run: |\n        " + pipe + "\n", []int{6}},
+		{"the repaired form", "jobs:\n  a:\n    steps:\n      - shell: bash\n        run: |\n          out=\"$(helm template x .)\"\n          grep -q Job <<<\"$out\"\n", nil},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			var got []int
+			for _, f := range scanWorkflow(c.doc) {
+				got = append(got, f.Line)
+			}
+			if fmt.Sprint(got) != fmt.Sprint(c.lines) {
+				t.Errorf("lines %v, want %v", got, c.lines)
+			}
+		})
 	}
 }
 
@@ -179,9 +236,10 @@ func TestTheShapesBreakInBash(t *testing.T) {
 	}
 }
 
-// A tree with one finding of each rule, the same text out of scope, and a
-// clean script: the guard fails naming exactly the three, and passes once
-// they are repaired.
+// A tree with findings in each place the guard reads (chart tests,
+// scripts/tests, tests, a workflow step under shell: bash), the same text out
+// of scope or without pipefail, and a clean script: the guard fails naming
+// exactly the seven, and passes once they are repaired.
 func TestRunOnATree(t *testing.T) {
 	root := t.TempDir()
 	put := func(p, text string) {
@@ -206,6 +264,10 @@ func TestRunOnATree(t *testing.T) {
 	put("platform/x/chart/templates/job.yaml", headShape)
 	put("platform/x/chart/tests/README.md", headShape)
 	put("scripts/render.sh", headShape)
+	commandShape := strict + "yq -r '.a[].name' f.yaml | grep -qx b\n"
+	put("scripts/tests/names.sh", commandShape)
+	put("tests/names.sh", commandShape)
+	put(".github/workflows/check.yaml", "jobs:\n  a:\n    steps:\n      - shell: bash\n        run: |\n          helm template x . | head -1\n      - run: |\n          helm template x . | head -1\n")
 	gitInit(t, root)
 
 	var out, errw bytes.Buffer
@@ -217,13 +279,16 @@ func TestRunOnATree(t *testing.T) {
 		"FAIL head products/y/chart/tests/render.sh:3:",
 		"FAIL sed-q products/z/charts/w/tests/render.sh:3:",
 		"FAIL grep-q platform/g/chart/tests/allow.sh:3:",
-		"4 findings in 5 files read",
+		"FAIL grep-q scripts/tests/names.sh:3:",
+		"FAIL grep-q tests/names.sh:3:",
+		"FAIL head .github/workflows/check.yaml:6:",
+		"7 findings in 8 files read",
 	} {
 		if !strings.Contains(out.String(), want) {
 			t.Errorf("output lacks %q:\n%s", want, out.String())
 		}
 	}
-	for _, unwanted := range []string{"templates/job.yaml", "README.md", "scripts/render.sh", "clean.sh"} {
+	for _, unwanted := range []string{"templates/job.yaml", "README.md", "scripts/render.sh", "clean.sh", "check.yaml:8:"} {
 		if strings.Contains(out.String(), unwanted) {
 			t.Errorf("%s was judged:\n%s", unwanted, out.String())
 		}
@@ -233,6 +298,10 @@ func TestRunOnATree(t *testing.T) {
 	put("products/y/chart/tests/render.sh", strict+"head -3 <<<\"$out\" >&2\n")
 	put("products/z/charts/w/tests/render.sh", strict+"sed 5q <<<\"$out\"\n")
 	put("platform/g/chart/tests/allow.sh", strict+"if ! grep -q x <<<\"$out\"; then exit 1; fi\n")
+	repaired := strict + "names=\"$(yq -r '.a[].name' f.yaml)\"\ngrep -qx b <<<\"$names\"\n"
+	put("scripts/tests/names.sh", repaired)
+	put("tests/names.sh", repaired)
+	put(".github/workflows/check.yaml", "jobs:\n  a:\n    steps:\n      - shell: bash\n        run: |\n          helm template x . | sed -n 1p\n")
 	out.Reset()
 	errw.Reset()
 	if code := run([]string{"--root", root}, &out, &errw); code != 0 {

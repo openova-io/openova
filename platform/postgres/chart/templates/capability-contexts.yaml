@@ -9,7 +9,7 @@ login role (cluster.yaml, managed roles, no passwordSecret) and its database
 which may write only the shared bindings of its own namespace, sets the role's
 password through psql in the primary and writes the contract keys (type,
 provider, host, port, database, username, password, sslmode, and ca.crt empty:
-the consumer mounts every key, an empty file stands for an absent key) to the
+the contract promises every key, an empty one is a key without a value) to the
 Context's binding path. No Kubernetes Secret holds them.
 
 The bind Job is not a hook, and a Job's pod template cannot change. Its name is
@@ -30,6 +30,11 @@ and takes the role's password; the role and the database are kept
 list changes, so the next attempt renders it again. A member that is not the
 writer keeps a removed Context listed, so the removal waits for the writer.
 helm template has no cluster: it renders no removal.
+
+At a stage whose clients dial OpenBao's TLS listener the Jobs verify it with
+the listener's CA (bp-postgres.bindingListenerTrust): one mirror of the release
+for the bind Jobs, and one of the pre-upgrade hook for the removals, because
+the release's own may not exist yet when the hook runs.
 */ -}}
 {{- if ne (toString .Values.enabled) "false" }}
 {{- $contexts := include "bp-postgres.capabilityContexts" . | fromJsonArray }}
@@ -43,6 +48,11 @@ helm template has no cluster: it renders no removal.
 {{- $release := trunc 30 .Release.Name | trimSuffix "-" }}
 {{- $settings := toJson (dict "binding" $b "instance" (include "bp-postgres.instanceName" .) "namespace" $ns "host" (include "bp-postgres.capabilityHost" .)) }}
 {{- $listed := dict }}
+{{- $trust := include "bp-postgres.bindingListenerTrust" . }}
+{{- if and $contexts $writer $trust }}
+{{- include "openova.openbao.listenerTrust" (dict "name" $trust "namespace" $ns) }}
+{{- end }}
+{{- $removes := false }}
 {{- range $c := $contexts }}
 {{- $_ := set $listed $c.resource (toJson $c) }}
 {{- if $writer }}
@@ -61,6 +71,7 @@ helm template has no cluster: it renders no removal.
 {{- fail (printf "bp-postgres: ConfigMap %s-contexts holds a Context %s that is not a Context of this chart" $.Release.Name $resource) }}
 {{- end }}
 {{- if $writer }}
+{{- $removes = true }}
 ---
 {{ include "bp-postgres.capabilityJob" (dict "root" $ "ctx" $old "mode" "remove" "hook" "pre-upgrade"
   "name" (printf "%s-rm-%s" (trunc 27 $release | trimSuffix "-") (sha256sum (printf "%s|%s" $raw $settings) | trunc 16))) }}
@@ -68,6 +79,12 @@ helm template has no cluster: it renders no removal.
 {{- $_ := set $listed $resource $raw }}
 {{- end }}
 {{- end }}
+{{- end }}
+{{- if and $removes $trust }}
+{{- $mirror := include "openova.openbao.listenerTrust" (dict "name" (printf "%s-hook" $trust) "namespace" $ns) | fromYaml }}
+{{- $_ := set $mirror.metadata "annotations" (merge $mirror.metadata.annotations (dict "helm.sh/hook" "pre-upgrade" "helm.sh/hook-weight" "-5" "helm.sh/hook-delete-policy" "before-hook-creation,hook-succeeded")) }}
+---
+{{ toYaml $mirror }}
 {{- end }}
 {{- if $listed }}
 ---

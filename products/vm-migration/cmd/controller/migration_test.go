@@ -127,18 +127,31 @@ func unstartedManager(t *testing.T, logged *[]string) ctrl.Manager {
 	return mgr
 }
 
-// TestRegisterReconcilersAddsTheMigrationControllerOnlyWithAnImage: the
-// landing module does nothing with an empty image, so the Migration controller
-// joins only when landing is on and names one.
-func TestRegisterReconcilersAddsTheMigrationControllerOnlyWithAnImage(t *testing.T) {
+// TestRegisterReconcilersAddsTheMigrationControllerWhateverTheLandingSwitch:
+// what landed must always be possible to roll back, so the Migration
+// controller joins with landing off too, in the mode that lands nothing new;
+// landing on without an image is refused before any reconciler joins, as the
+// landing module does nothing with an empty image.
+func TestRegisterReconcilersAddsTheMigrationControllerWhateverTheLandingSwitch(t *testing.T) {
+	env := fullEnv()
+	env["LANDING_JSON"] = strings.Replace(imageLanding, `"image":"ubuntu-22"`, `"image":""`, 1)
+	if cfg, err := loadConfig(getenv(env)); err == nil || !strings.Contains(err.Error(), "landing.image is empty while landing.enabled is true") {
+		t.Errorf("landing on without an image: loadConfig = %+v, %v; want the refusal naming landing.image", cfg.Landing, err)
+	}
+	off := strings.Replace(imageLanding, `"enabled":true`, `"enabled":false`, 1)
+	bare := strings.Replace(strings.Replace(off, `"image":"ubuntu-22"`, `"image":""`, 1),
+		`"moduleSource":"git::https://git.example.test/landing.git?ref=v1"`, `"moduleSource":""`, 1)
+	if bare == off || !strings.Contains(bare, `"moduleSource":""`) {
+		t.Fatalf("the landing values did not change: %s", bare)
+	}
 	cases := []struct {
 		name    string
 		landing string
-		want    bool
+		off     bool
 	}{
-		{"landing on with an image", imageLanding, true},
-		{"landing on without an image", strings.Replace(imageLanding, `"image":"ubuntu-22"`, `"image":""`, 1), false},
-		{"landing off with an image", strings.Replace(imageLanding, `"enabled":true`, `"enabled":false`, 1), false},
+		{"landing on with an image", imageLanding, false},
+		{"landing off with an image", off, true},
+		{"landing off with no image and no module source", bare, true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -150,7 +163,7 @@ func TestRegisterReconcilersAddsTheMigrationControllerOnlyWithAnImage(t *testing
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := registerReconcilers(rec, cfg); err != nil {
+			if err := registerReconcilers(rec, cfg, discoveryOf(allResources...), quiet()); err != nil {
 				t.Fatal(err)
 			}
 			var controllers []controller.Controller
@@ -159,18 +172,14 @@ func TestRegisterReconcilersAddsTheMigrationControllerOnlyWithAnImage(t *testing
 					controllers = append(controllers, c)
 				}
 			}
-			want := 4
-			if tc.want {
-				want = 5
+			if len(controllers) != 6 {
+				t.Fatalf("%d controllers added, want 6", len(controllers))
 			}
-			if len(controllers) != want {
-				t.Fatalf("%d controllers added, want %d", len(controllers), want)
-			}
-			if !tc.want {
-				return
+			if got := migrationConfig(cfg).LandingOff; got != tc.off {
+				t.Fatalf("the Migration controller's LandingOff is %t, want %t", got, tc.off)
 			}
 			logged = nil
-			controllers[4].GetLogger().Info("probe")
+			controllers[5].GetLogger().Info("probe")
 			if len(logged) != 1 || !strings.Contains(logged[0], `"controller"="migration"`) ||
 				!strings.Contains(logged[0], `"controllerKind"="Migration"`) {
 				t.Fatalf("the fifth controller logs %q, want the migration controller of Migration", logged)
@@ -189,7 +198,7 @@ func TestRegisterReconcilersRefusesAMigrationConfiguration(t *testing.T) {
 		t.Fatal(err)
 	}
 	cfg.Landing.ModuleSource = " "
-	err = registerReconcilers(rec, cfg)
+	err = registerReconcilers(rec, cfg, discoveryOf(allResources...), quiet())
 	if err == nil || !strings.HasPrefix(err.Error(), "migration reconciler: ") ||
 		!strings.Contains(err.Error(), "the landing module source is empty") {
 		t.Fatalf("error = %v, want the migration reconciler's refusal", err)

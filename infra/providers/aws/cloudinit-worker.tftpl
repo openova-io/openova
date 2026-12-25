@@ -1,0 +1,118 @@
+## template: jinja
+#cloud-config
+# Worker machine of the AWS provider pack. It joins the k3s server of its
+# region's control-plane machine at its fixed private address, and carries the
+# availability zone of its subnet as its zone label. EC2 takes at most 16384
+# bytes of user data; main.tf stops the plan above it. The k3s binary comes from the k3s release
+# and is checked against the release's own checksum file. From k3s 1.35 on
+# its kubelet runs with the Pod Certificate feature gates, the gates the
+# control plane sets on its own kubelet (SOV-724); below 1.35 the control
+# plane sets no gate, and neither does the worker. The node label key prefix
+# and the marks directory are the installation's (main.tf local.naming).
+# The node registry file is an object only the workers' identity reads
+# (first-boot.tf): the first step asks the machine's metadata for that identity,
+# reads the object and checks its sha256. The keys reach curl on its standard
+# input. Without the file k3s could pull nothing, so the boot stops there.
+# The region label is such an object too: its key names the product, which user
+# data may not. It lands in config.yaml.d, whose node-label+ adds to the labels
+# below; a node without it would never get a pod bound to its region. Each
+# object is named by its path below /etc/rancher/k3s, so the bytes hold the
+# bucket's address once.
+# The kubelet declares the machine's provider ID, the identity the cloud
+# controller finds a node's machine by. cloud-init fills in the machine's ID
+# from its own metadata service (the first line turns that on). The +'' raises
+# on a missing ID: cloud-init then refuses the whole user data, so no node
+# registers without one. The bytes count here (first-boot-size): the unit file
+# has cloud-init's default mode 0644, and systemctl enable reloads the units.
+# The kubelet also runs with an external cloud provider: it registers the node
+# with the taint node.cloudprovider.kubernetes.io/uninitialized, so no pod
+# without a toleration of it lands here before the cloud controller has taken
+# the node over.
+# The three file-watch limits stand in a file of /etc/sysctl.d, which systemd reads
+# at every start of the machine; the step before the agent's start makes them
+# live at the first one. The kernel's own 128 inotify instances per user are too
+# few for a full node: a pod that watches a file then ends with "too many open
+# files". The list items stand at the margin for the bytes, too.
+write_files:
+- path: /etc/rancher/k3s/config.yaml
+  permissions: '0600'
+  content: |
+    server: https://${cp_private_ip}:6443
+    token: ${k3s_token}
+    node-ip: ${node_ip}
+    node-label:
+      - ${label_key_prefix}/role=worker
+      - topology.kubernetes.io/region=${region}
+      - topology.kubernetes.io/zone=${zone}
+    kubelet-arg:
+      - cloud-provider=external
+      - provider-id=aws:///${zone}/{{ds.meta_data.instance_id+''}}
+%{ if tonumber(split(".", k3s_version)[1]) >= 35 ~}
+      - feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true
+%{ endif ~}
+- path: /etc/systemd/system/k3s-agent.service
+  content: |
+    [Unit]
+    Description=k3s agent
+    Wants=network-online.target
+    After=network-online.target
+
+    [Service]
+    Type=notify
+    ExecStartPre=-/sbin/modprobe br_netfilter
+    ExecStartPre=-/sbin/modprobe overlay
+    ExecStart=/usr/local/bin/k3s agent --disable-default-registry-endpoint
+    KillMode=process
+    Delegate=yes
+    LimitNOFILE=1048576
+    LimitNPROC=infinity
+    LimitCORE=infinity
+    TasksMax=infinity
+    TimeoutStartSec=0
+    Restart=always
+    RestartSec=5s
+
+    [Install]
+    WantedBy=multi-user.target
+- path: /etc/sysctl.d/99-inotify.conf
+  content: |
+    fs.inotify.max_user_instances=8192
+    fs.inotify.max_user_watches=1048576
+    fs.inotify.max_queued_events=16384
+runcmd:
+%{ if machine_resolver != "" }${machine_resolver}
+%{ endif }- mkdir -p ${state_dir}
+- |
+  md=http://169.254.169.254/latest
+  cd /etc/rancher/k3s
+  val() { printf '%s' "$c" | sed -n 's/.*"'$1'" *: *"\([^"]*\)".*/\1/p'; }
+  ask() { printf 'header = "X-aws-ec2-metadata-token: %s"\n' "$t" | curl -fsSm 10 -K - "$md/meta-data/iam/security-credentials/$1"; }
+  get() {
+    install -Dm 0600 /dev/null $1.new
+    printf 'user = "%s:%s"\nheader = "x-amz-security-token: %s"\n' "$(val AccessKeyId)" "$(val SecretAccessKey)" "$(val Token)" \
+      | curl -fsSm 60 --aws-sigv4 'aws:amz:${registries_region}:s3' -K - -o $1.new ${worker_files_url}/$1 \
+      && echo "$2  $1.new" | sha256sum -c && mv $1.new $1
+  }
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    t=$(curl -fsSm 10 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' $md/api/token)
+    c=$(ask "$(ask)")
+    get registries.yaml ${registries_sha256} && get ${label_path} ${label_sha256} && break
+    [ $i = 10 ] && { echo "[registries] FATAL: not read" >&2; touch ${state_dir}/registries-FAILED; exit 87; }
+    sleep $((i*5))
+  done
+  unset t c
+- |
+  cd /tmp
+  u=${k3s_release_url}
+  for i in 1 2 3 4 5; do
+    curl -fsSLm 300 -O $u/k3s \
+      && curl -fsSLm 60 -o k3s.sum $u/sha256sum-amd64.txt \
+      && grep ' k3s$' k3s.sum | sha256sum -c && break
+    [ $i = 5 ] && { echo "[k3s] FATAL: download or checksum failed" >&2; touch ${state_dir}/k3s-install-FAILED; exit 88; }
+    sleep $((i*10))
+  done
+  install -m 0755 k3s /usr/local/bin/k3s
+  rm -f k3s k3s.sum
+- sysctl --system
+- systemctl enable --now k3s-agent.service
+- touch ${state_dir}/cloud-init-complete

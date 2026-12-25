@@ -66,7 +66,7 @@ automountServiceAccountToken: false
 {{- fail (printf "bp-harbor: %s %q is not [a-z_][a-z0-9_]*: the static login of the core needs it (SEC-292)" $k $v) }}
 {{- end }}
 {{- end }}
-{{- $bao := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default "http://openbao.openbao.svc.cluster.local:8200" }}
+{{- $bao := ((.Values.openova | default dict).secrets | default dict).openbaoAddress | default (include "openova.openbao.address" .) }}
 ---
 apiVersion: secrets-store.csi.x-k8s.io/v1
 kind: SecretProviderClass

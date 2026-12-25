@@ -60,7 +60,7 @@ access:
     # it after each build; while it is empty the chart renders no controller.
     image:
       repository: ghcr.io/openova-io/openova/access-controller
-      digest: "sha256:4d6db52a118f61a4e8149df101621f7b4bbe12c9e7a1ddf8e1717d7898373fa6"
+      digest: "sha256:50767a3189645ed56cde9fa3e27b6c18d71f03c946239bd15d4fe29a69febf03"
     # The login the Pod pulls its image with. After the cutover the node pulls
     # it from the Sovereign's own registry, project openova-io, which is
     # private and which the node has no login for; ghcr-pull, mirrored into
@@ -86,7 +86,7 @@ access:
   frameRenderer:
     image:
       repository: ghcr.io/openova-io/openova/access-frame-renderer
-      digest: ""
+      digest: "sha256:51b18d98bbe15e4dd89aa6bc8710a35d59e56e8e8e17bd376531caba1b559948"
     imagePullSecrets:
       - name: ghcr-pull
     resources:
@@ -119,19 +119,19 @@ access:
         digest: "sha256:f39258e35244b6bf79bc6ac4e60eee176aea6f6a5adb13e8c3090e48df8ae515"
       agent:
         repository: ghcr.io/openova-io/openova/access-session-agent
-        digest: "sha256:7dd3ddc6899d0f9e05847c848824b0e4c56b2dd382d178739b188a0f86f157d6"
+        digest: "sha256:f5021d25a3390c26f167d472e64db62c531b92ada0cb986ddb6917e2299cfb31"
       dbProxy:
         repository: ghcr.io/openova-io/openova/access-db-proxy
-        digest: ""
+        digest: "sha256:04b90080811d9522498e8ebaa134c5ea671649da06a2064d7a640d7fd058c2a6"
       toolPsql:
         repository: ghcr.io/openova-io/openova/access-tool-psql
-        digest: ""
+        digest: "sha256:446451a62d4a8c893ba459b6661b6625dd92fb5ca5cc06ec3e674cd3e26f76d3"
       browser:
         repository: ghcr.io/openova-io/openova/access-browser
-        digest: ""
+        digest: "sha256:ee395d8365b06ce2c70c2a753ecd3c12b777fd214adc9260d66854b4893c8922"
       toolDbDesktop:
         repository: ghcr.io/openova-io/openova/access-tool-db-desktop
-        digest: ""
+        digest: "sha256:fa4ce882a7b60df170f0dc7efd5597190db63ffd7c8465c8036428bb4b32fc57"
     # A target in one of these namespaces is not Ready (reason
     # NamespaceNotAllowed). The one exception is a target of a cluster node
     # (ssh.node, access.nodes below): it lives in the release namespace alone.
@@ -188,7 +188,8 @@ access:
   # start: no session runs unrecorded.
   recording:
     binding: binding-recordings/e1
-    openbaoAddress: http://openbao.openbao.svc.cluster.local:8200
+    # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+    openbaoAddress: ""
     openbaoRole: access-binder
     transitKey: access-recordings
   # The review tools (ACC-203, ACC-205): six tools on port 8082 with which the review

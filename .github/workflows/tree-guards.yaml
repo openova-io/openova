@@ -12,7 +12,7 @@
 # tools/guards (set up from its go.mod, before the steps of its guards), bash and git, and
 # the Helm of the release for cronjob-jobs, edge-hosts, kit-policies and kit-spc-depends, which render the kit (the yq and jq of the
 # runner; kit-policies also the kubectl of the runner, for its kustomize, and the Kyverno CLI of the
-# engine, which it installs), the Helm of blueprint-release.yaml for release-own-tree and product-reads-only (which renders the product charts, with the yq of the runner), and nothing else. A guard that needs another tool (Node), the Go of another module or a
+# engine, which it installs), the kubectl and yq of the runner for the tests of release-cut (the local pack), the Helm of blueprint-release.yaml for release-own-tree and product-reads-only (which renders the product charts, with the yq of the runner), and nothing else. A guard that needs another tool (Node), the Go of another module or a
 # secret, or that reads the pull request itself, runs elsewhere: go-lint.yaml,
 # console-lint.yaml, check-lock-stages.yaml, redact-guard.yml, pull-request-guards.yaml.
 #
@@ -423,12 +423,15 @@ jobs:
       - name: 'build-pins | Every sed of a build that rewrites a pinned line matches exactly one line of its file, the build commits that file, and every line marked as a pin has such a sed'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/build-pins
+      - name: 'published-pins | Every build that publishes an image a chart, slot or kustomization pins holds that pin with deploy-bump, in the publishing job or in a job that waits on nothing else'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/published-pins
       - name: 'python-shrinks | No total of Python above its baseline: Python files, their lines, Python inside other files, places on a Sovereign'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/python-shrinks --base HEAD^1
-      - name: 'kit-rings | The wizard ring list and the component logos are the ones the kit, the catalogue and the logo folder give (sh tools/guards/cmd/kit-rings/write.sh writes them)'
+      - name: 'kit-rings | The wizard ring list, the component logos and the display terms are the ones the kit, the catalogue, the logo folder and the provider packs give (sh tools/guards/cmd/kit-rings/write.sh writes them)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
-        run: (cd tools/guards && go test -count=1 ./cmd/kit-rings) && sh tools/guards/cmd/kit-rings/write.sh --check
+        run: (cd tools/guards && go test -count=1 ./cmd/kit-rings ./cmd/display-terms) && sh tools/guards/cmd/kit-rings/write.sh --check
       - name: 'no-hand-marks | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./cmd/no-hand-marks
@@ -438,7 +441,7 @@ jobs:
       - name: 'pipe-cannot-break | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./cmd/pipe-cannot-break
-      - name: 'pipe-cannot-break | No chart test pipes a shell variable into awk with exit, head, sed with q or grep -q, -m or -l under pipefail'
+      - name: 'pipe-cannot-break | No test script and no workflow step under pipefail pipes a command or a variable into awk with exit, head, sed with q or grep -q, -m or -l'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/pipe-cannot-break
       # cronjob-jobs renders the kit (helm, and the yq and jq of the runner), so it sets up the
@@ -465,6 +468,33 @@ jobs:
       - name: 'pull-credentials | Every Pod of the kit that runs a first-party image names a pull secret, itself or through its ServiceAccount'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/pull-credentials -render "$RUNNER_TEMP/kit-render"
+      # db-binder-reach reads the same render.
+      - name: 'db-binder-reach | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/db-binder-reach
+      - name: 'db-binder-reach | OpenBao reaches the database of every database-binding Job of the kit on 5432, and no such Job gives up'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/db-binder-reach -render "$RUNNER_TEMP/kit-render"
+      # openbao-plain-address (SEC-330) reads the source and the render of the kit written above.
+      - name: 'openbao-plain-address | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/openbao-plain-address
+      - name: 'openbao-plain-address | No plain address of OpenBao is left outside the one listenerAddress helper of each chart family and the register of the pinned charts, the helpers are alike, and the default stage waits for an empty register'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/openbao-plain-address
+      - name: 'openbao-plain-address | Every store client of the kit render dials what the kit default stage serves (https with the listener CA once it moves past both-clients-plain); no client of OpenBao skips verify or is insecure'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/openbao-plain-address -render "$RUNNER_TEMP/kit-render"
+      # reserved-identity-selector reads the source and the render of the kit written above.
+      - name: 'reserved-identity-selector | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/reserved-identity-selector
+      - name: 'reserved-identity-selector | No network policy names a reserved identity of Cilium (the gateway, the host, the world) by a label, which matches nothing since Cilium 1.20'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/reserved-identity-selector
+      - name: 'reserved-identity-selector | The same for every network policy of the kit render'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/reserved-identity-selector -render "$RUNNER_TEMP/kit-render"
       # edge-hosts renders the kit twice more, with the value set of each control plane of a
       # two-region install, under the same Helm; the dependency builds of the render above stay
       # in the checkout (charts/ of each chart, ignored by git), so each render only templates.
@@ -655,6 +685,69 @@ jobs:
       - name: 'base-workspace-observe | Guard G6 of the base Workspace: every base Workspace of the tree observes only (managementPolicies exactly [Observe], no maintenance-window annotation); the window opens only on the Sovereign'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/check-base-workspace-observe
+      - name: 'no-decision-numbers | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/no-decision-numbers
+      - name: 'no-decision-numbers | No text file of the tree cites a decision of the architect by its number (the word ruling with a number after it): it names the rule and where it is written'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/no-decision-numbers
+      - name: 'installation-literals | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/installation-literals
+      - name: 'installation-literals | the code holds only registered literals, the register only shrinks, documents and tests stay at their baseline'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_EVENT_NAME" = pull_request ]; then
+            printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/body.txt"
+            cd tools/guards && go run ./cmd/installation-literals --base HEAD^1 -body-file "$RUNNER_TEMP/body.txt"
+          else
+            cd tools/guards && go run ./cmd/installation-literals --base HEAD^1
+          fi
+      - name: 'trigger-reads | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/trigger-reads
+      - name: 'trigger-reads | A pull-request check starts when a file it reads changes: every path a workflow with a pull_request path filter reads (in its run: lines, one level down in the scripts and Go packages they run, or declared in tools/guards/cmd/trigger-reads/reads.yaml) is in its paths, or accepted in reads.yaml with a reason'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/trigger-reads
+      - name: 'setup-go-no-cache | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/setup-go-no-cache
+      - name: 'setup-go-no-cache | Every step that uses actions/setup-go sets cache false, so no job archives the Go caches of its runner at its end'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/setup-go-no-cache
+      - name: 'first-boot-size | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/first-boot-size ./internal/namescan
+      - name: 'first-boot-size | The table of first-boot ceilings is valid: every ceiling is a multiple of 100 at most its hard limit, every pack with a worst-case module has ceilings, every exception states its reason (the renders are held in cloud-init-size, the ratchet in work-package)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/first-boot-size
+      # release-cut is the release writer's one commit at the cut (release-candidate.sh cut) and the
+      # list of paths changed since the newest candidate (conformance-local.yaml). Its tests run the
+      # cut against a scratch remote with a failure injected at each step, and the local pack
+      # (bash, the kubectl and yq of the runner) against a chart changed on main after a candidate.
+      - name: 'release-cut | Tests of the command (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && RELEASE_CUT_TOOLS=required go test -count=1 ./cmd/release-cut
+      # kernel-exception answers a cut with more than one kernel move: one accepted decision record
+      # may allow exactly that transition (ADR-0040), read by the reader cmd/first-boot-size shares.
+      - name: 'kernel-exception | Tests of the command and its record reader (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/kernel-exception ./internal/decisionrecord
+      - name: 'provider-hard-zero | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/provider-hard-zero
+      - name: 'provider-hard-zero | The provider-leak baseline holds no line under the seven hard-zero directories (API, console, shared template, shared kit, core, Cilium chart, claims chart), so the scanner fails any shared file there that names a provider'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/provider-hard-zero
+      - name: 'crd-schema-fields | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/crd-schema-fields
+      - name: 'crd-schema-fields | Every CustomResourceDefinition file of the tree holds only the fields its type declares, at every depth of its schema, so a server-side apply on a fresh install accepts it'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/crd-schema-fields
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |

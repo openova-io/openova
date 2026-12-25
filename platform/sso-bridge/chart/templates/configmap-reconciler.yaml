@@ -125,6 +125,13 @@ data:
     : "${SOVEREIGN_FQDN_SOVEREIGN_FQDN_KEY:?SOVEREIGN_FQDN_SOVEREIGN_FQDN_KEY must be set}"
 
     OPERATOR_EMAIL_OVERRIDE="${OPERATOR_EMAIL_OVERRIDE:-}"
+    # Platform namespaces that may register clients in KC_REALM, space-separated
+    # (.Values.appRegistration.platformNamespaces).
+    APP_REG_PLATFORM_NAMESPACES="${APP_REG_PLATFORM_NAMESPACES:-}"
+    # Namespaces whose HelmReleases get a client in KC_REALM, and namespaces
+    # whose ConfigMaps create an Organization's realm (.Values.appRegistration).
+    APP_REG_RELEASE_NAMESPACES="${APP_REG_RELEASE_NAMESPACES:-}"
+    APP_REG_REALM_NAMESPACES="${APP_REG_REALM_NAMESPACES:-}"
 
     # SEC-224: the mounted files of the two keycloak values (Secrets
     # catalyst-api-server and keycloak-admin of this namespace, reader copies
@@ -240,6 +247,7 @@ data:
       local sa_token
       sa_token="$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)"
       OPENBAO_TOKEN="$(curl --max-time 20 --connect-timeout 7 -fsS \
+        --cacert /etc/openbao-listener-ca/ca.crt \
         -X POST "${OPENBAO_ADDR%/}/v1/auth/${OPENBAO_K8S_AUTH_PATH}/login" \
         -H "Content-Type: application/json" \
         -d "$(jq -nc --arg role "${OPENBAO_K8S_AUTH_ROLE}" --arg jwt "${sa_token}" '{role:$role, jwt:$jwt}')" \
@@ -257,7 +265,8 @@ data:
       local body
       body="$(jq -nc --argjson d "${data}" '{data:$d}')"
       local resp
-      resp="$(curl --max-time 20 --connect-timeout 7 -fsS -w '\n%{http_code}' -X POST "${url}" \
+      resp="$(curl --max-time 20 --connect-timeout 7 -fsS -w '\n%{http_code}' \
+        --cacert /etc/openbao-listener-ca/ca.crt -X POST "${url}" \
         -H "X-Vault-Token: ${OPENBAO_TOKEN}" \
         -H "Content-Type: application/json" \
         -d "${body}")"
@@ -282,6 +291,7 @@ data:
       fi
       jwt="$(cat "${OPENBAO_PRODUCER_JWT_FILE}")"
       token="$(curl --max-time 20 --connect-timeout 7 -fsS \
+        --cacert /etc/openbao-listener-ca/ca.crt \
         -X POST "${OPENBAO_ADDR%/}/v1/auth/${OPENBAO_K8S_AUTH_PATH}/login" \
         -H "Content-Type: application/json" \
         -d "$(jq -nc --arg role "${OPENBAO_PRODUCER_ROLE}" --arg jwt "${jwt}" '{role:$role, jwt:$jwt}')" \
@@ -292,6 +302,7 @@ data:
       fi
       body="$(jq -nc --argjson d "${data}" '{data:$d}')"
       code="$(curl --max-time 20 --connect-timeout 7 -sS -o /dev/null -w '%{http_code}' -X POST \
+        --cacert /etc/openbao-listener-ca/ca.crt \
         "${OPENBAO_ADDR%/}/v1/${path}" \
         -H "X-Vault-Token: ${token}" \
         -H "Content-Type: application/json" \
@@ -583,6 +594,7 @@ data:
       log "reconcile ${name} (ns=${ns} clientId=${cid} skipUpsert=${skip_upsert} skipES=${skip_es} mountedCopy=${mounted})"
 
       if [ "${skip_upsert}" != "true" ]; then
+        app_reg_release_ok "${hr}" "${cid}" || return 1
         upsert_client "${cid}" "${fqdn}" || { err "upsert ${cid} failed"; return 1; }
         emit_external_secret "${cid}" "${ns}" "${skip_es}" "${mounted}" || { err "emit-es ${cid} failed"; return 1; }
       else
@@ -601,6 +613,8 @@ data:
     #     identityProviders[sovereign-broker] has clientId=<slug>-broker
     #     and a deterministic clientSecret derived chart-side from
     #     Release.Name|Release.Namespace|<slug>.
+    #
+    # A ConfigMap outside APP_REG_REALM_NAMESPACES is refused before any request.
     #
     # On EVERY tick this function reads every per-Org ConfigMap and:
     #   1. POSTs /admin/realms with the realm JSON (KC 409 = already
@@ -657,6 +671,7 @@ data:
       fi
 
       broker_client_id="${slug}-broker"
+      app_reg_realm_ok "${cm_json}" "${slug}" "${realm_json}" || return 1
 
       # ── Step 1: ensure the Org realm exists in KC. ──────────────────
       local realm_check
@@ -908,32 +923,417 @@ data:
     #
     #   - label sso.openova.io/app-registration = <client-id>   (the natural key)
     #   - data.realm        = per-Org KC realm name (== Org slug under G117.6)
-    #   - data.client.json  = full KC Client representation (POSTable as-is)
+    #   - data.client.json  = full KC Client representation (the bridge sets the
+    #                         owner attribute and fullScopeAllowed itself)
     #
     # Unlike the legacy Tier-1/2 path (which discovers apps via HR-watcher
     # `.spec.values.sso.enabled=true` and mints into the SOVEREIGN realm),
-    # Tier-3 apps mint into the PER-ORG realm. The realm name lives in the
-    # ConfigMap `data.realm` field — that's the source of truth.
+    # Tier-3 apps mint into the PER-ORG realm. The ConfigMap `data.realm`
+    # field NAMES the realm; app_registration_allowed decides whether the
+    # ConfigMap's namespace may register there.
     #
     # This loop runs AFTER reconcile_per_org_realms so the per-Org realms
     # exist by the time we try to POST clients into them (KC returns 404
     # on /admin/realms/<unknown>/clients otherwise).
     #
     # Idempotency:
-    #   1. Existing client (looked up by clientId, the natural key): PUT
+    #   1. Existing client (looked up by clientId, the natural key), owned
+    #      by the ConfigMap's namespace (app_reg_owner_ok): PUT
     #      the merged representation to /admin/realms/<realm>/clients/<id>.
     #      The KC-side client_secret is preserved (KC has its own
     #      /client-secret endpoint we re-read to get the stored value).
     #   2. Absent client: POST to /admin/realms/<realm>/clients; KC mints
     #      a random secret which we then GET via /client-secret.
-    #   3. 409 on POST (raced with another reconciler pod, or KC's own
-    #      idempotency kicked in) is swallowed and we fall back to PUT.
+    #   3. 409 on POST (raced with another reconciler pod): somebody else
+    #      created it, so nothing is read or written; the next tick finds an
+    #      existing client and applies rule 1.
     #
     # OpenBao path: `sso/<realm>/<client-id>` (under the KV mount).
     # This matches every Tier-3 chart's sso-externalsecret.yaml
     # remoteRef key — verified for bp-matrix, bp-langfuse, bp-temporal,
     # bp-librechat. The realm name is the Org slug (G117 locked-decision
     # #6) so cross-Org reads cannot collide.
+
+    # ─── Which namespace may register which client in which realm ────────
+    #
+    # A registration ConfigMap is a request, not a decision: `data.realm` is
+    # written by whoever renders the chart. The functions below decide, before
+    # any call to Keycloak, any write to OpenBao and any file name, from facts
+    # that a namespace's own workloads cannot set:
+    #
+    #   - the label openova.io/organization of the ConfigMap's Namespace, which
+    #     the organization-controller writes (value = Organization = namespace);
+    #   - spec.kind of the cluster-scoped Organization;
+    #   - APP_REG_PLATFORM_NAMESPACES, a chart value with a closed schema.
+    #
+    #   namespace                      realm it may register in
+    #   ---------------------------    ---------------------------------------
+    #   of Organization <slug>         its own realm <slug>: any client
+    #   of Organization <slug>         KC_REALM: only agenity-<slug>
+    #   of an internal Organization    KC_REALM is its realm: its own clients
+    #   platform list, no label        KC_REALM: any client
+    #   any other                      none
+    #
+    # Two more requests go through the same verdict, each with its own closed
+    # list of namespaces, and never from a namespace of an Organization:
+    #
+    #   HelmRelease with values.sso    APP_REG_RELEASE_NAMESPACES: KC_REALM
+    #   ConfigMap of an Org realm      APP_REG_REALM_NAMESPACES: creates realm
+    #                                  <slug> and <slug>-broker in KC_REALM
+    #
+    # The master realm and Keycloak's built-in clients are never a target. A
+    # client belongs to the namespace that registered it (APP_REG_OWNER_ATTR on
+    # the client, the same namespace name in every region of a Sovereign).
+    #
+    # The client of a registration, in any realm, has a narrow scope
+    # (fullScopeAllowed false): its tokens carry the claims of its client scopes
+    # and mappers (groups, email, profile, audience) and no role of the user
+    # that is not mapped to the client's scope. An application decides by groups.
+    APP_REG_OWNER_ATTR="bp-sso-bridge.owner-namespace"
+    APP_REG_RESERVED=""
+
+    app_reg_name_ok() {
+      # One lower-case DNS label. Realm, clientId and Organization go into URLs,
+      # OpenBao paths and file names, so nothing else is accepted.
+      local LC_ALL=C
+      [[ "$1" =~ ^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$ ]]
+    }
+
+    app_reg_listed() {
+      # $1 = word, $2 = space-separated list
+      case " $2 " in
+        *" $1 "*) return 0 ;;
+      esac
+      return 1
+    }
+
+    app_reg_platform_namespace() {
+      # $1 = namespace
+      app_reg_listed "$1" "${APP_REG_PLATFORM_NAMESPACES:-}"
+    }
+
+    app_reg_refuse() {
+      # $1 = namespace, $2 = object, $3 = reason (never a rejected value),
+      # $4 = the object's kind: ConfigMap (default) or HelmRelease.
+      # The Event is what the Organization reads: kubectl describe configmap.
+      # Its name is derived from the reason, so a standing refusal is one Event.
+      local ns="$1" name="$2" reason="$3" kind="${4:-ConfigMap}" api="v1" id now out
+      [ "${kind}" = "HelmRelease" ] && api="helm.toolkit.fluxcd.io/v2"
+      warn "app-registration ${ns}/${name}: REFUSED: ${reason}"
+      id="$(printf '%s|%s|%s' "${ns}" "${name}" "${reason}" | sha256sum | cut -c1-16)"
+      now="$(date -u +%FT%TZ)"
+      out="$(jq -nc --arg ns "${ns}" --arg name "${name}" --arg reason "${reason}" \
+        --arg id "${id}" --arg now "${now}" --arg kind "${kind}" --arg api "${api}" \
+        '{apiVersion: "v1", kind: "Event", type: "Warning",
+          metadata: {name: ("app-registration-refused-" + $id), namespace: $ns},
+          involvedObject: {apiVersion: $api, kind: $kind, name: $name, namespace: $ns},
+          reason: "AppRegistrationRefused", message: $reason,
+          source: {component: "bp-sso-bridge"},
+          firstTimestamp: $now, lastTimestamp: $now, count: 1}' \
+        | kubectl --request-timeout=15s create -f - 2>&1 >/dev/null)" && return 0
+      case "${out}" in
+        *AlreadyExists*|*"already exists"*) ;;
+        *) warn "app-registration ${ns}/${name}: the Event of the refusal could not be written" ;;
+      esac
+      return 0
+    }
+
+    # The origins of a registration, in every realm. Keycloak compares an entry
+    # of webOrigins with the Origin header as a whole string, so an entry with a
+    # path, a trailing slash or an upper-case letter never matches; "*" admits
+    # every origin and "+" stands for the origins of all redirect addresses.
+    # Neither is an exact origin. An address of a browser extension's own scheme
+    # is refused in both lists: the sign-in of an extension needs none, its
+    # redirect address is an https address.
+    APP_REG_ORIGINS_JQ='
+      ((has("publicClient") | not) or (.publicClient | type) == "boolean")
+      and ((has("webOrigins") | not) or (.webOrigins | type == "array"
+        and all(.[]; type == "string"
+          and test("^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?\\z"))))
+      and ((.redirectUris // []) | type == "array" and all(.[]; type == "string"
+        and (ascii_downcase | startswith("chrome-extension:") | not)))'
+
+    # What a client without a secret must state, in every realm (OAuth 2.1): the
+    # code flow alone, PKCE with S256, exact redirect addresses, exact origins.
+    # Each is stated, never assumed: Keycloak keeps the old value of a field
+    # that an update omits, and without the attribute PKCE is optional.
+    APP_REG_PUBLIC_CLIENT_JQ='
+      def only(ks): (keys - ks) == [];
+      def exact: type == "string"
+        and test("^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?(/[^*#\\\\\\s]*)?\\z");
+      only(["clientId", "name", "description", "enabled", "protocol", "publicClient",
+            "standardFlowEnabled", "directAccessGrantsEnabled", "implicitFlowEnabled",
+            "serviceAccountsEnabled", "redirectUris", "webOrigins", "defaultClientScopes",
+            "optionalClientScopes", "protocolMappers", "attributes", "fullScopeAllowed"])
+      and (.protocol // "openid-connect") == "openid-connect"
+      and .standardFlowEnabled == true
+      and .implicitFlowEnabled == false
+      and .directAccessGrantsEnabled == false
+      and .serviceAccountsEnabled == false
+      and (.redirectUris | type == "array" and length > 0 and all(.[]; exact))
+      and (.webOrigins | type) == "array"
+      and (.attributes | type == "object" and only(["access.token.lifespan",
+        "access.token.signed.response.alg",
+        "pkce.code.challenge.method", "post.logout.redirect.uris", "backchannel.logout.url"])
+        and .["pkce.code.challenge.method"] == "S256"
+        and ((.["post.logout.redirect.uris"] // "+") | type == "string"
+          and (. == "+" or (split("##") | length > 0 and all(.[]; exact)))))'
+
+    # The fields of the bundle of a client without a secret.
+    APP_REG_PUBLIC_BUNDLE_KEYS='["client_id", "public_client", "issuer_url", "realm",
+      "authorize_url", "token_url", "userinfo_url", "end_session_url"]'
+
+    # What an Organization may ask for in the staff realm: a browser login on
+    # named https hosts, with an audience mapper for itself. The two rules above
+    # hold as well.
+    APP_REG_STAFF_CLIENT_JQ='
+      def only(ks): (keys - ks) == [];
+      def urls: type == "array" and all(.[]; type == "string"
+        and test("^https://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[0-9]+)?(/[^*]*[*]?)?\\z"));
+      def strings: type == "array" and all(.[]; type == "string");
+      only(["clientId", "name", "description", "enabled", "protocol", "publicClient",
+            "standardFlowEnabled", "directAccessGrantsEnabled", "implicitFlowEnabled",
+            "serviceAccountsEnabled", "redirectUris", "webOrigins", "defaultClientScopes",
+            "optionalClientScopes", "protocolMappers", "attributes", "fullScopeAllowed"])
+      and (.protocol // "openid-connect") == "openid-connect"
+      and (.directAccessGrantsEnabled // false) == false
+      and (.implicitFlowEnabled // false) == false
+      and (.serviceAccountsEnabled // false) == false
+      and ((.redirectUris // []) | urls)
+      and ((.defaultClientScopes // []) | strings)
+      and ((.optionalClientScopes // []) | strings)
+      and ((.protocolMappers // []) | type == "array" and all(.[]; type == "object"
+        and only(["name", "protocol", "protocolMapper", "consentRequired", "config"])
+        and .protocolMapper == "oidc-audience-mapper"
+        and (.config | type == "object" and only(["included.client.audience",
+          "id.token.claim", "access.token.claim", "introspection.token.claim"])
+          and .["included.client.audience"] == $cid)))
+      and ((.attributes // {}) | type == "object" and only(["access.token.lifespan",
+        "access.token.signed.response.alg",
+        "pkce.code.challenge.method", "post.logout.redirect.uris", "backchannel.logout.url"]))'
+
+    app_registration_allowed() {
+      # $1 = namespace, $2 = realm, $3 = clientId, $4 = client.json,
+      # $5 = the request: registration (default), release or realm.
+      # Returns 0 = allowed (APP_REG_BASIS says why), 1 = refused (APP_REG_DENY
+      # is the reason), 2 = a read failed: nothing is known, nothing is written.
+      local ns="$1" realm="$2" cid="$3" client="$4" request="${5:-registration}" nsobj org kind list
+      local source="in the label sso.openova.io/app-registration"
+      [ "${request}" = "registration" ] || source="of this ${request}"
+      local master="${KC_MASTER_REALM:-master}"
+      APP_REG_DENY="" APP_REG_BASIS=""
+      app_reg_name_ok "${ns}" || {
+        APP_REG_DENY="the namespace name is not a lower-case DNS label"; return 1; }
+      app_reg_name_ok "${realm}" || {
+        APP_REG_DENY="data.realm is not a lower-case DNS label"; return 1; }
+      app_reg_name_ok "${cid}" || {
+        APP_REG_DENY="the client id ${source} is not a lower-case DNS label"; return 1; }
+      if [ "${realm}" = "${master}" ] || [ "${realm}" = "master" ]; then
+        APP_REG_DENY="the administration realm takes no registration"; return 1
+      fi
+      case "${cid}" in
+        account|account-console|admin-cli|broker|realm-management|security-admin-console)
+          APP_REG_DENY="client id ${cid} is built into Keycloak"; return 1 ;;
+      esac
+      printf '%s' "${client}" | jq -se --arg cid "${cid}" \
+        'length == 1 and (.[0] | type == "object" and .clientId == $cid and ((.attributes // {}) | type == "object"))' >/dev/null 2>&1 || {
+        APP_REG_DENY="data.client.json is not one client object whose clientId is the label's value"; return 1; }
+      if [ "${request}" = "registration" ] && ! printf '%s' "${client}" \
+        | jq -e '(has("fullScopeAllowed") | not) or .fullScopeAllowed == false' >/dev/null 2>&1; then
+        APP_REG_DENY="data.client.json asks for the full scope of roles (allowed: fullScopeAllowed false, or no such field)"; return 1
+      fi
+      if [ "${request}" = "registration" ]; then
+        printf '%s' "${client}" | jq -e "${APP_REG_ORIGINS_JQ}" >/dev/null 2>&1 || {
+          APP_REG_DENY="data.client.json names an origin that is not exact (allowed in webOrigins: https://<host>[:port] in lower case, without a path; no chrome-extension address in webOrigins or redirectUris; publicClient is true, false or absent)"; return 1; }
+        if printf '%s' "${client}" | jq -e '.publicClient == true' >/dev/null 2>&1; then
+          printf '%s' "${client}" | jq -e "${APP_REG_PUBLIC_CLIENT_JQ}" >/dev/null 2>&1 || {
+            APP_REG_DENY="data.client.json asks for a client without a secret and does not state all it must: standardFlowEnabled true; implicitFlowEnabled, directAccessGrantsEnabled and serviceAccountsEnabled false; attribute pkce.code.challenge.method S256; exact https redirectUris without a wildcard; webOrigins; and no other grant"; return 1; }
+        fi
+      fi
+
+      nsobj="$(kubectl --request-timeout=15s get namespace "${ns}" -o json 2>/dev/null)" \
+        && printf '%s' "${nsobj}" | jq -e --arg ns "${ns}" '.metadata.name == $ns' >/dev/null 2>&1 || {
+        warn "app-registration[${cid}]: read of namespace ${ns} failed; deferring to next tick"
+        return 2; }
+
+      if [ "${request}" != "registration" ]; then
+        list="${APP_REG_RELEASE_NAMESPACES:-}"
+        [ "${request}" = "realm" ] && list="${APP_REG_REALM_NAMESPACES:-}"
+        if ! app_reg_listed "${ns}" "${list}" || [ "${realm}" != "${KC_REALM}" ] \
+          || ! printf '%s' "${nsobj}" | jq -e '(.metadata.labels // {}) | has("openova.io/organization") | not' >/dev/null 2>&1; then
+          APP_REG_DENY="namespace ${ns} is not a platform namespace that may request a sign-in ${request}"; return 1
+        fi
+        APP_REG_BASIS="platform"
+        return 0
+      fi
+
+      if printf '%s' "${nsobj}" | jq -e '(.metadata.labels // {}) | has("openova.io/organization")' >/dev/null 2>&1; then
+        org="$(printf '%s' "${nsobj}" | jq -r '.metadata.labels["openova.io/organization"]')"
+        if [ "${org}" != "${ns}" ] || [ "${org}" = "${KC_REALM}" ] || [ "${org}" = "${master}" ] || [ "${org}" = "master" ]; then
+          APP_REG_DENY="namespace ${ns} is not the namespace of an Organization with a realm of its own"; return 1
+        fi
+        if [ "${realm}" = "${org}" ]; then
+          APP_REG_BASIS="own-realm"; return 0
+        fi
+        if [ "${realm}" != "${KC_REALM}" ]; then
+          APP_REG_DENY="realm ${realm} is not the realm of Organization ${org}"; return 1
+        fi
+        if [ "${cid}" = "agenity-${org}" ]; then
+          APP_REG_BASIS="workspace"
+        else
+          kind="$(kubectl --request-timeout=15s get organizations.orgs.openova.io "${org}" -o json 2>/dev/null \
+            | jq -r --arg org "${org}" 'select(.metadata.name == $org) | .spec.kind // "customer"')" || kind=""
+          if [ -z "${kind}" ]; then
+            warn "app-registration[${cid}]: read of Organization ${org} failed; deferring to next tick"
+            return 2
+          fi
+          if [ "${kind}" != "internal" ]; then
+            APP_REG_DENY="Organization ${org} may register in realm ${org}, and in realm ${KC_REALM} only the client agenity-${org}"; return 1
+          fi
+          case "${cid}" in agenity-*)
+            APP_REG_DENY="client id ${cid} is the workspace client of another Organization"; return 1 ;;
+          *-broker)
+            APP_REG_DENY="client id ${cid} is the broker client of an Organization's realm"; return 1 ;;
+          esac
+          # Unset until the releases have been listed once: then nothing is
+          # known about the ids that belong to the platform.
+          if [ -z "${APP_REG_RELEASE_CIDS+x}" ]; then
+            warn "app-registration[${cid}]: the releases were not listed yet; deferring to next tick"
+            return 2
+          fi
+          case " ${APP_REG_RESERVED:-} ${APP_REG_RELEASE_CIDS} " in *" ${cid} "*)
+            APP_REG_DENY="client id ${cid} belongs to the platform"; return 1 ;;
+          esac
+          APP_REG_BASIS="internal"
+        fi
+        printf '%s' "${client}" | jq -e --arg cid "${cid}" "${APP_REG_STAFF_CLIENT_JQ}" >/dev/null 2>&1 || {
+          APP_REG_DENY="data.client.json asks for more than a browser login in realm ${KC_REALM} (allowed: https redirect addresses with a fixed host, the audience mapper of the client itself, no direct, implicit or service-account grant)"; return 1; }
+        return 0
+      fi
+
+      if ! app_reg_platform_namespace "${ns}"; then
+        APP_REG_DENY="namespace ${ns} belongs to no Organization and is not a platform namespace of the sign-in bridge"; return 1
+      fi
+      if [ "${realm}" != "${KC_REALM}" ]; then
+        APP_REG_DENY="platform namespace ${ns} may register in realm ${KC_REALM} only"; return 1
+      fi
+      APP_REG_BASIS="platform"
+      return 0
+    }
+
+    # True for a client that holds more than an Organization may ask for in the
+    # staff realm. The update merges the template into the client, so it does
+    # not take these away.
+    APP_REG_EXCESS_JQ='
+      (.serviceAccountsEnabled // false) or (.implicitFlowEnabled // false)
+      or (.directAccessGrantsEnabled // false) or (.authorizationServicesEnabled // false)
+      or ((.attributes // {}) | any(.["oauth2.device.authorization.grant.enabled"],
+          .["oidc.ciba.grant.enabled"], .["standard.token.exchange.enabled"]; . == "true"))
+      or any((.protocolMappers // [])[]; .protocolMapper != "oidc-audience-mapper"
+          or .config["included.client.audience"] != $cid)'
+
+    app_reg_lookup() {
+      # $1 = realm, $2 = clientId. Prints the client, or null when the realm has
+      # none. Fails when the answer is not a list: absence is never assumed.
+      local realm="$1" cid="$2" rep
+      rep="$(curl --max-time 20 --connect-timeout 7 -fsS \
+        -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+        "${KC_ADDR%/}/admin/realms/${realm}/clients?clientId=${cid}" \
+        | jq -c --arg cid "${cid}" 'if type == "array" then ([.[] | select(.clientId == $cid)][0]) else error("not a list") end')" || return 1
+      [ -n "${rep}" ] || return 1
+      printf '%s' "${rep}"
+    }
+
+    app_reg_release_ok() {
+      # $1 = HelmRelease JSON, $2 = clientId. True when this release may have
+      # that client in KC_REALM. It is judged by the namespace it lies in: its
+      # targetNamespace is a value that its author chooses.
+      local hr="$1" cid="$2" name origin existing owner
+      name="$(printf '%s' "${hr}" | jq -r '.metadata.name')"
+      origin="$(printf '%s' "${hr}" | jq -r '.metadata.namespace // empty')"
+      app_registration_allowed "${origin}" "${KC_REALM}" "${cid}" \
+        "$(jq -nc --arg cid "${cid}" '{clientId: $cid}')" release
+      case "$?" in
+        0) ;;
+        1) app_reg_refuse "${origin}" "${name}" "${APP_REG_DENY}" HelmRelease; return 1 ;;
+        *) return 1 ;;
+      esac
+      existing="$(app_reg_lookup "${KC_REALM}" "${cid}")" \
+        && owner="$(printf '%s' "${existing}" | jq -r --arg a "${APP_REG_OWNER_ATTR}" '.attributes[$a] // empty')" || {
+        warn "release ${origin}/${name}: read of client ${cid} failed; deferring to next tick"; return 1; }
+      # A platform namespace may register the same client by ConfigMap.
+      if [ -n "${owner}" ] && [ "${owner}" != "${origin}" ] && ! app_reg_platform_namespace "${owner}"; then
+        app_reg_refuse "${origin}" "${name}" "client ${cid} in realm ${KC_REALM} is registered from another namespace" HelmRelease
+        return 1
+      fi
+      return 0
+    }
+
+    app_reg_realm_ok() {
+      # $1 = ConfigMap JSON, $2 = Organization slug, $3 = realm JSON. True when
+      # this ConfigMap may create realm $2 and the client $2-broker in KC_REALM.
+      local cm="$1" slug="$2" realm_json="$3" name origin
+      name="$(printf '%s' "${cm}" | jq -r '.metadata.name')"
+      origin="$(printf '%s' "${cm}" | jq -r '.metadata.namespace // empty')"
+      app_registration_allowed "${origin}" "${KC_REALM}" "${slug}-broker" \
+        "$(jq -nc --arg cid "${slug}-broker" '{clientId: $cid}')" realm
+      case "$?" in
+        0) ;;
+        1) app_reg_refuse "${origin}" "${name}" "${APP_REG_DENY}"; return 1 ;;
+        *) return 1 ;;
+      esac
+      if ! app_reg_name_ok "${slug}" || app_reg_listed "${slug}" "master ${KC_MASTER_REALM:-master} ${KC_REALM}"; then
+        app_reg_refuse "${origin}" "${name}" "the label catalyst.openova.io/org-slug does not name a realm of an Organization"
+        return 1
+      fi
+      if ! printf '%s' "${realm_json}" | jq -se --arg slug "${slug}" \
+        'length == 1 and (.[0] | type == "object" and .realm == $slug)' >/dev/null 2>&1; then
+        app_reg_refuse "${origin}" "${name}" "data.org-realm.json is not the realm that the label catalyst.openova.io/org-slug names"
+        return 1
+      fi
+      return 0
+    }
+
+    openbao_has() {
+      # $1 = path under the KV mount. 0 = present, 1 = absent, 2 = unknown.
+      # The answer's body is discarded.
+      local code
+      code="$(curl --max-time 20 --connect-timeout 7 -sS -o /dev/null -w '%{http_code}' \
+        --cacert /etc/openbao-listener-ca/ca.crt \
+        -H "X-Vault-Token: ${OPENBAO_TOKEN}" \
+        "${OPENBAO_ADDR%/}/v1/${OPENBAO_KV_MOUNT}/data/$1")" || return 2
+      case "${code}" in
+        200) return 0 ;;
+        404) return 1 ;;
+      esac
+      return 2
+    }
+
+    app_reg_owner_ok() {
+      # $1 = existing client, $2 = namespace, $3 = realm, $4 = clientId.
+      # Returns as app_registration_allowed, which has allowed the pair before.
+      # A client without the mark is older than the mark: the allowed namespace
+      # adopts it. In the staff realm an internal Organization adopts only a
+      # client that this path registered (it alone writes sso/<realm>/<id>).
+      local owner
+      APP_REG_DENY=""
+      owner="$(printf '%s' "$1" | jq -r --arg a "${APP_REG_OWNER_ATTR}" '.attributes[$a] // empty')" || return 2
+      if [ -n "${owner}" ]; then
+        [ "${owner}" = "$2" ] && return 0
+        APP_REG_DENY="client $4 in realm $3 is registered from another namespace"
+        return 1
+      fi
+      if [ "${APP_REG_BASIS}" = "internal" ]; then
+        openbao_has "sso/$3/$4"
+        case "$?" in
+          0) ;;
+          1) APP_REG_DENY="client $4 in realm $3 was not registered by an application"; return 1 ;;
+          *) warn "app-registration[$4]: read of sso/$3/$4 in OpenBao failed; deferring to next tick"; return 2 ;;
+        esac
+      fi
+      log "app-registration[$4]: namespace $2 adopts the unmarked client in realm $3"
+      return 0
+    }
 
     upsert_per_org_client() {
       # $1 = ConfigMap JSON
@@ -958,6 +1358,29 @@ data:
         return 0
       fi
 
+      # Trust boundary: nothing below runs for a registration that the
+      # namespace may not make.
+      local verdict=0
+      app_registration_allowed "${cm_ns}" "${realm}" "${cid}" "${client_json}" || verdict=$?
+      if [ "${verdict}" -ne 0 ]; then
+        [ "${verdict}" -eq 1 ] && app_reg_refuse "${cm_ns}" "${cm_name}" "${APP_REG_DENY}"
+        return 1
+      fi
+
+      # A client without a secret: its path in OpenBao holds none, so an
+      # ExternalSecret that asks for one could never be served.
+      local public=false
+      if printf '%s' "${client_json}" | jq -e '.publicClient == true' >/dev/null 2>&1; then
+        public=true
+        if ! printf '%s' "${cm_json}" | jq -e --argjson keys "${APP_REG_PUBLIC_BUNDLE_KEYS}" '
+            def entries: if (.data | type) == "array" then .data else [{secretKey: .secretKey, property: .property}] end;
+            (.data["externalSecret.json"] // "") | . == "" or (fromjson
+              | all(entries[] | (.property // "client_secret"); IN($keys[])))' >/dev/null 2>&1; then
+          app_reg_refuse "${cm_ns}" "${cm_name}" "externalSecret.json asks for a field that a client without a secret does not have"
+          return 1
+        fi
+      fi
+
       # Validate realm exists before we try to POST a client into it.
       # KC returns 200 if the realm exists, 404 otherwise. We don't
       # auto-create per-Org realms here — that's reconcile_per_org_realms'
@@ -973,20 +1396,68 @@ data:
       fi
 
       # Look up existing Client by clientId (natural key).
-      local existing kc_id secret
-      existing="$(curl --max-time 20 --connect-timeout 7 -fsS \
-        -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
-        "${KC_ADDR%/}/admin/realms/${realm}/clients?clientId=${cid}" \
-        | jq -r '.[0] // empty' || echo '')"
+      local existing kc_id secret=""
+      existing="$(app_reg_lookup "${realm}" "${cid}")" || {
+        warn "app-registration[${cid}]: lookup in realm ${realm} failed; deferring to next tick"
+        return 1; }
+      if [ "${existing}" != "null" ]; then
+        app_reg_owner_ok "${existing}" "${cm_ns}" "${realm}" "${cid}" || verdict=$?
+        if [ "${verdict}" -ne 0 ]; then
+          [ "${verdict}" -eq 1 ] && app_reg_refuse "${cm_ns}" "${cm_name}" "${APP_REG_DENY}"
+          return 1
+        fi
+      fi
 
+      # A client adopted for an Organization in the staff realm starts from the
+      # template when it holds more than the template may ask for. Once: the new
+      # client carries the owner mark.
+      if [ "${existing}" != "null" ] && [ "${APP_REG_BASIS}" != "platform" ] && [ "${APP_REG_BASIS}" != "own-realm" ]; then
+        local excess
+        excess="$(printf '%s' "${existing}" | jq -r --arg cid "${cid}" --arg a "${APP_REG_OWNER_ATTR}" \
+          "(.attributes[\$a] // \"\") == \"\" and (${APP_REG_EXCESS_JQ})")" || excess=""
+        case "${excess}" in
+          false) ;;
+          true)
+            kc_id="$(printf '%s' "${existing}" | jq -r '.id')"
+            curl --max-time 20 --connect-timeout 7 -fsS -X DELETE \
+              -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
+              "${KC_ADDR%/}/admin/realms/${realm}/clients/${kc_id}" >/dev/null || {
+              warn "app-registration[${cid}]: DELETE client in realm ${realm} failed; deferring to next tick"; return 1; }
+            log "app-registration[${cid}]: the unmarked client in realm ${realm} is created anew from its registration"
+            existing=null ;;
+          *) warn "app-registration[${cid}]: the client in realm ${realm} could not be judged; deferring to next tick"; return 1 ;;
+        esac
+      fi
+
+      # The template never carries Keycloak's id or an attribute of the bridge;
+      # the bridge sets the owner itself. It also states fullScopeAllowed on every
+      # POST and PUT: Keycloak's default is true, and the PUT below merges the
+      # template into the client as it is, so an omitted field keeps the old value.
+      # publicClient is stated for the same reason: absent means a client with a
+      # secret. For a client without one it states the three grants of the
+      # attributes as well, so that one of them set in Keycloak does not stay.
       local template_path="/tmp/app-reg-${realm}-${cid}.json"
-      printf '%s' "${client_json}" > "${template_path}"
+      printf '%s' "${client_json}" | jq -c --arg a "${APP_REG_OWNER_ATTR}" --arg ns "${cm_ns}" \
+        'del(.id) | .publicClient = (.publicClient == true)
+          | .fullScopeAllowed = false | .attributes = ((.attributes // {})
+          | with_entries(select(.key | startswith("bp-sso-bridge.") | not)) | .[$a] = $ns)
+          | if .publicClient == true then .attributes += {
+              "oauth2.device.authorization.grant.enabled": "false",
+              "oidc.ciba.grant.enabled": "false",
+              "standard.token.exchange.enabled": "false"} else . end' \
+        > "${template_path}" || {
+        warn "app-registration[${cid}]: the client template could not be built"
+        return 1; }
 
-      if [ -n "${existing}" ]; then
+      if [ "${existing}" != "null" ]; then
         kc_id="$(printf '%s' "${existing}" | jq -r '.id')"
         # PUT update — preserve KC's id, merge in template (template wins).
+        # The same PUT carries a change of publicClient: Keycloak removes the
+        # secret of a client that becomes public and mints a new one for a
+        # client that has none and becomes confidential. No secret goes along.
         local updated
-        updated="$(jq -s '.[1] * .[0]' "${template_path}" <(printf '%s' "${existing}"))"
+        updated="$(jq -s '.[1] * .[0] | if .publicClient == true then del(.secret) else . end' \
+          "${template_path}" <(printf '%s' "${existing}"))"
         printf '%s' "${updated}" > "${template_path}.updated"
         curl --max-time 20 --connect-timeout 7 -fsS -X PUT \
           -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
@@ -994,11 +1465,9 @@ data:
           --data-binary "@${template_path}.updated" \
           "${KC_ADDR%/}/admin/realms/${realm}/clients/${kc_id}" >/dev/null || {
           warn "app-registration[${cid}]: PUT client in realm ${realm} failed"; return 1; }
-        secret="$(curl --max-time 20 --connect-timeout 7 -fsS \
-          -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
-          "${KC_ADDR%/}/admin/realms/${realm}/clients/${kc_id}/client-secret" \
-          | jq -r '.value // empty')"
         log "app-registration[${cid}]: updated existing client in realm ${realm} (kc_id=${kc_id})"
+        printf '%s' "${existing}" | jq -e --argjson public "${public}" '(.publicClient // false) == $public' >/dev/null 2>&1 \
+          || log "app-registration[${cid}]: publicClient of the client in realm ${realm} is now ${public}"
       else
         # POST new. Swallow 409 (raced with another pod or KC dedupe).
         local post_code
@@ -1009,29 +1478,31 @@ data:
           "${KC_ADDR%/}/admin/realms/${realm}/clients" || echo 000)"
         case "${post_code}" in
           201) log "app-registration[${cid}]: created client in realm ${realm} (HTTP 201)" ;;
-          409) log "app-registration[${cid}]: client already exists in realm ${realm} (HTTP 409 — idempotent)" ;;
+          409) log "app-registration[${cid}]: client already exists in realm ${realm} (HTTP 409 — idempotent); its owner is checked on the next tick"
+            return 1 ;;
           *)
             warn "app-registration[${cid}]: POST client in realm ${realm} failed (HTTP ${post_code})"
             return 1
             ;;
         esac
-        kc_id="$(curl --max-time 20 --connect-timeout 7 -fsS \
-          -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
-          "${KC_ADDR%/}/admin/realms/${realm}/clients?clientId=${cid}" \
-          | jq -r '.[0].id // empty')"
+        kc_id="$(app_reg_lookup "${realm}" "${cid}" \
+          | jq -r --arg a "${APP_REG_OWNER_ATTR}" --arg ns "${cm_ns}" 'select(.attributes[$a] == $ns) | .id // empty')"
         if [ -z "${kc_id}" ]; then
           warn "app-registration[${cid}]: client lookup after POST returned empty; deferring secret persist"
           return 1
         fi
+      fi
+
+      # Keycloak holds no secret for a public client: none is asked for.
+      if [ "${public}" != "true" ]; then
         secret="$(curl --max-time 20 --connect-timeout 7 -fsS \
           -H "Authorization: Bearer ${KC_ADMIN_TOKEN}" \
           "${KC_ADDR%/}/admin/realms/${realm}/clients/${kc_id}/client-secret" \
           | jq -r '.value // empty')"
-      fi
-
-      if [ -z "${secret}" ]; then
-        warn "app-registration[${cid}]: KC returned empty client_secret; deferring OpenBao PUT"
-        return 1
+        if [ -z "${secret}" ]; then
+          warn "app-registration[${cid}]: KC returned empty client_secret; deferring OpenBao PUT"
+          return 1
+        fi
       fi
 
       # Persist to OpenBao at `sso/<realm>/<cid>` so the chart-side
@@ -1053,9 +1524,15 @@ data:
       # (measured on hw290 for the three bp-oidc-gate instances and on hw291
       # for bp-newapi, UAT rows 37/38). Consumers that do not reference a key
       # ignore it.
-      local issuer born
+      # A client without a secret gets public_client in place of client_secret
+      # and the three generated values. The write replaces the path as a whole,
+      # so no secret from before a change of publicClient stays in its
+      # current version.
+      local issuer born=null
       issuer="https://auth.$(sovereign_fqdn)/realms/${realm}"
-      born="$(client_sso_secrets "${realm}" "${kc_id}" "${cid}")" || return 1
+      if [ "${public}" != "true" ]; then
+        born="$(client_sso_secrets "${realm}" "${kc_id}" "${cid}")" || return 1
+      fi
       local bundle
       bundle="$(jq -nc \
         --arg cid "${cid}" \
@@ -1063,9 +1540,12 @@ data:
         --argjson born "${born}" \
         --arg issuer "${issuer}" \
         --arg realm "${realm}" \
-        '{client_id:$cid, client_secret:$secret, session_secret:$born.session,
-          cookie_secret:$born.cookie, crypto_secret:$born.crypto,
-          issuer_url:$issuer, realm:$realm,
+        --argjson public "${public}" \
+        '{client_id:$cid}
+          + (if $public then {public_client:"true"}
+             else {client_secret:$secret, session_secret:$born.session,
+               cookie_secret:$born.cookie, crypto_secret:$born.crypto} end)
+          + {issuer_url:$issuer, realm:$realm,
           authorize_url:($issuer+"/protocol/openid-connect/auth"),
           token_url:($issuer+"/protocol/openid-connect/token"),
           userinfo_url:($issuer+"/protocol/openid-connect/userinfo"),
@@ -1073,7 +1553,7 @@ data:
         warn "app-registration[${cid}]: the OpenBao bundle could not be built; OpenBao keeps sso/${realm}/${cid}"
         return 1; }
       openbao_put "sso/${realm}/${cid}" "${bundle}" \
-        && log "app-registration[${cid}]: secret persisted to OpenBao ${OPENBAO_KV_MOUNT}/data/sso/${realm}/${cid}" \
+        && log "app-registration[${cid}]: $([ "${public}" = "true" ] && printf 'client without a secret' || printf 'secret') persisted to OpenBao ${OPENBAO_KV_MOUNT}/data/sso/${realm}/${cid}" \
         || { warn "app-registration[${cid}]: OpenBao PUT failed"; return 1; }
 
       # #3374 (2026-06-14) — OPTIONAL chart-declared ExternalSecret.
@@ -1126,6 +1606,15 @@ data:
         done <<< "${es_pairs}"
         if [ -z "${es_name}" ] || [ -z "${es_ns}" ] || [ -z "${es_data_yaml}" ]; then
           warn "app-registration[${cid}]: externalSecret.json present but missing name/namespace/secretKey; skipping ES apply"
+        elif [ "${es_ns}" != "${cm_ns}" ]; then
+          app_reg_refuse "${cm_ns}" "${cm_name}" "externalSecret.json names another namespace than the ConfigMap's own"
+        elif ! printf '%s' "${es_decl}" | jq -e '
+            def entries: if (.data | type) == "array" then .data else [{secretKey: .secretKey, property: .property}] end;
+            (.name | test("^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?\\z"))
+            and all(entries[] | select((.secretKey // "") != "");
+              (.secretKey | test("^[A-Za-z0-9._-]{1,253}\\z"))
+              and ((.property // "client_secret") | test("^[a-z_]{1,64}\\z")))' >/dev/null 2>&1; then
+          app_reg_refuse "${cm_ns}" "${cm_name}" "externalSecret.json carries a name, secretKey or property that is not a plain name"
         else
           # Render via printf (consistent leading-space indent — the same
           # convention emit_external_secret uses; column-0 heredoc body
@@ -1185,9 +1674,18 @@ data:
       local cms
       cms="$(kubectl --request-timeout=15s get configmaps -A \
         -l 'sso.openova.io/app-registration' \
-        -o json 2>/dev/null | jq -c '.items[]?')" \
+        -o json 2>/dev/null | jq -c --arg p "${APP_REG_PLATFORM_NAMESPACES:-}" '
+          ($p | split(" ")) as $platform
+          | [.items[]?] | sort_by(if .metadata.namespace as $n | any($platform[]; . == $n) then 0 else 1 end) | .[]')" \
         || { warn "app-registration: listing the ConfigMaps failed; no ExternalSecret is swept this tick"; return 1; }
       [ -z "${cms}" ] && return 0
+      # The client ids of the platform namespaces: no Organization takes them.
+      # The platform's ConfigMaps also come first in the loop.
+      APP_REG_RESERVED="$(printf '%s' "${cms}" | jq -rs --arg p "${APP_REG_PLATFORM_NAMESPACES:-}" '
+        ($p | split(" ")) as $platform
+        | [.[] | select(.metadata.namespace as $n | any($platform[]; . == $n))
+           | .metadata.labels["sso.openova.io/app-registration"] // empty] | join(" ")')" \
+        || { warn "app-registration: the platform's client ids could not be read from the listing"; return 1; }
       local count=0
       while IFS= read -r cm; do
         [ -z "${cm}" ] && continue
@@ -1278,8 +1776,18 @@ data:
       # (sweep_ok=0); only a listing that succeeds may lead to a removal.
       sweep_ok=1
       hrs_json="$(k_retry get hr -A -o json \
-        | jq -c '.items[] | select((.spec.values.sso // {}) | (.enabled == true) or ((.sovereignFqdn // "") != ""))')" \
+        | jq -c --arg p "${APP_REG_RELEASE_NAMESPACES}" '($p | split(" ")) as $platform
+            | [.items[] | select((.spec.values.sso // {}) | (.enabled == true) or ((.sovereignFqdn // "") != ""))]
+            | sort_by(if .metadata.namespace as $n | any($platform[]; . == $n) then 0 else 1 end) | .[]')" \
         || { sweep_ok=0; hrs_json=""; warn "tick: listing the HelmReleases failed; no ExternalSecret is swept this tick"; }
+      # The client ids of the platform's releases: no Organization takes them.
+      # A failed listing keeps the ids of the last one that succeeded.
+      if [ "${sweep_ok}" = 1 ]; then
+        APP_REG_RELEASE_CIDS="$(printf '%s' "${hrs_json}" | jq -rs --arg p "${APP_REG_RELEASE_NAMESPACES}" '
+          ($p | split(" ")) as $platform
+          | [.[] | select(.metadata.namespace as $n | any($platform[]; . == $n))
+             | .metadata.name | sub("^bp-"; "")] | join(" ")')"
+      fi
       discovered=$(printf '%s' "${hrs_json}" | grep -c . || true)
       log "tick: discovered ${discovered} sso-capable HR(s)"
       # Every listed client id is kept, also those the tick budget defers.

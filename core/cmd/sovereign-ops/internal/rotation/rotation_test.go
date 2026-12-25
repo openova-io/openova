@@ -3,6 +3,7 @@ package rotation
 import (
 	"context"
 	"errors"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -144,6 +145,25 @@ func TestPropagateWaitsForEveryConsumer(t *testing.T) {
 		_, err := Wait(context.Background(), bad, fp, clock, time.Second, 3*time.Second)
 		if err == nil || !strings.Contains(err.Error(), "forbidden") {
 			t.Fatalf("error = %v", err)
+		}
+	})
+	t.Run("a context that ends first still names the lagging consumer", func(t *testing.T) {
+		api = oldKey
+		ctx, cancel := context.WithCancel(context.Background())
+		clock := &fakeClock{now: time.Unix(0, 0), tick: func(int) { cancel() }}
+		_, err := Wait(ctx, consumers, fp, clock, 10*time.Second, time.Hour)
+		if !errors.Is(err, context.Canceled) || !strings.Contains(err.Error(), "1 of 3 consumers do not carry the new key: file /creds/key of catalyst-api (holds another key)") {
+			t.Fatalf("error = %v", err)
+		}
+	})
+	t.Run("a consumer that reports a refusal ends the wait at once", func(t *testing.T) {
+		clock := &fakeClock{now: time.Unix(0, 0)}
+		refused := []Consumer{SyncedSecret{Namespace: "ns", Secret: "s", Key: "k", Read: func(context.Context) (string, error) {
+			return "", fmt.Errorf("%w: the driver says HTTP 401", ErrRefused)
+		}}}
+		_, err := Wait(context.Background(), refused, fp, clock, time.Second, time.Hour)
+		if !errors.Is(err, ErrRefused) || clock.sleeps != 0 || !strings.Contains(err.Error(), "Secret ns/s key k: ") {
+			t.Fatalf("error = %v after %d sleeps", err, clock.sleeps)
 		}
 	})
 	t.Run("no consumer is a failure", func(t *testing.T) {

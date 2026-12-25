@@ -37,6 +37,28 @@ on:
       - 'tests/hermetic/mesh/**'
       - 'scripts/local-pack.sh'
       - '.github/workflows/test-mesh-hermetic.yaml'
+      - 'clusters/_template/bootstrap-kit/01-cilium.yaml'
+      - 'clusters/_template/providers/local/kit/**'
+      - 'clusters/_template/root/**'
+      - 'core/cmd/sovereign-ops/**'
+      - 'core/services/shared/**'
+      - 'infra/providers/_contract/fixtures/**'
+      - 'infra/providers/_shared/**'
+      - 'infra/providers/local/**'
+      - 'keys/**'
+      - 'platform/cluster-classes/**'
+      - 'platform/kyverno-policies/chart/**'
+      - 'platform/postgres/chart/**'
+      - 'products/catalyst/bootstrap/api/Containerfile'
+      - 'products/catalyst/bootstrap/api/go.mod'
+      - 'products/catalyst/bootstrap/api/opentofu/docker-credential-catalyst-ghcr'
+      - 'products/catalyst/bootstrap/api/opentofu/tofurc'
+      - 'scripts/helm-dep.sh'
+      - 'tests/acceptance/sovereign/**'
+      - 'tests/hermetic/handover/fixtures/kit/**'
+      - 'tests/hermetic/lib/kit-registry.sh'
+      - 'tools/guards/cmd/release-cut/**'
+      - 'tools/guards/go.mod'
   push:
     branches: [main]
     paths:
@@ -100,12 +122,22 @@ jobs:
           set -euo pipefail
           d="$RUNNER_TEMP/kit-tools"
           mkdir -p "$d"
-          wget -qO "$d/cosign" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64
-          echo "8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b  $d/cosign" | sha256sum -c -
-          wget -qO "$d/oras.tgz" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz
-          echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
-          tar -xzf "$d/oras.tgz" -C "$d" oras
-          sudo install -m 0755 "$d/cosign" "$d/oras" /usr/local/bin/
+          # This job runs on the machine itself, beside workflows that start these programs: none
+          # is written in place ("Text file busy"), each is renamed into place, and only when
+          # the machine does not have its version.
+          if ! cosign version 2> /dev/null | grep -E '^GitVersion:[[:space:]]+v2\.4\.1$' > /dev/null; then
+            wget -qO "$d/cosign" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64
+            echo "8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b  $d/cosign" | sha256sum -c -
+            sudo install -m 0755 "$d/cosign" "/usr/local/bin/.cosign.$$"
+            sudo mv -f "/usr/local/bin/.cosign.$$" /usr/local/bin/cosign
+          fi
+          if ! oras version 2> /dev/null | grep -E '^Version:[[:space:]]+1\.2\.2$' > /dev/null; then
+            wget -qO "$d/oras.tgz" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz
+            echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
+            tar -xzf "$d/oras.tgz" -C "$d" oras
+            sudo install -m 0755 "$d/oras" "/usr/local/bin/.oras.$$"
+            sudo mv -f "/usr/local/bin/.oras.$$" /usr/local/bin/oras
+          fi
           cosign version | grep -F v2.4.1
           oras version | grep -F 1.2.2
 
@@ -124,6 +156,22 @@ jobs:
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
           version: v3.18.4
+
+      # FND-143 (C1, C4): between two cuts main's image pins name images older than main's
+      # code; the newer pins wait on release/pending and the cut releases with them. The Cilium
+      # chart of the tree runs one of those images (corazaFilter.placer), so Up packages it with
+      # the pending pin, as conformance-local.yaml does. The files the command prints are not
+      # added to --changed: this test takes only Cilium and Gateway API from the tree.
+      - name: Pending image pins (FND-143 C4)
+        run: |
+          set -euo pipefail
+          # The job checks out the head of a pull request: a head older than the command keeps its own pins.
+          if [ ! -f tools/guards/cmd/release-cut/pending.go ]; then
+            echo "::notice title=test-mesh-hermetic::This head predates release-cut pending-pins: the charts of the tree keep the image pins of this head. Bring the branch up to main for the pins the next cut releases."
+            exit 0
+          fi
+          (cd tools/guards && go build -o "$RUNNER_TEMP/release-cut" ./cmd/release-cut)
+          "$RUNNER_TEMP/release-cut" pending-pins -repo "$GITHUB_WORKSPACE"
 
       # The releases bp-cilium and bp-gateway-api come from the tree at the commit (--changed), so the
       # cases run the Cilium of this change; case D moves the first region back to the published chart.

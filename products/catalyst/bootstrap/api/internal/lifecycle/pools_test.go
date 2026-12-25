@@ -47,7 +47,10 @@ type plCase struct {
 	git     bool
 }
 
-var plHuawei = plCase{pack: "huawei", primary: "alpha", git: true}
+var (
+	plHuawei = plCase{pack: "huawei", primary: "alpha", git: true}
+	plAws    = plCase{pack: "aws", primary: "alpha", git: true}
+)
 
 func plServe(t *testing.T, g gitwrite.Writer, c plCase, claims *auth.Claims, method, target, body string) *httptest.ResponseRecorder {
 	t.Helper()
@@ -98,7 +101,7 @@ func plError(t *testing.T, rec *httptest.ResponseRecorder) (string, string) {
 // The rendered pool is the template of each pack with its placeholders
 // filled, plus the label and the annotation the template asks the writer to add.
 func TestPoolRenderIsThePackTemplate(t *testing.T) {
-	for _, pack := range []string{"huawei", "local"} {
+	for _, pack := range []string{"aws", "huawei", "local"} {
 		raw, err := os.ReadFile(filepath.Clean(plRepoRoot + "infra/providers/" + pack + "/workspaces/nodepool.yaml"))
 		if err != nil {
 			t.Fatalf("%s: %v", pack, err)
@@ -125,9 +128,25 @@ func TestPoolRenderIsThePackTemplate(t *testing.T) {
 	}
 }
 
+// Each cloud pack adds a pool with a flavor of its own cloud.
 func TestPoolAddCommitsTheFile(t *testing.T) {
+	for _, pc := range []struct {
+		c      plCase
+		flavor string
+	}{
+		{plHuawei, "m7n.xlarge.8"},
+		{plAws, "m7i.xlarge"},
+		{plAws, "m7i-flex.large"},
+	} {
+		t.Run(pc.c.pack+"/"+pc.flavor, func(t *testing.T) {
+			plAddCommitsTheFile(t, pc.c, pc.flavor)
+		})
+	}
+}
+
+func plAddCommitsTheFile(t *testing.T, pc plCase, flavor string) {
 	w := plWriter(t)
-	rec := plPut(t, w, "alpha", "gpu", `{"replicas":2,"flavor":"m7n.xlarge.8"}`)
+	rec := plServe(t, w, pc, kkOwner, http.MethodPut, "/api/v1/sovereign/pools/alpha/gpu", `{"replicas":2,"flavor":"`+flavor+`"}`)
 	if rec.Code != http.StatusAccepted {
 		t.Fatalf("status %d, body %s", rec.Code, rec.Body)
 	}
@@ -155,7 +174,7 @@ func TestPoolAddCommitsTheFile(t *testing.T) {
 	doc := plRead(t, w, plPath("alpha", "gpu"))
 	meta := doc["metadata"].(map[string]interface{})
 	spec := doc["spec"].(map[string]interface{})
-	if meta["name"] != "gpu" || meta["namespace"] != "catalyst-infra" || spec["flavor"] != "m7n.xlarge.8" || spec["zone"] != "" || spec["replicas"] != float64(2) {
+	if meta["name"] != "gpu" || meta["namespace"] != "catalyst-infra" || spec["flavor"] != flavor || spec["zone"] != "" || spec["replicas"] != float64(2) {
 		t.Fatalf("document %v", doc)
 	}
 	if meta["labels"].(map[string]interface{})["app.kubernetes.io/managed-by"] != "flux" {
@@ -235,6 +254,8 @@ func TestPoolRefusals(t *testing.T) {
 		{"count over the huawei limit", plHuawei, kkOwner, "alpha/gpu", `{"replicas":101,"flavor":"m7n.xlarge.8"}`, 400, "bad-replicas", "replicas"},
 		{"count over the local limit", local, kkOwner, "alpha/gpu", `{"replicas":17,"flavor":"small"}`, 400, "bad-replicas", "replicas"},
 		{"huawei flavor without a dot", plHuawei, kkOwner, "alpha/gpu", `{"replicas":1,"flavor":"m7n"}`, 400, "bad-flavor", "flavor"},
+		{"aws flavor of the second cloud", plAws, kkOwner, "alpha/gpu", `{"replicas":1,"flavor":"m7n.xlarge.8"}`, 400, "bad-flavor", "flavor"},
+		{"count over the aws limit", plAws, kkOwner, "alpha/gpu", `{"replicas":101,"flavor":"m7i.xlarge"}`, 400, "bad-replicas", "replicas"},
 		{"local flavor not listed", local, kkOwner, "alpha/gpu", `{"replicas":1,"flavor":"large"}`, 400, "bad-flavor", "flavor"},
 		{"new pool without a flavor", plHuawei, kkOwner, "alpha/gpu", `{"replicas":1}`, 400, "bad-flavor", "flavor"},
 		{"bad zone", plHuawei, kkOwner, "alpha/gpu", `{"replicas":1,"flavor":"m7n.xlarge.8","zone":"-az"}`, 400, "bad-zone", "zone"},

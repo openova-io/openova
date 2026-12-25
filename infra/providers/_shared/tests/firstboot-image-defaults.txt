@@ -1,0 +1,21 @@
+# The keys the machine image's defaults file of the first boot provides
+# (/etc/node-content/firstboot-defaults.json): the parent's constants. A
+# values file may leave them out; the program reads them from the image, and
+# its check of the required fields counts a key the defaults file holds as
+# present.
+#
+# Source: the values contract of the first-boot program, section 1a (six keys
+# since its second step of 2026-12-21), and the program's pull requests 11240
+# (branch fix/the-parents-constants-come-from-the-image) and
+# fix/the-program-owns-the-last-product-named-pieces
+# (core/cmd/sovereign-ops/internal/firstboot/defaults.go, the keys it allows).
+# A nested key is written <object>.<key>.
+#
+# Read by infra/providers/_shared/tests/render.tf and by
+# tools/guards/cmd/first-boot-size. One key per line.
+catalyst_api_url
+registry_pull_user
+variables.ORIGIN_REGISTRY_HOST
+variables.GITOPS_REPO_URL
+variables.REGISTRY_PATH_CHARTS
+variables.REGISTRY_PATH_RELEASE

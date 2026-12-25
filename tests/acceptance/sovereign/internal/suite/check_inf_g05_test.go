@@ -1,15 +1,20 @@
 package suite
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/api"
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
@@ -18,20 +23,86 @@ import (
 // controller that ends a facts run after `reads` readings of it. The facts run
 // enrolls vm-1, so the trigger machine-created of the chart's policy
 // virtual-machines starts a scan run of vm-1, which ends after `reads` readings of
-// the list of runs. fault names what is wrong; "" is a platform that reaches every
-// virtual machine with a certificate of the run.
+// the list of runs. The check's policy goes through the console's intent route,
+// which commits it to the fleet repository; Flux applies the commit in each
+// region two readings after it. The intent lock is at deny: a direct write of a
+// ScanPolicy is refused. fault names what is wrong; "" is a platform that
+// reaches every virtual machine with a certificate of the run.
 type certWorld struct {
-	t     *testing.T
-	clock time.Time
-	fault string
-	reads int
-	name  string         // the name of the policy the check creates, and of its facts run
-	read  map[string]int // region -> readings of its facts run
-	scans map[string]int // region -> readings of its scan run
-	lists map[string]int // region -> readings of the list of runs
-	calls []string       // the writes, in order
+	mu      sync.Mutex
+	t       *testing.T
+	clock   time.Time
+	fault   string
+	reads   int
+	name    string          // the name of the policy the check commits, and of its facts run
+	read    map[string]int  // region -> readings of its facts run
+	scans   map[string]int  // region -> readings of its scan run
+	lists   map[string]int  // region -> readings of the list of runs
+	calls   []string        // the writes, in order
+	spec    map[string]any  // the body of the policy's PUT
+	git     bool            // the fleet repository holds the policy
+	applied map[string]bool // region -> Flux applied the policy
+	since   map[string]int  // region -> readings since the last commit
 	// enrolled is when vm-1 became Enrolled: the first reading after its facts run
 	enrolled string
+}
+
+// holds says whether a reading of the region shows the policy: Flux applies the
+// last commit at the third reading after it, in every region but region-b when
+// its Flux applies no commit ("never applied") or no removal ("never pruned").
+func (w *certWorld) holds(region string) bool {
+	w.since[region]++
+	stuck := region == "region-b" && (w.fault == "never applied" && w.git || w.fault == "never pruned" && !w.git)
+	if w.since[region] > 2 && !stuck {
+		w.applied[region] = w.git
+	}
+	return w.applied[region]
+}
+
+// console answers the intent route of the ScanPolicy as catalyst-api does: a
+// PUT commits the spec, a DELETE removes it, 404 not-found when the fleet
+// repository does not hold it.
+func (w *certWorld) console(rw http.ResponseWriter, r *http.Request) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	answer := func(status int, v obj) {
+		rw.Header().Set("Content-Type", "application/json")
+		rw.WriteHeader(status)
+		_ = json.NewEncoder(rw).Encode(v)
+	}
+	name, ok := strings.CutPrefix(r.URL.Path, "/api/v1/sovereign/machine-ops/scanpolicies/catalyst-infra/")
+	if !ok || !strings.HasPrefix(name, "inf-g05-") {
+		w.t.Errorf("the check called %s %s", r.Method, r.URL.Path)
+		answer(http.StatusNotFound, obj{"error": "unknown-kind"})
+		return
+	}
+	w.name = name
+	w.calls = append(w.calls, r.Method+" scanpolicies")
+	switch {
+	case r.Method == http.MethodPut:
+		if err := json.NewDecoder(r.Body).Decode(&w.spec); err != nil {
+			answer(http.StatusBadRequest, obj{"error": "bad-request"})
+			return
+		}
+		if w.fault == "commit refused" {
+			answer(http.StatusUnprocessableEntity, obj{"error": "schema-invalid"})
+			return
+		}
+	case r.Method != http.MethodDelete:
+		answer(http.StatusMethodNotAllowed, obj{"error": "method"})
+		return
+	case !w.git:
+		answer(http.StatusNotFound, obj{"error": "not-found"})
+		return
+	case w.fault == "removal fails":
+		answer(http.StatusInternalServerError, obj{"error": "git-push-failed"})
+		return
+	}
+	w.git = r.Method == http.MethodPut
+	for _, region := range []string{"region-a", "region-b"} {
+		w.since[region] = 0
+	}
+	answer(http.StatusAccepted, obj{"changeId": "change-" + r.Method, "state": "committed"})
 }
 
 // certRun is a MachineRun of the fake cluster.
@@ -44,37 +115,50 @@ func certRun(name, kind, policy, reason, phase string, targets ...string) obj {
 }
 
 func (w *certWorld) kubectl(r kube.Region, _ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
 	joined := strings.Join(args, " ")
 	final := w.read[r.ID] > w.reads
 	switch {
+	case args[0] == "create" || args[0] == "delete":
+		var o struct{ Kind string }
+		if stdin != nil {
+			body, _ := io.ReadAll(stdin)
+			_ = json.Unmarshal(body, &o)
+			stdin = bytes.NewReader(body)
+		}
+		if args[1] == "scanpolicies.machines.openova.io" || o.Kind == "ScanPolicy" {
+			w.calls = append(w.calls, "refused "+args[0]+" ScanPolicy "+r.ID)
+			return nil, intentLocked("ScanPolicy")
+		}
+	}
+	switch {
+	case w.name != "" && joined == "get scanpolicies.machines.openova.io "+w.name+" -n catalyst-infra --ignore-not-found -o name":
+		if w.holds(r.ID) {
+			return []byte("scanpolicy.machines.openova.io/" + w.name + "\n"), nil
+		}
+		return nil, nil
 	case args[0] == "create":
 		var m struct {
 			Kind     string
 			Metadata struct{ Namespace, Name string }
 			Spec     struct {
-				Kind                 string
-				PolicyRef            struct{ Kind, Name string }
-				MachineSelector      struct{ MatchLabels map[string]string }
-				Profiles             []string
-				HardeningBaselineRef struct{ Name string }
-				Triggers             []string
-				Targets              []string
+				Kind      string
+				PolicyRef struct{ Kind, Name string }
+				Targets   []string
 			}
 		}
 		body, _ := io.ReadAll(stdin)
 		err := json.Unmarshal(body, &m)
-		if m.Kind == "ScanPolicy" && w.name == "" {
-			w.name = m.Metadata.Name // the policy first: the runs name it
-		}
-		if err != nil || m.Metadata.Namespace != "catalyst-infra" || !strings.HasPrefix(m.Metadata.Name, "inf-g05-") ||
-			(m.Kind == "MachineRun" && (m.Spec.PolicyRef != (struct{ Kind, Name string }{"ScanPolicy", w.name}) ||
-				(m.Spec.Kind != "facts" || m.Metadata.Name != w.name || m.Spec.Targets != nil) &&
-					(m.Spec.Kind != "scan" || m.Metadata.Name != w.name+"-scan" || m.Spec.Targets != nil) &&
-					(m.Spec.Kind != "enrol" || m.Metadata.Name != w.name+"-enrol" || strings.Join(m.Spec.Targets, ",") != "catalyst-infra/vm-1"))) ||
-			(m.Kind == "ScanPolicy" && (m.Metadata.Name != w.name || m.Spec.MachineSelector.MatchLabels["machines.openova.io/class"] != "virtual-machine" ||
-				strings.Join(m.Spec.Profiles, ",") != "inventory,hardening,vulnerability" || m.Spec.HardeningBaselineRef.Name != "virtual-machines" ||
-				m.Spec.Triggers == nil || len(m.Spec.Triggers) != 0)) {
+		if err != nil || m.Kind != "MachineRun" || m.Metadata.Namespace != "catalyst-infra" || !strings.HasPrefix(m.Metadata.Name, "inf-g05-") ||
+			m.Spec.PolicyRef != (struct{ Kind, Name string }{"ScanPolicy", w.name}) ||
+			(m.Spec.Kind != "facts" || m.Metadata.Name != w.name || m.Spec.Targets != nil) &&
+				(m.Spec.Kind != "scan" || m.Metadata.Name != w.name+"-scan" || m.Spec.Targets != nil) &&
+				(m.Spec.Kind != "enrol" || m.Metadata.Name != w.name+"-enrol" || strings.Join(m.Spec.Targets, ",") != "catalyst-infra/vm-1") {
 			w.t.Errorf("the check created %s", body)
+		}
+		if !w.applied["region-a"] || !w.applied["region-b"] {
+			w.t.Errorf("the check created the run in %s before Flux applied its policy in every region (%v)", r.ID, w.applied)
 		}
 		if m.Kind == "MachineRun" && m.Spec.Kind == "scan" && w.fault != "enrolled before" && w.lists[r.ID] <= w.reads {
 			w.t.Errorf("the check created the scan run in %s while another scan of vm-1 still ran", r.ID)
@@ -269,11 +353,12 @@ func (w *certWorld) kubectl(r kube.Region, _ context.Context, stdin io.Reader, a
 
 func TestPerRunCertificateCheck(t *testing.T) {
 	for name, tc := range map[string]struct {
-		fault   string
-		fails   string // a part of the reason; "" when the check passes
-		created int    // the regions the check sends a create to, and must send the deletes to
-		scans   int    // the regions the check creates the scan run in
-		enrols  int    // the regions the check creates the enrol run in
+		fault     string
+		fails     string // a part of the reason; "" when the check passes
+		created   int    // the regions the check sends a run's create to, and must send the deletes to
+		scans     int    // the regions the check creates the scan run in
+		enrols    int    // the regions the check creates the enrol run in
+		committed bool   // the check commits the policy and removes it although it creates no run
 	}{
 		"every virtual machine is reached with a certificate of the run": {created: 2, scans: 2, enrols: 2},
 		"an enrolled machine is enrolled again":                          {fault: "enrol accepted", created: 2, scans: 2, enrols: 2, fails: "-enrol ended Succeeded"},
@@ -310,22 +395,39 @@ func TestPerRunCertificateCheck(t *testing.T) {
 		"a policy without a list of triggers starts no run":              {fault: "no trigger run by default", created: 2, fails: "[region-a] the trigger machine-created of ScanPolicy catalyst-infra/virtual-machines has started no run for vm-1"},
 		"a run whose targets are not resolved is awaited":                {fault: "unresolved run", created: 2, scans: 2, enrols: 2},
 		"a machine enrolled before the check awaits no run":              {fault: "enrolled before", created: 2, scans: 2, enrols: 2},
+		"the console refuses the policy":                                 {fault: "commit refused", committed: true, fails: "PUT /api/v1/sovereign/machine-ops/scanpolicies/catalyst-infra/inf-g05-"},
+		"Flux never applies the policy in one region":                    {fault: "never applied", committed: true, fails: "after 11m0s Flux has not applied [region-b] ScanPolicy catalyst-infra/inf-g05-"},
+		"the removal of the policy fails":                                {fault: "removal fails", created: 2, scans: 2, enrols: 2, fails: "DELETE /api/v1/sovereign/machine-ops/scanpolicies/catalyst-infra/inf-g05-"},
+		"Flux never prunes the policy in one region":                     {fault: "never pruned", created: 2, scans: 2, enrols: 2, fails: "after 11m0s Flux has not pruned [region-b] ScanPolicy catalyst-infra/inf-g05-"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			w := &certWorld{t: t, clock: time.Date(2026, 12, 13, 10, 0, 0, 0, time.UTC), fault: tc.fault, reads: 3,
-				read: map[string]int{}, scans: map[string]int{}, lists: map[string]int{}}
-			c := infCertCheck{kubectl: w.kubectl, now: func() time.Time { return w.clock },
-				wait: func(_ context.Context, d time.Duration) error { w.clock = w.clock.Add(d); return nil }}
+				read: map[string]int{}, scans: map[string]int{}, lists: map[string]int{}, applied: map[string]bool{}, since: map[string]int{}}
+			clock := func() time.Time { w.mu.Lock(); defer w.mu.Unlock(); return w.clock }
+			c := infCertCheck{kubectl: w.kubectl, now: clock,
+				wait: func(_ context.Context, d time.Duration) error {
+					w.mu.Lock()
+					defer w.mu.Unlock()
+					w.clock = w.clock.Add(d)
+					return nil
+				}}
+			srv := httptest.NewServer(http.HandlerFunc(w.console))
+			t.Cleanup(srv.Close)
 			r := &runner{out: io.Discard, run: &Run{Mode: "run"}}
 			m := &Manifest{Checks: []ManifestCheck{entry(infCertID, StateExpectedFail)}}
-			r.runChecks(context.Background(), m, []Check{c}, &CheckContext{RunIn: RunInLocal, Regions: []kube.Region{{ID: "region-a"}, {ID: "region-b"}}}, true)
+			r.runChecks(context.Background(), m, []Check{c}, &CheckContext{RunIn: RunInLocal, API: api.New(srv.URL, "x.e30.y"),
+				Regions: []kube.Region{{ID: "region-a"}, {ID: "region-b"}}}, true)
 			res := r.run.Checks[0]
 			if (res.Status == Pass) != (tc.fails == "") || !strings.Contains(res.Reason, tc.fails) {
 				t.Errorf("the check is %s (%s), want the reason %q", res.Status, res.Reason, tc.fails)
 			}
+			committed := tc.created > 0 || tc.committed
 			want := []string{}
+			if committed {
+				want = append(want, "PUT scanpolicies")
+			}
 			for _, region := range []string{"region-a", "region-b"}[:tc.created] {
-				want = append(want, "create ScanPolicy "+region, "create MachineRun "+region)
+				want = append(want, "create MachineRun "+region)
 			}
 			for _, region := range []string{"region-a", "region-b"}[:tc.scans] {
 				want = append(want, "create MachineRun "+region)
@@ -334,10 +436,22 @@ func TestPerRunCertificateCheck(t *testing.T) {
 				want = append(want, "create MachineRun "+region)
 			}
 			for _, region := range []string{"region-a", "region-b"}[:tc.created] {
-				want = append(want, "delete machineruns.machines.openova.io "+region, "delete scanpolicies.machines.openova.io "+region)
+				want = append(want, "delete machineruns.machines.openova.io "+region)
+			}
+			if committed {
+				want = append(want, "DELETE scanpolicies")
 			}
 			if strings.Join(w.calls, ", ") != strings.Join(want, ", ") {
 				t.Errorf("the writes are %v, want %v", w.calls, want)
+			}
+			if committed && (fmt.Sprint(w.spec) != "map[hardeningBaselineRef:map[name:virtual-machines] machineSelector:map[matchLabels:map[machines.openova.io/class:virtual-machine]] "+
+				"profiles:[inventory hardening vulnerability] triggers:[]]") {
+				t.Errorf("the policy's spec is %v", w.spec)
+			}
+			// only a removal that fails, or a region whose Flux prunes nothing, keeps the policy
+			kept := tc.fault == "removal fails"
+			if w.git != kept || w.applied["region-a"] != kept || w.applied["region-b"] != (kept || tc.fault == "never pruned") {
+				t.Errorf("after the check the fleet repository holds the policy %v and the regions %v", w.git, w.applied)
 			}
 		})
 	}

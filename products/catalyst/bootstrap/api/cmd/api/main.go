@@ -102,7 +102,7 @@ func main() {
 	//       endpoint — an address alone is sufficient. On-Sovereign
 	//       Pods set just CATALYST_OPENBAO_ADDR (bp-catalyst-platform
 	//       api.openbaoAddr); without it the shim silently degraded to
-	//       the one-click deep-link on every Sovereign (hw130 measured).
+	//       the one-click deep-link on every Sovereign (measured live).
 	//   (b) the handover-archive receiver (ReceiveTofuArchive) seals to
 	//       KV-v2 and additionally requires CATALYST_OPENBAO_TOKEN; it
 	//       still returns 503 ("not handover target") when the token is
@@ -195,7 +195,7 @@ func main() {
 		// place — handoverjwt.DefaultIssuer() — which reads
 		// CATALYST_HANDOVER_JWT_ISSUER and falls back to the Catalyst-Zero
 		// origin only when unset. Passing the resolved value (rather than a
-		// second hardcoded "https://console.openova.io" here) keeps the
+		// second hardcoded mothership console URL here) keeps the
 		// per-Sovereign override seam honoured and avoids a drift-prone
 		// duplicate tether literal. Empty env → DefaultIssuer() → mothership
 		// origin (Catalyst-Zero byte-unchanged).
@@ -556,7 +556,7 @@ func main() {
 
 	// #5352 — pprof diagnostics, gated behind CATALYST_PPROF_ENABLED (default off).
 	// catalyst-api OOMs periodically on some Sovereigns (RSS grows to the 4Gi
-	// limit → OOMKilled, observed 28× on hw288). pprof isn't exposed, so the
+	// limit → OOMKilled, observed 28× on one Sovereign). pprof isn't exposed, so the
 	// unbounded allocation can't be located. Enable this flag TRANSIENTLY
 	// (kubectl set env / values override) to capture `go tool pprof .../debug/pprof/heap`,
 	// find the growth (k8scache Indexer / SSE fanout buffers / deployment cache),
@@ -660,10 +660,8 @@ func main() {
 				OTECHFQDN:        os.Getenv("CATALYST_OTECH_FQDN"),
 				OTECHIngressIPv4: os.Getenv("CATALYST_OTECH_INGRESS_IPV4"),
 				// Multi-domain Sovereign pool (epic #825 / MD-3 #828).
-				// Sourced from CATALYST_ORG_POOL_DOMAINS env (stub) until
-				// MD-1 (#826) lands the Deployment.ParentDomains[] field
-				// — at which point this wiring switches to read from the
-				// deployment record. The data shape is forward-compatible.
+				// Sourced from CATALYST_ORG_POOL_DOMAINS; empty falls to the
+				// deployment record (poolDomainsForOrgCreate).
 				ParentDomains: handler.LoadOrganizationParentDomainsFromEnv(),
 				MaxRetryCount: 5,
 			}
@@ -708,7 +706,7 @@ func main() {
 	// one file — so a 2-region Sovereign that had not run the operator-gated
 	// self-sovereignty cutover held no credential for its own peer region, and
 	// every per-Org console host answered only the share of the shared EIP's
-	// round-robin that landed in region A. Measured on hw293: the Secret
+	// round-robin that landed in region A. Measured on a test Sovereign: the Secret
 	// NotFound in both regions, region B carrying zero per-Org listeners
 	// against five pairs in region A. Same shape as #6015 one layer down, and
 	// the same remedy: give the step its own level-triggered owner instead of
@@ -749,7 +747,7 @@ func main() {
 	resumeAfterRestart(ctx, h)
 
 	// #5642 — always-on, loopback-ONLY pprof. catalyst-api OOMKills on a
-	// ~60-minute metronome on hw292 and the retaining allocation cannot be
+	// ~60-minute metronome on one Sovereign and the retaining allocation cannot be
 	// named without a heap profile of the LEAKING process. The pre-existing
 	// CATALYST_PPROF_ENABLED flag above cannot supply one: it is read at
 	// process start, so turning it on rolls the Pod and destroys the heap
@@ -786,7 +784,7 @@ func main() {
 	signal.Notify(sigCh, syscall.SIGINT, syscall.SIGTERM)
 	go func() {
 		defer close(drained)
-		drainOnSignal(sigCh, srv, h, defaultDrainBudget, log)
+		drainOnSignal(sigCh, srv, h, &h.Provisioning, defaultDrainBudget, log)
 	}()
 
 	log.Info("catalyst api listening", "port", port)
@@ -856,7 +854,7 @@ const (
 // catalyst-handover-jwt-public Secret that carries the full SET of RS256 public
 // keys able to sign a bearer on this Sovereign, as an RFC 7517 JWKS.
 //
-// Why a set exists at all (#5175, UAT rows 212/213 on hw293):
+// Why a set exists at all (#5175, UAT rows 212/213):
 //
 //	`public.jwk` holds exactly ONE key, and decidePubkeyPublish below
 //	guarantees at most one signer's key ever occupies it on a Sovereign — the

@@ -4,7 +4,7 @@ name: check — fresh-prov image registry (#5281)
 # a registry the node has no working Harbor pull-through for, for EVERY future
 # PR.
 #
-# #5281 (hw279 dep 059126bb, 2026-07-20): crossplane's core image inherited the
+# #5281 (dep 059126bb, 2026-07-20): crossplane's core image inherited the
 # upstream subchart default `xpkg.upbound.io/crossplane/crossplane`. The
 # fresh-prov node registry mirror rewrites xpkg.upbound.io -> proxy-xpkg, a
 # Harbor project that does NOT exist on the mothership, so the pull fell back to
@@ -55,6 +55,8 @@ on:
       - 'tests/fixtures/variables/**'
       - 'infra/providers/huawei/main.tf'
       - '.github/workflows/check-freshprov-image-registry.yaml'
+      - 'clusters/_template/**'
+      - 'tools/guards/**'
   workflow_dispatch:
 
 permissions:
@@ -137,17 +139,24 @@ jobs:
           helm repo update >/dev/null 2>&1
           exit 0
 
-      - name: The list of a fresh install holds the images the 20 November candidate lacked
+      - name: The list of a fresh install holds the images only the kit switches on
         # rc/20261120T073828Z-11731a9 pinned continuum-controller (switched on
         # only by a kit variable: CONTINUUM_ENABLED is false in today.env and
         # true in two-region-secondary.env) and sovereign-ops (the raw Job of
         # slot 12b, its tag only a Kustomization `images: newTag`); the list
         # of the day had neither, and the origin lacked both. This fails on a
         # list builder that renders only today.env or skips the raw manifests.
+        # The storefront's eleven images are switched on only by a values
+        # document of the kit (ConfigMap catalyst-platform-defaults, slot 13,
+        # read through the release's valuesFrom); a builder that skips such a
+        # document lists none of them, and no gate and no warm-up sees them.
         run: |
           set -euo pipefail
           bash scripts/check-mothership-proxy-image-path.sh --list-only --first-party > "$RUNNER_TEMP/first-party.txt"
-          for repo in continuum-controller sovereign-ops; do
+          for repo in continuum-controller sovereign-ops \
+            admin console marketplace \
+            services-auth services-billing services-catalog services-domain \
+            services-gateway services-notification services-provisioning services-tenant; do
             grep -qE "^ghcr\.io/openova-io/openova/${repo}:[^[:space:]]+$" "$RUNNER_TEMP/first-party.txt" \
               || { echo "::error title=image list::ghcr.io/openova-io/openova/${repo} is not in the first-party list of a fresh install"; exit 1; }
             grep -E "^ghcr\.io/openova-io/openova/${repo}:" "$RUNNER_TEMP/first-party.txt"

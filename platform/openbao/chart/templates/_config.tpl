@@ -723,6 +723,14 @@ path "identity/oidc/token/openbao-pki" {
   capabilities = ["read"]
 }
 {{ end -}}
+{{- if or .boot.pki .boot.remote -}}
+path "pki/issuers/import/cert" {
+  capabilities = ["create", "update"]
+}
+path "pki/issuer/+" {
+  capabilities = ["read", "update"]
+}
+{{ end -}}
 {{- if .boot.ssh -}}
 path "ssh/config/ca" {
   capabilities = ["create", "update", "read"]
@@ -1255,7 +1263,7 @@ policy, not renewable, at most 15 minutes. */ -}}
 {{- if $hr }}{{ $clients = append $clients "openbao-peer-sovereign-ops" }}{{ end -}}
 {{- if $boot.remote }}{{ $clients = append $clients "openbao-pki" }}{{ end -}}
 {{- if $transit }}{{ $clients = append $clients "openbao-peer-transit-keys" }}{{ end -}}
-{{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/config" "payload" (dict "issuer" (printf "http://%s:8200" (index $pt.hosts $self)))) -}}
+{{- $ops = append $ops (dict "kind" "write" "path" "identity/oidc/config" "payload" (dict "issuer" (include "openbao.listenerAddress" (dict "stage" (include "openbao.listenerStage" $) "host" (index $pt.hosts $self))))) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "identity/oidc/key/%s" $aud) "payload" (dict "algorithm" "RS256" "allowed_client_ids" $clients "rotation_period" "24h" "verification_ttl" "24h")) -}}
 {{- $ops = append $ops (dict "kind" "write" "path" (printf "identity/oidc/role/%s" $aud) "payload" (dict "key" $aud "client_id" $aud "ttl" ($cfg.tokenTTL | default "1h") "template" (dict "openova_region" $self | toJson))) -}}
 {{- /* SEC-200: one identity role per namespace; the token names the
@@ -1288,7 +1296,7 @@ and only policy pki-bootstrap reads it. */ -}}
 {{- $pkiDomain := (.Values.pki | default dict).domain | default "" | toString | trim -}}
 {{- $signer := and $pki.enabled $pki.primary (ne $pkiDomain "") -}}
 {{- range $pt.peers -}}
-{{- $issuer := printf "http://%s:8200/v1/identity/oidc" (index $pt.hosts .) -}}
+{{- $issuer := printf "%s/v1/identity/oidc" (include "openbao.listenerAddress" (dict "stage" (include "openbao.listenerStage" $) "host" (index $pt.hosts .))) -}}
 {{- $probe := printf "%s/.well-known/openid-configuration" $issuer -}}
 {{- $m := printf "jwt-peer-%s" . -}}
 {{- $ops = append $ops (dict "kind" "mount" "path" (printf "sys/auth/%s" $m) "probe" $probe "payload" (dict "type" "jwt" "description" "ADR-0015 peer-region ESO push (bp-openbao)")) -}}

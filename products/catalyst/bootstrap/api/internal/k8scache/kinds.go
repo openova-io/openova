@@ -72,7 +72,7 @@ type Kind struct {
 	// #5352 — registering an informer for a GVR the apiserver does
 	// NOT serve makes the client-go reflector hot-loop
 	// "Failed to watch … → retry" forever, leaking memory until
-	// catalyst-api OOMKills (62 restarts / 2.5d on hw288). The
+	// catalyst-api OOMKills (62 restarts / 2.5d on one Sovereign). The
 	// factory therefore gates Optional kinds behind a BOUNDED
 	// discovery probe in AddCluster: it registers the informer only
 	// when the apiserver actually serves the GVR, and skips it
@@ -177,6 +177,17 @@ const (
 	KindAccessSession = "accesssession"
 )
 
+// The registry names of the migration kinds of bp-vm-migration: the Sources,
+// Plans (MIG-152) and Migrations (MIG-153) pages of the console list them
+// through /k8s/<kind>.
+const (
+	KindSourceProvider = "sourceprovider"
+	KindNetworkMap     = "networkmap"
+	KindStorageMap     = "storagemap"
+	KindMigrationPlan  = "migrationplan"
+	KindMigration      = "migration"
+)
+
 // KindCustomResourceDefinition is the registry name of the definitions of the
 // custom kinds: a reader tells by it whether a region serves an optional kind
 // the cache does not hold.
@@ -269,7 +280,7 @@ var DefaultKinds = []Kind{
 	// "the storage.k8s.io/StorageClass GVR is not yet in the
 	// catalyst-api k8scache registry", while every Sovereign serves 2
 	// of them (evs-ssd default + seaweedfs-storage, both regions of
-	// hw292, verified live 2026-08-06). The GVR is core Kubernetes and
+	// one Sovereign, verified live 2026-08-06). The GVR is core Kubernetes and
 	// served on every cluster, so this is NOT Optional — no discovery
 	// probe needed. Read verbs for storage.k8s.io/storageclasses are
 	// ALREADY on the catalyst-api-cutover-driver ClusterRole
@@ -302,22 +313,6 @@ var DefaultKinds = []Kind{
 	// apiserver directly via EventsV1().Events(ns).List(FieldSelector,
 	// Limit). EventsPanel's empty-state bug (G89 #2636) is fixed in
 	// the events handler + UI, not by registering this kind here.
-
-	// Crossplane managed resources — provider-hcloud's K8s projection
-	// of cloud-side objects (ADR-0001 §5: cloud + K8s data are
-	// pre-married before reaching Catalyst).
-	//
-	// Optional: true (#5352) — the hcloud.crossplane.io provider is
-	// installed ONLY on the Hetzner mothership. On a Huawei-hosted
-	// Sovereign (hw288) these GVRs are not served, and an
-	// unconditionally-registered informer's reflector hot-loops
-	// "Failed to watch → retry" forever, leaking memory until
-	// catalyst-api OOMKills. The AddCluster discovery gate skips them
-	// where the provider is absent (see factory.go).
-	{Name: "server.hcloud", GVR: schema.GroupVersionResource{Group: "hcloud.crossplane.io", Version: "v1alpha1", Resource: "servers"}, Namespaced: false, Optional: true},
-	{Name: "loadbalancer.hcloud", GVR: schema.GroupVersionResource{Group: "hcloud.crossplane.io", Version: "v1alpha1", Resource: "loadbalancers"}, Namespaced: false, Optional: true},
-	{Name: "network.hcloud", GVR: schema.GroupVersionResource{Group: "hcloud.crossplane.io", Version: "v1alpha1", Resource: "networks"}, Namespaced: false, Optional: true},
-	{Name: "volume.hcloud", GVR: schema.GroupVersionResource{Group: "hcloud.crossplane.io", Version: "v1alpha1", Resource: "volumes"}, Namespaced: false, Optional: true},
 
 	// vCluster.io tenants.
 	{Name: "vcluster", GVR: schema.GroupVersionResource{Group: "vcluster.com", Version: "v1alpha1", Resource: "vclusters"}, Namespaced: true},
@@ -470,6 +465,20 @@ var DefaultKinds = []Kind{
 	// (spec.clientAddress), a pod name and its address (status.podIP), the
 	// times and the end reason; no secret material.
 	{Name: KindAccessSession, GVR: schema.GroupVersionResource{Group: "access.openova.io", Version: "v1alpha1", Resource: "accesssessions"}, Namespaced: true, Optional: true},
+	// MIG-152 — the sources, maps and plans of bp-vm-migration, read by the
+	// Sources and Plans pages of the console; the writes go through the intent
+	// routes of the migration area, never through the cache. Optional: a
+	// cluster without the Blueprint serves none of them. Not sensitive: a
+	// source names its login and its epoch, never the login itself.
+	{Name: KindSourceProvider, GVR: schema.GroupVersionResource{Group: "migration.openova.io", Version: "v1alpha1", Resource: "sourceproviders"}, Namespaced: true, Optional: true},
+	{Name: KindNetworkMap, GVR: schema.GroupVersionResource{Group: "migration.openova.io", Version: "v1alpha1", Resource: "networkmaps"}, Namespaced: true, Optional: true},
+	{Name: KindStorageMap, GVR: schema.GroupVersionResource{Group: "migration.openova.io", Version: "v1alpha1", Resource: "storagemaps"}, Namespaced: true, Optional: true},
+	{Name: KindMigrationPlan, GVR: schema.GroupVersionResource{Group: "migration.openova.io", Version: "v1alpha1", Resource: "migrationplans"}, Namespaced: true, Optional: true},
+	// MIG-153 — the migrations, read by the Migrations page and its page of
+	// one migration; the cutover, accept, rollback and cancel go through the
+	// intent routes of the migration area. Not sensitive: phases, counts,
+	// times, the reason of a rollback and who accepted.
+	{Name: KindMigration, GVR: schema.GroupVersionResource{Group: "migration.openova.io", Version: "v1alpha1", Resource: "migrations"}, Namespaced: true, Optional: true},
 
 	// TBD-V50 (#2125) — Kubernetes Events deliberately NOT registered.
 	//
@@ -642,7 +651,7 @@ var DefaultKinds = []Kind{
 	// endpointslice-based ClusterMesh mode being enabled). Where the
 	// version is absent an unconditionally-registered informer's
 	// reflector hot-loops "Failed to watch → retry", leaking memory
-	// (a #5352 contributor on hw288). The AddCluster discovery gate
+	// (a #5352 contributor on one Sovereign). The AddCluster discovery gate
 	// registers it only where the GVR is actually served.
 	{Name: "ciliumendpointslice", GVR: schema.GroupVersionResource{Group: "cilium.io", Version: "v2alpha1", Resource: "ciliumendpointslices"}, Namespaced: false, Optional: true},
 	// k8s.io NetworkPolicy (networking.k8s.io/v1) — vanilla NPs
@@ -703,7 +712,7 @@ var DefaultKinds = []Kind{
 	// helmwatch's declarative reconciler, which retries
 	// ExternalSecretGVR→ExternalSecretGVRBeta): #3987 showed that an informer
 	// on a version the cluster does not serve silently lists zero — the
-	// cloud list rendered "No externalsecret objects" on hw173 while v0.10.7
+	// cloud list rendered "No externalsecret objects" on one Sovereign while v0.10.7
 	// served only v1beta1, and #5352 showed that an informer on an unserved
 	// version hot-loops its watch retries until the pod is OOM-killed. So the
 	// kind is Optional: on a cluster still on 0.10.x (v1beta1 only) AddCluster
@@ -711,6 +720,12 @@ var DefaultKinds = []Kind{
 	// event of the roll to 0.16.2, which serves v1, starts it
 	// (startOptionalOnDefinition).
 	{Name: "externalsecret", GVR: schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1", Resource: "externalsecrets"}, Namespaced: true, Optional: true},
+	// External-Secrets PushSecret — writes a generated value to the secret
+	// store; the CR names a generator or a Secret and inlines no value. The
+	// secrets signals of the Clusters view read its age (CMP-154). v1alpha1 is
+	// the version the secrets library writes. Optional for the same reason as
+	// externalsecret: a cluster without the definition starts no informer.
+	{Name: "pushsecret", GVR: schema.GroupVersionResource{Group: "external-secrets.io", Version: "v1alpha1", Resource: "pushsecrets"}, Namespaced: true, Optional: true},
 	// CloudNativePG Cluster (CNPGClusterGVR). The registry Name is
 	// `cnpgcluster` (NOT `cluster`) deliberately: the cloud-side join
 	// already owns a "Cluster" concept, and the GVR's plural `clusters`

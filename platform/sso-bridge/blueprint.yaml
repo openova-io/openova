@@ -3,14 +3,14 @@ kind: Blueprint
 metadata:
   name: bp-sso-bridge
 spec:
-  version: 0.2.33
+  version: 0.2.36
   card:
     title: SSO Bridge
     summary: Catalyst SSO framework — watches every HelmRelease and auto-provisions Keycloak Clients + OpenBao client_secrets + ExternalSecrets for apps that declare sso.enabled. Mandatory infra. See SECURITY.md §6.3.
     icon: sso-bridge.svg
   visibility: unlisted              # mandatory infra
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-sso-bridge
 

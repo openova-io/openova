@@ -42,7 +42,7 @@ jobs:
     env:
       KIND_VERSION: v0.29.0
       KIND_NODE_IMAGE: kindest/node:v1.33.1
-      CLUSTER: eso-conformance
+      CLUSTER: eso-conformance-${{ github.run_id }}
     steps:
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
@@ -75,4 +75,7 @@ jobs:
 
       - name: Conformance (five behaviours)
         timeout-minutes: 15
+        # The script works only on its own kind context; the self-test above keeps the default.
+        env:
+          ESO_CONFORMANCE_CONTEXT: kind-${{ env.CLUSTER }}
         run: bash tests/e2e/eso-openbao-conformance.sh

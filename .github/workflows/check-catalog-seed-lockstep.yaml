@@ -60,6 +60,9 @@ on:
       - 'infra/providers/*/card-categories.yaml'
       - 'infra/providers/*/pack.yaml'
       - '.github/workflows/check-catalog-seed-lockstep.yaml'
+      - 'clusters/_template/**'
+      - 'products/catalyst/chart/**'
+      - 'scripts/lib/**'
   workflow_dispatch:
   # #5559 — publish-lag safety net, same cadence rationale as the #4409 cron on
   # test-bootstrap-kit.yaml. A seed pin can be merged minutes before

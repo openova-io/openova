@@ -1,15 +1,16 @@
 ANY /metrics InstrumentHandlerCounter.(closure) 1
 DELETE /api/v1/auth/session handler.(*Handler).HandleAuthLogout-fm 1
 DELETE /api/v1/deployments/{depId}/admin/user-access/{name} handler.(*Handler).DeleteUserAccess-fm 2
-DELETE /api/v1/deployments/{id} handler.(*Handler).DeleteDeployment-fm 3
-DELETE /api/v1/deployments/{id}/release-subdomain handler.(*Handler).ReleaseSubdomain-fm 3
+DELETE /api/v1/deployments/{id} handler.(*Handler).DeleteDeployment-fm 5
+DELETE /api/v1/deployments/{id}/release-subdomain handler.(*Handler).ReleaseSubdomain-fm 5
 DELETE /api/v1/internal/organizations/{id} orgintake.(*Route).HandleDelete-fm 1
 DELETE /api/v1/internal/organizations/{id}/applications/{product} orgintake.(*Route).HandleApplications-fm 1
+DELETE /api/v1/migration/{kind}/{name} migration.(*Route).Delete-fm 2
 DELETE /api/v1/org/applications/{name} Confine.(closure) 2
 DELETE /api/v1/org/billing/vouchers/revoke/{code} handler.(*Handler).HandleRevokeOrgBillingVoucher-fm 2
 DELETE /api/v1/org/commerce/{kind}/{id} handler.(*Handler).HandleOrgCommerceDelete-fm 2
 DELETE /api/v1/org/users/{uuid} handler.(*Handler).HandleDeleteOrgUser-fm 2
-DELETE /api/v1/organizations/{id} handler.(*Handler).HandleDeleteOrganization-fm 2
+DELETE /api/v1/organizations/{id} handler.(*Handler).HandleDeleteOrganization-fm 4
 DELETE /api/v1/organizations/{id}/model-keys/{name} modelkeys.(*Route).Delete-fm 2
 DELETE /api/v1/sovereign/infrastructure/base/window lifecycle.(*WindowRoute).Close-fm 2
 DELETE /api/v1/sovereign/machine-images/{name} routes.(*Images).Delete-fm 2
@@ -52,9 +53,9 @@ GET /api/v1/deployments/{depId}/reconcilers/{kind}/{ns}/{name}/logs handler.(*Ha
 GET /api/v1/deployments/{depId}/reconciliation handler.(*Handler).GetReconciliationDAG-fm 2
 GET /api/v1/deployments/{id} handler.(*Handler).GetDeployment-fm 2
 GET /api/v1/deployments/{id}/cloudinit-log handler.(*Handler).GetCloudInitLog-fm 2
-GET /api/v1/deployments/{id}/custody lifecycle.(*Custody).Report-fm 3
+GET /api/v1/deployments/{id}/custody lifecycle.(*Custody).Report-fm 5
 GET /api/v1/deployments/{id}/events handler.(*Handler).GetDeploymentEvents-fm 2
-GET /api/v1/deployments/{id}/kubeconfig handler.(*Handler).GetKubeconfig-fm 3
+GET /api/v1/deployments/{id}/kubeconfig handler.(*Handler).GetKubeconfig-fm 5
 GET /api/v1/deployments/{id}/logs handler.(*Handler).StreamLogs-fm 2
 GET /api/v1/fleet/applications handler.(*Handler).HandleFleetApplications-fm 2
 GET /api/v1/fleet/continuum handler.(*Handler).HandleFleetContinuum-fm 2
@@ -66,6 +67,7 @@ GET /api/v1/flows/{deploymentId}/snapshot handler.(*Handler).HandleFlowSnapshot-
 GET /api/v1/flows/{deploymentId}/stream handler.(*Handler).HandleFlowStream-fm 2
 GET /api/v1/handover/public-key handler.(*Handler).GetHandoverPublicKey-fm 2
 GET /api/v1/internal/organizations/{id}/stream orgstream.(*Route).HandleStream-fm 1
+GET /api/v1/migration/source-providers/{name}/machines migration.(*Route).SourceMachines-fm 2
 GET /api/v1/ops/incidents *opsproxy.Proxy 2
 GET /api/v1/ops/incidents/{id} *opsproxy.Proxy 2
 GET /api/v1/ops/judgements *opsproxy.Proxy 2
@@ -93,8 +95,8 @@ GET /api/v1/org/compliance/subjects/{cluster}/{namespace}/{kind}/{name} Deps.(cl
 GET /api/v1/org/compliance/vulnerabilities Deps.(closure) 2
 GET /api/v1/org/orders handler.(*Handler).HandleListOrgOrders-fm 2
 GET /api/v1/org/users handler.(*Handler).HandleListOrgUsers-fm 2
-GET /api/v1/organizations handler.(*Handler).HandleListOrganizations-fm 2
-GET /api/v1/organizations/{id} handler.(*Handler).HandleGetOrganization-fm 2
+GET /api/v1/organizations handler.(*Handler).HandleListOrganizations-fm 3
+GET /api/v1/organizations/{id} handler.(*Handler).HandleGetOrganization-fm 4
 GET /api/v1/providers providersapi.(*Routes).List-fm 2
 GET /api/v1/providers/{provider} providersapi.(*Routes).Profile-fm 2
 GET /api/v1/refs/organizations handler.(*Handler).HandleListRefOrganizations-fm 2
@@ -209,24 +211,31 @@ POST /api/v1/auth/test-session handler.(*Handler).HandleAuthTestSession-fm 1
 POST /api/v1/billing/purchase handler.(*Handler).HandleOrgBillingPurchase-fm 2
 POST /api/v1/credentials/object-storage/validate handler.(*Handler).ValidateObjectStorageCredentials-fm 1
 POST /api/v1/credentials/validate handler.(*Handler).ValidateCredentials-fm 1
-POST /api/v1/deployments handler.(*Handler).CreateDeployment-fm 3
+POST /api/v1/deployments handler.(*Handler).CreateDeployment-fm 5
 POST /api/v1/deployments/{depId}/admin/user-access handler.(*Handler).CreateUserAccess-fm 2
 POST /api/v1/deployments/{depId}/jobs/{jobId}/retry handler.(*Handler).RetryJob-fm 2
 POST /api/v1/deployments/{depId}/reconcilers/{kind}/{ns}/{name}/{action} handler.(*Handler).ReconcilerAction-fm 2
 POST /api/v1/deployments/{depId}/refresh-watch handler.(*Handler).RefreshWatch-fm 2
-POST /api/v1/deployments/{id}/mint-handover-token handler.(*Handler).MintHandoverToken-fm 3
-POST /api/v1/deployments/{id}/network-registry lifecycle.(*NetworkRegistry).Serve-fm 3
-POST /api/v1/deployments/{id}/phases/{phase}/retry handler.(*Handler).RetryPhase-fm 3
-POST /api/v1/deployments/{id}/republish-dns handler.(*Handler).HandleRepublishDNS-fm 3
-POST /api/v1/deployments/{id}/wipe handler.(*Handler).WipeDeployment-fm 3
-POST /api/v1/handover/finalise/{id} lifecycle.(*Custody).Finalise-fm 4
+POST /api/v1/deployments/{id}/mint-handover-token handler.(*Handler).MintHandoverToken-fm 5
+POST /api/v1/deployments/{id}/network-registry lifecycle.(*NetworkRegistry).Serve-fm 5
+POST /api/v1/deployments/{id}/phases/{phase}/retry handler.(*Handler).RetryPhase-fm 5
+POST /api/v1/deployments/{id}/republish-dns handler.(*Handler).HandleRepublishDNS-fm 5
+POST /api/v1/deployments/{id}/wipe handler.(*Handler).WipeDeployment-fm 5
+POST /api/v1/fleet/move-records lifecycle.(*RecordsMove).Export-fm 5
+POST /api/v1/handover/finalise/{id} lifecycle.(*Custody).Finalise-fm 6
 POST /api/v1/handover/tofu-archive handler.(*Handler).ReceiveTofuArchive-fm 1
 POST /api/v1/internal/agent-tokens agenttoken.(*Tokens).HandleIssue-fm 1
 POST /api/v1/internal/cutover/trigger handler.(*Handler).HandleCutoverInternalTrigger-fm 1
 POST /api/v1/internal/deployments/import handler.(*Handler).HandleDeploymentImport-fm 1
+POST /api/v1/internal/deployments/import-released lifecycle.(*RecordsMove).Import-fm 6
 POST /api/v1/internal/jobs/import handler.(*Handler).HandleJobsImport-fm 1
 POST /api/v1/internal/organizations orgintake.(*Route).HandleCreate-fm 1
 POST /api/v1/internal/organizations/{id}/applications orgintake.(*Route).HandleApplications-fm 1
+POST /api/v1/migration/migrations/{name}/accept migration.(*Route).Accept-fm 2
+POST /api/v1/migration/migrations/{name}/cancel migration.(*Route).Cancel-fm 2
+POST /api/v1/migration/migrations/{name}/cutover migration.(*Route).Cutover-fm 2
+POST /api/v1/migration/migrations/{name}/rollback migration.(*Route).Rollback-fm 2
+POST /api/v1/migration/plans/{name}/migrations migration.(*Route).Start-fm 2
 POST /api/v1/ops/incidents/{id}/actions *opsproxy.Proxy 2
 POST /api/v1/org/applications handler.(*Handler).HandleOrgApplicationInstall-fm 2
 POST /api/v1/org/applications/{name}/topology/preview Confine.(closure) 2
@@ -241,15 +250,16 @@ POST /api/v1/org/compliance/decisions/{name}/revocation RegisterOrg.(closure) 2
 POST /api/v1/org/machine-test-runs routes.(*Runs).RequestTest-fm 2
 POST /api/v1/org/organizations/{slug}/enter handler.(*Handler).HandleEnterOrg-fm 2
 POST /api/v1/org/users handler.(*Handler).HandleCreateOrgUser-fm 2
-POST /api/v1/organizations handler.(*Handler).HandleCreateOrganization-fm 2
+POST /api/v1/organizations handler.(*Handler).HandleCreateOrganization-fm 4
 POST /api/v1/organizations/{id}/model-keys modelkeys.(*Route).Create-fm 2
-POST /api/v1/organizations/{id}/reconcile handler.(*Handler).HandleReconcileOrganization-fm 2
-POST /api/v1/organizations/{id}/resume handler.(*Handler).HandleResumeOrganization-fm 2
-POST /api/v1/organizations/{id}/suspend handler.(*Handler).HandleSuspendOrganization-fm 2
-POST /api/v1/registrar/{registrar}/set-ns handler.(*Handler).SetNSRegistrar-fm 3
+POST /api/v1/organizations/{id}/reconcile handler.(*Handler).HandleReconcileOrganization-fm 4
+POST /api/v1/organizations/{id}/resume handler.(*Handler).HandleResumeOrganization-fm 4
+POST /api/v1/organizations/{id}/suspend handler.(*Handler).HandleSuspendOrganization-fm 4
+POST /api/v1/registrar/{registrar}/set-ns handler.(*Handler).SetNSRegistrar-fm 5
 POST /api/v1/registrar/{registrar}/validate handler.(*Handler).ValidateRegistrar-fm 1
 POST /api/v1/sovereign/cutover/start handler.(*Handler).HandleCutoverStart-fm 2
 POST /api/v1/sovereign/infrastructure/base/window lifecycle.(*WindowRoute).Open-fm 2
+POST /api/v1/sovereign/infrastructure/regions lifecycle.(*RegionsRoute).Add-fm 2
 POST /api/v1/sovereign/parent-domains handler.(*Handler).AddParentDomain-fm 2
 POST /api/v1/sovereign/rbac/assign handler.(*Handler).HandleSovereignRBACAssign-fm 2
 POST /api/v1/sovereign/secondary-kubeconfig handler.(*Handler).HandleSovereignSecondaryKubeconfig-fm 1
@@ -299,6 +309,8 @@ PUT /api/v1/catalog/{name}/iac handler.(*Handler).HandleCatalogBlueprintIaCEdit-
 PUT /api/v1/deployments/{depId}/admin/user-access/{name} handler.(*Handler).UpdateUserAccess-fm 2
 PUT /api/v1/deployments/{id}/cloudinit-log handler.(*Handler).PutCloudInitLog-fm 1
 PUT /api/v1/deployments/{id}/kubeconfig handler.(*Handler).PutKubeconfig-fm 1
+PUT /api/v1/migration/source-providers/{name}/credentials migration.(*Route).Credentials-fm 2
+PUT /api/v1/migration/{kind}/{name} migration.(*Route).Put-fm 2
 PUT /api/v1/org/applications/{name} Confine.(closure) 2
 PUT /api/v1/org/commerce/{kind}/{id} handler.(*Handler).HandleOrgCommerceUpdate-fm 2
 PUT /api/v1/organizations/{org}/applications/{app}/credentials/{name} usercredential.(*Route).Put-fm 2
@@ -320,5 +332,7 @@ PUT /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name}/scale handler.(*Handler).Hand
 PUT /api/v1/sovereigns/{id}/keycloak/groups/{groupId} handler.(*Handler).HandleKeycloakGroupsUpdate-fm 2
 chain 1: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm
 chain 2: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict
-chain 3: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict sovself.(*Route).MothershipOnly-fm
-chain 4: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm sovself.(*Route).MothershipOnly-fm
+chain 3: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict RequireSovereignAdminOrOwnOrg.(closure)
+chain 4: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict handler.RequireSovereignAdmin
+chain 5: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm RequireSessionOrJob.(closure) handler.(*Handler).OrgScopeGuard-fm agenttoken.Restrict sovself.(*Route).MothershipOnly-fm
+chain 6: middleware.RequestID middleware.RealIP RequestLogger.(closure) middleware.Recoverer cors.(*Cors).Handler-fm sovself.(*Route).MothershipOnly-fm

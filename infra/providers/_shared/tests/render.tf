@@ -120,7 +120,7 @@ locals {
   # hook (contract C8). The huawei fixture names a seal volume and the hetzner
   # fixture none, so the two renders cover both forms of the volume step; the
   # key is 32 ASCII bytes, so that the test can decode it.
-  rendered_raw_by_fixture = { for fixture in ["hetzner", "huawei"] : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", {
+  template_vars_by_fixture = { for fixture in ["hetzner", "huawei"] : fixture => {
     provider                          = fixture
     cp_private_ip                     = "10.0.1.2"
     cluster_cidr                      = "10.42.0.0/16"
@@ -227,7 +227,28 @@ locals {
     })
     # NET-131 — one region: no mesh peers, so the render sets no mesh key.
     mesh_peers_json = ""
-  }) }
+  } }
+
+  # The shell form (no content version), which the golden hashes pin, and
+  # the image form of the same inputs, rendered with a content version of the
+  # longest form the packs accept (64 characters).
+  image_content_version = "2026.12.21-${join("", [for i in range(53) : "a"])}"
+  # The sources the pack gives the image form (firstboot_sources).
+  image_sources = {
+    registry_host           = "harbor.example.test"
+    registry_pull_user      = "robot$openova-bot"
+    registry_pull_password  = "render-test-harbor-token"
+    kubeconfig_put_url      = "https://console.example.test/api/v1/deployments/x/kubeconfig?region=b"
+    kubeconfig_region_key   = "b"
+    k3s_node_region         = "fsn1"
+    k3s_node_zone           = "fsn1-a"
+    k3s_control_plane_taint = true
+  }
+  rendered_raw_by_fixture   = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = "", firstboot_sources = {}, parent_defaults_from_image = false })) }
+  rendered_image_by_fixture = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = local.image_content_version, firstboot_sources = local.image_sources, parent_defaults_from_image = false })) }
+  # The image form again, with the parent's constants left to the image's
+  # defaults file (parent_defaults_from_image = true).
+  rendered_image_defaults_by_fixture = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = local.image_content_version, firstboot_sources = local.image_sources, parent_defaults_from_image = true })) }
 
   rendered_raw = local.rendered_raw_by_fixture[var.provider_name]
 
@@ -243,14 +264,13 @@ locals {
 
   # #7893: the files cloud-init writes, as it writes them. Each write_files
   # entry of each fixture's render (comment lines stripped), keyed by path:
-  # a packed entry (`encoding: gz+b64`) is decoded with base64gunzip, the
-  # same decoding cloud-init applies, a seal key file (`encoding: b64`,
-  # SEC-152) with base64decode, and a plain entry is the YAML string.
-  # An entry with any other encoding fails the render on purpose.
+  # a seal key file (`encoding: b64`, SEC-152) is decoded with base64decode,
+  # the decoding cloud-init applies, and a plain entry is the YAML string.
+  # SOV-153: first boot is plain, so a packed entry (gzipped, any encoding
+  # with gz) fails the render on purpose, as does any other encoding.
   files_by_fixture = { for fixture, raw in local.rendered_raw_by_fixture : fixture => {
     for f in yamldecode(replace(raw, "/(?m)^[ ]*#( |$).*\n/", "")).write_files :
     f.path => (
-      try(f.encoding, "") == "gz+b64" ? base64gunzip(f.content) :
       try(f.encoding, "") == "b64" ? base64decode(f.content) :
       try(f.encoding, "") == "" ? f.content :
       file("unsupported write_files encoding ${f.encoding} of ${f.path}")
@@ -259,7 +279,7 @@ locals {
 
   # The golden file hashes: the SHA-256 of each such file. They pin what a
   # node finds on its disk, independent of how the render carries it, so a
-  # change of the carriage (for example packing a file) that keeps every file
+  # change of the carriage (for example a file inlined as a block) that keeps every file
   # byte for byte keeps these values.
   file_sha256_by_fixture = { for fixture, files in local.files_by_fixture : fixture => { for p, c in files : p => sha256(c) } }
 
@@ -275,8 +295,9 @@ locals {
 
   files = local.files_by_fixture[var.provider_name]
 
-  # The Flux bootstrap document as the node has it. It travels packed, so
-  # every check of its content reads it here, not in the render.
+  # The Flux bootstrap document as the node has it: the YAML string of its
+  # plain entry, each line without the six spaces of the block indent. Every
+  # check of its content reads it here, not in the render.
   flux_bootstrap_yaml = local.files["/var/lib/catalyst/flux-bootstrap.yaml"]
 
   # SEC-152 — the seal key file as cloud-init writes it under /run, and the
@@ -347,7 +368,7 @@ locals {
   # the same on every cloud: CLD-023 deleted the Hetzner overlay.
   providers_path_correct = length(regexall("(?m)^[ ]+path: ./clusters/_template/infrastructure/providers$", local.root_children)) > 0
 
-  kustomization_names = [for m in regexall("(?m)^kind: Kustomization\nmetadata:\n  name: (.+)$", local.flux_bootstrap_yaml) : m[0]]
+  kustomization_names = [for m in regexall("(?m)^kind: Kustomization\nmetadata: [{]name: ([^,}]+)", local.flux_bootstrap_yaml) : m[0]]
   root_path           = one([for m in regexall("(?m)^  path: \\./(.+)$", local.flux_bootstrap_yaml) : m[0]])
   root_folder_exists  = fileexists("${path.module}/../../../../${local.root_path}/kustomization.yaml")
 
@@ -372,11 +393,18 @@ locals {
 
   # SOV-134: the variables document as the file variables.env must hold it,
   # one KEY=value line per key of fixture_variables in key order, and the
-  # write_files entry that carries it packed (gz+b64). The runcmd creates
+  # write_files entry that carries it plain (SOV-153): a literal block, each
+  # line indented six spaces; the file it writes is that text and no more
+  # (no key after the last one). The runcmd creates
   # ConfigMap flux-system/sovereign-variables from that file.
-  variables_env         = join("", [for k in sort(keys(local.fixture_variables)) : "${k}=${local.fixture_variables[k]}\n"])
-  variables_env_entry   = "  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    encoding: gz+b64\n    content: ${base64gzip(local.variables_env)}\n"
-  variables_env_written = strcontains(local.rendered_cloud_init, local.variables_env_entry)
+  # SOV-153 (E3): a key the contract does not require and whose value equals
+  # its contract default is not written; ORIGIN_PROXY_ENDPOINTS_JSON stays,
+  # as the kit reads it with another default ('${ORIGIN_PROXY_ENDPOINTS_JSON:=}').
+  c5_schema             = jsondecode(file("${path.module}/../../../../docs/contracts/c5-upstream-variables.schema.json"))
+  variables_env_dropped = [for k in sort(keys(local.fixture_variables)) : k if !contains(local.c5_schema.required, k) && k != "ORIGIN_PROXY_ENDPOINTS_JSON" && try(local.c5_schema.properties[k].default, null) == local.fixture_variables[k]]
+  variables_env         = join("", [for k in sort(keys(local.fixture_variables)) : "${k}=${local.fixture_variables[k]}\n" if !contains(local.variables_env_dropped, k)])
+  variables_env_entry   = "  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    content: |\n${join("", [for l in compact(split("\n", local.variables_env)) : "      ${l}\n"])}"
+  variables_env_written = strcontains(local.rendered_cloud_init, local.variables_env_entry) && lookup(local.files, "/var/lib/catalyst/variables.env", "") == local.variables_env
 
   # SOV-147: every file of the kit, joined. The kit reads the key that stays,
   # never a copy that first boot no longer writes, and the writer region it
@@ -401,6 +429,133 @@ locals {
     dir        = local.kit_dir
     slot_files = length([for f in local.kit_files : f if startswith(f, "bootstrap-kit/")])
   }
+
+  # The image form of the selected fixture (node_content_version set), with
+  # the comment lines stripped as the module strips them, against the shell
+  # form of the same inputs. A file of the shell form that holds a secret or
+  # a value of this installation is kept: the same path, mode, encoding and
+  # content. Each old step is named by a text only that step writes. The join
+  # file is the shell form's alone: the program renders it from the values.
+  image_cloud_init = replace(local.rendered_image_by_fixture[var.provider_name], "/(?m)^[ ]*#( |$).*\n/", "")
+  image_doc        = yamldecode(local.image_cloud_init)
+  shell_doc        = yamldecode(local.rendered_cloud_init)
+  image_entries    = { for f in local.image_doc.write_files : f.path => { mode = try(f.permissions, ""), encoding = try(f.encoding, ""), content = f.content } }
+  shell_entries    = { for f in local.shell_doc.write_files : f.path => { mode = try(f.permissions, ""), encoding = try(f.encoding, ""), content = f.content } }
+  kept_paths = concat([
+    "/etc/rancher/k3s/config.yaml.d/etcd-s3.yaml",
+    "/var/lib/catalyst/bootstrap-seed.env",
+    "/var/lib/catalyst/cloud-credentials-secret.yaml",
+    "/var/lib/catalyst/oci_fetch",
+    "/var/lib/catalyst/sovereign-seal-profile.yaml",
+  ], [for p in sort(keys(local.shell_entries)) : p if startswith(p, "/run/catalyst-seal-stage/")])
+  old_step_markers = [
+    "/etc/rancher/k3s/registries.yaml", "cilium-values.yaml",
+    "flux-bootstrap.yaml", "kind: OCIRepository", "DNSStubListener",
+    "swapoff", "sysctl --system", "k3s-install", "packages:", "iptables-legacy", "gwapi",
+    "flux-install", "cloud-init.disabled", "99-catalyst-inotify.conf", "99-catalyst-hardening.conf",
+    "cloud-init-complete", "helm upgrade",
+  ]
+  # The image form writes each kept file into the one staging folder of the
+  # values contract, and the seal key into the program's seal folder under
+  # /run, on memory as the shell form's stage; the program places each file at
+  # the path of the shell form. The object-storage file keeps its path.
+  # oci_fetch differs by one line: it reads variables.env from the folder it
+  # runs in, where the program writes that file.
+  image_values_path = "/var/lib/node-firstboot/values.json"
+  # (replace treats a search text that starts and ends with a slash as a
+  # pattern, so the folder names are given without their closing slash.)
+  staged_path = { for p in local.kept_paths : p => replace(replace(p, "/var/lib/catalyst", "/var/lib/node-firstboot"), "/run/catalyst-seal-stage", "/run/node-firstboot/seal") }
+  oci_fetch_read = {
+    shell = "v() { sed -n \"s/^$1=//p\" /var/lib/catalyst/variables.env; }"
+    image = "v() { sed -n \"s/^$1=//p\" \"$(dirname \"$0\")/variables.env\"; }"
+  }
+  shell_entries_staged = { for p in local.kept_paths : local.staged_path[p] => {
+    mode     = try(local.shell_entries[p].mode, "")
+    encoding = try(local.shell_entries[p].encoding, "")
+    content  = replace(try(local.shell_entries[p].content, ""), local.oci_fetch_read.shell, local.oci_fetch_read.image)
+  } }
+  image_form = {
+    paths            = sort(keys(local.image_entries))
+    kept_paths       = sort([for p in local.kept_paths : local.staged_path[p]])
+    kept_unchanged   = sort([for p in local.kept_paths : local.staged_path[p] if contains(keys(local.image_entries), local.staged_path[p]) && try(local.image_entries[local.staged_path[p]] == local.shell_entries_staged[local.staged_path[p]], false)])
+    oci_fetch_lines  = [for e in [try(local.shell_entries["/var/lib/catalyst/oci_fetch"].content, ""), try(local.image_entries["/var/lib/node-firstboot/oci_fetch"].content, "")] : length(split("\n", e))]
+    oci_fetch_reads  = [strcontains(try(local.shell_entries["/var/lib/catalyst/oci_fetch"].content, ""), local.oci_fetch_read.shell), strcontains(try(local.image_entries["/var/lib/node-firstboot/oci_fetch"].content, ""), local.oci_fetch_read.image)]
+    markers_in_shell = [for m in local.old_step_markers : m if strcontains(local.rendered_cloud_init, m)]
+    markers_in_image = [for m in local.old_step_markers : m if strcontains(local.image_cloud_init, m)]
+    values_path      = local.image_values_path
+    values_mode      = local.image_entries[local.image_values_path].mode
+    values           = jsondecode(local.image_entries[local.image_values_path].content)
+    sources_carried  = alltrue([for k, v in local.image_sources : try(jsondecode(local.image_entries[local.image_values_path].content)[k] == v, false)])
+    runcmd           = local.image_doc.runcmd
+    seal_steps       = [for c in local.shell_doc.runcmd : c if try(strcontains(c, "/run/catalyst-seal-stage"), false)]
+    want             = local.image_content_version
+    agent_token_uses = [length(regexall(base64encode("render-test-agent-token"), local.image_cloud_init)), length(regexall("render-test-agent-token", local.image_cloud_init))]
+    join_file        = [for p in keys(local.image_entries) : p if strcontains(p, "k3s-join")]
+    keys_other_than  = setsubtract(keys(local.image_doc), ["write_files", "runcmd"])
+  }
+
+  # The same image form with the parent's constants left to the image's
+  # defaults file: every other file, every step and every other value is the
+  # one of image_form.
+  image_defaults_cloud_init = replace(local.rendered_image_defaults_by_fixture[var.provider_name], "/(?m)^[ ]*#( |$).*\n/", "")
+  image_defaults_doc        = yamldecode(local.image_defaults_cloud_init)
+  image_defaults_entries    = { for f in local.image_defaults_doc.write_files : f.path => { mode = try(f.permissions, ""), encoding = try(f.encoding, ""), content = f.content } }
+  image_defaults_values     = jsondecode(local.image_defaults_entries[local.image_values_path].content)
+  # The seed differs by one line only: GHCR_PULL_DOCKERCONFIGJSON, whose
+  # account name is a constant of the parent, is left out, and the token, its
+  # part that differs per installation, is in the values file instead.
+  image_seed_path = "/var/lib/node-firstboot/bootstrap-seed.env"
+  image_form_defaults = {
+    others_equal    = { for p, e in local.image_defaults_entries : p => e if p != local.image_values_path } == { for p, e in local.image_entries : p => (p == local.image_seed_path ? merge(e, { content = replace(e.content, "/(?m)^GHCR_PULL_DOCKERCONFIGJSON=.*\n/", "") }) : e) if p != local.image_values_path }
+    ghcr_in_seed    = [for c in [local.image_entries[local.image_seed_path].content, local.image_defaults_entries[local.image_seed_path].content] : length(regexall("(?m)^GHCR_PULL_DOCKERCONFIGJSON=", c))]
+    ghcr_token      = try(local.image_defaults_values.ghcr_pull_token, "") == "render-test-token"
+    runcmd_equal    = local.image_defaults_doc.runcmd == local.image_doc.runcmd
+    keys_left_out   = sort(setsubtract(keys(local.image_form.values), keys(local.image_defaults_values)))
+    keys_added      = sort(setsubtract(keys(local.image_defaults_values), keys(local.image_form.values)))
+    variables_left  = sort(setsubtract(keys(local.image_form.values.variables), keys(local.image_defaults_values.variables)))
+    variables_added = sort(setsubtract(keys(local.image_defaults_values.variables), keys(local.image_form.values.variables)))
+    values_equal    = { for k, v in local.image_defaults_values : k => v if !contains(["variables", "ghcr_pull_token"], k) } == { for k, v in local.image_form.values : k => v if !contains(["variables", "catalyst_api_url", "registry_pull_user"], k) }
+    variables_equal = local.image_defaults_values.variables == { for k, v in local.image_form.values.variables : k => v if !contains(["GITOPS_REPO_URL", "ORIGIN_REGISTRY_HOST", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"], k) }
+  }
+
+  # Every field the values contract of the first-boot program marks required,
+  # read from the copy of its names kept as test data (the file names its
+  # source), against the values file of the image form of every fixture. With
+  # the parent's constants left to the image, a field the image's defaults
+  # file provides (its keys, kept as test data too) counts as present, as the
+  # program counts it.
+  firstboot_required       = [for l in split("\n", file("${path.module}/firstboot-required-fields.txt")) : trimspace(l) if trimspace(l) != "" && !startswith(trimspace(l), "#")]
+  firstboot_image_defaults = [for l in split("\n", file("${path.module}/firstboot-image-defaults.txt")) : trimspace(l) if trimspace(l) != "" && !startswith(trimspace(l), "#")]
+  firstboot_required_missing = { for fixture, raw in local.rendered_image_by_fixture : fixture => [
+    for k in local.firstboot_required : k
+    if try(jsondecode([for f in yamldecode(replace(raw, "/(?m)^[ ]*#( |$).*\n/", "")).write_files : f.content if f.path == local.image_values_path][0])[k], null) == null
+  ] }
+  firstboot_required_missing_defaults = { for fixture, raw in local.rendered_image_defaults_by_fixture : fixture => [
+    for k in local.firstboot_required : k
+    if !contains(local.firstboot_image_defaults, k) && try(jsondecode([for f in yamldecode(replace(raw, "/(?m)^[ ]*#( |$).*\n/", "")).write_files : f.content if f.path == local.image_values_path][0])[k], null) == null
+  ] }
+  firstboot_required_from_defaults = { for fixture, raw in local.rendered_image_defaults_by_fixture : fixture => [
+    for k in local.firstboot_required : k
+    if contains(local.firstboot_image_defaults, k) && try(jsondecode([for f in yamldecode(replace(raw, "/(?m)^[ ]*#( |$).*\n/", "")).write_files : f.content if f.path == local.image_values_path][0])[k], null) == null
+  ] }
+}
+
+output "firstboot_required" {
+  value = {
+    names                  = local.firstboot_required
+    image_defaults         = local.firstboot_image_defaults
+    missing                = local.firstboot_required_missing
+    missing_with_defaults  = local.firstboot_required_missing_defaults
+    supplied_from_defaults = local.firstboot_required_from_defaults
+  }
+}
+
+output "image_form_defaults" {
+  value = local.image_form_defaults
+}
+
+output "image_form" {
+  value = local.image_form
 }
 
 output "kit_reads" {
@@ -462,6 +617,10 @@ output "variables_env" {
 
 output "variables_env_written" {
   value = local.variables_env_written
+}
+
+output "variables_env_dropped" {
+  value = local.variables_env_dropped
 }
 
 output "flux_bootstrap_yaml" {

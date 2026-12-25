@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Render check of the function test of bp-continuum (templates/tests/function-test.yaml).
+# Render check of the function test of bp-continuum (templates/tests/function-test.yaml),
+# and (case 6) of the restart of the controller when its Gitea token is written.
 # The contract is docs/RUNBOOKS.md section 4.5; scripts/check-function-test.py checks it.
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>`.
 set -euo pipefail
@@ -19,10 +20,10 @@ echo "[function-test] Case 2: the test asks /healthz of the controller's Service
 helm template continuum . --namespace catalyst-system "${ON[@]}" > "$TMP/on.yaml"
 python3 "$CHECK" --chart bp-continuum --release continuum < "$TMP/on.yaml"
 grep -q -F 'value: "http://continuum-controller.catalyst-system.svc.cluster.local:8081/healthz"' "$TMP/on.yaml" || fail "the test does not ask GET /healthz of continuum-controller on port 8081"
-grep -A 3 -E '^kind: Service$' "$TMP/on.yaml" | grep -q -E '^  name: continuum-controller$' || fail "the chart renders no Service continuum-controller"
-grep -A 1 -E '^    - name: health$' "$TMP/on.yaml" | grep -q -E '^      port: 8081$' || fail "the Service continuum-controller does not serve the health port 8081"
+grep -A 3 -E '^kind: Service$' "$TMP/on.yaml" | grep -E '^  name: continuum-controller$' >/dev/null || fail "the chart renders no Service continuum-controller"
+grep -A 1 -E '^    - name: health$' "$TMP/on.yaml" | grep -E '^      port: 8081$' >/dev/null || fail "the Service continuum-controller does not serve the health port 8081"
 grep -q -F -- '--health-probe-bind-address=:8081' "$TMP/on.yaml" || fail "the controller does not serve its probes on 8081"
-grep -A 2 -F 'livenessProbe:' "$TMP/on.yaml" | grep -q -F 'path: /healthz' || fail "the controller's probe path is not /healthz, the path the test asks"
+grep -A 2 -F 'livenessProbe:' "$TMP/on.yaml" | grep -F 'path: /healthz' >/dev/null || fail "the controller's probe path is not /healthz, the path the test asks"
 grep -q -F 'value: "https://kubernetes.default.svc.cluster.local:443/apis/dr.openova.io/v1"' "$TMP/on.yaml" || fail "the test does not ask the discovery of dr.openova.io/v1"
 grep -q -F "grep -q -E '\"name\" *: *\"continuums\"' /tmp/answer" "$TMP/on.yaml" || fail "the test does not look for the resource continuums in the answer"
 grep -q -F -- '--cacert "${sa}/ca.crt" -H "Authorization: Bearer $(cat "${sa}/token")"' "$TMP/on.yaml" || fail "the test does not send its token and verify the API with the cluster CA"
@@ -33,7 +34,7 @@ grep -q -F 'activeDeadlineSeconds: 300' "$TMP/on.yaml" && grep -q -F '"${SECONDS
 
 echo "[function-test] Case 3: the definition asked for is the one crds/ ships"
 grep -q -E '^  name: continuums\.dr\.openova\.io$' crds/continuum.yaml && grep -q -E '^    plural: continuums$' crds/continuum.yaml || fail "crds/continuum.yaml does not define continuums.dr.openova.io"
-grep -A 1 -E '^    - name: v1$' crds/continuum.yaml | grep -q -E '^      served: true$' || fail "crds/continuum.yaml does not serve v1"
+grep -A 1 -E '^    - name: v1$' crds/continuum.yaml | grep -E '^      served: true$' >/dev/null || fail "crds/continuum.yaml does not serve v1"
 
 echo "[function-test] Case 4: another namespace, health port and bound are followed"
 helm template continuum . --namespace dr "${ON[@]}" --set continuum.health.port=9443 --set functionTest.timeoutSeconds=600 > "$TMP/other.yaml"
@@ -55,4 +56,14 @@ yq -e "$DEP | .containers[0].env[] | select(.name == \"WITNESS_BEARER_PATH\" and
 [ "$(yq ea "[$DEP | .containers[].env[] | select(.valueFrom.secretKeyRef != null and ((.name | test(\"WITNESS|BEARER\")) or .valueFrom.secretKeyRef.name == \"continuum-witness\" or .valueFrom.secretKeyRef.key == \"bearer\"))] | length" "$TMP/lease.yaml")" = 0 ] || fail "a secretKeyRef holds the witness bearer"
 helm template continuum . --namespace dr "${ON[@]}" --set continuum.writer.witnessURL=https://w.test --set continuum.writer.sovereignFQDN=t1.sov.test --set continuum.writer.witnessBearer.secretPath=mounted/data/dr/sa/continuum-controller/witness-bearer/e2 > "$TMP/lease-dr.yaml"
 yq -e "$SPC | select(.metadata.namespace == \"dr\") | .spec.parameters.objects | from_yaml | .[] | select(.secretPath == \"mounted/data/dr/sa/continuum-controller/witness-bearer/e2\")" "$TMP/lease-dr.yaml" > /dev/null || fail "continuum.writer.witnessBearer.secretPath and the namespace are not followed"
+
+echo "[function-test] Case 6: the controller restarts when the Secret of its Gitea token changes"
+# GITEA_TOKEN is read once at start (core/controllers/continuum/cmd/main.go). On a fresh
+# install slot 13 creates catalyst-gitea-token empty and its mint Job patches the token in
+# later; Reloader (slot 28, reloadStrategy annotations) rolls only what names the Secret.
+RELOAD='select(.kind == "Deployment" and .metadata.name == "continuum-controller") | .metadata.annotations["secret.reloader.stakater.com/reload"]'
+[ "$(yq "$RELOAD" "$TMP/on.yaml")" = catalyst-gitea-token ] || fail "the Deployment continuum-controller does not ask Reloader to restart it when catalyst-gitea-token changes"
+yq -e 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env[] | select(.name == "GITEA_TOKEN" and .valueFrom.secretKeyRef.name == "catalyst-gitea-token")' "$TMP/on.yaml" > /dev/null || fail "GITEA_TOKEN is not read from catalyst-gitea-token, the Secret Reloader watches"
+helm template continuum . --namespace catalyst-system "${ON[@]}" --set continuum.git.tokenSecret.name=other-token > "$TMP/token.yaml"
+[ "$(yq "$RELOAD" "$TMP/token.yaml")" = other-token ] || fail "the reload annotation does not follow continuum.git.tokenSecret.name"
 echo "function-test-render: all cases passed"

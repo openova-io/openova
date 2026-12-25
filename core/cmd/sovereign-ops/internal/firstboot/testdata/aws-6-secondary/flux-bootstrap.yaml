@@ -1,0 +1,104 @@
+apiVersion: source.toolkit.fluxcd.io/v1
+kind: OCIRepository
+metadata:
+  name: catalog
+  namespace: flux-system
+spec:
+  interval: 10m
+  url: oci://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz/openova-io/release/catalyst-kit
+  ref:
+    tag: "RELEASE_VERSION-is-empty"
+  verify: {provider: cosign,secretRef: {name: release-signing-key}}
+---
+apiVersion: kustomize.toolkit.fluxcd.io/v1
+kind: Kustomization
+metadata: {name: sovereign-root,namespace: flux-system}
+spec:
+  interval: 5m
+  retryInterval: 1m
+  path: ./clusters/_template/root/multi-region-follower-secondary
+  prune: true
+  sourceRef: {kind: OCIRepository,name: catalog}
+  postBuild:
+    substituteFrom:
+      - kind: ConfigMap
+        name: sovereign-variables
+  patches:
+    - target: {group: kustomize.toolkit.fluxcd.io, name: bootstrap-kit}
+      patch: |
+        - op: add
+          path: /spec/patches
+          value:
+            - target:
+                kind: HelmRelease
+                labelSelector: catalyst.openova.io/ring in (access,ai,commerce,observability,operations,security-scanning)
+              patch: |
+                $patch: delete
+                apiVersion: helm.toolkit.fluxcd.io/v2
+                kind: HelmRelease
+                metadata:
+                  name: any
+---
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: sovereign-variables,namespace: flux-system}
+data:
+      SOVEREIGN_FQDN: ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works
+      SOVEREIGN_FQDN_DASHED: ae1r3b3eqk10j5wbg8ulhppktid7yj0g9-omani-works
+      PROVIDER: aws
+      PROVIDER_OVERLAY_PATH: ./clusters/_template/providers/aws
+      PROVIDER_API_CIDRS_YAML: '["149.104.149.0/24","141.131.193.0/24","117.133.108.0/24","171.108.110.0/24"]'
+      SOVEREIGN_DEPLOYMENT_ID: 63ccf96f83c59e51
+      SOVEREIGN_CONSOLE_LB_IP: "133.140.142.146"
+      SOVEREIGN_CONSOLE_GATEWAY: "cilium-gateway-console"
+      SOVEREIGN_LB_IP: 112.172.113.109
+      SOVEREIGN_OWNER_EMAIL: "bkzitohxvpztjrswdqdfeabizcvnzixuevmihzkweoxgwumfqanrpcrfsbqvadii@puzeqhhzsnzqdxw9e76xanom0auqgruadge9gj3m5swml9pin0ctkj4pyxzwwoj.vskqogyim6cpkz3kygtk4sb9d5n73ierktp1yh3fixs06u61qzo5ga6nyoa47nl.jpvqlp3kcdxlicem3icpgrdvhkq3gbvq0afmz4y7czjaksfvbhgjxvj89o.om"
+      ORG_NAME: "Omani National Sovereign Cloud Services & Data Platforms Company (Closed Joint Stock) & Partners LLC"
+      SOVEREIGN_REGION_KEY: aws-me-central-1-f-rtz-prod
+      MARKETPLACE_ENABLED: "true"
+      QA_FIXTURES_ENABLED: "true"
+      PARENT_DOMAINS_YAML: '[{name: "ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works", role: "primary"}, {name: "omani.homes", role: "org-pool"}, {name: "omani.rest", role: "org-pool"}, {name: "omani.trade", role: "org-pool"}]'
+      PARENT_DOMAINS_FILTER: '["ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","omani.homes","omani.rest","omani.trade"]'
+      TENANT_PARENT_DOMAIN: 'omani.homes'
+      SOVEREIGN_CNPG_INSTANCES: "2"
+      CONTINUUM_ENABLED: "true"
+      CLUSTER_MESH_NAME: "ae1r3b3eqk10j5wbg8ulhppktid7yj0g"
+      CLUSTER_MESH_ID: "6"
+      CILIUM_MESH_ENABLED: "true"
+      CILIUM_MESH_PEERS_JSON: '[{"ips":["172.20.0.10"],"name":"ae1r3b3eqk10j5wbg8ulhppktid7yj0g","port":12379},{"ips":["172.20.16.10"],"name":"ae1r3b3eqk10j5wbg8ulhppktid7yj0g","port":12379},{"ips":["172.20.32.10"],"name":"ae1r3b3eqk10j5wbg8ulhppktid7yj0g","port":12379},{"ips":["172.20.48.10"],"name":"ae1r3b3eqk10j5wbg8ulhppktid7yj0g","port":12379},{"ips":["172.20.64.10"],"name":"ae1r3b3eqk10j5wbg8ulhppktid7yj0g","port":12379}]'
+      CILIUM_MESH_AUTH_MODE: "cluster"
+      CILIUM_K8S_SERVICE_HOST: "NODE_IP_PLACEHOLDER"
+      CILIUM_NATIVE_ROUTING_CIDR: "10.40.0.0/13"
+      SOVEREIGN_REGION_CANONICAL_LABEL: "aws-me-central-1-f-rtz-prod"
+      SOVEREIGN_PRIMARY_REGION: "aws-me-central-1-a-rtz-prod"
+      SOVEREIGN_REPLICA_REGION: "aws-me-central-1-b-rtz-prod"
+      SOVEREIGN_ENABLE_HOT_STANDBY: "true"
+      SOVEREIGN_ENABLE_SHARED_PG: "true"
+      SOVEREIGN_GITEA_PG_OWN_CLUSTER: "false"
+      SOVEREIGN_HARBOR_PG_OWN_CLUSTER: "false"
+      SOVEREIGN_GITEA_PG_HOST: "shared-pg-mesh-rw.shared-data.svc.cluster.local"
+      SOVEREIGN_GITEA_PG_SECRET: "gitea-database-secret"
+      SOVEREIGN_HARBOR_PG_HOST: "shared-pg-mesh-rw.shared-data.svc.cluster.local"
+      SOVEREIGN_KEYCLOAK_PG_HOST: "shared-pg-mesh-rw.shared-data.svc.cluster.local"
+      SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER: "false"
+      SOVEREIGN_GRAFANA_DB_SECRET_OPTIONAL: "false"
+      SOVEREIGN_PDA_PG_OWN_CLUSTER: "false"
+      SOVEREIGN_PDA_PG_SECRET: "pda-shared-database-secret"
+      SOVEREIGN_SME_PG_OWN_CLUSTER: "false"
+      SOVEREIGN_SME_PG_HOST: "shared-pg-c-rw.shared-data.svc.cluster.local"
+      SOVEREIGN_SME_PG_SECRET: "sme-database-secret"
+      SOVEREIGN_BCP_TOPOLOGY: "active-hotstandby"
+      SOVEREIGN_REGION_ROLE: "secondary"
+      SECONDARY_HR_SUSPEND: "true"
+      SECONDARY_EDGE_SUSPEND: "false"
+      SOVEREIGN_REGIONS_JSON: '[{"cloudRegion":"aws-me-central-1-a-rtz-prod","controlPlaneSize":"","provider":"aws","workerCount":9,"workerSize":"m6i.4xlarge"},{"cloudRegion":"aws-me-central-1-b-rtz-prod","controlPlaneSize":"","provider":"aws","workerCount":9,"workerSize":"m6i.4xlarge"},{"cloudRegion":"aws-me-central-1-c-rtz-prod","controlPlaneSize":"","provider":"aws","workerCount":9,"workerSize":"m6i.4xlarge"},{"cloudRegion":"aws-me-central-1-d-rtz-prod","controlPlaneSize":"","provider":"aws","workerCount":9,"workerSize":"m6i.4xlarge"},{"cloudRegion":"aws-me-central-1-e-rtz-prod","controlPlaneSize":"","provider":"aws","workerCount":9,"workerSize":"m6i.4xlarge"},{"cloudRegion":"aws-me-central-1-f-rtz-prod","controlPlaneSize":"","provider":"aws","workerCount":9,"workerSize":"m6i.4xlarge"}]'
+      SOVEREIGN_CONFIGURED_REGIONS_YAML: '["aws-me-central-1-a-rtz-prod","aws-me-central-1-b-rtz-prod","aws-me-central-1-c-rtz-prod","aws-me-central-1-d-rtz-prod","aws-me-central-1-e-rtz-prod","aws-me-central-1-f-rtz-prod"]'
+      OBJECT_STORAGE_BUCKET: "catalyst-ae1r3b3eqk10j5wbg8ulhppktid7yj0g9-omani-works-obj"
+      OBJECT_STORAGE_ENDPOINT: "https://s3.me-central-1.amazonaws.com"
+      OBJECT_STORAGE_REGION: "me-central-1"
+      CLOUD_STORAGE_DRIVER: "ebs.csi.aws.com"
+      CLOUD_OBJECT_CHECKSUM_ALGORITHM: "CRC32"
+      SOVEREIGN_CNPG_STORAGE_CLASS: "gp3"
+      CILIUM_LB_IPAM_CIDRS: "100.115.127.163/32"
+      CILIUM_CLUSTERMESH_PROXY_PORT: "12379"
+      WILDCARD_CERT_ISSUER: "letsencrypt-dns01-staging-own-zone"

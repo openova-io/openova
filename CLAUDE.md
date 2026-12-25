@@ -1,13 +1,13 @@
 > **Scope of this file**: repository structure, Catalyst terminology, OpenOva-platform-specific rules, and per-component dev workflow specific to this monorepo.
 >
-> **Generic engineering principles** for active developer sessions — anti-theater discipline, sub-agent dispatch rules, GitHub disciplines, TBD-V## ticketing, microservice patterns — live in [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part III and [`docs/PROTOCOL.md`](docs/PROTOCOL.md). (The user-global `~/.claude/CLAUDE.md` may be regenerated per session by the hosting runtime and must NEVER be treated as the anchor for these rules — the repo-tracked surfaces above are the durable source.)
+> **Generic engineering principles** for active developer sessions — anti-theater discipline, sub-agent dispatch rules, GitHub disciplines, TBD-V## ticketing — live in [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part IV and [`docs/PROTOCOL.md`](docs/PROTOCOL.md). **Service and backend standards** — design patterns, the rules a backend pull request is checked against, the supported technologies — live in [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part VI: read it before you write or review a backend service. (The user-global `~/.claude/CLAUDE.md` may be regenerated per session by the hosting runtime and must NEVER be treated as the anchor for these rules — the repo-tracked surfaces above are the durable source.)
 >
 > **OpenOva-platform specifics** — the 5-pillar Definition of Done, the Phase 0 / 1 / 2 deterministic test, domain canon, the anti-pattern catalog, `bp-self-sovereign-cutover`, and the per-Org **Agenity** workspace + `bp-openova-mcp` attach — live in `docs/` of this repo, consolidated under the lean doc strategy into 7 canonical documents + subdirs (founder direction 2026-05-20). All readers can rely on:
 > - [`docs/GLOSSARY.md`](docs/GLOSSARY.md) — terms + banned-terms (single source of truth)
 > - [`docs/STATUS.md`](docs/STATUS.md) — what's actually built today vs design
 > - [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Catalyst architecture + stack + naming + EPICs + bootstrap-kit slots
 > - [`docs/DOD.md`](docs/DOD.md) — 5-pillar + Multi-Region DoD + domains canon + personas/journeys
-> - [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) — 15 Inviolable Principles + anti-pattern catalog
+> - [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) — 15 Inviolable Principles + anti-pattern catalog + service and backend standards (Part VI)
 > - [`docs/PROTOCOL.md`](docs/PROTOCOL.md) — canonical execution protocol: release-train, janitor/pre-flight gates + protect-list, dispatch-ticket template, model-continuity map
 > - [`docs/RUNBOOKS.md`](docs/RUNBOOKS.md) — Blueprint authoring + chart authoring + demo/operations/provisioning runbooks
 > - [`docs/SECURITY.md`](docs/SECURITY.md) — security posture + threat model
@@ -42,7 +42,7 @@ In order:
 2. [`docs/STATUS.md`](docs/STATUS.md) — what's built today vs what's design. Read before claiming any feature exists.
 3. [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) — Catalyst target architecture (incl. naming, stack, EPICs, bootstrap-kit slots).
 4. [`docs/DOD.md`](docs/DOD.md) — the 5-pillar + Multi-Region Definition of Done, domains canon, personas/journeys. Every dispatch must move at least one pillar.
-5. [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) — the 15 inviolable engineering principles + anti-pattern catalog.
+5. [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) — the 15 inviolable engineering principles + anti-pattern catalog + the service and backend standards (Part VI).
 6. [`docs/PROTOCOL.md`](docs/PROTOCOL.md) — the canonical execution protocol: Step-0 live-state re-verification, release-train checklist (RT-1..RT-10), janitor/pre-flight gates + never-touch protect-list, perfect-ticket template, parallel-lanes map, model-continuity table.
 7. [`docs/RUNBOOKS.md`](docs/RUNBOOKS.md) — Blueprint authoring, chart authoring, demo / operations / provisioning runbooks.
 8. [`docs/SECURITY.md`](docs/SECURITY.md) — security posture + threat model.
@@ -60,7 +60,7 @@ These define the model + implementation reality + the rules of engagement. Any c
 ## Platform-specific rules (OpenOva-only)
 
 These rules are specific to the OpenOva platform and supplement the
-**generic engineering rules** in [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part III
+**generic engineering rules** in [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part IV
 and the execution protocol in [`docs/PROTOCOL.md`](docs/PROTOCOL.md).
 
 ### Definition of Done — 5-pillar end-user contract
@@ -360,10 +360,9 @@ openova/
 │   ├── admin/              # admin tooling
 │   ├── console/            # per-Organization console (`org-console`, Astro + Svelte).
 │   │                       # NOT the sovereign-admin console — see the note below the tree.
-│   ├── controllers/        # CRD reconcilers: application, blueprint, continuum,
+│   ├── controllers/        # CRD reconcilers: access, application, continuum,
 │   │                       # environment, organization, useraccess
 │   ├── marketplace/        # marketplace projector
-│   ├── marketplace-api/    # marketplace REST API
 │   ├── pool-domain-manager/# subdomain-pool reconciler (.omani.* etc.)
 │   ├── pkg/                # shared Go packages (e.g. dynadot-client)
 │   └── services/           # per-microservice scaffolding
@@ -505,11 +504,11 @@ Most components are simple: a `README.md`, a Helm chart or Kustomize base, a `bl
 cd platform/<component>/
 # edit chart/, manifests/, blueprint.yaml
 # CI validates and dry-runs on push
-# tagged release → OCI publish + signature → blueprint-controller picks up
+# tagged release → OCI publish + signature
 ```
 
 For Catalyst control-plane code (`core/`) — there is no root `go.mod`; each
-component is its own Go module (`core/controllers/`, `core/marketplace-api/`,
+component is its own Go module (`core/controllers/`,
 `core/pool-domain-manager/`, `core/services/<x>/`, `core/cmd/<x>/`):
 
 ```bash
@@ -570,7 +569,7 @@ Secondary fallback: switch `ClusterIssuer/wildcard-issuer.acme.server` to `letse
 
 **What happened**: Founder said "only 1 Sovereign is real, others are rubbish". Wiped 9 dep-IDs from mothership cache+registry. Founder corrected: "keep only 2 most-recent". Wiped 7 more. Then user said the real Sovereign was **t38** (the one we had at risk of wiping all along). Did not ask WHICH was real before wiping. Each dispatched agent reported "kept the safest-looking one" using heuristics (most-recent file mtime, status=ready) but never confirmed against IaC or Hetzner.
 
-**What was already documented**: The anti-theater rules (now [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part III) + per-CLAUDE.md "NEVER SPECULATE — verify before assuming". The truth-source for which Sovereign is canonical was sitting in the IaC + Hetzner — `hcloud server list` (now possible via L1) + the `parent_domains_yaml` / `org_name` fields in tofu.auto.tfvars.json show real vs throwaway.
+**What was already documented**: The anti-theater rules (now [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part IV) + per-CLAUDE.md "NEVER SPECULATE — verify before assuming". The truth-source for which Sovereign is canonical was sitting in the IaC + Hetzner — `hcloud server list` (now possible via L1) + the `parent_domains_yaml` / `org_name` fields in tofu.auto.tfvars.json show real vs throwaway.
 
 **Correct path** when asked to wipe "rubbish" Sovereigns:
 1. Query `https://api.hetzner.cloud/v1/servers` (token via L1) — every Sovereign with live Hetzner infra is REAL until proven otherwise.
@@ -584,7 +583,7 @@ Secondary fallback: switch `ClusterIssuer/wildcard-issuer.acme.server` to `letse
 
 **What happened**: When `console.<orgslug>.omani.homes` was unreachable, proposed "stand up Sandbox + qwen-code locally on bastion against a Kind cluster" as an option. The actual production canonical-path (an alive 3-region Hetzner Sovereign with the BSS-menu + Sandbox UI) was already in front of me but degraded.
 
-**What was already documented**: The dispatch grounding rules (now [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part III) + Inviolable Principle #11. The WHOLE POINT of `bp-self-sovereign-cutover` is that production Sovereigns ARE the canonical test environment. Local-on-bastion isn't an end-to-end DoD walk — it's an isolated unit-test surface.
+**What was already documented**: The dispatch grounding rules (now [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part IV) + Inviolable Principle #11. The WHOLE POINT of `bp-self-sovereign-cutover` is that production Sovereigns ARE the canonical test environment. Local-on-bastion isn't an end-to-end DoD walk — it's an isolated unit-test surface.
 
 **Correct path**: First, REPAIR the canonical environment (t38 catalyst-api OOM here matches the mothership OOM root cause — apply the same in-cluster cache-wipe procedure to t38). If unrepairable, canonical wipe + fresh prov via L2's endpoint. Local-on-bastion is for unit-test isolation, NOT pillar verification.
 
@@ -594,7 +593,7 @@ Secondary fallback: switch `ClusterIssuer/wildcard-issuer.acme.server` to `letse
 
 **What happened**: Tonight dispatched ~25 sub-agents. Zero of them advanced a 5-pillar DoD step. All were docs / CI / right-sizing / cleanup. Each was justifiable individually. Collectively = avoidance.
 
-**What was already documented**: The dispatch grounding test (now [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part III): *"Before launching any agent: answer 'Which of the 5 pillars does this work move forward, and how?' + 'Which deterministic step does this advance?' If you can't answer either — the work is wrong, pick differently."*
+**What was already documented**: The dispatch grounding test (now [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part IV): *"Before launching any agent: answer 'Which of the 5 pillars does this work move forward, and how?' + 'Which deterministic step does this advance?' If you can't answer either — the work is wrong, pick differently."*
 
 **Correct path**: Hard gate every dispatch on the grounding test. Cleanup work is allowed ONLY when (a) it's a SHORT precondition for a pillar walk (e.g., right-sizing requests to unblock catalyst-api scheduling), AND (b) is followed immediately by the walk itself. Substrate work that doesn't lead to a walk within 1 cycle is theater.
 
@@ -604,7 +603,7 @@ Secondary fallback: switch `ClusterIssuer/wildcard-issuer.acme.server` to `letse
 
 **What happened**: Multiple agents (acf9ca0f, a95bbda4, a1309f36) reported "wipe complete, sovereigns=N". I propagated those claims to the user. Reality was different (OOM kept happening because the bug was inside the remaining Sovereigns too). The agent's report was honest about what it did — but I treated it as ground-truth on what's WORKING.
 
-**What was already documented**: Anti-theater rule 6 (now [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part III): *"Verification agents are READ-ONLY. Output = evidence (screenshot + log line + commit SHA) only."* And rule 7: *"The metric is 'PRs verified on a fresh prov', not 'PRs merged'."*
+**What was already documented**: Anti-theater rule 6 (now [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part IV): *"Verification agents are READ-ONLY. Output = evidence (screenshot + log line + commit SHA) only."* And rule 7: *"The metric is 'PRs verified on a fresh prov', not 'PRs merged'."*
 
 **Correct path**: After every "done" claim by a sub-agent, re-query live state DIRECTLY (kubectl, curl healthz, gh issue view). Only then propagate the result. The agent's report is a CLAIM, not a verification.
 
@@ -614,7 +613,7 @@ Secondary fallback: switch `ClusterIssuer/wildcard-issuer.acme.server` to `letse
 
 **What happened**: Audit work surfaced N gaps → I filed N TBDs (TBD-V36 / V37 / V38 / V40 / V44 etc.). Open issue count went UP, not down. Founder: "I start losing my hope this is going to be completed."
 
-**What was already documented**: The grounding + anti-theater rules (now [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part III), rule 8: *"PRs verified on a fresh prov"* is the metric. Filing a TBD = "this is broken too" — it does NOT count as progress against the canonical DoD.
+**What was already documented**: The grounding + anti-theater rules (now [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part IV), rule 8: *"PRs verified on a fresh prov"* is the metric. Filing a TBD = "this is broken too" — it does NOT count as progress against the canonical DoD.
 
 **Correct path**: Each audit / sweep that surfaces gaps should produce AT MOST ONE shippable PR + one tracking TBD per shippable PR. Audits that surface multiple gaps consolidate into a single follow-up issue with a checklist, NOT N separate issues. Verify the actual end-user surface FIRST.
 
@@ -658,7 +657,7 @@ Before any of these operations, run the matching checklist explicitly in the cha
 | **Wipe / scale / destroy a Sovereign/deployment you created** | **AUTONOMOUS — no founder approval** (HARD PRINCIPLE, founder 2026-06-04: "you never need my approval for any resources you created in Huawei other than the bastion node"). Just use the canonical wipe endpoint (`POST /sovereign/api/v1/deployments/{id}/wipe`) or the Huawei AK/SK API. The ONLY guard: confirm the target is NOT the **bastion node** (`bastion-openova` / EIP `212.72.24.20`) or shared infra you didn't create. No table, no asking. **🛑 DEBUG-BEFORE-WIPE (founder 2026-06-08): if the env FAILED, FIRST fetch its cloud-init log — `GET /api/v1/deployments/{id}/cloudinit-log` (#3132) — and wipe only after extracting the diagnostic value. On kom4dc the pushed log is the ONLY Phase-1 forensic (no sshd, no console-output API). Auto-wiping a failed env before reading the log is the exact mistake the founder called out.** |
 | **Claim a credential is missing** | 🛑 **Start from "it exists and I may use it" — founder 2026-08-06: "There is not even single credential that you are not awre or you could not access to reset!!"** Accessing/minting/resetting ANY credential on our own pre-live infra is authorized routine walk-auth; never pause, never ask. (1) Enumerate `/deps/tofu/*/tofu.auto.tfvars.json` (PVC `catalyst-api-deployments`). (2) Enumerate `/deps/kubeconfigs/`. (3) Check Stalwart admin creds in auto-memory (`~/.claude/projects/-home-openova-repos-openova/memory/` Stalwart refs; secrets never live in this public repo). (4) If a specific COMMAND is refused by the sandbox, that is one command — reach the same credential another way (app issuance endpoint, in-pod exec, reset/rotate it). "Missing" is almost never true; **"I could not use it" is NEVER a reason to stop working** — route to reachable work per the HARD PRINCIPLE above. |
 | **Provision fresh Sovereign** | (1) `gh api /repos/openova-io/openova/packages/container/<bp-*>/versions` for active chart pins. (2) Pick `parent_domains_yaml` TLD per L3 rotation. (3) POST `/sovereign/api/v1/deployments` with auth (handover JWT from `/deps/handover-jwt-private.pem`). |
-| **Dispatch a sub-agent** | (1) Pre-dispatch briefing per [`docs/PROTOCOL.md`](docs/PROTOCOL.md) §6 perfect-ticket template (🤖 Dispatching / Problem / Remediation / Expected). (2) Pillar+step grounding test per [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part III. (3) `isolation: worktree` if parallel + touching same files. (4) After return, re-query live state — agent report is a CLAIM. |
+| **Dispatch a sub-agent** | (1) Pre-dispatch briefing per [`docs/PROTOCOL.md`](docs/PROTOCOL.md) §6 perfect-ticket template (🤖 Dispatching / Problem / Remediation / Expected). (2) Pillar+step grounding test per [`docs/PRINCIPLES.md`](docs/PRINCIPLES.md) Part IV. (3) `isolation: worktree` if parallel + touching same files. (4) After return, re-query live state — agent report is a CLAIM. |
 | **Believe something is "fixed"** | (1) Re-query live state directly (kubectl / curl / gh). (2) Cite specific evidence (log line / HTTP code / file:line). (3) Founder closes issues — do NOT close yourself. |
 | **File a new TBD** | (1) Answer: "Does this block the next pillar walk?" If no — note in audit doc, don't file. (2) Cite canonical doc reference (does the gap-target exist in `docs/`?). (3) Use `Refs #N` not `Closes #N` unless docs-only with `ci-gate-exception` label. |
 

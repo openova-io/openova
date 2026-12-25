@@ -456,8 +456,9 @@ func TestSharedPgPeerWait_OnTheRender(t *testing.T) {
 	}
 }
 
-// pgwRender renders the slot's chart with its values, as the release does.
-func pgwRender(t *testing.T, helmBin, dir string, hr map[string]any) ([]map[string]any, error) {
+// pgwRender renders the slot's chart with its values, as the release does, on
+// a cluster that serves the CNPG API and the given ones.
+func pgwRender(t *testing.T, helmBin, dir string, hr map[string]any, apis ...string) ([]map[string]any, error) {
 	t.Helper()
 	values, _ := ftbDig(hr, "spec", "values").(map[string]any)
 	text, err := yaml.Marshal(ftbWithoutBareVariables(values))
@@ -470,7 +471,11 @@ func pgwRender(t *testing.T, helmBin, dir string, hr map[string]any) ([]map[stri
 	}
 	release, _ := ftbDig(hr, "spec", "releaseName").(string)
 	ns, _ := ftbDig(hr, "spec", "targetNamespace").(string)
-	out, err := exec.Command(helmBin, "template", release, dir, "--namespace", ns, "--api-versions", "postgresql.cnpg.io/v1", "-f", file).Output() //nolint:gosec // helm on PATH or HELM_BIN, arguments from the kit
+	args := []string{"template", release, dir, "--namespace", ns, "--api-versions", "postgresql.cnpg.io/v1", "-f", file}
+	for _, a := range apis {
+		args = append(args, "--api-versions", a)
+	}
+	out, err := exec.Command(helmBin, args...).Output() //nolint:gosec // helm on PATH or HELM_BIN, arguments from the kit
 	if err != nil {
 		var ee *exec.ExitError
 		if errors.As(err, &ee) {

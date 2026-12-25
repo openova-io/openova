@@ -761,14 +761,14 @@ checks:
   implementation: scripts/local-pack.sh
   delivered_by: CLD-087
 - id: CLD-G12
-  title: Zero-change plan on a copy of a live Huawei working directory with regenerated variables
+  title: Zero-change plan on a copy of every provider group's working directory, variables regenerated
   owner: CLD
   state: required
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
-  asserts: Zero-change plan on a copy of a live Huawei working directory with regenerated variables
+  asserts: Zero-change plan on a copy of the live working directory of every provider group with regenerated variables
   implementation: scripts/check-zero-change-plan.sh
   delivered_by: CLD-094
 - id: CLD-G13
@@ -784,12 +784,13 @@ checks:
 - id: CLD-G14
   title: 'Second provider, single region: full life cycle'
   owner: CLD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: fresh
   asserts: 'Second provider, single region: provision, kit Ready, one Application installed and deleted, wipe with zero orphans'
+  implementation: tests/acceptance/sovereign/internal/suite/check_cld_g14.go
   delivered_by: CLD-182
 - id: CLD-G15
   title: The additive check passes for the local pack's files
@@ -805,12 +806,13 @@ checks:
 - id: CLD-G16
   title: The module gate passes on a new cloud
   owner: CLD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: fresh
   asserts: The module gate passes on a new cloud
+  implementation: tests/acceptance/sovereign/internal/suite/check_cld_g16.go
   delivered_by: CLD-204
 - id: CLD-G17
   title: 'provider-identity on the local pack: mint, probe accepted, rotate, revoke, probe rejected'
@@ -1158,12 +1160,13 @@ checks:
 - id: CMP-G29
   title: The three secrets signals equal the objects the secrets area publishes
   owner: CMP
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: The three secrets signals equal the objects the secrets area publishes
+  implementation: tests/acceptance/sovereign/internal/suite/check_secret_signals.go
   delivered_by: CMP-154
 - id: CMP-G30
   title: A break-glass write made through the API raises the region's count by push
@@ -1480,12 +1483,13 @@ checks:
 - id: FND-G14
   title: Upgrade in place
   owner: FND
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: [upgrade-path]
   proof: running
   asserts: A Sovereign installed from the previous release reaches the candidate through its own channel with no manual step, and the journeys pass after the upgrade.
+  implementation: tests/acceptance/sovereign/internal/suite/check_upgrade.go
   delivered_by: FND-142
 - id: FND-G15
   title: Self-conformance
@@ -1754,22 +1758,24 @@ checks:
 - id: MIG-G01
   title: Hermetic copy
   owner: MIG
-  state: not-built
+  state: expected-fail
   runs_in: [local]
   destructive: false
   needs: []
   proof: running
   asserts: A disk fetched and written by the worker is byte-identical to its source, proven by SHA-256, before conversion.
+  implementation: tests/acceptance/sovereign/internal/suite/check_migration_copy.go
   delivered_by: MIG-127
 - id: MIG-G02
   title: Hermetic land and rollback
   owner: MIG
-  state: not-built
+  state: expected-fail
   runs_in: [local]
   destructive: false
   needs: []
   proof: running
   asserts: On the `local` pack a machine reaches `Landed` through a landing Workspace at stage `server`, rollback leaves no Workspace, claim or PersistentVolume, a second run reaches `Accepted` with its machine still answering, and a Workspace with another module address is refused in the namespace.
+  implementation: tests/acceptance/sovereign/internal/suite/check_migration_land.go
   delivered_by: MIG-127
 - id: MIG-G03
   title: Extension wiring
@@ -1834,22 +1840,24 @@ checks:
 - id: MIG-G09
   title: Intent round trip
   owner: MIG
-  state: not-built
+  state: expected-fail
   runs_in: [local]
   destructive: false
   needs: []
   proof: running
   asserts: A provider, two maps, a plan and a migration created through the routes are files in Git, are applied by Flux and become `Ready`, an unknown flavor is refused, and a cutover set through the route reaches the object.
+  implementation: tests/acceptance/sovereign/internal/suite/check_migration_intent.go
   delivered_by: MIG-156
 - id: MIG-G10
   title: Wave order
   owner: MIG
-  state: not-built
+  state: expected-fail
   runs_in: [local]
   destructive: false
   needs: []
   proof: running
   asserts: 'Two migrations in one wave with `maxInFlight: 1` cut over one after the other in the declared order.'
+  implementation: tests/acceptance/sovereign/internal/suite/check_migration_wave.go
   delivered_by: MIG-170
 - id: MIG-G11
   title: KubeVirt landing
@@ -1985,12 +1993,13 @@ checks:
 - id: NET-G13
   title: Public listeners on edge nodes only
   owner: NET
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Public listeners on edge nodes only
+  implementation: tests/acceptance/sovereign/internal/suite/check_edge_listeners.go
   delivered_by: NET-186
 - id: NET-G14
   title: Entry follows edge health
@@ -2198,12 +2207,13 @@ checks:
 - id: PRD-G13
   title: Event delivery
   owner: PRD
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Event delivery
+  implementation: tests/acceptance/sovereign/internal/suite/check_prd_fingate_events.go
   delivered_by: PRD-606
 - id: PRD-G14
   title: 'Onboarding: a request is a row, an approval is a commit'
@@ -2419,12 +2429,13 @@ checks:
 - id: SOV-G02
   title: Zero-touch hand-over
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: fresh
   asserts: Zero-touch hand-over
+  implementation: tests/acceptance/sovereign/internal/suite/check_zero_touch_handover.go
   delivered_by: SOV-610
 - id: SOV-G03
   title: No outside source
@@ -2560,22 +2571,24 @@ checks:
 - id: SOV-G15
   title: Child walk
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [local, cloud]
   destructive: false
   needs: []
   proof: fresh
   asserts: Child walk
+  implementation: tests/acceptance/sovereign/internal/suite/check_child_walk.go
   delivered_by: SOV-820
 - id: SOV-G16
   title: Region add
   owner: SOV
-  state: not-built
+  state: expected-fail
   runs_in: [cloud]
   destructive: false
   needs: []
   proof: running
   asserts: Region add
+  implementation: tests/acceptance/sovereign/internal/suite/check_region_add.go
   delivered_by: SOV-970
 - id: SOV-G17
   title: The Sovereign object is written
@@ -2607,7 +2620,7 @@ checks:
   destructive: false
   needs: []
   proof: running
-  asserts: The name servers of the parent zone answer for the Sovereign's zone with a referral that names one name server per region, each with glue equal to the ExternalIP of that region's primary control-plane node; the public resolvers 1.1.1.1 and 9.9.9.9 each return the SOA and a probe record of the Sovereign's zone equal to the answer of the Sovereign's own name server within 60 seconds; the wildcard certificate of the Sovereign's zone is Ready, and the DNS-01 solver of its issuer is the webhook whose API host is the Sovereign's own PowerDNS.
+  asserts: The name servers of the parent zone answer for the Sovereign's zone with a referral that names one name server per region, each with glue equal to the ExternalIP of that region's primary control-plane node; the public resolvers 1.1.1.1 and 9.9.9.9 each return the SOA and a probe record of the Sovereign's zone equal to the answer of the Sovereign's own name server within 60 seconds; the wildcard certificate of the Sovereign's zone is Ready, and the DNS-01 solver of its issuer writes to the region's own PowerDNS, by the webhook in the one region that writes the zone and by a signed dynamic update, which that PowerDNS forwards to the writer, in every other region.
   implementation: tests/acceptance/sovereign/internal/suite/check_zone_delegated.go
   implemented_by: SOV-310
   delivered_by: NET-200

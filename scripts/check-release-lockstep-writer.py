@@ -75,7 +75,7 @@ Cases
             pin. → RED before FND-019: the commit step hands the slot files to
             `git add` and to the retry rewrite as one path.
 
-  release-umbrella (FND-018)
+  release-umbrella (FND-018, retired by FND-143: the cut releases the umbrella last)
             A leaf chart is released and its catalogue seed pins move. The job
             `umbrella-follow` must then bump the umbrella chart and dispatch its
             release, and the dispatched run must move the umbrella's kit pin.
@@ -147,10 +147,12 @@ import yaml
 REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 WORKFLOW = os.path.join(REPO_ROOT, ".github", "workflows", "blueprint-release.yaml")
 
-SEED_REL = "products/catalyst/chart/templates/catalog-seed/blueprints.yaml"
-JSON_REL = "products/catalyst/bootstrap/api/internal/catalog/blueprints.json"
-TS_REL = "products/catalyst/bootstrap/ui/src/shared/constants/catalog.generated.ts"
-KIT_REL = "clusters/_template/bootstrap-kit"
+# FND-143: the sites are the one table the cut writes from (tools/guards/cmd/release-cut/sites.go),
+# read from `release-cut sites`, so the writer and this guard cannot name different sites.
+SITES = dict(line.split("\t", 1) for line in subprocess.run(
+    ["go", "run", "./cmd/release-cut", "sites"], cwd=os.path.join(REPO_ROOT, "tools", "guards"),
+    check=True, stdout=subprocess.PIPE, text=True).stdout.splitlines())
+SEED_REL, JSON_REL, TS_REL, KIT_REL = (SITES[k] for k in ("seed", "catalog-json", "catalog-ts", "kit"))
 
 # The steps of the `build` job that are pure local file edits — the release
 # WRITER. Everything else in that job talks to GHCR / cosign / helm and is out
@@ -765,13 +767,9 @@ CASES = {
         why="POSITIVE (FND-019) — the same, with a rival commit forcing the retry; the reset "
             "wipes every pin, so the retry must write each slot again",
     ),
-    "release-umbrella": dict(
-        path="platform/keycloak", do_bump=False, change=True, kind="umbrella-follow",
-        expect=dict(blueprint="literal", seed="literal", kit="literal"),
-        why="POSITIVE (FND-018) — a leaf chart is released and its seed pins move; the "
-            "umbrella must be released after it, with its kit pin, and the umbrella "
-            "republish gate must pass on the result",
-    ),
+    # release-umbrella (FND-018) is retired by FND-143: the job umbrella-follow is gone, the cut
+    # releases the umbrella after every leaf in its one commit (release-cut batch,
+    # TestCutCleanRunIsOneCommit and TestRunBatchEndToEnd in tools/guards/cmd/release-cut).
     "dispatch-changed": dict(
         path="products/continuum", do_bump=False, change=True, dispatched=True,
         expect=dict(blueprint="literal", seed="absent", kit="literal"),

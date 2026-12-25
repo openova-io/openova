@@ -68,14 +68,14 @@ metadata:
     catalyst.openova.io/component: openova-mcp
     catalyst.openova.io/region-role: primary
 spec:
-  # #5114 hw256 defect 2: PRIMARY-ONLY HR — the same G2 split (#2574) as
+  # #5114 defect 2, seen on a test Sovereign: PRIMARY-ONLY HR — the same G2 split (#2574) as
   # its cohort's primary-side siblings (13 bp-catalyst-platform / 06a
   # bp-self-sovereign-cutover / 62 bp-continuum). The facade's upstream
   # (catalyst-api) and its dependsOn edge (bp-catalyst-platform) exist
   # only on the primary — bp-catalyst-platform is suspended on secondary
   # CPs by design, so on a secondary this HR could never leave
   # `dependency 'flux-system/bp-catalyst-platform' is not ready`
-  # (permanently-False HR fan-out, hw256 region-b). SECONDARY_HR_SUSPEND
+  # (permanently-False HR fan-out, a test Sovereign's region-b). SECONDARY_HR_SUSPEND
   # renders "true" on every secondary CP's cloud-init
   # (sovereign_region_role != "primary") and "false" on the primary,
   # suspending this HR cluster-side without touching the chart catalog.
@@ -105,12 +105,12 @@ spec:
       # chart projects it as the additive OPENOVA_MCP_RS256_PUBKEY_SET.
       # 0.1.5 (#5206): appVersion 0.2.5 — this Sovereign-mode instance's
       # internal/identity resolver now REJECTS an Org-scoped caller instead
-      # of silently relabelling its context to Sovereign (the live hw270
+      # of silently relabelling its context to Sovereign (the live test Sovereign's
       # org-scoped-forbidden symptom — an Org-admin token had nowhere else
       # to go before the #5206 per-Org install door existed). Values
       # unchanged: mode=sovereign here still pins full Sovereign scope for
       # genuine sovereign-admin bearers.
-      # 0.1.2 (#5114 hw258 CHAIN-BLOCKER): appVersion 0.2.2 — the binary
+      # 0.1.2 (#5114, the chain-stopping defect on a test Sovereign): appVersion 0.2.2 — the binary
       # degrades instead of CrashLooping when verify=rs256 but the OPTIONAL
       # pubkey Secret is absent/unparseable. On a Sovereign the PEM Secret
       # `catalyst-handover-jwt` is not created (only the JWK mirror
@@ -119,9 +119,9 @@ spec:
       # tripped the harbor-prewarm cutover settle-gate (#4982) at step-3.
       # 0.2.2 reaches Ready (empty unauthenticated surface; tools/call 401)
       # so cutover settles.
-      # 0.1.1 (#5114 hw256 fixes): numeric runAsUser/runAsGroup 65532
+      # 0.1.1 (#5114 fixes from a test Sovereign): numeric runAsUser/runAsGroup 65532
       # beside runAsNonRoot (image 0.2.0's string USER `nonroot` wedged
-      # the pod at CreateContainerConfigError on hw256) + appVersion
+      # the pod at CreateContainerConfigError on a test Sovereign) + appVersion
       # 0.2.1 (numeric USER 65532:65532 in the Containerfile) + this
       # slot goes primary-only via SECONDARY_HR_SUSPEND (defect 2).
       # 0.1.0 (#5114, Refs #3988): first release — Deployment (streamable-
@@ -131,7 +131,7 @@ spec:
       # catalog-seed (blueprints.json).
       # 0.1.8 (ADR-0015 D4, #7067): appVersion 0.2.7 — client docs state the
       # D4 contract (refs resolved from objects, unknown refs 422).
-      version: 0.1.16
+      version: 0.1.17
       sourceRef:
         kind: HelmRepository
         name: bp-openova-mcp
@@ -161,6 +161,7 @@ spec:
     # indent is REQUIRED. Empty default = verbatim ghcr.io
     # (byte-identical pre-cutover).
     global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
       imageRegistry: ''
     sovereignFqdn: ${SOVEREIGN_FQDN}
     # #5394 — ARM the #5341 secondary-edge path. The chart has shipped
@@ -170,7 +171,7 @@ spec:
     # catalyst-ui, #5289)" — but this slot never set it, so the fix has
     # been INERT on every 2-region prov since it landed.
     #
-    # Live hw290 (dep 31106b6aa4a7e8e7): region-b's bp-catalyst-secondary-edge
+    # Live on a test Sovereign (dep 31106b6aa4a7e8e7): region-b's bp-catalyst-secondary-edge
     # is installed and Ready, waiting to proxy mcp.<fqdn> to region-a — but
     # the region-a Service carries an EMPTY service.cilium.io/global
     # annotation, so there is nothing for it to reach. Result: `mcp` is the
@@ -183,7 +184,7 @@ spec:
     # openova-mcp is primary-only BY DESIGN (#5114 defect 2 — it dependsOn
     # bp-catalyst-platform, which is SECONDARY_HR_SUSPEND on every
     # secondary CP), so installing it in region-b is NOT the fix and would
-    # recreate the hw256 permanently-False HR fan-out. Publishing the
+    # recreate that test Sovereign's permanently-False HR fan-out. Publishing the
     # region-a Service to ClusterMesh is.
     #
     # Same source var as slot 13 uses for the identical #5289 problem, so

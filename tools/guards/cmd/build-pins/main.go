@@ -1,8 +1,8 @@
 // Command build-pins holds that a build's sed that rewrites a pinned line (one that
 // ends with `  # <image> pin`) rewrites exactly one line of a file the build commits
 // (the `paths:` of its deploy-bump step), that every marked line has such a sed, and
-// that the chart whose marked line a build moves is released by that build: a broken
-// pin otherwise shows only on main, after the merge.
+// that every pin a build moves is written where a release reads it: a broken pin
+// otherwise shows only on main, after the merge.
 //
 // The sed's file is a literal path, a variable the workflow assigns before the sed
 // (NAME=path or an env key NAME: path), or an unquoted glob under the shell's rule (a
@@ -17,15 +17,19 @@
 //	P3  every marked value line of a YAML file (docs/ excluded) is matched by a sed
 //	    whose file or glob holds it;
 //	P4  at least one such sed exists (none is exit 2, never a pass);
-//	P5  a marked line a sed moves is the values.yaml of <tree>/<name>/chart/, and the
-//	    workflow, below the sed, runs `gh workflow run blueprint-release.yaml` with
-//	    `-f blueprint=<name>` (or a variable a `grep -l` of a glob holding the file
-//	    assigns) and `-f tree=<tree>` (no tree is platform): the move is
-//	    committed with a token that starts no workflow, so without the dispatch the
-//	    pin never publishes. Deferred is left to its next release and only shrinks.
+//	P5  a built image always gets an entry in the pending file or, for the direct-pin
+//	    class of the kit, its pin on main (FND-143): a marked line a sed moves is the
+//	    values.yaml of <tree>/<name>/chart/ (the cut releases every chart whose content
+//	    changed after its version) or a manifest of the kit (clusters/_template/), and
+//	    HoldAction, the action every deploy-bump step uses, runs `release-cut hold`
+//	    over its paths input and fails when the hold fails. The writer appends the
+//	    held lines to release/pending and pushes the kit's direct pins to main. No
+//	    pin-writing step (the sed that moves a marked line, a deploy-bump step, the
+//	    hold of the action) nor its job carries a continue-on-error other than false:
+//	    a failure there passes the run while the pin is never written.
 //
-// What it cannot see: a sed or a dispatch in another form, a file argument made of
-// parts or passed by a caller, a pinned line without the marker, and a step's if:.
+// What it cannot see: a sed in another form, a file argument made of parts or passed
+// by a caller, a pinned line without the marker, a step's if:.
 //
 // Usage (from tools/guards): go run ./cmd/build-pins [--root <repository root>]
 // Exit 0 when every rule holds, 1 when one does not, 2 when the tree cannot be read.
@@ -48,29 +52,27 @@ import (
 // Workflows is the folder whose YAML files are read for seds.
 const Workflows = ".github/workflows"
 
-// Deferred names, for P5, the charts whose marked line a build moved without
-// releasing the chart before P5 existed, each with the workflow that moves it: their
-// pin reaches a Sovereign with the chart's next release, as those workflows say.
-var Deferred = map[string]string{
-	"platform/postgres/chart/values.yaml":               ".github/workflows/build-capability-probe.yaml",
-	"platform/self-sovereign-cutover/chart/values.yaml": ".github/workflows/build-sovereign-ops.yaml",
-	"platform/cilium/chart/values.yaml":                 ".github/workflows/build-sovereign-ops.yaml",
-}
-
-// dispatch is one `gh workflow run blueprint-release.yaml` of a workflow.
-type dispatch struct {
-	line                  int
-	blueprint, tree, glob string // glob: the blueprint is read from the marked files of it
-}
-
-// pinnedRE reads NAME and the glob of `NAME="$(grep -l '  # <x> pin$' <glob> | cut -d/ -f2)"`.
-var pinnedRE = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)="\$\(grep -l '  # [a-z0-9][a-z0-9-]* pin\$' (\S+) \| cut -d/ -f2\)"$`)
-
-// releaseRun begins the command P5 reads.
-const releaseRun = "gh workflow run blueprint-release.yaml"
+// HoldAction is the action of every deploy-bump step; P5 reads its hold.
+const HoldAction = ".github/actions/deploy-bump/action.yaml"
 
 // chartRE reads <tree>/<name> from the values.yaml of a chart.
 var chartRE = regexp.MustCompile(`^(platform|products)/([^/]+)/chart/values\.yaml$`)
+
+// kitRE is a manifest of the kit, whose image pins main carries directly.
+var kitRE = regexp.MustCompile(`^clusters/_template/.+\.ya?ml$`)
+
+var (
+	// holdRE begins the writer's command: the built release-cut, then hold.
+	holdRE = regexp.MustCompile(`release-cut"?\s+hold\s`)
+	// pathsRE is the array of the paths input the hold is given.
+	pathsRE = regexp.MustCompile(`^paths=\(\$\{?DEPLOY_BUMP_PATHS\}?\)$`)
+	// inputRE hands the paths input to the step.
+	inputRE = regexp.MustCompile(`^DEPLOY_BUMP_PATHS:\s*\$\{\{\s*inputs\.paths\s*\}\}$`)
+	// rcRE is the check of a hold whose exit code is kept in rc.
+	rcRE = regexp.MustCompile(`^if \[ "?\$\{?rc\}?"? -ne 0 \]; then$`)
+	// exitRE leaves the step with a failure.
+	exitRE = regexp.MustCompile(`^exit [1-9][0-9]*$`)
+)
 
 // Sed is one in-place substitution of a workflow.
 type Sed struct {
@@ -80,6 +82,7 @@ type Sed struct {
 	Arg      string   // the file argument as written
 	File     string   // repository path (or glob) of the file; "" when the argument does not resolve
 	Files    []string // the files whose line the pattern matches, the ones the sed rewrites
+	Tolerant int      // the line of a continue-on-error of its step or job, 0 when none
 	re       *regexp.Regexp
 }
 
@@ -110,9 +113,8 @@ type assignment struct {
 	value string
 }
 
-// Check reads the tree at root and judges every rule; deferred is the list P5 leaves
-// (Deferred for the repository).
-func Check(root string, deferred map[string]string) ([]Sed, []Finding, error) {
+// Check reads the tree at root and judges every rule.
+func Check(root string) ([]Sed, []Finding, error) {
 	fsys := os.DirFS(root)
 	entries, err := fs.ReadDir(fsys, Workflows)
 	if err != nil {
@@ -120,7 +122,6 @@ func Check(root string, deferred map[string]string) ([]Sed, []Finding, error) {
 	}
 	var seds []Sed
 	var findings []Finding
-	dispatches := map[string][]dispatch{}
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() || !strings.HasSuffix(name, ".yaml") && !strings.HasSuffix(name, ".yml") {
@@ -135,7 +136,6 @@ func Check(root string, deferred map[string]string) ([]Sed, []Finding, error) {
 		s, f := workflow(fsys, wf, ls)
 		seds = append(seds, s...)
 		findings = append(findings, f...)
-		dispatches[wf] = releaseDispatches(ls)
 	}
 	if len(seds) == 0 {
 		return nil, nil, fmt.Errorf("P4 no line `%s s/…/…/\" <file>` under %s: the reader no longer reads the workflows", sedStart, Workflows)
@@ -144,7 +144,7 @@ func Check(root string, deferred map[string]string) ([]Sed, []Finding, error) {
 	if err != nil {
 		return nil, nil, err
 	}
-	moved := map[string]bool{} // "<workflow> <file>" of each deferred chart still moved
+	anyMoved := false
 	for _, m := range marked {
 		where := fmt.Sprintf("%s:%d", m.file, m.line)
 		by := rewriters(seds, m)
@@ -153,84 +153,84 @@ func Check(root string, deferred map[string]string) ([]Sed, []Finding, error) {
 				fmt.Sprintf("the marked pin line %q is rewritten by no sed of %s", strings.TrimSpace(m.text), Workflows)})
 		}
 		for _, s := range by {
-			if deferred[m.file] == s.Workflow {
-				moved[s.Workflow+" "+m.file] = true
-				continue
+			anyMoved = true
+			if !chartRE.MatchString(m.file) && !kitRE.MatchString(m.file) {
+				findings = append(findings, Finding{"P5", where, fmt.Sprintf("%s:%d moves this marked line, but %s is neither the values.yaml of a chart under platform/ or products/ nor a manifest of the kit (clusters/_template/), so no cut releases it and main does not carry it", s.Workflow, s.Line, m.file)})
 			}
-			if text := released(m.file, s, dispatches[s.Workflow]); text != "" {
-				findings = append(findings, Finding{"P5", where, text})
+			if s.Tolerant != 0 {
+				findings = append(findings, Finding{"P5", where, fmt.Sprintf("%s:%d moves this marked line in a step whose step or job carries continue-on-error (line %d): a failed sed passes the run and the pin is never written", s.Workflow, s.Line, s.Tolerant)})
 			}
 		}
 	}
-	for _, file := range sortedKeys(deferred) {
-		if !moved[deferred[file]+" "+file] {
-			findings = append(findings, Finding{"P5", deferred[file],
-				fmt.Sprintf("Deferred names %s, whose marked line this workflow no longer moves: drop the entry", file)})
+	if anyMoved {
+		text, err := holds(fsys)
+		if err != nil {
+			return nil, nil, err
+		}
+		if text != "" {
+			findings = append(findings, Finding{"P5", HoldAction, text + ": a pin a build moves then reaches neither the pending file nor main, so no cut releases it"})
 		}
 	}
 	return seds, findings, nil
 }
 
-// released returns "" when the workflow of a sed dispatches the release of the chart
-// of a file it moves, below the sed, and otherwise what is missing.
-func released(file string, s Sed, ds []dispatch) string {
-	c := chartRE.FindStringSubmatch(file)
-	if c == nil {
-		return fmt.Sprintf("%s:%d moves this marked line, but %s is not the values.yaml of a chart under platform/ or products/, so no release publishes it", s.Workflow, s.Line, file)
+// holds returns "" when HoldAction runs `release-cut hold` with `-- "${paths[@]}"`,
+// the array of its paths input, and fails the step when the hold fails; otherwise
+// what is missing.
+func holds(fsys fs.FS) (string, error) {
+	data, err := fs.ReadFile(fsys, HoldAction)
+	if errors.Is(err, fs.ErrNotExist) {
+		return "the action is missing", nil
 	}
-	for _, d := range ds {
-		inGlob, _ := path.Match(d.glob, file)
-		if d.line > s.Line && (d.blueprint == c[2] || inGlob) && d.tree == c[1] {
-			return ""
-		}
+	if err != nil {
+		return "", err
 	}
-	return fmt.Sprintf("%s:%d moves this marked line, but no `%s -f blueprint=%s -f tree=%s` follows it in %s: the move is committed with a token that starts no workflow, so the moved pin never publishes", s.Workflow, s.Line, releaseRun, c[2], c[1], s.Workflow)
-}
-
-// releaseDispatches reads every `gh workflow run blueprint-release.yaml` of a
-// workflow, with the lines a trailing \ continues it onto.
-func releaseDispatches(ls []string) []dispatch {
-	var out []dispatch
+	ls := lines(string(data))
+	input, array := false, false
+	for _, l := range ls {
+		t := strings.TrimSpace(l)
+		input = input || inputRE.MatchString(t)
+		array = array || pathsRE.MatchString(t)
+	}
 	for i, l := range ls {
-		t := strings.TrimPrefix(strings.TrimPrefix(strings.TrimSpace(l), "- "), "run: ")
-		if !strings.HasPrefix(t, releaseRun) {
+		if t := strings.TrimSpace(l); strings.HasPrefix(t, "#") || !holdRE.MatchString(t+" ") {
 			continue
 		}
-		cmd := t
-		for j := i; strings.HasSuffix(strings.TrimSpace(ls[j]), `\`) && j+1 < len(ls); j++ {
-			cmd += " " + strings.TrimSpace(ls[j+1])
+		if n := tolerated(ls, i); n != 0 {
+			return fmt.Sprintf("the step of the release-cut hold at line %d carries continue-on-error at line %d, so a failed hold passes", i+1, n), nil
 		}
-		d := dispatch{line: i + 1, tree: "platform"}
-		words := strings.Fields(cmd)
-		for k := 0; k+1 < len(words); k++ {
-			if words[k] != "-f" {
+		cmd, end := strings.TrimSpace(l), i
+		for ; strings.HasSuffix(cmd, `\`) && end+1 < len(ls); end++ {
+			cmd = strings.TrimSuffix(cmd, `\`) + " " + strings.TrimSpace(ls[end+1])
+		}
+		switch {
+		case !strings.Contains(cmd, ` -- "${paths[@]}"`):
+			return fmt.Sprintf(`the release-cut hold at line %d is not given -- "${paths[@]}"`, i+1), nil
+		case !array:
+			return `no line paths=(${DEPLOY_BUMP_PATHS}) makes the array the hold is given`, nil
+		case !input:
+			return "no env key DEPLOY_BUMP_PATHS: ${{ inputs.paths }} hands the paths input to the hold", nil
+		}
+		_, or, found := strings.Cut(cmd, "||")
+		if !found {
+			return "", nil // set -e fails the step with the hold
+		}
+		if !strings.HasPrefix(strings.TrimSpace(or), "rc=$?") {
+			return fmt.Sprintf("the release-cut hold at line %d goes on after a failure (||%s)", i+1, or), nil
+		}
+		for j := end + 1; j < len(ls); j++ {
+			if !rcRE.MatchString(strings.TrimSpace(ls[j])) {
 				continue
 			}
-			if v, ok := strings.CutPrefix(words[k+1], "blueprint="); ok {
-				d.blueprint = v
-			} else if v, ok := strings.CutPrefix(words[k+1], "tree="); ok {
-				d.tree = v
-			}
-		}
-		if v := varRE.FindStringSubmatch(strings.Trim(d.blueprint, `"`)); v != nil {
-			for j := i - 1; j >= 0 && d.glob == ""; j-- {
-				if a := pinnedRE.FindStringSubmatch(strings.TrimSpace(ls[j])); a != nil && a[1] == v[1]+v[2] {
-					d.glob = a[2]
+			for k := j + 1; k < len(ls) && strings.TrimSpace(ls[k]) != "fi"; k++ {
+				if exitRE.MatchString(strings.TrimSpace(ls[k])) {
+					return "", nil
 				}
 			}
 		}
-		out = append(out, d)
+		return fmt.Sprintf(`the release-cut hold at line %d keeps its exit code in rc, but no if [ "${rc}" -ne 0 ] below it exits with a failure`, i+1), nil
 	}
-	return out
-}
-
-func sortedKeys(m map[string]string) []string {
-	out := make([]string, 0, len(m))
-	for k := range m {
-		out = append(out, k)
-	}
-	sort.Strings(out)
-	return out
+	return "the action runs no release-cut hold", nil
 }
 
 // workflow reads the seds of one workflow and judges P1 and P2 for each.
@@ -249,6 +249,12 @@ func workflow(fsys fs.FS, wf string, ls []string) ([]Sed, []Finding) {
 	var findings []Finding
 	for i, l := range ls {
 		t := strings.TrimSpace(l)
+		if strings.TrimPrefix(t, "- ") == "uses: ./.github/actions/deploy-bump" {
+			if n := tolerated(ls, i); n != 0 {
+				findings = append(findings, Finding{"P5", fmt.Sprintf("%s:%d", wf, i+1), fmt.Sprintf("this deploy-bump step or its job carries continue-on-error (line %d): a failed hold passes the run, so the pin reaches neither the pending file nor main", n)})
+			}
+			continue
+		}
 		if !strings.HasPrefix(t, sedStart+"s/") {
 			continue
 		}
@@ -258,7 +264,7 @@ func workflow(fsys fs.FS, wf string, ls []string) ([]Sed, []Finding) {
 			findings = append(findings, Finding{"P1", where, err.Error()})
 			continue
 		}
-		s.Workflow, s.Line = wf, i+1
+		s.Workflow, s.Line, s.Tolerant = wf, i+1, tolerated(ls, i)
 		s.File = resolve(s.Arg, i+1, assigns)
 		if s.File == "" {
 			seds = append(seds, s)
@@ -552,6 +558,72 @@ func joinEnvRefs(words []string) []string {
 
 func indent(l string) int { return len(l) - len(strings.TrimLeft(l, " ")) }
 
+// item reports whether a line begins an element of a YAML list.
+func item(l string) bool { return strings.HasPrefix(strings.TrimSpace(l), "- ") }
+
+// tolerated returns the 1-based line of a continue-on-error other than false in a
+// mapping that holds line i (its step, or the job of its steps), or 0. Such a step's
+// failure passes the run.
+func tolerated(ls []string, i int) int {
+	level, inItem := indent(ls[i])+1, false
+	for j := i; j >= 0; j-- {
+		t := strings.TrimSpace(ls[j])
+		if t == "" || strings.HasPrefix(t, "#") {
+			continue
+		}
+		in := indent(ls[j])
+		// An ancestor sits left of the line below it; the key of a list written
+		// flush with its items sits at the items' own indent.
+		if in >= level && (!inItem || in != level || item(ls[j])) {
+			continue
+		}
+		level, inItem = in, item(ls[j])
+		key := in
+		if inItem {
+			key += 2
+		}
+		if n := coeIn(ls, j, key); n != 0 {
+			return n
+		}
+	}
+	return 0
+}
+
+// coeIn returns the 1-based line of a continue-on-error other than false among the
+// keys at indent key of the mapping that holds line a, or 0.
+func coeIn(ls []string, a, key int) int {
+	lo := a
+	for (!item(ls[lo]) || indent(ls[lo])+2 != key) && lo > 0 {
+		p := ls[lo-1]
+		if t := strings.TrimSpace(p); t != "" && !strings.HasPrefix(t, "#") && indent(p) < key && (!item(p) || indent(p)+2 != key) {
+			break
+		}
+		lo--
+	}
+	for k := lo; k < len(ls); k++ {
+		t := strings.TrimSpace(ls[k])
+		if k > a && t != "" && !strings.HasPrefix(t, "#") && indent(ls[k]) < key {
+			break
+		}
+		if k > lo && item(ls[k]) && indent(ls[k])+2 == key {
+			break // the next element of the list
+		}
+		at := indent(ls[k])
+		if item(ls[k]) {
+			at, t = at+2, strings.TrimSpace(strings.TrimPrefix(t, "- "))
+		}
+		v, ok := strings.CutPrefix(t, "continue-on-error:")
+		if !ok || at != key {
+			continue
+		}
+		v, _, _ = strings.Cut(v, " #")
+		if strings.Trim(strings.TrimSpace(v), `"'`) != "false" {
+			return k + 1
+		}
+	}
+	return 0
+}
+
 // mark is one line that ends with a pin marker.
 type mark struct {
 	file string
@@ -650,7 +722,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 		}
 		*root = r
 	}
-	seds, findings, err := Check(*root, Deferred)
+	seds, findings, err := Check(*root)
 	if err != nil {
 		say(stderr, "build-pins: cannot read the tree: %v\n", err)
 		return 2
@@ -665,7 +737,7 @@ func run(args []string, stdout, stderr io.Writer) int {
 	for _, s := range seds {
 		say(stdout, "%s:%d rewrites one line of %s\n", s.Workflow, s.Line, strings.Join(s.Files, ", "))
 	}
-	say(stdout, "build-pins: ok — %d sed(s) each rewrite exactly one line of a file their build commits, every marked pin line has one, and every chart a build moves a pin of is released by it (%d deferred)\n", len(seds), len(Deferred))
+	say(stdout, "build-pins: ok — %d sed(s) each rewrite exactly one line of a file their build commits, every marked pin line has one, and %s holds every pin moved for the cut (or main, for the kit)\n", len(seds), HoldAction)
 	return 0
 }
 

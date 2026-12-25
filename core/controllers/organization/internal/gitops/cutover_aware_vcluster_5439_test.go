@@ -61,6 +61,8 @@ func liveShapedInputs() Inputs {
 		HostCluster:           "hw292.omani.works",
 		VClusterChartVersion:  "0.33.*",
 		VClusterImageRegistry: "harbor.openova.io",
+
+		OpenBaoListenerStage: "tls",
 	}
 }
 

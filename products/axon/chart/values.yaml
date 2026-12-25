@@ -7,7 +7,7 @@ secondary: false
 # image it pushes from main here.
 image:
   repository: ghcr.io/openova-io/openova/axon
-  digest: sha256:8d188cdb3c02568bd970f8a00f4822daba249df2ea7c3ce25e1be0c95635ffbd
+  digest: sha256:c128948c2faf707f9a889602af3d96cd272eaf79db3a71e8649a94a2a997dda6
 
 # The login the Pod pulls its image with. After the cutover the node pulls it
 # from the Sovereign's own registry, project openova-io, which is private and
@@ -17,26 +17,49 @@ imagePullSecrets:
   - name: ghcr-pull
 
 axon:
-  # Upstream runs generating at once, and runs waiting for tool results.
-  maxActive: 4
-  maxParked: 8
+  # The logins (subscription accounts) this Axon owns, in the order of the
+  # strategy fill-first. Login eN is the document at
+  # mounted/data/axon/sa/axon/model-credential/eN of OpenBao: one account each,
+  # refreshed by this Axon alone. Every path must exist before the Pod can
+  # start; with the placeholder model-credential in generatedSecrets (kit slot
+  # 82) the birth Jobs create an empty one for each login listed here. A login
+  # whose document is still empty is passed over.
+  logins: [e1]
+  # Which login takes a new request: least-utilized, fill-first or round-robin.
+  # A login at a cap (percent of its five-hour or seven-day window) takes none.
+  pool:
+    strategy: least-utilized
+    capFiveHour: 95
+    capWeek: 98
+  # Answers generated at once, and children started ahead of the next request
+  # (0: none, and every request waits for a child to start); an unused child
+  # ends after warmIdleMs.
+  maxActive: 8
+  warmMax: 2
+  warmIdleMs: 300000
+  # How long the provider keeps a prompt prefix: 5m, or 1h (dearer to write).
+  cacheTtl: 5m
   # Upstream model name -> the kit's model value (AXON_MODEL_MAP).
   modelMap:
     sim-default: claude-sonnet-4-6
     sim-fast: claude-haiku-4-5-20251001
-  # Resident memory of one child process, active and parked, in MiB (spike
-  # AIP-020, values rssActiveMi and rssParkedMi). The memory limit is
-  # 512Mi + rssActiveMi x maxActive + rssParkedMi x maxParked, rounded up.
+  # Resident memory of one child process in MiB: generating (spike AIP-020) and
+  # warm (measured 191 to 198 with agent kit 0.3.220). The memory limit is
+  # 512Mi + rssActiveMi x maxActive + rssWarmMi x warmMax, rounded up.
   rssActiveMi: 223
-  rssParkedMi: 243.1
+  rssWarmMi: 200
 
 # Where Axon writes each refreshed credential back, and where the
-# SecretProviderClass reads it from.
+# SecretProviderClass reads it from. Empty: this region's OpenBao at the stage
+# of global.openbaoListenerStage (SEC-330). For an https address the Pod trusts
+# the CA of OpenBao's listener.
 openbao:
-  address: http://openbao.openbao.svc.cluster.local:8200
+  address: ""
 
 # The only hosts outside the cluster that Axon reaches, on port 443: the
-# provider's API host and its token host (TOKEN_URL of src/credential.ts).
+# provider's API host and its token host (TOKEN_URL of src/credential.ts). A key of
+# the provider's platform on AWS (README, "A key instead of a sign-in") needs
+# aws-external-anthropic.<region>.api.aws too.
 egress:
   hosts:
     - api.anthropic.com

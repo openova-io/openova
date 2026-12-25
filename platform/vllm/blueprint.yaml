@@ -3,14 +3,14 @@ kind: Blueprint
 metadata:
   name: bp-vllm
 spec:
-  version: 1.0.1
+  version: 1.0.2
   card:
     title: vLLM
-    summary: High-throughput LLM inference engine with PagedAttention. OpenAI-compatible API. GPU-accelerated when nvidia.com/gpu is available; CPU fallback for non-GPU dev Sovereigns.
-    description: High-throughput LLM inference engine with PagedAttention. OpenAI-compatible API. GPU-accelerated when nvidia.com/gpu is available; CPU fallback for non-GPU dev Sovereigns.
+    summary: One GPU server for one chat model with tool calls, reached only through the platform's model gateway.
+    description: A vLLM server serves one chat model on the GPU node pool, with an OpenAI-compatible API and the tool-call parser of the model. The model comes by digest from the Sovereign's registry or at a pinned revision from the model hub, and its weights stay on a volume between restarts. The API key is a file mounted from the Sovereign's secret store. The Service is ClusterIP; the platform's model gateway is the one caller.
     icon: vllm.svg
     license: Apache-2.0
-    tags: [llm, inference, openai-compatible, gpu, ai]
+    tags: [llm, inference, openai-compatible, gpu, tool-calls, ai]
     docs: https://docs.vllm.ai/
   visibility: listed
   class: ai-service
@@ -18,40 +18,139 @@ spec:
   owner:
     team: ai-platform
     contact: ai-platform@openova.io
+  configSchema:
+    type: object
+    required: [home, enabled, model, gpu, cache, startup]
+    additionalProperties: false
+    properties:
+      home:
+        type: boolean
+        description: "Set by the kit slot from SECONDARY_EDGE_SUSPEND (true in the region that serves the model plane, the primary). Workloads render only when home and enabled are both true."
+      enabled:
+        type: boolean
+        description: "Set by the kit slot from SOVEREIGN_VLLM_ENABLED."
+      model:
+        type: object
+        required: [source, servedName, contextLength, toolCallParser]
+        additionalProperties: false
+        properties:
+          source:
+            type: string
+            pattern: '^(oci://[a-z0-9./_-]+@sha256:[a-f0-9]{64}|hf://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$'
+            description: "A model image of the Sovereign's registry by digest (weights under /model), or a model of the hub."
+          revision:
+            type: string
+            pattern: '^([a-f0-9]{40})?$'
+            description: "Required when source starts with hf://. The exact commit. \"\" for an oci:// model (null deletes the key and the chart's default commit comes back)."
+          servedName:
+            type: string
+            pattern: '^[a-z0-9][a-z0-9.-]{0,62}$'
+            description: "The name a request gives as its model: the upstreamModel of the gateway's alias."
+          contextLength:
+            type: integer
+            minimum: 1024
+            description: "Most tokens of one request, prompt and answer together."
+          toolCallParser:
+            type: string
+            minLength: 1
+            description: "The tool-call parser of the model, for example hermes for Qwen2.5."
+          quantization:
+            type: string
+            enum: ["", fp8, awq]
+            default: ""
+            description: "\"\" serves the weights as published."
+      gpu:
+        type: object
+        required: [count]
+        additionalProperties: false
+        properties:
+          count:
+            type: integer
+            minimum: 0
+            maximum: 8
+            description: "GPUs of the server; above 1 splits the model across them. 0 renders a CPU shape for checks only."
+          pool:
+            type: string
+            pattern: '^[a-z][a-z0-9-]{0,40}$'
+            description: "The GPU node pool. Required when count is above 0."
+          memoryUtilization:
+            type: number
+            minimum: 0.5
+            maximum: 0.98
+            default: 0.9
+            description: "Share of each GPU's memory the server may take."
+      cache:
+        type: object
+        required: [sizeGi]
+        additionalProperties: false
+        properties:
+          sizeGi:
+            type: integer
+            minimum: 10
+            description: "Size of the weights volume."
+          storageClass:
+            type: string
+            default: ""
+            description: "\"\" is the Sovereign's default class."
+      startup:
+        type: object
+        required: [loadSeconds]
+        additionalProperties: false
+        properties:
+          loadSeconds:
+            type: integer
+            minimum: 30
+            description: "Measured cold start of the server with this model. The start-up probe allows loadSeconds x 1.5."
+      apiKey:
+        type: object
+        additionalProperties: false
+        properties:
+          secretProviderClass:
+            type: string
+            default: ""
+            description: "A SecretProviderClass of the release's namespace mounting ONE file, config.yaml, with the line api-key: \"<key>\". \"\" serves without a key."
+      hubToken:
+        type: object
+        additionalProperties: false
+        properties:
+          secretProviderClass:
+            type: string
+            default: ""
+            description: "A gated hf:// model only: a SecretProviderClass mounting ONE file, hf-token."
+      networkPolicy:
+        type: object
+        additionalProperties: false
+        properties:
+          enabled:
+            type: boolean
+            default: true
+            description: "The chart's own network policy, for a cluster without the network-policies Blueprint."
+          llmGatewayNamespace:
+            type: string
+            pattern: '^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$'
+            default: model-gateway
+            description: "The namespace of the model gateway, the one caller the policy admits."
+          hubEgress:
+            type: boolean
+            default: false
+            description: "Egress to public addresses on 443, to fetch an hf:// model from the hub. An hf:// model needs it while enabled is true."
   placementSchema:
     modes: [single-region]
     default: single-region
-
   manifests:
     chart: bp-vllm
   upgrades:
     from: ["0.x"]
   observability:
-    metrics: prometheus
+    metrics: none
     logs: stdout
-  # ── G117.1 (Wave-1/B3) — topology + endpoints + sso + multiInstance ──
   topology:
     supported:
-    - active-active
     - singleton
     defaults:
-      multi-region: active-active
+      multi-region: singleton
       single-region: singleton
     perTopology:
-      active-active:
-        replication:
-          backend: none
-          mode: none
-        switchover:
-          mechanism: none
-        placement:
-          tier: ''
-          clusters:
-          - A
-          - B
-          roles:
-            A: active
-            B: active
       singleton:
         placement:
           tier: ''
@@ -59,20 +158,3 @@ spec:
           - A
           roles:
             A: singleton
-  endpoints:
-  - name: ui
-    hostnameTemplate: vllm.{{.OrgDomain}}
-    port: 443
-    protocol: https
-    tls: true
-    visibility: public
-    launchDefault: true
-    ssoEnabled: true
-  sso:
-    realm: '{{.OrgSlug}}'
-    protocolMapper: oidc
-    groupsClaim: groups
-    rolesFromGroup:
-      sovereign-admins: admin
-    silentLogin: true
-  # ── /G117.1 ──

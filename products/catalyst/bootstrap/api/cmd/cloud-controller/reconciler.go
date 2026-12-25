@@ -58,16 +58,19 @@ const (
 
 // door is one load balancer in front of the nodes, with the host ports its
 // pools target on each node. The gateway listens on the node itself (host
-// ports of the hostNetwork envoy), so these are never node ports.
+// ports of the hostNetwork envoy), so these are never node ports. dnsPort is
+// the host port of dnsdist on the edge nodes, which the gateway's two
+// name-server pools target (NET-186); 0 for a door without them.
 type door struct {
 	name      string
 	httpsPort int
 	httpPort  int
+	dnsPort   int
 }
 
 // doors are the two front doors of a Sovereign, in the order they reconcile.
 var doors = []door{
-	{name: "gateway", httpsPort: 443, httpPort: 80},
+	{name: "gateway", httpsPort: 443, httpPort: 80, dnsPort: 53},
 	{name: "console", httpsPort: 8443, httpPort: 8080},
 }
 
@@ -302,6 +305,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, _ reconcile.Request) (reconc
 				OwnNetwork:       own,
 				HTTPSPort:        d.httpsPort,
 				HTTPPort:         d.httpPort,
+				DNSPort:          d.dnsPort,
 				SweepStale:       sweep,
 				Progress:         func(msg string) { ctrl.LoggerFrom(ctx).Info(msg, "door", d.name) },
 			})

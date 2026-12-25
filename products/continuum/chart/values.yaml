@@ -23,7 +23,7 @@ continuum:
   image:
     repository: "ghcr.io/openova-io/openova/continuum-controller"
     # CI stamps the SHA on every push to main.
-    tag: "48d9708"
+    tag: "e9378ce"
     pullPolicy: IfNotPresent
 
   # In-region replicas; one is elected per region (in-region Lease). The
@@ -88,7 +88,8 @@ continuum:
     # key of that entry. Until the entry is written the mount, and so the
     # Pod, waits.
     witnessBearer:
-      openbaoAddress: http://openbao.openbao.svc.cluster.local:8200
+      # Empty: the address of the store at the listener stage, global.openbaoListenerStage (SEC-330).
+      openbaoAddress: ""
       secretPath: ""
       secretKey: bearer
     # The fleet repo holding the writer value.

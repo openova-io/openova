@@ -12,7 +12,7 @@ docs/RUNBOOKS.md §2.18. Rendered when backup.enabled and kubernetesAuth.enabled
 {{- $b := .Values.backup | default dict -}}
 {{- $kAuth := .Values.kubernetesAuth | default dict -}}
 {{- if and $b.enabled $kAuth.enabled }}
-{{- $baoAddr := .Values.baoAddress | default (printf "http://%s-openbao:8200" .Release.Name) -}}
+{{- $baoAddr := include "openbao.baoAddr" (dict "ctx" .) -}}
 {{- $region := (.Values.peerTrust | default dict).selfRegion | default "" }}
 ---
 apiVersion: v1
@@ -56,11 +56,11 @@ data:
         | curl -sS --fail-with-body -K - --aws-sigv4 "aws:amz:${S3_REGION}:s3" "$@"
     }
     # bao <curl args>: one request with this run's OpenBao token.
-    bao() { printf 'header = "X-Vault-Token: %s"\n' "${TOKEN}" | curl -sS --fail-with-body -K - "$@"; }
+    bao() { printf 'header = "X-Vault-Token: %s"\n' "${TOKEN}" | curl -sS --fail-with-body --cacert "${BAO_CACERT}" -K - "$@"; }
 
     # 1. Log in as role openbao-snapshot; the token is revoked when the run ends.
     TOKEN="$(printf '{"role":"%s","jwt":"%s"}' "${BAO_ROLE}" "$(cat "${JWT_FILE}")" \
-      | curl -sS --fail-with-body --data @- "${BAO_ADDR}/v1/auth/${BAO_K8S_AUTH_PATH}/login" \
+      | curl -sS --fail-with-body --cacert "${BAO_CACERT}" --data @- "${BAO_ADDR}/v1/auth/${BAO_K8S_AUTH_PATH}/login" \
       | sed -n 's/.*"client_token":"\([^"]*\)".*/\1/p')"
     [ -n "${TOKEN}" ] || die "login as ${BAO_ROLE} on auth/${BAO_K8S_AUTH_PATH} refused"
     trap 'bao -X POST "${BAO_ADDR}/v1/auth/token/revoke-self" >/dev/null 2>&1 || true; rm -f "${WORK_DIR}/openbao.snap"' EXIT
@@ -147,6 +147,7 @@ spec:
               args: ["/etc/openbao-backup/script/backup.sh"]
               env:
                 - {name: BAO_ADDR, value: {{ $baoAddr | quote }}}
+                - {name: BAO_CACERT, value: /etc/openbao-listener/ca.crt}
                 - {name: BAO_K8S_AUTH_PATH, value: {{ include "openbao.configLoginMount" . | quote }}}
                 - {name: BAO_ROLE, value: openbao-snapshot}
                 - {name: JWT_FILE, value: /var/run/secrets/openbao/jwt}
@@ -174,6 +175,7 @@ spec:
                 - {name: bucket, mountPath: /etc/openbao-backup/bucket, readOnly: true}
                 - {name: jwt, mountPath: /var/run/secrets/openbao, readOnly: true}
                 - {name: work, mountPath: /work}
+                - {name: openbao-ca, mountPath: /etc/openbao-listener, readOnly: true}
           volumes:
             - name: script
               configMap:
@@ -197,4 +199,5 @@ spec:
             - name: work
               emptyDir:
                 sizeLimit: 2Gi
+            - {name: openbao-ca, secret: {secretName: openbao-listener-tls, items: [{key: ca.crt, path: ca.crt}]}}
 {{- end }}

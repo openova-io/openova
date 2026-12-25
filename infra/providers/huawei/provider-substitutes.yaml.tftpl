@@ -11,8 +11,10 @@
 # public 443→gateway-Service:443 + 80→…:80, so the Gateway
 # listeners serve the standard :443/:80. The bastion mirror
 # override also flows here.
-HCLOUD_HR_SUSPEND: "true"
-HUAWEI_HR_SUSPEND: "false"
+# CLD-202: the pack's fixed values (the LB-IPAM, clustermesh-proxy, dnsdist
+# hostPort and gateway hostNetwork switches and the four gateway ports) are
+# read from Git, clusters/_template/providers/huawei/variables; nothing here
+# may carry a value that is the same on every Sovereign of the pack.
 # CLD-162 — the installation values of the installation document, as
 # neutral keys: the API domain, the identity address, the cloud region, the
 # TLS posture and the installation's name. bp-huawei-evs-csi (slot 55b)
@@ -67,7 +69,6 @@ SOVEREIGN_CNPG_STORAGE_CLASS: "${default_storage_class}"
 # the ELB members target those durable host ports, NOT a nodePort —
 # see infra/providers/huawei/main.tf elb_primary + variables.tf
 # gateway_member_port_*). Left UNSET on Hetzner (hcloud-ccm path).
-CILIUM_LB_IPAM_ENABLED: "true"
 CILIUM_LB_IPAM_CIDRS: "${node_external_ip_value}/32"
 # #4784 — clustermesh-proxy: the shared Sovereign EIP is the
 # CP-node IP (1:1 NAT) AND the CP node runs k3s' own etcd on host
@@ -79,34 +80,10 @@ CILIUM_LB_IPAM_CIDRS: "${node_external_ip_value}/32"
 # match infra/providers/huawei clustermesh_proxy_port (SG rule).
 # Left UNSET on Hetzner (hcloud-ccm LB IP has no k3s-etcd host
 # collision).
-CILIUM_CLUSTERMESH_PROXY_ENABLED: "true"
 CILIUM_CLUSTERMESH_PROXY_PORT: "${clustermesh_proxy_port}"
-# NET-185 — the Sovereign's name servers answer on public port 53: dnsdist
-# becomes the DaemonSet with hostPort 53 (UDP and TCP) on every node, reached
-# through the control-plane EIP's 1:1 NAT and the region security group's
-# 53/UDP and 53/TCP rules (main.tf ingress_dns_udp / ingress_dns_tcp). The
-# LB-IPAM anycast VIP on the EIP never receives a packet here (1:1 NAT
-# delivers to the node's private address). hostPort, NEVER a nodePort.
-POWERDNS_DNSDIST_HOSTPORT: "true"
-# #4706 — lockstep w/ the cilium-values hostNetwork block above.
-CILIUM_GATEWAY_HOSTNETWORK_ENABLED: "true"
-# #4706 — console gateway binds 8443/8080 under hostNetwork (two
-# Gateways cannot both bind node:443); the console ELB keeps public
-# :443/:80 and forwards to node:8443/:8080. Lockstep: slot-13
-# consoleGateway ports + main.tf console member/monitor ports.
-CONSOLE_GATEWAY_HTTPS_PORT: "8443"
-CONSOLE_GATEWAY_HTTP_PORT: "8080"
-SOVEREIGN_GATEWAY_HTTPS_PORT: "443"
-SOVEREIGN_GATEWAY_HTTP_PORT: "80"
+# NET-185, NET-186 — dnsdist answers on public port 53 through hostPort 53.
+# With POWERDNS_DNSDIST_EDGE_ONLY "false" (var.dns_edge_only, the default)
+# it runs on every node, control plane and edge; with "true" on the edge
+# nodes only. main.tf appends POWERDNS_DNSDIST_EDGE_ONLY after this text,
+# from the module variable. hostPort, NEVER a nodePort.
 HARBOR_PROXY_MIRROR_ENDPOINT: "${registry_mirror_endpoint}"
-# #4656/#4854 — per-node pod-CIDR VPC route reconciler (bp-cilium
-# CronJob). The #4807 whole-/16 peering routes only carry pod
-# traffic INTO the peer VPC; without a per-/24 `type=ecs` route in
-# the VPC's own table, delivery to the owning node rides
-# Huawei-fabric learning and black-holes PER-NODE (hw228 wab0925,
-# grafana 326× crashloop). node.spec.podCIDR is runtime data, so
-# an in-cluster reconciler — not tofu — owns these routes. Creds
-# resolve via the slot-01 valuesFrom against cloud-credentials
-# (huawei-ak/sk/project-id/region). Left UNSET on Hetzner (pod
-# routing rides the WireGuard node mesh; no VPC route table).
-HUAWEI_VPC_ROUTES_ENABLED: "true"

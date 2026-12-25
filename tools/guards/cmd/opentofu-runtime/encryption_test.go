@@ -44,7 +44,7 @@ import (
 )
 
 const (
-	baoAddress = "http://openbao.openbao.svc.cluster.local:8200"
+	baoAddress = "${OPENBAO_CLIENT_ADDRESS}"      // from the ConfigMap openbao-client-vars (SEC-330)
 	baoToken   = "s.the-token-of-role-tofu-state" //nolint:gosec // G101: the stand-in OpenBao's made-up token
 	stateKey   = "tofu-state"
 	marker     = "cld-171-plaintext-marker"
@@ -60,6 +60,15 @@ type stubBao struct {
 	keys     map[string][]byte // wrapped => data key
 	refused  int
 	datakeys int
+}
+
+// counts reads the two counters under the lock the handler writes them
+// under: the handler runs on a goroutine of the server, and the tofu process
+// in between orders nothing the race detector can see.
+func (b *stubBao) counts() (refused, datakeys int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.refused, b.datakeys
 }
 
 func (b *stubBao) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -328,7 +337,7 @@ func TestEncryptionFailsClosedAndRecovers(t *testing.T) {
 	}
 	before := readState(t, existing)
 	ciphertext(t, "the state of the existing Workspace", before, marker+"-0")
-	datakeys := r.bao.datakeys
+	_, datakeys := r.bao.counts()
 	for _, c := range []struct {
 		name, token string
 		absent      bool
@@ -338,7 +347,7 @@ func TestEncryptionFailsClosedAndRecovers(t *testing.T) {
 		} else {
 			r.writeToken(t, c.token)
 		}
-		refused := r.bao.refused
+		refused, _ := r.bao.counts()
 		for _, dir := range []string{fresh, existing} {
 			if code, out := r.apply(t, dir, true, marker+"-1"); code == 0 {
 				t.Errorf("%s: apply exits 0:\n%s", c.name, out)
@@ -350,12 +359,12 @@ func TestEncryptionFailsClosedAndRecovers(t *testing.T) {
 		if s := readState(t, existing); !bytes.Equal(s, before) {
 			t.Errorf("%s: the existing state was written: %.200s", c.name, s)
 		}
-		if !c.absent && r.bao.refused == refused {
+		if now, _ := r.bao.counts(); !c.absent && now == refused {
 			t.Errorf("%s: OpenBao saw no refused request; the run failed for another reason", c.name)
 		}
 	}
-	if r.bao.datakeys != datakeys {
-		t.Errorf("OpenBao gave %d data keys while the token was absent or refused", r.bao.datakeys-datakeys)
+	if _, now := r.bao.counts(); now != datakeys {
+		t.Errorf("OpenBao gave %d data keys while the token was absent or refused", now-datakeys)
 	}
 	r.writeToken(t, baoToken)
 	for _, dir := range []string{fresh, existing} {

@@ -15,7 +15,8 @@
 //     design assumed a manual one-off `clusters/<host>/tenants/<slug>/`
 //     Kustomization the Sovereign-admin set up by hand, which never ran on
 //     a fresh prov, leaving the manifest as orphaned bytes (Pending).
-//  4. Writes one UserAccess CR per spec.owners[] entry — slice C5's
+//  4. Reads the UserAccess of each spec.owners[] entry, which catalyst-api
+//     commits to Git and Flux applies (it writes none) — slice C5's
 //     useraccess-controller materializes the RoleBindings.
 //  5. Updates Organization.status with the reconciled IDs/paths +
 //     conditions + observedGeneration.
@@ -66,7 +67,7 @@ type TenantEventPublisher interface {
 }
 
 // userAccessGVR is the CLUSTER-scoped UserAccess CR group/version/kind
-// the reconciler writes per Org owner. Defined in
+// the reconciler reads per Org owner (catalyst-api commits it). Defined in
 // platform/crossplane-claims/chart/templates/crds/useraccess.yaml as
 // access.openova.io/v1alpha1.
 //
@@ -78,8 +79,8 @@ type TenantEventPublisher interface {
 // wildcard grants, owning each via an ownerReference — a namespaced
 // owner cannot own a cross-namespace RoleBinding (the GC would delete it)
 // nor a cluster-scoped ClusterRoleBinding (invalid ownerRef). So the CR
-// is written cluster-scoped: NO metadata.namespace, and Get/Create route
-// to the cluster path. This mirrors Organization itself being cluster-
+// is cluster-scoped: NO metadata.namespace, and Get routes to the cluster
+// path. This mirrors Organization itself being cluster-
 // scoped so it can own children across namespaces.
 var userAccessGVR = schema.GroupVersionResource{
 	Group:    "access.openova.io",
@@ -148,6 +149,16 @@ type Reconciler struct {
 	// asks for a realm profile gets RealmProfileApplied=False, RealmDisabled.
 	PerOrgRealmEnabled bool
 
+	// AgentSpaceEnabled says whether the agent-space Deployment
+	// (AgentSpaceReconciler, AIP-204) is installed: the chart passes
+	// --agent-space-enabled=controllers.organization.agentSpace.enabled. On, that
+	// Deployment owns the finalizer AgentSpaceFinalizer and the delete path
+	// waits for it with condition Deleting, reason WaitingForAgentSpace. Off,
+	// nothing else removes the finalizer, so the delete path drops it after
+	// this reconciler's own teardown. The flag defaults to true; the zero
+	// value here (tests) is off.
+	AgentSpaceEnabled bool
+
 	// GiteaClient is the Gitea Admin client.
 	GiteaClient *gitea.Client
 
@@ -182,7 +193,7 @@ type Reconciler struct {
 
 	// VClusterImageRegistry is the Sovereign-local Harbor host the
 	// per-Org vCluster images pull through (proxy-cache). Default
-	// harbor.openova.io. Per Inviolable Principle #4 it's read from
+	// the mothership's registry. Per Inviolable Principle #4 it's read from
 	// env (CATALYST_VCLUSTER_IMAGE_REGISTRY), never hardcoded — cutover
 	// Step-04 flips it to harbor.<sovereign-fqdn>. See gitops.Inputs
 	// for the harbor-proxy-pull admission rationale (#3760).
@@ -193,6 +204,18 @@ type Reconciler struct {
 	// --org-fence-allow-namespaces, see gitops.Inputs). Empty = the default
 	// gitops.DefaultOrgFenceAllowNamespaces.
 	OrgFenceAllowNamespaces []string
+
+	// OpenBaoAddr is the address of this region's OpenBao at the listener
+	// stage (env OPENBAO_ADDR, SEC-330), the address the Organization's
+	// SecretStore dials. Empty is the address of the stage; neither given
+	// fails the render (storetls.Listener).
+	OpenBaoAddr string
+
+	// OpenBaoListenerStage is the listener stage that address derives from
+	// (env OPENBAO_LISTENER_STAGE, the chart's same value, SEC-330): the
+	// Organization's releases get it and its egress admits the stage's ports.
+	// Empty = read from OpenBaoAddr (gitops.Inputs.OpenBaoListenerStage).
+	OpenBaoListenerStage string
 
 	// OrgKeycloakChartVersion (CTL-208) OVERRIDES the bp-keycloak version of a
 	// signup-funnel Organization's own Keycloak (env
@@ -365,7 +388,7 @@ type Reconciler struct {
 	PoolPowerDNSHTTPClient httpDoer
 
 	// TenantConsoleLBIPv4 is the dedicated console-ELB EIP (#4053) the per-Org
-	// console host resolves to (e.g. 212.72.24.33) — sourced from the
+	// console host resolves to (an IPv4 address) — sourced from the
 	// sovereign-fqdn ConfigMap `consoleLBIP` key the chart renders from
 	// global.sovereignConsoleLBIP (ultimately tofu output console_load_balancer_ip).
 	// Env: CATALYST_TENANT_CONSOLE_LB_IPV4.
@@ -405,7 +428,7 @@ type Reconciler struct {
 	// #6027: the ClusterMesh witness alone cannot decide this. Its Secret is
 	// absent until ClusterMesh is ESTABLISHED, so a 2-region Sovereign whose
 	// mesh has not come up reads identically to a single-region one and the
-	// shortfall check silently expects zero secondaries — measured on hw293,
+	// shortfall check silently expects zero secondaries — measured on one Sovereign,
 	// where both regions lacked `cilium-clustermesh`, region B held zero
 	// per-Org listeners, and both Organizations still read provisioned. This
 	// witness is written at bootstrap by the catalyst-platform chart and is
@@ -423,11 +446,6 @@ type Reconciler struct {
 	// regionClients memoizes the per-region clients between reconciles,
 	// keyed on the bridge Secret's resourceVersion. Lazily allocated.
 	regionClients *regionClientCache
-
-	// AgentSpaces writes the Organization's space on the agent platform of
-	// slot 86 and the grants of that space (agent_space.go, AIP-204). Nil
-	// when CATALYST_AGENT_SPACE_API_URL is unset: no space is written.
-	AgentSpaces *AgentSpaceWriter
 
 	// Offer is the committed offer an Organization's plan-quota is sized by
 	// (offer_source.go, BSS-103). SetupWithManager sets the informer of
@@ -450,10 +468,12 @@ type httpDoer interface {
 // flux-system/org-tenants (CTL-208), and the committed offer
 // catalyst-system/commerce-offer, whose change enqueues every Organization
 // (offer_source.go, BSS-103).
+//
+// The Organization's space on the agent platform of kit slot 86 (AIP-204) is
+// not written here but by AgentSpaceReconciler in a Pod of its own
+// (agent_space_reconciler.go), so this reconciler starts and an Organization
+// is created whether that platform is installed, Ready or switched off.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if r.AgentSpaces == nil {
-		r.AgentSpaces = NewAgentSpaceWriterFromEnv(mgr.GetAPIReader(), mgr.GetClient())
-	}
 	b, err := r.watchCommittedOffer(mgr, r.withDependencyWatches(ctrl.NewControllerManagedBy(mgr).
 		For(&orgapi.Organization{})))
 	if err != nil {
@@ -514,8 +534,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// reconciling (and prune:true GCs the vCluster) before the other
 		// teardowns remove the Gitea Org / Keycloak realm.
 		if err := r.teardownPerOrgFlux(ctx, &org); err != nil {
-			log.Error(err, "per-org-flux teardown")
-			return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+			// A wait for Flux sets one timer, at its deadline: the
+			// HelmRelease watch (organizationsForHelmRelease) wakes the
+			// Organization when its Keycloak release is deleted. Any other
+			// error is retried in 30 s.
+			after := 30 * time.Second
+			var wait *fluxPruneWait
+			if errors.As(err, &wait) {
+				log.Info("per-org-flux teardown waits for Flux", "for", wait.msg)
+				r.noteTeardownWait(ctx, &org, wait.msg)
+				after = max(time.Until(wait.deadline), time.Second)
+			} else {
+				log.Error(err, "per-org-flux teardown")
+			}
+			return ctrl.Result{RequeueAfter: after}, nil
 		}
 		// Per-Org tenant-networking teardown (#4459). The console Gateway
 		// listener pair, the per-Org wildcard Certificate (+ its TLS Secret),
@@ -531,24 +563,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// parentDomain), best-effort + absent-as-success, so a re-reconcile is
 		// idempotent. Run before dropping the finalizers so the CR still holds
 		// while we clean up.
-		// The Organization's agent space (AIP-204): delete the space and the two
-		// grants in its namespace, retire the name and drop the space from the
-		// router's caller list and the injector's policy. The finalizer holds
-		// the CR until that is done; without a writer it is only dropped.
-		if containsFinalizer(org.Finalizers, AgentSpaceFinalizer) {
-			if r.AgentSpaces != nil {
-				// A failed teardown is retried by the manager's back-off.
-				if err := r.AgentSpaces.Teardown(ctx, &org); err != nil {
-					return ctrl.Result{}, fmt.Errorf("agent-space teardown: %w", err)
-				}
-			}
-			if removeAgentSpaceFinalizer(&org) {
-				if uerr := r.Update(ctx, &org); uerr != nil {
-					return ctrl.Result{}, fmt.Errorf("remove agent-space finalizer: %w", uerr)
-				}
-				return ctrl.Result{Requeue: true}, nil
-			}
-		}
 		if err := r.teardownTenantNetworking(ctx, &org); err != nil {
 			log.Error(err, "tenant-networking teardown")
 			return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
@@ -558,11 +572,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// when iac-bootstrap + per-Org-realm are unwired); removing it lets the
 		// CR proceed toward tombstone once its artifacts are gone.
 		if containsFinalizer(org.Finalizers, TenantNetworkingFinalizer) {
-			if removeTenantNetworkingFinalizer(&org) {
-				if uerr := r.Update(ctx, &org); uerr != nil {
-					return ctrl.Result{}, fmt.Errorf("remove tenant-networking finalizer: %w", uerr)
-				}
-				// Update changed resourceVersion; requeue so the next reconcile
+			changed, uerr := r.writeFinalizers(ctx, &org, removeTenantNetworkingFinalizer)
+			if uerr != nil {
+				return ctrl.Result{}, fmt.Errorf("remove tenant-networking finalizer: %w", uerr)
+			}
+			if changed {
+				// The patch changed resourceVersion; requeue so the next reconcile
 				// operates on the latest copy before touching the other finalizers.
 				return ctrl.Result{Requeue: true}, nil
 			}
@@ -572,11 +587,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				log.Error(err, "iac-bootstrap teardown")
 				return ctrl.Result{RequeueAfter: r.iacTeardownRequeue(&org)}, nil
 			}
-			if removeIacBootstrapFinalizer(&org) {
-				if uerr := r.Update(ctx, &org); uerr != nil {
-					return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", uerr)
-				}
-				// Update changed resourceVersion; requeue so the next
+			changed, uerr := r.writeFinalizers(ctx, &org, removeIacBootstrapFinalizer)
+			if uerr != nil {
+				return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", uerr)
+			}
+			if changed {
+				// The patch changed resourceVersion; requeue so the next
 				// reconcile operates on the latest copy before dropping
 				// the per-Org-realm finalizer.
 				return ctrl.Result{Requeue: true}, nil
@@ -590,11 +606,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				log.Error(err, "per-org-realm teardown")
 				return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 			}
-			if removePerOrgRealmFinalizer(&org) {
-				if uerr := r.Update(ctx, &org); uerr != nil {
-					return ctrl.Result{}, fmt.Errorf("remove per-org-realm finalizer: %w", uerr)
-				}
+			if _, uerr := r.writeFinalizers(ctx, &org, removePerOrgRealmFinalizer); uerr != nil {
+				return ctrl.Result{}, fmt.Errorf("remove per-org-realm finalizer: %w", uerr)
 			}
+		}
+		// The agent-space finalizer (AIP-204), last: its owner is declared by
+		// the chart (AgentSpaceEnabled).
+		if err := r.releaseAgentSpaceFinalizer(ctx, &org); err != nil {
+			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, nil
 	}
@@ -614,11 +633,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// when wiring is present (we don't add a finalizer for a flow that
 	// will never run).
 	if r.IacBootstrapGitea != nil && r.IacBootstrapTokens != nil {
-		if ensureIacBootstrapFinalizer(&org) {
-			if err := r.Update(ctx, &org); err != nil {
-				return ctrl.Result{}, fmt.Errorf("add iac-bootstrap finalizer: %w", err)
-			}
-			// Update changes resourceVersion; the next reconcile will
+		changed, err := r.writeFinalizers(ctx, &org, ensureIacBootstrapFinalizer)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("add iac-bootstrap finalizer: %w", err)
+		}
+		if changed {
+			// The patch changes resourceVersion; the next reconcile will
 			// pick up the latest copy via the informer.
 			return ctrl.Result{Requeue: true}, nil
 		}
@@ -628,10 +648,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// feature is enabled) so a subsequent delete triggers DeleteRealm
 	// (#3084 Part 2). Same requeue-after-add pattern as iac-bootstrap.
 	if r.PerOrgRealmEnabled {
-		if ensurePerOrgRealmFinalizer(&org) {
-			if err := r.Update(ctx, &org); err != nil {
-				return ctrl.Result{}, fmt.Errorf("add per-org-realm finalizer: %w", err)
-			}
+		changed, err := r.writeFinalizers(ctx, &org, ensurePerOrgRealmFinalizer)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("add per-org-realm finalizer: %w", err)
+		}
+		if changed {
 			return ctrl.Result{Requeue: true}, nil
 		}
 	}
@@ -643,21 +664,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// are unwired — those would otherwise be the only finalizers holding the CR
 	// long enough for the deletion branch to run. Same requeue-after-add pattern.
 	if orgEngagesTenantNetworking(&org) {
-		if ensureTenantNetworkingFinalizer(&org) {
-			if err := r.Update(ctx, &org); err != nil {
-				return ctrl.Result{}, fmt.Errorf("add tenant-networking finalizer: %w", err)
-			}
+		changed, err := r.writeFinalizers(ctx, &org, ensureTenantNetworkingFinalizer)
+		if err != nil {
+			return ctrl.Result{}, fmt.Errorf("add tenant-networking finalizer: %w", err)
+		}
+		if changed {
 			return ctrl.Result{Requeue: true}, nil
 		}
-	}
-
-	// Add the agent-space finalizer before the space is written (AIP-204), so
-	// a delete always reaches the teardown of the space and its grants.
-	if r.AgentSpaces != nil && ensureAgentSpaceFinalizer(&org) {
-		if err := r.Update(ctx, &org); err != nil {
-			return ctrl.Result{}, fmt.Errorf("add agent-space finalizer: %w", err)
-		}
-		return ctrl.Result{Requeue: true}, nil
 	}
 
 	// ── Console-serving FIRST (issue #4999) ─────────────────────────────
@@ -669,7 +682,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// provisioning-RBAC / vcluster-mirror gap) — any of which can `r.fail(...)`.
 	// Before #4999 the DNS + TLS + HTTPRoute trio ran at the END of Reconcile, so
 	// an earlier fatal step aborted BEFORE the console route was ever written and
-	// the customer's /auth/org-handover 503'd (the hw240 2nd-Org walk-stranger-two
+	// the customer's /auth/org-handover 503'd (one Sovereign's 2nd-Org walk-stranger-two
 	// symptom: the 1st Org converged fully so its route landed, the 2nd tripped an
 	// earlier step and never got a console route). Running the trio FIRST +
 	// best-effort (log + requeue, never block) guarantees every funnel Org can
@@ -695,20 +708,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	consoleServingDegraded := r.reconcileConsoleServing(ctx, &org) || dnsDegraded || idDegraded || tlsDegraded
 
-	// 0. The Organization's agent space (AIP-204), before its install: the
-	// space on the agent platform, its agent controller as the space's editor,
-	// the router and injector entries, and the two grants in its namespace.
-	// Pending means the namespace is not there yet; the vCluster HelmRelease
-	// that arrives with it enqueues the Org again.
-	agentSpacePending := false
-	if r.AgentSpaces != nil {
-		pending, err := r.AgentSpaces.Ensure(ctx, &org)
-		if err != nil {
-			return fail("AgentSpaceFailed", err.Error())
-		}
-		agentSpacePending = pending
-	}
-
 	// 1. Keycloak group (in the Sovereign realm).
 	kcAttrs := map[string][]string{
 		"org":  {org.Spec.Slug},
@@ -717,6 +716,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	kcID, kcPath, kcRealm, err := r.Keycloak.EnsureGroup(ctx, "/"+org.Spec.Slug, kcAttrs)
 	if err != nil {
 		return fail("KeycloakGroupFailed", err.Error())
+	}
+	// Its members are the owner roster: the `groups` claim of a sign-in
+	// carries the group's name, and the workspace's gate admits by it.
+	if err := r.Keycloak.EnsureGroupMembers(ctx, kcID, ownerEmails(&org)); err != nil {
+		return fail("KeycloakGroupMembersFailed", err.Error())
 	}
 
 	// 1b. Per-Org Keycloak realm (#3084 Part 2). Find-or-create a realm
@@ -860,6 +864,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		VClusterImageRegistry:     r.VClusterImageRegistry,
 		OrgFenceAllowNamespaces:   r.OrgFenceAllowNamespaces,
 		AuthzListener:             authzListener,
+		OpenBaoAddr:               r.OpenBaoAddr,
+		OpenBaoListenerStage:      r.OpenBaoListenerStage,
 	})
 	// A plan slug that is not a label value — the Organization's own, or a
 	// package of the offer the controller chose — fails closed: nothing is
@@ -915,7 +921,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		// saw the index present and never re-added its baseline entry, while
 		// still committing the (now orphaned) namespace.yaml file on every
 		// reconcile → Flux wedged permanently on `namespaces "<slug>" not
-		// found` and the purchased app never deployed (hw255, 2/2 Orgs). The
+		// found` and the purchased app never deployed (one Sovereign, 2/2 Orgs). The
 		// merge unions the controller's rendered baseline INTO the existing
 		// index, NEVER pruning funnel entries, strips #4567-class stale
 		// entries (a CNP listed in apps/), and skips the write when the
@@ -1003,7 +1009,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			// state — not a controller error. Failing the whole reconcile here
 			// re-ran the ENTIRE write burst on the requeue, re-perturbing the
 			// branch HEAD and starving the funnel's finite compare-and-swap budget
-			// (the purchased app never landed — hw282). Soft-skip the lost CAS: the
+			// (the purchased app never landed on one Sovereign). Soft-skip the lost CAS: the
 			// next reconcile re-verifies (by which point the funnel's index is
 			// visible and the merge is a byte-equal no-op). A genuine write failure
 			// (auth, malformed manifest, repo gone) still fails the reconcile.
@@ -1031,14 +1037,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return fail("PerOrgFluxFailed", err.Error())
 	}
 
-	// 4. UserAccess per owner. The CR is cluster-scoped (per the
-	// existing XRD) so the name is deterministic from
-	// (slug, sanitized-email).
-	for _, o := range org.Spec.Owners {
-		if err := r.upsertUserAccess(ctx, &org, o); err != nil {
-			return fail("UserAccessFailed", err.Error())
-		}
-	}
+	// 4. The grant of each owner (a cluster-scoped UserAccess named
+	// <slug>-<sanitized e-mail>). catalyst-api commits it to Git in the commit
+	// of the Organization and keeps it current from the owner list (package
+	// intent of the API, CommitOwnerGrants); Flux applies it. The controller
+	// only reads it: a missing grant sets OwnerGrantsReady to False, and the
+	// reconcile goes on to federation and status; the grant's create, once
+	// Flux applies it, enqueues the Organization (organization_watches.go). It
+	// writes no UserAccess: the lock of stage access refuses such a write at
+	// deny.
+	grantsCond := r.ownerGrantsCondition(ctx, &org)
 
 	// 5. Federation IdP wire-up (slice F2). When
 	// `spec.identity.federationProvider` is set, reconcile the per-Org
@@ -1106,7 +1114,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// listener (every HTTPRoute Accepted=False NoMatchingListenerHostname → the
 	// customer's console, mail, and apps all unreachable) or its purchased plan
 	// cap, and STILL report phase=Ready + Ready=True on every surface. Live on
-	// hw290: gamma-corp, 6/6 routes unrouted, Org green.
+	// one Sovereign: gamma-corp, 6/6 routes unrouted, Org green.
 	//
 	// verifyProvisioned re-reads what the controller claims to have provisioned.
 	// A proven-absent artifact holds BOTH the phase and the Ready condition back
@@ -1183,6 +1191,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		idCond,
 		tlsCond,
 		planKnownCondition(committed, org.Spec.Kind, org.Spec.PlanSlug),
+		grantsCond,
 	}
 	// CTL-208 — an own-domain funnel Organization says whether its domain
 	// points at this Sovereign (the check the signup ran, ValidateBYOCNAME).
@@ -1232,7 +1241,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// pass re-runs reconcileConsoleServing (which re-appends a listener that was
 	// never written or was rewritten away) and re-reads the boundary tree, and
 	// the Org converges to Ready=True once the artifacts are genuinely there.
-	if !vcReady || consoleServingDegraded || agentSpacePending ||
+	// A pending owner grant sets no timer: the create of the grant Flux
+	// applies enqueues the Organization (organization_watches.go).
+	if !vcReady || consoleServingDegraded ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
 		return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil
 	}
@@ -1450,6 +1461,30 @@ func helmReleaseReady(hr *unstructured.Unstructured) bool {
 	return false
 }
 
+// writeFinalizers is the one writer of the Organization's finalizers. It
+// applies change to org and, when change reports a change, writes it as a
+// merge patch against the copy taken before: the body holds
+// metadata.finalizers and the resourceVersion of the read, never spec. A
+// whole-object update would also send spec.identity, spec.tenantPublic and the
+// other value structs of spec that an Organization Flux applied from Git
+// lacks; the intent lock at deny refuses that as a change of desired state
+// outside Git (CTL-209). The resourceVersion keeps the conflict check of the
+// update it replaces: a patch on a stale copy fails and is retried.
+func (r *Reconciler) writeFinalizers(ctx context.Context, org *orgapi.Organization, change func(*orgapi.Organization) bool) (bool, error) {
+	return patchFinalizers(ctx, r.Client, org, change)
+}
+
+// patchFinalizers is writeFinalizers for any client: the agent-space
+// reconciler (agent_space_reconciler.go) writes its finalizer the same way.
+func patchFinalizers(ctx context.Context, c client.Client, org *orgapi.Organization, change func(*orgapi.Organization) bool) (bool, error) {
+	unpatched := &orgapi.Organization{}
+	org.DeepCopyInto(unpatched)
+	if !change(org) {
+		return false, nil
+	}
+	return true, c.Patch(ctx, org, client.MergeFromWithOptions(unpatched, client.MergeFromWithOptimisticLock{}))
+}
+
 // fail records a Failed condition + non-zero observedGeneration so the
 // operator console can surface the error, followed by the conditions of the
 // steps this pass already ran (DNSReady, CTL-202; IdentityReady, CTL-203;
@@ -1555,7 +1590,7 @@ func (r *Reconciler) patchStatus(ctx context.Context, org *orgapi.Organization, 
 	// `vcluster/apps/kustomization.yaml` merge-write), turning the controller
 	// into a CONTINUOUS competing writer on the branch HEAD — one the funnel
 	// cart-install's finite compare-and-swap budget could never out-run, so the
-	// purchased app never landed (hw282). Carry forward each condition's
+	// purchased app never landed (one Sovereign). Carry forward each condition's
 	// LastTransitionTime when its (Status,Reason,Message) is unchanged, then SKIP
 	// the write entirely when the resulting status is byte-equal to the live one.
 	// The reconciler now re-fires only on a real state change or the explicit
@@ -1627,95 +1662,56 @@ func isConcurrentWriterCASLoss(err error) bool {
 		strings.Contains(s, "repository file already exists")
 }
 
-// upsertUserAccess writes (or updates) a single-grant UserAccess CR
-// scoped to the Organization. The CR shape mirrors
-// platform/crossplane-claims/chart/tests/fixtures/useraccess-sample.yaml.
-//
-// The CR is CLUSTER-scoped (Refs #4773) — no metadata.namespace — because
-// the useraccess-controller materializes the RoleBinding into the Org's
-// own namespace (≠ where the CR lives) and owns it via an ownerReference;
-// a namespaced owner cannot own a cross-namespace RoleBinding (the GC
-// would delete it). See the top-of-file note on userAccessGVR for the
-// full ownerRef rationale.
-//
-// Slice C5 (useraccess-controller) consumes the CR and materialises the
-// RoleBindings.
-func (r *Reconciler) upsertUserAccess(ctx context.Context, org *orgapi.Organization, owner orgapi.OrganizationOwner) error {
-	// Sanitize the email into a label-safe leaf: "ceo@acme.com" →
-	// "ceo-at-acme-com". Keeps the CR name deterministic + RFC 1123-
-	// compliant.
-	emailLeaf := sanitizeEmail(owner.Email)
-	name := fmt.Sprintf("%s-%s", org.Spec.Slug, emailLeaf)
+// OwnerGrantsReadyCondition is the condition of the owner grants (step 4).
+const OwnerGrantsReadyCondition = "OwnerGrantsReady"
 
-	// Map Org owner role to UserAccess role. Per the unified design
-	// §6.2 "owner" is the highest tier; the existing XRD uses the
-	// admin/editor/viewer naming. Map owner→admin, admin→admin,
-	// developer→editor, viewer→viewer.
-	role := mapOwnerToUARole(owner.Role)
+// ownerGrantName is the name of the grant of the owner with e-mail email of
+// Organization slug: <slug>-<sanitized e-mail>. catalyst-api derives the same
+// name (package intent of the API, OwnerGrants); the grants this controller
+// once wrote carry it too, so the files take them over in place.
+func ownerGrantName(slug, email string) string {
+	return fmt.Sprintf("%s-%s", slug, sanitizeEmail(email))
+}
 
-	desired := unstructured.Unstructured{}
-	desired.SetGroupVersionKind(userAccessGVK)
-	desired.SetName(name)
-	// No SetNamespace: UserAccess is cluster-scoped (Refs #4773).
-	desired.SetLabels(map[string]string{
-		"openova.io/organization":      org.Spec.Slug,
-		"openova.io/sovereign":         org.Spec.SovereignRef,
-		"openova.io/managed-by":        "organization-controller",
-		"app.kubernetes.io/managed-by": "catalyst",
-	})
-	// OwnerReferences only work cluster-internally; safe across
-	// namespaces because Organization CRs are cluster-scoped.
-	desired.SetOwnerReferences([]metav1.OwnerReference{
-		{
-			APIVersion: orgapi.GroupVersion.String(),
-			Kind:       "Organization",
-			Name:       org.Name,
-			UID:        org.UID,
-			Controller: ptrBool(true),
-		},
-	})
-	desired.Object["spec"] = map[string]any{
-		"user": map[string]any{
-			"keycloakSubject": owner.Email,
-		},
-		"sovereignRef": org.Spec.Slug, // per-Org scope; per-Sovereign scope is the parent
-		"applications": []any{
-			map[string]any{
-				"app":  org.Spec.Slug, // Org-level grant; namespaces resolve to the vCluster ns
-				"role": role,
-				"namespaces": []any{
-					org.Spec.Slug,
-				},
-			},
-		},
-	}
-
-	// Find-or-create using the runtime client. We use unstructured so
-	// the controller doesn't need a generated-types dependency on the
-	// access.openova.io group (which lives under platform/crossplane-
-	// claims/ today).
-	current := unstructured.Unstructured{}
-	current.SetGroupVersionKind(userAccessGVK)
-	if err := r.Get(ctx, client.ObjectKey{Name: name}, &current); err != nil {
-		if !apierrors.IsNotFound(err) {
-			return fmt.Errorf("get UserAccess %s: %w", name, err)
+// ownerGrantsCondition reads the grant of each owner of org (a cluster-scoped
+// UserAccess, Refs #4773; the useraccess-controller materialises its
+// RoleBindings) and writes nothing. True when every owner has one; False,
+// OwnerGrantPending, naming the grants that are not there yet; Unknown,
+// OwnerGrantUnreadable, when a read failed for another reason (not evidence
+// of absence).
+func (r *Reconciler) ownerGrantsCondition(ctx context.Context, org *orgapi.Organization) orgapi.Condition {
+	cond := orgapi.Condition{Type: OwnerGrantsReadyCondition, LastTransitionTime: metav1.NewTime(time.Now())}
+	var missing, unread []string
+	seen := map[string]bool{}
+	for _, o := range org.Spec.Owners {
+		name := ownerGrantName(org.Spec.Slug, o.Email)
+		if seen[name] {
+			continue
 		}
-		// Create.
-		if err := r.Create(ctx, &desired); err != nil {
-			if apierrors.IsAlreadyExists(err) {
-				return nil
-			}
-			return fmt.Errorf("create UserAccess %s: %w", name, err)
+		seen[name] = true
+		ua := unstructured.Unstructured{}
+		ua.SetGroupVersionKind(userAccessGVK)
+		err := r.Get(ctx, client.ObjectKey{Name: name}, &ua)
+		switch {
+		case apierrors.IsNotFound(err):
+			missing = append(missing, name)
+		case err != nil:
+			unread = append(unread, fmt.Sprintf("%s (%v)", name, err))
 		}
-		return nil
 	}
-	// Update: copy desired spec onto current (preserves resourceVersion).
-	current.Object["spec"] = desired.Object["spec"]
-	current.SetLabels(desired.GetLabels())
-	if err := r.Update(ctx, &current); err != nil {
-		return fmt.Errorf("update UserAccess %s: %w", name, err)
+	switch {
+	case len(missing) > 0:
+		cond.Status, cond.Reason = "False", "OwnerGrantPending"
+		cond.Message = "no UserAccess yet for " + strings.Join(missing, ", ") +
+			": catalyst-api commits the grant of each owner to Git with the Organization, and Flux applies it"
+	case len(unread) > 0:
+		cond.Status, cond.Reason = "Unknown", "OwnerGrantUnreadable"
+		cond.Message = "the grant could not be read: " + strings.Join(unread, ", ")
+	default:
+		cond.Status, cond.Reason = "True", "OwnerGrantsPresent"
+		cond.Message = "every owner has its UserAccess"
 	}
-	return nil
+	return cond
 }
 
 // sanitizeEmail converts an email into a DNS-label-safe leaf. The
@@ -1737,23 +1733,6 @@ func sanitizeEmail(email string) string {
 	out = strings.Trim(out, "-")
 	return out
 }
-
-// mapOwnerToUARole maps Organization.spec.owners[].role → UserAccess
-// applications[].role per the existing XRD's role enum.
-func mapOwnerToUARole(role string) string {
-	switch strings.ToLower(role) {
-	case "owner", "admin":
-		return "admin"
-	case "developer":
-		return "editor"
-	case "viewer":
-		return "viewer"
-	default:
-		return "viewer"
-	}
-}
-
-func ptrBool(b bool) *bool { return &b }
 
 // federationAlias returns the deterministic per-Org IdP alias.
 // Convention (per F2 brief): `<provider>-<slug>` — e.g.

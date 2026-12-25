@@ -35,7 +35,7 @@ helm template smoke-librechat . \
 if grep -q "monitoring.coreos.com" "$TMP/default.yaml"; then
   echo "FAIL: default render of bp-librechat contains monitoring.coreos.com references." >&2
   echo "      docs/BLUEPRINT-AUTHORING.md §11.2 forbids this — observability toggles must default false." >&2
-  grep -n "monitoring.coreos.com" "$TMP/default.yaml" | head -5 >&2
+  grep -n "monitoring.coreos.com" "$TMP/default.yaml" | sed -n '1,5p' >&2
   exit 1
 fi
 if grep -q "kind: ServiceMonitor" "$TMP/default.yaml"; then

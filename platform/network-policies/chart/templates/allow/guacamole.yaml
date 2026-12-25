@@ -67,7 +67,7 @@ pods:
       - toEndpoints: [{matchLabels: {access.openova.io/session: "true"}}]
         toPorts: [{ports: [{port: "8443", protocol: TCP}]}]
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
-        toPorts: [{ports: [{port: "8200", protocol: TCP}]}]
+        toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
 {{- with .Values.sovereignFQDN }}
       - toFQDNs: [{matchName: {{ printf "auth.%s" . | quote }}}]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]

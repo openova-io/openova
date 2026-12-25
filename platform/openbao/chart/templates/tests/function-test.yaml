@@ -29,8 +29,13 @@ that is never written, fails naming it. T is functionTest.timeoutSeconds, the
 Pod's activeDeadlineSeconds: the kit states the install timeout of its release
 there (docs/RUNBOOKS.md section 4.5); without it T is 300.
 
-The address is baoAddress, or the subchart's Service
-<fullname>.<namespace>.svc.cluster.local:8200. The image is the kubectl image
+The address is the subchart's Service
+<fullname>.<namespace>.svc.cluster.local at the listener stage (SEC-330:
+https on 8202, plain 8200 in both-clients-plain). It then asks every server
+pod, through the internal Service, for what the stage's clients dial, and
+in stage tls that the pod no longer serves plain 8200: a pod that fails is
+named as not yet deleted since the stage moved (the StatefulSet rolls
+OnDelete; docs/RUNBOOKS.md walks the stages). The image is the kubectl image
 the kit already pulls (bp-cnpg's webhook gate); functionTest.image overrides it.
 */ -}}
 {{- $kAuth := .Values.kubernetesAuth | default dict }}
@@ -45,7 +50,16 @@ the kit already pulls (bp-cnpg's webhook gate); functionTest.image overrides it.
 {{- else }}
 {{- $fullname = printf "%s-%s" .Release.Name $name | trunc 63 | trimSuffix "-" }}
 {{- end }}
-{{- $addr := .Values.baoAddress | default (printf "http://%s.%s.svc.cluster.local:8200" $fullname .Release.Namespace) }}
+{{- $stage := include "openbao.listenerStage" . }}
+{{- $addr := include "openbao.listenerAddress" (dict "stage" $stage "host" (printf "%s.%s.svc.cluster.local" $fullname .Release.Namespace)) }}
+{{- $replicas := 1 }}
+{{- if dig "server" "ha" "enabled" false $sub }}
+{{- $replicas = int (dig "server" "ha" "replicas" 3 $sub) }}
+{{- end }}
+{{- $pods := list }}
+{{- range $i := until $replicas }}
+{{- $pods = append $pods (printf "%s-%d.%s-internal.%s.svc.cluster.local" $fullname $i $fullname $.Release.Namespace) }}
+{{- end }}
 {{- $ft := .Values.functionTest | default dict }}
 {{- $bound := int ($ft.timeoutSeconds | default 300) }}
 {{- $wait := sub $bound 60 }}
@@ -111,9 +125,18 @@ spec:
           value: {{ $kAuth.role | default "external-secrets" | quote }}
         - name: CHECK_LOGIN
           value: {{ ternary "yes" "no" (ne (toString $kAuth.enabled) "false") | quote }}
+        - name: BAO_CACERT
+          value: /etc/openbao-listener/ca.crt
+        - name: STAGE
+          value: {{ $stage | quote }}
+        - name: PODS
+          value: {{ join " " $pods | quote }}
       volumeMounts:
         - name: tmp
           mountPath: /tmp
+        - name: openbao-ca
+          mountPath: /etc/openbao-listener
+          readOnly: true
       command: ["/bin/bash", "-c"]
       args:
         - |
@@ -122,17 +145,31 @@ spec:
           oneline() { [ -f "$1" ] && tr '\n' ' ' < "$1" | cut -c1-200; }
           code=""
           while [ "${SECONDS}" -lt {{ $wait }} ]; do
-            code="$(curl -sS --max-time 10 -o /tmp/health -w '%{http_code}' "${BAO_ADDR}/v1/sys/health?standbyok=true" 2>/tmp/error)" && [ "${code}" = "200" ] && break
+            code="$(curl -sS --max-time 10 --cacert "${BAO_CACERT}" -o /tmp/health -w '%{http_code}' "${BAO_ADDR}/v1/sys/health?standbyok=true" 2>/tmp/error)" && [ "${code}" = "200" ] && break
             sleep 5
           done
           [ "${code}" = "200" ] || fail "the store did not answer GET ${BAO_ADDR}/v1/sys/health with 200 within {{ $wait }} seconds (last answer '${code}'): $(oneline /tmp/error) $(oneline /tmp/health)"
           grep -q -F '"initialized":true' /tmp/health || fail "the store is not initialised: $(oneline /tmp/health)"
           grep -q -F '"sealed":false' /tmp/health || fail "the store is sealed: $(oneline /tmp/health)"
+          host="${BAO_ADDR#*://}"; host="${host%%/*}"; host="${host%:*}"
+          for pod in ${PODS}; do
+            if [ "${STAGE}" = "both-clients-plain" ]; then
+              code="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "http://${pod}:8200/v1/sys/health?standbyok=true")"
+              [ "${code}" != "000" ] || fail "the server pod ${pod} does not serve plain http on 8200, which the clients dial in stage both-clients-plain"
+            else
+              code="$(curl -s --max-time 10 --cacert "${BAO_CACERT}" --connect-to "${host}:8202:${pod}:8202" -o /dev/null -w '%{http_code}' "https://${host}:8202/v1/sys/health?standbyok=true")"
+              [ "${code}" != "000" ] || fail "the server pod ${pod} does not serve TLS on 8202 under ${host}, which the clients dial in stage ${STAGE}: not yet deleted since the stage moved"
+            fi
+            if [ "${STAGE}" = "tls" ]; then
+              code="$(curl -s --max-time 10 -o /dev/null -w '%{http_code}' "http://${pod}:8200/v1/sys/health?standbyok=true")"
+              [ "${code}" = "000" ] || fail "the server pod ${pod} still serves plain http on 8200 in stage tls: not yet deleted since the stage moved to tls"
+            fi
+          done
           if [ "${CHECK_LOGIN}" = "yes" ]; then
             jwt="$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)" || fail "the Pod has no service-account token"
             printf '{"role":"%s","jwt":"%s"}' "${AUTH_ROLE}" "${jwt}" > /tmp/login-request
             while :; do
-              code="$(curl -sS --max-time 10 -o /tmp/login -w '%{http_code}' -X POST --data @/tmp/login-request "${BAO_ADDR}/v1/auth/${AUTH_MOUNT}/login" 2>/tmp/error)" || fail "the login request to auth/${AUTH_MOUNT} failed: $(oneline /tmp/error)"
+              code="$(curl -sS --max-time 10 --cacert "${BAO_CACERT}" -o /tmp/login -w '%{http_code}' -X POST --data @/tmp/login-request "${BAO_ADDR}/v1/auth/${AUTH_MOUNT}/login" 2>/tmp/error)" || fail "the login request to auth/${AUTH_MOUNT} failed: $(oneline /tmp/error)"
               grep -q -F 'invalid role name' /tmp/login && [ "${SECONDS}" -lt {{ $wait }} ] || break
               sleep 5
             done
@@ -147,4 +184,9 @@ spec:
   volumes:
     - name: tmp
       emptyDir: {}
+    - name: openbao-ca
+      secret:
+        secretName: openbao-listener-tls
+        items:
+          - {key: ca.crt, path: ca.crt}
 {{- end }}

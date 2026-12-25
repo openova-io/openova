@@ -1,0 +1,101 @@
+# The node-content artifact: the files a Sovereign node carries on its disk so that its first
+# boot fetches nothing. The pinned inputs and their meaning are in manifest.yaml beside this
+# file; the URLs and checksums below are the same values, and the build workflow
+# (.github/workflows/build-node-content.yaml) fails when they drift apart.
+#
+# The result is an image FROM scratch: its file tree is laid onto the root of the build VM
+# when the node disk image is captured. The build is reproducible: the only files taken from
+# the build context (the repository root) are the sources of the first-boot program and of
+# its defaults, every
+# download is verified by sha256, every file has a fixed mode and the time 1970-01-01, and
+# the workflow builds it twice and compares the digests.
+
+# The first-boot program is built from this tree (core/cmd/sovereign-ops, manifest.yaml
+# program), never taken from a published image: the artifact carries exactly the program of
+# the commit it is built from, and a build needs no registry login. The module requires
+# core/controllers through its replace directive (../../controllers); the module file and the
+# shared packages are copied, as core/cmd/sovereign-ops/Containerfile copies them. The build
+# is reproducible: no cgo, trimmed paths, no version-control stamp, an empty build id, the
+# toolchain of the builder image only (GOTOOLCHAIN=local), and the modules fetched by the
+# checksums of go.sum.
+FROM docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS program
+WORKDIR /src/core/cmd/sovereign-ops
+COPY core/controllers/go.mod core/controllers/go.sum /src/core/controllers/
+COPY core/controllers/pkg/ /src/core/controllers/pkg/
+COPY core/cmd/sovereign-ops/ ./
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 GOTOOLCHAIN=local \
+    go build -trimpath -buildvcs=false -ldflags="-s -w -buildid=" -o /out/sovereign-ops .
+
+# The defaults of first boot (manifest.yaml firstbootDefaults): the constants of the parent
+# the program reads before the user-data values, so that user data need not carry them. The
+# program just built generates them from the repository's own sources, the files below and
+# nothing else: the default parent address and the origin registry of the provisioner, the
+# pull user of the packs, found by listing the packs' folder, and the GitOps repository's
+# address and the release source from the defaults of the variables schema (already under
+# pkg/ above; named again so the manifest check finds every source). A source that no longer
+# holds its value, or packs that disagree, fail the build. Only the generated file leaves this
+# stage, so the packs' other files do not reach the artifact.
+COPY products/catalyst/bootstrap/api/internal/provisioner/provisioner.go /src/products/catalyst/bootstrap/api/internal/provisioner/
+COPY infra/providers/ /src/infra/providers/
+COPY core/controllers/pkg/upstream/contract/c5-upstream-variables.schema.json /src/core/controllers/pkg/upstream/contract/
+RUN /out/sovereign-ops firstboot defaults --repo /src --out /out/firstboot-defaults.json
+
+FROM docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf AS assemble
+
+COPY --from=program /out/sovereign-ops /out/usr/local/bin/sovereign-ops
+COPY --from=program /out/firstboot-defaults.json /out/etc/node-content/firstboot-defaults.json
+
+WORKDIR /in
+
+RUN set -eu; \
+    wget -q -O k3s 'https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s'; \
+    wget -q -O k3s-airgap-images-amd64.tar.zst 'https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s-airgap-images-amd64.tar.zst'; \
+    wget -q -O k3s-install.sh 'https://raw.githubusercontent.com/k3s-io/k3s/v1.35.10%2Bk3s1/install.sh'; \
+    wget -q -O helm.tar.gz 'https://get.helm.sh/helm-v3.18.4-linux-amd64.tar.gz'; \
+    wget -q -O cilium-1.20.4.tgz 'https://helm.cilium.io/cilium-1.20.4.tgz'; \
+    wget -q -O gateway-api-v1.6.1-experimental-install.yaml 'https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.1/experimental-install.yaml'; \
+    wget -q -O flux-v2.8.8-install.yaml 'https://github.com/fluxcd/flux2/releases/download/v2.8.8/install.yaml'; \
+    printf '%s  %s\n' \
+      5cd49f0faca5b2ea4355d4761e7b1445b8aa05cd50e612fd9c370551db49e5e2 k3s \
+      c10a9f07c357cfc41488f29c15872621ac8664c9864b3d1148a10155c9a1c2ff k3s-airgap-images-amd64.tar.zst \
+      8598e002e61d658fed7b7542fc6d2c66d8da6eae69e088830105d2ee1ffb6d91 k3s-install.sh \
+      f8180838c23d7c7d797b208861fecb591d9ce1690d8704ed1e4cb8e2add966c1 helm.tar.gz \
+      505abff8385811df1a949776fc42e9f10697989a332acc86d6e8933efcb855ed cilium-1.20.4.tgz \
+      d7fa77650e4ef28fca0411536fcb5e237deb4d50301cfded3be49d9a1b7bbd02 gateway-api-v1.6.1-experimental-install.yaml \
+      cc23846dc86bec37c060d860c1188447e896a93fa1d9e1e3aca4e25726c1ae61 flux-v2.8.8-install.yaml \
+      > SHA256SUMS; \
+    sha256sum -c SHA256SUMS; \
+    tar -xzf helm.tar.gz linux-amd64/helm; \
+    mkdir -p /out/etc/node-content /out/usr/local/bin /out/usr/local/share/node-content /out/var/lib/rancher/k3s/agent/images; \
+    mv k3s linux-amd64/helm /out/usr/local/bin/; \
+    mv k3s-airgap-images-amd64.tar.zst /out/var/lib/rancher/k3s/agent/images/; \
+    mv k3s-install.sh cilium-1.20.4.tgz gateway-api-v1.6.1-experimental-install.yaml flux-v2.8.8-install.yaml /out/usr/local/share/node-content/; \
+    echo v1.35.10-k3s1-3 > /out/etc/node-content/version; \
+    cd /out; \
+    sha256sum \
+      etc/node-content/version \
+      etc/node-content/firstboot-defaults.json \
+      usr/local/bin/k3s \
+      usr/local/bin/helm \
+      usr/local/bin/sovereign-ops \
+      usr/local/share/node-content/k3s-install.sh \
+      usr/local/share/node-content/cilium-1.20.4.tgz \
+      usr/local/share/node-content/gateway-api-v1.6.1-experimental-install.yaml \
+      usr/local/share/node-content/flux-v2.8.8-install.yaml \
+      var/lib/rancher/k3s/agent/images/k3s-airgap-images-amd64.tar.zst \
+      > usr/local/share/node-content/SHA256SUMS; \
+    find /out -type d -exec chmod 0755 {} +; \
+    find /out -type f -exec chmod 0644 {} +; \
+    chmod 0755 /out/usr/local/bin/k3s /out/usr/local/bin/helm /out/usr/local/bin/sovereign-ops /out/usr/local/share/node-content/k3s-install.sh; \
+    chown -R 0:0 /out; \
+    find /out -exec touch -h -d '1970-01-01 00:00:00' {} +; \
+    rm -rf /in/*
+
+FROM scratch
+
+COPY --from=assemble /out/ /
+
+LABEL org.opencontainers.image.title="node-content" \
+      org.opencontainers.image.version="v1.35.10-k3s1-3" \
+      org.opencontainers.image.source="https://github.com/openova-io/openova" \
+      org.opencontainers.image.description="Files a Sovereign node carries on its disk: k3s v1.35.10+k3s1 and its airgap images, helm, the Cilium chart, the Gateway API and Flux manifests, the first-boot program and its defaults"

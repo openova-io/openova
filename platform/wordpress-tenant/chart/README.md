@@ -142,6 +142,15 @@ build). Each release renders **only its own half**:
   global; its own via CNPG `managed.services.additional`, `selectorType: rw`;
   the peers' as zero-backend stubs). A `CiliumNetworkPolicy` admits 5432 to /
   from the peer members only.
+- **Sign-on client secret** — the Organization's Keycloak runs in its home
+  region only. It publishes the secret of the client `wordpress` to the store of
+  every region at `openova/apps/<namespace>/oidc/wordpress`
+  (`platform/keycloak/chart/templates/configmap-tenant-realm.yaml`), and each
+  region's release reads it there into `<fullname>-oidc`
+  (`templates/sso-client-secret.yaml`) when `oidc.issuerURL` is that Keycloak,
+  `https://keycloak.<namespace>.<pool>/realms/org-<namespace>`. A release with
+  another issuer takes the secret from the identity contract
+  (`openova.identity`); with neither, a multi-region install is refused.
 - **Shared Secrets** — identical bytes in every region, must exist before the
   Cluster can start: `<cnpgClusterName>-replication-ca` (`ca.crt`, `ca.key`:
   every member's `clientCASecret`) and `<cnpgClusterName>-app-credentials`

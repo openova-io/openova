@@ -54,6 +54,8 @@ on:
       - 'scripts/check-chart-annotations.sh'
       - 'scripts/helm-dep.sh'
       - '.github/workflows/check-chart-annotations.yaml'
+      - 'tools/guards/cmd/release-cut/**'
+      - 'tools/guards/go.mod'
   push:
     branches: [main]
     paths:
@@ -160,6 +162,20 @@ jobs:
             echo "$changed"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
+
+      # FND-143 (C1, C4): GUARD 2 renders a chart as the cut will release it, and the cut
+      # releases with the image pins held on release/pending (newer than main's between two
+      # cuts); release-cut pending-pins writes them onto this tree after the diff above.
+      - name: Go for release-cut (pending image pins)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+      - name: Pending image pins (FND-143 C4)
+        run: |
+          set -euo pipefail
+          (cd tools/guards && go build -o "$RUNNER_TEMP/release-cut" ./cmd/release-cut)
+          "$RUNNER_TEMP/release-cut" pending-pins -repo "$GITHUB_WORKSPACE"
 
       - name: Run hollow-chart guards (GUARD 1 + GUARD 2)
         run: |

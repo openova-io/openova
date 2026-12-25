@@ -7,6 +7,10 @@
 # are deleted: the kit seeds Gitea and creates the Harbor projects, and step 03's closure copy
 # carries the release's images, charts and packages. The chart has no values schema, so helm
 # accepts any value; a value of a deleted step must therefore be IGNORED, never rendered.
+# The day-two reconciler (daytwoReconciler) and the mirror re-sync CronJob (mirrorResync) are
+# deleted too: a release reaches a cut-over Sovereign through release-sync. Before SOV-540,
+# --set daytwoReconciler.enabled=true rendered the Deployment cutover-daytwo-harbor-reconciler:
+# (c) fails there.
 #
 # Evidence, each part able to fail:
 #   (a) the default render has exactly 6 step ConfigMaps (those carrying
@@ -33,13 +37,15 @@ FAILURES=0
 fail() { echo "  FAIL — $*"; FAILURES=$((FAILURES + 1)); }
 pass() { echo "  ok   — $*"; }
 
-DELETED='gitea-mirror|harbor-projects|flux-gitrepository-patch|helmrepository-patches|catalyst-api-env-patch|gitea-token-mint|vcluster-registry-pivot|crossplane-provider-pivot|mirror-resync|offline-mirror-resolver'
+DELETED='gitea-mirror|harbor-projects|flux-gitrepository-patch|helmrepository-patches|catalyst-api-env-patch|gitea-token-mint|vcluster-registry-pivot|crossplane-provider-pivot|mirror-resync|offline-mirror-resolver|daytwo'
 BASE=(--set sovereign.fqdn=sov.example.test --set secondaryRegions.replicaRegion=region-b)
 DEAD=(
   --set giteaTokenMint.enabled=true
   --set crossplaneProviderPivot.enabled=true
   --set vclusterRegistryPivot.enabled=true
   --set mirrorResync.enabled=true
+  --set daytwoReconciler.enabled=true
+  --set daytwoReconciler.tofuProviders.enabled=true
   --set gitea.enabled=true
   --set giteaAdminSecretBridge.enabled=true
   --set secondaryRegions.mirrorToSecondaryGitea=true
@@ -82,7 +88,7 @@ else
 fi
 
 echo "[deleted-steps] (b) totalSteps is the step count"
-total=$(yq -r 'select(.kind == "ConfigMap" and .metadata.name == "self-sovereign-cutover-status") | .data.totalSteps' "${TMP}/default.yaml" | grep -v '^---$' | head -n 1)
+total=$(yq -r 'select(.kind == "ConfigMap" and .metadata.name == "self-sovereign-cutover-status") | .data.totalSteps' "${TMP}/default.yaml" | grep -v '^---$' | sed -n 1p)
 if [ "${total}" = "${n}" ]; then pass "totalSteps ${total}"; else fail "totalSteps is '${total}', the render has ${n} steps"; fi
 
 echo "[deleted-steps] (c) a deleted step's value is ignored"
@@ -92,10 +98,10 @@ if [ "$(wc -l <"${TMP}/obj-default.txt")" -lt 10 ]; then fail "the default rende
 if diff "${TMP}/obj-default.txt" "${TMP}/obj-dead.txt" >"${TMP}/obj.diff"; then
   pass "same $(wc -l <"${TMP}/obj-default.txt" | tr -d ' ') objects with every deleted step switched on"
 else
-  fail "the deleted steps' values change the objects:"; sed 's/^/      /' "${TMP}/obj.diff" | head -n 20
+  fail "the deleted steps' values change the objects:"; sed 's/^/      /' "${TMP}/obj.diff" | sed -n '1,20p'
 fi
 if grep -Eq "(${DELETED})" "${TMP}/obj-dead.txt"; then
-  fail "an object is named for a deleted step: $(grep -E "(${DELETED})" "${TMP}/obj-dead.txt" | head -n 3 | paste -sd';' -)"
+  fail "an object is named for a deleted step: $(grep -E "(${DELETED})" "${TMP}/obj-dead.txt" | sed -n '1,3p' | paste -sd';' -)"
 else
   pass "no object named for a deleted step"
 fi

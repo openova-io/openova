@@ -168,7 +168,7 @@ func TestIdentityReady_EveryCombination(t *testing.T) {
 						cells++
 						t.Run(fmt.Sprintf("host=%v/token=%v/client=%v/registered=%v/put=%d", host, token, client, registered, put), func(t *testing.T) {
 							stub := &kcStub{token: token, client: client, registered: registered, put: put, callback: callback}
-							r := &Reconciler{Log: logr.Discard(), Keycloak: NewLiveKeycloak(stub.start(t).URL, "sovereign", "org-controller-sa", "s")}
+							r := &Reconciler{Log: logr.Discard(), Keycloak: NewLiveKeycloak(stub.start(t).URL, "sovereign", "org-controller-sa", "s"), OpenBaoListenerStage: "tls"}
 							org := customerOrg()
 							if !host {
 								org.Spec.TenantPublic.ParentDomain = ""
@@ -200,7 +200,7 @@ func TestIdentityReady_EveryCombination(t *testing.T) {
 	}
 	// A custom console subdomain registers the host the console route serves.
 	stub := &kcStub{token: true, client: true, put: http.StatusNoContent}
-	r := &Reconciler{Log: logr.Discard(), Keycloak: NewLiveKeycloak(stub.start(t).URL, "sovereign", "org-controller-sa", "s")}
+	r := &Reconciler{Log: logr.Discard(), Keycloak: NewLiveKeycloak(stub.start(t).URL, "sovereign", "org-controller-sa", "s"), OpenBaoListenerStage: "tls"}
 	org := customerOrg()
 	org.Spec.TenantPublic.Subdomain = "shop"
 	if cond, _ := r.identityStep(context.Background(), org); cond.Status != "True" || len(stub.puts) != 1 ||
@@ -274,6 +274,7 @@ func TestIdentityStep_TheManagerRunsTheStepAfterTheDNSStep(t *testing.T) {
 		gatewayGVK:         &controllertest.FakeInformer{},
 		certificateGVK:     &controllertest.FakeInformer{},
 		sourcehandover.GVK: &controllertest.FakeInformer{},
+		userAccessGVK:      &controllertest.FakeInformer{},
 	}}
 	skip := true
 	mgr, err := manager.New(&rest.Config{Host: "http://127.0.0.1:1"}, manager.Options{

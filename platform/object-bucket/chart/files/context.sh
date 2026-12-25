@@ -37,16 +37,16 @@ wsh() {
 # bao <method> <path> [body file]: one call to OpenBao with the token of the login; prints the HTTP code.
 bao() {
   if [ $# -eq 3 ]; then
-    curl -sS -o "$W/answer" -w '%{http_code}' --max-time 20 -H "@$W/header" -H 'Content-Type: application/json' \
+    curl -sS --cacert "$OPENBAO_CACERT" -o "$W/answer" -w '%{http_code}' --max-time 20 -H "@$W/header" -H 'Content-Type: application/json' \
       -X "$1" --data-binary "@$3" "$OPENBAO_ADDR/v1/$2" 2>"$W/curl" || :
   else
-    curl -sS -o "$W/answer" -w '%{http_code}' --max-time 20 -H "@$W/header" -X "$1" "$OPENBAO_ADDR/v1/$2" 2>"$W/curl" || :
+    curl -sS --cacert "$OPENBAO_CACERT" -o "$W/answer" -w '%{http_code}' --max-time 20 -H "@$W/header" -X "$1" "$OPENBAO_ADDR/v1/$2" 2>"$W/curl" || :
   fi
 }
 
 login() {
   printf '{"role":"%s","jwt":"%s"}' "$OPENBAO_ROLE" "$(cat "$TOKEN_FILE")" >"$W/login.json"
-  code=$(curl -sS -o "$W/login" -w '%{http_code}' --max-time 20 -H 'Content-Type: application/json' \
+  code=$(curl -sS --cacert "$OPENBAO_CACERT" -o "$W/login" -w '%{http_code}' --max-time 20 -H 'Content-Type: application/json' \
     -X POST --data-binary "@$W/login.json" "$OPENBAO_ADDR/v1/auth/$OPENBAO_AUTH_PATH/login" 2>"$W/curl") || :
   rm -f "$W/login.json"
   [ "$code" = 200 ] || fail "OpenBao login as $OPENBAO_ROLE at $OPENBAO_ADDR: HTTP $code $(oneline "$W/curl")"

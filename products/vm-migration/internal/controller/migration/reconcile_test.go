@@ -276,10 +276,11 @@ func TestOnlyAnActiveMigrationOfTheNamespaceIsMoved(t *testing.T) {
 			return types.NamespacedName{Namespace: testNS, Name: migName}
 		}},
 	}
+	// A Landed Migration awaits its acceptance or its rollback and one
+	// RollingBack is moved: neither is among these.
 	for _, p := range []migrationv1alpha1.MigrationPhase{
-		migrationv1alpha1.MigrationPhaseCuttingOver, migrationv1alpha1.MigrationPhaseLanded, migrationv1alpha1.MigrationPhaseAccepted,
-		migrationv1alpha1.MigrationPhaseRollingBack, migrationv1alpha1.MigrationPhaseRolledBack, migrationv1alpha1.MigrationPhaseFailed,
-		migrationv1alpha1.MigrationPhaseCanceled,
+		migrationv1alpha1.MigrationPhaseAccepted, migrationv1alpha1.MigrationPhaseRolledBack,
+		migrationv1alpha1.MigrationPhaseFailed, migrationv1alpha1.MigrationPhaseCanceled,
 	} {
 		rows = append(rows, row{name: "a Migration " + string(p), setup: func(h *harness) types.NamespacedName {
 			h.migration(migName, func(m *migrationv1alpha1.Migration) { m.Status.Phase = p })
@@ -569,8 +570,8 @@ func TestTheControllerWatchesWhatMovesAMigration(t *testing.T) {
 		t.Fatalf("the manager stopped before the controller started: %v", stopErr)
 	}
 	kinds := []string{
-		"/PersistentVolumeClaim", "batch/Job", "migration.openova.io/Migration", "migration.openova.io/MigrationPlan",
-		landing.GVK.Group + "/" + landing.GVK.Kind,
+		"/PersistentVolumeClaim", "/Pod", "batch/Job", "migration.openova.io/Migration", "migration.openova.io/MigrationPlan",
+		"migration.openova.io/MigrationWave", landing.GVK.Group + "/" + landing.GVK.Kind,
 	}
 	sort.Strings(kinds)
 	if got := fc.kinds(); !slices.Equal(got, kinds) {
@@ -589,6 +590,10 @@ func TestTheControllerWatchesWhatMovesAMigration(t *testing.T) {
 		{name: "a claim the Migration controls", obj: controlledBy(&corev1.PersistentVolumeClaim{}, "claim", "Migration"), want: moved},
 		{name: "a Workspace the Migration controls", obj: controlledBy(newWorkspace(), "ws", "Migration"), want: moved},
 		{name: "a Job a plan of the same name controls", obj: controlledBy(&batchv1.Job{}, "plan-job", "MigrationPlan")},
+		{name: "a pod of a Job the Migration started", obj: &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+			Namespace: testNS, Name: "job-pod", Labels: map[string]string{jobs.LabelMigration: migName},
+		}}, want: moved},
+		{name: "a pod of no Migration", obj: &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Namespace: testNS, Name: "other-pod"}}},
 		{name: "the Migration changed at its generation", old: mig, obj: changedAt(mig, 1)},
 		{name: "the Migration at a new generation", old: mig, obj: changedAt(mig, 2), want: moved},
 	} {

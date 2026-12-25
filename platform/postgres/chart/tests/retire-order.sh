@@ -128,7 +128,7 @@ done
 
 # O6
 REPO="$(cd "$KIT/../../.." && pwd)"
-slot="$(grep -l "^  name: $RET\$" "$KIT"/*.yaml | head -1)"
+slot="$(grep -l "^  name: $RET\$" "$KIT"/*.yaml | sed -n 1p)"
 slot="${slot##*/}"
 for k in "$REPO"/clusters/_template/providers/*/kit/kustomization.yaml "$REPO"/clusters/_template/providers/*/kit-profiles/*/kustomization.yaml "$REPO"/tests/hermetic/handover/fixtures/kit/kustomization.yaml; do
   [ -f "$k" ] || continue

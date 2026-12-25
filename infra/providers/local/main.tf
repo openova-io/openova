@@ -15,9 +15,9 @@
 # Two values of the shared render are set here after the render, each at a
 # text of its Flux bootstrap document that must occur exactly once (the
 # precondition on the control-plane machine stops the plan otherwise). The
-# render carries that document packed (gz+b64, #7893): the module decodes it,
-# sets the two values in the decoded text, which is the file the machine gets,
-# and packs it again:
+# render carries that document plain, as a literal block (SOV-153): the module
+# sets the two values in the block, each line six spaces deeper than in the
+# file the machine gets:
 #   - the root Kustomization gains a patch: its child bootstrap-kit applies the reduced kit
 #     clusters/_template/providers/local/kit (scripts/generators/local-kit.py); with two
 #     regions or more, a second patch gives its child sovereign-tls the mesh layer of this
@@ -47,17 +47,17 @@ locals {
   region_node_cidr    = { for idx, r in var.regions : r.code => cidrsubnet(var.machine_cidr, 24 - tonumber(split("/", var.machine_cidr)[1]), idx + 1) }
   control_plane_ip    = { for r in var.regions : r.code => cidrhost(local.region_node_cidr[r.code], 10) }
   external_ip         = { for idx, r in var.regions : r.code => cidrhost(var.external_cidr, 10 + idx) }
-  region_pod_cidr     = { for idx, r in var.regions : r.code => format("10.%d.0.0/16", 42 + idx) }
-  region_service_cidr = { for idx, r in var.regions : r.code => format("10.%d.0.0/16", 96 + idx) }
-  pod_supernet        = length(var.regions) <= 2 ? "10.42.0.0/15" : "10.40.0.0/13"
+  region_pod_cidr     = { for r in var.regions : r.code => format("10.%d.0.0/16", 42 + local.region_position[r.code]) }
+  region_service_cidr = { for r in var.regions : r.code => format("10.%d.0.0/16", 96 + local.region_position[r.code]) }
+  pod_supernet        = local.region_total <= 2 ? "10.42.0.0/15" : "10.40.0.0/13"
 
   # Mesh names and identifiers, as the other packs derive them.
   primary_mesh_id = var.cluster_mesh_id > 0 ? var.cluster_mesh_id : 1
-  mesh_name = { for idx, r in var.regions : r.code => (
-    idx == 0 && var.cluster_mesh_name != "" ? var.cluster_mesh_name :
+  mesh_name = { for r in var.regions : r.code => (
+    local.region_position[r.code] == 0 && var.cluster_mesh_name != "" ? var.cluster_mesh_name :
     trim(substr(lower("${local.first_label}-${r.code}"), 0, 32), "-")
   ) }
-  mesh_id = { for idx, r in var.regions : r.code => local.primary_mesh_id + idx }
+  mesh_id = { for r in var.regions : r.code => local.primary_mesh_id + local.region_position[r.code] }
 
   # Machines. One control plane per region (contract version 1), then the
   # workers of the region.
@@ -150,9 +150,8 @@ locals {
     for k in sort(keys(subs)) : "\n      ${k}: ${jsonencode(subs[k])}"
   ]) }
 
-  # The packed write_files entry of the Flux bootstrap document in the shared
-  # render; its one group is the base64 text.
-  flux_bootstrap_entry_re = "\n  - path: /var/lib/catalyst/flux-bootstrap\\.yaml\n    permissions: '0600'\n    encoding: gz\\+b64\n    content: ([A-Za-z0-9+/=]+)\n"
+  # The write_files entry of the Flux bootstrap document in the shared render.
+  flux_bootstrap_path = "/var/lib/catalyst/flux-bootstrap.yaml"
 }
 
 resource "random_password" "k3s_server_token" {
@@ -290,13 +289,24 @@ locals {
     provider_substitutes_yaml = ""
     # NET-131 — no peers: this pack brings its own mesh layer
     # (local.mesh_self_patch), so the shared template sets no mesh key.
-    mesh_peers_json = ""
+    mesh_peers_json            = ""
+    node_content_version       = var.node_content_digest == "" ? var.node_content_version : ""
+    parent_defaults_from_image = var.parent_defaults_from_image
+    firstboot_sources = {
+      registry_host          = lookup(var.variables, "LOCAL_REGISTRY_HOST", "")
+      registry_pull_user     = "robot$openova-bot"
+      registry_pull_password = var.harbor_robot_token
+      k3s_node_region        = r.code
+      k3s_node_zone          = r.code
+      node_roles             = ["edge"]
+    }
   }) }
 
-  # The Flux bootstrap document of each render, decoded ("" when the render
-  # has no such entry; the precondition then stops the plan).
-  flux_bootstrap_packed = { for code, raw in local.control_plane_render_raw : code => regexall(local.flux_bootstrap_entry_re, raw) }
-  flux_bootstrap_shared = { for code, m in local.flux_bootstrap_packed : code => length(m) == 1 ? base64gunzip(m[0][0]) : "" }
+  # Each render after the comment strip that the other modules apply, and its
+  # Flux bootstrap document as the machine gets it ("" when the render has no
+  # such entry; the precondition then stops the plan).
+  control_plane_render  = { for code, raw in local.control_plane_render_raw : code => replace(raw, "/(?m)^[ ]*#( |$).*\n/", "") }
+  flux_bootstrap_shared = { for code, ud in local.control_plane_render : code => try(one([for f in yamldecode(ud).write_files : f.content if f.path == local.flux_bootstrap_path]), "") }
 
   # The document this module boots: the kit patch and the pack substitutes set.
   control_plane_flux_bootstrap = { for code, doc in local.flux_bootstrap_shared : code => replace(
@@ -304,17 +314,19 @@ locals {
     local.substitute_anchor, "${local.substitute_lines[code]}${local.substitute_anchor}",
   ) }
 
-  # The render with that document packed in place of the shared one, then the
-  # comment strip that the other modules apply.
-  control_plane_user_data = { for code, raw in local.control_plane_render_raw : code => replace(
-    length(local.flux_bootstrap_packed[code]) == 1 ? replace(raw, local.flux_bootstrap_packed[code][0][0], base64gzip(local.control_plane_flux_bootstrap[code])) : raw,
-    "/(?m)^[ ]*#( |$).*\n/", "",
+  # The same two changes made in the render, where the document is a literal
+  # block: every inserted line six spaces deeper.
+  block_root_path_anchor  = replace(local.root_path_anchor, "\n", "\n      ")
+  block_substitute_anchor = replace(local.substitute_anchor, "\n", "\n      ")
+  control_plane_user_data = { for code, ud in local.control_plane_render : code => replace(
+    replace(ud, local.block_root_path_anchor, "${replace(local.kit_patch, "\n", "\n      ")}${local.block_root_path_anchor}"),
+    local.block_substitute_anchor, "${replace(local.substitute_lines[code], "\n", "\n      ")}${local.block_substitute_anchor}",
   ) }
 
-  # The packed entry occurs exactly once in each render, and each changed text
-  # exactly once in its decoded document.
+  # Each render holds the document, each changed text occurs exactly once in
+  # it, and exactly once in the render as a line of its block.
   render_texts_found = alltrue([for code, doc in local.flux_bootstrap_shared :
-    length(local.flux_bootstrap_packed[code]) == 1 && length(split(local.root_path_anchor, doc)) == 2 && length(split(local.substitute_anchor, doc)) == 2
+    doc != "" && length(split(local.root_path_anchor, doc)) == 2 && length(split(local.substitute_anchor, doc)) == 2 && length(split(local.block_root_path_anchor, local.control_plane_render[code])) == 2 && length(split(local.block_substitute_anchor, local.control_plane_render[code])) == 2
   ])
 
   worker_user_data = { for name, m in local.workers : name => templatefile("${path.module}/cloudinit-worker.tftpl", {
@@ -433,7 +445,7 @@ resource "docker_container" "control_plane" {
 
     precondition {
       condition     = local.render_texts_found
-      error_message = "The shared template no longer holds exactly one packed (gz+b64) write_files entry /var/lib/catalyst/flux-bootstrap.yaml whose decoded document holds exactly one line starting '  path: ./clusters/_template/root/' and exactly one line starting '      WILDCARD_CERT_ISSUER: '. The local module sets its kit patch and its substitutes at these two texts."
+      error_message = "The shared template no longer holds exactly one write_files entry /var/lib/catalyst/flux-bootstrap.yaml, written plain, whose document holds exactly one line starting '  path: ./clusters/_template/root/' and exactly one line starting '      WILDCARD_CERT_ISSUER: '. The local module sets its kit patch and its substitutes at these two texts."
     }
   }
 }
@@ -547,4 +559,19 @@ module "seal" {
   source              = "./seal"
   region_keys         = toset(local.region_keys)
   seal_key_generation = var.seal_key_generation
+}
+
+# ── The position of each region in the whole Sovereign ─────────────────
+# More than one pack may build the regions of one Sovereign. regions[].index
+# is then the position of a region in the whole Sovereign (-1: its place in
+# var.regions) and var.region_count_total the number of its regions (0: the
+# length of var.regions). The address ranges and the mesh identifiers follow
+# the position, so no two regions of one Sovereign share one, and the pod
+# supernet is sized by the number of regions of the whole Sovereign. With no
+# index and no total every value is what it was before.
+# The pack builds no firewall: it accepts var.peer_registry_json, whose
+# validation refuses a range, and gives the peers no rule.
+locals {
+  region_position = { for i, r in var.regions : r.code => r.index >= 0 ? r.index : i }
+  region_total    = max(var.region_count_total, length(var.regions), [for p in values(local.region_position) : p + 1]...)
 }

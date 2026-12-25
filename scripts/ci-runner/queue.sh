@@ -19,10 +19,12 @@ room() {
     if [ -f "$QD/host.hold" ] && ! grep -q -x -F "$PR" "$QD/host.hold"; then
       return 1
     fi
-    # The light workflows go first (ruling 275: the install is no gate for a merge): an install
+    # The light workflows go first (the install-after-merge rule: the install is no gate for a merge): an install
     # starts only when no light workflow waits on this machine.
     if [ -n "$(ls "$QD/light" 2> /dev/null)" ]; then
-      return 1
+      # ... unless this one has waited long: on 17 December the light queue was never empty and
+      # host workflows that the merge gate needs (two-region, registry drain) waited for hours.
+      [ $(( $(date +%s) - $(stat -c %Y "$ticket" 2> /dev/null || date +%s) )) -ge "${OWNCI_HOST_MAX_WAIT:-1200}" ] || return 1
     fi
     exec 6> "$HOST_LOCK"
     flock -n 6 || return 1
@@ -124,7 +126,13 @@ wait_turn() {
     done
     # The order: $QD/priority (poll.sh) first, in its order, read at every turn,
     # then the ticket's own priority.
-    first="$(ls "$q" | awk -F_ -v pf="$QD/priority" '
+    # OWNCI_PASS_WAITING_HEAVY: while a heavy workflow runs, a ticket of a heavy workflow cannot start; a light
+    # workflow does not wait behind it (the heavy one is first again as soon as the running one ends).
+    skip=""
+    if [ -z "$heavy_others" ] && [ "$mode" = light ] && [ -n "$(ls "$QD/heavy" 2> /dev/null)" ]; then
+      skip="$(awk '$1 !~ /^#/ && NF >= 2 {s = $1; sub(/\.ya?ml$/, "", s); printf "%s|", s}' "${here:-/opt/ownci/src}/heavy-workflows.txt" 2> /dev/null)"
+    fi
+    first="$(ls "$q" | awk -F_ -v skip="$skip" 'BEGIN { n = split(skip, a, "|"); for (i = 1; i <= n; i++) if (a[i] != "") h[a[i]] = 1 } !($4 in h)' | awk -F_ -v pf="$QD/priority" '
       BEGIN { n = 0; while ((getline l < pf) > 0) { gsub(/[^0-9]/, "", l); if (l != "" && !(l in at)) at[l] = ++n } }
       { pr = $2 + 0; k = (pr > 0 && (pr in at)) ? sprintf("0.0%04d", at[pr]) : $1; print k "\t" $0 }' | sort | head -n 1 | cut -f2)"
     if [ "$first" = "${ticket##*/}" ] && admit; then break; fi

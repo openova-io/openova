@@ -9,11 +9,15 @@ name: check — generated catalog is in sync (#5520)
 # and the chart folders. A Blueprint that says lifecycle supported is proven by
 # the newest counting gate record (docs/ledger/acceptance/, the pass rule of
 # scripts/acceptance-gate.py), which this job hands to the generator with
-# --gate-record. The pull request that changes one of those inputs runs
-# the generator and commits the three files; nothing edits them by hand. The same
+# --gate-record. platform/_catalog/gate-record.yaml names that record for a run
+# without the option, and this job fails when it names another one. The pull
+# request that changes one of those inputs runs the generator and commits the
+# three files; nothing edits them by hand. The same
 # job checks `docs/generated/components.md`, which
 # `python3 scripts/generators/components.py` writes, so that
-# scripts/generator_registry.py lists all four.
+# scripts/generator_registry.py lists all four, and the list of the provider
+# adapters, `internal/providers/all/all.go` of the API, which
+# `python3 scripts/generators/provider-registry.py` writes from the folders.
 #
 # This gate makes drift impossible to accumulate silently (the 508-line drift
 # of #5520): `--check` regenerates in memory and fails when a committed file
@@ -42,11 +46,20 @@ on:
       - 'products/catalyst/chart/templates/catalog-seed/blueprints.yaml'
       - 'scripts/generators/components.py'
       - 'docs/generated/components.md'
+      - 'scripts/generators/provider-registry.py'
+      - 'products/catalyst/bootstrap/api/internal/providers/*/provider.go'
+      - 'products/catalyst/bootstrap/api/internal/providers/all/all.go'
       - 'tools/guards/cmd/kit-rings/main.go'
       - 'tools/guards/cmd/kit-rings/write.sh'
       - 'products/catalyst/bootstrap/ui/src/pages/wizard/steps/componentGroups.generated.ts'
+      - 'tools/guards/cmd/display-terms/main.go'
+      - 'products/catalyst/bootstrap/api/internal/jobs/displayterms.generated.go'
+      - 'products/catalyst/bootstrap/ui/src/shared/constants/displayTerms.generated.ts'
       - 'tools/guards/cmd/storefront-list/main.go'
       - '.github/workflows/check-catalog-generated-drift.yaml'
+      - 'scripts/acceptance-gate.py'
+      - 'scripts/codemod-blueprint-c1.py'
+      - 'scripts/sso-zero-click-probe.mjs'
   merge_group:
   push:
     branches: [main]
@@ -66,9 +79,15 @@ on:
       - 'products/catalyst/chart/templates/catalog-seed/blueprints.yaml'
       - 'scripts/generators/components.py'
       - 'docs/generated/components.md'
+      - 'scripts/generators/provider-registry.py'
+      - 'products/catalyst/bootstrap/api/internal/providers/*/provider.go'
+      - 'products/catalyst/bootstrap/api/internal/providers/all/all.go'
       - 'tools/guards/cmd/kit-rings/main.go'
       - 'tools/guards/cmd/kit-rings/write.sh'
       - 'products/catalyst/bootstrap/ui/src/pages/wizard/steps/componentGroups.generated.ts'
+      - 'tools/guards/cmd/display-terms/main.go'
+      - 'products/catalyst/bootstrap/api/internal/jobs/displayterms.generated.go'
+      - 'products/catalyst/bootstrap/ui/src/shared/constants/displayTerms.generated.ts'
       - 'tools/guards/cmd/storefront-list/main.go'
   workflow_dispatch:
 
@@ -115,6 +134,12 @@ jobs:
           PY
           )"
           echo "newest counting gate record: ${record:-none}"
+          # A record is <env>-<run id>.json; the named one must be the newest one that counts.
+          named="$(yq -r '.gateRecord' platform/_catalog/gate-record.yaml)"
+          if [[ "$record" != *-"$named".json ]]; then
+            echo "::error file=platform/_catalog/gate-record.yaml::it names the gate record ${named}, and the newest counting one is ${record:-none}. One change names the new record and sets the cards it does not prove back to lifecycle experimental."
+            exit 1
+          fi
           echo "record=${record}" >> "$GITHUB_OUTPUT"
 
       - name: Fail if the committed generated files drifted
@@ -125,13 +150,19 @@ jobs:
       - name: Fail if the components table drifted
         run: python3 scripts/generators/components.py --check
 
+      - name: Fail if the list of the provider adapters drifted (CLD-212)
+        run: |
+          set -euo pipefail
+          python3 scripts/generators/provider-registry.py --check
+          git diff --exit-code -- products/catalyst/bootstrap/api/internal/providers/all/all.go
+
       - name: Set up the Go of tools/guards (the kit ring list)
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff
         with:
           go-version-file: tools/guards/go.mod
           cache: false
 
-      - name: Fail if the wizard ring list and the component logos drifted (SVC-230)
+      - name: Fail if the wizard ring list, the component logos or the display terms drifted (SVC-230, CLD-212)
         run: sh tools/guards/cmd/kit-rings/write.sh --check
 
       # Output 6 of the catalogue (BSS-170): the storefront's application list, written in Go from

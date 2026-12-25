@@ -25,7 +25,7 @@ sovereign-object-${NETWORK_REGISTRY_REVISION:=bootstrap} and the API server refu
 
 What is rendered, once with the values of the primary region and once with those of a follower region:
   - the bootstrap kit, clusters/_template/bootstrap-kit, with the postBuild of the Kustomization bootstrap-kit
-    that the root Kustomization of first boot applies from clusters/_template/root (SOV-154); its ConfigMap
+    that the root Kustomization of first boot applies from clusters/_template/root (SOV-154); its ConfigMap provider-variables holds clusters/_template/providers/<PROVIDER>/variables (CLD-202), its ConfigMap
     sovereign-variables holds tests/fixtures/variables/today.env, its optional ConfigMap sovereign-writer the region's writer value (ADR-0027);
   - every Flux Kustomization the rendered kit defines (its source must be the OCIRepository catalog, the kit artifact): the
     folder of this repository its path names, built from its kustomization.yaml (resources: files and
@@ -189,9 +189,9 @@ def registry_keys():
 
 
 def sources(region_values):
-    """What each ConfigMap a Kustomization of the kit may substitute from holds when it exists."""
-    (doc_key, rev_key), w, me = registry_keys(), region_values.get("SOVEREIGN_WRITER_REGION_ID", ""), region_values.get("SOVEREIGN_REGION_ID", "")
-    return {("ConfigMap", "sovereign-variables"): region_values, ("ConfigMap", "sovereign-writer"): {"SOVEREIGN_WRITER_REGION_ID": w, "SECONDARY_HR_SUSPEND": str(me != w).lower(), "SECONDARY_EDGE_SUSPEND": str(me == w).lower()},
+    """What each ConfigMap a Kustomization of the kit may substitute from holds when it exists; provider-variables is the one ConfigMap of the region's pack (CLD-202)."""
+    (doc_key, rev_key), w, me, (pack,) = registry_keys(), region_values.get("SOVEREIGN_WRITER_REGION_ID", ""), region_values.get("SOVEREIGN_REGION_ID", ""), [d for d in load("clusters/_template/providers/%s/variables/provider-variables.yaml" % region_values.get("PROVIDER", "")) if d.get("kind") == "ConfigMap" and (d.get("metadata") or {}).get("name") == "provider-variables"]
+    return {("ConfigMap", "provider-variables"): {k: str(v) for k, v in (pack.get("data") or {}).items()},("ConfigMap", "sovereign-variables"): region_values, ("ConfigMap", "sovereign-writer"): {"SOVEREIGN_WRITER_REGION_ID": w, "SECONDARY_HR_SUSPEND": str(me != w).lower(), "SECONDARY_EDGE_SUSPEND": str(me == w).lower()},
             ("ConfigMap", "sovereign-network-registry"): {doc_key: '{"regions": [{"code": "a"}]}', rev_key: "3f2a9c1b0d4e"}, ("ConfigMap", "sovereign-release"): {"RELEASE_RUNNING_VERSION": "1.4.0", "GITOPS_REVISION": "v1.4.0"}}
 
 
@@ -296,8 +296,8 @@ def main():
         check(False, "F1 %s" % e)
         return 1
     bspec = boot.get("spec") or {}
-    check(bspec.get("path") == "./" + KIT and (bspec.get("postBuild") or {}).get("substituteFrom") == [{"kind": "ConfigMap", "name": "sovereign-variables"}, {"kind": "ConfigMap", "name": "sovereign-writer", "optional": True}, {"kind": "ConfigMap", "name": "sovereign-release", "optional": True}],
-          "F1 the root's child Kustomization bootstrap-kit applies ./%s and substitutes from the ConfigMap sovereign-variables, then the optional sovereign-writer and sovereign-release" % KIT)
+    check(bspec.get("path") == "./" + KIT and (bspec.get("postBuild") or {}).get("substituteFrom") == [{"kind": "ConfigMap", "name": "provider-variables"}, {"kind": "ConfigMap", "name": "sovereign-variables"}, {"kind": "ConfigMap", "name": "sovereign-writer", "optional": True}, {"kind": "ConfigMap", "name": "sovereign-release", "optional": True}],
+          "F1 the root's child Kustomization bootstrap-kit applies ./%s and substitutes from the ConfigMaps provider-variables and sovereign-variables, then the optional sovereign-writer and sovereign-release" % KIT)
     primary = env(FIXTURE)
     follower = dict(primary, SOVEREIGN_REGION_ROLE="secondary", SECONDARY_HR_SUSPEND="true", SOVEREIGN_REGION_ID="secondary")
     for region, region_values in (("primary", primary), ("follower", follower)):

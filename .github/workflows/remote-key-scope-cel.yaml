@@ -27,6 +27,11 @@
 # of requests on pods, and a mutant per rule.
 #
 # The job evaluate also runs workspacemodule, the module-address rule (CLD-177).
+#
+# listener_issuer_scope_test.go (SEC-330) evaluates the admission rule
+# openbao-listener-issuer-scope of bp-openbao (platform/openbao/chart) in the
+# same package: ClusterIssuer openbao-listener-ca signs only in the store's
+# own namespace.
 name: remote-key-scope-cel
 
 on:
@@ -35,6 +40,7 @@ on:
       - 'platform/external-secrets-stores/chart/**'
       - 'core/cmd/cert-manager-dynadot-webhook/remotekeyscope/**'
       - 'platform/guacamole/chart/**'
+      - 'platform/openbao/chart/**'
       - 'core/cmd/cert-manager-dynadot-webhook/accesssessionpods/**'
       - 'core/cmd/cert-manager-dynadot-webhook/workspacemodule/**'
       - 'docs/contracts/c5-upstream-variables.schema.json'
@@ -44,6 +50,7 @@ on:
       - 'infra/providers/*/workspaces/**'
       - 'scripts/secret-guard-baselines/secret-object-register.yaml'
       - '.github/workflows/remote-key-scope-cel.yaml'
+      - 'scripts/helm-dep.sh'
   workflow_dispatch:
 
 permissions:
@@ -60,7 +67,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: core/cmd/cert-manager-dynadot-webhook/go.mod
-          cache-dependency-path: core/cmd/cert-manager-dynadot-webhook/go.sum
+          cache: false
 
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:
@@ -84,7 +91,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: core/cmd/cert-manager-dynadot-webhook/go.mod
-          cache-dependency-path: core/cmd/cert-manager-dynadot-webhook/go.sum
+          cache: false
 
       - uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
         with:

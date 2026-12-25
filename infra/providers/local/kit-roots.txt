@@ -29,3 +29,10 @@ bp-kyverno-policies
 # connect two regions. No CRD, no Pod but its Helm test
 # (10m CPU), no dependsOn.
 bp-sovereign-tls-vars
+# Slot 60 creates the namespace vcluster-system and the HelmRepository loft in it. The
+# organization controller writes the vcluster release of every Organization with that source
+# (vclusterTemplate in core/controllers/organization/internal/gitops/manifests.go), and Flux
+# creates the HelmChart in the namespace of the source: without slot 60 the release never gets
+# its chart and gate check D0.12 finds no deployed version of it. The release names no
+# dependsOn, so no release of this list brings the slot in. No Pod but its Helm test.
+bp-vcluster-helmrepo

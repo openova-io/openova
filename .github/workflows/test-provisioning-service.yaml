@@ -61,7 +61,7 @@ jobs:
         uses: actions/setup-go@v5
         with:
           go-version: '1.23'
-          cache-dependency-path: core/services/provisioning/go.sum
+          cache: false
 
       - name: Download modules
         run: go mod download

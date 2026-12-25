@@ -14,8 +14,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"regexp"
-	"strings"
 	"testing"
 )
 
@@ -33,16 +31,15 @@ func writeTree(t *testing.T, root string, files map[string]string) {
 	}
 }
 
-// TestStageModule_StagesSealHook: the .tf files of <module>/seal land in
-// <workdir>/seal, and nothing else of the module's directories does.
+// TestStageModule_StagesSealHook: the folder <module>/seal lands whole in
+// <workdir>/seal. module_stage_test.go holds what every pack reads.
 func TestStageModule_StagesSealHook(t *testing.T) {
 	root := t.TempDir()
 	const hook = "output \"kind\" { value = \"static-node-file\" }\n"
 	writeTree(t, root, map[string]string{
 		"providers/a/main.tf":                "module \"seal\" {\n  source = \"./seal\"\n}\n",
 		"providers/a/seal/main.tf":           hook,
-		"providers/a/seal/notes.md":          "not a module file\n",
-		"providers/a/tests/a.tftest.hcl":     "run \"x\" {}\n",
+		"providers/a/seal/policy.json":       "{}\n",
 		"providers/_shared/cloudinit.tftpl":  "#cloud-config\n",
 		"providers/a/seal/nested/nested.tf":  "locals {}\n",
 		"providers/a/seal/extra.tftpl":       "x\n",
@@ -62,14 +59,9 @@ func TestStageModule_StagesSealHook(t *testing.T) {
 	if string(got) != hook {
 		t.Errorf("staged seal/main.tf = %q; want the bytes of the source file", got)
 	}
-	for _, staged := range []string{"main.tf", "cloudinit-worker.tftpl", filepath.Join("seal", "extra.tftpl")} {
+	for _, staged := range []string{"main.tf", "cloudinit-worker.tftpl", "seal/extra.tftpl", "seal/policy.json", "seal/nested/nested.tf"} {
 		if _, err := os.Stat(filepath.Join(dst, staged)); err != nil {
 			t.Errorf("%s was not staged: %v", staged, err)
-		}
-	}
-	for _, absent := range []string{filepath.Join("seal", "notes.md"), filepath.Join("seal", "nested"), "tests"} {
-		if _, err := os.Stat(filepath.Join(dst, absent)); !os.IsNotExist(err) {
-			t.Errorf("%s must not be staged (stat error: %v)", absent, err)
 		}
 	}
 }
@@ -88,58 +80,5 @@ func TestStageModule_WithoutSealHook(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dst, "seal")); !os.IsNotExist(err) {
 		t.Errorf("a module without a seal hook must not get a seal directory (stat error: %v)", err)
-	}
-}
-
-// localModuleSource finds a module call with a local source in a .tf file.
-var localModuleSource = regexp.MustCompile(`(?m)^[ \t]*source[ \t]*=[ \t]*"(\.\.?/[^"]*)"`)
-
-// TestStageModule_EveryLocalChildModuleOfAPackIsStaged reads the provider
-// packs of this repository. Every child module a pack calls by a local path
-// must be in its staged workdir. stageModule stages the seal hook and
-// nothing else, so a pack that calls another local module fails here, not
-// in a provision.
-func TestStageModule_EveryLocalChildModuleOfAPackIsStaged(t *testing.T) {
-	providersDir := filepath.Dir(modulePath(t)) // <repo>/infra/providers
-	packs, err := os.ReadDir(providersDir)
-	if err != nil {
-		t.Skipf("provider packs not found: %v", err)
-	}
-	calls := 0
-	for _, pack := range packs {
-		if !pack.IsDir() || strings.HasPrefix(pack.Name(), "_") {
-			continue
-		}
-		src := filepath.Join(providersDir, pack.Name())
-		work := t.TempDir()
-		dst := filepath.Join(work, "dep-1")
-		if err := os.MkdirAll(dst, 0o700); err != nil {
-			t.Fatalf("mkdir workdir: %v", err)
-		}
-		if err := stageModule(src, dst); err != nil {
-			t.Fatalf("stageModule(%s): %v", pack.Name(), err)
-		}
-		module := os.DirFS(src)
-		files, err := fs.Glob(module, "*.tf")
-		if err != nil {
-			t.Fatalf("glob %s: %v", src, err)
-		}
-		for _, f := range files {
-			raw, err := fs.ReadFile(module, f)
-			if err != nil {
-				t.Fatalf("read %s of pack %s: %v", f, pack.Name(), err)
-			}
-			for _, m := range localModuleSource.FindAllStringSubmatch(string(raw), -1) {
-				calls++
-				child := filepath.Join(dst, m[1])
-				entries, err := filepath.Glob(filepath.Join(child, "*.tf"))
-				if err != nil || len(entries) == 0 {
-					t.Errorf("pack %s: %s calls the local module %q, and the staged workdir has no .tf file at %s. stageModule stages only <module>/seal (contract C8).", pack.Name(), f, m[1], child)
-				}
-			}
-		}
-	}
-	if calls == 0 {
-		t.Errorf("no provider pack calls a local child module: every pack must call its seal hook as module \"seal\" with source \"./seal\" (contract C8)")
 	}
 }

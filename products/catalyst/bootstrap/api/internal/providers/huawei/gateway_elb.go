@@ -63,6 +63,14 @@ const (
 	gatewayPoolHTTPSuffix  = "-elb-pool-http"
 )
 
+// The two name-server pools of a region's gateway ELB ("<region prefix>-elb-
+// pool-dns-udp" / "-dns-tcp", NET-186): its listeners 53/UDP and 53/TCP
+// forward to dnsdist's host port 53 on the edge nodes.
+const (
+	gatewayPoolDNSUDPSuffix = "-elb-pool-dns-udp"
+	gatewayPoolDNSTCPSuffix = "-elb-pool-dns-tcp"
+)
+
 // Console ELB name/pool suffixes tofu gives the dedicated console ELB
 // (huaweicloud_elb_loadbalancer.console → "${name_prefix}-elb-console", pools
 // "-elb-pool-console-https" / "-elb-pool-console-http"). Under the huawei
@@ -77,15 +85,21 @@ const (
 )
 
 // doorNames are the names of a door's load balancer and of its two pools.
-// exact: they are whole names; otherwise they are name suffixes (the lenient
-// calls below, which know the FQDN only).
+// poolDNSUDP and poolDNSTCP are the gateway's two name-server pools, empty for
+// a door without them. exact: they are whole names; otherwise they are name
+// suffixes (the lenient calls below, which know the FQDN only).
 type doorNames struct {
 	elb, poolHTTPS, poolHTTP string
+	poolDNSUDP, poolDNSTCP   string
 	exact                    bool
 }
 
-// match reports whether name is want (exact) or ends with it.
+// match reports whether name is want (exact) or ends with it. An empty want
+// (a pool the door does not have) matches no name.
 func (n doorNames) match(name, want string) bool {
+	if want == "" {
+		return false
+	}
 	if n.exact {
 		return name == want
 	}
@@ -108,7 +122,9 @@ func (n doorNames) show(s string) string {
 // it alone, a peer region adds "-<region code>". The gateway balancer of the
 // primary region is "<prefix>-elb-primary" and of a peer region
 // "<prefix>-<code>-elb-gateway"; the console balancer is
-// "<region prefix>-elb-console". regionKey and primaryRegionKey are the kit's
+// "<region prefix>-elb-console". The gateway alone has the two name-server
+// pools "<region prefix>-elb-pool-dns-udp" and "-dns-tcp". regionKey and
+// primaryRegionKey are the kit's
 // SOVEREIGN_REGION_KEY and SOVEREIGN_PRIMARY_REGION, "hw-<region code>-rtz-prod"
 // (main.tf sovereign_region_key, primary_region_canonical_label).
 // TestFrontDoorNames_MatchTheModule holds this function against main.tf.
@@ -140,7 +156,14 @@ func frontDoorNames(fqdn, deploymentID, regionKey, primaryRegionKey, door string
 		if primary {
 			elb = prefix + gatewayELBNameSuffix
 		}
-		return doorNames{elb: elb, poolHTTPS: regionPrefix + gatewayPoolHTTPSSuffix, poolHTTP: regionPrefix + gatewayPoolHTTPSuffix, exact: true}, nil
+		return doorNames{
+			elb:        elb,
+			poolHTTPS:  regionPrefix + gatewayPoolHTTPSSuffix,
+			poolHTTP:   regionPrefix + gatewayPoolHTTPSuffix,
+			poolDNSUDP: regionPrefix + gatewayPoolDNSUDPSuffix,
+			poolDNSTCP: regionPrefix + gatewayPoolDNSTCPSuffix,
+			exact:      true,
+		}, nil
 	case "console":
 		return doorNames{elb: regionPrefix + consoleELBNameSuffix, poolHTTPS: regionPrefix + consolePoolHTTPSSuffix, poolHTTP: regionPrefix + consolePoolHTTPSuffix, exact: true}, nil
 	}
@@ -188,7 +211,7 @@ func regionCodeOf(key string) (string, bool) {
 func (p *Provider) ReconcileGatewayELBMembers(ctx context.Context, creds providers.ProviderCreds, sovereignFQDN string, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale bool, progress func(msg string)) (int, error) {
 	return p.reconcileELBMembers(ctx, creds, sovereignFQDN,
 		doorNames{elb: gatewayELBNameSuffix, poolHTTPS: gatewayPoolHTTPSSuffix, poolHTTP: gatewayPoolHTTPSuffix},
-		primaryIPs, peerIPs, httpsPort, httpPort, sweepStale, elbMode{}, progress)
+		primaryIPs, peerIPs, httpsPort, httpPort, 0, sweepStale, elbMode{}, progress)
 }
 
 // ReconcileConsoleELBMembers converges the dedicated CONSOLE ELB's member set
@@ -205,7 +228,7 @@ func (p *Provider) ReconcileGatewayELBMembers(ctx context.Context, creds provide
 func (p *Provider) ReconcileConsoleELBMembers(ctx context.Context, creds providers.ProviderCreds, sovereignFQDN string, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale bool, progress func(msg string)) (int, error) {
 	return p.reconcileELBMembers(ctx, creds, sovereignFQDN,
 		doorNames{elb: consoleELBNameSuffix, poolHTTPS: consolePoolHTTPSSuffix, poolHTTP: consolePoolHTTPSuffix},
-		primaryIPs, peerIPs, httpsPort, httpPort, sweepStale, elbMode{softSkipMissing: true}, progress)
+		primaryIPs, peerIPs, httpsPort, httpPort, 0, sweepStale, elbMode{softSkipMissing: true}, progress)
 }
 
 // elbMember is one pool member as returned by the ELB v3 members-list
@@ -241,7 +264,13 @@ type elbMode struct {
 	strict bool
 }
 
-func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.ProviderCreds, sovereignFQDN string, names doorNames, primaryIPs, peerIPs []string, httpsPort, httpPort int, sweepStale bool, mode elbMode, progress func(msg string)) (int, error) {
+// reconcileELBMembers converges every pool of the door's load balancer that
+// names gives a port: the HTTPS and HTTP pools at httpsPort and httpPort, and
+// the name-server pools (names.poolDNSUDP / poolDNSTCP) at dnsPort. A door
+// without name-server pools, or dnsPort 0, leaves those pools alone; a load
+// balancer without them (built before they existed) is no failure, so the
+// strict check counts the HTTPS and HTTP pools only.
+func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.ProviderCreds, sovereignFQDN string, names doorNames, primaryIPs, peerIPs []string, httpsPort, httpPort, dnsPort int, sweepStale bool, mode elbMode, progress func(msg string)) (int, error) {
 	if progress == nil {
 		progress = func(string) {}
 	}
@@ -379,14 +408,19 @@ func (p *Provider) reconcileELBMembers(ctx context.Context, creds providers.Prov
 		switch {
 		case names.match(pool.Pool.Name, names.poolHTTPS):
 			desired = httpsPort
+			doorPools++
 		case names.match(pool.Pool.Name, names.poolHTTP):
 			desired = httpPort
+			doorPools++
+		case names.match(pool.Pool.Name, names.poolDNSUDP), names.match(pool.Pool.Name, names.poolDNSTCP):
+			// The name-server pools (NET-186): dnsdist's host port on the
+			// same nodes. Not counted in doorPools: see the comment above.
+			desired = dnsPort
 		default:
-			// Not a gateway pool (shouldn't happen — the gateway ELB owns only
-			// these two — but skip defensively rather than mis-port a member).
+			// Not a pool of this door (skip defensively rather than mis-port
+			// a member).
 			continue
 		}
-		doorPools++
 		if desired <= 0 {
 			continue
 		}

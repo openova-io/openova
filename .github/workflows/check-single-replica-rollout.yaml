@@ -25,6 +25,7 @@ on:
       - "core/controllers/**"
       - "scripts/check-single-replica-rollout.py"
       - ".github/workflows/check-single-replica-rollout.yaml"
+      - "tests/fixtures/**"
   push:
     branches: [main]
     paths:

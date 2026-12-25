@@ -70,8 +70,6 @@ metadata:
   labels:
     catalyst.openova.io/slot: "55a"
     catalyst.openova.io/ring: provider
-  annotations:
-    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   # No shared slot depends on this release: the stateful slots wait for the
   # neutral gate storage-ready (slot 15b), which waits for the default
@@ -105,6 +103,18 @@ spec:
   values:
     enabled: true
     defaultStorageClass: true
+  # The roll onto a new cloud key (the hand-over and each rotation; package
+  # bringup of sovereign-ops, infra/providers/hetzner/workspaces/
+  # bring-up-readers.yaml): Reloader (kit slot 28) rolls the upstream
+  # controller Deployment, selected by kind, when hcloud-csi-token changes.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target: {kind: Deployment}
+            patch: |-
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata: {name: any, annotations: {secret.reloader.stakater.com/reload: hcloud-csi-token}}
   # ── Hetzner-token wiring ─────────────────────────────────────────────
   # Pulls `hcloud-token` from the canonical flux-system/cloud-credentials
   # Secret (cloud-init Phase 0) into .Values.hetznerToken; the chart

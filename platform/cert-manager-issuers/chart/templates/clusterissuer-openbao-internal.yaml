@@ -26,8 +26,18 @@ region's own intermediate, signed by the root in the primary region's
 OpenBao (bp-openbao values §pki, templates/pki-bootstrap-job.yaml), so both
 issuers sign there under the same root; until that intermediate is set,
 OpenBao refuses their requests.
+
+The listener (SEC-330). Both dial the listener of the stage
+(templates/_openbao-listener.tpl). On https they check it against ca.crt of
+the Secret openbao-listener-ca: the listener's own authority, which bp-openbao
+(templates/listener-tls.yaml) keeps in the namespace of cert-manager, the one
+namespace where a ClusterIssuer reads a CA bundle. Only ca.crt is read. At the
+plain stage (both-clients-plain) there is nothing to check and the spec names
+no bundle, so it is the spec these issuers had before the listener stages:
+the stage changes the address and its trust, never the issuer's type.
+tests/e2e/bootstrap-kit/mesh_authority_issuer_sec330_test.go holds both.
 */ -}}
-{{- $server := "http://openbao.openbao.svc.cluster.local:8200" }}
+{{- $server := include "cmi.openbao.listenerAddress" (dict "stage" (include "cmi.openbao.listenerStage" .) "host" "openbao.openbao.svc.cluster.local") }}
 {{- range $name, $path := dict "openbao-internal" "pki/sign/internal-server" "sovereign-mesh-ca" "pki/sign/mesh" }}
 ---
 apiVersion: cert-manager.io/v1
@@ -41,6 +51,11 @@ spec:
   vault:
     server: {{ $server | quote }}
     path: {{ $path | quote }}
+    {{- if hasPrefix "https://" $server }}
+    caBundleSecretRef:
+      name: openbao-listener-ca
+      key: ca.crt
+    {{- end }}
     auth:
       kubernetes:
         mountPath: /v1/auth/kubernetes

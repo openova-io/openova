@@ -11,6 +11,11 @@ import "regexp"
 // pool hold more nodes than this.
 const MaxNodePoolReplicas = 100
 
+// MaxNodePoolFlavorLength is the bound of spec.flavor in the NodePool
+// definition: a longer flavor would be committed and then refused by the API
+// server.
+const MaxNodePoolFlavorLength = 63
+
 // NodePoolTemplate is an optional capability: the pack renders a node pool
 // from a file of the fleet repository. A caller reaches it with
 // As[NodePoolTemplate](name); a pack without it offers no node pool template.
@@ -31,8 +36,8 @@ type NodePoolLimits struct {
 }
 
 // AcceptsFlavor reports whether the pack offers flavor f: one of Flavors
-// when the list is set, else a match of FlavorPattern. A limit with neither
-// accepts no flavor.
+// when the list is set, else a match of FlavorPattern of at most
+// MaxNodePoolFlavorLength characters. A limit with neither accepts no flavor.
 func (l NodePoolLimits) AcceptsFlavor(f string) bool {
 	if len(l.Flavors) > 0 {
 		for _, v := range l.Flavors {
@@ -42,5 +47,5 @@ func (l NodePoolLimits) AcceptsFlavor(f string) bool {
 		}
 		return false
 	}
-	return l.FlavorPattern != nil && l.FlavorPattern.MatchString(f)
+	return len(f) <= MaxNodePoolFlavorLength && l.FlavorPattern != nil && l.FlavorPattern.MatchString(f)
 }

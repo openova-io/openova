@@ -476,10 +476,10 @@ func TestTheCutover(t *testing.T) {
 		phase     migrationv1alpha1.MachinePhase
 		requeue   time.Duration
 	}{
-		{"a cutover that has passed", 0, false, migrationv1alpha1.MachinePhaseAwaitingCutover, 0},
-		{"a cutover at this very moment", time.Minute, false, migrationv1alpha1.MachinePhaseAwaitingCutover, 0},
+		{"a cutover that has passed", 0, false, migrationv1alpha1.MachinePhaseFencing, 0},
+		{"a cutover at this very moment", time.Minute, false, migrationv1alpha1.MachinePhaseFencing, 0},
 		{"a cutover to come", 6 * time.Minute, false, migrationv1alpha1.MachinePhaseSyncing, 5 * time.Minute},
-		{"a rehearsal does not await the cutover", 0, true, migrationv1alpha1.MachinePhaseSyncing, interval},
+		{"a rehearsal converts its first copy and awaits no cutover", 0, true, migrationv1alpha1.MachinePhaseConverting, time.Second},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -505,25 +505,26 @@ func TestTheCutover(t *testing.T) {
 			case tc.rehearsal:
 				h.now = h.now.Add(interval)
 				h.reconcile(migName)
-				h.wantJobs(migName, "c0", "c1")
+				h.wantJobs(migName, "c0", "convert")
 				return
 			case tc.phase == migrationv1alpha1.MachinePhaseSyncing:
 				h.now = t0.Add(tc.cutover)
 				h.reconcile(migName)
-				if m := h.machine(migName, vmID); m.Phase != migrationv1alpha1.MachinePhaseAwaitingCutover {
-					t.Errorf("at the cutover the machine is %s; want AwaitingCutover", m.Phase)
+				if m := h.machine(migName, vmID); m.Phase != migrationv1alpha1.MachinePhaseFencing {
+					t.Errorf("at the cutover the machine is %s; want Fencing", m.Phase)
 				}
 			}
-			if got := h.get(migName).Status.Phase; got != migrationv1alpha1.MigrationPhaseAwaitingCutover {
-				t.Errorf("the Migration is %s; want AwaitingCutover", got)
+			if got := h.get(migName).Status.Phase; got != migrationv1alpha1.MigrationPhaseCuttingOver {
+				t.Errorf("the Migration is %s; want CuttingOver", got)
 			}
-			wantCondition(t, h.condition(migName, ready), metav1.ConditionTrue, ReasonAwaitingCutover, "every machine awaits the cutover")
+			wantCondition(t, h.condition(migName, ready), metav1.ConditionFalse, ReasonCuttingOver, "the machines are being cut over")
 			h.now = h.now.Add(2 * interval)
 			h.reconcile(migName)
-			h.wantJobs(migName, "c0")
+			h.wantJobs(migName, "c0", "fence")
 
-			// A Migration that awaits the cutover is still moved: a machine
-			// added to its plan is taken in and the Migration runs again.
+			// A Migration that cuts over is still moved: a machine
+			// added to its plan is taken in, and the Migration stays
+			// CuttingOver while the first machine is cut over.
 			plan := &migrationv1alpha1.MigrationPlan{}
 			if err := h.c.Get(h.ctx, client.ObjectKey{Namespace: testNS, Name: planName}, plan); err != nil {
 				t.Fatal(err)
@@ -540,9 +541,10 @@ func TestTheCutover(t *testing.T) {
 			if got := h.machineIDs(migName); !slices.Equal(got, []string{vmID, "vm-2"}) {
 				t.Errorf("the machines are %v; want [%s vm-2]", got, vmID)
 			}
-			if got := h.get(migName).Status.Phase; got != migrationv1alpha1.MigrationPhaseRunning {
-				t.Errorf("with a machine added the Migration is %s; want Running", got)
+			if got := h.get(migName).Status.Phase; got != migrationv1alpha1.MigrationPhaseCuttingOver {
+				t.Errorf("with a machine added the Migration is %s; want CuttingOver", got)
 			}
+			wantCondition(t, h.condition(migName, ready), metav1.ConditionFalse, ReasonCuttingOver, "the machines are being cut over")
 		})
 	}
 }
@@ -1013,19 +1015,19 @@ func TestAFailedNewestCycleDoesNotAwaitTheCutover(t *testing.T) {
 
 			if good {
 				h.settle(migName, 2, true)
-				if m := h.machine(migName, vmID); m.Phase != migrationv1alpha1.MachinePhaseAwaitingCutover || m.Error != nil {
-					t.Fatalf("after a good cycle the machine is %s with %+v; want AwaitingCutover", m.Phase, m.Error)
+				if m := h.machine(migName, vmID); m.Phase != migrationv1alpha1.MachinePhaseFencing || m.Error != nil {
+					t.Fatalf("after a good cycle the machine is %s with %+v; want Fencing", m.Phase, m.Error)
 				}
-				if got := h.get(migName).Status.Phase; got != migrationv1alpha1.MigrationPhaseAwaitingCutover {
-					t.Errorf("the Migration is %s; want AwaitingCutover", got)
+				if got := h.get(migName).Status.Phase; got != migrationv1alpha1.MigrationPhaseCuttingOver {
+					t.Errorf("the Migration is %s; want CuttingOver", got)
 				}
-				wantCondition(t, h.condition(migName, ready), metav1.ConditionTrue, ReasonAwaitingCutover, "every machine awaits the cutover")
-				// A machine that awaits the cutover makes no cycle and raises
-				// no lag, however long the cutover waits.
+				wantCondition(t, h.condition(migName, ready), metav1.ConditionFalse, ReasonCuttingOver, "the machines are being cut over")
+				// A machine that is cut over makes no copy cycle and raises
+				// no lag while its fence runs.
 				h.now = h.now.Add(4 * interval)
 				h.reconcile(migName)
 				wantCondition(t, h.condition(migName, lagging), metav1.ConditionFalse, ReasonInSync, "every synchronising machine had a good cycle in time")
-				h.wantJobs(migName, "c0", "c1", "c2")
+				h.wantJobs(migName, "c0", "c1", "c2", "fence")
 				return
 			}
 			h.settle(migName, 2, false)

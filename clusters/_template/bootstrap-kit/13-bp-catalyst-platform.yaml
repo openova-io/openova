@@ -314,14 +314,14 @@ spec:
       # 1.4.19 (issue #910 — Bugs 2 + 3): unblock Sovereign Console PIN-
       # login on a freshly franchised cluster.
       #   Bug 2: CATALYST_SESSION_COOKIE_DOMAIN literal flips from
-      #   `console.openova.io` to `""` (empty). On a Sovereign the
+      #   the parent's console host to `""` (empty). On a Sovereign the
       #   request host is console.<sov-fqdn>, so the previous hardcoded
       #   value made the browser reject Set-Cookie (RFC 6265 §5.3 step 6
       #   Domain mismatch) and every /api/* request landed without a
       #   session, redirecting to /login forever. Empty value contract
       #   (Domain attribute omitted → cookie binds to request host) is
       #   correct on BOTH Sovereign (console.<sov-fqdn>) AND contabo
-      #   (console.openova.io — wizard + magic-link served from the
+      #   (the parent's console — wizard + magic-link served from the
       #   same host). Per-Sovereign overlays MAY override via
       #   catalystApi.env additional-env patch for unusual topologies.
       #
@@ -574,7 +574,7 @@ spec:
       # 1.4.137: deploy-bot auto-bump (no template changes).
       # 1.4.139 (Fix #163, 2026-05-11, MIRROR-EVERYTHING): every
       # chart-hook image reference in this Blueprint uses the explicit
-      # harbor.openova.io/proxy-dockerhub prefix per CLAUDE.md
+      # origin-registry proxy-dockerhub prefix per CLAUDE.md
       # inviolable rule. SBOM-auditable, no functional change.
       # 1.4.140 (qa-loop Wave 27 Fix #184, prov #33 wedge, 2026-05-11):
       # catalyst-gitea-token-mint pre-install hook Gitea-API wait loop
@@ -1105,7 +1105,7 @@ spec:
       # Blueprint CR (the shareable PostgreSQL data-instance App card, ADR-0010)
       # — was the lone catalog-404 for the data-instance card on a fresh prov.
       # 1.4.581 (#3195 G6): continuum CRD region pattern relaxed to
-      # admit real cloud codes (kom4dc digits) — unblocks the
+      # admit real cloud codes (the second cloud's code carries digits) — unblocks the
       # production Continuum seed (slot 16b, cnpg-pair 0.2.3).
       # 1.4.587: cnpg list RBAC for the many-to-many instances endpoint (#3188).
       # 1.4.597 — #3373 fix (a): httproute backendRefs gain ingress.gateway.backendServiceApi/Ui overrides.
@@ -1127,8 +1127,8 @@ spec:
             # 1.4.667 — #3763 (Refs #3749): fix the catalyst-gitea-flux-auth-sync hook crashloop degrading the live spine. The post-* hook FATAL'd on a single empty read of catalyst-gitea-token.token → BackoffLimitExceeded → bp-catalyst-platform upgrade failed/rolled-back/oscillated (held bp-continuum/bp-sandbox/sovereign-tls non-Ready). pre-/post-* hook weights are independent phases (no weight can sequence post after pre's PAT mint) AND the mint Secret's before-hook-creation delete-policy re-creates it each upgrade → transient empty-read window. The job now POLLS for a non-empty .token (bounded ~300s) before failing instead of FATAL-on-first-empty + RBAC weight 5→20. PAT off argv; Catalyst-Zero render byte-unchanged.
             # 1.4.675 — #3383 ORGANIZATIONS rename (ZERO behavior change), rebased over main's 1.4.674: ns sme→org-services, templates/sme-services→templates/org-services, Secret sme-secrets→org-services-secrets (dual-rendered one release, byte-identical JWT_SECRET), .sme.svc→.org-services.svc hosts, catalyst-system→org-services CNP allow. Wire-stable: CNPG org-pg + org-pg-app, DBs org_auth/org_billing/org_documents, Tier "sme", GitOps branch/path org-tenants, .Values.sme* keys.
             # 1.4.677 — #3383 publish-gate fix (Chart.yaml + tests/baseline-cnp-allowlist.sh): stale Case 5c asserted the pre-rename `sme` egress namespace (1.4.675 renamed it `org-services`) → chart/tests/*.sh failed → 1.4.675/676 never reached ghcr.
-            # PIN-BACK to 1.4.674 (last PUBLISHED on ghcr): 1.4.675/676/677 are not published yet (the 1.4.677 publish lands in a SEPARATE push to avoid rolling the mothership mid-prov and abandoning the in-flight hw159), so fresh-prov hw159 pins the last-published chart — the full FUNCTIONAL train (hook-fix #3780, object-model #3786, topology #3784, funnel #3376, per-Org Flux loop #3687, RBAC #3664-via-#3376); missing ONLY the cosmetic #3707 sme→Organization rename. Re-bump this slot to 1.4.677 for the NEXT prov once it is on ghcr.
-            # 1.4.696 — #3859 (Refs #3376): wire TENANT_PARENT_DOMAIN onto the provisioning Deployment (orgServices.provisioning.tenantParentDomain ← ${TENANT_PARENT_DOMAIN}). The per-Org provisioning consumer seeds spec.tenantPublic ONLY when a parent domain is set; without it every customer Org minted with NO TenantPublic HTTPRoute → the customer's own console + purchased app returned ERR_CONNECTION_REFUSED (the funnel terminal failure on every prior env, first root-caused driving walkorg/hw167). Default "" = Catalyst-Zero byte-identical. NOTE re-pin: 1.4.686–1.4.695 publish-lag may apply — verify ghcr tag before a fresh prov pins this.
+            # PIN-BACK to 1.4.674 (last PUBLISHED on ghcr): 1.4.675/676/677 are not published yet (the 1.4.677 publish lands in a SEPARATE push to avoid rolling the mothership mid-prov and abandoning the in-flight test Sovereign), so that fresh prov pins the last-published chart — the full FUNCTIONAL train (hook-fix #3780, object-model #3786, topology #3784, funnel #3376, per-Org Flux loop #3687, RBAC #3664-via-#3376); missing ONLY the cosmetic #3707 sme→Organization rename. Re-bump this slot to 1.4.677 for the NEXT prov once it is on ghcr.
+            # 1.4.696 — #3859 (Refs #3376): wire TENANT_PARENT_DOMAIN onto the provisioning Deployment (orgServices.provisioning.tenantParentDomain ← ${TENANT_PARENT_DOMAIN}). The per-Org provisioning consumer seeds spec.tenantPublic ONLY when a parent domain is set; without it every customer Org minted with NO TenantPublic HTTPRoute → the customer's own console + purchased app returned ERR_CONNECTION_REFUSED (the funnel terminal failure on every prior env, first root-caused driving walkorg on a test Sovereign). Default "" = Catalyst-Zero byte-identical. NOTE re-pin: 1.4.686–1.4.695 publish-lag may apply — verify ghcr tag before a fresh prov pins this.
             # 1.4.697 — merge-train resolution (Refs #3376 #3848): supersedes the auto-bump hook's 1.4.695; lands #3859 (1.4.696, TENANT_PARENT_DOMAIN funnel terminal) on top of #3849 (1.4.695, org-controller KC-secret host-bridge). Both additive + independent; pin bumped lockstep with the published OCI artifact.
             # 1.4.699 — #3856 (Refs #3375 #3581): ONE canonical DR vocabulary — catalog-seed (bp-cnpg-pair + bp-continuum) + cnpgpair.yaml CRD enum drop the banned un-hyphenated `active-hotstandby` for the canonical `active-hot-standby`; catalyst-ui Instances table canonicalizes for display so the bp-postgres chip renders clean. Catalyst-Zero render byte-unchanged. NOTE re-pin: the catalyst-build auto-bump may publish a higher patch (it increments from Chart.yaml at merge) — verify the ghcr tag before a fresh prov pins this.
       # 1.4.702 — #3819 #3854 #3859 (Refs #3383 #3376): sme→org-services rename TAIL — funnel/BSS
@@ -1137,9 +1137,9 @@ spec:
       #   catalyst-gitea-token-mint (+ qa-finalizer-strip + migrate) Helm-hook
       #   Jobs so the Kyverno flux-managed (Enforce) policy admits them in
       #   catalyst-system. Pre-1.4.722 the pre-install hook was DENIED →
-      #   console install failed pre-install on every Enforce Sovereign (hw172).
+      #   console install failed pre-install on every Enforce Sovereign (a test Sovereign).
       # 1.4.757 — bp-chepherd Blueprint missing required topology.defaults.multi-region
-      #   aborted the whole catalyst-platform install (console 404, hw182). Fixed.
+      #   aborted the whole catalyst-platform install (console 404, a test Sovereign). Fixed.
       # 1.4.764 — rebrand catalog-seed bp-chepherd → bp-agenity (#4058).
       # 1.4.766 (#4053) — poison-proof console gateway isolation: the console re-parents
       #   onto a dedicated cilium-gateway-console (own CEC, stable backends only) so an
@@ -1317,7 +1317,7 @@ spec:
       #   per-app dr-<app> CR — governed by the platform-scope cnpg-pair
       #   Continuum. The projection now falls back to it (DR-mode only),
       #   normalizes the full cluster-name leaseHolder/hotStandbyRegions
-      #   (hw-me-east-215-a-rtz-prod -> me-east-215-a), and derives standbys from
+      #   (hw-<region>-rtz-prod -> <region>), and derives standbys from
       #   it. Singleton shared apps keep the static projection. Spine unchanged.
       #   application-controller image fix (deploy-bot pins on next build).
       #   Lockstep w/ Chart.yaml.
@@ -1348,7 +1348,7 @@ spec:
       #   sovereign-fqdn-configmap.yaml). Lockstep w/ Chart.yaml.
       # 1.4.1183 — #5245: catalog-seed bp-cnpg-pair pin 0.2.19 -> 0.2.20
       #   (+ spec.version display label, #4988 precedent) — dr-failback
-      #   re-clone convergence (hw278 residual): no wrong-CA sslRootCert on
+      #   re-clone convergence (a test Sovereign's residual): no wrong-CA sslRootCert on
       #   the rejoin stream, preserve_pki before every bounded delete,
       #   ConsistentSystemID divergence escalation + episode-marker
       #   self-heal + post-re-clone watch. Lockstep w/ Chart.yaml.
@@ -1356,14 +1356,14 @@ spec:
       #   catalyst-pin-broker-credentials, so a Pod that booted (or was
       #   cutover-rolled) before that Secret was reflected rolls when it
       #   lands and wires the /oidc/* provider routes — killing the cold
-      #   catalyst-pin broker 404 (hw278 SSO). Lockstep w/ Chart.yaml.
+      #   catalyst-pin broker 404 (a test Sovereign's SSO). Lockstep w/ Chart.yaml.
       # 1.4.1190 — #5289: multiRegion.enabled gates the ClusterMesh global
       #   annotations on the control-plane backend Services so region-b's
       #   bp-catalyst-edge-routes (slot 13b) can proxy api./console./
       #   marketplace. to region-a's singletons. Set below from
       #   ${SOVEREIGN_ENABLE_HOT_STANDBY}. Lockstep w/ Chart.yaml.
       # 1.4.1202 — #5331: catalog-seed bp-cnpg-pair pin 0.2.20 -> 0.2.21 —
-      #   dr-failback VERIFIED CONVERGENCE (hw285 residual): the CONVERGED
+      #   dr-failback VERIFIED CONVERGENCE (a test Sovereign's residual): the CONVERGED
       #   gate now also requires CNPG ConsistentSystemID=True, so a divergent
       #   equal-LSN standby can no longer be declared re-cloned without a real
       #   pg_basebackup re-clone. Lockstep w/ Chart.yaml + 16b slot 0.2.21.
@@ -1371,7 +1371,7 @@ spec:
       #   NetworkPolicy carve-out admitting the continuum-controller
       #   (catalyst-system) to the primary -rw:5432 so its standby probe reads
       #   pg_stat_replication and surfaces status.standbyAvailable on a TRUE
-      #   2-region topology (hw287 residual after the #5335 Secret-RBAC fix).
+      #   2-region topology (a test Sovereign's residual after the #5335 Secret-RBAC fix).
       #   Lockstep w/ Chart.yaml + 16b slot 0.2.22.
       # 1.4.1214 — #5375 (UAT M2): catalog-seed pins bp-newapi 1.4.143 +
       #   bp-openbao 1.2.64 (region-local catalyst-newapi-admin-token
@@ -1393,7 +1393,7 @@ spec:
       #   externalURL the hero CTA + grid button render from, and 404'ing
       #   GET /catalyst/v1/apps/bp-newapi/launch-url. UAT row 114.
       # 1.4.1243 (#5388): catalog-seed bp-cnpg-pair 0.2.22 -> 0.2.23 —
-      #   dr-failback starvation surfacing (hw290 G12 leg-6); lockstep
+      #   dr-failback starvation surfacing (a test Sovereign's G12 leg-6); lockstep
       #   w/ 16b slot 0.2.23 (pin-sync gate).
       # 1.4.1246 (#5468): catalog-seed bp-nemo-guardrails -> unlisted (its image
       #   was never built); restores the advertise-only-what-installs invariant.
@@ -1452,7 +1452,7 @@ spec:
       # 1.4.1341 (#5426): the cutover-driver ClusterRole gains `delete` on
       #   orgs.openova.io/organizations — the verb the console's Organization
       #   DELETE needs to fire the org-controller finalizer cascade. It had
-      #   create but not delete, so on hw293 the DELETE answered 204 while the
+      #   create but not delete, so on a test Sovereign the DELETE answered 204 while the
       #   CR survived with deletionTimestamp null and the namespace + vcluster
       #   StatefulSet came back 138s later. RBAC ships inside this umbrella, so
       #   the grant only reaches a Sovereign once this pin advances. Lockstep
@@ -1461,7 +1461,7 @@ spec:
       #   CATALYST_CONFIGURED_REGIONS from the sovereign-fqdn ConfigMap — the
       #   second witness of how many regions this Sovereign serves. The
       #   ClusterMesh witness the per-Org console fan-out relied on does not
-      #   exist until the mesh is ESTABLISHED, so hw293 (mesh Secret NotFound
+      #   exist until the mesh is ESTABLISHED, so that test Sovereign (mesh Secret NotFound
       #   in both regions) read as single-region and wrote the per-Org
       #   listener into region A only while both Organizations reported
       #   provisioned. Env injection ships inside this umbrella, so the
@@ -1530,7 +1530,7 @@ spec:
       #   `namespaces` rule, so `kubectl get namespaces -l
       #   openova.io/organization` was refused and the gate — correctly
       #   refusing to fail open on a roll state it cannot read — stopped the
-      #   cutover at the same step it was meant to unblock. Measured on hw296.
+      #   cutover at the same step it was meant to unblock. Measured on a test Sovereign.
       #   Lockstep w/ products/catalyst/chart/Chart.yaml.
       # 1.4.1481 — #6293: catalog-seed advances bp-self-sovereign-cutover
       #   0.1.186 -> 0.1.187. Step-06 patched the five per-Org tenant
@@ -1539,7 +1539,7 @@ spec:
       #   rewrite targeted a `--branch main` clone, while the org-tenants tree
       #   lives on the dedicated `org-tenants` branch (TBD-C18e). The
       #   org-tenants Kustomization (1m, prune=true) reverted every patch, and
-      #   hw296's cutover terminal-failed at 6/11 with five STILL-UPSTREAM.
+      #   one test Sovereign's cutover terminal-failed at 6/11 with five STILL-UPSTREAM.
       #   0.1.187 moves the rewrite onto the org-tenants branch with its own
       #   staged commit and push, and makes the Phase-3 pre-strip read-back the
       #   single fail-closed gate (#5436 relocated, not weakened). Lockstep w/
@@ -1559,27 +1559,27 @@ spec:
       #   over 1.4.1546 (#6504) so it takes the next free patch.
       # 1.4.1544 — #3374 #3988: catalog-seed advances bp-keycloak 1.5.10 -> 1.5.11
       #   (sovereign realm catalyst-ui registers the per-Org console callback
-      #   https://console.*.<zone>/* for role==org-pool zones; live hw301
+      #   https://console.*.<zone>/* for role==org-pool zones; live on a test Sovereign,
       #   console.acme.omani.homes 400'd `Invalid parameter: redirect_uri`).
       # 1.4.1551 — #6509: catalog-seed advances bp-keycloak 1.5.11 -> 1.5.12. The
       #   1.5.11 mid-host wildcard was INERT on Keycloak 26.3 (only a trailing `*`
-      #   is honored); pool-domain logins STILL 400'd (proven live hw302). The
+      #   is honored); pool-domain logins STILL 400'd (proven live on a test Sovereign). The
       #   organization-controller now registers each Org's CONCRETE console
       #   callback https://console.<slug>.<pool-tld>/* at reconcile time.
       # 1.4.1553 — #6513: catalog-seed advances bp-agenity 0.5.31 -> 0.5.32 —
       #   the creds-resync sidecar gains liveness + readiness probes so the
       #   per-Org agenity StatefulSet passes kyverno probes-present (0.5.31
       #   shipped it probe-less → DENIED at admission, install never came up,
-      #   hw302; blocked the Pillar-4 agentic walk).
+      #   on a test Sovereign; blocked the Pillar-4 agentic walk).
       # 1.4.1558 — lockstep for bp-self-sovereign-cutover 0.1.198 (#6511, Refs #6508:
       #   step-01 gitea-mirror activeDeadlineSeconds raised 1200 -> 2700 so the
       #   ~470 MB monorepo bare-clone + force-push over a throttled egress finishes
       #   inside budget; the old 20-min ceiling reaped the Job as DeadlineExceeded
-      #   and wedged the cutover at step-01 on hw302).
+      #   and wedged the cutover at step-01 on a test Sovereign).
       # 1.4.1560 — lockstep for bp-self-sovereign-cutover 0.1.199 (#6645, Refs #6490:
       #   the SECONDARY-region gitea-mirror leg mints a region-local Gitea PAT and
       #   git-auths the push WITH IT — Gitea git-over-HTTP refuses the admin password
-      #   under an external login source, wedging the cutover at step-01 on hw305
+      #   under an external login source, wedging the cutover at step-01 on a test Sovereign's
       #   region-B). Umbrella tracks its sub-charts per Inviolable Principle #13.
       # 1.4.1576 — #6723 lane C: catalog-seed advances bp-agenity 0.5.32 -> 0.5.33
       #   and the seed card gains spec.consoleUI (the Sovereign-console sidebar
@@ -1628,7 +1628,7 @@ spec:
       #   bp-wordpress-tenant 0.6.0 + regionLocalVolumes, bp-seaweedfs 1.3.1,
       #   bp-openbao 1.2.71, bp-self-sovereign-cutover 0.1.207, bp-reflector).
       #   Pin bumped to match.
-      version: 1.4.2817
+      version: 1.4.2831
       sourceRef:
         kind: HelmRepository
         name: bp-catalyst-platform
@@ -1687,7 +1687,7 @@ spec:
     createNamespace: true  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
     disableWait: true
     timeout: 30m
-    # #3195-G6 finding (2026-06-12, hw130): helm-controller's CRD
+    # #3195-G6 finding (2026-06-12, a test Sovereign): helm-controller's CRD
     # defaults are install=Create, upgrade=SKIP — so every crds/ change
     # shipped since a Sovereign's install silently never applied (the
     # 1.4.5xx changelog claim that "Flux re-applies crds/ with
@@ -1731,7 +1731,7 @@ spec:
     # Hetzner leaves the substitutes unset → 443/80 (hostNetwork off — the
     # hcloud-ccm LB Service shape has no bind collision). WITHOUT this wiring the
     # chart default (443/80) always wins and the console Gateway collides with
-    # the PRIMARY gateway's node:443 → 404 on every console host (hw218, #4715
+    # the PRIMARY gateway's node:443 → 404 on every console host (a test Sovereign, #4715
     # regression: the substitute was emitted but never consumed here).
     consoleGateway:
       httpsPort: ${CONSOLE_GATEWAY_HTTPS_PORT:=443}
@@ -1822,6 +1822,7 @@ spec:
     multiRegion:
       enabled: ${SOVEREIGN_ENABLE_HOT_STANDBY:-false}
     global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
       sovereignFQDN: ${SOVEREIGN_FQDN}
       # sovereignLBIP — Sovereign's load-balancer public IPv4. Issue #900:
       # the Day-2 multi-domain add-domain flow uses this to pre-register
@@ -1835,7 +1836,7 @@ spec:
       # set_ns (legacy behaviour).
       sovereignLBIP: ${SOVEREIGN_LB_IP:-}
       # sovereignConsoleLBIP — the dedicated console-ELB IPv4 (#4053 isolation;
-      # e.g. 212.72.24.33). Threaded from cloud-init's SOVEREIGN_CONSOLE_LB_IP
+      # one address per Sovereign). Threaded from cloud-init's SOVEREIGN_CONSOLE_LB_IP
       # bootstrap-kit postBuild substitute (fed by infra console_load_balancer_ip).
       # The chart renders it into the sovereign-fqdn ConfigMap `consoleLBIP` key
       # which the organization-controller reads as CATALYST_TENANT_CONSOLE_LB_IPV4
@@ -1927,7 +1928,7 @@ spec:
     # + purchased-app HTTPRoutes (`console.<slug>.<domain>`, `<app>.<slug>.
     # <domain>`). WITHOUT it the per-Org Org mints with no public route and the
     # customer console + app return ERR_CONNECTION_REFUSED — the funnel terminal
-    # failure on every prior env, first root-caused on walkorg/hw167. Set by the
+    # failure on every prior env, first root-caused on walkorg on a test Sovereign. Set by the
     # per-Sovereign overlay to the Organization tenant-pool TLD the marketplace wizard
     # offers (domains-canon default `omani.homes`; the wider PARENT_DOMAINS_YAML
     # carries the full zone set, this is the single default pool for new Orgs).
@@ -1984,7 +1985,7 @@ spec:
       # could otherwise place the replacement Pod on the control-plane node,
       # where the EVS volumes can never attach ("CSINode <cp1> does not contain
       # driver evs.csi.huaweicloud.com") → ContainerCreating deadlock → step-07
-      # times out → cutover wedges (live on hw237, 2026-07-10). Setting this true
+      # times out → cutover wedges (live on a test Sovereign, 2026-07-10). Setting this true
       # makes the chart emit a hard worker-only nodeAffinity. Sovereign-only:
       # values.yaml defaults it false so mothership / catalyst-zero on contabo is
       # unaffected.
@@ -2067,8 +2068,8 @@ spec:
       # (Pillar 3 zero-tx-loss zero-touch).
       bcpTopology: '${SOVEREIGN_BCP_TOPOLOGY:-}'
       # configuredRegions — YAML list of the region ids this Sovereign was
-      # provisioned with (e.g. ["hw-me-east-215-a-rtz-prod",
-      # "hw-me-east-215-b-rtz-prod"], ADR-0015 D3). Threaded from cloud-init's
+      # provisioned with (e.g. ["hw-<region-a>-rtz-prod",
+      # "hw-<region-b>-rtz-prod"], the second cloud's two regions, ADR-0015 D3). Threaded from cloud-init's
       # SOVEREIGN_CONFIGURED_REGIONS_YAML Kustomization postBuild substitute
       # which the tofu module renders as a YAML inline list literal of the
       # region labels of var.regions. The chart's sovereign-fqdn ConfigMap
@@ -2141,7 +2142,7 @@ spec:
       # node-labels-seeder Job that patches every node with
       # topology.kubernetes.io/region=<short> derived from the existing
       # openova.io/region=<canonical> label (Fix #40 Cluster-B).
-      cnpgPairPrimaryRegion: ${QA_CNPGPAIR_PRIMARY_REGION:-fsn1}
+      cnpgPairPrimaryRegion: ${QA_CNPGPAIR_PRIMARY_REGION:-}
       cnpgPairReplicaRegion: ${QA_CNPGPAIR_REPLICA_REGION:-hz-hel-rtz-prod}
       pdmZone: ${QA_PDM_ZONE:-openova.io}
       # qaFixtures.sovereignFQDN — explicit FQDN override consumed by
@@ -2163,7 +2164,7 @@ spec:
       cnpgReplicaClusterName: ${QA_CNPG_REPLICA_CLUSTER:-cluster-replica}
       # #5639 CLASS — was `${QA_CNPG_PRIMARY_REGION:-hz-fsn-rtz-prod}`.
       # NOTHING in this repo has ever defined QA_CNPG_PRIMARY_REGION (verified
-      # live on hw292: the bootstrap-kit Kustomization's postBuild.substitute
+      # live on a test Sovereign: the bootstrap-kit Kustomization's postBuild.substitute
       # has no such key), so the literal ALWAYS won — every QA Sovereign on
       # Huawei pinned a HETZNER node label on both fixture Clusters' REQUIRED
       # nodeAffinity, and both sat Pending forever while the HelmRelease still

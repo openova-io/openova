@@ -20,7 +20,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.5.43
+  version: 0.5.46
   consoleUI:
     sidebarEntry: true
     sidebarLabel: Agenity
@@ -29,15 +29,35 @@ spec:
     sidebarIcon: M3 4a1 1 0 011-1h16a1 1 0 011 1v12a1 1 0 01-1 1H4a1 1 0 01-1-1V4zm5 5l3 3-3 3m5 0h4M8 21h8
   card:
     title: Agenity
-    summary: Your AI engineering team — chat with a built-in solo agent (Claude Opus 4.7) that creates Applications in your Organization for you.
-    description: Install Agenity into your Organization and chat with its solo agent (Claude Opus 4.7, token pre-configured). The agent reaches the OpenOva MCP — scoped to exactly what you can do in the console — to create and manage Applications in YOUR Organization on your behalf.
-    icon: agenity.svg
+    summary: Your AI engineering team — sign in to Claude with your Organization's own plan, start an agent on one of your git repositories, and chat with it. It also creates Applications in your Organization for you.
+    description: Install Agenity into your Organization and open its dashboard. It is empty until you start an agent. The button Spawn opens a wizard that asks for a repository at GitHub, GitLab or Bitbucket, with an access token of yours, and for a sign-in to Claude with the Organization's own plan. No plan is included. Then chat with your agent (Claude Opus 4.7 unless you pick another model). Through the OpenOva MCP it creates Applications in YOUR Organization, and in no other, on behalf of the Organization's owner.
+    icon: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHRleHQgeD0iMTYiIHk9IjIyIiBmb250LXNpemU9IjIwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjZmZhNTAwIj7inLs8L3RleHQ+PC9zdmc+Cg==
+    iconLight: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHRleHQgeD0iMTYiIHk9IjIyIiBmb250LXNpemU9IjIwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjZmZhNTAwIj7inLs8L3RleHQ+PC9zdmc+Cg==
     license: MIT
     tags: [agenity, agent, multi-agent, claude, opus, mcp, self-service]
-    docs: https://github.com/openova-io/openova
+    docs: https://agenity.org
   visibility: listed
   class: ai-service
   lifecycle: experimental
+  configSchema:
+    type: object
+    properties:
+      networkPolicy:
+        type: object
+        title: Network
+        properties:
+          egress:
+            type: object
+            title: Where the agents may call out
+            properties:
+              extraHosts:
+                type: array
+                title: More hosts
+                description: Names the agents may reach over https, on port 443 only, beside Claude, GitHub, GitLab, Bitbucket, npm (registry.npmjs.org) and PyPI (pypi.org, files.pythonhosted.org). A call to any other host ends in a timeout. Add for example the Organization's own git server. Write git.example.com, or *.example.com for the names one level under it.
+                items:
+                  type: string
+                  pattern: ^([*]{1,2}[.])?([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$
+                default: []
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -50,7 +70,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-agenity
-    version: 0.5.43
+    version: 0.5.46
   topology:
     supported: [singleton]
     defaults:
@@ -136,11 +156,11 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.25
+  version: 0.1.28
   card:
     title: Axon
-    summary: The simulation back end of the model plane — serves the model contract through the agent kit of a subscription login until the Sovereign's own models run.
-    description: One Axon per Sovereign, in its primary region, serves the model contract on port 3000 to the model gateway's meter only, and its admin routes on port 3001 to catalyst-api only. Its credential is a file mounted from OpenBao and refreshed by Axon alone; the chart renders no Secret object.
+    summary: The simulation back end of the model plane — serves the model contract through subscription sign-ins or keys of the provider's API until the Sovereign's own models run.
+    description: "Axon is installed once on a Sovereign, with the platform's ring ai. An application that depends on it\ninstalls nothing more: it names bp-axon under depends, and calls the model gateway with its own key.\n\nWhat a dependent gets:\n- POST /v1/chat/completions and GET /v1/models, in OpenAI's form, at\n  http://model-gateway.model-gateway.svc.cluster.local:8080/v1. Axon's own address answers the\n  gateway's meter only.\n- The models agent-fast (short, quick answers) and agent-default (reasoning, longer work, tools).\n- Streaming, tool calls, JSON by a schema, images, PDF and text files, reasoning, web search with\n  its sources, and the provider's prompt cache on every turn of a conversation that is long enough\n  for it (from 1,024 tokens, with agent-fast from 4,096).\n\nWhat is not offered:\n- logprobs, repeatable answers by seed, penalties, logit_bias, speech, images as output, embeddings\n  and moderation. Axon refuses such a field, or names it in the header x-openova-ignored.\n- Axon's other routes (responses, conversations, files, completions): the gateway passes on none of\n  them.\n- Paying users. Axon is for lab use, whatever login is stored; for paying users the gateway gets\n  another back end, and the application does not change.\n\nHow much it carries: 8 answers at the same time, for all applications of the Sovereign together. 16 more\nrequests wait, each up to 30 seconds. After that a request gets 429 with Retry-After: wait that long\nand a growing, random pause. When every login has used up its quota, that can be hours or days:\ntreat it like the 503 below. One call, a stream too, is cut after 300 seconds: ask for long work in\nparts.\n\nWhile no login is stored, every chat request gets 503 with the code simulation_credential_invalid.\nAn application then treats its model functions as off and goes on working. A sovereign-admin\nstores the login.\n"
     license: MIT
     tags: [ai, model-plane, simulation]
     docs: https://github.com/openova-io/openova/tree/main/products/axon
@@ -157,7 +177,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-axon
-    version: 0.1.25
+    version: 0.1.28
   topology:
     supported: [singleton]
     defaults:
@@ -177,7 +197,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.1
+  version: 1.0.3
   card:
     title: Embeddings and reranker
     summary: One CPU server for one embedding model and at most one reranker, reached only through the platform's model gateway.
@@ -258,7 +278,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-bge
-    version: 1.0.1
+    version: 1.0.3
   topology:
     supported: [singleton]
     defaults:
@@ -283,7 +303,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.2
+  version: 0.1.5
   class: application
   lifecycle: experimental
   visibility: unlisted
@@ -306,7 +326,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-capability-probe
-    version: 0.1.2
+    version: 0.1.5
   topology:
     supported: [singleton]
     defaults:
@@ -407,14 +427,14 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.2.10
+  version: 1.2.11
   card:
     title: cert-manager
     summary: X.509 certificate automation for Kubernetes — Let's Encrypt ACME issuance, renewal, and the controllers + CRDs the Sovereign's ClusterIssuers (bp-cert-manager-issuers) bind against.
     icon: cert-manager.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-cert-manager
   source:
@@ -422,7 +442,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-cert-manager
-    version: 1.2.10
+    version: 1.2.11
   topology:
     supported: [singleton]
     defaults:
@@ -452,14 +472,14 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.5
+  version: 1.0.6
   card:
     title: cert-manager — Issuers
     summary: The Sovereign's Let's Encrypt ClusterIssuers (letsencrypt-dns01-prod, letsencrypt-http01-prod). Split from bp-cert-manager (#3734) into a separate HelmRelease (dependsOn bp-cert-manager) so a fresh helm-controller reconcile maps the ClusterIssuer kind after its CRD registers.
     icon: cert-manager.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-cert-manager-issuers
   source:
@@ -467,7 +487,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-cert-manager-issuers
-    version: 1.0.5
+    version: 1.0.6
   topology:
     supported: [singleton]
     defaults:
@@ -497,14 +517,14 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.1.6
+  version: 1.1.8
   card:
     title: cert-manager PowerDNS Webhook
     summary: ACME DNS-01 solver webhook that lets cert-manager satisfy Let's Encrypt DNS-01 challenges against the Sovereign's own PowerDNS authoritative zones.
     icon: cert-manager.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-cert-manager-powerdns-webhook
   source:
@@ -512,7 +532,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-cert-manager-powerdns-webhook
-    version: 1.1.6
+    version: 1.1.8
   topology:
     supported: [singleton]
     defaults:
@@ -541,7 +561,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.98
+  version: 0.1.101
   card:
     title: Chargeback
     summary: Usage ledger, rating and monthly statements for your Organizations and external cloud projects — collect allocation-hours, rate them against a price book, issue statements.
@@ -558,12 +578,16 @@ spec:
     default: single-region
   manifests:
     chart: bp-chargeback
+    databaseClusters:
+      fullname:
+        name: chargeback
+      suffixes: [-pg]
   source:
     kind: HelmRepository
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-chargeback
-    version: 0.1.98
+    version: 0.1.101
   topology:
     supported: [singleton]
     defaults:
@@ -604,14 +628,14 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.4.32
+  version: 1.4.38
   card:
     title: Cilium
     summary: Unified CNI + Service Mesh (eBPF). mTLS via WireGuard, Hubble observability, Gateway API.
     icon: cilium.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -622,7 +646,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-cilium
-    version: 1.4.32
+    version: 1.4.38
   topology:
     supported: [singleton]
     defaults:
@@ -656,7 +680,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.3.3
+  version: 1.3.8
   card:
     title: Cluster Autoscaler (Hetzner)
     summary: Kubernetes Cluster Autoscaler with the Hetzner Cloud provider — scales worker node pools up/down to match scheduled-Pod demand on hcloud-backed Sovereigns.
@@ -674,7 +698,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-cluster-autoscaler-hcloud
-    version: 1.3.3
+    version: 1.3.8
   topology:
     supported: [singleton]
     defaults:
@@ -700,7 +724,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.18
+  version: 1.0.19
   card:
     title: CloudNativePG
     summary: PostgreSQL operator for Kubernetes (HA primary/replica, automated backups, point-in-time recovery).
@@ -711,7 +735,7 @@ spec:
     docs: https://cloudnative-pg.io/documentation/
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   configSchema:
     type: object
     properties:
@@ -737,7 +761,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-cnpg
-    version: 1.0.18
+    version: 1.0.19
   topology:
     supported: [singleton]
     defaults:
@@ -765,7 +789,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.2.43
+  version: 0.2.47
   card:
     title: CNPG Cluster-Pair (Active-Hotstandby DR)
     summary: Active-hot-standby CNPG cluster-pair across two regions. WAL streams over Cilium ClusterMesh for cross-region DR.
@@ -864,12 +888,18 @@ spec:
     maxRegions: 2
   manifests:
     chart: bp-cnpg-pair
+    databaseClusters:
+      fullname:
+        name: bp-cnpg-pair
+        overridable: true
+      suffixes: [-primary, -replica]
+      truncate: 63
   source:
     kind: HelmRepository
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-cnpg-pair
-    version: 0.2.43
+    version: 0.2.47
   topology:
     supported: [active-hot-standby]
     defaults:
@@ -937,7 +967,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.3
+  version: 0.1.4
   class: ai-service
   lifecycle: experimental
   visibility: listed
@@ -958,7 +988,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-cortex
-    version: 0.1.3
+    version: 0.1.4
   topology:
     supported: [singleton]
     defaults:
@@ -1216,14 +1246,14 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.1.12
+  version: 1.1.13
   card:
     title: Crossplane
     summary: Control-plane day-2 infrastructure provisioning. Renders Composite Resources (XRs) into cloud + in-cluster resources the Sovereign never surfaces to Users directly.
     icon: crossplane.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-crossplane
   source:
@@ -1231,7 +1261,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-crossplane
-    version: 1.1.12
+    version: 1.1.13
   topology:
     supported: [singleton]
     defaults:
@@ -1260,14 +1290,14 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.3.21
+  version: 1.3.24
   card:
     title: Crossplane Claims
     summary: Sovereign-scoped Crossplane Composite Resource claims (XRDs + Compositions) — the in-cluster contract the control plane uses to request infrastructure from bp-crossplane.
     icon: crossplane.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-crossplane-claims
   source:
@@ -1275,7 +1305,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-crossplane-claims
-    version: 1.3.21
+    version: 1.3.24
   topology:
     supported: [singleton]
     defaults:
@@ -1304,10 +1334,10 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.1.11
+  version: 1.1.13
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   card:
     title: ExternalDNS
     summary: Synchronises Kubernetes Ingress/HTTPRoute/Service hostnames into the Sovereign's PowerDNS authoritative zones automatically.
@@ -1334,7 +1364,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-external-dns
-    version: 1.1.11
+    version: 1.1.13
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -1348,14 +1378,14 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.1.8
+  version: 1.1.10
   card:
     title: External Secrets Operator
     summary: Syncs secrets from OpenBao into Kubernetes Secrets via ExternalSecret CRs. The materialisation layer every app's SSO/DB credential flows through.
     icon: external-secrets.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -1366,7 +1396,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-external-secrets
-    version: 1.1.8
+    version: 1.1.10
   topology:
     supported: [singleton]
     defaults:
@@ -1393,14 +1423,14 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.17
+  version: 1.0.19
   card:
     title: External Secrets — Stores
     summary: ClusterSecretStore + SecretStore CRs binding the External Secrets Operator to the Sovereign's OpenBao backend. The store-configuration companion to bp-external-secrets.
     icon: external-secrets.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   topology:
     supported: [singleton]
     defaults:
@@ -1424,7 +1454,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-external-secrets-stores
-    version: 1.0.17
+    version: 1.0.19
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -1438,7 +1468,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.4
+  version: 1.0.5
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
@@ -1469,7 +1499,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-falco
-    version: 1.0.4
+    version: 1.0.5
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -1483,7 +1513,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.7
+  version: 0.1.9
   class: application
   lifecycle: experimental
   visibility: listed
@@ -1501,7 +1531,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-fingate
-    version: 0.1.7
+    version: 0.1.9
   topology:
     supported: [singleton]
     defaults:
@@ -1555,7 +1585,7 @@ spec:
             description: "The API families served; unset: every released family."
             items:
               type: string
-              enum: [accounts, payments, funds-confirmation, vrp]
+              enum: [accounts, payments, funds-confirmation, vrp, events]
           partners:
             type: array
             maxItems: 1000
@@ -1626,7 +1656,7 @@ spec:
                         minItems: 1
                         items:
                           type: string
-                          enum: [accounts, payments, funds-confirmation, vrp]
+                          enum: [accounts, payments, funds-confirmation, vrp, events]
       portal:
         type: object
         additionalProperties: false
@@ -1652,7 +1682,7 @@ spec:
         type: object
         required: [key, version, kid, issuer, trustAnchor]
         additionalProperties: false
-        description: "The signature of the answers of payments and recurring payments, all of it or none: without it they answer 503. fingate-api signs with transit key <namespace>.fingate-api.<key> of OpenBao, which the platform's transitKeys list writes as <namespace>/fingate-api/<key>."
+        description: "The signature of the answers of payments, recurring payments and events, and of the events fingate-relay pushes, all of it or none: without it they answer 503 and no relay runs. fingate-api and fingate-relay sign with transit key <namespace>.fingate-api.<key> of OpenBao, which the platform's transitKeys list writes as <namespace>/fingate-api/<key>."
         properties:
           key:
             type: string
@@ -1675,6 +1705,15 @@ spec:
             type: string
             pattern: ^[^\s]{1,200}$
             description: The tan of the signatures, which a partner's signature carries too.
+      events:
+        type: object
+        additionalProperties: false
+        description: The pushed event notifications of fingate-relay.
+        properties:
+          financialId:
+            type: string
+            pattern: ^[^\s]{1,200}$
+            description: "The x-fapi-financial-id header of every push, the bank's id at the partners; unset: signing.issuer."
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
@@ -1687,7 +1726,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.0
+  version: 0.1.1
   class: application
   lifecycle: experimental
   visibility: listed
@@ -1701,7 +1740,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-fingate-sandbox
-    version: 0.1.0
+    version: 0.1.1
   topology:
     supported: [singleton]
     defaults:
@@ -1723,14 +1762,14 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.2.13
+  version: 1.2.14
   card:
     title: Flux
     summary: GitOps engine — reconciles every Sovereign Blueprint HelmRelease from the local Gitea source. The continuous-reconciliation backbone of the platform.
     icon: flux.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-flux
   source:
@@ -1738,7 +1777,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-flux
-    version: 1.2.13
+    version: 1.2.14
   topology:
     supported: [singleton]
     defaults:
@@ -1768,14 +1807,14 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.3.3
+  version: 1.3.5
   card:
     title: Gateway API
     summary: Kubernetes Gateway API CRDs (GatewayClass/Gateway/HTTPRoute) — the north-south traffic contract every Sovereign endpoint is exposed through via Cilium.
     icon: gateway-api.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -1786,7 +1825,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-gateway-api
-    version: 1.3.3
+    version: 1.3.5
   topology:
     supported: [singleton]
     defaults:
@@ -1813,26 +1852,29 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.2.68
+  version: 1.2.72
   card:
     title: Gitea
     summary: Gitea — per-Sovereign Git server. Hosts catalog (public Blueprint mirror), catalog-sovereign (curated private Blueprints), one Gitea Org per Catalyst Organization, and system scope.
     icon: gitea.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [singleton, active-hot-standby]
     default: singleton
     defaultOnMultiRegion: active-hot-standby
   manifests:
     chart: bp-gitea
+    databaseClusters:
+      value: postgres.cluster.name
+      default: gitea-pg
   source:
     kind: HelmRepository
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-gitea
-    version: 1.2.68
+    version: 1.2.72
   topology:
     supported: [active-hot-standby, singleton]
     defaults:
@@ -1890,7 +1932,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.24
+  version: 1.0.28
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
@@ -1966,7 +2008,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-grafana
-    version: 1.0.24
+    version: 1.0.28
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
@@ -1979,7 +2021,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.2.78
+  version: 0.2.80
   card:
     title: Apache Guacamole
     summary: Clientless HTML5 remote-desktop gateway. Browser-based RDP / VNC / SSH and kubectl-exec into Pods, with Keycloak SSO. One Guacamole per Sovereign per ADR-0001 §11.
@@ -1998,7 +2040,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-guacamole
-    version: 0.2.78
+    version: 0.2.80
   topology:
     supported: [active-hot-standby, singleton]
     defaults:
@@ -2061,7 +2103,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.2.69
+  version: 1.2.75
   card:
     title: Harbor
     summary: Per-Sovereign OCI registry. Keycloak SSO via OIDC. One Harbor per Catalyst control plane.
@@ -2069,19 +2111,22 @@ spec:
     icon: harbor.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [singleton, active-hot-standby]
     default: singleton
     defaultOnMultiRegion: active-hot-standby
   manifests:
     chart: bp-harbor
+    databaseClusters:
+      value: postgres.cluster.name
+      default: harbor-pg
   source:
     kind: HelmRepository
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-harbor
-    version: 1.2.69
+    version: 1.2.75
   topology:
     supported: [active-hot-standby, singleton]
     defaults:
@@ -2190,7 +2235,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.21
+  version: 0.1.23
   card:
     title: k8s-ws-proxy
     summary: Per-node WebSocket exec proxy bridging HMAC-signed callers (catalyst-api, Guacamole) onto the local kube-apiserver pods/exec stream. DaemonSet with node-local internalTrafficPolicy.
@@ -2208,7 +2253,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-k8s-ws-proxy
-    version: 0.1.21
+    version: 0.1.23
   topology:
     supported: [active-passive, singleton]
     defaults:
@@ -2250,7 +2295,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.1
+  version: 0.1.5
   card:
     title: Agent Runtime
     summary: The agent runtime of an Organization — a kagent controller that runs the Organization's agents in gVisor-isolated workers of the shared Agent Substrate, with models through the model gateway and tools through the platform's tool server.
@@ -2270,7 +2315,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-kagent
-    version: 0.1.1
+    version: 0.1.5
   depends:
   - blueprint: bp-postgres
   topology:
@@ -2292,7 +2337,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.5.34
+  version: 1.5.38
   card:
     title: Keycloak
     summary: Open-source Identity and Access Management. OIDC + SAML + social login + realm-per-Organization.
@@ -2303,7 +2348,7 @@ spec:
     docs: https://www.keycloak.org/documentation
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   configSchema:
     type: object
     required: [realmName]
@@ -2325,7 +2370,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-keycloak
-    version: 1.5.34
+    version: 1.5.38
   topology:
     supported: [active-hot-standby, singleton]
     defaults:
@@ -2453,7 +2498,7 @@ spec:
   version: 1.3.12
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   card:
     title: Kyverno
     summary: Kubernetes-native policy engine — validates, mutates, and generates resources via admission control. Enforces the Sovereign's guardrail policy set.
@@ -2495,10 +2540,10 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.93
+  version: 1.0.95
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   card:
     title: Kyverno Policy Library
     summary: The Sovereign's curated Kyverno ClusterPolicy set — image-signature enforcement, namespace guardrails, and resource-hygiene rules applied at admission time.
@@ -2526,7 +2571,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-kyverno-policies
-    version: 1.0.93
+    version: 1.0.95
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -2540,7 +2585,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.1.0
+  version: 1.1.1
   visibility: listed
   class: ai-service
   lifecycle: experimental
@@ -2608,7 +2653,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-langfuse
-    version: 1.1.0
+    version: 1.1.1
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
@@ -2621,7 +2666,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.0
+  version: 1.0.1
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
@@ -2669,7 +2714,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-litmus
-    version: 1.0.0
+    version: 1.0.1
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
@@ -2682,7 +2727,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.0
+  version: 1.0.1
   card:
     title: LiveKit
     summary: "WebRTC SFU for real-time video, audio, and data. Powers the Huawei iFlytek voice demo and any Application that needs sub-second media routing. Pairs with bp-stunner for K8s-native TURN/STUN — Catalyst routes LiveKit's TURN config at the stunner Service so SFU traffic survives the host cluster's NAT boundary. Hetzner firewall opens UDP 50000-60000 (LiveKit's RTC port range) per the operator's per-Sovereign overlay. "
@@ -2704,7 +2749,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-livekit
-    version: 1.0.0
+    version: 1.0.1
   topology:
     supported: [active-active, singleton]
     defaults:
@@ -2831,7 +2876,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.1.0
+  version: 1.1.2
   card:
     title: Matrix (Synapse)
     summary: "Self-hosted, federation-capable team chat. Synapse is the reference Matrix homeserver implementation — Catalyst's per- Sovereign tenancy default keeps federation OFF (private rooms only), and operator overlays toggle it on per-Organization for cross-Sovereign collaboration. Hosted at chat.<sovereign-fqdn> with a paired Element-Web client at chat-web.<sovereign-fqdn>. OIDC SSO via bp-keycloak; Postgres backend via bp-cnpg. (\"Synapse\" here = the Matrix server implementation, NOT the retired OpenOva product noun.) "
@@ -2853,7 +2898,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-matrix
-    version: 1.1.0
+    version: 1.1.2
   topology:
     supported: [active-passive, singleton]
     defaults:
@@ -2909,7 +2954,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.37
+  version: 1.0.39
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
@@ -2961,7 +3006,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-mimir
-    version: 1.0.37
+    version: 1.0.39
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
@@ -2974,7 +3019,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.18
+  version: 0.1.19
   card:
     title: Model Gateway
     summary: The one front door of the model plane — verifies the agent token or virtual key, maps each alias to its back end and meters every answered request.
@@ -2994,7 +3039,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-model-gateway
-    version: 0.1.18
+    version: 0.1.19
   topology:
     supported: [singleton]
     defaults:
@@ -3014,14 +3059,14 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.3.11
+  version: 1.3.13
   card:
     title: NATS JetStream
     summary: Event spine for the Catalyst control plane — JetStream Streams + KV + Object Store via the bundled nack JetStream Controller. Per-Organization Accounts.
     icon: nats.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-nats-jetstream
   source:
@@ -3029,7 +3074,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-nats-jetstream
-    version: 1.3.11
+    version: 1.3.13
   topology:
     supported: [active-passive, singleton]
     defaults:
@@ -3137,7 +3182,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.2
+  version: 0.1.3
   class: data-service
   lifecycle: experimental
   visibility: unlisted
@@ -3168,7 +3213,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-object-bucket
-    version: 0.1.2
+    version: 0.1.3
   topology:
     supported: [singleton]
     defaults:
@@ -3233,7 +3278,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.2.125
+  version: 1.2.131
   card:
     title: OpenBao
     summary: Per-Sovereign secret backend. 3-node Raft per region. Keycloak OIDC SSO. MPL-2.0 Vault replacement.
@@ -3241,7 +3286,7 @@ spec:
     icon: openbao.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [singleton, active-passive]
     default: singleton
@@ -3253,7 +3298,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-openbao
-    version: 1.2.125
+    version: 1.2.131
   topology:
     supported: [active-passive, singleton]
     defaults:
@@ -3310,7 +3355,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.16
+  version: 0.1.17
   card:
     title: OpenOva MCP
     summary: The RBAC-scoped OpenOva MCP server — exposes Applications, Environments and Organizations as MCP tools whose surface is exactly what the calling User can do in the console.
@@ -3332,7 +3377,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-openova-mcp
-    version: 0.1.16
+    version: 0.1.17
   topology:
     supported: [singleton]
     defaults:
@@ -3359,7 +3404,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.2.4
+  version: 1.2.5
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
@@ -3391,7 +3436,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-opentelemetry
-    version: 1.2.4
+    version: 1.2.5
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -3449,7 +3494,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.3
+  version: 0.1.6
   card:
     title: Operations records
     summary: Signals, incidents and judgements of the platform's own agents — the records the console reads and the judges decide on.
@@ -3464,12 +3509,16 @@ spec:
     default: single-region
   manifests:
     chart: bp-ops-records
+    databaseClusters:
+      fullname:
+        name: ops-records
+      suffixes: [-pg]
   source:
     kind: HelmRepository
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-ops-records
-    version: 0.1.3
+    version: 0.1.6
   depends:
   - blueprint: bp-postgres
   topology:
@@ -3505,7 +3554,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.2.48
+  version: 0.2.52
   card:
     title: PostgreSQL
     summary: A reusable, shareable PostgreSQL data-instance. Each install is ONE CNPG Cluster — the engine — and a first-class App card. Consumers SHARE it via isolated databases + per-consumer roles (ADR-0010).
@@ -3516,7 +3565,7 @@ spec:
     docs: https://cloudnative-pg.io/documentation/
   visibility: listed
   class: data-service
-  lifecycle: experimental
+  lifecycle: supported
   provides:
   - capability: postgres
     contract: v1
@@ -3576,12 +3625,17 @@ spec:
     default: singleton
   manifests:
     chart: bp-postgres
+    databaseClusters:
+      value: instance.name
+      default: postgres
+      suffixes: ["", -replica]
+      truncate: 63
   source:
     kind: HelmRepository
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-postgres
-    version: 0.2.48
+    version: 0.2.52
   topology:
     supported: [singleton, active-hot-standby]
     defaults:
@@ -3674,25 +3728,28 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.2.48
+  version: 1.2.54
   card:
     title: PowerDNS
     summary: Authoritative DNS for every Sovereign zone — per-zone DNSSEC, lua-records for geo + health-checked failover, dnsdist rate-limiting. See docs/MULTI-REGION-DNS.md.
     icon: powerdns.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region]
     default: single-region
   manifests:
     chart: bp-powerdns
+    databaseClusters:
+      value: postgres.cluster.name
+      default: pdns-pg
   source:
     kind: HelmRepository
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-powerdns
-    version: 1.2.48
+    version: 1.2.54
   topology:
     supported: [singleton]
     defaults:
@@ -3732,7 +3789,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.27
+  version: 0.1.31
   card:
     title: PowerDNS-Admin
     summary: Web UI for per-Sovereign PowerDNS zone + record management. CNPG-backed metadata, Catalyst SSO via Keycloak, drives the authoritative server via the bp-powerdns REST API.
@@ -3742,12 +3799,15 @@ spec:
   lifecycle: experimental
   manifests:
     chart: bp-powerdns-admin
+    databaseClusters:
+      value: postgres.cluster.name
+      default: pda-pg
   source:
     kind: HelmRepository
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-powerdns-admin
-    version: 0.1.27
+    version: 0.1.31
   topology:
     supported: [singleton]
     defaults:
@@ -3840,7 +3900,7 @@ spec:
   version: 1.0.7
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   card:
     title: Reloader
     summary: Watches ConfigMap/Secret changes and triggers rolling restarts of the Deployments/StatefulSets that consume them — keeps workloads in sync with rotated credentials.
@@ -3882,7 +3942,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.3.8
+  version: 1.3.9
   card:
     title: SeaweedFS
     description: Unified S3-compatible object storage encapsulation. Master + volume + filer + S3 services. Single S3 surface that every consumer (Loki, Mimir, Tempo, Velero, Harbor, CNPG WAL, OpenSearch snapshots) talks to; SeaweedFS handles tiered storage hot→warm→cold, with cold-tier offload to Cloudflare R2 / AWS S3 Glacier / Hetzner Object Storage configured per-Sovereign.
@@ -3890,7 +3950,7 @@ spec:
     docs: https://github.com/seaweedfs/seaweedfs/wiki
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region, active-active]
     default: single-region
@@ -3901,7 +3961,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-seaweedfs
-    version: 1.3.8
+    version: 1.3.9
   topology:
     supported: [singleton]
     defaults:
@@ -3937,7 +3997,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.1
+  version: 0.1.3
   card:
     title: Secrets Store CSI driver
     summary: Mounts values from OpenBao into a Pod as memory-backed files. Secret sync is off, so a mounted value never becomes a Secret object.
@@ -3958,7 +4018,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-secrets-store-csi
-    version: 0.1.1
+    version: 0.1.3
   depends:
   - blueprint: bp-openbao
   topology:
@@ -3989,7 +4049,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.270
+  version: 0.1.277
   card:
     title: Self-Sovereignty Cutover
     summary: "Post-handover cutover Blueprint — pivots every upstream tether (GitOps source, OCI HelmRepositories, registry mirrors, catalyst-api repo env) to the local Sovereign. See ADR-0002 + issue #790."
@@ -4004,7 +4064,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-self-sovereign-cutover
-    version: 0.1.270
+    version: 0.1.277
   topology:
     supported: [singleton]
     defaults:
@@ -4029,6 +4089,58 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-site-tunnel
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.1
+  card:
+    title: Site tunnel
+    summary: A WireGuard link between the gateway node of a region and the gateway node of its paired region on another cloud. One provider renders nothing.
+    documentation: ./README.md
+  visibility: unlisted
+  class: platform-component
+  lifecycle: experimental
+  configSchema:
+    type: object
+    properties: {}
+  placementSchema:
+    modes: [single-region, active-active]
+    default: active-active
+  manifests:
+    chart: ./chart
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-site-tunnel
+    version: 0.1.1
+  depends:
+  - blueprint: bp-cilium
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ""
+          clusters: [A, B]
+          roles:
+            A: singleton
+            B: singleton
+  endpoints: []
+  multiInstance:
+    enabled: false
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-speech
   labels:
     catalyst.openova.io/managed-by: catalog-seed
@@ -4037,7 +4149,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.1
+  version: 1.0.2
   card:
     title: Transcription
     summary: One CPU server for one speech-to-text model, reached only through the platform's model gateway.
@@ -4109,7 +4221,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-speech
-    version: 1.0.1
+    version: 1.0.2
   topology:
     supported: [singleton]
     defaults:
@@ -4134,14 +4246,14 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.2.33
+  version: 0.2.36
   card:
     title: SSO Bridge
     summary: Catalyst SSO framework — watches every HelmRelease and auto-provisions Keycloak Clients + OpenBao client_secrets + ExternalSecrets for apps that declare sso.enabled. Mandatory infra. See SECURITY.md §6.3.
     icon: sso-bridge.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   manifests:
     chart: bp-sso-bridge
   source:
@@ -4149,7 +4261,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-sso-bridge
-    version: 0.2.33
+    version: 0.2.36
   topology:
     supported: [active-passive, singleton]
     defaults:
@@ -4194,7 +4306,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.26
+  version: 0.1.29
   card:
     title: Stalwart (per-Organization)
     summary: "Dedicated per-Org (per-vcluster) Stalwart mail server. Implements locked decision [Q3] of EPIC #795 — every Organization on a Sovereign gets its OWN Stalwart instance in its Organization namespace, with its OWN domain, OWN MTA reputation, and OWN queue. NOT a shared otech- level multi-domain Stalwart.\nWebmail UI at `https://mail.<org-domain>`; SMTP/IMAP via LoadBalancer. SSO authenticated against the Organization-vcluster Keycloak realm (NOT otech-level Keycloak). Per-user mailbox provisioning is event-driven (ADR-0003 §3). "
@@ -4216,7 +4328,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-stalwart-tenant
-    version: 0.1.26
+    version: 0.1.29
   topology:
     supported: [active-passive, singleton]
     defaults:
@@ -4352,7 +4464,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.0
+  version: 0.1.5
   card:
     title: system-upgrade-controller
     summary: Upgrades k3s on every node to the Sovereign's chosen version, control plane first, one node at a time inside the upgrade window.
@@ -4370,7 +4482,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-system-upgrade-controller
-    version: 0.1.0
+    version: 0.1.5
   depends: []
   topology:
     supported: [singleton]
@@ -4465,7 +4577,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.1.1
+  version: 1.1.3
   card:
     title: Temporal
     summary: Durable workflow orchestration. Code-first, language-agnostic, exactly-once execution.
@@ -4488,12 +4600,14 @@ spec:
     default: single-region
   manifests:
     chart: bp-temporal
+    databaseClusters:
+      default: bp-temporal-pg
   source:
     kind: HelmRepository
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-temporal
-    version: 1.1.1
+    version: 1.1.3
   topology:
     supported: [active-passive, singleton]
     defaults:
@@ -4590,7 +4704,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.1.12
+  version: 1.1.13
   card:
     title: Valkey
     summary: "Redis-compatible in-memory cache (BSD-3 fork of Redis 7.2.4 under Linux Foundation governance). Bootstrap-kit slot 17 — used by Catalyst control-plane services for ephemeral session/state, and by Application-tier Apps that need a Redis wire-protocol cache. Replication via REPLICAOF (per-Application choice — see docs/SRE.md §2.5). "
@@ -4598,7 +4712,7 @@ spec:
     icon: valkey.svg
   visibility: unlisted
   class: data-service
-  lifecycle: experimental
+  lifecycle: supported
   shareable: true
   contextSchema:
     kind: keyspace
@@ -4615,7 +4729,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-valkey
-    version: 1.1.12
+    version: 1.1.13
   topology:
     supported: [active-passive, singleton]
     defaults:
@@ -4669,7 +4783,7 @@ spec:
     icon: vcluster.svg
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -4706,7 +4820,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.2.6
+  version: 1.2.8
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
@@ -4741,7 +4855,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-velero
-    version: 1.2.6
+    version: 1.2.8
   endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
@@ -4755,7 +4869,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.0
+  version: 0.1.1
   class: infrastructure
   lifecycle: experimental
   visibility: unlisted
@@ -4926,7 +5040,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-virtual-machine
-    version: 0.1.0
+    version: 0.1.1
   topology:
     supported: [singleton]
     defaults:
@@ -4944,18 +5058,134 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.1
+  version: 1.0.2
   card:
     title: vLLM
-    summary: High-throughput LLM inference engine with PagedAttention. OpenAI-compatible API. GPU-accelerated when nvidia.com/gpu is available; CPU fallback for non-GPU dev Sovereigns.
-    description: High-throughput LLM inference engine with PagedAttention. OpenAI-compatible API. GPU-accelerated when nvidia.com/gpu is available; CPU fallback for non-GPU dev Sovereigns.
+    summary: One GPU server for one chat model with tool calls, reached only through the platform's model gateway.
+    description: A vLLM server serves one chat model on the GPU node pool, with an OpenAI-compatible API and the tool-call parser of the model. The model comes by digest from the Sovereign's registry or at a pinned revision from the model hub, and its weights stay on a volume between restarts. The API key is a file mounted from the Sovereign's secret store. The Service is ClusterIP; the platform's model gateway is the one caller.
     icon: vllm.svg
     license: Apache-2.0
-    tags: [llm, inference, openai-compatible, gpu, ai]
+    tags: [llm, inference, openai-compatible, gpu, tool-calls, ai]
     docs: https://docs.vllm.ai/
   visibility: listed
   class: ai-service
   lifecycle: experimental
+  configSchema:
+    type: object
+    required: [home, enabled, model, gpu, cache, startup]
+    additionalProperties: false
+    properties:
+      home:
+        type: boolean
+        description: Set by the kit slot from SECONDARY_EDGE_SUSPEND (true in the region that serves the model plane, the primary). Workloads render only when home and enabled are both true.
+      enabled:
+        type: boolean
+        description: Set by the kit slot from SOVEREIGN_VLLM_ENABLED.
+      model:
+        type: object
+        required: [source, servedName, contextLength, toolCallParser]
+        additionalProperties: false
+        properties:
+          source:
+            type: string
+            pattern: ^(oci://[a-z0-9./_-]+@sha256:[a-f0-9]{64}|hf://[A-Za-z0-9._-]+/[A-Za-z0-9._-]+)$
+            description: A model image of the Sovereign's registry by digest (weights under /model), or a model of the hub.
+          revision:
+            type: string
+            pattern: ^([a-f0-9]{40})?$
+            description: Required when source starts with hf://. The exact commit. "" for an oci:// model (null deletes the key and the chart's default commit comes back).
+          servedName:
+            type: string
+            pattern: ^[a-z0-9][a-z0-9.-]{0,62}$
+            description: "The name a request gives as its model: the upstreamModel of the gateway's alias."
+          contextLength:
+            type: integer
+            minimum: 1024
+            description: Most tokens of one request, prompt and answer together.
+          toolCallParser:
+            type: string
+            minLength: 1
+            description: The tool-call parser of the model, for example hermes for Qwen2.5.
+          quantization:
+            type: string
+            enum: ["", fp8, awq]
+            default: ""
+            description: "\"\" serves the weights as published."
+      gpu:
+        type: object
+        required: [count]
+        additionalProperties: false
+        properties:
+          count:
+            type: integer
+            minimum: 0
+            maximum: 8
+            description: GPUs of the server; above 1 splits the model across them. 0 renders a CPU shape for checks only.
+          pool:
+            type: string
+            pattern: ^[a-z][a-z0-9-]{0,40}$
+            description: The GPU node pool. Required when count is above 0.
+          memoryUtilization:
+            type: number
+            minimum: 0.5
+            maximum: 0.98
+            default: 0.9
+            description: Share of each GPU's memory the server may take.
+      cache:
+        type: object
+        required: [sizeGi]
+        additionalProperties: false
+        properties:
+          sizeGi:
+            type: integer
+            minimum: 10
+            description: Size of the weights volume.
+          storageClass:
+            type: string
+            default: ""
+            description: "\"\" is the Sovereign's default class."
+      startup:
+        type: object
+        required: [loadSeconds]
+        additionalProperties: false
+        properties:
+          loadSeconds:
+            type: integer
+            minimum: 30
+            description: Measured cold start of the server with this model. The start-up probe allows loadSeconds x 1.5.
+      apiKey:
+        type: object
+        additionalProperties: false
+        properties:
+          secretProviderClass:
+            type: string
+            default: ""
+            description: "A SecretProviderClass of the release's namespace mounting ONE file, config.yaml, with the line api-key: \"<key>\". \"\" serves without a key."
+      hubToken:
+        type: object
+        additionalProperties: false
+        properties:
+          secretProviderClass:
+            type: string
+            default: ""
+            description: "A gated hf:// model only: a SecretProviderClass mounting ONE file, hf-token."
+      networkPolicy:
+        type: object
+        additionalProperties: false
+        properties:
+          enabled:
+            type: boolean
+            default: true
+            description: The chart's own network policy, for a cluster without the network-policies Blueprint.
+          llmGatewayNamespace:
+            type: string
+            pattern: ^[a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?$
+            default: model-gateway
+            description: The namespace of the model gateway, the one caller the policy admits.
+          hubEgress:
+            type: boolean
+            default: false
+            description: Egress to public addresses on 443, to fetch an hf:// model from the hub. An hf:// model needs it while enabled is true.
   placementSchema:
     modes: [single-region]
     default: single-region
@@ -4966,47 +5196,19 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-vllm
-    version: 1.0.1
+    version: 1.0.2
   topology:
-    supported: [active-active, singleton]
+    supported: [singleton]
     defaults:
-      multi-region: active-active
+      multi-region: singleton
       single-region: singleton
     perTopology:
-      active-active:
-        replication:
-          backend: none
-          mode: none
-        switchover:
-          mechanism: none
-        placement:
-          tier: ""
-          clusters: [A, B]
-          roles:
-            A: active
-            B: active
       singleton:
         placement:
           tier: ""
           clusters: [A]
           roles:
             A: singleton
-  endpoints:
-  - name: ui
-    hostnameTemplate: vllm.{{ "{{" }}.OrgDomain{{ "}}" }}
-    port: 443
-    protocol: https
-    tls: true
-    visibility: public
-    launchDefault: true
-    ssoEnabled: true
-  sso:
-    realm: "{{ "{{" }}.OrgSlug{{ "}}" }}"
-    protocolMapper: oidc
-    groupsClaim: groups
-    rolesFromGroup:
-      sovereign-admins: admin
-    silentLogin: true
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
@@ -5019,7 +5221,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.1.3
+  version: 0.1.5
   class: infrastructure
   lifecycle: experimental
   visibility: unlisted
@@ -5033,7 +5235,13 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-vm-migration
-    version: 0.1.3
+    version: 0.1.5
+  consoleUI:
+    sidebarEntry: false
+    sidebarLabel: Migration
+    sidebarRoute: /migration/sources
+    sidebarOrder: 51
+    sidebarIcon: M3 6h7v5H3zM14 13h7v5h-7zM10 8.5h4l-2-2M14 15.5h-4l2 2
   topology:
     supported: [singleton]
     defaults:
@@ -5051,7 +5259,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 1.0.7
+  version: 1.0.8
   card:
     title: Vertical Pod Autoscaler
     summary: VPA recommender + updater — right-sizes Pod CPU/memory requests from observed usage so the Sovereign's workloads stay efficiently packed.
@@ -5069,7 +5277,7 @@ spec:
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-vpa
-    version: 1.0.7
+    version: 1.0.8
   topology:
     supported: [singleton]
     defaults:
@@ -5095,7 +5303,7 @@ metadata:
     app.kubernetes.io/managed-by: {{ $managedBy }}
     app.kubernetes.io/instance: {{ $instance }}
 spec:
-  version: 0.6.14
+  version: 0.6.18
   card:
     title: WordPress (per-Organization)
     summary: Turnkey, SSO-pre-wired WordPress per Organization. Postgres + cert-manager TLS pre-wired.
@@ -5131,12 +5339,17 @@ spec:
     defaultOnMultiRegion: active-passive
   manifests:
     chart: bp-wordpress-tenant
+    databaseClusters:
+      value: database.cnpgClusterName
+      applicationSuffix: -db
+      default: wordpress-db
+      regionNames: database.topology.clusterNames
   source:
     kind: HelmRepository
     type: oci
     url: oci://ghcr.io/openova-io
     chart: bp-wordpress-tenant
-    version: 0.6.14
+    version: 0.6.18
   regionLocalVolumes:
   - name: wp-content
     template: chart/templates/pvc.yaml

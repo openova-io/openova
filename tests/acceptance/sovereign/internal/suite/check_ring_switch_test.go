@@ -19,24 +19,46 @@ func ringSwitchVars(value string) string {
 		obj{"metadata": obj{"namespace": "flux-system", "name": "sovereign-variables"}, "data": d})
 }
 
-// ringSwitchKits is the Kustomization list of flux-system: bootstrap-kit with
-// patches of its own, among them three near the form of a ring patch that name
-// no ring (a delete patch of one named release, a target kind that is not
-// HelmRelease, a selector of more than the ring), and one delete patch per
-// ring named.
-func ringSwitchKits(rings ...string) string {
-	const del = "$patch: delete\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: any\n"
+const ringSwitchTestDelete = "$patch: delete\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: any\n"
+
+// ringSwitchKitList is the Kustomization list of flux-system: bootstrap-kit
+// with patches of its own, among them six near the form of a ring patch that
+// name no ring (a delete patch of one named release, a target kind that is not
+// HelmRelease, a selector of more than the ring, a set with a space, a set
+// not closed, a set that excludes), and the ring patches given.
+func ringSwitchKitList(rings ...obj) string {
+	del := ringSwitchTestDelete
 	patches := []obj{
 		{"target": obj{"kind": "Deployment", "name": "other"}, "patch": "- op: add\n  path: /x\n  value: 1\n"},
 		{"target": obj{"kind": "HelmRelease", "labelSelector": "catalyst.openova.io/ring=operations"}, "patch": "$patch: delete\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: bp-one\n"},
 		{"target": obj{"kind": "Deployment", "labelSelector": "catalyst.openova.io/ring=operations"}, "patch": del},
 		{"target": obj{"kind": "HelmRelease", "labelSelector": "catalyst.openova.io/ring=operations,app=x"}, "patch": del},
+		{"target": obj{"kind": "HelmRelease", "labelSelector": "catalyst.openova.io/ring in (operations, access)"}, "patch": del},
+		{"target": obj{"kind": "HelmRelease", "labelSelector": "catalyst.openova.io/ring in (operations"}, "patch": del},
+		{"target": obj{"kind": "HelmRelease", "labelSelector": "catalyst.openova.io/ring notin (operations)"}, "patch": del},
 	}
-	for _, r := range rings {
-		patches = append(patches, obj{"target": obj{"kind": "HelmRelease", "labelSelector": "catalyst.openova.io/ring=" + r}, "patch": del})
-	}
+	patches = append(patches, rings...)
 	return kubeList(obj{"metadata": kubeMeta("flux-system", "bootstrap-kit"), "spec": obj{"patches": patches}},
 		obj{"metadata": kubeMeta("flux-system", "sovereign-root")})
+}
+
+// ringSwitchKits is ringSwitchKitList with the one delete patch rings.Patches
+// writes since SOV-153 for the rings named, none when none is named.
+func ringSwitchKits(rings ...string) string {
+	if len(rings) == 0 {
+		return ringSwitchKitList()
+	}
+	return ringSwitchKitList(obj{"target": obj{"kind": "HelmRelease", "labelSelector": "catalyst.openova.io/ring in (" + strings.Join(rings, ",") + ")"}, "patch": ringSwitchTestDelete})
+}
+
+// ringSwitchKitsPerRing is ringSwitchKitList with one delete patch per ring
+// named, the form a kit written before SOV-153 holds.
+func ringSwitchKitsPerRing(rings ...string) string {
+	var patches []obj
+	for _, r := range rings {
+		patches = append(patches, obj{"target": obj{"kind": "HelmRelease", "labelSelector": "catalyst.openova.io/ring=" + r}, "patch": ringSwitchTestDelete})
+	}
+	return ringSwitchKitList(patches...)
 }
 
 // ringSwitchReleases is the HelmRelease list of every namespace: one release
@@ -67,6 +89,8 @@ func init() {
 	fakeAnswers["ring-switch-none-off"] = scenario(map[string]string{
 		"* configmaps flux-system":                                 ringSwitchVars("[]"),
 		"* kustomizations.kustomize.toolkit.fluxcd.io flux-system": ringSwitchKits()})
+	fakeAnswers["ring-switch-per-ring"] = scenario(map[string]string{
+		"* kustomizations.kustomize.toolkit.fluxcd.io flux-system": ringSwitchKitsPerRing("commerce", "ai")})
 	fakeAnswers["ring-switch-no-key"] = scenario(map[string]string{"b configmaps flux-system": ringSwitchVars("-")})
 	fakeAnswers["ring-switch-bad-key"] = scenario(map[string]string{"a configmaps flux-system": ringSwitchVars("commerce")})
 	fakeAnswers["ring-switch-patch-missing"] = scenario(map[string]string{
@@ -92,6 +116,7 @@ func TestRingSwitchCheck(t *testing.T) {
 	}{
 		"the switched-off rings are patched out": {"ring-switch", ""},
 		"no ring is switched off":                {"ring-switch-none-off", ""},
+		"a kit of one patch per ring":            {"ring-switch-per-ring", ""},
 		"the variables lack the key":             {"ring-switch-no-key", "region region-b: ConfigMap flux-system/sovereign-variables has no RINGS_DISABLED_JSON"},
 		"the key is not a JSON list":             {"ring-switch-bad-key", `region region-a: RINGS_DISABLED_JSON of sovereign-variables is "commerce", not a JSON list of rings`},
 		"a delete patch is missing":              {"ring-switch-patch-missing", "region region-b: the delete patches of bootstrap-kit name the rings [ai], RINGS_DISABLED_JSON names [ai commerce]"},

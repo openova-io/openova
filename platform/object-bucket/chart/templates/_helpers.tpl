@@ -151,9 +151,10 @@ spec:
             - {name: RETENTION_DAYS, value: {{ $ctx.retentionDays | int64 | toString | quote }}}
             - {name: SEAWEEDFS_MASTER, value: {{ $root.Values.seaweedfs.master | quote }}}
             - {name: SEAWEEDFS_FILER, value: {{ $root.Values.seaweedfs.filer | quote }}}
-            - {name: OPENBAO_ADDR, value: {{ $root.Values.openbao.addr | trimSuffix "/" | quote }}}
+            - {name: OPENBAO_ADDR, value: {{ $root.Values.openbao.addr | default (include "obkt.openbao.address" $root) | trimSuffix "/" | quote }}}
             - {name: OPENBAO_AUTH_PATH, value: {{ $root.Values.openbao.kubernetesAuthPath | quote }}}
             - {name: OPENBAO_ROLE, value: {{ $root.Values.openbao.role | quote }}}
+            - {name: OPENBAO_CACERT, value: /etc/openbao-listener-ca/ca.crt}
             - {name: TOKEN_FILE, value: /var/run/secrets/openbao/token}
             - {name: PROVIDER_JSON, value: {{ toJson "bp-object-bucket" | quote }}}
             - {name: ENDPOINT_JSON, value: {{ toJson $root.Values.seaweedfs.s3Endpoint | quote }}}
@@ -173,6 +174,9 @@ spec:
             - name: openbao-token
               mountPath: /var/run/secrets/openbao
               readOnly: true
+            - name: listener-ca
+              mountPath: /etc/openbao-listener-ca
+              readOnly: true
       volumes:
         - name: tmp
           emptyDir:
@@ -185,4 +189,8 @@ spec:
                   audience: openbao
                   expirationSeconds: 600
                   path: token
+        # The CA of the store's listener, the ConfigMap bp-openbao writes (SEC-330).
+        - name: listener-ca
+          configMap:
+            name: openbao-listener-ca
 {{- end }}

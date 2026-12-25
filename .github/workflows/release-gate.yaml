@@ -1,0 +1,159 @@
+name: release-gate
+
+# The gate of a flight as a dispatch of its own (FND-141): foundation-gate.yaml in parent execution against an
+# installation that runs, started on our own runner only, by
+#   sh scripts/ci-runner/run-push.sh -dispatch release-gate.yaml flight_run=<run> env=<label> deployment_id=<id> [...]
+# (the machines hosted by GitHub do not run this repository's workflows). The flight (release-flight.yaml) prints that
+# line with its facts when its job ready ends; the gate runs alone too, against an installation that already runs.
+#   store  the flight store (ownci flight, /dev/shm/ownci-train/flight) is bound to the run that began it, and the gate
+#          reads it as the run flight_run names: a store another run began refuses the dispatch, and so does a store
+#          that names another deployment, candidate or label, or that keeps the flight of a wipe that installed nothing
+#          (its resume needs it). A store without those facts is a gate alone: a person began it (ownci flight begin
+#          -run <run>), put the region kubeconfigs in it (base64, ownci flight put -run <run> -name kubeconfig-a and
+#          kubeconfig-b) and the parent kubeconfig at /dev/shm/ownci-train/parent-kubeconfig, and dispatches with
+#          flight_run=<run>.
+#   gate   foundation-gate.yaml, execution parent; its live job is bounded to live_minutes so that the whole run ends
+#          inside the runner's limit of this workflow (timeout=12h, scripts/ci-runner/push-run.txt) and the job end runs.
+#   end    when the store was this dispatch's: the parent kubeconfig is shredded and the flight store ended (ownci flight
+#          end, every fact overwritten first), also when the gate fails.
+# The secrets are the files scripts/ci-runner/push-secrets.txt names for this workflow by name; a missing file refuses
+# the run before any job starts (ownci secrets). The session is not one of them: the gate mints its own. The use of
+# ACCEPTANCE_PARENT_KUBECONFIG (FND-079) is kept to the workflows of the list of scripts/check-gate-parent-access.py.
+
+on:
+  workflow_dispatch:
+    inputs:
+      flight_run:
+        description: The run the flight store belongs to (the flight_run the flight printed, or the run a person began it with).
+        required: true
+      env:
+        description: The label of the installation the gate tests (the env of its records).
+        required: true
+      deployment_id:
+        description: The deployment of that installation.
+        default: ''
+      candidate_id:
+        description: The candidate rc/<id> the installation runs. Empty for a gate without a candidate.
+        default: ''
+      previous_deployment_id:
+        description: The deployment the flight wiped before this installation.
+        default: ''
+      previous_wipe_orphans:
+        description: What the sweep after that wipe left, as the flight printed it.
+        default: ''
+      preflight:
+        description: The pre-flight result of the flight, as it printed it.
+        default: ''
+      nodes_requested:
+        description: The nodes the fire body requested, as the flight printed it.
+        default: ''
+      providers_requested:
+        description: "The provider the deployment request names, per region id: <regionA>=<provider>,<regionB>=<provider>. An installation in two clouds must state it; empty: every region must report the provider of the first."
+        default: ''
+      capabilities:
+        description: The capabilities the gate run declares (comma-separated).
+        default: ''
+      discovery:
+        description: Run the gate's discovery checks too.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-train
+  cancel-in-progress: false
+
+env:
+  KEYS: /dev/shm/ownci-train
+  OWNCI_FLIGHT_STORE: /dev/shm/ownci-train/flight
+
+jobs:
+  store:
+    name: the flight store holds the facts of this dispatch, or none (a gate alone)
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Refuse a store of another flight
+        env:
+          FLIGHT_RUN: ${{ inputs.flight_run }}
+          ID: ${{ inputs.deployment_id }}
+          CANDIDATE_ID: ${{ inputs.candidate_id }}
+          LABEL: ${{ inputs.env }}
+        run: |
+          set -uo pipefail
+          t=$(mktemp -d); trap 'rm -rf -- "$t"' EXIT
+          rc=0; alone=false
+          for pair in "deployment_id=$ID" "candidate_id=$CANDIDATE_ID" "env=$LABEL"; do
+            name=${pair%%=*}; want=${pair#*=}
+            ownci flight get -store "$OWNCI_FLIGHT_STORE" -run "$FLIGHT_RUN" -name "$name" -to "$t/$name" 2> "$t/err"; r=$?
+            case "$r" in
+              0) have=$(cat "$t/$name")
+                 if [ "$have" != "$want" ]; then
+                   echo "::error::The flight store holds $name $have and this dispatch names ${want:-none}: it is the store of another flight, refused. Dispatch the gate that flight printed, or end its store (ownci flight end) once it is not needed."; rc=1
+                 fi ;;
+              3) [ "$name" != deployment_id ] || alone=true ;;
+              2) cat "$t/err"; echo "::error::The flight store $OWNCI_FLIGHT_STORE is not the store of run $FLIGHT_RUN (another run began it, or it is bad): refused. Dispatch the gate that flight printed, or end its store (ownci flight end) once it is not needed."; exit 1 ;;
+              *) cat "$t/err"; echo "::error::The flight store $OWNCI_FLIGHT_STORE cannot be read (exit $r): refused."; exit 1 ;;
+            esac
+          done
+          if [ "$alone" = true ] && compgen -G "$OWNCI_FLIGHT_STORE/flight-*.body.json" > /dev/null; then
+            echo "::error::The flight store keeps the flight of a wipe that installed nothing (its resume needs it) and no installation: refused. Resume that flight (docs/RUNBOOKS.md section 0.8), or end its store (ownci flight end) once it is not needed."; rc=1
+          fi
+          [ "$rc" != 0 ] || if [ "$alone" = true ]; then echo "A gate alone: the store holds no flight's facts."; else echo "The gate of the flight of deployment $ID."; fi
+          exit "$rc"
+
+  gate:
+    name: gate run
+    needs: store
+    if: ${{ github.event_name == 'workflow_dispatch' }}
+    permissions:
+      actions: read
+      contents: read
+      packages: write
+      pull-requests: read
+    uses: ./.github/workflows/foundation-gate.yaml
+    with:
+      env: ${{ inputs.env }}
+      deployment_id: ${{ inputs.deployment_id }}
+      candidate_id: ${{ inputs.candidate_id }}
+      previous_deployment_id: ${{ inputs.previous_deployment_id }}
+      previous_wipe_orphans: ${{ inputs.previous_wipe_orphans }}
+      preflight: ${{ inputs.preflight }}
+      nodes_requested: ${{ inputs.nodes_requested }}
+      providers_requested: ${{ inputs.providers_requested }}
+      capabilities: ${{ inputs.capabilities }}
+      execution: parent
+      discovery: ${{ inputs.discovery }}
+      # store 10 + unit 20 + candidate 60 + addresses 60 + outside 10 + live 540 + end 10 = 710 minutes, inside the
+      # runner's 12 hours: past them the runner kills the run and the job end would not shred the parent kubeconfig.
+      live_minutes: 540
+    # By name, never inherited: the runner gives this workflow only the secrets push-secrets.txt names for it.
+    secrets:
+      ACCEPTANCE_KUBECONFIG_A: ${{ secrets.ACCEPTANCE_KUBECONFIG_A }}
+      ACCEPTANCE_KUBECONFIG_B: ${{ secrets.ACCEPTANCE_KUBECONFIG_B }}
+      ACCEPTANCE_PARENT_KUBECONFIG: ${{ secrets.ACCEPTANCE_PARENT_KUBECONFIG }}
+      RELEASE_WRITER_KEY: ${{ secrets.RELEASE_WRITER_KEY }}
+      BASTION_HARBOR_ROBOT_TOKEN: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}
+
+  end:
+    name: shred the parent kubeconfig and end the flight store (also when the gate fails)
+    needs: [store, gate]
+    if: ${{ always() && github.event_name == 'workflow_dispatch' && needs.store.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      # A store refused by the job store is another flight's: this job does not run and leaves it to that flight's gate.
+      - name: Shred the parent kubeconfig and end the flight store
+        run: |
+          rc=0
+          [ ! -e "$KEYS/parent-kubeconfig" ] || shred -fu -- "$KEYS/parent-kubeconfig" || { echo "::error::$KEYS/parent-kubeconfig is not shredded"; rc=1; }
+          ownci flight end -store "$OWNCI_FLIGHT_STORE" || { echo "::error::The flight store $OWNCI_FLIGHT_STORE is not ended"; rc=1; }
+          exit "$rc"

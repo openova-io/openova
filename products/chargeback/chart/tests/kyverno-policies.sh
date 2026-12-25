@@ -90,7 +90,7 @@ resolve_kyverno() {
     [ -x "$KYVERNO_BIN" ] || fail "KYVERNO_BIN=$KYVERNO_BIN is not executable"
     echo "$KYVERNO_BIN"; return
   fi
-  if command -v kyverno >/dev/null 2>&1 && kyverno version 2>/dev/null | grep -q "Version: ${KYVERNO_CLI_VERSION#v}$"; then
+  if command -v kyverno >/dev/null 2>&1 && kyverno version 2>/dev/null | grep "Version: ${KYVERNO_CLI_VERSION#v}$" >/dev/null; then
     command -v kyverno; return
   fi
   local arch
@@ -176,8 +176,8 @@ for r in a b; do
   stamped="$(grep -c 'helm.toolkit.fluxcd.io/name: chargeback' "$f" || true)"
   [ "$stamped" -eq "$docs" ] || fail "render $r: $stamped of $docs objects carry the Flux post-render label — the stamp step is broken"
 done
-grep -A1 -- '- name: ENFORCEMENT_TRANSPORT$' "$work/render-b.yaml" | grep -q 'value: "events"' || fail "render b did not wire enforcement over events — the enforcement env is not under test"
-grep -A1 -- '- name: ENFORCEMENT_TRANSPORT$' "$work/render-a.yaml" | grep -q 'value: "none"' || fail "render a did not carry enforcement.transport=none"
+grep -A1 -- '- name: ENFORCEMENT_TRANSPORT$' "$work/render-b.yaml" | grep 'value: "events"' >/dev/null || fail "render b did not wire enforcement over events — the enforcement env is not under test"
+grep -A1 -- '- name: ENFORCEMENT_TRANSPORT$' "$work/render-a.yaml" | grep 'value: "none"' >/dev/null || fail "render a did not carry enforcement.transport=none"
 grep -q 'name: NATS_URL' "$work/render-b.yaml" || fail "render b did not wire the bus — the events transport has no bus under test"
 # E-invoicing renders env whose names sit closest to `secret-not-in-env`: the
 # policy matches (?i)(PASSWORD|TOKEN|KEY|SECRET) as a SUBSTRING against any env

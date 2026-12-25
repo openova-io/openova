@@ -2,10 +2,13 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -172,7 +175,7 @@ var stageJob = yamlMap{
 		loginStep,
 		toolsStep,
 		yamlMap{"name": "Staged before (a stage exit, a candidate given again, a resume, a re-run): never built again; a resume of a candidate never staged is refused",
-			"id": "before", "env": yamlMap{"RESUME": "${{ inputs.resume }}"},
+			"id": "before", "env": yamlMap{"RESUME": "false"},
 			"run": "set -euo pipefail\ncd tools/guards\ngo run ./cmd/release-publish staged " + candArgs + " \\\n" +
 				`  -resume "$RESUME" -oras "$RUNNER_TEMP/tools/oras" >> "$GITHUB_OUTPUT"` + "\n"},
 		yamlMap{"name": "Build the release of the candidate, once", "if": notBuilt, "env": yamlMap{"VERSION": "${{ steps.before.outputs.version }}"},
@@ -222,7 +225,7 @@ var signJob = yamlMap{
 // flightCheck is the step of the flight, by value, that refuses before the wipe a candidate the
 // job publish could not promote.
 var flightCheck = yamlMap{"name": "Before the wipe (on a resume, before the fire): the candidate's staged artifacts hold the recorded digests, verify with the release key and are attested (else no flight)",
-	"env": yamlMap{"BOM": "${{ needs.stage.outputs.bom }}", "KIT": "${{ needs.stage.outputs.kit }}", "ORIGIN": "ghcr.io", "CANDIDATES": candidates},
+	"env": yamlMap{"BOM": "${{ needs.rules.outputs.bom }}", "KIT": "${{ needs.rules.outputs.kit }}", "ORIGIN": "ghcr.io", "CANDIDATES": candidates},
 	"run": "set -euo pipefail\ncd tools/guards\ngo run ./cmd/release-publish check " + candArgs + ` -bom "$BOM" -kit "$KIT" \` + "\n  " + key64 + " " + tools + ` >> "$GITHUB_STEP_SUMMARY"` + "\n"}
 
 // publishJob is the job publish of release-train.yaml, by value: its place after verdict, its
@@ -281,10 +284,11 @@ func builds(step yamlMap) bool {
 }
 
 // TestWorkflowWiring holds by value the jobs stage, sign and publish of release-train.yaml, the
-// flight's check before its wipe and its needs, if and permissions, the order of the jobs, the
-// one step of the workflow that builds a release (in stage, before the flight), the if of every
-// step of stage and sign and of the check that a resume runs, the if of verdict that publish
-// relies on, and the step of tree-guards that runs these tests.
+// check before the wipe of the flight (release-flight.yaml, a dispatch of its own) and its needs,
+// if and permissions, the order of the jobs, the one step of the release workflow that builds a
+// release (in stage, before any flight), the if of every step of stage and sign and of the check
+// that a resume runs, the if of verdict that publish relies on, and the step of tree-guards that
+// runs these tests.
 func TestWorkflowWiring(t *testing.T) {
 	var order []string
 	in := false
@@ -298,25 +302,24 @@ func TestWorkflowWiring(t *testing.T) {
 			order = append(order, strings.TrimSuffix(strings.TrimSpace(l), ":"))
 		}
 	}
-	same(t, "the jobs of release-train.yaml in their order", strings.Join(order, " "), "cut stage sign flight ready gate verdict publish")
+	same(t, "the jobs of release-train.yaml in their order", strings.Join(order, " "), "cut stage sign verdict publish")
 	wf := workflow(t, "release-train.yaml")
 	same(t, "the permissions of the workflow", wf["permissions"], yamlMap{"contents": "read"})
 	jobs := wf["jobs"].(yamlMap)
 	verdict := jobs["verdict"].(yamlMap)
-	same(t, "needs of verdict", verdict["needs"], []any{"cut", "gate"})
-	same(t, "if of verdict", verdict["if"], "${{ !cancelled() && needs.gate.result != 'skipped' }}")
+	same(t, "needs of verdict", verdict["needs"], []any{"cut", "stage"})
+	same(t, "if of verdict", verdict["if"], "${{ !cancelled() && inputs.publish && needs.stage.result == 'success' }}")
 	for name, want := range map[string]yamlMap{"stage": stageJob, "sign": signJob, "publish": publishJob} {
 		job, _ := jobs[name].(yamlMap)
 		byValue(t, name, job, want)
 	}
 
-	flight, _ := jobs["flight"].(yamlMap)
+	flight, _ := workflow(t, "release-flight.yaml")["jobs"].(yamlMap)["flight"].(yamlMap)
 	env, _ := flight["env"].(yamlMap)
-	same(t, "needs of flight", flight["needs"], []any{"cut", "stage", "sign"})
-	same(t, "if of flight", flight["if"], "${{ !cancelled() && github.event_name == 'workflow_dispatch' && needs.cut.outputs.fly == 'true' && "+
-		"needs.stage.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') }}")
+	same(t, "needs of flight", flight["needs"], "rules")
+	same(t, "if of flight", flight["if"], "${{ github.event_name == 'workflow_dispatch' && needs.rules.outputs.fly == 'true' }}")
 	same(t, "the permissions of flight", flight["permissions"], yamlMap{"contents": "read", "packages": "read"})
-	same(t, "the branch the flight installs", env["GITOPS_BRANCH"], "rc/${{ needs.cut.outputs.candidate_id }}")
+	same(t, "the branch the flight installs", env["GITOPS_BRANCH"], "rc/${{ needs.rules.outputs.candidate_id }}")
 	steps, _ := flight["steps"].([]any)
 	at := func(name string) int {
 		for i, s := range steps {
@@ -329,7 +332,7 @@ func TestWorkflowWiring(t *testing.T) {
 	}
 	check := at(flightCheck["name"].(string))
 	same(t, "the flight's check before its wipe", steps[check], flightCheck)
-	same(t, "the two steps before the flight's check", steps[check-2:check], []any{loginStep, toolsStep})
+	same(t, "the step before the flight's check", steps[check-1], toolsStep)
 	for _, later := range []string{"Before the wipe: store the flight (the fire body, the variables document sealed)", "Wipe the standing environment, inside the maintenance window",
 		"The end of the wipe", "Fire the stored body (its whole pre-flight gate first)"} {
 		if at(later) < check {
@@ -337,11 +340,12 @@ func TestWorkflowWiring(t *testing.T) {
 		}
 	}
 
-	// A resume (its flight wiped the environment already) runs stage, sign and the check as a flight
-	// does, and builds nothing: no if of these names a resume; the build, its verification and its
-	// push run only on built == 'false', which staged -resume true never prints (it refuses a
-	// candidate never staged: TestAResumeBuildsNothing); sign runs only for what record lists; the
-	// check has no if, so it runs on a resume too, after the wipe and before the fire.
+	// A resume of the flight (it wiped the environment already) reads the candidate staged before
+	// and builds nothing: the release workflow stages it with RESUME false, the build, its
+	// verification and its push run only on built == 'false', which staged -resume true never
+	// prints (it refuses a candidate never staged: TestAResumeBuildsNothing); sign runs only for
+	// what record lists; the flight's check has no if, so it runs on a resume too, after the wipe
+	// and before the fire.
 	ifs := map[string]any{}
 	for _, name := range []string{"stage", "sign"} {
 		ifs[name] = jobs[name].(yamlMap)["if"]
@@ -370,7 +374,7 @@ func TestWorkflowWiring(t *testing.T) {
 	// A release is built once: one step of the whole workflow builds, in stage, when the candidate was not staged before.
 	var building []string
 	for name, j := range jobs {
-		ss, _ := j.(yamlMap)["steps"].([]any) // the job gate calls a workflow and has none
+		ss, _ := j.(yamlMap)["steps"].([]any)
 		for _, s := range ss {
 			if run, _ := s.(yamlMap)["run"].(string); strings.Contains(run, "release-build") {
 				building = append(building, name+": "+fmt.Sprint(s.(yamlMap)["name"]))
@@ -397,4 +401,473 @@ func TestWorkflowWiring(t *testing.T) {
 	same(t, "the step of tree-guards that runs these tests", tests, yamlMap{
 		"name": "release-publish | Tests of the release of release-train.yaml, which runs on no pull request: the candidate built once and staged apart, the check before the wipe, the verdict, the promotion by digest, the channel moved last and once, and their wiring (every rule can fail)",
 		"if":   "${{ !cancelled() && github.event_name != 'workflow_dispatch' }}", "run": "cd tools/guards && go test -count=1 ./cmd/release-publish"})
+}
+
+// ghExpr evaluates the expressions of a workflow's if, env and outputs as GitHub and act read them,
+// for the forms the flight uses: !, &&, || (each returning an operand), == and != (two strings
+// compared ignoring case, any other pair as numbers), parentheses, 'literals', true, false, null, a
+// dotted name read from ctx (a name ctx does not hold is null) and the status functions of a run in
+// which no step has failed (success() and always() true, failure() and cancelled() false).
+// Anything else fails the test.
+type ghExpr struct {
+	t    *testing.T
+	src  string
+	toks []string
+	i    int
+	ctx  map[string]any
+}
+
+var (
+	exprToken    = regexp.MustCompile(`^\s*(&&|\|\||==|!=|!|\(|\)|'(?:[^']|'')*'|[A-Za-z_][A-Za-z0-9_.\-]*(?:\(\))?)`)
+	exprTemplate = regexp.MustCompile(`\$\{\{(.*?)\}\}`)
+)
+
+func evalExpr(t *testing.T, src string, ctx map[string]any) any {
+	t.Helper()
+	s := strings.TrimSpace(src)
+	if strings.HasPrefix(s, "${{") && strings.HasSuffix(s, "}}") && strings.Count(s, "${{") == 1 {
+		s = s[3 : len(s)-2]
+	}
+	e := &ghExpr{t: t, src: src, ctx: ctx}
+	for strings.TrimSpace(s) != "" {
+		m := exprToken.FindStringSubmatch(s)
+		if m == nil {
+			t.Fatalf("the expression %q: cannot read %q", src, s)
+		}
+		e.toks = append(e.toks, m[1])
+		s = s[len(m[0]):]
+	}
+	v := e.or()
+	if e.i != len(e.toks) {
+		t.Fatalf("the expression %q: %q is left over", src, e.toks[e.i:])
+	}
+	return v
+}
+
+func (e *ghExpr) peek() string {
+	if e.i < len(e.toks) {
+		return e.toks[e.i]
+	}
+	return ""
+}
+
+func (e *ghExpr) or() any {
+	v := e.and()
+	for e.peek() == "||" {
+		e.i++
+		if r := e.and(); !truthy(v) {
+			v = r
+		}
+	}
+	return v
+}
+
+func (e *ghExpr) and() any {
+	v := e.cmp()
+	for e.peek() == "&&" {
+		e.i++
+		if r := e.cmp(); truthy(v) {
+			v = r
+		}
+	}
+	return v
+}
+
+func (e *ghExpr) cmp() any {
+	v := e.unary()
+	for op := e.peek(); op == "==" || op == "!="; op = e.peek() {
+		e.i++
+		v = looseEqual(v, e.unary()) == (op == "==")
+	}
+	return v
+}
+
+func (e *ghExpr) unary() any {
+	tok := e.peek()
+	e.i++
+	switch {
+	case tok == "!":
+		return !truthy(e.unary())
+	case tok == "(":
+		v := e.or()
+		if e.peek() != ")" {
+			e.t.Fatalf("the expression %q: a ( is not closed", e.src)
+		}
+		e.i++
+		return v
+	case strings.HasPrefix(tok, "'"):
+		return strings.ReplaceAll(tok[1:len(tok)-1], "''", "'")
+	case tok == "true" || tok == "false":
+		return tok == "true"
+	case tok == "null":
+		return nil
+	case tok == "success()" || tok == "always()":
+		return true
+	case tok == "failure()" || tok == "cancelled()":
+		return false
+	case tok == "" || tok == ")" || tok == "&&" || tok == "||" || tok == "==" || tok == "!=" || strings.HasSuffix(tok, "()"):
+		e.t.Fatalf("the expression %q: %q where a value belongs", e.src, tok)
+	}
+	return e.ctx[tok]
+}
+
+func truthy(v any) bool {
+	switch x := v.(type) {
+	case nil:
+		return false
+	case bool:
+		return x
+	case string:
+		return x != ""
+	}
+	return true
+}
+
+func looseEqual(a, b any) bool {
+	as, aok := a.(string)
+	bs, bok := b.(string)
+	if aok && bok {
+		return strings.EqualFold(as, bs)
+	}
+	return exprNumber(a) == exprNumber(b)
+}
+
+func exprNumber(v any) float64 {
+	switch x := v.(type) {
+	case nil:
+		return 0
+	case bool:
+		if x {
+			return 1
+		}
+		return 0
+	case string:
+		if strings.TrimSpace(x) == "" {
+			return 0
+		}
+		if f, err := strconv.ParseFloat(strings.TrimSpace(x), 64); err == nil {
+			return f
+		}
+	}
+	return math.NaN()
+}
+
+// interpolate replaces each ${{ }} of a value with the string of what it evaluates to.
+func interpolate(t *testing.T, s string, ctx map[string]any) string {
+	return exprTemplate.ReplaceAllStringFunc(s, func(m string) string {
+		switch v := evalExpr(t, m, ctx).(type) {
+		case nil:
+			return ""
+		case bool:
+			return strconv.FormatBool(v)
+		case string:
+			return v
+		default:
+			return fmt.Sprint(v)
+		}
+	})
+}
+
+// runs says whether a job or a step with this if runs (no if: it runs).
+func runs(t *testing.T, cond any, ctx map[string]any) bool {
+	c, _ := cond.(string)
+	return strings.TrimSpace(c) == "" || truthy(evalExpr(t, c, ctx))
+}
+
+// runStep runs a step's shell as the runner does (bash -e -o pipefail, its env interpolated) and
+// returns what it wrote to GITHUB_OUTPUT (a later line of a key wins). A line that is not key=value
+// fails the test.
+func runStep(t *testing.T, step yamlMap, ctx map[string]any) map[string]string {
+	t.Helper()
+	dir := t.TempDir()
+	output := filepath.Join(dir, "output")
+	run, _ := step["run"].(string)
+	cmd := exec.Command("bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c", run) //nolint:gosec // G204: the script is the workflow's own step, read from this tree
+	cmd.Env = []string{"PATH=" + os.Getenv("PATH"), "GITHUB_OUTPUT=" + output, "GITHUB_STEP_SUMMARY=" + filepath.Join(dir, "summary")}
+	env, _ := step["env"].(yamlMap)
+	for k, v := range env {
+		s, _ := v.(string)
+		cmd.Env = append(cmd.Env, k+"="+interpolate(t, s, ctx))
+	}
+	if b, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("the step %q fails: %v\n%s", step["name"], err, b)
+	}
+	b, err := os.ReadFile(output) //nolint:gosec // G304: the path is a file in the test's own temporary folder
+	if err != nil {
+		t.Fatalf("the step %q writes no output: %v", step["name"], err)
+	}
+	out := map[string]string{}
+	for _, l := range strings.Split(strings.TrimSuffix(string(b), "\n"), "\n") {
+		k, v, ok := strings.Cut(l, "=")
+		if !ok {
+			t.Fatalf("the step %q writes an output line that is not key=value: %q", step["name"], l)
+		}
+		out[k] = v
+	}
+	return out
+}
+
+// TestOnlyConfirmWipeNamingThePresentDeploymentWipes holds the default of release-flight.yaml, a
+// rehearsal. For each dispatch below it builds the inputs as act builds them (a declared input takes
+// the dispatch's value, else its default; a boolean is the value "true"; a name the workflow does not
+// declare is dropped), runs the shell of the step confirm of the job rules, reads the outputs of the
+// job rules from it, and evaluates by value every if of the flight, the job ready and every step that
+// calls the lifecycle script to store, wipe, end the wipe, sweep or fire. Only confirm_wipe holding
+// exactly the id the step target resolves (one trailing newline dropped) reaches the store, the wipe,
+// the end of the wipe, the sweep, the fire and the job ready. Every other dispatch runs the flight up
+// to the wipe, runs the step that says why it stopped, and after it only steps that run always()
+// (the shred).
+func TestOnlyConfirmWipeNamingThePresentDeploymentWipes(t *testing.T) {
+	const present = "dep-4f2a9c"
+	const rehearsal = "Rehearsal: stop before the wipe (confirm_wipe does not name exactly the deployment it wipes)"
+	const stopped = ": a rehearsal, it stops before the wipe and wipes nothing"
+	// found, as a key of a case's given, sets the id the step target wrote
+	// (the deployment the flight found to wipe) instead of present; it is
+	// not an input.
+	const found = "(the id the step target found)"
+	held := []string{
+		"Before the wipe: store the flight (the fire body, the variables document sealed)",
+		"Wipe the standing environment, inside the maintenance window",
+		"The end of the wipe", "Sweep what the wipe left", "Fire the stored body (its whole pre-flight gate first)"}
+	writes := regexp.MustCompile(`bash scripts/sovereign-lifecycle\.sh (store|wipe|wipe-result|sweep|fire)( |"|$)`)
+	for _, l := range workflowFile(t, "release-flight.yaml") {
+		if strings.Contains(l, "stop_before_wipe") {
+			t.Errorf("release-flight.yaml still names stop_before_wipe: %s", strings.TrimSpace(l))
+		}
+	}
+	wf := workflow(t, "release-flight.yaml")
+	inputs := wf["on"].(yamlMap)["workflow_dispatch"].(yamlMap)["inputs"].(yamlMap)
+	in, _ := inputs["confirm_wipe"].(yamlMap)
+	same(t, "the input confirm_wipe", yamlMap{"type": in["type"], "default": in["default"]}, yamlMap{"type": "string", "default": ""})
+	jobs := wf["jobs"].(yamlMap)
+	rules := jobs["rules"].(yamlMap)
+	var confirm yamlMap
+	for _, s := range rules["steps"].([]any) {
+		if m := s.(yamlMap); m["id"] == "confirm" {
+			confirm = m
+		}
+	}
+	if confirm == nil {
+		t.Fatal("the job rules has no step confirm")
+	}
+	cases := []struct {
+		name  string
+		given map[string]string
+		wipe  bool
+		why   string
+	}{
+		{"confirm_wipe empty", map[string]string{"confirm_wipe": ""}, false, "confirm_wipe is empty" + stopped},
+		{"confirm_wipe missing", map[string]string{}, false, "confirm_wipe is empty" + stopped},
+		{"the input name misspelled", map[string]string{"confirm_wpie": present}, false, "confirm_wipe is empty" + stopped},
+		{"the id in another case", map[string]string{"confirm_wipe": strings.ToUpper(present)}, false,
+			"confirm_wipe names DEP-4F2A9C, the present installation is dep-4f2a9c" + stopped},
+		{"another id", map[string]string{"confirm_wipe": "dep-4f2a9d"}, false,
+			"confirm_wipe names dep-4f2a9d, the present installation is dep-4f2a9c" + stopped},
+		{"the id of the present deployment", map[string]string{"confirm_wipe": present}, true,
+			"confirm_wipe names dep-4f2a9c, the present installation"},
+		{"the id and one trailing newline", map[string]string{"confirm_wipe": present + "\n"}, true,
+			"confirm_wipe names dep-4f2a9c, the present installation"},
+		{"the id and two trailing newlines", map[string]string{"confirm_wipe": present + "\n\n"}, false, ""},
+		{"the id and a trailing space", map[string]string{"confirm_wipe": present + " "}, false,
+			"confirm_wipe names dep-4f2a9c , the present installation is dep-4f2a9c" + stopped},
+		{"a newline that writes wipe=true", map[string]string{"confirm_wipe": "x\nwipe=true\ny"}, false, ""},
+		{"the id found empty and confirm_wipe empty", map[string]string{found: "", "confirm_wipe": ""}, false,
+			"confirm_wipe is empty" + stopped},
+		{"the id found empty and confirm_wipe an id", map[string]string{found: "", "confirm_wipe": present}, false,
+			"confirm_wipe names dep-4f2a9c, the present installation is " + stopped},
+		{"confirm_wipe a prefix of the id", map[string]string{"confirm_wipe": "dep-4f2a"}, false,
+			"confirm_wipe names dep-4f2a, the present installation is dep-4f2a9c" + stopped},
+		{"the id a prefix of confirm_wipe", map[string]string{"confirm_wipe": present + "0"}, false,
+			"confirm_wipe names dep-4f2a9c0, the present installation is dep-4f2a9c" + stopped},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			given := map[string]string{"wipe_existing": present, "candidate_id": "rc-1"}
+			for k, v := range c.given {
+				given[k] = v
+			}
+			ctx := map[string]any{"github.event_name": "workflow_dispatch", "steps.target.outputs.id": present, "steps.size.outputs.fly": "true"}
+			if id, ok := c.given[found]; ok {
+				ctx["steps.target.outputs.id"] = id
+			}
+			for name, d := range inputs {
+				decl, _ := d.(yamlMap)
+				v, ok := given[name]
+				if !ok {
+					v, _ = decl["default"].(string)
+				}
+				if decl["type"] == "boolean" {
+					ctx["inputs."+name] = v == "true"
+				} else {
+					ctx["inputs."+name] = v
+				}
+			}
+			if !runs(t, confirm["if"], ctx) {
+				t.Fatal("the step confirm does not run on a dispatch")
+			}
+			for k, v := range runStep(t, confirm, ctx) {
+				ctx["steps.confirm.outputs."+k] = v
+			}
+			for k, v := range rules["outputs"].(yamlMap) {
+				s, _ := v.(string)
+				ctx["needs.rules.outputs."+k] = interpolate(t, s, ctx)
+			}
+			why, _ := ctx["needs.rules.outputs.why"].(string)
+			if got := ctx["needs.rules.outputs.wipe"]; got != strconv.FormatBool(c.wipe) {
+				t.Errorf("the output wipe of the job rules is %q, want %t (why: %q)", got, c.wipe, why)
+			}
+			if c.why != "" && why != c.why {
+				t.Errorf("the line that says why: %q, want %q", why, c.why)
+			}
+			if !c.wipe && !strings.HasSuffix(why, stopped) {
+				t.Errorf("the line that says why does not say it is a rehearsal: %q", why)
+			}
+			flight := jobs["flight"].(yamlMap)
+			if !runs(t, flight["if"], ctx) {
+				t.Fatal("the job flight does not run: every dispatch runs its reads and checks up to the wipe")
+			}
+			ran := map[string]bool{}
+			store := -1
+			for i, s := range flight["steps"].([]any) {
+				m := s.(yamlMap)
+				name, _ := m["name"].(string)
+				if name == held[0] {
+					store = i
+				}
+				if !runs(t, m["if"], ctx) {
+					continue
+				}
+				ran[name] = true
+				if cond, _ := m["if"].(string); !c.wipe && store >= 0 && !strings.Contains(cond, "always()") {
+					t.Errorf("in a rehearsal the flight's step %q, at or after its store, runs (if %q)", name, cond)
+				}
+			}
+			if store < 0 {
+				t.Fatal("the flight has no step that stores it")
+			}
+			for _, name := range held {
+				if ran[name] != c.wipe {
+					t.Errorf("the flight's step %q runs: %t, want %t", name, ran[name], c.wipe)
+				}
+			}
+			if ran[rehearsal] == c.wipe {
+				t.Errorf("the step %q runs: %t, want %t", rehearsal, ran[rehearsal], !c.wipe)
+			}
+			if r := runs(t, jobs["ready"].(yamlMap)["if"], ctx); r != c.wipe {
+				t.Errorf("the job ready runs: %t, want %t", r, c.wipe)
+			}
+			for jname, j := range jobs {
+				jm := j.(yamlMap)
+				ss, _ := jm["steps"].([]any)
+				for _, s := range ss {
+					m := s.(yamlMap)
+					run, _ := m["run"].(string)
+					for _, l := range strings.Split(run, "\n") {
+						if writes.MatchString(l) && !c.wipe && runs(t, jm["if"], ctx) && runs(t, m["if"], ctx) {
+							t.Errorf("in a rehearsal %s: the step %q runs and stores, wipes, sweeps or fires: %s", jname, m["name"], strings.TrimSpace(l))
+						}
+					}
+				}
+			}
+		})
+	}
+}
+
+// The flight store is bound to the run that began it (ownci flight begin -run): the flight names
+// its run after the deployment it wipes and prints it on the gate's line, and the gate reads the
+// store as the run its required input flight_run names. Every put and get of the two carries that
+// run. (Here and not in the runner tool's tests: the runner's release build sees only
+// scripts/ci-runner, never .github/workflows.)
+func TestTheFlightAndTheGateReadTheStoreAsTheirRun(t *testing.T) {
+	for _, c := range []struct {
+		wf, run string
+		min     int
+		holds   []string
+	}{
+		{"release-flight.yaml", `-run "$OWNCI_FLIGHT_RUN"`, 2, []string{
+			"  OWNCI_FLIGHT_RUN: flight-${{ inputs.wipe_existing }}\n",
+			"-dispatch release-gate.yaml flight_run=$OWNCI_FLIGHT_RUN ",
+		}},
+		{"release-gate.yaml", `-run "$FLIGHT_RUN"`, 1, []string{
+			"      flight_run:\n        description: ",
+			"          FLIGHT_RUN: ${{ inputs.flight_run }}\n",
+		}},
+	} {
+		lines := workflowFile(t, c.wf)
+		text := strings.Join(lines, "\n")
+		for _, h := range c.holds {
+			if !strings.Contains(text, h) {
+				t.Errorf("%s does not hold %q", c.wf, h)
+			}
+		}
+		uses := 0
+		for i, l := range lines {
+			n := strings.Count(l, "ownci flight put") + strings.Count(l, "ownci flight get")
+			if strings.HasPrefix(strings.TrimSpace(l), "#") || n == 0 {
+				continue
+			}
+			uses += n
+			if strings.Count(l, c.run) != n {
+				t.Errorf("%s:%d reads or writes the flight store without %s: %s", c.wf, i+1, c.run, strings.TrimSpace(l))
+			}
+		}
+		if uses < c.min {
+			t.Errorf("%s reads or writes the flight store %d times, want at least %d", c.wf, uses, c.min)
+		}
+		if c.wf == "release-gate.yaml" {
+			for i, l := range lines {
+				if l == "      flight_run:" && (i+2 >= len(lines) || lines[i+2] != "        required: true") {
+					t.Errorf("%s: the input flight_run is not required", c.wf)
+				}
+			}
+		}
+	}
+}
+
+// The gate judges an installation by what the flight says it asked for, so the flight prints
+// every input of the gate on the gate's line and keeps each one in the store, each from the
+// step that measured it. An input the flight does not print is empty in the gate of that
+// flight: without providers_requested an installation in two clouds fails closed.
+func TestTheFlightHandsTheGateEveryInput(t *testing.T) {
+	inputRE := regexp.MustCompile(`^      ([a-z_]+):$`)
+	inputs, in := []string{}, false
+	for _, l := range workflowFile(t, "release-gate.yaml") {
+		if m := inputRE.FindStringSubmatch(l); in && m != nil {
+			inputs = append(inputs, m[1])
+		}
+		in = l == "    inputs:" || in && (l == "" || strings.HasPrefix(l, "      "))
+	}
+	if len(inputs) < 5 {
+		t.Fatalf("release-gate.yaml: read the inputs %v", inputs)
+	}
+	text := strings.Join(workflowFile(t, "release-flight.yaml"), "\n")
+	_, line, found := strings.Cut(text, "-dispatch release-gate.yaml ")
+	if !found {
+		t.Fatal("release-flight.yaml prints no line that dispatches release-gate.yaml")
+	}
+	line, _, _ = strings.Cut(line, "\n")
+	for _, name := range inputs {
+		if name == "discovery" { // the choice of the person who dispatches the gate
+			continue
+		}
+		if !strings.Contains(" "+line, " "+name+"=") {
+			t.Errorf("release-flight.yaml: the line of the gate does not give the input %s", name)
+		}
+		if name != "flight_run" && !strings.Contains(text, "put "+name+" ") { // the store itself carries its run
+			t.Errorf("release-flight.yaml: the flight store does not keep %s", name)
+		}
+	}
+	for _, h := range []string{
+		`nodes="$(bash scripts/sovereign-lifecycle.sh nodes "$FIRE_BODY")"`,
+		`providers="$(bash scripts/sovereign-lifecycle.sh providers "$FIRE_BODY")"`,
+		`echo "nodes=$nodes"; echo "providers=$providers"; } >> "$GITHUB_OUTPUT"`,
+		"      nodes_requested: ${{ steps.nodes.outputs.nodes }}\n      providers_requested: ${{ steps.nodes.outputs.providers }}\n",
+		"          NODES: ${{ needs.flight.outputs.nodes_requested }}\n          PROVIDERS: ${{ needs.flight.outputs.providers_requested }}\n",
+		`put nodes_requested "$NODES"; put providers_requested "$PROVIDERS";`,
+		` nodes_requested='$NODES' providers_requested='$PROVIDERS' `,
+	} {
+		if !strings.Contains(text, h) {
+			t.Errorf("release-flight.yaml does not hold %q", h)
+		}
+	}
 }

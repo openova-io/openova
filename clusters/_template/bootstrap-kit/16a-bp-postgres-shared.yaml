@@ -114,16 +114,16 @@ spec:
       # shared-data (this HR's own targetNamespace) with reflector auto-push
       # annotations — NOT in the consumer namespaces (gitea/harbor), which
       # don't exist when this HR installs. Breaks the bp-postgres-shared ⟲
-      # bp-gitea/bp-harbor circular deadlock (live hw127).
+      # bp-gitea/bp-harbor circular deadlock (live on a test Sovereign).
       # 0.1.3 (#3285): the chart MINTS each per-binding role-password Secret
       # (kubernetes.io/basic-auth, stable via lookup-keep) — CNPG never
       # auto-creates managed-role secrets, so the hub reflects: pull had no
-      # source and consumers starved on hw130 (CreateContainerConfigError).
+      # source and consumers starved on a test Sovereign (CreateContainerConfigError).
       # 0.1.4 (#3285): hub connection Secrets render their data DIRECTLY
       # (same scope + same minted password as the role Secret) — the
       # reflects: pull was dead on two reflector limitations (no retry
       # for late sources; mirrors can't be push sources), proven live
-      # hw130. Hub stays the #3283 push source for consumer namespaces.
+      # on a test Sovereign. Hub stays the #3283 push source for consumer namespaces.
       # 0.1.5 (#3188 three-instance model): same-owner binding dedupe +
       # Database-CR-name underscore sanitize + hub `uri` key +
       # reflect.extraData / reflect.passwordAliases (env-style hub for
@@ -144,12 +144,12 @@ spec:
       # keeps the `shared-pg` name so the consumer host shared-pg-rw is
       # unchanged + ClusterMesh-global shared-pg-mesh Service + native
       # synchronous block; shared-pg-replica follower streams WAL on the
-      # secondary cluster) instead of the hw126 stretched-cluster antiAffinity.
+      # secondary cluster) instead of a test Sovereign's stretched-cluster antiAffinity.
       # Gated by topology.crossRegion below (the SOVEREIGN_ENABLE_CNPG_PAIR
       # post-mesh signal) so single-region provs stay byte-identical singletons.
       # 0.2.1 (#3577, Refs #3572 #3322): the 0.2.0 active-hot-standby primary
       # NetworkPolicy (lifted from bp-cnpg-pair, a dedicated cluster) default-
-      # denied EVERY consumer's shared-pg-rw:5432 — on hw144 keycloak/gitea/
+      # denied EVERY consumer's shared-pg-rw:5432 — on a test Sovereign keycloak/gitea/
       # harbor/grafana/catalyst-api all timed out (JDBC Acquisition timeout, the
       # whole SSO chain down) the moment crossRegion flipped. Adds a consumer-
       # ingress rule (TCP 5432 from any in-cluster Pod) so the SHARED engine's
@@ -181,7 +181,7 @@ spec:
       # `r` matched every instance, so a standby could serve as DR source.
       # 0.2.18 (#5623): region-B AUTOMATIC DR promotion — the ported bp-cnpg-pair
       # dr-promoter + failover-readiness probe + topology.promoted HR-value seam on
-      # the active-hot-standby replica half. On the hw292 G12 region-kill this
+      # the active-hot-standby replica half. On a test Sovereign's G12 region-kill this
       # instance's region-B replica stayed read-only for the whole outage (keycloak
       # unrecoverable in region-B) because ONLY bp-cnpg-pair shipped a promoter. sync-
       # only fence; autoPromote.hr.name above targets THIS HR. Lockstep 16a/16c/16d.
@@ -189,7 +189,7 @@ spec:
       # the dangling bootstrap.initdb.secret and region-B STILL did not heal — a Job
       # pod template is IMMUTABLE and CNPG never recreates a stale bootstrap Job, so
       # the generation-1 initdb Pod sat in CreateContainerConfigError for 12h against
-      # a correct generation-2 spec (hw293: keycloak-0 Init:0/1, harbor-jobservice
+      # a correct generation-2 spec (a test Sovereign: keycloak-0 Init:0/1, harbor-jobservice
       # 150 restarts, 8 HRs not Ready). The sentinel reaps that Job on POSITIVE
       # evidence only (incomplete + names an absent Secret + older than the age
       # guard; a COMPLETED initdb Job is never touched) and reports the cross-mesh
@@ -198,7 +198,7 @@ spec:
       # never gate on the synced state, because this HR keeps Helm wait with
       # install.remediation.retries: -1. Lockstep 16a/16c/16d.
       # 0.2.23 (#6149, Refs #6148 #5623 #5245): region-A AUTOMATIC DR FAILBACK — the
-      # SYMMETRIC half of 0.2.18's promoter. hw293 G12 (2026-08-11) promoted all four
+      # SYMMETRIC half of 0.2.18's promoter. A test Sovereign's G12 (2026-08-11) promoted all four
       # DR pairs and only bp-cnpg-pair could come back (census: 4 promoters / 1
       # failback), leaving shared-pg + shared-pg-b permanently DUAL-WRITABLE on
       # divergent timelines with keycloak on one of them. Both actors now ride ONE
@@ -212,14 +212,14 @@ spec:
       #   admission CNP. The singleton operator-probe netpol opened :5432 via a
       #   k8s-NetworkPolicy namespaceSelector:{} (LOCAL identities only), so a
       #   region-B keycloak reaching this region-A primary over ClusterMesh was
-      #   DROPPED → JDBC acquisition timeout → ~50% of per-app SSO /auth 500 (hw304).
+      #   DROPPED → JDBC acquisition timeout → ~50% of per-app SSO /auth 500 (a test Sovereign).
       #   Adds the singleton mirror of #4846's identity CNP. Lockstep 16a/16c/16d.
       # 0.2.25 (#6753, Refs #6149 #3629 #4460): the consumer `-mesh`/`-mesh-rw`
       #   global aliases FOLLOW a #6149 automatic DR promotion — they select the
       #   promoted `shared-pg-replica` instead of staying pinned to the demoted
       #   `shared-pg`, so region-A consumers resolve `shared-pg-mesh-rw` to region
       #   B's writable survivor through the whole promote/failback/switchback cycle
-      #   with no host change (measured live hw305 on the shared-pg-b sibling: the
+      #   with no host change (measured live on a test Sovereign, on the shared-pg-b sibling: the
       #   old pin NXDOMAIN-crashlooped region-A grafana/powerdns). Steady render
       #   byte-identical. Lockstep 16a/16c/16d.
       # 0.2.26 (#6796, Refs #4460 #6627 #6753 #5224): the PRE-FLIP secondary
@@ -227,7 +227,7 @@ spec:
       #   singleton (its selector equals CNPG's `-rw` selector and the placeholder's
       #   primary Pod satisfies it), so with `affinity: local` THIS slot's region-B
       #   keycloak/gitea/harbor wrote to the throwaway DB and keycloak-0
-      #   CrashLooped on 28P01 (hw307 live: B's mesh-rw endpoints = 10.43.6.197, the
+      #   CrashLooped on 28P01 (live on a test Sovereign: B's mesh-rw endpoints = 10.43.6.197, the
       #   local shared-pg-1). In that window the stub now carries a selector term
       #   no Pod carries → zero local backends by construction → the baked
       #   `shared-pg-mesh-rw` host crosses the mesh to region A's shared-pg as
@@ -235,7 +235,7 @@ spec:
       # 0.2.28 (#6874 D2, Refs #5178 #5473 #5623): the region-B dr-promoter tells a
       #   CNPG LOCAL failover apart from a region kill. `shared-pg-mesh` is the
       #   primary-only alias (instanceRole=primary), so it went dark whenever
-      #   region A had no elected primary; hw307 (2026-09-07 06:02Z) lost one Pod
+      #   region A had no elected primary; a test Sovereign (2026-09-07 06:02Z) lost one Pod
       #   of three inside a healthy region and the single 120s hold cross-region-
       #   promoted THIS pair before CNPG's own failover finished (then demote /
       #   re-clone / switchback for a single-Pod outage). New `shared-pg-mesh-any`
@@ -247,7 +247,7 @@ spec:
       #   `host`/`uri` name the ClusterMesh-global `shared-pg-mesh-rw` write alias
       #   whenever THIS render publishes it (activeHotStandby OR the multi-region
       #   meshGlobalServices signal) instead of only after the late crossRegion
-      #   flip. hw307 (2026-09-07 07:26-07:55Z): after the dr-failback actor
+      #   flip. A test Sovereign (2026-09-07 07:26-07:55Z): after the dr-failback actor
       #   demoted region A, the region-local `shared-pg-rw` was a read-only
       #   standby and region-A consumers on that host logged `cannot execute ...
       #   in a read-only transaction` until a manual switchback. The alias follows
@@ -260,7 +260,7 @@ spec:
       #   a consistent streaming replica again (replica.enabled=true +
       #   ConsistentSystemID=True + walreceiver streaming), and the actor
       #   releases its own stale suspend latch (un-suspend + dr-auto-promote*
-      #   annotations dropped) when no promotion drives this HR. hw307
+      #   annotations dropped) when no promotion drives this HR. A test Sovereign
       #   (2026-09-07): after the switchback the stale marker re-froze region B's
       #   HR within a tick of every un-suspend and blocked the chart upgrade. A
       #   latch on a promoted HR is never touched. Script-only; substitutes
@@ -270,11 +270,11 @@ spec:
       #   consumers on :5432 (`namespaceSelector: {}`), as the primary side
       #   already does. After a #6149 promote the promoted Cluster is the
       #   writable primary behind `-mesh-rw`, yet its policy admitted only the DR
-      #   actors, its own instances and peer-region identities — hw307 region-B
+      #   actors, its own Pods and peer-region identities — a test Sovereign's region-B
       #   keycloak-0 5,168 restarts, `Policy denied DROPPED` on :5432, region-B
       #   SSO dead for every app. Singleton + primary byte-identical; substitutes
       #   unchanged. Lockstep 16a/16c/16d.
-      version: 0.2.48
+      version: 0.2.52
       sourceRef:
         kind: HelmRepository
         name: bp-postgres
@@ -299,14 +299,25 @@ spec:
   # over the cluster mesh, which the parent connects after the primary's kit
   # is Ready (phase1_watch.go everyRegionInstalled; the local pack does the
   # same), so the install waited on itself until it timed out, in both
-  # regions (pre-merge install on main, 3 December 2026). The two expressions
-  # take exactly those objects out of the wait; the region's own
+  # regions (pre-merge install on main, 3 December 2026). The first two
+  # expressions take exactly those objects out of the wait; the region's own
   # ExternalSecrets, the Cluster and every other object are still waited on.
   # External Secrets retries the push until the peer answers, and its state
   # stays on the PushSecret (Ready) and on the secondary's ExternalSecrets.
   # The side is the one topology.side below reads (anything but primary is
   # the replica side). Lockstep 16a/16c/16d; evaluated on the chart's render
   # by tests/e2e/bootstrap-kit/shared_pg_peer_wait_test.go.
+  #
+  # The third expression: nor does the wait wait on this release's own mirror.
+  # Once the Application API exists the chart renders the Application of
+  # values.bootstrapOwned, and the application-controller only copies THIS
+  # HelmRelease's Ready into it. During an upgrade the release is not Ready, so
+  # the Application is not either, and the upgrade waited on itself until it
+  # timed out (Application/shared-data/shared-pg status: 'InProgress'). The
+  # expression passes only the Application that names this HelmRelease; it says
+  # nothing the Cluster and the other objects do not say themselves, and those
+  # are still waited on. Lockstep 16a/16c/16d, each with its own name; evaluated
+  # by tests/e2e/bootstrap-kit/shared_pg_application_wait_test.go.
   healthCheckExprs:
     - apiVersion: external-secrets.io/v1alpha1
       kind: PushSecret
@@ -317,6 +328,11 @@ spec:
       kind: ExternalSecret
       current: >-
         '${SOVEREIGN_REGION_ROLE:-primary}' != 'primary'
+        || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
+    - apiVersion: apps.openova.io/v1
+      kind: Application
+      current: >-
+        (spec.bootstrap == true && spec.helmRelease.name == 'bp-postgres-shared' && spec.helmRelease.namespace == 'flux-system')
         || status.conditions.exists(c, c.type == 'Ready' && c.status == 'True')
   # ADR-0015 D8 + ADR-0027 R5 — the ONE per-region delta, delivered from Git,
   # as for shared-pg-b and shared-pg-c. shared-pg holds no Gitea database any
@@ -355,6 +371,8 @@ spec:
       valuesKey: values.yaml
       optional: true
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # ── SAFE-BY-DEFAULT master gate ─────────────────────────────────────
     # OFF → the chart renders ZERO resources → this HR installs an EMPTY
     # (but Ready) release. bp-gitea (slot 10) + bp-harbor (slot 19)
@@ -427,7 +445,7 @@ spec:
           name: bp-postgres-shared
       # -- Region-A automatic DR FAILBACK (#6149) ---------------------------
       # THE SYMMETRIC HALF of autoPromote, and not optional relative to it.
-      # On the hw293 G12 region-kill (2026-08-11, dep a0077ba47e3720e5) all four
+      # On a test Sovereign's G12 region-kill (2026-08-11, dep a0077ba47e3720e5) all four
       # DR pairs promoted and exactly ONE could come back: the census was 4
       # dr-promoters in region B against 1 dr-failback in region A
       # (bp-cnpg-pair's). shared-pg and its siblings were left DUAL-WRITABLE on
@@ -477,7 +495,7 @@ spec:
         # cluster instead. SOVEREIGN_PEER_CLUSTERMESH_NAMES is stamped by
         # catalyst-api (enableCNPGPairAfterFullMesh) with the peer region's mesh
         # name(s) at the post-mesh cnpg-pair flip, as a YAML flow-sequence e.g.
-        # [hw228-me-east-b]. Only consumed in active-hot-standby; DEFAULT [] →
+        # [<sovereign>-me-east-b]. Only consumed in active-hot-standby; DEFAULT [] →
         # singleton renders NO CiliumNetworkPolicy (byte-identical default).
         crossRegionPeerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:-[]}
     # SEC-231: where the role passwords are born. The regions hold one
@@ -531,7 +549,7 @@ spec:
           secretName: keycloak-database-secret
           namespaces: [keycloak]
           # #3878: keycloak runs INSIDE a vCluster — native DB-secret delivery.
-          # This is the durable form of the hw167 hand-fix the cycle-1
+          # This is the durable form of a test Sovereign's hand-fix the cycle-1
           # validation agent applied live (created keycloak-database-secret
           # natively in-vCluster, single toHost owner). #3876 dropped the
           # keycloak/* fromHost wildcard entirely (keycloak has no host SSO

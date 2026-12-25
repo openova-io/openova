@@ -52,7 +52,9 @@ jobs:
       - name: Set up kind
         uses: helm/kind-action@v1
         with:
-          cluster_name: keycloak-preflight
+          cluster_name: keycloak-preflight-${{ github.run_id }}
+          # A failed delete in the post step is not a job failure: the runner removes leftover kind clusters after the job.
+          ignore_failed_clean: true
           version: v0.25.0
           node_image: kindest/node:v1.30.6
 

@@ -26,11 +26,15 @@
  * disposition; a number, Not installed in this region, or not known with the
  * reason. Shown, never scored: no tile, tone or order reads them.
  *
+ * Secrets (CMP-154): per region, the three secrets signals, each a count with
+ * its limit ("over the limit" in the warning tone above it), not installed, or
+ * not known with the reason. Shown, never scored: no tile or order reads them.
+ *
  * Tiles: producers reporting (a filter: the others), intent-lock violations,
  * conformance failing.
  */
 import { colsOf, toggleTile } from './state'
-import { errorSentence, useClusters, type AccessAnswer, type AccessCount, type BreakGlassAnswer, type ClusterRow, type ProducerRow } from './api'
+import { errorSentence, useClusters, type AccessAnswer, type AccessCount, type BreakGlassAnswer, type ClusterRow, type ProducerRow, type SecretCount, type SecretsAnswer } from './api'
 import type { Hub } from './PostureLayout'
 import { DataTable } from './kit/DataTable'
 import { Tile, Tiles } from './kit/Tile'
@@ -94,6 +98,29 @@ function accessText(a: AccessCount = ACCESS_NOT_ANSWERED): string {
   if (a.state === 'counted' && a.count !== null) return String(a.count)
   if (a.state === 'not-installed') return 'Not installed in this region'
   return `Not known: ${a.reason || 'the API gives no reason'}.`
+}
+
+/** The secrets signals of a region, in their order, with their names. */
+const SECRETS_SIGNALS: Array<[keyof SecretsAnswer, string]> = [
+  ['unregistered', 'Secrets not in the exception register'],
+  ['reviewsOverdue', 'Register entries with an overdue review'],
+  ['staticOverAge', 'Static secrets older than their rotation period'],
+]
+
+/** The answer of an API that does not count the secrets signals (older than CMP-154). */
+const SECRETS_NOT_ANSWERED: SecretCount = { state: 'not-known', reason: 'This API does not answer the secrets signals' }
+
+/** A secrets signal: the count with its limit, not installed, or not known with the reason. */
+function SecretSignal({ of: a = SECRETS_NOT_ANSWERED }: { of?: SecretCount }) {
+  if (a.state === 'not-installed') return 'Not installed in this region'
+  if (a.state !== 'counted' || a.count === undefined || a.limit === undefined) return `Not known: ${a.reason || 'the API gives no reason'}.`
+  return (
+    <>
+      {`${a.count} (limit ${a.limit})`}
+      {a.over && <span className="text-[var(--color-warn,#b45309)]">, over the limit</span>}
+      {a.withoutPeriod !== undefined && `; ${a.withoutPeriod} with no stated rotation period`}
+    </>
+  )
 }
 
 /** What the break-glass uses count, and what they do not, in one sentence. */
@@ -225,6 +252,19 @@ export function ClustersTab({ hub }: { hub: Hub }) {
             {ACCESS_SIGNALS.map(([k, label]) => (
               <li key={k} data-testid={`posture-clusters-access-${k}`}>
                 {label}: {accessText(i.access?.[k])}
+              </li>
+            ))}
+          </ul>
+        </section>
+      ))}
+      <h2 className="mb-2 mt-4 text-sm font-semibold">Secrets</h2>
+      {items.map((i) => (
+        <section key={i.cluster} data-testid="posture-clusters-secrets" className="mb-3 text-xs">
+          <h3 className="font-medium">{i.cluster}</h3>
+          <ul>
+            {SECRETS_SIGNALS.map(([k, label]) => (
+              <li key={k} data-testid={`posture-clusters-secrets-${k}`}>
+                {label}: <SecretSignal of={i.secrets?.[k]} />
               </li>
             ))}
           </ul>

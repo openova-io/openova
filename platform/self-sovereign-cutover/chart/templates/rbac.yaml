@@ -93,10 +93,7 @@ rules:
    ───────────────────────────────────────────────────────────────
   */}}
   - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["get", "list", "watch"]
-  - apiGroups: [""]
-    resources: ["configmaps"]
+    resources: ["secrets", "configmaps"]
     verbs: ["get", "list", "watch"]
   - apiGroups: [""]
     resources: ["pods", "pods/log"]   # step 08 inspects pod status during the egress block window
@@ -150,11 +147,8 @@ rules:
    ───────────────────────────────────────────────────────────────
   */}}
   - apiGroups: [""]
-    resources: ["configmaps"]
-    verbs: ["update", "patch"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["update", "patch"]   # the registry-pivot DaemonSet patches dragonfly-harbor-ca
+    resources: ["configmaps", "secrets"]
+    verbs: ["update", "patch"]   # secrets: the registry-pivot DaemonSet patches dragonfly-harbor-ca
   - apiGroups: [""]
     resources: ["pods"]
     verbs: ["delete"]   # step 08 (#3647) force-deletes ONE openova-io-imaged Pod under deny-egress
@@ -162,10 +156,7 @@ rules:
     resources: ["secrets"]
     verbs: ["delete"]   # #4652 (Refs #4641): registry-pivot rollback (v1) deletes the dragonfly-namespace dragonfly-harbor-ca Secret it created for the dfdaemon registryMirror.cert trust anchor (best-effort, paired with the addr/cert revert)
   - apiGroups: ["apps"]
-    resources: ["deployments"]
-    verbs: ["update", "patch"]   # step 08 rolls Deployments under deny-egress
-  - apiGroups: ["apps"]
-    resources: ["daemonsets", "statefulsets"]
+    resources: ["deployments", "daemonsets", "statefulsets"]
     verbs: ["update", "patch"]   # step 08 (#3695) rolls EVERY external-registry workload under deny-egress to prove fresh-pullability — the restart patches catalyst.openova.io/restartedAt onto the workload's pod template; AND step 04 (#4639) patches the bp-dragonfly dfdaemon DaemonSet + seed-peer StatefulSet hostAliases (registry.<fqdn> -> cilium-gateway ClusterIP) + restartedAt for the Dragonfly upstream flip
   - apiGroups: ["helm.toolkit.fluxcd.io"]
     resources: ["helmreleases"]
@@ -196,23 +187,19 @@ metadata:
   name: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}
   labels:
     {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}
-subjects:
-  - kind: ServiceAccount
-    name: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}
-    namespace: {{ .Release.Namespace }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}}
+subjects: [{kind: ServiceAccount, name: {{ include "bp-self-sovereign-cutover.serviceAccountName" . }}, namespace: {{ .Release.Namespace }}}]
 {{- /*
 Step 03x (ownership-pivot, SOV-420) runs under its own ServiceAccount, whose
 token of audience openbao is also its OpenBao login. Its rights are the names
-core/cmd/sovereign-ops/internal/pivot reads and writes, and no more: the
-cutover's status ConfigMap (get, patch), the kit's variables and release
-ConfigMaps in flux-system, the bucket's key pair and the bootstrap cloud key in
-flux-system (get, two Secrets by name), the infrastructure facts in
-catalyst-infra, and the Gitea token, one Secret by name. It writes no Secret and
-no other object.
+sovereign-ops reads and writes, and no more: the cutover's status ConfigMap
+(get, patch), the kit's variables and release ConfigMaps in flux-system, the
+bucket's key pair (get), and the bootstrap cloud key and the seed Secret
+bootstrap-seed (get, update: the hand-over and each rotation write the own key
+there, package bringup; Flux renders object-storage from the seed, so a write of
+object-storage itself would be undone) in flux-system, the
+infrastructure facts in catalyst-infra, and the Gitea token, one Secret by
+name. It writes no other Secret and no other object.
 */}}
 {{- $pivot := .Values.ownershipPivot.serviceAccountName }}
 ---
@@ -233,14 +220,14 @@ imagePullSecrets:
   (dict "ns" "flux-system" "suffix" "kit" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "configmaps") "resourceNames" (list "sovereign-variables" "sovereign-release") "verbs" (list "get"))))
   (dict "ns" "flux-system" "suffix" "credentials" "rules" (list
-    (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.ownershipPivot.objectStorageSecretName $.Values.ownershipPivot.cloudCredentialsSecretName) "verbs" (list "get"))))
+    (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.ownershipPivot.objectStorageSecretName) "verbs" (list "get")) (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.ownershipPivot.cloudCredentialsSecretName "bootstrap-seed") "verbs" (list "get" "update"))))
   (dict "ns" "catalyst-infra" "suffix" "facts" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "configmaps") "resourceNames" (list "infrastructure-facts") "verbs" (list "get"))))
   (dict "ns" $.Values.gitRepositorySecretRef.patSourceNamespace "suffix" "gitea-token" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.gitRepositorySecretRef.patSourceSecretName) "verbs" (list "get"))))
   (dict "ns" "kube-system" "suffix" "parent-access" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "serviceaccounts") "resourceNames" (list "parent-bootstrap") "verbs" (list "get" "delete"))
-    (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list "parent-bootstrap-token") "verbs" (list "get" "delete")))) }}
+    (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list "parent-bootstrap-token") "verbs" (list "get" "delete")) (dict "apiGroups" (list "") "resources" (list "configmaps") "resourceNames" (list "cloud-controller-status") "verbs" (list "get")))) }}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -263,11 +250,13 @@ roleRef: {apiGroup: rbac.authorization.k8s.io, kind: Role, name: {{ $pivot }}-{{
 subjects: [{kind: ServiceAccount, name: {{ $pivot }}, namespace: {{ $.Release.Namespace }}}]
 {{- end }}
 {{- /*
-Step 07 (parent-release, SOV-435) runs under the same ServiceAccount. In this
-region it deletes the parent's access (the parent-bootstrap ServiceAccount and
-its token by name, above, and its ClusterRoleBinding by name, here) and lists
-the Secrets of every namespace for the custody proof's reverse inventory. In a
-peer region it acts with that region's own credential, not with these rights.
+Step 07 (parent-release, SOV-435) runs under the same ServiceAccount: it deletes
+the parent's access (ServiceAccount and token by name above, ClusterRoleBinding
+by name here), lists Secrets, Deployments, DaemonSets and Pods and gets
+cloud-controller-status (custody proof, bring-up wait), and lists the nodes (which
+control-plane node still uploads its etcd snapshots with the key that is
+replaced; a rotation does the same). In a peer region it acts
+with that region's own credential, not with these rights.
 */}}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -277,13 +266,10 @@ metadata:
   labels:
     {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
 rules:
-  - apiGroups: ["rbac.authorization.k8s.io"]
-    resources: ["clusterrolebindings"]
-    resourceNames: ["parent-bootstrap"]
-    verbs: ["get", "delete"]
-  - apiGroups: [""]
-    resources: ["secrets"]
-    verbs: ["list"]
+  - {apiGroups: ["rbac.authorization.k8s.io"], resources: ["clusterrolebindings"], resourceNames: ["parent-bootstrap"], verbs: ["get", "delete"]}
+  - {apiGroups: [""], resources: ["secrets", "pods"], verbs: ["list"]}
+  - {apiGroups: [""], resources: ["nodes"], verbs: ["list"]}
+  - {apiGroups: ["apps"], resources: ["deployments", "daemonsets"], verbs: ["list"]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

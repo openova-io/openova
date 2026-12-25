@@ -103,7 +103,7 @@ check "B5 the credential of a source is mounted from its OpenBao entry, key valu
 sel=$(q 'select(.kind == "Service" and .metadata.name == "x") | .spec.selector | to_entries | map(.key + "=" + .value) | join(",")' "$TMP/on.yaml")
 pods() { q "select(.kind == \"$1\") | (.spec.template.metadata.labels // .metadata.labels) | to_entries | map(.key + \"=\" + .value) | join(\",\")" "$TMP/on.yaml"; }
 selects() { local l; l=",$1,"; for kv in ${sel//,/ }; do [[ $l == *",$kv,"* ]] || return 1; done; }
-check "B5 the Service selects the query Pods" selects "$(pods Deployment | head -n 1)"
+check "B5 the Service selects the query Pods" selects "$(pods Deployment | sed -n 1p)"
 skips() { ! selects "$1"; }
 check "B5 the Service does not select the index Pods" skips "$(pods Deployment | tail -n 1)"
 check "B5 the Service does not select the function test" skips "$(pods Pod)"

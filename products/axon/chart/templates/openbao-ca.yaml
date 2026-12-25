@@ -1,0 +1,8 @@
+{{- /*
+The CA of OpenBao's listener in this namespace, for an https address: a mirror
+the reflector fills from openbao/openbao-listener-ca (SEC-330). The Deployment
+mounts it.
+*/ -}}
+{{- if hasPrefix "https://" (include "axon.openbaoAddress" .) }}
+{{- include "openova.openbao.listenerTrust" (dict "name" "axon-openbao-ca" "namespace" .Release.Namespace) }}
+{{- end }}

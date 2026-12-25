@@ -2,7 +2,7 @@ apiVersion: v2
 name: bp-fingate-sandbox
 description: The sandbox core-banking ledger of the open-banking server, with a fixed test data set, served over TLS inside the Organization's namespace.
 type: application
-version: 0.1.0
+version: 0.1.1
 appVersion: "0.1.0"
 annotations:
   # The ledger is OpenOva's own program (products/fingate/cmd/fingate-sandbox-ledger); there is no

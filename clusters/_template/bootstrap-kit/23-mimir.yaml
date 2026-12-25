@@ -73,7 +73,7 @@ spec:
   # Mimir — and grafana (slot 25, which dependsOn bp-mimir) — on the
   # vCluster seaweedfs HR reaching Ready, needlessly wedging the
   # LGTM+grafana chain in the SECONDARY region when seaweedfs is
-  # slow/not-Ready there (hw159 region-b 41/55). Decoupled, Mimir
+  # slow/not-Ready there. Decoupled, Mimir
   # converges on its bundled MinIO in BOTH regions. NOTE: a future overlay
   # that flips Mimir to SeaweedFS S3 MUST re-add this edge in
   # lockstep.
@@ -94,7 +94,7 @@ spec:
       # single-replica roll deadlock under cutover step-08 (#5022).
       # 1.0.11 (#6760): make-buckets Job -> post-install/post-upgrade Helm hook
       # so `helm upgrade` recreates the immutable Job instead of patch-failing.
-      version: 1.0.37
+      version: 1.0.39
       sourceRef:
         kind: HelmRepository
         name: bp-mimir
@@ -106,11 +106,16 @@ spec:
     createNamespace: true
     timeout: 15m
     disableWait: true
+    crds: CreateReplace
     remediation:
       retries: -1
   upgrade:
     timeout: 15m
     disableWait: true
+    # The kinds of the rollout operator ride in the chart's crds/; Helm skips
+    # crds/ on an upgrade unless this says CreateReplace. They are applied
+    # before the pre-upgrade gate waits for the operator.
+    crds: CreateReplace
     remediation:
       retries: 3
   # FND-204 (ADR-0035 O7, O8): the alert relay names its Sovereign and its

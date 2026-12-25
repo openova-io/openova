@@ -66,9 +66,9 @@ name: Chart tests (PR)
 # on essentially every open PR (41 carried the umbrella bump when this was
 # written) — so the umbrella suite no longer fires on a bump that cannot change a
 # render, while every template/values edit now does fire. The predicate lives in
-# that script rather than in a `run:` block so it can be mutation-tested; its
-# `--self-test` carries 8 git-fixture cases and every one of them is proven able
-# to go red.
+# the Go command tools/guards/cmd/chart-suites (the script is its caller) rather
+# than in a `run:` block so it can be mutation-tested; `--self-test` runs its
+# table tests (30 git-fixture cases), and every rule is proven able to go red.
 #
 # The single `*` mirrors blueprint-release.yaml (one Blueprint folder per dir).
 #
@@ -88,12 +88,96 @@ name: Chart tests (PR)
 # lets the umbrella in the same run publish a pin to a nonexistent artifact
 # (#6262). This workflow moves the sub-chart failure earlier; it does not change
 # the per-chart matrix.
+#
+# FILES A TEST READS OUTSIDE ITS CHART. A chart test may compare the chart with
+# a value held in Go source. products/catalyst/chart/tests/mail-relay-secret-file.sh
+# reads the relay Secret's name and mount directory from
+# core/controllers/pkg/mailsettings (through internal/signinmail). SOV-270
+# (#10835) moved those values there and changed no file of the catalyst chart,
+# so the matrix held only platform/self-sovereign-cutover, the catalyst suite
+# never ran on the pull request, and main went red. Now
+# tools/guards/cmd/chart-suites also selects every chart whose tests/*.sh
+# names a changed file that lies outside the chart directories, and the two Go
+# packages are in the filter so a pull request that changes only them starts
+# this workflow. Add the path here when a new test reads another such file.
+# A test that reads a file of ANOTHER chart (the crossplane-claims test reads
+# the WAF filter of the cilium chart) is selected when that file changes:
+# chart-suites reads the tests with the parser of tools/guards/cmd/trigger-reads
+# (tools/guards/internal/pathscan), and that guard holds the filter.
 
 on:
   pull_request:
     paths:
       - 'platform/*/chart/**'
       - 'products/*/chart/**'
+      - 'core/controllers/pkg/mailsettings/**'
+      - 'products/catalyst/bootstrap/api/internal/signinmail/**'
+      - '.github/workflows/blueprint-release.yaml'
+      - '.github/workflows/services-build.yaml'
+      - 'clusters/_template/**'
+      - 'core/cmd/sovereign-ops/internal/flip/flip.go'
+      - 'core/controllers/access/api/v1alpha1/types.go'
+      - 'core/controllers/access/internal/broker/internal.go'
+      - 'core/controllers/organization/internal/gitops/manifests.go'
+      - 'core/controllers/organization/internal/gitops/org_tenant.go'
+      - 'core/controllers/organization/internal/iacbootstrap/openbao_store.go'
+      - 'core/controllers/pkg/offer/offer.go'
+      - 'core/services/alert-relay/relay/relay.go'
+      - 'core/services/billing/handlers/tokenreview.go'
+      - 'core/services/rule-loader/loader/clients.go'
+      - 'core/services/shared/events/bridge_subscriber.go'
+      - 'core/services/shared/events/nats.go'
+      - 'docs/contracts/C3-event-subjects.yaml'
+      - 'docs/contracts/c5-kit-keys-settable.txt'
+      - 'docs/contracts/c5-kit-keys.txt'
+      - 'docs/contracts/c5-upstream-variables.schema.json'
+      - 'infra/providers/_shared/cloudinit-control-plane.tftpl'
+      - 'infra/providers/*/workspaces/cloud-values.yaml'
+      - 'infra/providers/*/day2/postgresinstance/outputs.tf'
+      - 'infra/providers/*/tests/multi_region.tftest.hcl'
+      - 'infra/providers/*/pack.yaml'
+      - 'infra/providers/*/tests/not-offered.tftest.hcl'
+      - 'infra/providers/_contract/not-offered.tftest.body.hcl'
+      - 'infra/providers/local/kit-exclude.txt'
+      - 'keys/**'
+      - 'platform/_capabilities/**'
+      - 'platform/postgres/blueprint.yaml'
+      - 'platform/virtual-machine/blueprint.yaml'
+      - 'platform/wordpress-tenant/image/Dockerfile'
+      - 'products/agenity/blueprint.yaml'
+      - 'products/axon/src/config.ts'
+      - 'products/axon/src/credential.ts'
+      - 'products/catalyst/bootstrap/api/cmd/api/main.go'
+      - 'products/catalyst/bootstrap/api/internal/accessintent/dispositions.go'
+      - 'products/catalyst/bootstrap/api/internal/crossregion/inputs.go'
+      - 'products/catalyst/bootstrap/api/internal/handler/clustermesh.go'
+      - 'products/catalyst/bootstrap/api/internal/handler/organization_gitops.go'
+      - 'products/catalyst/bootstrap/api/internal/intent/tokens.go'
+      - 'products/catalyst/bootstrap/api/internal/k8scache/kinds.go'
+      - 'products/catalyst/bootstrap/api/internal/machines/source/cloudaccount.go'
+      - 'products/catalyst/bootstrap/api/internal/modelkeys/modelkeys.go'
+      - 'products/catalyst/bootstrap/api/internal/providers/**'
+      - 'products/catalyst/bootstrap/api/internal/secretfile/secretfile.go'
+      - 'products/catalyst/bootstrap/api/internal/sitetunnel/testdata/two-region-pair.json'
+      - 'products/chargeback/README.md'
+      - 'products/chargeback/cmd/chargeback/database.go'
+      - 'products/ops-records/internal/judge/fixer.go'
+      - 'scripts/chart-tests-pr-matrix.sh'
+      - 'scripts/check-kube-access-rendered.sh'
+      - 'scripts/helm-dep.sh'
+      - 'scripts/netpol-render-inputs.json'
+      - 'scripts/secret-guard-baselines/secret-object-register.yaml'
+      - 'tests/fixtures/**'
+      - 'tests/hermetic/handover/fixtures/kit/kustomization.yaml'
+      - 'tools/chart-upgrade/**'
+      - 'tools/guards/cmd/agent-eval/coordinator.go'
+      - 'tools/guards/cmd/agent-eval/investigator.go'
+      - 'tools/guards/cmd/agent-eval/problem_manager.go'
+      - 'tools/guards/cmd/agent-eval/scribe.go'
+      - 'tools/guards/cmd/chart-suites/**'
+      - 'tools/guards/cmd/release-cut/**'
+      - 'tools/guards/internal/pathscan/**'
+      - 'tools/guards/go.mod'
   workflow_dispatch:
     inputs:
       blueprint:
@@ -123,6 +207,14 @@ jobs:
         uses: actions/checkout@v4
         with:
           fetch-depth: 0
+
+      # The selection is the Go command tools/guards/cmd/chart-suites; the
+      # script below builds it (go test for the self-test, go build for the run).
+      - name: Set up the Go of tools/guards (the chart suite selection)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
 
       # The matrix predicate self-tests BEFORE it is trusted. It is the thing
       # that decides whether this gate runs at all, so a silent regression in it
@@ -171,6 +263,21 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      # FND-143 (C1, C4): between two cuts main's image pins name images older than main's
+      # code; the newer pins wait on release/pending and the cut releases with them. The gate
+      # below is the loop the release runs, so the charts are tested with the pending pins
+      # (release-cut pending-pins writes them onto this tree; no release/pending: main's pins).
+      - name: Go for release-cut (pending image pins)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+      - name: Pending image pins (FND-143 C4)
+        run: |
+          set -euo pipefail
+          (cd tools/guards && go build -o "$RUNNER_TEMP/release-cut" ./cmd/release-cut)
+          "$RUNNER_TEMP/release-cut" pending-pins -repo "$GITHUB_WORKSPACE"
+
       # A chart test that runs tools/chart-upgrade (the upgrade patch Helm 3
       # builds, a Go module) reads the charts of earlier releases from the
       # history and needs the Go of that module. For such a chart only: the
@@ -199,7 +306,7 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: tools/chart-upgrade/go.mod
-          cache-dependency-path: tools/chart-upgrade/go.sum
+          cache: false
 
       # ──────────────────────────────────────────────────────────────
       # Toolchain pins — DERIVED from blueprint-release.yaml, not copied
@@ -252,7 +359,7 @@ jobs:
           # v4.44.3. Print what we actually got, so a future divergence is one
           # grep away in the log rather than a forensic exercise.
           echo "yq in PATH: $(yq --version)  (release pin: ${{ steps.pins.outputs.yq }})"
-          yq --version | grep -qF "${{ steps.pins.outputs.yq }}" || {
+          yq --version | grep -F "${{ steps.pins.outputs.yq }}" >/dev/null || {
             echo "::error title=yq pin not honoured::Installed yq does not report ${{ steps.pins.outputs.yq }}."
             exit 1
           }

@@ -1,0 +1,9 @@
+# Variables (vars.NAME in a workflow) a workflow receives on a push or dispatch run, one per
+# line: <workflow file> <NAME>. The values are in the machine's variables file, /etc/ownci/vars
+# (NAME=value lines, owned by root, written by nobody else); they are not secrets: a secret
+# goes through push-secrets.txt. There is no "*" line: a variable is named per workflow.
+# A pull-request run receives none of them. A workflow that names one refuses to start when the
+# variables file is missing or lacks the value (ownci vars, run-workflow.sh).
+#
+# The flight's fire body carries the public SSH key of the installation (release-flight.yaml).
+release-flight.yaml TRAIN_SSH_PUBLIC_KEY

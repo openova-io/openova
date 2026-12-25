@@ -99,7 +99,7 @@ type: application
 # Migration: rated_lines.service_period_start/end, cost_sources.
 # prepaid_amount, spend_stops. No chart template changed (the platform door
 # and its projected token are the suspension's).
-version: 0.1.98
+version: 0.1.101
 # appVersion is the default image tag (chargeback.image in _helpers.tpl);
 # build-chargeback.yaml derives the pushed tag from this field so the two
 # can never drift.
@@ -219,7 +219,15 @@ version: 0.1.98
 # chargeback-wallet), finds the Organizations the credited orders bought, and
 # asks one collection per open invoice, oldest first, through the wallet path.
 # Only when it runs in a cluster. No migration and no chart template changed.
-appVersion: 0.1.91
+# 0.1.92 (SEC-330): an https OpenBao address is dialled with the listener CA
+# read from OPENBAO_CA_FILE (default /etc/openbao-listener-ca/ca.crt) and
+# nothing else; the engine refuses to start when that file holds no
+# certificate. deployment.yaml mounts the ConfigMap openbao-listener-ca there.
+# 0.1.93: a committed offer of version 0 means that none was published yet.
+# The start then settles the default offer itself and publishes version 1,
+# instead of waiting for an import that only this service could have made.
+# No migration and no chart template changed.
+appVersion: 0.1.93
 # The document renderer (EPIC #6867) ships as an OPTIONAL sub-chart, gated on
 # `docrender.enabled` (default false), so a Sovereign that does not offer
 # invoice downloads runs no second workload. The repository is a `file://`

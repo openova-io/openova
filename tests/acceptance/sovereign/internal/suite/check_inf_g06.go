@@ -250,17 +250,17 @@ func infPatchRemove(ctx context.Context, cl *api.Client, o infPatchObject, name 
 	return infPatchCommitted(http.MethodDelete, o.path(name), a)
 }
 
-// converge waits until every region holds the window and the policy of the
-// name, held, or holds neither, at most infPatchApplied: Flux applies the
+// converge waits until every region holds each of the objects of the name,
+// held, or holds none of them, at most infPatchApplied: Flux applies the
 // region's folder of the fleet repository. A reading that fails is no
-// observation.
-func (c infPatchCheck) converge(ctx context.Context, regions []kube.Region, name string, held bool) error {
+// observation. INF-G05 and INF-G07 wait for their own objects with it.
+func (c infPatchCheck) converge(ctx context.Context, regions []kube.Region, name string, held bool, objects ...infPatchObject) error {
 	deadline := c.now().Add(infPatchApplied)
 	for {
 		var left []string
 		var last error
 		for _, region := range regions {
-			for _, o := range []infPatchObject{infPatchWindowObject, infPatchPolicyObject} {
+			for _, o := range objects {
 				out, err := c.kubectl(region, ctx, nil, "get", o.resource, name, "-n", infPatchNamespace, "--ignore-not-found", "-o", "name")
 				if err != nil {
 					last = err
@@ -536,7 +536,7 @@ func (c infPatchCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 			changes = append(changes, id)
 		}
 		ev["policy"], ev["changes"] = name, changes
-		return c.converge(ctx, []kube.Region{region}, name, true)
+		return c.converge(ctx, []kube.Region{region}, name, true, infPatchWindowObject, infPatchPolicyObject)
 	})
 	ok = ok && checkStep(rec, infPatchID, 3, "a requested run waits for its approval and a cancelled one ends Cancelled", func(ev Evidence) error {
 		a, err := c.request(ctx, cc.API, base, body, ev)
@@ -665,7 +665,7 @@ func (c infPatchCheck) cleanup(ctx context.Context, cc *CheckContext, name strin
 		}
 	}
 	if removed {
-		if err := c.converge(ctx, cc.Regions, name, false); err != nil {
+		if err := c.converge(ctx, cc.Regions, name, false, infPatchWindowObject, infPatchPolicyObject); err != nil {
 			failed = append(failed, err.Error())
 		}
 	}

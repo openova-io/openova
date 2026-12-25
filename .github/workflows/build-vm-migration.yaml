@@ -24,8 +24,9 @@ name: Build vm-migration
 # guest inside it (the hermetic test of internal/convert), and only then, on a
 # push to main, pushes the image it tested and signs it.
 #
-# The path filter keeps it off a pull request that does not touch the module,
-# so the jobs a pull request starts stay within the limit of
+# The path filter keeps it off a pull request that does not touch the module
+# or the local pack's document provider-values-vm-migration (a chart test of
+# cmd/controller reads it), so the jobs a pull request starts stay within the limit of
 # scripts/check-pr-jobs.py. Merge groups run the job test always; the image jobs
 # (the worker image takes most of an hour) run on pull requests and pushes only.
 #
@@ -35,6 +36,7 @@ on:
   pull_request:
     paths:
       - 'products/vm-migration/**'
+      - 'clusters/_template/providers/local/values/provider-values-vm-migration.yaml'
       - 'tools/guards/cmd/check-no-vendor-disk-library/**'
       - '.github/workflows/build-vm-migration.yaml'
   merge_group:
@@ -42,6 +44,7 @@ on:
     branches: [main]
     paths:
       - 'products/vm-migration/**'
+      - 'clusters/_template/providers/local/values/provider-values-vm-migration.yaml'
       - 'tools/guards/cmd/check-no-vendor-disk-library/**'
       - '.github/workflows/build-vm-migration.yaml'
 

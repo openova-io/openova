@@ -2,7 +2,6 @@ package suite
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"sort"
 	"strconv"
@@ -14,25 +13,28 @@ import (
 // Check CLD-G06, Crossplane upgrade leaves Workspaces and packages intact. It
 // asserts what one run can see.
 //
-// The adoption seam is the primary region's alone: the provisioner applies one
-// CloudAdoption per cloud resource of every region onto the primary region,
-// from the one OpenTofu state, and only the primary's control-plane user data
-// creates the Flux Kustomizations that install provider-opentofu and its
-// configuration (infra/providers/_shared/cloudinit-control-plane.tftpl, the
-// block `if sovereign_region_role == "primary"`). A follower region therefore
-// holds no claim and serves no Workspace kind. So, in the primary region (the
-// first of the run):
-//   - the region has at least one CloudAdoption claim;
-//   - every CloudAdoption claim is Synced=True and Ready=True;
-//   - every claim composes exactly one Workspace: one Workspace carries the
-//     label crossplane.io/composite with the value of the claim's
-//     spec.resourceRef.name. A claim without spec.resourceRef.name composes
-//     none;
-//   - that Workspace is Synced=True and Ready=True.
+// The read-only adoption is gone (SOV-450): no CloudAdoption claim, no
+// cluster-scoped Workspace and no ProviderConfig default exist any more. Every
+// Workspace is of the namespaced kind (workspaces.opentofu.m.upbound.io) and
+// keeps its state through the one ClusterProviderConfig cloud
+// (clusters/_template/infrastructure/base/provider-config-cloud.yaml; contract
+// C6, docs/contracts/c6-crossplane-conventions.md). The permanent canary
+// Workspace catalyst-infra/state-canary (state-canary.yaml beside it) exists on
+// every Sovereign from the first boot, so the check always has a Workspace to
+// measure. That layer, and provider-opentofu with it, is the primary region's
+// alone: the root of a secondary region deletes the Flux Kustomization
+// infrastructure-providers (clusters/_template/root/base-secondary and
+// multi-region-secondary). So, in the primary region (the first of the run):
+//   - ClusterProviderConfig cloud exists;
+//   - the canary Workspace catalyst-infra/state-canary exists, names
+//     ClusterProviderConfig cloud and is Synced=True and Ready=True;
+//   - every Workspace names ClusterProviderConfig cloud (none names the deleted
+//     ProviderConfig default). The other Workspaces (the base and the units)
+//     are counted and named as evidence; their readiness is not judged here.
 //
-// In every other region: no CloudAdoption claim exists (a region that does not
-// serve the kind holds none). A claim there would observe a second time what
-// the primary observes.
+// In every other region: no Workspace exists (a region that does not serve the
+// kind holds none). A Workspace there would act on the cloud a second time
+// beside the primary's.
 //
 // In the primary region the OpenTofu CLI configuration of the provider pod
 // (SOV-342: the key .tofurc of the ConfigMap crossplane-system/opentofu-cli-config,
@@ -70,15 +72,20 @@ var crossplaneCLIMethods = []string{"direct", "network_mirror", "filesystem_mirr
 
 // The kinds the check reads, by their full resource names.
 const (
-	crossplaneClaimResource     = "cloudadoptions.compose.openova.io"
-	crossplaneWorkspaceResource = "workspaces.opentofu.upbound.io"
+	crossplaneWorkspaceResource = "workspaces.opentofu.m.upbound.io"
+	crossplaneConfigResource    = "clusterproviderconfigs.opentofu.m.upbound.io"
 	crossplaneProviderResource  = "providers.pkg.crossplane.io"
 	crossplaneFunctionResource  = "functions.pkg.crossplane.io"
 )
 
-// crossplaneCompositeLabel is the label that Crossplane puts on every
-// resource it composes. Its value is the name of the composite resource.
-const crossplaneCompositeLabel = "crossplane.io/composite"
+// The one ClusterProviderConfig of every Workspace, and the canary Workspace
+// that names it on every Sovereign.
+const (
+	crossplaneConfigKind = "ClusterProviderConfig"
+	crossplaneConfigName = "cloud"
+	crossplaneCanaryNS   = "catalyst-infra"
+	crossplaneCanaryName = "state-canary"
+)
 
 type crossplaneCheck struct{}
 
@@ -90,33 +97,30 @@ func (crossplaneCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 	for i, region := range cc.Regions {
 		id := crossplaneID + "." + strconv.Itoa(i+1)
 		if i > 0 {
-			rec.Step(id, "follower region "+region.ID+" holds no CloudAdoption claim: the adoption seam is the primary region's", func(ev Evidence) error {
+			rec.Step(id, "follower region "+region.ID+" holds no Workspace: the Workspaces are the primary region's", func(ev Evidence) error {
 				crossplanePackages(ctx, region, ev)
-				claims, err := region.GetList(ctx, crossplaneClaimResource, "")
+				workspaces, err := region.GetList(ctx, crossplaneWorkspaceResource, "")
 				if err != nil && strings.Contains(err.Error(), notServed) {
-					ev["claims"], ev["claims_served"] = 0, false
+					ev["workspaces"], ev["workspaces_served"] = 0, false
 					return nil
 				}
 				if err != nil {
 					return err
 				}
-				names := make([]string, 0, len(claims))
-				for _, claim := range claims {
-					names = append(names, claim.Namespace()+"/"+claim.Name())
-				}
-				sort.Strings(names)
-				ev["claims"], ev["claim_names"] = len(claims), names
-				if len(claims) > 0 {
-					return fmt.Errorf("follower region %s holds %d CloudAdoption claims (%s): the adoption seam is the primary region's alone",
-						region.ID, len(claims), strings.Join(names, ", "))
+				names := crossplaneNames(workspaces)
+				ev["workspaces"], ev["workspace_names"] = len(workspaces), names
+				if len(workspaces) > 0 {
+					return fmt.Errorf("follower region %s holds %d Workspaces (%s): the Workspaces are the primary region's alone",
+						region.ID, len(workspaces), strings.Join(names, ", "))
 				}
 				return nil
 			})
 			continue
 		}
-		rec.Step(id, "every CloudAdoption claim is Synced and Ready and composes exactly one Synced and Ready Workspace in the primary region "+region.ID, func(ev Evidence) error {
+		rec.Step(id, "ClusterProviderConfig "+crossplaneConfigName+" exists, every Workspace names it, and the canary Workspace "+
+			crossplaneCanaryNS+"/"+crossplaneCanaryName+" is Synced and Ready in the primary region "+region.ID, func(ev Evidence) error {
 			crossplanePackages(ctx, region, ev)
-			claims, err := region.GetList(ctx, crossplaneClaimResource, "")
+			configs, err := region.GetList(ctx, crossplaneConfigResource, "")
 			if err != nil {
 				return err
 			}
@@ -124,46 +128,51 @@ func (crossplaneCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 			if err != nil {
 				return err
 			}
-			byComposite := map[string][]kube.Object{}
+			var bad []string
+			found := false
+			for _, c := range configs {
+				found = found || c.Name() == crossplaneConfigName
+			}
+			if !found {
+				bad = append(bad, crossplaneConfigKind+" "+crossplaneConfigName+" does not exist: no Workspace has its state back end")
+			}
+			want := crossplaneConfigKind + "/" + crossplaneConfigName
+			var canary kube.Object
 			for _, w := range workspaces {
-				if composite := w.Str("metadata", "labels", crossplaneCompositeLabel); composite != "" {
-					byComposite[composite] = append(byComposite[composite], w)
+				name := w.Namespace() + "/" + w.Name()
+				if ref := w.Str("spec", "providerConfigRef", "kind") + "/" + w.Str("spec", "providerConfigRef", "name"); ref != want {
+					bad = append(bad, "Workspace "+name+" names "+ref+", not "+want)
+				}
+				if w.Namespace() == crossplaneCanaryNS && w.Name() == crossplaneCanaryName {
+					canary = w
 				}
 			}
-			composed, bad := map[string]string{}, []string{}
-			for _, claim := range claims {
-				name := claim.Namespace() + "/" + claim.Name()
-				if why := crossplaneSyncedReady(claim); why != "" {
-					bad = append(bad, "claim "+name+" "+why)
-				}
-				composite := claim.Str("spec", "resourceRef", "name")
-				if composite == "" {
-					bad = append(bad, "claim "+name+" has no spec.resourceRef.name")
-					continue
-				}
-				own := byComposite[composite]
-				if len(own) != 1 {
-					bad = append(bad, fmt.Sprintf("claim %s composes %d Workspaces with %s=%s, want 1", name, len(own), crossplaneCompositeLabel, composite))
-					continue
-				}
-				composed[name] = own[0].Name()
-				if why := crossplaneSyncedReady(own[0]); why != "" {
-					bad = append(bad, "Workspace "+own[0].Name()+" of claim "+name+" "+why)
-				}
+			if canary == nil {
+				bad = append(bad, "the canary Workspace "+crossplaneCanaryNS+"/"+crossplaneCanaryName+" does not exist: nothing was measured")
+			} else if why := crossplaneSyncedReady(canary); why != "" {
+				bad = append(bad, "the canary Workspace "+crossplaneCanaryNS+"/"+crossplaneCanaryName+" "+why)
 			}
 			bad = append(bad, crossplaneCLIConfig(ctx, region, ev)...)
 			sort.Strings(bad)
-			ev["claims"], ev["workspaces"], ev["composed"], ev["not_ready"] = len(claims), len(workspaces), composed, bad
-			if len(claims) == 0 {
-				return errors.New("no CloudAdoption claim was found: nothing was measured")
-			}
+			ev["provider_config"], ev["canary"] = found, canary != nil
+			ev["workspaces"], ev["workspace_names"], ev["problems"] = len(workspaces), crossplaneNames(workspaces), bad
 			if len(bad) > 0 {
-				return fmt.Errorf("%d problems with the %d CloudAdoption claims: %s", len(bad), len(claims), strings.Join(bad, "; "))
+				return fmt.Errorf("%d problems with the %d Workspaces: %s", len(bad), len(workspaces), strings.Join(bad, "; "))
 			}
 			return nil
 		})
 	}
 	return nil
+}
+
+// crossplaneNames returns namespace/name of every object, sorted.
+func crossplaneNames(list []kube.Object) []string {
+	names := make([]string, 0, len(list))
+	for _, o := range list {
+		names = append(names, o.Namespace()+"/"+o.Name())
+	}
+	sort.Strings(names)
+	return names
 }
 
 // crossplaneSyncedReady returns "" when the object is Synced=True and

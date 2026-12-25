@@ -2,3 +2,7 @@
 # <workflow file> <job id> <the step's uses or name, the rest of the line>
 # run-workflow.sh writes a copy of the workflow without them into the run folder and runs that.
 cluster-template-drift.yaml drift-warn marocchino/sticky-pull-request-comment@v3
+# The step gives a new cut the release writer's key; the runner's cut is cut-release-candidate.yaml.
+# Without it a dispatch of the train that names no candidate_id is refused by release-cut before it
+# writes anything ("batch: refused: a cut needs all it publishes with"); a given candidate never runs it.
+release-train.yaml cut Flight: push access for a new rc/<id>

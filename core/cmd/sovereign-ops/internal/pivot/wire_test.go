@@ -17,6 +17,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudvalues"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
@@ -177,6 +178,16 @@ func TestBootKeysAreThePacks(t *testing.T) {
 		}
 		if keys, ok := want[pack]; ok && !reflect.DeepEqual(got, keys) {
 			t.Errorf("the pack %s writes %v into cloud-credentials, want %v", pack, got, keys)
+		}
+		// A pack that declares a bootstrap key lists its bring-up readers, each
+		// mapping exactly the credential fields of the bootstrap Secret, so the
+		// hand-over can wait for every reader before the revoke.
+		readers, found, err := bringup.Load(filepath.Dir(file))
+		if err != nil || found != (len(got) > 0) {
+			t.Errorf("the pack %s declares %d bootstrap fields and its bring-up readers are found=%v (%v)", pack, len(got), found, err)
+		}
+		if _, err := bringup.Consumers(nil, "flux-system", "cloud-credentials", got, readers); err != nil {
+			t.Errorf("the pack %s: %v", pack, err)
 		}
 		delete(want, pack)
 	}
@@ -339,7 +350,7 @@ func TestWire(t *testing.T) {
 	if _, _, err := d.peer(ctx, own, selfFix, "me-east-215-c"); err == nil || !strings.Contains(err.Error(), "openbao-me-east-215-c.openbao.svc.cluster.local:8200") {
 		t.Errorf("the peer login of another region: %v", err)
 	}
-	if r, ok := d.tofu.(execRunner); !ok || r.bin != "tofu" {
+	if r, ok := d.tofu.(execRunner); !ok || r.bin != "tofu" || r.baoCA != "" {
 		t.Errorf("tofu is %#v", d.tofu)
 	}
 	if r, ok := d.identity.(execRunner); !ok || r.bin != "provider-identity" {
@@ -375,8 +386,8 @@ func TestBaseStepsRunAgainWhenTheyNoLongerHold(t *testing.T) {
 	w.kv[baseSecretPath][cloudvalues.Key] = "changed"
 	step(false, "base-inputs: done before, but the store's secret inputs at "+baseSecretPath+" are not this run's; it runs again",
 		"base-inputs: wrote the secret inputs; cloud values in 2 regions: 0 written, 4 in place")
-	delete(w.peer, cloudvalues.ReaderPath("velero/velero-objectstorage-credentials"))
-	step(false, "base-inputs: done before, but region "+peerID+": "+cloudvalues.ReaderPath("velero/velero-objectstorage-credentials")+" lacks its cloud value; it runs again",
+	delete(w.peer, cloudvalues.ReaderPath("cluster-autoscaler/cloud-credential"))
+	step(false, "base-inputs: done before, but region "+peerID+": "+cloudvalues.ReaderPath("cluster-autoscaler/cloud-credential")+" lacks its cloud value; it runs again",
 		"base-inputs: the secret inputs were in place; cloud values in 2 regions: 1 written, 3 in place")
 	scope := gitwrite.RegionPlatform("t42.omani.works", []string{"root"}, []string{selfFix})
 	_, err := w.repo.Commit(ctx, gitwrite.Change{Scope: scope, Repo: repoFix, Summary: "test: delete the base Workspace",

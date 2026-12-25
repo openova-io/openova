@@ -1,0 +1,38 @@
+# The fields the values file of the first boot must carry
+# (written by the image form of cloudinit-control-plane.tftpl to the staging
+# folder, /var/lib/node-firstboot/values.json; the program places it at
+# /var/lib/catalyst/firstboot/values.json). A field the image's defaults file
+# provides (firstboot-image-defaults.txt) counts as present.
+#
+# Source: the values contract of the first-boot program, the rows marked
+# required (Req = yes), as the program's pull request 11223 states it at head
+# a7f8823bd2 (branch fix/the-first-boot-steps-as-a-go-program-the-image-carries,
+# reader core/cmd/sovereign-ops/internal/firstboot). Two rows are required
+# only on a condition and are not listed: registry_pull_password (when the
+# Sovereign consumes from the origin) and kubeconfig_region_key (when a
+# post-back channel is set).
+#
+# Read by infra/providers/_shared/tests/render.tf (the shared fixtures) and by
+# tools/guards/cmd/first-boot-size (the AWS layouts). One name per line.
+deployment_id
+catalyst_api_url
+kubeconfig_bearer_token
+sovereign_fqdn
+sovereign_fqdn_slug
+sovereign_region_key
+sovereign_region_role
+region_canonical_label
+primary_region_canonical_label
+provider
+provider_overlay_path
+org_name
+org_email
+parent_domains_yaml
+cluster_cidr
+service_cidr
+node_ip_cmd
+node_external_ip_cmd
+k3s_version
+k3s_server_token
+k3s_agent_token
+variables

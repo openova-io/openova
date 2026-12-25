@@ -29,7 +29,7 @@ func adminGet(t *testing.T, admin http.Handler, path string) (int, string) {
 func TestAdminEventsRouteReturnsTheRingEntry(t *testing.T) {
 	rg := newRig(t, http.StatusOK, "application/json", completion(usageWithCache))
 	rg.do("meter-simulation", "/v1/chat/completions", identityHeaders())
-	admin := NewAdmin(rg.handler, &SpoolPublisher{SpoolDir: t.TempDir()})
+	admin := NewAdmin(rg.handler, &SpoolPublisher{SpoolDir: t.TempDir()}, listed)
 	status, body := adminGet(t, admin, "/internal/events/req-0000001")
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, want 200", status)
@@ -78,7 +78,7 @@ func TestMetricsCountRequestsTokensAndEvents(t *testing.T) {
 	hdr := identityHeaders()
 	hdr.Del(HeaderPrincipal)
 	rg.do("meter-simulation", "/v1/chat/completions", hdr)
-	status, body := adminGet(t, NewAdmin(rg.handler, pub), "/metrics")
+	status, body := adminGet(t, NewAdmin(rg.handler, pub, listed), "/metrics")
 	if status != http.StatusOK {
 		t.Fatalf("status = %d, want 200", status)
 	}
@@ -104,7 +104,7 @@ func TestMetricsCountRequestsTokensAndEvents(t *testing.T) {
 func TestReadyzFollowsTheSpoolDirectory(t *testing.T) {
 	dir := t.TempDir()
 	rg := newRig(t, http.StatusOK, "application/json", completion(usageWithCache))
-	admin := NewAdmin(rg.handler, &SpoolPublisher{SpoolDir: dir})
+	admin := NewAdmin(rg.handler, &SpoolPublisher{SpoolDir: dir}, listed)
 	if status, _ := adminGet(t, admin, "/healthz"); status != http.StatusOK {
 		t.Fatalf("healthz = %d, want 200", status)
 	}
@@ -114,7 +114,7 @@ func TestReadyzFollowsTheSpoolDirectory(t *testing.T) {
 	if entries, _ := os.ReadDir(dir); len(entries) != 0 {
 		t.Fatalf("readyz left %d files in the spool directory", len(entries))
 	}
-	missing := NewAdmin(rg.handler, &SpoolPublisher{SpoolDir: filepath.Join(dir, "missing")})
+	missing := NewAdmin(rg.handler, &SpoolPublisher{SpoolDir: filepath.Join(dir, "missing")}, listed)
 	if status, _ := adminGet(t, missing, "/readyz"); status != http.StatusServiceUnavailable {
 		t.Fatalf("readyz without a spool directory = %d, want 503", status)
 	}
@@ -177,7 +177,7 @@ func TestNoRequestOrAnswerTextIsRecorded(t *testing.T) {
 	if strings.Count(logs.String(), `"msg":"request"`) != 2 || strings.Contains(logs.String(), words) {
 		t.Fatalf("log = %s, want two request lines without the text", logs.String())
 	}
-	admin := NewAdmin(h, pub)
+	admin := NewAdmin(h, pub, listed)
 	for _, id := range ids {
 		if status, body := adminGet(t, admin, "/internal/events/"+id); status != http.StatusOK || !strings.Contains(body, `"event":{`) || strings.Contains(body, words) {
 			t.Fatalf("ring entry of %s = %d %s, want one with its event and without the text", id, status, body)

@@ -21,17 +21,21 @@
 #       AUTH_ACCESSOR_OF(<mount>) as the accessor of that mount, enabled in
 #       the same tick (SEC-259); a payload without one is posted byte-identical;
 #   I7  no accessor for the login mount ⇒ the tick ends non-zero with
-#       "WARN: no accessor for kubernetes" and that payload is not posted.
+#       "WARN: no accessor for kubernetes" and that payload is not posted;
+#   I8  a probe of a public name is checked against the system roots, a probe
+#       of an in-cluster name against the listener CA, over real TLS: the op of
+#       a public name served with a certificate the listener CA did not sign is
+#       applied, and an op whose server the wrong authority signed waits.
 #
 set -euo pipefail
 
 CHART_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 TMP="$(mktemp -d)"
-cleanup() { if [ -n "${SRV_PID:-}" ]; then kill "$SRV_PID" 2>/dev/null || true; fi; rm -rf "$TMP"; }
+cleanup() { for p in ${SRV_PID:-} ${TLS_PIDS:-}; do kill "$p" 2>/dev/null || true; done; rm -rf "$TMP"; }
 trap cleanup EXIT
 cd "$CHART_DIR"
 if ! ls charts/*.tgz >/dev/null 2>&1; then helm dependency build >/dev/null; fi
-command -v wget >/dev/null || { echo "FAIL: wget required"; exit 1; }
+command -v curl >/dev/null || { echo "FAIL: curl required"; exit 1; }
 
 A="hw-me-east-215-a-rtz-prod"; B="hw-me-east-215-b-rtz-prod"
 python3 -c 'import json,sys; print(json.dumps({"peerTrust": {"selfRegion": sys.argv[1], "regions": json.dumps([{"cloudRegion": sys.argv[1]}, {"cloudRegion": sys.argv[2]}])}}))' "$A" "$B" > "$TMP/v.json"
@@ -110,19 +114,20 @@ python3 - "$TMP/render.yaml" "$TMP" "$B" "$BASE" <<'PYEOF'
 import os, sys, yaml
 render, tmp, peer, base = sys.argv[1:]
 cm = next(d for d in yaml.safe_load_all(open(render)) if d and d["kind"] == "ConfigMap" and d["metadata"]["name"] == "openbao-config-desired")
-url = f"http://openbao-{peer}.openbao.svc.cluster.local:8200"
+url = f"https://openbao-{peer}.openbao.svc.cluster.local:8202"
 for name, target in (("up", f"{base}/peer-up"), ("down", "http://127.0.0.1:1/peer-down")):
     d = os.path.join(tmp, "desired-" + name); os.makedirs(d)
     for k, v in cm["data"].items():
         open(os.path.join(d, k), "w").write(v.replace(url, target) if k == "manifest" else v)
 PYEOF
 printf 'sa-jwt' > "$TMP/sa"
+: > "$TMP/ca.crt"
 
-ctl()   { wget -qO- --header='Content-Type: application/json' --post-data "$1" "$BASE/ctl/reset" >/dev/null 2>&1 || true; }
-state() { wget -qO- "$BASE/ctl/state"; }
+ctl()   { curl -sf -H 'Content-Type: application/json' --data "$1" "$BASE/ctl/reset" >/dev/null 2>&1 || true; }
+state() { curl -sf "$BASE/ctl/state"; }
 run()   {  # $1 desired dir, $2 ticks → exit code of the last tick
   local rc=0
-  BAO_ADDR="$BASE" BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=openbao-config-admin INTERVAL_SECONDS=0 \
+  BAO_ADDR="$BASE" BAO_CACERT="$TMP/ca.crt" BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=openbao-config-admin INTERVAL_SECONDS=0 \
     CONFIG_DIR="$1" SA_TOKEN_FILE="$TMP/sa" HEARTBEAT_FILE="$TMP/hb" PAYLOAD_FILE="$TMP/payload.json" MAX_TICKS="$2" \
     sh files/openbao-config-reconcile.sh > "$TMP/run.log" 2>&1 || rc=$?
   return "$rc"
@@ -185,6 +190,8 @@ assert not probed & set(s["state"]) and not any(l[0] == "mount" for l in s["log"
 assert plain == set(s["state"]), sorted(plain - set(s["state"]))
 PYEOF
   then pass "I3 unreachable peer: its 8 ops wait, every other op applied"; else bad "I3 unreachable peer handling"; fi
+  if grep -q 'does not answer yet' "$TMP/run.log" && ! grep -q 'no public authority signed' "$TMP/run.log"; then pass "I3 the wait names an answer that does not come"
+  else bad "I3 the wait of an unreachable peer is not named"; fi
 fi
 
 # I4
@@ -227,6 +234,39 @@ elif grep -q -F 'WARN: no accessor for kubernetes' "$TMP/run.log" \
   && state | python3 -c 'import json,sys; assert "sys/policies/acl/accessor-test" not in json.load(sys.stdin)["state"]'; then
   pass "I7 no accessor: the tick ends non-zero with the warning and the payload is not posted"
 else bad "I7 missing accessor handling"; fi
+
+# I8: two authorities, "listener" (BAO_CACERT) and "public" (the system roots,
+# CURL_CA_BUNDLE), and one TLS server under a certificate of each. curl reaches
+# both by name through connect-to of its own configuration file.
+command -v openssl >/dev/null || { echo "FAIL: openssl required"; exit 1; }
+PUBLIC=bao-b.t1.sov.test; CLUSTER=openbao-b.openbao.svc.cluster.local
+TLS_PIDS=""; : > "$TMP/.curlrc"
+for ca in listener public; do
+  openssl req -x509 -newkey rsa:2048 -nodes -days 1 -subj "/CN=$ca" -keyout "$TMP/$ca-ca.key" -out "$TMP/$ca-ca.crt" 2>/dev/null
+  openssl req -newkey rsa:2048 -nodes -subj "/CN=$ca-leaf" -keyout "$TMP/$ca.key" -out "$TMP/$ca.csr" 2>/dev/null
+  printf 'subjectAltName=DNS:%s,DNS:rogue.t1.sov.test,DNS:%s,DNS:rogue.openbao.svc.cluster.local\n' "$PUBLIC" "$CLUSTER" > "$TMP/$ca.ext"
+  openssl x509 -req -in "$TMP/$ca.csr" -CA "$TMP/$ca-ca.crt" -CAkey "$TMP/$ca-ca.key" -CAcreateserial -days 1 -extfile "$TMP/$ca.ext" -out "$TMP/$ca.crt" 2>/dev/null
+  for port in $(seq 20443 20483); do
+    openssl s_server -quiet -www -accept "127.0.0.1:$port" -cert "$TMP/$ca.crt" -key "$TMP/$ca.key" > /dev/null 2>&1 &
+    pid=$!; sleep 0.3
+    if kill -0 "$pid" 2>/dev/null; then TLS_PIDS="$TLS_PIDS $pid"; printf -v "PORT_$ca" %s "$port"; break; fi
+  done
+done
+{ echo "connect-to = \"$PUBLIC:443:127.0.0.1:$PORT_public\""; echo "connect-to = \"rogue.t1.sov.test:443:127.0.0.1:$PORT_listener\""
+  echo "connect-to = \"$CLUSTER:8202:127.0.0.1:$PORT_listener\""; echo "connect-to = \"rogue.openbao.svc.cluster.local:8202:127.0.0.1:$PORT_public\""; } > "$TMP/.curlrc"
+mkdir -p "$TMP/desired-tls"
+{ echo "write sys/policies/acl/public https://$PUBLIC/v1/identity/oidc/.well-known/keys"
+  echo "write sys/policies/acl/cluster https://$CLUSTER:8202/v1/identity/oidc/.well-known/openid-configuration"
+  echo "write sys/policies/acl/rogue-public https://rogue.t1.sov.test/keys"
+  echo "write sys/policies/acl/rogue-cluster https://rogue.openbao.svc.cluster.local:8202/keys"; } > "$TMP/desired-tls/manifest"
+for p in public cluster rogue-public rogue-cluster; do echo '{"policy":""}' > "$TMP/desired-tls/sys.policies.acl.$p.json"; done
+cp "$TMP/listener-ca.crt" "$TMP/ca.crt"
+ctl '{}'
+if HOME="$TMP" CURL_CA_BUNDLE="$TMP/public-ca.crt" run "$TMP/desired-tls" 1; then bad "I8 a server the wrong authority signed must leave the tick pending"
+elif [ "$(grep -c 'does not answer yet' "$TMP/run.log")" = 1 ] && [ "$(grep -c 'rogue.t1.sov.test.* no public authority signed' "$TMP/run.log")" = 1 ] && got="$(state | grep -oE 'sys/policies/acl/[a-z-]+":' | sort -u | tr '\n' ' ')" \
+  && [ "$got" = 'sys/policies/acl/cluster": sys/policies/acl/public": ' ]; then
+  pass "I8 a public name is checked against the system roots, an in-cluster name against the listener CA, and neither against the other, and a certificate of no public authority is named as the cause"
+else bad "I8 applied: $(state | grep -oE 'sys/policies/acl/[a-z-]+' | sort -u | tr '\n' ' ')"; fi
 
 if [ "$FAIL" -ne 0 ]; then echo "FAIL: bp-openbao config reconciler"; exit 1; fi
 echo "PASS: bp-openbao openbao-config reconciler is idempotent"

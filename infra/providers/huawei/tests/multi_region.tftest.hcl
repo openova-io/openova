@@ -593,8 +593,8 @@ run "edge_pool_fractional_count_refused" {
 
 # NET-183 — the old entry is closed. The region (node) security group opens no
 # web port: the edge group is the only one that admits 443/80/8443/8080 from
-# 0/0, and the only any-source rules left on the region group are the name
-# server's port 53 (NET-185). A deleted rule has no address in the plan, so the
+# 0/0, and no any-source rule is left on the region group: the name servers'
+# port 53 moved to the edge group (NET-186). A deleted rule has no address in the plan, so the
 # module text is read: every secgroup rule bound to the region group, cut at
 # the end of its block. ICMP comes from the operator ranges and the mesh ranges
 # only; an operator range equal to a mesh range gets no second rule.
@@ -629,7 +629,8 @@ run "old_entry_closed" {
         worker_count       = 2
       }
     ]
-    admin_cidrs = ["198.51.100.0/28", "10.42.0.0/16"]
+    admin_cidrs   = ["198.51.100.0/28", "10.42.0.0/16"]
+    dns_edge_only = true
   }
 
   assert {
@@ -639,12 +640,18 @@ run "old_entry_closed" {
     ]) == 0
     error_message = "NET-183: no rule of the region security group may open a web port (443, 80, 8443 or 8080); the edge group is the only entry."
   }
+  # The only region group rules open to 0.0.0.0/0 are the two on port 53, and
+  # each is held behind the switch (for_each empty when dns_edge_only is true).
   assert {
     condition = jsonencode(sort([
       for b in split("\nresource \"huaweicloud_networking_secgroup_rule\" \"", file("${path.module}/main.tf")) : split("\"", b)[0]
       if strcontains(split("\n}\n", b)[0], "huaweicloud_networking_secgroup.region[") && length(regexall("remote_ip_prefix +=\\s*\"0\\.0\\.0\\.0/0\"", split("\n}\n", b)[0])) > 0
-    ])) == jsonencode(["ingress_dns_tcp", "ingress_dns_udp"])
-    error_message = "NET-183: the only region group rules open to 0.0.0.0/0 must be the name server's port 53 (ingress_dns_udp, ingress_dns_tcp)."
+    ])) == jsonencode(["ingress_dns_tcp", "ingress_dns_udp"]) && length([for l in split("\n", file("${path.module}/main.tf")) : l if l == "  for_each          = var.dns_edge_only ? {} : { for r in var.regions : r.code => r }"]) == 2
+    error_message = "NET-183, NET-186: only ingress_dns_udp and ingress_dns_tcp of the region group may be open to 0.0.0.0/0, and both must be empty when dns_edge_only is true."
+  }
+  assert {
+    condition     = length(huaweicloud_networking_secgroup_rule.ingress_dns_udp) == 0 && length(huaweicloud_networking_secgroup_rule.ingress_dns_tcp) == 0
+    error_message = "NET-186: with dns_edge_only true, port 53 is closed on the region security group (no ingress_dns_udp or ingress_dns_tcp rule)."
   }
   assert {
     condition     = jsonencode(sort(keys(huaweicloud_networking_secgroup_rule.ingress_icmp))) == jsonencode(["me-east-215-a|198.51.100.0/28", "me-east-215-b|198.51.100.0/28"]) && alltrue([for r in values(huaweicloud_networking_secgroup_rule.ingress_icmp) : r.protocol == "icmp" && r.direction == "ingress" && r.remote_ip_prefix == "198.51.100.0/28"])
@@ -1013,8 +1020,8 @@ run "pod_certificate_gates_from_k3s_1_35" {
   }
 
   assert {
-    condition     = strcontains(local.cp_cloud_init_by_region["me-east-215-a"], " --kube-apiserver-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kube-scheduler-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true --write-kubeconfig-mode=0600")
-    error_message = "AIP-201: on k3s 1.35 the control-plane cloud-init must start k3s with the five gate flags after k3s_extra_args."
+    condition     = strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "\n    G=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true\n    for i in 1 2 3 4 5; do\n") && strcontains(local.cp_cloud_init_by_region["me-east-215-a"], " --kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G --write-kubeconfig-mode=0600")
+    error_message = "AIP-201: on k3s 1.35 the control-plane cloud-init must start k3s with the five gate flags after k3s_extra_args (SOV-153: the gate string written once, as G, before the install loop)."
   }
 
   assert {
@@ -1058,13 +1065,13 @@ run "post_back_sends_parent_bootstrap_kubeconfig" {
   }
 
   assert {
-    condition     = length(regexall("(?s)config set-credentials default --token=.*/var/lib/catalyst/parent-bootstrap\\.kubeconfig > /tmp/kubeconfig-rewritten\\.yaml\n.*\n      rm -f /tmp/kubeconfig-rewritten\\.yaml\n.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", local.cp_cloud_init_by_region["me-east-215-a"])) == 1 && !strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "/etc/rancher/k3s/k3s.yaml > /tmp/")
-    error_message = "SOV-140: the primary region's post-back must read /var/lib/catalyst/parent-bootstrap.kubeconfig, between the step that writes it and the step that deletes it, delete its /tmp copy, and never read /etc/rancher/k3s/k3s.yaml."
+    condition     = length(regexall("(?s)config set-credentials default --token=.*\n *sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|[^\n]*\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n *LAST_CODE=\\$\\(curl -fsSk --retry 12 --retry-delay 30 --retry-all-errors [^\n]*--data-binary @/var/lib/catalyst/parent-bootstrap\\.kubeconfig [^\n]*\n.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", local.cp_cloud_init_by_region["me-east-215-a"])) == 1 && !strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "/etc/rancher/k3s/k3s.yaml > /tmp/") && !strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "/tmp/kubeconfig-rewritten")
+    error_message = "SOV-140: the primary region's post-back must read /var/lib/catalyst/parent-bootstrap.kubeconfig, between the step that writes it and the step that deletes it, and never read /etc/rancher/k3s/k3s.yaml (SOV-153: the address is rewritten in place and one curl retries 12 times, no /tmp copy)."
   }
 
   assert {
-    condition     = length(regexall("(?s)config set-credentials default --token=.*/var/lib/catalyst/parent-bootstrap\\.kubeconfig > /tmp/kubeconfig-secondary\\.yaml\n.*\n      rm -f /tmp/secondary-kubeconfig-body\\.json /tmp/kubeconfig-secondary\\.yaml\n.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", local.cp_cloud_init_by_region["me-east-215-b"])) == 1 && !strcontains(local.cp_cloud_init_by_region["me-east-215-b"], "/etc/rancher/k3s/k3s.yaml > /tmp/")
-    error_message = "SOV-140: the secondary region's post-back must read /var/lib/catalyst/parent-bootstrap.kubeconfig, between the step that writes it and the step that deletes it, delete its /tmp copy, and never read /etc/rancher/k3s/k3s.yaml."
+    condition     = length(regexall("(?s)config set-credentials default --token=.*\n      jq -n --arg r \"\\$\\{MY_REGION\\}\" --arg ip \"\\$\\{MY_NODE_IP\\}\" --rawfile kc /var/lib/catalyst/parent-bootstrap\\.kubeconfig [^\n]*,nodeInternalIp:\\$ip\\}' \\| curl -fsSk --retry 12 --retry-delay 30 --retry-all-errors --max-time 15 -w 'secondary kubeconfig PUT-back -> HTTP [^']*' -X POST [^\n]*/api/v1/sovereign/secondary-kubeconfig\"\n.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n", local.cp_cloud_init_by_region["me-east-215-b"])) == 1 && !strcontains(local.cp_cloud_init_by_region["me-east-215-b"], "/etc/rancher/k3s/k3s.yaml > /tmp/") && !strcontains(local.cp_cloud_init_by_region["me-east-215-b"], "/tmp/kubeconfig-secondary") && !strcontains(local.cp_cloud_init_by_region["me-east-215-b"], "/tmp/secondary-kubeconfig-body")
+    error_message = "SOV-140: the secondary region's post-back must read /var/lib/catalyst/parent-bootstrap.kubeconfig, between the step that writes it and the step that deletes it, and never read /etc/rancher/k3s/k3s.yaml (SOV-153: the Hetzner form, jq builds the body with nodeInternalIp, curl retries 12 times, no /tmp copy)."
   }
 }
 
@@ -1102,8 +1109,8 @@ run "post_back_sends_handover_peer_kubeconfig" {
   }
 
   assert {
-    condition     = length(regexall("(?s)\n    export KUBECONFIG=/etc/rancher/k3s/k3s\\.yaml N=handover-peer S=kube-system K=/var/lib/catalyst/handover-peer\\.kubeconfig\n.*exit 97; }\n.*sed -i \"s\\|server: https://127\\.0\\.0\\.1:6443\\|server: https://\\$\\{MY_EIP\\}:6443\\|\" /var/lib/catalyst/handover-peer\\.kubeconfig\n.*'peerKubeconfig':open\\('/var/lib/catalyst/handover-peer\\.kubeconfig'\\)\\.read\\(\\).*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n  - rm -f /var/lib/catalyst/handover-peer\\.kubeconfig\n", local.cp_cloud_init_by_region["me-east-215-b"])) == 1 && length(regexall("    type: kubernetes\\.io/service-account-token\n", local.cp_cloud_init_by_region["me-east-215-b"])) == 2
-    error_message = "SOV-141: the secondary region must create the handover-peer account and its token Secret, write /var/lib/catalyst/handover-peer.kubeconfig before the post-back, send it under peerKubeconfig with its server set to the region's address, and delete it after the post-back."
+    condition     = length(regexall("(?s)\n    export KUBECONFIG=/etc/rancher/k3s/k3s\\.yaml S=kube-system\n    for N in parent-bootstrap handover-peer; do K=/var/lib/catalyst/\\$N\\.kubeconfig T=\n.*\\{ sh /var/lib/catalyst/mark \\$N-FAILED \\|\\| touch /var/lib/catalyst/\\$N-FAILED; \\[ \\$N = handover-peer \\] && exit 97; exit 98; }\n    done\n.*sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{MY_EIP\\}:6443\\|\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig /var/lib/catalyst/handover-peer\\.kubeconfig\n.*--rawfile pk /var/lib/catalyst/handover-peer\\.kubeconfig '[^']*,peerKubeconfig:\\$pk,[^']*'.*\n  - rm -f /var/lib/catalyst/parent-bootstrap\\.kubeconfig\n  - rm -f /var/lib/catalyst/handover-peer\\.kubeconfig\n", local.cp_cloud_init_by_region["me-east-215-b"])) == 1 && length(regexall("    type: kubernetes\\.io/service-account-token\n", local.cp_cloud_init_by_region["me-east-215-b"])) == 1
+    error_message = "SOV-141: the secondary region must create the handover-peer account and its token Secret, write /var/lib/catalyst/handover-peer.kubeconfig before the post-back, send it under peerKubeconfig with its server set to the region's address, and delete it after the post-back (SOV-153: one loop writes both accounts, exit 97 only for handover-peer)."
   }
 
   assert {
@@ -1190,11 +1197,21 @@ run "peer_ports_closed" {
   }
 }
 
-# NET-185 — the Sovereign's name servers answer on public port 53: each
-# region's security group admits 53/UDP and 53/TCP from every source, the
-# path through the control-plane EIP's 1:1 NAT to dnsdist's host port 53.
-run "dns_port_53_open_to_every_source" {
+# NET-185, NET-186 — the Sovereign's name servers answer on public port 53 on
+# the edge pool only: each region's gateway balancer has a 53/UDP and a 53/TCP
+# listener, each with a pool and a monitor of its own on port 53, and each
+# region's edge group admits 53/UDP and 53/TCP from every source (the
+# balancer's members are edge nodes, dnsdist's host port 53). The region
+# group's rules on 53 are gone (run old_entry_closed reads the module text).
+run "dns_port_53_on_the_edge_balancer" {
   command = plan
+
+  override_resource {
+    target = huaweicloud_networking_secgroup.edge
+    values = {
+      id = "sg-edge-mock"
+    }
+  }
 
   variables {
     regions = [
@@ -1220,20 +1237,48 @@ run "dns_port_53_open_to_every_source" {
   }
 
   assert {
-    condition     = join(",", sort(keys(huaweicloud_networking_secgroup_rule.ingress_dns_udp))) == "me-east-215-a,me-east-215-b" && join(",", sort(keys(huaweicloud_networking_secgroup_rule.ingress_dns_tcp))) == "me-east-215-a,me-east-215-b"
-    error_message = "Port 53 must have one UDP and one TCP rule per region."
+    condition     = join(",", sort(keys(huaweicloud_networking_secgroup_rule.edge_ingress_dns_udp))) == "me-east-215-a,me-east-215-b" && join(",", sort(keys(huaweicloud_networking_secgroup_rule.edge_ingress_dns_tcp))) == "me-east-215-a,me-east-215-b"
+    error_message = "NET-186: port 53 must have one UDP and one TCP rule on the edge group of each region."
+  }
+  # The switch is off by default: the region group keeps 53 too, so an
+  # installed Sovereign's glue still answers while the edge path opens.
+  assert {
+    condition     = join(",", sort(keys(huaweicloud_networking_secgroup_rule.ingress_dns_udp))) == "me-east-215-a,me-east-215-b" && join(",", sort(keys(huaweicloud_networking_secgroup_rule.ingress_dns_tcp))) == "me-east-215-a,me-east-215-b" && alltrue([for r in concat(values(huaweicloud_networking_secgroup_rule.ingress_dns_udp), values(huaweicloud_networking_secgroup_rule.ingress_dns_tcp)) : r.port_range_min == 53 && r.port_range_max == 53 && r.remote_ip_prefix == "0.0.0.0/0"])
+    error_message = "NET-186: with dns_edge_only false (the default), the region group must keep its 53/UDP and 53/TCP rules in each region (both paths answer)."
   }
   assert {
-    condition     = alltrue([for r in values(huaweicloud_networking_secgroup_rule.ingress_dns_udp) : r.protocol == "udp" && r.port_range_min == 53 && r.port_range_max == 53 && r.remote_ip_prefix == "0.0.0.0/0" && r.direction == "ingress" && r.ethertype == "IPv4"])
-    error_message = "Every ingress_dns_udp rule must admit UDP 53 to 53, ingress IPv4, from 0.0.0.0/0."
+    condition     = alltrue([for r in values(huaweicloud_networking_secgroup_rule.edge_ingress_dns_udp) : r.protocol == "udp" && r.port_range_min == 53 && r.port_range_max == 53 && r.remote_ip_prefix == "0.0.0.0/0" && r.direction == "ingress" && r.ethertype == "IPv4" && r.security_group_id == "sg-edge-mock"])
+    error_message = "NET-186: every edge_ingress_dns_udp rule must admit UDP 53 to 53, ingress IPv4, from 0.0.0.0/0, on the edge group."
   }
   assert {
-    condition     = alltrue([for r in values(huaweicloud_networking_secgroup_rule.ingress_dns_tcp) : r.protocol == "tcp" && r.port_range_min == 53 && r.port_range_max == 53 && r.remote_ip_prefix == "0.0.0.0/0" && r.direction == "ingress" && r.ethertype == "IPv4"])
-    error_message = "Every ingress_dns_tcp rule must admit TCP 53 to 53, ingress IPv4, from 0.0.0.0/0."
+    condition     = alltrue([for r in values(huaweicloud_networking_secgroup_rule.edge_ingress_dns_tcp) : r.protocol == "tcp" && r.port_range_min == 53 && r.port_range_max == 53 && r.remote_ip_prefix == "0.0.0.0/0" && r.direction == "ingress" && r.ethertype == "IPv4" && r.security_group_id == "sg-edge-mock"])
+    error_message = "NET-186: every edge_ingress_dns_tcp rule must admit TCP 53 to 53, ingress IPv4, from 0.0.0.0/0, on the edge group."
   }
+  # The edge group of region k holds region k's rules (the mock gives every
+  # group one id, so the module line is held as written).
   assert {
-    condition     = alltrue([for k, r in huaweicloud_networking_secgroup_rule.ingress_dns_udp : r.security_group_id == huaweicloud_networking_secgroup.region[k].id && huaweicloud_networking_secgroup_rule.ingress_dns_tcp[k].security_group_id == huaweicloud_networking_secgroup.region[k].id])
-    error_message = "The port 53 rules of a region must sit on that region's security group."
+    condition     = length([for l in split("\n", file("${path.module}/main.tf")) : l if l == "  security_group_id = huaweicloud_networking_secgroup.edge[each.key].id"]) == 6
+    error_message = "NET-186: each of the six world-open edge rules (443, 8443, 8080, 80 and the two on port 53) must sit on its own region's edge group (security_group_id = huaweicloud_networking_secgroup.edge[each.key].id)."
+  }
+  # One 53/UDP and one 53/TCP listener on every region's gateway balancer, each
+  # on its own pool of the same protocol, probed on port 53.
+  assert {
+    condition = length(huaweicloud_elb_listener.dns_udp) == 2 && length(huaweicloud_elb_listener.dns_tcp) == 2 && length(huaweicloud_elb_pool.dns_udp) == 2 && length(huaweicloud_elb_pool.dns_tcp) == 2 && length(huaweicloud_elb_monitor.dns_udp) == 2 && length(huaweicloud_elb_monitor.dns_tcp) == 2 && alltrue([for i in [0, 1] :
+      huaweicloud_elb_listener.dns_udp[i].protocol == "UDP" && huaweicloud_elb_listener.dns_udp[i].protocol_port == 53 && huaweicloud_elb_listener.dns_tcp[i].protocol == "TCP" && huaweicloud_elb_listener.dns_tcp[i].protocol_port == 53
+      && huaweicloud_elb_pool.dns_udp[i].protocol == "UDP" && huaweicloud_elb_pool.dns_tcp[i].protocol == "TCP" && huaweicloud_elb_pool.dns_udp[i].lb_method == "ROUND_ROBIN" && huaweicloud_elb_pool.dns_tcp[i].lb_method == "ROUND_ROBIN"
+      && huaweicloud_elb_monitor.dns_udp[i].protocol == "UDP_CONNECT" && huaweicloud_elb_monitor.dns_udp[i].port == 53 && huaweicloud_elb_monitor.dns_tcp[i].protocol == "TCP" && huaweicloud_elb_monitor.dns_tcp[i].port == 53
+    ])
+    error_message = "NET-186: each region's gateway balancer must have a UDP and a TCP listener on 53, each on a pool of the same protocol (round robin) with a monitor on port 53 (UDP_CONNECT and TCP)."
+  }
+  # The cloud controller finds the pools by name: <prefix>-elb-pool-dns-udp/-tcp.
+  assert {
+    condition     = huaweicloud_elb_pool.dns_udp[0].name == "catalyst-t99-omani-works-deadbeef-elb-pool-dns-udp" && huaweicloud_elb_pool.dns_tcp[1].name == "catalyst-t99-omani-works-deadbeef-me-east-215-b-elb-pool-dns-tcp" && huaweicloud_elb_listener.dns_udp[1].name == "catalyst-t99-omani-works-deadbeef-me-east-215-b-elb-listener-dns-udp"
+    error_message = "NET-186: the name server pools and listeners must carry the gateway balancer's name prefix of their region and the suffix -elb-pool-dns-udp, -elb-pool-dns-tcp (the names the cloud controller looks up)."
+  }
+  # The edge group admits exactly the ports the name server monitors probe.
+  assert {
+    condition     = toset([for m in concat(huaweicloud_elb_monitor.dns_udp, huaweicloud_elb_monitor.dns_tcp) : m.port]) == toset([for r in concat(values(huaweicloud_networking_secgroup_rule.edge_ingress_dns_udp), values(huaweicloud_networking_secgroup_rule.edge_ingress_dns_tcp)) : r.port_range_min])
+    error_message = "NET-186: the edge group must admit the port the name server monitors probe (53)."
   }
   # The worker template rendered, not only its text: in each region the stub
   # listener goes off before the k3s agent is installed.
@@ -1481,8 +1526,7 @@ run "network_registry_seven_regions_refused" {
 # The Elastic IP addresses are the mock's (shorter than the 15 characters of
 # the longest IPv4 form); scripts/cloudinit-size-check.py measures with the
 # longest. On main before #7893 this render was about 35300 bytes in both
-# regions; with the Flux bootstrap document and the Cilium values packed it
-# fits.
+# regions; it fits plain since SOV-153, and no entry is packed.
 run "worst_case_user_data_fits_the_api_limit" {
   command = plan
 
@@ -1639,7 +1683,7 @@ run "worst_case_user_data_fits_the_api_limit" {
 
   assert {
     condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "SOVEREIGN_FQDN: ${var.sovereign_fqdn}\n") && strcontains(local.cp_flux_bootstrap_by_region["me-east-215-b"], "SOVEREIGN_REGION_ROLE: \"secondary\"\n")
-    error_message = "#7893: the packed Flux bootstrap document of each region must decode to that region's document."
+    error_message = "#7893, SOV-153: the Flux bootstrap document each region's render writes plain must be that region's document."
   }
 
   # SOV-132: this document has no origin per name and its origin host is not a
@@ -1710,7 +1754,7 @@ run "node_registry_file_follows_the_variables_document" {
   }
 
   assert {
-    condition     = strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "\n  - path: /etc/rancher/k3s/registries.yaml\n    permissions: '0600'\n    encoding: gz+b64\n    content: ${base64gzip(format("%s\n", local.registry_mirror_yaml_huawei))}\n") && strcontains(local.cp_cloud_init_by_region["me-east-215-a"], " --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=")
+    condition     = strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "\n  - path: /etc/rancher/k3s/registries.yaml\n    permissions: '0600'\n    content: |\n      ${indent(6, chomp(local.registry_mirror_yaml_huawei))}\n") && strcontains(local.cp_cloud_init_by_region["me-east-215-a"], " --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=")
     error_message = "SOV-132: the control plane must write the registry file and start k3s with --disable-default-registry-endpoint."
   }
 
@@ -1836,7 +1880,7 @@ run "catalog_is_the_verified_kit_artifact" {
   }
 
   assert {
-    condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify:\n    provider: cosign\n    secretRef:\n      name: release-signing-key\n") && !strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "GitRepository") && !strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "FIRE_CUTOVER_ON_HANDOVER")
+    condition     = strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify: {provider: cosign,secretRef: {name: release-signing-key}}\n") && !strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "GitRepository") && !strcontains(local.cp_flux_bootstrap_by_region["me-east-215-a"], "FIRE_CUTOVER_ON_HANDOVER")
     error_message = "SOV-510: the control plane's flux bootstrap must read the catalogue from the verified OCIRepository catalog at the tag of RELEASE_VERSION, with no Git source and no kit key FIRE_CUTOVER_ON_HANDOVER."
   }
 }
@@ -1884,8 +1928,25 @@ run "variables_kit_key_reaches_variables_env" {
   }
 
   assert {
-    condition     = var.variables["SOVEREIGN_CNPG_INSTANCES"] == "3" && strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "\n  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    encoding: gz+b64\n    content: ${base64gzip(join("", [for k in sort(keys(var.variables)) : "${k}=${var.variables[k]}\n"]))}\n")
-    error_message = "SOV-761: the kit key SOVEREIGN_CNPG_INSTANCES of variables must reach /var/lib/catalyst/variables.env of the control-plane cloud-init as the line SOVEREIGN_CNPG_INSTANCES=3."
+    condition     = var.variables["SOVEREIGN_CNPG_INSTANCES"] == "3" && strcontains(local.cp_cloud_init_by_region["me-east-215-a"], "\n  - path: /var/lib/catalyst/variables.env\n    permissions: '0600'\n    content: |\n${join("", [for k in sort(keys(var.variables)) : "      ${k}=${var.variables[k]}\n" if !contains(["SOVEREIGN_MODE", "HANDOVER_HOLD_SECONDS", "ORIGIN_REGISTRY_CA_B64", "REGISTRY_PULL_SECRET", "REGISTRY_PATH_PROVIDER_PACKS", "REGISTRY_PATH_XPKG", "REGISTRY_PATH_TOFU_PROVIDERS", "RELEASE_VERSION", "RELEASE_SYNC_SCHEDULE", "DNS_MODE", "DNS_UPSTREAM_API_URL", "MAIL_RELAY_HOST", "MAIL_RELAY_PORT", "MAIL_FROM", "MAIL_RELAY_SECRET", "K3S_UPGRADE_CONCURRENCY", "CLOUD_CREDENTIAL_ROTATION_SCHEDULE", "CLOUD_CREDENTIAL_ROTATION_NONCE", "KURED_START_TIME", "KURED_END_TIME", "KURED_TIME_ZONE"], k)])}\n  - path: /var/lib/catalyst/oci_fetch\n")
+    error_message = "SOV-761, SOV-153 (E3): the kit key SOVEREIGN_CNPG_INSTANCES of variables must reach /var/lib/catalyst/variables.env of the control-plane cloud-init as the line SOVEREIGN_CNPG_INSTANCES=3, beside every key whose value is not its contract default (HANDOVER_AUTO=false), and the 21 keys of this document equal to their default must not be written."
+  }
+}
+
+# ── CLD-202: a value that is the same on every Sovereign of the pack is read
+# from Git (clusters/_template/providers/huawei/variables), never written at
+# first boot. No control-plane render of any region (variables.env and the
+# ConfigMap sovereign-variables) carries one of the eight moved keys or the
+# three dead ones; the substitutes text is still there (CLOUD_STORAGE_DRIVER),
+# so the check reads a render that holds it.
+run "first_boot_has_no_pack_literals" {
+  command = plan
+
+  assert {
+    condition = length(local.cp_cloud_init_by_region) > 0 && alltrue([for c in values(local.cp_cloud_init_by_region) :
+      strcontains(c, "CLOUD_STORAGE_DRIVER: \"evs.csi.huaweicloud.com\"") && length(regexall("(?m)^\\s*(CILIUM_LB_IPAM_ENABLED|CILIUM_CLUSTERMESH_PROXY_ENABLED|POWERDNS_DNSDIST_HOSTPORT|CILIUM_GATEWAY_HOSTNETWORK_ENABLED|CONSOLE_GATEWAY_HTTPS_PORT|CONSOLE_GATEWAY_HTTP_PORT|SOVEREIGN_GATEWAY_HTTPS_PORT|SOVEREIGN_GATEWAY_HTTP_PORT|HUAWEI_HR_SUSPEND|HCLOUD_HR_SUSPEND|HUAWEI_VPC_ROUTES_ENABLED)\\s*[:=]", c)) == 0
+    ])
+    error_message = "CLD-202: a control-plane render of the Huawei pack writes a pack literal at first boot (a moved key belongs in clusters/_template/providers/huawei/variables/provider-variables.yaml; a dead key belongs nowhere)."
   }
 }
 
@@ -3054,6 +3115,14 @@ run "tier_b_two_regions_balancer_wiring" {
     values = { id = "pool-http" }
   }
   override_resource {
+    target = huaweicloud_elb_pool.dns_udp
+    values = { id = "pool-dns-udp" }
+  }
+  override_resource {
+    target = huaweicloud_elb_pool.dns_tcp
+    values = { id = "pool-dns-tcp" }
+  }
+  override_resource {
     target = huaweicloud_elb_pool.console_https
     values = { id = "pool-console-https" }
   }
@@ -3078,13 +3147,15 @@ run "tier_b_two_regions_balancer_wiring" {
   }
 
   assert {
-    condition     = length(distinct([huaweicloud_elb_loadbalancer.primary[1].id, huaweicloud_elb_loadbalancer.console[1].id, huaweicloud_elb_pool.https[1].id, huaweicloud_elb_pool.http[1].id, huaweicloud_elb_pool.console_https[1].id, huaweicloud_elb_pool.console_http[1].id, huaweicloud_vpc_eip.elb_primary[1].id, huaweicloud_vpc_eip.elb_console[1].id])) == 8
+    condition     = length(distinct([huaweicloud_elb_loadbalancer.primary[1].id, huaweicloud_elb_loadbalancer.console[1].id, huaweicloud_elb_pool.https[1].id, huaweicloud_elb_pool.http[1].id, huaweicloud_elb_pool.dns_udp[1].id, huaweicloud_elb_pool.dns_tcp[1].id, huaweicloud_elb_pool.console_https[1].id, huaweicloud_elb_pool.console_http[1].id, huaweicloud_vpc_eip.elb_primary[1].id, huaweicloud_vpc_eip.elb_console[1].id])) == 10
     error_message = "The test needs an id of its own for every balancer, pool and balancer address resource, or the comparisons below prove nothing."
   }
   assert {
     condition = alltrue([for i in [0, 1] :
       huaweicloud_elb_pool.https[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_pool.http[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_listener.https[i].default_pool_id == huaweicloud_elb_pool.https[i].id && huaweicloud_elb_listener.http[i].default_pool_id == huaweicloud_elb_pool.http[i].id && huaweicloud_elb_monitor.https[i].pool_id == huaweicloud_elb_pool.https[i].id && huaweicloud_elb_monitor.http[i].pool_id == huaweicloud_elb_pool.http[i].id
       && huaweicloud_elb_listener.https[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_listener.http[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id
+      && huaweicloud_elb_pool.dns_udp[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_pool.dns_tcp[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_listener.dns_udp[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id && huaweicloud_elb_listener.dns_tcp[i].loadbalancer_id == huaweicloud_elb_loadbalancer.primary[i].id
+      && huaweicloud_elb_listener.dns_udp[i].default_pool_id == huaweicloud_elb_pool.dns_udp[i].id && huaweicloud_elb_listener.dns_tcp[i].default_pool_id == huaweicloud_elb_pool.dns_tcp[i].id && huaweicloud_elb_monitor.dns_udp[i].pool_id == huaweicloud_elb_pool.dns_udp[i].id && huaweicloud_elb_monitor.dns_tcp[i].pool_id == huaweicloud_elb_pool.dns_tcp[i].id
       && huaweicloud_elb_pool.console_https[i].loadbalancer_id == huaweicloud_elb_loadbalancer.console[i].id && huaweicloud_elb_listener.console_https[i].default_pool_id == huaweicloud_elb_pool.console_https[i].id && huaweicloud_elb_monitor.console_https[i].pool_id == huaweicloud_elb_pool.console_https[i].id
       && huaweicloud_elb_pool.console_http[i].loadbalancer_id == huaweicloud_elb_loadbalancer.console[i].id && huaweicloud_elb_listener.console_http[i].default_pool_id == huaweicloud_elb_pool.console_http[i].id && huaweicloud_elb_monitor.console_http[i].pool_id == huaweicloud_elb_pool.console_http[i].id
       && huaweicloud_elb_loadbalancer.primary[i].ipv4_eip_id == huaweicloud_vpc_eip.elb_primary[i].id && huaweicloud_elb_loadbalancer.console[i].ipv4_eip_id == huaweicloud_vpc_eip.elb_console[i].id
@@ -3101,10 +3172,14 @@ run "tier_b_two_regions_balancer_wiring" {
         "  ipv4_eip_id       = huaweicloud_vpc_eip.elb_primary[count.index].id"                                  = 1
         "  ipv4_eip_id       = huaweicloud_vpc_eip.elb_console[count.index].id"                                  = 1
         "  availability_zone = [local.region_az[local.region_keys[count.index]]]"                                = 2
-        "  loadbalancer_id = huaweicloud_elb_loadbalancer.primary[count.index].id"                               = 4
+        "  loadbalancer_id = huaweicloud_elb_loadbalancer.primary[count.index].id"                               = 8
         "  loadbalancer_id = huaweicloud_elb_loadbalancer.console[count.index].id"                               = 4
         "  default_pool_id = huaweicloud_elb_pool.https[count.index].id"                                         = 1
         "  default_pool_id = huaweicloud_elb_pool.http[count.index].id"                                          = 1
+        "  default_pool_id = huaweicloud_elb_pool.dns_udp[count.index].id"                                       = 1
+        "  default_pool_id = huaweicloud_elb_pool.dns_tcp[count.index].id"                                       = 1
+        "  pool_id     = huaweicloud_elb_pool.dns_udp[count.index].id"                                           = 1
+        "  pool_id     = huaweicloud_elb_pool.dns_tcp[count.index].id"                                           = 1
         "  default_pool_id = huaweicloud_elb_pool.console_https[count.index].id"                                 = 1
         "  default_pool_id = huaweicloud_elb_pool.console_http[count.index].id"                                  = 1
         "  pool_id     = huaweicloud_elb_pool.https[count.index].id"                                             = 1

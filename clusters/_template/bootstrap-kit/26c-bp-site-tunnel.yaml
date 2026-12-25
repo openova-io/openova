@@ -1,0 +1,69 @@
+# bp-site-tunnel — bootstrap-kit slot 26c, the site tunnel (chart
+# platform/site-tunnel). It joins the gateway node of this region to the
+# gateway node of the paired region on the other cloud over one WireGuard
+# link, so the two regions reach each other's node and Pod ranges without a
+# public port on either side beyond the tunnel's own UDP socket.
+#
+# One provider: the parent writes neither variable, so the defaults below
+# hold (enabled false, an empty tunnel list) and the chart renders NOTHING.
+# The HelmRelease exists in every region; only a paired region renders the
+# DaemonSet. A paired region: the parent writes SITE_TUNNEL_ENABLED=true and
+# SITE_TUNNEL_JSON, a one-element JSON list (the tunnel of this region and
+# its peer), into the substitution of this kit.
+#
+# SITE_TUNNEL_JSON is the one shape with named fields that the parent writes
+# and the agent reads; the chart passes it into the agent's configuration
+# file unchanged, and a missing field fails the render by its name. The
+# chart runs a DaemonSet on the control-plane nodes with host networking
+# and the one capability NET_ADMIN, not privileged, with a read-only root
+# filesystem (the agent sets the WireGuard link and its routes on the node;
+# it only reads net.ipv4.ip_forward). The image runs by digest, the chart's
+# own pin (values.yaml, image.digest). The private key stays in
+# the node folder /var/lib/site-tunnel; no Secret holds it. No Service of
+# any type. It depends on bp-cilium only: the link and its routes sit on
+# the node beside the CNI. The tunnel sets no MTU of the mesh; the MTU of
+# Cilium comes from the parent (CILIUM_MTU). The chart comes through the
+# HelmRepository bp-flux of slot 03 (the same OCI registry).
+---
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  name: bp-site-tunnel
+  namespace: flux-system
+  labels:
+    catalyst.openova.io/slot: "26c"
+    catalyst.openova.io/ring: foundation
+spec:
+  interval: 15m
+  releaseName: site-tunnel
+  targetNamespace: kube-system
+  dependsOn:
+    - name: bp-cilium
+  chart:
+    spec:
+      chart: bp-site-tunnel
+      version: 0.1.1
+      sourceRef:
+        kind: HelmRepository
+        name: bp-flux
+        namespace: flux-system
+  # disableWait, as in 01-cilium: the agent's Pod is Ready only when the
+  # peer answers through the tunnel (readinessProbe /site-tunnel probe,
+  # exit 1 with no peer), and the parent writes the tunnel in passes, the
+  # first with no peer yet. A wait on Ready would hold the install and each
+  # upgrade for the whole timeout, and the slots after it, until the other
+  # region is up. The parent reads the probe's own status ConfigMap, never
+  # this release's wait, so not waiting loses no signal.
+  install:
+    timeout: 10m
+    disableWait: true
+    remediation:
+      retries: -1
+  upgrade:
+    timeout: 10m
+    disableWait: true
+    remediation:
+      retries: 3
+  values:
+    enabled: ${SITE_TUNNEL_ENABLED:=false}
+    tunnel: ${SITE_TUNNEL_JSON:=[]}

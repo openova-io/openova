@@ -7,7 +7,7 @@
 // by API call, through the controller's own single-cluster client — so only
 // the region the controller runs in ever had them. Region B had no source, no
 // Kustomization and no Org namespace, and everything an Organization installed
-// was invisible there (verified on hw307, 2026-11-08).
+// was invisible there (verified on a two-region Sovereign, 2026-11-08).
 //
 // Now the hook RENDERS those Flux objects once per region of the Sovereign
 // (pkg/regions, the one registry) and commits each region's copy to the
@@ -36,10 +36,11 @@
 // -------------
 // Per Inviolable Principle #3 and ADR-0015 D1 the controller writes only Git.
 // Teardown deletes the region files; each region's Flux prunes the Org's Flux
-// objects (and through them the Org's trees). The one API delete left is the
+// objects (and through them the Org's trees). The API deletes left are the
 // retirement of the objects the pre-ADR-0015 controller created in its own
 // region, so an Organization removed before its region adopted them does not
-// leak them.
+// leak them, and the Organization's own-domain Certificate. The Organization's
+// Keycloak HelmRelease is only read: the teardown waits for it to be gone.
 
 package controller
 
@@ -50,10 +51,13 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/organization/internal/gitops"
@@ -500,16 +504,22 @@ func (r *Reconciler) reconcilePerOrgFlux(ctx context.Context, org *orgapi.Organi
 // Absent-as-success throughout.
 //
 // The Organization's Keycloak release and own-domain Certificate are
-// prune-disabled (no Kustomization deletes them), so they are deleted here by
-// name FIRST, before the commit lets the Kustomizations go; any other error
-// returns, and the caller keeps the finalizer. A second pass after the Flux
-// objects are deleted removes a copy re-applied in between.
+// prune-disabled (no Kustomization deletes them). Both live in the
+// Organization's namespace, which the vcluster tree renders without that
+// guard, so the vcluster Kustomization (prune: true) deletes the namespace once
+// the region file is gone, and the namespace controller deletes both. The
+// Certificate is also deleted here by name, FIRST, before the commit lets the
+// Kustomizations go, and again after them for a copy re-applied in between;
+// any other error returns, and the caller keeps the finalizer. The Keycloak
+// release is NOT deleted here: Flux is the one writer of the Flux kinds
+// (ADR-0021 C6) and the controller's role grants only get, list and watch on
+// helmreleases. The teardown waits for it to be gone (awaitKeycloakReleaseGone).
 func (r *Reconciler) teardownPerOrgFlux(ctx context.Context, org *orgapi.Organization) error {
 	slug := org.Spec.Slug
 	if slug == "" {
 		return nil
 	}
-	if err := r.deleteOrgStatefulObjects(ctx, slug); err != nil {
+	if err := r.deleteOrgCertificate(ctx, slug); err != nil {
 		return err
 	}
 	if strings.TrimSpace(r.GiteaInClusterURL) == "" {
@@ -567,36 +577,113 @@ func (r *Reconciler) teardownPerOrgFlux(ctx context.Context, org *orgapi.Organiz
 			return fmt.Errorf("delete per-Org %s %s/%s: %w", target.gvk.Kind, ns, target.name, err)
 		}
 	}
-	if err := r.deleteOrgStatefulObjects(ctx, slug); err != nil {
+	if err := r.deleteOrgCertificate(ctx, slug); err != nil {
+		return err
+	}
+	if err := r.awaitKeycloakReleaseGone(ctx, org); err != nil {
 		return err
 	}
 	r.Log.Info("torn down per-Org Flux loop in every region", "organization", slug)
 	return nil
 }
 
-// deleteOrgStatefulObjects deletes, by name in the Organization's namespace,
-// the two objects its tree renders prune-disabled: the Keycloak HelmRelease
-// and the own-domain Certificate. Absent (or the kind not served) is success.
-func (r *Reconciler) deleteOrgStatefulObjects(ctx context.Context, slug string) error {
+// deleteOrgCertificate deletes, by name in the Organization's namespace, the
+// own-domain Certificate its tree renders prune-disabled. Absent (or the kind
+// not served) is success.
+func (r *Reconciler) deleteOrgCertificate(ctx context.Context, slug string) error {
 	if r.Client == nil {
 		return nil
 	}
-	for _, target := range []struct {
-		gvk  schema.GroupVersionKind
-		name string
-	}{
-		{helmReleaseGVK, gitops.OrgTenantKeycloakRelease},
-		{certificateGVK, gitops.OrgTenantCertificateName(slug)},
-	} {
-		obj := &unstructured.Unstructured{}
-		obj.SetGroupVersionKind(target.gvk)
-		obj.SetNamespace(slug)
-		obj.SetName(target.name)
-		if err := r.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) && !isNoKindMatch(err) {
-			return fmt.Errorf("delete the Organization's %s %s/%s: %w", target.gvk.Kind, slug, target.name, err)
-		}
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(certificateGVK)
+	obj.SetNamespace(slug)
+	obj.SetName(gitops.OrgTenantCertificateName(slug))
+	if err := r.Delete(ctx, obj); err != nil && !apierrors.IsNotFound(err) && !isNoKindMatch(err) {
+		return fmt.Errorf("delete the Organization's %s %s/%s: %w", certificateGVK.Kind, slug, obj.GetName(), err)
 	}
 	return nil
+}
+
+// keycloakReleaseFluxWait bounds how long an Organization's deletion waits for
+// its Keycloak HelmRelease to go. Holding the Organization longer deletes the
+// release no sooner, so past the bound the deletion goes on and the log names
+// the release it leaves to Flux and the namespace controller.
+var keycloakReleaseFluxWait = 15 * time.Minute
+
+// TeardownConditionType is the Organization's condition while its deletion
+// waits: for Flux (reason WaitingForFlux) or for the agent-space Deployment
+// (reason AgentSpaceWaitReason).
+const TeardownConditionType = "Deleting"
+
+// fluxPruneWait is the teardown's answer while the Keycloak release is still
+// there: the caller keeps every finalizer, writes the message into the
+// Organization's status and sets one timer, at deadline. The release's delete
+// wakes it before that through the HelmRelease watch.
+type fluxPruneWait struct {
+	msg      string
+	deadline time.Time
+}
+
+func (w *fluxPruneWait) Error() string { return w.msg }
+
+// awaitKeycloakReleaseGone returns nil once the Organization's Keycloak
+// HelmRelease is gone (or the kind is not served), and a *fluxPruneWait while
+// it is there, until keycloakReleaseFluxWait after the deletion began. It only
+// reads the release. The message holds the deadline, not the time waited, so
+// the status it is written to stays the same from one pass to the next.
+func (r *Reconciler) awaitKeycloakReleaseGone(ctx context.Context, org *orgapi.Organization) error {
+	if r.Client == nil {
+		return nil
+	}
+	slug := org.Spec.Slug
+	name := gitops.OrgTenantKeycloakRelease
+	obj := &unstructured.Unstructured{}
+	obj.SetGroupVersionKind(helmReleaseGVK)
+	err := r.Get(ctx, types.NamespacedName{Namespace: slug, Name: name}, obj)
+	if apierrors.IsNotFound(err) || isNoKindMatch(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("read the Organization's HelmRelease %s/%s: %w", slug, name, err)
+	}
+	began := time.Now()
+	if org.DeletionTimestamp != nil {
+		began = org.DeletionTimestamp.Time
+	}
+	deadline := began.Add(keycloakReleaseFluxWait).UTC()
+	if !time.Now().Before(deadline) {
+		r.Log.Info("the Organization's Keycloak HelmRelease outlived the wait; the deletion goes on and leaves it to Flux and the namespace controller",
+			"organization", slug, "helmrelease", slug+"/"+name, "deadline", deadline.Format(time.RFC3339))
+		return nil
+	}
+	return &fluxPruneWait{deadline: deadline, msg: fmt.Sprintf(
+		"waiting for Flux to remove HelmRelease %s/%s: the region files are gone, the vcluster Kustomization prunes namespace %s and the namespace controller deletes the release; the deletion goes on without it at %s",
+		slug, name, slug, deadline.Format(time.RFC3339))}
+}
+
+// noteTeardownWait writes the wait into the Organization's status as the
+// condition TeardownConditionType. Best effort: a failed write only logs.
+func (r *Reconciler) noteTeardownWait(ctx context.Context, org *orgapi.Organization, msg string) {
+	r.noteTeardown(ctx, org, "WaitingForFlux", msg)
+}
+
+// noteTeardown writes condition TeardownConditionType with reason and msg.
+// patchStatus skips the write when neither changed, so a message that is the
+// same on every pass is written once.
+func (r *Reconciler) noteTeardown(ctx context.Context, org *orgapi.Organization, reason, msg string) {
+	desired := org.Status
+	conds := make([]orgapi.Condition, 0, len(org.Status.Conditions)+1)
+	for _, c := range org.Status.Conditions {
+		if c.Type != TeardownConditionType {
+			conds = append(conds, c)
+		}
+	}
+	desired.Conditions = append(conds, orgapi.Condition{Type: TeardownConditionType, Status: "True",
+		Reason: reason, Message: msg, LastTransitionTime: metav1.NewTime(time.Now())})
+	if err := r.patchStatus(ctx, org, desired); err != nil {
+		r.Log.Info("could not write the teardown wait into the Organization's status",
+			"organization", org.Spec.Slug, "error", err.Error())
+	}
 }
 
 // isNoKindMatch tolerates a cluster (or fake client) without the Flux CRDs.

@@ -26,7 +26,7 @@ func renderOverage(t *testing.T, plan, mode, cpu, mem string) map[string][]byte 
 	t.Helper()
 	out, err := Render(Inputs{Slug: "acme", DisplayName: "Acme", Tier: "org", PlanSlug: plan,
 		SovereignFQDN: "x.example", HostCluster: "hz", VClusterChartVersion: "0.33.*",
-		OverageMode: mode, GrowCeilingCPU: cpu, GrowCeilingMemory: mem})
+		OverageMode: mode, GrowCeilingCPU: cpu, GrowCeilingMemory: mem, OpenBaoListenerStage: "tls"})
 	if err != nil {
 		t.Fatalf("Render(plan=%q mode=%q): %v", plan, mode, err)
 	}

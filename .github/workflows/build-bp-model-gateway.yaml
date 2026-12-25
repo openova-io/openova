@@ -67,7 +67,7 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
-          if ! printf '%s\n' "${BUILT_SHA}" | grep -qxE '[0-9a-f]{40}'; then
+          if ! printf '%s\n' "${BUILT_SHA}" | grep -xE '[0-9a-f]{40}' >/dev/null; then
             echo "::error::the commit must be a full SHA of 40 lowercase hex digits, not '${BUILT_SHA}'"
             exit 1
           fi
@@ -81,7 +81,7 @@ jobs:
             exit 1
           fi
           digest="$(printf '%s\n' "${manifest}" | jq -r '.digest' || true)"
-          if ! printf '%s\n' "${digest}" | grep -qxE 'sha256:[0-9a-f]{64}'; then
+          if ! printf '%s\n' "${digest}" | grep -xE 'sha256:[0-9a-f]{64}' >/dev/null; then
             echo "::error::${IMAGE}:${tag} has no digest on the registry (got '${digest}')"
             exit 1
           fi

@@ -8,8 +8,9 @@ name: Build machine-runner
 # is not the one in products/machine-runner/tools.lock.yaml, turns the pull
 # request red. On main it also pushes the image as
 # ghcr.io/openova-io/openova/machine-runner:<short SHA> and signs and attests it
-# through the shared action. CI writes the tag; no file in the repository pins
-# it yet.
+# through the shared action, then moves the one pin of the image, runner.image
+# in the slot clusters/_template/bootstrap-kit/64-bp-machine-operations.yaml, to
+# that tag and digest through .github/actions/deploy-bump.
 
 on:
   push:
@@ -116,7 +117,7 @@ jobs:
           out="$(docker run --rm "$REF" --task=inventory)" || code=$?
           printf '%s\n' "$out"
           test "$code" = 1
-          printf '%s\n' "$out" | grep -q -F '"outcome":"Refused","message":"invalid-arguments: '
+          printf '%s\n' "$out" | grep -F '"outcome":"Refused","message":"invalid-arguments: ' >/dev/null
           job=(--read-only --mount 'type=tmpfs,destination=/run/machine-runner,tmpfs-mode=0777')
           docker run --rm "${job[@]}" --entrypoint /bin/sh "$REF" -c \
             'ansible --version && ansible-runner --version && trivy --version && oscap --version && mktemp -d /tmp/oscap.XXXXXX'
@@ -132,8 +133,8 @@ jobs:
             --evidence-prefix=smoke/node-1/run-1/)" || code=$?
           printf '%s\n' "$out"
           test "$code" = 1
-          printf '%s\n' "$out" | grep -q -F '"message":"evidence-upload-failed: sbom.cdx.json: '
-          printf '%s\n' "$out" | grep -q -F '"completed":true'
+          printf '%s\n' "$out" | grep -F '"message":"evidence-upload-failed: sbom.cdx.json: ' >/dev/null
+          printf '%s\n' "$out" | grep -F '"completed":true' >/dev/null
 
       # Sign the image and attest its bill of materials through the shared
       # action, before its tag is pinned. A composite action cannot read a
@@ -147,3 +148,30 @@ jobs:
           digest: ${{ steps.build.outputs.digest }}
           release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
           release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+
+      # The slot of bp-machine-operations names the runner image by its tag and
+      # digest (INF-160); the pin moves with every image this job pushes. It is
+      # a pin of the kit, so the deploy-bump action writes it to main at once,
+      # signed by the release writer, and tools/guards/cmd/published-pins fails
+      # a build that pushes this image without these two steps.
+      - name: Pin the image in the slot of bp-machine-operations
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          SHA_SHORT: ${{ steps.vars.outputs.sha_short }}
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          test -n "$DIGEST"
+          f=clusters/_template/bootstrap-kit/64-bp-machine-operations.yaml
+          test "$(grep -c '^      image: ghcr\.io/openova-io/openova/machine-runner:[0-9a-f]\{7,40\}@sha256:[0-9a-f]\{64\}$' "$f")" = 1
+          sed -i "s/^      image: ghcr\.io\/openova-io\/openova\/machine-runner:[0-9a-f]\{7,40\}@sha256:[0-9a-f]\{64\}\$/      image: ghcr.io\/openova-io\/openova\/machine-runner:${SHA_SHORT}@${DIGEST}/" "$f"
+          grep -x "      image: ghcr.io/openova-io/openova/machine-runner:${SHA_SHORT}@${DIGEST}" "$f"
+
+      - name: Push the pin
+        id: deploy_commit
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/deploy-bump
+        with:
+          paths: clusters/_template/bootstrap-kit/64-bp-machine-operations.yaml
+          commit-message: "deploy: pin machine-runner ${{ steps.vars.outputs.sha_short }} in the slot of bp-machine-operations (Refs INF-160)"
+          release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}

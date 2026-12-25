@@ -2,10 +2,53 @@ package main
 
 import (
 	"context"
+	"crypto/rsa"
+	"log/slog"
 	"os"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 )
+
+// newRecordsMove serves both ends of the move of the released children to a
+// replacement parent (internal/lifecycle/records_move.go): the old parent
+// signs with its hand-over signer; the replacement parent verifies with the
+// public key it was born with, its parent's, read from the file the
+// hand-over reads (handler/auth_handover.go), and knows its own FQDN as the
+// record import does.
+func newRecordsMove(log *slog.Logger, h *handler.Handler) *lifecycle.RecordsMove {
+	return &lifecycle.RecordsMove{
+		Store: handler.Custody(h),
+		Log:   log,
+		Sign: func(c jwt.Claims) (string, error) {
+			s := h.GetHandoverSigner()
+			if s == nil {
+				return "", lifecycle.ErrNoSigner
+			}
+			return s.SignCustomClaims(c)
+		},
+		OwnFQDN: func() string {
+			if v := strings.TrimSpace(os.Getenv("CATALYST_OTECH_FQDN")); v != "" {
+				return v
+			}
+			return os.Getenv("SOVEREIGN_FQDN")
+		},
+		ParentKey: func() (*rsa.PublicKey, error) {
+			path := os.Getenv("CATALYST_HANDOVER_JWT_PUBLIC_PATH")
+			if path == "" {
+				path = os.Getenv("CATALYST_HANDOVER_JWT_PUBLIC_KEY_PATH")
+			}
+			if path == "" {
+				path = handler.DefaultHandoverJWTPublicKeyPath
+			}
+			return lifecycle.ParentKeyAt(path)
+		},
+	}
+}
 
 func registerPublicInternal(r chi.Router, d routeDeps) {
 	h := d.h
@@ -22,6 +65,14 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// instead done by FQDN match against CATALYST_OTECH_FQDN env — a
 	// record claiming a different FQDN is rejected.
 	r.Post("/api/v1/internal/deployments/import", h.HandleDeploymentImport)
+
+	// The replacement parent takes the tombstones of the old parent's
+	// released children (internal/lifecycle/records_move.go): outside the
+	// session, as the import above, and only in mothership mode. The bundle
+	// must carry the signature of the key this Sovereign was born with, its
+	// parent's; a record that is not a tombstone, or names this Sovereign,
+	// refuses the whole bundle.
+	r.With(d.self.MothershipOnly).Post(lifecycle.ImportReleasedPath, newRecordsMove(d.log, h).Import)
 
 	// /api/v1/internal/jobs/import — Sovereign-side receiver for the
 	// mother's handover jobs snapshot (Refs #3263 #3277). The chroot's

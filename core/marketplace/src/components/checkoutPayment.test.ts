@@ -1,0 +1,351 @@
+// checkoutPayment.test.ts — the checkout page offers exactly the payment the
+// platform takes, mounted in jsdom against a stand-in billing API.
+//
+// Billing settles an order from credit only — the customer's balance plus the
+// voucher entered with the order — and refuses a shortfall with
+// `402 {"error":"insufficient-credit","missing_micro":n}`
+// (core/services/billing/handlers/handlers.go). There is no card path. The page
+// used to show Apple Pay / Mastercard / Visa tiles and a Stripe redirect line
+// whenever credit fell short, let the customer press Purchase into the 402, and
+// then print the raw `402: {...}` answer.
+//
+// The preview answers are billing's own shape (handlers/vouchers.go,
+// VoucherPreview: whole OMR in credit_omr, no baisa field).
+//
+// Each case below is paired: a shortfall (no card offer, the missing amount in
+// words, Purchase disabled) against a covered order (Purchase enabled), and a
+// credit figure the page could not read (Purchase stays enabled — billing, not
+// a guessed zero, decides).
+
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
+import { flushSync, mount, unmount } from 'svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import CheckoutStep from './CheckoutStep.svelte';
+
+// The sentence a shortfall reads as, written out here so the copy the customer
+// sees is pinned by the test, not re-derived from the code under test.
+const neededSentence = (omr: string) =>
+  `Your credit does not cover this order. A voucher for the missing OMR ${omr} is needed: enter its code in the voucher field above.`;
+
+const OFFER = JSON.parse(readFileSync(join(__dirname, '..', '..', 'fixtures', 'public-packages.json'), 'utf8'));
+const TOTAL = 4_490; // baisa: the quoted monthly total of the order below
+
+const CART = {
+  plan: 'm',
+  planName: 'M',
+  packageSku: 'plan.m',
+  apps: ['1'],
+  addons: [],
+  orgName: 'Demo Co',
+  subdomain: 'demo-co',
+  email: 'demo@example.com',
+  tld: 'omani.homes',
+};
+
+type Answer = { status: number; body: unknown };
+const ok = (body: unknown): Answer => ({ status: 200, body });
+
+// The answers of one test, by request path; a path without one is a 404.
+let balance: Answer;
+let preview: Answer;
+let checkout: Answer;
+let calls: string[];
+let bodies: Record<string, any>; // the last JSON body sent to each path
+
+function quoteFor(init?: RequestInit) {
+  const req = JSON.parse(String(init?.body ?? '{}'));
+  return {
+    currency: 'OMR',
+    price_source: 'offer',
+    plan_id: req.plan_id,
+    package_sku: req.package_sku,
+    plan_amount_baisa: TOTAL,
+    topology: 'single-region',
+    topology_amount_baisa: 0,
+    lines: [],
+    amount_baisa: TOTAL,
+    amount_omr: TOTAL / 1000,
+  };
+}
+
+function answerFor(path: string, init?: RequestInit): Answer {
+  const method = (init?.method ?? 'GET').toUpperCase();
+  if (path === '/api/auth/me') return ok({ user: { id: 'user-1', email: 'demo@example.com', name: 'Demo User' } });
+  if (path === '/api/billing/offer') return ok(OFFER);
+  if (path === '/api/billing/quote') return ok(quoteFor(init));
+  if (path === '/api/billing/balance') return balance;
+  if (path === '/api/billing/vouchers/redeem-preview') return preview;
+  if (path.startsWith('/api/tenant/check-slug/')) return ok({ available: true });
+  if (path === '/api/tenant/orgs' && method === 'POST') {
+    return { status: 201, body: { id: 'tenant-1', slug: 'demo-co', name: 'Demo Co', status: 'active' } };
+  }
+  if (path === '/api/tenant/orgs') return ok([]);
+  if (path === '/api/billing/checkout') return checkout;
+  return { status: 404, body: { error: 'not found' } };
+}
+
+async function settle() {
+  for (let round = 0; round < 4; round++) {
+    for (let i = 0; i < 30; i++) await Promise.resolve();
+    flushSync();
+  }
+}
+
+const text = () => document.body.textContent ?? '';
+const purchaseButton = () =>
+  Array.from(document.querySelectorAll('button')).find((b) =>
+    /Purchase ·|Launch my Organization/.test(b.textContent ?? ''),
+  ) as HTMLButtonElement | undefined;
+const COVERED = '✓ Credit covers this order — no card charge needed.'; // read by the gate, FND-G23 row 85
+const voucherField = () => document.querySelector('input[placeholder="e.g. OPENOVA-DEV-2026"]') as HTMLInputElement;
+async function typeCode(code: string) {
+  voucherField().value = code;
+  voucherField().dispatchEvent(new Event('input', { bubbles: true }));
+  await settle();
+}
+const tooSmall = (adds: string, missing: string, needed: string) =>
+  `This voucher adds OMR ${adds}, but OMR ${missing} is still missing. An order takes one voucher: enter the code of one worth at least OMR ${needed} in place of this one.`;
+const voucherNeeded = () => document.querySelector('[data-testid="checkout-voucher-needed"]');
+
+function expectNoCardOffer() {
+  // A boolean, not the element: printing a jsdom element in a failure message
+  // walks the window and trips Svelte's rune guards, hiding the real failure.
+  for (const label of ['Apple Pay', 'Mastercard', 'Visa']) {
+    expect(document.querySelector(`[aria-label="${label}"]`) !== null, `${label} tile shown`).toBe(false);
+  }
+  expect(text()).not.toMatch(/stripe/i);
+  // The covered-order line says that no card is charged; nothing else names one.
+  expect(text().replace('no card charge needed', '')).not.toMatch(/\bcard\b/i);
+  expect(text()).not.toContain('Payment method');
+}
+
+let component: ReturnType<typeof mount> | null = null;
+async function render() {
+  component = mount(CheckoutStep, { target: document.body });
+  await settle();
+}
+
+beforeEach(() => {
+  // Only the subdomain check's debounce uses a timer; it is never advanced.
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+  calls = [];
+  bodies = {};
+  balance = ok({ credit_baisa: 0, entries: [] });
+  preview = { status: 404, body: { error: 'voucher not valid' } };
+  checkout = { status: 500, body: { error: 'unexpected checkout' } };
+  vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+    const path = new URL(input, 'https://x').pathname;
+    calls.push(path);
+    if (init?.body) bodies[path] = JSON.parse(String(init.body));
+    const a = answerFor(path, init);
+    return new Response(JSON.stringify(a.body), { status: a.status, headers: { 'Content-Type': 'application/json' } });
+  });
+  localStorage.setItem('org-token', 'tok-1');
+  localStorage.setItem('org-refresh-token', 'ref-1');
+  localStorage.setItem('org-cart', JSON.stringify(CART));
+});
+
+afterEach(() => {
+  if (component) unmount(component);
+  component = null;
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
+  localStorage.clear();
+  sessionStorage.clear();
+  document.body.innerHTML = '';
+});
+
+describe('checkout — the payment offered is the payment billing takes', () => {
+  it('credit short of the total: no card offer, the missing amount in words, Purchase disabled', async () => {
+    await render();
+    expect(document.querySelector('[data-testid="checkout-total"]')?.textContent).toBe('OMR 4.490');
+    expectNoCardOffer();
+    expect(voucherNeeded()?.textContent?.trim()).toBe(neededSentence('4.490'));
+    expect(purchaseButton()?.disabled).toBe(true);
+  });
+
+  it('part credit: the notice names only the remainder', async () => {
+    balance = ok({ credit_baisa: 1_000, entries: [] });
+    await render();
+    expectNoCardOffer();
+    expect(voucherNeeded()?.textContent?.trim()).toBe(neededSentence('3.490'));
+    expect(purchaseButton()?.disabled).toBe(true);
+  });
+
+  it('a balance that covers the total: no notice, Purchase enabled', async () => {
+    balance = ok({ credit_baisa: 5_000, entries: [] });
+    await render();
+    expect(text()).toContain(COVERED);
+    expectNoCardOffer();
+    expect(voucherNeeded()).toBeNull();
+    expect(purchaseButton()?.disabled).toBe(false);
+  });
+
+  it('a voucher that covers the total: no notice, Purchase enabled, the voucher field still there', async () => {
+    localStorage.setItem('org-pending-voucher', 'WELCOME-5');
+    preview = ok({ code: 'WELCOME-5', credit_omr: 5, description: '', active: true, accepting_redemptions: true });
+    await render();
+    expect(calls).toContain('/api/billing/vouchers/redeem-preview');
+    expect(text()).toContain(COVERED);
+    expect(voucherNeeded()).toBeNull();
+    expect(purchaseButton()?.disabled).toBe(false);
+    expect((document.querySelector('input[placeholder="e.g. OPENOVA-DEV-2026"]') as HTMLInputElement)?.value).toBe('WELCOME-5');
+  });
+
+  it('a voucher smaller than the order, the balance enough for the rest: Purchase enabled', async () => {
+    localStorage.setItem('org-pending-voucher', 'HALF');
+    preview = ok({ code: 'HALF', credit_omr: 2, description: '', active: true, accepting_redemptions: true });
+    balance = ok({ credit_baisa: 2_490, entries: [] });
+    await render();
+    expect(text()).toContain(COVERED);
+    expect(voucherNeeded()).toBeNull();
+    expect(purchaseButton()?.disabled).toBe(false);
+  });
+
+  it('a voucher smaller than the order, the balance not enough: says one larger voucher must replace it', async () => {
+    localStorage.setItem('org-pending-voucher', 'HALF');
+    preview = ok({ code: 'HALF', credit_omr: 2, description: '', active: true, accepting_redemptions: true });
+    balance = ok({ credit_baisa: 1_000, entries: [] });
+    await render();
+    expect(voucherNeeded()?.textContent?.trim()).toBe(tooSmall('2.000', '1.490', '3.490'));
+    expect(text()).toContain('Still missing');
+    expect(text()).not.toContain('Due now');
+    expect(purchaseButton()?.disabled).toBe(true);
+  });
+
+  it('the voucher asked for, entered in place of the small one, makes the order possible', async () => {
+    localStorage.setItem('org-pending-voucher', 'HALF');
+    preview = ok({ code: 'HALF', credit_omr: 2, description: '', active: true, accepting_redemptions: true });
+    await render();
+    expect(voucherNeeded()?.textContent?.trim()).toBe(tooSmall('2.000', '2.490', '4.490'));
+    preview = ok({ code: 'WHOLE', credit_omr: 5, description: '', active: true, accepting_redemptions: true });
+    await typeCode('whole');
+    await vi.advanceTimersByTimeAsync(400);
+    await settle();
+    expect(voucherNeeded()).toBeNull();
+    expect(purchaseButton()?.disabled).toBe(false);
+    // Billing looks the code up exactly as sent: it gets the stored spelling.
+    purchaseButton()!.click();
+    await settle();
+    expect(bodies['/api/billing/checkout'].promo_code).toBe('WHOLE');
+  });
+
+  it('a code being typed is asked for once, after a pause, and Purchase waits for the answer', async () => {
+    balance = ok({ credit_baisa: 5_000, entries: [] });
+    await render();
+    for (const part of ['W', 'WH', 'WHO']) await typeCode(part);
+    expect(calls).not.toContain('/api/billing/vouchers/redeem-preview');
+    expect(text()).toContain('Checking your credit…');
+    await vi.advanceTimersByTimeAsync(400);
+    await settle();
+    expect(calls.filter((c) => c === '/api/billing/vouchers/redeem-preview')).toHaveLength(1);
+  });
+
+  it.each([
+    ['unknown', { status: 404, body: { error: 'voucher not valid' } }, 'it does not exist or has been retired'],
+    ['inactive', { status: 410, body: { code: 'BOGUS', credit_omr: 5, active: false, accepting_redemptions: false } }, 'it is not active'],
+    ['at its limit', { status: 410, body: { code: 'BOGUS', credit_omr: 5, active: true, accepting_redemptions: false } }, 'reached its redemption limit'],
+  ])('a code billing does not redeem (%s) is called not valid, with the reason', async (_name, answer, reason) => {
+    localStorage.setItem('org-pending-voucher', 'BOGUS');
+    preview = answer;
+    await render();
+    const notice = voucherNeeded()?.textContent ?? '';
+    expect(notice).toContain('not valid');
+    expect(notice).toContain(reason);
+    expect(notice).not.toContain('in the voucher field above');
+    expect(purchaseButton()?.disabled).toBe(true);
+  });
+
+  it('a code that is not valid stops even an order the balance covers, until it is cleared', async () => {
+    localStorage.setItem('org-pending-voucher', 'BOGUS');
+    balance = ok({ credit_baisa: 5_000, entries: [] });
+    await render();
+    expect(voucherNeeded()?.textContent).toContain('Your balance covers this order without it: clear the field to continue.');
+    expect(purchaseButton()?.disabled).toBe(true);
+    await typeCode('');
+    expect(voucherNeeded()).toBeNull();
+    expect(purchaseButton()?.disabled).toBe(false);
+  });
+
+  it('a voucher the page could not check is not called invalid: Purchase stays enabled, billing decides', async () => {
+    localStorage.setItem('org-pending-voucher', 'WELCOME-5');
+    preview = { status: 503, body: { error: 'billing unavailable' } };
+    await render();
+    expect(voucherNeeded()).toBeNull();
+    expect(text()).toContain("Couldn't check this voucher");
+    expect(purchaseButton()?.disabled).toBe(false);
+  });
+
+  it('a balance below zero is owed on top of the order', async () => {
+    balance = ok({ credit_baisa: -500, entries: [] });
+    await render();
+    expect(text()).toContain('Balance owed');
+    expect(voucherNeeded()?.textContent?.trim()).toBe(neededSentence('4.990'));
+  });
+
+  it('a balance the page could not read is not read as zero: Purchase stays enabled, billing decides', async () => {
+    balance = { status: 503, body: { error: 'billing unavailable' } };
+    await render();
+    expect(voucherNeeded()).toBeNull();
+    expect(purchaseButton()?.disabled).toBe(false);
+  });
+});
+
+describe('checkout — billing refuses a shortfall (402)', () => {
+  async function purchase() {
+    purchaseButton()!.click();
+    await settle();
+    expect(calls).toContain('/api/billing/checkout');
+    return document.querySelector('[data-testid="checkout-error"]')?.textContent?.trim() ?? '';
+  }
+
+  it('no voucher sent: asks for one worth what billing found missing, and reads the balance again', async () => {
+    balance = ok({ credit_baisa: 5_000, entries: [] });
+    checkout = { status: 402, body: { error: 'insufficient-credit', missing_micro: 1_500_000 } };
+    await render();
+    balance = ok({ credit_baisa: 2_990, entries: [] }); // spent in another tab
+    expect(await purchase()).toBe(neededSentence('1.500'));
+    expect(voucherNeeded()?.textContent?.trim()).toBe(neededSentence('1.500'));
+    expect(purchaseButton()?.disabled).toBe(true);
+  });
+
+  it('a voucher of unknown worth was sent: names what is missing and no figure for a voucher', async () => {
+    localStorage.setItem('org-pending-voucher', 'WELCOME-5');
+    preview = { status: 503, body: { error: 'billing unavailable' } };
+    checkout = { status: 402, body: { error: 'insufficient-credit', missing_micro: 1_500_000 } };
+    await render();
+    expect(await purchase()).toBe('Your credit does not cover this order: OMR 1.500 is still missing. The order was not placed.');
+  });
+
+  it('a code this customer already used: says so, counts it no longer, holds Purchase', async () => {
+    localStorage.setItem('org-pending-voucher', 'WELCOME-5');
+    preview = ok({ code: 'WELCOME-5', credit_omr: 5, description: '', active: true, accepting_redemptions: true });
+    checkout = { status: 400, body: { error: 'invalid promo code: promo code already redeemed by this customer' } };
+    await render();
+    expect(await purchase()).toBe('You have already used this voucher code: it works once per customer. The order was not placed.');
+    expect(voucherNeeded()?.textContent).toContain('A voucher worth at least OMR 4.490 is needed');
+    expect(purchaseButton()?.disabled).toBe(true);
+  });
+
+  it('a voucher sent: reads the 402 as the sentence for a voucher that is too small, never the raw answer', async () => {
+    // Preview and balance said the order is covered; billing then found the
+    // wallet 1.500 OMR short after the voucher (metered usage in between).
+    localStorage.setItem('org-pending-voucher', 'WELCOME-5');
+    preview = ok({ code: 'WELCOME-5', credit_omr: 5, description: '', active: true, accepting_redemptions: true });
+    checkout = { status: 402, body: { error: 'insufficient-credit', missing_micro: 1_500_000 } };
+    await render();
+    const button = purchaseButton();
+    expect(button?.disabled).toBe(false);
+    button!.click();
+    await settle();
+    expect(calls).toContain('/api/billing/checkout');
+    const error = document.querySelector('[data-testid="checkout-error"]')?.textContent?.trim() ?? '';
+    expect(error).toBe(tooSmall('5.000', '1.500', '6.500'));
+    expect(error).not.toContain('402');
+    expect(error).not.toContain('{');
+    expectNoCardOffer();
+  });
+});

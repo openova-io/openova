@@ -7,6 +7,12 @@ nature: volumes and attachments, storage classes, nodes, the network
 extensions it reads, and the token reviews of the internal endpoint.
 The controller writes the migration kinds' status only, never their spec.
 No rule names Secrets: the controller holds no credential.
+A landing Workspace reads the pack's variable files (landing.varFiles) from
+its own namespace, and their writers keep them in catalyst-infra: a Role
+there lets the controller get exactly the ConfigMaps those files name, by
+name, to keep its copies of them. It is rendered only while landing is
+enabled and a file names a ConfigMap: a rule without resourceNames would
+reach every ConfigMap of the namespace.
 */ -}}
 {{- if .Values.images.controller }}
 {{- include "vm-migration.required" . }}
@@ -95,6 +101,13 @@ rules:
   - apiGroups: ["authentication.k8s.io"]
     resources: ["tokenreviews"]
     verbs: ["create"]
+  # The one definition of MigrationWave: while the kind is not served the
+  # controller watches it (by name) and takes the waves up once it is
+  # established.
+  - apiGroups: ["apiextensions.k8s.io"]
+    resources: ["customresourcedefinitions"]
+    resourceNames: ["migrationwaves.migration.openova.io"]
+    verbs: ["get", "list", "watch"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
@@ -110,4 +123,42 @@ subjects:
   - kind: ServiceAccount
     name: vm-migration-controller
     namespace: {{ .Release.Namespace }}
+{{- $varFileMaps := list }}
+{{- range .Values.landing.varFiles }}
+{{- $name := dig "configMapKeyRef" "name" "" . }}
+{{- if and (eq (.source | default "" | toString) "ConfigMapKey") $name }}
+{{- $varFileMaps = append $varFileMaps $name }}
+{{- end }}
+{{- end }}
+{{- if and .Values.landing.enabled $varFileMaps }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: vm-migration-controller-var-files
+  namespace: catalyst-infra
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: {{ uniq $varFileMaps | toJson }}
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: vm-migration-controller-var-files
+  namespace: catalyst-infra
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: vm-migration-controller-var-files
+subjects:
+  - kind: ServiceAccount
+    name: vm-migration-controller
+    namespace: {{ .Release.Namespace }}
+{{- end }}
 {{- end }}

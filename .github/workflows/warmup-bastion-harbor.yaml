@@ -63,6 +63,11 @@
 #     robot `robot$openova-warmup` (system-level, push+pull on openova-io/**,
 #     never-expiring). SET on this repo. (NOT robot$openova-bot, which is
 #     pull-only and cannot push.) Passed by the caller as a `secrets:` input.
+#     Our own runner (scripts/ci-runner) runs this workflow by dispatch and as
+#     the job of catalyst-build and blueprint-release: push-secrets.txt gives
+#     those three the robot's login from the file bastion-harbor-robot.token and
+#     the registry read credential OWNCI_REGISTRY_TOKEN from ghcr-pull.token; a
+#     missing file refuses the run by name before act starts.
 #   - The HOSTED project `openova-io` exists on the bastion Harbor (created;
 #     this workflow also ensures-creates it idempotently via the Harbor API).
 #   - The node-pull robot `robot$openova-bot` was granted openova-io:pull
@@ -72,7 +77,8 @@ name: Warmup Bastion Harbor (#4049)
 
 on:
   # By hand: warm the first-party images one ref pins (a branch, a tag such as
-  # rc/<id>, or a commit). The secret is the repository's BASTION_HARBOR_ROBOT_TOKEN.
+  # rc/<id>, or a commit). The secret is the repository's BASTION_HARBOR_ROBOT_TOKEN;
+  # our runner starts it with `run-push.sh -dispatch warmup-bastion-harbor.yaml ref=<ref>`.
   workflow_dispatch:
     inputs:
       ref:
@@ -102,6 +108,12 @@ on:
       # workflow error.
       bastion_harbor_robot_token:
         required: false
+      # The registry read credential of our runner (push-secrets.txt). A
+      # workflow our runner calls gets only the secrets its caller passes, so
+      # GITHUB_TOKEN is empty there; GitHub has no such secret and the read
+      # falls back to GITHUB_TOKEN.
+      OWNCI_REGISTRY_TOKEN:
+        required: false
 
 jobs:
   warmup-bastion-harbor:
@@ -130,11 +142,12 @@ jobs:
       # Passed by a caller; a run started by hand reads the repository secret
       # BASTION_HARBOR_ROBOT_TOKEN under the same name (secret names ignore case).
       HARBOR_PASSWORD: ${{ secrets.bastion_harbor_robot_token }}
-      # ghcr source creds — this workflow runs in the same repo context, so
-      # github.actor + GITHUB_TOKEN has read on the private
-      # openova-io/openova/* packages.
+      # ghcr source creds: on our runner the registry read credential
+      # OWNCI_REGISTRY_TOKEN, on GitHub the repository's GITHUB_TOKEN; both read
+      # the private openova-io/openova/* packages. ghcr does not check the user
+      # name of a token login.
       GHCR_USER: ${{ github.actor }}
-      GHCR_PAT: ${{ secrets.GITHUB_TOKEN }}
+      GHCR_PAT: ${{ secrets.OWNCI_REGISTRY_TOKEN || secrets.GITHUB_TOKEN }}
       CATALYST_SHA: ${{ inputs.catalyst_sha }}
       # Mirror the cutover prewarm tunables.
       PREWARM_PARALLELISM: '6'
@@ -154,7 +167,9 @@ jobs:
       # The reader of the values pins (scripts/values-image-pins.sh) comes from
       # this workflow's own commit, never from the ref being warmed: a ref older
       # than the script lacks it, and a run by hand for it would warm nothing.
-      # Only the image list is the ref's.
+      # Only the image list is the ref's. act (our runner) leaves workflow_sha
+      # empty; an empty ref makes actions/checkout take the commit of the event,
+      # which is the commit the workflow itself comes from there.
       - name: Checkout openova at this workflow's own commit (the pins reader)
         uses: actions/checkout@v4
         with:
@@ -345,10 +360,14 @@ jobs:
           # ghcr's digest, the list with every entry. OUTER per-image retry loop
           # (PREWARM_COPY_ATTEMPTS) wraps the inner --retry-times 5, with a global
           # --command-timeout so a stalled connection can't hang forever. Branch on
-          # the copy's REAL exit status.
+          # the copy's REAL exit status. A pin name:tag@digest is copied as
+          # name@digest to name@digest: skopeo refuses a tag and a digest in one
+          # reference, and a node pulls such a pin by its digest. One copy writes
+          # one reference, so the tag is not written; nothing pulls it by the tag.
           copy_one() {
-            up="$1"
-            lref="${HARBOR_HOST}/${up#ghcr.io/}"
+            up="$1"; src="${up}"; b="${up%%@*}"; t="${b##*/}"
+            case "${up}" in *@*) case "${t}" in *:*) src="${b%"${t}"}${t%%:*}@${up#*@}" ;; esac ;; esac
+            lref="${HARBOR_HOST}/${src#ghcr.io/}"
             slug=$(printf '%s' "${up}" | tr -c 'A-Za-z0-9._-' '_')
             attempt=1; rc=1; : >"${cpdir}/${slug}.log"
             while [ "${attempt}" -le "${PREWARM_COPY_ATTEMPTS}" ]; do
@@ -356,7 +375,7 @@ jobs:
               if skopeo --command-timeout "${PREWARM_SKOPEO_TIMEOUT}" copy --insecure-policy --preserve-digests --multi-arch all --retry-times 5 \
                   --src-creds="${GHCR_USER}:${GHCR_PAT}" --dest-creds="${HARBOR_USERNAME}:${HARBOR_PASSWORD}" \
                   --dest-tls-verify="${PREWARM_DEST_TLS_VERIFY}" --src-tls-verify=true \
-                  "docker://${up}" "docker://${lref}" >>"${cpdir}/${slug}.log" 2>&1; then
+                  "docker://${src}" "docker://${lref}" >>"${cpdir}/${slug}.log" 2>&1; then
                 rc=0; break
               else
                 rc=$?

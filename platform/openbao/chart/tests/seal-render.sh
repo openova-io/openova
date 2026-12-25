@@ -18,7 +18,8 @@
 #       openbao-seal-config renders, while the server still needs it: the
 #       pod cannot start, so it fails closed instead of making a Shamir store;
 #   S4  no Job (but the bootstrap Job of the SSH authority, SEC-310),
-#       CronJob or Secret renders, no object is named after the
+#       CronJob (but the writer of the listener CA, SEC-330: it reads the
+#       public ca.crt only) or Secret renders, no object is named after the
 #       unseal key, root token, init trace or recovery seed, and the agent
 #       injector does not render.
 #
@@ -38,7 +39,7 @@ fail() { echo "  FAIL  $1"; FAIL=1; }
 
 printf 'seal "static" {\n  current_key_id = "3f9a1c0b7d2e4a61"\n  current_key    = "file:///openbao/seal/openbao-seal-3f9a1c0b7d2e4a61.key"\n}\n' > "$TMP/stanza.hcl"
 helm template openbao . --namespace openbao --set-file seal.stanza="$TMP/stanza.hcl" \
-  --set baoAddress=http://openbao.openbao.svc.cluster.local:8200 --set openbao.server.ha.replicas=1 > "$TMP/kit.yaml"
+  --set listenerStage=both-clients-plain --set openbao.server.ha.replicas=1 > "$TMP/kit.yaml"
 helm template openbao . --namespace openbao > "$TMP/default.yaml"
 
 sts() { yq 'select(.kind == "StatefulSet" and .metadata.name == "openbao")' "$1"; }
@@ -63,7 +64,7 @@ check_server() {
 
 # check_clean <render>: prints one line per fault of S4.
 check_clean() {
-  yq 'select(.kind == "Job" or .kind == "CronJob" or .kind == "Secret") | .kind + "/" + .metadata.name' "$1" | { grep -vE '^Job/openbao-pki-bootstrap-[0-9a-f]{10}$' || true; } > "$TMP/kinds.txt"
+  yq 'select(.kind == "Job" or .kind == "CronJob" or .kind == "Secret") | .kind + "/" + .metadata.name' "$1" | { grep -vE '^(---|Job/openbao-pki-bootstrap-[0-9a-f]{10}|Job/openbao-listener-ca|CronJob/openbao-listener-ca)$' || true; } > "$TMP/kinds.txt"
   [ ! -s "$TMP/kinds.txt" ] || echo "renders $(tr '\n' ' ' < "$TMP/kinds.txt")"
   yq '.metadata.name' "$1" > "$TMP/names.txt"
   # The unseal-Secret name in parts: guard G7 counts every line that holds it.

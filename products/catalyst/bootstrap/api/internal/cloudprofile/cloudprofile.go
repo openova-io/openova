@@ -106,6 +106,7 @@ var installationFields = map[string]bool{
 	"spec.compute.defaults": true,
 	"spec.network.apiCIDRs": true,
 	"spec.registry":         true,
+	"spec.naming":           true,
 	"spec.services":         true,
 }
 
@@ -144,6 +145,7 @@ type Spec struct {
 	Identity             Identity      `json:"identity"`
 	Registry             *Registry     `json:"registry,omitempty"`
 	Bootstrap            Bootstrap     `json:"bootstrap"`
+	Naming               *Naming       `json:"naming,omitempty"`
 	Capabilities         Capabilities  `json:"capabilities"`
 	Services             *Services     `json:"services,omitempty"`
 	Machines             *Machines     `json:"machines,omitempty"`
@@ -228,6 +230,9 @@ type Compute struct {
 	Defaults       *FlavorDefaults `json:"defaults,omitempty"`
 	MinWorkerCount *int            `json:"minWorkerCount,omitempty"`
 	MinimumFlavor  *MinimumFlavor  `json:"minimumFlavor,omitempty"`
+	// NodeRegionLabels are the node labels this cloud sets with the node's
+	// region, read after the two standard topology labels.
+	NodeRegionLabels []string `json:"nodeRegionLabels,omitempty"`
 }
 
 // MinWorkers is spec.compute.minWorkerCount, 1 when it is not set.
@@ -331,6 +336,19 @@ type Registry struct {
 // Bootstrap holds limits of the boot data.
 type Bootstrap struct {
 	UserDataLimitBytes int `json:"userDataLimitBytes"`
+	// ControlPlaneNeedsNodeContent: the pack's control plane boots only from
+	// the machine image of the parent's pinned node content (the image form of
+	// first boot); the parent's admission refuses a control plane on the pack
+	// while that pin is not set. Absent: false.
+	ControlPlaneNeedsNodeContent bool `json:"controlPlaneNeedsNodeContent,omitempty"`
+}
+
+// Naming holds the words a pack writes into what it gives the cloud: the
+// first word of every resource name and the prefix of every tag key and node
+// label key. An installation may set its own.
+type Naming struct {
+	ResourceNamePrefix string `json:"resourceNamePrefix"`
+	TagKeyPrefix       string `json:"tagKeyPrefix"`
 }
 
 // Capabilities is the closed list of flags code may branch on.
@@ -355,16 +373,19 @@ type Pack struct {
 // PackSpec is the spec of a pack declaration. BootstrapUnits names the unit
 // modules under day2/ of the pack's module that the provisioning engine
 // applies right after the bootstrap module, in this order, each with its own
-// state (CLD-176).
+// state (CLD-176). DisplayTerms gives the casing a word of the cloud takes in a
+// name built from a slug; tools/guards/cmd/display-terms writes the table the
+// API and the console share from it (CLD-212).
 type PackSpec struct {
-	ContractVersion string         `json:"contractVersion"`
-	Module          string         `json:"module"`
-	Overlay         string         `json:"overlay"`
-	Adapter         string         `json:"adapter"`
-	Charts          []string       `json:"charts,omitempty"`
-	BootstrapUnits  []string       `json:"bootstrapUnits,omitempty"`
-	TofuProviders   []TofuProvider `json:"tofuProviders"`
-	LeakTokens      []string       `json:"leakTokens"`
+	ContractVersion string            `json:"contractVersion"`
+	Module          string            `json:"module"`
+	Overlay         string            `json:"overlay"`
+	Adapter         string            `json:"adapter"`
+	Charts          []string          `json:"charts,omitempty"`
+	BootstrapUnits  []string          `json:"bootstrapUnits,omitempty"`
+	TofuProviders   []TofuProvider    `json:"tofuProviders"`
+	LeakTokens      []string          `json:"leakTokens"`
+	DisplayTerms    map[string]string `json:"displayTerms,omitempty"`
 }
 
 // TofuProvider is one OpenTofu provider, by fully qualified source.

@@ -75,7 +75,7 @@ nodeSSHTrust:
   # The Plan's version is the tag: the controller appends it to the repository.
   image:
     repository: ghcr.io/openova-io/openova/sovereign-ops
-    tag: "f6f603d"  # sovereign-ops pin
+    tag: "d258b2d"  # sovereign-ops pin
   imagePullSecrets:
     - name: ghcr-pull
   # The account a session logs in as, and the one principal its certificate
@@ -89,3 +89,21 @@ nodeSSHTrust:
   configMap:
     namespace: catalyst-infra
     name: machine-access
+
+# The Plan api-admission-gate, for a region that was installed before its boot
+# template turned on MutatingAdmissionPolicy: control-plane node by
+# control-plane node it writes the two API-server settings and restarts k3s,
+# lets the Cilium release render its policy, and passes every gateway Service
+# that still holds a node port through that policy once. On a region that
+# serves the API already it changes nothing. It runs the image of nodeSSHTrust.
+# Only a region whose Gateways listen in the host network needs it, so the
+# bootstrap-kit slot sets `enabled` from the switch of that mode.
+gatewayAdmission:
+  enabled: false
+  # The policy bp-cilium renders, the namespace of the Gateways and the
+  # HelmRelease that carries the policy.
+  policy: gateway-service-without-node-ports
+  namespace: kube-system
+  release:
+    namespace: flux-system
+    name: bp-cilium

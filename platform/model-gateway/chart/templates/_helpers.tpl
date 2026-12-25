@@ -186,8 +186,9 @@ first error, so a wrong value is named before a template trips over it.
 {{- fail (printf "backends.%s.url must be http://<service>.<namespace>.svc.cluster.local:<port>, not %q" $key (toString $b.url)) }}
 {{- end }}
 {{- end }}
-{{- if and .Values.backends.upstream.enabled (not (regexMatch $addr (toString .Values.openbao.address))) }}
-{{- fail (printf "openbao.address must be http://<service>.<namespace>.svc.cluster.local:<port> when backends.upstream.enabled is true, not %q" (toString .Values.openbao.address)) }}
+{{- $bao := include "mgw.openbao.storeAddress" . }}
+{{- if and .Values.backends.upstream.enabled (not (regexMatch "^https?://[a-z0-9]([-a-z0-9]*[a-z0-9])?[.][a-z0-9]([-a-z0-9]*[a-z0-9])?[.]svc[.]cluster[.]local:[0-9]+$" $bao)) }}
+{{- fail (printf "openbao.address must be http(s)://<service>.<namespace>.svc.cluster.local:<port> when backends.upstream.enabled is true, not %q" $bao) }}
 {{- end }}
 {{- if and .Values.backends.stub (not (regexMatch "^http://model-stub[.][a-z0-9]([-a-z0-9]*[a-z0-9])?[.]svc[.]cluster[.]local:8081$" (toString .Values.backends.stub.url))) }}
 {{- fail (printf "backends.stub.url must be http://model-stub.<namespace>.svc.cluster.local:8081, the Service and port of the stub this chart renders, not %q" (toString .Values.backends.stub.url)) }}

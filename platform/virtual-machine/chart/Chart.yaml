@@ -1,6 +1,6 @@
 apiVersion: v2
 name: bp-virtual-machine
-version: 0.1.0
+version: 0.1.1
 appVersion: "0.1.0"
 description: |
   One virtual machine on the Sovereign's cloud, as an Application of the

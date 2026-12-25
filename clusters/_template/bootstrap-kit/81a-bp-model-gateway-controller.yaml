@@ -41,7 +41,7 @@ spec:
   chart:
     spec:
       chart: bp-model-gateway
-      version: 0.1.18
+      version: 0.1.19
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -55,6 +55,8 @@ spec:
     remediation:
       retries: 3
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     crdsAndController: true
   postRenderers:
     - kustomize:

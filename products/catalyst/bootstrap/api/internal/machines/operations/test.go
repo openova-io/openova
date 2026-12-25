@@ -112,7 +112,7 @@ func CheckTestScope(s *v1alpha1.TestScope) error {
 }
 
 // testPorts are the ports a test of the scope may reach; never the SSH port 22 and never the
-// port 8200 of the secrets store OpenBao.
+// ports 8200 and 8202 of the secrets store OpenBao.
 func testPorts(s *v1alpha1.TestScope) ([]int32, error) {
 	if len(s.Spec.Ports) == 0 {
 		return slices.Clone(v1alpha1.DefaultTestPorts), nil
@@ -125,8 +125,8 @@ func testPorts(s *v1alpha1.TestScope) ([]int32, error) {
 		if p == sshPort {
 			return nil, fmt.Errorf("spec.ports: %d is the SSH port, which a test never reaches", p)
 		}
-		if p == openBaoPort {
-			return nil, fmt.Errorf("spec.ports: %d is the port of the secrets store OpenBao, which a test never reaches", p)
+		if isOpenBaoPort(p) {
+			return nil, fmt.Errorf("spec.ports: %d is a port of the secrets store OpenBao, which a test never reaches", p)
 		}
 		if seen[p] {
 			return nil, fmt.Errorf("spec.ports names %d twice", p)
@@ -471,6 +471,9 @@ func (r *TestRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	approved := why == "" && Approved(run, &v1alpha1.ApprovalRule{Required: true, Approvers: s.Spec.Approvers})
 	open := why == "" && IsOpen(w, now)
 	var waiting, running []string
+	// holdErr: the machines under migration are not known, so nothing more starts; what the
+	// pass collected is still written, and the reconcile then fails on it.
+	var holdErr error
 	for i := range run.Status.Targets {
 		t := &run.Status.Targets[i]
 		switch {
@@ -488,11 +491,15 @@ func (r *TestRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 			t.Outcome, t.Message, t.FinishedAt = string(runresult.Refused), why, &at
 		case !open && run.Status.StartedAt != nil:
 			t.Outcome, t.Message, t.FinishedAt = string(runresult.WindowClosed), MessagePatchWindowClosed, &at
-		case approved && open:
-			if err := r.startTest(ctx, run, s, t, at, now); err != nil {
+		case approved && open && holdErr == nil:
+			err := r.startTest(ctx, run, s, t, at, now)
+			switch {
+			case errors.Is(err, ErrMigrationHoldNotSynced):
+				holdErr = err
+				waiting = append(waiting, t.Machine)
+			case err != nil:
 				return ctrl.Result{}, err
-			}
-			if t.JobName != "" {
+			case t.JobName != "":
 				running = append(running, t.Machine)
 				if run.Status.StartedAt == nil {
 					run.Status.StartedAt = &at
@@ -521,7 +528,11 @@ func (r *TestRunReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ct
 	default:
 		run.Status.Phase = v1alpha1.RunPending
 	}
-	return r.writeStatus(ctx, run, before, s, w, why, killAt, at, resolved, now)
+	res, err := r.writeStatus(ctx, run, before, s, w, why, killAt, at, resolved, now)
+	if err != nil || holdErr == nil {
+		return res, err
+	}
+	return ctrl.Result{}, holdErr
 }
 
 // specTargets are the targets a run names, none of them started.
@@ -633,6 +644,9 @@ func (r *TestRunReconciler) startTest(ctx context.Context, run *v1alpha1.Machine
 	case net.ParseIP(m.Status.PrimaryAddress) == nil:
 		refuse(MessageNotAnAddress)
 		return nil
+	}
+	if stop, err := r.migrating(m, t, at); stop {
+		return err
 	}
 	ports, perr := testPorts(s)
 	rate, rerr := testRate(s)

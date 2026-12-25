@@ -1,0 +1,43 @@
+## template: jinja
+#cloud-config
+# The build machine of the node image (main.tf aws_instance.build); README.md
+# gives the procedure. It installs nothing whose sha256 differs from the one
+# the engine gave (the only layer of the signed artifact, main.tf
+# terraform_data.content_verified), and every step stops the build when it
+# fails (set -e): the machine then stays running and leaves no built mark.
+#
+# The built mark is /etc/node-content/version, and it is written LAST: the
+# archive's version file is unpacked under a temporary name, every installed
+# file and that temporary file are checked against the node content's own
+# manifest (usr/local/share/node-content/SHA256SUMS, inside the signed
+# archive), the version it names must be the one asked, the disk is
+# generalized, and only then is the temporary file synced and renamed to the
+# mark (a rename is atomic) and the directory synced. The mark is then put in
+# the content location as node-content/<version>/<this machine's id>.built
+# (the id comes from the machine's own metadata, rendered by cloud-init:
+# the template line above), the copy the capture reads, and the machine powers
+# off. No mark, the mark of another machine, or a mark naming another version
+# means no image (main.tf aws_ami_from_instance.node).
+write_files:
+  - path: /var/tmp/node-content/content.sha256
+    permissions: "0600"
+    content: |
+      ${content_sha256}  /var/tmp/node-content/content.tar.gz
+runcmd:
+  - set -e
+  - [curl, --fail, --silent, --show-error, --retry, "5", --output, /var/tmp/node-content/content.tar.gz, "${content_url}"]
+  - [sha256sum, --check, --strict, /var/tmp/node-content/content.sha256]
+  - [tar, "--transform=s,etc/node-content/version$,etc/node-content/version.partial,", -xzf, /var/tmp/node-content/content.tar.gz, -C, /]
+  - [cp, /usr/local/share/node-content/SHA256SUMS, /var/tmp/node-content/SHA256SUMS]
+  - [sed, -i, -e, "s, etc/node-content/version$, etc/node-content/version.partial,", /var/tmp/node-content/SHA256SUMS]
+  - [env, --chdir=/, sha256sum, --check, --strict, --quiet, /var/tmp/node-content/SHA256SUMS]
+  - [grep, --quiet, --line-regexp, --fixed-strings, "${content_version}", /etc/node-content/version.partial]
+  - [rm, -rf, /var/tmp/node-content]
+  - [cloud-init, clean, --logs]
+  - [truncate, -s, "0", /etc/machine-id]
+  - [find, /etc/ssh, -name, "ssh_host_*", -delete]
+  - [sync, /etc/node-content/version.partial]
+  - [mv, -f, -T, /etc/node-content/version.partial, /etc/node-content/version]
+  - [sync, /etc/node-content]
+  - [curl, --fail, --silent, --show-error, --retry, "5", --header, "Content-Type: text/plain", --upload-file, /etc/node-content/version, "${built_url_prefix}{{ v1.instance_id }}.built"]
+  - [poweroff]

@@ -29,8 +29,8 @@ helm template secrets-store-csi . --namespace kube-system --show-only "$TEST" > 
 sh "$ROOT/scripts/check-kube-access-rendered.sh" "$TMP/test.yaml" || fail "the test hook runs kubectl before it sets up its API access through kube-access-lib"
 [ "$(grep -c -x '  namespace: openbao' "$TMP/test.yaml")" = 4 ] || fail "the four objects of the test are not all in the store's namespace openbao"
 grep -q -x '  serviceAccountName: eso-reader' "$TMP/test.yaml" || fail "the test Pod does not run as eso-reader, the service account role eso-ns binds"
-for env in 'BAO_ADDR|"http://openbao.openbao.svc.cluster.local:8200"' "VALUE_PATH|\"$VALUE_PATH\"" "READER|\"$READER\""; do
-  grep -A1 -x "        - name: ${env%%|*}" "$TMP/test.yaml" | grep -q -x -F "          value: ${env#*|}" || fail "the test Pod's ${env%%|*} is not ${env#*|}"
+for env in 'BAO_ADDR|"https://openbao.openbao.svc.cluster.local:8202"' "VALUE_PATH|\"$VALUE_PATH\"" "READER|\"$READER\""; do
+  grep -A1 -x "        - name: ${env%%|*}" "$TMP/test.yaml" | grep -x -F "          value: ${env#*|}" >/dev/null || fail "the test Pod's ${env%%|*} is not ${env#*|}"
 done
 sed -n '/^kind: Role$/,/^---$/p' "$TMP/test.yaml" | sed -n '/^rules:$/,/^---$/p' > "$TMP/rules.txt"
 cat > "$TMP/rules.want" <<'EOF'
@@ -72,7 +72,7 @@ stub curl <<'EOF'
 # A call other than the login needs the login's token. It keeps the body of a create in $S/store.json.
 out=/dev/null method=GET data="" url="" hdr=""
 while [ $# -gt 0 ]; do
-  case "$1" in -o) out=$2; shift ;; -X) method=$2; shift ;; --data) data=${2#@}; shift ;; -H) hdr=$2; shift ;; -w | --max-time) shift ;; -*) ;; *) url=$1 ;; esac
+  case "$1" in -o) out=$2; shift ;; -X) method=$2; shift ;; --data) data=${2#@}; shift ;; -H) hdr=$2; shift ;; -w | --max-time | --cacert) shift ;; -*) ;; *) url=$1 ;; esac
   shift
 done
 p=${url#"$BAO_ADDR"/v1/}

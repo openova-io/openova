@@ -57,8 +57,6 @@ metadata:
   labels:
     catalyst.openova.io/slot: "55"
     catalyst.openova.io/ring: provider
-  annotations:
-    kustomize.toolkit.fluxcd.io/prune: disabled
 spec:
   interval: 15m
   releaseName: hcloud-ccm
@@ -97,6 +95,20 @@ spec:
   # into a namespace-local `kube-system/hcloud-token` Secret which the
   # upstream chart's `env.HCLOUD_TOKEN.valueFrom.secretKeyRef` binding
   # lifts onto the deployment's env.
+  #
+  # The roll onto a new cloud key (the hand-over and each rotation; package
+  # bringup of sovereign-ops, infra/providers/hetzner/workspaces/
+  # bring-up-readers.yaml): an environment value is fixed at start, so Reloader
+  # (kit slot 28) rolls the upstream Deployment, selected by kind, when
+  # hcloud-token changes.
+  postRenderers:
+    - kustomize:
+        patches:
+          - target: {kind: Deployment}
+            patch: |-
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata: {name: any, annotations: {secret.reloader.stakater.com/reload: hcloud-token}}
   valuesFrom:
     - kind: Secret
       name: cloud-credentials

@@ -101,9 +101,9 @@ spec:
       # 1.2.28 (#3296): kyverno-Enforce roll landmines — sync-job hook Job
       # self-labels app.kubernetes.io/managed-by:flux (hooks bypass
       # helm-controller's OriginLabels → flux-managed policy denied the
-      # hook); gitea image pulled via harbor.openova.io/proxy-dockerhub
+      # hook); gitea image pulled via the origin registry's proxy-dockerhub
       # (bare gitea/gitea ref denied by harbor-proxy-pull on any roll —
-      # wedged live hw128 on the 1.2.27 upgrade).
+      # wedged live on a test Sovereign at the 1.2.27 upgrade).
       # 1.2.29 (2026-06-12, founder): root-URL zero-click — REQUIRE_SIGNIN_VIEW
       # + gateway /user/login -> OIDC entry redirect.
       # 1.2.30: explicit port 443 on the SSO redirect (the #3310 class).
@@ -116,12 +116,12 @@ spec:
       # sso-configure hook Job became a continuously-reconciling Deployment
       # (openbao pattern) that re-asserts the `openova-sso` login source every
       # 60s, so a CNPG DB re-init no longer silently strands gitea's SSO at
-      # `oauth2 source not found` 500 (caught live hw167). Refs #3374.
+      # `oauth2 source not found` 500 (caught live on a test Sovereign). Refs #3374.
       # 1.2.39 (#3934 / Refs #3642, 2026-06-20): split-gate — the in-vCluster
       # sso-configure Deployment now survives the host-bridge suppress (only
       # the chart ExternalSecret is suppressed via sso.externalSecret.enabled,
       # not sso.enabled), so the login_source row gets seeded in the
-      # vCluster placement (caught live hw171). Refs #3374 #3642.
+      # vCluster placement (caught live on a test Sovereign). Refs #3374 #3642.
       # 1.2.41 — #4212 Seam 3: placementSchema aligned with spec.topology
       #   (modes[] admit active-hot-standby + defaultOnMultiRegion). Chart bumped in lockstep.
       # 1.2.42 — #4347: gitea-sso-configure Deployment gains liveness + readiness
@@ -145,14 +145,14 @@ spec:
       #   (secret.reloader.stakater.com/reload: gitea-admin-secret) so bp-reloader
       #   (slot 28) rolls gitea on any admin-secret change and keepUpdated re-syncs
       #   the DB password — closes the Pillar-5 cutover step-06 demirror 401 gap
-      #   (live hw232). Refs #4885 #3379 #830.
+      #   (live on a test Sovereign). Refs #4885 #3379 #830.
       # 1.2.48 — #5262: admin-secret vanish-proof password stickiness — on a
       #   re-render that finds the source Secret absent (#5214 vanish class)
       #   the password is restored from the reflector mirror(s)
       #   (giteaAdmin.mirrorNamespaces) instead of minting a fresh one that
-      #   drifts from Gitea's DB (live hw277: cutover step-10 clone 401 /
+      #   drifts from Gitea's DB (live on a test Sovereign: cutover step-10 clone 401 /
       #   git exit 128). Refs #5262 #5214 #3379.
-      version: 1.2.68
+      version: 1.2.72
       sourceRef:
         kind: HelmRepository
         name: bp-gitea
@@ -202,6 +202,7 @@ spec:
         name: bp-gitea
         namespace: flux-system
     global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
       sovereignFQDN: ${SOVEREIGN_FQDN}
     # SOV-160: the platform repositories Job runs in the writer region only.
     # CTL-801: so do the push mirrors and their backfill Job.
@@ -252,9 +253,9 @@ spec:
       mountedCopy: true
       skipExternalSecret: true
     # G87 #2634 (2026-06-01): multi-region Sovereigns default CNPG
-    # instances to 2 so the operator spreads across regions via
-    # topology.kubernetes.io/region antiAffinity. Single-region falls
-    # back to 1.
+    # instances to 2; single-region falls back to 1. Both instances run in
+    # this one regional cluster, so the chart spreads them by node
+    # (kubernetes.io/hostname).
     postgres:
       cluster:
         instances: ${SOVEREIGN_CNPG_INSTANCES:=1}
@@ -263,7 +264,7 @@ spec:
         # cnpg-cluster.yaml omits storageClass when empty (leaving the PVC's
         # storageClassName UNSET), but an UNSET PVC created BEFORE the default
         # StorageClass exists has "" frozen in permanently → stuck Pending
-        # forever (caught live on hw174: gitea-pg-1 Pending<empty> 2h before
+        # forever (caught live on a test Sovereign: gitea-pg-1 Pending<empty> 2h before
         # evs-ssd landed). A NAMED class keeps the PVC Pending (recoverable)
         # until the class exists, then binds — race-immune on BOTH providers.
         # Sourced from the cloud-init per-provider env (hcloud-volumes on

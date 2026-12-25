@@ -10,7 +10,7 @@ name: check-image-pins-resolvable
 #   • post-cutover Sovereign — cutover step-03 mirrored the catalog AS OF
 #     cutover and nothing mirrors what is published afterwards, so the local
 #     Harbor (the only registry that Sovereign may use) 404s the new tag.
-#       Live hw292 2026-08-03: catalyst-ui tags/list -> ["fad88bd"];
+#       Live 2026-08-03: catalyst-ui tags/list -> ["fad88bd"];
 #       d674a94 -> 404 while the Pod pinned to it sat in ImagePullBackOff.
 # Nothing on the repo side revealed either: main green, GHCR tag present, pin
 # committed. This job is what notices.
@@ -33,6 +33,8 @@ on:
       - 'scripts/check-image-pins-resolvable.sh'
       - 'scripts/helm-dep.sh'
       - 'scripts/tests/test-image-pins-resolvable.sh'
+      - 'tools/guards/cmd/release-cut/**'
+      - 'tools/guards/go.mod'
       - '.github/workflows/check-image-pins-resolvable.yaml'
   pull_request:
     paths:
@@ -41,7 +43,10 @@ on:
       - 'scripts/check-image-pins-resolvable.sh'
       - 'scripts/helm-dep.sh'
       - 'scripts/tests/test-image-pins-resolvable.sh'
+      - 'tools/guards/cmd/release-cut/**'
+      - 'tools/guards/go.mod'
       - '.github/workflows/check-image-pins-resolvable.yaml'
+      - 'products/catalyst/chart/**'
   workflow_dispatch:
 
 permissions:
@@ -63,6 +68,19 @@ jobs:
     needs: selftest
     steps:
       - uses: actions/checkout@v4
+      # FND-143 (C1, C4): the next cut ships the image pins that wait on release/pending, not
+      # main's older ones. The gate resolves the pins the cut will ship (release-cut
+      # pending-pins writes them onto this tree; no release/pending: main's pins).
+      - name: Go for release-cut (pending image pins)
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
+      - name: Pending image pins (FND-143 C4)
+        run: |
+          set -euo pipefail
+          (cd tools/guards && go build -o "$RUNNER_TEMP/release-cut" ./cmd/release-cut)
+          "$RUNNER_TEMP/release-cut" pending-pins -repo "$GITHUB_WORKSPACE"
       - uses: azure/setup-helm@v4
         with:
           version: v3.16.2

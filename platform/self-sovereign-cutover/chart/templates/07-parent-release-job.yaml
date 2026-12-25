@@ -6,11 +6,11 @@ The command is parent-release of the platform's sovereign-ops image
 before egress-block-test, and ends the parent's hold on the Sovereign in four
 sub-steps it records in the cutover's status ConfigMap (release.<name>: done):
 
-  credential-revoke  the rotation of the cloud key: the new key is verified by
-                     the plan gate of ownership-pivot first, then the bootstrap
-                     key is revoked (a key the platform minted) and a probe with
-                     it must be rejected (a key the owner supplied is only
-                     probed; an accepted probe fails the step).
+  credential-revoke  the plan gate, a probe of the own key, the own key into
+                     every region's bootstrap Secret and the wait for the
+                     bring-up drivers (package bringup); then the bootstrap key
+                     is revoked (a key the platform minted) and a probe with it
+                     must be rejected (an accepted probe fails the step).
   access-revoke      the parent-bootstrap ServiceAccount, its token and its
                      ClusterRoleBinding are deleted in every region, and the
                      handover-peer token of each peer region is issued anew and
@@ -35,9 +35,9 @@ logged in with the token of audience openbao of the sovereign-ops
 ServiceAccount (rbac.yaml). Its last line is the result line
 {"command","result","evidence","error"}; exit 75 means a transient failure.
 */ -}}
-{{- $deadline := int .Values.stepTimeouts.parentReleaseSeconds }}
-{{- if le $deadline 0 }}
-{{- fail (printf "stepTimeouts.parentReleaseSeconds (%d) must be above 0" $deadline) }}
+{{- $deadline := add (int .Values.stepTimeouts.parentReleaseSeconds) (int .Values.stepTimeouts.parentReleasePropagateSeconds) }}
+{{- if le (int .Values.stepTimeouts.parentReleaseSeconds) 0 }}
+{{- fail (printf "stepTimeouts.parentReleaseSeconds (%d) must be above 0" (int .Values.stepTimeouts.parentReleaseSeconds)) }}
 {{- end }}
 apiVersion: v1
 kind: ConfigMap
@@ -68,15 +68,17 @@ data:
           - parent-release
           - --status-configmap={{ .Values.status.configMapName }}
           - --workdir=/work
-          - --openbao-addr={{ .Values.ownershipPivot.openbaoAddr }}
+          - --openbao-addr={{ .Values.ownershipPivot.openbaoAddr | default (include "ssc.openbao.address" $) }}
           - --openbao-role={{ .Values.ownershipPivot.serviceAccountName }}
           - --openbao-jwt=/var/run/secrets/openbao/token
           - --bootstrap-credentials-secret=flux-system/{{ .Values.ownershipPivot.cloudCredentialsSecretName }}
           - --kubeconfig-dir=/secondary-kubeconfigs
+          - --propagate-deadline={{ int .Values.stepTimeouts.parentReleasePropagateSeconds }}s
         volumeMounts:
           - {name: work, mountPath: /work}
           - {name: openbao-token, mountPath: /var/run/secrets/openbao, readOnly: true}
           - {name: secondary-kubeconfigs, mountPath: /secondary-kubeconfigs, readOnly: true}
+          - {name: openbao-listener-ca, mountPath: /etc/openbao-listener-ca, readOnly: true}
         resources:
           requests: { cpu: 50m, memory: 64Mi }
           limits:   { memory: 256Mi }
@@ -93,6 +95,7 @@ data:
         projected:
           sources:
             - serviceAccountToken: {audience: openbao, expirationSeconds: 3600, path: token}
+      - {name: openbao-listener-ca, configMap: {name: openbao-listener-ca, optional: true}}
       - name: secondary-kubeconfigs
         secret:
           secretName: {{ .Values.secondaryRegions.kubeconfigSecretName }}

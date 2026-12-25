@@ -59,14 +59,22 @@ func TestFrontDoorNames_MatchTheModule(t *testing.T) {
 
 	// The inputs of the names: the region codes in the order of var.regions
 	// (index 0 is the primary region), the prefix, and the region keys the
-	// kit carries to the controller.
+	// kit carries to the controller. The primary key is the region at
+	// position 0 of the whole Sovereign (regions_total): with no list given it
+	// is this pack's own list, labelled hw-<code>-rtz-prod, and a list given
+	// must carry each region of this pack at its position with that label, so
+	// the key is "hw-${var.regions[0].code}-rtz-prod" whenever this pack builds
+	// position 0 (a one-region Sovereign, the Huawei region of a pair it
+	// leads).
 	for _, line := range []string{
 		`region_keys = [for r in var.regions : r.code]`,
 		`fqdn_slug = replace(var.sovereign_fqdn, ".", "-")`,
 		`name_prefix = "catalyst-${local.fqdn_slug}-${substr(var.deployment_id, 0, 8)}"`,
 		`deployment_id = var.deployment_id`,
 		`sovereign_region_key = "hw-${r.code}-rtz-prod"`,
-		`primary_region_canonical_label = "hw-${var.regions[0].code}-rtz-prod"`,
+		`primary_region_canonical_label = local.regions_total[0].cloudRegion`,
+		`cloudRegion = "hw-${rr.code}-rtz-prod"`,
+		`try(local.regions_total[tonumber(k)].cloudRegion, "") == "hw-${rr.code}-rtz-prod"`,
 	} {
 		if !strings.Contains(flat, line) {
 			t.Fatalf("main.tf no longer holds %q: frontDoorNames and the controller's region keys are built on it", line)
@@ -128,8 +136,11 @@ func TestFrontDoorNames_MatchTheModule(t *testing.T) {
 		return render(`"`+peerPrefixTpl+`"`, i)
 	}
 
-	doors := map[string][3][2]string{ // door -> load balancer, HTTPS pool, HTTP pool resources
-		"gateway": {{"huaweicloud_elb_loadbalancer", "primary"}, {"huaweicloud_elb_pool", "https"}, {"huaweicloud_elb_pool", "http"}},
+	// door -> load balancer, HTTPS pool, HTTP pool and the two name-server
+	// pools (NET-186; the console has none, an empty resource name).
+	doors := map[string][5][2]string{
+		"gateway": {{"huaweicloud_elb_loadbalancer", "primary"}, {"huaweicloud_elb_pool", "https"}, {"huaweicloud_elb_pool", "http"},
+			{"huaweicloud_elb_pool", "dns_udp"}, {"huaweicloud_elb_pool", "dns_tcp"}},
 		"console": {{"huaweicloud_elb_loadbalancer", "console"}, {"huaweicloud_elb_pool", "console_https"}, {"huaweicloud_elb_pool", "console_http"}},
 	}
 	checked := 0
@@ -139,11 +150,19 @@ func TestFrontDoorNames_MatchTheModule(t *testing.T) {
 			if err != nil {
 				t.Fatalf("frontDoorNames(%s, region %s): %v", door, code, err)
 			}
+			name := func(r [2]string) string {
+				if r[0] == "" {
+					return ""
+				}
+				return render(resourceName(t, src, r[0], r[1]), i)
+			}
 			want := doorNames{
-				elb:       render(resourceName(t, src, res[0][0], res[0][1]), i),
-				poolHTTPS: render(resourceName(t, src, res[1][0], res[1][1]), i),
-				poolHTTP:  render(resourceName(t, src, res[2][0], res[2][1]), i),
-				exact:     true,
+				elb:        name(res[0]),
+				poolHTTPS:  name(res[1]),
+				poolHTTP:   name(res[2]),
+				poolDNSUDP: name(res[3]),
+				poolDNSTCP: name(res[4]),
+				exact:      true,
 			}
 			if got != want {
 				t.Errorf("door %s, region %s (index %d): frontDoorNames gives %+v, main.tf names %+v", door, code, i, got, want)
@@ -165,10 +184,10 @@ func TestFrontDoorNames(t *testing.T) {
 		region, door string
 		want         doorNames
 	}{
-		{a, "gateway", doorNames{p + "-elb-primary", p + "-elb-pool-https", p + "-elb-pool-http", true}},
-		{b, "gateway", doorNames{p + "-me-east-215-b-elb-gateway", p + "-me-east-215-b-elb-pool-https", p + "-me-east-215-b-elb-pool-http", true}},
-		{a, "console", doorNames{p + "-elb-console", p + "-elb-pool-console-https", p + "-elb-pool-console-http", true}},
-		{b, "console", doorNames{p + "-me-east-215-b-elb-console", p + "-me-east-215-b-elb-pool-console-https", p + "-me-east-215-b-elb-pool-console-http", true}},
+		{a, "gateway", doorNames{p + "-elb-primary", p + "-elb-pool-https", p + "-elb-pool-http", p + "-elb-pool-dns-udp", p + "-elb-pool-dns-tcp", true}},
+		{b, "gateway", doorNames{p + "-me-east-215-b-elb-gateway", p + "-me-east-215-b-elb-pool-https", p + "-me-east-215-b-elb-pool-http", p + "-me-east-215-b-elb-pool-dns-udp", p + "-me-east-215-b-elb-pool-dns-tcp", true}},
+		{a, "console", doorNames{p + "-elb-console", p + "-elb-pool-console-https", p + "-elb-pool-console-http", "", "", true}},
+		{b, "console", doorNames{p + "-me-east-215-b-elb-console", p + "-me-east-215-b-elb-pool-console-https", p + "-me-east-215-b-elb-pool-console-http", "", "", true}},
 	} {
 		got, err := frontDoorNames(fqdn, dep, tc.region, a, tc.door)
 		if err != nil || got != tc.want {

@@ -236,6 +236,38 @@ func TestProviderAppliesAndStampsTheGeneration(t *testing.T) {
 	}
 }
 
+// TestProviderWithAnAssignedAddressPlaysTheLocalModule: a module that does
+// not honour private_address reports no address at stage port and the
+// address its network gave at stage server.
+func TestProviderWithAnAssignedAddressPlaysTheLocalModule(t *testing.T) {
+	ctx := context.Background()
+	c, p, key := setup(t, "land-e")
+	p.AssignedAddress = "172.18.0.7"
+	if err := p.Reconcile(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	ready, outputs, _ := landing.Observe(get(t, c, key))
+	if !ready || outputs["private_address"] != "" {
+		t.Fatalf("stage port: Observe = %v %v, want ready with no address", ready, outputs)
+	}
+	ws := get(t, c, key)
+	vars, _, _ := unstructured.NestedSlice(ws.Object, "spec", "forProvider", "vars")
+	vars[0] = map[string]interface{}{"key": "landing_stage", "value": "server"}
+	if err := unstructured.SetNestedSlice(ws.Object, vars, "spec", "forProvider", "vars"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Update(ctx, ws); err != nil {
+		t.Fatal(err)
+	}
+	if err := p.Reconcile(ctx, key); err != nil {
+		t.Fatal(err)
+	}
+	ready, outputs, _ = landing.Observe(get(t, c, key))
+	if !ready || outputs["private_address"] != "172.18.0.7" || outputs["cloud_id"] != "server-land-e" {
+		t.Fatalf("stage server: Observe = %v %v, want ready on 172.18.0.7, not the asked 10.0.1.20", ready, outputs)
+	}
+}
+
 func TestProviderFailsAtTheCurrentGeneration(t *testing.T) {
 	ctx := context.Background()
 	c, p, key := setup(t, "land-c")

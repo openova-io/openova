@@ -25,7 +25,9 @@
 #      it in lifecycle.ignore_changes.
 #   9  No resource carries a port of the node port range 30000 to 32767.
 #  10  tests/contract.tftest.hcl of every module ends, after its marker line,
-#      with infra/providers/_contract/contract.tftest.body.hcl byte for byte.
+#      with infra/providers/_contract/contract.tftest.body.hcl byte for byte;
+#      tests/not-offered.tftest.hcl, the same with not-offered.tftest.body.hcl,
+#      exists exactly when pack.yaml lists control-plane in spec.rolesNotOffered.
 #  11  Every pack has the seal hook seal/ of contract C8
 #      (docs/contracts/c8-seal-provider.md), and it declares exactly the
 #      inputs and the outputs of the contract.
@@ -56,6 +58,13 @@
 #  19  A module that declares provisioner_cidrs opens port 6443 to it in one
 #      place: in the bootstrap unit provisioner-access when pack.yaml lists
 #      it, and then never in the module; otherwise in the module.
+#  20  The module admits the peers of var.peer_registry_json, one address
+#      each, validates that input, and tests/peers.tftest.hcl refuses a peer
+#      given as a range.
+#  21  A pack has tests/site-tunnel.tftest.hcl exactly when its network
+#      registry names siteTunnel, the object holds exactly the fields of the
+#      table of section 2.3, none of another type, and PROVIDER-INTERFACE.md
+#      names the field; how a pack builds the tunnel's resources is not read.
 # The other half of gate check CLD-G03, `tofu test` in every module, needs
 # OpenTofu and runs in the workflows catalyst-build, infra-hetzner-tofu,
 # infra-huawei-tofu and infra-local-tofu.
@@ -73,7 +82,7 @@ run_check() {
   (cd "$API" && go test -count=1 "${PKGS[@]}")
 }
 
-# run_on <dir>: the file rules (1 to 19) against a copy of infra/providers.
+# run_on <dir>: the file rules (1 to 21) against a copy of infra/providers.
 run_on() {
   (cd "$API" && CLOUDPROFILE_PROVIDERS_DIR="$1" CONFORMANCE_PROVIDERS_DIR="$1" go test -count=1 -run '^(TestPackFiles|TestContractFile|TestProviderPacks)$' "${PKGS[@]}") >/dev/null 2>&1
 }
@@ -86,15 +95,12 @@ self_test() {
     rm -rf "$tmp/p"
     mkdir -p "$tmp/p"
     cp -R "$ROOT/infra/providers/_contract" "$tmp/p/_contract"
+    cp "$ROOT/infra/providers/PROVIDER-INTERFACE.md" "$tmp/p/"
     local d n
     for d in "$ROOT"/infra/providers/*/; do
       n="$(basename "$d")"
       case "$n" in _*) continue ;; esac
-      mkdir -p "$tmp/p/$n/tests"
-      cp "$d/profile.yaml" "$d/pack.yaml" "$d"/*.tf "$d"/*.tftpl "$tmp/p/$n/"
-      cp "$d/tests/contract.tftest.hcl" "$tmp/p/$n/tests/"
-      if [ -d "$d/seal" ]; then cp -R "$d/seal" "$tmp/p/$n/seal"; fi
-      if [ -d "$d/day2" ]; then cp -R "$d/day2" "$tmp/p/$n/day2"; fi
+      cp -R "$d" "$tmp/p/$n"
     done
   }
   expect() { # expect <pass|fail> <name>
@@ -160,6 +166,21 @@ self_test() {
   expect fail "rule 10: a contract test that differs from the shared body fails"
 
   copy
+  printf '  rolesNotOffered: [control-plane]\n' >> "$(grep -L '^  rolesNotOffered:' "$tmp"/p/[!_]*/pack.yaml | head -1)"
+  expect fail "rule 10: a pack that lists control-plane as not offered without the not-offered test fails"
+
+  copy
+  # The case builds its own pack that does not offer the control plane, so it
+  # does not depend on a real pack doing so: the first pack lists control-plane
+  # as not offered and holds the shared not-offered body after the marker line;
+  # it passes, then loses the expected refusal and fails.
+  printf '  rolesNotOffered: [control-plane]\n' >> "$tmp/p/$first/pack.yaml"
+  { printf '# --- contract body ---\n'; cat "$tmp/p/_contract/not-offered.tftest.body.hcl"; } > "$tmp/p/$first/tests/not-offered.tftest.hcl"
+  expect pass "rule 10: a pack that lists control-plane as not offered with the not-offered test passes"
+  sed -i '/expect_failures = \[var.regions\]/d' "$tmp/p/$first/tests/not-offered.tftest.hcl"
+  expect fail "rule 10: a not-offered test without the expected refusal fails"
+
+  copy
   sed -i '/^  seal: /d' "$tmp/p/$first/profile.yaml"
   expect fail "rule 1: a profile without spec.seal fails"
 
@@ -204,7 +225,8 @@ self_test() {
   expect fail "rule 14: a call of the template without a contract input fails"
 
   copy
-  sed -i 's/^\( *gateway_host_network  *= \)false$/\1true/' "$tmp/p/$first/main.tf"
+  # Flip the literal whichever it is: the first pack may pass true or false.
+  sed -i '/^ *gateway_host_network  *= /{s/= true$/= flipped/;s/= false$/= true/;s/= flipped$/= false/}' "$tmp/p/$first/main.tf"
   expect fail "rule 15: a gateway_host_network that differs from the profile fails"
 
   copy
@@ -308,6 +330,18 @@ self_test() {
   copy
   sed -i 's/concat(var\.admin_cidrs, var\.provisioner_cidrs)/var.admin_cidrs/' "$tmp/p/$rulepack/main.tf"
   expect fail "rule 19: a module without the provisioner rule and without the unit fails"
+
+  copy
+  rm "$tmp/p/$first/tests/peers.tftest.hcl"
+  expect fail "rule 20: a pack without the test that refuses a peer given as a range fails"
+
+  copy
+  rm -f "$tmp/p"/*/tests/site-tunnel.tftest.hcl
+  expect fail "rule 21: a pack that publishes siteTunnel without its test fails"
+
+  copy
+  sed -i 's/siteTunnel/siteTunnelRenamed/g' "$tmp/p/PROVIDER-INTERFACE.md"
+  expect fail "rule 21: a contract document that does not name siteTunnel fails"
 
   [ "$failed" = 0 ] || { echo "provider-contract self-test: FAILED"; return 1; }
   echo "provider-contract self-test: ok"

@@ -1,0 +1,54 @@
+{{- /*
+listener-issuer-scope.yaml — the issuer of the listener's certificate signs
+in this namespace only (SEC-330). ClusterIssuer openbao-listener-ca
+(listener-tls.yaml) is cluster-wide because the Vault issuers
+openbao-internal and sovereign-mesh-ca read its CA from cert-manager's
+namespace (caBundleSecretRef), and cert-manager lets a Certificate of any
+namespace reference a ClusterIssuer: without this rule any namespace could
+obtain a certificate for the store's name. The rule refuses a Certificate or
+a CertificateRequest whose issuerRef is ClusterIssuer openbao-listener-ca in
+any namespace but the release's, where the leaf openbao-listener-tls lives.
+A CertificateRequest is judged by its namespace alone: the rule cannot read
+the names inside its CSR. A client reads the CA from the reflector mirror of
+ConfigMap openbao-listener-ca (secrets-lib openova.openbao.listenerTrust),
+so no client namespace holds a certificate of this issuer. The mechanism is
+the chart's admission policy (organization-label-writers.yaml);
+failurePolicy Fail: a rule that cannot be evaluated refuses the request.
+Evaluated by core/cmd/cert-manager-dynadot-webhook/remotekeyscope/
+listener_issuer_scope_test.go.
+*/ -}}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openbao-listener-issuer-scope
+  labels:
+    catalyst.openova.io/blueprint: bp-openbao
+    catalyst.openova.io/component: openbao-listener-issuer-scope
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["cert-manager.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["certificates", "certificaterequests"]
+  variables:
+    - name: listenerCA
+      expression: >-
+        object.spec.?issuerRef.?kind.orValue('') == 'ClusterIssuer' &&
+        object.spec.?issuerRef.?name.orValue('') == 'openbao-listener-ca'
+  validations:
+    - expression: {{ printf "!variables.listenerCA || request.namespace == '%s'" .Release.Namespace | quote }}
+      message: {{ printf "ClusterIssuer openbao-listener-ca signs only in namespace %s, the store's own; another namespace reads the CA from its mirror ConfigMap openbao-listener-trust" .Release.Namespace | quote }}
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openbao-listener-issuer-scope
+  labels:
+    catalyst.openova.io/blueprint: bp-openbao
+    catalyst.openova.io/component: openbao-listener-issuer-scope
+spec:
+  policyName: openbao-listener-issuer-scope
+  validationActions: ["Deny"]

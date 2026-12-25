@@ -6,7 +6,7 @@
 //
 // Every leaf Job carries a URL-safe, prefix-jargon JobName ("install-
 // keycloak", "mutation-remove-region", "cron-openbao-snapshot-save",
-// "me-east-215-b-1:install-cilium"). The /jobs table renders
+// "region-b-1:install-cilium"). The /jobs table renders
 // `displayName ?? jobName`, so any leaf whose producing bridge left
 // DisplayName empty surfaced the raw slug — exactly the "non granular
 // naming" the founder called out. The install + mutation bridges (the
@@ -20,7 +20,7 @@
 // COMPONENT and the action's PURPOSE, not the opaque id:
 //
 //   - install-keycloak                     → "Install Keycloak"
-//   - me-east-215-b-1:install-cilium       → "Install Cilium (me-east-215-b-1)"
+//   - region-b-1:install-cilium            → "Install Cilium (region-b-1)"
 //   - reconcile-flux-system                → "Reconcile Flux System"
 //   - cron-openbao-snapshot-save           → "Snapshot Save (cron)"… see note
 //   - mutation-remove-region               → "Remove Region"
@@ -70,7 +70,6 @@ var acronyms = map[string]string{
 	"wal":      "WAL",
 	"s3":       "S3",
 	"ip":       "IP",
-	"eip":      "EIP",
 	"ca":       "CA",
 	"ha":       "HA",
 	"bcp":      "BCP",
@@ -85,12 +84,17 @@ var acronyms = map[string]string{
 // with its first letter upper-cased ("keycloak" → "Keycloak"). A token
 // that already contains an upper-case letter (a region key segment, a
 // proper noun already cased upstream) is left untouched so we never
-// mangle e.g. "me-east-215-b-1".
+// mangle e.g. "region-b-1".
 func humanizeToken(tok string) string {
 	if tok == "" {
 		return ""
 	}
 	if disp, ok := acronyms[strings.ToLower(tok)]; ok {
+		return disp
+	}
+	// A word of a cloud takes the casing its provider pack declares
+	// (displayterms.generated.go, CLD-212).
+	if disp, ok := displayTerms[strings.ToLower(tok)]; ok {
 		return disp
 	}
 	// Leave a token that already carries internal casing alone.

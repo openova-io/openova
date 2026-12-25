@@ -46,27 +46,46 @@ type Config struct {
 	SecurityGroupIDs []string
 	// RehearsalSubnetID is the subnet a rehearsal's port is made in.
 	RehearsalSubnetID string
-	// ApplyTimeoutSeconds bounds the wait for a Workspace's port (0: 1800).
+	// ApplyTimeoutSeconds bounds the wait for a Workspace's port, and for its
+	// server at the cutover (0: 1800).
 	ApplyTimeoutSeconds int
 	// StaleAfterMinutes is the age past which the clean-up Job removes a
 	// cycle snapshot (0: 120).
 	StaleAfterMinutes int
 	// Image is the key of MachineImages every landed machine boots. It is
-	// never empty: an empty image stops every stage of the landing module.
+	// never empty while landing is on: an empty image stops every stage of the
+	// landing module.
 	Image string
+	// LandingOff says landing is switched off. The reconciler then lands no
+	// new machine (it prepares, copies and cuts over nothing, and says so in
+	// the Ready condition) and still runs what the machines already landed
+	// need: the rollback, the cancel and the acceptance. Those change the
+	// landed Workspaces, which the landing rule admits only while ModuleSource
+	// still names the module that landed them: with ModuleSource empty they
+	// are held, and the Ready condition says so.
+	LandingOff bool
 	// MachineImages is the image catalogue passed to every Workspace.
 	MachineImages map[string]landing.MachineImage
+	// FixedAddress says the pack honours private_address (landing.fixedAddress):
+	// a port or a server on another address fails the machine. False: the
+	// pack gives the addresses itself; the port keeps the address the machine
+	// asked for and the server's own address is recorded.
+	FixedAddress bool
 }
 
-// validate refuses a configuration the reconciler cannot land machines with.
+// validate refuses a configuration the reconciler cannot land machines with;
+// with landing off, one it cannot roll back what landed with.
 func (c Config) validate() error {
 	var errs []error
-	for _, field := range []struct{ name, value string }{
+	fields := []struct{ name, value string }{
 		{"namespace", c.Namespace},
 		{"worker image", c.WorkerImage},
-		{"landing module source", c.ModuleSource},
-		{"landing image", c.Image},
-	} {
+	}
+	if !c.LandingOff {
+		fields = append(fields, struct{ name, value string }{"landing module source", c.ModuleSource},
+			struct{ name, value string }{"landing image", c.Image})
+	}
+	for _, field := range fields {
 		if strings.TrimSpace(field.value) == "" {
 			errs = append(errs, fmt.Errorf("the %s is empty", field.name))
 		}
@@ -81,6 +100,9 @@ func (c Config) validate() error {
 	}
 	if c.MaxDisksPerWorker < 0 {
 		errs = append(errs, fmt.Errorf("the most disks per worker is %d, below 0", c.MaxDisksPerWorker))
+	}
+	if _, err := VarFileConfigMaps(c.VarFiles); err != nil {
+		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
 }

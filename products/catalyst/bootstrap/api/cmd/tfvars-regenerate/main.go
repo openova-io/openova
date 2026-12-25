@@ -4,10 +4,26 @@
 //
 // Usage: tfvars-regenerate -record <deployment record> -dir <working directory> [-providers <dir>]
 //
+//	tfvars-regenerate -record <deployment record> -groups
+//
 // The record is the deployment's <id>.json in the engine's deployments
 // directory. The directory holds tofu.auto.tfvars.json, the variables file the
 // deployment was last applied with (the kept file). The file is written again
 // in place, so give the command a copy of the working directory.
+//
+// A deployment of more than one provider has one working directory per provider
+// group. -dir is then the copy of the first group's directory, and the copy of
+// every other group's stands beside it under the engine's name (the name of
+// -dir with the suffix that -groups prints). Every file is written again; a
+// group whose directory or kept file is missing is an error, never a group
+// left out. The credentials of each cloud come from the kept file of its own
+// group. The network registry of the other groups (peer_registry_json) is an
+// output of their modules, which the record does not hold: it is taken from
+// the kept file, so a change of it is not reported.
+//
+// -groups prints one line per provider group, the first group first: the
+// suffix of its working directory ("-" for the first group, which has none)
+// and its provider. It writes nothing.
 //
 // The request is the record's: every field that the record holds comes from
 // it. A record holds every field of the request but the credentials; those
@@ -39,8 +55,8 @@
 // document.
 //
 // Standard output gets one line per top-level key whose value differs from the
-// kept file, sorted: "changed <key>", "added <key>" or "removed <key>". No
-// value is printed, because the file holds credentials. Exit codes: 0 the file
+// kept file, sorted: "changed <key>", "added <key>" or "removed <key>", with
+// " (group <suffix>)" for a group other than the first. No value is printed, because the file holds credentials. Exit codes: 0 the file
 // was written; 2 usage error, the reader of the parent's variables document is
 // not wired, or the record, the kept file or that document cannot be read;
 // 3 the engine refused the request or could not write the file.
@@ -126,12 +142,13 @@ func run(args []string, stdout, stderr io.Writer) int {
 	fs.SetOutput(stderr)
 	recordPath := fs.String("record", "", "the deployment record, <id>.json of the deployments directory")
 	dir := fs.String("dir", "", "a copy of the deployment's working directory, holding "+tfvarsName)
+	list := fs.Bool("groups", false, "print the provider groups of the record and write nothing")
 	packs := fs.String("providers", provisioner.ProvidersDir, "the providers directory whose cloud profiles and module contract the engine reads")
 	if err := fs.Parse(args); err != nil {
 		return 2
 	}
-	if *recordPath == "" || *dir == "" || *packs == "" || fs.NArg() != 0 {
-		return fail(2, "usage: tfvars-regenerate -record <deployment record> -dir <working directory> [-providers <dir>]")
+	if *recordPath == "" || (*dir == "") != *list || *packs == "" || fs.NArg() != 0 {
+		return fail(2, "usage: tfvars-regenerate -record <deployment record> (-dir <working directory> [-providers <dir>] | -groups)")
 	}
 	provisioner.ProvidersDir = *packs
 	var rec store.Record
@@ -141,13 +158,28 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if strings.TrimSpace(rec.ID) == "" {
 		return fail(2, "record: %s has no id", *recordPath)
 	}
-	path := filepath.Join(*dir, tfvarsName)
-	var before map[string]any
-	if err := readJSON(path, &before); err != nil {
-		return fail(2, "kept file: %v", err)
+	req := fromRecord(rec)
+	groups := provisioner.ProviderGroups(&req)
+	suffixes := provisioner.GroupDirs("", req)
+	if *list {
+		for i, g := range groups {
+			name := suffixes[i]
+			if name == "" {
+				name = "-"
+			}
+			_, _ = fmt.Fprintf(stdout, "%s %s\n", name, g.Provider)
+		}
+		return 0
+	}
+	dirs := provisioner.GroupDirs(filepath.Clean(*dir), req)
+	before := make([]map[string]any, len(dirs))
+	for i, d := range dirs {
+		if err := readJSON(filepath.Join(d, tfvarsName), &before[i]); err != nil {
+			return fail(2, "kept file: %v", err)
+		}
 	}
 	var k kept
-	if err := readJSON(path, &k); err != nil {
+	if err := readJSON(filepath.Join(dirs[0], tfvarsName), &k); err != nil {
 		return fail(2, "kept file: %v", err)
 	}
 	// The parent's own variables document, read once: every write below, the
@@ -156,28 +188,45 @@ func run(args []string, stdout, stderr io.Writer) int {
 	if err != nil {
 		return fail(2, "the parent's variables document: %v", err)
 	}
-	req, err := rebuild(ctx, rec, k, before, &provisioner.OwnDocResult{Own: own, Found: found})
+	req, err = rebuild(ctx, rec, k, before, &provisioner.OwnDocResult{Own: own, Found: found})
 	if err != nil {
 		return fail(3, "%v", err)
 	}
-	if err := provisioner.WriteTfvars(ctx, *dir, req); err != nil {
-		return fail(3, "write %s: %v", path, err)
+	if err := write(ctx, dirs, before, req); err != nil {
+		return fail(3, "write %s: %v", tfvarsName, err)
 	}
-	var after map[string]any
-	if err := readJSON(path, &after); err != nil {
-		return fail(3, "read the written file again: %v", err)
-	}
-	for _, line := range differences(before, after) {
-		_, _ = fmt.Fprintln(stdout, line)
+	for i, d := range dirs {
+		var after map[string]any
+		if err := readJSON(filepath.Join(d, tfvarsName), &after); err != nil {
+			return fail(3, "read the written file again: %v", err)
+		}
+		for _, line := range differences(before[i], after) {
+			if i > 0 {
+				line += " (group " + suffixes[i] + ")"
+			}
+			_, _ = fmt.Fprintln(stdout, line)
+		}
 	}
 	return 0
+}
+
+// write writes the file of every provider group of req into its directory.
+func write(ctx context.Context, dirs []string, before []map[string]any, req provisioner.Request) error {
+	if len(dirs) == 1 {
+		return provisioner.WriteTfvars(ctx, dirs[0], req)
+	}
+	peers := make([]string, len(dirs))
+	for i := range dirs {
+		peers[i], _ = before[i]["peer_registry_json"].(string)
+	}
+	return provisioner.WriteGroupTfvars(ctx, dirs, peers, req)
 }
 
 // rebuild is the request that the command writes the file for: the record's,
 // completed from the kept file, validated as Provision validates it. doc is
 // the one read of the parent's own variables document that every file of the
-// request is written from.
-func rebuild(ctx context.Context, rec store.Record, k kept, file map[string]any, doc *provisioner.OwnDocResult) (provisioner.Request, error) {
+// request is written from; files are the kept files, one per provider group.
+func rebuild(ctx context.Context, rec store.Record, k kept, files []map[string]any, doc *provisioner.OwnDocResult) (provisioner.Request, error) {
 	req := fromRecord(rec)
 	fill(&req, k)
 	req.OwnDoc = doc
@@ -191,7 +240,11 @@ func rebuild(ctx context.Context, rec store.Record, k kept, file map[string]any,
 		}
 		req.Installation = name
 	}
-	if err := credentials(ctx, &req, file); err != nil {
+	find := func() error { return credentials(ctx, &req, files[0]) }
+	if len(files) > 1 {
+		find = func() error { return groupCredentials(ctx, &req, files) }
+	}
+	if err := find(); err != nil {
 		return req, fmt.Errorf("find the keys of the credentials: %v", err)
 	}
 	if err := req.Validate(); err != nil {
@@ -274,6 +327,39 @@ func credentials(ctx context.Context, req *provisioner.Request, file map[string]
 			continue
 		}
 		rv.Field(c.field).SetString(s)
+	}
+	return nil
+}
+
+// groupCredentials is credentials for a deployment of more than one provider:
+// the credentials of each cloud come from the kept file of its own group, and
+// every other credential, which all groups share, from the first group's.
+func groupCredentials(ctx context.Context, req *provisioner.Request, files []map[string]any) error {
+	groups := provisioner.ProviderGroups(req)
+	// The record holds no credentials of a provider other than the first. The
+	// engine refuses to build the request of a group without an entry, so each
+	// gets an empty one until its kept file is read.
+	req.CredentialsByProvider = map[string]map[string]string{}
+	for _, g := range groups[1:] {
+		req.CredentialsByProvider[g.Provider] = map[string]string{}
+	}
+	subs, err := provisioner.GroupRequests(*req)
+	if err != nil {
+		return err
+	}
+	for i, g := range groups {
+		if err := credentials(ctx, &subs[i], files[i]); err != nil {
+			return fmt.Errorf("provider %s: %v", g.Provider, err)
+		}
+		if i > 0 {
+			req.CredentialsByProvider[g.Provider] = subs[i].Credentials
+			continue
+		}
+		to, from := reflect.ValueOf(req).Elem(), reflect.ValueOf(subs[i])
+		for _, field := range unheld() {
+			to.Field(field).SetString(from.Field(field).String())
+		}
+		req.Credentials = subs[i].Credentials
 	}
 	return nil
 }

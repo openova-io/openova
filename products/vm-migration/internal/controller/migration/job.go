@@ -28,22 +28,40 @@ const (
 
 	// hostnameKey spreads the copy pods of one pool over its nodes.
 	hostnameKey = "kubernetes.io/hostname"
+
+	// stepLabel names the step of a Job's pod: the landing policy selects the
+	// probe pods by it, and no hook pod.
+	stepLabel = "migration.openova.io/step"
 )
 
 // startJob creates the Job of step for one machine unless it exists: the Job
 // is rendered by the jobs package, controlled by the Migration, and prefers a
 // node no other copy pod runs on. created is true only when this call made it.
 func (r *MigrationReconciler) startJob(ctx context.Context, mig *migrationv1alpha1.Migration, role, step string, in jobs.Inputs) (bool, error) {
+	return r.startJobEnv(ctx, mig, role, step, in, nil)
+}
+
+// startJobEnv is startJob with the environment of the container. An image and
+// a deadline set in in are kept: a hook runs its own image for its own time.
+func (r *MigrationReconciler) startJobEnv(ctx context.Context, mig *migrationv1alpha1.Migration, role, step string, in jobs.Inputs, env []corev1.EnvVar) (bool, error) {
 	in.Namespace = r.Config.Namespace
-	in.Image = r.Config.WorkerImage
+	if in.Image == "" {
+		in.Image = r.Config.WorkerImage
+	}
 	in.Pool = r.Config.WorkerPool
-	in.DeadlineSeconds = r.Config.DeadlineSeconds
+	if in.DeadlineSeconds == 0 {
+		in.DeadlineSeconds = r.Config.DeadlineSeconds
+	}
 	in.VolumeMode = r.Config.VolumeMode
 	in.Migration = mig.Name
 	job := jobs.Render(role, step, in)
 	if job == nil {
 		return false, fmt.Errorf("the jobs package renders no Job for the role %q", role)
 	}
+	if len(env) > 0 {
+		job.Spec.Template.Spec.Containers[0].Env = env
+	}
+	job.Spec.Template.Labels[stepLabel] = step
 	job.Spec.Template.Spec.Affinity = &corev1.Affinity{PodAntiAffinity: &corev1.PodAntiAffinity{
 		PreferredDuringSchedulingIgnoredDuringExecution: []corev1.WeightedPodAffinityTerm{{
 			Weight: 100,

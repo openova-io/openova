@@ -3,9 +3,7 @@
   "counts": {
     "G-P1": {},
     "G-P2": {},
-    "G-P3": {
-      "platform/vllm/chart/templates/deployment.yaml": 1
-    },
+    "G-P3": {},
     "G-P4": {},
     "G-P5": {},
     "G-P7": {}

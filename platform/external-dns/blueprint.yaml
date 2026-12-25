@@ -12,10 +12,10 @@ spec:
   # PowerDNS auth replica via the webhook provider; no cross-cluster
   # replication primitive — the source of truth is PowerDNS state
   # (replicated by bp-powerdns lua-records + PG-backed pair).
-  version: 1.1.11
+  version: 1.1.13
   visibility: unlisted
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
   card:
     title: ExternalDNS
     summary: Synchronises Kubernetes Ingress/HTTPRoute/Service hostnames into the Sovereign's PowerDNS authoritative zones automatically.

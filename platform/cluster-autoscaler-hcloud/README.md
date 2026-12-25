@@ -43,11 +43,14 @@ the bootstrap-kit consumed the full 16 GB. The fix is two-pronged:
   JSON, base64) or `HCLOUD_CLOUD_INIT` (cloud-init.yaml, base64) — it
   FATALs at startup without one. This chart wires both via
   `extraEnvSecrets` against the rendered `cluster-autoscaler/hetzner-
-  node-config` Secret. Per-Sovereign overlays populate the
-  `clusterAutoscalerHcloud.cloudInit` value via Flux `valuesFrom`
-  against `flux-system/cloud-credentials.hcloud-cloud-init`, which
-  cloud-init at Phase 0 stamps with the base64 of the same worker
-  cloud-init the Phase-0 worker fleet booted with.
+  node-config` Secret. Since SOV-153 the chart renders the worker
+  cloud-init itself (`templates/_worker-cloudinit.tpl`) from
+  `clusterAutoscalerHcloud.workerCloudInit` (slot 50 substitutes it from
+  the region's variables document) and the join token of
+  `catalyst-infra/k3s-join` — the same bytes the Phase-0 workers booted
+  with. The render fails when that Secret or its key is absent. A
+  Sovereign installed before SOV-153 keeps its stored
+  `cloud-credentials.hcloud-cloud-init` (valuesFrom), which wins.
 - **Node group**: a single canonical pool keyed off the Sovereign's
   worker SKU + region + cloud-init template. The pool's `min` is the
   sovereign-admin's chosen worker count; `max` defaults to 10 (overridable

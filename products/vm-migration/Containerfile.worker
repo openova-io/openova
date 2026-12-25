@@ -21,6 +21,13 @@
 #
 # Base images are named by digest; every download is checked against its SHA-256. The default
 # user is not root.
+#
+# Every download is tried again by the build itself when it fails: the Go modules, the Debian
+# packages (apt's Acquire::Retries) and the two files fetched with curl. curl's own --retry does
+# not retry a transfer cut in the middle: on 15 December the download of virtio-win.iso stopped
+# with "curl: (56) OpenSSL SSL_read: ... unexpected eof while reading" after 425 seconds, twice,
+# and the build failed (pull request 10789). So the files are fetched in a loop that continues a
+# cut transfer where it stopped (-C -), and the SHA-256 check after the loop decides.
 
 # ---------- Stage 1: the vmcopy program ----------
 FROM docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb AS vmcopy
@@ -29,7 +36,14 @@ WORKDIR /src
 COPY core/controllers/go.mod core/controllers/go.sum /core/controllers/
 COPY core/controllers/pkg/ /core/controllers/pkg/
 COPY products/vm-migration/go.mod products/vm-migration/go.sum ./
-RUN go mod download
+# go checks each module against go.sum.
+RUN set -eu; \
+    for i in 1 2 3 4 5; do \
+      if go mod download; then exit 0; fi; \
+      echo "try $i of 5: go mod download failed; it is tried again" >&2; \
+      sleep $((i * 10)); \
+    done; \
+    exit 1
 COPY products/vm-migration/ ./
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /out/vmcopy ./cmd/vmcopy
 
@@ -39,15 +53,28 @@ ARG NBDKIT_VERSION=1.48.0
 ARG NBDKIT_SHA256=5b90ed8277c514889e54e2b703ccf85086015d7174bbf10dd16e16f5e35d9cef
 ARG VIRTIO_WIN_VERSION=0.1.302
 ARG VIRTIO_WIN_SHA256=303f7ae40dad495d6ae474fdc571df58958a4dbc5c37a522d80f9a203867949d
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends build-essential pkg-config libcurl4-openssl-dev libnbd-dev curl ca-certificates \
+RUN apt-get -o Acquire::Retries=5 update \
+    && apt-get -o Acquire::Retries=5 install -y --no-install-recommends build-essential pkg-config libcurl4-openssl-dev libnbd-dev curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+# The two files, each in a loop of five tries: a try that fails leaves the part it received and
+# the next one continues from there; then the file's SHA-256 is checked, which fails the build
+# when no try completed it. Each failed try prints curl's own error line.
+RUN set -eu; \
+    fetch() { \
+      for i in 1 2 3 4 5; do \
+        if curl -fsSL --connect-timeout 30 -C - -o "$1" "$2"; then break; fi; \
+        echo "try $i of 5: the download of $2 stopped; the next try continues where it stopped" >&2; \
+        sleep $((i * 10)); \
+      done; \
+      echo "$3  $1" | sha256sum -c -; \
+    }; \
+    mkdir /out; \
+    fetch /nbdkit.tar.gz "https://download.libguestfs.org/nbdkit/${NBDKIT_VERSION%.*}-stable/nbdkit-${NBDKIT_VERSION}.tar.gz" "$NBDKIT_SHA256"; \
+    fetch /out/virtio-win.iso "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-${VIRTIO_WIN_VERSION}-1/virtio-win-${VIRTIO_WIN_VERSION}.iso" "$VIRTIO_WIN_SHA256"
 # The nbd plug-in needs libnbd and the curl plug-in needs libcurl; the vddk plug-in needs neither
 # the vendor library nor its headers to build. Language plug-ins and plug-ins this image does not
 # pack are switched off.
 RUN set -eu; \
-    curl -fsSL --retry 3 -o /nbdkit.tar.gz "https://download.libguestfs.org/nbdkit/${NBDKIT_VERSION%.*}-stable/nbdkit-${NBDKIT_VERSION}.tar.gz"; \
-    echo "$NBDKIT_SHA256  /nbdkit.tar.gz" | sha256sum -c -; \
     mkdir /build; \
     tar -xzf /nbdkit.tar.gz -C /build --strip-components=1; \
     cd /build; \
@@ -79,10 +106,7 @@ RUN set -eu; \
       'Priority: optional' \
       'Description: nbdkit server with the plug-ins and filters of the vm-migration worker' \
       > /pkg/DEBIAN/control; \
-    mkdir /out; \
-    dpkg-deb --build --root-owner-group /pkg /out/nbdkit.deb; \
-    curl -fsSL --retry 3 -o /out/virtio-win.iso "https://fedorapeople.org/groups/virt/virtio-win/direct-downloads/archive-virtio/virtio-win-${VIRTIO_WIN_VERSION}-1/virtio-win-${VIRTIO_WIN_VERSION}.iso"; \
-    echo "$VIRTIO_WIN_SHA256  /out/virtio-win.iso" | sha256sum -c -
+    dpkg-deb --build --root-owner-group /pkg /out/nbdkit.deb
 
 # ---------- Stage 3: the worker ----------
 FROM docker.io/library/debian:trixie-20261104-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2
@@ -94,10 +118,10 @@ COPY --from=nbdkit /out/nbdkit.deb /tmp/nbdkit.deb
 # but virt-v2v installs every Windows first-boot script (the guest agent, the removal of the
 # vendor tools, the address of the new interface) through its rhsrvany.exe.
 RUN set -eu; \
-    apt-get update; \
-    apt-get install -y --no-install-recommends /tmp/nbdkit.deb; \
+    apt-get -o Acquire::Retries=5 update; \
+    apt-get -o Acquire::Retries=5 install -y --no-install-recommends /tmp/nbdkit.deb; \
     apt-mark hold nbdkit; \
-    apt-get install -y --no-install-recommends ca-certificates libnbd-bin qemu-utils qemu-system-x86 libguestfs-tools virt-v2v rhsrvany linux-image-amd64; \
+    apt-get -o Acquire::Retries=5 install -y --no-install-recommends ca-certificates libnbd-bin qemu-utils qemu-system-x86 libguestfs-tools virt-v2v rhsrvany linux-image-amd64; \
     rm -rf /var/lib/apt/lists/* /tmp/nbdkit.deb; \
     test -f /usr/share/virt-tools/rhsrvany.exe; \
     test "$(dpkg-query -W -f '${Version}' nbdkit)" = "${NBDKIT_VERSION}-0openova1"; \

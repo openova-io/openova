@@ -74,7 +74,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: products/fingate/go.mod
-          cache-dependency-path: products/fingate/go.sum
+          cache: false
 
       - name: Folders
         run: |
@@ -124,7 +124,9 @@ jobs:
 
       - uses: helm/kind-action@ef37e7f390d99f746eb8b610417061a60e82a6cc # v1.14.0, the commit of v1
         with:
-          cluster_name: fingate-conformance
+          cluster_name: fingate-conformance-${{ github.run_id }}
+          # A failed delete in the post step is not a job failure: the runner removes leftover kind clusters after the job.
+          ignore_failed_clean: true
           version: v0.33.0
           node_image: kindest/node:v1.35.8@sha256:07b2536e30b803ed61d1677a79df6115f798ce64c80f9e22f6ed45afd09323c0
 
@@ -174,7 +176,7 @@ jobs:
           k=/opt/keycloak
           # On the host network the container reads the runner's /etc/hosts, which names
           # rs.fingate.test, the consent step's address of the authorisation API.
-          docker run -d --name keycloak --network host --user "$(id -u):0" \
+          docker run -d --name "keycloak-${GITHUB_RUN_ID}" --network host --user "$(id -u):0" \
             -v "$BIN/fapi-consent.jar:$k/providers/fapi-consent.jar:ro" \
             -v "$RUN/realm.json:$k/data/import/realm.json:ro" \
             -v "$RUN/oidf.json:$k/conf/oidf.json:ro" \
@@ -211,7 +213,7 @@ jobs:
       - name: Start the conformance suite
         run: |
           set -euo pipefail
-          docker compose -f products/fingate/conformance/suite-compose.yaml up -d --build
+          docker compose -p "fingate-${GITHUB_RUN_ID}" -f products/fingate/conformance/suite-compose.yaml up -d --build
           "$BIN/conformance" wait --timeout 10m http://127.0.0.1:8080/api/runner/available
 
       - name: Run the plans and judge them against PRD-040
@@ -220,11 +222,13 @@ jobs:
             --expectations products/fingate/conformance/expectations.yaml \
             --evidence "$EVIDENCE" --plans "$PLANS"
 
-      - name: Logs of the servers
+      - name: Logs of the servers, then remove them
         if: always()
         run: |
-          docker logs keycloak > "$LOGS/keycloak.log" 2>&1 || true
-          docker compose -f products/fingate/conformance/suite-compose.yaml logs --no-color > "$LOGS/suite.log" 2>&1 || true
+          docker logs "keycloak-${GITHUB_RUN_ID}" > "$LOGS/keycloak.log" 2>&1 || true
+          docker compose -p "fingate-${GITHUB_RUN_ID}" -f products/fingate/conformance/suite-compose.yaml logs --no-color > "$LOGS/suite.log" 2>&1 || true
+          docker compose -p "fingate-${GITHUB_RUN_ID}" -f products/fingate/conformance/suite-compose.yaml down -v > /dev/null 2>&1 || true
+          docker rm -f -v "keycloak-${GITHUB_RUN_ID}" > /dev/null 2>&1 || true
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()

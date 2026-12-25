@@ -39,6 +39,9 @@ on:
       - 'products/fingate/go.sum'
       - 'products/fingate/Containerfile'
       - '.github/workflows/build-bp-fingate.yaml'
+      - '.github/workflows/fingate-conformance.yaml'
+      - 'platform/keycloak/chart/templates/fapi-realm-profile.yaml'
+      - 'products/fingate/**'
   workflow_dispatch:
 
 env:
@@ -72,7 +75,7 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: products/fingate/go.mod
-          cache-dependency-path: products/fingate/go.sum
+          cache: false
 
       - name: Unit tests
         working-directory: products/fingate

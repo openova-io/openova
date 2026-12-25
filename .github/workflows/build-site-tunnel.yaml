@@ -1,0 +1,182 @@
+# Build the site-tunnel agent: the program that keeps the WireGuard link of a gateway node in
+# the configured state (core/cmd/site-tunnel, its image built by core/cmd/site-tunnel/Containerfile).
+#
+# Every run vets and tests the module with the race detector, then builds the image TWICE from
+# nothing (no cache) and compares the two digests: a difference fails the run, so an input or a
+# build step that is not reproducible is caught before anything is published. The build reads
+# only public sources and needs no secret: a pull-request run tests, builds and compares,
+# publishes nothing and is given no secret. Only on main the registry login runs, the second
+# build is pushed, signed through the shared signing action, and its digest is written into
+# image.digest of platform/site-tunnel/chart/values.yaml on the pending-release branch, the way
+# services-build.yaml writes the image digests of the chart platform/mimir/chart; the next cut
+# of a release candidate applies it to main and publishes bp-site-tunnel with that digest.
+name: Build site-tunnel
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'core/cmd/site-tunnel/**'
+      - '.github/workflows/build-site-tunnel.yaml'
+      # The agent's parser test reads the parent's golden file of the
+      # tunnel's values; the parent's package writes the output it pins.
+      - 'products/catalyst/bootstrap/api/internal/sitetunnel/**'
+      - 'products/catalyst/bootstrap/api/internal/sitetunnel/testdata/two-region-pair.json'
+  pull_request:
+    paths:
+      - 'core/cmd/site-tunnel/**'
+      - '.github/workflows/build-site-tunnel.yaml'
+      # The agent's parser test reads the parent's golden file of the
+      # tunnel's values; the parent's package writes the output it pins.
+      - 'products/catalyst/bootstrap/api/internal/sitetunnel/**'
+      - 'products/catalyst/bootstrap/api/internal/sitetunnel/testdata/two-region-pair.json'
+      # The step that checks the image name reads the chart values.
+      - 'platform/site-tunnel/chart/values.yaml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  IMAGE: ghcr.io/openova-io/openova/site-tunnel
+  # The time of the image config and of every file in its layer (rewrite-timestamp).
+  SOURCE_DATE_EPOCH: "0"
+
+jobs:
+  build:
+    name: Test, build twice, compare, publish on main
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: core/cmd/site-tunnel/go.mod
+          cache: false
+
+      # The tests talk to the host through a fake: they need no root, no network and no
+      # WireGuard module on the runner.
+      - name: Vet and test
+        working-directory: core/cmd/site-tunnel
+        run: |
+          set -euo pipefail
+          go vet ./...
+          go test -count=1 -race ./...
+
+      # The chart values name the image this workflow publishes and hold its one digest line; a
+      # different name fails here, before a build.
+      - name: Check the image file names this image
+        run: |
+          set -euo pipefail
+          f=platform/site-tunnel/chart/values.yaml
+          test "$(yq '.image.repository' "$f")" = "${IMAGE}"
+          test "$(grep -c '^  digest: ' "$f")" = 1
+
+      - name: Compute short SHA
+        id: vars
+        run: echo "sha_short=$(git rev-parse --short=7 HEAD)" >> "$GITHUB_OUTPUT"
+
+      # The builds read public sources only; the login serves the push on main alone.
+      - name: Login to GHCR (main only)
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      # The build context is the checkout: the Containerfile takes the module's sources from it
+      # and nothing else.
+      - name: Build twice and compare the digests
+        id: build
+        env:
+          TAG: ${{ steps.vars.outputs.sha_short }}
+          PUBLISH: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' }}
+        run: |
+          set -euo pipefail
+          build() {
+            start="$(date +%s)"
+            docker buildx build --no-cache --pull --platform linux/amd64 \
+              --provenance=false --sbom=false \
+              --file core/cmd/site-tunnel/Containerfile \
+              --output "type=image,name=${IMAGE}:${TAG},push=$2,oci-mediatypes=true,rewrite-timestamp=true" \
+              --metadata-file "$RUNNER_TEMP/$1.json" \
+              "${GITHUB_WORKSPACE}"
+            echo "build $1 took $(( $(date +%s) - start ))s"
+            jq -r '."containerimage.digest"' "$RUNNER_TEMP/$1.json"
+          }
+          build first false
+          build second "${PUBLISH}"
+          first="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/first.json")"
+          second="$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/second.json")"
+          grep -qxE 'sha256:[0-9a-f]{64}' <<<"${first}"
+          if [ "${first}" != "${second}" ]; then
+            echo "::error::the two builds differ: ${first} and ${second}; the image is not reproducible"
+            exit 1
+          fi
+          echo "digest=${second}" >> "$GITHUB_OUTPUT"
+          echo "both builds are ${second}"
+
+      - name: Sign and attest the image
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/sign-and-attest
+        with:
+          ref: ${{ env.IMAGE }}
+          digest: ${{ steps.build.outputs.digest }}
+          release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
+          release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
+
+      # The chart values hold exactly one digest line, image.digest; the digest of the signed
+      # image replaces it and nothing else changes. A digest equal to the one pinned writes
+      # nothing.
+      - name: Record the image digest
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          f=platform/site-tunnel/chart/values.yaml
+          test "$(grep -c '^  digest: ' "$f")" = 1
+          sed -i -E "/^image:/,/^[a-z]/ s|^  digest: .*\$|  digest: \"${DIGEST}\"|" "$f"
+          if [ "$(yq '.image.digest' "$f")" != "${DIGEST}" ]; then
+            echo "::error::$f: the write did not set image.digest to ${DIGEST}"
+            exit 1
+          fi
+          changed="$(git diff --numstat -- "$f")"
+          if [ -n "${changed}" ] && [ "${changed}" != "$(printf '1\t1\t%s' "$f")" ]; then
+            echo "::error::$f: the write changed more than the line image.digest"
+            git diff -- "$f"
+            exit 1
+          fi
+          git diff -- "$f"
+
+      - name: Push the image pin
+        id: deploy_commit
+        if: github.event_name != 'pull_request' && github.ref == 'refs/heads/main'
+        uses: ./.github/actions/deploy-bump
+        with:
+          paths: platform/site-tunnel/chart/values.yaml
+          commit-message: "deploy: pin site-tunnel image ${{ steps.build.outputs.digest }} (built from ${{ steps.vars.outputs.sha_short }})"
+          release-writer-key: ${{ secrets.RELEASE_WRITER_KEY }}
+
+      - name: Summary
+        if: always()
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+          TAG: ${{ steps.vars.outputs.sha_short }}
+          PUSHED: ${{ steps.deploy_commit.outputs.pushed }}
+        run: |
+          {
+            echo "## site-tunnel"
+            echo "- image: \`${IMAGE}\`"
+            echo "- digest of both builds: \`${DIGEST:-none}\`"
+            echo "- built from \`${TAG:-unknown}\`"
+            echo "- pin pushed: ${PUSHED:-no}"
+          } >> "$GITHUB_STEP_SUMMARY"

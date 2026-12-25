@@ -45,19 +45,13 @@
 
 name: Blueprint Release
 
+# FND-143: a merge to main releases nothing. The cut of a release candidate
+# (scripts/release-candidate.sh cut, tools/guards/cmd/release-cut batch)
+# releases every chart changed since the last candidate, leaves first and the
+# umbrella last, and writes their lockstep sites in its one commit. A run
+# started by hand releases nothing: the job detect names what the next cut
+# releases and gives the build an empty matrix.
 on:
-  push:
-    paths:
-      - 'platform/*/chart/**'
-      - 'products/*/chart/**'
-      # A chart in a deeper folder that another chart names as a file://
-      # dependency (products/chargeback/docrender/chart): the step "Detect
-      # changed Blueprints" releases the charts that build it in.
-      - 'platform/*/*/chart/**'
-      - 'products/*/*/chart/**'
-      - 'platform/*/blueprint.yaml'
-      - 'products/*/blueprint.yaml'
-    branches: [main]
   workflow_dispatch:
     inputs:
       blueprint:
@@ -94,7 +88,12 @@ jobs:
   detect:
     runs-on: ubuntu-latest
     outputs:
-      matrix: ${{ steps.changed.outputs.matrix }}
+      # FND-143: a run started by hand (a person, an image build after its pin move,
+      # or the step "release main again") releases nothing: the build and the warm-up
+      # skip on the empty matrix, and no chart is published or written to main here.
+      # Every such release is of a chart changed since the last candidate, which the
+      # cut releases; release-cut push-check refuses a write to main without it.
+      matrix: ${{ github.event_name != 'workflow_dispatch' && steps.changed.outputs.matrix || '{"include":[]}' }}
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -153,6 +152,13 @@ jobs:
             include=$(echo "$changed" | jq -R -s -c 'split("\n") | map(select(length > 0)) | map({path: .})')
             echo "matrix={\"include\":$include}" >> "$GITHUB_OUTPUT"
           fi
+
+      - name: Released at the next cut (FND-143)
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        env:
+          MATRIX: ${{ steps.changed.outputs.matrix }}
+        run: |
+          echo "::notice title=Released at the next cut::${MATRIX} is released by the next cut of a release candidate, not here: its pin move is on release/pending. To release it now, start cut-release-candidate.yaml."
 
   build:
     needs: detect
@@ -722,7 +728,7 @@ jobs:
         uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: tools/chart-upgrade/go.mod
-          cache-dependency-path: tools/chart-upgrade/go.sum
+          cache: false
 
       # tests/credential-proxy.sh of platform/model-gateway runs the key rules in the proxy
       # itself and FAILS in CI without it. The binary comes out of the image the chart pins by
@@ -1161,7 +1167,7 @@ jobs:
             # is at exactly 6 spaces of indent in every slot (audited
             # 2026-05-18 across all 51 files). If the shape ever changes
             # we fail loudly rather than write the wrong line.
-            current=$(awk '/^      version:/{print $2; exit}' "$f" | tr -d '"')
+            current=$(awk '/^  chart:$/{c=1; next} c && /^ ? ?[^ #]/{c=0} c && /^      version:/{print $2; exit}' "$f" | tr -d '"')
             if [ -z "$current" ]; then
               echo "::error title=Unparseable bootstrap-kit pin::No '      version:' line at 6-space indent in $f. The HelmRelease.spec.chart.spec.version shape changed under TBD-A6's auto-bump hook; refusing to write."
               exit 1
@@ -1180,16 +1186,18 @@ jobs:
             fi
 
             echo "Bumping ${f}: ${CHART_NAME} ${current} → ${CHART_VERSION}"
-            # sed targets the single 6-space `      version:` line at the
-            # chart-pin scope. There is exactly one such line per slot
-            # (audited 2026-05-18); the regex is anchored to start-of-line
-            # so a deeper-indented `version:` (e.g. inside .values.xxx)
-            # cannot accidentally match.
-            sed -i -E "s|^      version: .*\$|      version: ${CHART_VERSION}|" "$f"
+            # sed moves the `      version:` line of each `  chart:` block
+            # only (from `  chart:` to the next line of indent 2 or less).
+            # A values key named version can sit at the same 6-space indent
+            # (spec.values.k3s.version of 04a-bp-system-upgrade-controller.yaml):
+            # a sed over the whole file wrote the chart version there in
+            # 44d4a4dea0. A file of several HelmReleases of the chart
+            # (86-bp-kagent.yaml) has one block per release, each moved.
+            sed -i -E "/^  chart:\$/,/^ {0,2}[^ #]/ s|^      version: .*\$|      version: ${CHART_VERSION}|" "$f"
 
             # Verify the sed actually flipped the line — defence against
             # a future indent change shipping silently.
-            new=$(awk '/^      version:/{print $2; exit}' "$f" | tr -d '"')
+            new=$(awk '/^  chart:$/{c=1; next} c && /^ ? ?[^ #]/{c=0} c && /^      version:/{print $2; exit}' "$f" | tr -d '"')
             if [ "$new" != "$CHART_VERSION" ]; then
               echo "::error title=sed failed::After rewrite, ${f} still pins '${new}', expected '${CHART_VERSION}'."
               exit 1
@@ -1503,14 +1511,16 @@ jobs:
           rewrite_pin() {
             local pf="$1"
             local cur
-            cur=$(awk '/^      version:/{print $2; exit}' "$pf" | tr -d '"')
+            cur=$(awk '/^  chart:$/{c=1; next} c && /^ ? ?[^ #]/{c=0} c && /^      version:/{print $2; exit}' "$pf" | tr -d '"')
             if [ "$cur" = "${CHART_VERSION}" ]; then
               return 1  # already there
             fi
             if newer_there "$cur" "${pf} version"; then
               return 1
             fi
-            sed -i -E "s|^      version: .*\$|      version: ${CHART_VERSION}|" "$pf"
+            # The pin of each `  chart:` block only, never a values key
+            # named version at the same indent (step bump_pin).
+            sed -i -E "/^  chart:\$/,/^ {0,2}[^ #]/ s|^      version: .*\$|      version: ${CHART_VERSION}|" "$pf"
             return 0
           }
           rewrite_blueprint() {
@@ -1810,103 +1820,9 @@ jobs:
             echo "- **Blueprint.yaml lockstep:** (chart has no platform/<bp>/blueprint.yaml — e.g. products/catalyst umbrella)" >> "$GITHUB_STEP_SUMMARY"
           fi
 
-  # ──────────────────────────────────────────────────────────────
-  # FND-018 — the umbrella follows every catalogue move
-  # ──────────────────────────────────────────────────────────────
-  # The catalogue seed (products/catalyst/chart/templates/catalog-seed/) is a
-  # file of the umbrella chart bp-catalyst-platform. When the build job above
-  # moves a leaf chart's seed pins, no published umbrella carries them until
-  # the umbrella is released again, and scripts/check-umbrella-republish-gate.py
-  # is red on main. Pull requests no longer bump versions (FND-011), so this
-  # job does it, on the same path the image builds use (catalyst-build.yaml,
-  # services-build.yaml): scripts/push-chart-version-bump.sh bumps
-  # products/catalyst/chart/Chart.yaml above the version on origin/main, then
-  # this workflow is dispatched for products/catalyst, and that run publishes
-  # the umbrella and moves its kit pin (slot 13) in step.
-  #
-  # It asks the gate itself, against origin/main at the time it runs, so
-  # several chart releases close together share one umbrella release: the
-  # first job bumps, and the next finds the gate green. One job runs at a
-  # time; a pending job that is replaced loses nothing, because the job that
-  # replaces it reads origin/main when it starts. The gate needs full history
-  # (it reads `git blame`), hence fetch-depth 0.
-  umbrella-follow:
-    name: "Umbrella follows a catalogue move (FND-018)"
-    needs: [detect, build]
-    if: ${{ always() && needs.detect.outputs.matrix != '{"include":[]}' }}
-    runs-on: ubuntu-latest
-    permissions:
-      # contents: write — push the umbrella's Chart.yaml version bump.
-      contents: write
-      # actions: write — dispatch this workflow for products/catalyst.
-      actions: write
-      # pull-requests: read — scripts/bump-chart-version.sh lists open pull
-      # requests (scripts/check-chart-version-not-claimed-by-open-pr.py).
-      pull-requests: read
-    concurrency:
-      group: blueprint-release-umbrella-follow
-      cancel-in-progress: false
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v4
-        with:
-          ref: main
-          fetch-depth: 0
-
-      - name: "Release writer: push with the release-writer key"
-        uses: ./.github/actions/use-release-writer
-        with:
-          key: ${{ secrets.RELEASE_WRITER_KEY }}
-      - name: "Umbrella: bump when a catalogue pin is newer than the last umbrella version"
-        id: umbrella_bump
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          git config user.name "hatiyildiz"
-          git config user.email "269457768+hatiyildiz@users.noreply.github.com"
-          git fetch --quiet origin main
-          set +e
-          python3 scripts/check-umbrella-republish-gate.py --ref origin/main
-          rc=$?
-          set -e
-          case "$rc" in
-            0)
-              echo "Every catalogue pin on main is carried by an umbrella version: nothing to release."
-              echo "pushed=false" >> "$GITHUB_OUTPUT"
-              exit 0
-              ;;
-            1)
-              echo "A catalogue pin on main is newer than the last umbrella version: the umbrella is released again."
-              ;;
-            *)
-              echo "::error title=Umbrella republish gate::check-umbrella-republish-gate.py could not read main (exit ${rc}); nothing was bumped."
-              exit "$rc"
-              ;;
-          esac
-          NEXT="$(scripts/push-chart-version-bump.sh \
-            products/catalyst/chart/Chart.yaml \
-            "deploy(bp-catalyst-platform): bump chart version")"
-          if [ -n "${NEXT}" ]; then
-            echo "pushed=true" >> "$GITHUB_OUTPUT"
-            echo "next_version=${NEXT}" >> "$GITHUB_OUTPUT"
-            echo "- Umbrella released again for a catalogue move: bp-catalyst-platform ${NEXT} (FND-018)" >> "$GITHUB_STEP_SUMMARY"
-          else
-            echo "pushed=false" >> "$GITHUB_OUTPUT"
-          fi
-
-      - name: "Umbrella: dispatch its release"
-        if: steps.umbrella_bump.outputs.pushed == 'true'
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          set -euo pipefail
-          gh workflow run blueprint-release.yaml \
-            --repo "${{ github.repository }}" \
-            --ref main \
-            -f blueprint=catalyst \
-            -f tree=products
-          echo "blueprint-release dispatched for products/catalyst @ main (chart ${{ steps.umbrella_bump.outputs.next_version }})"
+  # FND-143: the umbrella no longer follows a catalogue move by a version bump
+  # pushed to main (FND-018's job is gone): the cut releases the umbrella last,
+  # after the leaves whose seed pins it carries.
 
   # #4049 — BASTION HARBOR WARMUP for COMPONENT images. After any bp-* chart
   # publishes here (every `platform/<name>/chart/**` or `products/<name>/chart/**`
@@ -1927,9 +1843,11 @@ jobs:
   # `if: always() && matrix non-empty` so the warmup still runs the broad re-warm
   # even if one matrix `build` leg failed (fail-fast is off) — it warms whatever
   # DID land. It is skipped only when nothing changed (empty matrix).
+  # OWNCI_REGISTRY_TOKEN is our runner's registry read credential (empty on GitHub).
   warmup-bastion-harbor:
     needs: [detect, build]
     if: ${{ always() && needs.detect.outputs.matrix != '{"include":[]}' }}
     uses: ./.github/workflows/warmup-bastion-harbor.yaml
     secrets:
       bastion_harbor_robot_token: ${{ secrets.BASTION_HARBOR_ROBOT_TOKEN }}
+      OWNCI_REGISTRY_TOKEN: ${{ secrets.OWNCI_REGISTRY_TOKEN }}

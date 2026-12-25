@@ -36,7 +36,10 @@
 #                       delegates to it, that release is Ready only after
 #                       its zone-bootstrap Job has created the zone and seen
 #                       the parent's referral, so no certificate is asked
-#                       for before the delegation.
+#                       for before the delegation. With two or more regions
+#                       it is Ready once the zone exists; a certificate asked
+#                       for before the delegation stays pending until the
+#                       zone answers.
 #
 # The Sovereign's own zone (SOV-310, values ownZone below): a pair of
 # ClusterIssuers of its own, letsencrypt-dns01-{prod,staging}-own-zone,
@@ -51,9 +54,17 @@
 # certificates of a Sovereign whose Organization names are local (kit key
 # ORG_DNS).
 #
-# Credentials: only `powerdns-webhook-api-key`, the key of the Sovereign's own
-# PowerDNS. SOV-311 removed the Secret `powerdns-api-credentials` (the key of
-# the parent's PowerDNS) from the kit and from cloud-init.
+# Two or more regions (ownZone.regions below): one region writes the zones,
+# the PowerDNS of every other region holds copies. The pair of a region that
+# is not the writer sends each challenge as a signed dynamic update to its own
+# PowerDNS, which forwards it to the writer's; that way needs no address of
+# the other region here, and nothing of the parent.
+#
+# Credentials: `powerdns-webhook-api-key`, the key of the Sovereign's own
+# PowerDNS, and with two or more regions `acme-solver-key`, the key of those
+# updates, one value in every region; bp-powerdns writes both. SOV-311 removed
+# the Secret `powerdns-api-credentials` (the key of the parent's PowerDNS) from
+# the kit and from cloud-init.
 #
 # Per docs/INVIOLABLE-PRINCIPLES.md #4 ("never hardcode") every URL/zone
 # is operator-overridable. ${SOVEREIGN_FQDN} is substituted by Flux
@@ -104,7 +115,7 @@ spec:
   chart:
     spec:
       chart: bp-cert-manager-powerdns-webhook
-      version: 1.1.6
+      version: 1.1.8
       sourceRef:
         kind: HelmRepository
         name: bp-cert-manager-powerdns-webhook
@@ -146,6 +157,14 @@ spec:
       # entries of role org-pool), on the same PowerDNS: the per-Organization
       # certificates of a Sovereign whose Organization names are local.
       parentDomains: ${PARENT_DOMAINS_YAML:=[]}
+      # Which region writes the zones: the four values of kit slot 11
+      # (delegatedZone's `regions`), so a promotion moves the writer in both
+      # releases. One region renders as without them.
+      regions:
+        role: ${SOVEREIGN_REGION_ROLE:=primary}
+        json: '${SOVEREIGN_REGIONS_JSON:-}'
+        self: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
+        writer: "${SOVEREIGN_WRITER_REGION_ID:=${SOVEREIGN_PRIMARY_REGION:=}}"
 
     # ─── Paired ClusterIssuer ───────────────────────────────────────────
     # The sovereign-admin opts in here; the chart's default render skips

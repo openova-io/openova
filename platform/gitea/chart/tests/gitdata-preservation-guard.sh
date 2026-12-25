@@ -107,7 +107,7 @@ else
 fi
 
 # ── 6. failOnDbDiskDrift default true is surfaced into the Job env. ───────────
-if grep -A1 'name: FAIL_ON_DRIFT' <<<"$GUARD_BLOCK" | grep -q 'value: "true"'; then
+if grep -A1 'name: FAIL_ON_DRIFT' <<<"$GUARD_BLOCK" | grep 'value: "true"' >/dev/null; then
   ok "failOnDbDiskDrift defaults to true (fail-closed)"
 else
   bad "failOnDbDiskDrift defaults to true"; note "the safe default is to BLOCK the install on drift, not allow an empty boot"

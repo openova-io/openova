@@ -12,15 +12,22 @@
 // one provider pack <REGISTRY_PATH_PROVIDER_PACKS>/<cloud>:<V> per pack.
 //
 // release.yaml lists every chart a HelmRelease of the kit or a blueprint.yaml
-// pins; every image of each chart rendered with helm template once per value
+// pins, save an unlisted Blueprint that says its image is not built
+// (unbuilt.go); every image of each chart rendered with helm template once per value
 // set with the slot's values (a chart that is no slot, with its defaults),
 // and once more per value set with the values documents its valuesFrom reads
 // that the shared kit holds merged under them (layers.go: the mesh layer turns
 // on Cilium's mesh API server; a layer the shared kit does not hold fails the
 // build unless runtimeLayers names its writer, or the folder of each provider
-// pack that holds it), of its Chart.yaml annotation
-// artifacthub.io/images, of the kit's plain
-// manifests and of its image overrides; every Crossplane package of the kit;
+// pack that holds it), and with the values of each patch of the slot's release
+// over them (patches.go); a required targetPath of valuesFrom gets the value
+// of the Sovereign variable it reads, else a placeholder for the value only
+// the Sovereign holds (targets.go); every first-party image those renderings
+// hand to a container in an argument or an environment variable, which is the
+// image of the Jobs and Pods a controller starts (refs.go, handedImages);
+// every image of its Chart.yaml annotation
+// artifacthub.io/images, of the kit's plain manifests and of its image
+// overrides; every Crossplane package of the kit;
 // every line of each pack's tofu-providers.txt; and the provider packs. Each
 // reference is resolved to a digest at the registry it names: one that cannot
 // be fails the build, and all such are named. The value sets are KEY=VALUE
@@ -216,6 +223,9 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	if bps, err = withoutUnbuilt(in.tree, bps, kit.slots); err != nil {
+		return nil, err
+	}
 	jobs := map[string]*chartJob{}
 	for _, s := range kit.slots {
 		if jobs[s.chart.String()] == nil {
@@ -285,10 +295,10 @@ func build(ctx context.Context, in input, d deps) ([]string, error) {
 	for _, a := range rel.Artifacts {
 		count[a.Kind]++
 	}
-	return []string{"commit " + in.commit, "version " + in.version + ", channel " + in.channel,
+	return append([]string{"commit " + in.commit, "version " + in.version + ", channel " + in.channel,
 		fmt.Sprintf("release.yaml lists %d artifacts: %d chart, %d image, %d xpkg, %d tofu-provider, %d provider-pack", len(rel.Artifacts),
 			count[release.KindChart], count[release.KindImage], count[release.KindXpkg], count[release.KindTofuProvider], count[release.KindProviderPack]),
-		"kit " + rel.Kit.Path + "@" + kitDigest, "written to " + in.out}, nil
+		"kit " + rel.Kit.Path + "@" + kitDigest, "written to " + in.out}, kit.notListed...), nil
 }
 
 // chartImages fetches the chart of j and returns the images of its
@@ -319,11 +329,19 @@ func chartImages(ctx context.Context, d deps, j *chartJob, dst string) ([]found,
 	}
 	var todo []rendering
 	for _, s := range j.slots {
-		for si, values := range s.values {
+		for si, own := range s.values {
+			values, err := s.withTargets(si, own)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", s.where, err)
+			}
 			todo = append(todo, rendering{s.releaseName, s.namespace, fmt.Sprintf("%s rendered with value set %d", s.where, si+1), values})
 		}
 		for _, l := range s.layered {
-			todo = append(todo, rendering{s.releaseName, s.namespace, fmt.Sprintf("%s rendered with value set %d and the values of %s", s.where, l.set+1, l.from), l.values})
+			values, err := s.withTargets(l.set, l.values)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", s.where, err)
+			}
+			todo = append(todo, rendering{s.releaseName, s.namespace, fmt.Sprintf("%s rendered with value set %d and the values of %s", s.where, l.set+1, l.from), values})
 		}
 	}
 	if len(j.slots) == 0 {

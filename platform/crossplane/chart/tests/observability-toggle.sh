@@ -29,7 +29,7 @@ helm template smoke-cp . > "$TMP/default.yaml"
 if grep -q "prometheus.io/scrape: \"true\"" "$TMP/default.yaml"; then
   echo "FAIL: default render of bp-crossplane contains prometheus.io/scrape: \"true\" annotation." >&2
   echo "      docs/BLUEPRINT-AUTHORING.md §11.2 forbids this — observability toggles must default false." >&2
-  grep -n "prometheus.io/scrape" "$TMP/default.yaml" | head -5 >&2
+  grep -n "prometheus.io/scrape" "$TMP/default.yaml" | sed -n '1,5p' >&2
   exit 1
 fi
 if grep -q "monitoring.coreos.com" "$TMP/default.yaml"; then

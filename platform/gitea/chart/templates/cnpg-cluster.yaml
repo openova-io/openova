@@ -44,20 +44,19 @@ spec:
   imageName: {{ .Values.postgres.cluster.imageName | default "harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql" }}:{{ .Values.postgres.cluster.pgVersion | default "16" }}
 
   {{- /*
-  G93.3 (Refs #2668) — when instances >= 2, default the CNPG
-  Cluster CR's affinity.topologyKey to topology.kubernetes.io/region
-  so the CNPG operator's auto-generated podAntiAffinity spreads
-  replicas across regions on Cilium ClusterMesh peers (Pillar 3 zero-
-  tx-loss). Single-instance Sovereigns skip the block so the CNPG
-  operator falls back to its upstream default (kubernetes.io/hostname,
-  preferred) and a single-node prod still schedules. Operator
-  overrides via .Values.postgres.cluster.affinity.{topologyKey,
-  podAntiAffinityType} if the chart-default is wrong for the
-  deployment shape.
+  Two or more instances are spread by NODE. All instances of this Cluster
+  run in one regional Kubernetes cluster, whose nodes all carry the same
+  topology.kubernetes.io/region value, so a spread by region separates
+  nothing: both instances could share the node a drain empties. The replica
+  is then evicted, cannot start elsewhere while its volume is bound to that
+  node, and the disruption budget keeps the primary there, so the drain never
+  ends. "preferred", not "required": a cluster of one node must still start
+  every instance. Override: .Values.postgres.cluster.affinity.{topologyKey,
+  podAntiAffinityType}.
   */ -}}
   {{- if ge (int (.Values.postgres.cluster.instances | default 1)) 2 }}
   affinity:
-    topologyKey: {{ (default dict .Values.postgres.cluster.affinity).topologyKey | default "topology.kubernetes.io/region" | quote }}
+    topologyKey: {{ (default dict .Values.postgres.cluster.affinity).topologyKey | default "kubernetes.io/hostname" | quote }}
     podAntiAffinityType: {{ (default dict .Values.postgres.cluster.affinity).podAntiAffinityType | default "preferred" | quote }}
   {{- end }}
 

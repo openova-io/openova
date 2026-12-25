@@ -76,7 +76,7 @@ func (in inputs) validate() error {
 		return fmt.Errorf("SUBDOMAIN must be set (e.g. omantel)")
 	}
 	if in.LBIP == "" {
-		return fmt.Errorf("LB_IP must be set (the Hetzner load balancer IPv4)")
+		return fmt.Errorf("LB_IP must be set (the IPv4 of the cloud's load balancer)")
 	}
 	if !dynadot.IsManagedDomain(in.Domain) {
 		return fmt.Errorf("DOMAIN %q is not in the managed-domain allowlist; refusing to write records", in.Domain)

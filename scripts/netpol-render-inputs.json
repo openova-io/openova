@@ -13,6 +13,14 @@
       "networkPolicy.hubEgress=true"
     ]
   },
+  "platform/vllm/chart": {
+    "set": [
+      "home=true",
+      "enabled=true",
+      "networkPolicy.hubEgress=true"
+    ],
+    "why": "every template of bp-vllm renders only where home and enabled are true, and its default hf:// model is refused without the hub egress."
+  },
   "platform/openbao/chart": {
     "set": [
       "peerTrust.selfRegion=rtz-a",
@@ -42,6 +50,11 @@
   "platform/kserve/chart": {
     "set": [
       "kserveOverlay.networkPolicy.enabled=true"
+    ]
+  },
+  "platform/knative/chart": {
+    "set": [
+      "knativeOverlay.networkPolicy.enabled=true"
     ]
   },
   "platform/model-gateway/chart": {
@@ -97,7 +110,8 @@
     "set": [
       "networkPolicy.enabled=true",
       "sovereignFqdn=t99.omani.works",
-      "oidcGate.enabled=true"
+      "oidcGate.enabled=true",
+      "oidcGate.allowedGroups[0]=acme"
     ]
   },
   "products/continuum/chart": {

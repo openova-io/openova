@@ -1,0 +1,116 @@
+# The node-content artifact: the pinned inputs of what a Sovereign node carries on its disk,
+# so that its first boot fetches nothing from the network.
+#
+# The artifact is an OCI image (FROM scratch) whose file tree is laid onto the root of the
+# build VM when the node disk image is captured. It is built by
+# .github/workflows/build-node-content.yaml from infra/node-content/Containerfile.
+#
+# Every input below is pinned by its sha256 checksum. The Containerfile carries the same URLs
+# and checksums (the build verifies each download with sha256sum -c); the workflow fails when
+# a URL, a checksum, the content version, the fetch image or the builder image here differs
+# from the Containerfile. Nine inputs are pinned: the seven files below by sha256 and two
+# images by digest (the fetch image and the program's builder image). The program is not an
+# input: it is built from this tree.
+#
+# One k3s version per artifact: the one a Sovereign installs today (the providers' k3s_version
+# default). A new k3s version is a new content version and a new artifact. So is a first-boot
+# program that a pack calls in a new way: the last number rises.
+contentVersion: v1.35.10-k3s1-3
+k3sVersion: v1.35.10+k3s1
+
+# The image the build downloads and verifies the inputs in. A build tool only: nothing of it
+# is carried in the artifact.
+fetchImage: docker.io/library/alpine:3.24@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
+
+inputs:
+  - name: k3s
+    url: https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s
+    sha256: 5cd49f0faca5b2ea4355d4761e7b1445b8aa05cd50e612fd9c370551db49e5e2
+    path: /usr/local/bin/k3s
+  - name: k3s-airgap-images
+    url: https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s-airgap-images-amd64.tar.zst
+    sha256: c10a9f07c357cfc41488f29c15872621ac8664c9864b3d1148a10155c9a1c2ff
+    path: /var/lib/rancher/k3s/agent/images/k3s-airgap-images-amd64.tar.zst
+  - name: k3s-install-script
+    url: https://raw.githubusercontent.com/k3s-io/k3s/v1.35.10%2Bk3s1/install.sh
+    sha256: 8598e002e61d658fed7b7542fc6d2c66d8da6eae69e088830105d2ee1ffb6d91
+    path: /usr/local/share/node-content/k3s-install.sh
+  - name: helm
+    url: https://get.helm.sh/helm-v3.18.4-linux-amd64.tar.gz
+    sha256: f8180838c23d7c7d797b208861fecb591d9ce1690d8704ed1e4cb8e2add966c1
+    path: /usr/local/bin/helm
+  - name: cilium-chart
+    url: https://helm.cilium.io/cilium-1.20.4.tgz
+    sha256: 505abff8385811df1a949776fc42e9f10697989a332acc86d6e8933efcb855ed
+    path: /usr/local/share/node-content/cilium-1.20.4.tgz
+  - name: gateway-api-crds
+    url: https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.1/experimental-install.yaml
+    sha256: d7fa77650e4ef28fca0411536fcb5e237deb4d50301cfded3be49d9a1b7bbd02
+    path: /usr/local/share/node-content/gateway-api-v1.6.1-experimental-install.yaml
+  - name: flux-install
+    url: https://github.com/fluxcd/flux2/releases/download/v2.8.8/install.yaml
+    sha256: cc23846dc86bec37c060d860c1188447e896a93fa1d9e1e3aca4e25726c1ae61
+    path: /usr/local/share/node-content/flux-v2.8.8-install.yaml
+
+# The first-boot program is built from this tree: every build compiles core/cmd/sovereign-ops
+# of the commit it runs on, in the builder image below (public, pinned by digest), with no
+# cgo, trimmed paths, no version-control stamp and fixed flags, so the two builds of a run
+# give one digest. Its Go modules are fetched by the checksums of go.sum. The workflow also
+# runs when core/cmd/sovereign-ops or the core/controllers files it builds from change, so
+# the artifact follows the program.
+program:
+  source: core/cmd/sovereign-ops
+  builderImage: docker.io/library/golang:1.26.11-alpine3.24@sha256:ae52b5bc6ed045a9ed26ab03dc19327a802a9cc9aa8b27ed57f5c6b60579b0bb
+  path: /usr/local/bin/sovereign-ops
+  # The first content version whose program reads its first-boot document from an object
+  # (sovereign-ops firstboot run --document). A pack that boots a node that way refuses an
+  # older version at plan, because the older program stops at that call. The same version is
+  # written in the pack (infra/providers/aws/main.tf, node_content_document_since); its tests
+  # hold the two equal and hold contentVersion above to it.
+  readsDocumentSince: v1.35.10-k3s1-2
+
+# The defaults of first boot: the constants of the parent (its address, the pull user, the
+# origin registry, the GitOps repository's address and the release source), in the format of
+# the values file. The program reads them before the user-data values; a key in user data overrides its
+# default, so user data need not carry them. The build generates the file with the program
+# (`sovereign-ops firstboot defaults`) from the sources named here, and from nothing else; a
+# source that no longer holds its value, or packs that disagree on the pull user, fail the
+# build, and the workflow checks the built file against the tree of the run. The file holds
+# exactly these keys and nothing secret. The workflow also runs when a source changes. A
+# source that ends in "/" is the packs' folder: the program finds the packs by listing it (a
+# folder whose name starts with "_" holds the packs' shared files and is not a pack) and reads
+# the pull user from every Terraform file of every pack, so no pack is named here.
+firstbootDefaults:
+  path: /etc/node-content/firstboot-defaults.json
+  keys:
+    - catalyst_api_url
+    - registry_pull_user
+    - ghcr_pull_user
+    - variables.ORIGIN_REGISTRY_HOST
+    - variables.GITOPS_REPO_URL
+    - variables.REGISTRY_PATH_CHARTS
+    - variables.REGISTRY_PATH_RELEASE
+  sources:
+    - products/catalyst/bootstrap/api/internal/provisioner/provisioner.go
+    - infra/providers/
+    - core/controllers/pkg/upstream/contract/c5-upstream-variables.schema.json
+
+# The operating-system packages the first boot installs today. They are installed on the
+# build VM when the disk image is captured (a later step), from the distribution archive;
+# they are not carried in this artifact and are not inputs of it.
+capturePackages:
+  - curl
+  - iptables
+  - jq
+  - ca-certificates
+  - fail2ban
+  - unattended-upgrades
+  - apt-listchanges
+
+# The published artifact. On main the workflow records the digest of the signed artifact and
+# the contentVersion above as the values provisioner.nodeContentDigest and
+# provisioner.nodeContentVersion of the parent's chart (products/catalyst/chart/values.yaml),
+# on the pending-release branch; the release cut applies them.
+artifact:
+  image: ghcr.io/openova-io/openova/node-content
+  versionFile: /etc/node-content/version

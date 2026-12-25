@@ -117,10 +117,10 @@ generatedSecrets:
   # computed from the API key. One entry for every region, because a
   # transfer key must be equal on both sides: the primary region's birth
   # Job writes it into its own store and into each peer's (regions.json
-  # minus regions.self). No Secret holds it: the zone-bootstrap Job reads
-  # it as a file the CSI driver mounts (SecretProviderClass
-  # powerdns-zone-transfer). 64 letters and digits, no symbols: a valid
-  # base64 secret for hmac-sha256. A new key is a new epoch.
+  # minus regions.self). No Secret holds it: the Jobs powerdns-zone-writer
+  # and powerdns-zone-replica read it as a file the CSI driver mounts
+  # (SecretProviderClass powerdns-zone-transfer). 64 letters and digits, no
+  # symbols: a valid base64 secret for hmac-sha256. A new key is a new epoch.
   zone-transfer-key:
     delivery: mounted
     epoch: 1
@@ -128,6 +128,40 @@ generatedSecrets:
     serviceAccount: powerdns-zone-bootstrap
     sharedAcrossRegions: true
     length: 64
+  # The TSIG secret of the certificate challenges. Only the writer region
+  # writes the zones, so the ClusterIssuer of every other region sends the
+  # TXT record of its DNS-01 challenge as an update signed with this key
+  # (bp-cert-manager-powerdns-webhook, ownZone.regions). A credential of its
+  # own, not the transfer key: it may update the zones and may not transfer
+  # them, and it is replaced alone. The name server ties a key to whole zones,
+  # not to names: it can change any record of the zones of this Sovereign.
+  # The primary region generates it once, into its own store and each peer's.
+  # cert-manager reads its key only from a Secret in its own namespace, so in
+  # every region the Secret acme-solver-key is mirrored there and nowhere
+  # else; the name server's Jobs read the mounted copy. 64 letters and digits,
+  # a valid base64 secret for hmac-sha256. A new key is a new epoch.
+  # onlyWithPeers: rendered when the own zone is delegated and `regions.json`
+  # lists two or more regions, else not at all.
+  acme-solver-key:
+    delivery: synced
+    registerId: acme-solver-key
+    epoch: 1
+    onlyWithPeers: true
+    sharedAcrossRegions: true
+    length: 64
+    template:
+      labels:
+        catalyst.openova.io/blueprint: bp-powerdns
+        catalyst.openova.io/component: cert-manager-powerdns-webhook
+      annotations:
+        reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+        reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "cert-manager"
+        reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+        reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "cert-manager"
+      data:
+        password: "{{ .password }}"
+    mountedCopies:
+      - serviceAccount: powerdns-zone-bootstrap
 
 # ─── Upstream chart values (subchart key: powerdns) ───────────────────────
 # `helm dependency build` resolves the upstream as a subchart; values here
@@ -484,6 +518,16 @@ dnsdist:
   # kube-proxy-replacement DNATs node:53->pod) so it never collides with the
   # Ubuntu-24.04 systemd-resolved stub on 127.0.0.53:53.
   hostPortMode: false
+  # With hostPortMode, true keeps the DaemonSet on the edge node pool
+  # (catalyst.openova.io/node-role=edge) only (NET-186): each region's
+  # balancer forwards 53/UDP and 53/TCP to node:53 of its edge nodes and no
+  # other node listens on 53. The bootstrap kit sets it from
+  # POWERDNS_DNSDIST_EDGE_ONLY (the Huawei module's switch dns_edge_only,
+  # default false); false keeps dnsdist on every node, control plane and
+  # edge: Hetzner, whose balancer targets every node, and an installed
+  # Huawei Sovereign during the move to the edge balancer, where both paths
+  # answer. Ignored without hostPortMode.
+  edgeNodesOnly: false
   image:
     # Official dnsdist image. Repo `powerdns/dnsdist-19` carries the 1.9.x
     # line (matches Authoritative 5.0.x release cadence). Pin a concrete
@@ -744,6 +788,12 @@ zones: []
 # delegation (a name looked up before it stays NXDOMAIN in the resolvers for
 # the parent zone's negative TTL, docs/ledger/plan/spikes/SOV-090.md). On an
 # upgrade it reads the referral once and goes on without it.
+#
+# With two or more regions (regions below) the parent delegates only when the
+# name server of every region answers, so the install does not wait for the
+# referral: the Job powerdns-zone-writer does, without a deadline. A
+# certificate asked for before the delegation stays pending in cert-manager's
+# own DNS check until the zone answers.
 delegatedZone:
   issuer: ""
   name: ""
@@ -766,8 +816,11 @@ delegatedZone:
 #     entry generatedSecrets.zone-transfer-key, random, never computed from
 #     the API key or anything else, one entry that reaches every region and
 #     that the Job reads as a file mounted by the CSI driver;
-#   - an update signed with that key, sent from `updateFrom`, is accepted
-#     by every region; a secondary forwards it to the writer;
+#   - an update signed with that key or with `challengeKeyName`, whose secret
+#     is the store entry generatedSecrets.acme-solver-key, sent from
+#     `updateFrom`, is accepted by every region; a secondary forwards it to
+#     the writer, over TCP to port 53, and answers with the writer's answer
+#     (forward-dnsupdate, the name server's default);
 #   - when the network registry holds two or more edge addresses, the
 #     writer answers the apex and *.<zone> with a LUA record ifportup(443)
 #     over them, the writer's region first, then the registry's order: the
@@ -780,11 +833,16 @@ delegatedZone:
 # `writer` (SOVEREIGN_WRITER_REGION_ID). `registry`, a JSON document, empty
 # by default: the chart then reads the ConfigMap
 # flux-system/sovereign-network-registry (key NETWORK_REGISTRY_JSON) where
-# the release renders. The meshEndpoint.ips[0] of the writer's entry
-# (regions[0] when `writer` names no region of `json`) is the writer's
-# address unless `writerAddress` is set, and its regions[].edgeAddress are
-# the entry addresses. A secondary rendered before the registry exists skips
-# its zones and holds them at the next upgrade of the release.
+# the release renders. The edgeAddress of the writer's entry (regions[0]
+# when `writer` names no region of `json`), the public address that serves
+# port 53, is the writer's address unless `writerAddress` is set, and every
+# regions[].edgeAddress is an entry address.
+# The zone-bootstrap Job, a Helm hook, waits for nothing of another region.
+# What needs one is an ordinary Job without a deadline: powerdns-zone-writer
+# in the writer region (the transfer key, the referral) and
+# powerdns-zone-replica in every other region (the registry when it was not
+# there at the render, the key, the transfer of each zone, which it reads
+# back from its own server).
 # One region (`json` empty or of one entry) renders exactly as before.
 regions:
   role: primary
@@ -794,6 +852,7 @@ regions:
   registry: ""
   writerAddress: ""
   tsigKeyName: zone-transfer
+  challengeKeyName: acme-challenge
   updateFrom:
     - 10.0.0.0/8
     - 172.16.0.0/12

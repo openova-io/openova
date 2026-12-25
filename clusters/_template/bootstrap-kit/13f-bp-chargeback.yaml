@@ -96,8 +96,8 @@ spec:
       # 0.1.3 — #6819: the egress policy gains a dedicated kube-apiserver rule.
       #   Without it the DSN-sync Job's apiserver call was DROPPED (:443 DNATs
       #   to the node's :6443, which the workload rule does not allow), curl
-      #   timed out, and the app never left Init:0/1 on hw307.
-      version: 0.1.98
+      #   timed out, and the app never left Init:0/1 on a test Sovereign.
+      version: 0.1.101
       sourceRef:
         kind: HelmRepository
         name: bp-chargeback
@@ -128,6 +128,7 @@ spec:
     # file — the sed matches `^      imageRegistry:`, so the 6-space
     # indent is REQUIRED. Empty default = verbatim ghcr.io.
     global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
       imageRegistry: ''
     sovereignFqdn: ${SOVEREIGN_FQDN}
     # #7909 — this HR is primary-only, but the gate of slot 13c serves
@@ -149,14 +150,14 @@ spec:
     # ran ONE instance where the others run two. A drain of its node was then
     # a full stop: Postgres' smart shutdown waits up to CNPG's default 180 s
     # for the app's idle pooled connections, then the volume moves and the
-    # instance starts. Measured on hw307 on 23 Nov 2026: 0 of 1 Ready 191 s
+    # database starts. Measured on a test Sovereign on 23 Nov 2026: 0 of 1 Ready 191 s
     # after its Pod left the worker; the other databases on that worker, all
     # of two or three instances, were back in 20 to 29 s. With two, CNPG
     # switches the primary over to the replica before the drain evicts it
     # (CNPG 1.29, Kubernetes upgrade and maintenance) and keeps its budgets.
-    # The chart's default spread for two or more is topology.kubernetes.io/
-    # region, which spreads nothing here: this release lives in ONE regional
-    # cluster whose nodes all carry the same region label (the hw126 fallacy,
+    # A spread by topology.kubernetes.io/region (the default of the older
+    # chart releases) separates nothing here: this release lives in ONE regional
+    # cluster whose nodes all carry the same region label (the fallacy seen on a test Sovereign,
     # platform/postgres/chart/templates/cluster.yaml), so both instances could
     # share the node a drain empties. They are spread by node instead.
     cnpg:
@@ -191,7 +192,7 @@ spec:
     # for the standalone and operator-central profiles that never touch a
     # cluster — but this slot IS the Sovereign profile and never turned it on.
     #
-    # Measured on hw307 before this: `"openova adapter off","reason":"no
+    # Measured on a test Sovereign before this: `"openova adapter off","reason":"no
     # in-cluster Kubernetes configuration"` and `sources:0` on every collect
     # tick. The chart ships the read-only ClusterRole and the ServiceAccount
     # for the adapter, but `automountServiceAccountToken` follows

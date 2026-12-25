@@ -29,7 +29,7 @@ FROM docker.io/library/golang:1.26-alpine AS build
 # ticket). The decompress-on-exec cost is a one-time ~100-200ms hit at
 # process start; these are long-lived (catalyst-api) or
 # short-lived-but-infrequent (tofu) so the trade strongly favours the smaller pull on
-# kom4dc's IPv4-only national-cloud, where every fresh-SHA roll otherwise
+# an IPv4-only national cloud, where every fresh-SHA roll otherwise
 # stalls 5-10min pulling the image direct from ghcr.io.
 RUN apk add --no-cache upx
 # core/controllers/ is required by the replace directive in
@@ -160,8 +160,8 @@ COPY --from=build /machine-controller /usr/local/bin/machine-controller
 COPY --from=build /provider-identity /usr/local/bin/provider-identity
 COPY --from=build /cloud-controller /usr/local/bin/cloud-controller
 
-# Bundle the canonical OpenTofu module(s). provisioner.stageModule() copies these
-# .tf / .tftpl files into a per-deployment workdir at Launch; the path is
+# Bundle the canonical OpenTofu module(s). provisioner.stageModule() copies the
+# module's folder into a per-deployment workdir at Launch; the path is
 # CATALYST_TOFU_MODULE_PATH (default /infra/providers/hetzner — see
 # provisioner.New()).
 #

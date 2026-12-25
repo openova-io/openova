@@ -305,7 +305,7 @@ for f in "${N}"/snap.2/*/hosts.toml; do
     case "${h}" in "[host.\"https://${LOCAL}\"]"|"[host.\"https://${LOCAL}/"*) ;; *) echo "${f#"${N}/snap.2/"}: ${h}" >>"${TMP}/bad" ;; esac
   done
 done
-[ -s "${TMP}/bad" ] && fail "an entry reaches beyond ${LOCAL}:$(sed 's/^/ /' "${TMP}/bad" | head -5 | tr '\n' ';')" \
+[ -s "${TMP}/bad" ] && fail "an entry reaches beyond ${LOCAL}:$(sed 's/^/ /' "${TMP}/bad" | sed -n '1,5p' | tr '\n' ';')" \
   || pass "every endpoint and server key is on ${LOCAL}"
 
 echo "[sov132] (5) a k3s restart after the cutover is followed by a sweep that pivots again"
@@ -335,7 +335,7 @@ run_pod "${F}"
 all_owned "${F}/snap.1" && pass "the first sweep pivoted (the case bites)" || fail "the first v2 sweep did not pivot"
 all_owned "${F}/snap.2" && pass "after the sweep whose read failed every managed name still has the pivot's file" \
   || fail "the sweep whose read failed removed the pivot's files"
-grep -q -- '-> v1\|registriesYaml=v1' "${F}/log" && fail "the failed read led to v1: $(grep -- '-> v1\|registriesYaml=v1' "${F}/log" | head -n 2 | tr '\n' ' ')" \
+grep -q -- '-> v1\|registriesYaml=v1' "${F}/log" && fail "the failed read led to v1: $(grep -- '-> v1\|registriesYaml=v1' "${F}/log" | sed -n '1,2p' | tr '\n' ' ')" \
   || pass "no state change to v1 and no v1 ack"
 all_owned "${F}/snap.3" && [ "$(grep -c 'state change' "${F}/log")" = 1 ] \
   && pass "the next good read finds the pivot in place: one state change in the whole run" || fail "the sweep after the failed read changed the state again"
@@ -361,7 +361,7 @@ done
   || fail "the log has $(grep -c 'WARN SOVEREIGN_CONSUME not known' "${K}/log") 'SOVEREIGN_CONSUME not known' lines, not 2"
 [ ! -s "${K}/snap.2.ops" ] && [ "$(grep -c 'state change' "${K}/log")" = 1 ] \
   && grep -q 'state change <none> -> v2' "${K}/log" && pass "no state change and no node-registries call before the read that says origin" \
-  || fail "a state change or an operation came before SOVEREIGN_CONSUME was known: $(grep 'state change' "${K}/log" | head -n 2 | tr '\n' ' ')"
+  || fail "a state change or an operation came before SOVEREIGN_CONSUME was known: $(grep 'state change' "${K}/log" | sed -n '1,2p' | tr '\n' ' ')"
 all_owned "${K}/snap.3" && [ "$(acks "${K}/snap.3.acks")" = v2 ] && pass "the read that says origin pivots and acks v2 (the case bites)" \
   || fail "the read that says origin did not pivot: acks '$(acks "${K}/snap.3.acks")'"
 

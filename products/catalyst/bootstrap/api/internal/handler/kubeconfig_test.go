@@ -41,6 +41,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -133,7 +134,7 @@ func makePutFixture(t *testing.T, status string) (*Handler, string, string, stri
 	h.suppressPostHandoverHooks = true
 
 	id := "putkc-" + status
-	bearer, hash, err := newBearerToken()
+	bearer, hash, err := deploymentbearer.New()
 	if err != nil {
 		t.Fatalf("newBearerToken: %v", err)
 	}
@@ -179,7 +180,7 @@ func putReq(t *testing.T, id, bearer string, body []byte) *http.Request {
 // getReq composes a GET *http.Request with the chi route param.
 func getReq(t *testing.T, id string) *http.Request {
 	t.Helper()
-	r := httptest.NewRequest(http.MethodGet,
+	r := adminRequest(http.MethodGet,
 		"/api/v1/deployments/"+id+"/kubeconfig", nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", id)
@@ -569,7 +570,7 @@ func TestGetKubeconfig_PathPointerSetButFileMissingReturns409(t *testing.T) {
 // ─────────────────────────────────────────────────────────────────
 
 func TestNewBearerToken_HashRoundTrips(t *testing.T) {
-	plaintext, hashHex, err := newBearerToken()
+	plaintext, hashHex, err := deploymentbearer.New()
 	if err != nil {
 		t.Fatalf("newBearerToken: %v", err)
 	}
@@ -579,9 +580,9 @@ func TestNewBearerToken_HashRoundTrips(t *testing.T) {
 	if len(hashHex) != 64 {
 		t.Errorf("hashHex length = %d, want 64 hex chars", len(hashHex))
 	}
-	got := hashBearerToken(plaintext)
+	got := deploymentbearer.Hash(plaintext)
 	if got != hashHex {
-		t.Errorf("hashBearerToken(%q) = %q, want %q", plaintext, got, hashHex)
+		t.Errorf("deploymentbearer.Hash(%q) = %q, want %q", plaintext, got, hashHex)
 	}
 	if hashHex == plaintext {
 		t.Error("hashHex equals plaintext — hash function is identity")
@@ -589,11 +590,11 @@ func TestNewBearerToken_HashRoundTrips(t *testing.T) {
 }
 
 func TestNewBearerToken_DistinctTokensProduceDistinctHashes(t *testing.T) {
-	p1, h1, err := newBearerToken()
+	p1, h1, err := deploymentbearer.New()
 	if err != nil {
 		t.Fatalf("newBearerToken 1: %v", err)
 	}
-	p2, h2, err := newBearerToken()
+	p2, h2, err := deploymentbearer.New()
 	if err != nil {
 		t.Fatalf("newBearerToken 2: %v", err)
 	}
@@ -670,6 +671,18 @@ func TestRestoreFromStore_ResumesHelmwatchWhenKubeconfigPathExists(t *testing.T)
 	)
 	h.phase1WatchTimeout = 2 * time.Second
 
+	// The resumed watch sets ComponentStates first and saves the
+	// deployment into deploymentsDir after it. A test that returns on the
+	// states alone lets that save race the removal of its t.TempDir()
+	// ("TempDir RemoveAll cleanup: directory not empty"). So the watch
+	// joins a WaitGroup, and the hooks that would outlive it stay off, as
+	// in makePutFixture. The cleanup is registered after both t.TempDir()
+	// calls, so it runs before their removal, also when the test stops early.
+	var phase1WG sync.WaitGroup
+	h.phase1WatchWG = &phase1WG
+	h.suppressPostHandoverHooks = true
+	t.Cleanup(phase1WG.Wait)
+
 	// Now drive the restore. The shouldResumePhase1 predicate
 	// passes for our seeded record (KubeconfigPath set, file
 	// exists, Phase1FinishedAt nil, status="ready"), so the
@@ -683,16 +696,10 @@ func TestRestoreFromStore_ResumesHelmwatchWhenKubeconfigPathExists(t *testing.T)
 	}
 	dep := val.(*Deployment)
 
-	deadline := time.Now().Add(5 * time.Second)
-	for time.Now().Before(deadline) {
-		dep.mu.Lock()
-		populated := dep.Result != nil && len(dep.Result.ComponentStates) > 0
-		dep.mu.Unlock()
-		if populated {
-			break
-		}
-		time.Sleep(20 * time.Millisecond)
-	}
+	// Wait for the resumed watch to end, save included. The watch's own
+	// timeout above bounds the wait; when no watch was resumed the wait
+	// returns at once and the check below fails.
+	phase1WG.Wait()
 
 	dep.mu.Lock()
 	defer dep.mu.Unlock()
@@ -874,9 +881,9 @@ func TestExtractBearer_RFC6750(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			got := extractBearer(c.header)
+			got := deploymentbearer.Token(c.header)
 			if got != c.want {
-				t.Errorf("extractBearer(%q) = %q, want %q", c.header, got, c.want)
+				t.Errorf("deploymentbearer.Token(%q) = %q, want %q", c.header, got, c.want)
 			}
 		})
 	}
@@ -1191,7 +1198,7 @@ func TestGetKubeconfig_PerRegion_SlotSuffixGlobFallback(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			r := httptest.NewRequest(http.MethodGet,
+			r := adminRequest(http.MethodGet,
 				"/api/v1/deployments/"+id+"/kubeconfig?region="+c.regionQuery, nil)
 			rctx := chi.NewRouteContext()
 			rctx.URLParams.Add("id", id)
@@ -1214,7 +1221,7 @@ func TestGetKubeconfig_PerRegion_SlotSuffixGlobFallback(t *testing.T) {
 	// name" path).
 	t.Run("unknown-region-still-409", func(t *testing.T) {
 		w := httptest.NewRecorder()
-		r := httptest.NewRequest(http.MethodGet,
+		r := adminRequest(http.MethodGet,
 			"/api/v1/deployments/"+id+"/kubeconfig?region=does-not-exist", nil)
 		rctx := chi.NewRouteContext()
 		rctx.URLParams.Add("id", id)
@@ -1289,7 +1296,7 @@ func TestGetKubeconfig_PerRegion_PrimaryRegionResolvesViaBarePath(t *testing.T) 
 	// GET with `?region=<primary-region>` must succeed via the bare-
 	// path fallback. Pre-fix this returned 409 kubeconfig-file-missing.
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodGet,
+	r := adminRequest(http.MethodGet,
 		"/api/v1/deployments/"+id+"/kubeconfig?region="+primaryRegion, nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", id)
@@ -1309,7 +1316,7 @@ func TestGetKubeconfig_PerRegion_PrimaryRegionResolvesViaBarePath(t *testing.T) 
 	// silently resolve to the primary's bare path (that would be a
 	// classic "wrong region returns primary by accident" bug).
 	w2 := httptest.NewRecorder()
-	r2 := httptest.NewRequest(http.MethodGet,
+	r2 := adminRequest(http.MethodGet,
 		"/api/v1/deployments/"+id+"/kubeconfig?region=does-not-exist", nil)
 	rctx2 := chi.NewRouteContext()
 	rctx2.URLParams.Add("id", id)
@@ -1374,7 +1381,7 @@ func TestGetKubeconfig_RecordWithoutPathServesBarePrimaryFile(t *testing.T) {
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			w := httptest.NewRecorder()
-			r := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/"+c.id+"/kubeconfig"+c.query, nil)
+			r := adminRequest(http.MethodGet, "/api/v1/deployments/"+c.id+"/kubeconfig"+c.query, nil)
 			rctx := chi.NewRouteContext()
 			rctx.URLParams.Add("id", c.id)
 			r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))

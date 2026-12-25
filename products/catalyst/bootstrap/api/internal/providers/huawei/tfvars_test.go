@@ -109,6 +109,28 @@ func TestTfVars_TheTableOfTheInstallationVariables(t *testing.T) {
 	}
 }
 
+// NET-186: the switch that moves the public name servers to the edge nodes
+// is written to the var-file only for a deployment created with it on; a
+// spec without it leaves the variable absent, so the module's default
+// (false) holds for an installed Sovereign whose var-file never had it.
+func TestTfVars_DNSEdgeOnlyIsWrittenOnlyWhenTheSpecSetsIt(t *testing.T) {
+	for _, on := range []bool{true, false} {
+		spec := providers.ProvisionSpec{Creds: creds(), ObjectStorage: providers.ObjectStorageSpec{Bucket: "the-bucket"},
+			Regions: []providers.RegionSpec{{CloudRegion: testRegion}}, DNSEdgeOnly: on}
+		got, err := (&Provider{}).TfVars(spec, installationProfile(t))
+		if err != nil {
+			t.Fatalf("TfVars(DNSEdgeOnly=%t): %v", on, err)
+		}
+		v, present := got["dns_edge_only"]
+		if on && v != true {
+			t.Errorf("TfVars(DNSEdgeOnly=true)[dns_edge_only] = %v, %t; want true", v, present)
+		}
+		if !on && present {
+			t.Errorf("TfVars(DNSEdgeOnly=false) wrote dns_edge_only = %v; want the variable absent", v)
+		}
+	}
+}
+
 func mustParse(t *testing.T, doc string) *cloudprofile.Profile {
 	t.Helper()
 	p, err := cloudprofile.Parse([]byte(doc))

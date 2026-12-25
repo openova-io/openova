@@ -45,7 +45,7 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: products/cortex/go.mod
-          cache-dependency-path: products/cortex/go.sum
+          cache: false
 
       - name: go vet and go test, after a self-test
         run: |
@@ -100,24 +100,24 @@ jobs:
       - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version-file: products/cortex/go.mod
-          cache-dependency-path: products/cortex/go.sum
+          cache: false
 
       - name: Start PostgreSQL with the vector extension on 127.0.0.1:5432
         run: |
           set -euo pipefail
           docker pull --quiet "$PG_IMAGE"
-          docker run -d --name pg --network host --entrypoint bash "$PG_IMAGE" -c \
+          docker run -d --name "pg-${GITHUB_RUN_ID}" --network host --entrypoint bash "$PG_IMAGE" -c \
             'set -e; bin="$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)"
              "$bin/initdb" -D /tmp/pgdata -U postgres --auth=trust --encoding=UTF8 --no-locale >/dev/null
              exec "$bin/postgres" -D /tmp/pgdata -c listen_addresses=127.0.0.1 -c port=5432 -c unix_socket_directories=/tmp'
           for _ in $(seq 1 60); do
-            if docker exec pg bash -c '"$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)/pg_isready" -h 127.0.0.1 -p 5432 -q'; then
-              docker exec pg bash -c '"$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)/postgres" --version'
+            if docker exec "pg-${GITHUB_RUN_ID}" bash -c '"$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)/pg_isready" -h 127.0.0.1 -p 5432 -q'; then
+              docker exec "pg-${GITHUB_RUN_ID}" bash -c '"$(ls -d /usr/lib/postgresql/*/bin | sort -V | tail -1)/postgres" --version'
               exit 0
             fi
             sleep 1
           done
-          docker logs pg 2>&1 | tail -50
+          docker logs "pg-${GITHUB_RUN_ID}" 2>&1 | tail -50
           echo "::error::PostgreSQL did not become ready"
           exit 1
 
@@ -162,4 +162,4 @@ jobs:
 
       - name: Stop PostgreSQL
         if: always()
-        run: docker rm -f pg >/dev/null 2>&1 || true
+        run: docker rm -f "pg-${GITHUB_RUN_ID}" >/dev/null 2>&1 || true

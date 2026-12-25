@@ -120,7 +120,7 @@ func TestDNSReady_EveryCombination(t *testing.T) {
 						name := fmt.Sprintf("names=%v/local=%v/key=%v/address=%v/answer=%d", names, local, key, address, answer)
 						t.Run(name, func(t *testing.T) {
 							pdns := &countingPDNS{code: answer}
-							r := &Reconciler{Log: logr.Discard()}
+							r := &Reconciler{Log: logr.Discard(), OpenBaoListenerStage: "tls"}
 							if address {
 								r.TenantConsoleLBIPv4 = "198.51.100.7"
 							}
@@ -200,6 +200,7 @@ func TestDNSStep_TheManagerRunsTheStepForAnAnnouncedOrganization(t *testing.T) {
 		gatewayGVK:         &controllertest.FakeInformer{},
 		certificateGVK:     &controllertest.FakeInformer{},
 		sourcehandover.GVK: &controllertest.FakeInformer{},
+		userAccessGVK:      &controllertest.FakeInformer{},
 	}}
 	skip := true
 	mgr, err := manager.New(&rest.Config{Host: "http://127.0.0.1:1"}, manager.Options{

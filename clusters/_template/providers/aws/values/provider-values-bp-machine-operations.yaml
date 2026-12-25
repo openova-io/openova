@@ -1,0 +1,32 @@
+# The values of the AWS provider pack for bp-machine-operations: the
+# document provider-values-bp-machine-operations that the release of kit slot 64
+# (clusters/_template/bootstrap-kit/64-bp-machine-operations.yaml) reads through
+# an optional spec.valuesFrom entry. The release's own values win over this
+# document.
+#
+# provider.inventory says that the pack's adapter lists the machines of a cloud
+# account (internal/providers/aws/inventory.go of catalyst-api: the EC2
+# instances of the account's networks), so the chart may render the source
+# cloud-account, which names the pack. The source stays off,
+# sources.cloudAccount.enabled at the chart's default false; switched on, it
+# also needs sources.cloudAccount.cloudRegion and credentialFile, the file of
+# the keys aws_access_key and aws_secret_key that the adapter reads
+# (internal/providers/aws/provider.go). The document names no cloudRegion: the
+# pack's provider-substitutes.yaml.tftpl defines no CLOUD_REGION yet, so a
+# reference to that variable would reach the chart unsubstituted. The label
+# reconcile.fluxcd.io/watch: Enabled makes helm-controller upgrade the release
+# as soon as this document changes, not at the release's next interval.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: provider-values-bp-machine-operations
+  namespace: flux-system
+  labels:
+    reconcile.fluxcd.io/watch: Enabled
+data:
+  values.yaml: |
+    provider:
+      inventory: true
+    sources:
+      cloudAccount:
+        provider: aws

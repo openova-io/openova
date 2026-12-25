@@ -77,6 +77,7 @@ data:
   ORG_NAME: kit-value
   PARENT_DOMAINS_FILTER: kit-value
   PARENT_DOMAINS_YAML: kit-value
+  POWERDNS_DNSDIST_EDGE_ONLY: kit-value
   POWERDNS_DNSDIST_HOSTPORT: kit-value
   PROVIDER: kit-value
   PROVIDER_API_CIDRS_YAML: kit-value

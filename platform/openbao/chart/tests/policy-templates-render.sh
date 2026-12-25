@@ -186,7 +186,7 @@ check() {
     cmp -s "$TMP/want.hcl" "$TMP/got.hcl" || echo "T2 policy $p differs: $(tr '\n' ' ' < "$TMP/got.hcl")"
     if [ "$p" != sovereign-admin ] && grep -q sudo "$TMP/got.hcl"; then echo "T2 policy $p has sudo"; fi
   done
-  policy "$r" eso-ns | grep -A1 '^path "mounted/data/' | grep -q -E '"(read|update|list)"' && echo "T2 eso-ns may read or update a value below mounted/"
+  policy "$r" eso-ns | grep -A1 '^path "mounted/data/' | grep -E '"(read|update|list)"' >/dev/null && echo "T2 eso-ns may read or update a value below mounted/"
   [ "$(policy "$r" sovereign-admin | grep -c sudo)" = 1 ] || echo "T2 sovereign-admin has sudo on more than lease lookup"
   # T3
   [ "$(payload "$r" auth.kubernetes.role.workload.json)" = '{"audience":"openbao","bound_service_account_names":["*"],"bound_service_account_namespaces":["*"],"max_ttl":"1h","policies":["workload"],"ttl":"15m"}' ] \
@@ -207,7 +207,7 @@ check() {
   n="$(grep -n -x "write transit/keys/$key" "$TMP/manifest" | cut -d: -f1)"
   [ -n "$n" ] && [ "$(sed -n "$((n+1))p" "$TMP/manifest")" = "write transit/keys/$key/config" ] \
     && [ "$(grep -n -F 'write sys/policies/' "$TMP/manifest" | tail -1 | cut -d: -f1)" -lt "$n" ] \
-    && [ "$(grep -n -F 'write auth/kubernetes/role/' "$TMP/manifest" | head -1 | cut -d: -f1)" -gt "$n" ] \
+    && [ "$(grep -n -F 'write auth/kubernetes/role/' "$TMP/manifest" | sed -n 1p | cut -d: -f1)" -gt "$n" ] \
     || echo "T4 the key and its config are not written after the last policy and before the first role"
   [ "$(grep -v -E '^(write identity/|mount sys/auth/|write auth/jwt-peer-)' "$TMP/manifest" | tail -1)" = "write auth/token/roles/tofu-state" ] || echo "T4 the token role is not written after every auth role"
 }
@@ -250,7 +250,7 @@ else fail "T5 sign-on reconciler: admin text $(tr '\n' ' ' < "$TMP/sso-admin.hcl
 # T6
 render "$TMP/notransit.yaml" --set engines.transit=null; extract "$TMP/notransit.yaml" "$TMP/nt"
 if [ ! -e "$TMP/nt/transit.keys.tofu-state.json" ] && ! grep -q 'transit' "$TMP/nt/manifest" \
-  && ! policy "$TMP/nt" openbao-config-admin | grep -q -F 'sys/mounts/transit' && policy "$TMP/nt" openbao-config-admin | grep -q -F 'sys/mounts/mounted' \
+  && ! policy "$TMP/nt" openbao-config-admin | grep -F 'sys/mounts/transit' >/dev/null && policy "$TMP/nt" openbao-config-admin | grep -F 'sys/mounts/mounted' >/dev/null \
   && [ "$(policy "$TMP/nt" workload)" = "$(want_policy workload-notransit)" ]; then
   pass "T6 engines without transit: no transit mount, no state-key op, no grant on sys/mounts/transit, no transit line in workload"
 else fail "T6 engines without transit"; fi
@@ -267,7 +267,7 @@ render "$TMP/nodb.yaml" --set engines.db=null; extract "$TMP/nodb.yaml" "$TMP/nd
 want_policy workload-nodb tofu-state > "$TMP/want-nodb.hcl"
 if [ ! -e "$TMP/ndb/sys.mounts.db.json" ] && ! grep -q -F 'sys/mounts/db' "$TMP/ndb/manifest" \
   && [ ! -e "$TMP/ndb/sys.policies.acl.db-binder.json" ] && [ ! -e "$TMP/ndb/auth.kubernetes.role.db-binder.json" ] \
-  && ! policy "$TMP/ndb" openbao-config-admin | grep -q -F 'sys/mounts/db' \
+  && ! policy "$TMP/ndb" openbao-config-admin | grep -F 'sys/mounts/db' >/dev/null \
   && policy "$TMP/ndb" workload > "$TMP/got-nodb.hcl" && cmp -s "$TMP/want-nodb.hcl" "$TMP/got-nodb.hcl"; then
   pass "T8 engines.db null: no db/ mount or grant, no policy or role db-binder, workload reads mounted/ only"
 else fail "T8 engines.db null: $(tr '\n' ' ' < "$TMP/ndb/manifest" | grep -o 'sys/mounts/db' || true) workload $(policy "$TMP/ndb" workload | tr '\n' ' ')"; fi
@@ -303,7 +303,7 @@ else fail "vacuity: a widened postgres-binding role or policy passed: $(tr '\n' 
 # T9 and T10 (PRD-512)
 R_PARTNER="{\"allow_any_name\":false,\"allow_bare_domains\":false,\"allow_glob_domains\":false,\"allow_ip_sans\":false,\"allow_localhost\":false,\"allow_subdomains\":false,\"allow_wildcard_certificates\":false,\"allowed_domains\":[],\"allowed_uri_sans\":[\"urn:openova:partner-client:$NS:$SA\"],\"allowed_uri_sans_template\":true,\"client_flag\":true,\"cn_validations\":[\"email\",\"hostname\"],\"enforce_hostnames\":false,\"key_type\":\"any\",\"max_ttl\":\"8760h\",\"no_store\":false,\"require_cn\":false,\"server_flag\":false}"
 K_SIGN='{"exportable":false,"type":"rsa-3072"}'
-line_no() { { grep -n -x -F "$2" "$1" || true; } | cut -d: -f1 | head -1; }  # $1 file, $2 line -> its first line number, or nothing
+line_no() { { grep -n -x -F "$2" "$1" || true; } | cut -d: -f1 | sed -n 1p; }  # $1 file, $2 line -> its first line number, or nothing
 
 # partner <directory>: one line per fault of T9 on a render with the PKI on.
 partner() {
@@ -443,7 +443,7 @@ fingate() {
   printf 'path "pki-partner/issue/fingate-server" {\n  capabilities = ["update"]\n}\n' > "$TMP/want-fs.hcl"
   policy "$r" fingate-server > "$TMP/got-fs.hcl"
   cmp -s "$TMP/want-fs.hcl" "$TMP/got-fs.hcl" || echo "T10 policy fingate-server: $(tr '\n' ' ' < "$TMP/got-fs.hcl")"
-  f="$(find "$r" -maxdepth 1 -name 'auth.*.role.fingate-server.json' | head -1)"
+  f="$(find "$r" -maxdepth 1 -name 'auth.*.role.fingate-server.json' | sed -n 1p)"
   [ -n "$f" ] && jq -e '.bound_service_account_names == ["fingate-api","fingate-ledger"] and (.token_policies // .policies) == ["fingate-server"]' "$f" > /dev/null 2>&1 \
     || echo "T10 auth role fingate-server: ${f:-missing} $(jq -c . "${f:-/dev/null}" 2>/dev/null)"
   [ -z "$(payload "$r" pki.roles.fingate-partner.json)" ] || echo "T10 the shared pki/ holds the role fingate-partner"
@@ -451,10 +451,10 @@ fingate() {
   policy "$r" fingate-registrar > "$TMP/got-fg.hcl"
   cmp -s "$TMP/want-fg.hcl" "$TMP/got-fg.hcl" || echo "T10 policy fingate-registrar: $(tr '\n' ' ' < "$TMP/got-fg.hcl")"
   [ -z "$(policy "$r" registrar-recovery)" ] || echo "T10 policy registrar-recovery is rendered"
-  f="$(find "$r" -maxdepth 1 -name 'auth.*.role.producer-organization-controller.json' | head -1)"
+  f="$(find "$r" -maxdepth 1 -name 'auth.*.role.producer-organization-controller.json' | sed -n 1p)"
   [ -n "$f" ] && jq -e '(.token_policies // .policies) == ["producer-organization-controller"]' "$f" > /dev/null 2>&1 \
     || echo "T10 auth role producer-organization-controller: ${f:-missing} $(jq -c . "${f:-/dev/null}" 2>/dev/null)"
-  f="$(find "$r" -maxdepth 1 -name 'auth.*.role.fingate-registrar.json' | head -1)"
+  f="$(find "$r" -maxdepth 1 -name 'auth.*.role.fingate-registrar.json' | sed -n 1p)"
   [ -n "$f" ] && jq -e '.bound_service_account_names == ["fingate-registrar"] and (.token_policies // .policies) == ["workload","fingate-registrar"]' "$f" > /dev/null 2>&1 \
     || echo "T10 auth role fingate-registrar: ${f:-missing} $(jq -c . "${f:-/dev/null}" 2>/dev/null)"
 }

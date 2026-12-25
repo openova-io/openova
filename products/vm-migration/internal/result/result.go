@@ -38,9 +38,16 @@ const (
 	ConversionFailed          Reason = "ConversionFailed"
 	GuestUnsupported          Reason = "GuestUnsupported"
 	NotFencedByOwner          Reason = "NotFencedByOwner"
-	ProbeFailed               Reason = "ProbeFailed"
+	FenceRecordMissing        Reason = "FenceRecordMissing"
 	Timeout                   Reason = "Timeout"
 )
+
+// Unreached says the reason is that the source or its provider could not be
+// read or did not end in time: no verdict on what the command was to do.
+// The reasons of a probe are in package probe.
+func Unreached(r Reason) bool {
+	return r == ReadFailed || r == Timeout
+}
 
 // Result is the document.
 type Result struct {

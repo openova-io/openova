@@ -12,7 +12,8 @@ Input (environment of the Job):
                        mounted/data/<ns>/*, read on mounted/metadata/<ns>/*)
   LOGIN_WAIT_SECONDS   optional, default 30: the pause between two logins
                        while this region's store does not bind the Job's
-                       ServiceAccount (below)
+                       ServiceAccount, or while a peer does not accept the
+                       login of this region (below)
   EPOCH_WAIT_SECONDS   optional, default 60: the pause between two reads of
                        the epoch a received value's Secret holds (below)
   SELF_REGION PEERS    this region's id and "<peer>=<address> ..." of the
@@ -49,6 +50,9 @@ Input (environment of the Job):
                        Secret is mounted at <file>, or of source
                        "epoch:<file>": a copy of such a value, taken from
                        <file>; only then is that code rendered.
+                       "peers" <bool> is true when a value of the plan reaches
+                       a peer region; only then is the wait for the peers
+                       rendered, so a plan without one runs the same text.
 
 Per value, in order: this region first, then each peer.
   - Here the metadata is readable: version 1 or more is present and is not
@@ -60,8 +64,8 @@ Per value, in order: this region first, then each peer.
     missing it: it now holds a different value. The Job fails and names it.
 Before anything is written every region is logged in to and must grant
 `create` on every path, and the Secret of every seed whose path is absent here
-must answer with its key or not exist, so an unreachable region or a refused
-seed fails the run while nothing is written (exit 1, the Job retries). A seed
+must answer with its key or not exist, so a missing right or a refused seed
+fails the run while nothing is written (exit 1, the Job retries). A seed
 is read only when its path is absent here: a value the store holds is never
 compared with the Secret and never replaced. Once a value is written, a
 failure ends the Job (exit 3, podFailurePolicy FailJob): raise the epoch to
@@ -73,7 +77,17 @@ token read anew: a bp-openbao from before the account was named
 <release>-secrets-birth binds only secrets-birth, and its reconciler writes
 the new binding once it is upgraded, in whatever order the charts arrive.
 Nothing is written before that login, and the Job has no deadline, so the run
-goes on when the store catches up. Any other refusal fails the run (exit 1).
+goes on when the store catches up. Any other refusal by this region's store
+fails the run (exit 1).
+A peer is waited for in the same way. The regions of one installation start on
+their own, so a peer's store may not answer yet, may not be initialised, or may
+not trust this region yet: its reconciler makes auth/jwt-peer-<self> only once
+it can read this region's keys. Its answers to these cases (no connection, 503,
+403, 400) are also those of a peer that will never accept the login, so no
+answer ends the run. Until every peer gives a token the run logs, on every try,
+the region, its address, its answer and what must be true there, drops its own
+tokens, and after LOGIN_WAIT_SECONDS logs in again everywhere, this region
+first: no token gets old during the wait.
 A second run writes nothing and fails on no region.
 A reader's path (SEC-225) is never read: before anything is written it is
 probed in each region the line reaches with a create whose check-and-set
@@ -115,15 +129,15 @@ last() { printf '%s\n' "$1" | tail -n 1; }
 req() {
   _h="$1"; _m="$2"; _u="$3"; shift 3
   if [ "$_h" = - ]; then
-    curl -sS --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
+    curl -sS --cacert "$BAO_CACERT" --max-time 20 --retry 3 --retry-connrefused -X "$_m" -w '\n%{http_code}' "$@" "$_u"
   else
-    curl -sS --max-time 20 --retry 3 --retry-connrefused -H "@$_h" -X "$_m" -w '\n%{http_code}' "$@" "$_u"
+    curl -sS --cacert "$BAO_CACERT" --max-time 20 --retry 3 --retry-connrefused -H "@$_h" -X "$_m" -w '\n%{http_code}' "$@" "$_u"
   fi
 }
 revoke() {
   for _r in $REGIONS; do
     _f="$WORK_DIR/tok-$_r"
-    [ -f "$_f" ] && curl -sS --max-time 10 -H "@$_f" -X POST "$(cat "$WORK_DIR/addr-$_r")/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
+    [ -f "$_f" ] && curl -sS --cacert "$BAO_CACERT" --max-time 10 -H "@$_f" -X POST "$(cat "$WORK_DIR/addr-$_r")/v1/auth/token/revoke-self" >/dev/null 2>&1 || true
     rm -f "$_f"
   done
 }
@@ -280,6 +294,13 @@ done < "$PLAN_FILE"
 {{- end }}
 # 1. Log in here, and at every peer when a value reaches all regions. While the
 # store's role does not bind this ServiceAccount (an older bp-openbao), wait.
+{{- if .peers }}
+# While a peer does not accept the login, wait too: nothing is written yet, and
+# each try logs in anew in every region.
+try=0
+while :; do
+late=""; try=$((try + 1))
+{{- end }}
 while :; do
   out="$(printf '{"role":"%s","jwt":"%s"}' "$BAO_ROLE" "$(cat "$JWT_FILE")" \
     | req - POST "$BAO_ADDR/v1/auth/$BAO_K8S_AUTH_PATH/login" --data-binary @-)" || true
@@ -298,11 +319,28 @@ if grep -qE '^[^ ]+ [^ ]+ [^ ]+ [^ ]+ all( |$)' "$PLAN_FILE" && [ -n "${PEERS:-}
     [ -n "$jwt" ] || die "$HERE" "no identity token of role $PEER_OIDC_ROLE for peer $id (HTTP $(last "$out"))"
     out="$(printf '{"role":"%s","jwt":"%s"}' "$PEER_ROLE" "$jwt" \
       | req - POST "$addr/v1/auth/jwt-peer-$SELF/login" --data-binary @-)" || true
+{{- if .peers }}
+    if ! printf '%s' "$out" | grep -q '"client_token":"[^"]'; then
+      case "$(last "$out")" in
+        ""|000) late="its store does not answer at $addr" ;;
+        *) late="its store at $addr answers HTTP $(last "$out") ($(printf '%s' "$out" | tr -d '\n' | sed -n 's/.*"errors":\[\([^]]*\)\].*/\1/p'))" ;;
+      esac
+      say "waiting for region $id, try $try: $late to the login as $PEER_ROLE on auth/jwt-peer-$SELF. That store must run, be initialised and trust region $SELF. Nothing is written; trying again in ${LOGIN_WAIT_SECONDS:-30} s"
+      break
+    fi
+{{- end }}
     REGIONS="$REGIONS $id"
     keep "$id" "$addr" "$out" || die "$id" "login as $PEER_ROLE on auth/jwt-peer-$SELF refused (HTTP $(last "$out"))"
     PEER_IDS="$PEER_IDS $id"
   done
 fi
+{{- if .peers }}
+[ -n "$late" ] || break
+revoke
+REGIONS="self"
+sleep "${LOGIN_WAIT_SECONDS:-30}"
+done
+{{- end }}
 # 2. Every region must grant create on every path before anything is written.
 while read -r path len sym src reach key; do
   [ -n "$path" ] || continue

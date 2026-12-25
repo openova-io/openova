@@ -1,18 +1,42 @@
 {{- /*
 The landing rule. In this chart's namespace a Workspace, the object that runs
-an OpenTofu module, may be created or have its spec changed only when landing
-is enabled and the Workspace runs the one landing module this chart names:
-source Remote and module equal to landing.moduleSource. Any other module
-address, and every Workspace while landing is disabled, is refused. An update
-that leaves spec as it was is admitted, so the provider can still write its
-annotations and finalizers on a Workspace created before landing was switched
-off, and the Workspace can be deleted. The binding limits the rule to this
-chart's namespace; Workspaces elsewhere are not matched.
+an OpenTofu module, may be created or have its spec changed only when it runs
+the landing module this chart names. A create, and an update to another
+module address, is admitted only while landing is enabled and the Workspace
+names landing.moduleSource with source Remote. An update that keeps the Remote
+module the Workspace already runs is admitted when that module is the landing
+module of this release or of an earlier one: landing.moduleSource itself, or
+landing.moduleSource up to its "?ref=" followed by "?ref=" and another
+revision (the address names the release a Workspace was made at, and a
+Workspace made before a release roll must still move to its server and be
+released). That update is admitted whatever landing.enabled says now, so the
+rule never refuses a rollback that stops a landed machine and lets the
+provider destroy it; keep landing.moduleSource set when landing is switched
+off, since without it the rule knows no landing module. A Workspace that
+runs any other module, Remote or inline, keeps its spec. An update that
+leaves spec as it was is admitted, so the provider can still write its
+annotations and finalizers, and every Workspace can be deleted. The binding
+limits the rule to this chart's namespace; Workspaces elsewhere are not
+matched.
+
+The switched-off rule. While landing is switched off, the controller lands no
+new machine and still rolls back, cancels and accepts what landed. So in this
+chart's namespace a new Migration is refused, and while landing.moduleSource is
+empty, a rollback, cancel or acceptance newly asked of a Migration is refused
+too: the landing rule above then admits no change of a landed Workspace, and
+the controller could not do it. Each refusal says why, as the controller's
+Ready condition does.
 */ -}}
 {{- if .Values.images.controller }}
 {{- include "vm-migration.required" . }}
 {{- if and .Values.landing.enabled (not (trim (toString .Values.landing.moduleSource))) }}
 {{- fail "landing.moduleSource is required when landing.enabled is true" }}
+{{- end }}
+{{- if and .Values.landing.enabled (not (trim (toString .Values.landing.image))) }}
+{{- fail "landing.image is required when landing.enabled is true: it is the key of landing.machineImages a landed machine boots, and without it the controller refuses to start" }}
+{{- end }}
+{{- if and (toString .Values.landing.image) (not (hasKey (.Values.landing.machineImages | default dict) (toString .Values.landing.image))) }}
+{{- fail (printf "landing.image %q is not a key of landing.machineImages: the controller refuses it at start" (toString .Values.landing.image)) }}
 {{- end }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
@@ -33,6 +57,8 @@ spec:
       expression: {{ toJson (eq (toString .Values.landing.enabled) "true") | quote }}
     - name: moduleSource
       expression: {{ toJson (toString .Values.landing.moduleSource) | quote }}
+    - name: moduleWithoutRef
+      expression: {{ toJson (splitList "?ref=" (toString .Values.landing.moduleSource) | first) | quote }}
     - name: specUnchanged
       expression: >-
         request.operation == 'UPDATE' && has(object.spec) == has(oldObject.spec) &&
@@ -42,9 +68,18 @@ spec:
         has(object.spec) && has(object.spec.forProvider) &&
         has(object.spec.forProvider.source) && object.spec.forProvider.source == 'Remote' &&
         has(object.spec.forProvider.module) && object.spec.forProvider.module == variables.moduleSource
+    - name: moduleKept
+      expression: >-
+        request.operation == 'UPDATE' && has(object.spec) && has(object.spec.forProvider) &&
+        has(object.spec.forProvider.source) && object.spec.forProvider.source == 'Remote' &&
+        has(object.spec.forProvider.module) && has(oldObject.spec) && has(oldObject.spec.forProvider) &&
+        has(oldObject.spec.forProvider.source) && oldObject.spec.forProvider.source == 'Remote' &&
+        has(oldObject.spec.forProvider.module) && object.spec.forProvider.module == oldObject.spec.forProvider.module &&
+        variables.moduleWithoutRef != '' && (oldObject.spec.forProvider.module == variables.moduleSource ||
+        oldObject.spec.forProvider.module.startsWith(variables.moduleWithoutRef + '?ref='))
   validations:
     - expression: >-
-        variables.specUnchanged || (variables.landingEnabled && variables.landingModule)
+        variables.specUnchanged || variables.moduleKept || (variables.landingEnabled && variables.landingModule)
       message: module address not allowed in {{ .Release.Namespace }}
       reason: Forbidden
 ---
@@ -61,4 +96,52 @@ spec:
     namespaceSelector:
       matchLabels:
         kubernetes.io/metadata.name: {{ .Release.Namespace }}
+{{- if not .Values.landing.enabled }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: vm-migration-landing-off
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["migration.openova.io"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["migrations"]
+  variables:
+    - name: moduleKnown
+      expression: {{ toJson (ne (trim (toString .Values.landing.moduleSource)) "") | quote }}
+    - name: asksLanded
+      expression: >-
+        request.operation == 'UPDATE' && has(object.spec) && (
+        (has(object.spec.rollback) && has(object.spec.rollback.requested) && object.spec.rollback.requested &&
+        !(has(oldObject.spec) && has(oldObject.spec.rollback) && has(oldObject.spec.rollback.requested) && oldObject.spec.rollback.requested)) ||
+        (has(object.spec.accept) && object.spec.accept && !(has(oldObject.spec) && has(oldObject.spec.accept) && oldObject.spec.accept)) ||
+        (has(object.spec.cancel) && size(object.spec.cancel) > (has(oldObject.spec) && has(oldObject.spec.cancel) ? size(oldObject.spec.cancel) : 0)))
+  validations:
+    - expression: request.operation != 'CREATE'
+      message: "landing is switched off (landing.enabled is false): a new Migration lands no machine; switch landing on first"
+      reason: Forbidden
+    - expression: variables.moduleKnown || !variables.asksLanded
+      message: "landing is switched off and landing.moduleSource is empty: the landing rule refuses every change of a landed Workspace, so a rollback, cancel or acceptance cannot run; set landing.moduleSource to the module that landed the machines"
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: vm-migration-landing-off
+  labels:
+    {{- include "vm-migration.labels" (dict "root" $ "component" "controller") | nindent 4 }}
+spec:
+  policyName: vm-migration-landing-off
+  validationActions: ["Deny"]
+  matchResources:
+    namespaceSelector:
+      matchLabels:
+        kubernetes.io/metadata.name: {{ .Release.Namespace }}
+{{- end }}
 {{- end }}

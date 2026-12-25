@@ -49,6 +49,8 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinmail"
 )
@@ -62,7 +64,7 @@ import (
 // redeem (auth_handover.go). One process must not stamp two different
 // issuers on the sessions it signs with one key.
 //
-// #2940 (2026-06-03): was `const pinIssuer = "https://console.openova.io"`
+// #2940 (2026-06-03): was a constant that named the mothership's console
 // — a Pillar 5 anti-tether hardcode. A franchised Sovereign post-
 // bp-self-sovereign-cutover (e.g. console.<franchise-fqdn>) still
 // stamped the mothership URL as `iss` claim, so downstream JWT
@@ -162,6 +164,9 @@ func isConfiguredOperatorEmail(email string) bool {
 // admin-authority source (#3374 §2 law #4, Layer C) — PLUS an
 // owner-is-always-admin guarantee for the configured Sovereign owner.
 //
+// On a parent a mailbox named in CATALYST_PARENT_ADMIN_EMAILS is admin first of
+// all (parentadmission.IsAdminEmail): a parent has no owner, so OPERATOR_EMAIL is empty.
+//
 // Resolution:
 //  1. If the Keycloak client exposes UserGroupPaths and the email is in
 //     /sovereign-admins → admin tier + [catalyst-admin] (the group also
@@ -191,6 +196,9 @@ func isConfiguredOperatorEmail(email string) bool {
 // elevated, never any other PIN-authenticated user.
 func (h *Handler) pinSessionAuthority(ctx context.Context, email string) (tier string, realmRoles []string) {
 	email = strings.ToLower(strings.TrimSpace(email))
+	if parentadmission.IsAdminEmail(email, isChroot()) {
+		return pinSessionAdminTier, []string{"catalyst-admin"}
+	}
 	kc, _ := h.keycloakClientFor()
 	if reader, ok := kc.(userGroupReader); ok && reader != nil {
 		paths, err := reader.UserGroupPaths(ctx, email)
@@ -307,7 +315,7 @@ func requestHost(r *http.Request) string {
 //
 // Resolution order:
 //  1. CATALYST_SESSION_COOKIE_DOMAIN env — explicit operator override
-//     (used on Catalyst-Zero / contabo, e.g. "console.openova.io"). Wins
+//     (used on Catalyst-Zero, e.g. "console.example.com"). Wins
 //     unconditionally so existing deployments are unaffected.
 //  2. Request host under the Sovereign FQDN (console.<fqdn>, api.<fqdn>,
 //     the bare <fqdn>, or any *.<fqdn>): scope to ".<SOVEREIGN_FQDN>" so
@@ -448,7 +456,7 @@ type pinIssueResponse struct {
 // Organization, which UAT rows 5/6/10/11 need to exist before they can be
 // evaluated at all — stops dead at /checkout/, which requires a 6-digit code
 // delivered by email. On a pre-live Sovereign there is frequently no reachable
-// mailbox: measured on hw292 (#5799), mail/stalwart/webmail all answer 404 on
+// mailbox: measured on a Sovereign (#5799), mail/stalwart/webmail all answer 404 on
 // every retrieval path and 993/587/8080 are closed, while the kube-apiserver
 // route to the pin store times out. The result is that a walk which is
 // otherwise fully automatable requires a human with a mailbox, so it does not
@@ -505,7 +513,7 @@ func prelivePinEcho() bool {
 // principal for an ARBITRARY address — the caller never had to read the
 // PIN, or even wait for it. The per-email 60s rate limiter did not
 // constrain it either: a caller who varies the address never repeats a
-// key. Found on hw292 (UAT row 41), where the sovereign realm held
+// key. Found on a Sovereign (UAT row 41), where the sovereign realm held
 // `emrha.baysal@openova.io` — a transposition typo of the seeded owner
 // that became a permanent principal purely because somebody mistyped it
 // at the login form once.
@@ -784,7 +792,7 @@ func sendPinEmailDefault(to, pin string) error {
 // `/sovereign/login`, operator sign-in on Catalyst-Zero.
 //
 // TBD-A68 (#1994, 2026-05-19): pre-fix the URL was hardcoded to
-// `console.openova.io/sovereign/login` regardless of which deployment
+// the mothership's `/sovereign/login` regardless of which deployment
 // mode the catalyst-api ran in, which sent every Sovereign tenant
 // straight back to the mothership login form and made PIN sign-in a
 // dead end on franchised Sovereigns.
@@ -829,7 +837,7 @@ func pinEmailHTML(pin, loginURL string) string {
 		codeFg  = "#0b0d12"
 	)
 	// Display host = the URL stripped of scheme + path so the visible
-	// hyperlink text reads `console.<fqdn>` (or `console.openova.io` on
+	// hyperlink text reads `console.<fqdn>` (or the mothership's own host on
 	// the mothership) rather than the full URL.
 	loginHost := loginURL
 	loginHost = strings.TrimPrefix(loginHost, "https://")
@@ -989,6 +997,15 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An Organization's console admits the people of that Organization and a
+	// sovereign-admin. A stranger is refused before he gets an account.
+	scope, onOrgHost := h.resolveOrgScope(r)
+	if onOrgHost {
+		if tier, _ := h.pinSessionAuthority(r.Context(), email); tier != pinSessionAdminTier && !admitToOrg(h, w, r, orgaccess.Scope(scope), email) {
+			return
+		}
+	}
+
 	// ── On match: provision the realm user (#5720) ──────────────────────────
 	//
 	// THIS is the point at which the caller has proven control of the
@@ -1080,8 +1097,15 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 	// 403s any sovereign/other-org endpoint for this session (deny-by-
 	// default outside the Org-safe allowlist), so the confinement holds
 	// even if the SPA is bypassed.
-	orgClaim := ""
-	if scope, ok := h.resolveOrgScope(r); ok {
+	//
+	// The Sovereign-wide authority is not lost: it goes into its own claim,
+	// sovereign_tier, which is what lets a sovereign-admin who is not in the
+	// Organization's record pass OrgScopeGuard's check of the person.
+	orgClaim, sovereignTier := "", ""
+	if onOrgHost {
+		if sessionTier == pinSessionAdminTier {
+			sovereignTier = sessionTier
+		}
 		sessionTier = orgScopedTier
 		sessionRealmRoles = []string{orgScopedRealmRole}
 		orgClaim = scope.Org
@@ -1111,6 +1135,9 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 	if orgClaim != "" {
 		sessionClaims["org"] = orgClaim
 		sessionClaims["org_id"] = orgClaim
+	}
+	if sovereignTier != "" {
+		sessionClaims["sovereign_tier"] = sovereignTier
 	}
 	accessToken, err := h.handoverSigner.SignCustomClaims(sessionClaims)
 	if err != nil {
@@ -1382,7 +1409,7 @@ func buildClearSessionCookie(name, domain string, secure bool) string {
 // the env var is unset, so the local-dev path (no ingress prefix)
 // can override via CATALYST_KC_POST_LOGOUT_PATH.
 //
-// SOVEREIGN shape (#6870, measured on hw307 2026-09-06 and re-measured
+// SOVEREIGN shape (#6870, measured on a pair 2026-09-06 and re-measured
 // 2026-11-05): on a Sovereign the three inputs above are all wrong for
 // a BROWSER, and each one alone dead-ends the sign-out:
 //
@@ -1398,8 +1425,8 @@ func buildClearSessionCookie(name, domain string, secure bool) string {
 //     the org-controller's catalystUIClientID, and the realm import);
 //     an unknown client_id makes Keycloak reject the post-logout URI:
 //     `GET …/logout?client_id=catalyst-zero-ui&post_logout_redirect_uri=
-//     https://console.hw307.omani.works/sovereign/login` → 400 "Invalid
-//     redirect uri" (probed live against auth.hw307.omani.works).
+//     https://console.<fqdn>/sovereign/login` → 400 "Invalid
+//     redirect uri" (probed live against auth.<fqdn>).
 //   - CATALYST_POST_AUTH_REDIRECT ships as /sovereign/components on every
 //     Sovereign, so the derived path was /sovereign/login — but the
 //     Sovereign SPA is mounted at the ROOT (urls.ts BASE='/', router
@@ -1415,7 +1442,7 @@ func buildClearSessionCookie(name, domain string, secure bool) string {
 // catalyst_session cookie this handler just cleared). Keycloak then
 // ends the realm SSO session and 302s back to that login page: probed
 // live, `client_id=catalyst-ui&post_logout_redirect_uri=https://
-// console.hw307.omani.works/login` → 302 Location: that URL. The
+// console.<fqdn>/login` → 302 Location: that URL. The
 // explicit CATALYST_KC_PUBLIC_ADDR / CATALYST_KC_CLIENT_ID /
 // CATALYST_KC_POST_LOGOUT_PATH overrides still win on every shape, and
 // the Catalyst-Zero branch is byte-identical to before.

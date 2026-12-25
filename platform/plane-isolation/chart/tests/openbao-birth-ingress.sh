@@ -13,7 +13,7 @@
 #
 #   B1  the birth Job of bp-catalyst-platform runs in namespace org-services,
 #       labelled app.kubernetes.io/name secrets-birth, and dials the Service
-#       openbao in namespace openbao on port 8200 as role secrets-birth.
+#       openbao in namespace openbao on the TLS listener port 8202 as role secrets-birth.
 #   B2  openbao-default-deny, in namespace openbao, has an ingress rule that
 #       admits exactly that namespace on every port.
 #   B3  the check of B2 can fail: the same render with that namespace taken
@@ -50,7 +50,7 @@ helm template smoke "$umbrella" --namespace catalyst-system --set global.soverei
 jobs="$(yq ea -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-"))) | .metadata.namespace + " " + .spec.template.metadata.labels["app.kubernetes.io/name"]' "$tmp/umbrella.yaml")"
 [ "$jobs" = "org-services secrets-birth" ] && pass "one birth Job, in org-services, labelled secrets-birth" || fail "the birth Jobs are '$jobs'"
 env="$(yq ea -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-"))) | .spec.template.spec.containers[0].env[] | select(.name == "BAO_ADDR" or .name == "BAO_ROLE") | .name + "=" + .value' "$tmp/umbrella.yaml" | tr '\n' ' ')"
-[ "$env" = "BAO_ADDR=http://openbao.openbao.svc.cluster.local:8200 BAO_ROLE=secrets-birth " ] && pass "it dials openbao.openbao:8200 as role secrets-birth" || fail "its address and role are '$env'"
+[ "$env" = "BAO_ADDR=https://openbao.openbao.svc.cluster.local:8202 BAO_ROLE=secrets-birth " ] && pass "it dials openbao.openbao:8202 as role secrets-birth" || fail "its address and role are '$env'"
 birth_ns="$(yq ea -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-"))) | .metadata.namespace' "$tmp/umbrella.yaml")"
 [ "$birth_ns" = org-services ] || die "the birth Job's namespace is '$birth_ns', not org-services"
 
@@ -60,7 +60,8 @@ admitted() {
 }
 
 echo "[bp-plane-isolation] B2: openbao-default-deny admits $birth_ns"
-yq ea -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-plane-isolation") | .spec.values' "$kit/26b-bp-plane-isolation.yaml" > "$tmp/slot-values.yaml"
+# The kit leaves the listener stage to the cluster variable; unset is stage tls.
+yq ea -N 'select(.kind == "HelmRelease" and .metadata.name == "bp-plane-isolation") | .spec.values' "$kit/26b-bp-plane-isolation.yaml" | sed 's|\${OPENBAO_LISTENER_STAGE:=both-clients-plain}||g' > "$tmp/slot-values.yaml"
 n="$(yq '.components | length' "$tmp/slot-values.yaml")"
 [ "$n" = 0 ] || die "kit slot 26b sets $n components of its own; this test reads the chart's"
 helm template plane-isolation "$chart_dir" --api-versions cilium.io/v2 --skip-tests -f "$tmp/slot-values.yaml" > "$tmp/render.yaml"

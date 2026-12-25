@@ -1,0 +1,33 @@
+apiVersion: v2
+name: bp-site-tunnel
+description: |
+  The site tunnel of a region paired with a region on another cloud: a
+  DaemonSet of the site-tunnel agent (core/cmd/site-tunnel) on the
+  control-plane nodes. The agent on the gateway node of the region keeps one
+  WireGuard link (wg-site) to the gateway node of the peer region, routes the
+  peer's node and pod ranges through it and publishes its public key and the
+  link's state in the ConfigMap kube-system/site-tunnel-status. Installed by
+  bootstrap-kit slot 26c; a region of one provider renders nothing.
+type: application
+version: 0.1.1
+appVersion: "0.1.0"
+keywords: [catalyst, blueprint, site-tunnel, wireguard, multi-region, network]
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io
+
+# Annotations:
+#
+# - catalyst.openova.io/no-upstream: "true"
+#   The chart holds only Catalyst objects of its own (a DaemonSet, its
+#   ConfigMap, a ServiceAccount and its Role); no upstream subchart.
+#
+# - catalyst.openova.io/smoke-render-mode: "default-off"
+#   The default values render ZERO objects: a region of one provider has no
+#   tunnel. The blueprint-release smoke render therefore prints nothing, which
+#   is expected; chart/tests/site-tunnel-render.sh renders the paired region.
+#   chart/ci/nodeport-render-values.yaml switches it on for
+#   scripts/check-no-nodeports.sh, which scans that render.
+annotations:
+  catalyst.openova.io/no-upstream: "true"
+  catalyst.openova.io/smoke-render-mode: "default-off"

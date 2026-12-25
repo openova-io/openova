@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-openbao
 spec:
-  version: 1.2.125
+  version: 1.2.131
   card:
     title: OpenBao
     summary: Per-Sovereign secret backend. 3-node Raft per region. Keycloak OIDC SSO. MPL-2.0 Vault replacement.
@@ -11,7 +11,7 @@ spec:
     icon: openbao.svg
   visibility: unlisted              # mandatory infra, auto-installed by bootstrap kit
   class: platform-component
-  lifecycle: experimental
+  lifecycle: supported
 
   # placementSchema aligned with spec.topology below (#4212 Seam 3). The
   # application-controller validates an Application's spec.placement against
@@ -99,7 +99,7 @@ spec:
       # shim that 302'd into `/ui/vault/auth/oidc/oidc/callback`) lands on a
       # top-level callback where `window.opener` is null →
       # "Cannot read properties of null (reading 'postMessage')" and the token
-      # form, never signed-in (measured live hw133 #3374 + hw146 #3626).
+      # form, never signed-in (measured live twice: #3374 and #3626).
       #
       # The fix (#3374): point the launch at the on-origin SSO landing page
       # `/sso/landing` (chart templates/sso-landing.yaml), which runs the OIDC

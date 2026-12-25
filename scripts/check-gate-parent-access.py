@@ -17,12 +17,12 @@ Rules (LIST: the workflows that may use the access):
   P2  a workflow of LIST has a trigger other than workflow_dispatch, workflow_call, pull_request,
       merge_group and schedule (pull_request_target and workflow_run would run the file of main
       with its secrets for a change of another ref).
-  P3  in a workflow of LIST, a job that names the secret or runs the Job script (any command of it
-      but --self-test, execution and recipe, which never reach the parent) has no environment
-      gate, has a permission other than contents read and packages read or write (its own, or else the
-      workflow's; none stated at all fails), or has an if that is not false on pull_request and on
-      merge_group, read as rule N2 of scripts/check-pr-jobs.py reads an if (github.event_name is
-      known, every other value is unknown, and an unknown if is not false).
+  P3  in a workflow of LIST, a job that names the secret or runs the Job script (any command of it but --self-test,
+      execution and recipe, which never reach the parent) has no environment gate, has a permission other than contents
+      read and packages read or write (its own, or else the workflow's; none stated at all fails), or has an if that is not
+      false on pull_request and on merge_group, read as rule N2 of scripts/check-pr-jobs.py reads an if (github.event_name
+      is known, every other value is unknown, and an unknown if is not false). A job that calls a workflow of LIST is held
+      to its if only: GitHub refuses an environment there, and the called jobs carry the environment and the permissions.
   P4  the job outside of foundation-gate.yaml has an environment or names a secret (secrets: of a
       call, or an expression that reads the context secrets, toJSON(secrets) included): its dial
       of NET-G02 must come from a hosted machine that holds nothing of the gate.
@@ -48,7 +48,7 @@ import tempfile
 
 import yaml
 
-LIST = (".github/workflows/foundation-gate.yaml", ".github/workflows/foundation-gate-standing.yaml", ".github/workflows/release-train.yaml")
+LIST = (".github/workflows/foundation-gate.yaml", ".github/workflows/foundation-gate-standing.yaml", ".github/workflows/release-flight.yaml", ".github/workflows/release-gate.yaml")
 SECRET = "ACCEPTANCE_PARENT_KUBECONFIG"
 SCRIPT = "gate-parent-job.sh"
 ENVIRONMENT = "gate"
@@ -200,13 +200,11 @@ def check(root, evaluate):
             if t not in TRIGGERS:
                 found.append("P2 %s: trigger %s" % (rel, t))
         for name, job in jobs(d):
-            if not isinstance(job, dict):
+            if not isinstance(job, dict) or not uses_access(job):
                 continue
-            if not uses_access(job):
-                continue
-            if not is_gate(environment_of(job)):
+            if not calls_list(job) and not is_gate(environment_of(job)):
                 found.append("P3 %s: job %s uses the access without environment %s" % (rel, name, ENVIRONMENT))
-            perms = job.get("permissions", d.get("permissions"))
+            perms = {} if calls_list(job) else job.get("permissions", d.get("permissions"))  # a call: its if only (rule P3)
             if perms is None:
                 found.append("P3 %s: job %s states no permissions, so the default token's apply" % (rel, name))
             elif not isinstance(perms, dict):
@@ -252,7 +250,7 @@ def main(argv):
 
 
 # ---- self-test
-GATE, STANDING, OTHER = re.split(r"(?m)^--- # fixture \w+\n", open(os.path.join(HERE, "check-gate-parent-access.fixtures.yaml"), encoding="utf-8").read())[1:]
+GATE, STANDING, OTHER, CALLER = re.split(r"(?m)^--- # fixture \w+\n", open(os.path.join(HERE, "check-gate-parent-access.fixtures.yaml"), encoding="utf-8").read())[1:]
 REGIONS_STEPS = "    steps: [{run: bash scripts/gate-parent-job.sh run --mode regions}]\n"
 
 
@@ -282,7 +280,7 @@ def self_test():
 
     def case(name, files, want):
         count[0] += 1
-        base = {LIST[0]: GATE, LIST[1]: STANDING, LIST[2]: STANDING, ".github/workflows/other.yaml": OTHER, ACCESS: MANIFEST, "scripts/" + SCRIPT: JOB}
+        base = {LIST[0]: GATE, LIST[1]: STANDING, LIST[2]: STANDING, LIST[3]: CALLER, ".github/workflows/other.yaml": OTHER, ACCESS: MANIFEST, "scripts/" + SCRIPT: JOB}
         base.update(files)
         got = run(base)
         ok = (not got) if want is None else bool(got) and all(f.startswith(want) for f in got)
@@ -316,6 +314,8 @@ def self_test():
          {LIST[1]: STANDING.replace("    if: github.event_name == 'workflow_dispatch'\n", "")}, "P3 .github/workflows/foundation-gate-standing.yaml: job regions may run on ")
     case("P3 a job that uses the access runs on merge_group",
          {LIST[0]: GATE.replace(" && github.event_name != 'merge_group'", "")}, "P3 .github/workflows/foundation-gate.yaml: job live may run on merge_group (its if is not false there)")
+    case("P3 a call of a gate workflow (no if) may run on pull_request", {LIST[3]: CALLER.replace("    if: ${{ github.event_name == 'workflow_dispatch' }}\n", "")}, "P3 %s: job gate may run on " % LIST[3])
+    case("P3 a job that names the secret and calls no gate workflow needs environment gate", {LIST[3]: CALLER.replace("foundation-gate.yaml", "other.yaml")}, "P3 %s: job gate " % LIST[3])
     case("P3 an if that cannot be read is not false",
          {LIST[1]: STANDING.replace("if: github.event_name == 'workflow_dispatch'", "if: inputs.go == 'yes'")}, "P3 .github/workflows/foundation-gate-standing.yaml: job regions may run on ")
     no_gate = "P3 %s: job regions uses the access without environment gate" % LIST[1]

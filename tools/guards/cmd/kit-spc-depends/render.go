@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/openova-io/openova/tools/guards/internal/fluxvalues"
 )
 
 // env holds the tree under judgement, the tree the guard runs from (its own
@@ -21,8 +23,14 @@ type env struct {
 	imagePath        string
 	helmRepos        string
 	charts           map[string]string
-	renders          map[string][]string
+	renders          map[string]rendered
 	built            map[string]bool
+	configMaps       []obj // those of the kit being read, substituted
+}
+
+// rendered is what the guard keeps of one render of a chart.
+type rendered struct {
+	kinds, crds []string
 }
 
 // release is one HelmRelease of a kit as one value set substitutes it.
@@ -32,9 +40,17 @@ type release struct {
 	suspended                    bool
 	outside                      bool     // its chart is not a chart of this tree (outsideTree)
 	kinds                        []string // namespace/name of each SecretProviderClass it renders
+	crds                         []string // group/Kind of each CustomResourceDefinition it installs
 }
 
 func (r release) id() string { return r.namespace + "/" + r.name }
+
+// raw is an object a kit file holds that is not a HelmRelease: Flux applies it
+// with the kit itself, in the kit's one server-side dry-run.
+type raw struct {
+	file, group, kind, id string // id is namespace/name, or the name of a cluster object
+	defines               string // group/Kind, when the object is a CustomResourceDefinition
+}
 
 // setup checks the tools, builds image-path (the substitution of the kit) and
 // makes a private copy of Helm's repository list.
@@ -64,7 +80,7 @@ func (e *env) setup() error {
 	if err != nil {
 		return err
 	}
-	e.charts, e.renders, e.built = charts, map[string][]string{}, map[string]bool{}
+	e.charts, e.renders, e.built = charts, map[string]rendered{}, map[string]bool{}
 	return nil
 }
 
@@ -118,63 +134,114 @@ func (e *env) objects(yaml []byte) ([]obj, error) {
 	return out, sc.Err()
 }
 
-// readKit substitutes and renders every HelmRelease of the files a kit lists.
-// A kit entry that is not a file, a release whose chart is neither a chart of
-// this tree nor in outsideTree, a release defined twice and a chart that does
-// not render are errors: a verdict that misses them is not the kit's.
-func (e *env) readKit(kit string, vars []string) ([]release, error) {
+// readKit substitutes and renders every HelmRelease of the files a kit lists,
+// and reads every other object of those files (the raw objects). A kit entry
+// that is not a file, a release whose chart is neither a chart of this tree nor
+// in outsideTree, a release defined twice and a chart that does not render are
+// errors: a verdict that misses them is not the kit's.
+func (e *env) readKit(kit string, vars []string) ([]release, []raw, error) {
 	path := filepath.Join(e.root, kit)
 	b, err := e.cmd(nil, "", nil, "yq", "-o=json", "-I=0", ".resources", path)
 	if err != nil {
-		return nil, fmt.Errorf("the kit %s cannot be read: %v", kit, err)
+		return nil, nil, fmt.Errorf("the kit %s cannot be read: %v", kit, err)
 	}
 	var files []string
 	if err := json.Unmarshal(b, &files); err != nil || len(files) == 0 {
-		return nil, fmt.Errorf("%s lists no resource", kit)
+		return nil, nil, fmt.Errorf("%s lists no resource", kit)
 	}
 	var vargs []string
 	for _, v := range vars {
 		vargs = append(vargs, "-vars", v)
 	}
+	// The ConfigMaps of the kit first: a release may read its values from one
+	// (fluxvalues). A path that is not a file is refused by the loop below.
+	e.configMaps = nil
+	for _, f := range files {
+		full := filepath.Clean(filepath.Join(filepath.Dir(path), f))
+		b, err := os.ReadFile(full) // #nosec G304 -- a file of the kit
+		if err != nil || !bytes.Contains(b, []byte("kind: ConfigMap")) {
+			continue
+		}
+		cms, err := e.substituted(full, `select(.kind == "ConfigMap")`, vargs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %v", f, err)
+		}
+		e.configMaps = append(e.configMaps, cms...)
+	}
 	seen := map[string]string{}
 	var out []release
+	var raws []raw
 	for _, f := range files {
 		full := filepath.Clean(filepath.Join(filepath.Dir(path), f))
 		rel, err := filepath.Rel(e.root, full)
 		if err != nil || strings.HasPrefix(rel, "..") {
-			return nil, fmt.Errorf("%s: the entry %s is outside the tree", kit, f)
+			return nil, nil, fmt.Errorf("%s: the entry %s is outside the tree", kit, f)
 		}
 		if st, err := os.Stat(full); err != nil || !st.Mode().IsRegular() {
-			return nil, fmt.Errorf("%s: the entry %s is not a file (a folder or a remote is not read here)", kit, f)
+			return nil, nil, fmt.Errorf("%s: the entry %s is not a file (a folder or a remote is not read here)", kit, f)
 		}
-		text, err := e.cmd(nil, "", nil, "yq", `select(.kind == "HelmRelease") | ... comments=""`, full)
+		hrs, err := e.substituted(full, `select(.kind == "HelmRelease")`, vargs)
 		if err != nil {
-			return nil, fmt.Errorf("%s: %v", rel, err)
-		}
-		if len(bytes.TrimSpace(text)) == 0 {
-			continue
-		}
-		sub, err := e.cmd(text, "", nil, e.imagePath, append([]string{"subst"}, vargs...)...)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %v", rel, err)
-		}
-		hrs, err := e.objects(sub)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %v", rel, err)
+			return nil, nil, fmt.Errorf("%s: %v", rel, err)
 		}
 		for _, hr := range hrs {
 			r, err := e.release(rel, hr)
 			if err != nil {
-				return nil, err
+				return nil, nil, err
 			}
 			if other, dup := seen[r.id()]; dup {
-				return nil, fmt.Errorf("%s: the HelmRelease %s is also defined in %s", rel, r.id(), other)
+				return nil, nil, fmt.Errorf("%s: the HelmRelease %s is also defined in %s", rel, r.id(), other)
 			}
 			seen[r.id()] = rel
 			out = append(out, r)
 		}
+		others, err := e.substituted(full, `select(.kind != "HelmRelease")`, vargs)
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s: %v", rel, err)
+		}
+		for _, o := range others {
+			raws = append(raws, rawObject(rel, o))
+		}
 	}
-	return out, nil
+	return out, raws, nil
+}
+
+// substituted reads the documents of a kit file that a yq selection keeps, as
+// Flux's post-build step substitutes them.
+func (e *env) substituted(full, selection string, vargs []string) ([]obj, error) {
+	text, err := e.cmd(nil, "", nil, "yq", selection+` | ... comments=""`, full)
+	if err != nil {
+		return nil, err
+	}
+	if len(bytes.TrimSpace(text)) == 0 {
+		return nil, nil
+	}
+	sub, err := e.cmd(text, "", nil, e.imagePath, append([]string{"subst"}, vargs...)...)
+	if err != nil {
+		return nil, err
+	}
+	return e.objects(sub)
+}
+
+// rawObject reads the kind and the name of one raw object of a kit file.
+func rawObject(file string, o obj) raw {
+	r := raw{file: file, group: group(str(o["apiVersion"])), kind: str(o["kind"]), id: str(dig(o, "metadata", "name"))}
+	if ns := str(dig(o, "metadata", "namespace")); ns != "" {
+		r.id = ns + "/" + r.id
+	}
+	if d := crdOf(o); d != "" {
+		r.defines = d
+	}
+	return r
+}
+
+// crdOf is group/Kind of the kind a CustomResourceDefinition defines, or ""
+// when the object is not one.
+func crdOf(o obj) string {
+	if str(o["kind"]) != "CustomResourceDefinition" || group(str(o["apiVersion"])) != "apiextensions.k8s.io" {
+		return ""
+	}
+	return str(dig(o, "spec", "group")) + "/" + str(dig(o, "spec", "names", "kind"))
 }
 
 // release reads one substituted HelmRelease and, unless it is suspended,
@@ -210,18 +277,19 @@ func (e *env) release(file string, hr obj) (release, error) {
 		}
 		return r, fmt.Errorf("%s: the chart %q of %s is not a chart of this tree (platform/*/chart, products/*/chart, products/*/*/chart), and outsideTree in main.go does not name the release", file, r.chart, r.id())
 	}
-	kinds, err := e.render(file, r, hr, dir)
+	got, err := e.render(file, r, hr, dir)
 	if err != nil {
 		return r, err
 	}
-	r.kinds = kinds
+	r.kinds, r.crds = got.kinds, got.crds
 	return r, nil
 }
 
-// render renders the chart of one HelmRelease as Flux installs it and returns
-// the SecretProviderClass objects it holds. Two releases with one chart, name,
-// namespace, values and tests are rendered once.
-func (e *env) render(file string, r release, hr obj, dir string) ([]string, error) {
+// render renders the chart of one HelmRelease as Flux installs it, the chart's
+// crds/ folder included (Flux installs it by default), and returns the
+// SecretProviderClass objects and the CustomResourceDefinitions it holds. Two
+// releases with one chart, name, namespace, values and tests are rendered once.
+func (e *env) render(file string, r release, hr obj, dir string) (rendered, error) {
 	target := str(dig(hr, "spec", "targetNamespace"))
 	name := str(dig(hr, "spec", "releaseName"))
 	if name == "" {
@@ -233,64 +301,79 @@ func (e *env) render(file string, r release, hr obj, dir string) ([]string, erro
 	if target == "" {
 		target = r.namespace
 	}
-	values, err := json.Marshal(orEmpty(dig(hr, "spec", "values")))
+	merged, err := fluxvalues.Of(hr, e.configMaps, e.objects)
 	if err != nil {
-		return nil, err
+		return rendered{}, fmt.Errorf("%s: %s: %v", file, r.id(), err)
+	}
+	values, err := json.Marshal(merged)
+	if err != nil {
+		return rendered{}, err
 	}
 	test, err := json.Marshal(dig(hr, "spec", "test"))
 	if err != nil {
-		return nil, err
+		return rendered{}, err
 	}
-	key := strings.Join([]string{dir, name, target, string(values), string(test)}, "\x00")
-	if kinds, done := e.renders[key]; done {
-		return kinds, nil
+	// Flux installs the chart's crds/ folder unless spec.install.crds is Skip.
+	withCRDs := str(dig(hr, "spec", "install", "crds")) != "Skip"
+	key := strings.Join([]string{dir, name, target, string(values), string(test), fmt.Sprint(withCRDs)}, "\x00")
+	if got, done := e.renders[key]; done {
+		return got, nil
 	}
 	if !e.built[dir] {
 		if err := e.dependencies(dir); err != nil {
-			return nil, fmt.Errorf("%s: the dependencies of %s cannot be built: %v", file, r.chart, err)
+			return rendered{}, fmt.Errorf("%s: the dependencies of %s cannot be built: %v", file, r.chart, err)
 		}
 		e.built[dir] = true
 	}
 	vfile := filepath.Join(e.work, "values.json")
 	if err := os.WriteFile(vfile, values, 0o600); err != nil {
-		return nil, err
+		return rendered{}, err
 	}
 	// The flags of the kit render (scripts/check-freshprov-image-registry.sh
 	// render_chart, with its RENDER_CLUSTER: the Kubernetes of a Sovereign and the
 	// seven Gateway API kinds bp-cilium needs at v1, NET-310), and the API version
 	// of the kind: on a cluster where the driver runs, a template that asks for it
 	// renders the object.
-	text, err := e.cmd(nil, dir, nil, "helm", "template", name, ".", "--namespace", target, "-f", vfile,
+	args := []string{"template", name, ".", "--namespace", target, "-f", vfile,
 		"--api-versions", "postgresql.cnpg.io/v1", "--api-versions", "cilium.io/v2",
 		"--kube-version", "v1.35.10", "--api-versions", "gateway.networking.k8s.io/v1/GatewayClass,gateway.networking.k8s.io/v1/Gateway,gateway.networking.k8s.io/v1/HTTPRoute,gateway.networking.k8s.io/v1/GRPCRoute,gateway.networking.k8s.io/v1/TLSRoute,gateway.networking.k8s.io/v1/ReferenceGrant,gateway.networking.k8s.io/v1/BackendTLSPolicy",
-		"--api-versions", kindGroup+"/v1", "--skip-schema-validation")
+		"--api-versions", kindGroup + "/v1", "--skip-schema-validation"}
+	if withCRDs {
+		args = append(args, "--include-crds")
+	}
+	text, err := e.cmd(nil, dir, nil, "helm", args...)
 	if err != nil {
-		return nil, fmt.Errorf("%s: chart %s does not render for %s: %v", file, r.chart, r.id(), err)
+		return rendered{}, fmt.Errorf("%s: chart %s does not render for %s: %v", file, r.chart, r.id(), err)
 	}
 	objects, err := e.objects(text)
 	if err != nil {
-		return nil, fmt.Errorf("%s: the render of %s: %v", file, r.chart, err)
+		return rendered{}, fmt.Errorf("%s: the render of %s: %v", file, r.chart, err)
 	}
 	testsOn := dig(hr, "spec", "test", "enable") == true
 	filtered := testFiltered(hr)
-	var kinds []string
+	var got rendered
 	for _, o := range objects {
-		if str(o["kind"]) != kindName || group(str(o["apiVersion"])) != kindGroup {
-			continue
-		}
 		hook := str(dig(o, "metadata", "annotations", "helm.sh/hook"))
 		if hook != "" && testOnly(hook) && (!testsOn || filtered(str(dig(o, "metadata", "name")))) {
+			continue
+		}
+		if d := crdOf(o); d != "" {
+			got.crds = append(got.crds, d)
+			continue
+		}
+		if str(o["kind"]) != kindName || group(str(o["apiVersion"])) != kindGroup {
 			continue
 		}
 		ns := str(dig(o, "metadata", "namespace"))
 		if ns == "" {
 			ns = target
 		}
-		kinds = append(kinds, ns+"/"+str(dig(o, "metadata", "name")))
+		got.kinds = append(got.kinds, ns+"/"+str(dig(o, "metadata", "name")))
 	}
-	sort.Strings(kinds)
-	e.renders[key] = kinds
-	return kinds, nil
+	sort.Strings(got.kinds)
+	sort.Strings(got.crds)
+	e.renders[key] = got
+	return got, nil
 }
 
 var chartName = regexp.MustCompile(`(?m)^name:\s*(\S+)\s*$`)
@@ -416,13 +499,6 @@ func missingLibraries(dir string, chartYAML []byte) []string {
 	}
 	flush()
 	return out
-}
-
-func orEmpty(v any) any {
-	if v == nil {
-		return obj{}
-	}
-	return v
 }
 
 // testFiltered reports whether the release's spec.test.filters leave the test

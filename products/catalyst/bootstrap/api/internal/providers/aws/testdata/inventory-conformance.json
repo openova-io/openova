@@ -1,0 +1,81 @@
+{
+  "creds": {
+    "aws_access_key": "fixture-access",
+    "aws_secret_key": "fixture-not-a-secret"
+  },
+  "scope": {
+    "cloudRegion": "us-east-1",
+    "namePrefix": "catalyst-t01-omani-works-0a1b2c3d",
+    "networkIds": ["vpc-fixture-a", "vpc-fixture-b"]
+  },
+  "answers": [
+    {
+      "request": "GET /?Action=DescribeInstances&Filter.1.Name=instance-state-name&Filter.1.Value.1=pending&Filter.1.Value.2=running&Filter.1.Value.3=shutting-down&Filter.1.Value.4=stopping&Filter.1.Value.5=stopped&Filter.2.Name=vpc-id&Filter.2.Value.1=vpc-fixture-a&MaxResults=1000&Version=2016-11-15",
+      "status": 200,
+      "body": "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<DescribeInstancesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><requestId>fixture-request-1</requestId><reservationSet><item><reservationId>r-fixture-1</reservationId><instancesSet><item><instanceId>i-0a</instanceId><imageId>ami-fixture-1</imageId><instanceState><code>16</code><name>running</name></instanceState><privateIpAddress>10.0.0.11</privateIpAddress><ipAddress>203.0.113.11</ipAddress><instanceType>m6i.xlarge</instanceType><vpcId>vpc-fixture-a</vpcId><networkInterfaceSet><item><macAddress>02:00:00:00:00:0a</macAddress><privateIpAddressesSet><item><privateIpAddress>10.0.0.11</privateIpAddress></item><item><privateIpAddress>10.0.0.12</privateIpAddress></item></privateIpAddressesSet></item></networkInterfaceSet><tagSet><item><key>Name</key><value>catalyst-t01-omani-works-0a1b2c3d-us-east-1-cp</value></item><item><key>catalyst.openova.io/role</key><value>control-plane</value></item></tagSet><cpuOptions><coreCount>2</coreCount><threadsPerCore>2</threadsPerCore></cpuOptions></item><item><instanceId>i-0d</instanceId><imageId>ami-fixture-1</imageId><instanceState><code>16</code><name>running</name></instanceState><privateIpAddress>10.0.0.91</privateIpAddress><instanceType>m6i.xlarge</instanceType><vpcId>vpc-fixture-a</vpcId><tagSet><item><key>Name</key><value>catalyst-t01-omani-works-0a1b2c3d0-us-east-1-cp</value></item></tagSet><cpuOptions><coreCount>2</coreCount><threadsPerCore>2</threadsPerCore></cpuOptions></item><item><instanceId>i-0e</instanceId><imageId>ami-fixture-1</imageId><instanceState><code>16</code><name>running</name></instanceState><instanceType>t3.large</instanceType><vpcId>vpc-fixture-a</vpcId></item></instancesSet></item></reservationSet><nextToken>page-2</nextToken></DescribeInstancesResponse>"
+    },
+    {
+      "request": "GET /?Action=DescribeInstances&Filter.1.Name=instance-state-name&Filter.1.Value.1=pending&Filter.1.Value.2=running&Filter.1.Value.3=shutting-down&Filter.1.Value.4=stopping&Filter.1.Value.5=stopped&Filter.2.Name=vpc-id&Filter.2.Value.1=vpc-fixture-a&MaxResults=1000&NextToken=page-2&Version=2016-11-15",
+      "status": 200,
+      "body": "<DescribeInstancesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><requestId>fixture-request-2</requestId><reservationSet><item><reservationId>r-fixture-2</reservationId><instancesSet><item><instanceId>i-0b</instanceId><imageId>ami-fixture-2</imageId><instanceState><code>80</code><name>stopped</name></instanceState><privateIpAddress>10.0.1.21</privateIpAddress><instanceType>m6i.large</instanceType><vpcId>vpc-fixture-a</vpcId><networkInterfaceSet><item><macAddress>02:00:00:00:00:0b</macAddress><privateIpAddressesSet><item><privateIpAddress>10.0.1.21</privateIpAddress></item></privateIpAddressesSet></item></networkInterfaceSet><tagSet><item><key>Name</key><value>catalyst-t01-omani-works-0a1b2c3d-us-east-1</value></item></tagSet><cpuOptions><coreCount>1</coreCount><threadsPerCore>2</threadsPerCore></cpuOptions></item></instancesSet></item></reservationSet></DescribeInstancesResponse>"
+    },
+    {
+      "request": "GET /?Action=DescribeInstances&Filter.1.Name=instance-state-name&Filter.1.Value.1=pending&Filter.1.Value.2=running&Filter.1.Value.3=shutting-down&Filter.1.Value.4=stopping&Filter.1.Value.5=stopped&Filter.2.Name=vpc-id&Filter.2.Value.1=vpc-fixture-b&MaxResults=1000&Version=2016-11-15",
+      "status": 200,
+      "body": "<DescribeInstancesResponse xmlns=\"http://ec2.amazonaws.com/doc/2016-11-15/\"><requestId>fixture-request-3</requestId><reservationSet><item><reservationId>r-fixture-3</reservationId><instancesSet><item><instanceId>i-0c</instanceId><instanceState><code>0</code><name>pending</name></instanceState><privateIpAddress>10.1.0.31</privateIpAddress><instanceType>m6i.large</instanceType><vpcId>vpc-fixture-b</vpcId><networkInterfaceSet><item><macAddress>02:00:00:00:00:0c</macAddress></item></networkInterfaceSet><tagSet><item><key>Name</key><value>catalyst-t01-omani-works-0a1b2c3d-us-east-1</value></item></tagSet></item></instancesSet></item></reservationSet></DescribeInstancesResponse>"
+    }
+  ],
+  "want": [
+    {
+      "id": "i-0b",
+      "name": "catalyst-t01-omani-works-0a1b2c3d-us-east-1",
+      "region": "us-east-1",
+      "network": "vpc-fixture-a",
+      "status": "stopped",
+      "flavor": "m6i.large",
+      "vcpu": 2,
+      "memoryMiB": 0,
+      "imageID": "ami-fixture-2",
+      "privateIPs": ["10.0.1.21"],
+      "publicIPs": [],
+      "macs": ["02:00:00:00:00:0b"],
+      "instanceUUID": "",
+      "tags": {"Name": "catalyst-t01-omani-works-0a1b2c3d-us-east-1"},
+      "notKnown": ["instanceUUID", "memoryMiB"]
+    },
+    {
+      "id": "i-0c",
+      "name": "catalyst-t01-omani-works-0a1b2c3d-us-east-1",
+      "region": "us-east-1",
+      "network": "vpc-fixture-b",
+      "status": "other",
+      "flavor": "m6i.large",
+      "vcpu": 0,
+      "memoryMiB": 0,
+      "imageID": "",
+      "privateIPs": ["10.1.0.31"],
+      "publicIPs": [],
+      "macs": ["02:00:00:00:00:0c"],
+      "instanceUUID": "",
+      "tags": {"Name": "catalyst-t01-omani-works-0a1b2c3d-us-east-1"},
+      "notKnown": ["imageID", "instanceUUID", "memoryMiB", "vcpu"]
+    },
+    {
+      "id": "i-0a",
+      "name": "catalyst-t01-omani-works-0a1b2c3d-us-east-1-cp",
+      "region": "us-east-1",
+      "network": "vpc-fixture-a",
+      "status": "running",
+      "flavor": "m6i.xlarge",
+      "vcpu": 4,
+      "memoryMiB": 0,
+      "imageID": "ami-fixture-1",
+      "privateIPs": ["10.0.0.11", "10.0.0.12"],
+      "publicIPs": ["203.0.113.11"],
+      "macs": ["02:00:00:00:00:0a"],
+      "instanceUUID": "",
+      "tags": {"Name": "catalyst-t01-omani-works-0a1b2c3d-us-east-1-cp", "catalyst.openova.io/role": "control-plane"},
+      "notKnown": ["instanceUUID", "memoryMiB"]
+    }
+  ]
+}

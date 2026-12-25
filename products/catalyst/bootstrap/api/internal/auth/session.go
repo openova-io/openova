@@ -108,6 +108,11 @@ type Claims struct {
 	// mapper at token-mint time. Empty when no tier role is assigned.
 	Tier string `json:"tier,omitempty"`
 
+	// SovereignTier is the Sovereign-wide authority of a person who signed
+	// in on an Organization's console host, where Tier is org-admin for
+	// everybody: "admin" for a member of /sovereign-admins, else empty.
+	SovereignTier string `json:"sovereign_tier,omitempty"`
+
 	// Scopes carries label-based scope tags per the Manara model
 	// (docs/EPICS-1-6-unified-design.md §6.3). Each entry is a
 	// `key=value` label expression (e.g. "application=wordpress",
@@ -226,7 +231,7 @@ type Config struct {
 	Realm string
 	// ClientID is the OIDC client ID (e.g. "catalyst-zero-ui").
 	ClientID string
-	// RedirectURI is the callback URL (e.g. https://console.openova.io/sovereign/auth/callback).
+	// RedirectURI is the callback URL (e.g. https://console.<fqdn>/sovereign/auth/callback).
 	RedirectURI string
 	// CookieSecret is used to HMAC-sign the session cookie value
 	// so a tampered cookie is rejected before any JWKS validation.

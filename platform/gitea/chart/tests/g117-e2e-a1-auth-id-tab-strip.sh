@@ -38,7 +38,7 @@ SAMPLE_LIST="$(printf 'ID\t|Name\t\t|Type\t|Enabled\n1\t|openova-sso\t|OAuth2\t|
 AUTH_ID="$(printf '%s\n' "$SAMPLE_LIST" \
   | awk -F '|' -v name="openova-sso" \
     '$2 ~ name && $3 ~ /OAuth2/ {gsub(/[[:space:]]+/,"",$1); print $1}' \
-  | head -n1)"
+  | sed -n 1p)"
 
 if [ "$AUTH_ID" != "1" ]; then
   echo "FAIL: awk extraction produced AUTH_ID='${AUTH_ID}' (expected bare '1' without whitespace)"

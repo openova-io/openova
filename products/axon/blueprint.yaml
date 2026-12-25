@@ -6,11 +6,40 @@ kind: Blueprint
 metadata:
   name: bp-axon
 spec:
-  version: 0.1.25
+  version: 0.1.28
   card:
     title: Axon
-    summary: The simulation back end of the model plane — serves the model contract through the agent kit of a subscription login until the Sovereign's own models run.
-    description: "One Axon per Sovereign, in its primary region, serves the model contract on port 3000 to the model gateway's meter only, and its admin routes on port 3001 to catalyst-api only. Its credential is a file mounted from OpenBao and refreshed by Axon alone; the chart renders no Secret object."
+    summary: The simulation back end of the model plane — serves the model contract through subscription sign-ins or keys of the provider's API until the Sovereign's own models run.
+    description: |
+      Axon is installed once on a Sovereign, with the platform's ring ai. An application that depends on it
+      installs nothing more: it names bp-axon under depends, and calls the model gateway with its own key.
+
+      What a dependent gets:
+      - POST /v1/chat/completions and GET /v1/models, in OpenAI's form, at
+        http://model-gateway.model-gateway.svc.cluster.local:8080/v1. Axon's own address answers the
+        gateway's meter only.
+      - The models agent-fast (short, quick answers) and agent-default (reasoning, longer work, tools).
+      - Streaming, tool calls, JSON by a schema, images, PDF and text files, reasoning, web search with
+        its sources, and the provider's prompt cache on every turn of a conversation that is long enough
+        for it (from 1,024 tokens, with agent-fast from 4,096).
+
+      What is not offered:
+      - logprobs, repeatable answers by seed, penalties, logit_bias, speech, images as output, embeddings
+        and moderation. Axon refuses such a field, or names it in the header x-openova-ignored.
+      - Axon's other routes (responses, conversations, files, completions): the gateway passes on none of
+        them.
+      - Paying users. Axon is for lab use, whatever login is stored; for paying users the gateway gets
+        another back end, and the application does not change.
+
+      How much it carries: 8 answers at the same time, for all applications of the Sovereign together. 16 more
+      requests wait, each up to 30 seconds. After that a request gets 429 with Retry-After: wait that long
+      and a growing, random pause. When every login has used up its quota, that can be hours or days:
+      treat it like the 503 below. One call, a stream too, is cut after 300 seconds: ask for long work in
+      parts.
+
+      While no login is stored, every chat request gets 503 with the code simulation_credential_invalid.
+      An application then treats its model functions as off and goes on working. A sovereign-admin
+      stores the login.
     license: MIT
     tags: [ai, model-plane, simulation]
     docs: https://github.com/openova-io/openova/tree/main/products/axon
@@ -25,9 +54,6 @@ spec:
     default: single-region
   manifests:
     chart: bp-axon
-  observability:
-    metrics: none
-    logs: stdout
   topology:
     supported:
       - singleton

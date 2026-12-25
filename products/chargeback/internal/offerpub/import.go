@@ -48,12 +48,19 @@ type Committed struct {
 	Body    []byte
 }
 
+// Published reports whether an engine published this offer. Version 0 is the
+// document catalyst-api commits to a Sovereign that has none yet
+// (core/controllers/pkg/offer, Default): it says that no engine has published
+// here, so there is nothing to import and nothing to wait for, and the first
+// publication is version 1.
+func (c Committed) Published() bool { return c.Version >= 1 }
+
 // CommittedFrom reads the committed offer from the ConfigMap's annotations and
-// data; false when it holds none (no or no positive version, no hash, no
-// document).
+// data; false when it holds none (no version or a negative one, no hash, no
+// document). Version 0 is read like any other: see Published.
 func CommittedFrom(annotations, data map[string]string) (Committed, bool) {
 	v, err := strconv.ParseInt(strings.TrimSpace(annotations[VersionAnnotation]), 10, 64)
-	if err != nil || v <= 0 {
+	if err != nil || v < 0 {
 		return Committed{}, false
 	}
 	h := strings.TrimSpace(annotations[HashAnnotation])

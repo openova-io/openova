@@ -16,6 +16,16 @@
 # needed). The Pod then becomes Ready and reports the credential state absent
 # until the real document replaces the placeholder.
 #
+# One login by default. For a pool of several, over which the chart spreads the
+# requests, add to the values below, in the slot of that Sovereign alone:
+#   axon:
+#     logins: [e1, e2]
+# The chart then mounts model-credential/e2 beside e1 and asks for its
+# placeholder itself, by a birth Job of its own made from the one entry of
+# generatedSecrets (secrets-lib gives one entry one path). Each login is another
+# account and its document is stored at its own path; Axon reads the documents
+# when it starts.
+#
 # dependsOn: bp-openbao (the mounted/ mount, the roles workload and
 # axon-credential), bp-secrets-store-csi (the CSI driver of the mount) and
 # bp-cilium (the CiliumNetworkPolicy and the global Service), each pinned to
@@ -45,7 +55,7 @@ spec:
   chart:
     spec:
       chart: bp-axon
-      version: 0.1.25
+      version: 0.1.28
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -63,6 +73,8 @@ spec:
     remediation:
       retries: 3
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     secondary: ${SECONDARY_HR_SUSPEND:=false}
     generatedSecrets:
       model-credential:
