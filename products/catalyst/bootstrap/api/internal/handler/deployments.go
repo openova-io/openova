@@ -2059,7 +2059,7 @@ func (h *Handler) mintHandoverLink(r *http.Request, dep *Deployment) (link hando
 	ready := dep.Result != nil && dep.Result.HandoverFiredAt != nil && dep.Status == "ready"
 	fqdn, owner := dep.Request.SovereignFQDN, dep.OwnerEmail
 	dep.mu.Unlock()
-	if !ready || h.handoverSigner == nil || !handoverlink.Entitled(auth.ClaimsFromContext(r.Context()), owner, isChroot()) {
+	if !ready || h.handoverSigner == nil || !handoverlink.Entitled(auth.ClaimsFromContext(r.Context()), owner, fqdn, os.Getenv("SOVEREIGN_FQDN")) {
 		return link, false
 	}
 	link, err := handoverlink.Mint(h.handoverSigner, fqdn, dep.ID, owner)

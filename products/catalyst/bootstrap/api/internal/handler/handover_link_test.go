@@ -179,28 +179,35 @@ func TestHandoverLink_RecordReadMintsPerRead(t *testing.T) {
 
 // TestHandoverLink_OnlyForTheOwner holds the rule that the right to read a
 // record is not the right to its link: each reader here gets the record, and
-// only the owner, on the parent, gets a link with it.
+// only the owner, on the parent, gets a link with it. A parent may be a
+// Sovereign itself; what gives no link is a Sovereign's record of itself.
 func TestHandoverLink_OnlyForTheOwner(t *testing.T) {
+	const plain, parentSovereign, itself = "", "parent.example.test", handoverLinkFQDN
 	owner := &auth.Claims{Email: "Owner@Example.test"}
 	member := &auth.Claims{Email: "member@example.test"}
 	admin := &auth.Claims{Email: "admin@example.test", Tier: "owner"}
 	for _, c := range []struct {
 		name        string
-		onSovereign bool
+		ownFQDN     string
 		recordOwner string
 		reader      *auth.Claims
 		want        bool
 	}{
-		{"parent, the owner", false, handoverLinkOwner, owner, true},
-		{"parent, no session", false, handoverLinkOwner, nil, false},
-		{"parent, record without an owner, admin", false, "", admin, false},
-		{"Sovereign, record without an owner, member", true, "", member, false},
-		{"Sovereign, record without an owner, no address", true, "", &auth.Claims{}, false},
-		{"Sovereign, owned record, admin", true, handoverLinkOwner, admin, false},
-		{"Sovereign, the owner", true, handoverLinkOwner, owner, false},
+		{"parent, the owner", plain, handoverLinkOwner, owner, true},
+		{"parent, no session", plain, handoverLinkOwner, nil, false},
+		{"parent, record without an owner, admin", plain, "", admin, false},
+		{"parent that is a Sovereign, the owner", parentSovereign, handoverLinkOwner, owner, true},
+		{"parent that is a Sovereign, owned record, admin", parentSovereign, handoverLinkOwner, admin, false},
+		{"parent that is a Sovereign, record without an owner, admin", parentSovereign, "", admin, false},
+		{"parent that is a Sovereign, record without an owner, member", parentSovereign, "", member, false},
+		{"Sovereign, record without an owner, member", itself, "", member, false},
+		{"Sovereign, record without an owner, no address", itself, "", &auth.Claims{}, false},
+		{"Sovereign, owned record, admin", itself, handoverLinkOwner, admin, false},
+		{"Sovereign, the owner", itself, handoverLinkOwner, owner, false},
+		{"Sovereign, name in capitals, the owner", strings.ToUpper(itself), handoverLinkOwner, owner, false},
 	} {
 		t.Run(c.name, func(t *testing.T) {
-			t.Setenv("SOVEREIGN_FQDN", map[bool]string{true: handoverLinkFQDN}[c.onSovereign])
+			t.Setenv("SOVEREIGN_FQDN", c.ownFQDN)
 			h := NewWithPDM(silentLogger(), &fakePDM{})
 			h.SetHandoverSigner(loadTestSigner(t))
 			dep, _ := oldHandedOverDeployment(t, h)

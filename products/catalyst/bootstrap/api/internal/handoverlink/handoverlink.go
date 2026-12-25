@@ -31,11 +31,17 @@ type Link struct {
 // Entitled says whether the signed-in reader of a record may hold its link.
 // The link signs its holder in as the owner, so only the owner may: the right
 // to read the record, by a tier or because it names no owner, is not enough.
-// A Sovereign gives none, because its owner is signed in there already.
-func Entitled(reader *auth.Claims, owner string, onSovereign bool) bool {
-	owner = strings.TrimSpace(owner)
-	return !onSovereign && reader != nil && owner != "" &&
-		strings.EqualFold(strings.TrimSpace(reader.Email), owner)
+//
+// fqdn is the Sovereign of the record and ownFQDN the one this installation is,
+// empty when it is none. A Sovereign gives no link to itself, because its owner
+// is signed in there already; for the Sovereigns it is the parent of, the owner
+// rule holds as on every parent.
+func Entitled(reader *auth.Claims, owner, fqdn, ownFQDN string) bool {
+	owner, ownFQDN = strings.TrimSpace(owner), strings.TrimSpace(ownFQDN)
+	if ownFQDN != "" && strings.EqualFold(strings.TrimSpace(fqdn), ownFQDN) {
+		return false
+	}
+	return reader != nil && owner != "" && strings.EqualFold(strings.TrimSpace(reader.Email), owner)
 }
 
 // Mint signs a link for the owner of the deployment.
