@@ -652,3 +652,36 @@ run "a_pool_of_a_region_without_a_control_plane_takes_no_route" {
     error_message = "A pool of a region without a control plane is bounded by a route table no cloud controller writes."
   }
 }
+
+# Every node of a pool raises the kernel's three file-watch limits before k3s starts:
+# the default of 128 inotify instances per user is too few for a full node, and
+# a pod that watches a file then ends with "too many open files". The file
+# stands in /etc/sysctl.d, so the limits hold after a stop and start as well.
+run "a_pool_node_raises_the_file_watch_limits_before_k3s" {
+  command = plan
+
+  variables {
+    replicas = 1
+  }
+
+  assert {
+    condition = length(aws_instance.node[*].user_data) > 0 && alltrue([for u in aws_instance.node[*].user_data :
+      try(tomap({
+        for l in compact(split("\n", one([for f in yamldecode(u).write_files : f.content if f.path == "/etc/sysctl.d/99-inotify.conf"]))) :
+        trimspace(split("=", l)[0]) => trimspace(split("=", l)[1])
+        }), tomap({})) == tomap({
+        "fs.inotify.max_user_instances" = "8192"
+        "fs.inotify.max_user_watches"   = "1048576"
+        "fs.inotify.max_queued_events"  = "16384"
+      })
+    ])
+    error_message = "A node of the pool does not write the three file-watch limits below /etc/sysctl.d."
+  }
+
+  assert {
+    condition = alltrue([for u in aws_instance.node[*].user_data :
+      try(index(yamldecode(u).runcmd, "sysctl --system") < index(yamldecode(u).runcmd, "systemctl enable --now k3s-agent.service"), false)
+    ])
+    error_message = "A node of the pool does not make the file-watch limits live before the k3s agent starts."
+  }
+}
