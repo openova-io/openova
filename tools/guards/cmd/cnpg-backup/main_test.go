@@ -69,14 +69,20 @@ func tree(t *testing.T, change map[string]string) string {
 	root := t.TempDir()
 	for name, text := range files {
 		p := filepath.Join(root, name)
-		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(p), 0o750); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(p, []byte(text), 0o644); err != nil {
+		if err := os.WriteFile(p, []byte(text), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
 	return root
+}
+
+// second is one more release of the chart in the same slot, without the bucket.
+func second(name, enabled string) string {
+	return "\n---\napiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata:\n  name: " + name +
+		"\nspec:\n  chart:\n    spec:\n      chart: bp-x\n  values:\n    enabled: " + enabled + "\n"
 }
 
 func TestRules(t *testing.T) {
@@ -103,6 +109,13 @@ func TestRules(t *testing.T) {
 		{name: "a second Cluster in one file without a section", change: map[string]string{c: cluster + "---\napiVersion: postgresql.cnpg.io/v1\nkind: Cluster\nspec:\n  instances: 1\n"},
 			want: []string{"without a backup section"}},
 		{name: "an exempt template", change: map[string]string{c: "apiVersion: postgresql.cnpg.io/v1\nkind: Cluster\n"}, exempt: map[string]string{c: "why"}},
+		{name: "an exempt template covers one Cluster", change: map[string]string{c: "apiVersion: postgresql.cnpg.io/v1\nkind: Cluster\n---\napiVersion: postgresql.cnpg.io/v1\nkind: Cluster\n"}, exempt: map[string]string{c: "why"},
+			want: []string{"without a ScheduledBackup", "without a backup section"}},
+		{name: "a named release that installs no Cluster", change: map[string]string{k: slot + second("bp-postgres-shared-retire", "false")}},
+		{name: "a named release that is switched on", change: map[string]string{k: slot + second("bp-postgres-shared-retire", "true")},
+			want: []string{"no backup.region", "backup.objectStore.bucket", "backup.objectStore.endpoint"}},
+		{name: "another release that is switched off", change: map[string]string{k: slot + second("bp-other", "false")},
+			want: []string{"no backup.region", "backup.objectStore.bucket", "backup.objectStore.endpoint"}},
 		{name: "an exempt entry nothing needs", exempt: map[string]string{"platform/x/chart/templates/gone.yaml": "why"},
 			want: []string{"stands in exempt without need"}},
 		{name: "a slot without the bucket", change: map[string]string{k: strings.Replace(slot, "postgres.backup.objectStore.bucket", "postgres.other", 1)},

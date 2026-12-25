@@ -83,7 +83,7 @@ func TestNoRevokeWhileAReaderLags(t *testing.T) {
 	f.peer.frozen = true
 	_, err := run(context.Background(), f.cfg, f.d)
 	if !errors.Is(err, ops.ErrTransient) || !strings.Contains(err.Error(), "credential-revoke: propagate: ") ||
-		!strings.Contains(err.Error(), "the bootstrap key stays valid and nothing is revoked: after 10m0s, 7 of 16 consumers") ||
+		!strings.Contains(err.Error(), "the bootstrap key stays valid and nothing is revoked: after 10m0s, 11 of 30 consumers") ||
 		!strings.Contains(err.Error(), "region r2: Secret kube-system/routes and the workloads that read it (holds another key)") {
 		t.Fatalf("run: %v", err)
 	}

@@ -35,9 +35,17 @@ import (
 	"strings"
 )
 
-// exempt names a template whose Cluster may stand without a backup section, with
-// the reason. Empty: every Cluster of the repository has one.
-var exempt = map[string]string{}
+// exempt names a template in which ONE Cluster may stand without a backup
+// section, with the reason. A second one in the same file is a finding.
+var exempt = map[string]string{
+	"products/catalyst/chart/templates/qa-fixtures/cnpg-clusters-qa.yaml": "the replica half of the test pair: test data, rendered only with qaFixtures.enabled; the primary half beside it is backed up",
+}
+
+// noInstance names a kit release of such a chart that installs no Cluster, with
+// the reason. The release must say `enabled: false` itself, not by a variable.
+var noInstance = map[string]string{
+	"bp-postgres-shared-retire": "runs the retire gate of the owner logins only",
+}
 
 // noKit names a chart with a Cluster that no kit release installs.
 var noKit = map[string]string{
@@ -58,7 +66,10 @@ var (
 	target    = regexp.MustCompile(`(?m)^\s*destinationPath:\s*\S`)
 	chartName = regexp.MustCompile(`(?m)^name:\s*["']?([A-Za-z0-9-]+)`)
 	kitChart  = regexp.MustCompile(`(?m)^      chart:\s*["']?([A-Za-z0-9-]+)["']?\s*$`)
-	backupKey = regexp.MustCompile(`(?m)^( *)backup:\s*$`)
+	// The name of the release and its literal switch at the top level of values.
+	releaseName = regexp.MustCompile(`(?m)^metadata:\n  name:\s*([a-z0-9-]+)`)
+	switchedOff = regexp.MustCompile(`(?m)^    enabled:\s*false\s*$`)
+	backupKey   = regexp.MustCompile(`(?m)^( *)backup:\s*$`)
 )
 
 // isKind says that one document is a CloudNativePG object of the kind.
@@ -153,7 +164,7 @@ func readCharts(root string) ([]chart, error) {
 }
 
 func readChart(root, dir string) (chart, error) {
-	raw, err := os.ReadFile(filepath.Join(dir, "Chart.yaml"))
+	raw, err := os.ReadFile(filepath.Join(dir, "Chart.yaml")) // #nosec G304 -- a file of the tree
 	if err != nil {
 		return chart{}, err
 	}
@@ -173,7 +184,7 @@ func readChart(root, dir string) (chart, error) {
 		if d.IsDir() || (ext != ".yaml" && ext != ".yml" && ext != ".tpl") {
 			return nil
 		}
-		b, err := os.ReadFile(p)
+		b, err := os.ReadFile(p) // #nosec G304 -- a file of the tree
 		if err != nil {
 			return err
 		}
@@ -207,11 +218,11 @@ func judgeCharts(charts []chart, exempt map[string]string) (findings []string, w
 				}
 				clusters++
 				with[c.name] = true
-				if exempt[f.path] != "" {
-					used[f.path] = true
-					continue
-				}
 				if text := c.reach(doc); !section.MatchString(text) || !target.MatchString(text) {
+					if exempt[f.path] != "" && !used[f.path] {
+						used[f.path] = true
+						continue
+					}
 					findings = append(findings, f.path+": a CloudNativePG Cluster without a backup section: include the chart's cnpgBackupSpec in its spec (barmanObjectStore with a destinationPath of its own), or name the template in exempt with the reason")
 				}
 				scheduled := hasKind(c.reach(f.body), "ScheduledBackup")
@@ -279,13 +290,16 @@ func run(root string, exempt, noKit map[string]string) (findings []string, summa
 	}
 	installed, releases := map[string]bool{}, 0
 	for _, p := range slots {
-		b, err := os.ReadFile(p)
+		b, err := os.ReadFile(p) // #nosec G304 -- a file of the tree
 		if err != nil {
 			return nil, "", err
 		}
 		for _, doc := range separator.Split(lineNote.ReplaceAllString(string(b), ""), -1) {
 			m := kitChart.FindStringSubmatch(doc)
 			if m == nil || !with[m[1]] {
+				continue
+			}
+			if name := releaseName.FindStringSubmatch(doc); name != nil && noInstance[name[1]] != "" && switchedOff.MatchString(doc) {
 				continue
 			}
 			installed[m[1]] = true
@@ -305,7 +319,7 @@ func run(root string, exempt, noKit map[string]string) (findings []string, summa
 	}
 	for path := range exempt {
 		if !used[path] {
-			findings = append(findings, path+": stands in exempt without need: it holds no Cluster")
+			findings = append(findings, path+": stands in exempt without need: it holds no Cluster without a backup section")
 		}
 	}
 	sort.Strings(findings)
