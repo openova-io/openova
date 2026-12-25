@@ -133,6 +133,7 @@ is "liveness GET /healthz and readiness GET /health on the admin port" "$(yq "$c
 is "no value reaches the Pod from a Secret" "$(yq "[$c.env[] | select(.valueFrom != null)] | length" "$TMP/dep.yaml") $(yq "$c.envFrom | length" "$TMP/dep.yaml")" "0 0"
 is "AXON_MODEL_MAP is axon.modelMap as JSON" "$(env AXON_MODEL_MAP)" '{"sim-default":"claude-sonnet-4-6","sim-fast":"claude-haiku-4-5-20251001"}'
 is "the pool and the cache at the defaults" "$(env AXON_CREDENTIAL_LOGINS) $(env AXON_POOL_STRATEGY) $(env AXON_POOL_CAP_FIVE_HOUR) $(env AXON_POOL_CAP_WEEK) $(env AXON_CACHE_TTL)" "e1 least-utilized 95 98 5m"
+is "no stand-in unless it is asked for" "$(env AXON_STAND_IN)" "false"
 is "the request bodies held at once fit the parent's 512Mi" "$(env AXON_MAX_BUFFER_MB)" "128"
 # The words of the policy secret-not-in-env (platform/kyverno-policies).
 if yq "$c.env[].name" "$TMP/dep.yaml" | grep -i -E 'PASSWORD|TOKEN|KEY|SECRET'; then fail "a variable above has a secret-shaped name with a plain value"; else pass "no variable has a secret-shaped name"; fi
@@ -141,13 +142,13 @@ echo "[bp-axon] R5: the memory limit"
 # 512 + 223 x 8 + 200 x 2 = 2696.
 is "at the defaults" "$(yq "$c.resources.limits.memory" "$TMP/dep.yaml")" "2696Mi"
 cat > "$TMP/values-small.yaml" <<EOF
-axon: {maxActive: 1, warmMax: 0, warmIdleMs: 3600000, rssActiveMi: 223.1, cacheTtl: 1h, pool: {strategy: fill-first, capFiveHour: 80.5}}
+axon: {standIn: true, maxActive: 1, warmMax: 0, warmIdleMs: 3600000, rssActiveMi: 223.1, cacheTtl: 1h, pool: {strategy: fill-first, capFiveHour: 80.5}}
 EOF
 render -f "$TMP/values-small.yaml" --show-only templates/deployment.yaml > "$TMP/dep-small.yaml"
 # 512 + 223.1 = 735.1, rounded up.
 is "with one active run and no warm child" "$(yq "$c.resources.limits.memory" "$TMP/dep-small.yaml")" "736Mi"
 small() { N="$1" yq "$c.env[] | select(.name == strenv(N)) | .value" "$TMP/dep-small.yaml"; }
-is "the settings follow the values, a large number in digits" "$(small AXON_MAX_ACTIVE) $(small AXON_WARM_MAX) $(small AXON_WARM_IDLE_MS) $(small AXON_CACHE_TTL) $(small AXON_POOL_STRATEGY) $(small AXON_POOL_CAP_FIVE_HOUR) $(small AXON_POOL_CAP_WEEK)" "1 0 3600000 1h fill-first 80.5 98"
+is "the settings follow the values, a large number in digits" "$(small AXON_STAND_IN) $(small AXON_MAX_ACTIVE) $(small AXON_WARM_MAX) $(small AXON_WARM_IDLE_MS) $(small AXON_CACHE_TTL) $(small AXON_POOL_STRATEGY) $(small AXON_POOL_CAP_FIVE_HOUR) $(small AXON_POOL_CAP_WEEK)" "true 1 0 3600000 1h fill-first 80.5 98"
 
 echo "[bp-axon] R6: the SecretProviderClass"
 doc "$P" SecretProviderClass > "$TMP/spc.yaml"
@@ -197,6 +198,7 @@ refuses "imagePullSecrets must name at least one pull secret" --set imagePullSec
 refuses "imagePullSecrets must name at least one pull secret" --set-json 'imagePullSecrets=[]'
 refuses "imagePullSecrets: every entry must be {name: <pull secret>}" --set-json 'imagePullSecrets=[{"name":""}]'
 refuses "imagePullSecrets: every entry must be {name: <pull secret>}" --set-json 'imagePullSecrets=["ghcr-pull"]'
+refuses "axon.standIn must be true or false" --set-string axon.standIn=true
 refuses "axon.maxActive must be a positive whole number" --set axon.maxActive=0
 refuses "axon.maxActive must be a positive whole number" --set axon.maxActive=1.5
 refuses "axon.warmMax must be a whole number, 0 or more" --set axon.warmMax=-1

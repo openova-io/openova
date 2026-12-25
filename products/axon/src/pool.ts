@@ -437,6 +437,11 @@ export class Pool implements Logins {
     if (!this.slots.some(valid)) throw new HttpError(503, "simulation_credential_invalid", "no login of the pool has a valid credential");
   }
 
+  /** No login has a document. One that was refused or has run out is there. */
+  empty(): boolean {
+    return this.slots.every((s) => this.stateOf(s).state === "absent");
+  }
+
   /** Seconds until the first login that rests can take a run again; undefined when none does. */
   private retryAfter(model: string | undefined): number | undefined {
     const now = this.o.now();
