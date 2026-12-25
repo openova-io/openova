@@ -37,7 +37,8 @@ var credentialFields = map[string]string{
 // reason: the record's JSON holds none of their values and they come back
 // unset.
 var readEachRun = map[string]string{
-	"OwnDoc": "the one read of the parent's own variables document of a create or a run (SOV-810): every run reads it again, so the record holds none of it",
+	"OwnDoc":   "the one read of the parent's own variables document of a create or a run (SOV-810): every run reads it again, so the record holds none of it",
+	"Recorded": "the regions and the directory that every wipe reads from the record's own regions for the provider group it destroys, so the record holds no second copy",
 }
 
 // notSetByRequest names the fields that request() cannot set, each with its
@@ -45,6 +46,7 @@ var readEachRun = map[string]string{
 var notSetByRequest = map[string]string{
 	"Installation":          "the command reads no installation document (provisioner.ReadInstallation is not set in it), so a request that names one cannot be rebuilt",
 	"OwnDoc":                "rebuild sets the command's one read of the parent's document, not the record; TestRebuildGivesBackTheRequest checks it is that read",
+	"Recorded":              "only an adapter's Wipe sets it, on the request of a destroy; this command destroys nothing",
 	"CredentialsByProvider": "a valid request names one provider, and Validate folds that provider's entry into Credentials and refuses an entry of any other, so the field is empty after Validate",
 }
 

@@ -492,3 +492,46 @@ func TestGateFailedReap_UnverifiedDestroy_Preserves(t *testing.T) {
 		})
 	}
 }
+
+// A record marked "wiped" whose state still names a resource is kept, in
+// either provider group of a pair; an empty state is reaped as bookkeeping.
+func TestJanitor_WipedRecordWithAStandingStateIsKept(t *testing.T) {
+	const standing = `{"resources":[{"mode":"managed","type":"x","name":"y","instances":[{}]}]}`
+	const empty = `{"resources":[]}`
+	for name, tc := range map[string]struct {
+		first, second string
+		kept          bool
+	}{
+		"standing":                    {first: standing, kept: true},
+		"unreadable":                  {first: "{", kept: true},
+		"empty":                       {first: empty},
+		"pair, second group standing": {first: empty, second: standing, kept: true},
+		"pair, both groups are empty": {first: empty, second: empty},
+	} {
+		t.Run(name, func(t *testing.T) {
+			id := "bb7087wiped00001"
+			f := makeFailedReapFixture(t, id, "wiped")
+			write := func(dir, state string) {
+				if err := os.MkdirAll(filepath.Join(f.work, dir), 0o700); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(f.work, dir, "terraform.tfstate"), []byte(state), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			}
+			write(id, tc.first)
+			if tc.second != "" {
+				write(id+"~r1", tc.second)
+				value, _ := f.h.deployments.Load(id)
+				value.(*Deployment).Request.Regions = []provisioner.RegionSpec{{Provider: "huawei"}, {Provider: "aws"}}
+			}
+			f.runPass()
+			if got := f.recordPresent(); got != tc.kept {
+				t.Errorf("record kept = %v, want %v", got, tc.kept)
+			}
+			if got := f.tofuStatePresent(t); got != tc.kept {
+				t.Errorf("state kept = %v, want %v", got, tc.kept)
+			}
+		})
+	}
+}

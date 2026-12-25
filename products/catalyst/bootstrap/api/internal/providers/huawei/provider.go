@@ -364,6 +364,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 	destroyReq := provisioner.Request{
 		DeploymentID:  spec.DeploymentID,
 		SovereignFQDN: spec.SovereignFQDN,
+		Recorded:      &spec.Recorded,
 		Provider:      "huawei",
 		Installation:  spec.Creds.Get(provisioner.InstallationSetting),
 		Credentials: map[string]string{
