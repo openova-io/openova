@@ -131,7 +131,11 @@ func (p *Postgres) Accept(ctx context.Context, n New) (Accepted, error) {
 		})
 	})
 	if errors.Is(err, ErrKeyInUse) {
-		first, err = p.byKey(ctx, n.Caller.ID, n.IdempotencyKey)
+		first, err = p.Find(ctx, n.Caller.ID, n.IdempotencyKey)
+		if errors.Is(err, ErrNotFound) {
+			// The key ended in between: the caller's next try is a new notice.
+			return Accepted{}, ErrUnavailable
+		}
 		if err != nil {
 			return Accepted{}, err
 		}
@@ -146,16 +150,18 @@ func (p *Postgres) Accept(ctx context.Context, n New) (Accepted, error) {
 	}, nil
 }
 
-func (p *Postgres) byKey(ctx context.Context, callerID, key string) (Accepted, error) {
+// Find returns the first notice of a caller's key, or ErrNotFound when the key
+// is free. A repeated request is answered with it before anything else is
+// checked or counted.
+func (p *Postgres) Find(ctx context.Context, callerID, key string) (Accepted, error) {
 	var a Accepted
 	err := p.db.QueryRowContext(ctx, `SELECT n.id, n.state, n.channel, n.reason, n.updated_at, k.request_mac, k.mac_key_id
 		FROM idempotency_keys k JOIN notices n ON n.id = k.notice_id
-		WHERE k.caller_id = $1 AND k.key = $2`, callerID, key).
+		WHERE k.caller_id = $1 AND k.key = $2 AND k.expires_at > $3`, callerID, key, p.now()).
 		Scan(&a.Status.ID, &a.Status.State, &a.Status.Channel, &a.Status.Reason, &a.Status.UpdatedAt,
 			&a.RequestMAC.Sum, &a.RequestMAC.KeyID)
 	if errors.Is(err, sql.ErrNoRows) {
-		// The first notice was deleted in between: the caller's next try is new.
-		return Accepted{}, ErrUnavailable
+		return Accepted{}, ErrNotFound
 	}
 	if err != nil {
 		return Accepted{}, clean(err)

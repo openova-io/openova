@@ -586,3 +586,21 @@ func TestNewIDIsAULID(t *testing.T) {
 		t.Error("two ids are equal")
 	}
 }
+
+func TestFindKnowsAKeyForADay(t *testing.T) {
+	f := newFixture(t)
+	n := f.codeNotice(t, "child-a")
+	f.accept(t, n)
+	ctx := context.Background()
+	got, err := f.Find(ctx, "child-a", n.IdempotencyKey)
+	if err != nil || got.Status.ID != n.ID || got.RequestMAC.KeyID != n.RequestMAC.KeyID {
+		t.Errorf("find = %+v, %v", got.Status, err)
+	}
+	if _, err := f.Find(ctx, "child-b", n.IdempotencyKey); !errors.Is(err, ErrNotFound) {
+		t.Errorf("the key of another caller: %v, want ErrNotFound", err)
+	}
+	f.clock.add(keyLife)
+	if _, err := f.Find(ctx, "child-a", n.IdempotencyKey); !errors.Is(err, ErrNotFound) {
+		t.Errorf("a key after its day: %v, want ErrNotFound", err)
+	}
+}
