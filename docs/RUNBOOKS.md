@@ -1308,7 +1308,7 @@ The disk drivers and cloud controllers of every region read the cloud key from `
 1. It probes the own key.
 2. It records the bootstrap key at `secret/catalyst/cloud/<provider>/bootstrap`.
 3. It writes the own key into that Secret in every region.
-4. It waits until every reader of the pack (`infra/providers/<pack>/workspaces/bring-up-readers.yaml`) runs on the own key.
+4. It waits until every reader of the pack (`infra/providers/<pack>/workspaces/bring-up-readers.yaml`) runs on the own key. A pack whose drivers use the role of their machine lists `readers: []`; the step then waits for the Secret of each region alone.
 
 The wait is bounded by `stepTimeouts.parentReleasePropagateSeconds` of the cutover chart. At the bound the step fails as transient. The failure names every reader still on the old key, and the bootstrap key stays valid.
 

@@ -213,11 +213,11 @@ want_na='ConfigMap/blog-a-bp-wordpress-tenant-db-password-file
 ConfigMap/blog-a-db-openbao-db-ca
 ConfigMap/blog-a-db-openbao-db-roles
 ConfigMap/blog-a-secrets-birth-openbao-ca
+ConfigMap/blog-a-secrets-seed-<hash>
 ConfigMap/openbao-db-bind-<hash>
-ConfigMap/secrets-seed-<hash>
 ExternalSecret/blog-a-db-app-credentials
+Job/blog-a-secrets-seed-<hash>
 Job/openbao-db-bind-<hash>
-Job/secrets-seed-<hash>
 NetworkPolicy/blog-a-db-allow-openbao-db-engine
 Role/blog-a-openbao-db-binder
 Role/blog-a-secrets-birth-seed

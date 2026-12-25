@@ -237,7 +237,8 @@ func BootRecordPath(provider string) string { return "catalyst/cloud/" + provide
 
 // recordReaders records the pack's bring-up readers under KeyBringUpReaders
 // unless the status holds that record already. A pack that declares a
-// bootstrap key must list its readers.
+// bootstrap key must have the list, as `readers: []` when no driver reads the
+// key.
 func recordReaders(ctx context.Context, c cluster, cfg config, status, keys map[string]string, dir string) error {
 	readers, found, err := bringup.Load(dir)
 	if err != nil {
@@ -846,8 +847,19 @@ func readFolder(dir string, want []string) (map[string]string, error) {
 var bucketSecretKeys = map[string]string{"access-key": "s3-access-key", "secret-key": "s3-secret-key"}
 
 // secretLine is a line of a cloud-credentials document of a pack's main.tf
-// that writes a variable to a key: `<key>: "${var.<variable>}"`.
-var secretLine = regexp.MustCompile(`^\s*([a-z0-9-]+):\s*"?\$\{var\.([a-z0-9_]+)\}"?\s*$`)
+// that writes a variable to a key: `<key>: "${var.<variable>}"`, or
+// `<key>: ${jsonencode(var.<variable>)}`, which quotes the value itself.
+var secretLine = regexp.MustCompile(`^\s*([a-z0-9-]+):\s*"?\$\{(?:var\.([a-z0-9_]+)|jsonencode\(var\.([a-z0-9_]+)\))\}"?\s*$`)
+
+// secretKey is the key of cloud-credentials the line l writes a variable to,
+// and the variable; ok is false for any other line.
+func secretKey(l string) (key, variable string, ok bool) {
+	m := secretLine.FindStringSubmatch(l)
+	if m == nil {
+		return "", "", false
+	}
+	return m[1], m[2] + m[3], true
+}
 
 var (
 	// heredocStart opens a heredoc; its name alone on a line closes it.
@@ -903,18 +915,18 @@ func packSecretKeys(dir, provider string) (map[string]string, error) {
 	keys := map[string]string{}
 	for _, doc := range docs {
 		for _, l := range strings.Split(doc, "\n") {
-			m := secretLine.FindStringSubmatch(l)
-			if m == nil {
+			key, variable, ok := secretKey(l)
+			if !ok {
 				continue
 			}
-			for _, field := range []string{m[2], strings.TrimPrefix(m[2], provider+"_")} {
+			for _, field := range []string{variable, strings.TrimPrefix(variable, provider+"_")} {
 				if !fields[field] {
 					continue
 				}
-				if key, ok := keys[field]; ok && key != m[1] {
-					return nil, fmt.Errorf("the pack's main.tf writes the credential %s to the keys %s and %s of cloud-credentials", field, key, m[1])
+				if other, ok := keys[field]; ok && other != key {
+					return nil, fmt.Errorf("the pack's main.tf writes the credential %s to the keys %s and %s of cloud-credentials", field, other, key)
 				}
-				keys[field] = m[1]
+				keys[field] = key
 			}
 		}
 	}

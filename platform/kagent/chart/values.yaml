@@ -61,7 +61,9 @@ harnessImages:
 # The controller's database. The URLs are in the ConfigMap kagent-database and
 # carry no password: the credential is a Pod Certificate per database user
 # (signer postgres.podcert.ate.dev/identity), kagent_owner_user and
-# kagent_readwrite_user. service is the read-write Service; namespace "" is the
+# kagent_readwrite_user. service is the read-write Service, <server name>-rw: a
+# server ordered through the platform carries the name of its Application;
+# namespace "" is the
 # Organization's namespace.
 database:
   service: postgres-rw

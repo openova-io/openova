@@ -3642,8 +3642,7 @@ spec:
         properties:
           name:
             type: string
-            default: postgres
-            description: Cluster name = the data-instance identity.
+            description: Cluster name = the data-instance identity. An order without it gets the name of its Application; a server that runs keeps the name it has, because a new name is a new, empty server.
           storageSize:
             type: string
             default: 5Gi

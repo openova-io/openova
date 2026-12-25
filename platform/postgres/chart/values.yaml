@@ -30,7 +30,11 @@ enabled: true
 instance:
   # Cluster name = the data-instance identity. Surfaces as the App-card
   # title and as the `dependsOn` target consumers reference. e.g.
-  # `gitea-pg`, `harbor-pg`, or a shared `shared-pg`.
+  # `gitea-pg`, `harbor-pg`, or a shared `shared-pg`. Two releases in one
+  # namespace need two names: the platform writes the name of the Application
+  # into every new order. The default stays `postgres` for the releases that
+  # were installed without a name: another default would replace their server
+  # by a new, empty one at the next upgrade.
   name: postgres
   # Namespace the Cluster (and its CNPG-generated Secrets) live in.
   # Empty → .Release.Namespace.

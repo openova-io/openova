@@ -500,7 +500,7 @@ PY
   || fail "#5224: pre-flip PRIMARY lost its role-password Secret (the gate must only exclude the replica side)"
 [ "$(es_get "$TMP/preflip-primary.yaml" harbor-database-secret '.spec.target.name')" = harbor-database-secret ] \
   || fail "#5224: pre-flip PRIMARY lost its hub connection Secret"
-grep -qE '^  name: secrets-seed-[0-9a-f]+$' "$TMP/preflip-primary.yaml" \
+grep -qE '^  name: [a-z0-9-]+-secrets-seed-[0-9a-f]+$' "$TMP/preflip-primary.yaml" \
   || fail "#5224: pre-flip PRIMARY renders no seed Job: nothing births its role passwords"
 # And the replica-spelling alias must behave identically to `secondary`.
 helm template shared-pg . -f "$TMP/preflip.values.yaml" --namespace shared-data \
@@ -1601,7 +1601,7 @@ fi
 # DOES mint the role Secrets whose absence the replica sentinel watches for
 # (SEC-231: the ExternalSecrets that write them, and the seed Job).
 [ "$(es_get "$TMP/sentinel-primary.yaml" harbor-database-secret '.spec.target.name')" = harbor-database-secret ] \
-  && grep -qE '^  name: secrets-seed-[0-9a-f]+$' "$TMP/sentinel-primary.yaml" \
+  && grep -qE '^  name: [a-z0-9-]+-secrets-seed-[0-9a-f]+$' "$TMP/sentinel-primary.yaml" \
   || fail "#6114 CONTROL VACUOUS: the primary fixture minted no hub Secret, so 'sentinel absent here' proves nothing"
 
 # 21f — the gate is isReplicaSide, NOT renderReplicaHalf. The hw293 wedge lived
@@ -2446,3 +2446,23 @@ for r in c23-a-primary c23-b-standby c23-a-demoting c23-b-promote c23-a-back; do
   if grep -q 'NodePort' "$TMP/$r.yaml"; then fail "CTL-810 contract render $r leaked a NodePort (ABSOLUTELY FORBIDDEN)"; fi
 done
 echo "  PASS (5 contract renders: a Cluster each, no promoter / failback / readiness probe by role label or by name, no NodePort)"
+
+# ── Case 24: two orders in one namespace share no object ─────────────────────
+# The platform writes the name of the Application into instance.name of every
+# new order. Two orders of one Organization lie in one namespace, so each object
+# the chart renders must carry the name of its own server.
+echo "[render] Case 24: two ordered servers in one namespace share no object name"
+for r in shop-db crm-db; do
+  helm template "$r" "$CHART_DIR" --namespace shared-data --api-versions postgresql.cnpg.io/v1 \
+    --set "instance.name=$r" > "$TMP/c24-$r.yaml"
+  yq ea -N 'select(.kind) | .kind + "/" + .metadata.name' "$TMP/c24-$r.yaml" | sort -u > "$TMP/c24-$r.names"
+  grep -qx "Cluster/$r" "$TMP/c24-$r.names" || fail "the order $r has no Cluster of its own name: $(tr '\n' ' ' < "$TMP/c24-$r.names")"
+done
+both="$(comm -12 "$TMP/c24-shop-db.names" "$TMP/c24-crm-db.names")"
+[ -z "$both" ] || fail "two orders in one namespace both render: $both"
+# A release installed without a name keeps the server it has.
+helm template old-order "$CHART_DIR" --namespace shared-data --api-versions postgresql.cnpg.io/v1 > "$TMP/c24-old.yaml"
+old_name="$(yq ea -N 'select(.kind == "Cluster") | .metadata.name' "$TMP/c24-old.yaml")"
+grep -qx postgres <<<"$old_name" \
+  || fail "a release without instance.name no longer renders the Cluster postgres: an upgrade would replace a running server by an empty one"
+echo "  PASS (no kind/name in common; a release without a name keeps the Cluster postgres)"

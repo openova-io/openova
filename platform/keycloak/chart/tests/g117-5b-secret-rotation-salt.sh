@@ -65,7 +65,7 @@ echo "PASS 2: catalyst-api-server reads the mounted store file with and without 
 #    value; the birth Job writes the new path, and the realm import Job's
 #    SecretProviderClass reads it)
 render "$TMP/e2.yaml" --set generatedSecrets.keycloak-sso-grafana.epoch=2 || fail "3: the render with epoch 2 failed: $(cat "$TMP/e2.yaml.err")"
-B="$(yq -N 'select(.kind == "Job" and (.metadata.name | test("^secrets-birth-[0-9a-f]{10}$"))) | .metadata.name' "$TMP/e2.yaml")" \
+B="$(yq -N 'select(.kind == "Job" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$"))) | .metadata.name' "$TMP/e2.yaml")" \
   yq -N 'select(.kind == "ConfigMap" and .metadata.name == strenv(B)) | .data.plan' "$TMP/e2.yaml" | grep -v '^#' | grep . >"$TMP/born" || true
 grep -qx 'keycloak/sa/keycloak/keycloak-sso-grafana/e2 32 0 - self' "$TMP/born" || fail "3: the birth Job does not write keycloak-sso-grafana/e2"
 if grep -q '/keycloak-sso-grafana/e1 ' "$TMP/born"; then fail "3: epoch 2 still writes keycloak-sso-grafana/e1"; fi

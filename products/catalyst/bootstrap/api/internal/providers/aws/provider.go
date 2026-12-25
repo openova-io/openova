@@ -47,9 +47,9 @@ const (
 	roleWorker       = "worker"
 )
 
-// The one request ValidateCreds sends: GetCallerIdentity of the security
-// token service, which every valid access key may call and which changes
-// nothing.
+// The one request ValidateCreds and ProbeKey send: GetCallerIdentity of the
+// security token service, which every valid access key may call and which
+// changes nothing.
 const (
 	stsRegion  = "us-east-1"
 	stsService = "sts"
@@ -267,32 +267,42 @@ func (p *Provider) ListServers(context.Context, string, string, providers.Provid
 // service. Status 200 accepts the key; 401 or 403 is the cloud refusing it;
 // any other answer, or none, is an error naming what happened.
 func (p *Provider) ValidateCreds(ctx context.Context, creds providers.ProviderCreds) error {
-	c, err := credentialsOf(creds)
+	status, body, err := p.callerIdentity(ctx, creds)
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.sts()+"/", nil)
-	if err != nil {
-		return fmt.Errorf("aws: build the identity request: %w", err)
-	}
-	req.URL.RawQuery = canonicalQuery(stsQuery)
-	if _, err := sign(req, nil, c, stsRegion, stsService, p.now()); err != nil {
-		return err
-	}
-	resp, err := p.client.Do(req)
-	if err != nil {
-		return fmt.Errorf("aws: the security token service did not answer: %w", err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-	switch resp.StatusCode {
+	switch status {
 	case http.StatusOK:
 		return nil
 	case http.StatusUnauthorized, http.StatusForbidden:
-		return fmt.Errorf("aws: the access key was rejected (status %d): %s", resp.StatusCode, snippet(body))
+		return fmt.Errorf("aws: the access key was rejected (status %d): %s", status, snippet(body))
 	default:
-		return fmt.Errorf("aws: unexpected status %d from the security token service: %s", resp.StatusCode, snippet(body))
+		return fmt.Errorf("aws: unexpected status %d from the security token service: %s", status, snippet(body))
 	}
+}
+
+// callerIdentity sends one GetCallerIdentity signed with creds and returns
+// the status and the first 4096 bytes of the answer.
+func (p *Provider) callerIdentity(ctx context.Context, creds providers.ProviderCreds) (status int, body []byte, err error) {
+	c, err := credentialsOf(creds)
+	if err != nil {
+		return 0, nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, p.sts()+"/", nil)
+	if err != nil {
+		return 0, nil, fmt.Errorf("aws: build the identity request: %w", err)
+	}
+	req.URL.RawQuery = canonicalQuery(stsQuery)
+	if _, err := sign(req, nil, c, stsRegion, stsService, p.now()); err != nil {
+		return 0, nil, err
+	}
+	resp, err := p.client.Do(req)
+	if err != nil {
+		return 0, nil, fmt.Errorf("aws: the security token service did not answer: %w", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, _ = io.ReadAll(io.LimitReader(resp.Body, 4096))
+	return resp.StatusCode, body, nil
 }
 
 // snippet returns the first 200 bytes of body on one line, for an error.
