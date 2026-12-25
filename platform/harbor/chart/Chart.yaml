@@ -234,8 +234,8 @@ type: application
 #   seeded once and carried forward from the live object (lookup) on
 #   every later render, so an upgrade never reverts the operator's
 #   Topology edit (hw307 2026-11-07, the #7061 cnpg-pair fix).
-version: 1.2.72
-appVersion: "2.14.3"
+version: 1.2.75
+appVersion: "2.14.6"
 # 1.2.23 (G117.5 #2744, 2026-06-02): SSO defense-in-depth via Harbor's
 # `oidc_extra_redirect_parms` config field. The configure-oauth Job now
 # PUTs the field with `{"kc_idp_hint":"catalyst-pin"}` (per top-level
@@ -267,9 +267,11 @@ maintainers:
   - name: OpenOva Catalyst
     email: catalyst@openova.io
 
-# Pinned to goharbor/harbor 1.18.3 (appVersion 2.14.3) — current stable on
-# 2026-04-30. Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode) the
-# version is operator-bumpable via PR + Blueprint release.
+# Pinned to goharbor/harbor 1.18.6 (appVersion 2.14.6) — the newest release of
+# the 2.14 line on 2026-12-24; values.yaml names the same version eight times
+# (one image tag per component) and moves with it. Per
+# docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode) the version is
+# operator-bumpable via PR + Blueprint release.
 #
 # The second dependency is a LIBRARY (SEC-234): platform/secrets-lib, the one
 # way a chart declares its secrets (templates/generated-secrets.yaml). It
@@ -277,7 +279,7 @@ maintainers:
 # (gitignored) and into the packaged artifact.
 dependencies:
   - name: harbor
-    version: "1.18.3"
+    version: "1.18.6"
     repository: "https://helm.goharbor.io"
   - name: secrets-lib
     version: "0.1.0"

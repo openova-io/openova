@@ -24,7 +24,13 @@
 # chart, platform/kagent/chart/templates/podcert-ca-pools.yaml, because a raw
 # object of a kind a release of the kit installs fails the kit's dry-run on a
 # fresh cluster; the Job of podcert-ca-pools-job.yaml beside it makes the pools
-# once OpenBao answers), and narrows upstream's cluster-wide rights:
+# once OpenBao answers), mounts the signing pools of the actors the same way
+# (actor-pools.yaml, actor-pools-job.yaml), gives the object store the access key
+# born in OpenBao, and narrows upstream's cluster-wide rights. The chart writes
+# two Secrets from OpenBao, both in the register of Secret objects:
+# egress-mitm-ca-pool, which upstream's controller reads through the Kubernetes
+# API, and kagent-rustfs-credentials, which its readers take from the environment.
+# The rights:
 #   - the credential provider's cluster-wide read of every Secret is removed;
 #     it reads Secrets only in a namespace the Organization controller binds
 #     (an Organization's namespace);
@@ -60,7 +66,7 @@ spec:
   chart:
     spec:
       chart: bp-kagent
-      version: 0.1.2
+      version: 0.1.5
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -97,7 +103,7 @@ spec:
   chart:
     spec:
       chart: bp-kagent
-      version: 0.1.2
+      version: 0.1.5
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -158,16 +164,19 @@ spec:
     - name: bp-kagent-atelet
     - name: bp-openbao
     - name: bp-secrets-store-csi
+    # The kinds ExternalSecret, PushSecret and SecretStore of the chart.
+    - name: bp-external-secrets-stores
   chart:
     spec:
       chart: bp-kagent
-      version: 0.1.2
+      version: 0.1.5
       sourceRef:
         kind: HelmRepository
         name: bp-flux
         namespace: flux-system
   # No wait, as bp-kagent-atelet: the Substrate's Pods wait for the Pod
-  # Certificate CA pools, which this release's own Job makes in OpenBao, and for
+  # Certificate CA pools and the actors' signing pools, which this release's own
+  # Jobs make in OpenBao, for the Secrets the External Secrets Operator writes, and for
   # the database, and that wait must never
   # hold the kit, phase 1 or the hand-over.
   install:
@@ -354,6 +363,126 @@ spec:
                           readOnly: true
                           volumeAttributes:
                             secretProviderClass: podcertificate-controller-ca-pools
+          # The signing pools of the actors, which upstream mounts from Secrets
+          # its own installer makes: from OpenBao by the CSI driver, under the
+          # same file names (platform/kagent/chart/templates/actor-pools.yaml,
+          # written by the Job of actor-pools-job.yaml).
+          - patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: ate-api-server
+                namespace: ate-system
+              spec:
+                template:
+                  spec:
+                    volumes:
+                      - name: actor-id-jwt-pool
+                        projected: null
+                        csi:
+                          driver: secrets-store.csi.k8s.io
+                          readOnly: true
+                          volumeAttributes:
+                            secretProviderClass: ate-api-server-actor-id-jwt-pool
+                      - name: actor-id-ca-pool
+                        projected: null
+                        csi:
+                          driver: secrets-store.csi.k8s.io
+                          readOnly: true
+                          volumeAttributes:
+                            secretProviderClass: ate-api-server-actor-id-ca-pool
+          - patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: ate-idp-server
+                namespace: ate-system
+              spec:
+                template:
+                  spec:
+                    volumes:
+                      - name: actor-id-jwt-pool
+                        projected: null
+                        csi:
+                          driver: secrets-store.csi.k8s.io
+                          readOnly: true
+                          volumeAttributes:
+                            secretProviderClass: ate-idp-server-actor-id-jwt-pool
+          - patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: atenet-egress
+                namespace: ate-system
+              spec:
+                template:
+                  spec:
+                    volumes:
+                      - name: egress-mitm
+                        secret: null
+                        csi:
+                          driver: secrets-store.csi.k8s.io
+                          readOnly: true
+                          volumeAttributes:
+                            secretProviderClass: atenet-egress-mitm
+                      - name: actor-id-ca-certs
+                        secret: null
+                        csi:
+                          driver: secrets-store.csi.k8s.io
+                          readOnly: true
+                          volumeAttributes:
+                            secretProviderClass: atenet-egress-actor-id-ca-certs
+          # The object store and its bucket Job take the access key the node agent
+          # reads, born in OpenBao, in place of upstream's well-known default in
+          # plain text (platform/kagent/chart/templates/generated-secrets.yaml).
+          - patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: rustfs
+                namespace: ate-system
+              spec:
+                template:
+                  spec:
+                    containers:
+                      - name: rustfs
+                        env:
+                          - name: RUSTFS_ACCESS_KEY
+                            value: null
+                            valueFrom:
+                              secretKeyRef:
+                                name: kagent-rustfs-credentials
+                                key: AWS_ACCESS_KEY_ID
+                          - name: RUSTFS_SECRET_KEY
+                            value: null
+                            valueFrom:
+                              secretKeyRef:
+                                name: kagent-rustfs-credentials
+                                key: AWS_SECRET_ACCESS_KEY
+          - patch: |
+              apiVersion: batch/v1
+              kind: Job
+              metadata:
+                name: rustfs-bucket-init
+                namespace: ate-system
+              spec:
+                template:
+                  spec:
+                    containers:
+                      - name: create-bucket
+                        env:
+                          - name: AWS_ACCESS_KEY_ID
+                            value: null
+                            valueFrom:
+                              secretKeyRef:
+                                name: kagent-rustfs-credentials
+                                key: AWS_ACCESS_KEY_ID
+                          - name: AWS_SECRET_ACCESS_KEY
+                            value: null
+                            valueFrom:
+                              secretKeyRef:
+                                name: kagent-rustfs-credentials
+                                key: AWS_SECRET_ACCESS_KEY
           # The kit's admission rules (bp-kyverno-policies) that upstream's
           # chart offers no value for: every workload under Cilium's mutual
           # authentication (cilium-l7-mtls), a request on every container

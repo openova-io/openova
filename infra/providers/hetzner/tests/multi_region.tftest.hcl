@@ -1046,7 +1046,7 @@ run "pod_certificate_gates_from_k3s_1_35" {
   }
 
   assert {
-    condition     = strcontains(local.control_plane_cloud_init, "\n    G=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true\n    for i in 1 2 3 4 5; do\n") && strcontains(local.control_plane_cloud_init, " --kube-apiserver-arg=feature-gates=$G --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G --write-kubeconfig-mode=0600")
+    condition     = strcontains(local.control_plane_cloud_init, "\n    G=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true\n    for i in 1 2 3 4 5; do\n") && strcontains(local.control_plane_cloud_init, " --kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G --write-kubeconfig-mode=0600")
     error_message = "AIP-201: on k3s 1.35 the control-plane cloud-init must start k3s with the five gate flags after k3s_extra_args (SOV-153: the gate string written once, as G, before the install loop)."
   }
 
@@ -1189,7 +1189,7 @@ run "catalog_is_the_verified_kit_artifact" {
   command = plan
 
   assert {
-    condition     = alltrue([for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) : strcontains(doc, "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(doc, "\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify:\n    provider: cosign\n    secretRef:\n      name: release-signing-key\n") && !strcontains(doc, "insecure") && !strcontains(doc, "GitRepository") && !strcontains(doc, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(doc, "\n  sourceRef:\n    kind: OCIRepository\n    name: catalog\n")])
+    condition     = alltrue([for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) : strcontains(doc, "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(doc, "\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify: {provider: cosign,secretRef: {name: release-signing-key}}\n") && !strcontains(doc, "insecure") && !strcontains(doc, "GitRepository") && !strcontains(doc, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(doc, "\n  sourceRef: {kind: OCIRepository,name: catalog}\n")])
     error_message = "SOV-510: every control plane's flux bootstrap must read the catalogue from the verified OCIRepository catalog at the tag of RELEASE_VERSION, with no Git source and no kit key FIRE_CUTOVER_ON_HANDOVER."
   }
 }

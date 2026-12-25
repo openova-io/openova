@@ -809,6 +809,9 @@ locals {
     # The machine's ID is its own answer from the metadata service, which
     # cloud-init read with a session token; without one the boot stops here.
     # provider_id_cmd is for a cloud that names the node after it registered.
+    # The second step sets the three file-watch limits of the workers
+    # (cloudinit-worker.tftpl) before k3s starts: the first-boot program of the
+    # machine image sets none. systemd reads the file at every later start.
     provider_id_cmd  = ""
     provider_prelude = <<-EOT
       - |
@@ -816,6 +819,10 @@ locals {
         case "$id" in i-*) ;; *) echo "[provider-id] FATAL: the metadata service gave no machine ID" >&2; exit 89 ;; esac
         mkdir -p /etc/rancher/k3s/config.yaml.d || exit 89
         printf 'kubelet-arg+:\n  - provider-id=aws:///${local.zone_a[r.code]}/%s\n' "$id" > /etc/rancher/k3s/config.yaml.d/provider-id.yaml || exit 89
+      - |
+        limits=/etc/sysctl.d/99-inotify.conf
+        printf 'fs.inotify.%s\n' max_user_instances=8192 max_user_watches=1048576 max_queued_events=16384 > "$limits" || exit 89
+        sysctl -p "$limits" || { echo "[file-watch-limits] FATAL: the kernel did not take them" >&2; exit 89; }
     EOT
 
     # CLD-132 — the gateway binds the host ports: gateway_host_network equals
@@ -879,8 +886,17 @@ locals {
   # so the bytes EC2 receives are the bytes the size guard measures. The node
   # registry file names the installation's registries and holds the pull login,
   # so it is an object of first-boot.tf too: the user data names that object,
-  # its region and its sha256.
+  # its region and its sha256. The region label of a node carries the product's
+  # name, so it is an object as well, one per region: the k3s configuration part
+  # that adds local.region_label, the value the region's control plane registers
+  # with, to the node labels of config.yaml.
+  # An object's key is worker/ and the file's path below /etc/rancher/k3s.
+  worker_files_url      = "https://${aws_s3_bucket.boot.bucket_regional_domain_name}/worker"
   worker_registries_key = "worker/registries.yaml"
+  worker_label_path     = { for r in var.regions : r.code => "config.yaml.d/region-${local.region_position[r.code]}.yaml" }
+  worker_label_key      = { for code, path in local.worker_label_path : code => "worker/${path}" }
+  worker_label_file     = { for code, label in local.region_label : code => "node-label+:\n  - openova.io/region=${label}\n" }
+  worker_label_url      = { for code, path in local.worker_label_path : code => "${local.worker_files_url}/${path}" }
   worker_user_data = { for name, m in local.workers : name => replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
     cp_private_ip     = local.control_plane_ip[m.region]
     node_ip           = m.ip
@@ -889,9 +905,11 @@ locals {
     k3s_token         = random_password.k3s_agent_token[m.region].result
     k3s_release_url   = "https://github.com/k3s-io/k3s/releases/download/${urlencode(var.k3s_version)}"
     k3s_version       = var.k3s_version
-    registries_url    = "https://${aws_s3_bucket.boot.bucket_regional_domain_name}/${local.worker_registries_key}"
+    worker_files_url  = local.worker_files_url
     registries_region = aws_s3_bucket.boot.region
     registries_sha256 = sha256(local.registry_mirror_yaml_aws)
+    label_path        = local.worker_label_path[m.region]
+    label_sha256      = sha256(local.worker_label_file[m.region])
     machine_resolver  = ""
     label_key_prefix  = local.tag_key_prefix
     state_dir         = local.state_dir
@@ -1060,11 +1078,12 @@ resource "aws_instance" "worker" {
     }
   }
 
-  # A worker reads its registry file on its first boot.
+  # A worker reads its registry file and its region label on its first boot.
   depends_on = [
     aws_route.private_internet,
     aws_route_table_association.b,
     aws_s3_object.worker_registries,
+    aws_s3_object.worker_label,
     aws_iam_role_policy.worker_registries,
   ]
 }

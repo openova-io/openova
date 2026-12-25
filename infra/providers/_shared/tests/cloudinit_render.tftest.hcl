@@ -118,7 +118,7 @@ run "hetzner_render_is_valid" {
   # with postBuild.substituteFrom. No Kustomization keeps an inline
   # substitute map.
   assert {
-    condition     = strcontains(output.flux_bootstrap_yaml, "\nkind: ConfigMap\nmetadata:\n  name: sovereign-variables\n  namespace: flux-system\ndata:\n")
+    condition     = strcontains(output.flux_bootstrap_yaml, "\nkind: ConfigMap\nmetadata: {name: sovereign-variables,namespace: flux-system}\ndata:\n")
     error_message = "SOV-130: the ConfigMap flux-system/sovereign-variables is missing from flux-bootstrap.yaml."
   }
 
@@ -147,13 +147,14 @@ run "hetzner_render_is_valid" {
 
   # SOV-147 — no file of the kit reads a key first boot no longer writes; the
   # writer region (Continuum may write it into sovereign-writer) is read by slots 10,
-  # 11, 49 and 52 only (52 since ACC-250; 49 since a region that follows asks for its
-  # public certificate through its own name server), and every read of each falls
+  # 11, 49 and 52 (52 since ACC-250; 49 since a region that follows asks for its
+  # public certificate through its own name server) and by the push of the provider
+  # packs (only the writer region pushes them) only, and every read of each falls
   # back to the primary region.
   assert {
     condition = length(output.kit_reads.copies) == 0 && alltrue([
       for files in [output.kit_reads.writer_files, output.kit_reads.writer_falls_back_files] :
-      jsonencode(files) == jsonencode(["bootstrap-kit/10-gitea.yaml", "bootstrap-kit/11-powerdns.yaml", "bootstrap-kit/49-bp-cert-manager-powerdns-webhook.yaml", "bootstrap-kit/52-bp-guacamole.yaml"])
+      jsonencode(files) == jsonencode(["bootstrap-kit/10-gitea.yaml", "bootstrap-kit/11-powerdns.yaml", "bootstrap-kit/49-bp-cert-manager-powerdns-webhook.yaml", "bootstrap-kit/52-bp-guacamole.yaml", "release-sync/pack-push.yaml"])
     ])
     error_message = "SOV-147: the kit reads a key first boot no longer writes, or a file reads the writer region without the fallback: ${jsonencode(output.kit_reads)}."
   }
@@ -233,7 +234,7 @@ run "hetzner_render_is_valid" {
   }
 
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "\n    kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -\n    cd /var/lib/catalyst\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml\n    (exit $?)\n") && length(regexall("create namespace", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml \\|\\| \\{[^\n]*exit 92; \\}\n    shred -u /var/lib/catalyst/flux-bootstrap\\.yaml\n", output.rendered_cloud_init)) == 1
+    condition     = strcontains(output.rendered_cloud_init, "\n    kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -\n    cd /var/lib/catalyst\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml\n    (exit $?)\n") && length(regexall("create namespace", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f flux-bootstrap\\.yaml \\|\\| \\{[^\n]*exit 92; \\}\n    shred -u flux-bootstrap\\.yaml\n", output.rendered_cloud_init)) == 1
     error_message = "SEC-040, SEC-153, SEC-154: first boot must create the namespace catalyst-system and no other, the seed Secret after the apply of the seal profile and the cloud-credentials file, shred that file and the seed file on that line once both succeeded, stop the script on the next line when one failed, (exit $?), and shred flux-bootstrap.yaml on the line after its apply."
   }
 
@@ -279,7 +280,7 @@ run "hetzner_render_is_valid" {
   # No Git source and no kit key FIRE_CUTOVER_ON_HANDOVER (slots 06a and 13 read
   # HANDOVER_AUTO); the root Kustomization reads the catalog.
   assert {
-    condition     = startswith(output.flux_bootstrap_yaml, "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: catalog\n  namespace: flux-system\nspec:\n  interval: 10m\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify:\n    provider: cosign\n    secretRef:\n      name: release-signing-key\n---\n") && !strcontains(output.flux_bootstrap_yaml, "insecure") && !strcontains(output.flux_bootstrap_yaml, "GitRepository") && !strcontains(output.flux_bootstrap_yaml, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(output.flux_bootstrap_yaml, "\n  sourceRef:\n    kind: OCIRepository\n    name: catalog\n")
+    condition     = startswith(output.flux_bootstrap_yaml, "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: catalog\n  namespace: flux-system\nspec:\n  interval: 10m\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify: {provider: cosign,secretRef: {name: release-signing-key}}\n---\n") && !strcontains(output.flux_bootstrap_yaml, "insecure") && !strcontains(output.flux_bootstrap_yaml, "GitRepository") && !strcontains(output.flux_bootstrap_yaml, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(output.flux_bootstrap_yaml, "\n  sourceRef: {kind: OCIRepository,name: catalog}\n")
     error_message = "SOV-510: the flux bootstrap must hold the OCIRepository catalog of the kit artifact, verified with cosign, at the tag of RELEASE_VERSION, read by the root Kustomization, and no Git source and no kit key FIRE_CUTOVER_ON_HANDOVER."
   }
 
@@ -299,7 +300,7 @@ run "hetzner_render_is_valid" {
   }
 
   assert {
-    condition     = length(regexall("\n    kubectl -n flux-system create cm sovereign-variables --from-env-file=/var/lib/catalyst/variables\\.env && kubectl -n flux-system create secret generic release-signing-key --from-literal=cosign\\.pub=\"\\$\\(sed -n s/\\^RELEASE_PUBLIC_KEY_B64=//p /var/lib/catalyst/variables\\.env\\|base64 -d\\)\" && kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml \\|\\| \\{ ", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml", output.rendered_cloud_init)) == 1
+    condition     = length(regexall("\n    kubectl -n flux-system create cm sovereign-variables --from-env-file=variables\\.env && kubectl -n flux-system create secret generic release-signing-key --from-literal=cosign\\.pub=\"\\$\\(sed -n s/\\^RELEASE_PUBLIC_KEY_B64=//p /var/lib/catalyst/variables\\.env\\|base64 -d\\)\" && kubectl apply -f flux-bootstrap\\.yaml \\|\\| \\{ ", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f flux-bootstrap\\.yaml", output.rendered_cloud_init)) == 1
     error_message = "SOV-134, SOV-510: ConfigMap sovereign-variables, then the Secret release-signing-key from RELEASE_PUBLIC_KEY_B64 of variables.env, must be created right before the one apply of flux-bootstrap.yaml, under the same exit 92."
   }
 
@@ -316,14 +317,14 @@ run "hetzner_render_is_valid" {
   }
 
   assert {
-    condition     = length(regexall("\n      sh /var/lib/catalyst/oci_fetch k3s-install v1\\.31\\.4-k3s1 /var/lib/catalyst/k3s-install\\.sh https://[^ ]+ \\\\\n", output.rendered_cloud_init)) == 1 && length(regexall("; do sh /var/lib/catalyst/oci_fetch gateway-api-experimental-install v1\\.1\\.0 /var/lib/catalyst/gwapi\\.yaml https://[^ ]+/v1\\.1\\.0/experimental-install\\.yaml && kubectl apply -f /var/lib/catalyst/gwapi\\.yaml && break;", output.rendered_cloud_init)) == 1 && length(regexall("\n     sh /var/lib/catalyst/oci_fetch flux-install v2\\.8\\.8 /var/lib/catalyst/flux\\.yaml https://[^ ]+/v2\\.8\\.8/install\\.yaml && kubectl apply -f /var/lib/catalyst/flux\\.yaml \\|\\| true\n", output.rendered_cloud_init)) == 1 && length(regexall("sh /var/lib/catalyst/oci_fetch ", output.rendered_cloud_init)) == 3 && !strcontains(output.rendered_cloud_init, "curl -fsSL --max-time 60 https://") && !strcontains(output.rendered_cloud_init, "kubectl apply -f https://") && !strcontains(output.rendered_cloud_init, "/install.yaml | kubectl apply")
+    condition     = length(regexall("\n      sh oci_fetch k3s-install v1\\.31\\.4-k3s1 k3s-install\\.sh https://[^ ]+ \\\\\n", output.rendered_cloud_init)) == 1 && length(regexall("; do sh oci_fetch gateway-api-experimental-install v1\\.6\\.1 gwapi\\.yaml https://[^ ]+/v1\\.6\\.1/experimental-install\\.yaml && kubectl apply --server-side -f gwapi\\.yaml && break;", output.rendered_cloud_init)) == 1 && length(regexall("\n     sh oci_fetch flux-install v2\\.8\\.8 flux\\.yaml https://[^ ]+/v2\\.8\\.8/install\\.yaml && kubectl apply -f flux\\.yaml \\|\\| true\n", output.rendered_cloud_init)) == 1 && length(regexall("sh (/var/lib/catalyst/)?oci_fetch ", output.rendered_cloud_init)) == 3 && !strcontains(output.rendered_cloud_init, "curl -fsSL --max-time 60 https://") && !strcontains(output.rendered_cloud_init, "kubectl apply -f https://") && !strcontains(output.rendered_cloud_init, "/install.yaml | kubectl apply")
     error_message = "SOV-142: the k3s installer, the Gateway API manifest and the Flux install manifest must each be fetched with oci_fetch, once, with the upstream address as the fallback, and none of them directly."
   }
 
   # CTL-620: the Flux 2.8.8 install manifest also runs source-watcher, which
   # nothing uses; cloud-init deletes it right after the apply.
   assert {
-    condition     = length(regexall("\n    kubectl -n flux-system delete deployment,service,serviceaccount source-watcher --ignore-not-found \\|\\| true\n", output.rendered_cloud_init)) == 1
+    condition     = length(regexall("\n    kubectl -n flux-system delete netpol/allow-egress netpol/allow-scraping netpol/allow-webhooks deploy/source-watcher svc/source-watcher sa/source-watcher --ignore-not-found \\|\\| true\n", output.rendered_cloud_init)) == 1
     error_message = "CTL-620: cloud-init must delete, once, the source-watcher Deployment, Service and ServiceAccount that the Flux install manifest creates; nothing uses it and bp-flux does not render it."
   }
 
@@ -350,12 +351,12 @@ run "hetzner_render_is_valid" {
     error_message = "SEC-152: /var/lib/catalyst/sovereign-seal-profile.yaml must be ConfigMap flux-system/sovereign-seal-profile with data.kind and data.stanza of the hook, applied by the server-side apply of the cloud-credentials Secret and not shredded."
   }
 
-  # SEC-164: the last runcmd item before the three completion items shreds the
+  # SEC-164: the last runcmd item before the two completion items shreds the
   # user data that cloud-init keeps under /var/lib/cloud (it holds the seal key)
   # and turns cloud-init off for later boots, which would write it again.
   assert {
-    condition     = yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 4] == "find /var/lib/cloud -maxdepth 3 -type f \\( -name obj.pkl -o -name 'user-data*' -o -name cloud-config.txt \\) -exec shred -u {} +\ntouch /etc/cloud/cloud-init.disabled\n" && yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 3] == "mkdir -p /var/lib/catalyst" && length(regexall("/var/lib/cloud", output.rendered_cloud_init)) == 1
-    error_message = "SEC-164: the runcmd item before mkdir -p /var/lib/catalyst and the completion mark must shred obj.pkl, user-data* and cloud-config.txt under /var/lib/cloud and then touch /etc/cloud/cloud-init.disabled."
+    condition     = yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 3] == "find /var/lib/cloud -maxdepth 3 -type f \\( -name obj.pkl -o -name 'user-data*' -o -name cloud-config.txt \\) -exec shred -u {} +\ntouch /etc/cloud/cloud-init.disabled\n" && length(regexall("/var/lib/cloud", output.rendered_cloud_init)) == 1
+    error_message = "SEC-164: the runcmd item before the two completion items must shred obj.pkl, user-data* and cloud-config.txt under /var/lib/cloud and then touch /etc/cloud/cloud-init.disabled."
   }
 
   # SOV-149: first boot pulls no image ahead of time (kubelet pulls on
@@ -452,7 +453,7 @@ run "huawei_render_is_valid" {
   # with postBuild.substituteFrom. No Kustomization keeps an inline
   # substitute map.
   assert {
-    condition     = strcontains(output.flux_bootstrap_yaml, "\nkind: ConfigMap\nmetadata:\n  name: sovereign-variables\n  namespace: flux-system\ndata:\n")
+    condition     = strcontains(output.flux_bootstrap_yaml, "\nkind: ConfigMap\nmetadata: {name: sovereign-variables,namespace: flux-system}\ndata:\n")
     error_message = "SOV-130 (huawei branch): the ConfigMap flux-system/sovereign-variables is missing from flux-bootstrap.yaml."
   }
 
@@ -539,7 +540,7 @@ run "huawei_render_is_valid" {
   }
 
   assert {
-    condition     = strcontains(output.rendered_cloud_init, "\n    kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -\n    cd /var/lib/catalyst\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml\n    (exit $?)\n") && length(regexall("create namespace", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml \\|\\| \\{[^\n]*exit 92; \\}\n    shred -u /var/lib/catalyst/flux-bootstrap\\.yaml\n", output.rendered_cloud_init)) == 1
+    condition     = strcontains(output.rendered_cloud_init, "\n    kubectl create namespace catalyst-system --dry-run=client -o yaml | kubectl apply -f -\n    cd /var/lib/catalyst\n    kubectl apply --server-side -f sovereign-seal-profile.yaml -f cloud-credentials-secret.yaml -f k3s-join.yaml && kubectl -n flux-system create secret generic bootstrap-seed --from-env-file=bootstrap-seed.env && shred -u cloud-credentials-secret.yaml bootstrap-seed.env k3s-join.yaml\n    (exit $?)\n") && length(regexall("create namespace", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f flux-bootstrap\\.yaml \\|\\| \\{[^\n]*exit 92; \\}\n    shred -u flux-bootstrap\\.yaml\n", output.rendered_cloud_init)) == 1
     error_message = "SEC-040, SEC-153, SEC-154 (huawei branch): first boot must create the namespace catalyst-system and no other, the seed Secret after the apply of the seal profile and the cloud-credentials file, shred that file and the seed file on that line once both succeeded, stop the script on the next line when one failed, (exit $?), and shred flux-bootstrap.yaml on the line after its apply."
   }
 
@@ -584,7 +585,7 @@ run "huawei_render_is_valid" {
   # No Git source and no kit key FIRE_CUTOVER_ON_HANDOVER (slots 06a and 13 read
   # HANDOVER_AUTO); the root Kustomization reads the catalog.
   assert {
-    condition     = startswith(output.flux_bootstrap_yaml, "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: catalog\n  namespace: flux-system\nspec:\n  interval: 10m\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify:\n    provider: cosign\n    secretRef:\n      name: release-signing-key\n---\n") && !strcontains(output.flux_bootstrap_yaml, "insecure") && !strcontains(output.flux_bootstrap_yaml, "GitRepository") && !strcontains(output.flux_bootstrap_yaml, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(output.flux_bootstrap_yaml, "\n  sourceRef:\n    kind: OCIRepository\n    name: catalog\n")
+    condition     = startswith(output.flux_bootstrap_yaml, "apiVersion: source.toolkit.fluxcd.io/v1\nkind: OCIRepository\nmetadata:\n  name: catalog\n  namespace: flux-system\nspec:\n  interval: 10m\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify: {provider: cosign,secretRef: {name: release-signing-key}}\n---\n") && !strcontains(output.flux_bootstrap_yaml, "insecure") && !strcontains(output.flux_bootstrap_yaml, "GitRepository") && !strcontains(output.flux_bootstrap_yaml, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(output.flux_bootstrap_yaml, "\n  sourceRef: {kind: OCIRepository,name: catalog}\n")
     error_message = "SOV-510 (huawei branch): the flux bootstrap must hold the OCIRepository catalog of the kit artifact, verified with cosign, at the tag of RELEASE_VERSION, read by the root Kustomization, and no Git source and no kit key FIRE_CUTOVER_ON_HANDOVER."
   }
 
@@ -604,7 +605,7 @@ run "huawei_render_is_valid" {
   }
 
   assert {
-    condition     = length(regexall("\n    kubectl -n flux-system create cm sovereign-variables --from-env-file=/var/lib/catalyst/variables\\.env && kubectl -n flux-system create secret generic release-signing-key --from-literal=cosign\\.pub=\"\\$\\(sed -n s/\\^RELEASE_PUBLIC_KEY_B64=//p /var/lib/catalyst/variables\\.env\\|base64 -d\\)\" && kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml \\|\\| \\{ ", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f /var/lib/catalyst/flux-bootstrap\\.yaml", output.rendered_cloud_init)) == 1
+    condition     = length(regexall("\n    kubectl -n flux-system create cm sovereign-variables --from-env-file=variables\\.env && kubectl -n flux-system create secret generic release-signing-key --from-literal=cosign\\.pub=\"\\$\\(sed -n s/\\^RELEASE_PUBLIC_KEY_B64=//p /var/lib/catalyst/variables\\.env\\|base64 -d\\)\" && kubectl apply -f flux-bootstrap\\.yaml \\|\\| \\{ ", output.rendered_cloud_init)) == 1 && length(regexall("kubectl apply -f flux-bootstrap\\.yaml", output.rendered_cloud_init)) == 1
     error_message = "SOV-134 (huawei branch): ConfigMap sovereign-variables must be created from variables.env right before the one apply of flux-bootstrap.yaml, under the same exit 92."
   }
 
@@ -621,12 +622,12 @@ run "huawei_render_is_valid" {
   }
 
   assert {
-    condition     = length(regexall("\n      sh /var/lib/catalyst/oci_fetch k3s-install v1\\.31\\.4-k3s1 /var/lib/catalyst/k3s-install\\.sh https://[^ ]+ \\\\\n", output.rendered_cloud_init)) == 1 && length(regexall("; do sh /var/lib/catalyst/oci_fetch gateway-api-experimental-install v1\\.1\\.0 /var/lib/catalyst/gwapi\\.yaml https://[^ ]+/v1\\.1\\.0/experimental-install\\.yaml && kubectl apply -f /var/lib/catalyst/gwapi\\.yaml && break;", output.rendered_cloud_init)) == 1 && length(regexall("\n     sh /var/lib/catalyst/oci_fetch flux-install v2\\.8\\.8 /var/lib/catalyst/flux\\.yaml https://[^ ]+/v2\\.8\\.8/install\\.yaml && kubectl apply -f /var/lib/catalyst/flux\\.yaml \\|\\| true\n", output.rendered_cloud_init)) == 1 && length(regexall("sh /var/lib/catalyst/oci_fetch ", output.rendered_cloud_init)) == 3 && !strcontains(output.rendered_cloud_init, "curl -fsSL --max-time 60 https://") && !strcontains(output.rendered_cloud_init, "kubectl apply -f https://") && !strcontains(output.rendered_cloud_init, "/install.yaml | kubectl apply")
+    condition     = length(regexall("\n      sh oci_fetch k3s-install v1\\.31\\.4-k3s1 k3s-install\\.sh https://[^ ]+ \\\\\n", output.rendered_cloud_init)) == 1 && length(regexall("; do sh oci_fetch gateway-api-experimental-install v1\\.6\\.1 gwapi\\.yaml https://[^ ]+/v1\\.6\\.1/experimental-install\\.yaml && kubectl apply --server-side -f gwapi\\.yaml && break;", output.rendered_cloud_init)) == 1 && length(regexall("\n     sh oci_fetch flux-install v2\\.8\\.8 flux\\.yaml https://[^ ]+/v2\\.8\\.8/install\\.yaml && kubectl apply -f flux\\.yaml \\|\\| true\n", output.rendered_cloud_init)) == 1 && length(regexall("sh (/var/lib/catalyst/)?oci_fetch ", output.rendered_cloud_init)) == 3 && !strcontains(output.rendered_cloud_init, "curl -fsSL --max-time 60 https://") && !strcontains(output.rendered_cloud_init, "kubectl apply -f https://") && !strcontains(output.rendered_cloud_init, "/install.yaml | kubectl apply")
     error_message = "SOV-142 (huawei branch): the k3s installer, the Gateway API manifest and the Flux install manifest must each be fetched with oci_fetch, once, with the upstream address as the fallback, and none of them directly."
   }
 
   assert {
-    condition     = length(regexall("\n    kubectl -n flux-system delete deployment,service,serviceaccount source-watcher --ignore-not-found \\|\\| true\n", output.rendered_cloud_init)) == 1
+    condition     = length(regexall("\n    kubectl -n flux-system delete netpol/allow-egress netpol/allow-scraping netpol/allow-webhooks deploy/source-watcher svc/source-watcher sa/source-watcher --ignore-not-found \\|\\| true\n", output.rendered_cloud_init)) == 1
     error_message = "CTL-620 (huawei branch): cloud-init must delete, once, the source-watcher Deployment, Service and ServiceAccount that the Flux install manifest creates; nothing uses it and bp-flux does not render it."
   }
 
@@ -655,8 +656,8 @@ run "huawei_render_is_valid" {
   }
 
   assert {
-    condition     = yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 4] == "find /var/lib/cloud -maxdepth 3 -type f \\( -name obj.pkl -o -name 'user-data*' -o -name cloud-config.txt \\) -exec shred -u {} +\ntouch /etc/cloud/cloud-init.disabled\n" && yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 1] == "sh /var/lib/catalyst/mark cloud-init-complete||true"
-    error_message = "SEC-164 (huawei branch): the runcmd item before the three completion items must shred the user data under /var/lib/cloud and turn cloud-init off, as in the hetzner branch."
+    condition     = yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 3] == "find /var/lib/cloud -maxdepth 3 -type f \\( -name obj.pkl -o -name 'user-data*' -o -name cloud-config.txt \\) -exec shred -u {} +\ntouch /etc/cloud/cloud-init.disabled\n" && yamldecode(output.rendered_cloud_init).runcmd[length(yamldecode(output.rendered_cloud_init).runcmd) - 1] == "sh /var/lib/catalyst/mark cloud-init-complete||true"
+    error_message = "SEC-164 (huawei branch): the runcmd item before the two completion items must shred the user data under /var/lib/cloud and turn cloud-init off, as in the hetzner branch."
   }
 
   # SOV-149 (IPv4-only branch): no pre-pull of the Flux controller images or

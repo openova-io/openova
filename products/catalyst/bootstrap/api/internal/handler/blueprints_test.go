@@ -225,7 +225,7 @@ spec:
   manifests:
     chart: ` + strings.TrimPrefix(name, "bp-") + `
     source:
-      kind: HelmRepository
+      kind: HelmChart
       ref: bitnami
   configSchema:
     type: object

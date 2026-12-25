@@ -23,7 +23,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 02a | 02a-bp-cert-manager-issuers.yaml | bp-cert-manager-issuers | cert-manager-issuers | cert-manager | bp-cert-manager-issuers | bp-cert-manager | - | same |
 | 03 | 03-flux.yaml | bp-flux | flux | flux-system | bp-flux | bp-cert-manager | - | same |
 | 04 | 04-crossplane.yaml | bp-crossplane | crossplane | crossplane-system | bp-crossplane | bp-flux | - | same |
-| 04a | 04a-bp-system-upgrade-controller.yaml | bp-system-upgrade-controller | system-upgrade-controller | kube-system | bp-system-upgrade-controller | bp-cilium | - | same |
+| 04a | 04a-bp-system-upgrade-controller.yaml | bp-system-upgrade-controller | system-upgrade-controller | kube-system | bp-system-upgrade-controller | bp-cilium | `values.gatewayAdmission.enabled=${CILIUM_GATEWAY_HOSTNETWORK_ENABLED:=false}` | same |
 | 04b | 04b-bp-kured.yaml | bp-kured | kured | kube-system | bp-kured | bp-cilium | - | same |
 | 05a | 05a-reflector.yaml | bp-reflector | reflector | reflector | bp-reflector | bp-cert-manager | - | same |
 | 06 | 06-bp-dragonfly.yaml | bp-dragonfly | dragonfly | dragonfly | bp-dragonfly | bp-cilium | - | same |
@@ -91,7 +91,7 @@ One row for each HelmRelease of each file that `clusters/_template/bootstrap-kit
 | 85 | 85-bp-speech.yaml | bp-speech | speech | model-serving | bp-speech | bp-bge, storage-ready | `values.enabled=${MODEL_PLANE_TRANSCRIPTION:=false}` | same |
 | 86 | 86-bp-kagent.yaml | bp-kagent-crds | substrate-crds | ate-system | bp-kagent | bp-cilium | - | same |
 | 86 | 86-bp-kagent.yaml | bp-kagent-atelet | substrate-atelet | ate-system | bp-kagent | bp-kagent-crds | - | same |
-| 86 | 86-bp-kagent.yaml | bp-kagent | substrate | ate-system | bp-kagent | bp-kagent-atelet, bp-openbao, bp-secrets-store-csi | - | same |
+| 86 | 86-bp-kagent.yaml | bp-kagent | substrate | ate-system | bp-kagent | bp-kagent-atelet, bp-openbao, bp-secrets-store-csi, bp-external-secrets-stores | - | same |
 | 95 | 95-bp-stalwart-sovereign.yaml | bp-stalwart-sovereign | bp-stalwart-sovereign | platform | bp-stalwart-sovereign | bp-cert-manager, storage-ready | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |
 | 99 | 99-bp-conformance.yaml | bp-conformance | conformance | catalyst-system | bp-conformance | bp-catalyst-platform | `suspend=${SECONDARY_HR_SUSPEND:=false}` | same |
 

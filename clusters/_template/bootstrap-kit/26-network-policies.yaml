@@ -81,12 +81,13 @@ spec:
       # 1.0.5 (#4291 Workstream C): allowSystemNamespaces drops the retired
       # plane vCluster syncer namespaces + adds guacamole + sandbox
       # (de-vclustered to their own host namespaces).
-      version: 1.0.37
+      version: 1.0.38
       sourceRef:
         kind: HelmRepository
         name: bp-network-policies
         namespace: flux-system
-  # enabled: true renders one cluster-wide object, baseline-deny-metadata:
+  # enabled: true renders two cluster-wide objects. baseline-hubble-relay lets
+  # only the Hubble page reach the Hubble relay. baseline-deny-metadata is
   # an egress deny to the instance metadata address 169.254.169.254 for every
   # pod whose label network.openova.io/metadata-access is not "true". It puts
   # no pod under default deny, so no other path is cut. Pods on the host

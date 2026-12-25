@@ -30,8 +30,9 @@
 # object replaced together with the machine.
 #
 # The bucket also holds the workers' node registry file, for the same reason:
-# it names the installation's registries and carries the pull login. Only the
-# workers' identity reads it.
+# it names the installation's registries and carries the pull login. And it
+# holds one region label file per region, whose label key names the product.
+# Only the workers' identity reads them.
 #
 # The module's state holds the whole document in clear (the content of
 # aws_s3_object.boot, and of aws_s3_object.worker_registries), so whoever
@@ -129,6 +130,25 @@ resource "aws_s3_object" "worker_registries" {
   ]
 }
 
+# The region label of the nodes of each region (local.worker_label_file), read
+# the same way into /etc/rancher/k3s/config.yaml.d. Every region has its file,
+# one without bootstrap workers too: a day-2 pool (day2/nodepool) reads it.
+resource "aws_s3_object" "worker_label" {
+  for_each               = local.region_by_code
+  bucket                 = aws_s3_bucket.boot.id
+  key                    = local.worker_label_key[each.key]
+  content                = local.worker_label_file[each.key]
+  content_type           = "text/plain"
+  server_side_encryption = "AES256"
+
+  depends_on = [
+    aws_s3_bucket_public_access_block.boot,
+    aws_s3_bucket_ownership_controls.boot,
+    aws_s3_bucket_server_side_encryption_configuration.boot,
+    aws_s3_bucket_policy.boot,
+  ]
+}
+
 resource "aws_iam_role_policy" "worker_registries" {
   name = "node-registry-file"
   role = aws_iam_role.node.id
@@ -137,7 +157,7 @@ resource "aws_iam_role_policy" "worker_registries" {
     Statement = [{
       Effect   = "Allow"
       Action   = "s3:GetObject"
-      Resource = "${aws_s3_bucket.boot.arn}/${local.worker_registries_key}"
+      Resource = [for key in concat([local.worker_registries_key], values(local.worker_label_key)) : "${aws_s3_bucket.boot.arn}/${key}"]
     }]
   })
 }
@@ -145,7 +165,7 @@ resource "aws_iam_role_policy" "worker_registries" {
 # The identity of each control plane: what the machines' shared identity
 # (iam.tf) may do on the cloud, those two policies taken as they are, and the
 # read of that machine's own document. The workers keep the shared identity:
-# it reads their registry file and no document.
+# it reads their registry file, the region labels and no document.
 resource "aws_iam_role" "control_plane" {
   for_each           = local.control_plane_regions
   name_prefix        = "node-identity-cp-"

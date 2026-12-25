@@ -361,7 +361,7 @@ capabilityBinding:
   image:
     repository: ghcr.io/openova-io/openova/capability-probe
     # Pinned by the promote job of build-capability-probe.yaml, by this marker.
-    tag: "1fbc903"  # capability-probe pin
+    tag: "7780d2e"  # capability-probe pin
     pullPolicy: IfNotPresent
   imagePullSecrets:
     - name: ghcr-pull
@@ -374,11 +374,17 @@ capabilityBinding:
     role: postgres-binding
   # How long the binder waits for the role and the database to exist.
   wait: 8m
+  # Of the binding Job and of the removal Job. Both limits are written here: the
+  # baseline policy resource-limits (platform/kyverno-policies) reads the Job,
+  # not the Pod, so a LimitRange default does not satisfy it. The probe mostly
+  # waits (one look at the cluster every 10 seconds); the limit is the one of
+  # the chart's other Jobs.
   resources:
     requests:
       cpu: 10m
       memory: 32Mi
     limits:
+      cpu: 200m
       memory: 64Mi
 
 # ── Role passwords (SEC-231) ────────────────────────────────────────────
@@ -468,9 +474,9 @@ retireGate:
 # account <release>-function-test on the first database, owner of schema
 # function_test only), and the test logs in with it, read as a file, before
 # and after the owners retire; false, the default, leaves the test at
-# pg_isready, with no login. Kit slots 16a, 16c and 16d set it: their
-# namespace is the one OpenBao reaches on 5432 (platform/network-policies,
-# the flow shared-data <- openbao).
+# pg_isready, with no login. Kit slots 16a, 16c and 16d set it. OpenBao
+# reaches the instances on 5432 through the rule the binder renders beside
+# its Job (platform/secrets-lib, openova.dbBinder).
 databaseCredentials:
   static: []
   dynamic: []

@@ -591,6 +591,17 @@ Sovereign that ran it, and nothing reads them. Delete them once:
 kubectl -n catalyst delete configmap self-sovereign-cutover-daytwo-request self-sovereign-cutover-daytwo-delivery self-sovereign-cutover-daytwo-missing --ignore-not-found
 ```
 
+### 2.10b The provider pack repository of the local Gitea
+
+The CronJob `catalyst/pack-push` (`clusters/_template/release-sync/pack-push.yaml`,
+bootstrap-kit slot `06c-release-sync`) fills the local repository
+`openova/provider-pack`, from which the Workspaces of the cloud take their
+module: every ten minutes, in the writer region, before and after the cutover,
+it pushes the provider packs of the running release as the tag `v<release>` when
+that tag is absent. Each pack lies under `infra/providers/<pack>` in the tag, the
+path the module addresses of the Workspaces name. When a Workspace reports that it cannot find the tag, read
+the log of the last Job of that CronJob.
+
 ### 2.11 Per-instance verification ledger
 
 Every Sovereign instance carries a `docs/ledger/TRUST.md` ledger of claimed-done items in 4 states:
@@ -893,6 +904,8 @@ A fresh install from this tree runs k3s **v1.35.10+k3s1**, the default of `k3s_v
 7. **Compare.** `kubectl get nodes` shows every node at `v1.35.10+k3s1`. `kubectl get --raw /apis/certificates.k8s.io/v1beta1` lists the resources `clustertrustbundles` and `podcertificaterequests`. `flux get kustomizations -A` and `flux get helmreleases -A` show every object Ready. `kubectl get pods -A` shows no Pod in `CrashLoopBackOff` or `ImagePullBackOff`. Then delete `/root/k3s-v1.35.10`, `/root/k3s-v1.34`, `/root/pod-certificates.flags` and the kept unit on every node.
 
 The key `K3S_VERSION` of the region's variables document (`flux-system/sovereign-variables`) keeps the release of the install, as in §2.15b; this procedure does not change it.
+
+The settings of `MutatingAdmissionPolicy` are not part of this procedure. Where the Gateways listen in the host network, the Plan `api-admission-gate` of `bp-system-upgrade-controller` writes them to `/etc/rancher/k3s/config.yaml.d/admission-policy.yaml` on every control-plane node and restarts `k3s`, one node after another. A region below 1.34 has no such API, so the Plan changes nothing there; it runs again when the pin of its image moves. Before a move to a Kubernetes version that no longer knows the feature gate, take the gate out of the boot template and this file, because an API server does not start with an unknown gate.
 
 No step goes back in place. Before the first server restarts in step 5, nothing has changed. After it, the way back is the snapshot of step 3 with the 1.34 binary and unit: on every node that moved, put `/root/k3s-v1.34` back as `/usr/local/bin/k3s` and the kept unit back in `/etc/systemd/system/`, then run `systemctl daemon-reload`; stop k3s on every server, run `k3s server --cluster-reset --cluster-reset-restore-path=<snapshot>` on the server that took it, delete `/var/lib/rancher/k3s/server/db` on the other servers and start k3s on each. Every write after the snapshot is lost. Until a CI job runs these steps, the train's upgrade proof on a Sovereign is their test.
 
@@ -1335,7 +1348,7 @@ One kit variable, `OPENBAO_LISTENER_STAGE`, chooses what the server serves and w
 
 Any other value fails the render. The StatefulSet rolls `OnDelete`: a new listener stanza takes effect only after its pod is deleted. The chart's function test (`helm test bp-openbao`) checks that every server pod serves what the stage's clients dial and names each pod not yet deleted since the stage moved.
 
-No client holds an address of its own. A chart derives it from the stage in its `listenerAddress` helper. The raw manifests of `clusters/_template/infrastructure` have no template, so bp-openbao derives the values for them (`templates/client-vars.yaml`) and writes them to the ConfigMap `flux-system/openbao-client-vars`: `OPENBAO_CLIENT_ADDRESS`, and `OPENBAO_CLIENT_CA_FILE`, which is empty while clients dial the plain port. The Kustomizations `infrastructure-providers` and `infrastructure-config` substitute from it. They read it as not optional: until bp-openbao has written it, they wait and apply nothing. The two stores name the CA through `caProvider`, the credential rotation through `--openbao-ca-file`. The engine pod of provider-opentofu carries `VAULT_ADDR`, `VAULT_CACERT` and `BAO_CACERT`, which the vault provider of the day-2 modules and the key provider of the state read; the modules name no address.
+No client holds an address of its own. A chart derives it from the stage in its `listenerAddress` helper. The raw manifests of `clusters/_template/infrastructure` have no template, so bp-openbao derives the address for them (`templates/client-vars.yaml`) and writes it to the ConfigMap `flux-system/openbao-client-vars` as `OPENBAO_CLIENT_ADDRESS`. No value of that ConfigMap may be empty at any stage: Flux applies an empty variable as null, and the API server then refuses the whole Kustomization. The Kustomizations `infrastructure-providers` and `infrastructure-config` substitute from it. They read it as not optional: until bp-openbao has written it, they wait and apply nothing. The two stores name the CA through `caProvider`, the credential rotation through `--openbao-ca-file`. The engine pod of provider-opentofu carries `VAULT_ADDR`, `VAULT_CACERT` and `BAO_CACERT`, which the vault provider of the day-2 modules and the key provider of the state read; the modules name no address. The two CA variables name the mounted file `/etc/openbao-listener-ca/ca.crt` at every stage.
 
 The kit installs the chart versions it pins, and those pins are release-owned. A chart published before this listener (bp-openbao up to 1.2.126) needs a plain value in the kit, and the register in `tools/guards/cmd/openbao-plain-address/register.go` holds each such value (slot, value, pinned version, reason, end). The register is empty: the pins moved past that chart. The guard fails an entry whose slot pins a version past the entry's, an entry that matches nothing, and a default stage past `both-clients-plain` while an entry lives. The release moves the walk in this order; steps 1 and 2 are done, steps 3 to 6 are open:
 
@@ -1449,7 +1462,7 @@ spec:
   manifests:
     source:
       kind: HelmChart
-      ref: oci://ghcr.io/openova-io/bp-wordpress:1.3.0
+      ref: openova-catalog   # the NAME of a HelmRepository; omit for the catalog's own
   upgrades:
     from: [ 1.2.x, 1.1.x ]
     blocks: [ 1.0.x ]
@@ -1467,6 +1480,22 @@ spec:
 
 The console form is generated from `configSchema` — never hand-written. JSON Schema features supported: `type`, `format`, `default`, `enum`, `minimum`, `maximum`, `oneOf`/`anyOf`, `dependencies`, and `x-catalyst-ui-hint` for non-trivial widgets (`password`, `domain-picker`, `application-ref`).
 
+### 3.4a A chart that renders a CNPG Cluster: `databaseClusters`
+
+The application-controller fences the releases of one Organization from each other. A release reaches only the databases it owns, and CNPG labels a database pod with the Cluster name, not with the release. So the Blueprint states how its chart names its Clusters, in `spec.manifests.databaseClusters`:
+
+```yaml
+manifests:
+  chart: bp-postgres
+  databaseClusters:
+    value: instance.name          # the chart value that names the Cluster
+    default: postgres             # the name when that value is empty
+    suffixes: ["", "-replica"]    # one Cluster per ending
+    truncate: 63                  # the chart cuts a name with an ending here
+```
+
+A chart that builds the name with its fullname helper states `fullname: { name: <chart name>, overridable: <true when it takes fullnameOverride> }`. A chart that names the Cluster after the Application states `applicationSuffix`; one that names a Cluster per region states `regionNames`, the path of its map region to name. The CRD describes every field. A test fails when a chart of this repository renders a Cluster and its Blueprint has no declaration, or the other way round. A Blueprint without the declaration is fenced by what the cluster shows: its Clusters are read live, so the first start of its pods waits for that read.
+
 ### 3.5 Dependencies
 
 Hard, conditional, and reference dependencies all supported. Catalyst installs hard deps automatically; conditional deps are skipped if the predicate is false; reference deps resolve to a sibling Application in the same Environment.
@@ -1479,9 +1508,11 @@ Hard, conditional, and reference dependencies all supported. Catalyst installs h
 
 | `manifests.source.kind` | When to use |
 |---|---|
-| `HelmChart` | Most third-party apps with existing Helm charts |
-| `Kustomize` | Small custom apps; full patch control |
-| `OAM` | (Future, not yet supported) |
+| `HelmChart` | Most third-party apps with existing Helm charts; the release reads a Flux `HelmRepository` |
+| `Kustomize` | Small custom apps; full patch control; the release reads a Flux `GitRepository` |
+| `OAM` | (Future, not yet supported: the application controller refuses it) |
+
+`manifests.source.ref` is the **name** of that Flux object in the source namespace (`flux-system`), not a chart address: a card with its own chart repository names its `HelmRepository` there, and a card without `ref` uses the catalog's own, `openova-catalog`. The object must exist on the cluster; a card does not create it. The chart's name is `manifests.chart` and its version is `spec.version`. The Flux word `HelmRepository` is not a value of `manifests.source.kind`: the CRD refuses it.
 
 ### 3.8 Umbrella shape (HARD contract — CI-enforced)
 

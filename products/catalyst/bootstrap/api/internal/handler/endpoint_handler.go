@@ -62,6 +62,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/passthrough"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/siblings"
 )
 
 // ── Wire shapes (mirror docs/api/catalyst-api-openapi.yaml) ─────────
@@ -359,16 +360,6 @@ func extractOrgFromApp(app *unstructured.Unstructured) string {
 	return app.GetNamespace()
 }
 
-// extractBlueprintFromApp returns the blueprint name (without `bp-`
-// prefix) from the Application spec.
-func extractBlueprintFromApp(app *unstructured.Unstructured) string {
-	if app == nil {
-		return ""
-	}
-	v, _, _ := unstructured.NestedString(app.Object, "spec", "blueprintRef", "name")
-	return strings.TrimPrefix(v, "bp-")
-}
-
 // ── HTTP handlers ───────────────────────────────────────────────────
 
 // HandleListAppEndpoints — GET /catalyst/v1/apps/{id}/endpoints
@@ -387,7 +378,7 @@ func (h *Handler) HandleListAppEndpoints(w http.ResponseWriter, r *http.Request)
 		writeAppNotFound(w, uid, err)
 		return
 	}
-	bp := extractBlueprintFromApp(app)
+	bp := siblings.BlueprintOf(app)
 	bpDoc, bpErr := h.fetchBlueprint(r.Context(), r, bp)
 	if bpErr != nil {
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
@@ -435,7 +426,7 @@ func (h *Handler) HandleGetLaunchURL(w http.ResponseWriter, r *http.Request) {
 		appName string
 	)
 	if appErr == nil {
-		bp = extractBlueprintFromApp(app)
+		bp = siblings.BlueprintOf(app)
 		org = extractOrgFromApp(app)
 		appName = app.GetName()
 	} else {
@@ -691,7 +682,7 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		existing = append(existing, admission.ExistingApplication{
 			Name:       existingList[i].GetName(),
 			InstanceID: instanceID,
-			Blueprint:  extractBlueprintFromApp(&existingList[i]),
+			Blueprint:  siblings.BlueprintOf(&existingList[i]),
 		})
 	}
 
@@ -754,8 +745,10 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		return nil, "", &refError{Status: http.StatusInternalServerError, Code: "create-failed", Message: err.Error()}
 	}
 	binding.StampVersion(obj, refs.BlueprintVersion, bpDoc.Version) // the Blueprint CR's own spec.version (validateInstallRefs), else the catalog projection
-	if len(dependsOnEntries) > 0 {
-		_ = unstructured.SetNestedSlice(obj.Object, dependsOnEntries, "spec", "dependsOn")
+	// spec.dependsOn: the backing services above and the other products of the
+	// Organization that the Blueprint's card depends on.
+	if err := siblings.Declare(ctx, d, refs.Namespace, obj, bpDoc.Depends, backing, dependsOnEntries); err != nil {
+		return nil, "", err
 	}
 	// The passthrough hosts in the Organization's file first, then the dry check, the one commit of the consumer, its new backing Applications and the Context of each reused instance (CTL-162) on exactly the mark the check read, then the shared sections (binding.AddConsumer).
 	o, err := passthrough.Install(ctx, h.orgIntent, refs.Org, bpDoc.Endpoints, intentAuthor(ctx), func() (intent.Outcome, error) {
@@ -1017,7 +1010,7 @@ func (h *Handler) HandleListBlueprintInstances(w http.ResponseWriter, r *http.Re
 	out := []applicationSummary{}
 	for i := range list.Items {
 		item := &list.Items[i]
-		blueprint := extractBlueprintFromApp(item)
+		blueprint := siblings.BlueprintOf(item)
 		if blueprint != bp {
 			continue
 		}
@@ -1299,6 +1292,8 @@ type blueprintMeta struct {
 	ContextSchema *contextSchemaDecl `yaml:"contextSchema,omitempty" json:"contextSchema,omitempty"`
 	// Requires — spec.requires: the capabilities an Application needs.
 	Requires []capability.Requirement `yaml:"requires,omitempty" json:"requires,omitempty"`
+	// Depends — spec.depends: the Blueprints this one works with; read by siblings.Declare.
+	Depends siblings.Depends `yaml:"depends,omitempty" json:"depends,omitempty"`
 }
 
 type endpointDecl struct {
@@ -1914,7 +1909,7 @@ func listAppsInOrg(ctx context.Context, c dynamic.Interface, org, blueprint stri
 	want := strings.TrimPrefix(blueprint, "bp-")
 	out := []unstructured.Unstructured{}
 	for i := range list.Items {
-		bp := extractBlueprintFromApp(&list.Items[i])
+		bp := siblings.BlueprintOf(&list.Items[i])
 		if bp == want {
 			out = append(out, list.Items[i])
 		}
@@ -2001,8 +1996,8 @@ func newApplicationCRFromSeed(seed instances.ApplicationSeed) *unstructured.Unst
 	// label). Neither derived spelling on this CR is a substitute: both
 	// metadata.namespace and spec.environmentRef are deliberately slugged
 	// because the CRD pattern forbids dots, and the chip prints what it
-	// reads — a slugged value would paint `sovereign-example-org` where the
-	// operator expects `sovereign.example.org`.
+	// reads — a slugged value would paint `acme-example-com` where the
+	// operator expects `acme.example.com`.
 	//
 	// Omitted when empty, matching producer 1: an empty ref claims an
 	// Org with no name, while an absent one honestly reads as

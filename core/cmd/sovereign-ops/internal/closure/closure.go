@@ -38,10 +38,11 @@
 // --verify-only does only that check, reading the bill from --to, and writes
 // nothing.
 //
-// --pack-repo <git address> then pushes the tree of the release's provider
-// pack (the one artifact of kind provider-pack, or --pack-path) as the tag
-// v<version> of that Git repository, creating the repository when it is
-// absent and doing nothing when the tag exists. --set-channel <c> moves the
+// --pack-repo <git address> then pushes the release's provider packs, each
+// under infra/providers/<pack>, as the tag v<version> of that Git repository,
+// creating the repository when it is absent and doing nothing when the tag
+// exists. --pack-path names the Sovereign's own pack; it is needed when the
+// release lists more than one. --set-channel <c> moves the
 // tag <c> of catalyst-kit and, last, of catalyst-bom on --to to this release,
 // only when release.yaml names the channel <c>.
 //
