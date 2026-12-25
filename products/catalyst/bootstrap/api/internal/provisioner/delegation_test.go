@@ -925,8 +925,9 @@ func TestDelegationIsWiredIntoTheDeploymentFlow(t *testing.T) {
 	start := "startDelegation(h, dep, result)"
 	for _, c := range []struct{ file, fn, want string }{
 		{"../handler/deployments.go", "CreateDeployment", "dep.Request.ZoneDelegation = decided.ZoneDelegation"},
-		{"../handler/deployments.go", "runProvisioning", start},
-		{"../handler/retry.go", "runProvisioningRetry", start},
+		{"../handler/deployments.go", "runProvisioning", "applyComplete(h, dep, result)"},
+		{"../handler/retry.go", "runProvisioningRetry", "applyComplete(h, dep, result)"},
+		{"../handler/deployments.go", "applyComplete", start},
 		{"../handler/deployments.go", "startDelegation", "provisioner.StartDelegation(provisioner.DelegationZonesOf(h.powerdnsZoneClient), decision, result, delegationHolder(h, dep), (func(ev provisioner.Event) literal), (func(zone string) literal))"},
 		{"../handler/deployments.go", "startDelegation", "cur.Request.ZoneDelegation.MarkWritten(zone, result.NameServers)"},
 		{"../handler/deployments.go", "CreateDeployment", "Request: provisioner.ForNewDeployment(req)"},

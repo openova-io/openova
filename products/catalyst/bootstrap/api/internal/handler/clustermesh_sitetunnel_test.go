@@ -375,3 +375,20 @@ func TestAutoEstablishClusterMesh_SiteTunnelAnsweringWiresMeshThenObserves(t *te
 		}
 	}
 }
+
+// TestAutoEstablishClusterMesh_SaysWhyNoSiteTunnelIsWired: regions in two
+// provider groups whose record holds no network registry are not linked, and
+// the deployment's events say so instead of nothing.
+func TestAutoEstablishClusterMesh_SaysWhyNoSiteTunnelIsWired(t *testing.T) {
+	fx := newTestFixture(t, []bool{true, true})
+	defer installClusterMeshClientFactory(fx.clients)()
+	defer installClusterMeshDynamicClientFactory(fx.dynClients)()
+	useSiteTunnelEntries(t, fx, tunnelEntries(fixtureSlots(t, fx), "g1", "g2"))
+	fx.dep.Result.NetworkRegistry = ""
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	_, _, _ = fx.handler.autoEstablishClusterMesh(ctx, fx.dep)
+	if !hasClusterMeshEvent(fx.dep, "warn", "Site tunnel", "no network registry") {
+		t.Errorf("no event says why the site tunnel is missing:\n%s", dumpClusterMeshEvents(fx.dep))
+	}
+}
