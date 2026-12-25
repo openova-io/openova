@@ -198,6 +198,9 @@ func TestRunWholeBootOnFakeRoot(t *testing.T) {
 	if bytes.Contains(cilium, []byte("NODE_IP_PLACEHOLDER")) {
 		t.Error("cilium values still hold the placeholder")
 	}
+	if bytes.Contains(cilium, []byte("A_/")) || !bytes.Contains(cilium, []byte("container.apparmor.security.beta.kubernetes.io/cilium-agent: ")) {
+		t.Error("cilium values still hold the short form of the AppArmor annotation prefix")
+	}
 	if n := f.count("/var/lib/catalyst/k3s-install.sh"); n != 1 {
 		t.Errorf("k3s installed %d times, want 1", n)
 	}
