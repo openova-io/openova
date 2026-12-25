@@ -1312,6 +1312,15 @@ The disk drivers and cloud controllers of every region read the cloud key from `
 
 The wait is bounded by `stepTimeouts.parentReleasePropagateSeconds` of the cutover chart. At the bound the step fails as transient. The failure names every reader still on the old key, and the bootstrap key stays valid.
 
+**The two acts of the owner (mode supplied).** Two conditions of the cutover can only be met by the owner of the Sovereign, at the cloud. The chain waits for each of them. A wait is not a failed attempt: it uses none of the automatic repetitions, the status shows it as `ownerWait`, and the console's cutover card says "Waiting for you" with the name of the cloud.
+
+1. *The own key* (step ownership-pivot, reasons `own-key-required` and `own-key-refused`). The owner creates a second access key in the account at the cloud named on the card and enters it in the card's form. The console sends it once, to `PUT /api/v1/sovereign/cutover/own-cloud-key`, which only an owner of the Sovereign may call. The API writes it to `secret/catalyst/cloud/<provider>/sovereign` and answers only "stored" or the reason of a refusal. It refuses the key the Sovereign was created with.
+2. *The bootstrap key* (step parent-release, reason `bootstrap-key-still-valid`). The owner deletes the key the Sovereign was created with, and only that key, at the cloud named on the card. On a Sovereign with two clouds the card names the one cloud whose key this is; the keys at the other cloud stay. Not before the card asks for it: until then the bring-up drivers still run on it. When the cloud refuses the key, the card shows since when it is dead.
+
+The reason `bootstrap-key-in-use` says that both keys are one key: enter another own key, and delete nothing at the cloud.
+
+The engine looks again every few minutes and goes on by itself. "Check now" on the card, or `POST /api/v1/sovereign/cutover/start`, looks at once. On a Sovereign whose catalyst-api has `CATALYST_FIRE_CUTOVER_ON_HANDOVER=false` nothing looks by itself: use "Check now" after each act.
+
 **The node DaemonSet of the first cloud's disk driver.** `csi-evs-node` in namespace `huawei-evs-csi` updates OnDelete. Its chart states that a replaced node Pod drops the stage mount of every volume attached to its node (`platform/huawei-evs-csi/chart/templates/node-daemonset.yaml`, the comment on `updateStrategy`). The step therefore never deletes those Pods; it names the nodes whose Pod still runs on the old key. For each named node, one at a time:
 
 1. `kubectl cordon <node>`, then `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`.
