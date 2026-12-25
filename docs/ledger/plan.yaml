@@ -66,7 +66,7 @@ locks:
   - products/chargeback/internal/**
   - products/chargeback/docrender/**
 bootstrap: [FND-021, FND-022]
-adr_next: 45
+adr_next: 44
 record_files:
 - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
 - scripts/secret-guard-baselines/check-no-derived-credentials.txt
