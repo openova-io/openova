@@ -127,7 +127,7 @@ func (u *upRegion) renderStorage() {
 	u.data[stateCopy], u.data[vaultCopy], u.data[databaseCopy] = u.data[bucketCopy], u.data[bucketCopy], u.data[bucketCopy]
 	// The databases of the platform's own charts; the namespaces of slots 13,
 	// 13f and 83 are absent here, as in a secondary region.
-	for _, ns := range []string{"gitea", "powerdns", "powerdns-admin", "cnpg"} {
+	for _, ns := range []string{"gitea", "powerdns", "powerdns-admin", "cnpg", "ate-system"} {
 		u.data[ns+"/object-storage"] = u.data[bucketCopy]
 	}
 	u.changed[registryCopy], u.changed[stateCopy] = *u.clock, *u.clock

@@ -48,8 +48,8 @@ const (
 	k86SlotFile = "clusters/_template/bootstrap-kit/86-bp-kagent.yaml"
 	k86Chart    = "platform/kagent/chart"
 	k86NS       = "ate-system"
-	k86RW       = "postgres://substrate_readwrite_user@postgres.ate-system.svc:5432/substrate?sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem&sslcert=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem"
-	k86Owner    = "postgres://substrate_owner_user@postgres.ate-system.svc:5432/substrate?sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem&sslcert=/run/postgres.podcert.ate.dev/substrate_owner_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_owner_user.pem"
+	k86RW       = "postgres://substrate_readwrite_user@postgres.ate-system.svc:5432/substrate?sslmode=verify-full&sslrootcert=/run/substrate-postgres-ca/ca.crt&sslcert=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem"
+	k86Owner    = "postgres://substrate_owner_user@postgres.ate-system.svc:5432/substrate?sslmode=verify-full&sslrootcert=/run/substrate-postgres-ca/ca.crt&sslcert=/run/postgres.podcert.ate.dev/substrate_owner_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_owner_user.pem"
 )
 
 // k86Asserted names, per release and in the order of its patches, the
@@ -287,6 +287,14 @@ func k86Findings(sub, up, atelet, docs []map[string]any) []string {
 	if k86Walk(deploy("ate-api-server"), "secretKeyRef") {
 		add("dsn", "ate-api-server still holds a secretKeyRef")
 	}
+	// The authority of the database's certificate, without its key.
+	caVolume := k86Norm(k86Get(k86Named(k86Get(deploy("ate-api-server"), "spec", "template", "spec", "volumes"), "postgres-server-ca"), "secret"))
+	if want := k86Norm(map[string]any{"secretName": "substrate-postgres-ca", "items": []any{map[string]any{"key": "ca.crt", "path": "ca.crt"}}}); !reflect.DeepEqual(caVolume, want) {
+		add("dsn", "the volume postgres-server-ca of ate-api-server is %v, want %v", caVolume, want)
+	}
+	if m := k86Named(k86Get(api, "volumeMounts"), "postgres-server-ca"); k86Str(k86Get(m, "mountPath")) != "/run/substrate-postgres-ca" || k86Get(m, "readOnly") != true || k86Get(m, "subPath") != nil {
+		add("dsn", "ate-api-server mounts postgres-server-ca as %v, want read-only at /run/substrate-postgres-ca", k86Norm(m))
+	}
 
 	// router-config and credential-policy: the volumes the Organization
 	// controller's ConfigMaps fill, and who restarts on a change: Reloader the
@@ -486,6 +494,11 @@ func k86Findings(sub, up, atelet, docs []map[string]any) []string {
 		}
 	}
 
+	// A finished bucket Job leaves, so the next upgrade can change its template.
+	if ttl := k86Get(k86Find(sub, "Job", "rustfs-bucket-init"), "spec", "ttlSecondsAfterFinished"); fmt.Sprint(ttl) != "600" {
+		add("bucket-key", "the Job rustfs-bucket-init has ttlSecondsAfterFinished %v, want 600", ttl)
+	}
+
 	// maker: whatever a Pod of the two releases mounts or reads is made by them.
 	for _, s := range k86Sources(sub, atelet) {
 		if s.maker == "" {
@@ -569,11 +582,14 @@ func TestKagentSlot86_PostRenderResult(t *testing.T) {
 type k86Source struct{ pod, kind, name, maker string }
 
 // k86OutsideMakers are the sources another release of the kit makes: the login
-// of the image registry, reflected into every namespace of the kit, and the two
-// ConfigMaps the slot seeds and the Organization controller derives, asserted by
-// router-config, credential-policy and TestKagentSlot86_SeedsMatchTheChart.
+// of the image registry, reflected into every namespace of the kit, the
+// authority the database operator makes for the Cluster substrate-postgres, and
+// the two ConfigMaps the slot seeds and the Organization controller derives,
+// asserted by router-config, credential-policy and
+// TestKagentSlot86_SeedsMatchTheChart.
 var k86OutsideMakers = map[string]string{
 	"Secret ghcr-pull":                               "the kit's reflected registry login",
+	"Secret substrate-postgres-ca":                   "the CNPG operator, for the Cluster substrate-postgres",
 	"ConfigMap atenet-router-agent-spaces":           "the slot's seed, then the Organization controller",
 	"ConfigMap k8s-credential-provider-agent-spaces": "the slot's seed, then the Organization controller",
 }

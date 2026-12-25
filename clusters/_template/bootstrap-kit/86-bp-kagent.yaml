@@ -17,7 +17,8 @@
 # controller itself mounts nothing of this slot, so an Organization is created
 # whether the agent platform is installed, not Ready, or absent. The post-render step of the release substrate points the
 # router and the credential provider at those derived ConfigMaps, gives the
-# API server its database URL (client certificate, no password), admits the
+# API server its database URL (client certificate, no password) and the authority
+# of the database's certificate, admits the
 # Organization controller and the Organizations' kagent controllers to the API
 # server on 443 only, mounts the Pod Certificate CA pools from OpenBao by the
 # CSI driver (no Secret object; the SecretProviderClass is a template of the
@@ -26,10 +27,20 @@
 # fresh cluster; the Job of podcert-ca-pools-job.yaml beside it makes the pools
 # once OpenBao answers), mounts the signing pools of the actors the same way
 # (actor-pools.yaml, actor-pools-job.yaml), gives the object store the access key
-# born in OpenBao, and narrows upstream's cluster-wide rights. The chart writes
-# two Secrets from OpenBao, both in the register of Secret objects:
-# egress-mitm-ca-pool, which upstream's controller reads through the Kubernetes
-# API, and kagent-rustfs-credentials, which its readers take from the environment.
+# born in OpenBao, and narrows upstream's cluster-wide rights.
+#
+# The database is the chart's own CloudNativePG Cluster substrate-postgres with
+# the Service postgres (platform/kagent/chart/templates/postgres.yaml), one in
+# each region: the spaces of a region are written by that region's controller
+# into that region's Substrate, so no region reads another's database. It admits
+# the API server's two users by their Pod Certificates and nobody by password.
+#
+# The chart writes three Secrets from OpenBao, all in the register of Secret
+# objects: egress-mitm-ca-pool, which upstream's controller reads through the
+# Kubernetes API, kagent-rustfs-credentials, which its readers take from the
+# environment, and substrate-postgres-client-ca, the client authority the
+# database operator takes only as a Secret. A fourth, object-storage, is the
+# reflected copy the database's backup reads.
 # The rights:
 #   - the credential provider's cluster-wide read of every Secret is removed;
 #     it reads Secrets only in a namespace the Organization controller binds
@@ -166,6 +177,11 @@ spec:
     - name: bp-secrets-store-csi
     # The kinds ExternalSecret, PushSecret and SecretStore of the chart.
     - name: bp-external-secrets-stores
+    # The kinds Cluster and ScheduledBackup of the database.
+    - name: bp-cnpg
+    # The copy of object-storage in ate-system, which the database's archive and
+    # backup read.
+    - name: bp-reflector
   chart:
     spec:
       chart: bp-kagent
@@ -189,6 +205,18 @@ spec:
     disableWait: true
     remediation:
       retries: 3
+  valuesFrom:
+    # The archive and the daily backup of the database (decision record 0036,
+    # B1). Not optional: without the Secret the release waits, it does not
+    # install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: cnpg.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: cnpg.backup.objectStore.endpoint
   values:
     global:
       # The stage of the store's listener (SEC-330): the Job of the CA pools
@@ -196,6 +224,10 @@ spec:
       openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     cluster: true
     clusterCRDs: false
+    cnpg:
+      backup:
+        # In the archive's path: each region has its own database.
+        region: "${SOVEREIGN_REGION_CANONICAL_LABEL:-}"
     substrate:
       ateApi:
         authorization:
@@ -212,7 +244,11 @@ spec:
     - kustomize:
         patches:
           # The database URL of the API server, in place of upstream's two
-          # Secret references.
+          # Secret references. The database's certificate is of its operator's
+          # own authority, whose public certificate (ca.crt alone, never the
+          # key beside it) is mounted; the API server reads the file again for
+          # each new connection, so a renewed authority needs no restart. Not
+          # optional: the Pod waits until the operator has made it.
           - patch: |
               apiVersion: apps/v1
               kind: Deployment
@@ -226,11 +262,22 @@ spec:
                       - name: ate-api-server
                         env:
                           - name: ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING
-                            value: "postgres://substrate_readwrite_user@postgres.ate-system.svc:5432/substrate?sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem&sslcert=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem"
+                            value: "postgres://substrate_readwrite_user@postgres.ate-system.svc:5432/substrate?sslmode=verify-full&sslrootcert=/run/substrate-postgres-ca/ca.crt&sslcert=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem"
                             valueFrom: null
                           - name: ATE_API_POSTGRES_OWNER_CONNECTION_STRING
-                            value: "postgres://substrate_owner_user@postgres.ate-system.svc:5432/substrate?sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem&sslcert=/run/postgres.podcert.ate.dev/substrate_owner_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_owner_user.pem"
+                            value: "postgres://substrate_owner_user@postgres.ate-system.svc:5432/substrate?sslmode=verify-full&sslrootcert=/run/substrate-postgres-ca/ca.crt&sslcert=/run/postgres.podcert.ate.dev/substrate_owner_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_owner_user.pem"
                             valueFrom: null
+                        volumeMounts:
+                          - name: postgres-server-ca
+                            mountPath: /run/substrate-postgres-ca
+                            readOnly: true
+                    volumes:
+                      - name: postgres-server-ca
+                        secret:
+                          secretName: substrate-postgres-ca
+                          items:
+                            - key: ca.crt
+                              path: ca.crt
           # The router reads the caller list the Organization controller
           # writes (upstream's config plus one rule per Organization).
           - patch: |
@@ -465,6 +512,10 @@ spec:
                               secretKeyRef:
                                 name: kagent-rustfs-credentials
                                 key: AWS_SECRET_ACCESS_KEY
+          # The Job's template is immutable and upstream gives it one fixed name:
+          # a finished Job that stays makes the next upgrade that changes the
+          # template fail. It is removed ten minutes after it ends, and the next
+          # upgrade makes it anew (it creates the bucket only if it is missing).
           - patch: |
               apiVersion: batch/v1
               kind: Job
@@ -472,6 +523,7 @@ spec:
                 name: rustfs-bucket-init
                 namespace: ate-system
               spec:
+                ttlSecondsAfterFinished: 600
                 template:
                   spec:
                     containers:

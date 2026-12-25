@@ -225,6 +225,7 @@ opentelemetry-collector:
                 - role: pod
                   namespaces:
                     names:
+                      - ate-system
                       - chargeback
                       - cnpg
                       - gitea

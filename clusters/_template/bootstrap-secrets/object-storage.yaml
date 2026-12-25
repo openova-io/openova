@@ -10,7 +10,7 @@
 # databases (record 0036, B1; register entry database-backup-bucket), one for
 # the same in each namespace of a platform database: gitea (git-bundle-bucket,
 # also the Git bundle Job), powerdns, powerdns-admin, cnpg, org-services,
-# chargeback and ops-records (database-backup-bucket-<namespace>), and one
+# chargeback, ops-records and ate-system (database-backup-bucket-<namespace>), and one
 # in namespace crossplane-system for the s3 state back end of the
 # ClusterProviderConfig cloud, whose provider pod reads access-key and secret-key (CLD-171; register
 # entry state-backend-bucket); only the reflector writes them.
@@ -26,9 +26,9 @@ metadata:
     reconcile.fluxcd.io/watch: Enabled
   annotations:
     reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
-    reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "openbao,crossplane-system,shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,ops-records"
+    reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "openbao,crossplane-system,shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,ops-records,ate-system"
     reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
-    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "openbao,crossplane-system,shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,ops-records"
+    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "openbao,crossplane-system,shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,ops-records,ate-system"
 type: Opaque
 data:
   endpoint: "${OBJECT_STORAGE_ENDPOINT}"

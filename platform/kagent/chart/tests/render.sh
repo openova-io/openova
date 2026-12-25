@@ -6,7 +6,7 @@
 #   R1  What each release renders. The Organization release renders exactly its
 #       objects, in its namespace; each cluster release renders its part, in
 #       ate-system, and nothing of an Organization. No release renders a Secret
-#       in plain (the Substrate writes two from the store, R6),
+#       in plain (the Substrate writes three from the store, R6),
 #       an Ingress or route, a Namespace, a node port or a LoadBalancer; every
 #       image comes through the Harbor proxy, the Organization's by digest; the
 #       Organization release names no Secret anywhere and holds no ClusterRole.
@@ -152,7 +152,7 @@ for r in $ALL; do
   is "every image of the release ($r) comes through the Harbor proxy" \
     "$(images "$f" | grep -v -E '^harbor\.openova\.io/proxy-(ghcr|dockerhub)/' | sort -u | tr '\n' ' ')" ""
 done
-is "the cluster releases carry images" "$(images "$TMP/sub.yaml" "$TMP/atelet.yaml" | grep -c . || true)" "14"
+is "the cluster releases carry images" "$(images "$TMP/sub.yaml" "$TMP/atelet.yaml" | grep -c . || true)" "15"
 get "$TMP/org.yaml" ConfigMap kagent-controller '.data["controller.yaml"]' > "$TMP/harness.yaml"
 images "$TMP/org.yaml" > "$TMP/org-images.txt"
 get "$TMP/org.yaml" WorkerPool kagent-default '.spec.workerImage' >> "$TMP/org-images.txt"
@@ -471,7 +471,8 @@ for f in sub both; do
     "substrate-secrets-birth secrets-birth null"
 done
 # What the Pods of the Substrate read beside them is made by the same release:
-# the actors' pools by one Job, two Secrets from the store, one ConfigMap.
+# the actors' pools by one Job, three Secrets from the store, one ConfigMap, and
+# the database of the API server with the authority its clients are checked by.
 for f in sub both; do
   F="$TMP/$f.yaml"
   job="$(names "$F" Job | tr ' ' '\n' | grep -E '^actor-pools-[0-9a-f]{8}$' || true)"
@@ -484,12 +485,30 @@ for f in sub both; do
     get "$F" SecretProviderClass "${c#*/}" '.spec.parameters.objects' > "$TMP/objects.yaml"
     is "R6 $f: ${c#*/} reads the subtree of ${c%%/*}" "$(yq -N '.[].secretPath' "$TMP/objects.yaml" | sort -u)" "mounted/data/ate-system/sa/${c%%/*}/actor-pools"
   done
-  is "R6 $f: the Secrets from the store" "$(names "$F" ExternalSecret)" "egress-mitm-ca-pool kagent-rustfs-credentials "
+  is "R6 $f: the Secrets from the store" "$(names "$F" ExternalSecret)" "egress-mitm-ca-pool kagent-rustfs-credentials substrate-postgres-client-ca "
+  job="$(names "$F" Job | tr ' ' '\n' | grep -E '^postgres-client-ca-[0-9a-f]{8}$' || true)"
+  is "R6 $f: one Job makes the authority of the database's clients" "$(printf '%s' "$job" | grep -c . || true)" "1"
+  get "$F" Job "${job:-none}" '.spec' > "$TMP/job.yaml"
+  is "R6 $f: that Job logs in as a birth Job, reads the signer's roots and waits without a deadline" \
+    "$(yq -N '.template.spec.serviceAccountName' "$TMP/job.yaml") $(yq -N '.template.spec.containers[0].env[] | select(.name == "BAO_ROLE") | .value' "$TMP/job.yaml") $(yq -N '.template.spec.volumes[].projected.sources[]?.clusterTrustBundle.signerName | select(. != null)' "$TMP/job.yaml") $(yq -N '.activeDeadlineSeconds' "$TMP/job.yaml")" \
+    "substrate-secrets-birth secrets-birth postgres.podcert.ate.dev/identity null"
+  is "R6 $f: the store's Secret reads the entry that Job writes" \
+    "$(get "$F" ExternalSecret substrate-postgres-client-ca '.spec.data[].remoteRef.key' | sort -u)" \
+    "openova/apps/ate-system/$(yq -N '.template.spec.containers[0].env[] | select(.name == "ENTRY_NAME") | .value' "$TMP/job.yaml")"
+  is "R6 $f: the database checks its clients by that Secret" "$(get "$F" Cluster substrate-postgres '.spec.certificates.clientCASecret')" "$(get "$F" ExternalSecret substrate-postgres-client-ca '.spec.target.name')"
+  is "R6 $f: the database answers at the name upstream uses, inside the cluster only" \
+    "$(get "$F" Cluster substrate-postgres '.spec.managed.services.additional[] | .selectorType + " " + .serviceTemplate.metadata.name + " " + .serviceTemplate.spec.type') $(get "$F" Cluster substrate-postgres '.spec.certificates.serverAltDNSNames[]' | grep -c -x -F postgres.ate-system.svc || true)" \
+    "rw postgres ClusterIP 1"
+  is "R6 $f: a client reaches the database by its certificate or not at all" \
+    "$(get "$F" Cluster substrate-postgres '.spec.postgresql.pg_hba[]' | tr -s ' ' | tr '\n' ';') $(get "$F" Cluster substrate-postgres '.spec.enableSuperuserAccess')" \
+    "hostssl substrate substrate_owner_user,substrate_readwrite_user all cert;host all all all reject; false"
+  is "R6 $f: only the API server reaches the database port" \
+    "$(get "$F" NetworkPolicy substrate-postgres '.spec.ingress[] | select(.ports[0].port == 5432) | .from[].podSelector.matchLabels.app')" "ate-api-server"
   is "R6 $f: the issuer of the callers' tokens" "$(get "$F" ConfigMap ate-api-authentication '.data["authentication.yaml"]' | yq -N '.jwtProviders[].issuer')" "https://kubernetes.default.svc.cluster.local"
 done
 refuses "an issuer that is not https" 'apiAuthentication.issuer must be the https URL' substrate ate-system "${CL[@]}" --set clusterCRDs=false --set apiAuthentication.issuer=http://kubernetes.default.svc
 for r in org crds atelet; do
-  is "R6 $r: nothing of the actors' pools and no Secret from the store" "$(yq -N '.kind + "/" + .metadata.name' "$TMP/$r.yaml" | grep -c -E '^(Job/actor-pools|SecretProviderClass/|ExternalSecret/|PushSecret/|SecretStore/|ConfigMap/ate-api-authentication)' || true)" "0"
+  is "R6 $r: nothing of the actors' pools or the database and no Secret from the store" "$(yq -N '.kind + "/" + .metadata.name' "$TMP/$r.yaml" | grep -c -E '^(Job/actor-pools|Job/postgres-client-ca|Cluster/|NetworkPolicy/substrate-postgres|SecretProviderClass/|ExternalSecret/|PushSecret/|SecretStore/|ConfigMap/ate-api-authentication)' || true)" "0"
   is "R6 $r: no Job of the CA pools" "$(names "$TMP/$r.yaml" Job | grep -c podcert-ca-pools || true)" "0"
 done
 
