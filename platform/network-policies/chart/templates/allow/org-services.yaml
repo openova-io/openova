@@ -108,5 +108,10 @@ pods:
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - matchLabels: {cnpg.io/podRole: instance}
+    egress:
+      {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 6 }}
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+        toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

@@ -113,5 +113,10 @@ pods:
     egress:
       - toFQDNs: [{matchName: "ns1.openova.io"}, {matchName: "ns2.openova.io"}, {matchName: "ns3.openova.io"}]
         toPorts: [{ports: [{port: "53", protocol: TCP}]}]
+  - matchLabels: {cnpg.io/podRole: instance}
+    egress:
+      {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 6 }}
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+        toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

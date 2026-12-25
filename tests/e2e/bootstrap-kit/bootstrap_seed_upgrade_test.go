@@ -196,12 +196,14 @@ func oldBootstrapSecrets() []liveSecret {
 
 // upgradedBootstrapSecrets are those Secrets as the upgrade must leave them:
 // every type and value as first boot wrote it, and on flux-system/object-storage
-// the four reflector annotations that keep its two copies: openbao/object-storage
+// the four reflector annotations that keep its copies: openbao/object-storage
 // for the OpenBao snapshot backup and its restore drill (SEC-181, register
 // entry openbao-snapshot-bucket), crossplane-system/object-storage for the
 // state back end of the provider pod (CLD-171, register entry
 // state-backend-bucket) and shared-data/object-storage for the backups of the
-// shared databases (register entry database-backup-bucket). The first boot
+// shared databases (register entry database-backup-bucket), and one for each
+// namespace of a platform database (database-backup-bucket-<namespace>, for
+// gitea git-bundle-bucket). The first boot
 // before SEC-181 wrote none. The
 // pool-domain manager's login (SOV-331) and the key of the parent's PowerDNS
 // (SOV-311) are not among them: nothing renders them.
@@ -215,7 +217,7 @@ func upgradedBootstrapSecrets() []liveSecret {
 		case poolLoginID, formerDNSKeyID:
 			continue
 		case "flux-system/object-storage":
-			s.annotations = reflection("openbao,crossplane-system,shared-data")
+			s.annotations = reflection("openbao,crossplane-system,shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,ops-records")
 		}
 		out = append(out, s)
 	}

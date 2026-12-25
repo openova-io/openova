@@ -82,7 +82,22 @@ spec:
     disableWait: true
     remediation:
       retries: 3
+  valuesFrom:
+    # The archive and the daily backup of the slot's own database (decision
+    # record 0036, B1). Not optional: without the Secret the release waits, it
+    # does not install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: cnpg.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: cnpg.backup.objectStore.endpoint
   values:
+    cnpg:
+      backup:
+        region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
     # The step-07 cutover pivots global.imageRegistry by a sed that matches
     # `^      imageRegistry:`, so the 6-space indent is REQUIRED.
     global:

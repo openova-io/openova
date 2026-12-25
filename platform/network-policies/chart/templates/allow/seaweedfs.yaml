@@ -44,6 +44,8 @@ ingress:
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data, cnpg.io/podRole: instance}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: powerdns, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: cnpg, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: org-services, cnpg.io/podRole: instance}}, {matchLabels: {io.kubernetes.pod.namespace: chargeback, cnpg.io/podRole: instance}}]
+    toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-frame-renderer}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea}}]

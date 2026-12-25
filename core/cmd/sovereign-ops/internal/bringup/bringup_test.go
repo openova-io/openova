@@ -28,6 +28,7 @@ type fakeAPI struct {
 	puts     []string
 	conflict bool
 	cms      map[string]string // the data of the report ConfigMap ns/status; nil: absent
+	gone     map[string]int    // namespaces that do not answer 200, with the code they give
 }
 
 func newAPI() *fakeAPI {
@@ -51,6 +52,11 @@ func (f *fakeAPI) Get(_ context.Context, path string) (int, []byte, error) {
 	p, q, _ := strings.Cut(path, "?")
 	parts := strings.Split(strings.Trim(p, "/"), "/")
 	switch {
+	case len(parts) == 4 && parts[2] == "namespaces":
+		if code := f.gone[parts[3]]; code != 0 {
+			return code, []byte(`{"message":"no namespace"}`), nil
+		}
+		return http.StatusOK, []byte(`{}`), nil
 	case len(parts) == 6 && parts[4] == "secrets":
 		o, ok := f.secrets[parts[3]+"/"+parts[5]]
 		if !ok {

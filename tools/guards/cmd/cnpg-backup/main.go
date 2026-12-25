@@ -1,0 +1,331 @@
+// Command cnpg-backup holds that every CloudNativePG Cluster a chart of this
+// repository renders can be backed up, and that the kit turns it on (decision
+// record 0036, B1 database row, B7):
+//
+//  1. a template with a Cluster holds the backup section (barmanObjectStore with
+//     a destinationPath), written there or in a define it includes;
+//  2. the same Cluster has a ScheduledBackup: in a define the template includes,
+//     or in a template of the same folder. The archive alone restores nothing;
+//  3. a kit release of such a chart gives it the bucket and the endpoint of the
+//     Sovereign's object store (valuesFrom, targetPath ending in
+//     objectStore.bucket and objectStore.endpoint), none of them optional, and a
+//     backup.region. A chart leaves the section out without a bucket, so a
+//     release that lacks these installs a database without a backup, silently;
+//  4. a chart with a Cluster that no kit release installs stands in noKit, with
+//     the reason: nothing in the kit turns its backup on.
+//
+// An entry of either list that nothing needs is a finding too.
+//
+// It reads the text of platform/, products/ and core/ */templates/ and
+// clusters/_template/bootstrap-kit/. Not seen: a Cluster inside a packed
+// dependency (charts/*.tgz), one whose apiVersion or kind is computed, and the
+// values an Organization's own install passes (its release is made at run time).
+// Run from tools/guards: go run ./cmd/cnpg-backup [-root <tree>]. Exit 0 every
+// Cluster is covered, 1 a finding, 2 nothing was judged.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"io/fs"
+	"os"
+	"path/filepath"
+	"regexp"
+	"sort"
+	"strings"
+)
+
+// exempt names a template whose Cluster may stand without a backup section, with
+// the reason. Empty: every Cluster of the repository has one.
+var exempt = map[string]string{}
+
+// noKit names a chart with a Cluster that no kit release installs.
+var noKit = map[string]string{
+	"bp-temporal":         "installed by choice, not by the kit: its backup is on when the installer gives it the bucket",
+	"bp-wordpress-tenant": "installed per Organization: an Organization's namespace holds no key of the object store, as the one key opens the whole bucket (decision record 0036, B5)",
+}
+
+const kitDir = "clusters/_template/bootstrap-kit"
+
+var (
+	comment   = regexp.MustCompile(`(?s)\{\{-?\s*/\*.*?\*/\s*-?\}\}`)
+	lineNote  = regexp.MustCompile(`(?m)^\s*#.*$`)
+	separator = regexp.MustCompile(`(?m)^---\s*$`)
+	define    = regexp.MustCompile(`\{\{-?\s*define\s+"([^"]+)"\s*-?\}\}`)
+	include   = regexp.MustCompile(`\b(?:include|template)\s+"([^"]+)"`)
+	apiLine   = regexp.MustCompile(`(?m)^( *)apiVersion:\s*["']?postgresql\.cnpg\.io/`)
+	section   = regexp.MustCompile(`(?m)^\s*barmanObjectStore:\s*$`)
+	target    = regexp.MustCompile(`(?m)^\s*destinationPath:\s*\S`)
+	chartName = regexp.MustCompile(`(?m)^name:\s*["']?([A-Za-z0-9-]+)`)
+	kitChart  = regexp.MustCompile(`(?m)^      chart:\s*["']?([A-Za-z0-9-]+)["']?\s*$`)
+	backupKey = regexp.MustCompile(`(?m)^( *)backup:\s*$`)
+)
+
+// isKind says that one document is a CloudNativePG object of the kind.
+func isKind(doc, kind string) bool {
+	m := apiLine.FindStringSubmatch(doc)
+	return m != nil && regexp.MustCompile(`(?m)^`+m[1]+`kind:\s*["']?`+kind+`["']?\s*$`).MatchString(doc)
+}
+
+func strip(text string) string {
+	return lineNote.ReplaceAllString(comment.ReplaceAllString(text, ""), "")
+}
+
+// template is one template file without its comments and its defines.
+type template struct{ path, body string }
+
+type chart struct {
+	name, dir string
+	files     []template
+	defines   map[string]string
+}
+
+// reach is the text plus every define of the chart it includes, transitively.
+func (c chart) reach(text string) string {
+	seen, all := map[string]bool{}, text
+	for queue := []string{text}; len(queue) > 0; queue = queue[1:] {
+		for _, m := range include.FindAllStringSubmatch(queue[0], -1) {
+			if body, ok := c.defines[m[1]]; ok && !seen[m[1]] {
+				seen[m[1]] = true
+				all += "\n---\n" + body
+				queue = append(queue, body)
+			}
+		}
+	}
+	return all
+}
+
+func hasKind(text, kind string) bool {
+	for _, doc := range separator.Split(text, -1) {
+		if isKind(doc, kind) {
+			return true
+		}
+	}
+	return false
+}
+
+// splitDefines takes the defines out of a file. A define ends where the next one
+// begins or the file ends: a helper file holds nothing but defines, and a
+// template that mixes both keeps its defines first or last.
+func splitDefines(text string, into map[string]string) string {
+	at := define.FindAllStringSubmatchIndex(text, -1)
+	if len(at) == 0 {
+		return text
+	}
+	for i, m := range at {
+		end := len(text)
+		if i+1 < len(at) {
+			end = at[i+1][0]
+		}
+		into[text[m[2]:m[3]]] = text[m[1]:end]
+	}
+	return text[:at[0][0]]
+}
+
+func readCharts(root string) ([]chart, error) {
+	var charts []chart
+	for _, top := range []string{"platform", "products", "core"} {
+		err := filepath.WalkDir(filepath.Join(root, top), func(p string, d fs.DirEntry, err error) error {
+			if err != nil {
+				if os.IsNotExist(err) && p == filepath.Join(root, top) {
+					return nil
+				}
+				return err
+			}
+			if d.IsDir() && d.Name() == "node_modules" {
+				return filepath.SkipDir
+			}
+			if d.IsDir() || d.Name() != "Chart.yaml" {
+				return nil
+			}
+			c, err := readChart(root, filepath.Dir(p))
+			if err != nil {
+				return err
+			}
+			charts = append(charts, c)
+			return nil
+		})
+		if err != nil {
+			return nil, err
+		}
+	}
+	return charts, nil
+}
+
+func readChart(root, dir string) (chart, error) {
+	raw, err := os.ReadFile(filepath.Join(dir, "Chart.yaml"))
+	if err != nil {
+		return chart{}, err
+	}
+	m := chartName.FindSubmatch(raw)
+	if m == nil {
+		return chart{}, fmt.Errorf("%s/Chart.yaml has no name", dir)
+	}
+	c := chart{name: string(m[1]), dir: dir, defines: map[string]string{}}
+	err = filepath.WalkDir(filepath.Join(dir, "templates"), func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) {
+				return nil
+			}
+			return err
+		}
+		ext := filepath.Ext(p)
+		if d.IsDir() || (ext != ".yaml" && ext != ".yml" && ext != ".tpl") {
+			return nil
+		}
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		if err != nil {
+			return err
+		}
+		text := strip(string(b))
+		if ext == ".tpl" {
+			splitDefines(text, c.defines)
+			return nil
+		}
+		// A .yaml may hold a define before or after its object: the define text is
+		// read for the includes, the whole file is judged for the object.
+		splitDefines(text, c.defines)
+		c.files = append(c.files, template{path: rel, body: text})
+		return nil
+	})
+	return c, err
+}
+
+// judgeCharts returns the findings of rules 1 and 2, the charts with a Cluster,
+// the number of Clusters and the exempt entries that were used.
+func judgeCharts(charts []chart, exempt map[string]string) (findings []string, with map[string]bool, clusters int, used map[string]bool) {
+	with, used = map[string]bool{}, map[string]bool{}
+	for _, c := range charts {
+		for _, f := range c.files {
+			for _, doc := range separator.Split(f.body, -1) {
+				if !isKind(doc, "Cluster") {
+					continue
+				}
+				clusters++
+				with[c.name] = true
+				if exempt[f.path] != "" {
+					used[f.path] = true
+					continue
+				}
+				if text := c.reach(doc); !section.MatchString(text) || !target.MatchString(text) {
+					findings = append(findings, f.path+": a CloudNativePG Cluster without a backup section: include the chart's cnpgBackupSpec in its spec (barmanObjectStore with a destinationPath of its own), or name the template in exempt with the reason")
+				}
+				scheduled := hasKind(c.reach(f.body), "ScheduledBackup")
+				for _, other := range c.files {
+					if other.path != f.path && filepath.Dir(other.path) == filepath.Dir(f.path) && !strings.Contains(other.body, "cnpgBackupSchedule") {
+						scheduled = scheduled || hasKind(other.body, "ScheduledBackup")
+					}
+				}
+				if !scheduled {
+					findings = append(findings, f.path+": a CloudNativePG Cluster without a ScheduledBackup: the log archive alone restores nothing")
+				}
+			}
+		}
+	}
+	return findings, with, clusters, used
+}
+
+// judgeSlot returns what the kit release misses of the object store.
+func judgeSlot(path, text string) (findings []string) {
+	for _, key := range []string{"bucket", "endpoint"} {
+		// One valuesFrom entry: from its "- " to the next one.
+		re := regexp.MustCompile(`(?m)^(\s*)- (?:.*\n)(?:\s+[^-\s].*\n)*?\s+targetPath:\s*\S*backup\.objectStore\.` + key + `\s*\n(?:\s+[^-\s].*\n?)*`)
+		entry := re.FindString(text)
+		switch {
+		case entry == "":
+			findings = append(findings, path+": no valuesFrom entry with targetPath <path>.backup.objectStore."+key+": the release installs its database without a backup")
+		case regexp.MustCompile(`(?m)^\s+optional:\s*true`).MatchString(entry):
+			findings = append(findings, path+": the entry of backup.objectStore."+key+" is optional: without the Secret the database is installed without a backup, silently")
+		}
+	}
+	region := false
+	for _, m := range backupKey.FindAllStringSubmatchIndex(text, -1) {
+		indent := m[3] - m[2]
+		for _, line := range strings.Split(text[m[1]:], "\n") {
+			if strings.TrimSpace(line) == "" {
+				continue
+			}
+			if len(line)-len(strings.TrimLeft(line, " ")) <= indent {
+				break
+			}
+			region = region || regexp.MustCompile(`^\s+region:\s*\S`).MatchString(line)
+		}
+	}
+	if !region {
+		findings = append(findings, path+": no backup.region: it is the first part of the backup's path, and the chart refuses a bucket without it")
+	}
+	return findings
+}
+
+func run(root string, exempt, noKit map[string]string) (findings []string, summary string, err error) {
+	charts, err := readCharts(root)
+	if err != nil {
+		return nil, "", err
+	}
+	findings, with, clusters, used := judgeCharts(charts, exempt)
+	if clusters == 0 {
+		return nil, "", fmt.Errorf("no CloudNativePG Cluster in a chart under %s", root)
+	}
+	slots, err := filepath.Glob(filepath.Join(root, kitDir, "*.yaml"))
+	if err != nil {
+		return nil, "", err
+	}
+	if len(slots) == 0 {
+		return nil, "", fmt.Errorf("no kit release under %s", filepath.Join(root, kitDir))
+	}
+	installed, releases := map[string]bool{}, 0
+	for _, p := range slots {
+		b, err := os.ReadFile(p)
+		if err != nil {
+			return nil, "", err
+		}
+		for _, doc := range separator.Split(lineNote.ReplaceAllString(string(b), ""), -1) {
+			m := kitChart.FindStringSubmatch(doc)
+			if m == nil || !with[m[1]] {
+				continue
+			}
+			installed[m[1]] = true
+			releases++
+			findings = append(findings, judgeSlot(kitDir+"/"+filepath.Base(p), doc)...)
+		}
+	}
+	for name := range with {
+		if !installed[name] && noKit[name] == "" {
+			findings = append(findings, name+": a chart with a CloudNativePG Cluster that no kit release installs: nothing turns its backup on; name it in noKit with the reason")
+		}
+	}
+	for name := range noKit {
+		if !with[name] || installed[name] {
+			findings = append(findings, name+": stands in noKit without need: it has no Cluster, or a kit release installs it")
+		}
+	}
+	for path := range exempt {
+		if !used[path] {
+			findings = append(findings, path+": stands in exempt without need: it holds no Cluster")
+		}
+	}
+	sort.Strings(findings)
+	return findings, fmt.Sprintf("%d Cluster templates in %d charts, %d kit releases; %d exempt, %d charts outside the kit", clusters, len(with), releases, len(exempt), len(noKit)), nil
+}
+
+func main() {
+	root := flag.String("root", "../..", "the tree to read")
+	flag.Parse()
+	findings, summary, err := run(*root, exempt, noKit)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "cnpg-backup: nothing was judged:", err)
+		os.Exit(2)
+	}
+	for _, f := range findings {
+		fmt.Println("FAIL", f)
+	}
+	if len(findings) > 0 {
+		fmt.Printf("cnpg-backup: %d findings (%s)\n", len(findings), summary)
+		os.Exit(1)
+	}
+	fmt.Printf("cnpg-backup: every Cluster has a backup section and a schedule (%s)\n", summary)
+}

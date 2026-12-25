@@ -219,6 +219,17 @@ spec:
   # writer's hook writes each as a LUA record over the edges of its regions,
   # the Primary first. optional: a Sovereign with no such Application has none.
   valuesFrom:
+    # The archive and the daily backup of the slot's own database (decision
+    # record 0036, B1). Not optional: without the Secret the release waits, it
+    # does not install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: postgres.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: postgres.backup.objectStore.endpoint
     - kind: ConfigMap
       name: platform-placement
       valuesKey: bp-powerdns.yaml
@@ -242,6 +253,8 @@ spec:
         namespace: flux-system
     # G87 #2634: multi-region CNPG instances default (1 single-region, 2 multi).
     postgres:
+      backup:
+        region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       cluster:
         instances: ${SOVEREIGN_CNPG_INSTANCES:=1}
     api:

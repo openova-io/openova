@@ -125,6 +125,11 @@ func (u *upRegion) renderStorage() {
 	u.data[registryCopy] = map[string]string{"REGISTRY_STORAGE_S3_ACCESSKEY": ak, "REGISTRY_STORAGE_S3_SECRETKEY": sk}
 	u.data[backupCopy] = map[string]string{"cloud": "[default]\naws_access_key_id=" + ak + "\naws_secret_access_key=" + sk + "\n"}
 	u.data[stateCopy], u.data[vaultCopy], u.data[databaseCopy] = u.data[bucketCopy], u.data[bucketCopy], u.data[bucketCopy]
+	// The databases of the platform's own charts; the namespaces of slots 13,
+	// 13f and 83 are absent here, as in a secondary region.
+	for _, ns := range []string{"gitea", "powerdns", "powerdns-admin", "cnpg"} {
+		u.data[ns+"/object-storage"] = u.data[bucketCopy]
+	}
 	u.changed[registryCopy], u.changed[stateCopy] = *u.clock, *u.clock
 	if !u.firstBoot {
 		u.cpNodes = map[string]string{u.name + "-cp1": pairMark(map[string]string{"access_key": ak, "secret_key": sk})}

@@ -182,6 +182,11 @@ var n164Edges = []n164Edge{
 	// The archive and the scheduled backups, where the object store is the
 	// S3 gateway of SeaweedFS: the instance pods alone.
 	{from: "shared-data/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "powerdns/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "powerdns-admin/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "cnpg/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "org-services/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "chargeback/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "shared-data", to: "openbao", port: 8200},
 	{from: "shared-data", to: "openbao", port: 8202},
 	{from: "shared-data", to: "entity:kube-apiserver", port: 443},
