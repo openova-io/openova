@@ -76,6 +76,7 @@ func prepare(t *testing.T, here, tree, wf string) (variant, said string) {
 	cmd.Env = []string{
 		"PATH=" + os.Getenv("PATH"),
 		"here=" + here,
+		"LISTS=" + here,
 		"wf=" + wf,
 		"file=" + filepath.Join(tree, ".github", "workflows", wf),
 		"run=" + run,
