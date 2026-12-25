@@ -22,6 +22,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -126,18 +127,6 @@ func childRecordOf(dep *Deployment) (store.Record, string) {
 	return rec, dep.ID
 }
 
-// secondaryKubeconfigFileWaitBudget bounds how long
-// exportSecondaryKubeconfigsToChild will wait for a secondary region's
-// kubeconfig file to appear on the mothership PVC before giving up on
-// that region. Phase-1 fires handover when the PRIMARY CP's HRs go
-// Ready — secondary CPs PUT their kubeconfigs as their own cloud-init
-// completes, which is asynchronous and frequently 1-3min behind. The
-// pre-#1760 code did `os.ReadFile` once, found nothing, logged a
-// `skip — kubeconfig not on mothership` warning, and moved on, leaving
-// the chroot's `/var/lib/catalyst/kubeconfigs/` empty forever. Override
-// via CATALYST_D16_EXPORT_FILE_WAIT_SECONDS for tests + dev.
-var secondaryKubeconfigFileWaitBudget = 10 * time.Minute
-
 // secondaryKubeconfigFilePollInterval — how often we re-stat the
 // expected on-disk path while waiting for it to appear. Tight enough
 // that a kubeconfig PUT mid-wait shows up within seconds.
@@ -162,7 +151,7 @@ var secondaryKubeconfigFilePollInterval = 3 * time.Second
 // CP's Phase-1 ready event that triggers handover-fire. Result: on
 // every multi-region prov the chroot's `kubeconfigs/` stayed empty,
 // /cloud/list rendered 1 bubble instead of N, D16 silently regressed.
-// Fix: wait up to secondaryKubeconfigFileWaitBudget per region for the
+// Fix: wait up to kubeconfigroute.FileWait per region for the
 // file to land before declaring the region un-exportable. Per region
 // run as its own goroutine so a slow region N doesn't block N+1.
 func (h *Handler) exportSecondaryKubeconfigsToChild(dep *Deployment, fqdn, depID string) {
@@ -202,12 +191,7 @@ func (h *Handler) exportSecondaryKubeconfigsToChild(dep *Deployment, fqdn, depID
 	// Honour CATALYST_D16_EXPORT_FILE_WAIT_SECONDS overrides for tests +
 	// air-gapped operators (INVIOLABLE-PRINCIPLES.md #4 — knobs are
 	// runtime-configurable).
-	fileWait := secondaryKubeconfigFileWaitBudget
-	if v := os.Getenv("CATALYST_D16_EXPORT_FILE_WAIT_SECONDS"); v != "" {
-		if d, perr := time.ParseDuration(v + "s"); perr == nil {
-			fileWait = d
-		}
-	}
+	fileWait := kubeconfigroute.FileWait()
 	pollInt := secondaryKubeconfigFilePollInterval
 	if v := os.Getenv("CATALYST_D16_EXPORT_FILE_POLL_SECONDS"); v != "" {
 		if d, perr := time.ParseDuration(v + "s"); perr == nil {

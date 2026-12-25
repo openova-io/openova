@@ -244,7 +244,7 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		}
 		dep := val.(*Deployment)
 		dep.mu.Lock()
-		hash := dep.kubeconfigBearerHash
+		hash := kubeconfigroute.BearerHash(dep.kubeconfigBearerHash, &dep.Request, dep.Result, dep.ID, body.RegionKey, h.kubeconfigsDir, secondaryKubeconfigsDir())
 		dep.mu.Unlock()
 		if !admitBearer(h, w, r, body.DeploymentID, hash, "to accept a kubeconfig") {
 			return

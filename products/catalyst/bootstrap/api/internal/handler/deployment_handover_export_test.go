@@ -34,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -162,12 +163,7 @@ func runExportWithFakeChroot(t *testing.T, h *Handler, dep *Deployment, fqdn, de
 		t.Fatalf("test setup: CATALYST_K8SCACHE_KUBECONFIGS_DIR not set")
 	}
 	url := "https://api." + fqdn + "/api/v1/sovereign/secondary-kubeconfig"
-	fileWait := secondaryKubeconfigFileWaitBudget
-	if v := os.Getenv("CATALYST_D16_EXPORT_FILE_WAIT_SECONDS"); v != "" {
-		if d, perr := time.ParseDuration(v + "s"); perr == nil {
-			fileWait = d
-		}
-	}
+	fileWait := kubeconfigroute.FileWait()
 	pollInt := secondaryKubeconfigFilePollInterval
 	if v := os.Getenv("CATALYST_D16_EXPORT_FILE_POLL_SECONDS"); v != "" {
 		if d, perr := time.ParseDuration(v + "s"); perr == nil {

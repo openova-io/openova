@@ -506,7 +506,7 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 	// secondary region it means the secondaryKubeconfigPaths[region]
 	// entry is already populated.
 	dep.mu.Lock()
-	persistedHash := dep.kubeconfigBearerHash
+	persistedHash := kubeconfigroute.BearerHash(dep.kubeconfigBearerHash, &dep.Request, dep.Result, dep.ID, region, h.kubeconfigsDir, secondaryKubeconfigsDir())
 	alreadySet := false
 	if region == "" {
 		alreadySet = dep.Result != nil && dep.Result.KubeconfigPath != ""

@@ -51,6 +51,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -2487,9 +2488,12 @@ func (h *Handler) fireHandover(dep *Deployment) {
 		dep.Result.HandoverFiredAt = &now
 		dep.Result.HandoverURL = handoverURL
 		dep.Result.HandoverCompletedAt = &now
-		// The post-back bearer was for the installation. It ends here, so
-		// no post-back route of this deployment admits it again.
-		dep.kubeconfigBearerHash = ""
+		// The post-back bearer was for the installation. It ends here; only
+		// a region the export below still waits for may use it, for as long
+		// as that wait lasts (kubeconfigroute).
+		if !kubeconfigroute.AwaitsRegion(&dep.Request, dep.ID, now, h.kubeconfigsDir, secondaryKubeconfigsDir()) {
+			dep.kubeconfigBearerHash = ""
+		}
 	}
 	dep.mu.Unlock()
 	h.persistDeployment(dep)

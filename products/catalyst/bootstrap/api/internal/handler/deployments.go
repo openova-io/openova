@@ -41,6 +41,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgnames"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
@@ -418,13 +419,10 @@ func (d *Deployment) toRecord() store.Record {
 }
 
 // bearerHashOf is the hash of a stored record's post-back bearer, or nothing
-// when the hand-over of the deployment is done: the bearer ends there
-// (fireHandover), also for a record written before that rule existed.
+// when the bearer has ended with the hand-over of the deployment: also for a
+// record written before that rule existed.
 func bearerHashOf(rec store.Record) string {
-	if rec.Result != nil && (rec.Result.HandoverFiredAt != nil || rec.Result.HandoverCompletedAt != nil) {
-		return ""
-	}
-	return rec.KubeconfigBearerHash
+	return kubeconfigroute.StoredBearerHash(rec.KubeconfigBearerHash, len(rec.Request.Regions), rec.Result)
 }
 
 // fromRecord rehydrates a Deployment from an on-disk record. Used by
