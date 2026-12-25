@@ -46,6 +46,7 @@ func TestMailRelayOf(t *testing.T) {
 		{"no key of the contract", map[string]string{"OTHER": "x"}, gitops.DefaultOrgRealmSMTPHost, gitops.DefaultOrgRealmSMTPPort, false},
 		{"local", map[string]string{"MAIL_MODE": "local"}, "", "", false},
 		{"none", map[string]string{"MAIL_MODE": "none"}, "", "", false},
+		{"parent", map[string]string{"MAIL_MODE": "parent"}, "", "", false},
 		{"relay, default port", map[string]string{"MAIL_MODE": "relay", "MAIL_RELAY_HOST": "Smtp.Example.org."}, "smtp.example.org", "587", false},
 		{"relay with port", map[string]string{"MAIL_MODE": "relay", "MAIL_RELAY_HOST": "smtp.example.org", "MAIL_RELAY_PORT": "2525"}, "smtp.example.org", "2525", false},
 		{"unknown mode", map[string]string{"MAIL_MODE": "smtp"}, "", "", true},
