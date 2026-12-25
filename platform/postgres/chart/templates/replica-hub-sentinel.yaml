@@ -1,6 +1,7 @@
 {{- /*
 Replica-side hub sentinel (0.2.20, #6114) — the region-B half of shared-pg has
-TWO failure modes that both end in silence. This one workload closes both.
+TWO failure modes that both end in silence. This one workload reports both. It
+changes nothing but its own status: it deletes no Job and writes no Secret.
 
 ────────────────────────────────────────────────────────────────────────────
 WHY THIS EXISTS — the hw293 chain, in order
@@ -28,39 +29,39 @@ was 14 absent Secrets behind a green bp-postgres release.
      POD-FATAL: the container cannot be configured at all.
   2. #6016 (shipped 0.2.19) dropped that reference. The Cluster spec was
      repaired at generation 2 and the chart ran in BOTH regions.
-  3. IT STILL DID NOT HEAL. A Job's pod template is IMMUTABLE, and CNPG only
-     creates a bootstrap Job when one is ABSENT — it never recreates a Job whose
-     spec has gone stale. The generation-1 `shared-pg-1-initdb` Pod therefore sat
-     in CreateContainerConfigError for TWELVE HOURS against a repaired spec,
-     taking keycloak-0 (Init:0/1), harbor-jobservice (CrashLoopBackOff, 150
-     restarts) and 8 HelmReleases down with it.
+  3. IT STILL DID NOT HEAL. A Job's pod template is IMMUTABLE, and CNPG does not
+     replace a bootstrap Job whose spec has gone stale. The generation-1
+     `shared-pg-1-initdb` Pod therefore sat in CreateContainerConfigError for
+     TWELVE HOURS against a repaired spec, taking keycloak-0 (Init:0/1),
+     harbor-jobservice (CrashLoopBackOff, 150 restarts) and 8 HelmReleases down
+     with it. Nothing named the Job or the Secret it waited for; the sentinel does.
 
-A chart fix that repairs the spec but leaves the wedged Pod has not fixed the
-cluster. The repair needs an ACTOR.
+WHY IT DELETES NOTHING. Deleting the Job does not make CNPG create it again: the
+operator creates the initdb Job only while the Cluster has no instance, and an
+instance is counted by its volume, which stays when the Job goes. The Cluster
+would then wait for ever without a Job. The waiting Pod is the better state: it
+starts by itself as soon as the Secret it names is there. A Job whose reference
+is itself wrong needs a repair of the Cluster, which is a decision of a person.
 
 ────────────────────────────────────────────────────────────────────────────
 WHY A LEVEL-TRIGGERED Deployment, and NOT a Helm hook
 ────────────────────────────────────────────────────────────────────────────
 
-  * A `pre-upgrade` hook is WRONG BY ORDERING. It runs BEFORE the repaired
-    Cluster spec is applied, so CNPG would immediately recreate the initdb Job
-    from the still-broken generation-1 spec. The reap is only meaningful AFTER
-    the new spec is live.
+  * A hook fires only on a Helm operation, so a Job that starts to wait BETWEEN
+    upgrades is not reported before the next one. The measured wedge stood for 12h
+    without a Helm operation to catch it.
 
-  * A `post-upgrade` hook is right by ordering and wrong by blast radius. Slot
-    16a runs `install.remediation.retries: -1` with Helm wait KEPT and a 15m
-    timeout. A failing hook fails the release, and an infinitely-remediated
-    release re-enters install on a Cluster CR that is mid-bootstrap. That trades
-    a silent wedge for a self-inflicted outage — and a hook fires only on a
-    Helm operation, so a wedge that appears BETWEEN upgrades waits for the next
-    one. hw293's wedge existed for 12h without a Helm operation to catch it.
+  * A hook that fails also fails the release. Slot 16a runs
+    `install.remediation.retries: -1` with Helm wait KEPT and a 15m timeout, and
+    an infinitely-remediated release re-enters install on a Cluster CR that is
+    mid-bootstrap. That trades a silent wedge for a self-inflicted outage.
 
-  * A Deployment running an idempotent loop reaps whenever the wedge appears,
-    retries forever, self-heals, and CANNOT block delivery. It is also the
-    repo's canon for a region-local reconciler: the openbao unseal-reconciler
-    shipped as a CronJob (#5148) and did not survive the very region-kill it
-    guarded, because a CronJob's scheduler dies with the region's control plane
-    and did not resume for 40+ min (#5157 converted it to a Deployment).
+  * A Deployment running a loop reports whenever the wedge appears, retries
+    forever and CANNOT block delivery. It is also the repo's canon for a
+    region-local reconciler: the openbao unseal-reconciler shipped as a CronJob
+    (#5148) and did not survive the very region-kill it guarded, because a
+    CronJob's scheduler dies with the region's control plane and did not resume
+    for 40+ min (#5157 converted it to a Deployment).
 
 The readiness probe deliberately reports only "the loop is alive", NEVER "the
 Secrets arrived". Gating readiness on the synced state would convert the
@@ -70,22 +71,16 @@ delivered as a Warning Event + a status ConfigMap + a failed-state log line —
 all of which are visible without any of them being able to wedge the release.
 
 ────────────────────────────────────────────────────────────────────────────
-THE REAP CRITERION IS POSITIVE EVIDENCE, NOT A TIMEOUT
+A WAITING JOB IS NAMED ON POSITIVE EVIDENCE, NOT ON A TIMEOUT
 ────────────────────────────────────────────────────────────────────────────
 
-A Job is reaped ONLY when ALL of these hold:
-    (a) it belongs to THIS instance and its name ends in `-initdb`;
-    (b) `.status.succeeded` is 0 — a COMPLETED initdb Job is never touched,
-        because deleting one could invite a re-bootstrap over live data. This
-        is the single most important guard in the file;
-    (c) it references a Secret that DOES NOT EXIST in this namespace — the
-        pod-fatal condition itself, read from the Job's own pod template
-        rather than guessed from a status string;
-    (d) it is older than `minWedgeAgeSeconds`, so a Secret that is merely
-        seconds away from being synced is never raced.
-
-(b)+(c) together mean the reap can only ever delete a Job that is incapable of
-ever starting. There is no timeout heuristic anywhere in it.
+A Job is reported ONLY when ALL of these hold:
+    (a) it is an initdb Job of THIS instance: `<instance>-<number>-initdb`, so a
+        sibling instance whose name begins with this one's does not match;
+    (b) it is not complete, not being deleted, and no Pod of it is running;
+    (c) it references, not as optional, a Secret that DOES NOT EXIST in this
+        namespace: the pod-fatal condition itself, read from the Job's own pod
+        template. A read that fails is a warning, never an absence.
 
 Side gate: `isReplicaSide`, NOT `renderReplicaHalf`. The wedge is reachable in
 the PRE-FLIP window — `side` is stamped from SOVEREIGN_REGION_ROLE at cloud-init
@@ -108,13 +103,13 @@ Cluster, which is exactly the render `renderReplicaHalf` does NOT cover.
 {{- $tag := $img.tag | default "1.30.0" }}
 {{- $pull := $img.pullPolicy | default "IfNotPresent" }}
 {{- $interval := $sentinel.intervalSeconds | default 30 }}
-{{- $minAge := $sentinel.minWedgeAgeSeconds | default 180 }}
 {{- /* Expected Secret names: every role Secret + every consumer hub Secret this
        chart would have rendered on the PRIMARY side. On the replica these
        arrive only from the primary's values (the ExternalSecrets of
        role-secrets.yaml, or the cross-mesh sync), so their absence is the
        signal. Retired (SEC-292, bp-postgres.rolesRetired): none, as
-       role-secrets.yaml then writes none of them; the reap above stays. */ -}}
+       role-secrets.yaml then writes none of them; the report of a waiting
+       bootstrap Job stays. */ -}}
 {{- $ctx := . }}
 {{- $expected := dict }}
 {{- range (ternary list (include "bp-postgres.legacyDatabases" . | fromJsonArray) (eq (include "bp-postgres.rolesRetired" .) "true")) }}
@@ -141,10 +136,11 @@ metadata:
   labels:
     {{- include "bp-postgres.labels" . | nindent 4 }}
 rules:
-  # Read the Jobs to classify them, delete ONLY the ones proven unstartable.
+  # Read the Jobs to find a bootstrap that waits for an absent Secret. Nothing
+  # may delete one: CNPG would not create it again (see the header).
   - apiGroups: [batch]
     resources: [jobs]
-    verbs: [get, list, delete]
+    verbs: [get, list]
   # Read the wedged Pod's status message so the log names the real cause.
   - apiGroups: [""]
     resources: [pods]
@@ -232,7 +228,7 @@ spec:
   # so the new Pod is created, but maxUnavailable 25% floors to 0 so the old Pod
   # may never be evicted to make room for it. A reconciler that cannot be rolled
   # out is a reconciler stuck on whatever image it first got — which for THIS
-  # workload would mean the repair silently never updates.
+  # workload would mean the report silently never updates.
   strategy:
     type: Recreate
   selector:
@@ -289,8 +285,6 @@ spec:
               value: {{ $statusCM | quote }}
             - name: INTERVAL
               value: {{ $interval | quote }}
-            - name: MIN_WEDGE_AGE
-              value: {{ $minAge | quote }}
             - name: EXPECTED_SECRETS
               value: {{ keys $expected | sortAlpha | join " " | quote }}
             - name: HOME
@@ -353,61 +347,39 @@ spec:
               export KUBECONFIG="${HOME}/kubeconfig"
               KC="kubectl --request-timeout=20s"
 
-              reap_wedged_initdb_jobs() {
-                local jobs_json j name succeeded age refs s missing found
-                jobs_json="$($KC -n "${NS}" get jobs -o json 2>/dev/null)" || return 0
-                for name in $(printf '%s' "$jobs_json" \
-                    | jq -r --arg i "${INSTANCE}" \
-                      '.items[] | select(.metadata.name | endswith("-initdb"))
-                                | select(.metadata.name | startswith($i))
-                                | .metadata.name'); do
-                  j="$(printf '%s' "$jobs_json" | jq --arg n "$name" '.items[] | select(.metadata.name==$n)')"
+              report_waiting_initdb_jobs() {
+                local jobs_json rows name refs s missing found
+                if ! jobs_json="$($KC -n "${NS}" get jobs -o json 2>/dev/null)"; then
+                  echo "[sentinel] WARN: could not read the Jobs; whether a bootstrap waits is not known" >&2
+                  return 0
+                fi
+                # One row per initdb Job of THIS instance that is neither
+                # complete nor running: its name, then each Secret its Pod
+                # cannot start without (an optional reference stops no Pod).
+                rows="$(printf '%s' "$jobs_json" | jq -r --arg p "${INSTANCE}-" '
+                  .items[]
+                  | select(.metadata.name | startswith($p) and (ltrimstr($p) | test("^[0-9]+-initdb$")))
+                  | select((.status.succeeded // 0) == 0 and (.status.ready // 0) == 0
+                           and .metadata.deletionTimestamp == null)
+                  | [.metadata.name] + ([ .spec.template.spec
+                      | (.initContainers[]?, .containers[]?)
+                      | (.env[]?.valueFrom.secretKeyRef, .envFrom[]?.secretRef)
+                      | select(. != null and .optional != true) | .name ] | unique)
+                  | join(" ")')" || return 1
 
-                  # (b) NEVER touch a completed initdb Job — deleting one could
-                  #     invite a re-bootstrap over live data.
-                  succeeded="$(printf '%s' "$j" | jq -r '.status.succeeded // 0')"
-                  if [ "${succeeded}" != "0" ]; then continue; fi
-
-                  # (d) age guard — never race a Secret that is about to sync.
-                  #
-                  # Computed with jq's fromdateiso8601, NOT `date -u -d "<ts>"`.
-                  # busybox date (this is an Alpine image) does not parse an
-                  # RFC3339 string with -d, and the natural fallback for that
-                  # is age=0 — which silently makes the reap NEVER fire. A
-                  # repair that quietly does nothing is worse than no repair,
-                  # because it looks present. jq is already a hard dependency
-                  # two lines up, so this removes a dependency rather than
-                  # adding one.
-                  age="$(printf '%s' "$j" | jq -r '(now - (.metadata.creationTimestamp | fromdateiso8601)) | floor' 2>/dev/null)"
-                  case "${age}" in
-                    ''|*[!0-9-]*) echo "[sentinel] WARN: could not compute age for ${name} (creationTimestamp unparseable) — NOT reaping" >&2; continue ;;
-                  esac
-                  if [ "${age}" -lt "${MIN_WEDGE_AGE}" ]; then continue; fi
-
-                  # (c) POSITIVE evidence: the Job names a Secret that is absent.
-                  refs="$(printf '%s' "$j" | jq -r '
-                    [ .spec.template.spec.containers[]?, .spec.template.spec.initContainers[]? ]
-                    | map( (.env[]?.valueFrom.secretKeyRef.name // empty),
-                           (.envFrom[]?.secretRef.name // empty) )
-                    | flatten | unique | .[]' 2>/dev/null)"
+                printf '%s\n' "${rows}" | while read -r name refs; do
                   missing=""
                   # A read that fails is no evidence: only an answer of the API
                   # server without the Secret counts as absent.
                   for s in ${refs}; do
                     if ! found="$($KC -n "${NS}" get secret "${s}" --ignore-not-found -o name 2>/dev/null)"; then
-                      echo "[sentinel] WARN: could not read Secret ${s} named by ${name}; NOT reaping" >&2
-                      continue 2
+                      echo "[sentinel] WARN: could not read Secret ${s} named by Job ${name}; whether it is absent is not known" >&2
+                    elif [ -z "${found}" ]; then
+                      missing="${missing} ${s}"
                     fi
-                    if [ -z "${found}" ]; then missing="${missing} ${s}"; fi
                   done
-                  if [ -z "${missing}" ]; then continue; fi
-
-                  echo "[sentinel] REAPING stale bootstrap Job ${name}: incomplete, ${age}s old, references absent Secret(s):${missing}"
-                  echo "[sentinel]   a Job pod template is IMMUTABLE and CNPG never recreates a stale one — the repaired Cluster spec cannot heal this Pod on its own."
-                  if $KC -n "${NS}" delete job "${name}" --cascade=foreground --wait=false >/dev/null 2>&1; then
-                    echo "[sentinel]   deleted ${name}; CNPG will recreate it from the CURRENT Cluster spec"
-                  else
-                    echo "[sentinel]   ERROR: delete of ${name} FAILED — the wedge persists and needs an operator" >&2
+                  if [ -n "${missing}" ]; then
+                    echo "[sentinel] BOOTSTRAP WAITING: Job ${name} cannot start, absent Secret(s):${missing}. Its Pod starts by itself once they are there; the sentinel leaves the Job alone." >&2
                   fi
                 done
               }
@@ -470,7 +442,7 @@ spec:
               while true; do
                 # Each tick in a subshell so one fault retries instead of
                 # crashing the loop (#5157 pattern).
-                ( reap_wedged_initdb_jobs ) || echo "[sentinel] reap tick failed; retrying next interval" >&2
+                ( report_waiting_initdb_jobs ) || echo "[sentinel] bootstrap report failed; retrying next interval" >&2
                 ( report_missing_hub_secrets ) || echo "[sentinel] report tick failed; retrying next interval" >&2
                 touch /tmp/alive
                 sleep "${INTERVAL}"

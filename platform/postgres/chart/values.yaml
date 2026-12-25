@@ -493,19 +493,18 @@ secretRegions:
 
 # ── Replica-side hub sentinel (0.2.20, #6114) ───────────────────────────
 # Renders ONLY where `topology.side` resolves to replica (templates/
-# replica-hub-sentinel.yaml). Two jobs, one loop:
+# replica-hub-sentinel.yaml). One loop, two reports; it deletes nothing:
 #
-#   1. REAPS a stale CNPG `<instance>-N-initdb` Job that is incomplete AND
-#      references a Secret that does not exist. A Job's pod template is
-#      IMMUTABLE and CNPG never recreates a stale one, so #6016's repair of
-#      the Cluster spec could not heal the generation-1 Pod it fixed — on
-#      hw293 that Pod sat in CreateContainerConfigError for 12h behind a
-#      correct spec. A COMPLETED initdb Job is never touched.
-#   2. REPORTS, loudly, when the role and hub Secrets have not arrived. This
-#      region births none of them (#5224): its ExternalSecrets write them from
-#      the values the primary pushes into its store (SEC-231), or the
-#      catalyst-api's syncSharedPGConsumerHubSecrets copies the plain Secrets
-#      of a primary that runs an earlier release. Absence used to be silent —
+#   1. A CNPG `<instance>-N-initdb` Job that cannot start because it names a
+#      Secret that does not exist: one log line with the Job and the Secret. On
+#      a test Sovereign such a Pod stood for 12h (CreateContainerConfigError) and nothing
+#      said so. The Job is left alone: CNPG would not create a deleted one
+#      again, and the waiting Pod starts by itself once the Secret is there.
+#   2. The role and hub Secrets that have not arrived. This region births none
+#      of them (#5224): its ExternalSecrets write them from the values the
+#      primary pushes into its store (SEC-231), or the catalyst-api's
+#      syncSharedPGConsumerHubSecrets copies the plain Secrets of a primary
+#      that runs an earlier release. Absence used to be silent —
 #      14 Secrets missing behind a green release.
 #
 # Readiness reports only that the loop is alive, never that the Secrets
@@ -514,13 +513,8 @@ secretRegions:
 # pre-sync window into an infinite install-remediation loop.
 replicaHubSentinel:
   enabled: true
-  # Loop period. The wedge it repairs lasted 12h unattended; 30s is ample
-  # and the reap is idempotent.
+  # Loop period: how often both reports are made.
   intervalSeconds: 30
-  # A Job younger than this is never reaped, so a Secret that is seconds
-  # away from syncing is never raced. The reap criterion is otherwise
-  # POSITIVE evidence (incomplete + names an absent Secret), never a timeout.
-  minWedgeAgeSeconds: 180
   # Harbor-proxy-pull-compliant (`*/proxy-*/*`) prefix so the whole chart
   # matches ONE kyverno anyPattern glob.
   image:

@@ -1484,7 +1484,7 @@ awk '/^kind: Cluster$/{c=1} c&&/^  name: shared-pg-replica$/{r=1} r&&/^    enabl
   || fail "#5623 topology.promoted=true must render replica.enabled: false (CNPG promotes the survivor)"
 echo "  PASS (promoted:false -> replica.enabled:true; promoted:true -> replica.enabled:false)"
 
-# ── Case 21: #6114 — the replica-side hub sentinel (reap + loud absence) ──────
+# ── Case 21: #6114 — the replica-side hub sentinel (it reports, deletes nothing) ─
 #
 # TWO defects, one workload. role-secrets.yaml births nothing on the replica
 # side DELIBERATELY (#5224) — so the replica depends ENTIRELY on another writer
@@ -1494,17 +1494,16 @@ echo "  PASS (promoted:false -> replica.enabled:true; promoted:true -> replica.e
 #
 #   (1) #6016 repaired cluster.yaml's dangling bootstrap.initdb.secret, and the
 #       cluster STILL did not heal. A Job's pod template is IMMUTABLE and CNPG
-#       never recreates a stale bootstrap Job, so the generation-1
+#       does not replace a stale bootstrap Job, so the generation-1
 #       shared-pg-1-initdb Pod stayed in CreateContainerConfigError for 12h
-#       against an already-correct generation-2 spec. Repairing a spec is not
-#       repairing a cluster; the wedged Job needs an ACTOR.
+#       against an already-correct generation-2 spec, and nothing named it.
 #   (2) Region-B's shared-data held ZERO of region-A's 14 consumer hub Secrets
 #       and reported success anyway.
 #
 # Case 4h pins the RENDER half of (1) — no dangling reference. It cannot see a
-# stale Job, because a render test has no cluster. This case pins the actor that
-# can.
-echo "[render] Case 21: #6114 replica-hub sentinel — reap actor + loud absence, primary CONTROL, readiness must NOT gate on sync"
+# waiting Job, because a render test has no cluster. This case pins the workload
+# that names it; replica-hub-sentinel-api-access.sh runs its script.
+echo "[render] Case 21: #6114 replica-hub sentinel — waiting bootstrap + loud absence, no delete, primary CONTROL, readiness must NOT gate on sync"
 cat > "$TMP/sentinel.values.yaml" <<'YAML'
 instance: { name: shared-pg, namespace: shared-data }
 topology:
@@ -1541,27 +1540,29 @@ grep -qE '^  name: "shared-pg-replica-hub-sentinel-egress"$' "$TMP/sentinel-repl
 grep -q 'kube-apiserver' "$TMP/sentinel-replica.yaml" \
   || fail "#6114 sentinel egress CNP must admit the kube-apiserver entity"
 
-# 21b — the reap criterion is POSITIVE EVIDENCE, and a COMPLETED initdb Job is
-# never touched. This is the single most important line in the actor: deleting a
-# succeeded bootstrap Job could invite a re-bootstrap over live data.
-grep -q 'succeeded' "$TMP/sentinel-replica.yaml" \
-  || fail "#6114 reap has no .status.succeeded guard — it could delete a COMPLETED initdb Job and invite a re-bootstrap over live data"
-grep -q 'MIN_WEDGE_AGE' "$TMP/sentinel-replica.yaml" \
-  || fail "#6114 reap has no minimum-age guard — it would race a Secret that is seconds from syncing"
-# The age guard must compute with jq's fromdateiso8601, NOT `date -d "<rfc3339>"`.
-# busybox date (this IS an Alpine image) rejects an RFC3339 string outright —
-# `date: invalid date '2026-08-11T04:23:42Z'` — and the natural fallback for
-# that is age=0, which makes the reap NEVER fire. A repair that quietly does
-# nothing is worse than no repair, because it looks present.
-grep -q 'fromdateiso8601' "$TMP/sentinel-replica.yaml" \
-  || fail "#6114 reap must compute Job age with jq fromdateiso8601 — busybox date cannot parse RFC3339 and the reap would be permanently inert"
-if grep -qE 'date -u -d "\$\{created\}"|date -d "\$\{created\}"' "$TMP/sentinel-replica.yaml"; then
-  fail "#6114 reap parses creationTimestamp with date -d, which busybox rejects — the age guard would silently pin age to 0 and never reap"
-fi
-grep -q 'secretKeyRef.name' "$TMP/sentinel-replica.yaml" \
-  || fail "#6114 reap must read the Job's OWN pod-template Secret references (positive evidence), not guess from a status string"
-grep -q 'delete job' "$TMP/sentinel-replica.yaml" \
-  || fail "#6114 sentinel never actually reaps — a reporter that cannot repair leaves the 12h wedge in place"
+# 21b — the sentinel DELETES NOTHING, by its Role and by its script: CNPG does
+# not create a deleted initdb Job again (its volume still counts as an
+# instance), so a delete would leave the Cluster without a bootstrap for ever.
+# It names a waiting Job from the Job's OWN pod template, never a complete one.
+python3 - "$TMP/sentinel-replica.yaml" <<'PY' \
+  || fail "#6114 the sentinel must read Jobs with get and list only, and must delete nothing"
+import re, sys, yaml
+docs = [d for d in yaml.safe_load_all(open(sys.argv[1]))
+        if isinstance(d, dict) and d["metadata"]["name"] == "shared-pg-replica-hub-sentinel"]
+rules = next(d for d in docs if d["kind"] == "Role")["rules"]
+script = next(d for d in docs if d["kind"] == "Deployment")["spec"]["template"]["spec"]["containers"][0]["args"][0]
+wrong = [r for r in rules if {"delete", "deletecollection", "*"} & set(r["verbs"])]
+if wrong:
+    sys.exit(f"the Role can delete: {wrong}")
+jobs = [r["verbs"] for r in rules if "jobs" in r["resources"]]
+if jobs != [["get", "list"]]:
+    sys.exit(f"the Role's verbs on Jobs: {jobs}")
+if re.search(r"\bdelete\b", script):
+    sys.exit("the script holds a delete")
+for part in ("report_waiting_initdb_jobs", ".status.succeeded", "secretKeyRef", "secretRef", ".optional"):
+    if part not in script:
+        sys.exit(f"the script does not read {part}")
+PY
 
 # 21c — the loud half asserts on the VALUE, not the key (the #5639 lesson): the
 # watch-list must name BOTH the hub Secrets and the role Secrets, because
@@ -1607,7 +1608,7 @@ fi
 # 21f — the gate is isReplicaSide, NOT renderReplicaHalf. The hw293 wedge lived
 # in the PRE-FLIP window (side=secondary AND activeHotStandby=false), where the
 # placeholder singleton Cluster renders and renderReplicaHalf is still false.
-# A sentinel gated on the flip would not exist during the outage it repairs.
+# A sentinel gated on the flip would not exist during the outage it reports.
 grep -qE '^  name: "shared-pg-replica-hub-sentinel"$' "$TMP/preflip-secondary.yaml" \
   || fail "#6114 the sentinel is ABSENT from the pre-flip secondary render — that is precisely the window the initdb wedge lives in (#4460 placeholder)"
 
@@ -1643,7 +1644,7 @@ grep -q '"/bin/bash"' "$TMP/sentinel-replica.yaml" \
 # on a full node — maxSurge 25% ceils to 1 but maxUnavailable 25% floors to 0, so
 # the old Pod may never be evicted to make room for the new one. A reconciler
 # that cannot be rolled out is stuck on whatever image it first got, which for
-# THIS workload means the repair silently stops updating.
+# THIS workload means the report silently stops updating.
 # (scripts/check-single-replica-rollout.py is the
 # repo-wide gate; this pins it at the point of use.)
 awk '/^kind: Deployment$/{d=1} d&&/replica-hub-sentinel/{n=1} n&&/type: Recreate/{f=1} END{exit f?0:1}' "$TMP/sentinel-replica.yaml" \
@@ -1665,7 +1666,7 @@ PY
 sh -n "$TMP/sentinel-script.sh" \
   || fail "#6114 the sentinel loop is not valid POSIX sh — it would CrashLoopBackOff on the Alpine-based image"
 
-echo "  PASS (sentinel on replica + pre-flip; reap guards completed/age/positive-evidence; watch-list names hub AND role Secrets; readiness cannot wedge Helm wait; absent on primary CONTROL; opt-out clean; admission label + UID + HOME + POSIX-sh parse pinned)"
+echo "  PASS (sentinel on replica + pre-flip; no delete in Role or script; watch-list names hub AND role Secrets; readiness cannot wedge Helm wait; absent on primary CONTROL; opt-out clean; admission label + UID + HOME + POSIX-sh parse pinned)"
 # ── Case 21a: the primary half of a pair with a reflected keycloak database ───
 # This render is the input of Cases 21b, 21c, 21j, 21k, 4i and 22a; it keeps its
 # historical file name. CTL-810 deleted the region-A dr-failback (ADR-0027 R5:
