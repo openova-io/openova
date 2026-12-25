@@ -46,7 +46,10 @@ serves, the own zone and each pool zone, is the same in every region. One
 region writes (the region regions.writer names, ADR-0027 R4, else role
 primary, the network registry's first region); every
 other region holds each zone as a Slave of the writer's address on port 53,
-filled by NOTIFY plus AXFR signed with the TSIG key zone-transfer. Its
+filled by NOTIFY plus AXFR signed with the TSIG key zone-transfer. A zone of
+its own that such a region already holds (it was installed as a single region,
+or was the writer) is removed once the writer answers for that zone, and then
+created as a Slave: a changed kind alone would keep the old content. Its
 secret is its own credential, never computed from the API key or anything
 else: the store entry zone-transfer-key (values.yaml generatedSecrets), one
 random value the primary region's seed Job writes into every region's store
@@ -94,8 +97,12 @@ first-boot role decides only where the writer value is not set. */}}
 {{- /* An item of regions.json is a region object (cloudRegion) or a bare
 region id, as generated-secrets.yaml reads it (NET-200). */}}
 {{- $regionIds := list }}
-{{- range $regionList }}
-{{- if kindIs "map" . }}{{- $regionIds = append $regionIds (.cloudRegion | default "" | toString | trim) }}{{- else }}{{- $regionIds = append $regionIds (. | toString | trim) }}{{- end }}
+{{- range $i, $item := $regionList }}
+{{- $id := $item | default "" }}
+{{- if kindIs "map" $item }}{{- $id = $item.cloudRegion | default "" }}{{- end }}
+{{- $id = $id | toString | trim }}
+{{- if not $id }}{{- fail (printf "regions.json: element %d of the region list names no region (cloudRegion)" $i) }}{{- end }}
+{{- $regionIds = append $regionIds $id }}
 {{- end }}
 {{- $writerIndex := -1 }}
 {{- range $i, $id := $regionIds }}
@@ -826,7 +833,7 @@ new token.
 */}}
 {{- $zoneNames := list (trimSuffix "." (toString $dz.name)) }}
 {{- range .Values.zones }}{{- $zoneNames = append $zoneNames (trimSuffix "." (toString .name)) }}{{- end }}
-{{- $peerSpec := include "bp-powerdns.zonePeerSpec" (dict "ctx" . "secondary" $secondary "writerAddress" $writerAddress "ids" $regionIds "writerIndex" $writerIndex "zones" (uniq $zoneNames) "zone" $dz.name "ttl" (default 300 $dz.ttl) "keyEpoch" $tk.epoch "challengeKeyEpoch" $ck.epoch) }}
+{{- $peerSpec := include "bp-powerdns.zonePeerSpec" (dict "ctx" . "secondary" $secondary "self" $self "writerAddress" $writerAddress "ids" $regionIds "writerIndex" $writerIndex "zones" (uniq $zoneNames) "zone" $dz.name "ttl" (default 300 $dz.ttl) "keyEpoch" $tk.epoch "challengeKeyEpoch" $ck.epoch) }}
 {{- if $secondary }}
 ---
 # The one ConfigMap of flux-system the Job reads.
@@ -1163,7 +1170,9 @@ tsig="${TSIG_KEY_NAME}"
 install_key "${tsig}" "${TSIG_KEY_FILE}"
 install_key "${CHALLENGE_KEY_NAME}" "${CHALLENGE_KEY_FILE}"
 # replicate <zone>: the writer serves the zone as its Master,
-# unsigned; a secondary holds it as a Slave of WRITER_ADDRESS.
+# unsigned; a secondary holds it as a Slave of WRITER_ADDRESS and
+# first removes an older zone of its own (drop_own, which only a
+# secondary's Job has).
 # Both accept updates signed with either key from UPDATE_FROM; a
 # secondary forwards them to the writer.
 replicate() {
@@ -1172,6 +1181,7 @@ replicate() {
     call PUT "/zones/${z}" "{\"kind\":\"Master\",\"masters\":[],\"master_tsig_key_ids\":[\"${tsig}.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}"
   else
     slave="\"kind\":\"Slave\",\"masters\":[\"${WRITER_ADDRESS}:53\"],\"slave_tsig_key_ids\":[\"${tsig}.\"]"
+    drop_own "${z}"
     call POST /zones "{\"name\":\"${z}\",${slave},\"nameservers\":[]}"
     call PUT "/zones/${z}" "{${slave},\"dnssec\":false}"
   fi
@@ -1258,6 +1268,12 @@ template:
             value: {{ join " " .ids | quote }}
           - name: BEFORE_WRITER
             value: {{ .writerIndex | quote }}
+          # This region and the writer: where they are the same, or this region is
+          # not named, no zone is removed.
+          - name: SELF_REGION
+            value: {{ .self | quote }}
+          - name: WRITER_REGION
+            value: {{ index .ids (int .writerIndex) | quote }}
           {{- else }}
           - name: SOVEREIGN_ZONE
             value: {{ .zone | quote }}
@@ -1299,14 +1315,53 @@ template:
               WRITER_ADDRESS="$1"
             fi
             echo "The writer of the zones is ${WRITER_ADDRESS}."
+            # kind_of: the kind of the zone in the last answer, empty without one.
+            kind_of() { sed -n 's/.*"kind": *"\([A-Za-z]*\)".*/\1/p' /tmp/zone-resp | head -n 1; }
+            # drop_own <zone.>: removes a zone of this region's own, so that it is
+            # created as a copy and transferred. A changed kind alone would keep
+            # the old content and its serial, and count as received. A copy stays.
+            # The only content there is never goes: the writer must answer for
+            # the zone first, and must be another region.
+            drop_own() {
+              call GET "/zones?zone=$1&dnssec=false"
+              kind="$(kind_of)"
+              case "${kind}" in
+                Slave|Secondary) return 0 ;;
+                "")
+                  # No zone of this name is an empty list; anything else is not understood.
+                  [ "$(tr -d ' \n\r' < /tmp/zone-resp)" != "[]" ] || return 0
+                  echo "  [FAIL] the kind of the zone $1 cannot be read; it is left as it is"
+                  return 1 ;;
+              esac
+              if [ -z "${SELF_REGION}" ]; then
+                echo "  [FAIL] $1 is a zone of this region's own (${kind}) and regions.self does not say which region this is; it is left as it is"
+                return 1
+              fi
+              if [ "${SELF_REGION}" = "${WRITER_REGION}" ]; then
+                echo "  [FAIL] $1 is a zone of this region's own (${kind}) and this region is the writer itself; it is left as it is"
+                return 1
+              fi
+              if ! nslookup -type=SOA "${1%.}" "${WRITER_ADDRESS}" 2>&1 | grep -q 'origin = '; then
+                echo "  [FAIL] $1 is a zone of this region's own (${kind}) and the writer ${WRITER_ADDRESS} does not answer for it yet; it is left as it is"
+                return 1
+              fi
+              call DELETE "/zones/$1"
+              echo "  $1 was a zone of this region's own (${kind}); it is removed and comes from the writer"
+            }
             # held <zone>: ends when the zone is in this region's own name
-            # server, which then knows the zone's serial; a zone whose transfer
-            # is only asked for has none. The transfer is asked for again at
-            # each look, because the writer refuses it until it has the key.
+            # server as a copy, which then knows the zone's serial; a zone whose
+            # transfer is only asked for has none. The transfer is asked for again
+            # at each look, because the writer refuses it until it has the key.
+            # A zone that is no copy fails the pass; the next one replaces it.
             held() {
               said=""
               while :; do
                 call GET "/zones/$1.?rrsets=false"
+                kind="$(kind_of)"
+                case "${kind}" in
+                  Slave|Secondary) ;;
+                  *) echo "  [FAIL] zone $1 is no copy of the writer's (kind ${kind:-unknown})"; return 1 ;;
+                esac
                 serial=$(sed -n 's/.*"serial": *\([0-9][0-9]*\).*/\1/p' /tmp/zone-resp | head -n 1)
                 [ "${serial:-0}" = 0 ] || break
                 why="zone $1 has not arrived from the writer ${WRITER_ADDRESS}"

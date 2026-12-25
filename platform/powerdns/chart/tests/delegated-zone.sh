@@ -94,7 +94,13 @@
 #      region list is a YAML list, not a string (Flux drops the quotes around
 #      a variable). Two regions expect one name server per region, as the
 #      parent refers them, and the install ends well; both forms of the list
-#      render the same; no list renders one region; an unreadable list fails.
+#      render the same; no list renders one region; an unreadable list and
+#      an element without its region fail.
+#   D22 a secondary that holds an older zone of its own (it was installed as
+#      a single region) removes it and gets the writer's by transfer. It
+#      never removes a proper copy, nor a zone while the writer does not
+#      answer for it, nor one of the writer region; and it never says of a
+#      zone that is no copy that it is held.
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -200,8 +206,31 @@ case "$url" in
     # the first $FAKE_ARRIVES looks.
     n=2026010101
     [ "$(grep -c 'rrsets=false' "$FAKE_CALLS")" -gt "${FAKE_ARRIVES:-0}" ] || n=0
-    printf '{"edited_serial":7,"kind":"Slave","notified_serial":5,"serial":%s}' "$n" > "$out" ;;
+    printf '{"edited_serial":7,"kind":"%s","notified_serial":5,"serial":%s}' "${FAKE_KIND:-Slave}" "$n" > "$out" ;;
+  *"/zones?zone="*) echo '[]' > "$out" ;;
 esac
+# With $FAKE_ZONES, a folder, the name server keeps its zones: one file per zone
+# with its kind and whose content it has (own, none, copy). As in PowerDNS, a
+# change of the kind keeps the content, and a zone that has content of the same
+# serial is not transferred again.
+if [ -n "${FAKE_ZONES:-}" ]; then
+  z="${url#*/zones}"; z="${z#[/?]}"; z="${z#zone=}"; z="${z%%[/?&]*}"
+  [ "$method" != POST ] || z="$(printf '%s' "$data" | sed -n 's/^{"name":"\([^"]*\)".*/\1/p')"
+  f="$FAKE_ZONES/$z" kind="" has=""
+  [ ! -f "$f" ] || read -r kind has < "$f"
+  new="$(printf '%s' "$data" | sed -n 's/.*"kind":"\([A-Za-z]*\)".*/\1/p')"
+  case "$method $url" in
+    "GET "*"/zones?zone="*) [ -z "$kind" ] || printf '[{"dnssec":false,"id":"%s","kind":"%s","serial":7}]' "$z" "$kind" > "$out" ;;
+    "GET "*"?rrsets=false")
+      [ -n "$kind" ] || { printf 404; exit 0; }
+      n=7; [ "$has" != none ] || n=0
+      printf '{"edited_serial":7,"kind":"%s","notified_serial":5,"serial":%s}' "$kind" "$n" > "$out" ;;
+    "POST "*/zones) [ -z "$kind" ] || { printf 409; exit 0; }; echo "$new none" > "$f" ;;
+    "DELETE "*) [ -n "$kind" ] || { printf 404; exit 0; }; rm "$f" ;;
+    "PUT "*/axfr-retrieve) [ "$kind $has" != "Slave none" ] || echo "Slave copy" > "$f" ;;
+    "PUT "*/zones/"$z") [ -n "$kind" ] || { printf 404; exit 0; }; echo "$new $has" > "$f" ;;
+  esac
+fi
 for z in ${FAKE_NOZONE:-}; do
   case "$url" in */zones/"$z".) printf 404; exit 0 ;; esac
 done
@@ -212,6 +241,10 @@ cat > "$tmp/bin/nslookup" <<'FAKE'
 case "$*" in
   "-type=NS sov.test") printf 'Server:\t\t10.43.0.10\nAddress:\t10.43.0.10:53\n\nNon-authoritative answer:\nsov.test\tnameserver = ns.parent.test\n' ;;
   "-type=A ns.parent.test") printf 'Server:\t\t10.43.0.10\nAddress:\t10.43.0.10:53\n\nNon-authoritative answer:\nName:\tns.parent.test\nAddress: 192.0.2.53\n' ;;
+  "-type=SOA "*" 192.0.2.2"[12])
+    # The writer, asked for a zone; with $FAKE_SILENT it does not have it.
+    [ -z "${FAKE_SILENT:-}" ] || { printf 'Server:\t\t%s\nAddress:\t%s:53\n\n** server can%st find %s: REFUSED\n' "$3" "$3" "'" "$2"; exit 1; }
+    printf 'Server:\t\t%s\nAddress:\t%s:53\n\n%s\n\torigin = ns1.%s\n\tserial = 7\n' "$3" "$3" "$2" "$2" ;;
   *) exit 1 ;;
 esac
 FAKE
@@ -338,6 +371,7 @@ peerenv() { yq "$peerjob | .spec.template.spec.containers[0].env[] | select(.nam
 answer() { printf '{"kind":"ConfigMap","metadata":{"managedFields":[{"fieldsV1":{"f:data":{"f:NETWORK_REGISTRY_JSON":{}}}}]},"data":{"NETWORK_REGISTRY_JSON":"%s"}}\n' "$(sed 's/"/\\"/g' "$1")" > "$tmp/registry-answer"; }
 # peer <render> <seconds>: runs the script of that Job with its env. $LATE reads
 # find no registry, $ARRIVES looks no zone; $CREATE is the answer to a POST.
+# $ZONES_DIR, $SILENT and $KIND are the fakes' FAKE_ZONES, FAKE_SILENT, FAKE_KIND.
 peer() {
   local env
   : > "$tmp/calls"; : > "$tmp/reads"
@@ -346,6 +380,7 @@ peer() {
   mapfile -t env < <(yq "$peerjob | .spec.template.spec.containers[0].env[] | select(.value != null) | .name + \"=\" + .value" "$1")
   timeout "$2" env -i PATH="$tmp/bin:$PATH" FAKE_CALLS="$tmp/calls" FAKE_READS="$tmp/reads" FAKE_LATE="${LATE:-0}" FAKE_REGISTRY="$tmp/registry-answer" \
     FAKE_CREATE="${CREATE:-201}" FAKE_ARRIVES="${ARRIVES:-0}" FAKE_QUERY="$tmp/query" FAKE_REPLY="$tmp/reply" \
+    FAKE_ZONES="${ZONES_DIR:-}" FAKE_SILENT="${SILENT:-}" FAKE_KIND="${KIND:-}" \
     "${env[@]}" TSIG_KEY_FILE="$tmp/tsig-key" CHALLENGE_KEY_FILE="$tmp/solver-key" POWERDNS_API=http://powerdns:8081 POWERDNS_API_KEY=k sh "$tmp/peer.sh" > "$tmp/out" 2>&1
 }
 nokey() { # nokey <render> <D>: the hook Job, which Helm waits for, needs no transfer key
@@ -693,4 +728,67 @@ for bad in '[{"cloudRegion":"a"},' '{"cloudRegion":"a"}'; do
   printf '%s' "$bad" > "$tmp/bad.json"
   if zonejobs --set-file "regions.json=$tmp/bad.json" > "$tmp/bad.yaml" 2>&1; then fail "D21 the region list '$bad' renders"; fi
 done
-pass "D21 slot 11 as Flux delivers it: two regions expect the parent's two name servers and end well, one region renders as before, an unreadable list fails the render"
+# Nor is an element without its region left out or counted under an empty name.
+for bad in '[{"cloudRegion":"a"},{"role":"secondary"}]' '[{"cloudRegion":"a"},{"cloudRegion":" "}]' '["a",""]' '["a",null]'; do
+  printf '%s' "$bad" > "$tmp/bad.json"
+  if zonejobs --set-file "regions.json=$tmp/bad.json" > "$tmp/bad.yaml" 2>&1; then fail "D21 the region list '$bad' renders"; fi
+  grep -q 'regions.json: element 1 of the region list names no region (cloudRegion)' "$tmp/bad.yaml" || fail "D21 the region list '$bad' fails without a clear text: $(tail -3 "$tmp/bad.yaml")"
+done
+pass "D21 slot 11 as Flux delivers it: two regions expect the parent's two name servers and end well, one region renders as before, an unreadable list and an element without its region fail the render"
+
+# D22: a secondary that was installed as a single region and holds zones of its own.
+export ZONES_DIR="$tmp/zones"
+mkdir -p "$ZONES_DIR"
+old() { local z; for z in t1.sov.test. sov.test.; do echo "$1 $2" > "$ZONES_DIR/$z"; done; }
+state() { cat "$ZONES_DIR/t1.sov.test." "$ZONES_DIR/sov.test." | tr '\n' ' '; }
+for kind in Native Master; do
+  old "$kind" own
+  peer "$tmp/secondary.yaml" 25 || fail "D22 a secondary with older $kind zones does not end: $(tail -5 "$tmp/out")"
+  [ "$(state)" = "Slave copy Slave copy " ] || fail "D22 the older $kind zones of a secondary count as received copies, nothing was transferred: $(state)$(cat "$tmp/out")"
+  for z in t1.sov.test. sov.test.; do
+    [ "$(grep -F -e "DELETE $api/zones/$z" -e "POST $api/zones {\"name\":\"$z\"" "$tmp/calls" | cut -d' ' -f1 | tr '\n' ' ')" = "DELETE POST " ] \
+      || fail "D22 $z is not removed once and then created as a copy: $(cat "$tmp/calls")"
+  done
+done
+# A proper copy stays, also one that has not arrived yet; no zone at all is no removal.
+for has in copy none; do
+  old Slave "$has"
+  peer "$tmp/secondary.yaml" 25 || fail "D22 a secondary with its copies does not end: $(tail -5 "$tmp/out")"
+  ! grep -q '^DELETE' "$tmp/calls" || fail "D22 a copy ($has) is removed: $(cat "$tmp/calls")"
+done
+rm "$ZONES_DIR"/*
+peer "$tmp/secondary.yaml" 25 && ! grep -q '^DELETE' "$tmp/calls" && [ "$(state)" = "Slave copy Slave copy " ] || fail "D22 a secondary without zones: $(state)$(cat "$tmp/calls" "$tmp/out")"
+# The writer does not answer for the zone: the only content there is stays.
+old Native own
+rc=0; SILENT=yes peer "$tmp/secondary.yaml" 3 || rc=$?
+[ "$rc" = 124 ] && [ "$(state)" = "Native own Native own " ] && grep -q 'the writer 192.0.2.21 does not answer for it yet' "$tmp/out" \
+  || fail "D22 a zone is touched while the writer does not answer for it: exit $rc, $(state)$(cat "$tmp/out")"
+# The writer region removes nothing, whatever the kind; nor does a region with
+# the role of a secondary that is itself the writer of the region list.
+reply2
+for kind in Native Master Slave; do
+  old "$kind" own
+  peer "$tmp/writer.yaml" 25 || fail "D22 the writer with $kind zones does not end: $(tail -5 "$tmp/out")"
+  ! grep -q '^DELETE' "$tmp/calls" && [ "$(state)" = "Master own Master own " ] || fail "D22 the writer region with $kind zones: $(state)$(cat "$tmp/calls")"
+done
+multi --set-file "regions.registry=$tmp/registry.json" --set regions.role=secondary --set regions.self=a > "$tmp/selfwriter.yaml"
+old Native own
+rc=0; peer "$tmp/selfwriter.yaml" 3 || rc=$?
+[ "$rc" = 124 ] && [ "$(state)" = "Native own Native own " ] && grep -q 'this region is the writer itself' "$tmp/out" \
+  || fail "D22 a region that is the writer itself touches its zones: exit $rc, $(state)$(cat "$tmp/out")"
+# Nor does a region that is not told its own name. The chart refuses that
+# render today (generated-secrets.yaml, NET-200), so the value is emptied in
+# the rendered Job: its script holds the rule by itself.
+sed '/name: SELF_REGION$/{n;s/value: .*/value: ""/}' "$tmp/secondary.yaml" > "$tmp/nameless.yaml"
+[ -z "$(peerenv "$tmp/nameless.yaml" SELF_REGION)" ] && [ "$(peerenv "$tmp/secondary.yaml" SELF_REGION)" = b ] \
+  || fail "D22 the Job without its own name was not made"
+old Native own
+rc=0; peer "$tmp/nameless.yaml" 3 || rc=$?
+[ "$rc" = 124 ] && [ "$(state)" = "Native own Native own " ] && grep -q 'regions.self does not say which region this is' "$tmp/out" \
+  || fail "D22 a region without its own name touches its zones: exit $rc, $(state)$(cat "$tmp/out")"
+# A zone that is no copy when it is looked for is not held.
+unset ZONES_DIR
+rc=0; KIND=Native peer "$tmp/secondary.yaml" 3 || rc=$?
+[ "$rc" = 124 ] && ! grep -q -e 'Every zone is held' -e 'is here, serial' "$tmp/out" && grep -q 'is no copy of the writer' "$tmp/out" \
+  || fail "D22 a zone that is no copy is said to be held: exit $rc, $(cat "$tmp/out")"
+pass "D22 a secondary replaces an older zone of its own by the writer's; a copy, the writer region and a zone the writer does not answer for are never removed"

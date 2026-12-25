@@ -37,7 +37,7 @@
 #      a writer value that names no listed region, or none, leaves the role to
 #      decide, as in bp-powerdns.
 #   Z8 the region list as a JSON string renders the pairs of Z5 and Z6; an
-#      unreadable list fails the render.
+#      unreadable list and an element without its region fail the render.
 # Z2 to Z7 give the region list in the form Flux hands to Helm: Flux writes the
 # slot as YAML again before it substitutes, so the quotes around the variable
 # are gone and the JSON text is a YAML list.
@@ -201,4 +201,9 @@ done
 slot_values secondary '[{"cloudRegion":"region-a"},' region-b region-a > "$tmp/bad-values.yaml"
 if "$helm" template cert-manager-powerdns-webhook "$chart_dir" -n cert-manager -f "$tmp/bad-values.yaml" > "$tmp/bad.yaml" 2>&1; then fail "Z8 an unreadable region list renders"; fi
 grep -q 'JSON' "$tmp/bad.yaml" || fail "Z8 the render fails for another reason: $(tail -3 "$tmp/bad.yaml")"
-pass "Z8 the region list as a string renders the same pairs; an unreadable list fails the render"
+for bad in '[{"cloudRegion":"region-a"},{"role":"secondary"}]' '["region-a",null]'; do
+  slot_values secondary "$bad" region-b region-a > "$tmp/bad-values.yaml"
+  if "$helm" template cert-manager-powerdns-webhook "$chart_dir" -n cert-manager -f "$tmp/bad-values.yaml" > "$tmp/bad.yaml" 2>&1; then fail "Z8 the region list '$bad' renders"; fi
+  grep -q 'regions.json: element 1 of the region list names no region (cloudRegion)' "$tmp/bad.yaml" || fail "Z8 the region list '$bad' fails without a clear text: $(tail -3 "$tmp/bad.yaml")"
+done
+pass "Z8 the region list as a string renders the same pairs; an unreadable list and an element without its region fail the render"

@@ -118,10 +118,12 @@ before it substitutes. A list that cannot be read fails the render.
 {{- $self := toString (default "" $reg.self) -}}
 {{- $writer := toString (default "" $reg.writer) -}}
 {{- $listed := false -}}
-{{- range $list -}}
-{{- $id := . -}}
-{{- if kindIs "map" . }}{{- $id = .cloudRegion | default "" }}{{- end -}}
-{{- if and $writer (eq ($id | toString | trim) $writer) }}{{- $listed = true }}{{- end -}}
+{{- range $i, $item := $list -}}
+{{- $id := $item | default "" -}}
+{{- if kindIs "map" $item }}{{- $id = $item.cloudRegion | default "" }}{{- end -}}
+{{- $id = $id | toString | trim -}}
+{{- if not $id }}{{- fail (printf "ownZone.regions.json: element %d of the region list names no region (cloudRegion)" $i) }}{{- end -}}
+{{- if and $writer (eq $id $writer) }}{{- $listed = true }}{{- end -}}
 {{- end -}}
 {{- if and $self $listed -}}
 {{- if ne $self $writer }}true{{ end -}}
