@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-25T02:30:05Z` |
+| Last refreshed | `2026-12-25T16:30:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-25T09:03 | [#11368](https://github.com/openova-io/openova/pull/11368) | #7087 | fix(cloud-init): the first boot installs the network agent's |
 | 2026-12-25T00:15 | [#11365](https://github.com/openova-io/openova/pull/11365) | #7087 | fix(infrastructure): no setting of the infrastructure provid |
 | 2026-12-25T00:06 | [#11364](https://github.com/openova-io/openova/pull/11364) | #7087 | fix(powerdns): the zone job's Pod is no longer an address of |
 | 2026-12-24T20:28 | [#11363](https://github.com/openova-io/openova/pull/11363) | #7087 | fix(aws): every machine raises the file-watch limits before  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-24T03:17 | [#11338](https://github.com/openova-io/openova/pull/11338) | #11327 | fix(powerdns): the DNS front takes its place on a node that  |
 | 2026-12-24T03:10 | [#11337](https://github.com/openova-io/openova/pull/11337) | #7087 | fix(provisioner): stage the whole provider module into the w |
 | 2026-12-24T02:16 | [#11336](https://github.com/openova-io/openova/pull/11336) | fix(sso-bridge): bind every app registration to the namespac |  |
-| 2026-12-24T09:47 | [#11335](https://github.com/openova-io/openova/pull/11335) | #9990 | fix(cilium): a gateway Service in host-network mode holds no |
 
 ---
 
