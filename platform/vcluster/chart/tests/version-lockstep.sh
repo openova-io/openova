@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# The version of bp-vcluster is named in four places, and every Organization's
+# virtual cluster fetches exactly the version the controller names. A release's
+# bill lists the version of blueprint.yaml, so any other version is absent from
+# the registry a Sovereign runs on after its sovereignty cutover.
+# CI runs every chart/tests/*.sh as `bash <script> <chart dir>`.
+set -euo pipefail
+
+CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
+REPO_ROOT="$(cd "${CHART_DIR}/../../.." && pwd)"
+fail() { echo "FAIL: $1" >&2; exit 1; }
+
+want="$(yq '.version' "${CHART_DIR}/Chart.yaml")"
+[ -n "${want}" ] && [ "${want}" != "null" ] || fail "Chart.yaml names no version"
+
+same() { # same <where> <version>
+  [ "$2" = "${want}" ] || fail "$1 names [$2], Chart.yaml ${want}"
+  echo "ok: $1 names ${want}"
+}
+same "blueprint.yaml" "$(yq '.spec.version' "${CHART_DIR}/../blueprint.yaml")"
+same "the umbrella's controllers.organization.vclusterChartVersion" \
+  "$(yq '.controllers.organization.vclusterChartVersion' "${REPO_ROOT}/products/catalyst/chart/values.yaml")"
+same "the Organization controller's default" \
+  "$(sed -n -E 's/.*envOr\("CATALYST_VCLUSTER_CHART_VERSION", "([^"]*)"\).*/\1/p' "${REPO_ROOT}/core/controllers/organization/cmd/main.go")"
+
+# The upstream chart stays in the same minor line, so the version tells it.
+dep="$(yq '.dependencies[] | select(.name == "vcluster") | .version' "${CHART_DIR}/Chart.yaml")"
+[ "${dep%.*}" = "${want%.*}" ] || fail "the wrapped upstream chart is ${dep}, not in the minor line of ${want}"
+echo "version-lockstep: all cases passed"

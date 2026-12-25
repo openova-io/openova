@@ -236,10 +236,10 @@ spec:
             # harbor.<sovereign-fqdn> post-handover.
             - name: CATALYST_VCLUSTER_IMAGE_REGISTRY
               value: {{ .Values.controllers.organization.vclusterImageRegistry | default "harbor.openova.io" | quote }}
-            # The exact vcluster chart version of every per-Org vCluster
-            # HelmRelease the controller renders. It equals the cutover
-            # chart's helmRepositories.vclusterLoftPivot.chartVersion, the
-            # version the cutover mirrors into the Sovereign-local Harbor.
+            # The exact bp-vcluster version of every per-Org vCluster
+            # HelmRelease the controller renders. It equals the version of
+            # platform/vcluster, the one the release's bill lists and the
+            # closure copy brings into the Sovereign's own registry.
             - name: CATALYST_VCLUSTER_CHART_VERSION
               value: {{ .Values.controllers.organization.vclusterChartVersion | quote }}
             # The exact bp-keycloak version of each Organization's own Keycloak

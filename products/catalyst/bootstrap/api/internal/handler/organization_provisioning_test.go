@@ -601,11 +601,12 @@ func TestRenderOrganizationOverlay_NoVClusterDuplicate(t *testing.T) {
 	//    the rancher/k3s distro, the bare `chart: vcluster` ref, or a loft
 	//    sourceRef — any of those reintroduces the duplicate.
 	banned := []string{
-		"vc-acme",         // the legacy vc-<subdomain> HelmRelease name
-		"rancher/k3s",     // the un-mirrorable distro image
-		"chart: vcluster", // the upstream vcluster chart
-		"name: loft",      // the loft HelmRepository sourceRef
-		`version: "0.19`,  // the stale 0.19.x pin
+		"vc-acme",            // the legacy vc-<subdomain> HelmRelease name
+		"rancher/k3s",        // the un-mirrorable distro image
+		"chart: vcluster",    // the upstream vcluster chart
+		"chart: bp-vcluster", // the Blueprint chart over it
+		"name: loft",         // the loft HelmRepository sourceRef
+		`version: "0.19`,     // the stale 0.19.x pin
 	}
 	for name, body := range files {
 		for _, b := range banned {

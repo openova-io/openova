@@ -109,9 +109,9 @@ func TestVClusterControlPlaneOverhead_PinnedToRenderedValues(t *testing.T) {
 	// unknown block is a container the quota will charge that the overhead
 	// does not account for — exactly the drift this test exists to catch.
 	const (
-		syncerPath  = "controlPlane.statefulSet.resources"
-		distroPath  = "controlPlane.distro.k8s.resources"
-		corednsPath = "controlPlane.coredns.deployment.resources"
+		syncerPath  = "vcluster.controlPlane.statefulSet.resources"
+		distroPath  = "vcluster.controlPlane.distro.k8s.resources"
+		corednsPath = "vcluster.controlPlane.coredns.deployment.resources"
 	)
 	known := map[string]string{
 		syncerPath:  "vcluster-0 app container (syncer)",
@@ -176,7 +176,8 @@ func TestVClusterControlPlaneOverhead_PinnedToRenderedValues(t *testing.T) {
 		"limits.memory":   derive("limits", "memory"),
 	}
 	// Storage: the backing-store volume claim.
-	cp, _ := hr.Spec.Values["controlPlane"].(map[string]any)
+	sub, _ := hr.Spec.Values["vcluster"].(map[string]any)
+	cp, _ := sub["controlPlane"].(map[string]any)
 	ss, _ := cp["statefulSet"].(map[string]any)
 	pers, _ := ss["persistence"].(map[string]any)
 	vcl, _ := pers["volumeClaim"].(map[string]any)

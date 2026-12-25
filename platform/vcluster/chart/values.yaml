@@ -1,0 +1,24 @@
+# Catalyst values of bp-vcluster. Everything under `vcluster:` goes to the
+# upstream loft-sh/vcluster chart unchanged.
+#
+# The Organization controller sets the sizes, the image registry and the names
+# of each Organization (core/controllers/organization/internal/gitops). The
+# defaults here name the same images as that render does, so that the bill of a
+# release resolves the images an Organization's virtual cluster really runs.
+vcluster:
+  controlPlane:
+    distro:
+      k8s:
+        enabled: true
+        image:
+          registry: ghcr.io
+          repository: loft-sh/kubernetes
+    coredns:
+      deployment:
+        # The upstream default (1.14.1) is not published at Docker Hub.
+        image: docker.io/coredns/coredns:1.11.3
+    statefulSet:
+      image:
+        registry: ghcr.io
+        # The open-source build; the upstream default is vcluster-pro.
+        repository: loft-sh/vcluster-oss

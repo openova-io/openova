@@ -1,5 +1,5 @@
-# HelmRepository CR registering the upstream loft-sh chart repo as a
-# Flux source. Consumed by the Organization controller's per-tenant
+# HelmRepository CR registering the registry that holds the chart
+# bp-vcluster as a Flux source. Consumed by the Organization controller's per-tenant
 # HelmRelease render path (see
 # core/controllers/organization/internal/gitops/manifests.go:96-100).
 #
@@ -15,9 +15,10 @@ metadata:
     {{- include "bp-vcluster-helmrepo.labels" . | nindent 4 }}
     catalyst.openova.io/tenant-spawn: vcluster
 spec:
-  # `type` omitted on purpose — defaults to the traditional
-  # index.yaml-style HelmRepository (loft.sh's chart server speaks
-  # this protocol). Don't set `type: oci` here — charts.loft.sh is NOT
-  # an OCI registry.
+  type: {{ .Values.vclusterHelmRepo.type | quote }}
   interval: {{ .Values.vclusterHelmRepo.interval | quote }}
   url: {{ .Values.vclusterHelmRepo.url | quote }}
+  {{- with .Values.vclusterHelmRepo.secretRef.name }}
+  secretRef:
+    name: {{ . | quote }}
+  {{- end }}

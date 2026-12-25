@@ -7,7 +7,10 @@ through the Kubernetes API, the condition Ready of the HelmRepository this
 release renders (vclusterHelmRepo.name, default loft, in
 vclusterHelmRepo.namespace, default vcluster-system, the same values as
 templates/helmrepository.yaml). It passes when it reports Ready=True within
-180 seconds. It reads nothing else and writes nothing; the test Pod itself
+180 seconds. An OCI registry has no index: source-controller does not
+reconcile a HelmRepository of type oci and writes no condition on it. There
+the test passes when the object in the cluster carries the address this
+release renders. It reads nothing else and writes nothing; the test Pod itself
 calls nothing outside the cluster.
 
 The HelmRepository lives in another namespace than the test Pod, so a Role
@@ -127,6 +130,12 @@ spec:
           set -u
           {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 10 }}
           fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+          {{- if eq .Values.vclusterHelmRepo.type "oci" }}
+          want={{ .Values.vclusterHelmRepo.url | quote }}
+          got="$(kubectl --request-timeout=15s -n "${REPO_NAMESPACE}" get helmrepository.source.toolkit.fluxcd.io "${REPO_NAME}" -o jsonpath='{.spec.type} {.spec.url}' 2>/tmp/error)" || fail "cannot read the HelmRepository ${REPO_NAMESPACE}/${REPO_NAME}: $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
+          [ "${got}" = "oci ${want}" ] || fail "the HelmRepository ${REPO_NAMESPACE}/${REPO_NAME} is [${got}], want [oci ${want}]"
+          echo "FUNCTION-TEST pass {{ .Chart.Name }} the HelmRepository ${REPO_NAMESPACE}/${REPO_NAME} names the registry ${want}"
+          {{- else }}
           deadline=$(( $(date +%s) + 180 ))
           while :; do
             if ready="$(kubectl --request-timeout=15s -n "${REPO_NAMESPACE}" get helmrepository.source.toolkit.fluxcd.io "${REPO_NAME}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/tmp/error)"; then
@@ -139,6 +148,7 @@ spec:
             sleep 10
           done
           echo "FUNCTION-TEST pass {{ .Chart.Name }} the HelmRepository ${REPO_NAMESPACE}/${REPO_NAME} has fetched its index and is Ready"
+          {{- end }}
   volumes:
     - name: tmp
       emptyDir: {}

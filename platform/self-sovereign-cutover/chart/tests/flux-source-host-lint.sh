@@ -412,16 +412,14 @@ got=$(CASE_ALLOW_OBJECTS="gitrepositories/flux-system/local-path-provisioner" ru
 expect "the declared namespace and name of another kind" FAIL "${got}"
 
 # ── SOV-240 — the kit's default object graph after the flip, pinned ──────────
-# The upstream-flip step (05) moves every source whose address the variables
-# write. Two sources of the default graph do not follow the variables, and the
-# lint must report exactly those two until the closure-copy story moves them:
-#   - OCIRepository flux-system/catalog: cloud-init applies it once with the
+# The upstream-flip step (05) moves every Flux source of the default graph:
+#   - the chart sources, HelmRepository vcluster-system/loft of slot 60 among
+#     them, whose address the registry variables write;
+#   - OCIRepository flux-system/catalog, which cloud-init applies once with the
 #     create-time REGISTRY_HOST (infra/providers/_shared/cloudinit-control-
-#     plane.tftpl, file /var/lib/catalyst/flux-bootstrap.yaml), so no
-#     substitution ever changes it;
-#   - HelmRepository vcluster-system/loft: slot 60 renders it at
-#     https://charts.loft.sh, a literal.
-# Neither is a declared exception. The graph is DERIVED, never listed here: the
+#     plane.tftpl, file /var/lib/catalyst/flux-bootstrap.yaml), so that no
+#     substitution changes it: the flip's commit writes its address.
+# So the lint must report none. The graph is DERIVED, never listed here: the
 # sovereign-root path of a single-region primary (root/base-primary, or the
 # overlay's root/primary when a provider renders no region Kustomization), each
 # Flux Kustomization on the catalogue followed through its path, each built with
@@ -432,12 +430,10 @@ expect "the declared namespace and name of another kind" FAIL "${got}"
 # render. Only the host lint is pinned: the health lint reads status, which no
 # rendered graph holds (proof owed on a real Sovereign).
 echo
-echo "[flux-source-host-lint] SOV-240 — the default object graph after the flip reports exactly the two pinned sources"
+echo "[flux-source-host-lint] SOV-240 — the default object graph after the flip reports no source"
 
 REPO_ROOT="$(cd "${CHART_DIR}/../../.." && pwd)"
 G="${TMP}/graph"; mkdir -p "${G}"
-PINNED="flux-system/catalog [ocirepositories]
-vcluster-system/loft [helmrepositories]"
 DEF_ALLOW_HOSTS="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-08-egress-block-test") | .data.podSpec' "${TMP}/render.yaml" |
   yq '.containers[] | .env[] | select(.name == "FLUX_SOURCE_HOST_ALLOW") | .value')"
 DEF_ALLOW_OBJECTS="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-08-egress-block-test") | .data.podSpec' "${TMP}/render.yaml" |
@@ -514,12 +510,14 @@ graph() {
     yq "(select(.kind != null) | .metadata.namespace) |= (. // \"${ns}\")" "${G}/chart.yaml" >"${G}/chart-ns.yaml"
     { echo "---"; cat "${G}/chart-ns.yaml"; } >>"${out}"
   done <"${G}/hrs.txt"
-  # The catalogue, as cloud-init applies it: the create-time variables, here the
-  # kit's own defaults of REGISTRY_HOST and REGISTRY_PATH_RELEASE and https, the
-  # scheme of that host. The template's directives and its tag expression are
-  # dropped; the lint reads the namespace, the name and the url.
+  # The catalogue: the document cloud-init applies, with the address the flip's
+  # commit gives it, the region's own registry over https and the same
+  # repository path. TestFlipMovesTheCatalogOfEveryRegion (core/cmd/sovereign-
+  # ops/internal/flip) proves that the flip writes exactly this address. The
+  # template's directives and its tag expression are dropped; the lint reads the
+  # namespace, the name and the url.
   local tftpl="${REPO_ROOT}/infra/providers/_shared/cloudinit-control-plane.tftpl" url host rel
-  host="$(grep -rhoE '[$][{]REGISTRY_HOST:=[^}]+[}]' "${REPO_ROOT}/clusters/_template" | sort -u | sed -E 's/^[$][{]REGISTRY_HOST:=(.*)[}]$/\1/')"
+  host="registry.${FQDN}"
   rel="$(grep -rhoE '[$][{]REGISTRY_PATH_RELEASE:=[^}]+[}]' "${REPO_ROOT}/clusters/_template" | sort -u | sed -E 's/^[$][{]REGISTRY_PATH_RELEASE:=(.*)[}]$/\1/')"
   url="$(sed -n -E 's#^%[{] for u in \[coalesce\(lookup\(variables, "CATALOG_URL", ""\), "(.*)"\)\] ~[}]$#\1#p' "${tftpl}")"
   url="${url//'${variables["REGISTRY_SCHEME"]}'/https}"
@@ -570,17 +568,18 @@ for p in $(ls "${REPO_ROOT}/clusters/_template/providers"); do
   # 24. Vacuity: the graph holds the kit's chart sources, the slot 60 render and
   #     the catalogue, or a broken derivation would pin nothing.
   local_n="$(grep -c " oci://registry.${FQDN}/" "${G}/${p}.rows")"
-  if [ "${local_n}" -ge 40 ]; then
-    pass "provider ${p}: the derived graph holds ${n} Flux sources, ${local_n} on registry.${FQDN}"
+  if [ "${local_n}" -ge 40 ] && grep -q '^helmrepositories|vcluster-system loft ' "${G}/${p}.rows" &&
+    grep -q '^ocirepositories|flux-system catalog ' "${G}/${p}.rows"; then
+    pass "provider ${p}: the derived graph holds ${n} Flux sources, ${local_n} on registry.${FQDN}, loft and catalog among them"
   else
-    fail "provider ${p}: the derived graph holds ${n} Flux sources, only ${local_n} on registry.${FQDN}"
+    fail "provider ${p}: the derived graph holds ${n} Flux sources, ${local_n} on registry.${FQDN} (want 40 or more, vcluster-system/loft and flux-system/catalog among them)"
   fi
-  # 25. The pin: exactly the two named sources, no third and none missing.
+  # 25. The pin: no source is reported.
   got="$(offenders "${G}/${p}.rows")"
-  if [ "${got}" = "${PINNED}" ] && [ "$(cat "${G}/verdict.txt")" = "FAIL" ]; then
-    pass "provider ${p}: the lint reports exactly flux-system/catalog and vcluster-system/loft"
+  if [ -z "${got}" ] && [ "$(cat "${G}/verdict.txt")" = "PASS" ]; then
+    pass "provider ${p}: the lint reports no source"
   else
-    fail "provider ${p}: the lint reports [$(tr '\n' ';' <<<"${got}")] ($(cat "${G}/verdict.txt")), want [$(tr '\n' ';' <<<"${PINNED}")]"
+    fail "provider ${p}: the lint reports [$(tr '\n' ';' <<<"${got}")] ($(cat "${G}/verdict.txt")), want none"
     sed 's/^/        /' "${TMP}/out.txt"
   fi
 done
@@ -588,14 +587,21 @@ done
 if [ -n "${pinned}" ]; then pass "the pin holds on the graphs of:${pinned}"; else fail "no provider's graph installs the cutover: nothing is pinned"; fi
 p="${pinned##* }"
 
-# 26. The pin is exact in both directions: a third tether, or one of the two
-#     gone, changes the set. Driven on the last pinned provider's derived rows.
-sed -E "0,/ oci:\/\/registry\.${FQDN//./\\.}\//s## oci://ghcr.io/#" "${G}/${p}.rows" >"${G}/third.rows"
-got="$(offenders "${G}/third.rows")"
-if [ "${got}" != "${PINNED}" ]; then pass "a kit source left on ghcr.io makes a third offender (RED)"; else fail "a third tether still matches the pin"; fi
-grep -v '^helmrepositories|vcluster-system loft ' "${G}/${p}.rows" >"${G}/noloft.rows"
-got="$(offenders "${G}/noloft.rows")"
-if [ "${got}" != "${PINNED}" ]; then pass "loft moved off the graph no longer matches the pin (RED)"; else fail "a missing loft still matches the pin"; fi
+# 26. The pin is not blind: one source left outside is named, and only that one.
+#     Driven on the last pinned provider's derived rows.
+# left <row prefix> <old address> <want offender>
+left() {
+  awk -v row="$1" -v url="$2" 'index($0, row) == 1 {$3 = url} {print}' "${G}/${p}.rows" >"${G}/left.rows"
+  got="$(offenders "${G}/left.rows")"
+  if [ "${got}" = "$3" ] && [ "$(cat "${G}/verdict.txt")" = "FAIL" ]; then
+    pass "$3 left at $2 is the one offender (RED)"
+  else
+    fail "$3 left at $2: the lint reports [$(tr '\n' ';' <<<"${got}")]"
+  fi
+}
+left "helmrepositories|vcluster-system loft " "https://charts.loft.sh" "vcluster-system/loft [helmrepositories]"
+left "ocirepositories|flux-system catalog " "oci://ghcr.io/openova-io/release/catalyst-kit" "flux-system/catalog [ocirepositories]"
+left "helmrepositories|flux-system bp-cilium " "oci://ghcr.io/openova-io" "flux-system/bp-cilium [helmrepositories]"
 echo
 if [ "${FAILURES}" -ne 0 ]; then
   echo "[flux-source-host-lint] ${FAILURES} assertion(s) FAILED"

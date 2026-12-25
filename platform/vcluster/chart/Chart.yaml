@@ -1,0 +1,27 @@
+apiVersion: v2
+name: bp-vcluster
+# The version of this chart starts at the version of the upstream chart it
+# wraps and stays in its minor line: the Organization controller names one version (CATALYST_VCLUSTER_CHART_VERSION,
+# products/catalyst/chart/values.yaml `vclusterChartVersion`), and
+# tests/version-lockstep.sh holds the places together.
+version: 0.33.4
+appVersion: "0.33.4"
+description: |
+  Catalyst umbrella chart for the upstream loft-sh/vcluster chart: the virtual
+  cluster of one Organization.
+
+  The Organization controller renders one HelmRelease of this chart per
+  Organization, through the HelmRepository vcluster-system/loft
+  (bp-vcluster-helmrepo). As a Blueprint chart it is on the bill of every
+  platform release, so a Sovereign's own registry holds it after the
+  sovereignty cutover, and it carries the same signature as every other chart.
+type: application
+keywords: [catalyst, blueprint, vcluster, organization]
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io
+
+dependencies:
+  - name: vcluster
+    version: "0.33.4"
+    repository: "https://charts.loft.sh"
