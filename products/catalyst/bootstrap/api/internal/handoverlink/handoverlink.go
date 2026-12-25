@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 )
 
@@ -25,6 +26,16 @@ var ErrIncomplete = errors.New("handoverlink: the record names no Sovereign, no 
 type Link struct {
 	URL       string
 	ExpiresAt time.Time
+}
+
+// Entitled says whether the signed-in reader of a record may hold its link.
+// The link signs its holder in as the owner, so only the owner may: the right
+// to read the record, by a tier or because it names no owner, is not enough.
+// A Sovereign gives none, because its owner is signed in there already.
+func Entitled(reader *auth.Claims, owner string, onSovereign bool) bool {
+	owner = strings.TrimSpace(owner)
+	return !onSovereign && reader != nil && owner != "" &&
+		strings.EqualFold(strings.TrimSpace(reader.Email), owner)
 }
 
 // Mint signs a link for the owner of the deployment.

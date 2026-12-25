@@ -2419,7 +2419,12 @@ func (h *Handler) fireHandover(dep *Deployment) {
 	}
 	fqdn := dep.Request.SovereignFQDN
 	depID := dep.ID
-	owner := dep.handoverOwnerLocked()
+	// Records older than #689 name no owner. The organisation's address may
+	// stand in here only, because this token never leaves the function.
+	owner := dep.OwnerEmail
+	if strings.TrimSpace(owner) == "" {
+		owner = dep.Request.OrgEmail
+	}
 	dep.mu.Unlock()
 
 	if strings.TrimSpace(fqdn) == "" {

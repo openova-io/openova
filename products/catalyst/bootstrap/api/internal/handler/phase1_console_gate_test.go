@@ -1,12 +1,16 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -93,7 +97,9 @@ func TestMarkPhase1DoneConsoleGate(t *testing.T) {
 		if dep.Result.HandoverFiredAt == nil {
 			t.Fatalf("handover must auto-fire for a converged primary despite the console downgrade (#5253)")
 		}
-		if link, ok := h.mintHandoverLink(dep); !ok || !strings.HasPrefix(link.URL, "https://console.hw999.omani.works/auth/handover?token=") {
+		owner := context.WithValue(context.Background(), auth.ClaimsKey, &auth.Claims{Email: dep.OwnerEmail})
+		read := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(owner)
+		if link, ok := h.mintHandoverLink(read, dep); !ok || !strings.HasPrefix(link.URL, "https://console.hw999.omani.works/auth/handover?token=") {
 			t.Fatalf("no usable hand-over link for a fired hand-over (ok=%v)", ok)
 		}
 		// And the record remains a mesh candidate for the level-triggered

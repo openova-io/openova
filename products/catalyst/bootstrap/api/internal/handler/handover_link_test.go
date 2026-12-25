@@ -17,13 +17,17 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/golang-jwt/jwt/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverlink"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
-const handoverLinkFQDN = "sovereign.example.test"
+const (
+	handoverLinkFQDN  = "sovereign.example.test"
+	handoverLinkOwner = "owner@example.test"
+)
 
 // oldHandedOverDeployment loads a record as an earlier release wrote it: the
 // fire-time link stands both in the result and in the stored event, and its
@@ -41,10 +45,11 @@ func oldHandedOverDeployment(t *testing.T, h *Handler) (dep *Deployment, deadTok
 	}
 	deadLink := "https://console." + handoverLinkFQDN + "/auth/handover?token=" + deadToken
 	raw, err := json.Marshal(map[string]any{
-		"id":        "old-handed-over",
-		"status":    "ready",
-		"startedAt": firedAt.Add(-time.Hour),
-		"request":   map[string]any{"sovereignFQDN": handoverLinkFQDN, "orgEmail": "owner@example.test"},
+		"id":         "old-handed-over",
+		"status":     "ready",
+		"startedAt":  firedAt.Add(-time.Hour),
+		"ownerEmail": handoverLinkOwner,
+		"request":    map[string]any{"sovereignFQDN": handoverLinkFQDN, "orgEmail": handoverLinkOwner},
 		"result": map[string]any{
 			"sovereignFQDN":   handoverLinkFQDN,
 			"handoverFiredAt": firedAt,
@@ -72,13 +77,26 @@ func oldHandedOverDeployment(t *testing.T, h *Handler) (dep *Deployment, deadTok
 	return dep, deadToken
 }
 
+// readDeployment reads as the signed-in owner of the record.
 func readDeployment(t *testing.T, serve http.HandlerFunc, id string) string {
 	t.Helper()
+	return readDeploymentAs(t, serve, id, &auth.Claims{Email: handoverLinkOwner})
+}
+
+// readDeploymentAs reads the way RequireSession passes a session on; nil
+// claims are a request without one.
+func readDeploymentAs(t *testing.T, serve http.HandlerFunc, id string, claims *auth.Claims) string {
+	t.Helper()
 	w := httptest.NewRecorder()
-	r := adminRequest(http.MethodGet, "/api/v1/deployments/"+id, nil)
+	r := httptest.NewRequest(http.MethodGet, "/api/v1/deployments/"+id, nil)
 	rctx := chi.NewRouteContext()
 	rctx.URLParams.Add("id", id)
-	serve(w, r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx)))
+	ctx := context.WithValue(r.Context(), chi.RouteCtxKey, rctx)
+	if claims != nil {
+		r.Header.Set("X-User-Email", claims.Email)
+		ctx = context.WithValue(ctx, auth.ClaimsKey, claims)
+	}
+	serve(w, r.WithContext(ctx))
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
@@ -132,8 +150,7 @@ func TestHandoverLink_NeverLeavesTheHistory(t *testing.T) {
 }
 
 // TestHandoverLink_RecordReadMintsPerRead proves that the owner of an old
-// record gets a link the Sovereign accepts, also when the record names him
-// only as the organisation's address, and no link when none can be fresh.
+// record gets a link the Sovereign accepts, and no link when none can be fresh.
 func TestHandoverLink_RecordReadMintsPerRead(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 	h.SetHandoverSigner(loadTestSigner(t))
@@ -160,6 +177,51 @@ func TestHandoverLink_RecordReadMintsPerRead(t *testing.T) {
 	}
 }
 
+// TestHandoverLink_OnlyForTheOwner holds the rule that the right to read a
+// record is not the right to its link: each reader here gets the record, and
+// only the owner, on the parent, gets a link with it.
+func TestHandoverLink_OnlyForTheOwner(t *testing.T) {
+	owner := &auth.Claims{Email: "Owner@Example.test"}
+	member := &auth.Claims{Email: "member@example.test"}
+	admin := &auth.Claims{Email: "admin@example.test", Tier: "owner"}
+	for _, c := range []struct {
+		name        string
+		onSovereign bool
+		recordOwner string
+		reader      *auth.Claims
+		want        bool
+	}{
+		{"parent, the owner", false, handoverLinkOwner, owner, true},
+		{"parent, no session", false, handoverLinkOwner, nil, false},
+		{"parent, record without an owner, admin", false, "", admin, false},
+		{"Sovereign, record without an owner, member", true, "", member, false},
+		{"Sovereign, record without an owner, no address", true, "", &auth.Claims{}, false},
+		{"Sovereign, owned record, admin", true, handoverLinkOwner, admin, false},
+		{"Sovereign, the owner", true, handoverLinkOwner, owner, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("SOVEREIGN_FQDN", map[bool]string{true: handoverLinkFQDN}[c.onSovereign])
+			h := NewWithPDM(silentLogger(), &fakePDM{})
+			h.SetHandoverSigner(loadTestSigner(t))
+			dep, _ := oldHandedOverDeployment(t, h)
+			dep.OwnerEmail = c.recordOwner
+
+			record := readDeploymentAs(t, h.GetDeployment, dep.ID, c.reader)
+			if got := strings.Contains(record, "token="); got != c.want {
+				t.Errorf("the record read holds a link: %v, want %v", got, c.want)
+			}
+
+			dep.eventsCh, dep.done = make(chan provisioner.Event, 1), make(chan struct{})
+			dep.eventsCh <- provisioner.Event{Phase: PhaseHandoverReady, Message: handoverlink.FiredPayload("")}
+			close(dep.eventsCh)
+			tail := readDeploymentAs(t, h.StreamLogs, dep.ID, c.reader)
+			if got := strings.Contains(tail, "token="); got != c.want {
+				t.Errorf("the live tail holds a link: %v, want %v", got, c.want)
+			}
+		})
+	}
+}
+
 // TestHandoverLink_LiveTailMintsAtWriteTime proves that a page that is open
 // while the hand-over fires still gets a working link, also when the event
 // waited in the channel, and that the history does not keep it.
@@ -171,7 +233,7 @@ func TestHandoverLink_LiveTailMintsAtWriteTime(t *testing.T) {
 		ID:         "live-hand-over",
 		Status:     "ready",
 		StartedAt:  time.Now(),
-		OwnerEmail: "owner@example.test",
+		OwnerEmail: handoverLinkOwner,
 		eventsCh:   make(chan provisioner.Event, 1),
 		done:       make(chan struct{}),
 		Request:    provisioner.Request{SovereignFQDN: handoverLinkFQDN},

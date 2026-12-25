@@ -2041,24 +2041,25 @@ func (h *Handler) GetDeployment(w http.ResponseWriter, r *http.Request) {
 	// Handler — so it's injected here rather than inside Deployment.State().
 	state["operationInProgress"] = h.operationInProgress(dep.ID)
 	// D0 (handover-redirect) — this read is the one place that hands out a
-	// hand-over link, minted for this read. Without a link the field is
-	// absent: a link that cannot be fresh is not served, and the page says
-	// so instead of sending the owner to a refusal.
-	if link, ok := h.mintHandoverLink(dep); ok {
+	// hand-over link, minted for this read and for the owner only. Without a
+	// link the field is absent, and the page says so instead of sending the
+	// owner to a refusal.
+	if link, ok := h.mintHandoverLink(r, dep); ok {
 		state["handoverURL"] = link.URL
 		w.Header().Set("Cache-Control", "no-store")
 	}
 	writeJSON(w, http.StatusOK, state)
 }
 
-// mintHandoverLink signs a hand-over link for the owner of a ready deployment
-// whose hand-over has fired. ok is false when no link can be had.
-func (h *Handler) mintHandoverLink(dep *Deployment) (link handoverlink.Link, ok bool) {
+// mintHandoverLink signs a hand-over link when the caller is the owner of a
+// ready deployment whose hand-over has fired. checkOwnership is not enough: it
+// says who may read the record. ok is false when no link can be had.
+func (h *Handler) mintHandoverLink(r *http.Request, dep *Deployment) (link handoverlink.Link, ok bool) {
 	dep.mu.Lock()
 	ready := dep.Result != nil && dep.Result.HandoverFiredAt != nil && dep.Status == "ready"
-	fqdn, owner := dep.Request.SovereignFQDN, dep.handoverOwnerLocked()
+	fqdn, owner := dep.Request.SovereignFQDN, dep.OwnerEmail
 	dep.mu.Unlock()
-	if !ready || h.handoverSigner == nil {
+	if !ready || h.handoverSigner == nil || !handoverlink.Entitled(auth.ClaimsFromContext(r.Context()), owner, isChroot()) {
 		return link, false
 	}
 	link, err := handoverlink.Mint(h.handoverSigner, fqdn, dep.ID, owner)
@@ -2066,16 +2067,6 @@ func (h *Handler) mintHandoverLink(dep *Deployment) (link handoverlink.Link, ok 
 		h.log.Warn("handover link: mint failed; none served", "id", dep.ID, "err", err)
 	}
 	return link, err == nil
-}
-
-// handoverOwnerLocked is the person the hand-over token names. Records older
-// than #689 have no OwnerEmail but a valid OrgEmail (the wizard's sign-in
-// stamps both with the same address). The caller holds d.mu.
-func (d *Deployment) handoverOwnerLocked() string {
-	if owner := strings.TrimSpace(d.OwnerEmail); owner != "" {
-		return owner
-	}
-	return strings.TrimSpace(d.Request.OrgEmail)
 }
 
 func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
@@ -2155,7 +2146,7 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 			}
 			// Minted now, not at fire time: the event may have waited.
 			if ev.Phase == PhaseHandoverReady {
-				if link, ok := h.mintHandoverLink(dep); ok {
+				if link, ok := h.mintHandoverLink(r, dep); ok {
 					ev.Message = handoverlink.LivePayload(ev.Time, link)
 				}
 			}
