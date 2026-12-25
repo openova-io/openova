@@ -12,6 +12,7 @@ import (
 	"github.com/openova-io/openova/core/services/billing/handlers"
 	"github.com/openova-io/openova/core/services/billing/packages"
 	"github.com/openova-io/openova/core/services/billing/store"
+	"github.com/openova-io/openova/core/services/shared/auth/tokenreview"
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
@@ -55,8 +56,8 @@ func main() {
 	// the reviewer is nil and the port answers 401 to every call. Without the
 	// pod token the reviewer is built (it reads the token on every call) and
 	// the port answers 502 token-review-failed to every call.
-	var walletReviewer handlers.TokenReviewer
-	if kr, err := handlers.NewInClusterTokenReviewer(handlers.WalletAudience); err != nil {
+	var walletReviewer tokenreview.TokenReviewer
+	if kr, err := tokenreview.NewInClusterTokenReviewer(handlers.WalletAudience); err != nil {
 		slog.Error("debit port disabled: no in-cluster token review, every POST /billing/metering/record answers 401", "error", err)
 	} else {
 		walletReviewer = kr

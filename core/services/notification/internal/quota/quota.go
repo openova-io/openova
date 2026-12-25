@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/services/notification/internal/clock"
-	"github.com/openova-io/openova/core/services/notification/internal/notice"
 )
 
 // Ask is one notice that wants to go in.
@@ -54,6 +53,7 @@ type Buckets struct {
 	store  Script
 	limits Limits
 	clock  clock.Clock
+	local  local
 }
 
 var _ Limiter = (*Buckets)(nil)
@@ -61,9 +61,4 @@ var _ Limiter = (*Buckets)(nil)
 // New returns the limiter.
 func New(store Script, limits Limits, c clock.Clock) *Buckets {
 	return &Buckets{store: store, limits: limits, clock: c}
-}
-
-// Take is not built.
-func (*Buckets) Take(context.Context, Ask) (Decision, error) {
-	return Decision{}, notice.ErrNotBuilt
 }

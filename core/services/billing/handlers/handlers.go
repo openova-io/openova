@@ -18,6 +18,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/billing/packages"
 	"github.com/openova-io/openova/core/services/billing/store"
+	"github.com/openova-io/openova/core/services/shared/auth/tokenreview"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"
@@ -128,7 +129,7 @@ type Handler struct {
 	// WalletReviewer judges the bearer of POST /billing/metering/record (the
 	// debit port) with a TokenReview; WalletCaller is the one account it
 	// admits (setting WALLET_CALLER). A nil reviewer refuses every call.
-	WalletReviewer TokenReviewer
+	WalletReviewer tokenreview.TokenReviewer
 	WalletCaller   string
 
 	// JWTSecret is the raw bytes of `org-services-secrets/JWT_SECRET` — the SAME
@@ -1506,4 +1507,49 @@ func (h *Handler) lookupTenantSubdomain(tenantID string) string {
 		return ""
 	}
 	return t.Subdomain
+}
+
+// The caller check of the debit port (POST /billing/metering/record). The
+// engine presents a projected service-account token as `Authorization:
+// Bearer`; the shared tokenreview package asks the Kubernetes API whose it is,
+// and the route admits only the account named by the setting WALLET_CALLER.
+
+// WalletAudience is the audience the engine's projected token carries and the
+// TokenReview asks for.
+const WalletAudience = "billing-wallet"
+
+// DefaultWalletCaller is the account the debit port admits when WALLET_CALLER
+// is unset: the engine, bp-chargeback in namespace chargeback.
+const DefaultWalletCaller = "system:serviceaccount:chargeback:chargeback"
+
+// ErrTokenRejected is the review's answer to a token the cluster does not
+// accept: the caller is unauthenticated (401).
+var ErrTokenRejected = tokenreview.ErrTokenRejected
+
+// walletCallerRefusal judges the caller of the debit port. It returns 0 when
+// the request comes from the account allowed, otherwise the status and the
+// error text to answer with: 401 unauthenticated (no bearer, no reviewer, or
+// a token the review rejects), 403 forbidden (a valid token of another
+// account), 502 token-review-failed (the review could not be made; the
+// failure is on the cluster side, as catalyst-api answers it on its internal
+// routes).
+func (h *Handler) walletCallerRefusal(r *http.Request) (int, string) {
+	auth := r.Header.Get("Authorization")
+	token := strings.TrimSpace(strings.TrimPrefix(auth, "Bearer "))
+	if !strings.HasPrefix(auth, "Bearer ") || token == "" || h.WalletReviewer == nil {
+		return http.StatusUnauthorized, "unauthenticated"
+	}
+	user, err := h.WalletReviewer.Review(r.Context(), token)
+	if errors.Is(err, ErrTokenRejected) {
+		return http.StatusUnauthorized, "unauthenticated"
+	}
+	if err != nil {
+		slog.Error("debit port: token review failed", "error", err)
+		return http.StatusBadGateway, "token-review-failed"
+	}
+	if user != h.WalletCaller {
+		slog.Warn("debit port: caller refused", "user", user, "allowed", h.WalletCaller)
+		return http.StatusForbidden, "forbidden"
+	}
+	return 0, ""
 }

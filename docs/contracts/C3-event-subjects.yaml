@@ -47,3 +47,5 @@ subjects:
   - {subject: catalyst.entitlement.decision.v1, envelope: cloudevents, owner: BSS, producers: [chargeback], consumers: [catalyst-api], payload: docs/contracts/C3-entitlement-decision-v1.schema.json, delivery: at-least-once}
   - {subject: catalyst.migration.vm_phase_changed.v1, envelope: cloudevents, owner: MIG, producers: [vm-migration-controller], consumers: [machine-controller], payload: products/vm-migration/internal/events/events.go, delivery: at-least-once}
   - {subject: catalyst.migration.alert.v1, envelope: cloudevents, owner: MIG, producers: [vm-migration-controller], consumers: [], payload: products/vm-migration/internal/events/events.go, delivery: at-least-once}
+  - {subject: catalyst.notification.accepted.v1, envelope: cloudevents, owner: BSS, producers: [notification], consumers: [], payload: core/services/notification/internal/store/store.go, delivery: at-least-once}
+  - {subject: catalyst.notification.delivery_changed.v1, envelope: cloudevents, owner: BSS, producers: [notification], consumers: [], payload: core/services/notification/internal/store/store.go, delivery: at-least-once}
