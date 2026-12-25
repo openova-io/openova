@@ -214,7 +214,7 @@ const (
 	// driver reaps its CiliumClusterwideNetworkPolicy on ANY step exit —
 	// the Job's own TERM/EXIT traps cover clean paths, but a SIGKILLed pod
 	// (activeDeadlineSeconds hard-kill after the grace window), a watch
-	// loss, or an engine error LEAKED the policy 3x on hw242 (2026-07-12),
+	// loss, or an engine error LEAKED the policy 3x on one Sovereign (2026-07-12),
 	// freezing every CSI volume attach until hand-healed.
 	cutoverStepEgressBlockTest = "egress-block-test"
 
@@ -442,7 +442,7 @@ func cutoverJobWatchRewatchBackoff() time.Duration {
 // step's OWN Pod-template activeDeadlineSeconds carried in its PodSpec
 // ConfigMap (the chart's stepTimeouts.<step>Seconds value).
 //
-// #3379 step-03 (hw139, 2026-06-15): the chart ships a deliberately
+// #3379 step-03 (2026-06-15): the chart ships a deliberately
 // generous per-step deadline for the heavy steps (harbor-prewarm 5400s,
 // gitea-mirror 1200s, egress-block-test 1200s) by stamping
 // `activeDeadlineSeconds` INSIDE each step's embedded PodSpec. But
@@ -1024,7 +1024,7 @@ func findExistingRunningJobForStep(ctx context.Context, deps *cutoverDeps, stepN
 		}
 		// A Job already marked FailureTarget has exhausted its backoff and
 		// is only waiting for its Pod to terminate before it turns Failed.
-		// Attaching to it made an operator retry fail in seconds on hw307
+		// Attaching to it made an operator retry fail in seconds on one Sovereign
 		// (2026-11-06) instead of re-running the step.
 		if jobHasFailureTarget(j) {
 			continue
@@ -1057,7 +1057,7 @@ func jobHasFailureTarget(j *batchv1.Job) bool {
 // moment it was RE-READ rather than the moment it failed.
 //
 // That is not a cosmetic audit-row defect — it erases the one field that
-// distinguishes a fresh failure from a stale one. Measured on hw296 (dep
+// distinguishes a fresh failure from a stale one. Measured on one Sovereign (dep
 // e689e3b34a75fdec): Job cutover-harbor-prewarm-1786655169 failed
 // 21:08:08Z, and the 22:02:16Z auto-resume re-reported it with
 // finishedAt=22:03:34Z — one second after step-02 succeeded. The status
@@ -1181,7 +1181,7 @@ func createCutoverJob(ctx context.Context, deps *cutoverDeps, step cutoverStep, 
 // function of the Job's ACTUAL state — never the watch channel's
 // liveness.
 //
-// #5014 (hw242 step-03 harbor-prewarm, hw251 egress-block-test): a watch
+// #5014 (step-03 harbor-prewarm, and egress-block-test on another Sovereign): a watch
 // channel CLOSE is normal k8s behaviour — server-side watches expire /
 // time out periodically, AND the catalyst-api Pod (which hosts this
 // engine) ROLLS mid-cutover at step-07 (catalyst-api-env-patch), which
@@ -1323,7 +1323,7 @@ const cutoverEgressBlockPolicyAbsPath = "/apis/cilium.io/v2/ciliumclusterwidenet
 // #5014: called via defer on EVERY exit of the egress-block-test step —
 // success, Job-Failed, watch loss, deadline, engine error — so a leaked
 // cutover-egress-block CCNP can never outlive the step and freeze CSI
-// attaches cluster-wide (leaked 3x on hw242, 2026-07-12: the Job's own
+// attaches cluster-wide (leaked 3x on one Sovereign, 2026-07-12: the Job's own
 // TERM/EXIT trap does not run when the pod is SIGKILLed after the
 // termination grace window, and a driver watch-loss abandons the Job
 // entirely). NotFound is success (the Job's trap usually got there first).
@@ -1359,7 +1359,7 @@ func terminalJobCondition(job *batchv1.Job) (batchv1.JobConditionType, bool) {
 // "PodFailurePolicy", etc.) where re-running the same idempotent PodSpec
 // would just fail the same way and an operator must intervene.
 //
-// #3379 step-03 (hw139, 2026-06-15): Step-03 harbor-prewarm blew its
+// #3379 step-03 (2026-06-15): Step-03 harbor-prewarm blew its
 // deadline mid-copy (DeadlineExceeded) → the engine recorded the step
 // result=failed → on every re-fire findExistingTerminalJobForStep
 // re-surfaced that Failed Job and runCutoverStep refused to re-create it
@@ -1507,7 +1507,7 @@ func pivotRegions(deps *cutoverDeps, dep func() *Deployment, newClient func(stri
 // transition (started, finished, failed) is published to the
 // broadcaster AND patched onto the status ConfigMap.
 //
-// operatorRetry (#3379, hw139): when true — set ONLY by an operator-
+// operatorRetry (#3379): when true — set ONLY by an operator-
 // initiated POST /api/v1/sovereign/cutover/start (a deliberate human/CTA
 // "retry" behind RequireSession) — a step whose prior Job failed GENUINELY
 // (non-transient, e.g. BackoffLimitExceeded) is DELETED and RE-RUN rather
@@ -1533,7 +1533,7 @@ type cutoverRunOpts struct {
 	// attempt instead of opening a new one: the attempt's start time is
 	// read back from the durable record, so the #5437 snapshot judgement
 	// sees the mirror taken during that attempt as current and does NOT
-	// rewind the chain to step 1 — which on hw296 (2026-08-14) re-ran
+	// rewind the chain to step 1 — which on one Sovereign (2026-08-14) re-ran
 	// steps 1-2 and, had the in-flight prewarm Job finished during the
 	// restart window, would have deleted and repeated a ~50-minute
 	// step-03 for nothing. A resume of an attempt that had already
@@ -1709,7 +1709,7 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 	// runCutover call; a mid-run catalyst-api roll (which triggers
 	// ResumeInterruptedCutover → runCutover) re-stamped it to the resume
 	// moment, making the durable record claim an 11-minute cutover that
-	// really took 35 (hw150: first step at 13:36, cutoverStartedAt rewritten
+	// really took 35 (one Sovereign: first step at 13:36, cutoverStartedAt rewritten
 	// to 14:00 by the resume). The per-step rows were ground truth; the
 	// top-level start was fiction. Now the FIRST attempt seeds
 	// cutoverStartedAt and every attempt (incl. this one) advances a
@@ -1758,7 +1758,7 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 	// and WRONG for a step whose output is a snapshot of a moving upstream.
 	// gitea-mirror is the latter: its success only means "at time T the local
 	// Gitea matched upstream", and every later step consumes that snapshot.
-	// On hw290 (2026-07-27) a re-attempt 14h later skipped it while
+	// On one Sovereign (2026-07-27) a re-attempt 14h later skipped it while
 	// harbor-prewarm re-ran fresh, so the mirror pinned catalyst-api:b1b472d
 	// which the fresh prewarm never pushed → post-pivot ImagePullBackOff →
 	// control plane down. Re-take the snapshot, and cascade-invalidate every
@@ -1906,7 +1906,7 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 
 		// #5437 defence in depth — NEVER point Flux at a mirror snapshot older
 		// than the attempt that pushed the artifacts into the local registry.
-		// That pairing is the hw290 outage (stale mirror pins tags the fresh
+		// That pairing caused an outage (stale mirror pins tags the fresh
 		// harbor-prewarm never pushed → post-pivot ImagePullBackOff on the
 		// control plane). Read the LIVE status so a mirror re-run earlier in
 		// THIS attempt counts. Fail loud and early instead of silently
@@ -2006,8 +2006,8 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 	// v1 (mothership Harbor). registriesYamlActive is flipped to "v2" by the
 	// harbor-prewarm hook above and the registry-pivot DaemonSet acks per
 	// node. If every step ran but the key is still "v1", the pivot silently
-	// pivoted nothing — exactly the hw150 face-2 defect (step registry-pivot
-	// result=success, node containerd still pointed at harbor.openova.io).
+	// pivoted nothing — exactly the defect seen live (step registry-pivot
+	// result=success, node containerd still pointed at the parent's registry).
 	// Fail the cutover here rather than seal a false sovereignty fact over a
 	// still-tethered node.
 	//
@@ -2090,7 +2090,7 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 	// bp-openova-mcp, bp-self-sovereign-cutover and bp-velero on the secondary
 	// and installs/patches HRs in BOTH regions. Every one of those changes is
 	// invisible to the Phase-1-terminal census stamped on Result.Regions, which
-	// is exactly why a fully-converged hw292 advertised "Degraded" the moment
+	// is exactly why a fully-converged Sovereign advertised "Degraded" the moment
 	// it reached cutoverComplete=true. Force a live re-derivation now (bypassing
 	// the poll TTL) so the very first console load after the cutover shows the
 	// cluster as it is, not as it was when Phase 1 ended.
@@ -2116,7 +2116,7 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 	// watch loss, step deadline, status-patch error — the cluster-wide
 	// cutover-egress-block CCNP MUST NOT outlive it: a leaked hold policy
 	// black-holes the IaaS provider API and freezes every CSI volume
-	// attach on the Sovereign (leaked 3x live on hw242, 2026-07-12). The
+	// attach on the Sovereign (leaked 3x live on one Sovereign, 2026-07-12). The
 	// Job's own TERM/EXIT traps cover the clean paths; this defer covers
 	// the SIGKILL/watch-loss/error paths the traps cannot. A fresh context
 	// is used deliberately: on watch-loss the step ctx is already dead —
@@ -2252,7 +2252,7 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 			}
 			// cond == batchv1.JobFailed.
 			//
-			// #3379 (hw139): re-run the step (delete the prior Job + fall
+			// #3379: re-run the step (delete the prior Job + fall
 			// through to mint a fresh one) when EITHER:
 			//
 			//   (a) the prior Job failed TRANSIENTLY — it hit its
@@ -2269,7 +2269,7 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 			//       addressed out-of-band — typically a freshly-rolled chart
 			//       fix that the timeouts-only auto-resume (#3558) won't
 			//       re-drive on a GENUINE BackoffLimitExceeded. This is the
-			//       zero-touch re-trigger for the hw139 step-10 residual-tether
+			//       zero-touch re-trigger for the step-10 residual-tether
 			//       FATAL once 0.1.62 lands: the operator (or the BSS "Achieve
 			//       True Sovereignty" CTA) re-fires /start and the now-fixed
 			//       step re-runs clean. The in-cluster auto-trigger + startup
@@ -2387,7 +2387,7 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 			jobOrDS = attachToExisting.Name
 			// #6288 — the step started when its Job did, not when this
 			// process re-attached to it. Stamping the adoption time
-			// understated hw296's step-03 by the whole restart window.
+			// understated one Sovereign's step-03 by the whole restart window.
 			if t, ok := jobStartTime(attachToExisting); ok {
 				startedAt = t
 			}
@@ -2636,7 +2636,7 @@ func (h *Handler) ResumeInterruptedCutover(ctx context.Context) {
 	// resume — the operator/auto-trigger will eventually re-POST anyway,
 	// and resuming re-enters the failed step (runCutover skips only
 	// result=="success" rows). What happens there now depends on WHY the
-	// step failed (#3379, hw139):
+	// step failed (#3379):
 	//   - TRANSIENT failure (the prior Job hit its activeDeadlineSeconds,
 	//     reason DeadlineExceeded — e.g. step-03 harbor-prewarm running out
 	//     of wall-clock): runCutoverStep's idempotency block deletes the
@@ -2887,7 +2887,7 @@ func (h *Handler) HandleCutoverStart(w http.ResponseWriter, r *http.Request) {
 	// disconnect doesn't cancel a multi-step cutover (cutoverStepTimeout bounds
 	// each step). operatorRetry=true (#3379): this is the operator-session CTA
 	// path (behind RequireSession); a deliberate human re-POST of /start after
-	// a step failed GENUINELY (e.g. the hw139 step-10 residual-tether FATAL)
+	// a step failed GENUINELY (e.g. the step-10 residual-tether FATAL)
 	// deletes the prior failed Job and re-runs the step, a retry call (FND-G02).
 	// The in-cluster auto-trigger + startup-resume keep this false (fail-closed)
 	// so an unattended genuine failure never auto-loops.
