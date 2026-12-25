@@ -94,8 +94,8 @@ func (u *upRegion) render() {
 }
 
 // The object storage of a region: the seed first boot wrote, the Secret Flux
-// renders from it, the two the kit's releases render from that one, and the two
-// copies of the reflector.
+// renders from it, the two the kit's releases render from that one, and the
+// three copies of the reflector.
 const (
 	seedObject   = "flux-system/bootstrap-seed"
 	bucketCopy   = "flux-system/object-storage"
@@ -103,6 +103,7 @@ const (
 	backupCopy   = "velero/velero-objectstorage-credentials"
 	stateCopy    = "crossplane-system/object-storage"
 	vaultCopy    = "openbao/object-storage"
+	databaseCopy = "shared-data/object-storage"
 )
 
 // setSeed puts a key pair into the seed, as first boot does, and renders it.
@@ -123,7 +124,12 @@ func (u *upRegion) renderStorage() {
 	u.data[bucketCopy] = map[string]string{"s3-access-key": ak, "s3-secret-key": sk, "access-key": ak, "secret-key": sk}
 	u.data[registryCopy] = map[string]string{"REGISTRY_STORAGE_S3_ACCESSKEY": ak, "REGISTRY_STORAGE_S3_SECRETKEY": sk}
 	u.data[backupCopy] = map[string]string{"cloud": "[default]\naws_access_key_id=" + ak + "\naws_secret_access_key=" + sk + "\n"}
-	u.data[stateCopy], u.data[vaultCopy] = u.data[bucketCopy], u.data[bucketCopy]
+	u.data[stateCopy], u.data[vaultCopy], u.data[databaseCopy] = u.data[bucketCopy], u.data[bucketCopy], u.data[bucketCopy]
+	// The databases of the platform's own charts; the namespaces of slots 13,
+	// 13f and 83 are absent here, as in a secondary region.
+	for _, ns := range []string{"gitea", "powerdns", "powerdns-admin", "cnpg"} {
+		u.data[ns+"/object-storage"] = u.data[bucketCopy]
+	}
 	u.changed[registryCopy], u.changed[stateCopy] = *u.clock, *u.clock
 	if !u.firstBoot {
 		u.cpNodes = map[string]string{u.name + "-cp1": pairMark(map[string]string{"access_key": ak, "secret_key": sk})}

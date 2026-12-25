@@ -32,7 +32,7 @@ func TestWipeRevokesTheModelKey(t *testing.T) {
 				return tc.err
 			})
 			t.Cleanup(func() { provisioner.SetModelKeyRevoker(nil) })
-			setStub5193Result(&providers.WipeResult{VerifiedZeroOrphans: true})
+			setStub5193Result(&providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true})
 			t.Cleanup(func() { setStub5193Result(nil) })
 
 			h := NewWithPDM(silentLogger(), &fakePDM{})

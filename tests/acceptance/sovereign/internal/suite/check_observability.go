@@ -27,7 +27,7 @@ import (
 // Check FND-G19, Observability (FND-205; ADR-0035). In every region of the
 // run, one region after the other, four steps:
 //
-//  1. One collector is Ready. The DaemonSet opentelemetry-opentelemetry-collector
+//  1. One collector is Ready. The DaemonSet opentelemetry-opentelemetry-collector-agent
 //     of the namespace opentelemetry (O1, O2) is observed at its generation and
 //     schedules, runs Ready, updated and available one pod on every node of the
 //     region (kubectl get nodes); and it is the only workload of the region
@@ -70,7 +70,8 @@ const observabilityID = "FND-G19"
 
 const (
 	obsCollectorNS = "opentelemetry"
-	obsCollector   = "opentelemetry-opentelemetry-collector"
+	obsCollector   = "opentelemetry-opentelemetry-collector"       // the Service
+	obsCollectorDS = "opentelemetry-opentelemetry-collector-agent" // the DaemonSet behind it
 	// obsCollectors selects every workload that is a telemetry collector: the
 	// one of slot 20 and the one FND-203 removed (O1).
 	obsCollectors = "app.kubernetes.io/name in (opentelemetry-collector,alloy)"
@@ -156,7 +157,7 @@ func (c observabilityCheck) Run(ctx context.Context, cc *CheckContext, rec StepR
 func (c observabilityCheck) region(ctx context.Context, r kube.Region, run string, step func(string, func(Evidence) error)) {
 	s := &obsSession{c: c, r: r, addrs: map[obsEndpoint]string{}, client: &http.Client{Timeout: c.waits.call}}
 	defer s.close()
-	step(r.ID+": one collector, the DaemonSet "+obsCollectorNS+"/"+obsCollector+", is Ready on every node, and no other collector runs",
+	step(r.ID+": one collector, the DaemonSet "+obsCollectorNS+"/"+obsCollectorDS+", is Ready on every node, and no other collector runs",
 		func(ev Evidence) error { return c.collector(ctx, r, ev) })
 	step(fmt.Sprintf("%s: a metric, a log line and a trace written to the collector are found in the metric, log and trace stores within %v", r.ID, c.waits.telemetry),
 		func(ev Evidence) error { return c.telemetry(ctx, s, run, ev) })
@@ -196,9 +197,9 @@ func (c observabilityCheck) collector(ctx context.Context, r kube.Region, ev Evi
 		return err
 	}
 	ev["nodes"] = nodes
-	out, err := c.kubectl(r, ctx, nil, "-n", obsCollectorNS, "get", "daemonset", obsCollector, "-o", "json")
+	out, err := c.kubectl(r, ctx, nil, "-n", obsCollectorNS, "get", "daemonset", obsCollectorDS, "-o", "json")
 	if err != nil {
-		return fmt.Errorf("read the DaemonSet %s/%s: %v", obsCollectorNS, obsCollector, err)
+		return fmt.Errorf("read the DaemonSet %s/%s: %v", obsCollectorNS, obsCollectorDS, err)
 	}
 	var ds struct {
 		Metadata struct {
@@ -213,17 +214,17 @@ func (c observabilityCheck) collector(ctx context.Context, r kube.Region, ev Evi
 		} `json:"status"`
 	}
 	if err := json.Unmarshal(out, &ds); err != nil {
-		return fmt.Errorf("the DaemonSet %s/%s is not JSON: %v", obsCollectorNS, obsCollector, err)
+		return fmt.Errorf("the DaemonSet %s/%s is not JSON: %v", obsCollectorNS, obsCollectorDS, err)
 	}
 	st := ds.Status
 	ev["desired"], ev["ready"], ev["updated"], ev["available"] = st.DesiredNumberScheduled, st.NumberReady, st.UpdatedNumberScheduled, st.NumberAvailable
 	switch {
 	case st.ObservedGeneration != ds.Metadata.Generation:
-		return fmt.Errorf("the DaemonSet %s/%s is observed at generation %d, its spec is at %d", obsCollectorNS, obsCollector, st.ObservedGeneration, ds.Metadata.Generation)
+		return fmt.Errorf("the DaemonSet %s/%s is observed at generation %d, its spec is at %d", obsCollectorNS, obsCollectorDS, st.ObservedGeneration, ds.Metadata.Generation)
 	case st.DesiredNumberScheduled != len(nodes):
-		return fmt.Errorf("the DaemonSet %s/%s schedules %d pods on %d nodes, want one on every node", obsCollectorNS, obsCollector, st.DesiredNumberScheduled, len(nodes))
+		return fmt.Errorf("the DaemonSet %s/%s schedules %d pods on %d nodes, want one on every node", obsCollectorNS, obsCollectorDS, st.DesiredNumberScheduled, len(nodes))
 	case st.NumberReady != len(nodes) || st.UpdatedNumberScheduled != len(nodes) || st.NumberAvailable != len(nodes):
-		return fmt.Errorf("the DaemonSet %s/%s has %d Ready, %d updated and %d available pods of %d, want all %d", obsCollectorNS, obsCollector,
+		return fmt.Errorf("the DaemonSet %s/%s has %d Ready, %d updated and %d available pods of %d, want all %d", obsCollectorNS, obsCollectorDS,
 			st.NumberReady, st.UpdatedNumberScheduled, st.NumberAvailable, len(nodes), len(nodes))
 	}
 	out, err = c.kubectl(r, ctx, nil, "get", "daemonsets,deployments,statefulsets", "-A", "-l", obsCollectors, "-o", "json")
@@ -239,7 +240,7 @@ func (c observabilityCheck) collector(ctx context.Context, r kube.Region, ev Evi
 		found = append(found, o.Str("kind")+" "+o.Namespace()+"/"+o.Name())
 	}
 	ev["collectors"] = found
-	if want := "DaemonSet " + obsCollectorNS + "/" + obsCollector; len(found) != 1 || found[0] != want {
+	if want := "DaemonSet " + obsCollectorNS + "/" + obsCollectorDS; len(found) != 1 || found[0] != want {
 		return fmt.Errorf("the workloads labelled %q are %v, want only %s", obsCollectors, found, want)
 	}
 	return nil

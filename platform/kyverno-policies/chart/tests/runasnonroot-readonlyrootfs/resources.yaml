@@ -118,9 +118,8 @@ spec:
           securityContext:
             readOnlyRootFilesystem: true
 ---
-# 6. A CronJob that is compliant at the CronJob path. The policy reads
-#    spec.template, which a CronJob does not have, so it is not compliant
-#    (measured on the legacy policy; kept as it is: CMP-062 changes no verdict).
+# 6. A CronJob that is compliant at the CronJob path
+#    (spec.jobTemplate.spec.template).
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -141,7 +140,47 @@ spec:
               securityContext:
                 readOnlyRootFilesystem: true
 ---
-# 7. Root user and writable root filesystem in an excluded namespace: excluded.
+# 7. A CronJob that never says runAsNonRoot: not compliant.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cronjob-root-user
+  namespace: example
+spec:
+  schedule: "0 * * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: app
+              image: ghcr.io/example/app:v1.0.0
+              securityContext:
+                readOnlyRootFilesystem: true
+---
+# 8. A CronJob with a writable root filesystem: not compliant.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cronjob-writable-rootfs
+  namespace: example
+spec:
+  schedule: "0 * * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          securityContext:
+            runAsNonRoot: true
+          containers:
+            - name: app
+              image: ghcr.io/example/app:v1.0.0
+              securityContext:
+                readOnlyRootFilesystem: false
+---
+# 9. Root user and writable root filesystem in an excluded namespace: excluded.
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:

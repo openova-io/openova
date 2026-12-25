@@ -1,12 +1,16 @@
 package handler
 
 import (
+	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -93,8 +97,10 @@ func TestMarkPhase1DoneConsoleGate(t *testing.T) {
 		if dep.Result.HandoverFiredAt == nil {
 			t.Fatalf("handover must auto-fire for a converged primary despite the console downgrade (#5253)")
 		}
-		if !strings.HasPrefix(dep.Result.HandoverURL, "https://console.hw999.omani.works/auth/handover?token=") {
-			t.Fatalf("HandoverURL has unexpected shape: %q", dep.Result.HandoverURL)
+		owner := context.WithValue(context.Background(), auth.ClaimsKey, &auth.Claims{Email: dep.OwnerEmail})
+		read := httptest.NewRequest(http.MethodGet, "/", nil).WithContext(owner)
+		if link, ok := h.mintHandoverLink(read, dep); !ok || !strings.HasPrefix(link.URL, "https://console.hw999.omani.works/auth/handover?token=") {
+			t.Fatalf("no usable hand-over link for a fired hand-over (ok=%v)", ok)
 		}
 		// And the record remains a mesh candidate for the level-triggered
 		// startup heal paths.
@@ -135,9 +141,8 @@ func TestMarkPhase1DoneConsoleGate(t *testing.T) {
 		if dep.Status != "failed" {
 			t.Fatalf("OutcomeFluxNotReconciling must stay failed, got %q", dep.Status)
 		}
-		if dep.Result.HandoverFiredAt != nil || dep.Result.HandoverURL != "" {
-			t.Fatalf("a genuinely-failed primary must NOT fire handover: firedAt=%v url=%q",
-				dep.Result.HandoverFiredAt, dep.Result.HandoverURL)
+		if dep.Result.HandoverFiredAt != nil {
+			t.Fatalf("a genuinely-failed primary must NOT fire handover: firedAt=%v", dep.Result.HandoverFiredAt)
 		}
 		// The door answered, so the surface must say so — not stay silent.
 		if dep.Result.ConsoleDegraded {

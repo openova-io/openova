@@ -46,7 +46,10 @@ serves, the own zone and each pool zone, is the same in every region. One
 region writes (the region regions.writer names, ADR-0027 R4, else role
 primary, the network registry's first region); every
 other region holds each zone as a Slave of the writer's address on port 53,
-filled by NOTIFY plus AXFR signed with the TSIG key zone-transfer. Its
+filled by NOTIFY plus AXFR signed with the TSIG key zone-transfer. A zone of
+its own that such a region already holds (it was installed as a single region,
+or was the writer) is removed once the writer answers for that zone, and then
+created as a Slave: a changed kind alone would keep the old content. Its
 secret is its own credential, never computed from the API key or anything
 else: the store entry zone-transfer-key (values.yaml generatedSecrets), one
 random value the primary region's seed Job writes into every region's store
@@ -75,7 +78,15 @@ writer's first, so a resolver gets the first region whose port 443 answers.
 {{- $delegated := and (hasSuffix "-own-zone" (toString $dz.issuer)) (ne (default "" $dz.name) "") }}
 {{- $reg := .Values.regions | default dict }}
 {{- $regionList := list }}
-{{- if $reg.json }}{{- $regionList = fromJsonArray (toString $reg.json) }}{{- end }}
+{{- /* The kit slot quotes ${SOVEREIGN_REGIONS_JSON}, but Flux writes the
+resource as YAML again before it substitutes, so the quotes are gone and the
+list arrives as a list; a value set by hand is a JSON string. Anything else
+fails the render: a list that cannot be read is never one region, which would
+expect one name server where the parent refers the zone to one per region. */}}
+{{- $raw := $reg.json | default "" }}
+{{- if kindIs "string" $raw }}{{- $raw = trim $raw }}{{- if $raw }}{{- $raw = mustFromJson $raw }}{{- end }}{{- end }}
+{{- if kindIs "slice" $raw }}{{- $regionList = $raw }}
+{{- else if $raw }}{{- fail (printf "regions.json is not a JSON list of regions but a %s" (kindOf $raw)) }}{{- end }}
 {{- $regionCount := max 1 (len $regionList) }}
 {{- $multi := and $delegated (gt (int $regionCount) 1) }}
 {{- /* ADR-0027 R4: the zone writer is the region the writer value names
@@ -86,8 +97,12 @@ first-boot role decides only where the writer value is not set. */}}
 {{- /* An item of regions.json is a region object (cloudRegion) or a bare
 region id, as generated-secrets.yaml reads it (NET-200). */}}
 {{- $regionIds := list }}
-{{- range $regionList }}
-{{- if kindIs "map" . }}{{- $regionIds = append $regionIds (.cloudRegion | default "" | toString | trim) }}{{- else }}{{- $regionIds = append $regionIds (. | toString | trim) }}{{- end }}
+{{- range $i, $item := $regionList }}
+{{- $id := $item | default "" }}
+{{- if kindIs "map" $item }}{{- $id = $item.cloudRegion | default "" }}{{- end }}
+{{- $id = $id | toString | trim }}
+{{- if not $id }}{{- fail (printf "regions.json: element %d of the region list names no region (cloudRegion)" $i) }}{{- end }}
+{{- $regionIds = append $regionIds $id }}
 {{- end }}
 {{- $writerIndex := -1 }}
 {{- range $i, $id := $regionIds }}
@@ -604,8 +619,8 @@ spec:
               # ─── The Sovereign's own zone, delegated to it (SOV-310) ──────
               #
               # values.yaml delegatedZone, the parent delegates the zone. It has one name
-              # server, ns1.<zone>, the name the parent writes
-              # (provisioner/delegation.go). At creation it gets its SOA
+              # server per region, ns1.<zone> to ns<N>.<zone>, the names the parent
+              # writes (provisioner/delegation.go). At creation it gets its SOA
               # and its front doors; a zone that exists keeps its records and
               # gets its NS set again. Then the glue of the parent's referral
               # becomes the address of each name server in the zone. With one
@@ -805,9 +820,12 @@ with it, then waits for the parent's delegation and writes the glue. In every
 other region (powerdns-zone-replica) it waits for the writer's address, which
 the render may not know, and for the key, which the writer's region puts into
 this region's store once it can log in there; then it holds each zone and ends
-when each has arrived. Neither wait has an end: the parent delegates the zone
-only when the name server of every region answers, and without the delegation
-no region gets a public certificate. No hook, for the reason given above for
+when each has arrived. The waits for the address, for the key and for the
+delegation have no end: the parent delegates the zone only when the name server
+of every region answers, and without the delegation no region gets a public
+certificate. A copy's wait for the zones themselves ends a try with a failure
+that says why, zoneBootstrap.arrivalSeconds after the writer was known, and the
+Job tries again as often as its backoff allows. No hook, for the reason given above for
 the region names, whether or not the render knows the network registry; its
 name carries its spec's hash for the same reason as there.
 
@@ -818,7 +836,7 @@ new token.
 */}}
 {{- $zoneNames := list (trimSuffix "." (toString $dz.name)) }}
 {{- range .Values.zones }}{{- $zoneNames = append $zoneNames (trimSuffix "." (toString .name)) }}{{- end }}
-{{- $peerSpec := include "bp-powerdns.zonePeerSpec" (dict "ctx" . "secondary" $secondary "writerAddress" $writerAddress "ids" $regionIds "writerIndex" $writerIndex "zones" (uniq $zoneNames) "zone" $dz.name "ttl" (default 300 $dz.ttl) "keyEpoch" $tk.epoch "challengeKeyEpoch" $ck.epoch) }}
+{{- $peerSpec := include "bp-powerdns.zonePeerSpec" (dict "ctx" . "secondary" $secondary "self" $self "writerAddress" $writerAddress "ids" $regionIds "writerIndex" $writerIndex "zones" (uniq $zoneNames) "zone" $dz.name "ttl" (default 300 $dz.ttl) "keyEpoch" $tk.epoch "challengeKeyEpoch" $ck.epoch) }}
 {{- if $secondary }}
 ---
 # The one ConfigMap of flux-system the Job reads.
@@ -1155,7 +1173,9 @@ tsig="${TSIG_KEY_NAME}"
 install_key "${tsig}" "${TSIG_KEY_FILE}"
 install_key "${CHALLENGE_KEY_NAME}" "${CHALLENGE_KEY_FILE}"
 # replicate <zone>: the writer serves the zone as its Master,
-# unsigned; a secondary holds it as a Slave of WRITER_ADDRESS.
+# unsigned; a secondary holds it as a Slave of WRITER_ADDRESS, which
+# no other region may transfer, and first marks an older zone of its
+# own (mark_own, which only a secondary's Job has).
 # Both accept updates signed with either key from UPDATE_FROM; a
 # secondary forwards them to the writer.
 replicate() {
@@ -1163,7 +1183,8 @@ replicate() {
   if [ "${ZONE_ROLE}" = writer ]; then
     call PUT "/zones/${z}" "{\"kind\":\"Master\",\"masters\":[],\"master_tsig_key_ids\":[\"${tsig}.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}"
   else
-    slave="\"kind\":\"Slave\",\"masters\":[\"${WRITER_ADDRESS}:53\"],\"slave_tsig_key_ids\":[\"${tsig}.\"]"
+    slave="\"kind\":\"Slave\",\"masters\":[\"${WRITER_ADDRESS}:53\"],\"slave_tsig_key_ids\":[\"${tsig}.\"],\"master_tsig_key_ids\":[]"
+    mark_own "${z}"
     call POST /zones "{\"name\":\"${z}\",${slave},\"nameservers\":[]}"
     call PUT "/zones/${z}" "{${slave},\"dnssec\":false}"
   fi
@@ -1250,6 +1271,15 @@ template:
             value: {{ join " " .ids | quote }}
           - name: BEFORE_WRITER
             value: {{ .writerIndex | quote }}
+          # This region and the writer: where they are the same, or this region is
+          # not named, a zone of this region's own is left as it is.
+          - name: SELF_REGION
+            value: {{ .self | quote }}
+          - name: WRITER_REGION
+            value: {{ index .ids (int .writerIndex) | quote }}
+          # How long the zones may take to arrive once the writer is known.
+          - name: ARRIVAL_SECONDS
+            value: {{ $zb.arrivalSeconds | default 1800 | int | quote }}
           {{- else }}
           - name: SOVEREIGN_ZONE
             value: {{ .zone | quote }}
@@ -1291,17 +1321,65 @@ template:
               WRITER_ADDRESS="$1"
             fi
             echo "The writer of the zones is ${WRITER_ADDRESS}."
+            # kind_of: the kind of the zone in the last answer, empty without one.
+            kind_of() { sed -n 's/.*"kind": *"\([A-Za-z]*\)".*/\1/p' /tmp/zone-resp | head -n 1; }
+            # late: the zones had their time.
+            end=$(( $(date +%s) + ARRIVAL_SECONDS ))
+            late() { [ "$(date +%s)" -ge "${end}" ]; }
+            # mark_own <zone.>: a zone of this region's own becomes a copy in
+            # place. Nothing is removed: it answers with its old records until a
+            # transfer replaces them all in one transaction, and a transfer that
+            # fails changes nothing. Two regions that each take the other for the
+            # writer can therefore never both lose their records. The transfer
+            # that the API asks for replaces the content whatever its serial; what
+            # shows that it came is the mark, a disabled record (never served,
+            # never transferred) that goes with the old content.
+            # The writer must be another region and must hold the zone.
+            mark_own() {
+              call GET "/zones?zone=$1&dnssec=false"
+              kind="$(kind_of)"
+              case "${kind}" in
+                Slave|Secondary) return 0 ;;
+                "")
+                  # No zone of this name is an empty list; anything else is not understood.
+                  [ "$(tr -d ' \n\r' < /tmp/zone-resp)" != "[]" ] || return 0
+                  echo "  [FAIL] the kind of the zone $1 cannot be read; it is left as it is"
+                  return 1 ;;
+              esac
+              if [ -z "${SELF_REGION}" ]; then
+                echo "  [FAIL] $1 is a zone of this region's own (${kind}) and regions.self does not say which region this is; it is left as it is"
+                return 1
+              fi
+              if [ "${SELF_REGION}" = "${WRITER_REGION}" ]; then
+                echo "  [FAIL] $1 is a zone of this region's own (${kind}) and this region is the writer itself; it is left as it is"
+                return 1
+              fi
+              if ! nslookup -type=SOA "${1%.}" "${WRITER_ADDRESS}" > /tmp/writer-soa 2>&1 \
+                || ! grep -q 'serial = [1-9]' /tmp/writer-soa; then
+                echo "  [FAIL] $1 is a zone of this region's own (${kind}) and the writer ${WRITER_ADDRESS} does not say its serial of it yet; it is left as it is"
+                return 1
+              fi
+              call PATCH "/zones/$1" "{\"rrsets\":[{\"name\":\"_not-arrived.$1\",\"type\":\"TXT\",\"ttl\":60,\"changetype\":\"REPLACE\",\"records\":[{\"content\":\"\\\"not from the writer\\\"\",\"disabled\":true}]}]}"
+              echo "  $1 was a zone of this region's own (${kind}); it becomes a copy and answers with its records until the writer's arrive"
+            }
             # held <zone>: ends when the zone is in this region's own name
-            # server, which then knows the zone's serial; a zone whose transfer
-            # is only asked for has none. The transfer is asked for again at
-            # each look, because the writer refuses it until it has the key.
+            # server as a copy with a serial and without the mark; a new zone whose
+            # transfer is only asked for has the serial 0. The transfer is asked for
+            # again at each look, because the writer refuses it until it has the key.
+            # A zone that is no copy fails the pass; the next one makes it one.
             held() {
               said=""
               while :; do
-                call GET "/zones/$1.?rrsets=false"
+                call GET "/zones/$1.?rrset_name=_not-arrived.$1.&rrset_type=TXT"
+                kind="$(kind_of)"
+                case "${kind}" in
+                  Slave|Secondary) ;;
+                  *) echo "  [FAIL] zone $1 is no copy of the writer's (kind ${kind:-unknown})"; return 1 ;;
+                esac
                 serial=$(sed -n 's/.*"serial": *\([0-9][0-9]*\).*/\1/p' /tmp/zone-resp | head -n 1)
-                [ "${serial:-0}" = 0 ] || break
+                if [ "${serial:-0}" != 0 ] && grep -q '"rrsets"' /tmp/zone-resp && ! grep -q '_not-arrived' /tmp/zone-resp; then break; fi
                 why="zone $1 has not arrived from the writer ${WRITER_ADDRESS}"
+                if late; then echo "  [FAIL] ${why}; records of its own that it had are still served"; return 1; fi
                 [ "${why}" = "${said}" ] || echo "waiting: ${why}"
                 said="${why}"
                 sleep 10
@@ -1330,6 +1408,12 @@ template:
               rc=$?
               set -e
               [ "${rc}" != 0 ] || break
+              {{- if .secondary }}
+              if late; then
+                echo "[FAIL] the zones ${ZONES} are not all held ${ARRIVAL_SECONDS} s after the writer ${WRITER_ADDRESS} was known; the line above says why"
+                exit 1
+              fi
+              {{- end }}
               echo "waiting: the step above failed, it is done again"
               sleep 10
             done

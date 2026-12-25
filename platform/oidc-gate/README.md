@@ -54,6 +54,10 @@ non-excluded namespaces.
   shared wildcard VIP fanning the hostname at both regions' envoys, each gate
   rejected the peer's session cookie ("cookie signature not valid" / "CSRF
   token mismatch") — guacamole's SPA never rendered as a result.
+- The gate's log says who asked which host, by which method, and with which
+  status, size and duration. It holds no path and no query: the query of a
+  sign-in callback carries a one-time code. To find a failing address, read
+  the log of the gated app.
 - A gate instance serves 302s before bp-sso-bridge publishes the
   client bundle; the ExternalSecret converges eventually (same pattern
   as the Tier-1/2 SSO apps).

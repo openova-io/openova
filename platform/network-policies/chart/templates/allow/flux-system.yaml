@@ -27,8 +27,8 @@ app=source-controller) fetches the platform's GitRepository from github.com
 (CATALYST_GITOPS_REPO_URL, products/catalyst/bootstrap/api/internal/
 provisioner/provisioner.go line 3288), the OCI HelmRepositories of every
 kit slot from ghcr.io and its blob host (oci://ghcr.io/openova-io, for
-example slot 03 line 44), the vCluster charts from charts.loft.sh (slot 60
-line 116) and, after step upstream-flip of the cutover sets REGISTRY_HOST,
+example slot 03 line 44; the virtual cluster's chart, slot 60, is one of
+them) and, after step upstream-flip of the cutover sets REGISTRY_HOST,
 the local registry registry.<sovereign FQDN> through the gateway (harborPublicURL,
 slot 06a line 1170).
 */ -}}
@@ -48,7 +48,7 @@ egress:
 pods:
   - matchLabels: {app: source-controller}
     egress:
-      - toFQDNs: [{matchName: "github.com"}, {matchName: "ghcr.io"}, {matchName: "pkg-containers.githubusercontent.com"}, {matchName: "charts.loft.sh"}]
+      - toFQDNs: [{matchName: "github.com"}, {matchName: "ghcr.io"}, {matchName: "pkg-containers.githubusercontent.com"}]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]
       - toEntities: [ingress, host, remote-node]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]

@@ -119,7 +119,7 @@ pass "G5 only the region whose Gitea takes the writes renders the CronJob"
 
 # ── G6 ────────────────────────────────────────────────────────────────────
 [ -f "$REGISTER" ] || fail "G6 register not found: $REGISTER"
-want "G6 entry" "gitea T SEC-342" "$(yq -N '.entries[] | select(.id == "git-bundle-bucket") | .namespace + " " + .class + " " + .removal' "$REGISTER")"
+want "G6 entry" "gitea K none" "$(yq -N '.entries[] | select(.id == "git-bundle-bucket") | .namespace + " " + .class + " " + .removal' "$REGISTER")"
 re="$(yq -N '.entries[] | select(.id == "git-bundle-bucket") | .name' "$REGISTER")"
 name="$(yq -N '.gitBundle.objectStore.secretName' values.yaml)"
 grep -q -E "$re" <<<"$name" || fail "G6 the entry's name $re does not match the default Secret $name"

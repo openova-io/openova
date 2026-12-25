@@ -106,6 +106,7 @@ This file carries no chart version and no Blueprint version: CI writes versions,
 | platform/topology-lib | topology-lib | - | - | - |
 | platform/trivy | bp-trivy | bp-trivy | unlisted | 30 |
 | platform/valkey | bp-valkey | bp-valkey | unlisted | 17 |
+| platform/vcluster | vcluster | bp-vcluster | unlisted | - |
 | platform/velero | bp-velero | bp-velero | unlisted | 34 |
 | platform/virtual-machine | bp-virtual-machine | bp-virtual-machine | unlisted | - |
 | platform/vllm | bp-vllm | bp-vllm | listed | 39 |

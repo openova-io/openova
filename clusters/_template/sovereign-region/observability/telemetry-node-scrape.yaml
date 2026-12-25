@@ -88,7 +88,7 @@
               "severity": "critical",
               "namespace": "opentelemetry",
               "entity_kind": "DaemonSet",
-              "entity_name": "opentelemetry-opentelemetry-collector"
+              "entity_name": "opentelemetry-opentelemetry-collector-agent"
             },
             "annotations": {
               "summary": "The collector burns its error budget for reading the nodes 14.4 times too fast: more than 14.4 % of its kubelet scrapes failed over the last hour and the last 5 minutes."
@@ -103,7 +103,7 @@
               "severity": "warning",
               "namespace": "opentelemetry",
               "entity_kind": "DaemonSet",
-              "entity_name": "opentelemetry-opentelemetry-collector"
+              "entity_name": "opentelemetry-opentelemetry-collector-agent"
             },
             "annotations": {
               "summary": "The collector burns its error budget for reading the nodes 6 times too fast: more than 6 % of its kubelet scrapes failed over the last 6 hours and the last 30 minutes."
@@ -118,7 +118,7 @@
               "severity": "critical",
               "namespace": "opentelemetry",
               "entity_kind": "DaemonSet",
-              "entity_name": "opentelemetry-opentelemetry-collector"
+              "entity_name": "opentelemetry-opentelemetry-collector-agent"
             },
             "annotations": {
               "summary": "No scrape of the kubelet of node {{ $labels.node }} has reached the metric store for 10 minutes, although the collector of that node wrote within the last day: the node's collector is gone or cannot write."

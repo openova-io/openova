@@ -24,7 +24,8 @@ import (
 // every shape, provisioned and destroyed through the recording runner, runs
 // the same tofu commands in the same folders with the same variables
 // documents, events, Result and errors as the engine did before it
-// provisioned per provider group.
+// provisioned per provider group. The destroy half of each case runs with the
+// document its own create wrote.
 func TestOneGroupRecording_MatchesBase(t *testing.T) {
 	want, err := os.ReadFile(oneGroupRecordingFile)
 	if err != nil {
@@ -222,7 +223,13 @@ func tofuOutputDocument(t *testing.T, values map[string]any) []byte {
 func recordOneGroup(t *testing.T, newProvisioner func(t *testing.T, work string, outputs []byte) (*Provisioner, func() []rawCommand)) oneGroupRecording {
 	t.Helper()
 	groupsFixedEnv(t)
-	withDouble(t, oneCloudRegion, echoAdapterSpec)
+	// A cloud whose credentials carry no region names it per entry; the double
+	// must not blank it, because no create writes a region without its name.
+	withDouble(t, func(spec *providers.ProvisionSpec) {
+		if spec.Creds.Get("region") != "" {
+			oneCloudRegion(spec)
+		}
+	}, echoAdapterSpec)
 	rec := oneGroupRecording{Cases: map[string]recordedRun{}, docs: map[string][]byte{}}
 	for name, c := range oneGroupCases() {
 		work := t.TempDir()

@@ -59,4 +59,13 @@ spec:
       owner: temporal
       postInitApplicationSQL:
         - CREATE DATABASE temporal_visibility OWNER temporal;
+  {{- /* Decision record 0036, B1: archive and daily backup (_cnpg-backup.tpl). */}}
+  {{- $backup := (dict "backup" .Values.catalystOverlay.cnpg.backup "name" "bp-temporal-pg" "namespace" .Release.Namespace) }}
+  {{- with include "bp-temporal.cnpgBackupSpec" $backup }}
+  {{- . | nindent 2 }}
+  {{- end }}
+{{- with include "bp-temporal.cnpgBackupSchedule" $backup }}
+---
+{{ . }}
+{{- end }}
 {{- end }}

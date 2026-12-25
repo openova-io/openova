@@ -413,7 +413,7 @@ func TestWipe(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if d.called != 1 || !reflect.DeepEqual(d.req, provisioner.Request{Provider: Name, DeploymentID: testID, SovereignFQDN: testFQDN,
+			if d.called != 1 || !reflect.DeepEqual(d.req, provisioner.Request{Provider: Name, DeploymentID: testID, SovereignFQDN: testFQDN, Recorded: &providers.RecordedPlace{},
 				Credentials: map[string]string{credRunnerSocket: addr}}) {
 				t.Fatalf("destroy called %d times with %+v", d.called, d.req)
 			}

@@ -55,6 +55,9 @@ downloads from them (the follower's prewarm no longer fetches skopeo).
 catalyst-api of namespace catalyst-system and Keycloak of namespace keycloak,
 which the former entries named and no line of the tree dials (the sign-on of
 Harbor uses auth.<sovereignFQDN>).
+In as well: the collector of namespace opentelemetry reads the metrics of each
+database instance on 9187 (its receiver prometheus/cnpg), on which the alerts
+of a database that does not archive stand.
 */ -}}
 {{- define "allow.harbor.rules" }}
 ingress:
@@ -64,6 +67,8 @@ ingress:
     toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}]
+    toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: harbor}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "6379", protocol: TCP}]}]
   - fromEntities: [host]

@@ -29,6 +29,18 @@ const (
 	HaltedKey = "autoRetryHalted" // "true": the budget is spent
 )
 
+// The keys a step writes when its run ends because it waits for an act of the
+// Sovereign's owner (core/cmd/sovereign-ops/internal/ownerwait). The engine
+// empties OwnerWaitStepKey when it creates a fresh Job of a step, so the key
+// speaks only of the last run.
+const (
+	OwnerWaitKey     = "ownerWait"     // the wait as a JSON object, for the console
+	OwnerWaitStepKey = "ownerWaitStep" // the step whose last run ended waiting
+)
+
+// OwnerPause is the pause between two looks whether the owner has acted.
+const OwnerPause = 5 * time.Minute
+
 // ErrNoChart: Ops.Read on a Sovereign without the cutover chart; the pass does nothing.
 var ErrNoChart = errors.New("cutover chart not installed")
 
@@ -64,6 +76,7 @@ const (
 	Wait Action = "wait" // a failed step whose pause has not elapsed
 	Fire Action = "fire" // repeat the failed step now
 	Halt Action = "halt" // the budget is spent: stay failed
+	Look Action = "look" // look again whether the owner has acted: repeat the step, not counted
 )
 
 // Decision is the outcome of Decide.
@@ -86,6 +99,9 @@ func Decide(status map[string]string, now time.Time, p Policy) Decision {
 		return Decision{Action: None}
 	}
 	now = now.UTC().Truncate(time.Second)
+	if status[OwnerWaitStepKey] == failed {
+		return decideOwnerWait(status, failed, now)
+	}
 	stamp := func(t time.Time) string { return t.Format(time.RFC3339) }
 	if status[StepKey] != failed {
 		// First sight of this step's failure: open its record; the first pause counts from now.
@@ -119,6 +135,24 @@ func Decide(status map[string]string, now time.Time, p Policy) Decision {
 	return Decision{Action: Fire, Step: failed,
 		Patch: map[string]string{CountKey: strconv.Itoa(count + 1), LimitKey: strconv.Itoa(p.Limit), AtKey: stamp(now), NextAtKey: ""},
 		Undo:  map[string]string{CountKey: status[CountKey], AtKey: status[AtKey], NextAtKey: status[NextAtKey]}}
+}
+
+// decideOwnerWait: the step has not failed, it waits for the owner. It is
+// repeated every OwnerPause for as long as that takes, no repeat counts as an
+// attempt, and a later failure of the step finds a full budget.
+func decideOwnerWait(status map[string]string, step string, now time.Time) Decision {
+	d := Decision{Action: Look, Step: step}
+	for k := range Cleared() {
+		if status[k] != "" {
+			d.Patch = Cleared()
+			break
+		}
+	}
+	// A time that cannot be read is no reason to stop looking.
+	if t, err := time.Parse(time.RFC3339, status["step."+step+".finishedAt"]); err == nil && now.Before(t.Add(OwnerPause)) {
+		d.Action = Wait
+	}
+	return d
 }
 
 // Pass runs one reconcile pass: fire iff the handover seal exists, the
@@ -182,7 +216,27 @@ func Pass(ctx context.Context, ops Ops, now time.Time, p Policy, log *slog.Logge
 	}
 	// Already-running and already-complete are steady-state no-ops, not worth a line.
 	if started {
-		log.Info("[CUTOVER-RECONCILE] sealed-but-uncut → cutover engine (re)started", "repeatedStep", d.Step, "repetition", d.Patch[CountKey])
+		log.Info("[CUTOVER-RECONCILE] sealed-but-uncut → cutover engine (re)started", "repeatedStep", d.Step, "repetition", d.Patch[CountKey], "waitsForOwner", d.Action == Look)
+	}
+}
+
+// Every runs pass after warmup and then at each interval, until ctx ends.
+func Every(ctx context.Context, warmup, interval time.Duration, pass func(context.Context), log *slog.Logger) {
+	select {
+	case <-ctx.Done():
+		return
+	case <-time.After(warmup):
+	}
+	t := time.NewTicker(interval)
+	defer t.Stop()
+	for {
+		pass(ctx)
+		select {
+		case <-ctx.Done():
+			log.Info("[CUTOVER-RECONCILE] stopped")
+			return
+		case <-t.C:
+		}
 	}
 }
 

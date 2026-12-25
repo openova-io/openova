@@ -111,11 +111,19 @@ same "global.imageRegistry swaps the image host" "$(dep '.spec.template.spec.con
 
 echo "== B. the decisions of one pass =="
 # The stand-in kubectl: reads answer from $FAKE/<object>.json, writes are recorded.
+# Like the real client it takes the in-cluster login only without a client flag:
+# with --request-timeout and no readable kubeconfig it calls localhost:8080.
 mkdir -p "$TMP/bin"
 cat > "$TMP/bin/kubectl" <<'FAKE'
 #!/usr/bin/env bash
 set -u
 F="$FAKE"
+case " $* " in *" --request-timeout="*)
+  if [ ! -r "${KUBECONFIG:-}" ]; then
+    echo "The connection to the server localhost:8080 was refused - did you specify the right host or port?" >&2
+    exit 1
+  fi ;;
+esac
 words=(); ns=""; sel=""; file=""; watch=no
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -187,6 +195,12 @@ fixture() {
     | {apiVersion: "storage.k8s.io/v1", kind: "VolumeAttachment", metadata: {name: ("va-" + .[1])},
        spec: {attacher: .[0], nodeName: .[1], source: {persistentVolumeName: "pv"}}}]}' > "$F/attachments.json"
 }
+
+# What the kubelet gives a Pod: the address of the API server and a service account.
+unset KUBECONFIG
+mkdir -p "$TMP/sa"
+echo stand-in-ca > "$TMP/sa/ca.crt"; echo stand-in-token > "$TMP/sa/token"
+export KUBERNETES_SERVICE_HOST=192.0.2.1 KUBERNETES_SERVICE_PORT=443 SERVICEACCOUNT_DIR="$TMP/sa"
 
 # run <case> <expected exit>: one pass of the script of the render.
 run() {

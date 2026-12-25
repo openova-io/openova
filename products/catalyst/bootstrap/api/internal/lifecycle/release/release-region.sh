@@ -69,17 +69,22 @@ done
 # a token of this region's database with it (at GITEA_INTERNAL_URL, checked
 # above), the way the cutover's follower legs do (followerGiteaToken of the
 # cutover chart), and revoke it at exit.
+# admin_curl: curl with the admin credential on its standard input (-K -), not
+# in its arguments.
+admin_curl() {
+  printf 'user = "%s"\n' "$(printf '%s' "${GITEA_ADMIN_USERNAME}:${GITEA_ADMIN_PASSWORD}" | sed 's/[\\"]/\\&/g')" | curl -K - "$@"
+}
 if [ -z "${GITEA_PAT:-}" ] && [ -n "${GITEA_ADMIN_USERNAME:-}" ] && [ -n "${GITEA_ADMIN_PASSWORD:-}" ]; then
   mint_url="${GITEA_INTERNAL_URL%/}/api/v1/users/${GITEA_ADMIN_USERNAME}/tokens"
   mint_name="release-follower-$(date +%s)"
   for _try in 1 2 3 4 5 6; do
-    GITEA_PAT=$(curl -fsS --max-time 40 -u "${GITEA_ADMIN_USERNAME}:${GITEA_ADMIN_PASSWORD}" -X POST -H "Content-Type: application/json" \
+    GITEA_PAT=$(admin_curl -fsS --max-time 40 -X POST -H "Content-Type: application/json" \
       -d "{\"name\":\"${mint_name}\",\"scopes\":[\"all\"]}" "${mint_url}" 2>/dev/null | grep -o '"sha1":"[^"]*"' | sed -E 's/"sha1":"([^"]*)"/\1/' || true)
     [ -n "${GITEA_PAT}" ] && break
     say "mint attempt ${_try}/6 of a token of this region's Gitea failed; retrying in 15s"
     sleep 15
   done
-  [ -z "${GITEA_PAT}" ] || trap 'curl -fsS -o /dev/null --max-time 40 -u "${GITEA_ADMIN_USERNAME}:${GITEA_ADMIN_PASSWORD}" -X DELETE "${mint_url}/${mint_name}" 2>/dev/null || say "could not revoke the token ${mint_name}"' EXIT
+  [ -z "${GITEA_PAT}" ] || trap 'admin_curl -fsS -o /dev/null --max-time 40 -X DELETE "${mint_url}/${mint_name}" 2>/dev/null || say "could not revoke the token ${mint_name}"' EXIT
 fi
 [ -n "${GITEA_PAT:-}" ] || fail "no Gitea token in this region"
 
@@ -90,9 +95,12 @@ local_url="${GITEA_INTERNAL_URL%/}/${GITEA_ORG}/${GITEA_REPO}.git"
 token_auth=$(printf '%s' "${GITEA_USERNAME}:${GITEA_PAT}" | base64 | tr -d '\n')
 work="${WORK:-$(mktemp -d)}"
 mkdir -p "${work}"
-redact() { sed -e "s#${GITEA_PAT}#REDACTED#g" -e "s#${token_auth}#REDACTED#g"; }
+# Both values reach sed and git by a file and by the environment, never as an
+# argument: every process of the machine can read the arguments of the others.
+(umask 077; printf 's#%s#REDACTED#g\ns#%s#REDACTED#g\n' "${GITEA_PAT}" "${token_auth}" > "${work}/redact.sed")
+redact() { sed -f "${work}/redact.sed"; }
 # g: git against this region's Gitea. The token rides a header, never the URL.
-g() { git -c http.extraHeader="Authorization: Basic ${token_auth}" -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=600 "$@"; }
+g() { GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=http.extraHeader GIT_CONFIG_VALUE_0="Authorization: Basic ${token_auth}" git -c http.lowSpeedLimit=1000 -c http.lowSpeedTime=600 "$@"; }
 remote_sha() { g ls-remote "${local_url}" "refs/heads/$1" 2>"${work}/ls.err" | cut -f1 | head -n 1; }
 retry3() { _n=1; while :; do if "$@"; then return 0; fi; [ "${_n}" -ge 3 ] && return 1; _n=$((_n+1)); sleep 10; done; }
 

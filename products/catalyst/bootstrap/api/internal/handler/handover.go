@@ -297,6 +297,8 @@ func (h *Handler) ReceiveTofuArchive(w http.ResponseWriter, r *http.Request) {
 		"sovereignFqdn", body.SovereignFQDN,
 		"secretPath", "secret/catalyst/tofu-phase0-archive",
 	)
+	// Read before the mark: a repeated archive is sealed again and starts nothing.
+	repeated, _ := h.sovereignHandedOver(r.Context())
 	if deps, derr := h.cutoverDepsFor(); derr == nil {
 		if perr := markHandedOver(r.Context(), deps); perr != nil {
 			h.log.Warn("handover: phase HandedOver not recorded in the cutover status ConfigMap", "err", perr)
@@ -306,15 +308,10 @@ func (h *Handler) ReceiveTofuArchive(w http.ResponseWriter, r *http.Request) {
 	// Fire the Self-Sovereignty Cutover engine now that the durable
 	// handover marker is sealed (issue #933 / #3052).
 	// ──────────────────────────────────────────────────────────────────
-	// The cutover's in-cluster auto-trigger (bp-self-sovereign-cutover's
-	// Helm post-install hook → HandleCutoverInternalTrigger, source=
-	// "internal") fires ONCE at chart-install (bootstrap). On a fresh prov
-	// that is long before handover, so it correctly defers at the
-	// handover-completion gate (425 Too Early) and the HR goes Ready with
-	// NO engine start. Nothing else re-fires the engine after the mothership
-	// POSTs the archive HERE — so without this hook the cutover stays
-	// dormant forever and TC-16 (the deny-egress proof, issue #2940) can
-	// never pass.
+	// The in-cluster auto-trigger (HandleCutoverInternalTrigger, source=
+	// "internal") fires ONCE at chart-install, long before handover, and
+	// defers at the handover-completion gate (425). So the FIRST archive starts
+	// the engine here; later starts belong to cutover_reconciler.go or the operator.
 	//
 	// We seal the archive THEN fire: the archive is present by definition at
 	// this point, so the engine runs with source="handover" (gate skipped —
@@ -328,7 +325,7 @@ func (h *Handler) ReceiveTofuArchive(w http.ResponseWriter, r *http.Request) {
 	// Runtime-overridable per docs/PRINCIPLES.md #4: set
 	// CATALYST_FIRE_CUTOVER_ON_HANDOVER=false to keep the cutover a
 	// deliberate operator action (the BSS CTA still fires it).
-	if fireCutoverOnHandover() {
+	if fireCutoverOnHandover() && !repeated {
 		deps, derr := h.cutoverDepsFor()
 		if derr != nil {
 			h.log.Info("handover seal: cutover auto-fire skipped (cutover not configured on this Sovereign)",

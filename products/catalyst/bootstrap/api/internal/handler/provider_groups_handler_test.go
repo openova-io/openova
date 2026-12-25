@@ -36,6 +36,7 @@ type s5Call struct {
 	Provider string
 	DepID    string
 	Creds    map[string]string
+	Recorded providers.RecordedPlace // of a wipe
 }
 
 var (
@@ -54,14 +55,18 @@ func s5Reset(fail ...string) {
 	}
 }
 
-func s5Record(op, provider, depID string, creds map[string]string) bool {
+func s5Record(op, provider, depID string, creds map[string]string, recorded ...providers.RecordedPlace) bool {
 	s5Mu.Lock()
 	defer s5Mu.Unlock()
 	c := make(map[string]string, len(creds))
 	for k, v := range creds {
 		c[k] = v
 	}
-	s5Seen = append(s5Seen, s5Call{Op: op, Provider: provider, DepID: depID, Creds: c})
+	call := s5Call{Op: op, Provider: provider, DepID: depID, Creds: c}
+	if len(recorded) == 1 {
+		call.Recorded = recorded[0]
+	}
+	s5Seen = append(s5Seen, call)
 	return s5Fails[provider]
 }
 
@@ -106,7 +111,7 @@ type s5Fake struct{ name string }
 func (p s5Fake) Name() string { return p.name }
 
 func (p s5Fake) Wipe(_ context.Context, spec providers.WipeSpec, _ func(msg string)) (*providers.WipeResult, error) {
-	if s5Record("wipe", p.name, spec.DeploymentID, spec.Creds.Raw) {
+	if s5Record("wipe", p.name, spec.DeploymentID, spec.Creds.Raw, spec.Recorded) {
 		return &providers.WipeResult{ProviderPurge: map[string][]string{}, Errors: []string{p.name + " destroy failed"}}, nil
 	}
 	return &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, ProviderPurge: map[string][]string{}}, nil
@@ -237,11 +242,11 @@ func TestProviderGroupsWipe_SecondGroupFails_FirstGroupUntouched(t *testing.T) {
 		t.Errorf("report of the group not wiped = %+v", g)
 	}
 	var two, one wipeResponse
-	two.addGroups([]providergroup.Report{g, {Provider: s5B, Errors: []string{s5B + " destroy failed"}}})
+	two.AddGroups([]providergroup.Report{g, {Provider: s5B, Errors: []string{s5B + " destroy failed"}}})
 	if two.TofuDestroyed || !reflect.DeepEqual(two.Errors, []string{s5B + " destroy failed", g.Errors[0]}) {
 		t.Errorf("two-group report: destroyed=%v errors=%v, want false and each group's error in wipe order", two.TofuDestroyed, two.Errors)
 	}
-	one.addGroups([]providergroup.Report{{Provider: s5A, TofuDestroyed: true, VerifiedZeroOrphans: true}})
+	one.AddGroups([]providergroup.Report{{Provider: s5A, TofuDestroyed: true, VerifiedZeroOrphans: true}})
 	if !one.TofuDestroyed || !one.VerifiedZeroOrphans || one.Groups != nil {
 		t.Errorf("one-group report = %+v, want the group's own fields and no groups", one)
 	}

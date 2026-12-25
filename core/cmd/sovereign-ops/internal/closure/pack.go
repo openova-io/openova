@@ -231,7 +231,7 @@ func (p *packRepo) api(ctx context.Context, method, u string, body []byte) (int,
 // dir. Only regular files are written, never outside dir; a path with a part
 // named .git refuses the pack.
 func (o Options) extractPack(ctx context.Context, a release.Artifact, dir string) error {
-	b, _, _, err := o.To.manifest(ctx, a.Path, a.Digest)
+	b, _, _, err := o.To.manifest(ctx, o.at(a.Path), a.Digest)
 	if err != nil {
 		return err
 	}
@@ -241,7 +241,7 @@ func (o Options) extractPack(ctx context.Context, a release.Artifact, dir string
 	if err := json.Unmarshal(b, &m); err != nil || len(m.Layers) != 1 || m.Layers[0].MediaType != fluxContent {
 		return fmt.Errorf("the provider pack %s@%s is not a Flux artifact of one %s layer", a.Path, a.Digest, fluxContent)
 	}
-	blob, err := o.To.fetchBlob(ctx, a.Path, m.Layers[0].Digest, o.TempDir)
+	blob, err := o.To.fetchBlob(ctx, o.at(a.Path), m.Layers[0].Digest, o.TempDir)
 	if err != nil {
 		return err
 	}

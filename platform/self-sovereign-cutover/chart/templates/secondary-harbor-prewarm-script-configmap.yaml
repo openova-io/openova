@@ -17,10 +17,10 @@ region-A-copied ghcr dockerconfig via secretKeyRef in its own namespace, then
 runs the same `sovereign-ops closure-copy` step 03 runs in region A: it copies
 the signed release's closure (every artifact its release.yaml lists) from the
 origin into THIS region's local Harbor and verifies that the registry serves
-it, before step 04 pivots this region's nodes at it. The release public key and
-the version step 03 copied (empty in channel mode: the Job resolves the channel
-itself) arrive as keys of the region-local ConfigMap
-`cutover-secondary-harbor-prewarm` the region-A leg creates. The API-scoped
+it, before step 04 pivots this region's nodes at it. The release public key, the
+version step 03 copied (the Job stops without one) and, while that release is
+still a candidate, its id and its kit's address arrive as keys of the region-local
+ConfigMap `cutover-secondary-harbor-prewarm` the region-A leg creates. The API-scoped
 prep a secondary's `default` SA cannot do — install the region-local CoreDNS
 pin, copy the ghcr cred, create that ConfigMap — is done by the region-A step-03
 leg through that region's admin kubeconfig (cutover-secondary-kubeconfigs).
@@ -51,19 +51,25 @@ data:
     set -eu
     export HOME=/tmp
     : "${HARBOR_USERNAME:=admin}"
-    if ! /ops/sovereign-ops closure-copy --help 2>&1 | grep -q -- '-list-charts'; then
-      echo "[secondary-harbor-prewarm] FATAL: the image {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "pre" "Values" .Values) }} lacks the command sovereign-ops closure-copy --list-charts, so this region's copy stops before it copies or deletes anything." >&2
+    if ! /ops/sovereign-ops closure-copy --help 2>&1 | grep -q -- '-candidate-kit'; then
+      echo "[secondary-harbor-prewarm] FATAL: the image {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "pre" "Values" .Values) }} lacks the command sovereign-ops closure-copy --candidate-kit, so this region's copy stops before it copies or deletes anything." >&2
       exit 1
     fi
     HARBOR_HOST=$(printf '%s' "${HARBOR_PUBLIC_URL}" | sed -e 's,^https\?://,,' -e 's,/$,,')
     RELEASE_PUBLIC_KEY_B64=$(cat /work/release-public-key-b64 2>/dev/null || true)
     RELEASE_VERSION=$(cat /work/release-version 2>/dev/null || true)
+    RELEASE_CANDIDATE=$(cat /work/release-candidate 2>/dev/null || true)
+    RELEASE_CANDIDATE_KIT=$(cat /work/release-candidate-kit 2>/dev/null || true)
     echo "[secondary-harbor-prewarm] region-local release copy -> ${HARBOR_HOST}"
     if [ -z "${RELEASE_PUBLIC_KEY_B64}" ]; then
       echo "[secondary-harbor-prewarm] FATAL: no release public key in the ConfigMap cutover-secondary-harbor-prewarm — the release cannot be verified" >&2
       exit 1
     fi
     export RELEASE_PUBLIC_KEY_B64
+    if [ -z "${RELEASE_VERSION}" ]; then
+      echo "[secondary-harbor-prewarm] FATAL: no release version in the ConfigMap cutover-secondary-harbor-prewarm, so this region's copy stops before it copies or deletes anything." >&2
+      exit 1
+    fi
 
     {{- /*
      Public-dest readiness probe — registry.<fqdn> resolves to THIS region's
@@ -107,27 +113,19 @@ data:
     set -- --from "${ORIGIN_REGISTRY_HOST}" --from-scheme "${ORIGIN_REGISTRY_SCHEME}" \
       --to "${HARBOR_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
       --release-path "${REGISTRY_PATH_RELEASE}" \
-      --auth-file /tmp/auth.json --to-login-dir /tmp/login
-    if [ -n "${RELEASE_VERSION}" ]; then set -- "$@" --version "${RELEASE_VERSION}"; else set -- "$@" --channel "${RELEASE_CHANNEL}"; fi
+      --auth-file /tmp/auth.json --to-login-dir /tmp/login --version "${RELEASE_VERSION}"
+    if [ -n "${RELEASE_CANDIDATE}" ]; then set -- "$@" --candidate "${RELEASE_CANDIDATE}" --candidate-kit "${RELEASE_CANDIDATE_KIT}"; fi
     if [ -n "${ORIGIN_REGISTRY_CA_B64}" ]; then printf '%s' "${ORIGIN_REGISTRY_CA_B64}" | base64 -d > /tmp/origin-ca.pem; set -- "$@" --from-ca /tmp/origin-ca.pem; fi
     if [ -n "${LOCAL_REGISTRY_CA_B64}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /tmp/to-ca.pem; set -- "$@" --to-ca /tmp/to-ca.pem; fi
-    echo "[secondary-harbor-prewarm] closure-copy of release ${RELEASE_VERSION:-on channel ${RELEASE_CHANNEL}} from ${ORIGIN_REGISTRY_HOST}/${REGISTRY_PATH_RELEASE} into ${HARBOR_HOST}"
+    echo "[secondary-harbor-prewarm] closure-copy of release ${RELEASE_VERSION} from ${ORIGIN_REGISTRY_HOST}/${REGISTRY_PATH_RELEASE}${RELEASE_CANDIDATE:+, candidate ${RELEASE_CANDIDATE} beside ${RELEASE_CANDIDATE_KIT},} into ${HARBOR_HOST}"
     /ops/sovereign-ops closure-copy "$@" || { _cc_rc=$?; echo "[secondary-harbor-prewarm] FATAL: closure-copy exited ${_cc_rc} (75 = transient)" >&2; exit "${_cc_rc}"; }
     echo "[secondary-harbor-prewarm] step complete for this region"
   {{- /*
-   The per-secondary prewarm Job manifest, Helm-rendered so every static value
-   is baked at chart-render time and the ONLY runtime substitutions are the
-   region key (__REGION__) and the pinned address (__REGISTRY_PIN_IP__),
-   replaced by a plain `sed` in the step-03 region-A leg — same authored-once
-   discipline as the #6490 secondary-mirror-job.yaml.
-
-   Runs in secondaryRegions.secondaryHarborNamespace with the `default` SA (no
-   Kubernetes API calls) and reads that region's OWN harbor-admin Secret + the
-   region-A-copied ghcr dockerconfig via secretKeyRef (resolved in the Job's own
-   namespace = the harbor namespace). The script, the release public key and the
-   version come from the region-local ConfigMap `cutover-secondary-harbor-prewarm`
-   the region-A leg creates before applying this Job; the sovereign-ops binary is
-   copied from its own image by the init container, as in step 03.
+   The per-secondary prewarm Job manifest (what it reads: the head of this file).
+   Helm bakes every static value; the ONLY runtime substitutions are the region
+   key (__REGION__) and the pinned address (__REGISTRY_PIN_IP__), replaced by a
+   plain `sed` in the step-03 region-A leg. The init container copies the
+   sovereign-ops binary from its own image, as in step 03.
   */}}
   secondary-harbor-prewarm-job.yaml: |
     apiVersion: batch/v1
@@ -137,14 +135,10 @@ data:
       namespace: {{ .Values.secondaryRegions.secondaryHarborNamespace | quote }}
       labels:
         {{- /*
-        #6493 (mirrored) — ns harbor (UNLIKE ns catalyst) is matched by the
-        cluster kyverno ClusterPolicy flux-managed: the policy matches kind Job
-        and excludes ns catalyst only, so this in-region Job must carry the
-        accepted app.kubernetes.io/managed-by: flux label (truthful — it is part
-        of the flux-delivered bp-self-sovereign-cutover HelmRelease) or its apply
-        via the region admin kubeconfig is DENIED at admission and the cutover
-        halts. The label sits on the Job metadata ONLY — the policy matches kind
-        Job, not the Pod — so the pod-template labels below omit it.
+        #6493 (mirrored) — the kyverno ClusterPolicy flux-managed matches kind Job
+        in every namespace but catalyst: without the managed-by: flux label
+        (truthful, the Job is part of a flux-delivered HelmRelease) the apply is
+        DENIED and the cutover halts. It matches the Job, not the Pod.
         */}}
         app.kubernetes.io/managed-by: flux
         app.kubernetes.io/part-of: self-sovereign-cutover
@@ -202,8 +196,6 @@ data:
                   value: {{ .Values.closureCopy.toCAB64 | quote }}
                 - name: REGISTRY_PATH_RELEASE
                   value: {{ .Values.closureCopy.releasePath | quote }}
-                - name: RELEASE_CHANNEL
-                  value: {{ .Values.closureCopy.channel | quote }}
                 - name: HARBOR_USERNAME
                   valueFrom:
                     secretKeyRef:

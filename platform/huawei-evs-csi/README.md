@@ -122,6 +122,11 @@ older template and a Normal Event `NodePodReplaced` on the DaemonSet:
 
     kubectl -n huawei-evs-csi get configmap csi-evs-node-roll -o yaml
 
+It calls the API server through a kubeconfig of its own service account, which
+it writes into its state folder at the start; the file names the path of the
+token, so a renewed token is followed. Without an address, a CA or a token it
+logs which one is missing and exits 1.
+
 To move a node now, drain it: `kubectl drain <node> --ignore-daemonsets
 --delete-emptydir-data`, wait until the report no longer lists the node, then
 `kubectl uncordon <node>`. A node added later gets the new template at once.

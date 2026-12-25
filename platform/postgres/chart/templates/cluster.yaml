@@ -121,6 +121,11 @@ spec:
   # nothing discarded it, so shared-pg and shared-pg-b stayed dual-writable
   # on divergent timelines indefinitely (#6149).
   #
+  # The Cluster made again is a new life of the database: the actor forces the
+  # render after its delete, the render finds no Cluster, and the archive gets a
+  # new name (bp-postgres.cnpgArchiveName). The archive of the discarded timeline
+  # stays, named in the ConfigMap `<cluster>-archives`.
+  #
   # pg_rewind is deliberately NOT used: CNPG has no cross-cluster rewind
   # trigger, and a rewind's fork-point arithmetic depends on WAL-tail
   # geometry the actor cannot verify. The basebackup re-clone is

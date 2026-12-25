@@ -155,7 +155,9 @@ generatedSecrets:
 ```
 
 - **mounted** — no Secret, ExternalSecret or PushSecret. The birth Job
-  (`secrets-birth-<hash of the plan>`, service account `<release>-secrets-birth`,
+  (`<release>-secrets-birth-<hash of the plan>`, service account `<release>-secrets-birth`,
+  found by the labels `secrets.openova.io/library=secrets-lib` and
+  `app.kubernetes.io/instance=<release>`,
   OpenBao role `secrets-birth`) writes the value at
   `mounted/<ns>/sa/<sa>/<name>/e<epoch>` or `mounted/<ns>/shared/<name>/e<epoch>`
   with create-only rights. A shared value is written by the primary region's
@@ -243,7 +245,7 @@ generatedSecrets:
   a new random value of `length` and `symbols` only when the Secret does not
   exist, a value the store holds never read against it or replaced). No
   Password and no PushSecret: a PushSecret beside it could write a random
-  value first. The seed Job `secrets-seed-<hash of its plan>` (the birth
+  value first. The seed Job `<release>-secrets-seed-<hash of its plan>` (the birth
   script, mount `secret/`, the same ServiceAccount, Role `<release>-secrets-birth-seed`
   and API token) is the value's one writer, create-only, at
   `openova/apps/<ns>/<name>/e<epoch>` (key `password`): here, and for a

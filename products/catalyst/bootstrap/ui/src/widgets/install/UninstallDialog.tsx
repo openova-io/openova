@@ -15,6 +15,7 @@
 import { useState } from 'react'
 
 import { deleteApplication } from '@/lib/catalog.api'
+import { RemovalDataNotice } from './RemovalDataNotice'
 
 export interface UninstallDialogProps {
   open: boolean
@@ -28,6 +29,8 @@ export interface UninstallDialogProps {
    * through /org/applications/{name} — the Sovereign route refuses it.
    */
   orgScoped?: boolean
+  /** The Application's spec.parameters: names the managed databases the uninstall deletes. */
+  parameters?: Record<string, unknown>
   /** Fired after a successful DELETE. */
   onUninstalled?: () => void
   /** Test seam. */
@@ -41,6 +44,7 @@ export function UninstallDialog({
   applicationName,
   namespace,
   orgScoped = false,
+  parameters,
   onUninstalled,
   disableNetwork = false,
 }: UninstallDialogProps) {
@@ -83,10 +87,9 @@ export function UninstallDialog({
         <h3 className="mb-2 text-base font-semibold text-red-400">Uninstall {applicationName}?</h3>
         <p className="mb-3 text-xs text-[var(--color-text-dim)]">
           This deletes the Application CR. The application-controller cascades the removal
-          across every region's HelmRelease and cleans up the per-Org Gitea repo. The
-          underlying data (PVCs / databases / object storage) survives unless the Blueprint
-          declares otherwise.
+          across every region's HelmRelease and cleans up the per-Org Gitea repo.
         </p>
+        <RemovalDataNotice parameters={parameters} testId="uninstall-dialog" />
         <p className="mb-2 text-xs text-[var(--color-text-dim)]" data-testid="uninstall-dialog-confirm-prompt">
           Type the application name —{' '}
           <code className="font-mono text-red-300">{applicationName}</code> — to confirm:

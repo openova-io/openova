@@ -11,6 +11,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ownerwait"
 )
 
 // planVerdict is the plan gate's reading of one plan; why is the sentence of
@@ -131,7 +133,7 @@ func (p *pivot) planGate(ctx context.Context) (string, map[string]string, error)
 		return "", nil, fmt.Errorf("refused, nothing applied (%s): %s", summary, v.why)
 	}
 	return "passed: " + summary, map[string]string{keyPlanGateAt: p.d.now().UTC().Format("2006-01-02T15:04:05Z"), keyPlanSummary: summary,
-		keyPlanRevision: p.kit.revision, keyPlanSerial: p.status[keyStateSerial]}, nil
+		keyPlanRevision: p.kit.revision, keyPlanSerial: p.status[keyStateSerial], ownerwait.KeyRequest: ""}, nil
 }
 
 // fetchTree fetches the tree of the running revision into the folder plan of

@@ -1,7 +1,7 @@
 // cutover_secondary_kubeconfigs.go — #5359 secondary-region credential
 // bridge for the self-sovereignty cutover.
 //
-// Root cause (#5359, live-proven on hw288 dep 027f07559af1f9f7): on a
+// Root cause (#5359, live-proven on one installation: on a
 // 2-region Sovereign the 11-step cutover chain runs its Jobs in the
 // CONTROL-PLANE (region-A) cluster only. Steps 04/05/06/08 pivoted only
 // region-A; region-B's Flux GitRepository stayed on github.com, all 64
@@ -62,7 +62,7 @@
 // The organization-controller reads THIS Secret to write the per-Org console
 // listener pair into every region (tenant_console_tls_regions.go). While
 // runCutover was the only caller, that credential existed only on a Sovereign
-// that had already fired the operator-gated cutover — so on hw293 the Secret
+// that had already fired the operator-gated cutover — so on one installation the Secret
 // was NotFound in both regions and half of every customer TLS connection to
 // `console.<slug>.<parent>` reset. Three things changed here; the write itself
 // did not move, so there is still exactly one producer:
@@ -70,10 +70,10 @@
 //   - A level-triggered caller (secondary_kubeconfig_secret_materializer.go)
 //     runs the same function on an interval and on delivery.
 //   - USABILITY replaced presence. A file, or a Secret value, that cannot
-//     build a client counts as absent — the 95-byte hw293 stub satisfied every
+//     build a client counts as absent — the 95-byte stub satisfied every
 //     non-empty check and could not authenticate.
 //   - The region COUNT is max(record, CATALYST_CONFIGURED_REGIONS) and the
-//     record may be nil. hw293's chroot restored 0 deployment records, so a
+//     record may be nil. One measured chroot restored 0 deployment records, so a
 //     record-only denominator made the completeness check unable to fail on
 //     the one Sovereign that needed it.
 package handler
@@ -94,6 +94,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/kubeconfig"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
 )
 
 // envCutoverSecondaryKubeconfigsSecret overrides the Secret name (runtime-
@@ -125,8 +126,8 @@ func cutoverSecondaryKubeconfigsSecretName() string {
 // guarded at the source) matches exactly as well as the real imported
 // record. sync.Map.Range order is nondeterministic, so before this
 // preference the pre-flight sometimes resolved the empty-ID record and
-// could not derive its own on-disk kubeconfig paths (hw291 dep
-// 2c2d746b578c636b). A fully-populated match now always wins; the
+// could not derive its own on-disk kubeconfig paths, as
+// measured on one installation. A fully-populated match now always wins; the
 // empty-ID record is returned only when it is the ONLY match, and every
 // caller that builds paths from the record diagnoses that state
 // explicitly instead of concatenating a blank.
@@ -134,10 +135,7 @@ func (h *Handler) resolveCutoverDeployment() *Deployment {
 	var found *Deployment
 	h.deployments.Range(func(_, value any) bool {
 		dep, ok := value.(*Deployment)
-		if !ok || dep == nil {
-			return true
-		}
-		if !h.chrootServesDeployment(dep) {
+		if !ok || dep == nil || !h.chrootServesDeployment(dep) {
 			return true
 		}
 		dep.mu.Lock()
@@ -205,14 +203,14 @@ func (r secondaryKubeconfigResolution) specAuthoritative() bool {
 // #5488 — when dep.ID is empty (a degraded record synthesized after a
 // catalyst-api restart), the on-disk fallback derives the deployment
 // prefix from the files actually present instead of concatenating a
-// blank (`<dir>/-<key>.yaml`, which matched nothing on hw291). Exactly
+// blank (`<dir>/-<key>.yaml`, which matched nothing on one installation). Exactly
 // one candidate prefix → adopt it; multiple → record the ambiguity and
 // resolve nothing (the caller prefers the already-materialized Secret
 // and otherwise fails naming the candidates).
 // #6027 — the region COUNT is the max of the record's own list and the
 // chart-baked CATALYST_CONFIGURED_REGIONS, and `dep` may be nil.
 //
-// Measured on hw293 dep a0077ba47e3720e5: the chroot's catalyst-api logs
+// Measured on one installation: the chroot's catalyst-api logs
 // `restored deployments from PVC count=0` — handover never fired, so no
 // record was ever imported and resolveCutoverDeployment returns nil. Taking
 // the record as the sole authority there hands the completeness check a
@@ -222,14 +220,14 @@ func (r secondaryKubeconfigResolution) specAuthoritative() bool {
 //
 // `sovereign-fqdn`'s `configuredRegions` is written by the IaC at provision
 // time and is independent of both the deployment store and the k8scache — on
-// hw293 it reads `hw-me-east-215-a-rtz-prod,hw-me-east-215-b-rtz-prod` while
+// one installation it reads `hw-ab-east-1-a-rtz-prod,hw-ab-east-1-b-rtz-prod` while
 // the store held nothing. It is the same witness placementDeploymentIdentity
 // (#6015) and the org-controller's own region resolver (#6097) take the max
 // against, so no new contract is invented.
 //
 // It supplies a COUNT only. Its region names are cloud regions
-// (`hw-me-east-215-b-rtz-prod`) while the kubeconfig files are keyed by the
-// secondary CP's own regionKey (`me-east-215-b-1`), so the KEYS still come
+// (`hw-ab-east-1-b-rtz-prod`) while the kubeconfig files are keyed by the
+// secondary CP's own regionKey (`ab-east-1-b-1`), so the KEYS still come
 // from disk — the count says how many must be found, the disk says which.
 func secondaryKubeconfigsForCutover(dep *Deployment) secondaryKubeconfigResolution {
 	envDeclared := len(regionsFromEnv())
@@ -346,20 +344,16 @@ func onDiskSecondaryKubeconfigPrefixes(dir string) map[string][]string {
 
 // sanitizeSecondaryRegionKey maps a regionKey to a ConfigMap/Secret-safe
 // data key stem ([-._a-zA-Z0-9]). Region keys are provider region ids
-// (e.g. "me-east-215-b", "nbg1-1") and are already safe in practice; any
+// (e.g. "ab-east-1-b", "nbg1-1") and are already safe in practice; any
 // other rune is replaced with '-' so a hostile/odd key can never wedge the
 // Secret write.
 func sanitizeSecondaryRegionKey(key string) string {
-	out := make([]rune, 0, len(key))
-	for _, r := range key {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
-			out = append(out, r)
-		default:
-			out = append(out, '-')
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_.", r) {
+			return r
 		}
-	}
-	return string(out)
+		return '-'
+	}, key)
 }
 
 // materializeSecondaryKubeconfigsSecret creates/updates (or deletes, when
@@ -377,7 +371,7 @@ func (h *Handler) materializeSecondaryKubeconfigsSecret(ctx context.Context, dep
 
 	// A record-less process is NOT a single-region one (#6027). The mothership
 	// has no record because it never runs the cutover; a chroot can have none
-	// because handover never fired — hw293's catalyst-api logs `restored
+	// because handover never fired — one installation's catalyst-api logs `restored
 	// deployments from PVC count=0` while its `sovereign-fqdn` ConfigMap
 	// declares two regions. Returning 0 here, as this function used to, meant
 	// the exact Sovereign that most needs the peer-region credential is the one
@@ -452,7 +446,7 @@ func (h *Handler) materializeSecondaryKubeconfigsSecret(ctx context.Context, dep
 			continue
 		}
 		// USABILITY, not presence (#6027). Until this check existed the only
-		// bar a file had to clear was len(raw) != 0, so the 95-byte hw293
+		// bar a file had to clear was len(raw) != 0, so the 95-byte
 		// stub — clusters+server and nothing else — was materialized into
 		// the Secret and returned n=1. Every consumer then read region B as
 		// CREDENTIALLED: the org-controller's newRegionClient failed at
@@ -468,6 +462,12 @@ func (h *Handler) materializeSecondaryKubeconfigsSecret(ctx context.Context, dep
 		if defects := secondaryKubeconfigDefects(string(raw)); len(defects) > 0 {
 			missing = append(missing, fmt.Sprintf("%s (%s: %d bytes, cannot build a client — missing %s)",
 				key, path, len(raw), strings.Join(defects, "+")))
+			continue
+		}
+		// The cutover Jobs give this document to kubectl, so it must hold its
+		// credentials inline like every other one the API stores.
+		if cerr := kubeconfigrules.Check(raw); cerr != nil {
+			missing = append(missing, fmt.Sprintf("%s (%s: %v)", key, path, cerr))
 			continue
 		}
 		data[sanitizeSecondaryRegionKey(key)+".yaml"] = raw
@@ -590,17 +590,17 @@ func (h *Handler) materializeSecondaryKubeconfigsSecret(ctx context.Context, dep
 //
 // #6107 — WHY A USABLE KEY COUNT IS NOT ENOUGH, MEASURED
 // -------------------------------------------------------
-// This arm accepted the hw293 (dep a0077ba47e3720e5) Secret every 60 seconds
+// This arm accepted one installation's Secret every 60 seconds
 // for hours, on the record:
 //
 //	03:06:40 … "accepting as-is" … keys=1 expected=1
 //	03:07:40 … "accepting as-is" … keys=1 expected=1
 //	03:08:40 … "accepting as-is" … keys=1 expected=1
 //
-// Its single key `me-east-215-b-1.yaml` held 219 bytes (sha256
+// Its single key `ab-east-1-b-1.yaml` held 219 bytes (sha256
 // 881231f95cd49646…) that pass the shared usability contract completely — five
 // sections, a resolvable current-context, a bearer credential — and name
-// `https://212.72.24.6:6443`, which is NEITHER of this deployment's regions
+// `https://<a public address>:6443`, which is NEITHER of this deployment's regions
 // (A answers on .43, B on .25, each proven by its own apiserver certificate's
 // SANs) and answers nothing at all. Those bytes are, to the byte, this
 // repository's own test control fixture `completeKubeconfigSameCluster`.
@@ -622,7 +622,7 @@ func (h *Handler) materializeSecondaryKubeconfigsSecret(ctx context.Context, dep
 //
 //   - PROVENANCE: at least one secondary kubeconfig file exists on disk for a
 //     candidate deployment prefix. This arm exists because a restart wipes the
-//     process-local PATH MAP while the FILES remain (the hw291 #5488 case,
+//     process-local PATH MAP while the FILES remain (the #5488 case,
 //     where the on-disk fallback globbed a leading dash and matched nothing).
 //     It was never meant to substitute for a delivery that never happened. An
 //     empty directory is not a lost path map; it is an undelivered region.
@@ -634,7 +634,7 @@ func (h *Handler) materializeSecondaryKubeconfigsSecret(ctx context.Context, dep
 // post-restart recovery still passes on its files alone (no dial), and a
 // Sovereign whose files were legitimately reaped still passes on a reachable
 // endpoint. Only the state with NEITHER — no files and a dead endpoint — is
-// refused, and that is exactly hw293.
+// refused, and that is exactly the measured case.
 // The third return is the operator-facing reason the Secret was NOT accepted,
 // empty when there was nothing to refuse (no Secret, or acceptance). The
 // caller appends it to whichever abort message it selects: a refusal that
@@ -667,7 +667,7 @@ func (h *Handler) acceptMaterializedSecondaryKubeconfigsSecret(ctx context.Conte
 	corroborated := len(res.paths) > 0 || len(res.ambiguousPrefixes) > 0
 
 	// USABILITY, not presence (#6027). `len(v) > 0` accepted the 95-byte
-	// hw293 stub here exactly as it did on the read path — and this arm is
+	// measured stub here exactly as it did on the read path — and this arm is
 	// the one that runs when the process cannot re-derive its own on-disk
 	// paths, i.e. precisely when nothing else would catch it. A key that
 	// cannot build a client does not count toward the expected total.
@@ -776,7 +776,7 @@ func describeEndpoint(raw string) string {
 // cutover-egress-block CCNP from every secondary region cluster too. The
 // step Job's TERM/EXIT trap covers clean exits; this covers SIGKILL /
 // watch-loss, where a leaked default-deny egress policy on region-B would
-// freeze its CSI attaches exactly as it did on region-A (hw242 3x).
+// freeze its CSI attaches exactly as it did on region-A (seen three times).
 // Best-effort per region: an unreachable secondary (possibly mid region
 // outage) is logged and skipped — the next step-08 leg deletes-before-
 // apply so a stale policy also self-heals on re-run.

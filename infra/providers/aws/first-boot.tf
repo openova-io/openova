@@ -19,6 +19,16 @@
 # lists it: an object that expired would be a planned create, which the
 # hand-over's plan gate refuses. Destroying the region removes it.
 #
+# The document is the record of the creation. It holds the deployment's cloud
+# key, and the hand-over of ownership gives the module another key: written
+# again, the object would be a difference that never ends for the base
+# Workspace, which only observes. So its content is written once, and the user
+# data takes its sha256 from the stored object, never from a new render. A
+# control plane that is replaced later therefore boots with the document of the
+# creation, whose cloud key the hand-over has revoked; the drivers of this cloud
+# take the machine's identity (iam.tf), not that key. A new document needs the
+# object replaced together with the machine.
+#
 # The bucket also holds the workers' node registry file, for the same reason:
 # it names the installation's registries and carries the pull login. And it
 # holds one region label file per region, whose label key names the product.
@@ -93,6 +103,12 @@ resource "aws_s3_object" "boot" {
     aws_s3_bucket_server_side_encryption_configuration.boot,
     aws_s3_bucket_policy.boot,
   ]
+
+  # Written once, at the creation: a machine reads it at its first boot only.
+  # A later key or template is no difference of this module.
+  lifecycle {
+    ignore_changes = [content]
+  }
 }
 
 # The node registry file of the workers (local.registry_mirror_yaml_aws). A

@@ -780,12 +780,13 @@ controllers:
     # per-Sovereign overlay to `harbor.<sovereign-fqdn>` post-handover. Per
     # Inviolable Principle #4 it stays operator-overridable.
     vclusterImageRegistry: "harbor.openova.io"
-    # The exact vcluster chart version of every per-Org vCluster HelmRelease
+    # The exact version of the bp-vcluster chart of every per-Org vCluster HelmRelease
     # (env CATALYST_VCLUSTER_CHART_VERSION). Never a range: a range lets each
-    # Sovereign resolve a different patch. It equals the cutover chart's
-    # helmRepositories.vclusterLoftPivot.chartVersion and the controller's
-    # built-in default.
-    vclusterChartVersion: "0.33.4"
+    # Sovereign resolve a different patch. It equals the version of
+    # platform/vcluster (the one a release carries, never the version of the
+    # upstream chart it wraps) and the controller's built-in default:
+    # platform/vcluster/chart/tests/version-lockstep.sh.
+    vclusterChartVersion: "0.33.401"
     # An OVERRIDE of the bp-keycloak version of every Organization's own
     # Keycloak HelmRelease the controller renders (env
     # CATALYST_ORG_BP_KEYCLOAK_VER; CTL-208). Empty (the default) is the normal
@@ -1747,6 +1748,22 @@ marketplace:
 # overlays can right-size storage / instances / pgVersion without forking
 # the chart.
 orgPostgres:
+  # The daily backup and the write-ahead log archive of the Cluster (decision
+  # record 0036, B1). On as soon as objectStore.bucket is set: the kit's slot
+  # passes bucket and endpoint from Secret flux-system/object-storage.
+  backup:
+    # Six fields, the first is the second: every day at 02:00.
+    schedule: "0 0 2 * * *"
+    # Backups and archive older than this are removed by the operator.
+    retentionPolicy: "30d"
+    # The Sovereign's region name, the first part of the path. Required with a bucket.
+    region: ""
+    objectStore:
+      bucket: ""
+      endpoint: ""
+      # A Secret in the Cluster's namespace with the keys s3-access-key,
+      # s3-secret-key and s3-region.
+      secretName: object-storage
   # ── #3370 embedded-DB elimination seams ───────────────────────────────
   # externalHost — when set (slot 13 in shared mode), every Organization service
   # + FerretDB dials this host instead of the bundled org-pg-rw Service

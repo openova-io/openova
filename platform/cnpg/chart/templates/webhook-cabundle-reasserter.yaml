@@ -78,20 +78,20 @@ CronJob (same escape as the webhook-gate + cert-wait Jobs, #4226).
 {{- /* The reassert script is shared verbatim by the hook Job and the CronJob. */ -}}
 {{- $script := `
 set -euo pipefail
-echo "cnpg webhook caBundle reasserter: source=${CA_SECRET}/ca.crt (must be CA:TRUE) -> ${MUT_WEBHOOK} + ${VAL_WEBHOOK}"
+echo "cnpg webhook caBundle reasserter: source=${CA_SOURCE}/ca.crt (must be CA:TRUE) -> ${MUT_WEBHOOK} + ${VAL_WEBHOOK}"
 
 # 1. Wait for the operator-generated CA secret to exist + carry ca.crt.
 deadline=$(( $(date +%s) + WAIT_SECONDS ))
 ca_b64=""
 while [ "$(date +%s)" -lt "${deadline}" ]; do
-  ca_b64="$(kubectl get secret "${CA_SECRET}" -n "${CA_NS}" \
+  ca_b64="$(kubectl get secret "${CA_SOURCE}" -n "${CA_NS}" \
     --ignore-not-found -o jsonpath='{.data.ca\.crt}' 2>/dev/null || true)"
   if [ -n "${ca_b64}" ]; then break; fi
-  echo "waiting for ${CA_NS}/${CA_SECRET} ca.crt ..."
+  echo "waiting for ${CA_NS}/${CA_SOURCE} ca.crt ..."
   sleep 5
 done
 if [ -z "${ca_b64}" ]; then
-  echo "FATAL: ${CA_NS}/${CA_SECRET} ca.crt not found within ${WAIT_SECONDS}s." >&2
+  echo "FATAL: ${CA_NS}/${CA_SOURCE} ca.crt not found within ${WAIT_SECONDS}s." >&2
   exit 1
 fi
 
@@ -107,9 +107,9 @@ if command -v openssl >/dev/null 2>&1; then
   bc="$(printf '%s' "${ca_pem}" | openssl x509 -noout -ext basicConstraints 2>/dev/null || true)"
   case "${bc}" in
     *CA:TRUE*) : ;;
-    *) echo "FATAL: ${CA_SECRET} ca.crt is NOT a CA (basicConstraints='${bc}'); refusing to write a non-CA caBundle." >&2; exit 1 ;;
+    *) echo "FATAL: ${CA_SOURCE} ca.crt is NOT a CA (basicConstraints='${bc}'); refusing to write a non-CA caBundle." >&2; exit 1 ;;
   esac
-  echo "verified ${CA_SECRET} ca.crt is CA:TRUE."
+  echo "verified ${CA_SOURCE} ca.crt is CA:TRUE."
 else
   echo "openssl unavailable; skipped CA:TRUE assertion (base64 PEM sanity passed)."
 fi
@@ -271,7 +271,7 @@ spec:
             capabilities: { drop: [ALL] }
             seccompProfile: { type: RuntimeDefault }
           env:
-            - { name: CA_SECRET,   value: {{ $caSecret | quote }} }
+            - { name: CA_SOURCE,   value: {{ $caSecret | quote }} }
             - { name: CA_NS,       value: {{ $svcNs | quote }} }
             - { name: MUT_WEBHOOK, value: {{ $mutName | quote }} }
             - { name: VAL_WEBHOOK, value: {{ $valName | quote }} }
@@ -340,7 +340,7 @@ spec:
                 capabilities: { drop: [ALL] }
                 seccompProfile: { type: RuntimeDefault }
               env:
-                - { name: CA_SECRET,   value: {{ $caSecret | quote }} }
+                - { name: CA_SOURCE,   value: {{ $caSecret | quote }} }
                 - { name: CA_NS,       value: {{ $svcNs | quote }} }
                 - { name: MUT_WEBHOOK, value: {{ $mutName | quote }} }
                 - { name: VAL_WEBHOOK, value: {{ $valName | quote }} }

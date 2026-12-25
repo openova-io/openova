@@ -309,32 +309,48 @@ func requestHost(r *http.Request) string {
 	return strings.ToLower(host)
 }
 
-// sessionCookieDomain derives the Domain attribute for the catalyst_session
-// cookie from the REQUEST HOST (#4101, 2026-06-22).
+// sessionCookieDomain returns the Domain attribute of the session cookie:
+// the configured CATALYST_SESSION_COOKIE_DOMAIN, or "" when none is set.
+//
+// "" leaves the attribute out, so the browser keeps the cookie for the exact
+// console host that signed the person in (RFC 6265 section 5.3). Every reader
+// of the session is served on that host: the console's own /api/, and the
+// sign-in bridge's /oidc/auth. Never derive a parent domain here.
+func sessionCookieDomain() string {
+	return strings.TrimSpace(os.Getenv("CATALYST_SESSION_COOKIE_DOMAIN"))
+}
+
+// expireWideSessionCookies expires the session cookies that an earlier
+// release set for the whole domain of the console host. The browser keeps
+// them beside the host's own cookie of the same name, because Domain is part
+// of a cookie's identity. Every path that starts or ends a session calls it.
+// It writes nothing when a cookie domain is configured, or when the host has
+// no wider domain.
+func expireWideSessionCookies(w http.ResponseWriter, r *http.Request, secure bool) {
+	if sessionCookieDomain() != "" {
+		return
+	}
+	wide := sessionHintDomain(r)
+	if wide == "" {
+		return
+	}
+	w.Header().Add("Set-Cookie", buildClearSessionCookie(auth.SessionCookieName, wide, secure))
+	w.Header().Add("Set-Cookie", buildClearSessionCookie("catalyst_refresh", wide, secure))
+}
+
+// sessionHintDomain derives the Domain attribute of the session HINT cookie
+// (session_hint.go) from the REQUEST HOST (#4101, 2026-06-22). The hint holds
+// no credential, and the marketplace on a sibling host reads it. The session
+// cookie itself never uses this domain.
 //
 // Resolution order:
-//  1. CATALYST_SESSION_COOKIE_DOMAIN env — explicit operator override
-//     (used on Catalyst-Zero, e.g. "console.example.com"). Wins
-//     unconditionally so existing deployments are unaffected.
-//  2. Request host under the Sovereign FQDN (console.<fqdn>, api.<fqdn>,
-//     the bare <fqdn>, or any *.<fqdn>): scope to ".<SOVEREIGN_FQDN>" so
-//     the cookie covers console./api./marketplace. of the Sovereign's own
-//     front door (the G113-followup hw86 behaviour — preserved).
+//  1. CATALYST_SESSION_COOKIE_DOMAIN env: explicit override, wins.
+//  2. Request host under the Sovereign FQDN: ".<SOVEREIGN_FQDN>".
 //  3. Pool-domain Org host (console.<org>.<pool-zone> on a Sovereign whose
-//     FQDN is a DIFFERENT registrable domain — e.g. console.demo.omani.homes
-//     on an omantel.biz Sovereign): strip the leading service label
-//     (console./api./marketplace.) and scope to ".<org>.<pool-zone>"
-//     (".demo.omani.homes"). This covers the Org's console + api +
-//     marketplace hosts WITHOUT bleeding the session to sibling Orgs on the
-//     same pool zone (a ".omani.homes" wide cookie would let demo's session
-//     reach acme.omani.homes — a cross-Org leak we deliberately avoid).
-//  4. No SOVEREIGN_FQDN and an unrecognised host (CI, local dev): empty
-//     Domain → host-only cookie (unchanged legacy fallback).
-//
-// The empty-Domain return is also used when the host can't be sensibly
-// scoped (a bare hostname with no dot), keeping the cookie host-only rather
-// than emitting an invalid Domain attribute the browser would reject.
-func sessionCookieDomain(r *http.Request) string {
+//     FQDN is a DIFFERENT registrable domain): strip the leading service
+//     label and scope to ".<org>.<pool-zone>", never to the pool zone.
+//  4. No SOVEREIGN_FQDN and an unrecognised host (CI, local dev): "".
+func sessionHintDomain(r *http.Request) string {
 	if v := strings.TrimSpace(os.Getenv("CATALYST_SESSION_COOKIE_DOMAIN")); v != "" {
 		return v
 	}
@@ -366,7 +382,7 @@ func sessionCookieDomain(r *http.Request) string {
 
 // orgCookieSuffix strips a single leading service label (console / api /
 // marketplace / auth) from a per-Org host and returns the remaining
-// suffix, which is the correct cookie Domain seed for that Org's family of
+// suffix, which is the correct hint cookie Domain seed for that Org's family of
 // subdomains. Returns "" when the host has no recognisable service label
 // or is too short to scope safely (≤2 labels → would over-widen to the
 // registrable domain).
@@ -1000,16 +1016,9 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 
 	cookieMaxAge := int(pinSessionTTL.Seconds())
 	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
-	// #4101 (2026-06-22): derive the cookie Domain from the REQUEST HOST,
-	// not blindly from SOVEREIGN_FQDN. A pool-domain Org console is served
-	// at console.<org>.<pool-zone> (e.g. console.demo.omani.homes) by the
-	// SAME Sovereign catalyst-api whose SOVEREIGN_FQDN is the Sovereign
-	// front door (omantel.biz). The previous logic stamped Domain=.omantel.biz
-	// on a Set-Cookie issued for console.demo.omani.homes — the browser
-	// REJECTS a cookie whose Domain doesn't cover the current host, so the
-	// catalyst_session cookie was silently dropped and the very next whoami
-	// on the same host returned 401 (BUG 1, live on omantel.biz 2026-06-22).
-	cookieDomain := sessionCookieDomain(r)
+	// The session stays on the console host that signs the person in: see
+	// sessionCookieDomain.
+	cookieDomain := sessionCookieDomain()
 
 	// ── Session-replay defence (TBD-F7 / #1730, Wave 28-F discovery) ─────
 	//
@@ -1030,6 +1039,7 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 	// minted JWT in `accessToken` (built from `SignCustomClaims` above)
 	// is the ONLY catalyst_session value the browser receives.
 	w.Header().Del("Set-Cookie")
+	expireWideSessionCookies(w, r, secure)
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.SessionCookieName,
@@ -1059,7 +1069,7 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 	// stranger signup form. This carries "a session exists" + the Org slug
 	// and nothing else — see session_hint.go. Emitted AFTER the Del above so
 	// the replay defence does not drop it.
-	setSessionHintCookie(w, orgClaim, cookieDomain, cookieMaxAge, secure)
+	setSessionHintCookie(w, orgClaim, sessionHintDomain(r), cookieMaxAge, secure)
 
 	h.log.Info("pin/verify: session established",
 		"email", email,
@@ -1176,23 +1186,22 @@ func (h *Handler) HandleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	// explicitly negative-aged the cookie. Browsers honour both `=-1`
 	// and `=0` per RFC 6265bis (any non-positive value = immediate
 	// expiry), so this is a wire-shape choice, not a semantic one.
-	// #4101: mirror the request-host-derived domain from HandlePinVerify so
-	// logout clears the SAME cookie the login set — including pool-domain Org
-	// consoles where the cookie is scoped to .<org>.<pool-zone> rather than
-	// .<SOVEREIGN_FQDN>. Browsers require an exact Domain match to delete.
-	cookieDomain := sessionCookieDomain(r)
+	// The clear carries the Domain the sign-in used: browsers require an exact
+	// match to delete.
+	cookieDomain := sessionCookieDomain()
 	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 	w.Header().Add("Set-Cookie", buildClearSessionCookie(auth.SessionCookieName, cookieDomain, secure))
 	w.Header().Add("Set-Cookie", buildClearSessionCookie("catalyst_refresh", cookieDomain, secure))
+	expireWideSessionCookies(w, r, secure)
 	// #5940: the hint must die with the session. A hint that outlives
 	// sign-out bounces a signed-OUT visitor to a console that immediately
 	// asks them to sign in, with no way back to the storefront.
-	w.Header().Add("Set-Cookie", buildClearSessionHintCookie(cookieDomain, secure, "Max-Age=-1"))
+	w.Header().Add("Set-Cookie", buildClearSessionHintCookie(sessionHintDomain(r), secure, "Max-Age=-1"))
 
 	// Build the Keycloak end_session_endpoint URL. Returns "" when KC
 	// is not wired (CATALYST_KC_ADDR unset, e.g. CI / contabo bring-up).
 	// In that case the UI just clears local state and stays on /login.
-	logoutURL := buildKeycloakLogoutURL(r)
+	logoutURL := auth.LogoutURL(r, requestHost(r))
 	writeJSON(w, http.StatusOK, map[string]any{
 		"ok":                true,
 		"keycloakLogoutURL": logoutURL,
@@ -1229,167 +1238,9 @@ func buildClearSessionCookie(name, domain string, secure bool) string {
 	return b.String()
 }
 
-// buildKeycloakLogoutURL composes the OIDC RP-Initiated Logout URL from
-// the live env. Returns empty when KC isn't configured.
-//
-// Format (Keycloak v19+, RP-initiated logout draft):
-//
-//	{kc-addr}/realms/{realm}/protocol/openid-connect/logout?
-//	  client_id=<catalyst-zero-ui>
-//	  &post_logout_redirect_uri=<console-origin><post-logout-path>
-//
-// post_logout_redirect_uri MUST be in the catalyst-zero-ui client's
-// `validRedirectUris` (set by the realm import).
-//
-// Path resolution (issue #721 followup, 2026-05-04):
-//   - Catalyst-Zero (contabo): catalyst-ui is mounted under /sovereign/*
-//     by Traefik (ingress `console-openova-tls` only proxies /sovereign/*
-//     to the UI, not /). So /login on the bare host returns 404 from
-//     the upstream Traefik. The correct post-logout target is
-//     /sovereign/login.
-//   - Sovereign clusters: catalyst-ui is mounted at root (the Cilium
-//     Gateway HTTPRoute routes / → catalyst-ui). The correct post-
-//     logout target is /login.
-//
-// Resolved by deriving from the existing CATALYST_POST_AUTH_REDIRECT
-// env var (already set per environment to /sovereign/wizard on
-// contabo, /wizard on Sovereigns): take its directory and append
-// /login. Falls back to /sovereign/login (the contabo default) when
-// the env var is unset, so the local-dev path (no ingress prefix)
-// can override via CATALYST_KC_POST_LOGOUT_PATH.
-//
-// SOVEREIGN shape (#6870, measured on a pair 2026-09-06 and re-measured
-// 2026-11-05): on a Sovereign the three inputs above are all wrong for
-// a BROWSER, and each one alone dead-ends the sign-out:
-//
-//   - CATALYST_KC_ADDR is the IN-CLUSTER admin address
-//     (http://keycloak.keycloak.svc.cluster.local) the catalyst-kc-sa-
-//     credentials host-bridge publishes for server-side calls. The
-//     browser cannot resolve it — the second hop ended on
-//     chrome-error://chromewebdata with the page title
-//     "keycloak.keycloak.svc.cluster.local".
-//   - CATALYST_KC_CLIENT_ID is unset (its Secret is mothership-only), so
-//     the default "catalyst-zero-ui" went on the wire. The sovereign
-//     realm's SPA client is "catalyst-ui" (the UI's oidc.ts CLIENT_ID,
-//     the org-controller's catalystUIClientID, and the realm import);
-//     an unknown client_id makes Keycloak reject the post-logout URI:
-//     `GET …/logout?client_id=catalyst-zero-ui&post_logout_redirect_uri=
-//     https://console.<fqdn>/sovereign/login` → 400 "Invalid
-//     redirect uri" (probed live against auth.<fqdn>).
-//   - CATALYST_POST_AUTH_REDIRECT ships as /sovereign/components on every
-//     Sovereign, so the derived path was /sovereign/login — but the
-//     Sovereign SPA is mounted at the ROOT (urls.ts BASE='/', router
-//     basepath '/'); its login route is /login. /sovereign/login is the
-//     stale-bookmark URL G110 (#2706) had to defend against.
-//
-// So on a Sovereign — identified by SOVEREIGN_FQDN, the same
-// discriminator buildKCBrokerURL uses — the end-session hop targets the
-// PUBLIC issuer https://auth.<fqdn> (the host every login redirect
-// already uses; see keycloakPublicBaseURL), names the realm's SPA client
-// catalyst-ui, and returns to /login on the host the request came in on
-// (the sovereign-admin console OR a per-Org console.<slug>.<pool>, whose
-// catalyst_session cookie this handler just cleared). Keycloak then
-// ends the realm SSO session and 302s back to that login page: probed
-// live, `client_id=catalyst-ui&post_logout_redirect_uri=https://
-// console.<fqdn>/login` → 302 Location: that URL. The
-// explicit CATALYST_KC_PUBLIC_ADDR / CATALYST_KC_CLIENT_ID /
-// CATALYST_KC_POST_LOGOUT_PATH overrides still win on every shape, and
-// the Catalyst-Zero branch is byte-identical to before.
-func buildKeycloakLogoutURL(r *http.Request) string {
-	onSovereign := strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")) != ""
-	kcBase := keycloakPublicBaseURL()
-	if kcBase == "" {
-		return ""
-	}
-	realm := os.Getenv("CATALYST_KC_REALM")
-	if realm == "" {
-		if onSovereign {
-			realm = "sovereign"
-		} else {
-			realm = "openova"
-		}
-	}
-	clientID := os.Getenv("CATALYST_KC_CLIENT_ID")
-	if clientID == "" {
-		if onSovereign {
-			clientID = sovereignConsoleClientID
-		} else {
-			clientID = "catalyst-zero-ui"
-		}
-	}
-	scheme := "https"
-	if r.TLS == nil && r.Header.Get("X-Forwarded-Proto") != "https" {
-		scheme = "http"
-	}
-	// requestHost strips any :port suffix — Keycloak matches the
-	// post_logout_redirect_uri against `https://console.<host>/*` as a
-	// string prefix, so a `:443` authority would not match the wildcard.
-	host := requestHost(r)
-	postLogout := scheme + "://" + host + resolvePostLogoutPath(onSovereign)
-	q := url.Values{}
-	q.Set("client_id", clientID)
-	q.Set("post_logout_redirect_uri", postLogout)
-	return kcBase + "/realms/" + realm + "/protocol/openid-connect/logout?" + q.Encode()
-}
-
-// sovereignConsoleClientID is the sovereign realm's public PKCE client the
-// catalyst-ui SPA authenticates with (bp-keycloak realm import; the UI's
-// oidc.ts CLIENT_ID; the org-controller registers each per-Org console
-// redirect onto this same client, #6509).
-const sovereignConsoleClientID = "catalyst-ui"
-
-// keycloakPublicBaseURL returns the Keycloak origin a BROWSER can reach
-// (no trailing slash), for URLs that are handed to the user agent rather
-// than dialled server-side. Resolution order:
-//
-//  1. CATALYST_KC_PUBLIC_ADDR — explicit operator override.
-//  2. https://auth.<SOVEREIGN_FQDN> — every Sovereign's public issuer host
-//     (bp-keycloak gateway.host; the same host buildKCBrokerURL and the UI's
-//     buildOIDCEndpoints derive).
-//  3. CATALYST_KC_ADDR — Catalyst-Zero, where the configured address has
-//     always been the one the browser is sent to.
-//
-// Returns "" when none is set (CI / contabo bring-up without Keycloak).
-func keycloakPublicBaseURL() string {
-	if explicit := strings.TrimRight(strings.TrimSpace(os.Getenv("CATALYST_KC_PUBLIC_ADDR")), "/"); explicit != "" {
-		return explicit
-	}
-	if sovFQDN := strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")); sovFQDN != "" {
-		return "https://auth." + sovFQDN
-	}
-	return strings.TrimRight(os.Getenv("CATALYST_KC_ADDR"), "/")
-}
-
-// resolvePostLogoutPath picks the correct path to redirect operators
-// back to after KC RP-initiated logout. See buildKeycloakLogoutURL for
-// the contabo-vs-Sovereign rationale. onSovereign short-circuits to the
-// root-mounted SPA's /login (#6870); the CATALYST_POST_AUTH_REDIRECT
-// derivation below is the Catalyst-Zero (/sovereign-prefixed) shape.
-func resolvePostLogoutPath(onSovereign bool) string {
-	// Explicit override wins — useful for local dev or unusual ingress
-	// shapes (an operator running catalyst-ui on a different prefix).
-	if explicit := strings.TrimSpace(os.Getenv("CATALYST_KC_POST_LOGOUT_PATH")); explicit != "" {
-		return explicit
-	}
-	if onSovereign {
-		return "/login"
-	}
-	// Derive from the post-AUTH redirect already configured for this
-	// catalyst-api (the same path prefix applies — wizard and login are
-	// sibling routes inside the SPA).
-	if postAuth := strings.TrimSpace(os.Getenv("CATALYST_POST_AUTH_REDIRECT")); postAuth != "" {
-		// e.g. "/sovereign/wizard" → "/sovereign/login", "/wizard" → "/login"
-		idx := strings.LastIndex(postAuth, "/")
-		if idx > 0 {
-			return postAuth[:idx] + "/login"
-		}
-		// "/wizard" (no parent dir): drop the segment, fall back to /login
-		return "/login"
-	}
-	// Final fallback: the current production shape on contabo. Better
-	// to land on the Catalyst-Zero login screen by default than 404.
-	return "/sovereign/login"
-}
+// SessionIssuer is the claim iss of every session and agent token this API
+// signs.
+func SessionIssuer() string { return pinIssuer() }
 
 // whoamiResponse is the wire shape of GET /api/v1/whoami.
 //
@@ -1642,7 +1493,7 @@ func whoamiInjectTierRoles(ra *whoamiRealmAccess, tier string) {
 // auth_logout_test.go's TestHandleAuthSessionLogout_PostWireShape (qa-loop iter-4
 // auth-session-logout-405 fix; restored 2026-05-10 after a cherry-pick lost it).
 func (h *Handler) HandleAuthSessionLogout(w http.ResponseWriter, r *http.Request) {
-	domain := strings.TrimSpace(os.Getenv("CATALYST_SESSION_COOKIE_DOMAIN"))
+	domain := sessionCookieDomain()
 	secure := strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 	for _, name := range []string{"catalyst_session", "catalyst_refresh"} {
 		var b strings.Builder
@@ -1655,12 +1506,13 @@ func (h *Handler) HandleAuthSessionLogout(w http.ResponseWriter, r *http.Request
 		}
 		w.Header().Add("Set-Cookie", b.String())
 	}
+	expireWideSessionCookies(w, r, secure)
 	// #5940: clear the readable hint on this logout path too. Missing it
 	// here would leave a signed-out visitor bouncing from the storefront to
 	// a console that only asks them to sign in again. Non-HttpOnly (it must
 	// match the attribute the cookie was set with) and Max-Age=-1 as on the
 	// DELETE path.
-	w.Header().Add("Set-Cookie", buildClearSessionHintCookie(domain, secure, "Max-Age=0"))
+	w.Header().Add("Set-Cookie", buildClearSessionHintCookie(sessionHintDomain(r), secure, "Max-Age=0"))
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, `{"ok":true,"loggedOut":true}`+"\n")

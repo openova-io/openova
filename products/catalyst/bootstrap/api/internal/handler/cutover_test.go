@@ -1763,6 +1763,7 @@ func TestHandleCutoverStart_OperatorRetryRerunsGenuinelyFailedJob(t *testing.T) 
 			"step.vcluster-registry-pivot.result":    "failed",
 			"step.vcluster-registry-pivot.startedAt": "2026-06-15T04:58:30Z",
 			"failedStep":                             "vcluster-registry-pivot",
+			"ownerWaitStep":                          "vcluster-registry-pivot",
 		},
 	}
 	// A GENUINE failure (BackoffLimitExceeded) — exactly the hw139 step-10
@@ -1835,6 +1836,11 @@ func TestHandleCutoverStart_OperatorRetryRerunsGenuinelyFailedJob(t *testing.T) 
 	if cm.Data["cutoverComplete"] != "true" {
 		t.Errorf("cutoverComplete = %q, want true (operator /start must re-run a genuinely-failed step)", cm.Data["cutoverComplete"])
 	}
+	// Only the new Job may say that the step waits for the owner: a mark of the
+	// Job before it would excuse a real failure of this one.
+	if cm.Data["ownerWaitStep"] != "" {
+		t.Errorf("ownerWaitStep = %q after a new Job was created, want it empty", cm.Data["ownerWaitStep"])
+	}
 	if cm.Data["step.vcluster-registry-pivot.result"] != "success" {
 		t.Errorf("step.vcluster-registry-pivot.result = %q, want success", cm.Data["step.vcluster-registry-pivot.result"])
 	}
@@ -1849,5 +1855,33 @@ func TestHandleCutoverStart_OperatorRetryRerunsGenuinelyFailedJob(t *testing.T) 
 		t.Errorf("prior BackoffLimitExceeded Job %s still exists; want deleted before operator re-run", priorJobName)
 	} else if !apierrors.IsNotFound(gErr) {
 		t.Errorf("unexpected error checking prior Job deletion: %v", gErr)
+	}
+}
+
+// TestHandleCutoverStatus_SaysWhatTheOwnerHasToDo: the wait, the open request and
+// the time at which the bootstrap key was seen dead reach the console as fields.
+func TestHandleCutoverStatus_SaysWhatTheOwnerHasToDo(t *testing.T) {
+	h, _ := fakeHandlerWithCutover(t, &corev1.ConfigMap{
+		ObjectMeta: metav1.ObjectMeta{Name: cutoverStatusConfigMapName(), Namespace: cutoverTestNS},
+		Data: map[string]string{
+			"cutoverComplete": "false", "failedStep": "parent-release", "ownerWaitStep": "parent-release",
+			"ownerWait":               `{"reason":"bootstrap-key-still-valid","step":"parent-release","provider":"aws","detail":"d","checkedAt":"2026-12-25T08:00:00Z"}`,
+			"ownerKeyRequest":         `{"provider":"aws","fields":["access_key","secret_key"]}`,
+			"ownerBootstrapKeyDeadAt": "2026-12-25T08:30:00Z",
+		},
+	})
+	rec := httptest.NewRecorder()
+	h.HandleCutoverStatus(rec, httptest.NewRequest(http.MethodGet, "/api/v1/sovereign/cutover/status", nil))
+	var got struct {
+		OwnerWait          struct{ Reason, Step, Provider string } `json:"ownerWait"`
+		OwnerKeyRequest    struct{ Fields []string }               `json:"ownerKeyRequest"`
+		BootstrapKeyDeadAt string                                  `json:"bootstrapKeyDeadAt"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.OwnerWait.Reason != "bootstrap-key-still-valid" || got.OwnerWait.Step != "parent-release" || got.OwnerWait.Provider != "aws" ||
+		len(got.OwnerKeyRequest.Fields) != 2 || got.BootstrapKeyDeadAt != "2026-12-25T08:30:00Z" {
+		t.Errorf("status response %s", rec.Body.String())
 	}
 }

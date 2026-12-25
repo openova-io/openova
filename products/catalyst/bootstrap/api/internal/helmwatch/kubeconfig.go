@@ -11,11 +11,12 @@ import (
 	"context"
 	"fmt"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
+
 	"k8s.io/client-go/discovery"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
 // restConfigFromKubeconfig parses the raw kubeconfig YAML and stamps
@@ -39,9 +40,10 @@ func restConfigFromKubeconfig(kubeconfigYAML string) (*rest.Config, error) {
 // RESTConfigFromKubeconfig is the one place of catalyst-api that turns the
 // text of a kubeconfig into a REST configuration, for callers outside this
 // package that need the configuration itself (a stream needs it, a typed
-// client does not).
+// client does not). A document that names a program or a file is refused
+// (package kubeconfigrules).
 func RESTConfigFromKubeconfig(kubeconfigYAML string) (*rest.Config, error) {
-	cfg, err := clientcmd.RESTConfigFromKubeConfig([]byte(kubeconfigYAML))
+	cfg, err := kubeconfigrules.RESTConfig([]byte(kubeconfigYAML))
 	if err != nil {
 		return nil, fmt.Errorf("parse kubeconfig: %w", err)
 	}

@@ -29,6 +29,9 @@ the API server (the Jobs and the CNPG instances).
 Left denied: Keycloak of namespace keycloak, which the keycloak entry of
 bp-plane-isolation names and no line of the tree dials (the sign-on of
 NewAPI uses auth.<sovereignFQDN>).
+In as well: the collector of namespace opentelemetry reads the metrics of each
+database instance on 9187 (its receiver prometheus/cnpg), on which the alerts
+of a database that does not archive stand.
 */ -}}
 {{- define "allow.newapi.rules" }}
 ingress:
@@ -38,6 +41,8 @@ ingress:
     toPorts: [{ports: [{port: "3000", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}]
+    toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
   - fromEntities: [host]
     toPorts: [{ports: [{port: "3000", protocol: TCP}, {port: "8000", protocol: TCP}]}]
 egress:

@@ -64,8 +64,8 @@ spec:
     # referencing the OLD asset hashes and renders the ARCHAIC dashboard
     # even after a fresh image rolls (the omantel.biz #4118 symptom: the
     # served bundle WAS the new #745 build, byte-identical to source, yet the
-    # founder's browser served a stale cached index.html — the daemon sets
-    # no Cache-Control, so browsers heuristic-cache the HTML). Stamp
+    # founder's browser served a stale cached index.html — images
+    # before 0.9.17 set no Cache-Control, so browsers heuristic-cache the HTML). Stamp
     # `Cache-Control: no-cache` on the HTML document so the browser always
     # revalidates the entry point and picks up new asset hashes immediately,
     # while the hashed assets stay long-lived. EXACT matches only — asset and

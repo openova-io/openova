@@ -242,14 +242,14 @@ func packSecretVars(pack string) (map[string]string, error) {
 	out := map[string]string{}
 	for _, doc := range secretDocs(string(tf)) {
 		for _, l := range strings.Split(doc, "\n") {
-			m := secretLine.FindStringSubmatch(l)
-			if m == nil {
+			key, variable, ok := secretKey(l)
+			if !ok {
 				continue
 			}
-			if key, ok := out[m[2]]; ok && key != m[1] {
-				return nil, fmt.Errorf("main.tf writes the variable %s to the keys %s and %s of cloud-credentials", m[2], key, m[1])
+			if other, ok := out[variable]; ok && other != key {
+				return nil, fmt.Errorf("main.tf writes the variable %s to the keys %s and %s of cloud-credentials", variable, other, key)
 			}
-			out[m[2]] = m[1]
+			out[variable] = key
 		}
 	}
 	return out, nil

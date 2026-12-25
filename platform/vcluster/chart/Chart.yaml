@@ -1,0 +1,44 @@
+apiVersion: v2
+# The chart carries the upstream chart's name, not the Blueprint's (bp-vcluster).
+# Helm records the chart name with every release, and helm-controller takes a
+# changed one for another release: it uninstalls the old release first, which
+# would take the virtual cluster of every existing Organization and its volumes
+# with it. So the name must never change.
+name: vcluster
+# The version is this chart's own and never one the upstream chart has or will
+# have. The source controller knows a stored chart by name and version alone:
+# under the upstream's version it would keep the upstream archive after
+# vcluster-system/loft moves, and that archive refuses this chart's values.
+# The rule: the upstream's minor line, and as patch the upstream's patch times
+# 100 plus this chart's own revision, from 1 (upstream 0.33.4: 0.33.401, then
+# 0.33.402). The Organization controller names this version
+# (CATALYST_VCLUSTER_CHART_VERSION, products/catalyst/chart/values.yaml
+# `vclusterChartVersion`), and tests/version-lockstep.sh holds the rule and the
+# places together.
+version: 0.33.401
+appVersion: "0.33.4"
+description: |
+  Catalyst umbrella chart for the upstream loft-sh/vcluster chart: the virtual
+  cluster of one Organization.
+
+  The Organization controller renders one HelmRelease of this chart per
+  Organization, through the HelmRepository vcluster-system/loft
+  (bp-vcluster-helmrepo). As a Blueprint chart it is on the bill of every
+  platform release, so a Sovereign's own registry holds it after the
+  sovereignty cutover, and it carries the same signature as every other chart.
+type: application
+keywords: [catalyst, blueprint, vcluster, organization]
+maintainers:
+  - name: OpenOva Catalyst
+    email: catalyst@openova.io
+# The virtual cluster starts this image by itself; the chart holds its name only
+# inside an encoded configuration, where a release's bill cannot read it.
+annotations:
+  artifacthub.io/images: |
+    - name: coredns
+      image: docker.io/coredns/coredns:1.11.3
+
+dependencies:
+  - name: vcluster
+    version: "0.33.4"
+    repository: "https://charts.loft.sh"

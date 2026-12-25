@@ -612,11 +612,7 @@ func applicationUpdatePatch(patched *unstructured.Unstructured, body application
 		_ = unstructured.SetNestedField(patched.Object, body.BlueprintRef.Version, "spec", "blueprintRef", "version")
 	}
 	if body.Parameters != nil {
-		paramsCopy := make(map[string]interface{}, len(body.Parameters))
-		for k, v := range body.Parameters {
-			paramsCopy[k] = v
-		}
-		_ = unstructured.SetNestedMap(patched.Object, paramsCopy, "spec", "parameters")
+		_ = unstructured.SetNestedMap(patched.Object, instances.KeepServerName(patched, body.Parameters), "spec", "parameters")
 	}
 	if body.Placement != nil {
 		// One vocabulary (#3375 DoD-1) + one dual-form producer (#6136): the
@@ -1038,7 +1034,7 @@ func (h *Handler) handleApplicationChangePreview(w http.ResponseWriter, r *http.
 		target.Placement = *body.Placement
 	}
 	if body.Parameters != nil {
-		target.Parameters = body.Parameters
+		target.Parameters = instances.KeepServerName(cur, body.Parameters)
 	}
 
 	// Default placement.mode to the canonical "singleton" (#3375 DoD-1)
