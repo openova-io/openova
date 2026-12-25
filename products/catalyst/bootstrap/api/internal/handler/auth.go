@@ -316,9 +316,7 @@ func requestHost(r *http.Request) string {
 // "" leaves the attribute out, so the browser keeps the cookie for the exact
 // console host that signed the person in (RFC 6265 section 5.3). Every reader
 // of the session is served on that host: the console's own /api/, and the
-// sign-in bridge's /oidc/auth (see oidcprovider.Provider.Auth). Never derive a
-// parent domain here: Applications are served below it, and a workload gets
-// only the credentials it needs.
+// sign-in bridge's /oidc/auth. Never derive a parent domain here.
 func sessionCookieDomain() string {
 	return strings.TrimSpace(os.Getenv("CATALYST_SESSION_COOKIE_DOMAIN"))
 }
@@ -351,10 +349,8 @@ func expireWideSessionCookies(w http.ResponseWriter, r *http.Request, secure boo
 //  2. Request host under the Sovereign FQDN: ".<SOVEREIGN_FQDN>".
 //  3. Pool-domain Org host (console.<org>.<pool-zone> on a Sovereign whose
 //     FQDN is a DIFFERENT registrable domain): strip the leading service
-//     label and scope to ".<org>.<pool-zone>", never to the pool zone that
-//     sibling Orgs share.
-//  4. No SOVEREIGN_FQDN and an unrecognised host (CI, local dev): "", a
-//     host-only cookie.
+//     label and scope to ".<org>.<pool-zone>", never to the pool zone.
+//  4. No SOVEREIGN_FQDN and an unrecognised host (CI, local dev): "".
 func sessionHintDomain(r *http.Request) string {
 	if v := strings.TrimSpace(os.Getenv("CATALYST_SESSION_COOKIE_DOMAIN")); v != "" {
 		return v
