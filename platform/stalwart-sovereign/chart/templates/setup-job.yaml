@@ -55,8 +55,10 @@ Every step can run again with the same result:
      Service and port of the IMAP listener with implicit TLS.
   7. Write the DKIM public key into the dns-records ConfigMap. Best effort:
      it never fails the run.
+  8. With notifyDomain.domain, the sending identity of the notification
+     service; templates/notify-identity.yaml holds the step and its words.
 
-A failure in steps 1 to 6 exits 1; the Job is retried until it succeeds or
+A failure in steps 1 to 6, or in step 8, exits 1; the Job is retried until it succeeds or
 its deadline passes. No password is ever printed: credentials are read from
 env or the API, or made here, and written to files under /tmp that only this
 container reads.
@@ -90,6 +92,9 @@ spec:
     runAsGroup: 2000
     seccompProfile:
       type: RuntimeDefault
+  {{- with include "bp-stalwart-sovereign.notifyVolumes" . | trim }}
+  {{- . | nindent 2 }}
+  {{- end }}
   containers:
     - name: setup
       image: {{ include "bp-stalwart-sovereign.setupJobImage" . | quote }}
@@ -144,6 +149,12 @@ spec:
           value: {{ .Values.service.mail.ports.imaps | quote }}
         {{- include "bp-stalwart-sovereign.adminPasswordEnv" . | nindent 8 }}
         {{- include "bp-stalwart-sovereign.submissionPasswordEnv" . | nindent 8 }}
+        {{- with include "bp-stalwart-sovereign.notifyEnv" . | trim }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      {{- with include "bp-stalwart-sovereign.notifyMounts" . | trim }}
+      {{- . | nindent 6 }}
+      {{- end }}
       command:
         - /bin/sh
         - -ec
@@ -392,6 +403,9 @@ spec:
           else
             log "DKIM public key not available yet (continuing)"
           fi
+          {{- with include "bp-stalwart-sovereign.notifyStep" . | trim }}
+{{ print "\n" (. | indent 10) }}
+          {{- end }}
 
           log "done"
 {{- end -}}

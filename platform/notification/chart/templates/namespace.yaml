@@ -1,0 +1,17 @@
+{{- /*
+The service's own namespace. Flux keeps the release record in the
+HelmRelease's namespace, so the chart may create the namespace it installs
+into. The service meets the restricted Pod Security Standard, which is audited
+and warned for every Pod.
+*/ -}}
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: {{ .Release.Namespace }}
+  annotations:
+    helm.sh/resource-policy: keep
+  labels:
+    catalyst.openova.io/blueprint: bp-notification
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/audit: restricted
+    pod-security.kubernetes.io/warn: restricted

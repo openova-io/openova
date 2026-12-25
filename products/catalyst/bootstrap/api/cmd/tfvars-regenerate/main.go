@@ -297,6 +297,11 @@ func fill(req *provisioner.Request, k kept) {
 	if req.MailRelay == nil && variable("MAIL_MODE") == "relay" {
 		req.MailRelay = &provisioner.MailRelay{Host: variable("MAIL_RELAY_HOST"), Port: variable("MAIL_RELAY_PORT"), From: variable("MAIL_FROM")}
 	}
+	// The mode the document already says stays: a Sovereign with its own mail
+	// server is not moved to the parent's notification service here (ADR-0044).
+	if mode := variable("MAIL_MODE"); req.MailMode == "" && req.MailRelay == nil && (mode == "local" || mode == provisioner.MailModeParent) {
+		req.MailMode = mode
+	}
 }
 
 // credential is one credential of a request: the string field with index

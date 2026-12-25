@@ -1,0 +1,182 @@
+package handler
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifycallers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+)
+
+// withNotifySeams reads one key per kubeconfig file, named after the file, and
+// makes the pauses short.
+func withNotifySeams(t *testing.T, read func(path string) ([]byte, error)) {
+	t.Helper()
+	prevKeys, prevDelay := notifyJWKS, notifycallers.RetryDelay
+	notifycallers.RetryDelay = func(int) time.Duration { return time.Millisecond }
+	notifyJWKS = func(_ context.Context, _ *Handler, path string) ([]byte, error) {
+		if read != nil {
+			return read(path)
+		}
+		return keyDocument(path), nil
+	}
+	t.Cleanup(func() {
+		waitForRegistrations(t)
+		notifyJWKS, notifycallers.RetryDelay = prevKeys, prevDelay
+	})
+}
+
+func keyDocument(path string) []byte {
+	return []byte(fmt.Sprintf(`{"keys":[{"kid":%q}]}`, filepath.Base(path)))
+}
+
+func waitForNotify(t *testing.T, what string, done func() bool) {
+	t.Helper()
+	for deadline := time.Now().Add(20 * time.Second); !done(); time.Sleep(2 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatalf("not reached: %s", what)
+		}
+	}
+}
+
+func waitForRegistrations(t *testing.T) {
+	t.Helper()
+	waitForNotify(t, "the registration loops end", notifycallers.Idle)
+}
+
+// registered gives "cluster=kid" of each key in the newest registration.
+func registered(t *testing.T, r noticeRequest) string {
+	t.Helper()
+	var reg notifycallers.Registration
+	if err := json.Unmarshal(r.body, &reg); err != nil {
+		t.Fatal(err)
+	}
+	var out []string
+	for _, key := range reg.Keys {
+		var jwk struct {
+			Kid string `json:"kid"`
+		}
+		if err := json.Unmarshal(key.JWK, &jwk); err != nil {
+			t.Fatal(err)
+		}
+		out = append(out, key.Cluster+"="+jwk.Kid)
+	}
+	return strings.Join(out, " ")
+}
+
+func putKubeconfigOK(t *testing.T, h *Handler, id, bearer, region string) {
+	t.Helper()
+	r := putReq(t, id, bearer, []byte(validKubeconfigYAML))
+	if region != "" {
+		r.URL.RawQuery = "region=" + region
+	}
+	w := httptest.NewRecorder()
+	h.PutKubeconfig(w, r)
+	if w.Code != http.StatusNoContent {
+		t.Fatalf("PUT of region %q: %d %s", region, w.Code, w.Body.String())
+	}
+}
+
+func TestKubeconfigPutRegistersEachRegion(t *testing.T) {
+	hold := make(chan struct{})
+	stub := startNoticeStub(t, func(n int, w http.ResponseWriter, _ *http.Request) {
+		if n == 1 {
+			<-hold
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+	})
+	h, _, id, bearer := makePutFixture(t, "phase1-watching")
+	withNotifySeams(t, nil)
+
+	// The service holds the first call; both PUTs are answered all the same,
+	// and the call that then fails is repeated.
+	putKubeconfigOK(t, h, id, bearer, "")
+	waitForNotify(t, "the first registration", func() bool { return len(stub.requests()) == 1 })
+	putKubeconfigOK(t, h, id, bearer, "region-b-1")
+	close(hold)
+	waitForRegistrations(t)
+
+	seen := stub.requests()
+	if len(seen) < 2 {
+		t.Fatalf("%d registrations, want a repeat", len(seen))
+	}
+	for _, r := range seen {
+		if r.method != http.MethodPut || r.path != "/v1/callers/"+id {
+			t.Errorf("called %s %s", r.method, r.path)
+		}
+	}
+	if got, want := registered(t, seen[0]), "primary="+id+".yaml"; got != want {
+		t.Errorf("first registration %q, want %q", got, want)
+	}
+	if got, want := registered(t, seen[len(seen)-1]), "primary="+id+".yaml region-b-1="+id+"-region-b-1.yaml"; got != want {
+		t.Errorf("last registration %q, want %q", got, want)
+	}
+}
+
+// TestRegistrationNeedsEveryRegion: a set without a region would lock that
+// region out, so nothing is put until every region answered.
+func TestRegistrationNeedsEveryRegion(t *testing.T) {
+	stub := startNoticeStub(t, noticeAnswer(http.StatusNoContent, ""))
+	h, _, id, bearer := makePutFixture(t, "phase1-watching")
+	tries := make(chan struct{}, 1000)
+	withNotifySeams(t, func(path string) ([]byte, error) {
+		if strings.HasSuffix(path, "-region-b-1.yaml") {
+			tries <- struct{}{}
+			if len(tries) < 3 {
+				return nil, errors.New("not up yet")
+			}
+		}
+		return keyDocument(path), nil
+	})
+	putKubeconfigOK(t, h, id, bearer, "")
+	waitForRegistrations(t)
+	putKubeconfigOK(t, h, id, bearer, "region-b-1")
+	waitForRegistrations(t)
+	if n := len(stub.requests()); n != 2 {
+		t.Errorf("%d registrations, want one for each complete set", n)
+	}
+}
+
+// TestRegistrationSurvivesARestart: an API that starts again finds the
+// kubeconfigs on its disk and puts the whole set.
+func TestRegistrationSurvivesARestart(t *testing.T) {
+	stub := startNoticeStub(t, noticeAnswer(http.StatusNoContent, ""))
+	withNotifySeams(t, nil)
+	dir := t.TempDir()
+	h := &Handler{log: silentLogger(), kubeconfigsDir: dir}
+	for _, name := range []string{"d1.yaml", "d1-region-b-1.yaml", "d3.yaml"} {
+		if err := os.WriteFile(filepath.Join(dir, name), []byte(validKubeconfigYAML), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for id, status := range map[string]string{"d1": "ready", "d2": "ready", "d3": "wiped"} {
+		h.deployments.Store(id, &Deployment{ID: id, Status: status, Request: provisioner.Request{SovereignFQDN: id + ".example.org"}})
+	}
+	StartNotificationCallers(h)
+	waitForRegistrations(t)
+	seen := stub.requests()
+	if len(seen) != 1 || seen[0].path != "/v1/callers/d1" || registered(t, seen[0]) != "primary=d1.yaml region-b-1=d1-region-b-1.yaml" {
+		t.Errorf("registrations after the start: %d", len(seen))
+	}
+}
+
+func TestKubeconfigPutWithoutAService(t *testing.T) {
+	t.Setenv(notifycallers.EnvURL, "")
+	h, _, id, bearer := makePutFixture(t, "phase1-watching")
+	withNotifySeams(t, func(string) ([]byte, error) {
+		t.Error("a Sovereign without a notification service read the keys of a child")
+		return nil, errors.New("unexpected")
+	})
+	putKubeconfigOK(t, h, id, bearer, "")
+}

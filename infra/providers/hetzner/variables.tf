@@ -193,6 +193,8 @@ variable "qa_fixtures_enabled" {
 # less ORIGIN_PARENT_MODEL_URL and ORIGIN_PARENT_MODEL_UPSTREAM: those two are
 # optional here, and an absent key keeps the back end upstream of the model
 # gateway off (kit slot 81 reads them with an empty and a false default).
+# ORIGIN_PARENT_NOTIFY_URL is optional too: absent, the parent offers no
+# notification service.
 # HANDOVER_AUTO replaces the former input fire_cutover_on_handover.
 # A further key is a kit key of the create request (kitKeys, SOV-761); the
 # API admits only the keys of docs/contracts/c5-kit-keys-settable.txt.

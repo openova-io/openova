@@ -1743,8 +1743,8 @@ func (h *Handler) CreateDeployment(w http.ResponseWriter, r *http.Request) {
 		dep.pdmSubdomain = reservation.Subdomain
 	}
 
-	dep.Request.ZoneDelegation = decided.ZoneDelegation // SOV-310: decided once, kept by every retry
-	dep.Request.OrgNames = decided.OrgNames             // SOV-330: decided once with the zone (a central one with its served set), kept by every retry
+	dep.Request.ZoneDelegation = decided.ZoneDelegation                             // SOV-310: decided once, kept by every retry
+	dep.Request.OrgNames, dep.Request.MailMode = decided.OrgNames, decided.MailMode // SOV-330, ADR-0044: decided once with the zone (a central one with its served set), kept by every retry
 	h.deployments.Store(id, dep)
 
 	// Persist the freshly-created deployment row before kicking off

@@ -12,9 +12,11 @@ import (
 func tree(t *testing.T, inputs string) string {
 	root := t.TempDir()
 	for p, s := range map[string]string{
-		"platform/a/chart/Chart.yaml": "name: bp-a\n",
-		"platform/b/chart/Chart.yaml": "name: bp-b\n",
-		inputsFile:                    inputs,
+		"platform/a/chart/Chart.yaml":                               "name: bp-a\n",
+		"platform/b/chart/Chart.yaml":                               "name: bp-b\n",
+		"platform/network-policies/chart/templates/allow/plat.yaml": "",
+		"clusters/_template/bootstrap-kit/10-b.yaml":                "spec:\n  chart:\n    spec:\n      chart: bp-b\n",
+		inputsFile: inputs,
 	} {
 		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o750); err != nil {
 			t.Fatal(err)
@@ -56,6 +58,15 @@ func TestEveryRuleCanFail(t *testing.T) {
 			`entry "platform/a/chart" has a release that is not a non-empty string`},
 		{"a release that is not a string", `{"platform/a/chart": {"set": ["x=1"], "release": ["r"]}}`, 1,
 			`entry "platform/a/chart" has a release that is not a non-empty string`},
+		{"a platform chart before its slot", `{"platform/a/chart": {"namespace": "plat", "why": "a reason"}}`, 0, "1 entr(ies) of " + inputsFile},
+		{"an empty namespace", `{"platform/a/chart": {"namespace": ""}}`, 1,
+			`entry "platform/a/chart" has a namespace that is not a non-empty string`},
+		{"a namespace the platform does not know", `{"platform/a/chart": {"namespace": "acme"}}`, 1,
+			`declares the namespace "acme", which is no namespace of the platform`},
+		{"a namespace that leaves the folder", `{"platform/a/chart": {"namespace": "../allow/plat"}}`, 1,
+			`which is no namespace of the platform`},
+		{"a namespace beside the kit slot", `{"platform/b/chart": {"namespace": "plat"}}`, 1,
+			`10-b.yaml holds the slot of bp-b: remove the field`},
 		{"a duplicate key", `{"platform/a/chart": {"set": ["x=1"]}, "platform/a/chart": {"set": ["y=1"]}}`, 1,
 			`entry "platform/a/chart" is written twice`},
 		{"a duplicate field", `{"platform/a/chart": {"set": ["x=1"], "set": []}}`, 1,

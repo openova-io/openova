@@ -3174,6 +3174,59 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-notification
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  card:
+    title: Notification
+    summary: Sends the platform's own mails, such as the console's sign-in code, itself or through the parent Sovereign.
+    description: One service per Sovereign takes every notice of the platform, keeps it sealed until it is sent and records what became of it. It hands the mail to the Sovereign's own mail server or, on a cloud that closes the mail port, to the notification service of the parent Sovereign over HTTPS.
+    license: Apache-2.0
+    tags: [notification, mail, sign-in]
+  visibility: unlisted
+  class: platform-component
+  lifecycle: experimental
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: bp-notification
+    databaseClusters:
+      fullname:
+        name: notification
+      suffixes: [-pg]
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-notification
+    version: 0.1.0
+  depends:
+  - blueprint: bp-postgres
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ""
+          clusters: [A]
+          roles:
+            A: singleton
+  multiInstance:
+    enabled: false
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-object-bucket
   labels:
     catalyst.openova.io/managed-by: catalog-seed

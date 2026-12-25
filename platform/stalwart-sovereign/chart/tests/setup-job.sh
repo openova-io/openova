@@ -491,6 +491,11 @@ check() { # <chart dir>; prints one line per failed rule
   fi
   rm -f "$cip"
 
+  # R23: without a notify domain the Job's pod is the one of before: no volume, no OpenBao.
+  if grep -q -e '^ *volumes:$' -e '^ *volumeMounts:$' -e NOTIFY_ -e openbao <<<"$spec"; then
+    echo "FAIL R23: the Job has a volume or a notify step without notifyDomain.domain"; fail=1
+  fi
+
   behaviour "$out" || fail=1
 
   rm -f "$out"
@@ -540,6 +545,7 @@ PY
   mutate R19 setup-job-rbac.yaml '{{- if dig "enabled" true $pin }}' '{{- if true }}'
   mutate R20 service-mail.yaml $'  externalTrafficPolicy: {{ .Values.service.mail.externalTrafficPolicy }}\n  {{- end }}\n' $'  {{- end }}\n  externalTrafficPolicy: {{ .Values.service.mail.externalTrafficPolicy }}\n'
   mutate R21 setup-job.yaml '        - name: MIRROR_NAME' '        - name: MIRROR_SECRET_NAME'
+  mutate R23 notify-identity.yaml '$n.domain | default ""' '$n.domain | default "notify.example.org"'
   return "$rc"
 }
 

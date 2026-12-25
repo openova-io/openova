@@ -167,7 +167,7 @@ grep -rlE --include='*.yaml' '^kind: HelmRelease' "$KIT" | xargs yq e "select(.k
 [ -s "$TMP/hrs.tsv" ] || { echo "FAIL: K7 no HelmRelease under $KIT"; exit 1; }
 # The binder values of each chart of the kit that calls openova.dbBinder: the
 # shape its HelmReleases or region files give it (regions, peers, static roles).
-BINDER_VALUES='{"bp-chargeback": {"cnpg": {"enabled": true}}, "bp-ops-records": {},
+BINDER_VALUES='{"bp-chargeback": {"cnpg": {"enabled": true}}, "bp-ops-records": {}, "bp-notification": {},
  "bp-cnpg-pair": {"cnpgPair": {"enabled": true, "image": {"tag": "16.3-23"}, "primary": {"region": "hw-a-rtz-prod"}, "replica": {"region": "hw-b-rtz-prod"}, "clusterMesh": {"enabled": true},
    "databaseCredentials": {"static": [{"serviceAccount": "app", "database": "app", "role": "app_user", "setRole": "app"}], "dynamic": [{"serviceAccount": "reports", "database": "app", "mode": "ro"}]}},
    "openova": {"topology": {"mode": "active-hot-standby", "self": "hw-a-rtz-prod", "primary": "hw-a-rtz-prod", "peers": ["hw-b-rtz-prod"]}}},

@@ -98,6 +98,7 @@ locals {
     RELEASE_SYNC_SCHEDULE              = "0 3 * * *"
     ORIGIN_PARENT_FQDN                 = "parent.example.test"
     ORIGIN_PARENT_API_URL              = "https://console.parent.example.test/sovereign"
+    ORIGIN_PARENT_NOTIFY_URL           = "https://notification.parent.example.test"
     DNS_MODE                           = "delegated"
     DNS_UPSTREAM_API_URL               = ""
     MAIL_MODE                          = "local"

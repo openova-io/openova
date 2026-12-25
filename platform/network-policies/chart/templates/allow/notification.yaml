@@ -1,0 +1,40 @@
+{{- /*
+notification: bp-notification (kit slot 13g), in the primary region only.
+
+In: the console API of either region on 8080 (a global Service carries the call
+of the other region); the shared Gateway, for the public route of a parent
+Sovereign; the kubelet's probes; the CNPG operator on the instance manager's
+port 8000.
+
+Out: OpenBao for the birth and binder Jobs; NATS (its events); Valkey (its quota
+counters); the mail server of namespace platform on the submission port; the
+API server (TokenReview, the CNPG instance manager, the Jobs). A Sovereign that
+hands its mail to a parent calls one HTTPS address outside the cluster: the
+chart's own policy opens that, by name, and only in that mode.
+
+Written from the charts, not yet from a measured flow report: the 24-hour audit
+run is its proof (platform/network-policies/audit/README.md).
+*/ -}}
+{{- define "allow.notification.rules" }}
+ingress:
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - fromEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
+    toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEntities: [host]
+    toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+egress:
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao}}]
+    toPorts: [{ports: [{port: "8200", protocol: TCP}, {port: "8202", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: nats-system}}]
+    toPorts: [{ports: [{port: "4222", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: valkey}}]
+    toPorts: [{ports: [{port: "6379", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: platform}}]
+    toPorts: [{ports: [{port: "587", protocol: TCP}]}]
+  - toEntities: [kube-apiserver]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
+{{- end }}
+{{- include "network-policies.allow" . }}

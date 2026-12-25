@@ -1,0 +1,150 @@
+{{- /*
+Function test (docs/RUNBOOKS.md 4.5): the service answers 200 on /readyz, so
+its database takes and gives notices. In the mode "parent" it also waits until
+the answer says that the way to the parent is open: a child whose parent does
+not know it would answer 502 to every sign-in. It sends no notice, so no
+person gets a mail from a test.
+*/ -}}
+{{- with .Values.functionTest }}
+{{- $ft := . }}
+{{- with $ }}
+{{- $bound := int ($ft.timeoutSeconds | default 300) }}
+{{- $wait := sub $bound 60 }}
+{{- $test := printf "%s-function-test" .Release.Name }}
+{{- $labels := printf "app.kubernetes.io/name: notification-function-test\napp.kubernetes.io/instance: %s" .Release.Name }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $test }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+    {{- include "notification.metaLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- $labels | nindent 6 }}
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            {{- include "notification.selectorLabels" . | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+---
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ $test }}-service
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+    {{- include "notification.metaLabels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "notification.selectorLabels" . | nindent 6 }}
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            {{- $labels | nindent 12 }}
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: {{ $test }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- $labels | nindent 4 }}
+    {{- include "notification.metaLabels" . | nindent 4 }}
+    catalyst.openova.io/function-test: "true"
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  restartPolicy: Never
+  activeDeadlineSeconds: {{ $bound }}
+  automountServiceAccountToken: false
+  enableServiceLinks: false
+  containers:
+    - name: function-test
+      image: {{ include "notification.proxiedImage" (dict "path" (required "functionTest.image is required" $ft.image) "root" .) | quote }}
+      imagePullPolicy: IfNotPresent
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          cpu: 100m
+          memory: 128Mi
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+        seccompProfile:
+          type: RuntimeDefault
+      env:
+        - name: HOME
+          value: /tmp
+        - name: READY_URL
+          value: {{ printf "http://%s.%s.svc.cluster.local:%d/readyz" (include "notification.fullname" .) .Release.Namespace (int .Values.service.port) | quote }}
+      volumeMounts:
+        - name: tmp
+          mountPath: /tmp
+      command: ["/bin/bash", "-c"]
+      args:
+        - |
+          set -u
+          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+          step="the start"
+          trap 'fail "the bound of {{ $bound }} seconds ended during ${step}"' TERM
+          # ready [<text>]: asks until the service answers 200 and, if given, the answer holds the text.
+          ready() {
+            local want="${1:-}" code=""
+            step="the wait for ${READY_URL}"
+            while [ "${SECONDS}" -lt {{ $wait }} ]; do
+              code="$(curl -sS --max-time 10 -o /tmp/answer -w '%{http_code}' "${READY_URL}" 2>/tmp/error)" && [ "${code}" = "200" ] && grep -qF -- "${want}" /tmp/answer && return 0
+              sleep 5
+            done
+            fail "${READY_URL} did not answer 200${want:+ with ${want}} within {{ $wait }} seconds (last: ${code:-none} $(cat /tmp/error /tmp/answer 2>/dev/null | tr '\n' ' ' | head -c 200))"
+          }
+          {{- if eq (include "notification.mode" .) "parent" }}
+          ready '"path":"open"'
+          echo "FUNCTION-TEST pass {{ .Chart.Name }} the service is ready and its way to the parent is open"
+          {{- else }}
+          ready
+          echo "FUNCTION-TEST pass {{ .Chart.Name }} the service is ready"
+          {{- end }}
+  volumes:
+    - name: tmp
+      emptyDir:
+        sizeLimit: 16Mi
+{{- end }}
+{{- end }}

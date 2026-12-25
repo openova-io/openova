@@ -35,7 +35,6 @@ import (
 	"io"
 	"math/big"
 	"net/http"
-	"net/smtp"
 	"net/textproto"
 	"net/url"
 	"os"
@@ -649,6 +648,14 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 		// the relay is broken for real customer addresses. The previous
 		// opaque 502 swallowed this distinction and made every relay
 		// transient look identical to a bad recipient.
+		if errors.Is(err, signinmail.ErrRecipient) {
+			h.log.Error("pin/issue: the notification service refused the recipient", "requestID", requestID)
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"error":  "email-rejected",
+				"detail": "mail server rejected this recipient",
+			})
+			return
+		}
 		var smtpErr *textproto.Error
 		if errors.As(err, &smtpErr) {
 			h.log.Error("pin/issue: SMTP rejected",
@@ -710,165 +717,7 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 // sendPinEmail is a package-level var so tests can swap in a stub
 // without requiring an SMTP relay. The default implementation sends
 // where signinmail.Resolve says.
-var sendPinEmail = sendPinEmailDefault
-
-// pinEmailMessage assembles the full RFC 5322 message (headers + RFC
-// 2046 multipart/alternative body) for a sign-in-code mail. Factored
-// out of sendPinEmailDefault so tests can assert on the wire format
-// without an SMTP dial.
-func pinEmailMessage(from, to, subject, plain, html, boundary string) string {
-	headers := strings.Join([]string{
-		// RFC 5322 §3.6.1: Date is a REQUIRED originator field; Stalwart
-		// relays as-is, so its absence breaks client sorting/threading
-		// and feeds spam scoring (#5104 facet C).
-		"Date: " + time.Now().Format(time.RFC1123Z),
-		"From: OpenOva Platform <" + from + ">",
-		"To: " + to,
-		"Subject: " + subject,
-		"MIME-Version: 1.0",
-		"Content-Type: multipart/alternative; boundary=\"" + boundary + "\"",
-	}, "\r\n")
-	body := strings.Join([]string{
-		"",
-		"--" + boundary,
-		"Content-Type: text/plain; charset=utf-8",
-		"Content-Transfer-Encoding: 7bit",
-		"",
-		plain,
-		"--" + boundary,
-		"Content-Type: text/html; charset=utf-8",
-		"Content-Transfer-Encoding: 7bit",
-		"",
-		html,
-		"--" + boundary + "--",
-		"",
-	}, "\r\n")
-	return headers + "\r\n" + body
-}
-
-// sendPinEmailDefault sends a multipart MIME email (text + HTML) with
-// the 6-digit code rendered as a polished one-time-code card. iCloud /
-// Stripe parity — large monospaced digit groups, brand mark, expiration
-// notice. The plaintext alternative covers email clients that block HTML.
-//
-// Per founder rule on #688: NO magic-link URL (no token, no auto-login
-// query string). The login URL is shown only as informational text so
-// the operator pastes the code into the on-screen 6-box input.
-func sendPinEmailDefault(to, pin string) error {
-	if len(pin) != 6 {
-		return errors.New("sendPinEmail: pin must be 6 digits")
-	}
-	// The Sovereign's own mail server, read live (package signinmail).
-	mail := signinmail.Resolve(context.Background())
-	if mail.Refused != nil {
-		return fmt.Errorf("sendPinEmail: refused: %w", mail.Refused)
-	}
-	from := mail.From
-
-	subject := fmt.Sprintf("Your OpenOva sign-in code: %s", pin)
-	loginURL := pinEmailLoginURL()
-	plain := pinEmailPlainText(pin, loginURL)
-	html := pinEmailHTML(pin, loginURL)
-
-	// RFC 2046 multipart/alternative — clients render HTML when they
-	// support it, fall back to plain otherwise. Boundary is a UUID so it
-	// can never collide with body content.
-	boundary := strings.ReplaceAll(uuid.NewString(), "-", "")
-	msg := pinEmailMessage(from, to, subject, plain, html, boundary)
-
-	var authMethod smtp.Auth
-	if mail.User != "" && mail.Pass != "" {
-		authMethod = smtp.PlainAuth("", mail.User, mail.Pass, mail.Host)
-	}
-
-	return smtp.SendMail(mail.Addr(), authMethod, from, []string{to}, []byte(msg))
-}
-
-// pinEmailLoginURL returns the console login URL the PIN email body
-// should direct the operator to, on the console origin of
-// handoverjwt.OwnIssuer(): chroot mode (SOVEREIGN_FQDN set) sends tenant users
-// to THEIR Sovereign, `https://console.<fqdn>/login`, where the PIN unlocks the
-// workspace they signed up for; mothership mode (SOVEREIGN_FQDN unset) keeps
-// `/sovereign/login`, operator sign-in on Catalyst-Zero.
-//
-// TBD-A68 (#1994, 2026-05-19): pre-fix the URL was hardcoded to
-// the mothership's `/sovereign/login` regardless of which deployment
-// mode the catalyst-api ran in, which sent every Sovereign tenant
-// straight back to the mothership login form and made PIN sign-in a
-// dead end on franchised Sovereigns.
-func pinEmailLoginURL() string {
-	if strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")) != "" {
-		return handoverjwt.OwnIssuer() + "/login"
-	}
-	return handoverjwt.OwnIssuer() + "/sovereign/login"
-}
-
-// pinEmailPlainText is the text/plain alternative — terse, copy-friendly,
-// single-shot copy of the 6-digit code.
-func pinEmailPlainText(pin, loginURL string) string {
-	return "Your OpenOva sign-in code is:\r\n\r\n" +
-		"  " + pin + "\r\n\r\n" +
-		"Enter it at " + loginURL + "\r\n" +
-		"This code expires in 10 minutes.\r\n\r\n" +
-		"If you didn't request this, you can ignore this email."
-}
-
-// pinEmailHTML renders the polished verification-code email. Inline
-// styles only — no <style> blocks, no external assets — Gmail and
-// Outlook web both strip <head>/<style>. Width pinned at 480px so the
-// card looks correct in narrow webmail panes and on phones.
-//
-// Visual pattern (Apple iCloud / Stripe):
-//   - White card on neutral background
-//   - Brand mark + "OpenOva" wordmark at the top
-//   - Headline "Your sign-in code"
-//   - Big monospaced 6-digit code in a tinted box (one-tap copy on iOS)
-//   - Expiration line + ignore-if-not-you safety line below
-//   - Footer credit line
-func pinEmailHTML(pin, loginURL string) string {
-	const (
-		bg      = "#f5f6f8"
-		card    = "#ffffff"
-		border  = "#e3e6eb"
-		textPri = "#0b0d12"
-		textSec = "#5f6470"
-		brand   = "#3357ff"
-		codeBg  = "#f0f3ff"
-		codeFg  = "#0b0d12"
-	)
-	// Display host = the URL stripped of scheme + path so the visible
-	// hyperlink text reads `console.<fqdn>` (or the mothership's own host on
-	// the mothership) rather than the full URL.
-	loginHost := loginURL
-	loginHost = strings.TrimPrefix(loginHost, "https://")
-	loginHost = strings.TrimPrefix(loginHost, "http://")
-	if i := strings.Index(loginHost, "/"); i >= 0 {
-		loginHost = loginHost[:i]
-	}
-	return `<!doctype html>
-<html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Your OpenOva sign-in code</title></head>
-<body style="margin:0;padding:32px 16px;background:` + bg + `;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Roboto,Helvetica,Arial,sans-serif;color:` + textPri + `;">
-  <table role="presentation" align="center" cellspacing="0" cellpadding="0" border="0" width="480" style="max-width:480px;margin:0 auto;">
-    <tr><td style="padding:0 0 20px 0;text-align:center;">
-      <span style="display:inline-flex;align-items:center;gap:8px;font-size:14px;font-weight:600;color:` + textPri + `;letter-spacing:-0.01em;">
-        <span style="display:inline-block;width:22px;height:22px;border-radius:6px;background:` + brand + `;line-height:22px;color:#fff;font-weight:700;">∞</span>
-        OpenOva
-      </span>
-    </td></tr>
-    <tr><td style="background:` + card + `;border:1px solid ` + border + `;border-radius:14px;padding:32px 32px 28px 32px;">
-      <h1 style="margin:0 0 6px 0;font-size:20px;font-weight:600;letter-spacing:-0.01em;color:` + textPri + `;">Your sign-in code</h1>
-      <p style="margin:0 0 24px 0;font-size:14px;line-height:1.55;color:` + textSec + `;">Enter this 6-digit code at <a href="` + loginURL + `" style="color:` + brand + `;text-decoration:none;font-weight:500;">` + loginHost + `</a> to finish signing in.</p>
-      <div style="background:` + codeBg + `;border:1px solid ` + border + `;border-radius:12px;padding:18px 0;text-align:center;font-family:'SF Mono',Menlo,Consolas,monospace;font-size:34px;font-weight:600;letter-spacing:10px;color:` + codeFg + `;">` + pin + `</div>
-      <p style="margin:18px 0 0 0;font-size:13px;line-height:1.5;color:` + textSec + `;">This code expires in 10 minutes. If you didn't request this, you can safely ignore this email — your account stays secure.</p>
-    </td></tr>
-    <tr><td style="padding:18px 0 0 0;text-align:center;font-size:12px;color:#8e94a3;">
-      Sent by OpenOva Platform · <a href="https://openova.io" style="color:#8e94a3;text-decoration:underline;">openova.io</a>
-    </td></tr>
-  </table>
-</body>
-</html>`
-}
+var sendPinEmail = signinmail.Send
 
 // ── Step 2: POST /api/v1/auth/pin/verify ─────────────────────────────────────
 

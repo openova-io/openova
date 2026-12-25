@@ -6,10 +6,14 @@ WORKDIR /src/notification
 RUN go mod download
 COPY notification/ .
 RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /notification .
+# /notices is the notice service of bp-notification (ADR-0044). It shares the
+# module and the image; that chart starts it by command, the entry point stays.
+RUN CGO_ENABLED=0 go build -ldflags="-s -w" -o /notices ./cmd/notices
 
 FROM scratch
 COPY --from=build /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
 COPY --from=build /notification /notification
+COPY --from=build /notices /notices
 EXPOSE 8087
 USER 65534
 ENTRYPOINT ["/notification"]

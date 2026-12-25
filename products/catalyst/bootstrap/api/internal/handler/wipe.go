@@ -445,6 +445,7 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 		"message":       "wipe started; poll GET /api/v1/deployments/" + id + " for status=wiped, or GET .../events for the live purge log",
 	})
 
+	notifyRegistrar(h).Remove(id)
 	go h.runWipePurge(dep, id, calls, prevStatus)
 }
 

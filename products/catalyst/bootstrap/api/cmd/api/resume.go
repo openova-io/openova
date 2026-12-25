@@ -15,7 +15,12 @@ import (
 //     New returns (the console gate, the k8s cache, the hand-over signer, ...), and
 //     started inside New it raced those writes.
 //  2. ResumeInterruptedCutover re-fires a Self-Sovereignty Cutover a restart interrupted.
+//  3. handler.StartNotificationCallers registers every child whose kubeconfig is stored
+//     here with this Sovereign's notification service, and publishNotifyDomain publishes
+//     the sender domain it offers (ADR-0044).
 func resumeAfterRestart(ctx context.Context, h *handler.Handler) {
 	handler.StartRestored(h)
 	h.ResumeInterruptedCutover(ctx)
+	handler.StartNotificationCallers(h)
+	publishNotifyDomain(ctx, handler.PowerDNSZones(h))
 }
