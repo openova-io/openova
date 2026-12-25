@@ -1,6 +1,11 @@
 package provisioner
 
 import (
+	"context"
+	"errors"
+	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -142,5 +147,109 @@ func TestMailModeParentIsOneHop(t *testing.T) {
 		if _, err := childVariables(Request{SovereignFQDN: "child.example.net"}, apiURL); err == nil || !strings.Contains(err.Error(), EnvNotificationPublicURL+" is ") {
 			t.Errorf("address %q: %v, want the refusal that names the variable", bad, err)
 		}
+	}
+}
+
+// ADR-0044: the create decides the mail mode once. A run after the offer came
+// or went keeps the mode that the first one was given, and a mode this parent
+// cannot serve is a refusal of the create that names it.
+func TestCreateDecidesTheMailModeOnce(t *testing.T) {
+	const apiURL, offer = "https://console.example.org/sovereign", "https://notification.example.org"
+	_, own, err := legacyOwnVariables(apiURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own.Mode = "mothership"
+	parent := &OwnDocResult{Own: own, Found: true}
+	own.MailMode = MailModeParent
+	secondHop := &OwnDocResult{Own: own, Found: true}
+	relay := &MailRelay{Host: "smtp.relay.example.net", From: "noreply@child.example.net"}
+	for _, tc := range []struct {
+		name, offer, later, mode string
+		relay                    *MailRelay
+		own                      *OwnDocResult
+		want, refused            string
+		status                   int
+	}{
+		{name: "offered later", later: offer, own: parent, want: "local"},
+		{name: "offered", offer: offer, later: offer, own: parent, want: "parent"},
+		{name: "relay", offer: offer, relay: relay, own: parent, want: "relay"},
+		{name: "local chosen", offer: offer, mode: "local", own: parent, want: "local"},
+		{name: "a parent that sends through its own", offer: offer, later: offer, own: secondHop, want: "local"},
+		{name: "parent chosen there", offer: offer, mode: "parent", own: secondHop, refused: "mail-mode-not-served", status: http.StatusConflict},
+		{name: "unusable address", offer: offer + "/", own: parent, refused: "variables-document-not-built", status: http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EnvNotificationPublicURL, tc.offer)
+			req := Request{SovereignFQDN: "child.example.net", MailMode: tc.mode, MailRelay: tc.relay}
+			decided, refusal := DecideCreate(req, tc.own, nil, nil, nil)
+			if tc.refused != "" {
+				if refusal == nil || refusal.Error != tc.refused || refusal.Status != tc.status {
+					t.Fatalf("refused %+v, want %d %s", refusal, tc.status, tc.refused)
+				}
+				return
+			}
+			if refusal != nil || decided.MailMode != tc.want {
+				t.Fatalf("refused %+v, mode %q; want %q", refusal, decided.MailMode, tc.want)
+			}
+			t.Setenv(EnvNotificationPublicURL, tc.later)
+			doc, err := childVariables(decided, apiURL)
+			if err != nil || doc["MAIL_MODE"] != tc.want {
+				t.Errorf("the next run: MAIL_MODE %q, %v; want %q", doc["MAIL_MODE"], err, tc.want)
+			}
+		})
+	}
+	t.Setenv(EnvNotificationPublicURL, "")
+	if _, err := childVariables(Request{SovereignFQDN: "child.example.net", MailMode: MailModeParent, OwnDoc: parent}, apiURL); !errors.Is(err, ErrMailMode) {
+		t.Errorf("a run in mode parent after the offer went: %v, want the refusal", err)
+	}
+}
+
+// ADR-0044: a child is destroyed whatever became of its parent's offer: one in
+// mode parent after the offer was withdrawn, and one of any mode while the
+// address of the offer is unusable.
+func TestDestroyDoesNotNeedTheNotificationOffer(t *testing.T) {
+	const offer = "https://notification.example.org"
+	bin := t.TempDir()
+	writeScript(t, filepath.Join(bin, "tofu"), "#!/bin/sh\necho \"$1\" >> '"+bin+"'/verbs\nexit 0\n")
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("CATALYST_MODEL_GATEWAY_URL", "")
+	withParent(t, "", testInstallation)
+	withOwnVariables(t, noDocument, false)
+	module, err := filepath.Abs(filepath.Join(ProvidersDir, "hetzner"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct{ name, mode, now string }{
+		{"parent, still offered", "parent", offer},
+		{"local, nothing offered", "local", ""},
+		{"parent, offer withdrawn", "parent", ""},
+		{"parent, address unusable", "parent", offer + "/"},
+		{"local, address unusable", "local", offer + "/"},
+		{"a record without a mode, address unusable", "", offer + "/"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EnvNotificationPublicURL, offer)
+			req := *baseValidateRequest(t)
+			req.DeploymentID, req.MailMode = "0123456789abcdef", tc.mode
+			if err := req.Validate(); err != nil {
+				t.Fatalf("Validate at the create: %v", err)
+			}
+			work := t.TempDir()
+			dir := filepath.Join(work, req.workdirKey())
+			if err := os.MkdirAll(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if err := writeVariables(dir, req, nil); err != nil {
+				t.Fatalf("writeVariables at the create: %v", err)
+			}
+			t.Setenv(EnvNotificationPublicURL, tc.now)
+			_ = os.Remove(filepath.Join(bin, "verbs"))
+			err := (&Provisioner{WorkDir: work, ModulePath: module}).Destroy(context.Background(), req, make(chan Event, 256))
+			verbs, _ := os.ReadFile(filepath.Join(bin, "verbs")) //nolint:gosec // the call list of the test's own stand-in
+			if err != nil || !strings.Contains(string(verbs), "destroy") {
+				t.Errorf("Destroy = %v; tofu ran %q, want destroy", err, verbs)
+			}
+		})
 	}
 }

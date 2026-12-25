@@ -75,6 +75,36 @@ func notifyUpstream(address string) (string, error) {
 	return address, nil
 }
 
+// ErrMailMode says that a create asked for a mail mode this Sovereign cannot
+// give its child.
+var ErrMailMode = errors.New("the mail mode cannot be served")
+
+// childMail is the mail mode of req's child and the address of the notification
+// service it is offered. own is this Sovereign's document: one that sends
+// through its own parent offers its children nothing (ADR-0044: one hop).
+//
+// A destroy needs neither: with the offer withdrawn or its address unusable
+// the child is still destroyed, as one that keeps its own mail server.
+func childMail(req Request, own *OwnDocResult) (mode, address string, err error) {
+	offer := parentNotifyURL()
+	if own != nil && own.Found && own.Own.MailMode == MailModeParent {
+		offer = ""
+	}
+	if address, err = notifyUpstream(offer); err != nil {
+		if !req.destroying {
+			return "", "", err
+		}
+		address = ""
+	}
+	if mode, err = mailMode(req.MailMode, req.MailRelay, address); err != nil {
+		if !req.destroying {
+			return "", "", fmt.Errorf("%w: %w", ErrMailMode, err)
+		}
+		mode = "local"
+	}
+	return mode, address, nil
+}
+
 // mailMode is the MAIL_MODE of a child that asked for mode (empty: none) and
 // relay, created by a Sovereign that offers its notification service at offer
 // (empty: it offers none).

@@ -969,6 +969,10 @@ type Request struct {
 	// those reads it, and in a unit test of writeTfvars, where childVariables
 	// reads through the hook.
 	OwnDoc *OwnDocResult `json:"-"`
+
+	// destroying is set by Destroy: the variables it brings up to date must
+	// not need the parent's offer of a notification service (childMail).
+	destroying bool
 }
 
 // OwnDocResult holds the three-way result of one read of ReadParentDocument:
@@ -2935,6 +2939,7 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 		return ownErr
 	}
 	req.OwnDoc = &OwnDocResult{Own: p.ownDoc, Found: p.ownDocFound}
+	req.destroying = true
 
 	// The child's virtual key of this Sovereign's model gateway ends with it
 	// (AIP-321): revoked first, so a failed revoke destroys nothing and the
@@ -4200,17 +4205,11 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 	v.RingsDisabled = slices.Clone(req.RingsDisabled) // SOV-765: RINGS_DISABLED_JSON
 	// ADR-0044: the notification service this parent offers. A parent that
 	// itself sends through its own parent offers none: there is one hop only.
-	offer := parentNotifyURL()
-	if found && mine.MailMode == MailModeParent {
-		offer = ""
-	}
-	if v.ParentNotifyURL, err = notifyUpstream(offer); err != nil {
-		return nil, fmt.Errorf("variables document: %w", err)
-	}
-	mode, err := mailMode(req.MailMode, req.MailRelay, v.ParentNotifyURL)
+	mode, notifyURL, err := childMail(req, &OwnDocResult{Own: mine, Found: found})
 	if err != nil {
 		return nil, fmt.Errorf("variables document: %w", err)
 	}
+	v.ParentNotifyURL = notifyURL
 	if req.MailRelay.apply(&v); mode == MailModeParent {
 		v.MailMode = mode
 	}
