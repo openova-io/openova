@@ -391,7 +391,6 @@ var n164Unconfigured = []n164Edge{
 	{from: "catalyst", to: "dns:github.com", port: 443},
 	{from: "catalyst", to: "dns:ghcr.io", port: 443},
 	{from: "catalyst", to: "dns:harbor.openova.io", port: 443},
-	{from: "catalyst", to: "dns:charts.loft.sh", port: 443},
 	{from: "catalyst", to: "entity:remote-node", port: 6443},
 	{from: "entity:world", to: "powerdns", port: 53, proto: "UDP"},
 	{from: "entity:world", to: "powerdns", port: 53},

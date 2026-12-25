@@ -29,5 +29,5 @@ spec:
     modes: [single-region]
     default: single-region
   manifests:
-    chart: bp-vcluster
+    chart: vcluster                 # the name in chart/Chart.yaml, which says why
   endpoints: []

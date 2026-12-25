@@ -145,3 +145,19 @@ func TestRunningRelease(t *testing.T) {
 		t.Errorf("no record: %q, err %v", v, err)
 	}
 }
+
+// The flip names one release in every region's file, so it refuses regions
+// that run different ones and names both.
+func TestOneReleaseForEveryRegion(t *testing.T) {
+	at := func(name, v string) Target {
+		return Target{Name: name, Cluster: &fakeCluster{paths: map[string]map[string]interface{}{
+			releasePath: {"data": map[string]interface{}{keyRunning: v}}}}}
+	}
+	if v, err := oneRelease(context.Background(), []Target{at("a", "1.2.3"), at("b", "1.2.3")}); err != nil || v != "1.2.3" {
+		t.Errorf("same release: %q, err %v", v, err)
+	}
+	_, err := oneRelease(context.Background(), []Target{at("a", "1.2.3"), at("b", "1.2.4")})
+	if err == nil || !strings.Contains(err.Error(), `a runs the release "1.2.3" and b runs "1.2.4"`) {
+		t.Errorf("different releases: err %v", err)
+	}
+}

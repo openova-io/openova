@@ -266,22 +266,29 @@ func withoutClusterDNSPeers(t *testing.T, out map[string][]byte) map[string][]by
 	return cp
 }
 
-// wrapperHead is what bp-vcluster added to the virtual cluster's release: the
-// one key every value lies below.
-const wrapperHead = `    # bp-vcluster wraps the upstream chart as its subchart
+// wrapperHead is what the wrapper chart added to the virtual cluster's values:
+// the one key every value lies below.
+const wrapperHead = `    # The Blueprint chart wraps the upstream chart as its subchart
     # vcluster: every value below belongs to that subchart.
     vcluster:
 `
 
-// withoutWrapperChart takes bp-vcluster out of the virtual cluster's release:
-// the upstream chart's name, and every value two columns to the left. So the
-// digests also hold that the wrapper changed no value.
+// chartNameNote is the comment above the release's chart name.
+const chartNameNote = `      # The upstream chart's name is also the name of the Blueprint chart over it.
+      # helm-controller uninstalls a release whose chart name changes, and with
+      # it the virtual cluster and its volumes: never change this line.
+`
+
+// withoutWrapperChart takes the wrapper chart out of the virtual cluster's
+// release: its two comments, and every value two columns to the left. So the
+// digests also hold that the wrapper changed no value and nothing above the
+// values, the release's identity included.
 func withoutWrapperChart(t *testing.T, out map[string][]byte) map[string][]byte {
 	t.Helper()
 	const file = "vcluster/vcluster.yaml"
 	head, values, ok := strings.Cut(string(out[file]), wrapperHead)
-	if !ok || strings.Count(head, "chart: bp-vcluster\n") != 1 {
-		t.Fatal("the virtual cluster's release does not install bp-vcluster with its values below the key vcluster")
+	if !ok || strings.Count(head, chartNameNote) != 1 {
+		t.Fatal("the virtual cluster's release does not install the wrapper chart with its values below the key vcluster")
 	}
 	lines := strings.SplitAfter(values, "\n")
 	for i, l := range lines {
@@ -297,7 +304,7 @@ func withoutWrapperChart(t *testing.T, out map[string][]byte) map[string][]byte 
 	for k, v := range out {
 		cp[k] = v
 	}
-	cp[file] = []byte(strings.Replace(head, "chart: bp-vcluster\n", "chart: vcluster\n", 1) + strings.Join(lines, ""))
+	cp[file] = []byte(strings.Replace(head, chartNameNote, "", 1) + strings.Join(lines, ""))
 	return cp
 }
 

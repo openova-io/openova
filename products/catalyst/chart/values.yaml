@@ -780,7 +780,7 @@ controllers:
     # per-Sovereign overlay to `harbor.<sovereign-fqdn>` post-handover. Per
     # Inviolable Principle #4 it stays operator-overridable.
     vclusterImageRegistry: "harbor.openova.io"
-    # The exact bp-vcluster version of every per-Org vCluster HelmRelease
+    # The exact version of the bp-vcluster chart of every per-Org vCluster HelmRelease
     # (env CATALYST_VCLUSTER_CHART_VERSION). Never a range: a range lets each
     # Sovereign resolve a different patch. It equals the version of
     # platform/vcluster (the one a release carries) and the controller's

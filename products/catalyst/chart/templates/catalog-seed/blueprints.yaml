@@ -4801,12 +4801,12 @@ spec:
     modes: [single-region]
     default: single-region
   manifests:
-    chart: bp-vcluster
+    chart: vcluster
   source:
     kind: HelmRepository
     type: oci
     url: oci://ghcr.io/openova-io
-    chart: bp-vcluster
+    chart: vcluster
     version: 0.33.4
   endpoints: []
 ---

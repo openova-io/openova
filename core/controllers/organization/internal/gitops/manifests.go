@@ -54,14 +54,14 @@ type Inputs struct {
 	// openova.io/host-cluster label per NAMING §6.2.
 	HostCluster string
 
-	// VClusterChartVersion is the exact version of the Blueprint chart
-	// bp-vcluster, the umbrella over the upstream
-	// vcluster chart. Per Inviolable Principle #4 this is configurable
+	// VClusterChartVersion is the exact version of the chart of the Blueprint
+	// bp-vcluster, the umbrella over the upstream vcluster chart and named
+	// vcluster like it. Per Inviolable Principle #4 this is configurable
 	// (env var) — never hardcoded in the renderer.
 	VClusterChartVersion string
 
 	// VClusterHelmRepoName is the in-cluster Flux HelmRepository to
-	// source bp-vcluster from. Default: "loft" in "vcluster-system"
+	// source that chart from. Default: "loft" in "vcluster-system"
 	// (bootstrap-kit slot 60), which follows the registry variables: the
 	// parent's registry before the sovereignty cutover, the Sovereign's own
 	// one after it.
@@ -1028,14 +1028,17 @@ spec:
       retries: -1
   chart:
     spec:
-      chart: bp-vcluster
+      # The upstream chart's name is also the name of the Blueprint chart over it.
+      # helm-controller uninstalls a release whose chart name changes, and with
+      # it the virtual cluster and its volumes: never change this line.
+      chart: vcluster
       version: {{ .VClusterChartVersion | quote }}
       sourceRef:
         kind: HelmRepository
         name: {{ .VClusterHelmRepoName }}
         namespace: {{ .VClusterHelmRepoNamespace }}
   values:
-    # bp-vcluster wraps the upstream chart as its subchart
+    # The Blueprint chart wraps the upstream chart as its subchart
     # vcluster: every value below belongs to that subchart.
     vcluster:
       controlPlane:

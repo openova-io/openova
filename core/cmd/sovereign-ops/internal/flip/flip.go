@@ -154,7 +154,7 @@ func run(ctx context.Context, w gitwrite.Writer, repo gitwrite.Repo, fqdn string
 		}
 		evidence = append(evidence, e)
 	}
-	running, err := runningRelease(ctx, targets[0].Cluster)
+	running, err := oneRelease(ctx, targets)
 	if err != nil {
 		return evidence, err
 	}
@@ -172,7 +172,26 @@ func run(ctx context.Context, w gitwrite.Writer, repo gitwrite.Repo, fqdn string
 	return append(evidence, pulled...), err
 }
 
-// runningRelease is the release the Sovereign runs, as its kit records it;
+// oneRelease is the release every region runs, empty when none records one.
+// The flip is one commit for all regions and names one release in it, so
+// regions that run different ones are refused before anything is committed.
+func oneRelease(ctx context.Context, targets []Target) (string, error) {
+	var first string
+	for i, t := range targets {
+		v, err := runningRelease(ctx, t.Cluster)
+		if err != nil {
+			return "", fmt.Errorf("%s: %w", t.Name, err)
+		}
+		if i == 0 {
+			first = v
+		} else if v != first {
+			return "", fmt.Errorf("%s runs the release %q and %s runs %q: bring every region to one release first", targets[0].Name, first, t.Name, v)
+		}
+	}
+	return first, nil
+}
+
+// runningRelease is the release one region runs, as its kit records it;
 // empty when the cluster holds no such record.
 func runningRelease(ctx context.Context, c Cluster) (string, error) {
 	cm, err := c.Get(ctx, releasePath)

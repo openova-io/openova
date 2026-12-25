@@ -1,5 +1,6 @@
 # Catalyst values of bp-vcluster. Everything under `vcluster:` goes to the
-# upstream loft-sh/vcluster chart unchanged.
+# upstream loft-sh/vcluster chart unchanged; values.schema.json refuses a key
+# beside it, which would be dropped without an error.
 #
 # The Organization controller sets the sizes, the image registry and the names
 # of each Organization (core/controllers/organization/internal/gitops). The

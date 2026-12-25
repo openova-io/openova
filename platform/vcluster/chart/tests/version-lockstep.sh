@@ -23,6 +23,22 @@ same "the umbrella's controllers.organization.vclusterChartVersion" \
 same "the Organization controller's default" \
   "$(sed -n -E 's/.*envOr\("CATALYST_VCLUSTER_CHART_VERSION", "([^"]*)"\).*/\1/p' "${REPO_ROOT}/core/controllers/organization/cmd/main.go")"
 
+# Helm knows every Organization's release by the chart name vcluster: another
+# name uninstalls the virtual clusters that exist (Chart.yaml says why).
+[ "$(yq '.name' "${CHART_DIR}/Chart.yaml")" = "vcluster" ] || fail "Chart.yaml is not named vcluster"
+[ "$(yq '.spec.manifests.chart' "${CHART_DIR}/../blueprint.yaml")" = "vcluster" ] \
+  || fail "blueprint.yaml manifests.chart is not the chart name vcluster: the release's bill would list another address"
+echo "ok: the chart name is vcluster"
+
+# The DNS server of the virtual cluster is on a release's bill only through the
+# annotation, so the annotation, the default and the controller name one image.
+dns="$(yq '.vcluster.controlPlane.coredns.deployment.image' "${CHART_DIR}/values.yaml")"
+[ "$(yq '.annotations["artifacthub.io/images"] | from_yaml | .[] | select(.name == "coredns") | .image' "${CHART_DIR}/Chart.yaml")" = "${dns}" ] \
+  || fail "the annotation artifacthub.io/images does not list ${dns}"
+grep -q -F "/proxy-dockerhub/${dns#docker.io/}" "${REPO_ROOT}/core/controllers/organization/internal/gitops/manifests.go" \
+  || fail "the Organization controller does not run ${dns}"
+echo "ok: the bill lists ${dns}"
+
 # The upstream chart stays in the same minor line, so the version tells it.
 dep="$(yq '.dependencies[] | select(.name == "vcluster") | .version' "${CHART_DIR}/Chart.yaml")"
 [ "${dep%.*}" = "${want%.*}" ] || fail "the wrapped upstream chart is ${dep}, not in the minor line of ${want}"

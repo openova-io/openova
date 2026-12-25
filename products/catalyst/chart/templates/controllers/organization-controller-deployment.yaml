@@ -236,7 +236,7 @@ spec:
             # harbor.<sovereign-fqdn> post-handover.
             - name: CATALYST_VCLUSTER_IMAGE_REGISTRY
               value: {{ .Values.controllers.organization.vclusterImageRegistry | default "harbor.openova.io" | quote }}
-            # The exact bp-vcluster version of every per-Org vCluster
+            # The exact version of the bp-vcluster chart of every per-Org vCluster
             # HelmRelease the controller renders. It equals the version of
             # platform/vcluster, the one the release's bill lists and the
             # closure copy brings into the Sovereign's own registry.

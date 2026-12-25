@@ -1,5 +1,10 @@
 apiVersion: v2
-name: bp-vcluster
+# The chart carries the upstream chart's name, not the Blueprint's (bp-vcluster).
+# Helm records the chart name with every release, and helm-controller takes a
+# changed one for another release: it uninstalls the old release first, which
+# would take the virtual cluster of every existing Organization and its volumes
+# with it. So the name must never change.
+name: vcluster
 # The version of this chart starts at the version of the upstream chart it
 # wraps and stays in its minor line: the Organization controller names one version (CATALYST_VCLUSTER_CHART_VERSION,
 # products/catalyst/chart/values.yaml `vclusterChartVersion`), and
@@ -20,6 +25,12 @@ keywords: [catalyst, blueprint, vcluster, organization]
 maintainers:
   - name: OpenOva Catalyst
     email: catalyst@openova.io
+# The virtual cluster starts this image by itself; the chart holds its name only
+# inside an encoded configuration, where a release's bill cannot read it.
+annotations:
+  artifacthub.io/images: |
+    - name: coredns
+      image: docker.io/coredns/coredns:1.11.3
 
 dependencies:
   - name: vcluster
