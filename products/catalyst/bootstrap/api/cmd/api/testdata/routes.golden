@@ -315,6 +315,7 @@ PUT /api/v1/migration/{kind}/{name} migration.(*Route).Put-fm 2
 PUT /api/v1/org/applications/{name} Confine.(closure) 2
 PUT /api/v1/org/commerce/{kind}/{id} handler.(*Handler).HandleOrgCommerceUpdate-fm 2
 PUT /api/v1/organizations/{org}/applications/{app}/credentials/{name} usercredential.(*Route).Put-fm 2
+PUT /api/v1/sovereign/cutover/own-cloud-key ownerkey.(*Route).Put-fm 2
 PUT /api/v1/sovereign/kit-keys/{key} lifecycle.(*KitKeysRoute).Put-fm 2
 PUT /api/v1/sovereign/kubernetes/version lifecycle.(*KubernetesVersionRoute).Put-fm 2
 PUT /api/v1/sovereign/machine-images/{name} routes.(*Images).Put-fm 2

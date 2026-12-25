@@ -215,11 +215,12 @@ export function SovereigntyCard({ override }: SovereigntyCardProps) {
         </p>
       ) : null}
 
-      {/* In-flight or terminal — render the full 8-step progress card. */}
+      {/* In-flight or terminal — render the full progress card. */}
       {(inFlight || cutoverComplete) ? (
         <div className="mt-5">
           <CutoverProgressCard status={status} streamError={streamError} resuming={starting} resumeError={startError}
-            onResume={() => void startCutover().catch(() => undefined)} />
+            onResume={() => void startCutover().catch(() => undefined)}
+            onKeyStored={() => void startCutover().catch(() => undefined)} />
         </div>
       ) : null}
 

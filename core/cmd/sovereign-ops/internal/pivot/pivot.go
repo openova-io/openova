@@ -64,6 +64,7 @@ import (
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bringup"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ownerwait"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/storetls"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/regions"
@@ -600,6 +601,9 @@ func (p *pivot) env() []string {
 	return env
 }
 
+// chainStep is the cutover step that runs this command.
+const chainStep = "ownership-pivot"
+
 // step is one sub-step: holds tells whether a sub-step marked done still
 // stands, do runs it and returns its evidence and status facts.
 type step struct {
@@ -622,6 +626,14 @@ func run(ctx context.Context, cfg config, d deps) (evidence []string, err error)
 	}
 	defer cleanup()
 	k, status := p.kit, p.status
+	// It runs before the values are cut out of the error, which drops the
+	// error's kind.
+	defer func() {
+		evidence, err = ownerwait.Record(ctx, evidence, err, ownerwait.Patch(err, chainStep, d.now(), red.clean, status), red.clean,
+			func(patch map[string]string) error {
+				return d.cluster.patchConfigMap(ctx, cfg.statusNS, cfg.statusName, patch)
+			})
+	}()
 	// From a Secret, the keys of the bootstrap cloud key are the ones the
 	// pack's own module writes there: the run reads them from the pack of the
 	// tree it fetches, the tree the plan gate runs.
