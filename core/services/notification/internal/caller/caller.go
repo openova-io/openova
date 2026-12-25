@@ -7,10 +7,8 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"net/http"
 
 	"github.com/openova-io/openova/core/services/notification/internal/clock"
-	"github.com/openova-io/openova/core/services/notification/internal/notice"
 )
 
 // Kind is one of the three kinds of caller.
@@ -101,11 +99,6 @@ func NewTokens(cfg Config, inside TokenReviewer, children Registry, c clock.Cloc
 	return &Tokens{cfg: cfg, inside: inside, children: children, clock: c}
 }
 
-// Authenticate is not built.
-func (*Tokens) Authenticate(context.Context, string) (Caller, error) {
-	return Caller{}, notice.ErrNotBuilt
-}
-
 // Postgres is the Registry.
 type Postgres struct {
 	db    *sql.DB
@@ -116,21 +109,3 @@ var _ Registry = (*Postgres)(nil)
 
 // NewPostgres returns the registry over the service's own database.
 func NewPostgres(db *sql.DB, c clock.Clock) *Postgres { return &Postgres{db: db, clock: c} }
-
-// Get is not built.
-func (*Postgres) Get(context.Context, string) (Registration, error) {
-	return Registration{}, notice.ErrNotBuilt
-}
-
-// Put is not built.
-func (*Postgres) Put(context.Context, string, Registration) error { return notice.ErrNotBuilt }
-
-// RotateKeys is not built.
-func (*Postgres) RotateKeys(context.Context, string, []Key) error { return notice.ErrNotBuilt }
-
-// Delete is not built.
-func (*Postgres) Delete(context.Context, string) error { return notice.ErrNotBuilt }
-
-// Routes registers PUT and DELETE /v1/callers/{id} and PUT /v1/caller/keys on
-// mux. It is not built and registers nothing.
-func Routes(_ *http.ServeMux, _ Authenticator, _ Registry) {}
