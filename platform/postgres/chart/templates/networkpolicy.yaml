@@ -91,6 +91,15 @@ spec:
           protocol: TCP
         - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
           protocol: TCP
+    # The metrics collector reads the same metrics port: the state of the WAL
+    # archive is alerted from there.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.topology.networkPolicy.metricsNamespace }}
+      ports:
+        - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
+          protocol: TCP
 {{- if gt (len (dig "networkPolicy" "crossRegionPeerClusters" (list) (.Values.topology | default dict))) 0 }}
 ---
 # CROSS-REGION DR (#4846): the REPLICA region's Pods (consumers + the replica
@@ -211,6 +220,15 @@ spec:
       ports:
         - port: {{ .Values.topology.networkPolicy.operatorStatusPort }}
           protocol: TCP
+        - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
+          protocol: TCP
+    # The metrics collector reads the same metrics port: the state of the WAL
+    # archive is alerted from there.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.topology.networkPolicy.metricsNamespace }}
+      ports:
         - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
           protocol: TCP
 {{- if gt (len (dig "networkPolicy" "crossRegionPeerClusters" (list) (.Values.topology | default dict))) 0 }}

@@ -44,6 +44,10 @@ spec:
   releaseName: gitea
   targetNamespace: gitea
   dependsOn:
+    # bp-reflector mirrors the object store's Secret into this namespace: the
+    # database of this release archives its WAL with it from its first segment.
+    - name: bp-reflector
+      namespace: flux-system
     # bp-keycloak now lives in flux-system (G105-followup #2697).
     - name: bp-keycloak
       namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix

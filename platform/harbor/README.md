@@ -161,6 +161,13 @@ core:
   secretName: harbor-core-secret
 ```
 
+The chart renders `harbor-objectstorage-credentials` itself. A Secret supplied by
+hand under `existingSecret` holds the keys `REGISTRY_STORAGE_S3_ACCESSKEY`,
+`REGISTRY_STORAGE_S3_SECRETKEY` and `REGISTRY_STORAGE_S3_REGION` (the region of the
+bucket): Harbor's own database archives to the same object store with this
+Secret, and without the region key its archive fails (alert
+`DatabaseArchiveFailing`).
+
 ### Multi-region: one session/queue/cache store per Sovereign (#5406)
 
 A 2-region Sovereign runs a Harbor front-end on **both** control planes, and one

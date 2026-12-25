@@ -78,6 +78,10 @@ spec:
   # catalyst-system would widen those Roles onto the umbrella's Secrets.
   targetNamespace: chargeback
   dependsOn:
+    # bp-reflector mirrors the object store's Secret into this namespace: the
+    # database of this release archives its WAL with it from its first segment.
+    - name: bp-reflector
+      namespace: flux-system
     - name: bp-cnpg
       namespace: flux-system
     - name: bp-catalyst-platform

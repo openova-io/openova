@@ -63,6 +63,9 @@ whose name servers are the default ones of the pool-domain manager
 (PDM_NAMESERVERS unset, core/pool-domain-manager/cmd/pdm/main.go line 235),
 the three names of the rule; the Job looks their
 addresses up through the cluster resolver, so the names admit them.
+In as well: the collector of namespace opentelemetry reads the metrics of each
+database instance on 9187 (its receiver prometheus/cnpg), on which the alerts
+of a database that does not archive stand.
 */ -}}
 {{- define "allow.powerdns.rules" }}
 {{- $doc := .Values.networkRegistry | default "" }}
@@ -83,6 +86,8 @@ ingress:
     toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}]
+    toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
   - fromEntities: [host]
     toPorts: [{ports: [{port: "53", protocol: TCP}, {port: "8000", protocol: TCP}]}]
 egress:

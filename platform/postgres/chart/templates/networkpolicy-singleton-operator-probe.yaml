@@ -54,6 +54,15 @@ spec:
           protocol: TCP
         - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
           protocol: TCP
+    # The metrics collector reads the same metrics port: the state of the WAL
+    # archive is alerted from there.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.topology.networkPolicy.metricsNamespace }}
+      ports:
+        - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
+          protocol: TCP
     {{- if .Values.topology.networkPolicy.sharedConsumers }}
     # SHARED-PG CONSUMERS (#4442): this is a HOST shared-data instance, whose
     # consumers (keycloak, gitea, harbor, grafana, powerdns, newapi,

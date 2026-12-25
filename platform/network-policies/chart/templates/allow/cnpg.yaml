@@ -14,6 +14,9 @@ CNPG operator reads the status of each instance on 8000; the kubelet probes
 8000.
 Out: the same pods of the peer region on 5432; the API server (the
 dr-promoter and dr-failback, the CNPG instances).
+In as well: the collector of namespace opentelemetry reads the metrics of each
+database instance on 9187 (its receiver prometheus/cnpg), on which the alerts
+of a database that does not archive stand.
 */ -}}
 {{- define "allow.cnpg.rules" }}
 ingress:
@@ -21,6 +24,8 @@ ingress:
     toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}]
+    toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
   - fromEntities: [host]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
 egress:

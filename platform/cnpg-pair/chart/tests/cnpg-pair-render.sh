@@ -221,6 +221,10 @@ grep -qE '^\s+- port: 9187' "$TMP/primary.yaml" || {
   echo "FAIL: primary-side NetworkPolicy missing the operator metrics port (9187)." >&2
   exit 1
 }
+grep -A3 'kubernetes.io/metadata.name: opentelemetry' "$TMP/primary.yaml" | grep -qE '^\s+- port: 9187' || {
+  echo "FAIL: primary-side NetworkPolicy does not admit the metrics collector to the metrics port (9187): no alert would see a database that stopped archiving." >&2
+  exit 1
+}
 # 0.2.22 (#5311): the primary-side NetworkPolicy must ALSO admit the
 # continuum-controller (catalyst-system) to 5432, or its standby probe's
 # connection to the primary -rw is default-denied → the probe errors every
@@ -327,6 +331,10 @@ grep -qE '^\s+- port: 8000' "$TMP/replica.yaml" || {
 }
 grep -qE '^\s+- port: 9187' "$TMP/replica.yaml" || {
   echo "FAIL: replica-side NetworkPolicy missing the operator metrics port (9187)." >&2
+  exit 1
+}
+grep -A3 'kubernetes.io/metadata.name: opentelemetry' "$TMP/replica.yaml" | grep -qE '^\s+- port: 9187' || {
+  echo "FAIL: replica-side NetworkPolicy does not admit the metrics collector to the metrics port (9187): no alert would see a database that stopped archiving." >&2
   exit 1
 }
 echo "  PASS (6 non-test resources — the replica half, no dr-promoter)"

@@ -288,6 +288,9 @@ cnpgPair:
     # cnpg-system (or the operator's own metrics collection) is not
     # default-denied once the gate flips ON.
     operatorMetricsPort: 9187
+    # The namespace of the metrics collector, admitted to operatorMetricsPort
+    # only: the alerts on the WAL archive are computed from what it reads.
+    metricsNamespace: opentelemetry
     # continuumControllerNamespace + continuumControllerPodLabels (#5311) —
     # the continuum-controller's standby probe reads the acting primary's
     # pg_stat_replication over 5432 to surface `status.standbyAvailable` on a

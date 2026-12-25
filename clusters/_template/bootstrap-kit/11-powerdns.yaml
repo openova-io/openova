@@ -82,6 +82,9 @@ spec:
   releaseName: powerdns
   targetNamespace: powerdns
   dependsOn:
+    # bp-reflector mirrors the object store's Secret into this namespace: the
+    # database of this release archives its WAL with it from its first segment.
+    - name: bp-reflector
     - name: bp-cert-manager
     # bp-gateway-api (issue #503): chart ships an api-httproute.yaml
     # template; gateway.networking.k8s.io/v1 CRDs must be registered first.

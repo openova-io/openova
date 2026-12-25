@@ -162,6 +162,9 @@ spec:
   # reconciles them. The chart uses .Release.Namespace for every resource.
   targetNamespace: cnpg
   dependsOn:
+    # bp-reflector mirrors the object store's Secret into this namespace: the
+    # database of this release archives its WAL with it from its first segment.
+    - name: bp-reflector
     - name: bp-cnpg
   chart:
     spec:

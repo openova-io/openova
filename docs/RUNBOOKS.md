@@ -1370,6 +1370,28 @@ Do not leave `both-clients-plain` while a client remains that cannot load the CA
 
 With one replica each pod delete is an outage of the store. Its length was not measured; the configured bounds are a 5 s preStop sleep inside a 10 s termination grace, then the pod's start, auto-unseal, and readiness (first probe after 5 s, every 5 s). Do the deletes in the maintenance window.
 
+### 2.30 A database does not archive
+
+Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still answers, but it cannot be restored to a point after its last archived segment, and PostgreSQL keeps every segment until the volume is full. Act before that.
+
+1. Read the reason in the log of the primary (the condition `ContinuousArchiving` of the Cluster gives only an exit status):
+   ```
+   kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.currentPrimary}{"\n"}{.spec.backup.barmanObjectStore}{"\n"}'
+   kubectl -n <namespace> logs <primary> -c postgres --since=15m | grep -i "archive" | tail -20
+   ```
+2. Access refused, unknown host, missing Secret or missing key in it: repair the object store's Secret, its reflection into the namespace, or the network path. Archiving goes on by itself. Never change the archive name for this.
+3. `Expected empty archive`: the Cluster was made again under the name of an earlier archive, without a render of its release (a rollback, or drift correction). Give this life its own archive, a name later than the present one, then force the release:
+   ```
+   A=<cluster>-$(date -u +%Y%m%dt%H%M%Sz)
+   kubectl -n <namespace> patch cluster <cluster> --type merge -p "{\"spec\":{\"backup\":{\"barmanObjectStore\":{\"serverName\":\"$A\"}}}}"
+   T=$(date -u +%s); kubectl -n flux-system annotate helmrelease <release> reconcile.fluxcd.io/forceAt=$T reconcile.fluxcd.io/requestedAt=$T --overwrite
+   ```
+   The render keeps the name it finds, enters it in the record and makes the ScheduledBackup of the new archive, whose first base backup starts at once. The admission rule `database-archive-name` refuses the patch while the database archives.
+4. Never switch the operator's check for an empty archive off: two databases would mix in one archive and neither could be restored.
+5. The proof: `ContinuousArchiving` is `True`, the alert ends, and `kubectl -n <namespace> get backups` shows a completed backup of the new life.
+
+**To restore from an earlier life**, take the name of its archive from the record: `kubectl -n <namespace> get configmap <cluster>-archives -o yaml` (one key per archive, its value is the `destinationPath`; the record stays when the Cluster and its release are gone). Without the namespace, the names are the folders below `database/<region>/<namespace>/` in the bucket. The name goes into `externalClusters[].barmanObjectStore.serverName` of the restored Cluster. The retention of 30 days works only on the archive of the life that runs: the archives of earlier lives stay until a person removes them.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.
@@ -2255,7 +2277,10 @@ The deterministic failover test for two independent CNPG clusters:
       (`spec.postBuild.substitute`) and wait for `pg_is_in_recovery()=false` on A.
    4. Delete B's Cluster (`<instance>-replica`), set B's HelmRelease
       `spec.suspend=false` and `spec.values.topology.promoted=false`, then force
-      it (`forceAt` = `requestedAt`, as above).
+      it (`forceAt` = `requestedAt`, as above). Delete first, force second: the
+      forced render finds no Cluster and gives the new one a new archive. The
+      archives of its earlier lives stay in the object store; the ConfigMap
+      `<instance>-replica-archives` names them (§2.30).
    5. Confirm B streams from A: `pg_stat_wal_receiver` shows `streaming` and the
       Cluster reports `ConsistentSystemID=True`.
 

@@ -3,8 +3,9 @@ The backup of this chart's CloudNativePG Cluster (decision record 0036, B1
 database row, B7): the write-ahead log archive and a base backup every day in
 the Sovereign's object store, kept 30 days, under
 database/<region>/<namespace>/<archive>/, so that no two clusters, and no two
-lives of one cluster, share an archive. It is on as soon as the chart is given a bucket; a bucket without its
-endpoint or region is refused, never installed without a backup.
+lives of one cluster, share an archive. It is on as soon as the chart is given a
+bucket; a bucket without its endpoint or region is refused, never installed
+without a backup.
 
 Input of each define: dict "backup" <the values block> "name" <Cluster>
 "namespace" <its namespace> "secret" <the registry's Secret>. tools/guards/cmd/cnpg-backup holds that every
