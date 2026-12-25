@@ -2,8 +2,8 @@
 The backup of this chart's CloudNativePG Cluster (decision record 0036, B1
 database row, B7): the write-ahead log archive and a base backup every day in
 the Sovereign's object store, kept 30 days, under
-database/<region>/<namespace>/<cluster>/, so that no two clusters share an
-archive. It is on as soon as the chart is given a bucket; a bucket without its
+database/<region>/<namespace>/<archive>/, so that no two clusters, and no two
+lives of one cluster, share an archive. It is on as soon as the chart is given a bucket; a bucket without its
 endpoint or region is refused, never installed without a backup.
 
 Input of each define: dict "backup" <the values block> "name" <Cluster>
@@ -12,6 +12,32 @@ Cluster template of the repository has both parts.
 */}}
 {{- define "ops-records.cnpgBackupOn" -}}
 {{- if ne (toString (dig "objectStore" "bucket" "" (.backup | default dict))) "" -}}true{{- end -}}
+{{- end -}}
+
+{{/*
+The name of the archive, one per life of the database (one data directory). The
+operator refuses a non-empty archive for a new data directory, so a Cluster made
+again under its old name must not come back to its old archive: it would never
+archive, and PostgreSQL keeps every segment until the volume is full.
+  - The Cluster stands with an archive: that archive, whatever its name is. A
+    running database never changes it. (No serverName means the Cluster's name.)
+  - It does not stand, or stands without one: <cluster>-<UTC time of the render>.
+lookup is empty only when the object is not found; a refused or failed read
+fails the render, and the running objects stay as they are. The name is taken
+once per render and kept in the values block, so that every object carries it.
+*/}}
+{{- define "ops-records.cnpgArchiveName" -}}
+{{- $names := .backup.archiveNames | default dict -}}
+{{- $key := printf "%s/%s" .namespace .name -}}
+{{- if not (hasKey $names $key) -}}
+{{- $live := lookup "postgresql.cnpg.io/v1" "Cluster" .namespace .name | default dict -}}
+{{- $store := dig "spec" "backup" "barmanObjectStore" (dict) $live -}}
+{{- $archive := printf "%s-%s" .name (dateInZone "20060102t150405z" now "UTC") -}}
+{{- if $store -}}{{- $archive = $store.serverName | default .name -}}{{- end -}}
+{{- $_ := set $names $key $archive -}}
+{{- $_ := set .backup "archiveNames" $names -}}
+{{- end -}}
+{{- get $names $key -}}
 {{- end -}}
 
 {{/* spec.backup of the Cluster; empty without a bucket. */}}
@@ -24,7 +50,7 @@ backup:
   retentionPolicy: {{ .backup.retentionPolicy | default "30d" | quote }}
   barmanObjectStore:
     destinationPath: {{ printf "s3://%s/database/%s/%s" $store.bucket $region .namespace | quote }}
-    serverName: {{ .name | quote }}
+    serverName: {{ include "ops-records.cnpgArchiveName" . | quote }}
     endpointURL: {{ required "cnpg.backup.objectStore.endpoint is required when cnpg.backup.objectStore.bucket is set (decision record 0036, B1 database row)" $store.endpoint | quote }}
     # The operator takes a static key only as a Secret reference (B3).
     s3Credentials:
@@ -40,13 +66,21 @@ backup:
 {{- end -}}
 {{- end -}}
 
-{{/* The ScheduledBackup beside the Cluster; empty without a bucket. */}}
+{{/*
+The ScheduledBackup beside the Cluster and the record of its archives; empty
+without a bucket. The schedule is named after the archive, so that a new life gets
+a new one, and with it its first base backup at once.
+*/}}
 {{- define "ops-records.cnpgBackupSchedule" -}}
 {{- if include "ops-records.cnpgBackupOn" . -}}
+{{- $name := include "ops-records.cnpgArchiveName" . -}}
+{{- $record := printf "%s-archives" .name -}}
+{{- $archives := (lookup "v1" "ConfigMap" .namespace $record | default dict).data | default dict -}}
+{{- $_ := set $archives $name (printf "s3://%s/database/%s/%s" .backup.objectStore.bucket .backup.region .namespace) -}}
 apiVersion: postgresql.cnpg.io/v1
 kind: ScheduledBackup
 metadata:
-  name: {{ printf "%s-daily" .name }}
+  name: {{ printf "%s-daily" $name | trunc 63 | trimSuffix "-" }}
   namespace: {{ .namespace }}
   labels:
     app.kubernetes.io/name: {{ .name }}
@@ -61,5 +95,23 @@ spec:
   method: barmanObjectStore
   cluster:
     name: {{ .name }}
+---
+# The archives of every life of this database: name, and the path it lies under.
+# A restore of an earlier life reads its serverName here. The record outlives the
+# Cluster and the release; the same release name takes it back.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ $record }}
+  namespace: {{ .namespace }}
+  labels:
+    app.kubernetes.io/name: {{ .name }}
+    catalyst.openova.io/role: backup-archives
+  annotations:
+    helm.sh/resource-policy: keep
+data:
+  {{- range $archive, $path := $archives }}
+  {{ $archive }}: {{ $path | quote }}
+  {{- end }}
 {{- end -}}
 {{- end -}}

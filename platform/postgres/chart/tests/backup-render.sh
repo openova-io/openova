@@ -33,6 +33,9 @@ trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }
 pass() { echo "  PASS  $1"; }
 # want <label> <expected> <actual>
+life_of() { # <label> <cluster> <archive name>: the cluster's name and the time of the render
+  [[ "$3" =~ ^$2-[0-9]{8}t[0-9]{6}z$ ]] || fail "$1: '$3' is not a new archive name of $2"
+}
 want() { [ "$3" = "$2" ] || fail "$1: expected '$2', got '$3'"; }
 # count <kind> <file>: the number of documents of that kind
 count() { yq -N "select(.kind == \"$1\") | .metadata.name" "$2" | grep -c . || true; }
@@ -72,7 +75,8 @@ c() { yq -N "$1" "$TMP/on-cluster.yaml"; }
 want "B2 Cluster" "shared-pg" "$(c '.metadata.name')"
 want "B2 retentionPolicy" "30d" "$(c '.spec.backup.retentionPolicy')"
 want "B2 destinationPath" "s3://sov-bucket/database/region-a/shared-data" "$(c '.spec.backup.barmanObjectStore.destinationPath')"
-want "B2 serverName" "shared-pg" "$(c '.spec.backup.barmanObjectStore.serverName')"
+life="$(c '.spec.backup.barmanObjectStore.serverName')"
+life_of "B2 serverName" shared-pg "$life"
 want "B2 endpointURL" "https://s3.example.test" "$(c '.spec.backup.barmanObjectStore.endpointURL')"
 for k in accessKeyId:s3-access-key secretAccessKey:s3-secret-key region:s3-region; do
   want "B2 s3Credentials.${k%%:*}" "object-storage/${k#*:}" \
@@ -83,7 +87,7 @@ want "B2 Secrets rendered" "$(count Secret "$TMP/default.yaml")" "$(count Secret
 yq -N 'select(.kind == "ScheduledBackup")' "$TMP/on.yaml" > "$TMP/on-sb.yaml"
 b() { yq -N "$1" "$TMP/on-sb.yaml"; }
 want "B2 ScheduledBackups" "1" "$(count ScheduledBackup "$TMP/on.yaml")"
-want "B2 ScheduledBackup" "shared-pg-daily/shared-data" "$(b '.metadata.name + "/" + .metadata.namespace')"
+want "B2 ScheduledBackup" "$life-daily/shared-data" "$(b '.metadata.name + "/" + .metadata.namespace')"
 want "B2 schedule" "0 0 2 * * *" "$(b '.spec.schedule')"
 want "B2 target" "shared-pg/barmanObjectStore/self/true" "$(b '.spec.cluster.name + "/" + .spec.method + "/" + .spec.backupOwnerReference + "/" + (.spec.immediate | tostring)')"
 pass "B2 singleton: archive path, server name, key Secret reference and one daily ScheduledBackup at the defaults of record 0036"
@@ -101,11 +105,48 @@ backup:
 YAML
 helm template shared-pg . --namespace shared-data "${API[@]}" -f "$TMP/on.values.yaml" -f "$TMP/replica.values.yaml" > "$TMP/replica.yaml"
 want "B3 Clusters" "shared-pg-replica" "$(yq -N 'select(.kind == "Cluster") | .metadata.name' "$TMP/replica.yaml")"
-want "B3 archive" "s3://sov-bucket/database/region-b/shared-data shared-pg-replica" \
-  "$(yq -N 'select(.kind == "Cluster") | .spec.backup.barmanObjectStore.destinationPath + " " + .spec.backup.barmanObjectStore.serverName' "$TMP/replica.yaml")"
-want "B3 ScheduledBackup" "shared-pg-replica-daily shared-pg-replica" \
+life="$(yq -N 'select(.kind == "Cluster") | .spec.backup.barmanObjectStore.serverName' "$TMP/replica.yaml")"
+life_of "B3 serverName" shared-pg-replica "$life"
+want "B3 archive" "s3://sov-bucket/database/region-b/shared-data" \
+  "$(yq -N 'select(.kind == "Cluster") | .spec.backup.barmanObjectStore.destinationPath' "$TMP/replica.yaml")"
+want "B3 ScheduledBackup" "$life-daily shared-pg-replica" \
   "$(yq -N 'select(.kind == "ScheduledBackup") | .metadata.name + " " + .spec.cluster.name' "$TMP/replica.yaml")"
 pass "B3 replica half: the replica Cluster archives under its own name and region, and the ScheduledBackup targets it"
+
+# ── B3b ─────────────────────────────────────────────────────────────────────
+# One archive per life of the database. A copy of the chart in which each read of
+# the cluster is a value and the time is a random word: helm template has no
+# cluster, and two names of one second are equal.
+swap() { # <file> <from> <to>, on exactly one line of the copy
+  [ "$(grep -c -F -- "$2" "$TMP/chart/templates/$1")" = 1 ] || fail "B3b not one line of $1 holds: $2"
+  sed -i "s|$2|$3|" "$TMP/chart/templates/$1"
+}
+lives() { # <chart> <file>: serverName, ScheduledBackup, record and its policy
+  helm template shared-pg "$1" --namespace shared-data "${API[@]}" -f "$TMP/on.values.yaml" > "$2"
+  { yq -N 'select(.kind == "Cluster") | .spec.backup.barmanObjectStore.serverName' "$2"
+    yq -N 'select(.kind == "ScheduledBackup") | .metadata.name' "$2"
+    yq -N 'select(.kind == "ConfigMap" and .metadata.name == "shared-pg-archives") | (.data | keys | join(" ")) + "|" + .metadata.annotations."helm.sh/resource-policy"' "$2"
+  } | paste -sd' '
+}
+LIVE='lookup "postgresql.cnpg.io/v1" "Cluster" $namespace $name'
+copy() {
+  rm -rf "$TMP/chart"; cp -r . "$TMP/chart"
+  swap _helpers.tpl 'dateInZone "20060102t150405z" now "UTC"' 'uuidv4'
+  swap backup.yaml 'lookup "v1" "ConfigMap" $namespace $record' '(dict "data" (dict "earlier-life" "s3://sov-bucket/earlier"))'
+}
+copy
+got="$(lives "$TMP/chart" "$TMP/new.yaml")"; life="${got%% *}"
+[[ "$life" == shared-pg-*-*-* ]] || fail "B3b a new life is named '$life'"
+want "B3b a new life" "$life $(cut -c1-63 <<<"$life-daily") earlier-life $life|keep" "$got"
+want "B3b the path in the record" "s3://sov-bucket/database/region-a/shared-data" \
+  "$(LIFE="$life" yq -N 'select(.kind == "ConfigMap" and .metadata.name == "shared-pg-archives") | .data[strenv(LIFE)]' "$TMP/new.yaml")"
+swap _helpers.tpl "$LIVE" '(dict "spec" (dict "backup" (dict "barmanObjectStore" (dict "serverName" "shared-pg"))))'
+want "B3b a Cluster that stands" "shared-pg shared-pg-daily earlier-life shared-pg|keep" "$(lives "$TMP/chart" "$TMP/kept.yaml")"
+copy
+swap _helpers.tpl "$LIVE" '(dict "spec" (dict "backup" (dict "barmanObjectStore" (dict "destinationPath" "s3://x"))))'
+got="$(lives "$TMP/chart" "$TMP/plain.yaml")"
+want "B3b an archive without a serverName" "shared-pg" "${got%% *}"
+pass "B3b a new life gets a new archive in every object, a Cluster that stands keeps its own, and the record keeps the earlier names"
 
 # ── B4 ────────────────────────────────────────────────────────────────────
 for k in objectStore.endpoint objectStore.secretName region; do
@@ -156,9 +197,11 @@ for s in 16a-bp-postgres-shared:shared-pg 16c-bp-postgres-shared-b:shared-pg-b 1
   slot_values "$file" "$rel" > "$TMP/$db.values.yaml"
   helm template "$db" . --namespace shared-data "${API[@]}" -f "$TMP/$db.values.yaml" \
     --set-string backup.objectStore.bucket=sov-bucket --set-string backup.objectStore.endpoint=https://s3.example.test > "$TMP/$db.yaml"
-  want "B7 $file ScheduledBackup" "$db-daily/shared-data/$db" \
+  life="$(yq -N 'select(.kind == "Cluster") | .spec.backup.barmanObjectStore.serverName' "$TMP/$db.yaml")"
+  life_of "B7 $file serverName" "$db" "$life"
+  want "B7 $file ScheduledBackup" "$life-daily/shared-data/$db" \
     "$(yq -N 'select(.kind == "ScheduledBackup") | .metadata.name + "/" + .metadata.namespace + "/" + .spec.cluster.name' "$TMP/$db.yaml")"
-  want "B7 $file archive" "$db s3://sov-bucket/database/region-a/shared-data $db object-storage" \
+  want "B7 $file archive" "$db s3://sov-bucket/database/region-a/shared-data $life object-storage" \
     "$(yq -N 'select(.kind == "Cluster") | .metadata.name + " " + (.spec.backup.barmanObjectStore | .destinationPath + " " + .serverName + " " + .s3Credentials.accessKeyId.name)' "$TMP/$db.yaml")"
 done
 for a in reflection-allowed-namespaces reflection-auto-namespaces; do

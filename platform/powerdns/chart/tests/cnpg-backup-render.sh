@@ -8,6 +8,9 @@
 #   2. Without a bucket no Cluster has a backup section and no ScheduledBackup
 #      renders (no archive that can only fail and fill the volume).
 #   3. A bucket without region or endpoint is refused, naming the value.
+#   4. An archive belongs to one life of a database: a Cluster that does not stand
+#      yet gets a new archive name, one that stands keeps the name it has, and the
+#      kept record names the earlier ones.
 #
 # Usage: bash tests/cnpg-backup-render.sh [CHART_DIR]   (helm 3, yq v4)
 export KUBECONFIG=/dev/null LC_ALL=C
@@ -38,8 +41,8 @@ q "$CLUSTERS | .metadata.name + \" \" + (.metadata.namespace // \"probe-ns\")" "
 while read -r name ns; do
   one="$CLUSTERS | select(.metadata.name == \"$name\") | .spec.backup"
   got="$(q "$one | [.barmanObjectStore.destinationPath, .barmanObjectStore.serverName, .barmanObjectStore.endpointURL, .retentionPolicy] | join(\" \")" "$TMP/on.yaml")"
-  want="s3://probe-bucket/database/probe-region/$ns $name https://objects.example.test 30d"
-  if [ "$got" = "$want" ]; then pass "$name archives into its own path"; else fail "$name: backup is '$got', want '$want'"; fi
+  want="^s3://probe-bucket/database/probe-region/$ns $name-[0-9]{8}t[0-9]{6}z https://objects.example.test 30d\$"
+  if [[ "$got" =~ $want ]]; then pass "$name archives into its own path"; else fail "$name: backup is '$got', want '$want'"; fi
   got="$(q "$one.barmanObjectStore.s3Credentials | [.accessKeyId.name, .accessKeyId.key, .secretAccessKey.name, .secretAccessKey.key, .region.name, .region.key] | join(\" \")" "$TMP/on.yaml")"
   if [ "$got" = "object-storage s3-access-key object-storage s3-secret-key object-storage s3-region" ]; then pass "$name takes the key by reference"; else fail "$name: credentials are '$got'"; fi
   got="$(q "select(.kind == \"ScheduledBackup\" and .spec.cluster.name == \"$name\") | [.metadata.namespace, .spec.schedule, .spec.immediate, .spec.method] | join(\"|\")" "$TMP/on.yaml")"
@@ -59,5 +62,43 @@ if render "${BUCKET[@]}" "${ENDPOINT[@]}" > /dev/null 2> "$TMP/err" || ! grep -q
   fail "a bucket without a region is not refused by name"; else pass "a bucket without a region is refused"; fi
 if render "${BUCKET[@]}" "${REGION[@]}" > /dev/null 2> "$TMP/err" || ! grep -q "$P.objectStore.endpoint is required" "$TMP/err"; then
   fail "a bucket without an endpoint is not refused by name"; else pass "a bucket without an endpoint is refused"; fi
+
+# A copy of the chart in which each read of the cluster is a value and the time is
+# a random word: helm template has no cluster, and two names of one second are equal.
+swap() { # <from> <to>: in the one define file of the copy, on exactly one line
+  [ "$(grep -c -F -- "$1" "$TMP/chart/templates/_cnpg-backup.tpl")" = 1 ] || fail "not one line holds: $1"
+  sed -i "s|$1|$2|" "$TMP/chart/templates/_cnpg-backup.tpl"
+}
+copy() {
+  rm -rf "$TMP/chart"; cp -r "$chart_dir" "$TMP/chart"
+  swap 'dateInZone "20060102t150405z" now "UTC"' 'uuidv4'
+  swap 'lookup "v1" "ConfigMap" .namespace $record' '(dict "data" (dict "0-earlier" "s3://probe-bucket/earlier"))'
+}
+objects() { # <file> <name>: serverName|schedule|names in the record|keep policy
+  q "$CLUSTERS | select(.metadata.name == \"$2\") | .spec.backup.barmanObjectStore.serverName" "$1"
+  q "select(.kind == \"ScheduledBackup\" and .spec.cluster.name == \"$2\") | .metadata.name" "$1"
+  q "select(.kind == \"ConfigMap\" and .metadata.name == \"$2-archives\") | (.data | keys | join(\" \")) + \"|\" + .metadata.annotations.\"helm.sh/resource-policy\"" "$1"
+}
+copy
+helm template probe "$TMP/chart" "${BASE[@]}" "${BUCKET[@]}" "${ENDPOINT[@]}" "${REGION[@]}" > "$TMP/new.yaml"
+swap 'lookup "postgresql.cnpg.io/v1" "Cluster" .namespace .name' '(dict "spec" (dict "backup" (dict "barmanObjectStore" (dict "serverName" "kept-life"))))'
+helm template probe "$TMP/chart" "${BASE[@]}" "${BUCKET[@]}" "${ENDPOINT[@]}" "${REGION[@]}" > "$TMP/kept.yaml"
+copy
+swap 'lookup "postgresql.cnpg.io/v1" "Cluster" .namespace .name' '(dict "spec" (dict "backup" (dict "barmanObjectStore" (dict "destinationPath" "s3://x"))))'
+helm template probe "$TMP/chart" "${BASE[@]}" "${BUCKET[@]}" "${ENDPOINT[@]}" "${REGION[@]}" > "$TMP/plain.yaml"
+while read -r name ns; do
+  got="$(objects "$TMP/new.yaml" "$name" | paste -sd' ')"
+  life="${got%% *}"
+  daily="$(printf '%s-daily' "$life" | cut -c1-63)"
+  if [[ "$life" == "$name"-*-*-* ]] && [ "$got" = "$life ${daily%-} 0-earlier $life|keep" ]; then
+    pass "$name: a new life has one new archive name in every object, and the record keeps the earlier one"
+  else fail "$name: a new life renders '$got'"; fi
+  got="$(objects "$TMP/kept.yaml" "$name" | paste -sd' ')"
+  if [ "$got" = "kept-life kept-life-daily 0-earlier kept-life|keep" ]; then pass "$name: a Cluster that stands keeps its archive"
+  else fail "$name: a Cluster that stands renders '$got'"; fi
+  got="$(objects "$TMP/plain.yaml" "$name" | paste -sd' ')"
+  if [ "${got%% *}" = "$name" ]; then pass "$name: an archive without a serverName is the one of the Cluster's name"
+  else fail "$name: an archive without a serverName becomes '$got'"; fi
+done < "$TMP/names"
 
 exit "$FAIL"
