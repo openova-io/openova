@@ -17,11 +17,10 @@ region-A-copied ghcr dockerconfig via secretKeyRef in its own namespace, then
 runs the same `sovereign-ops closure-copy` step 03 runs in region A: it copies
 the signed release's closure (every artifact its release.yaml lists) from the
 origin into THIS region's local Harbor and verifies that the registry serves
-it, before step 04 pivots this region's nodes at it. The release public key,
-the version step 03 copied (empty in channel mode: the Job resolves the channel
-itself) and, while that release is still a candidate, its id and its kit's
-address arrive as keys of the region-local ConfigMap
-`cutover-secondary-harbor-prewarm` the region-A leg creates. The API-scoped
+it, before step 04 pivots this region's nodes at it. The release public key, the
+version step 03 copied (the Job stops without one) and, while that release is
+still a candidate, its id and its kit's address arrive as keys of the region-local
+ConfigMap `cutover-secondary-harbor-prewarm` the region-A leg creates. The API-scoped
 prep a secondary's `default` SA cannot do — install the region-local CoreDNS
 pin, copy the ghcr cred, create that ConfigMap — is done by the region-A step-03
 leg through that region's admin kubeconfig (cutover-secondary-kubeconfigs).
@@ -67,6 +66,10 @@ data:
       exit 1
     fi
     export RELEASE_PUBLIC_KEY_B64
+    if [ -z "${RELEASE_VERSION}" ]; then
+      echo "[secondary-harbor-prewarm] FATAL: no release version in the ConfigMap cutover-secondary-harbor-prewarm, so this region's copy stops before it copies or deletes anything." >&2
+      exit 1
+    fi
 
     {{- /*
      Public-dest readiness probe — registry.<fqdn> resolves to THIS region's
@@ -110,12 +113,11 @@ data:
     set -- --from "${ORIGIN_REGISTRY_HOST}" --from-scheme "${ORIGIN_REGISTRY_SCHEME}" \
       --to "${HARBOR_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
       --release-path "${REGISTRY_PATH_RELEASE}" \
-      --auth-file /tmp/auth.json --to-login-dir /tmp/login
-    if [ -n "${RELEASE_VERSION}" ]; then set -- "$@" --version "${RELEASE_VERSION}"; else set -- "$@" --channel "${RELEASE_CHANNEL}"; fi
+      --auth-file /tmp/auth.json --to-login-dir /tmp/login --version "${RELEASE_VERSION}"
     if [ -n "${RELEASE_CANDIDATE}" ]; then set -- "$@" --candidate "${RELEASE_CANDIDATE}" --candidate-kit "${RELEASE_CANDIDATE_KIT}"; fi
     if [ -n "${ORIGIN_REGISTRY_CA_B64}" ]; then printf '%s' "${ORIGIN_REGISTRY_CA_B64}" | base64 -d > /tmp/origin-ca.pem; set -- "$@" --from-ca /tmp/origin-ca.pem; fi
     if [ -n "${LOCAL_REGISTRY_CA_B64}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /tmp/to-ca.pem; set -- "$@" --to-ca /tmp/to-ca.pem; fi
-    echo "[secondary-harbor-prewarm] closure-copy of release ${RELEASE_VERSION:-on channel ${RELEASE_CHANNEL}} from ${ORIGIN_REGISTRY_HOST}/${REGISTRY_PATH_RELEASE} into ${HARBOR_HOST}"
+    echo "[secondary-harbor-prewarm] closure-copy of release ${RELEASE_VERSION} from ${ORIGIN_REGISTRY_HOST}/${REGISTRY_PATH_RELEASE}${RELEASE_CANDIDATE:+, candidate ${RELEASE_CANDIDATE} beside ${RELEASE_CANDIDATE_KIT},} into ${HARBOR_HOST}"
     /ops/sovereign-ops closure-copy "$@" || { _cc_rc=$?; echo "[secondary-harbor-prewarm] FATAL: closure-copy exited ${_cc_rc} (75 = transient)" >&2; exit "${_cc_rc}"; }
     echo "[secondary-harbor-prewarm] step complete for this region"
   {{- /*
@@ -194,8 +196,6 @@ data:
                   value: {{ .Values.closureCopy.toCAB64 | quote }}
                 - name: REGISTRY_PATH_RELEASE
                   value: {{ .Values.closureCopy.releasePath | quote }}
-                - name: RELEASE_CHANNEL
-                  value: {{ .Values.closureCopy.channel | quote }}
                 - name: HARBOR_USERNAME
                   valueFrom:
                     secretKeyRef:

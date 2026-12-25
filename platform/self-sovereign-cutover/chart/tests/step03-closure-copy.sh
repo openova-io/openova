@@ -17,8 +17,11 @@
 #       curl or copy; with a stub that has it they go on;
 #   (e) the release Jobs list a candidate's charts by the same command and values;
 #   (f) the release both scripts ask closure-copy for: the one the Sovereign runs, beside its kit
-#       while it is a candidate; a delivery's own version; the channel only when no version is set;
-#       and bootstrap-kit slot 06a sets the three values from the Sovereign's own settings.
+#       while it is a candidate (also a kit behind the proxy of the parent's registry, over http and
+#       https, with the origin's CA); a delivery's own version; never a channel; and bootstrap-kit
+#       slot 06a sets the three values from the Sovereign's own settings;
+#   (g) step 03 stops before any change when the version to copy is empty or is not the release the
+#       Sovereign runs, and the secondary script stops when it is handed no version.
 # Before the change step 03 ran the skopeo copy of the enumerated images: (a) fails there.
 #
 # Usage: bash tests/step03-closure-copy.sh [CHART_DIR]
@@ -42,8 +45,7 @@ VALS=(
   REGISTRY_PATH_RELEASE=acme/release-bom closureCopy.releasePath
   RELEASE_VERSION=9.8.7 closureCopy.version
   RELEASE_CANDIDATE=20260102T030405Z-0a1b2c3 closureCopy.candidate
-  RELEASE_CANDIDATE_KIT=oci://origin.example.test/acme/candidates/kit closureCopy.candidateKit
-  RELEASE_CHANNEL=beta-channel closureCopy.channel
+  RELEASE_CANDIDATE_KIT=http://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit closureCopy.candidateKit
   RELEASE_PUBLIC_KEY_B64=cmVsZWFzZS1rZXk= closureCopy.publicKeyB64
 )
 SETS=(--set sovereign.fqdn=sov.example.test --set secondaryRegions.replicaRegion=region-b
@@ -182,7 +184,7 @@ asked() { # asked <script> <env assignment ...>: the release arguments the scrip
   local s="$1"; shift
   { echo 'set -eu'; awk '/^_cc_version=/{p=1} /^set -- --from /{p=1} /ORIGIN_REGISTRY_CA_B64/{p=0} p' "${TMP}/${s}"; echo 'echo "$*"'; } >"${TMP}/asked.sh"
   env -i PATH="${PATH}" ORIGIN_REGISTRY_HOST=o ORIGIN_REGISTRY_SCHEME=https HARBOR_HOST=h LOCAL_REGISTRY_SCHEME=https \
-    REGISTRY_PATH_RELEASE=r RELEASE_CHANNEL=stable "$@" sh "${TMP}/asked.sh" 2>&1 | sed 's#^.*--to-login-dir /tmp/login ##'
+    REGISTRY_PATH_RELEASE=r "$@" sh "${TMP}/asked.sh" 2>&1 | sed 's#^.*--to-login-dir /tmp/login ##'
 }
 want() { # want <script> <case> <arguments> <env assignment ...>
   local s="$1" c="$2" w="$3" got; shift 3
@@ -190,11 +192,18 @@ want() { # want <script> <case> <arguments> <env assignment ...>
   [ "${got}" = "${w}" ] && pass "${s}: ${c}: ${got}" || fail "${s}: ${c}: '${got}', want '${w}'"
 }
 ID=20260102T030405Z-0a1b2c3
-KIT=oci://o/candidates/kit
 for s in run.sh sec.sh; do
+ for KIT in oci://o/candidates/catalyst-kit http://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit \
+   https://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit; do
   want "${s}" "a Sovereign on a candidate" "--version 1.2.3 --candidate ${ID} --candidate-kit ${KIT}" \
     RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE="${ID}" RELEASE_CANDIDATE_KIT="${KIT}"
-  want "${s}" "no version and no candidate" "--channel stable" RELEASE_VERSION= RELEASE_CANDIDATE= RELEASE_CANDIDATE_KIT=
+ done
+  # The one origin CA is given to the copy of either address: the parent's registry may need it.
+  ca=$(grep -n -- '--from-ca ' "${TMP}/${s}" | sed -n 1p | cut -d: -f1)
+  cp=$(grep -n 'closure-copy "\$@"' "${TMP}/${s}" | sed -n 1p | cut -d: -f1)
+  [ -n "${ca}" ] && [ -n "${cp}" ] && [ "${ca}" -lt "${cp}" ] && pass "${s}: --from-ca (line ${ca}) is given to the copy (line ${cp})" \
+    || fail "${s}: --from-ca at '${ca}', the copy at '${cp}'"
+  ! grep -q -- '--channel\|RELEASE_CHANNEL' "${TMP}/${s}" && pass "${s}: no channel names the release" || fail "${s}: a channel can still name the release"
   want "${s}" "a version alone" "--version 1.2.3" RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE= RELEASE_CANDIDATE_KIT=
 done
 want run.sh "a delivery on that Sovereign" "--version 1.2.4" \
@@ -206,6 +215,59 @@ if [ -f "${SLOT}" ]; then
     [ "${got}" = "${kv#*=}" ] && pass "slot 06a sets closureCopy.${kv%%=*} to ${got}" || fail "slot 06a sets closureCopy.${kv%%=*} to '${got}', want ${kv#*=}"
   done
 else fail "no bootstrap-kit slot at ${SLOT}: nothing to judge"; fi
+
+echo "[step03-closure-copy] (g) a release that is not the running one stops the copy before any change"
+mkdir -p "${TMP}/bin"
+# The stub answers the one read of the running version, and records every call.
+cat >"${TMP}/bin/kubectl" <<'EOF'
+#!/bin/sh
+echo "$*" >>"${CALLS}"
+[ "$*" = "-n flux-system get configmap sovereign-release -o jsonpath={.data.RELEASE_RUNNING_VERSION}" ] || exit 1
+[ -n "${RUNS}" ] || exit 1
+printf '%s' "${RUNS}"
+EOF
+chmod +x "${TMP}/bin/kubectl"
+stub '  -candidate-kit string'
+# The head of step 03: from its first line to the status re-seed, its first change on the cluster.
+awk '/cutover-status|re-seed|STATUS/{exit} {print}' "${TMP}/run.sh" | sed "s#/ops/sovereign-ops#${TMP}/ops/sovereign-ops#g" >"${TMP}/head.sh"
+echo 'echo REACHED-CHANGE' >>"${TMP}/head.sh"
+head03() { # head03 <running version, empty = unreadable> <env assignment ...>
+  local r="$1"; shift; : >"${TMP}/calls"
+  env -i PATH="${TMP}/bin:${PATH}" CALLS="${TMP}/calls" RUNS="${r}" "$@" sh "${TMP}/head.sh" >"${TMP}/head.out" 2>&1
+}
+stops() { # stops <case> <running version> <env assignment ...>
+  local c="$1"; shift
+  head03 "$@"; local rc=$?
+  [ "${rc}" = 1 ] && grep -q 'FATAL: the release to copy .* is not the release this Sovereign runs' "${TMP}/head.out" \
+    && ! grep -q REACHED-CHANGE "${TMP}/head.out" && ! grep -qv ' get configmap sovereign-release ' "${TMP}/calls" \
+    && pass "run.sh: ${c}: stops before any change" || fail "run.sh: ${c}: exit ${rc}, $(paste -sd'|' - <"${TMP}/head.out")"
+}
+goes() { # goes <case> <running version> <env assignment ...>
+  local c="$1"; shift
+  head03 "$@"; local rc=$?
+  [ "${rc}" = 0 ] && grep -qx REACHED-CHANGE "${TMP}/head.out" && pass "run.sh: ${c}: goes on" \
+    || fail "run.sh: ${c}: exit ${rc}, $(paste -sd'|' - <"${TMP}/head.out")"
+}
+goes "the version is the running one" 1.2.3 RELEASE_VERSION=1.2.3
+goes "a delivery brings another version" 1.2.3 RELEASE_VERSION=1.2.3 CANDIDATE=1.2.4
+stops "an older release than the running one" 1.2.3 RELEASE_VERSION=1.2.2
+stops "no version, a running one" 1.2.3 RELEASE_VERSION=
+stops "a version, no readable running one" "" RELEASE_VERSION=1.2.3
+stops "neither is known" "" RELEASE_VERSION=
+{ echo 'set -eu'; awk '/^RELEASE_VERSION=/{p=1} /^export RELEASE_PUBLIC_KEY_B64/{e=1} p {print} e && /^fi$/{exit}' "${TMP}/sec.sh" \
+  | sed "s#/work/#${TMP}/work/#g"; echo 'echo REACHED-COPY'; } >"${TMP}/sechead.sh"
+mkdir -p "${TMP}/work"
+for v in "" 1.2.3; do
+  printf '%s' "${v}" >"${TMP}/work/release-version"
+  env -i PATH="${PATH}" HARBOR_HOST=h RELEASE_PUBLIC_KEY_B64=k sh "${TMP}/sechead.sh" >"${TMP}/sec.out" 2>&1; rc=$?
+  if [ -z "${v}" ]; then
+    [ "${rc}" = 1 ] && grep -q 'FATAL: no release version' "${TMP}/sec.out" && pass "sec.sh: no version: stops before it copies" \
+      || fail "sec.sh: no version: exit ${rc}, $(paste -sd'|' - <"${TMP}/sec.out")"
+  else
+    [ "${rc}" = 0 ] && grep -qx REACHED-COPY "${TMP}/sec.out" && pass "sec.sh: version ${v}: goes on" \
+      || fail "sec.sh: version ${v}: exit ${rc}, $(paste -sd'|' - <"${TMP}/sec.out")"
+  fi
+done
 
 echo
 if [ "${FAILURES}" -gt 0 ]; then echo "[step03-closure-copy] ${FAILURES} failure(s)"; exit 1; fi

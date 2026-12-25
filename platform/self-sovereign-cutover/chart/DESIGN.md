@@ -90,7 +90,15 @@ beside that kit, verify the bill and the kit with the release key as always, and
 write them to the Sovereign's registry at the release's own paths and version
 tag. A candidate that cannot be found, is not signed or holds another version
 stops the step before anything is copied. On a promoted release both values
-change nothing. Step 11 verifies the same `closureCopy.version`.
+change nothing. The kit may lie on another registry than `closureCopy.originHost`,
+for example behind the parent's proxy: the bill, the kit and the packs are then read
+from that registry and everything else from the origin. Step 11 verifies the same
+`closureCopy.version`.
+
+No channel is read. Before it copies anything, and so before a node or a Flux source
+changes, step 3 stops when `closureCopy.version` is empty or is not the
+`RELEASE_RUNNING_VERSION` that `flux-system/sovereign-release` holds at that moment.
+Only a delivery names another release, its own (`CANDIDATE`).
 
 Before it copies anything, step 3 checks that its image carries the command
 (`sovereign-ops closure-copy --help` lists `-candidate-kit`). An image that

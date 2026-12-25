@@ -40,6 +40,12 @@ data:
       echo "[harbor-prewarm] FATAL: the image {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "pre" "Values" .Values) }} lacks the command sovereign-ops closure-copy --candidate-kit, so step 3 stops before it copies or deletes anything."
       exit 1
     fi
+    {{- /* Unless a delivery names its release, step 3 copies the running one alone: any other, or none known, would leave the nodes and Flux on registries without it. */}}
+    _running="$(kubectl -n flux-system get configmap sovereign-release -o jsonpath='{.data.RELEASE_RUNNING_VERSION}' 2>/dev/null || true)"
+    if [ -z "${CANDIDATE:-}" ] && { [ -z "${RELEASE_VERSION}" ] || [ "${_running}" != "${RELEASE_VERSION}" ]; }; then
+      echo "[harbor-prewarm] FATAL: the release to copy (closureCopy.version '${RELEASE_VERSION}') is not the release this Sovereign runs (RELEASE_RUNNING_VERSION '${_running}' of flux-system/sovereign-release), so step 3 stops before it copies or changes anything."
+      exit 1
+    fi
 
     {{- /*
      #6356 — RE-SEED THE STATUS ConfigMap IF IT IS EMPTY. 09-cutover-status-
@@ -749,7 +755,7 @@ data:
      closureCopy.publicKeyB64, else the key the Sovereign was installed with
      (flux-system/release-signing-key). A delivery copies its version (CANDIDATE);
      otherwise the release this Sovereign runs (closureCopy.version, a candidate
-     beside its candidateKit), else the channel. Exit 75 is transient: retried.
+     beside its candidateKit, on that kit's registry). Exit 75 is transient: retried.
     */}}
     umask 077
     printf '%s' "${dc_decoded}" > /tmp/auth.json
@@ -770,12 +776,11 @@ data:
     set -- --from "${ORIGIN_REGISTRY_HOST}" --from-scheme "${ORIGIN_REGISTRY_SCHEME}" \
       --to "${HARBOR_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
       --release-path "${REGISTRY_PATH_RELEASE}" \
-      --auth-file /tmp/auth.json --to-login-dir /tmp/login
-    if [ -n "${_cc_version}" ]; then set -- "$@" --version "${_cc_version}"; else set -- "$@" --channel "${RELEASE_CHANNEL}"; fi
+      --auth-file /tmp/auth.json --to-login-dir /tmp/login --version "${_cc_version}"
     if [ -n "${RELEASE_CANDIDATE}" ]; then set -- "$@" --candidate "${RELEASE_CANDIDATE}" --candidate-kit "${RELEASE_CANDIDATE_KIT}"; fi
     if [ -n "${ORIGIN_REGISTRY_CA_B64}" ]; then printf '%s' "${ORIGIN_REGISTRY_CA_B64}" | base64 -d > /tmp/origin-ca.pem; set -- "$@" --from-ca /tmp/origin-ca.pem; fi
     if [ -n "${LOCAL_REGISTRY_CA_B64}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /tmp/to-ca.pem; set -- "$@" --to-ca /tmp/to-ca.pem; fi
-    echo "[harbor-prewarm] closure-copy of release ${_cc_version:-on channel ${RELEASE_CHANNEL}} from ${ORIGIN_REGISTRY_HOST}/${REGISTRY_PATH_RELEASE} into ${HARBOR_HOST}"
+    echo "[harbor-prewarm] closure-copy of release ${_cc_version} from ${ORIGIN_REGISTRY_HOST}/${REGISTRY_PATH_RELEASE}${RELEASE_CANDIDATE:+, candidate ${RELEASE_CANDIDATE} beside ${RELEASE_CANDIDATE_KIT},} into ${HARBOR_HOST}"
     /ops/sovereign-ops closure-copy "$@" || { _cc_rc=$?; echo "[harbor-prewarm] FATAL: closure-copy exited ${_cc_rc} (75 = transient)"; exit "${_cc_rc}"; }
     echo "[harbor-prewarm] closure-copy complete: ${HARBOR_HOST} holds and serves the release's closure"
     {{- if or .Values.secondaryRegions.prewarmSecondaryHarbor .Values.secondaryRegions.replicaRegion }}
@@ -876,7 +881,7 @@ data:
        (delete a prior attempt first — a Job pod template is immutable). Only
        __REGION__ and __REGISTRY_PIN_IP__ are substituted.
       */}}
-      echo "[harbor-prewarm] #7938 secondary region ${region}: also mirrors the pins of ${UPSTREAM_BRANCH} — closure-copy of release ${_cc_version:-on channel ${RELEASE_CHANNEL}} into this region's registry"
+      echo "[harbor-prewarm] #7938 secondary region ${region}: also mirrors the pins of ${UPSTREAM_BRANCH} — closure-copy of release ${_cc_version} into this region's registry"
       kubectl --kubeconfig "${skc}" -n "${SECONDARY_HARBOR_NAMESPACE}" create configmap cutover-secondary-harbor-prewarm \
         --from-file=secondary-harbor-prewarm.sh=/secondary-harbor-prewarm/secondary-harbor-prewarm.sh \
         --from-literal=release-public-key-b64="${RELEASE_PUBLIC_KEY_B64}" \
@@ -993,8 +998,6 @@ data:
             value: {{ .Values.closureCopy.version | quote }}
           - {name: RELEASE_CANDIDATE, value: {{ .Values.closureCopy.candidate | quote }}}
           - {name: RELEASE_CANDIDATE_KIT, value: {{ .Values.closureCopy.candidateKit | quote }}}
-          - name: RELEASE_CHANNEL
-            value: {{ .Values.closureCopy.channel | quote }}
           - name: RELEASE_PUBLIC_KEY_B64
             value: {{ .Values.closureCopy.publicKeyB64 | quote }}
           {{- /*
