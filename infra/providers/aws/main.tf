@@ -807,6 +807,9 @@ locals {
     # The machine's ID is its own answer from the metadata service, which
     # cloud-init read with a session token; without one the boot stops here.
     # provider_id_cmd is for a cloud that names the node after it registered.
+    # The second step sets the three file-watch limits of the workers
+    # (cloudinit-worker.tftpl) before k3s starts: the first-boot program of the
+    # machine image sets none. systemd reads the file at every later start.
     provider_id_cmd  = ""
     provider_prelude = <<-EOT
       - |
@@ -814,6 +817,10 @@ locals {
         case "$id" in i-*) ;; *) echo "[provider-id] FATAL: the metadata service gave no machine ID" >&2; exit 89 ;; esac
         mkdir -p /etc/rancher/k3s/config.yaml.d || exit 89
         printf 'kubelet-arg+:\n  - provider-id=aws:///${local.zone_a[r.code]}/%s\n' "$id" > /etc/rancher/k3s/config.yaml.d/provider-id.yaml || exit 89
+      - |
+        limits=/etc/sysctl.d/99-inotify.conf
+        printf 'fs.inotify.%s\n' max_user_instances=8192 max_user_watches=1048576 max_queued_events=16384 > "$limits" || exit 89
+        sysctl -p "$limits" || { echo "[file-watch-limits] FATAL: the kernel did not take them" >&2; exit 89; }
     EOT
 
     # CLD-132 — the gateway binds the host ports: gateway_host_network equals

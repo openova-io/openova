@@ -10,7 +10,7 @@ spec:
   # sets and the pod reads as CSI-mounted files + the judge policy file + the
   # Cilium policy of the pod. Lockstep with products/ops-records/chart/
   # Chart.yaml and the pin of bootstrap-kit slot 83.
-  version: 0.1.5
+  version: 0.1.6
   card:
     title: Operations records
     summary: Signals, incidents and judgements of the platform's own agents — the records the console reads and the judges decide on.

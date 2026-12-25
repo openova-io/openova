@@ -63,7 +63,7 @@ spec:
       chart: bp-ops-records
       # 0.1.0 (AIP-226): first release. Lockstep with
       # products/ops-records/chart/Chart.yaml and blueprint.yaml.
-      version: 0.1.5
+      version: 0.1.6
       sourceRef:
         kind: HelmRepository
         name: bp-flux
