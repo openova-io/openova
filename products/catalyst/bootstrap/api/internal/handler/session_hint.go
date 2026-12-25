@@ -7,7 +7,7 @@
 // marketplace (`core/marketplace/`) is a STATIC build on a SEPARATE host
 // whose auth is deliberately client-side, so its JavaScript cannot read
 // that cookie — `document.cookie` is empty even on the console's own
-// origin. Measured on hw292 2026-08-10: an owner holding a live console
+// origin. Measured live 2026-08-10: an owner holding a live console
 // session (`GET /api/v1/whoami` -> 200, tier `owner`, seconds later)
 // opened their own voucher-redeem URL and was shown the "Sign up to
 // redeem" stranger form; `redirectCount` was 0. The marketplace root
@@ -34,9 +34,9 @@
 //
 // ── Scope, stated honestly ───────────────────────────────────────────
 //
-// The hint is scoped to `sessionCookieDomain(r)` — EXACTLY the domain
-// the real session cookie already spans. It therefore reaches every host
-// the session itself reaches and not one host more:
+// The hint is scoped to `sessionHintDomain(r)`, the domain around the
+// console host. That is wider than the session cookie, which stays on the
+// console host alone, and it is harmless because the hint is no credential:
 //
 //	console.<sov>            -> Domain=.<sov>        -> marketplace.<sov> READS IT
 //	console.<slug>.<sov>     -> Domain=.<sov>        -> marketplace.<sov> READS IT
@@ -58,7 +58,7 @@ import (
 
 // SessionHintCookieName is the NON-HttpOnly companion to
 // auth.SessionCookieName. Readable by client-side JS on any host inside
-// the session cookie's domain, so a static sibling app (the marketplace)
+// the domain of sessionHintDomain, so a static sibling app (the marketplace)
 // can tell that a session exists without ever seeing the session itself.
 const SessionHintCookieName = "catalyst_session_hint"
 
@@ -114,11 +114,10 @@ func buildSessionHintValue(org string) string {
 
 // setSessionHintCookie emits the hint next to a freshly minted session.
 //
-// Attributes mirror the session cookie (Path, Domain, Max-Age, Secure,
-// SameSite) so the two live and die together in the browser's jar. The
-// ONE deliberate difference is HttpOnly:false — that difference is the
-// entire point, and it is safe only because the value is not a
-// credential.
+// Path, Max-Age, Secure and SameSite mirror the session cookie so the two
+// live and die together in the browser's jar. Two differences are deliberate:
+// HttpOnly:false and the wider Domain. Both are the point of the hint, and
+// safe only because the value is not a credential.
 //
 // Call this AFTER the session cookie's own http.SetCookie: HandlePinVerify
 // and HandleOrgHandover both call w.Header().Del("Set-Cookie") immediately

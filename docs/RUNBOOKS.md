@@ -722,7 +722,7 @@ For Sovereigns hosting multiple Organizations with per-Org Keycloak realms (G117
 | 3 (broker → sovereign realm) | `https://auth.<sov-fqdn>/realms/sovereign/protocol/openid-connect/auth?…` | `sovereign-broker` IdP federates to sovereign realm |
 | 4 (sovereign IDR → catalyst-pin) | `https://auth.<sov-fqdn>/realms/sovereign/broker/catalyst-pin/login?session_code=…` | Sovereign realm's IDR auto-303s here because `defaultProvider=catalyst-pin` (PR #2730) |
 | 5 (catalyst-pin → catalyst-api) | `https://api.<sov-fqdn>/oidc/auth?…` | KC's broker call to catalyst-api `/oidc/auth` |
-| 6 (catalyst-api → console login OR back to KC with code) | depends on PIN cookie | If valid `catalyst_session` cookie present → 302 back to KC with `code`; otherwise 302 to `console.<sov>/login` |
+| 6 (catalyst-api → console login OR back to KC with code) | depends on PIN cookie | The session cookie belongs to the console host, so `api.<sov>` answers 302 to the same path on `console.<sov>`. There: valid `catalyst_session` cookie → 302 back to KC with `code`; otherwise 302 to `console.<sov>/login` |
 
 Five distinct token exchanges; six 303/302 redirects. Total wall-clock for a logged-in user with valid PIN session: < 1 s.
 

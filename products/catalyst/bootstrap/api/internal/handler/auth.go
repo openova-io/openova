@@ -309,32 +309,48 @@ func requestHost(r *http.Request) string {
 	return strings.ToLower(host)
 }
 
-// sessionCookieDomain derives the Domain attribute for the catalyst_session
-// cookie from the REQUEST HOST (#4101, 2026-06-22).
+// sessionCookieDomain returns the Domain attribute of the session cookie:
+// the configured CATALYST_SESSION_COOKIE_DOMAIN, or "" when none is set.
+//
+// "" leaves the attribute out, so the browser keeps the cookie for the exact
+// console host that signed the person in (RFC 6265 section 5.3). Every reader
+// of the session is served on that host: the console's own /api/, and the
+// sign-in bridge's /oidc/auth. Never derive a parent domain here.
+func sessionCookieDomain() string {
+	return strings.TrimSpace(os.Getenv("CATALYST_SESSION_COOKIE_DOMAIN"))
+}
+
+// expireWideSessionCookies expires the session cookies that an earlier
+// release set for the whole domain of the console host. The browser keeps
+// them beside the host's own cookie of the same name, because Domain is part
+// of a cookie's identity. Every path that starts or ends a session calls it.
+// It writes nothing when a cookie domain is configured, or when the host has
+// no wider domain.
+func expireWideSessionCookies(w http.ResponseWriter, r *http.Request, secure bool) {
+	if sessionCookieDomain() != "" {
+		return
+	}
+	wide := sessionHintDomain(r)
+	if wide == "" {
+		return
+	}
+	w.Header().Add("Set-Cookie", buildClearSessionCookie(auth.SessionCookieName, wide, secure))
+	w.Header().Add("Set-Cookie", buildClearSessionCookie("catalyst_refresh", wide, secure))
+}
+
+// sessionHintDomain derives the Domain attribute of the session HINT cookie
+// (session_hint.go) from the REQUEST HOST (#4101, 2026-06-22). The hint holds
+// no credential, and the marketplace on a sibling host reads it. The session
+// cookie itself never uses this domain.
 //
 // Resolution order:
-//  1. CATALYST_SESSION_COOKIE_DOMAIN env — explicit operator override
-//     (used on Catalyst-Zero, e.g. "console.example.com"). Wins
-//     unconditionally so existing deployments are unaffected.
-//  2. Request host under the Sovereign FQDN (console.<fqdn>, api.<fqdn>,
-//     the bare <fqdn>, or any *.<fqdn>): scope to ".<SOVEREIGN_FQDN>" so
-//     the cookie covers console./api./marketplace. of the Sovereign's own
-//     front door (the G113-followup hw86 behaviour — preserved).
+//  1. CATALYST_SESSION_COOKIE_DOMAIN env: explicit override, wins.
+//  2. Request host under the Sovereign FQDN: ".<SOVEREIGN_FQDN>".
 //  3. Pool-domain Org host (console.<org>.<pool-zone> on a Sovereign whose
-//     FQDN is a DIFFERENT registrable domain — e.g. console.demo.omani.homes
-//     on an omantel.biz Sovereign): strip the leading service label
-//     (console./api./marketplace.) and scope to ".<org>.<pool-zone>"
-//     (".demo.omani.homes"). This covers the Org's console + api +
-//     marketplace hosts WITHOUT bleeding the session to sibling Orgs on the
-//     same pool zone (a ".omani.homes" wide cookie would let demo's session
-//     reach acme.omani.homes — a cross-Org leak we deliberately avoid).
-//  4. No SOVEREIGN_FQDN and an unrecognised host (CI, local dev): empty
-//     Domain → host-only cookie (unchanged legacy fallback).
-//
-// The empty-Domain return is also used when the host can't be sensibly
-// scoped (a bare hostname with no dot), keeping the cookie host-only rather
-// than emitting an invalid Domain attribute the browser would reject.
-func sessionCookieDomain(r *http.Request) string {
+//     FQDN is a DIFFERENT registrable domain): strip the leading service
+//     label and scope to ".<org>.<pool-zone>", never to the pool zone.
+//  4. No SOVEREIGN_FQDN and an unrecognised host (CI, local dev): "".
+func sessionHintDomain(r *http.Request) string {
 	if v := strings.TrimSpace(os.Getenv("CATALYST_SESSION_COOKIE_DOMAIN")); v != "" {
 		return v
 	}
@@ -366,7 +382,7 @@ func sessionCookieDomain(r *http.Request) string {
 
 // orgCookieSuffix strips a single leading service label (console / api /
 // marketplace / auth) from a per-Org host and returns the remaining
-// suffix, which is the correct cookie Domain seed for that Org's family of
+// suffix, which is the correct hint cookie Domain seed for that Org's family of
 // subdomains. Returns "" when the host has no recognisable service label
 // or is too short to scope safely (≤2 labels → would over-widen to the
 // registrable domain).
@@ -1000,16 +1016,9 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 
 	cookieMaxAge := int(pinSessionTTL.Seconds())
 	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
-	// #4101 (2026-06-22): derive the cookie Domain from the REQUEST HOST,
-	// not blindly from SOVEREIGN_FQDN. A pool-domain Org console is served
-	// at console.<org>.<pool-zone> (e.g. console.demo.omani.homes) by the
-	// SAME Sovereign catalyst-api whose SOVEREIGN_FQDN is the Sovereign
-	// front door (omantel.biz). The previous logic stamped Domain=.omantel.biz
-	// on a Set-Cookie issued for console.demo.omani.homes — the browser
-	// REJECTS a cookie whose Domain doesn't cover the current host, so the
-	// catalyst_session cookie was silently dropped and the very next whoami
-	// on the same host returned 401 (BUG 1, live on omantel.biz 2026-06-22).
-	cookieDomain := sessionCookieDomain(r)
+	// The session stays on the console host that signs the person in: see
+	// sessionCookieDomain.
+	cookieDomain := sessionCookieDomain()
 
 	// ── Session-replay defence (TBD-F7 / #1730, Wave 28-F discovery) ─────
 	//
@@ -1030,6 +1039,7 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 	// minted JWT in `accessToken` (built from `SignCustomClaims` above)
 	// is the ONLY catalyst_session value the browser receives.
 	w.Header().Del("Set-Cookie")
+	expireWideSessionCookies(w, r, secure)
 
 	http.SetCookie(w, &http.Cookie{
 		Name:     auth.SessionCookieName,
@@ -1059,7 +1069,7 @@ func (h *Handler) HandlePinVerify(w http.ResponseWriter, r *http.Request) {
 	// stranger signup form. This carries "a session exists" + the Org slug
 	// and nothing else — see session_hint.go. Emitted AFTER the Del above so
 	// the replay defence does not drop it.
-	setSessionHintCookie(w, orgClaim, cookieDomain, cookieMaxAge, secure)
+	setSessionHintCookie(w, orgClaim, sessionHintDomain(r), cookieMaxAge, secure)
 
 	h.log.Info("pin/verify: session established",
 		"email", email,
@@ -1176,18 +1186,17 @@ func (h *Handler) HandleAuthLogout(w http.ResponseWriter, r *http.Request) {
 	// explicitly negative-aged the cookie. Browsers honour both `=-1`
 	// and `=0` per RFC 6265bis (any non-positive value = immediate
 	// expiry), so this is a wire-shape choice, not a semantic one.
-	// #4101: mirror the request-host-derived domain from HandlePinVerify so
-	// logout clears the SAME cookie the login set — including pool-domain Org
-	// consoles where the cookie is scoped to .<org>.<pool-zone> rather than
-	// .<SOVEREIGN_FQDN>. Browsers require an exact Domain match to delete.
-	cookieDomain := sessionCookieDomain(r)
+	// The clear carries the Domain the sign-in used: browsers require an exact
+	// match to delete.
+	cookieDomain := sessionCookieDomain()
 	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 	w.Header().Add("Set-Cookie", buildClearSessionCookie(auth.SessionCookieName, cookieDomain, secure))
 	w.Header().Add("Set-Cookie", buildClearSessionCookie("catalyst_refresh", cookieDomain, secure))
+	expireWideSessionCookies(w, r, secure)
 	// #5940: the hint must die with the session. A hint that outlives
 	// sign-out bounces a signed-OUT visitor to a console that immediately
 	// asks them to sign in, with no way back to the storefront.
-	w.Header().Add("Set-Cookie", buildClearSessionHintCookie(cookieDomain, secure, "Max-Age=-1"))
+	w.Header().Add("Set-Cookie", buildClearSessionHintCookie(sessionHintDomain(r), secure, "Max-Age=-1"))
 
 	// Build the Keycloak end_session_endpoint URL. Returns "" when KC
 	// is not wired (CATALYST_KC_ADDR unset, e.g. CI / contabo bring-up).
@@ -1484,7 +1493,7 @@ func whoamiInjectTierRoles(ra *whoamiRealmAccess, tier string) {
 // auth_logout_test.go's TestHandleAuthSessionLogout_PostWireShape (qa-loop iter-4
 // auth-session-logout-405 fix; restored 2026-05-10 after a cherry-pick lost it).
 func (h *Handler) HandleAuthSessionLogout(w http.ResponseWriter, r *http.Request) {
-	domain := strings.TrimSpace(os.Getenv("CATALYST_SESSION_COOKIE_DOMAIN"))
+	domain := sessionCookieDomain()
 	secure := strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 	for _, name := range []string{"catalyst_session", "catalyst_refresh"} {
 		var b strings.Builder
@@ -1497,12 +1506,13 @@ func (h *Handler) HandleAuthSessionLogout(w http.ResponseWriter, r *http.Request
 		}
 		w.Header().Add("Set-Cookie", b.String())
 	}
+	expireWideSessionCookies(w, r, secure)
 	// #5940: clear the readable hint on this logout path too. Missing it
 	// here would leave a signed-out visitor bouncing from the storefront to
 	// a console that only asks them to sign in again. Non-HttpOnly (it must
 	// match the attribute the cookie was set with) and Max-Age=-1 as on the
 	// DELETE path.
-	w.Header().Add("Set-Cookie", buildClearSessionHintCookie(domain, secure, "Max-Age=0"))
+	w.Header().Add("Set-Cookie", buildClearSessionHintCookie(sessionHintDomain(r), secure, "Max-Age=0"))
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, `{"ok":true,"loggedOut":true}`+"\n")
