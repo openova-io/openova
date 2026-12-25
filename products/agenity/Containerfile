@@ -24,7 +24,7 @@
 # products/openova-mcp + core/services/shared from THIS repo).
 #
 #   docker build -f products/agenity/Containerfile \
-#     --build-arg AGENITY_REF=v0.11.0 \
+#     --build-arg AGENITY_REF=v0.12.0 \
 #     -t ghcr.io/openova-io/bp-agenity:dev .
 
 # AGENITY_REF pins the PUBLIC agenity (chepherd daemon) source ref. It is
@@ -35,7 +35,7 @@
 #
 # The default is the commit that .github/workflows/agenity-build.yaml pins, where
 # the choice is explained; change both together.
-ARG AGENITY_REF=90bba1eb2a290fed10704e9374a44b671f8bc72a
+ARG AGENITY_REF=51d112c4c5ecce4abde5ebcb2f6cb032f9dc5cd9
 
 # ─── Stage 0: fetch the PUBLIC agenity (chepherd daemon) source ────────────
 # git is the pin mechanism. AGENITY_REF may be a tag, a branch, OR a bare
@@ -126,9 +126,10 @@ RUN pip3 install --no-cache-dir graphifyy==0.8.35
 # spawning fails before any model call. Bake node 22 + the claude-code CLI in
 # at /usr/bin/claude (the path internal/ptyhost/agentcatalog expects) so a
 # BareExec spawn of the `claude-code` flavor works out of the box. node 22 is
-# the floor for the modern agent CLIs (#741). Pinned for reproducibility.
+# the floor for the modern agent CLIs (#741). Pinned for reproducibility: the version of
+# claude-code that agenity itself builds into its image of the agents.
 ARG NODE_VERSION=22.14.0
-ARG CLAUDE_CODE_VERSION=2.1.185
+ARG CLAUDE_CODE_VERSION=2.1.357
 RUN curl -fsSL "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.gz" \
       -o /tmp/node.tar.gz \
  && mkdir -p /opt/node \

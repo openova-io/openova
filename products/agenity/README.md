@@ -42,7 +42,7 @@ Organization / Application / Blueprint canon.
    Claude** with the Organization's own plan (see
    [Signing in](#signing-in-the-organizations-own-plan)). The sign-in stays on
    the workspace's persistent volume.
-4. The User **chats** with the agent (Claude **Opus 4.7**, unless another model
+4. The User **chats** with the agent (Claude **Opus 5.6**, unless another model
    was picked) and asks it to "install WordPress in my org". The agent calls the
    **`create_application`** tool on the **openova MCP**, which forwards the
    workspace's tool identity to catalyst-api `POST /api/v1/org/applications`.
@@ -56,7 +56,7 @@ Organization / Application / Blueprint canon.
 
 | Concern | Wiring |
 |---|---|
-| **Model** | A person picks it for each agent in the wizard, which offers Claude Opus 4.7 first and always sends a model along. `agent.model` (→ `CHEPHERD_DEFAULT_MODEL` → `--model`) counts only for an agent started without one, by another agent's `spawn` tool. A change of it restarts the workspace, so it is a value for an operator and not in the order form. |
+| **Model** | A person picks it for each agent in the wizard, which offers Claude Opus 5.6 first and always sends a model along. `agent.model` (→ `CHEPHERD_DEFAULT_MODEL` → `--model`) counts only for an agent started without one, by another agent's `spawn` tool. A change of it restarts the workspace, so it is a value for an operator and not in the order form. |
 | **Model credential** | None in the chart. A person signs in inside the workspace; Claude Code keeps the sign-in in `~/.claude/.credentials.json` on the persistent volume and refreshes it there itself. No Secret, no ExternalSecret, no `ANTHROPIC_API_KEY`, nothing copied from the Sovereign. |
 | **Daemon lookup** | `CHEPHERD_CLAUDE_CREDS_PATH` points the daemon at a placeholder with no refresh token, so the daemon never refreshes the sign-in itself (see below). |
 | **Solo (no supervisor)** | `agent.solo: true` → `chepherd run --no-shepherd`: the daemon starts no agent of its own, and none watches the ones a person starts. |
@@ -240,5 +240,5 @@ On a fresh prov, after a User installs bp-agenity:
 1. `kubectl -n <org> get statefulset,svc,serviceaccount -l catalyst.openova.io/blueprint=bp-agenity` → all present, and **no** `ExternalSecret` or `Secret` of the workspace; the Pod becomes `Ready` (`/healthz` 200).
 2. The `tool-identity` log reads `renewed the tool bearer, valid until …`; `/var/run/agenity-tools/bearer` exists in the Pod.
 3. The Agenity console loads at `agenity.<org>.<pool>` (SSO); a person signs in to Claude with the Organization's plan, and the agent answers.
-4. Spawning the solo agent → its `.mcp.json` lists **both** tool servers, `agenity` (the runtime's own) and `openova`, and the agent was launched with `--model claude-opus-4-7`.
+4. Spawning the solo agent → its `.mcp.json` lists **both** tool servers, `agenity` (the runtime's own) and `openova`, and the agent was launched with `--model claude-opus-5-6`.
 5. Asking the agent to install an app → a new `Application` CR appears in the Org namespace, created via the openova MCP `create_application` tool, and catalyst-api's audit event `agent-token.issue` names the acting person.
