@@ -10,7 +10,7 @@
 # Usage: bash tests/notification-offer.sh [CHART_DIR]
 set -euo pipefail
 
-CHART_DIR="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
+CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
 helm dependency build --skip-refresh "$CHART_DIR" > /dev/null
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
