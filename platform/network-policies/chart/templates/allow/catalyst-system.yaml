@@ -49,7 +49,8 @@ region (CATALYST_NEWAPI_ADDR); OpenBao on 8200 (CATALYST_OPENBAO_ADDR); Mimir's
 query frontend of namespace mimir on 8080 (CATALYST_MIMIR_URL); the
 Organization gateway and catalogue of namespace org-services on 8080 and 8082
 (the voucher, purchase and catalogue clients); the simulation statistics of
-Axon of namespace axon on 3001 (the model simulator); the continuum
+Axon of namespace axon on 3001 (the model simulator); the notice service of
+namespace notification on 8080 (sign-in codes in mail mode parent); the continuum
 controller of the peer region on 8082; the API server; the API server of the
 follower region on 6443, the private address of its control-plane node in the
 kubeconfigs catalyst-api keeps for the follower (the force reconcile of a
@@ -118,6 +119,8 @@ egress:
     toPorts: [{ports: [{port: "8080", protocol: TCP}, {port: "8082", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: axon}}]
     toPorts: [{ports: [{port: "3001", protocol: TCP}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: notification}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
+    toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "8082", protocol: TCP}]}]
   - toEntities: [kube-apiserver]

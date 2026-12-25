@@ -525,6 +525,11 @@ transitKeys: []
 #                 project only, as the config.json the copy of release-sync
 #                 reads, at the one path its SecretProviderClass reads
 #                 (clusters/_template/release-sync, SOV-520).
+#   notification-mail-login
+#                 the bootstrap Job of bp-stalwart-sovereign (namespace
+#                 platform): the login of the send-only mail user of the
+#                 notice service (bp-notification, ADR-0044), at the one path
+#                 that service mounts.
 producers:
   - name: catalyst-api
     serviceAccount: catalyst-api-cutover-driver
@@ -566,6 +571,11 @@ producers:
     namespace: harbor
     paths:
       - "flux-system/sa/release-sync/registry-login/e1"
+  - name: notification-mail-login
+    serviceAccount: bp-stalwart-sovereign
+    namespace: platform
+    paths:
+      - "notification/sa/notification/mail-login/e1"
 
 # ── Snapshot backup to object storage (SEC-180) ──────────────────────────
 # CronJob openbao-backup (templates/backup-snapshot.yaml) puts one raft snapshot

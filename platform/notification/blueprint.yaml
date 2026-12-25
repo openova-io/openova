@@ -1,0 +1,62 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-notification
+spec:
+  # 0.1.0: first release. The notification service of a Sovereign: one
+  # Deployment + one ClusterIP Service (8080) + its own CloudNativePG cluster
+  # + the Cilium policy of the pod + the public route while it sends for
+  # children. Lockstep with platform/notification/chart/Chart.yaml.
+  version: 0.1.0
+  card:
+    title: Notification
+    summary: Sends the platform's own mails, such as the console's sign-in code, itself or through the parent Sovereign.
+    description: "One service per Sovereign takes every notice of the platform, keeps it sealed until it is sent and records what became of it. It hands the mail to the Sovereign's own mail server or, on a cloud that closes the mail port, to the notification service of the parent Sovereign over HTTPS."
+    license: Apache-2.0
+    tags: [notification, mail, sign-in]
+  # Installed by the bootstrap kit on the Sovereign itself; never from a
+  # catalog card.
+  visibility: unlisted
+  class: platform-component
+  lifecycle: experimental
+  owner:
+    team: platform
+    contact: platform@openova.io
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: bp-notification
+    # The names the chart gives its CNPG Clusters (docs/RUNBOOKS.md, databaseClusters).
+    databaseClusters:
+      fullname:
+        name: notification
+      suffixes: ["-pg"]
+  # The notices live in PostgreSQL (the chart's own CloudNativePG cluster).
+  depends:
+    - blueprint: bp-postgres
+  upgrades:
+    from: ["0.x"]
+  observability:
+    metrics: prometheus
+    logs: stdout
+  topology:
+    supported:
+      - singleton
+    defaults:
+      # Two replicas in front of one CloudNativePG primary in the primary
+      # region; the other region reaches them through the global Service.
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          # Host-native: the release lands in the notification namespace of
+          # the host cluster through the bootstrap-kit slot.
+          tier: ''
+          clusters:
+            - A
+          roles:
+            A: singleton
+  multiInstance:
+    enabled: false

@@ -1,0 +1,200 @@
+{{- /*
+The service: command /notices of the image. Two replicas share the private
+database; each takes due notices with a row lock, so neither leads.
+*/ -}}
+{{- include "notification.validate" . }}
+{{- $mode := include "notification.mode" . }}
+{{- $offer := include "notification.offer" . }}
+{{- $keys := "/var/run/notification/keys" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "notification.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "notification.labels" . | nindent 4 }}
+spec:
+  replicas: {{ .Values.replicaCount }}
+  strategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 0
+      maxSurge: 1
+  selector:
+    matchLabels:
+      {{- include "notification.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "notification.labels" . | nindent 8 }}
+        policy.cilium.io/enforced: "true"
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/configmap.yaml") . | sha256sum }}
+    spec:
+      serviceAccountName: {{ include "notification.serviceAccountName" . }}
+      # The API's token: the service asks for token reviews of its callers.
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets:
+        {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65534
+        runAsGroup: 65534
+        fsGroup: 65534
+        seccompProfile:
+          type: RuntimeDefault
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: ScheduleAnyway
+          labelSelector:
+            matchLabels:
+              {{- include "notification.selectorLabels" . | nindent 14 }}
+      containers:
+        - name: notification
+          image: {{ include "notification.image" . | quote }}
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          command: ["/notices"]
+          ports:
+            - name: http
+              containerPort: 8080
+              protocol: TCP
+          env:
+            - name: NOTIFICATION_LISTEN_ADDR
+              value: ":8080"
+            - name: NOTIFICATION_MODE
+              value: {{ $mode | quote }}
+            - name: NOTIFICATION_DATABASE_URL
+              value: {{ include "notification.databaseURL" . | quote }}
+            - name: NOTIFICATION_DATABASE_CREDENTIALS_DIR
+              value: {{ .Values.cnpg.credentialsDir | quote }}
+            - name: NOTIFICATION_KEYS_DIR
+              value: {{ $keys | quote }}
+            - name: NOTIFICATION_VALKEY_ADDR
+              value: {{ .Values.valkey.address | quote }}
+            - name: NOTIFICATION_NATS_URL
+              value: {{ .Values.nats.url | quote }}
+            - name: NOTIFICATION_EVENT_SOURCE
+              value: {{ printf "notification/%s" .Values.global.sovereignFQDN | quote }}
+            - name: NOTIFICATION_PUBLIC_URL
+              value: {{ printf "https://%s" (include "notification.publicHost" .) | quote }}
+            - name: NOTIFICATION_OFFER_OUTSIDE
+              value: {{ ternary "true" "false" (eq $offer "true") | quote }}
+            - name: NOTIFICATION_ADMIN_SUBJECTS
+              value: {{ join "," .Values.adminSubjects | quote }}
+            {{- if $offer }}
+            - name: NOTIFICATION_MAIL_HOST
+              value: {{ .Values.mail.host | quote }}
+            - name: NOTIFICATION_MAIL_PORT
+              value: {{ .Values.mail.port | quote }}
+            - name: NOTIFICATION_MAIL_FROM
+              value: {{ printf "%s@%s" .Values.mail.fromUser .Values.offer.domain | quote }}
+            - name: NOTIFICATION_MAIL_BOUNCE_DOMAIN
+              value: {{ .Values.offer.domain | quote }}
+            - name: NOTIFICATION_MAIL_USER_FILE
+              value: /etc/notification/mail-user
+            - name: NOTIFICATION_MAIL_PASSWORD_FILE
+              value: /var/run/notification/mail/password
+            {{- end }}
+            {{- if eq $mode "parent" }}
+            - name: NOTIFICATION_PARENT_URL
+              value: {{ include "notification.parentURL" . | quote }}
+            - name: NOTIFICATION_PARENT_TOKEN_FILE
+              value: /var/run/notification/parent/token
+            {{- end }}
+          livenessProbe:
+            httpGet:
+              path: /healthz
+              port: http
+            initialDelaySeconds: 10
+            periodSeconds: 20
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: http
+            initialDelaySeconds: 5
+            periodSeconds: 10
+          resources:
+            {{- toYaml .Values.resources | nindent 12 }}
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          volumeMounts:
+            - name: database
+              mountPath: {{ .Values.cnpg.credentialsDir }}
+              readOnly: true
+            # One directory out of two sources: the keys from OpenBao and the
+            # name of the current one from the ConfigMap.
+            - name: keys-dir
+              mountPath: {{ $keys }}
+            {{- range $id := .Values.vaultKeys.ids }}
+            - name: keys
+              mountPath: {{ $keys }}/{{ $id }}
+              subPath: {{ $id }}
+              readOnly: true
+            {{- end }}
+            - name: keys
+              mountPath: {{ $keys }}/recipient
+              subPath: recipient
+              readOnly: true
+            - name: config
+              mountPath: {{ $keys }}/current
+              subPath: current
+              readOnly: true
+            {{- if $offer }}
+            - name: config
+              mountPath: /etc/notification
+              readOnly: true
+            - name: mail
+              mountPath: /var/run/notification/mail
+              readOnly: true
+            {{- end }}
+            {{- if eq $mode "parent" }}
+            - name: parent-token
+              mountPath: /var/run/notification/parent
+              readOnly: true
+            {{- end }}
+      volumes:
+        - name: database
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "notification.fullname" . }}
+        - name: keys-dir
+          emptyDir:
+            medium: Memory
+            sizeLimit: 1Mi
+        - name: keys
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "notification.fullname" . }}-keys
+        - name: config
+          configMap:
+            name: {{ include "notification.fullname" . }}
+        {{- if $offer }}
+        - name: mail
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ include "notification.fullname" . }}-mail
+        {{- end }}
+        {{- if eq $mode "parent" }}
+        # The token for the parent: issued for this one caller address, ten
+        # minutes long, renewed by the kubelet.
+        - name: parent-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  audience: {{ printf "%s/callers/%s" (include "notification.parentURL" .) .Values.parent.callerId | quote }}
+                  expirationSeconds: {{ int .Values.parent.tokenExpirationSeconds }}
+        {{- end }}

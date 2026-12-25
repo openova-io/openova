@@ -71,3 +71,17 @@ services:
     namespace: chargeback
     service: chargeback
     port: 8080
+  # ADR-0044: the notice service (bp-notification, kit slot 13g) runs in the
+  # primary region only. The other region's console API reaches it through this
+  # global Service. publicHost makes the public route here too, so the public
+  # name answers in whichever region the DNS record names; empty = no route.
+  notification:
+    enabled: false
+    service: notification
+    port: 8080
+    publicHost: ""
+    # The shared Gateway, the same one the route of bp-notification names (the
+    # console Gateway of ingress.gateway serves the console hosts alone).
+    gateway:
+      name: cilium-gateway
+      namespace: kube-system

@@ -1,0 +1,146 @@
+#!/usr/bin/env bash
+# Render tests of bp-notification: the notification service of a Sovereign
+# (platform/notification/DESIGN.md).
+#
+#   R1  The mode "own" with an offer: two replicas behind a disruption budget,
+#       one ClusterIP Service without a node port, no Secret object, every
+#       credential a mounted file, and mail leaves only to the mail server's
+#       submission port.
+#   R2  The mode "own" without an offer (a new Sovereign before its owner
+#       turned anything on): no mail login, no way out for mail, no route.
+#   R3  The mode "parent": the one way out is the parent's address on 443, no
+#       mail login is mounted, and the token for the parent carries the
+#       audience <url>/callers/<id> and lives 600 seconds.
+#   R4  The public route carries the three published requests and nothing
+#       else, above all not the registration of callers.
+#   R5  Every refusal of _helpers.tpl (notification.validate).
+#
+# Run: bash platform/notification/chart/tests/render.sh [chart dir]. CI runs
+# every chart/tests/*.sh as `bash <script> <chart dir>` under yq v4.44.3: no
+# expression here starts with a literal.
+set -euo pipefail
+export LC_ALL=C
+
+CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
+REPO="$(cd "$CHART_DIR/../../.." && pwd)"
+TMP="$(mktemp -d)"
+trap 'rm -rf "$TMP"' EXIT
+
+FAIL=0
+fail() { echo "  FAIL  $1"; FAIL=1; }
+pass() { echo "  ok    $1"; }
+die() { echo "FAIL: $1" >&2; exit 1; }
+is() { if [ "$2" = "$3" ]; then pass "$1"; else fail "$1: got '$2', want '$3'"; fi; }
+
+if ! ls "$CHART_DIR"/charts/*.tgz >/dev/null 2>&1; then
+  had_lock=0; [ ! -e "$CHART_DIR/Chart.lock" ] || had_lock=1
+  bash "$REPO/scripts/helm-dep.sh" build "$CHART_DIR" >/dev/null
+  [ "$had_lock" = 1 ] || rm -f "$CHART_DIR/Chart.lock"
+fi
+
+APIS=(--api-versions apps/v1/Deployment --api-versions postgresql.cnpg.io/v1 --api-versions cilium.io/v2 --api-versions gateway.networking.k8s.io/v1)
+BASE=(--set global.sovereignFQDN=t01.example.org)
+OFFER=("${BASE[@]}" --set offer.domain=notify.example.org)
+PARENT=("${BASE[@]}" --set mailMode=parent --set parent.url=https://notification.parent.example.org --set parent.callerId=d-0123)
+
+render() { helm template notification "$CHART_DIR" --namespace notification "${APIS[@]}" "$@"; }
+# out <name> [args]: one render, kept as $TMP/<name>.yaml without the test's objects.
+out() {
+  local name=$1; shift
+  render "$@" > "$TMP/$name.all" 2> "$TMP/$name.err" || { cat "$TMP/$name.err" >&2; die "the render '$name' failed"; }
+  yq 'select(.metadata.annotations["helm.sh/hook"] != "test")' "$TMP/$name.all" > "$TMP/$name.yaml"
+}
+# get <render> <kind> <name> <expression>
+get() { K="$2" N="$3" yq -N "select(.kind == strenv(K) and .metadata.name == strenv(N)) | $4" "$TMP/$1.yaml"; }
+# kinds <render> <kind>: how many objects of the kind.
+kinds() { grep -c "^kind: $2\$" "$TMP/$1.yaml" || true; }
+# envof <render> <variable>
+envof() { V="$2" yq -N 'select(.kind == "Deployment" and .metadata.name == "notification") | .spec.template.spec.containers[0].env[] | select(.name == strenv(V)) | .value' "$TMP/$1.yaml"; }
+flat() { tr '\n' ' ' | sed 's/ $//'; }
+
+out offer "${OFFER[@]}"
+out closed "${BASE[@]}"
+out parent "${PARENT[@]}"
+out unpublished "${OFFER[@]}" --set offer.publicRoute=false
+
+echo "R1  mode own with an offer"
+is "two replicas" "$(get offer Deployment notification .spec.replicas)" 2
+is "one Pod stays during a drain" "$(get offer PodDisruptionBudget notification .spec.minAvailable)" 1
+is "the Service is ClusterIP" "$(get offer Service notification .spec.type)" ClusterIP
+for r in offer closed parent; do
+  is "$r: no Secret object" "$(kinds "$r" Secret)" 0
+  if grep -Eq 'nodePort|NodePort|type: LoadBalancer' "$TMP/$r.yaml"; then fail "$r: a node port or a balancer renders"; else pass "$r: no node port and no balancer"; fi
+  is "$r: no variable and no volume reads a Secret" "$(grep -Ec 'secretKeyRef|secretRef|secretName' "$TMP/$r.yaml" || true)" 0
+done
+is "the mode" "$(envof offer NOTIFICATION_MODE)" own
+is "the command is the new program" "$(get offer Deployment notification '.spec.template.spec.containers[0].command[0]')" /notices
+is "the credentials are mounted files" \
+  "$(get offer Deployment notification '.spec.template.spec.volumes[] | select(.csi) | .csi.volumeAttributes.secretProviderClass' | flat)" \
+  "notification notification-keys notification-mail"
+is "the login file" "$(envof offer NOTIFICATION_MAIL_PASSWORD_FILE)" /var/run/notification/mail/password
+is "the sender" "$(envof offer NOTIFICATION_MAIL_FROM)" no-reply@notify.example.org
+is "the database address holds no credential" "$(envof offer NOTIFICATION_DATABASE_URL | grep -c '@' || true)" 0
+is "mail leaves only to the mail server on 587" \
+  "$(get offer CiliumNetworkPolicy notification '.spec.egress[] | select(.toPorts[0].ports[0].port == "587") | .toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] + "/" + .toEndpoints[0].matchLabels["k8s:app.kubernetes.io/name"]')" \
+  platform/bp-stalwart-sovereign
+is "no way outside the cluster" "$(get offer CiliumNetworkPolicy notification '.spec.egress[] | select(.toFQDNs or .toCIDR or .toCIDRSet) | .toPorts[0].ports[0].port')" ""
+is "the ports out, all of them" \
+  "$(get offer CiliumNetworkPolicy notification '.spec.egress[].toPorts[].ports[].port' | sort -un | flat)" "53 443 587 4222 5432 6379 6443"
+
+echo "R2  mode own without an offer"
+is "no mail login" "$(grep -c 'notification-mail\|NOTIFICATION_MAIL_' "$TMP/closed.yaml" || true)" 0
+is "no way out for mail" "$(get closed CiliumNetworkPolicy notification '.spec.egress[].toPorts[].ports[].port' | sort -un | flat)" "53 443 4222 5432 6379 6443"
+is "no route" "$(kinds closed HTTPRoute)" 0
+is "nothing is offered" "$(envof closed NOTIFICATION_OFFER_OUTSIDE)" false
+
+echo "R3  mode parent"
+is "the mode" "$(envof parent NOTIFICATION_MODE)" parent
+is "the one way out is the parent's address" \
+  "$(get parent CiliumNetworkPolicy notification '.spec.egress[] | select(.toFQDNs) | .toFQDNs[].matchName + ":" + .toPorts[0].ports[].port')" \
+  notification.parent.example.org:443
+is "no submission port" "$(get parent CiliumNetworkPolicy notification '.spec.egress[].toPorts[].ports[].port' | sort -un | flat)" "53 443 4222 5432 6379 6443"
+is "no mail login" "$(grep -c 'notification-mail\|NOTIFICATION_MAIL_\|mail-login' "$TMP/parent.yaml" || true)" 0
+TOKEN='.spec.template.spec.volumes[] | select(.name == "parent-token") | .projected.sources[0].serviceAccountToken'
+is "the token's audience" "$(get parent Deployment notification "$TOKEN | .audience")" https://notification.parent.example.org/callers/d-0123
+is "the token lives 600 seconds" "$(get parent Deployment notification "$TOKEN | .expirationSeconds")" 600
+is "the parent's address" "$(envof parent NOTIFICATION_PARENT_URL)" https://notification.parent.example.org
+is "a child publishes no route" "$(kinds parent HTTPRoute)" 0
+is "a child admits no gateway" "$(get parent CiliumNetworkPolicy notification '.spec.ingress[] | select(.fromEntities) | .fromEntities[]' | flat)" "host remote-node"
+
+echo "R4  the public route"
+is "the host name" "$(yq -N 'select(.kind == "HTTPRoute") | .spec.hostnames[]' "$TMP/offer.yaml")" notification.t01.example.org
+is "exactly the three published requests" \
+  "$(yq -N 'select(.kind == "HTTPRoute") | .spec.rules[].matches[] | .method + " " + .path.type + " " + .path.value' "$TMP/offer.yaml" | flat)" \
+  "POST Exact /v1/notices GET PathPrefix /v1/notices/ PUT Exact /v1/caller/keys"
+is "the gateway is admitted while the route renders" "$(get offer CiliumNetworkPolicy notification '.spec.ingress[] | select(.fromEntities) | .fromEntities[]' | flat)" "host remote-node ingress"
+is "offer.publicRoute=false: no route" "$(kinds unpublished HTTPRoute)" 0
+is "offer.publicRoute=false: no gateway" "$(get unpublished CiliumNetworkPolicy notification '.spec.ingress[] | select(.fromEntities) | .fromEntities[]' | flat)" "host remote-node"
+
+echo "R5  refusals"
+# refuses <case> <message> [args]
+refuses() {
+  local case=$1 want=$2; shift 2
+  if render "$@" > "$TMP/refused" 2>&1; then fail "$case: it renders"
+  elif grep -qF -- "$want" "$TMP/refused"; then pass "$case"
+  else fail "$case: another message: $(tail -n 1 "$TMP/refused" | cut -c1-200)"; fi
+}
+refuses "an unknown mail mode" "mailMode must be local, relay, none or parent" "${BASE[@]}" --set mailMode=smtp
+refuses "an image by tag" "image.digest must be a sha256 digest" "${BASE[@]}" --set image.digest=latest
+refuses "a database name with a quote" "cnpg.database must be" "${BASE[@]}" --set "cnpg.database=a'b"
+refuses "no network policy" "networkPolicy.enabled must stay true" "${BASE[@]}" --set networkPolicy.enabled=false
+refuses "a child that offers" "offer.domain must be empty in the mode parent" "${PARENT[@]}" --set offer.domain=notify.example.org
+refuses "a parent without TLS" "parent.url must be https://<host>" "${PARENT[@]}" --set parent.url=http://notification.parent.example.org
+refuses "a parent address with a path" "parent.url must be https://<host>" "${PARENT[@]}" --set parent.url=https://notification.parent.example.org/v1
+refuses "a child without its name" "parent.callerId must be" "${PARENT[@]}" --set parent.callerId=
+refuses "an offer that is no domain name" "offer.domain must be a domain name" "${BASE[@]}" --set offer.domain=notify_example
+refuses "an offer without a mail server" "mail.host is required" "${OFFER[@]}" --set mail.host=
+refuses "no administrator" "adminSubjects must name at least one identity" "${BASE[@]}" --set adminSubjects=null
+refuses "a current key that does not exist" "vaultKeys.current must be one of vaultKeys.ids" "${BASE[@]}" --set vaultKeys.current=k9
+refuses "a key without its generated value" "generatedSecrets.notification-vault-k2 is missing" "${BASE[@]}" --set vaultKeys.ids[0]=k1 --set vaultKeys.ids[1]=k2
+if helm template notification "$CHART_DIR" --namespace notification "${BASE[@]}" --api-versions apps/v1/Deployment --api-versions postgresql.cnpg.io/v1 > "$TMP/refused" 2>&1; then
+  fail "a cluster without Cilium: it renders"
+elif grep -qF "does not serve cilium.io/v2" "$TMP/refused"; then pass "a cluster without Cilium"
+else fail "a cluster without Cilium: another message"; fi
+
+[ "$FAIL" = 0 ] || die "render.sh: at least one check failed"
+echo "render.sh: all checks passed"

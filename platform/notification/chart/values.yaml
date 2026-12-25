@@ -1,0 +1,160 @@
+# Values of bp-notification, the notification service of a Sovereign
+# (ADR-0044). platform/notification/README.md explains the two modes and the
+# order in which a parent and a child Sovereign take them up.
+
+global:
+  # Registry prefix of every image (the Sovereign's own Harbor after the
+  # cutover). Empty: the repositories as written below.
+  imageRegistry: ""
+  # The registry the proxied images (database, function test) come from while
+  # imageRegistry is empty. The cutover sets imageRegistry, which wins.
+  registryMirror: harbor.openova.io
+  # The Sovereign's own name: the event source, the public host.
+  sovereignFQDN: sovereign.invalid
+
+# The image is built by .github/workflows/build-bp-notification.yaml, which
+# writes the digest of a signed build here. Until that job has run once the
+# digest is the zero digest, which names no image.
+image:
+  repository: ghcr.io/openova-io/openova/services-notification
+  digest: sha256:0000000000000000000000000000000000000000000000000000000000000000
+  pullPolicy: IfNotPresent
+
+imagePullSecrets:
+  - name: ghcr-pull
+
+replicaCount: 2
+
+# How this Sovereign sends mail, the same dial as the console's MAIL_MODE:
+#   local | relay | none   the service runs in the mode "own": it hands a
+#                          notice to a mail server that this Sovereign reaches
+#   parent                 the service hands every notice to the parent
+#                          Sovereign's service over HTTPS (port 443 only)
+mailMode: local
+
+# A parent Sovereign's offer to its children. Empty domain: no offer. With a
+# domain the service sends from <mail.fromUser>@<domain> and admits the
+# callers that are registered; the mail server holds the domain's keys and its
+# send-only user. Refused in the mode "parent": a child serves no child.
+offer:
+  domain: ""
+  # The public route on the shared Gateway, host notification.<sovereignFQDN>.
+  # It carries three method and path pairs only; the registration of callers
+  # stays inside the cluster.
+  publicRoute: true
+
+# The mail server of the mode "own". Read only while offer.domain is set.
+mail:
+  host: bp-stalwart-sovereign-mail.platform.svc.cluster.local
+  port: 587
+  # The local part of the sender address.
+  fromUser: no-reply
+  # Where that server runs: the only place the network policy opens for mail.
+  # An empty namespace names a relay outside the cluster, reached by its host.
+  namespace: platform
+  podLabels:
+    app.kubernetes.io/name: bp-stalwart-sovereign
+  # Object in OpenBao, below <namespace>/sa/<serviceAccount>/, that holds the
+  # password of the send-only user, key "password"; the login name comes from
+  # fromUser and offer.domain. The mail server's setup writes it; this chart
+  # only creates it empty, so that the mount succeeds before that.
+  loginSecret: mail-login
+
+# The parent Sovereign's service, read only in the mode "parent".
+parent:
+  # https://notification.<parent's name>, without a path.
+  url: ""
+  # The name under which the parent registered this Sovereign (its deployment
+  # id). The token this service shows the parent is issued for exactly
+  # <url>/callers/<callerId>.
+  callerId: ""
+  tokenExpirationSeconds: 600
+
+# Who may register callers (PUT and DELETE /v1/callers/<id>), as the user name
+# that a token review returns.
+adminSubjects:
+  - system:serviceaccount:catalyst-system:catalyst-api-cutover-driver
+
+valkey:
+  address: valkey-primary.valkey.svc.cluster.local:6379
+nats:
+  url: nats://nats-jetstream.nats-system.svc.cluster.local:4222
+
+# The keys that seal an address and a body at rest. "current" seals, every id
+# of the list opens. A rotation adds generatedSecrets.notification-vault-<id>,
+# adds the id here and names it as current; the old id leaves when no notice
+# sealed with it is kept any more.
+vaultKeys:
+  current: k1
+  ids:
+    - k1
+
+# Values born in OpenBao (platform/secrets-lib) and mounted as files.
+generatedSecrets:
+  notification-vault-k1:
+    delivery: mounted
+    epoch: 1
+    length: 32
+    symbols: 0
+    scope: sa
+    serviceAccount: notification
+    sharedAcrossRegions: false
+  # Keys the hash of a recipient address (rate limits, no address in a log).
+  notification-recipient:
+    delivery: mounted
+    epoch: 1
+    length: 32
+    symbols: 0
+    scope: sa
+    serviceAccount: notification
+    sharedAcrossRegions: false
+
+openbao:
+  # Empty: the address of the listener stage (platform/secrets-lib).
+  address: ""
+
+serviceAccount:
+  create: true
+  name: notification
+
+# The private database. The service logs in as a role whose password OpenBao
+# sets and rotates; it is read from credentialsDir, never from a Secret.
+cnpg:
+  database: notification
+  sslMode: require
+  credentialsDir: /var/run/openova/db
+  cluster:
+    instances: 1
+    imageName: proxy-ghcr/cloudnative-pg/postgresql:16.4
+    storage: 5Gi
+    storageClassName: ""
+    resources:
+      requests:
+        cpu: 100m
+        memory: 256Mi
+      limits:
+        cpu: "1"
+        memory: 1Gi
+
+service:
+  port: 8080
+
+gateway:
+  name: cilium-gateway
+  namespace: kube-system
+
+resources:
+  requests:
+    cpu: 50m
+    memory: 64Mi
+  limits:
+    cpu: 500m
+    memory: 256Mi
+
+# Always on: the chart refuses false.
+networkPolicy:
+  enabled: true
+
+functionTest:
+  image: proxy-dockerhub/alpine/k8s:1.31.4
+  timeoutSeconds: 300
