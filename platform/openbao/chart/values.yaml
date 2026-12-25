@@ -295,6 +295,7 @@ listenerTLS:
     - keycloak
     - machine-ops
     - model-gateway
+    - platform
     - powerdns
     - seaweedfs
     - sso-bridge

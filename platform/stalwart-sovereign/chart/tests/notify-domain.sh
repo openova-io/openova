@@ -73,7 +73,7 @@ if grep -q -e 'PRIVATE KEY' -e 'NOTIFY_LOGIN: ' -e 'notify-dkim.json: ' "$work/o
 
 # D3
 for want in 'audience: openbao' 'mountPath: /etc/openbao-listener-ca' 'kubernetes.io/metadata.name: openbao' \
-  'value: "producer-stalwart-notify"' 'value: "mounted/data/notification/sa/notification/mail-login/e1"' 'value: "https://openbao.openbao.svc.'; do
+  'value: "producer-notification-mail-login"' 'value: "mounted/data/notification/sa/notification/mail-login/e1"' 'value: "https://openbao.openbao.svc.'; do
   if ! grep -q -F "$want" "$work/on"; then bad D3 "the render has no line with $want"; fi
 done
 render "$work/plain" "${on[@]}" --set global.openbaoListenerStage=both-clients-plain
@@ -150,7 +150,7 @@ else
     "PATCH /api/v1/namespaces/platform/configmaps/"*)
       if body | grep -q notify-dkim; then body > "$FAKE/dkim"; elif body | grep -q 'notify-login":"no-reply@notify.example.org"'; then : > "$FAKE/note"; fi ;;
     "POST /v1/auth/kubernetes/login")
-      if body | grep -q -F '{"role":"producer-stalwart-notify","jwt":"standin-jwt"}'; then answer '{"auth":{"client_token":"standin-client-token","policies":[]}}'
+      if body | grep -q -F '{"role":"producer-notification-mail-login","jwt":"standin-jwt"}'; then answer '{"auth":{"client_token":"standin-client-token","policies":[]}}'
       else code=403; answer '{"errors":["denied"]}'; fi ;;
     "POST /v1/mounted/data/notification/sa/notification/mail-login/e1")
       if [ "$token" = 1 ]; then body > "$FAKE/stored"; else code=403; fi ;;

@@ -13,5 +13,5 @@ metadata:
 data:
   current: {{ .Values.vaultKeys.current | quote }}
   {{- if include "notification.offer" . }}
-  mail-user: {{ printf "%s@%s" .Values.mail.fromUser .Values.offer.domain | quote }}
+  mail-user: {{ .Values.mail.fromUser | quote }}
   {{- end }}

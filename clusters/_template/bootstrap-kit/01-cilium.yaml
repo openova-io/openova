@@ -628,6 +628,7 @@ spec:
                   - keycloak
                   - kube-system
                   - model-gateway
+                  - notification
                   - oidc-gate
                   - openbao
                   - powerdns
@@ -652,6 +653,7 @@ spec:
                   - keycloak
                   - kube-system
                   - model-gateway
+                  - notification
                   - oidc-gate
                   - openbao
                   - powerdns
@@ -690,6 +692,7 @@ spec:
                   - keycloak
                   - kube-system
                   - model-gateway
+                  - notification
                   - oidc-gate
                   - openbao
                   - powerdns

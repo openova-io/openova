@@ -55,8 +55,9 @@ mail:
   podLabels:
     app.kubernetes.io/name: bp-stalwart-sovereign
   # Object in OpenBao, below <namespace>/sa/<serviceAccount>/, that holds the
-  # password of the send-only user, key "password"; the login name comes from
-  # fromUser and offer.domain. The mail server's setup writes it; this chart
+  # password of the send-only user, key "password"; the login name is
+  # fromUser, the name of the user in the mail server (value notifyDomain.user
+  # of bp-stalwart-sovereign). The mail server's setup writes it; this chart
   # only creates it empty, so that the mount succeeds before that.
   loginSecret: mail-login
 

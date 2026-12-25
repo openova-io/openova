@@ -263,6 +263,7 @@ var n164Edges = []n164Edge{
 	{from: "catalyst-system", to: "org-services", port: 8080},
 	{from: "catalyst-system", to: "org-services", port: 8082},
 	{from: "catalyst-system", to: "axon", port: 3001},
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "notification", port: 8080, peer: true},
 	// ACC-204: catalyst-api alone forwards the disposition of a finding to the
 	// access controller of this region's cluster, on its internal port.
 	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8081},

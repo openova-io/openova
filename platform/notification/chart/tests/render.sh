@@ -79,6 +79,7 @@ is "the credentials are mounted files" \
   "notification notification-keys notification-mail"
 is "the login file" "$(envof offer NOTIFICATION_MAIL_PASSWORD_FILE)" /var/run/notification/mail/password
 is "the sender" "$(envof offer NOTIFICATION_MAIL_FROM)" no-reply@notify.example.org
+is "the login name is the name of the mail server's user" "$(get offer ConfigMap notification '.data["mail-user"]')" no-reply
 is "the database address holds no credential" "$(envof offer NOTIFICATION_DATABASE_URL | grep -c '@' || true)" 0
 is "mail leaves only to the mail server on 587" \
   "$(get offer CiliumNetworkPolicy notification '.spec.egress[] | select(.toPorts[0].ports[0].port == "587") | .toEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"] + "/" + .toEndpoints[0].matchLabels["k8s:app.kubernetes.io/name"]')" \

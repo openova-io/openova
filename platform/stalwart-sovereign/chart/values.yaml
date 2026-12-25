@@ -214,7 +214,7 @@ notifyDomain:
     # Empty: the store of this cluster at the stage global.openbaoListenerStage.
     address: ""
     # The role may write the path below and read nothing (bp-openbao, producers).
-    role: "producer-stalwart-notify"
+    role: "producer-notification-mail-login"
     mount: "mounted"
     # Read by the notification service as a mounted file; keys username, password.
     path: "notification/sa/notification/mail-login/e1"
