@@ -1755,10 +1755,11 @@ type Result struct {
 	// HandoverFiredAt — UTC timestamp the catalyst-api auto-fired the
 	// handover JWT mint after the Phase-1 watch terminated with
 	// OutcomeReady (issues #764 + #768). Nil until the auto-fire
-	// happens; non-nil afterward. Tests + the wizard's provision page
-	// gate on (status=="ready" && HandoverURL != "" && HandoverFiredAt
-	// != nil) to render the "Open your Sovereign console →" button +
-	// the 5-second auto-redirect timer.
+	// happens; non-nil afterward. The provision page offers "Open your
+	// Sovereign console →" on (status=="ready" && HandoverFiredAt != nil).
+	// The link is not part of the record: its token lives five minutes,
+	// so GET /deployments/{id} mints one per read. Records of older
+	// releases carry a "handoverURL" key; it is dropped when they load.
 	HandoverFiredAt *time.Time `json:"handoverFiredAt,omitempty"`
 
 	// HandoverCompletedAt — UTC time the hand-over of the Sovereign to its
@@ -1792,24 +1793,6 @@ type Result struct {
 	// (providers.PreflightResult.Imports, precreated.go): the record names
 	// what the engine put in the cloud outside OpenTofu's own allocation.
 	PreCreated []providers.StateImport `json:"preCreated,omitempty"`
-
-	// HandoverURL — fully-qualified handover redirect URL (issues
-	// #764 + #768). Shape:
-	//
-	//   https://console.<sovereignFqdn>/auth/handover?token=<jwt>
-	//
-	// The token is RS256-signed by catalyst-api's handoverjwt.Signer
-	// (claims contract documented in internal/handoverjwt/signer.go);
-	// the Sovereign-side /auth/handover handler validates it, mints a
-	// session, and 302s to /console/dashboard. The URL is durable on
-	// the deployment record so a Pod restart between the mint and the
-	// browser-side redirect still surfaces the same URL on the next
-	// /deployments/{id} poll. Empty until the auto-fire happens; the
-	// JWT inside expires after 5 minutes per
-	// handoverjwt.DefaultTTL — re-mint is the operator's manual
-	// "Open Sovereign console" path (POST
-	// /deployments/{id}/mint-handover-token).
-	HandoverURL string `json:"handoverURL,omitempty"`
 
 	// Regions — per-region HelmRelease health census (#3611). For a
 	// multi-region deployment this is the ONLY honest read of how each

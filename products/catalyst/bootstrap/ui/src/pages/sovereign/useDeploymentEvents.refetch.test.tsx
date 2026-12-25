@@ -144,9 +144,7 @@ describe('useDeploymentEvents — SSE drop re-fetches /deployments/{id} (issue #
       expect(result.current.streamStatus).toBe('completed')
     })
     expect(result.current.streamError).toBeNull()
-    expect(result.current.handoverReady?.handoverURL).toBe(
-      'https://console.otech.example.com/auth/handover?token=AAA',
-    )
+    expect(result.current.handoverReady).toEqual({ firedAt: '2026-05-04T16:17:09Z' })
     expect(result.current.snapshot?.status).toBe('ready')
   })
 
@@ -289,11 +287,11 @@ describe('useDeploymentEvents — SSE drop re-fetches /deployments/{id} (issue #
     )
   })
 
-  it('promotes to completed if the canonical poll surfaces a non-empty handoverURL even before status flips to ready', async () => {
-    // catalyst-api stamps handoverURL on the deployment record AT the
+  it('promotes to completed if the canonical poll shows the hand-over fired even before status flips to ready', async () => {
+    // catalyst-api stamps handoverFiredAt on the deployment record AT the
     // same moment Phase-1 reaches OutcomeReady. There can be a tiny
     // window where the top-level status is still "phase1-watching" but
-    // handoverURL is already populated — the founder's incident report
+    // handoverFiredAt is already populated — the founder's incident report
     // for #782 explicitly described this state. The hook must render
     // success in that case, not failure.
     globalThis.fetch = makeFetchResponses(
@@ -325,9 +323,7 @@ describe('useDeploymentEvents — SSE drop re-fetches /deployments/{id} (issue #
     await waitFor(() => {
       expect(result.current.streamStatus).toBe('completed')
     })
-    expect(result.current.handoverReady?.handoverURL).toBe(
-      'https://console.otech.example.com/auth/handover?token=BBB',
-    )
+    expect(result.current.handoverReady).toEqual({ firedAt: '2026-05-04T16:17:09Z' })
     expect(result.current.streamError).toBeNull()
   })
 })

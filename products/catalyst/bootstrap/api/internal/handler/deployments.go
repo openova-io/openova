@@ -27,7 +27,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"slices"
 	"strings"
@@ -39,6 +38,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverlink"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
@@ -365,11 +365,21 @@ func (d *Deployment) recordEvent(ev provisioner.Event) provisioner.Event {
 // snapshotEvents returns a copy of the durable history for safe iteration
 // outside the mutex. Used by StreamLogs (replay-on-connect) and the
 // /events endpoint.
+//
+// A hand-over link never leaves the history: its token lives five minutes,
+// the history as long as the record. Records written before the event stopped
+// carrying the link still hold one, so the event's payload is rebuilt from the
+// fact it stands for (internal/handoverlink) on the way out.
 func (d *Deployment) snapshotEvents() []provisioner.Event {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	out := make([]provisioner.Event, len(d.eventsBuf))
 	copy(out, d.eventsBuf)
+	for i := range out {
+		if out[i].Phase == PhaseHandoverReady {
+			out[i].Message = handoverlink.FiredPayload(out[i].Time)
+		}
+	}
 	return out
 }
 
@@ -1244,16 +1254,10 @@ func (d *Deployment) State() map[string]any {
 		if r.Phase1Substate != "" {
 			out["phase1Substate"] = r.Phase1Substate
 		}
-		// Issues #764 + #768 — lift the handover-fire surface to the
-		// top level so the wizard's provision-page reducer can drive
-		// the "Open your Sovereign console →" button + auto-redirect
-		// without unwrapping result. handoverURL is the canonical
-		// post-mint redirect; handoverFiredAt is the proof-of-fire
-		// timestamp the UI uses to render the toast exactly once
-		// even on a poll-after-SSE-reconnect.
-		if r.HandoverURL != "" {
-			out["handoverURL"] = r.HandoverURL
-		}
+		// Issues #764 + #768 — lift the proof that the hand-over fired
+		// to the top level: the provision page offers the way into the
+		// Sovereign on it. The link itself is not part of the state (its
+		// token lives five minutes); GetDeployment mints one per read.
 		if r.HandoverFiredAt != nil {
 			out["handoverFiredAt"] = r.HandoverFiredAt.UTC().Format(time.RFC3339)
 		}
@@ -2031,16 +2035,6 @@ func (h *Handler) GetDeployment(w http.ResponseWriter, r *http.Request) {
 	if !h.checkOwnership(w, r, dep) {
 		return
 	}
-	// D0 (handover-redirect) — caught on t132 Playwright walkthrough
-	// 2026-05-17: the handoverURL persisted at handover-fire time
-	// carries a JWT that expires per DefaultTTL (5min). Operators who
-	// click /jobs hours later get the stale token → Sovereign-side
-	// /auth/handover rejects with raw JSON {"error":"invalid token"}.
-	// Re-mint the JWT on every GetDeployment when the deployment is
-	// ready+handover-fired so the URL the wizard reads is always
-	// freshly-signed. Best-effort: on mint failure, leave the existing
-	// URL in place so a transient signer error doesn't break polling.
-	h.remintHandoverURLForReadyDeployment(dep)
 	// #5600 — re-derive the per-region HelmRelease census from LIVE cluster
 	// state before serving it. Result.Regions is written exactly once, by
 	// markPhase1Done, and never refreshed: post-cutover it describes a cluster
@@ -2058,39 +2052,33 @@ func (h *Handler) GetDeployment(w http.ResponseWriter, r *http.Request) {
 	// (cutover / DR-switchover group non-terminal), which lives on the
 	// Handler — so it's injected here rather than inside Deployment.State().
 	state["operationInProgress"] = h.operationInProgress(dep.ID)
+	// D0 (handover-redirect) — this read is the one place that hands out a
+	// hand-over link, minted for this read and for the owner only. Without a
+	// link the field is absent, and the page says so instead of sending the
+	// owner to a refusal.
+	if link, ok := h.mintHandoverLink(r, dep); ok {
+		state["handoverURL"] = link.URL
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	writeJSON(w, http.StatusOK, state)
 }
 
-// remintHandoverURLForReadyDeployment re-signs the handover JWT on a
-// ready deployment whose original token has expired. Idempotent + best-
-// effort. See GetDeployment caller comment for D0 context.
-func (h *Handler) remintHandoverURLForReadyDeployment(dep *Deployment) {
-	if dep == nil || h.handoverSigner == nil {
-		return
-	}
+// mintHandoverLink signs a hand-over link when the caller is the owner of a
+// ready deployment whose hand-over has fired. checkOwnership is not enough: it
+// says who may read the record. ok is false when no link can be had.
+func (h *Handler) mintHandoverLink(r *http.Request, dep *Deployment) (link handoverlink.Link, ok bool) {
 	dep.mu.Lock()
-	if dep.Result == nil || dep.Result.HandoverFiredAt == nil || dep.Status != "ready" {
-		dep.mu.Unlock()
-		return
-	}
-	fqdn := dep.Request.SovereignFQDN
-	depID := dep.ID
-	owner := dep.OwnerEmail
+	ready := dep.Result != nil && dep.Result.HandoverFiredAt != nil && dep.Status == "ready"
+	fqdn, owner := dep.Request.SovereignFQDN, dep.OwnerEmail
 	dep.mu.Unlock()
-	if fqdn == "" || depID == "" || owner == "" {
-		return
+	if !ready || h.handoverSigner == nil || !handoverlink.Entitled(auth.ClaimsFromContext(r.Context()), owner, fqdn, os.Getenv("SOVEREIGN_FQDN")) {
+		return link, false
 	}
-	tokenStr, err := h.handoverSigner.MintToken(fqdn, depID, owner, owner)
+	link, err := handoverlink.Mint(h.handoverSigner, fqdn, dep.ID, owner)
 	if err != nil {
-		h.log.Warn("handover re-mint failed", "id", depID, "err", err)
-		return
+		h.log.Warn("handover link: mint failed; none served", "id", dep.ID, "err", err)
 	}
-	freshURL := "https://console." + fqdn + "/auth/handover?token=" + url.QueryEscape(tokenStr)
-	dep.mu.Lock()
-	if dep.Result != nil {
-		dep.Result.HandoverURL = freshURL
-	}
-	dep.mu.Unlock()
+	return link, err == nil
 }
 
 func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
@@ -2168,6 +2156,12 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 				flusher.Flush()
 				return
 			}
+			// Minted now, not at fire time: the event may have waited.
+			if ev.Phase == PhaseHandoverReady {
+				if link, ok := h.mintHandoverLink(r, dep); ok {
+					ev.Message = handoverlink.LivePayload(ev.Time, link)
+				}
+			}
 			writeSSEEvent(w, ev)
 			flusher.Flush()
 		}
@@ -2176,15 +2170,18 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 
 // PhaseHandoverReady — Phase value set on a synthesized provisioner.Event
 // when catalyst-api auto-fires the handover JWT mint after the Phase-1
-// watch terminates with OutcomeReady (issues #764 + #768). The event's
-// Message carries a JSON object `{"handoverURL": "...", "expiresAt":
-// "..."}` (RFC 3339 expiry, RS256 token contract — see
-// internal/handoverjwt/signer.go).
+// watch terminates with OutcomeReady (issues #764 + #768). The event is part
+// of the durable history, so its Message carries the fact only:
+// `{"handoverFiredAt": "..."}` (RFC 3339).
 //
 // StreamLogs renders this Event as a typed SSE event:
 //
 //	event: handover-ready
-//	data: {"handoverURL": "...", "expiresAt": "..."}
+//	data: {"handoverFiredAt": "..."}
+//
+// To a page that is open while the hand-over fires, the live tail adds
+// `handoverURL` and `expiresAt`, minted when the event is written to that page
+// (handoverlink.LivePayload). A replay never carries them.
 //
 // The wizard's useDeploymentEvents hook listens via
 // EventSource.addEventListener('handover-ready', ...) so the typed
@@ -2219,8 +2216,8 @@ func writeSSEEvent(w http.ResponseWriter, ev provisioner.Event) {
 		// The Message field is the canonical JSON payload —
 		// emit it verbatim under the typed event channel. No
 		// double-wrapping in the Event struct, so the Sovereign UI's
-		// addEventListener handler receives the exact shape #768
-		// specifies: {"handoverURL": "...", "expiresAt": "..."}.
+		// addEventListener handler receives the shape documented on
+		// PhaseHandoverReady.
 		fmt.Fprintf(w, "event: %s\ndata: %s\n\n", PhaseHandoverReady, ev.Message)
 		return
 	}

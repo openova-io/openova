@@ -4,11 +4,11 @@
 // What this file proves:
 //
 //  1. markPhase1Done's terminal Ready transition triggers fireHandover
-//     when h.handoverSigner is wired — Result.HandoverFiredAt and
-//     Result.HandoverURL are populated, and the typed
-//     `handover-ready` SSE event lands in the durable buffer.
+//     when h.handoverSigner is wired — Result.HandoverFiredAt is
+//     populated, and the typed `handover-ready` SSE event lands in
+//     the durable buffer without a link.
 //  2. A non-Ready terminal outcome (failed, kubeconfig-missing, …)
-//     does NOT fire the handover — the URL + timestamp stay nil.
+//     does NOT fire the handover — the timestamp stays nil.
 //  3. The auto-fire is idempotent: a second markPhase1Done call (e.g.
 //     informer reattach + re-emit) does NOT mint a second JWT or emit
 //     a duplicate SSE event.
@@ -16,9 +16,9 @@
 //     existing tests that build Handler{} without a Signer continue
 //     to flip Status to "ready" without crashing.
 //  5. StreamLogs renders a buffered handover-ready event as the typed
-//     SSE shape `event: handover-ready, data: {handoverURL, expiresAt}`
-//     — the wizard's addEventListener('handover-ready', …) consumes
-//     this contract.
+//     SSE shape `event: handover-ready, data: {handoverFiredAt}` — the
+//     wizard's addEventListener('handover-ready', …) consumes this
+//     contract. handover_link_test.go holds what the readers get.
 package handler
 
 import (
@@ -58,10 +58,9 @@ func loadTestSigner(t *testing.T) *handoverjwt.Signer {
 // TestMarkPhase1Done_AutoFiresHandoverOnReady proves that when Phase-1
 // terminates with OutcomeReady, markPhase1Done invokes fireHandover,
 // which:
-//   - mints a JWT via the wired Signer,
-//   - persists Result.HandoverFiredAt + Result.HandoverURL,
+//   - persists Result.HandoverFiredAt,
 //   - emits a typed `handover-ready` event onto the durable buffer
-//     with a JSON payload containing handoverURL + expiresAt.
+//     whose JSON payload says when, and holds no link.
 //
 // This is the load-bearing assertion for issue #768's DoD.
 func TestMarkPhase1Done_AutoFiresHandoverOnReady(t *testing.T) {
@@ -104,12 +103,6 @@ func TestMarkPhase1Done_AutoFiresHandoverOnReady(t *testing.T) {
 	if dep.Result.HandoverFiredAt == nil {
 		t.Errorf("HandoverFiredAt was not set after Ready transition")
 	}
-	if dep.Result.HandoverURL == "" {
-		t.Errorf("HandoverURL was not set after Ready transition")
-	}
-	if !strings.HasPrefix(dep.Result.HandoverURL, "https://console.otech-test.example.com/auth/handover?token=") {
-		t.Errorf("HandoverURL has unexpected shape: %q", dep.Result.HandoverURL)
-	}
 
 	// Find the handover-ready event in the durable buffer and verify
 	// the payload shape (issue #768 wire contract).
@@ -127,16 +120,9 @@ func TestMarkPhase1Done_AutoFiresHandoverOnReady(t *testing.T) {
 	if err := json.Unmarshal([]byte(ready.Message), &payload); err != nil {
 		t.Fatalf("decode handover-ready payload %q: %v", ready.Message, err)
 	}
-	if payload["handoverURL"] != dep.Result.HandoverURL {
-		t.Errorf("handover-ready payload handoverURL = %q, want %q",
-			payload["handoverURL"], dep.Result.HandoverURL)
-	}
-	if payload["expiresAt"] == "" {
-		t.Errorf("handover-ready payload expiresAt is empty")
-	}
-	if _, err := time.Parse(time.RFC3339, payload["expiresAt"]); err != nil {
-		t.Errorf("handover-ready payload expiresAt %q is not RFC3339: %v",
-			payload["expiresAt"], err)
+	if len(payload) != 1 || payload["handoverFiredAt"] != dep.Result.HandoverFiredAt.Format(time.RFC3339) {
+		t.Errorf("stored handover-ready payload = %v, want only handoverFiredAt=%s",
+			payload, dep.Result.HandoverFiredAt.Format(time.RFC3339))
 	}
 }
 
@@ -179,10 +165,6 @@ func TestMarkPhase1Done_DoesNotFireHandoverOnFailure(t *testing.T) {
 	if dep.Result.HandoverFiredAt != nil {
 		t.Errorf("HandoverFiredAt unexpectedly set on failed terminal outcome")
 	}
-	if dep.Result.HandoverURL != "" {
-		t.Errorf("HandoverURL unexpectedly set on failed terminal outcome: %q",
-			dep.Result.HandoverURL)
-	}
 	for _, ev := range dep.eventsBuf {
 		if ev.Phase == PhaseHandoverReady {
 			t.Errorf("handover-ready event leaked on failed terminal outcome: %+v", ev)
@@ -217,7 +199,6 @@ func TestFireHandover_IdempotentOnDoubleFire(t *testing.T) {
 	h.fireHandover(dep)
 	dep.mu.Lock()
 	firstFiredAt := dep.Result.HandoverFiredAt
-	firstURL := dep.Result.HandoverURL
 	firstEventCount := 0
 	for _, ev := range dep.eventsBuf {
 		if ev.Phase == PhaseHandoverReady {
@@ -226,9 +207,8 @@ func TestFireHandover_IdempotentOnDoubleFire(t *testing.T) {
 	}
 	dep.mu.Unlock()
 
-	if firstFiredAt == nil || firstURL == "" {
-		t.Fatalf("first fireHandover did not populate URL/timestamp; URL=%q firedAt=%v",
-			firstURL, firstFiredAt)
+	if firstFiredAt == nil {
+		t.Fatalf("first fireHandover did not set HandoverFiredAt")
 	}
 	if firstEventCount != 1 {
 		t.Fatalf("first fireHandover should have emitted 1 handover-ready event; got %d",
@@ -243,10 +223,6 @@ func TestFireHandover_IdempotentOnDoubleFire(t *testing.T) {
 	if dep.Result.HandoverFiredAt != firstFiredAt {
 		t.Errorf("second fireHandover replaced HandoverFiredAt; first=%v second=%v",
 			firstFiredAt, dep.Result.HandoverFiredAt)
-	}
-	if dep.Result.HandoverURL != firstURL {
-		t.Errorf("second fireHandover replaced HandoverURL; first=%q second=%q",
-			firstURL, dep.Result.HandoverURL)
 	}
 	secondEventCount := 0
 	for _, ev := range dep.eventsBuf {
@@ -294,10 +270,6 @@ func TestFireHandover_NoSignerIsNoOp(t *testing.T) {
 	if dep.Result.HandoverFiredAt != nil {
 		t.Errorf("HandoverFiredAt unexpectedly set without a Signer")
 	}
-	if dep.Result.HandoverURL != "" {
-		t.Errorf("HandoverURL unexpectedly set without a Signer: %q",
-			dep.Result.HandoverURL)
-	}
 }
 
 // TestStreamLogs_HandoverReadyEventTypedSSE proves the StreamLogs
@@ -318,7 +290,7 @@ func TestStreamLogs_HandoverReadyEventTypedSSE(t *testing.T) {
 	close(closedCh)
 	close(closedDone)
 
-	payload := `{"handoverURL":"https://console.otech-stream.example.com/auth/handover?token=AAA.BBB.CCC","expiresAt":"2026-05-04T15:00:00Z"}`
+	payload := `{"handoverFiredAt":"2026-05-04T14:55:00Z"}`
 	dep := &Deployment{
 		ID:        "phase1-stream-handover",
 		Status:    "ready",
@@ -330,7 +302,7 @@ func TestStreamLogs_HandoverReadyEventTypedSSE(t *testing.T) {
 		done:     closedDone,
 		eventsBuf: []provisioner.Event{
 			{
-				Time:    time.Now().UTC().Format(time.RFC3339),
+				Time:    "2026-05-04T14:55:00Z",
 				Phase:   PhaseHandoverReady,
 				Level:   "info",
 				Message: payload,
@@ -360,10 +332,10 @@ func TestStreamLogs_HandoverReadyEventTypedSSE(t *testing.T) {
 }
 
 // TestGetDeployment_LiftsHandoverFieldsToTopLevel proves the State()
-// snapshot lifts HandoverURL + HandoverFiredAt to the top level of
-// /deployments/{id} JSON so the wizard's GET-replay path can populate
-// `handoverReady` without unwrapping `result`. This is the
-// belt-and-braces fallback for the SSE-missed case in #768's spec.
+// snapshot lifts HandoverFiredAt to the top level of /deployments/{id}
+// JSON so the wizard's GET path knows that the hand-over fired without
+// unwrapping `result` (the SSE-missed case in #768's spec), and that a
+// parent that cannot sign serves no link at all.
 func TestGetDeployment_LiftsHandoverFieldsToTopLevel(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
 
@@ -379,7 +351,6 @@ func TestGetDeployment_LiftsHandoverFieldsToTopLevel(t *testing.T) {
 		},
 		Result: &provisioner.Result{
 			SovereignFQDN:   "test.example.com",
-			HandoverURL:     "https://console.test.example.com/auth/handover?token=STATE.JWT.TOKEN",
 			HandoverFiredAt: &now,
 		},
 	}
@@ -402,9 +373,8 @@ func TestGetDeployment_LiftsHandoverFieldsToTopLevel(t *testing.T) {
 	if err := json.Unmarshal(w.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if got["handoverURL"] != dep.Result.HandoverURL {
-		t.Errorf("handoverURL at top level = %v, want %q",
-			got["handoverURL"], dep.Result.HandoverURL)
+	if link, there := got["handoverURL"]; there {
+		t.Errorf("handoverURL = %v without a signer, want the field absent", link)
 	}
 	if got["handoverFiredAt"] == nil {
 		t.Errorf("handoverFiredAt missing at top level: %v", got)

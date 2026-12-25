@@ -140,25 +140,16 @@ export interface DeploymentSnapshot {
    */
   phase1Outcome?: string
   /**
-   * Issues #764 + #768 — fully-qualified handover redirect URL stamped
-   * by catalyst-api when the Phase-1 watch terminates with
-   * OutcomeReady. Shape:
-   *
-   *   https://console.<sovereignFqdn>/auth/handover?token=<jwt>
-   *
-   * The token is RS256-signed (5-minute TTL); the Sovereign-side
-   * /auth/handover handler validates it, mints a session, and 302s to
-   * /console/dashboard. Empty until catalyst-api auto-fires the
-   * mint; non-empty value triggers the wizard's "Open your Sovereign
-   * console →" button + the 5-second auto-redirect timer.
+   * The hand-over link: the Sovereign's /auth/handover address with a
+   * token that lives five minutes. catalyst-api makes a fresh one at every
+   * read of GET /deployments/{id} and serves it nowhere else but on the
+   * live stream. Only `useHandoverLink` reads this field, at the moment of
+   * use: a page never keeps it, because a kept link is a dead link.
    */
   handoverURL?: string
   /**
-   * Issues #764 + #768 — RFC 3339 UTC timestamp the catalyst-api
-   * auto-fired the handover JWT mint. Used by the wizard's
-   * notification effect to render the "Sovereign is ready —
-   * redirecting…" toast exactly once per deployment, even on a
-   * poll-after-SSE-reconnect.
+   * RFC 3339 UTC time at which the hand-over fired. This fact is durable
+   * and is what `handoverReady` is built from.
    */
   handoverFiredAt?: string
   /**
@@ -201,7 +192,7 @@ export interface DeploymentSnapshot {
     phase1FinishedAt?: string
     /** Same as top-level `phase1Outcome`. */
     phase1Outcome?: string
-    /** Same as top-level `handoverURL`. */
+    /** Same as top-level `handoverURL`; an older API only. */
     handoverURL?: string
     /** Same as top-level `handoverFiredAt`. */
     handoverFiredAt?: string
@@ -209,30 +200,33 @@ export interface DeploymentSnapshot {
 }
 
 /**
- * Payload of the `handover-ready` typed SSE event emitted by
- * catalyst-api/internal/handler.fireHandover (issues #764 + #768).
+ * The fact that the hand-over fired, and when. It carries no link on
+ * purpose: the link holds a credential of five minutes, and the event
+ * stream replays its history to every page that opens later. A page that
+ * needs the link asks the record for it (`useHandoverLink`).
  *
- * Wire shape:
- *
- *   event: handover-ready
- *   data: {"handoverURL": "...", "expiresAt": "..."}
- *
- * The wizard's useDeploymentEvents hook listens via
- * EventSource.addEventListener('handover-ready', …) so the typed
- * channel is independent of the default-message reducer. Receiving
- * this event is the live-stream signal to render the "Open your
- * Sovereign console →" button + start the 5s auto-redirect timer.
- *
- * The same data is durable on the deployment record at
- * /deployments/{id} (top-level handoverURL + handoverFiredAt) so a
- * page that lands AFTER the event was emitted still picks up the
- * redirect via the GET-replay path.
+ * Three sources report the fact (the events read, the record, the typed
+ * `handover-ready` event), in any order; since none of them brings a link
+ * into the page, it does not matter which one arrives first.
  */
 export interface HandoverReadyEvent {
-  /** Same shape as DeploymentSnapshot.handoverURL. */
-  handoverURL: string
-  /** RFC 3339 UTC expiry of the JWT (mint-time + 5 minutes). */
-  expiresAt: string
+  /** RFC 3339 UTC time of the hand-over; '' when the source names none. */
+  firedAt: string
+}
+
+/**
+ * Reads the fact from a record or from the payload of a `handover-ready`
+ * event. A source that carries only a link (an event stored by an older
+ * API) still proves that the hand-over fired; its link is dropped.
+ */
+export function handoverSignal(
+  source: Pick<DeploymentSnapshot, 'handoverURL' | 'handoverFiredAt'> & {
+    result?: Pick<DeploymentSnapshot, 'handoverURL' | 'handoverFiredAt'>
+  },
+): HandoverReadyEvent | null {
+  const firedAt = source.handoverFiredAt || source.result?.handoverFiredAt || ''
+  if (firedAt) return { firedAt }
+  return source.handoverURL || source.result?.handoverURL ? { firedAt: '' } : null
 }
 
 export interface UseDeploymentEventsOptions {
@@ -269,13 +263,8 @@ export interface UseDeploymentEventsResult {
   finishedAt: number | null
   retry: () => void
   /**
-   * Issues #764 + #768 — surfaces the handover-ready signal to the
-   * provision page. Non-null when EITHER the live SSE stream
-   * delivered a typed `handover-ready` event OR the GET /deployments/
-   * {id} poll observed a non-empty `handoverURL` on the record.
-   * Carries the canonical URL the provision page renders as the
-   * "Open your Sovereign console →" button + auto-redirect target.
-   * Null until catalyst-api has auto-fired the mint.
+   * Non-null once the hand-over fired, whichever source said so first.
+   * A signal only: the link is read by `useHandoverLink` when it is used.
    */
   handoverReady: HandoverReadyEvent | null
 }
@@ -303,11 +292,9 @@ export function useDeploymentEvents(
   const [startedAt, setStartedAt] = useState<number | null>(null)
   const [finishedAt, setFinishedAt] = useState<number | null>(null)
   const [retryNonce, setRetryNonce] = useState(0)
-  // Issues #764 + #768 — handover-ready signal. Either the live SSE
-  // stream's typed `handover-ready` event sets this, or the GET-replay
-  // path observes `snapshot.handoverURL` non-empty and fills it. The
-  // provision page reads this to render the redirect button + start the
-  // 5s auto-redirect timer.
+  // The hand-over fired (a fact without a link, see HandoverReadyEvent).
+  // The first report wins only so that the page's redirect timer starts
+  // once; there is no link in it that could be older than another.
   const [handoverReady, setHandoverReady] = useState<HandoverReadyEvent | null>(null)
 
   // Re-seed reducer when the application set changes (operator returned
@@ -358,27 +345,9 @@ export function useDeploymentEvents(
         if (body.done && body.state) {
           setSnapshot(body.state)
           setFinishedAt((prev) => prev ?? Date.now())
-          // Issues #764 + #768 — recover handover-ready from the
-          // durable record on a page that lands AFTER the live SSE
-          // event was emitted. Either the top-level lifted fields or
-          // the result-nested copy populates `handoverURL`; the
-          // setter is idempotent (no second toast / second redirect
-          // timer) because it sets state once.
-          const handoverURL =
-            body.state.handoverURL ?? body.state.result?.handoverURL ?? ''
-          if (handoverURL) {
-            setHandoverReady((prev) =>
-              prev ?? {
-                handoverURL,
-                // GET-replay path doesn't carry the JWT expiry — pass
-                // empty so the consumer's "expired?" check defaults to
-                // false. The token's actual expiry is on the JWT
-                // payload itself (5 minutes from mint); the
-                // Sovereign-side handler validates it on redirect.
-                expiresAt: '',
-              },
-            )
-          }
+          // A page that opens after the hand-over learns of it here.
+          const fired = handoverSignal(body.state)
+          if (fired) setHandoverReady((prev) => prev ?? fired)
           if (body.state.status === 'ready') {
             // GROUNDING — pass the helmwatch componentStates map (if
             // any) into markAllReady so each card seeds from the
@@ -449,10 +418,8 @@ export function useDeploymentEvents(
     const applySnapshotAndComplete = (snap: DeploymentSnapshot) => {
       setSnapshot(snap)
       setFinishedAt(Date.now())
-      const handoverURL = snap.handoverURL ?? snap.result?.handoverURL ?? ''
-      if (handoverURL) {
-        setHandoverReady((prev) => prev ?? { handoverURL, expiresAt: '' })
-      }
+      const fired = handoverSignal(snap)
+      if (fired) setHandoverReady((prev) => prev ?? fired)
       if (snap.status === 'ready') {
         const componentStates =
           snap.componentStates ?? snap.result?.componentStates ?? null
@@ -492,25 +459,15 @@ export function useDeploymentEvents(
       es?.close()
     }
 
-    // Issues #764 + #768 — typed `handover-ready` SSE event. Carries
-    // {handoverURL, expiresAt}; the provision page renders the
-    // "Open your Sovereign console →" button + 5s auto-redirect timer
-    // off this signal. The default-message reducer never sees this
-    // event because the typed channel is dispatched separately.
+    // The typed `handover-ready` event, live or replayed from the history.
+    // Only the fact is taken from it; a link in the payload is not kept.
     const onHandoverReady = (msg: MessageEvent) => {
       try {
-        const payload = JSON.parse(msg.data) as HandoverReadyEvent
-        if (payload && typeof payload.handoverURL === 'string' && payload.handoverURL !== '') {
-          // First-write-wins — a duplicate event from an SSE reconnect
-          // (same payload because durable buffer replays it) is a
-          // no-op. The provision page's redirect timer is keyed off
-          // the same identity, so a re-set with the same URL would
-          // also be a no-op there, but defending here keeps the
-          // contract clean.
-          setHandoverReady((prev) => prev ?? payload)
-        }
+        const payload = JSON.parse(msg.data) as DeploymentSnapshot | null
+        const fired = payload ? handoverSignal(payload) : null
+        if (fired) setHandoverReady((prev) => prev ?? fired)
       } catch {
-        /* malformed payload — drop, the GET-replay fallback recovers */
+        /* malformed payload — drop, the read of the record recovers */
       }
     }
 
@@ -545,19 +502,18 @@ export function useDeploymentEvents(
           return true
         }
         if (IN_FLIGHT_STATUSES.has(status)) {
-          // Still in flight — surface the snapshot so handover-URL
-          // (which catalyst-api may have stamped before the stream
-          // dropped) is recovered immediately, and keep the UI in
-          // `streaming` so the wizard's spinner stays up. The caller
-          // re-opens the EventSource via the reconnect branch.
+          // Still in flight — surface the snapshot so that a hand-over that
+          // fired before the stream dropped is recovered at once, and keep
+          // the UI in `streaming` so the wizard's spinner stays up. The
+          // caller re-opens the EventSource via the reconnect branch.
           setSnapshot(snap)
-          const handoverURL = snap.handoverURL ?? snap.result?.handoverURL ?? ''
-          if (handoverURL) {
-            // The handover URL is itself a terminal signal: catalyst-api
-            // only stamps it after the Phase-1 watch reaches
-            // OutcomeReady. Promote to completed so the AppsPage banner
-            // renders even if the top-level status hasn't flipped yet.
-            setHandoverReady((prev) => prev ?? { handoverURL, expiresAt: '' })
+          const fired = handoverSignal(snap)
+          if (fired) {
+            // The hand-over is itself a terminal signal: catalyst-api fires
+            // it only after the Phase-1 watch reaches OutcomeReady. Promote
+            // to completed so the AppsPage banner renders even if the
+            // top-level status hasn't flipped yet.
+            setHandoverReady((prev) => prev ?? fired)
             const componentStates =
               snap.componentStates ?? snap.result?.componentStates ?? null
             setState((prev) => markAllReady(prev, componentStates))

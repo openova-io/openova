@@ -162,7 +162,7 @@ func TestRunPhase1Watch_NotReadyWhileFollowerRegionIsInstalling(t *testing.T) {
 	if fx.dep.Status == "ready" {
 		t.Fatalf("Status = ready while region %s has a release installing and one failed: ready must mean every region", gateFollowerRegion)
 	}
-	if fx.dep.Result.HandoverFiredAt != nil || fx.dep.Result.HandoverURL != "" {
+	if fx.dep.Result.HandoverFiredAt != nil {
 		t.Errorf("the hand-over fired (at %v) although the deployment is not ready", fx.dep.Result.HandoverFiredAt)
 	}
 	if got := fx.dep.Result.Phase1Outcome; got != helmwatch.OutcomeTimeout {
