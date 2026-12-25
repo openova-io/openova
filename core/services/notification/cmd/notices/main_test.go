@@ -279,7 +279,7 @@ func testDatabase(t *testing.T) (*sql.DB, string) {
 		_, _ = database.Exec(`DROP SCHEMA ` + name + ` CASCADE`)
 		_ = database.Close()
 	})
-	if err := migrations.Apply(context.Background(), database); err != nil {
+	if err := migrations.Up(context.Background(), database); err != nil {
 		t.Fatal(err)
 	}
 	return database, u.String()

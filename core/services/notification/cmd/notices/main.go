@@ -85,7 +85,7 @@ func run(ctx context.Context, getenv func(string) string) error {
 		return errors.New("the database does not answer")
 	}
 	defer func() { _ = database.Close() }()
-	if err := migrations.Apply(ctx, database); err != nil {
+	if err := migrations.Up(ctx, database); err != nil {
 		return fmt.Errorf("migrations: %w", err)
 	}
 	signals, err := store.Listen(cfg.DatabaseURL)

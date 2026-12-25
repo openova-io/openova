@@ -165,7 +165,7 @@ func newFixture(t *testing.T) *fixture {
 		_, _ = db.Exec(`DROP SCHEMA ` + name + ` CASCADE`)
 		_ = db.Close()
 	})
-	if err := migrations.Apply(context.Background(), db); err != nil {
+	if err := migrations.Up(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
 	cat, err := catalogue.New()

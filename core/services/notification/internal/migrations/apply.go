@@ -12,9 +12,9 @@ import (
 // schema: two replicas that start together apply each step once.
 const lockID int64 = 0x6e6f7469636573 // "notices"
 
-// Apply brings the database to the newest step. All missing steps run in one
+// Up brings the database to the newest step. All missing steps run in one
 // transaction, so a step that fails leaves the schema as it was.
-func Apply(ctx context.Context, db *sql.DB) error {
+func Up(ctx context.Context, db *sql.DB) error {
 	return apply(ctx, db, Files)
 }
 

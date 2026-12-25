@@ -44,7 +44,7 @@ func emptySchema(t *testing.T) *sql.DB {
 	return db
 }
 
-func TestApplyTwiceAndTogether(t *testing.T) {
+func TestUpTwiceAndTogether(t *testing.T) {
 	db := emptySchema(t)
 
 	var wg sync.WaitGroup
@@ -53,7 +53,7 @@ func TestApplyTwiceAndTogether(t *testing.T) {
 		wg.Add(1)
 		go func(i int) {
 			defer wg.Done()
-			errs[i] = Apply(context.Background(), db)
+			errs[i] = Up(context.Background(), db)
 		}(i)
 	}
 	wg.Wait()

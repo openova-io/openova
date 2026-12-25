@@ -154,7 +154,7 @@ func newFixture(t *testing.T) *fixture {
 		_, _ = db.Exec(`DROP SCHEMA ` + name + ` CASCADE`)
 		_ = db.Close()
 	})
-	if err := migrations.Apply(context.Background(), db); err != nil {
+	if err := migrations.Up(context.Background(), db); err != nil {
 		t.Fatal(err)
 	}
 	c := &testClock{at: time.Date(2027, 1, 2, 3, 4, 5, 0, time.UTC)}
