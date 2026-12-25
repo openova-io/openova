@@ -198,9 +198,11 @@ func oldBootstrapSecrets() []liveSecret {
 // every type and value as first boot wrote it, and on flux-system/object-storage
 // the four reflector annotations that keep its two copies: openbao/object-storage
 // for the OpenBao snapshot backup and its restore drill (SEC-181, register
-// entry openbao-snapshot-bucket) and crossplane-system/object-storage for the
+// entry openbao-snapshot-bucket), crossplane-system/object-storage for the
 // state back end of the provider pod (CLD-171, register entry
-// state-backend-bucket). The first boot before SEC-181 wrote none. The
+// state-backend-bucket) and shared-data/object-storage for the backups of the
+// shared databases (register entry database-backup-bucket). The first boot
+// before SEC-181 wrote none. The
 // pool-domain manager's login (SOV-331) and the key of the parent's PowerDNS
 // (SOV-311) are not among them: nothing renders them.
 // Last comes flux-system/model-upstream-key (AIP-321), which no first boot
@@ -213,7 +215,7 @@ func upgradedBootstrapSecrets() []liveSecret {
 		case poolLoginID, formerDNSKeyID:
 			continue
 		case "flux-system/object-storage":
-			s.annotations = reflection("openbao,crossplane-system")
+			s.annotations = reflection("openbao,crossplane-system,shared-data")
 		}
 		out = append(out, s)
 	}

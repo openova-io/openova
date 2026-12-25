@@ -16,12 +16,18 @@
 #   B6  The Secret register's entry database-backup-bucket is class K in the
 #       namespace of the platform database clusters and matches the default
 #       Secret name, and nothing longer.
+#   B7  The kit: slots 16a, 16c and 16d, rendered with the values they set and
+#       the values they take from flux-system/object-storage, give each of the
+#       three shared databases an archive and one ScheduledBackup, and the
+#       bucket's Secret is copied into the namespace of the databases.
 #
 # Usage: bash tests/backup-render.sh [CHART_DIR]. Needs helm and yq (v4).
 set -euo pipefail
 
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
-REGISTER="$(cd "$CHART_DIR/../../.." && pwd)/scripts/secret-guard-baselines/secret-object-register.yaml"
+ROOT="$(cd "$CHART_DIR/../../.." && pwd)"
+REGISTER="$ROOT/scripts/secret-guard-baselines/secret-object-register.yaml"
+TEMPLATE="$ROOT/clusters/_template"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }
@@ -128,5 +134,37 @@ for n in object-storage-x shared-pg-object-storage; do
   if grep -q -E "$re" <<<"$n"; then fail "B6 the entry's name $re matches $n"; fi
 done
 pass "B6 the register entry database-backup-bucket matches the default Secret of the backup"
+
+# ── B7 ────────────────────────────────────────────────────────────────────
+# A slot's own values, with each ${NAME}, ${NAME:-default} and ${NAME:=default}
+# replaced as Flux does; the names set here are those the case needs.
+slot_values() {
+  yq -N "select(.kind == \"HelmRelease\" and .metadata.name == \"$2\") | .spec.values" "$TEMPLATE/bootstrap-kit/$1" \
+    | sed -E -e 's/\$\{SOVEREIGN_ENABLE_SHARED_PG(:?[-=][^}]*)?\}/true/g' \
+             -e 's/\$\{SOVEREIGN_REGION_CANONICAL_LABEL(:?[-=][^}]*)?\}/region-a/g' \
+             -e 's/\$\{SOVEREIGN_FQDN(:?[-=][^}]*)?\}/sovereign.example.test/g' \
+             -e 's/\$\{[A-Z0-9_]+:?[-=]([^}]*)\}/\1/g'
+}
+# from <slot file> <release> <target path>: the Secret and the key it is read from, and whether it may be absent
+from() {
+  yq -N "select(.kind == \"HelmRelease\" and .metadata.name == \"$2\") | .spec.valuesFrom[] | select(.targetPath == \"$3\") | .kind + \"/\" + .name + \"/\" + .valuesKey + \"/\" + ((.optional // false) | tostring)" "$TEMPLATE/bootstrap-kit/$1"
+}
+for s in 16a-bp-postgres-shared:shared-pg 16c-bp-postgres-shared-b:shared-pg-b 16d-bp-postgres-shared-c:shared-pg-c; do
+  file="${s%%:*}.yaml"; rel="bp-${file#*-bp-}"; rel="${rel%.yaml}"; db="${s##*:}"
+  want "B7 $file bucket" "Secret/object-storage/s3-bucket/false" "$(from "$file" "$rel" backup.objectStore.bucket)"
+  want "B7 $file endpoint" "Secret/object-storage/s3-endpoint/false" "$(from "$file" "$rel" backup.objectStore.endpoint)"
+  slot_values "$file" "$rel" > "$TMP/$db.values.yaml"
+  helm template "$db" . --namespace shared-data "${API[@]}" -f "$TMP/$db.values.yaml" \
+    --set-string backup.objectStore.bucket=sov-bucket --set-string backup.objectStore.endpoint=https://s3.example.test > "$TMP/$db.yaml"
+  want "B7 $file ScheduledBackup" "$db-daily/shared-data/$db" \
+    "$(yq -N 'select(.kind == "ScheduledBackup") | .metadata.name + "/" + .metadata.namespace + "/" + .spec.cluster.name' "$TMP/$db.yaml")"
+  want "B7 $file archive" "$db s3://sov-bucket/database/region-a/shared-data $db object-storage" \
+    "$(yq -N 'select(.kind == "Cluster") | .metadata.name + " " + (.spec.backup.barmanObjectStore | .destinationPath + " " + .serverName + " " + .s3Credentials.accessKeyId.name)' "$TMP/$db.yaml")"
+done
+for a in reflection-allowed-namespaces reflection-auto-namespaces; do
+  names="$(yq -N ".metadata.annotations.\"reflector.v1.k8s.emberstack.com/$a\"" "$TEMPLATE/bootstrap-secrets/object-storage.yaml")"
+  grep -q -x -F shared-data <<<"${names//,/$'\n'}" || fail "B7 object-storage: $a does not name shared-data"
+done
+pass "B7 kit slots 16a, 16c and 16d: each shared database archives and has one daily ScheduledBackup, and the bucket's Secret reaches shared-data"
 
 echo "backup-render: all cases passed"

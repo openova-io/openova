@@ -8,7 +8,9 @@ In, on the S3 gateway 8333 (seaweedfs-s3.seaweedfs.svc): the match Jobs of
 namespace machine-ops (the evidence bucket, slot 64); Gitea (objectStorage of
 bp-gitea); Harbor and Velero where the s3-endpoint of the Secret
 object-storage names this gateway (the object store of the local provider,
-infra/providers/local/main.tf; slots 19 and 34 read that key); the CNPG backups of the QA fixtures in namespace
+infra/providers/local/main.tf; slots 19 and 34 read that key), and there the
+instance pods of the shared databases (namespace shared-data, slots 16a, 16c
+and 16d) for their archive and backups; the CNPG backups of the QA fixtures in namespace
 qa-omantel (products/catalyst qa-fixtures, cnpgBackupEndpointURL); and the
 namespaces of the Organizations, by their label openova.io/tier: the media of
 each Organization's website (bp-wordpress-tenant media.s3, whose own policy
@@ -39,6 +41,8 @@ ingress:
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: machine-ops}}, {matchLabels: {io.kubernetes.pod.namespace: gitea}}, {matchLabels: {io.kubernetes.pod.namespace: harbor}}, {matchLabels: {io.kubernetes.pod.namespace: velero}}, {matchLabels: {io.kubernetes.pod.namespace: qa-omantel}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}]}]
+    toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: shared-data, cnpg.io/podRole: instance}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-frame-renderer}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]

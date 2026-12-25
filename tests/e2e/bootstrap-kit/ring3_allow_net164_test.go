@@ -179,6 +179,9 @@ var n164Edges = []n164Edge{
 	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "shared-data/cnpg.io/podRole=instance", port: 5432},
 	{from: "cnpg-system", to: "shared-data", port: 8000},
 	{from: "entity:host", to: "shared-data", port: 8000},
+	// The archive and the scheduled backups, where the object store is the
+	// S3 gateway of SeaweedFS: the instance pods alone.
+	{from: "shared-data/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "shared-data", to: "openbao", port: 8200},
 	{from: "shared-data", to: "openbao", port: 8202},
 	{from: "shared-data", to: "entity:kube-apiserver", port: 443},

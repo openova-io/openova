@@ -63,6 +63,9 @@ var storageCopies = []storageCopy{
 	{sameNames("crossplane-system"), true},
 	// The copy for the Jobs of the secrets store, which mount it at each run.
 	{sameNames("openbao"), false},
+	// The copy for the shared databases (kit slots 16a, 16c and 16d): the
+	// instance reads it through the API at each archive and each backup.
+	{sameNames("shared-data"), false},
 }
 
 // WriteObjectStorage makes the seed of one region hold the key pair, from which
