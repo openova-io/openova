@@ -135,10 +135,7 @@ func (h *Handler) resolveCutoverDeployment() *Deployment {
 	var found *Deployment
 	h.deployments.Range(func(_, value any) bool {
 		dep, ok := value.(*Deployment)
-		if !ok || dep == nil {
-			return true
-		}
-		if !h.chrootServesDeployment(dep) {
+		if !ok || dep == nil || !h.chrootServesDeployment(dep) {
 			return true
 		}
 		dep.mu.Lock()
@@ -351,16 +348,12 @@ func onDiskSecondaryKubeconfigPrefixes(dir string) map[string][]string {
 // other rune is replaced with '-' so a hostile/odd key can never wedge the
 // Secret write.
 func sanitizeSecondaryRegionKey(key string) string {
-	out := make([]rune, 0, len(key))
-	for _, r := range key {
-		switch {
-		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '-', r == '_', r == '.':
-			out = append(out, r)
-		default:
-			out = append(out, '-')
+	return strings.Map(func(r rune) rune {
+		if r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("-_.", r) {
+			return r
 		}
-	}
-	return string(out)
+		return '-'
+	}, key)
 }
 
 // materializeSecondaryKubeconfigsSecret creates/updates (or deletes, when
