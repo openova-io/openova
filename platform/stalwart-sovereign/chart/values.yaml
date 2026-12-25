@@ -191,6 +191,34 @@ conformanceMailbox:
   user: "conformance"
   secretName: "stalwart-sovereign-conformance"
 
+# ─── Sending identity of the notification service (ADR-0044 N12) ─────────
+# With a domain the setup Job makes, in this server: the domain, two DKIM keys
+# of that domain only and one user that may send and nothing else. It writes
+# the user's login into OpenBao and the public DKIM keys into the records
+# ConfigMap (templates/notify-identity.yaml). Empty domain: none of it, and
+# the chart renders as if this block were not there.
+notifyDomain:
+  enabled: true
+  # The whole domain, for example notify.example.org.
+  domain: ""
+  # The selectors of the RSA key and of the Ed25519 key, in this order.
+  selectors: ["a", "b"]
+  # The sender is <user>@<domain>.
+  user: "no-reply"
+  # The addresses that send, as ip4: or ip6: parts of the SPF record. Empty:
+  # the addresses that the mail host's own name resolves to.
+  sendingAddresses: []
+  # The address of the DMARC reports. Empty: the one of dns.dmarc.
+  dmarcRua: ""
+  openbao:
+    # Empty: the store of this cluster at the stage global.openbaoListenerStage.
+    address: ""
+    # The role may write the path below and read nothing (bp-openbao, producers).
+    role: "producer-stalwart-notify"
+    mount: "mounted"
+    # Read by the notification service as a mounted file; keys username, password.
+    path: "notification/sa/notification/mail-login/e1"
+
 # ─── DKIM / SPF / DMARC ──────────────────────────────────────────────────
 # Stalwart generates the DKIM keypair on first boot (RocksDB-stored).
 # The post-install Job reads the public component back via the admin

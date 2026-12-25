@@ -82,4 +82,18 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+    {{- if include "bp-stalwart-sovereign.notifyEnabled" . }}
+    # OpenBao: the setup Job stores the login of the notification service's
+    # sender. 8202 is its TLS listener, 8200 the plain one while a Sovereign
+    # walks to TLS.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openbao
+      ports:
+        - protocol: TCP
+          port: 8202
+        - protocol: TCP
+          port: 8200
+    {{- end }}
 {{- end }}
