@@ -2388,8 +2388,6 @@ func (h *Handler) runProvisioning(dep *Deployment, ownDoc *provisioner.OwnDocRes
 		dep.Error = err.Error()
 		h.log.Error("provision failed", "id", dep.ID, "err", err)
 	default:
-		dep.Status = "phase1-watching"
-		dep.Result = result
 		h.log.Info("phase 0 complete; phase 1 watch starting",
 			"id", dep.ID,
 			"sovereignFQDN", result.SovereignFQDN,
@@ -2398,44 +2396,14 @@ func (h *Handler) runProvisioning(dep *Deployment, ownDoc *provisioner.OwnDocRes
 		)
 	}
 	dep.mu.Unlock()
-	// Persist the Phase-0 terminal state (ready or failed). This is
-	// the line that guarantees a `status: phase1-watching` (or
-	// `failed`) deployment on disk before the Phase-1 watch starts,
-	// so a Pod kill in the gap between Phase 0 and Phase 1 can be
-	// resumed/diagnosed correctly.
-	h.persistDeployment(dep)
-
-	// PDM /commit fires here, between Phase 0 and Phase 1: the Phase-0 LB
-	// IP is all PDM needs for the child-zone records, and the wizard's
-	// stream is still open to show each attempt (pdm CommitWithRetry
-	// reserves again when the 10-minute reservation ran out meanwhile).
-	// A failed or partial Phase 0 (G117 #2840) releases the reservation
-	// and publishes no DNS: the operator decides what becomes of it.
+	// A failed or partial Phase 0 (G117 #2840) releases the reservation,
+	// publishes no DNS and starts no watch: with fewer regions than asked the
+	// install would fail or silently downgrade, so the operator decides.
 	if err == nil && result != nil {
-		h.commitPDMWithRetry(dep, result)
-		// Parent-zone A records of BYO Sovereigns at the primary LB (pool FQDNs:
-		// commitPDMWithRetry), best-effort; then (SOV-310) the zone is delegated
-		// to its own name servers in the background (provisioner/delegation.go).
-		h.upsertSovereignParentZoneRecordsFromResult(context.Background(), dep, result)
-		startDelegation(h, dep, result)
+		applyComplete(h, dep, result)
 	} else {
+		h.persistDeployment(dep)
 		h.releasePDMReservation(dep)
-	}
-
-	// Phase 1 — HelmRelease watch. Only runs on Phase-0 success and
-	// only when a kubeconfig is available. The watch emits per-
-	// component events into the same SSE buffer + live channel; when
-	// it terminates, it writes ComponentStates + Phase1FinishedAt
-	// onto dep.Result and flips Status to ready (or leaves failed
-	// alone if Phase 0 already failed).
-	//
-	// G117 #2840 — partial-failure ALSO skips the Phase-1 watch. The
-	// chart's bp-* HRs render under the assumption of N regions; with
-	// only 1 region materialised the install would either fail or
-	// (worse) silently downgrade to single-region CNPG. The Sovereign
-	// is operator-owned at this point — no automatic retry.
-	if err == nil && result != nil {
-		h.runPhase1Watch(dep)
 	}
 
 	// Final persist (Phase 1 terminal state; a no-op after a Phase 0
@@ -2479,6 +2447,41 @@ func (h *Handler) runProvisioning(dep *Deployment, ownDoc *provisioner.OwnDocRes
 		defer func() { _ = recover() }()
 		close(dep.done)
 	}()
+}
+
+// applyComplete takes over a successful apply, the first one or a retried
+// one (#5381): record, DNS, delegation, then the phase-1 watch, which owns
+// the step to ready.
+func applyComplete(h *Handler, dep *Deployment, result *provisioner.Result) {
+	dep.mu.Lock()
+	if old := dep.Result; old != nil {
+		// The first region may have reported in while the apply still ran.
+		if result.KubeconfigPath == "" {
+			result.KubeconfigPath = old.KubeconfigPath
+		}
+		// A watch that ended before this apply judged an incomplete one:
+		// a new watch may start. One that still runs reads the new status.
+		if old.Phase1FinishedAt != nil && !dep.regionGateActive {
+			dep.phase1Started = false
+		}
+	}
+	dep.Status, dep.Error, dep.Result = "phase1-watching", "", result
+	dep.mu.Unlock()
+	// On disk before the watch starts, so that a restart resumes it.
+	h.persistDeployment(dep)
+	// A failed end shut the regions out of the cluster cache (#5285), through
+	// which they get the network registry; the next rescan registers them again.
+	if h.k8sCache != nil {
+		h.k8sCache.UnquarantineDeployment(dep.ID)
+	}
+
+	// The load balancer's address is all PDM needs, and the wizard's stream is
+	// still open to show each attempt. Parent-zone A records of BYO Sovereigns
+	// are best-effort; the delegation (SOV-310) runs in the background.
+	h.commitPDMWithRetry(dep, result)
+	h.upsertSovereignParentZoneRecordsFromResult(context.Background(), dep, result)
+	startDelegation(h, dep, result)
+	h.runPhase1Watch(dep)
 }
 
 // commitPDMWithRetry promotes the deployment's PDM reservation to
