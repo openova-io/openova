@@ -99,7 +99,7 @@ spec:
       # set in values below). Every workload + initContainer carries non-zero
       # resources.requests for the host-ns Kyverno resource-requests Enforce
       # policy.
-      version: 0.1.7
+      version: 0.1.8
       sourceRef:
         kind: HelmRepository
         name: bp-dragonfly
