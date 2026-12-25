@@ -235,7 +235,9 @@ ownZone:
   # four values as `regions` of bp-powerdns (platform/powerdns/chart/values.yaml):
   # `json` lists the regions, `self` names this one, `writer` the region that
   # writes the zones; `role` decides only where `writer` names no listed region.
-  # With fewer than two regions nothing below is read.
+  # With fewer than two regions nothing below is read. `json` is a JSON string
+  # or the list itself (Flux drops the quotes of the kit slot before it
+  # substitutes); a value that is neither fails the render.
   #
   # The PowerDNS of a region that is not the writer holds each zone as a copy
   # of the writer's: a record written there by the API is in that copy alone
