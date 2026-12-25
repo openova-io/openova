@@ -35,9 +35,10 @@ type Link struct {
 // fqdn is the Sovereign of the record and ownFQDN the one this installation is,
 // empty when it is none. A Sovereign gives no link to itself, because its owner
 // is signed in there already; for the Sovereigns it is the parent of, the owner
-// rule holds as on every parent.
+// rule holds as on every parent. One trailing dot of ownFQDN is no part of the
+// name, as in handoverjwt.OwnIssuer.
 func Entitled(reader *auth.Claims, owner, fqdn, ownFQDN string) bool {
-	owner, ownFQDN = strings.TrimSpace(owner), strings.TrimSpace(ownFQDN)
+	owner, ownFQDN = strings.TrimSpace(owner), strings.TrimSuffix(strings.TrimSpace(ownFQDN), ".")
 	if ownFQDN != "" && strings.EqualFold(strings.TrimSpace(fqdn), ownFQDN) {
 		return false
 	}
