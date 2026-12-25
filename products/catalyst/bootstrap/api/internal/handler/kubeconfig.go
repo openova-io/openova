@@ -650,6 +650,10 @@ func (h *Handler) PutKubeconfig(w http.ResponseWriter, r *http.Request) {
 		"relaunchAfterKubeconfigMissing", relaunchAfterTerminalKubeconfigMissing,
 	)
 
+	// Every region's kubeconfig renews the child's right to send notices: its
+	// keys are read through it. This does not wait (ADR-0044).
+	h.registerNotifyCaller(dep)
+
 	// The Phase-1 watch launch happens ONCE per deployment, on
 	// the primary CP's PUT. Secondary-region PUTs just deposit the
 	// per-region kubeconfig file; runPhase1Watch's per-region

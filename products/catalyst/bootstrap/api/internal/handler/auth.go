@@ -46,6 +46,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
+	"github.com/openova-io/openova/core/controllers/pkg/mailsettings"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
@@ -649,6 +650,14 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 		// the relay is broken for real customer addresses. The previous
 		// opaque 502 swallowed this distinction and made every relay
 		// transient look identical to a bad recipient.
+		if errors.Is(err, errNoticeRecipient) {
+			h.log.Error("pin/issue: the notification service refused the recipient", "requestID", requestID)
+			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
+				"error":  "email-rejected",
+				"detail": "mail server rejected this recipient",
+			})
+			return
+		}
 		var smtpErr *textproto.Error
 		if errors.As(err, &smtpErr) {
 			h.log.Error("pin/issue: SMTP rejected",
@@ -760,6 +769,11 @@ func sendPinEmailDefault(to, pin string) error {
 	}
 	// The Sovereign's own mail server, read live (package signinmail).
 	mail := signinmail.Resolve(context.Background())
+	// MAIL_MODE parent: this Sovereign submits no mail over SMTP; its
+	// notification service carries the code (ADR-0044).
+	if errors.Is(mail.Refused, mailsettings.ErrParent) {
+		return sendPinNotice(to, pin)
+	}
 	if mail.Refused != nil {
 		return fmt.Errorf("sendPinEmail: refused: %w", mail.Refused)
 	}

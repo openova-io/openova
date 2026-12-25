@@ -15,6 +15,13 @@
 // (ObjectName), which the setup Job of the Sovereign's own mail server writes,
 // answers when it holds a host, a user and a password, and the caller's own
 // settings answer when it does not.
+//
+// MAIL_MODE parent means the Sovereign submits no mail over SMTP at all: its
+// sign-in codes go as notices to the notification service of its parent
+// (ADR-0044). Read then says Parent and refuses with ErrParent, so that a
+// reader that knows only SMTP sends nothing instead of falling back to a
+// server that does not exist. Any other value than local, relay, none and
+// parent is refused by name; it is never taken for local.
 package mailsettings
 
 import (
@@ -41,6 +48,12 @@ const (
 	DefaultPort = "587"
 	DefaultFrom = "noreply@openova.io"
 )
+
+// ErrParent is the refusal of every SMTP submission in MAIL_MODE parent. A
+// sender that can speak to the parent's notification service asks for it with
+// errors.Is; every other mail has no way out in this mode.
+var ErrParent = errors.New("MAIL_MODE parent: this Sovereign submits no mail over SMTP; " +
+	"its sign-in codes go through the notification service of its parent, and other mail is not sent")
 
 // Settings is where and as whom mail is submitted. Refused, when set, says
 // why no mail may be sent at all.
@@ -70,21 +83,25 @@ type Source struct {
 	RelayAt string
 }
 
-// Result is what Read found. Relay says the settings are the relay's.
+// Result is what Read found. Relay says the settings are the relay's. Parent
+// says the document's MAIL_MODE is parent: there are no settings, and Refused
+// is ErrParent.
 // Incomplete names the key or object a store lacked: the sender then submits
 // with less (the relay without a login, or its own settings instead of the
 // local server's); the caller decides whether that may pass.
 type Result struct {
 	Settings
 	Relay      bool
+	Parent     bool
 	Incomplete error
 }
 
 // Read returns the relay's settings when the variables document says
 // MAIL_MODE relay, otherwise the local server's when its object holds a host,
-// a user and a password, otherwise own. It never mixes two logins.
+// a user and a password, otherwise own. MAIL_MODE parent and an unknown mode
+// are refused, whatever the stores hold. It never mixes two logins.
 func Read(ctx context.Context, src Source, own Settings) Result {
-	if r, ok := relay(ctx, src); ok {
+	if r, ok := byMode(ctx, src); ok {
 		return r
 	}
 	var data map[string][]byte
@@ -109,8 +126,9 @@ func RelayName(name, at string) error {
 		"name %s in MAIL_RELAY_SECRET", Namespace, name, Namespace, RelayObject, at, RelayObject)
 }
 
-// relay answers when the document can be read and says MAIL_MODE relay.
-func relay(ctx context.Context, src Source) (Result, bool) {
+// byMode answers when the document can be read and names another mode than
+// local or none (an empty mode is local, the contract's default).
+func byMode(ctx context.Context, src Source) (Result, bool) {
 	if src.Variables == nil {
 		return Result{}, false
 	}
@@ -119,8 +137,15 @@ func relay(ctx context.Context, src Source) (Result, bool) {
 		return Result{}, false
 	}
 	v := func(k string) string { return strings.TrimSpace(doc[k]) }
-	if v("MAIL_MODE") != "relay" {
+	switch mode := v("MAIL_MODE"); mode {
+	case "", "local", "none":
 		return Result{}, false
+	case "relay":
+	case "parent":
+		return Result{Settings: Settings{Refused: ErrParent}, Parent: true}, true
+	default:
+		return Result{Settings: Settings{Refused: fmt.Errorf("the variables document names the unknown MAIL_MODE %q "+
+			"(known: local, relay, none, parent): no mail is sent", mode)}}, true
 	}
 	r := Result{Settings: Settings{Host: v("MAIL_RELAY_HOST"), Port: v("MAIL_RELAY_PORT"), From: v("MAIL_FROM")}, Relay: true}
 	if r.Port == "" {

@@ -106,7 +106,9 @@ func FromEnv() Settings {
 // and a password, and the settings of the environment otherwise: when the
 // Secret is absent, unreadable or incomplete, or when the process has no
 // in-cluster identity. It never mixes the two credentials. When the variables
-// document says MAIL_MODE relay, the relay answers instead.
+// document says MAIL_MODE relay, the relay answers instead. When it says
+// parent, Refused is mailsettings.ErrParent: the code goes to the parent's
+// notification service, never to a mail server.
 func Resolve(ctx context.Context) Settings {
 	env := FromEnv()
 	cli, err := ClientFor()
@@ -121,7 +123,8 @@ func Resolve(ctx context.Context) Settings {
 // CheckRelay is the start check of the catalyst-api: it returns the refusal
 // of a variables document in relay mode whose MAIL_RELAY_SECRET names a
 // Secret other than RelaySecretName, and nil otherwise, also when there is no
-// in-cluster identity or the document cannot be read.
+// in-cluster identity or the document cannot be read. MAIL_MODE parent and an
+// unknown mode do not stop the start: they are refused where a mail is sent.
 func CheckRelay(ctx context.Context) error {
 	cli, err := ClientFor()
 	if err != nil || cli == nil {
@@ -131,7 +134,11 @@ func CheckRelay(ctx context.Context) error {
 	defer cancel()
 	src := source(cli)
 	src.Local, src.RelayKey = nil, nil
-	return mailsettings.Read(ctx, src, Settings{}).Refused
+	r := mailsettings.Read(ctx, src, Settings{})
+	if !r.Relay {
+		return nil
+	}
+	return r.Refused
 }
 
 // source gives the reader the catalyst-api's stores: the variables document
