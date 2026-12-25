@@ -323,10 +323,38 @@ spec:
               touch /tmp/alive
               echo "[sentinel] bp-postgres replica hub sentinel — ns=${NS} instance=${INSTANCE} interval=${INTERVAL}s"
               echo "[sentinel] expected Secrets (from the primary's values): ${EXPECTED_SECRETS}"
+              # kubectl takes the in-cluster login only while its client
+              # configuration is the default one; --request-timeout makes it
+              # another one, and kubectl then calls localhost:8080. So every call
+              # uses a kubeconfig of this Pod's service account. It names the
+              # token's file, never its content: the kubelet renews the token.
+              SA="${SERVICEACCOUNT_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}"
+              API_HOST="${KUBERNETES_SERVICE_HOST:-}"
+              API_PORT="${KUBERNETES_SERVICE_PORT:-}"
+              lacks=""
+              [ -n "${API_HOST}" ] || lacks="${lacks} KUBERNETES_SERVICE_HOST"
+              [ -n "${API_PORT}" ] || lacks="${lacks} KUBERNETES_SERVICE_PORT"
+              [ -s "${SA}/ca.crt" ] && [ -r "${SA}/ca.crt" ] || lacks="${lacks} ${SA}/ca.crt"
+              [ -s "${SA}/token" ] && [ -r "${SA}/token" ] || lacks="${lacks} ${SA}/token"
+              if [ -n "${lacks}" ]; then
+                echo "[sentinel] ERROR: the API server cannot be called, missing:${lacks}" >&2
+                exit 1
+              fi
+              case "${API_HOST}" in *:*) API_HOST="[${API_HOST}]" ;; esac
+              if ! printf '%s\n' 'apiVersion: v1' 'kind: Config' \
+                  'clusters:' '- name: in-cluster' '  cluster:' \
+                  "    server: https://${API_HOST}:${API_PORT}" "    certificate-authority: ${SA}/ca.crt" \
+                  'users:' '- name: serviceaccount' '  user:' "    tokenFile: ${SA}/token" \
+                  'contexts:' '- name: in-cluster' '  context:' '    cluster: in-cluster' '    user: serviceaccount' \
+                  'current-context: in-cluster' > "${HOME}/kubeconfig"; then
+                echo "[sentinel] ERROR: the kubeconfig ${HOME}/kubeconfig could not be written" >&2
+                exit 1
+              fi
+              export KUBECONFIG="${HOME}/kubeconfig"
               KC="kubectl --request-timeout=20s"
 
               reap_wedged_initdb_jobs() {
-                local jobs_json j name succeeded age refs s missing
+                local jobs_json j name succeeded age refs s missing found
                 jobs_json="$($KC -n "${NS}" get jobs -o json 2>/dev/null)" || return 0
                 for name in $(printf '%s' "$jobs_json" \
                     | jq -r --arg i "${INSTANCE}" \
@@ -363,10 +391,14 @@ spec:
                            (.envFrom[]?.secretRef.name // empty) )
                     | flatten | unique | .[]' 2>/dev/null)"
                   missing=""
+                  # A read that fails is no evidence: only an answer of the API
+                  # server without the Secret counts as absent.
                   for s in ${refs}; do
-                    if ! $KC -n "${NS}" get secret "${s}" >/dev/null 2>&1; then
-                      missing="${missing} ${s}"
+                    if ! found="$($KC -n "${NS}" get secret "${s}" --ignore-not-found -o name 2>/dev/null)"; then
+                      echo "[sentinel] WARN: could not read Secret ${s} named by ${name}; NOT reaping" >&2
+                      continue 2
                     fi
+                    if [ -z "${found}" ]; then missing="${missing} ${s}"; fi
                   done
                   if [ -z "${missing}" ]; then continue; fi
 
