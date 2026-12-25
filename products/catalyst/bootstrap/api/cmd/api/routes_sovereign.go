@@ -7,9 +7,11 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/clusterclass"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	machineroutes "github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/machines/routes"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelkeys"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/modelsim"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/ownerkey"
 )
 
 func registerPublicSovereign(r chi.Router, d routeDeps) {
@@ -121,6 +123,8 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 	rg.Post("/api/v1/sovereign/cutover/start", h.HandleCutoverStart)
 	rg.Get("/api/v1/sovereign/cutover/status", h.HandleCutoverStatus)
 	rg.Get("/api/v1/sovereign/cutover/events", h.HandleCutoverEvents)
+	// The owner's own cloud key for the ownership pivot: write only, owner only.
+	rg.Put("/api/v1/sovereign/cutover/own-cloud-key", ownerkey.New(d.log, handler.OwnerKeyDeps(h)).Put)
 	// Release delivery after cutover (#7922): a sovereign-admin asks for a later
 	// release candidate; one Job merges it into every region's main, prewarms
 	// what it pins with step 03, then fast-forwards main. See internal/lifecycle.

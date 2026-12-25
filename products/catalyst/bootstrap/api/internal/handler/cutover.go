@@ -131,6 +131,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverphase"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverrecord"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/ownerkey"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/registrypivot"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/retrycall"
 	batchv1 "k8s.io/api/batch/v1"
@@ -2397,11 +2398,15 @@ func (h *Handler) runCutoverStep(ctx context.Context, deps *cutoverDeps, step cu
 		jobOrDS = step.daemonsetRef
 	}
 
-	if err := patchCutoverStatus(ctx, deps, map[string]string{
+	begin := map[string]string{
 		"step." + step.stepName + ".startedAt": startedAt.Format(time.RFC3339),
 		"step." + step.stepName + ".result":    "running",
 		"step." + step.stepName + ".jobName":   jobOrDS,
-	}); err != nil {
+	}
+	if attachToExisting == nil {
+		begin[cutoverreconcile.OwnerWaitStepKey] = "" // only the new Job says whether it waits
+	}
+	if err := patchCutoverStatus(ctx, deps, begin); err != nil {
 		return fmt.Errorf("status patch (start): %w", err)
 	}
 
@@ -2753,14 +2758,10 @@ type cutoverStatusResponse struct {
 	ProgressPercent             int    `json:"progressPercent"`
 	FailedStep                  string `json:"failedStep,omitempty"`
 	LastError                   string `json:"lastError,omitempty"`
+	ownerkey.View
 	// SettledRollOverrides (#5391) — the audit record step-03 Phase A0
-	// writes when the settled-roll gate passed WITH one or more NAMED
-	// operator overrides (the catalyst.openova.io/cutover-settled-roll-
-	// override annotation on a genuinely-stuck HelmRelease, validated
-	// fail-closed by the gate). Newline-joined "<ns>/<name>=<reason>"
-	// entries; empty when the last pass used no override. Surfaced
-	// first-class so a walk can SEE that an override was used without
-	// digging through Raw.
+	// writes when the settled-roll gate passed WITH NAMED operator overrides:
+	// newline-joined "<ns>/<name>=<reason>"; empty without an override.
 	SettledRollOverrides   string              `json:"settledRollOverrides,omitempty"`
 	SettledRollOverridesAt string              `json:"settledRollOverridesAt,omitempty"`
 	Steps                  []cutoverStepStatus `json:"steps"`
@@ -3106,6 +3107,7 @@ func buildCutoverStatusResponseFromMap(status map[string]string, stepNames []str
 	}
 	resp.FailedStep = status["failedStep"]
 	resp.LastError = status["lastError"]
+	resp.View = ownerkey.ViewOf(status)
 	resp.SettledRollOverrides = status["settledRollOverrides"]
 	resp.SettledRollOverridesAt = status["settledRollOverridesAt"]
 

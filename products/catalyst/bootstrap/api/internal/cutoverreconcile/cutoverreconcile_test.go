@@ -161,3 +161,79 @@ func TestDecide(t *testing.T) {
 		}
 	}
 }
+
+// waitingStatus is the state in which a step ended because it waits for the owner.
+func waitingStatus(at time.Time) map[string]string {
+	return map[string]string{
+		"failedStep": "ownership-pivot", OwnerWaitStepKey: "ownership-pivot",
+		OwnerWaitKey:                      `{"reason":"own-key-required","step":"ownership-pivot","provider":"aws"}`,
+		"step.ownership-pivot.finishedAt": at.Format(time.RFC3339),
+	}
+}
+
+func retryKeysLeft(status map[string]string) (left []string) {
+	for _, k := range []string{StepKey, CountKey, LimitKey, AtKey, NextAtKey, HaltedKey} {
+		if status[k] != "" {
+			left = append(left, k)
+		}
+	}
+	return left
+}
+
+// TestWaitingForTheOwnerUsesNoAttempt: a wait of two days looks again every few
+// minutes and never counts or halts; a real failure after it has the whole budget.
+func TestWaitingForTheOwnerUsesNoAttempt(t *testing.T) {
+	start := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	now := start
+	status := waitingStatus(start)
+	// The wait is the end of a run that had failed twice before for a real reason.
+	status[StepKey], status[CountKey], status[LimitKey], status[AtKey] = "ownership-pivot", "2", "3", start.Format(time.RFC3339)
+	var fires []time.Time
+	ops := fakeOps(status, &now, &fires, true)
+	for ; now.Before(start.Add(48 * time.Hour)); now = now.Add(2 * time.Minute) {
+		Pass(context.Background(), ops, now, DefaultPolicy, quiet)
+	}
+	if len(fires) < 400 {
+		t.Fatalf("the chain looked %d times in 48 hours, want one look every 6 minutes", len(fires))
+	}
+	for i := 1; i < len(fires); i++ {
+		if d := fires[i].Sub(fires[i-1]); d < OwnerPause {
+			t.Fatalf("look %d came %s after the one before, want at least %s", i, d, OwnerPause)
+		}
+	}
+	if left := retryKeysLeft(status); len(left) != 0 {
+		t.Fatalf("the wait left the retry keys %v", left)
+	}
+
+	// The owner acted; the next Job of the step fails for another reason.
+	status[OwnerWaitStepKey] = ""
+	fires = nil
+	for end := now.Add(24 * time.Hour); now.Before(end); now = now.Add(2 * time.Minute) {
+		Pass(context.Background(), ops, now, DefaultPolicy, quiet)
+	}
+	if len(fires) != DefaultPolicy.Limit || status[HaltedKey] != "true" {
+		t.Fatalf("a real failure after the wait: %d tries, halted %q; want %d and true", len(fires), status[HaltedKey], DefaultPolicy.Limit)
+	}
+}
+
+// TestAWaitOfAnotherStepDoesNotExcuseAFailure: only the step that waits is excused.
+func TestAWaitOfAnotherStepDoesNotExcuseAFailure(t *testing.T) {
+	at := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	status := waitingStatus(at)
+	status["failedStep"] = "egress-block-test"
+	if d := Decide(status, at.Add(time.Hour), DefaultPolicy); d.Action == Look {
+		t.Fatalf("the failure of another step was taken for the wait: %+v", d)
+	}
+}
+
+// TestALookThatStartsNothingCountsNothing: an engine that runs already is no attempt.
+func TestALookThatStartsNothingCountsNothing(t *testing.T) {
+	at := time.Date(2026, 12, 25, 8, 0, 0, 0, time.UTC)
+	now := at.Add(time.Hour)
+	status := waitingStatus(at)
+	var fires []time.Time
+	Pass(context.Background(), fakeOps(status, &now, &fires, false), now, DefaultPolicy, quiet)
+	if left := retryKeysLeft(status); len(fires) != 1 || len(left) != 0 {
+		t.Fatalf("fires %d, retry keys %v; want 1 and none", len(fires), left)
+	}
+}
