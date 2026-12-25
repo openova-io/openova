@@ -148,10 +148,13 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
   per-Org control surface, not a replicated data plane.
 - **Auth**: the Agenity console is reached through its sign-in gate with the
   Sovereign's Keycloak SSO (silent login). The gate asks Keycloak again every
-  5 minutes while the console is in use. When the person's session there has
-  ended, the next page load goes through the sign-in; a page that was still
-  open says that the person has to sign in again and load it again (before image
-  0.9.17 it asked for a token). The agent's openova MCP calls catalyst-api with the
+  5 minutes while the console is in use, so it notices after 5 minutes at most that
+  the person's session there has ended. From then on a page load goes through the
+  sign-in, and a page that was still open closes its terminals within seconds and
+  says that the person has to sign in again and load it again (before image 0.9.17
+  it asked for a token). The gate sees a terminal only when it opens, so the daemon
+  ends each one after 15 minutes, at most a minute more, and the page connects again
+  through the gate by itself. The agent's openova MCP calls catalyst-api with the
   tool identity below — never a long-lived bearer.
 - **Egress**: outside the cluster the Pod reaches named hosts only, on 443:
   those of `networkPolicy.egress.hosts` (Claude Code at work and at sign-in, the
