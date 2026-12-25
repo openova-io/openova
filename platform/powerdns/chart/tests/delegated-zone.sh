@@ -201,34 +201,51 @@ esac
 echo "$method $url $data" >> "$FAKE_CALLS"
 [ -z "$out" ] || echo '{}' > "$out"
 case "$url" in
-  *"?rrsets=false")
-    # A zone whose transfer is only asked for has the serial 0: so it is for
+  *"&rrset_type=TXT")
+    # A new zone whose transfer is only asked for has the serial 0: so it is for
     # the first $FAKE_ARRIVES looks.
     n=2026010101
-    [ "$(grep -c 'rrsets=false' "$FAKE_CALLS")" -gt "${FAKE_ARRIVES:-0}" ] || n=0
-    printf '{"edited_serial":7,"kind":"%s","notified_serial":5,"serial":%s}' "${FAKE_KIND:-Slave}" "$n" > "$out" ;;
+    [ "$(grep -c 'rrset_type=TXT' "$FAKE_CALLS")" -gt "${FAKE_ARRIVES:-0}" ] || n=0
+    printf '{"edited_serial":7,"kind":"%s","notified_serial":5,"rrsets":[],"serial":%s}' "${FAKE_KIND:-Slave}" "$n" > "$out" ;;
   *"/zones?zone="*) echo '[]' > "$out" ;;
 esac
 # With $FAKE_ZONES, a folder, the name server keeps its zones: one file per zone
-# with its kind and whose content it has (own, none, copy). As in PowerDNS, a
-# change of the kind keeps the content, and a zone that has content of the same
-# serial is not transferred again.
+# with "<kind> <content> <mark> <key>": whose content it has (none = no record),
+# whether it holds the disabled record, whether the transfer key may take it. As
+# in PowerDNS 5.0.3, a change of the kind keeps the content, and a transfer that
+# the API asks for replaces all records whatever the serial (every zone here has
+# the serial 7). $FAKE_PEER is the folder of the region the zone is transferred
+# from: it gives a zone only where the key may take it; without it the writer gives.
 if [ -n "${FAKE_ZONES:-}" ]; then
   z="${url#*/zones}"; z="${z#[/?]}"; z="${z#zone=}"; z="${z%%[/?&]*}"
   [ "$method" != POST ] || z="$(printf '%s' "$data" | sed -n 's/^{"name":"\([^"]*\)".*/\1/p')"
-  f="$FAKE_ZONES/$z" kind="" has=""
-  [ ! -f "$f" ] || read -r kind has < "$f"
+  f="$FAKE_ZONES/$z" kind="" has="" mark="" allow=""
+  [ ! -f "$f" ] || read -r kind has mark allow < "$f"
   new="$(printf '%s' "$data" | sed -n 's/.*"kind":"\([A-Za-z]*\)".*/\1/p')"
+  case "$data" in
+    *'"master_tsig_key_ids":[]'*) allow=closed ;;
+    *'"master_tsig_key_ids":["zone-transfer."]'*) allow=open ;;
+  esac
   case "$method $url" in
     "GET "*"/zones?zone="*) [ -z "$kind" ] || printf '[{"dnssec":false,"id":"%s","kind":"%s","serial":7}]' "$z" "$kind" > "$out" ;;
-    "GET "*"?rrsets=false")
+    "GET "*"&rrset_type=TXT")
       [ -n "$kind" ] || { printf 404; exit 0; }
       n=7; [ "$has" != none ] || n=0
-      printf '{"edited_serial":7,"kind":"%s","notified_serial":5,"serial":%s}' "$kind" "$n" > "$out" ;;
-    "POST "*/zones) [ -z "$kind" ] || { printf 409; exit 0; }; echo "$new none" > "$f" ;;
+      rr=""; [ "$mark" != marked ] || rr="{\"name\":\"_not-arrived.$z\",\"records\":[{\"content\":\"x\",\"disabled\":true}],\"type\":\"TXT\"}"
+      printf '{"edited_serial":7,"kind":"%s","notified_serial":5,"rrsets":[%s],"serial":%s}' "$kind" "$rr" "$n" > "$out" ;;
+    "POST "*/zones) [ -z "$kind" ] || { printf 409; exit 0; }; echo "$new none clean $allow" > "$f" ;;
     "DELETE "*) [ -n "$kind" ] || { printf 404; exit 0; }; rm "$f" ;;
-    "PUT "*/axfr-retrieve) [ "$kind $has" != "Slave none" ] || echo "Slave copy" > "$f" ;;
-    "PUT "*/zones/"$z") [ -n "$kind" ] || { printf 404; exit 0; }; echo "$new $has" > "$f" ;;
+    "PATCH "*/zones/"$z")
+      case "$data" in *'"_not-arrived.'"$z"'","type":"TXT"'*'"disabled":true'*) echo "$kind $has marked $allow" > "$f" ;; esac ;;
+    "PUT "*/axfr-retrieve)
+      from=copy
+      if [ -n "${FAKE_PEER:-}" ]; then
+        from="" pkind="" phas="" pallow=""
+        read -r pkind phas pmark pallow < "$FAKE_PEER/$z"
+        [ "$pallow" != open ] || [ "$phas" = none ] || from="$phas"
+      fi
+      [ -n "${FAKE_NOTRANSFER:-}" ] || [ "$kind" != Slave ] || [ -z "$from" ] || echo "$kind $from clean $allow" > "$f" ;;
+    "PUT "*/zones/"$z") [ -n "$kind" ] || { printf 404; exit 0; }; echo "$new $has $mark $allow" > "$f" ;;
   esac
 fi
 for z in ${FAKE_NOZONE:-}; do
@@ -242,7 +259,9 @@ case "$*" in
   "-type=NS sov.test") printf 'Server:\t\t10.43.0.10\nAddress:\t10.43.0.10:53\n\nNon-authoritative answer:\nsov.test\tnameserver = ns.parent.test\n' ;;
   "-type=A ns.parent.test") printf 'Server:\t\t10.43.0.10\nAddress:\t10.43.0.10:53\n\nNon-authoritative answer:\nName:\tns.parent.test\nAddress: 192.0.2.53\n' ;;
   "-type=SOA "*" 192.0.2.2"[12])
-    # The writer, asked for a zone; with $FAKE_SILENT it does not have it.
+    # The writer, asked for a zone; with $FAKE_SILENT it does not have it, or
+    # (noserial) gives an answer without a serial.
+    [ "${FAKE_SILENT:-}" != noserial ] || { printf '%s\n\torigin = ns1.%s\n' "$2" "$2"; exit 0; }
     [ -z "${FAKE_SILENT:-}" ] || { printf 'Server:\t\t%s\nAddress:\t%s:53\n\n** server can%st find %s: REFUSED\n' "$3" "$3" "'" "$2"; exit 1; }
     printf 'Server:\t\t%s\nAddress:\t%s:53\n\n%s\n\torigin = ns1.%s\n\tserial = 7\n' "$3" "$3" "$2" "$2" ;;
   *) exit 1 ;;
@@ -371,7 +390,9 @@ peerenv() { yq "$peerjob | .spec.template.spec.containers[0].env[] | select(.nam
 answer() { printf '{"kind":"ConfigMap","metadata":{"managedFields":[{"fieldsV1":{"f:data":{"f:NETWORK_REGISTRY_JSON":{}}}}]},"data":{"NETWORK_REGISTRY_JSON":"%s"}}\n' "$(sed 's/"/\\"/g' "$1")" > "$tmp/registry-answer"; }
 # peer <render> <seconds>: runs the script of that Job with its env. $LATE reads
 # find no registry, $ARRIVES looks no zone; $CREATE is the answer to a POST.
-# $ZONES_DIR, $SILENT and $KIND are the fakes' FAKE_ZONES, FAKE_SILENT, FAKE_KIND.
+# $ZONES_DIR, $PEER_DIR, $NOTRANSFER, $SILENT and $KIND are the fakes' FAKE_ZONES,
+# FAKE_PEER, FAKE_NOTRANSFER, FAKE_SILENT and FAKE_KIND; $WITHIN replaces the
+# seconds the zones may take.
 peer() {
   local env
   : > "$tmp/calls"; : > "$tmp/reads"
@@ -381,7 +402,8 @@ peer() {
   timeout "$2" env -i PATH="$tmp/bin:$PATH" FAKE_CALLS="$tmp/calls" FAKE_READS="$tmp/reads" FAKE_LATE="${LATE:-0}" FAKE_REGISTRY="$tmp/registry-answer" \
     FAKE_CREATE="${CREATE:-201}" FAKE_ARRIVES="${ARRIVES:-0}" FAKE_QUERY="$tmp/query" FAKE_REPLY="$tmp/reply" \
     FAKE_ZONES="${ZONES_DIR:-}" FAKE_SILENT="${SILENT:-}" FAKE_KIND="${KIND:-}" \
-    "${env[@]}" TSIG_KEY_FILE="$tmp/tsig-key" CHALLENGE_KEY_FILE="$tmp/solver-key" POWERDNS_API=http://powerdns:8081 POWERDNS_API_KEY=k sh "$tmp/peer.sh" > "$tmp/out" 2>&1
+    FAKE_PEER="${PEER_DIR:-}" FAKE_NOTRANSFER="${NOTRANSFER:-}" \
+    "${env[@]}" ${WITHIN:+"ARRIVAL_SECONDS=$WITHIN"} TSIG_KEY_FILE="$tmp/tsig-key" CHALLENGE_KEY_FILE="$tmp/solver-key" POWERDNS_API=http://powerdns:8081 POWERDNS_API_KEY=k sh "$tmp/peer.sh" > "$tmp/out" 2>&1
 }
 nokey() { # nokey <render> <D>: the hook Job, which Helm waits for, needs no transfer key
   [ -z "$(yq "$job | .spec.template.spec.volumes[] | select(.name == \"zone-transfer\") | .name" "$1")" ] \
@@ -467,7 +489,7 @@ has "PUT $api/tsigkeys/acme-challenge. {\"name\":\"acme-challenge\",\"algorithm\
 grep -q 'tsig_key_ids.*acme-challenge' "$tmp/calls" && fail "D10 the challenge key may transfer a zone: $(grep 'tsig_key_ids.*acme-challenge' "$tmp/calls")"
 grep -qF '"kind":"Native"' "$tmp/calls" && fail "D10 a secondary creates a zone of its own: $(grep -F '"kind":"Native"' "$tmp/calls")"
 grep -q -e PATCH -e LUA "$tmp/calls" && fail "D10 a secondary writes records: $(grep -e PATCH -e LUA "$tmp/calls")"
-slave='"kind":"Slave","masters":["192.0.2.21:53"],"slave_tsig_key_ids":["zone-transfer."]'
+slave='"kind":"Slave","masters":["192.0.2.21:53"],"slave_tsig_key_ids":["zone-transfer."],"master_tsig_key_ids":[]'
 for z in t1.sov.test. sov.test.; do
   has "POST $api/zones {\"name\":\"$z\",$slave,\"nameservers\":[]}" "D10 $z"
   has "PUT $api/zones/$z {$slave,\"dnssec\":false}" "D10 $z"
@@ -545,7 +567,7 @@ multi --set-file "regions.registry=$tmp/registry.json" --set regions.self=a --se
 [ "$(peerenv "$tmp/demoted.yaml" ZONE_ROLE) $(peerenv "$tmp/demoted.yaml" WRITER_ADDRESS)" = "secondary 192.0.2.22" ] \
   || fail "D15 the former writer's env: $(peerenv "$tmp/demoted.yaml" ZONE_ROLE) $(peerenv "$tmp/demoted.yaml" WRITER_ADDRESS)"
 peer "$tmp/demoted.yaml" 25 || fail "D15 the former writer's script failed: $(tail -5 "$tmp/out")"
-has "PUT $api/zones/t1.sov.test. {\"kind\":\"Slave\",\"masters\":[\"192.0.2.22:53\"],\"slave_tsig_key_ids\":[\"zone-transfer.\"],\"dnssec\":false}" D15
+has "PUT $api/zones/t1.sov.test. {\"kind\":\"Slave\",\"masters\":[\"192.0.2.22:53\"],\"slave_tsig_key_ids\":[\"zone-transfer.\"],\"master_tsig_key_ids\":[],\"dnssec\":false}" D15
 grep -q -e PATCH -e LUA "$tmp/calls" && fail "D15 a secondary writes records: $(grep -e PATCH -e LUA "$tmp/calls")"
 pass "D15 the writer value names another region: this region is a Slave of the writer's address"
 
@@ -674,12 +696,20 @@ pass "D19 an install of two regions: the hook Job ends without the other region;
 # D20
 ARRIVES=3 peer "$tmp/secondary.yaml" 25 || fail "D20 the Job did not end once the zones had arrived: $(tail -5 "$tmp/out")"
 [ "$(grep -c '^waiting: zone t1.sov.test has not arrived from the writer 192.0.2.21$' "$tmp/out")" = 1 ] \
-  && [ "$(grep -cF "GET $api/zones/t1.sov.test.?rrsets=false" "$tmp/calls")" = 4 ] && [ "$(grep -cF "GET $api/zones/sov.test.?rrsets=false" "$tmp/calls")" = 1 ] \
+  && [ "$(grep -cF "GET $api/zones/t1.sov.test.?rrset_name=_not-arrived.t1.sov.test.&rrset_type=TXT" "$tmp/calls")" = 4 ] && [ "$(grep -cF "GET $api/zones/sov.test.?rrset_name=_not-arrived.sov.test.&rrset_type=TXT" "$tmp/calls")" = 1 ] \
   && [ "$(tail -1 "$tmp/out")" = "Every zone is held." ] || fail "D20 the looks and what was said: $(cat "$tmp/calls" "$tmp/out")"
 rc=0; ARRIVES=1000 peer "$tmp/secondary.yaml" 4 || rc=$?
 [ "$rc" = 124 ] && grep -q '^waiting: zone t1.sov.test has not arrived' "$tmp/out" && ! grep -q 'Every zone is held' "$tmp/out" \
   || fail "D20 a zone that has not arrived is said to be held: exit $rc, $(cat "$tmp/out")"
-pass "D20 a secondary ends only when its own name server knows the serial of every zone, and says which one it waits for"
+# It does not wait without end: when the time is up the try fails and says why.
+[ "$(peerenv "$tmp/secondary.yaml" ARRIVAL_SECONDS)" = 1800 ] || fail "D20 the time the zones may take: $(peerenv "$tmp/secondary.yaml" ARRIVAL_SECONDS)"
+rc=0; WITHIN=2 ARRIVES=1000 peer "$tmp/secondary.yaml" 25 || rc=$?
+[ "$rc" = 1 ] && grep -q '\[FAIL\] zone t1.sov.test has not arrived from the writer 192.0.2.21' "$tmp/out" \
+  && [ "$(tail -1 "$tmp/out")" = "[FAIL] the zones t1.sov.test sov.test are not all held 2 s after the writer 192.0.2.21 was known; the line above says why" ] \
+  || fail "D20 a transfer that never comes does not end the try with its reason: exit $rc, $(cat "$tmp/out")"
+rc=0; WITHIN=2 CREATE=500 peer "$tmp/secondary.yaml" 25 || rc=$?
+[ "$rc" = 1 ] && [[ "$(tail -1 "$tmp/out")" = "[FAIL] the zones "* ]] || fail "D20 a pass that always fails does not end the try: exit $rc, $(cat "$tmp/out")"
+pass "D20 a secondary ends only when its own name server knows the serial of every zone, says which one it waits for, and fails with that reason when the time is up"
 
 # D21: the regions block of kit slot 11 as Flux hands it to Helm. Flux writes
 # the slot as YAML again before it substitutes, so the quotes around a variable
@@ -711,7 +741,7 @@ JOB_START="$(date -u -d '100 seconds ago' +%Y-%m-%dT%H:%M:%SZ)" DEADLINE=60 run 
 [ "$(envof "$tmp/kit-writer.yaml" NAME_SERVER_COUNT)" = 2 ] || fail "D21 the writer expects $(envof "$tmp/kit-writer.yaml" NAME_SERVER_COUNT) name servers, the parent writes one per region"
 grep -qF '"nameservers":["ns1.t1.sov.test.","ns2.t1.sov.test."]' "$tmp/calls" || fail "D21 the zone is not created with both name servers: $(cat "$tmp/calls")"
 peer "$tmp/kit-writer.yaml" 25 || fail "D21 the Job powerdns-zone-writer does not accept the delegation to both name servers: $(tail -5 "$tmp/out")"
-grep -F '"name":"ns1.t1.sov.test."' "$tmp/calls" | grep -qF '"name":"ns2.t1.sov.test."' || fail "D21 the glue of both name servers is not written: $(cat "$tmp/calls")"
+grep -F '"name":"ns1.t1.sov.test."' "$tmp/calls" | grep -F '"name":"ns2.t1.sov.test."' > /dev/null || fail "D21 the glue of both name servers is not written: $(cat "$tmp/calls")"
 # Both forms of the list, in both regions, render the same.
 for up in "" --is-upgrade; do
   for r in "a primary" "b secondary"; do
@@ -739,42 +769,59 @@ pass "D21 slot 11 as Flux delivers it: two regions expect the parent's two name 
 # D22: a secondary that was installed as a single region and holds zones of its own.
 export ZONES_DIR="$tmp/zones"
 mkdir -p "$ZONES_DIR"
-old() { local z; for z in t1.sov.test. sov.test.; do echo "$1 $2" > "$ZONES_DIR/$z"; done; }
+# old <kind> <content>: both zones; only a Master lets the transfer key take it.
+old() { local z k=closed; [ "$1" != Master ] || k=open; for z in t1.sov.test. sov.test.; do echo "$1 $2 clean $k" > "$ZONES_DIR/$z"; done; }
 state() { cat "$ZONES_DIR/t1.sov.test." "$ZONES_DIR/sov.test." | tr '\n' ' '; }
+both() { printf '%s %s ' "$1" "$1"; }
+kept() { ! grep -q '^DELETE' "$tmp/calls" || fail "$1 a zone is removed: $(cat "$tmp/calls")"; }
+# The serials are equal, and the writer's content still replaces the older one.
 for kind in Native Master; do
   old "$kind" own
   peer "$tmp/secondary.yaml" 25 || fail "D22 a secondary with older $kind zones does not end: $(tail -5 "$tmp/out")"
-  [ "$(state)" = "Slave copy Slave copy " ] || fail "D22 the older $kind zones of a secondary count as received copies, nothing was transferred: $(state)$(cat "$tmp/out")"
-  for z in t1.sov.test. sov.test.; do
-    [ "$(grep -F -e "DELETE $api/zones/$z" -e "POST $api/zones {\"name\":\"$z\"" "$tmp/calls" | cut -d' ' -f1 | tr '\n' ' ')" = "DELETE POST " ] \
-      || fail "D22 $z is not removed once and then created as a copy: $(cat "$tmp/calls")"
-  done
+  kept D22
+  [ "$(state)" = "$(both "Slave copy clean closed")" ] || fail "D22 the older $kind zones of a secondary count as received copies, nothing was transferred: $(state)$(cat "$tmp/out")"
 done
-# A proper copy stays, also one that has not arrived yet; no zone at all is no removal.
+# The transfer never comes: the old records stay, and the try says so.
+for kind in Native Master; do
+  old "$kind" own
+  rc=0; WITHIN=2 NOTRANSFER=yes peer "$tmp/secondary.yaml" 25 || rc=$?
+  kept D22
+  [ "$rc" = 1 ] && [ "$(state)" = "$(both "Slave own marked closed")" ] && ! grep -q -e 'is here, serial' -e 'Every zone is held' "$tmp/out" \
+    && grep -q 'has not arrived from the writer 192.0.2.21; records of its own that it had are still served' "$tmp/out" \
+    || fail "D22 older $kind zones without a transfer: exit $rc, $(state)$(cat "$tmp/out")"
+done
+# The next try finds copies that still carry the mark, and ends on the transfer.
+peer "$tmp/secondary.yaml" 25 && [ "$(state)" = "$(both "Slave copy clean closed")" ] || fail "D22 the try after it: $(state)$(cat "$tmp/out")"
+# A proper copy stays, also one that has not arrived yet; so does a region without zones.
 for has in copy none; do
   old Slave "$has"
   peer "$tmp/secondary.yaml" 25 || fail "D22 a secondary with its copies does not end: $(tail -5 "$tmp/out")"
-  ! grep -q '^DELETE' "$tmp/calls" || fail "D22 a copy ($has) is removed: $(cat "$tmp/calls")"
+  kept D22
+  ! grep -q '^PATCH' "$tmp/calls" || fail "D22 a copy ($has) is marked: $(cat "$tmp/calls")"
 done
 rm "$ZONES_DIR"/*
-peer "$tmp/secondary.yaml" 25 && ! grep -q '^DELETE' "$tmp/calls" && [ "$(state)" = "Slave copy Slave copy " ] || fail "D22 a secondary without zones: $(state)$(cat "$tmp/calls" "$tmp/out")"
-# The writer does not answer for the zone: the only content there is stays.
-old Native own
-rc=0; SILENT=yes peer "$tmp/secondary.yaml" 3 || rc=$?
-[ "$rc" = 124 ] && [ "$(state)" = "Native own Native own " ] && grep -q 'the writer 192.0.2.21 does not answer for it yet' "$tmp/out" \
-  || fail "D22 a zone is touched while the writer does not answer for it: exit $rc, $(state)$(cat "$tmp/out")"
-# The writer region removes nothing, whatever the kind; nor does a region with
-# the role of a secondary that is itself the writer of the region list.
+peer "$tmp/secondary.yaml" 25 && [ "$(state)" = "$(both "Slave copy clean closed")" ] || fail "D22 a secondary without zones: $(state)$(cat "$tmp/calls" "$tmp/out")"
+kept D22
+# The writer does not answer for the zone, or without a serial: it stays this region's own.
+for silent in yes noserial; do
+  old Native own
+  rc=0; SILENT="$silent" peer "$tmp/secondary.yaml" 3 || rc=$?
+  [ "$rc" = 124 ] && [ "$(state)" = "$(both "Native own clean closed")" ] && grep -q 'the writer 192.0.2.21 does not say its serial of it yet' "$tmp/out" \
+    || fail "D22 a zone is touched while the writer's serial cannot be read ($silent): exit $rc, $(state)$(cat "$tmp/out")"
+done
+# The writer region keeps its content, whatever the kind; a region with the role
+# of a secondary that is itself the writer of the region list touches nothing.
 reply2
 for kind in Native Master Slave; do
   old "$kind" own
   peer "$tmp/writer.yaml" 25 || fail "D22 the writer with $kind zones does not end: $(tail -5 "$tmp/out")"
-  ! grep -q '^DELETE' "$tmp/calls" && [ "$(state)" = "Master own Master own " ] || fail "D22 the writer region with $kind zones: $(state)$(cat "$tmp/calls")"
+  kept D22
+  [ "$(state)" = "$(both "Master own clean open")" ] || fail "D22 the writer region with $kind zones: $(state)$(cat "$tmp/calls")"
 done
 multi --set-file "regions.registry=$tmp/registry.json" --set regions.role=secondary --set regions.self=a > "$tmp/selfwriter.yaml"
 old Native own
 rc=0; peer "$tmp/selfwriter.yaml" 3 || rc=$?
-[ "$rc" = 124 ] && [ "$(state)" = "Native own Native own " ] && grep -q 'this region is the writer itself' "$tmp/out" \
+[ "$rc" = 124 ] && [ "$(state)" = "$(both "Native own clean closed")" ] && grep -q 'this region is the writer itself' "$tmp/out" \
   || fail "D22 a region that is the writer itself touches its zones: exit $rc, $(state)$(cat "$tmp/out")"
 # Nor does a region that is not told its own name. The chart refuses that
 # render today (generated-secrets.yaml, NET-200), so the value is emptied in
@@ -784,11 +831,68 @@ sed '/name: SELF_REGION$/{n;s/value: .*/value: ""/}' "$tmp/secondary.yaml" > "$t
   || fail "D22 the Job without its own name was not made"
 old Native own
 rc=0; peer "$tmp/nameless.yaml" 3 || rc=$?
-[ "$rc" = 124 ] && [ "$(state)" = "Native own Native own " ] && grep -q 'regions.self does not say which region this is' "$tmp/out" \
+[ "$rc" = 124 ] && [ "$(state)" = "$(both "Native own clean closed")" ] && grep -q 'regions.self does not say which region this is' "$tmp/out" \
   || fail "D22 a region without its own name touches its zones: exit $rc, $(state)$(cat "$tmp/out")"
 # A zone that is no copy when it is looked for is not held.
 unset ZONES_DIR
 rc=0; KIND=Native peer "$tmp/secondary.yaml" 3 || rc=$?
 [ "$rc" = 124 ] && ! grep -q -e 'Every zone is held' -e 'is here, serial' "$tmp/out" && grep -q 'is no copy of the writer' "$tmp/out" \
   || fail "D22 a zone that is no copy is said to be held: exit $rc, $(cat "$tmp/out")"
-pass "D22 a secondary replaces an older zone of its own by the writer's; a copy, the writer region and a zone the writer does not answer for are never removed"
+pass "D22 a secondary replaces the content of an older zone of its own by the writer's at any serial and keeps it until then; no zone is ever removed"
+
+# D23: crossed values. Each region has its own Git server, so for a time each can
+# take the other for the writer: both render the Job of a copy. Region a's own
+# content is "ofa", region b's is "ofb".
+multi --set-file "regions.registry=$tmp/registry.json" --set regions.role=secondary --set regions.self=a --set regions.writer=b > "$tmp/crossed-a.yaml"
+ids() { echo "$(peerenv "$1" SELF_REGION) $(peerenv "$1" WRITER_REGION) $(peerenv "$1" BEFORE_WRITER)"; }
+[ "$(ids "$tmp/crossed-a.yaml")" = "a b 1" ] && [ "$(ids "$tmp/secondary.yaml")" = "b a 0" ] \
+  || fail "D23 the two renders are not crossed: $(ids "$tmp/crossed-a.yaml"), $(ids "$tmp/secondary.yaml")"
+za="$tmp/zones-a" zb="$tmp/zones-b"
+mkdir -p "$za" "$zb"
+in_a() { local -x ZONES_DIR="$za" PEER_DIR="$zb"; "$@"; }
+in_b() { local -x ZONES_DIR="$zb" PEER_DIR="$za"; "$@"; }
+for kind in Native Master; do
+  # One after the other, and each a second time, as the tries of the Job are. The
+  # first may receive the other's content; the second then finds a copy, which
+  # gives nothing.
+  in_a old "$kind" ofa; in_b old "$kind" ofb
+  for try in 1 2; do
+    WITHIN=1 in_a peer "$tmp/crossed-a.yaml" 25 || true
+    kept "D23 region a, $kind, try $try:"
+    WITHIN=1 in_b peer "$tmp/secondary.yaml" 25 || true
+    kept "D23 region b, $kind, try $try:"
+  done
+  if [ "$kind" = Master ]; then a="Slave ofb clean closed"; else a="Slave ofa marked closed"; fi
+  [ "$(in_a state)" = "$(both "$a")" ] && [ "$(in_b state)" = "$(both "Slave ofb marked closed")" ] \
+    || fail "D23 crossed values, $kind zones: region a $(in_a state), region b $(in_b state)"
+done
+# Both at once: whatever the order of their steps, both regions have records at
+# the end and at most one of the two contents is replaced, by the other.
+main="$tmp"
+for r in pa pb; do
+  mkdir "$main/$r"
+  for f in bin tsig-key solver-key registry-answer reply; do cp -r "$main/$f" "$main/$r/"; done
+done
+for round in 1 2 3; do
+  in_a old Master ofa; in_b old Master ofb
+  ( tmp="$main/pa"; WITHIN=1 in_a peer "$main/crossed-a.yaml" 25 || true ) & pa=$!
+  ( tmp="$main/pb"; WITHIN=1 in_b peer "$main/secondary.yaml" 25 || true ) & pb=$!
+  wait "$pa" "$pb"
+  [ -s "$main/pa/calls" ] && [ -s "$main/pb/calls" ] || fail "D23 round $round: a Job made no call: $(cat "$main/pa/out" "$main/pb/out")"
+  ! grep -q '^DELETE' "$main/pa/calls" "$main/pb/calls" || fail "D23 round $round: a zone is removed"
+  for z in t1.sov.test. sov.test.; do
+    now="$(cut -d' ' -f1,2 "$za/$z") $(cut -d' ' -f1,2 "$zb/$z")"
+    case "$now" in
+      "Slave ofa Slave ofb"|"Slave ofb Slave ofb"|"Slave ofa Slave ofa") ;;
+      *) fail "D23 round $round, both at once, $z: $now" ;;
+    esac
+  done
+done
+# The values agree again: region a writes, and region b ends with its content.
+in_a old Slave ofa; in_b old Native ofb
+reply2
+in_a peer "$tmp/writer.yaml" 25 || fail "D23 the writer after crossed values: $(tail -5 "$tmp/out")"
+in_b peer "$tmp/secondary.yaml" 25 || fail "D23 the copy after crossed values: $(tail -5 "$tmp/out")"
+[ "$(in_a state)" = "$(both "Master ofa clean open")" ] && [ "$(in_b state)" = "$(both "Slave ofa clean closed")" ] \
+  || fail "D23 after the values agree: region a $(in_a state), region b $(in_b state)"
+pass "D23 crossed values: both regions take the other for the writer, neither removes a zone or stands without records, and the pair recovers"

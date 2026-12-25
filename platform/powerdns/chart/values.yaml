@@ -975,6 +975,11 @@ zoneBootstrap:
   # clusters can raise this without forking the chart per
   # docs/INVIOLABLE-PRINCIPLES.md #4.
   apiReadyTimeoutSeconds: 1800
+  # arrivalSeconds: two or more regions: how long one try of the Job
+  # powerdns-zone-replica-* of a region that does not write the zones waits
+  # for them, from the moment it knows the writer's address. Then the try ends
+  # with a [FAIL] line; backoffLimit gives the further tries.
+  arrivalSeconds: 1800
 
 # ── Bootstrap self-registration (#3687, extends #3370) ───────────────────
 # When a bootstrap-kit slot installs this chart, it flips
