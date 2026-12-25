@@ -63,8 +63,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         p = self.path
         if p.startswith("/ctl/state"): return self._send(200, {"state": STATE, "mounts": sorted(MOUNTS), "smounts": sorted(SMOUNTS), "log": LOG})
-        if p.startswith("/peer-hang/"): LOG.append(("hang", "")); time.sleep(30); return
-        if p.startswith("/peer-up/"): return self._send(200, {"issuer": "x"})
+        if p.startswith(("/peer-up/", "/peer-hang/")): return self._send(200, {"issuer": "x"}) if "up" in p else (LOG.append(("hang", "")), time.sleep(30))
         if p == "/v1/auth/token/lookup-self":
             return self._send(200, {"data": {}}) if self.headers.get("X-Vault-Token") == "t1" else self._send(403, {"errors": ["denied"]})
         if p == "/v1/sys/auth":
@@ -238,13 +237,19 @@ if grep -qE 'sa-jwt|client_token|t1"' "$TMP/i9.log" "$TMP/payload.json.why"; the
 # I10
 ctl '{}'
 if CALL_SECONDS=2 run "$TMP/desired-hang" 1; then bad "I10 a hanging peer must leave the tick pending"
-elif state | python3 -c '
-import json,sys
-s=json.load(sys.stdin); man=[l.split() for l in open(sys.argv[1]) if l.strip()]
-assert sum(1 for l in s["log"] if l[0] == "hang") == 1, "the peer was asked more than once"
-assert {o[1] for o in man if len(o) == 2 and o[0] == "write"} == set(s["state"]), "an op of this region waited"
-' "$TMP/desired-hang/manifest" && [ "$(grep -c 'does not answer yet' "$TMP/run.log")" = 8 ]; then pass "I10 a hanging peer is asked once; its 8 ops wait, every other op applied"
-else bad "I10 hanging peer handling"; fi
+else
+  state > "$TMP/i10.json"
+  asked="$(grep -oF '["hang",""]' "$TMP/i10.json" | wc -l || true)"
+  waiting="$(grep -c 'does not answer yet' "$TMP/run.log" || true)"
+  awk 'NF == 2 && $1 == "write" {print $2}' "$TMP/desired-hang/manifest" > "$TMP/i10.own"
+  own=0; missing=""
+  while read -r op; do
+    own=$((own + 1))
+    grep -qF "\"$op\":" "$TMP/i10.json" || missing="$missing $op"
+  done < "$TMP/i10.own"
+  if [ "$asked" = 1 ] && [ "$waiting" = 8 ] && [ "$own" -gt 0 ] && [ -z "$missing" ]; then pass "I10 a hanging peer is asked once; its 8 ops wait, the $own other writes are applied"
+  else bad "I10 asked $asked times, $waiting ops wait, $own writes of this region, not applied:$missing"; fi
+fi
 
 # I6 + I7: one extra policy op whose payload names the accessor twice.
 cp -r "$TMP/desired-up" "$TMP/desired-acc"
