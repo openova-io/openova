@@ -1,0 +1,17 @@
+{{- /*
+Settings that are files: the id of the key that seals now ("current", beside
+the keys in the same directory of the pod) and, when the service sends mail,
+the name of the mail server's send-only user. Nothing here is a secret.
+*/ -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "notification.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "notification.labels" . | nindent 4 }}
+data:
+  current: {{ .Values.vaultKeys.current | quote }}
+  {{- if include "notification.offer" . }}
+  mail-user: {{ printf "%s@%s" .Values.mail.fromUser .Values.offer.domain | quote }}
+  {{- end }}

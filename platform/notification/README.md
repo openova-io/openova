@@ -1,0 +1,64 @@
+# bp-notification
+
+The notification service of a Sovereign: it takes the platform's own notices, today the console's sign-in code, and gets them to the person by mail.
+
+**Role in Catalyst.** Platform service of the control plane, installed by the bootstrap kit in the primary region, never from the catalogue. The decision is [ADR-0044](../../docs/adr/0044-notification-service-of-a-parent-sovereign.md); the program is [`core/services/notification`](../../core/services/notification) (command `/notices`); how it is built is in [DESIGN.md](DESIGN.md); where it stands in the model is [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md).
+
+## Why a Sovereign may need its parent
+
+Many clouds close port 25 outwards. A Sovereign there cannot deliver mail itself, and the owner never gets the code that opens the console. Such a Sovereign (the child) hands the notice over HTTPS to the notification service of the Sovereign that created it (the parent), which sends it from its own mail domain.
+
+| Mode | Set by | Where a notice goes |
+|---|---|---|
+| `own` | `mailMode` `local`, `relay` or `none` | the Sovereign's own mail server, submission port 587; only while `offer.domain` is set |
+| `parent` | `mailMode: parent` | `POST /v1/notices` at `parent.url`, port 443, with a service-account token issued for this one caller |
+
+The console uses this service only in the mode `parent`. With `local` and `relay` it keeps its direct way to the mail server.
+
+## Configuration
+
+| Value | Meaning |
+|---|---|
+| `mailMode` | `local` (default), `relay`, `none` or `parent` |
+| `offer.domain` | parent only: the mail domain it sends its children's notices from, for example `notify.example.org`; empty = it serves no child |
+| `offer.publicRoute` | the HTTPRoute `notification.<sovereign-fqdn>`; renders only with `offer.domain` |
+| `parent.url`, `parent.callerId` | child only: the parent's address, `https://<host>`, and the name under which the parent registered this Sovereign |
+| `parent.tokenExpirationSeconds` | life of the token shown to the parent, 600 |
+| `mail.*` | host, port, namespace and Pod labels of the mail server. An empty `mail.namespace` = a relay outside the cluster, admitted by its host name |
+| `adminSubjects` | the identities that may register callers |
+| `vaultKeys.current`, `vaultKeys.ids` | the key that seals now, and every key that may still open a value |
+| `cnpg.*` | the chart's own CloudNativePG cluster |
+| `networkPolicy.enabled` | must stay `true`: the service carries sign-in codes |
+
+No credential is a value. The vault keys, the database login and the mail login are files that the Secrets Store driver mounts from OpenBao; the chart renders no Secret object.
+
+## The way to a child that signs in through its parent
+
+Each step is proven before the next one starts. The parent comes before the child, and the registration of the child's keys comes before the child's mode: in the other order every sign-in at the child answers 502. No step needs the child's console.
+
+| # | Where | Step | Proof | Way back |
+|---|---|---|---|---|
+| 1 | release | The release holds the image with `/notices` and the charts of this service, the mail server, the platform and the network policies | the release is published and signed | none needed |
+| 2 | parent | Upgrade; `MAIL_MODE` stays as it is | `/readyz` answers 200 at two replicas, the parent's own sign-in works | the former release |
+| 3 | parent | `NOTIFY_OFFER_DOMAIN=notify.<parent domain>`: the mail server makes the domain, its two DKIM keys and the send-only user; the platform writes MX, SPF, DKIM, DMARC and A. PTR and A must agree; where the provider has no API for the PTR record, it is set by hand | every record answers from an outside resolver | empty the value, remove the records |
+| 4 | parent | One test mail to a mailbox outside. Port 25 outwards must be open at the parent; else its mail server sends through its relay | it arrived; SPF, DKIM and DMARC say pass | as step 3 |
+| 5 | parent | The public route is on | from outside: `POST /v1/notices` without a token answers 401, `/v1/callers/x` answers 404 | `offer.publicRoute: false` |
+| 6 | parent | Register the child: `POST /api/v1/deployments/{id}/notification-caller` | the registration names one key set per region of the child | `DELETE /v1/callers/{id}` from inside |
+| 7 | child | Upgrade; `MAIL_MODE` stays `local` | `/readyz` answers 200 | the former release |
+| 8 | child | In its Git desired state, never by hand on the cluster: `ORIGIN_PARENT_NOTIFY_URL=https://notification.<parent FQDN>` and `MAIL_MODE=parent` | `/readyz` says `"path":"open"` | `MAIL_MODE=local` |
+| 9 | child | The owner asks for a sign-in code | the code is in the inbox; the notice is `sent` at the child and at the parent; the sealed values are gone in both databases | as step 8 |
+
+`MAIL_MODE=parent` takes the child's own mail server away in step 8. **Its volume claim must stay until step 9 is proven**, or the way back in step 8 starts with an empty mail store.
+
+## Operation
+
+- **Health.** `/healthz` says that the process lives. `/readyz` answers 200 while the service's own database answers; its field `path` says whether a notice can leave (`open` or `closed`). A closed path does not take the Pods out of service: notices are kept and sent once it opens, as long as they are valid.
+- **Function test.** `helm test` waits for `/readyz` and, in the mode `parent`, for `"path":"open"`. It sends no mail.
+- **Scaling.** Two replicas; the worker takes notices with row locks, so more replicas share the work. The database has one instance.
+- **Regions.** One installation in the primary region. The console of the other region calls the same Service name over the cluster mesh; the stub is `services.notification` of [bp-catalyst-edge-routes](../catalyst-edge-routes).
+- **Backup.** A notice lives 15 minutes at most and its content is deleted once it is sent, so nothing in the database must be restored for service. What a restore would bring back is the register of callers (step 6 writes it again) and the record of past notices.
+- **New vault key.** Add `notification-vault-<id>` to `generatedSecrets` and the id to `vaultKeys.ids`; when it is mounted set `vaultKeys.current`; remove the old id after 15 minutes.
+
+## Tests
+
+`chart/tests/render.sh` (objects, policies and route of each mode, every refusal) and `chart/tests/function-test-render.sh`.
