@@ -295,6 +295,7 @@ type RedactedRequest struct {
 	QATestEnabled           bool                       `json:"qaTestEnabled,omitempty"`
 	FireCutoverOnHandover   *bool                      `json:"fireCutoverOnHandover,omitempty"`
 	MailRelay               *provisioner.MailRelay     `json:"mailRelay,omitempty"` // host, port and sender; the relay's login is a Secret of the Sovereign
+	MailMode                string                     `json:"mailMode,omitempty"`  // local, relay or parent; empty: the default of the create
 	QAFixturesNamespace     string                     `json:"qaFixturesNamespace,omitempty"`
 	QAOrganization          string                     `json:"qaOrganization,omitempty"`
 	ClusterMeshName         string                     `json:"clusterMeshName,omitempty"`
@@ -362,6 +363,7 @@ func Redact(req provisioner.Request) RedactedRequest {
 		QATestEnabled:           req.QATestEnabled,
 		FireCutoverOnHandover:   req.FireCutoverOnHandover,
 		MailRelay:               req.MailRelay,
+		MailMode:                req.MailMode,
 		QAFixturesNamespace:     req.QAFixturesNamespace,
 		QAOrganization:          req.QAOrganization,
 		ClusterMeshName:         req.ClusterMeshName,
@@ -464,6 +466,7 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 		QATestEnabled:           r.QATestEnabled,
 		FireCutoverOnHandover:   r.FireCutoverOnHandover,
 		MailRelay:               r.MailRelay,
+		MailMode:                r.MailMode,
 		QAFixturesNamespace:     r.QAFixturesNamespace,
 		QAOrganization:          r.QAOrganization,
 		ClusterMeshName:         r.ClusterMeshName,

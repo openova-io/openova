@@ -140,6 +140,7 @@ func TestAnInvalidDocumentIsUnknown(t *testing.T) {
 	for name, data := range map[string]map[string]string{
 		"valid, local":                  valid(nil),
 		"valid, none":                   valid(map[string]string{"MAIL_MODE": "none"}),
+		"valid, parent":                 valid(map[string]string{"MAIL_MODE": "parent"}),
 		"valid, a root (no parent)":     valid(map[string]string{"ORIGIN_PARENT_FQDN": ""}),
 		"valid, relay without a port":   valid(map[string]string{"MAIL_MODE": "relay", "MAIL_RELAY_HOST": "smtp.alpha.example.org"}),
 		"the kit keys alone: not found": {"CATALOG_URL": "https://catalog.alpha.example.org", "CILIUM_K8S_SERVICE_HOST": "10.0.0.1"},
@@ -709,6 +710,7 @@ func TestMailRelay(t *testing.T) {
 		{"relay with spaces", set("  relay \n"), "relay"},
 		{"local", set("local"), "off"},
 		{"none", set("none"), "off"},
+		{"parent", set("parent"), "off"},
 		{"empty", set(""), ""},
 		{"RELAY in capitals", set("RELAY"), ""},
 		{"Local in capitals", set("Local"), ""},

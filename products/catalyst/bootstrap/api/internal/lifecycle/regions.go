@@ -178,6 +178,7 @@ var variableClasses = map[string]varClass{
 	"ORIGIN_REGISTRY_CA_B64": classComputed, "ORIGIN_PROXY_ENDPOINTS_JSON": classComputed,
 	"ORIGIN_PARENT_FQDN": classComputed, "ORIGIN_PARENT_API_URL": classComputed,
 	"ORIGIN_PARENT_MODEL_URL": classComputed, "ORIGIN_PARENT_MODEL_UPSTREAM": classComputed,
+	"ORIGIN_PARENT_NOTIFY_URL": classComputed,
 
 	// Kit keys, the same for every region (_shared/cloudinit-control-plane.tftpl
 	// :573-826, each cloud's provider-substitutes and the one var.dns_edge_only).
@@ -192,6 +193,7 @@ var variableClasses = map[string]varClass{
 	"HARBOR_PROXY_MIRROR_ENDPOINT": classCopied,
 	"KEYCLOAK_OPEN_BANKING":        classCopied, "MARKETPLACE_ENABLED": classCopied,
 	"MODEL_PLANE_EMBEDDINGS": classCopied, "MODEL_PLANE_TRANSCRIPTION": classCopied,
+	"NOTIFY_OFFER_DOMAIN":   classCopied,
 	"OBJECT_STORAGE_BUCKET": classCopied, "ORG_DNS": classCopied, "ORG_EMAIL": classCopied,
 	"ORG_NAME": classCopied, "ORG_POOL_DOMAINS": classCopied, "PARENT_DOMAINS_FILTER": classCopied,
 	"PARENT_DOMAINS_YAML": classCopied, "POWERDNS_DNSDIST_EDGE_ONLY": classCopied, "POWERDNS_DNSDIST_HOSTPORT": classCopied,
@@ -281,6 +283,7 @@ var localConsume = map[string]string{
 	"ORIGIN_PARENT_API_URL":        "",
 	"ORIGIN_PARENT_MODEL_URL":      "",
 	"ORIGIN_PARENT_MODEL_UPSTREAM": "false",
+	"ORIGIN_PARENT_NOTIFY_URL":     "",
 }
 
 // RegionsRoute serves POST /api/v1/sovereign/infrastructure/regions.
@@ -988,6 +991,12 @@ func newVariables(primary, template *varsDoc, docs []*varsDoc, nr newRegion, cha
 		return nil, refuseWith(http.StatusConflict, "no-local-registry", "", template.path+": "+localRegistryKey+" is empty; the new region consumes its own registry")
 	}
 	peers, peersHeld := data[peersKey].(string)
+	parentMail := map[string]string{}
+	if data["MAIL_MODE"] == "parent" {
+		for _, k := range []string{"ORIGIN_PARENT_FQDN", "ORIGIN_PARENT_NOTIFY_URL"} {
+			parentMail[k], _ = data[k].(string)
+		}
+	}
 	var lbKeys []string
 	for _, k := range keys {
 		if classOf(k) != classCopied {
@@ -1007,6 +1016,11 @@ func newVariables(primary, template *varsDoc, docs []*varsDoc, nr newRegion, cha
 	computed["SECONDARY_HR_SUSPEND"] = strconv.FormatBool(nr.role != "primary")
 	computed["SECONDARY_EDGE_SUSPEND"] = strconv.FormatBool(nr.role == "primary")
 	for k, v := range localConsume {
+		computed[k] = v
+	}
+	// ADR-0044: MAIL_MODE parent is copied to every region, and rule 3 of the
+	// document wants the parent it sends through beside it.
+	for k, v := range parentMail {
 		computed[k] = v
 	}
 	computed["REGISTRY_HOST"] = local

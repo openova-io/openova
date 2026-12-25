@@ -68,3 +68,79 @@ func TestValidateMailRelay(t *testing.T) {
 		t.Errorf("Validate with a whole relay: %v", err)
 	}
 }
+
+// ADR-0044: a child gets MAIL_MODE parent without being asked only where its
+// parent offers a notification service. A chosen mode and a relay win over the
+// offer, and a mode the parent cannot serve is refused before anything is
+// created.
+func TestChildVariablesMailModeParent(t *testing.T) {
+	const apiURL, offer = "https://console.example.org/sovereign", "https://notification.example.org"
+	relay := &MailRelay{Host: "smtp.relay.example.net", From: "noreply@child.example.net"}
+	for _, tc := range []struct {
+		name, offer, mode string
+		relay             *MailRelay
+		want, refused     string
+	}{
+		{name: "nothing offered", want: "local|"},
+		{name: "offered", offer: offer, want: "parent|" + offer},
+		{name: "offered, local chosen", offer: offer, mode: "local", want: "local|" + offer},
+		{name: "offered, relay given", offer: offer, relay: relay, want: "relay|" + offer},
+		{name: "relay named and given", mode: "relay", relay: relay, want: "relay|"},
+		{name: "offered, parent chosen", offer: offer, mode: "parent", want: "parent|" + offer},
+		{name: "parent chosen, nothing offered", mode: "parent", refused: "offers no notification service"},
+		{name: "parent chosen with a relay", offer: offer, mode: "parent", relay: relay, refused: "exclude each other"},
+		{name: "local chosen with a relay", mode: "local", relay: relay, refused: "exclude each other"},
+		{name: "relay chosen without one", offer: offer, mode: "relay", refused: "needs mailRelay"},
+		{name: "unknown mode", offer: offer, mode: "none", refused: `mailMode is "none"`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv(EnvNotificationPublicURL, tc.offer)
+			doc, err := childVariables(Request{SovereignFQDN: "child.example.net", MailMode: tc.mode, MailRelay: tc.relay}, apiURL)
+			req := baseValidateRequest(t)
+			req.MailMode, req.MailRelay = tc.mode, tc.relay
+			valid := req.Validate()
+			if tc.refused != "" {
+				if err == nil || !strings.Contains(err.Error(), tc.refused) || valid == nil || !strings.Contains(valid.Error(), tc.refused) {
+					t.Fatalf("childVariables: %v; Validate: %v; want both to say %q", err, valid, tc.refused)
+				}
+				return
+			}
+			if err != nil || valid != nil {
+				t.Fatalf("childVariables: %v; Validate: %v", err, valid)
+			}
+			if got := doc["MAIL_MODE"] + "|" + doc["ORIGIN_PARENT_NOTIFY_URL"]; got != tc.want {
+				t.Errorf("mode and address = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}
+
+// ADR-0044: a parent that sends through its own parent offers its children
+// nothing, and an address that is not https://<host> is refused by name.
+func TestMailModeParentIsOneHop(t *testing.T) {
+	const apiURL = "https://console.example.org/sovereign"
+	t.Setenv(EnvNotificationPublicURL, "https://notification.example.org")
+	_, own, err := legacyOwnVariables(apiURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	own.Mode, own.MailMode = "mothership", MailModeParent
+	req := Request{SovereignFQDN: "child.example.net", OwnDoc: &OwnDocResult{Own: own, Found: true}}
+	doc, err := childVariables(req, apiURL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if doc["MAIL_MODE"] != "local" || doc["ORIGIN_PARENT_NOTIFY_URL"] != "" {
+		t.Errorf("a child of a parent in mode parent: %s, %q; want local and no address", doc["MAIL_MODE"], doc["ORIGIN_PARENT_NOTIFY_URL"])
+	}
+	req.MailMode = MailModeParent
+	if _, err := childVariables(req, apiURL); err == nil || !strings.Contains(err.Error(), "offers no notification service") {
+		t.Errorf("parent chosen there: %v, want the refusal", err)
+	}
+	for _, bad := range []string{"http://notification.example.org", "https://notification.example.org/v1", "https://notification.example.org:8443", "notification.example.org"} {
+		t.Setenv(EnvNotificationPublicURL, bad)
+		if _, err := childVariables(Request{SovereignFQDN: "child.example.net"}, apiURL); err == nil || !strings.Contains(err.Error(), EnvNotificationPublicURL+" is ") {
+			t.Errorf("address %q: %v, want the refusal that names the variable", bad, err)
+		}
+	}
+}

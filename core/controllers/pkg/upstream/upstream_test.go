@@ -52,6 +52,7 @@ func example() map[string]string {
 		"ORIGIN_PARENT_API_URL":              "https://console.parent.example.net/sovereign",
 		"ORIGIN_PARENT_MODEL_URL":            "https://models.parent.example.net",
 		"ORIGIN_PARENT_MODEL_UPSTREAM":       "true",
+		"ORIGIN_PARENT_NOTIFY_URL":           "https://notification.parent.example.net",
 		"DNS_MODE":                           "delegated",
 		"DNS_UPSTREAM_API_URL":               "",
 		"MAIL_MODE":                          "local",
@@ -135,8 +136,8 @@ func TestRoundTrip(t *testing.T) {
 	if got["ORIGIN_PROXY_ENDPOINTS_JSON"] != "{}" || got["MAIL_RELAY_PORT"] != "587" {
 		t.Errorf("defaults not rendered: %q %q", got["ORIGIN_PROXY_ENDPOINTS_JSON"], got["MAIL_RELAY_PORT"])
 	}
-	if len(got) != 47 {
-		t.Errorf("ToMap renders %d keys, want the 47 contract keys", len(got))
+	if len(got) != 48 {
+		t.Errorf("ToMap renders %d keys, want the 48 contract keys", len(got))
 	}
 }
 
@@ -337,6 +338,7 @@ func TestServedNeverCopiesOrigin(t *testing.T) {
 		"ORIGIN_PARENT_FQDN", "grand.example.com",
 		"ORIGIN_PARENT_API_URL", "https://console.grand.example.com/sovereign",
 		"ORIGIN_PARENT_MODEL_URL", "https://models.grand.example.com",
+		"ORIGIN_PARENT_NOTIFY_URL", "https://notification.grand.example.com",
 		"RELEASE_CHANNEL", "candidate",
 		"REGISTRY_PATH_CHARTS", "charts-path",
 	))
@@ -362,6 +364,7 @@ func TestServedNeverCopiesOrigin(t *testing.T) {
 		"ORIGIN_PARENT_API_URL":        "https://console.parent.example.net/sovereign",
 		"ORIGIN_PARENT_MODEL_URL":      "",
 		"ORIGIN_PARENT_MODEL_UPSTREAM": "false",
+		"ORIGIN_PARENT_NOTIFY_URL":     "",
 		"RELEASE_CHANNEL":              "candidate",
 		"REGISTRY_PATH_CHARTS":         "charts-path",
 		"REGISTRY_PATH_VULN_DB":        "proxy-vulndb/proxy-vulndb/aquasecurity/trivy-db",
@@ -671,5 +674,47 @@ func TestReleaseVersionForms(t *testing.T) {
 		if s := string(b); IsReleaseVersion(s) && IsCandidateID(s) {
 			t.Fatalf("%q is of both forms", s)
 		}
+	}
+}
+
+// ADR-0044: MAIL_MODE parent hands the sign-in notices to the parent, so the
+// document must name its notification service and its domain; the address is
+// https://<host> only and never one under the Sovereign's own name.
+func TestParentModeNeedsTheURL(t *testing.T) {
+	const own, parent, url = "alpha.example.org", "parent.example.net", "https://notification.parent.example.net"
+	for _, tc := range []struct {
+		mode, url, fqdn string
+		pass            bool
+	}{
+		{"parent", url, parent, true},
+		{"parent", "", parent, false},
+		{"parent", url, "", false},
+		{"parent", "", "", false},
+		{"local", "", "", true},
+		{"local", url, parent, true},
+		{"none", "", parent, true},
+	} {
+		v := mustFromMap(t, with(example(), "MAIL_MODE", tc.mode, "ORIGIN_PARENT_NOTIFY_URL", tc.url, "ORIGIN_PARENT_FQDN", tc.fqdn,
+			"ORIGIN_PARENT_MODEL_UPSTREAM", "false"))
+		errs := v.Validate(own)
+		switch {
+		case tc.pass && len(errs) != 0:
+			t.Errorf("mode %s url %q parent %q: want a pass, got %v", tc.mode, tc.url, tc.fqdn, errs)
+		case !tc.pass && (len(errs) != 1 || !strings.HasPrefix(errs[0].Error(), "rule 3: MAIL_MODE is parent")):
+			t.Errorf("mode %s url %q parent %q: want exactly the rule 3 error of the parent mode, got %v", tc.mode, tc.url, tc.fqdn, errs)
+		}
+	}
+	for value, ok := range map[string]bool{
+		"": true, url: true,
+		"http://notification.parent.example.net": false, "https://notification.parent.example.net:443": false,
+		"https://notification.parent.example.net/v1": false, "https://notification": false, "notification.parent.example.net": false,
+	} {
+		if _, err := FromMap(with(example(), "ORIGIN_PARENT_NOTIFY_URL", value)); (err == nil) != ok {
+			t.Errorf("ORIGIN_PARENT_NOTIFY_URL %q: FromMap error %v, want accepted %v", value, err, ok)
+		}
+	}
+	self := mustFromMap(t, with(example(), "ORIGIN_PARENT_NOTIFY_URL", "https://notification.alpha.example.org"))
+	if errs := self.Validate(own); len(errs) != 1 || !strings.HasPrefix(errs[0].Error(), "rule 7: ORIGIN_PARENT_NOTIFY_URL") {
+		t.Errorf("a notification address under the own name must fail rule 7, got %v", errs)
 	}
 }

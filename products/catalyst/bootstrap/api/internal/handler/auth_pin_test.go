@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
@@ -18,6 +19,11 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinmail"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -70,6 +76,56 @@ func noopSendPin(_, _ string) error { return nil }
 var errSMTPDown = errors.New("smtp: relay unavailable")
 
 // ─── HandlePinIssue ───────────────────────────────────────────────────────────
+
+// TestLocalAndRelayUnchanged: in the modes local and relay the sign-in code
+// leaves over SMTP, one message with the same envelope and header lines, and
+// the notification service is never called, also where one is configured.
+func TestLocalAndRelayUnchanged(t *testing.T) {
+	stub := startNoticeStub(t, noticeAnswer(http.StatusAccepted, `{"state":"sent"}`))
+	server := startTestRelay(t, "t2", "issued-for-t2")
+	relaySovereign(t, server.addr, "sovereign-mail-relay", "t2", "issued-for-t2")
+	if err := sendPinEmailDefault("owner@t2.example.test", "482913"); err != nil {
+		t.Fatalf("relay: %v", err)
+	}
+
+	host, port, err := net.SplitHostPort(server.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: signinmail.Namespace, Name: signinmail.ObjectName},
+		Data: map[string][]byte{"smtp-host": []byte(host), "smtp-port": []byte(port), "smtp-from": []byte("noreply@t2.example.test"),
+			"smtp-user": []byte("t2"), "smtp-pass": []byte("issued-for-t2")},
+	}
+	signinmail.ClientFor = func() (kubernetes.Interface, error) {
+		return fake.NewSimpleClientset(local, mailModeDocument("local")), nil
+	}
+	if err := sendPinEmailDefault("owner@t2.example.test", "482913"); err != nil {
+		t.Fatalf("local: %v", err)
+	}
+
+	from, rcpt, data := server.delivered()
+	if len(data) != 2 || !strings.Contains(data[0], "482913") {
+		t.Fatalf("the mail server holds %d messages, want 2 with the code", len(data))
+	}
+	if from[0] != from[1] || rcpt[0] != rcpt[1] || steadyLines(data[0]) != steadyLines(data[1]) {
+		t.Error("the two modes send different mails")
+	}
+	if n := len(stub.requests()); n != 0 {
+		t.Errorf("the notification service was called %d times", n)
+	}
+}
+
+// steadyLines leaves out what differs between two sends of the same mail.
+func steadyLines(message string) string {
+	var out []string
+	for _, line := range strings.Split(message, "\r\n") {
+		if !strings.HasPrefix(line, "Date:") && !strings.HasPrefix(line, "Message-ID:") && !strings.Contains(line, "boundary=") && !strings.HasPrefix(line, "--") {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
+}
 
 func TestPinIssue_HappyPath(t *testing.T) {
 	h := testPinSetup(t)

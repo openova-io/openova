@@ -726,6 +726,12 @@ type Request struct {
 	// relay of the variables document, SOV-323). Nil keeps MAIL_MODE local.
 	MailRelay *MailRelay `json:"mailRelay,omitempty"`
 
+	// MailMode — how the Sovereign sends its sign-in codes (MAIL_MODE of the
+	// variables document, ADR-0044): local, relay or parent. Empty takes relay
+	// with a MailRelay, else parent where this Sovereign offers its
+	// notification service (EnvNotificationPublicURL), else local.
+	MailMode string `json:"mailMode,omitempty"`
+
 	// QAFixturesNamespace — explicit override for the qa-fixtures
 	// namespace name. Empty (default) → derived from SovereignFQDN's
 	// first label as "qa-<label>" at writeTfvars() time. Operator may
@@ -1098,6 +1104,9 @@ func (r *Request) Validate() error {
 		return errors.New("sovereign FQDN is required")
 	}
 	if err := r.MailRelay.validate(); err != nil {
+		return err
+	}
+	if _, err := mailMode(r.MailMode, r.MailRelay, parentNotifyURL()); err != nil {
 		return err
 	}
 
@@ -4189,7 +4198,22 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 		v.TimeZone = tz
 	}
 	v.RingsDisabled = slices.Clone(req.RingsDisabled) // SOV-765: RINGS_DISABLED_JSON
-	req.MailRelay.apply(&v)
+	// ADR-0044: the notification service this parent offers. A parent that
+	// itself sends through its own parent offers none: there is one hop only.
+	offer := parentNotifyURL()
+	if found && mine.MailMode == MailModeParent {
+		offer = ""
+	}
+	if v.ParentNotifyURL, err = notifyUpstream(offer); err != nil {
+		return nil, fmt.Errorf("variables document: %w", err)
+	}
+	mode, err := mailMode(req.MailMode, req.MailRelay, v.ParentNotifyURL)
+	if err != nil {
+		return nil, fmt.Errorf("variables document: %w", err)
+	}
+	if req.MailRelay.apply(&v); mode == MailModeParent {
+		v.MailMode = mode
+	}
 	v.CloudCredentialMode = "supplied"
 	if req.CloudCredentialMode == CredentialModeMinted {
 		v.CloudCredentialMode = CredentialModeMinted // SOV-405: the child holds a minted key
