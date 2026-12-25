@@ -381,7 +381,7 @@ version: 0.5.46
 # 0.9.16: the agenity source is agenity 0.9.5. The sign-in screen no longer
 # reports a failure after a sign-in that worked, no agent writes over
 # ~/.claude/CLAUDE.md, and the program reports its version.
-# 0.9.17: the agenity source is agenity 0.12.0, with Claude Code 2.1.357. "Connect
+# 0.9.17: the agenity source is agenity 0.12.1, with Claude Code 2.1.357. "Connect
 # Claude account" works with the home that this chart prepares: claude-code asks no
 # first question there, so 0.11.0 waited for an address that did not come.
 # After a restart of the Pod the agents and their teams come back, Claude Code with

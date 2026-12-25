@@ -24,7 +24,7 @@
 # products/openova-mcp + core/services/shared from THIS repo).
 #
 #   docker build -f products/agenity/Containerfile \
-#     --build-arg AGENITY_REF=v0.12.0 \
+#     --build-arg AGENITY_REF=v0.12.1 \
 #     -t ghcr.io/openova-io/bp-agenity:dev .
 
 # AGENITY_REF pins the PUBLIC agenity (chepherd daemon) source ref. It is
@@ -35,7 +35,7 @@
 #
 # The default is the commit that .github/workflows/agenity-build.yaml pins, where
 # the choice is explained; change both together.
-ARG AGENITY_REF=51d112c4c5ecce4abde5ebcb2f6cb032f9dc5cd9
+ARG AGENITY_REF=26e206778e342c0e7667265af5bf53de85eb46e9
 
 # ─── Stage 0: fetch the PUBLIC agenity (chepherd daemon) source ────────────
 # git is the pin mechanism. AGENITY_REF may be a tag, a branch, OR a bare
