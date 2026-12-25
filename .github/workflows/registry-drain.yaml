@@ -16,9 +16,13 @@
 #                 finishes from the registry within 60 s
 #   silent-peer-control  the same on k3s v1.31.8+k3s1: the pull must not have finished at 120 s
 # Every wait of the script is bounded and a hang fails its case by name. The two silent-peer steps
-# allow 25 minutes, above the sum of their case's own bounds (about 1,240 s) plus the start of
-# the nodes, and the job allows 90, above the steps' usual time plus one step that runs to its
+# allow 25 minutes, above the sum of their case's own bounds (about 1,240 s) plus its teardown's
+# (under 230 s), and the job allows 90, above the steps' usual time plus one step that runs to its
 # limit. No port is published, no NodePort and no hostPort is used.
+#
+# The images are fetched in one step before the cases, and only those the machine does not hold.
+# When they cannot be had, that step alone fails and the cases are skipped: nothing was tested. A
+# refusal by docker.io's rate limit says "NOT RUN" there.
 #
 # Triggers: a pull request or a push to main that changes a file the script reads: the server
 # template, the k3s image lists, the k3s_version default (infra/providers/local/variables.tf), the
@@ -119,44 +123,52 @@ jobs:
       - name: Self-test
         run: bash scripts/check-registry-drain.sh --self-test
 
-      - name: Case shared
+      # The name begins with "Pull": the repository's own runner runs a job that failed in such a
+      # step once more before it reports it (scripts/ci-runner/ownci/watch.go, setupStep).
+      - name: Pull the images of the cases that this machine does not hold
+        id: images
         if: ${{ !cancelled() }}
+        timeout-minutes: 20
+        run: bash scripts/check-registry-drain.sh --images
+
+      - name: Case shared
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
         timeout-minutes: 12
         run: |
           bash scripts/check-registry-drain.sh shared
 
       - name: Case control
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
         timeout-minutes: 15
         run: |
           bash scripts/check-registry-drain.sh control
 
       - name: Case restart
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
         timeout-minutes: 12
         run: |
           bash scripts/check-registry-drain.sh restart
 
       - name: Case roll
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
         timeout-minutes: 15
         run: |
           bash scripts/check-registry-drain.sh roll
 
       - name: Case roll-control
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
         timeout-minutes: 15
         run: |
           bash scripts/check-registry-drain.sh roll-control
 
       - name: Case silent-peer
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
         timeout-minutes: 25
         run: |
           bash scripts/check-registry-drain.sh silent-peer
 
       - name: Case silent-peer-control
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && steps.images.outcome == 'success' }}
         timeout-minutes: 25
         run: |
           bash scripts/check-registry-drain.sh silent-peer-control
