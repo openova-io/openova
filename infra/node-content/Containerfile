@@ -52,16 +52,16 @@ RUN set -eu; \
     wget -q -O k3s-airgap-images-amd64.tar.zst 'https://github.com/k3s-io/k3s/releases/download/v1.35.10%2Bk3s1/k3s-airgap-images-amd64.tar.zst'; \
     wget -q -O k3s-install.sh 'https://raw.githubusercontent.com/k3s-io/k3s/v1.35.10%2Bk3s1/install.sh'; \
     wget -q -O helm.tar.gz 'https://get.helm.sh/helm-v3.18.4-linux-amd64.tar.gz'; \
-    wget -q -O cilium-1.19.3.tgz 'https://helm.cilium.io/cilium-1.19.3.tgz'; \
-    wget -q -O gateway-api-v1.1.0-experimental-install.yaml 'https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.1.0/experimental-install.yaml'; \
+    wget -q -O cilium-1.20.4.tgz 'https://helm.cilium.io/cilium-1.20.4.tgz'; \
+    wget -q -O gateway-api-v1.6.1-experimental-install.yaml 'https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.1/experimental-install.yaml'; \
     wget -q -O flux-v2.8.8-install.yaml 'https://github.com/fluxcd/flux2/releases/download/v2.8.8/install.yaml'; \
     printf '%s  %s\n' \
       5cd49f0faca5b2ea4355d4761e7b1445b8aa05cd50e612fd9c370551db49e5e2 k3s \
       c10a9f07c357cfc41488f29c15872621ac8664c9864b3d1148a10155c9a1c2ff k3s-airgap-images-amd64.tar.zst \
       8598e002e61d658fed7b7542fc6d2c66d8da6eae69e088830105d2ee1ffb6d91 k3s-install.sh \
       f8180838c23d7c7d797b208861fecb591d9ce1690d8704ed1e4cb8e2add966c1 helm.tar.gz \
-      c8e05df9eabf9019e62f5103e1f35814b4f1b43916f88519e5ae4e36c69aa42b cilium-1.19.3.tgz \
-      10f322744a005d4e73e2b067e95fecd4cfec619dc7564930b488c296bfa3bec1 gateway-api-v1.1.0-experimental-install.yaml \
+      505abff8385811df1a949776fc42e9f10697989a332acc86d6e8933efcb855ed cilium-1.20.4.tgz \
+      d7fa77650e4ef28fca0411536fcb5e237deb4d50301cfded3be49d9a1b7bbd02 gateway-api-v1.6.1-experimental-install.yaml \
       cc23846dc86bec37c060d860c1188447e896a93fa1d9e1e3aca4e25726c1ae61 flux-v2.8.8-install.yaml \
       > SHA256SUMS; \
     sha256sum -c SHA256SUMS; \
@@ -69,8 +69,8 @@ RUN set -eu; \
     mkdir -p /out/etc/node-content /out/usr/local/bin /out/usr/local/share/node-content /out/var/lib/rancher/k3s/agent/images; \
     mv k3s linux-amd64/helm /out/usr/local/bin/; \
     mv k3s-airgap-images-amd64.tar.zst /out/var/lib/rancher/k3s/agent/images/; \
-    mv k3s-install.sh cilium-1.19.3.tgz gateway-api-v1.1.0-experimental-install.yaml flux-v2.8.8-install.yaml /out/usr/local/share/node-content/; \
-    echo v1.35.10-k3s1-2 > /out/etc/node-content/version; \
+    mv k3s-install.sh cilium-1.20.4.tgz gateway-api-v1.6.1-experimental-install.yaml flux-v2.8.8-install.yaml /out/usr/local/share/node-content/; \
+    echo v1.35.10-k3s1-3 > /out/etc/node-content/version; \
     cd /out; \
     sha256sum \
       etc/node-content/version \
@@ -79,8 +79,8 @@ RUN set -eu; \
       usr/local/bin/helm \
       usr/local/bin/sovereign-ops \
       usr/local/share/node-content/k3s-install.sh \
-      usr/local/share/node-content/cilium-1.19.3.tgz \
-      usr/local/share/node-content/gateway-api-v1.1.0-experimental-install.yaml \
+      usr/local/share/node-content/cilium-1.20.4.tgz \
+      usr/local/share/node-content/gateway-api-v1.6.1-experimental-install.yaml \
       usr/local/share/node-content/flux-v2.8.8-install.yaml \
       var/lib/rancher/k3s/agent/images/k3s-airgap-images-amd64.tar.zst \
       > usr/local/share/node-content/SHA256SUMS; \
@@ -96,6 +96,6 @@ FROM scratch
 COPY --from=assemble /out/ /
 
 LABEL org.opencontainers.image.title="node-content" \
-      org.opencontainers.image.version="v1.35.10-k3s1-2" \
+      org.opencontainers.image.version="v1.35.10-k3s1-3" \
       org.opencontainers.image.source="https://github.com/openova-io/openova" \
       org.opencontainers.image.description="Files a Sovereign node carries on its disk: k3s v1.35.10+k3s1 and its airgap images, helm, the Cilium chart, the Gateway API and Flux manifests, the first-boot program and its defaults"

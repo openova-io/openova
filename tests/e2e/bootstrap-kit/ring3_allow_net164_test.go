@@ -1397,7 +1397,8 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	// The labels the pods rules select by are the labels their charts give.
 	for _, l := range []struct{ file, text, what string }{
 		{"platform/powerdns/chart/templates/dnsdist.yaml", "app.kubernetes.io/name: dnsdist", "the dnsdist pods"},
-		{"platform/powerdns/chart/templates/zone-bootstrap-job.yaml", "        catalyst.openova.io/component: zone-bootstrap", "the pods of the zone-bootstrap Job"},
+		{"platform/powerdns/chart/templates/_helpers.tpl", "\ncatalyst.openova.io/component: zone-bootstrap\n", "the pods of the zone-bootstrap Job"},
+		{"platform/powerdns/chart/templates/zone-bootstrap-job.yaml", "      labels:\n        {{- include \"bp-powerdns.zoneJobPodLabels\" . | nindent 8 }}\n", "the pods of the zone-bootstrap Job (the helper of their labels)"},
 		{"products/catalyst/chart/templates/org-services/provisioning.yaml", "        app: org-provisioning", "the pods of the provisioning service"},
 		{"products/catalyst/chart/templates/org-services/gateway.yaml", "        app: org-gateway", "the pods of the Organization gateway"},
 		{"products/catalyst/chart/templates/org-services/billing.yaml", "        app: org-billing", "the pods of the billing service"},

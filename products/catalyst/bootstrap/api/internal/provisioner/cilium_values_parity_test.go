@@ -27,32 +27,23 @@
 // authors who change one file but not the other land here as a test
 // failure, NOT as a customer-visible Phase-1 stall.
 //
-// Coverage strategy: substring-presence checks on canonical YAML lines.
-// We deliberately avoid YAML unmarshalling + structural equality for
-// two reasons:
-//  1. The cloud-init `cilium-values.yaml` is INSIDE a tftpl `content: |`
-//     block with OpenTofu interpolations adjacent in the same file —
-//     unmarshalling the surrounding tftpl is non-trivial and adds a
-//     Terraform-specific test dep.
-//  2. The chart values.yaml carries `cilium:` as the umbrella subchart
-//     key while the bootstrap install consumes the upstream cilium/cilium
-//     chart directly (values must be at TOP LEVEL). Structural equality
-//     across a renaming boundary requires a sub-tree slice, which is
-//     more code to maintain than the focused presence checks below.
-//
-// The presence checks lock down the load-bearing keys identified by
-// the otech8 incident postmortem. New operator-curated values added
-// to the chart that are NOT covered here SHOULD be added to this test
-// as a follow-up — but the existing list is sufficient to prevent the
-// specific deadlock #491 documents.
+// Coverage: TestCiliumValuesParity_FirstBootEqualsKit reads both value sets as
+// YAML and compares them leaf by leaf, and
+// TestCiliumValuesParity_BootstrapHelmVersionMatchesChartPin holds the version.
+// Together they keep Flux's first reconcile from replacing the running agent
+// minutes after the first Pods started.
 package provisioner
 
 import (
-	"fmt"
+	"encoding/json"
 	"os"
 	"path/filepath"
+	"regexp"
+	"sort"
 	"strings"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
 // readChartValues loads platform/cilium/chart/values.yaml as a single
@@ -118,8 +109,7 @@ func TestCiliumValuesParity_BootstrapHasEnvoyConfigEnabled(t *testing.T) {
 	// Anchor the search to the file path so a stray `envoyConfig:`
 	// elsewhere in the template (e.g. a comment block) doesn't pass.
 	// The expected block contains:
-	//   envoyConfig:
-	//     enabled: true
+	//   envoyConfig: {enabled: true}
 	if !strings.Contains(tpl, "/var/lib/catalyst/cilium-values.yaml") {
 		t.Fatalf("cloud-init must declare /var/lib/catalyst/cilium-values.yaml via write_files (issue #491)")
 	}
@@ -143,109 +133,227 @@ func TestCiliumValuesParity_BootstrapHasEnvoyConfigEnabled(t *testing.T) {
 	}
 	// `enabled: true` must appear inside the envoyConfig: block. Cheap
 	// proximity check: same window, both tokens present.
-	if !strings.Contains(tail, "envoyConfig:\n        enabled: true") {
+	if !strings.Contains(tail, "envoyConfig: {enabled: true}") {
 		t.Errorf("cilium-values.yaml `envoyConfig.enabled` must be `true` (issue #491). Got window:\n%s", tail)
 	}
 }
 
-// TestCiliumValuesParity_BootstrapMatchesChartCoreKeys verifies the
-// operator-curated keys from `platform/cilium/chart/values.yaml`'s
-// `cilium:` block are all present in the bootstrap cilium-values.yaml.
-// "Present" means the key name appears in the cilium-values block;
-// values are spot-checked separately for the load-bearing ones.
-func TestCiliumValuesParity_BootstrapMatchesChartCoreKeys(t *testing.T) {
-	tpl := readCloudInit(t)
-	chart := readChartValues(t)
+// anyValue in the list below: only the presence of the value is compared.
+const anyValue = "any"
 
-	// Slice the cloud-init template down to the cilium-values write_files
-	// content window.
-	startMarker := "- path: /var/lib/catalyst/cilium-values.yaml"
-	endMarker := "- path: /var/lib/catalyst/flux-bootstrap.yaml"
-	si := strings.Index(tpl, startMarker)
-	ei := strings.Index(tpl, endMarker)
-	if si < 0 || ei < 0 || ei <= si {
-		t.Fatalf("could not locate cilium-values.yaml block in cloud-init template (start=%d, end=%d)", si, ei)
+// kitOnlyCiliumValues are the values the kit states and the first boot does not,
+// each with the one value it may have. A new or changed value of the kit is
+// either added to the first boot's values file or, when it changes nothing in
+// the agent, the operator or envoy, named here.
+var kitOnlyCiliumValues = map[string]string{
+	// The upstream chart's own defaults, stated by the kit.
+	"bgpControlPlane.enabled":               `false`,
+	"clustermesh.useAPIServer":              `false`,
+	"envoy.enabled":                         `true`,
+	"hubble.enabled":                        `true`,
+	"hubble.metrics.serviceMonitor.enabled": `false`,
+	"hubble.redact.http.headers.allow":      `[]`,
+	"hubble.redact.http.headers.deny":       `[]`,
+	"l2announcements.enabled":               `false`,
+	"l7Proxy":                               `true`,
+	"prometheus.enabled":                    `false`,
+	"prometheus.serviceMonitor.enabled":     `false`,
+	// Objects that only the kit installs beside the agent.
+	"clustermesh.apiserver.service.externalTrafficPolicy": `null`,
+	"clustermesh.apiserver.service.type":                  `"ClusterIP"`,
+	"clustermeshProxy.enabled":                            `false`,
+	"clustermeshProxy.hostPort":                           `12379`,
+	"clustermeshProxy.image":                              anyValue, // read only when clustermeshProxy is enabled
+	"hubble.relay.enabled":                                `true`,
+	"hubble.relay.tls.server.enabled":                     `true`,
+	"hubble.relay.tls.server.mtls":                        `true`,
+	"hubble.ui.enabled":                                   `true`,
+}
+
+// firstBootOnlyCiliumValues are nulls: Helm drops a default of null from a
+// subchart (the kit's case) and keeps it for a chart installed by itself (the
+// first boot's), so the first boot removes these keys to render the same.
+var firstBootOnlyCiliumValues = map[string]string{
+	"debug.verbose":       `null`,
+	"k8s.apiServerURLs":   `null`,
+	"nodePort.addresses":  `null`,
+	"policyCIDRMatchMode": `null`,
+}
+
+var (
+	mtuExpression  = regexp.MustCompile(`(?m)^MTU: \$\{try\(yamldecode\(provider_substitutes_yaml\)\.CILIUM_MTU, 1500\)\}$`)
+	fluxSubstitute = regexp.MustCompile(`\$\{(\w+)(?::?=([^}]*))?\}`)
+)
+
+// firstBootCiliumValues is the values file the control plane's first boot hands
+// to `helm upgrade --install cilium`, with the test's values for the template's
+// variables and the node's own replacements done.
+func firstBootCiliumValues(t *testing.T, hostNetwork string) map[string]any {
+	t.Helper()
+	_, tail, ok := strings.Cut(readCloudInit(t), "  - path: /var/lib/catalyst/cilium-values.yaml\n")
+	if !ok {
+		t.Fatal("the first-boot template writes no cilium-values.yaml")
 	}
-	bootstrapBlock := tpl[si:ei]
-
-	// Spot-check that `cilium:` (umbrella subchart key) appears in the
-	// chart values.yaml — this anchor confirms we're reading the right
-	// file. If this fails the test environment is wrong, not the values.
-	if !strings.Contains(chart, "\ncilium:") {
-		t.Fatalf("platform/cilium/chart/values.yaml must contain top-level `cilium:` umbrella key (test environment broken — wrong file?)")
+	if _, tail, ok = strings.Cut(tail, "    content: |\n"); !ok {
+		t.Fatal("cilium-values.yaml has no content block")
 	}
-
-	// Operator-curated keys that MUST appear in both files. Each key is
-	// a top-level child of the chart's `cilium:` block; in the bootstrap
-	// cilium-values.yaml they live at top level (no umbrella wrapper).
-	requiredKeys := []string{
-		"kubeProxyReplacement:",
-		"k8sServiceHost:",
-		"k8sServicePort:",
-		"bpf:",
-		"ipam:",
-		"encryption:",
-		"hubble:",
-		"gatewayAPI:",
-		"envoy:",
-		"l2announcements:",
-		"operator:",
-		"resources:",
-		"prometheus:",
-	}
-
-	for _, key := range requiredKeys {
-		if !strings.Contains(chart, "  "+key) {
-			// Chart authors should have indented the key under `cilium:`
-			// with two spaces. If this fails the chart shape changed and
-			// this test needs the indentation update — fail loudly.
-			t.Errorf("platform/cilium/chart/values.yaml is missing two-space-indented key %q (chart shape may have changed)", key)
+	var b strings.Builder
+	for _, line := range strings.Split(tail, "\n") {
+		trimmed := strings.TrimSpace(line)
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			continue
 		}
-		if !strings.Contains(bootstrapBlock, key) {
-			t.Errorf("bootstrap cilium-values.yaml is missing key %q — drift from platform/cilium/chart/values.yaml (issue #491)", key)
+		text, inside := strings.CutPrefix(line, "      ")
+		if !inside {
+			break
+		}
+		b.WriteString(text + "\n")
+	}
+	if !mtuExpression.MatchString(b.String()) {
+		t.Error("the first boot must take the MTU from the provider's CILIUM_MTU substitute, 1500 without one, as the kit does")
+	}
+	text := strings.NewReplacer(
+		"${cluster_mesh_name}", "mesh-a",
+		"${cluster_mesh_id}", "7",
+		"${pod_supernet}", "10.0.0.0/8",
+		"${gateway_host_network}", hostNetwork,
+		"NODE_IP_PLACEHOLDER", "192.0.2.1",
+		"A_/", "container.apparmor.security.beta.kubernetes.io/",
+	).Replace(mtuExpression.ReplaceAllString(b.String(), "MTU: 1500"))
+	values := map[string]any{}
+	if err := yaml.Unmarshal([]byte(text), &values); err != nil {
+		t.Fatalf("cilium-values.yaml of the first boot: %v\n%s", err, text)
+	}
+	return values
+}
+
+// kitCiliumValues is what slot 01 hands the upstream chart: the `cilium:` block
+// of the chart bp-cilium under the values of the HelmRelease, after Flux's
+// substitution.
+func kitCiliumValues(t *testing.T, hostNetwork string) map[string]any {
+	t.Helper()
+	var chart struct {
+		Cilium map[string]any `yaml:"cilium"`
+	}
+	if err := yaml.Unmarshal([]byte(readChartValues(t)), &chart); err != nil {
+		t.Fatalf("platform/cilium/chart/values.yaml: %v", err)
+	}
+	set := map[string]string{
+		"CILIUM_K8S_SERVICE_HOST":            "192.0.2.1",
+		"CILIUM_NATIVE_ROUTING_CIDR":         "10.0.0.0/8",
+		"CILIUM_GATEWAY_HOSTNETWORK_ENABLED": hostNetwork,
+		"CLUSTER_MESH_NAME":                  "mesh-a",
+		"CLUSTER_MESH_ID":                    "7",
+	}
+	var lines []string
+	for _, line := range strings.Split(readBootstrapKitOverlay(t), "\n") {
+		if !strings.HasPrefix(strings.TrimSpace(line), "#") {
+			lines = append(lines, line)
+		}
+	}
+	text := fluxSubstitute.ReplaceAllStringFunc(strings.Join(lines, "\n"), func(s string) string {
+		m := fluxSubstitute.FindStringSubmatch(s)
+		if v, ok := set[m[1]]; ok {
+			return v
+		}
+		return m[2]
+	})
+	dec := yaml.NewDecoder(strings.NewReader(text))
+	for {
+		var doc struct {
+			Kind string `yaml:"kind"`
+			Spec struct {
+				Values struct {
+					Cilium map[string]any `yaml:"cilium"`
+				} `yaml:"values"`
+			} `yaml:"spec"`
+		}
+		if err := dec.Decode(&doc); err != nil {
+			t.Fatalf("clusters/_template/bootstrap-kit/01-cilium.yaml has no readable HelmRelease: %v", err)
+		}
+		if doc.Kind == "HelmRelease" {
+			mergeValues(chart.Cilium, doc.Spec.Values.Cilium)
+			return chart.Cilium
 		}
 	}
 }
 
-// TestCiliumValuesParity_BootstrapMatchesOverlayKeys verifies that
-// keys ADDED by the bootstrap-kit overlay at clusters/_template/
-// bootstrap-kit/01-cilium.yaml are also present in the bootstrap
-// cilium-values.yaml. The overlay carries `envoyConfig.enabled=true`
-// and `l7Proxy: true` — both load-bearing for issue #491.
-func TestCiliumValuesParity_BootstrapMatchesOverlayKeys(t *testing.T) {
-	tpl := readCloudInit(t)
-	overlay := readBootstrapKitOverlay(t)
+// mergeValues lays over on base as Helm merges values: maps by key, the rest whole.
+func mergeValues(base, over map[string]any) {
+	for k, v := range over {
+		o, isMap := v.(map[string]any)
+		b, hasMap := base[k].(map[string]any)
+		if isMap && hasMap {
+			mergeValues(b, o)
+			continue
+		}
+		base[k] = v
+	}
+}
 
-	// Sanity check on the overlay: it must declare both keys.
-	if !strings.Contains(overlay, "envoyConfig:") {
-		t.Fatalf("clusters/_template/bootstrap-kit/01-cilium.yaml is missing `envoyConfig:` overlay (issue #491 fix `66ea39f0` reverted?)")
+func valueLeaves(t *testing.T, path string, v any, out map[string]string) map[string]string {
+	t.Helper()
+	if m, ok := v.(map[string]any); ok && len(m) > 0 {
+		for k, x := range m {
+			valueLeaves(t, strings.TrimPrefix(path+"."+k, "."), x, out)
+		}
+		return out
 	}
-	if !strings.Contains(overlay, "l7Proxy: true") {
-		t.Fatalf("clusters/_template/bootstrap-kit/01-cilium.yaml is missing `l7Proxy: true` overlay (issue #491 fix `66ea39f0` reverted?)")
+	raw, err := json.Marshal(v)
+	if err != nil {
+		t.Fatalf("%s: %v", path, err)
 	}
+	out[path] = string(raw)
+	return out
+}
 
-	// Bootstrap cilium-values block must carry both.
-	startMarker := "- path: /var/lib/catalyst/cilium-values.yaml"
-	endMarker := "- path: /var/lib/catalyst/flux-bootstrap.yaml"
-	si := strings.Index(tpl, startMarker)
-	ei := strings.Index(tpl, endMarker)
-	if si < 0 || ei < 0 || ei <= si {
-		t.Fatalf("could not locate cilium-values.yaml block in cloud-init template (start=%d, end=%d)", si, ei)
-	}
-	bootstrapBlock := tpl[si:ei]
-
-	if !strings.Contains(bootstrapBlock, "envoyConfig:") {
-		t.Errorf("bootstrap cilium-values.yaml must declare `envoyConfig:` (issue #491)")
-	}
-	if !strings.Contains(bootstrapBlock, "l7Proxy: true") {
-		t.Errorf("bootstrap cilium-values.yaml must declare `l7Proxy: true` (issue #491)")
+// TestCiliumValuesParity_FirstBootEqualsKit: the network agent the first boot
+// installs has the kit's own settings. A difference makes Flux's first reconcile
+// replace the running agents (a changed Pod template) or leave them on settings
+// the cluster no longer states (a changed cilium-config), minutes after the
+// first Pods started; a Pod that lives through the replacement can lose its way
+// to the API server, and nothing replaces such a Pod.
+func TestCiliumValuesParity_FirstBootEqualsKit(t *testing.T) {
+	for _, hostNetwork := range []string{"true", "false"} {
+		first := valueLeaves(t, "", firstBootCiliumValues(t, hostNetwork), map[string]string{})
+		kit := valueLeaves(t, "", kitCiliumValues(t, hostNetwork), map[string]string{})
+		paths := map[string]bool{}
+		for p := range first {
+			paths[p] = true
+		}
+		for p := range kit {
+			paths[p] = true
+		}
+		sorted := make([]string, 0, len(paths))
+		for p := range paths {
+			sorted = append(sorted, p)
+		}
+		sort.Strings(sorted)
+		for _, p := range sorted {
+			f, inFirst := first[p]
+			k, inKit := kit[p]
+			switch {
+			case inFirst && inKit && f != k:
+				t.Errorf("host network %s: %s is %s in the first boot's cilium-values.yaml and %s in the kit", hostNetwork, p, f, k)
+			case !inFirst && kitOnlyCiliumValues[p] != anyValue && kitOnlyCiliumValues[p] != k:
+				t.Errorf("host network %s: %s is %s in the kit and absent from the first boot's cilium-values.yaml", hostNetwork, p, k)
+			case !inKit && firstBootOnlyCiliumValues[p] != f:
+				t.Errorf("host network %s: %s is %s in the first boot's cilium-values.yaml and absent from the kit", hostNetwork, p, f)
+			}
+		}
+		for p := range kitOnlyCiliumValues {
+			if _, ok := kit[p]; !ok {
+				t.Errorf("kitOnlyCiliumValues names %s, which the kit no longer states", p)
+			}
+		}
 	}
 }
 
 // TestCiliumValuesParity_GatewayHostNetworkLockstep (#4706) locks the
 // three-way gateway-api hostNetwork agreement:
-//  1. the cloud-init cilium-values.yaml block carries a huawei-conditional
-//     `hostNetwork:` + `enabled: true` (bootstrap install binds node:443/:80),
+//  1. the cloud-init cilium-values.yaml block carries
+//     `hostNetwork: {enabled: ${gateway_host_network}` (bootstrap install binds
+//     node:443/:80 where the provider asks for it),
 //  2. the bootstrap-kit slot-01 HR wires
 //     `${CILIUM_GATEWAY_HOSTNETWORK_ENABLED...}` (the HR upgrade agrees),
 //  3. cloud-init's flux-bootstrap substitutes set
@@ -259,8 +367,8 @@ func TestCiliumValuesParity_GatewayHostNetworkLockstep(t *testing.T) {
 	tpl := readCloudInit(t)
 	overlay := readBootstrapKitOverlay(t)
 
-	// (1) bootstrap cilium-values block: hostNetwork enabled inside the
-	// huawei conditional.
+	// (1) bootstrap cilium-values block: hostNetwork follows the
+	// provider's gateway_host_network.
 	startMarker := "- path: /var/lib/catalyst/cilium-values.yaml"
 	endMarker := "- path: /var/lib/catalyst/flux-bootstrap.yaml"
 	si := strings.Index(tpl, startMarker)
@@ -269,25 +377,24 @@ func TestCiliumValuesParity_GatewayHostNetworkLockstep(t *testing.T) {
 		t.Fatalf("could not locate cilium-values.yaml block in cloud-init template (start=%d, end=%d)", si, ei)
 	}
 	bootstrapBlock := tpl[si:ei]
-	if !strings.Contains(bootstrapBlock, "hostNetwork:") {
-		t.Errorf("bootstrap cilium-values.yaml must carry the huawei-conditional gatewayAPI hostNetwork block (#4706) — without it the bootstrap install serves no host bind and the gateway ELB (node:443/:80) has nothing to forward to")
+	if !strings.Contains(bootstrapBlock, "hostNetwork: {enabled: ${gateway_host_network}") {
+		t.Errorf("bootstrap cilium-values.yaml must carry the provider-conditional gatewayAPI hostNetwork block (#4706) — without it the bootstrap install serves no host bind and the gateway ELB (node:443/:80) has nothing to forward to")
 	}
 
 	// (1b) the envoy NET_BIND_SERVICE cap pair — without BOTH knobs envoy
 	// cannot bind the privileged host ports ("cannot bind '0.0.0.0:80':
 	// Permission denied", live-proven hw217): the cap in the container list
 	// AND keepCapNetBindService (cilium-envoy-starter drops ambient caps at
-	// exec otherwise). DELIBERATELY asserted on the CHART values ONLY, not
-	// the bootstrap heredoc: gateway listeners exist only after Flux applies
-	// the Gateway CR (sovereign-tls, post-bootstrap), and slot-01's bp-cilium
-	// HR upgrade delivers the caps before any bind attempt — so carrying
-	// them in cloud-init buys nothing and costs bytes against Hetzner's
-	// 32 KiB user_data cap (#966: the 3-region CP render sits within ~30 B
-	// of it). This is NOT the #491 drift class (nothing crashes pre-Gateway).
-	chart := readChartValues(t)
-	for _, tok := range []string{"NET_BIND_SERVICE", "keepCapNetBindService: true"} {
-		if !strings.Contains(chart, tok) {
-			t.Errorf("platform/cilium/chart/values.yaml must carry %q (#4706) — the slot-01 HR upgrade would strip the envoy bind capability mid-bootstrap", tok)
+	// exec otherwise). Both sides carry them: a first boot without them would
+	// have Flux replace the envoy Pods at its first reconcile.
+	for where, text := range map[string]string{
+		"platform/cilium/chart/values.yaml":          readChartValues(t),
+		"the cilium-values.yaml block of cloud-init": bootstrapBlock,
+	} {
+		for _, tok := range []string{"NET_BIND_SERVICE", "keepCapNetBindService: true"} {
+			if !strings.Contains(text, tok) {
+				t.Errorf("%s must carry %q (#4706): envoy cannot bind the privileged host ports without it", where, tok)
+			}
 		}
 	}
 
@@ -302,13 +409,6 @@ func TestCiliumValuesParity_GatewayHostNetworkLockstep(t *testing.T) {
 		t.Errorf(`cloud-init flux-bootstrap substitutes must set CILIUM_GATEWAY_HOSTNETWORK_ENABLED: "true" on huawei (#4706)`)
 	}
 }
-
-// TestCiliumValuesParity_BootstrapHelmVersionMatchesChartPin (#4706) locks the
-// bootstrap `helm upgrade --install cilium --version X` against the bp-cilium
-// Chart.yaml dependency pin. If they drift, every fresh prov does an
-// unsupported multi-minor in-place CNI upgrade mid-Phase-1 (cloud-init
-// installs one cilium, the slot-01 HR immediately upgrades to another) — the
-// exact trap the 1.16.5→1.19.3 bump would have created without this guard.
 
 // TestCiliumValuesParity_ConsolePortNoCollision (#4706, hw218 regression) —
 // under the huawei hostNetwork gateway, cilium-envoy binds the gateway host
@@ -375,96 +475,79 @@ func TestConsoleGatewaySlot13ConsumesPortSubstitute(t *testing.T) {
 	}
 }
 
-func TestCiliumValuesParity_BootstrapHelmVersionMatchesChartPin(t *testing.T) {
-	tpl := readCloudInit(t)
+// wordAfter returns what follows prefix in text, up to the next character of stop.
+func wordAfter(t *testing.T, where, text, prefix, stop string) string {
+	t.Helper()
+	_, tail, ok := strings.Cut(text, prefix)
+	i := strings.IndexAny(tail, stop)
+	if !ok || i < 0 {
+		t.Fatalf("%s has no %q", where, prefix)
+	}
+	return tail[:i]
+}
 
+// TestCiliumValuesParity_BootstrapHelmVersionMatchesChartPin (#4706): the first
+// boot installs the network agent, and the Gateway API definitions its operator
+// needs, in the version the kit's charts pin. With two versions Flux replaces
+// the running agent on every machine minutes after the first Pods started. The
+// versions stand in the template (shell form), in the program sovereign-ops
+// (image form) and in the node content those machines read; the kit's two charts
+// are the one place they all follow.
+func TestCiliumValuesParity_BootstrapHelmVersionMatchesChartPin(t *testing.T) {
 	cwd, err := os.Getwd()
 	if err != nil {
 		t.Fatalf("Getwd: %v", err)
 	}
 	repoRoot := filepath.Clean(filepath.Join(cwd, "..", "..", "..", "..", "..", ".."))
-	raw, err := os.ReadFile(filepath.Join(repoRoot, "platform", "cilium", "chart", "Chart.yaml"))
-	if err != nil {
-		t.Fatalf("read Chart.yaml: %v", err)
-	}
-	chartYAML := string(raw)
-
-	// Extract the dependency pin: the `version: "X.Y.Z"` line inside the
-	// dependencies block (the only double-quoted version in the file).
-	var pin string
-	for _, line := range strings.Split(chartYAML, "\n") {
-		trimmed := strings.TrimSpace(line)
-		if strings.HasPrefix(trimmed, `version: "`) {
-			pin = strings.Trim(strings.TrimPrefix(trimmed, "version:"), ` "`)
-			break
-		}
-	}
-	if pin == "" {
-		t.Fatalf("could not extract the cilium dependency version pin from platform/cilium/chart/Chart.yaml")
-	}
-
-	// Node start-up data may stay one minor behind the chart: first boot installs
-	// that release and Flux moves it to the pin through the kit (Cilium 1.20.4 over
-	// the 1.19.3 of first boot). Cilium upgrades one minor at a time, so the
-	// bootstrap pin is the chart's pin or the minor just below it: never newer,
-	// never two minors behind.
-	const prefix = "helm upgrade --install cilium cilium/cilium --version "
-	i := strings.Index(tpl, prefix)
-	if i < 0 {
-		t.Fatalf("cloud-init has no %q", prefix)
-	}
-	boot := strings.Fields(tpl[i+len(prefix):])[0]
-	ok, err := bootWithinOneMinor(boot, pin)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !ok {
-		t.Errorf("cloud-init bootstrap installs cilium %s and the bp-cilium chart pins %s: the bootstrap must pin the chart's version or the minor just below it. Drift beyond that = an unsupported in-place multi-minor CNI upgrade mid-Phase-1 on every fresh prov", boot, pin)
-	}
-}
-
-// bootWithinOneMinor is the rule of TestCiliumValuesParity_BootstrapHelmVersionMatchesChartPin:
-// the Cilium of first boot (boot) is the chart's pin, or the minor just below it in the
-// same major.
-func bootWithinOneMinor(boot, pin string) (bool, error) {
-	var bMaj, bMin, bPatch, pMaj, pMin, pPatch int
-	if _, err := fmt.Sscanf(boot, "%d.%d.%d", &bMaj, &bMin, &bPatch); err != nil {
-		return false, fmt.Errorf("bootstrap cilium version %q: %w", boot, err)
-	}
-	if _, err := fmt.Sscanf(pin, "%d.%d.%d", &pMaj, &pMin, &pPatch); err != nil {
-		return false, fmt.Errorf("chart cilium pin %q: %w", pin, err)
-	}
-	return boot == pin || (bMaj == pMaj && bMin == pMin-1), nil
-}
-
-// TestCiliumValuesParity_BootWithinOneMinorRule holds the rule itself, so a looser
-// or stricter rule fails here even while the tree's two versions still pass it.
-func TestCiliumValuesParity_BootWithinOneMinorRule(t *testing.T) {
-	cases := []struct {
-		name, boot, pin string
-		want            bool
-	}{
-		{"equal", "1.20.4", "1.20.4", true},
-		{"one minor behind", "1.19.3", "1.20.4", true},
-		{"one minor behind, newer patch", "1.19.9", "1.20.0", true},
-		{"two minors behind", "1.18.6", "1.20.4", false},
-		{"three minors behind", "1.17.0", "1.20.4", false},
-		{"one minor newer", "1.21.0", "1.20.4", false},
-		{"same minor, newer patch", "1.20.5", "1.20.4", false},
-		{"other major, minor just below", "0.19.3", "1.20.4", false},
-		{"other major, same minor", "2.20.4", "1.20.4", false},
-	}
-	for _, c := range cases {
-		got, err := bootWithinOneMinor(c.boot, c.pin)
+	read := func(parts ...string) string {
+		t.Helper()
+		raw, err := os.ReadFile(filepath.Join(append([]string{repoRoot}, parts...)...))
 		if err != nil {
-			t.Fatalf("%s: %v", c.name, err)
+			t.Fatal(err)
 		}
-		if got != c.want {
-			t.Errorf("%s: boot %s, pin %s: got %v, want %v", c.name, c.boot, c.pin, got, c.want)
+		return string(raw)
+	}
+	var ciliumChart struct {
+		Dependencies []struct{ Name, Version string } `yaml:"dependencies"`
+	}
+	if err := yaml.Unmarshal([]byte(read("platform", "cilium", "chart", "Chart.yaml")), &ciliumChart); err != nil {
+		t.Fatalf("platform/cilium/chart/Chart.yaml: %v", err)
+	}
+	var agent string
+	for _, d := range ciliumChart.Dependencies {
+		if d.Name == "cilium" {
+			agent = d.Version
 		}
 	}
-	if _, err := bootWithinOneMinor("1.20", "1.20.4"); err == nil {
-		t.Errorf("a version without a patch must be refused")
+	var gatewayChart struct {
+		Annotations map[string]string `yaml:"annotations"`
+	}
+	if err := yaml.Unmarshal([]byte(read("platform", "gateway-api", "chart", "Chart.yaml")), &gatewayChart); err != nil {
+		t.Fatalf("platform/gateway-api/chart/Chart.yaml: %v", err)
+	}
+	gateway := gatewayChart.Annotations["catalyst.openova.io/upstream-gateway-api-version"]
+	if agent == "" || gateway == "" {
+		t.Fatalf("the kit's charts name no version: cilium %q, Gateway API %q", agent, gateway)
+	}
+
+	tpl := readCloudInit(t)
+	steps := read("core", "cmd", "sovereign-ops", "internal", "firstboot", "steps.go")
+	manifest := read("infra", "node-content", "manifest.yaml")
+	container := read("infra", "node-content", "Containerfile")
+	for _, c := range []struct{ where, text, prefix, stop, want string }{
+		{"the first-boot template", tpl, "helm upgrade --install cilium cilium/cilium --version ", " \n", agent},
+		{"firstboot/steps.go", steps, `"cilium/cilium", "--version", "`, `"`, agent},
+		{"infra/node-content/manifest.yaml", manifest, "https://helm.cilium.io/cilium-", "\n", agent + ".tgz"},
+		{"infra/node-content/Containerfile", container, "https://helm.cilium.io/cilium-", "'", agent + ".tgz"},
+		{"the first-boot template", tpl, "sh oci_fetch gateway-api-experimental-install ", " ", gateway},
+		{"the first-boot template", tpl, "/gateway-api/releases/download/", "/", gateway},
+		{"firstboot/steps.go", steps, "/gateway-api/releases/download/", "/", gateway},
+		{"infra/node-content/manifest.yaml", manifest, "/gateway-api/releases/download/", "/", gateway},
+		{"infra/node-content/Containerfile", container, "/gateway-api/releases/download/", "/", gateway},
+	} {
+		if got := wordAfter(t, c.where, c.text, c.prefix, c.stop); got != c.want {
+			t.Errorf("%s installs %s%s and the kit pins %s: the first boot must install the kit's version, or Flux replaces the running network agent on every machine right after the first boot", c.where, c.prefix, got, c.want)
+		}
 	}
 }
 
