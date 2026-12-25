@@ -59,6 +59,7 @@ envof() { V="$2" yq -N 'select(.kind == "Deployment" and .metadata.name == "noti
 flat() { tr '\n' ' ' | sed 's/ $//'; }
 
 out offer "${OFFER[@]}"
+out ownsender "${OFFER[@]}" --set mail.envelopeSender=sender
 out closed "${BASE[@]}"
 out parent "${PARENT[@]}"
 out unpublished "${OFFER[@]}" --set offer.publicRoute=false
@@ -79,6 +80,9 @@ is "the credentials are mounted files" \
   "notification notification-keys notification-mail"
 is "the login file" "$(envof offer NOTIFICATION_MAIL_PASSWORD_FILE)" /var/run/notification/mail/password
 is "the sender" "$(envof offer NOTIFICATION_MAIL_FROM)" no-reply@notify.example.org
+is "the envelope sender of each notice" "$(envof offer NOTIFICATION_MAIL_BOUNCE_DOMAIN)" notify.example.org
+is "the sender where the envelope carries it" "$(envof ownsender NOTIFICATION_MAIL_FROM)" no-reply@notify.example.org
+is "no bounce domain where the envelope carries the sender" "$(envof ownsender NOTIFICATION_MAIL_BOUNCE_DOMAIN)" ""
 is "the login name is the name of the mail server's user" "$(get offer ConfigMap notification '.data["mail-user"]')" no-reply
 is "the database address holds no credential" "$(envof offer NOTIFICATION_DATABASE_URL | grep -c '@' || true)" 0
 is "mail leaves only to the mail server on 587" \
@@ -136,6 +140,7 @@ refuses "a parent address with a path" "parent.url must be https://<host>" "${PA
 refuses "a child without its name" "parent.callerId must be" "${PARENT[@]}" --set parent.callerId=
 refuses "an offer that is no domain name" "offer.domain must be a domain name" "${BASE[@]}" --set offer.domain=notify_example
 refuses "an offer without a mail server" "mail.host is required" "${OFFER[@]}" --set mail.host=
+refuses "an unknown envelope sender" "mail.envelopeSender must be notice or sender" "${OFFER[@]}" --set mail.envelopeSender=other
 refuses "no administrator" "adminSubjects must name at least one identity" "${BASE[@]}" --set adminSubjects=null
 refuses "a current key that does not exist" "vaultKeys.current must be one of vaultKeys.ids" "${BASE[@]}" --set vaultKeys.current=k9
 refuses "a key without its generated value" "generatedSecrets.notification-vault-k2 is missing" "${BASE[@]}" --set vaultKeys.ids[0]=k1 --set vaultKeys.ids[1]=k2

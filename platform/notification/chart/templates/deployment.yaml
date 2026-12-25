@@ -93,7 +93,7 @@ spec:
             - name: NOTIFICATION_MAIL_FROM
               value: {{ printf "%s@%s" .Values.mail.fromUser .Values.offer.domain | quote }}
             - name: NOTIFICATION_MAIL_BOUNCE_DOMAIN
-              value: {{ .Values.offer.domain | quote }}
+              value: {{ ternary "" .Values.offer.domain (eq .Values.mail.envelopeSender "sender") | quote }}
             - name: NOTIFICATION_MAIL_USER_FILE
               value: /etc/notification/mail-user
             - name: NOTIFICATION_MAIL_PASSWORD_FILE

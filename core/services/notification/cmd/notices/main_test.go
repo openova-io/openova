@@ -12,6 +12,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	netmail "net/mail"
 	"net/url"
 	"os"
 	"strings"
@@ -91,15 +92,17 @@ func TestConfigRefuses(t *testing.T) {
 		change map[string]string
 		says   string
 	}{
-		"no mode":               {map[string]string{"NOTIFICATION_MODE": ""}, "NOTIFICATION_MODE"},
-		"unknown mode":          {map[string]string{"NOTIFICATION_MODE": "relay"}, "NOTIFICATION_MODE"},
-		"no database":           {map[string]string{"NOTIFICATION_DATABASE_URL": ""}, "NOTIFICATION_DATABASE_URL"},
-		"mail without a sender": {map[string]string{"NOTIFICATION_MAIL_FROM": ""}, "NOTIFICATION_MAIL_FROM"},
-		"parent without https":  {map[string]string{"NOTIFICATION_MODE": "parent", "NOTIFICATION_PARENT_TOKEN_FILE": "/t", "NOTIFICATION_PARENT_URL": "http://u:" + secret + "@example.org"}, "NOTIFICATION_PARENT_URL"},
-		"offer without url":     {map[string]string{"NOTIFICATION_OFFER_OUTSIDE": "true"}, "NOTIFICATION_PUBLIC_URL"},
-		"offer unreadable":      {map[string]string{"NOTIFICATION_OFFER_OUTSIDE": "maybe"}, "NOTIFICATION_OFFER_OUTSIDE"},
-		"rate without time":     {map[string]string{"NOTIFICATION_QUOTA_RECIPIENT": "5"}, "NOTIFICATION_QUOTA_RECIPIENT"},
-		"rate of nothing":       {map[string]string{"NOTIFICATION_QUOTA_LOCAL": "0,1s"}, "NOTIFICATION_QUOTA_LOCAL"},
+		"no mode":                  {map[string]string{"NOTIFICATION_MODE": ""}, "NOTIFICATION_MODE"},
+		"unknown mode":             {map[string]string{"NOTIFICATION_MODE": "relay"}, "NOTIFICATION_MODE"},
+		"no database":              {map[string]string{"NOTIFICATION_DATABASE_URL": ""}, "NOTIFICATION_DATABASE_URL"},
+		"mail without a sender":    {map[string]string{"NOTIFICATION_MAIL_FROM": ""}, "NOTIFICATION_MAIL_FROM"},
+		"a sender without address": {map[string]string{"NOTIFICATION_MAIL_FROM": secret}, "NOTIFICATION_MAIL_FROM must be an address or"},
+		"a sender in brackets":     {map[string]string{"NOTIFICATION_MAIL_FROM": "<" + secret + "@example.org>"}, "NOTIFICATION_MAIL_FROM must be an address or"},
+		"parent without https":     {map[string]string{"NOTIFICATION_MODE": "parent", "NOTIFICATION_PARENT_TOKEN_FILE": "/t", "NOTIFICATION_PARENT_URL": "http://u:" + secret + "@example.org"}, "NOTIFICATION_PARENT_URL"},
+		"offer without url":        {map[string]string{"NOTIFICATION_OFFER_OUTSIDE": "true"}, "NOTIFICATION_PUBLIC_URL"},
+		"offer unreadable":         {map[string]string{"NOTIFICATION_OFFER_OUTSIDE": "maybe"}, "NOTIFICATION_OFFER_OUTSIDE"},
+		"rate without time":        {map[string]string{"NOTIFICATION_QUOTA_RECIPIENT": "5"}, "NOTIFICATION_QUOTA_RECIPIENT"},
+		"rate of nothing":          {map[string]string{"NOTIFICATION_QUOTA_LOCAL": "0,1s"}, "NOTIFICATION_QUOTA_LOCAL"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := loadConfig(env(tc.change))
@@ -111,6 +114,51 @@ func TestConfigRefuses(t *testing.T) {
 			}
 			if strings.Contains(err.Error(), secret) {
 				t.Error("the error repeats a password")
+			}
+		})
+	}
+}
+
+func TestConfigSender(t *testing.T) {
+	for in, want := range map[string]netmail.Address{
+		"no-reply@example.org":                 {Address: "no-reply@example.org"},
+		"Example Cloud <no-reply@example.org>": {Name: "Example Cloud", Address: "no-reply@example.org"},
+	} {
+		c, err := loadConfig(env(map[string]string{"NOTIFICATION_MAIL_FROM": in}))
+		if err != nil || c.Mail.From != want {
+			t.Errorf("%q gives %+v, %v", in, c.Mail.From, err)
+		}
+	}
+}
+
+func TestStartSaysWhatBouncesLose(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change map[string]string
+		lines  int
+	}{
+		"with a bounce domain":    {nil, 0},
+		"without a bounce domain": {map[string]string{"NOTIFICATION_MAIL_BOUNCE_DOMAIN": ""}, 1},
+		"without a mail server":   {map[string]string{"NOTIFICATION_MAIL_BOUNCE_DOMAIN": "", "NOTIFICATION_MAIL_HOST": ""}, 0},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, err := loadConfig(env(tc.change))
+			if err != nil {
+				t.Fatal(err)
+			}
+			var out bytes.Buffer
+			sayWhatBouncesLose(slog.New(slog.NewJSONHandler(&out, nil)), c)
+			if got := strings.Count(out.String(), "\n"); got != tc.lines {
+				t.Fatalf("%d lines: %s", got, out.String())
+			}
+			if tc.lines == 0 {
+				return
+			}
+			var line map[string]any
+			if err := json.Unmarshal(out.Bytes(), &line); err != nil || line["setting"] != "NOTIFICATION_MAIL_BOUNCE_DOMAIN" {
+				t.Errorf("the line is %s (%v)", out.String(), err)
+			}
+			if strings.Contains(out.String(), "@") {
+				t.Errorf("the line carries an address: %s", out.String())
 			}
 		})
 	}

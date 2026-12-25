@@ -68,5 +68,11 @@ limit for each child, and an open relay after one mistake).
   child chose this parent.
 - A parent whose own cloud closes port 25, or whose address has no reverse name, needs a relay
   (`mailMode: relay`); the chart cannot detect either.
+- With `mail.envelopeSender: sender` every mail leaves with the sender's own address in the
+  envelope, because some mail servers let a login send only as that address. A bounce that comes
+  later then goes to that mailbox and names no notice: the notice stays `sent`, and the delivery
+  reports of ADR-0044 will not be able to turn it into `failed` or to stop sending to that
+  address. A refusal while the mail is handed over is recorded in both modes. Addresses per notice
+  need a sender domain of the service's own at such a server.
 - Logs are JSON on standard output. Metrics and traces over OTLP come with the story of ADR-0044
   that adds the service's objectives; until then the state is read from `/readyz` and the logs.

@@ -130,7 +130,19 @@ func run(ctx context.Context, getenv func(string) string) error {
 		return fmt.Errorf("listen: %w", err)
 	}
 	slog.Info("notices started", "mode", cfg.Mode, "address", cfg.ListenAddr, "offerOutside", cfg.Caller.OfferOutside)
+	sayWhatBouncesLose(slog.Default(), cfg)
 	return s.serve(ctx, listener)
+}
+
+// sayWhatBouncesLose says once, at the start, what the operator gives up where
+// the mail server takes only the login's own address as envelope sender.
+func sayWhatBouncesLose(log *slog.Logger, cfg config) {
+	if cfg.Mail.Host == "" || cfg.Mail.BounceDomain != "" {
+		return
+	}
+	log.Warn("no bounce domain is set: every mail leaves with the sender's own address as envelope sender; "+
+		"a mail that bounces later goes to that mailbox, is not attributed to its notice, and the notice stays sent",
+		"setting", "NOTIFICATION_MAIL_BOUNCE_DOMAIN")
 }
 
 // newChannels returns the one way out of this Sovereign's mode, or none where

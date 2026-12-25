@@ -202,7 +202,7 @@ func adapter(t *testing.T, s *server) (*Channel, *fakeClock) {
 		t.Fatal(err)
 	}
 	now := &fakeClock{now: time.Date(2026, 12, 1, 8, 0, 0, 0, time.UTC)}
-	c := New(Config{Host: host, Port: port, From: from, BounceDomain: bounce, UserFile: user, PasswordFile: password},
+	c := New(Config{Host: host, Port: port, From: netmail.Address{Address: from}, BounceDomain: bounce, UserFile: user, PasswordFile: password},
 		fixedText{Subject: "subject"}, now)
 	c.roots = s.roots
 	return c, now
@@ -223,6 +223,82 @@ func refusedFor(err error) notice.Reason {
 		return refusal.Reason
 	}
 	return ""
+}
+
+func TestParseSender(t *testing.T) {
+	for in, want := range map[string]netmail.Address{
+		from:                                   {Address: from},
+		"  " + from + " ":                      {Address: from},
+		"Example Cloud <" + from + ">":         {Name: "Example Cloud", Address: from},
+		`"Cloud, Example" <` + from + ">":      {Name: "Cloud, Example", Address: from},
+		"=?utf-8?q?B=C3=BCro?= <" + from + ">": {Name: "Büro", Address: from},
+	} {
+		if got, err := ParseSender(in); err != nil || got != want {
+			t.Errorf("%q gives %+v, %v", in, got, err)
+		}
+	}
+	for _, in := range []string{
+		"", "no-reply", "Example Cloud", "<" + from + ">", from + " (Example Cloud)", "Example Cloud " + from,
+		from + ", " + recipient, "Example <" + from + ">, Other <" + recipient + ">",
+		"Example <no-reply>", "Example\r\nBcc: x <" + from + ">", "Example <" + from + "> trailing",
+	} {
+		got, err := ParseSender(in)
+		if err == nil || got != (netmail.Address{}) {
+			t.Errorf("%q is accepted as %+v", in, got)
+			continue
+		}
+		if in != "" && strings.Contains(err.Error(), in) {
+			t.Errorf("the error repeats the setting: %v", err)
+		}
+	}
+}
+
+func TestSenderModes(t *testing.T) {
+	for _, tc := range []struct {
+		name, bounceDomain, displayName string
+		envelope, hello, fromName       string
+	}{
+		{"an address per notice", "bounces.example.org", "", noticeID + "@bounces.example.org", "bounces.example.org", "Example Cloud"},
+		{"an address per notice and a name", "bounces.example.org", "Platform", noticeID + "@bounces.example.org", "bounces.example.org", "Platform"},
+		{"the sender's own address", "", "", from, "notify.example.org", "Example Cloud"},
+		{"the sender's own address and a name", "", "Platform", from, "notify.example.org", "Platform"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			s := newServer(t)
+			c, _ := adapter(t, s)
+			c.cfg.BounceDomain, c.cfg.From.Name = tc.bounceDomain, tc.displayName
+			result, err := c.Send(context.Background(), message(), rendered())
+			if err != nil || result.State != notice.Sent {
+				t.Fatalf("got %+v, %v", result, err)
+			}
+			if want := noticeID + "@" + tc.hello; result.ProviderRef != want {
+				t.Errorf("the reference is %q, want %q", result.ProviderRef, want)
+			}
+			commands, raw, _ := s.seen()
+			var envelope, hello string
+			for _, line := range commands {
+				if rest, ok := strings.CutPrefix(line, "MAIL FROM:<"); ok {
+					envelope, _, _ = strings.Cut(rest, ">")
+				}
+				if rest, ok := strings.CutPrefix(line, "EHLO "); ok {
+					hello = rest
+				}
+			}
+			if envelope != tc.envelope || hello != tc.hello {
+				t.Errorf("the envelope sender is %q and the greeting %q", envelope, hello)
+			}
+			got, err := netmail.ReadMessage(strings.NewReader(raw))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a, err := got.Header.AddressList("From"); err != nil || len(a) != 1 || a[0].Address != from || a[0].Name != tc.fromName {
+				t.Errorf("From is %v (%v)", a, err)
+			}
+			if id := got.Header.Get("Message-ID"); id != "<"+noticeID+"@"+tc.hello+">" {
+				t.Errorf("Message-ID is %q", id)
+			}
+		})
+	}
 }
 
 func TestMailAgainstAFakeServer(t *testing.T) {

@@ -25,6 +25,7 @@ The console uses this service only in the mode `parent`. With `local` and `relay
 | `parent.url`, `parent.callerId` | child only: the parent's address, `https://<host>`, and the name under which the parent registered this Sovereign |
 | `parent.tokenExpirationSeconds` | life of the token shown to the parent, 600 |
 | `mail.*` | host, port, namespace and Pod labels of the mail server. An empty `mail.namespace` = a relay outside the cluster, admitted by its host name |
+| `mail.envelopeSender` | `notice` (default): each mail leaves as `<notice id>@<offer.domain>`, so that a bounce names its notice; the mail server must let the login send as every address of that domain. `sender`: each mail leaves as the sender address itself, for a mail server that lets a login send only as its own address; a later bounce then goes to that mailbox and is not attributed to its notice, which stays `sent` |
 | `adminSubjects` | the identities that may register callers |
 | `vaultKeys.current`, `vaultKeys.ids` | the key that seals now, and every key that may still open a value |
 | `cnpg.*` | the chart's own CloudNativePG cluster |

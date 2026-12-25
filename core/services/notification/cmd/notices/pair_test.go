@@ -17,6 +17,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	netmail "net/mail"
 	"os"
 	"path/filepath"
 	"strings"
@@ -335,7 +336,7 @@ func TestChildSendsThroughItsParent(t *testing.T) {
 		Callers:  caller.NewTokens(caller.Config{PublicURL: parentURL, OfferOutside: true}, noReview{}, registry, system),
 		Registry: registry, Quota: openQuota{}, Catalogue: texts, Vault: newVault(t),
 		Channels: newChannels(config{Mode: modeOwn, Mail: mail.Config{
-			Host: "127.0.0.1", Port: box.port, From: "no-reply@example.org", BounceDomain: "example.org",
+			Host: "127.0.0.1", Port: box.port, From: netmail.Address{Address: "no-reply@example.org"}, BounceDomain: "example.org",
 			UserFile: filepath.Join(login, "user"), PasswordFile: filepath.Join(login, "password"),
 		}}, texts, system),
 		Events: testEvents{}, Signals: signalsOf(parentDSN), Clock: system,

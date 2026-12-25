@@ -49,6 +49,13 @@ mail:
   port: 587
   # The local part of the sender address.
   fromUser: no-reply
+  # The envelope sender, the address a bounce goes to:
+  #   notice  <notice id>@<offer.domain>: a later bounce names its notice. The
+  #           mail server must let the login send as every address of the domain.
+  #   sender  the sender address itself, for a mail server that lets a login
+  #           send only as its own address. A later bounce is not attributed to
+  #           its notice, which stays "sent"; the service says so at its start.
+  envelopeSender: notice
   # Where that server runs: the only place the network policy opens for mail.
   # An empty namespace names a relay outside the cluster, reached by its host.
   namespace: platform

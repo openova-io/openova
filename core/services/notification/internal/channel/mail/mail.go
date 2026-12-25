@@ -35,17 +35,65 @@ const (
 	portTLS      = "465" // TLS from the first byte; every other port uses STARTTLS
 )
 
-// noticeIDForm keeps the envelope sender one plain word.
+// noticeIDForm keeps the notice id one plain word in the envelope sender and
+// in the Message-ID.
 var noticeIDForm = regexp.MustCompile(`^[0-9A-Za-z]{1,64}$`)
 
 // Config is where and as whom the adapter submits.
 type Config struct {
-	Host         string
-	Port         string
-	From         string // no-reply@notify.<domain>
-	BounceDomain string // the envelope sender is <notice id>@<BounceDomain>
+	Host string
+	Port string
+	From netmail.Address // no-reply@notify.<domain>; see ParseSender
+
+	// BounceDomain gives every notice an envelope sender of its own,
+	// <notice id>@<BounceDomain>, so that a later bounce names its notice.
+	// Empty: the envelope sender is the address of From. A mail server may let
+	// a login send only as its own address, and refuses any other sender;
+	// addresses per notice need a sender domain of the service's own there,
+	// which is the next step for such a Sovereign.
+	BounceDomain string
+
 	UserFile     string // mounted files, read at each connection
 	PasswordFile string
+}
+
+// ParseSender reads the sender of the configuration: a bare address, or
+// "Name <address>". The error does not repeat the value.
+func ParseSender(s string) (netmail.Address, error) {
+	s = strings.TrimSpace(s)
+	if bare, ok := bareAddress(s); ok {
+		return netmail.Address{Address: bare}, nil
+	}
+	wrong := errors.New(`mail: the sender is neither an address nor "Name <address>"`)
+	if strings.ContainsFunc(s, unicode.IsControl) || !strings.HasSuffix(s, ">") {
+		return netmail.Address{}, wrong
+	}
+	parsed, err := netmail.ParseAddress(s)
+	if err != nil || oneLine(parsed.Name) == "" {
+		return netmail.Address{}, wrong
+	}
+	bare, ok := bareAddress(parsed.Address)
+	if !ok {
+		return netmail.Address{}, wrong
+	}
+	return netmail.Address{Name: oneLine(parsed.Name), Address: bare}, nil
+}
+
+// domain is the service's own name towards the mail server and the right side
+// of each Message-ID.
+func (c Config) domain() string {
+	if c.BounceDomain != "" {
+		return c.BounceDomain
+	}
+	return c.From.Address[strings.LastIndex(c.From.Address, "@")+1:]
+}
+
+// envelopeSender is the address a bounce of this message goes to.
+func (c Config) envelopeSender(messageID string) string {
+	if c.BounceDomain != "" {
+		return messageID
+	}
+	return c.From.Address
 }
 
 // Channel is the adapter.
@@ -82,10 +130,13 @@ func (c *Channel) Send(ctx context.Context, m channel.Message, r channel.Rendere
 		return channel.Result{}, &channel.Refusal{Reason: notice.RecipientRefused}
 	}
 	if !noticeIDForm.MatchString(m.NoticeID) {
-		return channel.Result{}, errors.New("mail: the notice id cannot stand in an envelope sender")
+		return channel.Result{}, errors.New("mail: the notice id cannot stand in a message id")
 	}
-	sender := m.NoticeID + "@" + c.cfg.BounceDomain
-	body, err := c.compose(sender, to, m, r)
+	if _, ok := bareAddress(c.cfg.From.Address); !ok {
+		return channel.Result{}, errors.New("mail: the sender address in the configuration is not an address")
+	}
+	messageID := m.NoticeID + "@" + c.cfg.domain()
+	body, err := c.compose(messageID, to, m, r)
 	if err != nil {
 		return channel.Result{}, err
 	}
@@ -95,7 +146,7 @@ func (c *Channel) Send(ctx context.Context, m channel.Message, r channel.Rendere
 	}
 	attempt, cancel := context.WithTimeout(ctx, attemptLimit)
 	defer cancel()
-	serverAnswered, err := c.submit(attempt, sender, to, body)
+	serverAnswered, err := c.submit(attempt, c.cfg.envelopeSender(messageID), to, body)
 	if !serverAnswered && errors.Is(ctx.Err(), context.Canceled) {
 		c.breaker.abandon()
 	} else {
@@ -104,7 +155,7 @@ func (c *Channel) Send(ctx context.Context, m channel.Message, r channel.Rendere
 	if err != nil {
 		return channel.Result{}, err
 	}
-	return channel.Result{State: notice.Sent, ProviderRef: sender}, nil
+	return channel.Result{State: notice.Sent, ProviderRef: messageID}, nil
 }
 
 // submit reports besides the error whether the server did its part: a refused
@@ -191,7 +242,7 @@ func (c *Channel) connect(ctx context.Context) (_ *smtp.Client, err error) {
 	if err != nil {
 		return nil, stageError("the greeting", err)
 	}
-	if err := client.Hello(c.cfg.BounceDomain); err != nil {
+	if err := client.Hello(c.cfg.domain()); err != nil {
 		return nil, stageError("the greeting", err)
 	}
 	if !implicit {
@@ -209,20 +260,21 @@ func (c *Channel) connect(ctx context.Context) (_ *smtp.Client, err error) {
 }
 
 // compose writes the whole message. No value of a request can start a header:
-// addresses are parsed, names and the subject are cleaned and encoded.
-func (c *Channel) compose(sender, to string, m channel.Message, r channel.Rendered) ([]byte, error) {
-	from, ok := bareAddress(c.cfg.From)
-	if !ok {
-		return nil, errors.New("mail: the sender address in the configuration is not an address")
+// addresses are parsed, names and the subject are cleaned and encoded. The name
+// in From is the configured one, or else the caller's.
+func (c *Channel) compose(messageID, to string, m channel.Message, r channel.Rendered) ([]byte, error) {
+	from := c.cfg.From
+	if from.Name == "" {
+		from.Name = oneLine(m.CallerName)
 	}
 	var out bytes.Buffer
 	parts := multipart.NewWriter(&out)
 	header := func(name, value string) { fmt.Fprintf(&out, "%s: %s\r\n", name, value) }
-	header("From", (&netmail.Address{Name: oneLine(m.CallerName), Address: from}).String())
+	header("From", from.String())
 	header("To", (&netmail.Address{Address: to}).String())
 	header("Subject", mime.QEncoding.Encode("utf-8", oneLine(r.Subject)))
 	header("Date", c.clock.Now().UTC().Format(time.RFC1123Z))
-	header("Message-ID", "<"+sender+">")
+	header("Message-ID", "<"+messageID+">")
 	header("Auto-Submitted", "auto-generated")
 	header("MIME-Version", "1.0")
 	header("Content-Type", mime.FormatMediaType("multipart/alternative", map[string]string{"boundary": parts.Boundary()}))

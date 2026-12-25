@@ -3,6 +3,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	netmail "net/mail"
 	"net/url"
 	"strconv"
 	"strings"
@@ -90,8 +91,8 @@ func loadConfig(getenv func(string) string) (config, error) {
 			c.Mail = mail.Config{
 				Host:         host,
 				Port:         r.or("NOTIFICATION_MAIL_PORT", "587"),
-				From:         r.need("NOTIFICATION_MAIL_FROM"),
-				BounceDomain: r.need("NOTIFICATION_MAIL_BOUNCE_DOMAIN"),
+				From:         r.sender("NOTIFICATION_MAIL_FROM"),
+				BounceDomain: r.or("NOTIFICATION_MAIL_BOUNCE_DOMAIN", ""),
 				UserFile:     r.need("NOTIFICATION_MAIL_USER_FILE"),
 				PasswordFile: r.need("NOTIFICATION_MAIL_PASSWORD_FILE"),
 			}
@@ -135,6 +136,19 @@ func (r *reader) need(name string) string {
 		r.wrong("%s is not set", name)
 	}
 	return v
+}
+
+// sender reads a bare address or "Name <address>".
+func (r *reader) sender(name string) netmail.Address {
+	v := r.need(name)
+	if v == "" {
+		return netmail.Address{}
+	}
+	from, err := mail.ParseSender(v)
+	if err != nil {
+		r.wrong(`%s must be an address or "Name <address>"`, name)
+	}
+	return from
 }
 
 func (r *reader) list(name string) []string {
