@@ -25,6 +25,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -156,33 +157,14 @@ var secondaryKubeconfigFilePollInterval = 3 * time.Second
 // run as its own goroutine so a slow region N doesn't block N+1.
 func (h *Handler) exportSecondaryKubeconfigsToChild(dep *Deployment, fqdn, depID string) {
 	dep.mu.Lock()
-	regions := append([]string(nil), regionKeysForExport(dep)...)
+	specs := append([]provisioner.RegionSpec(nil), dep.Request.Regions...)
 	dep.mu.Unlock()
 	dir := secondaryKubeconfigsDir()
 
-	// #4000 — UNION the spec-derived region keys with the keys ACTUALLY on
-	// disk. The spec keys are reconstructed as `<CloudRegion>-<idx>`
-	// (regionKeysForExport), but the authoritative key is whatever the
-	// secondary CP's cloud-init supplied as the secondary-kubeconfig POST
-	// `regionKey` (Huawei `MY_REGION='${r.code}-${idx}'`) / the
-	// `?region=<map-key>` PUT suffix (Hetzner). That value does NOT always
-	// reconstruct from `dep.Request.Regions[i].CloudRegion`: a BCP `-a`/`-b`
-	// region whose `code` carries the suffix but whose parsed CloudRegion does
-	// not, or any provider-side renaming, yields a different key. When the
-	// reconstructed key misses the real filename, waitForSecondaryKubeconfig
-	// polls a path that never appears, times out, and the chroot's kubeconfigs
-	// dir stays EMPTY forever → the placement resolver sees only the chroot's
-	// self-registered region-a → every multi-region app reads a false
-	// `singleton` (the root cause of #4000: the real on-disk file
-	// was `…-<region>-b-1.yaml`, but the reconstructed key was
-	// `<region>-1`). Enumerating the on-disk files makes the export
-	// key-agnostic — we forward whatever the secondary CPs actually deposited,
-	// regardless of how the key was derived.
-	for _, k := range onDiskSecondaryKubeconfigKeys(dir, depID) {
-		if !containsStr(regions, k) {
-			regions = append(regions, k)
-		}
-	}
+	// #4000: every file on disk is forwarded under the key its region chose. A
+	// region with no file yet may choose either of its two names, its code or
+	// its cloud region with the position, so the export waits for both.
+	regions := kubeconfigroute.ExportKeys(specs, onDiskSecondaryKubeconfigKeys(dir, depID))
 	if len(regions) == 0 {
 		return
 	}
@@ -205,12 +187,14 @@ func (h *Handler) exportSecondaryKubeconfigsToChild(dep *Deployment, fqdn, depID
 	// that's already ready. The exec waits for all regions in a
 	// WaitGroup so test code can assert post-conditions deterministically.
 	var wg sync.WaitGroup
-	for _, regionKey := range regions {
+	for _, keys := range regions {
 		wg.Add(1)
-		go func(regionKey string) {
+		go func(keys []string) {
 			defer wg.Done()
+			deadline := time.Now().Add(fileWait)
+			regionKey := kubeconfigroute.LandedKey(dir, depID, keys, deadline, pollInt)
 			path := filepath.Join(dir, depID+"-"+regionKey+".yaml")
-			raw, ok := h.waitForSecondaryKubeconfig(path, fileWait, pollInt, depID, regionKey)
+			raw, ok := h.waitForSecondaryKubeconfig(path, time.Until(deadline), pollInt, depID, regionKey)
 			if !ok {
 				h.log.Error("d16-export: kubeconfig never landed on mothership; chroot will see 1 fewer cluster than expected",
 					"id", depID, "region", regionKey, "path", path, "budget", fileWait.String(),
@@ -220,7 +204,7 @@ func (h *Handler) exportSecondaryKubeconfigsToChild(dep *Deployment, fqdn, depID
 			// SOV-141: the body carries the region's handover-peer kubeconfig,
 			// not its parent-bootstrap kubeconfig, and the #3991 node address.
 			h.postSecondaryKubeconfigWithRetry(client, url, lifecycle.ForwardBody(dir, depID, regionKey, raw), depID, regionKey)
-		}(regionKey)
+		}(keys)
 	}
 	wg.Wait()
 }
@@ -349,52 +333,6 @@ func (h *Handler) postSecondaryKubeconfigWithRetry(client *http.Client, url stri
 	}
 }
 
-// regionKeysForExport returns the deployment's secondary region keys
-// (primary is auto-registered by the chroot's FactoryFromEnv self-
-// registration branch, so we skip it here to avoid the duplicate
-// AddCluster warn). Order: regions[1:] from dep.Request.Regions.
-// MUST be called with dep.mu held.
-func regionKeysForExport(dep *Deployment) []string {
-	if len(dep.Request.Regions) <= 1 {
-		return nil
-	}
-	keys := make([]string, 0, len(dep.Request.Regions)-1)
-	for i := 1; i < len(dep.Request.Regions); i++ {
-		// Region filename convention is `<region>-<slot>` (e.g. nbg1-1,
-		// sin-2) per the existing per-region kubeconfig postback path.
-		// Mirror that here: regions[i].CloudRegion + "-" + i.
-		cr := dep.Request.Regions[i].CloudRegion
-		if cr == "" {
-			continue
-		}
-		keys = append(keys, cr+"-"+regionSlotIndex(i))
-	}
-	return keys
-}
-
-// regionSlotIndex — local int→string without pulling strconv into the import set.
-// Single-digit fast path (we never have >9 regions per Sovereign).
-func regionSlotIndex(n int) string {
-	if n >= 0 && n < 10 {
-		return string(rune('0' + n))
-	}
-	// Multi-digit fallback (defensive — multi-region currently <=5).
-	out := ""
-	if n < 0 {
-		out = "-"
-		n = -n
-	}
-	if n == 0 {
-		return "0"
-	}
-	digits := []byte{}
-	for n > 0 {
-		digits = append([]byte{byte('0' + n%10)}, digits...)
-		n /= 10
-	}
-	return out + string(digits)
-}
-
 // secondaryKubeconfigsDir is the on-disk directory the mothership stores
 // secondary-region kubeconfigs in (one `<depID>-<regionKey>.yaml` per
 // secondary CP, deposited by the secondary CP's cloud-init via PutKubeconfig
@@ -455,17 +393,6 @@ func onDiskSecondaryKubeconfigKeys(dir, depID string) []string {
 		out = append(out, key)
 	}
 	return out
-}
-
-// containsStr reports whether s is in xs. Tiny local helper (no generics
-// dependency churn) for the on-disk-key union.
-func containsStr(xs []string, s string) bool {
-	for _, x := range xs {
-		if x == s {
-			return true
-		}
-	}
-	return false
 }
 
 // secondaryKubeconfigForwardClient builds the HTTP client the one-shot

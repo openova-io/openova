@@ -11,6 +11,7 @@ package kubeconfigroute
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"time"
 
@@ -56,6 +57,42 @@ func secondaryKeys(r provisioner.RegionSpec, i int) []string {
 		}
 	}
 	return keys
+}
+
+// ExportKeys lists what the export to the Sovereign forwards: each key that is
+// on disk, and for each secondary region with no file yet the names under
+// which it may still report in. They are the names BearerHash admits.
+func ExportKeys(regions []provisioner.RegionSpec, onDisk []string) [][]string {
+	var out [][]string
+	for _, key := range onDisk {
+		out = append(out, []string{key})
+	}
+	for i, r := range regions {
+		if i == 0 {
+			continue
+		}
+		keys := secondaryKeys(r, i)
+		if len(keys) > 0 && !slices.ContainsFunc(keys, func(k string) bool { return slices.Contains(onDisk, k) }) {
+			out = append(out, keys)
+		}
+	}
+	return out
+}
+
+// LandedKey waits until a kubeconfig is stored in dir under one of the keys
+// and returns that key, or the first key when the deadline passes.
+func LandedKey(dir, depID string, keys []string, deadline time.Time, poll time.Duration) string {
+	for {
+		for _, key := range keys {
+			if _, err := os.Stat(filepath.Join(dir, depID+"-"+key+".yaml")); err == nil {
+				return key
+			}
+		}
+		if len(keys) == 1 || time.Now().After(deadline) {
+			return keys[0]
+		}
+		time.Sleep(poll)
+	}
 }
 
 // reportedBefore reports whether a kubeconfig of one of the keys was stored in

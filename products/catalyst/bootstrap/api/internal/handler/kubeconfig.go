@@ -166,7 +166,7 @@ func (h *Handler) GetKubeconfig(w http.ResponseWriter, r *http.Request) {
 	// `<cloudRegion>-<i>` (e.g. `hel1-1`, `nbg1-2`) — see
 	// infra/hetzner/main.tf:509-513 + local.secondary_region_cloud_init's
 	// kubeconfig_postback_region. The mothership-to-chroot D16 fan-out in
-	// deployment_handover_export.go's regionKeysForExport ALSO emits
+	// deployment_handover_export.go (kubeconfigroute.ExportKeys) ALSO emits
 	// `<cloudRegion>-<i>` so the on-disk filename is
 	// `<id>-<cloudRegion>-<i>.yaml`. Operators + verifiers commonly call
 	// with just the bare `cloudRegion` (`?region=hel1`) because that's

@@ -143,6 +143,16 @@ func (r *redirectAllToServer) RoundTrip(req *http.Request) (*http.Response, erro
 	return http.DefaultTransport.RoundTrip(&rewritten)
 }
 
+// regionKeysForExport is every name under which the second regions of dep may
+// report in.
+func regionKeysForExport(dep *Deployment) []string {
+	var out []string
+	for _, keys := range kubeconfigroute.ExportKeys(dep.Request.Regions, nil) {
+		out = append(out, keys...)
+	}
+	return out
+}
+
 // runExportWithFakeChroot wires exportSecondaryKubeconfigsToChild to a
 // fakeChrootServer, overriding the network transport for the duration
 // of the call. Returns once the export finishes (per the WaitGroup).
