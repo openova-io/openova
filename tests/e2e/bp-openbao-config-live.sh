@@ -167,11 +167,15 @@ die()  { echo "FATAL: $1"; for f in "$TMP"/*.log; do echo "--- $f (head)"; head 
 
 # A dev server binds its API port AND port+1 (cluster listener). Ports picked
 # one at a time can land on another server's port+1, so pick them all at once:
-# each P with P+1 free, no two pairs overlapping.
+# each P with P+1 free, no two pairs overlapping. They lie below the range from
+# which the kernel numbers outgoing connections: a port of that range can be
+# taken by any connection of the host between this choice and the server's start
+# (etcd: "bind: address already in use", then the API server never came up).
 freeports() {  # $1 count -> space-separated ports
   python3 - "$1" <<'PYP'
-import socket, sys
+import random, socket, sys
 n, picked = int(sys.argv[1]), []
+first_outgoing = int(open("/proc/sys/net/ipv4/ip_local_port_range").read().split()[0])
 def free(p):
     s = socket.socket()
     try:
@@ -182,8 +186,8 @@ def free(p):
     finally:
         s.close()
 while len(picked) < n:
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
-    if p < 65535 and free(p + 1) and all(abs(p - q) > 1 for q in picked):
+    p = random.randrange(10000, first_outgoing - 1)
+    if free(p) and free(p + 1) and all(abs(p - q) > 1 for q in picked):
         picked.append(p)
 print(" ".join(map(str, picked)))
 PYP
