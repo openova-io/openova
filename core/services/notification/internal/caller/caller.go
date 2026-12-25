@@ -73,7 +73,7 @@ type Registry interface {
 	// RotateKeys replaces the keys of the clusters it names; the old keys stay
 	// valid for a short overlap.
 	RotateKeys(ctx context.Context, id string, keys []Key) error
-	Delete(ctx context.Context, id string) error
+	Remove(ctx context.Context, id string) error
 }
 
 // Config is what the authenticator compares with.

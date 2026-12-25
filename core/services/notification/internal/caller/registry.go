@@ -156,8 +156,8 @@ func (p *Postgres) RotateKeys(ctx context.Context, id string, set []Key) error {
 	})
 }
 
-// Delete removes the registration and, through the foreign key, its keys.
-func (p *Postgres) Delete(ctx context.Context, id string) error {
+// Remove deletes the registration and, through the foreign key, its keys.
+func (p *Postgres) Remove(ctx context.Context, id string) error {
 	res, err := p.db.ExecContext(ctx, `DELETE FROM callers WHERE id = $1`, id)
 	if err != nil {
 		return fmt.Errorf("delete caller: %w", err)

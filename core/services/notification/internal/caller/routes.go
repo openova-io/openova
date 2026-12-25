@@ -51,7 +51,7 @@ func (h routes) remove(w http.ResponseWriter, req *http.Request) {
 	if _, ok := h.allow(w, req, func(c Caller) bool { return c.Admin }); !ok {
 		return
 	}
-	done(w, req, h.registry.Delete(req.Context(), req.PathValue("id")))
+	done(w, req, h.registry.Remove(req.Context(), req.PathValue("id")))
 }
 
 func (h routes) rotate(w http.ResponseWriter, req *http.Request) {

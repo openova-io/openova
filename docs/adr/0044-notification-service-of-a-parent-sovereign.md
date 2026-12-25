@@ -12,7 +12,7 @@ Written for the founder's design of 25 December 2026. A new Sovereign must be ab
 
   | # | Place | What it sends |
   |---|---|---|
-  | 1 | `products/catalyst/bootstrap/api/internal/handler/auth.go` (`sendPinEmailDefault`) | the sign-in code of the console |
+  | 1 | `products/catalyst/bootstrap/api/internal/signinmail/message.go` (`Send`) | the sign-in code of the console |
   | 2 | `core/services/auth/handlers/handlers.go` | the sign-in code and link of the storefront |
   | 3 | `core/services/notification/handlers/smtp.go` | welcome, provisioning, payment, invitation and voucher notices |
   | 4 | `products/chargeback/internal/mail/mail.go` | the notices of billing |
