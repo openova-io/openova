@@ -104,7 +104,8 @@ data:
     S3_REGION="$(cat "${BUCKET_DIR}/s3-region")"; DIR="${PREFIX}${REGION}"
 
     # 1. The configuration identity mints the drill token through token role sec-g10-drill.
-    ADMIN="$(printf '{"role":"%s","jwt":"%s"}' "${BAO_ROLE}" "$(cat "${SA_DIR}/token")" \
+    # openbao-token carries the store's audience; token, the cluster's own, is for the API server only.
+    ADMIN="$(printf '{"role":"%s","jwt":"%s"}' "${BAO_ROLE}" "$(cat "${SA_DIR}/openbao-token")" \
       | curl -sS --fail-with-body --cacert "${BAO_CACERT}" --data @- "${BAO_ADDR}/v1/auth/${BAO_K8S_AUTH_PATH}/login" | field client_token)" || true
     [ -n "${ADMIN}" ] || die "login as ${BAO_ROLE} on auth/${BAO_K8S_AUTH_PATH} refused"
     MINT="$(bao "${ADMIN}" -X POST --data '{}' "${BAO_ADDR}/v1/auth/token/create/sec-g10-drill")" || die "token role sec-g10-drill refused the mint"
@@ -291,6 +292,7 @@ spec:
             - name: identity
               projected:
                 sources:
+                  - serviceAccountToken: {path: openbao-token, audience: openbao, expirationSeconds: 900}
                   - serviceAccountToken: {path: token, expirationSeconds: 900}
                   - configMap: {name: kube-root-ca.crt, items: [{key: ca.crt, path: ca.crt}]}
             - {name: work, emptyDir: {sizeLimit: 2Gi}}

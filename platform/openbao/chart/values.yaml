@@ -353,6 +353,8 @@ kubernetesAuth:
   role: external-secrets
   # ESO ServiceAccount + namespace that the role binds to. Must match
   # platform/external-secrets/chart/values.yaml clusterSecretStore.kubernetesAuth.
+  # templates/store-account-scope.yaml lets this account ask for a token of the
+  # account flux-system/eso-reader, which the SecretStore there signs in with.
   serviceAccountName: external-secrets
   serviceAccountNamespace: external-secrets-system
   # KV mount that the role grants read access to (matches
@@ -826,6 +828,23 @@ peerTrust:
   kvPathPrefix: openova/apps
   # Identity token lifetime; ESO refreshes it well inside this.
   tokenTTL: 1h
+
+# templates/store-account-scope.yaml: in this release's namespace and in the
+# namespaces below, only the cluster's own components and Flux act as a
+# service account: token Secrets, token requests, Pods and what makes Pods,
+# and the ConfigMaps the store's own Pods run.
+# namespaces: the core namespaces whose accounts reach the store's
+#   configuration or the cluster's.
+# The secret operator of kubernetesAuth above asks for a token of the account
+# flux-system/eso-reader, and for nothing else.
+# administrator: the ONE sign-in let in by name, the exact user name of the cluster
+#   administrator's sign-in. The default is the sign-in that the provisioning
+#   hands out until the hand-over deletes it; afterwards the name has no
+#   account, and this rule keeps anyone from obtaining a token for a new one.
+#   Never the account of a program inside the cluster. "" = no exception.
+storeAccountScope:
+  namespaces: [flux-system, velero, kube-system]
+  administrator: system:serviceaccount:kube-system:parent-bootstrap
 
 # ── The namespaces of an Organization (SEC-259) ───────────────────────────
 # An Organization's namespaces are created at run time, so no list here can

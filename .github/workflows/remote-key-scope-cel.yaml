@@ -32,6 +32,10 @@
 # openbao-listener-issuer-scope of bp-openbao (platform/openbao/chart) in the
 # same package: ClusterIssuer openbao-listener-ca signs only in the store's
 # own namespace.
+#
+# store_account_scope_test.go evaluates the admission rule
+# openbao-store-account-scope of the same chart: who acts as a service account
+# of the platform's core namespaces.
 name: remote-key-scope-cel
 
 on:

@@ -1,0 +1,199 @@
+{{- /*
+store-account-scope.yaml — only the cluster's own components and Flux act as
+a service account of the platform's core namespaces: this release's
+namespace and `storeAccountScope.namespaces` (flux-system, velero,
+kube-system). In those namespaces the rule refuses to every other identity:
+
+  1. a Secret of type kubernetes.io/service-account-token (create, update);
+  2. a token request for a service account;
+  3. a Pod, and an object that makes Pods (Deployment, StatefulSet,
+     DaemonSet, ReplicaSet, ReplicationController, Job, CronJob): its
+     creation, and an update that changes the Pod specification. Scaling,
+     labels, a restart annotation, status and deletion stay free;
+  4. the content of the ConfigMaps that the store's own Pods run or read as
+     their configuration (this release's namespace).
+
+Who is let in:
+  - the cluster: the API server and its administrators' group system:masters
+    (no service account can be a member), the controller manager, and by
+    name the controllers of kube-system that make Pods or Jobs or edit an
+    object's metadata;
+  - a node: the token of a Pod it runs, and its static Pods, which carry no
+    service account;
+  - Flux: kustomize-controller and helm-controller;
+  - the node upgrade controller (bp-system-upgrade-controller) for the Jobs
+    of its own two plan accounts in kube-system, and for nothing else;
+  - the hand-over's account handover-peer in kube-system for a new token
+    Secret of itself (the hand-over renews it), and for nothing else;
+  - the secret operator (kubernetesAuth.serviceAccountName in
+    kubernetesAuth.serviceAccountNamespace) for a token of the account
+    flux-system/eso-reader, with which the one SecretStore of these
+    namespaces signs in, and for nothing else;
+  - an account that starts a Pod or asks for a token as ITSELF (Velero's
+    maintenance Jobs): it obtains nothing it does not hold;
+  - one named exception, `storeAccountScope.administrator`: the exact user
+    name of the cluster administrator's sign-in. The group of all service
+    accounts of a namespace is never named. Empty: no exception.
+
+A SecretStore that signs in as any other account, an issuer or a
+program that needs a token of an account in these namespaces is refused; its
+account belongs into its own namespace. failurePolicy Fail: a rule that cannot be evaluated refuses the
+request, in these namespaces only (namespaceSelector). The policy is part of
+the API server and calls no webhook. Rollback: delete the binding first,
+then revert. Evaluated by
+core/cmd/cert-manager-dynadot-webhook/remotekeyscope/store_account_scope_test.go.
+*/ -}}
+{{- $scope := .Values.storeAccountScope | default dict }}
+{{- $namespaces := uniq (prepend ($scope.namespaces | default list) .Release.Namespace) }}
+{{- $admin := $scope.administrator | default "" }}
+{{- if not (kindIs "string" $admin) }}
+{{- fail "bp-openbao: storeAccountScope.administrator is one user name, not a list" }}
+{{- end }}
+{{- if and $admin (not (regexMatch "^(system:serviceaccount:[a-z0-9.-]+:[a-z0-9.-]+|[^:*\\s]+)$" $admin)) }}
+{{- fail "bp-openbao: storeAccountScope.administrator is the exact name of one user, never a group or a pattern" }}
+{{- end }}
+{{- $cluster := list "system:apiserver" "system:kube-controller-manager" }}
+{{- range list "cronjob-controller" "daemon-set-controller" "deployment-controller" "generic-garbage-collector" "job-controller" "legacy-service-account-token-cleaner" "namespace-controller" "replicaset-controller" "replication-controller" "statefulset-controller" "ttl-after-finished-controller" }}
+{{- $cluster = append $cluster (printf "system:serviceaccount:kube-system:%s" .) }}
+{{- end }}
+{{- $flux := list "system:serviceaccount:flux-system:kustomize-controller" "system:serviceaccount:flux-system:helm-controller" }}
+{{- $kAuth := .Values.kubernetesAuth | default dict }}
+{{- $secretOperator := printf "system:serviceaccount:%s:%s" ($kAuth.serviceAccountNamespace | default "external-secrets-system") ($kAuth.serviceAccountName | default "external-secrets") }}
+{{- $configMaps := list "openbao-config" "openbao-config-desired" "openbao-config-reconciler" "openbao-sso-configure" "openbao-pki-bootstrap-script" "openbao-backup-script" "openbao-restore-drill-script" "openbao-seal-config" }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: openbao-store-account-scope
+  labels:
+    catalyst.openova.io/blueprint: bp-openbao
+    catalyst.openova.io/component: openbao-store-account-scope
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    namespaceSelector:
+      matchExpressions:
+        - key: kubernetes.io/metadata.name
+          operator: In
+          values: {{ $namespaces | toJson }}
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["secrets", "configmaps", "pods", "pods/ephemeralcontainers", "replicationcontrollers"]
+      - apiGroups: [""]
+        apiVersions: ["*"]
+        operations: ["CREATE"]
+        resources: ["serviceaccounts/token"]
+      - apiGroups: ["apps"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["deployments", "statefulsets", "daemonsets", "replicasets"]
+      - apiGroups: ["batch"]
+        apiVersions: ["*"]
+        operations: ["CREATE", "UPDATE"]
+        resources: ["jobs", "cronjobs"]
+  variables:
+    - name: byCluster
+      expression: >-
+        request.userInfo.username in {{ $cluster | toJson }} ||
+        (has(request.userInfo.groups) && 'system:masters' in request.userInfo.groups)
+    - name: byFlux
+      expression: {{ printf "request.userInfo.username in %s" ($flux | toJson) | quote }}
+    - name: byAdministrator
+      expression: {{ if $admin }}{{ printf "request.userInfo.username == '%s'" $admin | quote }}{{ else }}"false"{{ end }}
+    - name: letIn
+      expression: "variables.byCluster || variables.byFlux || variables.byAdministrator"
+    - name: byNode
+      expression: >-
+        request.userInfo.username.startsWith('system:node:') &&
+        has(request.userInfo.groups) && 'system:nodes' in request.userInfo.groups
+    - name: resource
+      expression: "request.resource.resource"
+    - name: isToken
+      expression: "variables.resource == 'serviceaccounts'"
+    - name: makesPods
+      expression: >-
+        variables.resource in ['pods', 'replicationcontrollers', 'deployments',
+        'statefulsets', 'daemonsets', 'replicasets', 'jobs', 'cronjobs']
+    - name: podSpec
+      expression: >-
+        variables.resource == 'pods' ? object.?spec.orValue({}) :
+        variables.resource == 'cronjobs' ? object.?spec.?jobTemplate.?spec.?template.?spec.orValue({}) :
+        object.?spec.?template.?spec.orValue({})
+    - name: oldPodSpec
+      expression: >-
+        oldObject == null ? {} :
+        variables.resource == 'pods' ? oldObject.?spec.orValue({}) :
+        variables.resource == 'cronjobs' ? oldObject.?spec.?jobTemplate.?spec.?template.?spec.orValue({}) :
+        oldObject.?spec.?template.?spec.orValue({})
+    - name: account
+      expression: >-
+        variables.isToken ? request.name :
+        variables.podSpec.?serviceAccountName.orValue('')
+    - name: asItself
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:' + request.namespace + ':' +
+        (variables.account == '' ? 'default' : variables.account)
+    - name: nodeUpgrade
+      expression: >-
+        request.userInfo.username == 'system:serviceaccount:kube-system:system-upgrade' &&
+        request.namespace == 'kube-system' && variables.resource == 'jobs' &&
+        variables.account in ['node-ssh-trust', 'api-admission-gate']
+    - name: renewsHandoverPeer
+      expression: >-
+        request.operation == 'CREATE' &&
+        request.userInfo.username == 'system:serviceaccount:kube-system:handover-peer' &&
+        request.namespace == 'kube-system' && variables.resource == 'secrets' &&
+        object.metadata.?annotations[?'kubernetes.io/service-account.name'].orValue('') == 'handover-peer'
+    - name: readsForSecretOperator
+      expression: >-
+        variables.isToken && request.operation == 'CREATE' &&
+        request.userInfo.username == '{{ $secretOperator }}' &&
+        request.namespace == 'flux-system' && request.name == 'eso-reader'
+  validations:
+    - expression: >-
+        variables.resource != 'secrets' ||
+        object.?type.orValue('') != 'kubernetes.io/service-account-token' ||
+        variables.letIn || variables.renewsHandoverPeer
+      reason: Forbidden
+      messageExpression: >-
+        'a service-account token Secret in namespace ' + request.namespace +
+        ' is written by the cluster and Flux only; ' + request.userInfo.username + ' is refused'
+    - expression: >-
+        !variables.isToken || variables.letIn || variables.asItself || variables.readsForSecretOperator ||
+        (variables.byNode && object.?spec.?boundObjectRef.?kind.orValue('') == 'Pod')
+      reason: Forbidden
+      messageExpression: >-
+        'a token of service account ' + request.namespace + '/' + variables.account +
+        ' is issued to the node that runs its Pod only; ' + request.userInfo.username + ' is refused'
+    - expression: >-
+        !variables.makesPods || variables.letIn || variables.asItself || variables.nodeUpgrade ||
+        (request.operation == 'UPDATE' && variables.podSpec == variables.oldPodSpec) ||
+        (variables.byNode && variables.resource == 'pods' && variables.account == '')
+      reason: Forbidden
+      messageExpression: >-
+        'what runs as a service account of namespace ' + request.namespace +
+        ' is set by the cluster and Flux only; ' + request.userInfo.username + ' is refused'
+    - expression: >-
+        variables.resource != 'configmaps' ||
+        request.namespace != '{{ .Release.Namespace }}' ||
+        !(request.name in {{ $configMaps | toJson }} || object.metadata.?name.orValue('') in {{ $configMaps | toJson }}) ||
+        variables.letIn ||
+        (request.operation == 'UPDATE' &&
+        object.?data.orValue({}) == oldObject.?data.orValue({}) &&
+        object.?binaryData.orValue({}) == oldObject.?binaryData.orValue({}))
+      reason: Forbidden
+      messageExpression: >-
+        'ConfigMap ' + request.namespace + '/' + object.metadata.name +
+        ' is written by Flux only; ' + request.userInfo.username + ' is refused'
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: openbao-store-account-scope
+  labels:
+    catalyst.openova.io/blueprint: bp-openbao
+    catalyst.openova.io/component: openbao-store-account-scope
+spec:
+  policyName: openbao-store-account-scope
+  validationActions: ["Deny"]
