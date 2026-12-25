@@ -1544,25 +1544,29 @@ grep -q 'kube-apiserver' "$TMP/sentinel-replica.yaml" \
 # not create a deleted initdb Job again (its volume still counts as an
 # instance), so a delete would leave the Cluster without a bootstrap for ever.
 # It names a waiting Job from the Job's OWN pod template, never a complete one.
-python3 - "$TMP/sentinel-replica.yaml" <<'PY' \
-  || fail "#6114 the sentinel must read Jobs with get and list only, and must delete nothing"
-import re, sys, yaml
-docs = [d for d in yaml.safe_load_all(open(sys.argv[1]))
-        if isinstance(d, dict) and d["metadata"]["name"] == "shared-pg-replica-hub-sentinel"]
-rules = next(d for d in docs if d["kind"] == "Role")["rules"]
-script = next(d for d in docs if d["kind"] == "Deployment")["spec"]["template"]["spec"]["containers"][0]["args"][0]
-wrong = [r for r in rules if {"delete", "deletecollection", "*"} & set(r["verbs"])]
-if wrong:
-    sys.exit(f"the Role can delete: {wrong}")
-jobs = [r["verbs"] for r in rules if "jobs" in r["resources"]]
-if jobs != [["get", "list"]]:
-    sys.exit(f"the Role's verbs on Jobs: {jobs}")
-if re.search(r"\bdelete\b", script):
-    sys.exit("the script holds a delete")
-for part in ("report_waiting_initdb_jobs", ".status.succeeded", "secretKeyRef", "secretRef", ".optional"):
-    if part not in script:
-        sys.exit(f"the script does not read {part}")
-PY
+# (replica-hub-sentinel-api-access.sh reads the same Role as YAML and runs the script.)
+sentinel_doc() {
+  awk -v kind="kind: $1" '
+    function flush() { if (k && n) printf "%s", doc; doc = ""; k = 0; n = 0 }
+    /^---/ { flush(); next }
+    $0 == kind { k = 1 }
+    /^  name: "shared-pg-replica-hub-sentinel"$/ { n = 1 }
+    !/^[[:space:]]*#/ { doc = doc $0 "\n" }
+    END { flush() }' "$TMP/sentinel-replica.yaml"
+}
+sentinel_doc Role > "$TMP/sentinel-role.txt"
+sentinel_doc Deployment > "$TMP/sentinel-deployment.txt"
+[ "$(grep -A1 'resources: \[jobs\]' "$TMP/sentinel-role.txt" | grep 'verbs:' | tr -d ' ')" = "verbs:[get,list]" ] \
+  || fail "#6114 the sentinel's Role must hold exactly get and list on Jobs"
+if grep -qE 'delete|\*' "$TMP/sentinel-role.txt"; then
+  fail "#6114 the sentinel's Role can delete"
+fi
+for part in report_waiting_initdb_jobs .status.succeeded secretKeyRef secretRef .optional; do
+  grep -qF -- "$part" "$TMP/sentinel-deployment.txt" || fail "#6114 the sentinel's script does not read $part"
+done
+if grep -qw 'delete' "$TMP/sentinel-deployment.txt"; then
+  fail "#6114 the sentinel's script holds a delete"
+fi
 
 # 21c — the loud half asserts on the VALUE, not the key (the #5639 lesson): the
 # watch-list must name BOTH the hub Secrets and the role Secrets, because
