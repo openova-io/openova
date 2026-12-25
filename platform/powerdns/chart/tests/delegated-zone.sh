@@ -90,6 +90,11 @@
 #      both name servers. No such Job in a secondary or with one region.
 #   D20 a secondary says that every zone is held only once its own name server
 #      knows the serial of each; until then it waits and says for which zone.
+#   D21 the regions block of kit slot 11 in the form Flux hands to Helm: the
+#      region list is a YAML list, not a string (Flux drops the quotes around
+#      a variable). Two regions expect one name server per region, as the
+#      parent refers them, and the install ends well; both forms of the list
+#      render the same; no list renders one region; an unreadable list fails.
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -640,3 +645,52 @@ rc=0; ARRIVES=1000 peer "$tmp/secondary.yaml" 4 || rc=$?
 [ "$rc" = 124 ] && grep -q '^waiting: zone t1.sov.test has not arrived' "$tmp/out" && ! grep -q 'Every zone is held' "$tmp/out" \
   || fail "D20 a zone that has not arrived is said to be held: exit $rc, $(cat "$tmp/out")"
 pass "D20 a secondary ends only when its own name server knows the serial of every zone, and says which one it waits for"
+
+# D21: the regions block of kit slot 11 as Flux hands it to Helm. Flux writes
+# the slot as YAML again before it substitutes, so the quotes around a variable
+# are gone and the region list arrives as a YAML list, never as a string.
+# kit_regions <role> <regions json> <self> <writer>
+kit_regions() {
+  echo "regions:"
+  yq 'select(.kind == "HelmRelease" and .metadata.name == "bp-powerdns") | .spec.values.regions' "$slot" | grep -v '^ *#' \
+    | sed -E -e "s/: '(.*)'\$/: \\1/" -e 's/: "(.*)"$/: \1/' \
+      -e "s/\\\$\\{SOVEREIGN_REGION_ROLE:=primary\\}/$1/" -e "s/\\\$\\{SOVEREIGN_REGIONS_JSON:-\\}/$2/" \
+      -e "s/\\\$\\{SOVEREIGN_REGION_CANONICAL_LABEL:-\\}/$3/" \
+      -e "s/\\\$\\{SOVEREIGN_WRITER_REGION_ID:=\\\$\\{SOVEREIGN_PRIMARY_REGION:=\\}\\}/$4/" -e 's/^/  /'
+}
+zonejobs() { "$helm" template powerdns "$chart_dir" -n powerdns -s templates/zone-bootstrap-job.yaml -f "$tmp/values.yaml" "$@"; }
+regions2="$(cat "$tmp/two.json")"
+kit_regions primary "$regions2" a a > "$tmp/kit-a.yaml"
+kit_regions secondary "$regions2" b a > "$tmp/kit-b.yaml"
+kit_regions primary "" "" "" > "$tmp/kit-one.yaml"
+grep -q '\${' "$tmp"/kit-*.yaml && fail "D21 a Flux variable of slot 11 is left: $(cat "$tmp"/kit-*.yaml)"
+[ "$(yq '.regions.json | tag' "$tmp/kit-a.yaml") $(yq '.regions.json | tag' "$tmp/kit-one.yaml")" = '!!seq !!null' ] \
+  || fail "D21 the region list is not in the form Flux delivers: $(cat "$tmp/kit-a.yaml" "$tmp/kit-one.yaml")"
+zonejobs -f "$tmp/kit-a.yaml" > "$tmp/kit-writer.yaml"
+# The parent refers the zone to one name server per region. The Job started
+# before its deadline, so a hook that waits for another name server set ends
+# at once and says which one it wants.
+reply2
+JOB_START="$(date -u -d '100 seconds ago' +%Y-%m-%dT%H:%M:%SZ)" DEADLINE=60 run "$tmp/kit-writer.yaml" \
+  || fail "D21 the hook Job of a two-region install fails although the parent refers the zone to both name servers: $(tail -3 "$tmp/out")"
+[ "$(envof "$tmp/kit-writer.yaml" NAME_SERVER_COUNT)" = 2 ] || fail "D21 the writer expects $(envof "$tmp/kit-writer.yaml" NAME_SERVER_COUNT) name servers, the parent writes one per region"
+grep -qF '"nameservers":["ns1.t1.sov.test.","ns2.t1.sov.test."]' "$tmp/calls" || fail "D21 the zone is not created with both name servers: $(cat "$tmp/calls")"
+peer "$tmp/kit-writer.yaml" 25 || fail "D21 the Job powerdns-zone-writer does not accept the delegation to both name servers: $(tail -5 "$tmp/out")"
+grep -F '"name":"ns1.t1.sov.test."' "$tmp/calls" | grep -qF '"name":"ns2.t1.sov.test."' || fail "D21 the glue of both name servers is not written: $(cat "$tmp/calls")"
+# Both forms of the list, in both regions, render the same.
+for up in "" --is-upgrade; do
+  for r in "a primary" "b secondary"; do
+    zonejobs -f "$tmp/kit-${r% *}.yaml" $up > "$tmp/form-list.yaml"
+    zonejobs --set-file "regions.json=$tmp/two.json" --set "regions.self=${r% *},regions.role=${r#* },regions.writer=a" $up > "$tmp/form-string.yaml"
+    cmp -s "$tmp/form-list.yaml" "$tmp/form-string.yaml" || fail "D21 region ${r% *} $up: a region list renders otherwise than its JSON string: $(diff "$tmp/form-string.yaml" "$tmp/form-list.yaml" | sed -n '1,8p')"
+  done
+  zonejobs -f "$tmp/kit-one.yaml" $up > "$tmp/form-list.yaml"
+  zonejobs $up > "$tmp/form-string.yaml"
+  cmp -s "$tmp/form-list.yaml" "$tmp/form-string.yaml" || fail "D21 one region $up: slot 11 without a region list renders otherwise than the default: $(diff "$tmp/form-string.yaml" "$tmp/form-list.yaml" | sed -n '1,8p')"
+done
+# A list that cannot be read is never taken for one region.
+for bad in '[{"cloudRegion":"a"},' '{"cloudRegion":"a"}'; do
+  printf '%s' "$bad" > "$tmp/bad.json"
+  if zonejobs --set-file "regions.json=$tmp/bad.json" > "$tmp/bad.yaml" 2>&1; then fail "D21 the region list '$bad' renders"; fi
+done
+pass "D21 slot 11 as Flux delivers it: two regions expect the parent's two name servers and end well, one region renders as before, an unreadable list fails the render"

@@ -844,6 +844,9 @@ delegatedZone:
 # there at the render, the key, the transfer of each zone, which it reads
 # back from its own server).
 # One region (`json` empty or of one entry) renders exactly as before.
+# `json` is a JSON string or the list itself: Flux drops the quotes of the
+# slot before it substitutes, so from the kit it arrives as a list. A value
+# that is neither fails the render.
 regions:
   role: primary
   json: ""

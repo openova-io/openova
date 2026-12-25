@@ -36,6 +36,11 @@
 #   Z7 a promotion (the writer value names the other region) exchanges the two;
 #      a writer value that names no listed region, or none, leaves the role to
 #      decide, as in bp-powerdns.
+#   Z8 the region list as a JSON string renders the pairs of Z5 and Z6; an
+#      unreadable list fails the render.
+# Z2 to Z7 give the region list in the form Flux hands to Helm: Flux writes the
+# slot as YAML again before it substitutes, so the quotes around the variable
+# are gone and the JSON text is a YAML list.
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -79,12 +84,14 @@ pass "Z1 the default render holds no issuer of the own zone"
 
 # Z2
 # slot_values <role> <regions json> <self> <writer>: the values of kit slot 49
+# as Flux delivers them; with regions_quote=\' the region list stays a string
+regions_quote=""
 slot_values() {
   yq 'select(.kind == "HelmRelease") | .spec.values' "$slot" \
     | sed -e 's/\${SOVEREIGN_FQDN}/t1.sov.test/g' \
       -e 's/\${PARENT_DOMAINS_YAML:=\[\]}/[{name: "sov.test", role: "primary"}]/' \
       -e "s/\\\${SOVEREIGN_REGION_ROLE:=primary}/$1/" \
-      -e "s/\\\${SOVEREIGN_REGIONS_JSON:-}/$2/" \
+      -e "s/'\\\${SOVEREIGN_REGIONS_JSON:-}'/$regions_quote$2$regions_quote/" \
       -e "s/\\\${SOVEREIGN_REGION_CANONICAL_LABEL:-}/$3/" \
       -e "s/\\\${SOVEREIGN_WRITER_REGION_ID:=\\\${SOVEREIGN_PRIMARY_REGION:=}}/$4/"
 }
@@ -183,3 +190,15 @@ same "$tmp/follower.yaml" "an unlisted writer: the secondary role is the writer"
 same "$tmp/follower.yaml" "no writer value: the secondary role is the writer" secondary "$regions" region-b ""
 same "$tmp/follower.yaml" "bare region ids are not read" secondary '["region-a","region-b"]' region-b region-a
 pass "Z7 a promotion exchanges the solvers of the two regions; without a listed writer the role decides"
+
+# Z8
+regions_quote="'"
+for r in "writer primary region-a" "follower secondary region-b"; do
+  set -- $r
+  pair "$2" "$regions" "$3" region-a > "$tmp/got.yaml"
+  cmp -s "$tmp/$1.yaml" "$tmp/got.yaml" || fail "Z8 the $1's pair differs when the region list is a string: $(diff "$tmp/$1.yaml" "$tmp/got.yaml" | sed -n '1,5p')"
+done
+slot_values secondary '[{"cloudRegion":"region-a"},' region-b region-a > "$tmp/bad-values.yaml"
+if "$helm" template cert-manager-powerdns-webhook "$chart_dir" -n cert-manager -f "$tmp/bad-values.yaml" > "$tmp/bad.yaml" 2>&1; then fail "Z8 an unreadable region list renders"; fi
+grep -q 'JSON' "$tmp/bad.yaml" || fail "Z8 the render fails for another reason: $(tail -3 "$tmp/bad.yaml")"
+pass "Z8 the region list as a string renders the same pairs; an unreadable list fails the render"

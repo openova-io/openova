@@ -75,7 +75,15 @@ writer's first, so a resolver gets the first region whose port 443 answers.
 {{- $delegated := and (hasSuffix "-own-zone" (toString $dz.issuer)) (ne (default "" $dz.name) "") }}
 {{- $reg := .Values.regions | default dict }}
 {{- $regionList := list }}
-{{- if $reg.json }}{{- $regionList = fromJsonArray (toString $reg.json) }}{{- end }}
+{{- /* The kit slot quotes ${SOVEREIGN_REGIONS_JSON}, but Flux writes the
+resource as YAML again before it substitutes, so the quotes are gone and the
+list arrives as a list; a value set by hand is a JSON string. Anything else
+fails the render: a list that cannot be read is never one region, which would
+expect one name server where the parent refers the zone to one per region. */}}
+{{- $raw := $reg.json | default "" }}
+{{- if kindIs "string" $raw }}{{- $raw = trim $raw }}{{- if $raw }}{{- $raw = mustFromJson $raw }}{{- end }}{{- end }}
+{{- if kindIs "slice" $raw }}{{- $regionList = $raw }}
+{{- else if $raw }}{{- fail (printf "regions.json is not a JSON list of regions but a %s" (kindOf $raw)) }}{{- end }}
 {{- $regionCount := max 1 (len $regionList) }}
 {{- $multi := and $delegated (gt (int $regionCount) 1) }}
 {{- /* ADR-0027 R4: the zone writer is the region the writer value names
@@ -604,8 +612,8 @@ spec:
               # ─── The Sovereign's own zone, delegated to it (SOV-310) ──────
               #
               # values.yaml delegatedZone, the parent delegates the zone. It has one name
-              # server, ns1.<zone>, the name the parent writes
-              # (provisioner/delegation.go). At creation it gets its SOA
+              # server per region, ns1.<zone> to ns<N>.<zone>, the names the parent
+              # writes (provisioner/delegation.go). At creation it gets its SOA
               # and its front doors; a zone that exists keeps its records and
               # gets its NS set again. Then the glue of the parent's referral
               # becomes the address of each name server in the zone. With one
