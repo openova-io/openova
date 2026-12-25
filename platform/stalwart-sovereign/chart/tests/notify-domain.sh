@@ -77,7 +77,7 @@ for want in 'audience: openbao' 'mountPath: /etc/openbao-listener-ca' 'kubernete
   if ! grep -q -F "$want" "$work/on"; then bad D3 "the render has no line with $want"; fi
 done
 render "$work/plain" "${on[@]}" --set global.openbaoListenerStage=both-clients-plain
-if ! grep -A1 'name: NOTIFY_STORE_ADDRESS' "$work/plain" | grep -q '"http://openbao\.'; then bad D3 "the plain stage does not give the plain address"; fi
+if ! grep -A1 'name: NOTIFY_STORE_ADDRESS' "$work/plain" | grep '"http://openbao\.' >/dev/null; then bad D3 "the plain stage does not give the plain address"; fi
 
 # D4
 refused() { if render "$work/refused" "$@"; then bad D4 "accepted: $*"; fi; }
@@ -176,12 +176,12 @@ run() { # prints the exit code
     "${jobenv[@]}" sh -ec "$(cat "$w/script.sh")" > "$w/out" 2>&1 || rc=$?
   # D8 at every run. The login itself is never shown, also not by this test.
   local login=""
-  login="$(sed -n 's/.*"secrets":\["\([^"]*\)".*/\1/p; s/.*"secrets","value":\["\([^"]*\)".*/\1/p' "$w/fake/user" 2>/dev/null | head -1)"
+  login="$(sed -n 's/.*"secrets":\["\([^"]*\)".*/\1/p; s/.*"secrets","value":\["\([^"]*\)".*/\1/p' "$w/fake/user" 2>/dev/null | awk 'NR == 1')"
   if { [ -n "$login" ] && grep -q -F "$login" "$w/out" "$w/fake/calls"; } || grep -q -e standin- "$w/out"; then echo leak > "$w/leak"; fi
   if [ -n "$(ls -A "$w/tmp")" ]; then ls -A "$w/tmp" > "$w/leak"; fi
   echo "$rc"
 }
-login_of() { sed -n 's/.*"secrets":\["\([^"]*\)".*/\1/p; s/.*"secrets","value":\["\([^"]*\)".*/\1/p' "$w/fake/user" | head -1; }
+login_of() { sed -n 's/.*"secrets":\["\([^"]*\)".*/\1/p; s/.*"secrets","value":\["\([^"]*\)".*/\1/p' "$w/fake/user" | awk 'NR == 1'; }
 stored_is_login() { [ -n "$(login_of)" ] && [ "$(cat "$w/fake/stored" 2>/dev/null)" = "{\"data\":{\"username\":\"no-reply\",\"password\":\"$(login_of)\"}}" ]; }
 show() { grep -v -i -e secret "$w/out" | tail -5; }
 
