@@ -7,7 +7,7 @@
 // marketplace (`core/marketplace/`) is a STATIC build on a SEPARATE host
 // whose auth is deliberately client-side, so its JavaScript cannot read
 // that cookie — `document.cookie` is empty even on the console's own
-// origin. Measured on hw292 2026-08-10: an owner holding a live console
+// origin. Measured live 2026-08-10: an owner holding a live console
 // session (`GET /api/v1/whoami` -> 200, tier `owner`, seconds later)
 // opened their own voucher-redeem URL and was shown the "Sign up to
 // redeem" stranger form; `redirectCount` was 0. The marketplace root
