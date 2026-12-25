@@ -5,13 +5,19 @@
 # at the tag GITOPS_REVISION (contract C6). The install creates that repository
 # empty; this CronJob is the one that fills it and its only writer. One run
 # looks for the tag of the running release and, when it is absent, reads that
-# release (a candidate too) by its version, verifies its signature with
-# RELEASE_PUBLIC_KEY_B64 and pushes its provider pack as the tag. A run that
-# finds the tag writes nothing and reads no registry.
+# release by its version, verifies its signature with RELEASE_PUBLIC_KEY_B64 and
+# pushes its provider pack as the tag. A run that finds the tag writes nothing
+# and reads no registry.
 #
 # The pack comes from the registry the Sovereign consumes: the origin until the
 # cutover, its own registry after it. So the repository is filled before the
 # cutover too.
+#
+# A candidate has no version tag among the releases before its promotion. An
+# environment made from one knows its kit's repository (CATALOG_URL) and its id
+# (RELEASE_VERSION, the kit's tag): until the cutover the release is read there,
+# beside the kit, with the same checks. On a promoted release CATALOG_URL is
+# empty.
 #
 # A CronJob and not a Job: the local Gitea may start later than this folder, a
 # new release brings a new tag, and the writer region may move. In a follower
@@ -79,6 +85,10 @@ spec:
               env:
                 - name: RELEASE_RUNNING_VERSION
                   value: "${RELEASE_RUNNING_VERSION:=}"
+                - name: RELEASE_VERSION
+                  value: "${RELEASE_VERSION:=}"
+                - name: CATALOG_URL
+                  value: "${CATALOG_URL:=}"
                 - name: GITOPS_REVISION
                   value: "${GITOPS_REVISION:=}"
                 - name: GITOPS_REPO_URL

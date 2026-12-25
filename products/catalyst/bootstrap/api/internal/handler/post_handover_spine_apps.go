@@ -65,10 +65,10 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
-	"k8s.io/client-go/tools/clientcmd"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -259,7 +259,7 @@ func (h *Handler) runPostHandoverSpineApplications(dep *Deployment) {
 		h.log.Warn("spine-apps: read kubeconfig failed; skipping", "id", dep.ID, "path", kcPath, "err", err)
 		return
 	}
-	cfg, err := clientcmd.RESTConfigFromKubeConfig(kcRaw)
+	cfg, err := kubeconfigrules.RESTConfig(kcRaw)
 	if err != nil {
 		h.log.Warn("spine-apps: parse kubeconfig failed", "id", dep.ID, "err", err)
 		return
@@ -895,8 +895,8 @@ func spineEnvironment(dep *Deployment, envRef, orgRef string, regions []string, 
 		regionObjs = append(regionObjs, r)
 	}
 	// #5476 — make the region codes pairwise distinct. spineEnvRegionCode
-	// collapses me-east-215-a and me-east-215-b to the SAME 3-letter base
-	// ("meea"), so a 2-region Sovereign wrote two IDENTICAL region triples and
+	// collapses ab-east-1-a and ab-east-1-b to the SAME 3-letter base
+	// ("abea"), so a 2-region Sovereign wrote two IDENTICAL region triples and
 	// the -cp Environment could not tell its regions apart (issue Part 2). De-
 	// dupe in place, staying CRD-pattern-valid (`^[a-z]{3}[a-z0-9]?$`).
 	dedupeSpineEnvRegionCodes(regionObjs)
@@ -951,7 +951,7 @@ func spineRegionSpecs(dep *Deployment) []provisioner.RegionSpec {
 // spineEnvRegionObject maps a RegionSpec onto a CRD-valid Environment
 // region triple. The Environment CRD constrains region to `^[a-z]{3}[a-z0-9]?$`
 // (3-4 chars), provider to a provider pack name and buildingBlock to a fixed
-// enum; a cloud-region like "me-east-215-a" does not satisfy the region
+// enum; a cloud-region like "ab-east-1-a" does not satisfy the region
 // pattern, so we derive a short canonical code. The provider is the region's
 // own, else provider (intent.EnvironmentProvider), and is never guessed.
 func spineEnvRegionObject(sc provisioner.RegionSpec, provider string) (map[string]interface{}, error) {
@@ -1007,7 +1007,7 @@ func spineEnvRegionCode(cloudRegion string) string {
 // dedupeSpineEnvRegionCodes makes the -cp Environment's region codes pairwise
 // distinct in place (#5476, issue Part 2). spineEnvRegionCode derives a code
 // from the first three letters + the first trailing alnum, so it collapses
-// me-east-215-a and me-east-215-b to the SAME "meea" — the -a/-b discriminator
+// ab-east-1-a and ab-east-1-b to the SAME "abea" — the -a/-b discriminator
 // is never reached — and a 2-region Sovereign ends up with two identical region
 // triples that the Environment cannot tell apart. On a collision we keep the
 // 3-letter stem and swap the 4th character for the first unused value from

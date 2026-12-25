@@ -216,7 +216,7 @@ self_test() {
   # rendered document exactly once, so the case cannot rot that way again.
   fresh
   local why
-  if why=$(change_flux_line '    provider: cosign' '    provider: notation'); then
+  if why=$(change_flux_line '  verify: {provider: cosign,secretRef: {name: release-signing-key}}' '  verify: {provider: notation,secretRef: {name: release-signing-key}}'); then
     expect fail ':/var/lib/catalyst/flux-bootstrap.yaml' "a changed line of the Flux bootstrap document fails its file hash"
   else
     echo "FAIL  a changed line of the Flux bootstrap document fails its file hash: $why"

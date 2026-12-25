@@ -192,7 +192,7 @@ func (stubCLD111) Wipe(_ context.Context, spec providers.WipeSpec, _ func(string
 	stubCLD111Mu.Lock()
 	defer stubCLD111Mu.Unlock()
 	stubCLD111Spec = &spec
-	return &providers.WipeResult{}, nil
+	return &providers.WipeResult{TofuDestroyed: true}, nil
 }
 func (stubCLD111) ListServers(context.Context, string, string, providers.ProviderCreds) ([]providers.ServerInfo, error) {
 	return nil, nil

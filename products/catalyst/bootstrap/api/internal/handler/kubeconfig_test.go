@@ -6,10 +6,10 @@
 //     - 403 when bearer hash mismatches the persisted hash
 //     - 403 when the deployment has no bearer hash on record
 //     - 403 when KubeconfigPath is already set (single-use replay
-//       defence)
+//     defence)
 //     - 422 when the body is empty or oversize
 //     - 204 on first successful PUT, file written 0600, Result.
-//       KubeconfigPath set, JSON record persisted
+//     KubeconfigPath set, JSON record persisted
 //  2. GET /api/v1/deployments/{id}/kubeconfig reads from the path
 //     pointer (file content streamed verbatim, 200 application/yaml).
 //  3. The bearer-token hash mint is constant-time-compare correct
@@ -56,7 +56,7 @@ kind: Config
 clusters:
 - cluster:
     server: https://203.0.113.10:6443
-    certificate-authority-data: TEST-CA-MARKER
+    certificate-authority-data: TESTxCAxMARKERxx
   name: default
 contexts:
 - context:
@@ -430,7 +430,7 @@ func TestPutKubeconfig_OnDiskJSONNeverContainsPlaintext(t *testing.T) {
 	raw := string(rawBytes)
 
 	for _, leak := range []string{
-		"TEST-CA-MARKER",
+		"TESTxCAxMARKERxx",
 		"TEST-USER-TOKEN-MARKER",
 		"certificate-authority-data",
 		"BEGIN CERTIFICATE",
@@ -521,7 +521,7 @@ func TestGetKubeconfig_ReadsFromPathPointer(t *testing.T) {
 	if !strings.Contains(got, "current-context: test") {
 		t.Errorf("rewritten kubeconfig missing `current-context: test`:\n%s", got)
 	}
-	if !strings.Contains(got, "TEST-CA-MARKER") {
+	if !strings.Contains(got, "TESTxCAxMARKERxx") {
 		t.Errorf("rewriter dropped certificate-authority-data sentinel:\n%s", got)
 	}
 	if !strings.Contains(got, "TEST-USER-TOKEN-MARKER") {
@@ -533,7 +533,7 @@ func TestGetKubeconfig_ReadsFromPathPointer(t *testing.T) {
 }
 
 func TestGetKubeconfig_PathPointerSetButFileMissingReturns409(t *testing.T) {
-	deploymentsDir := storeDirForBackgroundWriters(t)  // #6749: restoreFromStore's resume goroutine writes here after the body returns
+	deploymentsDir := storeDirForBackgroundWriters(t) // #6749: restoreFromStore's resume goroutine writes here after the body returns
 	kubeconfigsDir := t.TempDir()
 	st, _ := store.New(deploymentsDir)
 	h := NewWithStoreAndKubeconfigsDir(silentLogger(), &fakePDM{}, st, kubeconfigsDir)
@@ -725,10 +725,10 @@ func newTestHandlerNoRestore(t *testing.T, st *store.Store, kubeconfigsDir strin
 		_ = os.MkdirAll(kubeconfigsDir, 0o700)
 	}
 	return &Handler{
-		log:              silentLogger(),
-		pdm:              &fakePDM{},
-		store:            st,
-		kubeconfigsDir:   kubeconfigsDir,
+		log:            silentLogger(),
+		pdm:            &fakePDM{},
+		store:          st,
+		kubeconfigsDir: kubeconfigsDir,
 	}
 }
 
@@ -991,7 +991,7 @@ func TestRewriteKubeconfigContext_K3sDefault(t *testing.T) {
 	if !strings.Contains(got, "current-context: otech94") {
 		t.Errorf("rewriter missing `current-context: otech94`:\n%s", got)
 	}
-	if !strings.Contains(got, "TEST-CA-MARKER") {
+	if !strings.Contains(got, "TESTxCAxMARKERxx") {
 		t.Errorf("rewriter dropped certificate-authority-data sentinel:\n%s", got)
 	}
 	if !strings.Contains(got, "TEST-USER-TOKEN-MARKER") {
@@ -1165,6 +1165,7 @@ func TestGetKubeconfig_PerRegion_SlotSuffixGlobFallback(t *testing.T) {
 		done:      make(chan struct{}),
 		Request: provisioner.Request{
 			SovereignFQDN: "test." + id + ".example",
+			Regions:       []provisioner.RegionSpec{{CloudRegion: "fsn1"}, {CloudRegion: "hel1"}},
 		},
 		Result: &provisioner.Result{
 			SovereignFQDN: "test." + id + ".example",
@@ -1210,16 +1211,14 @@ func TestGetKubeconfig_PerRegion_SlotSuffixGlobFallback(t *testing.T) {
 			}
 			// Sanity: the served payload retains the CA + token
 			// markers from the fixture (rewriter preserves them).
-			if !strings.Contains(w.Body.String(), "TEST-CA-MARKER") {
-				t.Errorf("served body missing TEST-CA-MARKER:\n%s", w.Body.String())
+			if !strings.Contains(w.Body.String(), "TESTxCAxMARKERxx") {
+				t.Errorf("served body missing TESTxCAxMARKERxx:\n%s", w.Body.String())
 			}
 		})
 	}
 
-	// Path C — missing region returns 409 (preserves the
-	// kubeconfig-file-missing contract for the operator's "wrong region
-	// name" path).
-	t.Run("unknown-region-still-409", func(t *testing.T) {
+	// Path C — a region the record does not have is 404 unknown-region.
+	t.Run("unknown-region-404", func(t *testing.T) {
 		w := httptest.NewRecorder()
 		r := adminRequest(http.MethodGet,
 			"/api/v1/deployments/"+id+"/kubeconfig?region=does-not-exist", nil)
@@ -1227,11 +1226,11 @@ func TestGetKubeconfig_PerRegion_SlotSuffixGlobFallback(t *testing.T) {
 		rctx.URLParams.Add("id", id)
 		r = r.WithContext(context.WithValue(r.Context(), chi.RouteCtxKey, rctx))
 		h.GetKubeconfig(w, r)
-		if w.Code != http.StatusConflict {
-			t.Fatalf("status = %d, want 409; body=%s", w.Code, w.Body.String())
+		if w.Code != http.StatusNotFound {
+			t.Fatalf("status = %d, want 404; body=%s", w.Code, w.Body.String())
 		}
-		if !strings.Contains(w.Body.String(), "kubeconfig-file-missing") {
-			t.Errorf("body should mention kubeconfig-file-missing; got %s", w.Body.String())
+		if !strings.Contains(w.Body.String(), "unknown-region") {
+			t.Errorf("body should mention unknown-region; got %s", w.Body.String())
 		}
 	})
 }
@@ -1241,8 +1240,8 @@ func TestGetKubeconfig_PerRegion_SlotSuffixGlobFallback(t *testing.T) {
 //
 // Before the fix the resolver only looked at:
 //
-//	1. <id>-<region>.yaml exact match
-//	2. <id>-<region>-*.yaml glob (cloud-init slot-suffix shape)
+//  1. <id>-<region>.yaml exact match
+//  2. <id>-<region>-*.yaml glob (cloud-init slot-suffix shape)
 //
 // Both miss the primary file, which PutKubeconfig writes at the bare
 // `<id>.yaml` path (kubeconfig.go:583-587). When the operator queried
@@ -1306,12 +1305,12 @@ func TestGetKubeconfig_PerRegion_PrimaryRegionResolvesViaBarePath(t *testing.T) 
 	if w.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200; body=%s", w.Code, w.Body.String())
 	}
-	if !strings.Contains(w.Body.String(), "TEST-CA-MARKER") {
-		t.Errorf("served body missing TEST-CA-MARKER:\n%s", w.Body.String())
+	if !strings.Contains(w.Body.String(), "TESTxCAxMARKERxx") {
+		t.Errorf("served body missing TESTxCAxMARKERxx:\n%s", w.Body.String())
 	}
 
-	// Regression guard: a region that does NOT match the primary AND
-	// has no exact/glob match still 409s. The new fallback only fires
+	// Regression guard: a region that is not one of the record's own
+	// is 404 unknown-region. The new fallback only fires
 	// when `region == dep.Request.Region`; an unknown region must NOT
 	// silently resolve to the primary's bare path (that would be a
 	// classic "wrong region returns primary by accident" bug).
@@ -1322,8 +1321,8 @@ func TestGetKubeconfig_PerRegion_PrimaryRegionResolvesViaBarePath(t *testing.T) 
 	rctx2.URLParams.Add("id", id)
 	r2 = r2.WithContext(context.WithValue(r2.Context(), chi.RouteCtxKey, rctx2))
 	h.GetKubeconfig(w2, r2)
-	if w2.Code != http.StatusConflict {
-		t.Fatalf("unknown-region status = %d, want 409; body=%s", w2.Code, w2.Body.String())
+	if w2.Code != http.StatusNotFound {
+		t.Fatalf("unknown-region status = %d, want 404; body=%s", w2.Code, w2.Body.String())
 	}
 }
 
@@ -1359,7 +1358,7 @@ func TestGetKubeconfig_RecordWithoutPathServesBarePrimaryFile(t *testing.T) {
 	held, gone := "sov341-held", "sov341-gone"
 	h.deployments.Store(held, handedOver(held))
 	h.deployments.Store(gone, handedOver(gone))
-	followerYAML := strings.Replace(validKubeconfigYAML, "TEST-CA-MARKER", "FOLLOWER-CA-MARKER", 1)
+	followerYAML := strings.Replace(validKubeconfigYAML, "TESTxCAxMARKERxx", "FOLLOWERxCAxMARKERxx", 1)
 	for name, body := range map[string]string{held + ".yaml": validKubeconfigYAML, held + "-" + follower + ".yaml": followerYAML} {
 		if err := os.WriteFile(filepath.Join(kubeconfigsDir, name), []byte(body), 0o600); err != nil {
 			t.Fatalf("write %s: %v", name, err)
@@ -1371,10 +1370,10 @@ func TestGetKubeconfig_RecordWithoutPathServesBarePrimaryFile(t *testing.T) {
 		wantCode        int
 		wantBody        string
 	}{
-		{"primary file, no region", held, "", http.StatusOK, "TEST-CA-MARKER"},
-		{"primary file, primary cloud region", held, "?region=" + primary, http.StatusOK, "TEST-CA-MARKER"},
-		{"follower file as before", held, "?region=" + follower, http.StatusOK, "FOLLOWER-CA-MARKER"},
-		{"unknown region as before", held, "?region=does-not-exist", http.StatusConflict, "kubeconfig-file-missing"},
+		{"primary file, no region", held, "", http.StatusOK, "TESTxCAxMARKERxx"},
+		{"primary file, primary cloud region", held, "?region=" + primary, http.StatusOK, "TESTxCAxMARKERxx"},
+		{"follower file as before", held, "?region=" + follower, http.StatusOK, "FOLLOWERxCAxMARKERxx"},
+		{"unknown region", held, "?region=does-not-exist", http.StatusNotFound, "unknown-region"},
 		{"no file, no region as before", gone, "", http.StatusConflict, "not-implemented"},
 		{"no file, primary cloud region as before", gone, "?region=" + primary, http.StatusConflict, "kubeconfig-file-missing"},
 	}

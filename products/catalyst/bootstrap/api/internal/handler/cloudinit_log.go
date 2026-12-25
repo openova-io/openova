@@ -63,6 +63,8 @@ import (
 	"strings"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 )
 
 // maxCloudInitLogBytes — upper bound on a cloud-init log PUT. A real
@@ -137,7 +139,7 @@ func (h *Handler) PutCloudInitLog(w http.ResponseWriter, r *http.Request) {
 	}
 
 	dep.mu.Lock()
-	persistedHash := dep.kubeconfigBearerHash
+	persistedHash := kubeconfigroute.BearerHash(dep.kubeconfigBearerHash, &dep.Request, dep.Result, dep.ID, "", h.kubeconfigsDir, secondaryKubeconfigsDir())
 	dep.mu.Unlock()
 	if !admitBearer(h, w, r, id, persistedHash, "the upload") {
 		return

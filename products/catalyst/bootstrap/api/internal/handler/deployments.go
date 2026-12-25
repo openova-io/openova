@@ -41,9 +41,11 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgnames"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -416,6 +418,13 @@ func (d *Deployment) toRecord() store.Record {
 	}
 }
 
+// bearerHashOf is the hash of a stored record's post-back bearer, or nothing
+// when the bearer has ended with the hand-over of the deployment: also for a
+// record written before that rule existed.
+func bearerHashOf(rec store.Record) string {
+	return kubeconfigroute.StoredBearerHash(rec.KubeconfigBearerHash, len(rec.Request.Regions), rec.Result)
+}
+
 // fromRecord rehydrates a Deployment from an on-disk record. Used by
 // Handler.restoreFromStore at startup.
 //
@@ -454,7 +463,7 @@ func fromRecord(rec store.Record) *Deployment {
 		pdmReservationToken:  rec.PDMReservationToken,
 		pdmPoolDomain:        rec.PDMPoolDomain,
 		pdmSubdomain:         rec.PDMSubdomain,
-		kubeconfigBearerHash: rec.KubeconfigBearerHash,
+		kubeconfigBearerHash: bearerHashOf(rec),
 		AdoptedAt:            rec.AdoptedAt,
 		OwnerEmail:           rec.OwnerEmail,
 		custody:              rec.Custody,
@@ -579,7 +588,10 @@ func RecordRetryCall(h *Handler, dep *Deployment, id, route, target string, r *h
 // deliverRetryCalls sends dep's retry calls to its Sovereign until it confirms them all (retrycall.Log.Deliver).
 func deliverRetryCalls(h *Handler, dep *Deployment) {
 	dep.retries.Deliver(h.store, dep.ID, func(url string, body []byte) (bool, bool) {
-		out := postHandoverExportWithRetry(retrycall.Client(), url, body, retrycall.Attempts(h.log, dep.ID))
+		dep.mu.Lock()
+		client := parentcall.Client(retrycall.Client(), h.handoverSigner, dep.Request.SovereignFQDN, parentcall.DeploymentsImport)
+		dep.mu.Unlock()
+		out := postHandoverExportWithRetry(client, url, body, retrycall.Attempts(h.log, dep.ID))
 		return out == handoverExportSucceeded, out == handoverExportGaveUpBudget
 	}, func() { h.persistDeployment(dep) })
 }

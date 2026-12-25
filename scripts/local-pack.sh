@@ -869,14 +869,29 @@ mesh_layer_inputs() {
 # yaml_docs <file>: one line "<kind> <name>" for each YAML document of <file> that has a
 # metadata.name, at whatever indentation the document starts (the boot template indents its
 # documents); <kind> is ? when the document has no kind or its kind is not a plain word (a template
-# expression). Quotes and trailing comments of a value are dropped; Helm template comments
-# ({{/* */}}), lines that start with a template action ({{ or %{) and YAML comments are skipped.
-# Exit 2 when the file cannot be read.
+# expression). metadata is read as a block and as a flow mapping on its line (metadata: {name: x},
+# the form of the boot template); of a flow mapping only its own name counts, never the name of a
+# mapping inside it, and one that does not close on its line gives the kind ?. Quotes and trailing
+# comments of a value are dropped; Helm template comments ({{/* */}}), lines that start with a
+# template action ({{ or %{) and YAML comments are skipped. Exit 2 when the file cannot be read.
 yaml_docs() {
   [ -r "$1" ] || return 2
   awk -v q="'" '
       function val(v) { v = $0; sub(/^[^:]*:[ \t]*/, "", v); sub(/[ \t]+#.*$/, "", v); gsub(/"/, "", v); gsub(q, "", v); sub(/[ \t]+$/, "", v); return v }
-      function flush() { if (n != "") print (k ~ /^[A-Za-z0-9]+$/ ? k : "?") " " n; b = -1; k = n = ""; m = 0 }
+      function flush() { if (n != "") print (!u && k ~ /^[A-Za-z0-9]+$/ ? k : "?") " " n; b = -1; k = n = ""; m = u = 0 }
+      function entry(e) { if (sub(/^[ \t]*name[ \t]*:[ \t]+/, "", e)) { sub(/[ \t]+$/, "", e); n = e } }
+      function flow(s,  j, ch, d, e, o) {
+        for (j = index(s, "{"); j <= length(s); j++) {
+          ch = substr(s, j, 1)
+          if (o != "") { if (ch == o) o = ""; else e = e ch; continue }
+          if (ch == "\"" || ch == q) { o = ch; continue }
+          if (ch ~ /[{[]/ && ++d == 1) continue
+          if (ch ~ /[]}]/ && --d == 0) { entry(e); return }
+          if (ch == "," && d == 1) { entry(e); e = ""; continue }
+          e = e ch
+        }
+        entry(e); u = 1
+      }
       BEGIN { b = -1 }
       c { if ($0 ~ /[*]\/[ \t]*-?[}][}]/) c = 0; next }
       /^[ \t]*[{][{]-?[ \t]*\/[*]/ { if ($0 !~ /[*]\/[ \t]*-?[}][}]/) c = 1; next }
@@ -889,6 +904,7 @@ yaml_docs() {
       m && i <= b { m = 0 }
       m { if (mi < 0) mi = i; if (i == mi && /^ *name:/) n = val(); next }
       i == b && /^ *kind:/ { k = val() }
+      i == b && /^ *metadata:[ \t]*[{]/ { flow($0); next }
       i == b && /^ *metadata:/ { m = 1; mi = -1 }
       END { flush() }' "$1"
 }
@@ -2902,6 +2918,27 @@ assert sorted(d) == ["sov-region-a", "sov-region-a-ca.crt", "sov-region-a.crt", 
   cp "$t/out" "$t/mli"; expect 0 "mesh_layer_inputs: ... saying nothing renders boot-vars" grep -q 'nothing renders the ConfigMap boot-vars' "$t/mli"
   sed 's/kind: ConfigMap/kind: Secret/' "$t/boot.tftpl" > "$mt/infra/providers/_shared/cloudinit-control-plane.tftpl"
   expect 2 "mesh_layer_inputs: a boot template that writes boot-vars as a Secret only: an error, not a pass" mesh_layer_inputs "$mt"
+  # The boot template may write metadata as a flow mapping; it is found in that form too, and a flow
+  # form that does not write the ConfigMap boot-vars still fails. boot_flow <metadata> [<kind>]
+  # writes the fixture's document with that metadata.
+  boot_flow() {
+    sed -e "s/kind: ConfigMap/kind: ${2:-ConfigMap}/" -e "s/metadata:\$/metadata: $1/" -e '/^        name: boot-vars$/d' \
+      "$t/boot.tftpl" > "$mt/infra/providers/_shared/cloudinit-control-plane.tftpl"
+  }
+  boot_flow '{name: boot-vars,namespace: n}'
+  expect 0 "mesh_layer_inputs: a boot template that writes boot-vars with flow metadata" mesh_layer_inputs "$mt"
+  cp "$t/out" "$t/mli"; expect 0 "mesh_layer_inputs: ... and says the boot template writes it" grep -q -x -F 'boot-vars boot infra/providers/_shared/cloudinit-control-plane.tftpl' "$t/mli"
+  boot_flow '{ labels: {name: x, l: [a, b]}, "name": "boot-vars" }  # quoted'
+  expect 0 "mesh_layer_inputs: flow metadata with labels before a quoted name is read" mesh_layer_inputs "$mt"
+  boot_flow '{name: other-vars,namespace: n}'
+  expect 2 "mesh_layer_inputs: flow metadata of another name only: an error, not a pass" mesh_layer_inputs "$mt"
+  cp "$t/out" "$t/mli"; expect 0 "mesh_layer_inputs: ... saying nothing renders boot-vars (flow form)" grep -q 'nothing renders the ConfigMap boot-vars' "$t/mli"
+  boot_flow '{name: other-vars,labels: {name: boot-vars}}'
+  expect 2 "mesh_layer_inputs: flow metadata that names boot-vars in a label only: an error, not a pass" mesh_layer_inputs "$mt"
+  boot_flow '{name: boot-vars,namespace: n}' Secret
+  expect 2 "mesh_layer_inputs: flow metadata of a Secret boot-vars only: an error, not a pass" mesh_layer_inputs "$mt"
+  boot_flow '{name: boot-vars,'
+  expect 2 "mesh_layer_inputs: flow metadata that does not close on its line is not read as a ConfigMap: an error, not a pass" mesh_layer_inputs "$mt"
   cp "$t/boot.tftpl" "$mt/infra/providers/_shared/cloudinit-control-plane.tftpl"
   printf 'locals {}\n' > "$mt/infra/providers/local/main.tf"
   expect 2 "mesh_layer_inputs: a boot template the module of the pack does not boot: an error, not a pass" mesh_layer_inputs "$mt"
