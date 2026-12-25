@@ -167,8 +167,7 @@ func TestRefusesACandidate(t *testing.T) {
 		"without a version":      {staged: version, id: candID, want: "--version is empty"},
 		"without its kit":        {staged: version, version: version, id: candID, kit: func(string) string { return "" }, want: "--candidate-kit is empty"},
 		"with no address":        {staged: version, version: version, id: candID, kit: func(h string) string { return "https://" + h + "/" }, want: "--candidate-kit is"},
-		"on another registry":    {staged: version, version: version, id: candID, kit: func(string) string { return kitAt("registry.example.org") }, want: "not on the origin"},
-		"over another transport": {staged: version, version: version, id: candID, kit: func(h string) string { return "http" + strings.TrimPrefix(kitAt(h), "https") }, want: "not on the origin"},
+		"at no registry address": {staged: version, version: version, id: candID, kit: func(h string) string { return "oci" + strings.TrimPrefix(kitAt(h), "https") }, want: "--candidate-kit is"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			x := newFixture(t)
