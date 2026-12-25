@@ -193,10 +193,10 @@ test("a document that is stored later is found without a restart, a sign-in and 
   const said = logs.length;
   await r.fire();
   await r.fire();
-  assert.deepEqual([logs.length, r.credential.state().state, r.timers.length], [said, "absent", 1]);
+  assert.deepEqual([logs.length, r.credential.state().state, r.credential.stored, r.timers.length], [said, "absent", false, 1]);
   r.place.text = "half a docum";
   await r.fire();
-  assert.deepEqual([logs.length, r.credential.state().state, r.timers.length], [said + 1, "absent", 1]);
+  assert.deepEqual([logs.length, r.credential.state().state, r.credential.stored, r.timers.length], [said + 1, "absent", true, 1]);
   r.place.text = doc(r.clock.t + HOUR);
   const at = r.clock.t + LOOK_MS;
   await r.fire();

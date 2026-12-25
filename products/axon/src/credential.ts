@@ -104,7 +104,9 @@ class Failed extends Error {}
 
 export class Credential {
   private oauth: OAuth | undefined;
-  /** The text last read, while it is no document. */
+  /** Something stands in the document's place, whether it can be used or not. */
+  stored = false;
+  /** What stood there when it was last read, while it is no document. */
   private seen: string | undefined;
   /** Set when the document holds a key: nothing is refreshed or written back, and it has no known end. */
   private apiKey: { key: string; place: KeyPlace } | undefined;
@@ -131,21 +133,27 @@ export class Credential {
 
   /** Reads the document. No file, an empty file or a malformed document: state absent. */
   load(): void {
-    let text: string | undefined;
-    try {
-      text = this.o.readFile(this.o.file);
-    } catch (err) {
-      return this.o.log(`${this.o.file} cannot be read (${(err as NodeJS.ErrnoException).code}): this login gets no run`);
-    }
-    this.seen = text;
-    const found = text === undefined ? undefined : keyOf(text);
+    const { text, wrong } = this.read();
+    this.seen = wrong ?? text;
+    this.stored = wrong !== undefined || text.trim() !== "";
+    if (wrong) return this.o.log(`${this.o.file} ${wrong}: this login gets no run`);
+    const found = keyOf(text);
     if (found && "wrong" in found) return this.o.log(`the ${KEY_MEMBER} at ${this.o.file} cannot be used (${found.wrong}): this login gets no run`);
     this.apiKey = found;
     if (found) return this.o.log(`a key loaded, for ${found.place.platform === "aws" ? `the provider's platform on AWS in ${found.place.region}` : "the provider's API"}`);
-    this.oauth = text === undefined ? undefined : oauthOf(text);
+    this.oauth = oauthOf(text);
     if (!this.oauth) return this.o.log(`no credential document at ${this.o.file}: this login gets no run`);
     this.nextRefreshAt = this.oauth.expiresAt - this.o.refreshMarginMs;
     this.o.log(`credential loaded, valid until ${iso(this.oauth.expiresAt)}`);
+  }
+
+  /** The document's text, empty when there is no file, or why it cannot be read. */
+  private read(): { text: string; wrong?: string } {
+    try {
+      return { text: this.o.readFile(this.o.file) ?? "" };
+    } catch (err) {
+      return { text: "", wrong: `cannot be read (${(err as NodeJS.ErrnoException).code})` };
+    }
   }
 
   /** Where the key is used, when the credential is a key. */
@@ -177,17 +185,12 @@ export class Credential {
     this.arm();
   }
 
-  /** Reads the document again once its place holds another text, so that storing a login needs no restart. */
+  /** Loads the document once something else stands in its place, so that storing a login needs no restart. */
   private look(): void {
     this.disarm();
     this.timer = this.o.timers.set(() => {
-      let text = this.seen;
-      try {
-        text = this.o.readFile(this.o.file);
-      } catch {
-        // load() has said so
-      }
-      if (text !== this.seen) this.load();
+      const { text, wrong } = this.read();
+      if ((wrong ?? text) !== this.seen) this.load();
       void this.start();
     }, LOOK_MS);
   }

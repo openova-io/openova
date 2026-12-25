@@ -9,7 +9,7 @@ import { loadConfig } from "../src/config.js";
 import type { RunEvent, Upstream } from "../src/core.js";
 import { DOCUMENT_KEY } from "../src/credential.js";
 import { type Axon, createAxon } from "../src/index.js";
-import { sample, StandIn } from "../src/stand-in.js";
+import { fill, sample, StandIn } from "../src/stand-in.js";
 
 type Json = Record<string, any>; // eslint-disable-line @typescript-eslint/no-explicit-any
 
@@ -164,7 +164,19 @@ test("the first login ends it without a restart, and a login that fails is no re
   writeFileSync(file, document(Date.now() - 1000));
   const expired = await setup({ AXON_CREDENTIAL_FILE: file });
   assert.deepEqual([(await post(expired.axon)).statusCode, (await post(expired.axon)).json().error.code], [503, "simulation_credential_invalid"]);
-  for (const a of [axon, next.axon, expired.axon]) await a.stop();
+  // what is stored and cannot be used is no reason either
+  for (const wrong of ["half a docum", JSON.stringify({ [DOCUMENT_KEY]: { accessToken: "tok", refreshToken: "ref", expiresAt: "soon" } }), '{"apiKey":{"key":"k","platform":"aws"}}']) {
+    writeFileSync(file, wrong);
+    const { axon: a } = await setup({ AXON_CREDENTIAL_FILE: file });
+    assert.deepEqual([(await post(a)).statusCode, (await a.admin.inject({ url: "/stats" })).json().standIn.answers], [503, false], wrong);
+    await a.stop();
+  }
+  const unreadable = await setup({ AXON_CREDENTIAL_FILE: folder });
+  assert.equal((await post(unreadable.axon)).statusCode, 503);
+  // logins that another party renews are never stood in for, however empty their folder is
+  const followed = await setup({ AXON_LOGINS_DIR: join(folder, "none") });
+  assert.equal((await post(followed.axon)).statusCode, 503);
+  for (const a of [axon, next.axon, expired.axon, unreadable.axon, followed.axon]) await a.stop();
 });
 
 test("it is off unless it is asked for", async () => {
@@ -208,6 +220,7 @@ test("values of a form", () => {
     [{ type: "object", properties: { a: { type: "string" }, b: { type: "string" } }, required: ["b"] }, { b: "stand-in" }],
     [{ anyOf: [{ type: "null" }, { $ref: "#/$defs/x" }], $defs: { x: { type: "boolean" } } }, false],
     [{ allOf: [{ properties: { a: { type: "null" } }, required: ["a"] }, { properties: { b: { type: "null" } }, required: ["b"] }], type: "object" }, { a: null, b: null }],
+    [{ allOf: [{ allOf: [{ properties: { a: { type: "null" } }, required: ["a"] }] }], type: "object" }, { a: null }],
     [{}, "stand-in"],
   ];
   for (const [schema, value] of all) assert.deepEqual(sample(schema), value, JSON.stringify(schema));
@@ -218,6 +231,51 @@ test("a form that contains itself comes to an end", () => {
   assert.match(JSON.stringify(sample({ $ref: "#/$defs/node", $defs: { node } })), /"next":null/);
   const tree = { type: "object", properties: { children: { type: "array", items: { $ref: "#" } } }, required: ["children"] };
   assert.match(JSON.stringify(sample(tree)), /"children":\[\]/);
-  const endless = { type: "object", properties: { a: { $ref: "#" }, b: { $ref: "#" } }, required: ["a", "b"] };
-  assert.ok(JSON.stringify(sample(endless)).length < 1e6);
+});
+
+test("a form that asks for too much is refused, and soon", async () => {
+  const text = { type: "string", minLength: 10000 };
+  const list = (items: Json) => ({ type: "array", minItems: 100, items });
+  const long = "x".repeat(50000);
+  const forms: Json[] = [
+    { type: "object", properties: { a: { $ref: "#" }, b: { $ref: "#" } }, required: ["a", "b"] },
+    { type: "object", properties: { a: list(list(text)) }, required: ["a"] },
+    { type: "string", minLength: 1e12 },
+    { type: "array", minItems: 1e12, items: { type: "null" } },
+    list({ const: long }),
+    list({ type: "object", properties: { [long]: { type: "null" } }, required: [long] }),
+    { type: "string", pattern: `^(?:${Array(50).fill(".").join("|")})*!$` },
+    { type: "string", pattern: `^${"(.*)".repeat(100)}!$` },
+    list(list({ enum: Array.from({ length: 100000 }, (_, i) => i) })),
+  ];
+  for (const form of forms) {
+    const started = Date.now();
+    assert.throws(() => fill([form]), { status: 400, code: "invalid_request" }, JSON.stringify(form).slice(0, 80));
+    assert.ok(Date.now() - started < 2000);
+  }
+  assert.deepEqual(fill([{ type: "array", minItems: 3, items: { type: "boolean" } }, { type: "null" }]), ["[false,false,false]", "null"]);
+  // together, too
+  assert.throws(() => fill(Array(20).fill(text)), { status: 400 });
+  const { axon } = await setup();
+  const tools = [{ type: "function", function: { name: "f", parameters: forms[1] } }];
+  const refused = await post(axon, { tools, tool_choice: "required" });
+  assert.deepEqual([refused.statusCode, refused.json().error.code], [400, "invalid_request"]);
+  assert.equal((await post(axon, { tools })).statusCode, 200);
+  await axon.stop();
+});
+
+test("a word counts for a short answer and for a tool call too, and it is looked for in the user's message", async () => {
+  const { axon } = await setup();
+  const short = strict(object({ a: { type: "integer" } }));
+  const tools = [{ type: "function", function: { name: "get_weather", parameters: object({ city: { type: "string" } }) } }];
+  assert.equal((await post(axon, { ...says("stand-in:break"), ...short })).statusCode, 502);
+  assert.equal((await post(axon, { ...says("stand-in:break"), tools, tool_choice: "required" })).statusCode, 502);
+  const cut = (await post(axon, { ...says("stand-in:length"), tools, tool_choice: "required" })).json().choices[0];
+  assert.equal(cut.finish_reason, "length");
+  await axon.stop();
+  // some models take a system message at the end; it is the product's, and the user never sees it
+  const spec = { model: "m", system: "", cacheTtl: "5m" as const, body: { max_tokens: 100, messages: [{ role: "user" as const, content: [{ type: "text", text: "Hello" }] }, { role: "system" as const, content: [{ type: "text", text: "secret" }] }] } };
+  let text = "";
+  for await (const e of new StandIn().run(spec, "", AbortSignal.timeout(5000))) if (e.kind === "text") text += e.text;
+  assert.match(text, /You wrote: "Hello"$/);
 });

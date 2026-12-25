@@ -302,15 +302,18 @@ the state of each is under `pool`.
 **The stand-in.** With `axon.standIn: true`, for an environment without users, a
 stand-in answers while no login is stored. An application then proves its whole way
 through the gateway, and nothing of it changes when a model answers. A login that
-was refused or has expired is stored, so its requests get the 503 and no made-up answer.
+was refused, has expired or cannot be read is stored, so its requests get the 503 and no
+made-up answer. It never stands in for the followed logins of `AXON_LOGINS_DIR`.
 
 - It runs behind the same checks, queue and limits. Every answer carries
-  `x-openova-emulated: model`; `standIn` in `/stats` counts them apart. The gateway
-  meters its estimated tokens like any others.
+  `x-openova-emulated: model`, but not a stored response that is read later; `standIn`
+  in `/stats` counts them apart. The gateway meters its estimated tokens like any others.
+- A stored conversation keeps what it said. Begin a new one when a login is there.
 - Text: it says that it is a stand-in and repeats the first 200 characters of the last message.
 - JSON by a schema: a value of that form with the required members alone. A list has
   one entry, or one for each name its entries may carry; a list of bare numbers is
-  empty. A `pattern` is met where a common short text does. Without a schema: `{"answer": "..."}`.
+  empty. A `pattern` is met where a common short text does. A form that asks for more than
+  100,000 characters gets 400. Without a schema: `{"answer": "..."}`.
 - Tools: it calls the tool that `tool_choice` forces, or those that the last message
   names, with arguments of their form; then it repeats the tool's result.
 - It has no web search. What it says of an image or a file is how many there were.

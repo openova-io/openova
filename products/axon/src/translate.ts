@@ -36,6 +36,7 @@ export const JSON_INSTRUCTION = "You must respond with valid JSON only: one JSON
 /** After the instruction, before the schema in one line. */
 export const SCHEMA_FOLLOWS = " It must match this JSON Schema:\n";
 export const CALL_ONE = "You must call one of the tools now.";
+export const callThis = (name: string) => `You must call the tool ${name} now.`;
 const CONTINUE = "Continue your last message.";
 const CONTINUE_EXACTLY =
   "Continue your last message exactly where its text stopped. Do not repeat any of it, and add no introduction or comment.";
@@ -926,7 +927,7 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
   let order: string | undefined;
   let providerChoice: Json = { ...choice };
   if (forced && !traits.forced) {
-    order = choice.type === "tool" ? `You must call the tool ${choice.name} now.` : CALL_ONE;
+    order = choice.type === "tool" ? callThis(String(choice.name)) : CALL_ONE;
     providerChoice = { type: "auto" };
     emulated.add("tool_choice");
     forced = false;

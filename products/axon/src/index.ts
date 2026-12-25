@@ -69,8 +69,8 @@ export async function createAxon(config: Config, parts: Parts = {}): Promise<Axo
   // The same engine and the same limits, so a product meets what it will meet later.
   const standIn = new StandIn();
   const understudy = new AxonEngine({ upstream: standIn, logins: NO_LOGINS, ...limits });
-  /** Only while no login is stored: when one fails, a made-up answer would hide it. */
-  const standsIn = () => config.standIn && pool.empty();
+  /** Only while nothing is stored: when a login fails or cannot be read, a made-up answer would hide it. Never for followed logins. */
+  const standsIn = () => config.standIn && owned.length > 0 && !owned.some((o) => o.credential.stored);
   const engine: Engine = {
     async generate(g, sink, signal) {
       if (standsIn()) {
