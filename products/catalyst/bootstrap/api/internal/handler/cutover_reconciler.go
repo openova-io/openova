@@ -36,15 +36,14 @@ import (
 // the registry pre-handover. The net effect of a redundant pass is a cheap
 // status read + an "already running"/"already complete" no-op.
 
-const (
-	defaultCutoverReconcileInterval = 2 * time.Minute
-	// Warmup so a freshly-(re)started Pod gives the handover-seal path in
-	// ReceiveTofuArchive (which also fires the engine) a moment to run first
-	// — avoiding a redundant double-fire on the very first tick. The
-	// "already running" guard makes a double-fire harmless either way; this
-	// just keeps the logs clean.
-	cutoverReconcileWarmup = 90 * time.Second
-)
+const defaultCutoverReconcileInterval = 2 * time.Minute
+
+// Warmup so a freshly-(re)started Pod gives the handover-seal path in
+// ReceiveTofuArchive (which also fires the engine) a moment to run first
+// — avoiding a redundant double-fire on the very first tick. The
+// "already running" guard makes a double-fire harmless either way; this
+// just keeps the logs clean. A variable only so that a test need not wait.
+var cutoverReconcileWarmup = 90 * time.Second
 
 // StartCutoverReconciler launches the level-triggered cutover reconciler in
 // a background goroutine. Returns immediately; ctx cancellation stops the
