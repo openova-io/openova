@@ -49,7 +49,7 @@ helm template vcluster-helmrepo . --namespace flux-system --set vclusterHelmRepo
 python3 "$CHECK" --chart bp-vcluster-helmrepo --release vcluster-helmrepo < "$TMP/oci.yaml"
 grep -q -E '^  type: "oci"$' "$TMP/oci.yaml" || fail "the HelmRepository is not of type oci"
 grep -q -E '^  url: "oci://registry.example.org/charts"$' "$TMP/oci.yaml" || fail "the HelmRepository does not follow vclusterHelmRepo.url"
-grep -A1 -E '^  secretRef:$' "$TMP/oci.yaml" | grep -q -E '^    name: "pull-me"$' || fail "the HelmRepository names no pull Secret"
+grep -q -E '^    name: "pull-me"$' <<<"$(grep -A1 -E '^  secretRef:$' "$TMP/oci.yaml")" || fail "the HelmRepository names no pull Secret"
 grep -q -F 'want="oci://registry.example.org/charts"' "$TMP/oci.yaml" || fail "the test does not compare the address"
 if grep -q -F 'conditions[?(@.type=="Ready")]' "$TMP/oci.yaml"; then fail "the test waits for a condition an OCI source never gets"; fi
 if grep -q -E '^  secretRef:$' "$TMP/default-repo.yaml"; then fail "the HelmRepository names a pull Secret nobody set"; fi

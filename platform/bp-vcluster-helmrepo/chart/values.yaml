@@ -22,9 +22,11 @@ vclusterHelmRepo:
   # The registry that holds bp-vcluster, and its protocol: "oci", or
   # "default" for an index.yaml chart server. Bootstrap-kit slot 60 writes
   # the address and the pull Secret from the registry variables, as for every
-  # other chart source, so the sovereignty cutover moves this source too.
+  # other chart source, so the sovereignty cutover moves this source too. The
+  # default is a reserved name that never resolves: a registry is an input of
+  # the Sovereign, and a forgotten one shows at the first fetch.
   type: "oci"
-  url: "oci://ghcr.io/openova-io"
+  url: "oci://registry.invalid/charts"
 
   # The Secret of that registry in this source's namespace; no name = none.
   secretRef:

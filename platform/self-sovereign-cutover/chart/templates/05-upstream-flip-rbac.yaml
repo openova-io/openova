@@ -7,14 +7,11 @@ are what the step does in this region, and no more:
     namespaces, so cluster-wide);
   - kube-system: it reads the registry's wildcard Secret, that one only;
   - flux-system: it writes the registry's chain to cutover-harbor-ca (create
-    cannot be narrowed to a name; get and update are) and patches the pod
-    template of source-controller to restart it, and it reads the release the
-    Sovereign runs (sovereign-release), which the kit's source names after the
-    flip;
+    cannot be narrowed to a name; get and update are), patches the pod template
+    of source-controller to restart it, and reads the release (sovereign-release);
   - the Gitea token's namespace: its init container reads the token.
-The names are those of core/cmd/sovereign-ops/internal/flip (flip.go). A
-follower region is reached through its kubeconfig, never through this
-ServiceAccount. tests/upstream-flip-rights.sh fails on any wider rule.
+The names are those of core/cmd/sovereign-ops/internal/flip (flip.go). A follower
+region: its kubeconfig. tests/upstream-flip-rights.sh fails on any wider rule.
 */ -}}
 {{- $sa := include "bp-self-sovereign-cutover.upstreamFlipServiceAccountName" . }}
 {{- $wildcard := printf "sovereign-wildcard-tls-%s" (.Values.sovereign.fqdn | replace "." "-") }}
