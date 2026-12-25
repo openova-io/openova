@@ -56,6 +56,7 @@ routes:
   - {component: catalyst-api, method: PUT, path: "/api/v1/deployments/{id}/kubeconfig", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: SOV, done: false}
   - {component: catalyst-api, method: POST, path: "/api/v1/deployments/{id}/mint-handover-token", today: N, writeClass: none, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/deployments/{id}/network-registry", today: K, writeClass: external, operation: "", disposition: keep, batch: "-", package: SOV, done: false}
+  - {component: catalyst-api, method: POST, path: "/api/v1/deployments/{id}/notification-caller", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: catalyst-api, method: POST, path: "/api/v1/deployments/{id}/phases/{phase}/retry", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: SOV, done: false}
   - {component: catalyst-api, method: DELETE, path: "/api/v1/deployments/{id}/release-subdomain", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: SOV, done: false}
   - {component: catalyst-api, method: POST, path: "/api/v1/deployments/{id}/republish-dns", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: SOV, done: false}
@@ -343,6 +344,10 @@ routes:
   - {component: domain, method: POST, path: "/domain/subdomains", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: domain, method: POST, path: "/domain/verify/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: POST, path: "/notification/send", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: notification, method: PUT, path: "/v1/caller/keys", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: notification, method: DELETE, path: "/v1/callers/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: notification, method: PUT, path: "/v1/callers/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: notification, method: POST, path: "/v1/notices", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: openova-mcp, method: TOOL, path: "create_application", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: true}
   - {component: openova-mcp, method: TOOL, path: "propose_change", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: openova-mcp, method: TOOL, path: "request_machine_test", today: C, writeClass: none, operation: machine-run, disposition: keep, batch: "-", package: "-", done: true}

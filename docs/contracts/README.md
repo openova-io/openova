@@ -17,6 +17,7 @@ and one for each contract an area publishes beside them (no number).
 | C8 | Seal provider | SEC (secrets and trust) | `docs/contracts/c8-seal-provider.md` |
 | C9 | Mutating-route table | CTL (control plane) | `docs/contracts/C9-mutating-routes.yaml` |
 | - | Commerce offer | BSS (commerce and billing) | `docs/contracts/commerce-offer.schema.json`; the default offer `core/controllers/pkg/offer/default-offer.json` is checked against it by `tools/guards/cmd/check-commerce-offer` (job tree-guards) |
+| - | Notification API | BSS (commerce and billing) | `docs/contracts/notification-v1.openapi.yaml`; an operation marked `x-status: planned` is decided in `docs/adr/0044-notification-service-of-a-parent-sovereign.md` and not built yet |
 
 How to read the table:
 
