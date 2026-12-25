@@ -1,6 +1,6 @@
 // message.go sends a sign-in code: over SMTP to the server that Resolve names,
-// or, when MAIL_MODE is "parent", through the Sovereign's notification service
-// (notice.go).
+// or through a notification service (notice.go), when MAIL_MODE is "parent" or
+// this API is a registered caller of one (notifycallers.IsCaller).
 package signinmail
 
 import (
@@ -16,6 +16,7 @@ import (
 
 	"github.com/openova-io/openova/core/controllers/pkg/mailsettings"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifycallers"
 )
 
 // CodeTTL is how long a sign-in code is valid.
@@ -66,6 +67,13 @@ func Message(from, to, subject, plain, html, boundary string) string {
 func Send(to, pin string) error {
 	if len(pin) != 6 {
 		return errors.New("sign-in mail: pin must be 6 digits")
+	}
+	// A registered caller of a notification service sends the code there,
+	// whatever the mail mode; a code the service refused is an error, never a
+	// mail over SMTP. Only a mailbox on this Sovereign's own mail server stays
+	// with that server: the service cannot reach it.
+	if notifycallers.IsCaller(os.Getenv) && !onOwnMailServer(context.Background(), to) {
+		return sendPinNotice(to, pin)
 	}
 	// The Sovereign's own mail server, read live (see Resolve).
 	mail := Resolve(context.Background())

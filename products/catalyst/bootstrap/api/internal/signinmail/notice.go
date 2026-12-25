@@ -1,6 +1,8 @@
-// notice.go sends the sign-in code through this Sovereign's notification
-// service (ADR-0044), only when MAIL_MODE is "parent". The modes "local"
-// and "relay" send the mail themselves (Send).
+// notice.go sends the sign-in code through a notification service (ADR-0044):
+// when MAIL_MODE is "parent", or in every mode when this API is a registered
+// caller of one (notifycallers.IsCaller) and the receiver's mailbox is not on
+// its own mail server. Otherwise the modes "local" and "relay" send the mail
+// themselves (Send).
 package signinmail
 
 import (

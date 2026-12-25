@@ -559,6 +559,9 @@ spec:
             # Sovereign it creates. The two values below are the offer to
             # those Sovereigns: the public address of the service and the
             # mail domain it sends from. Both are empty without an offer.
+            # An API that also has CATALYST_NOTIFICATION_TOKEN_FILE, which this
+            # chart never sets, sends its sign-in codes there in every mail mode.
+            # A code for a mailbox on the Sovereign's own mail server stays there.
             - name: CATALYST_NOTIFICATION_URL
               value: {{ .Values.catalystApi.notification.url | quote }}
             {{- with .Values.catalystApi.notification.publicURL }}

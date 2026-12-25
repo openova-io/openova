@@ -19,6 +19,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifycallers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinmail"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -79,9 +80,12 @@ var errSMTPDown = errors.New("smtp: relay unavailable")
 
 // TestLocalAndRelayUnchanged: in the modes local and relay the sign-in code
 // leaves over SMTP, one message with the same envelope and header lines, and
-// the notification service is never called, also where one is configured.
+// the notification service is never called, also where its address is set. An
+// own caller token file beside the address is another case (signinmail,
+// TestSend_WayOfTheCode).
 func TestLocalAndRelayUnchanged(t *testing.T) {
 	stub := startNoticeStub(t, noticeAnswer(http.StatusAccepted, `{"state":"sent"}`))
+	t.Setenv(notifycallers.EnvTokenFile, "")
 	server := startTestRelay(t, "t2", "issued-for-t2")
 	relaySovereign(t, server.addr, "sovereign-mail-relay", "t2", "issued-for-t2")
 	if err := signinmail.Send("owner@t2.example.test", "482913"); err != nil {

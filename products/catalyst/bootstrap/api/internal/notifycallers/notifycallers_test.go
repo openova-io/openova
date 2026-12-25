@@ -30,6 +30,29 @@ func TestFromEnv(t *testing.T) {
 	}
 }
 
+// TestIsCaller: the address alone, which is what the chart gives a parent, makes
+// no caller.
+func TestIsCaller(t *testing.T) {
+	const address, file = "http://notification.example.org:8080", "/other/token"
+	for name, c := range map[string]struct {
+		url, file string
+		want      bool
+	}{
+		"both":                  {address, file, true},
+		"both with spaces":      {" " + address + " ", " " + file + "\n", true},
+		"address only":          {address, "", false},
+		"address, blank file":   {address, "  ", false},
+		"token file only":       {"", file, false},
+		"blank address, a file": {" ", file, false},
+		"nothing":               {"", "", false},
+	} {
+		env := map[string]string{EnvURL: c.url, EnvTokenFile: c.file}
+		if got := IsCaller(func(k string) string { return env[k] }); got != c.want {
+			t.Errorf("%s: IsCaller = %v, want %v", name, got, c.want)
+		}
+	}
+}
+
 func TestKeysOf(t *testing.T) {
 	keys, err := KeysOf("primary", []byte(`{"keys":[{"kid":"a","x":1},{"kid":"b"}]}`))
 	if err != nil || len(keys) != 2 || keys[0].Cluster != "primary" || string(keys[0].JWK) != `{"kid":"a","x":1}` {

@@ -36,6 +36,7 @@ package signinmail
 import (
 	"context"
 	"os"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -118,6 +119,50 @@ func Resolve(ctx context.Context) Settings {
 	ctx, cancel := context.WithTimeout(ctx, readBudget)
 	defer cancel()
 	return mailsettings.Read(ctx, source(cli), env).Settings
+}
+
+// onOwnMailServer says whether the mailbox of address is on this Sovereign's
+// own mail server: its domain is exactly ownMailDomain, in any letter case.
+func onOwnMailServer(ctx context.Context, address string) bool {
+	own := ownMailDomain(ctx)
+	return own != "" && strings.EqualFold(domainOf(address), own)
+}
+
+// ownMailDomain is the domain this Sovereign's own mail server sends from: that
+// of smtp-from in the Secret the server's setup Job writes. It is "" when no
+// such server answers for this Sovereign: the variables document says relay,
+// none or parent, or the Secret is absent, incomplete or names no sender. The
+// environment is not asked, since its default sender is not this Sovereign's.
+func ownMailDomain(ctx context.Context) string {
+	cli, err := ClientFor()
+	if err != nil || cli == nil {
+		return ""
+	}
+	ctx, cancel := context.WithTimeout(ctx, readBudget)
+	defer cancel()
+	src := source(cli)
+	src.RelayKey = nil
+	// The reader takes the mode none for local; here none has no own server.
+	none, variables := false, src.Variables
+	src.Variables = func(ctx context.Context) (map[string]string, error) {
+		doc, err := variables(ctx)
+		none = strings.TrimSpace(doc["MAIL_MODE"]) == "none"
+		return doc, err
+	}
+	r := mailsettings.Read(ctx, src, Settings{})
+	if none || r.Relay || r.Parent || r.Refused != nil || r.Incomplete != nil {
+		return ""
+	}
+	return domainOf(r.From)
+}
+
+// domainOf returns what follows the last @ of address, "" without one.
+func domainOf(address string) string {
+	at := strings.LastIndexByte(address, '@')
+	if at < 0 {
+		return ""
+	}
+	return strings.TrimSpace(address[at+1:])
 }
 
 // CheckRelay is the start check of the catalyst-api: it returns the refusal

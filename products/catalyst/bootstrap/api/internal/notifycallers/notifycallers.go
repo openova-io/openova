@@ -97,6 +97,18 @@ func FromEnv(getenv func(string) string) *Client {
 	return &Client{BaseURL: base, TokenFile: file, HTTP: &http.Client{Timeout: callTimeout}}
 }
 
+// IsCaller says whether this API was given both a notification service
+// (EnvURL) and an own caller token file for it (EnvTokenFile). Such an API is a
+// registered caller of that service: its sign-in codes go there in every mail
+// mode, but for a receiver in the domain of its own mail server, whose code
+// stays with that server. It is how a Sovereign that keeps its own mail server
+// sends its codes through its parent's service. The chart never sets
+// EnvTokenFile, so no Sovereign of the release changes its behaviour; that
+// includes a parent, which has only EnvURL, to register its children.
+func IsCaller(getenv func(string) string) bool {
+	return strings.TrimSpace(getenv(EnvURL)) != "" && strings.TrimSpace(getenv(EnvTokenFile)) != ""
+}
+
 // Token reads the projected token. The kubelet replaces the file before the
 // token ends, so it is read at each call and never kept.
 func (c *Client) Token() (string, error) {
