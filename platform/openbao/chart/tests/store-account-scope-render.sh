@@ -80,7 +80,7 @@ check "S4 every mounted ConfigMap is on the list" \
       | (if .kind == "CronJob" then .spec.jobTemplate.spec.template.spec else .spec.template?.spec? end)
       | .volumes[]? | (.configMap.name, .projected.sources[]?.configMap.name) | select(. != null)]
    | unique - ["kube-root-ca.crt", "openbao-sso-landing"]
-   | length > 0 and all(.[]; . as $n | $rule | contains($n))'
+   | length > 0 and all(.[]; . as $n | $rule | contains("\"" + $n + "\""))'
 
 [ "$failed" -eq 0 ] || exit 1
 echo "PASS store-account-scope-render"

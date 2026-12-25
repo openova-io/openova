@@ -140,6 +140,13 @@ func scripts(name, text string) *unstructured.Unstructured {
 	return scopedObject("ConfigMap", "openbao", name, map[string]any{"data": map[string]any{"run.sh": text}})
 }
 
+// tokenSecretFor is a token Secret of account.
+func tokenSecretFor(ns, account string) *unstructured.Unstructured {
+	obj := secretOf(ns, "kubernetes.io/service-account-token")
+	obj.SetAnnotations(map[string]string{"kubernetes.io/service-account.name": account})
+	return obj
+}
+
 func labelled(obj *unstructured.Unstructured) *unstructured.Unstructured {
 	out := obj.DeepCopy()
 	out.SetLabels(map[string]string{"probe": "yes"})
@@ -230,6 +237,8 @@ func accountTable() []accountRequest {
 			add(false, ns+": "+kind+" of the default account, ordinary", ordinary, accounts, workload(kind, ns, "", "a:1"), nil)
 			add(false, ns+": "+kind+" with another image, ordinary", ordinary, accounts, workload(kind, ns, "victim", "b:1"), was)
 			add(false, ns+": "+kind+", a neighbour account", saPrefix+ns+":neighbour", accounts, was, nil)
+			add(false, ns+": "+kind+" moved to another account, ordinary", ordinary, accounts, workload(kind, ns, "other", "a:1"), was)
+			add(false, ns+": "+kind+" moved to another account, its own", saPrefix+ns+":victim", accounts, workload(kind, ns, "other", "a:1"), was)
 			add(true, ns+": "+kind+" labelled, ordinary", ordinary, accounts, labelled(was), was)
 			add(true, ns+": "+kind+", as itself", saPrefix+ns+":victim", accounts, was, nil)
 			for _, who := range []string{saPrefix + "flux-system:kustomize-controller", saPrefix + "flux-system:helm-controller", administrator} {
@@ -267,7 +276,19 @@ func accountTable() []accountRequest {
 	add(false, "node upgrade controller, a Pod", upgrade, accounts, workload("Pod", "kube-system", "node-ssh-trust", "a:1"), nil)
 	add(false, "node upgrade controller, another namespace", upgrade, accounts, workload("Job", "openbao", "node-ssh-trust", "a:1"), nil)
 
-	for _, name := range []string{"openbao-config-desired", "openbao-config-reconciler", "openbao-sso-configure", "openbao-restore-drill-script", "openbao-backup-script"} {
+	// The hand-over renews its own token in each peer region before it closes the parent's access.
+	peer := kubeController + "handover-peer"
+	add(true, "token Secret of its own, hand-over peer", peer, accounts, tokenSecretFor("kube-system", "handover-peer"), nil)
+	add(false, "token Secret of another account, hand-over peer", peer, accounts, tokenSecretFor("kube-system", "victim"), nil)
+	add(false, "token Secret without an account, hand-over peer", peer, accounts, secretOf("kube-system", accountType), nil)
+	add(false, "token Secret changed, hand-over peer", peer, accounts, labelled(tokenSecretFor("kube-system", "handover-peer")), tokenSecretFor("kube-system", "handover-peer"))
+	add(false, "token Secret in another namespace, hand-over peer", peer, accounts, tokenSecretFor("openbao", "handover-peer"), nil)
+	add(false, "token Secret of the hand-over peer, ordinary", ordinary, accounts, tokenSecretFor("kube-system", "handover-peer"), nil)
+	add(false, "token Secret of its own, another account", kubeController+"victim", accounts, tokenSecretFor("kube-system", "victim"), nil)
+	add(false, "a Job of another account, hand-over peer", peer, accounts, workload("Job", "kube-system", "victim", "a:1"), nil)
+
+	for _, name := range []string{"openbao-config", "openbao-config-desired", "openbao-config-reconciler", "openbao-sso-configure",
+		"openbao-pki-bootstrap-script", "openbao-restore-drill-script", "openbao-backup-script", "openbao-seal-config"} {
 		add(false, name+" created, ordinary", ordinary, accounts, scripts(name, "x"), nil)
 		add(false, name+" changed, ordinary", ordinary, accounts, scripts(name, "y"), scripts(name, "x"))
 		add(true, name+" labelled, ordinary", ordinary, accounts, labelled(scripts(name, "x")), scripts(name, "x"))
@@ -376,7 +397,7 @@ func TestStoreAccountScopeHarnessCanFail(t *testing.T) {
 		}
 	}
 	for i, v := range pol.Spec.Variables {
-		if !slices.Contains([]string{"byCluster", "byFlux", "byAdministrator", "byNode", "asItself", "nodeUpgrade"}, v.Name) {
+		if !slices.Contains([]string{"byCluster", "byFlux", "byAdministrator", "byNode", "asItself", "nodeUpgrade", "renewsHandoverPeer"}, v.Name) {
 			continue
 		}
 		for _, value := range []string{"true", "false"} {

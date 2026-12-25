@@ -23,6 +23,8 @@ Who is let in:
   - Flux: kustomize-controller and helm-controller;
   - the node upgrade controller (bp-system-upgrade-controller) for the Jobs
     of its own two plan accounts in kube-system, and for nothing else;
+  - the hand-over's account handover-peer in kube-system for a new token
+    Secret of itself (the hand-over renews it), and for nothing else;
   - an account that starts a Pod or asks for a token as ITSELF (Velero's
     maintenance Jobs): it obtains nothing it does not hold;
   - one named exception, `storeAccountScope.administrator`: the exact user
@@ -51,7 +53,7 @@ core/cmd/cert-manager-dynadot-webhook/remotekeyscope/store_account_scope_test.go
 {{- $cluster = append $cluster (printf "system:serviceaccount:kube-system:%s" .) }}
 {{- end }}
 {{- $flux := list "system:serviceaccount:flux-system:kustomize-controller" "system:serviceaccount:flux-system:helm-controller" }}
-{{- $configMaps := list "openbao-config-desired" "openbao-config-reconciler" "openbao-sso-configure" "openbao-pki-bootstrap-script" "openbao-backup-script" "openbao-restore-drill-script" "openbao-seal-config" }}
+{{- $configMaps := list "openbao-config" "openbao-config-desired" "openbao-config-reconciler" "openbao-sso-configure" "openbao-pki-bootstrap-script" "openbao-backup-script" "openbao-restore-drill-script" "openbao-seal-config" }}
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingAdmissionPolicy
 metadata:
@@ -131,11 +133,17 @@ spec:
         request.userInfo.username == 'system:serviceaccount:kube-system:system-upgrade' &&
         request.namespace == 'kube-system' && variables.resource == 'jobs' &&
         variables.account in ['node-ssh-trust', 'api-admission-gate']
+    - name: renewsHandoverPeer
+      expression: >-
+        request.operation == 'CREATE' &&
+        request.userInfo.username == 'system:serviceaccount:kube-system:handover-peer' &&
+        request.namespace == 'kube-system' && variables.resource == 'secrets' &&
+        object.metadata.?annotations[?'kubernetes.io/service-account.name'].orValue('') == 'handover-peer'
   validations:
     - expression: >-
         variables.resource != 'secrets' ||
         object.?type.orValue('') != 'kubernetes.io/service-account-token' ||
-        variables.letIn
+        variables.letIn || variables.renewsHandoverPeer
       reason: Forbidden
       messageExpression: >-
         'a service-account token Secret in namespace ' + request.namespace +
