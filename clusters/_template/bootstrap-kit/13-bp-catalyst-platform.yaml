@@ -2220,6 +2220,13 @@ spec:
   # wins; the settings ConfigMap is optional, since a Sovereign that never
   # changed a setting has none (see the ConfigMaps above).
   valuesFrom:
+    - kind: ConfigMap
+      name: catalyst-platform-defaults
+      valuesKey: values.yaml
+    - kind: ConfigMap
+      name: catalyst-platform-settings
+      valuesKey: values.yaml
+      optional: true
     # The archive and the daily backup of the slot's own database (decision
     # record 0036, B1). Not optional: without the Secret the release waits, it
     # does not install a database nobody backs up.
@@ -2231,10 +2238,3 @@ spec:
       name: object-storage
       valuesKey: s3-endpoint
       targetPath: orgPostgres.backup.objectStore.endpoint
-    - kind: ConfigMap
-      name: catalyst-platform-defaults
-      valuesKey: values.yaml
-    - kind: ConfigMap
-      name: catalyst-platform-settings
-      valuesKey: values.yaml
-      optional: true
