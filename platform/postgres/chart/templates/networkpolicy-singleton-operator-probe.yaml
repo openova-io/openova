@@ -97,7 +97,7 @@ spec:
 # k8s-netpol rule can match → `Policy denied` DROP at the primary's bpf_lxc → an
 # 8s TCP black-hole → keycloak-0 `GenericJDBCException: Unable to acquire JDBC
 # Connection [Acquisition timeout]` → HTTP 500 `unknown_error` on every
-# region-B-served /auth → ~50% of per-app SSO logins fail (measured live on hw304,
+# region-B-served /auth → ~50% of per-app SSO logins fail (measured on a live pair,
 # dep 438d9077bc2d83e1, 2026-08-23; region-A keycloak with its LOCAL identity
 # passes, so the ELB coin-flip is the ~50%). This is the SINGLETON mirror of the
 # active-hot-standby `-crossregion-dr-primary` carve-out (#4846, networkpolicy.yaml);
@@ -107,7 +107,7 @@ spec:
 #
 # The admission MUST be identity-based: an `ipBlock`/`toCIDR` NEVER matches a
 # ClusterMesh remote pod (Cilium assigns a CIDR identity only to IPs that are NOT
-# known endpoints — proven inert on hw228), and a k8s-netpol label selector is
+# known endpoints — proven inert on a live pair), and a k8s-netpol label selector is
 # implicitly local-scoped. `io.cilium.k8s.policy.cluster: Exists` matches the
 # LOCAL cluster AND every peer, so this ONE rule covers a region-A consumer and
 # the region-B one alike — the cross-cluster mirror of `namespaceSelector:{}`.
