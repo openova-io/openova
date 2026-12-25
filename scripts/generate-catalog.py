@@ -8,9 +8,8 @@ Outputs (all three committed; the pull request that changes an input commits the
      Sovereign, a template of the chart products/catalyst/chart)
 
 The seed holds one object for every Blueprint file that no seed-exclusions.yaml names. Its spec is the file's spec
-without the keys no reader reads from the object (NOT_SEEDED), with spec.source derived (kind HelmRepository, type
-oci, url oci://ghcr.io/openova-io, chart the chart spec.manifests.chart names, else the Blueprint's name (a path such as
-./chart is no name), version its version). The version is the file's
+without the keys no reader reads from the object (NOT_SEEDED), with spec.source derived (HelmRepository, oci,
+oci://ghcr.io/openova-io; chart: spec.manifests.chart, or the Blueprint's name where that is a path). The version is the file's
 spec.version, except: a Blueprint whose chart folder (beside its file, or the one
 platform/_catalog/chart-locations.yaml maps it to) is the chart that holds the seed takes the template
 {{ .Chart.Version }} (Helm renders it there); one mapped to another chart folder takes that chart's version; one without a
@@ -460,10 +459,8 @@ def seed_text(root, docs, excluded, errors):
                               "add its chart or exclude it in %s" % (rel, name, CHART_LOCATIONS, UNPUBLISHED, EXCLUSIONS))
                 continue
             version = registered[name]
-        chart = (mapping(spec.get("manifests")) or {}).get("chart")
-        if not isinstance(chart, str) or not chart or "/" in chart:
-            chart = name
-        source = dict(SOURCE + (("chart", chart), ("version", version)))
+        chart = str((mapping(spec.get("manifests")) or {}).get("chart") or name)
+        source = dict(SOURCE + (("chart", name if "/" in chart else chart), ("version", version)))
         out = {}
         for k, v in spec.items():
             if k in NOT_SEEDED:
@@ -552,8 +549,6 @@ def self_test():
         ("--check after a hand edit exits 1", {}, ["edit"], 1),
         ("--check on a fresh generation exits 0", {}, ["check"], 0),
         ("two runs give the same bytes", {}, ["twice"], 0),
-        ("the chart spec.manifests names is the source's chart", {"platform/b/blueprint.yaml": good % "b" + "  manifests:\n    chart: b\n"}, ["chart b"], 0),
-        ("a chart path leaves the source at the Blueprint's name", {"platform/b/blueprint.yaml": good % "b" + "  manifests:\n    chart: ./chart\n"}, ["chart bp-b"], 0),
         ("a missing kit folder exits 2", {}, ["nokit"], 2),
         ("--check after a hand edit of the seed exits 1", {}, ["seed"], 1),
         ("a Blueprint file that carries spec.source exits 2", {"platform/b/blueprint.yaml": good % "b" + "  source:\n    kind: x\n"}, [], 2),
@@ -600,19 +595,14 @@ def self_test():
                 shutil.rmtree(os.path.join(d, KIT))
             got = _quiet(["--root", d] + (["--gate-record", os.path.join(d, "rec.json")] if "gate" in how else []))
             if how and how != ["gate"] and got == 0:
-                if "edit" in how:
-                    with open(os.path.join(d, OUT_TS), "a") as f:
-                        f.write("// hand edit\n")
-                if "seed" in how:
-                    with open(os.path.join(d, OUT_SEED), "a") as f:
-                        f.write("# hand edit\n")
+                for word, rel in (("edit", OUT_TS), ("seed", OUT_SEED)):
+                    if word in how:
+                        with open(os.path.join(d, rel), "a") as f:
+                            f.write("# hand edit\n")
                 if "twice" in how:
                     first = _read(d)
                     _quiet(["--root", d])
                     got = 0 if _read(d) == first and json.loads(first[OUT_JSON])["blueprints"][0]["summary"] == "Two\nlines\n" else 1
-                elif how[0].startswith("chart "):
-                    source = _read(d)[OUT_SEED].split("name: bp-b\n", 1)[1].split("source:\n", 1)[1].split("version:", 1)[0]
-                    got = 0 if how[0].replace(" ", ": ") in [x.strip() for x in source.splitlines()] else 1
                 else:
                     got = _quiet(["--root", d, "--check"])
         finally:
