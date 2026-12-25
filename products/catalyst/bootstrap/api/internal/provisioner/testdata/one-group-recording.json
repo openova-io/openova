@@ -5,32 +5,32 @@
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "init -input=false -no-color",
-          "doc": "5bfbf20e7cd851988bbc3467a7f86087754400df2f51f2ebb7c6315a5e1f6019"
+          "doc": "b982f48c598f2d9d0d58c146efecdcde82c4e455f7051da44d6fdcb32931f2fb"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "plan -input=false -no-color -out=tfplan",
-          "doc": "5bfbf20e7cd851988bbc3467a7f86087754400df2f51f2ebb7c6315a5e1f6019"
+          "doc": "b982f48c598f2d9d0d58c146efecdcde82c4e455f7051da44d6fdcb32931f2fb"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "apply -input=false -no-color -auto-approve -parallelism=2 tfplan",
-          "doc": "5bfbf20e7cd851988bbc3467a7f86087754400df2f51f2ebb7c6315a5e1f6019"
+          "doc": "b982f48c598f2d9d0d58c146efecdcde82c4e455f7051da44d6fdcb32931f2fb"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "output -json -no-color",
-          "doc": "5bfbf20e7cd851988bbc3467a7f86087754400df2f51f2ebb7c6315a5e1f6019"
+          "doc": "b982f48c598f2d9d0d58c146efecdcde82c4e455f7051da44d6fdcb32931f2fb"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "init -input=false -no-color",
-          "doc": "0b92790759fa1898100795929b0bcf598a4057befa460b9c62ea49d6fb9383c5"
+          "doc": "b982f48c598f2d9d0d58c146efecdcde82c4e455f7051da44d6fdcb32931f2fb"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "destroy -input=false -no-color -auto-approve",
-          "doc": "0b92790759fa1898100795929b0bcf598a4057befa460b9c62ea49d6fb9383c5"
+          "doc": "b982f48c598f2d9d0d58c146efecdcde82c4e455f7051da44d6fdcb32931f2fb"
         }
       ],
       "events": [
@@ -39,6 +39,7 @@
         "tofu-apply|info|Applying — this provisions real cloud resources, please wait",
         "tofu-output|info|Reading OpenTofu outputs",
         "flux-bootstrap|info|Cloud-init has bootstrapped Flux + Crossplane in the new cluster — Flux will now reconcile clusters/acme.openova.io/ from the public OpenOva monorepo, installing the 11-component bootstrap kit and bp-catalyst-platform umbrella in dependency order. The wizard's progress page will poll Flux Kustomizations on the new cluster for steady-state.",
+        "tofu-destroy|info|#3140: preserving complete provision-time tofu.auto.tfvars.json",
         "tofu-init|info|Re-initialising OpenTofu working directory for destroy",
         "tofu-destroy|info|Destroying cloud resources for acme.openova.io (network, firewall, ssh-key, servers, load balancers)",
         "tofu-destroy|info|Tofu destroy complete; workdir removed"
@@ -62,32 +63,32 @@
         {
           "dir": "\u003cwork\u003e/0123456789abcdef",
           "args": "init -input=false -no-color",
-          "doc": "3b67c69e4a0127ef0f7d6bc57626c10ddefd3ab0da558d3dcb360f837a1c15bb"
+          "doc": "002dabd23fa8b98860430048200f9100fc835ec8616559ce7f1c5e4e68702f27"
         },
         {
           "dir": "\u003cwork\u003e/0123456789abcdef",
           "args": "plan -input=false -no-color -out=tfplan",
-          "doc": "3b67c69e4a0127ef0f7d6bc57626c10ddefd3ab0da558d3dcb360f837a1c15bb"
+          "doc": "002dabd23fa8b98860430048200f9100fc835ec8616559ce7f1c5e4e68702f27"
         },
         {
           "dir": "\u003cwork\u003e/0123456789abcdef",
           "args": "apply -input=false -no-color -auto-approve -parallelism=2 tfplan",
-          "doc": "3b67c69e4a0127ef0f7d6bc57626c10ddefd3ab0da558d3dcb360f837a1c15bb"
+          "doc": "002dabd23fa8b98860430048200f9100fc835ec8616559ce7f1c5e4e68702f27"
         },
         {
           "dir": "\u003cwork\u003e/0123456789abcdef",
           "args": "output -json -no-color",
-          "doc": "3b67c69e4a0127ef0f7d6bc57626c10ddefd3ab0da558d3dcb360f837a1c15bb"
+          "doc": "002dabd23fa8b98860430048200f9100fc835ec8616559ce7f1c5e4e68702f27"
         },
         {
           "dir": "\u003cwork\u003e/0123456789abcdef",
           "args": "init -input=false -no-color",
-          "doc": "980ec52e1e6762d696afbef9a7a0064079fe0830012b82f6433fe3a8e8a8df15"
+          "doc": "002dabd23fa8b98860430048200f9100fc835ec8616559ce7f1c5e4e68702f27"
         },
         {
           "dir": "\u003cwork\u003e/0123456789abcdef",
           "args": "destroy -input=false -no-color -auto-approve",
-          "doc": "980ec52e1e6762d696afbef9a7a0064079fe0830012b82f6433fe3a8e8a8df15"
+          "doc": "002dabd23fa8b98860430048200f9100fc835ec8616559ce7f1c5e4e68702f27"
         }
       ],
       "events": [
@@ -96,6 +97,7 @@
         "tofu-apply|info|Applying — this provisions real cloud resources, please wait",
         "tofu-output|info|Reading OpenTofu outputs",
         "flux-bootstrap|info|Cloud-init has bootstrapped Flux + Crossplane in the new cluster — Flux will now reconcile clusters/acme.openova.io/ from the public OpenOva monorepo, installing the 11-component bootstrap kit and bp-catalyst-platform umbrella in dependency order. The wizard's progress page will poll Flux Kustomizations on the new cluster for steady-state.",
+        "tofu-destroy|info|#3140: preserving complete provision-time tofu.auto.tfvars.json",
         "tofu-init|info|Re-initialising OpenTofu working directory for destroy",
         "tofu-destroy|info|Destroying cloud resources for acme.openova.io (network, firewall, ssh-key, servers, load balancers)",
         "tofu-destroy|info|Tofu destroy complete; workdir removed"
@@ -120,32 +122,32 @@
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "init -input=false -no-color",
-          "doc": "1746f2dcc5b66ea895008d5d3365f33e0d74a36e9c26089a6930b5998af97e96"
+          "doc": "f3d440468e4864b212e90f1d58928699768dfe8da981562aa6c210ca6283b5ae"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "plan -input=false -no-color -out=tfplan",
-          "doc": "1746f2dcc5b66ea895008d5d3365f33e0d74a36e9c26089a6930b5998af97e96"
+          "doc": "f3d440468e4864b212e90f1d58928699768dfe8da981562aa6c210ca6283b5ae"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "apply -input=false -no-color -auto-approve -parallelism=2 tfplan",
-          "doc": "1746f2dcc5b66ea895008d5d3365f33e0d74a36e9c26089a6930b5998af97e96"
+          "doc": "f3d440468e4864b212e90f1d58928699768dfe8da981562aa6c210ca6283b5ae"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "output -json -no-color",
-          "doc": "1746f2dcc5b66ea895008d5d3365f33e0d74a36e9c26089a6930b5998af97e96"
+          "doc": "f3d440468e4864b212e90f1d58928699768dfe8da981562aa6c210ca6283b5ae"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "init -input=false -no-color",
-          "doc": "57def01dd517f02d980985b100c6b70cb9aaeb15d64e7508fc94bd07455ff35d"
+          "doc": "f3d440468e4864b212e90f1d58928699768dfe8da981562aa6c210ca6283b5ae"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "destroy -input=false -no-color -auto-approve",
-          "doc": "57def01dd517f02d980985b100c6b70cb9aaeb15d64e7508fc94bd07455ff35d"
+          "doc": "f3d440468e4864b212e90f1d58928699768dfe8da981562aa6c210ca6283b5ae"
         }
       ],
       "events": [
@@ -154,6 +156,7 @@
         "tofu-apply|info|Applying — this provisions real cloud resources, please wait",
         "tofu-output|info|Reading OpenTofu outputs",
         "flux-bootstrap|info|Cloud-init has bootstrapped Flux + Crossplane in the new cluster — Flux will now reconcile clusters/acme.openova.io/ from the public OpenOva monorepo, installing the 11-component bootstrap kit and bp-catalyst-platform umbrella in dependency order. The wizard's progress page will poll Flux Kustomizations on the new cluster for steady-state.",
+        "tofu-destroy|info|#3140: preserving complete provision-time tofu.auto.tfvars.json",
         "tofu-init|info|Re-initialising OpenTofu working directory for destroy",
         "tofu-destroy|info|Destroying cloud resources for acme.openova.io (network, firewall, ssh-key, servers, load balancers)",
         "tofu-destroy|info|Tofu destroy complete; workdir removed"
@@ -222,12 +225,12 @@
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "init -input=false -no-color",
-          "doc": "addc733886b931b3cc4536f19dc03321c8ab5cce036435e77c8ed45dbe902b22"
+          "doc": "979e644b5b336208bb23a87c93bf3b08de20017f7c3e0c2bb1e1a51634fd7cee"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "destroy -input=false -no-color -auto-approve",
-          "doc": "addc733886b931b3cc4536f19dc03321c8ab5cce036435e77c8ed45dbe902b22"
+          "doc": "979e644b5b336208bb23a87c93bf3b08de20017f7c3e0c2bb1e1a51634fd7cee"
         }
       ],
       "events": [
@@ -237,6 +240,7 @@
         "tofu-apply|info|Applying bootstrap unit provisioner-access, with its own state tofu-state/provisioner-access/terraform.tfstate",
         "tofu-output|info|Reading OpenTofu outputs",
         "flux-bootstrap|info|Cloud-init has bootstrapped Flux + Crossplane in the new cluster — Flux will now reconcile clusters/acme.openova.io/ from the public OpenOva monorepo, installing the 11-component bootstrap kit and bp-catalyst-platform umbrella in dependency order. The wizard's progress page will poll Flux Kustomizations on the new cluster for steady-state.",
+        "tofu-destroy|info|#3140: preserving complete provision-time tofu.auto.tfvars.json",
         "tofu-destroy|info|Destroying bootstrap unit provisioner-access",
         "tofu-init|info|Re-initialising OpenTofu working directory for destroy",
         "tofu-destroy|info|Destroying cloud resources for acme.openova.io (network, firewall, ssh-key, servers, load balancers)",
@@ -307,12 +311,12 @@
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "init -input=false -no-color",
-          "doc": "addc733886b931b3cc4536f19dc03321c8ab5cce036435e77c8ed45dbe902b22"
+          "doc": "979e644b5b336208bb23a87c93bf3b08de20017f7c3e0c2bb1e1a51634fd7cee"
         },
         {
           "dir": "\u003cwork\u003e/acme-openova-io",
           "args": "destroy -input=false -no-color -auto-approve",
-          "doc": "addc733886b931b3cc4536f19dc03321c8ab5cce036435e77c8ed45dbe902b22"
+          "doc": "979e644b5b336208bb23a87c93bf3b08de20017f7c3e0c2bb1e1a51634fd7cee"
         }
       ],
       "events": [
@@ -323,6 +327,7 @@
         "tofu-output|info|Reading OpenTofu outputs",
         "flux-bootstrap|info|Cloud-init has bootstrapped Flux + Crossplane in the new cluster — Flux will now reconcile clusters/acme.openova.io/ from the public OpenOva monorepo, installing the 11-component bootstrap kit and bp-catalyst-platform umbrella in dependency order. The wizard's progress page will poll Flux Kustomizations on the new cluster for steady-state.",
         "tofu-apply|error|G117 #2840 partial-region materialisation detected — declared 2 regions [zone-tag-a zone-tag-b], only 1 materialised [zone-tag-a] (missing [zone-tag-b]). Marking deployment as partial-failure; auto-destroy was NOT performed so the operator can inspect the partial infra and decide whether to retain it (single-region usable) or wipe + retry against a different AZ/flavor.",
+        "tofu-destroy|info|#3140: preserving complete provision-time tofu.auto.tfvars.json",
         "tofu-destroy|info|Destroying bootstrap unit provisioner-access",
         "tofu-init|info|Re-initialising OpenTofu working directory for destroy",
         "tofu-destroy|info|Destroying cloud resources for acme.openova.io (network, firewall, ssh-key, servers, load balancers)",
@@ -407,7 +412,8 @@
         "tofu-apply|info|Applying bootstrap unit provisioner-access, with its own state tofu-state/provisioner-access/terraform.tfstate",
         "tofu-output|info|Reading OpenTofu outputs",
         "flux-bootstrap|info|Cloud-init has bootstrapped Flux + Crossplane in the new cluster — Flux will now reconcile clusters/acme.openova.io/ from the public OpenOva monorepo, installing the 11-component bootstrap kit and bp-catalyst-platform umbrella in dependency order. The wizard's progress page will poll Flux Kustomizations on the new cluster for steady-state.",
-        "tofu-destroy|info|#3140: preserving complete provision-time tofu.auto.tfvars.json (wipe req lacks topology)",
+        "tofu-destroy|info|#3140: preserving complete provision-time tofu.auto.tfvars.json",
+        "tofu-destroy|info|the deployment's record names no region; the destroy runs in the regions of the create's variables file",
         "tofu-destroy|info|Destroying bootstrap unit provisioner-access",
         "tofu-init|info|Re-initialising OpenTofu working directory for destroy",
         "tofu-destroy|info|Destroying cloud resources for acme.openova.io (network, firewall, ssh-key, servers, load balancers)",

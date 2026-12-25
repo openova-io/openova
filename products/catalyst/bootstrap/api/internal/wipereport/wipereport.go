@@ -1,0 +1,80 @@
+// Package wipereport is the report of a deployment's wipe: what was destroyed
+// and purged, what may still stand, and whether the wipe can be asked again.
+package wipereport
+
+import (
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgrecords"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
+)
+
+// Report summarises what was actually purged. The wizard renders
+// the counts in a "Wipe complete — N servers, M load balancers, …
+// removed" success banner.
+//
+// Wave 3 / Issue #2140 — wire shape renamed from `hetznerPurge` to
+// `providerPurge` (per-resource-kind map) to match the cross-provider
+// shape providers.WipeResult.ProviderPurge emits. The map is keyed
+// by canonical resource-kind ("servers", "load_balancers",
+// "networks", "firewalls", "ssh_keys", "s3_buckets", "volumes",
+// "primary_ips", "floating_ips") so the UI can render the same
+// banner regardless of underlying cloud — Hetzner emits its native
+// kinds; Huawei emits ECS / EIP / SG / VPC under the same map keys
+// ("servers" / "floating_ips" / "firewalls" / "networks"). The
+// `provider` field surfaces which adapter ran the purge so the UI
+// can label the banner correctly.
+type Report struct {
+	DeploymentID  string              `json:"deploymentId"`
+	SovereignFQDN string              `json:"sovereignFQDN"`
+	Provider      string              `json:"provider,omitempty"`
+	TofuDestroyed bool                `json:"tofuDestroyed"`
+	ProviderPurge map[string][]string `json:"providerPurge"`
+	S3Buckets     []string            `json:"s3Buckets,omitempty"`
+	PDMReleased   bool                `json:"pdmReleased"`
+	LocalCleaned  bool                `json:"localCleaned"`
+	Errors        []string            `json:"errors"`
+	WipedAt       string              `json:"wipedAt"`
+
+	// G103 (Refs #2670) — post-wipe orphan-verification surface.
+	// VerifiedZeroOrphans == true means the provider ran a post-wipe
+	// scan AND found zero catalyst-* resources (bastion-* excluded).
+	// This is the canonical "wipe was complete" signal the operator
+	// admin console + the G104 (Refs #2671) CI zero-touch gate read.
+	//
+	// When false, ResidualOrphans carries the per-resource-kind names
+	// of every survivor so the operator (or the gate) can see exactly
+	// what survived without re-scanning the cloud account.
+	VerifiedZeroOrphans bool                `json:"verifiedZeroOrphans"`
+	ResidualOrphans     map[string][]string `json:"residualOrphans,omitempty"`
+	// The record sets of the Sovereign's Organizations: released, left, or not enumerated (orgrecords).
+	OrgRecordSets *orgrecords.Report `json:"orgRecordSets,omitempty"`
+	// Groups: each provider group's wipe, only for more than one group (folded above by AddGroups).
+	Groups []providergroup.Report `json:"groups,omitempty"`
+	// RecordRetained: a group's tofu destroy failed or was refused, so objects may still stand. The
+	// deployment's record stays (status "failed") and the wipe can be asked again; NextStep says so.
+	RecordRetained bool   `json:"recordRetained,omitempty"`
+	NextStep       string `json:"nextStep,omitempty"`
+}
+
+// RetainRecord notes in the report that the record stays because the destroy did not end well.
+func (r *Report) RetainRecord(id string) {
+	r.RecordRetained = true
+	r.NextStep = "the tofu destroy did not complete and cloud objects may still stand: the deployment record is kept, ask for the wipe again with POST /api/v1/deployments/" + id + "/wipe"
+}
+
+// PurgeTotal sums every per-resource-kind slice in a
+// providers.WipeResult.ProviderPurge map for the SSE log banner.
+func PurgeTotal(p map[string][]string) int {
+	n := 0
+	for _, v := range p {
+		n += len(v)
+	}
+	return n
+}
+
+// AddGroups folds the provider groups' reports into the wipe report (providergroup.Fold).
+func (r *Report) AddGroups(groups []providergroup.Report) {
+	f := providergroup.Fold(groups)
+	r.TofuDestroyed, r.VerifiedZeroOrphans = f.TofuDestroyed, f.VerifiedZeroOrphans
+	r.ProviderPurge, r.ResidualOrphans, r.S3Buckets = f.ProviderPurge, f.ResidualOrphans, f.S3Buckets
+	r.Errors = append(r.Errors, f.Errors...)
+}

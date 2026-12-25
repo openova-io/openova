@@ -239,6 +239,7 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		Provider:      Name,
 		DeploymentID:  spec.DeploymentID,
 		SovereignFQDN: spec.SovereignFQDN,
+		Recorded:      &spec.Recorded,
 		Credentials: map[string]string{
 			credAccessKey: spec.Creds.Get(credAccessKey),
 			credSecretKey: spec.Creds.Get(credSecretKey),

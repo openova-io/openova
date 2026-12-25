@@ -80,9 +80,29 @@ minted the Gitea token (the former 01, 02 and 09, with the mirror re-sync
 CronJob and the Gitea admin Secret bridge). The secondary region's prewarm
 script calls the same command.
 
+The release is the one the Sovereign runs, not the one the channel names:
+bootstrap-kit slot 06a sets `closureCopy.version` to `RELEASE_RUNNING_VERSION`.
+A Sovereign made from a release candidate runs a release that has no version tag
+before its promotion, so the slot also sets `closureCopy.candidate`
+(`RELEASE_VERSION`) and `closureCopy.candidateKit` (`CATALOG_URL`). An id in the
+candidate form makes the command read the bill, the kit and the provider packs
+beside that kit, verify the bill and the kit with the release key as always, and
+write them to the Sovereign's registry at the release's own paths and version
+tag. A candidate that cannot be found, is not signed or holds another version
+stops the step before anything is copied. On a promoted release both values
+change nothing. The kit may lie on another registry than `closureCopy.originHost`,
+for example behind the parent's proxy: the bill, the kit and the packs are then read
+from that registry and everything else from the origin. Step 11 verifies the same
+`closureCopy.version`.
+
+No channel is read. Before it copies anything, and so before a node or a Flux source
+changes, step 3 stops when `closureCopy.version` is empty or is not the
+`RELEASE_RUNNING_VERSION` that `flux-system/sovereign-release` holds at that moment.
+Only a delivery names another release, its own (`CANDIDATE`).
+
 Before it copies anything, step 3 checks that its image carries the command
-(`sovereign-ops closure-copy --help` lists `-list-charts`). An image that
-predates the command stops the step with one sentence naming the image and
+(`sovereign-ops closure-copy --help` lists `-candidate-kit`). An image that
+predates it stops the step with one sentence naming the image and
 what it lacks; nothing is copied or deleted, and the cutover stops at step 3.
 
 `release-base-configmap.yaml` renders `cutover-release`, the base the release
