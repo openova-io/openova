@@ -30,11 +30,9 @@ package handler
 import (
 	"context"
 	"crypto/tls"
-	"encoding/json"
 	"fmt"
 	"maps"
 	"net/http"
-	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -49,7 +47,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverlink"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
@@ -2352,11 +2350,12 @@ func (h *Handler) runClusterMeshSteadyStateHeal(dep *Deployment, wake <-chan str
 	}
 }
 
-// fireHandover mints a handover JWT, persists handoverFiredAt +
-// handoverURL onto the deployment record, and emits a typed SSE event
-// `event: handover-ready, data: { handoverURL, expiresAt }` so the
-// wizard's provision page can render the "Open your Sovereign console
-// →" button + auto-redirect immediately (issues #764 + #768).
+// fireHandover proves that this parent can sign the owner in, persists the
+// time of the hand-over onto the deployment record, and emits a typed SSE
+// event `event: handover-ready` so the wizard's provision page can render
+// the "Open your Sovereign console →" button + auto-redirect immediately
+// (issues #764 + #768). The link itself is minted per reader
+// (mintHandoverLink), never stored.
 //
 // The mint goes through h.handoverSigner — the same Signer that backs
 // the manual POST /deployments/{id}/mint-handover-token endpoint
@@ -2414,20 +2413,13 @@ func (h *Handler) fireHandover(dep *Deployment) {
 	if dep.Result == nil || dep.Result.HandoverFiredAt != nil {
 		// Already fired (a duplicate markPhase1Done from an informer
 		// reattach raced this path) — leave it alone. The original
-		// handoverURL + handoverFiredAt remain on the record.
+		// handoverFiredAt remains on the record.
 		dep.mu.Unlock()
 		return
 	}
 	fqdn := dep.Request.SovereignFQDN
 	depID := dep.ID
-	owner := dep.OwnerEmail
-	if owner == "" {
-		// Fall back to OrgEmail — pre-#689 deployments may have an
-		// empty OwnerEmail but still carry a valid OrgEmail (e.g.
-		// the wizard's PIN-auth flow stamps both with the same
-		// session.email value at CreateDeployment time).
-		owner = dep.Request.OrgEmail
-	}
+	owner := dep.handoverOwnerLocked()
 	dep.mu.Unlock()
 
 	if strings.TrimSpace(fqdn) == "" {
@@ -2464,7 +2456,10 @@ func (h *Handler) fireHandover(dep *Deployment) {
 	// deployment stuck with status=ready but no redirect URL.
 	h.waitForWildcardCert(dep)
 
-	tokenStr, err := h.handoverSigner.MintToken(fqdn, depID, owner, owner)
+	// The hand-over fires only when this parent can sign the owner in. The
+	// token itself is dropped: it lives five minutes and the record for good,
+	// so each reader gets its own (mintHandoverLink).
+	_, err := h.handoverSigner.MintToken(fqdn, depID, owner, owner)
 	if err != nil {
 		h.log.Error("handover auto-fire: MintToken failed",
 			"id", depID,
@@ -2474,10 +2469,8 @@ func (h *Handler) fireHandover(dep *Deployment) {
 		return
 	}
 	now := time.Now().UTC()
-	expiresAt := now.Add(handoverjwt.DefaultTTL)
-	handoverURL := "https://console." + fqdn + "/auth/handover?token=" + url.QueryEscape(tokenStr)
 
-	// Persist the URL and the timestamps under the lock, BEFORE the SSE
+	// Persist the timestamps under the lock, BEFORE the SSE
 	// emit, so a GET that races the event sees the same values. Nothing
 	// below returns early: the hand-over is complete from here on, and
 	// the wipe route then asks for confirmation (internal/lifecycle).
@@ -2485,7 +2478,6 @@ func (h *Handler) fireHandover(dep *Deployment) {
 	completed := dep.Result != nil
 	if completed {
 		dep.Result.HandoverFiredAt = &now
-		dep.Result.HandoverURL = handoverURL
 		dep.Result.HandoverCompletedAt = &now
 	}
 	dep.mu.Unlock()
@@ -2519,24 +2511,19 @@ func (h *Handler) fireHandover(dep *Deployment) {
 	go h.exportTofuArchiveToChild(depID, fqdn)
 
 	// Emit the typed SSE event. The Message field IS the data payload
-	// (see writeSSEEvent in deployments.go) — a JSON object the
-	// wizard parses verbatim. Per #768's contract the payload is
-	// `{handoverURL, expiresAt}`.
-	payload, _ := json.Marshal(map[string]string{
-		"handoverURL": handoverURL,
-		"expiresAt":   expiresAt.Format(time.RFC3339),
-	})
+	// (see writeSSEEvent in deployments.go). It is stored in the event
+	// history, so it carries the fact and no link; the live tail adds a
+	// link for a page that is open now (StreamLogs).
 	h.emitWatchEvent(dep, provisioner.Event{
 		Time:    now.Format(time.RFC3339),
 		Phase:   PhaseHandoverReady,
 		Level:   "info",
-		Message: string(payload),
+		Message: handoverlink.FiredPayload(now.Format(time.RFC3339)),
 	})
 
-	h.log.Info("handover auto-fire: minted + staged",
+	h.log.Info("handover auto-fire: fired",
 		"id", depID,
 		"fqdn", fqdn,
-		"expiresAt", expiresAt.Format(time.RFC3339),
 	)
 }
 

@@ -197,12 +197,6 @@ func TestFireHandover_WaitsForWildcardCertReady(t *testing.T) {
 	if dep.Result.HandoverFiredAt == nil {
 		t.Fatalf("HandoverFiredAt was not set after Ready cert")
 	}
-	if dep.Result.HandoverURL == "" {
-		t.Fatalf("HandoverURL was not set after Ready cert")
-	}
-	if !strings.HasPrefix(dep.Result.HandoverURL, "https://console.otech-cert.example.com/auth/handover?token=") {
-		t.Errorf("HandoverURL has unexpected shape: %q", dep.Result.HandoverURL)
-	}
 
 	// Verify the cert-wait gate emitted the "Ready=True" success
 	// event before the handover-ready event landed.
@@ -260,9 +254,6 @@ func TestFireHandover_TimesOutAndMintsAnyway(t *testing.T) {
 	if dep.Result.HandoverFiredAt == nil {
 		t.Fatalf("HandoverFiredAt was not set after timeout — mint should have proceeded anyway")
 	}
-	if dep.Result.HandoverURL == "" {
-		t.Fatalf("HandoverURL was not set after timeout — mint should have proceeded anyway")
-	}
 
 	// Verify the cert-wait gate emitted the timeout warn event.
 	var sawTimeoutWarn bool
@@ -308,9 +299,6 @@ func TestFireHandover_NotFoundKeepsPollingThenSucceeds(t *testing.T) {
 
 	if dep.Result.HandoverFiredAt == nil {
 		t.Fatalf("HandoverFiredAt was not set after cert eventually appeared")
-	}
-	if dep.Result.HandoverURL == "" {
-		t.Fatalf("HandoverURL was not set after cert eventually appeared")
 	}
 }
 
