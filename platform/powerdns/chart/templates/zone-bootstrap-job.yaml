@@ -335,8 +335,7 @@ spec:
   template:
     metadata:
       labels:
-        {{- include "bp-powerdns.labels" . | nindent 8 }}
-        catalyst.openova.io/component: zone-bootstrap
+        {{- include "bp-powerdns.zoneJobPodLabels" . | nindent 8 }}
     spec:
       # Fix #144-followup: switched OnFailure → Never. The inner
       # poll-for-API-ready loop now owns the wait budget (bounded by
@@ -882,11 +881,7 @@ backoffLimit: {{ $zb.backoffLimit | default 6 }}
 template:
   metadata:
     labels:
-      app.kubernetes.io/name: {{ include "bp-powerdns.fullname" .ctx }}
-      app.kubernetes.io/instance: {{ .ctx.Release.Name }}
-      app.kubernetes.io/managed-by: flux
-      catalyst.openova.io/blueprint: bp-powerdns
-      catalyst.openova.io/component: zone-bootstrap
+      {{- include "bp-powerdns.zoneJobPodLabels" .ctx | nindent 6 }}
   spec:
     restartPolicy: OnFailure
     serviceAccountName: powerdns-region-names
@@ -1190,11 +1185,7 @@ backoffLimit: {{ $zb.backoffLimit | default 6 }}
 template:
   metadata:
     labels:
-      app.kubernetes.io/name: {{ include "bp-powerdns.fullname" .ctx }}
-      app.kubernetes.io/instance: {{ .ctx.Release.Name }}
-      app.kubernetes.io/managed-by: flux
-      catalyst.openova.io/blueprint: bp-powerdns
-      catalyst.openova.io/component: zone-bootstrap
+      {{- include "bp-powerdns.zoneJobPodLabels" .ctx | nindent 6 }}
     annotations:
       # A new key is a new epoch: the Job runs again and installs it.
       catalyst.openova.io/zone-transfer-key-epoch: {{ .keyEpoch | quote }}
