@@ -60,7 +60,7 @@ access:
     # it after each build; while it is empty the chart renders no controller.
     image:
       repository: ghcr.io/openova-io/openova/access-controller
-      digest: "sha256:29dadaf3d477f3ef37df0ea206a8aaaaa7b3bcfb7b62b42c29824ee59cee5d2e"
+      digest: "sha256:50767a3189645ed56cde9fa3e27b6c18d71f03c946239bd15d4fe29a69febf03"
     # The login the Pod pulls its image with. After the cutover the node pulls
     # it from the Sovereign's own registry, project openova-io, which is
     # private and which the node has no login for; ghcr-pull, mirrored into

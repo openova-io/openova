@@ -1348,7 +1348,7 @@ One kit variable, `OPENBAO_LISTENER_STAGE`, chooses what the server serves and w
 
 Any other value fails the render. The StatefulSet rolls `OnDelete`: a new listener stanza takes effect only after its pod is deleted. The chart's function test (`helm test bp-openbao`) checks that every server pod serves what the stage's clients dial and names each pod not yet deleted since the stage moved.
 
-No client holds an address of its own. A chart derives it from the stage in its `listenerAddress` helper. The raw manifests of `clusters/_template/infrastructure` have no template, so bp-openbao derives the values for them (`templates/client-vars.yaml`) and writes them to the ConfigMap `flux-system/openbao-client-vars`: `OPENBAO_CLIENT_ADDRESS`, and `OPENBAO_CLIENT_CA_FILE`, which is empty while clients dial the plain port. The Kustomizations `infrastructure-providers` and `infrastructure-config` substitute from it. They read it as not optional: until bp-openbao has written it, they wait and apply nothing. The two stores name the CA through `caProvider`, the credential rotation through `--openbao-ca-file`. The engine pod of provider-opentofu carries `VAULT_ADDR`, `VAULT_CACERT` and `BAO_CACERT`, which the vault provider of the day-2 modules and the key provider of the state read; the modules name no address.
+No client holds an address of its own. A chart derives it from the stage in its `listenerAddress` helper. The raw manifests of `clusters/_template/infrastructure` have no template, so bp-openbao derives the address for them (`templates/client-vars.yaml`) and writes it to the ConfigMap `flux-system/openbao-client-vars` as `OPENBAO_CLIENT_ADDRESS`. No value of that ConfigMap may be empty at any stage: Flux applies an empty variable as null, and the API server then refuses the whole Kustomization. The Kustomizations `infrastructure-providers` and `infrastructure-config` substitute from it. They read it as not optional: until bp-openbao has written it, they wait and apply nothing. The two stores name the CA through `caProvider`, the credential rotation through `--openbao-ca-file`. The engine pod of provider-opentofu carries `VAULT_ADDR`, `VAULT_CACERT` and `BAO_CACERT`, which the vault provider of the day-2 modules and the key provider of the state read; the modules name no address. The two CA variables name the mounted file `/etc/openbao-listener-ca/ca.crt` at every stage.
 
 The kit installs the chart versions it pins, and those pins are release-owned. A chart published before this listener (bp-openbao up to 1.2.126) needs a plain value in the kit, and the register in `tools/guards/cmd/openbao-plain-address/register.go` holds each such value (slot, value, pinned version, reason, end). The register is empty: the pins moved past that chart. The guard fails an entry whose slot pins a version past the entry's, an entry that matches nothing, and a default stage past `both-clients-plain` while an entry lives. The release moves the walk in this order; steps 1 and 2 are done, steps 3 to 6 are open:
 
@@ -1462,7 +1462,7 @@ spec:
   manifests:
     source:
       kind: HelmChart
-      ref: oci://ghcr.io/openova-io/bp-wordpress:1.3.0
+      ref: openova-catalog   # the NAME of a HelmRepository; omit for the catalog's own
   upgrades:
     from: [ 1.2.x, 1.1.x ]
     blocks: [ 1.0.x ]
@@ -1508,9 +1508,11 @@ Hard, conditional, and reference dependencies all supported. Catalyst installs h
 
 | `manifests.source.kind` | When to use |
 |---|---|
-| `HelmChart` | Most third-party apps with existing Helm charts |
-| `Kustomize` | Small custom apps; full patch control |
-| `OAM` | (Future, not yet supported) |
+| `HelmChart` | Most third-party apps with existing Helm charts; the release reads a Flux `HelmRepository` |
+| `Kustomize` | Small custom apps; full patch control; the release reads a Flux `GitRepository` |
+| `OAM` | (Future, not yet supported: the application controller refuses it) |
+
+`manifests.source.ref` is the **name** of that Flux object in the source namespace (`flux-system`), not a chart address: a card with its own chart repository names its `HelmRepository` there, and a card without `ref` uses the catalog's own, `openova-catalog`. The object must exist on the cluster; a card does not create it. The chart's name is `manifests.chart` and its version is `spec.version`. The Flux word `HelmRepository` is not a value of `manifests.source.kind`: the CRD refuses it.
 
 ### 3.8 Umbrella shape (HARD contract — CI-enforced)
 
