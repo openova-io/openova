@@ -25,7 +25,12 @@
 #   I8  a probe of a public name is checked against the system roots, a probe
 #       of an in-cluster name against the listener CA, over real TLS: the op of
 #       a public name served with a certificate the listener CA did not sign is
-#       applied, and an op whose server the wrong authority signed waits.
+#       applied, and an op whose server the wrong authority signed waits;
+#   I9  the log names the cause of a failed write, mount and login: the HTTP code
+#       with the server's errors, or curl's exit when no answer comes; neither
+#       the token nor the service-account token is in any log of this test;
+#   I10 a peer that takes the call and never answers costs a tick one time limit
+#       for all its ops, and the tick applies everything else.
 #
 set -euo pipefail
 
@@ -43,7 +48,7 @@ helm template openbao . --namespace openbao -f "$TMP/v.json" > "$TMP/render.yaml
 
 # ── fake OpenBao ──────────────────────────────────────────────────────────
 cat > "$TMP/fake.py" <<'PYEOF'
-import json, sys, threading
+import json, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 CTL = {"login_ok": True, "fail": set()}
 K8S = {"kubernetes/": {"accessor": "auth_kubernetes_f00d", "type": "kubernetes"}}
@@ -58,6 +63,7 @@ class H(BaseHTTPRequestHandler):
     def do_GET(self):
         p = self.path
         if p.startswith("/ctl/state"): return self._send(200, {"state": STATE, "mounts": sorted(MOUNTS), "smounts": sorted(SMOUNTS), "log": LOG})
+        if p.startswith("/peer-hang/"): LOG.append(("hang", "")); time.sleep(30); return
         if p.startswith("/peer-up/"): return self._send(200, {"issuer": "x"})
         if p == "/v1/auth/token/lookup-self":
             return self._send(200, {"data": {}}) if self.headers.get("X-Vault-Token") == "t1" else self._send(403, {"errors": ["denied"]})
@@ -115,7 +121,7 @@ import os, sys, yaml
 render, tmp, peer, base = sys.argv[1:]
 cm = next(d for d in yaml.safe_load_all(open(render)) if d and d["kind"] == "ConfigMap" and d["metadata"]["name"] == "openbao-config-desired")
 url = f"https://openbao-{peer}.openbao.svc.cluster.local:8202"
-for name, target in (("up", f"{base}/peer-up"), ("down", "http://127.0.0.1:1/peer-down")):
+for name, target in (("up", f"{base}/peer-up"), ("down", "http://127.0.0.1:1/peer-down"), ("hang", f"{base}/peer-hang")):
     d = os.path.join(tmp, "desired-" + name); os.makedirs(d)
     for k, v in cm["data"].items():
         open(os.path.join(d, k), "w").write(v.replace(url, target) if k == "manifest" else v)
@@ -210,6 +216,35 @@ assert not any(k.startswith("auth/") for k in s["state"]), sorted(s["state"])
 assert "sys/policies/acl/external-secrets-read" in s["state"]
 '; then pass "I5 failed policy write ends the tick before any role"
 else bad "I5 a role was written after a failed policy write"; fi
+
+# I9
+cause() {  # $1 what, $2 the exact end of the line
+  if grep -qF -- "$2" "$TMP/run.log"; then pass "I9 $1 names its cause"; else bad "I9 $1 does not say: $2"; fi
+}
+ctl '{"fail": ["auth/kubernetes/role/external-secrets", "sys/mounts/transit"]}'
+if run "$TMP/desired-up" 1; then bad "I9 a failed write must leave the tick pending"; fi
+cp "$TMP/run.log" "$TMP/i9.log"
+cause "a failed write" 'WARN: write auth/kubernetes/role/external-secrets failed: HTTP 500: "boom"'
+cause "a failed mount" 'WARN: enable secrets mount transit/ failed: HTTP 500: "boom"'
+ctl '{"login_ok": false}'
+if run "$TMP/desired-up" 1; then bad "I9 a refused login must leave the tick pending"; fi
+cat "$TMP/run.log" >> "$TMP/i9.log"
+cause "a refused login" '(auth-bootstrap has not bound it yet?): HTTP 400: "role not found"'
+if BASE=http://127.0.0.1:1 run "$TMP/desired-up" 1; then bad "I9 a silent server must leave the tick pending"; fi
+cat "$TMP/run.log" >> "$TMP/i9.log"
+cause "a server that does not answer" '(auth-bootstrap has not bound it yet?): no answer, curl exit 7: '
+if grep -qE 'sa-jwt|client_token|t1"' "$TMP/i9.log" "$TMP/payload.json.why"; then bad "I9 a token is in the log"; else pass "I9 no token in the log"; fi
+
+# I10
+ctl '{}'
+if CALL_SECONDS=2 run "$TMP/desired-hang" 1; then bad "I10 a hanging peer must leave the tick pending"
+elif state | python3 -c '
+import json,sys
+s=json.load(sys.stdin); man=[l.split() for l in open(sys.argv[1]) if l.strip()]
+assert sum(1 for l in s["log"] if l[0] == "hang") == 1, "the peer was asked more than once"
+assert {o[1] for o in man if len(o) == 2 and o[0] == "write"} == set(s["state"]), "an op of this region waited"
+' "$TMP/desired-hang/manifest" && [ "$(grep -c 'does not answer yet' "$TMP/run.log")" = 8 ]; then pass "I10 a hanging peer is asked once; its 8 ops wait, every other op applied"
+else bad "I10 hanging peer handling"; fi
 
 # I6 + I7: one extra policy op whose payload names the accessor twice.
 cp -r "$TMP/desired-up" "$TMP/desired-acc"
