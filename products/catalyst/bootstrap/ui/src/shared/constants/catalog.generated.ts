@@ -4537,6 +4537,50 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-valkey-instance",
+    "slug": "valkey-instance",
+    "title": "Valkey",
+    "summary": "A Valkey server of your own, for caches, sessions, queues and rate limits. It speaks the Redis protocol and is reached only from your own namespace, with a password.",
+    "icon": "valkey.svg",
+    "tagline": null,
+    "tags": [
+      "valkey",
+      "redis",
+      "cache",
+      "data"
+    ],
+    "visibility": "unlisted",
+    "class": "data-service",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-vcluster-helmrepo",
     "slug": "vcluster-helmrepo",
     "title": "vCluster HelmRepository",
@@ -4966,6 +5010,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/tempo/blueprint.yaml",
   "platform/temporal/blueprint.yaml",
   "platform/trivy/blueprint.yaml",
+  "platform/valkey-instance/blueprint.yaml",
   "platform/valkey/blueprint.yaml",
   "platform/vcluster-helmrepo/blueprint.yaml",
   "platform/velero/blueprint.yaml",

@@ -208,7 +208,7 @@ Components are categorized by where they run:
 |---|---|---|
 | **Catalyst control plane** | Host namespaces of the region clusters. `bp-catalyst-platform`, which carries the API, the console and most controllers, runs in the primary region only (§10.7). A region is one cluster, with no separate management cluster ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md)) | console, marketplace, admin, projector, catalog-svc, provisioning, environment-controller, blueprint-controller, useraccess-controller, organization-controller, application-controller, continuum-controller, billing, gitea, nats-jetstream, openbao, keycloak, observability (Grafana stack) |
 | **Per-host-cluster infrastructure** | Every region's cluster, one host namespace per component ([ADR-0019](adr/0019-zones-are-namespaces-and-an-edge-pool.md)) | cilium, external-dns, powerdns, coraza, flux, crossplane, opentofu (Phase-0 only), sealed-secrets (Phase-0 only), cert-manager, external-secrets, kyverno, trivy, falco, sigstore, syft-grype, vpa, keda, reloader, seaweedfs, velero, harbor |
-| **Application Blueprints** | Inside per-Org vClusters | cnpg, cnpg-pair, ferretdb, valkey, strimzi, clickhouse, opensearch, stalwart, livekit, matrix, stunner, guacamole, milvus, neo4j, vllm, kserve, knative, librechat, bge, llm-gateway, anthropic-adapter, langfuse, nemo-guardrails, temporal, flink, debezium, iceberg, openmeter, litmus |
+| **Application Blueprints** | Inside per-Org vClusters | cnpg, cnpg-pair, ferretdb, valkey, valkey-instance, strimzi, clickhouse, opensearch, stalwart, livekit, matrix, stunner, guacamole, milvus, neo4j, vllm, kserve, knative, librechat, bge, llm-gateway, anthropic-adapter, langfuse, nemo-guardrails, temporal, flink, debezium, iceberg, openmeter, litmus |
 
 The **same upstream technology** can serve in multiple categories. For example: Valkey is **not** part of the control plane (JetStream KV replaces it there) but **is** available as an Application Blueprint when a User wants Redis-compatible caching. Similarly, Strimzi/Kafka is an Application Blueprint; the Catalyst control plane uses NATS JetStream for events.
 
@@ -1060,6 +1060,7 @@ Optional and à la carte. Users install them as Applications when they need them
 | `bp-ferretdb` | MongoDB wire protocol on PostgreSQL | Via CNPG WAL streaming |
 | `bp-strimzi` | Apache Kafka streaming | MirrorMaker2 |
 | `bp-valkey` | Redis-compatible cache | REPLICAOF |
+| `bp-valkey-instance` | An Organization's own Valkey server, ordered from the catalog: profile `cache` or `durable`, password as a mounted file | None: one server in one region |
 | `bp-clickhouse` | OLAP analytics | ReplicatedMergeTree |
 | `bp-opensearch` | Search + hot SIEM backend | Cross-cluster replication |
 
