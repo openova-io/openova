@@ -369,7 +369,7 @@ locals {
   # the same on every cloud: CLD-023 deleted the Hetzner overlay.
   providers_path_correct = length(regexall("(?m)^[ ]+path: ./clusters/_template/infrastructure/providers$", local.root_children)) > 0
 
-  kustomization_names = [for m in regexall("(?m)^kind: Kustomization\nmetadata:\n  name: (.+)$", local.flux_bootstrap_yaml) : m[0]]
+  kustomization_names = [for m in regexall("(?m)^kind: Kustomization\nmetadata: [{]name: ([^,}]+)", local.flux_bootstrap_yaml) : m[0]]
   root_path           = one([for m in regexall("(?m)^  path: \\./(.+)$", local.flux_bootstrap_yaml) : m[0]])
   root_folder_exists  = fileexists("${path.module}/../../../../${local.root_path}/kustomization.yaml")
 
