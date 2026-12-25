@@ -101,6 +101,7 @@ loopback listener's cluster port is 127.0.0.1:8204, so it never takes 8201. */}}
           bound_service_account_names      = ["openbao-config"]
           bound_service_account_namespaces = [{{ .Release.Namespace | quote }}]
           token_policies                   = ["openbao-config-admin"]
+          audience                         = "openbao"
           token_ttl                        = "15m"
           token_max_ttl                    = "1h"
         }

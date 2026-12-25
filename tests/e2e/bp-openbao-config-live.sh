@@ -867,7 +867,7 @@ for port in "$PA" "$PB"; do
     kubernetes_ca_cert=@"$KCA" token_reviewer_jwt="$REVIEWER" disable_local_ca_jwt=true >/dev/null
   # The self-initialisation's role of the reconciler (templates/seal-config.yaml), now on this mount.
   BAO_ADDR="http://127.0.0.1:$port" BAO_TOKEN=root timeout 20 bao write auth/kubernetes/role/openbao-config-admin \
-    bound_service_account_names=openbao-config bound_service_account_namespaces=openbao token_policies=openbao-config-admin token_ttl=15m token_max_ttl=1h >/dev/null
+    bound_service_account_names=openbao-config bound_service_account_namespaces=openbao token_policies=openbao-config-admin audience=openbao token_ttl=15m token_max_ttl=1h >/dev/null
 done
 run_reconciler_k8s() {  # $1 port $2 desired dir: one tick, logged in through auth/kubernetes
   local rc=0
