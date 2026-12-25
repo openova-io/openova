@@ -166,6 +166,16 @@ spec:
         property: cookie_secret
 {{- end }}
 ---
+# The gate's own account. It is bound to no role and its token is not mounted.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ printf "%s-gate" .Release.Name | quote }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agenity.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
 # ── oauth2-proxy Deployment ────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
@@ -185,8 +195,12 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: bp-oidc-gate
+        # Not in the selector above, which cannot change. By this label a
+        # network rule for the whole release finds the gate too.
+        app.kubernetes.io/instance: {{ .Release.Name }}
         catalyst.openova.io/component: {{ $gateName | quote }}
     spec:
+      serviceAccountName: {{ printf "%s-gate" .Release.Name | quote }}
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
