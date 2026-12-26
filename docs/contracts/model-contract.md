@@ -67,7 +67,8 @@ A request whose `model` is not an alias gets HTTP 404 with the error code `model
 | `n` | native, up to 8 | native |
 | `temperature`, `top_p` | native where the model takes them, else ignored; a `temperature` above 1 becomes 1 (emulated), and `top_p` beside `temperature` is ignored | native |
 | `seed`, `presence_penalty`, `frequency_penalty`, `logit_bias` | ignored | native |
-| `prediction`, `service_tier`, `moderation`, `messages[].name`, `image_url.detail` other than `auto` | ignored | ignored |
+| `service_tier` | native: when all places are taken, `priority` (or `fast`) goes before `default`, and `flex` after it and into at most half of the places; the answer names the tier | ignored |
+| `prediction`, `moderation`, `messages[].name`, `image_url.detail` other than `auto` | ignored | ignored |
 | `verbosity` | emulated by an instruction | ignored |
 | `store` | the completion is kept, but the gateway has no route to read it | ignored |
 | `logprobs`, `top_logprobs` | refused | native |
@@ -206,7 +207,7 @@ The gateway sets these headers from the verified credential, after it has remove
 | `x-openova-alias` | the `model` that the caller sent | the same |
 | `x-request-id` | the caller's value if it matches `^[A-Za-z0-9._-]{8,64}$`, otherwise a new ULID | the same |
 
-Every header is required. Readers: the usage event reads the Organization and the alias; the counters and the log line of the meter read the principal kind and the principal; gate checks read `x-request-id`. A header with no reader is not added.
+Every header is required. Readers: the usage event reads the Organization and the alias; the counters and the log line of the meter read the principal kind and the principal; the simulation back end reads the Organization, the principal and its kind, who take turns when its places are taken; gate checks read `x-request-id`. A header with no reader is not added.
 
 ## 4. Usage event
 

@@ -18,6 +18,7 @@ import {
   type RunEvent,
   type RunSpec,
   type Sink,
+  type Tier,
   type Upstream,
   type Usage,
   type WebSearch,
@@ -514,23 +515,31 @@ class Assembler {
 
 // ---- The engine
 
-/** Who wants a place: a caller, a further answer of an admitted request, or a run that nobody waits for. */
-type Place = "caller" | "extra" | "patient";
-interface Waiter { place: Place; organization: string; grant(): void }
+/** The order of the tiers. Those behind "default" take at most half of the places together. */
+const RANKS: Record<Tier, number> = { priority: 0, default: 1, flex: 2, background: 3 };
 
-/** A patient run that found no place within this time is refused. */
+/**
+ * What a run asks of the queue. `further`: part of a request that has begun, so it is not refused; `overdue`: one of these
+ * that has waited as long as a request may; `sibling`: a further answer to one prompt. The organization and the caller are
+ * those of one tier: what they get in one takes no turn of theirs in another.
+ */
+interface Want { rank: number; low: boolean; further: boolean; sibling: boolean; overdue: boolean; priority: number; organization: string; caller: string }
+interface Waiter { want: Want; grant(): void }
+
+/** A background run that found no place within this time is refused. */
 const PATIENCE_MS = 3600000;
 
 export class AxonEngine implements Engine {
   private o: Required<Omit<EngineOptions, "affinityTtlMs">> & { affinityTtlMs: Record<CacheTtl, number> };
   private active = 0;
   private queue: Waiter[] = [];
-  /** The runs that nobody waits for: behind everybody in the queue, and out of its count. */
-  private patient: Waiter[] = [];
-  private patientActive = 0;
-  /** Their organizations: runs at work, and which of them got a place last. */
-  private turns = new Map<string, { active: number; last: number }>();
+  /** Runs at work of the tiers that take at most half of the places. */
+  private lowActive = 0;
+  /** The organizations and callers that wait, and when each had its last turn, or began to wait; counted in places given. */
+  private turns = new Map<string, number>();
   private granted = 0;
+  /** Who got the last place. */
+  private last?: Want;
   /** One controller per generation at work; the shutdown aborts them. */
   private live = new Set<AbortController>();
   /** Runs told to end that have not ended yet. */
@@ -548,7 +557,7 @@ export class AxonEngine implements Engine {
   }
 
   stats(): EngineStats {
-    return { active: this.active, queued: this.queue.length + this.patient.length, maxActive: this.o.maxActive, ...this.o.upstream.stats(), ...this.count, tokens: { ...this.tokens } };
+    return { active: this.active, queued: this.queue.length, maxActive: this.o.maxActive, ...this.o.upstream.stats(), ...this.count, tokens: { ...this.tokens } };
   }
 
   /** Refuses new requests, ends the queued and the running ones with an error, then closes the upstream. */
@@ -592,10 +601,8 @@ export class AxonEngine implements Engine {
 
   /** One answer, from its slot to its end. */
   private async answer(choice: number, shared: Shared, begin?: () => void): Promise<Answer> {
-    // The other answers of an admitted request wait for a slot as long as it takes: their caller may be reading already.
-    const organization = shared.g.patient ?? "";
-    const place = choice > 0 ? "extra" : shared.g.patient !== undefined ? "patient" : "caller";
-    await this.slot(shared.all, place, organization);
+    const want = this.wantOf(shared.g, choice);
+    await this.slot(shared.all, want);
     if (choice === 0) shared.sink?.start?.();
     const own = new AbortController();
     const stop = () => own.abort(shared.all.reason);
@@ -613,8 +620,8 @@ export class AxonEngine implements Engine {
       clearTimeout(deadline);
       shared.all.removeEventListener("abort", stop);
       // The answer does not wait for its child to go, but the slot does: a slot is a child's memory.
-      if (ended.length === 0) this.free(place, organization);
-      else void Promise.all(ended).then(() => this.free(place, organization));
+      if (ended.length === 0) this.free(want);
+      else void Promise.all(ended).then(() => this.free(want));
     }
   }
 
@@ -781,33 +788,57 @@ export class AxonEngine implements Engine {
 
   // ---- The queue
 
-  /** Whether a place is free for one of this kind. */
-  private hasRoom(place: Place): boolean {
-    return this.active < this.o.maxActive && (place !== "patient" || this.patientActive < Math.max(1, Math.floor(this.o.maxActive / 2)));
+  private wantOf(g: Generation, choice: number): Want {
+    const { tier = "default", priority = 0, organization = "", principal = "" } = g;
+    const [rank, sibling, own] = [RANKS[tier], choice > 0, `${tier}\n${organization}`];
+    return { rank, low: rank > RANKS.default, further: sibling || g.further === true, sibling, overdue: false, priority, organization: own, caller: `${own}\n${principal}` };
   }
 
-  private take(place: Place, organization: string): void {
+  /** Whether a place is free for it. Nobody who could have it waits then: each freed place is given on at once. */
+  private hasRoom({ low }: Want): boolean {
+    return this.active < this.o.maxActive && (!low || this.lowActive < Math.max(1, Math.floor(this.o.maxActive / 2)));
+  }
+
+  private take(want: Want): void {
     this.active++;
-    if (place !== "patient") return;
-    this.patientActive++;
-    this.turns.set(organization, { active: (this.turns.get(organization)?.active ?? 0) + 1, last: ++this.granted });
+    if (want.low) this.lowActive++;
+    this.granted++;
+    for (const key of [want.organization, want.caller]) if (this.turns.has(key)) this.turns.set(key, this.granted);
+    this.last = want;
   }
 
-  /** The next run that nobody waits for: of the organization with the fewest at work, then of the one whose last turn is longest ago. */
-  private nextPatient(): Waiter | undefined {
-    const of = (w: Waiter) => this.turns.get(w.organization) ?? { active: 0, last: 0 };
-    return this.patient.reduce<Waiter | undefined>((a, b) => (a && (of(a).active - of(b).active || of(a).last - of(b).last) <= 0 ? a : b), undefined);
+  /** Who begins to wait stands behind all who wait already, and before the one who was served last. */
+  private join({ organization, caller }: Want): void {
+    const last = [this.last?.organization, this.last?.caller];
+    for (const key of [organization, caller]) if (!this.turns.has(key)) this.turns.set(key, last.includes(key) ? this.granted : this.granted - 0.5);
   }
 
-  /** A slot, at once while one is free and nobody waits; else in order. */
-  private slot(signal: AbortSignal, place: Place, organization: string): Promise<void> {
+  /**
+   * The next one there is room for: by tier, but at most every second place goes to an overdue one before all tiers; then
+   * the organizations take turns, and the callers of one; of one caller the further answers to a prompt, then by priority,
+   * then the one that came first. A turn is one answer. What a caller has at work does not count: who has a long answer
+   * would wait behind everybody else for as long as it takes.
+   */
+  private next(): Waiter | undefined {
+    const rank = (w: Want) => (w.overdue && !this.last?.overdue ? -1 : w.rank);
+    const turn = (key: string) => this.turns.get(key)!;
+    const order = (a: Want, b: Want) =>
+      rank(a) - rank(b) ||
+      (a.organization !== b.organization ? turn(a.organization) - turn(b.organization)
+        : a.caller !== b.caller ? turn(a.caller) - turn(b.caller)
+        : Number(b.sibling) - Number(a.sibling) || a.priority - b.priority);
+    return this.queue.filter((w) => this.hasRoom(w.want)).reduce<Waiter | undefined>((a, b) => (a && order(a.want, b.want) <= 0 ? a : b), undefined);
+  }
+
+  /** A slot, at once while one is free; else in order. After the longest wait a request is refused, and a further answer is overdue. */
+  private slot(signal: AbortSignal, want: Want): Promise<void> {
     if (signal.aborted) return Promise.reject(signal.reason);
-    const queue = place === "patient" ? this.patient : this.queue;
-    if (this.hasRoom(place) && this.queue.length === 0 && queue.length === 0) {
-      this.take(place, organization);
+    if (this.hasRoom(want)) {
+      this.take(want);
       return Promise.resolve();
     }
-    if (place === "caller" && queue.filter((w) => w.place === "caller").length >= this.o.queueMax) {
+    const { rank, further } = want;
+    if (!further && rank !== RANKS.background && this.queue.filter((w) => w.want.rank === rank && !w.want.further).length >= this.o.queueMax) {
       this.count.rejected429++;
       return Promise.reject(busy());
     }
@@ -815,14 +846,14 @@ export class AxonEngine implements Engine {
       const leave = () => {
         clearTimeout(timer);
         signal.removeEventListener("abort", gone);
-        queue.splice(queue.indexOf(waiter), 1);
+        this.queue.splice(this.queue.indexOf(waiter), 1);
+        for (const key of [want.organization, want.caller]) if (!this.queue.some((w) => w.want.organization === key || w.want.caller === key)) this.turns.delete(key);
       };
       const waiter: Waiter = {
-        place,
-        organization,
+        want,
         grant: () => {
           leave();
-          this.take(place, organization);
+          this.take(want);
           resolve();
         },
       };
@@ -830,29 +861,22 @@ export class AxonEngine implements Engine {
         leave();
         reject(signal.reason);
       };
-      const timer = place === "extra" ? undefined : setTimeout(() => {
+      const timer = setTimeout(() => {
+        if (further) return void (want.overdue = true);
         leave();
         this.count.rejected429++;
         reject(busy());
-      }, place === "patient" ? PATIENCE_MS : this.o.queueWaitMs);
+      }, !further && rank === RANKS.background ? PATIENCE_MS : this.o.queueWaitMs);
       signal.addEventListener("abort", gone, { once: true });
-      queue.push(waiter);
+      this.join(want);
+      this.queue.push(waiter);
     });
   }
 
-  private free(place: Place, organization: string): void {
+  private free({ low }: Want): void {
     this.active--;
-    if (place === "patient") {
-      this.patientActive--;
-      this.turns.get(organization)!.active--;
-    }
-    for (;;) {
-      const next = this.queue[0] ?? this.nextPatient();
-      if (!next || !this.hasRoom(next.place)) break;
-      next.grant();
-    }
-    // whose turn was when matters only while somebody waits
-    if (this.patient.length === 0) for (const [key, { active }] of this.turns) if (active === 0) this.turns.delete(key);
+    if (low) this.lowActive--;
+    for (let next = this.next(); next; next = this.next()) next.grant();
   }
 
   // ---- Where a conversation lives

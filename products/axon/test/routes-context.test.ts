@@ -67,6 +67,17 @@ test("compaction: one item takes the place of the context, and the next turns go
   assert.deepEqual([sent(5), sent(6)], [later, later]);
 });
 
+test("compaction: the summary and the answer after it keep their place in the queue", async () => {
+  const input = [user(words("q", 900)), assistant(words("a", 900)), user("and now?")];
+  s.engine.script = both("short", "ok");
+  for (const [more, tier] of [[{ service_tier: "flex" }, "flex"], [{ background: true }, "background"]] as const) {
+    s.engine.seen = [];
+    const r = await json(post({ input, ...compaction(1000), ...more, priority: 4 }));
+    for (let i = 0; i < 200 && s.engine.seen.length < 2; i++) await new Promise((go) => setTimeout(go, 5));
+    assert.deepEqual(s.engine.seen.map((g) => [g.tier, g.priority]), [[tier, 4], [tier, 4]], JSON.stringify(r));
+  }
+});
+
 test("compaction: told as events, and a failure before the answer is one of HTTP", async () => {
   const input = [user("a"), assistant(words("b", 1500)), user("c")];
   s.engine.script = both("short", "answer");
