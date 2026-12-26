@@ -167,6 +167,7 @@ const ALL_SECTIONS = [
   'menu',
   // SVC-300: the catalogue choices are an anchored section next to Menu.
   'capabilities',
+  'model-access',
   'notifications',
   'members',
   'danger-zone',
