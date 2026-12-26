@@ -73,7 +73,17 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
           exceeds container) and py-8 keeps top/bottom breathing room. */}
       <div className="flex-1 overflow-y-auto bg-[--color-surface-0]">
         <div className="min-h-full flex items-center justify-center p-6 sm:p-8">
-          <div className="w-full max-w-sm py-8">{children}</div>
+          <div className="w-full max-w-sm py-8">
+            {/* The left panel is hidden below lg; the name stays. */}
+            <div
+              data-testid="auth-compact-brand"
+              className="mb-8 flex items-center justify-center gap-2.5 lg:hidden"
+            >
+              <OOLogo h={22} id="auth-compact-logo" />
+              <span className="text-sm font-semibold text-[var(--color-text-strong)] tracking-tight">OpenOva <span className="text-[var(--color-text-dim)] font-normal">Sovereign</span></span>
+            </div>
+            {children}
+          </div>
         </div>
       </div>
     </div>
