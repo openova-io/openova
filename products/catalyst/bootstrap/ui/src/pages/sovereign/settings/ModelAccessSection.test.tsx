@@ -56,11 +56,11 @@ afterEach(() => {
 
 describe('ModelAccessSection', () => {
   it.each([
-    ['no key', ABSENT, 'Not connected: no key is stored.'],
+    ['no key', ABSENT, 'Not connected: the model service has no key.'],
     ['a key that works', access({ state: 'valid', lastRefreshAt: LATER }), 'Connected. Every model answered on'],
     ['a refused key', access({ state: 'rejected', lastRefreshAt: LATER }), 'The provider refused the stored key'],
-    ['a key younger than the last try', access({ state: 'valid', lastRefreshAt: EARLIER }), 'is being tried'],
-    ['a key without a try', access({ state: 'valid' }), 'is being tried'],
+    ['a key younger than the last try', access({ state: 'valid', lastRefreshAt: EARLIER }), 'not every model has answered to it yet'],
+    ['a key without a try', access({ state: 'valid' }), 'not every model has answered to it yet'],
     ['a sign-in that works', access({ state: 'valid', expiresAt: LATER, lastRefreshAt: LATER }), 'A sign-in is in use.'],
     ['a sign-in that ended', access({ state: 'expired', expiresAt: EARLIER, lastRefreshAt: EARLIER }), 'The stored sign-in no longer works.'],
   ])('says what is true with %s', async (_name, answer, text) => {
@@ -80,6 +80,55 @@ describe('ModelAccessSection', () => {
     await act(async () => void vi.advanceTimersByTime(600_000))
     expect(calls).toHaveLength(4)
     expect(document.body.innerHTML).not.toContain(KEY)
+  })
+
+  it.each([
+    ['answers for some models only', { state: 'valid' }, 'not every model has answered to it yet'],
+    ['never reached the model service', { state: 'absent' }, 'Not connected: the model service has no key.'],
+  ])('does not say for ever that a key is being tried when it %s', async (_name, axon, text) => {
+    await show(ABSENT, { status: 200, body: { stored: { version: 1 } } }, access(axon))
+    await store(KEY)
+    expect(state()).toContain('is being tried')
+    await act(async () => void vi.advanceTimersByTime(40_000))
+    expect(state()).toContain(text)
+  })
+
+  it('shields the key from the eye and from every password store', async () => {
+    await show(ABSENT)
+    // a password field is what a browser offers to keep
+    expect(field().type).toBe('text')
+    expect(field().className).toContain('[-webkit-text-security:disc]')
+    expect(field().autocomplete).toBe('off')
+    for (const name of ['data-1p-ignore', 'data-lpignore', 'data-bwignore']) expect(field().getAttribute(name)).toBe('true')
+  })
+
+  it('gives every request an end, so that a hanging store clears the field too', async () => {
+    const limit = new AbortController()
+    const timeout = vi.spyOn(AbortSignal, 'timeout').mockReturnValue(limit.signal)
+    await show(ABSENT)
+    vi.stubGlobal('fetch', (_url: string, init: RequestInit) =>
+      new Promise((_, reject) => init.signal!.addEventListener('abort', () => reject(new DOMException('late', 'TimeoutError')))),
+    )
+    await store(KEY)
+    expect(field().value).toBe(KEY)
+    await act(async () => limit.abort())
+    expect(field().value).toBe('')
+    expect(screen.getByTestId('settings-model-access-error').textContent).toContain('The platform did not answer.')
+    expect(timeout.mock.calls).toEqual([[20_000], [20_000]])
+    timeout.mockRestore()
+  })
+
+  it('a slow answer does not replace that of a later look', async () => {
+    await show(ABSENT)
+    const open: ((axon: Record<string, string>) => void)[] = []
+    vi.stubGlobal('fetch', () =>
+      new Promise((resolve) => open.push((axon) => resolve({ ok: true, status: 200, json: async () => access(axon).body }))),
+    )
+    fireEvent.click(screen.getByTestId('settings-model-access-look'))
+    fireEvent.click(screen.getByTestId('settings-model-access-look'))
+    await act(async () => open[1]!({ state: 'valid', lastRefreshAt: LATER }))
+    await act(async () => open[0]!({ state: 'absent' }))
+    expect(state()).toContain('Connected.')
   })
 
   it('looks again when it is asked to', async () => {
@@ -110,7 +159,7 @@ describe('ModelAccessSection', () => {
     [422, 'not-a-credential-document', 'did not take this key'],
     [503, 'openbao-unavailable', 'The secret store does not answer now.'],
     [502, undefined, 'HTTP 502'],
-    [0, undefined, 'no connection'],
+    [0, undefined, 'The platform did not answer.'],
   ])('clears the field and gives the reason when the route answers %i %s', async (status, error, text) => {
     await show(ABSENT, { status, body: error ? { error } : null })
     await store(KEY)

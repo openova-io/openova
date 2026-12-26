@@ -15,6 +15,8 @@ import { API_BASE } from '@/shared/config/urls'
 const ROUTE = `${API_BASE}/v1/sovereign/simulation-credential`
 /** Axon looks for a new key every 30 seconds; the try takes a moment more. */
 const LOOK_AFTER_MS = 40_000
+/** A request that hangs would keep the key in the field. */
+const CALL_TIMEOUT_MS = 20_000
 
 interface ModelAccess {
   stored: { version: number; updatedAt?: string }
@@ -35,6 +37,7 @@ const REASONS: Record<string, string> = {
   'openbao-not-configured': 'This installation has no secret store for the key.',
   'version-moved': 'Somebody stored another key at the same moment. Paste yours again.',
   'not-a-credential-document': 'The platform did not take this key. Copy it again, whole.',
+  'no connection': 'The platform did not answer. Look again in a minute, before you store a key once more.',
 }
 
 const reason = (code: string) => REASONS[code] ?? `The platform did not answer as expected (${code}).`
@@ -42,7 +45,11 @@ const reason = (code: string) => REASONS[code] ?? `The platform did not answer a
 /** The JSON of the answer, or the code of its refusal. */
 async function call(init?: RequestInit): Promise<{ body: unknown } | { code: string }> {
   try {
-    const resp = await fetch(ROUTE, { ...init, headers: { Accept: 'application/json', 'Content-Type': 'application/json' } })
+    const resp = await fetch(ROUTE, {
+      ...init,
+      headers: { Accept: 'application/json', 'Content-Type': 'application/json' },
+      signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+    })
     const body = (await resp.json().catch(() => null)) as { error?: unknown } | null
     if (resp.ok) return { body }
     return { code: typeof body?.error === 'string' ? body.error : resp.status === 401 ? 'unauthenticated' : `HTTP ${resp.status}` }
@@ -58,8 +65,8 @@ async function readAccess(): Promise<Load> {
   return access?.axon && access.stored ? { status: 'loaded', access } : { status: 'failed', code: 'an answer without a state' }
 }
 
-/** What the state means for the person who reads it. */
-function told({ stored, axon }: ModelAccess, justStored: boolean): { tone: 'good' | 'bad' | 'open'; text: string } {
+/** What the state means for the person who reads it; `trying` from the store until the look after it. */
+function told({ stored, axon }: ModelAccess, trying: boolean): { tone: 'good' | 'bad' | 'open'; text: string } {
   // the last try is about the stored key only when it is younger than the key
   const tried = Date.parse(axon.lastRefreshAt || '') >= Date.parse(stored.updatedAt || '')
   if (axon.expiresAt) {
@@ -76,8 +83,13 @@ function told({ stored, axon }: ModelAccess, justStored: boolean): { tone: 'good
       text: 'The provider refused the stored key, so no model answers. Check that it was copied whole and that its account has credit, then store it again.',
     }
   }
-  if (axon.state === 'absent' && !justStored) return { tone: 'open', text: 'Not connected: no key is stored.' }
-  return { tone: 'open', text: 'A key is stored and is being tried with each model. This takes about half a minute.' }
+  if (trying) return { tone: 'open', text: 'A key is stored and is being tried with each model. This takes about half a minute.' }
+  if (axon.state === 'absent') return { tone: 'open', text: 'Not connected: the model service has no key.' }
+  // Axon gives a time only when every model answered or the key was refused
+  return {
+    tone: 'open',
+    text: 'A key is stored, but not every model has answered to it yet. The provider may be busy or out of reach. Look again in a few minutes.',
+  }
 }
 
 /** What is wrong with a pasted text, before it is sent; '' when it can be a key. */
@@ -94,27 +106,22 @@ export function ModelAccessSection() {
   const id = useId()
   const inputRef = useRef<HTMLInputElement>(null)
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined)
+  const looks = useRef(0)
   const [load, setLoad] = useState<Load>({ status: 'loading' })
-  const [justStored, setJustStored] = useState(false)
+  const [trying, setTrying] = useState(false)
   const [error, setError] = useState('')
   const [sending, setSending] = useState(false)
 
-  const look = useCallback(() => {
-    let cancelled = false
-    void readAccess().then((next) => {
-      if (!cancelled) setLoad(next)
-    })
-    return () => {
-      cancelled = true
-    }
+  const look = useCallback(async () => {
+    const mine = ++looks.current
+    const next = await readAccess()
+    // a slow answer never replaces that of a later look
+    if (mine === looks.current) setLoad(next)
   }, [])
 
   useEffect(() => {
-    const cancel = look()
-    return () => {
-      cancel()
-      clearTimeout(timer.current)
-    }
+    void look()
+    return () => clearTimeout(timer.current)
   }, [look])
 
   async function submit(e: FormEvent) {
@@ -131,10 +138,10 @@ export function ModelAccessSection() {
     input.value = ''
     setSending(false)
     if ('code' in answer) return setError(reason(answer.code))
-    setJustStored(true)
-    look()
+    setTrying(true)
+    void look()
     clearTimeout(timer.current)
-    timer.current = setTimeout(look, LOOK_AFTER_MS)
+    timer.current = setTimeout(() => void look().then(() => setTrying(false)), LOOK_AFTER_MS)
   }
 
   if (load.status === 'loading') {
@@ -144,7 +151,7 @@ export function ModelAccessSection() {
       </p>
     )
   }
-  const now = load.status === 'loaded' ? told(load.access, justStored) : { tone: 'bad' as const, text: reason(load.code) }
+  const now = load.status === 'loaded' ? told(load.access, trying) : { tone: 'bad' as const, text: reason(load.code) }
   const canStore = load.status === 'loaded' || load.code === 'axon-unavailable'
 
   return (
@@ -155,7 +162,7 @@ export function ModelAccessSection() {
         </p>
         <button
           type="button"
-          onClick={() => look()}
+          onClick={() => void look()}
           className="rounded-md border border-[var(--color-border)] px-3 py-1 text-xs text-[var(--color-text)]"
           data-testid="settings-model-access-look"
         >
@@ -174,11 +181,15 @@ export function ModelAccessSection() {
           <label htmlFor={`${id}-key`} className="mt-3 block text-xs font-medium text-[var(--color-text)]">
             API key
           </label>
+          {/* masked text, not a password field: a browser would offer to keep the key in the person's own account */}
           <input
             ref={inputRef}
             id={`${id}-key`}
-            type="password"
+            type="text"
             autoComplete="off"
+            data-1p-ignore
+            data-lpignore="true"
+            data-bwignore
             autoCapitalize="none"
             autoCorrect="off"
             spellCheck={false}
@@ -187,7 +198,7 @@ export function ModelAccessSection() {
             aria-invalid={error !== ''}
             aria-describedby={error ? `${id}-error` : `${id}-hint`}
             data-testid="settings-model-access-key"
-            className="mt-1 h-9 w-full max-w-xl rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-2 font-mono text-sm text-[var(--color-text-strong)]"
+            className="mt-1 h-9 w-full max-w-xl rounded-md border border-[var(--color-border)] bg-[var(--color-bg)] px-2 font-mono text-sm text-[var(--color-text-strong)] [-webkit-text-security:disc]"
           />
           {error ? (
             <p id={`${id}-error`} role="alert" className="mt-1 text-xs text-[var(--color-error)]" data-testid="settings-model-access-error">
