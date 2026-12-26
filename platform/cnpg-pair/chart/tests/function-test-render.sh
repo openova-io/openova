@@ -77,7 +77,9 @@ echo "[function-test] Against stand-ins: the rendered script passes only when al
 # First each Pod path becomes a mark, then each mark its folder: $TMP may itself lie
 # in /tmp/, and an expression must not rewrite a path that an earlier one put in.
 pod_script() {
-  part "$1" "$2" | awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' \
+  local y
+  y="$(part "$1" "$2")"
+  awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' <<<"$y" \
     | sed -e 's#/tools#@TOOLS@#g' -e 's#/tmp/#@RUN@/#g' -e 's#/var/run/secrets/kubernetes.io/serviceaccount#@ACCOUNT@#g' \
       -e "s#@TOOLS@#$TMP/tools#g" -e "s#@RUN@#$TMP/run#g" -e "s#@ACCOUNT@#$TMP/etc#g"
 }
