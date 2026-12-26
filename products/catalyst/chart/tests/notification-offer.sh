@@ -20,7 +20,8 @@
 #      internal/caller, whose own tests hold what it refuses), it is read where
 #      it is mounted, and it lives the shortest time a kubelet gives;
 #  11. kit slot 13, filled as Flux fills it, gives the API the parent's address
-#      and its token, and without an address the own service's address.
+#      and its token, and without an address the own service's address;
+#  12. the literal manifest beside the template names both, empty: no caller.
 # Usage: bash tests/notification-offer.sh [CHART_DIR]
 set -euo pipefail
 
@@ -142,5 +143,10 @@ expect "slot 13 hands on the id of the audience" "$(pod "$TMP/slot-parent.yaml" 
 from_slot "" "$TMP/slot-none.yaml"
 expect "slot 13 without a parent's address" "$(value "$TMP/slot-none.yaml" CATALYST_NOTIFICATION_URL)" "CATALYST_NOTIFICATION_URL=http://notification.notification.svc.cluster.local:8080"
 expect "slot 13 without a parent's address: no token" "$(pod "$TMP/slot-none.yaml" "$projected | .audience")" ""
+
+# 12
+literal=templates/api-deployment-kustomize.yaml
+expect "the literal manifest: no address" "$(value "$literal" CATALYST_NOTIFICATION_URL)" "CATALYST_NOTIFICATION_URL="
+expect "the literal manifest: no caller token" "$(value "$literal" CATALYST_NOTIFICATION_TOKEN_FILE)" "CATALYST_NOTIFICATION_TOKEN_FILE="
 
 exit "$fail"

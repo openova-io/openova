@@ -199,6 +199,10 @@ spec:
             # an empty value registers no caller and offers nothing.
             - name: CATALYST_NOTIFICATION_URL
               value: ""
+            # ADR-0045: only an API with a parent names its token here. Empty:
+            # this one sends no sign-in code through a parent.
+            - name: CATALYST_NOTIFICATION_TOKEN_FILE
+              value: ""
             - name: CATALYST_NOTIFICATION_PUBLIC_URL
               value: ""
             - name: NOTIFY_OFFER_DOMAIN

@@ -580,9 +580,9 @@ spec:
             - name: CATALYST_NOTIFICATION_TOKEN_FILE
               value: /var/run/secrets/openova.io/parent-notification/token
             {{- else }}
-            # An API that also has CATALYST_NOTIFICATION_TOKEN_FILE, which this
-            # chart never sets, sends its sign-in codes there in every mail mode.
-            # A code for a mailbox on the Sovereign's own mail server stays there.
+            # The own service. CATALYST_NOTIFICATION_TOKEN_FILE is absent here: an
+            # API that has it is the caller of a parent and sends its sign-in
+            # codes there in every mail mode.
             - name: CATALYST_NOTIFICATION_URL
               value: {{ .Values.catalystApi.notification.url | quote }}
             {{- end }}
