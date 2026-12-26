@@ -48,6 +48,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/mailaddr"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
@@ -506,7 +507,10 @@ func prelivePinEcho() bool {
 
 // HandlePinIssue handles POST /api/v1/auth/pin/issue.
 //
-//  1. Reads {"email"} from the body. Empty email → 400 email-required.
+//  1. Reads {"email"} from the body. Empty email → 400 email-required;
+//     anything but one bare address → 400 email-invalid. The endpoint is
+//     open to everyone, so this is the trust boundary: nothing below runs
+//     for a string that is no address.
 //  2. Per-email rate-limit check (60s) → 429 pin-rate-limited.
 //  3. Verifies the openova-realm Keycloak client is CONFIGURED (a local
 //     env check — no Keycloak call, no realm write) → 503 when absent.
@@ -566,6 +570,13 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error":  "email-required",
 			"detail": "email is required",
+		})
+		return
+	}
+	if !mailaddr.IsBare(email) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error":  "email-invalid",
+			"detail": "email must be one address such as name@example.com",
 		})
 		return
 	}
