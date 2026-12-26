@@ -127,7 +127,7 @@ spec:
     size: 256
     rotationPolicy: Always
   # Opaque identity, no name a caller dials and no client usage: the
-  # Secret is read for its tls.crt alone, which carries the region's intermediate.
+  # Secret is read for its ca.crt alone.
   commonName: "authority.{{ $svc }}.{{ $ns }}"
   usages:
     - digital signature
