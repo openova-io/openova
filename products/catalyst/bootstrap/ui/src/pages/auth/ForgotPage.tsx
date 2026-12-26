@@ -40,8 +40,8 @@ export function ForgotPage() {
           </>
         ) : (
           <motion.div initial={{ opacity: 0, scale: 0.96 }} animate={{ opacity: 1, scale: 1 }} className="flex flex-col items-center gap-4 text-center py-6">
-            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[--color-success]/15">
-              <Send className="h-5 w-5 text-[--color-success]" />
+            <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[var(--color-success)]/15">
+              <Send className="h-5 w-5 text-[var(--color-success)]" />
             </div>
             <div>
               <p className="font-semibold text-[var(--color-text-strong)]">Check your inbox</p>

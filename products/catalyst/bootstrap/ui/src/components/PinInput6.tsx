@@ -135,13 +135,13 @@ export function PinInput6({
               'flex items-center justify-center select-none',
               'w-12 h-14 sm:w-14 sm:h-16',
               'text-center text-2xl sm:text-3xl font-semibold tabular-nums tracking-tight',
-              'rounded-xl border-[1.5px] bg-[--color-surface-1] text-[--color-text-primary]',
+              'rounded-xl border-[1.5px] bg-[var(--color-surface-1)] text-[var(--color-text-primary)]',
               'shadow-[0_1px_0_oklch(100%_0_0/0.04),_inset_0_-1px_0_oklch(100%_0_0/0.02)]',
               filled
-                ? 'border-[--color-brand-500]/70'
+                ? 'border-[var(--color-brand-500)]/70'
                 : isActive
-                  ? 'border-[--color-brand-500] ring-[3px] ring-[--color-brand-500]/30'
-                  : 'border-[--color-surface-border]',
+                  ? 'border-[var(--color-brand-500)] ring-[3px] ring-[var(--color-brand-500)]/30'
+                  : 'border-[var(--color-surface-border)]',
               'transition-[border-color,box-shadow,transform] duration-150 ease-out',
               disabled ? 'opacity-50' : '',
             ].join(' ')}

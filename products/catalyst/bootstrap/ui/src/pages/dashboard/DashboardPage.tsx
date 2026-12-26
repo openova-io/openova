@@ -183,7 +183,7 @@ export function DashboardPage() {
         animate={{ opacity: 1, y: 0 }}
         transition={{ duration: 0.3, delay: 0.075 }}
         data-testid="dashboard-recent-apps"
-        className="rounded-lg border border-[oklch(28%_0.02_250)] bg-[--color-surface-2] px-4 py-3"
+        className="rounded-lg border border-[oklch(28%_0.02_250)] bg-[var(--color-surface-2)] px-4 py-3"
       >
         <div className="mb-2 flex items-baseline justify-between">
           <p className="text-xs uppercase tracking-wider font-medium text-[var(--color-text-dim)]">
@@ -208,7 +208,7 @@ export function DashboardPage() {
             {recentApps.map((row, i) => (
               <li
                 key={`${row.sovereign.id}/${row.app.name}/${i}`}
-                className="rounded-md border border-[oklch(28%_0.02_250)] bg-[--color-surface] px-2.5 py-1 text-xs text-[oklch(70%_0.01_250)]"
+                className="rounded-md border border-[oklch(28%_0.02_250)] bg-[var(--color-surface)] px-2.5 py-1 text-xs text-[oklch(70%_0.01_250)]"
                 data-testid={`dashboard-recent-app-${row.app.name}`}
               >
                 <span className="font-mono text-[oklch(80%_0.01_250)]">{row.app.name}</span>
@@ -232,8 +232,8 @@ export function DashboardPage() {
           data-testid="dashboard-error"
           className="flex flex-col items-center justify-center gap-4 py-16 text-center"
         >
-          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[--color-error]/10">
-            <AlertCircle className="h-6 w-6 text-[--color-error]" />
+          <div className="flex h-12 w-12 items-center justify-center rounded-full bg-[var(--color-error)]/10">
+            <AlertCircle className="h-6 w-6 text-[var(--color-error)]" />
           </div>
           <div>
             <p className="font-medium text-[oklch(75%_0.01_250)]">Failed to load fleet</p>
@@ -271,7 +271,7 @@ function EmptyState() {
       data-testid="dashboard-empty-state"
       className="flex flex-col items-center justify-center gap-4 py-20 text-center"
     >
-      <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[--color-surface-2]">
+      <div className="flex h-14 w-14 items-center justify-center rounded-full bg-[var(--color-surface-2)]">
         <Server className="h-6 w-6 text-[var(--color-text-dimmer)]" />
       </div>
       <div>
