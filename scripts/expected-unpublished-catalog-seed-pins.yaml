@@ -46,3 +46,9 @@ unpublished:
     version: "0.1.0"
     issue: 11384
     reason: "a new chart is published by the next cut of a release candidate; until that cut 0.1.0 has no tag on the registry"
+  # platform/vcluster/chart is on main at its first version, as the row above. The row names the chart as
+  # its Chart.yaml and the seed's source.chart do (vcluster), not the Blueprint (bp-vcluster).
+  - chart: vcluster
+    version: "0.33.401"
+    issue: 7087
+    reason: "a new chart is published by the next cut of a release candidate; until that cut 0.33.401 has no tag on the registry"
