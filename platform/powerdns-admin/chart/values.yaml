@@ -72,6 +72,13 @@ service:
   targetPort: 80
   type: ClusterIP
 
+# On a two-region installation the page runs in one region, beside its writable
+# database. enabled publishes its Service over ClusterMesh, so that the sign-on
+# gate of the other region reaches it through a Service of the same name and
+# namespace (bp-catalyst-edge-routes, services.powerdnsAdmin).
+multiRegion:
+  enabled: false
+
 # Catalyst HTTPRoute (Cilium Gateway API, issue #387). Per-Sovereign
 # overlay supplies gateway.host (e.g. pdns-admin.<sovereign-fqdn>).
 gateway:
