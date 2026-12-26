@@ -22,14 +22,18 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifycallers"
 )
 
-const (
-	signinNoticeWait    = 10 * time.Second
-	signinNoticeTimeout = 12 * time.Second
-)
+const signinNoticeWait = 10 * time.Second
+
+// signinNoticeTimeout limits one request; a var, so that a test shortens it.
+var signinNoticeTimeout = 12 * time.Second
 
 // ErrRecipient says that the address itself was refused: a repeat does
 // not help, the user corrects the address.
 var ErrRecipient = errors.New("the notification service refused this recipient")
+
+// ErrUnconfirmed says that a request ended without an answer in time, also when
+// it was repeated: the service may have taken the notice and may mail the code.
+var ErrUnconfirmed = errors.New("the notification service did not answer in time, the mail may still go out")
 
 // signinNotice is the body of POST /v1/notices for a sign-in code.
 type signinNotice struct {
@@ -74,16 +78,30 @@ func sendPinNotice(to, pin string) error {
 		return err
 	}
 	status, answer, err := postSigninNotice(client, key, body)
-	// A broken connection leaves open whether the service took the notice. The
-	// same key makes the repeat safe: the service sends one mail. After a
-	// timeout the user has waited long enough and asks for a new code.
-	if err != nil && !isTimeout(err) {
-		status, answer, err = postSigninNotice(client, key, body)
-	}
+	// A broken connection and a timeout leave open whether the service took the
+	// notice. The same key makes the repeat safe: the service sends one mail.
+	unanswered := false
 	if err != nil {
-		return fmt.Errorf("sign-in notice: %w", err)
+		if unanswered = isTimeout(err); unanswered {
+			// The repeat must not wait on the connection that did not answer.
+			client.HTTP.CloseIdleConnections()
+		}
+		status, answer, err = postSigninNotice(client, key, body)
+		unanswered = unanswered || (err != nil && isTimeout(err))
 	}
-	return signinNoticeOutcome(status, answer)
+	// What the service says about the notice counts. Any other end after a
+	// request without an answer says nothing about it.
+	aboutTheNotice := false
+	if err != nil {
+		err = fmt.Errorf("sign-in notice: %w", err)
+	} else {
+		err = signinNoticeOutcome(status, answer)
+		aboutTheNotice = status == http.StatusAccepted || status == http.StatusOK || errors.Is(err, ErrRecipient)
+	}
+	if err != nil && unanswered && !aboutTheNotice {
+		return fmt.Errorf("%w: %w", ErrUnconfirmed, err)
+	}
+	return err
 }
 
 // postSigninNotice does one POST and reads the whole answer.
