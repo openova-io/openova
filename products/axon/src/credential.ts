@@ -119,11 +119,11 @@ export class Credential {
   private apiKey: { key: string; place: KeyPlace } | undefined;
   /** The provider said no to the key itself or to its account. */
   private refused = false;
-  /** When the provider last said yes or no to the key. */
+  /** When the key was last shown to the provider that then said yes or no to it. */
   private checkedAt: number | undefined;
   private nextCheckAt = 0;
-  /** The KV version that was last looked at in OpenBao, and why the last look failed. */
-  private looked: number | undefined;
+  /** The KV version that was last looked at in OpenBao, whether it was deleted there, and why the last look failed. */
+  private looked: { version: number; gone: boolean } | undefined;
   private lookError = "";
   /** Refreshing has stopped, until a key takes the place of the sign-in. */
   private halted: "rejected" | "conflict" | undefined;
@@ -197,16 +197,16 @@ export class Credential {
 
   /**
    * Asks OpenBao first: a container that starts again finds its old mount, and a sign-in there may be spent.
-   * Then it arms the one refresh timer. Without a document it waits for one, with a key for another.
+   * Then it arms the one refresh timer. Without a document it waits for one, with a key for another, and
+   * with a sign-in of the mount for the first answer of OpenBao: it is used meanwhile, but not refreshed.
    */
   async start(): Promise<void> {
     if (this.stopped || this.started) return;
     if (this.looked === undefined) await this.follow();
     if (this.apiKey) await this.check(this.apiKey);
-    if (!this.oauth) return this.look();
+    if (!this.oauth || this.looked === undefined) return this.look();
     this.started = true;
-    if (this.looked === undefined) await this.readVersion().catch((err) => this.persistFailed(err));
-    else this.version = this.looked;
+    this.version = this.looked.version;
     this.arm();
   }
 
@@ -235,19 +235,20 @@ export class Credential {
   private async newest(): Promise<{ text: string; wrong?: string } | undefined> {
     try {
       const token = await this.login();
-      const version = await this.currentVersion(token);
-      if (version === this.looked) return undefined;
-      const res = version === 0 ? undefined : await this.request(`${this.o.openbaoAddr}/v1/${this.o.kvPath}`, { headers: { "x-vault-token": token } });
+      const at = await this.place(token);
+      if (at.version === this.looked?.version && at.gone === this.looked.gone) return undefined;
+      const res = at.version === 0 || at.gone ? undefined : await this.request(`${this.o.openbaoAddr}/v1/${this.o.kvPath}`, { headers: { "x-vault-token": token } });
       const text = !res || res.status === 404 ? "" : res.ok ? ((await res.json().catch(() => ({}))) as { data?: { data?: { document?: unknown } } }).data?.data?.document : undefined;
       if (typeof text !== "string") throw new Failed(`document read failed: HTTP ${res?.status}`);
       const first = this.looked === undefined;
-      if (first) this.o.log(`the document's place in OpenBao was read, version ${version}`);
-      this.looked = version;
+      if (first) this.o.log(`the document's place in OpenBao was read, version ${at.version}`);
+      this.looked = at;
       this.lookError = "";
       return first && text === this.seen ? undefined : { text };
     } catch (err) {
       const why = err instanceof Failed ? err.message : "OpenBao was not reached";
-      if (why !== this.lookError) this.o.log(`${why}: ${this.looked === undefined ? "a new document is found once the mount shows it" : "the document in use stays"}`);
+      const until = this.looked ? "the document in use stays" : this.oauth ? "the sign-in is not refreshed before it answers" : "a new document is found once the mount shows it";
+      if (why !== this.lookError) this.o.log(`${why}: ${until}`);
       this.lookError = why;
       const mount = this.read();
       return this.looked === undefined && (mount.wrong ?? mount.text) !== this.seen ? mount : undefined;
@@ -258,13 +259,15 @@ export class Credential {
   private async check(shown: { key: string; place: KeyPlace }): Promise<void> {
     if (shown.place.platform !== "anthropic" || this.o.models.length === 0 || this.o.now() < this.nextCheckAt) return;
     this.nextCheckAt = Infinity;
+    const asked = this.o.now();
     const said = await Promise.all(this.o.models.map((model) => this.ask(shown.key, model)));
     if (this.apiKey !== shown) return;
     const all = said.every((s) => s === "answered");
     const refused = !said.includes("answered") && said.includes("refused");
     // a provider that is busy changes nothing of what it said before
     if (refused || said.includes("answered")) this.refused = refused;
-    if (refused || all) this.checkedAt = this.o.now();
+    // the time of the question: what is stored or fails while it is open is newer than the answer
+    if (refused || all) this.checkedAt = asked;
     if (!all) this.nextCheckAt = this.o.now() + RECHECK_MS;
   }
 
@@ -366,7 +369,6 @@ export class Credential {
   /** Writes next back with check-and-set, then puts it in use. Only a lost check-and-set keeps it out. */
   private async persist(next: OAuth): Promise<void> {
     try {
-      if (this.version === undefined) await this.readVersion();
       const document = JSON.stringify({ [DOCUMENT_KEY]: next });
       const res = await this.request(`${this.o.openbaoAddr}/v1/${this.o.kvPath}`, {
         method: "POST",
@@ -379,7 +381,8 @@ export class Credential {
       }
       const version = res.ok ? ((await res.json().catch(() => ({}))) as { data?: { version?: unknown } }).data?.version : undefined;
       if (typeof version !== "number") throw new Failed(`write failed: HTTP ${res.status}`);
-      this.version = this.looked = version;
+      this.version = version;
+      this.looked = { version, gone: false };
       this.lastPersistAt = this.o.now();
       this.lastPersistError = "";
       this.nextPersistAt = undefined;
@@ -397,18 +400,18 @@ export class Credential {
     this.o.log(this.lastPersistError);
   }
 
-  private async readVersion(): Promise<void> {
-    this.version = await this.currentVersion(await this.login());
-  }
-
-  /** The KV version of the document; 0 when there is none. */
-  private async currentVersion(token: string): Promise<number> {
+  /** The KV version of the document, 0 when there is none, and whether that version was deleted: its number stays then. */
+  private async place(token: string): Promise<{ version: number; gone: boolean }> {
     const path = this.o.kvPath.replace("/data/", "/metadata/");
     const res = await this.request(`${this.o.openbaoAddr}/v1/${path}`, { headers: { "x-vault-token": token } });
-    if (res.status === 404) return 0;
-    const version = res.ok ? ((await res.json().catch(() => ({}))) as { data?: { current_version?: unknown } }).data?.current_version : undefined;
+    if (res.status === 404) return { version: 0, gone: false };
+    type Metadata = { current_version?: unknown; versions?: Record<string, { deletion_time?: string; destroyed?: boolean }> };
+    const data = res.ok ? ((await res.json().catch(() => ({}))) as { data?: Metadata }).data : undefined;
+    const version = data?.current_version;
     if (typeof version !== "number") throw new Failed(`version read failed: HTTP ${res.status}`);
-    return version;
+    const { deletion_time, destroyed } = data?.versions?.[version] ?? {};
+    // the time may lie ahead: a version can be stored with an end
+    return { version, gone: destroyed === true || (!!deletion_time && Date.parse(deletion_time) <= this.o.now()) };
   }
 
   private async login(): Promise<string> {

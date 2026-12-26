@@ -259,6 +259,8 @@ export interface PoolOptions {
 
 interface Slot {
   login: Login;
+  /** Whether what is known below is of a key; a key can take the place of a sign-in, and the other way round. */
+  keyed: boolean;
   /** Names the login had before; a run that started under one is still released. */
   aliases: Set<string>;
   meter: Meter;
@@ -283,7 +285,10 @@ interface Slot {
   reading?: Promise<void>;
 }
 
-const newSlot = (login: Login): Slot => ({ login, aliases: new Set(), meter: {}, coolingUntil: 0, families: new Map(), inflight: 0, runs: 0, lastRun: 0, rateLimited: 0, missed: 0, meterPausedUntil: 0, meterRefusals: 0 });
+/** What is known of a login's limits, when nothing is. */
+const unknown = () => ({ meter: {}, coolingUntil: 0, dated: undefined, families: new Map(), rejected: undefined, restOf: undefined, meterPausedUntil: 0, meterRefusals: 0 });
+
+const newSlot = (login: Login): Slot => ({ login, keyed: login.key !== undefined, aliases: new Set(), ...unknown(), inflight: 0, runs: 0, lastRun: 0, rateLimited: 0, missed: 0 });
 
 const iso = (ms: number | undefined) => (ms === undefined ? undefined : new Date(ms).toISOString());
 
@@ -353,7 +358,7 @@ export class Pool implements Logins {
         continue;
       }
       // the same folder now holds another account: what is known is of the old one
-      if (s.login.account() !== l.account()) Object.assign(s, { meter: {}, coolingUntil: 0, dated: undefined, families: new Map(), rejected: undefined, meterPausedUntil: 0, meterRefusals: 0 });
+      if (s.login.account() !== l.account()) Object.assign(s, unknown());
       if (s.login.name !== l.name) s.aliases.add(s.login.name);
       s.login = l;
       s.missed = 0;
@@ -383,8 +388,13 @@ export class Pool implements Logins {
     return this.strategy;
   }
 
-  /** A login's token now. What a key rests for ends with that key, and when the provider has accepted it since. */
+  /**
+   * A login's token now. What a key rests for ends with that key, and when the provider has accepted it since;
+   * the windows of a sign-in end with it when a key takes its place.
+   */
   private tokenOf(s: Slot): string | undefined {
+    const keyed = s.login.key !== undefined;
+    if (keyed !== s.keyed) Object.assign(s, unknown(), { keyed });
     const token = s.login.token();
     if (s.restOf && token !== undefined && (token !== s.restOf.key || (s.login.acceptedAt?.() ?? 0) > s.restOf.at)) Object.assign(s, { coolingUntil: 0, rejected: undefined, restOf: undefined });
     return token;
@@ -584,7 +594,8 @@ export class Pool implements Logins {
    */
   observe(name: string, info: LimitInfo): void {
     const s = this.ran(name);
-    if (!s) return;
+    // a key has no windows: this is the late word of a run of the sign-in before it
+    if (!s || s.login.key) return;
     const now = this.o.now();
     const [value, reset] = info.window === "five_hour" ? (["fiveHour", "fiveHourResetsAt"] as const) : (["week", "weekResetsAt"] as const);
     let at = typeof info.resetsAt === "number" && Number.isFinite(info.resetsAt) ? (info.resetsAt < 1e11 ? info.resetsAt * 1000 : info.resetsAt) : undefined;
@@ -638,7 +649,7 @@ export class Pool implements Logins {
       type Window = { utilization?: unknown; resets_at?: unknown } | null | undefined;
       const body = (await res.json().catch(() => undefined)) as Record<string, Window> | null | undefined;
       if (typeof body !== "object" || body === null || !("five_hour" in body || "seven_day" in body)) return fail("the meter answered something else");
-      if (s.login.account() !== login.account()) return; // the folder changed hands meanwhile
+      if (s.login.account() !== login.account() || s.login.key) return; // the folder changed hands meanwhile
       const pct = (w: Window) => (typeof w?.utilization === "number" && w.utilization >= 0 ? w.utilization : undefined);
       const at = (w: Window) => (typeof w?.resets_at === "string" && !Number.isNaN(Date.parse(w.resets_at)) ? Date.parse(w.resets_at) : undefined);
       const before = `${s.meter.fiveHour}/${s.meter.week}`;

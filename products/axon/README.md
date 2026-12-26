@@ -261,10 +261,12 @@ Store CSI driver as a file (`model-credential` for `e1`, `model-credential-eN` f
 another). The chart renders no Secret object. Axon reads each file at start and then
 its place in OpenBao, which may be newer. While a login has no document, a key, or a
 sign-in that has ended, Axon looks there every 30 seconds, so a key that is stored is
-in use at once; without OpenBao it is found when the mount shows it, which the driver
-renews every hour. A document that replaces a sign-in still in use needs a restart. Axon refreshes a sign-in before it expires and
-writes it back with check-and-set. Both are done as role `axon-credential`. A child
-receives the access token alone.
+in use at once, and one that is deleted there is out of use; without OpenBao it is
+found when the mount shows it, which the driver renews every hour. A document that
+replaces a sign-in still in use needs a restart. Axon refreshes a sign-in before it
+expires and writes it back with check-and-set, but not before OpenBao has answered
+once since the start: the mount may hold a refresh token that is spent. All of it is
+done as role `axon-credential`. A child receives the access token alone.
 
 **Adding a login.** Set `axon.logins: [e1, e2]` in slot 82 of that Sovereign. A
 mount fails whole when one path is missing, so each path must exist first: from the

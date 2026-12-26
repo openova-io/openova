@@ -24,16 +24,17 @@ function rig(first: string | undefined, script: { token?: Answer[]; write?: Answ
   const clock = { t: T0 };
   const place = { text: first };
   /** What OpenBao holds, when it lets the document be read; and what the provider says to a key and a model. */
-  const bao: { version: number; text?: string } = { version: 3, text: first ?? "" };
-  const provider: { says: (key: string, model: string) => { status: number; body: unknown } } = { says: () => ({ status: 200, body: {} }) };
+  const bao: { version: number; text?: string; versions?: Record<string, unknown>; down?: boolean } = { version: 3, text: first ?? "" };
+  const provider: { says: (key: string, model: string) => Answer } = { says: () => ({ status: 200, body: {} }) };
   const timers: { fn: () => void; at: number }[] = [];
   const calls: Call[] = [];
   const answer = (a: Answer | undefined) => Promise.resolve(a ?? { status: 500, body: {} }).then(({ status, body }) => new Response(JSON.stringify(body), { status }));
   const fetch = (async (url: string, init: RequestInit = {}) => {
     calls.push({ url, method: init.method ?? "GET", headers: (init.headers ?? {}) as Record<string, string>, body: String(init.body ?? "") });
     if (url === TOKEN_URL) return answer(script.token?.shift());
+    if (bao.down && !url.startsWith("https://console.") && url !== MESSAGES_URL) return answer({ status: 503, body: {} });
     if (url.endsWith("/v1/auth/kubernetes/login")) return answer({ status: 200, body: { auth: { client_token: BAO } } });
-    if (url.includes("/metadata/")) return answer({ status: 200, body: { data: { current_version: bao.version } } });
+    if (url.includes("/metadata/")) return answer({ status: 200, body: { data: { current_version: bao.version, versions: bao.versions } } });
     if (url === MESSAGES_URL) return answer(provider.says((init.headers as Record<string, string>)["x-api-key"], JSON.parse(String(init.body)).model));
     if (init.method === undefined) return answer(bao.text === undefined ? undefined : { status: 200, body: { data: { data: { document: bao.text }, metadata: { version: bao.version } } } });
     return answer(script.write?.shift());
@@ -216,7 +217,10 @@ test("a document that is stored later is found without a restart, a sign-in and 
   const at = r.clock.t + LOOK_MS;
   await r.fire();
   assert.equal(r.credential.accessToken(), ACCESS);
+  assert.deepEqual(r.timers.map((t) => t.at), [at + LOOK_MS]);
   // from here on as with a document of the start: its version is read, and one refresh is armed
+  r.bao.text = r.place.text;
+  await r.fire();
   assert.deepEqual(r.timers.map((t) => t.at), [at - LOOK_MS + HOUR - CFG.refreshMarginMs]);
 
   const k = rig(undefined);
@@ -326,6 +330,59 @@ test("a container that starts again uses what OpenBao holds, not its older mount
   assert.equal(s.credential.accessToken(), NEW_ACCESS);
   await s.fire();
   assert.deepEqual([JSON.parse(s.tokenCalls()[0].body).refresh_token, JSON.parse(s.writes()[0].body).options.cas], [NEW_REFRESH, 7]);
+});
+
+test("a sign-in of the mount is used, but not refreshed, until OpenBao has answered: its refresh token may be spent", async () => {
+  const r = rig(doc(T0 + HOUR), { token: [tokenOk], write: [writeOk(6)] });
+  r.bao.down = true;
+  r.credential.load();
+  await r.credential.start();
+  assert.equal(r.credential.accessToken(), ACCESS);
+  assert.match(logs.at(-1)!, /login failed: HTTP 503: the sign-in is not refreshed before it answers/);
+  while (r.clock.t < T0 + HOUR) await r.fire();
+  assert.deepEqual([r.credential.state().state, r.tokenCalls().length, r.timers.length], ["expired", 0, 1]);
+  const newer = JSON.stringify({ [DOCUMENT_KEY]: { accessToken: "acc-5", refreshToken: NEW_REFRESH, expiresAt: r.clock.t + 1000 } });
+  Object.assign(r.bao, { down: false, version: 5, text: newer });
+  await r.fire();
+  await r.fire();
+  assert.deepEqual([r.credential.accessToken(), JSON.parse(r.tokenCalls()[0].body).refresh_token, JSON.parse(r.writes()[0].body).options.cas], [NEW_ACCESS, NEW_REFRESH, 5]);
+});
+
+test("a key that is deleted in OpenBao is out of use at the next look, and back when the deletion is taken back", async () => {
+  const r = rig(keyDoc(KEY), { models: MODELS });
+  const [past, ahead] = [new Date(T0).toISOString(), new Date(T0 + HOUR).toISOString()];
+  r.credential.load();
+  await r.credential.start();
+  const looks: unknown[] = [];
+  for (const v of [{ deletion_time: "", destroyed: false }, { deletion_time: past, destroyed: false }, { deletion_time: "", destroyed: false }, { deletion_time: ahead, destroyed: false }, { deletion_time: "", destroyed: true }]) {
+    r.bao.versions = { 3: v };
+    await r.fire();
+    looks.push([r.credential.state().state, r.credential.stored, r.timers.length]);
+  }
+  const [used, out] = [["valid", true, 1], ["absent", false, 1]];
+  assert.deepEqual(looks, [used, out, used, used, out]);
+  // one that ends by itself
+  r.bao.versions = { 3: { deletion_time: ahead } };
+  await r.fire();
+  assert.equal(r.credential.accessToken(), KEY);
+  while (r.clock.t < T0 + HOUR) await r.fire();
+  assert.equal(r.credential.state().state, "absent");
+});
+
+test("an answer about a key is as old as the question, so it is never taken for one about a key stored meanwhile", async () => {
+  const r = rig(keyDoc(KEY), { models: ["model-a"] });
+  const open = held({ status: 401, body: {} });
+  r.provider.says = (key) => (key === KEY ? open.promise : { status: 200, body: {} });
+  r.credential.load();
+  const started = r.credential.start();
+  await settle();
+  r.clock.t += 5000;
+  Object.assign(r.bao, { version: 4, text: keyDoc(KEY2) });
+  open.release();
+  await started;
+  assert.deepEqual(r.credential.state(), { state: "rejected", lastRefreshAt: new Date(T0).toISOString() });
+  await r.fire();
+  assert.deepEqual(r.credential.state(), { state: "valid", lastRefreshAt: new Date(r.clock.t).toISOString() });
 });
 
 test("a key that is stored once more, or that a run has put in doubt, is shown to the provider again", async () => {
