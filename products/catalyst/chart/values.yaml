@@ -2673,7 +2673,7 @@ intentLock:
     policy: deny
     blueprints: deny
     topology: audit
-    flux: audit
+    flux: deny
     machine-ops: audit
     infrastructure: audit
   resources:
