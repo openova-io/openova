@@ -39,7 +39,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-powerdns.labels" . | nindent 4 }}
-    catalyst.openova.io/component: geo-failover
 data:
   entries.json: |
     {{ $entries | toJson }}
