@@ -141,7 +141,7 @@ export function LoginPage() {
           <div
             role="alert"
             data-testid="login-error-banner"
-            className="rounded-md border border-[--color-error]/30 bg-[--color-error]/10 px-4 py-3 text-sm text-[--color-error]"
+            className="rounded-md border border-[var(--color-error)]/30 bg-[var(--color-error)]/10 px-4 py-3 text-sm text-[var(--color-error)]"
           >
             {errorMsg}
           </div>

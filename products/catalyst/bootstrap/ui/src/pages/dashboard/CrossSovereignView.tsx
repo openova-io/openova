@@ -131,7 +131,7 @@ export function CrossSovereignView() {
           aria-label="Filter by topology"
           value={topology}
           onChange={(e) => setTopology(e.target.value as '' | TopologyMode)}
-          className="rounded-[--radius-md] border border-[--color-surface-border] bg-[--color-surface-2] px-3 py-2 text-sm text-[var(--color-text)]"
+          className="rounded-[var(--radius-md)] border border-[var(--color-surface-border)] bg-[var(--color-surface-2)] px-3 py-2 text-sm text-[var(--color-text)]"
         >
           {TOPOLOGY_OPTIONS.map((o) => (
             <option key={o.value} value={o.value}>
@@ -144,7 +144,7 @@ export function CrossSovereignView() {
           aria-label="Filter by DR posture"
           value={dr}
           onChange={(e) => setDR(e.target.value as '' | DRPosture)}
-          className="rounded-[--radius-md] border border-[--color-surface-border] bg-[--color-surface-2] px-3 py-2 text-sm text-[var(--color-text)]"
+          className="rounded-[var(--radius-md)] border border-[var(--color-surface-border)] bg-[var(--color-surface-2)] px-3 py-2 text-sm text-[var(--color-text)]"
         >
           {DR_OPTIONS.map((o) => (
             <option key={o.value} value={o.value}>
@@ -160,7 +160,7 @@ export function CrossSovereignView() {
           data-testid="cross-sov-error"
           className="flex flex-col items-center justify-center gap-4 py-16 text-center"
         >
-          <AlertCircle className="h-8 w-8 text-[--color-error]" />
+          <AlertCircle className="h-8 w-8 text-[var(--color-error)]" />
           <div>
             <p className="font-medium text-[oklch(75%_0.01_250)]">Failed to load applications</p>
             <p className="mt-1 text-sm text-[var(--color-text-dimmer)]">
@@ -187,7 +187,7 @@ export function CrossSovereignView() {
             <div className="overflow-x-auto">
               <table
                 data-testid="cross-sov-table"
-                className="min-w-full divide-y divide-[--color-surface-border]"
+                className="min-w-full divide-y divide-[var(--color-surface-border)]"
               >
                 <thead>
                   <tr className="text-left text-[10px] uppercase tracking-wider text-[var(--color-text-dim)]">
@@ -200,7 +200,7 @@ export function CrossSovereignView() {
                     <Th>Status</Th>
                   </tr>
                 </thead>
-                <tbody className="divide-y divide-[--color-surface-border]">
+                <tbody className="divide-y divide-[var(--color-surface-border)]">
                   {rows.map((row) => (
                     <Row key={`${row.sovereign.id}/${row.namespace ?? ''}/${row.app.name}`} row={row} />
                   ))}
@@ -228,7 +228,7 @@ function Row({ row }: { row: ApplicationRow }) {
   }
   return (
     <tr
-      className="cursor-pointer hover:bg-[--color-surface-2] transition-colors"
+      className="cursor-pointer hover:bg-[var(--color-surface-2)] transition-colors"
       onClick={handleClick}
       data-testid={`cross-sov-row-${row.sovereign.id}-${row.app.name}`}
     >

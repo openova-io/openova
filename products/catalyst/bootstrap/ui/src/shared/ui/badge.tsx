@@ -7,13 +7,13 @@ const badgeVariants = cva(
   {
     variants: {
       variant: {
-        default: 'bg-[--color-surface-2] text-[oklch(70%_0.01_250)] ring-[--color-surface-border]',
-        brand: 'bg-[--color-brand-500]/15 text-[--color-brand-300] ring-[--color-brand-500]/30',
-        success: 'bg-[--color-success]/10 text-[--color-success] ring-[--color-success]/25',
-        warning: 'bg-[--color-warning]/10 text-[--color-warning] ring-[--color-warning]/25',
-        error: 'bg-[--color-error]/10 text-[--color-error] ring-[--color-error]/25',
-        info: 'bg-[--color-info]/10 text-[--color-info] ring-[--color-info]/25',
-        outline: 'bg-transparent text-[oklch(70%_0.01_250)] ring-[--color-surface-border]',
+        default: 'bg-[var(--color-surface-2)] text-[var(--color-text-secondary)] ring-[var(--color-surface-border)]',
+        brand: 'bg-[var(--color-brand-500)]/15 text-[var(--color-brand-300)] ring-[var(--color-brand-500)]/30',
+        success: 'bg-[var(--color-success)]/10 text-[var(--color-success)] ring-[var(--color-success)]/25',
+        warning: 'bg-[var(--color-warning)]/10 text-[var(--color-warning)] ring-[var(--color-warning)]/25',
+        error: 'bg-[var(--color-error)]/10 text-[var(--color-error)] ring-[var(--color-error)]/25',
+        info: 'bg-[var(--color-info)]/10 text-[var(--color-info)] ring-[var(--color-info)]/25',
+        outline: 'bg-transparent text-[oklch(70%_0.01_250)] ring-[var(--color-surface-border)]',
       },
     },
     defaultVariants: { variant: 'default' },

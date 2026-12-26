@@ -19,7 +19,7 @@ function TooltipContent({ className, sideOffset = 6, children, ...props }: React
       <TooltipPrimitive.Content
         sideOffset={sideOffset}
         className={cn(
-          'z-50 max-w-xs rounded-[--radius-md] bg-[--color-surface-3] border border-[--color-surface-border]',
+          'z-50 max-w-xs rounded-[var(--radius-md)] bg-[var(--color-surface-3)] border border-[var(--color-surface-border)]',
           'px-3 py-2 text-xs text-[var(--color-text)] shadow-lg',
           'animate-in fade-in-0 zoom-in-95',
           'data-[state=closed]:animate-out data-[state=closed]:fade-out-0 data-[state=closed]:zoom-out-95',
@@ -29,7 +29,7 @@ function TooltipContent({ className, sideOffset = 6, children, ...props }: React
         {...props}
       >
         {children}
-        <TooltipPrimitive.Arrow className="fill-[--color-surface-border]" />
+        <TooltipPrimitive.Arrow className="fill-[var(--color-surface-border)]" />
       </TooltipPrimitive.Content>
     </TooltipPrimitive.Portal>
   )
