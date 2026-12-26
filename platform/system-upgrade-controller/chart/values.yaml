@@ -75,7 +75,7 @@ nodeSSHTrust:
   # The Plan's version is the tag: the controller appends it to the repository.
   image:
     repository: ghcr.io/openova-io/openova/sovereign-ops
-    tag: "d258b2d"  # sovereign-ops pin
+    tag: "2510098"  # sovereign-ops pin
   imagePullSecrets:
     - name: ghcr-pull
   # The account a session logs in as, and the one principal its certificate

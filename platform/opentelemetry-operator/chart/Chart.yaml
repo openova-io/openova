@@ -7,7 +7,7 @@ name: bp-opentelemetry-operator
 # After 1.0.6: the operator's mutating webhook for Pods is no longer rendered. It
 # removed the fields its older Pod type does not know from every new Pod
 # (templates/admission-webhooks.yaml).
-version: 1.0.6
+version: 1.0.7
 description: |
   Catalyst-curated Blueprint umbrella chart for the OpenTelemetry
   Operator. Wraps the upstream open-telemetry/opentelemetry-helm-charts

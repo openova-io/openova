@@ -9,7 +9,7 @@ description: |
   certificate authority, so an access session to a node signs in with a
   short-lived certificate and no static key.
 type: application
-version: 0.1.5
+version: 0.1.6
 appVersion: "v0.21.0"
 keywords:
   - kubernetes-upgrade

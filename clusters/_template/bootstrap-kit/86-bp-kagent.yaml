@@ -77,7 +77,7 @@ spec:
   chart:
     spec:
       chart: bp-kagent
-      version: 0.1.5
+      version: 0.1.6
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -114,7 +114,7 @@ spec:
   chart:
     spec:
       chart: bp-kagent
-      version: 0.1.5
+      version: 0.1.6
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -185,7 +185,7 @@ spec:
   chart:
     spec:
       chart: bp-kagent
-      version: 0.1.5
+      version: 0.1.6
       sourceRef:
         kind: HelmRepository
         name: bp-flux

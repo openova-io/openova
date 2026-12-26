@@ -2,7 +2,7 @@ apiVersion: v2
 name: bp-aws-ebs-csi
 # 1.0.0: the block storage of a Sovereign region on AWS. Bootstrap-kit slot
 # 55d, listed only by the AWS provider overlay, installs it.
-version: 1.0.0
+version: 1.0.1
 description: |
   Catalyst-curated Blueprint umbrella chart for the AWS EBS CSI driver
   (ebs.csi.aws.com). Provides the cluster's one default StorageClass on an

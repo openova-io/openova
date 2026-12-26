@@ -63,7 +63,7 @@ type: application
 # After 1.3.9: the function test takes its bound from
 #   functionTest.timeoutSeconds and waits for the S3 endpoint until 60 seconds
 #   before it; the kit gives it the install limit.
-version: 1.3.9
+version: 1.3.10
 appVersion: "4.22"
 keywords: [catalyst, blueprint, seaweedfs, s3, object-storage, storage]
 maintainers:

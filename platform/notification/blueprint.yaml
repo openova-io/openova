@@ -7,7 +7,7 @@ spec:
   # Deployment + one ClusterIP Service (8080) + its own CloudNativePG cluster
   # + the Cilium policy of the pod + the public route while it sends for
   # children. Lockstep with platform/notification/chart/Chart.yaml.
-  version: 0.1.0
+  version: 0.1.1
   card:
     title: Notification
     summary: Sends the platform's own mails, such as the console's sign-in code, itself or through the parent Sovereign.

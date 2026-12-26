@@ -33,7 +33,7 @@ name: bp-vcluster-helmrepo
 # 0.2.5 — the source is the registry of the platform's own charts (OCI, with
 # a pull Secret), no longer the upstream chart server: the Organizations'
 # virtual clusters install bp-vcluster, which every release's bill lists.
-version: 0.2.4
+version: 0.2.5
 appVersion: "0.33.0"
 description: |
   Catalyst Blueprint that registers the source of the chart bp-vcluster,

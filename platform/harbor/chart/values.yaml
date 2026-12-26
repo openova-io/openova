@@ -576,7 +576,7 @@ releaseSyncLogin:
   openbaoPath: "flux-system/sa/release-sync/registry-login/e1"
   image:
     repository: "ghcr.io/openova-io/openova/sovereign-ops"
-    tag: "d258b2d"  # sovereign-ops pin
+    tag: "2510098"  # sovereign-ops pin
 
 # ─── Proxy-cache integrity check (SOV-162) ────────────────────────────────
 # templates/proxy-cache-integrity.yaml: on schedule a CronJob reads, for each

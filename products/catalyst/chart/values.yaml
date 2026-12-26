@@ -438,9 +438,9 @@ images:
     # new chart emits only the new name, so handoverSigner never
     # initialises and /api/v1/auth/pin/issue returns 503 "handover
     # signer unavailable". ff778a36 reads both names with fallback.
-    tag: "d258b2d"
+    tag: "2510098"
   catalystUi:
-    tag: "d258b2d"
+    tag: "2510098"
   # 2026-08-11 (#5451): marketplaceApi / console / admin were ALL frozen at
   # "3c2f7e4" (2026-04-28) for three and a half months. Their build workflows
   # sed-ed the `image:` line of their chart template; 83ec889f0 (PR #580,
@@ -500,7 +500,7 @@ images:
   # (verified live on g8mail). 903eed4 is the image built from main AFTER
   # #4390 merged — it carries #4387 (per-Org <slug>/catalyst-tenant commit) for
   # the HR-app path too. Pin it so the cart HR apps land in the per-Org repo.
-  orgTag: "7780d2e"
+  orgTag: "3240cba"
   # Marketplace storefront image tag (the `marketplace` frontend, distinct from
   # the `marketplaceApi` backend). Bumped by .github/workflows/marketplace-build.yaml
   # on every push to core/marketplace/**. Kept as a flat, uniquely-named field
@@ -673,7 +673,7 @@ controllers:
       # re-apply, NOT the sweep). 89993b2 is a direct DESCENDANT of b23af68 so it
       # CONTAINS the #4393 Guaranteed-QoS LimitRange fix AS WELL AS #4455 + #4462.
       # Durable fix to the deploy-bump whole-file clobber tracked in #4464.
-      tag: "e9378ce"
+      tag: "2510098"
       pullPolicy: IfNotPresent
     replicas: 1
     leaderElection:
@@ -1217,8 +1217,8 @@ agentTokens:
 provisioner:
   egressCIDRs: []
   defaultAdminCIDRs: []
-  nodeContentDigest: "sha256:53fe5ada051a27ce96e8a585e19b11834cc04fc3904d72235443c70b5f214012"
-  nodeContentVersion: "v1.35.10-k3s1-3"
+  nodeContentDigest: "sha256:18dd1cc9f77b0c5a4c75af76d23ca0b712c2b033c781c221b15301c63e3dd074"
+  nodeContentVersion: "v1.35.10-k3s1-4"
 
 # ─── catalyst-api runtime config ──────────────────────────────────────────
 # Knobs the api-deployment.yaml template threads as env vars. Empty values
