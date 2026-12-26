@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-26T13:00:04Z` |
+| Last refreshed | `2026-12-26T13:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-26T13:13 | [#11428](https://github.com/openova-io/openova/pull/11428) | #7087 | docs(plan): two more repairs, and the late hand-over at its  |
 | 2026-12-26T12:45 | [#11427](https://github.com/openova-io/openova/pull/11427) | #7087 | fix(agenity): the sign-in gate gives a slow sign-in an hour  |
 | 2026-12-26T12:48 | [#11426](https://github.com/openova-io/openova/pull/11426) | #7087 | fix(agenity): the workspace image is built from agenity 0.13 |
 | 2026-12-26T12:51 | [#11424](https://github.com/openova-io/openova/pull/11424) | #11233 | feat(model-gateway): opus, fable, sonnet and haiku by name,  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-26T08:04 | [#11399](https://github.com/openova-io/openova/pull/11399) | #7087 | fix(console): the sign-in page no longer prints the return a |
 | 2026-12-26T07:30 | [#11398](https://github.com/openova-io/openova/pull/11398) | #7087 | fix(site-tunnel): set the tunnel's routes again after the no |
 | 2026-12-26T07:33 | [#11397](https://github.com/openova-io/openova/pull/11397) | #7087 | fix(catalyst-api): deliver the network registry with every l |
-| 2026-12-26T08:33 | [#11396](https://github.com/openova-io/openova/pull/11396) | #7087 | fix(mail): a new Sovereign sends its sign-in codes through i |
 
 ---
 
