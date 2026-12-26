@@ -84,8 +84,10 @@ func parse(args []string, stderr io.Writer) (config, error) {
 // was left over. It is read at the kit's own scheme and host: through from when
 // they are those of from, else through a registry that trusts --from-ca and gets
 // the login held for exactly its host, and over http none. So the login of
-// --from never goes to another host, nor in the clear.
-func (c config) staged(from *registry, logins map[string]string) (*candidate, error) {
+// --from never goes to another host, nor in the clear. That other registry is a
+// mirror of the origin, whose files are waited for (registry.read), with a line
+// to log for each wait.
+func (c config) staged(from *registry, logins map[string]string, log io.Writer) (*candidate, error) {
 	if !candidateForm.MatchString(c.candidate) {
 		return nil, nil
 	}
@@ -108,8 +110,11 @@ func (c config) staged(from *registry, logins map[string]string) (*candidate, er
 	if kit.Scheme == "https" {
 		login = logins[kit.Host]
 	}
-	cand.reg, err = newRegistry(kit.Host, kit.Scheme, c.fromCA, login)
-	return cand, err
+	if cand.reg, err = newRegistry(kit.Host, kit.Scheme, c.fromCA, login); err != nil {
+		return nil, err
+	}
+	cand.reg.fill = log
+	return cand, nil
 }
 
 // Main runs closure-copy with the release key of the environment variable
@@ -148,7 +153,7 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 		if o.From, err = newRegistry(c.from, c.fromScheme, c.fromCA, logins[c.from]); err != nil {
 			return nil, err
 		}
-		if o.Candidate, err = c.staged(o.From, logins); err != nil {
+		if o.Candidate, err = c.staged(o.From, logins, stderr); err != nil {
 			return nil, err
 		}
 	}

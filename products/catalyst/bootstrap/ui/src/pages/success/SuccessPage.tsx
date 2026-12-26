@@ -65,7 +65,7 @@ users:
   }
 
   return (
-    <div className="min-h-dvh bg-[--color-surface-0] flex items-center justify-center p-6">
+    <div className="min-h-dvh bg-[var(--color-surface-0)] flex items-center justify-center p-6">
       <div className="w-full max-w-lg">
         <motion.div
           initial={{ opacity: 0, scale: 0.95, y: 20 }}
@@ -79,9 +79,9 @@ users:
               initial={{ scale: 0 }}
               animate={{ scale: 1 }}
               transition={{ delay: 0.2, type: 'spring', stiffness: 300, damping: 20 }}
-              className="flex h-16 w-16 items-center justify-center rounded-full bg-[--color-success]/15 ring-8 ring-[--color-success]/8"
+              className="flex h-16 w-16 items-center justify-center rounded-full bg-[var(--color-success)]/15 ring-8 ring-[var(--color-success)]/8"
             >
-              <CheckCircle2 className="h-8 w-8 text-[--color-success]" />
+              <CheckCircle2 className="h-8 w-8 text-[var(--color-success)]" />
             </motion.div>
             <div>
               <h1 className="text-xl font-semibold text-[var(--color-text-strong)]">Cluster is ready</h1>
@@ -92,9 +92,9 @@ users:
           </div>
 
           {/* Cluster info */}
-          <div className="rounded-[--radius-lg] border border-[--color-surface-border] bg-[--color-surface-1] divide-y divide-[--color-surface-border]">
+          <div className="rounded-[var(--radius-lg)] border border-[var(--color-surface-border)] bg-[var(--color-surface-1)] divide-y divide-[var(--color-surface-border)]">
             <div className="flex items-center gap-3 p-4">
-              <Server className="h-4 w-4 text-[--color-success] shrink-0" />
+              <Server className="h-4 w-4 text-[var(--color-success)] shrink-0" />
               <div className="flex-1">
                 <code className="text-sm font-mono text-[oklch(90%_0.01_250)]">{clusterContext}</code>
                 <p className="text-xs text-[var(--color-text-dimmer)] mt-0.5">{regionLabel} · {store.workerCount + 1} node{store.workerCount + 1 > 1 ? 's' : ''}</p>
@@ -141,7 +141,7 @@ users:
                 </button>
               </div>
             </div>
-            <pre className="rounded-[--radius-md] bg-[oklch(8%_0.008_250)] border border-[--color-surface-border] p-4 text-[10px] font-mono text-[oklch(55%_0.01_250)] overflow-x-auto scrollbar-none max-h-36">
+            <pre className="rounded-[var(--radius-md)] bg-[oklch(8%_0.008_250)] border border-[var(--color-surface-border)] p-4 text-[10px] font-mono text-[oklch(55%_0.01_250)] overflow-x-auto scrollbar-none max-h-36">
               {kubeconfig}
             </pre>
           </div>

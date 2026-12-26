@@ -274,7 +274,7 @@ func TestHandleRBACAssign_WireShape_BadEmailFormat_TC167(t *testing.T) {
 	dep := installUserAccessDeployment(t, h, "dep-rbac-wire-tc167")
 
 	body := rbacAssignRequest{
-		Email: "badformat", // no @, no . — fails rbacAssignLooksLikeEmail
+		Email: "badformat", // no @, no . — fails mailaddr.HasAddressShape
 		Tier:  "developer",
 	}
 	rec := callUserAccess(t, h, http.MethodPost,

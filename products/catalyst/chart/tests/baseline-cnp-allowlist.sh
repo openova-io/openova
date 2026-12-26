@@ -705,4 +705,29 @@ for _f in "$TMP/cnp.yaml" "$TMP/gateway.yaml" "$TMP/qa-cnp.yaml"; do
 done
 echo "  PASS (entities and the colon form only)"
 
+echo "[baseline-cnp] Case 25: egress reaches the state port of Axon in every region, and nothing else of it"
+# catalyst-api reads GET /stats of Axon (axon.axon.svc:3001) to say whether the
+# stored model credential works. Without the rule the call is dropped and
+# /api/v1/sovereign/simulation-credential answers 503 axon-unavailable.
+_ax25=$(awk '
+  /^  egress:/ {eg = 1; next}
+  eg && /^    - / {if (rule ~ /pod.namespace: axon\n/) print rule; rule = ""}
+  eg && !/^ *#/ {rule = rule $0 "\n"}
+  END {if (rule ~ /pod.namespace: axon\n/) print rule}' "$TMP/cnp.yaml")
+if [ "$(grep -c 'k8s:io.kubernetes.pod.namespace: axon$' <<<"$_ax25")" != "1" ]; then
+  echo "FAIL: baseline-default-deny has no egress rule, or more than one, to namespace axon." >&2
+  exit 1
+fi
+for _want in 'k8s:app.kubernetes.io/name: axon$' 'key: io.cilium.k8s.policy.cluster$' 'operator: Exists$' 'port: "3001"$'; do
+  if ! grep -qE "${_want}" <<<"$_ax25"; then
+    echo "FAIL: the egress rule to Axon has no line ${_want}" >&2
+    exit 1
+  fi
+done
+if [ "$(grep -c 'port: ' <<<"$_ax25")" != "1" ]; then
+  echo "FAIL: the egress rule to Axon opens more than its state port 3001." >&2
+  exit 1
+fi
+echo "  PASS (egress TCP/3001 to the Axon Pods of every cluster)"
+
 echo "[baseline-cnp] All gates green."

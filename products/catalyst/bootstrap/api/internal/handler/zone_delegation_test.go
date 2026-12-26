@@ -197,7 +197,7 @@ func TestCreateDeploymentSetsTheDNSEdgeOnlySwitch(t *testing.T) {
 	}
 	if dep := val.(*Deployment); !dep.Request.DNSEdgeOnly {
 		t.Error("a deployment created now has Request.DNSEdgeOnly false: its module would keep port 53 on the control-plane nodes")
-	} else if dep.Request.MailMode != provisioner.MailModeParent {
+	} else if dep.Request.MailMode != "local" {
 		t.Errorf("the record's mail mode is %q, want the one the create decided: a retry would decide it again (ADR-0044)", dep.Request.MailMode)
 	}
 	var installed provisioner.Request

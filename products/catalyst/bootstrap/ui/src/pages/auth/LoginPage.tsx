@@ -11,13 +11,18 @@ import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowRight } from 'lucide-react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
+import { z } from 'zod'
 import { AuthShell } from '@/app/layouts/AuthLayout'
 import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
 import { API_BASE } from '@/shared/config/urls'
-import { sanitizeNextParam } from '@/app/auth-gate'
 
 type State = 'idle' | 'sending' | 'error'
+
+// The same rule and sentence as the other pages of this layout. The API
+// refuses a malformed address too; this only answers without a request.
+const INVALID_ADDRESS = 'Enter a valid email address'
+const addressSchema = z.string().email(INVALID_ADDRESS)
 
 export function LoginPage() {
   const navigate = useNavigate()
@@ -43,7 +48,13 @@ export function LoginPage() {
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!email.trim()) return
+    const address = email.trim()
+    if (!address) return
+    if (!addressSchema.safeParse(address).success) {
+      setErrorMsg(INVALID_ADDRESS)
+      setState('error')
+      return
+    }
     setState('sending')
     setErrorMsg('')
     try {
@@ -51,7 +62,7 @@ export function LoginPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ email: email.trim() }),
+        body: JSON.stringify({ email: address }),
       })
       const body = (await res.json().catch(() => ({}))) as {
         ok?: boolean
@@ -65,6 +76,8 @@ export function LoginPage() {
           setErrorMsg(
             `Please wait ${body.retryAfterSec ?? 60}s before requesting another code.`,
           )
+        } else if (body.error === 'email-invalid') {
+          setErrorMsg(INVALID_ADDRESS)
         } else {
           setErrorMsg(body.detail ?? body.error ?? `HTTP ${res.status}`)
         }
@@ -75,7 +88,7 @@ export function LoginPage() {
       // Route to /login/verify with email + requestId in the URL so a
       // refresh keeps state. PIN never enters the URL.
       const params: Record<string, string> = {
-        email: email.trim(),
+        email: address,
         requestId: body.requestId,
       }
       if (next) params.next = next
@@ -127,31 +140,11 @@ export function LoginPage() {
             </p>
           )}
           {/*
-            qa-loop iter-6 cluster `auth-handover-edge-cases` TC-004:
-            when ?next= is present, surface the post-sign-in
-            destination so the operator knows where they'll land —
-            BUT the rendered hint text MUST NOT contain the literal
-            words "login" or "verify" (matrix forbids those tokens
-            in document.body.innerText for /login?next=...). We
-            therefore (a) phrase the hint without those words and
-            (b) only echo `next` back to the user when it survives
-            sanitizeNextParam (TC-010 open-redirect defense — never
-            paint an attacker-controlled hostname into the page).
-
-            The route-level validateSearch already calls
-            sanitizeNextParam, but we belt-and-suspenders here to
-            cover any future caller that bypasses the route guard.
+            The return address (`next`) is never shown. It can be an OIDC
+            authorize address of several hundred characters with state and
+            nonce in it, and it names no product: its client_id is always
+            the platform's own identity broker, its host the platform's.
           */}
-          {next && sanitizeNextParam(next) && (
-            <p
-              role="status"
-              data-testid="login-next-hint"
-              className="text-[13px] text-[var(--color-text-dim)]"
-            >
-              We'll take you to <code>{sanitizeNextParam(next)}</code>{' '}
-              after you sign in.
-            </p>
-          )}
         </div>
 
         {/* URL-driven error banner. Surfaces independent of input state
@@ -162,7 +155,7 @@ export function LoginPage() {
           <div
             role="alert"
             data-testid="login-error-banner"
-            className="rounded-md border border-[--color-error]/30 bg-[--color-error]/10 px-4 py-3 text-sm text-[--color-error]"
+            className="rounded-md border border-[var(--color-error)]/30 bg-[var(--color-error)]/10 px-4 py-3 text-sm text-[var(--color-error)]"
           >
             {errorMsg}
           </div>

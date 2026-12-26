@@ -77,33 +77,131 @@ describe('LoginPage — URL-driven error banner', () => {
   })
 })
 
-describe('LoginPage — `next` redirect hint (TC-004 / qa-loop iter-6)', () => {
-  it('renders a body-text hint with the post-sign-in destination when a safe ?next= is present', () => {
-    searchState.current = { next: '/dashboard' }
-    render(<LoginPage />)
-    const hint = screen.getByTestId('login-next-hint')
-    // TC-004 (iter-6): the rendered hint MUST contain the destination
-    // path (/dashboard) AND must NOT contain the literal words
-    // "login" or "verify" — the routing matrix asserts both
-    // must_contain and must_not_contain on document.body.innerText.
-    expect(hint.textContent).toContain('/dashboard')
-    expect(hint.textContent?.toLowerCase()).not.toContain('login')
-    expect(hint.textContent?.toLowerCase()).not.toContain('verify')
+describe('LoginPage — the return address is never shown', () => {
+  // The shape an identity broker sends: the platform's own authorize
+  // route on the console host, with the whole query of the request.
+  const OIDC_NEXT =
+    'https://console.env.example.test/oidc/auth?scope=openid+email+profile' +
+    `&state=${'s'.repeat(180)}.tab.client&response_type=code&client_id=made-up-client` +
+    `&redirect_uri=${encodeURIComponent('https://auth.env.example.test/realms/r/broker/b/endpoint')}` +
+    '&nonce=made-up-nonce'
+
+  const realLocation = window.location
+
+  beforeEach(() => {
+    // sanitizeNextParam trusts the absolute address only on this host family.
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      writable: true,
+      value: {
+        ...realLocation,
+        host: 'console.env.example.test',
+        hostname: 'console.env.example.test',
+        href: 'https://console.env.example.test/login',
+      },
+    })
   })
 
-  it('omits the hint entirely when ?next is absent (no decorative noise on direct sign-in)', () => {
-    render(<LoginPage />)
-    expect(screen.queryByTestId('login-next-hint')).toBeNull()
+  afterEach(() => {
+    Object.defineProperty(window, 'location', {
+      configurable: true,
+      writable: true,
+      value: realLocation,
+    })
   })
 
-  it('omits the hint when ?next= would open-redirect off-origin (TC-010)', () => {
-    // Even if a malicious deep-link survived the route-level
-    // validateSearch (e.g. a future caller bypasses it), the
-    // component-level sanitizeNextParam guard MUST suppress the
-    // hint so the attacker-controlled hostname never paints.
-    searchState.current = { next: 'https://evil.example.com/phish' }
+  it.each([
+    ['a long OIDC authorize address', OIDC_NEXT],
+    ['a path of the console with a query', '/jobs/timeline?client_id=made-up-client'],
+    ['an address of a foreign host', 'https://foreign.example.test/phish?client_id=x'],
+  ])('renders the same page as without a return address for %s', (_name, next) => {
+    const plain = render(<LoginPage />)
+    const plainText = plain.container.textContent
+    plain.unmount()
+
+    searchState.current = { next }
+    const { container } = render(<LoginPage />)
+    // Text and attributes (title, aria-label) alike; only the namespace
+    // that an inline SVG states about itself is left out.
+    const markup = container.innerHTML.replaceAll('xmlns="http://www.w3.org/2000/svg"', '')
+    for (const leaked of ['http', '?', 'client_id=', 'state=', 'nonce', '/jobs/timeline']) {
+      expect(markup).not.toContain(leaked)
+    }
+    expect(container.textContent).toBe(plainText)
+    expect(screen.getByTestId('login-email')).toBeTruthy()
+  })
+
+  it('still forwards the return address unchanged to the code page', async () => {
+    searchState.current = { next: OIDC_NEXT }
+    vi.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ok: true, requestId: 'req-abc' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
     render(<LoginPage />)
-    expect(screen.queryByTestId('login-next-hint')).toBeNull()
+    const email = screen.getByTestId('login-email') as HTMLInputElement
+    fireEvent.change(email, { target: { value: 'person@example.test' } })
+    fireEvent.submit(email.closest('form')!)
+
+    await waitFor(() => {
+      expect(navigateSpy).toHaveBeenCalled()
+    })
+    const navArg = navigateSpy.mock.calls[0]![0] as { search: Record<string, string> }
+    expect(navArg.search.next).toBe(OIDC_NEXT)
+  })
+})
+
+describe('LoginPage — a malformed address is not sent', () => {
+  function submitAddress(value: string) {
+    const email = screen.getByTestId('login-email') as HTMLInputElement
+    fireEvent.change(email, { target: { value } })
+    fireEvent.submit(email.closest('form')!)
+    return email
+  }
+
+  it.each(['abc', 'person@', '@example.test', 'person@example', 'one@example.test, two@example.test'])(
+    'keeps %s on the page and announces what is wrong',
+    async (value) => {
+      const fetchSpy = vi.spyOn(global, 'fetch')
+      render(<LoginPage />)
+      const email = submitAddress(value)
+
+      const alert = await screen.findByRole('alert')
+      expect(alert.textContent).toBe('Enter a valid email address')
+      expect(email.getAttribute('aria-invalid')).toBe('true')
+      expect(email.getAttribute('aria-describedby')).toBe(alert.id)
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(navigateSpy).not.toHaveBeenCalled()
+    },
+  )
+
+  it('says the same when the server refuses the address', async () => {
+    vi.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ error: 'email-invalid', detail: 'server words' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    render(<LoginPage />)
+    submitAddress('person@example.test')
+    expect((await screen.findByRole('alert')).textContent).toBe('Enter a valid email address')
+  })
+
+  it('sends a good address without the spaces around it', async () => {
+    const fetchSpy = vi.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ok: true, requestId: 'req-abc' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    render(<LoginPage />)
+    submitAddress('  first.last+tag@example.test ')
+    await waitFor(() => {
+      expect(navigateSpy).toHaveBeenCalled()
+    })
+    const sent = JSON.parse(String(fetchSpy.mock.calls[0]![1]!.body)) as { email: string }
+    expect(sent.email).toBe('first.last+tag@example.test')
   })
 })
 

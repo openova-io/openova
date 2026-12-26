@@ -9,6 +9,7 @@ CHECK="$(cd "$CHART_DIR/../../.." && pwd)/scripts/check-function-test.py"
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 fail() { echo "FAIL: $1" >&2; exit 1; }
+command -v yq >/dev/null || fail "yq is not installed: Case 2 reads the served versions with it"
 TEST=templates/tests/function-test.yaml
 
 python3 "$CHECK" --self-test > "$TMP/self-test.txt" || { cat "$TMP/self-test.txt" >&2; fail "check-function-test.py --self-test failed"; }
@@ -30,10 +31,14 @@ grep -q -F 'either data or dataFrom should be specified' "$TMP/default-test.yaml
 grep -q -F 'openova/apps/' "$TMP/default-test.yaml" || fail "the valid ExternalSecret does not use the namespace's own key prefix"
 grep -q -E '^  name: externalsecret-validate$' "$TMP/default.yaml" || fail "the subchart renders no ValidatingWebhookConfiguration externalsecret-validate"
 
-echo "[function-test] Case 2: the test never asks for external-secrets.io/v1beta1, which the next operator release drops"
+echo "[function-test] Case 2: the pinned operator serves its four definitions as v1 alone, and the test never asks for v1beta1"
 if grep -q -F 'external-secrets.io/v1beta1' "$TMP/default-test.yaml"; then
   fail "the test still names external-secrets.io/v1beta1"
 fi
+for crd in externalsecrets secretstores clustersecretstores clusterexternalsecrets; do
+  served="$(yq "select(.kind == \"CustomResourceDefinition\" and .metadata.name == \"${crd}.external-secrets.io\") | .spec.versions[] | select(.served) | .name" "$TMP/default.yaml" | tr '\n' ' ')"
+  [ "$served" = "v1 " ] || fail "the operator's ${crd} definition serves [${served}], not v1 alone: the pinned operator still serves v1beta1"
+done
 
 echo "[function-test] Case 3: no webhook renders no test"
 helm template external-secrets . --namespace external-secrets-system \

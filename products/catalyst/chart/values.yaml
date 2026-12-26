@@ -1231,8 +1231,8 @@ catalystApi:
   # url: this Sovereign's own service (bp-notification), called with a
   # projected token of audience notification. offerDomain: the mail domain
   # the service sends from for the Sovereigns this one creates; set, a new
-  # Sovereign takes MAIL_MODE parent unless its request says otherwise. ""
-  # offers nothing. publicURL: the https://<host> they reach it under,
+  # Sovereign gets that address in its variables, and its API sends its sign-in
+  # codes there (ADR-0045). "" offers nothing. publicURL: the https://<host> they reach it under,
   # without port, path or closing slash (anything else fails the render);
   # "" is https://notification.<global.sovereignFQDN>. recordsConfigMap: the
   # ConfigMap in namespace platform in which the mail server's release (slot
@@ -1242,6 +1242,14 @@ catalystApi:
     offerDomain: ""
     publicURL: ""
     recordsConfigMap: bp-stalwart-sovereign-dns-records-required
+    # parentURL: the https://<host> of the notification service this Sovereign's
+    # parent offers it (ORIGIN_PARENT_NOTIFY_URL). With mailMode (MAIL_MODE)
+    # local and no offerDomain, catalyst-api sends the sign-in codes for
+    # mailboxes outside its own mail server there, with a projected token of the
+    # audience <parentURL>/callers/<global.sovereignSelfDeploymentId>
+    # (ADR-0045). "" keeps every code on the own mail server.
+    parentURL: ""
+    mailMode: local
   # ── Operator cloud credentials (CLD-106) ─────────────────────────────
   # The name of a SecretProviderClass (provider openbao, role workload) in
   # the release namespace whose objects are the operator's own cloud
