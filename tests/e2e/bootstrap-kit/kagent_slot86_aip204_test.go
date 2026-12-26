@@ -17,6 +17,8 @@ package bootstrapkit
 //	TestKagentSlot86_EachPatchIsAsserted   each patch removed: its assertion fails
 //	TestKagentSlot86_RenamedObjectFails    each strategic merge, its object renamed
 //	                                       upstream: the post-render fails
+//	TestKagentSlot86_SeedsMatchTheChart    the slot's two seeded configurations are
+//	                                       the chart's, derived for no Organization
 //
 // helm template reads the dependency archives under the chart's charts/; a
 // checkout that already holds every dependency of Chart.yaml there at its
@@ -32,6 +34,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
@@ -286,11 +289,27 @@ func k86Findings(sub, up, atelet, docs []map[string]any) []string {
 	}
 
 	// router-config and credential-policy: the volumes the Organization
-	// controller's ConfigMaps fill.
-	for _, v := range []struct{ name, deploy, volume, cm string }{
-		{"router-config", "atenet-router", "agentgateway-config", "atenet-router-agent-spaces"},
-		{"credential-policy", "k8s-credential-provider", "namespace-policy", "k8s-credential-provider-agent-spaces"},
+	// controller's ConfigMaps fill, and who restarts on a change: Reloader the
+	// credential provider, nobody the router (it re-reads its file by itself).
+	const reloadKey = "configmap.reloader.stakater.com/reload"
+	for _, v := range []struct{ name, deploy, volume, cm, reload string }{
+		{"router-config", "atenet-router", "agentgateway-config", "atenet-router-agent-spaces", ""},
+		{"credential-policy", "k8s-credential-provider", "namespace-policy", "k8s-credential-provider-agent-spaces", "k8s-credential-provider-agent-spaces"},
 	} {
+		d := deploy(v.deploy)
+		if got := k86Str(k86Get(d, "metadata", "annotations", reloadKey)); got != v.reload {
+			add(v.name, "%s carries %s=%q, want %q", v.deploy, reloadKey, got, v.reload)
+		}
+		if v.reload == "" {
+			for _, at := range []any{k86Get(d, "metadata", "annotations"), k86Get(d, "spec", "template", "metadata", "annotations")} {
+				m, _ := at.(map[string]any)
+				for key := range m {
+					if strings.Contains(key, "reloader.stakater.com") {
+						add(v.name, "%s carries the Reloader annotation %s: a restart cuts its open connections", v.deploy, key)
+					}
+				}
+			}
+		}
 		want := map[string]any{"name": v.volume, "configMap": map[string]any{"name": v.cm}}
 		if got := k86Norm(k86Named(k86Get(deploy(v.deploy), "spec", "template", "spec", "volumes"), v.volume)); !reflect.DeepEqual(got, k86Norm(want)) {
 			add(v.name, "%s volume %s is %v, want %v", v.deploy, v.volume, got, want)
@@ -551,12 +570,98 @@ type k86Source struct{ pod, kind, name, maker string }
 
 // k86OutsideMakers are the sources another release of the kit makes: the login
 // of the image registry, reflected into every namespace of the kit, and the two
-// ConfigMaps the Organization controller derives, asserted by router-config and
-// credential-policy.
+// ConfigMaps the slot seeds and the Organization controller derives, asserted by
+// router-config, credential-policy and TestKagentSlot86_SeedsMatchTheChart.
 var k86OutsideMakers = map[string]string{
 	"Secret ghcr-pull":                               "the kit's reflected registry login",
-	"ConfigMap atenet-router-agent-spaces":           "the Organization controller",
-	"ConfigMap k8s-credential-provider-agent-spaces": "the Organization controller",
+	"ConfigMap atenet-router-agent-spaces":           "the slot's seed, then the Organization controller",
+	"ConfigMap k8s-credential-provider-agent-spaces": "the slot's seed, then the Organization controller",
+}
+
+// TestKagentSlot86_SeedsMatchTheChart holds the two configurations the slot
+// seeds to what the Organization controller derives for no Organization from
+// the chart's own. A chart that moves its configuration fails here until the
+// seed follows. The controller's functions are internal to another module, so
+// their transformation for an empty list is repeated here;
+// TestAgentSpaceSeeds_AreTheDerivationForNoOrganization, beside them, holds the
+// same seeds to the functions themselves.
+func TestKagentSlot86_SeedsMatchTheChart(t *testing.T) {
+	k := k86Load(t)
+	parse := func(from string, objs []map[string]any, name, key string) map[string]any {
+		t.Helper()
+		var m map[string]any
+		if err := yaml.Unmarshal([]byte(k86Str(k86Get(k86Find(objs, "ConfigMap", name), "data", key))), &m); err != nil {
+			t.Fatalf("%s: ConfigMap %s, %s: %v", from, name, key, err)
+		}
+		if len(m) == 0 {
+			t.Fatalf("%s: ConfigMap %s holds no %s", from, name, key)
+		}
+		m, _ = k86Norm(m).(map[string]any)
+		return m
+	}
+	up := k.upstream["substrate"]
+
+	router := parse("the chart", up, "atenet-router-agentgateway-config", "config.yaml")
+	const prefix = "source.spiffeId in "
+	callers := 0
+	for _, r := range k86List(k86Get(router, "frontendPolicies", "networkAuthorization", "rules")) {
+		m, _ := r.(map[string]any)
+		allow := strings.TrimSpace(k86Str(m["allow"]))
+		if !strings.HasPrefix(allow, prefix) {
+			continue
+		}
+		callers++
+		// A caller of the chart's own would stay in the list, sorted and once.
+		var ids []string
+		if err := json.Unmarshal([]byte(strings.TrimPrefix(allow, prefix)), &ids); err != nil {
+			t.Fatalf("the chart's caller list %q: %v", allow, err)
+		}
+		slices.Sort(ids)
+		b, err := json.Marshal(append([]string{}, slices.Compact(ids)...))
+		if err != nil {
+			t.Fatal(err)
+		}
+		m["allow"] = prefix + string(b)
+	}
+	if callers != 1 {
+		t.Fatalf("the chart's router configuration holds %d caller lists, want 1", callers)
+	}
+	routes := k86List(router["routes"])
+	for _, b := range k86List(router["binds"]) {
+		for _, l := range k86List(k86Get(b, "listeners")) {
+			routes = append(routes, k86List(k86Get(l, "routes"))...)
+		}
+	}
+	ingress := 0
+	for _, r := range routes {
+		policies, _ := k86Get(r, "policies").(map[string]any)
+		if policies["substrateIngress"] == nil {
+			continue
+		}
+		ingress++
+		direct, _ := policies["directResponse"].(map[string]any)
+		if direct == nil {
+			direct = map[string]any{}
+			policies["directResponse"] = direct
+		}
+		if direct["conditional"] == nil {
+			direct["conditional"] = []any{}
+		}
+	}
+	if ingress == 0 {
+		t.Fatal("no route of the chart's router configuration carries substrateIngress")
+	}
+	if got := parse("the slot", k.docs, "atenet-router-agent-spaces", "config.yaml"); !reflect.DeepEqual(got, router) {
+		t.Errorf("the slot's seed of the router configuration is not the chart's for no Organization:\n got %v\nwant %v", got, router)
+	}
+
+	policy := parse("the chart", up, "k8s-credential-provider-namespace-policy", "namespace-policy.yaml")
+	if policy["policies"] == nil {
+		policy["policies"] = []any{}
+	}
+	if got := parse("the slot", k.docs, "k8s-credential-provider-agent-spaces", "namespace-policy.yaml"); !reflect.DeepEqual(got, policy) {
+		t.Errorf("the slot's seed of the namespace policy is %v, want the chart's for no Organization, %v", got, policy)
+	}
 }
 
 // k86Sources lists every Secret, ConfigMap and SecretProviderClass the Pods of

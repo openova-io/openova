@@ -247,13 +247,19 @@ spec:
                         configMap:
                           name: atenet-router-agent-spaces
           # The credential provider reads the namespace policies the
-          # Organization controller writes.
+          # Organization controller writes. It was not seen to read a changed
+          # file again, so Reloader (slot 28) replaces its Pod when the
+          # controller rewrites the ConfigMap. atenet-router re-reads its file
+          # by itself and gets no such annotation: a restart cuts open
+          # connections.
           - patch: |
               apiVersion: apps/v1
               kind: Deployment
               metadata:
                 name: k8s-credential-provider
                 namespace: ate-system
+                annotations:
+                  configmap.reloader.stakater.com/reload: k8s-credential-provider-agent-spaces
               spec:
                 template:
                   spec:
@@ -604,10 +610,19 @@ spec:
 # (never reused) and the two derived configurations it writes. Flux creates
 # each once and never overwrites the controller's content.
 #
-# atenet-router and k8s-credential-provider read their configuration at start
-# and end without it, also before the first Organization. So both start with
-# what the controller writes for no Organization: the router configuration of
-# the chart with an empty list of allowed callers, and no namespace policy.
+# atenet-router and k8s-credential-provider end at start without their file,
+# also before the first Organization. So both start with what the controller
+# writes for no Organization: the router configuration of the chart with an
+# empty list of allowed callers, and no namespace policy. Measured on a live
+# cluster: with the two keys both became ready within 75 seconds, 0 restarts.
+#
+# What a later change does, measured on a live cluster:
+#   atenet-router            loads the changed file by itself (21 seconds after
+#                            the change: "state_manager loaded config from
+#                            File(...)"), 0 restarts;
+#   k8s-credential-provider  logged no re-read in three minutes; with the
+#                            Reloader annotation of the patch above its Pod was
+#                            replaced at once and ready a minute later.
 apiVersion: v1
 kind: ConfigMap
 metadata:
