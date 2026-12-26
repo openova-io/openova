@@ -1,0 +1,4 @@
+schema: openova.io/plan-done/v1
+id: SEC-601
+ticket_rev: 0
+merged_commit: bcf569b6a60a5b3c911d8b39265208e66e4fb2ca
