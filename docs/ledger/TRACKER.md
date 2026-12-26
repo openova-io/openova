@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-25T23:45:04Z` |
+| Last refreshed | `2026-12-26T00:00:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-25T23:45 | [#11390](https://github.com/openova-io/openova/pull/11390) | #11389 | fix(node-content): a new content version for the changed fir |
 | 2026-12-25T23:06 | [#11389](https://github.com/openova-io/openova/pull/11389) | #7087 | fix: the repairs of the next release in one change, for an i |
 | 2026-12-25T19:49 | [#11384](https://github.com/openova-io/openova/pull/11384) | #7087 | feat(notifications): the notification service a Sovereign of |
 | 2026-12-25T09:03 | [#11368](https://github.com/openova-io/openova/pull/11368) | #7087 | fix(cloud-init): the first boot installs the network agent's |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-24T06:32 | [#11341](https://github.com/openova-io/openova/pull/11341) | #7087 | fix(first-boot): five repairs from the last fresh install: p |
 | 2026-12-24T03:46 | [#11340](https://github.com/openova-io/openova/pull/11340) | #7087 | fix: the certificate bootstrap names the listener issuer on  |
 | 2026-12-24T06:49 | [#11339](https://github.com/openova-io/openova/pull/11339) | #7087 | fix: the message server delivers after a restored stream, an |
-| 2026-12-24T03:17 | [#11338](https://github.com/openova-io/openova/pull/11338) | #11327 | fix(powerdns): the DNS front takes its place on a node that  |
 
 ---
 
