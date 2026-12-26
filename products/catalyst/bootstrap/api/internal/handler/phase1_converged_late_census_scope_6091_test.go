@@ -40,6 +40,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/latehandover"
 )
 
 // hr builds one HelmRelease with the given Ready condition status. A status of
@@ -99,7 +100,7 @@ func TestCensusHelmReleases_CountsOnlyFluxNamespace6091(t *testing.T) {
 		hr("hw293walktwo", "uatm4-agenity-rtz-a", "True"),
 	)
 
-	ready, total, readyIDs, err := censusHelmReleasesWithClient(context.Background(), dyn)
+	ready, total, readyIDs, err := latehandover.CensusWithClient(context.Background(), dyn)
 	if err != nil {
 		t.Fatalf("census: %v", err)
 	}
@@ -180,7 +181,7 @@ func TestCensusHelmReleases_TenantReleaseCannotForgeRecovery6091(t *testing.T) {
 		hr("someorg", "bp-newapi", "True"),                // a customer's own install: healthy
 	)
 
-	_, _, readyIDs, err := censusHelmReleasesWithClient(context.Background(), dyn)
+	_, _, readyIDs, err := latehandover.CensusWithClient(context.Background(), dyn)
 	if err != nil {
 		t.Fatalf("census: %v", err)
 	}
@@ -194,7 +195,7 @@ func TestCensusHelmReleases_TenantReleaseCannotForgeRecovery6091(t *testing.T) {
 	// MUST appear, so the assertion above is not passing merely because the
 	// census stopped reporting anything.
 	dyn = censusFakeClient(hr(helmwatch.FluxNamespace, "bp-newapi", "True"))
-	_, _, readyIDs, err = censusHelmReleasesWithClient(context.Background(), dyn)
+	_, _, readyIDs, err = latehandover.CensusWithClient(context.Background(), dyn)
 	if err != nil {
 		t.Fatalf("census (control): %v", err)
 	}

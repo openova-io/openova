@@ -865,8 +865,9 @@ func (h *Handler) restoreFromStore() {
 		// logged clusterMeshReconciles=1 for one Sovereign and no rescue). The
 		// two are complementary — mesh reconcile AND rescue both fire
 		// for a converged-late record; each is idempotent.
-		if h.shouldConvergedLateRescue(dep) {
-			h.restored.Go(func() { h.runConvergedLateRescue(dep) })
+		// A loop, not one look: the cluster may converge after this start.
+		if convergedLateCandidate(dep) {
+			h.restored.Go(convergedLateLoop(h, dep).Run)
 		}
 
 		// #4212 — level-triggered spine Application-CR enrollment on startup.

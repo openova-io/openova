@@ -1709,9 +1709,8 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		// cluster level with 0/0 mesh forever. Kick the level-trigger
 		// for timeouts too: its first attempts may fail while the
 		// cluster catches up (warn-and-retry is the loop's design) and
-		// it converges exactly when the env does. Handover and the job
-		// sweep stay ready-only — this rescues the TOPOLOGY, not the
-		// lifecycle.
+		// it converges exactly when the env does. This rescues the
+		// TOPOLOGY; the hand-over follows from convergedLateLoop below.
 		//
 		// #6040 folds OutcomeFailed into the SAME arm. A component-census
 		// failure means Phase 1 ran and WATCHED every component to a terminal
@@ -1740,6 +1739,10 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		// deferred stopSecondaries clears the watcher map the moment
 		// markPhase1Done returns.
 		h.runSecondaryBridgeBackfill(dep)
+	}
+	// The budget ended, the cluster did not: ask it until it has converged.
+	if convergedLateCandidate(dep) {
+		h.spawnPostHandoverHook(convergedLateLoop(h, dep).Run)
 	}
 }
 
