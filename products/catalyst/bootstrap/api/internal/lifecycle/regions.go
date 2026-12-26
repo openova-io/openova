@@ -992,7 +992,9 @@ func newVariables(primary, template *varsDoc, docs []*varsDoc, nr newRegion, cha
 	}
 	peers, peersHeld := data[peersKey].(string)
 	parentMail := map[string]string{}
-	if data["MAIL_MODE"] == "parent" {
+	notifyURL, _ := data["ORIGIN_PARENT_NOTIFY_URL"].(string)
+	// ADR-0045: in the mode local the address alone sends the console's codes.
+	if data["MAIL_MODE"] == "parent" || (data["MAIL_MODE"] == "local" && notifyURL != "") {
 		for _, k := range []string{"ORIGIN_PARENT_FQDN", "ORIGIN_PARENT_NOTIFY_URL"} {
 			parentMail[k], _ = data[k].(string)
 		}

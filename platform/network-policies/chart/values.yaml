@@ -53,6 +53,13 @@ registryHost: ""
 # Empty (the default): no allow file names it.
 sovereignFQDN: ""
 
+# The address of the notification service the parent offers this Sovereign,
+# https://<host> (ORIGIN_PARENT_NOTIFY_URL of contract C5). The allow file of
+# catalyst-system lets the pods of catalyst-api, and no other, reach that host
+# on 443: they send the console's sign-in codes there (ADR-0045).
+# Empty (the default): no rule.
+parentNotifyURL: ""
+
 # The endpoint of this region's object storage, a URL (the key s3-endpoint of
 # the Secret object-storage, the key slots 19 and 34 read; kit slot 26 reads
 # it with an optional valuesFrom). The allow files of harbor (the

@@ -728,8 +728,8 @@ type Request struct {
 
 	// MailMode — how the Sovereign sends its sign-in codes (MAIL_MODE of the
 	// variables document, ADR-0044): local, relay or parent. Empty takes relay
-	// with a MailRelay, else parent where this Sovereign offers its
-	// notification service (EnvNotificationPublicURL), else local.
+	// with a MailRelay, else local, also where this Sovereign offers its
+	// notification service (EnvNotificationPublicURL, ADR-0045).
 	MailMode string `json:"mailMode,omitempty"`
 
 	// QAFixturesNamespace — explicit override for the qa-fixtures

@@ -7,6 +7,13 @@
 #   4. an address that no child could call fails the render, by name;
 #   5. the records document has the name that the mail server's chart gives it
 #      under the release name of its kit slot.
+#   6. no parent's offer: the own service's address, no caller token;
+#   7. with the address of the parent's service (ADR-0045): that address, the
+#      token file, its mount and a token for the audience
+#      <address>/callers/<deployment id> that lives 600 seconds;
+#   8. in the MAIL_MODE parent or relay, or with an own offer, the parent's
+#      address changes nothing;
+#   9. a missing deployment id or a wrong address fails the render, by name.
 # Usage: bash tests/notification-offer.sh [CHART_DIR]
 set -euo pipefail
 
@@ -48,4 +55,49 @@ for bad in http://notices.example.org https://notices.example.org/ https://notic
   elif grep -q -F "$url" "$TMP/err"; then echo "  PASS $bad is refused"
   else echo "FAIL: $bad: refused for another reason" >&2; tail -n 2 "$TMP/err" >&2; fail=1; fi
 done
+
+parent_url=https://notices.example.org
+parent=(--set "catalystApi.notification.parentURL=$parent_url" --set global.sovereignSelfDeploymentId=d1)
+
+# 6
+render --set global.sovereignSelfDeploymentId=d1 > "$TMP/unset.yaml"
+expect "without a parent's offer" "$(value "$TMP/unset.yaml" CATALYST_NOTIFICATION_URL)" "CATALYST_NOTIFICATION_URL=http://notification.notification.svc.cluster.local:8080"
+if grep -qE 'name: (CATALYST_NOTIFICATION_TOKEN_FILE|parent-notification)' "$TMP/unset.yaml"; then
+  echo "FAIL without a parent's offer: the API has the token of a caller"
+  fail=1
+fi
+
+# 7
+render "${parent[@]}" > "$TMP/child.yaml"
+expect "with a parent's offer" "$(value "$TMP/child.yaml" CATALYST_NOTIFICATION_URL)" "CATALYST_NOTIFICATION_URL=$parent_url"
+expect "with a parent's offer" "$(value "$TMP/child.yaml" CATALYST_NOTIFICATION_TOKEN_FILE)" "CATALYST_NOTIFICATION_TOKEN_FILE=/var/run/secrets/openova.io/parent-notification/token"
+expect "the token's mount" "$(grep -A2 -F -- '- name: parent-notification-token' "$TMP/child.yaml" | grep -c -F 'mountPath: /var/run/secrets/openova.io/parent-notification')" 1
+expect "the token's volume" "$(grep -A7 -F -- '- name: parent-notification-token' "$TMP/child.yaml" | grep -E 'audience:|expirationSeconds:|path:' | tr -d ' ' | tr '\n' ' ')" "audience:\"$parent_url/callers/d1\" expirationSeconds:600 path:token "
+
+# 8
+same() {
+  local label="$1"; shift
+  render --set global.sovereignSelfDeploymentId=d1 "$@" > "$TMP/base.yaml"
+  render "${parent[@]}" "$@" > "$TMP/with.yaml"
+  if ! cmp -s "$TMP/base.yaml" "$TMP/with.yaml"; then
+    echo "FAIL $label: the parent's offer changes the API"
+    fail=1
+  fi
+}
+same "mode parent" --set catalystApi.notification.mailMode=parent
+same "mode relay" --set catalystApi.notification.mailMode=relay
+same "a Sovereign that offers a service itself" "${offer[@]}"
+
+# 9
+if out="$(render --set "catalystApi.notification.parentURL=$parent_url" 2>&1)" || [[ "$out" != *sovereignSelfDeploymentId* ]]; then
+  echo "FAIL a parent's offer without a deployment id is not refused by name"
+  fail=1
+fi
+for bad in http://notices.example.org https://notices.example.org/ https://notices.example.org/v1 https://notices.example.org:8443 https://notices https://Notices.example.org; do
+  if out="$(render --set global.sovereignSelfDeploymentId=d1 --set "catalystApi.notification.parentURL=$bad" 2>&1)" || [[ "$out" != *catalystApi.notification.parentURL* ]]; then
+    echo "FAIL the parent's address $bad is not refused by name"
+    fail=1
+  fi
+done
+
 exit "$fail"

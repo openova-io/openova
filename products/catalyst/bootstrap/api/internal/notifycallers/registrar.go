@@ -61,10 +61,35 @@ func Pause(ctx context.Context, try int) bool {
 type Child struct {
 	ID   string
 	FQDN string
+	// MailMode is the MAIL_MODE the create decided. It names the account of the
+	// child that calls (subject).
+	MailMode string
 	// Gone reports whether the child is wiped, being wiped or released.
 	Gone func() bool
 	// Kubeconfigs gives the kubeconfig file of each cluster that is stored now.
 	Kubeconfigs func() map[string]string
+}
+
+// subject is the account of the child that calls this service: its notification
+// service in the MAIL_MODE parent, which forwards, and else its API, which
+// keeps its own mail server and sends the codes itself (ADR-0045). The service
+// keeps one subject for each caller.
+func (c Child) subject() string {
+	switch c.MailMode {
+	case "parent", "relay":
+		return Subject
+	}
+	return APISubject
+}
+
+// OwnService is the client of the notification service this Sovereign runs
+// itself, or nil. An API that is itself a caller of its parent's service
+// (IsCaller) may register nobody there, so it has none. A variable for tests.
+var OwnService = func() *Client {
+	if IsCaller(os.Getenv) {
+		return nil
+	}
+	return FromEnv(os.Getenv)
 }
 
 // Registrar keeps the registrations of the child Sovereigns. The service trusts
@@ -131,7 +156,7 @@ func Idle() bool {
 // holds up the kubeconfig PUT that asks for it. On a Sovereign without a
 // notification service it does nothing.
 func (r Registrar) Register(child Child) {
-	if FromEnv(os.Getenv) == nil || !registrations.begin(child) {
+	if OwnService() == nil || !registrations.begin(child) {
 		return
 	}
 	go func() {
@@ -165,9 +190,9 @@ func (r Registrar) registerUntilDone(child Child) {
 // nothing: the service replaces the keys it holds, so a set without a region
 // that did not answer would lock that region out.
 func (r Registrar) Put(ctx context.Context, child Child) ([]string, error) {
-	client := FromEnv(os.Getenv)
+	client := OwnService()
 	if client == nil {
-		return nil, fmt.Errorf("%s is not set", EnvURL)
+		return nil, fmt.Errorf("this Sovereign runs no notification service (%s)", EnvURL)
 	}
 	if child.Gone() {
 		return nil, ErrGone
@@ -183,7 +208,7 @@ func (r Registrar) Put(ctx context.Context, child Child) ([]string, error) {
 		clusters = append(clusters, cluster)
 	}
 	sort.Strings(clusters)
-	reg := Registration{DisplayName: child.FQDN, Subject: Subject}
+	reg := Registration{DisplayName: child.FQDN, Subject: child.subject()}
 	for _, cluster := range clusters {
 		document, err := r.Keys(ctx, paths[cluster])
 		if err != nil {
@@ -210,7 +235,7 @@ func (r Registrar) Put(ctx context.Context, child Child) ([]string, error) {
 // logged with the call that removes the caller by hand; it never stops the
 // wipe.
 func (r Registrar) Remove(id string) {
-	client := FromEnv(os.Getenv)
+	client := OwnService()
 	if client == nil {
 		return
 	}
@@ -236,7 +261,7 @@ func (r Registrar) Remove(id string) {
 // region again and puts the whole set. It writes nothing on the child and may
 // be repeated.
 func (r Registrar) Serve(w http.ResponseWriter, req *http.Request, child Child) {
-	if FromEnv(os.Getenv) == nil {
+	if OwnService() == nil {
 		answer(w, http.StatusServiceUnavailable, map[string]any{"error": "unavailable", "message": "this Sovereign runs no notification service"})
 		return
 	}

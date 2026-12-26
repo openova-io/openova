@@ -178,6 +178,9 @@ spec:
       - model-serving
     registryHost: ${LOCAL_REGISTRY_HOST:=mirror.gcr.io}
     sovereignFQDN: ${SOVEREIGN_FQDN}
+    # The parent's notification service (ADR-0045): catalyst-api alone may
+    # reach its host on 443. Empty: no rule.
+    parentNotifyURL: "${ORIGIN_PARENT_NOTIFY_URL:=}"
     originRegistry: "${ORIGIN_REGISTRY_SCHEME:=https}://${ORIGIN_REGISTRY_HOST:=}"
     dragonflyUpstreamRegistry: ${SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY:=}
     providerAPICIDRs: ${PROVIDER_API_CIDRS_YAML:=[]}

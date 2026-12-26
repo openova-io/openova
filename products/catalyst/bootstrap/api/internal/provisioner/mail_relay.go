@@ -107,15 +107,14 @@ func childMail(req Request, own *OwnDocResult) (mode, address string, err error)
 
 // mailMode is the MAIL_MODE of a child that asked for mode (empty: none) and
 // relay, created by a Sovereign that offers its notification service at offer
-// (empty: it offers none).
+// (empty: it offers none). An offer alone changes no mode: the child keeps its
+// own mail server, and its API sends the sign-in codes for other mailboxes
+// through the offer (ADR-0045).
 func mailMode(mode string, relay *MailRelay, offer string) (string, error) {
 	switch mode {
 	case "":
-		switch {
-		case relay != nil:
+		if relay != nil {
 			return "relay", nil
-		case offer != "":
-			return MailModeParent, nil
 		}
 		return "local", nil
 	case "relay":
