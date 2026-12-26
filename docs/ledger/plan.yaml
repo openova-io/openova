@@ -66,7 +66,7 @@ locks:
   - products/chargeback/internal/**
   - products/chargeback/docrender/**
 bootstrap: [FND-021, FND-022]
-adr_next: 44
+adr_next: 47
 record_files:
 - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
 - scripts/secret-guard-baselines/check-no-derived-credentials.txt
@@ -58568,3 +58568,129 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A guard renders every published chart at its default values and at further value sets and refuses a manifest in which a mapping key stands twice, before the chart is published."
+- id: ACC-611
+  title: "A sign-in code stays valid when the mail service answers late"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The sign-in page waits at most 5 seconds for the mail also when the notification service is slow, the mailed code signs in, and a repeat after a timeout carries the same key, so that one mail leaves."
+- id: ACC-612
+  title: "The sign-in page says when a code is not confirmed as sent"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: [ACC-611]
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "When the answer to a code request says sent: false, the sign-in page, the sign-in dialog and the storefront's checkout say that the code is still on its way and offer a new one, instead of saying that it was sent; when the mail failed for certain after the page was answered, the page says so."
+- id: SEC-610
+  title: "The copy of the function test's database account keeps its identity after the test"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Across two regions the copy of the function test's database account stays Ready after the test has passed, and the account is rotated like every other: the ServiceAccount it logs in as is an object of the release, no longer one Helm deletes with the test."
+- id: NET-617
+  title: "The DHCP search domain of the cloud's network does not reach the Pods"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The first boot of every node, on every cloud, writes a resolver file with the network's name servers and without its search domain before k3s starts, so that a Pod's search list holds the three cluster domains only and no look-up of a name is sent to the cloud's resolver with a domain appended that no name has."
+- id: INF-615
+  title: "Patch the operating system of standing nodes one drained node at a time"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on:
+  - INF-614
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Since INF-614 no node changes its own packages (ADR-0046), and nothing in the platform patches a node that already runs: a release changes the document of new nodes only. This task adds one more Plan to the chart of bp-system-upgrade-controller, in the form of the Plan node-ssh-trust: concurrency 1, every Linux node, control-plane nodes included and one after another, each node cordoned and drained first, then the security packages installed in the host, a reboot when the system asks for one, and the node returned only when it is Ready with its network agent Ready. A node that does not come back stops the roll. A new roll starts when the version value of the Plan changes, never by a timer of the node. Done when a chart render test holds the concurrency, the drain, the control-plane toleration and the order, and one roll over every node of a standing environment ends with no node NotReady at the same time as another. ADR-0046 then names the Plan in place of the steps by hand."
