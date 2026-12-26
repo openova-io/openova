@@ -148,8 +148,9 @@ func TestGuard(t *testing.T) {
 		"clusters/_template/bootstrap-kit/10-a.yaml": "apiVersion: helm.toolkit.fluxcd.io/v2\nkind: HelmRelease\nmetadata: {name: a, namespace: flux-system}\nspec:\n  releaseName: a\n" +
 			"  chart: {spec: {chart: bp-a}}\n  values:\n    issuer: ${WILDCARD_CERT_ISSUER}\n    region: ${REGION}\n",
 		kitunits.BaseVars: "WILDCARD_CERT_ISSUER=provider\nREGION=one\n",
-		primaryVars:       "REGION=first\n",
-		secondaryVars:     "REGION=second\n",
+		// The files of two regions name an own-zone issuer, as those of the tree do.
+		primaryVars:   "REGION=first\nWILDCARD_CERT_ISSUER=x-own-zone\n",
+		secondaryVars: "REGION=second\nWILDCARD_CERT_ISSUER=x-own-zone\n",
 	}
 	for _, c := range []struct{ name, when, shownAt string }{
 		{"no fault", "false", ""},

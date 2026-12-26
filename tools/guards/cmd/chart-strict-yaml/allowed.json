@@ -1,8 +1,1 @@
-[
-  {"chart": "bp-powerdns", "document": "ConfigMap/<release>-zone-bootstrap-spec", "key": "metadata.labels.\"catalyst.openova.io/component\"", "removedBy": "NET-615"},
-  {"chart": "bp-powerdns", "document": "Role/<release>-zone-bootstrap", "key": "metadata.labels.\"catalyst.openova.io/component\"", "removedBy": "NET-615"},
-  {"chart": "bp-powerdns", "document": "RoleBinding/<release>-zone-bootstrap", "key": "metadata.labels.\"catalyst.openova.io/component\"", "removedBy": "NET-615"},
-  {"chart": "bp-powerdns", "document": "SecretProviderClass/<release>-zone-transfer", "key": "metadata.labels.\"catalyst.openova.io/component\"", "removedBy": "NET-615"},
-  {"chart": "bp-powerdns", "document": "ServiceAccount/<release>-zone-bootstrap", "key": "metadata.labels.\"catalyst.openova.io/component\"", "removedBy": "NET-615"},
-  {"chart": "bp-wordpress-tenant", "document": "Job/<release>-oidc-config", "key": "metadata.labels.\"app.kubernetes.io/managed-by\"", "removedBy": "SVC-610"}
-]
+[]

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"sort"
 	"strings"
@@ -32,6 +33,8 @@ const (
 	ownZone = "WILDCARD_CERT_ISSUER=letsencrypt-dns01-staging-own-zone\n"
 	gateway = "gateway.networking.k8s.io/v1/"
 )
+
+var issuerLine = regexp.MustCompile(`(?m)^WILDCARD_CERT_ISSUER=\S+`)
 
 // clusterFlags are those of the smoke render of blueprint-release.yaml and of the
 // kit's own render checks: the Kubernetes of a Sovereign and the kinds it serves.
@@ -157,6 +160,20 @@ func (e *env) kits(folders map[string]string) ([]*render, error) {
 	if err := os.WriteFile(zone, []byte(ownZone), 0o600); err != nil {
 		return nil, err
 	}
+	// The files of two regions name an own-zone issuer, so the provider's zone is
+	// the issuer of the base values, laid over them.
+	base, err := os.ReadFile(filepath.Join(e.root, kitunits.BaseVars))
+	if err != nil {
+		return nil, err
+	}
+	issuer := issuerLine.Find(base)
+	if issuer == nil || bytes.HasSuffix(issuer, []byte("-own-zone")) {
+		return nil, fmt.Errorf("%s names no issuer of the provider's zone", kitunits.BaseVars)
+	}
+	provider := filepath.Join(e.work, "provider-zone.env")
+	if err := os.WriteFile(provider, append(issuer, '\n'), 0o600); err != nil {
+		return nil, err
+	}
 	regions := []struct {
 		name string
 		vars []string
@@ -183,6 +200,8 @@ func (e *env) kits(folders map[string]string) ([]*render, error) {
 				set := strings.TrimSuffix(u.Kit, "/kustomization.yaml") + ", pack " + u.Pack + ", " + region.name
 				if own {
 					vars, set = append(vars, zone), set+", own zone"
+				} else {
+					vars = append(vars, provider)
 				}
 				args := []string{"subst"}
 				for _, v := range vars {
