@@ -90,10 +90,20 @@ catalyst.openova.io/blueprint: bp-notification
 {{- if .tag -}}{{- printf "%s:%s" $repo .tag -}}{{- else -}}{{- $repo -}}{{- end -}}
 {{- end -}}
 
-{{/* A proxied image, <registry>/proxy-<upstream>/<path>. (dict "path" p "root" .) */}}
+{{/* A proxied image, <registry>/proxy-<upstream>/<path>; where the installation
+     names no registry, the same image at its public registry. (dict "path" p "root" .) */}}
 {{- define "notification.proxiedImage" -}}
 {{- $g := .root.Values.global -}}
-{{- printf "%s/%s" ($g.imageRegistry | default (required "global.registryMirror is required" $g.registryMirror) | trimSuffix "/") .path -}}
+{{- $registry := $g.imageRegistry | default $g.registryMirror | default "" -}}
+{{- if $registry -}}
+{{- printf "%s/%s" (trimSuffix "/" $registry) .path -}}
+{{- else if hasPrefix "proxy-dockerhub/" .path -}}
+{{- printf "docker.io/%s" (trimPrefix "proxy-dockerhub/" .path) -}}
+{{- else if hasPrefix "proxy-ghcr/" .path -}}
+{{- printf "ghcr.io/%s" (trimPrefix "proxy-ghcr/" .path) -}}
+{{- else -}}
+{{- fail (printf "global.registryMirror is required for the image %s" .path) -}}
+{{- end -}}
 {{- end -}}
 
 {{- define "notification.image" -}}
