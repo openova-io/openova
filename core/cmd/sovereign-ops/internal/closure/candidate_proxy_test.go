@@ -190,7 +190,7 @@ func TestTheParentsRegistryGetsItsOwnLogin(t *testing.T) {
 		"http://registry.example.org":    "",
 	} {
 		c.candidateKit = kit + "/" + proxyPath + candPath + "/catalyst-kit"
-		cand, err := c.staged(from, logins)
+		cand, err := c.staged(from, logins, io.Discard)
 		if err != nil {
 			t.Fatalf("%s: %v", kit, err)
 		}
