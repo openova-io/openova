@@ -1,7 +1,7 @@
 // An OpenAI-shaped chat request as one provider request. Pure and byte-deterministic: the provider
 // messages of one turn are a prefix of those of the next, which is what makes its prompt cache hit.
 import { createHash } from "node:crypto";
-import { HttpError, type CacheTtl, type Generation, type ProviderBody, type ProviderMessage } from "./core.js";
+import { HttpError, type CacheTtl, type Generation, type ProviderBody, type ProviderMessage, type Tier } from "./core.js";
 import { CUSTOM_PARAMETERS } from "./custom.js";
 import { parseJson } from "./json.js";
 import { modern } from "./legacy.js";
@@ -739,6 +739,10 @@ function refuseUnsupported(body: Json): void {
   }
 }
 
+/** OpenAI's tiers that change who goes first; "fast" is its newer name of "priority". */
+const TIERS: Record<string, Tier> = { priority: "priority", fast: "priority", flex: "flex" };
+const tierOf = (body: Json) => (Object.hasOwn(TIERS, String(body.service_tier)) ? TIERS[body.service_tier as string] : undefined);
+
 /** The values at which a field nobody honours changes nothing; at any other value it is named in the ignored header. */
 const NEUTRAL: Record<string, unknown[]> = {
   presence_penalty: [0],
@@ -750,14 +754,13 @@ const NEUTRAL: Record<string, unknown[]> = {
   seed: [],
   min_tokens: [0],
   ignore_eos: [false],
-  priority: [0],
   best_of: [1],
   truncate_prompt_tokens: [-1],
   return_token_ids: [false],
   return_tokens_as_token_ids: [false],
   chat_template: [],
   prediction: [],
-  service_tier: ["auto", "default"],
+  service_tier: ["auto", "default", ...Object.keys(TIERS)],
   moderation: [],
 };
 
@@ -871,6 +874,8 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
 
   refuseUnsupported(req);
   noteIgnored(req, ignored);
+  const tier = tierOf(req);
+  const priority = numberOf(req, "priority", Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, true);
   const n = numberOf(req, "n", 1, MAX_N, true) ?? 1;
   const older = numberOf(req, "max_tokens", 1, Number.MAX_SAFE_INTEGER, true);
   const newer = numberOf(req, "max_completion_tokens", 1, Number.MAX_SAFE_INTEGER, true);
@@ -1046,6 +1051,8 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
     includeStop,
     ...(format.unwrap ? { unwrap: format.unwrap } : {}),
     ...(custom.length > 0 ? { custom } : {}),
+    ...(tier ? { tier } : {}),
+    ...(priority ? { priority } : {}),
     emulated: [...emulated],
     ignored: [...ignored],
   };
