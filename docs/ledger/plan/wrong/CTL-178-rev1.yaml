@@ -1,0 +1,34 @@
+schema: openova.io/plan-wrong/v1
+id: CTL-178
+ticket_rev: 1
+base_commit: d256ee4fb23b1b17e33af94343872ba26f21dbcc
+stage: scope
+ref: changed paths
+command: |
+    grep -nE 'Patch\(ctx, (obj|app)\.GetName\(\)|\.Update\(|\.Delete\(' products/catalyst/bootstrap/api/internal/handler/post_handover_spine_apps.go products/catalyst/bootstrap/api/internal/handler/applications_update.go core/controllers/application/internal/controller/placement_canonicalize.go | cut -d: -f1,2
+    sha256sum products/catalyst/chart/templates/clusterrole-cutover-driver.yaml products/catalyst/chart/tests/intent-lock.sh
+expected: |
+    Fields 11 and 15: the stage can go to deny without a change of the API or of the application controller; their own writes of Applications are only noted in the found file.
+    Field 13, P1:
+    39b1028e1f24e78b1af3dba70cb3f3ac2942a0162ce9c3669a9fb5a401fa51c9  products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
+    b2d10108042e2c275e690f6ada9956931bcdbe40b7e0ed3b4f084deef278cfb7  products/catalyst/chart/tests/intent-lock.sh
+actual: |
+    products/catalyst/bootstrap/api/internal/handler/post_handover_spine_apps.go:451
+    products/catalyst/bootstrap/api/internal/handler/post_handover_spine_apps.go:498
+    products/catalyst/bootstrap/api/internal/handler/applications_update.go:659
+    products/catalyst/bootstrap/api/internal/handler/applications_update.go:815
+    core/controllers/application/internal/controller/placement_canonicalize.go:93
+    326ddb4ae40777dc841591896a7071b4cae14290cc09791bd6c4caaff504dfb3  products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
+    e3efbb05774c1d1fa73827b2ce2af6383ae775aa65d4c521f7402117b509db41  products/catalyst/chart/tests/intent-lock.sh
+    Three writers that are not Flux still write Applications. What each does at deny is read from the code and the policy, not tried on a cluster:
+    1. post_handover_spine_apps.go:450 (server-side apply) and :498 (delete): refused and only logged, so a new Sovereign gets no Applications of the platform's own components.
+    2. applications_update.go:659 (update) and :815 (delete): refused, and the routes answer 500 application-update-failed (:672) and application-delete-failed (:825).
+    3. placement_canonicalize.go:92 (merge patch): refused, so the reconcile of each Application with a placement in the old shape fails.
+    Off by default: templates/migrate-applications-instanceId-job.yaml:118 of the platform chart patches spec.instanceId and would be refused too.
+    The amendment the ticket needs:
+    a. Either the three files and their tests (post_handover_spine_apps_test.go, applications_update*_test.go, placement_canonicalize_test.go) go into field 14 and touches and out of field 15, or an earlier story that moves these writes to Git goes into depends_on.
+    b. One more acceptance check, because A1 to A3 do not run the new test: bash products/catalyst/chart/tests/intent-lock-rbac.sh products/catalyst/chart
+    c. The embedded patch, the checksums of P1 and the counts made again from main: the stages policy and blueprints went to deny since, and intent-lock.sh has cases 7 and 8.
+    d. flips: [CTL-G04] is not delivered by this change alone: field 11 keeps the check at expected-fail.
+    Built and not pushed: values, baseline, the ClusterRole of the API and its test, on a local branch at head d50d04bfd2; A1, A2 and A3 end 0 there.
+reported_at: 2026-12-26T08:06:14Z
