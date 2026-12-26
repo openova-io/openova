@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-26T11:00:02Z` |
+| Last refreshed | `2026-12-26T11:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -309,6 +309,7 @@ flowchart LR
 |---|---|---|---|
 | 2026-12-26T10:45 | [#11415](https://github.com/openova-io/openova/pull/11415) | wrong(CTL-264) |  |
 | 2026-12-26T10:42 | [#11414](https://github.com/openova-io/openova/pull/11414) | #7087 | docs(plan): amend SOV-265, CTL-178 and CTL-264 and add five  |
+| 2026-12-26T11:06 | [#11412](https://github.com/openova-io/openova/pull/11412) | #11409 | fix(console): Settings no longer asks for a model provider's |
 | 2026-12-26T10:38 | [#11411](https://github.com/openova-io/openova/pull/11411) | #11407 | docs(plan): five more repairs found on 26 December are tasks |
 | 2026-12-26T10:02 | [#11410](https://github.com/openova-io/openova/pull/11410) | #7087 | fix(console): fill the primary button in the brand colour (C |
 | 2026-12-26T09:57 | [#11409](https://github.com/openova-io/openova/pull/11409) | #11401 | feat(console): a sovereign-admin stores the models' key in S |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-26T01:19 | [#11367](https://github.com/openova-io/openova/pull/11367) | #11233 | feat(axon): a person who waits goes before bulk work |
 | 2026-12-25T00:15 | [#11365](https://github.com/openova-io/openova/pull/11365) | #7087 | fix(infrastructure): no setting of the infrastructure provid |
 | 2026-12-25T00:06 | [#11364](https://github.com/openova-io/openova/pull/11364) | #7087 | fix(powerdns): the zone job's Pod is no longer an address of |
-| 2026-12-24T20:28 | [#11363](https://github.com/openova-io/openova/pull/11363) | #7087 | fix(aws): every machine raises the file-watch limits before  |
 
 ---
 
