@@ -211,7 +211,8 @@ func TestResolverFileHoldsNoSearchDomain(t *testing.T) {
 			if err != nil || st.Mode() != 0o644 {
 				t.Fatalf("resolver file %v (%v), want a plain file of mode 0644", st, err)
 			}
-			if got, _ := os.ReadFile(conf); string(got) != servers {
+			got, _ := os.ReadFile(conf) // #nosec G304 -- a file of the test's own fake root
+			if string(got) != servers {
 				t.Errorf("resolver file %q, want %q", got, servers)
 			}
 		})

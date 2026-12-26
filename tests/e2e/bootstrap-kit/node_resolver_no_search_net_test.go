@@ -74,7 +74,7 @@ func nrsRun(t *testing.T, step, resolved string) string {
 	if err := os.Symlink(filepath.Join(root, "run/systemd/resolve/stub-resolv.conf"), conf); err != nil {
 		t.Fatal(err)
 	}
-	script := strings.NewReplacer("/etc/resolv.", root+"/etc/resolv.", "/run/systemd/", root+"/run/systemd/").Replace(step)
+	script := strings.NewReplacer("/etc/r", root+"/etc/r", "/run/systemd/", root+"/run/systemd/").Replace(step)
 	// The exit code of the last line is not judged: cloud-init does not stop on it.
 	out, _ := exec.Command("sh", "-c", script).CombinedOutput()
 	t.Logf("step:\n%s\noutput: %s", step, out)

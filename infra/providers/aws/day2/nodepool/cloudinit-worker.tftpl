@@ -71,7 +71,7 @@ write_files:
     fs.inotify.max_queued_events=16384
 runcmd:
 %{ if machine_resolver != "" }${machine_resolver}
-%{ else }- grep ^nameserver /run/systemd/resolve/resolv.conf >/etc/resolv.new && mv /etc/resolv.new /etc/resolv.conf
+%{ else }- grep ^n /run/systemd/resolve/resolv.conf >/etc/r&&mv /etc/r /etc/resolv.conf
 %{ endif }- mkdir -p ${state_dir}
 %{ if label_url != "" ~}
 - |
