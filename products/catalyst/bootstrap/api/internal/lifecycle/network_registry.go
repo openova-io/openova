@@ -13,8 +13,13 @@
 // delegation the primary region's own install waits for, follow the address the
 // registry gives. The registry written after a region is ready closes a circle.
 //
-// The cache's dynamic client is the parent's one channel to a child cluster,
-// so this file builds no client of its own.
+// Every attempt of the parent to link the regions delivers it as well
+// (DeliverRegistryOnce), over the attempt's own clients: the cluster cache holds
+// no region of a deployment whose record reads failed, and the link is retried
+// for such a deployment too.
+//
+// This file builds no client of its own: it takes the ones of the cluster cache
+// or of the link attempt.
 // The writer of the Sovereign object, `sovereign-ops sovereign-object`, runs
 // in every region and copies the document into status.network. Nothing of it
 // passes through the user data of a node.
@@ -284,6 +289,74 @@ func DeliverRegistryWhile(log *slog.Logger, stateDir string, rec DeploymentRecor
 				return
 			}
 			_ = Wait(ctx, earlyRegistryRetry, nil)
+		}
+	}
+}
+
+// RegionClusters are the clusters of one deployment that a caller reaches with
+// clients of its own, by the ids the cluster cache gives them.
+type RegionClusters []regionCluster
+
+type regionCluster struct {
+	id   string
+	dial func() (dynamic.Interface, error)
+}
+
+// With returns r and the region of regionKey (empty for the primary) of the
+// deployment. A region that unreachable says cannot be reached is not dialled:
+// its error is its result.
+func (r RegionClusters) With(deploymentID, regionKey string, unreachable error, dial func() (dynamic.Interface, error)) RegionClusters {
+	id := deploymentID
+	if regionKey != "" {
+		id += "-" + regionKey
+	}
+	if unreachable != nil {
+		dial = func() (dynamic.Interface, error) { return nil, unreachable }
+	}
+	return append(r, regionCluster{id: id, dial: dial})
+}
+
+// Clusters returns the ids.
+func (r RegionClusters) Clusters() []string {
+	out := make([]string, 0, len(r))
+	for _, c := range r {
+		out = append(out, c.id)
+	}
+	return out
+}
+
+// DynamicClientFor returns the client of clusterID.
+func (r RegionClusters) DynamicClientFor(clusterID string) (dynamic.Interface, error) {
+	for _, c := range r {
+		if c.id == clusterID {
+			return c.dial()
+		}
+	}
+	return nil, fmt.Errorf("%w %s", ErrNoRegionCluster, clusterID)
+}
+
+// DeliverRegistryOnce is one pass of DeliverRegistryWhile for an attempt to
+// link the regions: a region that holds the registry is read and not written,
+// and a registry that is not whole reaches no region. It returns nothing: the
+// link attempt goes on, and the next one runs the pass again. It logs what it
+// wrote and what failed, and nothing when every region holds the registry.
+func DeliverRegistryOnce(ctx context.Context, log *slog.Logger, stateDir string, rec DeploymentRecord, clusters Clusters) {
+	var rev string
+	var regions []RegionResult
+	state, err := wholeRegistryState(stateDir, rec)
+	if err == nil {
+		rev, regions, err = ReconcileNetworkRegistry(ctx, state, rec.ID, clusters)
+	}
+	if err != nil {
+		log.Warn("network-registry", "id", rec.ID, "trigger", "link", "result", "not delivered", "err", err)
+		return
+	}
+	for _, region := range regions {
+		switch {
+		case region.Error != "":
+			log.Warn("network-registry", "id", rec.ID, "trigger", "link", "revision", rev, "cluster", region.Cluster, "err", region.Error)
+		case region.Written:
+			log.Info("network-registry", "id", rec.ID, "trigger", "link", "revision", rev, "cluster", region.Cluster, "result", "written")
 		}
 	}
 }

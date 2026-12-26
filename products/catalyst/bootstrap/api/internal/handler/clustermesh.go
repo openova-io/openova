@@ -360,15 +360,8 @@ var fluxKustomizationGVR = schema.GroupVersionResource{
 // Returning (nil, false) means "no override for this path, fall
 // through to production". Returning (client, true) injects the fake.
 //
-// #4811 part-b: stored behind an atomic.Pointer rather than a bare
-// package var. The establish reconcile loop (runAutoEstablishClusterMesh)
-// READS this hook from a background goroutine that a prior test may leak
-// past its own boundary (e.g. the bounded-retry self-heal test); the NEXT
-// test's install/restore WRITES it. Under `go test -race` that unsynchronized
-// read/write on a plain var is a reported data race that crashes the whole
-// package binary (seen only in CI, where scheduling differs). The atomic
-// load/store makes the seam race-free without any production lock on the hot
-// path (production leaves the pointer nil → a single atomic load returning nil).
+// #4811 part-b: an atomic.Pointer, not a bare package var: the establish loop
+// of an earlier test may still read it while the next test writes it.
 type clusterMeshClientFactory func(kubeconfigPath string) (kubernetes.Interface, bool)
 
 var clusterMeshTestClientFactoryPtr atomic.Pointer[clusterMeshClientFactory]
@@ -430,9 +423,8 @@ func setClusterMeshTestDynamicClientFactory(fn clusterMeshDynamicClientFactory) 
 //
 // This public wrapper preserves the (statuses, error) contract every
 // call site + test relies on. The reconcile loop calls the internal
-// autoEstablishClusterMesh directly so it can also observe whether the
-// #3236 cnpg-pair flip landed (the missing convergence signal that left
-// a test Sovereign partially flipped — see runAutoEstablishClusterMesh).
+// autoEstablishClusterMesh directly, to observe also whether the #3236
+// cnpg-pair flip landed (see runAutoEstablishClusterMesh).
 func (h *Handler) AutoEstablishClusterMesh(ctx context.Context, dep *Deployment) ([]ClusterMeshStatus, error) {
 	statuses, _, err := h.autoEstablishClusterMesh(ctx, dep)
 	return statuses, err
@@ -464,6 +456,7 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 	dep.mu.Lock()
 	regions, published := append([]provisioner.RegionSpec(nil), dep.Request.Regions...), dep.Result.RegistryEntries(dep.Request) // the record is read under dep.mu
 	tunnelEntries, tunnelGap := sitetunnel.EntriesOf(published), dep.Result.SiteTunnelGap(dep.Request)
+	record := lifecycle.DeploymentRecord{ID: dep.ID, Request: dep.Request}
 	secondaryPaths := make(map[string]string, len(dep.secondaryKubeconfigPaths))
 	for k, v := range dep.secondaryKubeconfigPaths {
 		secondaryPaths[k] = v
@@ -511,7 +504,7 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 			"err", s.err,
 		)
 		h.emitClusterMeshProgress(dep, "warn",
-			fmt.Sprintf("ClusterMesh: region %q (cluster %q) unreachable before fan-out (%v) — peers will be marked disconnected", s.key, s.clusterName, s.err))
+			fmt.Sprintf("ClusterMesh: region %q (cluster %q) unreachable before fan-out (%v) — peers will be marked disconnected", meshstatus.RegionName(s.key), s.clusterName, s.err))
 	}
 
 	// #7902: the follower inputs travel early, before the mesh read, and what
@@ -527,6 +520,13 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 			Dynamic: func() (dynamic.Interface, error) { return h.clusterMeshDynamicClient(s.kubeconfigPath) }})
 	}
 	inputs.Run(ctx)
+	if !h.chrootServesDeployment(dep) { // the parent holds the provider states (lifecycle.DeliverRegistryOnce)
+		var reached lifecycle.RegionClusters
+		for _, s := range slots {
+			reached = reached.With(dep.ID, s.key, s.err, func() (dynamic.Interface, error) { return h.clusterMeshDynamicClient(s.kubeconfigPath) })
+		}
+		lifecycle.DeliverRegistryOnce(ctx, h.log, provisioner.New().WorkDir, record, reached)
+	}
 
 	// Regions in two provider groups: the site tunnel answers both ways before the mesh is wired (sitetunnel.Wiring).
 	tunnel := sitetunnel.Wiring{Entries: tunnelEntries, Dynamic: h.clusterMeshDynamicClient, Write: patchKustomization, CallTimeout: clusterMeshCallTimeout,
@@ -547,7 +547,7 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 	for i, s := range slots {
 		if s.err != nil {
 			h.emitClusterMeshProgress(dep, "warn",
-				fmt.Sprintf("ClusterMesh: region %q skipped — region unreachable (%v); 0/%d peers connected", s.key, s.err, len(slots)-1))
+				fmt.Sprintf("ClusterMesh: region %q skipped — region unreachable (%v); 0/%d peers connected", meshstatus.RegionName(s.key), s.err, len(slots)-1))
 			continue
 		}
 		connected := 0
@@ -557,7 +557,7 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 			}
 		}
 		h.emitClusterMeshProgress(dep, "info",
-			fmt.Sprintf("ClusterMesh: region %q sees %d/%d peers connected", s.key, connected, len(slots)-1))
+			fmt.Sprintf("ClusterMesh: region %q sees %d/%d peers connected", meshstatus.RegionName(s.key), connected, len(slots)-1))
 	}
 
 	// A region is fully meshed when its agents report every peer ready, not when its
