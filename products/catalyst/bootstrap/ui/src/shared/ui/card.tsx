@@ -6,7 +6,7 @@ const Card = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElement>>(
     <div
       ref={ref}
       className={cn(
-        'rounded-[--radius-lg] bg-[--color-surface-1] border border-[--color-surface-border]',
+        'rounded-[var(--radius-lg)] bg-[var(--color-surface-1)] border border-[var(--color-surface-border)]',
         className
       )}
       {...props}
@@ -19,7 +19,7 @@ const CardHeader = forwardRef<HTMLDivElement, HTMLAttributes<HTMLDivElement>>(
   ({ className, ...props }, ref) => (
     <div
       ref={ref}
-      className={cn('flex flex-col gap-1 p-5 border-b border-[--color-surface-border]', className)}
+      className={cn('flex flex-col gap-1 p-5 border-b border-[var(--color-surface-border)]', className)}
       {...props}
     />
   )

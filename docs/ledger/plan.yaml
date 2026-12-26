@@ -66,7 +66,7 @@ locks:
   - products/chargeback/internal/**
   - products/chargeback/docrender/**
 bootstrap: [FND-021, FND-022]
-adr_next: 44
+adr_next: 47
 record_files:
 - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
 - scripts/secret-guard-baselines/check-no-derived-credentials.txt
@@ -304,7 +304,7 @@ epics:
 - id: CTL-145
   title: 'Epic: the intent lock'
   wave: W0
-  packages: [CTL-150, CTL-151, CTL-178]
+  packages: [CTL-150, CTL-151, CTL-178, CTL-650, CTL-651]
 - id: CTL-200
   title: 'Epic: one Organization pipeline'
   wave: W1c
@@ -13808,19 +13808,17 @@ packages:
   wave: W1b
   size: XS
   lane: CONTROL
-  depends_on: [CTL-150, SOV-260, SOV-540]
+  depends_on: [CTL-150, SOV-260, SOV-540, SOV-650, SOV-651]
   after: [FND-011]
   touches:
   - products/catalyst/chart/values.yaml
   - scripts/baselines/lock-stages.json
   - core/controllers/application/internal/controller/application_controller.go
   - core/controllers/application/internal/controller/application_controller*_test.go
+  - core/controllers/application/internal/controller/region_delivery.go
   - core/controllers/organization/internal/controller/per_org_flux.go
   - core/controllers/organization/internal/controller/per_org_flux*_test.go
-  - products/catalyst/bootstrap/api/internal/handler/clustermesh.go
-  - products/catalyst/bootstrap/api/internal/handler/clustermesh*_test.go
-  - products/catalyst/bootstrap/api/internal/sitetunnel/sitetunnel.go
-  - products/catalyst/bootstrap/api/internal/sitetunnel/sitetunnel_test.go
+  - tools/guards/cmd/installation-literals/baseline.yaml
   resources: []
   flips: []
   implements: []
@@ -13834,9 +13832,9 @@ packages:
   - id: A2
     run: "grep -q -x -F '    \"flux\": \"deny\",' scripts/baselines/lock-stages.json && python3 scripts/check-lock-stages.py"
   - id: A3
-    run: "! grep -q -F 'func patchKustomization(' products/catalyst/bootstrap/api/internal/handler/clustermesh.go && cd products/catalyst/bootstrap/api && go test ./internal/sitetunnel/ -count=1 && go test ./internal/handler/ -run 'ClusterMesh' -count=1"
+    run: "! grep -q -F 'Delete(ctx, hrName, metav1.DeleteOptions{})' core/controllers/application/internal/controller/application_controller.go && ! grep -q -F 'Delete(ctx, objName, metav1.DeleteOptions{})' core/controllers/application/internal/controller/application_controller.go && ! grep -q -E '(Delete|Update|Patch)[(]ctx,' core/controllers/application/internal/controller/region_delivery.go && ! grep -q -F '{fluxGitRepositoryGVK, gitRepoName},' core/controllers/organization/internal/controller/per_org_flux.go && cd core/controllers && go test ./application/... ./organization/... -count=1"
   - id: A4
-    run: "! grep -q -F 'Delete(ctx, hrName, metav1.DeleteOptions{})' core/controllers/application/internal/controller/application_controller.go && ! grep -q -F 'Delete(ctx, objName, metav1.DeleteOptions{})' core/controllers/application/internal/controller/application_controller.go && ! grep -q -F '{fluxGitRepositoryGVK, gitRepoName},' core/controllers/organization/internal/controller/per_org_flux.go && cd core/controllers && go test ./application/... ./organization/... -count=1"
+    run: "cd tools/guards && go run ./cmd/installation-literals"
   rollback: revert
   adr: null
   due: null
@@ -13844,9 +13842,138 @@ packages:
     files: 25
     lines: 1500
   repeatable: false
-  ticket_rev: 2
+  ticket_rev: 3
   dropped: false
-  delivers: Stage flux of the intent lock renders at deny with its baseline line at deny, the three programs that still wrote Flux objects directly in every install (the cross-region wiring with its site tunnel, the removal of an Organization, the removal of an Application) reach the same result through Git, and the writers of legacy objects that the deny refuses are listed for the packages that remove them.
+  delivers: The admission policy refuses every write of a Flux object that is not from Flux, and the Organization and Application controllers leave the removal of Flux objects to Flux.
+- id: SOV-650
+  title: Carry the wiring between two regions in a ConfigMap of its own
+  area: SOV
+  epic: null
+  type: refactor
+  wave: W1b
+  size: M
+  lane: SUBSTRATE
+  depends_on: [SOV-540]
+  after: []
+  touches:
+  - clusters/_template/root/base-primary/bootstrap-kit.yaml
+  - clusters/_template/root/base-primary/sovereign-tls.yaml
+  - core/cmd/sovereign-ops/internal/seedrepo/**
+  - docs/contracts/C4-git-layout-and-commit-library.md
+  - products/catalyst/bootstrap/api/cmd/api/**
+  - products/catalyst/bootstrap/api/internal/crossregion/**
+  - products/catalyst/bootstrap/api/internal/handler/clustermesh*_test.go
+  - products/catalyst/bootstrap/api/internal/handler/clustermesh.go
+  - products/catalyst/bootstrap/api/internal/handler/handler.go
+  - products/catalyst/bootstrap/api/internal/lifecycle/wiring.go
+  - products/catalyst/bootstrap/api/internal/lifecycle/wiring_test.go
+  - products/catalyst/bootstrap/api/internal/sitetunnel/sitetunnel.go
+  - products/catalyst/bootstrap/api/internal/sitetunnel/sitetunnel_test.go
+  - scripts/baselines/api-structure.json
+  - scripts/baselines/direct-cluster-writes.json
+  - scripts/tests/test-kit-flux-substitution.py
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "grep -c -F 'func patchKustomization(' products/catalyst/bootstrap/api/internal/handler/clustermesh.go"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail && for f in bootstrap-kit sovereign-tls; do test \"$(yq '[.spec.postBuild.substituteFrom[] | select(.kind == \"ConfigMap\" and .name == \"sovereign-wiring\" and .optional == true)] | length' clusters/_template/root/base-primary/$f.yaml)\" = 1 || exit 1; done && python3 scripts/tests/test-kit-flux-substitution.py"
+  - id: A2
+    run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./internal/crossregion/ && go test -count=1 ./internal/crossregion/ && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestWriteWiringNeverPatchesSpecWhenTheSourceIsListed|TestWriteWiringWritesAllKeysInOnePatch|TestWriteWiringAsksEveryKustomizationToReconcile|TestWriteWiringHandsAFluxOwnedMapToGit|TestWriteWiringFallsBackOnAnOlderRelease)$' -v ./internal/crossregion/ | grep -c -E '^--- PASS')\" && test \"$n\" = 5"
+  - id: A3
+    run: "! grep -q -F 'func patchKustomization(' products/catalyst/bootstrap/api/internal/handler/clustermesh.go && cd products/catalyst/bootstrap/api && go test ./internal/sitetunnel/ -count=1 && go test ./internal/handler/ -run 'ClusterMesh|CNPGPair' -count=1"
+  - id: A4
+    run: "set -o pipefail && cd core/cmd/sovereign-ops && go vet ./internal/seedrepo/ && go test -count=1 ./internal/seedrepo/ && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestSeedRegionsCarriesTheWiring|TestSeedRegionsWaitsForTheTunnelInTheWiring|TestSeedRegionsWithoutWiring|TestSeedRegionsRefusesASecretInTheWiring)$' -v ./internal/seedrepo/ | grep -c -E '^--- PASS')\" && test \"$n\" = 4"
+  - id: A5
+    run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./internal/lifecycle/ && go test -count=1 ./internal/lifecycle/ && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestWiringFileChangesOnlyItsKeys|TestWiringFileCreatesTheFileAndListsIt|TestWiringFileCommitsNothingWhenEqual|TestWiringFileRefusesARegionThatIsNotSeeded|TestWiringFileCommitsTheComputedValueOverAnOlderOne)$' -v ./internal/lifecycle/ | grep -c -E '^--- PASS')\" && test \"$n\" = 5"
+  - id: A6
+    run: "python3 scripts/check-no-direct-cluster-write.py && python3 scripts/check-api-structure.py"
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: The cross-region wiring writes its values into an own ConfigMap that Flux reads as an optional source, the seed of a region carries it into Git, and after the seed a changed value is a commit, so that no program changes the spec of a Kustomization during the install of a Sovereign with two regions.
+- id: SOV-651
+  title: Ask Flux for the retry of a stuck release instead of changing its spec
+  area: SOV
+  epic: null
+  type: fix
+  wave: W1b
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches:
+  - .github/workflows/flux-stuck-recovery.yaml
+  - platform/flux/chart/templates/helm-release-stuck-recovery.yaml
+  - platform/flux/chart/tests/leader-election-and-recovery.sh
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "grep -c -F '\"spec\":{\"suspend\":true}' platform/flux/chart/templates/helm-release-stuck-recovery.yaml"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "! grep -q -F '\"spec\":' platform/flux/chart/templates/helm-release-stuck-recovery.yaml && grep -q -F 'reconcile.fluxcd.io/requestedAt' platform/flux/chart/templates/helm-release-stuck-recovery.yaml && grep -q -F 'reconcile.fluxcd.io/resetAt' platform/flux/chart/templates/helm-release-stuck-recovery.yaml"
+  - id: A2
+    run: "grep -q -F 'Case 9' platform/flux/chart/tests/leader-election-and-recovery.sh && bash platform/flux/chart/tests/leader-election-and-recovery.sh platform/flux/chart"
+  - id: A3
+    run: "grep -q -F 'recover.sh' .github/workflows/flux-stuck-recovery.yaml && grep -q -F 'metadata.generation' .github/workflows/flux-stuck-recovery.yaml && grep -q -F 'name: Control, the release stays stuck without a request' .github/workflows/flux-stuck-recovery.yaml && ! grep -q -F 'continue-on-error' .github/workflows/flux-stuck-recovery.yaml"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 5
+    lines: 350
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "The recovery of a stuck release asks helm-controller for the retry by its request annotations and no longer patches spec.suspend; a workflow proves it against the real controller, with a control."
+- id: SOV-652
+  title: Remove the inline fallback of the wiring between regions
+  area: SOV
+  epic: null
+  type: refactor
+  wave: W2
+  size: XS
+  lane: CONTROL
+  depends_on: [SOV-265, SOV-650]
+  after: []
+  touches:
+  - products/catalyst/bootstrap/api/internal/crossregion/wiring.go
+  - products/catalyst/bootstrap/api/internal/crossregion/wiring_test.go
+  - scripts/baselines/direct-cluster-writes.json
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "grep -c -F 'func TestWriteWiringFallsBackOnAnOlderRelease(' products/catalyst/bootstrap/api/internal/crossregion/wiring_test.go"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "! grep -q -F 'TestWriteWiringFallsBackOnAnOlderRelease' products/catalyst/bootstrap/api/internal/crossregion/wiring_test.go && grep -q -F 'func TestWriteWiringRefusesAKustomizationWithoutTheSource(' products/catalyst/bootstrap/api/internal/crossregion/wiring_test.go"
+  - id: A2
+    run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./internal/crossregion/ && go test -count=1 ./internal/crossregion/ && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestWriteWiringRefusesAKustomizationWithoutTheSource|TestWriteWiringRefusesAnInlineKey)$' -v ./internal/crossregion/ | grep -c -E '^--- PASS')\" && test \"$n\" = 2"
+  - id: A3
+    run: "python3 scripts/check-api-structure.py && ! grep -q -F 'older releases' scripts/baselines/direct-cluster-writes.json"
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: "WriteWiring no longer patches the spec of a Kustomization; an installation that is still in the older form is refused with a message that names the object."
 - id: SOV-270
   title: The proof exercises certificate, mail, Organization and inbound
   area: SOV
@@ -32133,7 +32260,7 @@ packages:
   wave: W1c
   size: S
   lane: CONTROL
-  depends_on: [CTL-162, CTL-176, CTL-151]
+  depends_on: [CTL-162, CTL-176, CTL-151, CTL-650, CTL-651]
   after: [FND-011]
   touches:
   - products/catalyst/chart/values.yaml
@@ -32155,6 +32282,65 @@ packages:
     run: "grep -q -x -F '    \"applications\": \"deny\",' scripts/baselines/lock-stages.json && python3 scripts/check-lock-stages.py"
   - id: A3
     run: "d=\"$(mktemp -d)\" && bash scripts/helm-dep.sh build products/catalyst/chart > /dev/null && helm template t products/catalyst/chart --show-only templates/clusterrole-cutover-driver.yaml > \"$d/role.yaml\" && n=\"$(grep -c -x -F '    resources: [\"applications\"]' \"$d/role.yaml\")\" && test \"$n\" = 1 && grep -A1 -x -F '    resources: [\"applications\"]' \"$d/role.yaml\" | grep -q -x -F '    verbs: [\"get\", \"list\", \"watch\"]'"
+  - id: A4
+    run: "bash products/catalyst/chart/tests/intent-lock-rbac.sh products/catalyst/chart"
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 2
+  dropped: false
+  delivers: Stage applications of the intent lock renders at deny with its baseline line at deny, the API's ClusterRole only reads Applications, and a chart test fails when a role of the chart keeps a verb on a kind at deny that the lock refuses.
+- id: CTL-650
+  title: Commit the platform Applications to Git instead of writing them to the cluster
+  area: CTL
+  epic: CTL-145
+  type: refactor
+  wave: W1c
+  size: M
+  lane: CONTROL
+  depends_on: [CTL-162, CTL-176, CTL-182]
+  after: []
+  touches:
+  - .github/workflows/intent-lock-apiserver.yaml
+  - docs/contracts/C4-git-layout-and-commit-library.md
+  - products/catalyst/bootstrap/api/cmd/api/**
+  - products/catalyst/bootstrap/api/internal/handler/application_organizationref_seed_row15_test.go
+  - products/catalyst/bootstrap/api/internal/handler/applications.go
+  - products/catalyst/bootstrap/api/internal/handler/applications_placement_*.go
+  - products/catalyst/bootstrap/api/internal/handler/applications_update*.go
+  - products/catalyst/bootstrap/api/internal/handler/deployments*.go
+  - products/catalyst/bootstrap/api/internal/handler/phase1_converged_late*.go
+  - products/catalyst/bootstrap/api/internal/handler/phase1_watch*.go
+  - products/catalyst/bootstrap/api/internal/handler/platform_prefix_test.go
+  - products/catalyst/bootstrap/api/internal/handler/post_handover_spine_apps*.go
+  - products/catalyst/bootstrap/api/internal/intent/**
+  - scripts/baselines/api-structure.json
+  - scripts/baselines/direct-cluster-writes.json
+  - scripts/baselines/polling.json
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "grep -c -F 'spineApplyFieldManager = ' products/catalyst/bootstrap/api/internal/handler/post_handover_spine_apps.go"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./internal/intent/ && go test -count=1 ./internal/intent/ && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestCommitPlatformApplicationsWritesOneFileEach|TestCommitPlatformApplicationsNeverOverwritesAFile|TestCommitPlatformApplicationsRecordsALiveOneAsItRuns|TestCommitPlatformApplicationsHasNoOwnerReference|TestUpdatePlatformApplicationIsACommit|TestUpdatePlatformApplicationRefusesAStaleRevision|TestDeletePlatformApplicationRemovesTheFile|TestPlatformApplicationWithoutAFileIsAdoptedFirst|TestPlatformApplicationIsRefusedWhenTheRepositoryIsUnreachable|TestAdoptionReleasesTheOldFieldManagers)$' -v ./internal/intent/ | grep -c -E '^--- PASS')\" && test \"$n\" = 10"
+  - id: A2
+    run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./cmd/api/ && go test -count=1 ./cmd/api/ && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestPlatformApplicationsAreCommittedOnceTheirReleaseIsPresent|TestPlatformApplicationsWaitForTheSyncedCache|TestPlatformApplicationsStartUpRetriesAFailedCommit|TestADeletedPlatformApplicationIsNotCommittedAgainInTheSameProcess)$' -v ./cmd/api/ | grep -c -E '^--- PASS')\" && test \"$n\" = 4"
+  - id: A3
+    run: "! grep -r -q -E 'spineApplyFieldManager|runPostHandoverSpineApplications|shouldStartupSpineReconcile|enrollSpineUntilOwned|enrollSpineApplications|reapLegacyPrefixedApplication|updateApplicationInCluster' --include='*.go' products/catalyst/bootstrap/api/internal products/catalyst/bootstrap/api/cmd"
+  - id: A4
+    run: "set -o pipefail && cd products/catalyst/bootstrap/api && go vet ./internal/handler/ && go test ./internal/handler/ -count=1 -run 'Spine|Platform|ApplicationUpdate|ApplicationDelete|Placement' && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestPlatformApplicationUpdateRouteCommits|TestPlatformApplicationDeleteRouteCommits|TestPlatformApplicationRoutesNeverWriteToTheCluster)$' -v ./internal/handler/ | grep -c -E '^--- PASS')\" && test \"$n\" = 3"
+  - id: A5
+    run: "! grep -q -E '(applications_update|post_handover_spine_apps)[.]go' scripts/baselines/direct-cluster-writes.json && python3 scripts/check-no-direct-cluster-write.py && python3 scripts/check-api-structure.py && python3 scripts/check-no-new-polling.py"
+  - id: A6
+    run: "grep -q -F 'platform/applications/<name>.yaml' docs/contracts/C4-git-layout-and-commit-library.md"
+  - id: A7
+    run: "test \"$(grep -c -F 'name: The fields of a platform Application after a change of its writer' .github/workflows/intent-lock-apiserver.yaml)\" = 1 && test \"$(grep -c -F '/metadata/managedFields/0' .github/workflows/intent-lock-apiserver.yaml)\" = 1"
   rollback: revert
   adr: null
   due: null
@@ -32162,7 +32348,41 @@ packages:
   repeatable: false
   ticket_rev: 1
   dropped: false
-  delivers: Stage applications of the intent lock renders at deny with its baseline line at deny, the API's ClusterRole only reads Applications, and a chart test fails when a role of the chart keeps a verb on a kind at deny that the lock refuses.
+  delivers: The Sovereign itself registers its spine Applications as files of its fleet repository that Flux applies, and their update and delete routes commit too, so that no program writes a platform Application to the cluster.
+- id: CTL-651
+  title: Read an old placement form without writing it back to the cluster
+  area: CTL
+  epic: CTL-145
+  type: refactor
+  wave: W1c
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - core/controllers/application/internal/controller/application_controller.go
+  - core/controllers/application/internal/controller/placement_canonicalize.go
+  - core/controllers/application/internal/controller/placement_canonicalize_test.go
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "grep -c -F 'types.MergePatchType' core/controllers/application/internal/controller/placement_canonicalize.go"
+    expect: "1"
+  acceptance:
+  - id: A1
+    run: "! grep -q -E 'MergePatchType|[.]Patch[(]|[.]Update[(]|r[.]Dynamic' core/controllers/application/internal/controller/placement_canonicalize.go"
+  - id: A2
+    run: "set -o pipefail && cd core/controllers && go vet ./application/internal/controller/ && go test -count=1 ./application/internal/controller/ && n=\"$(NO_COLOR=1 go test -count=1 -run '^(TestCanonicalizePlacement_WritesNothingToTheCluster|TestCanonicalizePlacement_LegacyStringIsReadAsObject|TestCanonicalizePlacement_SecondReadGivesTheSame|TestCanonicalizePlacement_MalformedIsAnError)$' -v ./application/internal/controller/ | grep -c -E '^--- PASS')\" && test \"$n\" = 4"
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 1
+  dropped: false
+  delivers: The application-controller translates a legacy placement in memory on each read and no longer patches the spec of an Application.
 - id: CTL-180
   title: 'Batch B1: Organization record from Git'
   area: CTL
@@ -33631,50 +33851,41 @@ packages:
   dropped: false
   delivers: The organization, environment, application and continuum controllers commit every file they write to Git through the commit library gitwrite, Via controller, in one commit per repository, with the scopes fleet-rendered, org-rendered, org-intent and the new cluster-rendered; the library refuses a Secret only when it holds a value; and the baseline of guard G3 names no controller file.
 - id: CTL-264
-  title: Lock stage flux to deny
+  title: Take the write verbs on the Flux kinds from the roles outside Flux
   area: CTL
   epic: null
   type: guard
   wave: W2
-  size: S
+  size: XS
   lane: CONTROL
-  depends_on: [CTL-178, CTL-260, SOV-240]
+  depends_on: [CTL-178, CTL-260, SOV-240, SOV-265, SOV-652]
   after: [FND-011]
   touches:
-  - core/controllers/organization/internal/controller/organization_controller.go
-  - core/controllers/organization/internal/controller/per_org_flux.go
-  - core/controllers/organization/internal/controller/per_org_flux_helpers_test.go
   - products/catalyst/chart/templates/clusterrole-cutover-driver.yaml
   - products/catalyst/chart/templates/controllers/application-controller-clusterrole.yaml
   - products/catalyst/chart/templates/controllers/organization-controller-clusterrole.yaml
   - products/catalyst/chart/templates/org-services/provisioning.yaml
   - products/catalyst/chart/tests/cutover-driver-organization-delete-rbac.sh
-  - products/catalyst/chart/values.yaml
-  - scripts/baselines/lock-stages.json
   resources: []
   flips: []
   implements: []
   proven_by: null
   precondition:
-    run: "grep -c -F '{fluxGitRepositoryGVK, gitRepoName},' core/controllers/organization/internal/controller/per_org_flux.go"
+    run: "grep -A 1 -F 'resources: [\"kustomizations\"]' products/catalyst/chart/templates/org-services/provisioning.yaml | grep -c -F '\"delete\"'"
     expect: "1"
   acceptance:
   - id: A1
-    run: "grep -q -x -F '    flux: deny' products/catalyst/chart/values.yaml && bash products/catalyst/chart/tests/intent-lock.sh products/catalyst/chart"
-  - id: A2
-    run: "grep -q -x -F '    \"flux\": \"deny\",' scripts/baselines/lock-stages.json && python3 scripts/check-lock-stages.py"
-  - id: A3
-    run: "body=\"$(awk '/^func \\(r \\*Reconciler\\) teardownPerOrgFlux\\(/,/^}$/' core/controllers/organization/internal/controller/per_org_flux.go)\" && test -n \"$body\" && ! grep -q -F 'fluxKustomizationGVK' <<<\"$body\" && ! grep -q -F 'fluxGitRepositoryGVK' <<<\"$body\" && ! grep -q -F 'r.Delete(' <<<\"$body\" && grep -q -F 'func fluxDeletesOnly(' core/controllers/organization/internal/controller/per_org_flux_helpers_test.go && cd core/controllers && NO_COLOR=1 go test -count=1 -run 'TestTeardown|TestPerOrgFlux' ./organization/internal/controller/"
-  - id: A4
     run: "helm dependency build --skip-refresh products/catalyst/chart > /dev/null && f=\"$(mktemp)\" && helm template x products/catalyst/chart --set ingress.marketplace.enabled=true > \"$f\" && python3 -c 'import sys, yaml; K = [(\"kustomize.toolkit.fluxcd.io\", \"kustomizations\"), (\"source.toolkit.fluxcd.io\", \"gitrepositories\"), (\"source.toolkit.fluxcd.io\", \"ocirepositories\"), (\"source.toolkit.fluxcd.io\", \"helmrepositories\"), (\"helm.toolkit.fluxcd.io\", \"helmreleases\")]; D = [d for d in yaml.safe_load_all(open(sys.argv[1])) if isinstance(d, dict) and d.get(\"kind\") in (\"Role\", \"ClusterRole\")]; N = {d[\"metadata\"][\"name\"] for d in D}; hit = lambda r: any((g in r.get(\"apiGroups\", []) or \"*\" in r.get(\"apiGroups\", [])) and (s in r.get(\"resources\", []) or \"*\" in r.get(\"resources\", [])) for g, s in K); W = lambda d: {\"create\", \"delete\", \"deletecollection\", \"*\"} | ({\"update\", \"patch\"} if d[\"metadata\"][\"name\"] == \"catalyst-api-cutover-driver\" else set()); bad = [(d[\"metadata\"][\"name\"], sorted(set(r.get(\"verbs\", [])) & W(d))) for d in D for r in d.get(\"rules\") or [] if hit(r) and set(r.get(\"verbs\", [])) & W(d)]; print(bad); sys.exit(0 if not bad and len(D) >= 14 and {\"catalyst-api-cutover-driver\", \"org-provisioning-fluxsystem\"} <= N else 1)' \"$f\""
+  - id: A2
+    run: "bash products/catalyst/chart/tests/cutover-driver-organization-delete-rbac.sh products/catalyst/chart"
   rollback: revert
   adr: null
   due: null
   budget: null
   repeatable: false
-  ticket_rev: 1
+  ticket_rev: 2
   dropped: false
-  delivers: Stage flux of the intent lock renders at deny with its baseline line at deny; no role of the platform chart outside Flux can create or delete a Flux source, Kustomization or release, the API account cannot change one, and an Organization delete leaves the removal of its Flux objects to Flux.
+  delivers: "No role of the platform chart outside Flux can create or delete a Flux source, Kustomization or release, and the API account can only read them."
 - id: CTL-300
   title: The running stream is the declared one
   area: CTL
@@ -58568,3 +58779,129 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A guard renders every published chart at its default values and at further value sets and refuses a manifest in which a mapping key stands twice, before the chart is published."
+- id: ACC-611
+  title: "A sign-in code stays valid when the mail service answers late"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The sign-in page waits at most 5 seconds for the mail also when the notification service is slow, the mailed code signs in, and a repeat after a timeout carries the same key, so that one mail leaves."
+- id: ACC-612
+  title: "The sign-in page says when a code is not confirmed as sent"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: [ACC-611]
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "When the answer to a code request says sent: false, the sign-in page, the sign-in dialog and the storefront's checkout say that the code is still on its way and offer a new one, instead of saying that it was sent; when the mail failed for certain after the page was answered, the page says so."
+- id: SEC-610
+  title: "The copy of the function test's database account keeps its identity after the test"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Across two regions the copy of the function test's database account stays Ready after the test has passed, and the account is rotated like every other: the ServiceAccount it logs in as is an object of the release, no longer one Helm deletes with the test."
+- id: NET-617
+  title: "The DHCP search domain of the cloud's network does not reach the Pods"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The first boot of every node, on every cloud, writes a resolver file with the network's name servers and without its search domain before k3s starts, so that a Pod's search list holds the three cluster domains only and no look-up of a name is sent to the cloud's resolver with a domain appended that no name has."
+- id: INF-615
+  title: "Patch the operating system of standing nodes one drained node at a time"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on:
+  - INF-614
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Since INF-614 no node changes its own packages (ADR-0046), and nothing in the platform patches a node that already runs: a release changes the document of new nodes only. This task adds one more Plan to the chart of bp-system-upgrade-controller, in the form of the Plan node-ssh-trust: concurrency 1, every Linux node, control-plane nodes included and one after another, each node cordoned and drained first, then the security packages installed in the host, a reboot when the system asks for one, and the node returned only when it is Ready with its network agent Ready. A node that does not come back stops the roll. A new roll starts when the version value of the Plan changes, never by a timer of the node. Done when a chart render test holds the concurrency, the drain, the control-plane toleration and the order, and one roll over every node of a standing environment ends with no node NotReady at the same time as another. ADR-0046 then names the Plan in place of the steps by hand."

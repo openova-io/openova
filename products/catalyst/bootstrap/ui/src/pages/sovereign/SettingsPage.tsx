@@ -61,6 +61,7 @@ import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import { MarketplaceSection } from './settings/MarketplaceSection'
 import { MenuSection } from './settings/MenuSection'
 import { CapabilitiesSection } from './settings/CapabilitiesSection'
+import { ModelAccessSection } from './settings/ModelAccessSection'
 import { ParentDomainsSection } from '@/pages/admin/parent-domains/ParentDomainsSection'
 import { SovereigntyCard } from '@/widgets/sovereignty'
 
@@ -120,6 +121,8 @@ const SECTIONS: readonly SectionDef[] = [
   // SVC-300: the catalogue choices of the Sovereign — which implementations of each capability are offered,
   // the default, and whether an Organization may pick another. Same anchored-section shape as Menu.
   { id: 'capabilities', label: 'Capabilities', description: 'Choose which implementations of each capability this Sovereign offers, the default, and whether an Organization may pick another. Committed to your GitOps repo and applied by Flux.' },
+  // The key of the model provider, stored once by a sovereign-admin. Same anchored-section shape as Menu.
+  { id: 'model-access', label: 'Model access', description: 'The API key with which the models of this Sovereign answer. Every product uses it through the model gateway and never sees it.' },
   { id: 'notifications', label: 'Notifications', description: 'Email + Slack hooks for provisioning events.' },
   { id: 'members', label: 'Members', description: 'Operators with admin / dev / viewer roles.' },
   { id: 'danger-zone', label: 'Danger zone', description: 'Wipe Sovereign, decommission, transfer ownership.' },
@@ -455,6 +458,12 @@ export function SettingsPage({ disableStream = false }: SettingsPageProps = {}) 
                 through /api/v1/catalog/policy. */}
             <SectionCard id="capabilities" anchored={anchor === 'capabilities'} title="Capabilities" description={desc('capabilities')}>
               <CapabilitiesSection />
+            </SectionCard>
+
+            {/* 9c. Model access: the provider's key, stored and looked at
+                through /api/v1/sovereign/simulation-credential. */}
+            <SectionCard id="model-access" anchored={anchor === 'model-access'} title="Model access" description={desc('model-access')}>
+              <ModelAccessSection />
             </SectionCard>
 
             {/* 10. Notifications */}
