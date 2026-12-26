@@ -107,6 +107,11 @@ type seedRoot struct {
 	files                     []gitwrite.FileChange
 }
 
+// commitSummary is the first line of the seed's commit. It is fixed: gitwrite
+// refuses more than 72 characters, and the names of a Sovereign and of its
+// regions have no such limit. The trailer Seeded-Roots names the folders.
+const commitSummary = "seed-repo: write the root of each region not seeded yet"
+
 // commitRoots writes the files of every root not seeded yet in ONE commit,
 // so a seed is whole or absent. Nothing is committed when every root is
 // seeded already. The evidence names the commit and each file written, then
@@ -129,12 +134,9 @@ func commitRoots(ctx context.Context, roots []seedRoot, repo gitwrite.Repo, chan
 	if len(files) == 0 {
 		return seeded, nil
 	}
-	summary := "seed-repo: root of region " + regions[0]
-	if len(regions) > 1 {
-		summary = "seed-repo: root of regions " + strings.Join(regions, ", ")
-	}
-	ch := gitwrite.Change{Scope: gitwrite.RegionPlatform(fqdn, []string{"root"}, regions), Repo: repo, Summary: summary,
-		ChangeID: changeID, Via: gitwrite.ViaController, Files: files}
+	ch := gitwrite.Change{Scope: gitwrite.RegionPlatform(fqdn, []string{"root"}, regions), Repo: repo, Summary: commitSummary,
+		ChangeID: changeID, Via: gitwrite.ViaController, Files: files,
+		Trailers: map[string]string{"Seeded-Roots": strings.Join(dirs, ", ")}}
 	res, err := w.Commit(ctx, ch)
 	if err != nil {
 		return nil, gitError("commit "+strings.Join(dirs, ", "), err)
