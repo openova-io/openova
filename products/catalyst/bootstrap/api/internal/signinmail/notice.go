@@ -131,9 +131,11 @@ func postSigninNotice(client *notifycallers.Client, key string, body []byte, con
 }
 
 // signinNoticeOutcome reads the answer of the service by the table of ADR-0044.
-// repeated says that an earlier request may have reached the service: then only
-// a refusal of the request itself settles the notice, not a passing 429 or 5xx.
-// A conflict (409) says that the service knows the key, so it settles nothing.
+// repeated says that an earlier request may have reached the service. Then a
+// refusal of the repeat settles the notice only when the same key and body would
+// have been refused before too: a 400, or a 422 that names its validation error.
+// A 401, 403, 429 or 5xx says nothing about the earlier request. A conflict (409)
+// says that the service knows the key, so it never settles anything.
 func signinNoticeOutcome(status int, answer []byte, repeated bool) error {
 	if status != http.StatusAccepted && status != http.StatusOK {
 		code := notifycallers.ErrorCode(bytes.NewReader(answer))
@@ -141,8 +143,8 @@ func signinNoticeOutcome(status int, answer []byte, repeated bool) error {
 			return ErrRecipient
 		}
 		err := fmt.Errorf("sign-in notice: the notification service answered %d %s", status, code)
-		refused := status >= 400 && status < 500 && status != http.StatusTooManyRequests
-		if status == http.StatusConflict || (repeated && !refused) {
+		sameBefore := status == http.StatusBadRequest || (status == http.StatusUnprocessableEntity && code != "")
+		if status == http.StatusConflict || (repeated && !sameBefore) {
 			return fmt.Errorf("%w: %w", ErrUnconfirmed, err)
 		}
 		return err

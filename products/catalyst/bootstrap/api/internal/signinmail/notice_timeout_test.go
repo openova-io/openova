@@ -17,7 +17,8 @@ import (
 
 // TestSendPinNotice_Timeout: a request that ends without an answer is repeated
 // with the same key and body. What stays open is ErrUnconfirmed, never a failure;
-// a refusal and what the service says about the notice count.
+// what the service says about the notice counts, and a refusal of the repeat only
+// when it would have met the first request too.
 func TestSendPinNotice_Timeout(t *testing.T) {
 	const (
 		hang     = 0
@@ -37,7 +38,14 @@ func TestSendPinNotice_Timeout(t *testing.T) {
 		"the repeat is turned away":  {answers: []int{hang, 503}, body: `{"error":"unavailable"}`, unconfirmed: true},
 		"the repeat says it failed":  {answers: []int{hang, 202}, body: `{"state":"failed","reason":"expired"}`},
 		"turned away without a hang": {answers: []int{503}, body: `{"error":"unavailable"}`},
-		"the repeat is refused":      {answers: []int{hang, 401}, body: `{"error":"unauthenticated"}`},
+		"hang, then 401":             {answers: []int{hang, 401}, body: `{"error":"unauthenticated"}`, unconfirmed: true},
+		"hang, then 429":             {answers: []int{hang, 429}, body: `{"error":"quota-exceeded"}`, unconfirmed: true},
+		"hang, then 409":             {answers: []int{hang, 409}, body: `{"error":"idempotency-conflict"}`, unconfirmed: true},
+		"hang, then 400":             {answers: []int{hang, 400}, body: `{"error":"invalid-values"}`},
+		"hang, then 422":             {answers: []int{hang, 422}, body: `{"error":"invalid-values"}`},
+		"hang, then a 422 unnamed":   {answers: []int{hang, 422}, body: `<html>`, unconfirmed: true},
+		"refused without a hang":     {answers: []int{401}, body: `{"error":"unauthenticated"}`},
+		"broken, then 403":           {answers: []int{broken, 403}, body: `{"error":"forbidden"}`, unconfirmed: true},
 		"broken, then sent":          {answers: []int{broken, 202}, body: `{"state":"sent"}`, ok: true},
 		"broken, then 503":           {answers: []int{broken, 503}, body: `{"error":"unavailable"}`, unconfirmed: true},
 		"broken, then 429":           {answers: []int{broken, 429}, body: `{"error":"quota-exceeded"}`, unconfirmed: true},
