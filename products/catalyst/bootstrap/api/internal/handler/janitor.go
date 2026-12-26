@@ -433,6 +433,7 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 	// In-memory cache. Evict only after the on-disk pieces are gone so
 	// a crash mid-reap leaves the deployment recoverable via restoreFromStore.
 	h.deployments.Delete(id)
+	h.loops.Wake(id) // its standing loops end now
 
 	// Eject the chroot client from k8scache.Factory so helmwatch.Bridge
 	// stops connecting to a kubeconfig that no longer exists.
@@ -509,6 +510,13 @@ func (h *Handler) gateFailedReap(id, tofuWorkDir string) bool {
 	destroy := h.janitorFailedDestroy
 	if destroy == nil {
 		destroy = h.destroyFailedDeploymentInfra
+	}
+	// The probe took its time: a hand-over or a retry may have taken the record.
+	if err := markWipeAsked(h, dep, func() bool {
+		return dep.Status != "failed" || dep.wipeInFlight || !holdsRecord(h, dep)
+	}); err != nil {
+		h.log.Warn("[JANITOR] failed record not destroyed: its wipe mark was not saved", "id", id, "err", err)
+		return false
 	}
 	// Same wall-clock budget the wipe handler grants its async destroy
 	// (#5193) — a 2-region tofu destroy legitimately takes tens of minutes.

@@ -360,6 +360,14 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	dep.Status = "wiping"
 	dep.wipeInFlight = true
 	dep.mu.Unlock()
+	if err := markWipeAsked(h, dep, func() bool { return false }); err != nil {
+		dep.mu.Lock()
+		dep.Status, dep.wipeInFlight = prevStatus, false
+		dep.mu.Unlock()
+		h.log.Error("wipe refused: its mark could not be saved", "id", dep.ID, "err", err)
+		http.Error(w, "the wipe could not be saved to the deployment record, nothing was destroyed; run it again", http.StatusInternalServerError)
+		return
+	}
 
 	// Re-open the events channel for the wipe phase. The previous one
 	// (from provisioning) may have already been closed by the Phase-1
@@ -789,7 +797,7 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	dep.mu.Lock()
 	dep.lastWipeReport = &report
 	if report.RecordRetained {
-		dep.Error = "wipe not complete: " + report.NextStep + ": " + strings.Join(report.Errors, "; ")
+		dep.Error = wipeNotComplete + " " + report.NextStep + ": " + strings.Join(report.Errors, "; ")
 	} else if len(report.Errors) > 0 {
 		dep.Error = "wipe completed with errors: " + strings.Join(report.Errors, "; ")
 	} else {

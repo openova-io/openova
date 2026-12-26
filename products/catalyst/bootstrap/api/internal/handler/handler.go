@@ -359,6 +359,10 @@ type Handler struct {
 	clusterMeshStartupRetryInterval time.Duration
 	clusterMeshStartupRetryBudget   time.Duration
 
+	// convergedLateInterval: the pause between two passes of
+	// convergedLateLoop; zero = latehandover.DefaultInterval.
+	convergedLateInterval time.Duration
+
 	// handoverCertWaitTimeout / handoverCertPollInterval — runtime knobs
 	// for the loop that waits for the sovereign-wildcard-tls Certificate
 	// Ready=True before the handover auto-fire mints the JWT. Zero falls

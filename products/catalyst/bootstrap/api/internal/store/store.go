@@ -101,6 +101,11 @@ type Record struct {
 	// catalyst-api roll.
 	AdoptedAt *time.Time `json:"adoptedAt,omitempty"`
 
+	// WipeAskedAt is the time of the first wipe request. It is never cleared:
+	// a wipe that did not finish leaves a partly destroyed cluster, and only a
+	// repeated wipe ends such a record (docs/adr/0047).
+	WipeAskedAt *time.Time `json:"wipeAskedAt,omitempty"`
+
 	// OwnerEmail — the operator who created this deployment (issue #689).
 	// Stamped at CreateDeployment time from the authenticated session
 	// (X-User-Email injected by auth.RequireSession middleware). Every

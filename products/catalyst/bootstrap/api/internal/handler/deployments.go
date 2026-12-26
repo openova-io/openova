@@ -136,6 +136,9 @@ type Deployment struct {
 	// decommission UI consume it.
 	AdoptedAt *time.Time `json:"adoptedAt,omitempty"`
 
+	// wipeAskedAt is the first wipe request (docs/adr/0047); see store.Record.
+	wipeAskedAt *time.Time
+
 	// kubeconfigBearerHash — hex-encoded SHA-256 of the 32-byte bearer
 	// token templated into the new Sovereign's cloud-init (issue #183).
 	// Persisted on the on-disk record so a Pod restart can still
@@ -423,6 +426,7 @@ func (d *Deployment) toRecord() store.Record {
 		PDMSubdomain:         d.pdmSubdomain,
 		KubeconfigBearerHash: d.kubeconfigBearerHash,
 		AdoptedAt:            d.AdoptedAt,
+		WipeAskedAt:          d.wipeAskedAt,
 		OwnerEmail:           d.OwnerEmail,
 		RetryCalls:           d.retries.List(),
 		RetryCallsSent:       d.retries.Sent(),
@@ -477,10 +481,16 @@ func fromRecord(rec store.Record) *Deployment {
 		pdmSubdomain:         rec.PDMSubdomain,
 		kubeconfigBearerHash: bearerHashOf(rec),
 		AdoptedAt:            rec.AdoptedAt,
+		wipeAskedAt:          rec.WipeAskedAt,
 		OwnerEmail:           rec.OwnerEmail,
 		custody:              rec.Custody,
 	}
 	dep.retries.Set(rec.RetryCalls, rec.RetryCallsSent)
+	// A wipe that stopped halfway before the mark existed left only this text.
+	if dep.wipeAskedAt == nil && strings.HasPrefix(rec.Error, wipeNotComplete) {
+		at := dep.FinishedAt
+		dep.wipeAskedAt = &at
+	}
 
 	// Kubeconfig file lost across restart → mark as failed. If the
 	// record claims a path but the file is missing, the helmwatch
@@ -720,18 +730,47 @@ func holdersBeside(h *Handler, id string) (out []provisioner.Holder) {
 // Used at terminal state (runProvisioning end), at row creation (CreateDeployment)
 // and for retry calls. Same best-effort policy as recordEventAndPersist.
 func (h *Handler) persistDeployment(d *Deployment) {
+	if err := saveDeployment(h, d); err != nil {
+		h.log.Warn("persist deployment failed", "id", d.ID, "err", err)
+	}
+}
+
+// saveDeployment is persistDeployment for a caller that must know the outcome.
+func saveDeployment(h *Handler, d *Deployment) error {
 	if h.store == nil {
-		return
+		return nil
 	}
 	d.mu.Lock()
 	rec := d.toRecord()
 	d.mu.Unlock()
-	if err := h.store.Save(rec); err != nil {
-		h.log.Warn("persist deployment failed",
-			"id", d.ID,
-			"err", err,
-		)
+	return h.store.Save(rec)
+}
+
+// wipeNotComplete begins the Error of a record whose wipe has to run again.
+const wipeNotComplete = "wipe not complete:"
+
+// markWipeAsked puts the wipe mark on disk before anything is destroyed
+// (docs/adr/0047); on an error nothing may be destroyed and a mark set here is
+// taken back. refuse is asked under the lock that sets the mark.
+func markWipeAsked(h *Handler, dep *Deployment, refuse func() bool) error {
+	dep.mu.Lock()
+	if refuse() {
+		dep.mu.Unlock()
+		return errors.New("the record is no longer there to be destroyed")
 	}
+	before := dep.wipeAskedAt
+	if before == nil {
+		now := time.Now().UTC()
+		dep.wipeAskedAt = &now
+	}
+	dep.mu.Unlock()
+	err := saveDeployment(h, dep)
+	if err != nil {
+		dep.mu.Lock()
+		dep.wipeAskedAt = before
+		dep.mu.Unlock()
+	}
+	return err
 }
 
 // restoreFromStore registers every record of h.store in h.deployments (from New()),
@@ -865,8 +904,9 @@ func (h *Handler) restoreFromStore() {
 		// logged clusterMeshReconciles=1 for one Sovereign and no rescue). The
 		// two are complementary — mesh reconcile AND rescue both fire
 		// for a converged-late record; each is idempotent.
-		if h.shouldConvergedLateRescue(dep) {
-			h.restored.Go(func() { h.runConvergedLateRescue(dep) })
+		// A loop, not one look: the cluster may converge after this start.
+		if lateHandoverDue(h, dep) {
+			h.restored.Go(convergedLateLoop(h, dep).Run)
 		}
 
 		// #4212 — level-triggered spine Application-CR enrollment on startup.
