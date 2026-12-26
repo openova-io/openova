@@ -258,10 +258,13 @@ admitted, so `/metrics` is read from inside or on a lab host.
 **The credential.** Login `eN` is key `document` of
 `mounted/data/axon/sa/axon/model-credential/eN` in OpenBao, mounted by the Secrets
 Store CSI driver as a file (`model-credential` for `e1`, `model-credential-eN` for
-another). The chart renders no Secret object. Axon reads each document at start,
-or within a minute of its arrival in the mount, which the driver renews every hour;
-a document that replaces another needs a restart. It refreshes each before it expires and writes it back with check-and-set as
-role `axon-credential`. A child receives the access token alone.
+another). The chart renders no Secret object. Axon reads each file at start. While a
+login has no document, or a key, Axon also looks at its place in OpenBao every 30
+seconds, so a document that is stored there is in use at once; without OpenBao it is
+found when the mount shows it, which the driver renews every hour. A document that
+replaces a sign-in needs a restart. Axon refreshes a sign-in before it expires and
+writes it back with check-and-set. Both are done as role `axon-credential`. A child
+receives the access token alone.
 
 **Adding a login.** Set `axon.logins: [e1, e2]` in slot 82 of that Sovereign. A
 mount fails whole when one path is missing, so each path must exist first: from the
@@ -290,7 +293,11 @@ holds decides what the login is, and no setting changes:
 - Amazon Bedrock is not supported: it has other model names and no web search.
 
 The models and everything a request may ask for are the same as with a sign-in.
-Nothing is refreshed or written back; a new key needs a restart. A document with
+Nothing is refreshed or written back, and a new key replaces the old one without a
+restart. A key of the provider's own API is tried once with each model when it is
+found, one word each: `/stats` then says `valid` with the time in `lastRefreshAt`, or
+`rejected` when the provider refuses the key or its account has no credit. A refused
+key is tried again every two minutes. A document with
 `apiKey` is a key, whatever else it holds. The route above stores it as it stores a
 sign-in, and refuses a malformed one with the name of the member; one that came
 another way leaves the login `absent`, and the log names the member. `/stats` shows

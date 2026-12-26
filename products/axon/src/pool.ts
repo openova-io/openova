@@ -531,7 +531,7 @@ export class Pool implements Logins {
     if (status === 401 || status === 403) {
       const said = why.said ? ` (${JSON.stringify(why.said.slice(0, 300))})` : "";
       if (why.doubtful) return this.o.log(`login ${name}: the provider refused a request with ${status}${said}; the login goes on`);
-      // a key never changes while Axon runs, so it is tried again
+      // a key may be good again (an account that is topped up, a right that is given back), so it is tried again
       const rest = status === 403 || s.login.key ? FORBIDDEN_MS : Infinity;
       s.rejected = { token, until: now + rest };
       this.o.log(`login ${name}: the provider ${status === 401 ? "rejected its credential" : "refused it"}${said}; passed over ${rest === Infinity ? "until its credential changes" : `for ${rest / 1000} s`}`);

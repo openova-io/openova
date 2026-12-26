@@ -57,7 +57,7 @@ export async function createAxon(config: Config, parts: Parts = {}): Promise<Axo
   // a folder that joins or leaves the store does so without a restart.
   const { loginsDir, loginFiles, exclude } = config.pool;
   const source = loginsDir ? () => followedLogins(loginsDir, loginFiles, exclude) : undefined;
-  const owned = source ? [] : config.credentials.map((c) => ({ name: c.name, credential: new Credential({ ...c, ...outside, log: say(`credential ${c.name}`) }) }));
+  const owned = source ? [] : config.credentials.map((c) => ({ name: c.name, credential: new Credential({ ...c, models: [...new Set(Object.values(config.modelMap))], ...outside, log: say(`credential ${c.name}`) }) }));
   // An empty document stops nothing: its login takes no run until there is one.
   for (const { credential } of owned) credential.load();
   const logins = source ? source() : owned.map((o) => new OwnedLogin(o.name, o.credential));
