@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-26T08:00:03Z` |
+| Last refreshed | `2026-12-26T08:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-26T08:08 | [#11400](https://github.com/openova-io/openova/pull/11400) | wrong(SOV-265) |  |
+| 2026-12-26T08:04 | [#11399](https://github.com/openova-io/openova/pull/11399) | #7087 | fix(console): the sign-in page no longer prints the return a |
 | 2026-12-26T07:30 | [#11398](https://github.com/openova-io/openova/pull/11398) | #7087 | fix(site-tunnel): set the tunnel's routes again after the no |
 | 2026-12-26T07:33 | [#11397](https://github.com/openova-io/openova/pull/11397) | #7087 | fix(catalyst-api): deliver the network registry with every l |
 | 2026-12-26T06:34 | [#11395](https://github.com/openova-io/openova/pull/11395) | #7087 | fix(notification): the default render names images that exis |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-24T08:16 | [#11350](https://github.com/openova-io/openova/pull/11350) | #7087 | fix(release-cut): a cut starts no background git maintenance |
 | 2026-12-24T08:34 | [#11349](https://github.com/openova-io/openova/pull/11349) | #7087 | docs(ledger): plan update for products as catalog items |
 | 2026-12-24T12:13 | [#11348](https://github.com/openova-io/openova/pull/11348) | #8442 | fix: a bound database is reachable for the secret store, the |
-| 2026-12-24T07:13 | [#11347](https://github.com/openova-io/openova/pull/11347) | #7087 | fix(sso-bridge): serve a client without a secret, and only w |
-| 2026-12-24T06:45 | [#11346](https://github.com/openova-io/openova/pull/11346) | #7087 | fix(network-policies): let the falco detector read the Sigst |
 
 ---
 
