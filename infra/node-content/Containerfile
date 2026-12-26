@@ -70,7 +70,7 @@ RUN set -eu; \
     mv k3s linux-amd64/helm /out/usr/local/bin/; \
     mv k3s-airgap-images-amd64.tar.zst /out/var/lib/rancher/k3s/agent/images/; \
     mv k3s-install.sh cilium-1.20.4.tgz gateway-api-v1.6.1-experimental-install.yaml flux-v2.8.8-install.yaml /out/usr/local/share/node-content/; \
-    echo v1.35.10-k3s1-4 > /out/etc/node-content/version; \
+    echo v1.35.10-k3s1-5 > /out/etc/node-content/version; \
     cd /out; \
     sha256sum \
       etc/node-content/version \
@@ -96,6 +96,6 @@ FROM scratch
 COPY --from=assemble /out/ /
 
 LABEL org.opencontainers.image.title="node-content" \
-      org.opencontainers.image.version="v1.35.10-k3s1-4" \
+      org.opencontainers.image.version="v1.35.10-k3s1-5" \
       org.opencontainers.image.source="https://github.com/openova-io/openova" \
       org.opencontainers.image.description="Files a Sovereign node carries on its disk: k3s v1.35.10+k3s1 and its airgap images, helm, the Cilium chart, the Gateway API and Flux manifests, the first-boot program and its defaults"

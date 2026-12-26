@@ -33,7 +33,8 @@ type env struct {
 	kyverno          string
 	imagePath        string
 	helmRepos        string
-	configMaps       []obj // those of the kit, substituted
+	configMaps       []obj    // those of the kit, substituted
+	duplicates       []string // mappings of a render that hold a key twice
 }
 
 // release is one HelmRelease of the kit and the objects its render holds.
@@ -304,6 +305,11 @@ func (e *env) render(file string, hr obj, charts map[string]string) (release, er
 	if err != nil {
 		return r, fmt.Errorf("%s: chart %s does not render: %v", file, r.chart, err)
 	}
+	dup, err := e.duplicateKeys(file, r.chart, text)
+	if err != nil {
+		return r, fmt.Errorf("%s: the render of %s: %v", file, r.chart, err)
+	}
+	e.duplicates = append(e.duplicates, dup...)
 	objects, err := e.objects(text)
 	if err != nil {
 		return r, fmt.Errorf("%s: the render of %s: %v", file, r.chart, err)

@@ -63,9 +63,8 @@ kind: Job
 metadata:
   name: {{ include "bp-wordpress-tenant.fullname" . }}-media-migrate
   labels:
-    {{- include "bp-wordpress-tenant.labels" . | nindent 4 }}
+    {{- include "bp-wordpress-tenant.hookJobLabels" . | nindent 4 }}
     catalyst.openova.io/component: wordpress-media-migrate
-    app.kubernetes.io/managed-by: flux
   annotations:
     "helm.sh/hook": "post-install,post-upgrade"
     "helm.sh/hook-weight": "20"
