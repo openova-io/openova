@@ -1,0 +1,1028 @@
+# Catalyst Blueprint wrapper metadata — read by the bootstrap-kit installer.
+# The installer combines the upstream chart reference below with the values
+# overlay also in this file when running 'helm install'.
+#
+# PowerDNS does NOT publish an official Helm chart. After surveying the
+# Artifact Hub catalogue (curl https://artifacthub.io/api/v1/packages/search?
+# ts_query_web=powerdns) the only verified-publisher chart that tracks the
+# canonical PowerDNS Authoritative image (docker.io/powerdns/pdns-auth-50)
+# at appVersion 5.0.3 is `pschichtel/powerdns` 0.10.0 from
+# https://schich.tel/helm-charts. We pin that as the upstream reference;
+# the Catalyst overlay adds:
+#   - CNPG-backed gpgsql backend (separate `pdns-pg` cluster in this chart)
+#   - DNSSEC enabled by default (api-rectify + ECDSAP256SHA256 keys)
+#   - lua-records support
+#   - dnsdist companion for query rate-limiting
+#   - REST API ingress at pdns.openova.io behind Traefik basicAuth
+#   - anycast endpoint Service for the public NS endpoints
+#     (templates/anycast-endpoint.yaml)
+#
+# Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode) every operationally-
+# meaningful value flows from this file or from a referenced K8s Secret —
+# image tags come from the upstream chart's `image.repository:appVersion`
+# default, never duplicated here.
+
+global:
+  # When set, ALL image pulls in this chart route through this registry.
+  # Used post-handover when the Sovereign's own Harbor takes over the
+  # proxy_cache role from contabo's central Harbor. Empty = no rewrite
+  # (image references use upstream defaults). When non-empty, the
+  # dnsdist.yaml template prepends this value to dnsdist.image.repository.
+  # The upstream powerdns subchart exposes `powerdns.image.repository`
+  # for the PowerDNS Authoritative image. Tracked under #560.
+  imageRegistry: ""
+
+catalystBlueprint:
+  upstream:
+    chart: powerdns
+    version: "0.10.0"
+    repo: "https://schich.tel/helm-charts"
+    # Catalyst rationale for this upstream:
+    # - Verified publisher on Artifact Hub
+    # - Tracks docker.io/powerdns/pdns-auth-50 (canonical PowerDNS image)
+    # - appVersion 5.0.3 — current stable Authoritative line
+    # - Templates support the gpgsql backend driver out of the box
+    # - Apache-2.0 / MIT-style permissive licence on the chart itself
+
+# ─── The REST API key and the webserver password (SEC-235) ───────────────
+# Two values of the secret store, through platform/secrets-lib
+# (templates/generated-secrets.yaml), in ONE Secret powerdns-api-credentials
+# under the keys the upstream pod and the zone-bootstrap Job read. Each is
+# seeded from that Secret as it holds it today (SEC-239 put keep on it, so
+# Helm leaves it in place at this upgrade and the ExternalSecret takes it
+# over); a new random value of 32 letters and digits only where the Secret
+# does not exist (a fresh install). Each region has its own values, as
+# before (sharedAcrossRegions false). The reflector annotations stay on the
+# Secret: external-dns, catalyst and powerdns-admin still read its copies
+# until each reads its own value from the store (SEC-225).
+#
+# The copy powerdns-webhook-api-key (SOV-310) holds the same API key alone,
+# for the DNS-01 webhook (kit slot 49), which reads its key from a Secret of
+# the cert-manager namespace only: the reflector mirrors this copy there
+# under the same name (reflection-auto), so the webhook writes the
+# challenges of the Sovereign's own zone with the key generated here.
+generatedSecrets:
+  powerdns-api-credentials:
+    delivery: synced
+    registerId: powerdns-api-credentials
+    epoch: 1
+    sharedAcrossRegions: false
+    seedFrom: {name: powerdns-api-credentials, key: api-key}
+    join: [webserver-password]
+    template:
+      labels:
+        catalyst.openova.io/blueprint: bp-powerdns
+        catalyst.openova.io/component: powerdns
+      annotations:
+        reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+        reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "external-dns,catalyst,powerdns-admin"
+        reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+        reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "external-dns,catalyst"
+      data:
+        api-key: "{{ .password }}"
+        webserver-password: '{{ index . "webserver-password" }}'
+    copies:
+      - name: powerdns-webhook-api-key
+        template:
+          labels:
+            catalyst.openova.io/blueprint: bp-powerdns
+            catalyst.openova.io/component: cert-manager-powerdns-webhook
+          annotations:
+            reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+            reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "cert-manager"
+            reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+            reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "cert-manager"
+          data:
+            api-key: "{{ .password }}"
+      # SOV-330: mounted by the writers of Organization names in catalyst-system.
+      - name: powerdns-org-dns-api-key
+        template:
+          labels:
+            catalyst.openova.io/blueprint: bp-powerdns
+            catalyst.openova.io/component: org-dns-writers
+          annotations:
+            reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+            reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "catalyst-system"
+            reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+            reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "catalyst-system"
+          data:
+            api-key: "{{ .password }}"
+  webserver-password:
+    delivery: synced
+    epoch: 1
+    sharedAcrossRegions: false
+    seedFrom: {name: powerdns-api-credentials, key: webserver-password}
+  # The TSIG secret of zone transfers between regions (NET-200): its own
+  # credential, generated once at random by the platform's store, never
+  # computed from the API key. One entry for every region, because a
+  # transfer key must be equal on both sides: the primary region's birth
+  # Job writes it into its own store and into each peer's (regions.json
+  # minus regions.self). No Secret holds it: the Jobs powerdns-zone-writer
+  # and powerdns-zone-replica read it as a file the CSI driver mounts
+  # (SecretProviderClass powerdns-zone-transfer). 64 letters and digits, no
+  # symbols: a valid base64 secret for hmac-sha256. A new key is a new epoch.
+  zone-transfer-key:
+    delivery: mounted
+    epoch: 1
+    scope: sa
+    serviceAccount: powerdns-zone-bootstrap
+    sharedAcrossRegions: true
+    length: 64
+  # The TSIG secret of the certificate challenges. Only the writer region
+  # writes the zones, so the ClusterIssuer of every other region sends the
+  # TXT record of its DNS-01 challenge as an update signed with this key
+  # (bp-cert-manager-powerdns-webhook, ownZone.regions). A credential of its
+  # own, not the transfer key: it may update the zones and may not transfer
+  # them, and it is replaced alone. The name server ties a key to whole zones,
+  # not to names: it can change any record of the zones of this Sovereign.
+  # The primary region generates it once, into its own store and each peer's.
+  # cert-manager reads its key only from a Secret in its own namespace, so in
+  # every region the Secret acme-solver-key is mirrored there and nowhere
+  # else; the name server's Jobs read the mounted copy. 64 letters and digits,
+  # a valid base64 secret for hmac-sha256. A new key is a new epoch.
+  # onlyWithPeers: rendered when the own zone is delegated and `regions.json`
+  # lists two or more regions, else not at all.
+  acme-solver-key:
+    delivery: synced
+    registerId: acme-solver-key
+    epoch: 1
+    onlyWithPeers: true
+    sharedAcrossRegions: true
+    length: 64
+    template:
+      labels:
+        catalyst.openova.io/blueprint: bp-powerdns
+        catalyst.openova.io/component: cert-manager-powerdns-webhook
+      annotations:
+        reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+        reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "cert-manager"
+        reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+        reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "cert-manager"
+      data:
+        password: "{{ .password }}"
+    mountedCopies:
+      - serviceAccount: powerdns-zone-bootstrap
+
+# ─── Upstream chart values (subchart key: powerdns) ───────────────────────
+# `helm dependency build` resolves the upstream as a subchart; values here
+# under the `powerdns:` key flow into that subchart unchanged.
+powerdns:
+  # 3 replicas across regions — anycast-fronted public NS endpoints
+  # (per #167 acceptance criteria). Each replica connects to the same CNPG
+  # database; PowerDNS Authoritative is stateless beyond the database.
+  replicaCount: 3
+
+  # ─── Wait for the database before pdns_server starts ────────────────
+  # pdns_server exits when its gpgsql backend refuses the connection, and
+  # every exit is a restart that stays on the Pod. On a fresh install the
+  # Deployment starts before the CNPG operator has created `pdns-pg-rw` or
+  # before the primary accepts connections (hw307, 19 Nov 2026: 5 restarts
+  # in each Pod of region a, 2 in region b, all `pdns-pg-rw ... Connection
+  # refused`). This init container holds the Pod until the database's
+  # read-write Service (`<postgres.cluster.name>-rw`, the host the CNPG
+  # operator writes into `pdns-pg-app`) accepts connections, polling with
+  # pg_isready (reads no Secret, sends no credentials) and logging each
+  # attempt, for at most WAIT_BUDGET_SECONDS; past the budget it fails
+  # loudly. The image is the one the `pdns-pg` Cluster itself runs
+  # (postgres.cluster.imageName + pgVersion defaults below), so it is
+  # pullable wherever the database is. The upstream chart renders this list
+  # verbatim (no templating): an overlay that renames postgres.cluster.name
+  # sets PGHOST here with it.
+  initContainers:
+    - name: wait-for-database
+      image: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16
+      imagePullPolicy: IfNotPresent
+      env:
+        - name: PGHOST
+          value: pdns-pg-rw
+        - name: PGPORT
+          value: "5432"
+        # Load-bearing: the Pod's uid 953 has no passwd entry in the CNPG
+        # image, and with no user name libpq gives up before connecting
+        # (pg_isready exit 3, "no attempt"). The name only fills the
+        # startup packet; a refused login still counts as up.
+        - name: PGUSER
+          value: postgres
+        - name: WAIT_BUDGET_SECONDS
+          value: "900"
+      command:
+        - /bin/sh
+        - -c
+        - |
+          set -u
+          start=$(date +%s)
+          elapsed=0
+          while [ "$elapsed" -lt "$WAIT_BUDGET_SECONDS" ]; do
+            if pg_isready -q -t 5; then
+              echo "database ${PGHOST}:${PGPORT} accepts connections after ${elapsed}s"; exit 0
+            fi
+            echo "waiting for database ${PGHOST}:${PGPORT} to accept connections (${elapsed}s of ${WAIT_BUDGET_SECONDS}s)"
+            sleep 5
+            elapsed=$(( $(date +%s) - start ))
+          done
+          echo "database ${PGHOST}:${PGPORT} did not accept connections within ${WAIT_BUDGET_SECONDS}s: is the pdns-pg Cluster healthy?" >&2
+          exit 1
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        runAsNonRoot: true
+        capabilities:
+          drop: ["ALL"]
+      resources:
+        requests:
+          cpu: 10m
+          memory: 32Mi
+        limits:
+          cpu: 10m
+          memory: 32Mi
+
+  image:
+    # 2026-06-13: REVERTED #3380-D's `harbor.openova.io/proxy-docker/...`
+    # reroute back to raw `docker.io/powerdns/pdns-auth-50`. WHY: the
+    # `proxy-docker` Harbor project is NOT reliably pullable by a fresh-prov
+    # node at bootstrap (unlike `proxy-ghcr`, which serves PUBLIC images
+    # cred-free — see the postgres `imageName` below). #3380-D's reroute
+    # broke EVERY fresh prov (hw131 + hw132 both wedged here): the PowerDNS
+    # pods never started → the REST API never came up → the
+    # `powerdns-zone-bootstrap` hook Job hit DeadlineExceeded → bp-powerdns
+    # never went Ready → cert-manager DNS01 could not issue the wildcard →
+    # no TLS → console + everything stayed down. `docker.io` is hw130's
+    # proven-working source (provisioned BEFORE #3380-D — its `powerdns-*`
+    # pods ran `docker.io/powerdns/pdns-auth-50:5.0.3` healthy). The
+    # kyverno-Enforce `harbor-proxy-pull` concern that motivated #3380-D is
+    # now handled the RIGHT way — by EXCLUDING the `powerdns` namespace from
+    # that policy (platform/kyverno-policies/chart/values.yaml
+    # harborProxyPull.extraExcludeNamespaces) — NOT by rerouting the image
+    # (which is what broke bootstrap). powerdns is a trusted first-party
+    # bootstrap component; the namespace exclude matches hw130's effective
+    # state (it ran docker.io under kyverno without denial because the
+    # policy was still in Audit mode pre-handover there). Re-doing #3380-D's
+    # proxy hardening CORRECTLY (making proxy-docker bootstrap-pullable,
+    # cred-free like proxy-ghcr) is a separate follow-up.
+    repository: docker.io/powerdns/pdns-auth-50
+    # tag: null → upstream chart falls back to .Chart.AppVersion (5.0.3).
+    # Per INVIOLABLE-PRINCIPLES #4 we don't pin a literal tag here — the
+    # chart's appVersion is the single source of truth and bumping the
+    # upstream version in `catalystBlueprint.upstream.version` above
+    # propagates the new image tag automatically.
+    pullPolicy: IfNotPresent
+
+  podSecurityContext:
+    fsGroup: 953              # PowerDNS image's `pdns` group
+    runAsNonRoot: true
+    runAsUser: 953            # PowerDNS image's `pdns` user
+    seccompProfile:
+      type: RuntimeDefault
+
+  securityContext:
+    allowPrivilegeEscalation: false
+    # readOnlyRootFilesystem MUST be false: the upstream chart's
+    # /usr/local/sbin/pdns_server-startup script writes rendered
+    # /etc/powerdns/pdns.d/*.conf at container start, and the upstream
+    # template doesn't expose an emptyDir mount we could redirect that
+    # path to. Locking the rootfs would crash-loop the pod (verified on
+    # Contabo k3s — Errno 30 Read-only file system: '/etc/powerdns/pdns.d/0-api.conf.conf').
+    readOnlyRootFilesystem: false
+    runAsNonRoot: true
+    runAsUser: 953
+    runAsGroup: 953
+    capabilities:
+      drop:
+        - ALL
+      # PowerDNS binds to UDP/53 + TCP/53 in production; the upstream
+      # chart's containerPort 5353 keeps the workload non-privileged.
+      # When/if we run on :53 directly we re-add NET_BIND_SERVICE here.
+
+  service:
+    # ClusterIP is fine for the chart's own DNS service — the public NS
+    # endpoints are realised by the LoadBalancer Service in
+    # templates/anycast-endpoint.yaml.
+    type: ClusterIP
+
+  ingress:
+    # The chart's own ingress (chart-example.local) is disabled — the
+    # operator API ingress is rendered by templates/api-ingress.yaml so
+    # we can layer Traefik basicAuth middleware on top.
+    enabled: false
+
+  resources:
+    requests:
+      cpu: 100m
+      memory: 128Mi
+    limits:
+      cpu: 500m
+      memory: 512Mi
+
+  # ─── Observability — DEFAULT OFF ─────────────────────────────────────
+  # Per docs/INVIOLABLE-PRINCIPLES.md #4 and
+  # docs/BLUEPRINT-AUTHORING.md §11.2 (Observability toggles must
+  # default false). The upstream pschichtel/powerdns 0.10.0 chart does
+  # not currently render any monitoring.coreos.com/v1 resources — but
+  # we declare the rule explicitly here as a forward-compatibility
+  # guard: a future upstream bump that adds a ServiceMonitor template
+  # cannot regress a fresh-Sovereign install before
+  # bp-kube-prometheus-stack reconciles. Operator opts in via
+  # per-cluster overlay (issue #182).
+  serviceMonitor:
+    enabled: false
+  metrics:
+    enabled: false
+
+  powerdns:
+    # ─── REST API + webserver ───────────────────────────────────────────
+    # API key + webserver password come from the Secret
+    # `powerdns-api-credentials` that the ExternalSecret of the
+    # generatedSecrets above writes from the store (SEC-235); the values are
+    # never inlined here. The upstream chart's secretRef helper takes flat
+    # name+key fields (see powerdns.secretRef in upstream _helpers.tpl).
+    api:
+      key:
+        name: powerdns-api-credentials
+        key: api-key
+    webserver:
+      bindPort: 8081
+      # Webserver/API listener is exposed in-cluster only. The
+      # api-ingress.yaml Ingress is the sanctioned external entry point;
+      # operator basicAuth + TLS terminate at Traefik before reaching pdns.
+      allowFrom: 0.0.0.0/0
+      password:
+        name: powerdns-api-credentials
+        key: webserver-password
+
+    # ─── Bootstrap zone (DISABLED — Catalyst loads zones via PDM) ──────
+    # The upstream chart renders a `create-zone-if-not-exists-sh` Job
+    # that POSTs `zoneName` to /api/v1/servers/localhost/zones at install
+    # time. Catalyst does NOT use this — the Sovereign's zones are
+    # provisioned later by pool-domain-manager (PDM) via the same REST
+    # API after the cluster comes up. Setting `zoneName: ""` short-
+    # circuits the upstream Job's `{{- if and .Values.powerdns.zoneName
+    # .Values.powerdns.api.key }}` gate so the Job is never rendered,
+    # which means the install completes the moment the powerdns
+    # Deployment is Ready instead of waiting for a Job whose only effect
+    # is creating an `example.de.` placeholder zone we don't want.
+    zoneName: ""
+
+    # ─── DNS UPDATE (RFC 2136) ──────────────────────────────────────────
+    # On (NET-200). Catalyst still writes records through the REST API;
+    # an update is accepted only for a zone whose metadata allows it
+    # (TSIG-ALLOW-DNSUPDATE + ALLOW-DNSUPDATE-FROM), which the
+    # zone-bootstrap Job writes only on a Sovereign of two or more regions:
+    # there a secondary region forwards an update signed with the
+    # zone-transfer key to the writer. Every other zone accepts none (the
+    # global allow-dnsupdate-from stays the loopback default).
+    dnsupdate:
+      enabled: true
+
+    # ─── Database backend (gpgsql via CNPG) ─────────────────────────────
+    # The CNPG-managed `pdns-pg` cluster is rendered by
+    # templates/cnpg-cluster.yaml (separate from `pdm-pg`). CNPG generates
+    # a `pdns-pg-app` Secret with keys host/port/dbname/user/password
+    # which the upstream chart consumes via secretRef indirection.
+    db:
+      driver: gpgsql
+      host:
+        name: pdns-pg-app
+        key: host
+      port:
+        name: pdns-pg-app
+        key: port
+      name:
+        name: pdns-pg-app
+        key: dbname
+      username:
+        name: pdns-pg-app
+        key: username
+      password:
+        name: pdns-pg-app
+        key: password
+
+    # ─── Catalyst additionalConfig ──────────────────────────────────────
+    # PowerDNS-Authoritative directives layered on top of the upstream
+    # chart's defaults. Source of truth for DNSSEC + lua-records + zone-
+    # cache + multi-master posture — all the bits that distinguish the
+    # OpenOva production NS from a vanilla pdns deployment.
+    #
+    # Reference: https://doc.powerdns.com/authoritative/settings.html
+    additionalConfig: |
+      # ── DNSSEC ────────────────────────────────────────────────────────
+      # `gpgsql-dnssec=yes` is REQUIRED for the gpgsql backend to expose
+      # the DNSSEC API — without it `PUT /zones/<zone>` with dnssec:true
+      # returns 422 "no DNSSEC-capable backends are loaded". Pair with
+      # `direct-dnskey=yes` so DNSKEY/CDS/CDNSKEY are served, and
+      # `default-soa-edit-signed=INCEPTION-EPOCH` to keep SOA serials in
+      # sync across replicas after every signed-zone change. DNSSEC keys
+      # are generated per-zone by pool-domain-manager (#168) using
+      # POST /zones/<zone>/cryptokeys with algorithm=ecdsa256 — every
+      # Sovereign zone is DNSSEC-signed (ECDSAP256SHA256, algo 13) per
+      # docs/PLATFORM-POWERDNS.md.
+      gpgsql-dnssec=yes
+      default-soa-edit-signed=INCEPTION-EPOCH
+      direct-dnskey=yes
+
+      # ── Records that mutate behaviour ────────────────────────────────
+      # `enable-lua-records=yes` enables PowerDNS Lua records used by
+      # Catalyst for geo-aware + health-checked failover. See
+      # docs/MULTI-REGION-DNS.md for the lua-record patterns. Reference:
+      # https://doc.powerdns.com/authoritative/lua-records/index.html
+      enable-lua-records=yes
+
+      # ── Replication between regions (NET-200) ────────────────────────
+      # On a Sovereign of two or more regions one region serves each zone
+      # as its Master and sends NOTIFY; the others hold it as a Slave and
+      # transfer it by AXFR. A Native zone (every zone of one region) is
+      # neither, so these change nothing there. NOTIFY reaches this server
+      # through the dnsdist companion, a pod address: the private ranges
+      # are trusted to relay it.
+      primary=yes
+      secondary=yes
+      trusted-notification-proxy=10.0.0.0/8,172.16.0.0/12,192.168.0.0/16
+
+      # ── Performance tuning ───────────────────────────────────────────
+      # `query-cache-ttl=20` smooths bursts (normal default) without
+      # sacrificing rapid record-update propagation. `cache-ttl=20` caps
+      # the packet cache. Both align with the dnsdist companion's
+      # rate-limiting posture — bursts that survive dnsdist hit a warm
+      # cache.
+      query-cache-ttl=20
+      cache-ttl=20
+
+      # ── REST API CORS ────────────────────────────────────────────────
+      # The Catalyst console posts to /api/v1 from console.openova.io;
+      # the api-ingress.yaml Ingress sets the Access-Control-Allow-Origin
+      # header at the Traefik layer, but PowerDNS itself must permit the
+      # method+header set its own webserver returns.
+      webserver-allow-from=0.0.0.0/0,::/0
+
+      # ── Logging ──────────────────────────────────────────────────────
+      log-dns-queries=no              # off in prod — dnsdist captures
+      log-dns-details=no
+      loglevel=4                      # warning + above
+
+# ─── Catalyst additions (rendered by templates/) ──────────────────────────
+
+# CNPG-managed Postgres for PowerDNS zones+records. Separate from `pdm-pg`
+# (pool-domain-manager) so the two components scale independently and a
+# DB outage in one doesn't cascade. Per INVIOLABLE-PRINCIPLES #4 every
+# value is configurable.
+postgres:
+  # The daily backup and the write-ahead log archive of the Cluster (decision
+  # record 0036, B1). On as soon as objectStore.bucket is set: the kit's slot
+  # passes bucket and endpoint from Secret flux-system/object-storage.
+  backup:
+    # Six fields, the first is the second: every day at 02:00.
+    schedule: "0 0 2 * * *"
+    # Backups and archive older than this are removed by the operator.
+    retentionPolicy: "30d"
+    # The Sovereign's region name, the first part of the path. Required with a bucket.
+    region: ""
+    objectStore:
+      bucket: ""
+      endpoint: ""
+      # A Secret in the Cluster's namespace with the keys s3-access-key,
+      # s3-secret-key and s3-region.
+      secretName: object-storage
+  # ─── Cluster ────────────────────────────────────────────────────────
+  cluster:
+    name: pdns-pg
+    # On Sovereign clusters the chart's targetNamespace is `powerdns` and
+    # `openova-system` does not exist — Helm upgrade fails with
+    # `namespaces "openova-system" not found` and the CNPG Cluster CR is
+    # never applied, so the powerdns Deployment crashloops on the missing
+    # `pdns-pg-app` Secret. Default to the chart's own targetNamespace so
+    # the Secret materialises in the same place the consumer reads it
+    # from. Contabo legacy can override via per-Sovereign values overlay
+    # if it still uses openova-system. Issue #553.
+    namespace: powerdns
+    instances: 1                 # bump to 3 alongside replicaCount=3 once we move beyond Phase-0 single-region
+    storageSize: 5Gi
+    storageClass: ""  # #3971 — empty ⇒ cluster-default durable cloud CSI; local-path FORBIDDEN
+    # CNPG postgres image. Defaults to the mothership Harbor proxy cache
+    # (harbor.openova.io/proxy-ghcr) so fresh-prov bootstrap pulls the
+    # ~300MB image through Harbor instead of throttling on anonymous ghcr
+    # (#3058). PUBLIC image → proxy-ghcr serves it cred-free. Post-cutover
+    # Step-04's containerd mirror redirects harbor.openova.io → local Harbor.
+    # The tag is set separately via pgVersion.
+    imageName: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql
+    pgVersion: "16"
+    database: pdns
+    owner: pdns
+    resources:
+      requests: { cpu: 50m, memory: 128Mi }
+      limits:   { cpu: 500m, memory: 512Mi }
+  # ─── Schema bootstrap ───────────────────────────────────────────────
+  # PowerDNS gpgsql driver expects a specific schema; we apply it via a
+  # CNPG `bootstrap.initdb.postInitApplicationSQL` block referenced by
+  # cnpg-cluster.yaml. Pinned to the gpgsql 5.0.3 schema published at
+  # https://github.com/PowerDNS/pdns/tree/auth-5.0.3/modules/gpgsqlbackend
+  schemaURL: "https://raw.githubusercontent.com/PowerDNS/pdns/auth-5.0.3/modules/gpgsqlbackend/schema.pgsql.sql"
+
+# dnsdist companion — query rate-limiting + DDoS posture in front of every
+# PowerDNS replica. Defaults: 100 qps per source IP, configurable.
+dnsdist:
+  enabled: true
+  # ─── Hetzner DNS front door (#5086, Refs #4765) ─────────────────────────
+  # DEFAULT false ⇒ dnsdist is a Deployment fronted by the Cilium LB-IPAM
+  # anycast VIP. On Hetzner the LB-IPAM `sovereign-vip` pool is gated OFF and
+  # hcloud-ccm cannot materialise the anycast Service (no location
+  # annotation, no nodePort), and on the reference cloud the EIP's 1:1 NAT
+  # never delivers to the VIP, so node:53 never binds via the VIP path. Set
+  # true (by the substitute POWERDNS_DNSDIST_HOSTPORT, which every provider
+  # pack sets since NET-185) to make dnsdist a
+  # DaemonSet whose container claims hostPort:53 on every node — a
+  # §854-clean node:53 listener (hostPort ONLY, NEVER a NodePort). No
+  # hostNetwork: dnsdist binds :53 in the pod netns (Cilium
+  # kube-proxy-replacement DNATs node:53->pod) so it never collides with the
+  # Ubuntu-24.04 systemd-resolved stub on 127.0.0.53:53.
+  hostPortMode: false
+  # With hostPortMode, true keeps the DaemonSet on the edge node pool
+  # (catalyst.openova.io/node-role=edge) only (NET-186): each region's
+  # balancer forwards 53/UDP and 53/TCP to node:53 of its edge nodes and no
+  # other node listens on 53. The bootstrap kit sets it from
+  # POWERDNS_DNSDIST_EDGE_ONLY (the Huawei module's switch dns_edge_only,
+  # default false); false keeps dnsdist on every node, control plane and
+  # edge: Hetzner, whose balancer targets every node, and an installed
+  # Huawei Sovereign during the move to the edge balancer, where both paths
+  # answer. Ignored without hostPortMode.
+  edgeNodesOnly: false
+  image:
+    # Official dnsdist image. Repo `powerdns/dnsdist-19` carries the 1.9.x
+    # line (matches Authoritative 5.0.x release cadence). Pin a concrete
+    # tag here — the dnsdist Deployment template defaults to the value
+    # below when image.tag is unset.
+    # 2026-06-13: REVERTED #3380-D's `proxy-docker` reroute back to raw
+    # `docker.io/powerdns/dnsdist-19` — same root cause + fix as the
+    # pdns-auth-50 image above. `proxy-docker` is not bootstrap-pullable on
+    # a fresh prov, so the reroute wedged hw131 + hw132; docker.io is
+    # hw130's proven-working source. The kyverno-Enforce concern is handled
+    # by excluding the `powerdns` namespace from the harbor-proxy-pull
+    # policy (NOT by rerouting the image).
+    repository: docker.io/powerdns/dnsdist-19
+    tag: "1.9.14"
+    pullPolicy: IfNotPresent
+  replicaCount: 1                   # scale alongside Sovereign expansion; single instance fronts one region
+  service:
+    type: ClusterIP                 # public exposure goes through the anycast endpoint, not directly
+  ratelimit:
+    qpsPerSource: 100               # queries/sec per source IP
+    blockSeconds: 60                # how long a violator stays blocked
+  resources:
+    requests: { cpu: 50m, memory: 64Mi }
+    limits:   { cpu: 250m, memory: 256Mi }
+  # Timings of the two probes of the dnsdist container. Both are a TCP
+  # connect to its own DNS listener (port 53, the dns-tcp port) on the pod's
+  # address, in both modes (templates/dnsdist.yaml). The ClusterPolicy
+  # probes-present enforces both probes after the bootstrap window: without
+  # them every change to the workload is refused at admission.
+  probes:
+    liveness:
+      initialDelaySeconds: 10
+      periodSeconds: 20
+      timeoutSeconds: 3
+      failureThreshold: 3
+    readiness:
+      initialDelaySeconds: 2
+      periodSeconds: 10
+      timeoutSeconds: 3
+      failureThreshold: 3
+  config: |
+    -- Catalyst dnsdist policy. Forwards to the in-cluster powerdns
+    -- Service; rate-limits per source IP. Lua-records-ready downstream.
+    --
+    -- Backend address resolution: dnsdist 1.9 newServer{address=...}
+    -- requires IP[:port], not a hostname. Kubernetes auto-injects the
+    -- POWERDNS_SERVICE_HOST env var into every pod in the same namespace
+    -- as the powerdns Service — that gives us the ClusterIP without
+    -- needing an init container to do DNS resolution. (DNS-name parsing
+    -- on dnsdist newServer would require a setResolver call before, and
+    -- pinning a hostname in cluster is no different than pinning an IP.)
+    setLocal('0.0.0.0:53')
+    addLocal('[::]:53', { reusePort=true })
+
+    -- ─── Access list (NET-G19) ───────────────────────────────────────
+    -- Without setACL dnsdist keeps its built-in list: private, loopback and
+    -- link-local sources only. This dnsdist is the Sovereign's PUBLIC name
+    -- server: public port 53 reaches it with the client's address kept
+    -- (the hostPort-53 DaemonSet), so that list dropped every query from
+    -- the internet (udp timed out, tcp was reset on read). Its one backend
+    -- is PowerDNS Authoritative (newServer below; no recursor behind it),
+    -- so admitting every source opens no resolver. MaxQPSIPRule below stays
+    -- the per-source limit. The console ACL is not touched (no console).
+    setACL({ '0.0.0.0/0', '::/0' })
+
+    -- The backend is the powerdns Service's DNS port, 53 (dns-udp and
+    -- dns-tcp, which forward to the server's own port 5353). A ClusterIP
+    -- answers only on the ports its Service declares: with 5353 here the
+    -- backend was never reached, so dnsdist dropped every UDP query and
+    -- closed every TCP connection (NET-187; tests/dns-path-render.sh).
+    local backend = os.getenv("POWERDNS_SERVICE_HOST") or "127.0.0.1"
+    newServer({ address = backend .. ":53", name = 'powerdns-auth' })
+
+    -- ─── Rate limiting ───────────────────────────────────────────────
+    -- Hits per IP within a 1s window; once exceeded, drop further queries
+    -- for blockSeconds. Catalyst defaults: 100 qps per source IP.
+    addAction(
+      MaxQPSIPRule({{ .Values.dnsdist.ratelimit.qpsPerSource | default 100 }}),
+      DropAction()
+    )
+
+    -- ─── Health checks + verbose logging off ────────────────────────
+    setVerboseHealthChecks(false)
+
+# REST API exposure — operator-only access at <host>/<path>.
+#
+# Two emission modes (mutually exclusive on a given cluster):
+#
+#   1. Legacy Ingress  (`api.enabled: true`, `api.gateway.enabled: false`)
+#      Renders networking.k8s.io/v1.Ingress + Traefik basicAuth Middleware.
+#      Used on contabo (the legacy demo cluster) per ADR-0001 §9.4.
+#
+#   2. Cilium Gateway HTTPRoute  (`api.gateway.enabled: true`)
+#      Renders gateway.networking.k8s.io/v1.HTTPRoute attached to the
+#      per-Sovereign cilium-gateway. Used on Sovereigns (issue #387).
+#      basicAuth is enforced via the upstream PowerDNS webserver itself
+#      (lookup-based; the basicAuth Secret is still consumed by the
+#      pod, not by Traefik).
+api:
+  enabled: true
+  # #2940/#2951 (2026-06-04): Pillar 5 anti-tether — this default ties
+  # the PDNS public API ingress to the mothership FQDN. The default is
+  # kept for back-compat with pre-#2940 Sovereigns + Catalyst-Zero
+  # (contabo-mkt) installs. RESOLVED for franchised Sovereigns: the
+  # `clusters/_template/bootstrap-kit/11-powerdns.yaml` overlay already
+  # sets `api.host: pdns.${SOVEREIGN_FQDN}` (substituted by Flux at
+  # reconcile), so a post-bp-self-sovereign-cutover Sovereign's live
+  # HelmRelease never carries this mothership host. No cutover-time
+  # rewrite of THIS field is needed — the per-Sovereign overlay owns it.
+  host: pdns.openova.io
+  path: /api
+  pathType: Prefix
+  # #3225: redirect a bare GET / on the API host to the human UI.
+  # The PowerDNS REST API host (api.host) serves no UI — pdns.<fqdn>/ falls
+  # through unmatched and 404s in a browser. When set (the bootstrap-kit
+  # slot-11 overlay sets it to `pdns-admin.${SOVEREIGN_FQDN}`), the
+  # HTTPRoute gains a catch-all PathPrefix / rule with a 302
+  # RequestRedirect to this host. The /api forward rule wins by
+  # longest-prefix, so API routing (and in-cluster cert-manager DNS-01 /
+  # external-dns, which use the Service DNS not this host) is untouched.
+  # Empty default = no redirect rule rendered → zero behaviour change.
+  # Gateway API mode only (api.gateway.enabled=true); the legacy Ingress
+  # path ignores this key.
+  uiRedirectHost: ""
+  ingressClassName: traefik
+  tls:
+    enabled: true
+    secretName: powerdns-api-tls
+    issuer: letsencrypt-prod
+  basicAuth:
+    # PR #681 followup (2026-05-03): basicAuth disabled by default.
+    # Reason: PowerDNS already enforces X-API-Key on every API call
+    # (powerdns.openova-system.svc:8081 + the public pdns.openova.io
+    # ingress both require X-API-Key). Layering Traefik basicAuth on
+    # top blocked the Sovereign-side bp-cert-manager-powerdns-webhook
+    # from issuing DNS-01 challenges, because the webhook only knows
+    # how to send X-API-Key (not Authorization: Basic). Caught live
+    # on otech47 — DNS-01 challenges hung with `Unauthorized` despite
+    # the API key being correct.
+    #
+    # Operators who want a UI-only basicAuth gate can flip this back
+    # to true in their cluster overlay; the X-API-Key contract for
+    # API consumers is unchanged either way.
+    enabled: false
+    secretName: powerdns-api-basicauth      # bcrypt(operator:<password>) — only used when enabled=true
+  middlewareName: powerdns-api-auth
+  # Cilium Gateway API mode (issue #387). Set `enabled: true` ON SOVEREIGNS
+  # ONLY. parentRef defaults to cilium-gateway/kube-system, the per-Sovereign
+  # Gateway shipped by clusters/_template/bootstrap-kit/01-cilium.yaml.
+  # When this is true, the per-Sovereign overlay should ALSO set the
+  # legacy Ingress off by setting `api.ingressClassName` to "" and
+  # accepting that the Ingress template still renders if `api.enabled`
+  # remains true — the Ingress is harmless on a cluster that has no
+  # ingress controller configured for that class. (To suppress the Ingress
+  # entirely, set `api.enabled: false` and rely solely on the HTTPRoute.)
+  gateway:
+    enabled: false
+    name: powerdns-api
+    parentRef:
+      name: cilium-gateway
+      namespace: kube-system
+      # sectionName intentionally empty — multi-zone Sovereigns rename HTTPS
+      # listeners to https-<sanitised-zone> (e.g. https-omani-works), so
+      # pinning sectionName: https breaks NoMatchingListener. Cilium Gateway
+      # matches by hostname filter. See PR #1888 / TBD-A40 / issue #1902.
+      sectionName: ""
+    # Backend defaults to the existing powerdns subchart Service
+    backendService: ""    # default: powerdns
+    backendPort: 8081     # matches powerdns.powerdns.webserver.bindPort default
+
+# Anycast public NS endpoint: the Service of type=LoadBalancer below.
+anycast:
+  enabled: true
+  serviceName: powerdns-anycast
+  serviceType: LoadBalancer       # placeholder — Hetzner LB allocates a public IPv4
+  annotations:
+    # Cluster overlays MAY add hcloud annotations here once a Hetzner-
+    # managed Sovereign hosts the workload (e.g.
+    #   load-balancer.hetzner.cloud/location: fsn1
+    #   load-balancer.hetzner.cloud/use-private-ip: "true"
+    # — left empty here; bare-metal overlays add the Cilium LB-IPAM
+    # sharing-key. 🛑 NodePort is FORBIDDEN (#4765) — template fails render).
+    catalyst.openova.io/comment: |
+      Public NS endpoint Service of bp-powerdns.
+  ports:
+    - { name: dns-udp, port: 53, targetPort: dns-udp, protocol: UDP }
+    - { name: dns-tcp, port: 53, targetPort: dns-tcp, protocol: TCP }
+
+# ─── Multi-zone bootstrap (issue #827, parent epic #825) ──────────────────
+# A Sovereign supports N parent zones, NOT one. The operator brings 1+
+# parent domains at signup (`omani.works` for own use, `omani.trade` for
+# the Org pool, etc.) and may add more post-handover via the admin
+# console (#829). Each zone listed below is created in PowerDNS at
+# install time by a Helm post-install/post-upgrade hook Job
+# (templates/zone-bootstrap-job.yaml) which POSTs each zone to
+# /api/v1/servers/localhost/zones via the REST API. The Job is
+# idempotent: an HTTP 409 (zone already exists) is treated as success
+# so re-runs after upgrades or chart upgrades do not fail.
+#
+# Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode) the zones list
+# is fully data-driven. Default empty: a fresh-Sovereign install with
+# no zones configured renders the bootstrap Job as a no-op (Job
+# exits 0 on the first iteration of an empty list — see template).
+# Per-Sovereign overlays in clusters/<sovereign>/bootstrap-kit/
+# 11-powerdns.yaml populate this from ${PARENT_DOMAINS_YAML} via
+# Flux postBuild.substitute.
+#
+# Each zone entry:
+#   - name (required): apex domain, no trailing dot. The Job appends
+#     the trailing dot at API call time per the PowerDNS contract.
+#   - role (optional): operator-meaningful tag — "primary" for the
+#     operator's own console/api hostnames, "org-pool" for zones
+#     offered to Organization tenants. Not consumed by PowerDNS itself; carried
+#     in the Job's audit ConfigMap so the admin console can show role
+#     per zone without an extra source of truth.
+#   - kind (optional, default "Native"): PowerDNS zone kind. "Native"
+#     is the only mode supported by the gpgsql backend without
+#     additional configuration; "Master" / "Slave" require axfr peer
+#     setup we don't run.
+#   - nameservers (optional): list of NS records. Defaults to
+#     [ns1.<name>., ns2.<name>., ns3.<name>.] if empty so a fresh
+#     install delegates back to the Sovereign's own PowerDNS.
+#   - dnssec (optional, default true): enable DNSSEC at zone create
+#     time. The Job calls POST /zones/<zone>/cryptokeys with
+#     algorithm=ecdsa256 immediately after the zone is created.
+#
+# Example (per-Sovereign overlay):
+#   zones:
+#     - name: omani.works
+#       role: primary
+#     - name: omani.trade
+#       role: org-pool
+zones: []
+
+# ─── The Sovereign's own zone, delegated to it (SOV-310) ─────────────────
+# `issuer` is the kit key WILDCARD_CERT_ISSUER, through which the provider
+# module passes the parent's kept decision (its input zone_delegated): only the
+# issuer pair of the own zone (a name ending in -own-zone, a Sovereign whose
+# zone the parent delegates, of any number of regions) makes the zone-bootstrap
+# Job create the zone `name` (the Sovereign's FQDN) with its name servers
+# ns1..ns<N>.<name>., one per region (N from `regions.json` below), the names
+# the parent writes (products/catalyst/bootstrap/api/internal/provisioner/
+# delegation.go). Every other issuer (the central pair, one created before the
+# decision existed) renders nothing of this: the zone stays on the central
+# path. With two or more regions the zone is replicated (`regions` below).
+# At creation the zone gets its SOA,
+# whose negative TTL is `ttl`, and its front doors: the apex and *.<name> at
+# `lbIP`, and console, api and marketplace at `consoleLBIP` when that is set,
+# as the parent wrote them into its own zone before the delegation. A zone
+# that exists keeps its records; only its NS set is written again.
+#
+# Then the Job reads the referral for the zone from the name servers of the
+# closest zone above it, without recursion, and writes the glue the referral
+# holds for each name server as that name server's address in the zone. On an
+# install it waits for that referral until 30 s before its deadline and fails
+# without it: kit slot 49 (the certificate webhook) depends on this release,
+# so the Sovereign asks for its certificate only after the parent wrote the
+# delegation (a name looked up before it stays NXDOMAIN in the resolvers for
+# the parent zone's negative TTL, docs/ledger/plan/spikes/SOV-090.md). On an
+# upgrade it reads the referral once and goes on without it.
+#
+# With two or more regions (regions below) the parent delegates only when the
+# name server of every region answers, so the install does not wait for the
+# referral: the Job powerdns-zone-writer does, without a deadline. A
+# certificate asked for before the delegation stays pending in cert-manager's
+# own DNS check until the zone answers.
+delegatedZone:
+  issuer: ""
+  name: ""
+  lbIP: ""
+  consoleLBIP: ""
+  ttl: 300
+
+# ─── Regions: every zone the same in every region (NET-200) ──────────────
+# Read only when the own zone is delegated (delegatedZone above) and `json`
+# lists two or more regions. Then every zone the zone-bootstrap Job serves,
+# the own zone and each entry of `zones`, is the same in every region:
+#   - the writer region writes: it creates each zone, serves it as its
+#     Master, unsigned, and sends NOTIFY on every change. The writer is the
+#     region `writer` names when `self` and `writer` are both set (ADR-0027
+#     R4: the writer value, so a promotion moves the zone's writer with it),
+#     else the region of role `primary`;
+#   - every other region creates no zone: it holds each as a Slave of
+#     `writerAddress` (port 53), filled by AXFR, both signed with the TSIG
+#     key `tsigKeyName`, whose secret is its own credential: the store
+#     entry generatedSecrets.zone-transfer-key, random, never computed from
+#     the API key or anything else, one entry that reaches every region and
+#     that the Job reads as a file mounted by the CSI driver;
+#   - an update signed with that key or with `challengeKeyName`, whose secret
+#     is the store entry generatedSecrets.acme-solver-key, sent from
+#     `updateFrom`, is accepted by every region; a secondary forwards it to
+#     the writer, over TCP to port 53, and answers with the writer's answer
+#     (forward-dnsupdate, the name server's default);
+#   - when the network registry holds two or more edge addresses, the
+#     writer answers the apex and *.<zone> with a LUA record ifportup(443)
+#     over them, the writer's region first, then the registry's order: the
+#     first region whose port 443 answers.
+# Kit slot 11 fills `role` (SOVEREIGN_REGION_ROLE), `json`
+# (SOVEREIGN_REGIONS_JSON, the Sovereign's region list; entry i's
+# `cloudRegion` is the id of the region of the registry's regions[i]),
+# `self` (SOVEREIGN_REGION_CANONICAL_LABEL, this region's entry in `json`:
+# the store entry of the transfer key reaches the other entries) and
+# `writer` (SOVEREIGN_WRITER_REGION_ID). `registry`, a JSON document, empty
+# by default: the chart then reads the ConfigMap
+# flux-system/sovereign-network-registry (key NETWORK_REGISTRY_JSON) where
+# the release renders. The edgeAddress of the writer's entry (regions[0]
+# when `writer` names no region of `json`), the public address that serves
+# port 53, is the writer's address unless `writerAddress` is set, and every
+# regions[].edgeAddress is an entry address.
+# The zone-bootstrap Job, a Helm hook, waits for nothing of another region.
+# What needs one is an ordinary Job without a deadline: powerdns-zone-writer
+# in the writer region (the transfer key, the referral) and
+# powerdns-zone-replica in every other region (the registry when it was not
+# there at the render, the key, the transfer of each zone, which it reads
+# back from its own server).
+# One region (`json` empty or of one entry) renders exactly as before.
+# `json` is a JSON string or the list itself: Flux drops the quotes of the
+# slot before it substitutes, so from the kit it arrives as a list. A value
+# that is neither fails the render.
+regions:
+  role: primary
+  json: ""
+  self: ""
+  writer: ""
+  registry: ""
+  writerAddress: ""
+  tsigKeyName: zone-transfer
+  challengeKeyName: acme-challenge
+  updateFrom:
+    - 10.0.0.0/8
+    - 172.16.0.0/12
+    - 192.168.0.0/16
+
+# ─── Per-Application DNS that follows the Primary (ADR-0027 R9) ──────────
+# For each name of an Application placed in more than one region, the
+# Application controller writes one item into the fleet repository; kit slot
+# 11 reads the items through `valuesFrom` into `records`:
+#
+#   geoFailover:
+#     records:
+#       - hostname: shop.acme.omani.homes
+#         regions: [hw-me1-rtz-prod, hw-me2-rtz-prod]   # the Primary first
+#         ttl: 60
+#         probePort: 443
+#
+# The zone-bootstrap Job of the zone writer (see `regions`) writes each item
+# into the most specific zone it serves that holds the name, replacing its A
+# record:
+#
+#   <hostname>.  60  IN  LUA  A  "ifportup(443, {{'<edge of Primary>'}, {'<edge of next>'}})"
+#
+# A region maps to its edge address through `regions.json` (cloudRegion)
+# and the network registry; an item with fewer than two known edges is not
+# written. The resolver gets the first region, in the item's order, whose
+# port answers, so the name follows the Primary. The ConfigMap
+# `powerdns-geo-failover-spec` records the items as rendered.
+geoFailover:
+  enabled: true
+  records: []
+  # The TTL and probe port of an item that sets none.
+  ttl: 60
+  probePort: 443
+
+# ─── Zone bootstrap Job ───────────────────────────────────────────────────
+# Helm hook Job that creates every entry in `zones` above against the
+# in-cluster PowerDNS REST API. Renders as a Helm post-install,post-upgrade
+# hook so the powerdns Deployment is Ready before the Job calls the API.
+zoneBootstrap:
+  # Toggle the Job render. Default true so a Sovereign with `zones`
+  # populated creates them automatically. Operators that load zones
+  # via an external pool-domain-manager service can flip this off
+  # to suppress the Job entirely.
+  enabled: true
+  # Image used by the Job — needs curl + sh. Alpine is the smallest
+  # well-known option. Pinned by digest in production overlays per
+  # INVIOLABLE-PRINCIPLES #4a; tag here is the upstream-mutable default.
+  image:
+    repository: docker.io/curlimages/curl
+    tag: "8.10.1"
+    pullPolicy: IfNotPresent
+  # Resource budget — small. Each zone is a single HTTPS POST against
+  # the in-cluster PowerDNS Service.
+  resources:
+    requests:
+      cpu: 10m
+      memory: 32Mi
+    limits:
+      cpu: 100m
+      memory: 64Mi
+  # Hook delete policy — keep the most recent Job around for operator
+  # forensics (`kubectl logs job/powerdns-zone-bootstrap`) but delete
+  # the previous one before each new install/upgrade so we don't pile
+  # up immutable Jobs across upgrades.
+  hookDeletePolicy: "before-hook-creation"
+  # backoffLimit — retries on transient API errors (powerdns Pod still
+  # warming up, etc.) before the Job marks itself Failed.
+  backoffLimit: 6
+  # activeDeadlineSeconds — upper bound on Job runtime.
+  #
+  # Issue #144: raised from 300s → 840s (14m, below the HR install.timeout
+  # of 15m in clusters/_template/bootstrap-kit/11-powerdns.yaml). Cold
+  # Sovereign provisioning observed on prov #22 (e2fc1004362ce765): bp-cnpg
+  # had not yet synthesised the `pdns-pg-app` Secret when this post-install
+  # hook Job started, so the powerdns Deployment was not Ready and curl
+  # against http://powerdns:8081 kept failing. With backoffLimit=6 +
+  # restartPolicy=OnFailure the script will keep retrying within the Job,
+  # but the 5-minute Job deadline triggered DeadlineExceeded → Helm hook
+  # failure → HR `post-install: timed out waiting for the condition` →
+  # 4 retries (one initial + 3 remediation) → terminal HR FAILED.
+  #
+  # 840s gives the upstream CNPG cluster + powerdns subchart Deployment
+  # ample time to converge on a cold k3s control plane while staying
+  # under the HR 15m wrapper cap (a Job that exceeded the HR cap would
+  # leave Flux waiting forever; a Job that fits inside the HR cap lets
+  # Flux's own remediation cycle reclaim the failure path).
+  #
+  # hw91 (2026-06-03, 1.2.8): raised 840s → 2100s (35m, still under the
+  # HR upgrade timeout) together with the inner poll below. On the first
+  # zero-touch HCS prov the powerdns Pods crash-flapped ~9 restarts
+  # (~20 min) while the cluster settled; the hook Job burned its whole
+  # 600s inner budget inside that window → DeadlineExceeded → the HR
+  # upgrade FAILED — and a failed UPGRADE does not self-retry until a
+  # new chart digest arrives (unlike installs post-#2999), so the wedge
+  # held for 75+ min with PowerDNS itself healthy the whole time. The
+  # wider budget rides out the settle window; this bump IS the new
+  # digest that re-runs the hook.
+  activeDeadlineSeconds: 2100
+  # apiReadyTimeoutSeconds — inner poll budget the container spends
+  # waiting for http://powerdns:8081/api/v1/servers to return HTTP 200
+  # before giving up.
+  #
+  # Recurrence of #144 on prov #37+#38 (2026-05-12) traced to
+  # BackoffLimitExceeded, NOT DeadlineExceeded: each container invocation
+  # curl'd the in-cluster PowerDNS Service whose endpoints stayed empty
+  # (powerdns Pods Pending behind a worker-capacity wedge + slow CNPG
+  # initdb). curl exited 7 (connection refused), the container restarted,
+  # 6 backoffs (~10min wall-time) tripped the Job's backoffLimit well
+  # before activeDeadlineSeconds=840s.
+  #
+  # New posture: one container run, one long inner loop. This timeout
+  # bounds the inner poll; restartPolicy is `Never` (the container owns
+  # the wait budget). 1800s (was 600s — see hw91 note above) sits below
+  # activeDeadlineSeconds=2100s so the zone-creation phase retains
+  # >=300s of headroom AFTER the API comes Ready. Operators on slower
+  # clusters can raise this without forking the chart per
+  # docs/INVIOLABLE-PRINCIPLES.md #4.
+  apiReadyTimeoutSeconds: 1800
+  # arrivalSeconds: two or more regions: how long one try of the Job
+  # powerdns-zone-replica-* of a region that does not write the zones waits
+  # for them, from the moment it knows the writer's address. Then the try ends
+  # with a [FAIL] line; backoffLimit gives the further tries.
+  arrivalSeconds: 1800
+
+# ── Bootstrap self-registration (#3687, extends #3370) ───────────────────
+# When a bootstrap-kit slot installs this chart, it flips
+# bootstrapOwned.enabled=true so templates/application-cr.yaml renders the
+# canonical apps.openova.io/v1 Application CR for the slot's HelmRelease
+# (the instance card every console surface reads — /apps, Topology,
+# showback). Default OFF so console-created instances are not double-carded.
+# helmRelease names the owning Flux HelmRelease (the controller's adoption
+# path mirrors its Ready condition); namespace is where that HR object
+# lives (flux-system for the slot 11 HR).
+bootstrapOwned:
+  enabled: false
+  # Placement committed to Git (CTL-172; CTL-174 passes it in through the
+  # slot's valuesFrom). Optional keys: `placement` (the shape of the
+  # Application's spec.placement: the object {mode, ...} or a mode string)
+  # and `regions` (a list of strings). A key that is set and not empty wins
+  # over the seed; templates/application-cr.yaml never reads the live
+  # Application back (CTL-176). Unset, the seed is rendered.
+  intent: {}
+  # Canonical placement token stamped onto the self-registered Application
+  # CR's spec.placement (#3375 DoD-1 / #3768 / #3786). MUST be a canonical
+  # mode (singleton / active-active / active-hot-standby / active-passive) —
+  # NEVER the banned legacy dialect single-region / active-hotstandby, which
+  # the read path (readTopology) would surface verbatim to the operator. A
+  # leaf bootstrap app installs as one copy, so singleton is the truthful
+  # effective mode.
+  placement: singleton
+  helmRelease:
+    name: ""
+    namespace: flux-system

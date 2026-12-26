@@ -1,0 +1,51 @@
+{{- /*
+Per-Application DNS that follows the Primary (ADR-0027 R9).
+
+Records the items of geoFailover.records as rendered: for each name of an
+Application placed in more than one region, {hostname, regions (the Primary
+first), ttl, probePort}. The zone-bootstrap Job of the zone writer writes
+each item as a LUA record; this ConfigMap is the record of what the release
+was given (entries.json) and of the record each item becomes (records.txt,
+with the regions named; the Job puts the regions' edge addresses in place).
+
+Render-time validation: an item without a hostname, or with fewer than two
+regions, fails the render (one region is no failover).
+
+Skipped entirely when geoFailover.enabled=false or geoFailover.records is
+empty: a single-region Sovereign renders nothing.
+*/}}
+{{- if and .Values.geoFailover.enabled (gt (len (default (list) .Values.geoFailover.records)) 0) }}
+{{- $ttl := int (default 60 .Values.geoFailover.ttl) }}
+{{- $port := int (default 443 .Values.geoFailover.probePort) }}
+{{- $entries := list }}
+{{- range $i, $rec := .Values.geoFailover.records }}
+  {{- if not $rec.hostname }}
+    {{- fail (printf "geoFailover.records[%d].hostname is required" $i) }}
+  {{- end }}
+  {{- if lt (len (default (list) $rec.regions)) 2 }}
+    {{- fail (printf "geoFailover.records[%d].regions needs two or more regions (hostname=%q): one region is no failover" $i $rec.hostname) }}
+  {{- end }}
+  {{- $entries = append $entries (dict
+      "hostname" (trimSuffix "." (toString $rec.hostname))
+      "regions" $rec.regions
+      "ttl" (int (default $ttl $rec.ttl))
+      "probePort" (int (default $port $rec.probePort))
+  ) }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: powerdns-geo-failover-spec
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "bp-powerdns.labels" . | nindent 4 }}
+data:
+  entries.json: |
+    {{ $entries | toJson }}
+  # One LUA record per item, the regions in the item's order:
+  #   <hostname>.  <ttl>  IN  LUA  A  "ifportup(<probePort>, {{`{{'<edge of region 1>'}, {'<edge of region 2>'}}`}})"
+  records.txt: |
+    {{- range $entry := $entries }}
+    {{ $entry.hostname }}.  {{ $entry.ttl }}  IN  LUA  A  "ifportup({{ $entry.probePort }}, {{ "{" }}{{ range $j, $r := $entry.regions }}{{ if $j }}, {{ end }}{'{{ $r }}'}{{ end }}{{ "}" }})"
+    {{- end }}
+{{- end }}
