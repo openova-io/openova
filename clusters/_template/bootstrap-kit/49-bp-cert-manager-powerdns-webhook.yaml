@@ -115,7 +115,7 @@ spec:
   chart:
     spec:
       chart: bp-cert-manager-powerdns-webhook
-      version: 1.1.8
+      version: 1.1.9
       sourceRef:
         kind: HelmRepository
         name: bp-cert-manager-powerdns-webhook

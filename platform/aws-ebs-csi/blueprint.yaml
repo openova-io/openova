@@ -5,7 +5,7 @@ metadata:
   annotations:
     catalyst.openova.io/provider: aws
 spec:
-  version: 1.0.0
+  version: 1.0.1
   card:
     title: AWS block storage
     summary: |

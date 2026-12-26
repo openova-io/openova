@@ -566,7 +566,7 @@ alertRelay:
   # the zero digest, which names no image.
   image:
     repository: ghcr.io/openova-io/openova/services-alert-relay
-    digest: sha256:215401981e2aa817603ff22f6ab73a8d70bf83797689d2ae4aef65cf39e22cd0
+    digest: sha256:c90ebf76bbbb8338f79c9f5c07b3dd76b2f746f861fca99707f7997a51893683
   # The login the Pod pulls the image with: ghcr-pull, which the kit reflects
   # into every namespace (clusters/_template/bootstrap-secrets/ghcr-pull.yaml).
   imagePullSecrets:
@@ -602,7 +602,7 @@ ruleLoader:
   # the zero digest, which names no image.
   image:
     repository: ghcr.io/openova-io/openova/services-rule-loader
-    digest: sha256:1380fe6de644c1d375b63d639fa9e4288e489c035fa6545bd98f1013b7147a06
+    digest: sha256:0bc978f0c0084284b0ccbab55b8ecbed8e0ac43f627dccfcac3462c2c5c242bc
   # The login the Pod pulls the image with: ghcr-pull, which the kit reflects
   # into every namespace (clusters/_template/bootstrap-secrets/ghcr-pull.yaml).
   imagePullSecrets:

@@ -14,7 +14,7 @@ type: application
 #   mounted files, the public route of a parent Sovereign, the network policy
 #   and the function test.
 #   Lockstep: blueprint.yaml 0.1.0 + slot pin.
-version: 0.1.0
+version: 0.1.1
 appVersion: "0.1.0"
 dependencies:
   - name: secrets-lib
