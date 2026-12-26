@@ -34,6 +34,8 @@
 # few for a full node: a pod that watches a file then ends with "too many open
 # files". The list items stand at the margin and the blocks one space in, for
 # the bytes, too.
+# The first step leaves the network's name servers in /etc/resolv.conf without
+# the search domain of its DHCP: the kubelet hands that file to every Pod.
 # No package timer on a node (ADR-0046); the node image carries the masks too.
 bootcmd:
 - systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
@@ -60,7 +62,6 @@ write_files:
    Description=k3s agent
    Wants=network-online.target
    After=network-online.target
-
    [Service]
    Type=notify
    ExecStartPre=-/sbin/modprobe -a br_netfilter overlay
@@ -73,8 +74,7 @@ write_files:
    TasksMax=infinity
    TimeoutStartSec=0
    Restart=always
-   RestartSec=5s
-
+   RestartSec=5
    [Install]
    WantedBy=multi-user.target
 - path: /etc/sysctl.d/99-inotify.conf
@@ -84,6 +84,7 @@ write_files:
    fs.inotify.max_queued_events=16384
 runcmd:
 %{ if machine_resolver != "" }${machine_resolver}
+%{ else }- u=/run/systemd/resolve/resolv.conf;r=/etc/resolv.conf;rm $r;grep ^n $u>$r||ln -sf $u $r
 %{ endif }- mkdir -p ${state_dir}
 - |
  md=http://169.254.169.254/latest
@@ -91,31 +92,29 @@ runcmd:
  val() { printf '%s' "$c" | sed -n 's/.*"'$1'" *: *"\([^"]*\)".*/\1/p'; }
  ask() { printf 'header = "X-aws-ec2-metadata-token: %s"\n' "$t" | curl -fsSm 10 -K - "$md/meta-data/iam/security-credentials/$1"; }
  get() {
-   install -Dm 0600 /dev/null $1.new
+   install -Dm600 /dev/null $1.new
    printf 'user = "%s:%s"\nheader = "x-amz-security-token: %s"\n' "$(val AccessKeyId)" "$(val SecretAccessKey)" "$(val Token)" \
      | curl -fsSm 60 --aws-sigv4 'aws:amz:${registries_region}:s3' -K - -o $1.new ${worker_files_url}/$1 \
      && echo "$2  $1.new" | sha256sum -c && mv $1.new $1
  }
- for i in 1 2 3 4 5 6 7 8 9 10; do
+ for i in $(seq 10); do
    t=$(curl -fsSm 10 -X PUT -H 'X-aws-ec2-metadata-token-ttl-seconds: 300' $md/api/token)
    c=$(ask "$(ask)")
    get registries.yaml ${registries_sha256} && get ${label_path} ${label_sha256} && break
-   [ $i = 10 ] && { echo "[registries] FATAL: not read" >&2; touch ${state_dir}/registries-FAILED; exit 87; }
+   [ $i = 10 ] && { echo "[registries] FATAL: not read"; touch ${state_dir}/registries-FAILED; exit 87; }
    sleep $((i*5))
  done
- unset t c
 - |
  cd /tmp
  u=${k3s_release_url}
- for i in 1 2 3 4 5; do
+ for i in $(seq 5); do
    curl -fsSLm 300 -O $u/k3s \
-     && curl -fsSLm 60 -o k3s.sum $u/sha256sum-amd64.txt \
-     && grep ' k3s$' k3s.sum | sha256sum -c && break
-   [ $i = 5 ] && { echo "[k3s] FATAL: download or checksum failed" >&2; touch ${state_dir}/k3s-install-FAILED; exit 88; }
+     && curl -fsSLm 60 $u/sha256sum-amd64.txt | grep ' k3s$' | sha256sum -c && break
+   [ $i = 5 ] && { echo "[k3s] FATAL: download or checksum failed"; touch ${state_dir}/k3s-install-FAILED; exit 88; }
    sleep $((i*10))
  done
- install -m 0755 k3s /usr/local/bin/k3s
- rm -f k3s k3s.sum
+ install k3s /usr/local/bin
+ rm k3s
 - sysctl --system
 - systemctl enable --now k3s-agent.service
 - touch ${state_dir}/cloud-init-complete

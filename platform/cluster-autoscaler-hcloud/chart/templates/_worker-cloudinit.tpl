@@ -173,11 +173,10 @@ runcmd:
   - systemctl reload ssh || systemctl reload sshd || true
 {{ if .w.enableFail2ban }}  - systemctl enable --now fail2ban
 {{ end }}  - |
-    if systemctl is-active -q systemd-resolved; then
-     mkdir -p /etc/systemd/resolved.conf.d
-     printf '[Resolve]\nDNSStubListener=no\n' >/etc/systemd/resolved.conf.d/90-no-stub.conf
+    if systemctl is-active systemd-resolved; then
+     d=/etc/systemd/resolved.conf.d;mkdir -p $d;printf '[Resolve]\nDNSStubListener=no' >$d/90-no-stub.conf
+     u=/run/systemd/resolve/resolv.conf;r=/etc/resolv.conf;rm $r;grep ^n $u>$r||ln -sf $u $r
      systemctl restart systemd-resolved
-     ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
      echo "[resolver] stub off: $(grep -c ^nameserver /etc/resolv.conf) servers"
     else echo "[resolver] systemd-resolved not active: unchanged"; fi
 
