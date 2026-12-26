@@ -46,7 +46,7 @@ echo "[shared-namespace] Case 1: the names, and the gate the workspace lets thro
 [ "$(yq ea '[select(.kind != null)] | length' <<<"$shared")" -ge 10 ] || fail "fewer than ten objects rendered, the test proves nothing"
 is "objects without the release's name in front" "$(yq -N 'select(.metadata.name != "agenity" and (.metadata.name | test("^agenity-") | not)) | .kind + "/" + .metadata.name' <<<"$shared")" ""
 is "the Secret the gate mounts is the one the store fills" \
-  "$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.volumes[].secret.secretName' <<<"$shared")" \
+  "$(yq -N 'select(.kind == "Deployment") | .spec.template.spec.volumes[] | select(has("secret")) | .secret.secretName' <<<"$shared")" \
   "$(yq -N 'select(.kind == "ExternalSecret") | .spec.target.name' <<<"$shared")"
 gate="$(yq -N 'select(.kind == "Deployment") | .spec.template.metadata.labels["catalyst.openova.io/component"]' <<<"$shared")"
 is "the gate's label" "$gate" agenity-gate
