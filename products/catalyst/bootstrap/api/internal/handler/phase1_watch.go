@@ -1162,9 +1162,9 @@ func (h *Handler) spawnPostHandoverHook(fn func()) {
 
 // runPostHandoverStateDelivery reads the deploy workdir's terraform.tfstate
 // and delivers, to every region, the network registry (SOV-175) and the
-// infrastructure facts (CLD-173) the Sovereign reads after the hand-over. It
-// is the only writer of both; it creates no cloud claim and never fails the
-// hand-over. The auto-handover path keeps the workdir, so the state is there.
+// infrastructure facts (CLD-173) the Sovereign reads after the hand-over. Only
+// it writes the facts; the registry also travels earlier (DeliverRegistryWhile,
+// DeliverRegistryOnce). It creates no cloud claim, never fails the hand-over.
 func (h *Handler) runPostHandoverStateDelivery(dep *Deployment) {
 	defer func() {
 		if r := recover(); r != nil {

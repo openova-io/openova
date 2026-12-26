@@ -265,6 +265,26 @@ func TestAutoEstablishClusterMesh_SiteTunnelNotAnsweringHoldsTheMesh(t *testing.
 	}
 }
 
+// TestAutoEstablishClusterMesh_SiteTunnelNotAnsweringStillDeliversTheRegistry:
+// the network registry travels before the site tunnel. A tunnel that does not
+// answer ends every attempt, so a delivery behind it would never happen.
+func TestAutoEstablishClusterMesh_SiteTunnelNotAnsweringStillDeliversTheRegistry(t *testing.T) {
+	fx := newTestFixture(t, []bool{true, true})
+	defer installClusterMeshClientFactory(fx.clients)()
+	defer installClusterMeshDynamicClientFactory(fx.dynClients)()
+	useSiteTunnelEntries(t, fx, tunnelEntries(fixtureSlots(t, fx), "g1", "g2"))
+	writeNetworkRegistryState(t, fx)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	if _, _, err := fx.handler.autoEstablishClusterMesh(ctx, fx.dep); err == nil || !strings.Contains(err.Error(), "not answering in both directions") {
+		t.Fatalf("err = %v, want the tunnel step to fail", err)
+	}
+	if got := regionsGivenTheRegistry(fx); got != 2 {
+		t.Errorf("%d of 2 regions were given the network registry although only the tunnel failed", got)
+	}
+}
+
 // TestAutoEstablishClusterMesh_SiteTunnelAnsweringWiresMeshThenObserves —
 // both gateways answer: the mesh keys land on sovereign-tls and bootstrap-kit
 // with the peer dialled at its gateway address, the mesh is observed and the
