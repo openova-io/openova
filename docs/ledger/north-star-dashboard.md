@@ -2,15 +2,15 @@
 
 | Merged to main | Deployed: running on hw307, not yet tested | Validated: passed the acceptance gate twice |
 |---|---|---|
-| **1,055** of 1,102 tasks · 3,377 of 3,495 points (97%) | **1,055** tasks · 3,377 points; 0 needed a hand change to run there | **3** tasks · 9 points |
+| **1,056** of 1,196 tasks · 3,379 of 3,772 points (90%) | **1,055** tasks · 3,377 points; 0 needed a hand change to run there | **3** tasks · 9 points |
 
-<sub>Gate coverage: 234 of 1,055 merged tasks are covered by a check.</sub>
+<sub>Gate coverage: 234 of 1,056 merged tasks are covered by a check.</sub>
 
 Nothing of the deployed work counts as tested until the acceptance gate has passed twice on it; the gate tool's pair, runs [46208661784](https://github.com/openova-io/openova/actions/runs/46208661784) and [46222296673](https://github.com/openova-io/openova/actions/runs/46222296673) on candidate `rc/20261128T193956Z-2a14ae1`, was not made while the environment ran that candidate, so it counts for nothing here; no gate run on candidate `rc/20261225T100929Z-af5559e` has started.
 
 **Environment:** hw307 runs candidate `af5559e` since 25 Dec 15:57 UTC, installed with 0 hand changes, failed on its time limit on 25 Dec at 18:41 UTC; repaired forward by hand, not ready.
 
-**In the way:** 94 required checks (ACC-G01, ACC-G03, ACC-G04, ACC-G07, ACC-G08, ACC-G09, ACC-G10, ACC-G13, ACC-G14, ACC-G16, ACC-G17, AIP-G01, AIP-G05, AIP-G06, AIP-G07, AIP-G08, AIP-G09, AIP-G10, AIP-G13, AIP-G14, AIP-G15, AIP-G22, BSS-G01, BSS-G02, BSS-G03, CLD-G06, CLD-G07, CLD-G09, CLD-G12, CMP-G01, CMP-G02, CMP-G03, CMP-G04, CMP-G06, CMP-G07, CMP-G08, CMP-G13, CMP-G14, CMP-G16, CMP-G17, CMP-G18, CMP-G19, CMP-G24, CMP-G26, CMP-G27, CMP-G30, CTL-G07, CTL-G10, CTL-G12, FND-G03, FND-G05, FND-G06, FND-G07, FND-G08, FND-G09, FND-G10, FND-G11, FND-G12, FND-G19, INF-G01, INF-G11, INF-G12, NET-G01, NET-G02, NET-G03, NET-G04, NET-G07, NET-G08, NET-G10, NET-G12, NET-G15, NET-G17, NET-G18, NET-G19, PRD-G03, PRD-G04, PRD-G08, SEC-G01, SEC-G02, SEC-G03, SEC-G04, SEC-G05, SEC-G06, SEC-G07, SEC-G08, SEC-G10, SEC-G11, SEC-G12, SEC-G13, SEC-G15, SOV-G17, SVC-G01, SVC-G02, SVC-G05) not green in the gate tool's verdict; 821 of 1,055 merged tasks have no check in the gate.
+**In the way:** 94 required checks (ACC-G01, ACC-G03, ACC-G04, ACC-G07, ACC-G08, ACC-G09, ACC-G10, ACC-G13, ACC-G14, ACC-G16, ACC-G17, AIP-G01, AIP-G05, AIP-G06, AIP-G07, AIP-G08, AIP-G09, AIP-G10, AIP-G13, AIP-G14, AIP-G15, AIP-G22, BSS-G01, BSS-G02, BSS-G03, CLD-G06, CLD-G07, CLD-G09, CLD-G12, CMP-G01, CMP-G02, CMP-G03, CMP-G04, CMP-G06, CMP-G07, CMP-G08, CMP-G13, CMP-G14, CMP-G16, CMP-G17, CMP-G18, CMP-G19, CMP-G24, CMP-G26, CMP-G27, CMP-G30, CTL-G07, CTL-G10, CTL-G12, FND-G03, FND-G05, FND-G06, FND-G07, FND-G08, FND-G09, FND-G10, FND-G11, FND-G12, FND-G19, INF-G01, INF-G11, INF-G12, NET-G01, NET-G02, NET-G03, NET-G04, NET-G07, NET-G08, NET-G10, NET-G12, NET-G15, NET-G17, NET-G18, NET-G19, PRD-G03, PRD-G04, PRD-G08, SEC-G01, SEC-G02, SEC-G03, SEC-G04, SEC-G05, SEC-G06, SEC-G07, SEC-G08, SEC-G10, SEC-G11, SEC-G12, SEC-G13, SEC-G15, SOV-G17, SVC-G01, SVC-G02, SVC-G05) not green in the gate tool's verdict; 822 of 1,056 merged tasks have no check in the gate.
 
 <table>
 <tr><td colspan="4" align="center" valign="top"><a href="#burndown-in-story-points"><img src="dashboard/burndown.svg" width="820" alt="Burndown: story points not yet merged, not yet deployed, not yet validated"></a><br><sub><a href="#burndown-in-story-points">Burndown: story points not yet merged, not yet deployed, not yet validated</a></sub></td></tr>
@@ -20,39 +20,39 @@ Nothing of the deployed work counts as tested until the acceptance gate has pass
 
 **Dates, and what each depends on.**
 
-- **The plan's end, merged: target 19 Nov 05:02 UTC.** The target has passed; the last 72 hours merged 5 a day, which ends about **18 Jan** if the scope stops growing. The plan's dates count merges only. Validation has one measurement so far (the gate pair of 15 November), too few for a pace, so the dates are not yet re-based on it.
+- **The plan's end, merged: target 19 Nov 05:02 UTC.** The target has passed; the last 72 hours merged 1 a day, which ends about **17 Oct** if the scope stops growing. The plan's dates count merges only. Validation has one measurement so far (the gate pair of 15 November), too few for a pace, so the dates are not yet re-based on it.
 - **The new mothership on Hetzner can host new projects the standard way: likely 20 Nov 12:00 UTC** (earliest 16 Nov 02:00, could slip to 25 Nov). Depends on a Hetzner API token with raised project limits (neither exists today); a candidate that reaches a green gate on hw307 first (likely 17 Nov 12:00, could slip to 19 Nov); and how many Hetzner-only defects appear, as the Hetzner pack has not been installed since 22 May.
 - **The last name has moved off the old mothership node: likely 2 Dec 18:00 UTC** (earliest 21 Nov 18:00, could slip to 20 Dec); the old node is switched off seven quiet days later, likely 9 Dec. Depends on the mothership as an installable mode, with the move of the child records (never done before); the mail move (port 25 on a new address, reverse DNS, sender reputation); and Blueprints for our own applications, two of which have no chart yet.
 - The two mothership dates are those of its plan of 15 Nov 07:30 UTC.
 
-**Today in five lines** (the 24 hours to 08:02 UTC on 26 Dec):
+**Today in five lines** (the 24 hours to 08:49 UTC on 26 Dec):
 
 1. **Fires: 1**, 1 could not finish by itself. The installation did not finish by itself: its first phase ended on its time limit with one failed component (read at 18:41 UTC). It is repaired forward by hand, fault by fault, and every repair goes into the code for the next release.
 2. **Installation:** no installation reached ready, the end of the hand-over chain, a delivery or a gate run.
 3. **Repairs of main merged: 0**.
-4. **Plan tasks merged: 0**, 0 points.
+4. **Plan tasks merged: 1**, 2 points: SEC-263.
 5. **On the environment:** Candidates cut: cut 25 Dec at 10:51, cut 26 Dec, not signed at 05:28. The installation of 28 November was wiped (15:21 to 15:26 UTC); both clouds were read clean before the next create.
 
 # Details
 
 ## On the environment: what is deployed and what is not
 
-Measured from git and the gate records on main at 08:02 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261225T100929Z-af5559e` since 25 Dec 15:57 UTC. Validated means it passed in two gate runs on that installation.
+Measured from git and the gate records on main at 08:49 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261225T100929Z-af5559e` since 25 Dec 15:57 UTC. Validated means it passed in two gate runs on that installation.
 
 | State of the merged tasks | Tasks |
 |---|---|
-| Merged in total | 1055 |
-| **Deployed**: in the commit the environment runs | **1055** |
+| Merged in total | 1054 |
+| **Deployed**: in the commit the environment runs | **1054** |
 | — of these, needed a hand change on this installation, repaired on main since | 0 |
 | **Validated**: green in the gate tool's verdict, on a pair of gate runs on the environment | **5** |
 | **Merged, NOT deployed**: merged after the commit the environment runs | **0** |
-| How the merged tasks are proven: on a running environment, by a fresh installation, with no environment (CI checks, guards, tests, records, lab results) | 579, 251, 225 |
+| How the merged tasks are proven: on a running environment, by a fresh installation, with no environment (CI checks, guards, tests, records, lab results) | 578, 251, 225 |
 
 **The next installation.** The environment is not updated in place: each candidate cut from main is installed fresh, after a wipe. The next one waits for the last open repair of main, then a quiet main, a new candidate, a dump of the environment's databases and the wipe; what stands in the way now is at the top of this page. On that installation the gate runs twice with the candidate's id, and only then does a task count as validated.
 
-### Deployed (1055)
+### Deployed (1054)
 
-Deployed counts merged tasks whose merge commit is an ancestor of the commit the environment runs: hw307 runs candidate `rc/20261225T100929Z-af5559e` since 25 Dec 15:57 UTC, which holds all 1055 merged tasks. Deployed is not tested: a task counts as tested only when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. That installation was made with 0 hand changes. The installation work (candidates, fires, the lab run, the repairs of main) is in the burndown at the top of this page and in Today in five lines.
+Deployed counts merged tasks whose merge commit is an ancestor of the commit the environment runs: hw307 runs candidate `rc/20261225T100929Z-af5559e` since 25 Dec 15:57 UTC, which holds 1055 of the 1056 merged tasks. Deployed is not tested: a task counts as tested only when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. That installation was made with 0 hand changes. The installation work (candidates, fires, the lab run, the repairs of main) is in the burndown at the top of this page and in Today in five lines.
 
 | Task | What it does | State on the environment |
 |---|---|---|
@@ -378,7 +378,6 @@ Deployed counts merged tasks whose merge commit is an ancestor of the commit the
 | [FND-192](plan/tickets/FND-192.md) | Remove the second matcher from the console | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [FND-207](plan/tickets/FND-207.md) | A check stays green on the newest valid pair until a newer record says otherwise | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [FND-208](plan/tickets/FND-208.md) | The size check of a pull request measures a chart that has dependencies | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
-| [FND-900](plan/tickets/FND-900.md) | Topology soak fixes (standing package) | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [INF-040](plan/tickets/INF-040.md) | Chart bp-kured with the node patch configuration | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [INF-051](plan/tickets/INF-051.md) | Check INF-G01: coordinated reboot, as a suite file | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [INF-052](plan/tickets/INF-052.md) | Check INF-G01: upgrade windows and recovery; set to required | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
@@ -902,7 +901,7 @@ ACC-020, ACC-030, [ACC-040](plan/tickets/ACC-040.md), [ACC-050](plan/tickets/ACC
 
 ### Merged and NOT deployed (0)
 
-A merged task is not deployed when its merge came after the commit the environment runs; it reaches the environment with the next candidate that holds it. None today: every one of the 1055 done markers on main is in `rc/20261225T100929Z-af5559e`.
+A merged task is not deployed when its merge came after the commit the environment runs; it reaches the environment with the next candidate that holds it. None today: every one of the 1054 done markers on main is in `rc/20261225T100929Z-af5559e`.
 
 ## The environment: its events, installations and defects
 
@@ -1092,24 +1091,24 @@ hw307 runs candidate `rc/20261225T100929Z-af5559e` (commit af5559e) since 25 Dec
 
 ## Right now
 
-Measured from GitHub at 08:02 UTC on 26 December 2026. This block is rebuilt automatically every 30 minutes.
+Measured from GitHub at 08:49 UTC on 26 December 2026. This block is rebuilt automatically every 30 minutes.
 
 | | |
 |---|---|
-| **Overall completion** | **96.5%** of the tasks are merged (1055 of 1093). By effort that is 96.7% (798 of 825 agent-hours). Proven on a live environment: 5 tasks on the installation running now (4 were proven on the installation wiped on 14 November). |
-| **Estimated time still needed** | About **18 running hours** until every task is merged (about 18 hours if the agents run day and night). About **73 running hours** until every task is also proven on an environment. Agent effort still to spend: about 27 agent-hours. |
-| How the estimate is made | Merged: 38 tasks are left; the last 12 hours merged 0.0 tasks an hour, lab results not counted, which gives 0 hours; the longest row of tasks that must follow one another is 9 long, at about 2 hours each, which gives 18 hours; the larger number is shown. Proven: the plan's simulation of six agents with an update of the environment every 4 hours and a fresh install every 24. Both move as the work goes; a stop or an interruption adds to them. |
+| **Overall completion** | **96.8%** of the tasks are merged (1056 of 1091). By effort that is 96.8% (797 of 824 agent-hours). Proven on a live environment: 5 tasks on the installation running now (4 were proven on the installation wiped on 14 November). |
+| **Estimated time still needed** | About **444 running hours** until every task is merged (about 18 days if the agents run day and night). About **444 running hours** until every task is also proven on an environment. Agent effort still to spend: about 26 agent-hours. |
+| How the estimate is made | Merged: 37 tasks are left; the last 12 hours merged 0.1 tasks an hour, lab results not counted, which gives 444 hours; the longest row of tasks that must follow one another is 8 long, at about 2 hours each, which gives 16 hours; the larger number is shown. Proven: the plan's simulation of six agents with an update of the environment every 4 hours and a fresh install every 24. Both move as the work goes; a stop or an interruption adds to them. |
 | **Tokens used so far** | **18.7 billion** tokens, nearly all of them since 11 November: 0.4 billion to design the plan and 18.2 billion to carry it out so far. Of the total, 17.7 billion are re-reads of text the models had already read once, which is the cheap kind; 820 million are text read for the first time and 104 million are text the models wrote. By model: Opus 5.5 9.8 billion, Fable 5.2 8.8 billion. At the published pay-as-you-go prices these tokens would cost about $10,600. |
-| **Tokens still expected** | About **1 billion** more until every task is merged, which makes about 19 billion in all; 97% of that is spent. Basis: carrying out the plan has used 23 million tokens for each agent-hour of merged work, and 27 agent-hours are left. Proving the tasks on an environment comes on top; too few are proven to measure it. |
-| **Accounts needed on the $200 plan** | The account in use now (plan Max 20x) has spent **76%** of this week's allowance, 73 hours into the week (the week runs from 23 Dec 07:00 to 30 Dec 07:00 UTC). Over the last 1.5 hours the usage meter rose by 9 points. At that rise this account's allowance is used up around **26 Dec 12:00 UTC**, 4 days before it is filled again. Paid extra usage is switched off on the account, so the agents stop there unless another account is logged in. Holding that rise for a whole week would take **11 accounts**; measured from the tokens of the last 24 hours it is 0.0. The two do not agree: the tokens counted on this machine explain about 0% of the meter's rise in those hours. Either the account is also used from somewhere this machine cannot see, or the meter weighs this kind of work more heavily than its first two days suggested. The meter decides when the work stops. The work still to merge needs about 22.3 weekly allowances by the token measure. |
+| **Tokens still expected** | About **1 billion** more until every task is merged, which makes about 19 billion in all; 97% of that is spent. Basis: carrying out the plan has used 23 million tokens for each agent-hour of merged work, and 26 agent-hours are left. Proving the tasks on an environment comes on top; too few are proven to measure it. |
+| **Accounts needed on the $200 plan** | The account in use now (plan Max 20x) has spent **80%** of this week's allowance, 74 hours into the week (the week runs from 23 Dec 07:00 to 30 Dec 07:00 UTC). Over the last 2.3 hours the usage meter rose by 13 points. At that rise this account's allowance is used up around **26 Dec 12:00 UTC**, 4 days before it is filled again. Paid extra usage is switched off on the account, so the agents stop there unless another account is logged in. Holding that rise for a whole week would take **10 accounts**; measured from the tokens of the last 24 hours it is 0.0. The two do not agree: the tokens counted on this machine explain about 0% of the meter's rise in those hours. Either the account is also used from somewhere this machine cannot see, or the meter weighs this kind of work more heavily than its first two days suggested. The meter decides when the work stops. The work still to merge needs about 23.0 weekly allowances by the token measure. |
 | How the tokens and the allowance are measured | Tokens are counted from the transcripts on the build machine, each model call once, for every agent of this work. Anthropic states no token figure for the plan, so the share of the weekly allowance that is used is read from the account's own usage meter every 30 minutes and set against the tokens counted in the same hours; by that measure one weekly allowance is about 0 billion tokens of this mix. The meter counts Fable and Opus differently, so each is weighed on its own. The pace is taken from the meter itself once it has been read for an hour (the oldest reading of the last six hours); until then from the tokens. Every session on the account counts, also work that is not this plan. |
-| Tasks merged to the main branch | **1055 of 1093** |
-| Tasks with a written ticket | 1050 |
-| Being worked on by an agent now | ACC-205, AIP-293 ([#11156](https://github.com/openova-io/openova/pull/11156)), CLD-147, CLD-184 ([#11126](https://github.com/openova-io/openova/pull/11126)), CLD-184-on-todays-main ([#11290](https://github.com/openova-io/openova/pull/11290)), CLD-201, CLD-202, CLD-203, CLD-204, CLD-212 ([#11116](https://github.com/openova-io/openova/pull/11116)), CLD-212-on-todays-main, CMP-154, CTL-178 ([#9660](https://github.com/openova-io/openova/pull/9660)), CTL-202, CTL-209 ([#11079](https://github.com/openova-io/openova/pull/11079)), CTL-212 ([#11089](https://github.com/openova-io/openova/pull/11089)), CTL-213 ([#11084](https://github.com/openova-io/openova/pull/11084)), CTL-224, CTL-264 ([#11112](https://github.com/openova-io/openova/pull/11112)), FND-107, FND-192, FND-900, INF-520, INF-540 ([#11072](https://github.com/openova-io/openova/pull/11072)), INF-910, MIG-123, MIG-180, NET-055, NET-166 ([#11133](https://github.com/openova-io/openova/pull/11133)), NET-329, PRD-800, SEC-127, SEC-215, SEC-263 ([#10932](https://github.com/openova-io/openova/pull/10932)), SEC-330, SOV-265 ([#11033](https://github.com/openova-io/openova/pull/11033)), SOV-338, SOV-940 ([#11076](https://github.com/openova-io/openova/pull/11076)), SVC-350, SVC-365 |
+| Tasks merged to the main branch | **1056 of 1091** |
+| Tasks with a written ticket | 1051 |
+| Being worked on by an agent now | ACC-205, AIP-293 ([#11156](https://github.com/openova-io/openova/pull/11156)), CLD-147, CLD-184 ([#11126](https://github.com/openova-io/openova/pull/11126)), CLD-184-on-todays-main ([#11290](https://github.com/openova-io/openova/pull/11290)), CLD-201, CLD-202, CLD-203, CLD-204, CLD-212 ([#11116](https://github.com/openova-io/openova/pull/11116)), CLD-212-on-todays-main, CMP-154, CTL-178 ([#9660](https://github.com/openova-io/openova/pull/9660)), CTL-202, CTL-209 ([#11079](https://github.com/openova-io/openova/pull/11079)), CTL-212 ([#11089](https://github.com/openova-io/openova/pull/11089)), CTL-213 ([#11084](https://github.com/openova-io/openova/pull/11084)), CTL-224, CTL-264 ([#11112](https://github.com/openova-io/openova/pull/11112)), FND-107, FND-192, FND-601 ([#11405](https://github.com/openova-io/openova/pull/11405)), FND-900, INF-520, INF-540 ([#11072](https://github.com/openova-io/openova/pull/11072)), INF-910, MIG-123, MIG-180, NET-055, NET-166 ([#11133](https://github.com/openova-io/openova/pull/11133)), NET-329, PRD-800, SEC-127, SEC-215, SEC-263, SEC-330, SOV-265 ([#11033](https://github.com/openova-io/openova/pull/11033)), SOV-338, SOV-940 ([#11076](https://github.com/openova-io/openova/pull/11076)), SVC-350, SVC-365 |
 | Lab-test results waiting to merge | none |
 | Lab tests started, each on its own branch in CI | 34: ACC-020, ACC-030, ACC-201, ACC-221, AIP-010, AIP-020, AIP-030, CLD-050, CLD-055, CMP-S1, CMP-S2, CMP-S3, CMP-S4, CMP-S5, CMP-S6, CTL-050, CTL-055, INF-030, MIG-020, MIG-050, NET-270, PRD-040, PRD-060, PRD-070, PRD-080, SEC-130, SEC-140, SEC-280, SEC-335, SOV-060, SOV-722, SVC-120, SVC-210, SVC-340 |
-| Merged per day | 2026-11-12: 8, 2026-11-13: 159, 2026-11-14: 79, 2026-11-15: 40, 2026-11-16: 23, 2026-11-17: 26, 2026-11-18: 34, 2026-11-19: 55, 2026-11-20: 40, 2026-11-21: 17, 2026-11-22: 4, 2026-11-23: 3, 2026-11-24: 33, 2026-11-25: 12, 2026-11-26: 14, 2026-11-27: 36, 2026-11-28: 27, 2026-11-29: 30, 2026-11-30: 38, 2026-12-01: 21, 2026-12-02: 10, 2026-12-03: 13, 2026-12-04: 31, 2026-12-05: 22, 2026-12-06: 32, 2026-12-07: 22, 2026-12-08: 4, 2026-12-09: 5, 2026-12-10: 18, 2026-12-11: 18, 2026-12-12: 17, 2026-12-13: 24, 2026-12-14: 33, 2026-12-15: 10, 2026-12-16: 8, 2026-12-17: 29, 2026-12-18: 30, 2026-12-19: 10, 2026-12-20: 11, 2026-12-21: 5, 2026-12-23: 8 |
-| Proven on the live environment hw307 | **5** on the installation running now (validated by the gate tool's verdict on a pair of gate runs made there). 4 were seen working in a browser on the installation wiped on 14 Nov 21:34 UTC: BSS-035, NET-041, NET-070, NET-072. Since that wipe hw307 is installed from release candidates cut from main and updated in place through the release route; it runs `rc/20261225T100929Z-af5559e`, which holds all 1055 merged tasks. |
+| Merged per day | 2026-11-12: 8, 2026-11-13: 159, 2026-11-14: 79, 2026-11-15: 40, 2026-11-16: 23, 2026-11-17: 26, 2026-11-18: 34, 2026-11-19: 55, 2026-11-20: 40, 2026-11-21: 17, 2026-11-22: 4, 2026-11-23: 3, 2026-11-24: 33, 2026-11-25: 12, 2026-11-26: 14, 2026-11-27: 36, 2026-11-28: 27, 2026-11-29: 30, 2026-11-30: 38, 2026-12-01: 21, 2026-12-02: 10, 2026-12-03: 13, 2026-12-04: 31, 2026-12-05: 22, 2026-12-06: 32, 2026-12-07: 22, 2026-12-08: 4, 2026-12-09: 5, 2026-12-10: 18, 2026-12-11: 18, 2026-12-12: 17, 2026-12-13: 24, 2026-12-14: 33, 2026-12-15: 10, 2026-12-16: 8, 2026-12-17: 29, 2026-12-18: 30, 2026-12-19: 10, 2026-12-20: 11, 2026-12-21: 5, 2026-12-23: 8, 2026-12-26: 1 |
+| Proven on the live environment hw307 | **5** on the installation running now (validated by the gate tool's verdict on a pair of gate runs made there). 4 were seen working in a browser on the installation wiped on 14 Nov 21:34 UTC: BSS-035, NET-041, NET-070, NET-072. Since that wipe hw307 is installed from release candidates cut from main and updated in place through the release route; it runs `rc/20261225T100929Z-af5559e`, which holds 1055 of the 1056 merged tasks. |
 | Milestone: replacement mothership on Hetzner (SOV-920) | **Done.** The replacement mothership is provisioned and proven. |
 | Board with every task as a card | [github.com/orgs/openova-io/projects/2](https://github.com/orgs/openova-io/projects/2) |
 
@@ -1121,103 +1120,104 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 
 | | |
 |---|---|
-| **Work left** | **118 points**. Not yet merged, of 3,495 points in the plan; 3,377 merged. |
-| **Tasks not yet merged** | **47**. Of 1,102 tasks in the plan; 1,055 merged. |
-| **Scope growth** | **+41% in 44 days**. +1,008 points since the start, from 2,487 to 3,495; 287 tasks added, +771 points; 28 dropped, -89 points; 138 open tasks re-sized, +326 points; 35 rises of 10 points or more are marked on the chart. |
-| **Not yet validated on the environment** | **3,479 points**. 1,097 tasks, deployed meaning in the commit the environment runs (candidate rc/20261225T100929Z-af5559e), measured at 26 Dec 08:02 UTC; not merged: 47 tasks, 118 points; merged, not deployed: 0 tasks, 0 points; deployed, not validated: 1050 tasks, 3,361 points; validated: 5 tasks. |
-| **Projected end** | **18 Jan**. At the velocity of the last 72 hours, if the scope stops growing; planned end: 19 Nov 05:02 UTC. |
-| **Velocity, last 3 days** | **5 points a day**. 15 points (5 tasks) merged in the last 72 hours. |
+| **Work left** | **393 points**. Not yet merged, of 3,772 points in the plan; 3,379 merged. |
+| **Tasks not yet merged** | **140**. Of 1,196 tasks in the plan; 1,056 merged. |
+| **Scope growth** | **+52% in 44 days**. +1,292 points since the start, from 2,480 to 3,772; 382 tasks added, +1,053 points; 27 dropped, -87 points; 138 open tasks re-sized, +326 points; 36 rises of 10 points or more are marked on the chart. |
+| **Not yet validated on the environment** | **3,751 points**. 1,190 tasks, deployed meaning in the commit the environment runs (candidate rc/20261225T100929Z-af5559e), measured at 26 Dec 08:49 UTC; not merged: 140 tasks, 393 points; merged, not deployed: 1 tasks, 2 points; deployed, not validated: 1049 tasks, 3,356 points; validated: 5 tasks; not in the task list, so not measured: 1 merged tasks. |
+| **Projected end** | **17 Oct**. At the velocity of the last 72 hours, if the scope stops growing; planned end: 19 Nov 05:02 UTC. |
+| **Velocity, last 3 days** | **1 points a day**. 4 points (2 tasks) merged in the last 72 hours. |
 | **Velocity needed** | **not measured**. The plan's end date is less than a day away or has passed, so no pace reaches it. |
-| **Not yet merged, by size** | **12 XS, 23 S, 12 M**. XS: 12 tasks, 12 points; S: 23 tasks, 46 points; M: 12 tasks, 60 points. |
+| **Not yet merged, by size** | **28 XS, 65 S, 47 M**. XS: 28 tasks, 28 points; S: 65 tasks, 130 points; M: 47 tasks, 235 points. |
 
 | Day (UTC) | Scope, points | Work left, points | Ideal, points | Tasks merged | Points merged | Tasks added | Scope change, points |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| Start, 12 Nov 14:02 | 2,487 | 2,487 | 2,487 |  |  |  |  |
-| 12 Nov, from 14:02 | 2,531 | 2,422 | 2,331 | 51 | 109 | 7 | +44 |
-| 13 Nov | 2,650 | 2,179 | 1,956 | 130 | 362 | 36 | +119 |
-| 14 Nov | 2,795 | 2,084 | 1,580 | 97 | 240 | 53 | +145 |
-| 15 Nov | 2,823 | 2,075 | 1,205 | 8 | 37 | 17 | +28 |
-| 16 Nov | 2,830 | 2,028 | 830 | 25 | 54 | 0 | +7 |
-| 17 Nov | 2,833 | 1,968 | 454 | 24 | 63 | 0 | +3 |
-| 18 Nov | 2,883 | 1,878 | 79 | 52 | 140 | 18 | +50 |
-| 19 Nov | 2,899 | 1,746 | 0 | 50 | 148 | 13 | +16 |
-| 20 Nov | 2,990 | 1,723 | 0 | 33 | 114 | 20 | +91 |
-| 21 Nov | 3,015 | 1,716 | 0 | 10 | 32 | 8 | +25 |
-| 22 Nov | 3,020 | 1,709 | 0 | 3 | 12 | 1 | +5 |
-| 23 Nov | 3,020 | 1,688 | 0 | 6 | 21 | 0 | +0 |
-| 24 Nov | 3,041 | 1,616 | 0 | 30 | 93 | 6 | +21 |
-| 25 Nov | 3,063 | 1,582 | 0 | 17 | 56 | 8 | +22 |
-| 26 Nov | 3,096 | 1,561 | 0 | 19 | 54 | 17 | +33 |
-| 27 Nov | 3,205 | 1,555 | 0 | 39 | 115 | 39 | +109 |
-| 28 Nov | 3,215 | 1,519 | 0 | 18 | 46 | 5 | +10 |
-| 29 Nov | 3,237 | 1,449 | 0 | 32 | 92 | 7 | +22 |
-| 30 Nov | 3,264 | 1,344 | 0 | 41 | 132 | 2 | +27 |
-| 1 Dec | 3,275 | 1,310 | 0 | 11 | 45 | 1 | +11 |
-| 2 Dec | 3,300 | 1,291 | 0 | 10 | 44 | 4 | +25 |
-| 3 Dec | 3,347 | 1,214 | 0 | 26 | 124 | 4 | +47 |
-| 4 Dec | 3,383 | 1,135 | 0 | 28 | 115 | 1 | +36 |
-| 5 Dec | 3,398 | 1,069 | 0 | 19 | 81 | 0 | +15 |
-| 6 Dec | 3,445 | 979 | 0 | 31 | 137 | 0 | +47 |
-| 7 Dec | 3,452 | 908 | 0 | 20 | 78 | 0 | +7 |
-| 8 Dec | 3,452 | 908 | 0 | 0 | 0 | 0 | +0 |
-| 9 Dec | 3,458 | 847 | 0 | 14 | 67 | 0 | +6 |
-| 10 Dec | 3,458 | 784 | 0 | 15 | 63 | 0 | +0 |
-| 11 Dec | 3,461 | 732 | 0 | 16 | 55 | 0 | +3 |
-| 12 Dec | 3,464 | 680 | 0 | 14 | 55 | 0 | +3 |
-| 13 Dec | 3,464 | 538 | 0 | 40 | 142 | 0 | +0 |
-| 14 Dec | 3,464 | 442 | 0 | 24 | 96 | 0 | +0 |
-| 15 Dec | 3,464 | 438 | 0 | 2 | 4 | 0 | +0 |
-| 16 Dec | 3,464 | 388 | 0 | 16 | 50 | 0 | +0 |
-| 17 Dec | 3,462 | 270 | 0 | 34 | 116 | 0 | -2 |
-| 18 Dec | 3,468 | 188 | 0 | 23 | 88 | 0 | +6 |
-| 19 Dec | 3,473 | 157 | 0 | 9 | 36 | 0 | +5 |
-| 20 Dec | 3,473 | 131 | 0 | 7 | 26 | 0 | +0 |
-| 21 Dec | 3,473 | 123 | 0 | 3 | 8 | 0 | +0 |
-| 22 Dec | 3,446 | 91 | 0 | 1 | 5 | 0 | -27 |
+| Start, 12 Nov 14:02 | 2,480 | 2,480 | 2,480 |  |  |  |  |
+| 12 Nov, from 14:02 | 2,524 | 2,415 | 2,325 | 51 | 109 | 7 | +44 |
+| 13 Nov | 2,643 | 2,172 | 1,950 | 130 | 362 | 36 | +119 |
+| 14 Nov | 2,788 | 2,077 | 1,576 | 97 | 240 | 53 | +145 |
+| 15 Nov | 2,816 | 2,068 | 1,202 | 8 | 37 | 17 | +28 |
+| 16 Nov | 2,823 | 2,021 | 827 | 25 | 54 | 0 | +7 |
+| 17 Nov | 2,826 | 1,961 | 453 | 24 | 63 | 0 | +3 |
+| 18 Nov | 2,876 | 1,871 | 79 | 52 | 140 | 18 | +50 |
+| 19 Nov | 2,892 | 1,739 | 0 | 50 | 148 | 13 | +16 |
+| 20 Nov | 2,983 | 1,716 | 0 | 33 | 114 | 20 | +91 |
+| 21 Nov | 3,008 | 1,709 | 0 | 10 | 32 | 8 | +25 |
+| 22 Nov | 3,013 | 1,702 | 0 | 3 | 12 | 1 | +5 |
+| 23 Nov | 3,013 | 1,681 | 0 | 6 | 21 | 0 | +0 |
+| 24 Nov | 3,034 | 1,609 | 0 | 30 | 93 | 6 | +21 |
+| 25 Nov | 3,056 | 1,575 | 0 | 17 | 56 | 8 | +22 |
+| 26 Nov | 3,089 | 1,554 | 0 | 19 | 54 | 17 | +33 |
+| 27 Nov | 3,198 | 1,548 | 0 | 39 | 115 | 39 | +109 |
+| 28 Nov | 3,208 | 1,512 | 0 | 18 | 46 | 5 | +10 |
+| 29 Nov | 3,230 | 1,442 | 0 | 32 | 92 | 7 | +22 |
+| 30 Nov | 3,257 | 1,337 | 0 | 41 | 132 | 2 | +27 |
+| 1 Dec | 3,268 | 1,303 | 0 | 11 | 45 | 1 | +11 |
+| 2 Dec | 3,293 | 1,284 | 0 | 10 | 44 | 4 | +25 |
+| 3 Dec | 3,340 | 1,207 | 0 | 26 | 124 | 4 | +47 |
+| 4 Dec | 3,376 | 1,128 | 0 | 28 | 115 | 1 | +36 |
+| 5 Dec | 3,391 | 1,062 | 0 | 19 | 81 | 0 | +15 |
+| 6 Dec | 3,438 | 972 | 0 | 31 | 137 | 0 | +47 |
+| 7 Dec | 3,445 | 901 | 0 | 20 | 78 | 0 | +7 |
+| 8 Dec | 3,445 | 901 | 0 | 0 | 0 | 0 | +0 |
+| 9 Dec | 3,451 | 840 | 0 | 14 | 67 | 0 | +6 |
+| 10 Dec | 3,451 | 777 | 0 | 15 | 63 | 0 | +0 |
+| 11 Dec | 3,454 | 725 | 0 | 16 | 55 | 0 | +3 |
+| 12 Dec | 3,457 | 673 | 0 | 14 | 55 | 0 | +3 |
+| 13 Dec | 3,457 | 531 | 0 | 40 | 142 | 0 | +0 |
+| 14 Dec | 3,457 | 435 | 0 | 24 | 96 | 0 | +0 |
+| 15 Dec | 3,457 | 431 | 0 | 2 | 4 | 0 | +0 |
+| 16 Dec | 3,457 | 381 | 0 | 16 | 50 | 0 | +0 |
+| 17 Dec | 3,455 | 263 | 0 | 34 | 116 | 0 | -2 |
+| 18 Dec | 3,461 | 181 | 0 | 23 | 88 | 0 | +6 |
+| 19 Dec | 3,466 | 150 | 0 | 9 | 36 | 0 | +5 |
+| 20 Dec | 3,466 | 124 | 0 | 7 | 26 | 0 | +0 |
+| 21 Dec | 3,466 | 116 | 0 | 3 | 8 | 0 | +0 |
+| 22 Dec | 3,446 | 91 | 0 | 1 | 5 | 1 | -20 |
 | 23 Dec | 3,446 | 69 | 0 | 7 | 22 | 0 | +0 |
 | 24 Dec | 3,495 | 118 | 0 | 0 | 0 | 20 | +49 |
 | 25 Dec | 3,495 | 118 | 0 | 0 | 0 | 0 | +0 |
-| 26 Dec, to 08:02 | 3,495 | 118 | 0 | 0 | 0 | 0 | +0 |
+| 26 Dec, to 08:49 | 3,772 | 393 | 0 | 1 | 2 | 94 | +277 |
 
-<details><summary>Rises of the scope by 10 points or more: 35 (the dots on the grey line)</summary>
+<details><summary>Rises of the scope by 10 points or more: 36 (the dots on the grey line)</summary>
 
 | Time (UTC) | Scope change, points | Tasks added | Points from added tasks | Tasks re-sized | Points from re-sizes | Tasks dropped | Scope after, points |
 |---|---:|---:|---:|---:|---:|---:|---:|
-| 12 Nov 16:48 | +32 | 7 | +29 | 1 | +3 | 0 | 2,519 |
-| 13 Nov 01:49 | +14 | 0 | +0 | 6 | +14 | 0 | 2,545 |
-| 13 Nov 12:01 | +18 | 6 | +18 | 0 | +0 | 0 | 2,573 |
-| 13 Nov 12:31 | +28 | 14 | +27 | 1 | +1 | 0 | 2,601 |
-| 13 Nov 18:11 | +11 | 4 | +11 | 0 | +0 | 0 | 2,628 |
-| 13 Nov 20:14 | +19 | 6 | +18 | 1 | +1 | 0 | 2,650 |
-| 14 Nov 11:24 | +13 | 3 | +12 | 1 | +1 | 0 | 2,679 |
-| 14 Nov 11:56 | +13 | 7 | +13 | 0 | +0 | 0 | 2,692 |
-| 14 Nov 13:56 | +46 | 14 | +41 | 3 | +5 | 0 | 2,740 |
-| 14 Nov 17:49 | +10 | 4 | +10 | 0 | +0 | 0 | 2,766 |
-| 14 Nov 20:54 | +18 | 6 | +18 | 0 | +0 | 0 | 2,788 |
-| 15 Nov 01:54 | +11 | 6 | +11 | 0 | +0 | 0 | 2,806 |
-| 15 Nov 08:08 | +17 | 11 | +19 | 0 | +0 | 1 | 2,823 |
-| 18 Nov 06:50 | +14 | 7 | +14 | 0 | +0 | 0 | 2,847 |
-| 18 Nov 21:34 | +10 | 2 | +10 | 0 | +0 | 0 | 2,877 |
-| 19 Nov 13:08 | +24 | 9 | +24 | 0 | +0 | 0 | 2,912 |
-| 20 Nov 02:52 | +22 | 5 | +19 | 1 | +3 | 0 | 2,921 |
-| 20 Nov 14:22 | +10 | 2 | +10 | 0 | +0 | 0 | 2,960 |
-| 20 Nov 17:56 | +12 | 3 | +12 | 0 | +0 | 0 | 2,972 |
-| 20 Nov 18:27 | +16 | 5 | +16 | 0 | +0 | 0 | 2,988 |
-| 21 Nov 03:47 | +11 | 4 | +11 | 0 | +0 | 0 | 3,005 |
-| 21 Nov 07:09 | +10 | 2 | +10 | 0 | +0 | 0 | 3,015 |
-| 24 Nov 05:31 | +11 | 3 | +11 | 0 | +0 | 0 | 3,031 |
-| 25 Nov 10:26 | +11 | 5 | +11 | 0 | +0 | 0 | 3,052 |
-| 26 Nov 11:14 | +12 | 5 | +16 | 0 | +0 | 3 | 3,075 |
-| 26 Nov 12:42 | +11 | 6 | +11 | 0 | +0 | 0 | 3,086 |
-| 26 Nov 22:57 | +10 | 6 | +10 | 0 | +0 | 0 | 3,096 |
-| 27 Nov 03:23 | +14 | 4 | +14 | 0 | +0 | 0 | 3,110 |
-| 27 Nov 07:30 | +11 | 4 | +11 | 0 | +0 | 0 | 3,139 |
-| 27 Nov 16:47 | +11 | 4 | +11 | 0 | +0 | 0 | 3,181 |
-| 27 Nov 21:43 | +12 | 7 | +12 | 0 | +0 | 0 | 3,205 |
-| 29 Nov 05:28 | +15 | 3 | +15 | 0 | +0 | 0 | 3,239 |
-| 2 Dec 01:29 | +15 | 3 | +15 | 0 | +0 | 0 | 3,290 |
-| 3 Dec 08:29 | +29 | 4 | +17 | 4 | +12 | 0 | 3,329 |
+| 12 Nov 16:48 | +32 | 7 | +29 | 1 | +3 | 0 | 2,512 |
+| 13 Nov 01:49 | +14 | 0 | +0 | 6 | +14 | 0 | 2,538 |
+| 13 Nov 12:01 | +18 | 6 | +18 | 0 | +0 | 0 | 2,566 |
+| 13 Nov 12:31 | +28 | 14 | +27 | 1 | +1 | 0 | 2,594 |
+| 13 Nov 18:11 | +11 | 4 | +11 | 0 | +0 | 0 | 2,621 |
+| 13 Nov 20:14 | +19 | 6 | +18 | 1 | +1 | 0 | 2,643 |
+| 14 Nov 11:24 | +13 | 3 | +12 | 1 | +1 | 0 | 2,672 |
+| 14 Nov 11:56 | +13 | 7 | +13 | 0 | +0 | 0 | 2,685 |
+| 14 Nov 13:56 | +46 | 14 | +41 | 3 | +5 | 0 | 2,733 |
+| 14 Nov 17:49 | +10 | 4 | +10 | 0 | +0 | 0 | 2,759 |
+| 14 Nov 20:54 | +18 | 6 | +18 | 0 | +0 | 0 | 2,781 |
+| 15 Nov 01:54 | +11 | 6 | +11 | 0 | +0 | 0 | 2,799 |
+| 15 Nov 08:08 | +17 | 11 | +19 | 0 | +0 | 1 | 2,816 |
+| 18 Nov 06:50 | +14 | 7 | +14 | 0 | +0 | 0 | 2,840 |
+| 18 Nov 21:34 | +10 | 2 | +10 | 0 | +0 | 0 | 2,870 |
+| 19 Nov 13:08 | +24 | 9 | +24 | 0 | +0 | 0 | 2,905 |
+| 20 Nov 02:52 | +22 | 5 | +19 | 1 | +3 | 0 | 2,914 |
+| 20 Nov 14:22 | +10 | 2 | +10 | 0 | +0 | 0 | 2,953 |
+| 20 Nov 17:56 | +12 | 3 | +12 | 0 | +0 | 0 | 2,965 |
+| 20 Nov 18:27 | +16 | 5 | +16 | 0 | +0 | 0 | 2,981 |
+| 21 Nov 03:47 | +11 | 4 | +11 | 0 | +0 | 0 | 2,998 |
+| 21 Nov 07:09 | +10 | 2 | +10 | 0 | +0 | 0 | 3,008 |
+| 24 Nov 05:31 | +11 | 3 | +11 | 0 | +0 | 0 | 3,024 |
+| 25 Nov 10:26 | +11 | 5 | +11 | 0 | +0 | 0 | 3,045 |
+| 26 Nov 11:14 | +12 | 5 | +16 | 0 | +0 | 3 | 3,068 |
+| 26 Nov 12:42 | +11 | 6 | +11 | 0 | +0 | 0 | 3,079 |
+| 26 Nov 22:57 | +10 | 6 | +10 | 0 | +0 | 0 | 3,089 |
+| 27 Nov 03:23 | +14 | 4 | +14 | 0 | +0 | 0 | 3,103 |
+| 27 Nov 07:30 | +11 | 4 | +11 | 0 | +0 | 0 | 3,132 |
+| 27 Nov 16:47 | +11 | 4 | +11 | 0 | +0 | 0 | 3,174 |
+| 27 Nov 21:43 | +12 | 7 | +12 | 0 | +0 | 0 | 3,198 |
+| 29 Nov 05:28 | +15 | 3 | +15 | 0 | +0 | 0 | 3,232 |
+| 2 Dec 01:29 | +15 | 3 | +15 | 0 | +0 | 0 | 3,283 |
+| 3 Dec 08:29 | +29 | 4 | +17 | 4 | +12 | 0 | 3,322 |
 | 24 Dec 08:34 | +49 | 20 | +49 | 0 | +0 | 0 | 3,495 |
+| 26 Dec 08:27 | +277 | 94 | +277 | 0 | +0 | 0 | 3,772 |
 
 </details>
 
@@ -1273,21 +1273,21 @@ Tokens are counted from the transcripts on the build host, every model call once
 | 23 Dec | 24 | 7 | 22 | 0.003 | 13 | 0.4 | 0.1 |
 | 24 Dec | 24 | 0 | 0 | 0.000 | 0 | none merged | none merged |
 | 25 Dec | 24 | 0 | 0 | 0.000 | 0 | none merged | none merged |
-| 26 Dec, so far | 8 | 0 | 0 | 0.000 | 0 | none merged | none merged |
-| Average of the last 72 hours | 72 | 5 | 5 a day |  |  |  |  |
+| 26 Dec, so far | 9 | 1 | 2 | 0.000 | 0 | 0.0 | 0.0 |
+| Average of the last 72 hours | 72 | 2 | 1 a day |  |  |  |  |
 | Needed from now to the plan's end | 0 |  | not measured |  |  |  |  |
 
-How it is measured. Scope is the published plan on main as it stood at each of its 1356 commits so far, the last at 24 Dec 08:34 UTC. It is exact at every commit; a change between two commits shows at the next one, so other figures on this page that read the plan in between can differ by a task or two. Merged means the task's done marker is on the main branch. The time is that of the merge that added it. A merged task keeps the points it merged with. Remaining is scope minus merged at every moment, so remaining can only rise when the scope grows. The ideal line runs from the scope at the start (12 Nov 14:02 UTC) to zero at the plan's end (19 Nov 05:02 UTC). That end comes from the schedule model of the first plan, as before. Days are UTC days. The first and the last day are part days. Tokens are summed per whole UTC day, so the first day's tokens include its hours before the plan's start.
+How it is measured. Scope is the published plan on main as it stood at each of its 1357 commits so far, the last at 26 Dec 08:27 UTC. It is exact at every commit; a change between two commits shows at the next one, so other figures on this page that read the plan in between can differ by a task or two. Merged means the task's done marker is on the main branch. The time is that of the merge that added it, or of the merge commit the marker itself names. A merged task keeps the points it merged with. Remaining is scope minus merged at every moment, so remaining can only rise when the scope grows. The ideal line runs from the scope at the start (12 Nov 14:02 UTC) to zero at the plan's end (19 Nov 05:02 UTC). That end comes from the schedule model of the first plan, as before. Days are UTC days. The first and the last day are part days. Tokens are summed per whole UTC day, so the first day's tokens include its hours before the plan's start.
 
 ### On the environment: deployed and validated
 
-Read from git and the gate records on main at 08:02 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261225T100929Z-af5559e` since 25 Dec 15:57 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 08:01 UTC on 26 December.
+Read from git and the gate records on main at 08:49 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261225T100929Z-af5559e` since 25 Dec 15:57 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 08:48 UTC on 26 December.
 
 | | Tasks |
 |---|---|
-| Merged tasks | 1055 |
-| **Deployed**: in the commit the environment runs, not yet tested | **1055** |
-| — of the merged, proven on a running environment (a test or a browser) | 579 |
+| Merged tasks | 1054 |
+| **Deployed**: in the commit the environment runs, not yet tested | **1054** |
+| — of the merged, proven on a running environment (a test or a browser) | 578 |
 | — of the merged, proven only by a fresh installation | 251 |
 | **Validated**: passed the acceptance gate twice | **5** |
 | Merged after the commit the environment runs, **not deployed** | **0** |
@@ -1307,18 +1307,18 @@ Since the wipe of 14 Nov 21:34 UTC the environment is installed from release can
 
 ### Is it real? Delivery and quality, measured
 
-A merged task has passed its checks in CI. It counts as **validated** only when the acceptance gate has passed twice on the installation that runs it. Today **5 of the 1055** merged tasks are validated. hw307 runs candidate `rc/20261225T100929Z-af5559e` of main since 25 Dec 15:57 UTC, which holds 1055 of the 1055 merged tasks: they are deployed; 5 of them are validated by the gate tool's verdict, as no pair of gate runs was made on what runs there. The figures below are taken from GitHub and from main by script.
+A merged task has passed its checks in CI. It counts as **validated** only when the acceptance gate has passed twice on the installation that runs it. Today **5 of the 1054** merged tasks are validated. hw307 runs candidate `rc/20261225T100929Z-af5559e` of main since 25 Dec 15:57 UTC, which holds 1054 of the 1054 merged tasks: they are deployed; 5 of them are validated by the gate tool's verdict, as no pair of gate runs was made on what runs there. The figures below are taken from GitHub and from main by script.
 
 ![From plan to proof: how many tasks reached each stage](dashboard/funnel.svg)
 
 | Stage | Tasks | Agent-hours |
 |---|---|---|
-| In the plan | 1093 | 825 |
-| Ticket written | 1067 | 806 |
-| Merged to main | 1055 | 798 |
+| In the plan | 1091 | 824 |
+| Ticket written | 1066 | 805 |
+| Merged to main | 1054 | 797 |
 | — of these: final at merge (a document, a guard, a check) | 156 | 105 |
-| — of these: need proof on an environment | 899 | 694 |
-| Deployed: running on hw307, in the commit it runs | 1055 | 798 |
+| — of these: need proof on an environment | 898 | 693 |
+| Deployed: running on hw307, in the commit it runs | 1054 | 797 |
 | Validated: passed the acceptance gate twice | 5 | 4 |
 
 **What kind of work is merged.** If the merged work were mostly records and checks while the plan is mostly product, the bars would differ.
@@ -1327,7 +1327,7 @@ A merged task has passed its checks in CI. It counts as **validated** only when 
 
 | Kind of work | Merged: share of effort | Merged: tasks | Whole plan: share of effort | Whole plan: tasks |
 |---|---|---|---|---|
-| Product changes | 65% | 661 | 64% | 678 |
+| Product changes | 65% | 660 | 64% | 676 |
 | Dead code removed | 9% | 105 | 9% | 109 |
 | Guards and tests | 16% | 177 | 17% | 189 |
 | Records and decisions | 9% | 112 | 9% | 117 |
@@ -1337,8 +1337,8 @@ A merged task has passed its checks in CI. It counts as **validated** only when 
 | The plan's own checks (242) by state | 24 not-built, 119 expected-fail, 99 required | A check is the plan's definition of done for a capability. "required" means it must pass on a fresh install; none has been run on one yet. |
 | Acceptance commands of merged tasks, run again on main (2026-11-13 19:00 UTC, commit b44ef5300) | **842 of 891** still pass. 49 do not: 45 replaced on purpose by a later task, 4 broken by a later merge, 0 not yet explained. 30 more compare a change with its base and can only run on the pull request. | A command that passed on its pull request and fails on today's main was either replaced by plan or broken by a later merge. Each failure is explained by name. |
 | Workflow runs on main that ended red, per day | 12 Nov: 3 red of 982 (0.3%); 13 Nov: 8 red of 2508 (0.3%); 14 Nov: 64 red of 2564 (2.5%); 15 Nov: 8 red of 1210 (0.7%); 16 Nov: 0 red of 0 (0.0%); 17 Nov: 8 red of 1124 (0.7%); 18 Nov: 19 red of 1774 (1.1%); 19 Nov: 38 red of 1825 (2.1%); 20 Nov: 11 red of 1750 (0.6%); 21 Nov: 6 red of 1032 (0.6%); 22 Nov: 1 red of 552 (0.2%); 23 Nov: 7 red of 971 (0.7%); 24 Nov: 16 red of 1175 (1.4%); 25 Nov: 17 red of 1049 (1.6%); 26 Nov: 5 red of 1012 (0.5%); 27 Nov: 13 red of 1597 (0.8%); 28 Nov: 20 red of 1086 (1.8%); 29 Nov: 16 red of 1371 (1.2%); 30 Nov: 89 red of 1571 (5.7%); 1 Dec: 37 red of 844 (4.4%); 2 Dec: 7 red of 493 (1.4%); 3 Dec: 0 red of 0 (0.0%); 4 Dec: 0 red of 0 (0.0%); 5 Dec: 0 red of 0 (0.0%); 6 Dec: 0 red of 0 (0.0%); 7 Dec: 0 red of 0 (0.0%); 8 Dec: 0 red of 0 (0.0%); 9 Dec: 0 red of 0 (0.0%); 10 Dec: 0 red of 0 (0.0%); 11 Dec: 0 red of 0 (0.0%); 12 Dec: 0 red of 0 (0.0%); 13 Dec: 0 red of 0 (0.0%); 14 Dec: 0 red of 0 (0.0%); 15 Dec: 0 red of 0 (0.0%); 16 Dec: 0 red of 0 (0.0%); 17 Dec: 0 red of 0 (0.0%); 18 Dec: 0 red of 0 (0.0%); 19 Dec: 0 red of 0 (0.0%); 20 Dec: 0 red of 0 (0.0%); 21 Dec: 0 red of 0 (0.0%); 22 Dec: 0 red of 0 (0.0%); 23 Dec: 0 red of 0 (0.0%); 24 Dec: 0 red of 0 (0.0%); 25 Dec: 0 red of 0 (0.0%); 26 Dec: 0 red of 0 (0.0%) | Whether main is a base one can build on. A red run on main is a defect that reached main or a check that is not reliable. |
-| Times an executor stopped and reported a ticket or main as wrong | 81 reports on 70 tasks, against 1055 merged | A stop is the system refusing to guess. Many stops for one cause point at a defect of main or of the tickets. |
-| Lines changed on main since the plan started | Product code and configuration: +577,648 −246,406; Tests: +695,472 −88,519; Checks and tooling: +95,000 −24,644; Plan, tickets and documents: +1,854,127 −40,050; Other: +55,958 −2,603 | How much of the change is the product itself. Tickets and the plan are large by nature. Generated files count too (one generated client is about 70,000 lines), and so do the release bot's version lines. |
+| Times an executor stopped and reported a ticket or main as wrong | 82 reports on 71 tasks, against 1054 merged | A stop is the system refusing to guess. Many stops for one cause point at a defect of main or of the tickets. |
+| Lines changed on main since the plan started | Product code and configuration: +578,046 −246,457; Tests: +696,008 −88,524; Checks and tooling: +95,002 −24,644; Plan, tickets and documents: +1,858,474 −41,652; Other: +55,958 −2,603 | How much of the change is the product itself. Tickets and the plan are large by nature. Generated files count too (one generated client is about 70,000 lines), and so do the release bot's version lines. |
 | Fresh install from main: did it start, how long, how many releases ready | **12 fires from candidates of main**: fire 1 at 14 Nov 22:19 UTC, fire 1 failed at 22:22; fire 2 at 15 Nov 04:53 UTC, fire 2 stuck at 05:42; fire 3 at 15 Nov 15:58 UTC; fire 4 at 19 Nov 17:36 UTC, fire 4 chain stuck at 20:28; test install 1 (hw308) at 20 Nov 09:20 UTC, hw308 cutover stopped at step 3 at 11:30; test install 2 (hw309) at 20 Nov 14:21 UTC; test install 3 (hw310) at 20 Nov 19:51 UTC, hw310 chain stopped at step 8 at 22:31; test install 4 (hw311) at 21 Nov 00:40 UTC; test install 5 (hw312) at 21 Nov 09:38 UTC, hw312 cutover stuck at step 3 at 12:06; hw307 fresh install (candidate 22) at 21 Nov 15:38 UTC; hw307 fresh install (candidate 34) at 28 Nov 21:22 UTC; fresh install, two clouds at 25 Dec 15:57 UTC, install failed: time limit at 18:41. None finished by itself; the events are at the top of this page. | The only proof that the merged first-boot changes work together. |
 | Acceptance suite and walk on that install | **not run twice on the running installation yet** | That a person can do the thing: the five pillars. |
 
@@ -1346,6 +1346,7 @@ A merged task has passed its checks in CI. It counts as **validated** only when 
 
 | Merged (UTC) | Task | What it did | Pull request |
 |---|---|---|---|
+| 26 Dec 08:41 | [SEC-263](plan/tickets/SEC-263.md) | refactor(external-secrets): External Secrets to 2.8.0, the newest 2.x minor tested on Kubernetes 1.35 | [#10932](https://github.com/openova-io/openova/pull/10932) |
 | 23 Dec 08:50 | [CMP-154](plan/tickets/CMP-154.md) | feat(compliance): count the secrets signals of each region on the Clusters view | [#11294](https://github.com/openova-io/openova/pull/11294) |
 | 23 Dec 08:38 | [NET-329](plan/tickets/NET-329.md) | test(acceptance): judge a workload region of a managed cluster class | [#11305](https://github.com/openova-io/openova/pull/11305) |
 | 23 Dec 08:37 | [SVC-350](plan/tickets/SVC-350.md) | feat(catalog): mark the 32 proven Blueprints as supported | [#11291](https://github.com/openova-io/openova/pull/11291) |
@@ -1370,11 +1371,10 @@ A merged task has passed its checks in CI. It counts as **validated** only when 
 | 19 Dec 21:49 | [CLD-182](plan/tickets/CLD-182.md) | test(acceptance): a gate check judges the single-region life cycle of a Hetzner Sovereign | [#11100](https://github.com/openova-io/openova/pull/11100) |
 | 19 Dec 21:42 | [AIP-291](plan/tickets/AIP-291.md) | feat(vllm): bp-vllm serves one model with tool calls, API key file and model cache on a GPU pool | [#11073](https://github.com/openova-io/openova/pull/11073) |
 | 19 Dec 19:58 | [MIG-151](plan/tickets/MIG-151.md) | feat(catalyst-api): migration objects and actions are validated Git commits, and the source credential goes to OpenBao | [#11086](https://github.com/openova-io/openova/pull/11086) |
-| 19 Dec 14:58 | [MIG-126](plan/tickets/MIG-126.md) | feat(vm-migration): a landed Migration is rolled back, accepted, canceled before its cutover or rehearsed without touching the source | [#11011](https://github.com/openova-io/openova/pull/11011) |
 
 ### Merged changes a user can see
 
-Of the 1055 merged tasks, 156 are documents, decisions and checks that change no running product. The tasks below change a screen. The last column says whether the change has been seen working on hw307. The record of the walk, with screenshots, is [screenshots/north-star](screenshots/north-star/README.md).
+Of the 1056 merged tasks, 156 are documents, decisions and checks that change no running product. The tasks below change a screen. The last column says whether the change has been seen working on hw307. The record of the walk, with screenshots, is [screenshots/north-star](screenshots/north-star/README.md).
 
 | Task | What changes on the screen | Pull request | On hw307 |
 |---|---|---|---|
@@ -1752,7 +1752,7 @@ Of the 1055 merged tasks, 156 are documents, decisions and checks that change no
 | [PRD-306](plan/tickets/PRD-306.md) | Transcription in the model plane: slot 85, kit key, alias | [#9883](https://github.com/openova-io/openova/pull/9883) |
 | [PRD-511](plan/tickets/PRD-511.md) | Keycloak chart option and its kit key | [#10000](https://github.com/openova-io/openova/pull/10000) |
 
-A further 531 merged tasks change a running service without a screen of their own; they are proven by a test on the environment.
+A further 530 merged tasks change a running service without a screen of their own; they are proven by a test on the environment.
 
 
 
@@ -1778,25 +1778,25 @@ Against the target of this plan, that work stands at **24% built** across the 14
 | | |
 |---|---|
 | Built before the baseline | **24%** of the target, by the code audit |
-| Tasks of the plan delivered since | **1055 of 1093** |
+| Tasks of the plan delivered since | **1054 of 1091** |
 | Epics in the backlog | 101, plus single fixes in 14 areas |
-| Still to spend | about 27 agent-hours and 27 million tokens |
-| Last feature done, six agents in parallel | about 18 Nov (73 running hours at 16 a day) |
+| Still to spend | about 26 agent-hours and 26 million tokens |
+| Last feature done, six agents in parallel | about 17 Nov (72 running hours at 16 a day) |
 | Releases | 7 updates of the environment and 3 fresh installs |
 
 ## Where we started and where we are, to scale
 
 The length of a bar is the size of that area, so a long bar is a big area and a short bar a small one. Dark blue is what was already built on 12 November. Green is what has been merged since. Grey is still to do. Sizes are in agent-hours: the green and grey parts are the plan's own estimate; the dark part is scaled from the audit percentage, so it is an estimate of size, not a record of hours spent.
 
-All 14 areas together: 24% was built before the baseline, and the target is now 97.5% built. 799 agent-hours of the plan are merged and 27 are still to do.
+All 14 areas together: 24% was built before the baseline, and the target is now 97.6% built. 798 agent-hours of the plan are merged and 26 are still to do.
 
 ![Progress per product area, to scale](dashboard/progress.svg)
 
 | Product area | Built before | Tasks merged | Agent-hours merged | Agent-hours to do | Share of all remaining work |
 |---|---:|---:|---:|---:|---:|
 | Network and zones | 42% | 97 of 99 | 72 | 2 | 6% |
-| Independent Sovereign | 25% | 116 of 120 | 88 | 3 | 10% |
-| Delivery engine | 23% | 124 of 126 | 88 | 1 | 5% |
+| Independent Sovereign | 25% | 116 of 120 | 88 | 3 | 11% |
+| Delivery engine | 23% | 123 of 124 | 87 | 1 | 3% |
 | Multi-cloud | 29% | 90 of 92 | 68 | 2 | 7% |
 | Console and change through Git | 25% | 87 of 92 | 68 | 3 | 12% |
 | Security and secrets | 10% | 111 of 112 | 83 | 1 | 3% |
@@ -1807,7 +1807,7 @@ All 14 areas together: 24% was built before the baseline, and the target is now 
 | Machines and virtual machines | 17% | 59 of 64 | 44 | 4 | 14% |
 | AI hub and open banking | 5% | 59 of 65 | 48 | 4 | 16% |
 | Privileged access | 17% | 41 of 41 | 33 | 0 | 0% |
-| Migration | 0% | 25 of 34 | 19 | 6 | 23% |
+| Migration | 0% | 25 of 34 | 19 | 6 | 24% |
 
 ## Every epic, to scale
 
@@ -1838,7 +1838,7 @@ The number for now is the start score plus the share of the remaining distance t
 | **Privileged access** (17 → 100) | Access control, approval and recording are not in place yet. | Controlled sessions with approval, recording and review. | 7 | 41 | 0 | 0 | 13 Nov |
 | **Migration** (0 → 75) | Nothing exists. | A migration engine with landing on the National Cloud and network extension. | 4 | 34 | 6 | 6 | 14 Nov |
 | **AI hub and open banking** (5 → 92) | Scaffolds only. | AI hub with knowledge search and chat. Open banking sandbox, payments, portal. | 7 | 65 | 4 | 4 | 15 Nov |
-| **Delivery engine** (23 → 99) | The acceptance suite exists. Very little is proven on the live environment. | Every feature proven by automatic checks on a real environment, twice, before it counts. | 13 | 126 | 1 | 1 | 18 Nov |
+| **Delivery engine** (23 → 99) | The acceptance suite exists. Very little is proven on the live environment. | Every feature proven by automatic checks on a real environment, twice, before it counts. | 13 | 124 | 1 | 1 | 13 Nov |
 
 ## When each product area is worked on
 
@@ -2040,7 +2040,7 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 
 </details>
 
-<details><summary><b>Delivery engine</b>: 13 epics, 126 tasks, 1 agent-hours, done by 18 Nov</summary>
+<details><summary><b>Delivery engine</b>: 13 epics, 124 tasks, 1 agent-hours, done by 13 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
@@ -2057,7 +2057,7 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Backup and restore drills | 5 | 5 | 0.0 | 0 | 13 Nov | 13 Nov |
 | One vulnerability scanner, not two | 3 | 3 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Observability pipeline | 6 | 6 | 0.0 | 0 | 13 Nov | 13 Nov |
-| Foundation: single fixes and lab tests | 38 | 36 | 1.3 | 1.3 | 13 Nov | 18 Nov |
+| Foundation: single fixes and lab tests | 36 | 35 | 0.7 | 0.7 | 13 Nov | 13 Nov |
 
 </details>
 
@@ -2065,7 +2065,7 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 
 A product change ships in an **update** of the running environment (R). A change to first-boot files ships in a **fresh install** (F), which creates the next environment. The batch of a ticket follows from what it depends on. Environment names and dates are indicative: they move when an environment is replaced earlier or a provisioning fails.
 
-How tickets are proven: 116 in a browser as an end user (Playwright with a screenshot), 551 by a test on the environment, 262 by a fresh install, 164 in CI only.
+How tickets are proven: 116 in a browser as an end user (Playwright with a screenshot), 550 by a test on the environment, 262 by a fresh install, 163 in CI only.
 
 <details><summary><b>R-001</b> Update of hw307 · 10 tickets · about 13 Nov</summary>
 
@@ -2167,7 +2167,7 @@ How tickets are proven: 116 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>Merged one by one, no deployment</b> · 8 tickets</summary>
+<details><summary><b>Merged one by one, no deployment</b> · 7 tickets</summary>
 
 | Ticket | What it does | About |
 |---|---|---|
@@ -2178,12 +2178,11 @@ How tickets are proven: 116 in a browser as an end user (Playwright with a scree
 | INF-540 | Lock stage machine-ops to deny | 13 Nov |
 | SOV-265 | Lock stage flux to deny | 13 Nov |
 | CTL-264 | Lock stage flux to deny | 13 Nov |
-| FND-910 | Dependency updates (standing package) | 18 Nov |
 
 </details>
 
 ## Delivered since the baseline
 
-`ACC-010`, `ACC-020`, `ACC-030`, `ACC-040`, `ACC-050`, `ACC-060`, `ACC-101`, `ACC-102`, `ACC-103`, `ACC-104`, `ACC-105`, `ACC-106`, `ACC-107`, `ACC-108`, `ACC-109`, `ACC-111`, `ACC-112`, `ACC-113`, `ACC-114`, `ACC-121`, `ACC-122`, `ACC-123`, `ACC-131`, `ACC-132`, `ACC-133`, `ACC-140`, `ACC-201`, `ACC-202`, `ACC-203`, `ACC-204`, `ACC-205`, `ACC-211`, `ACC-212`, `ACC-213`, `ACC-221`, `ACC-222`, `ACC-230`, `ACC-240`, `ACC-245`, `ACC-250`, `ACC-260`, `AIP-010`, `AIP-020`, `AIP-030`, `AIP-031`, `AIP-040`, `AIP-041`, `AIP-042`, `AIP-050`, `AIP-060`, `AIP-070`, `AIP-101`, `AIP-102`, `AIP-103`, `AIP-104`, `AIP-105`, `AIP-106`, `AIP-107`, `AIP-108`, `AIP-109`, `AIP-111`, `AIP-112`, `AIP-113`, `AIP-114`, `AIP-115`, `AIP-116`, `AIP-120`, `AIP-130`, `AIP-131`, `AIP-135`, `AIP-140`, `AIP-141`, `AIP-145`, `AIP-150`, `AIP-151`, `AIP-152`, `AIP-153`, `AIP-154`, `AIP-155`, `AIP-156`, `AIP-157`, `AIP-158`, `AIP-159`, `AIP-160`, `AIP-170`, `AIP-171`, `AIP-181`, `AIP-182`, `AIP-183`, `AIP-184`, `AIP-185`, `AIP-190`, `AIP-201`, `AIP-202`, `AIP-203`, `AIP-204`, `AIP-221`, `AIP-222`, `AIP-223`, `AIP-224`, `AIP-225`, `AIP-226`, `AIP-227`, `AIP-228`, `AIP-229`, `AIP-241`, `AIP-242`, `AIP-243`, `AIP-244`, `AIP-245`, `AIP-250`, `AIP-270`, `AIP-275`, `AIP-280`, `AIP-285`, `AIP-291`, `AIP-320`, `AIP-321`, `BSS-010`, `BSS-020`, `BSS-030`, `BSS-035`, `BSS-040`, `BSS-050`, `BSS-060`, `BSS-070`, `BSS-071`, `BSS-090`, `BSS-101`, `BSS-102`, `BSS-103`, `BSS-104`, `BSS-105`, `BSS-106`, `BSS-107`, `BSS-108`, `BSS-109`, `BSS-111`, `BSS-112`, `BSS-113`, `BSS-121`, `BSS-122`, `BSS-123`, `BSS-124`, `BSS-125`, `BSS-131`, `BSS-132`, `BSS-133`, `BSS-141`, `BSS-142`, `BSS-150`, `BSS-160`, `BSS-170`, `BSS-201`, `BSS-202`, `BSS-203`, `BSS-301`, `BSS-302`, `BSS-303`, `BSS-S1`, `BSS-S2`, `CLD-010`, `CLD-021`, `CLD-022`, `CLD-023`, `CLD-030`, `CLD-040`, `CLD-050`, `CLD-055`, `CLD-061`, `CLD-062`, `CLD-063`, `CLD-064`, `CLD-065`, `CLD-066`, `CLD-067`, `CLD-068`, `CLD-070`, `CLD-071`, `CLD-075`, `CLD-076`, `CLD-080`, `CLD-086`, `CLD-087`, `CLD-088`, `CLD-089`, `CLD-090`, `CLD-091`, `CLD-092`, `CLD-093`, `CLD-094`, `CLD-101`, `CLD-102`, `CLD-103`, `CLD-104`, `CLD-105`, `CLD-106`, `CLD-107`, `CLD-108`, `CLD-109`, `CLD-111`, `CLD-112`, `CLD-113`, `CLD-114`, `CLD-115`, `CLD-116`, `CLD-121`, `CLD-122`, `CLD-123`, `CLD-124`, `CLD-125`, `CLD-131`, `CLD-132`, `CLD-133`, `CLD-134`, `CLD-141`, `CLD-142`, `CLD-143`, `CLD-144`, `CLD-145`, `CLD-146`, `CLD-147`, `CLD-151`, `CLD-152`, `CLD-161`, `CLD-162`, `CLD-163`, `CLD-164`, `CLD-165`, `CLD-166`, `CLD-167`, `CLD-168`, `CLD-171`, `CLD-172`, `CLD-173`, `CLD-174`, `CLD-175`, `CLD-176`, `CLD-177`, `CLD-181`, `CLD-182`, `CLD-183`, `CLD-185`, `CLD-201`, `CLD-202`, `CLD-203`, `CLD-204`, `CLD-211`, `CLD-212`, `CLD-221`, `CLD-222`, `CMP-005`, `CMP-010`, `CMP-012`, `CMP-014`, `CMP-016`, `CMP-020`, `CMP-021`, `CMP-022`, `CMP-023`, `CMP-024`, `CMP-030`, `CMP-032`, `CMP-036`, `CMP-041`, `CMP-042`, `CMP-043`, `CMP-045`, `CMP-052`, `CMP-053`, `CMP-058`, `CMP-061`, `CMP-062`, `CMP-063`, `CMP-064`, `CMP-065`, `CMP-066`, `CMP-067`, `CMP-068`, `CMP-069`, `CMP-071`, `CMP-072`, `CMP-073`, `CMP-074`, `CMP-075`, `CMP-076`, `CMP-077`, `CMP-078`, `CMP-079`, `CMP-081`, `CMP-082`, `CMP-083`, `CMP-084`, `CMP-085`, `CMP-086`, `CMP-087`, `CMP-088`, `CMP-089`, `CMP-091`, `CMP-092`, `CMP-093`, `CMP-094`, `CMP-095`, `CMP-098`, `CMP-101`, `CMP-111`, `CMP-113`, `CMP-114`, `CMP-121`, `CMP-123`, `CMP-125`, `CMP-131`, `CMP-141`, `CMP-150`, `CMP-152`, `CMP-154`, `CMP-155`, `CMP-156`, `CMP-170`, `CMP-S1`, `CMP-S2`, `CMP-S3`, `CMP-S4`, `CMP-S5`, `CMP-S6`, `CTL-010`, `CTL-020`, `CTL-025`, `CTL-030`, `CTL-032`, `CTL-035`, `CTL-038`, `CTL-039`, `CTL-040`, `CTL-041`, `CTL-044`, `CTL-045`, `CTL-050`, `CTL-055`, `CTL-060`, `CTL-061`, `CTL-110`, `CTL-112`, `CTL-120`, `CTL-122`, `CTL-126`, `CTL-130`, `CTL-132`, `CTL-150`, `CTL-151`, `CTL-160`, `CTL-162`, `CTL-170`, `CTL-172`, `CTL-174`, `CTL-176`, `CTL-180`, `CTL-182`, `CTL-190`, `CTL-195`, `CTL-201`, `CTL-202`, `CTL-203`, `CTL-204`, `CTL-205`, `CTL-207`, `CTL-208`, `CTL-210`, `CTL-220`, `CTL-222`, `CTL-223`, `CTL-224`, `CTL-230`, `CTL-231`, `CTL-232`, `CTL-233`, `CTL-240`, `CTL-242`, `CTL-250`, `CTL-260`, `CTL-300`, `CTL-320`, `CTL-330`, `CTL-331`, `CTL-332`, `CTL-333`, `CTL-340`, `CTL-345`, `CTL-346`, `CTL-347`, `CTL-348`, `CTL-350`, `CTL-355`, `CTL-360`, `CTL-370`, `CTL-372`, `CTL-374`, `CTL-376`, `CTL-410`, `CTL-415`, `CTL-420`, `CTL-610`, `CTL-620`, `CTL-700`, `CTL-710`, `CTL-800`, `CTL-801`, `CTL-802`, `CTL-810`, `CTL-815`, `CTL-816`, `CTL-820`, `FND-001`, `FND-002`, `FND-011`, `FND-012`, `FND-013`, `FND-014`, `FND-015`, `FND-017`, `FND-018`, `FND-019`, `FND-020`, `FND-021`, `FND-022`, `FND-023`, `FND-024`, `FND-025`, `FND-026`, `FND-027`, `FND-028`, `FND-029`, `FND-031`, `FND-032`, `FND-033`, `FND-034`, `FND-035`, `FND-036`, `FND-037`, `FND-038`, `FND-039`, `FND-040`, `FND-041`, `FND-042`, `FND-043`, `FND-044`, `FND-045`, `FND-046`, `FND-051`, `FND-052`, `FND-053`, `FND-054`, `FND-055`, `FND-056`, `FND-057`, `FND-058`, `FND-059`, `FND-061`, `FND-062`, `FND-063`, `FND-064`, `FND-065`, `FND-070`, `FND-071`, `FND-072`, `FND-073`, `FND-074`, `FND-075`, `FND-076`, `FND-077`, `FND-078`, `FND-079`, `FND-080`, `FND-088`, `FND-089`, `FND-091`, `FND-092`, `FND-093`, `FND-094`, `FND-095`, `FND-096`, `FND-097`, `FND-098`, `FND-099`, `FND-101`, `FND-102`, `FND-103`, `FND-104`, `FND-105`, `FND-106`, `FND-107`, `FND-110`, `FND-130`, `FND-131`, `FND-132`, `FND-133`, `FND-134`, `FND-136`, `FND-138`, `FND-141`, `FND-142`, `FND-143`, `FND-144`, `FND-151`, `FND-152`, `FND-153`, `FND-154`, `FND-155`, `FND-156`, `FND-157`, `FND-161`, `FND-162`, `FND-163`, `FND-164`, `FND-165`, `FND-166`, `FND-171`, `FND-173`, `FND-181`, `FND-182`, `FND-183`, `FND-184`, `FND-185`, `FND-191`, `FND-192`, `FND-193`, `FND-201`, `FND-202`, `FND-203`, `FND-204`, `FND-205`, `FND-206`, `FND-207`, `FND-208`, `FND-209`, `FND-900`, `INF-010`, `INF-020`, `INF-030`, `INF-040`, `INF-050`, `INF-051`, `INF-052`, `INF-053`, `INF-054`, `INF-055`, `INF-056`, `INF-057`, `INF-060`, `INF-070`, `INF-110`, `INF-112`, `INF-120`, `INF-130`, `INF-132`, `INF-133`, `INF-135`, `INF-140`, `INF-145`, `INF-160`, `INF-170`, `INF-175`, `INF-210`, `INF-220`, `INF-230`, `INF-240`, `INF-250`, `INF-260`, `INF-310`, `INF-320`, `INF-330`, `INF-340`, `INF-350`, `INF-410`, `INF-420`, `INF-430`, `INF-440`, `INF-450`, `INF-455`, `INF-460`, `INF-465`, `INF-470`, `INF-480`, `INF-490`, `INF-495`, `INF-510`, `INF-512`, `INF-513`, `INF-515`, `INF-520`, `INF-530`, `INF-710`, `INF-910`, `INF-920`, `INF-930`, `MIG-010`, `MIG-030`, `MIG-050`, `MIG-060`, `MIG-101`, `MIG-102`, `MIG-111`, `MIG-112`, `MIG-113`, `MIG-120`, `MIG-121`, `MIG-122`, `MIG-123`, `MIG-124`, `MIG-125`, `MIG-126`, `MIG-127`, `MIG-128`, `MIG-129`, `MIG-151`, `MIG-152`, `MIG-153`, `MIG-156`, `MIG-170`, `MIG-180`, `NET-010`, `NET-011`, `NET-012`, `NET-013`, `NET-020`, `NET-030`, `NET-031`, `NET-032`, `NET-033`, `NET-040`, `NET-041`, `NET-042`, `NET-050`, `NET-052`, `NET-055`, `NET-060`, `NET-070`, `NET-071`, `NET-072`, `NET-080`, `NET-081`, `NET-090`, `NET-095`, `NET-096`, `NET-097`, `NET-098`, `NET-100`, `NET-102`, `NET-103`, `NET-110`, `NET-120`, `NET-121`, `NET-125`, `NET-127`, `NET-131`, `NET-132`, `NET-133`, `NET-134`, `NET-135`, `NET-140`, `NET-150`, `NET-153`, `NET-161`, `NET-162`, `NET-163`, `NET-164`, `NET-165`, `NET-170`, `NET-171`, `NET-172`, `NET-181`, `NET-182`, `NET-183`, `NET-184`, `NET-185`, `NET-186`, `NET-187`, `NET-190`, `NET-191`, `NET-192`, `NET-195`, `NET-196`, `NET-200`, `NET-210`, `NET-212`, `NET-213`, `NET-221`, `NET-222`, `NET-223`, `NET-224`, `NET-226`, `NET-227`, `NET-228`, `NET-251`, `NET-252`, `NET-253`, `NET-254`, `NET-255`, `NET-256`, `NET-257`, `NET-258`, `NET-259`, `NET-270`, `NET-280`, `NET-290`, `NET-300`, `NET-310`, `NET-321`, `NET-322`, `NET-323`, `NET-324`, `NET-325`, `NET-327`, `NET-328`, `NET-329`, `NET-330`, `NET-331`, `PRD-010`, `PRD-020`, `PRD-030`, `PRD-040`, `PRD-050`, `PRD-060`, `PRD-061`, `PRD-070`, `PRD-080`, `PRD-101`, `PRD-102`, `PRD-103`, `PRD-104`, `PRD-105`, `PRD-106`, `PRD-201`, `PRD-202`, `PRD-203`, `PRD-204`, `PRD-205`, `PRD-206`, `PRD-207`, `PRD-208`, `PRD-209`, `PRD-210`, `PRD-211`, `PRD-212`, `PRD-301`, `PRD-302`, `PRD-303`, `PRD-304`, `PRD-305`, `PRD-306`, `PRD-307`, `PRD-308`, `PRD-501`, `PRD-502`, `PRD-503`, `PRD-504`, `PRD-505`, `PRD-506`, `PRD-507`, `PRD-508`, `PRD-509`, `PRD-510`, `PRD-511`, `PRD-512`, `PRD-513`, `PRD-601`, `PRD-602`, `PRD-603`, `PRD-604`, `PRD-605`, `PRD-606`, `PRD-607`, `PRD-701`, `PRD-702`, `PRD-703`, `PRD-800`, `SEC-005`, `SEC-006`, `SEC-010`, `SEC-020`, `SEC-030`, `SEC-040`, `SEC-060`, `SEC-061`, `SEC-071`, `SEC-073`, `SEC-080`, `SEC-090`, `SEC-095`, `SEC-096`, `SEC-100`, `SEC-103`, `SEC-104`, `SEC-105`, `SEC-110`, `SEC-115`, `SEC-120`, `SEC-125`, `SEC-126`, `SEC-127`, `SEC-130`, `SEC-135`, `SEC-140`, `SEC-150`, `SEC-152`, `SEC-153`, `SEC-154`, `SEC-161`, `SEC-162`, `SEC-163`, `SEC-164`, `SEC-170`, `SEC-180`, `SEC-181`, `SEC-190`, `SEC-192`, `SEC-196`, `SEC-197`, `SEC-198`, `SEC-200`, `SEC-201`, `SEC-205`, `SEC-207`, `SEC-211`, `SEC-212`, `SEC-213`, `SEC-214`, `SEC-216`, `SEC-217`, `SEC-218`, `SEC-219`, `SEC-221`, `SEC-222`, `SEC-223`, `SEC-224`, `SEC-225`, `SEC-226`, `SEC-227`, `SEC-228`, `SEC-229`, `SEC-231`, `SEC-232`, `SEC-233`, `SEC-234`, `SEC-235`, `SEC-236`, `SEC-237`, `SEC-238`, `SEC-239`, `SEC-242`, `SEC-244`, `SEC-246`, `SEC-247`, `SEC-248`, `SEC-249`, `SEC-250`, `SEC-251`, `SEC-252`, `SEC-253`, `SEC-254`, `SEC-255`, `SEC-256`, `SEC-257`, `SEC-258`, `SEC-259`, `SEC-261`, `SEC-262`, `SEC-264`, `SEC-265`, `SEC-271`, `SEC-272`, `SEC-273`, `SEC-274`, `SEC-275`, `SEC-280`, `SEC-290`, `SEC-291`, `SEC-292`, `SEC-300`, `SEC-310`, `SEC-330`, `SEC-335`, `SEC-341`, `SEC-342`, `SEC-343`, `SEC-344`, `SEC-345`, `SOV-010`, `SOV-020`, `SOV-030`, `SOV-035`, `SOV-040`, `SOV-050`, `SOV-060`, `SOV-070`, `SOV-080`, `SOV-090`, `SOV-110`, `SOV-120`, `SOV-121`, `SOV-130`, `SOV-131`, `SOV-132`, `SOV-133`, `SOV-134`, `SOV-135`, `SOV-136`, `SOV-137`, `SOV-138`, `SOV-139`, `SOV-140`, `SOV-141`, `SOV-142`, `SOV-143`, `SOV-144`, `SOV-145`, `SOV-146`, `SOV-147`, `SOV-148`, `SOV-149`, `SOV-150`, `SOV-151`, `SOV-152`, `SOV-153`, `SOV-154`, `SOV-155`, `SOV-160`, `SOV-161`, `SOV-162`, `SOV-163`, `SOV-170`, `SOV-171`, `SOV-175`, `SOV-180`, `SOV-181`, `SOV-182`, `SOV-183`, `SOV-190`, `SOV-210`, `SOV-212`, `SOV-220`, `SOV-225`, `SOV-230`, `SOV-231`, `SOV-240`, `SOV-241`, `SOV-242`, `SOV-250`, `SOV-260`, `SOV-270`, `SOV-310`, `SOV-311`, `SOV-320`, `SOV-321`, `SOV-322`, `SOV-323`, `SOV-330`, `SOV-331`, `SOV-335`, `SOV-336`, `SOV-337`, `SOV-338`, `SOV-340`, `SOV-341`, `SOV-342`, `SOV-343`, `SOV-344`, `SOV-405`, `SOV-410`, `SOV-420`, `SOV-430`, `SOV-435`, `SOV-436`, `SOV-437`, `SOV-440`, `SOV-450`, `SOV-510`, `SOV-520`, `SOV-521`, `SOV-522`, `SOV-523`, `SOV-530`, `SOV-540`, `SOV-610`, `SOV-620`, `SOV-710`, `SOV-720`, `SOV-721`, `SOV-722`, `SOV-723`, `SOV-724`, `SOV-730`, `SOV-740`, `SOV-750`, `SOV-760`, `SOV-761`, `SOV-765`, `SOV-810`, `SOV-820`, `SOV-910`, `SOV-920`, `SOV-930`, `SOV-970`, `SVC-010`, `SVC-020`, `SVC-030`, `SVC-040`, `SVC-041`, `SVC-060`, `SVC-070`, `SVC-080`, `SVC-090`, `SVC-100`, `SVC-110`, `SVC-120`, `SVC-125`, `SVC-130`, `SVC-135`, `SVC-136`, `SVC-137`, `SVC-138`, `SVC-139`, `SVC-140`, `SVC-150`, `SVC-159`, `SVC-160`, `SVC-161`, `SVC-162`, `SVC-163`, `SVC-164`, `SVC-166`, `SVC-170`, `SVC-180`, `SVC-185`, `SVC-190`, `SVC-200`, `SVC-205`, `SVC-210`, `SVC-220`, `SVC-230`, `SVC-250`, `SVC-260`, `SVC-261`, `SVC-270`, `SVC-275`, `SVC-280`, `SVC-290`, `SVC-300`, `SVC-315`, `SVC-320`, `SVC-330`, `SVC-340`, `SVC-350`, `SVC-360`, `SVC-365`.
+`ACC-010`, `ACC-020`, `ACC-030`, `ACC-040`, `ACC-050`, `ACC-060`, `ACC-101`, `ACC-102`, `ACC-103`, `ACC-104`, `ACC-105`, `ACC-106`, `ACC-107`, `ACC-108`, `ACC-109`, `ACC-111`, `ACC-112`, `ACC-113`, `ACC-114`, `ACC-121`, `ACC-122`, `ACC-123`, `ACC-131`, `ACC-132`, `ACC-133`, `ACC-140`, `ACC-201`, `ACC-202`, `ACC-203`, `ACC-204`, `ACC-205`, `ACC-211`, `ACC-212`, `ACC-213`, `ACC-221`, `ACC-222`, `ACC-230`, `ACC-240`, `ACC-245`, `ACC-250`, `ACC-260`, `AIP-010`, `AIP-020`, `AIP-030`, `AIP-031`, `AIP-040`, `AIP-041`, `AIP-042`, `AIP-050`, `AIP-060`, `AIP-070`, `AIP-101`, `AIP-102`, `AIP-103`, `AIP-104`, `AIP-105`, `AIP-106`, `AIP-107`, `AIP-108`, `AIP-109`, `AIP-111`, `AIP-112`, `AIP-113`, `AIP-114`, `AIP-115`, `AIP-116`, `AIP-120`, `AIP-130`, `AIP-131`, `AIP-135`, `AIP-140`, `AIP-141`, `AIP-145`, `AIP-150`, `AIP-151`, `AIP-152`, `AIP-153`, `AIP-154`, `AIP-155`, `AIP-156`, `AIP-157`, `AIP-158`, `AIP-159`, `AIP-160`, `AIP-170`, `AIP-171`, `AIP-181`, `AIP-182`, `AIP-183`, `AIP-184`, `AIP-185`, `AIP-190`, `AIP-201`, `AIP-202`, `AIP-203`, `AIP-204`, `AIP-221`, `AIP-222`, `AIP-223`, `AIP-224`, `AIP-225`, `AIP-226`, `AIP-227`, `AIP-228`, `AIP-229`, `AIP-241`, `AIP-242`, `AIP-243`, `AIP-244`, `AIP-245`, `AIP-250`, `AIP-270`, `AIP-275`, `AIP-280`, `AIP-285`, `AIP-291`, `AIP-320`, `AIP-321`, `BSS-010`, `BSS-020`, `BSS-030`, `BSS-035`, `BSS-040`, `BSS-050`, `BSS-060`, `BSS-070`, `BSS-071`, `BSS-090`, `BSS-101`, `BSS-102`, `BSS-103`, `BSS-104`, `BSS-105`, `BSS-106`, `BSS-107`, `BSS-108`, `BSS-109`, `BSS-111`, `BSS-112`, `BSS-113`, `BSS-121`, `BSS-122`, `BSS-123`, `BSS-124`, `BSS-125`, `BSS-131`, `BSS-132`, `BSS-133`, `BSS-141`, `BSS-142`, `BSS-150`, `BSS-160`, `BSS-170`, `BSS-201`, `BSS-202`, `BSS-203`, `BSS-301`, `BSS-302`, `BSS-303`, `BSS-S1`, `BSS-S2`, `CLD-010`, `CLD-021`, `CLD-022`, `CLD-023`, `CLD-030`, `CLD-040`, `CLD-050`, `CLD-055`, `CLD-061`, `CLD-062`, `CLD-063`, `CLD-064`, `CLD-065`, `CLD-066`, `CLD-067`, `CLD-068`, `CLD-070`, `CLD-071`, `CLD-075`, `CLD-076`, `CLD-080`, `CLD-086`, `CLD-087`, `CLD-088`, `CLD-089`, `CLD-090`, `CLD-091`, `CLD-092`, `CLD-093`, `CLD-094`, `CLD-101`, `CLD-102`, `CLD-103`, `CLD-104`, `CLD-105`, `CLD-106`, `CLD-107`, `CLD-108`, `CLD-109`, `CLD-111`, `CLD-112`, `CLD-113`, `CLD-114`, `CLD-115`, `CLD-116`, `CLD-121`, `CLD-122`, `CLD-123`, `CLD-124`, `CLD-125`, `CLD-131`, `CLD-132`, `CLD-133`, `CLD-134`, `CLD-141`, `CLD-142`, `CLD-143`, `CLD-144`, `CLD-145`, `CLD-146`, `CLD-147`, `CLD-151`, `CLD-152`, `CLD-161`, `CLD-162`, `CLD-163`, `CLD-164`, `CLD-165`, `CLD-166`, `CLD-167`, `CLD-168`, `CLD-171`, `CLD-172`, `CLD-173`, `CLD-174`, `CLD-175`, `CLD-176`, `CLD-177`, `CLD-181`, `CLD-182`, `CLD-183`, `CLD-185`, `CLD-201`, `CLD-202`, `CLD-203`, `CLD-204`, `CLD-211`, `CLD-212`, `CLD-221`, `CLD-222`, `CMP-005`, `CMP-010`, `CMP-012`, `CMP-014`, `CMP-016`, `CMP-020`, `CMP-021`, `CMP-022`, `CMP-023`, `CMP-024`, `CMP-030`, `CMP-032`, `CMP-036`, `CMP-041`, `CMP-042`, `CMP-043`, `CMP-045`, `CMP-052`, `CMP-053`, `CMP-058`, `CMP-061`, `CMP-062`, `CMP-063`, `CMP-064`, `CMP-065`, `CMP-066`, `CMP-067`, `CMP-068`, `CMP-069`, `CMP-071`, `CMP-072`, `CMP-073`, `CMP-074`, `CMP-075`, `CMP-076`, `CMP-077`, `CMP-078`, `CMP-079`, `CMP-081`, `CMP-082`, `CMP-083`, `CMP-084`, `CMP-085`, `CMP-086`, `CMP-087`, `CMP-088`, `CMP-089`, `CMP-091`, `CMP-092`, `CMP-093`, `CMP-094`, `CMP-095`, `CMP-098`, `CMP-101`, `CMP-111`, `CMP-113`, `CMP-114`, `CMP-121`, `CMP-123`, `CMP-125`, `CMP-131`, `CMP-141`, `CMP-150`, `CMP-152`, `CMP-154`, `CMP-155`, `CMP-156`, `CMP-170`, `CMP-S1`, `CMP-S2`, `CMP-S3`, `CMP-S4`, `CMP-S5`, `CMP-S6`, `CTL-010`, `CTL-020`, `CTL-025`, `CTL-030`, `CTL-032`, `CTL-035`, `CTL-038`, `CTL-039`, `CTL-040`, `CTL-041`, `CTL-044`, `CTL-045`, `CTL-050`, `CTL-055`, `CTL-060`, `CTL-061`, `CTL-110`, `CTL-112`, `CTL-120`, `CTL-122`, `CTL-126`, `CTL-130`, `CTL-132`, `CTL-150`, `CTL-151`, `CTL-160`, `CTL-162`, `CTL-170`, `CTL-172`, `CTL-174`, `CTL-176`, `CTL-180`, `CTL-182`, `CTL-190`, `CTL-195`, `CTL-201`, `CTL-202`, `CTL-203`, `CTL-204`, `CTL-205`, `CTL-207`, `CTL-208`, `CTL-210`, `CTL-220`, `CTL-222`, `CTL-223`, `CTL-224`, `CTL-230`, `CTL-231`, `CTL-232`, `CTL-233`, `CTL-240`, `CTL-242`, `CTL-250`, `CTL-260`, `CTL-300`, `CTL-320`, `CTL-330`, `CTL-331`, `CTL-332`, `CTL-333`, `CTL-340`, `CTL-345`, `CTL-346`, `CTL-347`, `CTL-348`, `CTL-350`, `CTL-355`, `CTL-360`, `CTL-370`, `CTL-372`, `CTL-374`, `CTL-376`, `CTL-410`, `CTL-415`, `CTL-420`, `CTL-610`, `CTL-620`, `CTL-700`, `CTL-710`, `CTL-800`, `CTL-801`, `CTL-802`, `CTL-810`, `CTL-815`, `CTL-816`, `CTL-820`, `FND-001`, `FND-002`, `FND-011`, `FND-012`, `FND-013`, `FND-014`, `FND-015`, `FND-017`, `FND-018`, `FND-019`, `FND-020`, `FND-021`, `FND-022`, `FND-023`, `FND-024`, `FND-025`, `FND-026`, `FND-027`, `FND-028`, `FND-029`, `FND-031`, `FND-032`, `FND-033`, `FND-034`, `FND-035`, `FND-036`, `FND-037`, `FND-038`, `FND-039`, `FND-040`, `FND-041`, `FND-042`, `FND-043`, `FND-044`, `FND-045`, `FND-046`, `FND-051`, `FND-052`, `FND-053`, `FND-054`, `FND-055`, `FND-056`, `FND-057`, `FND-058`, `FND-059`, `FND-061`, `FND-062`, `FND-063`, `FND-064`, `FND-065`, `FND-070`, `FND-071`, `FND-072`, `FND-073`, `FND-074`, `FND-075`, `FND-076`, `FND-077`, `FND-078`, `FND-079`, `FND-080`, `FND-088`, `FND-089`, `FND-091`, `FND-092`, `FND-093`, `FND-094`, `FND-095`, `FND-096`, `FND-097`, `FND-098`, `FND-099`, `FND-101`, `FND-102`, `FND-103`, `FND-104`, `FND-105`, `FND-106`, `FND-107`, `FND-110`, `FND-130`, `FND-131`, `FND-132`, `FND-133`, `FND-134`, `FND-136`, `FND-138`, `FND-141`, `FND-142`, `FND-143`, `FND-144`, `FND-151`, `FND-152`, `FND-153`, `FND-154`, `FND-155`, `FND-156`, `FND-157`, `FND-161`, `FND-162`, `FND-163`, `FND-164`, `FND-165`, `FND-166`, `FND-171`, `FND-173`, `FND-181`, `FND-182`, `FND-183`, `FND-184`, `FND-185`, `FND-191`, `FND-192`, `FND-193`, `FND-201`, `FND-202`, `FND-203`, `FND-204`, `FND-205`, `FND-206`, `FND-207`, `FND-208`, `FND-209`, `INF-010`, `INF-020`, `INF-030`, `INF-040`, `INF-050`, `INF-051`, `INF-052`, `INF-053`, `INF-054`, `INF-055`, `INF-056`, `INF-057`, `INF-060`, `INF-070`, `INF-110`, `INF-112`, `INF-120`, `INF-130`, `INF-132`, `INF-133`, `INF-135`, `INF-140`, `INF-145`, `INF-160`, `INF-170`, `INF-175`, `INF-210`, `INF-220`, `INF-230`, `INF-240`, `INF-250`, `INF-260`, `INF-310`, `INF-320`, `INF-330`, `INF-340`, `INF-350`, `INF-410`, `INF-420`, `INF-430`, `INF-440`, `INF-450`, `INF-455`, `INF-460`, `INF-465`, `INF-470`, `INF-480`, `INF-490`, `INF-495`, `INF-510`, `INF-512`, `INF-513`, `INF-515`, `INF-520`, `INF-530`, `INF-710`, `INF-910`, `INF-920`, `INF-930`, `MIG-010`, `MIG-030`, `MIG-050`, `MIG-060`, `MIG-101`, `MIG-102`, `MIG-111`, `MIG-112`, `MIG-113`, `MIG-120`, `MIG-121`, `MIG-122`, `MIG-123`, `MIG-124`, `MIG-125`, `MIG-126`, `MIG-127`, `MIG-128`, `MIG-129`, `MIG-151`, `MIG-152`, `MIG-153`, `MIG-156`, `MIG-170`, `MIG-180`, `NET-010`, `NET-011`, `NET-012`, `NET-013`, `NET-020`, `NET-030`, `NET-031`, `NET-032`, `NET-033`, `NET-040`, `NET-041`, `NET-042`, `NET-050`, `NET-052`, `NET-055`, `NET-060`, `NET-070`, `NET-071`, `NET-072`, `NET-080`, `NET-081`, `NET-090`, `NET-095`, `NET-096`, `NET-097`, `NET-098`, `NET-100`, `NET-102`, `NET-103`, `NET-110`, `NET-120`, `NET-121`, `NET-125`, `NET-127`, `NET-131`, `NET-132`, `NET-133`, `NET-134`, `NET-135`, `NET-140`, `NET-150`, `NET-153`, `NET-161`, `NET-162`, `NET-163`, `NET-164`, `NET-165`, `NET-170`, `NET-171`, `NET-172`, `NET-181`, `NET-182`, `NET-183`, `NET-184`, `NET-185`, `NET-186`, `NET-187`, `NET-190`, `NET-191`, `NET-192`, `NET-195`, `NET-196`, `NET-200`, `NET-210`, `NET-212`, `NET-213`, `NET-221`, `NET-222`, `NET-223`, `NET-224`, `NET-226`, `NET-227`, `NET-228`, `NET-251`, `NET-252`, `NET-253`, `NET-254`, `NET-255`, `NET-256`, `NET-257`, `NET-258`, `NET-259`, `NET-270`, `NET-280`, `NET-290`, `NET-300`, `NET-310`, `NET-321`, `NET-322`, `NET-323`, `NET-324`, `NET-325`, `NET-327`, `NET-328`, `NET-329`, `NET-330`, `NET-331`, `PRD-010`, `PRD-020`, `PRD-030`, `PRD-040`, `PRD-050`, `PRD-060`, `PRD-061`, `PRD-070`, `PRD-080`, `PRD-101`, `PRD-102`, `PRD-103`, `PRD-104`, `PRD-105`, `PRD-106`, `PRD-201`, `PRD-202`, `PRD-203`, `PRD-204`, `PRD-205`, `PRD-206`, `PRD-207`, `PRD-208`, `PRD-209`, `PRD-210`, `PRD-211`, `PRD-212`, `PRD-301`, `PRD-302`, `PRD-303`, `PRD-304`, `PRD-305`, `PRD-306`, `PRD-307`, `PRD-308`, `PRD-501`, `PRD-502`, `PRD-503`, `PRD-504`, `PRD-505`, `PRD-506`, `PRD-507`, `PRD-508`, `PRD-509`, `PRD-510`, `PRD-511`, `PRD-512`, `PRD-513`, `PRD-601`, `PRD-602`, `PRD-603`, `PRD-604`, `PRD-605`, `PRD-606`, `PRD-607`, `PRD-701`, `PRD-702`, `PRD-703`, `PRD-800`, `SEC-005`, `SEC-006`, `SEC-010`, `SEC-020`, `SEC-030`, `SEC-040`, `SEC-060`, `SEC-061`, `SEC-071`, `SEC-073`, `SEC-080`, `SEC-090`, `SEC-095`, `SEC-096`, `SEC-100`, `SEC-103`, `SEC-104`, `SEC-105`, `SEC-110`, `SEC-115`, `SEC-120`, `SEC-125`, `SEC-126`, `SEC-127`, `SEC-130`, `SEC-135`, `SEC-140`, `SEC-150`, `SEC-152`, `SEC-153`, `SEC-154`, `SEC-161`, `SEC-162`, `SEC-163`, `SEC-164`, `SEC-170`, `SEC-180`, `SEC-181`, `SEC-190`, `SEC-192`, `SEC-196`, `SEC-197`, `SEC-198`, `SEC-200`, `SEC-201`, `SEC-205`, `SEC-207`, `SEC-211`, `SEC-212`, `SEC-213`, `SEC-214`, `SEC-216`, `SEC-217`, `SEC-218`, `SEC-219`, `SEC-221`, `SEC-222`, `SEC-223`, `SEC-224`, `SEC-225`, `SEC-226`, `SEC-227`, `SEC-228`, `SEC-229`, `SEC-231`, `SEC-232`, `SEC-233`, `SEC-234`, `SEC-235`, `SEC-236`, `SEC-237`, `SEC-238`, `SEC-239`, `SEC-242`, `SEC-244`, `SEC-246`, `SEC-247`, `SEC-248`, `SEC-249`, `SEC-250`, `SEC-251`, `SEC-252`, `SEC-253`, `SEC-254`, `SEC-255`, `SEC-256`, `SEC-257`, `SEC-258`, `SEC-259`, `SEC-261`, `SEC-262`, `SEC-264`, `SEC-265`, `SEC-271`, `SEC-272`, `SEC-273`, `SEC-274`, `SEC-275`, `SEC-280`, `SEC-290`, `SEC-291`, `SEC-292`, `SEC-300`, `SEC-310`, `SEC-330`, `SEC-335`, `SEC-341`, `SEC-342`, `SEC-343`, `SEC-344`, `SEC-345`, `SOV-010`, `SOV-020`, `SOV-030`, `SOV-035`, `SOV-040`, `SOV-050`, `SOV-060`, `SOV-070`, `SOV-080`, `SOV-090`, `SOV-110`, `SOV-120`, `SOV-121`, `SOV-130`, `SOV-131`, `SOV-132`, `SOV-133`, `SOV-134`, `SOV-135`, `SOV-136`, `SOV-137`, `SOV-138`, `SOV-139`, `SOV-140`, `SOV-141`, `SOV-142`, `SOV-143`, `SOV-144`, `SOV-145`, `SOV-146`, `SOV-147`, `SOV-148`, `SOV-149`, `SOV-150`, `SOV-151`, `SOV-152`, `SOV-153`, `SOV-154`, `SOV-155`, `SOV-160`, `SOV-161`, `SOV-162`, `SOV-163`, `SOV-170`, `SOV-171`, `SOV-175`, `SOV-180`, `SOV-181`, `SOV-182`, `SOV-183`, `SOV-190`, `SOV-210`, `SOV-212`, `SOV-220`, `SOV-225`, `SOV-230`, `SOV-231`, `SOV-240`, `SOV-241`, `SOV-242`, `SOV-250`, `SOV-260`, `SOV-270`, `SOV-310`, `SOV-311`, `SOV-320`, `SOV-321`, `SOV-322`, `SOV-323`, `SOV-330`, `SOV-331`, `SOV-335`, `SOV-336`, `SOV-337`, `SOV-338`, `SOV-340`, `SOV-341`, `SOV-342`, `SOV-343`, `SOV-344`, `SOV-405`, `SOV-410`, `SOV-420`, `SOV-430`, `SOV-435`, `SOV-436`, `SOV-437`, `SOV-440`, `SOV-450`, `SOV-510`, `SOV-520`, `SOV-521`, `SOV-522`, `SOV-523`, `SOV-530`, `SOV-540`, `SOV-610`, `SOV-620`, `SOV-710`, `SOV-720`, `SOV-721`, `SOV-722`, `SOV-723`, `SOV-724`, `SOV-730`, `SOV-740`, `SOV-750`, `SOV-760`, `SOV-761`, `SOV-765`, `SOV-810`, `SOV-820`, `SOV-910`, `SOV-920`, `SOV-930`, `SOV-970`, `SVC-010`, `SVC-020`, `SVC-030`, `SVC-040`, `SVC-041`, `SVC-060`, `SVC-070`, `SVC-080`, `SVC-090`, `SVC-100`, `SVC-110`, `SVC-120`, `SVC-125`, `SVC-130`, `SVC-135`, `SVC-136`, `SVC-137`, `SVC-138`, `SVC-139`, `SVC-140`, `SVC-150`, `SVC-159`, `SVC-160`, `SVC-161`, `SVC-162`, `SVC-163`, `SVC-164`, `SVC-166`, `SVC-170`, `SVC-180`, `SVC-185`, `SVC-190`, `SVC-200`, `SVC-205`, `SVC-210`, `SVC-220`, `SVC-230`, `SVC-250`, `SVC-260`, `SVC-261`, `SVC-270`, `SVC-275`, `SVC-280`, `SVC-290`, `SVC-300`, `SVC-315`, `SVC-320`, `SVC-330`, `SVC-340`, `SVC-350`, `SVC-360`, `SVC-365`.
 
 The same page with hover and filters is the file `north-star-dashboard.html` beside this one: download it and open it in a browser.
