@@ -13,7 +13,14 @@
 #      <address>/callers/<deployment id> that lives 600 seconds;
 #   8. in the MAIL_MODE parent or relay, or with an own offer, the parent's
 #      address changes nothing;
-#   9. a missing deployment id or a wrong address fails the render, by name.
+#   9. a missing deployment id or a wrong address fails the render, by name;
+#  10. the token is the one the parent accepts: its account is the subject the
+#      parent registers for a child's API (notifycallers.APISubject), its
+#      audience has the path the parent's service asks for (callersPath of
+#      internal/caller, whose own tests hold what it refuses), it is read where
+#      it is mounted, and it lives the shortest time a kubelet gives;
+#  11. kit slot 13, filled as Flux fills it, gives the API the parent's address
+#      and its token, and without an address the own service's address.
 # Usage: bash tests/notification-offer.sh [CHART_DIR]
 set -euo pipefail
 
@@ -99,5 +106,41 @@ for bad in http://notices.example.org https://notices.example.org/ https://notic
     fail=1
   fi
 done
+
+# 10. The wanted values are read from the parent's code, never written here.
+constant() { sed -n "s/^[[:space:]]*$2[[:space:]]*= \"\([^\"]*\)\"\$/\1/p" "$1"; } # FILE NAME
+callers_path="$(constant "$root/core/services/notification/internal/caller/tokens.go" callersPath)"
+api_subject="$(constant "$root/products/catalyst/bootstrap/api/internal/notifycallers/notifycallers.go" APISubject)"
+if [ -z "$callers_path" ] || [ -z "$api_subject" ]; then
+  echo "FAIL: the parent's callersPath or APISubject cannot be read from its code" >&2
+  fail=1
+fi
+slot13="$root/clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml"
+namespace="$(yq 'select(.kind == "HelmRelease" and .metadata.name == "bp-catalyst-platform") | .spec.targetNamespace' "$slot13")"
+pod() { # FILE EXPRESSION, below the pod template of catalyst-api
+  yq "select(.kind == \"Deployment\" and .metadata.name == \"catalyst-api\") | .spec.template.spec | $2" "$1"
+}
+projected='.volumes[] | select(.name == "parent-notification-token") | .projected.sources[] | .serviceAccountToken'
+expect "the token's account is the one the parent registers" "system:serviceaccount:$namespace:$(pod "$TMP/child.yaml" .serviceAccountName)" "$api_subject"
+expect "the token's audience is the one the parent accepts" "$(pod "$TMP/child.yaml" "$projected | .audience")" "$parent_url${callers_path}d1"
+expect "the token's lifetime" "$(pod "$TMP/child.yaml" "$projected | .expirationSeconds")" 600
+mount="$(pod "$TMP/child.yaml" '.containers[] | select(.name == "catalyst-api") | .volumeMounts[] | select(.name == "parent-notification-token") | .mountPath')"
+expect "the token is read where it is mounted" "$(value "$TMP/child.yaml" CATALYST_NOTIFICATION_TOKEN_FILE)" "CATALYST_NOTIFICATION_TOKEN_FILE=$mount/$(pod "$TMP/child.yaml" "$projected | .path")"
+
+# 11
+from_slot() { # ADDRESS OUT: the chart with what kit slot 13 says of the id and the notification service
+  sed -e "s|\${ORIGIN_PARENT_NOTIFY_URL:=}|$1|g" -e 's|${SOVEREIGN_DEPLOYMENT_ID:-}|d1|g' \
+    -e 's/${[A-Z0-9_]*:[=-]\([^{}]*\)}/\1/g' -e 's/${[A-Z0-9_]*:[=-]\([^{}]*\)}/\1/g' "$slot13" > "$TMP/slot.yaml"
+  yq 'select(.kind == "HelmRelease" and .metadata.name == "bp-catalyst-platform") | .spec.values |
+    {"global": {"sovereignSelfDeploymentId": .global.sovereignSelfDeploymentId}, "catalystApi": {"notification": .catalystApi.notification}}' \
+    "$TMP/slot.yaml" > "$TMP/slot-values.yaml"
+  render -f "$TMP/slot-values.yaml" > "$2"
+}
+from_slot "$parent_url" "$TMP/slot-parent.yaml"
+expect "slot 13 hands on the parent's address" "$(value "$TMP/slot-parent.yaml" CATALYST_NOTIFICATION_URL)" "CATALYST_NOTIFICATION_URL=$parent_url"
+expect "slot 13 hands on the id of the audience" "$(pod "$TMP/slot-parent.yaml" "$projected | .audience")" "$parent_url${callers_path}d1"
+from_slot "" "$TMP/slot-none.yaml"
+expect "slot 13 without a parent's address" "$(value "$TMP/slot-none.yaml" CATALYST_NOTIFICATION_URL)" "CATALYST_NOTIFICATION_URL=http://notification.notification.svc.cluster.local:8080"
+expect "slot 13 without a parent's address: no token" "$(pod "$TMP/slot-none.yaml" "$projected | .audience")" ""
 
 exit "$fail"
