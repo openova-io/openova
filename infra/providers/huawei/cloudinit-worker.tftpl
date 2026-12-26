@@ -3,6 +3,10 @@
 # Sovereign: ${sovereign_fqdn}
 # Provisioned by: catalyst-provisioner
 
+# The node never changes its own packages (ADR-0046): the package timers are
+# masked before the system starts them.
+bootcmd:
+- systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
 package_update: true
 package_upgrade: false
 packages:

@@ -4,6 +4,10 @@
 # address pin and database image pre-pull (it pulls through the registry file
 # below), and joins its region's server with the pool's labels and taints.
 
+# The node never changes its own packages (ADR-0046): the package timers are
+# masked before the system starts them.
+bootcmd:
+- systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
 package_update: true
 package_upgrade: false
 packages:

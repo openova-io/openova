@@ -7,6 +7,10 @@
 #   2. Joins the cluster as a k3s agent via the control plane's private IP.
 #   3. Touches /var/lib/catalyst/cloud-init-complete for the provisioner.
 
+# The node never changes its own packages (ADR-0046): the package timers are
+# masked before the system starts them.
+bootcmd:
+- systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
 package_update: true
 package_upgrade: false
 packages:
@@ -18,7 +22,6 @@ packages:
 %{ endif ~}
 %{ if enable_unattended_upgrades ~}
   - unattended-upgrades
-  - apt-listchanges
 %{ endif ~}
 
 write_files:
@@ -26,7 +29,6 @@ write_files:
   # Identical drop-in to the control plane — Phase-0 baseline. Operators
   # tighten further via Crossplane Composition once Phase 1 completes.
   - path: /etc/ssh/sshd_config.d/99-catalyst-hardening.conf
-    permissions: '0644'
     content: |
       # Managed by Catalyst Sovereign cloud-init — do not edit by hand.
       PasswordAuthentication no
@@ -48,7 +50,6 @@ write_files:
 
 %{ if enable_fail2ban ~}
   - path: /etc/fail2ban/jail.d/catalyst-sshd.local
-    permissions: '0644'
     content: |
       [sshd]
       enabled = true
@@ -110,15 +111,15 @@ runcmd:
     PRIMARY_NIC=$(ip -br link | awk '$1 == "eth0" {print $1; exit}')
     echo "[private-nic] waiting for private NIC to reach the CP ${cp_private_ip}..."
     for i in $(seq 1 60); do
-      if ip -4 route get ${cp_private_ip} 2>/dev/null | grep -qE "dev (eth|en|ens|enp)"; then
-        SRC=$(ip -4 route get ${cp_private_ip} | awk '/src/ {for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
-        echo "[private-nic] route to ${cp_private_ip} is up via src $${SRC} (iter $${i})"
-        break
-      fi
-      EXTRA=$(ip -br link | awk -v primary="$${PRIMARY_NIC}" '$1 != "lo" && $1 != primary && $1 !~ /^(docker|veth|tun|wg|cni|flannel|cilium)/ {print $1; exit}')
-      if [ -n "$${EXTRA}" ] && ! grep -q "$${EXTRA}:" /etc/netplan/*.yaml 2>/dev/null; then
-        echo "[private-nic] generating netplan stanza for $${EXTRA}"
-        cat >/etc/netplan/60-private-network.yaml <<NETPLAN
+     if ip -4 route get ${cp_private_ip} 2>/dev/null | grep -qE "dev (eth|en|ens|enp)"; then
+      SRC=$(ip -4 route get ${cp_private_ip} | awk '/src/ {for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
+      echo "[private-nic] route to ${cp_private_ip} is up via src $${SRC} (iter $${i})"
+      break
+     fi
+     EXTRA=$(ip -br link | awk -v primary="$${PRIMARY_NIC}" '$1 != "lo" && $1 != primary && $1 !~ /^(docker|veth|tun|wg|cni|flannel|cilium)/ {print $1; exit}')
+     if [ -n "$${EXTRA}" ] && ! grep -q "$${EXTRA}:" /etc/netplan/*.yaml 2>/dev/null; then
+      echo "[private-nic] generating netplan stanza for $${EXTRA}"
+      cat >/etc/netplan/60-private-network.yaml <<NETPLAN
     network:
       version: 2
       ethernets:
@@ -128,15 +129,15 @@ runcmd:
             use-dns: false
             use-routes: false
     NETPLAN
-        chmod 0600 /etc/netplan/60-private-network.yaml
-        netplan apply || true
-      fi
-      sleep 2
+      chmod 0600 /etc/netplan/60-private-network.yaml
+      netplan apply || true
+     fi
+     sleep 2
     done
     if ! ip -4 route get ${cp_private_ip} 2>/dev/null | grep -qE "dev (eth|en|ens|enp)"; then
-      echo "[private-nic] FATAL: no route to CP ${cp_private_ip} after 120s; k3s agent join will fail" >&2
-      ip -br addr >&2
-      exit 1
+     echo "[private-nic] FATAL: no route to CP ${cp_private_ip} after 120s; k3s agent join will fail" >&2
+     ip -br addr >&2
+     exit 1
     fi
 
   # Join the control plane via private network IP (10.0.1.2 — the first

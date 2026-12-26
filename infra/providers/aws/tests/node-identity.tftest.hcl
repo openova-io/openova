@@ -218,6 +218,18 @@ run "every_control_plane_declares_its_provider_id" {
   }
 }
 
+# No node changes its own packages (ADR-0046): bootcmd runs before the system
+# starts its timers, on every boot. The control planes are held in
+# first-boot-written-once.tftest.hcl, where their document is known.
+run "every_worker_masks_the_package_timers" {
+  command = plan
+
+  assert {
+    condition     = length(local.worker_user_data) > 0 && alltrue([for u in values(local.worker_user_data) : try(jsonencode(yamldecode(u).bootcmd), "") == jsonencode(["systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades"])])
+    error_message = "A worker does not mask the package timers and the unattended-upgrades service in bootcmd."
+  }
+}
+
 # Every machine raises the kernel's three file-watch limits before k3s starts:
 # the default of 128 inotify instances per user is too few for a full node, and
 # a pod that watches a file then ends with "too many open files". The file

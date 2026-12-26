@@ -81,6 +81,17 @@ run "three_replicas" {
 # The join: the install line names the region's server, the join token, the
 # bootstrap module's k3s release, the pool's labels and taints after the
 # module's own (provider, region, role, pool, topology) and the 1.35 gates.
+# No node changes its own packages (ADR-0046): bootcmd runs before the system
+# starts its timers, on every boot.
+run "every_node_masks_the_package_timers" {
+  command = plan
+
+  assert {
+    condition     = try(jsonencode(yamldecode(huaweicloud_compute_instance.node[0].user_data).bootcmd), "") == jsonencode(["systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades"])
+    error_message = "A node does not mask the package timers and the unattended-upgrades service in bootcmd."
+  }
+}
+
 run "labels_and_taints_at_join" {
   command = plan
 

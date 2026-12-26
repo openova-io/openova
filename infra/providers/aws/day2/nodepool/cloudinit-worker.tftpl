@@ -11,6 +11,10 @@
 # provider ID, the feature gates from k3s 1.35 on and the agent unit, is the
 # bootstrap worker's to the line. The node label key prefix and the marks
 # directory are the installation's (main.tf local.naming).
+# The node never changes its own packages (ADR-0046): the package timers are
+# masked before the system starts them.
+bootcmd:
+- systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
 write_files:
 - path: /etc/rancher/k3s/registries.yaml
   permissions: '0600'

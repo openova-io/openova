@@ -46,18 +46,21 @@
 # again block the one time-critical step. Never PUT-late.
 # ─────────────────────────────────────────────────────────────────────────────
 
+# The node never changes its own packages (ADR-0046): the package timers are
+# masked before the system starts them.
+bootcmd:
+- systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
 package_update: true
 packages:
-  - curl
-  - iptables
-  - jq
-  - ca-certificates
+- curl
+- iptables
+- jq
+- ca-certificates
 %{ if enable_fail2ban ~}
-  - fail2ban
+- fail2ban
 %{ endif ~}
 %{ if enable_unattended_upgrades ~}
-  - unattended-upgrades
-  - apt-listchanges
+- unattended-upgrades
 %{ endif ~}
 
 write_files:
@@ -351,9 +354,7 @@ write_files:
     content: |
       apiVersion: v1
       kind: ConfigMap
-      metadata:
-        name: sovereign-seal-profile
-        namespace: flux-system
+      metadata: {name: sovereign-seal-profile,namespace: flux-system}
       data:
         kind: ${seal_kind}
         stanza: |
@@ -847,8 +848,8 @@ write_files:
 runcmd:
   - swapoff -a
   - sed -i '/swap/d' /etc/fstab
-  - update-alternatives --set iptables /usr/sbin/iptables-legacy || true
-  - update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy || true
+  - update-alternatives --set iptables /usr/sbin/iptables-legacy ||true
+  - update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy ||true
 %{ if node_ipv4_only ~}
   # #3840 — disable IPv6 NOW (before the k3s install + every download and image
   # pull below) so containerd's Go resolver never receives/dials an unreachable
@@ -863,7 +864,7 @@ runcmd:
   - sysctl --system
   - systemctl reload ssh || systemctl reload sshd || true
 %{ if enable_fail2ban ~}
-  - systemctl enable --now fail2ban || true
+  - systemctl enable --now fail2ban ||true
 %{ endif ~}
 
   # ── NET-185: the node's own resolver leaves port 53 to dnsdist ─────────
@@ -1031,12 +1032,12 @@ runcmd:
 %{ endif ~}
     for i in 1 2 3 4 5; do
       sh oci_fetch k3s-install ${replace(k3s_version, "+", "-")} k3s-install.sh https://get.k3s.io \
-        && INSTALL_K3S_VERSION=${k3s_version} K3S_TOKEN=${k3s_server_token} \
-           INSTALL_K3S_EXEC="server --cluster-init --secrets-encryption --secrets-encryption-provider=secretbox --flannel-backend=none --disable-network-policy --disable-kube-proxy --disable=traefik --disable=servicelb --embedded-registry --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=${cluster_cidr} --service-cidr=${service_cidr} --node-ip=$NODE_IP --node-external-ip=$NODE_EXTERNAL_IP --advertise-address=$NODE_IP --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --tls-san=${sovereign_fqdn} --tls-san=$NODE_IP --tls-san=$NODE_EXTERNAL_IP --node-label catalyst.openova.io/role=control-plane --node-label openova.io/region=${region_canonical_label} --agent-token=${k3s_agent_token} ${k3s_extra_args} %{ if tonumber(split(".", k3s_version)[1]) >= 35 }--kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G %{ endif }--write-kubeconfig-mode=0600" \
-           sh k3s-install.sh \
-        && break
-      [ $i = 5 ] && { echo "[k3s] install failed" >&2; ${fail_mark_cmd}k3s-install-FAILED||true; exit 88; }
-      sleep $((i*10))
+     && INSTALL_K3S_VERSION=${k3s_version} K3S_TOKEN=${k3s_server_token} \
+     INSTALL_K3S_EXEC="server --cluster-init --secrets-encryption --secrets-encryption-provider=secretbox --flannel-backend=none --disable-network-policy --disable-kube-proxy --disable=traefik --disable=servicelb --embedded-registry --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=${cluster_cidr} --service-cidr=${service_cidr} --node-ip=$NODE_IP --node-external-ip=$NODE_EXTERNAL_IP --advertise-address=$NODE_IP --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --tls-san=${sovereign_fqdn} --tls-san=$NODE_IP --tls-san=$NODE_EXTERNAL_IP --node-label catalyst.openova.io/role=control-plane --node-label openova.io/region=${region_canonical_label} --agent-token=${k3s_agent_token} ${k3s_extra_args} %{ if tonumber(split(".", k3s_version)[1]) >= 35 }--kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G %{ endif }--write-kubeconfig-mode=0600" \
+     sh k3s-install.sh \
+     && break
+     [ $i = 5 ] && { echo "[k3s] install failed" >&2; ${fail_mark_cmd}k3s-install-FAILED||true;exit 88;}
+     sleep $((i*10))
     done
 
   # Wait for the API server to be reachable (Cilium comes up later, so we
@@ -1047,8 +1048,8 @@ runcmd:
   - |
     n=0
     until kubectl --kubeconfig=/etc/rancher/k3s/k3s.yaml get --raw /healthz >/dev/null 2>&1; do
-      n=$((n+1)); [ $n = 120 ] && { echo "[healthz] apiserver never healthy" >&2; ${fail_mark_cmd}apiserver-healthz-FAILED||true; exit 89; }
-      sleep 5
+     n=$((n+1)); [ $n = 120 ] && { echo "[healthz] apiserver never healthy" >&2; ${fail_mark_cmd}apiserver-healthz-FAILED||true;exit 89;}
+     sleep 5
     done
 
   # #3971 — NO StorageClass is provisioned here. k3s ran with
@@ -1096,7 +1097,7 @@ runcmd:
     for i in $(seq 60); do kubectl apply -f- <<E >/dev/null && T=$(kubectl -n $S get secret $N-token -o jsonpath='{.data.token}') && [ "$T" ] && break
     apiVersion: v1
     kind: ServiceAccount
-    metadata: {name: $N, namespace: $S}
+    metadata: {name: $N,namespace: $S}
     ---
     apiVersion: rbac.authorization.k8s.io/v1
     kind: ClusterRoleBinding
@@ -1194,12 +1195,12 @@ runcmd:
   - |
     n=0
     until kubectl get crd helmreleases.helm.toolkit.fluxcd.io >/dev/null 2>&1; do
-     n=$((n+1)); [ "$n" -gt 10 ] && { ${fail_mark_cmd}flux-install-FAILED||true; exit 93; }
+     n=$((n+1)); [ $n -gt 10 ] && { ${fail_mark_cmd}flux-install-FAILED||true; exit 93; }
      sh oci_fetch flux-install v2.8.8 flux.yaml https://github.com/fluxcd/flux2/releases/download/v2.8.8/install.yaml && kubectl apply -f flux.yaml || true
      sleep $((n*10))
     done
     kubectl -n flux-system delete netpol/allow-egress netpol/allow-scraping netpol/allow-webhooks deploy/source-watcher svc/source-watcher sa/source-watcher --ignore-not-found || true
-    for j in 1 2; do kubectl -n flux-system wait --for=condition=Available --timeout=300s deployment --all && break; [ "$j" = 2 ] && { ${fail_mark_cmd}flux-wait-FAILED||true; exit 94; }; done
+    for j in 1 2; do kubectl -n flux-system wait --for=condition=Available --timeout=300s deployment --all && break; [ $j = 2 ] && { ${fail_mark_cmd}flux-wait-FAILED||true; exit 94; }; done
 
   # Apply the bootstrap secrets BEFORE Flux reconciles bootstrap-kit (each
   # is an idempotent `kubectl apply`; re-running cloud-init rewrites bytes).

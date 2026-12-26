@@ -554,6 +554,11 @@ ignore:
     path: .github/workflows/blueprint-release.yaml
     reason: named only in a message, a comment or a docstring; no step reads
       it (named by tests/e2e/bootstrap-kit/main_test.go:341)
+  - workflow: .github/workflows/intent-lock-apiserver.yaml
+    path: infra/providers/local/
+    reason: the folder is named only to be left out of a walk; no step of
+      this workflow reads it (named by
+      tests/e2e/bootstrap-kit/node_package_timers_test.go:43)
   - workflow: .github/workflows/test-billing-integration.yaml
     path: core/services/tenant/**
     reason: named only in a message, a comment or a docstring; no step reads
