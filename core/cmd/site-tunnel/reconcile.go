@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io/fs"
 	"log/slog"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"slices"
@@ -65,6 +66,9 @@ type Agent struct {
 	// configChanged is set by an event of the configuration and taken by the
 	// reconcile that follows, which logs it.
 	configChanged atomic.Bool
+	// retryFirst is the wait before the first retry of a failed reconcile;
+	// 0 means defaultRetryFirst (tests set a short one).
+	retryFirst time.Duration
 	// onReconcile, when set, is called after each reconcile of Run (tests).
 	onReconcile func()
 }
@@ -445,19 +449,56 @@ func (a *Agent) logReachability(name, addr string, err error) {
 	a.Log.Warn("the peer does not answer through the tunnel", "peer", name, "address", addr, "error", err.Error())
 }
 
-// Run reconciles at start and then on events only: a change of the
-// configuration, a change of the agent's own link or of an address or route
-// on it, and a change of the forwarding setting. Nothing in it runs on a
-// timer. A burst of events is one reconcile: the events set a pending mark of
-// size one, and the reconcile that takes the mark reads the whole state. It
-// returns nil when the context ends (the link stays as it is), and an error
-// when the events are lost, so the restart subscribes again.
+// The waits before a failed reconcile is tried again: the first one, doubled
+// after each further failure up to the longest.
+const (
+	defaultRetryFirst = time.Second
+	retryLongest      = time.Minute
+)
+
+// nextRetry gives the wait after a failed reconcile that followed the wait
+// last (0 for the first failure).
+func (a *Agent) nextRetry(last time.Duration) time.Duration {
+	first := a.retryFirst
+	if first <= 0 {
+		first = defaultRetryFirst
+	}
+	return min(max(2*last, first), retryLongest)
+}
+
+// withJitter gives a wait between three quarters of d and d, so the agents of
+// two regions that failed together do not try again in step.
+func withJitter(d time.Duration) time.Duration {
+	return d - rand.N(d/4+1) //nolint:gosec // spreads retries, guards nothing
+}
+
+// Run reconciles at start and then on events: a change of the configuration,
+// a change of the agent's own link or of an address or route on it, the node's
+// own address coming or going on any link, and a change of the forwarding
+// setting. A reconcile that failed is tried again after a growing wait until
+// one succeeds, because what made it fail need not send an event when it is
+// over; after a success nothing runs on a timer. A burst of events is one
+// reconcile: the events set a pending mark of size one, and the reconcile that
+// takes the mark reads the whole state. It returns nil when the context ends
+// (the link stays as it is), and an error when the events are lost, so the
+// restart subscribes again.
 func (a *Agent) Run(ctx context.Context) error {
 	events, err := a.Host.Watch(ctx, a.ConfigPath)
 	if err != nil {
 		return fmt.Errorf("subscribe to the events: %w", err)
 	}
-	a.reconcileAndLog(ctx)
+	// retry is nil, and never fires, while the last reconcile succeeded.
+	var retry <-chan time.Time
+	var wait time.Duration
+	reconcile := func() {
+		if a.reconcileAndLog(ctx) {
+			retry, wait = nil, 0
+			return
+		}
+		wait = a.nextRetry(wait)
+		retry = time.After(withJitter(wait))
+	}
+	reconcile()
 	pending := make(chan struct{}, 1)
 	stopped := make(chan struct{})
 	go func() {
@@ -477,7 +518,9 @@ func (a *Agent) Run(ctx context.Context) error {
 			if a.configChanged.Swap(false) {
 				a.Log.Info("the configuration changed", "path", a.ConfigPath)
 			}
-			a.reconcileAndLog(ctx)
+			reconcile()
+		case <-retry:
+			reconcile()
 		}
 	}
 }
@@ -502,9 +545,11 @@ func (a *Agent) forward(events <-chan Event, pending chan<- struct{}) {
 
 // owns tells whether an event is about what the agent keeps: the
 // configuration, the forwarding setting, its link (by name, or by the index
-// it had at the last reconcile, for a link that is gone or renamed) and the
-// addresses and routes on that link. Every other link, address and route of
-// the node is not the agent's.
+// it had at the last reconcile, for a link that is gone or renamed), the
+// addresses and routes on that link, and the node's own address on whatever
+// link carries it: it is the source of the tunnel's routes, and the kernel
+// removes them with it and does not bring them back. Every other link, address
+// and route of the node is not the agent's.
 func (a *Agent) owns(ev Event) bool {
 	idx := int(a.linkIndex.Load())
 	switch ev.Kind {
@@ -512,15 +557,19 @@ func (a *Agent) owns(ev Event) bool {
 		return true
 	case EventLink:
 		return ev.Name == a.LinkName || (idx != 0 && ev.LinkIndex == idx)
-	case EventAddress, EventRoute:
+	case EventAddress:
+		return (ev.Addr.IsValid() && ev.Addr == a.NodeIP) || (idx != 0 && ev.LinkIndex == idx)
+	case EventRoute:
 		return idx != 0 && ev.LinkIndex == idx
 	default:
 		return false
 	}
 }
 
-func (a *Agent) reconcileAndLog(ctx context.Context) {
-	if err := a.Reconcile(ctx); err != nil {
+// reconcileAndLog reconciles once and tells whether that succeeded.
+func (a *Agent) reconcileAndLog(ctx context.Context) bool {
+	err := a.Reconcile(ctx)
+	if err != nil {
 		a.Log.Error("reconcile failed", "error", err.Error())
 	}
 	// The index of the link ties the node's address and route events to it;
@@ -533,6 +582,7 @@ func (a *Agent) reconcileAndLog(ctx context.Context) {
 	if a.onReconcile != nil {
 		a.onReconcile()
 	}
+	return err == nil
 }
 
 // Exit codes of `site-tunnel probe`, as PROBE.md gives them to the chart.

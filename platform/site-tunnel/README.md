@@ -63,7 +63,8 @@ renders no Service of any type and no Secret.
   node is not the gateway; 1: it does not (the reason is in the status); 2:
   the probe could not measure. The probe writes the status ConfigMap when it
   changed, so the pod's readiness and the status come from the same runs; the
-  agent itself never polls. There is no liveness probe: a peer that is down
+  agent itself never polls, it only tries a failed reconcile again (after 1 s,
+  doubled up to 1 min). There is no liveness probe: a peer that is down
   must not restart the agent.
 - The agent writes its public key, listen port, readiness and peers to
   ConfigMap `kube-system/site-tunnel-status`.
