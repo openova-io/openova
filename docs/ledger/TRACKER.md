@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-26T11:15:03Z` |
+| Last refreshed | `2026-12-26T11:30:08Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-26T11:23 | [#11417](https://github.com/openova-io/openova/pull/11417) | #7087 | fix(auth): a slow way to the mail service no longer refuses  |
+| 2026-12-26T11:29 | [#11416](https://github.com/openova-io/openova/pull/11416) | #7087 | fix(secrets-lib): the copy of the function test's database a |
 | 2026-12-26T10:45 | [#11415](https://github.com/openova-io/openova/pull/11415) | wrong(CTL-264) |  |
 | 2026-12-26T10:42 | [#11414](https://github.com/openova-io/openova/pull/11414) | #7087 | docs(plan): amend SOV-265, CTL-178 and CTL-264 and add five  |
 | 2026-12-26T11:06 | [#11412](https://github.com/openova-io/openova/pull/11412) | #11409 | fix(console): Settings no longer asks for a model provider's |
@@ -315,6 +317,7 @@ flowchart LR
 | 2026-12-26T09:57 | [#11409](https://github.com/openova-io/openova/pull/11409) | #11401 | feat(console): a sovereign-admin stores the models' key in S |
 | 2026-12-26T10:03 | [#11408](https://github.com/openova-io/openova/pull/11408) | #7087 | fix(sovereign-ops): wait for a file a candidate's mirror doe |
 | 2026-12-26T09:27 | [#11407](https://github.com/openova-io/openova/pull/11407) | #11403 | docs(plan): eleven repairs found on 26 December are tasks wi |
+| 2026-12-26T11:24 | [#11406](https://github.com/openova-io/openova/pull/11406) | #11389 | fix(powerdns): no manifest holds a mapping key twice |
 | 2026-12-26T09:08 | [#11405](https://github.com/openova-io/openova/pull/11405) | #7087 | docs(protocol): every merged repair counts as a task of the  |
 | 2026-12-26T08:39 | [#11404](https://github.com/openova-io/openova/pull/11404) | #9644 | wrong(CTL-178) |
 | 2026-12-26T08:27 | [#11403](https://github.com/openova-io/openova/pull/11403) | #11333 | docs(plan): every repair since 24 December is a task with po |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-25T23:06 | [#11389](https://github.com/openova-io/openova/pull/11389) | #7087 | fix: the repairs of the next release in one change, for an i |
 | 2026-12-25T19:49 | [#11384](https://github.com/openova-io/openova/pull/11384) | #7087 | feat(notifications): the notification service a Sovereign of |
 | 2026-12-25T09:03 | [#11368](https://github.com/openova-io/openova/pull/11368) | #7087 | fix(cloud-init): the first boot installs the network agent's |
-| 2026-12-26T01:19 | [#11367](https://github.com/openova-io/openova/pull/11367) | #11233 | feat(axon): a person who waits goes before bulk work |
-| 2026-12-25T00:15 | [#11365](https://github.com/openova-io/openova/pull/11365) | #7087 | fix(infrastructure): no setting of the infrastructure provid |
-| 2026-12-25T00:06 | [#11364](https://github.com/openova-io/openova/pull/11364) | #7087 | fix(powerdns): the zone job's Pod is no longer an address of |
 
 ---
 
