@@ -2,6 +2,7 @@ package signinmail
 
 import (
 	"errors"
+	"fmt"
 	"log/slog"
 	"time"
 )
@@ -17,7 +18,16 @@ var Patience = 5 * time.Second
 // Deliver has answered; it never runs while the mail may still go out.
 func Deliver(log *slog.Logger, send func(to, pin string) error, to, pin, requestID string, takeBack func()) error {
 	settled := make(chan error, 1)
-	go func() { settled <- send(to, pin) }()
+	go func() {
+		// A panic here would end the process. How far the send came is unknown.
+		// Only the type is told: the value could hold the code or the address.
+		defer func() {
+			if p := recover(); p != nil {
+				settled <- fmt.Errorf("%w: the send panicked with a %T", ErrUnconfirmed, p)
+			}
+		}()
+		settled <- send(to, pin)
+	}()
 
 	timer := time.NewTimer(Patience)
 	defer timer.Stop()
