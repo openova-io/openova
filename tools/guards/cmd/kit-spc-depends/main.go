@@ -10,7 +10,7 @@
 // the local pack's kit held slot 13, which renders one, and neither slot 15b
 // nor bp-openbao, on which slot 15b depends.
 //
-// The kits (packs.go). The shared kit, clusters/_template/bootstrap-kit/
+// The kits (internal/kitunits). The shared kit, clusters/_template/bootstrap-kit/
 // kustomization.yaml, which a pack applies unless it has its own, and the own
 // kit of a pack, clusters/_template/providers/<pack>/kit/kustomization.yaml (a
 // pack is a folder infra/providers/<pack> with a pack.yaml). Each kit is judged
@@ -86,6 +86,8 @@ import (
 	"os/exec"
 	"sort"
 	"strings"
+
+	"github.com/openova-io/openova/tools/guards/internal/kitunits"
 )
 
 func main() { os.Exit(run(os.Args[1:], os.Stdout, os.Stderr)) }
@@ -133,7 +135,7 @@ func run(args []string, out, errw io.Writer) int {
 		return 2
 	}
 	defer func() { _ = os.RemoveAll(work) }()
-	units, err := plan(*root, work)
+	units, err := kitunits.Plan(*root, work)
 	if err != nil {
 		say(errw, "kit-spc-depends: %v\n", err)
 		return 2
@@ -146,7 +148,7 @@ func run(args []string, out, errw io.Writer) int {
 	var findings []string
 	users, held := 0, map[string]bool{}
 	for _, u := range units {
-		rels, raws, err := e.readKit(u.kit, u.vars)
+		rels, raws, err := e.readKit(u.Kit, u.Vars)
 		if err != nil {
 			say(errw, "kit-spc-depends: %s: %v\n", u, err)
 			return 2

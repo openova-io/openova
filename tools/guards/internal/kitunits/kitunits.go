@@ -1,4 +1,5 @@
-package main
+// Package kitunits lists the kits of the tree with the values each pack applies them at.
+package kitunits
 
 import (
 	"bufio"
@@ -14,29 +15,29 @@ import (
 )
 
 const (
-	// sharedKit is the kit every pack applies unless it has its own.
-	sharedKit = "clusters/_template/bootstrap-kit/kustomization.yaml"
+	// SharedKit is the kit every pack applies unless it has its own.
+	SharedKit = "clusters/_template/bootstrap-kit/kustomization.yaml"
 	// packKit is the kit of one pack, the path its bootstrap-kit Kustomization
 	// is patched to; %s is the pack's folder name.
 	packKit = "clusters/_template/providers/%s/kit/kustomization.yaml"
-	// baseVars is the value set every kit check renders with; secondaryVars is
+	// BaseVars is the value set every kit check renders with; SecondaryVars is
 	// laid over it for a region of a two-region install.
-	baseVars      = "tests/fixtures/variables/today.env"
-	secondaryVars = "tests/fixtures/variables/two-region-secondary.env"
+	BaseVars      = "tests/fixtures/variables/today.env"
+	SecondaryVars = "tests/fixtures/variables/two-region-secondary.env"
 )
 
-// unit is one kit judged at one pack's values in one region role.
-type unit struct {
-	kit, pack, role string
-	vars            []string // value files, later files win
+// Unit is one kit judged at one pack's values in one region role.
+type Unit struct {
+	Kit, Pack, Role string
+	Vars            []string // value files, later files win
 }
 
-func (u unit) String() string {
-	pack := "pack " + u.pack
-	if u.pack == "" {
+func (u Unit) String() string {
+	pack := "pack " + u.Pack
+	if u.Pack == "" {
 		pack = "no pack, the base values"
 	}
-	return fmt.Sprintf("%s (%s, %s)", u.kit, pack, u.role)
+	return fmt.Sprintf("%s (%s, %s)", u.Kit, pack, u.Role)
 }
 
 var (
@@ -47,20 +48,20 @@ var (
 	reHCLBlock = regexp.MustCompile(`^\s*pack_substitutes\s*=`)
 )
 
-// plan lists the units of a tree: for each pack (a folder infra/providers/<p>
+// Plan lists the units of a tree: for each pack (a folder infra/providers/<p>
 // with a pack.yaml) the kit it applies at its values, and each kit that no
 // pack applies at the base values alone; each in the roles primary and
 // secondary. The packs' value files are written into work.
-func plan(root, work string) ([]unit, error) {
-	for _, v := range []string{baseVars, secondaryVars} {
+func Plan(root, work string) ([]Unit, error) {
+	for _, v := range []string{BaseVars, SecondaryVars} {
 		if st, err := os.Stat(filepath.Join(root, v)); err != nil || !st.Mode().IsRegular() {
 			return nil, fmt.Errorf("the value set %s is not a file of the tree", v)
 		}
 	}
-	if st, err := os.Stat(filepath.Join(root, sharedKit)); err != nil || !st.Mode().IsRegular() {
-		return nil, fmt.Errorf("the shared kit %s is not a file of the tree", sharedKit)
+	if st, err := os.Stat(filepath.Join(root, SharedKit)); err != nil || !st.Mode().IsRegular() {
+		return nil, fmt.Errorf("the shared kit %s is not a file of the tree", SharedKit)
 	}
-	kits := []string{sharedKit}
+	kits := []string{SharedKit}
 	own, err := filepath.Glob(filepath.Join(root, fmt.Sprintf(packKit, "*")))
 	if err != nil {
 		return nil, err
@@ -79,18 +80,18 @@ func plan(root, work string) ([]unit, error) {
 	}
 	sort.Strings(packs)
 	applied := map[string]bool{}
-	var out []unit
+	var out []Unit
 	add := func(kit, pack, file string) {
 		applied[kit] = true
 		for _, role := range []string{"primary", "secondary"} {
-			vars := []string{filepath.Join(root, baseVars)}
+			vars := []string{filepath.Join(root, BaseVars)}
 			if role == "secondary" {
-				vars = append(vars, filepath.Join(root, secondaryVars))
+				vars = append(vars, filepath.Join(root, SecondaryVars))
 			}
 			if file != "" {
 				vars = append(vars, file)
 			}
-			out = append(out, unit{kit: kit, pack: pack, role: role, vars: vars})
+			out = append(out, Unit{Kit: kit, Pack: pack, Role: role, Vars: vars})
 		}
 	}
 	for _, p := range packs {
@@ -98,11 +99,11 @@ func plan(root, work string) ([]unit, error) {
 		if strings.HasPrefix(name, "_") {
 			continue
 		}
-		kit := sharedKit
+		kit := SharedKit
 		if st, err := os.Stat(filepath.Join(root, fmt.Sprintf(packKit, name))); err == nil && st.Mode().IsRegular() {
 			kit = fmt.Sprintf(packKit, name)
 		}
-		entries, err := packSubstitutes(filepath.Join(root, "infra", "providers", name))
+		entries, err := PackSubstitutes(filepath.Join(root, "infra", "providers", name))
 		if err != nil {
 			return nil, err
 		}
@@ -123,12 +124,12 @@ func plan(root, work string) ([]unit, error) {
 	return out, nil
 }
 
-// packSubstitutes reads the literal substitutes of one pack, KEY=value each:
+// PackSubstitutes reads the literal substitutes of one pack, KEY=value each:
 // the entries KEY: "value" of its provider-substitutes.yaml.tftpl, then the
 // entries KEY = "value" of the block pack_substitutes of its main.tf (a later
 // entry of a key wins). A value the pack computes (one that holds ${ or %{, or
 // is not a quoted string) is left out, so the base value stands for it.
-func packSubstitutes(dir string) ([]string, error) {
+func PackSubstitutes(dir string) ([]string, error) {
 	var out []string
 	b, err := os.ReadFile(filepath.Join(dir, "provider-substitutes.yaml.tftpl")) // #nosec G304 -- a file of the tree
 	switch {

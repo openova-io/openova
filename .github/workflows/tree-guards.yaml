@@ -10,9 +10,9 @@
 #
 # The job needs a checkout of two commits, Python 3.12 with PyYAML, the Go of the module
 # tools/guards (set up from its go.mod, before the steps of its guards), bash and git, and
-# the Helm of the release for cronjob-jobs, edge-hosts, kit-policies and kit-spc-depends, which render the kit (the yq and jq of the
+# the Helm of the release for cronjob-jobs, edge-hosts, kit-policies, kit-spc-depends and chart-strict-yaml, which render the kit (the yq and jq of the
 # runner; kit-policies also the kubectl of the runner, for its kustomize, and the Kyverno CLI of the
-# engine, which it installs), the kubectl and yq of the runner for the tests of release-cut (the local pack), the Helm of blueprint-release.yaml for release-own-tree and product-reads-only (which renders the product charts, with the yq of the runner), and nothing else. A guard that needs another tool (Node), the Go of another module or a
+# engine, which it installs), the kubectl and yq of the runner for the tests of release-cut (the local pack) and of chart-strict-yaml (kustomize), the Helm of blueprint-release.yaml for release-own-tree and product-reads-only (which renders the product charts, with the yq of the runner), and nothing else. A guard that needs another tool (Node), the Go of another module or a
 # secret, or that reads the pull request itself, runs elsewhere: go-lint.yaml,
 # console-lint.yaml, check-lock-stages.yaml, redact-guard.yml, pull-request-guards.yaml.
 #
@@ -767,6 +767,12 @@ jobs:
       - name: 'cnpg-backup | Every CloudNativePG Cluster of a chart has a backup section and a schedule, and every kit release of such a chart gives it the bucket'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/cnpg-backup
+      - name: 'chart-strict-yaml | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && CHART_STRICT_YAML_TOOLS=required go test -count=1 ./cmd/chart-strict-yaml ./internal/publishedcharts
+      - name: 'chart-strict-yaml | No published chart renders a manifest in which a mapping key stands twice, at its defaults, its own value files and the values of the kit'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/chart-strict-yaml
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |
