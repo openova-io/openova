@@ -56167,8 +56167,14 @@ packages:
   flips: []
   implements: []
   proven_by: null
-  precondition: null
-  acceptance: []
+  precondition:
+    run: "ls docs/ledger/plan/done/FND-601.yaml"
+    expect: "docs/ledger/plan/done/FND-601.yaml"
+  acceptance:
+  - id: A1
+    run: "test \"$(grep -h '^merged_commit: ' docs/ledger/plan/done/*.yaml | grep -c -x 'merged_commit: [0-9a-f]\\{40\\}')\" -ge 82 && test \"$(grep -h '^merged_commit: ' docs/ledger/plan/done/*.yaml | grep -c -v -x 'merged_commit: [0-9a-f]\\{40\\}')\" -eq 0"
+  - id: A2
+    run: "for c in $(grep -h '^merged_commit: ' docs/ledger/plan/done/*.yaml | cut -d' ' -f2); do git merge-base --is-ancestor \"$c\" origin/main || { echo \"not on main: $c\"; exit 1; }; done"
   rollback: revert
   adr: null
   due: null
@@ -58905,3 +58911,526 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "Since INF-614 no node changes its own packages (ADR-0046), and nothing in the platform patches a node that already runs: a release changes the document of new nodes only. This task adds one more Plan to the chart of bp-system-upgrade-controller, in the form of the Plan node-ssh-trust: concurrency 1, every Linux node, control-plane nodes included and one after another, each node cordoned and drained first, then the security packages installed in the host, a reboot when the system asks for one, and the node returned only when it is Ready with its network agent Ready. A node that does not come back stops the roll. A new roll starts when the version value of the Plan changes, never by a timer of the node. Done when a chart render test holds the concurrency, the drain, the control-plane toleration and the order, and one roll over every node of a standing environment ends with no node NotReady at the same time as another. ADR-0046 then names the Plan in place of the steps by hand."
+- id: SVC-611
+  title: "The sign-in mail says who asked, for what and who sent it"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The sign-in notice names the caller in its subject and text, says what to do if the reader did not ask and which domain sent it, and sets the code in normal type; the API's own sign-in mail carries a Message-ID and declares the encoding of its parts."
+- id: NET-618
+  title: "The name servers' admin page runs in one region, beside its database"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "In a second region the page read its settings from the first region's database on every request and was slower than its one-second probes, so its release never became ready. The release now stands suspended there and starts at a promotion, and the sign-in gate of the second region reaches the page of the first."
+- id: CTL-606
+  title: "A refused own cloud key moves the focus to the reason every time"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "When the cutover refuses the owner's cloud key, the console moves the focus to the reason in the same step that draws it, also on a busy machine; before, the focus was lost for good when the page was drawn late, and the console's check round went red by chance."
+- id: CTL-822
+  title: "An install that converges after its budget reaches its hand-over by itself"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches:
+  - products/catalyst/bootstrap/api/internal/handler/deployments.go
+  - products/catalyst/bootstrap/api/internal/handler/handler.go
+  - products/catalyst/bootstrap/api/internal/handler/phase1_converged_late.go
+  - products/catalyst/bootstrap/api/internal/handler/phase1_converged_late_census_scope_6091_test.go
+  - products/catalyst/bootstrap/api/internal/handler/phase1_converged_late_loop_test.go
+  - products/catalyst/bootstrap/api/internal/handler/phase1_watch.go
+  - products/catalyst/bootstrap/api/internal/latehandover/census.go
+  - products/catalyst/bootstrap/api/internal/latehandover/loop.go
+  - scripts/baselines/api-structure.json
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "ls products/catalyst/bootstrap/api/internal/latehandover 2>/dev/null | wc -l"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "d=\"$(mktemp -d)\" && cd products/catalyst/bootstrap/api && go test -count=1 -v -run 'ConvergedLate' ./internal/handler/ > \"$d/out\" 2>&1 && for t in TestConvergedLate_HandsOverWithoutARestart TestConvergedLate_WaitsForTheLinkBetweenTheRegions; do grep -q -E \"^--- PASS: $t \" \"$d/out\" || { echo \"not passed: $t\"; exit 1; }; done"
+  - id: A2
+    run: "python3 scripts/check-api-structure.py"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 9
+    lines: 460
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An install that times out and converges later is marked ready and handed over by the parent itself, with no restart and no hand."
+- id: AIP-613
+  title: "The model gateway answers for four more model names"
+  area: AIP
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The gateway offers four more named models as aliases of the simulation back end, the back end's chart maps each name, and the model contract and the catalogue text name them. Before, only two names answered and a request for any other was refused."
+- id: AIP-614
+  title: "The model back end has a console behind the sign-in gate"
+  area: AIP
+  epic: null
+  type: new
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on:
+  - AIP-613
+  after: []
+  touches: []
+  resources: []
+  flips:
+  - AIP-G23
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A sovereign admin sees each account of the model back end with its use and its next renewal, pauses and resumes an account, and sets the rule that spreads the requests; the rule is kept over a restart. The console is reached only through its own instance of the sign-in gate, the network admits only the gate's Pods to it, and the rule can no longer be changed on the back end's admin port."
+- id: SVC-612
+  title: "A product on an environment sends its own notices through the environment's notification API"
+  area: SVC
+  epic: null
+  type: new
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips:
+  - SVC-G07
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The notification service accepts a product's own service account as a caller. A product registers a notice type with its text and the schema of its values, and sends POST /v1/notices for that type only; the Organization is read from the service account's namespace and never from the request. The recipient reads the caller's display name. Each caller has its own quota, and above it the answer is 429 quota-exceeded with Retry-After. GET /v1/notice-types and GET /v1/quota, planned in the contract today, answer. The mail leaves from the environment's own sender; a product's own sender domain is SVC-613."
+- id: SVC-613
+  title: "A product's notices leave from the product's own sender domain"
+  area: SVC
+  epic: null
+  type: new
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on:
+  - SVC-612
+  after: []
+  touches: []
+  resources: []
+  flips:
+  - SVC-G08
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A product names a sender domain of its own. The service answers with the DNS records to publish, uses the domain only after it has read them, signs with a key of that domain, and says in its status which record is missing. Until then the notices leave from the environment's own sender. One product can never send from the domain of another."
+- id: CTL-607
+  title: "The handler package's tests pass twice in one process"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The test that proves the guard of the shared test seams records an ask that is never cleared, so its second run in the same process finds the ask of the first, sees no trip and fails. The record is cleared at the end of the test, and go test -count=2 over the package is green."
+- id: SEC-611
+  title: "The storefront's sign-in code leaves through the notification service"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The storefront's sign-in service composes its code mail itself and dials the mail server without checking its certificate, before it sends the mail account's password; the mail has no Message-ID and declares no encoding. It sends the code as a sign-in notice through the notification service instead, and its own composer and its mail account are removed."
+- id: ACC-613
+  title: "The code page and the sign-in dialog show words, not error codes"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The page for the code and the sign-in dialog translate each error of the API into a sentence with the next step, the dialog says code like the page and the mail do, and it refuses a malformed address before it sends."
+- id: ACC-614
+  title: "The admin pages load no font from an outside host"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The layout of the admin pages names the fonts of the system, as the other pages do since ACC-610, so they open at full speed where no outside host is reached."
+- id: CTL-608
+  title: "The filled buttons of the resource pages are readable in the dark theme"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Three buttons of the resource list and the apply page set white on the brand colour, a contrast of about 2.1 to 1 in the dark theme. They use the button colours of the theme and reach 4.5 to 1 in both themes."
+- id: CTL-609
+  title: "Hint texts are readable in the light sign-in dialog"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The hint texts of the sign-in dialog are too faint on its light ground. They use a text colour of the theme that reaches 4.5 to 1 in both themes."
+- id: CTL-611
+  title: "The converging pill is readable in the light theme"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The pill that says that an environment is converging writes light blue on a light ground. It uses the status colours of the theme and reaches 4.5 to 1 in both themes."
+- id: AIP-615
+  title: "The agent workspace's image is built from the next version of its source"
+  area: AIP
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The image of the per-Organization agent workspace is built from the next version of its source: the workspace's address opens the workspace, a stopped agent stays in the list and goes on where it was, and agents can commit and push in a repository that was cloned for them."
+- id: NET-619
+  title: "The second region's name server receives the zones: a transfer key that stands is not written again"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The Jobs that set up the zone transfer between two regions read each key before they write it, so a key that already stands no longer stops them. The second region's name server then holds the installation's own zone and the pool's parent zones, answers for them, and its wildcard certificate can be issued."
+- id: SVC-614
+  title: "The two-region database chart's function test runs where its cluster client exists"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The function test of the two-region database chart runs in an image that holds the clients it calls, so it judges the database pair: it passes on a healthy pair and names the fault on a broken one. Before, its Pod ran the database image, which has no Kubernetes client, so the test ended with a failure on every cluster, also a healthy one. A render test refuses an image without that client."
+- id: AIP-616
+  title: "The gate of the agent workspace says what happened and offers the way on"
+  area: AIP
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A person whose sign-in at the agent workspace took longer than the gate waited, or who kept a link to the way back, reads a page that says in plain words what happened and has one button to sign in once more. The gate waits longer for a slow sign-in, and the page also has its own words for a person without access and for a workspace that does not answer yet. Before, the person read the bare page 403 Forbidden of the gate's proxy."
+- id: ACC-615
+  title: "Every sign-in gate says what happened, and the sign-in page names where the person goes on to"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on:
+  - AIP-616
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Every other gate of the platform that uses the same proxy as the agent workspace shows a page that says what happened and offers the way on, instead of the proxy's bare page 403 Forbidden after a slow sign-in or a kept link. The sign-in page names the application the person goes on to, by the name of its registered sign-in client, and names nothing when the client is unknown."
