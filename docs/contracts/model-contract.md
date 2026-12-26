@@ -36,6 +36,7 @@ The keys are a closed list of the alias document, the values of kit slot 81. Eac
 | `agent-default` | Agents that decide, and tool use | back end `simulation`, upstream model `sim-default` | back end `selfhosted`, the served model name |
 | `agent-fast` | Short reads and summaries | back end `simulation`, upstream model `sim-fast` | back end `selfhosted`, the same or a smaller model |
 | `conformance-echo` | Gate checks only | back end `stub` | back end `stub` |
+| `opus`, `fable`, `sonnet`, `haiku` | A person or an application that tries or compares one named model. First reader: the lab applications of a Sovereign | back end `simulation`, upstream models `sim-opus`, `sim-fable`, `sim-sonnet`, `sim-haiku` | removed with the back end `simulation`; a caller that must outlive it uses the first two |
 
 A request whose `model` is not an alias gets HTTP 404 with the error code `model_not_found`. A new alias is added by a work package that names its first reader. A change of back end is a change of the alias mapping in Git; it never changes a caller. The aliases of the task back ends are added that way, together with the `url` of their back end in slot 81.
 
