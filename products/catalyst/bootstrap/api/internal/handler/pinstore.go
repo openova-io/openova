@@ -24,11 +24,13 @@ package handler
 import (
 	"sync"
 	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinmail"
 )
 
 // pinTTL — how long a freshly-issued PIN remains valid before /pin/verify
 // rejects it as expired. 10 minutes per founder spec on #688.
-const pinTTL = 10 * time.Minute
+const pinTTL = signinmail.CodeTTL
 
 // pinIssueCooldown — minimum interval between consecutive /pin/issue calls
 // for the same email. Prevents spamming the operator's inbox if a button

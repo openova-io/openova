@@ -247,5 +247,14 @@ spec:
     # Default false per docs/BLUEPRINT-AUTHORING.md §11.2 — operator
     # opts in via per-cluster overlay.
     enablePodMonitor: false
+  {{- /* Decision record 0036, B1: archive and daily backup (_cnpg-backup.tpl). */}}
+  {{- $backup := (dict "backup" .Values.database.backup "name" $n.self "namespace" (include "bp-wordpress-tenant.cnpgNamespace" .)) }}
+  {{- with include "bp-wordpress-tenant.cnpgBackupSpec" $backup }}
+  {{- . | nindent 2 }}
+  {{- end }}
+{{- with include "bp-wordpress-tenant.cnpgBackupSchedule" $backup }}
+---
+{{ . }}
+{{- end }}
 {{- end }}
 {{- end }}

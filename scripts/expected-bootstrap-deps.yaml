@@ -184,7 +184,7 @@ slots:
     # #3373 (2026-06-13): restored (placement-as-data; see slot 09 note).
     # bp-secrets-store-csi dep (SEC-342): SecretProviderClass gitea-sso. No
     # cycle: bp-secrets-store-csi ← bp-openbao.
-    depends_on: [bp-keycloak, bp-gateway-api, bp-cnpg, bp-postgres-shared, bp-secrets-store-csi]
+    depends_on: [bp-keycloak, bp-gateway-api, bp-cnpg, bp-postgres-shared, bp-secrets-store-csi, bp-reflector]
     wave: present
   - slot: 11
     name: bp-powerdns
@@ -197,7 +197,7 @@ slots:
     # "secret pdns-pg-app not found" (caught live during otech28).
     # bp-external-secrets-stores dep (SEC-235): the chart renders an
     # ExternalSecret, a SecretStore and a seed Job that writes into OpenBao.
-    depends_on: [bp-cert-manager, bp-gateway-api, bp-cnpg, bp-external-secrets-stores]
+    depends_on: [bp-cert-manager, bp-gateway-api, bp-cnpg, bp-external-secrets-stores, bp-reflector]
     wave: present
   - slot: "11a"
     name: bp-powerdns-admin
@@ -261,7 +261,7 @@ slots:
     # enable_shared_pg contract); harmless empty-Ready edge otherwise.
     # bp-secrets-store-csi (SEC-218): the chart renders a SecretProviderClass
     # (SEC-212), whose kind slot 15b installs (tools/guards/cmd/kit-spc-depends).
-    depends_on: [bp-gitea, bp-gateway-api, bp-keycloak, bp-cnpg, bp-crossplane-claims, bp-postgres-shared-c, bp-secrets-store-csi]
+    depends_on: [bp-gitea, bp-gateway-api, bp-keycloak, bp-cnpg, bp-crossplane-claims, bp-postgres-shared-c, bp-secrets-store-csi, bp-reflector]
     wave: present
   - slot: 14
     name: bp-crossplane-claims
@@ -358,7 +358,7 @@ slots:
   # dependsOn (the gate is a values-substitute, orthogonal to the DAG).
   - slot: 16b
     name: bp-cnpg-pair
-    depends_on: [bp-cnpg]
+    depends_on: [bp-cnpg, bp-reflector]
     wave: present
   # bp-postgres-shared-b (slot 16c) + bp-postgres-shared-c (slot 16d) —
   # instances B + C of the #3188 three-instance model (founder NS-2):
@@ -435,7 +435,7 @@ slots:
     # bp-secrets-store-csi dep (SEC-343): the chart renders SecretProviderClass
     # objects for the pods that mount their inputs as files from OpenBao. No
     # cycle: bp-secrets-store-csi ← bp-openbao.
-    depends_on: [bp-cnpg, bp-cert-manager, bp-gateway-api, bp-external-secrets, bp-postgres-shared, bp-external-secrets-stores, bp-secrets-store-csi]
+    depends_on: [bp-cnpg, bp-cert-manager, bp-gateway-api, bp-external-secrets, bp-postgres-shared, bp-external-secrets-stores, bp-secrets-store-csi, bp-reflector]
     wave: W2.K1
   - slot: 6a
     name: bp-self-sovereign-cutover
@@ -898,6 +898,7 @@ slots:
     name: bp-chargeback
     depends_on:
       - bp-cnpg
+      - bp-reflector
       - bp-catalyst-platform
       - bp-secrets-store-csi
     wave: present
@@ -969,7 +970,7 @@ slots:
   # depends on it.
   - slot: 83
     name: bp-ops-records
-    depends_on: [bp-cnpg, bp-openbao, bp-secrets-store-csi, bp-cilium, bp-catalyst-platform]
+    depends_on: [bp-cnpg, bp-openbao, bp-secrets-store-csi, bp-cilium, bp-catalyst-platform, bp-reflector]
     wave: present
 
   # ---- Slot 85 — bp-speech, transcription of the model plane (PRD-306).
@@ -987,7 +988,9 @@ slots:
   # definitions) and the Substrate (bp-kagent), whose Pod Certificate CA pools
   # mount from OpenBao by the CSI driver (bp-openbao, bp-secrets-store-csi) and
   # whose secret store and its secrets need the kinds of External Secrets
-  # (bp-external-secrets-stores). The first two render nothing that reads
+  # (bp-external-secrets-stores), and whose database is a CloudNativePG Cluster
+  # (bp-cnpg) that archives with the reflected bucket key (bp-reflector). The
+  # first two render nothing that reads
   # OpenBao, so they do not wait for it.
   - slot: 86
     name: bp-kagent-crds
@@ -999,7 +1002,7 @@ slots:
     wave: present
   - slot: 86
     name: bp-kagent
-    depends_on: [bp-kagent-atelet, bp-openbao, bp-secrets-store-csi, bp-external-secrets-stores]
+    depends_on: [bp-kagent-atelet, bp-openbao, bp-secrets-store-csi, bp-external-secrets-stores, bp-cnpg, bp-reflector]
     wave: present
 
   # ---- Slot 95 — bp-stalwart-sovereign, the Sovereign's own mail server. It

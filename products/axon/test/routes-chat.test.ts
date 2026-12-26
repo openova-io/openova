@@ -195,9 +195,28 @@ test("bad stream fields are 400 with their param", async () => {
   assert.equal((await chat({ model: "__proto__" })).status, 404);
 });
 
+test("service_tier and priority reach the queue, and the tier comes back", async () => {
+  const ask = (more: object) => s.post("/v1/chat/completions", { model: "sim-default", messages: [{ role: "user", content: "hi" }], ...more });
+  for (const [service_tier, told] of [["priority", "priority"], ["fast", "priority"], ["flex", "flex"], ["default", "default"], ["auto", "default"], [null, "default"]]) {
+    const r = await ask({ service_tier, priority: 7 });
+    assert.deepEqual([r.status, (await r.json()).service_tier, r.headers.get("x-openova-ignored")], [200, told, null]);
+    const seen = s.engine.seen.at(-1)!;
+    assert.deepEqual([seen.tier ?? "default", seen.priority], [told, 7]);
+  }
+  // whom it is for: the gateway names the organization and the key
+  await s.post("/v1/chat/completions", { model: "sim-default", messages: [{ role: "user", content: "hi" }] }, { "x-openova-organization": "acme", "x-openova-principal": "talks", "x-openova-principal-kind": "agent" });
+  assert.deepEqual([s.engine.seen.at(-1)!.organization, s.engine.seen.at(-1)!.principal], ["acme", "agent/talks"]);
+  const chunks = await (await ask({ service_tier: "flex", stream: true })).text();
+  assert.ok(chunks.includes('"service_tier":"flex"') && !chunks.includes('"service_tier":"default"'));
+  for (const priority of [1.5, "high"]) {
+    const r = await ask({ priority });
+    assert.deepEqual([r.status, (await r.json()).error.param], [400, "priority"]);
+  }
+});
+
 test("known fields without effect are named, and the ones no chat rule looks at are checked", async () => {
   const ask = (more: object) => s.post("/v1/chat/completions", { model: "sim-default", messages: [{ role: "user", content: "hi" }], ...more });
-  const r = await ask({ moderation: { model: "x" }, prompt_cache_options: { mode: "explicit" }, service_tier: "priority", metadata: { a: "b" }, user: null });
+  const r = await ask({ moderation: { model: "x" }, prompt_cache_options: { mode: "explicit" }, service_tier: "scale", metadata: { a: "b" }, user: null });
   assert.equal(r.status, 200);
   assert.deepEqual(r.headers.get("x-openova-ignored")!.split(",").sort(), ["moderation", "prompt_cache_options", "service_tier"]);
   for (const [more, param] of [

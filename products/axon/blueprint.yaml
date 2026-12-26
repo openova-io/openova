@@ -6,7 +6,7 @@ kind: Blueprint
 metadata:
   name: bp-axon
 spec:
-  version: 0.1.28
+  version: 0.1.29
   card:
     title: Axon
     summary: The simulation back end of the model plane — serves the model contract through subscription sign-ins or keys of the provider's API until the Sovereign's own models run.
@@ -31,11 +31,12 @@ spec:
       - Paying users. Axon is for lab use, whatever login is stored; for paying users the gateway gets
         another back end, and the application does not change.
 
-      How much it carries: 8 answers at the same time, for all applications of the Sovereign together. 16 more
-      requests wait, each up to 30 seconds. After that a request gets 429 with Retry-After: wait that long
-      and a growing, random pause. When every login has used up its quota, that can be hours or days:
-      treat it like the 503 below. One call, a stream too, is cut after 300 seconds: ask for long work in
-      parts.
+      How much it carries: 8 answers at the same time, for all applications of the Sovereign together. When they
+      are taken, a request with service_tier priority goes before the others: send it for a person who waits,
+      such as a talk. Send flex for work that can wait: it goes last and takes at most half of the places. Of
+      each kind 16 requests wait, each up to 30 seconds. After that a request gets 429 with Retry-After: wait
+      that long and a growing, random pause. When every login has used up its quota, that can be hours or days:
+      treat it like the 503 below. One call, a stream too, is cut after 300 seconds: ask for long work in parts.
 
       While no login is stored, every chat request gets 503 with the code simulation_credential_invalid.
       An application then treats its model functions as off and goes on working. A sovereign-admin

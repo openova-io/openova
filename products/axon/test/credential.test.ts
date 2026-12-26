@@ -4,7 +4,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { loadConfig } from "../src/config.js";
-import { Credential, DOCUMENT_KEY, PERSIST_RETRY_MS, KEY_MEMBER, RETRY_LAST_MS, RETRY_MS, TOKEN_URL } from "../src/credential.js";
+import { Credential, DOCUMENT_KEY, PERSIST_RETRY_MS, KEY_MEMBER, LOOK_MS, RETRY_LAST_MS, RETRY_MS, TOKEN_URL } from "../src/credential.js";
 import { HttpError } from "../src/core.js";
 import { OwnedLogin } from "../src/pool.js";
 
@@ -20,8 +20,9 @@ interface Call { url: string; method: string; headers: Record<string, string>; b
 type Answer = { status: number; body: unknown } | Promise<{ status: number; body: unknown }>;
 
 /** A clock, the timers on it, and a fetch that answers the provider and OpenBao as scripted. */
-function rig(file: string | undefined, script: { token?: Answer[]; write?: Answer[] } = {}, cfg = CFG) {
+function rig(first: string | undefined, script: { token?: Answer[]; write?: Answer[] } = {}, cfg = CFG) {
   const clock = { t: T0 };
+  const place = { text: first };
   const timers: { fn: () => void; at: number }[] = [];
   const calls: Call[] = [];
   const answer = (a: Answer | undefined) => Promise.resolve(a ?? { status: 500, body: {} }).then(({ status, body }) => new Response(JSON.stringify(body), { status }));
@@ -36,7 +37,7 @@ function rig(file: string | undefined, script: { token?: Answer[]; write?: Answe
     ...cfg,
     fetch,
     now: () => clock.t,
-    readFile: (path) => (path === cfg.file ? file : JWT),
+    readFile: (path) => (path === cfg.file ? place.text : JWT),
     timers: { set: (fn, ms) => timers.push({ fn, at: clock.t + ms }) && timers[timers.length - 1], clear: (h) => void (timers.includes(h as never) && timers.splice(timers.indexOf(h as never), 1)) },
     log: (line) => logs.push(line),
   });
@@ -49,7 +50,7 @@ function rig(file: string | undefined, script: { token?: Answer[]; write?: Answe
     await settle();
   };
   const of = (pred: (c: Call) => boolean) => calls.filter(pred);
-  return { clock, timers, calls, credential, fire, tokenCalls: () => of((c) => c.url === TOKEN_URL), writes: () => of((c) => c.url.endsWith(cfg.kvPath)) };
+  return { clock, place, timers, calls, credential, fire, tokenCalls: () => of((c) => c.url === TOKEN_URL), writes: () => of((c) => c.url.endsWith(cfg.kvPath)) };
 }
 
 async function settle(): Promise<void> {
@@ -179,10 +180,42 @@ test("an absent file sets absent and every use answers 503 simulation_credential
     r.credential.load();
     await r.credential.start();
     assert.deepEqual(r.credential.state(), { state: "absent" });
-    assert.deepEqual([r.calls.length, r.timers.length], [0, 0]);
+    assert.deepEqual([r.calls.length, r.timers.map((t) => t.at - T0)], [0, [LOOK_MS]]);
     assert.throws(() => r.credential.accessToken(), (err) => err instanceof HttpError && err.status === 503 && err.code === "simulation_credential_invalid");
     assert.equal(new OwnedLogin("e1", r.credential).token(), undefined);
   }
+});
+
+test("a document that is stored later is found without a restart, a sign-in and a key alike, and no other text is told of twice", async () => {
+  const r = rig("");
+  r.credential.load();
+  await r.credential.start();
+  const said = logs.length;
+  await r.fire();
+  await r.fire();
+  assert.deepEqual([logs.length, r.credential.state().state, r.credential.stored, r.timers.length], [said, "absent", false, 1]);
+  r.place.text = "half a docum";
+  await r.fire();
+  assert.deepEqual([logs.length, r.credential.state().state, r.credential.stored, r.timers.length], [said + 1, "absent", true, 1]);
+  r.place.text = doc(r.clock.t + HOUR);
+  const at = r.clock.t + LOOK_MS;
+  await r.fire();
+  assert.equal(r.credential.accessToken(), ACCESS);
+  // from here on as with a document of the start: its version is read, and one refresh is armed
+  assert.deepEqual([r.calls.filter((c) => c.url.includes("/metadata/")).length, r.timers.map((t) => t.at)], [1, [at - LOOK_MS + HOUR - CFG.refreshMarginMs]]);
+
+  const k = rig(undefined);
+  k.credential.load();
+  await k.credential.start();
+  k.place.text = JSON.stringify({ [KEY_MEMBER]: { key: KEY } });
+  await k.fire();
+  assert.deepEqual([k.credential.accessToken(), k.timers.length, k.calls.length], [KEY, 0, 0]);
+
+  const s = rig("");
+  s.credential.load();
+  await s.credential.start();
+  s.credential.stop();
+  assert.equal(s.timers.length, 0);
 });
 
 test("a login of the pool gives the access token in use now, and its state", async () => {

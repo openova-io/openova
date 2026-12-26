@@ -295,6 +295,7 @@ listenerTLS:
     - keycloak
     - machine-ops
     - model-gateway
+    - platform
     - powerdns
     - seaweedfs
     - sso-bridge
@@ -309,7 +310,7 @@ listenerCA:
   # (tests/kyverno-harbor-proxy-images.sh).
   image:
     repository: harbor.openova.io/proxy-ghcr/openova-io/openova/sovereign-ops
-    tag: "d258b2d"  # sovereign-ops pin
+    tag: "2510098"  # sovereign-ops pin
   # The image is first-party: after the cutover the Sovereign's registry
   # serves it only to a pull with a login, the Secret ghcr-pull every kit
   # namespace holds (tools/guards/cmd/pull-credentials).
@@ -352,6 +353,8 @@ kubernetesAuth:
   role: external-secrets
   # ESO ServiceAccount + namespace that the role binds to. Must match
   # platform/external-secrets/chart/values.yaml clusterSecretStore.kubernetesAuth.
+  # templates/store-account-scope.yaml lets this account ask for a token of the
+  # account flux-system/eso-reader, which the SecretStore there signs in with.
   serviceAccountName: external-secrets
   serviceAccountNamespace: external-secrets-system
   # KV mount that the role grants read access to (matches
@@ -525,6 +528,11 @@ transitKeys: []
 #                 project only, as the config.json the copy of release-sync
 #                 reads, at the one path its SecretProviderClass reads
 #                 (clusters/_template/release-sync, SOV-520).
+#   notification-mail-login
+#                 the bootstrap Job of bp-stalwart-sovereign (namespace
+#                 platform): the login of the send-only mail user of the
+#                 notice service (bp-notification, ADR-0044), at the one path
+#                 that service mounts.
 producers:
   - name: catalyst-api
     serviceAccount: catalyst-api-cutover-driver
@@ -566,6 +574,11 @@ producers:
     namespace: harbor
     paths:
       - "flux-system/sa/release-sync/registry-login/e1"
+  - name: notification-mail-login
+    serviceAccount: bp-stalwart-sovereign
+    namespace: platform
+    paths:
+      - "notification/sa/notification/mail-login/e1"
 
 # ── Snapshot backup to object storage (SEC-180) ──────────────────────────
 # CronJob openbao-backup (templates/backup-snapshot.yaml) puts one raft snapshot
@@ -815,6 +828,23 @@ peerTrust:
   kvPathPrefix: openova/apps
   # Identity token lifetime; ESO refreshes it well inside this.
   tokenTTL: 1h
+
+# templates/store-account-scope.yaml: in this release's namespace and in the
+# namespaces below, only the cluster's own components and Flux act as a
+# service account: token Secrets, token requests, Pods and what makes Pods,
+# and the ConfigMaps the store's own Pods run.
+# namespaces: the core namespaces whose accounts reach the store's
+#   configuration or the cluster's.
+# The secret operator of kubernetesAuth above asks for a token of the account
+# flux-system/eso-reader, and for nothing else.
+# administrator: the ONE sign-in let in by name, the exact user name of the cluster
+#   administrator's sign-in. The default is the sign-in that the provisioning
+#   hands out until the hand-over deletes it; afterwards the name has no
+#   account, and this rule keeps anyone from obtaining a token for a new one.
+#   Never the account of a program inside the cluster. "" = no exception.
+storeAccountScope:
+  namespaces: [flux-system, velero, kube-system]
+  administrator: system:serviceaccount:kube-system:parent-bootstrap
 
 # ── The namespaces of an Organization (SEC-259) ───────────────────────────
 # An Organization's namespaces are created at run time, so no list here can

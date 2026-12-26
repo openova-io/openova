@@ -17,7 +17,8 @@
 # controller itself mounts nothing of this slot, so an Organization is created
 # whether the agent platform is installed, not Ready, or absent. The post-render step of the release substrate points the
 # router and the credential provider at those derived ConfigMaps, gives the
-# API server its database URL (client certificate, no password), admits the
+# API server its database URL (client certificate, no password) and the authority
+# of the database's certificate, admits the
 # Organization controller and the Organizations' kagent controllers to the API
 # server on 443 only, mounts the Pod Certificate CA pools from OpenBao by the
 # CSI driver (no Secret object; the SecretProviderClass is a template of the
@@ -26,10 +27,20 @@
 # fresh cluster; the Job of podcert-ca-pools-job.yaml beside it makes the pools
 # once OpenBao answers), mounts the signing pools of the actors the same way
 # (actor-pools.yaml, actor-pools-job.yaml), gives the object store the access key
-# born in OpenBao, and narrows upstream's cluster-wide rights. The chart writes
-# two Secrets from OpenBao, both in the register of Secret objects:
-# egress-mitm-ca-pool, which upstream's controller reads through the Kubernetes
-# API, and kagent-rustfs-credentials, which its readers take from the environment.
+# born in OpenBao, and narrows upstream's cluster-wide rights.
+#
+# The database is the chart's own CloudNativePG Cluster substrate-postgres with
+# the Service postgres (platform/kagent/chart/templates/postgres.yaml), one in
+# each region: the spaces of a region are written by that region's controller
+# into that region's Substrate, so no region reads another's database. It admits
+# the API server's two users by their Pod Certificates and nobody by password.
+#
+# The chart writes three Secrets from OpenBao, all in the register of Secret
+# objects: egress-mitm-ca-pool, which upstream's controller reads through the
+# Kubernetes API, kagent-rustfs-credentials, which its readers take from the
+# environment, and substrate-postgres-client-ca, the client authority the
+# database operator takes only as a Secret. A fourth, object-storage, is the
+# reflected copy the database's backup reads.
 # The rights:
 #   - the credential provider's cluster-wide read of every Secret is removed;
 #     it reads Secrets only in a namespace the Organization controller binds
@@ -66,7 +77,7 @@ spec:
   chart:
     spec:
       chart: bp-kagent
-      version: 0.1.5
+      version: 0.1.6
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -103,7 +114,7 @@ spec:
   chart:
     spec:
       chart: bp-kagent
-      version: 0.1.5
+      version: 0.1.6
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -166,10 +177,15 @@ spec:
     - name: bp-secrets-store-csi
     # The kinds ExternalSecret, PushSecret and SecretStore of the chart.
     - name: bp-external-secrets-stores
+    # The kinds Cluster and ScheduledBackup of the database.
+    - name: bp-cnpg
+    # The copy of object-storage in ate-system, which the database's archive and
+    # backup read.
+    - name: bp-reflector
   chart:
     spec:
       chart: bp-kagent
-      version: 0.1.5
+      version: 0.1.6
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -189,6 +205,18 @@ spec:
     disableWait: true
     remediation:
       retries: 3
+  valuesFrom:
+    # The archive and the daily backup of the database (decision record 0036,
+    # B1). Not optional: without the Secret the release waits, it does not
+    # install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: cnpg.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: cnpg.backup.objectStore.endpoint
   values:
     global:
       # The stage of the store's listener (SEC-330): the Job of the CA pools
@@ -196,6 +224,10 @@ spec:
       openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     cluster: true
     clusterCRDs: false
+    cnpg:
+      backup:
+        # In the archive's path: each region has its own database.
+        region: "${SOVEREIGN_REGION_CANONICAL_LABEL:-}"
     substrate:
       ateApi:
         authorization:
@@ -212,7 +244,11 @@ spec:
     - kustomize:
         patches:
           # The database URL of the API server, in place of upstream's two
-          # Secret references.
+          # Secret references. The database's certificate is of its operator's
+          # own authority, whose public certificate (ca.crt alone, never the
+          # key beside it) is mounted; the API server reads the file again for
+          # each new connection, so a renewed authority needs no restart. Not
+          # optional: the Pod waits until the operator has made it.
           - patch: |
               apiVersion: apps/v1
               kind: Deployment
@@ -226,11 +262,22 @@ spec:
                       - name: ate-api-server
                         env:
                           - name: ATE_API_POSTGRES_READ_WRITE_CONNECTION_STRING
-                            value: "postgres://substrate_readwrite_user@postgres.ate-system.svc:5432/substrate?sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem&sslcert=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem"
+                            value: "postgres://substrate_readwrite_user@postgres.ate-system.svc:5432/substrate?sslmode=verify-full&sslrootcert=/run/substrate-postgres-ca/ca.crt&sslcert=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_readwrite_user.pem"
                             valueFrom: null
                           - name: ATE_API_POSTGRES_OWNER_CONNECTION_STRING
-                            value: "postgres://substrate_owner_user@postgres.ate-system.svc:5432/substrate?sslmode=verify-full&sslrootcert=/run/servicedns.podcert.ate.dev/trust-bundle.pem&sslcert=/run/postgres.podcert.ate.dev/substrate_owner_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_owner_user.pem"
+                            value: "postgres://substrate_owner_user@postgres.ate-system.svc:5432/substrate?sslmode=verify-full&sslrootcert=/run/substrate-postgres-ca/ca.crt&sslcert=/run/postgres.podcert.ate.dev/substrate_owner_user.pem&sslkey=/run/postgres.podcert.ate.dev/substrate_owner_user.pem"
                             valueFrom: null
+                        volumeMounts:
+                          - name: postgres-server-ca
+                            mountPath: /run/substrate-postgres-ca
+                            readOnly: true
+                    volumes:
+                      - name: postgres-server-ca
+                        secret:
+                          secretName: substrate-postgres-ca
+                          items:
+                            - key: ca.crt
+                              path: ca.crt
           # The router reads the caller list the Organization controller
           # writes (upstream's config plus one rule per Organization).
           - patch: |
@@ -247,13 +294,19 @@ spec:
                         configMap:
                           name: atenet-router-agent-spaces
           # The credential provider reads the namespace policies the
-          # Organization controller writes.
+          # Organization controller writes. It was not seen to read a changed
+          # file again, so Reloader (slot 28) replaces its Pod when the
+          # controller rewrites the ConfigMap. atenet-router re-reads its file
+          # by itself and gets no such annotation: a restart cuts open
+          # connections.
           - patch: |
               apiVersion: apps/v1
               kind: Deployment
               metadata:
                 name: k8s-credential-provider
                 namespace: ate-system
+                annotations:
+                  configmap.reloader.stakater.com/reload: k8s-credential-provider-agent-spaces
               spec:
                 template:
                   spec:
@@ -459,6 +512,10 @@ spec:
                               secretKeyRef:
                                 name: kagent-rustfs-credentials
                                 key: AWS_SECRET_ACCESS_KEY
+          # The Job's template is immutable and upstream gives it one fixed name:
+          # a finished Job that stays makes the next upgrade that changes the
+          # template fail. It is removed ten minutes after it ends, and the next
+          # upgrade makes it anew (it creates the bucket only if it is missing).
           - patch: |
               apiVersion: batch/v1
               kind: Job
@@ -466,6 +523,7 @@ spec:
                 name: rustfs-bucket-init
                 namespace: ate-system
               spec:
+                ttlSecondsAfterFinished: 600
                 template:
                   spec:
                     containers:
@@ -581,10 +639,42 @@ spec:
                           tcpSocket:
                             port: api
                           periodSeconds: 10
+          # A Pod of either budget that is not Ready never holds the drain of
+          # its machine; upstream's chart offers no value for the field.
+          - patch: |
+              apiVersion: policy/v1
+              kind: PodDisruptionBudget
+              metadata:
+                name: ate-api-server
+                namespace: ate-system
+              spec:
+                unhealthyPodEvictionPolicy: AlwaysAllow
+          - patch: |
+              apiVersion: policy/v1
+              kind: PodDisruptionBudget
+              metadata:
+                name: ate-idp-server
+                namespace: ate-system
+              spec:
+                unhealthyPodEvictionPolicy: AlwaysAllow
 ---
 # The Organization controller's record of every space name it ever created
 # (never reused) and the two derived configurations it writes. Flux creates
 # each once and never overwrites the controller's content.
+#
+# atenet-router and k8s-credential-provider end at start without their file,
+# also before the first Organization. So both start with what the controller
+# writes for no Organization: the router configuration of the chart with an
+# empty list of allowed callers, and no namespace policy. Measured on a live
+# cluster: with the two keys both became ready within 75 seconds, 0 restarts.
+#
+# What a later change does, measured on a live cluster:
+#   atenet-router            loads the changed file by itself (21 seconds after
+#                            the change: "state_manager loaded config from
+#                            File(...)"), 0 restarts;
+#   k8s-credential-provider  logged no re-read in three minutes; with the
+#                            Reloader annotation of the patch above its Pod was
+#                            replaced at once and ready a minute later.
 apiVersion: v1
 kind: ConfigMap
 metadata:
@@ -605,7 +695,184 @@ metadata:
     catalyst.openova.io/slot: "86"
   annotations:
     kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
-data: {}
+data:
+  config.yaml: |
+    backends:
+    - dynamic: {}
+      name: dynamic
+      policies:
+        backendTunnel:
+          mode: connect
+          policies:
+            backendTLS:
+              cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+              insecureHost: true
+              key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+              root: /run/podidentity.podcert.ate.dev/trust-bundle.pem
+          proxy:
+            backend: /dynamic
+        http:
+          version: HTTP/1.1
+    binds:
+    - listeners:
+      - protocol: HTTPS
+        routes: []
+        tls:
+          cert: /run/servicedns.podcert.ate.dev/credential-bundle.pem
+          key: /run/servicedns.podcert.ate.dev/credential-bundle.pem
+          root: /run/podidentity.podcert.ate.dev/trust-bundle.pem
+      port: 8444
+      tunnelProtocol: connect
+    - listeners:
+      - protocol: HTTP
+        routes:
+        - backends:
+          - backend: /dynamic
+          matches:
+          - path:
+              pathPrefix: /
+          name: substrate-actors-tunneled
+          policies:
+            directResponse:
+              conditional:
+              - body: Invalid ate-target-actor header
+                condition: |-
+                  ('ate-target-actor' in source.connectHeaders &&
+                   size(source.connectHeaders.raw()['ate-target-actor']) != 1) ||
+                  ('ate-target-actor' in request.headers &&
+                   size(request.headers.raw()['ate-target-actor']) != 1)
+                status: 404
+            substrateIngress:
+              connectTargetPort: 8443
+              host: api.ate-system.svc:443
+              policies:
+                backendTLS:
+                  cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                  key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                  root: /run/servicedns-ca/trust-bundle.pem
+                http:
+                  requestTimeout: 60s
+              requestParking:
+                budget: 60s
+        - backends:
+          - backend: /dynamic
+            policies:
+              http:
+                version: HTTP/2.0
+          matches:
+          - headers:
+            - name: content-type
+              value:
+                regex: (?i)^application/grpc([+;].*)?$
+            method: POST
+          name: substrate-actors-tunneled-grpc
+          policies:
+            directResponse:
+              conditional:
+              - body: Invalid ate-target-actor header
+                condition: |-
+                  ('ate-target-actor' in source.connectHeaders &&
+                   size(source.connectHeaders.raw()['ate-target-actor']) != 1) ||
+                  ('ate-target-actor' in request.headers &&
+                   size(request.headers.raw()['ate-target-actor']) != 1)
+                status: 404
+            substrateIngress:
+              connectTargetPort: 8443
+              host: api.ate-system.svc:443
+              policies:
+                backendTLS:
+                  cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                  key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+                  root: /run/servicedns-ca/trust-bundle.pem
+                http:
+                  requestTimeout: 60s
+              requestParking:
+                budget: 60s
+      mode: internal
+    config:
+      backend:
+        allowDynamicLoopback: true
+        poolMaxSize: 0
+      statsAddr: 0.0.0.0:15020
+    frontendPolicies:
+      networkAuthorization:
+        rules:
+        - allow: source.spiffeId in []
+    gateways:
+      https:
+        port: 8443
+        protocol: HTTPS
+        tls:
+          cert: /run/servicedns.podcert.ate.dev/credential-bundle.pem
+          key: /run/servicedns.podcert.ate.dev/credential-bundle.pem
+          root: /run/podidentity.podcert.ate.dev/trust-bundle.pem
+    routes:
+    - backends:
+      - backend: /dynamic
+      gateways:
+      - https
+      matches:
+      - path:
+          pathPrefix: /
+      name: substrate-actors
+      policies:
+        directResponse:
+          conditional:
+          - body: Invalid ate-target-actor header
+            condition: |-
+              ('ate-target-actor' in source.connectHeaders &&
+               size(source.connectHeaders.raw()['ate-target-actor']) != 1) ||
+              ('ate-target-actor' in request.headers &&
+               size(request.headers.raw()['ate-target-actor']) != 1)
+            status: 404
+        substrateIngress:
+          connectTargetPort: 8443
+          host: api.ate-system.svc:443
+          policies:
+            backendTLS:
+              cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+              key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+              root: /run/servicedns-ca/trust-bundle.pem
+            http:
+              requestTimeout: 60s
+          requestParking:
+            budget: 60s
+    - backends:
+      - backend: /dynamic
+        policies:
+          http:
+            version: HTTP/2.0
+      gateways:
+      - https
+      matches:
+      - headers:
+        - name: content-type
+          value:
+            regex: (?i)^application/grpc([+;].*)?$
+        method: POST
+      name: substrate-actors-grpc
+      policies:
+        directResponse:
+          conditional:
+          - body: Invalid ate-target-actor header
+            condition: |-
+              ('ate-target-actor' in source.connectHeaders &&
+               size(source.connectHeaders.raw()['ate-target-actor']) != 1) ||
+              ('ate-target-actor' in request.headers &&
+               size(request.headers.raw()['ate-target-actor']) != 1)
+            status: 404
+        substrateIngress:
+          connectTargetPort: 8443
+          host: api.ate-system.svc:443
+          policies:
+            backendTLS:
+              cert: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+              key: /run/podidentity.podcert.ate.dev/credential-bundle.pem
+              root: /run/servicedns-ca/trust-bundle.pem
+            http:
+              requestTimeout: 60s
+          requestParking:
+            budget: 60s
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -616,7 +883,9 @@ metadata:
     catalyst.openova.io/slot: "86"
   annotations:
     kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
-data: {}
+data:
+  namespace-policy.yaml: |
+    policies: []
 ---
 # The Substrate controller's writes, bound by the Organization controller in an
 # Organization's namespace only (RoleBinding ate-controller-agent-space).

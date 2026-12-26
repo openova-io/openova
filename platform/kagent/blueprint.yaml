@@ -9,7 +9,7 @@ kind: Blueprint
 metadata:
   name: bp-kagent
 spec:
-  version: 0.1.5
+  version: 0.1.6
   card:
     title: Agent Runtime
     summary: The agent runtime of an Organization — a kagent controller that runs the Organization's agents in gVisor-isolated workers of the shared Agent Substrate, with models through the model gateway and tools through the platform's tool server.
@@ -27,6 +27,10 @@ spec:
     default: single-region
   manifests:
     chart: bp-kagent
+    # The name of the Substrate's database (docs/RUNBOOKS.md, databaseClusters);
+    # only the cluster release of the kit renders it.
+    databaseClusters:
+      default: substrate-postgres
   # The Organization release's controller keeps its sessions in the
   # Organization's PostgreSQL (database.service).
   depends:

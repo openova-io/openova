@@ -993,14 +993,14 @@ runcmd:
   # operands schedule on workers too. Refs #4849 (same disk-fill class).
   # BYTE BUDGET: the 3-region Hetzner render sat 34 B under the 32512
   # guardrail, so the ~123 B of kubelet args are paid for by shortening
-  # log-only strings (the two k3s FATAL echoes below + two log lines of the
+  # log-only strings (the two k3s echoes below + two log lines of the
   # image pre-pull, which SOV-149 removed) — exit codes 86/87 and every
   # sentinel file are unchanged.
   - |
     NODE_EXTERNAL_IP=$(${node_external_ip_cmd})
-    [ -n "$${NODE_EXTERNAL_IP}" ] || { echo "[k3s] FATAL: no external IP" >&2; exit 87; }
+    [ "$NODE_EXTERNAL_IP" ] || { echo "[k3s] no external IP" >&2; exit 87; }
     NODE_IP=$(${node_ip_cmd})
-    [ -n "$${NODE_IP}" ] || { echo "[k3s] FATAL: no private IP" >&2; exit 86; }
+    [ "$NODE_IP" ] || { echo "[k3s] no private IP" >&2; exit 86; }
     # Substitute the runtime-detected private IP into the cilium values +
     # bootstrap-kit substitute map (the NODE_IP_PLACEHOLDER sentinel) so Cilium
     # reaches its OWN apiserver on a real address on every cloud. A_/ is the
@@ -1009,7 +1009,7 @@ runcmd:
     # the KUBECONFIG export below hold for every later item; each byte counts
     # against the user-data cap.
     cd /var/lib/catalyst
-    sed -i "s|NODE_IP_PLACEHOLDER|$${NODE_IP}|g;s|A_/|container.apparmor.security.beta.kubernetes.io/|g" cilium-values.yaml flux-bootstrap.yaml
+    sed -i "s|NODE_IP_PLACEHOLDER|$NODE_IP|g;s|A_/|container.apparmor.security.beta.kubernetes.io/|g" cilium-values.yaml flux-bootstrap.yaml
     # #5042: k3s is the bootstrap foundation. Old `curl get.k3s.io | ... sh -`
     # silently no-ops on a transient DNS/CDN miss (pipe masks curl's exit; empty
     # stdin → `sh -` exit 0 → k3s never installs → healthz spins forever, hw247
@@ -1032,10 +1032,10 @@ runcmd:
     for i in 1 2 3 4 5; do
       sh oci_fetch k3s-install ${replace(k3s_version, "+", "-")} k3s-install.sh https://get.k3s.io \
         && INSTALL_K3S_VERSION=${k3s_version} K3S_TOKEN=${k3s_server_token} \
-           INSTALL_K3S_EXEC="server --cluster-init --secrets-encryption --secrets-encryption-provider=secretbox --flannel-backend=none --disable-network-policy --disable-kube-proxy --disable=traefik --disable=servicelb --embedded-registry --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=${cluster_cidr} --service-cidr=${service_cidr} --node-ip=$${NODE_IP} --node-external-ip=$${NODE_EXTERNAL_IP} --advertise-address=$${NODE_IP} --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --tls-san=${sovereign_fqdn} --tls-san=$${NODE_IP} --tls-san=$${NODE_EXTERNAL_IP} --node-label catalyst.openova.io/role=control-plane --node-label openova.io/region=${region_canonical_label} --agent-token=${k3s_agent_token} ${k3s_extra_args} %{ if tonumber(split(".", k3s_version)[1]) >= 35 }--kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G %{ endif }--write-kubeconfig-mode=0600" \
+           INSTALL_K3S_EXEC="server --cluster-init --secrets-encryption --secrets-encryption-provider=secretbox --flannel-backend=none --disable-network-policy --disable-kube-proxy --disable=traefik --disable=servicelb --embedded-registry --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=${cluster_cidr} --service-cidr=${service_cidr} --node-ip=$NODE_IP --node-external-ip=$NODE_EXTERNAL_IP --advertise-address=$NODE_IP --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --tls-san=${sovereign_fqdn} --tls-san=$NODE_IP --tls-san=$NODE_EXTERNAL_IP --node-label catalyst.openova.io/role=control-plane --node-label openova.io/region=${region_canonical_label} --agent-token=${k3s_agent_token} ${k3s_extra_args} %{ if tonumber(split(".", k3s_version)[1]) >= 35 }--kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G %{ endif }--write-kubeconfig-mode=0600" \
            sh k3s-install.sh \
         && break
-      [ "$i" = 5 ] && { echo "[k3s] FATAL: install failed after 5 attempts" >&2; ${fail_mark_cmd}k3s-install-FAILED||true; exit 88; }
+      [ $i = 5 ] && { echo "[k3s] install failed" >&2; ${fail_mark_cmd}k3s-install-FAILED||true; exit 88; }
       sleep $((i*10))
     done
 
@@ -1047,7 +1047,7 @@ runcmd:
   - |
     n=0
     until kubectl --kubeconfig=/etc/rancher/k3s/k3s.yaml get --raw /healthz >/dev/null 2>&1; do
-      n=$((n+1)); [ "$n" -ge 120 ] && { echo "[healthz] FATAL: apiserver never healthy after 120 tries (10m)" >&2; ${fail_mark_cmd}apiserver-healthz-FAILED||true; exit 89; }
+      n=$((n+1)); [ $n = 120 ] && { echo "[healthz] apiserver never healthy" >&2; ${fail_mark_cmd}apiserver-healthz-FAILED||true; exit 89; }
       sleep 5
     done
 

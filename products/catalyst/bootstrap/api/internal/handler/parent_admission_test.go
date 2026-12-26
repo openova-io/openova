@@ -425,7 +425,8 @@ func TestLogOfAWipedDeploymentNeedsASovereignAdmin(t *testing.T) {
 func TestSecondaryKubeconfig_ParentNeedsTheDeploymentsBearer(t *testing.T) {
 	dir := t.TempDir()
 	h := newCompletenessTestHandler(t, dir)
-	h.deployments.Store("dep-1", &Deployment{ID: "dep-1", OwnerEmail: admissionOwner, kubeconfigBearerHash: deploymentbearer.Hash("right")})
+	h.deployments.Store("dep-1", &Deployment{ID: "dep-1", OwnerEmail: admissionOwner, kubeconfigBearerHash: deploymentbearer.Hash("right"),
+		Request: provisioner.Request{Regions: []provisioner.RegionSpec{{CloudRegion: "a"}, {CloudRegion: "b"}}}})
 	h.deployments.Store("dep-nohash", &Deployment{ID: "dep-nohash", OwnerEmail: admissionOwner})
 	for _, c := range []struct {
 		name, id, bearer string

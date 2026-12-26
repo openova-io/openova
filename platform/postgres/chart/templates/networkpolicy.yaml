@@ -24,7 +24,7 @@ to today (no NetworkPolicy object at all).
 # the replica Cluster's Pods (delivered into this region by ClusterMesh) AND
 # their OWN cluster (instance-to-instance streaming + the multi-instance
 # pg_basebackup join — the #3322 own-cluster gap that sat >1h "Creating" on
-# hw130) AND the CNPG operator's status/metrics probe.
+# live) AND the CNPG operator's status/metrics probe.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:
@@ -44,7 +44,7 @@ spec:
     # powerdns-admin, org-services, newapi, catalyst-system, …) and every one dials the
     # primary's `<instance>-rw` Service on 5432. This NetworkPolicy selects ALL
     # primary-CR Pods, so it default-denies EVERY ingress it does not list —
-    # including all of those consumer connections (on hw144 keycloak-0 →
+    # including all of those consumer connections (live: keycloak-0 →
     # shared-pg-rw timed out, JDBC Acquisition timeout, the whole SSO chain
     # down). The pre-0.2.0 singleton shared-pg carried NO NetworkPolicy at all,
     # so consumers reached 5432 unrestricted; this rule restores that reach
@@ -81,7 +81,7 @@ spec:
           protocol: TCP
     # CNPG operator status + metrics probe — without this the operator cannot
     # extract instance status and the Cluster phase stalls at "Instance Status
-    # Extraction Error" (hw126 symptom).
+    # Extraction Error" (seen live).
     - from:
         - namespaceSelector:
             matchLabels:
@@ -89,6 +89,15 @@ spec:
       ports:
         - port: {{ .Values.topology.networkPolicy.operatorStatusPort }}
           protocol: TCP
+        - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
+          protocol: TCP
+    # The metrics collector reads the same metrics port: the state of the WAL
+    # archive is alerted from there.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.topology.networkPolicy.metricsNamespace }}
+      ports:
         - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
           protocol: TCP
 {{- if gt (len (dig "networkPolicy" "crossRegionPeerClusters" (list) (.Values.topology | default dict))) 0 }}
@@ -99,13 +108,13 @@ spec:
 # security identity — NOT a CIDR identity — so a k8s-NetworkPolicy `ipBlock`
 # rule NEVER admits them: Cilium assigns a CIDR identity ONLY to IPs that are
 # NOT known endpoints, so a ClusterMesh remote pod is `match none` → deny (the
-# #4847 ipBlock shipped inert; proven on hw228). A k8s-netpol label selector is
+# #4847 ipBlock shipped inert; proven on a live pair). A k8s-netpol label selector is
 # ALSO implicitly local-cluster-scoped (Cilium ANDs `io.cilium.k8s.policy.
 # cluster=<local>`), so it can't match a remote endpoint either. The CORRECT
 # admission is an identity-based CiliumNetworkPolicy selecting the peer
 # cluster(s) by the `io.cilium.k8s.policy.cluster` label — this exact shape made
 # region-b→region-a pg_isready succeed + the DR replica basebackup complete on
-# hw228. Gated on crossRegionPeerClusters (the peer ClusterMesh name(s), stamped
+# a live pair. Gated on crossRegionPeerClusters (the peer ClusterMesh name(s), stamped
 # by catalyst-api at the post-mesh cnpg-pair flip); EMPTY (singleton /
 # single-region) → NO CNP → byte-identical default render.
 apiVersion: cilium.io/v2
@@ -131,7 +140,7 @@ spec:
                 {{- end }}
             # ANY-NAMESPACE (#4854 row 67 L2): a namespaced CNP's fromEndpoints
             # is implicitly ANDed with `k8s:io.kubernetes.pod.namespace=<this
-            # policy's namespace>` (proven live on hw228 — the derived selector
+            # policy's namespace>` (proven live — the derived selector
             # carried `namespace=shared-data`). Without this Exists expression the
             # rule admits ONLY peer-region Pods in shared-data (the DR replica),
             # silently denying every cross-region SHARED-PG CONSUMER in another
@@ -168,7 +177,7 @@ spec:
       cnpg.io/cluster: {{ include "bp-postgres.replicaName" . }}
   policyTypes: [Ingress]
   ingress:
-    # LOCAL SHARED-PG CONSUMERS (hw307 2026-09-13, the replica-side twin of the
+    # LOCAL SHARED-PG CONSUMERS (2026-09-13, the replica-side twin of the
     # #3577 rule above). This policy selects EVERY replica-CR Pod and so
     # default-denies every ingress it does not list — and until now it listed
     # no consumer at all, because in steady state region-B's consumers write
@@ -177,7 +186,7 @@ spec:
     # replica-side stub selects the promoted `<instance>-replica`, affinity
     # local → REAL local backends), so region-B's own keycloak / gitea / harbor
     # / grafana dial the promoted primary in-region on 5432 — and this policy
-    # DROPPED them. Measured on hw307: region B held the writable primary for
+    # DROPPED them. Measured on a live pair: region B held the writable primary for
     # all three shared instances, region-B keycloak logged `Trying to connect
     # to PostgreSQL server shared-pg-mesh-rw ... timeout`, gitea's init
     # container never passed, every region-B consumer was down while region-A
@@ -193,7 +202,7 @@ spec:
     # OWN-cluster pods (#3322 carve-out): the replica Cluster's instance-2
     # joins instance-1 via the replica's -rw Service on 5432; without an
     # explicit allow for the replica's OWN cnpg.io/cluster label it
-    # default-denies that join (hw130 24h wedge).
+    # default-denies that join (a wedge of 24 hours).
     - from:
         - podSelector:
             matchLabels:
@@ -211,6 +220,15 @@ spec:
       ports:
         - port: {{ .Values.topology.networkPolicy.operatorStatusPort }}
           protocol: TCP
+        - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
+          protocol: TCP
+    # The metrics collector reads the same metrics port: the state of the WAL
+    # archive is alerted from there.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.topology.networkPolicy.metricsNamespace }}
+      ports:
         - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
           protocol: TCP
 {{- if gt (len (dig "networkPolicy" "crossRegionPeerClusters" (list) (.Values.topology | default dict))) 0 }}
@@ -244,7 +262,7 @@ spec:
                 {{- end }}
             # ANY-NAMESPACE (#4854 row 67 L2): a namespaced CNP's fromEndpoints
             # is implicitly ANDed with `k8s:io.kubernetes.pod.namespace=<this
-            # policy's namespace>` (proven live on hw228 — the derived selector
+            # policy's namespace>` (proven live — the derived selector
             # carried `namespace=shared-data`). Without this Exists expression the
             # rule admits ONLY peer-region Pods in shared-data (the DR replica),
             # silently denying every cross-region SHARED-PG CONSUMER in another

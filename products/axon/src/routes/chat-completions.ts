@@ -134,7 +134,7 @@ export async function chatCompletionsRoute(app: FastifyInstance, deps: RouteDeps
     const g = toGeneration(deps, request, body);
     const forms: Forms = { custom: new Set(g.custom), legacy: isLegacy(body) };
     const model = body.model as string;
-    const base = { id: newId("chatcmpl-"), created: nowSeconds(), model, service_tier: "default", system_fingerprint };
+    const base = { id: newId("chatcmpl-"), created: nowSeconds(), model, service_tier: g.tier ?? "default", system_fingerprint };
     const gone = callerGone(reply);
 
     const whole = (answers: Answer[]) => ({ ...base, object: "chat.completion", choices: answers.map((a, i) => choice(i, a, forms)), usage: usageOf(tokensOf(answers)) });

@@ -12,6 +12,7 @@ import (
 	"github.com/openova-io/openova/core/services/billing/handlers"
 	"github.com/openova-io/openova/core/services/billing/packages"
 	"github.com/openova-io/openova/core/services/billing/store"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
@@ -55,8 +56,8 @@ func main() {
 	// the reviewer is nil and the port answers 401 to every call. Without the
 	// pod token the reviewer is built (it reads the token on every call) and
 	// the port answers 502 token-review-failed to every call.
-	var walletReviewer handlers.TokenReviewer
-	if kr, err := handlers.NewInClusterTokenReviewer(handlers.WalletAudience); err != nil {
+	var walletReviewer tokenreview.TokenReviewer
+	if kr, err := tokenreview.NewInClusterTokenReviewer(handlers.WalletAudience); err != nil {
 		slog.Error("debit port disabled: no in-cluster token review, every POST /billing/metering/record answers 401", "error", err)
 	} else {
 		walletReviewer = kr
@@ -129,7 +130,7 @@ func main() {
 		// carried no Authorization header → silent 401 → voucher email
 		// never delivered despite voucher row persisting.
 		JWTSecret: jwtSecret,
-		// The debit port's caller check (handlers/tokenreview.go).
+		// The debit port's caller check (shared/tokenreview).
 		WalletReviewer: walletReviewer,
 		WalletCaller:   walletCaller,
 	}
@@ -226,7 +227,7 @@ var publicBillingPaths = map[string]bool{
 // debitPortPath is the engine's debit port. Its bearer is a projected
 // ServiceAccount token, not a session JWT, so it is served outside the
 // session check; the handler admits only the account WALLET_CALLER after a
-// TokenReview (handlers/tokenreview.go).
+// TokenReview (shared/tokenreview).
 const debitPortPath = "/billing/metering/record"
 
 // newOutboxRelay wires the event outbox relay to the store and the bus. A

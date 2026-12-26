@@ -2,6 +2,8 @@ package provisioner
 
 import (
 	"errors"
+	"fmt"
+	"os"
 	"strings"
 
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
@@ -49,4 +51,86 @@ func (r *MailRelay) apply(v *upstream.Variables) {
 	}
 	v.MailFrom = strings.TrimSpace(r.From)
 	v.MailRelaySecret = MailRelaySecretName
+}
+
+// EnvNotificationPublicURL is the address, https://<host>, under which the
+// Sovereigns this one creates reach its notification service (ADR-0044).
+// Empty: this Sovereign offers none.
+const EnvNotificationPublicURL = "CATALYST_NOTIFICATION_PUBLIC_URL"
+
+// MailModeParent is the MAIL_MODE of a Sovereign without a mail server of its
+// own, whose sign-in notices its parent sends (ADR-0044).
+const MailModeParent = "parent"
+
+func parentNotifyURL() string {
+	return strings.TrimSpace(os.Getenv(EnvNotificationPublicURL))
+}
+
+// notifyUpstream is ORIGIN_PARENT_NOTIFY_URL of a child for the address this
+// Sovereign offers: empty for none, refused when it is not https://<host>.
+func notifyUpstream(address string) (string, error) {
+	if address != "" && !modelGatewayAddress.MatchString(address) {
+		return "", fmt.Errorf("%s is %q; it must be https://<host> with no port and no path, the address of the route the notification service publishes", EnvNotificationPublicURL, address)
+	}
+	return address, nil
+}
+
+// ErrMailMode says that a create asked for a mail mode this Sovereign cannot
+// give its child.
+var ErrMailMode = errors.New("the mail mode cannot be served")
+
+// childMail is the mail mode of req's child and the address of the notification
+// service it is offered. own is this Sovereign's document: one that sends
+// through its own parent offers its children nothing (ADR-0044: one hop).
+//
+// A destroy needs neither: with the offer withdrawn or its address unusable
+// the child is still destroyed, as one that keeps its own mail server.
+func childMail(req Request, own *OwnDocResult) (mode, address string, err error) {
+	offer := parentNotifyURL()
+	if own != nil && own.Found && own.Own.MailMode == MailModeParent {
+		offer = ""
+	}
+	if address, err = notifyUpstream(offer); err != nil {
+		if !req.destroying {
+			return "", "", err
+		}
+		address = ""
+	}
+	if mode, err = mailMode(req.MailMode, req.MailRelay, address); err != nil {
+		if !req.destroying {
+			return "", "", fmt.Errorf("%w: %w", ErrMailMode, err)
+		}
+		mode = "local"
+	}
+	return mode, address, nil
+}
+
+// mailMode is the MAIL_MODE of a child that asked for mode (empty: none) and
+// relay, created by a Sovereign that offers its notification service at offer
+// (empty: it offers none).
+func mailMode(mode string, relay *MailRelay, offer string) (string, error) {
+	switch mode {
+	case "":
+		switch {
+		case relay != nil:
+			return "relay", nil
+		case offer != "":
+			return MailModeParent, nil
+		}
+		return "local", nil
+	case "relay":
+		if relay == nil {
+			return "", errors.New("mailMode relay needs mailRelay: the host and the sender of the relay")
+		}
+		return mode, nil
+	case "local", MailModeParent:
+		if relay != nil {
+			return "", fmt.Errorf("mailMode %s and mailRelay exclude each other: leave one of them out", mode)
+		}
+		if mode == MailModeParent && offer == "" {
+			return "", errors.New("mailMode parent: this Sovereign offers no notification service, so it cannot send the sign-in codes of the new one; choose local or give a mailRelay")
+		}
+		return mode, nil
+	}
+	return "", fmt.Errorf("mailMode is %q; it must be local, relay or parent", mode)
 }

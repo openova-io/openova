@@ -438,9 +438,9 @@ images:
     # new chart emits only the new name, so handoverSigner never
     # initialises and /api/v1/auth/pin/issue returns 503 "handover
     # signer unavailable". ff778a36 reads both names with fallback.
-    tag: "d258b2d"
+    tag: "2510098"
   catalystUi:
-    tag: "d258b2d"
+    tag: "2510098"
   # 2026-08-11 (#5451): marketplaceApi / console / admin were ALL frozen at
   # "3c2f7e4" (2026-04-28) for three and a half months. Their build workflows
   # sed-ed the `image:` line of their chart template; 83ec889f0 (PR #580,
@@ -500,7 +500,7 @@ images:
   # (verified live on g8mail). 903eed4 is the image built from main AFTER
   # #4390 merged — it carries #4387 (per-Org <slug>/catalyst-tenant commit) for
   # the HR-app path too. Pin it so the cart HR apps land in the per-Org repo.
-  orgTag: "7780d2e"
+  orgTag: "3240cba"
   # Marketplace storefront image tag (the `marketplace` frontend, distinct from
   # the `marketplaceApi` backend). Bumped by .github/workflows/marketplace-build.yaml
   # on every push to core/marketplace/**. Kept as a flat, uniquely-named field
@@ -673,7 +673,7 @@ controllers:
       # re-apply, NOT the sweep). 89993b2 is a direct DESCENDANT of b23af68 so it
       # CONTAINS the #4393 Guaranteed-QoS LimitRange fix AS WELL AS #4455 + #4462.
       # Durable fix to the deploy-bump whole-file clobber tracked in #4464.
-      tag: "e9378ce"
+      tag: "2510098"
       pullPolicy: IfNotPresent
     replicas: 1
     leaderElection:
@@ -780,12 +780,13 @@ controllers:
     # per-Sovereign overlay to `harbor.<sovereign-fqdn>` post-handover. Per
     # Inviolable Principle #4 it stays operator-overridable.
     vclusterImageRegistry: "harbor.openova.io"
-    # The exact vcluster chart version of every per-Org vCluster HelmRelease
+    # The exact version of the bp-vcluster chart of every per-Org vCluster HelmRelease
     # (env CATALYST_VCLUSTER_CHART_VERSION). Never a range: a range lets each
-    # Sovereign resolve a different patch. It equals the cutover chart's
-    # helmRepositories.vclusterLoftPivot.chartVersion and the controller's
-    # built-in default.
-    vclusterChartVersion: "0.33.4"
+    # Sovereign resolve a different patch. It equals the version of
+    # platform/vcluster (the one a release carries, never the version of the
+    # upstream chart it wraps) and the controller's built-in default:
+    # platform/vcluster/chart/tests/version-lockstep.sh.
+    vclusterChartVersion: "0.33.401"
     # An OVERRIDE of the bp-keycloak version of every Organization's own
     # Keycloak HelmRelease the controller renders (env
     # CATALYST_ORG_BP_KEYCLOAK_VER; CTL-208). Empty (the default) is the normal
@@ -1216,8 +1217,8 @@ agentTokens:
 provisioner:
   egressCIDRs: []
   defaultAdminCIDRs: []
-  nodeContentDigest: "sha256:53fe5ada051a27ce96e8a585e19b11834cc04fc3904d72235443c70b5f214012"
-  nodeContentVersion: "v1.35.10-k3s1-3"
+  nodeContentDigest: "sha256:18dd1cc9f77b0c5a4c75af76d23ca0b712c2b033c781c221b15301c63e3dd074"
+  nodeContentVersion: "v1.35.10-k3s1-4"
 
 # ─── catalyst-api runtime config ──────────────────────────────────────────
 # Knobs the api-deployment.yaml template threads as env vars. Empty values
@@ -1226,6 +1227,21 @@ provisioner:
 # operator-overridable from the per-Sovereign overlay without rebuilding
 # the chart.
 catalystApi:
+  # ── Notification service (ADR-0044) ──────────────────────────────────
+  # url: this Sovereign's own service (bp-notification), called with a
+  # projected token of audience notification. offerDomain: the mail domain
+  # the service sends from for the Sovereigns this one creates; set, a new
+  # Sovereign takes MAIL_MODE parent unless its request says otherwise. ""
+  # offers nothing. publicURL: the https://<host> they reach it under,
+  # without port, path or closing slash (anything else fails the render);
+  # "" is https://notification.<global.sovereignFQDN>. recordsConfigMap: the
+  # ConfigMap in namespace platform in which the mail server's release (slot
+  # 95) leaves the DNS records of offerDomain, <release>-dns-records-required.
+  notification:
+    url: "http://notification.notification.svc.cluster.local:8080"
+    offerDomain: ""
+    publicURL: ""
+    recordsConfigMap: bp-stalwart-sovereign-dns-records-required
   # ── Operator cloud credentials (CLD-106) ─────────────────────────────
   # The name of a SecretProviderClass (provider openbao, role workload) in
   # the release namespace whose objects are the operator's own cloud
@@ -1732,6 +1748,22 @@ marketplace:
 # overlays can right-size storage / instances / pgVersion without forking
 # the chart.
 orgPostgres:
+  # The daily backup and the write-ahead log archive of the Cluster (decision
+  # record 0036, B1). On as soon as objectStore.bucket is set: the kit's slot
+  # passes bucket and endpoint from Secret flux-system/object-storage.
+  backup:
+    # Six fields, the first is the second: every day at 02:00.
+    schedule: "0 0 2 * * *"
+    # Backups and archive older than this are removed by the operator.
+    retentionPolicy: "30d"
+    # The Sovereign's region name, the first part of the path. Required with a bucket.
+    region: ""
+    objectStore:
+      bucket: ""
+      endpoint: ""
+      # A Secret in the Cluster's namespace with the keys s3-access-key,
+      # s3-secret-key and s3-region.
+      secretName: object-storage
   # ── #3370 embedded-DB elimination seams ───────────────────────────────
   # externalHost — when set (slot 13 in shared mode), every Organization service
   # + FerretDB dials this host instead of the bundled org-pg-rw Service

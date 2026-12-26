@@ -689,8 +689,10 @@ locals {
     }
   })
 
-  # cloud-credentials Secret — the AWS key of the deployment, for the EBS CSI
-  # driver and the cloud adoption of the kit. The Huawei keys stay empty.
+  # cloud-credentials Secret: the AWS key of the deployment, in the shape every
+  # pack's bring-up Secret has; the Huawei keys stay empty. No release of this
+  # pack reads it (workspaces/bring-up-readers.yaml): the EBS CSI driver and the
+  # cloud controller take the machine's identity (iam.tf).
   cloud_credentials_secret_yaml = <<-EOT
     apiVersion: v1
     kind: Secret
@@ -867,15 +869,17 @@ locals {
 
   control_plane_render = { for code, raw in local.control_plane_render_raw : code => replace(raw, "/(?m)^[ ]*#( |$).*\n/", "") }
 
-  # The user data of a control plane: the one call that reads the document
-  # above from the bucket of first-boot.tf. Every value is this module's or
-  # the cloud's own (the cloud names the bucket), none is the parent's.
+  # The user data of a control plane: the one call that reads its document from
+  # the bucket of first-boot.tf. The sha256 is that of the stored document,
+  # which is written once, not of the render above. Every value is this
+  # module's or the cloud's own (the cloud names the bucket), none is the
+  # parent's.
   first_boot_key = { for r in var.regions : r.code => "control-plane/${local.region_position[r.code]}" }
-  control_plane_user_data = { for code, doc in local.control_plane_render : code => "#cloud-config\nruncmd:\n  - ${jsonencode([
+  control_plane_user_data = { for code, stored in aws_s3_object.boot : code => "#cloud-config\nruncmd:\n  - ${jsonencode([
     "sovereign-ops", "firstboot", "run",
     "--document=https://${aws_s3_bucket.boot.bucket_regional_domain_name}/${local.first_boot_key[code]}",
     "--document-region=${aws_s3_bucket.boot.region}",
-    "--document-sha256=${sha256(doc)}",
+    "--document-sha256=${sha256(stored.content)}",
   ])}\n" }
 
   # The comment lines leave the worker render as they leave the control plane's,

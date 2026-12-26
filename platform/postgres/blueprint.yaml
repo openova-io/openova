@@ -29,10 +29,9 @@ spec:
   # auto-promotes the survivor (keycloak et al. writable in region-B) instead of
   # leaving it pg_is_in_recovery()=t for the whole outage (measured in G12). sync-only
   # data fence; default-OFF preserved for singleton/primary/async.
-  # 0.2.20 (#6114): replica-side hub sentinel — reaps a stale CNPG initdb Job
-  # that CNPG never recreates (a Job pod template is immutable, so #6016's spec
-  # repair could not heal the generation-1 Pod: 12h in
-  # CreateContainerConfigError, measured live), and reports the cross-mesh
+  # 0.2.20 (#6114): replica-side hub sentinel — names a CNPG initdb Job that
+  # waits for an absent Secret (12h in CreateContainerConfigError, measured
+  # live; it deletes nothing), and reports the cross-mesh
   # consumer-hub sync's absence as a Warning Event + status ConfigMap instead
   # of leaving 14 Secrets silently missing behind a green release. Readiness
   # never gates on the synced state, so it cannot wedge Helm wait.
@@ -104,7 +103,7 @@ spec:
   #   restarts (`Policy denied DROPPED` on :5432) and region-B SSO was dead for
   #   every app. Unconditional on the replica side; singleton + primary renders
   #   byte-identical.
-  version: 0.2.52
+  version: 0.2.53
   card:
     title: PostgreSQL
     summary: A reusable, shareable PostgreSQL data-instance. Each install is ONE CNPG Cluster — the engine — and a first-class App card. Consumers SHARE it via isolated databases + per-consumer roles (ADR-0010).
@@ -175,8 +174,7 @@ spec:
         properties:
           name:
             type: string
-            default: postgres
-            description: Cluster name = the data-instance identity.
+            description: Cluster name = the data-instance identity. An order without it gets the name of its Application; a server that runs keeps the name it has, because a new name is a new, empty server.
           storageSize:
             type: string
             default: "5Gi"

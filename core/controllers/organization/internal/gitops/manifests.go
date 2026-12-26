@@ -54,14 +54,19 @@ type Inputs struct {
 	// openova.io/host-cluster label per NAMING §6.2.
 	HostCluster string
 
-	// VClusterChartVersion is the SemVer constraint for the upstream
-	// vcluster chart. Per Inviolable Principle #4 this is configurable
+	// VClusterChartVersion is the exact version of the chart of the Blueprint
+	// bp-vcluster, the umbrella over the upstream vcluster chart and named
+	// vcluster like it. It is never the upstream chart's version: the source
+	// controller would then keep a stored upstream archive, which refuses the
+	// values rendered here. Per Inviolable Principle #4 this is configurable
 	// (env var) — never hardcoded in the renderer.
 	VClusterChartVersion string
 
 	// VClusterHelmRepoName is the in-cluster Flux HelmRepository to
-	// source the vcluster chart from. Default: "loft" in
-	// "vcluster-system" — matches clusters/contabo-mkt/tenants/test/.
+	// source that chart from. Default: "loft" in "vcluster-system"
+	// (bootstrap-kit slot 60), which follows the registry variables: the
+	// parent's registry before the sovereignty cutover, the Sovereign's own
+	// one after it.
 	VClusterHelmRepoName      string
 	VClusterHelmRepoNamespace string
 
@@ -1025,6 +1030,9 @@ spec:
       retries: -1
   chart:
     spec:
+      # The upstream chart's name is also the name of the Blueprint chart over it.
+      # helm-controller uninstalls a release whose chart name changes, and with
+      # it the virtual cluster and its volumes: never change this line.
       chart: vcluster
       version: {{ .VClusterChartVersion | quote }}
       sourceRef:
@@ -1032,225 +1040,228 @@ spec:
         name: {{ .VClusterHelmRepoName }}
         namespace: {{ .VClusterHelmRepoNamespace }}
   values:
-    controlPlane:
-      distro:
-        k8s:
-          enabled: true
-          # MIRROR-EVERYTHING (#3760): the k8s-distro image is
-          # initContainers[0] of the vcluster StatefulSet (vcluster 0.33.x
-          # renders ghcr.io/loft-sh/kubernetes:vX). The harbor-proxy-pull
-          # Kyverno ClusterPolicy (Enforce) DENIES it off ghcr.io — re-tag
-          # through the Sovereign Harbor proxy-cache so it matches the
-          # */proxy-*/* glob, lockstep with bp-dmz/mgmt/rtz-vcluster.
+    # The Blueprint chart wraps the upstream chart as its subchart
+    # vcluster: every value below belongs to that subchart.
+    vcluster:
+      controlPlane:
+        distro:
+          k8s:
+            enabled: true
+            # MIRROR-EVERYTHING (#3760): the k8s-distro image is
+            # initContainers[0] of the vcluster StatefulSet (vcluster 0.33.x
+            # renders ghcr.io/loft-sh/kubernetes:vX). The harbor-proxy-pull
+            # Kyverno ClusterPolicy (Enforce) DENIES it off ghcr.io — re-tag
+            # through the Sovereign Harbor proxy-cache so it matches the
+            # */proxy-*/* glob, lockstep with bp-dmz/mgmt/rtz-vcluster.
+            image:
+              registry: {{ .VClusterImageRegistry }}
+              repository: proxy-ghcr/loft-sh/kubernetes
+            # #4389/#4297: the k8s-distro is initContainers[0] with an asymmetric
+            # 40m/100m + 64Mi/256Mi shape (ratio 2.5/4) — the per-Org LimitRange
+            # of the time (#4292, maxLimitRequestRatio 1; the ratio is gone since
+            # #4758) rejected it alongside the syncer. Rendered requests==limits
+            # since then so the whole vcluster-0 pod is admitted; kept as is.
+            # Figures come from vclusterControlPlane.Distro — the same values the
+            # plan ResourceQuota's control-plane overhead is computed from.
+            resources:
+              requests:
+                cpu: {{ .ControlPlane.Distro.RequestsCPU }}
+                memory: {{ .ControlPlane.Distro.RequestsMemory }}
+              limits:
+                cpu: {{ .ControlPlane.Distro.LimitsCPU }}
+                memory: {{ .ControlPlane.Distro.LimitsMemory }}
+        coredns:
+          # #3859 (first proven walkorg/hw167): vcluster 0.33.x's baked-in default
+          # coredns is coredns/coredns:1.14.1 — a tag that does NOT exist on
+          # docker.io (real tags are 1.11.x/1.12.x). The per-Org vCluster's coredns
+          # then ImagePullBackOffs ("unexpected media type text/html … not found"),
+          # the vCluster never gets cluster DNS, and the customer's purchased app
+          # can never resolve/serve → the #3376 funnel terminal is unreachable.
+          # The platform vClusters (mgmt/rtz/dmz) only escape because they pin the
+          # vcluster subchart at 0.23.0 (baked-in coredns 1.11.3, valid). Pin the
+          # same valid 1.11.3 through the Sovereign Harbor proxy-cache (docker.io →
+          # proxy-dockerhub, the same project the provisioning alpine/k8s init uses)
+          # so it ALSO satisfies the harbor-proxy-pull Kyverno Enforce (*/proxy-*/*).
+          deployment:
+            image: {{ .VClusterImageRegistry }}/proxy-dockerhub/coredns/coredns:1.11.3
+            # The vcluster 0.33 chart's own default coredns shape (requests
+            # 20m/64Mi, limits 1000m/170Mi), restated from vclusterControlPlane.CoreDNS
+            # so the control-plane overhead the plan ResourceQuota carries is
+            # derived from THIS render, not from a default read off the chart. The
+            # syncer mirrors this pod into the host <slug> ns where the quota
+            # charges it. Byte-identical to the merged chart default, so the
+            # chart's vClusterConfigHash — and vcluster-0 — do not move. #4758 is
+            # why this pod can never be Guaranteed (and why requests and limits
+            # carry separate overhead figures).
+            resources:
+              requests:
+                cpu: {{ .ControlPlane.CoreDNS.RequestsCPU }}
+                memory: {{ .ControlPlane.CoreDNS.RequestsMemory }}
+              limits:
+                cpu: {{ .ControlPlane.CoreDNS.LimitsCPU }}
+                memory: {{ .ControlPlane.CoreDNS.LimitsMemory }}
+        backingStore:
+          database:
+            embedded:
+              enabled: true
+        statefulSet:
+          # MIRROR-EVERYTHING (#3760): the syncer image is initContainers[1]
+          # (+ the main container). Pull it through the Sovereign Harbor
+          # proxy-cache too — ghcr.io is denied by harbor-proxy-pull.
           image:
             registry: {{ .VClusterImageRegistry }}
-            repository: proxy-ghcr/loft-sh/kubernetes
-          # #4389/#4297: the k8s-distro is initContainers[0] with an asymmetric
-          # 40m/100m + 64Mi/256Mi shape (ratio 2.5/4) — the per-Org LimitRange
-          # of the time (#4292, maxLimitRequestRatio 1; the ratio is gone since
-          # #4758) rejected it alongside the syncer. Rendered requests==limits
-          # since then so the whole vcluster-0 pod is admitted; kept as is.
-          # Figures come from vclusterControlPlane.Distro — the same values the
+            repository: proxy-ghcr/loft-sh/vcluster-oss
+          # #4389/#4297: the per-Org LimitRange of the time (#4292,
+          # maxLimitRequestRatio {cpu:1,memory:1}; the ratio is gone since #4758)
+          # ALSO applied to the vcluster control-plane StatefulSet (it runs
+          # natively in the Org host ns, NOT inside the vcluster) — the asymmetric
+          # 100m/2000m + 192Mi/2Gi shape was 'forbidden: cpu limit to request
+          # ratio is 20' → vcluster-0 never scheduled → m-tier Orgs could not
+          # provision their vcluster at all (#4297 keystone). Rendered
+          # requests==limits (Guaranteed QoS) since then and kept as is: the
+          # LimitRange carries no ratio today, but the shape is what the plan
+          # ResourceQuota's control-plane overhead is derived from.
+          # Figures come from vclusterControlPlane.Syncer — the same values the
           # plan ResourceQuota's control-plane overhead is computed from.
           resources:
             requests:
-              cpu: {{ .ControlPlane.Distro.RequestsCPU }}
-              memory: {{ .ControlPlane.Distro.RequestsMemory }}
+              cpu: {{ .ControlPlane.Syncer.RequestsCPU }}
+              memory: {{ .ControlPlane.Syncer.RequestsMemory }}
             limits:
-              cpu: {{ .ControlPlane.Distro.LimitsCPU }}
-              memory: {{ .ControlPlane.Distro.LimitsMemory }}
-      coredns:
-        # #3859 (first proven walkorg/hw167): vcluster 0.33.x's baked-in default
-        # coredns is coredns/coredns:1.14.1 — a tag that does NOT exist on
-        # docker.io (real tags are 1.11.x/1.12.x). The per-Org vCluster's coredns
-        # then ImagePullBackOffs ("unexpected media type text/html … not found"),
-        # the vCluster never gets cluster DNS, and the customer's purchased app
-        # can never resolve/serve → the #3376 funnel terminal is unreachable.
-        # The platform vClusters (mgmt/rtz/dmz) only escape because they pin the
-        # vcluster subchart at 0.23.0 (baked-in coredns 1.11.3, valid). Pin the
-        # same valid 1.11.3 through the Sovereign Harbor proxy-cache (docker.io →
-        # proxy-dockerhub, the same project the provisioning alpine/k8s init uses)
-        # so it ALSO satisfies the harbor-proxy-pull Kyverno Enforce (*/proxy-*/*).
-        deployment:
-          image: {{ .VClusterImageRegistry }}/proxy-dockerhub/coredns/coredns:1.11.3
-          # The vcluster 0.33 chart's own default coredns shape (requests
-          # 20m/64Mi, limits 1000m/170Mi), restated from vclusterControlPlane.CoreDNS
-          # so the control-plane overhead the plan ResourceQuota carries is
-          # derived from THIS render, not from a default read off the chart. The
-          # syncer mirrors this pod into the host <slug> ns where the quota
-          # charges it. Byte-identical to the merged chart default, so the
-          # chart's vClusterConfigHash — and vcluster-0 — do not move. #4758 is
-          # why this pod can never be Guaranteed (and why requests and limits
-          # carry separate overhead figures).
-          resources:
-            requests:
-              cpu: {{ .ControlPlane.CoreDNS.RequestsCPU }}
-              memory: {{ .ControlPlane.CoreDNS.RequestsMemory }}
-            limits:
-              cpu: {{ .ControlPlane.CoreDNS.LimitsCPU }}
-              memory: {{ .ControlPlane.CoreDNS.LimitsMemory }}
-      backingStore:
-        database:
-          embedded:
+              cpu: {{ .ControlPlane.Syncer.LimitsCPU }}
+              memory: {{ .ControlPlane.Syncer.LimitsMemory }}
+          persistence:
+            volumeClaim:
+              size: {{ .ControlPlane.VolumeSize }}
+        service:
+          enabled: true
+          spec:
+            type: ClusterIP
+      exportKubeConfig:
+        context: vcluster
+        server: https://vcluster.{{ .Slug }}:443
+        insecure: false
+        # The vCluster always writes its default vc-vcluster with the
+        # properties above. The additional Secret is the SOURCE of the
+        # region-local kubeconfig producer (region_local.go): same bytes, the
+        # name its readers in <slug> use, auto-reflected into flux-system. No
+        # namespace: another namespace would join the vCluster's cache.
+        additionalSecrets:
+          - name: tenant-{{ .Slug }}-kubeconfig
+            server: https://vcluster.{{ .Slug }}:443
+            insecure: false
+            context: vcluster
+      sync:
+        toHost:
+          services:
             enabled: true
-      statefulSet:
-        # MIRROR-EVERYTHING (#3760): the syncer image is initContainers[1]
-        # (+ the main container). Pull it through the Sovereign Harbor
-        # proxy-cache too — ghcr.io is denied by harbor-proxy-pull.
-        image:
-          registry: {{ .VClusterImageRegistry }}
-          repository: proxy-ghcr/loft-sh/vcluster-oss
-        # #4389/#4297: the per-Org LimitRange of the time (#4292,
-        # maxLimitRequestRatio {cpu:1,memory:1}; the ratio is gone since #4758)
-        # ALSO applied to the vcluster control-plane StatefulSet (it runs
-        # natively in the Org host ns, NOT inside the vcluster) — the asymmetric
-        # 100m/2000m + 192Mi/2Gi shape was 'forbidden: cpu limit to request
-        # ratio is 20' → vcluster-0 never scheduled → m-tier Orgs could not
-        # provision their vcluster at all (#4297 keystone). Rendered
-        # requests==limits (Guaranteed QoS) since then and kept as is: the
-        # LimitRange carries no ratio today, but the shape is what the plan
-        # ResourceQuota's control-plane overhead is derived from.
-        # Figures come from vclusterControlPlane.Syncer — the same values the
-        # plan ResourceQuota's control-plane overhead is computed from.
-        resources:
-          requests:
-            cpu: {{ .ControlPlane.Syncer.RequestsCPU }}
-            memory: {{ .ControlPlane.Syncer.RequestsMemory }}
-          limits:
-            cpu: {{ .ControlPlane.Syncer.LimitsCPU }}
-            memory: {{ .ControlPlane.Syncer.LimitsMemory }}
-        persistence:
-          volumeClaim:
-            size: {{ .ControlPlane.VolumeSize }}
-      service:
-        enabled: true
-        spec:
-          type: ClusterIP
-    exportKubeConfig:
-      context: vcluster
-      server: https://vcluster.{{ .Slug }}:443
-      insecure: false
-      # The vCluster always writes its default vc-vcluster with the
-      # properties above. The additional Secret is the SOURCE of the
-      # region-local kubeconfig producer (region_local.go): same bytes, the
-      # name its readers in <slug> use, auto-reflected into flux-system. No
-      # namespace: another namespace would join the vCluster's cache.
-      additionalSecrets:
-        - name: tenant-{{ .Slug }}-kubeconfig
-          server: https://vcluster.{{ .Slug }}:443
-          insecure: false
-          context: vcluster
-    sync:
-      toHost:
-        services:
-          enabled: true
-        ingresses:
-          enabled: false
-        # ENABLE networkPolicy SYNC (#4292, MANDATORY). loft-sh vcluster
-        # defaults this to false, so a NetworkPolicy authored INSIDE the
-        # Org-vcluster lives only in the vcluster apiserver and is NEVER
-        # reflected to Cilium on the host where it is actually enforced —
-        # intra-Org isolation between Environments would silently not exist
-        # (the wide-open-vcluster bug). With this on, the syncer mirrors the
-        # default-deny + same-Org-allow NetworkPolicy this controller co-renders
-        # in the apps tree to the host <slug> ns. (Distinct from the
-        # bp-mgmt/rtz-vcluster networkPolicy.enabled knob, which is a HOST
-        # whole-ns NetworkPolicy -- a different mechanism.)
-        networkPolicies:
-          enabled: true
-        # #4785: sync gateway-api HTTPRoutes to the host <slug> ns. A customer
-        # app's Helm chart (e.g. bp-openclaw, bp-wordpress-tenant) renders an
-        # HTTPRoute for its external ingress and is installed INTO the
-        # Org-vcluster (apps tree, via kubeConfig). A vanilla vcluster has NO
-        # gateway.networking.k8s.io CRD, so the install fails with
-        # 'no matches for kind HTTPRoute in gateway.networking.k8s.io' and no
-        # customer app ever serves (proven live hw225 uat225wp). Enabling the
-        # custom-resource sync imports the HTTPRoute CRD (copied from host) so
-        # the app can create it, AND reflects it to the host <slug> ns where the
-        # Cilium Gateway routes external traffic to the app pod — the same
-        # host-reflection model as services/networkPolicies above.
-        customResources:
-          httproutes.gateway.networking.k8s.io:
+          ingresses:
+            enabled: false
+          # ENABLE networkPolicy SYNC (#4292, MANDATORY). loft-sh vcluster
+          # defaults this to false, so a NetworkPolicy authored INSIDE the
+          # Org-vcluster lives only in the vcluster apiserver and is NEVER
+          # reflected to Cilium on the host where it is actually enforced —
+          # intra-Org isolation between Environments would silently not exist
+          # (the wide-open-vcluster bug). With this on, the syncer mirrors the
+          # default-deny + same-Org-allow NetworkPolicy this controller co-renders
+          # in the apps tree to the host <slug> ns. (Distinct from the
+          # bp-mgmt/rtz-vcluster networkPolicy.enabled knob, which is a HOST
+          # whole-ns NetworkPolicy -- a different mechanism.)
+          networkPolicies:
             enabled: true
-      fromHost:
-        ingressClasses:
-          enabled: true
-    # #4739/#4803/#4821: mirror the HOST keycloak Service INTO the vcluster so a
-    # vcluster-hosted app (bp-openclaw) resolves keycloak.keycloak.svc.cluster.
-    # local and fetches the realm JWKS IN-CLUSTER — dodging the kom4dc NAT-EIP
-    # hairpin that 503s /readyz when the JWKS is pulled from the public issuer's
-    # EXTERNAL jwks_uri (the gateway EIP, unreachable from a Pod on kom4dc).
-    # Pairs with openclaw's OIDC_INTERNAL_ISSUER_URL seam (#4803).
-    #
-    # #4821: loft vcluster 0.33.4 has NO sync.fromHost.services key — its
-    # values.schema.json rejects it ("Additional property services is not
-    # allowed"), so the vcluster HelmRelease InstallFailed and the ENTIRE
-    # customer-Org provision stalled (dns/certs/keycloak/registry never ran;
-    # first surfaced on the first real customer-Org vcluster prov, hw228 acme).
-    # The correct vcluster config to import a host Service is
-    # networking.replicateServices.fromHost (a list of {from,to} — host-ns/svc
-    # to virtual-ns/svc) — the same key the platform's bp-mgmt-vcluster chart
-    # uses for shared-pg.
-    networking:
-      replicateServices:
+          # #4785: sync gateway-api HTTPRoutes to the host <slug> ns. A customer
+          # app's Helm chart (e.g. bp-openclaw, bp-wordpress-tenant) renders an
+          # HTTPRoute for its external ingress and is installed INTO the
+          # Org-vcluster (apps tree, via kubeConfig). A vanilla vcluster has NO
+          # gateway.networking.k8s.io CRD, so the install fails with
+          # 'no matches for kind HTTPRoute in gateway.networking.k8s.io' and no
+          # customer app ever serves (proven live hw225 uat225wp). Enabling the
+          # custom-resource sync imports the HTTPRoute CRD (copied from host) so
+          # the app can create it, AND reflects it to the host <slug> ns where the
+          # Cilium Gateway routes external traffic to the app pod — the same
+          # host-reflection model as services/networkPolicies above.
+          customResources:
+            httproutes.gateway.networking.k8s.io:
+              enabled: true
         fromHost:
-          - from: keycloak/keycloak
-            to: keycloak/keycloak
-          - from: model-gateway/model-gateway
-            to: model-gateway/model-gateway
-          - from: catalyst-system/openova-mcp-bp-openova-mcp
-            to: openova-mcp/openova-mcp
-          - from: catalyst-system/catalyst-api
-            to: catalyst-api/catalyst-api
-    # #4785: REGISTER the Gateway-API HTTPRoute CRD inside the per-Org vcluster so
-    # a customer app's chart (bp-wordpress etc.) can CREATE its ingress HTTPRoute.
-    # A vanilla vcluster has NO gateway.networking.k8s.io CRD, and vcluster 0.33.4
-    # sync.toHost.customResources (above) does NOT register the CRD in the vcluster
-    # apiserver — it only reflects instances host-ward — so the kubeConfig-targeted
-    # tenant-<slug>-apps Kustomization dry-run fails 'no matches for kind HTTPRoute
-    # in gateway.networking.k8s.io/v1' and wedges the ENTIRE app tree (no customer
-    # app ever serves). VALIDATED live on hw228 acme 2026-07-06: the moment this
-    # CRD was registered the apps Kustomization flipped False->Ready/Applied and
-    # WordPress+MySQL reached 1/1 Running. A STRUCTURAL stub
-    # (x-kubernetes-preserve-unknown-fields) is sufficient — the vcluster only needs
-    # to ACCEPT the create; the HOST Cilium Gateway-API operator holds the
-    # authoritative full schema + does the real validation when toHost reflects the
-    # route. Same mechanism bp-mgmt-vcluster uses (values.yaml experimental.deploy,
-    # proven hw130) — see #4785 conclusive diagnosis.
-    experimental:
-      deploy:
-        vcluster:
-          manifests: |
-            apiVersion: apiextensions.k8s.io/v1
-            kind: CustomResourceDefinition
-            metadata:
-              name: httproutes.gateway.networking.k8s.io
-              annotations:
-                api-approved.kubernetes.io: "https://github.com/kubernetes-sigs/gateway-api/pull/1111"
-                catalyst.openova.io/managed-by: org-controller
-            spec:
-              group: gateway.networking.k8s.io
-              scope: Namespaced
-              names:
-                kind: HTTPRoute
-                listKind: HTTPRouteList
-                plural: httproutes
-                singular: httproute
-              versions:
-                - name: v1
-                  served: true
-                  storage: true
-                  schema:
-                    openAPIV3Schema:
-                      type: object
-                      x-kubernetes-preserve-unknown-fields: true
-                - name: v1beta1
-                  served: true
-                  storage: false
-                  schema:
-                    openAPIV3Schema:
-                      type: object
-                      x-kubernetes-preserve-unknown-fields: true
+          ingressClasses:
+            enabled: true
+      # #4739/#4803/#4821: mirror the HOST keycloak Service INTO the vcluster so a
+      # vcluster-hosted app (bp-openclaw) resolves keycloak.keycloak.svc.cluster.
+      # local and fetches the realm JWKS IN-CLUSTER — dodging the kom4dc NAT-EIP
+      # hairpin that 503s /readyz when the JWKS is pulled from the public issuer's
+      # EXTERNAL jwks_uri (the gateway EIP, unreachable from a Pod on kom4dc).
+      # Pairs with openclaw's OIDC_INTERNAL_ISSUER_URL seam (#4803).
+      #
+      # #4821: loft vcluster 0.33.4 has NO sync.fromHost.services key — its
+      # values.schema.json rejects it ("Additional property services is not
+      # allowed"), so the vcluster HelmRelease InstallFailed and the ENTIRE
+      # customer-Org provision stalled (dns/certs/keycloak/registry never ran;
+      # first surfaced on the first real customer-Org vcluster prov, hw228 acme).
+      # The correct vcluster config to import a host Service is
+      # networking.replicateServices.fromHost (a list of {from,to} — host-ns/svc
+      # to virtual-ns/svc) — the same key the platform's bp-mgmt-vcluster chart
+      # uses for shared-pg.
+      networking:
+        replicateServices:
+          fromHost:
+            - from: keycloak/keycloak
+              to: keycloak/keycloak
+            - from: model-gateway/model-gateway
+              to: model-gateway/model-gateway
+            - from: catalyst-system/openova-mcp-bp-openova-mcp
+              to: openova-mcp/openova-mcp
+            - from: catalyst-system/catalyst-api
+              to: catalyst-api/catalyst-api
+      # #4785: REGISTER the Gateway-API HTTPRoute CRD inside the per-Org vcluster so
+      # a customer app's chart (bp-wordpress etc.) can CREATE its ingress HTTPRoute.
+      # A vanilla vcluster has NO gateway.networking.k8s.io CRD, and vcluster 0.33.4
+      # sync.toHost.customResources (above) does NOT register the CRD in the vcluster
+      # apiserver — it only reflects instances host-ward — so the kubeConfig-targeted
+      # tenant-<slug>-apps Kustomization dry-run fails 'no matches for kind HTTPRoute
+      # in gateway.networking.k8s.io/v1' and wedges the ENTIRE app tree (no customer
+      # app ever serves). VALIDATED live on hw228 acme 2026-07-06: the moment this
+      # CRD was registered the apps Kustomization flipped False->Ready/Applied and
+      # WordPress+MySQL reached 1/1 Running. A STRUCTURAL stub
+      # (x-kubernetes-preserve-unknown-fields) is sufficient — the vcluster only needs
+      # to ACCEPT the create; the HOST Cilium Gateway-API operator holds the
+      # authoritative full schema + does the real validation when toHost reflects the
+      # route. Same mechanism bp-mgmt-vcluster uses (values.yaml experimental.deploy,
+      # proven hw130) — see #4785 conclusive diagnosis.
+      experimental:
+        deploy:
+          vcluster:
+            manifests: |
+              apiVersion: apiextensions.k8s.io/v1
+              kind: CustomResourceDefinition
+              metadata:
+                name: httproutes.gateway.networking.k8s.io
+                annotations:
+                  api-approved.kubernetes.io: "https://github.com/kubernetes-sigs/gateway-api/pull/1111"
+                  catalyst.openova.io/managed-by: org-controller
+              spec:
+                group: gateway.networking.k8s.io
+                scope: Namespaced
+                names:
+                  kind: HTTPRoute
+                  listKind: HTTPRouteList
+                  plural: httproutes
+                  singular: httproute
+                versions:
+                  - name: v1
+                    served: true
+                    storage: true
+                    schema:
+                      openAPIV3Schema:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                  - name: v1beta1
+                    served: true
+                    storage: false
+                    schema:
+                      openAPIV3Schema:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
 `
 
 // resourceQuotaTemplate is the CUSTOMER-scope quota of the Org boundary host

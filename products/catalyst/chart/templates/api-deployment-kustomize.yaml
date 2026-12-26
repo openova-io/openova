@@ -187,7 +187,7 @@ spec:
           # values.yaml `images.catalystApi.tag` is also bumped (but
           # unused for catalyst-api; kept for Organization services that DO read
           # from values).
-          image: "ghcr.io/openova-io/openova/catalyst-api:d258b2d"
+          image: "ghcr.io/openova-io/openova/catalyst-api:2510098"
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080
@@ -195,6 +195,16 @@ spec:
           env:
             - name: PORT
               value: "8080"
+            # The notification service of a parent (ADR-0044) — off here:
+            # an empty value registers no caller and offers nothing.
+            - name: CATALYST_NOTIFICATION_URL
+              value: ""
+            - name: CATALYST_NOTIFICATION_PUBLIC_URL
+              value: ""
+            - name: NOTIFY_OFFER_DOMAIN
+              value: ""
+            - name: NOTIFY_RECORDS_CONFIGMAP
+              value: ""
             # CATALYST_BUILD_SHA / CATALYST_CHART_VERSION — qa-loop iter-3
             # Fix #18 (TC-261). The /api/v1/version handler resolves these
             # env vars first (envOrTrim) before falling back to the ldflag

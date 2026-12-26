@@ -20,6 +20,8 @@
 #   3. Stalwart expression-language audit: NO single-`=` equality
 #      anywhere in config.toml (per stalwart_expression_syntax.md
 #      memory + bp-stalwart-tenant tests/expression-syntax.sh).
+#   4. The notify domain (ADR-0044) renders only when it is set; its own
+#      rules are in tests/notify-domain.sh.
 
 set -euo pipefail
 
@@ -150,5 +152,24 @@ if grep -qE 'namespace: "?catalyst-system"?' <<<"$out"; then
   exit 1
 fi
 echo "[stalwart-sovereign] Case 3: PASS"
+
+# ── Case 4: the notify domain, off and on ─────────────────────────────
+echo "[stalwart-sovereign] Case 4: notifyDomain.domain"
+if grep -q "notify" <<<"$out"; then
+  echo "FAIL: the notify domain renders without notifyDomain.domain"
+  exit 1
+fi
+cat > "$values" <<'EOF'
+global:
+  sovereignFQDN: sov.example.org
+notifyDomain:
+  domain: notify.example.org
+EOF
+out=$("$helm" template smoke "$chart_dir" -f "$values" 2>&1)
+grep -q '"spf": "v=spf1 a:mail.sov.example.org -all"' <<<"$out" \
+  || { echo "FAIL: no SPF record of the notify domain that ends in -all"; exit 1; }
+grep -q '"dmarc": "v=DMARC1; p=reject; adkim=s; aspf=s; rua=mailto:' <<<"$out" \
+  || { echo "FAIL: no strict DMARC record of the notify domain"; exit 1; }
+echo "[stalwart-sovereign] Case 4: PASS"
 
 echo "[stalwart-sovereign] all cases PASS"

@@ -124,6 +124,9 @@ func (h *Handler) HandleSovereignRBACMatrix(w http.ResponseWriter, r *http.Reque
 // query-param filters (?org, ?application) and identical response
 // shape (AccessMatrixResponse).
 func (h *Handler) serveRBACAccessMatrix(w http.ResponseWriter, r *http.Request, dep *Deployment, depID string) {
+	if !administersOrReads(h, w, r, dep) {
+		return
+	}
 	orgFilter := strings.TrimSpace(r.URL.Query().Get("org"))
 	appFilter := strings.TrimSpace(r.URL.Query().Get("application"))
 

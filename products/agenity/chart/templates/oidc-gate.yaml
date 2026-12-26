@@ -166,6 +166,16 @@ spec:
         property: cookie_secret
 {{- end }}
 ---
+# The gate's own account. It is bound to no role and its token is not mounted.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ printf "%s-gate" .Release.Name | quote }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agenity.labels" . | nindent 4 }}
+automountServiceAccountToken: false
+---
 # ── oauth2-proxy Deployment ────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
@@ -185,8 +195,12 @@ spec:
     metadata:
       labels:
         app.kubernetes.io/name: bp-oidc-gate
+        # Not in the selector above, which cannot change. By this label a
+        # network rule for the whole release finds the gate too.
+        app.kubernetes.io/instance: {{ .Release.Name }}
         catalyst.openova.io/component: {{ $gateName | quote }}
     spec:
+      serviceAccountName: {{ printf "%s-gate" .Release.Name | quote }}
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
@@ -257,6 +271,14 @@ spec:
             - --set-xauthrequest=true
             - --reverse-proxy=true
             - --whitelist-domain={{ $hostname }}
+            # The log holds no request address: its query can carry a one-time code
+            # or a token. The first format is the program's default without
+            # RequestURI (there is no variable for the path alone). The second
+            # leaves out the text of the standard lines that quote a request:
+            # a refused redirect (director.go, validator.go) and, before
+            # v7.15.5, the whole request of a failed callback ("&{...").
+            - {{ `--request-logging-format={{.Client}} - {{.RequestID}} - {{.Username}} [{{.Timestamp}}] {{.Host}} {{.RequestMethod}} {{.Upstream}} {{.Protocol}} {{.UserAgent}} {{.StatusCode}} {{.ResponseSize}} {{.RequestDuration}}` | quote }}
+            - {{ `--standard-logging-format=[{{.Timestamp}}] [{{.File}}] {{if or (eq (printf "%.11s" .File) "director.go") (eq (printf "%.12s" .File) "validator.go") (eq (printf "%.2s" .Message) "&{")}}(request data left out){{else}}{{.Message}}{{end}}` | quote }}
           volumeMounts:
             - name: sign-on
               mountPath: /var/run/secrets/openova

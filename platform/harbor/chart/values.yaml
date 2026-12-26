@@ -576,7 +576,7 @@ releaseSyncLogin:
   openbaoPath: "flux-system/sa/release-sync/registry-login/e1"
   image:
     repository: "ghcr.io/openova-io/openova/sovereign-ops"
-    tag: "d258b2d"  # sovereign-ops pin
+    tag: "2510098"  # sovereign-ops pin
 
 # ─── Proxy-cache integrity check (SOV-162) ────────────────────────────────
 # templates/proxy-cache-integrity.yaml: on schedule a CronJob reads, for each
@@ -774,6 +774,20 @@ gateway:
 # Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), all operationally-
 # meaningful sizing/naming values are overridable via per-Sovereign overlays.
 postgres:
+  # The daily backup and the write-ahead log archive of the Cluster (decision
+  # record 0036, B1). On as soon as objectStore.bucket is set: the kit's slot
+  # passes bucket and endpoint from Secret flux-system/object-storage.
+  backup:
+    # Six fields, the first is the second: every day at 02:00.
+    schedule: "0 0 2 * * *"
+    # Backups and archive older than this are removed by the operator.
+    retentionPolicy: "30d"
+    # The Sovereign's region name, the first part of the path. Required with a bucket.
+    region: ""
+    objectStore:
+      bucket: ""
+      endpoint: ""
+      # The key is the registry's own Secret (objectstorage-credentials.yaml).
   cluster:
     name: harbor-pg
     # Default to the chart's own targetNamespace. Override via per-Sovereign

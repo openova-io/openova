@@ -857,10 +857,18 @@ closureCopy:
   toCAB64: ""
   # The repository path of the release BOM under the origin host.
   releasePath: "openova-io/release"
-  # The release to copy. A delivery copies its candidate; otherwise this
-  # version, and when empty the version the channel names.
+  # The release to copy. A delivery copies its own version; otherwise this one.
+  # Bootstrap-kit slot 06a sets it to the release the Sovereign runs. Step 3
+  # stops when it is empty or not the RELEASE_RUNNING_VERSION of
+  # flux-system/sovereign-release.
   version: ""
-  channel: "stable"
+  # The release may still be a candidate: its version tag does not exist before
+  # its promotion. candidate is the Sovereign's RELEASE_VERSION, candidateKit
+  # its CATALOG_URL. An id in the candidate form reads the release beside that
+  # kit, on the kit's own registry when that is another than originHost,
+  # verified with the same key; any other value is a promoted release.
+  candidate: ""
+  candidateKit: ""
   # Base64 PEM of the release public key. Empty reads the key the Sovereign was
   # installed with (flux-system/release-signing-key, data key cosign.pub).
   publicKeyB64: ""
@@ -993,7 +1001,7 @@ images:
   # the one slot 12b runs; build-sovereign-ops.yaml moves both on every build.
   sovereignOps:
     repository: "ghcr.io/openova-io/openova/sovereign-ops"
-    tag: "d258b2d"  # sovereign-ops pin
+    tag: "2510098"  # sovereign-ops pin
 
 # registry-pivot DaemonSet — runs from chart install to converge each node's
 # containerd registry mirror onto the local Dragonfly dfdaemon (#4639). The
@@ -1444,20 +1452,17 @@ egressTest:
     # otherwise here, in Git, under review. A host entry exempts every source
     # on that host, so prefer allowSources below, which names one object.
     #
-    # The upstream-flip step (05) moves every kit chart source onto the local
-    # registry through the variables; it does not move a source whose address
-    # is not written from the variables. Two such sources of the default graph
-    # remain, and the lint REPORTS both, on every Sovereign, until the
-    # closure-copy story moves them (neither is a declared exception):
-    # HelmRepository vcluster-system/loft (https://charts.loft.sh, slot 60),
-    # which the removed helmrepository-patches step used to mirror and repoint,
-    # and OCIRepository flux-system/catalog, which cloud-init applies once with
-    # the origin's registry (cloudinit-control-plane.tftpl, FLUXBOOTSTRAP). So
-    # step 08 does not complete before that story. tests/flux-source-host-
-    # lint.sh pins exactly these two on the kit's default graph after the flip.
-    # A third source outside the variables, GitRepository flux-system/local-
-    # path-provisioner, exists only in the local provider pack, which installs
-    # no cutover; it is declared below.
+    # The upstream-flip step (05) moves every Flux source of the kit onto the
+    # local registry: the chart sources through the registry variables (also
+    # HelmRepository vcluster-system/loft of slot 60, the source of every
+    # Organization's virtual cluster), and OCIRepository flux-system/catalog,
+    # the kit's own source, in the same commit, because cloud-init writes it
+    # with the origin's registry and no substitution reaches it. So the lint
+    # reports no source of the kit's default graph after the flip, and
+    # tests/flux-source-host-lint.sh pins that.
+    # One source stays outside, GitRepository flux-system/local-path-
+    # provisioner: it exists only in the local provider pack, which installs
+    # no cutover, and is declared below.
     allowHosts: []
     # allowSources: <kind>/<namespace>/<name> of one Flux source the lint
     # reports as a DECLARED EXCEPTION instead of failing on it (kind is

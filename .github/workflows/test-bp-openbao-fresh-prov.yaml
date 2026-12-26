@@ -359,8 +359,8 @@ jobs:
           yq 'select(.kind == "ConfigMap" and .metadata.name == "openbao-config-desired") | .data["sys.policies.acl.openbao-config-admin.json"]' \
             "$RUNNER_TEMP/render.yaml" | jq -r .policy > "$RUNNER_TEMP/policy-want.hcl"
           cmp "$RUNNER_TEMP/policy-live.hcl" "$RUNNER_TEMP/policy-want.hcl" || { echo "FAIL F4 policy openbao-config-admin differs"; diff "$RUNNER_TEMP/policy-want.hcl" "$RUNNER_TEMP/policy-live.hcl" || true; exit 1; }
-          curl -sf "${H[@]}" "$A/v1/auth/kubernetes/role/openbao-config-admin" | jq -c '.data | {bound_service_account_names, bound_service_account_namespaces, token_policies}' > "$RUNNER_TEMP/role.json"
-          [ "$(cat "$RUNNER_TEMP/role.json")" = '{"bound_service_account_names":["openbao-config"],"bound_service_account_namespaces":["openbao"],"token_policies":["openbao-config-admin"]}' ] \
+          curl -sf "${H[@]}" "$A/v1/auth/kubernetes/role/openbao-config-admin" | jq -c '.data | {bound_service_account_names, bound_service_account_namespaces, token_policies, audience}' > "$RUNNER_TEMP/role.json"
+          [ "$(cat "$RUNNER_TEMP/role.json")" = '{"bound_service_account_names":["openbao-config"],"bound_service_account_namespaces":["openbao"],"token_policies":["openbao-config-admin"],"audience":"openbao"}' ] \
             || { echo "FAIL F4 role openbao-config-admin: $(cat "$RUNNER_TEMP/role.json")"; exit 1; }
           roots=0
           for acc in $(curl -sf "${H[@]}" -X LIST "$A/v1/auth/token/accessors" | jq -r '.data.keys[]'); do

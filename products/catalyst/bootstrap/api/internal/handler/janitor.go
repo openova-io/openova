@@ -45,7 +45,9 @@
 //      verified-gone re-probe. See gateFailedReap.
 //   3. For each with Status=wiped AND wipedAt > JanitorWipedMaxAge
 //      (default 1h): cascading delete kubeconfig + tofu workdir +
-//      record (HCS resources already destroyed during the wipe)
+//      record. A record whose OpenTofu state still names a managed
+//      resource is preserved: its destroy did not end well, and the
+//      state is what a second wipe needs. See keepsState.
 //   4. Walk kubeconfigsDir + tofuDir for orphan files/dirs whose ID
 //      has no matching record in deployments/ — delete the orphan.
 //
@@ -105,6 +107,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
@@ -208,6 +211,21 @@ func (h *Handler) StartJanitor(ctx context.Context, tofuWorkDir string) {
 	}()
 }
 
+// keepsState returns the path of the OpenTofu state in which a provider group
+// of deployment id still names a managed resource, "" when none does. Such a
+// record is kept also when its status says "wiped": the wipe can be asked again.
+func keepsState(deployments *sync.Map, id, tofuWorkDir string) string {
+	value, _ := deployments.Load(id)
+	dep, ok := value.(*Deployment)
+	if !ok {
+		return ""
+	}
+	dep.mu.Lock()
+	req := dep.Request
+	dep.mu.Unlock()
+	return providergroup.StandingState(tofuWorkDir, id, req)
+}
+
 // runJanitorPass performs one pass of the janitor. Exposed for tests.
 func (h *Handler) runJanitorPass(tofuWorkDir string, failedMaxAge, wipedMaxAge time.Duration) {
 	startedAt := time.Now()
@@ -261,6 +279,13 @@ func (h *Handler) runJanitorPass(tofuWorkDir string, failedMaxAge, wipedMaxAge t
 		if t.Reason == "failed-too-long" && !h.gateFailedReap(t.ID, tofuWorkDir) {
 			stats.FailedPreserved++
 			continue
+		}
+		if t.Reason == "wiped-bookkeeping" {
+			if state := keepsState(&h.deployments, t.ID, tofuWorkDir); state != "" {
+				h.log.Warn("[JANITOR] preserved a wiped record whose state still names resources; ask its wipe again", "id", t.ID, "state", state)
+				stats.FailedPreserved++
+				continue
+			}
 		}
 		if err := h.reapDeployment(t.ID, t.Reason, tofuWorkDir); err != nil {
 			h.log.Warn("[JANITOR] reap failed",

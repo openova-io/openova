@@ -9,6 +9,12 @@ setup Job reads the public key from Stalwart's admin API on first
 boot and patches THIS ConfigMap with the populated value (via the
 Job's RBAC binding in templates/setup-job-rbac.yaml).
 
+With notifyDomain.domain the key notify.json holds the records of the sending
+domain of the notification service (ADR-0044 N12) but its DKIM values: the
+setup Job writes those as the key notify-dkim.json, which is never rendered
+here, so that an upgrade does not empty it. products/catalyst/bootstrap/api
+(internal/notifydomain) makes the record set from both.
+
 Per docs/INVIOLABLE-PRINCIPLES.md #4 every value is templated. Render
 gates: skip when sovereignFQDN unset (smoke-render-safe).
 */}}
@@ -79,4 +85,21 @@ data:
         "value": {{ $mailHost | quote }}
       }
     }
+  {{- if include "bp-stalwart-sovereign.notifyEnabled" . }}
+  {{- $n := .Values.notifyDomain }}
+  {{- $from := list }}
+  {{- range $n.sendingAddresses }}
+  {{- $from = append $from (printf "%s:%s" (ternary "ip6" "ip4" (contains ":" .)) .) }}
+  {{- end }}
+  {{- if not $from }}{{- $from = list (printf "a:%s" $mailHost) }}{{- end }}
+  notify.json: |
+    {
+      "domain": {{ $n.domain | quote }},
+      "mailHost": {{ $mailHost | quote }},
+      "mxPriority": 10,
+      "spf": {{ printf "v=spf1 %s -all" (join " " $from) | quote }},
+      "dmarc": {{ printf "v=DMARC1; p=reject; adkim=s; aspf=s; rua=mailto:%s" (include "bp-stalwart-sovereign.notifyDmarcRua" .) | quote }},
+      "selectors": {{ $n.selectors | toJson }}
+    }
+  {{- end }}
 {{- end -}}

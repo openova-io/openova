@@ -34,7 +34,7 @@ spec:
   chart:
     spec:
       chart: bp-aws-ebs-csi
-      version: 1.0.0
+      version: 1.0.1
       sourceRef:
         kind: HelmRepository
         name: bp-aws-ebs-csi

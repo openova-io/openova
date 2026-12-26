@@ -72,7 +72,7 @@ spec:
     name: catalog
   images:
     - name: ghcr.io/openova-io/openova/sovereign-ops
-      newTag: d258b2d
+      newTag: 2510098
   postBuild:
     substitute:
       SOVEREIGN_OBJECT_SLOT: "12b"

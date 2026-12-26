@@ -148,7 +148,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "0.5.46",
+    "version": "0.5.47",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -262,7 +262,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -307,7 +307,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "0.1.28",
+    "version": "0.1.29",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -401,7 +401,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.2.6",
+    "version": "0.2.7",
     "depends": [
       "bp-cilium",
       "bp-gateway-api"
@@ -467,7 +467,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.4.2831",
+    "version": "1.4.2832",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -612,7 +612,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "1.1.8",
+    "version": "1.1.9",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -658,7 +658,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.101",
+    "version": "0.1.102",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -697,7 +697,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "1.4.38",
+    "version": "1.4.39",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -783,7 +783,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.3.8",
+    "version": "1.3.9",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -828,7 +828,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "1.0.19",
+    "version": "1.0.20",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -879,7 +879,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.2.47",
+    "version": "0.2.48",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1177,7 +1177,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "1.0.19",
+    "version": "1.0.20",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1391,7 +1391,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "1.2.72",
+    "version": "1.2.73",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1459,7 +1459,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.28",
+    "version": "1.0.29",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1585,7 +1585,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "1.2.75",
+    "version": "1.2.76",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1728,7 +1728,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.68",
+    "version": "1.0.69",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1769,7 +1769,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.17",
+    "version": "1.0.18",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -1878,7 +1878,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "0.1.5",
+    "version": "0.1.6",
     "depends": [
       "bp-postgres"
     ],
@@ -1912,7 +1912,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "1.5.38",
+    "version": "1.5.39",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -2145,7 +2145,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "1.3.12",
+    "version": "1.3.13",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -2186,7 +2186,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "1.0.95",
+    "version": "1.0.96",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -2642,7 +2642,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.39",
+    "version": "1.0.40",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -2735,7 +2735,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "1.3.13",
+    "version": "1.3.14",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -2934,7 +2934,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "1.0.38",
+    "version": "1.0.39",
     "depends": [
       "bp-cilium"
     ],
@@ -2963,6 +2963,51 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
             "roles": {
               "A": "singleton",
               "B": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
+    "id": "bp-notification",
+    "slug": "notification",
+    "title": "Notification",
+    "summary": "Sends the platform's own mails, such as the console's sign-in code, itself or through the parent Sovereign.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "notification",
+      "mail",
+      "sign-in"
+    ],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.1.1",
+    "depends": [
+      "bp-postgres"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
             }
           }
         }
@@ -3051,7 +3096,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "0.1.15",
+    "version": "0.1.16",
     "depends": [
       "bp-cilium",
       "bp-keycloak",
@@ -3118,7 +3163,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "1.2.131",
+    "version": "1.2.132",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3226,7 +3271,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.2.5",
+    "version": "1.2.6",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3267,7 +3312,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.6",
+    "version": "1.0.7",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3311,7 +3356,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "ai-service",
     "lifecycle": "experimental",
-    "version": "0.1.6",
+    "version": "0.1.7",
     "depends": [
       "bp-postgres"
     ],
@@ -3352,7 +3397,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.41",
+    "version": "0.1.42",
     "depends": [
       "bp-cilium"
     ],
@@ -3407,7 +3452,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "data-service",
     "lifecycle": "supported",
-    "version": "0.2.52",
+    "version": "0.2.53",
     "depends": [],
     "shareable": true,
     "contextSchema": {
@@ -3514,7 +3559,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "1.2.54",
+    "version": "1.2.55",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3553,7 +3598,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.31",
+    "version": "0.1.32",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3720,7 +3765,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "1.3.9",
+    "version": "1.3.10",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3808,7 +3853,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.277",
+    "version": "0.1.278",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3890,7 +3935,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "0.1.8",
+    "version": "0.1.9",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -3975,7 +4020,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "0.2.36",
+    "version": "0.2.37",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -4047,7 +4092,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "application",
     "lifecycle": "deprecated",
-    "version": "0.1.6",
+    "version": "0.1.7",
     "depends": [
       "bp-cert-manager",
       "bp-cert-manager-powerdns-webhook",
@@ -4096,7 +4141,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "application",
     "lifecycle": "experimental",
-    "version": "0.1.29",
+    "version": "0.1.30",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -4263,7 +4308,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "0.1.5",
+    "version": "0.1.6",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -4372,7 +4417,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "application",
     "lifecycle": "experimental",
-    "version": "1.1.3",
+    "version": "1.1.4",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -4435,7 +4480,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.0.11",
+    "version": "1.0.12",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -4474,7 +4519,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "data-service",
     "lifecycle": "supported",
-    "version": "1.1.13",
+    "version": "1.1.14",
     "depends": [],
     "shareable": true,
     "contextSchema": {
@@ -4537,6 +4582,47 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-vcluster",
+    "slug": "vcluster",
+    "title": "vCluster",
+    "summary": "The virtual cluster of one Organization, installed by the Organization controller.",
+    "icon": "vcluster.svg",
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.33.401",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A",
+              "B"
+            ],
+            "roles": {
+              "A": "singleton",
+              "B": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-vcluster-helmrepo",
     "slug": "vcluster-helmrepo",
     "title": "vCluster HelmRepository",
@@ -4547,7 +4633,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "supported",
-    "version": "0.2.4",
+    "version": "0.2.5",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -4586,7 +4672,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "unlisted",
     "class": "platform-component",
     "lifecycle": "experimental",
-    "version": "1.2.8",
+    "version": "1.2.9",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -4774,7 +4860,7 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "visibility": "listed",
     "class": "application",
     "lifecycle": "experimental",
-    "version": "0.6.18",
+    "version": "0.6.19",
     "depends": [],
     "shareable": false,
     "contextSchema": null,
@@ -4935,6 +5021,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/nemo-guardrails/blueprint.yaml",
   "platform/netbird/blueprint.yaml",
   "platform/network-policies/blueprint.yaml",
+  "platform/notification/blueprint.yaml",
   "platform/object-bucket-managed/blueprint.yaml",
   "platform/object-bucket/blueprint.yaml",
   "platform/oidc-gate/blueprint.yaml",
@@ -4968,6 +5055,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/trivy/blueprint.yaml",
   "platform/valkey/blueprint.yaml",
   "platform/vcluster-helmrepo/blueprint.yaml",
+  "platform/vcluster/blueprint.yaml",
   "platform/velero/blueprint.yaml",
   "platform/virtual-machine/blueprint.yaml",
   "platform/vllm/blueprint.yaml",

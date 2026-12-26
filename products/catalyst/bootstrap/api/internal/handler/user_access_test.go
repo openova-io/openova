@@ -52,7 +52,7 @@ func installUserAccessDeployment(t *testing.T, h *Handler, id string) *Deploymen
 	}
 	dep := &Deployment{
 		ID:     id,
-		Status: "ready",
+		Status: "ready", OwnerEmail: "owner@example.org",
 		Request: provisioner.Request{
 			SovereignFQDN: "omantel.omani.works",
 		},
@@ -256,8 +256,8 @@ func TestListUserAccess_503WhenKubeconfigMissing(t *testing.T) {
 	factory, _ := fakeUserAccessDynamicFactory()
 	h.dynamicFactory = factory
 	dep := &Deployment{
-		ID:      "dep-ua-no-kubeconfig",
-		Status:  "ready",
+		ID:     "dep-ua-no-kubeconfig",
+		Status: "ready", OwnerEmail: "owner@example.org",
 		Request: provisioner.Request{SovereignFQDN: "x.example"},
 		Result:  &provisioner.Result{},
 		mu:      sync.Mutex{},

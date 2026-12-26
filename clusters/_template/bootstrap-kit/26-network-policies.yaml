@@ -81,7 +81,7 @@ spec:
       # 1.0.5 (#4291 Workstream C): allowSystemNamespaces drops the retired
       # plane vCluster syncer namespaces + adds guacamole + sandbox
       # (de-vclustered to their own host namespaces).
-      version: 1.0.38
+      version: 1.0.39
       sourceRef:
         kind: HelmRepository
         name: bp-network-policies
@@ -119,8 +119,8 @@ spec:
   # objectStorageEndpoint: the key s3-endpoint of the Secret object-storage,
   # the key slots 19 and 34 read; read here with optional: true, so that
   # without the Secret no rule names it (slots 19 and 34 read it without):
-  # the allow files of harbor and velero let the registry and the backups
-  # reach it.
+  # the allow files of harbor, velero and shared-data let the registry, the
+  # backups and the shared databases reach it.
   # originRegistry: the registry the vulnerability-database project of
   # Harbor pulls through from (slot 19, registryProjects.origin).
   # dragonflyUpstreamRegistry: the registry the seed peers of slot 06 fetch

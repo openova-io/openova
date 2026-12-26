@@ -42,7 +42,7 @@ q() { yq ea -N "$1" "$2"; }
 
 echo "[bp-cluster-autoscaler-hcloud] C1: no Secret of Helm for the token, no generator"
 n="$(q 'select(.kind == "Secret" and (.metadata.name == "cloud-credential" or .metadata.name == "hcloud-token")) | .metadata.name' "$TMP/r.yaml")"
-g="$(q 'select(.kind == "Password" or .kind == "PushSecret" or (.kind == "Job" and (.metadata.name | test("^secrets-seed-")))) | .kind + "/" + .metadata.name' "$TMP/r.yaml")"
+g="$(q 'select(.kind == "Password" or .kind == "PushSecret" or (.kind == "Job" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$")))) | .kind + "/" + .metadata.name' "$TMP/r.yaml")"
 v="$(grep -c 'token-of-slot-50' "$TMP/r.yaml" || true)"
 [ -z "$n" ] && [ -z "$g" ] && [ "$v" = 0 ] && pass "C1 no Secret cloud-credential or hcloud-token, no generator, hcloudToken rendered nowhere" || fail "C1 rendered: '$n' '$g', hcloudToken in $v lines"
 

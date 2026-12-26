@@ -1,6 +1,7 @@
 {{/*
-Default Instrumentation CR. When enabled, Pods in the configured namespace
-opt-in to per-language auto-injection via these annotations:
+Default Instrumentation CR. It holds the settings for these annotations. They
+inject nothing today: the operator's webhook for Pods is not rendered
+(templates/admission-webhooks.yaml).
 
   instrumentation.opentelemetry.io/inject-java:    "default"
   instrumentation.opentelemetry.io/inject-nodejs:  "default"
@@ -11,8 +12,7 @@ Where "default" is the name of THIS Instrumentation CR.
 
 Default OFF (.Values.defaultInstrumentation.enabled). The CRD itself is
 installed by the upstream operator subchart; the operator runs without
-this CR and only mutates Pods that opt in via annotation, so an empty
-Instrumentation set is a safe baseline.
+this CR, so an empty Instrumentation set is a safe baseline.
 
 Per docs/EPICS-1-6-unified-design.md §3.9 row 5 + §8.4 (EPIC-5).
 */}}

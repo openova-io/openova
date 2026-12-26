@@ -112,7 +112,7 @@ func TestWaitForSecondaryKubeconfig_ForwardsUsableNotMerelyPresent_6015(t *testi
 	}()
 	defer func() { <-done }()
 
-	raw, ok := h.waitForSecondaryKubeconfig(path, 5*time.Second, 10*time.Millisecond, "a0077ba47e3720e5", "me-east-215-b-1")
+	raw, _, ok := h.waitForSecondaryKubeconfig(dir, "a0077ba47e3720e5", []string{"me-east-215-b-1"}, 5*time.Second, 10*time.Millisecond)
 	if !ok {
 		t.Fatalf("delivery gave up while a usable kubeconfig was landing")
 	}
@@ -134,7 +134,7 @@ func TestWaitForSecondaryKubeconfig_UsableReturnsPromptly_6015(t *testing.T) {
 	writeKubeconfigAtomic(t, path, completeRegionKubeconfig)
 
 	start := time.Now()
-	raw, ok := h.waitForSecondaryKubeconfig(path, 5*time.Second, 50*time.Millisecond, "dep1", "region-b")
+	raw, _, ok := h.waitForSecondaryKubeconfig(dir, "dep1", []string{"region-b"}, 5*time.Second, 50*time.Millisecond)
 	elapsed := time.Since(start)
 
 	if !ok {
@@ -160,12 +160,12 @@ func TestWaitForSecondaryKubeconfig_IsPerRegion_6015(t *testing.T) {
 	writeKubeconfigAtomic(t, goodPath, completeRegionKubeconfig)
 	writeKubeconfigAtomic(t, badPath, hw293StubKubeconfig)
 
-	goodRaw, goodOK := h.waitForSecondaryKubeconfig(goodPath, 300*time.Millisecond, 10*time.Millisecond, "dep1", "region-a")
+	goodRaw, _, goodOK := h.waitForSecondaryKubeconfig(dir, "dep1", []string{"region-a"}, 300*time.Millisecond, 10*time.Millisecond)
 	if !goodOK || string(goodRaw) != completeRegionKubeconfig {
 		t.Fatalf("the healthy region was held back by its peer's unusable document (ok=%v)", goodOK)
 	}
 
-	badRaw, badOK := h.waitForSecondaryKubeconfig(badPath, 300*time.Millisecond, 10*time.Millisecond, "dep1", "region-b")
+	badRaw, _, badOK := h.waitForSecondaryKubeconfig(dir, "dep1", []string{"region-b"}, 300*time.Millisecond, 10*time.Millisecond)
 	if badOK {
 		t.Fatalf("a permanently credential-less region reported delivery success with %d bytes — "+
 			"forwarding it writes an unusable document over the region's slot", len(badRaw))
@@ -189,14 +189,14 @@ func TestWaitForSecondaryKubeconfig_RejectsOnUsabilityNotLength_6015(t *testing.
 
 	bigPath := filepath.Join(dir, "dep1-region-big.yaml")
 	writeKubeconfigAtomic(t, bigPath, paddedCredentiallessKubeconfig)
-	if _, ok := h.waitForSecondaryKubeconfig(bigPath, 200*time.Millisecond, 10*time.Millisecond, "dep1", "region-big"); ok {
+	if _, _, ok := h.waitForSecondaryKubeconfig(dir, "dep1", []string{"region-big"}, 200*time.Millisecond, 10*time.Millisecond); ok {
 		t.Fatalf("a %d-byte credential-less document was accepted — the gate is keying on size, not on whether the bytes build a client",
 			len(paddedCredentiallessKubeconfig))
 	}
 
 	smallPath := filepath.Join(dir, "dep1-region-small.yaml")
 	writeKubeconfigAtomic(t, smallPath, completeRegionKubeconfig)
-	if _, ok := h.waitForSecondaryKubeconfig(smallPath, 200*time.Millisecond, 10*time.Millisecond, "dep1", "region-small"); !ok {
+	if _, _, ok := h.waitForSecondaryKubeconfig(dir, "dep1", []string{"region-small"}, 200*time.Millisecond, 10*time.Millisecond); !ok {
 		t.Fatalf("the smaller COMPLETE kubeconfig (%d bytes) was refused", len(completeRegionKubeconfig))
 	}
 }

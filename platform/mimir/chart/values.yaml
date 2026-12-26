@@ -61,6 +61,9 @@ mimir-distributed:
   # overlays scale these up and flip zoneAwareReplication on for HA.
   alertmanager:
     replicas: 1
+    # A Pod that is not Ready never holds the drain of its machine.
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     zoneAwareReplication:
       enabled: false
     # ADR-0035 O6 (FND-204): every alert leaves through one receiver, the webhook
@@ -129,6 +132,8 @@ mimir-distributed:
             memory: 32Mi
   distributor:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
     livenessProbe:
       httpGet:
@@ -137,6 +142,8 @@ mimir-distributed:
       initialDelaySeconds: 45
   ingester:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     zoneAwareReplication:
       enabled: false
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
@@ -146,8 +153,27 @@ mimir-distributed:
         port: http-metrics
       initialDelaySeconds: 60
     initContainers: *waitForObjectStorage
+    # The volume holds the write-ahead log and the blocks of the last 13 hours
+    # (blocks_storage.tsdb.retention_period below). It is sized for what the
+    # limits below admit, not for today's load, so that the limits refuse
+    # samples before the volume is full: at 10,000 samples a second and
+    # 150,000 series that is about 4 GB (the log about 2, 15 hours of blocks
+    # at 2 bytes a sample about 1.1, the rest head chunks and a compaction in
+    # progress), and 10Gi is about 2.5 times that. A full volume does not heal: the
+    # head can no longer be compacted, so the log is never cut and every write
+    # is refused. The alert MetricStoreVolumeFilling (storeVolumeRules) fires
+    # at 70 percent.
+    #
+    # The size stands in the claim template of a StatefulSet, which cannot be
+    # changed in place: an installation that has a smaller claim enlarges the
+    # claim and re-creates the StatefulSet around its running Pod before it
+    # takes this version.
+    persistentVolume:
+      size: 10Gi
   querier:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
     livenessProbe:
       httpGet:
@@ -157,6 +183,8 @@ mimir-distributed:
     initContainers: *waitForObjectStorage
   query_frontend:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
     livenessProbe:
       httpGet:
@@ -165,6 +193,8 @@ mimir-distributed:
       initialDelaySeconds: 45
   query_scheduler:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
     livenessProbe:
       httpGet:
@@ -173,6 +203,8 @@ mimir-distributed:
       initialDelaySeconds: 45
   store_gateway:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     zoneAwareReplication:
       enabled: false
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
@@ -191,6 +223,8 @@ mimir-distributed:
     initContainers: *waitForObjectStorage
   compactor:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
     livenessProbe:
       httpGet:
@@ -207,6 +241,8 @@ mimir-distributed:
     initContainers: *waitForObjectStorage
   ruler:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     # #4347 — mirror readinessProbe into livenessProbe (probes-present policy).
     livenessProbe:
       httpGet:
@@ -216,6 +252,8 @@ mimir-distributed:
     initContainers: *waitForObjectStorage
   overrides_exporter:
     replicas: 1
+    podDisruptionBudget:
+      unhealthyPodEvictionPolicy: AlwaysAllow
     # overrides_exporter already ships a default livenessProbe upstream (#4347
     # leaves it untouched); its image inherits the proxied global image above.
 
@@ -272,6 +310,13 @@ mimir-distributed:
   # The bundled MinIO is single-replica, ephemeral-friendly, and not for
   # production data.
   minio:
+    # The size of the claim of the object store, which holds every block for
+    # limits.compactor_blocks_retention_period below: 14 days at the 10,000
+    # samples a second that the limits admit are about 24 GB at 2 bytes a
+    # sample, and 50Gi is about twice that (blocks not yet compacted and
+    # blocks marked for deletion stand beside them).
+    persistence:
+      size: 50Gi
     # #4347 — the bundled MinIO subchart renders its server Deployment with NO
     # probes AT ALL (no livenessProbe knob, no readinessProbe knob), so it can
     # never satisfy the host-ns `probes-present` Enforce policy through values
@@ -354,6 +399,20 @@ mimir-distributed:
     structuredConfig:
       ingest_storage:
         enabled: false
+      # What the store takes from its one tenant. The first three are the
+      # defaults of Mimir 3.0, written down because the volumes above are sized
+      # from them: whoever raises one raises persistentVolume.size of the
+      # ingester and persistence.size of the object store with it. The
+      # collector sends about 65 samples a second and 1,300 series for one
+      # full machine (platform/opentelemetry/chart/values.yaml), so 32 machines
+      # stay below a third of each limit.
+      limits:
+        ingestion_rate: 10000
+        ingestion_burst_size: 200000
+        max_global_series_per_user: 150000
+        # Mimir keeps every block for ever unless this is set. The longest
+        # query of the platform looks back 24 hours.
+        compactor_blocks_retention_period: 14d
       # Re-enable Push gRPC method on the ingester. Upstream
       # mimir-distributed 6.0.6 sets push_grpc_method_enabled=false
       # when ingest-storage is disabled, but classic-mode ingester
@@ -384,6 +443,11 @@ mimir-distributed:
       # per-Sovereign overlay that swaps in SeaweedFS/cloud S3 overrides
       # these three stanzas.
       blocks_storage:
+        # The default of Mimir 3.0, written down because the ingester's volume
+        # is sized from it. It stays above querier.query_store_after (12h):
+        # below that, queries would miss samples.
+        tsdb:
+          retention_period: 13h
         backend: s3
         s3:
           endpoint: "{{ .Release.Name }}-minio.{{ .Release.Namespace }}.svc:9000"
@@ -502,7 +566,7 @@ alertRelay:
   # the zero digest, which names no image.
   image:
     repository: ghcr.io/openova-io/openova/services-alert-relay
-    digest: sha256:215401981e2aa817603ff22f6ab73a8d70bf83797689d2ae4aef65cf39e22cd0
+    digest: sha256:c90ebf76bbbb8338f79c9f5c07b3dd76b2f746f861fca99707f7997a51893683
   # The login the Pod pulls the image with: ghcr-pull, which the kit reflects
   # into every namespace (clusters/_template/bootstrap-secrets/ghcr-pull.yaml).
   imagePullSecrets:
@@ -538,7 +602,7 @@ ruleLoader:
   # the zero digest, which names no image.
   image:
     repository: ghcr.io/openova-io/openova/services-rule-loader
-    digest: sha256:1380fe6de644c1d375b63d639fa9e4288e489c035fa6545bd98f1013b7147a06
+    digest: sha256:0bc978f0c0084284b0ccbab55b8ecbed8e0ac43f627dccfcac3462c2c5c242bc
   # The login the Pod pulls the image with: ghcr-pull, which the kit reflects
   # into every namespace (clusters/_template/bootstrap-secrets/ghcr-pull.yaml).
   imagePullSecrets:
@@ -586,6 +650,18 @@ complianceRules:
     # are still failing. Default 50.
     enforcingViolationsPerHour: 50
     enforcingFor: 5m
+
+# The alert MetricStoreVolumeFilling (templates/prometheusrule-store-volume.yaml):
+# a volume of this release is filling. It reads the volume series that the
+# collector takes from the kubelets, and must fire while the store still takes
+# samples: a full store evaluates nothing. Rendered, as complianceRules is,
+# where the cluster serves monitoring.coreos.com/v1.
+storeVolumeRules:
+  enabled: true
+  # The share of the volume in use, 0 to 1, and for how long.
+  threshold: 0.7
+  for: 15m
+  severity: warning
 
 # G49 (Refs #2601, 2026-05-30): webhook-gate Job + RBAC defaults.
 # Polls mimir-rollout-operator Service Endpoints during pre-upgrade

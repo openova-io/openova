@@ -77,7 +77,7 @@ export function isCutoverState(s: unknown): s is CutoverState {
 }
 
 /* ────────────────────────────────────────────────────────────────
- * 2. The canonical 8-step list
+ * 2. The steps of the chain
  * ────────────────────────────────────────────────────────────── */
 
 /**
@@ -86,7 +86,7 @@ export function isCutoverState(s: unknown): s is CutoverState {
  * the human strings the progress card renders.
  *
  * Step order matters — both for display AND for the catalyst-api Job
- * sequencing (gitea-mirror must finish before harbor-projects, etc).
+ * sequencing (harbor-prewarm must finish before registry-pivot, etc).
  * The list at `CUTOVER_STEPS` below is the single source of truth that
  * the api handler, the chart Jobs, and this UI all agree on.
  */
@@ -103,42 +103,17 @@ export interface CutoverStepDef {
  * per-step record the catalyst-api `/sovereign/cutover/status` endpoint
  * emits (`cutoverStepStatus.Name` in api/internal/handler/cutover.go).
  *
- * #3379 (hw159, 2026-06-18): the canonical chain GREW from 8 → 11. The
- * api handler header documents this drift verbatim ("the step count has
- * drifted (8→11) as gitea-token-mint / vcluster-registry-pivot /
- * crossplane-provider-pivot were appended"). The chart templates are the
- * ground truth — verified against
- * platform/self-sovereign-cutover/chart/templates/*.yaml:
- *   01 gitea-mirror · 02 harbor-projects · 03 harbor-prewarm ·
- *   04 registry-pivot · 05 flux-gitrepository-patch ·
- *   06 helmrepository-patches · 07 catalyst-api-env-patch ·
- *   08 gitea-token-mint · 09 vcluster-registry-pivot ·
- *   10 crossplane-provider-pivot · 11 egress-block-test
- *
- * #6214 (2026-08-13): those numbers are the `bp.openova.io/cutover-order`
- * LABELS, which were renumbered so the deny-egress hold runs strictly last —
- * it proves the end state, so it cannot precede the steps that establish it.
- * The chart FILENAMES were deliberately left alone, so 08-egress-block-test-job.yaml
- * now carries order 11 and 09/10/11-*.yaml carry 8/9/10. Read the label, never
- * the filename. This list previously still carried the pre-#6214 sequence.
- * NOTE the slug is `helmrepository-patches` (NOT the prior `helmrepo-patches`)
- * — the old FE id never matched the chart, so that row could never light up.
+ * The chain has six steps. The order is the label, never the number in a
+ * chart file name. A name this list does not know is still shown
+ * (`cutoverStepDef`), so an older or newer chain never loses a row.
  */
 export type KnownCutoverStepID =
-  | 'gitea-mirror'
-  | 'harbor-projects'
   | 'harbor-prewarm'
   | 'registry-pivot'
-  | 'flux-gitrepository-patch'
-  | 'helmrepository-patches'
-  | 'catalyst-api-env-patch'
-  | 'egress-block-test'
-  | 'gitea-token-mint'
-  | 'vcluster-registry-pivot'
-  | 'crossplane-provider-pivot'
-  | 'ownership-pivot'
   | 'upstream-flip'
+  | 'ownership-pivot'
   | 'parent-release'
+  | 'egress-block-test'
 
 /** Any step name of the status response; isCutoverStepID brands an unknown one. */
 export type CutoverStepID = KnownCutoverStepID | (string & { readonly __brand: 'CutoverStepID' })
@@ -160,7 +135,7 @@ const CUTOVER_STEP_ID_PATTERN = /^[a-z0-9-]{1,40}$/
 export type CutoverStepStatus = 'pending' | 'running' | 'done' | 'failed'
 
 /**
- * Titles of the eleven steps of today's chain. They seed the first paint
+ * Titles of the six steps of the chain, in the order they run. They seed the first paint
  * until the status response arrives; the progress card renders the steps
  * of the status response (`cutoverStepRows`) and takes only titles here.
  *
@@ -169,20 +144,6 @@ export type CutoverStepStatus = 'pending' | 'running' | 'done' | 'failed'
  * catalyst-api engine discovers + executes them in this exact sequence.
  */
 export const CUTOVER_STEPS: readonly CutoverStepDef[] = [
-  {
-    id: 'gitea-mirror',
-    label: 'Mirror GitOps repository',
-    description:
-      'Clone github.com/openova-io/openova into the local Gitea so Flux ' +
-      'can read manifests without leaving the cluster.',
-  },
-  {
-    id: 'harbor-projects',
-    label: 'Create Harbor proxy projects',
-    description:
-      'Provision proxy-ghcr / proxy-docker / proxy-k8s / proxy-gcr / ' +
-      'proxy-quay / proxy-xpkg / proxy-ecr in the local Harbor.',
-  },
   {
     id: 'harbor-prewarm',
     label: 'Pre-warm critical images',
@@ -199,46 +160,25 @@ export const CUTOVER_STEPS: readonly CutoverStepDef[] = [
       'acks the v2 (local Harbor) rewrite.',
   },
   {
-    id: 'flux-gitrepository-patch',
-    label: 'Repoint Flux GitRepository',
+    id: 'upstream-flip',
+    label: 'Switch to local sources',
     description:
-      'Patch the flux-system/openova GitRepository.url from GitHub to ' +
-      'the local Gitea HTTP service. Flux reconciles from local Git.',
+      'Repoint Flux, the Helm repositories, the catalyst-api and the ' +
+      'Crossplane packages at the local Gitea and Harbor.',
   },
   {
-    id: 'helmrepository-patches',
-    label: 'Repoint HelmRepositories',
+    id: 'ownership-pivot',
+    label: 'Take ownership of the infrastructure',
     description:
-      'Patch every oci://ghcr.io/openova-io HelmRepository to ' +
-      'oci://harbor.<sovereign-fqdn>/openova-io.',
+      'Push the infrastructure state into this Sovereign under its own key ' +
+      'and hand its resources to the local Crossplane.',
   },
   {
-    id: 'catalyst-api-env-patch',
-    label: 'Update catalyst-api environment',
+    id: 'parent-release',
+    label: 'Release the parent',
     description:
-      'Set CATALYST_GITOPS_REPO_URL to the local Gitea URL and remove ' +
-      'the upstream-fallback default.',
-  },
-  {
-    id: 'gitea-token-mint',
-    label: 'Mint local Gitea token',
-    description:
-      'Mint a long-lived Gitea API token so the host GitOps loop + the ' +
-      'mirror-resync CronJob authenticate against local Gitea after cutover.',
-  },
-  {
-    id: 'vcluster-registry-pivot',
-    label: 'Pivot vCluster registries',
-    description:
-      'Repoint every Organization vCluster’s containerd + pull secrets at the ' +
-      'local Harbor so Organization workloads stop pulling from ghcr.io.',
-  },
-  {
-    id: 'crossplane-provider-pivot',
-    label: 'Pivot Crossplane providers',
-    description:
-      'Rewrite Crossplane provider + function package refs from upstream ' +
-      'registries to the local Harbor proxy projects.',
+      'Revoke the credential and the access of the parent, and record its ' +
+      'proof that it holds nothing of this Sovereign.',
   },
   {
     // LAST by design (#6214). The hold proves the END state — every Flux
@@ -258,25 +198,10 @@ export function isCutoverStepID(s: unknown): s is CutoverStepID {
   return typeof s === 'string' && CUTOVER_STEP_ID_PATTERN.test(s)
 }
 
-/** Titles of the steps of the shorter hand-over chain. */
-const HANDOVER_STEPS: readonly CutoverStepDef[] = [
-  { id: 'ownership-pivot', label: 'Take ownership of the infrastructure',
-    description: 'Push the infrastructure state into this Sovereign under its own key and hand its resources to the local Crossplane.' },
-  { id: 'upstream-flip', label: 'Switch to local sources',
-    description: 'Repoint Flux, the Helm repositories, the catalyst-api and the Crossplane packages at the local Gitea and Harbor.' },
-  { id: 'parent-release', label: 'Release the parent',
-    description: 'Revoke the credential and the access of the parent, and record its proof that it holds nothing of this Sovereign.' },
-]
-
-const STEP_DEFS = new Map<string, CutoverStepDef>(
-  [...CUTOVER_STEPS, ...HANDOVER_STEPS].map((d) => [d.id, d] as const),
-)
+const STEP_DEFS = new Map<string, CutoverStepDef>(CUTOVER_STEPS.map((d) => [d.id, d] as const))
 
 /** Display order of the known step names: the order the steps run in. */
-const STEP_ORDER: readonly string[] = ['gitea-mirror', 'harbor-projects', 'harbor-prewarm',
-  'ownership-pivot', 'upstream-flip', 'registry-pivot', 'parent-release', 'flux-gitrepository-patch',
-  'helmrepository-patches', 'catalyst-api-env-patch', 'gitea-token-mint', 'vcluster-registry-pivot',
-  'crossplane-provider-pivot', 'egress-block-test']
+const STEP_ORDER: readonly string[] = CUTOVER_STEPS.map((d) => d.id)
 
 /** Title and description of a step. An unknown name is its own title. */
 export function cutoverStepDef(id: CutoverStepID): CutoverStepDef {
@@ -304,7 +229,7 @@ export function cutoverStepRows(steps: readonly CutoverStepStatusRecord[]): Cuto
  *   • ""/absent → pending   (no per-step row written yet)
  *
  * Without this mapping every step record off the wire was dropped by the
- * `status !== 'done' …` filter, so the progress card rendered 8 (now 11)
+ * `status !== 'done' …` filter, so the progress card rendered
  * permanently-pending rows even on a fully-completed cutover — the
  * GAP-missing-ui the hw159 walk recorded.
  *
@@ -425,6 +350,71 @@ export interface CutoverStatus {
   autoRetry?: CutoverAutoRetry
   /** Error message at the first-failed step. Empty in the success path. */
   error?: string
+  /** What the chain waits for the owner of this Sovereign to do. Not a failure. */
+  ownerWait?: CutoverOwnerWait
+  /** The own cloud key the chain asks for; present as long as the API accepts one. */
+  ownerKeyRequest?: CutoverOwnerKeyRequest
+  /** When the cloud was first seen to refuse the bootstrap key (RFC 3339 UTC). */
+  bootstrapKeyDeadAt?: string
+}
+
+/** A step that ended because only the owner can go on. It never holds a key value. */
+export interface CutoverOwnerWait {
+  /** own-key-required, own-key-refused, bootstrap-key-in-use or bootstrap-key-still-valid */
+  reason: string
+  step: string
+  provider: string
+  detail?: string
+  checkedAt?: string
+}
+
+/** The cloud whose own key is asked for and the names of its fields. */
+export interface CutoverOwnerKeyRequest {
+  provider: string
+  fields: readonly string[]
+}
+
+/** An object of the GET /status body, or the JSON text of it in the flat map of the event stream. */
+function objectOf(v: unknown): Record<string, unknown> | undefined {
+  let o = v
+  if (typeof v === 'string' && v !== '') {
+    try {
+      o = JSON.parse(v)
+    } catch {
+      return undefined
+    }
+  }
+  return o !== null && typeof o === 'object' && !Array.isArray(o) ? (o as Record<string, unknown>) : undefined
+}
+
+/** The owner's part of the status, by the rules of the API (`ViewOf` in internal/ownerkey). */
+function parseOwner(
+  raw: Record<string, unknown>,
+  complete: boolean,
+  failedStep?: string,
+): Pick<CutoverStatus, 'ownerWait' | 'ownerKeyRequest' | 'bootstrapKeyDeadAt'> {
+  const bootstrapKeyDeadAt = firstString(raw.bootstrapKeyDeadAt, raw.ownerBootstrapKeyDeadAt)
+  if (complete) return { bootstrapKeyDeadAt }
+  const w = objectOf(raw.ownerWait)
+  const reason = firstString(w?.reason)
+  const step = firstString(w?.step)
+  // The step the wait stands for: a key of the flat map, already judged by the API in its own body.
+  const waits = typeof raw.ownerWait === 'string' ? firstString(raw.ownerWaitStep) : step
+  const ownerWait =
+    w && reason && step && (failedStep === undefined || failedStep === waits)
+      ? {
+          reason,
+          step,
+          provider: firstString(w.provider) ?? '',
+          detail: firstString(w.detail),
+          checkedAt: firstString(w.checkedAt),
+        }
+      : undefined
+  const r = objectOf(raw.ownerKeyRequest)
+  const provider = firstString(r?.provider)
+  const fields = Array.isArray(r?.fields) ? r.fields.filter((f): f is string => typeof f === 'string' && f !== '') : []
+  const ownerKeyRequest = provider && fields.length > 0 ? { provider, fields } : undefined
+  return { ownerWait, ownerKeyRequest, bootstrapKeyDeadAt }
 }
 
 /**
@@ -589,6 +579,7 @@ export function parseCutoverStatus(input: unknown): CutoverStatus {
     failedStep: isCutoverStepID(failedStep) ? failedStep : undefined,
     autoRetry: parseAutoRetry(raw, failedStep),
     error: firstString(raw.error, raw.lastError),
+    ...parseOwner(raw, cutoverComplete, failedStep),
   }
 }
 
@@ -628,7 +619,7 @@ function rawKey(obj: Record<string, unknown>, key: string): unknown {
 /**
  * Build a fresh "tethered" status object the UI can seed itself with
  * before the first `/status` GET resolves. Every step starts as
- * `pending` so the progress card has 8 placeholder rows on first
+ * `pending` so the progress card has its placeholder rows on first
  * paint instead of an empty list.
  */
 export function buildInitialCutoverStatus(): CutoverStatus {
@@ -652,7 +643,7 @@ export function buildInitialCutoverStatus(): CutoverStatus {
  * check skips the re-render.
  *
  * Append-on-miss: a wire snapshot from POST /start may carry only the
- * currently-running step (e.g. just `gitea-mirror`); subsequent SSE
+ * currently-running step (e.g. just `harbor-prewarm`); subsequent SSE
  * step frames for steps that aren't present yet must be APPENDED, not
  * silently dropped. Otherwise the progress card never reflects later
  * steps because the reducer's map() never sees them.
@@ -663,7 +654,7 @@ export function applyCutoverStepUpdate(
 ): CutoverStatus {
   if (!isCutoverStepID(update.step)) return prior
   // SOV-242 — a step starts only after the run's seed cleared `failedStep`: a running repetition is neither pending nor stopped.
-  const prev = update.status === 'running' && prior.failedStep !== undefined ? { ...prior, failedStep: undefined, autoRetry: undefined } : prior
+  const prev = update.status === 'running' && prior.failedStep !== undefined ? { ...prior, failedStep: undefined, autoRetry: undefined, ownerWait: undefined } : prior
   let changed = false
   let matched = false
   const nextSteps = prev.steps.map((s) => {
@@ -738,4 +729,10 @@ export function parseCutoverStatusConfigMap(input: unknown): CutoverStatus | nul
     cutoverComplete: m.cutoverComplete === 'true' || m.cutoverComplete === true,
     steps,
   })
+}
+
+/** The step that waits for the owner, if the chain stands on one. */
+export function waitingStep(status: CutoverStatus): string | undefined {
+  const step = status.ownerWait?.step
+  return step !== undefined && (status.failedStep === undefined || status.failedStep === step) ? step : undefined
 }

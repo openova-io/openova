@@ -172,7 +172,7 @@ spec:
       # region-local watchdog running the UNBOUNDED CRD retry the operator lacks,
       # which restarts the local operator when the controller is provably not
       # reconciling. Refs #6255 #5511.
-      version: 1.4.38
+      version: 1.4.39
       sourceRef:
         kind: HelmRepository
         name: bp-cilium
@@ -628,6 +628,7 @@ spec:
                   - keycloak
                   - kube-system
                   - model-gateway
+                  - notification
                   - oidc-gate
                   - openbao
                   - powerdns
@@ -652,6 +653,7 @@ spec:
                   - keycloak
                   - kube-system
                   - model-gateway
+                  - notification
                   - oidc-gate
                   - openbao
                   - powerdns
@@ -690,6 +692,7 @@ spec:
                   - keycloak
                   - kube-system
                   - model-gateway
+                  - notification
                   - oidc-gate
                   - openbao
                   - powerdns

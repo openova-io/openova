@@ -155,12 +155,24 @@ spec:
       # pda-sso-oidc-credentials is populated, so `envFrom` is never empty at
       # first serve and /oidc/login deterministically 302s to KC from t=0.
       # 0.1.17: #3852 — SQLALCHEMY_ENGINE_OPTIONS pool_pre_ping survives CNPG SSL recycling.
-      version: 0.1.31
+      version: 0.1.32
       sourceRef:
         kind: HelmRepository
         name: bp-powerdns-admin
         namespace: flux-system
       interval: 15m
+  valuesFrom:
+    # The archive and the daily backup of the slot's own database (decision
+    # record 0036, B1). Not optional: without the Secret the release waits, it
+    # does not install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: postgres.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: postgres.backup.objectStore.endpoint
   values:
     global:
       openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
@@ -221,6 +233,8 @@ spec:
     # or both regions are set, else shared-pg-b-rw. Recreate, one replica:
     # PDA is down while Reloader rolls it after a rotation or a region switch.
     postgres:
+      backup:
+        region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       cluster:
         enabled: ${SOVEREIGN_PDA_PG_OWN_CLUSTER:=true}
     databaseSecret:

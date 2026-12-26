@@ -73,6 +73,10 @@ on:
       - 'products/catalyst/bootstrap/api/internal/handler/organization_purchase_sizing.go'
       - 'products/catalyst/chart/values.yaml'
       - 'tests/acceptance/sovereign/internal/suite/check_org_isolation.go'
+      # Read by agent_space_seed_test.go of internal/controller: the two seed
+      # files of this slot must stay what the controller derives for no
+      # Organization.
+      - 'clusters/_template/bootstrap-kit/86-bp-kagent.yaml'
       # What the integration test TestIntegrationPartnerClient starts Keycloak
       # with: the pinned version, the realm profile and the consent provider.
       - 'platform/keycloak/chart/values.yaml'

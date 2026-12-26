@@ -433,6 +433,8 @@ func (p *Prober) removeCertificate(ctx context.Context, ns, name string) bool {
 // offers it, with the certificate checked against the host name the sender
 // checks, and logs in with the settings' user. A setting the sender refuses,
 // or one the reader finds incomplete, fails with the reader's reason as note.
+// With MAIL_MODE parent this Sovereign has no mail server: the parent sends its
+// notices (ADR-0044), so nothing is dialed and the evidence says so.
 func (p *Prober) mail(ctx context.Context, vars map[string]string) string {
 	var relay map[string][]byte
 	src := mailsettings.Source{
@@ -458,6 +460,12 @@ func (p *Prober) mail(ctx context.Context, vars map[string]string) string {
 	}
 	got := mailsettings.Read(ctx, src, mailsettings.Defaults())
 	switch {
+	case got.Parent && vars["ORIGIN_PARENT_NOTIFY_URL"] == "":
+		p.notes = append(p.notes, "proof.mail: MAIL_MODE is parent and ORIGIN_PARENT_NOTIFY_URL is empty")
+		return "fail:mail-settings-incomplete"
+	case got.Parent:
+		p.notes = append(p.notes, "mail: through the parent")
+		return "pass"
 	case got.Refused != nil:
 		p.notes = append(p.notes, "proof.mail: "+got.Refused.Error())
 		return "fail:mail-settings-refused"

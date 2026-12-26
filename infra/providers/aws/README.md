@@ -71,6 +71,14 @@ data itself. The module's state holds the whole document in clear (the
 content of `aws_s3_object.boot`), so whoever reads the state reads those
 credentials.
 
+The document is written once, at the creation (`ignore_changes` on its
+content), and the user data takes its sha256 from the stored object. So the
+other cloud key the module gets at the hand-over of ownership, or a later
+template, is no difference of the module. A control plane that is replaced
+later boots with the document of the creation; its cloud key is revoked by
+then, and the drivers take the machine's identity instead. A new document
+needs the object replaced together with the machine.
+
 The identity that applies the pack (`aws_access_key`) needs these API actions
 for the bucket (`node-boot-*`), the control planes' roles and their instance
 profiles (both `node-identity-cp-*`) of `first-boot.tf`, listed from the

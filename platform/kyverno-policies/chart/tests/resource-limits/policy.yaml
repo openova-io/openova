@@ -33,12 +33,15 @@ spec:
   matchConditions:
     - name: exclude-namespaces
       expression: "!(object.metadata.?namespace.orValue('') in ['kube-system', 'flux-system', 'cilium', 'cilium-gateway', 'dragonfly', 'cert-manager', 'openova-system', 'catalyst', 'kyverno', 'monitoring', 'ingress', 'sso-bridge', 'falco'])"
+  variables:
+    # The Pod spec at the real path of each kind.
+    - name: podSpec
+      expression: >-
+        object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec :
+        object.spec.template.spec
   validations:
-    # Read at spec.template for every kind. A CronJob has no spec.template, so
-    # it never complies (the legacy pattern read the same path; measured).
     - expression: >-
-        has(object.spec.template) && has(object.spec.template.spec.containers) &&
-        object.spec.template.spec.containers.all(c,
+        has(variables.podSpec.containers) && variables.podSpec.containers.all(c,
         string(c.?resources.?limits.?cpu.orValue('')) != '' &&
         string(c.?resources.?limits.?memory.orValue('')) != '')
       message: "Every container must declare resources.limits.cpu and resources.limits.memory."

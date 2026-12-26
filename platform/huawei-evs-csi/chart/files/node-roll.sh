@@ -40,17 +40,54 @@
 # watch closes the script starts again by exec; a watch that closes within
 # MIN_WATCH seconds of the start ends it with exit 1, so the kubelet backs off.
 #
+# kubectl takes the in-cluster login only while its client configuration is the
+# default one; --request-timeout makes it another one, and kubectl then calls
+# localhost:8080. So the script first writes a kubeconfig for the Pod's own
+# service account and exports it as KUBECONFIG for every call and both watches.
+# The kubeconfig names the token's file, never its content: the kubelet renews
+# the token. When the address, the CA or the token is missing the script says
+# which and exits 1.
+#
 # Usage: node-roll.sh         watch and judge
 #        node-roll.sh pass    one pass; exit 0 judged, 1 not judged
 # Env: NAMESPACE, DAEMONSET, DRIVER, STATUS_CONFIGMAP, STATE_DIR (writable: the
-#      marks alive and ready, the event pipe, the files of a pass), POD_NAME,
-#      MIN_WATCH (seconds, default 60).
+#      marks alive and ready, the event pipe, the files of a pass, the
+#      kubeconfig), POD_NAME, MIN_WATCH (seconds, default 60);
+#      KUBERNETES_SERVICE_HOST and KUBERNETES_SERVICE_PORT, set by the kubelet;
+#      SERVICEACCOUNT_DIR (ca.crt and token, default the mounted one).
 set -u
 fm=--field-manager=catalyst-evs-node-roll
 d="${STATE_DIR}"
 w="${d}/pass"
 log() { echo "$(date -u +%Y-%m-%dT%H:%M:%SZ) [node-roll] $*"; }
 k() { kubectl --request-timeout=30s "$@"; }
+
+# api_access: write the kubeconfig of the Pod's service account and export it.
+api_access() {
+  sa="${SERVICEACCOUNT_DIR:-/var/run/secrets/kubernetes.io/serviceaccount}"
+  host="${KUBERNETES_SERVICE_HOST:-}"
+  port="${KUBERNETES_SERVICE_PORT:-}"
+  lacks=""
+  [ -n "${host}" ] || lacks="${lacks} KUBERNETES_SERVICE_HOST"
+  [ -n "${port}" ] || lacks="${lacks} KUBERNETES_SERVICE_PORT"
+  [ -s "${sa}/ca.crt" ] && [ -r "${sa}/ca.crt" ] || lacks="${lacks} ${sa}/ca.crt"
+  [ -s "${sa}/token" ] && [ -r "${sa}/token" ] || lacks="${lacks} ${sa}/token"
+  if [ -n "${lacks}" ]; then
+    log "the API server cannot be called, missing:${lacks}"
+    return 1
+  fi
+  case "${host}" in *:*) host="[${host}]" ;; esac
+  if ! printf '%s\n' 'apiVersion: v1' 'kind: Config' \
+      'clusters:' '- name: in-cluster' '  cluster:' \
+      "    server: https://${host}:${port}" "    certificate-authority: ${sa}/ca.crt" \
+      'users:' '- name: serviceaccount' '  user:' "    tokenFile: ${sa}/token" \
+      'contexts:' '- name: in-cluster' '  context:' '    cluster: in-cluster' '    user: serviceaccount' \
+      'current-context: in-cluster' > "${d}/kubeconfig"; then
+    log "the kubeconfig ${d}/kubeconfig could not be written"
+    return 1
+  fi
+  export KUBECONFIG="${d}/kubeconfig"
+}
 
 # event <type> <reason> <apiVersion> <kind> <name> <uid> <message>
 event() {
@@ -211,7 +248,6 @@ watch_one() {
 }
 
 main() {
-  mkdir -p "${d}" || exit 1
   rm -f "${d}/events" "${d}/watch.pids"
   mkfifo "${d}/events" || exit 1
   start=$(date +%s)
@@ -234,7 +270,10 @@ main() {
 }
 
 case "${1:-}" in
-  pass) pass; exit $? ;;
-  "") main ;;
+  pass|"") ;;
   *) echo "usage: node-roll.sh [pass]" >&2; exit 2 ;;
 esac
+mkdir -p "${d}" || exit 1
+api_access || { rm -f "${d}/ready"; exit 1; }
+if [ "${1:-}" = pass ]; then pass; exit $?; fi
+main

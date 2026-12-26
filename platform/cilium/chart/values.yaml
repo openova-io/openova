@@ -588,7 +588,9 @@ catalystOverlay:
       replicas: 1
       image:
         repository: quay.io/oauth2-proxy/oauth2-proxy
-        tag: v7.6.0
+        # Before v7.15.5 the proxy writes the cookies and the authorization header
+        # of a failed sign-in to its log; the gate of bp-agenity runs the same version.
+        tag: v7.15.6
         pullPolicy: IfNotPresent
       resources:
         requests:
@@ -720,7 +722,7 @@ catalystOverlay:
     # with its other pins.
     placer:
       repository: "ghcr.io/openova-io/openova/sovereign-ops"
-      tag: "d258b2d"  # sovereign-ops pin
+      tag: "2510098"  # sovereign-ops pin
     # The placer image is in the private project openova-io of the Sovereign's
     # registry after the cutover: the pod pulls it with ghcr-pull, which the
     # reflector mirrors into kube-system.

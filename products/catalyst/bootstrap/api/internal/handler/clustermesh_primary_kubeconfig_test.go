@@ -9,6 +9,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/clientcmd"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules/kubeconfigrulestest"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -82,6 +83,7 @@ func TestResolvePrimaryKubeconfig_ChrootMaterializesInClusterPrimary(t *testing.
 		if err := os.WriteFile(tokFile, []byte(saToken), 0o600); err != nil {
 			t.Fatalf("seed projected token file: %v", err)
 		}
+		kubeconfigrulestest.OwnCluster(t, inClusHost, tokFile)
 		stubInClusterConfig(t, &rest.Config{
 			Host:            inClusHost,
 			BearerToken:     saToken,

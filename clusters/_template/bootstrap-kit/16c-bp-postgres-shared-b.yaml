@@ -191,7 +191,7 @@ spec:
       #   keycloak-0 5,168 restarts, `Policy denied DROPPED` on :5432, region-B
       #   SSO dead for every app. Singleton + primary byte-identical; substitutes
       #   unchanged. Lockstep 16a/16c/16d.
-      version: 0.2.52
+      version: 0.2.53
       sourceRef:
         kind: HelmRepository
         name: bp-postgres
@@ -258,9 +258,28 @@ spec:
       name: bp-postgres-shared-retired
       valuesKey: values.yaml
       optional: true
+    # The bucket of the scheduled backup and the archive (decision record 0036,
+    # B1 database row), from the Secret that slots 19 and 34 read. Not
+    # optional: without it the release waits, it does not install a database
+    # nobody backs up. The key pair is no value: the instances read it from the
+    # copy shared-data/object-storage (bootstrap-secrets/object-storage.yaml;
+    # register entry database-backup-bucket). Lockstep 16a/16c/16d.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: backup.objectStore.endpoint
   values:
     global:
       openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
+    # The path of this region's backups: s3://<bucket>/database/<region>/
+    # shared-data, one server name per Cluster. The chart refuses a bucket
+    # without a region. Schedule and retention are the chart's defaults.
+    backup:
+      region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
     # Same master gate as 16a — one switch for all three instances.
     enabled: ${SOVEREIGN_ENABLE_SHARED_PG:=false}
     # Bootstrap self-registration (#3370) — see 16a.
@@ -493,7 +512,7 @@ spec:
   chart:
     spec:
       chart: bp-postgres
-      version: 0.2.52
+      version: 0.2.53
       sourceRef:
         kind: HelmRepository
         name: bp-postgres

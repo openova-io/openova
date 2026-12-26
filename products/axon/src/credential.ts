@@ -1,5 +1,5 @@
 // The one owner of one login's credential in the Sovereign (one instance per owned
-// login). The Axon parent process reads the document once at start, refreshes it with
+// login). The Axon parent process reads the document at start, or as soon as there is one, refreshes it with
 // one timer, writes each refreshed document back to OpenBao with check-and-set, and hands
 // the access token alone to each run. Nothing here logs any part of the document.
 // A document may hold a key of the provider's API instead: that one is only read.
@@ -23,6 +23,8 @@ export const RETRY_MS = [60000, 120000, 240000];
 export const RETRY_LAST_MS = 600000;
 /** A failed write-back other than check-and-set is retried this often; the new token is used meanwhile. */
 export const PERSIST_RETRY_MS = 30000;
+/** While there is no document, its place is looked at again this often. */
+export const LOOK_MS = 60000;
 const REQUEST_TIMEOUT_MS = 30000;
 /** setTimeout fires at once beyond this delay; a longer wait is armed again when it ends. */
 const MAX_TIMER_MS = 2147483647;
@@ -102,6 +104,10 @@ class Failed extends Error {}
 
 export class Credential {
   private oauth: OAuth | undefined;
+  /** Something stands in the document's place, whether it can be used or not. */
+  stored = false;
+  /** What stood there when it was last read, while it is no document. */
+  private seen: string | undefined;
   /** Set when the document holds a key: nothing is refreshed or written back, and it has no known end. */
   private apiKey: { key: string; place: KeyPlace } | undefined;
   /** Refreshing has stopped for the life of the process. */
@@ -125,22 +131,29 @@ export class Credential {
     this.o = { saTokenFile: SA_TOKEN_FILE, fetch, now: Date.now, readFile: readText, timers: realTimers, log: () => {}, ...options };
   }
 
-  /** Reads the document once. No file, an empty file or a malformed document: state absent. */
+  /** Reads the document. No file, an empty file or a malformed document: state absent. */
   load(): void {
-    let text: string | undefined;
-    try {
-      text = this.o.readFile(this.o.file);
-    } catch (err) {
-      return this.o.log(`${this.o.file} cannot be read (${(err as NodeJS.ErrnoException).code}): this login gets no run`);
-    }
-    const found = text === undefined ? undefined : keyOf(text);
+    const { text, wrong } = this.read();
+    this.seen = wrong ?? text;
+    this.stored = wrong !== undefined || text.trim() !== "";
+    if (wrong) return this.o.log(`${this.o.file} ${wrong}: this login gets no run`);
+    const found = keyOf(text);
     if (found && "wrong" in found) return this.o.log(`the ${KEY_MEMBER} at ${this.o.file} cannot be used (${found.wrong}): this login gets no run`);
     this.apiKey = found;
     if (found) return this.o.log(`a key loaded, for ${found.place.platform === "aws" ? `the provider's platform on AWS in ${found.place.region}` : "the provider's API"}`);
-    this.oauth = text === undefined ? undefined : oauthOf(text);
+    this.oauth = oauthOf(text);
     if (!this.oauth) return this.o.log(`no credential document at ${this.o.file}: this login gets no run`);
     this.nextRefreshAt = this.oauth.expiresAt - this.o.refreshMarginMs;
     this.o.log(`credential loaded, valid until ${iso(this.oauth.expiresAt)}`);
+  }
+
+  /** The document's text, empty when there is no file, or why it cannot be read. */
+  private read(): { text: string; wrong?: string } {
+    try {
+      return { text: this.o.readFile(this.o.file) ?? "" };
+    } catch (err) {
+      return { text: "", wrong: `cannot be read (${(err as NodeJS.ErrnoException).code})` };
+    }
   }
 
   /** Where the key is used, when the credential is a key. */
@@ -161,12 +174,25 @@ export class Credential {
     return this.apiKey?.key ?? (this.oauth as OAuth).accessToken;
   }
 
-  /** Reads the KV version once, then arms the one refresh timer. */
+  /** Reads the KV version once, then arms the one refresh timer. Without a document it waits for one. */
   async start(): Promise<void> {
-    if (!this.oauth || this.stopped || this.started) return;
+    if (this.stopped || this.started) return;
+    if (this.current() === "absent") return this.look();
+    if (!this.oauth) return;
+    this.seen = undefined;
     this.started = true;
     await this.readVersion().catch((err) => this.persistFailed(err));
     this.arm();
+  }
+
+  /** Loads the document once something else stands in its place, so that storing a login needs no restart. */
+  private look(): void {
+    this.disarm();
+    this.timer = this.o.timers.set(() => {
+      const { text, wrong } = this.read();
+      if ((wrong ?? text) !== this.seen) this.load();
+      void this.start();
+    }, LOOK_MS);
   }
 
   stop(): void {

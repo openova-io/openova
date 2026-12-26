@@ -18,8 +18,10 @@ Out (platform/opentelemetry/chart/values.yaml): the three writers,
 mimir-gateway.mimir.svc:80 (pod port 8080), loki.loki.svc:3100 and
 tempo.tempo.svc:4317; the kubelet of the pod's own node on 10250 (the
 receiver prometheus/kubelet, target the node's address); catalyst-api on 8080
-(the receiver prometheus/catalyst-api); the API server (the pod discovery of
-that receiver, the operator, the hook webhook-gate of slot 19c).
+(the receiver prometheus/catalyst-api); the database instances of the platform
+(label cnpg.io/podRole=instance) on 9187 (the receiver prometheus/cnpg, whose
+namespaces this list repeats); the API server (the pod discovery of those
+receivers, the operator, the hook webhook-gate of slot 19c).
 */ -}}
 {{- define "allow.opentelemetry.rules" }}
 ingress:
@@ -42,6 +44,19 @@ egress:
     toPorts: [{ports: [{port: "4317", protocol: TCP}]}]
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}}]
     toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+  - toEndpoints:
+      - matchLabels: {io.kubernetes.pod.namespace: ate-system, cnpg.io/podRole: instance}
+      - matchLabels: {io.kubernetes.pod.namespace: chargeback, cnpg.io/podRole: instance}
+      - matchLabels: {io.kubernetes.pod.namespace: cnpg, cnpg.io/podRole: instance}
+      - matchLabels: {io.kubernetes.pod.namespace: gitea, cnpg.io/podRole: instance}
+      - matchLabels: {io.kubernetes.pod.namespace: harbor, cnpg.io/podRole: instance}
+      - matchLabels: {io.kubernetes.pod.namespace: newapi, cnpg.io/podRole: instance}
+      - matchLabels: {io.kubernetes.pod.namespace: ops-records, cnpg.io/podRole: instance}
+      - matchLabels: {io.kubernetes.pod.namespace: org-services, cnpg.io/podRole: instance}
+      - matchLabels: {io.kubernetes.pod.namespace: powerdns, cnpg.io/podRole: instance}
+      - matchLabels: {io.kubernetes.pod.namespace: powerdns-admin, cnpg.io/podRole: instance}
+      - matchLabels: {io.kubernetes.pod.namespace: shared-data, cnpg.io/podRole: instance}
+    toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
   - toEntities: [host]
     toPorts: [{ports: [{port: "10250", protocol: TCP}]}]
   - toEntities: [kube-apiserver]

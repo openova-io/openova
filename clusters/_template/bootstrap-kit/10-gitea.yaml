@@ -44,6 +44,10 @@ spec:
   releaseName: gitea
   targetNamespace: gitea
   dependsOn:
+    # bp-reflector mirrors the object store's Secret into this namespace: the
+    # database of this release archives its WAL with it from its first segment.
+    - name: bp-reflector
+      namespace: flux-system
     # bp-keycloak now lives in flux-system (G105-followup #2697).
     - name: bp-keycloak
       namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
@@ -152,7 +156,7 @@ spec:
       #   (giteaAdmin.mirrorNamespaces) instead of minting a fresh one that
       #   drifts from Gitea's DB (live on a test Sovereign: cutover step-10 clone 401 /
       #   git exit 128). Refs #5262 #5214 #3379.
-      version: 1.2.72
+      version: 1.2.73
       sourceRef:
         kind: HelmRepository
         name: bp-gitea
@@ -186,6 +190,17 @@ spec:
   # catalyst-api writes in the fleet intent of the writer region. optional: a
   # follower region has no such ConfigMap.
   valuesFrom:
+    # The archive and the daily backup of the slot's own database (decision
+    # record 0036, B1). Not optional: without the Secret the release waits, it
+    # does not install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: postgres.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: postgres.backup.objectStore.endpoint
     - kind: ConfigMap
       name: platform-placement
       valuesKey: bp-gitea.yaml
@@ -257,6 +272,8 @@ spec:
     # this one regional cluster, so the chart spreads them by node
     # (kubernetes.io/hostname).
     postgres:
+      backup:
+        region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       cluster:
         instances: ${SOVEREIGN_CNPG_INSTANCES:=1}
         # #3971 (Refs #3992 #4012) — name the per-provider durable CSI class

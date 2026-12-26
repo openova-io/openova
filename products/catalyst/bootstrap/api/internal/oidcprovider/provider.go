@@ -163,8 +163,12 @@ func (p *Provider) Discovery(w http.ResponseWriter, r *http.Request) {
 // completed PIN-verify within the cookie's TTL). On success we mint a
 // one-time code keyed to the subject and 302 back to KC's redirect_uri.
 //
-// On missing/invalid cookie we 302 the operator BACK to the catalyst-ui
-// login page with ?return_to=<the_oidc_auth_url>, so they can complete
+// The session cookie belongs to the console host alone, and Keycloak sends
+// the browser to the API host. So without a session the API host answers 302
+// to the same path and query on the console host, which reads the cookie.
+//
+// Without a session there either, we 302 the operator to the catalyst-ui
+// login page with ?next=<the_oidc_auth_url>, so they can complete
 // the PIN flow and retry — the brokered flow resumes seamlessly because
 // KC preserves its `state` parameter across the bounce.
 func (p *Provider) Auth(w http.ResponseWriter, r *http.Request) {
@@ -190,16 +194,21 @@ func (p *Provider) Auth(w http.ResponseWriter, r *http.Request) {
 	}
 	_ = scope // openid is implied; we always return openid + email + groups claims
 
-	// Validate the catalyst_session cookie. If absent, push the operator
-	// back through the PIN flow with return_to=<this URL> so the broker
-	// flow can resume after PIN verify lands them back here.
+	// Validate the catalyst_session cookie. If absent, ask the console host,
+	// then push the operator through the PIN flow with next=<this URL> so the
+	// broker flow can resume after PIN verify lands them back here.
 	subject, groups, err := p.SessionSubjectFromCookie(r)
 	if err != nil || subject == "" {
-		// Reconstruct the full /oidc/auth URL so PIN verify can bounce
-		// back here with the SAME state + redirect_uri that KC sent.
-		original := p.IssuerURL + "/oidc/auth?" + r.URL.RawQuery
+		// The full /oidc/auth URL on the console host, with the SAME state +
+		// redirect_uri that KC sent.
+		console, issuerHost := consoleOrigin(p.IssuerURL)
+		original := console + "/oidc/auth?" + r.URL.RawQuery
+		if issuerHost != "" && requestHost(r) == issuerHost {
+			http.Redirect(w, r, original, http.StatusFound)
+			return
+		}
 		// Convention: catalyst-ui /login accepts a `next` param.
-		loginURL := loginURLForBounce(p.IssuerURL, original)
+		loginURL := loginURLForBounce(console, original)
 		http.Redirect(w, r, loginURL, http.StatusFound)
 		return
 	}
@@ -415,17 +424,36 @@ func writeTokenError(w http.ResponseWriter, status int, errCode, detail string) 
 // Note that catalyst-ui's PIN-verify success handler must allow `next`
 // values that point to the same host the UI is served from (the
 // auth-gate sanitizeNextParam already enforces this).
-func loginURLForBounce(issuerURL, returnTo string) string {
-	u, err := url.Parse(issuerURL)
-	if err != nil {
-		return "/login"
-	}
-	// catalyst-ui is at console.<sov-fqdn>; catalyst-api is at
-	// api.<sov-fqdn>. Both share the parent FQDN, so derive the UI
-	// origin by swapping the hostname prefix.
-	uiHost := strings.Replace(u.Host, "api.", "console.", 1)
-	uiOrigin := u.Scheme + "://" + uiHost
+func loginURLForBounce(console, returnTo string) string {
 	v := url.Values{}
 	v.Set("next", returnTo)
-	return uiOrigin + "/login?" + v.Encode()
+	return console + "/login?" + v.Encode()
+}
+
+// consoleOrigin returns the origin of the console that belongs to the issuer
+// (catalyst-ui is at console.<sov-fqdn>, catalyst-api at api.<sov-fqdn>), and
+// the issuer's own host name when the console has another one. The host is ""
+// when both share one host: then there is no second host to ask. Both come
+// from the configuration, never from the request.
+func consoleOrigin(issuerURL string) (origin, issuerHost string) {
+	u, err := url.Parse(issuerURL)
+	if err != nil || u.Host == "" {
+		return "", ""
+	}
+	if rest, ok := strings.CutPrefix(u.Host, "api."); ok {
+		return u.Scheme + "://console." + rest, strings.ToLower(u.Hostname())
+	}
+	return u.Scheme + "://" + u.Host, ""
+}
+
+// requestHost is the host name the browser asked for: the first entry of
+// X-Forwarded-Host when the gateway sets it, else the Host header, without a
+// port.
+func requestHost(r *http.Request) string {
+	host, _, _ := strings.Cut(r.Header.Get("X-Forwarded-Host"), ",")
+	if host = strings.TrimSpace(host); host == "" {
+		host = r.Host
+	}
+	host, _, _ = strings.Cut(host, ":")
+	return strings.ToLower(host)
 }

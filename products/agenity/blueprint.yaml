@@ -27,7 +27,7 @@ spec:
   # key presence — an explicit 0 no longer renders as the default (300/5/120).
   # Lockstep with products/agenity/chart/Chart.yaml + the catalog-seed pins +
   # the funnel pin.
-  version: 0.5.46
+  version: 0.5.47
   # EPIC #6723 lane C (founder 2026-08-31: "the left menu or sub-menus of the
   # sovereign console can be connected to the respective applications, like
   # Agenity"). Agenity is the first Blueprint that registers its own
@@ -48,7 +48,7 @@ spec:
   card:
     title: Agenity
     summary: Your AI engineering team — sign in to Claude with your Organization's own plan, start an agent on one of your git repositories, and chat with it. It also creates Applications in your Organization for you.
-    description: Install Agenity into your Organization and open its dashboard. It is empty until you start an agent. The button Spawn opens a wizard that asks for a repository at GitHub, GitLab or Bitbucket, with an access token of yours, and for a sign-in to Claude with the Organization's own plan. No plan is included. Then chat with your agent (Claude Opus 4.7 unless you pick another model). Through the OpenOva MCP it creates Applications in YOUR Organization, and in no other, on behalf of the Organization's owner.
+    description: Install Agenity into your Organization and open its dashboard. It is empty until you start an agent. The button Spawn opens a wizard that asks for a repository at GitHub, GitLab or Bitbucket, with an access token of yours, and for a sign-in to Claude with the Organization's own plan. No plan is included. Then chat with your agent (Claude Opus 5.6 unless you pick another model). Through the OpenOva MCP it creates Applications in YOUR Organization, and in no other, on behalf of the Organization's owner.
     # web/public/favicon.svg of the agenity source, as it is. Twice, because the
     # console's tiles read iconLight (which serves both themes when iconDark is
     # absent) and the catalog service passes on icon only.

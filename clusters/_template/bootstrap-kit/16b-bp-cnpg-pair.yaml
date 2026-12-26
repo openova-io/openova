@@ -162,6 +162,9 @@ spec:
   # reconciles them. The chart uses .Release.Namespace for every resource.
   targetNamespace: cnpg
   dependsOn:
+    # bp-reflector mirrors the object store's Secret into this namespace: the
+    # database of this release archives its WAL with it from its first segment.
+    - name: bp-reflector
     - name: bp-cnpg
   chart:
     spec:
@@ -347,7 +350,7 @@ spec:
       # Lockstep slot 16b pin -> 0.2.27.
       # 0.2.29: opt-in CNPG distributed topology for the planned cross-region
       # switchover (cnpgPair.distributed below). Lockstep slot 16b pin -> 0.2.29.
-      version: 0.2.47
+      version: 0.2.48
       sourceRef:
         kind: HelmRepository
         name: bp-cnpg-pair
@@ -393,6 +396,17 @@ spec:
   # before the file exists; the chart honours the contract only when present.
   # This slot stays the one install path.
   valuesFrom:
+    # The archive and the daily backup of the slot's own database (decision
+    # record 0036, B1). Not optional: without the Secret the release waits, it
+    # does not install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: cnpgPair.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: cnpgPair.backup.objectStore.endpoint
     - kind: ConfigMap
       name: bp-cnpg-pair-topology
       valuesKey: values.yaml
@@ -407,6 +421,8 @@ spec:
     global:
       openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     cnpgPair:
+      backup:
+        region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       # ── ClusterMesh-gated enable (NOT raw 2-region) ─────────────────
       # SAFE-BY-DEFAULT: false → chart renders ZERO resources → byte-
       # identical to a Sovereign without this slot.

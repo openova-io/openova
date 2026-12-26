@@ -13,47 +13,12 @@ to dash; it is `/bin/sh: Syntax error: "(" unexpected`, and both registry-pivot
 regression tests die on it (proven on PR #6025's first CI run). Comments here
 stay `#` until that test slices the RENDER instead of the template.
 
-This step is a DaemonSet, not a Job. The consumer (catalyst-api,
-issue #792) handles this via mode=daemonset-wait: when the cutover
-hits this step, it waits for the DaemonSet's
-`status.numberReady == status.desiredNumberScheduled` AND the per-node
-`node.<NODE>.registriesYaml` acks (#3671) on the cutover-status ConfigMap
-(v2 or local-only after registry-pivot, local-only after upstream-flip, v1 on
-the way back), then treats that as step success. A node acks only what it
-checked: every operation returned success and its file is the one the ack
-names (SOV-250); a failed one writes no ack and is applied again each sweep,
-in both directions. The DaemonSet is shipped
-HERE by the chart so it is already running by the time catalyst-api
-stamps the wait.
-
-WHAT IT DOES on registriesYamlActive=v2 (pivot.sh below), on its node: (1) containerd certs.d
-entries that send each upstream host of the offline-mirror map to the nodes' shared mirror first
-(SOV-137), then to the local registry (#4975), never to the origin, with registry.<fqdn> pinned in the
-node's /etc/hosts to its region's gateway (#5007). containerd re-reads certs.d per pull: no node
-restarts. It acks v2 only once the registry answers. v1 is the reverse. It touches only the certs.d
-files it wrote itself (SOV-132): the files k3s writes from registries.yaml are the node's whole
-registry configuration.
-
-LOCAL ONLY (SOV-250). Once the region's variables say SOVEREIGN_CONSUME=local (step upstream-flip),
-the node's registries.yaml is replaced by the file `sovereign-ops node-registries` renders from those
-variables in the init container: every name lists the local registry as its one endpoint, the
-origin is in none, and a name outside the list falls to the `*` entry, the local registry. The
-node acks `local-only`; catalyst-api waits for that ack from every node of every region after
-upstream-flip. The node's own file is kept as registries.yaml.pre-pivot and put back on v2 with
-origin, v1 or rollback. A missing key, a document not read or a value outside its set is "not
-known yet": the sweep changes nothing, writes no ack and reads again. No restart: k3s reads the
-file at its next start, containerd reads the certs.d entries above per pull. The Dragonfly proxy's
-upstream is the local registry from first boot (bootstrap-kit slot 06), so nothing flips it here.
-
-EVERY REGION (#7938). The chart runs in the primary region only. For each follower, step 03 applies
-this same DaemonSet (the define at the end of this file) with an account and a status ConfigMap of
-its own (cutover-follower-registry-pivot below) and waits for every node's ack. A rollback to v1
-reaches the primary only.
+What the step does, local only, every region: DESIGN.md, section of this file.
 
 Image phase: pre.
 */ -}}
 {{- if .Values.registryPivot.enabled }}
-{{ include "bp-self-sovereign-cutover.registryPivotDaemonSet" (dict "root" . "sa" (include "bp-self-sovereign-cutover.serviceAccountName" .) "status" .Values.status.configMapName) }}
+{{ include "bp-self-sovereign-cutover.registryPivotDaemonSet" (dict "root" . "sa" (include "bp-self-sovereign-cutover.registryPivotServiceAccountName" .) "status" .Values.status.configMapName) }}
 ---
 # Step ConfigMap for catalyst-api consumer (mode=daemonset-wait).
 # The handler resolves the DaemonSet name from the `bp.openova.io/cutover-daemonset`
@@ -119,7 +84,7 @@ data:
     done
 
     api="https://kubernetes.default.svc"
-    token=$(cat /var/run/secrets/kubernetes.io/serviceaccount/token)
+    token_file=/var/run/secrets/kubernetes.io/serviceaccount/token
     cacert=/var/run/secrets/kubernetes.io/serviceaccount/ca.crt
     cm_url="${api}/api/v1/namespaces/${STATUS_CONFIGMAP_NAMESPACE}/configmaps/${STATUS_CONFIGMAP_NAME}"
     # EVERY apiserver call carries --max-time so a kom4dc network blip FAIL-FASTs
@@ -127,6 +92,16 @@ data:
     # never trips curl's -f). 20s is generous for an in-cluster apiserver call;
     # the 15s sweep retries any miss. Word-split intentionally ($CT not quoted).
     CT="--max-time 20"
+    # Every call to the API server goes through api_curl. curl takes the
+    # Authorization header from its standard input (-K -) and never from an
+    # argument: the arguments of a process are readable by every other
+    # process of the node and are kept by whatever records process starts.
+    # printf is a builtin of the shell, so it has no arguments of its own.
+    # The file is read at each call, so a renewed token is used at once.
+    api_curl() {
+      printf 'header = "Authorization: Bearer %s"\n' "$(cat "${token_file}")" \
+        | curl ${CT} --cacert "${cacert}" -K - "$@"
+    }
 
     # containerd host-mirror dir, mounted from the host. containerd re-reads
     # certs.d/<ns>/hosts.toml PER PULL, so an entry written here serves new
@@ -303,8 +278,7 @@ data:
       svc_url="${api}/api/v1/namespaces/${GATEWAY_LB_SVC_NAMESPACE}/services/${GATEWAY_LB_SVC_NAME}"
       # -w appends the HTTP status on its own trailing line (NOT -f, so a 404 body is
       # readable to distinguish "absent → hostNetwork" from "present but VIP pending").
-      resp=$(curl -sS ${CT} --cacert "${cacert}" -H "Authorization: Bearer ${token}" \
-        -w '\n%{http_code}' "${svc_url}" 2>/dev/null || true)
+      resp=$(api_curl -sS -w '\n%{http_code}' "${svc_url}" 2>/dev/null || true)
       code=$(printf '%s' "${resp}" | tail -n1)
       json=$(printf '%s' "${resp}" | sed '$d')
       case "${code}" in
@@ -425,7 +399,7 @@ data:
     pick_target() {
       target="${desired}"
       [ "${desired}" = "v2" ] || return 0
-      consume=$(curl -fsS ${CT} --cacert "${cacert}" -H "Authorization: Bearer ${token}" "${vars_url}" 2>/dev/null \
+      consume=$(api_curl -fsS "${vars_url}" 2>/dev/null \
         | jq -r '.data.SOVEREIGN_CONSUME // empty' 2>/dev/null)
       case "${consume}" in
         local) target=local-only ;;
@@ -455,7 +429,7 @@ data:
       ack_val="$1"
       ack_key="node.${NODE_NAME}.registriesYaml"
       patch=$(jq -cn --arg k "${ack_key}" --arg v "${ack_val}" '{data: {($k): $v}}')
-      if curl -fsS ${CT} -X PATCH --cacert "${cacert}" -H "Authorization: Bearer ${token}" \
+      if api_curl -fsS -X PATCH \
         -H "Content-Type: application/merge-patch+json" --data "${patch}" "${cm_url}" >/dev/null 2>&1; then
         echo "[registry-pivot]   acked ${ack_key}=${ack_val}"
         return 0
@@ -514,7 +488,7 @@ data:
       # One read of the status ConfigMap per sweep; the rules of a sweep: values.yaml registryPivot.
       # Absence is never an answer: a document not read, no registriesYamlActive or
       # another value is "not known yet": nothing changes and the next sweep reads again.
-      st=$(curl -fsS ${CT} --cacert "${cacert}" -H "Authorization: Bearer ${token}" "${cm_url}" 2>/dev/null)
+      st=$(api_curl -fsS "${cm_url}" 2>/dev/null)
       desired=$(printf '%s' "${st}" | jq -r '.data.registriesYamlActive // empty' 2>/dev/null)
       case "${desired}" in
         v1|v2|rollback) ;;

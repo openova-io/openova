@@ -1,7 +1,7 @@
 // An OpenAI-shaped chat request as one provider request. Pure and byte-deterministic: the provider
 // messages of one turn are a prefix of those of the next, which is what makes its prompt cache hit.
 import { createHash } from "node:crypto";
-import { HttpError, type CacheTtl, type Generation, type ProviderBody, type ProviderMessage } from "./core.js";
+import { HttpError, type CacheTtl, type Generation, type ProviderBody, type ProviderMessage, type Tier } from "./core.js";
 import { CUSTOM_PARAMETERS } from "./custom.js";
 import { parseJson } from "./json.js";
 import { modern } from "./legacy.js";
@@ -32,7 +32,11 @@ export const MAX_PROVIDER_STOPS = 4;
 export const MAX_N = 8;
 const MAX_AFFINITY = 32;
 
-const JSON_INSTRUCTION = "You must respond with valid JSON only: one JSON object, no Markdown, no explanation.";
+export const JSON_INSTRUCTION = "You must respond with valid JSON only: one JSON object, no Markdown, no explanation.";
+/** After the instruction, before the schema in one line. */
+export const SCHEMA_FOLLOWS = " It must match this JSON Schema:\n";
+export const CALL_ONE = "You must call one of the tools now.";
+export const callThis = (name: string) => `You must call the tool ${name} now.`;
 const CONTINUE = "Continue your last message.";
 const CONTINUE_EXACTLY =
   "Continue your last message exactly where its text stopped. Do not repeat any of it, and add no introduction or comment.";
@@ -681,7 +685,7 @@ function formatOf(body: Json, traits: Traits): Format {
     // a grammar would have the model answer before it has searched
     if (!n.open && fits(traits, size) && absent(body.web_search_options)) return void formats.push({ schema: n.schema, size });
     // the provider has no grammar for it: ask in words
-    const instruction = `${JSON_INSTRUCTION} It must match this JSON Schema:\n${JSON.stringify(schema)}`;
+    const instruction = `${JSON_INSTRUCTION}${SCHEMA_FOLLOWS}${JSON.stringify(schema)}`;
     formats.push({ instruction, unwrap: "fences", emulated: param.split(".")[0] });
   };
   const object = (param: string) => formats.push({ instruction: JSON_INSTRUCTION, unwrap: "fences", emulated: param });
@@ -691,7 +695,7 @@ function formatOf(body: Json, traits: Traits): Format {
     }
     const schema = { type: "object", properties: { choice: { type: "string", enum: [...new Set(list)] } }, required: ["choice"], additionalProperties: false };
     if (absent(body.web_search_options)) formats.push({ schema, unwrap: "choice" });
-    else formats.push({ instruction: `${JSON_INSTRUCTION} It must match this JSON Schema:\n${JSON.stringify(schema)}`, unwrap: "choice", emulated: param.split(".")[0] });
+    else formats.push({ instruction: `${JSON_INSTRUCTION}${SCHEMA_FOLLOWS}${JSON.stringify(schema)}`, unwrap: "choice", emulated: param.split(".")[0] });
   };
 
   const f = objectOf(body, "response_format");
@@ -739,6 +743,10 @@ function refuseUnsupported(body: Json): void {
   }
 }
 
+/** OpenAI's tiers that change who goes first; "fast" is its newer name of "priority". */
+const TIERS: Record<string, Tier> = { priority: "priority", fast: "priority", flex: "flex" };
+const tierOf = (body: Json) => (Object.hasOwn(TIERS, String(body.service_tier)) ? TIERS[body.service_tier as string] : undefined);
+
 /** The values at which a field nobody honours changes nothing; at any other value it is named in the ignored header. */
 const NEUTRAL: Record<string, unknown[]> = {
   presence_penalty: [0],
@@ -750,14 +758,13 @@ const NEUTRAL: Record<string, unknown[]> = {
   seed: [],
   min_tokens: [0],
   ignore_eos: [false],
-  priority: [0],
   best_of: [1],
   truncate_prompt_tokens: [-1],
   return_token_ids: [false],
   return_tokens_as_token_ids: [false],
   chat_template: [],
   prediction: [],
-  service_tier: ["auto", "default"],
+  service_tier: ["auto", "default", ...Object.keys(TIERS)],
   moderation: [],
 };
 
@@ -871,6 +878,8 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
 
   refuseUnsupported(req);
   noteIgnored(req, ignored);
+  const tier = tierOf(req);
+  const priority = numberOf(req, "priority", Number.MIN_SAFE_INTEGER, Number.MAX_SAFE_INTEGER, true);
   const n = numberOf(req, "n", 1, MAX_N, true) ?? 1;
   const older = numberOf(req, "max_tokens", 1, Number.MAX_SAFE_INTEGER, true);
   const newer = numberOf(req, "max_completion_tokens", 1, Number.MAX_SAFE_INTEGER, true);
@@ -918,7 +927,7 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
   let order: string | undefined;
   let providerChoice: Json = { ...choice };
   if (forced && !traits.forced) {
-    order = choice.type === "tool" ? `You must call the tool ${choice.name} now.` : "You must call one of the tools now.";
+    order = choice.type === "tool" ? callThis(String(choice.name)) : CALL_ONE;
     providerChoice = { type: "auto" };
     emulated.add("tool_choice");
     forced = false;
@@ -1046,6 +1055,8 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
     includeStop,
     ...(format.unwrap ? { unwrap: format.unwrap } : {}),
     ...(custom.length > 0 ? { custom } : {}),
+    ...(tier ? { tier } : {}),
+    ...(priority ? { priority } : {}),
     emulated: [...emulated],
     ignored: [...ignored],
   };

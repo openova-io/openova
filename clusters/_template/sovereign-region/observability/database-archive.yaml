@@ -1,0 +1,77 @@
+# Alerts on the WAL archive of every database cluster of the platform. A
+# database that stops archiving still answers its callers: it can no longer be
+# restored to a point in time, and PostgreSQL keeps every WAL segment on the
+# volume until the volume is full. The state is therefore alerted and not only
+# readable on the Cluster (condition ContinuousArchiving).
+#
+#   DatabaseArchiveFailing   the last attempt to archive a segment failed, and
+#                            no segment was archived since, for 15 minutes. A
+#                            database that never archived one is seen from its
+#                            first failure (the time of a success is -1 then)
+#   DatabaseArchiveWaiting   more than ten segments wait for the archive for 15
+#                            minutes: the archiver is stuck or too slow, or the
+#                            instance is the head of a replica cluster, which
+#                            reports no archiver statistics
+#
+# The series come from the receiver prometheus/cnpg of the collector
+# (platform/opentelemetry/chart/values.yaml), which reads the metrics port of
+# each instance: cnpg_pg_stat_archiver_* from the operator's default queries,
+# which the primary alone reports, and cnpg_collector_pg_wal_archive_status from
+# the instance manager. A database in the namespace of an Organization is not
+# read, so no alert speaks for it.
+#
+# What to do on an alert: docs/RUNBOOKS.md, "A database does not archive".
+#
+# The rules reach the ruler through the rule loader of bp-mimir, and an alert
+# names its entity with entity_kind and entity_name, as the objectives beside
+# this file do. The file is JSON once its comment lines are left out; the test is
+# tests/acceptance/sovereign/internal/suite/check_database_archive_rules_test.go.
+{
+  "apiVersion": "monitoring.coreos.com/v1",
+  "kind": "PrometheusRule",
+  "metadata": {
+    "name": "database-archive",
+    "namespace": "mimir",
+    "labels": {
+      "catalyst.openova.io/component": "database-archive"
+    }
+  },
+  "spec": {
+    "groups": [
+      {
+        "name": "database-archive",
+        "interval": "1m",
+        "rules": [
+          {
+            "alert": "DatabaseArchiveFailing",
+            "expr": "max by (namespace, cluster) (cnpg_pg_stat_archiver_last_failed_time) > max by (namespace, cluster) (cnpg_pg_stat_archiver_last_archived_time)",
+            "for": "15m",
+            "labels": {
+              "severity": "critical",
+              "namespace": "{{ $labels.namespace }}",
+              "entity_kind": "Cluster",
+              "entity_name": "{{ $labels.cluster }}"
+            },
+            "annotations": {
+              "summary": "The database {{ $labels.namespace }}/{{ $labels.cluster }} fails to archive its WAL: it cannot be restored to a point after its last archived segment, and its volume fills."
+            }
+          },
+          {
+            "alert": "DatabaseArchiveWaiting",
+            "expr": "max by (namespace, cluster) (cnpg_collector_pg_wal_archive_status{value='ready'}) > 10",
+            "for": "15m",
+            "labels": {
+              "severity": "warning",
+              "namespace": "{{ $labels.namespace }}",
+              "entity_kind": "Cluster",
+              "entity_name": "{{ $labels.cluster }}"
+            },
+            "annotations": {
+              "summary": "More than ten WAL segments of the database {{ $labels.namespace }}/{{ $labels.cluster }} have waited for the archive for 15 minutes."
+            }
+          }
+        ]
+      }
+    ]
+  }
+}

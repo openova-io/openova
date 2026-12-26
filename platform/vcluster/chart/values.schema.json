@@ -1,0 +1,11 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "Values of the Blueprint chart over loft-sh/vcluster",
+  "description": "Every value belongs below the key vcluster. A values block written for the upstream chart itself is refused before anything in the cluster changes, instead of being dropped.",
+  "type": "object",
+  "properties": {
+    "vcluster": {"type": "object"},
+    "global": {"type": "object"}
+  },
+  "additionalProperties": false
+}
