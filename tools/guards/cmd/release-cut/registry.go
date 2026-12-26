@@ -11,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/tools/guards/internal/publishedcharts"
 )
 
 // hashAnnotation is the Chart.yaml annotation a chart version is published with: the content hash
@@ -18,12 +20,11 @@ import (
 const hashAnnotation = "openova.io/content-hash"
 
 var (
-	chartNameLine = regexp.MustCompile(`(?m)^name:[ \t]*["']?([^"'\s#]+)`)
-	hashLine      = regexp.MustCompile(`(?m)^[ \t]+["']?openova\.io/content-hash["']?:[ \t]*["']?([0-9a-f]{64})`)
-	digestLine    = regexp.MustCompile(`(?m)^Digest:[ \t]*(sha256:[0-9a-f]{64})[ \t]*$`)
-	semverTag     = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
-	dependencies  = regexp.MustCompile(`(?m)^dependencies:[ \t]*(#.*)?\n(?:[ \t]*(?:#.*)?\n)*[ \t]*- `)
-	annotations   = regexp.MustCompile(`(?m)^annotations:(.*)$`)
+	hashLine     = regexp.MustCompile(`(?m)^[ \t]+["']?openova\.io/content-hash["']?:[ \t]*["']?([0-9a-f]{64})`)
+	digestLine   = regexp.MustCompile(`(?m)^Digest:[ \t]*(sha256:[0-9a-f]{64})[ \t]*$`)
+	semverTag    = regexp.MustCompile(`^v?[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$`)
+	dependencies = regexp.MustCompile(`(?m)^dependencies:[ \t]*(#.*)?\n(?:[ \t]*(?:#.*)?\n)*[ \t]*- `)
+	annotations  = regexp.MustCompile(`(?m)^annotations:(.*)$`)
 )
 
 // runner starts a program in dir and returns what it printed, standard output and error together.
@@ -84,7 +85,7 @@ func chartName(worktree, dir string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	m := chartNameLine.FindSubmatch(text)
+	m := publishedcharts.NameLine.FindSubmatch(text)
 	if m == nil {
 		return "", refuse("%s/Chart.yaml has no top-level name: line", dir)
 	}
@@ -388,7 +389,7 @@ func (r ociRegistry) Publish(worktree, dir, version, hash string) (err error) {
 	if err != nil {
 		return err
 	}
-	name := chartNameLine.FindSubmatch(orig)
+	name := publishedcharts.NameLine.FindSubmatch(orig)
 	if name == nil {
 		return refuse("%s/Chart.yaml has no top-level name: line", dir)
 	}
