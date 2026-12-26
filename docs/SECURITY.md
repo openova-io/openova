@@ -375,7 +375,7 @@ The configuration reconciler (Deployment `openbao-config`) applies every policy,
 | `mounted/` | Tier B values, read by the pod's own identity (§3) |
 | `transit/` | Key `tofu-state`, which encrypts the infrastructure state; its offline backup: [`RUNBOOKS.md`](RUNBOOKS.md) §2.17 |
 | `ssh/` | The SSH certificate authority of the region; the key never leaves OpenBao |
-| `pki-root/`, `pki/` | The internal root (primary region only) and the region's intermediate; the cert-manager issuers `openbao-internal` and `sovereign-mesh-ca` sign at `pki/` |
+| `pki-root/`, `pki/` | The internal root (primary region only) and the region's intermediate, with the root's certificate behind it in `pki/`, so `ca.crt` names the root and the regions verify each other; the cert-manager issuers `openbao-internal` and `sovereign-mesh-ca` sign at `pki/` |
 
 Workloads log in with projected service-account tokens: Kubernetes auth inside the cluster, JWT auth between regions. The policies are templated on the caller's namespace and service account, so one role serves every namespace: `workload` reads the caller's own subtree of `mounted/`, `eso-ns` is the External Secrets identity of a namespace, and the birth Jobs may only create. A producer identity (value `producers`) may write into another namespace's path on a listed pattern and never reads a value. People sign in through Keycloak (OIDC); the administrator groups of the realm get policy `sovereign-admin`, which reads metadata, mounts, policies and leases, may revoke a lease, and reads no value. Break-glass is cluster administration, never an OIDC sign-in.
 

@@ -95,6 +95,10 @@ spec:
             secretName: {{ include "bp-k8s-ws-proxy.accessTrust" . }}
             optional: true
             items:
-              - key: ca.crt
+              # tls.crt = this Certificate and its issuer, the region's
+              # intermediate. The Secret's own ca.crt is the root, and a caller
+              # presents its certificate alone, which only the intermediate
+              # verifies.
+              - key: tls.crt
                 path: ca.crt
 {{- end }}
