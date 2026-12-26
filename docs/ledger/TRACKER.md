@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-26T12:30:07Z` |
+| Last refreshed | `2026-12-26T12:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-26T12:33 | [#11423](https://github.com/openova-io/openova/pull/11423) | #7087 | fix(notification): the sign-in mail says who asked, for what |
+| 2026-12-26T12:33 | [#11421](https://github.com/openova-io/openova/pull/11421) | #7087 | fix(console): a refused own cloud key moves the focus to the |
 | 2026-12-26T12:26 | [#11420](https://github.com/openova-io/openova/pull/11420) | #11411 | docs(plan): twenty tasks found on 26 December, with points |
 | 2026-12-26T11:53 | [#11419](https://github.com/openova-io/openova/pull/11419) | #7087 | fix(wordpress-tenant): each hook Job holds the managed-by la |
 | 2026-12-26T11:59 | [#11418](https://github.com/openova-io/openova/pull/11418) | #7087 | fix(nodes): a node never changes its own packages |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-26T06:34 | [#11395](https://github.com/openova-io/openova/pull/11395) | #7087 | fix(notification): the default render names images that exis |
 | 2026-12-26T10:26 | [#11394](https://github.com/openova-io/openova/pull/11394) | #7087 | fix(node-content): a new content version for the first-boot  |
 | 2026-12-26T03:28 | [#11393](https://github.com/openova-io/openova/pull/11393) | #7087 | fix(kagent): the agent platform starts on a fresh install: c |
-| 2026-12-26T02:22 | [#11392](https://github.com/openova-io/openova/pull/11392) | #11367 | feat(axon): a stand-in answers while no login is stored |
-| 2026-12-26T00:46 | [#11391](https://github.com/openova-io/openova/pull/11391) | #7087 | fix(catalog): the register names the new virtual-cluster cha |
 
 ---
 
