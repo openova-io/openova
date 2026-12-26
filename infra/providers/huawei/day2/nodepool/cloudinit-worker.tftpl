@@ -53,13 +53,15 @@ runcmd:
   - sysctl -w net.ipv6.conf.all.disable_ipv6=1 net.ipv6.conf.default.disable_ipv6=1 net.ipv6.conf.lo.disable_ipv6=1 || true
 
   # As on the bootstrap workers, port 53 is left to the DNS front: the stub of
-  # systemd-resolved stops and /etc/resolv.conf links the network's servers.
+  # systemd-resolved stops and /etc/resolv.conf holds the network's servers
+  # without the search domain of its DHCP, which the kubelet would hand to Pods.
   - |
     if systemctl is-active -q systemd-resolved; then
      mkdir -p /etc/systemd/resolved.conf.d
      printf '[Resolve]\nDNSStubListener=no\n' >/etc/systemd/resolved.conf.d/90-no-stub.conf
+     f=/run/systemd/resolve/resolv.conf
+     grep ^nameserver $f >/etc/resolv.new && mv /etc/resolv.new /etc/resolv.conf || ln -sf $f /etc/resolv.conf
      systemctl restart systemd-resolved
-     ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
      echo "[resolver] stub off: $(grep -c ^nameserver /etc/resolv.conf) servers"
     else echo "[resolver] systemd-resolved not active: unchanged"; fi
 

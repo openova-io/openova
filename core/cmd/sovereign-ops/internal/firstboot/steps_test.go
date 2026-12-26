@@ -164,6 +164,60 @@ func newTestBoot(t *testing.T, logURL string, change func(Values)) (*boot, *fake
 	return b, f, &log
 }
 
+// The node's resolver file holds the network's name servers and not the search
+// domain of its DHCP, which the kubelet would hand to every Pod.
+func TestResolverFileHoldsNoSearchDomain(t *testing.T) {
+	const servers = "nameserver 192.0.2.53\nnameserver 192.0.2.54\n"
+	const resolved = "/run/systemd/resolve/resolv.conf"
+	for name, c := range map[string]struct {
+		data string
+		link bool
+		log  string
+	}{
+		"servers and a search domain": {"# managed\n" + servers + "search dhcp.example\n", false, "stub off: 2 servers"},
+		"no server known yet":         {"# managed\n", true, "stub off: 0 servers"},
+		"no file":                     {"", true, "stub off: 0 servers"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b, f, log := newTestBoot(t, "", nil)
+			if c.data != "" {
+				put(t, b.root, resolved, c.data)
+			}
+			conf := filepath.Join(b.root, "/etc/resolv.conf")
+			if err := os.MkdirAll(filepath.Dir(conf), 0o750); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Symlink("../run/systemd/resolve/stub-resolv.conf", conf); err != nil {
+				t.Fatal(err)
+			}
+			for range 2 { // a second run finds the file of the first
+				if err := b.resolver(context.Background()); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if !strings.Contains(log.String(), c.log) {
+				t.Errorf("log %q lacks %q", log, c.log)
+			}
+			if n := f.count("restart systemd-resolved"); n != 2 {
+				t.Errorf("systemd-resolved restarted %d times, want 2", n)
+			}
+			if target, err := os.Readlink(conf); c.link {
+				if err != nil || target != resolved {
+					t.Errorf("link %q (%v), want %s", target, err, resolved)
+				}
+				return
+			}
+			st, err := os.Lstat(conf)
+			if err != nil || st.Mode() != 0o644 {
+				t.Fatalf("resolver file %v (%v), want a plain file of mode 0644", st, err)
+			}
+			if got, _ := os.ReadFile(conf); string(got) != servers {
+				t.Errorf("resolver file %q, want %q", got, servers)
+			}
+		})
+	}
+}
+
 func TestRunWholeBootOnFakeRoot(t *testing.T) {
 	srv := newLogServer(t, http.StatusOK)
 	b, f, log := newTestBoot(t, srv.URL, nil)

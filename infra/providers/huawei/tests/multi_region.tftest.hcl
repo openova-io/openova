@@ -1283,8 +1283,8 @@ run "dns_port_53_on_the_edge_balancer" {
   # The worker template rendered, not only its text: in each region the stub
   # listener goes off before the k3s agent is installed.
   assert {
-    condition     = length(local.worker_cloud_init_by_region) == 2 && alltrue([for ud in values(local.worker_cloud_init_by_region) : strcontains(ud, "\n  - |\n    if systemctl is-active -q systemd-resolved; then\n     mkdir -p /etc/systemd/resolved.conf.d\n     printf '[Resolve]\\nDNSStubListener=no\\n' >/etc/systemd/resolved.conf.d/90-no-stub.conf\n     systemctl restart systemd-resolved\n     ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf\n") && length(split("DNSStubListener=no", ud)[0]) < length(split("INSTALL_K3S_EXEC=", ud)[0])])
-    error_message = "The worker start-up data of every region must turn the stub listener of systemd-resolved off before the k3s agent is installed."
+    condition     = length(local.worker_cloud_init_by_region) == 2 && alltrue([for ud in values(local.worker_cloud_init_by_region) : strcontains(ud, "\n  - |\n    if systemctl is-active -q systemd-resolved; then\n     mkdir -p /etc/systemd/resolved.conf.d\n     printf '[Resolve]\\nDNSStubListener=no\\n' >/etc/systemd/resolved.conf.d/90-no-stub.conf\n     f=/run/systemd/resolve/resolv.conf\n     grep ^nameserver $f >/etc/resolv.new && mv /etc/resolv.new /etc/resolv.conf || ln -sf $f /etc/resolv.conf\n     systemctl restart systemd-resolved\n") && length(split("DNSStubListener=no", ud)[0]) < length(split("INSTALL_K3S_EXEC=", ud)[0])])
+    error_message = "The worker start-up data of every region must turn the stub listener of systemd-resolved off, and write the network's name servers without its search domain to /etc/resolv.conf, before the k3s agent is installed."
   }
 }
 

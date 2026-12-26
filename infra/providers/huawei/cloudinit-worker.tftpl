@@ -80,16 +80,20 @@ runcmd:
   # lookups (containerd, kubelet, curl) would reach the Sovereign's
   # authoritative server and fail whenever its Pod is not running. So, before
   # k3s starts and only where systemd-resolved runs, the stub stops listening
-  # and /etc/resolv.conf links /run/systemd/resolve/resolv.conf: the network's
-  # own servers. The node resolves through them before Cilium and dnsdist run,
+  # and /etc/resolv.conf holds the network's own servers, without the search
+  # domain of its DHCP: the kubelet hands that file to every Pod, and a Pod
+  # would ask those servers for each short name with that domain first. The
+  # file is written before the restart, which empties its source for a moment;
+  # with no server known yet it links the source. The node resolves through them before Cilium and dnsdist run,
   # while they start and after. Where systemd-resolved does not run (the local
   # pack masks it), nothing changes.
   - |
     if systemctl is-active -q systemd-resolved; then
      mkdir -p /etc/systemd/resolved.conf.d
      printf '[Resolve]\nDNSStubListener=no\n' >/etc/systemd/resolved.conf.d/90-no-stub.conf
+     f=/run/systemd/resolve/resolv.conf
+     grep ^nameserver $f >/etc/resolv.new && mv /etc/resolv.new /etc/resolv.conf || ln -sf $f /etc/resolv.conf
      systemctl restart systemd-resolved
-     ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
      echo "[resolver] stub off: $(grep -c ^nameserver /etc/resolv.conf) servers"
     else echo "[resolver] systemd-resolved not active: unchanged"; fi
 
