@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"mime/quotedprintable"
 	"net/smtp"
 	"os"
 	"strings"
@@ -35,6 +36,12 @@ func Message(from, to, subject, plain, html, boundary string) string {
 		"From: OpenOva Platform <" + from + ">",
 		"To: " + to,
 		"Subject: " + subject,
+		// RFC 5322 §3.6.4: the composer names the message, under the domain
+		// of the sender. A message without the field is scored as spam, and a
+		// server that adds one uses its own host name.
+		"Message-ID: <" + uuid.NewString() + "@" + domainOf(from) + ">",
+		// RFC 3834: no vacation answer to a code.
+		"Auto-Submitted: auto-generated",
 		"MIME-Version: 1.0",
 		"Content-Type: multipart/alternative; boundary=\"" + boundary + "\"",
 	}, "\r\n")
@@ -42,18 +49,29 @@ func Message(from, to, subject, plain, html, boundary string) string {
 		"",
 		"--" + boundary,
 		"Content-Type: text/plain; charset=utf-8",
-		"Content-Transfer-Encoding: 7bit",
+		"Content-Transfer-Encoding: quoted-printable",
 		"",
-		plain,
+		quoted(plain),
 		"--" + boundary,
 		"Content-Type: text/html; charset=utf-8",
-		"Content-Transfer-Encoding: 7bit",
+		"Content-Transfer-Encoding: quoted-printable",
 		"",
-		html,
+		quoted(html),
 		"--" + boundary + "--",
 		"",
 	}, "\r\n")
 	return headers + "\r\n" + body
+}
+
+// quoted encodes a part as quoted-printable (RFC 2045 §6.7): the page holds
+// characters outside ASCII, which a part declared 7bit must not.
+func quoted(text string) string {
+	var out strings.Builder
+	w := quotedprintable.NewWriter(&out)
+	// A strings.Builder never fails a write.
+	_, _ = w.Write([]byte(text))
+	_ = w.Close()
+	return out.String()
 }
 
 // Send sends a multipart MIME email (text + HTML) with
