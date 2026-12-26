@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-26T12:45:04Z` |
+| Last refreshed | `2026-12-26T13:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-26T12:45 | [#11427](https://github.com/openova-io/openova/pull/11427) | #7087 | fix(agenity): the sign-in gate gives a slow sign-in an hour  |
+| 2026-12-26T12:48 | [#11426](https://github.com/openova-io/openova/pull/11426) | #7087 | fix(agenity): the workspace image is built from agenity 0.13 |
+| 2026-12-26T12:51 | [#11424](https://github.com/openova-io/openova/pull/11424) | #11233 | feat(model-gateway): opus, fable, sonnet and haiku by name,  |
 | 2026-12-26T12:33 | [#11423](https://github.com/openova-io/openova/pull/11423) | #7087 | fix(notification): the sign-in mail says who asked, for what |
 | 2026-12-26T12:33 | [#11421](https://github.com/openova-io/openova/pull/11421) | #7087 | fix(console): a refused own cloud key moves the focus to the |
 | 2026-12-26T12:26 | [#11420](https://github.com/openova-io/openova/pull/11420) | #11411 | docs(plan): twenty tasks found on 26 December, with points |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-26T07:30 | [#11398](https://github.com/openova-io/openova/pull/11398) | #7087 | fix(site-tunnel): set the tunnel's routes again after the no |
 | 2026-12-26T07:33 | [#11397](https://github.com/openova-io/openova/pull/11397) | #7087 | fix(catalyst-api): deliver the network registry with every l |
 | 2026-12-26T08:33 | [#11396](https://github.com/openova-io/openova/pull/11396) | #7087 | fix(mail): a new Sovereign sends its sign-in codes through i |
-| 2026-12-26T06:34 | [#11395](https://github.com/openova-io/openova/pull/11395) | #7087 | fix(notification): the default render names images that exis |
-| 2026-12-26T10:26 | [#11394](https://github.com/openova-io/openova/pull/11394) | #7087 | fix(node-content): a new content version for the first-boot  |
-| 2026-12-26T03:28 | [#11393](https://github.com/openova-io/openova/pull/11393) | #7087 | fix(kagent): the agent platform starts on a fresh install: c |
 
 ---
 
