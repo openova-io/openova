@@ -4,6 +4,9 @@
 # address pin and database image pre-pull (it pulls through the registry file
 # below), and joins its region's server with the pool's labels and taints.
 
+# No package timer on a node (ADR-0046): masked, and stopped if running.
+bootcmd:
+- systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
 package_update: true
 package_upgrade: false
 packages:
@@ -28,9 +31,9 @@ write_files:
   - path: /etc/sysctl.d/99-catalyst-inotify.conf
     permissions: '0644'
     content: |
-      fs.inotify.max_user_instances = 8192
-      fs.inotify.max_user_watches = 1048576
-      fs.inotify.max_queued_events = 16384
+      fs.inotify.max_user_instances=8192
+      fs.inotify.max_user_watches=1048576
+      fs.inotify.max_queued_events=16384
 
   # The network of this cloud is IPv4 only: with IPv6 off no image pull dials
   # an address it cannot reach.

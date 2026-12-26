@@ -1,8 +1,10 @@
 # bp-kured
 
 Coordinated node reboots: kured reboots a node that needs it, one node at a
-time and only inside the reboot span. The DaemonSet `node-patch-config` makes
-every node install security updates without ever rebooting itself.
+time and only inside the reboot span. The DaemonSet `node-patch-config` keeps
+every node from changing its own packages or rebooting itself. A new node takes
+its packages from the machine image and the node content; a standing node is
+patched by hand, one drained node at a time, until a Plan does it (ADR-0046).
 
 ## Role in Catalyst
 
@@ -54,8 +56,9 @@ and the upgrade Plans carry a `spec.window` outside it.
 - The DaemonSet and ConfigMap `node-patch-config`. On every node, whatever its
   taints, it writes `/etc/apt/apt.conf.d/20auto-upgrades` and
   `/etc/apt/apt.conf.d/52unattended-upgrades-catalyst` when they differ from
-  the ConfigMap, and checks again every hour. The second file sets
-  `Unattended-Upgrade::Automatic-Reboot "false"`. Its only host mount is that
+  the ConfigMap, and checks again every hour. The first file sets every
+  periodic setting to "0", so the package timers change nothing. The second
+  file sets `Unattended-Upgrade::Automatic-Reboot "false"` for a run by hand. Its only host mount is that
   directory.
 - `nodePatchConfig.image` has no default; the kit slot sets it with the
   registry prefix of the Sovereign. The image needs a shell with `cmp`, and
