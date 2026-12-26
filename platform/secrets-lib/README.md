@@ -97,6 +97,12 @@ the same path in every region (policy `workload` of bp-openbao reads it for the
 pod's own namespace and service account). From a rotation until a pod's file
 shows it: 60 s for the copy and 3600 s for the CSI driver's poll, 3660 s at
 worst; a consumer fetches again when a login is refused (SEC-300).
+External Secrets reads the static role as a ServiceAccount of the database's
+namespace: for a consumer of another namespace the binder renders it, for a
+consumer of the database's own namespace it is the consumer's own. That one
+must be a lasting object of a release, never a Helm hook: while it is absent
+the copy's PushSecret is not Ready (`could not get source secret`) and the
+rotator does not rotate that role.
 
 **`namespace`** (SEC-217) — the namespace of every value and of every object
 the template renders for it: the Password, PushSecret and ExternalSecret,
