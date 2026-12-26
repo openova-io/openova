@@ -65,6 +65,7 @@ type region struct {
 	rootKey   *ecdsa.PrivateKey
 	keys      map[string]*ecdsa.PrivateKey
 	issuer    map[string]*x509.Certificate
+	chain     map[string]string // what set-signed carried behind the certificate
 	sealed    bool
 	noRole    bool
 	listener  bool // pki/ holds the listener's certificate, which has no key there
@@ -72,7 +73,7 @@ type region struct {
 }
 
 func newRegion(t *testing.T, id string, peers ...string) *region {
-	r := &region{t: t, id: id, peers: peers, registry: map[string]string{lifecycle.NetworkRegistryKey: "{}"}, keys: map[string]*ecdsa.PrivateKey{}, issuer: map[string]*x509.Certificate{}}
+	r := &region{t: t, id: id, peers: peers, registry: map[string]string{lifecycle.NetworkRegistryKey: "{}"}, keys: map[string]*ecdsa.PrivateKey{}, issuer: map[string]*x509.Certificate{}, chain: map[string]string{}}
 	r.ca, _, _ = authority(t, id+" listener")
 	return r
 }
@@ -265,13 +266,13 @@ func (r *region) openbao(w http.ResponseWriter, q *http.Request, path string, ra
 		}
 		reply(w, 200, obj{"data": obj{"certificate": string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}))}})
 	case "pki/intermediate/set-signed", "pki-partner/intermediate/set-signed":
-		b, _ := pem.Decode([]byte(str("certificate")))
+		b, rest := pem.Decode([]byte(str("certificate")))
 		cert, err := x509.ParseCertificate(b.Bytes)
 		if err != nil || r.keys[mount] == nil || !r.keys[mount].PublicKey.Equal(cert.PublicKey) {
 			reply(w, 400, obj{"errors": []string{"the certificate is of no key held here"}})
 			return
 		}
-		r.issuer[mount] = cert
+		r.issuer[mount], r.chain[mount] = cert, strings.TrimSpace(string(rest))
 		reply(w, 200, obj{"data": obj{}})
 	case "auth/token/revoke-self":
 		w.WriteHeader(204)
@@ -378,6 +379,14 @@ func TestAFollowerWithoutAnyNameGetsItsAuthoritySigned(t *testing.T) {
 		}
 		if err := c.CheckSignatureFrom(one.root); err != nil || c.Subject.CommonName != name {
 			t.Errorf("%s/ holds %q, signature by the root: %v", mount, c.Subject.CommonName, err)
+		}
+		// The regions trust one another by the root, so pki/ carries it; pki-partner/ stays alone.
+		want := ""
+		if mount == "pki" {
+			want = strings.TrimSpace(one.rootPEM)
+		}
+		if two.chain[mount] != want {
+			t.Errorf("%s/ carries %q behind its certificate, want %q", mount, two.chain[mount], want)
 		}
 	}
 	if one.made("revoke-self") != 1 || two.made("revoke-self") != 1 {

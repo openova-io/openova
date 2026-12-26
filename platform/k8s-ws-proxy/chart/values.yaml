@@ -38,7 +38,7 @@ k8sWsProxy:
   # urn:openova:access:exec:<ns>:<pod>:<container> is its whole scope.
   # The listener trusts the access authority alone (the Certificate
   # <workloadName>-access-trust of the ClusterIssuer openbao-internal,
-  # its ca.crt mounted optional: where pki/ holds no intermediate the
+  # its tls.crt mounted optional: where pki/ holds no intermediate the
   # proxy accepts no client). There is no plaintext listener.
   tls:
     # Renders the cert-manager objects that issue the listener's

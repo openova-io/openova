@@ -114,7 +114,7 @@
 #       primary that is not a peer, neither side has any of it. Its script against the
 #       stand-in: CSR here, login at the primary with the identity token and
 #       no token, the root signs with the one-use token, set-signed here, for
-#       both mounts, the SSH authority made before the first try; a second run
+#       both mounts (pki/ with the root's own certificate behind it), the SSH authority made before the first try; a second run
 #       writes nothing; a login refused throughout or a primary without its
 #       root is tried on without an end with no set-signed, the last error
 #       in the log once a minute, on one request; a container started again on
@@ -414,9 +414,10 @@ if [ "$BAO_ADDR" = "${PRIMARY_ADDR:-}" ]; then
       # SIGN_EMPTY=1: the login exits 0 and prints no token (the primary would then take an empty token).
       if [ "$SIGN_EMPTY" = 1 ]; then : > "$ST/sign-token"; exit 0; fi
       echo "s.sign-$n" > "$ST/sign-token"; cat "$ST/sign-token" ;;
-    "write -field=certificate pki-root/root/sign-intermediate")
+    "write -format=json pki-root/root/sign-intermediate")
       [ -f "$ST/primary.root" ] && [ "$BAO_TOKEN" = "$(cat "$ST/sign-token" 2>/dev/null)" ] || { echo "Error writing data: permission denied" >&2; exit 2; }
-      rm -f "$ST/sign-token"; echo "ROOT-SIGNED($(K=csr arg "$@"))" ;;
+      rm -f "$ST/sign-token"
+      printf '{\n  "data": {\n    "certificate": "ROOT-SIGNED(%s)",\n    "issuing_ca": "ROOT-CERT",\n    "serial_number": "1"\n  }\n}\n' "$(K=csr arg "$@")" ;;
     *) echo "unexpected at the primary: $*" >&2; exit 2 ;;
   esac
   exit 0
@@ -441,7 +442,8 @@ case "$1 $2" in
   "write pki-root/root/generate/internal") touch "$ST/pki-root.issuer"; echo "certificate root" ;;
   "write -field=csr") echo "CSR-${3%%/*}-$(cat "$ST/logins")" ;;
   "write -field=certificate") [ -f "$ST/pki-root.issuer" ] || exit 2; echo "SIGNED($(K=csr arg "$@"))" ;;
-  "write pki/intermediate/set-signed") K=certificate arg "$@" > "$ST/set-signed"; touch "$ST/pki.issuer" ;;
+  "write pki/intermediate/set-signed") K=certificate arg "$@" > "$ST/set-signed"; touch "$ST/pki.issuer"
+    ! grep -qx ROOT-CERT "$ST/set-signed" || touch "$ST/pki.chained" ;;
   "write pki-partner/intermediate/set-signed") K=certificate arg "$@" > "$ST/partner-set-signed"; touch "$ST/pki-partner.issuer" ;;
   # SEC-310: ssh/ empty is the answer of bao 2.7.2 to HTTP 400 "no default issuer currently configured".
   "read -field=public_key")
@@ -453,7 +455,15 @@ case "$1 $2" in
   # SEC-330: the listener CA in pki/ as OpenBao 2.7.2 answers it (builtin/logical/pki/path_manage_issuers.go,
   # path_fetch_issuers.go, storage.go): $ST/iss.<id> holds an issuer's certificate, $ST/listener.issuer the id
   # that has the name. A certificate that is an issuer already is in mapping and not in imported_issuers.
+  # The chain of pki/: the intermediate, and behind it the root once pki/ holds the root's certificate
+  # ($ST/pki.chained). The root's own certificate is read without a token.
+  "read -field=ca_chain")
+    [ "$3" = pki/issuer/default ] && [ -f "$ST/pki.issuer" ] || { echo "unexpected: $*" >&2; exit 2; }
+    printf '[-----BEGIN CERTIFICATE-----\nINTERMEDIATE\n-----END CERTIFICATE-----\n'
+    [ ! -f "$ST/pki.chained" ] || printf ' -----BEGIN CERTIFICATE-----\nROOT-CERT\n-----END CERTIFICATE-----\n'
+    echo "]" ;;
   "read -field=issuer_id" | "read -field=certificate")
+    if [ "$*" = "read -field=certificate pki-root/cert/ca" ]; then [ -f "$ST/pki-root.issuer" ] || exit 2; echo ROOT-CERT; exit 0; fi
     [ "$3" = pki/issuer/openbao-listener ] || { echo "unexpected: $*" >&2; exit 2; }
     [ -f "$ST/listener.issuer" ] || { no_issuer "$3" openbao-listener; exit 2; }
     i="$(cat "$ST/listener.issuer")"
@@ -461,8 +471,9 @@ case "$1 $2" in
   "write -field=imported_issuers" | "write -field=mapping")
     [ "$3" = pki/issuers/import/cert ] || { echo "unexpected: $*" >&2; exit 2; }
     K=pem_bundle arg "$@" > "$ST/bundle"
+    ! grep -qx ROOT-CERT "$ST/bundle" || touch "$ST/pki.chained"
     new=""; map=""
-    for c in 0a1b2c:LISTENER-CA 0d4e5f:OLD-CA 0c7a8b:OTHER-CA; do
+    for c in 0a1b2c:LISTENER-CA 0d4e5f:OLD-CA 0c7a8b:OTHER-CA 0e9d8c:ROOT-CERT; do
       grep -qxF "${c#*:}" "$ST/bundle" || continue
       i="${c%%:*}"
       map="$map${map:+ }$i:"
@@ -529,7 +540,8 @@ token=s.fake [write] [pki-root/root/generate/internal] [common_name=$domain root
 token=s.fake [list] [pki/issuers]
 token=s.fake [write] [-field=csr] [pki/intermediate/generate/internal] [common_name=$CN] [key_type=ec] [key_bits=256]
 token=s.fake [write] [-field=certificate] [pki-root/root/sign-intermediate] [csr=@$tmp/run-s1/work/csr.pem] [common_name=$CN] [ttl=8760h]
-token=s.fake [write] [pki/intermediate/set-signed] [certificate=@$tmp/run-s1/work/cert.pem]
+token=none [read] [-field=certificate] [pki-root/cert/ca]
+token=s.fake [write] [pki/intermediate/set-signed] [certificate=@$tmp/run-s1/work/bundle.pem]
 token=s.fake [list] [pki-partner/issuers]
 token=s.fake [write] [-field=csr] [pki-partner/intermediate/generate/internal] [common_name=$domain $region partner intermediate] [key_type=ec] [key_bits=256]
 token=s.fake [write] [-field=certificate] [pki-root/root/sign-intermediate] [csr=@$tmp/run-s1/work/partner-csr.pem] [common_name=$domain $region partner intermediate] [ttl=8760h]
@@ -542,7 +554,7 @@ token=s.fake [write] [pki/issuer/0a1b2c] [issuer_name=openbao-listener] [usage=r
 token=s.fake [token] [revoke] [-self]
 EOF
 if [ "$(cat "$tmp/run-s1/rc")" = 0 ] && diff "$tmp/want1" "$STATE/calls" > "$tmp/diff1"; then pass "empty store: root, intermediate, signed by the root, set, then the SSH authority"; else fail "empty store: exit $(cat "$tmp/run-s1/rc"); $(cat "$tmp/diff1" "$tmp/run-s1/out")"; fi
-[ "$(cat "$STATE/set-signed" 2>/dev/null)" = "SIGNED(CSR-pki-1)" ] && pass "set-signed gets exactly the certificate the root signed" || fail "set-signed got: $(cat "$STATE/set-signed" 2>/dev/null)"
+[ "$(cat "$STATE/set-signed" 2>/dev/null)" = "$(printf 'SIGNED(CSR-pki-1)\nROOT-CERT')" ] && pass "set-signed of pki/ gets the certificate the root signed and the root's own" || fail "set-signed got: $(cat "$STATE/set-signed" 2>/dev/null)"
 [ "$(cat "$STATE/partner-set-signed" 2>/dev/null)" = "SIGNED(CSR-pki-partner-1)" ] && pass "pki-partner/ set-signed gets exactly its own request, signed by the root" || fail "pki-partner/ set-signed got: $(cat "$STATE/partner-set-signed" 2>/dev/null)"
 # The paths the script writes, but the login (auth/kubernetes/login is a login path, served without a token).
 sed -n -E 's/^token=[^ ]+ \[write\] (\[-[^]]*\] )*\[([^]]*)\].*$/\2/p' "$STATE/calls" | grep -v -x -F "auth/kubernetes/login" | issuer_path | sort -u > "$tmp/written"
@@ -554,9 +566,9 @@ grep -oE '^path "[^"]+"' <<<"$pol" | sed -e 's/^path "//' -e 's/"$//' | sort > "
 diff "$tmp/granted" "$tmp/written" > /dev/null && pass "policy pki-bootstrap grants no path the script does not write" || fail "granted and written differ: $(diff "$tmp/granted" "$tmp/written" | tr '\n' ' ')"
 n="$(grep -c -E '^token=s\.fake \[list\] \[(pki|pki-root|pki-partner)/issuers\]$' "$STATE/calls" || true)"
 r="$(grep -F '[read]' "$STATE/calls" | tr '\n' '|' || true)"
-[ "$n" = 3 ] && [ "$r" = "token=s.fake [read] [-field=public_key] [ssh/config/ca]|token=s.fake [read] [-field=certificate] [pki/issuer/openbao-listener]|" ] \
+[ "$n" = 3 ] && [ "$r" = "token=none [read] [-field=certificate] [pki-root/cert/ca]|token=s.fake [read] [-field=public_key] [ssh/config/ca]|token=s.fake [read] [-field=certificate] [pki/issuer/openbao-listener]|" ] \
   && [ "$(grants "$pol" ssh/config/ca read)" = yes ] && [ "$(grants "$pol" pki/issuer/openbao-listener read)" = yes ] \
-  && pass "the script lists only the issuers/ lists, which need no grant, and reads only the listener issuer's certificate and ssh/config/ca, which the policy grants" \
+  && pass "the script lists only the issuers/ lists, which need no grant, and reads only the listener issuer's certificate and ssh/config/ca, which the policy grants, and the root's certificate without a token" \
   || fail "the script lists $n times issuers/ and reads: ${r:-nothing}; calls: $(grep -E '\[(list|read)\]' "$STATE/calls" | tr '\n' ' ')"
 : > "$STATE/calls"; run s2
 [ "$(cat "$tmp/run-s2/rc")" = 0 ] && [ "$(writes)" = 0 ] && pass "a second run writes nothing" || fail "second run: exit $(cat "$tmp/run-s2/rc"), $(writes) writes"
@@ -609,7 +621,7 @@ pem() { local c; for c in "$@"; do printf '%s\n' "-----BEGIN CERTIFICATE-----" "
 listener() {
   local c="$1" label="$2" rc first
   shift 2
-  touch "$STATE/pki-root.issuer" "$STATE/pki.issuer" "$STATE/pki-partner.issuer" "$STATE/ssh.ca"
+  touch "$STATE/pki-root.issuer" "$STATE/pki.issuer" "$STATE/pki.chained" "$STATE/pki-partner.issuer" "$STATE/ssh.ca"
   run "$c" "$@"; rc="$(cat "$tmp/run-$c/rc")"; first="$(cat "$tmp/run-$c/out")"
   : > "$STATE/calls"; run "$c" "$@"
   if [ "$rc" = 0 ] && [ "$(cat "$STATE/listener.issuer" 2>/dev/null)" = 0a1b2c ] && [ "$(cat "$tmp/run-$c/rc")" = 0 ] && [ "$(writes)" = 0 ]; then
@@ -618,6 +630,13 @@ listener() {
     fail "$label: exit $rc then $(cat "$tmp/run-$c/rc"), the name is on '$(cat "$STATE/listener.issuer" 2>/dev/null || true)', $(writes) writes in the second run; $first"
   fi
 }
+# The regions trust one another by the root: cert-manager writes the top of the chain into ca.crt. A pki/
+# that holds its intermediate alone (made before 1.2.133) gets the root's certificate, once.
+fresh st13; touch "$STATE/pki-root.issuer" "$STATE/pki.issuer" "$STATE/pki-partner.issuer" "$STATE/ssh.ca"; pem LISTENER-CA > "$STATE/iss.0a1b2c"; echo 0a1b2c > "$STATE/listener.issuer"; run s13
+w="$(grep -F '[write]' "$STATE/calls" | grep -vF auth/kubernetes/login || true)"; : > "$STATE/calls"; run s13
+[ "$(cat "$tmp/run-s13/rc")" = 0 ] && [ "$(writes)" = 0 ] && [ "$w" = "token=s.fake [write] [-field=imported_issuers] [pki/issuers/import/cert] [pem_bundle=@$tmp/run-s13/work/root.pem]" ] \
+  && [ "$(grants "$pol" pki/issuer/default read)" = yes ] \
+  && pass "pki/ holding its intermediate alone gets the root's certificate, once" || fail "intermediate alone: exit $(cat "$tmp/run-s13/rc"), $(writes) writes in the second run, the first wrote: ${w:-nothing}; $(cat "$tmp/run-s13/out")"
 fresh l1; listener l1 "a first run names the CA it imports, and the next run writes nothing"
 fresh l2; pem LISTENER-CA > "$STATE/iss.0a1b2c"
 listener l2 "a run after one that ended between the import and the name gives the name"
@@ -626,7 +645,7 @@ listener l3 "after a renewal the name leaves the old CA for the present one"
 fresh l4; pem OTHER-CA LISTENER-CA > "$tmp/sa/two.crt"
 listener l4 "of two certificates the one that verifies the TLS listener gets the name" BAO_CACERT="$tmp/sa/two.crt"
 [ ! -e "$STATE/iss.0c7a8b" ] && pass "the other certificate of the two is no issuer of pki/" || fail "the other certificate of the two was imported"
-fresh l5; touch "$STATE/pki-root.issuer" "$STATE/pki.issuer" "$STATE/pki-partner.issuer" "$STATE/ssh.ca"; pem OTHER-CA OLD-CA > "$tmp/sa/none.crt"
+fresh l5; touch "$STATE/pki-root.issuer" "$STATE/pki.issuer" "$STATE/pki.chained" "$STATE/pki-partner.issuer" "$STATE/ssh.ca"; pem OTHER-CA OLD-CA > "$tmp/sa/none.crt"
 run l5 BAO_CACERT="$tmp/sa/none.crt" MAX_SLEEPS=3
 [ "$(cat "$tmp/run-l5/rc")" -gt 128 ] && [ "$(writes)" = 0 ] && grep -qF "certificate signed by unknown authority" "$tmp/run-l5/out" \
   && pass "two certificates of which none verifies the listener: asked again, nothing written" || fail "no certificate verifies: exit $(cat "$tmp/run-l5/rc"), $(writes) writes; $(cat "$tmp/run-l5/out")"
@@ -879,13 +898,13 @@ token=s.fake [list] [pki/issuers]
 token=s.fake [write] [-field=csr] [pki/intermediate/generate/internal] [common_name=$CN2] [key_type=ec] [key_bits=256]
 token=s.fake [read] [-field=token] [identity/oidc/token/openbao-pki]
 @primary token=none [write] [-field=token] [auth/jwt-pki-secondary/login] [role=pki-sign] [jwt=@$W/id.jwt]
-@primary token=s.sign-1 [write] [-field=certificate] [pki-root/root/sign-intermediate] [csr=@$W/csr.pem] [common_name=$CN2] [ttl=8760h]
-token=s.fake [write] [pki/intermediate/set-signed] [certificate=@$W/cert.pem]
+@primary token=s.sign-1 [write] [-format=json] [pki-root/root/sign-intermediate] [csr=@$W/csr.pem] [common_name=$CN2] [ttl=8760h]
+token=s.fake [write] [pki/intermediate/set-signed] [certificate=@$W/bundle.pem]
 token=s.fake [list] [pki-partner/issuers]
 token=s.fake [write] [-field=csr] [pki-partner/intermediate/generate/internal] [common_name=$PCN2] [key_type=ec] [key_bits=256]
 token=s.fake [read] [-field=token] [identity/oidc/token/openbao-pki]
 @primary token=none [write] [-field=token] [auth/jwt-pki-secondary/login] [role=pki-sign] [jwt=@$W/id.jwt]
-@primary token=s.sign-2 [write] [-field=certificate] [pki-root/root/sign-intermediate] [csr=@$W/partner-csr.pem] [common_name=$PCN2] [ttl=8760h]
+@primary token=s.sign-2 [write] [-format=json] [pki-root/root/sign-intermediate] [csr=@$W/partner-csr.pem] [common_name=$PCN2] [ttl=8760h]
 token=s.fake [write] [pki-partner/intermediate/set-signed] [certificate=@$W/partner-cert.pem]
 token=s.fake [read] [-field=certificate] [pki/issuer/openbao-listener]
 token=s.fake [write] [-field=mapping] [pki/issuers/import/cert] [pem_bundle=@$W/listener-ca-1.pem]
@@ -897,8 +916,8 @@ if [ "$(cat "$tmp/run-r1/rc")" = 0 ] && diff "$tmp/wantr1" "$STATE/calls" > "$tm
 else
   fail "secondary, empty store: exit $(cat "$tmp/run-r1/rc"); $(cat "$tmp/diffr1" "$tmp/run-r1/out")"
 fi
-[ "$(cat "$STATE/set-signed" 2>/dev/null)" = "ROOT-SIGNED(CSR-pki-1)" ] && [ "$(cat "$STATE/partner-set-signed" 2>/dev/null)" = "ROOT-SIGNED(CSR-pki-partner-1)" ] \
-  && pass "secondary: each mount sets exactly its own request, signed by the primary's root" \
+[ "$(cat "$STATE/set-signed" 2>/dev/null)" = "$(printf 'ROOT-SIGNED(CSR-pki-1)\nROOT-CERT')" ] && [ "$(cat "$STATE/partner-set-signed" 2>/dev/null)" = "ROOT-SIGNED(CSR-pki-partner-1)" ] \
+  && pass "secondary: each mount sets exactly its own request, signed by the primary's root, and pki/ the root's own certificate behind it" \
   || fail "secondary: set-signed got $(cat "$STATE/set-signed" 2>/dev/null), pki-partner/ got $(cat "$STATE/partner-set-signed" 2>/dev/null)"
 pol="$(policy_of "$d" pki-bootstrap)"
 { sed -n -E 's/^token=[^ ]+ \[(write|read)\] (\[-[^]]*\] )*\[([^]]*)\].*$/\1 \3/p' "$STATE/calls" | grep -v -x -F "write auth/kubernetes/login" || true; } > "$tmp/used-r1"
@@ -924,16 +943,16 @@ fi
 # The container starts again in the same pod: the same work folder, the primary bound by now.
 run r3
 n="$(grep -c 'pki/intermediate/generate' "$STATE/calls" || true)"
-[ "$(cat "$tmp/run-r3/rc")" = 0 ] && [ "$n" = 1 ] && [ "$(cat "$STATE/set-signed" 2>/dev/null)" = "ROOT-SIGNED(CSR-pki-1)" ] \
+[ "$(cat "$tmp/run-r3/rc")" = 0 ] && [ "$n" = 1 ] && [ "$(cat "$STATE/set-signed" 2>/dev/null)" = "$(printf 'ROOT-SIGNED(CSR-pki-1)\nROOT-CERT')" ] \
   && pass "secondary: a container started again signs the one request the stopped one left" \
   || fail "secondary, started again: exit $(cat "$tmp/run-r3/rc"), $n requests, set-signed $(cat "$STATE/set-signed" 2>/dev/null); $(cat "$tmp/run-r3/out")"
 fresh sr7; touch "$STATE/primary.root"; run r7 SIGN_FAILS=3 EXPIRES_AFTER=2 MAX_SLEEPS=20
-[ "$(cat "$tmp/run-r7/rc")" = 0 ] && [ "$(cat "$STATE/logins")" = 2 ] && [ "$(cat "$STATE/set-signed" 2>/dev/null)" = "ROOT-SIGNED(CSR-pki-1)" ] \
+[ "$(cat "$tmp/run-r7/rc")" = 0 ] && [ "$(cat "$STATE/logins")" = 2 ] && [ "$(cat "$STATE/set-signed" 2>/dev/null)" = "$(printf 'ROOT-SIGNED(CSR-pki-1)\nROOT-CERT')" ] \
   && pass "secondary: the token of this region expired during the wait, one new login goes on" \
   || fail "secondary, expired token: exit $(cat "$tmp/run-r7/rc"), $(cat "$STATE/logins") logins; $(cat "$tmp/run-r7/out")"
 fresh sr4; touch "$STATE/primary.root"; run r4 SIGN_FAILS=2
 n="$(grep -c 'pki/intermediate/generate' "$STATE/calls" || true)"
-[ "$(cat "$tmp/run-r4/rc")" = 0 ] && [ "$n" = 1 ] && [ "$(cat "$STATE/set-signed" 2>/dev/null)" = "ROOT-SIGNED(CSR-pki-1)" ] && [ "$(cat "$STATE/sign-logins")" = 4 ] \
+[ "$(cat "$tmp/run-r4/rc")" = 0 ] && [ "$n" = 1 ] && [ "$(cat "$STATE/set-signed" 2>/dev/null)" = "$(printf 'ROOT-SIGNED(CSR-pki-1)\nROOT-CERT')" ] && [ "$(cat "$STATE/sign-logins")" = 4 ] \
   && pass "secondary: a login refused twice (the primary not bound yet) is tried again, on the one request" \
   || fail "secondary, login refused twice: exit $(cat "$tmp/run-r4/rc"), $n requests, $(cat "$STATE/sign-logins" 2>/dev/null) logins; $(cat "$tmp/run-r4/out")"
 fresh sr5; run r5 MAX_SLEEPS=3

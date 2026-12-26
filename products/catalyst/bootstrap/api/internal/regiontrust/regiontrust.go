@@ -369,6 +369,17 @@ func (x Exchange) sign(ctx context.Context, primary, f member) (idle string, err
 }
 
 func signMount(ctx context.Context, from, to store, asker, signer, mount, name string) error {
+	// pki/ gets the root's public certificate with its own: cert-manager writes
+	// the top of the chain into ca.crt, and the regions' meshes trust that one
+	// authority. The partner mount stays alone (PRD-504). The root is read
+	// before the request, because a request leaves a key in the mount.
+	var root *x509.Certificate
+	if mount == "pki" {
+		var err error
+		if root, err = to.certificate(ctx, "pki-root/ca/pem"); err != nil {
+			return err
+		}
+	}
 	csr, err := from.write(ctx, asker, mount+"/intermediate/generate/internal", "csr",
 		map[string]any{"common_name": name, "key_type": "ec", "key_bits": 256})
 	if err != nil {
@@ -378,6 +389,9 @@ func signMount(ctx context.Context, from, to store, asker, signer, mount, name s
 		map[string]any{"csr": csr, "common_name": name, "ttl": chartTerms.ttl})
 	if err != nil {
 		return err
+	}
+	if root != nil {
+		cert = strings.TrimSpace(cert) + "\n" + string(pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: root.Raw}))
 	}
 	// The store refuses a certificate that is not of a key it holds.
 	_, err = from.write(ctx, asker, mount+"/intermediate/set-signed", "", map[string]any{"certificate": cert})
