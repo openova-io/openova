@@ -70,12 +70,13 @@ var storageCopies = []storageCopy{
 	// instance reads it through the API at each archive and each backup.
 	{sameNames("shared-data"), false, false},
 	// The copies for the databases the platform's own charts bring (slots 10,
-	// 11, 11a and 16b), read the same way. The Git bundle Job of namespace
+	// 11, 11a, 16b and 86), read the same way. The Git bundle Job of namespace
 	// gitea mounts its copy anew at each run.
 	{sameNames("gitea"), false, false},
 	{sameNames("powerdns"), false, false},
 	{sameNames("powerdns-admin"), false, false},
 	{sameNames("cnpg"), false, false},
+	{sameNames("ate-system"), false, false},
 	// Slots 13, 13f and 83 run in the primary region only, and their
 	// namespaces with them.
 	{sameNames("org-services"), false, true},

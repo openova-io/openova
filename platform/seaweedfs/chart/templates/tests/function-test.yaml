@@ -16,8 +16,9 @@ The bucket name is function-test-<seconds>-<random>. The script never writes
 two dollar signs in a row: Kubernetes turns them into one in a container's
 args before the shell reads them, which made a bucket name end in a literal
 dollar sign that no S3 server accepts. Before the bucket is created, the test
-lists the buckets every 5 seconds until the endpoint answers, at most until
-second 210: at install it runs right after the chart is applied.
+lists the buckets every 5 seconds until the endpoint answers, at most until 60
+seconds before its bound T (functionTest.timeoutSeconds, 300 by default): at
+install it runs right after the chart is applied.
 */ -}}
 {{- $sub := .Values.seaweedfs | default dict }}
 {{- $s3 := $sub.s3 | default dict }}
@@ -33,6 +34,8 @@ second 210: at install it runs right after the chart is applied.
 {{- end }}
 {{- $service := printf "%s-s3" (trunc 60 $fullname | trimSuffix "-") }}
 {{- $ft := .Values.functionTest | default dict }}
+{{- $bound := int ($ft.timeoutSeconds | default 300) }}
+{{- $wait := sub $bound 60 }}
 {{- $image := $ft.image | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" }}
 apiVersion: v1
 kind: Pod
@@ -48,7 +51,7 @@ metadata:
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
 spec:
   restartPolicy: Never
-  activeDeadlineSeconds: 300
+  activeDeadlineSeconds: {{ $bound }}
   automountServiceAccountToken: false
   containers:
     - name: function-test
@@ -96,7 +99,7 @@ spec:
           printf '[default]\nregion = us-east-1\ns3 =\n    addressing_style = path\n' > "${AWS_CONFIG_FILE}"
           s3() { aws --endpoint-url "${S3_ENDPOINT}" s3api "$@" > /tmp/out 2> /tmp/error; }
           until aws --endpoint-url "${S3_ENDPOINT}" --cli-connect-timeout 5 --cli-read-timeout 10 s3api list-buckets > /tmp/out 2> /tmp/error; do
-            [ "${SECONDS}" -lt 210 ] || fail "list-buckets on ${S3_ENDPOINT} did not succeed within 210 seconds: $(oneline /tmp/error)"
+            [ "${SECONDS}" -lt {{ $wait }} ] || fail "list-buckets on ${S3_ENDPOINT} did not succeed within {{ $wait }} seconds: $(oneline /tmp/error)"
             sleep 5
           done
           bucket="function-test-$(date +%s)-${RANDOM}"

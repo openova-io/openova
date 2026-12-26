@@ -1,0 +1,106 @@
+{{- /*
+The operator's admission webhooks, all but the one for Pods.
+
+A mutating webhook answers with the whole object as its own types know it. The
+Pod type compiled into the operator is older than the cluster's, so its Pod
+hook (mpod.kb.io) handed every Pod of the cluster back without the fields it
+does not know. A projected volume source `podCertificate` came back empty, no
+certificate was ever requested, and the programs that read it never started.
+No Pod of the platform uses the injection that hook serves.
+
+The upstream chart has no value that leaves out only that hook. So
+values.yaml sets admissionWebhooks.create to false there, which drops the
+objects below, and this template renders them with the names and content of
+upstream 0.61.0 (templates/admission-webhooks/). At a step of the upstream
+version, compare this file with that folder.
+tests/no-pod-webhook.sh holds the rule.
+*/ -}}
+{{- if .Values.enabled }}
+{{- $op := index .Subcharts "opentelemetry-operator" }}
+{{- $aw := $op.Values.admissionWebhooks }}
+{{- $ns := $op.Release.Namespace }}
+{{- $fullname := include "opentelemetry-operator.fullname" $op }}
+{{- $service := printf "%s-webhook" $fullname }}
+{{- $labels := include "opentelemetry-operator.labels" $op }}
+{{- $caFrom := include "opentelemetry-operator.webhookCertAnnotation" $op }}
+{{- $instrumentation := dict "version" "v1alpha1" "resource" "instrumentations" "path" "opentelemetry-io-v1alpha1-instrumentation" }}
+{{- $collector := dict "version" "v1beta1" "resource" "opentelemetrycollectors" "path" "opentelemetry-io-v1beta1-opentelemetrycollector" }}
+{{- $write := list "CREATE" "UPDATE" }}
+{{- $delete := list "DELETE" }}
+{{- $configurations := list
+  (dict "kind" "MutatingWebhookConfiguration" "verb" "mutate"
+    "name" (printf "%s-mutation" (include "opentelemetry-operator.MutatingWebhookName" $op))
+    "hooks" (list
+      (dict "name" "minstrumentation.kb.io" "on" $instrumentation "operations" $write "failurePolicy" $aw.failurePolicy)
+      (dict "name" "mopentelemetrycollectorbeta.kb.io" "on" $collector "operations" $write "failurePolicy" $aw.failurePolicy)))
+  (dict "kind" "ValidatingWebhookConfiguration" "verb" "validate"
+    "name" (printf "%s-validation" $fullname)
+    "hooks" (list
+      (dict "name" "vinstrumentationcreateupdate.kb.io" "on" $instrumentation "operations" $write "failurePolicy" $aw.failurePolicy)
+      (dict "name" "vinstrumentationdelete.kb.io" "on" $instrumentation "operations" $delete "failurePolicy" "Ignore")
+      (dict "name" "vopentelemetrycollectorcreateupdatebeta.kb.io" "on" $collector "operations" $write "failurePolicy" $aw.failurePolicy)
+      (dict "name" "vopentelemetrycollectordeletebeta.kb.io" "on" $collector "operations" $delete "failurePolicy" "Ignore")))
+}}
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: {{ include "opentelemetry-operator.webhookCertName" $op }}
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+    app.kubernetes.io/component: webhook
+spec:
+  dnsNames:
+    - {{ $service }}.{{ $ns }}.svc
+    - {{ $service }}.{{ $ns }}.svc.{{ $op.Values.clusterDomain }}
+  issuerRef:
+    kind: Issuer
+    name: {{ $fullname }}-selfsigned-issuer
+  secretName: {{ required "opentelemetry-operator.admissionWebhooks.secretName names the certificate Secret the operator mounts" $aw.secretName }}
+  subject:
+    organizationalUnits:
+      - {{ $fullname }}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata:
+  name: {{ $fullname }}-selfsigned-issuer
+  namespace: {{ $ns }}
+  labels:
+    {{- $labels | nindent 4 }}
+    app.kubernetes.io/component: webhook
+spec:
+  selfSigned: {}
+{{- range $configuration := $configurations }}
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: {{ $configuration.kind }}
+metadata:
+  name: {{ $configuration.name }}
+  labels:
+    {{- $labels | nindent 4 }}
+    app.kubernetes.io/component: webhook
+  annotations:
+    cert-manager.io/inject-ca-from: {{ $caFrom }}
+webhooks:
+  {{- range $hook := $configuration.hooks }}
+  - name: {{ $hook.name }}
+    admissionReviewVersions: [v1]
+    clientConfig:
+      service:
+        name: {{ $service }}
+        namespace: {{ $ns }}
+        path: /{{ $configuration.verb }}-{{ $hook.on.path }}
+        port: {{ $aw.servicePort }}
+    failurePolicy: {{ $hook.failurePolicy }}
+    rules:
+      - apiGroups: [opentelemetry.io]
+        apiVersions: [{{ $hook.on.version }}]
+        operations: {{ $hook.operations | toJson }}
+        resources: [{{ $hook.on.resource }}]
+        scope: Namespaced
+    sideEffects: None
+    timeoutSeconds: {{ $aw.timeoutSeconds }}
+  {{- end }}
+{{- end }}
+{{- end }}

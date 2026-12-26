@@ -50,8 +50,11 @@ var exempt = map[string]string{
 }
 
 // noInstance names a kit release of such a chart that installs no Cluster, with
-// the reason. The release must say `enabled: false` itself, not by a variable.
+// the reason. The release must switch its Cluster off itself, not by a variable:
+// `enabled: false`, or `clusterSubstrate: false` in the chart bp-kagent.
 var noInstance = map[string]string{
+	"bp-kagent-atelet":          "installs the node agent only; the release bp-kagent holds the database",
+	"bp-kagent-crds":            "installs the resource definitions only; the release bp-kagent holds the database",
 	"bp-postgres-shared-retire": "runs the retire gate of the owner logins only",
 }
 
@@ -87,7 +90,7 @@ var (
 	kitChart  = regexp.MustCompile(`(?m)^      chart:\s*["']?([A-Za-z0-9-]+)["']?\s*$`)
 	// The name of the release and its literal switch at the top level of values.
 	releaseName = regexp.MustCompile(`(?m)^metadata:\n  name:\s*([a-z0-9-]+)`)
-	switchedOff = regexp.MustCompile(`(?m)^    enabled:\s*false\s*$`)
+	switchedOff = regexp.MustCompile(`(?m)^    (?:enabled|clusterSubstrate):\s*false\s*$`)
 	backupKey   = regexp.MustCompile(`(?m)^( *)backup:\s*$`)
 )
 

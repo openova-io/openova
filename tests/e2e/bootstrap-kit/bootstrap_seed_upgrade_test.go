@@ -217,7 +217,7 @@ func upgradedBootstrapSecrets() []liveSecret {
 		case poolLoginID, formerDNSKeyID:
 			continue
 		case "flux-system/object-storage":
-			s.annotations = reflection("openbao,crossplane-system,shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,ops-records")
+			s.annotations = reflection("openbao,crossplane-system,shared-data,gitea,powerdns,powerdns-admin,cnpg,org-services,chargeback,ops-records,ate-system")
 		}
 		out = append(out, s)
 	}

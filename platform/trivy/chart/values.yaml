@@ -136,9 +136,14 @@ trivy-operator:
   # in multi-node Sovereigns; without this toleration the CP-bound
   # collector sits Pending forever (issue #769). On solo Sovereigns
   # (worker_count=0) the CP is untainted, so this toleration is a no-op.
+  # The edge nodes carry the taint catalyst.openova.io/edge=true:NoSchedule
+  # and are scanned like every other node.
   nodeCollector:
     tolerations:
       - key: node-role.kubernetes.io/control-plane
+        operator: Exists
+        effect: NoSchedule
+      - key: catalyst.openova.io/edge
         operator: Exists
         effect: NoSchedule
 

@@ -1,0 +1,159 @@
+{{- /*
+The database of the Substrate's API server (ate-api-server): the CloudNativePG
+Cluster substrate-postgres with the Service `postgres`, the name upstream's own
+manifests and the API server's connection strings use. Upstream's chart does not
+deploy a database; it only expects one. One per region, like the object store of
+the same release: the agent platform's state belongs to its region.
+
+Sign-in is by client certificate only (postgres-client-ca.yaml): the certificate's
+common name is the user. No role has a password that opens a session; the one the
+operator sets on the initdb owner is of a NOLOGIN role, and the last pg_hba line
+refuses every network login that is not one of the two users with a certificate
+(the operator's own replication user has its line before these). The server's
+certificate is of the operator's own authority; ate-api-server mounts that
+authority's ca.crt from Secret substrate-postgres-ca (kit slot 86).
+
+The SQL below is what upstream's `pkg/postgressetup/setup.sql` (substrate v1.0.0)
+makes for a new database, without its placeholders: one owner of the schema, one
+role that reads and writes rows, one user for each, no other right.
+
+helm.sh/resource-policy keep: an uninstall never drops the agents' state.
+*/ -}}
+{{- if and .Values.cluster (ternary .Values.clusterSubstrate true (hasKey .Values "clusterSubstrate")) }}
+{{- $c := .Values.cnpg.cluster }}
+{{- $instances := int ($c.instances | default 1) }}
+{{- $name := "substrate-postgres" }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/component: database
+    catalyst.openova.io/blueprint: bp-kagent
+    catalyst.openova.io/component: kagent
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  instances: {{ $instances }}
+  {{- if eq $instances 1 }}
+  # One instance: a PodDisruptionBudget would block every node drain.
+  enablePDB: false
+  {{- end }}
+  imageName: {{ printf "%s/%s:%s" (index .Values "substrate-podcert").image.registry $c.image.repository $c.image.tag | quote }}
+  {{- if gt $instances 1 }}
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+    podAntiAffinityType: preferred
+  {{- end }}
+  storage:
+    size: {{ $c.storage | default "5Gi" }}
+    {{- with $c.storageClassName }}
+    storageClass: {{ . }}
+    {{- end }}
+  certificates:
+    clientCASecret: substrate-postgres-client-ca
+    serverAltDNSNames:
+      - postgres
+      - postgres.{{ .Release.Namespace }}
+      - postgres.{{ .Release.Namespace }}.svc
+      - postgres.{{ .Release.Namespace }}.svc.cluster.local
+  managed:
+    services:
+      additional:
+        - selectorType: rw
+          updateStrategy: patch
+          serviceTemplate:
+            metadata:
+              name: postgres
+            spec:
+              type: ClusterIP
+  bootstrap:
+    initdb:
+      database: substrate
+      owner: substrate_owner
+      postInitApplicationSQL:
+        - ALTER ROLE substrate_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+        - CREATE ROLE substrate_readwrite NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+        - CREATE ROLE substrate_owner_user LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+        - CREATE ROLE substrate_readwrite_user LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+        - GRANT substrate_owner TO substrate_owner_user
+        - GRANT substrate_readwrite TO substrate_readwrite_user
+        - CREATE SCHEMA substrate AUTHORIZATION substrate_owner
+        - REVOKE CREATE ON SCHEMA public FROM PUBLIC
+        - REVOKE ALL ON SCHEMA substrate FROM PUBLIC
+        - GRANT USAGE ON SCHEMA substrate TO substrate_readwrite
+        - ALTER DEFAULT PRIVILEGES FOR ROLE substrate_owner IN SCHEMA substrate GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO substrate_readwrite
+        - ALTER DEFAULT PRIVILEGES FOR ROLE substrate_owner IN SCHEMA substrate GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO substrate_readwrite
+        - ALTER DEFAULT PRIVILEGES FOR ROLE substrate_owner IN SCHEMA substrate GRANT EXECUTE ON ROUTINES TO substrate_readwrite
+        - ALTER DEFAULT PRIVILEGES FOR ROLE substrate_owner IN SCHEMA substrate GRANT USAGE ON TYPES TO substrate_readwrite
+  postgresql:
+    pg_hba:
+      - hostssl substrate substrate_owner_user,substrate_readwrite_user all cert
+      - host all all all reject
+  enableSuperuserAccess: false
+  resources:
+    {{- toYaml $c.resources | nindent 4 }}
+  {{- $backup := (dict "backup" .Values.cnpg.backup "name" $name "namespace" .Release.Namespace) }}
+  {{- with include "kagent.cnpgBackupSpec" $backup }}
+  {{- . | nindent 2 }}
+  {{- end }}
+{{- with include "kagent.cnpgBackupSchedule" $backup }}
+---
+{{ . }}
+{{- end }}
+---
+# The database admits its one client, its operator, the metrics collector and,
+# with more than one instance, its own replicas; nothing else in the cluster.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    catalyst.openova.io/blueprint: bp-kagent
+    catalyst.openova.io/component: kagent
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: {{ $name }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app: ate-api-server
+        {{- if gt $instances 1 }}
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $name }}
+        {{- end }}
+      ports:
+        - port: 5432
+          protocol: TCP
+    # The operator reads each instance's status from its manager; without it the
+    # Cluster never becomes ready.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+        {{- if gt $instances 1 }}
+        # A primary asks its replicas' managers whether it is cut off.
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $name }}
+        {{- end }}
+      ports:
+        - port: 8000
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opentelemetry
+      ports:
+        - port: 9187
+          protocol: TCP
+{{- end }}

@@ -2310,6 +2310,8 @@ spec:
     default: single-region
   manifests:
     chart: bp-kagent
+    databaseClusters:
+      default: substrate-postgres
   source:
     kind: HelmRepository
     type: oci

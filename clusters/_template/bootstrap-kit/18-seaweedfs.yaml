@@ -49,9 +49,12 @@ metadata:
     catalyst.openova.io/slot: "18"
     catalyst.openova.io/ring: foundation
 spec:
+  # The test runs right after the first install, while the volumes and Pods
+  # still start: it may take as long as the install (install.timeout).
   test:
     enable: true
     ignoreFailures: true
+    timeout: 15m
   interval: 15m
   releaseName: seaweedfs
   targetNamespace: seaweedfs
@@ -136,3 +139,5 @@ spec:
         - name: seaweedfs-storage
           enabled: true
           provisioner: "${CLOUD_STORAGE_DRIVER}"
+    functionTest:
+      timeoutSeconds: 900  # spec.test.timeout
