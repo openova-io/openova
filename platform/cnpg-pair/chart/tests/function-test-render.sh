@@ -74,9 +74,12 @@ echo "[function-test] Against stand-ins: the rendered script passes only when al
 # image ($TMP/pg) has pg_isready and no kubectl, so the script finds kubectl only
 # where the init container put it.
 # pod_script <container> <render>: its script as Kubernetes hands it to the shell, with the Pod's paths moved under $TMP.
+# First each Pod path becomes a mark, then each mark its folder: $TMP may itself lie
+# in /tmp/, and an expression must not rewrite a path that an earlier one put in.
 pod_script() {
   part "$1" "$2" | awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' \
-    | sed -e "s#/tools#$TMP/tools#g" -e "s#/tmp/#$TMP/run/#g" -e "s#/var/run/secrets/kubernetes.io/serviceaccount#$TMP/etc#g"
+    | sed -e 's#/tools#@TOOLS@#g' -e 's#/tmp/#@RUN@/#g' -e 's#/var/run/secrets/kubernetes.io/serviceaccount#@ACCOUNT@#g' \
+      -e "s#@TOOLS@#$TMP/tools#g" -e "s#@RUN@#$TMP/run#g" -e "s#@ACCOUNT@#$TMP/etc#g"
 }
 # runs <pass|fail> <what> <VAR=value>...: runs the init script, then the script; it must end that way.
 BASH_BIN="$(command -v bash)"
@@ -86,7 +89,7 @@ runs() {
   shift 2
   rm -rf "$TMP/run" "$TMP/tools" "$TMP/count" "$TMP/calls"
   mkdir -p "$TMP/run" "$TMP/tools"
-  env PATH="$TMP/k8s" "$SH_BIN" "$TMP/init.sh" > "$TMP/init.out" 2>&1 || fail "the init container does not hand over kubectl: $(tail -n 1 "$TMP/init.out")"
+  env PATH="$TMP/k8s" "$SH_BIN" "$TMP/init.sh" > "$TMP/init.out" 2>&1 || fail "the init container does not hand over kubectl: $(cat "$TMP/init.out")"
   env PATH="$TMP/pg" COUNT="$TMP/count" CALLS="$TMP/calls" PRIMARY="$PRIMARY" MESH="$MESH" "$@" "$BASH_BIN" "$TMP/run.sh" > "$TMP/run.out" 2>&1 || rc=$?
   last="$(tail -n 1 "$TMP/run.out")"
   case "$want:$rc:$last" in
