@@ -144,4 +144,77 @@ func TestBootstrapKit_PowerdnsAdminRunsInOneRegion(t *testing.T) {
 	if single == nil || cbDig(single, "metadata", "annotations", "service.cilium.io/global") != nil {
 		t.Error("page default render publishes the Service to ClusterMesh")
 	}
+
+	// Who may call the page: its own gate, of either region, and no other pod.
+	polDir := filepath.Join(root, "platform", "network-policies", "chart")
+	ensureChartDeps(t, helmBin, polDir)
+	policy := cbFind(cbRender(t, helmBin, polDir, "network-policies", ".", "-n", "catalyst-system", "--skip-tests",
+		"--set", "enforcedNamespaces={"+svcNamespace+"}"), "CiliumClusterwideNetworkPolicy", "", "allow-"+svcNamespace)
+	if policy == nil {
+		t.Fatalf("policy render: no CiliumClusterwideNetworkPolicy allow-%s", svcNamespace)
+	}
+	pdaOnlyItsGateCalls(t, policy, svcNamespace)
+}
+
+// pdaOnlyItsGateCalls holds every ingress rule of the page's policy that admits
+// port 80 to one of three sources: the page's own namespace, the kubelet
+// (entity host) and, exactly once, the page's own gate in any cluster of the
+// mesh.
+func pdaOnlyItsGateCalls(t *testing.T, policy map[string]any, ns string) {
+	t.Helper()
+	const gate = "fromEndpoints:\n    - matchExpressions:\n        - key: io.cilium.k8s.policy.cluster\n          operator: Exists\n" +
+		"      matchLabels:\n        catalyst.openova.io/component: oidc-gate-powerdns-admin\n        io.kubernetes.pod.namespace: oidc-gate"
+	const kubelet = "fromEntities:\n    - host"
+	own := "fromEndpoints:\n    - matchLabels:\n        io.kubernetes.pod.namespace: " + ns
+
+	specs, _ := policy["specs"].([]any)
+	gates := 0
+	for _, spec := range append([]any{policy["spec"]}, specs...) {
+		rules, _ := cbDig(spec, "ingress").([]any)
+		for _, r := range rules {
+			rule, _ := r.(map[string]any)
+			source := map[string]any{}
+			for k, v := range rule {
+				if k != "toPorts" {
+					source[k] = v
+				}
+			}
+			if !pdaAdmitsPort80(rule) {
+				continue
+			}
+			switch got := strings.TrimSpace(yamlText(t, source)); got {
+			case gate:
+				gates++
+			case kubelet, own:
+			default:
+				t.Errorf("the policy of %s admits another caller than the page's own gate on port 80:\n%s", ns, got)
+			}
+		}
+	}
+	if gates != 1 {
+		t.Errorf("the policy of %s admits the page's own gate on port 80 in %d rules, want 1", ns, gates)
+	}
+}
+
+// pdaAdmitsPort80 reads a rule as Cilium does: without toPorts, or with an
+// entry that names no port, it admits every port. A port that is not a plain
+// number other than 80, or that opens a range, counts as admitting it.
+func pdaAdmitsPort80(rule map[string]any) bool {
+	entries, _ := rule["toPorts"].([]any)
+	if len(entries) == 0 {
+		return true
+	}
+	for _, e := range entries {
+		ports, _ := cbDig(e, "ports").([]any)
+		if len(ports) == 0 {
+			return true
+		}
+		for _, p := range ports {
+			port, _ := cbDig(p, "port").(string)
+			if port == "80" || !regexp.MustCompile(`^[1-9][0-9]*$`).MatchString(port) || cbDig(p, "endPort") != nil {
+				return true
+			}
+		}
+	}
+	return false
 }
