@@ -17,6 +17,12 @@ it) and creates the store entry once. The signer's pool is itself created once
 and never replaced (podcert-ca-pools-job.yaml); whoever replaces that pool
 replaces this entry too.
 
+The Job has no deadline, like its two siblings podcert-ca-pools-job.yaml and
+actor-pools-job.yaml. On a first boot nothing orders it after the secret store,
+so it waits and tries again; waiting writes nothing, and the log names what is
+missing. A Job that a deadline ended would stay failed until the next chart
+version gives it another name, and the database would never get its authority.
+
 The Secret is entry substrate-postgres-client-ca of the exception register
 (scripts/secret-guard-baselines/secret-object-register.yaml). ServiceAccount and
 trust anchor are the ones of podcert-ca-pools-job.yaml, the hash in the name

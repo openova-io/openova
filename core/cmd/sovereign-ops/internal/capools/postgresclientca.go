@@ -85,7 +85,7 @@ func clientCAAttempt(ctx context.Context, c clientCAConfig, client *http.Client)
 	line, err := createOnce(ctx, s, e, func() (map[string]string, error) {
 		bundle, err := os.ReadFile(c.bundleFile)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("the trust bundle of the authority pool: %w", err)
 		}
 		return newClientCA(time.Now(), bundle)
 	})

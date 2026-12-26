@@ -117,9 +117,14 @@ func TestPostgresClientCAHoldsItsOwnAuthorityAndTheRootsOfThePool(t *testing.T) 
 	if len(pair.Certificate) != 2 || !bytes.Equal(pair.Certificate[1], root.Raw) {
 		t.Fatalf("ca.crt holds %d certificates, want its own and then the root", len(pair.Certificate))
 	}
+	// The database operator reads its authority with this same parser, which
+	// refuses a certificate that carries one extension twice.
 	own, err := x509.ParseCertificate(pair.Certificate[0])
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("the operator cannot read its authority: %v", err)
+	}
+	if !own.BasicConstraintsValid || !own.IsCA || own.KeyUsage&x509.KeyUsageCertSign == 0 {
+		t.Errorf("not an authority that may sign: basic constraints %v, CA %v, key usage %b", own.BasicConstraintsValid, own.IsCA, own.KeyUsage)
 	}
 	trusted := x509.NewCertPool()
 	trusted.AppendCertsFromPEM([]byte(doc["ca.crt"]))
@@ -166,6 +171,23 @@ func TestPostgresClientCARefusesABundleItCannotUse(t *testing.T) {
 		if err == nil || !strings.Contains(out+err.Error(), tc.want) || len(b.docs) != 0 {
 			t.Errorf("%s: error %v, output %q, %d documents", name, err, out, len(b.docs))
 		}
+		saysWhatIsMissing(t, name, out)
+	}
+	b := &roleBao{t: t, docs: map[string]map[string]string{}}
+	out, err := runClientCA(b, filepath.Join(t.TempDir(), "absent.pem"), 100*time.Millisecond)
+	if err == nil || len(b.docs) != 0 {
+		t.Errorf("no file: error %v, %d documents", err, len(b.docs))
+	}
+	saysWhatIsMissing(t, "no file", out)
+}
+
+// saysWhatIsMissing: the store answered, so the line that a person reads while
+// the Job waits names the trust bundle and not the store.
+func saysWhatIsMissing(t *testing.T, name, out string) {
+	t.Helper()
+	line, _, _ := strings.Cut(out, "\n")
+	if !strings.Contains(line, "the trust bundle of the authority pool") || strings.Contains(line, "waiting for OpenBao") {
+		t.Errorf("%s: the Job says %q while it waits for the trust bundle", name, line)
 	}
 }
 
