@@ -121,7 +121,7 @@ func pauseAfter(interval time.Duration, failures int) time.Duration {
 		pause *= 2
 	}
 	pause = min(pause, maxPause)
-	return pause + rand.N(pause/5+1)
+	return pause + rand.N(pause/5+1) //nolint:gosec // spreads retries, guards nothing
 }
 
 // Missing applies the bar to one census: every release that is not suspended is
