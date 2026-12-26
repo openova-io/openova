@@ -78,12 +78,8 @@ run "three_replicas" {
   }
 }
 
-# The join: the k3s configuration names the region's server and the join
-# token, the template's role, region and zone labels, then the module's own
-# (pool, provider, region) and the pool's labels in key order, the pool's
-# taints and the 1.35 gates; the node installs the bootstrap module's k3s.
-# No node changes its own packages (ADR-0046): bootcmd runs before the system
-# starts its timers, on every boot.
+# No node changes its own packages (ADR-0046): bootcmd masks the package
+# timers on every boot, as the node image does.
 run "every_node_masks_the_package_timers" {
   command = plan
 
@@ -93,6 +89,10 @@ run "every_node_masks_the_package_timers" {
   }
 }
 
+# The join: the k3s configuration names the region's server and the join
+# token, the template's role, region and zone labels, then the module's own
+# (pool, provider, region) and the pool's labels in key order, the pool's
+# taints and the 1.35 gates; the node installs the bootstrap module's k3s.
 run "labels_and_taints_at_join" {
   command = plan
 

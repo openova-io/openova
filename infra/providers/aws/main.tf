@@ -873,8 +873,8 @@ locals {
   # the bucket of first-boot.tf. The sha256 is that of the stored document,
   # which is written once, not of the render above. Every value is this
   # module's or the cloud's own (the cloud names the bucket), none is the
-  # parent's. The line before it masks the package timers before the system
-  # starts them (ADR-0046).
+  # parent's. The line before it masks the package timers (ADR-0046); the node
+  # image carries the masks too, so there is no running timer to stop.
   first_boot_key = { for r in var.regions : r.code => "control-plane/${local.region_position[r.code]}" }
   control_plane_user_data = { for code, stored in aws_s3_object.boot : code => "#cloud-config\nbootcmd:\n- systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades\nruncmd:\n  - ${jsonencode([
     "sovereign-ops", "firstboot", "run",

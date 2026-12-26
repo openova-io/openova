@@ -2,8 +2,9 @@
 
 Coordinated node reboots: kured reboots a node that needs it, one node at a
 time and only inside the reboot span. The DaemonSet `node-patch-config` keeps
-every node from changing its own packages or rebooting itself: a node's software
-changes with a new image or new node content (ADR-0046).
+every node from changing its own packages or rebooting itself. A new node takes
+its packages from the machine image and the node content; a standing node is
+patched by hand, one drained node at a time, until a Plan does it (ADR-0046).
 
 ## Role in Catalyst
 

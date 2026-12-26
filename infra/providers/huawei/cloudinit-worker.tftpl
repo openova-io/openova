@@ -3,10 +3,9 @@
 # Sovereign: ${sovereign_fqdn}
 # Provisioned by: catalyst-provisioner
 
-# The node never changes its own packages (ADR-0046): the package timers are
-# masked before the system starts them.
+# No package timer on a node (ADR-0046): masked, and stopped if running.
 bootcmd:
-- systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
+- systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
 package_update: true
 package_upgrade: false
 packages:
@@ -34,9 +33,9 @@ write_files:
   - path: /etc/sysctl.d/99-catalyst-inotify.conf
     permissions: '0644'
     content: |
-      fs.inotify.max_user_instances = 8192
-      fs.inotify.max_user_watches = 1048576
-      fs.inotify.max_queued_events = 16384
+      fs.inotify.max_user_instances=8192
+      fs.inotify.max_user_watches=1048576
+      fs.inotify.max_queued_events=16384
 
   # ── Disable IPv6 (#3840) — the WORKER half of the deterministic ghcr
   # image-pull "Try again" fix. The flux controllers (source / notification /

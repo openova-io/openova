@@ -76,10 +76,10 @@ run "hetzner_render_is_valid" {
     error_message = "#4521: the committed `infrastructure-config` CR must point at the config tree ./clusters/_template/infrastructure."
   }
 
-  # No node changes its own packages (ADR-0046): bootcmd runs before the system
-  # starts its timers, on every boot.
+  # No node changes its own packages (ADR-0046): bootcmd masks the package
+  # timers on every boot and stops those the stock image has already started.
   assert {
-    condition     = try(jsonencode(yamldecode(output.rendered_cloud_init).bootcmd), "") == jsonencode(["systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades"])
+    condition     = try(jsonencode(yamldecode(output.rendered_cloud_init).bootcmd), "") == jsonencode(["systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades"])
     error_message = "The control plane does not mask the package timers and the unattended-upgrades service in bootcmd."
   }
 
@@ -638,10 +638,10 @@ run "huawei_render_is_valid" {
     error_message = "CTL-620 (huawei branch): cloud-init must delete, once, the source-watcher Deployment, Service and ServiceAccount that the Flux install manifest creates; nothing uses it and bp-flux does not render it."
   }
 
-  # No node changes its own packages (ADR-0046): bootcmd runs before the system
-  # starts its timers, on every boot.
+  # No node changes its own packages (ADR-0046): bootcmd masks the package
+  # timers on every boot and stops those the stock image has already started.
   assert {
-    condition     = try(jsonencode(yamldecode(output.rendered_cloud_init).bootcmd), "") == jsonencode(["systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades"])
+    condition     = try(jsonencode(yamldecode(output.rendered_cloud_init).bootcmd), "") == jsonencode(["systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades"])
     error_message = "The control plane does not mask the package timers and the unattended-upgrades service in bootcmd."
   }
 

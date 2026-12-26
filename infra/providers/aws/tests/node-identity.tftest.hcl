@@ -218,8 +218,8 @@ run "every_control_plane_declares_its_provider_id" {
   }
 }
 
-# No node changes its own packages (ADR-0046): bootcmd runs before the system
-# starts its timers, on every boot. The control planes are held in
+# No node changes its own packages (ADR-0046): bootcmd masks the package
+# timers on every boot, as the node image does. The control planes are held in
 # first-boot-written-once.tftest.hcl, where their document is known.
 run "every_worker_masks_the_package_timers" {
   command = plan

@@ -46,10 +46,9 @@
 # again block the one time-critical step. Never PUT-late.
 # ─────────────────────────────────────────────────────────────────────────────
 
-# The node never changes its own packages (ADR-0046): the package timers are
-# masked before the system starts them.
+# No package timer on a node (ADR-0046): masked, and stopped if running.
 bootcmd:
-- systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
+- systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
 package_update: true
 packages:
 - curl
@@ -68,9 +67,9 @@ write_files:
   # blueprints never hit "too many open files".
   - path: /etc/sysctl.d/99-catalyst-inotify.conf
     content: |
-      fs.inotify.max_user_instances = 8192
-      fs.inotify.max_user_watches = 1048576
-      fs.inotify.max_queued_events = 16384
+      fs.inotify.max_user_instances=8192
+      fs.inotify.max_user_watches=1048576
+      fs.inotify.max_queued_events=16384
 %{ if node_ipv4_only ~}
 
   # ── Disable IPv6 (#3840 — the DETERMINISTIC fix for the ghcr image-pull

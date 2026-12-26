@@ -105,7 +105,6 @@ capturePackages:
   - ca-certificates
   - fail2ban
   - unattended-upgrades
-  - apt-listchanges
 
 # The published artifact. On main the workflow records the digest of the signed artifact and
 # the contentVersion above as the values provisioner.nodeContentDigest and

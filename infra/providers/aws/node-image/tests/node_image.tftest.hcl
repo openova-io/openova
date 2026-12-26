@@ -67,7 +67,7 @@ run "build_is_encrypted_closed_and_generic" {
 
   # No upgrade runs during the build, and the image carries the masks (ADR-0046).
   assert {
-    condition     = try(jsonencode(yamldecode(local.build_user_data).bootcmd), "") == jsonencode(["systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades"])
+    condition     = try(jsonencode(yamldecode(local.build_user_data).bootcmd), "") == jsonencode(["systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades"])
     error_message = "The build machine does not mask the package timers and the unattended-upgrades service in bootcmd."
   }
   assert {

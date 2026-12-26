@@ -34,8 +34,7 @@
 # few for a full node: a pod that watches a file then ends with "too many open
 # files". The list items stand at the margin and the blocks one space in, for
 # the bytes, too.
-# The node never changes its own packages (ADR-0046): the package timers are
-# masked before the system starts them.
+# No package timer on a node (ADR-0046); the node image carries the masks too.
 bootcmd:
 - systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
 write_files:

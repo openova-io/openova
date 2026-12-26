@@ -3,14 +3,13 @@
 # Sovereign: ${sovereign_fqdn}
 #
 # This script:
-#   1. Installs OS hardening (SSH password-auth off, fail2ban, unattended-upgrades).
+#   1. Installs OS hardening (SSH password-auth off, fail2ban).
 #   2. Joins the cluster as a k3s agent via the control plane's private IP.
 #   3. Touches /var/lib/catalyst/cloud-init-complete for the provisioner.
 
-# The node never changes its own packages (ADR-0046): the package timers are
-# masked before the system starts them.
+# No package timer on a node (ADR-0046): masked, and stopped if running.
 bootcmd:
-- systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
+- systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
 package_update: true
 package_upgrade: false
 packages:

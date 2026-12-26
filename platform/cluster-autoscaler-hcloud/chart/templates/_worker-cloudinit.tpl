@@ -121,7 +121,7 @@ empty token.
 #cloud-config
 
 bootcmd:
-- systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
+- systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
 package_update: true
 package_upgrade: false
 packages:
