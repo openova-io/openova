@@ -13,7 +13,9 @@ Many clouds close port 25 outwards. A Sovereign there cannot deliver mail itself
 | `own` | `mailMode` `local`, `relay` or `none` | the Sovereign's own mail server, submission port 587; only while `offer.domain` is set |
 | `parent` | `mailMode: parent` | `POST /v1/notices` at `parent.url`, port 443, with a service-account token issued for this one caller |
 
-The console uses this service only in the mode `parent`. With `local` and `relay` it keeps its direct way to the mail server.
+The console uses this service only in the mode `parent`. With `relay` it keeps its direct way to the mail server, and with `local` too, unless a parent offers its service.
+
+**`local` below a parent that offers its service** is what a create gives without a choice ([ADR-0045](../../docs/adr/0045-sign-in-codes-of-a-child-with-its-own-mail-server.md)). The new Sovereign keeps its own mail server. Its variables carry the parent's address (`ORIGIN_PARENT_NOTIFY_URL`), and catalyst-api itself sends the sign-in codes for mailboxes outside that server to it, with a token of the audience `<address>/callers/<deployment id>`. The parent's catalyst-api registers the child for the account of that API; a child in the mode `parent` is registered for the account of its notification service.
 
 ## Configuration
 

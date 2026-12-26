@@ -25,6 +25,18 @@
 {{- if and (not $cloudCredentials) (eq (.Values.global.sovereignMode | default "sovereign") "mothership") }}
 {{- $cloudCredentials = "catalyst-api-cloud-credentials" }}
 {{- end }}
+{{- /* ADR-0045: a Sovereign with its own mail server whose parent offers its
+notification service sends the sign-in codes for other mailboxes there. One that
+offers a service itself keeps only the address of its own, to register the
+Sovereigns it creates. */}}
+{{- $notification := .Values.catalystApi.notification }}
+{{- $parentNotify := "" }}
+{{- if and $notification.parentURL (eq ($notification.mailMode | default "local") "local") (not $notification.offerDomain) }}
+{{- if not (regexMatch `^https://[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)+$` $notification.parentURL) }}
+{{- fail (printf "catalystApi.notification.parentURL %q is not https://<host>, without port, path or closing slash" $notification.parentURL) }}
+{{- end }}
+{{- $parentNotify = $notification.parentURL }}
+{{- end }}
 {{- if $janitor.destructive }}
 {{- if not (trim (toString ($janitor.activeDeploymentIds | default ""))) }}
 {{- fail "catalystApi.janitor.destructive=true requires a non-empty catalystApi.janitor.activeDeploymentIds — arming the janitor's cloud-resource deletes with no explicit protect-list leaves the live Sovereign's survival dependent on status inference alone (#4466). Set activeDeploymentIds to the deployment id(s) that must never be reaped, or leave destructive unset for log-only mode." }}
@@ -559,11 +571,21 @@ spec:
             # Sovereign it creates. The two values below are the offer to
             # those Sovereigns: the public address of the service and the
             # mail domain it sends from. Both are empty without an offer.
-            # An API that also has CATALYST_NOTIFICATION_TOKEN_FILE, which this
-            # chart never sets, sends its sign-in codes there in every mail mode.
-            # A code for a mailbox on the Sovereign's own mail server stays there.
+            {{- if $parentNotify }}
+            # ADR-0045: the notification service of this Sovereign's parent. The
+            # sign-in codes go there with the token of the parent-notification
+            # mount; a code for a mailbox on the own mail server stays there.
+            - name: CATALYST_NOTIFICATION_URL
+              value: {{ $parentNotify | quote }}
+            - name: CATALYST_NOTIFICATION_TOKEN_FILE
+              value: /var/run/secrets/openova.io/parent-notification/token
+            {{- else }}
+            # The own service. CATALYST_NOTIFICATION_TOKEN_FILE is absent here: an
+            # API that has it is the caller of a parent and sends its sign-in
+            # codes there in every mail mode.
             - name: CATALYST_NOTIFICATION_URL
               value: {{ .Values.catalystApi.notification.url | quote }}
+            {{- end }}
             {{- with .Values.catalystApi.notification.publicURL }}
             {{- if not (regexMatch `^https://[a-z0-9]([-a-z0-9]*[a-z0-9])?([.][a-z0-9]([-a-z0-9]*[a-z0-9])?)+$` .) }}
             {{- fail (printf "catalystApi.notification.publicURL %q is not https://<host>, without port, path or closing slash" .) }}
@@ -1959,6 +1981,13 @@ spec:
             - name: notification-token
               mountPath: /var/run/secrets/openova.io/notification
               readOnly: true
+            {{- if $parentNotify }}
+            # parent-notification-token (ADR-0045): the token this API proves
+            # itself with to the notification service of its parent.
+            - name: parent-notification-token
+              mountPath: /var/run/secrets/openova.io/parent-notification
+              readOnly: true
+            {{- end }}
             # cloud-credentials (CLD-106) — the operator's own cloud
             # credentials as files cloud-credential.<provider>.<key>, mounted
             # by the Secrets Store CSI driver from OpenBao at the default of
@@ -2063,6 +2092,17 @@ spec:
                   audience: notification
                   expirationSeconds: 3600
                   path: token
+        {{- if $parentNotify }}
+        # parent-notification-token (ADR-0045) — see its volumeMount above. The
+        # kubelet renews it; no key of it is stored anywhere.
+        - name: parent-notification-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  audience: {{ printf "%s/callers/%s" $parentNotify (required "catalystApi.notification.parentURL needs global.sovereignSelfDeploymentId" .Values.global.sovereignSelfDeploymentId) | quote }}
+                  expirationSeconds: 600
+                  path: token
+        {{- end }}
         {{- if $cloudCredentials }}
         # cloud-credentials (CLD-106) — see its volumeMount above.
         - name: cloud-credentials

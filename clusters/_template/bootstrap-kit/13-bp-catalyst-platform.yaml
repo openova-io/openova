@@ -1985,6 +1985,11 @@ spec:
       # offers to the ones it creates; empty offers none.
       notification:
         offerDomain: "${NOTIFY_OFFER_DOMAIN:=}"
+        # ADR-0045: the notification service the parent offers. In the mode
+        # local the API sends the sign-in codes for mailboxes outside the own
+        # mail server there. Empty: every code stays on the own mail server.
+        parentURL: "${ORIGIN_PARENT_NOTIFY_URL:=}"
+        mailMode: "${MAIL_MODE:=local}"
       # SOV-151: the hand-over switch is HANDOVER_AUTO of the variables; a Sovereign
       # whose variables predate that key keeps reading the kit key FIRE_CUTOVER_ON_HANDOVER.
       fireCutoverOnHandover: ${HANDOVER_AUTO:=${FIRE_CUTOVER_ON_HANDOVER:-true}}

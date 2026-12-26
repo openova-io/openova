@@ -19,10 +19,12 @@ import (
 )
 
 // withNotifySeams reads one key per kubeconfig file, named after the file, and
-// makes the pauses short.
+// makes the pauses short. The API is that of a Sovereign with an own
+// notification service, not a caller of its parent's.
 func withNotifySeams(t *testing.T, read func(path string) ([]byte, error)) {
 	t.Helper()
-	prevKeys, prevDelay := notifyJWKS, notifycallers.RetryDelay
+	prevKeys, prevDelay, prevOwn := notifyJWKS, notifycallers.RetryDelay, notifycallers.OwnService
+	notifycallers.OwnService = func() *notifycallers.Client { return notifycallers.FromEnv(os.Getenv) }
 	notifycallers.RetryDelay = func(int) time.Duration { return time.Millisecond }
 	notifyJWKS = func(_ context.Context, _ *Handler, path string) ([]byte, error) {
 		if read != nil {
@@ -32,7 +34,7 @@ func withNotifySeams(t *testing.T, read func(path string) ([]byte, error)) {
 	}
 	t.Cleanup(func() {
 		waitForRegistrations(t)
-		notifyJWKS, notifycallers.RetryDelay = prevKeys, prevDelay
+		notifyJWKS, notifycallers.RetryDelay, notifycallers.OwnService = prevKeys, prevDelay, prevOwn
 	})
 }
 
@@ -127,6 +129,59 @@ func TestKubeconfigPutRegistersEachRegion(t *testing.T) {
 	}
 	if got, want := registered(t, seen[len(seen)-1]), "primary="+id+".yaml region-b-1="+id+"-region-b-1.yaml"; got != want {
 		t.Errorf("last registration %q, want %q", got, want)
+	}
+}
+
+// TestRegistrationNamesTheAccountThatCalls: a child with its own mail server
+// calls with its API (ADR-0045), one in the mode parent with its notification
+// service. The mode is the one the create stored.
+func TestRegistrationNamesTheAccountThatCalls(t *testing.T) {
+	for mode, want := range map[string]string{
+		"":       "system:serviceaccount:catalyst-system:catalyst-api-cutover-driver",
+		"local":  "system:serviceaccount:catalyst-system:catalyst-api-cutover-driver",
+		"parent": "system:serviceaccount:notification:notification",
+		"relay":  "system:serviceaccount:notification:notification",
+	} {
+		t.Run("mode "+mode, func(t *testing.T) {
+			stub := startNoticeStub(t, noticeAnswer(http.StatusNoContent, ""))
+			h, _, id, bearer := makePutFixture(t, "phase1-watching")
+			withNotifySeams(t, nil)
+			dep := setRegions(t, h, id)
+			dep.mu.Lock()
+			dep.Request.MailMode = mode
+			dep.mu.Unlock()
+			putKubeconfigOK(t, h, id, bearer, "")
+			waitForRegistrations(t)
+			seen := stub.requests()
+			if len(seen) == 0 {
+				t.Fatal("not registered")
+			}
+			var reg notifycallers.Registration
+			if err := json.Unmarshal(seen[len(seen)-1].body, &reg); err != nil {
+				t.Fatal(err)
+			}
+			if reg.Subject != want {
+				t.Errorf("subject %q, want %q", reg.Subject, want)
+			}
+		})
+	}
+}
+
+// TestACallerOfItsParentRegistersNobody: the address of such an API is its
+// parent's service, which is not the one to hold this Sovereign's children.
+func TestACallerOfItsParentRegistersNobody(t *testing.T) {
+	stub := startNoticeStub(t, noticeAnswer(http.StatusNoContent, ""))
+	h, _, id, bearer := makePutFixture(t, "phase1-watching")
+	own := notifycallers.OwnService
+	withNotifySeams(t, nil)
+	notifycallers.OwnService = own
+	if own() != nil {
+		t.Error("a caller has an own service")
+	}
+	putKubeconfigOK(t, h, id, bearer, "")
+	waitForRegistrations(t)
+	if seen := stub.requests(); len(seen) != 0 {
+		t.Errorf("called %s %s", seen[0].method, seen[0].path)
 	}
 }
 
