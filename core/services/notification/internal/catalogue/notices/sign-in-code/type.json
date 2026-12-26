@@ -4,7 +4,7 @@
   "channels": ["mail"],
   "defaultLanguage": "en",
   "subjects": {
-    "en": "Your sign-in code"
+    "en": "Your sign-in code{{if .Caller}} for {{.Caller}}{{end}}"
   },
   "values": {
     "code": { "type": "string", "pattern": "^[0-9]{6}$" },

@@ -15,6 +15,7 @@ import (
 type Message struct {
 	NoticeID   string // also the idempotency key of the hop to a parent
 	CallerName string // the registered display name of the caller
+	Operator   string // the domain the channel sends from; set by the channel
 	Request    notice.Request
 }
 
