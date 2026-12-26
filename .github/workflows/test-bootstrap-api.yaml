@@ -160,6 +160,7 @@ on:
       - 'platform/self-sovereign-cutover/**'
       - 'platform/wordpress-tenant/**'
       - 'products/catalyst/bootstrap/ui/src/pages/sovereign/posture/history-answer.json'
+      - 'products/catalyst/chart/templates/**'
       - 'products/catalyst/chart/templates/api-deployment-kustomize.yaml'
       - 'products/catalyst/chart/values.yaml'
       - 'products/chargeback/internal/offerpub/testdata/published-offer.json'
