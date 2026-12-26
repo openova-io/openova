@@ -5,7 +5,7 @@
  * live in the form's inputs alone: no React state, no storage, no log.
  */
 
-import { useId, useRef, useState, type FormEvent } from 'react'
+import { useId, useLayoutEffect, useRef, useState, type FormEvent } from 'react'
 import { Button } from '@/shared/ui/button'
 import { API_BASE } from '@/shared/config/urls'
 import type { CutoverOwnerKeyRequest } from '@/shared/types/cutover'
@@ -68,6 +68,13 @@ export function OwnCloudKeyForm({ request, replacing, onStored }: OwnCloudKeyFor
   const [stored, setStored] = useState(false)
   const [sending, setSending] = useState(false)
 
+  // The focus moves in the commit that draws the refusal. A timer could run
+  // before React drew the text, and the focus was then lost for good. Each try
+  // clears the refusal first, so the same one said twice moves the focus twice.
+  useLayoutEffect(() => {
+    if (error !== null) errorRef.current?.focus()
+  }, [error])
+
   const input = (field: string) => formRef.current?.elements.namedItem(field) as HTMLInputElement | null
 
   async function submit(e: FormEvent) {
@@ -97,7 +104,6 @@ export function OwnCloudKeyForm({ request, replacing, onStored }: OwnCloudKeyFor
       return
     }
     setError(refusal)
-    setTimeout(() => errorRef.current?.focus(), 0) // after the text is in the page
   }
 
   return (
