@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-26T08:30:07Z` |
+| Last refreshed | `2026-12-26T09:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,11 +307,17 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-26T09:27 | [#11407](https://github.com/openova-io/openova/pull/11407) | #11403 | docs(plan): eleven repairs found on 26 December are tasks wi |
+| 2026-12-26T09:08 | [#11405](https://github.com/openova-io/openova/pull/11405) | #7087 | docs(protocol): every merged repair counts as a task of the  |
+| 2026-12-26T08:39 | [#11404](https://github.com/openova-io/openova/pull/11404) | #9644 | wrong(CTL-178) |
 | 2026-12-26T08:27 | [#11403](https://github.com/openova-io/openova/pull/11403) | #11333 | docs(plan): every repair since 24 December is a task with po |
+| 2026-12-26T08:36 | [#11402](https://github.com/openova-io/openova/pull/11402) | #7087 | fix(openbao): the regions of a Sovereign trust one root, so  |
+| 2026-12-26T08:35 | [#11401](https://github.com/openova-io/openova/pull/11401) | #11233 | feat(axon): a stored key is in use within half a minute, and |
 | 2026-12-26T08:08 | [#11400](https://github.com/openova-io/openova/pull/11400) | wrong(SOV-265) |  |
 | 2026-12-26T08:04 | [#11399](https://github.com/openova-io/openova/pull/11399) | #7087 | fix(console): the sign-in page no longer prints the return a |
 | 2026-12-26T07:30 | [#11398](https://github.com/openova-io/openova/pull/11398) | #7087 | fix(site-tunnel): set the tunnel's routes again after the no |
 | 2026-12-26T07:33 | [#11397](https://github.com/openova-io/openova/pull/11397) | #7087 | fix(catalyst-api): deliver the network registry with every l |
+| 2026-12-26T08:33 | [#11396](https://github.com/openova-io/openova/pull/11396) | #7087 | fix(mail): a new Sovereign sends its sign-in codes through i |
 | 2026-12-26T06:34 | [#11395](https://github.com/openova-io/openova/pull/11395) | #7087 | fix(notification): the default render names images that exis |
 | 2026-12-26T03:28 | [#11393](https://github.com/openova-io/openova/pull/11393) | #7087 | fix(kagent): the agent platform starts on a fresh install: c |
 | 2026-12-26T02:22 | [#11392](https://github.com/openova-io/openova/pull/11392) | #11367 | feat(axon): a stand-in answers while no login is stored |
@@ -331,12 +337,6 @@ flowchart LR
 | 2026-12-24T15:47 | [#11358](https://github.com/openova-io/openova/pull/11358) | #7087 | fix(kit): the agents on every machine ask for the CPU they u |
 | 2026-12-24T10:36 | [#11357](https://github.com/openova-io/openova/pull/11357) | #7087 | fix(harbor,keycloak): carry Harbor 2.14.6 and keep the passw |
 | 2026-12-24T10:34 | [#11356](https://github.com/openova-io/openova/pull/11356) | #7087 | fix(catalyst-api): the list of curatable Blueprints asks the |
-| 2026-12-24T11:18 | [#11355](https://github.com/openova-io/openova/pull/11355) | #7087 | fix(kagent): the agent platform's release makes the four oth |
-| 2026-12-24T10:14 | [#11354](https://github.com/openova-io/openova/pull/11354) | #7087 | fix(bp-postgres): the database binding Jobs name their CPU l |
-| 2026-12-24T09:58 | [#11352](https://github.com/openova-io/openova/pull/11352) | #7087 | fix(sovereign-ops): fill the Sovereign's provider-pack repos |
-| 2026-12-24T08:35 | [#11351](https://github.com/openova-io/openova/pull/11351) | #4010 | fix(agenity): only the sign-in gate reaches the workspace, a |
-| 2026-12-24T08:16 | [#11350](https://github.com/openova-io/openova/pull/11350) | #7087 | fix(release-cut): a cut starts no background git maintenance |
-| 2026-12-24T08:34 | [#11349](https://github.com/openova-io/openova/pull/11349) | #7087 | docs(ledger): plan update for products as catalog items |
 
 ---
 

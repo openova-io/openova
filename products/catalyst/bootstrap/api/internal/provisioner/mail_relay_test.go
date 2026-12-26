@@ -74,10 +74,10 @@ func TestValidateMailRelay(t *testing.T) {
 	}
 }
 
-// ADR-0044: a child gets MAIL_MODE parent without being asked only where its
-// parent offers a notification service. A chosen mode and a relay win over the
-// offer, and a mode the parent cannot serve is refused before anything is
-// created.
+// ADR-0045: a child keeps MAIL_MODE local unless it is asked for another mode,
+// also where its parent offers a notification service; the address of the offer
+// reaches it in every mode. A mode the parent cannot serve is refused before
+// anything is created (ADR-0044).
 func TestChildVariablesMailModeParent(t *testing.T) {
 	const apiURL, offer = "https://console.example.org/sovereign", "https://notification.example.org"
 	relay := &MailRelay{Host: "smtp.relay.example.net", From: "noreply@child.example.net"}
@@ -87,7 +87,7 @@ func TestChildVariablesMailModeParent(t *testing.T) {
 		want, refused     string
 	}{
 		{name: "nothing offered", want: "local|"},
-		{name: "offered", offer: offer, want: "parent|" + offer},
+		{name: "offered", offer: offer, want: "local|" + offer},
 		{name: "offered, local chosen", offer: offer, mode: "local", want: "local|" + offer},
 		{name: "offered, relay given", offer: offer, relay: relay, want: "relay|" + offer},
 		{name: "relay named and given", mode: "relay", relay: relay, want: "relay|"},
@@ -172,7 +172,8 @@ func TestCreateDecidesTheMailModeOnce(t *testing.T) {
 		status                   int
 	}{
 		{name: "offered later", later: offer, own: parent, want: "local"},
-		{name: "offered", offer: offer, later: offer, own: parent, want: "parent"},
+		{name: "offered", offer: offer, later: offer, own: parent, want: "local"},
+		{name: "parent chosen", offer: offer, later: offer, mode: "parent", own: parent, want: "parent"},
 		{name: "relay", offer: offer, relay: relay, own: parent, want: "relay"},
 		{name: "local chosen", offer: offer, mode: "local", own: parent, want: "local"},
 		{name: "a parent that sends through its own", offer: offer, later: offer, own: secondHop, want: "local"},

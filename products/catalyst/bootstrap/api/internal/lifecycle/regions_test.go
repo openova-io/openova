@@ -475,6 +475,16 @@ func TestRegionsAddAccepted(t *testing.T) {
 				t.Fatalf("new region: mode %q through %q at %q", d["MAIL_MODE"], d["ORIGIN_PARENT_FQDN"], d["ORIGIN_PARENT_NOTIFY_URL"])
 			}
 		}},
+		{name: "sign-in codes through the parent beside the own mail server", seed: func(t *testing.T, f nrFiles) {
+			f.setVar(t, nrSecondary, "MAIL_MODE", "local", false)
+			f.setVar(t, nrSecondary, "ORIGIN_PARENT_FQDN", "parent.example.org", false)
+			f.setVar(t, nrSecondary, "ORIGIN_PARENT_NOTIFY_URL", "https://notification.example.org", false)
+		}, check: func(t *testing.T, w *fake.Writer) {
+			d := nrData(t, w, nrNewPaths(nrNew)[0])
+			if d["MAIL_MODE"] != "local" || d["ORIGIN_PARENT_FQDN"] != "parent.example.org" || d["ORIGIN_PARENT_NOTIFY_URL"] != "https://notification.example.org" {
+				t.Errorf("the new region has MAIL_MODE %v, ORIGIN_PARENT_FQDN %v, ORIGIN_PARENT_NOTIFY_URL %v", d["MAIL_MODE"], d["ORIGIN_PARENT_FQDN"], d["ORIGIN_PARENT_NOTIFY_URL"])
+			}
+		}},
 		{name: "a cloud plug-in's switches are copied", seed: func(t *testing.T, f nrFiles) {
 			f.setVar(t, nrSecondary, "HCLOUD_HR_SUSPEND", "true", false)
 			f.setVar(t, nrSecondary, "HUAWEI_VPC_ROUTES_ENABLED", "true", false)

@@ -762,7 +762,7 @@ func notifyRegistrar(h *Handler) notifycallers.Registrar {
 // notifyChild shows dep to the registrar: whether it is gone, and the stored
 // kubeconfig of each region (the recorded ones and those a restart left on disk).
 func notifyChild(h *Handler, dep *Deployment) notifycallers.Child {
-	return notifycallers.Child{ID: dep.ID, FQDN: dep.Request.SovereignFQDN,
+	return notifycallers.Child{ID: dep.ID, FQDN: dep.Request.SovereignFQDN, MailMode: dep.Request.MailMode,
 		Gone: func() bool {
 			dep.mu.Lock()
 			defer dep.mu.Unlock()
