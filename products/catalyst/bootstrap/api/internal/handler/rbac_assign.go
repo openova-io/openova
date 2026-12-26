@@ -50,6 +50,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/mailaddr"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 )
 
@@ -568,7 +569,7 @@ func validateRBACAssignRequestStrict(req rbacAssignRequest) (string, string, boo
 	// RFC-5322-lite email shape check — the matrix sends "badformat"
 	// (TC-167) expecting a rejection; a missing "@" or "." after the
 	// local part is the cheap-to-evaluate signal.
-	if subj == "" && !rbacAssignLooksLikeEmail(email) {
+	if subj == "" && !mailaddr.HasAddressShape(email) {
 		return "invalid", "user.email is not a valid email address", false
 	}
 	tier := strings.ToLower(strings.TrimSpace(req.Tier))
@@ -589,21 +590,6 @@ func validateRBACAssignRequestStrict(req rbacAssignRequest) (string, string, boo
 		}
 	}
 	return "", "", true
-}
-
-// rbacAssignLooksLikeEmail is a minimal email-shape check — local
-// part + "@" + at-least-one-dot domain. NOT an RFC-5322 validator;
-// the only assertion the matrix runs is "badformat" must reject
-// (TC-167).
-func rbacAssignLooksLikeEmail(s string) bool {
-	at := strings.Index(s, "@")
-	if at < 1 || at == len(s)-1 {
-		return false
-	}
-	if !strings.Contains(s[at+1:], ".") {
-		return false
-	}
-	return true
 }
 
 // publishRBACAssignAudit emits one audit event per find-or-create

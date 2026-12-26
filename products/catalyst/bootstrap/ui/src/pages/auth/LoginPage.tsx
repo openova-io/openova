@@ -11,12 +11,18 @@ import { useState } from 'react'
 import { motion } from 'framer-motion'
 import { ArrowRight } from 'lucide-react'
 import { useNavigate, useSearch } from '@tanstack/react-router'
+import { z } from 'zod'
 import { AuthShell } from '@/app/layouts/AuthLayout'
 import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
 import { API_BASE } from '@/shared/config/urls'
 
 type State = 'idle' | 'sending' | 'error'
+
+// The same rule and sentence as the other pages of this layout. The API
+// refuses a malformed address too; this only answers without a request.
+const INVALID_ADDRESS = 'Enter a valid email address'
+const addressSchema = z.string().email(INVALID_ADDRESS)
 
 export function LoginPage() {
   const navigate = useNavigate()
@@ -42,7 +48,13 @@ export function LoginPage() {
 
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault()
-    if (!email.trim()) return
+    const address = email.trim()
+    if (!address) return
+    if (!addressSchema.safeParse(address).success) {
+      setErrorMsg(INVALID_ADDRESS)
+      setState('error')
+      return
+    }
     setState('sending')
     setErrorMsg('')
     try {
@@ -50,7 +62,7 @@ export function LoginPage() {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         credentials: 'include',
-        body: JSON.stringify({ email: email.trim() }),
+        body: JSON.stringify({ email: address }),
       })
       const body = (await res.json().catch(() => ({}))) as {
         ok?: boolean
@@ -64,6 +76,8 @@ export function LoginPage() {
           setErrorMsg(
             `Please wait ${body.retryAfterSec ?? 60}s before requesting another code.`,
           )
+        } else if (body.error === 'email-invalid') {
+          setErrorMsg(INVALID_ADDRESS)
         } else {
           setErrorMsg(body.detail ?? body.error ?? `HTTP ${res.status}`)
         }
@@ -74,7 +88,7 @@ export function LoginPage() {
       // Route to /login/verify with email + requestId in the URL so a
       // refresh keeps state. PIN never enters the URL.
       const params: Record<string, string> = {
-        email: email.trim(),
+        email: address,
         requestId: body.requestId,
       }
       if (next) params.next = next

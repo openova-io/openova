@@ -166,7 +166,7 @@ func run(args []string, out, errw io.Writer) int {
 		return 2
 	}
 	asked, tooMuch := checkAgents(agents, agentCeiling)
-	findings := report(out, releases, verdict, register, append(perms.findings, tooMuch...))
+	findings := report(out, releases, verdict, register, append(append(perms.findings, tooMuch...), e.duplicates...))
 	say(out, "kit-policies: %d release render(s), %d object(s); %d enforcing and %d mutating policies, %d exception(s) honoured; %d refusal(s), %d of them in the register; %d matched kind(s) and %d lookup(s) checked; %d agent(s) of every machine ask for %dm CPU of at most %dm; %d finding(s).\n",
 		len(releases), len(all), verdict.enforcing, verdict.mutating, verdict.exceptions, len(verdict.refusals), verdict.known, perms.matched, perms.lookups, len(agents), asked, agentCeiling, findings)
 	if findings > 0 {

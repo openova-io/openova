@@ -23,9 +23,11 @@ Three cases, decided at render time:
     entries; the CSI driver mounts its username and password files from this
     region's store through SecretProviderClass <release>-function-test
     (templates/openbao-db-bind-job.yaml), as for every consumer of the
-    engine. It reads no Kubernetes Secret and never logs in as an owner or
-    the superuser, so it logs in the same way before and after the owners
-    retire (bp-postgres.rolesRetired). When the server answers that it is in
+    engine. That file renders the ServiceAccount too, as an object of the
+    release: Helm deletes an object of this file when the test passes. The Pod
+    reads no Kubernetes Secret and never logs in as an owner or the superuser,
+    so it logs in the same way before and after the owners retire
+    (bp-postgres.rolesRetired). When the server answers that it is in
     recovery (a demoted or standby copy), it passes with that reason.
     Otherwise it creates a table in schema function_test, the one object the
     role owns (database.yaml), inserts a row, reads it back and drops the
@@ -53,22 +55,6 @@ it dials, and nothing else; the CSI driver, not the Pod, reaches OpenBao.
 {{- else if not $test }}
 {{- $mode = "ready" }}
 {{- $why = "no static role is declared for the test (databaseCredentials.functionTest), so no login was tried" }}
-{{- end }}
-{{- if eq $mode "write" }}
-apiVersion: v1
-kind: ServiceAccount
-metadata:
-  name: {{ $test.serviceAccount }}
-  namespace: {{ .Release.Namespace }}
-  labels:
-    app.kubernetes.io/name: {{ .Chart.Name }}
-    app.kubernetes.io/instance: {{ .Release.Name }}
-  annotations:
-    helm.sh/hook: test
-    helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
-automountServiceAccountToken: false
----
 {{- end }}
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

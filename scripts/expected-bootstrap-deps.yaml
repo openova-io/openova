@@ -197,7 +197,10 @@ slots:
     # "secret pdns-pg-app not found" (caught live during otech28).
     # bp-external-secrets-stores dep (SEC-235): the chart renders an
     # ExternalSecret, a SecretStore and a seed Job that writes into OpenBao.
-    depends_on: [bp-cert-manager, bp-gateway-api, bp-cnpg, bp-external-secrets-stores, bp-reflector]
+    # bp-secrets-store-csi dep (NET-200): SecretProviderClass
+    # powerdns-zone-transfer, rendered for an own zone in two or more regions.
+    # No cycle: bp-secrets-store-csi ← bp-openbao.
+    depends_on: [bp-cert-manager, bp-gateway-api, bp-cnpg, bp-external-secrets-stores, bp-secrets-store-csi, bp-reflector]
     wave: present
   - slot: "11a"
     name: bp-powerdns-admin

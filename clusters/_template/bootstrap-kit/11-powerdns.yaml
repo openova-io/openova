@@ -102,6 +102,13 @@ spec:
     # release waits for both. Before them a fresh install fails with
     # `no matches for kind`, or its Secret is never written.
     - name: bp-external-secrets-stores
+    # bp-secrets-store-csi (NET-200): with an own zone and two or more regions
+    # the chart renders SecretProviderClass powerdns-zone-transfer, a kind of
+    # the Secrets Store CSI driver, in every region, and the Job that writes or
+    # copies the zone mounts the transfer key through it. Before the driver the
+    # install fails with `no matches for kind`. No cycle: the driver waits for
+    # bp-openbao, and nothing on that chain waits for this release.
+    - name: bp-secrets-store-csi
   chart:
     spec:
       chart: bp-powerdns
