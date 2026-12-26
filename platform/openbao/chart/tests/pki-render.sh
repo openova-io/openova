@@ -631,7 +631,7 @@ listener() {
   fi
 }
 # The regions trust one another by the root: cert-manager writes the top of the chain into ca.crt. A pki/
-# that holds its intermediate alone (made before 1.2.133) gets the root's certificate, once.
+# that holds its intermediate alone (as the older chart made it) gets the root's certificate, once.
 fresh st13; touch "$STATE/pki-root.issuer" "$STATE/pki.issuer" "$STATE/pki-partner.issuer" "$STATE/ssh.ca"; pem LISTENER-CA > "$STATE/iss.0a1b2c"; echo 0a1b2c > "$STATE/listener.issuer"; run s13
 w="$(grep -F '[write]' "$STATE/calls" | grep -vF auth/kubernetes/login || true)"; : > "$STATE/calls"; run s13
 [ "$(cat "$tmp/run-s13/rc")" = 0 ] && [ "$(writes)" = 0 ] && [ "$w" = "token=s.fake [write] [-field=imported_issuers] [pki/issuers/import/cert] [pem_bundle=@$tmp/run-s13/work/root.pem]" ] \
