@@ -155,11 +155,15 @@ func TestPinStore_DropClearsEntry(t *testing.T) {
 	if s.size() != 1 {
 		t.Fatalf("size before drop: got %d want 1", s.size())
 	}
-	s.drop("op@example.com")
+	s.drop("op@example.com", "req-0")
+	if s.size() != 1 {
+		t.Fatalf("size after the drop of another request: got %d want 1", s.size())
+	}
+	s.drop("op@example.com", "req-1")
 	if s.size() != 0 {
 		t.Fatalf("size after drop: got %d want 0", s.size())
 	}
-	s.drop("op@example.com")
+	s.drop("op@example.com", "req-1")
 }
 
 func TestPinStore_SweepRemovesExpired(t *testing.T) {

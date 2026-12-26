@@ -48,6 +48,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/mailaddr"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
@@ -506,7 +507,10 @@ func prelivePinEcho() bool {
 
 // HandlePinIssue handles POST /api/v1/auth/pin/issue.
 //
-//  1. Reads {"email"} from the body. Empty email → 400 email-required.
+//  1. Reads {"email"} from the body. Empty email → 400 email-required;
+//     anything but one bare address → 400 email-invalid. The endpoint is
+//     open to everyone, so this is the trust boundary: nothing below runs
+//     for a string that is no address.
 //  2. Per-email rate-limit check (60s) → 429 pin-rate-limited.
 //  3. Verifies the openova-realm Keycloak client is CONFIGURED (a local
 //     env check — no Keycloak call, no realm write) → 503 when absent.
@@ -569,6 +573,13 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
+	if !mailaddr.IsBare(email) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{
+			"error":  "email-invalid",
+			"detail": "email must be one address such as name@example.com",
+		})
+		return
+	}
 
 	// ── 1. Rate-limit (per-email, 60s) ──────────────────────────────────────
 	//
@@ -613,7 +624,7 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 		// Rollback the reservation: this gate's failure isn't the
 		// operator's fault and a follow-up retry must not be punished by
 		// the 60s cooldown.
-		store.drop(email)
+		store.drop(email, "")
 		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
 			"error":  "auth-unconfigured",
 			"detail": kcUnconfiguredDetail(kcErr),
@@ -626,7 +637,7 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		// Rollback: a crypto/rand failure is a server-side issue, not an
 		// operator-driven retry storm.
-		store.drop(email)
+		store.drop(email, "")
 		h.log.Error("pin/issue: generatePin failed", "err", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{
 			"error":  "pin-generation-failed",
@@ -642,11 +653,12 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 	store.put(email, pin, requestID)
 
 	// ── 4. Send the email ───────────────────────────────────────────────────
-	if err := sendPinEmail(email, pin); err != nil {
-		// Roll back so the cooldown doesn't punish the operator for an SMTP
-		// transient.
-		store.drop(email)
-
+	// A mail that failed takes its own code back, so the cooldown doesn't punish
+	// the operator. While nobody knows, the code stays and we answer sent: false.
+	err = signinmail.Deliver(h.log, sendPinEmail, email, pin, requestID,
+		func() { store.drop(email, requestID) })
+	sent := err == nil
+	if err != nil && !errors.Is(err, signinmail.ErrUnconfirmed) {
 		// Categorise the failure so the test bench + operator can tell
 		// "relay broken" apart from "recipient mailbox does not exist".
 		//
@@ -656,14 +668,8 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 		// 4xx = transient relay fault (greylisted, rate-limited); the
 		// non-textproto path covers TCP/TLS/auth failures upstream of any
 		// reply (relay unreachable, certificate invalid, AUTH refused).
-		//
-		// We distinguish these because the bench (WBS Cov-bench C6-010)
-		// runs synthetic addresses like wbs-cov-redeem-<ts>@openova.io
-		// which Stalwart rejects 550 "Mailbox does not exist" — that's a
-		// well-formed bench result for the test design, NOT a sign that
-		// the relay is broken for real customer addresses. The previous
-		// opaque 502 swallowed this distinction and made every relay
-		// transient look identical to a bad recipient.
+		// The bench (WBS Cov-bench C6-010) sends to synthetic addresses that
+		// the server rejects with 550: that is no broken relay.
 		if errors.Is(err, signinmail.ErrRecipient) {
 			h.log.Error("pin/issue: the notification service refused the recipient", "requestID", requestID)
 			writeJSON(w, http.StatusUnprocessableEntity, map[string]any{
@@ -710,12 +716,14 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 	// requestID only. Debug-level may add the masked tail; we use
 	// log.Debug so production stays at info and the PIN bytes never
 	// land anywhere persistent.
-	h.log.Info("pin/issue: dispatched", "email", email, "requestID", requestID)
-	h.log.Debug("pin/issue: dispatched (masked)", "email", email, "requestID", requestID, "pinTail", maskPin(pin))
+	if sent {
+		h.log.Info("pin/issue: dispatched", "email", email, "requestID", requestID)
+		h.log.Debug("pin/issue: dispatched (masked)", "email", email, "requestID", requestID, "pinTail", maskPin(pin))
+	}
 
 	resp := pinIssueResponse{
 		OK:           true,
-		Sent:         true,
+		Sent:         sent,
 		RequestID:    requestID,
 		ExpiresInSec: int(pinTTL.Seconds()),
 	}

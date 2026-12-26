@@ -162,13 +162,16 @@ func (s *pinStore) put(email, pin, requestID string) {
 	}
 }
 
-// drop deletes any entry for the given email. Used by /pin/issue's SMTP
-// rollback path so a transient mail-relay failure doesn't punish the
-// operator with a 60-second cooldown lockout.
-func (s *pinStore) drop(email string) {
+// drop deletes the entry of this one request ("" = the placeholder of
+// tryReserve), so that a failed step doesn't punish the operator with a
+// 60-second lockout. A code issued to the same address since then stays.
+func (s *pinStore) drop(email, requestID string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.entries, normalizePinKey(email))
+	key := normalizePinKey(email)
+	if e, ok := s.entries[key]; ok && e.requestID == requestID {
+		delete(s.entries, key)
+	}
 }
 
 // verifyResult enumerates the outcomes of pinStore.verify so the handler

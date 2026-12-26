@@ -152,6 +152,59 @@ describe('LoginPage — the return address is never shown', () => {
   })
 })
 
+describe('LoginPage — a malformed address is not sent', () => {
+  function submitAddress(value: string) {
+    const email = screen.getByTestId('login-email') as HTMLInputElement
+    fireEvent.change(email, { target: { value } })
+    fireEvent.submit(email.closest('form')!)
+    return email
+  }
+
+  it.each(['abc', 'person@', '@example.test', 'person@example', 'one@example.test, two@example.test'])(
+    'keeps %s on the page and announces what is wrong',
+    async (value) => {
+      const fetchSpy = vi.spyOn(global, 'fetch')
+      render(<LoginPage />)
+      const email = submitAddress(value)
+
+      const alert = await screen.findByRole('alert')
+      expect(alert.textContent).toBe('Enter a valid email address')
+      expect(email.getAttribute('aria-invalid')).toBe('true')
+      expect(email.getAttribute('aria-describedby')).toBe(alert.id)
+      expect(fetchSpy).not.toHaveBeenCalled()
+      expect(navigateSpy).not.toHaveBeenCalled()
+    },
+  )
+
+  it('says the same when the server refuses the address', async () => {
+    vi.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ error: 'email-invalid', detail: 'server words' }), {
+        status: 400,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    render(<LoginPage />)
+    submitAddress('person@example.test')
+    expect((await screen.findByRole('alert')).textContent).toBe('Enter a valid email address')
+  })
+
+  it('sends a good address without the spaces around it', async () => {
+    const fetchSpy = vi.spyOn(global, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ ok: true, requestId: 'req-abc' }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    render(<LoginPage />)
+    submitAddress('  first.last+tag@example.test ')
+    await waitFor(() => {
+      expect(navigateSpy).toHaveBeenCalled()
+    })
+    const sent = JSON.parse(String(fetchSpy.mock.calls[0]![1]!.body)) as { email: string }
+    expect(sent.email).toBe('first.last+tag@example.test')
+  })
+})
+
 describe('LoginPage — canonical hostname display (TC-010 anti-phishing, qa-loop iter-1 Fix #94)', () => {
   it('renders window.location.host so operator can verify the canonical Sovereign hostname', () => {
     // jsdom's default window.location.host is 'localhost:3000' (or

@@ -191,7 +191,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-powerdns.labels" . | nindent 4 }}
-    catalyst.openova.io/component: zone-bootstrap
   annotations:
     "helm.sh/hook": post-install,post-upgrade
     "helm.sh/hook-weight": "5"
@@ -204,7 +203,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-powerdns.labels" . | nindent 4 }}
-    catalyst.openova.io/component: zone-bootstrap
   annotations:
     "helm.sh/hook": post-install,post-upgrade
     "helm.sh/hook-weight": "5"
@@ -229,7 +227,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-powerdns.labels" . | nindent 4 }}
-    catalyst.openova.io/component: zone-bootstrap
   annotations:
     "helm.sh/hook": post-install,post-upgrade
     "helm.sh/hook-weight": "5"
@@ -260,7 +257,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-powerdns.labels" . | nindent 4 }}
-    catalyst.openova.io/component: zone-bootstrap
   annotations:
     "helm.sh/hook": post-install,post-upgrade
     "helm.sh/hook-weight": "5"
@@ -288,7 +284,6 @@ metadata:
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "bp-powerdns.labels" . | nindent 4 }}
-    catalyst.openova.io/component: zone-bootstrap
 spec:
   provider: openbao
   parameters:
