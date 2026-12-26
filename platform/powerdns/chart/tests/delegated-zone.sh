@@ -383,7 +383,9 @@ ck=ChallengeKeyOfTheStore0123456789abcdefghijklmnopqrstuvwxyzABCDE
 printf '%s' "$ck" > "$tmp/solver-key"
 spc='select(.kind == "SecretProviderClass" and .metadata.name == "powerdns-zone-transfer")'
 ces='select(.kind == "ExternalSecret" and .metadata.name == "acme-solver-key")'
-cpush='select(.kind == "PushSecret" and .metadata.name == "acme-solver-key-e1")'
+cpush='select(.kind == "PushSecret" and .metadata.name == "acme-solver-key-e2")'
+# The push of that value to the other regions, from the primary's own Secret.
+cpeers='select(.kind == "PushSecret" and .metadata.name == "acme-solver-key-e2-peers")'
 # The ordinary Job of a region of two or more: no hook, no deadline.
 peerjob='select(.kind == "Job" and (.metadata.name | test("^powerdns-zone-(writer|replica)-")))'
 peerenv() { yq "$peerjob | .spec.template.spec.containers[0].env[] | select(.name == \"$2\") | .value" "$1"; }
@@ -423,13 +425,13 @@ mounted() { # mounted <render> <D>: the ordinary Job reads the key as a mounted 
     || fail "$2: the SecretProviderClass does not read the store entry zone-transfer-key: $(yq "$spc | .spec.parameters.objects" "$1")"
   [ "$(peerenv "$1" CHALLENGE_KEY_NAME) $(peerenv "$1" CHALLENGE_KEY_FILE)" = "acme-challenge /var/run/secrets/zone-transfer/challenge" ] \
     || fail "$2: the challenge key's name and file are '$(peerenv "$1" CHALLENGE_KEY_NAME) $(peerenv "$1" CHALLENGE_KEY_FILE)'"
-  [ "$(yq "$spc | .spec.parameters.objects" "$1" | yq '.[1].objectName + " " + .[1].secretPath + " " + .[1].secretKey')" = "challenge mounted/data/powerdns/sa/powerdns-zone-bootstrap/acme-solver-key/e1 password" ] \
+  [ "$(yq "$spc | .spec.parameters.objects" "$1" | yq '.[1].objectName + " " + .[1].secretPath + " " + .[1].secretKey')" = "challenge mounted/data/powerdns/sa/powerdns-zone-bootstrap/acme-solver-key/e2 password" ] \
     || fail "$2: the SecretProviderClass does not read the store entry acme-solver-key: $(yq "$spc | .spec.parameters.objects" "$1")"
   # The issuer of a region that does not write the zone signs with the Secret
   # of the same name in the namespace cert-manager.
-  [ "$(yq "$ces | .spec.target.name + \" \" + .spec.data[0].remoteRef.key + \" \" + .spec.target.template.data.password + \" \" + .spec.target.template.metadata.annotations[\"reflector.v1.k8s.emberstack.com/reflection-auto-namespaces\"]" "$1")" = 'acme-solver-key openova/apps/powerdns/acme-solver-key/e1 {{ .password }} cert-manager' ] \
+  [ "$(yq "$ces | .spec.target.name + \" \" + .spec.data[0].remoteRef.key + \" \" + .spec.target.template.data.password + \" \" + .spec.target.template.metadata.annotations[\"reflector.v1.k8s.emberstack.com/reflection-auto-namespaces\"]" "$1")" = 'acme-solver-key openova/apps/powerdns/acme-solver-key/e2 {{ .password }} cert-manager' ] \
     || fail "$2: no ExternalSecret acme-solver-key whose Secret is copied into the namespace cert-manager: $(yq "$ces | .spec" "$1")"
-  grep -qF 'powerdns/sa/powerdns-zone-bootstrap/acme-solver-key/e1 ' "$1" || fail "$2: no birth Job writes the mounted copy of acme-solver-key"
+  grep -qF 'powerdns/sa/powerdns-zone-bootstrap/acme-solver-key/e2 0 0 epoch:' "$1" || fail "$2: no birth Job writes the mounted copy of acme-solver-key from the value of its own epoch"
   [ "$(yq "$peerjob" "$1" | grep -c sha256sum)" = 0 ] || fail "$2: the Job computes a key with sha256sum: $(yq "$peerjob" "$1" | grep sha256sum)"
 }
 api=http://powerdns:8081/api/v1/servers/localhost
@@ -464,8 +466,12 @@ has "PUT $api/tsigkeys/zone-transfer. {\"name\":\"zone-transfer\",\"algorithm\":
 has "POST $api/tsigkeys {\"name\":\"acme-challenge\",\"algorithm\":\"hmac-sha256\",\"key\":\"$ck\"}" D9
 has "PUT $api/tsigkeys/acme-challenge. {\"name\":\"acme-challenge\",\"algorithm\":\"hmac-sha256\",\"key\":\"$ck\"}" D9
 grep -q 'tsig_key_ids.*acme-challenge' "$tmp/calls" && fail "D9 the challenge key may transfer a zone: $(grep 'tsig_key_ids.*acme-challenge' "$tmp/calls")"
-[ "$(yq "$cpush | .spec.updatePolicy + \" \" + (.spec.secretStoreRefs | map(.name) | join(\",\"))" "$tmp/writer.yaml")" = "IfNotExists openbao,vault-b" ] \
-  || fail "D9 the primary does not write acme-solver-key once into its own store and region b's: $(yq "$cpush | .spec" "$tmp/writer.yaml")"
+[ "$(yq "$cpush | .spec.updatePolicy + \" \" + (.spec.secretStoreRefs | map(.name) | join(\",\"))" "$tmp/writer.yaml")" = "IfNotExists openbao" ] \
+  || fail "D9 the primary does not generate acme-solver-key once, into its own store alone: $(yq "$cpush | .spec" "$tmp/writer.yaml")"
+[ "$(yq "$cpeers | .spec.updatePolicy + \" \" + (.spec.secretStoreRefs | map(.name) | join(\",\")) + \" \" + .spec.selector.secret.name + \" \" + .spec.data[0].match.secretKey" "$tmp/writer.yaml")" = "Replace vault-b acme-solver-key password-e2" ] \
+  || fail "D9 the primary does not send its own acme-solver-key to region b's store: $(yq "$cpeers | .spec" "$tmp/writer.yaml")"
+[ "$(yq "$ces | .spec.target.template.data[\"password-e2\"]" "$tmp/writer.yaml")" = '{{ .password }}' ] \
+  || fail "D9 the Secret acme-solver-key does not hold the key that the push to region b reads"
 for z in t1.sov.test. sov.test.; do
   has "PUT $api/zones/$z {\"kind\":\"Master\",\"masters\":[],\"master_tsig_key_ids\":[\"zone-transfer.\"],\"soa_edit_api\":\"DEFAULT\",\"dnssec\":false}" "D9 $z"
   replicated "$z" "D9 $z"
@@ -477,7 +483,7 @@ pass "D9 two regions, the writer: the hook needs no transfer key; the ordinary J
 nokey "$tmp/secondary.yaml" D10
 mounted "$tmp/secondary.yaml" D10
 grep -qF 'zone-transfer-key/e1 64' "$tmp/secondary.yaml" && fail "D10 a secondary generates a zone-transfer-key of its own"
-[ -z "$(yq "$cpush | .metadata.name" "$tmp/secondary.yaml")" ] || fail "D10 a secondary generates an acme-solver-key of its own"
+[ -z "$(yq "$cpush | .metadata.name" "$tmp/secondary.yaml")$(yq "$cpeers | .metadata.name" "$tmp/secondary.yaml")" ] || fail "D10 a secondary generates an acme-solver-key of its own"
 run "$tmp/secondary.yaml" || fail "D10 the secondary's hook Job failed: $(tail -5 "$tmp/out")"
 grep -q -e /tsigkeys -e /zones "$tmp/calls" && fail "D10 the secondary's hook Job touches a key or a zone: $(cat "$tmp/calls")"
 [ "$(peerenv "$tmp/secondary.yaml" ZONE_ROLE) $(peerenv "$tmp/secondary.yaml" WRITER_ADDRESS)" = "secondary 192.0.2.21" ] \
