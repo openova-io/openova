@@ -1,0 +1,22 @@
+schema: openova.io/plan-wrong/v1
+id: CTL-264
+ticket_rev: 1
+base_commit: 13c37af4faa608fa252f20438cdd291363344dbd
+stage: precondition
+ref: C1
+command: |
+    grep -c -F '{fluxGitRepositoryGVK, gitRepoName},' core/controllers/organization/internal/controller/per_org_flux.go
+expected: |
+    1
+    The organization controller still deletes the GitRepository of an Organization: this ticket
+    removes that delete and turns stage flux to deny.
+actual: |
+    1 on base_commit, and 0 after SOV-265.
+    Found by reading the two tickets beside each other, not by a worker's run.
+    1. SOV-265 revision 3 removes this line: its law 5 and its acceptance A3 ask that
+       teardownPerOrgFlux deletes no Flux object. The precondition of this ticket then no longer holds.
+    2. SOV-265 turns stage flux to deny, so that part of this ticket has nothing left to do.
+    3. What is left is the write verbs on the Flux kinds in four role files, and a test that holds
+       them: organization-controller-clusterrole.yaml, application-controller-clusterrole.yaml,
+       org-services/provisioning.yaml and clusterrole-cutover-driver.yaml.
+reported_at: 2026-12-26T09:50:00Z
