@@ -48,6 +48,10 @@ axon:
   modelMap:
     sim-default: claude-sonnet-4-6
     sim-fast: claude-haiku-4-5-20251001
+    sim-opus: claude-opus-5-6
+    sim-fable: claude-fable-5-2
+    sim-sonnet: claude-sonnet-5-6
+    sim-haiku: claude-haiku-5-5
   # Resident memory of one child process in MiB: generating (spike AIP-020) and
   # warm (measured 191 to 198 with agent kit 0.3.220). The memory limit is
   # 512Mi + rssActiveMi x maxActive + rssWarmMi x warmMax, rounded up.

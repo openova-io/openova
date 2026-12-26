@@ -131,7 +131,7 @@ admin="$(yq "$c.ports[] | select(.name == \"admin\") | .containerPort" "$TMP/dep
 is "the admin port is 3001 and AXON_ADMIN_PORT says so" "$admin $(env AXON_ADMIN_PORT)" "3001 3001"
 is "liveness GET /healthz and readiness GET /health on the admin port" "$(yq "$c.livenessProbe.httpGet.path + \" \" + $c.livenessProbe.httpGet.port + \" \" + $c.readinessProbe.httpGet.path + \" \" + $c.readinessProbe.httpGet.port" "$TMP/dep.yaml")" "/healthz admin /health admin"
 is "no value reaches the Pod from a Secret" "$(yq "[$c.env[] | select(.valueFrom != null)] | length" "$TMP/dep.yaml") $(yq "$c.envFrom | length" "$TMP/dep.yaml")" "0 0"
-is "AXON_MODEL_MAP is axon.modelMap as JSON" "$(env AXON_MODEL_MAP)" '{"sim-default":"claude-sonnet-4-6","sim-fast":"claude-haiku-4-5-20251001"}'
+is "AXON_MODEL_MAP is axon.modelMap as JSON" "$(env AXON_MODEL_MAP)" '{"sim-default":"claude-sonnet-4-6","sim-fable":"claude-fable-5-2","sim-fast":"claude-haiku-4-5-20251001","sim-haiku":"claude-haiku-5-5","sim-opus":"claude-opus-5-6","sim-sonnet":"claude-sonnet-5-6"}'
 is "the pool and the cache at the defaults" "$(env AXON_CREDENTIAL_LOGINS) $(env AXON_POOL_STRATEGY) $(env AXON_POOL_CAP_FIVE_HOUR) $(env AXON_POOL_CAP_WEEK) $(env AXON_CACHE_TTL)" "e1 least-utilized 95 98 5m"
 is "no stand-in unless it is asked for" "$(env AXON_STAND_IN)" "false"
 is "the request bodies held at once fit the parent's 512Mi" "$(env AXON_MAX_BUFFER_MB)" "128"

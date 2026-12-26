@@ -110,6 +110,27 @@ aliases:
     upstreamModel: echo
     firstByteTimeoutSeconds: 10
     requestTimeoutSeconds: 30
+  # One model each by its name, for a caller that compares them (back end simulation only).
+  - name: opus
+    backend: simulation
+    upstreamModel: sim-opus
+    firstByteTimeoutSeconds: 600
+    requestTimeoutSeconds: 1800
+  - name: fable
+    backend: simulation
+    upstreamModel: sim-fable
+    firstByteTimeoutSeconds: 600
+    requestTimeoutSeconds: 1800
+  - name: sonnet
+    backend: simulation
+    upstreamModel: sim-sonnet
+    firstByteTimeoutSeconds: 600
+    requestTimeoutSeconds: 1800
+  - name: haiku
+    backend: simulation
+    upstreamModel: sim-haiku
+    firstByteTimeoutSeconds: 120
+    requestTimeoutSeconds: 600
 
 meter:
   # Meter pods, 1..5; each holds its own spool claim of spoolSize.

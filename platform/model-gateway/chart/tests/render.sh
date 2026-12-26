@@ -153,7 +153,7 @@ echo "[bp-model-gateway] R1: the kinds of each part and region"
 is "slot 81a renders the CRDs, the controller and the Namespace" "$(kinds "$TMP/ctl.yaml")" \
   "ClusterRole ClusterRole ClusterRoleBinding ClusterRoleBinding CustomResourceDefinition CustomResourceDefinition CustomResourceDefinition CustomResourceDefinition Deployment Namespace Role RoleBinding Service ServiceAccount "
 is "slot 81 in the primary region renders the gateway, the meter with its read of the Organization objects, and the stub" "$(kinds "$G")" \
-  "AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayParameters AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy CiliumNetworkPolicy CiliumNetworkPolicy CiliumNetworkPolicy ClusterRole ClusterRoleBinding Deployment Gateway Service Service Service Service ServiceAccount StatefulSet "
+  "AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayModel AgentgatewayParameters AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy AgentgatewayPolicy CiliumNetworkPolicy CiliumNetworkPolicy CiliumNetworkPolicy ClusterRole ClusterRoleBinding Deployment Gateway Service Service Service Service ServiceAccount StatefulSet "
 is "slot 81 in every other region renders the Service model-gateway alone" "$(yq -N '.kind + "/" + .metadata.name' "$TMP/sec.yaml" | grep -v -x null | tr '\n' ' ')" "Service/model-gateway "
 is "the default values render the part of slot 81a" "$(kinds "$TMP/default.yaml")" "$(kinds "$TMP/ctl.yaml")"
 exposed=0
@@ -512,9 +512,9 @@ is "both slots install this chart, into model-gateway" \
   "$chart_name model-gateway $chart_name model-gateway"
 is "slot 81a installs the controller part, slot 81 the gateway part" \
   "$(yq '.crdsAndController' "$TMP/v-controller.yaml") $(yq '.crdsAndController' "$V")" "true false"
-is "slot 81 carries the three aliases of the contract, the two task aliases of slot 42 and the one of slot 85, simulation and stub enabled, selfhosted disabled" \
+is "slot 81 carries the three aliases of the contract, the two task aliases of slot 42, the one of slot 85 and the four named models, simulation and stub enabled, selfhosted disabled" \
   "$(yq '[.aliases[].name] | join(",")' "$V") $(yq '.backends.simulation.enabled' "$V") $(yq '.backends.stub.enabled' "$V") $(yq '.backends.selfhosted.enabled' "$V")" \
-  "agent-default,agent-fast,conformance-echo,embed-default,rerank-default,transcribe-default true true false"
+  "agent-default,agent-fast,conformance-echo,embed-default,rerank-default,transcribe-default,opus,fable,sonnet,haiku true true false"
 is "the kit lists both slots" \
   "$(yq '.resources[]' "$KIT_DIR/kustomization.yaml" | grep -x -E '81a?-bp-model-gateway(-controller)?\.yaml' | LC_ALL=C sort | tr '\n' ' ' || true)" \
   "81-bp-model-gateway.yaml 81a-bp-model-gateway-controller.yaml "
@@ -593,7 +593,7 @@ fi
 T="$TMP/task-on.yaml"
 models() { doc "$1" AgentgatewayModel | yq -N '.metadata.name' | sort | tr '\n' ' '; }
 is "every task back end enabled: one model per alias" "$(models "$T")" \
-  "agent-default agent-fast conformance-echo embed-default rerank-default transcribe-default "
+  "agent-default agent-fast conformance-echo embed-default fable haiku opus rerank-default sonnet transcribe-default "
 custom_model() { doc "$T" AgentgatewayModel "$1" | yq '.spec.provider + " " + .spec.custom.providerOverride + " " + .spec.custom.backendRef.name + " " + (.spec.custom.backendRef.port | tostring) + " " + (.spec.custom.formats | length | tostring) + " " + .spec.custom.formats[0].type + " " + .spec.policies.finalTransformations[0].field + "=" + .spec.policies.finalTransformations[0].expression + " " + .spec.parentRefs[0].name + "/" + .spec.parentRefs[0].sectionName'; }
 is "embed-default: owned_by embedding, through meter-embedding, the one format Embeddings, renamed, on the listener llm" \
   "$(custom_model embed-default)" 'Custom embedding meter-embedding 8080 1 Embeddings model="granite-embedding-107m-multilingual" model-gateway/llm'
@@ -626,7 +626,7 @@ gw_timeouts() { doc "$1" AgentgatewayPolicy model-timeouts | yq '.spec.traffic.t
 is "the gateway's time-outs count the served task aliases" "$(gw_timeouts "$T")" "1800s 3600s"
 M="$TMP/task-mixed.yaml"
 is "embeddings on, transcription off: transcribe-default is skipped" "$(models "$M")" \
-  "agent-default agent-fast conformance-echo embed-default rerank-default "
+  "agent-default agent-fast conformance-echo embed-default fable haiku opus rerank-default sonnet "
 is "embeddings on, transcription off: no meter Service, deadline or BACKENDS entry of transcription" \
   "$(count "$M" Service) $(doc "$M" AgentgatewayPolicy backend-timeout-transcription | grep -c . || true) $(grep -c 'meter-transcription' "$M" || true)" \
   "$(( $(count "$G" Service) + 2 )) 0 0"
@@ -911,11 +911,12 @@ fi
 is "publish on, every other region: the Service model-gateway alone" \
   "$(render model-gateway -f "$TMP/v-secondary.yaml" --set publish.enabled=true | yq -N '.kind + "/" + .metadata.name' | grep -v -x null | tr '\n' ' ')" "Service/model-gateway "
 
-# The table of an alias's back end against the back ends upstream and simulation. agent-fast is
-# dropped so that only agent-default varies; a cell that is not decided is refused.
+# The table of an alias's back end against the back ends upstream and simulation. The other
+# aliases of simulation are dropped so that only agent-default varies; a cell that is not
+# decided is refused.
 cell() {
   local up=$1 sim=$2 backend=$3 f="$TMP/v-cell-$1-$2-$3.yaml" out
-  yq ".meter.image.digest = \"$NEWDIGEST\" | del(.aliases[1]) | .backends.simulation.enabled = $sim | .aliases[0].backend = \"$backend\"" "$V" > "$f"
+  yq ".meter.image.digest = \"$NEWDIGEST\" | .aliases |= map(select(.name == \"agent-default\" or .backend != \"simulation\")) | .backends.simulation.enabled = $sim | .aliases[0].backend = \"$backend\"" "$V" > "$f"
   if [ "$up" = on ]; then yq -i ".backends.upstream = {\"url\": \"https://$PARENT\", \"enabled\": true}" "$f"; fi
   if out="$(render model-gateway -f "$f" 2> "$TMP/cell.err")"; then
     echo "$out" | yq 'select(.kind == "AgentgatewayModel" and .metadata.name == "agent-default") | .spec.custom.providerOverride + " " + .spec.policies.finalTransformations[0].expression'

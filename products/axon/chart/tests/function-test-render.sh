@@ -26,7 +26,7 @@ python3 "$CHECK" --chart bp-axon --release axon < "$TMP/primary.yaml"
 render --show-only "$TEST" > "$TMP/test.yaml"
 pod() { yq "select(.kind == \"Pod\") | $1" "$TMP/test.yaml"; }
 [ "$(pod '.spec.containers[0].env[] | select(.name == "BASE_URL") | .value')" = "http://axon.axon.svc.cluster.local:3000/v1" ] || fail "the test does not ask Axon's Service"
-[ "$(pod '.spec.containers[0].env[] | select(.name == "MODELS") | .value')" = '["sim-default","sim-fast"]' ] || fail "the test does not ask for the models of axon.modelMap"
+[ "$(pod '.spec.containers[0].env[] | select(.name == "MODELS") | .value')" = '["sim-default","sim-fable","sim-fast","sim-haiku","sim-opus","sim-sonnet"]' ] || fail "the test does not ask for the models of axon.modelMap"
 [ "$(pod '.spec.containers[0].image')" = "$(yq '.image.repository + "@" + .image.digest' values.yaml)" ] || fail "the test does not run in Axon's own image"
 [ "$(pod '.metadata.labels["app.kubernetes.io/name"]')" = "axon-function-test" ] || fail "the Service or the policy of Axon would take the test Pod for its own"
 
