@@ -101,6 +101,12 @@
 #      never removes a proper copy, nor a zone while the writer does not
 #      answer for it, nor one of the writer region; and it never says of a
 #      zone that is no copy that it is held.
+#   D24 the keys, in both regions' Jobs against a name server that keeps its
+#      keys and refuses to overwrite one, as the real one does: a key that is
+#      absent is created, one that stands with the wanted secret is left
+#      alone, one with another secret or algorithm is replaced. Each time the
+#      Job ends, a pass that a later step fails writes no key again, and no
+#      line of the Job holds a secret.
 #
 # CI runs every chart/tests/*.sh as `bash <script> <chart dir>` under the yq of
 # the release (v4.44.3); only plain selections and index access are used.
@@ -200,6 +206,30 @@ case "$url" in
 esac
 echo "$method $url $data" >> "$FAKE_CALLS"
 [ -z "$out" ] || echo '{}' > "$out"
+# The keys, one file per key in $FAKE_KEYS with "<algorithm> <secret>". A key that
+# stands is not overwritten: the server inserts a row for a PUT as well, and its
+# database refuses the second row of one name and algorithm.
+case "$url" in
+  */tsigkeys*)
+    field() { printf '%s' "$data" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
+    name="${url##*/}"
+    [ "$method" != POST ] || name="$(field name)."
+    f="$FAKE_KEYS/$name"
+    case "$method" in
+      GET)
+        [ -f "$f" ] || { echo '{"error": "Not Found"}' > "$out"; printf 404; exit 0; }
+        read -r alg secret < "$f"
+        printf '{"algorithm": "%s", "id": "%s", "key": "%s", "name": "%s", "type": "TSIGKey"}' "$alg" "$name" "$secret" "${name%.}" > "$out"
+        printf 200 ;;
+      POST)
+        [ ! -f "$f" ] || { printf 409; exit 0; }
+        [ "${FAKE_CREATE:-201}" != 201 ] || echo "$(field algorithm) $(field key)" > "$f"
+        printf '%s' "${FAKE_CREATE:-201}" ;;
+      DELETE) [ -f "$f" ] || { printf 404; exit 0; }; rm "$f"; printf 204 ;;
+      *) printf 'Internal Server Error' > "$out"; printf 500 ;;
+    esac
+    exit 0 ;;
+esac
 case "$url" in
   *"&rrset_type=TXT")
     # A new zone whose transfer is only asked for has the serial 0: so it is for
@@ -392,9 +422,12 @@ answer() { printf '{"kind":"ConfigMap","metadata":{"managedFields":[{"fieldsV1":
 # find no registry, $ARRIVES looks no zone; $CREATE is the answer to a POST.
 # $ZONES_DIR, $PEER_DIR, $NOTRANSFER, $SILENT and $KIND are the fakes' FAKE_ZONES,
 # FAKE_PEER, FAKE_NOTRANSFER, FAKE_SILENT and FAKE_KIND; $WITHIN replaces the
-# seconds the zones may take.
+# seconds the zones may take. The name server starts without a key, or with
+# those of the last run ($KEEP_KEYS).
 peer() {
   local env
+  [ -n "${KEEP_KEYS:-}" ] || rm -rf "$tmp/keys"
+  mkdir -p "$tmp/keys"
   : > "$tmp/calls"; : > "$tmp/reads"
   yq "$peerjob | .spec.template.spec.containers[0].command[2]" "$1" | sed "s#/tmp/#$tmp/#g" > "$tmp/peer.sh"
   [ -s "$tmp/peer.sh" ] || fail "$1 has no Job powerdns-zone-writer or powerdns-zone-replica"
@@ -402,7 +435,7 @@ peer() {
   timeout "$2" env -i PATH="$tmp/bin:$PATH" FAKE_CALLS="$tmp/calls" FAKE_READS="$tmp/reads" FAKE_LATE="${LATE:-0}" FAKE_REGISTRY="$tmp/registry-answer" \
     FAKE_CREATE="${CREATE:-201}" FAKE_ARRIVES="${ARRIVES:-0}" FAKE_QUERY="$tmp/query" FAKE_REPLY="$tmp/reply" \
     FAKE_ZONES="${ZONES_DIR:-}" FAKE_SILENT="${SILENT:-}" FAKE_KIND="${KIND:-}" \
-    FAKE_PEER="${PEER_DIR:-}" FAKE_NOTRANSFER="${NOTRANSFER:-}" \
+    FAKE_PEER="${PEER_DIR:-}" FAKE_NOTRANSFER="${NOTRANSFER:-}" FAKE_KEYS="$tmp/keys" \
     "${env[@]}" ${WITHIN:+"ARRIVAL_SECONDS=$WITHIN"} TSIG_KEY_FILE="$tmp/tsig-key" CHALLENGE_KEY_FILE="$tmp/solver-key" POWERDNS_API=http://powerdns:8081 POWERDNS_API_KEY=k sh "$tmp/peer.sh" > "$tmp/out" 2>&1
 }
 nokey() { # nokey <render> <D>: the hook Job, which Helm waits for, needs no transfer key
@@ -460,9 +493,7 @@ lua='{"content":"A \"ifportup(443, {{'"'"'192.0.2.21'"'"'},{'"'"'192.0.2.22'"'"'
 has "PATCH $api/zones/t1.sov.test. {\"rrsets\":[{\"name\":\"t1.sov.test.\",\"type\":\"A\",\"changetype\":\"DELETE\"},{\"name\":\"*.t1.sov.test.\",\"type\":\"A\",\"changetype\":\"DELETE\"},{\"name\":\"t1.sov.test.\",\"type\":\"LUA\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[$lua]},{\"name\":\"*.t1.sov.test.\",\"type\":\"LUA\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[$lua]}]}" D9
 peer "$tmp/writer.yaml" 25 || fail "D9 the Job powerdns-zone-writer failed: $(tail -5 "$tmp/out")"
 has "POST $api/tsigkeys {\"name\":\"zone-transfer\",\"algorithm\":\"hmac-sha256\",\"key\":\"$tk\"}" D9
-has "PUT $api/tsigkeys/zone-transfer. {\"name\":\"zone-transfer\",\"algorithm\":\"hmac-sha256\",\"key\":\"$tk\"}" D9
 has "POST $api/tsigkeys {\"name\":\"acme-challenge\",\"algorithm\":\"hmac-sha256\",\"key\":\"$ck\"}" D9
-has "PUT $api/tsigkeys/acme-challenge. {\"name\":\"acme-challenge\",\"algorithm\":\"hmac-sha256\",\"key\":\"$ck\"}" D9
 grep -q 'tsig_key_ids.*acme-challenge' "$tmp/calls" && fail "D9 the challenge key may transfer a zone: $(grep 'tsig_key_ids.*acme-challenge' "$tmp/calls")"
 [ "$(yq "$cpush | .spec.updatePolicy + \" \" + (.spec.secretStoreRefs | map(.name) | join(\",\"))" "$tmp/writer.yaml")" = "IfNotExists openbao,vault-b" ] \
   || fail "D9 the primary does not write acme-solver-key once into its own store and region b's: $(yq "$cpush | .spec" "$tmp/writer.yaml")"
@@ -485,7 +516,7 @@ grep -q -e /tsigkeys -e /zones "$tmp/calls" && fail "D10 the secondary's hook Jo
 peer "$tmp/secondary.yaml" 25 || fail "D10 the Job powerdns-zone-replica failed: $(tail -5 "$tmp/out")"
 [ ! -s "$tmp/reads" ] || fail "D10 the Job reads the registry though the render knows the writer's address"
 has "POST $api/tsigkeys {\"name\":\"zone-transfer\",\"algorithm\":\"hmac-sha256\",\"key\":\"$tk\"}" D10
-has "PUT $api/tsigkeys/acme-challenge. {\"name\":\"acme-challenge\",\"algorithm\":\"hmac-sha256\",\"key\":\"$ck\"}" D10
+has "POST $api/tsigkeys {\"name\":\"acme-challenge\",\"algorithm\":\"hmac-sha256\",\"key\":\"$ck\"}" D10
 grep -q 'tsig_key_ids.*acme-challenge' "$tmp/calls" && fail "D10 the challenge key may transfer a zone: $(grep 'tsig_key_ids.*acme-challenge' "$tmp/calls")"
 grep -qF '"kind":"Native"' "$tmp/calls" && fail "D10 a secondary creates a zone of its own: $(grep -F '"kind":"Native"' "$tmp/calls")"
 grep -q -e PATCH -e LUA "$tmp/calls" && fail "D10 a secondary writes records: $(grep -e PATCH -e LUA "$tmp/calls")"
@@ -655,7 +686,7 @@ for z in t1.sov.test. sov.test.; do
 done
 [ "$(wc -l < "$tmp/reads") $(grep -c '^waiting: .*HTTP 404' "$tmp/out")" = "4 1" ] || fail "D18 reads and waiting lines: $(cat "$tmp/out")"
 rc=0; CREATE=500 peer "$tmp/lonely.yaml" 3 || rc=$?
-[ "$rc" = 124 ] && [ "$(sort -u "$tmp/calls" | wc -l)" = 1 ] && [ "$(wc -l < "$tmp/calls")" -gt 1 ] && ! grep -q 'Every zone is held' "$tmp/out" \
+[ "$rc" = 124 ] && [ "$(cut -d' ' -f1,2 "$tmp/calls" | sort -u | tr '\n' ' ')" = "GET $api/tsigkeys/zone-transfer. POST $api/tsigkeys " ] && [ "$(wc -l < "$tmp/calls")" -gt 2 ] && ! grep -q 'Every zone is held' "$tmp/out" \
   || fail "D18 a name server that refuses the key: exit $rc, $(cat "$tmp/calls" "$tmp/out")"
 answer "$tmp/noedge.json"
 rc=0; peer "$tmp/lonely.yaml" 3 || rc=$?
@@ -685,7 +716,7 @@ for r in first first-early; do
   has "PATCH $api/zones/t1.sov.test. {\"rrsets\":[{\"name\":\"ns1.t1.sov.test.\",\"type\":\"A\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[{\"content\":\"203.0.113.1\",\"disabled\":false}]},{\"name\":\"ns2.t1.sov.test.\",\"type\":\"A\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[{\"content\":\"203.0.113.2\",\"disabled\":false}]}]}" "D19 $r"
 done
 rc=0; CREATE=500 peer "$tmp/first.yaml" 3 || rc=$?
-[ "$rc" = 124 ] && [ "$(sort -u "$tmp/calls" | wc -l)" = 1 ] && [ "$(wc -l < "$tmp/calls")" -gt 1 ] \
+[ "$rc" = 124 ] && [ "$(cut -d' ' -f1,2 "$tmp/calls" | sort -u | tr '\n' ' ')" = "GET $api/tsigkeys/zone-transfer. POST $api/tsigkeys " ] && [ "$(wc -l < "$tmp/calls")" -gt 2 ] \
   || fail "D19 a name server that refuses the key: exit $rc, $(cat "$tmp/calls" "$tmp/out")"
 for r in secondary lonely one upgrade install; do
   d19names="$(yq "$peerjob | .metadata.name" "$tmp/$r.yaml")"
@@ -896,3 +927,33 @@ in_b peer "$tmp/secondary.yaml" 25 || fail "D23 the copy after crossed values: $
 [ "$(in_a state)" = "$(both "Master ofa clean open")" ] && [ "$(in_b state)" = "$(both "Slave ofa clean closed")" ] \
   || fail "D23 after the values agree: region a $(in_a state), region b $(in_b state)"
 pass "D23 crossed values: both regions take the other for the writer, neither removes a zone or stands without records, and the pair recovers"
+
+# D24: the keys. The secrets the store entries want, and what the server holds.
+unset ZONES_DIR PEER_DIR
+reply2
+wanted="hmac-sha256 $tk hmac-sha256 $ck "
+stored() { cat "$tmp/keys/zone-transfer." "$tmp/keys/acme-challenge." | tr '\n' ' '; }
+writes() { grep -v '^GET ' "$tmp/calls" | grep '/tsigkeys' | cut -d' ' -f1,2 | sed "s#$api/##" | tr '\n' ',' || true; }
+quiet() { ! grep -qF -e "$tk" -e "$ck" -e b2xkZXI= "$tmp/out" || fail "D24 $1: the Job prints a secret"; }
+new="POST tsigkeys,"
+for role in writer secondary; do
+  peer "$tmp/$role.yaml" 25 || fail "D24 $role, no key yet: the Job does not end: $(tail -3 "$tmp/out")"
+  [ "$(stored)" = "$wanted" ] && [ "$(writes)" = "$new$new" ] || fail "D24 $role, no key yet: $(writes)"
+  quiet "$role, no key yet"
+  # The same Job again: its keys stand.
+  KEEP_KEYS=1 peer "$tmp/$role.yaml" 25 || fail "D24 $role, the keys stand: the Job does not end: $(tail -3 "$tmp/out")"
+  [ "$(stored)" = "$wanted" ] && [ -z "$(writes)" ] || fail "D24 $role, the keys stand: $(writes)"
+  quiet "$role, the keys stand"
+  # Another secret, and the wanted secret under another algorithm.
+  echo "hmac-sha256 b2xkZXI=" > "$tmp/keys/zone-transfer."
+  echo "hmac-md5 $ck" > "$tmp/keys/acme-challenge."
+  KEEP_KEYS=1 peer "$tmp/$role.yaml" 25 || fail "D24 $role, other keys stand: the Job does not end: $(tail -3 "$tmp/out")"
+  [ "$(stored)" = "$wanted" ] && [ "$(writes)" = "DELETE tsigkeys/zone-transfer.,${new}DELETE tsigkeys/acme-challenge.,$new" ] \
+    || fail "D24 $role, other keys stand: $(writes)"
+  quiet "$role, other keys stand"
+done
+# A later step fails: the pass is done again and the keys are not written again.
+rc=0; KIND=Native peer "$tmp/secondary.yaml" 4 || rc=$?
+[ "$rc" = 124 ] && [ "$(grep -c "^GET $api/tsigkeys/zone-transfer" "$tmp/calls")" -gt 2 ] && [ "$(writes)" = "$new$new" ] \
+  || fail "D24 a pass that a later step fails: exit $rc, $(writes)"
+pass "D24 the keys: absent is created, the wanted one is left alone, another one is replaced; the Job ends in both regions, repeats no write and prints no secret"

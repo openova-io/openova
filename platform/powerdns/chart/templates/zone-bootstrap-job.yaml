@@ -1153,14 +1153,47 @@ fi
 {{- define "bp-powerdns.replicateShell" -}}
 # ─── Two or more regions: one writer, the others Slaves (NET-200)
 {{ include "bp-powerdns.callShell" . }}
+# key_call <method> <path> <body> <code>...: one API call about a key,
+# which passes with one of the codes, left in ${code}. The answer holds
+# the secret, so a failure says the code and never the answer.
+key_call() {
+  method="$1"; path="$2"; body="$3"; shift 3
+  code=$(curl --silent --show-error --output /tmp/key-resp --write-out '%{http_code}' --max-time 10 \
+    -X "${method}" -H "X-API-Key: ${key}" -H "Content-Type: application/json" --data "${body}" \
+    "${api}/api/v1/servers/localhost${path}")
+  for c in "$@"; do [ "${code}" != "$c" ] || return 0; done
+  echo "  [FAIL] ${method} ${path} HTTP ${code}"
+  return 1
+}
+# read_key <name>: ${held_key} is absent, wanted or other.
+read_key() {
+  key_call GET "/tsigkeys/$1." "" 200 404
+  held_key=absent
+  [ "${code}" != 404 ] || return 0
+  held_key=other
+  answer="$(tr -d '\\ \n\r' < /tmp/key-resp)"
+  rm -f /tmp/key-resp
+  case "${answer}" in *'"algorithm":"hmac-sha256"'*|*'"algorithm":"hmac-sha256."'*) ;; *) return 0 ;; esac
+  case "${answer}" in *"\"key\":\"${tsecret}\""*) held_key=wanted ;; esac
+}
 # install_key <name> <file>: a TSIG key, its own store entry, the
-# same in every region, mounted as a file.
+# same in every region, mounted as a file. The key is read first and
+# written only when it is not the wanted one. The name server cannot
+# overwrite a key: its PUT inserts a row, which the database refuses
+# (HTTP 500) while a key of that name and algorithm stands. So another
+# key is removed and created again in two calls; an update or transfer
+# refused between them is asked for again by its sender. What stands
+# at the end is read, so a second pod that wrote it first is no failure.
 install_key() {
   tsecret="$(cat "$2")"
   [ -n "${tsecret}" ] || { echo "  [FAIL] $2 is empty"; exit 1; }
-  tk="{\"name\":\"$1\",\"algorithm\":\"hmac-sha256\",\"key\":\"${tsecret}\"}"
-  call POST /tsigkeys "${tk}"
-  call PUT "/tsigkeys/$1." "${tk}"
+  read_key "$1"
+  [ "${held_key}" != wanted ] || return 0
+  [ "${held_key}" != other ] || key_call DELETE "/tsigkeys/$1." "" 204 404
+  key_call POST /tsigkeys "{\"name\":\"$1\",\"algorithm\":\"hmac-sha256\",\"key\":\"${tsecret}\"}" 201 409
+  read_key "$1"
+  [ "${held_key}" = wanted ] || { echo "  [FAIL] the key $1 is ${held_key} after it was written"; return 1; }
+  echo "  [OK]  the key $1 is installed"
 }
 # The key of transfers and updates, and the key of the certificate
 # challenges, which signs updates only.
@@ -1383,10 +1416,14 @@ template:
               echo "  [OK]  $1 is here, serial ${serial}"
             }
             {{- end }}
-            # One pass installs the key and does this region's part. A pass that
-            # fails (the name server is not up yet, a zone is not created yet)
-            # says why and is done again. It is no condition of a loop, because
-            # there the shell ignores set -e.
+            # One pass brings the keys and this region's part to the wanted state.
+            # A pass that fails (the name server is not up yet, a zone is not
+            # created yet) says why and is done again, after 5 s at first and at
+            # most 60 s. A step whose state already holds does not fail: a key is
+            # read before it is written, and the settings of a zone are replaced
+            # by themselves. It is no condition of a loop, because there the shell
+            # ignores set -e.
+            pause=5
             while :; do
               set +e
               (
@@ -1410,7 +1447,8 @@ template:
               fi
               {{- end }}
               echo "waiting: the step above failed, it is done again"
-              sleep 10
+              sleep "${pause}"
+              pause=$(( pause < 30 ? pause * 2 : 60 ))
             done
             echo "{{ ternary "Every zone is held." "Every zone is transferable and delegated." .secondary }}"
 {{- end }}
