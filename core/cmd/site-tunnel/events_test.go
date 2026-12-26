@@ -23,6 +23,18 @@ func startRun(t *testing.T, r *rig) (<-chan struct{}, context.CancelFunc, <-chan
 	return signals, cancel, done
 }
 
+// await takes the signal of one reconcile. Its limit is far below the shortest
+// capped wait for a retry (45 s), so a test whose retryFirst is an hour proves
+// that an event, not a retry, started the reconcile.
+func await(t *testing.T, signals <-chan struct{}, what string) {
+	t.Helper()
+	select {
+	case <-signals:
+	case <-time.After(10 * time.Second):
+		t.Fatalf("no reconcile within 10 s: %s", what)
+	}
+}
+
 func TestOwnsOnlyItsOwnObjects(t *testing.T) {
 	r := newRig(t)
 	r.reconcile()
@@ -159,7 +171,7 @@ func (r *rig) routeCount() int {
 // other link: the event about that address alone brings the routes back.
 func TestRunRestoresTheRoutesWhenTheNodeAddressReturns(t *testing.T) {
 	r := newRig(t)
-	r.agent.retryFirst = time.Hour // no retry takes part: the wait is about a minute
+	r.agent.retryFirst = time.Hour // cut to the longest wait, far beyond the limit in await
 	signals, cancel, done := startRun(t, r)
 	l, _, _ := r.host.Link(testLink)
 	want := r.routeCount()
@@ -169,7 +181,7 @@ func TestRunRestoresTheRoutesWhenTheNodeAddressReturns(t *testing.T) {
 
 	r.host.mutate(loseNodeAddress)
 	r.host.events <- Event{Kind: EventRoute, LinkIndex: l.Index}
-	<-signals
+	await(t, signals, "after the routes went away")
 	if n := r.routeCount(); n != 0 {
 		t.Fatalf("%d routes without the node address, want 0", n)
 	}
@@ -179,7 +191,7 @@ func TestRunRestoresTheRoutesWhenTheNodeAddressReturns(t *testing.T) {
 
 	r.host.mutate(func(h *fakeHost) { h.sourceGone = false })
 	r.host.events <- Event{Kind: EventAddress, LinkIndex: 2, Addr: testGateway}
-	<-signals
+	await(t, signals, "after the node address returned")
 	if n := r.routeCount(); n != want {
 		t.Errorf("%d routes after the node address returned, want %d", n, want)
 	}
@@ -201,7 +213,7 @@ func TestRunRetriesAFailedReconcile(t *testing.T) {
 	r.host.mutate(loseNodeAddress)
 	r.host.events <- Event{Kind: EventRoute, LinkIndex: l.Index}
 	for range 3 { // the event's reconcile and two retries, all refused
-		<-signals
+		await(t, signals, "after a refused route")
 	}
 	r.host.mutate(func(h *fakeHost) { h.sourceGone = false })
 	for deadline := time.After(10 * time.Second); r.routeCount() != want; {
@@ -211,16 +223,22 @@ func TestRunRetriesAFailedReconcile(t *testing.T) {
 			t.Fatalf("%d routes and no retry that restores them, want %d", r.routeCount(), want)
 		}
 	}
-	// The reconcile that set the last route may still be on its way out.
-	select {
-	case <-signals:
-	case <-time.After(100 * time.Millisecond):
+	// Signals of earlier reconciles may still wait here, and the one that set
+	// the last route may still be on its way out: take them until it is quiet.
+	for quiet := false; !quiet; {
+		select {
+		case <-signals:
+		case <-time.After(100 * time.Millisecond):
+			quiet = true
+		}
 	}
 	r.reset()
+	// Retries that went on would double their wait from 1 ms: the first wait
+	// longer than the quiet time above is at most 256 ms, so one falls in here.
 	select {
 	case <-signals:
 		t.Error("a reconcile after the success, with no event")
-	case <-time.After(100 * time.Millisecond):
+	case <-time.After(300 * time.Millisecond):
 	}
 	wantCalls(t, r.host.takeCalls(), nil)
 	cancel()
