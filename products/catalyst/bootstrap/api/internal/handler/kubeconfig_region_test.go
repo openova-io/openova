@@ -246,6 +246,7 @@ func TestPostBackBearerEndsWithTheHandover(t *testing.T) {
 	}
 	before := tree(t, dir)
 
+	locked(dep, func() { dep.Status = "ready" })
 	h.fireHandover(dep)
 
 	dep.mu.Lock()

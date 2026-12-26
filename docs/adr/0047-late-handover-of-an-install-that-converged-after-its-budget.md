@@ -15,13 +15,15 @@ Date: 2026-12-26
 2. **Converged means whole.** All of these hold:
    - at least 45 releases are listed and every release that is not suspended is Ready. A suspended release counts nowhere;
    - every component recorded as failed is Ready now;
-   - with several regions, each one reports its cluster and the link between them stands, because the hand-over ends the loop that builds the link;
+   - with several regions, each region of the request has handed in its access and reports its cluster, and the link between them stands, because the hand-over ends the loop that builds the link;
    - the storage gate that the watch itself asks finds nothing against it.
 3. **Two looks in a row.** The hand-over follows only when two looks, five minutes apart, both find the cluster whole. One look that does not starts the count again.
-4. **A wipe that was asked for stays asked for.** The record keeps the time of the request, written before anything is destroyed and never cleared. A record with that mark is not handed over, also when the wipe did not finish and also after a restart of the parent.
-5. **The record is read again under its lock** where it becomes `ready` and again after the wait for the certificate: still held by the parent, no wipe asked, not handed over. A record that was deleted ends its loop.
+4. **A wipe that was asked for stays asked for.** The record keeps the time of the request, written before anything is destroyed and never cleared. If it cannot be written, nothing is destroyed. The cleaning job that destroys the cloud of an old failed record sets the same mark, and only while the record is still failed. A record with that mark is not handed over, also when the wipe did not finish and also after a restart of the parent, and a retry of it is refused: the wipe is run again to its end.
+5. **The record is read again under its lock** where it becomes `ready` and again after the wait for the certificate: still `ready`, still held by the parent, no wipe asked, not handed over. A record that was deleted ends its loop. A retry that builds the cluster again clears the outcome of the old watch, so that outcome cannot make the record a candidate.
 6. **The log speaks on a change.** The loop writes the reason it waits, with the counts, when the reason changes and not on every look.
-7. **A release candidate carries its hand-over switch off.** The Sovereign of a release candidate is created with `HANDOVER_AUTO=false`, so the event of the hand-over does not start the sovereignty cutover there. The switch is off before a parent with this loop looks at that Sovereign, because the loop needs no request by a person.
+7. **Whether the cutover follows the hand-over is a setting of each request.** The field `fireCutoverOnHandover` of the request decides it (absent means yes), and this loop does not change it. A release flight creates its candidate with the cutover firing on purpose, because the flight proves the cutover too. Who wants an installation to stay before its cutover says so in the request.
+8. **A hand-over that fails is tried less and less often.** The pause doubles with each failure up to six hours, with a random part, so that a lasting fault does not mint a new sign-in every five minutes.
+9. **One switch for the whole loop.** `CATALYST_LATE_HANDOVER_ENABLED=false` in the environment of the parent's API stops it for every record. It is on when the variable is absent.
 
 **Why every release and not nine in ten:** the test of one look accepted 90 percent, which let one release through that did nothing on one cloud. A loop that asks every five minutes would reach that share at the first moment it is true, while the last releases still install. The cost is that one release that never becomes Ready holds the hand-over; the log names the counts, and the answer is to repair that release or to suspend it on purpose.
 
@@ -29,9 +31,9 @@ Date: 2026-12-26
 
 ## Consequences
 
-- An install that becomes whole after its time reaches its owner within about ten minutes, with no restart and no person.
-- A Sovereign that is repaired by hand after a failed install is handed over as soon as it is whole. There is no switch that holds a single record; the switch of decision 7 only keeps the cutover from starting.
+- An install that becomes whole after its time reaches its owner after two looks, about ten minutes, plus the wait for the certificate, with no restart and no person.
+- A Sovereign that is repaired by hand after a failed install is handed over as soon as it is whole. No switch holds a single record: decision 7 only keeps the cutover from starting, decision 9 stops the loop for all records.
 - When the link between the regions was not reached within the time of its own loop, this loop waits and does not start the link loop again. A restart of the parent's API does.
-- A record whose wipe stopped halfway before this change has no mark. Such a record is wiped to the end or deleted.
+- A record whose wipe stopped halfway before this change is known by its error text and counts as marked. Where a later failure has replaced that text there is no mark: such a record is wiped to the end or deleted.
 - A probe of the storage that gives an error does not hold the hand-over. Only a finding does, as in the watch.
 - The hand-over of an earlier `ready` record that was never handed over now follows by itself when its cluster meets the same test.

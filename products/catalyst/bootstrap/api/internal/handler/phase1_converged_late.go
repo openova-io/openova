@@ -32,7 +32,7 @@ func convergedLateLoop(h *Handler, dep *Deployment) latehandover.Loop {
 			}
 			return convergedLateShort(h, dep)
 		},
-		HandOver: func() { convergedLateHandOver(h, dep) },
+		HandOver: func() bool { return convergedLateHandOver(h, dep) },
 	}
 }
 
@@ -105,6 +105,9 @@ func convergedLateShort(h *Handler, dep *Deployment) string {
 	recorded := maps.Clone(dep.secondaryKubeconfigPaths)
 	dep.mu.Unlock()
 	followers := crossregion.FollowerKubeconfigs(h.kubeconfigsDir, dep.ID, recorded)
+	if want := len(dep.Request.Regions) - 1; len(followers) < want {
+		return fmt.Sprintf("only %d of %d other regions have handed in their kubeconfig", len(followers), want)
+	}
 	if short := crossregion.Shortfall(context.Background(), followers, h.clusterMeshDynamicClient, clusterMeshCallTimeout); len(short) > 0 {
 		return fmt.Sprintf("another region has not converged: %v", short)
 	}
@@ -113,8 +116,8 @@ func convergedLateShort(h *Handler, dep *Deployment) string {
 }
 
 // convergedLateHandOver flips a failed record to ready and runs the hand-over
-// chain, each step idempotent and self-guarding.
-func convergedLateHandOver(h *Handler, dep *Deployment) {
+// chain, each step idempotent and self-guarding. False = not handed over.
+func convergedLateHandOver(h *Handler, dep *Deployment) bool {
 	// Probe the front door BEFORE the flip and outside the lock, as
 	// markPhase1Done does: the census says nothing about it (UAT row 241).
 	probed := h.consoleProbe != nil
@@ -123,12 +126,18 @@ func convergedLateHandOver(h *Handler, dep *Deployment) {
 		consoleErr = h.consoleProbe(dep.Request.SovereignFQDN)
 	}
 	if !convergedLateFlip(h, dep, probed, consoleErr) {
-		return
+		return false
 	}
 	h.persistDeployment(dep)
 	h.log.Info("converged-late: the cluster has converged; the hand-over chain starts", "id", dep.ID)
 
-	h.fireHandover(dep)
+	fireHandoverOf(h, dep, true)
+	dep.mu.Lock()
+	fired := dep.Result != nil && dep.Result.HandoverFiredAt != nil
+	dep.mu.Unlock()
+	if !fired {
+		return false // refused or failed; what follows is for a handed-over record
+	}
 	h.runHandoverJobSweep(dep)
 	// Deliver the network registry and the infrastructure facts on this path
 	// too. The failed verdict put the clusters into quarantine (#5285): lift it
@@ -142,6 +151,7 @@ func convergedLateHandOver(h *Handler, dep *Deployment) {
 	}()
 	// #4212 — enroll the DR-capable spine into the object model on this path too.
 	go h.runPostHandoverSpineApplications(dep)
+	return true
 }
 
 // convergedLateFlip makes the record say ready. It reads the state again under
@@ -160,8 +170,8 @@ func convergedLateFlip(h *Handler, dep *Deployment, probed bool, consoleErr erro
 		}
 		// A ready record must not carry an Error (/deployments/{id} renders it
 		// as a hard failure). The console text of a pre-#5253 record moves to
-		// the non-fatal surface; the text of a failed component is obsolete,
-		// the census just saw it Ready (#6082).
+		// the non-fatal surface; the text of a failed component or a spent
+		// budget is obsolete, the census just saw all Ready (#6082).
 		switch dep.Result.Phase1Outcome {
 		case helmwatch.OutcomeReady:
 			if dep.Error != "" {
@@ -169,7 +179,7 @@ func convergedLateFlip(h *Handler, dep *Deployment, probed bool, consoleErr erro
 				dep.Result.ConsoleDegradedDetail = dep.Error
 				dep.Error = ""
 			}
-		case helmwatch.OutcomeFailed:
+		case helmwatch.OutcomeFailed, helmwatch.OutcomeTimeout:
 			dep.Error = ""
 		}
 	}

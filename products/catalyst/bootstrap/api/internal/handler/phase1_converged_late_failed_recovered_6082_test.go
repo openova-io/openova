@@ -83,7 +83,7 @@ func TestRunConvergedLateRescue_FailedComponentRecovered_6082(t *testing.T) {
 		Status: "failed",
 		Error:  "Phase 1 finished with 1 failed component(s); see ComponentStates for the per-component breakdown",
 		Request: provisioner.Request{
-			Regions: []provisioner.RegionSpec{{Provider: "huawei"}, {Provider: "huawei"}},
+			Regions: []provisioner.RegionSpec{{Provider: "huawei"}},
 		},
 		Result: &provisioner.Result{
 			Phase1Outcome: helmwatch.OutcomeFailed,

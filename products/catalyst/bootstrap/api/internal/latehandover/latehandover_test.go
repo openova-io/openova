@@ -34,7 +34,7 @@ func script(t *testing.T, stopAtHandover bool, looks ...string) (handovers []int
 			return lifecycle.PassRun
 		},
 		Short:    func() string { at++; return looks[at-1] },
-		HandOver: func() { handovers = append(handovers, at); done = stopAtHandover },
+		HandOver: func() bool { handovers = append(handovers, at); done = stopAtHandover; return done },
 	}.Run()
 	return handovers, out.String()
 }
@@ -67,6 +67,57 @@ func TestRun_TriesAgainWhenTheHandoverDidNotComplete(t *testing.T) {
 	}
 }
 
+// The pause grows with every failure, stays under the cap, and is not the same
+// for every record.
+func TestPauseAfter_DoublesUpToTheCap(t *testing.T) {
+	for failures, base := range map[int]time.Duration{1: 10 * time.Minute, 2: 20 * time.Minute, 3: 40 * time.Minute, 9: maxPause, 5000: maxPause} {
+		seen := map[time.Duration]bool{}
+		for range 50 {
+			got := pauseAfter(DefaultInterval, failures)
+			if got < base || got > base+base/5 {
+				t.Fatalf("after %d failures: %s, want %s and up to a fifth more", failures, got, base)
+			}
+			seen[got] = true
+		}
+		if len(seen) < 2 {
+			t.Errorf("after %d failures: always the same pause", failures)
+		}
+	}
+}
+
+func TestRun_WaitsLongerAfterEveryFailure(t *testing.T) {
+	_, log := script(t, false, "", "", "", "", "", "")
+	for _, want := range []string{"failures=1", "failures=2", "failures=3"} {
+		if !strings.Contains(log, want) {
+			t.Errorf("no %s in:\n%s", want, log)
+		}
+	}
+	began := time.Now()
+	at := 0
+	Loop{
+		Loops: &lifecycle.Loops{}, Log: slog.New(slog.DiscardHandler), ID: "d1", Interval: 20 * time.Millisecond,
+		Candidate: func() bool { return at < 5 },
+		Pass:      func(string) lifecycle.Pass { return lifecycle.PassRun },
+		Short:     func() string { at++; return "" },
+		HandOver:  func() bool { return false },
+	}.Run()
+	// Pauses of 20, 40, 20 and 80 ms; without the back-off 80 ms in all.
+	if took := time.Since(began); took < 160*time.Millisecond {
+		t.Errorf("five looks with two failures took %s, want at least 160ms", took)
+	}
+}
+
+func TestRun_SwitchedOffLooksAtNothing(t *testing.T) {
+	t.Setenv(EnabledEnv, "false")
+	if got, log := script(t, true, "", ""); len(got) != 0 || !strings.Contains(log, EnabledEnv) {
+		t.Errorf("handed over after looks %v; log:\n%s", got, log)
+	}
+	t.Setenv(EnabledEnv, "")
+	if got, _ := script(t, true, "", ""); len(got) != 1 {
+		t.Error("an empty switch turned the loop off")
+	}
+}
+
 func TestRun_LogsOnChangeOnly(t *testing.T) {
 	_, log := script(t, true, "a", "a", "a", "b", "b", "", "")
 	if n := strings.Count(log, "looked at the cluster"); n != 3 {
@@ -81,7 +132,7 @@ func TestRun_EndsWithTheHandoverState(t *testing.T) {
 		Candidate: func() bool { return true },
 		Pass:      func(string) lifecycle.Pass { return lifecycle.PassEnd },
 		Short:     func() string { asked = true; return "" },
-		HandOver:  func() { t.Error("handed over") },
+		HandOver:  func() bool { t.Error("handed over"); return true },
 	}.Run()
 	if asked {
 		t.Error("the cluster was asked after the parent's loops had ended")

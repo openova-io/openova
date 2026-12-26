@@ -182,7 +182,7 @@ func TestFireHandover_IdempotentOnDoubleFire(t *testing.T) {
 
 	dep := &Deployment{
 		ID:        "phase1-handover-double",
-		Status:    "phase1-watching",
+		Status:    "ready",
 		StartedAt: time.Now(),
 		eventsCh:  make(chan provisioner.Event, 256),
 		done:      make(chan struct{}),
@@ -249,7 +249,7 @@ func TestFireHandover_NoSignerIsNoOp(t *testing.T) {
 
 	dep := &Deployment{
 		ID:        "phase1-handover-no-signer",
-		Status:    "phase1-watching",
+		Status:    "ready",
 		StartedAt: time.Now(),
 		eventsCh:  make(chan provisioner.Event, 256),
 		done:      make(chan struct{}),

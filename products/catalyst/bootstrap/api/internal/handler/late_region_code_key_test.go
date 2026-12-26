@@ -28,6 +28,7 @@ func TestLateRegionNamedByItsCodeReachesTheSovereign(t *testing.T) {
 	dep.OwnerEmail = "owner@example.com"
 	dep.Request.Regions[1].Code = "hel1-b"
 
+	locked(dep, func() { dep.Status = "ready" })
 	h.fireHandover(dep)
 	// The export lists the directory at its start; the region comes after that.
 	time.Sleep(1500 * time.Millisecond)
