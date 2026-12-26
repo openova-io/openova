@@ -66,7 +66,7 @@ locks:
   - products/chargeback/internal/**
   - products/chargeback/docrender/**
 bootstrap: [FND-021, FND-022]
-adr_next: 47
+adr_next: 48
 record_files:
 - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
 - scripts/secret-guard-baselines/check-no-derived-credentials.txt
@@ -58992,20 +58992,31 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: CONTROL
   depends_on: []
   after: []
   touches:
+  - docs/adr/0047-late-handover-of-an-install-that-converged-after-its-budget.md
+  - docs/adr/README.md
   - products/catalyst/bootstrap/api/internal/handler/deployments.go
+  - products/catalyst/bootstrap/api/internal/handler/deployments_delete.go
   - products/catalyst/bootstrap/api/internal/handler/handler.go
+  - products/catalyst/bootstrap/api/internal/handler/janitor.go
   - products/catalyst/bootstrap/api/internal/handler/phase1_converged_late.go
   - products/catalyst/bootstrap/api/internal/handler/phase1_converged_late_census_scope_6091_test.go
+  - products/catalyst/bootstrap/api/internal/handler/phase1_converged_late_failed_recovered_6082_test.go
+  - products/catalyst/bootstrap/api/internal/handler/phase1_converged_late_helpers_test.go
   - products/catalyst/bootstrap/api/internal/handler/phase1_converged_late_loop_test.go
   - products/catalyst/bootstrap/api/internal/handler/phase1_watch.go
+  - products/catalyst/bootstrap/api/internal/handler/post_handover_spine_apps.go
+  - products/catalyst/bootstrap/api/internal/handler/wipe.go
   - products/catalyst/bootstrap/api/internal/latehandover/census.go
+  - products/catalyst/bootstrap/api/internal/latehandover/latehandover_test.go
   - products/catalyst/bootstrap/api/internal/latehandover/loop.go
+  - products/catalyst/bootstrap/api/internal/store/store.go
   - scripts/baselines/api-structure.json
+  - tools/guards/cmd/installation-literals/baseline.yaml
   resources: []
   flips: []
   implements: []
@@ -59015,19 +59026,21 @@ packages:
     expect: "0"
   acceptance:
   - id: A1
-    run: "d=\"$(mktemp -d)\" && cd products/catalyst/bootstrap/api && go test -count=1 -v -run 'ConvergedLate' ./internal/handler/ > \"$d/out\" 2>&1 && for t in TestConvergedLate_HandsOverWithoutARestart TestConvergedLate_WaitsForTheLinkBetweenTheRegions; do grep -q -E \"^--- PASS: $t \" \"$d/out\" || { echo \"not passed: $t\"; exit 1; }; done"
+    run: "d=\"$(mktemp -d)\" && cd products/catalyst/bootstrap/api && go test -count=1 -v -run 'ConvergedLate|FireHandover' ./internal/handler/ > \"$d/out\" 2>&1 && for t in TestConvergedLate_HandsOverWithoutARestart TestConvergedLate_WaitsForTheLinkBetweenTheRegions TestConvergedLate_HoldsWhileTheClusterIsNotWhole TestConvergedLate_HoldsOnEphemeralStorage TestConvergedLate_AfterAnUnfinishedWipe TestConvergedLate_EndsWithTheDeletedRecord TestConvergedLate_TakesUpAReadyRecordNeverHandedOver TestConvergedLateFlip_ReadsTheRecordAgain TestFireHandover_WipeAskedDuringTheCertificateWait TestFireHandover_RecordDeletedDuringTheCertificateWait; do grep -q -E \"^--- PASS: $t \" \"$d/out\" || { echo \"not passed: $t\"; exit 1; }; done"
   - id: A2
-    run: "python3 scripts/check-api-structure.py"
+    run: "cd products/catalyst/bootstrap/api && go test -count=1 ./internal/latehandover/"
+  - id: A3
+    run: "python3 scripts/check-api-structure.py && python3 scripts/check-no-new-polling.py"
   rollback: revert
-  adr: null
+  adr: 47
   due: null
   budget:
-    files: 9
-    lines: 460
+    files: 20
+    lines: 1240
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "An install that times out and converges later is marked ready and handed over by the parent itself, with no restart and no hand."
+  delivers: "An install that times out and becomes whole later is marked ready and handed over by the parent itself, with no restart and no hand, and never after a wipe was asked for."
 - id: AIP-613
   title: "The model gateway answers for four more model names"
   area: AIP
@@ -59434,3 +59447,67 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "Every other gate of the platform that uses the same proxy as the agent workspace shows a page that says what happened and offers the way on, instead of the proxy's bare page 403 Forbidden after a slow sign-in or a kept link. The sign-in page names the application the person goes on to, by the name of its registered sign-in client, and names nothing when the client is unknown."
+- id: SOV-616
+  title: "The seed-repo commit has a fixed summary for any number and length of region names"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After hand-over the Job seed-repo writes the root folder of every region whatever the regions are called: the first line of its commit is a constant, and the folders written stand in the commit's trailer Seeded-Roots. Before, the line held the names of all regions and the commit library refused it above 72 characters, so on a live cluster pair no root was written. A test with a Sovereign name of 60 characters and three regions holds it."
+- id: CTL-823
+  title: "After the hand-over the Sovereign's own API takes up the link between its regions at once, not at its next restart"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after:
+  - CTL-822
+  touches:
+  - products/catalyst/bootstrap/api/internal/handler/deployment_handover_import.go
+  - products/catalyst/bootstrap/api/internal/handler/deployment_handover_import_loops_test.go
+  - products/catalyst/bootstrap/api/internal/handler/deployments.go
+  - products/catalyst/bootstrap/api/internal/handler/clustermesh.go
+  - scripts/baselines/api-structure.json
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition:
+    run: "grep -c -E 'runAutoEstablishClusterMesh|retryStartupClusterMeshReconcile' products/catalyst/bootstrap/api/internal/handler/deployment_handover_import.go"
+    expect: "0"
+  acceptance:
+  - id: A1
+    run: "d=\"$(mktemp -d)\" && cd products/catalyst/bootstrap/api && go test -count=1 -v -run 'DeploymentImport' ./internal/handler/ > \"$d/out\" 2>&1 && for t in TestDeploymentImport_StartsTheLinkLoop TestDeploymentImport_WaitsForTheSecondRegionsLogin TestDeploymentImport_TwiceStartsOneLoop; do grep -q -E \"^--- PASS: $t \" \"$d/out\" || { echo \"not passed: $t\"; exit 1; }; done"
+  - id: A2
+    run: "python3 scripts/check-api-structure.py && python3 scripts/check-no-new-polling.py"
+  rollback: revert
+  adr: null
+  due: null
+  budget:
+    files: 5
+    lines: 260
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After a hand-over the Sovereign itself keeps the mesh Secrets, the replication and input Secrets of the second region and the network registry up to date from the first minute, with no restart of its API."
