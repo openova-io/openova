@@ -2669,7 +2669,7 @@ intentLock:
     applications: audit
     organizations: audit
     access: audit
-    environments: audit
+    environments: deny
     policy: deny
     blueprints: deny
     topology: audit
