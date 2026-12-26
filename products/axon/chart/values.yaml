@@ -31,6 +31,11 @@ axon:
     strategy: least-utilized
     capFiveHour: 95
     capWeek: 98
+  # true: while no login is stored, a stand-in answers every request in the form
+  # that was asked for, marked with the header x-openova-emulated: model, so that
+  # an application can be proven before there is a model. false: 503 until then.
+  # For an environment without users only; with a login it does nothing.
+  standIn: false
   # Answers generated at once, and children started ahead of the next request
   # (0: none, and every request waits for a child to start); an unused child
   # ends after warmIdleMs.

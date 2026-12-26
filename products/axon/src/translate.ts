@@ -32,7 +32,11 @@ export const MAX_PROVIDER_STOPS = 4;
 export const MAX_N = 8;
 const MAX_AFFINITY = 32;
 
-const JSON_INSTRUCTION = "You must respond with valid JSON only: one JSON object, no Markdown, no explanation.";
+export const JSON_INSTRUCTION = "You must respond with valid JSON only: one JSON object, no Markdown, no explanation.";
+/** After the instruction, before the schema in one line. */
+export const SCHEMA_FOLLOWS = " It must match this JSON Schema:\n";
+export const CALL_ONE = "You must call one of the tools now.";
+export const callThis = (name: string) => `You must call the tool ${name} now.`;
 const CONTINUE = "Continue your last message.";
 const CONTINUE_EXACTLY =
   "Continue your last message exactly where its text stopped. Do not repeat any of it, and add no introduction or comment.";
@@ -681,7 +685,7 @@ function formatOf(body: Json, traits: Traits): Format {
     // a grammar would have the model answer before it has searched
     if (!n.open && fits(traits, size) && absent(body.web_search_options)) return void formats.push({ schema: n.schema, size });
     // the provider has no grammar for it: ask in words
-    const instruction = `${JSON_INSTRUCTION} It must match this JSON Schema:\n${JSON.stringify(schema)}`;
+    const instruction = `${JSON_INSTRUCTION}${SCHEMA_FOLLOWS}${JSON.stringify(schema)}`;
     formats.push({ instruction, unwrap: "fences", emulated: param.split(".")[0] });
   };
   const object = (param: string) => formats.push({ instruction: JSON_INSTRUCTION, unwrap: "fences", emulated: param });
@@ -691,7 +695,7 @@ function formatOf(body: Json, traits: Traits): Format {
     }
     const schema = { type: "object", properties: { choice: { type: "string", enum: [...new Set(list)] } }, required: ["choice"], additionalProperties: false };
     if (absent(body.web_search_options)) formats.push({ schema, unwrap: "choice" });
-    else formats.push({ instruction: `${JSON_INSTRUCTION} It must match this JSON Schema:\n${JSON.stringify(schema)}`, unwrap: "choice", emulated: param.split(".")[0] });
+    else formats.push({ instruction: `${JSON_INSTRUCTION}${SCHEMA_FOLLOWS}${JSON.stringify(schema)}`, unwrap: "choice", emulated: param.split(".")[0] });
   };
 
   const f = objectOf(body, "response_format");
@@ -923,7 +927,7 @@ function generationOf(req: Json, ctx: TranslateContext): Generation {
   let order: string | undefined;
   let providerChoice: Json = { ...choice };
   if (forced && !traits.forced) {
-    order = choice.type === "tool" ? `You must call the tool ${choice.name} now.` : "You must call one of the tools now.";
+    order = choice.type === "tool" ? callThis(String(choice.name)) : CALL_ONE;
     providerChoice = { type: "auto" };
     emulated.add("tool_choice");
     forced = false;

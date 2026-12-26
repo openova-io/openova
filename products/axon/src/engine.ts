@@ -384,6 +384,14 @@ function parses(json: string): boolean {
   }
 }
 
+/** An estimate of what a prompt counts. */
+export function promptTokens({ system, body: { messages, tools } }: RunSpec): number {
+  let images = 0;
+  // the data of an image or a document is no text: a flat amount each
+  const asked = JSON.stringify([system, messages, tools], (key, v) => (key === "source" && v && typeof v === "object" && ("data" in v || "url" in v) ? (images++, undefined) : v));
+  return Math.ceil(asked.length / 4) + images * 1500;
+}
+
 /** Builds one answer from the events of its run and passes the deltas on. */
 class Assembler {
   /** Something reached the sink: the run can no longer be replaced. */
@@ -505,11 +513,7 @@ class Assembler {
     const made = this.text.length + this.reasoning.length + this.calls.reduce((n, c) => n + c.name.length + c.arguments.length, 0);
     const answer = { output: Math.max(1, Math.ceil(made / 4)), reasoning: Math.ceil(this.reasoning.length / 4) };
     if (this.begun) return { ...this.begun, ...answer };
-    const { messages, tools } = this.spec.body;
-    let images = 0;
-    // the data of an image or a document is no text: a flat amount each
-    const asked = JSON.stringify([this.spec.system, messages, tools], (key, v) => (key === "source" && v && typeof v === "object" && ("data" in v || "url" in v) ? (images++, undefined) : v));
-    return { input: Math.ceil(asked.length / 4) + images * 1500, cacheRead: 0, cacheWrite: 0, ...answer };
+    return { input: promptTokens(this.spec), cacheRead: 0, cacheWrite: 0, ...answer };
   }
 }
 

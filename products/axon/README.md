@@ -207,6 +207,7 @@ A wrong value stops the start with the name of its variable.
 | `AXON_QUEUE_MAX`, `AXON_QUEUE_WAIT_MS` | `16`, `30000` | requests waiting for a slot, for each `service_tier`, and how long; beyond either, 429. Among those of one tier the organizations take turns, and so do the callers of one; one answer is one turn. The further answers of a request (`n`, several prompts) are not refused: once they have waited this long, at most every second place goes to them, before all tiers |
 | `AXON_MAX_BUFFER_MB` | `256` | request bodies, and the stored conversations, chats and files that are read, held at once, counted by what they take in memory once parsed; beyond it, 429, and 413 for one request alone. The chart sets 128 |
 | `AXON_STEP_TIMEOUT_MS` | `1800000` | the longest answer; beyond it, 504 |
+| `AXON_STAND_IN` | `false` | `true`: the stand-in answers while no login is stored (below) |
 | `AXON_WARM_MAX`, `AXON_WARM_IDLE_MS` | `2`, `300000` | children kept warm (0: none), and how long an unused one lives |
 | `AXON_STATE_DIR` | none | folder of the stored responses, conversations, chat completions and files; none: memory, lost at a restart |
 | `AXON_RESPONSE_TTL_MS`, `AXON_RESPONSE_STORE_MB` | `86400000`, `64` | how long one is kept after its last use, and how much memory they may take together |
@@ -231,6 +232,7 @@ Chart values:
 | `axon.pool.strategy`, `.capFiveHour`, `.capWeek` | `least-utilized`, `95`, `98` | the pool |
 | `axon.modelMap`, `axon.cacheTtl` | `sim-default`, `sim-fast`; `5m` | as the variables |
 | `axon.maxActive`, `axon.warmMax`, `axon.warmIdleMs` | `8`, `2`, `300000` | as the variables |
+| `axon.standIn` | `false` | as the variable |
 | `axon.rssActiveMi`, `axon.rssWarmMi` | `223`, `200` | memory of one child. The limit is 512Mi + `rssActiveMi` x `maxActive` + `rssWarmMi` x `warmMax`: 2696Mi at the defaults |
 | `openbao.address` | empty | empty: this region's OpenBao at the stage of `global.openbaoListenerStage`. With https the Pod trusts the CA of its listener |
 | `egress.hosts` | the provider's API host and token host | the only hosts outside the cluster that Axon reaches; a key of the platform on AWS needs one more (below) |
@@ -256,16 +258,17 @@ admitted, so `/metrics` is read from inside or on a lab host.
 **The credential.** Login `eN` is key `document` of
 `mounted/data/axon/sa/axon/model-credential/eN` in OpenBao, mounted by the Secrets
 Store CSI driver as a file (`model-credential` for `e1`, `model-credential-eN` for
-another). The chart renders no Secret object. Axon reads each document once at
-start, refreshes it before it expires and writes it back with check-and-set as
+another). The chart renders no Secret object. Axon reads each document at start,
+or within a minute of its arrival in the mount, which the driver renews every hour;
+a document that replaces another needs a restart. It refreshes each before it expires and writes it back with check-and-set as
 role `axon-credential`. A child receives the access token alone.
 
 **Adding a login.** Set `axon.logins: [e1, e2]` in slot 82 of that Sovereign. A
 mount fails whole when one path is missing, so each path must exist first: from the
 one placeholder of `generatedSecrets` the chart makes a birth Job per login that
 creates an empty document, and never replaces a stored one. Then store the
-document of the second account, as a sovereign-admin, and restart `axon/axon`.
-Until then the login is passed over. The route is catalyst-api's
+document of the second account, as a sovereign-admin. Until it has arrived the
+login is passed over. The route is catalyst-api's
 `PUT /api/v1/sovereign/simulation-credential?login=e2`; `GET` of the same address
 gives the stored version and that login's state. Without `login` the route stores
 `e1`, and its `GET` shows the summary of the pool.
@@ -296,6 +299,39 @@ Axon counts tokens and does not bound cost, and what a key cost is read off ther
 While a key serves, `credential` in `/stats` is `valid` though a sign-in has failed:
 the state of each is under `pool`.
 
+**The stand-in.** With `axon.standIn: true`, for an environment without users, a
+stand-in answers while no login is stored. An application then proves its whole way
+through the gateway, and nothing of it changes when a model answers. A login that
+was refused, has expired or cannot be read is stored, so its requests get the 503 and no
+made-up answer. It never stands in for the followed logins of `AXON_LOGINS_DIR`.
+
+- It runs behind the same checks, queue and limits. Every answer carries
+  `x-openova-emulated: model`, but not a stored response that is read later; `standIn`
+  in `/stats` counts them apart. The gateway meters its estimated tokens like any others.
+- A stored conversation keeps what it said. Begin a new one when a login is there.
+- Text: it says that it is a stand-in and repeats the first 200 characters of the last message.
+- JSON by a schema: a value of that form with the required members alone. A list has
+  one entry, or one for each name its entries may carry; a list of bare numbers is
+  empty. A `pattern` is met where a common short text does. A form that asks for more than
+  100,000 characters gets 400. Without a schema: `{"answer": "..."}`.
+- Tools: it calls the tool that `tool_choice` forces, or those that the last message
+  names, with arguments of their form; then it repeats the tool's result.
+- It has no web search. What it says of an image or a file is how many there were.
+
+A word in the last message brings what an application must live with:
+
+| Word | What comes |
+|---|---|
+| `stand-in:429` | 429 with `Retry-After: 2`; the same request is answered when it comes again |
+| `stand-in:quota` | 429 with `Retry-After: 3600`, each time |
+| `stand-in:502` | 502 `backend_error`; the same request is answered when it comes again |
+| `stand-in:503` | 503 `simulation_credential_invalid`, each time: the model functions are off |
+| `stand-in:context` | 400 `context_length_exceeded` |
+| `stand-in:slow` | the answer after 20 seconds |
+| `stand-in:break` | a stream that ends with an error event after half of the answer; without a stream, 502 |
+| `stand-in:length` | half of the answer, `finish_reason` `length` |
+| `stand-in:refusal` | an empty answer, `finish_reason` `content_filter` |
+
 **Operations.**
 
 - `helm test axon --namespace flux-system --timeout 10m` asks the model port for its
@@ -303,7 +339,7 @@ the state of each is under `pool`.
   passes before a login is stored. The namespace is the one in which Flux keeps the
   release record of slot 82; the test Pod runs beside Axon.
 - With no document stored, `/stats` reports `absent` and every answer is 503
-  `simulation_credential_invalid`.
+  `simulation_credential_invalid`, or the stand-in's.
 - State `conflict`: another writer changed the document, and Axon stopped
   refreshing it. Store a fresh document and restart Axon.
 - State `rejected`: the provider refused the refresh. Sign in again, store the

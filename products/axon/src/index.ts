@@ -15,6 +15,7 @@ import { filesRoute } from "./routes/files.js";
 import { healthRoute, modelsRoute, unsupportedRoute } from "./routes/models.js";
 import { responsesRoute } from "./routes/responses.js";
 import type { RouteDeps } from "./routes/shared.js";
+import { NO_LOGINS, StandIn } from "./stand-in.js";
 import { LruStore } from "./store.js";
 import { KitUpstream } from "./upstream.js";
 
@@ -57,28 +58,32 @@ export async function createAxon(config: Config, parts: Parts = {}): Promise<Axo
   const { loginsDir, loginFiles, exclude } = config.pool;
   const source = loginsDir ? () => followedLogins(loginsDir, loginFiles, exclude) : undefined;
   const owned = source ? [] : config.credentials.map((c) => ({ name: c.name, credential: new Credential({ ...c, ...outside, log: say(`credential ${c.name}`) }) }));
-  // An empty document stops nothing: its login answers 503 until there is one.
+  // An empty document stops nothing: its login takes no run until there is one.
   for (const { credential } of owned) credential.load();
   const logins = source ? source() : owned.map((o) => new OwnedLogin(o.name, o.credential));
   const pool = new Pool(logins, { ...config.pool, ...outside, source, log: say("pool") });
 
-  const runner = new AxonEngine({
-    upstream: parts.upstream ?? new KitUpstream({ warmMax: config.warmMax, warmIdleMs: config.warmIdleMs }),
-    logins: pool,
-    maxActive: config.maxActive,
-    queueMax: config.queueMax,
-    queueWaitMs: config.queueWaitMs,
-    stepTimeoutMs: config.stepTimeoutMs,
-    affinityMax: config.affinityMax,
-  });
+  const { maxActive, queueMax, queueWaitMs, stepTimeoutMs, affinityMax } = config;
+  const limits = { maxActive, queueMax, queueWaitMs, stepTimeoutMs, affinityMax };
+  const runner = new AxonEngine({ upstream: parts.upstream ?? new KitUpstream({ warmMax: config.warmMax, warmIdleMs: config.warmIdleMs }), logins: pool, ...limits });
+  // The same engine and the same limits, so a product meets what it will meet later.
+  const standIn = new StandIn();
+  const understudy = new AxonEngine({ upstream: standIn, logins: NO_LOGINS, ...limits });
+  /** Only while nothing is stored: when a login fails or cannot be read, a made-up answer would hide it. Never for followed logins. */
+  const standsIn = () => config.standIn && owned.length > 0 && !owned.some((o) => o.credential.stored);
   const engine: Engine = {
     async generate(g, sink, signal) {
+      if (standsIn()) {
+        g.emulated.push("model");
+        standIn.check(g.spec);
+        return understudy.generate(g, sink, signal);
+      }
       // Without a valid login the 503 comes at once, not after a wait in the queue.
       pool.check();
       return runner.generate(g, sink, signal);
     },
     stats: () => runner.stats(),
-    shutdown: () => runner.shutdown(),
+    shutdown: async () => void (await Promise.all([runner.shutdown(), understudy.shutdown()])),
   };
 
   const metrics = new Metrics({ engine, logins: () => pool.report().logins });
@@ -116,7 +121,8 @@ export async function createAxon(config: Config, parts: Parts = {}): Promise<Axo
   admin.get("/health", async (_request, reply) => (up ? { status: "ok" } : reply.code(503).send({ status: "starting" })));
 
   // catalyst-api reads `credential`, whose state is one of the five of src/credential.ts.
-  admin.get("/stats", async () => ({ credential: pool.credentialSummary(), engine: engine.stats(), pool: pool.report() }));
+  // `standIn` counts apart: nothing it answers has reached a provider.
+  admin.get("/stats", async () => ({ credential: pool.credentialSummary(), engine: engine.stats(), pool: pool.report(), standIn: { answers: standsIn(), ...understudy.stats() } }));
 
   // The balancing rule of the pool, changed while running: {"strategy": "least-utilized" | "fill-first" | "round-robin"}.
   admin.post("/pool/strategy", async (request) => ({ strategy: pool.setStrategy(String((request.body as { strategy?: unknown } | null | undefined)?.strategy ?? "")) }));
@@ -161,6 +167,7 @@ async function main(): Promise<void> {
 
   log.info(`Models: ${Object.keys(config.modelMap).join(", ")}`);
   log.info(`Logins: ${axon.pool.report().order.join(", ") || "none yet"} (${config.pool.loginsDir ? "followed" : "owned"}), strategy ${config.pool.strategy}`);
+  if (config.standIn) log.info("While no login is stored, the stand-in answers: no model is asked");
   log.info(config.apiKeys.length > 0 ? `Caller keys: ${config.apiKeys.length}` : "Caller keys: none, /v1 is open to whoever reaches the port");
   try {
     await axon.listen();
