@@ -1,0 +1,44 @@
+{{- /*
+Region-b stub of the name servers' admin page.
+
+bp-powerdns-admin (slot 11a) runs in the primary region only, beside its
+writable database. bp-oidc-gate (slot 13c) runs in every region and its
+powerdns-admin gate dials
+powerdns-admin-bp-powerdns-admin.powerdns-admin.svc.cluster.local:80. This is
+that name on region-b: the same ClusterMesh idiom as service-chargeback.yaml,
+name, namespace, port and selector identical to region-a's Service, no local
+pod, so every dial crosses the mesh to region-a's page.
+
+No Namespace here: slot 11a's own manifest creates it in both regions, also
+while its release is suspended.
+
+Gating: services.powerdnsAdmin.enabled, set by slot 13e. Default render is
+empty (smoke-render-mode:default-off).
+*/ -}}
+{{- $pda := ((.Values.services).powerdnsAdmin) | default dict }}
+{{- if $pda.enabled }}
+{{- $release := $pda.release | default "powerdns-admin" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $release }}-bp-powerdns-admin
+  namespace: {{ $pda.namespace | default "powerdns-admin" }}
+  labels:
+    catalyst.openova.io/blueprint: bp-catalyst-edge-routes
+    catalyst.openova.io/component: powerdns-admin
+  annotations:
+    # single-region backend
+    service.cilium.io/global: "true"
+    service.cilium.io/shared: "true"
+spec:
+  type: ClusterIP
+  selector:
+    # Mirrors the selector of platform/powerdns-admin/chart service.yaml.
+    app.kubernetes.io/name: bp-powerdns-admin
+    app.kubernetes.io/instance: {{ $release }}
+  ports:
+    - name: http
+      port: {{ $pda.port | default 80 }}
+      targetPort: {{ $pda.port | default 80 }}
+      protocol: TCP
+{{- end }}

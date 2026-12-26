@@ -7,6 +7,12 @@ metadata:
     app.kubernetes.io/name: bp-powerdns-admin
     app.kubernetes.io/instance: {{ .Release.Name }}
     catalyst.openova.io/blueprint: bp-powerdns-admin
+  {{- if (.Values.multiRegion).enabled }}
+  annotations:
+    # single-region backend
+    service.cilium.io/global: "true"
+    service.cilium.io/shared: "true"
+  {{- end }}
 spec:
   type: {{ .Values.service.type | default "ClusterIP" }}
   ports:

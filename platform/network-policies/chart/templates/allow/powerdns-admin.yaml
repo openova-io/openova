@@ -3,9 +3,12 @@ powerdns-admin: bp-powerdns-admin (kit slot 11a). PowerDNS-Admin on 80, its
 database pda-pg of CNPG (5432, status 8000) and the birth Job of its Flask
 key. Written from the charts, not yet from a measured flow report: the
 24-hour audit run is its proof (platform/network-policies/audit/README.md).
-In, on 80: the sign-on gate of namespace oidc-gate, whose powerdns-admin
-entry (slot 13c) serves pdns-admin.<sovereign FQDN>
-(powerdns-admin-bp-powerdns-admin.powerdns-admin.svc:80). The CNPG operator
+In, on 80: the page's own sign-on gate, the pods of entry powerdns-admin of
+slot 13c in namespace oidc-gate and no other gate's, which serves
+pdns-admin.<sovereign FQDN>
+(powerdns-admin-bp-powerdns-admin.powerdns-admin.svc:80); the page runs in the
+primary region only and the gate of either region reaches it, so by the key
+io.cilium.k8s.policy.cluster. The CNPG operator
 reads the status of pda-pg on 8000; the kubelet probes 80 and 8000.
 Out: the PowerDNS API, powerdns.powerdns.svc:8081 (PDNS_API_URL); the sign-on
 endpoints of auth.<sovereignFQDN> by its DNS name and through the in-cluster
@@ -20,7 +23,7 @@ of a database that does not archive stand.
 */ -}}
 {{- define "allow.powerdns-admin.rules" }}
 ingress:
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: oidc-gate}}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: oidc-gate, catalyst.openova.io/component: oidc-gate-powerdns-admin}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "80", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
