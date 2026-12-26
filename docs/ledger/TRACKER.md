@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-26T07:30:06Z` |
+| Last refreshed | `2026-12-26T07:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-26T07:30 | [#11398](https://github.com/openova-io/openova/pull/11398) | #7087 | fix(site-tunnel): set the tunnel's routes again after the no |
+| 2026-12-26T07:33 | [#11397](https://github.com/openova-io/openova/pull/11397) | #7087 | fix(catalyst-api): deliver the network registry with every l |
 | 2026-12-26T06:34 | [#11395](https://github.com/openova-io/openova/pull/11395) | #7087 | fix(notification): the default render names images that exis |
 | 2026-12-26T03:28 | [#11393](https://github.com/openova-io/openova/pull/11393) | #7087 | fix(kagent): the agent platform starts on a fresh install: c |
 | 2026-12-26T02:22 | [#11392](https://github.com/openova-io/openova/pull/11392) | #11367 | feat(axon): a stand-in answers while no login is stored |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-24T12:13 | [#11348](https://github.com/openova-io/openova/pull/11348) | #8442 | fix: a bound database is reachable for the secret store, the |
 | 2026-12-24T07:13 | [#11347](https://github.com/openova-io/openova/pull/11347) | #7087 | fix(sso-bridge): serve a client without a secret, and only w |
 | 2026-12-24T06:45 | [#11346](https://github.com/openova-io/openova/pull/11346) | #7087 | fix(network-policies): let the falco detector read the Sigst |
-| 2026-12-24T14:08 | [#11345](https://github.com/openova-io/openova/pull/11345) | #7087 | fix(catalog): a new card reaches the catalog, and its chart  |
-| 2026-12-24T06:59 | [#11344](https://github.com/openova-io/openova/pull/11344) | #7087 | fix(release): the machine scan Jobs run on an installed envi |
 
 ---
 
