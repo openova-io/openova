@@ -1,6 +1,9 @@
 {{- /*
 node-patch-config: the single owner of the node's unattended-upgrade
-configuration, on every provider and every node role. One Pod per node writes
+configuration, on every provider and every node role: all three periodic
+settings are 0, so no timer changes a package of a running node (ADR-0046; the
+node's first boot masks the timers too). The second file holds what a run by
+hand may do. One Pod per node writes
 the two files of the ConfigMap into the host directory /etc/apt/apt.conf.d,
 rewrites a file only when its content differs, and sleeps one hour. The only
 host mount is that directory, writable. The Pod runs as root, because root
@@ -16,9 +19,9 @@ metadata:
     {{- toYaml $labels | nindent 4 }}
 data:
   20auto-upgrades: |
-    APT::Periodic::Update-Package-Lists "1";
-    APT::Periodic::Unattended-Upgrade "1";
-    APT::Periodic::AutocleanInterval "7";
+    APT::Periodic::Update-Package-Lists "0";
+    APT::Periodic::Unattended-Upgrade "0";
+    APT::Periodic::AutocleanInterval "0";
   52unattended-upgrades-catalyst: |
     Unattended-Upgrade::Allowed-Origins { "${distro_id}:${distro_codename}-security"; "${distro_id}ESMApps:${distro_codename}-apps-security"; "${distro_id}ESM:${distro_codename}-infra-security"; };
     Unattended-Upgrade::Automatic-Reboot "false";

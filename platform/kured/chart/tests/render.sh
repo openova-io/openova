@@ -57,8 +57,8 @@ assert "NodePort" not in open(tmp + "/set.yaml").read(), "the render holds the w
 for d in ds:
     if d["kind"] not in ("ClusterRole", "ClusterRoleBinding"):
         assert d["metadata"].get("namespace") == "kube-system", "%s/%s is not in kube-system" % (d["kind"], d["metadata"]["name"])
-AUTO = ('APT::Periodic::Update-Package-Lists "1";\nAPT::Periodic::Unattended-Upgrade "1";\n'
-        'APT::Periodic::AutocleanInterval "7";\n')
+AUTO = ('APT::Periodic::Update-Package-Lists "0";\nAPT::Periodic::Unattended-Upgrade "0";\n'
+        'APT::Periodic::AutocleanInterval "0";\n')
 CATALYST = ('Unattended-Upgrade::Allowed-Origins { "${distro_id}:${distro_codename}-security"; '
             '"${distro_id}ESMApps:${distro_codename}-apps-security"; '
             '"${distro_id}ESM:${distro_codename}-infra-security"; };\n'
@@ -142,7 +142,7 @@ PY
 echo "[kured] case 3: the node-patch-config loop"
 mkdir -p "$TMP/bin" "$TMP/config" "$TMP/host"
 cp "$TMP/20auto-upgrades" "$TMP/52unattended-upgrades-catalyst" "$TMP/config/"
-printf 'APT::Periodic::Unattended-Upgrade "0";\n' > "$TMP/host/20auto-upgrades"
+printf 'APT::Periodic::Unattended-Upgrade "1";\n' > "$TMP/host/20auto-upgrades"
 # A stub sleep ends the loop after one pass: it sends TERM to the shell, whose trap exits 0.
 printf '#!/bin/sh\nkill -TERM "$PPID"\n' > "$TMP/bin/sleep"
 chmod +x "$TMP/bin/sleep"

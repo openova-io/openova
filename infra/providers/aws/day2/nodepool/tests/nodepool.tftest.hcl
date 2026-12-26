@@ -78,6 +78,17 @@ run "three_replicas" {
   }
 }
 
+# No node changes its own packages (ADR-0046): bootcmd masks the package
+# timers on every boot, as the node image does.
+run "every_node_masks_the_package_timers" {
+  command = plan
+
+  assert {
+    condition     = try(jsonencode(yamldecode(aws_instance.node[0].user_data).bootcmd), "") == jsonencode(["systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades"])
+    error_message = "A node does not mask the package timers and the unattended-upgrades service in bootcmd."
+  }
+}
+
 # The join: the k3s configuration names the region's server and the join
 # token, the template's role, region and zone labels, then the module's own
 # (pool, provider, region) and the pool's labels in key order, the pool's

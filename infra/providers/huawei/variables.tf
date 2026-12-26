@@ -350,7 +350,7 @@ variable "catalyst_api_url" {
 
 variable "enable_unattended_upgrades" {
   type        = bool
-  description = "Install + enable unattended-upgrades. Default true; disable only for short-lived test sovereigns."
+  description = "Installs the unattended-upgrades package, for a run by hand only: its service and the package timers are masked (ADR-0046)."
   default     = true
 }
 
