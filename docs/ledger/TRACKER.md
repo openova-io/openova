@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-26T09:00:05Z` |
+| Last refreshed | `2026-12-26T09:15:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-26T09:08 | [#11405](https://github.com/openova-io/openova/pull/11405) | #7087 | docs(protocol): every merged repair counts as a task of the  |
 | 2026-12-26T08:39 | [#11404](https://github.com/openova-io/openova/pull/11404) | #9644 | wrong(CTL-178) |
 | 2026-12-26T08:27 | [#11403](https://github.com/openova-io/openova/pull/11403) | #11333 | docs(plan): every repair since 24 December is a task with po |
 | 2026-12-26T08:36 | [#11402](https://github.com/openova-io/openova/pull/11402) | #7087 | fix(openbao): the regions of a Sovereign trust one root, so  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-24T10:36 | [#11357](https://github.com/openova-io/openova/pull/11357) | #7087 | fix(harbor,keycloak): carry Harbor 2.14.6 and keep the passw |
 | 2026-12-24T10:34 | [#11356](https://github.com/openova-io/openova/pull/11356) | #7087 | fix(catalyst-api): the list of curatable Blueprints asks the |
 | 2026-12-24T11:18 | [#11355](https://github.com/openova-io/openova/pull/11355) | #7087 | fix(kagent): the agent platform's release makes the four oth |
-| 2026-12-24T10:14 | [#11354](https://github.com/openova-io/openova/pull/11354) | #7087 | fix(bp-postgres): the database binding Jobs name their CPU l |
 
 ---
 
