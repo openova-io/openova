@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-26T11:45:03Z` |
+| Last refreshed | `2026-12-26T12:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,10 +307,13 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-26T11:53 | [#11419](https://github.com/openova-io/openova/pull/11419) | #7087 | fix(wordpress-tenant): each hook Job holds the managed-by la |
+| 2026-12-26T11:59 | [#11418](https://github.com/openova-io/openova/pull/11418) | #7087 | fix(nodes): a node never changes its own packages |
 | 2026-12-26T11:23 | [#11417](https://github.com/openova-io/openova/pull/11417) | #7087 | fix(auth): a slow way to the mail service no longer refuses  |
 | 2026-12-26T11:29 | [#11416](https://github.com/openova-io/openova/pull/11416) | #7087 | fix(secrets-lib): the copy of the function test's database a |
 | 2026-12-26T10:45 | [#11415](https://github.com/openova-io/openova/pull/11415) | wrong(CTL-264) |  |
 | 2026-12-26T10:42 | [#11414](https://github.com/openova-io/openova/pull/11414) | #7087 | docs(plan): amend SOV-265, CTL-178 and CTL-264 and add five  |
+| 2026-12-26T11:47 | [#11413](https://github.com/openova-io/openova/pull/11413) | #7087 | fix(auth): the sign-in page and its API refuse a malformed a |
 | 2026-12-26T11:06 | [#11412](https://github.com/openova-io/openova/pull/11412) | #11409 | fix(console): Settings no longer asks for a model provider's |
 | 2026-12-26T10:38 | [#11411](https://github.com/openova-io/openova/pull/11411) | #11407 | docs(plan): five more repairs found on 26 December are tasks |
 | 2026-12-26T10:02 | [#11410](https://github.com/openova-io/openova/pull/11410) | #7087 | fix(console): fill the primary button in the brand colour (C |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-26T02:22 | [#11392](https://github.com/openova-io/openova/pull/11392) | #11367 | feat(axon): a stand-in answers while no login is stored |
 | 2026-12-26T00:46 | [#11391](https://github.com/openova-io/openova/pull/11391) | #7087 | fix(catalog): the register names the new virtual-cluster cha |
 | 2026-12-25T23:45 | [#11390](https://github.com/openova-io/openova/pull/11390) | #11389 | fix(node-content): a new content version for the changed fir |
-| 2026-12-25T23:06 | [#11389](https://github.com/openova-io/openova/pull/11389) | #7087 | fix: the repairs of the next release in one change, for an i |
-| 2026-12-25T19:49 | [#11384](https://github.com/openova-io/openova/pull/11384) | #7087 | feat(notifications): the notification service a Sovereign of |
-| 2026-12-25T09:03 | [#11368](https://github.com/openova-io/openova/pull/11368) | #7087 | fix(cloud-init): the first boot installs the network agent's |
 
 ---
 
