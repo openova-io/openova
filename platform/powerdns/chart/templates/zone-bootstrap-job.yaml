@@ -1155,12 +1155,16 @@ fi
 {{ include "bp-powerdns.callShell" . }}
 # key_call <method> <path> <body> <code>...: one API call about a key,
 # which passes with one of the codes, left in ${code}. The answer holds
-# the secret, so a failure says the code and never the answer.
+# the secret, so a failure says the code and never the answer. The API key
+# and the body reach curl on its standard input, never as an argument,
+# which the process list of the machine would show.
 key_call() {
   method="$1"; path="$2"; body="$3"; shift 3
-  code=$(curl --silent --show-error --output /tmp/key-resp --write-out '%{http_code}' --max-time 10 \
-    -X "${method}" -H "X-API-Key: ${key}" -H "Content-Type: application/json" --data "${body}" \
-    "${api}/api/v1/servers/localhost${path}")
+  code=$({
+      printf 'header = "X-API-Key: %s"\n' "${key}"
+      [ -z "${body}" ] || printf 'data = "%s"\n' "$(printf '%s' "${body}" | sed 's/["\\]/\\&/g')"
+    } | curl -K - --silent --show-error --output /tmp/key-resp --write-out '%{http_code}' --max-time 10 \
+    -X "${method}" -H "Content-Type: application/json" "${api}/api/v1/servers/localhost${path}")
   for c in "$@"; do [ "${code}" != "$c" ] || return 0; done
   echo "  [FAIL] ${method} ${path} HTTP ${code}"
   return 1

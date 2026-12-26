@@ -179,13 +179,17 @@ pass "D3 the issuer of the own zone: an install waits, an upgrade does not; a ce
 # (POST) or 204 (PATCH); asked for the Job by the API, it prints a Job whose
 # status.startTime is $FAKE_JOB_START and logs nothing. nslookup knows the
 # zone sov.test. and its server 192.0.2.53; nc keeps the query and prints the
-# reply file $FAKE_REPLY.
+# reply file $FAKE_REPLY. With -K - curl reads the API key and the body from its
+# standard input; $FAKE_CALLS.args keeps the arguments of every call.
 mkdir -p "$tmp/bin"
 cat > "$tmp/bin/curl" <<'FAKE'
 #!/bin/sh
-out="" method=GET data="" url=""
+out="" method=GET data="" url="" conf=""
+echo "$*" >> "$FAKE_CALLS.args"
 while [ $# -gt 0 ]; do
   case "$1" in
+    -K) conf="$(cat)"; shift
+        data="$(printf '%s\n' "$conf" | sed -n 's/^data = "\(.*\)"$/\1/p' | sed 's/\\\(.\)/\1/g')" ;;
     --output) out="$2"; shift ;;
     -X) method="$2"; shift ;;
     --data) data="$2"; shift ;;
@@ -211,6 +215,7 @@ echo "$method $url $data" >> "$FAKE_CALLS"
 # database refuses the second row of one name and algorithm.
 case "$url" in
   */tsigkeys*)
+    printf '%s\n' "$conf" | grep -q '^header = "X-API-Key: [^"]' || { printf 401; exit 0; }
     field() { printf '%s' "$data" | sed -n "s/.*\"$1\":\"\([^\"]*\)\".*/\1/p"; }
     name="${url##*/}"
     [ "$method" != POST ] || name="$(field name)."
@@ -934,7 +939,9 @@ reply2
 wanted="hmac-sha256 $tk hmac-sha256 $ck "
 stored() { cat "$tmp/keys/zone-transfer." "$tmp/keys/acme-challenge." | tr '\n' ' '; }
 writes() { grep -v '^GET ' "$tmp/calls" | grep '/tsigkeys' | cut -d' ' -f1,2 | sed "s#$api/##" | tr '\n' ',' || true; }
-quiet() { ! grep -qF -e "$tk" -e "$ck" -e b2xkZXI= "$tmp/out" || fail "D24 $1: the Job prints a secret"; }
+quiet() { ! grep -qF -e "$tk" -e "$ck" -e b2xkZXI= "$tmp/out" || fail "D24 $1: the Job prints a secret"
+  ! grep -qF -e "$tk" -e "$ck" "$tmp/calls.args" || fail "D24 $1: a key is an argument of curl"
+  ! grep -q 'X-API-Key.*/tsigkeys' "$tmp/calls.args" || fail "D24 $1: the API key of a call about a key is an argument of curl"; }
 new="POST tsigkeys,"
 for role in writer secondary; do
   peer "$tmp/$role.yaml" 25 || fail "D24 $role, no key yet: the Job does not end: $(tail -3 "$tmp/out")"
@@ -956,4 +963,4 @@ done
 rc=0; KIND=Native peer "$tmp/secondary.yaml" 4 || rc=$?
 [ "$rc" = 124 ] && [ "$(grep -c "^GET $api/tsigkeys/zone-transfer" "$tmp/calls")" -gt 2 ] && [ "$(writes)" = "$new$new" ] \
   || fail "D24 a pass that a later step fails: exit $rc, $(writes)"
-pass "D24 the keys: absent is created, the wanted one is left alone, another one is replaced; the Job ends in both regions, repeats no write and prints no secret"
+pass "D24 the keys: absent is created, the wanted one is left alone, another one is replaced; the Job ends in both regions, repeats no write, prints no secret and gives curl none as an argument"
