@@ -34,4 +34,7 @@ actual: |
     retireImperativeDelivery, updates and deletes Flux objects on every ordinary reconcile (lines
     170, 194, 199, 215). At deny an Application that still has such objects fails its reconcile.
     The file is named in the found file and is not under "Allowed paths".
+    A third: the rewritten header of application_controller_fanout_delete_4902_test.go drops one
+    installation literal, so the check installation-literals asks to lower that file's number from
+    2 to 1 in tools/guards/cmd/installation-literals/baseline.yaml, not under "Allowed paths".
 reported_at: 2026-12-26T07:27:23Z
