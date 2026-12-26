@@ -313,6 +313,25 @@ spec:
         - ports:
             - port: "8081"
               protocol: TCP
+    # 3f. The state of Axon (bp-axon), GET /stats on its admin port 3001:
+    #     the route /api/v1/sovereign/simulation-credential of catalyst-api
+    #     tells there whether the stored model credential works
+    #     (internal/modelsim/modelsim.go). Only the primary region runs
+    #     Axon, behind a ClusterMesh global Service, so the rule names
+    #     every cluster, as rule 3c does. Rule 4 does not name axon:
+    #     without this rule the call is dropped and the route answers 503
+    #     axon-unavailable. Axon's side admits catalyst-api alone there.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: axon
+            k8s:app.kubernetes.io/name: axon
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "3001"
+              protocol: TCP
     # 4. Platform namespaces — operator-tunable list. Defaults cover
     #    every namespace catalyst-system legitimately reaches in a
     #    canonical Sovereign install.
