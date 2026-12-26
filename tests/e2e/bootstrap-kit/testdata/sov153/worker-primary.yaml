@@ -56,7 +56,7 @@ runcmd:
     if systemctl is-active -q systemd-resolved; then
      d=/etc/systemd/resolved.conf.d;mkdir -p $d
      printf '[Resolve]\nDNSStubListener=no\n' >$d/90-no-stub.conf
-     grep ^n /run/systemd/resolve/resolv.conf >/etc/r&&mv /etc/r /etc/resolv.conf
+     grep ^n /run/systemd/resolve/resolv.conf >/etc/r&&mv /etc/r /etc/resolv.conf||ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
      systemctl restart systemd-resolved
      echo "[resolver] stub off: $(grep -c ^nameserver /etc/resolv.conf) servers"
     else echo "[resolver] systemd-resolved not active: unchanged"; fi

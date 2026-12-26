@@ -202,8 +202,17 @@ func TestResolverFileHoldsNoSearchDomain(t *testing.T) {
 				t.Errorf("systemd-resolved restarted %d times, want 2", n)
 			}
 			if target, err := os.Readlink(conf); c.link {
+				// The n==0 fallback links the resolver's OWN uplink file (which
+				// systemd-resolved fills once a server is known) so DNS
+				// self-heals — never the now-disabled stub, whose file keeps
+				// the DHCP search domain and no longer answers. The link target
+				// is the absolute node path, so the test checks the string
+				// rather than following it out of the fake root; the search-free
+				// content via the symlink is asserted by the e2e counterpart
+				// TestNodeResolver_NoSearchDomainReachesThePods, which rewrites
+				// the target into its fake root.
 				if err != nil || target != resolved {
-					t.Errorf("link %q (%v), want %s", target, err, resolved)
+					t.Errorf("link %q (%v), want the resolver's own file %s (never the disabled stub)", target, err, resolved)
 				}
 				return
 			}

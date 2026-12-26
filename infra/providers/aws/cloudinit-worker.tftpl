@@ -86,7 +86,7 @@ write_files:
    fs.inotify.max_queued_events=16384
 runcmd:
 %{ if machine_resolver != "" }${machine_resolver}
-%{ else }- grep ^n /run/systemd/resolve/resolv.conf >/etc/r&&mv /etc/r /etc/resolv.conf
+%{ else }- grep ^n /run/systemd/resolve/resolv.conf >/etc/r&&mv /etc/r /etc/resolv.conf||ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
 %{ endif }- mkdir -p ${state_dir}
 - |
  md=http://169.254.169.254/latest

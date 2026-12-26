@@ -121,10 +121,21 @@ func TestNodeResolver_NoSearchDomainReachesThePods(t *testing.T) {
 				t.Errorf("/etc/resolv.conf = %q (%v), want the name servers only: %q", got, err, nrsServers)
 			}
 			// No server known yet: the node keeps a link to a file
-			// systemd-resolved fills, never an empty file.
+			// systemd-resolved fills, never an empty file, so DNS self-heals
+			// once a server is known. The link must point at the resolver's
+			// own uplink file, NEVER at the now-disabled stub (whose file keeps
+			// the DHCP search domain and no longer answers on 127.0.0.53), and
+			// following it must resolve with no search domain.
 			conf = nrsRun(t, step, "# no server\n")
-			if st, err := os.Lstat(conf); err != nil || st.Mode()&os.ModeSymlink == 0 {
-				t.Errorf("without a known server /etc/resolv.conf must stay a link (%v)", err)
+			st, err := os.Lstat(conf)
+			if err != nil || st.Mode()&os.ModeSymlink == 0 {
+				t.Fatalf("without a known server /etc/resolv.conf must stay a link (%v)", err)
+			}
+			if target, _ := os.Readlink(conf); !strings.HasSuffix(target, nrsResolved) {
+				t.Errorf("without a known server /etc/resolv.conf links %q, want the resolver's own file %q — never the disabled stub, which keeps the search domain and a dead 127.0.0.53", target, nrsResolved)
+			}
+			if got, err := os.ReadFile(conf); err != nil || strings.Contains(string(got), "search ") { //nolint:gosec // G304: a file the test made
+				t.Errorf("without a known server /etc/resolv.conf resolves to %q (%v), want a search-free file (the kubelet hands its search domains to every Pod)", got, err)
 			}
 		})
 	}

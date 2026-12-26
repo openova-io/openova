@@ -90,7 +90,8 @@ runcmd:
   # domain of its DHCP: the kubelet hands that file to every Pod, and a Pod
   # would ask those servers for each short name with that domain first. The
   # file is written before the restart, which empties its source for a moment;
-  # with no server known yet the image's own link stays. The node resolves
+  # with no server known yet it links the resolver's own file, which fills once
+  # a server is known, so it is never left on the disabled stub. The node resolves
   # through them before Cilium and dnsdist run,
   # while they start and after. Where systemd-resolved does not run (the local
   # pack masks it), nothing changes.
@@ -98,7 +99,7 @@ runcmd:
     if systemctl is-active -q systemd-resolved; then
      d=/etc/systemd/resolved.conf.d;mkdir -p $d
      printf '[Resolve]\nDNSStubListener=no\n' >$d/90-no-stub.conf
-     grep ^n /run/systemd/resolve/resolv.conf >/etc/r&&mv /etc/r /etc/resolv.conf
+     grep ^n /run/systemd/resolve/resolv.conf >/etc/r&&mv /etc/r /etc/resolv.conf||ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
      systemctl restart systemd-resolved
      echo "[resolver] stub off: $(grep -c ^nameserver /etc/resolv.conf) servers"
     else echo "[resolver] systemd-resolved not active: unchanged"; fi
