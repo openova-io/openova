@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-26T10:30:08Z` |
+| Last refreshed | `2026-12-26T10:45:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,8 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-26T10:42 | [#11414](https://github.com/openova-io/openova/pull/11414) | #7087 | docs(plan): amend SOV-265, CTL-178 and CTL-264 and add five  |
+| 2026-12-26T10:38 | [#11411](https://github.com/openova-io/openova/pull/11411) | #11407 | docs(plan): five more repairs found on 26 December are tasks |
 | 2026-12-26T10:02 | [#11410](https://github.com/openova-io/openova/pull/11410) | #7087 | fix(console): fill the primary button in the brand colour (C |
 | 2026-12-26T09:57 | [#11409](https://github.com/openova-io/openova/pull/11409) | #11401 | feat(console): a sovereign-admin stores the models' key in S |
 | 2026-12-26T10:03 | [#11408](https://github.com/openova-io/openova/pull/11408) | #7087 | fix(sovereign-ops): wait for a file a candidate's mirror doe |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-25T00:06 | [#11364](https://github.com/openova-io/openova/pull/11364) | #7087 | fix(powerdns): the zone job's Pod is no longer an address of |
 | 2026-12-24T20:28 | [#11363](https://github.com/openova-io/openova/pull/11363) | #7087 | fix(aws): every machine raises the file-watch limits before  |
 | 2026-12-24T14:49 | [#11362](https://github.com/openova-io/openova/pull/11362) | #7087 | fix(infra): give AWS worker nodes their region label |
-| 2026-12-24T12:07 | [#11361](https://github.com/openova-io/openova/pull/11361) | #7087 | fix(catalyst-api): a parent uses its own credentials for a s |
-| 2026-12-24T11:20 | [#11360](https://github.com/openova-io/openova/pull/11360) | #11335 | test(mesh): wait for the restart of KVStoreMesh before judgi |
 
 ---
 
