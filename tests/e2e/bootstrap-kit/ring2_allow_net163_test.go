@@ -155,7 +155,6 @@ var n163Edges = []n162Edge{
 	{from: "opentelemetry", to: "powerdns-admin", port: 9187},
 	{from: "velero", to: "dns:obs.example.test", port: 443},
 	{from: "entity:host", to: "velero", port: 8085},
-	{from: "oidc-gate", to: "powerdns-admin", port: 80},
 	{from: "powerdns-admin", to: "powerdns", port: 8081},
 	{from: "powerdns-admin", to: "shared-data", port: 5432, peer: true},
 	{from: "powerdns-admin", to: "dns:auth.t99.omani.works", port: 443},
@@ -209,7 +208,8 @@ var n163OrgRules = []struct{ ns, dir, ports string }{
 // seed peers of Dragonfly are never pointed at harbor-core (the cutover points
 // them at registry.<fqdn>, through the gateway). Only the guacamole gate reaches the
 // access controller (ACC-107; a pods entry, which ring 3 judges), never the namespace
-// oidc-gate as a whole, and nothing comes through the gateway to it but by that gate; the realm's
+// oidc-gate as a whole, and nothing comes through the gateway to it but by that gate; only the
+// powerdns-admin gate reaches the name servers' admin page, likewise; the realm's
 // key document is the controller's alone (the same entry), never every pod's. Nothing of
 // catalyst-system writes to the S3 gateway; of guacamole only the frame renderer
 // reaches it (ACC-205, judged by its label below), and no pod of
@@ -224,6 +224,7 @@ var n163Unconfigured = []n162Edge{
 	{from: "harbor", to: "dns:github.com", port: 443},
 	{from: "dragonfly", to: "harbor", port: 8080},
 	{from: "oidc-gate", to: "guacamole", port: 8080},
+	{from: "oidc-gate", to: "powerdns-admin", port: 80},
 	{from: "entity:ingress", to: "guacamole", port: 8080},
 	{from: "entity:remote-node", to: "guacamole", port: 8080},
 	{from: "guacamole", to: "dns:auth.t99.omani.works", port: 443},
