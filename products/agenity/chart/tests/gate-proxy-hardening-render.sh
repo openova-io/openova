@@ -19,7 +19,10 @@
 #   6. The route drops the headers X-Auth-Request-* and X-Forwarded-Access-Token
 #      of a caller. The proxy replaces X-Forwarded-User and its kind by itself,
 #      but passes these on.
-#   7. The proxy has the arguments listed here and no other. One more, such as
+#   7. A sign-in may take an hour, and who does not get in reads what to do: the
+#      page comes with the chart, in the folder where the proxy looks for it, and
+#      a changed page starts the proxy again.
+#   8. The proxy has the arguments listed here and no other. One more, such as
 #      --skip-auth-regex, can open the gate to everybody: read about it, then
 #      add it to the list.
 #
@@ -66,17 +69,17 @@ got="$(pod '[.spec.template.spec.containers[0].env // [] | .[].name] | join(" ")
 [ -z "$got" ] || fail "the gate sets variables: $got"
 [ "$(pod '.spec.template.spec.containers[0] | has("envFrom")')" = false ] || fail "the gate takes variables through envFrom"
 if grep -qE '^--(client|cookie)-secret=' <<<"$args"; then fail "a secret stands in the arguments"; fi
-dir="$(pod '.spec.template.spec.containers[0].volumeMounts[] | select(.readOnly == true) | .mountPath')"
+dir="$(pod '.spec.template.spec.containers[0].volumeMounts[] | select(.readOnly == true and .name == "sign-on") | .mountPath')"
 [ "$(wc -w <<<"$dir")" = 1 ] || fail "expected one read-only mount, got: '${dir:-none}'"
 got="$(arg client-secret-file) $(arg cookie-secret-file)"
 [ "$got" = "$dir/client-secret $dir/cookie-secret" ] || fail "the proxy reads the files '$got', the mount is $dir"
-secret="$(pod '.spec.template.spec.volumes[].secret.secretName')"
-files="$(pod '[.spec.template.spec.volumes[].secret.items[] | .key + ">" + .path] | join(" ")')"
+secret="$(pod '.spec.template.spec.volumes[] | select(has("secret")) | .secret.secretName')"
+files="$(pod '[.spec.template.spec.volumes[] | select(has("secret")) | .secret.items[] | .key + ">" + .path] | join(" ")')"
 [ "$files" = "client-secret>client-secret cookie-secret>cookie-secret" ] || fail "the mount holds: '$files'"
 es="$(yq 'select(.kind == "ExternalSecret")' <<<"$render")"
 got="$(yq '.spec.target.name + " " + (.spec.target.template.data | keys | sort | join(" "))' <<<"$es")"
 [ "$got" = "$secret client-secret cookie-secret" ] || fail "the ExternalSecret writes '$got', the gate mounts $secret"
-got="$(pod '.spec.template.spec.volumes[].secret.defaultMode')"
+got="$(pod '.spec.template.spec.volumes[] | select(has("secret")) | .secret.defaultMode')"
 [ "$got" = 0440 ] || fail "the files have mode $got, not 0440"
 [ "$(pod '.spec.template.spec.securityContext | .fsGroup == .runAsUser')" = true ] \
   || fail "the proxy's user cannot read a file of mode 0440: fsGroup is not its group"
@@ -110,9 +113,19 @@ got="$(yq '[.filters // [] | .[] | select(.type == "RequestHeaderModifier") | .r
 want="X-Auth-Request-Access-Token X-Auth-Request-Email X-Auth-Request-Groups X-Auth-Request-Preferred-Username X-Auth-Request-Redirect X-Auth-Request-User X-Forwarded-Access-Token"
 [ "$got" = "$want" ] || fail "the route to the gate drops '${got:-nothing}', expected '$want'"
 
-echo "[gate-proxy-hardening] Case 7: the proxy has no argument that is not known here"
+echo "[gate-proxy-hardening] Case 7: a sign-in may take an hour, and the gate says what to do"
+[ "$(arg cookie-csrf-expire)" = 1h ] || fail "a sign-in may take '$(arg cookie-csrf-expire)', not an hour"
+pages="$(pod '.spec.template.spec.volumes[] | select(has("configMap")) | .configMap.name')"
+got="$(pod '.spec.template.spec.containers[0].volumeMounts[] | select(.name == "pages") | .mountPath')"
+[ -n "$got" ] && [ "$got" = "$(arg custom-templates-dir)" ] || fail "the pages are mounted at '$got', the proxy looks in '$(arg custom-templates-dir)'"
+page="$(name="$pages" yq 'select(.kind == "ConfigMap" and .metadata.name == strenv(name)) | .data["error.html"]' <<<"$render")"
+[ "$page" = "$(cat "$chart_dir/files/gate-error.html")" ] || fail "the ConfigMap $pages does not hold the page of the chart"
+got="$(pod '.spec.template.metadata.annotations["checksum/pages"]')"
+[ "$got" = "$(sha256sum <"$chart_dir/files/gate-error.html" | cut -d' ' -f1)" ] || fail "a changed page does not start the proxy again"
+
+echo "[gate-proxy-hardening] Case 8: the proxy has no argument that is not known here"
 got="$(sed -n 's/^--\([a-z0-9-]*\).*/\1/p' <<<"$args" | sort -u | xargs)"
-want="allowed-group api-route client-id client-secret-file cookie-csrf-per-request cookie-csrf-per-request-limit cookie-name cookie-refresh cookie-secret-file cookie-secure email-domain http-address login-url oidc-issuer-url oidc-jwks-url profile-url provider redeem-url redirect-url request-logging-format reverse-proxy scope set-xauthrequest skip-oidc-discovery skip-provider-button standard-logging-format upstream whitelist-domain"
+want="allowed-group api-route client-id client-secret-file cookie-csrf-expire cookie-csrf-per-request cookie-csrf-per-request-limit cookie-name cookie-refresh cookie-secret-file cookie-secure custom-templates-dir email-domain http-address login-url oidc-issuer-url oidc-jwks-url profile-url provider redeem-url redirect-url request-logging-format reverse-proxy scope set-xauthrequest skip-oidc-discovery skip-provider-button standard-logging-format upstream whitelist-domain"
 [ "$got" = "$want" ] || fail "the proxy has the arguments '$got', expected '$want'"
 [ "$(arg cookie-secure)" = true ] || fail "the session cookie also goes over plain http"
 
