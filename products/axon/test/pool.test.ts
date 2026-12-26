@@ -194,6 +194,30 @@ test("a refused key is tried again, a refused sign-in only with a new token; mea
   }
 });
 
+test("what a key rests for ends with that key, and when the provider has accepted it since", () => {
+  const clock = { t: T0 };
+  for (const [status, why] of [[429, { spentUntil: Infinity }], [401, {}], [403, {}]] as const) {
+    let token = "key-1";
+    let accepted: number | undefined;
+    const doubts: string[] = [];
+    const key: Login = { ...fixed("k"), key: { platform: "anthropic" }, token: () => token, acceptedAt: () => accepted, doubt: (k) => void doubts.push(k) };
+    const p = pool([key], "least-utilized", meters({}).fetch, { now: () => clock.t });
+    const usable = () => { try { p.release(p.acquire().name); return true; } catch { return false; } };
+    p.failed("k", "key-1", status, "m", why);
+    assert.deepEqual([usable(), doubts], [false, ["key-1"]]);
+    token = "key-2";
+    assert.equal(usable(), true);
+    p.failed("k", "key-1", status, "m", why);
+    assert.deepEqual([usable(), doubts.length], [true, 1], "a late failure of the old key");
+    p.failed("k", "key-2", status, "m", why);
+    accepted = clock.t;
+    assert.equal(usable(), false, "accepted before it failed");
+    clock.t += 30000;
+    accepted = clock.t;
+    assert.deepEqual([usable(), p.report().logins[0].usable], [true, true]);
+  }
+});
+
 test("the wait is that of the first login to be back, a refused one included", async () => {
   const key: Login = { ...fixed("k"), key: { platform: "anthropic" } };
   const p = pool([fixed("a"), key], "least-utilized", meters({ "tok-a": { five: 100 } }).fetch);

@@ -52,13 +52,17 @@ export interface Login {
    * for, and it has no windows and no meter, so it takes a run only when no sign-in can.
    */
   readonly key?: KeyPlace;
+  /** When the provider last accepted a key that is tried apart from the runs. */
+  acceptedAt?(): number | undefined;
+  /** The provider refused a run of this key: it is to be tried again apart from the runs. */
+  doubt?(key: string): void;
 }
 
 /** A login Axon owns: the credential owner of credential.ts. */
 export class OwnedLogin implements Login {
   constructor(
     readonly name: string,
-    private credential: Pick<Credential, "accessToken" | "state"> & { readonly key?: KeyPlace },
+    private credential: Pick<Credential, "accessToken" | "state"> & Partial<Pick<Credential, "key" | "acceptedAt" | "doubt">>,
   ) {}
   get key(): KeyPlace | undefined {
     return this.credential.key;
@@ -72,6 +76,12 @@ export class OwnedLogin implements Login {
   }
   state(): CredentialReport {
     return this.credential.state();
+  }
+  acceptedAt(): number | undefined {
+    return this.credential.acceptedAt?.();
+  }
+  doubt(key: string): void {
+    this.credential.doubt?.(key);
   }
   account(): string | undefined {
     return undefined;
@@ -258,6 +268,8 @@ interface Slot {
   /** Model families at their own weekly limit. */
   families: Map<string, { until: number; at: number }>;
   rejected?: { token: string; until: number };
+  /** The key that rests or was refused, and since when. */
+  restOf?: { key: string; at: number };
   inflight: number;
   runs: number;
   /** The place of its last run among all runs of the pool. */
@@ -371,13 +383,20 @@ export class Pool implements Logins {
     return this.strategy;
   }
 
+  /** A login's token now. What a key rests for ends with that key, and when the provider has accepted it since. */
+  private tokenOf(s: Slot): string | undefined {
+    const token = s.login.token();
+    if (s.restOf && token !== undefined && (token !== s.restOf.key || (s.login.acceptedAt?.() ?? 0) > s.restOf.at)) Object.assign(s, { coolingUntil: 0, rejected: undefined, restOf: undefined });
+    return token;
+  }
+
   private rejected(s: Slot, token: string): boolean {
     return s.rejected?.token === token && this.o.now() < s.rejected.until;
   }
 
   /** A login's state. Nobody but the provider can say that a key has failed, so a refused one is rejected. */
   private stateOf(s: Slot): CredentialReport {
-    const token = s.login.key && s.login.token();
+    const token = s.login.key && this.tokenOf(s);
     return token !== undefined && this.rejected(s, token) ? { state: "rejected" } : s.login.state();
   }
 
@@ -431,7 +450,7 @@ export class Pool implements Logins {
   /** Fails fast when no login has a valid credential (503), before a request takes a slot. */
   check(): void {
     const valid = (s: Slot) => {
-      const token = s.login.token();
+      const token = this.tokenOf(s);
       return token !== undefined && !this.rejected(s, token);
     };
     if (!this.slots.some(valid)) throw new HttpError(503, "simulation_credential_invalid", "no login of the pool has a valid credential");
@@ -441,7 +460,7 @@ export class Pool implements Logins {
   private retryAfter(model: string | undefined): number | undefined {
     const now = this.o.now();
     const waits = this.slots.flatMap((s) => {
-      const token = s.login.token();
+      const token = this.tokenOf(s);
       const refused = token !== undefined && this.rejected(s, token) ? s.rejected!.until : 0;
       if (token === undefined || refused === Infinity) return [];
       const { five, week } = this.windows(s);
@@ -465,7 +484,7 @@ export class Pool implements Logins {
     // each token is read once: its file may change between two looks
     const tokens = new Map<Slot, string>();
     let open = this.slots.filter((s) => {
-      const token = s.login.token();
+      const token = this.tokenOf(s);
       if (token === undefined || tried.has(s) || (o.keysOnly && !s.login.key) || this.blocked(s, token, o.model) !== undefined) return false;
       return tokens.set(s, token);
     });
@@ -527,7 +546,13 @@ export class Pool implements Logins {
   failed(name: string, token: string, status?: number, model?: string, why: Why = {}): void {
     const s = this.slots.find((x) => x.login.token() === token) ?? this.ran(name);
     if (!s) return;
+    // a run of a key that was replaced meanwhile says nothing about the new one
+    if (s.login.key && s.login.token() !== token) return;
     const now = this.o.now();
+    if (s.login.key && !why.doubtful && (status === 401 || status === 403 || status === 429)) {
+      s.restOf = { key: token, at: now };
+      if (status !== 429 || why.spentUntil !== undefined) s.login.doubt?.(token);
+    }
     if (status === 401 || status === 403) {
       const said = why.said ? ` (${JSON.stringify(why.said.slice(0, 300))})` : "";
       if (why.doubtful) return this.o.log(`login ${name}: the provider refused a request with ${status}${said}; the login goes on`);
@@ -669,7 +694,7 @@ export class Pool implements Logins {
       capFiveHour: this.o.capFiveHour,
       capWeek: this.o.capWeek,
       logins: this.slots.map((s) => {
-        const reason = this.blocked(s, s.login.token());
+        const reason = this.blocked(s, this.tokenOf(s));
         const families = [...s.families].filter(([, r]) => r.until > this.o.now());
         const { five, week } = this.windows(s);
         return {

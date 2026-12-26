@@ -258,11 +258,11 @@ admitted, so `/metrics` is read from inside or on a lab host.
 **The credential.** Login `eN` is key `document` of
 `mounted/data/axon/sa/axon/model-credential/eN` in OpenBao, mounted by the Secrets
 Store CSI driver as a file (`model-credential` for `e1`, `model-credential-eN` for
-another). The chart renders no Secret object. Axon reads each file at start. While a
-login has no document, or a key, Axon also looks at its place in OpenBao every 30
-seconds, so a document that is stored there is in use at once; without OpenBao it is
-found when the mount shows it, which the driver renews every hour. A document that
-replaces a sign-in needs a restart. Axon refreshes a sign-in before it expires and
+another). The chart renders no Secret object. Axon reads each file at start and then
+its place in OpenBao, which may be newer. While a login has no document, a key, or a
+sign-in that has ended, Axon looks there every 30 seconds, so a key that is stored is
+in use at once; without OpenBao it is found when the mount shows it, which the driver
+renews every hour. A document that replaces a sign-in still in use needs a restart. Axon refreshes a sign-in before it expires and
 writes it back with check-and-set. Both are done as role `axon-credential`. A child
 receives the access token alone.
 
@@ -295,9 +295,10 @@ holds decides what the login is, and no setting changes:
 The models and everything a request may ask for are the same as with a sign-in.
 Nothing is refreshed or written back, and a new key replaces the old one without a
 restart. A key of the provider's own API is tried once with each model when it is
-found, one word each: `/stats` then says `valid` with the time in `lastRefreshAt`, or
-`rejected` when the provider refuses the key or its account has no credit. A refused
-key is tried again every two minutes. A document with
+found, and again after a run that the provider refused, one word each: `/stats` then
+says `valid` with the time at which each model answered in `lastRefreshAt`, or
+`rejected` when the provider refuses the key or its account is spent. Until each model
+has answered it is tried again every two minutes. A document with
 `apiKey` is a key, whatever else it holds. The route above stores it as it stores a
 sign-in, and refuses a malformed one with the name of the member; one that came
 another way leaves the login `absent`, and the log names the member. `/stats` shows

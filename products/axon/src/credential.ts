@@ -76,7 +76,8 @@ function oauthOf(text: string): OAuth | undefined {
   } catch {
     return undefined;
   }
-  if (typeof o !== "object" || o === null || !Number.isInteger(o.expiresAt)) return undefined;
+  // the last moment a date can name
+  if (typeof o !== "object" || o === null || !Number.isInteger(o.expiresAt) || (o.expiresAt as number) > 8.64e15) return undefined;
   const set = (v: unknown) => typeof v === "string" && v !== "";
   return set(o.accessToken) && set(o.refreshToken) ? (o as OAuth) : undefined;
 }
@@ -124,7 +125,7 @@ export class Credential {
   /** The KV version that was last looked at in OpenBao, and why the last look failed. */
   private looked: number | undefined;
   private lookError = "";
-  /** Refreshing has stopped for the life of the process. */
+  /** Refreshing has stopped, until a key takes the place of the sign-in. */
   private halted: "rejected" | "conflict" | undefined;
   /** The KV version last read or written; check-and-set is done on it. */
   private version: number | undefined;
@@ -151,8 +152,9 @@ export class Credential {
     this.take(text, wrong);
   }
 
+  /** Puts a document in use, in place of whatever was in use before. */
   private take(text: string, wrong?: string): void {
-    Object.assign(this, { apiKey: undefined, oauth: undefined, refused: false, checkedAt: undefined, nextCheckAt: 0 });
+    Object.assign(this, { apiKey: undefined, oauth: undefined, refused: false, checkedAt: undefined, nextCheckAt: 0, halted: undefined, started: false, version: undefined, nextPersistAt: undefined, failures: 0 });
     this.seen = wrong ?? text;
     this.stored = wrong !== undefined || text.trim() !== "";
     if (wrong) return this.o.log(`${this.o.file} ${wrong}: this login gets no run`);
@@ -193,14 +195,18 @@ export class Credential {
     return this.apiKey?.key ?? (this.oauth as OAuth).accessToken;
   }
 
-  /** Reads the KV version once, then arms the one refresh timer. Without a document it waits for one, with a key for another. */
+  /**
+   * Asks OpenBao first: a container that starts again finds its old mount, and a sign-in there may be spent.
+   * Then it arms the one refresh timer. Without a document it waits for one, with a key for another.
+   */
   async start(): Promise<void> {
     if (this.stopped || this.started) return;
+    if (this.looked === undefined) await this.follow();
     if (this.apiKey) await this.check(this.apiKey);
     if (!this.oauth) return this.look();
-    this.seen = undefined;
     this.started = true;
-    await this.readVersion().catch((err) => this.persistFailed(err));
+    if (this.looked === undefined) await this.readVersion().catch((err) => this.persistFailed(err));
+    else this.version = this.looked;
     this.arm();
   }
 
@@ -210,12 +216,16 @@ export class Credential {
     if (this.stopped) return;
     this.timer = this.o.timers.set(() => {
       this.timer = undefined;
-      void this.newest().then((found) => {
-        if (this.stopped) return;
-        if (found && (found.wrong ?? found.text) !== this.seen) this.take(found.text, found.wrong);
-        return this.start();
-      });
+      void this.follow().then(() => (this.halted ? this.look() : this.start()));
     }, LOOK_MS);
+  }
+
+  /** Puts a newer document in use. A sign-in that has ended waits for a key alone: another sign-in there belongs to another writer. */
+  private async follow(): Promise<void> {
+    const found = await this.newest();
+    if (!found || this.stopped) return;
+    const key = keyOf(found.text);
+    if (!this.halted || (key && !("wrong" in key))) this.take(found.text, found.wrong);
   }
 
   /**
@@ -230,15 +240,17 @@ export class Credential {
       const res = version === 0 ? undefined : await this.request(`${this.o.openbaoAddr}/v1/${this.o.kvPath}`, { headers: { "x-vault-token": token } });
       const text = !res || res.status === 404 ? "" : res.ok ? ((await res.json().catch(() => ({}))) as { data?: { data?: { document?: unknown } } }).data?.data?.document : undefined;
       if (typeof text !== "string") throw new Failed(`document read failed: HTTP ${res?.status}`);
-      if (this.looked === undefined) this.o.log(`the document's place in OpenBao is looked at every ${LOOK_MS / 1000} s, now version ${version}`);
+      const first = this.looked === undefined;
+      if (first) this.o.log(`the document's place in OpenBao was read, version ${version}`);
       this.looked = version;
       this.lookError = "";
-      return { text };
+      return first && text === this.seen ? undefined : { text };
     } catch (err) {
       const why = err instanceof Failed ? err.message : "OpenBao was not reached";
       if (why !== this.lookError) this.o.log(`${why}: ${this.looked === undefined ? "a new document is found once the mount shows it" : "the document in use stays"}`);
       this.lookError = why;
-      return this.looked === undefined ? this.read() : undefined;
+      const mount = this.read();
+      return this.looked === undefined && (mount.wrong ?? mount.text) !== this.seen ? mount : undefined;
     }
   }
 
@@ -248,10 +260,22 @@ export class Credential {
     this.nextCheckAt = Infinity;
     const said = await Promise.all(this.o.models.map((model) => this.ask(shown.key, model)));
     if (this.apiKey !== shown) return;
-    const answered = said.includes("answered");
-    this.refused = !answered && said.includes("refused");
-    if (answered || this.refused) this.checkedAt = this.o.now();
-    if (!answered) this.nextCheckAt = this.o.now() + RECHECK_MS;
+    const all = said.every((s) => s === "answered");
+    const refused = !said.includes("answered") && said.includes("refused");
+    // a provider that is busy changes nothing of what it said before
+    if (refused || said.includes("answered")) this.refused = refused;
+    if (refused || all) this.checkedAt = this.o.now();
+    if (!all) this.nextCheckAt = this.o.now() + RECHECK_MS;
+  }
+
+  /** When each model last answered to the key in use; undefined when it was refused since. */
+  acceptedAt(): number | undefined {
+    return this.refused ? undefined : this.checkedAt;
+  }
+
+  /** The provider refused a run of this key, or its account is spent: it is shown again at the next look. */
+  doubt(key: string): void {
+    if (this.apiKey?.key === key) this.nextCheckAt = 0;
   }
 
   /** One word of one model. Only a no to the key or to its account is a refusal: a busy provider says nothing about the key. */
@@ -266,7 +290,7 @@ export class Credential {
       this.o.log(`the provider accepts the key: ${model} answered`);
       return "answered";
     }
-    const refused = res !== undefined && ([401, 402, 403].includes(res.status) || (res.status === 400 && /credit balance|billing/i.test(text ?? "")));
+    const refused = res !== undefined && ([401, 402, 403].includes(res.status) || /usage limits|credit balance/i.test(text ?? ""));
     const type = /"type"\s*:\s*"([a-z_]+_error)"/.exec(text ?? "")?.[1];
     this.o.log(`the key was tried with ${model}: ${res ? `HTTP ${res.status}${type ? ` ${type}` : ""}` : "the provider was not reached"}`);
     return refused ? "refused" : "open";
@@ -308,7 +332,8 @@ export class Credential {
       else if (this.nextPersistAt !== undefined && now >= this.nextPersistAt) await this.persist(this.oauth);
     } finally {
       this.busy = false;
-      this.arm();
+      if (this.halted) this.look();
+      else this.arm();
     }
   }
 
@@ -354,7 +379,7 @@ export class Credential {
       }
       const version = res.ok ? ((await res.json().catch(() => ({}))) as { data?: { version?: unknown } }).data?.version : undefined;
       if (typeof version !== "number") throw new Failed(`write failed: HTTP ${res.status}`);
-      this.version = version;
+      this.version = this.looked = version;
       this.lastPersistAt = this.o.now();
       this.lastPersistError = "";
       this.nextPersistAt = undefined;

@@ -24,7 +24,7 @@ function rig(first: string | undefined, script: { token?: Answer[]; write?: Answ
   const clock = { t: T0 };
   const place = { text: first };
   /** What OpenBao holds, when it lets the document be read; and what the provider says to a key and a model. */
-  const bao: { version: number; text?: string } = { version: 3 };
+  const bao: { version: number; text?: string } = { version: 3, text: first ?? "" };
   const provider: { says: (key: string, model: string) => { status: number; body: unknown } } = { says: () => ({ status: 200, body: {} }) };
   const timers: { fn: () => void; at: number }[] = [];
   const calls: Call[] = [];
@@ -35,7 +35,7 @@ function rig(first: string | undefined, script: { token?: Answer[]; write?: Answ
     if (url.endsWith("/v1/auth/kubernetes/login")) return answer({ status: 200, body: { auth: { client_token: BAO } } });
     if (url.includes("/metadata/")) return answer({ status: 200, body: { data: { current_version: bao.version } } });
     if (url === MESSAGES_URL) return answer(provider.says((init.headers as Record<string, string>)["x-api-key"], JSON.parse(String(init.body)).model));
-    if (init.method === undefined && bao.text !== undefined) return answer({ status: 200, body: { data: { data: { document: bao.text }, metadata: { version: bao.version } } } });
+    if (init.method === undefined) return answer(bao.text === undefined ? undefined : { status: 200, body: { data: { data: { document: bao.text }, metadata: { version: bao.version } } } });
     return answer(script.write?.shift());
   }) as typeof globalThis.fetch;
   const credential = new Credential({
@@ -56,7 +56,7 @@ function rig(first: string | undefined, script: { token?: Answer[]; write?: Answ
     await settle();
   };
   const of = (pred: (c: Call) => boolean) => calls.filter(pred);
-  return { clock, place, bao, provider, timers, calls, credential, fire, asked: () => of((c) => c.url === MESSAGES_URL), tokenCalls: () => of((c) => c.url === TOKEN_URL), writes: () => of((c) => c.url.endsWith(cfg.kvPath)) };
+  return { clock, place, bao, provider, timers, calls, credential, fire, asked: () => of((c) => c.url === MESSAGES_URL), tokenCalls: () => of((c) => c.url === TOKEN_URL), reads: () => of((c) => c.method === "GET" && c.url.endsWith(cfg.kvPath)), writes: () => of((c) => c.method === "POST" && c.url.endsWith(cfg.kvPath)) };
 }
 
 async function settle(): Promise<void> {
@@ -134,17 +134,24 @@ test("a check-and-set failure sets conflict and stops refreshing", async () => {
   await r.fire();
   assert.equal(r.credential.state().state, "conflict");
   assert.throws(() => r.credential.accessToken(), invalid);
-  assert.equal(r.timers.length, 0);
+  // the other writer's sign-in is not taken over, however often its place is looked at
+  Object.assign(r.bao, { version: 9, text: doc(T0 + 100 * HOUR) });
+  for (let i = 0; i < 3; i++) await r.fire();
+  assert.deepEqual([r.credential.state().state, r.tokenCalls().length, r.writes().length, r.timers.length], ["conflict", 1, 1, 1]);
 });
 
-test("a provider 400 sets rejected, writes nothing and stops refreshing", async () => {
+test("a provider 400 sets rejected, writes nothing and stops refreshing; a key that is stored then takes its place", async () => {
   const r = rig(doc(T0 + HOUR), { token: [{ status: 400, body: { error: "invalid_grant" } }] });
   r.credential.load();
   await r.credential.start();
   await r.fire();
   assert.equal(r.credential.state().state, "rejected");
   assert.throws(() => r.credential.accessToken(), invalid);
-  assert.deepEqual([r.writes().length, r.timers.length], [0, 0]);
+  await r.fire();
+  assert.deepEqual([r.writes().length, r.tokenCalls().length, r.credential.state().state], [0, 1, "rejected"]);
+  Object.assign(r.bao, { version: 4, text: keyDoc(KEY) });
+  await r.fire();
+  assert.deepEqual([r.credential.accessToken(), r.credential.state(), r.timers.length], [KEY, { state: "valid" }, 1]);
 });
 
 test("a failed refresh is retried after 60, 120, 240 s and then every 600 s; past expiry the state is expired", async () => {
@@ -186,7 +193,7 @@ test("an absent file sets absent and every use answers 503 simulation_credential
     r.credential.load();
     await r.credential.start();
     assert.deepEqual(r.credential.state(), { state: "absent" });
-    assert.deepEqual([r.calls.length, r.timers.map((t) => t.at - T0)], [0, [LOOK_MS]]);
+    assert.deepEqual([r.writes().length, r.tokenCalls().length, r.timers.map((t) => t.at - T0)], [0, 0, [LOOK_MS]]);
     assert.throws(() => r.credential.accessToken(), (err) => err instanceof HttpError && err.status === 503 && err.code === "simulation_credential_invalid");
     assert.equal(new OwnedLogin("e1", r.credential).token(), undefined);
   }
@@ -194,6 +201,7 @@ test("an absent file sets absent and every use answers 503 simulation_credential
 
 test("a document that is stored later is found without a restart, a sign-in and a key alike, and no other text is told of twice", async () => {
   const r = rig("");
+  delete r.bao.text;
   r.credential.load();
   await r.credential.start();
   await r.fire();
@@ -212,6 +220,7 @@ test("a document that is stored later is found without a restart, a sign-in and 
   assert.deepEqual(r.timers.map((t) => t.at), [at - LOOK_MS + HOUR - CFG.refreshMarginMs]);
 
   const k = rig(undefined);
+  delete k.bao.text;
   k.credential.load();
   await k.credential.start();
   k.place.text = JSON.stringify({ [KEY_MEMBER]: { key: KEY } });
@@ -230,7 +239,6 @@ const MODELS = ["model-a", "model-b"];
 
 test("a key that is stored in OpenBao is found there and shown to the provider before the mount has it, and the older mount never comes back", async () => {
   const r = rig("", { models: MODELS });
-  r.bao.text = "";
   r.credential.load();
   await r.credential.start();
   await r.fire();
@@ -244,12 +252,12 @@ test("a key that is stored in OpenBao is found there and shown to the provider b
   assert.deepEqual([read.method, read.headers["x-vault-token"]], ["GET", BAO]);
 
   // nothing new: the version alone is read; OpenBao that fails: the key stays, though the mount is still empty
-  const reads = r.writes().length;
+  const reads = r.reads().length;
   await r.fire();
   delete r.bao.text;
   r.bao.version = 5;
   await r.fire();
-  assert.deepEqual([r.credential.accessToken(), r.writes().length, r.asked().length], [KEY, reads + 1, 2]);
+  assert.deepEqual([r.credential.accessToken(), r.reads().length, r.asked().length], [KEY, reads + 1, 2]);
   assert.match(logs.at(-1)!, /document read failed: HTTP 500: the document in use stays/);
 
   // another key takes its place, and an empty document ends it
@@ -266,7 +274,6 @@ test("a key that the provider refuses gets no run, is shown again later, and a n
   const noCredit = { status: 400, body: { type: "error", error: { type: "invalid_request_error", message: "Your credit balance is too low to access the API." } } };
   for (const no of [{ status: 401, body: { type: "error", error: { type: "authentication_error", message: "invalid x-api-key" } } }, noCredit, { status: 403, body: {} }]) {
     const r = rig(keyDoc(KEY), { models: MODELS });
-    r.bao.text = keyDoc(KEY);
     r.provider.says = (key) => (key === KEY ? no : { status: 200, body: {} });
     r.credential.load();
     await r.credential.start();
@@ -298,7 +305,50 @@ test("a provider that is busy, or that has not one of the models, refuses no key
   one.provider.says = (_, model) => ({ status: model === "model-b" ? 403 : 200, body: {} });
   one.credential.load();
   await one.credential.start();
-  assert.deepEqual([one.credential.accessToken(), one.credential.state().state], [KEY, "valid"]);
+  assert.deepEqual([one.credential.accessToken(), one.credential.state()], [KEY, { state: "valid" }], "it is not said that each model answered");
+});
+
+test("a container that starts again uses what OpenBao holds, not its older mount", async () => {
+  const start = async (mount: string, version: number, store: string) => {
+    const r = rig(mount, { token: [tokenOk], write: [writeOk(version + 1)] });
+    Object.assign(r.bao, { version, text: store });
+    r.credential.load();
+    await r.credential.start();
+    return r;
+  };
+  assert.equal((await start("", 4, keyDoc(KEY))).credential.accessToken(), KEY);
+  assert.equal((await start(keyDoc(KEY), 5, keyDoc(KEY2))).credential.accessToken(), KEY2);
+  const gone = await start(keyDoc(KEY), 6, "");
+  assert.deepEqual([gone.credential.state(), gone.credential.stored], [{ state: "absent" }, false]);
+  // a sign-in that was refreshed since the mount was made: the spent refresh token is never sent
+  const newer = JSON.stringify({ [DOCUMENT_KEY]: { accessToken: NEW_ACCESS, refreshToken: NEW_REFRESH, expiresAt: T0 + 2 * HOUR } });
+  const s = await start(doc(T0 + HOUR), 7, newer);
+  assert.equal(s.credential.accessToken(), NEW_ACCESS);
+  await s.fire();
+  assert.deepEqual([JSON.parse(s.tokenCalls()[0].body).refresh_token, JSON.parse(s.writes()[0].body).options.cas], [NEW_REFRESH, 7]);
+});
+
+test("a key that is stored once more, or that a run has put in doubt, is shown to the provider again", async () => {
+  const r = rig(keyDoc(KEY), { models: MODELS });
+  r.credential.load();
+  await r.credential.start();
+  await r.fire();
+  assert.deepEqual([r.asked().length, r.credential.acceptedAt()], [2, T0]);
+  r.bao.version = 4;
+  await r.fire();
+  assert.deepEqual([r.asked().length, r.credential.acceptedAt()], [4, r.clock.t]);
+
+  r.credential.doubt(KEY2);
+  await r.fire();
+  assert.equal(r.asked().length, 4, "another key's failure is not its own");
+  r.provider.says = () => ({ status: 400, body: { error: { type: "invalid_request_error", message: "You have reached your specified API usage limits." } } });
+  r.credential.doubt(KEY);
+  await r.fire();
+  assert.deepEqual([r.asked().length, r.credential.state().state, r.credential.acceptedAt()], [6, "rejected", undefined]);
+  // a provider that is busy takes nothing back
+  r.provider.says = () => ({ status: 529, body: {} });
+  while (r.asked().length === 6) await r.fire();
+  assert.equal(r.credential.state().state, "rejected");
 });
 
 test("a login of the pool gives the access token in use now, and its state", async () => {
@@ -335,7 +385,7 @@ test("a document with a key is valid as it stands: nothing refreshed, nothing wr
     await r.credential.start();
     const login = new OwnedLogin("e1", r.credential);
     assert.deepEqual([login.token(), login.key, login.state()], [KEY, place, { state: "valid" }]);
-    assert.deepEqual([r.timers.map((t) => t.at - T0), r.calls.length], [[LOOK_MS], 0]);
+    assert.deepEqual([r.timers.map((t) => t.at - T0), r.tokenCalls().length, r.writes().length], [[LOOK_MS], 0, 0]);
   }
   const signIn = rig(doc(T0 + HOUR));
   signIn.credential.load();
