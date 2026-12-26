@@ -60,14 +60,14 @@ func nrsRun(t *testing.T, step, resolved string) string {
 	t.Helper()
 	root := t.TempDir()
 	for p, data := range map[string]string{nrsResolved: resolved, "/run/systemd/resolve/stub-resolv.conf": nrsStub} {
-		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o755); err != nil {
+		if err := os.MkdirAll(filepath.Dir(filepath.Join(root, p)), 0o750); err != nil {
 			t.Fatal(err)
 		}
-		if err := os.WriteFile(filepath.Join(root, p), []byte(data), 0o644); err != nil {
+		if err := os.WriteFile(filepath.Join(root, p), []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := os.Mkdir(filepath.Join(root, "etc"), 0o755); err != nil {
+	if err := os.Mkdir(filepath.Join(root, "etc"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	conf := filepath.Join(root, "etc", "resolv.conf")
@@ -76,7 +76,7 @@ func nrsRun(t *testing.T, step, resolved string) string {
 	}
 	script := strings.NewReplacer("/etc/r", root+"/etc/r", "/run/systemd/", root+"/run/systemd/").Replace(step)
 	// The exit code of the last line is not judged: cloud-init does not stop on it.
-	out, _ := exec.Command("sh", "-c", script).CombinedOutput()
+	out, _ := exec.Command("sh", "-c", script).CombinedOutput() //nolint:gosec // G204: the lines of the tree under test, in a folder of the test
 	t.Logf("step:\n%s\noutput: %s", step, out)
 	return conf
 }
@@ -105,7 +105,7 @@ func TestNodeResolver_NoSearchDomainReachesThePods(t *testing.T) {
 		}
 		checked++
 		t.Run(rel, func(t *testing.T) {
-			b, err := os.ReadFile(f)
+			b, err := os.ReadFile(f) //nolint:gosec // G304: a file of the repository, named by the test
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -117,7 +117,7 @@ func TestNodeResolver_NoSearchDomainReachesThePods(t *testing.T) {
 				t.Error("/etc/resolv.conf is written after k3s starts: the kubelet reads the old file")
 			}
 			conf := nrsRun(t, step, nrsFull)
-			if got, err := os.ReadFile(conf); err != nil || string(got) != nrsServers {
+			if got, err := os.ReadFile(conf); err != nil || string(got) != nrsServers { //nolint:gosec // G304: a file the test made
 				t.Errorf("/etc/resolv.conf = %q (%v), want the name servers only: %q", got, err, nrsServers)
 			}
 			// No server known yet: the node keeps a link to a file
