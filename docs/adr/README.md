@@ -48,6 +48,7 @@ Format: lightweight ADR (Status / Context / Decision / Consequences / Shipped-vi
 | [0043](0043-a-public-udp-port-of-a-product.md) | How a product gets a public UDP port: declared in its card, admitted by the platform, served on a host port by one pod in an edge namespace, and opened on the balancer of each cloud. | Accepted |
 | [0044](0044-notification-service-of-a-parent-sovereign.md) | One notification service with one request shape in every Sovereign, which a parent Sovereign also offers to the Sovereigns it created: channels as adapters, a child proves itself with a token of its own cluster, the sender is on a delegated subdomain, and staying on the parent after the hand-over is a recorded choice. | Proposed |
 | [0045](0045-sign-in-codes-of-a-child-with-its-own-mail-server.md) | A child Sovereign keeps `MAIL_MODE` `local` also where its parent offers its notification service, and its API sends the sign-in codes for mailboxes outside its own mail server to the parent itself. | Accepted |
+| [0047](0047-late-handover-of-an-install-that-converged-after-its-budget.md) | An install that converges after its time is handed over by its parent without a hand: every counted release Ready, the regions linked and the storage durable on two looks in a row, never after a wipe was asked for; a release candidate carries its hand-over switch off. | Accepted |
 
 > **Numbering note:** numbers 0005–0008 were reserved for records that were never written (see the ADR-0009 header). They are never used. Record 0019, allocated below, closes them.
 
