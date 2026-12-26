@@ -15,7 +15,7 @@
 # One k3s version per artifact: the one a Sovereign installs today (the providers' k3s_version
 # default). A new k3s version is a new content version and a new artifact. So is a first-boot
 # program that a pack calls in a new way: the last number rises.
-contentVersion: v1.35.10-k3s1-4
+contentVersion: v1.35.10-k3s1-5
 k3sVersion: v1.35.10+k3s1
 
 # The image the build downloads and verifies the inputs in. A build tool only: nothing of it
