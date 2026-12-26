@@ -164,6 +164,7 @@ func TestCreateDeploymentSetsTheDNSEdgeOnlySwitch(t *testing.T) {
 	t.Setenv("CATALYST_EGRESS_CIDRS", "192.0.2.10/32")
 	t.Setenv("DYNADOT_MANAGED_DOMAINS", "omani.works")
 	t.Setenv("CATALYST_HARBOR_ROBOT_TOKEN", "harbor_TEST_PLACEHOLDER")
+	t.Setenv(provisioner.EnvNotificationPublicURL, "https://notification.example.org")
 	operatorCredentialFiles(t, "huawei", huaweiOperator)
 	pdm.ResetManagedDomains()
 	h := NewWithPDM(slog.Default(), &fakePDM{})
@@ -196,6 +197,8 @@ func TestCreateDeploymentSetsTheDNSEdgeOnlySwitch(t *testing.T) {
 	}
 	if dep := val.(*Deployment); !dep.Request.DNSEdgeOnly {
 		t.Error("a deployment created now has Request.DNSEdgeOnly false: its module would keep port 53 on the control-plane nodes")
+	} else if dep.Request.MailMode != provisioner.MailModeParent {
+		t.Errorf("the record's mail mode is %q, want the one the create decided: a retry would decide it again (ADR-0044)", dep.Request.MailMode)
 	}
 	var installed provisioner.Request
 	if err := json.Unmarshal([]byte(`{"sovereignFQDN":"t1.omani.works"}`), &installed); err != nil || installed.DNSEdgeOnly {

@@ -277,9 +277,10 @@ spec:
           - "GET=^/estimate(/|$)"
           - "GET=^/assets/"
           - "GET=^/api/v1/public/"
-          # oauth2-proxy matches the request URI, query string included: the
-          # live-pricing call is POST /api/v1/public/estimates?preview=1 and an
-          # end anchor alone sent it to the sign-in page (observed on hw307).
+          # The live-pricing call is POST /api/v1/public/estimates?preview=1.
+          # Before v7.11.0 oauth2-proxy matched the query string too, and an end
+          # anchor alone sent the call to the sign-in page; since then it
+          # matches the path only, and this pattern fits both.
           - "POST=^/api/v1/public/estimates(\\?.*)?$"
 
       # ── GENERALITY PROOF (#3374 DoD box 10a) ──────────────────────────

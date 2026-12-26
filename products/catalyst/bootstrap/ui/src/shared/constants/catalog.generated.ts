@@ -2971,6 +2971,51 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-notification",
+    "slug": "notification",
+    "title": "Notification",
+    "summary": "Sends the platform's own mails, such as the console's sign-in code, itself or through the parent Sovereign.",
+    "icon": null,
+    "tagline": null,
+    "tags": [
+      "notification",
+      "mail",
+      "sign-in"
+    ],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.1.0",
+    "depends": [
+      "bp-postgres"
+    ],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A"
+            ],
+            "roles": {
+              "A": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-object-bucket",
     "slug": "object-bucket",
     "title": "Object storage (in-cluster)",
@@ -4537,6 +4582,47 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "hasUserUIEndpoint": false
   },
   {
+    "id": "bp-vcluster",
+    "slug": "vcluster",
+    "title": "vCluster",
+    "summary": "The virtual cluster of one Organization, installed by the Organization controller.",
+    "icon": "vcluster.svg",
+    "tagline": null,
+    "tags": [],
+    "visibility": "unlisted",
+    "class": "platform-component",
+    "lifecycle": "experimental",
+    "version": "0.33.401",
+    "depends": [],
+    "shareable": false,
+    "contextSchema": null,
+    "topology": {
+      "supported": [
+        "singleton"
+      ],
+      "multiRegion": "singleton",
+      "singleRegion": "singleton",
+      "perTopology": {
+        "singleton": {
+          "replication": null,
+          "switchover": null,
+          "placement": {
+            "tier": "",
+            "clusters": [
+              "A",
+              "B"
+            ],
+            "roles": {
+              "A": "singleton",
+              "B": "singleton"
+            }
+          }
+        }
+      }
+    },
+    "hasUserUIEndpoint": false
+  },
+  {
     "id": "bp-vcluster-helmrepo",
     "slug": "vcluster-helmrepo",
     "title": "vCluster HelmRepository",
@@ -4935,6 +5021,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/nemo-guardrails/blueprint.yaml",
   "platform/netbird/blueprint.yaml",
   "platform/network-policies/blueprint.yaml",
+  "platform/notification/blueprint.yaml",
   "platform/object-bucket-managed/blueprint.yaml",
   "platform/object-bucket/blueprint.yaml",
   "platform/oidc-gate/blueprint.yaml",
@@ -4968,6 +5055,7 @@ export const PLATFORM_BLUEPRINT_FILES: readonly string[] = [
   "platform/trivy/blueprint.yaml",
   "platform/valkey/blueprint.yaml",
   "platform/vcluster-helmrepo/blueprint.yaml",
+  "platform/vcluster/blueprint.yaml",
   "platform/velero/blueprint.yaml",
   "platform/virtual-machine/blueprint.yaml",
   "platform/vllm/blueprint.yaml",

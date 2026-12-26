@@ -158,13 +158,14 @@ func (p *Provider) Wipe(ctx context.Context, spec providers.WipeSpec, progress f
 		WipedAt:       time.Now().UTC(),
 	}
 
-	// Step 1 — tofu destroy. Built from a minimal Request shape so
-	// provisioner.Destroy's writeTfvars renders a valid tfvars file
-	// for the destroy run.
+	// Step 1 — tofu destroy. The request carries the credentials and the
+	// recorded regions; provisioner.Destroy runs with the variables file the
+	// create wrote and refreshes only the credentials in it.
 	destroyReq := provisioner.Request{
 		Provider:      Name,
 		DeploymentID:  spec.DeploymentID,
 		SovereignFQDN: spec.SovereignFQDN,
+		Recorded:      &spec.Recorded,
 		Credentials: map[string]string{
 			"hcloud_token":      token,
 			"hcloud_project_id": spec.Creds.Get("hcloud_project_id"),

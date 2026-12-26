@@ -32,6 +32,14 @@
 # openbao-listener-issuer-scope of bp-openbao (platform/openbao/chart) in the
 # same package: ClusterIssuer openbao-listener-ca signs only in the store's
 # own namespace.
+#
+# store_account_scope_test.go evaluates the admission rule
+# openbao-store-account-scope of the same chart: who acts as a service account
+# of the platform's core namespaces.
+#
+# database_archive_test.go evaluates the admission rule database-archive-name
+# of bp-cnpg (platform/cnpg/chart) in the same package: a running database
+# keeps the name of its archive.
 name: remote-key-scope-cel
 
 on:
@@ -41,6 +49,7 @@ on:
       - 'core/cmd/cert-manager-dynadot-webhook/remotekeyscope/**'
       - 'platform/guacamole/chart/**'
       - 'platform/openbao/chart/**'
+      - 'platform/cnpg/chart/**'
       - 'core/cmd/cert-manager-dynadot-webhook/accesssessionpods/**'
       - 'core/cmd/cert-manager-dynadot-webhook/workspacemodule/**'
       - 'docs/contracts/c5-upstream-variables.schema.json'

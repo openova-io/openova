@@ -84,7 +84,7 @@ while [ $# -gt 0 ]; do
     -X) method="$2"; shift 2 ;;
     --data-binary) data="$2"; shift 2 ;;
     -w) wfmt="$2"; shift 2 ;;
-    -o|-H|--max-time|--connect-timeout) shift 2 ;;
+    -o|-H|-K|--max-time|--connect-timeout) shift 2 ;;
     -*) shift ;;
     *) u="$1"; shift ;;
   esac

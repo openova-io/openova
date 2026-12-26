@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/rotation"
@@ -37,9 +38,11 @@ var seedStorageKeys = map[string]string{StorageAccessKey: "OBJECT_STORAGE_ACCESS
 // storageCopy is a Secret made from object-storage. rolls is one whose
 // workloads take the pair as environment, fixed at their start: they carry a
 // new pair only once rolled. The others are read again at each use.
+// primaryOnly is one whose namespace exists in the primary region alone.
 type storageCopy struct {
 	Reader
-	rolls bool
+	rolls       bool
+	primaryOnly bool
 }
 
 func sameNames(ns string) Reader {
@@ -54,15 +57,30 @@ func sameNames(ns string) Reader {
 var storageCopies = []storageCopy{
 	// The registry (kit slot 19): environment, rolled by Reloader.
 	{Reader{Namespace: "harbor", Secret: "harbor-objectstorage-credentials",
-		Fields: map[string]string{StorageAccessKey: "REGISTRY_STORAGE_S3_ACCESSKEY", StorageSecretKey: "REGISTRY_STORAGE_S3_SECRETKEY"}}, true},
+		Fields: map[string]string{StorageAccessKey: "REGISTRY_STORAGE_S3_ACCESSKEY", StorageSecretKey: "REGISTRY_STORAGE_S3_SECRETKEY"}}, true, false},
 	// The backup tool (kit slot 34): a mounted file, read at each backup.
 	{Reader{Namespace: "velero", Secret: "velero-objectstorage-credentials", INIKey: "cloud",
-		Fields: map[string]string{StorageAccessKey: "aws_access_key_id", StorageSecretKey: "aws_secret_access_key"}}, false},
+		Fields: map[string]string{StorageAccessKey: "aws_access_key_id", StorageSecretKey: "aws_secret_access_key"}}, false, false},
 	// The state back end of the Workspaces: environment of the provider pod,
 	// rolled by Reloader.
-	{sameNames("crossplane-system"), true},
+	{sameNames("crossplane-system"), true, false},
 	// The copy for the Jobs of the secrets store, which mount it at each run.
-	{sameNames("openbao"), false},
+	{sameNames("openbao"), false, false},
+	// The copy for the shared databases (kit slots 16a, 16c and 16d): the
+	// instance reads it through the API at each archive and each backup.
+	{sameNames("shared-data"), false, false},
+	// The copies for the databases the platform's own charts bring (slots 10,
+	// 11, 11a and 16b), read the same way. The Git bundle Job of namespace
+	// gitea mounts its copy anew at each run.
+	{sameNames("gitea"), false, false},
+	{sameNames("powerdns"), false, false},
+	{sameNames("powerdns-admin"), false, false},
+	{sameNames("cnpg"), false, false},
+	// Slots 13, 13f and 83 run in the primary region only, and their
+	// namespaces with them.
+	{sameNames("org-services"), false, true},
+	{sameNames("chargeback"), false, true},
+	{sameNames("ops-records"), false, true},
 }
 
 // WriteObjectStorage makes the seed of one region hold the key pair, from which
@@ -87,7 +105,7 @@ func ObjectStorageConsumers(regions []Region) []rotation.Consumer {
 	for _, g := range regions {
 		out = append(out, storageSecret{bringUpSecret{region: g, ns: storageNamespace, name: storageName, keys: sameNames("").Fields}})
 		for _, c := range storageCopies {
-			out = append(out, storageReader{reader{region: g, r: c.Reader}, c.rolls})
+			out = append(out, storageReader{reader{region: g, r: c.Reader}, c.rolls, c.primaryOnly})
 		}
 	}
 	return out
@@ -101,7 +119,8 @@ func (s storageSecret) Name() string {
 
 type storageReader struct {
 	reader
-	rolls bool
+	rolls       bool
+	primaryOnly bool
 }
 
 func (c storageReader) Name() string {
@@ -113,8 +132,18 @@ func (c storageReader) Name() string {
 
 // Carries is false, with an error that says so, when the region has no such
 // Secret: every region has each copy, so its absence proves nothing about the
-// key its reader runs on.
+// key its reader runs on. A primaryOnly copy is the exception: where its whole
+// namespace is absent, nothing there reads any key.
 func (c storageReader) Carries(ctx context.Context, fingerprint string) (bool, error) {
+	if c.primaryOnly {
+		there, err := c.namespaceExists(ctx)
+		if err != nil {
+			return false, err
+		}
+		if !there {
+			return true, nil
+		}
+	}
 	values, changed, err := c.rendered(ctx)
 	if err != nil {
 		return false, err
@@ -134,4 +163,21 @@ func (c storageReader) Carries(ctx context.Context, fingerprint string) (bool, e
 		return false, errors.New(lag)
 	}
 	return true, nil
+}
+
+// namespaceExists reads the copy's namespace. Only the API server's own "not
+// found" says it is absent; any other answer is an error.
+func (c storageReader) namespaceExists(ctx context.Context) (bool, error) {
+	path := "/api/v1/namespaces/" + c.r.Namespace
+	code, body, err := c.region.API.Get(ctx, path)
+	if err != nil {
+		return false, err
+	}
+	switch code {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	}
+	return false, apiError(http.MethodGet, path, code, body)
 }

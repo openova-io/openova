@@ -62,7 +62,7 @@ spec:
   # .github/workflows/build-sovereign-ops.yaml after every main build.
   images:
     - name: ghcr.io/openova-io/openova/sovereign-ops
-      newTag: d258b2d
+      newTag: bd71535
   postBuild:
     substituteFrom:
       - kind: ConfigMap

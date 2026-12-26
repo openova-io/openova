@@ -1,0 +1,13 @@
+{
+  "name": "sign-in-code",
+  "credential": true,
+  "channels": ["mail"],
+  "defaultLanguage": "en",
+  "subjects": {
+    "en": "Your sign-in code"
+  },
+  "values": {
+    "code": { "type": "string", "pattern": "^[0-9]{6}$" },
+    "validMinutes": { "type": "integer", "minimum": 1, "maximum": 15 }
+  }
+}

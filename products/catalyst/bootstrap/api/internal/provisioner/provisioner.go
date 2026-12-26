@@ -726,6 +726,12 @@ type Request struct {
 	// relay of the variables document, SOV-323). Nil keeps MAIL_MODE local.
 	MailRelay *MailRelay `json:"mailRelay,omitempty"`
 
+	// MailMode — how the Sovereign sends its sign-in codes (MAIL_MODE of the
+	// variables document, ADR-0044): local, relay or parent. Empty takes relay
+	// with a MailRelay, else parent where this Sovereign offers its
+	// notification service (EnvNotificationPublicURL), else local.
+	MailMode string `json:"mailMode,omitempty"`
+
 	// QAFixturesNamespace — explicit override for the qa-fixtures
 	// namespace name. Empty (default) → derived from SovereignFQDN's
 	// first label as "qa-<label>" at writeTfvars() time. Operator may
@@ -963,6 +969,14 @@ type Request struct {
 	// those reads it, and in a unit test of writeTfvars, where childVariables
 	// reads through the hook.
 	OwnDoc *OwnDocResult `json:"-"`
+
+	// destroying is set by Destroy: the variables it brings up to date must
+	// not need the parent's offer of a notification service (childMail).
+	destroying bool
+
+	// Recorded is set on the request an adapter's Wipe builds for Destroy: the
+	// place the deployment's record gives the provider group (destroy_variables.go).
+	Recorded *providers.RecordedPlace `json:"-"`
 }
 
 // OwnDocResult holds the three-way result of one read of ReadParentDocument:
@@ -1098,6 +1112,9 @@ func (r *Request) Validate() error {
 		return errors.New("sovereign FQDN is required")
 	}
 	if err := r.MailRelay.validate(); err != nil {
+		return err
+	}
+	if _, err := mailMode(r.MailMode, r.MailRelay, parentNotifyURL()); err != nil {
 		return err
 	}
 
@@ -1738,10 +1755,11 @@ type Result struct {
 	// HandoverFiredAt — UTC timestamp the catalyst-api auto-fired the
 	// handover JWT mint after the Phase-1 watch terminated with
 	// OutcomeReady (issues #764 + #768). Nil until the auto-fire
-	// happens; non-nil afterward. Tests + the wizard's provision page
-	// gate on (status=="ready" && HandoverURL != "" && HandoverFiredAt
-	// != nil) to render the "Open your Sovereign console →" button +
-	// the 5-second auto-redirect timer.
+	// happens; non-nil afterward. The provision page offers "Open your
+	// Sovereign console →" on (status=="ready" && HandoverFiredAt != nil).
+	// The link is not part of the record: its token lives five minutes,
+	// so GET /deployments/{id} mints one per read. Records of older
+	// releases carry a "handoverURL" key; it is dropped when they load.
 	HandoverFiredAt *time.Time `json:"handoverFiredAt,omitempty"`
 
 	// HandoverCompletedAt — UTC time the hand-over of the Sovereign to its
@@ -1775,24 +1793,6 @@ type Result struct {
 	// (providers.PreflightResult.Imports, precreated.go): the record names
 	// what the engine put in the cloud outside OpenTofu's own allocation.
 	PreCreated []providers.StateImport `json:"preCreated,omitempty"`
-
-	// HandoverURL — fully-qualified handover redirect URL (issues
-	// #764 + #768). Shape:
-	//
-	//   https://console.<sovereignFqdn>/auth/handover?token=<jwt>
-	//
-	// The token is RS256-signed by catalyst-api's handoverjwt.Signer
-	// (claims contract documented in internal/handoverjwt/signer.go);
-	// the Sovereign-side /auth/handover handler validates it, mints a
-	// session, and 302s to /console/dashboard. The URL is durable on
-	// the deployment record so a Pod restart between the mint and the
-	// browser-side redirect still surfaces the same URL on the next
-	// /deployments/{id} poll. Empty until the auto-fire happens; the
-	// JWT inside expires after 5 minutes per
-	// handoverjwt.DefaultTTL — re-mint is the operator's manual
-	// "Open Sovereign console" path (POST
-	// /deployments/{id}/mint-handover-token).
-	HandoverURL string `json:"handoverURL,omitempty"`
 
 	// Regions — per-region HelmRelease health census (#3611). For a
 	// multi-region deployment this is the ONLY honest read of how each
@@ -2926,6 +2926,7 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 		return ownErr
 	}
 	req.OwnDoc = &OwnDocResult{Own: p.ownDoc, Found: p.ownDocFound}
+	req.destroying = true
 
 	// The child's virtual key of this Sovereign's model gateway ends with it
 	// (AIP-321): revoked first, so a failed revoke destroys nothing and the
@@ -2940,7 +2941,8 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 	if groups := ProviderGroups(&req); len(groups) > 1 {
 		return p.destroyGroups(ctx, req, groups, emit)
 	}
-	return p.destroyDir(ctx, req, filepath.Join(p.WorkDir, req.workdirKey()), nil, emit)
+	dir, place := req.recordedDir()
+	return p.destroyDir(ctx, req, filepath.Join(p.WorkDir, dir), place, emit)
 }
 
 // destroyDir destroys what the tofu working directory deployDir holds for
@@ -2970,40 +2972,12 @@ func (p *Provisioner) destroyDir(ctx context.Context, req Request, deployDir str
 	if err := stageModule(modulePath, deployDir); err != nil {
 		return fmt.Errorf("stage tofu module: %w", err)
 	}
-	// #3140: the wipe-time req is often reconstructed without the topology
-	// (regions/ssh_public_key/org_email/obs_bucket_name). Overwriting the
-	// complete provision-time tofu.auto.tfvars.json with it makes `tofu destroy`
-	// fail variable-validation, forcing the providerPurge fallback. An adapter
-	// that declares providers.KeptVariables (its credentials come from the
-	// credential files, not the tfvars file) keeps the complete file when req
-	// lacks the regions; any other adapter's file is written again (its token
-	// is re-prompted into req at wipe time). A partially-cleaned workdir (file
-	// removed) still falls through to writeTfvars.
-	tfvarsPath := filepath.Join(deployDir, "tofu.auto.tfvars.json")
-	_, tfvarsStatErr := os.Stat(tfvarsPath)
-	kept, keepsVariables := keptVariables(req.Provider)
-	if keepsVariables && len(req.Regions) == 0 && tfvarsStatErr == nil {
-		emit("tofu-destroy", "info", "#3140: preserving complete provision-time tofu.auto.tfvars.json (wipe req lacks topology)")
-		// SOV-131, SOV-338: a kept file may lack the module input
-		// `variables` or hold a document of an older contract, and
-		// `tofu destroy` needs that input with exactly the contract keys.
-		if err := addVariablesIfMissing(tfvarsPath, req); err != nil {
-			return fmt.Errorf("add variables to tfvars: %w", err)
-		}
-		// CLD-090: a kept file written before module contract version 1
-		// has `regions` entries without cloud_region, and the module no
-		// longer accepts them.
-		if err := addCloudRegionIfMissing(tfvarsPath, req, kept.RegionVariable()); err != nil {
-			return fmt.Errorf("add cloud_region to tfvars: %w", err)
-		}
-		// CLD-162: a kept file written before the installation values became
-		// inputs lacks them; they are regenerated from the record and the
-		// effective profile before any tofu command, never defaulted.
-		if err := RegenerateInstallationVariables(tfvarsPath, req); err != nil {
-			return fmt.Errorf("add installation values to tfvars: %w", err)
-		}
-	} else if err := writeVariables(deployDir, req, place); err != nil {
-		return fmt.Errorf("write tfvars: %w", err)
+	// #3140: the wipe-time req is often reconstructed without the topology,
+	// so the variables of the create are kept and checked against the record
+	// before any tofu command (settleDestroyVariables).
+	if err := settleDestroyVariables(deployDir, req, place, emit); err != nil {
+		emit("tofu-destroy", "error", err.Error())
+		return err
 	}
 
 	// CLD-176: the bootstrap units go first, in reverse order, each from its
@@ -4189,7 +4163,16 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 		v.TimeZone = tz
 	}
 	v.RingsDisabled = slices.Clone(req.RingsDisabled) // SOV-765: RINGS_DISABLED_JSON
-	req.MailRelay.apply(&v)
+	// ADR-0044: the notification service this parent offers. A parent that
+	// itself sends through its own parent offers none: there is one hop only.
+	mode, notifyURL, err := childMail(req, &OwnDocResult{Own: mine, Found: found})
+	if err != nil {
+		return nil, fmt.Errorf("variables document: %w", err)
+	}
+	v.ParentNotifyURL = notifyURL
+	if req.MailRelay.apply(&v); mode == MailModeParent {
+		v.MailMode = mode
+	}
 	v.CloudCredentialMode = "supplied"
 	if req.CloudCredentialMode == CredentialModeMinted {
 		v.CloudCredentialMode = CredentialModeMinted // SOV-405: the child holds a minted key

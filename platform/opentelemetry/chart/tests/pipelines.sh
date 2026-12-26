@@ -8,9 +8,10 @@
 #   C3  the writers are the store endpoints of the record, each sending
 #       X-Scope-OrgID anonymous; no other exporter is defined: debug left (O3);
 #   C4  the receivers: OTLP, the node's container logs, the node's kubelet (cAdvisor),
-#       the API's pods on the node, the collector's own metrics; no jaeger, no zipkin.
+#       the API's pods and the platform's database instances on the node, the
+#       collector's own metrics; no jaeger, no zipkin.
 #       Each pod scrapes its own node only: the kubelet target is the pod's host IP
-#       and the API's discovery selects the pod's node (O2, O3);
+#       and the two pod discoveries select the pod's node (O2, O3);
 #   C5  the Service keeps its name and exactly the OTLP ports 4317 and 4318, type
 #       ClusterIP, internalTrafficPolicy Local; no container port binds the node; the
 #       default Instrumentation of slot 19c names this Service (O5);
@@ -63,7 +64,7 @@ c2() {
   got="$(yq '.service.pipelines | keys | sort | join(",")' "$r")"
   [ "$got" = "logs,metrics,traces" ] || { echo "    pipelines: '$got'"; bad=1; }
   for want in \
-    "metrics|otlp,prometheus,prometheus/kubelet,prometheus/catalyst-api|memory_limiter,batch|otlp_http/mimir" \
+    "metrics|otlp,prometheus,prometheus/kubelet,prometheus/catalyst-api,prometheus/cnpg|memory_limiter,batch|otlp_http/mimir" \
     "logs|otlp,filelog|memory_limiter,batch|otlp_http/loki" \
     "traces|otlp|memory_limiter,batch|otlp_grpc/tempo"; do
     p="${want%%|*}"
@@ -91,13 +92,17 @@ c3() {
 c4() {
   local r="$1" rd="$2" bad=0 got
   got="$(yq '.receivers | keys | sort | join(",")' "$r")"
-  [ "$got" = "filelog,otlp,prometheus,prometheus/catalyst-api,prometheus/kubelet" ] || { echo "    receivers: '$got'"; bad=1; }
+  [ "$got" = "filelog,otlp,prometheus,prometheus/catalyst-api,prometheus/cnpg,prometheus/kubelet" ] || { echo "    receivers: '$got'"; bad=1; }
   got="$(yq '.receivers.otlp.protocols.grpc.endpoint + " " + .receivers.otlp.protocols.http.endpoint + " " + (.receivers.filelog.include | join(","))' "$r")"
   [ "$got" = '${env:MY_POD_IP}:4317 ${env:MY_POD_IP}:4318 /var/log/pods/*/*/*.log' ] || { echo "    otlp and filelog: '$got'"; bad=1; }
   got="$(yq '.receivers["prometheus/kubelet"].config.scrape_configs[0] | .scheme + " " + .metrics_path + " " + (.static_configs[0].targets | join(","))' "$r")"
   [ "$got" = 'https /metrics/cadvisor ${env:OTEL_K8S_NODE_IP}:10250' ] || { echo "    kubelet scrape: '$got'"; bad=1; }
   got="$(yq '.receivers["prometheus/catalyst-api"].config.scrape_configs[0] | (.kubernetes_sd_configs[0].namespaces.names | join(",")) + " " + .kubernetes_sd_configs[0].selectors[0].field + " " + .kubernetes_sd_configs[0].selectors[0].label + " " + .relabel_configs[0].action + ":" + .relabel_configs[0].regex' "$r")"
   [ "$got" = 'catalyst-system spec.nodeName=${env:OTEL_K8S_NODE_NAME} app.kubernetes.io/name=catalyst-api keep:8080' ] || { echo "    API scrape: '$got'"; bad=1; }
+  got="$(yq '.receivers["prometheus/cnpg"].config.scrape_configs[0] | (.kubernetes_sd_configs[0].namespaces.names | join(",")) + " " + .kubernetes_sd_configs[0].selectors[0].field + " " + .kubernetes_sd_configs[0].selectors[0].label + " " + .relabel_configs[0].action + ":" + .relabel_configs[0].regex' "$r")"
+  [ "$got" = 'chargeback,cnpg,gitea,harbor,newapi,ops-records,org-services,powerdns,powerdns-admin,shared-data spec.nodeName=${env:OTEL_K8S_NODE_NAME} cnpg.io/podRole=instance keep:9187' ] || { echo "    database scrape: '$got'"; bad=1; }
+  got="$(yq '.receivers["prometheus/cnpg"].config.scrape_configs[0].relabel_configs | map(select(has("target_label")) | .target_label) | join(",")' "$r")"
+  [ "$got" = 'namespace,pod,cluster' ] || { echo "    labels of the database scrape: '$got'"; bad=1; }
   got="$(yq ea -N "select(.kind == \"DaemonSet\" and .metadata.name == \"$ds\") | .spec.template.spec.containers[0].env[] | select(.name == \"OTEL_K8S_NODE_IP\" or .name == \"OTEL_K8S_NODE_NAME\") | .name + \"=\" + .valueFrom.fieldRef.fieldPath" "$rd" | tr '\n' ' ')"
   [ "$got" = "OTEL_K8S_NODE_NAME=spec.nodeName OTEL_K8S_NODE_IP=status.hostIP " ] || { echo "    node of the pod: '$got'"; bad=1; }
   return "$bad"
@@ -136,7 +141,7 @@ c2 "$tmp/relay.yaml" && pass "metrics, logs and traces, memory_limiter then batc
 echo "[bp-opentelemetry] C3: the writers"
 c3 "$tmp/relay.yaml" && pass "mimir, loki and tempo at the record's endpoints with X-Scope-OrgID anonymous; no debug" || fail "C3"
 echo "[bp-opentelemetry] C4: the receivers"
-c4 "$tmp/relay.yaml" "$tmp/r.yaml" && pass "OTLP, container logs, kubelet cAdvisor and the API's pods of the pod's own node, self-scrape" || fail "C4"
+c4 "$tmp/relay.yaml" "$tmp/r.yaml" && pass "OTLP, container logs, kubelet cAdvisor, the API's pods and the database instances of the pod's own node, self-scrape" || fail "C4"
 echo "[bp-opentelemetry] C5: the endpoint for workloads"
 c5 "$tmp/r.yaml" && pass "Service $svc, ClusterIP, Local, OTLP 4317 and 4318 only; no hostPort" || fail "C5"
 inst="$(yq '.defaultInstrumentation.exporterEndpoint' "$repo/platform/opentelemetry-operator/chart/values.yaml")"
@@ -175,6 +180,8 @@ EOF
 render "$tmp/m4.yaml" -f "$tmp/m4-values.yaml"
 relay "$tmp/m4.yaml" "$tmp/m4-relay.yaml"
 if c4 "$tmp/m4-relay.yaml" "$tmp/m4.yaml" >/dev/null; then fail "C4 accepts a kubelet that is not the pod's node"; else pass "C4 refuses a kubelet that is not the pod's node"; fi
+yq '.receivers["prometheus/cnpg"].config.scrape_configs[0].kubernetes_sd_configs[0].namespaces.names = ["shared-data"]' "$tmp/relay.yaml" > "$tmp/m4b-relay.yaml"
+if c4 "$tmp/m4b-relay.yaml" "$tmp/r.yaml" >/dev/null; then fail "C4 accepts a scrape that leaves databases out"; else pass "C4 refuses a scrape that leaves databases out"; fi
 render "$tmp/m5.yaml" --set "$k.ports.otlp.hostPort=4317"
 if c5 "$tmp/m5.yaml" >/dev/null; then fail "C5 accepts a hostPort"; else pass "C5 refuses a hostPort"; fi
 render "$tmp/m6.yaml" --set "$k.networkPolicy.enabled=true"

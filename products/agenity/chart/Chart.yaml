@@ -381,7 +381,21 @@ version: 0.5.46
 # 0.9.16: the agenity source is agenity 0.9.5. The sign-in screen no longer
 # reports a failure after a sign-in that worked, no agent writes over
 # ~/.claude/CLAUDE.md, and the program reports its version.
-appVersion: "0.9.16"
+# 0.9.17: the agenity source is agenity 0.12.2, with Claude Code 2.1.357. "Connect
+# Claude account" works with the home that this chart prepares: claude-code asks no
+# first question there, so 0.11.0 waited for an address that did not come.
+# After a restart of the Pod the agents and their teams come back, Claude Code with
+# its conversation. Each agent has a
+# credential of its own, its role decides which of the runtime's tools it may use,
+# and pages of other websites can start no agent. An open terminal ends after 15
+# minutes and the page connects again by itself, so the sign-in gate is asked again.
+# Libraries
+# with known faults are replaced, and it is built with Go 1.27. "Built-in" as the place for code works in
+# one container, agents without a folder no longer take the whole processor for up
+# to 90 seconds when they start, the address to sign in to Claude is whole, and an
+# agent's start reads a question of Claude Code before it answers. The licences of
+# what is in the program and in the dashboard stand in /app.
+appVersion: "0.9.17"
 keywords:
   - agenity
   - agent-runtime

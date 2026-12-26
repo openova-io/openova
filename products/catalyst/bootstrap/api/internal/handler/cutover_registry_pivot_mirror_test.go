@@ -337,15 +337,21 @@ ops() {
   esac
 }
 curl() {
-  _c_m=GET; _c_d=""; _c_u=""
+  _c_m=GET; _c_d=""; _c_u=""; _c_k=""
+  case "$*" in *made-up-token*) rec "the token is an argument of curl" ;; esac
   while [ "$#" -gt 0 ]; do
     case "$1" in
       -X) _c_m="$2"; shift ;;
       --data) _c_d="$2"; shift ;;
+      -K) _c_k=$(cat); shift ;;
       *) _c_u="$1" ;;
     esac
     shift
   done
+  case "${_c_u}" in
+    "${vars_url}" | "${cm_url}")
+      [ "${_c_k}" = 'header = "Authorization: Bearer made-up-token"' ] || { rec "a call without the token: ${_c_m} ${_c_u}"; return 22; } ;;
+  esac
   case "${_c_m} ${_c_u}" in
     "GET ${vars_url}") rec "read vars"; doc_of vars ;;
     "GET ${cm_url}") rec "read status"; doc_of status ;;
@@ -390,7 +396,7 @@ func sweepFns(t *testing.T, chart string) string {
 	t.Helper()
 	var b strings.Builder
 	for _, fn := range []string{"keep_node_registries", "install_node_registries", "compare_node_registries",
-		"restore_node_registries", "own_node_registries", "pick_target", "files_drifted", "write_node_ack", "apply_state"} {
+		"restore_node_registries", "own_node_registries", "api_curl", "pick_target", "files_drifted", "write_node_ack", "apply_state"} {
 		b.WriteString(sliceShellFn(t, chart, fn))
 	}
 	return b.String()
@@ -441,7 +447,13 @@ func runSweep(t *testing.T, pre, call string, env sweepEnv) (string, []string) {
 			}
 		}
 	}
-	vars := []string{"calls=" + rec, "docs=" + docs, "max_sweeps=" + strconv.Itoa(env.maxSweeps)}
+	// The token is a file api_curl reads; the curl stub refuses a call that does
+	// not bring it on standard input.
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("made-up-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	vars := []string{"token_file=" + tokenFile, "calls=" + rec, "docs=" + docs, "max_sweeps=" + strconv.Itoa(env.maxSweeps)}
 	for _, name := range sweepRCNames {
 		rc, ok := env.rc[name]
 		if !ok {
@@ -454,7 +466,7 @@ func runSweep(t *testing.T, pre, call string, env sweepEnv) (string, []string) {
 			t.Fatalf("sweepEnv sets the exit codes of %q, which no stub reads", name)
 		}
 	}
-	script := "set -u\nNODE_NAME=test-node\nLOCAL_REGISTRY_HOST=registry.t99.omani.works\nCT=\"\"\ncacert=/ca.crt\ntoken=t\n" +
+	script := "set -u\nNODE_NAME=test-node\nLOCAL_REGISTRY_HOST=registry.t99.omani.works\nCT=\"\"\ncacert=/ca.crt\n" +
 		"cm_url=https://api/status\nvars_url=https://api/vars\n" +
 		"node_registries=/node/registries.yaml\nrendered_registries=/render/registries.yaml\nsovereign_ops=ops\n" +
 		init.String() + "sweeps=0\n" + sweepStubs + sweepFns(t, chart) +

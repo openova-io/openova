@@ -483,7 +483,8 @@ func TestReadiness(t *testing.T) {
 
 // TestSyncLoadsTheObjectives: the platform's objectives, the files of
 // clusters/_template/sovereign-region/observability/, each become their ruler namespace with
-// every rule of the file, its absent alert included.
+// every rule of the file, its absent alert included; so does the file of the
+// alerts on the databases' archives.
 func TestSyncLoadsTheObjectives(t *testing.T) {
 	dir := "../../../../clusters/_template/sovereign-region/observability"
 	files, err := filepath.Glob(filepath.Join(dir, "*.yaml"))
@@ -516,9 +517,8 @@ func TestSyncLoadsTheObjectives(t *testing.T) {
 	}
 	got := fr.snapshot()
 	for _, o := range objs {
-		name := strings.TrimPrefix(o.Metadata.Name, "slo-")
-		groups := got["prometheusrule_mimir_slo-"+name]
-		if len(groups) != 1 || groups[0].Name != "slo-"+name || len(groups[0].Rules) != len(o.Spec.Groups[0].Rules) {
+		groups := got["prometheusrule_mimir_"+o.Metadata.Name]
+		if len(groups) != 1 || groups[0].Name != o.Metadata.Name || len(groups[0].Rules) != len(o.Spec.Groups[0].Rules) {
 			t.Fatalf("the ruler holds %+v for %s, want its one group with %d rules", groups, o.Metadata.Name, len(o.Spec.Groups[0].Rules))
 		}
 		alerts := []string{}
@@ -527,7 +527,11 @@ func TestSyncLoadsTheObjectives(t *testing.T) {
 				alerts = append(alerts, r.Alert)
 			}
 		}
-		if want := []string{"SLOErrorBudgetBurnFast", "SLOErrorBudgetBurnSlow", "SLOIndicatorAbsent"}; !slices.Equal(alerts, want) {
+		want := []string{"SLOErrorBudgetBurnFast", "SLOErrorBudgetBurnSlow", "SLOIndicatorAbsent"}
+		if o.Metadata.Name == "database-archive" {
+			want = []string{"DatabaseArchiveFailing", "DatabaseArchiveWaiting"}
+		}
+		if !slices.Equal(alerts, want) {
 			t.Fatalf("%s: the ruler evaluates the alerts %v, want %v", o.Metadata.Name, alerts, want)
 		}
 	}

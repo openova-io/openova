@@ -417,37 +417,12 @@ func (h *Handler) runProvisioningRetry(dep *Deployment, retriedPhase string) {
 		return
 	}
 
-	// #5381 — a retry MUST run the SAME post-apply chain as
-	// runProvisioning. Before this, retryPhase0 set Status="ready"
-	// straight off a successful Provision() and never called
-	// commitPDMWithRetry / upsertSovereignParentZoneRecordsFromResult /
-	// runPhase1Watch. Those live only in runProvisioning, so the
-	// operator's "Retry phase" button could stamp a deployment READY
-	// with **no DNS records committed and no Phase-1 watch** — a green
-	// wizard pill over a Sovereign whose console FQDN does not resolve
-	// (observed live: console./api./<sovereign-fqdn> all NXDOMAIN
-	// while the record claimed a terminal status). Marking ready without
-	// the DNS commit is the same fabricated-verdict class as the #5381
-	// region-truncation bug this ticket fixed; both make the control
-	// plane lie about a Sovereign's real state.
-	//
-	// Order mirrors runProvisioning exactly: PDM commit (pool-allocated
-	// FQDNs) → parent-zone A records (BYO parent shapes, best-effort) → the
-	// zone's delegation (SOV-310) → Phase-1 HelmRelease watch, which flips
-	// Status to ready; runPhase1Watch owns that transition, not this code, so a
-	// retry can no longer out-run its own convergence proof.
-	dep.mu.Lock()
-	dep.Result = result
-	dep.mu.Unlock()
-
-	h.commitPDMWithRetry(dep, result)
-	h.upsertSovereignParentZoneRecordsFromResult(context.Background(), dep, result)
-	startDelegation(h, dep, result)
-
-	h.log.Info("retry provision complete — running post-apply chain (PDM commit + phase-1 watch)",
+	// #5381: a retry runs the same chain as a first apply (status, DNS,
+	// delegation, phase-1 watch). Without it a retried deployment read ready
+	// with no DNS record and no watch behind it.
+	h.log.Info("retry provision complete: running the post-apply chain",
 		"id", dep.ID, "phase", retriedPhase)
-
-	h.runPhase1Watch(dep)
+	applyComplete(h, dep, result)
 
 	dep.mu.Lock()
 	dep.FinishedAt = time.Now()

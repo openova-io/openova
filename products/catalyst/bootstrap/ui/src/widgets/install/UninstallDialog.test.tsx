@@ -13,6 +13,15 @@ function withProviders(node: React.ReactNode) {
   return <QueryClientProvider client={qc}>{node}</QueryClientProvider>
 }
 
+const boundParameters = {
+  bindings: {
+    db: { capability: 'postgres', implementation: 'bp-postgres-managed' },
+    audit: { capability: 'postgres', implementation: 'bp-postgres-managed' },
+    cache: { capability: 'postgres', implementation: 'bp-postgres' },
+    files: { capability: 'object-storage', implementation: 'bp-object-bucket-managed' },
+  },
+}
+
 afterEach(() => cleanup())
 
 describe('UninstallDialog', () => {
@@ -90,5 +99,50 @@ describe('UninstallDialog', () => {
       target: { value: 'WP-PROD' },
     })
     expect((screen.getByTestId('uninstall-dialog-confirm') as HTMLButtonElement).disabled).toBe(true)
+  })
+
+  it('with bound managed databases: names each one that goes, and no other binding', () => {
+    render(
+      withProviders(
+        <UninstallDialog
+          open
+          onClose={() => undefined}
+          sovereignId="dep-1"
+          applicationName="wp-prod"
+          parameters={boundParameters}
+          disableNetwork
+        />,
+      ),
+    )
+    const warning = screen.getByTestId('uninstall-dialog-managed-databases').textContent
+    expect(warning).toBe(
+      'Warning: uninstalling deletes these managed databases at once, with all data: audit, db.',
+    )
+    const text = screen.getByTestId('uninstall-dialog-data').textContent
+    expect(text).toContain('A managed database bound to the Application is deleted at once with its data')
+    expect(text).toContain('A managed bucket is deleted once it is empty.')
+    expect(text).toContain('A database or bucket bound from the in-cluster service is kept.')
+    expect(document.body.textContent).not.toMatch(/survives/)
+  })
+
+  it('without a bound managed database: the general sentence alone', () => {
+    render(
+      withProviders(
+        <UninstallDialog
+          open
+          onClose={() => undefined}
+          sovereignId="dep-1"
+          applicationName="wp-prod"
+          parameters={{ domain: 'shop.acme.com' }}
+          disableNetwork
+        />,
+      ),
+    )
+    expect(screen.queryByTestId('uninstall-dialog-managed-databases')).toBeNull()
+    const text = screen.getByTestId('uninstall-dialog-data').textContent
+    expect(text).toContain('A managed database bound to the Application is deleted at once with its data')
+    expect(text).toContain('A managed bucket is deleted once it is empty.')
+    expect(text).toContain('A database or bucket bound from the in-cluster service is kept.')
+    expect(document.body.textContent).not.toMatch(/survives/)
   })
 })

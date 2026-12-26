@@ -30,7 +30,7 @@ spec:
   card:
     title: Agenity
     summary: Your AI engineering team — sign in to Claude with your Organization's own plan, start an agent on one of your git repositories, and chat with it. It also creates Applications in your Organization for you.
-    description: Install Agenity into your Organization and open its dashboard. It is empty until you start an agent. The button Spawn opens a wizard that asks for a repository at GitHub, GitLab or Bitbucket, with an access token of yours, and for a sign-in to Claude with the Organization's own plan. No plan is included. Then chat with your agent (Claude Opus 4.7 unless you pick another model). Through the OpenOva MCP it creates Applications in YOUR Organization, and in no other, on behalf of the Organization's owner.
+    description: Install Agenity into your Organization and open its dashboard. It is empty until you start an agent. The button Spawn opens a wizard that asks for a repository at GitHub, GitLab or Bitbucket, with an access token of yours, and for a sign-in to Claude with the Organization's own plan. No plan is included. Then chat with your agent (Claude Opus 5.6 unless you pick another model). Through the OpenOva MCP it creates Applications in YOUR Organization, and in no other, on behalf of the Organization's owner.
     icon: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHRleHQgeD0iMTYiIHk9IjIyIiBmb250LXNpemU9IjIwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjZmZhNTAwIj7inLs8L3RleHQ+PC9zdmc+Cg==
     iconLight: data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHZpZXdCb3g9IjAgMCAzMiAzMiI+PHRleHQgeD0iMTYiIHk9IjIyIiBmb250LXNpemU9IjIwIiB0ZXh0LWFuY2hvcj0ibWlkZGxlIiBmaWxsPSIjZmZhNTAwIj7inLs8L3RleHQ+PC9zdmc+Cg==
     license: MIT
@@ -3174,6 +3174,59 @@ spec:
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint
 metadata:
+  name: bp-notification
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.1.0
+  card:
+    title: Notification
+    summary: Sends the platform's own mails, such as the console's sign-in code, itself or through the parent Sovereign.
+    description: One service per Sovereign takes every notice of the platform, keeps it sealed until it is sent and records what became of it. It hands the mail to the Sovereign's own mail server or, on a cloud that closes the mail port, to the notification service of the parent Sovereign over HTTPS.
+    license: Apache-2.0
+    tags: [notification, mail, sign-in]
+  visibility: unlisted
+  class: platform-component
+  lifecycle: experimental
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: bp-notification
+    databaseClusters:
+      fullname:
+        name: notification
+      suffixes: [-pg]
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: bp-notification
+    version: 0.1.0
+  depends:
+  - blueprint: bp-postgres
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ""
+          clusters: [A]
+          roles:
+            A: singleton
+  multiInstance:
+    enabled: false
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
   name: bp-object-bucket
   labels:
     catalyst.openova.io/managed-by: catalog-seed
@@ -3589,8 +3642,7 @@ spec:
         properties:
           name:
             type: string
-            default: postgres
-            description: Cluster name = the data-instance identity.
+            description: Cluster name = the data-instance identity. An order without it gets the name of its Application; a server that runs keeps the name it has, because a new name is a new, empty server.
           storageSize:
             type: string
             default: 5Gi
@@ -4764,6 +4816,51 @@ spec:
     visibility: private
     launchDefault: false
     ssoEnabled: false
+---
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-vcluster
+  labels:
+    catalyst.openova.io/managed-by: catalog-seed
+    catalyst.openova.io/origin: openova-public
+    catalyst.openova.io/curation: openova-public
+    app.kubernetes.io/managed-by: {{ $managedBy }}
+    app.kubernetes.io/instance: {{ $instance }}
+spec:
+  version: 0.33.401
+  visibility: unlisted
+  class: platform-component
+  lifecycle: experimental
+  card:
+    title: vCluster
+    summary: The virtual cluster of one Organization, installed by the Organization controller.
+    icon: vcluster.svg
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ""
+          clusters: [A, B]
+          roles:
+            A: singleton
+            B: singleton
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: vcluster
+  source:
+    kind: HelmRepository
+    type: oci
+    url: oci://ghcr.io/openova-io
+    chart: vcluster
+    version: 0.33.401
+  endpoints: []
 ---
 apiVersion: catalyst.openova.io/v1
 kind: Blueprint

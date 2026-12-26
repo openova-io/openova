@@ -80,4 +80,13 @@ spec:
       {{ $k }}: {{ $v | quote }}
       {{- end }}
   {{- end }}
+  {{- /* Decision record 0036, B1: archive and daily backup (_cnpg-backup.tpl). */}}
+  {{- $backup := (dict "backup" .Values.cnpg.backup "name" (include "chargeback.cnpgClusterName" .) "namespace" .Release.Namespace) }}
+  {{- with include "chargeback.cnpgBackupSpec" $backup }}
+  {{- . | nindent 2 }}
+  {{- end }}
+{{- with include "chargeback.cnpgBackupSchedule" $backup }}
+---
+{{ . }}
+{{- end }}
 {{- end }}

@@ -172,6 +172,7 @@ export const COMPONENT_LOGOS: Readonly<Record<string, string>> = {
   "temporal": "temporal.svg",
   "trivy": "trivy.png",
   "valkey": "valkey.svg",
+  "vcluster": "vcluster.svg",
   "velero": "velero.svg",
   "vllm": "vllm.png",
   "vpa": "vpa.svg",

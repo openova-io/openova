@@ -456,7 +456,7 @@ func TestReleaseFollowerMintsItsTokenFromTheRegionsAdminCredential_CTL801(t *tes
 	id, cand := f.candidate(1, f.laterRelease)
 	bin := t.TempDir()
 	calls := filepath.Join(bin, "calls.log")
-	stub := "#!/bin/sh\necho \"$*\" >> '" + calls + "'\ncase \"$*\" in *\"-X POST\"*) printf '{\"id\":1,\"sha1\":\"0123456789abcdef0123456789abcdef01234567\"}';; esac\nexit 0\n"
+	stub := "#!/bin/sh\necho \"$*\" >> '" + calls + "'\ncase \"$*\" in \"-K - \"*) sed 's/^/stdin: /' >> '" + calls + "';; esac\ncase \"$*\" in *\"-X POST\"*) printf '{\"id\":1,\"sha1\":\"0123456789abcdef0123456789abcdef01234567\"}';; esac\nexit 0\n"
 	if err := os.WriteFile(filepath.Join(bin, "curl"), []byte(stub), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -469,10 +469,13 @@ func TestReleaseFollowerMintsItsTokenFromTheRegionsAdminCredential_CTL801(t *tes
 		t.Fatalf("a follower with the admin credential and no token: exit %d, result %v\n%s", code, r, out)
 	}
 	b, _ := os.ReadFile(filepath.Clean(calls))
-	mint := regexp.MustCompile(`(?m)^-fsS --max-time 40 -u gitea_admin:s3cret -X POST .*/api/v1/users/gitea_admin/tokens$`)
-	revoke := regexp.MustCompile(`(?m)^-fsS -o /dev/null --max-time 40 -u gitea_admin:s3cret -X DELETE .*/api/v1/users/gitea_admin/tokens/release-follower-[0-9]+$`)
+	mint := regexp.MustCompile(`(?m)^-K - -fsS --max-time 40 -X POST .*/api/v1/users/gitea_admin/tokens\nstdin: user = "gitea_admin:s3cret"$`)
+	revoke := regexp.MustCompile(`(?m)^-K - -fsS -o /dev/null --max-time 40 -X DELETE .*/api/v1/users/gitea_admin/tokens/release-follower-[0-9]+\nstdin: user = "gitea_admin:s3cret"$`)
 	if !mint.Match(b) || !revoke.Match(b) {
 		t.Fatalf("want the mint with the admin credential and its revoke at exit, curl was called with:\n%s", b)
+	}
+	if regexp.MustCompile(`(?m)^-.*s3cret`).Match(b) {
+		t.Fatalf("the admin password is an argument of curl:\n%s", b)
 	}
 	if strings.Contains(out, "0123456789abcdef") {
 		t.Fatalf("the minted token is printed:\n%s", out)

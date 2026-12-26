@@ -50,6 +50,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 )
 
 // isCRDNotInstalledErr — string-fallback detector for the
@@ -143,11 +144,7 @@ func rbacAssignScopeKeyForType(in string) string {
 // tier-owner roles (post-EPIC-3 T2) and the legacy
 // application-admin role (pre-EPIC-3) so the rollout can be staged
 // without breaking existing SREs.
-var rbacAssignPrivilegedRoles = []string{
-	"catalyst-admin",
-	"catalyst-owner",
-	"application-admin",
-}
+var rbacAssignPrivilegedRoles = orgaccess.GrantRoles
 
 // ── Wire shapes ──────────────────────────────────────────────────────
 
@@ -425,6 +422,10 @@ func (h *Handler) serveRBACAssign(w http.ResponseWriter, r *http.Request, dep *D
 	normalizeRBACAssignRequest(&body)
 	if code, msg, ok := validateRBACAssignRequestStrict(body); !ok {
 		writeRBACAssignValidationError(w, code, msg)
+		return
+	}
+	if !orgaccess.MayGrant(auth.ClaimsFromContext(r.Context()), body.Tier) {
+		writeRBACAssignForbidden(w, orgaccess.TierAboveCaller)
 		return
 	}
 
@@ -1104,20 +1105,5 @@ func validateRBACAssignRequest(req rbacAssignRequest) (string, bool) {
 // list ⇒ false. Conservative-by-default: any unrecognized claim shape
 // rejects.
 func rbacAssignCallerAuthorized(claims *auth.Claims) bool {
-	if claims == nil {
-		return false
-	}
-	for _, want := range rbacAssignPrivilegedRoles {
-		if claims.HasRealmRole(want) {
-			return true
-		}
-	}
-	// Tier check via the custom `tier` claim (admin/owner): a Sovereign
-	// with the EPIC-3 protocol mapper wired emits this claim directly,
-	// so we don't have to walk realm_access.roles for tier-* role names.
-	switch strings.ToLower(strings.TrimSpace(claims.Tier)) {
-	case "admin", "owner":
-		return true
-	}
-	return false
+	return orgaccess.HasGrantRole(claims)
 }

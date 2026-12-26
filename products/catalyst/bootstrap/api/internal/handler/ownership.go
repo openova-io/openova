@@ -191,3 +191,9 @@ func admitBearer(h *Handler, w http.ResponseWriter, r *http.Request, id, storedH
 	writeJSON(w, ref.Status, ref.Body)
 	return false
 }
+
+// administersOrReads admits a sovereign-admin and whoever readableHere admits:
+// on a Sovereign its session, elsewhere the owner of the deployment.
+func administersOrReads(h *Handler, w http.ResponseWriter, r *http.Request, dep *Deployment) bool {
+	return callerIsSovereignAdmin(r) || readableHere(h, w, r, dep)
+}

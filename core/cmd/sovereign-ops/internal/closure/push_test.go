@@ -2,6 +2,7 @@ package closure
 
 import (
 	"context"
+	"crypto/ecdsa"
 	"encoding/base64"
 	"errors"
 	"io"
@@ -196,22 +197,151 @@ func TestPackPushServesEveryWorkspaceAddress(t *testing.T) {
 	}
 }
 
-// A candidate is read by its own version, and its tag is added beside the
-// earlier one.
+// The candidate of the tests: the release train stages it in a repository apart
+// from the releases, under its id, and its version gets no tag there or among
+// the releases before the promotion.
+const (
+	candID      = "20260102T030405Z-0a1b2c3"
+	candVersion = "1.20260102.30405"
+	candPath    = "openova-io/release-candidates"
+)
+
+// stage publishes the candidate as the train does: the kit, the pack and the
+// bill of materials, signed with key, all below candPath. The bill is of the
+// version v and names the release paths.
+func (x *fixture) stage(t *testing.T, v string, key *ecdsa.PrivateKey) {
+	t.Helper()
+	rel, err := release.Marshal(release.Release{SchemaVersion: release.SchemaVersion, Version: v, Channel: "stable",
+		Kubernetes: release.Kubernetes{Minimum: "v1.31.0", Maximum: "v1.33.99"}, Kit: release.Kit{Path: kitRepo, Digest: x.kit}, Artifacts: x.arts})
+	if err != nil {
+		t.Fatal(err)
+	}
+	kit := x.origin.artifact(candPath+"/catalyst-kit", tgz(t, map[string]string{"bootstrap-kit/kustomization.yaml": "resources: []\n"}))
+	pack := x.origin.artifact(candPath+"/provider-packs/local", tgz(t, x.packFiles))
+	if kit != x.kit || pack != x.pack {
+		t.Fatalf("the staged kit %s and pack %s are not the bill's %s and %s", kit, pack, x.kit, x.pack)
+	}
+	x.origin.sign(candPath+"/catalyst-kit", kit, kit, key)
+	d := x.origin.bom(candPath+"/catalyst-bom", rel, candID)
+	x.origin.sign(candPath+"/catalyst-bom", d, d, key)
+	x.origin.clearLog()
+}
+
+// ofCandidate gives p the settings of an environment made from the candidate.
+func (p pushRun) ofCandidate(x *fixture) pushRun {
+	p.env["RELEASE_RUNNING_VERSION"], p.env["GITOPS_REVISION"] = candVersion, "v"+candVersion
+	p.env["RELEASE_VERSION"] = candID
+	p.env["CATALOG_URL"] = "https://" + x.origin.host() + "/" + candPath + "/catalyst-kit"
+	return p
+}
+
+// An environment made from a candidate runs a version no release repository
+// holds: the pack is read beside the kit the environment itself was made from,
+// and its tag is added beside an earlier one.
 func TestPackPushOfACandidate(t *testing.T) {
 	x, g := newFixture(t), pushGitea(t)
 	p := newPushRun(t, x, g.srv.URL)
 	if _, err := p.run(); err != nil {
 		t.Fatal(err)
 	}
-	const candidate = "1.3.0-rc.1"
-	x.publish(t, candidate, x.arts, "candidate")
-	p.env["RELEASE_RUNNING_VERSION"], p.env["GITOPS_REVISION"] = candidate, "v"+candidate
-	if _, err := p.run(); err != nil {
+	x.stage(t, candVersion, x.key)
+	ev, err := p.ofCandidate(x).run()
+	if err != nil {
 		t.Fatal(err)
 	}
-	if got := gitOut(t, filepath.Join(g.root, "openova", "provider-pack"), "tag", "--list"); got != "v"+version+"\nv"+candidate {
+	if len(ev) != 1 || !strings.Contains(ev[0], x.pack+" as the tag v"+candVersion) {
+		t.Fatalf("evidence %q", ev)
+	}
+	bare := filepath.Join(g.root, "openova", "provider-pack")
+	if got := gitOut(t, bare, "tag", "--list"); got != "v"+version+"\nv"+candVersion {
 		t.Fatalf("tags %q", got)
+	}
+	for n, want := range x.packFiles {
+		if got := gitOut(t, bare, "show", "v"+candVersion+":infra/providers/local/"+n); got+"\n" != want {
+			t.Fatalf("%s holds %q, want %q", n, got, want)
+		}
+	}
+	reads, _ := x.origin.log()
+	for _, r := range reads {
+		if strings.Contains(r, relPath+"/") || strings.Contains(r, packRep) {
+			t.Errorf("the run of a candidate read a release path: %s", r)
+		}
+	}
+}
+
+// A promoted release is read among the releases, by its version: the candidate
+// repository holds nothing here, so a run that asked it would fail. CATALOG_URL
+// alone (left over, or of a local pack) names no candidate.
+func TestPackPushOfAPromotedRelease(t *testing.T) {
+	for name, c := range map[string]struct{ release, catalog string }{
+		"no CATALOG_URL":        {version, ""},
+		"CATALOG_URL left over": {version, candPath + "/catalyst-kit"},
+		"no RELEASE_VERSION":    {"", candPath + "/catalyst-kit"},
+		"a local pack":          {"0.0.0-pack.0123456789ab", "openova-io/pack/catalyst-kit"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x, g := newFixture(t), pushGitea(t)
+			p := newPushRun(t, x, g.srv.URL)
+			p.env["RELEASE_VERSION"] = c.release
+			if c.catalog != "" {
+				p.env["CATALOG_URL"] = "https://" + x.origin.host() + "/" + c.catalog
+			}
+			if _, err := p.run(); err != nil {
+				t.Fatal(err)
+			}
+			if got := gitOut(t, filepath.Join(g.root, "openova", "provider-pack"), "tag", "--list"); got != "v"+version {
+				t.Fatalf("tags %q", got)
+			}
+		})
+	}
+}
+
+// The candidate gets the checks of a release: the running version and the
+// release key. A refused run pushes nothing.
+func TestPackPushRefusesACandidate(t *testing.T) {
+	for name, c := range map[string]struct {
+		staged     string
+		key, value string
+		foreign    bool
+		want       string
+	}{
+		"of another version":       {staged: "1.20260102.30406", want: "holds the release 1.20260102.30406, not " + candVersion},
+		"of another key":           {staged: candVersion, foreign: true, want: "catalyst-bom"},
+		"not staged":               {staged: candVersion, key: "RELEASE_VERSION", value: "20260102T030405Z-fffffff", want: "does not exist"},
+		"a CATALOG_URL of no kit":  {staged: candVersion, key: "CATALOG_URL", value: "https://registry.example.org/", want: "CATALOG_URL"},
+		"a CATALOG_URL of no host": {staged: candVersion, key: "CATALOG_URL", value: "oci://registry.example.org/a/catalyst-kit", want: "CATALOG_URL"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			x, g := newFixture(t), pushGitea(t)
+			key := x.key
+			if c.foreign {
+				key, _ = newKey(t)
+			}
+			x.stage(t, c.staged, key)
+			p := newPushRun(t, x, g.srv.URL).ofCandidate(x)
+			if c.key != "" {
+				p.env[c.key] = c.value
+			}
+			ev, err := p.run()
+			if err == nil || !strings.Contains(err.Error(), c.want) || errors.Is(err, ops.ErrTransient) {
+				t.Fatalf("evidence %q, error %v; want %q", ev, err, c.want)
+			}
+			if got := gitOut(t, filepath.Join(g.root, "openova", "provider-pack"), "tag", "--list"); got != "" {
+				t.Fatalf("a refused run pushed %q", got)
+			}
+		})
+	}
+}
+
+// The form of a candidate id is the one of core/controllers/pkg/upstream,
+// which this program does not import (it brings the controller runtime).
+func TestCandidateFormMatchesUpstream(t *testing.T) {
+	src, err := os.ReadFile(repoRoot + "/core/controllers/pkg/upstream/upstream.go")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(src), "candidateForm = `"+candidateForm.String()+"`") {
+		t.Fatalf("upstream.go does not hold the candidate form %s", candidateForm)
 	}
 }
 
@@ -220,6 +350,7 @@ func TestPackPushAfterCutoverReadsTheLocalRegistry(t *testing.T) {
 	x := newFixture(t)
 	p := newPushRun(t, x, "http://unused.invalid")
 	p.env["SOVEREIGN_CONSUME"] = "local"
+	p.ofCandidate(x) // its own registry holds no candidate repository
 	auth := `{"auths":{"` + x.dest.host() + `":{"auth":"` + x.dest.login + `"}}}`
 	file := filepath.Join(t.TempDir(), "config.json")
 	if err := os.WriteFile(file, []byte(auth), 0o600); err != nil {
@@ -233,6 +364,9 @@ func TestPackPushAfterCutoverReadsTheLocalRegistry(t *testing.T) {
 		}
 		if r.host != x.dest.host() || r.login != c.login {
 			t.Fatalf("registry %s, login as wanted: %v; want %s", r.host, r.login == c.login, x.dest.host())
+		}
+		if k, err := candidateKit(get); k != nil || err != nil {
+			t.Fatalf("after the cutover the candidate kit %v, error %v is named; want none", k, err)
 		}
 	}
 }
@@ -444,14 +578,14 @@ func TestPackPushManifest(t *testing.T) {
 			t.Errorf("%s is %q, not the variable of its name", e.Name, e.Value)
 		}
 	}
-	names := regexp.MustCompile(`"((?:RELEASE|GITOPS|SOVEREIGN|PROVIDER|REGISTRY|ORIGIN|LOCAL)_[A-Z0-9_]+)"`)
+	names := regexp.MustCompile(`"((?:RELEASE|GITOPS|SOVEREIGN|PROVIDER|REGISTRY|ORIGIN|LOCAL|CATALOG)_[A-Z0-9_]+)"`)
 	for _, m := range names.FindAllStringSubmatch(string(src), -1) {
 		read++
 		if !given[m[1]] {
 			t.Errorf("pack-push reads %s, which the CronJob does not give", m[1])
 		}
 	}
-	if read < 13 {
+	if read < 15 {
 		t.Errorf("found %d variables in push.go: the search no longer finds them", read)
 	}
 	mounts := map[string]string{}

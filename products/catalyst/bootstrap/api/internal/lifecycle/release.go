@@ -25,7 +25,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
@@ -33,6 +32,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobauth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -1006,7 +1006,7 @@ func kubeconfigClients(kubeconfig []byte) (kubernetes.Interface, error) {
 	}
 	// The parse above already refused a kubeconfig whose current context or
 	// its cluster is missing, so both lookups find their entry.
-	parsed, err := clientcmd.Load(kubeconfig)
+	parsed, err := kubeconfigrules.Load(kubeconfig)
 	if err != nil {
 		return nil, err
 	}

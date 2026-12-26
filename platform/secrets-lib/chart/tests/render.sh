@@ -60,7 +60,7 @@
 #   R16 source generated renders the value without source, byte for byte;
 #   R17 seedFrom on a synced value (SEC-254), primary of two regions, the
 #       other region and alone: no Password or PushSecret for it; Job
-#       secrets-seed-<hash> (mount secret, the API token, no Secret volume,
+#       <release>-secrets-seed-<hash> (mount secret, the API token, no Secret volume,
 #       R14's script) holds exactly its lines openova/apps/<ns>/<name>/e<epoch>
 #       with source seed:<Secret>/<key>; the birth Job keeps the mounted seed
 #       and copies; the Role names every seed; its ExternalSecrets are those
@@ -198,7 +198,7 @@ kinds() { grep -E '^kind: ' "$1" | awk '{print $2}' | LC_ALL=C sort | uniq -c | 
 # plan <file>: the plan lines of the birth ConfigMap.
 plan() { awk '/^  plan: \|/ { on = 1; next } on && /^  [a-z]/ { on = 0 } on { sub(/^    /, ""); if ($0 != "") print }' "$1"; }
 has() { doc "$1" "$2" "$3" > "$TMP/has.doc"; grep -qxF -- "$4" "$TMP/has.doc"; }
-jobname() { grep -E '^  name: secrets-birth-[0-9a-f]{10}$' "$1" | sed -n 1p | awk '{print $2}'; }
+jobname() { grep -E '^  name: [a-z0-9-]+-secrets-birth-[0-9a-f]{10}$' "$1" | sed -n 1p | awk '{print $2}'; }
 
 # ── R1 ──────────────────────────────────────────────────────────────────
 printf 'stores: true\n' > "$TMP/r1.v"
@@ -814,6 +814,7 @@ metadata:
   namespace: "acme"
   labels:
     app.kubernetes.io/name: secrets-birth
+    app.kubernetes.io/instance: "fx"
     secrets.openova.io/library: secrets-lib
 rules:
   - apiGroups: [""]
@@ -827,6 +828,7 @@ metadata:
   namespace: "acme"
   labels:
     app.kubernetes.io/name: secrets-birth
+    app.kubernetes.io/instance: "fx"
     secrets.openova.io/library: secrets-lib
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -1024,7 +1026,7 @@ generatedSecrets:
     sharedAcrossRegions: false
     seedFrom: {name: old-master, key: master-key}
 EOF
-seedname() { { grep -E '^  name: secrets-seed-[0-9a-f]{10}$' "$1" || true; } | sed -n 1p | awk '{print $2}'; }
+seedname() { { grep -E '^  name: [a-z0-9-]+-secrets-seed-[0-9a-f]{10}$' "$1" || true; } | sed -n 1p | awk '{print $2}'; }
 # planof <file> <ConfigMap>: the plan lines of that ConfigMap alone.
 planof() { doc "$1" ConfigMap "$2" > "$TMP/planof.doc"; plan "$TMP/planof.doc"; }
 # scriptof <file> <ConfigMap>: its birth.sh.
@@ -1085,7 +1087,7 @@ else
   [ "$(kinds "$TMP/r17s.yaml")" = "ConfigMap=2 ExternalSecret=1 Job=1 Role=1 RoleBinding=1 ServiceAccount=1 " ] && [ -z "$(jobname "$TMP/r17s.yaml")" ] \
     && [ "$(planof "$TMP/r17s.yaml" "$(seedname "$TMP/r17s.yaml")")" = 'openova/apps/acme/x/e1 32 0 seed:s/k self' ] || r17="$r17 alone($(kinds "$TMP/r17s.yaml"))"
 fi
-[ -z "$r17" ] && pass "R17 seedFrom on a synced value (SEC-254): no Password or PushSecret for it; Job secrets-seed-<hash> (mount secret, the API token, no Secret volume, the birth script of R14) writes openova/apps/acme/<name>/e<epoch> from seed:<Secret>/<key>, a shared value also to the peer; the birth Job keeps the mounted seed and the mounted copy; Role fx-secrets-birth-seed names every seed; the ExternalSecrets are those of the unseeded values; the other region seeds only its own value; alone, only the seed Job" || fail "R17:$r17"
+[ -z "$r17" ] && pass "R17 seedFrom on a synced value (SEC-254): no Password or PushSecret for it; Job <release>-secrets-seed-<hash> (mount secret, the API token, no Secret volume, the birth script of R14) writes openova/apps/acme/<name>/e<epoch> from seed:<Secret>/<key>, a shared value also to the peer; the birth Job keeps the mounted seed and the mounted copy; Role fx-secrets-birth-seed names every seed; the ExternalSecrets are those of the unseeded values; the other region seeds only its own value; alone, only the seed Job" || fail "R17:$r17"
 
 # ── R18 ─────────────────────────────────────────────────────────────────
 # readers (SEC-225), the primary of two regions: a shared seeded value read in
@@ -1191,8 +1193,8 @@ names() { awk '/^---/ { m = 0; k = "" } /^kind: / { k = $2 } /^metadata:/ { m = 
 r20=""
 for rel in blog-a blog-b; do
   f="$TMP/r20${rel#blog-}.yaml"
-  want="$(printf '%s\n' "ConfigMap $rel-secrets-birth-openbao-ca" 'ConfigMap secrets-birth-H' 'ConfigMap secrets-seed-H' "ExternalSecret \"$rel-db-uri\"" "ExternalSecret $rel-db-owner" "ExternalSecret $rel-seeded" \
-    'Job secrets-birth-H' 'Job secrets-seed-H' "Password $rel-db-owner-e2" "Password $rel-salt-e1" "PushSecret $rel-db-owner-e2" "PushSecret $rel-salt-e1" \
+  want="$(printf '%s\n' "ConfigMap $rel-secrets-birth-openbao-ca" "ConfigMap $rel-secrets-birth-H" "ConfigMap $rel-secrets-seed-H" "ExternalSecret \"$rel-db-uri\"" "ExternalSecret $rel-db-owner" "ExternalSecret $rel-seeded" \
+    "Job $rel-secrets-birth-H" "Job $rel-secrets-seed-H" "Password $rel-db-owner-e2" "Password $rel-salt-e1" "PushSecret $rel-db-owner-e2" "PushSecret $rel-salt-e1" \
     "Role $rel-secrets-birth-seed" "RoleBinding $rel-secrets-birth-seed" "ServiceAccount $rel-secrets-birth" | LC_ALL=C sort)"
   [ "$(names "$f")" = "$want" ] || r20="$r20 $rel-names($(names "$f" | tr '\n' ';'))"
   want="$(printf '%s\n' "acme/sa/wordpress/$rel-db-owner/e2 0 0 /etc/secrets-birth/copy-0/password self" "acme/sa/wordpress/$rel-db-password/e1 32 0 - all" \
@@ -1212,10 +1214,11 @@ done
 sed 's/perRelease: true/perRelease: false/' "$TMP/r20.v" > "$TMP/r20f.v"; sed 's/, perRelease: true//' "$TMP/r20.v" > "$TMP/r20n.v"
 REL=blog-a r "$TMP/r20f.v" "$TMP/r20f.yaml"; REL=blog-a r "$TMP/r20n.v" "$TMP/r20n.yaml"
 diff -q "$TMP/r20f.yaml" "$TMP/r20n.yaml" >/dev/null || r20="$r20 false-differs"
-# Without perRelease only the birth identity carries the release: ServiceAccount
+# Without perRelease only the birth objects carry the release: the Jobs, their
+# ConfigMaps and the label app.kubernetes.io/instance, ServiceAccount
 # blog-a-secrets-birth (the Jobs' account and the binding's subject), Role and
 # RoleBinding blog-a-secrets-birth-seed.
-names "$TMP/r20n.yaml" | grep -xF 'ExternalSecret db-owner' >/dev/null && [ "$(grep -v -E '^ *(name|serviceAccountName|secretName): blog-a-secrets-birth(-seed|-openbao-ca)?$' "$TMP/r20n.yaml" | grep -c blog-a)" = 0 ] \
+names "$TMP/r20n.yaml" | grep -xF 'ExternalSecret db-owner' >/dev/null && [ "$(grep -v -E '^ *(name|serviceAccountName|secretName): blog-a-secrets-(birth(-seed|-openbao-ca)?|(birth|seed)-[0-9a-f]{10})$|^    app.kubernetes.io/instance: "blog-a"$' "$TMP/r20n.yaml" | grep -c blog-a)" = 0 ] \
   && [ "$(grep -c -E '^ *(name|serviceAccountName): blog-a-secrets-birth(-seed)?$' "$TMP/r20n.yaml")" = 7 ] || r20="$r20 unprefixed($(names "$TMP/r20n.yaml" | tr '\n' ';'))"
 # The two releases share no kind and name (two releases install into one
 # namespace); the names as rendered, each hash in full.

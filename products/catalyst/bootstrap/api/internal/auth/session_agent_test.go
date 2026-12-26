@@ -39,7 +39,7 @@ func rsaKey(t *testing.T) *rsa.PrivateKey {
 
 func agentPayload() string {
 	exp := time.Now().Add(10 * time.Minute).Unix()
-	b, _ := json.Marshal(map[string]any{"sub": "agent:acme/correlator", "typ": "agent", "agent": "correlator", "org_id": "acme",
+	b, _ := json.Marshal(map[string]any{"iss": testOwnIssuer, "sub": "agent:acme/correlator", "typ": "agent", "agent": "correlator", "org_id": "acme",
 		"tier": "viewer", "aud": []string{"model-gateway", "platform-tools", "catalyst-api"}, "exp": exp})
 	return string(b)
 }
@@ -49,7 +49,7 @@ func agentPayload() string {
 // key-set cache, so a fetch would panic).
 func TestValidateToken_LocalKeyID(t *testing.T) {
 	key := rsaKey(t)
-	cfg := &Config{LocalPublicKey: &key.PublicKey, LocalKeyID: "local-kid"}
+	cfg := &Config{LocalPublicKey: &key.PublicKey, LocalKeyID: "local-kid", LocalIssuer: testOwnIssuer}
 	tok := signedJWT(t, key, `{"alg":"RS256","typ":"JWT","kid":"local-kid"}`, agentPayload())
 	c, err := cfg.ValidateToken(context.Background(), tok)
 	if err != nil {
@@ -68,16 +68,16 @@ func TestValidateToken_LocalKeyID(t *testing.T) {
 // verified with the local key, as before.
 func TestValidateToken_NoKidStillLocal(t *testing.T) {
 	key := rsaKey(t)
-	cfg := &Config{LocalPublicKey: &key.PublicKey, LocalKeyID: "local-kid"}
+	cfg := &Config{LocalPublicKey: &key.PublicKey, LocalKeyID: "local-kid", LocalIssuer: testOwnIssuer}
 	exp := time.Now().Add(time.Hour).Unix()
-	tok := signedJWT(t, key, `{"alg":"RS256","typ":"JWT"}`, `{"sub":"u-1","email":"a@b.com","exp":`+big.NewInt(exp).String()+`}`)
-	if c, err := cfg.ValidateToken(context.Background(), tok); err != nil || c.Email != "a@b.com" || c.Typ != "" || c.Audience != nil {
+	tok := signedJWT(t, key, `{"alg":"RS256","typ":"JWT"}`, `{"iss":"`+testOwnIssuer+`","typ":"session","sub":"u-1","email":"a@b.com","exp":`+big.NewInt(exp).String()+`}`)
+	if c, err := cfg.ValidateToken(context.Background(), tok); err != nil || c.Email != "a@b.com" || c.Typ != "session" || c.Audience != nil {
 		t.Fatalf("ValidateToken = %+v, %v", c, err)
 	}
 }
 
 // TestValidateToken_OtherKidUsesTheKeySet: a token that names another key
-// takes the key-set branch, unchanged.
+// takes the key-set branch.
 func TestValidateToken_OtherKidUsesTheKeySet(t *testing.T) {
 	local, remote := rsaKey(t), rsaKey(t)
 	fetched := 0
@@ -88,8 +88,10 @@ func TestValidateToken_OtherKidUsesTheKeySet(t *testing.T) {
 			"e": base64.RawURLEncoding.EncodeToString(big.NewInt(int64(remote.E)).Bytes())}}})
 	}))
 	defer srv.Close()
-	cfg := &Config{LocalPublicKey: &local.PublicKey, LocalKeyID: "local-kid", JWKSCache: NewJWKSCache(srv.URL, time.Minute)}
-	tok := signedJWT(t, remote, `{"alg":"RS256","typ":"JWT","kid":"kc-kid"}`, agentPayload())
+	cfg := &Config{LocalPublicKey: &local.PublicKey, LocalKeyID: "local-kid", JWKSCache: NewJWKSCache(srv.URL, time.Minute),
+		RealmIssuers: []string{testRealmIssuer}, ClientID: testClient}
+	tok := signedJWT(t, remote, `{"alg":"RS256","typ":"JWT","kid":"kc-kid"}`,
+		payload{"iss": testRealmIssuer, "sub": "u-1", "typ": "Bearer", "azp": testClient, "exp": time.Now().Add(time.Minute).Unix()}.json(t))
 	if _, err := cfg.ValidateToken(context.Background(), tok); err != nil || fetched != 1 {
 		t.Fatalf("ValidateToken: %v, key set fetched %d times", err, fetched)
 	}

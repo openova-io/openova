@@ -65,8 +65,8 @@ q() { yq ea "$1" "$2"; }   # one expression over every document of a render, col
 path1="mounted/data/org-services/sa/auth/jwt-refresh-secret/e1"
 pod='[select(.kind == "Deployment" and .metadata.name == "auth" and .metadata.namespace == "org-services")] | .[0].spec.template'
 spc='[select(.kind == "SecretProviderClass" and .metadata.name == "auth" and .metadata.namespace == "org-services")]'
-job='[select(.kind == "Job" and .metadata.namespace == "org-services" and (.metadata.name | test("^secrets-birth-[0-9a-f]{10}$")))]'
-plan='[select(.kind == "ConfigMap" and .metadata.namespace == "org-services" and (.metadata.name | test("^secrets-birth-")))] | .[0].data.plan'
+job='[select(.kind == "Job" and .metadata.namespace == "org-services" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$")))]'
+plan='[select(.kind == "ConfigMap" and .metadata.namespace == "org-services" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$")))] | .[0].data.plan'
 f="${tmp}/on.yaml"
 
 echo "[auth-refresh-secret-mounted] SEC-212"

@@ -60,15 +60,25 @@ Inputs (dict): .repository .tag .cutoverPhase (pre|post) .Values
 
 {{/*
 ServiceAccount name — every step Job (stamped by catalyst-api from the
-PodSpec ConfigMaps in this chart) AND the registry-pivot DaemonSet use
-the same SA so RBAC is single-source.
+PodSpec ConfigMaps in this chart) uses the same SA so RBAC is single-source.
+The registry-pivot DaemonSet does not: it runs on every node for ever, so it
+has an account of its own (registryPivotServiceAccountName below).
 */}}
 {{- define "bp-self-sovereign-cutover.serviceAccountName" -}}
 {{- printf "%s-runner" (include "bp-self-sovereign-cutover.name" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
 {{/*
-The one exception: step 05 (upstream-flip) runs under its own ServiceAccount
+The account of the registry-pivot DaemonSet of the primary region, with only
+the rights of templates/04-registry-pivot-rbac.yaml. In a follower region the
+same DaemonSet runs under the account cutover-follower-registry-pivot applies.
+*/}}
+{{- define "bp-self-sovereign-cutover.registryPivotServiceAccountName" -}}
+{{- printf "%s-registry-pivot" (include "bp-self-sovereign-cutover.name" .) | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{/*
+A second exception: step 05 (upstream-flip) runs under its own ServiceAccount
 with only the rights of templates/05-upstream-flip-rbac.yaml (SOV-240).
 */}}
 {{- define "bp-self-sovereign-cutover.upstreamFlipServiceAccountName" -}}

@@ -32,7 +32,10 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-const fqdn = "t1.example.invalid"
+const (
+	fqdn    = "t1.example.invalid"
+	release = "2.3.0"
+)
 
 var repo = gitwrite.Repo{Owner: "openova", Name: "sovereign-regions"}
 
@@ -50,7 +53,7 @@ func document(t *testing.T, local, scheme string) []byte {
 			"annotations": map[string]interface{}{changeIDKey: "seed", "kustomize.toolkit.fluxcd.io/substitute": "disabled"}},
 		"data": map[string]interface{}{"SOVEREIGN_FQDN": fqdn, keyConsume: "origin", keyHost: "harbor.parent.invalid",
 			keyScheme: scheme, keyLocal: local, keyOrigin: "harbor.parent.invalid", "ORIGIN_REGISTRY_SCHEME": "https",
-			"REGISTRY_PATH_CHARTS": "openova-io"}})
+			"REGISTRY_PATH_CHARTS": "openova-io", "REGISTRY_PATH_RELEASE": "openova-io/release"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -61,6 +64,8 @@ func seeded(t *testing.T) *fake.Writer {
 	w := fake.New()
 	w.Put(repo, docPath("region-a"), document(t, "harbor.a."+fqdn, "https"))
 	w.Put(repo, docPath("region-b"), document(t, "harbor.b."+fqdn, "http"))
+	w.Put(repo, catPath("region-a"), catalogDoc("https", release))
+	w.Put(repo, catPath("region-b"), catalogDoc("http", release))
 	return w
 }
 
@@ -77,25 +82,25 @@ func readDoc(t *testing.T, w gitwrite.Writer, region string) map[string]interfac
 	return m
 }
 
-// TestFlipCommitTouchesOnlyThreeKeys: one commit writes the document of
-// every region; in each, only the three keys and the change ID differ, and
+// TestFlipCommitTouchesOnlyThreeKeys: one commit writes the document and the
+// catalog of every region; in each document, only the three keys and the change ID differ, and
 // REGISTRY_HOST is that region's own LOCAL_REGISTRY_HOST.
 func TestFlipCommitTouchesOnlyThreeKeys(t *testing.T) {
 	w := seeded(t)
 	defer w.Close()
 	before := map[string]map[string]interface{}{"region-a": readDoc(t, w, "region-a"), "region-b": readDoc(t, w, "region-b")}
-	evidence, p, err := Flip(context.Background(), w, repo, fqdn)
+	evidence, p, err := Flip(context.Background(), w, repo, fqdn, release)
 	if err != nil {
 		t.Fatal(err)
 	}
 	commits := w.Commits()
-	if len(commits) != 1 || strings.Join(commits[0].Paths, " ") != docPath("region-a")+" "+docPath("region-b") {
-		t.Fatalf("commits %+v, want one commit of both documents", commits)
+	if len(commits) != 1 || !samePaths(commits[0].Paths, docPath("region-a"), docPath("region-b"), catPath("region-a"), catPath("region-b")) {
+		t.Fatalf("commits %+v, want one commit of both documents and both catalogs", commits)
 	}
 	if strings.Join(p.Origins, " ") != "harbor.parent.invalid" || strings.Join(p.Locals, " ") != "harbor.a."+fqdn+" harbor.b."+fqdn {
 		t.Errorf("plan %+v", p)
 	}
-	if len(evidence) != 3 || !strings.HasPrefix(evidence[0], "commit ") {
+	if len(evidence) != 5 || !strings.HasPrefix(evidence[0], "commit ") {
 		t.Errorf("evidence %v", evidence)
 	}
 	for region, old := range before {
@@ -127,17 +132,17 @@ func TestFlipCommitTouchesOnlyThreeKeys(t *testing.T) {
 func TestFlipIsIdempotent(t *testing.T) {
 	w := seeded(t)
 	defer w.Close()
-	if _, _, err := Flip(context.Background(), w, repo, fqdn); err != nil {
+	if _, _, err := Flip(context.Background(), w, repo, fqdn, release); err != nil {
 		t.Fatal(err)
 	}
-	evidence, p, err := Flip(context.Background(), w, repo, fqdn)
+	evidence, p, err := Flip(context.Background(), w, repo, fqdn, release)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if n := len(w.Commits()); n != 1 {
 		t.Errorf("%d commits after two runs, want 1", n)
 	}
-	if len(evidence) != 2 || !strings.HasPrefix(evidence[0], "flipped already: ") || len(p.Origins) != 1 || len(p.Locals) != 2 || p.ChangeID == "" {
+	if len(evidence) != 4 || strings.Count(strings.Join(evidence, "\n"), "flipped already: ") != 4 || len(p.Origins) != 1 || len(p.Locals) != 2 || p.ChangeID == "" {
 		t.Errorf("evidence %v plan %+v", evidence, p)
 	}
 }
@@ -151,10 +156,15 @@ func TestFlipFlipsTheRegionsLeft(t *testing.T) {
 		t.Fatal(err)
 	}
 	w.Put(repo, docPath("region-a"), flipped)
-	if _, _, err := Flip(context.Background(), w, repo, fqdn); err != nil {
+	moved, _, err := flipCatalog(catalogDoc("https", release), flipped, release, "c1")
+	if err != nil {
 		t.Fatal(err)
 	}
-	if c := w.Commits(); len(c) != 1 || len(c[0].Paths) != 1 || c[0].Paths[0] != docPath("region-b") {
+	w.Put(repo, catPath("region-a"), moved)
+	if _, _, err := Flip(context.Background(), w, repo, fqdn, release); err != nil {
+		t.Fatal(err)
+	}
+	if c := w.Commits(); len(c) != 1 || !samePaths(c[0].Paths, docPath("region-b"), catPath("region-b")) {
 		t.Errorf("commits %+v, want region-b alone", c)
 	}
 }
@@ -176,7 +186,7 @@ func (m *movingWriter) Read(ctx context.Context, s gitwrite.Scope, r gitwrite.Re
 func TestFlipWritesOnlyTheBlobItRead(t *testing.T) {
 	m := &movingWriter{Writer: seeded(t)}
 	defer m.Close()
-	_, _, err := Flip(context.Background(), m, repo, fqdn)
+	_, _, err := Flip(context.Background(), m, repo, fqdn, release)
 	if !errors.Is(err, ops.ErrTransient) || !gitwrite.IsConflict(err) {
 		t.Fatalf("err %v, want a transient conflict", err)
 	}
@@ -200,7 +210,7 @@ func TestFlipRefusesDocumentsItCannotFlip(t *testing.T) {
 	} {
 		w := fake.New()
 		put(w)
-		if _, _, err := Flip(context.Background(), w, repo, fqdn); err == nil || errors.Is(err, ops.ErrTransient) {
+		if _, _, err := Flip(context.Background(), w, repo, fqdn, release); err == nil || errors.Is(err, ops.ErrTransient) {
 			t.Errorf("%s: err %v, want a failure", name, err)
 		}
 		if n := len(w.Commits()); n != 0 {
@@ -300,7 +310,7 @@ func obj(ns, name string, spec map[string]interface{}, gen, observed int64, cond
 func healthy() map[string][]map[string]interface{} {
 	return map[string][]map[string]interface{}{
 		"gitrepositories": {obj("flux-system", "sovereign", map[string]interface{}{"url": "http://gitea-http.gitea.svc:3000/openova/sovereign-regions"}, 2, 2, "Ready", "True")},
-		"ocirepositories": {obj("flux-system", "catalog", map[string]interface{}{"url": "oci://harbor.parent.invalid/release/catalyst-kit"}, 1, 1, "Ready", "True")},
+		"ocirepositories": {obj("flux-system", "catalog", map[string]interface{}{"url": "oci://harbor.a." + fqdn + "/openova-io/release/catalyst-kit"}, 1, 1, "Ready", "True")},
 		"helmrepositories": {
 			obj("flux-system", "bp-cilium", map[string]interface{}{"type": "oci", "url": "oci://harbor.a." + fqdn + "/openova-io"}, 3, 0),
 			obj("flux-system", "jetstack", map[string]interface{}{"url": "https://harbor.a." + fqdn + "/chartrepo/jetstack"}, 1, 1, "Ready", "True"),
@@ -311,8 +321,8 @@ func healthy() map[string][]map[string]interface{} {
 }
 
 // TestFlipFailsListingLaggards: after the timeout the error names every
-// object that lags and why; the exempt ones (an OCI HelmRepository without
-// Ready, the catalog's literal address) are not named.
+// object that lags and why, a catalog left at the origin among them; an OCI
+// HelmRepository without Ready is exempt and not named.
 func TestFlipFailsListingLaggards(t *testing.T) {
 	a := &fakeCluster{objects: healthy()}
 	b := &fakeCluster{objects: healthy()}
@@ -321,6 +331,8 @@ func TestFlipFailsListingLaggards(t *testing.T) {
 	b.objects["gitrepositories"] = append(b.objects["gitrepositories"],
 		obj("flux-system", "stale", map[string]interface{}{"url": "https://gitea.example.invalid/x"}, 3, 2, "Ready", "True"),
 		obj("flux-system", "broken", map[string]interface{}{"url": "https://gitea.example.invalid/y"}, 1, 1, "Ready", "False"))
+	b.objects["ocirepositories"] = []map[string]interface{}{
+		obj("flux-system", "catalog", map[string]interface{}{"url": "oci://harbor.parent.invalid/release/catalyst-kit"}, 1, 1, "Ready", "True")}
 	b.objects["providers"] = append(b.objects["providers"],
 		obj("", "provider-parent", map[string]interface{}{"package": "harbor.parent.invalid/proxy-xpkg/upbound/provider-x:v1"}, 1, 1, "Installed", "True", "Healthy", "True"),
 		obj("", "provider-sick", map[string]interface{}{"package": "harbor.b." + fqdn + "/xpkg/provider-y:v1"}, 1, 1, "Installed", "True", "Healthy", "False"))
@@ -330,9 +342,10 @@ func TestFlipFailsListingLaggards(t *testing.T) {
 	}
 	msg := err.Error()
 	for _, want := range []string{
-		"5 object(s) still lag",
+		"6 object(s) still lag",
 		"region-b GitRepository flux-system/broken: Ready is False: Ready says so",
 		"region-b GitRepository flux-system/stale: generation 3 is not reconciled yet (observed 2)",
+		"region-b OCIRepository flux-system/catalog: url oci://harbor.parent.invalid/release/catalyst-kit names the origin registry harbor.parent.invalid",
 		"region-b HelmRepository flux-system/bp-harbor: url oci://harbor.parent.invalid/openova-io names the origin registry harbor.parent.invalid",
 		"region-b Provider provider-parent: package harbor.parent.invalid/proxy-xpkg/upbound/provider-x:v1 names the origin registry harbor.parent.invalid",
 	} {
@@ -343,7 +356,7 @@ func TestFlipFailsListingLaggards(t *testing.T) {
 	if !strings.Contains(msg, "region-b Provider provider-sick: Healthy is False") {
 		t.Errorf("error lacks the unhealthy provider:\n%s", msg)
 	}
-	if strings.Contains(msg, "primary") || strings.Contains(msg, "catalog") || strings.Contains(msg, "bp-cilium") {
+	if strings.Contains(msg, "primary") || strings.Contains(msg, "bp-cilium") {
 		t.Errorf("error names an object that does not lag:\n%s", msg)
 	}
 }
@@ -661,11 +674,11 @@ func TestRunTrustsEveryRegionThenCommitsThenWaitsInEvery(t *testing.T) {
 	if err != nil || len(w.Commits()) != 1 || strings.Join(atCommit, "; ") != "primary "+restarted+"; region-b "+restarted {
 		t.Fatalf("err %v, %d commits; at the commit: %v", err, len(w.Commits()), atCommit)
 	}
-	for i, want := range map[int]string{5: "region primary: 6 sources and packages ready, none names harbor.parent.invalid",
-		6: "region region-b: 6 sources and packages ready, none names harbor.parent.invalid",
-		7: "region primary: 1 chart(s) of the local registry handled reconcile request ",
-		8: "region region-b: 1 chart(s) of the local registry handled reconcile request "} {
-		if len(evidence) != 9 || !strings.HasPrefix(evidence[i], want) {
+	for i, want := range map[int]string{7: "region primary: 6 sources and packages ready, none names harbor.parent.invalid",
+		8:  "region region-b: 6 sources and packages ready, none names harbor.parent.invalid",
+		9:  "region primary: 1 chart(s) of the local registry handled reconcile request ",
+		10: "region region-b: 1 chart(s) of the local registry handled reconcile request "} {
+		if len(evidence) != 11 || !strings.HasPrefix(evidence[i], want) {
 			t.Fatalf("evidence %q, want line %d %q", evidence, i, want)
 		}
 	}

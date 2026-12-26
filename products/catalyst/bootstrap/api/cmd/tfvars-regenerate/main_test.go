@@ -89,6 +89,7 @@ func request(provider string) provisioner.Request {
 		SovereignPoolDomain: "example.com", SovereignSubdomain: "rg",
 		SovereignTimeZone: "Asia/Muscat",
 		MailRelay:         &provisioner.MailRelay{Host: "smtp.example.org", Port: "2525", From: "noreply@example.org"},
+		MailMode:          "relay",
 		ParentDomains: []provisioner.ParentDomain{
 			{Name: "example.com", Role: provisioner.ParentDomainRolePrimary, RegistrarKind: "dynadot", RegistrarCredsRef: "registrar-example-com", AddedAt: addedAt},
 			{Name: "orgs.example.net", Role: provisioner.ParentDomainRoleOrgPool, RegistrarKind: "dynadot", RegistrarCredsRef: "registrar-example-net", AddedAt: addedAt},

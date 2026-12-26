@@ -1,49 +1,8 @@
 {{- /*
 RBAC for the cutover runner ServiceAccount.
 
-CRITICAL — feedback_rbac_create_no_resourcenames.md (auto-memory anchor):
-Kubernetes RBAC forbids combining `create` verbs with `resourceNames`.
-A POST request has no resource name yet; the apiserver MUST evaluate the
-rule against the request without a name match, and a `resourceNames` set
-with `create` produces a 403 every time. This caused the bp-openbao
-6+ provisioning loop. We split `create` into its own Rule with NO
-`resourceNames` and keep `update/patch/get/delete` in a separate Rule
-that may be name-scoped.
-
-The cutover runner needs cluster-scope reach because:
-  - Step 1 (harbor-prewarm, file 03-) reads the bp-harbor admin Secret in the
-    `harbor` namespace and the release signing key in `flux-system`; it writes
-    to the local Harbor over HTTP (no K8s API).
-  - Step 3 (upstream-flip, file 05-) does NOT run under this ServiceAccount: it
-    has its own, with only the rules of 05-upstream-flip-rbac.yaml (SOV-240).
-  - Step 4 (ownership-pivot, file 03x-) does NOT run under this ServiceAccount
-    either: it has its own, sovereign-ops, defined at the end of this file.
-  - Step 5 (parent-release, file 07-) runs under sovereign-ops too.
-  - Step 6 (egress-block-test, file 08-) creates+deletes a
-    CiliumNetworkPolicy cluster-wide, queries HelmRelease/Kustomization
-    status across all namespaces. (#3647) It ALSO force-deletes ONE openova-io-imaged Pod
-    under the deny-egress hold and watches its replacement reach Running
-    to prove a FRESH image pull resolves through local Harbor — needs
-    pods {delete} + replicasets {get,list} (pod→Deployment ownership map).
-  - Registry-pivot DaemonSet (step 2, file 04-, #4639 Dragonfly rewrite) writes the
-    containerd `_default/hosts.toml` catch-all on the host filesystem
-    (hostPath → the node-local dfdaemon proxy), patches the bp-dragonfly
-    dfdaemon ConfigMap upstream + DaemonSet/StatefulSet hostAliases, reads
-    the cilium-gateway Service ClusterIP, and writes per-node acks +
-    the cluster-wide flip guard on the cutover-status ConfigMap. The #4652
-    finisher ADDS two coupled moves: (a) it patches/creates the kube-system
-    `coredns-custom` ConfigMap with a `registry.<fqdn> -> gateway ClusterIP`
-    `*.server` block (no fallthrough) and EXECs `grep` in the Running CoreDNS
-    pod to confirm the CM-volume sync before trusting the override; (b) it
-    READS the in-cluster Harbor wildcard TLS Secret in `kube-system` and
-    CREATES/patches/deletes an Opaque `dragonfly-harbor-ca` Secret (tls.crt)
-    in the `dragonfly` namespace so bp-dragonfly mounts it for the dfdaemon
-    `registryMirror.cert` trust anchor. The ConfigMap create/patch, Secret
-    read/create/patch/delete, and pods/exec verbs below cover these.
-
-We use ClusterRole + ClusterRoleBinding because the namespaces touched
-are heterogeneous and cluster-scoped resources (CiliumNetworkPolicy)
-must be addressable.
+CRITICAL: a rule with the verb `create` never carries resourceNames (every POST would be a 403).
+Which step runs under which account, and why a ClusterRole: DESIGN.md, section of this file.
 */ -}}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
@@ -270,6 +229,8 @@ rules:
   - {apiGroups: [""], resources: ["secrets", "pods"], verbs: ["list"]}
   - {apiGroups: [""], resources: ["nodes"], verbs: ["list"]}
   - {apiGroups: ["apps"], resources: ["deployments", "daemonsets"], verbs: ["list"]}
+  # The store's old key goes only when no copy is left: whether these exist here is read by name.
+  - {apiGroups: [""], resources: ["namespaces"], resourceNames: ["org-services", "chargeback", "ops-records"], verbs: ["get"]}
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

@@ -133,17 +133,14 @@ func TestAuthHandover_SupportSession_LocalSignerAccepted(t *testing.T) {
 		t.Errorf("Location: got %q want /dashboard", loc)
 	}
 
-	sessionCookie := findCookie(resp.Cookies(), "catalyst_session")
+	sessionCookie := findLiveCookie(resp.Cookies(), "catalyst_session")
 	if sessionCookie == nil {
 		t.Fatal("catalyst_session cookie not set on support handover")
 	}
-	// BUG 1+2: the cookie must be scoped to the pool-domain Org host suffix,
-	// NOT the Sovereign FQDN — otherwise the browser drops it and the next
-	// whoami on console.demo.omani.homes is 401.
-	if sessionCookie.Domain != "demo.omani.homes" {
-		t.Errorf("catalyst_session Domain: got %q want %q (pool-domain Org scope)",
-			sessionCookie.Domain, "demo.omani.homes")
-	}
+	// BUG 1+2: the cookie must belong to the pool-domain Org console that
+	// answers, NOT to the Sovereign FQDN — otherwise the browser drops it and
+	// the next whoami on console.demo.omani.homes is 401.
+	assertHostOnlySession(t, resp.Cookies(), "demo.omani.homes")
 
 	// The minted session JWT must carry the support markers.
 	parsed, err := jwt.Parse(sessionCookie.Value, func(tok *jwt.Token) (interface{}, error) {

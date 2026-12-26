@@ -12,9 +12,16 @@
 #       environment value for value (each set to a value of its own here);
 #   (c) the secondary-region script runs the same command, its Job runs the same init container
 #       and carries the same values, and its ConfigMap has no skopeo copy either;
-#   (d) both scripts first check that the sovereign-ops image has closure-copy --list-charts: run
+#   (d) both scripts first check that the sovereign-ops image has closure-copy --candidate-kit: run
 #       with a stub lacking it they exit 1 with one sentence naming the image, before any kubectl,
-#       curl or copy; with a stub that has it they go on.
+#       curl or copy; with a stub that has it they go on;
+#   (e) the release Jobs list a candidate's charts by the same command and values;
+#   (f) the release both scripts ask closure-copy for: the one the Sovereign runs, beside its kit
+#       while it is a candidate (also a kit behind the proxy of the parent's registry, over http and
+#       https, with the origin's CA); a delivery's own version; never a channel; and bootstrap-kit
+#       slot 06a sets the three values from the Sovereign's own settings;
+#   (g) step 03 stops before any change when the version to copy is empty or is not the release the
+#       Sovereign runs, and the secondary script stops when it is handed no version.
 # Before the change step 03 ran the skopeo copy of the enumerated images: (a) fails there.
 #
 # Usage: bash tests/step03-closure-copy.sh [CHART_DIR]
@@ -37,7 +44,8 @@ VALS=(
   LOCAL_REGISTRY_CA_B64=bG9jYWwtY2E= closureCopy.toCAB64
   REGISTRY_PATH_RELEASE=acme/release-bom closureCopy.releasePath
   RELEASE_VERSION=9.8.7 closureCopy.version
-  RELEASE_CHANNEL=beta-channel closureCopy.channel
+  RELEASE_CANDIDATE=20260102T030405Z-0a1b2c3 closureCopy.candidate
+  RELEASE_CANDIDATE_KIT=http://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit closureCopy.candidateKit
   RELEASE_PUBLIC_KEY_B64=cmVsZWFzZS1rZXk= closureCopy.publicKeyB64
 )
 SETS=(--set sovereign.fqdn=sov.example.test --set secondaryRegions.replicaRegion=region-b
@@ -101,20 +109,20 @@ img=$(grep -A1 -- '- name: ops-binary' "${TMP}/sec-job.yaml" | sed -n 's/^ *imag
 [ "${img}" = "${OPS_IMAGE}" ] && pass "the secondary Job's ops-binary runs ${img}" || fail "the secondary Job's ops-binary runs '${img}', want ${OPS_IMAGE}"
 for ((i = 0; i < ${#VALS[@]}; i += 2)); do
   k=${VALS[i]%%=*}; want=${VALS[i]#*=}
-  case "${k}" in RELEASE_VERSION | RELEASE_PUBLIC_KEY_B64) continue ;; esac # handed over by step 03, below
+  case "${k}" in RELEASE_VERSION | RELEASE_CANDIDATE | RELEASE_CANDIDATE_KIT | RELEASE_PUBLIC_KEY_B64) continue ;; esac # handed over by step 03, below
   got=$(grep -A1 -- "- name: ${k}\$" "${TMP}/sec-job.yaml" | sed -n 's/^ *value: *//p' | tr -d '"' | sed -n 1p)
   [ "${got}" = "${want}" ] && pass "secondary env ${k}=${got}" || fail "secondary env ${k}='${got}', want ${want}"
 done
 # The release version step 03 resolved and the key it verified with reach the secondary region
 # through the ConfigMap step 03 writes, which the secondary script reads from /work.
-for f in release-public-key-b64 release-version; do
+for f in release-public-key-b64 release-version release-candidate release-candidate-kit; do
   n=$(grep -c -- "--from-literal=${f}=" "${TMP}/run.sh")
   m=$(grep -c -- "\$(cat /work/${f} " "${TMP}/sec.sh")
   [ "${n}" = 1 ] && [ "${m}" = 1 ] && pass "step 03 hands ${f} to the secondary region, which reads it" \
     || fail "${f}: step 03 writes it ${n} times, the secondary script reads it ${m} times, want 1 and 1"
 done
 
-echo "[step03-closure-copy] (d) an image without closure-copy --list-charts stops the copy at its start"
+echo "[step03-closure-copy] (d) an image without closure-copy --candidate-kit stops the copy at its start"
 mkdir -p "${TMP}/ops"
 stub() { # stub <help line ...>: a sovereign-ops whose closure-copy --help prints these flags
   { echo '#!/bin/sh'; for l in "$@"; do echo "echo '${l}' >&2"; done; echo 'exit 2'; } >"${TMP}/ops/sovereign-ops"
@@ -130,18 +138,18 @@ for s in run.sh sec.sh; do
   fw=$(grep -nE 'kubectl |curl |closure-copy "\$@"' "${TMP}/${s}" | sed -n 1p | cut -d: -f1)
   [ -n "${hc}" ] && [ -n "${fw}" ] && [ "${hc}" -lt "${fw}" ] && pass "${s}: the image check (line ${hc}) runs before any kubectl, curl or copy (line ${fw})" \
     || fail "${s}: the image check is at line '${hc}', the first kubectl, curl or copy at '${fw}'"
-  stub '  -release-path string' '  -to string'
+  stub '  -release-path string' '  -list-charts string'
   gate "${TMP}/${s}"; rc=$?
   if [ "${rc}" = 1 ] && [ "$(grep -c . "${TMP}/gate.out")" = 1 ] \
-    && grep -q "FATAL: the image ${OPS_IMAGE} lacks the command sovereign-ops closure-copy --list-charts, so .* stops before it copies or deletes anything.\$" "${TMP}/gate.out"; then
-    pass "${s}: an image lacking --list-charts exits 1 with one sentence naming ${OPS_IMAGE}"
+    && grep -q "FATAL: the image ${OPS_IMAGE} lacks the command sovereign-ops closure-copy --candidate-kit, so .* stops before it copies or deletes anything.\$" "${TMP}/gate.out"; then
+    pass "${s}: an image lacking --candidate-kit exits 1 with one sentence naming ${OPS_IMAGE}"
   else
-    fail "${s}: an image lacking --list-charts gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
+    fail "${s}: an image lacking --candidate-kit gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
   fi
-  stub '  -list-charts string' '  -release-path string'
+  stub '  -candidate-kit string' '  -release-path string'
   gate "${TMP}/${s}"; rc=$?
-  [ "${rc}" = 0 ] && grep -qx REACHED-COPY "${TMP}/gate.out" && pass "${s}: an image with --list-charts goes on" \
-    || fail "${s}: an image with --list-charts gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
+  [ "${rc}" = 0 ] && grep -qx REACHED-COPY "${TMP}/gate.out" && pass "${s}: an image with --candidate-kit goes on" \
+    || fail "${s}: an image with --candidate-kit gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
 done
 
 echo "[step03-closure-copy] (e) the release Jobs list a candidate's charts by the same command and values"
@@ -170,6 +178,97 @@ for f in rel-pod.yaml rel-job.yaml; do
 done
 [ "$(yq -r '.spec.template.spec.containers[0].env[] | select(.name == "RELEASE_FROM") | .value' "${TMP}/rel-job.yaml")" = __RELEASE_FROM__ ] \
   && pass "rel-job.yaml: RELEASE_FROM is the placeholder release-run.sh replaces" || fail "rel-job.yaml: no RELEASE_FROM placeholder"
+
+echo "[step03-closure-copy] (f) the release the scripts copy is the one the Sovereign runs"
+asked() { # asked <script> <env assignment ...>: the release arguments the script gives closure-copy
+  local s="$1"; shift
+  { echo 'set -eu'; awk '/^_cc_version=/{p=1} /^set -- --from /{p=1} /ORIGIN_REGISTRY_CA_B64/{p=0} p' "${TMP}/${s}"; echo 'echo "$*"'; } >"${TMP}/asked.sh"
+  env -i PATH="${PATH}" ORIGIN_REGISTRY_HOST=o ORIGIN_REGISTRY_SCHEME=https HARBOR_HOST=h LOCAL_REGISTRY_SCHEME=https \
+    REGISTRY_PATH_RELEASE=r "$@" sh "${TMP}/asked.sh" 2>&1 | sed 's#^.*--to-login-dir /tmp/login ##'
+}
+want() { # want <script> <case> <arguments> <env assignment ...>
+  local s="$1" c="$2" w="$3" got; shift 3
+  got=$(asked "${s}" "$@")
+  [ "${got}" = "${w}" ] && pass "${s}: ${c}: ${got}" || fail "${s}: ${c}: '${got}', want '${w}'"
+}
+ID=20260102T030405Z-0a1b2c3
+for s in run.sh sec.sh; do
+ for KIT in oci://o/candidates/catalyst-kit http://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit \
+   https://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit; do
+  want "${s}" "a Sovereign on a candidate" "--version 1.2.3 --candidate ${ID} --candidate-kit ${KIT}" \
+    RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE="${ID}" RELEASE_CANDIDATE_KIT="${KIT}"
+ done
+  # The one origin CA is given to the copy of either address: the parent's registry may need it.
+  ca=$(grep -n -- '--from-ca ' "${TMP}/${s}" | sed -n 1p | cut -d: -f1)
+  cp=$(grep -n 'closure-copy "\$@"' "${TMP}/${s}" | sed -n 1p | cut -d: -f1)
+  [ -n "${ca}" ] && [ -n "${cp}" ] && [ "${ca}" -lt "${cp}" ] && pass "${s}: --from-ca (line ${ca}) is given to the copy (line ${cp})" \
+    || fail "${s}: --from-ca at '${ca}', the copy at '${cp}'"
+  ! grep -q -- '--channel\|RELEASE_CHANNEL' "${TMP}/${s}" && pass "${s}: no channel names the release" || fail "${s}: a channel can still name the release"
+  want "${s}" "a version alone" "--version 1.2.3" RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE= RELEASE_CANDIDATE_KIT=
+done
+want run.sh "a delivery on that Sovereign" "--version 1.2.4" \
+  CANDIDATE=1.2.4 RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE="${ID}" RELEASE_CANDIDATE_KIT="${KIT}"
+SLOT="${CHART_DIR}/../../../clusters/_template/bootstrap-kit/06a-bp-self-sovereign-cutover.yaml"
+if [ -f "${SLOT}" ]; then
+  for kv in 'version=${RELEASE_RUNNING_VERSION:=}' 'candidate=${RELEASE_VERSION:=}' 'candidateKit=${CATALOG_URL:=}'; do
+    got=$(yq -r "select(.kind == \"HelmRelease\") | .spec.values.closureCopy.${kv%%=*}" "${SLOT}")
+    [ "${got}" = "${kv#*=}" ] && pass "slot 06a sets closureCopy.${kv%%=*} to ${got}" || fail "slot 06a sets closureCopy.${kv%%=*} to '${got}', want ${kv#*=}"
+  done
+else fail "no bootstrap-kit slot at ${SLOT}: nothing to judge"; fi
+
+echo "[step03-closure-copy] (g) a release that is not the running one stops the copy before any change"
+mkdir -p "${TMP}/bin"
+# The stub answers the one read of the running version, and records every call.
+cat >"${TMP}/bin/kubectl" <<'EOF'
+#!/bin/sh
+echo "$*" >>"${CALLS}"
+[ "$*" = "-n flux-system get configmap sovereign-release -o jsonpath={.data.RELEASE_RUNNING_VERSION}" ] || exit 1
+[ -n "${RUNS}" ] || exit 1
+printf '%s' "${RUNS}"
+EOF
+chmod +x "${TMP}/bin/kubectl"
+stub '  -candidate-kit string'
+# The head of step 03: from its first line to the status re-seed, its first change on the cluster.
+awk '/cutover-status|re-seed|STATUS/{exit} {print}' "${TMP}/run.sh" | sed "s#/ops/sovereign-ops#${TMP}/ops/sovereign-ops#g" >"${TMP}/head.sh"
+echo 'echo REACHED-CHANGE' >>"${TMP}/head.sh"
+# Without its stop a script runs on into code that waits: the time limit turns that into a failure.
+head03() { # head03 <running version, empty = unreadable> <env assignment ...>
+  local r="$1"; shift; : >"${TMP}/calls"
+  env -i PATH="${TMP}/bin:${PATH}" CALLS="${TMP}/calls" RUNS="${r}" "$@" timeout 20 sh "${TMP}/head.sh" >"${TMP}/head.out" 2>&1
+}
+stops() { # stops <case> <running version> <env assignment ...>
+  local c="$1"; shift
+  head03 "$@"; local rc=$?
+  [ "${rc}" = 1 ] && grep -q 'FATAL: the release to copy .* is not the release this Sovereign runs' "${TMP}/head.out" \
+    && ! grep -q REACHED-CHANGE "${TMP}/head.out" && ! grep -qv ' get configmap sovereign-release ' "${TMP}/calls" \
+    && pass "run.sh: ${c}: stops before any change" || fail "run.sh: ${c}: exit ${rc}, $(paste -sd'|' - <"${TMP}/head.out")"
+}
+goes() { # goes <case> <running version> <env assignment ...>
+  local c="$1"; shift
+  head03 "$@"; local rc=$?
+  [ "${rc}" = 0 ] && grep -qx REACHED-CHANGE "${TMP}/head.out" && pass "run.sh: ${c}: goes on" \
+    || fail "run.sh: ${c}: exit ${rc}, $(paste -sd'|' - <"${TMP}/head.out")"
+}
+goes "the version is the running one" 1.2.3 RELEASE_VERSION=1.2.3
+goes "a delivery brings another version" 1.2.3 RELEASE_VERSION=1.2.3 CANDIDATE=1.2.4
+stops "an older release than the running one" 1.2.3 RELEASE_VERSION=1.2.2
+stops "no version, a running one" 1.2.3 RELEASE_VERSION=
+stops "a version, no readable running one" "" RELEASE_VERSION=1.2.3
+stops "neither is known" "" RELEASE_VERSION=
+{ echo 'set -eu'; awk '/^RELEASE_VERSION=/{p=1} /^export RELEASE_PUBLIC_KEY_B64/{e=1} p {print} e && /^fi$/{exit}' "${TMP}/sec.sh" \
+  | sed "s#/work/#${TMP}/work/#g"; echo 'echo REACHED-COPY'; } >"${TMP}/sechead.sh"
+mkdir -p "${TMP}/work"
+for v in "" 1.2.3; do
+  printf '%s' "${v}" >"${TMP}/work/release-version"
+  env -i PATH="${PATH}" HARBOR_HOST=h RELEASE_PUBLIC_KEY_B64=k timeout 20 sh "${TMP}/sechead.sh" >"${TMP}/sec.out" 2>&1; rc=$?
+  if [ -z "${v}" ]; then
+    [ "${rc}" = 1 ] && grep -q 'FATAL: no release version' "${TMP}/sec.out" && pass "sec.sh: no version: stops before it copies" \
+      || fail "sec.sh: no version: exit ${rc}, $(paste -sd'|' - <"${TMP}/sec.out")"
+  else
+    [ "${rc}" = 0 ] && grep -qx REACHED-COPY "${TMP}/sec.out" && pass "sec.sh: version ${v}: goes on" \
+      || fail "sec.sh: version ${v}: exit ${rc}, $(paste -sd'|' - <"${TMP}/sec.out")"
+  fi
+done
 
 echo
 if [ "${FAILURES}" -gt 0 ]; then echo "[step03-closure-copy] ${FAILURES} failure(s)"; exit 1; fi

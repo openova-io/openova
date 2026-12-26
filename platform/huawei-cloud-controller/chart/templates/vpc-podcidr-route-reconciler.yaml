@@ -140,7 +140,22 @@ data:
     ECS_HOST="ecs.${HW_REGION}.${HW_CLOUD}"
 
     sha256hex() { printf '%s' "$1" | openssl dgst -sha256 -hex | awk '{print $NF}'; }
-    hmachex()   { printf '%s' "$2" | openssl dgst -sha256 -hex -mac HMAC -macopt "key:$1" | awk '{print $NF}'; }
+    # HMAC-SHA256 (RFC 2104) from two plain digests: the key reaches openssl on
+    # its standard input, never as an argument. printf is a builtin of bash.
+    hmachex() { # hmachex <key> <text>
+      local LC_ALL=C key="$1" khex="" ipad="" opad="" inner b i
+      if [ "${#key}" -gt 64 ]; then khex="$(sha256hex "$key")"; else
+        for ((i = 0; i < ${#key}; i++)); do printf -v b '%02x' "'${key:i:1}"; khex+="$b"; done
+      fi
+      while [ "${#khex}" -lt 128 ]; do khex+=00; done
+      for ((i = 0; i < 128; i += 2)); do
+        printf -v b '\\x%02x' $((16#${khex:i:2} ^ 0x36)); ipad+="$b"
+        printf -v b '\\x%02x' $((16#${khex:i:2} ^ 0x5c)); opad+="$b"
+      done
+      inner="$({ printf '%b' "$ipad"; printf '%s' "$2"; } | openssl dgst -sha256 -hex | awk '{print $NF}')"
+      [ "${#inner}" -eq 64 ] || return 1
+      { printf '%b' "$opad"; for ((i = 0; i < 64; i += 2)); do printf '%b' "\\x${inner:i:2}"; done; } | openssl dgst -sha256 -hex | awk '{print $NF}'
+    }
 
     # Huawei SDK-HMAC-SHA256 signer (parity with the provider's AK/SK signing;
     # query strings passed here must already be canonical: sorted + encoded).

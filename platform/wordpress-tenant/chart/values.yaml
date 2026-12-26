@@ -175,6 +175,22 @@ wordpress:
 # never created (customer host 404). Referencing the CNPG source Secret
 # directly removes the async-populate race outright.
 database:
+  # The daily backup and the write-ahead log archive of the Cluster (decision
+  # record 0036, B1). On as soon as objectStore.bucket is set: the kit's slot
+  # passes bucket and endpoint from Secret flux-system/object-storage.
+  backup:
+    # Six fields, the first is the second: every day at 02:00.
+    schedule: "0 0 2 * * *"
+    # Backups and archive older than this are removed by the operator.
+    retentionPolicy: "30d"
+    # The Sovereign's region name, the first part of the path. Required with a bucket.
+    region: ""
+    objectStore:
+      bucket: ""
+      endpoint: ""
+      # A Secret in the Cluster's namespace with the keys s3-access-key,
+      # s3-secret-key and s3-region.
+      secretName: object-storage
   # CNPG Cluster name. Without `openova.topology` this IS the Cluster name.
   # With the contract it is the BASE of the per-region name
   # `<cnpgClusterName>-<sha256(region-id)[0:8]>` (see database.topology).

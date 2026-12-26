@@ -7,7 +7,7 @@
 # It proves: the selector lists exactly the checks that are folders of the harness, expected-fail or required, in
 # this place; a run writes one result file per check, PASS for the check whose tests all pass and FAIL (with the
 # error of the failed test, a skipped test as SKIP) for the other; the run's user, a named identity and a further
-# context are signed in; a second host opens under the same sign-on; keys reach a canvas; regionKubectl runs
+# context are signed in; a second host opens without the console session; keys reach a canvas; regionKubectl runs
 # kubectl with each region's kubeconfig; a named check that the harness cannot run stops the run.
 set -euo pipefail
 export KUBECONFIG=/dev/null

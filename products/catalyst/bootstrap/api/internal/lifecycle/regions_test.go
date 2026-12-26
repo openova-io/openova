@@ -322,7 +322,7 @@ func TestRegionsAddCommitsOneChange(t *testing.T) {
 	maps.Copy(want, lists)
 	maps.Copy(want, map[string]string{"SOVEREIGN_CONSUME": "local", "REGISTRY_SCHEME": "https", "ORIGIN_REGISTRY_HOST": "",
 		"ORIGIN_REGISTRY_SCHEME": "https", "ORIGIN_REGISTRY_CA_B64": "", "ORIGIN_PROXY_ENDPOINTS_JSON": "{}", "ORIGIN_PARENT_FQDN": "",
-		"ORIGIN_PARENT_API_URL": "", "ORIGIN_PARENT_MODEL_URL": "", "ORIGIN_PARENT_MODEL_UPSTREAM": "false", "REGISTRY_HOST": nrRegistry,
+		"ORIGIN_PARENT_API_URL": "", "ORIGIN_PARENT_MODEL_URL": "", "ORIGIN_PARENT_MODEL_UPSTREAM": "false", "ORIGIN_PARENT_NOTIFY_URL": "", "REGISTRY_HOST": nrRegistry,
 		// The mesh is on: a replica and a peer list (tftpl:686-690).
 		"CILIUM_MESH_ENABLED": "true", "CILIUM_MESH_AUTH_MODE": "cluster"})
 	newDoc := nrObj(t, w, nrNewPaths(nrNew)[0])
@@ -461,6 +461,18 @@ func TestRegionsAddAccepted(t *testing.T) {
 		{name: "Hetzner load balancer location", seed: func(t *testing.T, f nrFiles) { f.setVar(t, nrSecondary, nrLBLocationKey, "fsn1", false) }, check: func(t *testing.T, w *fake.Writer) {
 			if got := nrData(t, w, nrNewPaths(nrNew)[0])[nrLBLocationKey]; got != "me-east-1" {
 				t.Fatalf("new %s %q, want the new region's me-east-1", nrLBLocationKey, got)
+			}
+		}},
+		{name: "sign-in mail through the parent", seed: func(t *testing.T, f nrFiles) {
+			// MAIL_MODE is copied, so the parent it names must come with it (ADR-0044).
+			f.setVar(t, nrSecondary, "MAIL_MODE", "parent", false)
+			f.setVar(t, nrSecondary, "ORIGIN_PARENT_FQDN", "parent.example.org", false)
+			f.setVar(t, nrSecondary, "ORIGIN_PARENT_NOTIFY_URL", "https://notification.example.org", false)
+		}, check: func(t *testing.T, w *fake.Writer) {
+			d := nrData(t, w, nrNewPaths(nrNew)[0])
+			if d["MAIL_MODE"] != "parent" || d["ORIGIN_PARENT_FQDN"] != "parent.example.org" ||
+				d["ORIGIN_PARENT_NOTIFY_URL"] != "https://notification.example.org" {
+				t.Fatalf("new region: mode %q through %q at %q", d["MAIL_MODE"], d["ORIGIN_PARENT_FQDN"], d["ORIGIN_PARENT_NOTIFY_URL"])
 			}
 		}},
 		{name: "a cloud plug-in's switches are copied", seed: func(t *testing.T, f nrFiles) {
@@ -772,8 +784,8 @@ func TestRegionVariableClasses(t *testing.T) {
 			t.Errorf("%s is fed by a module line from the number of regions or a region's position: class %d", k, variableClasses[k])
 		}
 	}
-	if count[classCopied] != 100 || count[classComputed] != 36 || count[classLeftOut] != 4 {
-		t.Errorf("classes: copied %d, computed %d, left out %d; want 100, 36, 4", count[classCopied], count[classComputed], count[classLeftOut])
+	if count[classCopied] != 101 || count[classComputed] != 37 || count[classLeftOut] != 4 {
+		t.Errorf("classes: copied %d, computed %d, left out %d; want 101, 37, 4", count[classCopied], count[classComputed], count[classLeftOut])
 	}
 	t.Logf("%d keys: copied %d, computed %d, left out %d", len(want), count[classCopied], count[classComputed], count[classLeftOut])
 }

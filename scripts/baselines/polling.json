@@ -1,5 +1,7 @@
 {
   "allow": [
+    {"count": 3, "metric": "go_ticker", "owner": "CTL", "path": "core/services/notification/internal/dispatch/dispatch.go", "reason": "the timer on the own outbox that covers a lost LISTEN signal, the end of notices past their time, and the hourly retention; it reads no other service"},
+    {"count": 1, "metric": "go_ticker", "owner": "CTL", "path": "core/services/notification/internal/store/signals.go", "reason": "connection heartbeat, not a poll of remote state"},
     {"count": 1, "metric": "go_sleep", "owner": "INF", "path": "scripts/ci-runner/ownci/gate.go", "reason": "the backoff between retries of one failed read of a commit's statuses, not a poll"},
     {"count": 1, "metric": "go_sleep", "owner": "INF", "path": "scripts/ci-runner/ownci/status.go", "reason": "the backoff between retries of one failed post of a commit status, not a poll"},
     {"count": 1, "metric": "go_ticker", "owner": "INF", "path": "scripts/ci-runner/ownci/watch.go", "reason": "the runner's watchdog of the time limit (timeout-minutes) of the jobs it runs; it reads its own clock, not remote state"},
@@ -14,6 +16,7 @@
     {"count": 1, "metric": "go_ticker", "owner": "CTL", "path": "products/catalyst/bootstrap/api/internal/orgstream/orgstream.go", "reason": "connection heartbeat, not a poll of remote state"},
     {"count": 1, "metric": "ui_interval", "owner": "CTL", "path": "core/console/src/lib/orgStream.ts", "reason": "the 60-second read only while the state stream of the Organization is not connected (the fallback of CTL-710)"},
     {"count": 1, "metric": "ui_interval", "owner": "CTL", "path": "core/marketplace/src/lib/orgStream.ts", "reason": "the 60-second read only while the state stream of the Organization is not connected (the fallback of CTL-710)"},
+    {"count": 1, "metric": "ui_interval", "owner": "SOV", "path": "products/catalyst/bootstrap/ui/src/widgets/sovereignty/useCutoverEvents.ts", "reason": "the 60-second read only while a cutover step waits for the owner and its event stream has ended"},
     {"count": 1, "metric": "go_ticker", "owner": "CTL", "path": "core/controllers/continuum/internal/controller/controller.go", "reason": "Continuum controller ticker; kept until the region-loss contract replaces it"},
     {"count": 1, "metric": "go_ticker", "owner": "CTL", "path": "core/controllers/continuum/internal/writerlease/promoter.go", "reason": "the writer lease of decision record 0027 R3 (CTL-802) is kept by renewal every 20 s against a 60 s TTL; a lease lives by time, and no event announces that a writer region is lost"},
     {"count": 1, "metric": "go_ticker", "owner": "CTL", "path": "core/controllers/pkg/gitea/followers.go", "reason": "safety net, ten minutes: the follower reconcile of the Git copy (decision record 0027 R2, CTL-801); no event announces that a follower region is reachable again"},
@@ -48,8 +51,8 @@
       "core/services/billing/handlers/settlement_launch_reconciler.go": 1,
       "core/services/model-meter/meter/publisher.go": 1,
       "platform/huawei-evs-csi/driver-src/pkg/utils/mounts/mount.go": 1,
+      "products/catalyst/bootstrap/api/internal/cutoverreconcile/cutoverreconcile.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/cutover_engine_lease.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/cutover_reconciler.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/janitor.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/phase1_watch.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/pinstore.go": 1,

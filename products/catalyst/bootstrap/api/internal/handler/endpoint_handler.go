@@ -797,7 +797,8 @@ type backingError struct {
 // whose materialization never happens. An element that names a capability
 // of the consumer's requires is resolved first (package binding). Every
 // element is judged before the first write (binding.Plan): a refused
-// element, or two that reuse one instance, leaves nothing written.
+// element leaves nothing written. Elements that reuse one instance through
+// different aliases are one edit of it and one dependsOn.
 func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interface, body *instances.CreateInstanceRequest, refs resolvedRefs, requires []capability.Requirement, creates *[]*unstructured.Unstructured, edits *[]intent.ApplicationEdit) ([]interface{}, map[string]interface{}, *backingError) {
 	resolved, refusal := binding.Resolve(ctx, client, h.endpointDeps.CapabilityIndex, body.Blueprint, requires, body.Backing)
 	if refusal != nil {
@@ -826,7 +827,6 @@ func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interf
 			}
 		}
 
-		contextName := body.Name
 		entry := binding.ContextEntry(resolved[i], body.Blueprint, body.Name, orgNS, ctxSchema.Kind)
 		// The chart's rules, then the binding; a shared implementation's element answers binding.ModeShared,
 		// which no case below takes: no Application of its own, no dependsOn (the section is written after).
@@ -874,12 +874,7 @@ func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interf
 			backingObj := newApplicationCRFromSeed(backingSeed)
 			// The backing Blueprint's resolved version (#3370, the consumer's admission contract).
 			binding.StampVersion(backingObj, backingRefs.BlueprintVersion, version)
-			plan.Create(orgNS, body.Org, backingObj)
-			dependsOn = append(dependsOn, map[string]interface{}{
-				"name":      backingName,
-				"namespace": orgNS,
-				"context":   ctxSchema.Kind + "/" + contextName,
-			})
+			plan.Create(orgNS, body.Org, ctxSchema.Kind, backingObj)
 
 		case "reuse":
 			target, terr := h.findInstanceByName(ctx, client, bpFull, sel.Instance)
@@ -904,30 +899,27 @@ func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interf
 			}
 			// Append the Context entry to the instance's declared IaC; refused
 			// when the instance or an earlier element already holds it.
-			if r := plan.Reuse(i, target, ctxSchema.ValuesKey, ctxSchema.Kind, entry); r != nil {
+			if r := plan.Reuse(target, ctxSchema.ValuesKey, ctxSchema.Kind, entry); r != nil {
 				return nil, nil, &backingError{status: r.Status, code: r.Code, message: r.Message}
 			}
-			// The same entry goes on the instance's file as Git holds it, not on
-			// the live object, so an edit committed but not applied yet stays.
-			*edits = append(*edits, intent.ApplicationEdit{Name: target.GetName(), Mutate: func(f *unstructured.Unstructured) error {
-				if r := new(binding.Plan).Reuse(i, f, ctxSchema.ValuesKey, ctxSchema.Kind, entry); r != nil {
-					return &refError{Status: r.Status, Code: r.Code, Message: r.Message}
-				}
-				return nil
-			}})
-			dependsOn = append(dependsOn, map[string]interface{}{
-				"name":      target.GetName(),
-				"namespace": target.GetNamespace(),
-				"context":   ctxSchema.Kind + "/" + contextName,
-			})
 		}
 	}
 	// The whole list is judged (CTL-162): the created ones are committed with
-	// the consumer, which keeps an Application that already exists.
+	// the consumer, which keeps an Application that already exists. The entries
+	// of a reused one go on its file as Git holds it, not on the live object, so
+	// an edit committed but not applied yet stays.
 	for _, w := range plan.Writes() {
+		dependsOn = append(dependsOn, map[string]interface{}{"name": w.Obj.GetName(), "namespace": w.Namespace, "context": w.Kind + "/" + body.Name})
 		if w.Create {
 			*creates = append(*creates, w.Obj)
+			continue
 		}
+		*edits = append(*edits, intent.ApplicationEdit{Name: w.Obj.GetName(), Mutate: func(f *unstructured.Unstructured) error {
+			if r := w.AppendTo(f); r != nil {
+				return &refError{Status: r.Status, Code: r.Code, Message: r.Message}
+			}
+			return nil
+		}})
 	}
 	return dependsOn, bindings, nil
 }
@@ -2023,7 +2015,7 @@ func newApplicationCRFromSeed(seed instances.ApplicationSeed) *unstructured.Unst
 	// reconciled (phase=Failed). Now seed.Values (when present) is used
 	// verbatim; otherwise we emit at least `{}` plus a configSchema-valid
 	// topology.mode for bp-postgres.
-	spec["parameters"] = defaultedParameters(seed.Blueprint, seed.Topology, seed.SovereignFQDN, seed.Namespace, seed.OrgConsoleHost, seed.Values)
+	spec["parameters"] = instances.NameServer(seed.Blueprint, seed.Name, defaultedParameters(seed.Blueprint, seed.Topology, seed.SovereignFQDN, seed.Namespace, seed.OrgConsoleHost, seed.Values))
 	_ = unstructured.SetNestedMap(obj.Object, spec, "spec")
 	return obj
 }

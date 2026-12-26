@@ -599,7 +599,16 @@ bootstrap-kit slot `06c-release-sync`) fills the local repository
 module: every ten minutes, in the writer region, before and after the cutover,
 it pushes the provider packs of the running release as the tag `v<release>` when
 that tag is absent. Each pack lies under `infra/providers/<pack>` in the tag, the
-path the module addresses of the Workspaces name. When a Workspace reports that it cannot find the tag, read
+path the module addresses of the Workspaces name. On an environment made from a
+candidate of the release train it reads that release, until the cutover, beside
+the candidate's kit (`CATALOG_URL`, at the tag `RELEASE_VERSION`), because the
+release repository holds no tag of the version before the promotion.
+The cutover's step 3 copies the release the environment runs
+(`RELEASE_RUNNING_VERSION`) from the same place, and writes it into the local
+registry at the release's own paths and version tag; after the cutover every
+reader finds it there. A candidate that is gone from the origin stops the step
+before it copies anything: move the environment to a promoted release first.
+When a Workspace reports that it cannot find the tag, read
 the log of the last Job of that CronJob.
 
 ### 2.11 Per-instance verification ledger
@@ -713,7 +722,7 @@ For Sovereigns hosting multiple Organizations with per-Org Keycloak realms (G117
 | 3 (broker → sovereign realm) | `https://auth.<sov-fqdn>/realms/sovereign/protocol/openid-connect/auth?…` | `sovereign-broker` IdP federates to sovereign realm |
 | 4 (sovereign IDR → catalyst-pin) | `https://auth.<sov-fqdn>/realms/sovereign/broker/catalyst-pin/login?session_code=…` | Sovereign realm's IDR auto-303s here because `defaultProvider=catalyst-pin` (PR #2730) |
 | 5 (catalyst-pin → catalyst-api) | `https://api.<sov-fqdn>/oidc/auth?…` | KC's broker call to catalyst-api `/oidc/auth` |
-| 6 (catalyst-api → console login OR back to KC with code) | depends on PIN cookie | If valid `catalyst_session` cookie present → 302 back to KC with `code`; otherwise 302 to `console.<sov>/login` |
+| 6 (catalyst-api → console login OR back to KC with code) | depends on PIN cookie | The session cookie belongs to the console host, so `api.<sov>` answers 302 to the same path on `console.<sov>`. There: valid `catalyst_session` cookie → 302 back to KC with `code`; otherwise 302 to `console.<sov>/login` |
 
 Five distinct token exchanges; six 303/302 redirects. Total wall-clock for a logged-in user with valid PIN session: < 1 s.
 
@@ -1299,9 +1308,18 @@ The disk drivers and cloud controllers of every region read the cloud key from `
 1. It probes the own key.
 2. It records the bootstrap key at `secret/catalyst/cloud/<provider>/bootstrap`.
 3. It writes the own key into that Secret in every region.
-4. It waits until every reader of the pack (`infra/providers/<pack>/workspaces/bring-up-readers.yaml`) runs on the own key.
+4. It waits until every reader of the pack (`infra/providers/<pack>/workspaces/bring-up-readers.yaml`) runs on the own key. A pack whose drivers use the role of their machine lists `readers: []`; the step then waits for the Secret of each region alone.
 
 The wait is bounded by `stepTimeouts.parentReleasePropagateSeconds` of the cutover chart. At the bound the step fails as transient. The failure names every reader still on the old key, and the bootstrap key stays valid.
+
+**The two acts of the owner (mode supplied).** Two conditions of the cutover can only be met by the owner of the Sovereign, at the cloud. The chain waits for each of them. A wait is not a failed attempt: it uses none of the automatic repetitions, the status shows it as `ownerWait`, and the console's cutover card says "Waiting for you" with the name of the cloud.
+
+1. *The own key* (step ownership-pivot, reasons `own-key-required` and `own-key-refused`). The owner creates a second access key in the account at the cloud named on the card and enters it in the card's form. The console sends it once, to `PUT /api/v1/sovereign/cutover/own-cloud-key`, which only an owner of the Sovereign may call. The API writes it to `secret/catalyst/cloud/<provider>/sovereign` and answers only "stored" or the reason of a refusal. It refuses the key the Sovereign was created with, also when only one part of it is the same: a new key has a new value in every field but the project and the region.
+2. *The bootstrap key* (step parent-release, reason `bootstrap-key-still-valid`). The owner deletes the key the Sovereign was created with, and only that key, at the cloud named on the card. On a Sovereign with two clouds the card names the one cloud whose key this is; the keys at the other cloud stay. Not before the card asks for it: until then the bring-up drivers still run on it. When the cloud refuses the key, the card shows since when it is dead.
+
+The reason `bootstrap-key-in-use` says that both keys are one key, or share one part that identifies it: enter another own key, and delete nothing at the cloud.
+
+The engine looks again every few minutes and goes on by itself. "Check now" on the card, or `POST /api/v1/sovereign/cutover/start`, looks at once. On a Sovereign whose catalyst-api has `CATALYST_FIRE_CUTOVER_ON_HANDOVER=false` nothing looks by itself: use "Check now" after each act.
 
 **The node DaemonSet of the first cloud's disk driver.** `csi-evs-node` in namespace `huawei-evs-csi` updates OnDelete. Its chart states that a replaced node Pod drops the stage mount of every volume attached to its node (`platform/huawei-evs-csi/chart/templates/node-daemonset.yaml`, the comment on `updateStrategy`). The step therefore never deletes those Pods; it names the nodes whose Pod still runs on the old key. For each named node, one at a time:
 
@@ -1369,6 +1387,28 @@ A Sovereign installed before SEC-330 walks:
 Do not leave `both-clients-plain` while a client remains that cannot load the CA: before step 3 check that `openbao-listener-ca` exists in every namespace of `listenerTLS.reflectTo` (`kubectl get configmap -A --field-selector metadata.name=openbao-listener-ca`). The guard `openbao-plain-address` holds the charts, the Go clients and the render of the kit at zero plain addresses outside the register and zero skip-verify settings. The in-pod CLI keeps the subchart's `BAO_ADDR=https://127.0.0.1:8200` and `BAO_CACERT=/openbao/userconfig/openbao-listener-tls/ca.crt`: in stage `tls` a loopback TLS listener serves that address, so `bao <command>` works as given; in the two roll stages 8200 is the plain listener and a shell in the pod passes `-address=https://127.0.0.1:8202`.
 
 With one replica each pod delete is an outage of the store. Its length was not measured; the configured bounds are a 5 s preStop sleep inside a 10 s termination grace, then the pod's start, auto-unseal, and readiness (first probe after 5 s, every 5 s). Do the deletes in the maintenance window.
+
+### 2.30 A database does not archive
+
+Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still answers, but it cannot be restored to a point after its last archived segment, and PostgreSQL keeps every segment until the volume is full. Act before that.
+
+1. Read the reason in the log of the primary (the condition `ContinuousArchiving` of the Cluster gives only an exit status):
+   ```
+   kubectl -n <namespace> get cluster <cluster> -o jsonpath='{.status.currentPrimary}{"\n"}{.spec.backup.barmanObjectStore}{"\n"}'
+   kubectl -n <namespace> logs <primary> -c postgres --since=15m | grep -i "archive" | tail -20
+   ```
+2. Access refused, unknown host, missing Secret or missing key in it: repair the object store's Secret, its reflection into the namespace, or the network path. Archiving goes on by itself. Never change the archive name for this.
+3. `Expected empty archive`: the Cluster was made again under the name of an earlier archive, without a render of its release (a rollback, or drift correction). Give this life its own archive, a name later than the present one, then force the release:
+   ```
+   A=<cluster>-$(date -u +%Y%m%dt%H%M%Sz)
+   kubectl -n <namespace> patch cluster <cluster> --type merge -p "{\"spec\":{\"backup\":{\"barmanObjectStore\":{\"serverName\":\"$A\"}}}}"
+   T=$(date -u +%s); kubectl -n flux-system annotate helmrelease <release> reconcile.fluxcd.io/forceAt=$T reconcile.fluxcd.io/requestedAt=$T --overwrite
+   ```
+   The render keeps the name it finds, enters it in the record and makes the ScheduledBackup of the new archive, whose first base backup starts at once. The admission rule `database-archive-name` refuses the patch while the database archives.
+4. Never switch the operator's check for an empty archive off: two databases would mix in one archive and neither could be restored.
+5. The proof: `ContinuousArchiving` is `True`, the alert ends, and `kubectl -n <namespace> get backups` shows a completed backup of the new life.
+
+**To restore from an earlier life**, take the name of its archive from the record: `kubectl -n <namespace> get configmap <cluster>-archives -o yaml` (one key per archive, its value is the `destinationPath`; the record stays when the Cluster and its release are gone). Without the namespace, the names are the folders below `database/<region>/<namespace>/` in the bucket. The name goes into `externalClusters[].barmanObjectStore.serverName` of the restored Cluster. The retention of 30 days works only on the archive of the life that runs: the archives of earlier lives stay until a person removes them.
 
 ## §3 — Blueprint authoring
 
@@ -1741,7 +1781,7 @@ Before declaring "done" on any chart that touches a long-lived resource:
 2. If the resource type appears in §4.2, ALSO run against a namespace where a PRIOR shape exists. Must succeed; if it fails, add the Flux force annotation AND the integration test.
 3. Verify `kustomization.yaml` references all template files.
 4. If the resource carries client traffic, document the recreate blast radius in the chart's leading comment.
-5. A worker restart must always be able to finish (#7922). A PodDisruptionBudget must allow at least one disruption at the size its workload renders: a one-replica Deployment or StatefulSet carries no budget (or `maxUnavailable: 1`), and a one-instance CNPG `Cluster` sets `enablePDB: false` (CNPG's own budget sits on its only Pod; with two or more instances CNPG switches the primary over before a drain). `scripts/check-budgets-allow-drain.py` renders every chart, with its defaults and with each kit release's values, and fails otherwise.
+5. A worker restart must always be able to finish (#7922). A PodDisruptionBudget must allow at least one disruption at the size its workload renders: a one-replica Deployment or StatefulSet carries no budget (or `maxUnavailable: 1`), and a one-instance CNPG `Cluster` sets `enablePDB: false` (CNPG's own budget sits on its only Pod; with two or more instances CNPG switches the primary over before a drain). Every budget also states `unhealthyPodEvictionPolicy: AlwaysAllow`: by default the eviction of a running Pod that is not Ready is refused while the budget's healthy count is below what it desires, so a workload that crash-loops would hold the machine for ever. `scripts/check-budgets-allow-drain.py` renders every chart, with its defaults and with each kit release's values, and fails when the size blocks a drain; `tools/guards/cmd/budget-unready` judges the field over the render of the kit and names each budget whose upstream chart offers no value for it.
 
 ### 4.4 Service-name-mismatch in env-var defaults
 
@@ -2255,7 +2295,10 @@ The deterministic failover test for two independent CNPG clusters:
       (`spec.postBuild.substitute`) and wait for `pg_is_in_recovery()=false` on A.
    4. Delete B's Cluster (`<instance>-replica`), set B's HelmRelease
       `spec.suspend=false` and `spec.values.topology.promoted=false`, then force
-      it (`forceAt` = `requestedAt`, as above).
+      it (`forceAt` = `requestedAt`, as above). Delete first, force second: the
+      forced render finds no Cluster and gives the new one a new archive. The
+      archives of its earlier lives stay in the object store; the ConfigMap
+      `<instance>-replica-archives` names them (§2.30).
    5. Confirm B streams from A: `pg_stat_wal_receiver` shows `streaming` and the
       Cluster reports `ConsistentSystemID=True`.
 

@@ -444,6 +444,12 @@ jobs:
       - name: 'pipe-cannot-break | No test script and no workflow step under pipefail pipes a command or a variable into awk with exit, head, sed with q or grep -q, -m or -l'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/pipe-cannot-break
+      - name: 'secret-arguments | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/secret-arguments
+      - name: 'secret-arguments | No script of a chart gives a program a token or a password as an argument'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/secret-arguments
       # cronjob-jobs renders the kit (helm, and the yq and jq of the runner), so it sets up the
       # Helm of the release. The render writes only what .gitignore ignores (charts/ and
       # Chart.lock of each chart), so the guards after it read the same tracked tree.
@@ -468,6 +474,13 @@ jobs:
       - name: 'pull-credentials | Every Pod of the kit that runs a first-party image names a pull secret, itself or through its ServiceAccount'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/pull-credentials -render "$RUNNER_TEMP/kit-render"
+      # budget-unready reads the same render.
+      - name: 'budget-unready | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/budget-unready
+      - name: 'budget-unready | No disruption budget of the kit keeps a Pod on its node that is not Ready'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/budget-unready -render "$RUNNER_TEMP/kit-render"
       # db-binder-reach reads the same render.
       - name: 'db-binder-reach | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
@@ -748,6 +761,12 @@ jobs:
       - name: 'crd-schema-fields | Every CustomResourceDefinition file of the tree holds only the fields its type declares, at every depth of its schema, so a server-side apply on a fresh install accepts it'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/crd-schema-fields
+      - name: 'cnpg-backup | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/cnpg-backup
+      - name: 'cnpg-backup | Every CloudNativePG Cluster of a chart has a backup section and a schedule, and every kit release of such a chart gives it the bucket'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/cnpg-backup
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |

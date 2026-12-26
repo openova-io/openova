@@ -117,6 +117,7 @@ func (x Exchange) Run(ctx context.Context) {
 	members, claims := []member{primary}, map[string]int{primary.id: 1}
 	for _, f := range x.Followers {
 		if f.Client == nil {
+			x.report(f.Key, "reach the region", fmt.Errorf("the cluster client: %w", errNotYet))
 			continue
 		}
 		m, err := x.member(ctx, f)
@@ -136,11 +137,15 @@ func (x Exchange) Run(ctx context.Context) {
 			x.report(m.Key, "sign the region's authority", fmt.Errorf("%d clusters say they are region %q: refused", claims[m.id], m.id))
 			continue
 		}
-		if err := x.sign(ctx, primary, m); err != nil {
+		idle, err := x.sign(ctx, primary, m)
+		if err != nil {
 			x.report(m.Key, "sign the region's authority", err)
 			continue
 		}
 		if err := x.vouch(ctx, primary, m); err != nil {
+			if idle != "" {
+				err = fmt.Errorf("%w; nothing was signed: %s", err, idle)
+			}
 			x.report(m.Key, "vouch for the region's listener authority", err)
 			continue
 		}
@@ -233,14 +238,22 @@ func (x Exchange) vouch(ctx context.Context, primary, f member) error {
 // deliver puts the vouched listener authorities of m's peers in the network
 // registry m holds.
 func (x Exchange) deliver(ctx context.Context, m member, vouched map[string]string) error {
-	peers := map[string]string{}
+	peers, missing := map[string]string{}, []string{}
 	for _, p := range m.peers {
-		if vouched[p] != "" && p != m.id {
+		switch {
+		case p == m.id:
+		case vouched[p] != "":
 			peers[p] = vouched[p]
+		default:
+			missing = append(missing, p)
 		}
 	}
+	var wait error
+	if len(missing) > 0 {
+		wait = fmt.Errorf("no vouched listener authority of region %v: %w", missing, errNotYet)
+	}
 	if len(peers) == 0 {
-		return nil
+		return wait
 	}
 	if m.Dynamic == nil {
 		return errors.New("the region has no client for its network registry")
@@ -258,7 +271,7 @@ func (x Exchange) deliver(ctx context.Context, m member, vouched map[string]stri
 	if len(added) > 0 {
 		x.emit("info", fmt.Sprintf("Region trust: the network registry of region %q carries the OpenBao listener authority of %s", m.id, strings.Join(added, ", ")))
 	}
-	return nil
+	return wait
 }
 
 // request is what the follower's waiting Job asks for.
@@ -300,16 +313,21 @@ func environment(job *batchv1.Job) map[string]string {
 	return env
 }
 
-func (x Exchange) sign(ctx context.Context, primary, f member) error {
+// sign gives the follower the authorities its waiting Job asks for. When there
+// is nothing to sign it returns why, for the log of a region that still waits.
+func (x Exchange) sign(ctx context.Context, primary, f member) (idle string, err error) {
 	req, ok, err := x.waiting(ctx, f)
-	if err != nil || !ok {
-		return err
+	if err != nil {
+		return "", err
+	}
+	if !ok {
+		return "no Job of the region asks for an authority", nil
 	}
 	if req.region != f.id || !slices.Contains(primary.peers, f.id) {
-		return fmt.Errorf("the Job asks for region %q, the cluster is region %q and the peers of the primary region are %v: refused", req.region, f.id, primary.peers)
+		return "", fmt.Errorf("the Job asks for region %q, the cluster is region %q and the peers of the primary region are %v: refused", req.region, f.id, primary.peers)
 	}
 	if req.terms != chartTerms {
-		return fmt.Errorf("the Job asks for an authority of %s with the login %s/%s, the parent has one signed for %s with the login %s/%s only: refused",
+		return "", fmt.Errorf("the Job asks for an authority of %s with the login %s/%s, the parent has one signed for %s with the login %s/%s only: refused",
 			req.ttl, req.authPath, req.role, chartTerms.ttl, chartTerms.authPath, chartTerms.role)
 	}
 	from, to := store{x, f.Client}, store{x, primary.Client}
@@ -318,36 +336,36 @@ func (x Exchange) sign(ctx context.Context, primary, f member) error {
 	for _, mount := range []string{"pki", "pki-partner"} {
 		has, err := from.hasIssuer(ctx, mount)
 		if err != nil {
-			return err
+			return "", err
 		}
 		if !has {
 			empty = append(empty, mount)
 		}
 	}
 	if len(empty) == 0 {
-		return nil
+		return "its store holds both authorities", nil
 	}
 	// The primary first: a request made in the follower leaves a key there.
 	if err := to.isRootOf(ctx, req.domain); err != nil {
-		return err
+		return "", err
 	}
 	signer, err := to.login(ctx)
 	if err != nil {
-		return fmt.Errorf("log in at the primary region: %w", err)
+		return "", fmt.Errorf("log in at the primary region: %w", err)
 	}
 	defer to.revoke(ctx, signer)
 	asker, err := from.login(ctx)
 	if err != nil {
-		return fmt.Errorf("log in at the region: %w", err)
+		return "", fmt.Errorf("log in at the region: %w", err)
 	}
 	defer from.revoke(ctx, asker)
 	for _, mount := range empty {
 		if err := signMount(ctx, from, to, asker, signer, mount, names[mount]); err != nil {
-			return err
+			return "", err
 		}
 		x.emit("info", fmt.Sprintf("Region trust: the primary region signed %q", names[mount]))
 	}
-	return nil
+	return "", nil
 }
 
 func signMount(ctx context.Context, from, to store, asker, signer, mount, name string) error {
@@ -429,8 +447,12 @@ func refusal(path string, code int, raw []byte) error {
 	return fmt.Errorf("%s: %s answers %d%s", path, who, code, why)
 }
 
-// hasIssuer: false only on the answer OpenBao gives for an empty list, 404
-// with an empty list of errors; a mount that does not exist names an error.
+// hasIssuer: the mount holds an authority it can issue with, a certificate
+// whose key it has. OpenBao answers an empty list with 404 and an empty list of
+// errors, but with 200 and no keys when the answer carries a warning, and it
+// warns of the parameter "timeout" that client-go adds to every request of a
+// client with a timeout. So the status alone says nothing about the list. A
+// mount that does not exist names an error.
 func (s store) hasIssuer(ctx context.Context, mount string) (bool, error) {
 	path := mount + "/issuers"
 	code, raw, err := s.call(ctx, http.MethodGet, path, "", true, nil)
@@ -438,7 +460,22 @@ func (s store) hasIssuer(ctx context.Context, mount string) (bool, error) {
 		return false, err
 	}
 	if code == http.StatusOK {
-		return true, nil
+		var list struct {
+			Data *struct {
+				KeyInfo map[string]struct {
+					KeyID string `json:"key_id"`
+				} `json:"key_info"`
+			} `json:"data"`
+		}
+		if err := json.Unmarshal(raw, &list); err != nil || list.Data == nil {
+			return false, fmt.Errorf("%s: the answer is no list of OpenBao", path)
+		}
+		for _, issuer := range list.Data.KeyInfo {
+			if issuer.KeyID != "" {
+				return true, nil
+			}
+		}
+		return false, nil
 	}
 	var a answer
 	if code == http.StatusNotFound && json.Unmarshal(raw, &a) == nil && a.Kind == "" && a.Errors != nil && len(*a.Errors) == 0 {
