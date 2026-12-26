@@ -988,7 +988,9 @@ slots:
   # definitions) and the Substrate (bp-kagent), whose Pod Certificate CA pools
   # mount from OpenBao by the CSI driver (bp-openbao, bp-secrets-store-csi) and
   # whose secret store and its secrets need the kinds of External Secrets
-  # (bp-external-secrets-stores). The first two render nothing that reads
+  # (bp-external-secrets-stores), and whose database is a CloudNativePG Cluster
+  # (bp-cnpg) that archives with the reflected bucket key (bp-reflector). The
+  # first two render nothing that reads
   # OpenBao, so they do not wait for it.
   - slot: 86
     name: bp-kagent-crds
@@ -1000,7 +1002,7 @@ slots:
     wave: present
   - slot: 86
     name: bp-kagent
-    depends_on: [bp-kagent-atelet, bp-openbao, bp-secrets-store-csi, bp-external-secrets-stores]
+    depends_on: [bp-kagent-atelet, bp-openbao, bp-secrets-store-csi, bp-external-secrets-stores, bp-cnpg, bp-reflector]
     wave: present
 
   # ---- Slot 95 — bp-stalwart-sovereign, the Sovereign's own mail server. It

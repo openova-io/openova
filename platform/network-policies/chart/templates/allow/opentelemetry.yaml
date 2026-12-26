@@ -45,6 +45,7 @@ egress:
   - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: catalyst-system, app.kubernetes.io/name: catalyst-api}}]
     toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
   - toEndpoints:
+      - matchLabels: {io.kubernetes.pod.namespace: ate-system, cnpg.io/podRole: instance}
       - matchLabels: {io.kubernetes.pod.namespace: chargeback, cnpg.io/podRole: instance}
       - matchLabels: {io.kubernetes.pod.namespace: cnpg, cnpg.io/podRole: instance}
       - matchLabels: {io.kubernetes.pod.namespace: gitea, cnpg.io/podRole: instance}
