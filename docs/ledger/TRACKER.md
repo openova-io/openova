@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-26T03:15:03Z` |
+| Last refreshed | `2026-12-26T03:30:09Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-26T03:28 | [#11393](https://github.com/openova-io/openova/pull/11393) | #7087 | fix(kagent): the agent platform starts on a fresh install: c |
 | 2026-12-26T02:22 | [#11392](https://github.com/openova-io/openova/pull/11392) | #11367 | feat(axon): a stand-in answers while no login is stored |
 | 2026-12-26T00:46 | [#11391](https://github.com/openova-io/openova/pull/11391) | #7087 | fix(catalog): the register names the new virtual-cluster cha |
 | 2026-12-25T23:45 | [#11390](https://github.com/openova-io/openova/pull/11390) | #11389 | fix(node-content): a new content version for the changed fir |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-24T14:08 | [#11345](https://github.com/openova-io/openova/pull/11345) | #7087 | fix(catalog): a new card reaches the catalog, and its chart  |
 | 2026-12-24T06:59 | [#11344](https://github.com/openova-io/openova/pull/11344) | #7087 | fix(release): the machine scan Jobs run on an installed envi |
 | 2026-12-24T04:58 | [#11343](https://github.com/openova-io/openova/pull/11343) | #7087 | fix(sso-bridge): the client of an app registration no longer |
-| 2026-12-24T04:09 | [#11342](https://github.com/openova-io/openova/pull/11342) | #11328 | feat(axon): a function test for the chart, and a card for th |
 
 ---
 
