@@ -18,6 +18,10 @@
 # the template line above), the copy the capture reads, and the machine powers
 # off. No mark, the mark of another machine, or a mark naming another version
 # means no image (main.tf aws_ami_from_instance.node).
+# The build boots a stock image, whose package timers may already run: they are
+# masked and stopped, and the image carries the masks to every node (ADR-0046).
+bootcmd:
+- systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
 write_files:
   - path: /var/tmp/node-content/content.sha256
     permissions: "0600"

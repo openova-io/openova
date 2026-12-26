@@ -1,7 +1,7 @@
 # bp-kured — bootstrap-kit slot 04b (chart platform/kured, work package INF-050).
 # kured reboots a node that needs it, one node at a time, drained, and only
 # inside its reboot span. The DaemonSet node-patch-config of the same chart
-# makes every node install security updates and never reboot itself.
+# keeps every node from changing its own packages or rebooting itself.
 #
 # The chart's defaults carry every kured setting (platform/kured/chart/values.yaml).
 # This slot sets only:

@@ -6,7 +6,7 @@ kured:
   # Pods are named kured, whatever the release is called.
   fullnameOverride: kured
   configuration:
-    rebootSentinel: /var/run/reboot-required  # --reboot-sentinel: the file unattended upgrades write
+    rebootSentinel: /var/run/reboot-required  # --reboot-sentinel: the file a package upgrade writes
     period: 30m                               # --period: a node-local file check, no call to any service; see "A drain that cannot finish"
     concurrency: 1                            # --concurrency: one node at a time per cluster
     # The reboot span: a night span, never the working day. The kit slot reads
@@ -25,11 +25,11 @@ kured:
     # kured sets it (cmd/kured/main.go, drain()); kubectl's own CLI sets 5s.
     # The eviction API answers a refusal by a disruption budget with 429, so
     # kured retries the eviction at once, paced only by client-go's default
-    # 5 requests a second: measured on hw307, one refusal every 0.200 s,
+    # 5 requests a second: measured on a live cluster, one refusal every 0.200 s,
     # 4,510 in each 15-minute drain. kured cannot slow that rate, so these
     # three settings bound what a drain that cannot finish costs:
     #   --drain-timeout ends the attempt: at most 10 minutes of refusals. A
-    #   drain that can finish takes far less: 32 s for 23 Pods on hw307. The
+    #   drain that can finish takes far less: 32 s for 23 Pods, measured. The
     #   drain evicts all Pods at once and waits for the slowest; a CNPG
     #   instance's smart shutdown waits at most 180 s (its default) before
     #   it stops fast.
@@ -39,7 +39,7 @@ kured:
     #   --period decides when kured tries again. Ticks queue while an attempt
     #   runs, so with a period at or below drain timeout + lock release delay
     #   the next attempt starts in the same second and the node is never
-    #   schedulable again (hw307: cordoned 20 minutes of every 20, the lock
+    #   schedulable again (measured: cordoned 20 minutes of every 20, the lock
     #   never free for another node). The period must exceed their sum
     #   (tests/render.sh asserts it): 30m leaves the node schedulable and the
     #   lock free for 15 minutes of every 30, at most 10 minutes of refusals.
@@ -77,8 +77,8 @@ kured:
   # taints. A region has one control-plane node, and its restart is an outage
   # of the region's API server, so kured never restarts a control-plane node:
   # that restart is a person's decision. node-patch-config below runs on
-  # control-plane nodes too, so they install their security updates all the
-  # same. A Sovereign with three or more control-plane nodes per region sets
+  # control-plane nodes too, so they do not change their own packages either.
+  # A Sovereign with three or more control-plane nodes per region sets
   # this key to null and kured takes them in turn like any other node.
   affinity:
     nodeAffinity:

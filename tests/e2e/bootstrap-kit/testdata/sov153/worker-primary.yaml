@@ -1,5 +1,7 @@
 #cloud-config
 
+bootcmd:
+- systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
 package_update: true
 package_upgrade: false
 packages:
@@ -8,11 +10,9 @@ packages:
   - ca-certificates
   - fail2ban
   - unattended-upgrades
-  - apt-listchanges
 
 write_files:
   - path: /etc/ssh/sshd_config.d/99-catalyst-hardening.conf
-    permissions: '0644'
     content: |
       PasswordAuthentication no
       KbdInteractiveAuthentication no
@@ -30,7 +30,6 @@ write_files:
 
 
   - path: /etc/fail2ban/jail.d/catalyst-sshd.local
-    permissions: '0644'
     content: |
       [sshd]
       enabled = true
@@ -66,15 +65,15 @@ runcmd:
     PRIMARY_NIC=$(ip -br link | awk '$1 == "eth0" {print $1; exit}')
     echo "[private-nic] waiting for private NIC to reach the CP 10.0.1.2..."
     for i in $(seq 1 60); do
-      if ip -4 route get 10.0.1.2 2>/dev/null | grep -qE "dev (eth|en|ens|enp)"; then
-        SRC=$(ip -4 route get 10.0.1.2 | awk '/src/ {for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
-        echo "[private-nic] route to 10.0.1.2 is up via src ${SRC} (iter ${i})"
-        break
-      fi
-      EXTRA=$(ip -br link | awk -v primary="${PRIMARY_NIC}" '$1 != "lo" && $1 != primary && $1 !~ /^(docker|veth|tun|wg|cni|flannel|cilium)/ {print $1; exit}')
-      if [ -n "${EXTRA}" ] && ! grep -q "${EXTRA}:" /etc/netplan/*.yaml 2>/dev/null; then
-        echo "[private-nic] generating netplan stanza for ${EXTRA}"
-        cat >/etc/netplan/60-private-network.yaml <<NETPLAN
+     if ip -4 route get 10.0.1.2 2>/dev/null | grep -qE "dev (eth|en|ens|enp)"; then
+      SRC=$(ip -4 route get 10.0.1.2 | awk '/src/ {for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
+      echo "[private-nic] route to 10.0.1.2 is up via src ${SRC} (iter ${i})"
+      break
+     fi
+     EXTRA=$(ip -br link | awk -v primary="${PRIMARY_NIC}" '$1 != "lo" && $1 != primary && $1 !~ /^(docker|veth|tun|wg|cni|flannel|cilium)/ {print $1; exit}')
+     if [ -n "${EXTRA}" ] && ! grep -q "${EXTRA}:" /etc/netplan/*.yaml 2>/dev/null; then
+      echo "[private-nic] generating netplan stanza for ${EXTRA}"
+      cat >/etc/netplan/60-private-network.yaml <<NETPLAN
     network:
       version: 2
       ethernets:
@@ -84,15 +83,15 @@ runcmd:
             use-dns: false
             use-routes: false
     NETPLAN
-        chmod 0600 /etc/netplan/60-private-network.yaml
-        netplan apply || true
-      fi
-      sleep 2
+      chmod 0600 /etc/netplan/60-private-network.yaml
+      netplan apply || true
+     fi
+     sleep 2
     done
     if ! ip -4 route get 10.0.1.2 2>/dev/null | grep -qE "dev (eth|en|ens|enp)"; then
-      echo "[private-nic] FATAL: no route to CP 10.0.1.2 after 120s; k3s agent join will fail" >&2
-      ip -br addr >&2
-      exit 1
+     echo "[private-nic] FATAL: no route to CP 10.0.1.2 after 120s; k3s agent join will fail" >&2
+     ip -br addr >&2
+     exit 1
     fi
 
   - 'curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.35.10+k3s1 K3S_URL=https://10.0.1.2:6443 K3S_TOKEN=sov153-test-join-token-primary-regionxxxxxxxxxxxxxxxxxxxxxxxxxxx INSTALL_K3S_EXEC="agent --disable-default-registry-endpoint --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --node-label catalyst.openova.io/role=worker --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true" sh -'

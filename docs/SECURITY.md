@@ -629,6 +629,8 @@ Every Sovereign exports its audit log to a customer-specified SIEM. Default: Ope
 
 The security controls of a Sovereign are listed, with the state of each, in the generated control matrix [`docs/generated/security-controls.md`](generated/security-controls.md). Its source is [`docs/ledger/controls.yaml`](ledger/controls.yaml), and `scripts/generators/controls.py` writes it; the check `generated-docs` fails a pull request in which it is stale. A control is listed as built only when it is on by default on a new Sovereign and a gate check in the state `required` proves it. Every other control is listed as target.
 
+No node changes its own packages, and no release patches a standing node: until the Plan of `bp-system-upgrade-controller` for it is built (INF-615), a person patches one drained node at a time ([ADR-0046](adr/0046-a-node-never-changes-its-own-packages.md)).
+
 ### 10.1 What an attacker obtains
 
 What each kind of attacker obtains from a Sovereign today, and what the target design leaves them. The column "today" is measured on the repository; the column "in the target" is not built.
