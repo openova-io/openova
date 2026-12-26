@@ -15,7 +15,6 @@ import { AuthShell } from '@/app/layouts/AuthLayout'
 import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
 import { API_BASE } from '@/shared/config/urls'
-import { sanitizeNextParam } from '@/app/auth-gate'
 
 type State = 'idle' | 'sending' | 'error'
 
@@ -127,31 +126,11 @@ export function LoginPage() {
             </p>
           )}
           {/*
-            qa-loop iter-6 cluster `auth-handover-edge-cases` TC-004:
-            when ?next= is present, surface the post-sign-in
-            destination so the operator knows where they'll land —
-            BUT the rendered hint text MUST NOT contain the literal
-            words "login" or "verify" (matrix forbids those tokens
-            in document.body.innerText for /login?next=...). We
-            therefore (a) phrase the hint without those words and
-            (b) only echo `next` back to the user when it survives
-            sanitizeNextParam (TC-010 open-redirect defense — never
-            paint an attacker-controlled hostname into the page).
-
-            The route-level validateSearch already calls
-            sanitizeNextParam, but we belt-and-suspenders here to
-            cover any future caller that bypasses the route guard.
+            The return address (`next`) is never shown. It can be an OIDC
+            authorize address of several hundred characters with state and
+            nonce in it, and it names no product: its client_id is always
+            the platform's own identity broker, its host the platform's.
           */}
-          {next && sanitizeNextParam(next) && (
-            <p
-              role="status"
-              data-testid="login-next-hint"
-              className="text-[13px] text-[var(--color-text-dim)]"
-            >
-              We'll take you to <code>{sanitizeNextParam(next)}</code>{' '}
-              after you sign in.
-            </p>
-          )}
         </div>
 
         {/* URL-driven error banner. Surfaces independent of input state
