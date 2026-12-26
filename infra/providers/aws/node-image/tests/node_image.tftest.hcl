@@ -65,6 +65,11 @@ variables {
 run "build_is_encrypted_closed_and_generic" {
   command = plan
 
+  # No upgrade runs during the build, and the image carries the masks (ADR-0046).
+  assert {
+    condition     = try(jsonencode(yamldecode(local.build_user_data).bootcmd), "") == jsonencode(["systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades"])
+    error_message = "The build machine does not mask the package timers and the unattended-upgrades service in bootcmd."
+  }
   assert {
     condition     = aws_instance.build[0].root_block_device[0].encrypted == true
     error_message = "The build machine's volume is not encrypted."

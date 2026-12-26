@@ -205,7 +205,7 @@ variable "k3s_version" {
 
 variable "enable_unattended_upgrades" {
   type        = bool
-  description = "Install + enable unattended-upgrades, as on the bootstrap workers."
+  description = "Installs the unattended-upgrades package, for a run by hand only: its service and the package timers are masked (ADR-0046)."
   default     = true
 }
 

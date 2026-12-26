@@ -187,6 +187,16 @@ spec:
   restartPolicy: Never
   containers:
     - {name: test, image: "registry.example/proxy-dockerhub/library/busybox:1.36"}
+{{- if .Values.twice }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: twice
+  labels:
+    component: app
+    component: twice
+{{- end }}
 {{- if eq (toString .Values.qa) "true" }}
 ---
 apiVersion: apps/v1
@@ -407,6 +417,8 @@ func TestKit(t *testing.T) {
 				"kit-policies: PERMISSION ValidatingPolicy local-path: it matches /persistentvolumes; the reports-controller lacks list on /persistentvolumes (no ClusterRole of the render bound or aggregated to it grants it; the policy is never ready)",
 				"kit-policies: PERMISSION ValidatingPolicy local-path: it matches /persistentvolumes; the reports-controller lacks watch on /persistentvolumes (no ClusterRole of the render bound or aggregated to it grants it; the policy is never ready)",
 			}},
+		{name: "an object whose labels hold a key twice", edit: func(k *kit) { set(k.app, true, "spec", "values", "twice") }, code: 1,
+			lines: []string{"kit-policies: DUPLICATE KEY ConfigMap/twice: metadata.labels: component; Flux refuses the whole release; rendered by 03-app.yaml (chart bp-app)"}},
 		{name: "a refusal the register names passes", edit: func(k *kit) { set(k.app, false, "spec", "values", "webProbes") },
 			gaps: `{"gaps": [{"kind": "Deployment", "namespace": "apps", "name": "web", "policy": "probes", "reason": "r", "since": "2026-11-26", "retiredBy": "FND-193"}]}`, code: 0,
 			lines: []string{"kit-policies: KNOWN Deployment apps/web, refused by probes, in the register (since 2026-11-26, retired by FND-193): 03-app.yaml (release flux-system/bp-app, chart bp-app)"}},
@@ -417,7 +429,7 @@ func TestKit(t *testing.T) {
 			gaps: `{"gaps": [{"kind": "Deployment", "namespace": "apps", "name": "web", "policy": "probes", "reason": "r", "since": "2026-11-26", "retiredBy": "FND-193"}]}`, code: 1,
 			lines: []string{"kit-policies: GAP ROW Deployment apps/web (probes): the policy admits it; delete the row from tools/guards/cmd/kit-policies/known-gaps.json"}},
 	}
-	marked := regexp.MustCompile(`^kit-policies: (REFUSED|KNOWN|GAP ROW|PERMISSION) `)
+	marked := regexp.MustCompile(`^kit-policies: (REFUSED|KNOWN|GAP ROW|PERMISSION|DUPLICATE KEY) `)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			k := baseKit()
