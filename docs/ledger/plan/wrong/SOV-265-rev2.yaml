@@ -1,0 +1,37 @@
+schema: openova.io/plan-wrong/v1
+id: SOV-265
+ticket_rev: 2
+base_commit: 54baaac51e5433f8a9e0176b76f9c7924e44cdae
+stage: step
+ref: step 1
+command: |
+    grep -c 'core/controllers/pkg/gitwrite' products/catalyst/bootstrap/api/internal/handler/clustermesh.go products/catalyst/bootstrap/api/internal/sitetunnel/sitetunnel.go
+expected: |
+    Work step 1: the address and the token of the Git repository of each region are known to the
+    code that calls the wiring, and that repository already holds sovereign-variables.yaml.
+actual: |
+    products/catalyst/bootstrap/api/internal/handler/clustermesh.go:0
+    products/catalyst/bootstrap/api/internal/sitetunnel/sitetunnel.go:0
+    Both conditions are not met. Read on base_commit:
+    1. No address and no token. regionSlot (clustermesh.go lines 76 to 83) holds a key, a kubeconfig
+       path, the mesh name and number, a client and an error. sitetunnel.Wiring takes only a Write
+       function that patches a Kustomization (sitetunnel.go lines 137 to 140).
+    2. The file is not there yet. The parent runs the wiring before the hand-over (clustermesh.go,
+       parentLoopPass ends it there). Until then a region's root is served from the kit artifact:
+       cloudinit-control-plane.tftpl under infra/providers/_shared makes sovereign-root with
+       sourceRef OCIRepository catalog, and makes the ConfigMap sovereign-variables itself. The Git
+       file is made later, by the seed-repo Job, for all regions in one commit.
+    3. A commit before that Job stops the Job. core/cmd/sovereign-ops/internal/seedrepo/seedrepo.go,
+       lines 14 to 18: when the folder holds files but no kustomization.yaml, it fails.
+    4. The Job reads the inline keys this ticket removes. seedrepo.go, tunnelFinished, takes
+       SITE_TUNNEL_ENABLED and CILIUM_MESH_PEERS_JSON from the inline map of bootstrap-kit to know
+       whether the tunnel is finished. With the values moved, it always answers "finished". Its
+       header also says that moving an inline value into the ConfigMap changes the other
+       Kustomizations. seedrepo.go is not under "Allowed paths".
+    To decide in the ticket: how the wiring before the hand-over reaches the cluster under stage
+    flux at deny, and which files of sovereign-ops change with it.
+    A second gap: core/controllers/application/internal/controller/region_delivery.go,
+    retireImperativeDelivery, updates and deletes Flux objects on every ordinary reconcile (lines
+    170, 194, 199, 215). At deny an Application that still has such objects fails its reconcile.
+    The file is named in the found file and is not under "Allowed paths".
+reported_at: 2026-12-26T07:27:23Z
