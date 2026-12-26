@@ -220,6 +220,7 @@ func (h *Handler) DeleteDeployment(w http.ResponseWriter, r *http.Request) {
 	// then see the deployment disappear from GET /api/v1/deployments
 	// on its next tick (~30s).
 	h.deployments.Delete(id)
+	h.loops.Wake(id) // its standing loops end now
 
 	h.log.Info("delete-deployment: record-only delete complete",
 		"id", id,

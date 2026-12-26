@@ -31,7 +31,7 @@ import (
 // The rescue is the only heal path and it pre-filtered on the FROZEN
 // classification, never on the live cluster. These guards lock the extension:
 // an OutcomeFailed record is a rescue CANDIDATE, and the live census decides —
-// with POSITIVE per-component proof, not the floor+ratio backstop alone.
+// with POSITIVE per-component proof, not the count alone.
 
 // TestShouldConvergedLateRescue_FailedOutcomeIsCandidate_6082 locks the gate
 // change: a failed+OutcomeFailed record with no fired handover qualifies for
@@ -71,11 +71,10 @@ func TestRunConvergedLateRescue_FailedComponentRecovered_6082(t *testing.T) {
 	}
 
 	orig := censusHelmReleases
-	// The live hw293 numbers: 71 of 77 Ready, and bp-self-sovereign-cutover
-	// among the Ready set. The 6 non-Ready are provider-inapplicable Hetzner
-	// charts + per-Org walk apps, none of which the record recorded as failed.
+	// Every counted release is Ready (docs/adr/0047), bp-self-sovereign-cutover
+	// among them.
 	censusHelmReleases = func(string) (int, int, map[string]bool, error) {
-		return 71, 77, map[string]bool{"self-sovereign-cutover": true, "cilium": true}, nil
+		return 71, 71, map[string]bool{"self-sovereign-cutover": true, "cilium": true}, nil
 	}
 	defer func() { censusHelmReleases = orig }()
 
@@ -112,12 +111,12 @@ func TestRunConvergedLateRescue_FailedComponentRecovered_6082(t *testing.T) {
 
 // TestRunConvergedLateRescue_FailedComponentStillFailed_6082 is the control
 // that shares the suspect property: same outcome, same status, same census
-// floor + ratio — the ONLY difference is that the recorded-failed component is
+// count — the ONLY difference is that the recorded-failed component is
 // still not Ready. It must NOT rescue.
 //
-// This is what makes the floor+ratio backstop insufficient on its own for this
-// arm: 71/77 clears both the absolute floor (45) and the 90% ratio (710 >= 693)
-// while a genuinely-failed component sits inside the tolerated 10%.
+// This is what makes the count insufficient on its own for this arm: a release
+// that is suspended or absent is not counted, so 71 of 71 can be Ready while
+// the failed component is not among them.
 func TestRunConvergedLateRescue_FailedComponentStillFailed_6082(t *testing.T) {
 	dir := t.TempDir()
 	h := &Handler{log: silentLogger(), kubeconfigsDir: dir}
@@ -129,7 +128,7 @@ func TestRunConvergedLateRescue_FailedComponentStillFailed_6082(t *testing.T) {
 	orig := censusHelmReleases
 	censusHelmReleases = func(string) (int, int, map[string]bool, error) {
 		// Identical counts to the recovered case — only the Ready SET differs.
-		return 71, 77, map[string]bool{"cilium": true}, nil
+		return 71, 71, map[string]bool{"cilium": true}, nil
 	}
 	defer func() { censusHelmReleases = orig }()
 
@@ -153,7 +152,7 @@ func TestRunConvergedLateRescue_FailedComponentStillFailed_6082(t *testing.T) {
 	dep.mu.Lock()
 	defer dep.mu.Unlock()
 	if dep.Status != "failed" {
-		t.Fatalf("a record whose recorded-failed component is STILL not Ready must stay failed, got %q — the floor+ratio backstop tolerates ~10%% non-Ready and cannot carry this arm alone", dep.Status)
+		t.Fatalf("a record whose recorded-failed component is STILL not Ready must stay failed, got %q — the count alone cannot carry this arm", dep.Status)
 	}
 }
 
@@ -171,7 +170,7 @@ func TestRunConvergedLateRescue_FailedComponentAbsentFromCluster_6082(t *testing
 
 	orig := censusHelmReleases
 	censusHelmReleases = func(string) (int, int, map[string]bool, error) {
-		return 71, 77, map[string]bool{}, nil
+		return 71, 71, map[string]bool{}, nil
 	}
 	defer func() { censusHelmReleases = orig }()
 
@@ -199,7 +198,7 @@ func TestRunConvergedLateRescue_FailedComponentAbsentFromCluster_6082(t *testing
 // TestRunConvergedLateRescue_TimeoutArmSkipsComponentProof_6082 keeps the
 // #3319 contract intact: a TIMEOUT record has no hard-failed component by
 // definition, so the per-component proof must not apply to it and the
-// floor+ratio census alone still rescues.
+// census alone still decides.
 func TestRunConvergedLateRescue_TimeoutArmSkipsComponentProof_6082(t *testing.T) {
 	dir := t.TempDir()
 	h := &Handler{log: silentLogger(), kubeconfigsDir: dir}

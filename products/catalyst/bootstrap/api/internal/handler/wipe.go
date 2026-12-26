@@ -359,7 +359,14 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	prevStatus := dep.Status
 	dep.Status = "wiping"
 	dep.wipeInFlight = true
+	if dep.wipeAskedAt == nil {
+		now := time.Now().UTC()
+		dep.wipeAskedAt = &now
+	}
 	dep.mu.Unlock()
+	// On disk before anything is destroyed: a restart in the middle must not
+	// hand this record over (docs/adr/0047).
+	h.persistDeployment(dep)
 
 	// Re-open the events channel for the wipe phase. The previous one
 	// (from provisioning) may have already been closed by the Phase-1

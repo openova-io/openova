@@ -433,6 +433,7 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 	// In-memory cache. Evict only after the on-disk pieces are gone so
 	// a crash mid-reap leaves the deployment recoverable via restoreFromStore.
 	h.deployments.Delete(id)
+	h.loops.Wake(id) // its standing loops end now
 
 	// Eject the chroot client from k8scache.Factory so helmwatch.Bridge
 	// stops connecting to a kubeconfig that no longer exists.

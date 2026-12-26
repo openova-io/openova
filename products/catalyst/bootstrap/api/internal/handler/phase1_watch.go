@@ -1355,7 +1355,7 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 			// OutcomeReady terminal block skip fireHandover +
 			// runAutoEstablishClusterMesh + the spine/state-delivery/policy hooks,
 			// and BOTH heal paths (clusterMeshReconcileStatusGate,
-			// shouldConvergedLateRescue) structurally excluded the
+			// convergedLateCandidate) structurally excluded the
 			// failed+OutcomeReady shape — so a fully-converged primary never
 			// meshed, region-b never converged (no mesh → no CNPG-pair flip →
 			// hub secrets never sync → keycloak + the SSO charts wedge). On
@@ -1432,7 +1432,7 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 	//       `HandoverFiredAt` stays nil and the ENTIRE post-handover
 	//       producer chain (spine Applications, state delivery, ClusterMesh)
 	//       is permanently inert, with NO level-triggered heal
-	//       (`runConvergedLateRescue` + `shouldStartupSpineReconcile` both
+	//       (`convergedLateLoop` + `shouldStartupSpineReconcile` both
 	//       gate on `HandoverFiredAt != nil`). A single-region-up
 	//       multi-region prov could never enroll even its degraded spine.
 	//       The honest, self-healing outcome is to STAY `ready`, fire the
@@ -1741,7 +1741,7 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		h.runSecondaryBridgeBackfill(dep)
 	}
 	// The budget ended, the cluster did not: ask it until it has converged.
-	if convergedLateCandidate(dep) {
+	if lateHandoverDue(h, dep) {
 		h.spawnPostHandoverHook(convergedLateLoop(h, dep).Run)
 	}
 }
@@ -2410,6 +2410,7 @@ func (h *Handler) runClusterMeshSteadyStateHeal(dep *Deployment, wake <-chan str
 // — only the deployment id + the post-mint expiry timestamp lands in
 // structured logs.
 func (h *Handler) fireHandover(dep *Deployment) {
+	held := holdsRecord(h, dep)
 	if h.handoverSigner == nil {
 		h.log.Warn("handover auto-fire: signer not configured; skipping mint",
 			"id", dep.ID,
@@ -2488,6 +2489,13 @@ func (h *Handler) fireHandover(dep *Deployment) {
 	// below returns early: the hand-over is complete from here on, and
 	// the wipe route then asks for confirmation (internal/lifecycle).
 	dep.mu.Lock()
+	if dep.wipeAskedAt != nil || (held && !holdsRecord(h, dep)) || (dep.Result != nil && dep.Result.HandoverFiredAt != nil) {
+		// The certificate wait took minutes: a wipe, a deletion or another
+		// run of this function came first. Writing now would undo it.
+		dep.mu.Unlock()
+		h.log.Warn("handover auto-fire: the record changed during the certificate wait; nothing is handed over", "id", depID)
+		return
+	}
 	completed := dep.Result != nil
 	if completed {
 		dep.Result.HandoverFiredAt = &now

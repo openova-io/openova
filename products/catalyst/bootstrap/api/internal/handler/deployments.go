@@ -136,6 +136,9 @@ type Deployment struct {
 	// decommission UI consume it.
 	AdoptedAt *time.Time `json:"adoptedAt,omitempty"`
 
+	// wipeAskedAt is the first wipe request (docs/adr/0047); see store.Record.
+	wipeAskedAt *time.Time
+
 	// kubeconfigBearerHash — hex-encoded SHA-256 of the 32-byte bearer
 	// token templated into the new Sovereign's cloud-init (issue #183).
 	// Persisted on the on-disk record so a Pod restart can still
@@ -423,6 +426,7 @@ func (d *Deployment) toRecord() store.Record {
 		PDMSubdomain:         d.pdmSubdomain,
 		KubeconfigBearerHash: d.kubeconfigBearerHash,
 		AdoptedAt:            d.AdoptedAt,
+		WipeAskedAt:          d.wipeAskedAt,
 		OwnerEmail:           d.OwnerEmail,
 		RetryCalls:           d.retries.List(),
 		RetryCallsSent:       d.retries.Sent(),
@@ -477,6 +481,7 @@ func fromRecord(rec store.Record) *Deployment {
 		pdmSubdomain:         rec.PDMSubdomain,
 		kubeconfigBearerHash: bearerHashOf(rec),
 		AdoptedAt:            rec.AdoptedAt,
+		wipeAskedAt:          rec.WipeAskedAt,
 		OwnerEmail:           rec.OwnerEmail,
 		custody:              rec.Custody,
 	}
@@ -866,7 +871,7 @@ func (h *Handler) restoreFromStore() {
 		// two are complementary — mesh reconcile AND rescue both fire
 		// for a converged-late record; each is idempotent.
 		// A loop, not one look: the cluster may converge after this start.
-		if convergedLateCandidate(dep) {
+		if lateHandoverDue(h, dep) {
 			h.restored.Go(convergedLateLoop(h, dep).Run)
 		}
 
