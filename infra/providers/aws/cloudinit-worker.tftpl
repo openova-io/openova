@@ -62,7 +62,6 @@ write_files:
    Description=k3s agent
    Wants=network-online.target
    After=network-online.target
-
    [Service]
    Type=notify
    ExecStartPre=-/sbin/modprobe -a br_netfilter overlay
@@ -75,8 +74,7 @@ write_files:
    TasksMax=infinity
    TimeoutStartSec=0
    Restart=always
-   RestartSec=5s
-
+   RestartSec=5
    [Install]
    WantedBy=multi-user.target
 - path: /etc/sysctl.d/99-inotify.conf
@@ -86,7 +84,7 @@ write_files:
    fs.inotify.max_queued_events=16384
 runcmd:
 %{ if machine_resolver != "" }${machine_resolver}
-%{ else }- grep ^n /run/systemd/resolve/resolv.conf >/etc/r&&mv /etc/r /etc/resolv.conf||ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
+%{ else }- u=/run/systemd/resolve/resolv.conf;r=/etc/resolv.conf;rm $r;grep ^n $u>$r||ln -sf $u $r
 %{ endif }- mkdir -p ${state_dir}
 - |
  md=http://169.254.169.254/latest
@@ -109,7 +107,7 @@ runcmd:
 - |
  cd /tmp
  u=${k3s_release_url}
- for i in 1 2 3 4 5; do
+ for i in $(seq 5); do
    curl -fsSLm 300 -O $u/k3s \
      && curl -fsSLm 60 $u/sha256sum-amd64.txt | grep ' k3s$' | sha256sum -c && break
    [ $i = 5 ] && { echo "[k3s] FATAL: download or checksum failed"; touch ${state_dir}/k3s-install-FAILED; exit 88; }
