@@ -44,6 +44,7 @@ import (
 	ktesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/meshstatus"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -586,6 +587,45 @@ func TestAutoEstablishClusterMesh_UnconfiguredPeerIsReportedInTheEventStream(t *
 	if !hasClusterMeshEvent(fx.dep, "info", regionKey, "sees 0/1 peers connected") {
 		t.Errorf("expected an info clustermesh-progress event carrying region key %q + %q; events:\n%s",
 			regionKey, "sees 0/1 peers connected", dumpClusterMeshEvents(fx.dep))
+	}
+	// The primary's key is empty: its line names it "primary".
+	if !hasClusterMeshEvent(fx.dep, "info", `region "primary" sees `) || hasClusterMeshEvent(fx.dep, "info", `region ""`) {
+		t.Errorf("expected the primary region by name; events:\n%s", dumpClusterMeshEvents(fx.dep))
+	}
+}
+
+// TestAutoEstablishClusterMesh_DeliversTheNetworkRegistry: a link attempt of a
+// deployment whose record reads failed, with no cluster cache, writes the
+// network registry into both regions.
+func TestAutoEstablishClusterMesh_DeliversTheNetworkRegistry(t *testing.T) {
+	fx := newTestFixture(t, []bool{true, true})
+	defer installClusterMeshClientFactory(fx.clients)()
+	defer installClusterMeshDynamicClientFactory(fx.dynClients)()
+	work := t.TempDir()
+	t.Setenv("CATALYST_TOFU_WORKDIR", work)
+	if err := os.MkdirAll(filepath.Join(work, fx.dep.ID), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	state := `{"version":4,"outputs":{"network_registry":{"type":"string","value":"{\"regions\":[{\"code\":\"region-a\",\"edgeAddress\":\"192.0.2.20\"},{\"code\":\"region-b\",\"edgeAddress\":\"192.0.2.30\"}]}"}},"resources":[]}`
+	if err := os.WriteFile(filepath.Join(work, fx.dep.ID, "terraform.tfstate"), []byte(state), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	fx.dep.Status = "failed"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := fx.handler.AutoEstablishClusterMesh(ctx, fx.dep); err != nil {
+		t.Fatal(err)
+	}
+	for path, dyn := range fx.dynClients {
+		wrote := false
+		for _, a := range dyn.(*dynamicfake.FakeDynamicClient).Actions() {
+			p, ok := a.(ktesting.PatchAction)
+			wrote = wrote || ok && a.GetResource().Resource == "configmaps" && p.GetName() == lifecycle.NetworkRegistryName
+		}
+		if !wrote {
+			t.Errorf("the region of %s was not given the network registry", filepath.Base(path))
+		}
 	}
 }
 
