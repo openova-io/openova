@@ -34,8 +34,14 @@ const (
 	// audience "notification".
 	DefaultTokenFile = "/var/run/secrets/openova.io/notification/token" //nolint:gosec // a path, no credential
 	// Subject is the service account a child's notification service runs as:
-	// the only subject its registered keys speak for.
+	// the only subject the registered keys of a child in the MAIL_MODE parent
+	// or relay speak for.
 	Subject = "system:serviceaccount:notification:notification"
+	// APISubject is the service account a child's API runs as: the only
+	// subject the registered keys of a child in the MAIL_MODE local speak for.
+	// That child keeps its own mail server, and its API itself sends the
+	// sign-in codes for other mailboxes to its parent (ADR-0045).
+	APISubject = "system:serviceaccount:catalyst-system:catalyst-api-cutover-driver"
 
 	callTimeout = 15 * time.Second
 	maxAnswer   = 64 << 10
@@ -102,9 +108,10 @@ func FromEnv(getenv func(string) string) *Client {
 // registered caller of that service: its sign-in codes go there in every mail
 // mode, but for a receiver in the domain of its own mail server, whose code
 // stays with that server. It is how a Sovereign that keeps its own mail server
-// sends its codes through its parent's service. The chart never sets
-// EnvTokenFile, so no Sovereign of the release changes its behaviour; that
-// includes a parent, which has only EnvURL, to register its children.
+// sends its codes through its parent's service. The chart sets EnvTokenFile
+// only on a Sovereign in the MAIL_MODE local whose parent offers its service
+// (ADR-0045), never on one that offers its own: that one has only EnvURL, to
+// register its children.
 func IsCaller(getenv func(string) string) bool {
 	return strings.TrimSpace(getenv(EnvURL)) != "" && strings.TrimSpace(getenv(EnvTokenFile)) != ""
 }

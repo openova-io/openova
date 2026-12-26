@@ -13,6 +13,7 @@ import (
 	"sort"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	"golang.zx2c4.com/wireguard/wgctrl/wgtypes"
@@ -32,6 +33,9 @@ type fakeHost struct {
 	// failConfigure, when set, is returned by ConfigureDevice, which then
 	// changes nothing.
 	failConfigure error
+	// sourceGone stands for a node that lost its own address: the kernel
+	// refuses a route whose preferred source is not an address of the node.
+	sourceGone bool
 	// nextIndex is the index the next new link gets, as the kernel numbers
 	// links.
 	nextIndex int
@@ -205,6 +209,9 @@ func (h *fakeHost) ReplaceRoute(link string, r Route) error {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.record("ReplaceRoute %s %s src %s mtu %d", link, r.Dst, r.Src, r.MTU)
+	if h.sourceGone {
+		return syscall.EINVAL
+	}
 	l, err := h.link(link)
 	if err != nil {
 		return err

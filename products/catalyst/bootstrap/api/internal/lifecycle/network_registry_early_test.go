@@ -140,3 +140,42 @@ func TestDeliverRegistryWhileAnApplyRuns(t *testing.T) {
 		}
 	}
 }
+
+// TestDeliverRegistryOnce: an attempt to link the regions delivers the whole
+// registry over its own clients. A region it cannot reach does not stop the
+// other, the next pass writes only what is missing, and a registry that lacks a
+// region reaches nobody.
+func TestDeliverRegistryOnce(t *testing.T) {
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	dir := t.TempDir()
+	rec := DeploymentRecord{ID: routeDep, Status: "failed", Request: provisioner.Request{Regions: []provisioner.RegionSpec{
+		{Provider: "huawei", CloudRegion: "region-1"}, {Provider: "aws", CloudRegion: "region-2"}}}}
+	primary, peer := applyingClient(), applyingClient()
+	reached := func(primaryErr error) RegionClusters {
+		return RegionClusters{}.
+			With(routeDep, "region-b-1", nil, func() (dynamic.Interface, error) { return peer, nil }).
+			With(routeDep, "", primaryErr, func() (dynamic.Interface, error) { return primary, nil })
+	}
+
+	writeGroupState(t, dir, routeDep, `{"mtu":1450,"regions":[{"code":"region-a","edgeAddress":"192.0.2.20"}]}`)
+	DeliverRegistryOnce(t.Context(), log, dir, rec, reached(nil))
+	if a, b := calls(primary), calls(peer); len(a)+len(b) != 0 {
+		t.Fatalf("the second provider group has no state: calls %q and %q, want none", a, b)
+	}
+
+	writeGroupState(t, dir, routeDep+"~r1", `{"mtu":1400,"regions":[{"code":"region-b","edgeAddress":"192.0.2.30"}]}`)
+	DeliverRegistryOnce(t.Context(), log, dir, rec, reached(os.ErrDeadlineExceeded))
+	if got := calls(primary); len(got) != 0 {
+		t.Errorf("the primary cannot be reached: calls %q, want none", got)
+	}
+	DeliverRegistryOnce(t.Context(), log, dir, rec, reached(nil))
+	const both = `{"mtu":1400,"regions":[{"code":"region-a","edgeAddress":"192.0.2.20"},{"code":"region-b","edgeAddress":"192.0.2.30"}]}`
+	for name, c := range map[string]*dynamicfake.FakeDynamicClient{"primary": primary, "peer": peer} {
+		if d, _ := held(t, c); d != both {
+			t.Errorf("%s holds %s, want %s", name, d, both)
+		}
+	}
+	if got := calls(peer); !reflect.DeepEqual(got, []string{getCall, patchCall, getCall}) {
+		t.Errorf("the peer got %q: a region that holds the registry is only read", got)
+	}
+}

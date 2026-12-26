@@ -234,3 +234,12 @@ func read(ctx context.Context, r Region) view {
 	}
 	return v
 }
+
+// RegionName is the name a message gives the region of key: the key itself, or
+// "primary" for the primary region, whose key is empty.
+func RegionName(key string) string {
+	if key == "" {
+		return "primary"
+	}
+	return key
+}

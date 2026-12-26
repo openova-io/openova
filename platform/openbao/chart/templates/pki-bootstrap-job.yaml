@@ -8,9 +8,13 @@ reconciler to bind that role, and then:
      (EC P-384, 10 years; the key stays in OpenBao);
   2. when pki/ lists no issuer: generates this region's key and signing
      request in pki/ ("<domain> <region> intermediate", EC P-256), signs it
-     with the root (1 year) and sets the signed certificate alone
-     as pki/'s issuer, without the root, so that the ca.crt cert-manager writes
-     is this intermediate.
+     with the root (1 year) and sets the signed certificate together with the
+     root's public certificate. Then every certificate of pki/ names the root as
+     its authority (cert-manager writes the top of the chain into ca.crt), and
+     the root is what the regions' meshes have in common: with the intermediate
+     alone each region trusts itself only, and no mesh client accepts the peer's
+     server. An intermediate that stands without the root gets the root imported
+     (public certificate only; the default issuer stays the intermediate).
   2b. (PRD-504) the same for pki-partner/, the mount of open-banking partner
      client certificates only ("<domain> <region> partner intermediate"), so
      that fingate-api trusts partner certificates by that intermediate alone,
@@ -42,12 +46,14 @@ the name the gateway serves for that region), on mount jwt-pki-<this region>
 with this region's identity token (role openbao-pki, 5 minutes, read with
 policy pki-bootstrap), and has the root sign the request with the token that
 login gives (policy pki-sign-intermediate-<this region>, one use, 5 minutes);
-it sets the signed certificate as the mount's issuer. On a first installation
+it sets the signed certificate as the mount's issuer, in pki/ together with the
+root's public certificate, which the signing answer carries. On a first installation
 that road is closed: both names need public certificates, those need the
 delegated zone, and the zone needs the mesh this very authority signs for. So
 the parent that creates the Sovereign does the signing then: with this Job's
 service account and role, in both regions, it makes a request in the mount, has
-the root sign it under the same name and lifetime, and sets the certificate.
+the root sign it under the same name and lifetime, and sets the certificate, in
+pki/ with the root's.
 The Job sees the issuer at its next try and goes on. The road over the public
 names is the one of a Sovereign without its parent (a region added later). The
 signing is tried again without an end, with the last error in the log every
@@ -141,6 +147,13 @@ wait_for_login
 export BAO_TOKEN
 {{- if or .pki .remote }}
 
+# with_root <file>: bundle.pem, that certificate followed by the root's (root.pem).
+# Both go through $( ): bao writes no newline at the end of a field, and the store
+# refuses a bundle whose END and BEGIN lines meet.
+with_root() {
+  [ -n "$(cat "$1")" ] && [ -n "$(cat "${WORK_DIR}/root.pem")" ] || die "the signed certificate or the root's is empty"
+  printf '%s\n%s\n' "$(cat "$1")" "$(cat "${WORK_DIR}/root.pem")" > "${WORK_DIR}/bundle.pem"
+}
 # has_issuers <mount>: 0 when the mount lists an issuer; 1 when the command
 # exits 2 with the exact line bao prints for an empty list; after any other
 # answer it asks again.
@@ -164,14 +177,30 @@ else
   say "generated the root \"${DOMAIN} root\" in pki-root/"
 fi
 
-# 3. This region's intermediate, once: its key stays in pki/, the root signs it.
+# 3. This region's intermediate, once: its key stays in pki/, the root signs it,
+# and the root's public certificate is set with it (anybody may read that).
+root_cert() { BAO_TOKEN= bao read -field=certificate pki-root/cert/ca > "${WORK_DIR}/root.pem"; }
 if has_issuers pki; then
   say "pki/ holds its intermediate"
+  while :; do
+    rc=0
+    bao read -field=ca_chain pki/issuer/default > "${WORK_DIR}/chain.out" 2>&1 || rc=$?
+    n="$(grep -c 'BEGIN CERTIFICATE' "${WORK_DIR}/chain.out" || true)"
+    [ "${rc}" -ne 0 ] || [ "${n}" -eq 0 ] || break
+    ask_again "which chain pki/ gives with its certificates" "${rc}" "${WORK_DIR}/chain.out"
+  done
+  if [ "${n}" -lt 2 ]; then
+    root_cert
+    bao write -field=imported_issuers pki/issuers/import/cert pem_bundle=@"${WORK_DIR}/root.pem" > /dev/null
+    say "added the root's public certificate to the chain of pki/"
+  fi
 else
   bao write -field=csr pki/intermediate/generate/internal common_name="${CN}" key_type=ec key_bits=256 > "${WORK_DIR}/csr.pem"
   bao write -field=certificate pki-root/root/sign-intermediate csr=@"${WORK_DIR}/csr.pem" common_name="${CN}" ttl="${INTERMEDIATE_TTL}" > "${WORK_DIR}/cert.pem"
-  bao write pki/intermediate/set-signed certificate=@"${WORK_DIR}/cert.pem" > /dev/null
-  say "set the intermediate \"${CN}\" in pki/, signed by the root"
+  root_cert
+  with_root "${WORK_DIR}/cert.pem"
+  bao write pki/intermediate/set-signed certificate=@"${WORK_DIR}/bundle.pem" > /dev/null
+  say "set the intermediate \"${CN}\" in pki/ with the root that signed it"
 fi
 
 # 3b. PRD-504: this region's partner intermediate, once, the same way: its key
@@ -223,8 +252,12 @@ identity_token() {
 primary_sign() {
   identity_token || { login && identity_token; } || return 1
   SIGN="$(BAO_ADDR="${PRIMARY_ADDR}" BAO_CACERT= BAO_TOKEN= bao write -field=token "auth/jwt-pki-${REGION}/login" role=pki-sign jwt=@"${WORK_DIR}/id.jwt" 2> "${WORK_DIR}/sign.err")" && [ -n "${SIGN}" ] || return 1
-  BAO_ADDR="${PRIMARY_ADDR}" BAO_CACERT= BAO_TOKEN="${SIGN}" bao write -field=certificate pki-root/root/sign-intermediate csr=@"${WORK_DIR}/$2csr.pem" common_name="$1" ttl="${INTERMEDIATE_TTL}" > "${WORK_DIR}/$2cert.pem" 2> "${WORK_DIR}/sign.err"
+  BAO_ADDR="${PRIMARY_ADDR}" BAO_CACERT= BAO_TOKEN="${SIGN}" bao write -format=json pki-root/root/sign-intermediate csr=@"${WORK_DIR}/$2csr.pem" common_name="$1" ttl="${INTERMEDIATE_TTL}" > "${WORK_DIR}/$2sign.json" 2> "${WORK_DIR}/sign.err"
 }
+# json_pem <field> <file>: one certificate of the answer. The signing token has
+# one use and the gateway serves no road to the root's certificate, so both the
+# signed certificate and the root (issuing_ca) are taken from this one answer.
+json_pem() { printf '%b\n' "$(sed -n 's/^ *"'"$1"'": "\(.*\)",\{0,1\}$/\1/p' "$2")"; }
 # remote_sign <mount> <name> <file prefix>: the key and signing request in
 # <mount>, signed by the primary region's root (tried again until the primary
 # binds the login and holds its root, with the last error every minute), set as
@@ -250,7 +283,14 @@ remote_sign() {
     sleep 10
     waited=$((waited + 10))
   done
-  bao write "$1/intermediate/set-signed" certificate=@"${WORK_DIR}/$3cert.pem" > /dev/null
+  json_pem certificate "${WORK_DIR}/$3sign.json" > "${WORK_DIR}/$3cert.pem"
+  signed="${WORK_DIR}/$3cert.pem"
+  if [ "$1" = pki ]; then
+    json_pem issuing_ca "${WORK_DIR}/$3sign.json" > "${WORK_DIR}/root.pem"
+    with_root "${signed}"
+    signed="${WORK_DIR}/bundle.pem"
+  fi
+  bao write "$1/intermediate/set-signed" certificate=@"${signed}" > /dev/null
   say "set the intermediate \"$2\" in $1/, signed by the root of ${PRIMARY_ADDR}"
 }
 
