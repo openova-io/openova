@@ -63,6 +63,8 @@ out ownsender "${OFFER[@]}" --set mail.envelopeSender=sender
 out closed "${BASE[@]}"
 out parent "${PARENT[@]}"
 out unpublished "${OFFER[@]}" --set offer.publicRoute=false
+out pivoted "${OFFER[@]}" --set global.imageRegistry=local.example.org
+out defaults
 
 echo "R1  mode own with an offer"
 is "two replicas" "$(get offer Deployment notification .spec.replicas)" 2
@@ -94,8 +96,21 @@ is "the ports out, all of them" \
 
 is "the database image comes from the installation's registry" \
   "$(get offer Cluster notification-pg .spec.imageName)" registry.example.org/proxy-ghcr/cloudnative-pg/postgresql:16.4
-is "the default names no registry" \
-  "$(helm show values "$CHART_DIR" | yq .global.registryMirror)" registry.invalid
+is "after the cutover the database image comes from the local registry" \
+  "$(get pivoted Cluster notification-pg .spec.imageName)" local.example.org/proxy-ghcr/cloudnative-pg/postgresql:16.4
+is "with its defaults the chart names the public database image" \
+  "$(get defaults Cluster notification-pg .spec.imageName)" ghcr.io/cloudnative-pg/postgresql:16.4
+is "with its defaults the chart names the public image of the function test" \
+  "$(grep -c 'image: "docker.io/alpine/k8s:1.31.4"' "$TMP/defaults.all" || true)" 1
+is "with its defaults no image names a placeholder registry" \
+  "$(grep -Ec '(image|imageName): .*\.invalid/' "$TMP/defaults.all" || true)" 0
+if render --set cnpg.cluster.imageName=proxy-quay/x/y:1 >/dev/null 2>"$TMP/unknown.err"; then
+  fail "an image of an unknown upstream renders without a registry"
+elif grep -q 'global.registryMirror is required for the image proxy-quay/x/y:1' "$TMP/unknown.err"; then
+  pass "an image of an unknown upstream needs a registry"
+else
+  fail "the refusal does not name the image: $(cat "$TMP/unknown.err")"
+fi
 
 echo "R2  mode own without an offer"
 is "no mail login" "$(grep -c 'notification-mail\|NOTIFICATION_MAIL_' "$TMP/closed.yaml" || true)" 0
