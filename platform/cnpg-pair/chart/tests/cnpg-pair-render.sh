@@ -7,7 +7,7 @@
 #      empty renders.
 #   2. Enabled side=primary render → 4 non-test resources (primary
 #      Cluster CR + audit-config ConfigMap + replication-ingress
-#      NetworkPolicy + the #5245 `-replica-mesh` Service stub) + 4
+#      NetworkPolicy + the #5245 `-replica-mesh` Service stub) + 5
 #      helm-test resources. NO replica Cluster, NO failover-readiness
 #      Deployment (those live on cluster-B — chart 0.2.0: a 2-region
 #      Sovereign is two SEPARATE clusters joined by ClusterMesh;
@@ -98,7 +98,7 @@ helm template smoke-cnpg-pair . \
 # zero-backend local anchor for the reverse-direction global-service
 # merge) + 1×Service (#6874 D2 `-primary-mesh-any` — the ALL-INSTANCES
 # liveness alias, real local backends here) = 5 non-test kinds; helm-test
-# Pod + SA + Role + RoleBinding = 4 test kinds. The replication Service
+# Pod + SA + Role + RoleBinding + NetworkPolicy = 5 test kinds. The replication Service
 # is CNPG-managed via the primary Cluster's
 # spec.managed.services.additional, so it is NOT a kind in the rendered
 # manifest.
@@ -119,8 +119,8 @@ count_resources "$TMP/primary.yaml" > "$TMP/primary-counts" || {
 }
 NONTEST=$(grep -E '^NONTEST=' "$TMP/primary-counts" | cut -d= -f2)
 TEST=$(grep -E '^TEST=' "$TMP/primary-counts" | cut -d= -f2)
-if [ "$NONTEST" -ne 5 ] || [ "$TEST" -ne 4 ]; then
-  echo "FAIL: side=primary expected 5 non-test + 4 test resources, got $NONTEST + $TEST." >&2
+if [ "$NONTEST" -ne 5 ] || [ "$TEST" -ne 5 ]; then
+  echo "FAIL: side=primary expected 5 non-test + 5 test resources, got $NONTEST + $TEST." >&2
   grep -E "^kind: " "$TMP/primary.yaml" >&2
   exit 1
 fi
@@ -239,7 +239,7 @@ grep -q 'app.kubernetes.io/name: continuum-controller' "$TMP/primary.yaml" || {
   echo "FAIL: #5311 primary-side NetworkPolicy missing the continuum-controller podSelector label — the carve-out must AND namespaceSelector+podSelector to the controller Pod alone." >&2
   exit 1
 }
-echo "  PASS (4 non-test + 4 test resources)"
+echo "  PASS (5 non-test + 5 test resources)"
 
 # ── Case 3: side=replica enabled render ──────────────────────────
 echo "[render] Case 3: enabled side=replica render emits the replica half only"
