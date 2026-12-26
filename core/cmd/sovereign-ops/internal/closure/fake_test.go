@@ -44,6 +44,7 @@ type fake struct {
 	writes    []string                     // in order: "blob <repo>@<d>", "manifest <repo>@<d>", "tag <repo>:<t> <d>"
 	failWrite func(n int) bool             // when it says so, the n-th write (from 1) answers 500
 	failRead  func(repo, ref string) bool  // when it says so, a GET or HEAD of the manifest repo:ref or repo@ref answers 503
+	missing   func(repo, ref string) bool  // when it says so, a GET of the manifest or the blob ref answers 404: a mirror that has not stored it yet
 	lie       func(repo, ref string) bool  // when it says so, a manifest PUT answers 201 and stores nothing, or kept
 	kept      []byte                       // when set, what a lying PUT stores (under its tag) in place of what it was given
 	tamper    map[string][]byte            // digest -> other bytes served for it
@@ -142,7 +143,7 @@ func (f *fake) serve(w http.ResponseWriter, req *http.Request) {
 		i := strings.LastIndex(p, "/blobs/")
 		repo, d := p[:i], p[i+len("/blobs/"):]
 		b, ok := f.blobs[repo][d]
-		if !ok {
+		if !ok || (req.Method == http.MethodGet && f.missing != nil && f.missing(repo, d)) {
 			w.WriteHeader(http.StatusNotFound)
 			return
 		}
@@ -209,6 +210,10 @@ func (f *fake) manifest(w http.ResponseWriter, req *http.Request, repo, ref stri
 	}
 	if f.failRead != nil && f.failRead(repo, ref) {
 		w.WriteHeader(http.StatusServiceUnavailable)
+		return
+	}
+	if req.Method == http.MethodGet && f.missing != nil && f.missing(repo, ref) {
+		w.WriteHeader(http.StatusNotFound)
 		return
 	}
 	d := ref
