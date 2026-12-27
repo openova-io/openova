@@ -62,7 +62,7 @@ spec:
 
 // modelEvent is an event of the ComplianceModel kind in the cluster; edit
 // changes the object before it is sent.
-func modelEvent(t *testing.T, cluster string, typ k8scache.EventType, text string) k8scache.Event {
+func modelEvent(t testing.TB, cluster string, typ k8scache.EventType, text string) k8scache.Event {
 	t.Helper()
 	o := &unstructured.Unstructured{}
 	if err := yaml.Unmarshal([]byte(text), &o.Object); err != nil {
