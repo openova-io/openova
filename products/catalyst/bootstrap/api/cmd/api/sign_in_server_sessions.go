@@ -5,14 +5,14 @@ import (
 	"context"
 	"os"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/realmclient"
 )
 
 // endRealmSessions ends a person's sessions at the sign-in server, with the
-// service account that the sign-in by code uses (handler.OpenovaKCClientSecret).
+// service account that the sign-in by code uses (realmclient.CodeSecret).
 func endRealmSessions(ctx context.Context, email string) error {
-	secret, err := handler.OpenovaKCClientSecret()
+	secret, err := realmclient.CodeSecret()
 	if err != nil {
 		return err
 	}

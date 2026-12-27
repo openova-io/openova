@@ -267,6 +267,9 @@ type Config struct {
 	// EndRealmSessions ends a person's sessions at the sign-in server; nil =
 	// not wired. EndSessions calls it at a sign-out.
 	EndRealmSessions func(ctx context.Context, email string) error
+	// Standing says whether the person of a session may still hold it; nil =
+	// not asked.
+	Standing *Standing
 }
 
 // tokenURL returns the Keycloak token endpoint for the configured realm.
@@ -428,6 +431,10 @@ func (c *Config) ValidateToken(ctx context.Context, rawToken string) (*Claims, e
 
 	// The token is good; was its session ended since it was given?
 	if err := c.Ended.Check(ctx, s.endedSession(rawToken)); err != nil {
+		return nil, err
+	}
+	// Was its person deleted, disabled or stripped of the role since?
+	if err := CheckStanding(ctx, c.Standing, c.Ended, rawToken); err != nil {
 		return nil, err
 	}
 

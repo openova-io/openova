@@ -19,6 +19,7 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/realmclient"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/secretfile"
 )
 
@@ -96,8 +97,8 @@ func TestKeycloakClientFor_IgnoresTheOldEnvVariable(t *testing.T) {
 func TestOpenovaKCClientSecret_SovereignReadsTheMountedFile(t *testing.T) {
 	serverSecretDir(t, "from-the-store")
 	t.Setenv("CATALYST_OPENOVA_KC_SA_CLIENT_SECRET", "")
-	if got, err := OpenovaKCClientSecret(); got != "from-the-store" || err != nil {
-		t.Fatalf("OpenovaKCClientSecret() = %q, %v; want the mounted file's value", got, err)
+	if got, err := realmclient.CodeSecret(); got != "from-the-store" || err != nil {
+		t.Fatalf("realmclient.CodeSecret() = %q, %v; want the mounted file's value", got, err)
 	}
 	h := &Handler{}
 	if got := clientSecretSent(t, "CATALYST_OPENOVA_KC_ADDR", h.openovaKCClient); got != "from-the-store" {
@@ -108,17 +109,17 @@ func TestOpenovaKCClientSecret_SovereignReadsTheMountedFile(t *testing.T) {
 func TestOpenovaKCClientSecret_MothershipEnvWins(t *testing.T) {
 	serverSecretDir(t, "from-the-store")
 	t.Setenv("CATALYST_OPENOVA_KC_SA_CLIENT_SECRET", "mothership-client")
-	if got, err := OpenovaKCClientSecret(); got != "mothership-client" || err != nil {
-		t.Fatalf("OpenovaKCClientSecret() = %q, %v; want the mothership's own client secret", got, err)
+	if got, err := realmclient.CodeSecret(); got != "mothership-client" || err != nil {
+		t.Fatalf("realmclient.CodeSecret() = %q, %v; want the mothership's own client secret", got, err)
 	}
 }
 
 func TestOpenovaKCClientSecret_NothingMounted(t *testing.T) {
 	serverSecretDir(t, "")
 	t.Setenv("CATALYST_OPENOVA_KC_SA_CLIENT_SECRET", "")
-	got, err := OpenovaKCClientSecret()
+	got, err := realmclient.CodeSecret()
 	if got != "" || !errors.Is(err, secretfile.ErrNotMounted) {
-		t.Fatalf("OpenovaKCClientSecret() = %q, %v; want empty and secretfile.ErrNotMounted", got, err)
+		t.Fatalf("realmclient.CodeSecret() = %q, %v; want empty and secretfile.ErrNotMounted", got, err)
 	}
 	if !strings.Contains(err.Error(), "CATALYST_OPENOVA_KC_SA_CLIENT_SECRET") {
 		t.Errorf("the error does not name the variable it also looked at: %v", err)

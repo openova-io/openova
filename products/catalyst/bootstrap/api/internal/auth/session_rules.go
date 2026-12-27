@@ -56,6 +56,11 @@ type stamp struct {
 	Email       string      `json:"email"`
 	Tier        string      `json:"tier"`
 	RealmAccess RealmAccess `json:"realm_access"`
+
+	// Whom the session was given to; see Person.
+	CodeUser      string `json:"pin_uid"`
+	HandoverUser  string `json:"keycloak_uid"`
+	SovereignTier string `json:"sovereign_tier"`
 }
 
 // readStamp reads the stamp of a compact JWT. It verifies no signature.
