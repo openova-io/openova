@@ -1054,3 +1054,143 @@ spec:
                     - key: ca.crt
                       path: ca.crt
 {{- end }}
+
+{{- /*
+═══════════════════════════════════════════════════════════════════════════
+SEC-621: who may connect to the instance on 5432. The bindings are the one
+source: databases[] (both forms) and databaseCredentials. Read by
+networkpolicy.yaml and networkpolicy-singleton-operator-probe.yaml, and by
+nothing else.
+═══════════════════════════════════════════════════════════════════════════
+
+bp-postgres.consumerNamespaces: the other namespaces a binding names, as a
+sorted JSON list: where a credential is reflected to, the namespace of a
+virtual cluster it is reflected through, and the namespace of a static login.
+A binding of that kind names no release, so its whole namespace is admitted.
+*/ -}}
+{{- define "bp-postgres.consumerNamespaces" -}}
+{{- $own := include "bp-postgres.namespace" . -}}
+{{- $all := list -}}
+{{- range (include "bp-postgres.legacyDatabases" . | fromJsonArray) -}}
+{{- $reflect := .reflect | default dict -}}
+{{- $all = concat $all ($reflect.namespaces | default list) -}}
+{{- $all = append $all (($reflect.mangledTarget | default dict).vclusterNamespace | default "") -}}
+{{- end -}}
+{{- $creds := .Values.databaseCredentials | default dict -}}
+{{- range ($creds.static | default list) }}{{ $all = append $all (.namespace | default "") }}{{ end -}}
+{{- /* A dynamic login belongs to a service account of the release's namespace. */ -}}
+{{- if $creds.dynamic }}{{ $all = append $all .Release.Namespace }}{{ end -}}
+{{- without ($all | uniq) "" $own | sortAlpha | toJson -}}
+{{- end -}}
+
+{{- /*
+bp-postgres.admittedReleases: the values of app.kubernetes.io/instance that
+may connect from the instance's own namespace, as a sorted JSON list: this
+release (its function test) and every bound Application. An Application's
+release is its bare name where the Application owns no fan-out, else the name
+the application controller gives the release of a cluster: HRNameFor
+(core/controllers/application/internal/render/fanout.go) over the tokens of
+clusterregistry.ReleaseTokens, then shortReleaseName (release_fence.go).
+tests/bound-consumers-render.sh holds the names to these three, the long and
+hashed ones too.
+*/ -}}
+{{- define "bp-postgres.admittedReleases" -}}
+{{- $out := list .Release.Name -}}
+{{- $apps := list -}}
+{{- range (.Values.databases | default list) -}}
+{{- $apps = concat $apps (list (.name | default "" | toString) (.owner | default "" | toString)) -}}
+{{- /* A consumer that is no map: bp-postgres.capabilityContexts fails the render by name. */ -}}
+{{- if kindIs "map" .consumer }}{{ $apps = append $apps (.consumer.application | default "" | toString) }}{{ end -}}
+{{- end -}}
+{{- range $app := without ($apps | uniq) "" -}}
+{{- if le (len $app) 63 }}{{ $out = append $out $app }}{{ end -}}
+{{- range $token := list "rtz-A" "rtz-B" "mgmt-A" "mgmt-B" "dmz-A" "dmz-B" -}}
+{{- $name := printf "%s-%s" $app $token | lower -}}
+{{- if gt (len $name) 63 -}}
+{{- $name = printf "%s-%s" (regexReplaceAll "-+$" (trunc 57 $name) "") (printf "%s\x00%s" $app $token | sha256sum | trunc 5) -}}
+{{- end -}}
+{{- if gt (len $name) 53 }}{{ $name = printf "%s-%s" (trunc 40 $name) (sha256sum $name | trunc 12) }}{{ end -}}
+{{- $out = append $out $name -}}
+{{- end -}}
+{{- end -}}
+{{- $out | uniq | sortAlpha | toJson -}}
+{{- end -}}
+
+{{- /*
+bp-postgres.boundServiceAccounts: the service accounts of the instance's own
+namespace that hold a login of their own (databaseCredentials), as a sorted
+JSON list. A Kubernetes NetworkPolicy cannot select by service account, so
+only the Cilium policies read this list.
+*/ -}}
+{{- define "bp-postgres.boundServiceAccounts" -}}
+{{- $own := include "bp-postgres.namespace" . -}}
+{{- $creds := .Values.databaseCredentials | default dict -}}
+{{- $sas := list -}}
+{{- range ($creds.static | default list) }}{{ if eq (.namespace | default $own) $own }}{{ $sas = append $sas .serviceAccount }}{{ end }}{{ end -}}
+{{- if eq .Release.Namespace $own }}{{ range ($creds.dynamic | default list) }}{{ $sas = append $sas .serviceAccount }}{{ end }}{{ end -}}
+{{- $sas | uniq | sortAlpha | toJson -}}
+{{- end -}}
+
+{{- /*
+bp-postgres.consumerPeers: the `from` peers of a Kubernetes NetworkPolicy.
+The third one is an access session (core/controllers/access): a Pod of this
+namespace that a sovereign-admin opened for a person, for a limited time.
+*/ -}}
+{{- define "bp-postgres.consumerPeers" -}}
+{{- with include "bp-postgres.consumerNamespaces" . | fromJsonArray -}}
+- namespaceSelector:
+    matchExpressions:
+      - key: kubernetes.io/metadata.name
+        operator: In
+        values: {{ toJson . }}
+{{ end -}}
+- podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/instance
+        operator: In
+        values: {{ include "bp-postgres.admittedReleases" . }}
+- podSelector:
+    matchLabels:
+      access.openova.io/session: "true"
+{{- end -}}
+
+{{- /*
+bp-postgres.consumerEndpoints: the same consumers, and both Clusters of the
+instance, as the `fromEndpoints` of a CiliumNetworkPolicy. A selector of a
+Kubernetes NetworkPolicy reaches Pods of its own cluster only; a Pod of the
+other region is matched by its Cilium identity, never by an address. Takes
+root and clusters, the operator and values of io.cilium.k8s.policy.cluster.
+An element that names no namespace is held to the policy's own by Cilium.
+*/ -}}
+{{- define "bp-postgres.consumerEndpoints" -}}
+{{- $clusters := printf "key: io.cilium.k8s.policy.cluster\n      operator: %s" .clusters.operator -}}
+{{- with .clusters.values }}{{ $clusters = printf "%s\n      values: %s" $clusters (toJson .) }}{{ end -}}
+{{- with include "bp-postgres.consumerNamespaces" .root | fromJsonArray -}}
+- matchExpressions:
+    - {{ $clusters }}
+    - key: k8s:io.kubernetes.pod.namespace
+      operator: In
+      values: {{ toJson . }}
+{{ end -}}
+- matchExpressions:
+    - {{ $clusters }}
+    - key: app.kubernetes.io/instance
+      operator: In
+      values: {{ include "bp-postgres.admittedReleases" .root }}
+- matchExpressions:
+    - {{ $clusters }}
+    - key: cnpg.io/cluster
+      operator: In
+      values: {{ list (include "bp-postgres.instanceName" .root) (include "bp-postgres.replicaName" .root) | toJson }}
+- matchExpressions:
+    - {{ $clusters }}
+    - key: access.openova.io/session
+      operator: Exists
+{{- with include "bp-postgres.boundServiceAccounts" .root | fromJsonArray }}
+- matchExpressions:
+    - {{ $clusters }}
+    - key: io.cilium.k8s.policy.serviceaccount
+      operator: In
+      values: {{ toJson . }}
+{{- end }}
+{{- end -}}

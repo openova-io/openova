@@ -114,10 +114,9 @@ spec:
   # the #5311 pg_stat_replication probe engages on the true 2-region topology
   # (the region-b replica CR is not in the primary API). No new credential /
   # NetworkPolicy: the CNPG-provisioned `<primary>-replication` Secret exists
-  # for every Cluster, and this chart's `-allow-replication-to-primary`
-  # NetworkPolicy already admits every namespace (incl. catalyst-system, where
-  # the controller runs) to the primary `-rw:5432` — unlike bp-cnpg-pair,
-  # which needed the #5337 carve-out. mirrors bp-cnpg-pair's continuum.yaml.
+  # for every Cluster, and the controller reads the pair through the Kubernetes
+  # API. It opens no SQL connection, so the instance's network rule names no
+  # controller (SEC-621). mirrors bp-cnpg-pair's continuum.yaml.
   cnpgPair:
     name: {{ include "bp-postgres.instanceName" . | quote }}
     namespace: {{ include "bp-postgres.namespace" . | quote }}
