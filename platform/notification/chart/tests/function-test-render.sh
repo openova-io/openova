@@ -43,7 +43,7 @@ grep -q -F 'within 3540 seconds' "$TMP/bound.yaml" || fail "under T 3600 the wai
 
 echo "[function-test] Case 3: the policies of the test open the one port it asks and no other"
 cnp() { N="$1" yq "select(.kind == \"CiliumNetworkPolicy\" and .metadata.name == strenv(N)) | $2" "$TMP/test.yaml"; }
-[ "$(cnp notification-function-test '.spec.egress[].toPorts[0].ports[0].port' | tr '\n' ' ')" = "53 8080 " ] || fail "the test Pod's egress is not DNS and the service"
+[ "$(cnp notification-function-test-egress '.spec.egress[].toPorts[0].ports[0].port' | tr '\n' ' ')" = "53 8080 " ] || fail "the test Pod's egress is not DNS and the service"
 [ "$(cnp notification-function-test-service '.spec.endpointSelector.matchLabels["app.kubernetes.io/name"] + " " + .spec.ingress[0].fromEndpoints[0].matchLabels["app.kubernetes.io/name"] + " " + .spec.ingress[0].toPorts[0].ports[0].port')" = "notification notification-function-test 8080" ] \
   || fail "the service does not admit the test Pod on 8080 alone"
 

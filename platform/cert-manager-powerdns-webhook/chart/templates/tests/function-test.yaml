@@ -31,7 +31,7 @@ already pulls (bp-cnpg's webhook gate); functionTest.image overrides it.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ .Release.Name }}-function-test
+  name: {{ .Release.Name }}-function-test-account
   namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}
@@ -67,7 +67,7 @@ spec:
         catalyst.openova.io/function-test: "true"
     spec:
       restartPolicy: OnFailure
-      serviceAccountName: {{ .Release.Name }}-function-test
+      serviceAccountName: {{ .Release.Name }}-function-test-account
       containers:
         - name: function-test
           terminationMessagePolicy: FallbackToLogsOnError

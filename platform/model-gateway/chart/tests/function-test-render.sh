@@ -44,7 +44,7 @@ grep -q -F 'within 3540 seconds' "$TMP/bound.yaml" || fail "under T 3600 the wai
 
 echo "[function-test] Case 4: the policies of the test open the two ports it asks and no other"
 cnp() { N="$1" yq "select(.kind == \"CiliumNetworkPolicy\" and .metadata.name == strenv(N)) | $2" "$TMP/test.yaml"; }
-[ "$(cnp model-gateway-function-test '.spec.egress[].toPorts[0].ports[0].port' | tr '\n' ' ')" = "53 8080 9090 " ] || fail "the test Pod's egress is not DNS, the gateway and the meter"
+[ "$(cnp model-gateway-function-test-egress '.spec.egress[].toPorts[0].ports[0].port' | tr '\n' ' ')" = "53 8080 9090 " ] || fail "the test Pod's egress is not DNS, the gateway and the meter"
 [ "$(cnp model-gateway-function-test-meter '.spec.endpointSelector.matchLabels["app.kubernetes.io/name"] + " " + .spec.ingress[0].fromEndpoints[0].matchLabels["app.kubernetes.io/name"] + " " + .spec.ingress[0].toPorts[0].ports[0].port')" = "model-meter model-gateway-function-test 9090" ] \
   || fail "the meter does not admit the test Pod on 9090 alone"
 

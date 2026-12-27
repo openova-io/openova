@@ -54,7 +54,7 @@ es_count() { local n; n="$(es_names "$1")" || return 1; printf '%s\n' "$n" | gre
 births() {
   local f="$1" jobs; shift
   jobs="$(yq e -N 'select(.kind == "Job") | .metadata.name' "$f")" || fail "the Jobs of $f cannot be read"
-  printf '%s\n' "$jobs" | grep -qvE '^$|-function-test$' && return 0
+  grep -qvE '^$|-function-test$' <<<"$jobs" && return 0
   grep -qE "^kind: ($(IFS='|'; echo "$*"))\$" "$f"
 }
 # es_get <file> <name> <path>: one field of ExternalSecret <name> ("null" when absent).

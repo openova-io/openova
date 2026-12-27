@@ -41,7 +41,7 @@ functionTest.image overrides it.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: {{ .Release.Name }}-function-test
+  name: {{ .Release.Name }}-function-test-egress
   namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}

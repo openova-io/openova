@@ -25,7 +25,7 @@ test always renders. The image is the kubectl image the kit already pulls
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ .Release.Name }}-function-test
+  name: {{ .Release.Name }}-function-test-account
   namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}
@@ -55,7 +55,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ $clusterName }}
+  name: {{ $clusterName }}-binding
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}
     app.kubernetes.io/instance: {{ .Release.Name }}
@@ -65,7 +65,7 @@ metadata:
     helm.sh/hook-delete-policy: before-hook-creation
 subjects:
   - kind: ServiceAccount
-    name: {{ .Release.Name }}-function-test
+    name: {{ .Release.Name }}-function-test-account
     namespace: {{ .Release.Namespace }}
 roleRef:
   kind: ClusterRole
@@ -98,7 +98,7 @@ spec:
         catalyst.openova.io/function-test: "true"
     spec:
       restartPolicy: OnFailure
-      serviceAccountName: {{ .Release.Name }}-function-test
+      serviceAccountName: {{ .Release.Name }}-function-test-account
       containers:
         - name: function-test
           terminationMessagePolicy: FallbackToLogsOnError

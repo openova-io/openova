@@ -36,7 +36,7 @@ python3 "$CHECK" --chart bp-axon --release axon --absent < "$TMP/secondary.yaml"
 
 echo "[function-test] Case 3: its policies open the model port and no other"
 cnp() { N="$1" yq "select(.kind == \"CiliumNetworkPolicy\" and .metadata.name == strenv(N)) | $2" "$TMP/test.yaml"; }
-[ "$(cnp axon-function-test '.spec.egress[].toPorts[0].ports[0].port' | tr '\n' ' ')" = "53 3000 " ] || fail "the test Pod's egress is not DNS and the model port"
+[ "$(cnp axon-function-test-egress '.spec.egress[].toPorts[0].ports[0].port' | tr '\n' ' ')" = "53 3000 " ] || fail "the test Pod's egress is not DNS and the model port"
 [ "$(cnp axon-function-test-axon '.spec.endpointSelector.matchLabels["app.kubernetes.io/name"] + " " + .spec.ingress[0].fromEndpoints[0].matchLabels["app.kubernetes.io/name"] + " " + .spec.ingress[0].toPorts[0].ports[0].port + " " + (.spec.ingress | length | tostring)')" = "axon axon-function-test 3000 1" ] \
   || fail "Axon does not admit the test Pod on 3000 alone"
 [ "$(yq -N 'select(.kind == "CiliumNetworkPolicy") | .metadata.annotations["helm.sh/hook"]' "$TMP/test.yaml" | tr '\n' ' ')" = "test test " ] || fail "a policy of the test would stay after it"

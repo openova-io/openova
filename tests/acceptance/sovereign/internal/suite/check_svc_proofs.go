@@ -20,10 +20,11 @@ import (
 // The result of one HelmRelease is read from the newest revision in its
 // status, status.history[0].testHooks, and is one of:
 //
-//   - pass: every test hook of that revision has phase Succeeded, or passed
-//     late: it has phase Failed, and the Job of its name has completed since
-//     that hook was started;
-//   - fail: a test hook of that revision has phase Failed and did not pass late;
+//   - pass: every function-test Job of that revision has completed since its
+//     hook was started, and every other test hook has phase Succeeded;
+//   - fail: a function-test Job of that revision is missing, has failed, or has
+//     not completed although Flux has ended its wait or the test timeout of the
+//     release is over; or another test hook has phase Failed;
 //   - none: no hook ran. Either spec.test.enable is not true, or the
 //     condition TestSuccess is True with a message that ends in
 //     noTestHooks, the one helm-controller writes for a chart without a test
@@ -34,11 +35,17 @@ import (
 //     finished. An empty testHooks while TestSuccess is not True with
 //     that message is pending, never none.
 //
-// The phase of a hook is written once, when Flux has waited spec.test.timeout,
-// and Flux runs the test again only at the next upgrade. The function test is
-// a Job that goes on until its component answers (docs/RUNBOOKS.md 4.5), so
-// the Job says how the test ended: proofsLate reads it, in the namespace of the
-// release, only when a hook has phase Failed.
+// A function test is decided by its Job and never by the phase Flux recorded
+// for the hook. Flux writes that phase once, when it has waited
+// spec.test.timeout, and runs the test again only at the next upgrade; the Job
+// goes on until its component answers (docs/RUNBOOKS.md 4.5). So "Failed" may
+// stand on a Job that has passed since, and "Succeeded" has stood on a Job that
+// was failing: Flux keeps the phases by hook name, and another hook object of
+// the same name overwrote it (guard test-hook-names now refuses such a chart).
+// proofsJobs reads the Jobs of every region and proofsByJob judges them, by
+// their conditions, counts and completion time. A hook is a function test when
+// the Job of its name carries functionTestLabel or its name ends in
+// functionTestSuffix, so a Job that is gone is a failure too.
 //
 // A test hook that spec.test.filters leaves out is not judged: Helm never
 // runs it, so it keeps no phase in the newest revision (proofsSkipped).
@@ -71,6 +78,13 @@ const ringLabel = "catalyst.openova.io/ring"
 
 // functionTestLabel is the label of the function-test Job of a chart and of its Pod.
 const functionTestLabel = "catalyst.openova.io/function-test"
+
+// functionTestSuffix ends the name of that Job: <release>-function-test.
+const functionTestSuffix = "-function-test"
+
+// fluxTestTimeout is how long helm-controller waits for a test when neither
+// spec.test.timeout nor spec.timeout is set.
+const fluxTestTimeout = 5 * time.Minute
 
 // foundationSlots are the numbers of the slot files of the foundation ring.
 const foundationSlots = "01 01a 02 02a 03 04 05 05a 06 06a 07 08 09 10 11 12 12a 13 13b 13c 13e 14 15 15a " +
@@ -132,7 +146,7 @@ func (proofsCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) 
 			if err != nil {
 				return err
 			}
-			jobs, err := proofsJobs(ctx, region, releases)
+			jobs, err := proofsJobs(ctx, region)
 			if err != nil {
 				return err
 			}
@@ -141,14 +155,9 @@ func (proofsCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) 
 			for _, hr := range releases {
 				key := hr.Namespace() + "/" + hr.Name()
 				blueprint := proofsBlueprint(hr)
-				result, why := proofOf(hr)
-				if result == proofFail {
-					if open := proofsLate(hr, jobs); len(open) > 0 {
-						why += " and has not passed since: " + strings.Join(open, ", ")
-					} else {
-						result, why = proofPass, ""
-						late = append(late, key)
-					}
+				result, why, passedLate := proofsByJob(hr, jobs, time.Now())
+				if passedLate {
+					late = append(late, key)
 				}
 				counts[result]++
 				if result != proofPending {
@@ -197,8 +206,17 @@ func (proofsCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) 
 }
 
 // proofOf returns the result of the function test of the newest revision of
-// one HelmRelease, and why when the result is not pass.
+// one HelmRelease, and why when the result is not pass. It knows only the phases
+// Flux recorded; check SVC-G06 judges the function tests by their Jobs
+// (proofsByJob).
 func proofOf(hr kube.Object) (result, why string) {
+	return proofWith(hr, nil)
+}
+
+// proofWith is proofOf with a judge for the hooks that are decided elsewhere:
+// it returns the result and the reason of such a hook, and an empty result for
+// a hook whose recorded phase decides.
+func proofWith(hr kube.Object, judge func(name string, hook kube.Object) (result, why string)) (result, why string) {
 	if enabled, _ := hr.Get("spec", "test", "enable").(bool); !enabled {
 		return proofNone, "spec.test.enable is not true"
 	}
@@ -225,13 +243,26 @@ func proofOf(hr kube.Object) (result, why string) {
 	}
 	names := proofsHookNames(hooks)
 	skipped := proofsSkipped(hr)
-	failed, unfinished, left := []string{}, []string{}, 0
+	failed, unfinished, jobs, left := []string{}, []string{}, []string{}, 0
 	for _, name := range names {
 		if skipped(name) {
 			left++
 			continue
 		}
 		hook, _ := hooks[name].(map[string]any)
+		if judge != nil {
+			switch decided, reason := judge(name, hook); decided {
+			case "":
+			case proofFail:
+				jobs = append(jobs, reason)
+				continue
+			case proofPending:
+				unfinished = append(unfinished, name+": "+reason)
+				continue
+			default:
+				continue
+			}
+		}
 		switch phase := kube.Object(hook).Str("phase"); phase {
 		case "Succeeded":
 		case "Failed":
@@ -240,9 +271,12 @@ func proofOf(hr kube.Object) (result, why string) {
 			unfinished = append(unfinished, name+" has phase "+nonEmpty(phase, "none"))
 		}
 	}
+	if len(failed) > 0 {
+		jobs = append(jobs, "test hook "+strings.Join(failed, ", ")+" failed")
+	}
 	switch {
-	case len(failed) > 0:
-		return proofFail, "test hook " + strings.Join(failed, ", ") + " failed"
+	case len(jobs) > 0:
+		return proofFail, strings.Join(jobs, ", ")
 	case len(unfinished) > 0:
 		return proofPending, "test hook " + strings.Join(unfinished, ", ")
 	case left == len(names):
@@ -261,17 +295,8 @@ func proofsHookNames(hooks map[string]any) []string {
 	return names
 }
 
-// proofsJobs reads the function-test Jobs of a region, by "<namespace>/<name>",
-// when a release records a failed test; without one it reads nothing.
-func proofsJobs(ctx context.Context, region kube.Region, releases []kube.Object) (map[string]kube.Object, error) {
-	failed := false
-	for _, hr := range releases {
-		result, _ := proofOf(hr)
-		failed = failed || result == proofFail
-	}
-	if !failed {
-		return nil, nil
-	}
+// proofsJobs reads the function-test Jobs of a region, by "<namespace>/<name>".
+func proofsJobs(ctx context.Context, region kube.Region) (map[string]kube.Object, error) {
 	list, err := region.GetList(ctx, "jobs.batch", "", "-l", functionTestLabel+"=true")
 	if err != nil {
 		return nil, err
@@ -283,40 +308,69 @@ func proofsJobs(ctx context.Context, region kube.Region, releases []kube.Object)
 	return jobs, nil
 }
 
-// proofsLate returns why each failed test hook of the newest revision has not
-// passed since; nothing means that all of them passed late. A Job counts only
-// when it completed after the hook was started: the hook deletes the Job of an
-// earlier revision before it creates its own, so such a Job is this revision's.
-func proofsLate(hr kube.Object, jobs map[string]kube.Object) []string {
-	revision := hr.Objects("status", "history")[0]
-	namespace := nonEmpty(revision.Str("namespace"), hr.Namespace())
-	hooks, _ := revision.Get("testHooks").(map[string]any)
-	skipped, open := proofsSkipped(hr), []string{}
-	for _, name := range proofsHookNames(hooks) {
-		hook, _ := hooks[name].(map[string]any)
-		if skipped(name) || kube.Object(hook).Str("phase") == "Succeeded" {
-			continue
+// proofsByJob returns the result of one HelmRelease with its function tests
+// decided by their Jobs, why when it is not pass, and whether it passed late:
+// the Job has passed, and Flux recorded another phase than Succeeded.
+func proofsByJob(hr kube.Object, jobs map[string]kube.Object, now time.Time) (result, why string, late bool) {
+	result, why = proofWith(hr, func(name string, hook kube.Object) (string, string) {
+		namespace := nonEmpty(hr.Objects("status", "history")[0].Str("namespace"), hr.Namespace())
+		job, found := jobs[namespace+"/"+name]
+		if !found && !strings.HasSuffix(name, functionTestSuffix) {
+			return "", ""
 		}
-		key := namespace + "/" + name
-		job, found := jobs[key]
-		if !found {
-			open = append(open, "there is no function-test Job "+key)
-			continue
+		phase := hook.Str("phase")
+		decided, reason := proofsJobResult(job, hook, proofsTimeout(hr), now)
+		if decided == proofPass {
+			late = late || phase != "Succeeded"
+			return decided, ""
 		}
-		complete, _, _, _ := job.Condition("Complete")
-		_, reason, _, _ := job.Condition("Failed")
-		started, errStarted := time.Parse(time.RFC3339, kube.Object(hook).Str("lastStarted"))
-		ended, errEnded := time.Parse(time.RFC3339, job.Str("status", "completionTime"))
-		switch {
-		case reason != "":
-			open = append(open, "Job "+key+" failed ("+reason+")")
-		case complete != "True":
-			open = append(open, "Job "+key+" is not complete")
-		case errStarted != nil || errEnded != nil || ended.Before(started):
-			open = append(open, "Job "+key+" did not complete after the hook was started")
+		return decided, "function-test Job " + namespace + "/" + name + " " + reason + "; Flux recorded phase " + nonEmpty(phase, "none")
+	})
+	return result, why, late && result == proofPass
+}
+
+// proofsJobResult judges the Job of one function-test hook. It passes only when it
+// completed after the hook was started: the hook deletes the Job of an earlier
+// revision before it creates its own, so such a Job is this revision's. A Job
+// that is not complete is pending only while Flux still waits for it. A failing
+// Pod is started again in place, so the Job then shows active 1 and failed 0:
+// the reason carries the counts, and the time decides.
+func proofsJobResult(job, hook kube.Object, timeout time.Duration, now time.Time) (result, why string) {
+	if job == nil {
+		return proofFail, "does not exist"
+	}
+	started, errStarted := time.Parse(time.RFC3339, hook.Str("lastStarted"))
+	ended, errEnded := time.Parse(time.RFC3339, job.Str("status", "completionTime"))
+	complete, _, _, _ := job.Condition("Complete")
+	failed, reason, _, _ := job.Condition("Failed")
+	succeeded := job.Int("status", "succeeded")
+	counts := fmt.Sprintf("(active %d, failed %d, succeeded %d)", job.Int("status", "active"), job.Int("status", "failed"), succeeded)
+	phase := hook.Str("phase")
+	switch {
+	case failed == "True":
+		return proofFail, "failed with reason " + nonEmpty(reason, "none") + " " + counts
+	case complete == "True" && succeeded > 0:
+		if errStarted != nil || errEnded != nil || ended.Before(started) {
+			return proofFail, "did not complete after the hook was started"
+		}
+		return proofPass, ""
+	case errStarted == nil && now.Sub(started) > timeout:
+		return proofFail, "is not complete " + counts + ", past its test timeout of " + timeout.String()
+	case phase == "Succeeded" || phase == "Failed":
+		return proofFail, "is not complete " + counts
+	}
+	return proofPending, "is not complete " + counts + " within its test timeout of " + timeout.String()
+}
+
+// proofsTimeout is how long helm-controller waits for the test of a release:
+// spec.test.timeout, or else spec.timeout, or else fluxTestTimeout.
+func proofsTimeout(hr kube.Object) time.Duration {
+	for _, text := range []string{hr.Str("spec", "test", "timeout"), hr.Str("spec", "timeout")} {
+		if timeout, err := time.ParseDuration(text); err == nil {
+			return timeout
 		}
 	}
-	return open
+	return fluxTestTimeout
 }
 
 // proofsSkipped reports whether Helm leaves the test hook of a name out by the

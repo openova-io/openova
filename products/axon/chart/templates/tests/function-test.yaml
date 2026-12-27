@@ -20,7 +20,7 @@ one in a container's args.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: {{ $test }}
+  name: {{ $test }}-egress
   namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: axon-function-test

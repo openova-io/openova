@@ -58,8 +58,8 @@ CiliumNetworkPolicy hook after the Pod hook, so under the Pod's name its
 as passed (hw307, 21 Nov 2026, both regions). A ServiceAccount in the test
 namespace, and a Role and RoleBinding in the target namespace (get on the
 Endpoints of the target Service and on its default-deny), give the Pod the
-right to read them; they come before the Pod in Helm's order, so the Pod's result is
-the one kept under the shared name.
+right to read them; each has a name of its own for the same reason (guard
+test-hook-names).
 
 It renders only when enabled is true, the target namespace is one of
 components[], and the test namespace is neither on its allowIngressFrom nor
@@ -87,7 +87,7 @@ webhook gate), which carries curl; functionTest.image overrides it.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ .Release.Name }}-function-test
+  name: {{ .Release.Name }}-function-test-account
   namespace: {{ $testNamespace }}
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}
@@ -100,7 +100,7 @@ metadata:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ .Release.Name }}-function-test
+  name: {{ .Release.Name }}-function-test-role
   namespace: {{ $targetNamespace }}
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}
@@ -122,7 +122,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ .Release.Name }}-function-test
+  name: {{ .Release.Name }}-function-test-rolebinding
   namespace: {{ $targetNamespace }}
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}
@@ -133,11 +133,11 @@ metadata:
     helm.sh/hook-delete-policy: before-hook-creation
 subjects:
   - kind: ServiceAccount
-    name: {{ .Release.Name }}-function-test
+    name: {{ .Release.Name }}-function-test-account
     namespace: {{ $testNamespace }}
 roleRef:
   kind: Role
-  name: {{ .Release.Name }}-function-test
+  name: {{ .Release.Name }}-function-test-role
   apiGroup: rbac.authorization.k8s.io
 {{- if .Capabilities.APIVersions.Has "cilium.io/v2" }}
 ---
@@ -208,7 +208,7 @@ spec:
         catalyst.openova.io/function-test: "true"
     spec:
       restartPolicy: OnFailure
-      serviceAccountName: {{ .Release.Name }}-function-test
+      serviceAccountName: {{ .Release.Name }}-function-test-account
       containers:
         - name: function-test
           terminationMessagePolicy: FallbackToLogsOnError

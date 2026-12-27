@@ -19,7 +19,7 @@ policy_names_manager() {
   python3 - "$@" <<'EOF'
 import sys, yaml
 docs = [d for d in yaml.safe_load_all(open(sys.argv[1])) if d]
-policies = [d for d in docs if d.get("kind") == "CiliumNetworkPolicy" and d["metadata"]["name"] == sys.argv[2] + "-function-test"]
+policies = [d for d in docs if d.get("kind") == "CiliumNetworkPolicy" and d["metadata"]["name"] == sys.argv[2] + "-function-test-egress"]
 rules = [r for p in policies for r in p["spec"]["egress"] if "component" in r["toEndpoints"][0]["matchLabels"]]
 if len(policies) != 1 or len(rules) != 1:
     sys.exit(1)

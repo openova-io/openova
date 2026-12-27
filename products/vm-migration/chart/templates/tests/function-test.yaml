@@ -26,7 +26,7 @@ set), like every other template of the chart.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ .Release.Name }}-function-test
+  name: {{ .Release.Name }}-function-test-account
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "vm-migration.labels" (dict "root" $ "component" "function-test") | nindent 4 }}
@@ -38,7 +38,7 @@ metadata:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
 metadata:
-  name: {{ .Release.Name }}-function-test
+  name: {{ .Release.Name }}-function-test-role
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "vm-migration.labels" (dict "root" $ "component" "function-test") | nindent 4 }}
@@ -54,7 +54,7 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: RoleBinding
 metadata:
-  name: {{ .Release.Name }}-function-test
+  name: {{ .Release.Name }}-function-test-rolebinding
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "vm-migration.labels" (dict "root" $ "component" "function-test") | nindent 4 }}
@@ -64,17 +64,17 @@ metadata:
     helm.sh/hook-delete-policy: before-hook-creation
 subjects:
   - kind: ServiceAccount
-    name: {{ .Release.Name }}-function-test
+    name: {{ .Release.Name }}-function-test-account
     namespace: {{ .Release.Namespace }}
 roleRef:
   kind: Role
-  name: {{ .Release.Name }}-function-test
+  name: {{ .Release.Name }}-function-test-role
   apiGroup: rbac.authorization.k8s.io
 ---
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: {{ .Release.Name }}-function-test
+  name: {{ .Release.Name }}-function-test-egress
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "vm-migration.labels" (dict "root" $ "component" "function-test") | nindent 4 }}
@@ -130,7 +130,7 @@ spec:
         catalyst.openova.io/function-test: "true"
     spec:
       restartPolicy: OnFailure
-      serviceAccountName: {{ .Release.Name }}-function-test
+      serviceAccountName: {{ .Release.Name }}-function-test-account
       securityContext:
         runAsNonRoot: true
         runAsUser: 65532

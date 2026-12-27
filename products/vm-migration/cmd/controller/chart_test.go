@@ -248,18 +248,18 @@ func TestChartObjects(t *testing.T) {
 	docs := mustRender(t, "")
 	want := []string{
 		"CiliumNetworkPolicy/controller",
-		"CiliumNetworkPolicy/vm-migration-function-test",
+		"CiliumNetworkPolicy/vm-migration-function-test-egress",
 		"ClusterRole/vm-migration-controller",
 		"ClusterRoleBinding/vm-migration-controller",
 		"Deployment/vm-migration-controller",
 		"Job/vm-migration-function-test",
 		"Role/vm-migration-controller",
-		"Role/vm-migration-function-test",
+		"Role/vm-migration-function-test-role",
 		"RoleBinding/vm-migration-controller",
-		"RoleBinding/vm-migration-function-test",
+		"RoleBinding/vm-migration-function-test-rolebinding",
 		"Service/vm-migration-controller",
 		"ServiceAccount/vm-migration-controller",
-		"ServiceAccount/vm-migration-function-test",
+		"ServiceAccount/vm-migration-function-test-account",
 		"ServiceAccount/vm-migration-hook",
 		"ServiceAccount/vm-migration-worker",
 		"ValidatingAdmissionPolicy/vm-migration-landing-module",
@@ -325,14 +325,14 @@ func TestChartFunctionTestRunsTheControllerAsTheFunctionTest(t *testing.T) {
 	}
 
 	var role rbacv1.Role
-	docs.decode(t, "Role/vm-migration-function-test", &role)
+	docs.decode(t, "Role/vm-migration-function-test-role", &role)
 	wantRules := []rbacv1.PolicyRule{{APIGroups: []string{"migration.openova.io"}, Resources: []string{"sourceproviders"},
 		Verbs: []string{"create", "get", "delete"}}}
 	if !reflect.DeepEqual(role.Rules, wantRules) {
 		t.Fatalf("rules = %+v, want %+v", role.Rules, wantRules)
 	}
 	var binding rbacv1.RoleBinding
-	docs.decode(t, "RoleBinding/vm-migration-function-test", &binding)
+	docs.decode(t, "RoleBinding/vm-migration-function-test-rolebinding", &binding)
 	if len(binding.Subjects) != 1 || binding.Subjects[0].Kind != "ServiceAccount" || binding.Subjects[0].Name != pod.Spec.ServiceAccountName ||
 		binding.Subjects[0].Namespace != chartNamespace || binding.RoleRef.Kind != "Role" || binding.RoleRef.Name != role.Name {
 		t.Fatalf("binding %+v does not give Role %s to the Pod's service account %q", binding, role.Name, pod.Spec.ServiceAccountName)

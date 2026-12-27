@@ -450,6 +450,12 @@ jobs:
       - name: 'secret-arguments | No script of a chart gives a program a token or a password as an argument'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/secret-arguments
+      - name: 'test-hook-names | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/test-hook-names
+      - name: 'test-hook-names | Within one chart no two hook objects of the test phase share a name'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/test-hook-names
       # cronjob-jobs renders the kit (helm, and the yq and jq of the runner), so it sets up the
       # Helm of the release. The render writes only what .gitignore ignores (charts/ and
       # Chart.lock of each chart), so the guards after it read the same tracked tree.

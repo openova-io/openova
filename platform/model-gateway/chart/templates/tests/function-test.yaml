@@ -29,7 +29,7 @@ lets the meter admit it there. The gateway admits every Pod.
 apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
-  name: {{ $test }}
+  name: {{ $test }}-egress
   namespace: {{ .Release.Namespace }}
   labels:
     {{- include "model-gateway.labels" (dict "name" "model-gateway-function-test" "ctx" .) | nindent 4 }}

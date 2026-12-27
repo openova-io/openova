@@ -42,11 +42,11 @@ sys.exit(1)
 PY
 python3 - "$TMP/default.yaml" <<'PY' || fail "the test Pod is not in the namespace default, or its Role is not in keycloak"
 import sys, yaml
-want = {("Job", "default"), ("ServiceAccount", "default"), ("Role", "keycloak"), ("RoleBinding", "keycloak")}
+want = {("Job", "", "default"), ("ServiceAccount", "-account", "default"), ("Role", "-role", "keycloak"), ("RoleBinding", "-rolebinding", "keycloak")}
 got = set()
 for d in yaml.safe_load_all(open(sys.argv[1])):
-    if d and d["metadata"].get("name") == "plane-isolation-function-test":
-        got.add((d["kind"], d["metadata"].get("namespace")))
+    if d and d["kind"] in {w[0] for w in want} and d["metadata"].get("name", "").startswith("plane-isolation-function-test"):
+        got.add((d["kind"], d["metadata"]["name"].removeprefix("plane-isolation-function-test"), d["metadata"].get("namespace")))
 sys.exit(0 if got == want else 1)
 PY
 
