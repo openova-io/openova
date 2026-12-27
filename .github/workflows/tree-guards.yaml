@@ -744,6 +744,12 @@ jobs:
       - name: 'trigger-reads | A pull-request check starts when a file it reads changes: every path a workflow with a pull_request path filter reads (in its run: lines, one level down in the scripts and Go packages they run, or declared in tools/guards/cmd/trigger-reads/reads.yaml) is in its paths, or accepted in reads.yaml with a reason'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/trigger-reads
+      - name: 'mutating-routes | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/mutating-routes
+      - name: 'mutating-routes | Every route that changes something has its entry in docs/contracts/C9-mutating-routes.yaml with the class of what it writes, no route writes the cluster outside Git beyond the baseline, and a folder with an HTTP server that the guard does not know is red'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/mutating-routes -check
       - name: 'setup-go-no-cache | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./cmd/setup-go-no-cache
