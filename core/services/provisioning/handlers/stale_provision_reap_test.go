@@ -2,9 +2,8 @@
 //
 // The dedup collision path (startProvisioning) reaps an in-flight provision
 // row that has gone stale — abandoned by a provisioning Pod crash/roll — so the
-// in-flight uniqueness guard in CreateProvisionIfAbsent (an application-level
-// check-then-insert; FerretDB can't express the partial unique index that once
-// backed it) releases and the tenant can re-provision instead of wedging out of
+// in-flight guard in CreateProvisionIfAbsent (a look-up, and the unique key of
+// the launch, which the reap removes) releases and the tenant can re-provision instead of wedging out of
 // the #3376 funnel forever.
 //
 // The reap is only SAFE if the staleness threshold is strictly larger than the

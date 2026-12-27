@@ -642,10 +642,10 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 	// workflow and the two near-simultaneous Gitea commits race on the shared
 	// org-tenants branch ("cannot lock ref"), marking the tenant failed even
 	// though the Org CR + winning commit land. dedupProvisionCreate is backed by
-	// a partial unique index on (tenant_id, in-flight status), so the second
-	// trigger collides and we return the already-running provision without
-	// forking a duplicate workflow — mirroring CreateJobIfAbsent's #71 dedup for
-	// day-2 Jobs. The decision is extracted into a pure helper so the exact
+	// the unique key of the launch (store.LaunchKeyOf), so the second trigger
+	// collides and we return the already-running provision without forking a
+	// duplicate workflow — mirroring CreateJobIfAbsent's #71 dedup for day-2
+	// Jobs. The decision is extracted into a pure helper so the exact
 	// double-fire → single-provision semantics are unit-testable without Mongo.
 	// The helper also folds in the #3898 stale-in-flight reap so a crashed/rolled
 	// provisioning Pod can't permanently wedge a tenant out of the #3376 funnel.
@@ -690,15 +690,15 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 
 // provisionDedupStore is the narrow store surface dedupProvisionCreate needs.
 // *store.Store satisfies it in production; tests inject a fake that simulates
-// the partial-unique-index collision without a live Mongo. Keeping the surface
+// the store's collision without a live Mongo. Keeping the surface
 // to exactly the two dedup methods means the test can model the double-fire
 // race deterministically.
 type provisionDedupStore interface {
 	CreateProvisionIfAbsent(ctx context.Context, p *store.Provision) error
 	GetInFlightProvisionByTenant(ctx context.Context, tenantID string) (*store.Provision, error)
 	// ReapStaleInFlightProvision (#3898) clears an abandoned in-flight row whose
-	// owning workflow goroutine died with its Pod, so the partial-unique index
-	// releases and a legitimate re-provision can proceed.
+	// owning workflow goroutine died with its Pod, and gives its launch key back,
+	// so a legitimate re-provision can proceed.
 	ReapStaleInFlightProvision(ctx context.Context, tenantID string, staleAfter time.Duration) (int, error)
 }
 
@@ -724,15 +724,15 @@ type dedupDecision struct {
 //     (#3898 — the prior owning Pod died; this re-provision legitimately forks)
 //   - collision, in-flight row found → {existing, fork:false}
 //   - collision, row already terminal → {provision, fork:false} (benign: the
-//     prior workflow owns the outcome; a later legitimate re-provision succeeds
-//     because the partial index only collides on in-flight statuses)
+//     prior workflow owns the outcome; another launch of the tenant succeeds
+//     later, because an ended row only collides with its own launch)
 func dedupProvisionCreate(ctx context.Context, st provisionDedupStore, provision *store.Provision, tenantID string) (dedupDecision, error) {
 	if err := st.CreateProvisionIfAbsent(ctx, provision); err != nil {
 		if errors.Is(err, store.ErrProvisionExists) {
 			// #3898 — before surfacing the in-flight row, reap it if it is
 			// stale. A provisioning Pod crash/roll abandons the detached
 			// runProvisioningWorkflow goroutine, stranding the row at
-			// "provisioning" forever; the partial-unique index then wedges this
+			// "provisioning" forever; the in-flight check then wedges this
 			// tenant out of the funnel because every re-provision short-circuits
 			// on the dead row. A live workflow refreshes updated_at on every
 			// step, so only a genuinely abandoned row (no progress for
@@ -767,7 +767,7 @@ func dedupProvisionCreate(ctx context.Context, st provisionDedupStore, provision
 			// Lost the in-flight row between the collision and the lookup (it
 			// just reached a terminal state). Treat as benign: return the
 			// provision we built without forking — the prior workflow owns the
-			// outcome. A subsequent legitimate re-provision will succeed.
+			// outcome. Another launch of the tenant will succeed.
 			return dedupDecision{provision: provision, fork: false}, nil
 		}
 		return dedupDecision{}, err

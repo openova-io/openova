@@ -4,6 +4,7 @@ go 1.26.0
 
 require (
 	github.com/FerretDB/FerretDB v1.24.0
+	github.com/openova-io/openova/core/services/provisioning v0.0.0
 	github.com/openova-io/openova/core/services/shared v0.0.0
 	github.com/openova-io/openova/core/services/tenant v0.0.0
 	go.mongodb.org/mongo-driver/v2 v2.1.0
@@ -75,6 +76,8 @@ require (
 	modernc.org/strutil v1.2.0 // indirect
 	modernc.org/token v1.1.0 // indirect
 )
+
+replace github.com/openova-io/openova/core/services/provisioning => ../../core/services/provisioning
 
 replace github.com/openova-io/openova/core/services/shared => ../../core/services/shared
 

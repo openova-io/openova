@@ -57,19 +57,36 @@ func sameOrder(a, b string) bool {
 
 // decidedLaunch returns the row that makes a new workflow for the launch run of
 // an order needless, or nil: a newer launch of the order, the refusal of this
-// one, or, for a launch again, the row it already has. The first launch is
-// started by two triggers and keeps its own in-flight dedup.
+// one, or the row this launch already has.
+//
+// The first launch (run is empty) is started by two triggers, and a trigger that
+// finds its row still running goes on to dedupProvisionCreate, which also clears
+// the row of a workflow that died. So a first launch is decided once it has
+// ended (endedLaunch).
 func decidedLaunch(rows []store.Provision, orderID, run string) *store.Provision {
 	for i := range rows {
 		p := &rows[i]
 		if !sameOrder(p.OrderID, orderID) {
 			continue
 		}
-		if p.LaunchRun > run || (p.LaunchRun == run && (p.Refused || run != "")) {
+		if p.LaunchRun > run || (p.LaunchRun == run && (p.Refused || run != "" || endedLaunch(p, orderID))) {
 			return p
 		}
 	}
 	return nil
+}
+
+// endedLaunch says whether p is the ended launch of this very order. The order
+// is named, not guessed: without an id nothing tells this launch from the next
+// one of the Organization. Ready or failed is the same here, because an event
+// that comes again is not a wish to try again; that wish is "launch again" and
+// carries a mark of its own. A failed row without a key was abandoned, not ended
+// (store.ReapStaleInFlightProvision).
+func endedLaunch(p *store.Provision, orderID string) bool {
+	if orderID == "" || p.OrderID != orderID {
+		return false
+	}
+	return p.Status == "completed" || (p.Status == "failed" && p.LaunchKey != "")
 }
 
 // newerLaunch says whether the tenant has a row of a later launch of the order.

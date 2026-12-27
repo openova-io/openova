@@ -94,7 +94,7 @@ func main() {
 		slog.Error("failed to create job indexes", "error", err)
 		os.Exit(1)
 	}
-	// Ensure the partial unique index on (tenant_id, in-flight status) backing
+	// Ensure the unique index on the key of a launch (store.LaunchKeyOf), backing
 	// the provision-dedup guarantee (#3744) so a credit-covered checkout that
 	// fires the create entrypoint twice (event + HTTP) can't race itself into a
 	// failed tenant via two workflows.

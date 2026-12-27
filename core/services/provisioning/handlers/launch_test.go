@@ -14,7 +14,7 @@ import (
 )
 
 // memProvisions keeps the provision records in memory with the store's rules:
-// one running row per tenant, and a row ends once.
+// one running row per tenant, one row per launch key, and a row ends once.
 type memProvisions struct {
 	mu   sync.Mutex
 	rows []store.Provision
@@ -24,7 +24,9 @@ func newMemProvisions() *memProvisions { return &memProvisions{} }
 
 func (m *memProvisions) add(p *store.Provision) {
 	p.ID = fmt.Sprintf("p-%d", len(m.rows)+1)
-	m.rows = append(m.rows, *p)
+	row := *p
+	row.Steps = append([]store.ProvisionStep(nil), p.Steps...)
+	m.rows = append(m.rows, row)
 }
 
 // find returns the running row that matches, with the lock held.
@@ -49,6 +51,12 @@ func (m *memProvisions) CreateProvisionIfAbsent(_ context.Context, p *store.Prov
 	defer m.mu.Unlock()
 	if m.find(func(r *store.Provision) bool { return r.TenantID == p.TenantID }) != nil {
 		return store.ErrProvisionExists
+	}
+	p.LaunchKey = store.LaunchKeyOf(p)
+	for i := range m.rows {
+		if p.LaunchKey != "" && m.rows[i].LaunchKey == p.LaunchKey {
+			return store.ErrProvisionExists
+		}
 	}
 	m.add(p)
 	return nil
