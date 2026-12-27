@@ -214,8 +214,13 @@ spec:
     # The kinds AccessTarget and AccessGrant ride in the chart's crds/; Helm
     # skips crds/ on an upgrade unless this says CreateReplace.
     crds: CreateReplace
-    remediation:
-      retries: 3
+    # The upgrade first waits, 5 minutes at most, until slot 63 has written
+    # the recordings binding below; till then the running controller keeps its
+    # Pod and its binding. A failed upgrade is tried again until it succeeds,
+    # and never rolled back: a rollback would restart the controller.
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 1m
   # Per-Sovereign overlay surface. The Sovereign's FQDN is interpolated
   # at Flux apply time via the bootstrap-kit Kustomization's
   # postBuild.substitute env hook (see clusters/_template/README.md +

@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# bp-guacamole upgrade-cleanup render test (templates/upgrade-cleanup.yaml).
+# bp-guacamole upgrade render test (templates/upgrade-cleanup.yaml and
+# templates/recording-binding-wait.yaml).
 #
 # An in-place upgrade from the chart before ACC-102 keeps four objects that
 # Helm never deletes: the hooks CronJob <fullname>-admin-enroll, Job
@@ -12,10 +13,11 @@
 # its values.yaml (git show 24086916a^:platform/guacamole/chart/...).
 #
 #   1. An install (the values of kit slot 52 with a digest, as render.sh) renders
-#      the access plane and the Application: no cleanup object.
+#      the access plane and the Application: no cleanup object, no wait.
 #   2. An upgrade (--is-upgrade) of the primary renders the Application and the
 #      cleanup: ServiceAccount, Role, RoleBinding and Job, all named
-#      guacamole-bp-guacamole-upgrade-cleanup in namespace guacamole, and
+#      guacamole-bp-guacamole-upgrade-cleanup in namespace guacamole, the
+#      wait for the recordings binding (Job and SecretProviderClass), and
 #      nothing else of its own (no ClusterRole, no ClusterRoleBinding).
 #   3. An upgrade of the mesh secondary renders the same cleanup and, since
 #      ACC-250, the controller too (every region runs its own); an earlier
@@ -32,6 +34,11 @@
 #   7. The Job passes the Enforce policies it meets: managed-by=flux on the Job
 #      and its Pod template (flux-managed), an image through a Harbor proxy
 #      with a tag that is not latest, and cpu and memory requests.
+#   8. The wait: before the upgrade changes an object, a Job named after the
+#      binding mounts the very class parameters of access-recordings, so it ends
+#      only when the epoch the new Pods mount is written. Its bound is shorter
+#      than the slot's timeout, and slot 52 tries a failed upgrade again without
+#      an end and without a rollback.
 #
 # Usage: bash tests/upgrade-cleanup-render.sh. Needs helm and yq (CI: the
 # versions of .github/workflows/blueprint-release.yaml).
@@ -55,6 +62,7 @@ NAME="guacamole-bp-guacamole-upgrade-cleanup"
 ENROLL="guacamole-bp-guacamole-admin-enroll"
 SEED="guacamole-bp-guacamole-jdbc-seed"
 SCRIPTS="guacamole-bp-guacamole-jdbc-seed-scripts"
+WAIT="binding-recordings-e2-not-yet-written"
 OIDC="guacamole-oidc"
 DIGEST="sha256:$(printf '0123456789abcdef%.0s' 1 2 3 4)"
 # The objects of the access plane: the policies and the Service, and the controller, which every region runs (ACC-250).
@@ -102,12 +110,13 @@ same "the objects of an install" "$(objects "$TMP/install.yaml")" "$(want "$ACCE
 render "$TMP/upgrade.yaml" --is-upgrade
 same "the objects of an upgrade of the primary" "$(objects "$TMP/upgrade.yaml")" "$(want "$ACCESS" \
   "Application guacamole/guacamole" "Job guacamole/$NAME" "Role guacamole/$NAME" "RoleBinding guacamole/$NAME" \
-  "ServiceAccount guacamole/$NAME")"
+  "ServiceAccount guacamole/$NAME" "Job guacamole/$WAIT" "SecretProviderClass guacamole/$WAIT")"
 
 # 3. An upgrade of the mesh secondary.
 render "$TMP/secondary.yaml" --is-upgrade --set access.crossRegion.enabled=true --set access.crossRegion.role=secondary
 same "the objects of an upgrade of the mesh secondary" "$(objects "$TMP/secondary.yaml")" "$(want "$ACCESS" \
-  "Job guacamole/$NAME" "Role guacamole/$NAME" "RoleBinding guacamole/$NAME" "ServiceAccount guacamole/$NAME")"
+  "Job guacamole/$NAME" "Role guacamole/$NAME" "RoleBinding guacamole/$NAME" "ServiceAccount guacamole/$NAME" \
+  "Job guacamole/$WAIT" "SecretProviderClass guacamole/$WAIT")"
 
 for k in ServiceAccount Role RoleBinding Job; do
   yq "select(.kind == \"$k\" and .metadata.name == \"$NAME\")" "$TMP/upgrade.yaml" > "$TMP/$k.yaml"
@@ -153,5 +162,23 @@ case "${image##*/}" in
   *) fail "the image of the Job [$image] has no tag" ;;
 esac
 same "the cpu and memory requests of the Job" "$(yq '.spec.template.spec.containers[0].resources.requests.cpu + " " + .spec.template.spec.containers[0].resources.requests.memory' "$job")" "10m 32Mi"
+
+# 8. The wait for the recordings binding.
+yq "select(.kind == \"Job\" and .metadata.name == \"$WAIT\")" "$TMP/upgrade.yaml" > "$TMP/wait.yaml"
+yq "select(.kind == \"SecretProviderClass\" and .metadata.name == \"$WAIT\")" "$TMP/upgrade.yaml" > "$TMP/wait-class.yaml"
+yq 'select(.kind == "SecretProviderClass" and .metadata.name == "access-recordings")' "$TMP/upgrade.yaml" > "$TMP/class.yaml"
+for f in wait-class wait; do
+  same "the hook, weight and delete policy of $f" "$(yq '.metadata.annotations | [.["helm.sh/hook"], .["helm.sh/hook-weight"], .["helm.sh/hook-delete-policy"]] | join(" ")' "$TMP/$f.yaml")" \
+    "pre-upgrade $([ "$f" = wait ] && echo -10 || echo -20) before-hook-creation,hook-succeeded"
+done
+same "the class of the wait, but for its name," "$(yq -o=json -I=0 '.spec' "$TMP/wait-class.yaml")" "$(yq -o=json -I=0 '.spec' "$TMP/class.yaml")"
+same "the path the wait mounts" "$(yq '.spec.parameters.objects | from_yaml | .[].secretPath' "$TMP/wait-class.yaml" | sort -u)" \
+  "$(yq 'select(.kind == "Deployment") | .spec.template.metadata.annotations["secrets.openova.io/recordings-binding"]' "$TMP/upgrade.yaml")"
+same "the class the Job mounts" "$(yq '.spec.template.spec.volumes[].csi.volumeAttributes.secretProviderClass' "$TMP/wait.yaml")" "$WAIT"
+same "the command, the deadline and the tries of the wait" "$(yq -o=json -I=0 '[.spec.template.spec.containers[0].command, .spec.activeDeadlineSeconds, .spec.backoffLimit]' "$TMP/wait.yaml")" '[["true"],300,2]'
+same "managed-by of the wait and its Pod template" "$(yq '.metadata.labels["app.kubernetes.io/managed-by"] + " " + .spec.template.metadata.labels["app.kubernetes.io/managed-by"]' "$TMP/wait.yaml")" "flux flux"
+same "the token of the wait" "$(yq '.spec.template.spec.automountServiceAccountToken' "$TMP/wait.yaml")" "false"
+same "the timeout and the strategy of the upgrade in slot 52" "$(yq ea -o=json -I=0 '[select(.kind == "HelmRelease")] | .[0].spec | [.timeout // .upgrade.timeout, .upgrade.strategy, .upgrade.remediation]' "$TMP/slot.yaml")" \
+  '["15m",{"name":"RetryOnFailure","retryInterval":"1m"},null]'
 
 echo "All upgrade-cleanup render tests passed."

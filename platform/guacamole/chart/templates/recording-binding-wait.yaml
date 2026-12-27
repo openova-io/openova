@@ -1,0 +1,105 @@
+{{- /*
+An upgrade waits for the recordings binding before it touches a Pod.
+
+The access controller and the frame renderer mount the binding of
+access.recording.binding (templates/recording-credential.yaml) and are both
+Recreate: on a new epoch the old Pods stop first, and the new ones stay at
+their mount until the Job of kit slot 63 has written that epoch. Nobody could
+open, close or end an access session for that time.
+
+So the upgrade begins with this Job. It mounts the same six keys at the same
+path and ends at once. While the binding is not there its Pod does not start;
+after activeDeadlineSeconds the Job fails, the upgrade fails before it changed
+a Deployment, and the controller that runs goes on with the binding it has.
+The Ready condition of the HelmRelease then names this Job, whose name says
+what is missing: binding-recordings-e<N>-not-yet-written. Slot 52 tries a
+failed upgrade again every minute without an end and without a rollback
+(upgrade.strategy RetryOnFailure), so the roll follows the binding by itself.
+
+It renders on an upgrade only: on an install there is no controller that could
+go on. The class is a hook of its own, as access-recordings still holds the
+earlier epoch at this point. Both are deleted when the hook has succeeded.
+*/ -}}
+{{- if and .Release.IsUpgrade (include "bp-guacamole.controllerRendered" .) }}
+{{- $name := printf "%s-not-yet-written" (toString .Values.access.recording.binding | replace "/" "-") }}
+{{- /* managed-by flux on the Job and its Pod: the policy flux-managed denies a
+hook Job without it, as it is in no release manifest. */ -}}
+{{- $labels := dict
+  "app.kubernetes.io/name" (include "bp-guacamole.name" .)
+  "app.kubernetes.io/instance" .Release.Name
+  "app.kubernetes.io/component" "recording-binding-wait"
+  "app.kubernetes.io/managed-by" "flux"
+  "catalyst.openova.io/blueprint" "bp-guacamole" }}
+apiVersion: secrets-store.csi.x-k8s.io/v1
+kind: SecretProviderClass
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-upgrade
+    "helm.sh/hook-weight": "-20"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+spec:
+  {{- include "bp-guacamole.recordingsProvider" . | nindent 2 }}
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- toYaml $labels | nindent 4 }}
+  annotations:
+    "helm.sh/hook": pre-upgrade
+    "helm.sh/hook-weight": "-10"
+    "helm.sh/hook-delete-policy": before-hook-creation,hook-succeeded
+    catalyst.openova.io/description: >-
+      The recordings binding {{ .Values.access.recording.binding }} is not written yet. Access goes on with the
+      binding it has; the upgrade is tried again until bp-object-bucket has written the new one.
+spec:
+  backoffLimit: 2
+  # The bound of one wait. It is shorter than the timeout of slot 52 (15m), so
+  # the condition names this Job and not a timeout of Helm.
+  activeDeadlineSeconds: 300
+  template:
+    metadata:
+      labels:
+        {{- toYaml $labels | nindent 8 }}
+    spec:
+      automountServiceAccountToken: false
+      restartPolicy: Never
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1001
+        runAsGroup: 1001
+        fsGroup: 1001
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: wait
+          image: "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4"
+          imagePullPolicy: IfNotPresent
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests: { cpu: 10m, memory: 32Mi }
+            limits: { memory: 96Mi }
+          # The mount is the check: the container starts only when all keys are there.
+          command: ["true"]
+          volumeMounts:
+            - name: recordings
+              mountPath: /bindings/recordings
+              readOnly: true
+      volumes:
+        - name: recordings
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: {{ $name }}
+{{- end }}

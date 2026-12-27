@@ -121,8 +121,15 @@ metadata:
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
   {{- end }}
 spec:
+  {{- if .hook }}
+  # A hook ends: Helm waits for it, and Flux tries the failed upgrade again (slot 63).
   backoffLimit: 3
   activeDeadlineSeconds: 600
+  {{- else }}
+  # No end: the kubelet starts the container again, after 5 minutes at most, until the script has
+  # succeeded. Every call of the script is bounded, and a run may follow any other run.
+  backoffLimit: 2147483647
+  {{- end }}
   template:
     metadata:
       labels:
@@ -130,7 +137,7 @@ spec:
         app.kubernetes.io/component: {{ .mode }}
         catalyst.openova.io/context-bucket: {{ $ctx.bucket }}
     spec:
-      restartPolicy: Never
+      restartPolicy: {{ ternary "Never" "OnFailure" (not (empty .hook)) }}
       serviceAccountName: {{ $root.Values.serviceAccount }}
       automountServiceAccountToken: false
       securityContext:
@@ -143,6 +150,8 @@ spec:
         - name: context
           image: {{ $root.Values.seaweedfs.image | quote }}
           imagePullPolicy: IfNotPresent
+          # The Pod's status then carries the last line of the script, which names the cause.
+          terminationMessagePolicy: FallbackToLogsOnError
           command: ["/bin/sh", "-c"]
           args:
             - {{ $root.Files.Get "files/context.sh" | quote }}

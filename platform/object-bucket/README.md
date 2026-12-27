@@ -59,13 +59,16 @@ bucket. The keys never become a Secret object; the platform's own administrator 
 - **Regions.** A bucket lives in the SeaweedFS of the region its Job ran in; the contract does not
   replicate a bucket to another region.
 - **Uninstall.** Uninstalling the release removes no key and no binding; remove the entries first.
-- **A failed Job.** A Job's name is a digest of its Context, the settings and the script, so a
-  reconcile with the same values does not run a Job again after it used up its 3 retries (OpenBao
-  sealed, for example). Its last log line `OBJECT-BUCKET fail <context> <what>` names the cause.
-  After the cause is fixed, delete the Job (`kubectl -n seaweedfs delete job <name>`) and run the
-  upgrade once more (`flux reconcile helmrelease <release> -n <its namespace> --force`): Helm
-  creates the missing Job again under the same name, and the script keeps the bucket, the rule and
-  a key whose binding exists.
+- **A Job that does not succeed.** It never gives up: the kubelet runs the script again after 10
+  seconds, then later and later, 5 minutes at most, and each run may follow any other. So when the
+  cause goes away (OpenBao was sealed, the filer restarted), the Job heals by itself. Its Pod's
+  status and log hold the last line `OBJECT-BUCKET fail <context> <what>`, which names the cause. A
+  changed Context, setting or script has a new Job name: Flux's upgrade makes the new Job and
+  deletes the old one. The Job that removes an entry is a Helm hook and has 4 tries; when they
+  fail, slot 63 tries the whole upgrade again after a minute, without an end.
+- **Moving a consumer to another bucket.** The removal deletes the old key before the new binding is
+  written. For the recordings bucket, end the open access sessions first: a session with stored
+  chunks cannot be sealed in another bucket and closes with its recording `failed`.
 - **Not yet enforced.** Until NET-163 enforces the SeaweedFS NetworkPolicy, any pod can reach the
   filer; when it does, its rules must keep this release's egress to OpenBao.
 - Tests: `chart/tests/render.sh` (the render, and the script against stubs of `weed` and `curl`).

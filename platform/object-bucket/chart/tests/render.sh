@@ -46,6 +46,7 @@ expected_bucket() {  # the chart's rule: <name cut to 54>-<first 8 hex of sha256
 }
 
 echo "R  render"
+SLOT=$(cd "$CHART/../../.." && pwd)/clusters/_template/bootstrap-kit/63-bp-object-bucket.yaml
 B1=$(expected_bucket acme probe objects)
 BL=$(expected_bucket acme probe objects /locked)
 render "$TMP/one.yaml" "[$(ctx acme probe objects)]"
@@ -59,6 +60,13 @@ check "R1 it runs as service account object-bucket, the identity producer bindin
   test "$(q 'select(.kind == "Job") | .spec.template.spec.serviceAccountName + " " + (.spec.template.spec.volumes[] | select(.name == "openbao-token") | .projected.sources[0].serviceAccountToken.audience)' "$TMP/one.yaml")" = "object-bucket openbao"
 check "R1 the list of Contexts names that bucket and path" \
   test "$(q "select(.kind == \"ConfigMap\" and .metadata.name == \"ob-contexts\") | .data[\"$B1\"]" "$TMP/one.yaml" | jq -r '.bucket + " " + .path + " " + .key')" = "$B1 mounted/data/acme/shared/binding-objects/e1 acme/probe/objects"
+
+check "R1 its Job never gives up: the kubelet restarts the script, with no last try and no deadline" \
+  test "$(yq ea -o=json -I=0 '[select(.kind == "Job")] | .[0].spec | [.template.spec.restartPolicy, .backoffLimit, .activeDeadlineSeconds, .template.spec.containers[0].terminationMessagePolicy]' "$TMP/one.yaml")" = '["OnFailure",2147483647,null,"FallbackToLogsOnError"]'
+check "R1 its name is not the one of the chart that gave up after 4 tries, so an upgrade replaces such a Failed Job" \
+  grep -q -F '|until-done" (toJson $ctx) $settings $script)' "$CHART/templates/jobs.yaml"
+check "R1 slot 63 tries a failed upgrade (its removal Job) again without an end and without a rollback" \
+  test "$(yq ea -o=json -I=0 '[select(.kind == "HelmRelease")] | .[0].spec.upgrade | [.strategy, .remediation]' "$SLOT")" = '[{"name":"RetryOnFailure","retryInterval":"1m"},null]'
 
 render "$TMP/two.yaml" "[$(ctx acme probe objects),$(ctx beta probe objects)]"
 B2=$(expected_bucket beta probe objects)
@@ -105,7 +113,6 @@ check "R6 refuses a release with Contexts outside the SeaweedFS namespace" \
   _ "$CHART" "$(ctx acme probe objects)" "$TMP/err"
 
 echo "R8 the Organizations' sections (organizationContexts) beside slot 63's inline buckets"
-SLOT=$(cd "$CHART/../../.." && pwd)/clusters/_template/bootstrap-kit/63-bp-object-bucket.yaml
 yq '.spec.values' "$SLOT" | sed 's|\${OPENBAO_LISTENER_STAGE:=both-clients-plain}||g' >"$TMP/slot-values.yaml"
 printf '{"organizationContexts":{"acme":{"acme-prod":[%s]}}}' "$(ctx acme-prod probe objects)" >"$TMP/section.json"
 # Flux applies valuesFrom (the ConfigMap's values.yaml) first and the slot's values over it.
@@ -429,12 +436,17 @@ reset_state
 check "S6 a refused login: the run fails" fails runs "$TMP/one.yaml" "$TMP/s6.out" WANT_ROLE=someone-else
 check "S6 it names the login and its HTTP code, and calls no weed command" \
   test "$(tail -n 1 "$TMP/s6.out")" = "OBJECT-BUCKET fail acme/probe/objects OpenBao login as producer-binding at https://openbao.openbao.svc.cluster.local:8202: HTTP 403 " -a ! -s "$STATE/weed.log"
+check "S6 the cause is gone: the next run of the same container exits 0 and the binding is there" \
+  test "$(runs "$TMP/one.yaml" "$TMP/s6b.out"; echo $?),$(test -e "$KV" && echo binding)" = 0,binding
 
 reset_state
 touch "$STATE/fail-s3.bucket.create"
 check "S7 a weed command that prints an error: the run fails" fails runs "$TMP/one.yaml" "$TMP/s7.out"
 check "S7 it names the command, and writes no binding" \
   test "$(tail -n 1 "$TMP/s7.out")" = "OBJECT-BUCKET fail acme/probe/objects create bucket $B1: error: stub refuses s3.bucket.create " -a ! -e "$KV"
+rm "$STATE/fail-s3.bucket.create"
+check "S7 the cause is gone: the next run of the same container exits 0 and the binding is there" \
+  test "$(runs "$TMP/one.yaml" "$TMP/s7b.out"; echo $?),$(test -e "$KV" && echo binding)" = 0,binding
 
 reset_state
 runs "$TMP/one.yaml" "$TMP/s8a.out" || true

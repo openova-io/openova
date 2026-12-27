@@ -67,8 +67,11 @@ spec:
   upgrade:
     timeout: 10m
     disableWait: true
-    remediation:
-      retries: 3
+    # The removal of a Context runs before an upgrade. When it fails the upgrade
+    # is tried again until it succeeds: the new Contexts' Jobs come after it.
+    strategy:
+      name: RetryOnFailure
+      retryInterval: 1m
   # The Organizations' Contexts on this shared instance: the catalogue route writes each
   # Organization's section of this ConfigMap in every region's platform folder (module
   # object-bucket) and the chart concatenates key organizationContexts after buckets. Flux merges
