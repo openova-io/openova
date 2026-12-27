@@ -4,7 +4,6 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
-	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -12,9 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
-	"net"
 	"net/http"
-	"net/smtp"
 	"net/url"
 	"strings"
 	"time"
@@ -25,7 +22,6 @@ import (
 
 	"github.com/openova-io/openova/core/services/auth/internal/codecarrier"
 	"github.com/openova-io/openova/core/services/auth/store"
-	"github.com/openova-io/openova/core/services/shared/mailsettings"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
@@ -39,15 +35,7 @@ type Handler struct {
 	GoogleClientID     string
 	GoogleClientSecret string
 	BaseURL            string
-	SMTPHost           string
-	SMTPPort           string
-	FromEmail          string
-	SMTPUser           string
-	SMTPPass           string
-	// SMTPSettingsDir is the mounted mail login of the installation; it wins over the SMTP fields above.
-	SMTPSettingsDir string
-	// CodeCarrier takes the sign-in code where a notification service carries
-	// it; nil means the mail server above.
+	// CodeCarrier takes the sign-in codes: this service sends no mail itself.
 	CodeCarrier *codecarrier.Carrier
 }
 
@@ -208,8 +196,8 @@ func (h *Handler) SendMagicLink(w http.ResponseWriter, r *http.Request) {
 	// Clear any prior attempts — the old code is gone.
 	h.Valkey.Do(ctx, h.Valkey.B().Del().Key(attemptsKey).Build())
 
-	// Send email with the code.
-	if err := h.sendCode(ctx, req.Email, code); err != nil {
+	// catalyst-api sends the mail; a code it did not send is an error here.
+	if err := h.CodeCarrier.Carry(ctx, req.Email, code); err != nil {
 		slog.Error("failed to send the sign-in code", "error", err)
 		if errors.Is(err, codecarrier.ErrAddress) {
 			respond.Error(w, http.StatusUnprocessableEntity, "we cannot send mail to this address, please check it")
@@ -226,17 +214,6 @@ func (h *Handler) SendMagicLink(w http.ResponseWriter, r *http.Request) {
 		"message":        "check your email",
 		"expires_in_sec": magicCodeExpiresInSec(),
 	})
-}
-
-// sendCode offers the code to the notification service that carries the codes
-// of the console. The own mail server sends it only where none carries it: a
-// code that service refused is an error, never a mail over SMTP (ADR-0045).
-func (h *Handler) sendCode(ctx context.Context, to, code string) error {
-	carried, err := h.CodeCarrier.Carry(ctx, to, code)
-	if err != nil || carried {
-		return err
-	}
-	return h.sendCodeEmail(to, code)
 }
 
 // VerifyMagicLink validates the code and issues tokens.
@@ -677,99 +654,6 @@ func generateCode() (string, error) {
 		return "", err
 	}
 	return fmt.Sprintf("%06d", n.Int64()), nil
-}
-
-// mailLogin returns the mail login for one send and the TLS settings that
-// belong to it.
-//
-// With SMTPSettingsDir (every Sovereign) the login is the one the
-// installation's own mail server wrote, read now. Its host is the server's
-// public mail name, so the certificate is verified against it, as the console
-// API does for its sign-in mail. Without the directory (the parent, or an
-// installation that sends through an outside relay) the SMTP_* variables apply.
-// A relay's certificate is verified too; only the parent's cluster-internal
-// Service name, which no public certificate carries, is not.
-func (h *Handler) mailLogin() (mailsettings.Settings, *tls.Config, error) {
-	if h.SMTPSettingsDir != "" {
-		login, err := mailsettings.Load(h.SMTPSettingsDir)
-		if err != nil {
-			return mailsettings.Settings{}, nil, err
-		}
-		return login, &tls.Config{ServerName: login.Host, MinVersion: tls.VersionTLS12}, nil
-	}
-	inCluster := strings.HasSuffix(h.SMTPHost, ".svc.cluster.local")
-	return mailsettings.Settings{
-		Host: h.SMTPHost, Port: h.SMTPPort, From: h.FromEmail, User: h.SMTPUser, Password: h.SMTPPass,
-	}, &tls.Config{ServerName: h.SMTPHost, MinVersion: tls.VersionTLS12, InsecureSkipVerify: inCluster}, nil //nolint:gosec // G402: the parent alone, unchanged: a cluster-internal name no public certificate carries
-}
-
-// codeMessage composes the sign-in mail. The mail server relays it as
-// composed, so every header a receiving server judges is written here: the
-// sender's own domain in the Message-ID, the date, the MIME type, and the mark
-// of a mail no person wrote (RFC 3834).
-func codeMessage(from, to, code string) string {
-	return strings.Join([]string{
-		"Date: " + time.Now().Format(time.RFC1123Z),
-		"From: " + from,
-		"To: " + to,
-		"Subject: Your login code",
-		"Message-ID: " + mailsettings.NewMessageID(from),
-		"Auto-Submitted: auto-generated",
-		"MIME-Version: 1.0",
-		"Content-Type: text/plain; charset=UTF-8",
-		"",
-		"Your login code: " + code,
-		"",
-	}, "\r\n")
-}
-
-// sendCodeEmail delivers the magic link code via SMTP.
-// Uses a custom SMTP client to set a proper EHLO hostname (scratch containers lack /etc/hostname)
-// and authenticates with PLAIN when SMTP_USER/SMTP_PASS are configured.
-func (h *Handler) sendCodeEmail(to, code string) error {
-	login, tlsConfig, err := h.mailLogin()
-	if err != nil {
-		return err
-	}
-	addr := net.JoinHostPort(login.Host, login.Port)
-	msg := codeMessage(login.From, to, code)
-
-	conn, err := smtp.Dial(addr)
-	if err != nil {
-		return fmt.Errorf("smtp dial: %w", err)
-	}
-	defer conn.Close()
-
-	if err := conn.Hello(mailsettings.SenderDomain(login.From)); err != nil {
-		return fmt.Errorf("smtp ehlo: %w", err)
-	}
-	if login.User != "" && login.Password != "" {
-		// Upgrade to TLS before sending credentials (STARTTLS on port 587).
-		if err := conn.StartTLS(tlsConfig); err != nil {
-			return fmt.Errorf("smtp starttls: %w", err)
-		}
-		auth := smtp.PlainAuth("", login.User, login.Password, login.Host)
-		if err := conn.Auth(auth); err != nil {
-			return fmt.Errorf("smtp auth: %w", err)
-		}
-	}
-	if err := conn.Mail(login.From); err != nil {
-		return fmt.Errorf("smtp mail: %w", err)
-	}
-	if err := conn.Rcpt(to); err != nil {
-		return fmt.Errorf("smtp rcpt: %w", err)
-	}
-	w, err := conn.Data()
-	if err != nil {
-		return fmt.Errorf("smtp data: %w", err)
-	}
-	if _, err := w.Write([]byte(msg)); err != nil {
-		return fmt.Errorf("smtp write: %w", err)
-	}
-	if err := w.Close(); err != nil {
-		return fmt.Errorf("smtp close data: %w", err)
-	}
-	return conn.Quit()
 }
 
 // exchangeGoogleCode exchanges an authorization code for Google tokens.

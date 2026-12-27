@@ -3,21 +3,22 @@
 #
 # WHY THIS GATE EXISTS (#4919, live hw233 walk, funnel row 84 — Pillar-1):
 #
-# The anonymous signup PIN (POST /api/auth/magic-link → org-services/gateway →
-# org-services/auth `sendCodeEmail`) never sent on hw233. Root cause: the auth +
-# notification Pods read SMTP_HOST/PORT/FROM/USER/PASS from org-services-secrets
-# via secretKeyRef, which the kubelet resolves ONCE at Pod start. The
+# The notices of the storefront never sent on a fresh installation. Root cause:
+# the notification Pod reads SMTP_HOST/PORT/FROM/USER/PASS from
+# org-services-secrets via secretKeyRef, which the kubelet resolves ONCE at Pod
+# start. (The sign-in service, which had the same fault, sends no mail any more
+# and holds no mail login: tests/auth-sign-in-code.sh, ADR-0049.) The
 # sovereign-smtp-credentials seed (sovereign_smtp_seed.go → mail.openova.io:587)
 # lands ASYNC from the mothership, so on a fresh prov these Pods can start before
 # it. org-services-secrets.yaml's #934 source-wins lookup then bakes the correct
 # bytes on the next reconcile, but the running Pod keeps its stale-EMPTY SMTP env
 # until an unrelated reconcile happens to roll it — a non-deterministic window in
-# which the funnel PIN silently no-sends.
+# which the mails silently do not go out.
 #
 # Fix: the catalyst.orgSmtpChecksum helper (_smtp-helpers.tpl) hashes the seed and
-# is stamped as a `checksum/smtp-config` pod annotation on auth + notification, so
-# Flux DETERMINISTICALLY rolls them onto the populated env the moment the seed
-# appears. Case 3 keeps the dead in-cluster Stalwart host out of every chart
+# is stamped as a `checksum/smtp-config` pod annotation on notification, so Flux
+# DETERMINISTICALLY rolls it onto the populated env the moment the seed
+# appears. Case 2 keeps the dead in-cluster Stalwart host out of every chart
 # value.
 #
 # This gate asserts both so a future revert (annotation dropped, or the stalwart
@@ -51,25 +52,16 @@ render() { # $1=template  -> $TMP/out.yaml
     --show-only "$1"
 }
 
-echo "[smtp-autoroll] Case 1: org-services/auth pod template carries a non-empty checksum/smtp-config annotation (#4919)"
-render "templates/org-services/auth.yaml" > "$TMP/auth.yaml"
-if ! grep -qE '^[[:space:]]*checksum/smtp-config:[[:space:]]*"[0-9a-f]{64}"' "$TMP/auth.yaml"; then
-  echo "FAIL: auth Deployment is missing the checksum/smtp-config auto-roll annotation — a Pod that starts before the SMTP seed lands keeps stale-empty env and the signup PIN silently no-sends (#4919)" >&2
-  grep -nE 'checksum/smtp-config|annotations:' "$TMP/auth.yaml" >&2 || true
-  exit 1
-fi
-echo "  PASS (auth carries checksum/smtp-config)"
-
-echo "[smtp-autoroll] Case 2: org-services/notification pod template carries the same auto-roll annotation (#4919)"
+echo "[smtp-autoroll] Case 1: org-services/notification pod template carries a non-empty checksum/smtp-config annotation (#4919)"
 render "templates/org-services/notification.yaml" > "$TMP/notification.yaml"
 if ! grep -qE '^[[:space:]]*checksum/smtp-config:[[:space:]]*"[0-9a-f]{64}"' "$TMP/notification.yaml"; then
-  echo "FAIL: notification Deployment is missing the checksum/smtp-config auto-roll annotation — its SMTP env can freeze stale-empty exactly like auth (#4919)" >&2
+  echo "FAIL: notification Deployment is missing the checksum/smtp-config auto-roll annotation — a Pod that starts before the SMTP seed lands keeps stale-empty env (#4919)" >&2
   grep -nE 'checksum/smtp-config|annotations:' "$TMP/notification.yaml" >&2 || true
   exit 1
 fi
 echo "  PASS (notification carries checksum/smtp-config)"
 
-echo "[smtp-autoroll] Case 3: no live chart template hardcodes the dead Stalwart SMTP host as a value (belt-and-braces)"
+echo "[smtp-autoroll] Case 2: no live chart template hardcodes the dead Stalwart SMTP host as a value (belt-and-braces)"
 # Comments documenting the history of the dead host are allowed (they explain why
 # this gate exists), so scope the scan to value lines (value:/host:/SMTP_HOST:).
 if grep -rnE '(value|host|SMTP_HOST):.*'"${DEAD_SMTP}" templates/ values.yaml >/dev/null 2>&1; then

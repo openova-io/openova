@@ -1,7 +1,6 @@
 package signinmail
 
 import (
-	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -149,41 +148,26 @@ func TestSend_WayOfTheCode(t *testing.T) {
 			}
 			withClient(t, fake.NewSimpleClientset(objects...), nil)
 
-			err := Send(c.to, pin)
-			switch {
-			case c.err == "" && err != nil:
-				t.Errorf("Send = %v, want no error", err)
-			case c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)):
-				t.Errorf("Send = %v, want an error with %q", err, c.err)
-			}
-			if err != nil && (strings.Contains(err.Error(), pin) || strings.Contains(err.Error(), c.to)) {
-				t.Errorf("the error names the code or the address: %v", err)
-			}
-			notice := func() { // SendNotice takes the same way and never the mail server
-				err := SendNotice(c.to, pin)
+			var rounds int32
+			// The code of the storefront takes the way of the console's.
+			for i, send := range []func(to, pin string) error{Send, SendStorefront} {
+				err := send(c.to, pin)
 				switch {
-				case c.dials > 0:
-					if !errors.Is(err, ErrNotCarried) {
-						t.Errorf("SendNotice = %v, want ErrNotCarried", err)
-					}
 				case c.err == "" && err != nil:
-					t.Errorf("SendNotice = %v, want no error", err)
+					t.Errorf("send %d = %v, want no error", i, err)
 				case c.err != "" && (err == nil || !strings.Contains(err.Error(), c.err)):
-					t.Errorf("SendNotice = %v, want an error with %q", err, c.err)
+					t.Errorf("send %d = %v, want an error with %q", i, err, c.err)
 				}
-				if got := posts.Load(); got != 2*c.posts {
-					t.Errorf("%d requests at the service after SendNotice, want %d", got, 2*c.posts)
+				if err != nil && (strings.Contains(err.Error(), pin) || strings.Contains(err.Error(), c.to)) {
+					t.Errorf("the error names the code or the address: %v", err)
 				}
-				if got := dials.Load(); got != c.dials {
-					t.Errorf("SendNotice connected to the mail server")
+				rounds++
+				if got := posts.Load(); got != rounds*c.posts {
+					t.Errorf("%d requests at the service after send %d, want %d", got, i, rounds*c.posts)
 				}
-			}
-			defer notice()
-			if got := posts.Load(); got != c.posts {
-				t.Errorf("%d requests at the service, want %d", got, c.posts)
-			}
-			if got := dials.Load(); got != c.dials {
-				t.Errorf("%d connections at the mail server, want %d", got, c.dials)
+				if got := dials.Load(); got != rounds*c.dials {
+					t.Errorf("%d connections at the mail server after send %d, want %d", got, i, rounds*c.dials)
+				}
 			}
 		})
 	}

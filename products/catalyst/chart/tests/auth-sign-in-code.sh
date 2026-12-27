@@ -1,11 +1,9 @@
 #!/usr/bin/env bash
-# bp-catalyst-platform: the storefront's sign-in code leaves through the parent
-# where the parent carries the console's codes (SVC-621, ADR-0049).
-#   1. with a parent's address, or in the mail mode parent: auth has the address
-#      of catalyst-api, a token file and a token where it reads it, and the
-#      network policy admits the pods of auth, on TCP 8080 only;
-#   2. else (no offer, mode relay, an own offer): auth has none of it and the
-#      policy admits the Organization gateway alone.
+# bp-catalyst-platform: the storefront's sign-in code leaves through this
+# Sovereign's catalyst-api, on every installation (ADR-0049). Whatever the mail
+# mode is, auth has the address of catalyst-api, a token file and a token where
+# it reads it, the network policy admits its pods, on TCP 8080 only, and auth
+# holds no login of a mail account.
 # Usage: bash tests/auth-sign-in-code.sh [CHART_DIR]
 set -euo pipefail
 
@@ -39,26 +37,20 @@ wired() {
   is "address and token file" auth.yaml "$env" "CATALYST_API_URL=http://catalyst-api.catalyst-system.svc.cluster.local:8080 CATALYST_API_TOKEN_FILE=/var/run/secrets/catalyst-api/token"
   is "mount" auth.yaml "$mount" '[{"name":"catalyst-api-token","mountPath":"/var/run/secrets/catalyst-api","readOnly":true}]'
   is "token" auth.yaml "$volume" '[{"name":"catalyst-api-token","projected":{"sources":[{"serviceAccountToken":{"path":"token","audience":"sign-in-codes","expirationSeconds":3600}}]}}]'
+  is "no mail account in the environment" auth.yaml "[$ctr.env[] | select(.name == \"SMTP_*\") | .name] | join(\" \")" ""
+  is "no other volume" auth.yaml "[$pod.volumes[].name] | join(\" \")" "openova-secrets catalyst-api-token"
   is "account" auth.yaml "$pod.serviceAccountName" auth
   is "pod label" auth.yaml '.spec.template.metadata.labels.app' org-auth
   is "policy rules" cnp.yaml '.spec.ingress | length' 2
   is "policy peer" cnp.yaml '.spec.ingress[1].fromEndpoints | to_json(0)' '[{"matchLabels":{"k8s:io.kubernetes.pod.namespace":"org-services","k8s:app":"org-auth"},"matchExpressions":[{"key":"io.cilium.k8s.policy.cluster","operator":"Exists"}]}]'
   is "policy port" cnp.yaml '.spec.ingress[1].toPorts | to_json(0)' '[{"ports":[{"port":"8080","protocol":"TCP"}]}]'
 }
-bare() {
-  echo "[auth-sign-in-code] $1"
-  render "${@:2}"
-  is "no address" auth.yaml "$env" ""
-  is "no mount" auth.yaml "$mount" "[]"
-  is "no token" auth.yaml "$volume" "[]"
-  is "policy rules" cnp.yaml '.spec.ingress | length' 1
-}
 
 parent=(--set catalystApi.notification.parentURL=https://notification.parent.example.org)
 wired "a parent's address" "${parent[@]}"
 wired "mail mode parent" --set catalystApi.notification.mailMode=parent
-bare "no parent"
-bare "mail mode relay" "${parent[@]}" --set catalystApi.notification.mailMode=relay
-bare "an own offer" "${parent[@]}" --set catalystApi.notification.offerDomain=notify.example.org
+wired "no parent"
+wired "mail mode relay" "${parent[@]}" --set catalystApi.notification.mailMode=relay
+wired "an own offer" "${parent[@]}" --set catalystApi.notification.offerDomain=notify.example.org
 
 exit "$fail"

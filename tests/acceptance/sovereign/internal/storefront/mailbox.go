@@ -36,14 +36,15 @@ type Mailbox struct {
 // ErrNoMail means the mailbox holds no sign-in mail for the address yet.
 var ErrNoMail = errors.New("no sign-in mail for the address yet")
 
-// codeSubject is the subject of the mail of the sign-in service
-// (core/services/auth/handlers/handlers.go, sendCodeEmail).
-const codeSubject = "Your login code"
+// codeSubject is what the subjects of both sign-in mails hold: catalyst-api's
+// own (products/catalyst/bootstrap/api/internal/signinmail) and the
+// notification service's (its notice sign-in-code).
+const codeSubject = "sign-in code"
 
-// The code in the text mail ("Your login code: 123456") or, in the mail of
-// the notification service, alone in an element.
+// The code in the text of either mail ("Your sign-in code: 123456", "Your
+// OpenOva sign-in code is: 123456") or alone in an element.
 var (
-	codeInText = regexp.MustCompile(`(?i)login code:\s*(\d{6})\b`)
+	codeInText = regexp.MustCompile(`(?i)sign-in code(?: is)?:\s*(\d{6})\b`)
 	codeInHTML = regexp.MustCompile(`>\s*(\d{6})\s*<`)
 )
 
