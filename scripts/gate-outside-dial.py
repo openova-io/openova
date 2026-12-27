@@ -1,16 +1,23 @@
 #!/usr/bin/env python3
 """gate-outside-dial.py - what the API port of a Sovereign answers from outside.
 
-  python3 scripts/gate-outside-dial.py addresses <nodes.json> [<nodes.json> ...]
+  python3 scripts/gate-outside-dial.py addresses <region>.json [<region>.json ...]
   python3 scripts/gate-outside-dial.py dial <address>,<address>,...
   python3 scripts/gate-outside-dial.py dial-peer <address>,<address>,...
   python3 scripts/gate-outside-dial.py --self-test
 The workflow .github/workflows/foundation-gate.yaml runs it for gate checks NET-G02 and NET-G01.
 
-addresses  runs on the gate runner. Each file is the output of `kubectl get nodes -o json` of one
-           region. It prints, on one line and joined by commas, the ExternalIP addresses of the
-           nodes with the label catalyst.openova.io/role=control-plane, sorted, each once. A
-           file without such an address, and an address that is not an IP address, is an error.
+addresses  runs on the gate runner. Each file is one region and holds the outputs of kubectl, one
+           after another: `get nodes -o json`, and the ConfigMaps kube-system/cilium-config and
+           flux-system/sovereign-network-registry (`-o json`; either may be absent). It prints,
+           on one line and joined by commas, the outside addresses of the control planes, sorted,
+           each once: the ExternalIP addresses of the region's nodes with the label
+           catalyst.openova.io/role=control-plane; when no such node states one, the
+           installation's own record: siteTunnel.endpoint of the region's entry in the registry,
+           which is the outside address of the control-plane node of a region that has a peer on
+           another cloud. The entry is the one whose clusterName and clusterID are the
+           cluster-name and cluster-id of the region's cilium-config. A region with neither is an
+           error that names it, and so is an address that is not an IP address.
 dial       runs on a runner hosted by GitHub, whose address is in no list of the firewall. It
            opens a TCP connection to port 6443 of each address and prints
            <address>=<outcome>,<address>=<outcome> on one line: the value of the suite's flag
@@ -24,11 +31,12 @@ dial-peer  the same, on the same runner, for ports 2379 (the embedded etcd) and 
            the firewall lists that machine (gate run 44455908137 saw refused from the parent).
 Exit 0: the line was printed. 2: an input cannot be read or the usage is wrong.
 """
-import ipaddress, json, socket, sys
+import ipaddress, json, os, socket, sys
 
 PORT, TIMEOUT, ATTEMPTS = 6443, 5.0, 3
 PEER_PORTS = (2379, 12379)
 ROLE_LABEL = "catalyst.openova.io/role"
+REGISTRY, REGISTRY_KEY = "sovereign-network-registry", "NETWORK_REGISTRY_JSON"
 
 
 class Bad(Exception):
@@ -42,19 +50,52 @@ def ip(text):
         raise Bad("%r is not an IP address" % text)
 
 
-def addresses(lists):
-    """lists: pairs of a name and the parsed output of `kubectl get nodes -o json`."""
+def documents(text):
+    """The JSON documents of text, which follow one another."""
+    out, decoder, text = [], json.JSONDecoder(), text.strip()
+    while text:
+        doc, end = decoder.raw_decode(text)
+        out.append(doc)
+        text = text[end:].lstrip()
+    return out
+
+
+def recorded(docs):
+    """The outside address the network registry records for the region of docs, or None."""
+    data = {(d.get("metadata") or {}).get("name"): d.get("data") or {} for d in docs if d.get("kind") == "ConfigMap"}
+    if REGISTRY not in data or "cilium-config" not in data:
+        return None
+    try:
+        regions = json.loads(data[REGISTRY].get(REGISTRY_KEY) or "").get("regions") or []
+    except (ValueError, AttributeError):
+        raise Bad("%s of the ConfigMap %s is not a JSON object" % (REGISTRY_KEY, REGISTRY))
+    own = data["cilium-config"]
+    for r in regions:
+        if (r.get("clusterName"), str(r.get("clusterID"))) == (own.get("cluster-name"), own.get("cluster-id")):
+            return (r.get("siteTunnel") or {}).get("endpoint")
+    return None
+
+
+def addresses(regions):
+    """regions: pairs of a region's name and its documents, see the text above."""
     out = set()
-    for name, nodes in lists:
+    for name, docs in regions:
         found = set()
-        for node in nodes.get("items") or []:
+        for node in [n for d in docs if d.get("kind") != "ConfigMap" for n in d.get("items") or []]:
             if ((node.get("metadata") or {}).get("labels") or {}).get(ROLE_LABEL) != "control-plane":
                 continue
             for a in (node.get("status") or {}).get("addresses") or []:
                 if a.get("type") == "ExternalIP" and a.get("address"):
                     found.add(ip(a["address"]))
+        try:
+            endpoint = None if found else recorded(docs)
+            if endpoint:
+                found.add(ip(endpoint))
+        except Bad as e:
+            raise Bad("region %s: %s" % (name, e))
         if not found:
-            raise Bad("%s: no control-plane node has an ExternalIP address" % name)
+            raise Bad("region %s: no control-plane node has an ExternalIP address, and the ConfigMap flux-system/%s "
+                      "names no siteTunnel.endpoint for the region" % (name, REGISTRY))
         out |= found
     return sorted(out)
 
@@ -119,11 +160,37 @@ def self_test():
                    node("", ("ExternalIP", "198.51.100.9"))]}
     b = {"items": [node("control-plane", ("ExternalIP", "203.0.113.2")), node("control-plane", ("ExternalIP", "203.0.113.2")),
                    node("control-plane", ("ExternalIP", "203.0.113.10"))]}
+    a, b = [a], [b]
     got = bad(addresses, [("a", a), ("b", b)])
     check("addresses: control-plane ExternalIP only, each once, sorted", got == ["203.0.113.10", "203.0.113.2", "203.0.113.9"], got)
-    got = bad(addresses, [("a", a), ("b", {"items": [node("control-plane", ("InternalIP", "10.30.0.5")), node("", ("ExternalIP", "198.51.100.8"))]})])
-    check("addresses: a region without an address is refused", got == "Bad: b: no control-plane node has an ExternalIP address", got)
-    got = bad(addresses, [("a", {"items": [node("control-plane", ("ExternalIP", "cp.example.org"))]})])
+    # Two regions on two providers: the node of a states its outside address, the node of b does not.
+    inside = {"kind": "List", "items": [node("control-plane", ("InternalIP", "10.30.0.5")), node("", ("ExternalIP", "198.51.100.8"))]}
+    record = [{"clusterName": "mesh-a", "clusterID": 1, "siteTunnel": {"endpoint": "203.0.113.9"}, "egressAddresses": ["198.51.100.1", "203.0.113.9"]},
+              {"clusterName": "mesh-b", "clusterID": 2, "siteTunnel": {"endpoint": "192.0.2.44"}, "egressAddresses": ["198.51.100.2", "192.0.2.44"]}]
+
+    def cm(name, data):
+        return {"kind": "ConfigMap", "metadata": {"name": name}, "data": data}
+
+    def region_b(name="mesh-b", number="2", regions=record):
+        return [inside, cm("cilium-config", {"cluster-name": name, "cluster-id": number}), cm(REGISTRY, {REGISTRY_KEY: json.dumps({"regions": regions})})]
+    got = bad(addresses, [("a", a), ("b", region_b())])
+    check("addresses: both regions of two providers, b from the registry's own entry", got == ["192.0.2.44", "203.0.113.9"], got)
+    got = bad(addresses, [("b", [b[0]] + region_b()[1:])])
+    check("addresses: the registry is not asked where a node states its address", got == ["203.0.113.10", "203.0.113.2"], got)
+    none = ("Bad: region b: no control-plane node has an ExternalIP address, and the ConfigMap flux-system/sovereign-network-registry "
+            "names no siteTunnel.endpoint for the region")
+    for what, docs in (("no registry", [inside]), ("no cilium-config", [inside, region_b()[2]]),
+                       ("a registry without its name", region_b(name="mesh-c")), ("a registry without its number", region_b(number="3")),
+                       ("a registry entry without a site tunnel", region_b(regions=[record[0], {"clusterName": "mesh-b", "clusterID": 2, "egressAddresses": ["192.0.2.44"]}]))):
+        got = bad(addresses, [("a", a), ("b", docs)])
+        check("addresses: a region without an address and with %s is refused by name" % what, got == none, got)
+    got = bad(addresses, [("b", region_b()[:2] + [cm(REGISTRY, {REGISTRY_KEY: "{"})])])
+    check("addresses: a registry that is not JSON is refused by name", got == "Bad: region b: NETWORK_REGISTRY_JSON of the ConfigMap sovereign-network-registry is not a JSON object", got)
+    got = bad(addresses, [("b", region_b(regions=[{"clusterName": "mesh-b", "clusterID": 2, "siteTunnel": {"endpoint": "cp.example.org"}}]))])
+    check("addresses: a recorded name is refused", got == "Bad: region b: 'cp.example.org' is not an IP address", got)
+    text = "\n".join(json.dumps(d, indent=1) for d in region_b()) + "\n"
+    check("addresses: a file holds the documents one after another", documents(text) == region_b() and documents(" \n") == [], documents(text))
+    got = bad(addresses, [("a", [{"items": [node("control-plane", ("ExternalIP", "cp.example.org"))]}])])
     check("addresses: a name is refused", str(got).startswith("Bad: 'cp.example.org' is not an IP address"), got)
     for error, want in ((None, "open"), (socket.timeout("timed out"), "timeout"), (TimeoutError(110, "Connection timed out"), "timeout"),
                         (ConnectionRefusedError(111, "Connection refused"), "refused"), (OSError(101, "Network is unreachable"), "error"),
@@ -194,7 +261,7 @@ def main(argv):
             for path in argv[1:]:
                 try:
                     with open(path) as f:
-                        lists.append((path, json.load(f)))
+                        lists.append((os.path.splitext(os.path.basename(path))[0], documents(f.read())))
                 except (OSError, ValueError) as e:
                     raise Bad("%s cannot be read: %s" % (path, e))
             print(",".join(addresses(lists)))
@@ -208,7 +275,7 @@ def main(argv):
     except Bad as e:
         print("gate-outside-dial: %s" % e, file=sys.stderr)
         return 2
-    print("usage: python3 scripts/gate-outside-dial.py addresses <nodes.json>... | dial <address>,<address>,... | dial-peer <address>,<address>,... | --self-test", file=sys.stderr)
+    print("usage: python3 scripts/gate-outside-dial.py addresses <region>.json... | dial <address>,<address>,... | dial-peer <address>,<address>,... | --self-test", file=sys.stderr)
     return 2
 
 

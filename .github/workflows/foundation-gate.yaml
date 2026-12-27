@@ -21,7 +21,8 @@ name: foundation-gate
 #   harness    pull requests only: the row map guard (tools/guards/cmd/check-uat-row-map) and the self-test
 #              of the browser harness (products/catalyst/bootstrap/ui/e2e/gate/self-test/run.sh).
 #   candidate  with candidate_id only: scripts/release-candidate.sh verify; live needs it green.
-#   addresses  environment gate: reads the control-plane addresses of every region with kubectl
+#   addresses  environment gate: reads the control-plane addresses of every region with kubectl, from its
+#              nodes or, when they state none, from the installation's network registry
 #              (scripts/gate-outside-dial.py addresses), on its machine or in a Job on the parent;
 #              in parent execution it first builds or finds the images of the Job.
 #   outside    on a runner hosted by GitHub, whose address is in no list of the Sovereign's
@@ -514,6 +515,10 @@ jobs:
           else
             for r in a b; do
               kubectl --kubeconfig "$d/$r.yaml" get nodes -o json > "$d/$r.json"
+              for o in kube-system/cilium-config flux-system/sovereign-network-registry; do # for a region whose nodes state no outside address
+                kubectl --kubeconfig "$d/$r.yaml" -n "${o%/*}" get configmap "${o#*/}" --ignore-not-found -o json >> "$d/$r.json" \
+                  || echo "::warning::the ConfigMap $o of region $r could not be read"
+              done
             done
             list="$(python3 scripts/gate-outside-dial.py addresses "$d/a.json" "$d/b.json")"
           fi
