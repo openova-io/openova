@@ -12,12 +12,12 @@ More than one needs the store in a replicated database and a leader election:
 docs/DOD.md section 6, docs/ARCHITECTURE.md section 10.7 and the gate
 tests/api-single-writer-dr-contract.sh, changed together.
 
-So this object scales nothing. It publishes the figure "use of the processor
-against the request", which means something only while
-catalystApi.resources.requests.cpu fits the measured use (values.yaml).
+So this object could never act, and it is off by default. Switched on, it
+publishes the figure "use of the processor against the request" for whoever
+wants to read it; it scales nothing.
 
 Values:
-  catalystApi.hpa.enabled    false leaves the object out (default true)
+  catalystApi.hpa.enabled    true renders the object (default false)
   catalystApi.hpa.targetCPU  target in percent of the request (default 80)
 */ -}}
 {{- $hpa := (.Values.catalystApi | default dict).hpa | default dict -}}
@@ -26,7 +26,7 @@ Values:
 {{- fail (printf "catalystApi.hpa.%s must be 1: catalyst-api has one writer and no leader election (docs/DOD.md section 6)" $key) }}
 {{- end }}
 {{- end }}
-{{- if ne (toString $hpa.enabled) "false" }}
+{{- if eq (toString $hpa.enabled) "true" }}
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler
 metadata:

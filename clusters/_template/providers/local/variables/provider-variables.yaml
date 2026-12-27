@@ -14,6 +14,6 @@ data:
   CONSOLE_GATEWAY_HTTP_PORT: "8080"
   SOVEREIGN_GATEWAY_HTTPS_PORT: "443"
   SOVEREIGN_GATEWAY_HTTP_PORT: "80"
-  # The kit fits one machine of 4000m with 3755m requested, 100m of it the
-  # API's (infra/providers/local/kit-exclude.txt); two cores more do not fit.
+  # The kit requests 3755m of its one machine's 4000m, 100m of it the API's
+  # (infra/providers/local/kit-exclude.txt); the default would leave 95m free.
   CATALYST_API_CPU_REQUEST: "100m"
