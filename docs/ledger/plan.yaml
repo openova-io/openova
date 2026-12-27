@@ -66,7 +66,7 @@ locks:
   - products/chargeback/internal/**
   - products/chargeback/docrender/**
 bootstrap: [FND-021, FND-022]
-adr_next: 48
+adr_next: 49
 record_files:
 - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
 - scripts/secret-guard-baselines/check-no-derived-credentials.txt
@@ -59688,7 +59688,7 @@ packages:
   dropped: false
   delivers: "The hand-over delivers the parent's installation document to the new Sovereign, and kit slot 13 passes its name to the API, both together. The Sovereign then offers the machine sizes, the migration plans and the regions of its own cloud. Before, the document existed on the parent only and the API logged '[JANITOR] the orphan sweep of the operator's account gets no installation ... 0 installation documents named ... on the parent; exactly one is needed'; on a cloud whose profile alone names no regions and sizes these functions are refused. The document is checked to hold no secret before it is sent, and the message no longer speaks of the parent on a Sovereign."
 - id: INF-616
-  title: "The nightly scan of the nodes ends with a result on every node"
+  title: "The nightly scan of the nodes ends with a result on every node, and a release holds every image it needs"
   area: INF
   epic: null
   type: fix
@@ -59711,7 +59711,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "Each node of a Sovereign gets its inventory and hardening report every night. On a standing pair of regions every scan Job of one night, one for each of the twelve nodes, ended 'Failed, reason DeadlineExceeded' after its hour, and no node had a result. The image that the release did not list is not the cause here: its repair CMP-601 was in the release. The cause is not known yet: the first step reads the events of one scan Pod."
+  delivers: "Each node of a Sovereign gets its inventory and hardening report every night. On a standing pair of regions every scan Job of one night, one for each of the twelve nodes, ended 'Failed, reason DeadlineExceeded' after its hour, and no node had a result. Two causes were read: the image of the scan Jobs stands in an argument of the machine controller, and the list by which images are copied to the origin registry did not read arguments, so the nodes ended in 'Back-off pulling image' although CMP-601 had put the image into the release; and the driver part that mounts the store's login did not run on a node with a taint. The second part of the task makes the kind impossible: the release's check proves that the content of each image can be read, not only its manifest, and the list of first-party images holds every image that an installation pulls without an order, also those outside the main image path. Proof on an installation: a night's scan has a result for every node, and the release's check is red when one layer of one listed image is taken away."
 - id: SOV-617
   title: "A first-boot Job whose input comes late is run again until it has succeeded"
   area: SOV
@@ -59838,7 +59838,7 @@ packages:
   dropped: false
   delivers: "The control-plane API reads the offer from its start, so the first visitor of the storefront after a start of the API sees the prices. Before, the reader began only at the first request and answered that one with 503, and the storefront said 'Prices are unavailable'."
 - id: SVC-617
-  title: "An installation signs the mail of its own domain"
+  title: "An installation signs the mail of its own domain and publishes its mail records"
   area: SVC
   epic: null
   type: fix
@@ -59861,7 +59861,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "The setup of a Sovereign's own mail server makes the DKIM signing key of the installation's own mail domain, once, and the installation's own name server publishes its public record, so a receiver can check the signature of a mail that server sends. Before, the setup Job only looked for such a key and went on without one, only the notice domain got keys, and the sign-in codes sent by the installation's own server carried no signature (0 signature headers measured)."
+  delivers: "The setup of a Sovereign's own mail server makes the DKIM signing key of the installation's own mail domain, once, and the installation's own name server publishes its public record, so a receiver can check the signature of a mail that server sends. The same setup publishes the domain's other public mail records, MX, SPF and DMARC, and ends green only when a public name server answers all four. Before, the setup Job only looked for such a key and went on without one, only the notice domain got keys, and the sign-in codes sent by the installation's own server carried no signature (0 signature headers measured). After a green setup Job the installation's own mail domain had none of the four public records."
 - id: CTL-613
   title: "A signed-in viewer reads the installation, or is told what the role may not see"
   area: CTL
@@ -59961,7 +59961,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "After a sign-out the control-plane API refuses the session that was ended, on every replica and in every region that accepts it, until the session would have run out by itself. Before, the sign-out only cleared the browser's cookies. A test signs out and then calls the API with the old session, which is refused."
+  delivers: "After a sign-out the control-plane API refuses the session that was ended, on every replica and in every region that accepts it, until the session would have run out by itself. Before, the sign-out only cleared the browser's cookies. A test signs out and then calls the API with the old session, which is refused. The administrator's sign-out also ends in the console's own signed-out page: before, it ended on the sign-in server's bare page 'Do you want to log out?', and the browser's back button then showed the full dashboard with its menu and figures, although its calls were answered 401. After a sign-out the back button shows the sign-in."
 - id: CTL-616
   title: "The Resources page shows the cluster's real version and all its workers"
   area: CTL
@@ -59988,12 +59988,12 @@ packages:
   dropped: false
   delivers: "The Resources page of the sovereign-admin console shows the Kubernetes version that the cluster reports, and a worker list that holds every worker the graph beside it counts. Before, the version was a fixed text in the API (v1.30) while the clusters ran another one, and the list had 10 rows beside a graph that said 12 of 12."
 - id: BSS-604
-  title: "The storefront offers only the domains the installation serves"
+  title: "The address a customer is sold is the address he gets"
   area: BSS
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: CONTROL
   depends_on: []
   after: []
@@ -60011,7 +60011,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "The add-ons step of the storefront offers the subdomains of the installation's own domain pool, read from the installation. Before, it offered a fixed list of four, so a customer could pick a domain that the installation cannot serve."
+  delivers: "The add-ons step of the storefront offers the subdomains of the installation's own domain pool, read from the installation. Before, it offered a fixed list of four, so a customer could pick a domain that the installation cannot serve. An order whose address cannot be made as sold is refused before the payment, with the reason, and never changed silently. Measured by a customer's order: the storefront offered an address in one domain as 'available', the checkout said 'Already validated', and the installation made the name in its own domain without a word to the customer, because the provisioning service falls back to the installation's own pool with only a log line (organization_api.go). Proof on an installation: every domain the storefront offers is ordered once and answers under exactly the address that was sold, and an order for a domain outside the pool is refused before it is paid. It goes in with a later release and reaches a standing installation by its upgrade."
 - id: MIG-601
   title: "The migration page says when migration is not installed"
   area: MIG
@@ -60162,3 +60162,503 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "On a newly installed Sovereign a customer gets the storefront's sign-in code and can order, and the Operations page loads. The storefront's sign-in service and the notification service beside it send through the installation's own mail server, with the login that its setup Job writes, and the network policy of the API's namespace admits the operation records on port 8081. Before, the chart's defaults fitted only the parent: the mail host was a name that exists only there, so 'Send sign-in code' answered 500 'failed to send email', and the policy had no way out to the operation records. Render tests hold both."
+- id: INF-618
+  title: "Each region's registry keeps its own database and answers its own region"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: SUBSTRATE
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: 48
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "On an installation of two regions each region's registry has its own database, its own session store and its own path in the object store; the registry's name leads inside a region to that region's own registry from the installation on, and nothing balances registry traffic across regions. Before, the two registries shared one database over two object stores and the registry's name carried both regions' public addresses (a Pod of the first region resolved it to the second region's address only), so a region listed an image whose content lay in the other region's store and the pull failed: 'could not fetch content descriptor ... config ... not found' for the Pod of an Organization's workspace, and 6 to 34 'MANIFEST_UNKNOWN' lines per ten minutes in the nightly scan operator of each region. It holds for new installations only, by a value fixed at the installation; a standing one keeps what it has. Decision record 0048 says why. Proof on a new installation of two regions: the same image is pulled in each region while the other region's store cannot be reached."
+- id: BSS-606
+  title: "A wrong sign-in code at checkout gets a plain sentence"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A customer who types a wrong sign-in code at the checkout of the storefront reads the sentence the console's own sign-in page uses: that the code is incorrect, and how many attempts are left. Before, the checkout showed the raw answer of the service, 401: {\"error\":\"invalid code\"}. Proof on an installation: a wrong code at the checkout shows the sentence, and the number goes down with the next wrong code."
+- id: BSS-607
+  title: "A voucher link keeps its voucher for a person who is already signed in"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A person who is signed in to the console and opens a voucher link reaches the redeem page with the code filled in and can order with it. Before, the code was gone after the redirect and the person landed on the console. Proof on an installation: the same link is opened once signed out and once signed in, and the checkout shows the voucher's value both times."
+- id: BSS-608
+  title: "A revoked voucher stays in the list and says who revoked it and when"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The operator's list of vouchers keeps a revoked voucher with the state revoked, the person who revoked it and the time; it can no longer be redeemed. Before, a revoked voucher disappeared from the list, so nobody could see that it had been revoked. The size counts the record of the person and the time, which is part of the change where it is not stored yet. Proof on an installation: a voucher is made and revoked, its row stays with the three facts after a reload, and its link is refused."
+- id: CTL-617
+  title: "The console shows only what was measured"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Every state, count, region and time that the sovereign-admin console and its API show was measured, or the page says that it is not known; a call that failed is shown as failed. Read in the code: a compliance score of 0 of 0 without any report, and the configured regions shown as observed ones (compliance.go); the installation's regions added to an application's own (applications_update.go); fixed names, and an update time although nothing was saved (continuum_dr_extras.go); figures without a source (k8s_resource_metrics.go); a failed call shown as 'not installed' (NetworkingPage.tsx), a fixed 'Ready' (EndpointsTab.tsx), and the same kind in AppDetail.tsx and DashboardPage.tsx. The four invented blocks of the audit list belong to ACC-618 and are not part of this task. Each place gets a test that takes the source away and expects 'not known'. Proof on an installation: with no compliance report and with one refused call, the pages say so."
+- id: CTL-618
+  title: "The audit page shows a new event without a reload"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An event that happens while the audit page is open appears in its list within seconds. Seen: it appeared only after a reload. Read in the code: the page listens for events without a name (onmessage in AuditPage.tsx), and the API gives every event a name, which a browser hands only to a listener of that name. That this is the cause is inferred, so the first step proves it in a browser. Proof on an installation: a role is granted in a second session, and its line appears in the open page."
+- id: CTL-619
+  title: "The repair of the links between regions is safe against a parallel change and a stop of the server"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Three notes of the independent reader of CTL-823 are closed. The deployment's domain name is read under its lock (deploymentFQDN in rbac_assign.go), so a parallel change of the record is no data race. The loop that keeps the links ends when the server stops, and it does not give up for ever after six hours. The delegation test that fails when it is run alone passes alone, because it stops the delegation at its end as the pool test does (provisioner.StopDelegation). Proof: the race detector over the package, and each test alone; on an installation, a link that is broken seven hours after the hand-over comes back."
+- id: SEC-613
+  title: "The installation document reaches every region, and a failed write is named and tried again"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The notes of the independent reader of CTL-612 and SEC-612 are closed. A region whose write fails is tried again until it has the document, and a region that is missing from the cache is named in the log; before, one Info line was all (phase1_watch.go). Each write has a deadline. An old record without a provider gets it from ResolveProvider, where Request.Provider was passed. The public certificate of a region's store is read by a direct HTTPS GET that trusts the mounted authority, and the right to use the service proxy goes, because its verb get reaches every GET path of that port. An installed Sovereign can sign a new follower; today that still fails. The acceptance check A6 of CLD-113 expects the cloud block of kit slot 13 to hold the provider and nothing else, and would be red if it were run again, because CTL-612 adds the installation's name there: the check accepts that second key and still holds the provider to its substitute. Proof on an installation of two regions: the document is in both after one region was unreachable during the hand-over, and a follower signed from the Sovereign is accepted."
+- id: INF-619
+  title: "The metrics server reads every node on every provider"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The metrics server reaches the kubelet port of every node on every provider, through the provider's firewall or security group and through the policy on the node, so autoscalers work from measured figures. Before, on an installation of one site it read only the control-plane node ('read tcp ...:10250: connection timed out' for each worker) and every autoscaler showed <unknown>; on an installation of two regions the first region had the same fault ('Failed to scrape node, timeout to access kubelet') while the second read 4 of 4 nodes. The port is open between the nodes of one cluster only, never to the outside. Proof on an installation of each provider: kubectl top nodes shows every node, and no autoscaler shows <unknown>."
+- id: SVC-620
+  title: "The control-plane API of a Sovereign has the processor share it needs"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The control-plane API of an installed Sovereign gets a processor request that fits its measured use, so its autoscaler's figure means something. Before, it stood at 1553 % of its target of 80 % with a maximum of one replica: the request and the maximum are set for a toy. The first step reads whether the maximum may rise at all, because the chart says that the API's volume has one writer; if it may not, the request alone is repaired and the text of the chart says why the maximum is one. Proof on an installation: the figure stays below the target in ordinary use."
+- id: INF-621
+  title: "The first-boot log of each region reaches the parent as that region's own"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After an installation of two regions the parent holds two different first-boot logs, one of each region. Before, it held the second region's log twice, and the first region's log never arrived although its node had written it whole (436 lines). The cause is not known: the first step reads how a node names itself when it sends its log and how the parent stores it. Proof: two logs with different content and the right region on the parent after an installation."
+- id: SVC-621
+  title: "The parent's mail service can carry the storefront's sign-in codes"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The storefront's sign-in code can leave by the parent's mail service, which already carries the console's codes, so a customer gets a code also while the installation's own mail server is not trusted by receivers yet. Before, the storefront's sign-in service knew only SMTP (core/services/auth/handlers/handlers.go). The same file sent the mail login without a check of the mail server's certificate: the change of SVC-619 repairs that, so this task keeps only the first half, and takes the check over only if SVC-619 is merged without it. Proof on an installation: a code asked for at the checkout arrives, and the record of the parent's mail service shows that it carried it."
+- id: BSS-609
+  title: "An order on an installation of two regions completes, or says why it cannot"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A customer's order on an installation of two regions ends with a complete Organization. Before, it never completed: the provisioning log repeated 'placement mode \"active-passive\" is not allowed by Blueprint bp-stalwart-tenant', and the order was sent again without end. Read: the Blueprint contradicts itself, because placementSchema.modes allows one placement in one region and topology.defaults names another one for two regions; the API takes the default for the application (createApplicationInstance in endpoint_handler.go) and checks it against the allowed modes (install_refs.go). The mail server comes with the package, so an order of one single application meets it too. Repaired: the Blueprint is consistent; a guard holds for every Blueprint that each topology default is one of its allowed modes; an order that is refused for a lasting reason stops and tells the customer and the operator the reason. Proof on an installation of two regions: an order with one application completes, and an order that is made to fail shows its reason in the storefront and in the console."
+- id: ACC-619
+  title: "The owner of an Organization reaches what is his, and is offered no page of the whole installation"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The owner of an Organization opens the agent workspace from his own console and sees the users of his Organization, and nothing of another one. Before, the API answered 403 to the owner's request for the workspace's address (GET /catalyst/v1/apps/agenity/launch-url), which a sovereign-admin gets, and the menu entry said that the workspace 'has no front door yet'; the page Users showed 'list user-access: HTTP 403' and 'No user access entries yet' together, and one request went to /deployments//admin/user-access with an empty id. A page never builds a request with an empty id. His page Settings showed the Sovereign's own settings (API tokens, parent domains and the control of the cutover), and its calls answered 403; a console of an Organization offers no page and no control that belongs to the whole installation, in the menu or by its address, and the page Settings holds what the owner may set. The API goes on refusing him those calls. Tests ask as the owner, as a plain member and as the owner of another Organization, who is refused. Proof on an installation: the owner of a new Organization opens the workspace and reads his users; the owner of a second one gets neither; every menu entry of the owner is opened and none shows a refused call."
+- id: NET-622
+  title: "An application that runs is shown as Ready"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An application whose Pods run and whose address answers a visitor is shown as Ready. Before, both applications of an Organization stood NotReady, reason EndpointNotServing, 'GET https://<application's address>/ via gateway ... failed: context deadline exceeded', while the address answered from outside. Measured, two causes on one path: the application-controller calls the console gateway's inside address on port 8443 and the network policy of its namespace drops that port; and the gateway's Service answers only on the nodes that carry the gateway, because the gateway listens on the host network and the Service has a single loopback backend, so a check from a Pod on any other node times out. The Continuum observer of the second region is refused the same way, so the piece that judges a region's health cannot see through the gateway from inside. Repaired: every check from inside uses the gateway's load balancer address, by one helper, with the same name and certificate check; the network policies allow exactly that path; and a checker that cannot reach the gateway says so, instead of calling a running application NotReady. An application that does not answer is still shown as not ready. Proof on an installation: from a node without the gateway, in each region, one application running and one stopped are each shown as they are, and the Continuum observer gets its answer."
+- id: BSS-610
+  title: "After the order the page names an honest time and forwards when the console answers"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After 'Launch my Organization' the page names a time that was measured, shows which step runs, and forwards by itself as soon as the Organization's console answers with a valid certificate, also when that takes longer than expected. Before, it said 'This usually takes under a minute', showed steps for five minutes, then 'This is taking longer than usual ... we'll email you the link', and never forwarded, although the console answered 6 to 8 minutes after the order. The certificate was the last thing to come in every Organization of that day. Proof on an installation: a customer orders, touches nothing and lands on the console. It goes in with a later release and reaches a standing installation by its upgrade."
+- id: ACC-620
+  title: "A customer's Organization has its own identity, and no application is public before its sign-in is set"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An application that a customer buys is reachable from outside only after it is installed and its sign-in is set, and the customer's Organization has an identity that exists. Measured on a customer's order: the bought WordPress answered its install page without any session for more than 15 minutes, and that page makes its first visitor the administrator. Read: realms per Organization are off in the values of the organization controller (perOrgRealmEnabled: false) and nothing turns them on, so the application reports 'IdentityValues=False, RealmDisabled'; its chart then takes the realm name 'default', which the sign-in bridge rightly refuses ('AppRegistrationRefused: realm default is not the realm of Organization <name>'); the secret of the application's sign-in never comes, the release waits, and the step that installs WordPress is never reached, while the public route exists from the start. The API also writes a sign-in address for every Organization (organization_gitops.go), although a customer's Organization has no sign-in server there. Repaired: a customer's Organization gets a realm of its own, or the design's other answer, and the address the API writes answers. The switch alone does not repair it: turned on by hand for a trial, every Organization got a 403, 'create-realm exists only in the master realm', because the controller's account has no right to create a realm; the repair gives it that right and no wider one, or lets a piece that has it create the realm. Independent of that, a guard holds for every application Blueprint that the public route comes after the installation and the sign-in. An independent reader reads the change. Proof on an installation: an address asked every second from the order on never shows an install page, and a member signs in to the application with his account."
+- id: ACC-621
+  title: "The owner enters his application's administration with his own sign-in"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The owner of an Organization who opens the administration of an application he bought gets there with the sign-in he already has. Before, /wp-admin of WordPress showed a second sign-in page that asks for a user name and a password, which he does not have, because a customer signs in by a mailed code. It needs the identity of ACC-620. Proof on an installation: the owner opens /wp-admin and is its administrator; a member without that role is not."
+- id: AIP-619
+  title: "The owner of an Organization can start a conversation in his agent workspace"
+  area: AIP
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The owner of an Organization opens the address of his agent workspace, signs in once and can start a conversation. Before, the address opened the marketing page of the product inside, and its page /app/ asked to 'paste the bootstrap token printed at startup', which no owner has, so no conversation could be started in either Organization of that day. The chart has a redirect of exactly / to /app/ with the sign-in's marker, but it does not take effect at the gateway: a visitor without a session gets the redirect to the sign-in instead. Why is not known, so the first step reads which route answers before and after the sign-in. The workspace stays closed for everybody without a session of its Organization. Proof on an installation: a new owner opens the workspace from his console and gets an answer in a conversation, without typing any token."
+- id: SOV-618
+  title: "After the seed, Git owns the root objects of a Sovereign"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A change made in the Sovereign's own Git to one of its root objects stays. Before, it was undone within five minutes: decision record 0017 says 'After that, Git wins', but nothing ends the first-boot root. It and the Git-driven root both hold the Kustomizations bootstrap-kit, bootstrap-kit-crs and sovereign-tls, and in the first region infrastructure-providers; the first-boot root runs every 5 minutes and the Git-driven one every 10, so the first-boot root takes the objects back each time. Measured in both regions: taken by Git, and taken back two seconds later. The acceptance check SOV-G01 can pass by luck between two runs. Repaired: the first-boot root creates the four objects once and then leaves them alone, the seed commits them without the first-boot root's marks, and the check requires that Git still owns them after a later run of the first-boot root. The record gets one sentence that says how the first-boot root ends. Proof on an installation: a harmless change of one of the four in Git is still there after two runs of the first-boot root, in each region."
