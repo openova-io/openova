@@ -252,6 +252,36 @@ esac
 `,
 }
 
+// lightRemote puts light-remote.sh with its stand-ins into dir, for the run folder run; here is the
+// run-workflow.sh of this machine. A wait between two looks takes no time.
+func lightRemote(t *testing.T, dir, run, here string) (bin, units, script string) {
+	t.Helper()
+	bin, units, script = filepath.Join(dir, "bin"), filepath.Join(dir, "units"), filepath.Join(dir, "opt", "light-remote.sh")
+	for name, text := range otherMachine {
+		put(t, filepath.Join(bin, name), text, 0o700)
+	}
+	put(t, filepath.Join(dir, "key"), "k", 0o600)
+	put(t, filepath.Join(dir, "machines"), "other-1 192.0.2.1 light\n", 0o600)
+	put(t, filepath.Join(dir, "installed"), "", 0o600)
+	put(t, filepath.Join(units, ".keep"), "", 0o600)
+	put(t, filepath.Join(run, "head.env"), "PR=1\nHEAD_SHA=0123456789abcdef\n", 0o600)
+	put(t, filepath.Join(dir, "opt", "run-workflow.sh"), here, 0o600)
+	text := slurp(t, "../light-remote.sh")
+	for from, to := range map[string]string{
+		"/root/.ssh/ownci_workers": filepath.Join(dir, "key"),
+		"/etc/ownci/machines":      filepath.Join(dir, "machines"),
+		"/var/lib/ci/.installed":   filepath.Join(dir, "installed"),
+		"  sleep 15\n":             "",
+	} {
+		if !strings.Contains(text, from) {
+			t.Fatalf("light-remote.sh no longer has %q", from)
+		}
+		text = strings.ReplaceAll(text, from, to)
+	}
+	put(t, script, text, 0o600)
+	return bin, units, script
+}
+
 func TestLightRemoteReturnsHowTheWorkflowEnded(t *testing.T) {
 	for _, c := range []struct {
 		name, workflow string
@@ -274,34 +304,13 @@ func TestLightRemoteReturnsHowTheWorkflowEnded(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
-			bin, units, run := filepath.Join(dir, "bin"), filepath.Join(dir, "units"), filepath.Join(dir, "work", "run-1")
-			for name, text := range otherMachine {
-				put(t, filepath.Join(bin, name), text, 0o700)
-			}
-			put(t, filepath.Join(dir, "key"), "k", 0o600)
-			put(t, filepath.Join(dir, "machines"), "other-1 192.0.2.1 light\n", 0o600)
-			put(t, filepath.Join(dir, "installed"), "", 0o600)
-			put(t, filepath.Join(units, ".keep"), "", 0o600)
-			put(t, filepath.Join(run, "head.env"), "PR=1\nHEAD_SHA=0123456789abcdef\n", 0o600)
+			run := filepath.Join(dir, "work", "run-1")
 			put(t, filepath.Join(run, "results.tsv"), "", 0o600)
-			put(t, filepath.Join(dir, "opt", "run-workflow.sh"), "echo ran here; exit 99\n", 0o600)
+			bin, units, script := lightRemote(t, dir, run, "echo ran here; exit 99\n")
 			if c.leftover {
 				put(t, filepath.Join(units, "ownci-wf-1-0123456789ab-w-1"), "1 1\n", 0o600)
 			}
-			script := slurp(t, "../light-remote.sh")
-			for from, to := range map[string]string{
-				"/root/.ssh/ownci_workers": filepath.Join(dir, "key"),
-				"/etc/ownci/machines":      filepath.Join(dir, "machines"),
-				"/var/lib/ci/.installed":   filepath.Join(dir, "installed"),
-				"  sleep 15\n":             "",
-			} {
-				if !strings.Contains(script, from) {
-					t.Fatalf("light-remote.sh no longer has %q", from)
-				}
-				script = strings.ReplaceAll(script, from, to)
-			}
-			put(t, filepath.Join(dir, "opt", "light-remote.sh"), script, 0o600)
-			out, code := runScript("sh '"+filepath.Join(dir, "opt", "light-remote.sh")+"' '"+run+"' w.yaml 1 other-1 "+c.mode, bin, "UNITS="+units, "WORKFLOW="+c.workflow, "LEASE="+filepath.Join(run, ".lease-w"),
+			out, code := runScript("sh '"+script+"' '"+run+"' w.yaml 1 other-1 "+c.mode, bin, "UNITS="+units, "WORKFLOW="+c.workflow, "LEASE="+filepath.Join(run, ".lease-w"),
 				"OWNCI_HOST_SINCE=1700000000", "OWNCI_HOST_REPICK=120")
 			if code != c.code {
 				t.Errorf("exit %d, want %d:\n%s", code, c.code, out)
@@ -328,6 +337,84 @@ func TestLightRemoteReturnsHowTheWorkflowEnded(t *testing.T) {
 			_, err := os.Stat(filepath.Join(run, ".stopped-w"))
 			if (err == nil) != (c.code == stoppedCode) {
 				t.Errorf("the word for ownci unrun that it was stopped there: %v", err)
+			}
+		})
+	}
+}
+
+// The other machine has a results.tsv of its own here. When its unit was ended by its lease, the
+// workflow runs again on this machine, from try 1: nothing the ended one wrote may be judged.
+func TestAWorkflowEndedByItsLeaseLeavesNoResult(t *testing.T) {
+	good := func(try string) string {
+		return "w.yaml\t\tstart\t0\tl\t" + try + "\t\nw.yaml\tone\tsuccess\t3\tl\t" + try + "\ta\n" +
+			"w.yaml\ttwo\tsuccess\t3\tl\t" + try + "\tb\nw.yaml\tm x\tsuccess\t3\tl\t" + try + "\tm\n"
+	}
+	for _, c := range []struct {
+		name, there, end string
+		ranHere          bool
+	}{
+		{"it was on its second try", "w.yaml\t\tstart\t0\tl\t2\t\nw.yaml\tone\tfailure\t3\tl\t2\ta\n", ": > \"$LEASE.lost\"; exit 143", true},
+		{"it did not end in time", "w.yaml\t\tstart\t0\tl\t2\t\n", ": > \"$LEASE.lost\"; kill -9 $$", true},
+		{"a matrix job was judged under its unexpanded name", "w.yaml\t\tstart\t0\tl\t1\t\nw.yaml\tm ${{ matrix.p }}\tfailure\t0\tl\t1\tm\n", ": > \"$LEASE.lost\"; exit 143", true},
+		{"it ended by itself: its results count", good("2"), "exit 0", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			run, _ := unrunRound(t, "", "")
+			dir := t.TempDir()
+			put(t, filepath.Join(dir, "good"), good("1"), 0o600)
+			put(t, filepath.Join(dir, "there"), c.there, 0o600)
+			bin, units, script := lightRemote(t, dir, run, "echo ran here; cat '"+dir+"/good' >> \"$1/results.tsv\"\n")
+			put(t, filepath.Join(bin, "ssh"), "#!/bin/sh\nfor last; do :; done\nexec sh -c \"$(printf '%s' \"$last\" | sed 's#/results[.]tsv#/results.there#g')\"\n", 0o700)
+			out, code := runScript("sh '"+script+"' '"+run+"' w.yaml 1 other-1", bin, "UNITS="+units, "LEASE="+filepath.Join(run, ".lease-w"),
+				"WORKFLOW=cat '"+dir+"/there' >> '"+run+"/results.there'; "+c.end)
+			if code != 0 || strings.Contains(out, "ran here") != c.ranHere {
+				t.Fatalf("exit %d:\n%s", code, out)
+			}
+			rs, err := latestResults(filepath.Join(run, "results.tsv"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			got := map[string]string{}
+			for _, r := range rs {
+				got[r.Context] = r.State
+			}
+			if len(got) != 3 || got["one"] != "success" || got["two"] != "success" || got["m x"] != "success" {
+				t.Errorf("the jobs read %v", got)
+			}
+			if err := unrun(newPoster("o/r", "sha", "", true), run, "w.yaml", "r", code); err != nil {
+				t.Errorf("ownci unrun: %v", err)
+			}
+			args := []string{"-file", filepath.Join(run, "results.tsv"), "-workflow", "w.yaml", "-select", filepath.Join(run, "selection.tsv"), "-check"}
+			if err := runResults(args); err != nil {
+				t.Errorf("ownci results -check: %v", err)
+			}
+		})
+	}
+}
+
+// The lease loop with stand-ins: each word of looks is what one look finds, a fresh lease or none.
+func TestTheLeaseEndsTheUnitAfterTwoLooksWithoutIt(t *testing.T) {
+	line := part(t, slurp(t, "../light-remote.sh"), "lease_loop=", "lease_loop=")
+	for looks, want := range map[string]string{
+		"fresh fresh":           "",
+		"fresh none fresh none": "",
+		"none none":             "stop --no-block u\n",
+		"none fresh none none":  "stop --no-block u\n",
+	} {
+		t.Run(looks, func(t *testing.T) {
+			dir := t.TempDir()
+			bin := filepath.Join(dir, "bin")
+			put(t, filepath.Join(dir, "looks"), strings.ReplaceAll(looks, " ", "\n")+"\n", 0o600)
+			put(t, filepath.Join(dir, "stops"), "", 0o600)
+			put(t, filepath.Join(bin, "sleep"), "#!/bin/sh\nhead -n 1 \"$DIR/looks\" > \"$DIR/now\"\nsed -i 1d \"$DIR/looks\"\n[ -s \"$DIR/now\" ]\n", 0o700)
+			put(t, filepath.Join(bin, "find"), "#!/bin/sh\ngrep fresh \"$DIR/now\"\n", 0o700)
+			put(t, filepath.Join(bin, "systemctl"), "#!/bin/sh\necho \"$*\" >> \"$DIR/stops\"\n", 0o700)
+			out, _ := runScript(line+"\nsh -c \"$lease_loop\" lease \"$DIR/lease\" 180 u", bin, "DIR="+dir)
+			if got := slurp(t, filepath.Join(dir, "stops")); got != want || out != "" {
+				t.Errorf("stops %q, want %q; output %q", got, want, out)
+			}
+			if _, err := os.Stat(filepath.Join(dir, "lease.lost")); (err == nil) != (want != "") {
+				t.Errorf("the word that the lease ended it: %v", err)
 			}
 		})
 	}

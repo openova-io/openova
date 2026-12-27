@@ -74,7 +74,9 @@ unit of its own in that machine's queue, the priority file first, and its output
 results come back; when it does not answer, the workflow runs where its head runs). The unit there runs under a
 lease: every look of `light-remote.sh` renews it, and a unit whose lease nobody renewed for
 `OWNCI_LIGHT_LOST` (180) seconds ends by itself, so a run whose first machine is gone keeps no
-machine busy. Its limits
+machine busy. The first machine gives up after the looks of the same time, which can take up to
+about 280 seconds; when the contact is back before that and the lease has ended the unit, the
+workflow runs again on the first machine too, and nothing of the ended one's results is taken. Its limits
 are in its `/etc/ownci/machine.env` (ci-runner-3: `OWNCI_MAX_LIGHT=14`, `OWNCI_MAX_LOAD=32`; the
 memory rule unchanged). `relight.sh <pr>` hands the light workflows of a running head that have
 not started yet to it. The unit there is kept when it fails, until its exit status is read: a unit
