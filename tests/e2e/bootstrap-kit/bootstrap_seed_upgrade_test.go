@@ -493,8 +493,9 @@ func rootFolders(t *testing.T, root string) []string {
 }
 
 // rootKustomizations builds a region folder: its resources (files and
-// folders) and its patches (a delete by name; any other patch of the three
-// children is refused, because this test does not model it).
+// folders) and its patches (a delete by name, or one that only takes the apply
+// rule out; any other patch of the three children is refused, because this
+// test does not model it).
 func rootKustomizations(t *testing.T, root, dir string) map[string]fluxKustomization {
 	t.Helper()
 	k := readYAMLDocs(t, filepath.Join(root, dir, "kustomization.yaml"))[0]
@@ -535,11 +536,45 @@ func rootKustomizations(t *testing.T, root, dir string) map[string]fluxKustomiza
 		name := fmt.Sprint(dig(patch, "metadata", "name"))
 		if patch["$patch"] == "delete" {
 			delete(out, name)
-		} else if seedChildren[name] {
+		} else if seedChildren[name] && !onlyTakesTheApplyRuleOut(patch) {
 			t.Fatalf("%s patches the Kustomization %s, which this test does not model", dir, name)
 		}
 	}
 	return out
+}
+
+// onlyTakesTheApplyRuleOut says whether a patch removes the annotation
+// kustomize.toolkit.fluxcd.io/ssa (docs/adr/0017) and touches nothing else, so
+// that no field this test models changes.
+func onlyTakesTheApplyRuleOut(patch map[string]any) bool {
+	name := dig(patch, "metadata", "name")
+	return reflect.DeepEqual(patch, map[string]any{
+		"apiVersion": "kustomize.toolkit.fluxcd.io/v1",
+		"kind":       "Kustomization",
+		"metadata": map[string]any{
+			"name":        name,
+			"namespace":   "flux-system",
+			"annotations": map[string]any{"kustomize.toolkit.fluxcd.io/ssa": nil},
+		},
+	})
+}
+
+func TestOnlyTheRemovalOfTheApplyRuleIsModelled(t *testing.T) {
+	const head = "{apiVersion: kustomize.toolkit.fluxcd.io/v1, kind: Kustomization, metadata: {name: bootstrap-kit, namespace: flux-system, annotations: "
+	for text, want := range map[string]bool{
+		head + "{kustomize.toolkit.fluxcd.io/ssa: null}}}":                      true,
+		head + "{kustomize.toolkit.fluxcd.io/ssa: Ignore}}}":                    false,
+		head + "{kustomize.toolkit.fluxcd.io/prune: null}}}":                    false,
+		head + "{kustomize.toolkit.fluxcd.io/ssa: null}}, spec: {wait: false}}": false,
+	} {
+		var patch map[string]any
+		if err := yaml.Unmarshal([]byte(text), &patch); err != nil {
+			t.Fatal(err)
+		}
+		if got := onlyTakesTheApplyRuleOut(patch); got != want {
+			t.Errorf("%s: got %v, want %v", text, got, want)
+		}
+	}
 }
 
 func (k fluxKustomization) seedSource() (substituteRef, bool) {
