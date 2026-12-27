@@ -208,8 +208,7 @@ func (h *Handler) proxyOrgVoucher(
 // Forwards to `GET /api/billing/vouchers/list` on the Organization gateway,
 // which strips `/api` and proxies to the billing service's
 // `GET /billing/vouchers/list` (core/services/billing/handlers/vouchers.go
-// `ListVouchers`). Returns the array of vouchers, revoked ones included,
-// verbatim.
+// `ListVouchers`). Returns every voucher, revoked ones included, verbatim.
 func (h *Handler) HandleListOrgBillingVouchers(w http.ResponseWriter, r *http.Request) {
 	h.proxyOrgVoucher(w, r, http.MethodGet, "/api/billing/vouchers/list")
 }
