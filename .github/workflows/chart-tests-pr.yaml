@@ -166,6 +166,7 @@ on:
       - 'products/catalyst/bootstrap/api/internal/regiontrust/regiontrust.go'
       - 'products/catalyst/bootstrap/api/internal/secretfile/secretfile.go'
       - 'products/catalyst/bootstrap/api/internal/sitetunnel/testdata/two-region-pair.json'
+      - 'products/catalyst/bootstrap/ui/nginx.conf'
       - 'products/chargeback/README.md'
       - 'products/chargeback/cmd/chargeback/database.go'
       - 'products/ops-records/internal/judge/fixer.go'
