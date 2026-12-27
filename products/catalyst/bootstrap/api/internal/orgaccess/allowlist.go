@@ -134,7 +134,14 @@ var orgSafeExactReadPaths = []string{
 //     — the install dialog's option lists (ADR-0015 D4). The handlers
 //     confine an Org-scoped session to its OWN Organization (list filter /
 //     403 forbidden-cross-org); the region registry is not Org-specific.
+//   - /catalyst/v1/apps/{id}/launch-url — the address the console opens for an
+//     application, the agent workspace of the menu included. HandleGetLaunchURL
+//     looks the id up in the caller's own Organization namespace only and
+//     answers 404 for everything else; the endpoint list beside it
+//     (/catalyst/v1/apps/{id}/endpoints) searches every namespace and stays
+//     closed.
 var orgSafeReadPatterns = []*regexp.Regexp{
+	regexp.MustCompile(`^/catalyst/v1/apps/[^/]+/launch-url$`),
 	regexp.MustCompile(`^/api/v1/sovereigns/[^/]+/console-ui/sidebar-entries$`),
 	regexp.MustCompile(`^/api/v1/refs/(organizations|organizations/[^/]+/environments|regions)$`),
 }

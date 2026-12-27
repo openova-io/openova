@@ -4,8 +4,8 @@
 //
 // Every per-Org Blueprint declared its front door as
 // `<app>.{{.OrgSlug}}.{{.SovereignFQDN}}`, which resolves to e.g.
-// `neo4j.uatco.hw292.omani.works`. Measured live on hw292 (dep
-// 1c56518035a83e03, cutoverComplete=true) 2026-08-06, the count of live
+// `neo4j.uatco.<SovereignFQDN>`. Measured on a live Sovereign
+// (cutoverComplete=true) 2026-08-06, the count of live
 // HTTPRoute hostnames matching `*.<org>.<SovereignFQDN>` was ZERO. Per-Org
 // apps are served on the Organization's POOL domain — agenity.uatco.omani.homes,
 // wordpress.uatco.omani.homes, console.uatco.omani.homes — because every
@@ -36,7 +36,7 @@
 //	pool Org (tenantPublic.parentDomain set): <subdomain|slug>.<parentDomain>
 //	                                          → uatco.omani.homes
 //	single-domain Org (no parentDomain):      <slug>.<SovereignFQDN>
-//	                                          → uatco.hw292.omani.works
+//	                                          → uatco.<SovereignFQDN>
 //
 // The single-domain fallback is what makes `{OrgDomain}` a strict, safe
 // REPLACEMENT for the old `{OrgSlug}.{SovereignFQDN}` composition rather than
@@ -96,7 +96,7 @@ func nestedString(obj map[string]any, fields ...string) string {
 // orgCRMatchesSlug reports whether an Organization CR is the one identified by
 // `slug`. The Application's `catalyst.openova.io/organization` label carries
 // the slug, but legacy Application CRs fall back to the NAMESPACE name
-// (extractOrgFromApp) — which for a host-namespace Org is the slug and for a
+// (launchapp.OrgOf) — which for a host-namespace Org is the slug and for a
 // vcluster-tier Org is `org-<tenant-id>`. Match on spec.slug, the CR name, and
 // the `openova.io/tenant-id` label so every one of those addresses resolves.
 func orgCRMatchesSlug(obj *unstructured.Unstructured, slug string) bool {

@@ -56,31 +56,56 @@ func InCluster() (dynamic.Interface, error) {
 	return dyn, nil
 }
 
+// Person is one entry of spec.owners: a person the Organization itself lists and
+// the role it gives them, in lower case.
+type Person struct {
+	Email string `json:"email"`
+	Role  string `json:"role"`
+}
+
+// People returns the persons spec.owners of the Organization org lists. Its
+// errors are those of RoleIn.
+func People(ctx context.Context, dyn dynamic.Interface, org string) ([]Person, error) {
+	obj, err := dyn.Resource(Resource).Get(ctx, org, metav1.GetOptions{})
+	if apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("the Organization %s: %w", org, ErrNotFound)
+	}
+	if err != nil {
+		return nil, fmt.Errorf("the Organization %s could not be read: %v", org, err)
+	}
+	owners, _, err := unstructured.NestedSlice(obj.Object, "spec", "owners")
+	if err != nil {
+		return nil, fmt.Errorf("spec.owners of Organization %s: %v", org, err)
+	}
+	people := make([]Person, 0, len(owners))
+	for _, o := range owners {
+		entry, _ := o.(map[string]any)
+		e, _ := entry["email"].(string)
+		role, _ := entry["role"].(string)
+		if e = strings.TrimSpace(e); e != "" {
+			people = append(people, Person{Email: e, Role: strings.ToLower(strings.TrimSpace(role))})
+		}
+	}
+	return people, nil
+}
+
+// RoleOf is the role of the first entry with this email, or "".
+func RoleOf(people []Person, email string) string {
+	email = strings.TrimSpace(email)
+	for _, p := range people {
+		if strings.EqualFold(p.Email, email) {
+			return p.Role
+		}
+	}
+	return ""
+}
+
 // RoleIn returns the role the person with email holds in the Organization org:
 // the role of their entry in spec.owners, in lower case, or "" when the
 // Organization does not list them. The error wraps ErrNotFound when there is no
 // such Organization; any other error means it could not be read. A caller treats
 // every error as "not known", never as a role.
 func RoleIn(ctx context.Context, dyn dynamic.Interface, org, email string) (string, error) {
-	email = strings.TrimSpace(email)
-	obj, err := dyn.Resource(Resource).Get(ctx, org, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
-		return "", fmt.Errorf("the Organization %s: %w", org, ErrNotFound)
-	}
-	if err != nil {
-		return "", fmt.Errorf("the Organization %s could not be read: %v", org, err)
-	}
-	owners, _, err := unstructured.NestedSlice(obj.Object, "spec", "owners")
-	if err != nil {
-		return "", fmt.Errorf("spec.owners of Organization %s: %v", org, err)
-	}
-	for _, o := range owners {
-		entry, _ := o.(map[string]any)
-		e, _ := entry["email"].(string)
-		role, _ := entry["role"].(string)
-		if email != "" && strings.EqualFold(strings.TrimSpace(e), email) {
-			return strings.ToLower(strings.TrimSpace(role)), nil
-		}
-	}
-	return "", nil
+	people, err := People(ctx, dyn, org)
+	return RoleOf(people, email), err
 }
