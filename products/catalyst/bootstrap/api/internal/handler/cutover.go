@@ -1663,24 +1663,30 @@ func (h *Handler) acquireCutoverEngineLeaseForRun(ctx context.Context, deps *cut
 
 // cutoverWayBack is the way back of one engine run (package wayback).
 func cutoverWayBack(h *Handler, deps *cutoverDeps, steps []cutoverStep, runEpoch int64, bus *cutoverBroadcaster) wayback.Run {
-	back := cutoverStep{stepName: cutoverStepUpstreamFlip}
+	back, bound := cutoverStep{}, time.Duration(0)
 	for _, s := range steps {
+		bound = max(bound, cutoverStepDeadline(s))
 		if s.stepName == cutoverStepUpstreamFlip {
 			back = s
 		}
 	}
-	back.stepName += "-back"
+	back.stepName = wayback.GitStep
 	return wayback.Run{
 		Status:  func(ctx context.Context) (map[string]string, error) { return readCutoverStatus(ctx, deps) },
 		Record:  func(ctx context.Context, p map[string]string) error { return patchCutoverStatus(ctx, deps, p) },
 		Regions: pivotRegions(deps, h.resolveCutoverDeployment, h.coreFactory),
 		Timeout: cutoverDaemonSetTimeout(),
 		Now:     time.Now,
+		Settle:  wayback.Jobs{Core: deps.core, NS: deps.ns, Bound: bound}.Settle,
+		Drop:    func(ctx context.Context, step string) error { return deleteCutoverJobsForStep(ctx, deps, step) },
 		Git: func(ctx context.Context) (err error) {
 			if back.podSpec, err = wayback.PodSpec(back.podSpec); err != nil {
 				return err
 			}
-			return h.runCutoverStep(ctx, deps, back, runEpoch, true, true)
+			if err = h.runCutoverStep(ctx, deps, back, runEpoch, true, true); errors.Is(err, errCutoverEngineYielded) {
+				return context.Canceled
+			}
+			return err
 		},
 		Clear: func(ctx context.Context) error {
 			for _, s := range append([]cutoverStep{back}, steps...) {
@@ -1897,11 +1903,11 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 			return
 		}
 		percent := int(100 * (float64(i) / float64(totalSteps)))
-		_ = patchCutoverStatus(ctx, deps, map[string]string{
+		_ = patchCutoverStatus(ctx, deps, wayback.Began(step.stepName, time.Now(), map[string]string{
 			"currentStep":      step.stepName,
 			"currentStepIndex": strconv.Itoa(i),
 			"progressPercent":  strconv.Itoa(percent),
-		})
+		}))
 
 		if priorStatus["step."+step.stepName+".result"] == "success" {
 			h.publishCutoverEvent(bus, cutoverEvent{
@@ -1998,20 +2004,10 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 
 	finishedAt := time.Now().UTC()
 
-	// Invariant gate (#3671): the cutover MUST NOT reach
-	// cutoverComplete=true while the node-level registry pivot is still on
-	// v1 (mothership Harbor). registriesYamlActive is flipped to "v2" by the
-	// harbor-prewarm hook above and the registry-pivot DaemonSet acks per
-	// node. If every step ran but the key is still "v1", the pivot silently
-	// pivoted nothing — exactly the defect seen live (step registry-pivot
-	// result=success, node containerd still pointed at the parent's registry).
-	// Fail the cutover here rather than seal a false sovereignty fact over a
-	// still-tethered node.
-	//
-	// The gate applies ONLY when this chain actually CONTAINS a registry-pivot
-	// step — i.e. the cutover is responsible for the node pivot. A partial /
-	// custom chain that legitimately has no registry-pivot step (and never
-	// flips the key) is not force-failed; there is nothing to assert.
+	// Invariant gate (#3671): never cutoverComplete=true while a node's
+	// registry pivot is still on v1 (the parent's Harbor): a chain whose every
+	// step ran can have pivoted nothing. A partial or custom chain without a
+	// registry-pivot step has nothing to assert.
 	chainHasRegistryPivot := false
 	for _, s := range steps {
 		if s.stepName == cutoverStepRegistryPivot {
@@ -2041,25 +2037,18 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		return
 	}
 
-	// Determine the TRUE first-run start (#3681): if a prior attempt already
-	// anchored cutoverStartedAt, that is the durable start; otherwise this run
-	// was the first and startedAt is the anchor. This is the value the durable
-	// seal records and the UI shows as total elapsed.
+	// The durable start (#3681) is that of the first attempt, if one anchored it.
 	trueStartedAt := priorStatus["cutoverStartedAt"]
 	if trueStartedAt == "" {
 		trueStartedAt = startedAt.Format(time.RFC3339)
 	}
 
-	// Seal the DURABLE, revert-immune sovereignty fact (#3667) in the SAME
-	// transaction that flips the ConfigMap. The OpenBao seal survives a
-	// `helm upgrade bp-self-sovereign-cutover` that reverts the ConfigMap
-	// key to "false" — the resume hook + auto-trigger then read the seal
-	// FIRST and no-op, so a routine chart pin never re-fires the 600s hold.
+	// Seal the durable sovereignty fact (#3667) with the ConfigMap flip: a chart
+	// upgrade can revert the ConfigMap key, so the resume hook and the auto
+	// trigger read the seal first and never repeat the 600s hold.
 	if err := h.sealCutoverComplete(ctx, trueStartedAt, finishedAt.Format(time.RFC3339)); err != nil {
-		// Non-fatal: the ConfigMap still records cutoverComplete=true so the
-		// run is functionally done, but WITHOUT the seal a chart upgrade
-		// could revert + re-fire. Surface loudly so the operator re-runs (the
-		// re-run is idempotent and will re-attempt the seal).
+		// Non-fatal: the run is done, but without the seal a chart upgrade could
+		// revert and repeat it. Say so loudly: a re-run is idempotent and seals.
 		h.log.Error("cutover: durable cutover-complete seal FAILED; flag is chart-revertible until re-sealed", "err", err)
 		h.publishCutoverEvent(bus, cutoverEvent{
 			Time:    finishedAt.Format(time.RFC3339),
@@ -2082,15 +2071,9 @@ func (h *Handler) runCutoverWith(acquireCtx context.Context, deps *cutoverDeps, 
 		Message: "Self-Sovereignty Cutover completed successfully",
 	})
 
-	// #5600 — the cutover is the single biggest post-Phase-1 churn of
-	// HelmReleases there is: it SUSPENDS bp-catalyst-platform, bp-continuum,
-	// bp-openova-mcp, bp-self-sovereign-cutover and bp-velero on the secondary
-	// and installs/patches HRs in BOTH regions. Every one of those changes is
-	// invisible to the Phase-1-terminal census stamped on Result.Regions, which
-	// is exactly why a fully-converged Sovereign advertised "Degraded" the moment
-	// it reached cutoverComplete=true. Force a live re-derivation now (bypassing
-	// the poll TTL) so the very first console load after the cutover shows the
-	// cluster as it is, not as it was when Phase 1 ended.
+	// #5600: the cutover suspends, installs and patches HelmReleases in every
+	// region, which the Phase-1 census of Result.Regions does not see: derive it
+	// again now (past the poll TTL), or a converged Sovereign shows "Degraded".
 	if dep := h.resolveCutoverDeployment(); dep != nil {
 		if h.forceRefreshLiveRegionCensus(ctx, dep) {
 			h.log.Info("cutover: per-region HelmRelease census re-derived from live cluster state post-completion (#5600)",

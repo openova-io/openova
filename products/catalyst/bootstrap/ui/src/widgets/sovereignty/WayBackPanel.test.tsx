@@ -62,6 +62,21 @@ describe('the way back of a cutover', () => {
   })
 
   it.each([
+    ['the status response', flipped({ raw: { wayBack: 'requested' }, failedStep: 'way-back', lastError: 'no record.' })],
+    ['the event stream', parseCutoverStatusConfigMap({ wayBack: 'requested', failedStep: 'way-back', lastError: 'no record.' })!],
+  ])('says why it did not succeed and offers both directions, read from %s', async (_name, status) => {
+    fetchMock.mockResolvedValue(answer(202, { result: 'requested' }))
+    const forward = vi.fn()
+    render(<CutoverProgressCard status={status} onResume={forward} />)
+    expect(screen.queryByTestId('cutover-way-back-requested')).toBeNull()
+    expect(screen.getByTestId('cutover-way-back-failed').textContent).toContain('not taken back: no record.')
+    fireEvent.click(screen.getByTestId('cutover-way-back-forward'))
+    expect(forward).toHaveBeenCalledTimes(1)
+    ask()
+    await waitFor(() => expect(fetchMock).toHaveBeenCalledTimes(1))
+  })
+
+  it.each([
     ['the release has begun', flipped({}, 'parent-release', 'running')],
     ['the cutover is complete', flipped({ cutoverComplete: true })],
     ['nothing has begun', parseCutoverStatus({ steps: [] })],

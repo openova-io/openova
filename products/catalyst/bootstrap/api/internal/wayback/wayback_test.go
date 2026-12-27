@@ -10,6 +10,7 @@ import (
 	"time"
 
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -98,11 +99,12 @@ func region(name string) (registrypivot.Region, *fake.Clientset) {
 }
 
 type stand struct {
-	run    Run
-	status map[string]string
-	order  []string
-	said   []string
-	a, b   *fake.Clientset
+	run     Run
+	status  map[string]string
+	order   []string
+	dropped []string
+	said    []string
+	a, b    *fake.Clientset
 }
 
 // newStand is a pair whose nodes confirm at the second look, unless stuck names their region.
@@ -148,8 +150,10 @@ func newStand(t *testing.T, stuck string) *stand {
 			s.order = append(s.order, "clear:"+s.registry(t, ca).Data["node.n1.registriesYaml"]+":"+s.registry(t, cb).Data["node.n2.registriesYaml"])
 			return nil
 		},
-		Say: func(_, m string) { s.said = append(s.said, m) },
-		Now: func() time.Time { return at },
+		Settle: func(context.Context) (bool, error) { return false, nil },
+		Drop:   func(_ context.Context, step string) error { s.dropped = append(s.dropped, step); return nil },
+		Say:    func(_, m string) { s.said = append(s.said, m) },
+		Now:    func() time.Time { return at },
 	}
 	return s
 }
@@ -169,7 +173,7 @@ func TestDoTakesBothRegionsBack(t *testing.T) {
 	if !s.run.Do(context.Background()) {
 		t.Fatal("the run of the engine must end after a way back")
 	}
-	if want := []string{"git:v2", "clear:v1:v1", "record"}; !slices.Equal(s.order, want) {
+	if want := []string{"record", "git:v2", "clear:v1:v1", "record"}; !slices.Equal(s.order, want) {
 		t.Fatalf("order %v, want %v", s.order, want)
 	}
 	if !Held(s.status) || s.status[AtKey] != "2026-12-28T06:00:00Z" {
@@ -204,11 +208,11 @@ func TestDoFailureKeepsTheRequest(t *testing.T) {
 		}, "region region-b: cannot be read: no route", []string{"record"}},
 		{"Git", "", func(s *stand) {
 			s.run.Git = func(context.Context) error { return errors.New("no record of the values before") }
-		}, "take the flip back in Git: no record of the values before", []string{"record"}},
-		{"nodes that do not confirm", "region-b", func(*stand) {}, "region region-b: 0 of 2 nodes confirmed", []string{"git:v2", "record"}},
+		}, "take the flip back in Git: no record of the values before", []string{"record", "record"}},
+		{"nodes that do not confirm", "region-b", func(*stand) {}, "region region-b: 0 of 2 nodes confirmed", []string{"record", "git:v2", "record"}},
 		{"Jobs", "", func(s *stand) {
 			s.run.Clear = func(context.Context) error { return errors.New("denied") }
-		}, "remove the Jobs of the chain: denied", []string{"git:v2", "record"}},
+		}, "remove the Jobs of the chain: denied", []string{"record", "git:v2", "record"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			s := newStand(t, tc.stuck)
@@ -265,7 +269,130 @@ func TestDoYieldsWhenTheEngineStops(t *testing.T) {
 	s := newStand(t, "")
 	ctx, stop := context.WithCancel(context.Background())
 	s.run.Git = func(ctx context.Context) error { stop(); return ctx.Err() }
-	if !s.run.Do(ctx) || !Pending(s.status) || len(s.order) != 0 {
+	if !s.run.Do(ctx) || !Pending(s.status) || s.status["failedStep"] != "" {
 		t.Errorf("status %v, order %v", s.status, s.order)
+	}
+}
+
+// A way back that failed does not keep the cutover from its end: the owner's
+// start withdraws it, and every step it took back runs again.
+func TestForwardAfterAFailedWayBack(t *testing.T) {
+	s := newStand(t, "")
+	s.run.Git = func(context.Context) error { return errors.New("the flip left no record") }
+	if !s.run.Do(context.Background()) || !Failed(s.status) {
+		t.Fatalf("status %v", s.status)
+	}
+	if want := []string{"registry-pivot", "upstream-flip", "ownership-pivot", GitStep}; !slices.Equal(s.dropped, want) {
+		t.Errorf("Jobs removed: %v, want %v", s.dropped, want)
+	}
+	if s.status["step.upstream-flip.result"] != "" || !FlipBegan(s.status) || s.status["step.harbor-prewarm.result"] != "success" {
+		t.Errorf("status %v: want the flip to run again, known as begun, and the prewarm kept", s.status)
+	}
+	s.status[registriesKey] = "v1"
+	patch := Forward(s.status, map[string]string{})
+	if !cleared(patch, RequestKey) || !cleared(patch, AtKey) || patch[registriesKey] != "v2" {
+		t.Errorf("patch %v: want the request withdrawn and the local registry asked for again", patch)
+	}
+	maps.Copy(s.status, patch)
+	if s.run.Do(context.Background()) {
+		t.Error("the way back runs again after the owner went forward")
+	}
+}
+
+// The Job of the failed attempt may still run and commit: while it cannot be
+// removed the owner's start serves the way back again instead of the chain.
+func TestNoWayForwardWhileTheJobOfTheWayBackMayRun(t *testing.T) {
+	s := newStand(t, "")
+	s.run.Git = func(context.Context) error { return errors.New("the watch was lost") }
+	s.run.Drop = func(_ context.Context, step string) error {
+		if step == GitStep {
+			return errors.New("denied")
+		}
+		return nil
+	}
+	if !s.run.Do(context.Background()) || Failed(s.status) || !Pending(s.status) || !strings.Contains(s.status["lastError"], "the watch was lost") {
+		t.Fatalf("status %v", s.status)
+	}
+	if patch := Forward(s.status, map[string]string{}); cleared(patch, RequestKey) {
+		t.Errorf("patch %v withdraws the request", patch)
+	}
+}
+
+// Nothing is touched while a step runs, and nothing at all once the release has begun.
+func TestDoLooksAtTheJobsFirst(t *testing.T) {
+	s := newStand(t, "")
+	s.run.Settle = func(context.Context) (bool, error) { return false, errors.New("step upstream-flip still runs") }
+	if !s.run.Do(context.Background()) || !Failed(s.status) || !slices.Equal(s.order, []string{"record"}) || !slices.Equal(s.dropped, []string{GitStep}) {
+		t.Errorf("a running step: status %v, order %v, dropped %v", s.status, s.order, s.dropped)
+	}
+	s = newStand(t, "")
+	s.run.Settle = func(context.Context) (bool, error) { return true, nil }
+	if s.run.Do(context.Background()) || Pending(s.status) || !slices.Equal(s.order, []string{"record"}) {
+		t.Errorf("a release under way: status %v, order %v", s.status, s.order)
+	}
+}
+
+func TestJobsSettle(t *testing.T) {
+	saved := settlePoll
+	t.Cleanup(func() { settlePoll = saved })
+	settlePoll = time.Millisecond
+	job := func(step string, over batchv1.JobConditionType) *batchv1.Job {
+		j := &batchv1.Job{ObjectMeta: metav1.ObjectMeta{Name: "cutover-" + step, Namespace: ns, Labels: map[string]string{StepLabel: step}}}
+		if over != "" {
+			j.Status.Conditions = []batchv1.JobCondition{{Type: over, Status: corev1.ConditionTrue}}
+		}
+		return j
+	}
+	for _, tc := range []struct {
+		name     string
+		jobs     []runtime.Object
+		released bool
+		want     string
+	}{
+		{name: "nothing runs", jobs: []runtime.Object{job("harbor-prewarm", batchv1.JobComplete), job(flipStep, batchv1.JobFailed)}},
+		{name: "the way back's own Job", jobs: []runtime.Object{job(GitStep, "")}},
+		{name: "the flip runs", jobs: []runtime.Object{job(flipStep, "")}, want: "step upstream-flip still runs"},
+		{name: "the release runs", jobs: []runtime.Object{job(releaseStep, "")}, released: true},
+		{name: "the release failed", jobs: []runtime.Object{job(releaseStep, batchv1.JobFailed)}, released: true},
+	} {
+		j := Jobs{Core: fake.NewSimpleClientset(tc.jobs...), NS: ns, Bound: 20 * time.Millisecond}
+		released, err := j.Settle(context.Background())
+		if released != tc.released || (err == nil) != (tc.want == "") || err != nil && !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("%s: %v, %v", tc.name, released, err)
+		}
+	}
+	// The running step ends while the way back waits.
+	c := fake.NewSimpleClientset(job(flipStep, ""))
+	looks := 0
+	c.PrependReactor("list", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) {
+		looks++
+		if looks < 3 {
+			return false, nil, nil
+		}
+		return true, &batchv1.JobList{Items: []batchv1.Job{*job(flipStep, batchv1.JobComplete)}}, nil
+	})
+	if released, err := (Jobs{Core: c, NS: ns, Bound: time.Minute}).Settle(context.Background()); released || err != nil || looks != 3 {
+		t.Errorf("%v, %v after %d looks", released, err, looks)
+	}
+	// Jobs that cannot be read are no proof that none runs.
+	c = fake.NewSimpleClientset()
+	c.PrependReactor("list", "jobs", func(k8stesting.Action) (bool, runtime.Object, error) { return true, nil, errors.New("denied") })
+	if _, err := (Jobs{Core: c, NS: ns}).Settle(context.Background()); err == nil {
+		t.Error("want an error when the Jobs cannot be read")
+	}
+}
+
+func TestBeganMarksTheTwoStepsThatCannotBeUnseen(t *testing.T) {
+	for step, want := range map[string]bool{flipStep: true, releaseStep: true, "ownership-pivot": false} {
+		if got := Began(step, at, map[string]string{})["step."+step+".beganAt"]; (got != "") != want {
+			t.Errorf("%s: mark %q", step, got)
+		}
+	}
+	if FlipBegan(map[string]string{"step.registry-pivot.result": "success"}) {
+		t.Error("a flip never started counts as begun")
+	}
+	// A restart of the engine empties the row, not the mark.
+	if Refusal(map[string]string{"cutoverStartedAt": "x", "step.parent-release.beganAt": "x"}) == "" {
+		t.Error("a begun release does not refuse the way back")
 	}
 }

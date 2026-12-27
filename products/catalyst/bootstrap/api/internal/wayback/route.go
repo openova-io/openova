@@ -27,14 +27,16 @@ type Route struct {
 	ops func() cutoverreconcile.Ops
 	bus func() *audit.Bus
 	now func() time.Time
+	// released tells whether the release from the parent has a Job.
+	released func(context.Context) (bool, error)
 
 	mu   sync.Mutex
 	seen []time.Time // the requests admitted in the last minute
 }
 
 // New builds the route. ops is asked per request.
-func New(log *slog.Logger, ops func() cutoverreconcile.Ops, bus func() *audit.Bus) *Route {
-	return &Route{log: log, ops: ops, bus: bus, now: time.Now}
+func New(log *slog.Logger, ops func() cutoverreconcile.Ops, bus func() *audit.Bus, released func(context.Context) (bool, error)) *Route {
+	return &Route{log: log, ops: ops, bus: bus, now: time.Now, released: released}
 }
 
 // Post handles POST /api/v1/sovereign/cutover/way-back.
@@ -88,9 +90,20 @@ func (rt *Route) ask(ctx context.Context, claims *auth.Claims) (status int, code
 	if why := Refusal(now); why != "" {
 		return http.StatusConflict, "no-way-back", why
 	}
+	gone, err := rt.released(ctx)
+	if err != nil {
+		rt.log.Error("way back refused: the Jobs of the cutover are unreadable", "err", err)
+		return http.StatusServiceUnavailable, "jobs-unavailable", "It could not be read whether the release from the parent has started. Nothing was changed."
+	}
+	if gone {
+		return http.StatusConflict, "no-way-back", released
+	}
 	patch := cutoverreconcile.Cleared() // a halted step must not hold the way back
 	patch[RequestKey] = requested
 	patch[AtKey] = rt.now().UTC().Format(time.RFC3339)
+	if now["failedStep"] == Step { // asked again after an attempt that failed
+		patch["failedStep"], patch["lastError"] = "", ""
+	}
 	if err := o.Record(ctx, patch); err != nil {
 		rt.log.Error("way back refused: the cutover status is not writable", "err", err)
 		return http.StatusBadGateway, "status-patch-failed", "The request could not be recorded. Nothing was changed."

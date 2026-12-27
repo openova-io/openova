@@ -104,5 +104,12 @@ func OwnerKeyDeps(h *Handler) ownerkey.Deps {
 
 // WayBackRoute is the owner's request to take an unfinished cutover back.
 func WayBackRoute(h *Handler) *wayback.Route {
-	return wayback.New(h.log, func() cutoverreconcile.Ops { return cutoverOps(h) }, func() *audit.Bus { return h.auditBus })
+	return wayback.New(h.log, func() cutoverreconcile.Ops { return cutoverOps(h) }, func() *audit.Bus { return h.auditBus },
+		func(ctx context.Context) (bool, error) {
+			deps, err := h.cutoverDepsFor()
+			if err != nil {
+				return false, err
+			}
+			return wayback.Jobs{Core: deps.core, NS: deps.ns}.Released(ctx)
+		})
 }

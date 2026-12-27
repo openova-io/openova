@@ -7,7 +7,8 @@
 // not readable is found here, where nothing has changed yet. The primary's own
 // health stays with the pre-flight of step harbor-prewarm
 // (platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml);
-// the measure for the other regions is the same one, exclusions included.
+// the other regions are measured by the same conditions and exclusions, but any
+// reason in the override annotation is accepted here, also on a healthy release.
 package cutoverready
 
 import (
@@ -87,10 +88,10 @@ type (
 )
 
 // Run waits until every further region is ready, or answers why not. A run
-// whose flip is already committed and a run that takes the cutover back are not
+// whose flip was started (its commit may be in Git) and a run that takes the cutover back are not
 // held: the regions must then converge, not wait.
 func Run(ctx context.Context, status map[string]string, regionsOf func(coreFactory) registrypivot.RegionsFunc, core coreFactory, dyn dynFactory) error {
-	if status["step.upstream-flip.result"] == "success" || wayback.Pending(status) {
+	if wayback.FlipBegan(status) || wayback.Pending(status) {
 		return nil
 	}
 	if core == nil {

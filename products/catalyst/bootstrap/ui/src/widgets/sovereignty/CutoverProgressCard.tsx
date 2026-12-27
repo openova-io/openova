@@ -341,7 +341,7 @@ export function CutoverProgressCard({
         ))}
       </ol>
 
-      <WayBackPanel status={status} />
+      <WayBackPanel status={status} onForward={onResume} forwarding={resuming} forwardError={resumeError} />
 
       {status.state === 'sovereign' ? (
         <SovereigntyAchievedSummary status={status} />

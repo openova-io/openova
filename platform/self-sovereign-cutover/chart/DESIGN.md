@@ -32,7 +32,12 @@ owner asks for it (`POST /api/v1/sovereign/cutover/way-back`), then sets the nod
 registries of every region to v1, removes the step Jobs and empties the step
 records. The order is the reverse of the chain: the sources leave the local
 registry before the nodes do. From the start of parent-release there is no way
-back: the parent's credentials are gone.
+back: the parent's credentials are gone. The engine marks the begin of the flip
+and of the release (`step.<name>.beganAt`), because a restart empties the row of
+a running step, and it waits for a live Job of the chain before it changes
+anything. A way back that failed does not hold the cutover: the owner asks again,
+or starts the cutover, which withdraws the request and runs registry-pivot,
+upstream-flip and ownership-pivot again.
 
 ## templates/04-registry-pivot-daemonset.yaml
 
