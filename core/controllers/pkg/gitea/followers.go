@@ -162,6 +162,15 @@ func (c *Client) copyToFollowers(ctx context.Context, owner, repo string, privat
 		fctx, cancel := context.WithTimeout(ctx, followerTimeout)
 		_, err := c.mirrorTo(fctx, f, owner, repo, private, true)
 		cancel()
+		if errors.Is(err, ErrFollowerAhead) {
+			// The repository and its push mirror are in place and the follower
+			// answers: no back-off of the region, which would delay every other
+			// repository. The follower reconcile names the fault at each pass.
+			c.memo.record(f.Region, key, nil)
+			slog.Warn("gitea: a repository is not pushed to a follower region that holds commits the writer lacks",
+				"region", f.Region, "repository", owner+"/"+repo, "err", err)
+			continue
+		}
 		c.memo.record(f.Region, key, err)
 		if err != nil {
 			slog.Warn("gitea: the repository is not copied to a follower region yet; a later EnsureRepo and the next pass of the follower reconcile of the organization-controller try again",
@@ -211,6 +220,31 @@ func (c *Client) mirrorTo(ctx context.Context, f Follower, owner, repo string, p
 // pushMirror is a push mirror as GET /repos/{owner}/{repo}/push_mirrors answers it.
 type pushMirror struct {
 	RemoteAddress string `json:"remote_address"`
+	LastError     string `json:"last_error"`
+}
+
+// followerAheadPhrase is how the hook pre-push of the writer's Git server
+// (platform/gitea/chart/templates/mirror-hooks.yaml, CTL-615) begins the reason
+// of a push it refused because the follower holds a commit the writer lacks.
+// Git's own words reach the controllers as the last error of the push mirror.
+const followerAheadPhrase = "the follower region is ahead of the writer"
+
+// ErrFollowerAhead: the last push to a follower region was refused because the
+// follower holds commits the writer lacks. The follower stays as it is until
+// those commits are on the writer or are removed on the follower.
+var ErrFollowerAhead = errors.New("gitea: " + followerAheadPhrase)
+
+// aheadError returns ErrFollowerAhead with the ref and the commit the hook
+// named, or nil when the last push did not end that way. Nothing else is
+// concluded from the last error: it is not a health signal (decision record
+// 0027).
+func (m pushMirror) aheadError() error {
+	_, detail, ok := strings.Cut(m.LastError, followerAheadPhrase)
+	if !ok {
+		return nil
+	}
+	detail, _, _ = strings.Cut(detail, "\n")
+	return fmt.Errorf("%w%s", ErrFollowerAhead, detail)
 }
 
 // pushMirrorCreate is the body of POST /repos/{owner}/{repo}/push_mirrors.
@@ -225,7 +259,10 @@ type pushMirrorCreate struct {
 // ensurePushMirror creates the push mirror of owner/repo toward f when none
 // has its address, then asks for a push of every mirror of the repository
 // (the first push, or one the follower missed) when push is true or the
-// mirror is new. It reports whether it created the mirror.
+// mirror is new. It reports whether it created the mirror. The writer's Git
+// server refuses a push to a follower that is ahead of it; when the last push
+// ended that way, the error is ErrFollowerAhead, after the push asked for: a
+// push that finds the commits on the writer by then goes through.
 func (c *Client) ensurePushMirror(ctx context.Context, f Follower, owner, repo string, push bool) (bool, error) {
 	base := fmt.Sprintf("/repos/%s/%s/push_mirrors", url.PathEscape(owner), url.PathEscape(repo))
 	want := strings.TrimRight(f.BaseURL, "/") + "/" + url.PathEscape(owner) + "/" + url.PathEscape(repo) + ".git"
@@ -234,9 +271,10 @@ func (c *Client) ensurePushMirror(ctx context.Context, f Follower, owner, repo s
 		return false, fmt.Errorf("list the push mirrors: %w", err)
 	}
 	found := false
+	var ahead error
 	for _, m := range list {
 		if m.RemoteAddress == want {
-			found = true
+			found, ahead = true, m.aheadError()
 			break
 		}
 	}
@@ -251,7 +289,7 @@ func (c *Client) ensurePushMirror(ctx context.Context, f Follower, owner, repo s
 			return !found, fmt.Errorf("start the push: %w", err)
 		}
 	}
-	return !found, nil
+	return !found, ahead
 }
 
 // DefaultFollowerReconcileInterval is the interval of the follower reconcile

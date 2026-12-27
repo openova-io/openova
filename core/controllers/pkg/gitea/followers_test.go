@@ -28,6 +28,7 @@ type regionGitea struct {
 	repos   map[string]repoCreate
 	empty   map[string]bool // repositories created empty, no commit pushed yet
 	mirrors map[string][]pushMirrorCreate
+	lastErr map[string]string // the last error of the push mirrors of a repository
 	syncs   map[string]int
 	hooks   []hookJSON
 	log     *[]string // shared across regions: the order of the writes
@@ -118,7 +119,7 @@ func (g *regionGitea) handler() http.Handler {
 			if r.Method == http.MethodGet {
 				out := []pushMirror{}
 				for _, m := range g.mirrors[key] {
-					out = append(out, pushMirror{RemoteAddress: m.RemoteAddress})
+					out = append(out, pushMirror{RemoteAddress: m.RemoteAddress, LastError: g.lastErr[key]})
 				}
 				writeJSON(w, http.StatusOK, out)
 				return
@@ -484,6 +485,98 @@ func TestFollowerReconcile_ARepositoryTheFollowerRefusesDoesNotStopTheOthers_CTL
 	follower.set(func(g *regionGitea) {
 		if g.refused != 1 {
 			t.Errorf("a follower that answers 503 got %d requests in one pass, want 1", g.refused)
+		}
+	})
+}
+
+// refusedAhead is the last error of a push mirror as Gitea stores it: git's
+// error output with the reason of the hook pre-push in it. The phrase is
+// written out: platform/gitea/chart/tests/mirror-hooks.sh asserts the same one
+// on what the hook prints.
+const refusedAhead = "gitea-mirror: the follower region is ahead of the writer: it holds refs/heads/main at 0123456789abcdef0123456789abcdef01234567, which this Git server lacks. Nothing was pushed.\nerror: failed to push some refs\n"
+
+// aheadFixture: acme/held and acme/other are on both regions with their push
+// mirrors, and the last push of acme/held ended with lastErr.
+func aheadFixture(t *testing.T, lastErr string) (*Client, *regionGitea, *bytes.Buffer) {
+	t.Helper()
+	c, writer, follower, _ := twoRegions(t)
+	addr := c.Followers[0].BaseURL + "/acme/"
+	for _, g := range []*regionGitea{writer, follower} {
+		g.set(func(g *regionGitea) {
+			g.orgs["acme"] = Org{Username: "acme"}
+			g.repos["acme/held"] = repoCreate{Name: "held", Private: true}
+			g.repos["acme/other"] = repoCreate{Name: "other", Private: true}
+		})
+	}
+	writer.set(func(g *regionGitea) {
+		g.mirrors["acme/held"] = []pushMirrorCreate{{RemoteAddress: addr + "held.git"}}
+		g.mirrors["acme/other"] = []pushMirrorCreate{{RemoteAddress: addr + "other.git"}}
+		g.lastErr = map[string]string{"acme/held": lastErr}
+	})
+	logs := &bytes.Buffer{}
+	before := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
+	t.Cleanup(func() { slog.SetDefault(before) })
+	return c, writer, logs
+}
+
+// The writer's Git server refuses a push to a follower that is ahead; each
+// pass of the follower reconcile names the repository, the ref and the commit
+// as a fault, and goes on with the other repositories.
+func TestFollowerReconcile_AFollowerThatIsAheadIsNamed_CTL615(t *testing.T) {
+	c, writer, logs := aheadFixture(t, refusedAhead)
+	for pass := 1; pass <= 2; pass++ {
+		logs.Reset()
+		if err := c.ReconcileFollowers(context.Background()); err != nil {
+			t.Fatal(err)
+		}
+		for _, want := range []string{"level=WARN", "repository=acme/held", "region=b", "refs/heads/main at 0123456789abcdef0123456789abcdef01234567", "copiesInPlace=1 copiesRefused=1"} {
+			if !strings.Contains(logs.String(), want) {
+				t.Errorf("pass %d does not log %q:\n%s", pass, want, logs)
+			}
+		}
+		if strings.Contains(logs.String(), "failed to push some refs") {
+			t.Errorf("pass %d logs more than the reason of the refusal:\n%s", pass, logs)
+		}
+	}
+	writer.set(func(g *regionGitea) { g.lastErr = nil }) // a push went through
+	logs.Reset()
+	if err := c.ReconcileFollowers(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "copiesInPlace=2 copiesRefused=0") {
+		t.Errorf("the fault is still named after a push went through:\n%s", logs)
+	}
+}
+
+// Any other last error is not a fault here: decision record 0027 does not
+// take it as a health signal.
+func TestFollowerReconcile_AnotherLastErrorIsNotAFault_CTL615(t *testing.T) {
+	c, _, logs := aheadFixture(t, "fatal: unable to access the remote: time-out")
+	if err := c.ReconcileFollowers(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(logs.String(), "copiesInPlace=2 copiesRefused=0") {
+		t.Errorf("a last error that names no follower ahead was judged:\n%s", logs)
+	}
+}
+
+// EnsureRepo names the fault too, still asks for the push (the writer may hold
+// the commits by now), and the repository that is held does not delay the
+// copies of the others.
+func TestEnsureRepo_AFollowerThatIsAheadDoesNotDelayTheOthers_CTL615(t *testing.T) {
+	c, writer, logs := aheadFixture(t, refusedAhead)
+	for _, repo := range []string{"held", "other"} {
+		if _, err := c.EnsureRepo(context.Background(), "acme", repo, "", true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !strings.Contains(logs.String(), "repository=acme/held") {
+		t.Errorf("the follower that is ahead is not named:\n%s", logs)
+	}
+	writer.set(func(g *regionGitea) {
+		if g.syncs["acme/held"] != 1 || g.syncs["acme/other"] != 1 {
+			t.Errorf("pushes %v, want one for each repository", g.syncs)
 		}
 	})
 }
