@@ -32,10 +32,10 @@ func boughtOrg() *store.Tenant {
 }
 
 // serveDatabase answers the driver's commands on conn until it closes: a find
-// returns the one document docs holds for its collection, everything else is
-// acknowledged. Messages are OP_MSG (a 16-byte header, 4 bytes of flags, a zero
-// byte, then the command), the only form a load-balanced client sends.
-func serveDatabase(conn net.Conn, docs map[string]bson.Raw) {
+// and an update go to db, everything else is acknowledged. Messages are OP_MSG
+// (a 16-byte header, 4 bytes of flags, a zero byte, then the command), the only
+// form a load-balanced client sends.
+func serveDatabase(conn net.Conn, db *scriptedDatabase) {
 	defer func() { _ = conn.Close() }()
 	for {
 		var header [16]byte
@@ -46,8 +46,8 @@ func serveDatabase(conn net.Conn, docs map[string]bson.Raw) {
 		if _, err := io.ReadFull(conn, message); err != nil {
 			return
 		}
-		command := message[5:]
-		first, err := bson.Raw(command[:binary.LittleEndian.Uint32(command)]).IndexErr(0)
+		command := bson.Raw(message[5 : 5+binary.LittleEndian.Uint32(message[5:])])
+		first, err := command.IndexErr(0)
 		if err != nil {
 			return
 		}
@@ -60,15 +60,18 @@ func serveDatabase(conn net.Conn, docs map[string]bson.Raw) {
 		}
 		if first.Key() == "find" || first.Key() == "aggregate" {
 			collection := first.Value().StringValue()
-			batch := bson.A{docs[collection]}
-			if first.Key() == "aggregate" { // the count of a slug: not taken
-				batch = bson.A{}
+			batch := bson.A{} // of an aggregate, the count of a slug: not taken
+			if first.Key() == "find" {
+				batch = db.find(collection, command)
 			}
 			answer = bson.D{{Key: "ok", Value: 1}, {Key: "cursor", Value: bson.D{
 				{Key: "id", Value: int64(0)},
 				{Key: "ns", Value: "test." + collection},
 				{Key: "firstBatch", Value: batch},
 			}}}
+		}
+		if first.Key() == "update" {
+			answer = db.update(first.Value().StringValue(), theStatement(command, message[5+len(command):]))
 		}
 		raw, err := bson.Marshal(answer)
 		if err != nil {
@@ -106,7 +109,15 @@ func updateOverHTTP(t *testing.T, row *store.Tenant, path, body string) (*httpte
 // sent to the database.
 func overDatabase(t *testing.T, row *store.Tenant) (h *Handler, commands func(name string) []bson.Raw) {
 	t.Helper()
-	docs := map[string]bson.Raw{}
+	h, _, commands = overScriptedDatabase(t, row)
+	return h, commands
+}
+
+// overScriptedDatabase is overDatabase that also gives the database, to read
+// what a request left in it or to let a write fail.
+func overScriptedDatabase(t *testing.T, row *store.Tenant) (h *Handler, db *scriptedDatabase, commands func(name string) []bson.Raw) {
+	t.Helper()
+	db = &scriptedDatabase{docs: map[string]bson.Raw{}}
 	for collection, doc := range map[string]any{
 		"members": store.Member{ID: "m-1", TenantID: row.ID, UserID: row.OwnerID, Role: "owner"},
 		"tenants": row,
@@ -115,7 +126,7 @@ func overDatabase(t *testing.T, row *store.Tenant) (h *Handler, commands func(na
 		if err != nil {
 			t.Fatal(err)
 		}
-		docs[collection] = raw
+		db.docs[collection] = raw
 	}
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
@@ -128,7 +139,7 @@ func overDatabase(t *testing.T, row *store.Tenant) (h *Handler, commands func(na
 			if err != nil {
 				return
 			}
-			go serveDatabase(conn, docs)
+			go serveDatabase(conn, db)
 		}
 	}()
 
@@ -145,7 +156,7 @@ func overDatabase(t *testing.T, row *store.Tenant) (h *Handler, commands func(na
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Disconnect(context.Background()) })
-	return &Handler{Store: store.New(client, "tenants")}, func(name string) []bson.Raw { return sent[name] }
+	return &Handler{Store: store.New(client, "tenants")}, db, func(name string) []bson.Raw { return sent[name] }
 }
 
 // theSet is the $set of the one statement of an update command, without its

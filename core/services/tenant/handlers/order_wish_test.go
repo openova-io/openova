@@ -155,14 +155,19 @@ func TestCreateOrg_AnUnknownWishWritesNothing(t *testing.T) {
 }
 
 // updateAs sends body as a caller with the given role to PUT /organizations/{id}.
+// The superadmin is not a member of the Organization, everyone else is its owner.
 func updateAs(t *testing.T, role string, row *store.Tenant, body string) (*httptest.ResponseRecorder, []bson.Raw) {
 	t.Helper()
 	h, commands := overDatabase(t, row)
 	withCatalog(t, h)
 	mux := http.NewServeMux()
 	mux.HandleFunc("PUT /organizations/{id}", h.UpdateOrg)
+	caller := row.OwnerID
+	if role == "superadmin" {
+		caller = "admin-7"
+	}
 	req := httptest.NewRequest(http.MethodPut, "/organizations/org-1", strings.NewReader(body))
-	req = req.WithContext(middleware.WithClaims(req.Context(), map[string]any{"sub": row.OwnerID, "role": role}))
+	req = req.WithContext(middleware.WithClaims(req.Context(), map[string]any{"sub": caller, "role": role}))
 	rec := httptest.NewRecorder()
 	mux.ServeHTTP(rec, req)
 	return rec, commands("update")
