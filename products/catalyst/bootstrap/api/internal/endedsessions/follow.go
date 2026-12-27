@@ -18,9 +18,12 @@ const (
 // less and less often, until the entry is written or Lifetime has passed: by
 // then every session given before the change has run out.
 //
-// Meanwhile the old sessions are not accepted either: Check fails closed on a
-// record that cannot be read. Ending twice is harmless: the entry only moves to
-// a later time. A process that stops before the entry is written tries no more.
+// While the record cannot be read, Check fails closed and accepts no session. A
+// store that still answers reads but refuses writes is different: there the old
+// sessions are accepted until the entry is written.
+//
+// Ending twice is harmless: the entry only moves to a later time. A process that
+// stops before the entry is written tries no more.
 func (r *Record) EndPersonUntilWritten(ctx context.Context, log *slog.Logger, person string) {
 	err := r.EndPerson(ctx, person)
 	if err == nil {

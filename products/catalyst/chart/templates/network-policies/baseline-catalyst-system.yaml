@@ -360,20 +360,6 @@ spec:
         - ports:
             - port: "8080"
               protocol: TCP
-
-    # 3i. The Valkey of this region (bp-valkey), port 6379: catalyst-api keeps
-    #     the record of ended sign-in sessions there (ACC-617). Rule 4 does
-    #     not name valkey: without this rule the connection is dropped and
-    #     every signed-in request is refused with 503. The store's side admits
-    #     of this namespace the catalyst-api pods alone (allow-valkey of
-    #     bp-network-policies, networkPolicy.extraIngress of bp-valkey).
-    - toEndpoints:
-        - matchLabels:
-            k8s:io.kubernetes.pod.namespace: valkey
-      toPorts:
-        - ports:
-            - port: "6379"
-              protocol: TCP
     # 4. Platform namespaces — operator-tunable list. Defaults cover
     #    every namespace catalyst-system legitimately reaches in a
     #    canonical Sovereign install.

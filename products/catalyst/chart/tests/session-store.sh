@@ -3,8 +3,9 @@
 # record of ended sign-in sessions and may dial it (ACC-617). Without the
 # address the API refuses every session; without the egress rule it cannot read
 # the record and refuses them too. The parent has no such store: its address is
-# empty. That of catalyst-system the catalyst-api pods alone are admitted is
-# held at the store: platform/network-policies/chart/tests/session-store-flow.sh.
+# empty. The store has no password, so of catalyst-system the catalyst-api pods
+# alone may dial it (case 4) and they alone are admitted there
+# (platform/network-policies/chart/tests/session-store-flow.sh).
 # yq v4.44.3, as in CI.
 set -euo pipefail
 
@@ -33,12 +34,19 @@ echo "[session-store] Case 3: without a sovereignFQDN the address is empty"
 api parent.yaml --set global.sovereignFQDN=
 is "address" "$addr" "" parent.yaml
 
-echo "[session-store] Case 4: one egress rule of catalyst-system leads to Valkey, on 6379 only"
-helm template smoke "$chart_dir" --show-only templates/network-policies/baseline-catalyst-system.yaml > "$tmp/all-cnp.yaml"
-yq 'select(.metadata.name == "baseline-default-deny" and .metadata.namespace == "catalyst-system")' "$tmp/all-cnp.yaml" > "$tmp/cnp.yaml"
-is "egress to valkey" '[.spec.egress[] | select(.toEndpoints[].matchLabels."k8s:io.kubernetes.pod.namespace" == "valkey")] | to_json(0)' \
+echo "[session-store] Case 4: the catalyst-api pods alone may dial Valkey, on 6379 only"
+helm template smoke "$chart_dir" --show-only templates/network-policies/session-store-egress.yaml > "$tmp/cnp.yaml"
+is "name" '.metadata.name' "baseline-allow-api-session-store" cnp.yaml
+is "namespace" '.metadata.namespace' "catalyst-system" cnp.yaml
+is "endpointSelector" '.spec.endpointSelector | to_json(0)' '{"matchLabels":{"app.kubernetes.io/name":"catalyst-api"}}' cnp.yaml
+is "ingress rules" '.spec.ingress | length' "0" cnp.yaml
+is "egress" '.spec.egress | to_json(0)' \
   '[{"toEndpoints":[{"matchLabels":{"k8s:io.kubernetes.pod.namespace":"valkey"}}],"toPorts":[{"ports":[{"port":"6379","protocol":"TCP"}]}]}]' cnp.yaml
-is "valkey in the list that opens every port" \
-  '[.spec.egress[].toEndpoints[].matchExpressions[] | select(.key == "k8s:io.kubernetes.pod.namespace") | .values[] | select(. == "valkey")] | length' "0" cnp.yaml
 
-echo "PASS: catalyst-api has the record of ended sessions and may dial it on 6379 only"
+echo "[session-store] Case 5: the baseline of every pod of catalyst-system does not lead to Valkey"
+helm template smoke "$chart_dir" --show-only templates/network-policies/baseline-catalyst-system.yaml > "$tmp/all-cnp.yaml"
+yq 'select(.metadata.name == "baseline-default-deny" and .metadata.namespace == "catalyst-system")' "$tmp/all-cnp.yaml" > "$tmp/base.yaml"
+is "the baseline's name" '.metadata.name' "baseline-default-deny" base.yaml
+is "valkey anywhere in the baseline's egress" '[.spec.egress | .. | select(. == "valkey")] | length' "0" base.yaml
+
+echo "PASS: catalyst-api has the record of ended sessions and is the one pod of catalyst-system that may dial it"
