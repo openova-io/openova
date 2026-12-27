@@ -79,6 +79,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 
 	"github.com/openova-io/openova/core/controllers/continuum/internal/controller"
+	"github.com/openova-io/openova/core/controllers/continuum/internal/drill"
 	"github.com/openova-io/openova/core/controllers/continuum/internal/observe"
 	"github.com/openova-io/openova/core/controllers/continuum/internal/reboot"
 	"github.com/openova-io/openova/core/controllers/continuum/internal/transition"
@@ -216,6 +217,15 @@ func writerLease(region string, regionIDs []string, peers observe.Peers, log *sl
 	return p, writerlease.Fence{Store: controller.GiteaStore{Writer: local}, Holds: holder.Holds}, nil
 }
 
+// lossDrill measures a declared loss with what the writer lease already has:
+// the same Git servers, region repository and question to a region.
+func lossDrill(p *writerlease.Promoter) *drill.Drill {
+	return &drill.Drill{
+		Self: p.Self, Default: p.Default, Regions: p.Regions, FQDN: p.FQDN, Repo: p.Repo,
+		Git: p.Git, Reachable: p.Reachable, Leads: p.Leads, Log: p.Log,
+	}
+}
+
 func main() {
 	var metricsAddr, probeAddr string
 	var leaderElect bool
@@ -319,6 +329,7 @@ func main() {
 	}
 	if promoter != nil {
 		c.PromotedFrom = promoter.PromotedFrom
+		c.Drill = lossDrill(promoter).Step
 		if err := mgr.Add(manager.RunnableFunc(promoter.Run)); err != nil {
 			fmt.Fprintf(os.Stderr, "add writer lease: %v\n", err)
 			os.Exit(1)

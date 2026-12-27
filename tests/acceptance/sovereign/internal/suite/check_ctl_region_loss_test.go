@@ -24,6 +24,7 @@ type lossCluster struct {
 	replicas    string              // the CNPG clusters of the follower, items of a JSON list
 	replication string              // the rows of pg_stat_replication of the pair's primary
 	sealed      string              // the region whose OpenBao is sealed
+	drills      map[string]string   // region id -> its answer to the drills script
 	calls       []string
 	reads       map[string]int
 }
@@ -73,6 +74,8 @@ func (f *lossCluster) kubectl(r kube.Region, _ context.Context, stdin io.Reader,
 		n := min(f.reads[r.ID], len(answers)-1)
 		f.reads[r.ID]++
 		return []byte(answers[n]), nil
+	case args[0] == "exec" && args[3] == "gitea-7c9-y" && args[len(args)-1] == regionLossDrills:
+		return []byte(f.drills[r.ID]), nil
 	case args[0] == "exec" && slices.Contains(args, "psql"):
 		b, _ := io.ReadAll(stdin)
 		if !strings.HasPrefix(string(b), "BEGIN READ ONLY;\n"+regionLossReplSQL) {

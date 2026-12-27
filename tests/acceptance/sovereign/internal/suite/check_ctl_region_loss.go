@@ -38,9 +38,9 @@ import (
 //     minutes, the survivor of a database pair is writable within 15 minutes,
 //     the survivor's edge answers the name of an Application within 2
 //     minutes) are measured from a loss of the writer region and the
-//     promotion commit of R4. No loss drill exists yet, so this step fails
-//     and says why: the check stays expected-fail until the package that
-//     implements promotion by commit adds the drill and sets it to required.
+//     promotion commit of R4. The check never causes that loss: it judges the
+//     record of a drill the installation's owner declared
+//     (check_ctl_region_loss_drill.go), and without one it fails and says so.
 //
 // etcd and the domain events have no number of recovery to judge (R1). Every
 // step runs whatever an earlier one gave, except that a Sovereign of one
@@ -68,11 +68,6 @@ for d in */*.git; do
   h=$(git -c safe.directory='*' --git-dir="$d" rev-parse -q --verify 'HEAD^{commit}') || h=-
   echo "$d $h"
 done`
-
-// regionLossNoDrill is the reason of step 7.
-const regionLossNoDrill = "no loss drill measures the recovery times yet: the survivor's Git accepting commits within 10 minutes, " +
-	"its database pair writable within 15 minutes and its edge answering an Application's name within 2 minutes need a lost " +
-	"writer region and the promotion commit of decision record 0027 R4, which the package that implements promotion by commit brings"
 
 type regionLossCheck struct {
 	kubectl kubectlFunc
@@ -114,8 +109,8 @@ func (c regionLossCheck) Run(ctx context.Context, cc *CheckContext, rec StepReco
 	checkStep(rec, regionLossID, 6, "every region's OpenBao serves its own store", func(ev Evidence) error {
 		return regionLossEach(cc.Regions, ev, func(r kube.Region, ev Evidence) error { return c.ownBao(ctx, r, ev) })
 	})
-	checkStep(rec, regionLossID, 7, "the recovery times after a loss of the writer region are measured", func(Evidence) error {
-		return errors.New(regionLossNoDrill)
+	checkStep(rec, regionLossID, 7, "the recovery times after a loss of the writer region are measured", func(ev Evidence) error {
+		return c.drilled(ctx, cc.Regions, ev)
 	})
 	return nil
 }
@@ -188,12 +183,11 @@ func (c regionLossCheck) noSyncJob(ctx context.Context, r kube.Region, ev Eviden
 	return nil
 }
 
-// heads reads the default-branch head of every repository of the region's Git
-// server. A repository without a commit is left out.
-func (c regionLossCheck) heads(ctx context.Context, r kube.Region) (map[string]string, error) {
+// onGit runs a reading script in the region's running Git server pod.
+func (c regionLossCheck) onGit(ctx context.Context, r kube.Region, script string) (pod string, out []byte, err error) {
 	pods, err := c.object(ctx, r, "pods", "-n", regionLossGitNS, "-l", regionLossGitPods)
 	if err != nil {
-		return nil, err
+		return "", nil, err
 	}
 	running := []string{}
 	for _, p := range pods.Objects("items") {
@@ -202,19 +196,29 @@ func (c regionLossCheck) heads(ctx context.Context, r kube.Region) (map[string]s
 		}
 	}
 	if len(running) == 0 {
-		return nil, fmt.Errorf("no Git server pod (%s) runs in namespace %s", regionLossGitPods, regionLossGitNS)
+		return "", nil, fmt.Errorf("no Git server pod (%s) runs in namespace %s", regionLossGitPods, regionLossGitNS)
 	}
 	sort.Strings(running)
-	out, err := c.kubectl(r, ctx, nil, "exec", "-n", regionLossGitNS, running[0], "-c", regionLossGitBox, "--", "sh", "-c", regionLossHeads)
+	out, err = c.kubectl(r, ctx, nil, "exec", "-n", regionLossGitNS, running[0], "-c", regionLossGitBox, "--", "sh", "-c", script)
 	if err != nil {
-		return nil, fmt.Errorf("reading the heads in pod %s: %v", running[0], err)
+		return "", nil, fmt.Errorf("reading the repositories in pod %s: %v", running[0], err)
+	}
+	return running[0], out, nil
+}
+
+// heads reads the default-branch head of every repository of the region's Git
+// server. A repository without a commit is left out.
+func (c regionLossCheck) heads(ctx context.Context, r kube.Region) (map[string]string, error) {
+	pod, out, err := c.onGit(ctx, r, regionLossHeads)
+	if err != nil {
+		return nil, err
 	}
 	heads := map[string]string{}
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 		f := strings.Fields(line)
 		if len(f) != 2 {
 			if line != "" {
-				return nil, fmt.Errorf("pod %s printed %q, not \"<repository> <head>\"", running[0], line)
+				return nil, fmt.Errorf("pod %s printed %q, not \"<repository> <head>\"", pod, line)
 			}
 			continue
 		}

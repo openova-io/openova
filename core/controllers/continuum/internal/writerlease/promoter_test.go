@@ -343,8 +343,14 @@ func TestPromoterFirstBootGuard(t *testing.T) {
 // promotion, and the survivor acts once it holds the lease.
 func TestPromoterManualPromotion(t *testing.T) {
 	f := bootFsn(t, false)
+	if !f.p["fsn"].Leads() || f.p["hel"].Leads() {
+		t.Fatal("only fsn, which holds the lease and is named by the value, leads")
+	}
 	f.down["fsn"] = true
 	f.run(10 * time.Minute)
+	if f.p["fsn"].Leads() || f.p["hel"].Leads() {
+		t.Fatal("no region leads while fsn is lost and hel is not promoted")
+	}
 	if len(f.commits("hel")) != 0 || f.p["hel"].Holder.Holds() {
 		t.Fatal("hel promoted itself without auto promotion")
 	}
@@ -368,6 +374,9 @@ func TestPromoterManualPromotion(t *testing.T) {
 	}
 	if f.p["hel"].PromotedFrom() != "fsn" {
 		t.Fatalf("PromotedFrom = %q, want fsn", f.p["hel"].PromotedFrom())
+	}
+	if !f.p["hel"].Leads() {
+		t.Fatal("the promoted region does not lead")
 	}
 }
 
