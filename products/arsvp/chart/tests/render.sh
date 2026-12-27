@@ -45,12 +45,12 @@ refused() {
 
 helm template arsvp "$CHART_DIR" > "$TMP/default.yaml"
 check "at the defaults: it runs, without a route, a sign-in client or a key" \
-  "Deployment NetworkPolicy Pod Service ServiceAccount" "$(kinds "$TMP/default.yaml")"
+  "Deployment Job NetworkPolicy Service ServiceAccount" "$(kinds "$TMP/default.yaml")"
 check "at the defaults: no issuer, so the backend refuses every page" "" "$(env_of "$TMP/default.yaml" ISSUER)"
 check "at the defaults: no volume that a Pod would wait for" "0" "$(grep -c 'volumes:' "$TMP/default.yaml" || true)"
 
 helm template arsvp "$CHART_DIR" --set openova.identity.realm=other,openova.identity.issuerURL=https://auth.example.org/realms/other > "$TMP/other.yaml"
-check "a realm that only the platform names is not used for readers" " Deployment NetworkPolicy Pod Service ServiceAccount" \
+check "a realm that only the platform names is not used for readers" " Deployment Job NetworkPolicy Service ServiceAccount" \
   "$(env_of "$TMP/other.yaml" ISSUER) $(kinds "$TMP/other.yaml")"
 
 helm template arsvp "$CHART_DIR" -f "$CHART_DIR/ci/render-values.yaml" > "$TMP/full.yaml"
@@ -62,7 +62,7 @@ if diff -u "$TMP/expected.json" "$TMP/found.json"; then echo "PASS in an Organiz
 fi
 check "the function test has the backend's settings" \
   "$(yq ea 'select(.kind == "Deployment") | .spec.template.spec.containers[0].env' "$TMP/full.yaml")" \
-  "$(yq ea 'select(.kind == "Pod") | .spec.containers[0].env' "$TMP/full.yaml")"
+  "$(yq ea 'select(.kind == "Job") | .spec.template.spec.containers[0].env' "$TMP/full.yaml")"
 check "no environment value comes from a Secret" "0" "$(grep -c 'valueFrom\|secretKeyRef\|envFrom' "$TMP/full.yaml" || true)"
 yq ea 'select(.kind == "ConfigMap") | .data."client.json"' "$TMP/full.yaml" > "$TMP/client.json"
 check "the sign-in client goes to the realm of the Organization" "acme default-arsvp" \
@@ -79,13 +79,13 @@ helm template arsvp "$CHART_DIR" -f "$CHART_DIR/ci/render-values.yaml" \
   --set global.imageRegistry=registry.example.org/proxy --set image.tag=1.2.3 > "$TMP/mirror.yaml"
 check "own registry: every image comes from it" \
   "registry.example.org/proxy/openova-io/openova/arsvp-backend:1.2.3 registry.example.org/proxy/openova-io/openova/arsvp-backend:1.2.3" \
-  "$(query "$TMP/mirror.yaml" '(select(.kind == "Deployment") | .spec.template.spec.containers[].image), (select(.kind == "Pod") | .spec.containers[].image)')"
+  "$(query "$TMP/mirror.yaml" '(select(.kind == "Deployment") | .spec.template.spec.containers[].image), (select(.kind == "Job") | .spec.template.spec.containers[].image)')"
 helm template arsvp "$CHART_DIR" --set image.digest=sha256:0123 > "$TMP/digest.yaml"
 IMAGE="ghcr.io/openova-io/openova/arsvp-backend:$(yq .appVersion "$CHART_DIR/Chart.yaml")@sha256:0123"
 check "both Pods run the public image of this version, with the digest" "$IMAGE $IMAGE" \
-  "$(query "$TMP/digest.yaml" '(select(.kind == "Deployment") | .spec.template.spec.containers[].image), (select(.kind == "Pod") | .spec.containers[].image)')"
+  "$(query "$TMP/digest.yaml" '(select(.kind == "Deployment") | .spec.template.spec.containers[].image), (select(.kind == "Job") | .spec.template.spec.containers[].image)')"
 check "every Pod names the pull secret" "ghcr-pull ghcr-pull" \
-  "$(query "$TMP/mirror.yaml" '(select(.kind == "Deployment") | .spec.template.spec.imagePullSecrets[].name), (select(.kind == "Pod") | .spec.imagePullSecrets[].name)')"
+  "$(query "$TMP/mirror.yaml" '(select(.kind == "Deployment") | .spec.template.spec.imagePullSecrets[].name), (select(.kind == "Job") | .spec.template.spec.imagePullSecrets[].name)')"
 
 # client_of <release>: the client id of an install with a long namespace, in the backend and in the label
 client_of() {
@@ -113,7 +113,7 @@ helm template arsvp "$CHART_DIR" --set modelKey.enabled=true,global.openbaoListe
 check "the secret store is dialled as its listener stage says" "http://openbao.openbao.svc.cluster.local:8200" \
   "$(query "$TMP/plain.yaml" 'select(.kind == "SecretProviderClass") | .spec.parameters.openbaoAddress')"
 # classes <helm option...>: the name of the class, and the one that each Pod mounts
-classes() { helm template arsvp "$CHART_DIR" --set modelKey.enabled=true "$@" > "$TMP/class.yaml"; query "$TMP/class.yaml" '(select(.kind == "SecretProviderClass") | .metadata.name), (select(.kind == "Deployment") | .spec.template.spec.volumes[].csi.volumeAttributes.secretProviderClass), (select(.kind == "Pod") | .spec.volumes[].csi.volumeAttributes.secretProviderClass)'; }
+classes() { helm template arsvp "$CHART_DIR" --set modelKey.enabled=true "$@" > "$TMP/class.yaml"; query "$TMP/class.yaml" '(select(.kind == "SecretProviderClass") | .metadata.name), (select(.kind == "Deployment") | .spec.template.spec.volumes[].csi.volumeAttributes.secretProviderClass), (select(.kind == "Job") | .spec.template.spec.volumes[].csi.volumeAttributes.secretProviderClass)'; }
 read -r class_a in_a test_a <<< "$(classes)"
 read -r class_b in_b test_b <<< "$(classes --set modelKey.name=other)"
 read -r class_c _ <<< "$(classes --set global.openbaoListenerStage=both-clients-plain)"

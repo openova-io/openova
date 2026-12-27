@@ -240,6 +240,165 @@
       ]
     }
   },
+  "Job/arsvp-function-test": {
+    "apiVersion": "batch/v1",
+    "metadata": {
+      "annotations": {
+        "helm.sh/hook": "test",
+        "helm.sh/hook-delete-policy": "before-hook-creation"
+      },
+      "labels": {
+        "app.kubernetes.io/component": "function-test",
+        "app.kubernetes.io/instance": "arsvp",
+        "app.kubernetes.io/managed-by": "Helm",
+        "app.kubernetes.io/name": "bp-arsvp",
+        "catalyst.openova.io/blueprint": "bp-arsvp",
+        "catalyst.openova.io/function-test": "true"
+      },
+      "name": "arsvp-function-test",
+      "namespace": "default"
+    },
+    "spec": {
+      "activeDeadlineSeconds": 604800,
+      "backoffLimit": 2100,
+      "template": {
+        "metadata": {
+          "labels": {
+            "app.kubernetes.io/component": "function-test",
+            "app.kubernetes.io/instance": "arsvp",
+            "app.kubernetes.io/managed-by": "Helm",
+            "app.kubernetes.io/name": "bp-arsvp",
+            "catalyst.openova.io/blueprint": "bp-arsvp",
+            "catalyst.openova.io/function-test": "true"
+          }
+        },
+        "spec": {
+          "automountServiceAccountToken": false,
+          "containers": [
+            {
+              "args": [
+                "function-test",
+                "--url=http://arsvp.default.svc.cluster.local:8080",
+                "--wait=240s",
+                "--pass-line=FUNCTION-TEST pass bp-arsvp ",
+                "--fail-line=FUNCTION-TEST fail bp-arsvp "
+              ],
+              "env": [
+                {
+                  "name": "ISSUER",
+                  "value": "https://auth.example.org/realms/acme"
+                },
+                {
+                  "name": "JWKS_URL",
+                  "value": "http://keycloak.keycloak.svc.cluster.local/realms/acme/protocol/openid-connect/certs"
+                },
+                {
+                  "name": "CLIENT_ID",
+                  "value": "default-arsvp"
+                },
+                {
+                  "name": "EXTENSION_IDS",
+                  "value": "lkbcgfglbiglkbjefmbfdgpkcaohcpkc"
+                },
+                {
+                  "name": "LLM_BASE_URL",
+                  "value": "http://model-gateway.model-gateway.svc.cluster.local:8080/v1"
+                },
+                {
+                  "name": "LLM_MODEL",
+                  "value": "agent-fast"
+                },
+                {
+                  "name": "LLM_CREDENTIAL_FILE",
+                  "value": "/var/run/secrets/openova/model-key"
+                },
+                {
+                  "name": "PAGES_PER_DAY",
+                  "value": "20"
+                },
+                {
+                  "name": "MAX_RUNNING",
+                  "value": "1"
+                },
+                {
+                  "name": "MAX_BLOCKS",
+                  "value": "400"
+                },
+                {
+                  "name": "ANSWER_TIMEOUT",
+                  "value": "19s"
+                },
+                {
+                  "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
+                  "value": "http://opentelemetry-opentelemetry-collector.opentelemetry.svc.cluster.local:4317"
+                },
+                {
+                  "name": "OTEL_RESOURCE_ATTRIBUTES",
+                  "value": "k8s.namespace.name=default,service.instance.id=arsvp"
+                }
+              ],
+              "imagePullPolicy": "IfNotPresent",
+              "name": "function-test",
+              "resources": {
+                "limits": {
+                  "cpu": "100m",
+                  "memory": "64Mi"
+                },
+                "requests": {
+                  "cpu": "10m",
+                  "memory": "32Mi"
+                }
+              },
+              "securityContext": {
+                "allowPrivilegeEscalation": false,
+                "capabilities": {
+                  "drop": [
+                    "ALL"
+                  ]
+                },
+                "readOnlyRootFilesystem": true
+              },
+              "terminationMessagePolicy": "FallbackToLogsOnError",
+              "volumeMounts": [
+                {
+                  "mountPath": "/var/run/secrets/openova",
+                  "name": "model-key",
+                  "readOnly": true
+                }
+              ]
+            }
+          ],
+          "imagePullSecrets": [
+            {
+              "name": "ghcr-pull"
+            }
+          ],
+          "restartPolicy": "OnFailure",
+          "securityContext": {
+            "runAsGroup": 65534,
+            "runAsNonRoot": true,
+            "runAsUser": 65534,
+            "seccompProfile": {
+              "type": "RuntimeDefault"
+            }
+          },
+          "serviceAccountName": "arsvp",
+          "volumes": [
+            {
+              "csi": {
+                "driver": "secrets-store.csi.k8s.io",
+                "readOnly": true,
+                "volumeAttributes": {
+                  "secretProviderClass": "arsvp-model-key-f2c569ae"
+                }
+              },
+              "name": "model-key"
+            }
+          ]
+        }
+      }
+    }
+  },
   "NetworkPolicy/arsvp-egress": {
     "apiVersion": "networking.k8s.io/v1",
     "metadata": {
@@ -383,149 +542,6 @@
       },
       "policyTypes": [
         "Egress"
-      ]
-    }
-  },
-  "Pod/arsvp-function-test": {
-    "apiVersion": "v1",
-    "metadata": {
-      "annotations": {
-        "helm.sh/hook": "test",
-        "helm.sh/hook-delete-policy": "before-hook-creation,hook-succeeded"
-      },
-      "labels": {
-        "app.kubernetes.io/component": "function-test",
-        "app.kubernetes.io/instance": "arsvp",
-        "app.kubernetes.io/managed-by": "Helm",
-        "app.kubernetes.io/name": "bp-arsvp",
-        "catalyst.openova.io/blueprint": "bp-arsvp",
-        "catalyst.openova.io/function-test": "true"
-      },
-      "name": "arsvp-function-test",
-      "namespace": "default"
-    },
-    "spec": {
-      "activeDeadlineSeconds": 300,
-      "automountServiceAccountToken": false,
-      "containers": [
-        {
-          "args": [
-            "function-test",
-            "--url=http://arsvp.default.svc.cluster.local:8080",
-            "--wait=240s",
-            "--pass-line=FUNCTION-TEST pass bp-arsvp ",
-            "--fail-line=FUNCTION-TEST fail bp-arsvp "
-          ],
-          "env": [
-            {
-              "name": "ISSUER",
-              "value": "https://auth.example.org/realms/acme"
-            },
-            {
-              "name": "JWKS_URL",
-              "value": "http://keycloak.keycloak.svc.cluster.local/realms/acme/protocol/openid-connect/certs"
-            },
-            {
-              "name": "CLIENT_ID",
-              "value": "default-arsvp"
-            },
-            {
-              "name": "EXTENSION_IDS",
-              "value": "lkbcgfglbiglkbjefmbfdgpkcaohcpkc"
-            },
-            {
-              "name": "LLM_BASE_URL",
-              "value": "http://model-gateway.model-gateway.svc.cluster.local:8080/v1"
-            },
-            {
-              "name": "LLM_MODEL",
-              "value": "agent-fast"
-            },
-            {
-              "name": "LLM_CREDENTIAL_FILE",
-              "value": "/var/run/secrets/openova/model-key"
-            },
-            {
-              "name": "PAGES_PER_DAY",
-              "value": "20"
-            },
-            {
-              "name": "MAX_RUNNING",
-              "value": "1"
-            },
-            {
-              "name": "MAX_BLOCKS",
-              "value": "400"
-            },
-            {
-              "name": "ANSWER_TIMEOUT",
-              "value": "19s"
-            },
-            {
-              "name": "OTEL_EXPORTER_OTLP_ENDPOINT",
-              "value": "http://opentelemetry-opentelemetry-collector.opentelemetry.svc.cluster.local:4317"
-            },
-            {
-              "name": "OTEL_RESOURCE_ATTRIBUTES",
-              "value": "k8s.namespace.name=default,service.instance.id=arsvp"
-            }
-          ],
-          "imagePullPolicy": "IfNotPresent",
-          "name": "function-test",
-          "resources": {
-            "limits": {
-              "cpu": "100m",
-              "memory": "64Mi"
-            },
-            "requests": {
-              "cpu": "10m",
-              "memory": "32Mi"
-            }
-          },
-          "securityContext": {
-            "allowPrivilegeEscalation": false,
-            "capabilities": {
-              "drop": [
-                "ALL"
-              ]
-            },
-            "readOnlyRootFilesystem": true
-          },
-          "volumeMounts": [
-            {
-              "mountPath": "/var/run/secrets/openova",
-              "name": "model-key",
-              "readOnly": true
-            }
-          ]
-        }
-      ],
-      "imagePullSecrets": [
-        {
-          "name": "ghcr-pull"
-        }
-      ],
-      "restartPolicy": "Never",
-      "securityContext": {
-        "runAsGroup": 65534,
-        "runAsNonRoot": true,
-        "runAsUser": 65534,
-        "seccompProfile": {
-          "type": "RuntimeDefault"
-        }
-      },
-      "serviceAccountName": "arsvp",
-      "volumes": [
-        {
-          "csi": {
-            "driver": "secrets-store.csi.k8s.io",
-            "readOnly": true,
-            "volumeAttributes": {
-              "secretProviderClass": "arsvp-model-key-f2c569ae"
-            }
-          },
-          "name": "model-key"
-        }
       ]
     }
   },

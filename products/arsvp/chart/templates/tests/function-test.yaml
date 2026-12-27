@@ -2,41 +2,51 @@
 Runs after an install or an upgrade, with the backend's image, settings and network rules. It passes
 when a page without a sign-in is refused, the realm's signing keys can be read, and the model names the
 blocks of a small page. What is not set up yet (no realm, no model key) is said in the last line.
+One run waits at most 240 seconds for the backend. The Job repeats the run until it passes.
 */}}
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   namespace: {{ .Release.Namespace }}
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
   labels:
     {{- include "arsvp.labels" (dict "root" . "component" "function-test") | nindent 4 }}
     catalyst.openova.io/function-test: "true"
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: 300
-  serviceAccountName: {{ .Release.Name }}
-  automountServiceAccountToken: false
-  {{- with .Values.imagePullSecrets }}
-  imagePullSecrets: {{- toYaml . | nindent 4 }}
-  {{- end }}
-  securityContext: {{- include "arsvp.podSecurity" . | nindent 4 }}
-  containers:
-    - name: function-test
-      image: {{ include "arsvp.image" . | quote }}
-      imagePullPolicy: {{ .Values.image.pullPolicy }}
-      args:
-        - function-test
-        - --url=http://{{ .Release.Name }}.{{ .Release.Namespace }}.svc.cluster.local:8080
-        - --wait=240s
-        - "--pass-line=FUNCTION-TEST pass {{ .Chart.Name }} "
-        - "--fail-line=FUNCTION-TEST fail {{ .Chart.Name }} "
-      env: {{- include "arsvp.env" . | nindent 8 }}
-      resources:
-        requests: {cpu: 10m, memory: 32Mi}
-        limits: {cpu: 100m, memory: 64Mi}
-      securityContext: {{- include "arsvp.containerSecurity" . | nindent 8 }}
-      {{- include "arsvp.mounts" . | nindent 6 }}
-  {{- include "arsvp.volumes" . | nindent 2 }}
+  # A backend that comes up late is tested then, without a hand. Seven days end a test that never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        {{- include "arsvp.labels" (dict "root" . "component" "function-test") | nindent 8 }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ .Release.Name }}
+      automountServiceAccountToken: false
+      {{- with .Values.imagePullSecrets }}
+      imagePullSecrets: {{- toYaml . | nindent 8 }}
+      {{- end }}
+      securityContext: {{- include "arsvp.podSecurity" . | nindent 8 }}
+      containers:
+        - name: function-test
+          image: {{ include "arsvp.image" . | quote }}
+          terminationMessagePolicy: FallbackToLogsOnError
+          imagePullPolicy: {{ .Values.image.pullPolicy }}
+          args:
+            - function-test
+            - --url=http://{{ .Release.Name }}.{{ .Release.Namespace }}.svc.cluster.local:8080
+            - --wait=240s
+            - "--pass-line=FUNCTION-TEST pass {{ .Chart.Name }} "
+            - "--fail-line=FUNCTION-TEST fail {{ .Chart.Name }} "
+          env: {{- include "arsvp.env" . | nindent 12 }}
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          securityContext: {{- include "arsvp.containerSecurity" . | nindent 12 }}
+          {{- include "arsvp.mounts" . | nindent 10 }}
+      {{- include "arsvp.volumes" . | nindent 6 }}

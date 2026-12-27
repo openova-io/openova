@@ -10,6 +10,9 @@ spec:
   version: 0.1.0
   class: application
   lifecycle: experimental
+  # Not for sale: no price is set.
+  storefront:
+    sold: false
   visibility: unlisted
   card:
     title: ARSVP

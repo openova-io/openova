@@ -28,7 +28,7 @@ These are all that an Organization can set. Everything else exists in the chart 
 
 - **Data:** none is stored. The daily counts, and the answers for pages that were opened lately (block numbers under a hash of the page), live in the memory of the Pod; a restart clears them. The model gateway passes the start of each block on to the model.
 - **Backup:** nothing to save.
-- **Scaling:** one Pod, on purpose: the limits are counted in its memory. One model call runs at a time; the function test makes one of its own beside it.
+- **Scaling:** one Pod, on purpose: the limits are counted in its memory. One model call runs at a time; the function test makes one of its own beside it, and repeats it at most every five minutes until it passes, for seven days at the longest.
 - **Regions:** one region (`singleton`).
 - **Logs:** one JSON line per page with status, time and token counts. No address, title, text or reader. While the collector does not answer, repeated warnings `OpenTelemetry`.
 - **Traces and metrics:** over OTLP to the cluster's OpenTelemetry Collector (`telemetry.endpoint`; empty: none). They hold numbers and fixed words, never a page or its reader. While the collector does not answer, they are dropped and pages are served as before.
