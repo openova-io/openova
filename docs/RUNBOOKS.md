@@ -803,16 +803,25 @@ The controller reads every piece of the realm once an hour and at every change o
 | Symptom | Likely root cause | Fix |
 |---|---|---|
 | An application answers "closed" (503) and its Application has `IdentityValues=False` | The realm of the Organization is not Ready, so the application was given no sign-in address | Read `PerOrgRealmProvisioned` of the Organization: `RealmFailed` names the piece and the answer of Keycloak, `RealmDisabled` says the switch `perOrgRealmEnabled` is off |
-| `RealmFailed` with "is not this Organization's" | A realm or a `<org>-broker` client of that name exists that the controller did not make | It is left as it is on purpose. Find out whose it is, then remove or rename it |
+| `RealmFailed` with "is not this Organization's" or "was made by another administrator" | A realm or a `<org>-broker` client of that name exists that the controller did not make | It is left as it is on purpose. Find out whose it is, then remove or rename it |
 | Hop 2 returns 200 with an HTML login form | The realm's browser flow is not the controller's | Same condition; the next pass binds the flow again |
 | Hop 3 returns `IDENTITY_PROVIDER_LOGIN_ERROR error="invalidRequestMessage"` | The secret of the client `<org>-broker` and the one the identity provider holds differ | The next pass writes the identity provider again from the client |
 | After the PIN the person gets Keycloak's error page in the realm of the Organization | The person is not in `spec.owners` of the Organization. An invitation on the console's Team page is not that list | Add the person to `spec.owners`; the account follows within seconds |
 | id_token has no `groups` claim → app authz fails | The application's client was registered without the scope `groups` | Correct the application's registration (`sso.openova.io/app-registration`); the realm has the scope |
+| The Organization is not Ready, reason `KeycloakGroupMembersFailed`, "has not proven that it owns the mailbox" with an address | An account of the `sovereign` realm carries the address of an owner, but the address was never verified. It may be another person's account, so it gets no access | A sovereign-admin opens the account in the realm `sovereign` and finds out whose it is. Give the account its own address back, or remove it; the owner then gets a new account and signs in with the code sent to the mailbox. Do not tick "Email verified" without proof that the account is the owner's. Owners listed after this one wait until it is settled |
+| An Organization that is being deleted stays, reason `WaitingForRealm` | Its realm with the people's accounts could not be removed; the message carries Keycloak's answer | A call that failed is tried again by itself. An answer 403 means that the controller did not make the realm: find out whose it is and remove it. Never take the finalizer `orgs.openova.io/per-org-realm` off by hand while the realm exists: the accounts would stay |
 | The log of the sso-bridge says "no access to realm ... yet; deferring" | The controller has not stored the secret of the realm's client `application-registrar` in OpenBao | Read the condition: the registrar client is the realm's last piece |
 
 #### Adding a new Organization
 
-Nothing is done by hand and no overlay is changed: the realm is made when the Organization is, and removed with it, together with its accounts.
+Nothing is done by hand and no overlay is changed: the realm is made when the Organization is, and removed with it, together with its accounts. The removal does not depend on the switch `perOrgRealmEnabled`: with the switch off no realm is made, and one that was made before is still removed with its Organization.
+
+#### After an upgrade: the two cases where a person must act
+
+A Sovereign that ran before the organization-controller kept the realms (ADR-0050) needs a hand in two cases. Everything else comes by itself.
+
+1. **A realm of the Organization's name was made by hand or by the earlier path.** `PerOrgRealmProvisioned` is `RealmFailed` with "the realm exists and was made by another administrator" and stays so; the controller never takes over a realm it did not make. Check that nobody needs an account or a client in it, remove the realm in Keycloak's administration, and the controller, which tries a failure again every 30 seconds, makes the right one. The accounts of the people come from `spec.owners`; clients of applications are registered again.
+2. **An application's Helm release gave up before the realm was there.** Its HelmRelease shows `RetriesExceeded`, and Flux does not try again by itself. Once `PerOrgRealmProvisioned` is Ready, ask for a new attempt: `flux reconcile helmrelease <name> -n <namespace> --reset`. WordPress is the known case.
 
 Reference: ADR-0050; G117.5 W2.C4 #2744.
 

@@ -37,11 +37,19 @@ Date: 2026-12-27
 4. **Only people of the Organization get in.** The controller keeps an account in the realm for each person of
    `spec.owners`, in the group of that person's role, and removes it when the person leaves the list. The first sign-in links
    the arriving identity to an account that is already there and never makes one; anybody else gets Keycloak's error page.
+   Every pass compares the list with all accounts of the realm, not only with those in a group, and puts an account into its
+   new group before it takes it out of the old one, so a pass that was cut short leaves nobody behind.
+   An e-mail address is what joins a person of the list to an account, so it has to be proven: in the `sovereign` realm and
+   in the Organization's realm only an administrator can change it, and an account of the `sovereign` realm whose address is
+   not verified is never taken for a person of the list. The Organization then is not Ready and its status names the address.
 5. **The controller creates realms with the narrowest right Keycloak has.** The client `organization-realms` of the realm
    `master` has a service account with the one role `create-realm`. Keycloak gives the creator of a realm the administration
    of that realm and of no other. The controller therefore cannot touch the realm `master`, the realm `sovereign` by this
    client, or a realm that somebody else made: that answers 403, which the status says, and nothing is overwritten. The
-   secret is generated in OpenBao and reaches the controller as a mounted file.
+   secret is generated in OpenBao and reaches the controller as a mounted file. It is a key to the realm of every
+   Organization, because Keycloak makes the client the administrator of each realm it creates; only the controller reads it.
+   The client asks for a lightweight access token: the roles stay in Keycloak, which looks them up at each call, and the
+   token stays the same size however many Organizations there are.
 6. **The sso-bridge registers applications with one client per realm.** The controller makes the confidential client
    `application-registrar` in each Organization's realm, with the roles to view the realm and to query, view and manage
    clients and with nothing about people. Its random secret is stored in OpenBao at a path that only the sso-bridge's service
@@ -49,7 +57,9 @@ Date: 2026-12-27
 7. **The end of an Organization is the end of its identities.** The finalizer `orgs.openova.io/per-org-realm` removes the
    realm with every account and session in it, then the provider's client in the `sovereign` realm, then the stored secret of
    the registrar. Each step may be repeated and counts something already gone as done. A step that fails keeps the finalizer,
-   so that the remains are visible.
+   so that the remains are visible. The finalizer on the object decides about the removal, never the switch
+   `perOrgRealmEnabled`: a realm made while the switch was on holds people's accounts, and their right to erasure does not
+   end when somebody turns the switch off. So the controller needs the client's secret with the switch off too.
 
 **Why the controller and not the bridge:** the realm's life follows one Kubernetes object, the Organization. A finalizer, a
 status and a requeue are what a controller has and a loop over a list has not.
@@ -78,9 +88,12 @@ workload. Consistency before availability: while Keycloak cannot be read, the la
   page is not in that list and gets no account; the page says so.
 - A changed e-mail address in the `sovereign` realm makes the old account in the Organization's realm go and a new one come
   once `spec.owners` names the new address.
-- Keycloak puts the administration roles of every realm the client `organization-realms` made into its token. The token grows
-  by about half a kilobyte per Organization. From about a hundred Organizations on one Sovereign the header limit of the
-  Keycloak server has to be raised with the number of Organizations.
+- Without the lightweight token Keycloak would put the administration roles of every realm the client made into its token, about
+  half a kilobyte per Organization. At 136 Organizations that token was 65,581 bytes and Keycloak refused every call of the
+  controller with HTTP 431, for all Organizations at once. With it the token was 807 bytes at 140 realms.
+- Nobody changes the own e-mail address. A sovereign-admin changes it, and answers for the address belonging to that person.
+- The first sign-in through a broker has no step in Keycloak that refuses an address that is not verified. What holds that way
+  closed is that the address cannot be edited by its holder and that the controller checks it before it opens an Organization.
 - A realm of an Organization's name that was made by hand or by the earlier path stays closed to the controller and shows as
   `RealmFailed`. The person who made it removes it, and the next pass creates it.
 - An Organization that came through the signup funnel also runs a Keycloak of its own, for its mail server, its assistant and
@@ -88,3 +101,11 @@ workload. Consistency before availability: while Keycloak cannot be read, the la
   nor the application-controller names its address any more. A release that already stores that address keeps it, with the
   client and the secret of the same server.
 - The names `master` and `sovereign` can never be an Organization's realm.
+- **Follow-up, not built: no static secret for the controller.** The client `organization-realms` proves itself with a secret.
+  It could prove itself with the controller's own projected service-account token (a signed JWT whose issuer is the cluster).
+  That takes four things: a Keycloak release in which the authentication of clients by Kubernetes service accounts is a
+  supported feature, since in the 26.3 that is installed it is not there; an identity provider in the realm `master` that names
+  the cluster's issuer, whose key set Keycloak must be able to read; a client whose authenticator is that signed token, bound to
+  the subject of the controller's service account, instead of the secret; and in the controller a projected volume with
+  Keycloak's address as the audience, read again at each token request. Then the secret, its two register entries and its
+  copy to the peer regions go. In several regions each cluster is an issuer of its own and needs its own entry.
