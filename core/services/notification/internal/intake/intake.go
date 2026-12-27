@@ -196,9 +196,6 @@ func read(w http.ResponseWriter, r *http.Request) (notice.Request, error) {
 	return req, nil
 }
 
-// take answers with the notice of the key: the first one when the key was used,
-// else a new one. The repeat comes first: a child Sovereign repeats its request
-// until the expiry, which must neither cost quota nor fail on the clock.
 // allowance is the share of the caller's limit that a request counts against. The
 // set is closed: each name is one more bucket, so a caller that could make names
 // up would have no limit. Any other value counts against the common share.
@@ -209,6 +206,9 @@ func allowance(header string) string {
 	return ""
 }
 
+// take answers with the notice of the key: the first one when the key was used,
+// else a new one. The repeat comes first: a child Sovereign repeats its request
+// until the expiry, which must neither cost quota nor fail on the clock.
 func (h handler) take(ctx context.Context, who caller.Caller, key, share string, req notice.Request, canonical []byte) (notice.Status, error) {
 	first, err := h.Store.Find(ctx, who.ID, key)
 	if err == nil {
