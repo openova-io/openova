@@ -142,8 +142,12 @@ private base image (`ghcr.io/agenity-org/chepherd`) is gone.
   gate) passes the `baseline` pod-security level: no added capability, no
   hostPath volume, no Unconfined seccomp profile, no host namespace or port.
   `chart/tests/baseline-pod-security.sh` checks each control of the level.
-  Every container except the workspace's own also passes `restricted` and has a
-  read-only root filesystem (`chart/tests/helper-containers-restricted.sh`).
+  The workspace Pod also passes `restricted`: every container runs as user 1000,
+  without a capability and without a way to gain one. An agent can therefore not
+  install a system package or start a container in the workspace. Every container
+  except the workspace's own has a read-only root filesystem
+  (`chart/tests/helper-containers-restricted.sh`). User 1000 is also the default
+  of the image, and `fsGroup` gives it the files of an existing workspace.
 - **Multi-region**: single-region `singleton` only — Agenity is a
   per-Org control surface, not a replicated data plane.
 - **Auth**: the Agenity console is reached through its sign-in gate with the
