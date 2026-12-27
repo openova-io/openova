@@ -216,8 +216,8 @@ func TestD7_HTTPProbe_GatewayNotReached_ReadyUnknown(t *testing.T) {
 	reconcileFromCluster(t, r, "acme", "obs")
 	got := readApp(t, r, "acme", "obs")
 	phase, reason, msg := readPhaseAndReason(t, got)
-	if st := readyConditionStatus(t, got); st != "Unknown" || phase != PhaseProvisioning || reason != serving.ReasonServingProbeUnverifiable {
-		t.Fatalf("Ready/phase/reason = %q/%q/%q, want Unknown/%s/%s", st, phase, reason, PhaseProvisioning, serving.ReasonServingProbeUnverifiable)
+	if st := readyConditionStatus(t, got); st != "Unknown" || phase != PhaseProvisioning || reason != serving.ReasonGatewayUnreachable {
+		t.Fatalf("Ready/phase/reason = %q/%q/%q, want Unknown/%s/%s", st, phase, reason, PhaseProvisioning, serving.ReasonGatewayUnreachable)
 	}
 	if !strings.Contains(msg, "the check could not reach the gateway from inside: ") || !strings.Contains(msg, "192.0.2.11:8443: i/o timeout") {
 		t.Errorf("message %q must say that the check did not reach the gateway, with the address and the reason", msg)

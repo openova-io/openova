@@ -82,6 +82,7 @@ const (
 	ReasonServingNotObservable         = "ServingNotObservable"
 	ReasonNoFunctionalProbe            = "NoFunctionalProbeDeclared"
 	ReasonServingProbeUnverifiable     = "ServingProbeUnverifiable"
+	ReasonGatewayUnreachable           = serving.ReasonGatewayUnreachable
 
 	// ReasonProgressing — the HelmRelease(s) have not reported Ready yet.
 	// Ready is Unknown in this state (ADR-0015 D7); before D7 it was True.

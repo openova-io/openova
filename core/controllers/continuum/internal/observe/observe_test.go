@@ -73,6 +73,35 @@ func TestObserve_ReadsNativeStatusVerbatim(t *testing.T) {
 	}
 }
 
+// TestObserve_ServingReasonReachesThePeers: the reason of an Unknown Serving
+// condition decides whether a move goes on, so it is read and crosses the peer
+// protocol. No Application in this region = Unknown without a reason.
+func TestObserve_ServingReasonReachesThePeers(t *testing.T) {
+	objs := objects()
+	app := objs[len(objs)-1].(*unstructured.Unstructured)
+	if err := unstructured.SetNestedSlice(app.Object, []interface{}{map[string]interface{}{"name": region,
+		"conditions": []interface{}{map[string]interface{}{"type": "Serving", "status": "Unknown", "reason": serving.ReasonGatewayUnreachable}}}},
+		"status", "regions"); err != nil {
+		t.Fatal(err)
+	}
+	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		HelmReleaseGVR: "HelmReleaseList", CNPGClusterGVR: "ClusterList", ApplicationGVR: "ApplicationList",
+	}, objs...)
+	srv := httptest.NewServer(Handler(&Observer{Dyn: dyn, Region: region}))
+	defer srv.Close()
+	p := Peers{URLFor: func(string) string { return srv.URL }}
+	got, _, err := p.Fetch(context.Background(), region, []Target{{Namespace: "acme", App: "wp"}, {Namespace: "acme", App: "nope"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ms := got["acme/wp"]; ms.Serving != transition.Unknown || ms.ServingReason != serving.ReasonGatewayUnreachable {
+		t.Fatalf("Serving = %v/%q, want Unknown/%s", ms.Serving, ms.ServingReason, serving.ReasonGatewayUnreachable)
+	}
+	if ms := got["acme/nope"]; ms.Serving != transition.Unknown || ms.ServingReason != "" {
+		t.Fatalf("no Application: Serving = %v/%q, want Unknown without a reason", ms.Serving, ms.ServingReason)
+	}
+}
+
 func TestPeers_FetchOverHTTP(t *testing.T) {
 	srv := httptest.NewServer(Handler(newObserver()))
 	defer srv.Close()

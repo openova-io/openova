@@ -119,7 +119,7 @@ func TestProbeRoute_Verdicts(t *testing.T) {
 	}{
 		{"5xx is not serving", good, &fakeProber{code: 503}, "False", ReasonEndpointNotServing, "HTTP 503"},
 		{"a failure on the standing connection is not serving", good, &fakeProber{err: errors.New("connection reset by peer")}, "False", ReasonEndpointNotServing, "connection reset by peer"},
-		{"no connection to the gateway is unverifiable", good, &fakeProber{err: &UnreachableError{Addr: "192.0.2.11:443", Err: errors.New("i/o timeout")}}, "Unknown", ReasonServingProbeUnverifiable, "the check could not reach the gateway from inside: no address answered: 192.0.2.11:443: i/o timeout"},
+		{"no connection to the gateway is gateway unreachable", good, &fakeProber{err: &UnreachableError{Addr: "192.0.2.11:443", Err: errors.New("i/o timeout")}}, "Unknown", ReasonGatewayUnreachable, "the check could not reach the gateway from inside: no address answered: 192.0.2.11:443: i/o timeout"},
 		{"below 500 is serving", good, &fakeProber{code: 404}, "True", ReasonServing, "HTTP 404"},
 		{"no hostname is unverifiable", route("acme", "wp", nil, nil, mainGateway), &fakeProber{code: 200}, "Unknown", ReasonServingProbeUnverifiable, "no hostname"},
 		{"no parent is unverifiable", route("acme", "wp", nil, []interface{}{"wp.acme.omani.homes"}, nil), &fakeProber{code: 200}, "Unknown", ReasonServingProbeUnverifiable, "no parent Gateway"},
@@ -184,6 +184,13 @@ func TestWorst(t *testing.T) {
 	}
 	if v := Worst([]Verdict{tru("a"), unk}); v != unk {
 		t.Errorf("Unknown must beat True, got %+v", v)
+	}
+	gone := Verdict{Status: "Unknown", Reason: ReasonGatewayUnreachable, Message: "g"}
+	if v := Worst([]Verdict{unk, tru("a"), gone, unk}); v != gone {
+		t.Errorf("an unreachable gateway must not hide behind another Unknown, got %+v", v)
+	}
+	if v := Worst([]Verdict{gone, fls}); v != fls {
+		t.Errorf("False must beat an unreachable gateway, got %+v", v)
 	}
 	if v := Worst([]Verdict{tru("b"), tru("a")}); v.Status != "True" || v.Message != "a; b" {
 		t.Errorf("all True = %+v, want True with the messages sorted", v)

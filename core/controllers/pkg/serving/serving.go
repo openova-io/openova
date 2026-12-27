@@ -10,8 +10,9 @@
 // (the load balancer addresses of Service `cilium-gateway-<gateway>` in the
 // gateway's namespace, from the route's parentRefs[0]; GatewayInsideAddresses)
 // with Host = the route hostname. Status < 500 = serving; 5xx or a failure on
-// the standing connection = not serving; no connection to the gateway = Unknown,
-// a finding about the check and not about the application. The probe goes through
+// the standing connection = not serving; no connection to the gateway =
+// Unknown/GatewayUnreachable, a finding about the gateway and not about the
+// application. The probe goes through
 // the gateway, not to the pod, because tenant namespaces admit only same-namespace
 // + gateway traffic, and the gateway path is the one a User's request takes.
 //
@@ -48,6 +49,11 @@ const (
 	ReasonEndpointNotServing       = "EndpointNotServing"
 	ReasonNoFunctionalProbe        = "NoFunctionalProbeDeclared"
 	ReasonServingProbeUnverifiable = "ServingProbeUnverifiable"
+	// ReasonGatewayUnreachable: the check ran and got no connection to the
+	// region's gateway. The application is not judged (Unknown), but the region
+	// takes no traffic as far as the check can tell: Continuum's traffic-on
+	// phase waits on this reason and on no other Unknown.
+	ReasonGatewayUnreachable = "GatewayUnreachable"
 
 	ReasonSynchronousStandbyMissing    = "SynchronousStandbyNotStreaming"
 	ReasonSynchronousStandbyUnobserved = "SynchronousStandbyUnobservable"
@@ -213,7 +219,7 @@ func ProbeRoute(ctx context.Context, dyn dynamic.Interface, prober Prober, rt *u
 	}
 	addrs, err := GatewayInsideAddresses(svc)
 	if err != nil {
-		return Verdict{Status: "Unknown", Reason: ReasonServingProbeUnverifiable, Message: notReachedFromInside + err.Error()}
+		return Verdict{Status: "Unknown", Reason: ReasonGatewayUnreachable, Message: notReachedFromInside + err.Error()}
 	}
 	p := Probe{
 		Host: hosts[0],
@@ -228,7 +234,7 @@ func ProbeRoute(ctx context.Context, dyn dynamic.Interface, prober Prober, rt *u
 	code, err := probeGateway(ctx, prober, addrs, port, p)
 	var unreachable *UnreachableError
 	if errors.As(err, &unreachable) {
-		return Verdict{Status: "Unknown", Reason: ReasonServingProbeUnverifiable,
+		return Verdict{Status: "Unknown", Reason: ReasonGatewayUnreachable,
 			Message: fmt.Sprintf("%s%v (GET %s)", notReachedFromInside, unreachable, target)}
 	}
 	if err != nil {
@@ -268,8 +274,9 @@ func GatewayProbePort(svc *unstructured.Unstructured) (int64, bool, bool) {
 	return 0, false, false
 }
 
-// Worst rolls verdicts up: False > Unknown > True. No verdicts at all =
-// NoFunctionalProbeDeclared.
+// Worst rolls verdicts up: False > Unknown > True. Among Unknowns
+// GatewayUnreachable comes first, because a move waits on it. No verdicts at
+// all = NoFunctionalProbeDeclared.
 func Worst(vs []Verdict) Verdict {
 	if len(vs) == 0 {
 		return Verdict{
@@ -285,7 +292,7 @@ func Worst(vs []Verdict) Verdict {
 		case "False":
 			return vs[i]
 		case "Unknown":
-			if unknown == nil {
+			if unknown == nil || (vs[i].Reason == ReasonGatewayUnreachable && unknown.Reason != ReasonGatewayUnreachable) {
 				unknown = &vs[i]
 			}
 		default:

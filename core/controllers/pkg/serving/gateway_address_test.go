@@ -46,12 +46,12 @@ func TestGatewayInsideAddresses(t *testing.T) {
 	}
 }
 
-func TestProbeRoute_WithoutAnAddressIsUnverifiable(t *testing.T) {
+func TestProbeRoute_WithoutAnAddressIsGatewayUnreachable(t *testing.T) {
 	svc := gatewayService("kube-system", "cilium-gateway-cilium-gateway", map[string]interface{}{"port": int64(443)})
 	delete(svc.Object, "status")
 	fp := &fakeProber{code: 200}
 	v := ProbeRoute(context.Background(), newDyn(svc), fp, route("acme", "wp", nil, []interface{}{"wp.acme.example"}, mainGateway), "/")
-	if v.Status != "Unknown" || v.Reason != ReasonServingProbeUnverifiable || !strings.Contains(v.Message, "from inside: gateway Service kube-system/cilium-gateway-cilium-gateway has no load balancer address") {
+	if v.Status != "Unknown" || v.Reason != ReasonGatewayUnreachable || !strings.Contains(v.Message, "from inside: gateway Service kube-system/cilium-gateway-cilium-gateway has no load balancer address") {
 		t.Fatalf("verdict = %+v, want Unknown naming the Service without an address", v)
 	}
 	if len(fp.calls) != 0 {
