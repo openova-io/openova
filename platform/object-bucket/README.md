@@ -22,7 +22,13 @@ For each entry of `buckets` the chart runs one Job (`chart/files/context.sh`) in
    after a pause and writes it again, up to 5 times, until the filer holds it. SeaweedFS takes a
    time to live of 1 to 255 days, so the render refuses a `retentionDays` above 255.
 2. It enables versioning when `versioning` is true, and suspends it when it is false on a bucket
-   that has it.
+   that has it. With `objectLock: true` (needs `versioning: true`) it makes the bucket with S3 Object
+   Lock and reads the lock back; a bucket without the lock fails the Job. A lock is given only when a
+   bucket is made, so a locked bucket has its own name (the digest is of
+   `namespace/name/alias/locked`): a Context that asks for the lock later gets a new bucket, and
+   the old bucket is kept without a key. Raise the epoch `e<N>` of its `binding.path` in the same
+   change, here and at the consumer: the consumer's Pods then roll to the new bucket's binding. At
+   the same path they would read the old one until the Secrets Store driver's next hourly read.
 3. It makes a SeaweedFS identity of the bucket's name with `Read`, `Write`, `List` and `Tagging` on
    that bucket only, with a fresh key, and writes the nine keys of the contract to the entry's
    `binding.path` in OpenBao, as the producer `binding` of bp-openbao, which may write and never read.

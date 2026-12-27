@@ -137,6 +137,7 @@ func newSessRig(t *testing.T, objs ...client.Object) *sessRig {
 	}
 	g := &sessRig{now: t0, ev: &sender{}, st: &recordingtest.Store{}, signer: recordingtest.NewSigner(),
 		tok: &tokens{logins: map[string]map[string]string{"acc-1": login(kinds.DatabaseRole, podKey.Namespace), "acc-2": login(kinds.DatabaseRole, podKey.Namespace)}}}
+	g.st.Now = func() time.Time { return g.now }
 	g.c = fake.NewClientBuilder().WithScheme(s).WithObjects(objs...).
 		WithStatusSubresource(&accessv1.AccessSession{}, &accessv1.AccessGrant{}, &accessv1.AccessTarget{}).
 		WithInterceptorFuncs(interceptor.Funcs{
@@ -714,6 +715,9 @@ func TestSessionClosed_EveryEnding(t *testing.T) {
 			rig = started(t)
 			rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Ready, s.CredentialID, s.TokenAccessor = true, "1a:2b", "acc-1" })
 			rig.reconcile(t)
+			if code := rig.put("typescript-0", 1, "$ ls\r\n"); code != 204 {
+				t.Fatalf("%s: the chunk: %d", reason, code)
+			}
 			cause(rig)
 		}
 		rig.update(t, &accessv1.AccessSession{}, sessKey, func(o client.Object) { o.SetAnnotations(map[string]string{broker.AnnotationOpening: "01JOPEN"}) })
@@ -1104,7 +1108,10 @@ func TestSessionClose_RevokedWithinCloseWait(t *testing.T) {
 // signature.
 func TestSessionClosed_RetrySendsTheSameID(t *testing.T) {
 	for _, restart := range []bool{false, true} {
-		rig := started(t)
+		rig := active(t)
+		if code := rig.put("typescript-0", 1, "$ ls\r\n"); code != 204 {
+			t.Fatalf("restart %v: the chunk: %d", restart, code)
+		}
 		rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
 		rig.reconcile(t)
 		rig.r.Client = interceptor.NewClient(rig.c, interceptor.Funcs{SubResourceUpdate: func(ctx context.Context, c client.Client, sub string, o client.Object, opts ...client.SubResourceUpdateOption) error {
@@ -1647,6 +1654,215 @@ func TestSessionRecording_StoreFailing(t *testing.T) {
 	}
 }
 
+// TestSealWait: the wait of a refused seal doubles from 30 seconds to 10
+// minutes, and is one step for a span of time.
+func TestSealWait(t *testing.T) {
+	for refused, want := range map[time.Duration]time.Duration{
+		0: 30 * time.Second, 59 * time.Second: 30 * time.Second, time.Minute: time.Minute, 119 * time.Second: time.Minute,
+		2 * time.Minute: 2 * time.Minute, 4 * time.Minute: 4 * time.Minute, 8 * time.Minute: 8 * time.Minute,
+		16 * time.Minute: 10 * time.Minute, 365 * 24 * time.Hour: 10 * time.Minute, -time.Minute: 30 * time.Second,
+	} {
+		if got := sealWait(refused); got != want {
+			t.Errorf("refused for %s: the wait is %s, want %s", refused, got, want)
+		}
+	}
+}
+
+// TestSessionRecording_StoreUnreachableAtClose: a store that does not answer
+// when a session closes. The session stays Closing, says why and when it tries
+// again, and tries at waits that grow to 10 minutes; a pass inside one step
+// changes nothing, so its own write does not wake the next try. The store
+// answers after six hours: the recording is stored, sealed and the session
+// closed, and what refused it is gone from the condition.
+func TestSessionRecording_StoreUnreachableAtClose(t *testing.T) {
+	prefix := "org/acme/2026/11/20/" + sessUID + "/"
+	rig := active(t, acmeNS())
+	if code := rig.put("typescript-0", 1, "$ ls\r\n"); code != 204 {
+		t.Fatalf("the chunk: %d", code)
+	}
+	rig.now = t0.Add(5 * time.Minute)
+	rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
+	rig.st.Fail = errors.New("dial tcp: i/o timeout")
+	for i := 0; rig.session(t).Status.Recording.SealedAt == nil; i++ {
+		if i == 5 {
+			t.Fatalf("no instant of the seal: %+v", rig.session(t).Status)
+		}
+		rig.reconcile(t)
+	}
+	since, waits := rig.now, []time.Duration{}
+	for rig.now.Before(since.Add(6 * time.Hour)) {
+		res := rig.reconcile(t)
+		version := rig.session(t).ResourceVersion
+		c := rig.healthy(t)
+		if phase := rig.session(t).Status.Phase; phase != accessv1.PhaseClosing || c.Status != metav1.ConditionFalse || c.Reason != "SealFailing" ||
+			!strings.Contains(c.Message, "tried again in "+res.RequeueAfter.String()) || !strings.Contains(c.Message, "i/o timeout") {
+			t.Fatalf("%s after the close: phase %q, condition %+v, next try in %s", rig.now.Sub(since), phase, c, res.RequeueAfter)
+		}
+		if again := rig.reconcile(t); again.RequeueAfter != res.RequeueAfter || rig.session(t).ResourceVersion != version {
+			t.Fatalf("%s after the close: a pass inside the step writes the session again (next try in %s, then %s)", rig.now.Sub(since), res.RequeueAfter, again.RequeueAfter)
+		}
+		if n := len(waits); n == 0 || waits[n-1] != res.RequeueAfter {
+			waits = append(waits, res.RequeueAfter)
+		}
+		rig.now = rig.now.Add(res.RequeueAfter)
+	}
+	if want := []time.Duration{30 * time.Second, time.Minute, 2 * time.Minute, 4 * time.Minute, 8 * time.Minute, 10 * time.Minute}; !reflect.DeepEqual(waits, want) {
+		t.Errorf("the waits between the tries: %v, want %v", waits, want)
+	}
+	rig.st.Fail = nil
+	for range 3 {
+		if rig.session(t).Status.Phase == accessv1.PhaseClosed {
+			break
+		}
+		rig.reconcile(t)
+	}
+	st, c := rig.session(t).Status, rig.healthy(t)
+	if st.Phase != accessv1.PhaseClosed || st.Recording.State != accessv1.RecordingSealed || len(rig.st.Versions(prefix+recording.ManifestKey)) != 1 ||
+		st.Recording.ManifestSHA256 != rig.manifestDigest(prefix) || c.Status != metav1.ConditionTrue || c.Reason != "Sealed" {
+		t.Errorf("the store answers again: phase %q, recording %+v, condition %+v", st.Phase, st.Recording, c)
+	}
+}
+
+// TestSessionRecording_SealedAfterKeepingTime: the store answers again only
+// after the keeping time of the recording has ended. A store takes no lock that
+// ends in the past, so the manifest and its signature are locked for one day,
+// the manifest, the event and the status state the keeping time as declared,
+// and the condition claims no lock. The session closes. A keeping time that
+// ends within the hour is sealed the same way, but has not ended.
+func TestSessionRecording_SealedAfterKeepingTime(t *testing.T) {
+	prefix, end := "org/acme/2026/11/20/"+sessUID+"/", time.Date(2026, 12, 20, 14, 5, 0, 0, time.UTC) // 30 days from the close
+	for _, c := range []struct {
+		name         string
+		answers      time.Time
+		lock         time.Time
+		reason, says string
+	}{
+		{"before the end", end.Add(-2 * time.Hour), end, "Sealed", "manifest signed"},
+		{"shortly before the end", end.Add(-time.Minute), end.Add(24*time.Hour - time.Minute), "Sealed", "manifest signed"},
+		{"at the end", end, end.Add(24 * time.Hour), "SealedAfterKeepingTime", "had already ended at 2026-12-20T14:05:00Z, before the seal, so no lock is claimed"},
+		{"ten days after the end", end.Add(240 * time.Hour), end.Add(264 * time.Hour), "SealedAfterKeepingTime", "had already ended at 2026-12-20T14:05:00Z"},
+	} {
+		rig := active(t, acmeNS())
+		rig.update(t, &accessv1.AccessSession{}, sessKey, func(o client.Object) { o.(*accessv1.AccessSession).Spec.RetentionDays = 30 })
+		if code := rig.put("typescript-0", 1, "$ ls\r\n"); code != 204 {
+			t.Fatalf("%s: the chunk: %d", c.name, code)
+		}
+		rig.now = t0.Add(5 * time.Minute)
+		rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
+		rig.st.Fail = errors.New("dial tcp: i/o timeout")
+		for range 5 {
+			rig.reconcile(t)
+		}
+		rig.now, rig.st.Fail = c.answers, nil
+		for range 5 {
+			if rig.session(t).Status.Phase == accessv1.PhaseClosed {
+				break
+			}
+			rig.reconcile(t)
+		}
+		st, h := rig.session(t).Status, rig.healthy(t)
+		if st.Phase != accessv1.PhaseClosed || st.Recording.State != accessv1.RecordingSealed || st.Recording.RetainUntil == nil || !st.Recording.RetainUntil.Time.Equal(end) ||
+			h.Status != metav1.ConditionTrue || h.Reason != c.reason || !strings.Contains(h.Message, c.says) {
+			t.Errorf("%s: phase %q, recording %+v, condition %+v", c.name, st.Phase, st.Recording, h)
+			continue
+		}
+		for _, k := range []string{recording.ManifestKey, recording.SignatureKey} {
+			if v := rig.st.Versions(prefix + k); len(v) != 1 || !v[0].RetainUntil.Equal(c.lock) {
+				t.Errorf("%s: %s: %+v, want one version locked until %s", c.name, k, v, c.lock)
+			}
+		}
+		m, err := recording.Verify(context.Background(), rig.st, rig.signer, prefix)
+		if err != nil || m.RetainUntil != "2026-12-20T14:05:00Z" {
+			t.Errorf("%s: the manifest: %v, %+v", c.name, err, m)
+		}
+		var sealed map[string]any
+		_ = json.Unmarshal(rig.ev.got[0].Data, &sealed)
+		if sealed["retainUntil"] != "2026-12-20T14:05:00Z" {
+			t.Errorf("%s: recording_sealed carries %v", c.name, sealed)
+		}
+	}
+}
+
+// TestSessionRecording_RefusalTextChanges: each refusal of the store has
+// another text (a new local port). Twenty passes at one instant write the
+// session once, and the next wait writes it again, with the refusal of then.
+func TestSessionRecording_RefusalTextChanges(t *testing.T) {
+	rig := active(t, acmeNS())
+	if code := rig.put("typescript-0", 1, "$ ls\r\n"); code != 204 {
+		t.Fatalf("the chunk: %d", code)
+	}
+	rig.now = t0.Add(5 * time.Minute)
+	rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
+	port := 40000
+	pass := func() time.Duration {
+		port++
+		rig.st.Fail = fmt.Errorf("read tcp 192.0.2.7:%d: connection reset by peer", port)
+		return rig.reconcile(t).RequeueAfter
+	}
+	for i := 0; ; i++ {
+		if c := meta.FindStatusCondition(rig.session(t).Status.Conditions, accessv1.ConditionRecordingHealthy); c != nil && c.Reason == "SealFailing" {
+			break
+		} else if i == 6 {
+			t.Fatalf("the seal was never refused: %+v", c)
+		}
+		pass()
+	}
+	version, writes, first := rig.session(t).ResourceVersion, 0, rig.healthy(t).Message
+	for range 20 {
+		if wait := pass(); wait != sealRetry {
+			t.Fatalf("the next try is in %s, want %s", wait, sealRetry)
+		}
+		if v := rig.session(t).ResourceVersion; v != version {
+			version, writes = v, writes+1
+		}
+	}
+	if writes != 0 || rig.healthy(t).Message != first {
+		t.Errorf("20 passes at one instant wrote the session %d times: %q, then %q", writes, first, rig.healthy(t).Message)
+	}
+	rig.now = rig.now.Add(time.Minute)
+	pass()
+	if got := rig.healthy(t).Message; !strings.Contains(got, "tried again in 1m0s: ") || !strings.Contains(got, fmt.Sprint(port)) {
+		t.Errorf("the next wait says %q, want the refusal at port %d", got, port)
+	}
+}
+
+// TestSessionRecording_NothingRecorded: a session of which no chunk was ever
+// stored closes, but as one of which nothing was recorded: no manifest, no
+// recording_sealed, no digest. One whose stored chunks are all gone is a
+// recording that failed its integrity.
+func TestSessionRecording_NothingRecorded(t *testing.T) {
+	prefix := "org/acme/2026/11/20/" + sessUID + "/"
+	for _, c := range []struct {
+		name, reason, says string
+		stored             bool
+	}{
+		{"no chunk", "NothingRecorded", "nothing was recorded", false},
+		{"every chunk gone", "IntegrityFailed", "the chunks stored are gone", true},
+	} {
+		rig := active(t, acmeNS())
+		if c.stored {
+			if code := rig.put("typescript-0", 1, "$ ls\r\n"); code != 204 {
+				t.Fatalf("%s: the chunk: %d", c.name, code)
+			}
+			rig.reconcile(t)
+			rig.st.Remove(prefix + "typescript-0/00000001.chunk")
+		}
+		rig.now = t0.Add(5 * time.Minute)
+		rig.r.Signals.Post(rig.session(t), func(s *broker.Signal) { s.Closed, s.Reason = true, "user" })
+		st := rig.closing(t).Status
+		h := rig.healthy(t)
+		if st.Phase != accessv1.PhaseClosed || st.Recording.State != accessv1.RecordingFailed || h.Status != metav1.ConditionFalse || h.Reason != c.reason ||
+			!strings.Contains(h.Message, c.says) || len(rig.st.Versions(prefix+recording.ManifestKey)) != 0 {
+			t.Errorf("%s: phase %q, recording %+v, condition %+v", c.name, st.Phase, st.Recording, h)
+		}
+		for _, ce := range rig.ev.got {
+			if strings.Contains(ce.Type, "recording_sealed") || !strings.Contains(string(ce.Data), `"manifestSHA256":""`) {
+				t.Errorf("%s: sent %s %s", c.name, ce.Type, ce.Data)
+			}
+		}
+	}
+}
+
 // TestSessionRecording_CloseEveryCombination: the close of a session for each
 // state of its recording (none, streaming, sealed, failed), each store (takes
 // the seal, unavailable, holds the recording broken: a chunk gone) and each
@@ -1738,8 +1954,9 @@ func TestSessionRecording_CloseEveryCombination(t *testing.T) {
 					t.Errorf("%s:\n got %+v\nwant %+v", cell, got, w)
 				}
 				if w.condition == "SealFailing" {
-					if res := rig.reconcile(t); res.RequeueAfter != sealRetry {
-						t.Errorf("%s: a seal the store refused is tried again after %v", cell, res.RequeueAfter)
+					refused := rig.now.Sub(s.Status.Recording.SealedAt.Time)
+					if res := rig.reconcile(t); refused > 2*time.Minute || res.RequeueAfter != sealWait(refused) {
+						t.Errorf("%s: a seal the store refused for %s is tried again after %v", cell, refused, res.RequeueAfter)
 					}
 				}
 			}

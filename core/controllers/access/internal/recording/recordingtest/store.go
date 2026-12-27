@@ -30,11 +30,13 @@ type Version struct {
 }
 
 // Store is a versioned bucket. Fail, while set, is the answer of every call.
+// With a clock (Now) it refuses a lock that ends in the past, as S3 does.
 type Store struct {
 	mu       sync.Mutex
 	versions map[string][]Version // oldest first
 	n        int
 	Fail     error
+	Now      func() time.Time
 }
 
 func (s *Store) add(key string, v Version) {
@@ -52,6 +54,9 @@ func (s *Store) Put(_ context.Context, key string, body []byte, meta map[string]
 	defer s.mu.Unlock()
 	if s.Fail != nil {
 		return s.Fail
+	}
+	if s.Now != nil && !retainUntil.After(s.Now()) {
+		return fmt.Errorf("InvalidRequest: the retain until date %s is not in the future", retainUntil.UTC().Format(time.RFC3339))
 	}
 	m := map[string]string{}
 	for k, v := range meta {

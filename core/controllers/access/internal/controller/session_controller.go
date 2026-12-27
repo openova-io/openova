@@ -97,11 +97,36 @@ const indexWait = 30 * time.Second
 
 // recordingGrace is how long the store may refuse a session's chunks before
 // the session ends recording-failed; the agent gives up after the same time.
-// sealRetry is the wait before a seal the store refused is tried again.
+// sealRetry is the first wait before a seal the store refused is tried again,
+// sealRetryMax the longest one (sealWait).
 const (
 	recordingGrace = 30 * time.Second
 	sealRetry      = 30 * time.Second
+	sealRetryMax   = 10 * time.Minute
 )
+
+// S3 takes any lock that ends in the future. A seal whose keeping time has
+// ended, or ends within lockMargin (a lock must still lie ahead when the store
+// reads it, by the store's own clock), is locked for lateLock from the pass on,
+// one day, the shortest span S3 counts a retention in.
+const (
+	lockMargin = time.Hour
+	lateLock   = 24 * time.Hour
+)
+
+// sealWait is the wait before the next try of a seal that has been refused for
+// the time given: sealRetry, doubled each time that time has doubled, and
+// sealRetryMax at most. It comes from the recorded instant of the seal, so a
+// restarted controller goes on where the one before it stood. It is a step, not
+// the time itself, as it stands in the condition: the write of a changed
+// condition wakes a pass at once, and that pass must find nothing to change.
+func sealWait(refused time.Duration) time.Duration {
+	wait := sealRetry
+	for wait < sealRetryMax && 2*wait <= refused {
+		wait *= 2
+	}
+	return min(wait, sealRetryMax)
+}
 
 // Reconcile moves a session through Pending, Starting, Active, Closing and
 // Closed, or Failed when it never started.
@@ -814,7 +839,12 @@ func (r *SessionReconciler) send(ctx context.Context, s *accessv1.AccessSession,
 // in a later pass that read it back, so a manifest in the store whose digest
 // is not the recorded one was put there by someone else. A seal cut short is
 // done again to the same manifest. A store that refuses the seal is tried
-// again after sealRetry; a recording the store holds broken is recorded
+// again after sealWait, for as long as it refuses, and the session says so in
+// its condition RecordingHealthy, SealFailing, with the first refusal of each
+// wait (the log has every one). A seal that succeeds only after the keeping
+// time has ended states that end everywhere and says that no lock is claimed.
+// A recording of which nothing was stored is recorded failed, NothingRecorded,
+// and no seal is claimed. A recording the store holds broken is recorded
 // failed, and the session closes without it; a tampered one (a manifest or a
 // signature the seal did not write) fails the session, and nothing is signed.
 func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession, now time.Time) (bool, time.Duration, error) {
@@ -837,7 +867,12 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 	if err != nil {
 		return false, 0, err
 	}
-	b, signature, err := recording.Seal(ctx, r.Store, r.Signer, rec.Prefix, rec.ManifestSHA256, &m, until)
+	lock := until
+	if until.Before(now.Add(lockMargin)) {
+		lock = now.Add(lateLock)
+	}
+	m.RetainUntil = until.Format(time.RFC3339)
+	b, signature, err := recording.Seal(ctx, r.Store, r.Signer, rec.Prefix, rec.ManifestSHA256, &m, lock)
 	if errors.Is(err, recording.ErrUnrecorded) {
 		rec.ManifestSHA256 = recording.Digest(b)
 		return false, 0, nil // the write of the digest wakes the pass that writes the manifest
@@ -845,6 +880,13 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 	c := metav1.Condition{Type: accessv1.ConditionRecordingHealthy, Status: metav1.ConditionFalse, LastTransitionTime: metav1.NewTime(now)}
 	var broken *recording.IntegrityError
 	switch {
+	case errors.Is(err, recording.ErrNothingRecorded):
+		rec.State, c.Reason, c.Message = accessv1.RecordingFailed, "NothingRecorded", "nothing was recorded: "+err.Error()
+		if len(rec.Streams) > 0 { // chunks were acknowledged, and none is there
+			c.Reason, c.Message = "IntegrityFailed", "the recording cannot be sealed: the chunks stored are gone: "+err.Error()
+		}
+		meta.SetStatusCondition(&s.Status.Conditions, c)
+		return true, 0, nil
 	case errors.As(err, &broken) && broken.Tampered:
 		rec.State, c.Reason, c.Message = accessv1.RecordingFailed, "Tampered", "the recording is tampered and nothing is signed: "+err.Error()
 		meta.SetStatusCondition(&s.Status.Conditions, c)
@@ -854,9 +896,17 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 		meta.SetStatusCondition(&s.Status.Conditions, c)
 		return true, 0, nil
 	case err != nil:
-		c.Reason, c.Message = "SealFailing", fmt.Sprintf("the recording is not sealed yet, tried again in %s: %v", sealRetry, err)
-		meta.SetStatusCondition(&s.Status.Conditions, c)
-		return false, sealRetry, nil
+		wait := sealWait(now.Sub(rec.SealedAt.Time))
+		log.FromContext(ctx).Info("the recording is not sealed yet", "session", client.ObjectKeyFromObject(s), "tryAgainIn", wait.String(), "refusal", err.Error())
+		// The text of a refusal may differ at each try (a local port in it):
+		// the one that stands is kept while the reason and the wait are the
+		// same, or each write would wake the next try at once.
+		text := fmt.Sprintf("the recording is not sealed yet, tried again in %s: ", wait)
+		if old := meta.FindStatusCondition(s.Status.Conditions, c.Type); old == nil || old.Reason != "SealFailing" || !strings.HasPrefix(old.Message, text) {
+			c.Reason, c.Message = "SealFailing", text+err.Error()
+			meta.SetStatusCondition(&s.Status.Conditions, c)
+		}
+		return false, wait, nil
 	}
 	digest := recording.Digest(b)
 	if err := r.send(ctx, s, events.SubjectRecordingSealed, "sealed", events.RecordingSealed{OpeningID: s.Annotations[broker.AnnotationOpening],
@@ -870,6 +920,10 @@ func (r *SessionReconciler) seal(ctx context.Context, s *accessv1.AccessSession,
 		rec.Streams = append(rec.Streams, accessv1.RecordingStream{Name: st.Name, Chunks: st.Chunks, Bytes: st.Bytes, Chain: st.Chain})
 	}
 	c.Status, c.Reason, c.Message = metav1.ConditionTrue, "Sealed", "the recording is sealed and its manifest signed"
+	if !until.After(now) {
+		c.Reason = "SealedAfterKeepingTime"
+		c.Message += "; its keeping time had already ended at " + events.Time(until) + ", before the seal, so no lock is claimed for it"
+	}
 	meta.SetStatusCondition(&s.Status.Conditions, c)
 	r.index(ctx, s, rec.Prefix, digest, m.Streams)
 	return true, 0, nil
