@@ -192,6 +192,7 @@
   {"name": "reflector-to-api", "from": {"namespace": "reflector"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
   {"name": "dns-zone-jobs-to-api", "from": {"namespace": "powerdns"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
   {"name": "shared-data-to-api", "from": {"namespace": "shared-data"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
+  {"name": "catalyst-system-to-gateway", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "kube-system", "service": "cilium-gateway-cilium-gateway", "port": 443}, "expect": "allow"},
   {"name": "catalyst-system-to-api", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
   {"name": "org-services-to-api", "from": {"namespace": "org-services"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
 # CTL-205: the provisioning service creates an Organization on catalyst-api

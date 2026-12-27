@@ -61,12 +61,16 @@ kubeconfigs catalyst-api keeps for the follower (the force reconcile of a
 stalled release and the gateway reconciler of the follower,
 handler/cutover_secondary_kubeconfigs.go), a node of the ClusterMesh and so
 the entity remote-node (no value of the kit holds that address); the
-gateway's Service cilium-gateway-<gateway> on 443, which the serving probe of
-the Application controller and of the continuum observer dials
-(core/controllers/pkg/serving/serving.go lines 191 to 206) and which Cilium
-judges as the entity ingress; the pool-domain manager pool.openova.io on 443
-(POOL_DOMAIN_MANAGER_URL, which the chart renders on the mothership only);
-the Sovereign's mail relay
+gateway on 443 and 8443, at the load balancer addresses in the status of its
+Service, which the serving probe of the Application controller and of the
+continuum observer dials (GatewayInsideAddresses of
+core/controllers/pkg/serving/gateway_address.go): the address of a node, which
+Cilium judges as the entity host or remote-node and never by a range, an
+address of the Service, which it judges as the entity ingress, or the address
+of a cloud's load balancer, which is outside the cluster and is named as each
+region's edgeAddress in the network registry; the pool-domain manager
+pool.openova.io on 443 (POOL_DOMAIN_MANAGER_URL, which the chart renders on
+the mothership only); the Sovereign's mail relay
 mail.<sovereignFQDN> on 587 (the PIN mail, CATALYST_SMTP_HOST from the Secret
 bp-stalwart-sovereign writes), by its DNS name and as the relay's pods of
 namespace platform; the cloud's own API on 443 at the ranges of
@@ -133,8 +137,23 @@ egress:
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
   - toEntities: [remote-node]
     toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
-  - toEntities: [ingress]
-    toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - toEntities: [ingress, host, remote-node]
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "8443", protocol: TCP}]}]
+{{- $registry := .Values.networkRegistry | default "" }}
+{{- if not $registry }}
+{{- $cm := lookup "v1" "ConfigMap" "flux-system" "sovereign-network-registry" | default dict }}
+{{- $registry = get (default dict $cm.data) "NETWORK_REGISTRY_JSON" | default "" }}
+{{- end }}
+{{- $edges := list }}
+{{- if $registry }}
+{{- range (default list (fromJson (toString $registry)).regions) }}
+{{- with .edgeAddress }}{{- $edges = append $edges (ternary (printf "%s/128" .) (printf "%s/32" .) (contains ":" .)) }}{{- end }}
+{{- end }}
+{{- end }}
+{{- with $edges | uniq }}
+  - toCIDR: {{ toJson . }}
+    toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "8443", protocol: TCP}]}]
+{{- end }}
   - toFQDNs: [{matchName: "pool.openova.io"}]
     toPorts: [{ports: [{port: "443", protocol: TCP}]}]
   - toCIDR: ["8.8.8.8/32", "1.1.1.1/32", "9.9.9.9/32", "208.67.222.222/32", "4.2.2.1/32"]
