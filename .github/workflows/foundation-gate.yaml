@@ -1040,7 +1040,14 @@ jobs:
             GATE_KUBECONFIG_A="$KA" GATE_KUBECONFIG_B="$KB" \
             bash e2e/gate/run.sh "${checks[@]}" > "$d/harness.log" 2>&1
           rc=$?
-          { echo "### Console regression (${checks[*]}), harness exit code $rc"; echo; echo '```'; tail -n 300 "$d/harness.log"; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          # On a refused request Playwright prints the session cookie of the request, so what leaves this machine is
+          # filtered (gate-parent-job.sh redact): the end of the output here, the result files for the record and the upload.
+          redact() { bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" redact "$@"; }
+          { echo "### Console regression (${checks[*]}), harness exit code $rc"; echo; echo '```'; tail -n 300 "$d/harness.log" | redact; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          for f in "$d/results/"*.json; do
+            [ -f "$f" ] || continue
+            { redact json < "$f" > "$d/redacted" && cp "$d/redacted" "$f"; } || rm -f "$f"
+          done
       - name: "Console regression: delete the identities of this run"
         if: always() && steps.console.outcome != 'skipped'
         env:
@@ -1147,12 +1154,11 @@ jobs:
         if: always() && (steps.console.outcome != 'skipped' || steps.console_parent.outcome != 'skipped')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          # The traces stay on the machine: a trace holds the requests of the test with its session cookie.
+          # The traces and every error-context.md stay on the machine: they hold the requests of the test with its session cookie.
           name: console-regression-${{ env.GATE_ENV }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
             ${{ runner.temp }}/console/results/*.json
             ${{ runner.temp }}/console/test-results/**/*.png
-            ${{ runner.temp }}/console/test-results/**/error-context.md
           if-no-files-found: ignore
       - name: "Parent execution: delete the Job and its Secrets"
         if: always() && steps.mode.outputs.execution == 'parent'

@@ -74,6 +74,8 @@
 #        and plan prints commit=false, result=NOT-MEASURED (FAIL for unreachable) and the line
 #        discovery=true in every state, a complete chain's too. Any value of GATE_DISCOVERY but empty
 #        or false is a discovery run.
+#   gate-parent-job.sh redact [json]         stdin to stdout without the session and credential values that the browser
+#                                            harness may print (redact); json: a result file, which stays valid JSON
 #   gate-parent-job.sh recipe job <base>|probe|browser <job image>   prints a generated Containerfile
 #   gate-parent-job.sh inner addresses|live|regions|update|browser   in the Job, container gate
 #   gate-parent-job.sh probe                 in the Job, container probe (live only)
@@ -824,6 +826,21 @@ emit_file() { # $1 the name in the folder of the run, $2 the file
   echo "GATE-FILE-END $1"
 }
 
+redact() { # stdin to stdout, the values of a session and of a credential blanked; $1 = json: valid JSON stays valid
+  # The one filter of everything that the browser harness writes and that leaves its Job or its machine: on a refused
+  # request Playwright prints the request's headers, the console session among them, into its output and its files.
+  # Blanked: the rest of a line after cookie:, set-cookie: and authorization:, the value of catalyst_session=, a bearer
+  # token and anything shaped like a JWT. In JSON a value ends where its string ends. LC_ALL=C: a byte that is no
+  # UTF-8 must not end a match early.
+  local quote="\\\\*[\"']" rest='.*'
+  [ "${1:-}" != json ] || { quote="\\\\[\"']|'"; rest='([^"\\]|\\.)*'; }
+  LC_ALL=C sed -E \
+    -e "s#((set-)?cookie|(proxy-)?authorization)($quote)?[[:space:]]*:$rest#\\1: [blanked]#Ig" \
+    -e "s#(catalyst_session(=|%3D))($quote)?[^;&[:space:]\"'\\,]*#\\1[blanked]#Ig" \
+    -e 's#(bearer[[:space:]]+)[A-Za-z0-9._~+/=-]{16,}#\1[blanked]#Ig' \
+    -e 's#eyJ[A-Za-z0-9_-]{8,}(\.[A-Za-z0-9_-]*)*#[blanked]#g'
+}
+
 inner_setup() {
   mkdir -p "$SCRATCH/home" "$SCRATCH/tmp"
   KA="$SECRET_DIR/ka"; KB="$SECRET_DIR/kb"
@@ -1347,7 +1364,8 @@ inner_browser() {
   browser_cleanup
   trap - EXIT TERM INT
   if [ -f "$d/harness.log" ]; then
-    emit_file harness.log <(tail -n 2000 "$d/harness.log")
+    # emit_file takes a file, not a pipe.
+    tail -n 2000 "$d/harness.log" | redact > "$SCRATCH/harness.log" && emit_file harness.log "$SCRATCH/harness.log"
   fi
   if [ -n "$BROWSER_WHY" ]; then
     echo "GATE-ERROR console regression: not run, $BROWSER_WHY"
@@ -1355,14 +1373,17 @@ inner_browser() {
     out "not_run=$BROWSER_WHY"
     return 0
   fi
-  for id in $GATE_BROWSER_CHECKS; do emit_file "results/$id.json" "$d/results/$id.json"; done
-  # The screenshots of failed tests, bounded because the log of the container carries them. The traces stay in the Job:
-  # a trace holds the requests of the test with its session cookie.
+  for id in $GATE_BROWSER_CHECKS; do
+    [ -f "$d/results/$id.json" ] || continue
+    redact json < "$d/results/$id.json" > "$SCRATCH/result.json" && emit_file "results/$id.json" "$SCRATCH/result.json"
+  done
+  # The screenshots of failed tests, bounded because the log of the container carries them. Nothing else of
+  # test-results leaves the Job: a trace and an error-context.md hold the requests of the test with its session cookie.
   while IFS= read -r -d '' f; do
     [ "$k" -lt 12 ] || break
     k=$((k + 1))
     emit_file "test-results/$k-$(basename "$(dirname "$f")" | tr -c 'A-Za-z0-9._\n-' _)/$(basename "$f" | tr -c 'A-Za-z0-9._\n-' _)" "$f"
-  done < <(find "$d/test-results" -type f \( -name '*.png' -o -name error-context.md \) -size -300k -print0 | sort -z)
+  done < <(find "$d/test-results" -type f -name '*.png' -size -300k -print0 | sort -z)
   summ "Console regression: the harness ran in the browser Job on the parent"
 }
 
@@ -1392,7 +1413,7 @@ cmd_browser() { # container browser: waits for the sessions, runs the commit's h
       bash e2e/gate/run.sh $GATE_BROWSER_CHECKS ) > "$d/harness.log" 2>&1 || rc=$?
   echo "$rc" > "$SHARED/browser.rc"
   touch "$SHARED/browser.done"
-  tail -n 300 "$d/harness.log"
+  tail -n 300 "$d/harness.log" | redact
   echo "browser: the harness ended with exit code $rc"
   kill "$beat" 2> /dev/null || true
 }
@@ -2166,6 +2187,29 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
   [ "$o" != 0 ] && [ ! -d "$T/r20/files/results" ] && grep -q 'delete job gate-73-1-browser-[0-9a-f]* ' "$T/calls"
   ok $? "browser: a Job that dies leaves no result file, ends the run with a failure and is deleted"
 
+  # redact: the one filter of what the browser harness wrote; the values are dummies
+  local DC=dummy-cookie-value-1 DB=dummy-bearer-value-2 DJ="ey""JhbGciOiJub25l.dummy-body-3.dummy-sign-4"
+  LEAKS() { grep -rqE 'dummy-(cookie|bearer|body|sign)' "$@"; }
+  mkdir -p "$T/rd"
+  printf '%s\n' "    - cookie: catalyst_session=$DC; other=\"a b\"; third=$DC" "Set-Cookie: x=$DC; Path=/" "  AUTHORIZATION: Bearer $DB" \
+    "{\"cookie\": \"catalyst_session=$DC\"}" "{ 'authorization': 'Basic $DB' }" "at /x?catalyst_session=$DC&a=1" "Bearer $DB" "value $DJ" \
+    $'cookie: \xff'"$DC" > "$T/rd/in"
+  redact < "$T/rd/in" > "$T/rd/out"
+  [ "$(wc -l < "$T/rd/out")" = 9 ] && [ "$(grep -c '\[blanked\]' "$T/rd/out")" = 9 ] && LEAKS "$T/rd/in" && ! LEAKS "$T/rd/out" \
+    && grep -qxF 'at /x?catalyst_session=[blanked]&a=1' "$T/rd/out"
+  ok $? "redact: no value of cookie:, set-cookie:, authorization:, catalyst_session=, a bearer token or a JWT passes, in any spelling"
+  printf '%s\n' "  1) ACC-G04 the cookie banner is shown" "Error: apiRequestContext.get: connect ECONNREFUSED 192.0.2.1:443" "431 passed (3.2m)" > "$T/rd/plain"
+  redact < "$T/rd/plain" | cmp -s - "$T/rd/plain"
+  ok $? "CONTROL: redact: a line without such a value stays as it is"
+  jq -n --arg a "GET cookie: catalyst_session=$DC; q=\"$DC\"" --arg b "{\"authorization\": \"Bearer $DB\"} \\" --arg c "$DJ" \
+    '{id: "ACC-G04", status: "FAIL", steps: [{error: $a, n: 1}, {error: $b, n: 2}, {error: $c, n: 3}], end: true}' > "$T/rd/in.json"
+  redact json < "$T/rd/in.json" > "$T/rd/out.json"
+  LEAKS "$T/rd/in.json" && ! LEAKS "$T/rd/out.json" \
+    && [ "$(jq -r '[.id, .status, .end, (.steps | length), .steps[2].n] | join(" ")' "$T/rd/out.json")" = "ACC-G04 FAIL true 3 3" ]
+  ok $? "redact: a result file loses the values only and stays valid JSON"
+  bash "$SELF" redact < "$T/rd/in" | cmp -s - "$T/rd/out" && bash "$SELF" redact json < "$T/rd/in.json" | cmp -s - "$T/rd/out.json"
+  ok $? "redact: the command that the workflow uses is the same filter"
+
   # mode browser: the container gate, against a stand-in of the realm (a folder with one file a user)
   browser_case() { # $1 name, $2 a line run after the containers' files are laid; prints into $T/$1/out
     local B="$T/$1"
@@ -2220,6 +2264,17 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
     && [ -e "$T/b5/shared/browser.skip" ] && [ "$(browser_left b5)" = "$KEPT" ]
   ok $? "browser: when a session cannot be made the harness is not started, and the users made so far are deleted"
 
+  # What Playwright writes when a request with the session is refused, in every file of the harness.
+  # shellcheck disable=SC2016  # browser_case expands it
+  browser_case b6 'echo 1 > "$SHARED/browser.rc"; touch "$SHARED/browser.done"
+    cp "$T/rd/in" "$SCRATCH/console/harness.log"; echo "431 passed" >> "$SCRATCH/console/harness.log"
+    cp "$T/rd/in" "$SCRATCH/console/test-results/a b/error-context.md"; cp "$T/rd/in.json" "$SCRATCH/console/results/ACC-G04.json"'
+  echo GATE-DONE >> "$T/b6/out"
+  parse_log "$T/b6/out" "$T/b6/back" 2> /dev/null && ! LEAKS "$T/b6/out" "$T/b6/back" && [ -z "$(find "$T/b6/back" -name '*error-context*')" ] \
+    && grep -qx '431 passed' "$T/b6/back/files/harness.log" && [ "$(jq -r .status "$T/b6/back/files/results/ACC-G04.json")" = FAIL ] \
+    && [ -f "$T/b6/back/files/test-results/1-a_b/shot_1.png" ]
+  ok $? "browser: harness.log, the result files and the screenshots come back without a cookie or a bearer value, error-context.md never does"
+
   # mode browser: the container browser, with a stand-in of the harness
   mkdir -p "$T/bc/shared/sessions" "$T/bc/scratch" "$T/bc/cand/$HARNESS_DIR/e2e/gate"
   # shellcheck disable=SC2016  # the stand-in expands them
@@ -2231,6 +2286,13 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
   [ "$o" = 0 ] && [ "$(cat "$T/bc/shared/browser.rc")" = 1 ] && [ -e "$T/bc/shared/browser.done" ] && [ -e "$T/bc/shared/browser.beat" ] \
     && [ -e "$T/bc/scratch/console/results/ACC-G04.json" ] && grep -qx 'ACC-G04 INF-G12|envone.omani.works|v-session' "$T/bc/out"
   ok $? "browser: the container browser runs the commit's harness with the checks and the sessions, and leaves its exit code"
+  # shellcheck disable=SC2016  # the stand-in expands it
+  printf '%s\n' 'cat "$GATE_KUBECONFIG_A"' 'cat "$GATE_KUBECONFIG_A" >&2' 'echo "431 passed"' > "$T/bc/cand/$HARNESS_DIR/e2e/gate/run.sh"
+  cp "$T/rd/in" "$T/bc/ka"
+  ( SHARED="$T/bc/shared" SCRATCH="$T/bc/scratch" SECRET_DIR="$T/bc" CANDIDATE_ROOT="$T/bc/cand" ENV_LABEL=envone GATE_BROWSER_CHECKS="$CHECKS"
+    cmd_browser ) > "$T/bc/out" 2>&1
+  LEAKS "$T/bc/scratch/console/harness.log" && ! LEAKS "$T/bc/out" && grep -qx '431 passed' "$T/bc/out"
+  ok $? "browser: the log of the container browser holds the harness's output without a cookie or a bearer value"
   mkdir -p "$T/bs/shared"; touch "$T/bs/shared/browser.skip"
   ( SHARED="$T/bs/shared" SCRATCH="$T/bs/scratch" SECRET_DIR="$T/bs" CANDIDATE_ROOT="$T/bc/cand" ENV_LABEL=envone GATE_BROWSER_CHECKS="$CHECKS"
     cmd_browser ) > "$T/bs/out" 2>&1
@@ -2251,6 +2313,7 @@ case "${1:-}" in
   run) shift; cmd_run "$@" ;;
   cleanup) shift; cmd_cleanup "$@" ;;
   not-run) shift; cmd_not_run "$@" ;;
+  redact) shift; redact "$@" ;;
   wait) shift; cmd_wait "$@" ;;
   plan) shift; cmd_plan "$@" ;;
   recipe) shift; cmd_recipe "$@" ;;
