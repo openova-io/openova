@@ -73,6 +73,7 @@ func TestDispatch(t *testing.T) {
 		{[]string{"node-registries"}, 1, `{"command":"node-registries","result":"failed","evidence":[],"error":"usage: node-registries --to <file> [--self-to <file>] [--hosted-rewrites <json>] [--namespace <ns>] [--name <configmap>]"}`},
 		{[]string{"api-admission-gate", "x"}, 1, `{"command":"api-admission-gate","result":"failed","evidence":[],"error":"usage: sovereign-ops api-admission-gate --host <mounted root of the node> --policy <MutatingAdmissionPolicy> --release <namespace>/<HelmRelease> --namespace <namespace of the Gateways>"}`},
 		{[]string{"node-ssh-trust", "x"}, 1, `{"command":"node-ssh-trust","result":"failed","evidence":[],"error":"usage: node-ssh-trust [--host <dir>] [--login <name>] [--principal <name>] [--namespace <ns>] [--name <configmap>]"}`},
+		{[]string{"old-test-pods", "x"}, 1, `{"command":"old-test-pods","result":"failed","evidence":[],"error":"usage: old-test-pods"}`},
 		{[]string{"listener-ca", "x"}, 1, `{"command":"listener-ca","result":"failed","evidence":[],"error":"usage: listener-ca [--ca-file <file>] [--namespace <ns>] [--reflect-to <ns>,...] [--peers <region>,... --domain <fqdn>]"}`},
 		{[]string{"file-place", "--self"}, 1, `{"command":"file-place","result":"failed","evidence":[],"error":"usage: file-place (--from <file> --sha256 <hex> | --self) --to <file> [--every <duration>]"}`},
 		{[]string{"sovereign-object", "x"}, 1, `{"command":"sovereign-object","result":"failed","evidence":[],"error":"usage: sovereign-object"}`},

@@ -2,6 +2,7 @@ package suite
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -46,6 +47,11 @@ import (
 // their conditions, counts and completion time. A hook is a function test when
 // the Job of its name carries functionTestLabel or its name ends in
 // functionTestSuffix, so a Job that is gone is a failure too.
+//
+// The checks that install or change something and then wait for its function
+// test (SVC-G02, SVC-G04, SVC-G05 and the migration fixture) read the same Jobs
+// with one difference: they have a wait of their own, so a Job that still runs
+// is pending for them however long Flux waited (proofsAwaited).
 //
 // A test hook that spec.test.filters leaves out is not judged: Helm never
 // runs it, so it keeps no phase in the newest revision (proofsSkipped).
@@ -205,17 +211,11 @@ func (proofsCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder) 
 	return nil
 }
 
-// proofOf returns the result of the function test of the newest revision of
-// one HelmRelease, and why when the result is not pass. It knows only the phases
-// Flux recorded; check SVC-G06 judges the function tests by their Jobs
-// (proofsByJob).
-func proofOf(hr kube.Object) (result, why string) {
-	return proofWith(hr, nil)
-}
-
-// proofWith is proofOf with a judge for the hooks that are decided elsewhere:
-// it returns the result and the reason of such a hook, and an empty result for
-// a hook whose recorded phase decides.
+// proofWith returns the result of the function test of the newest revision of
+// one HelmRelease, and why when the result is not pass. The judge decides the
+// hooks that have a Job (proofsByJob, proofsAwaited): it returns the result and
+// the reason of such a hook, and an empty result for a hook whose recorded phase
+// decides. Without a judge every phase Flux recorded decides.
 func proofWith(hr kube.Object, judge func(name string, hook kube.Object) (result, why string)) (result, why string) {
 	if enabled, _ := hr.Get("spec", "test", "enable").(bool); !enabled {
 		return proofNone, "spec.test.enable is not true"
@@ -301,17 +301,103 @@ func proofsJobs(ctx context.Context, region kube.Region) (map[string]kube.Object
 	if err != nil {
 		return nil, err
 	}
+	return proofsJobsByKey(list), nil
+}
+
+// proofsJobsByKey returns the Jobs by "<namespace>/<name>".
+func proofsJobsByKey(list []kube.Object) map[string]kube.Object {
 	jobs := map[string]kube.Object{}
 	for _, job := range list {
 		jobs[job.Namespace()+"/"+job.Name()] = job
 	}
-	return jobs, nil
+	return jobs
 }
 
 // proofsByJob returns the result of one HelmRelease with its function tests
 // decided by their Jobs, why when it is not pass, and whether it passed late:
 // the Job has passed, and Flux recorded another phase than Succeeded.
 func proofsByJob(hr kube.Object, jobs map[string]kube.Object, now time.Time) (result, why string, late bool) {
+	return proofsJudged(hr, jobs, func(job, hook kube.Object) (string, string) {
+		return proofsJobResult(job, hook, proofsTimeout(hr), now)
+	})
+}
+
+// proofsAwaited is proofsByJob for a reader that waits for the result. A Job
+// that has neither passed nor failed is pending, also when Flux has ended its
+// own wait and recorded Failed: the Job runs on and may pass later. A Job that
+// is not there is pending only until Flux has ended its wait, because Helm
+// records the hook before it creates the Job.
+func proofsAwaited(hr kube.Object, jobs map[string]kube.Object, now time.Time) (result, why string) {
+	result, why, _ = proofsJudged(hr, jobs, func(job, hook kube.Object) (string, string) {
+		decided, reason := proofsJobResult(job, hook, proofsTimeout(hr), now)
+		phase := hook.Str("phase")
+		complete, _, _, _ := job.Condition("Complete")
+		failed, _, _, _ := job.Condition("Failed")
+		switch {
+		case job == nil && phase != "Succeeded" && phase != "Failed":
+			return proofPending, reason
+		case job != nil && complete != "True" && failed != "True":
+			return proofPending, reason
+		}
+		return decided, reason
+	})
+	return result, why
+}
+
+// proofsAwait waits until the function test of every HelmRelease of the
+// Application app in namespace ns has a result, and wants each to pass. A
+// release without a function test fails. each, when it is not nil, checks every
+// HelmRelease first. The HelmReleases are read before the Jobs, so a hook that
+// is recorded meets the Job of its own revision.
+func proofsAwait(ctx context.Context, kubectl kubectlFunc, region kube.Region, wait, every time.Duration, ev Evidence, ns, app string, each func(hr kube.Object) error) error {
+	results := map[string]string{}
+	ev["function_tests"] = results
+	_, err := poll(ctx, wait, every, func() (bool, string, error) {
+		out, err := kubectl(region, ctx, nil, "-n", ns, "get", hrResource, "-l", secAppAppLabel+"="+app, "-o", "json")
+		if err != nil {
+			return false, err.Error(), nil
+		}
+		var releases, tests struct {
+			Items []kube.Object `json:"items"`
+		}
+		if err := json.Unmarshal(out, &releases); err != nil {
+			return false, "", fmt.Errorf("the HelmReleases of %s are not JSON: %v", app, err)
+		}
+		if len(releases.Items) == 0 {
+			return false, fmt.Sprintf("no HelmRelease labelled %s=%s in namespace %s", secAppAppLabel, app, ns), nil
+		}
+		if out, err = kubectl(region, ctx, nil, "-A", "get", "jobs.batch", "-l", functionTestLabel+"=true", "-o", "json"); err != nil {
+			return false, err.Error(), nil
+		}
+		if err := json.Unmarshal(out, &tests); err != nil {
+			return false, "", fmt.Errorf("the function-test Jobs are not JSON: %v", err)
+		}
+		jobs, pending := proofsJobsByKey(tests.Items), ""
+		for _, hr := range releases.Items {
+			if each != nil {
+				if err := each(hr); err != nil {
+					return false, "", err
+				}
+			}
+			result, why := proofsAwaited(hr, jobs, time.Now())
+			results[hr.Name()] = nonEmpty(why, result)
+			switch result {
+			case proofPass:
+			case proofPending:
+				pending = hr.Name() + ": " + why
+			default:
+				return false, "", fmt.Errorf("the function test of %s is %s: %s", hr.Name(), result, why)
+			}
+		}
+		return pending == "", pending, nil
+	})
+	return err
+}
+
+// proofsJudged is proofWith with verdict as the judge of the function-test Jobs;
+// late says that the release passed and Flux recorded another phase than
+// Succeeded for one of them.
+func proofsJudged(hr kube.Object, jobs map[string]kube.Object, verdict func(job, hook kube.Object) (result, why string)) (result, why string, late bool) {
 	result, why = proofWith(hr, func(name string, hook kube.Object) (string, string) {
 		namespace := nonEmpty(hr.Objects("status", "history")[0].Str("namespace"), hr.Namespace())
 		job, found := jobs[namespace+"/"+name]
@@ -319,7 +405,7 @@ func proofsByJob(hr kube.Object, jobs map[string]kube.Object, now time.Time) (re
 			return "", ""
 		}
 		phase := hook.Str("phase")
-		decided, reason := proofsJobResult(job, hook, proofsTimeout(hr), now)
+		decided, reason := verdict(job, hook)
 		if decided == proofPass {
 			late = late || phase != "Succeeded"
 			return decided, ""

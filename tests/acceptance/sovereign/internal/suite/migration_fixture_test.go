@@ -49,6 +49,8 @@ type migrationCluster struct {
 	admitForeign      bool
 	refusal           string
 	noHooks           bool                     // the release records no test hook
+	hookName          string                   // the test hook it records, migrationFunctionTest when ""
+	testJob           string                   // its Job: "failed", "running", "gone" or completed when ""
 	hookPhase         string                   // the phase of the test hook, Succeeded when ""
 	onCancel          string                   // "machine" (only the machine ends), "phase" (only the Migration phase ends), "deleting", "removed", "other" (another machine ends) or "ignored"; "" ends both
 	noServerID        bool                     // a landed machine records no server id
@@ -94,10 +96,15 @@ func (c *migrationCluster) put(resource, ns string, o obj) {
 func (c *migrationCluster) installRelease() {
 	status := obj{"conditions": c.releaseConditions}
 	if !c.noHooks {
-		status["history"] = []any{obj{"testHooks": obj{migrationFunctionTest: obj{"phase": nonEmpty(c.hookPhase, "Succeeded")}}}}
+		status["history"] = []any{obj{"namespace": migrationNS, "testHooks": obj{nonEmpty(c.hookName, migrationFunctionTest): obj{
+			"phase": nonEmpty(c.hookPhase, "Succeeded"), "lastStarted": "2026-12-19T07:00:00Z"}}}}
+	}
+	if c.testJob != "gone" {
+		job := proofsJobOf(migrationNS, migrationFunctionTest, map[string]string{"": "Complete", "failed": "Failed"}[c.testJob])
+		c.put("jobs.batch", migrationNS, job)
 	}
 	c.put(resHelmRelease, migrationReleaseNS, obj{"metadata": obj{"name": migrationRelease, "namespace": migrationReleaseNS},
-		"status": status})
+		"spec": obj{"test": obj{"enable": true}}, "status": status})
 	if !c.noController {
 		c.put("deployment", migrationNS, obj{"metadata": obj{"name": migrationController, "namespace": migrationNS},
 			"spec": obj{"template": obj{"spec": obj{"containers": []any{obj{"name": "controller",
