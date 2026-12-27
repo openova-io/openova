@@ -6,7 +6,7 @@ This page holds what the chart and its operator need to know about the reasons; 
 
 ## Bounded context
 
-The service owns one thing: a notice (a sign-in code today) from the moment a caller hands it
+The service owns one thing: a notice (a sign-in code, or a product's own) from the moment a caller hands it
 over until it is sent, failed or expired. It owns its database, its keys and its delivery state.
 It does not own users, sessions or the decision that a code is needed, and no other service reads
 its tables. In a Sovereign it is the only way from the console to a mailbox once the console is
@@ -20,6 +20,8 @@ switched to it; until then the console uses it only in mode `parent`.
 | Coupling | Asynchronous for the caller: `POST /v1/notices` answers after the write, the state is read by id | The mail server's answer time must not hold the sign-in page |
 | Two Sovereigns | The child calls the parent over HTTPS with a token of its own issuer; the parent verifies it against the key set registered for exactly that child | No shared secret between two Sovereigns, and one child cannot speak for another |
 | Inside one Sovereign | Projected service-account tokens with the audience `notification`, checked by TokenReview | No static token exists |
+| A product's notice type | An immutable version per definition; a notice keeps the version it was taken with | A product changes its text while notices wait; none may leave with values of one version and the text of another |
+| Many products | A caller is one service account, with its own types, name and limit (bulkhead) | One product can neither send as another nor use up its limit |
 | CAP | Consistency before availability: without its database the service takes no notice and `/readyz` is red | A notice taken into memory only could be lost silently |
 | Ordering | None across notices | Each code is valid by itself until it expires |
 
@@ -36,6 +38,9 @@ limit for each child, and an open relay after one mistake).
   mail server's release and is mounted as one file, its password only.
 - No Kubernetes Secret object is created by this chart. A code never stands in a log line, an
   error, an event, a subject or a metric.
+- The name of a caller and its registered notice types stay until the product removes them. A
+  replaced version of a type goes an hour later, when no notice needs it any more. Neither holds a
+  recipient or a value.
 
 ## Surface and fences
 
@@ -43,6 +48,10 @@ limit for each child, and an open relay after one mistake).
 |---|---|
 | Someone else asks for a mail (spoofing) | TokenReview inside, the registered key set between Sovereigns; the audience is checked in both |
 | A child floods the parent | A limit for each caller and each recipient in Valkey |
+| A product floods people, or takes the room of the others | The same limits for each service account; at most 20 callers for each Organization and 50 types for each caller |
+| A product sends as another one | Types and name belong to the service account that the TokenReview names; the Organization is its namespace, and a request that names one is refused |
+| A product's value carries a link of an attacker | The text is the registered one; a value fits its schema, a string holds no address, and a link is https to a host that the type names |
+| Any Pod of the cluster calls the service | Port 8080 is open to the console and to namespaces with an Organization's tier label only |
 | The admin routes are reached from outside | The public route carries three method and path pairs: `POST /v1/notices`, `GET /v1/notices/…` and `PUT /v1/caller/keys`. `/v1/callers` and the probes are not published |
 | A code is read in transit or at rest | TLS between the Sovereigns; sealed content; a database that only this service reaches |
 | The Pod is misused as a way out | The CiliumNetworkPolicy names each peer: the database, Valkey, NATS, DNS, the API server and exactly one way for the mail (own mail server, relay, or parent). `networkPolicy.enabled: false` fails the render |
@@ -64,6 +73,11 @@ limit for each child, and an open relay after one mistake).
 
 ## Risks that are kept
 
+- A Pod inside an Organization's vCluster cannot be a caller: its token comes from the virtual API
+  server, which the TokenReview of the host does not accept. Such a product needs a service account in
+  the Organization's namespace on the host.
+- A service account that is deleted keeps its place among the 20 callers of its Organization as long
+  as it has a registered type.
 - The parent sees the code of its child's user while it sends it. It is sealed at rest, and the
   child chose this parent.
 - A parent whose own cloud closes port 25, or whose address has no reverse name, needs a relay

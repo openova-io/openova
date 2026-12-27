@@ -345,9 +345,12 @@ routes:
   - {component: domain, method: POST, path: "/domain/subdomains", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: domain, method: POST, path: "/domain/verify/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: POST, path: "/notification/send", today: X, writeClass: external, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: notification, method: PUT, path: "/v1/caller", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: PUT, path: "/v1/caller/keys", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: DELETE, path: "/v1/callers/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: PUT, path: "/v1/callers/{id}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: notification, method: DELETE, path: "/v1/notice-types/{name}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
+  - {component: notification, method: PUT, path: "/v1/notice-types/{name}", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: notification, method: POST, path: "/v1/notices", today: D, writeClass: database, operation: "", disposition: keep, batch: "-", package: "-", done: true}
   - {component: openova-mcp, method: TOOL, path: "create_application", today: C, writeClass: git, operation: "", disposition: migrate, batch: A, package: CTL-162, done: true}
   - {component: openova-mcp, method: TOOL, path: "propose_change", today: G, writeClass: git, operation: "", disposition: keep, batch: "-", package: "-", done: true}

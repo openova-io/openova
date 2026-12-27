@@ -308,6 +308,44 @@ func withoutWrapperChart(t *testing.T, out map[string][]byte) map[string][]byte 
 	return cp
 }
 
+// notificationEgress is the rule that opens the way to the notification service
+// (SVC-612).
+const notificationEgress = `    # THE NOTIFICATION SERVICE (SVC-612): a product of the Organization sends
+    # its own notices with the token of its service account in this namespace.
+    # Only the service's Pods, only its port, in the primary region behind a
+    # global Service. It is no entry of agentPlaneServices on purpose: the
+    # service checks a token at the API server of the host, which knows no
+    # token of a vCluster, so the organization fence keeps denying the way to
+    # the pods the vCluster syncs.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: notification
+            k8s:app.kubernetes.io/name: notification
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+`
+
+// withoutNotificationEgress returns a copy of out without that rule in every
+// file that carries it. It fails when no file does.
+func withoutNotificationEgress(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	cp := make(map[string][]byte, len(out))
+	n := 0
+	for k, v := range out {
+		n += strings.Count(string(v), notificationEgress)
+		cp[k] = []byte(strings.ReplaceAll(string(v), notificationEgress, ""))
+	}
+	if n == 0 {
+		t.Fatal("no file opens the way to the notification service")
+	}
+	return cp
+}
+
 // TestRender_DefaultOfferIsByteIdentical: a Sovereign with no published offer
 // (Inputs.Offer nil) and one whose committed offer is the default document
 // render the same bytes for every plan and mode, and those bytes are the ones
@@ -321,8 +359,10 @@ func withoutWrapperChart(t *testing.T, out map[string][]byte) map[string][]byte 
 // also taken without the store's listener TLS, which came later (SEC-330);
 // withoutListenerTLS requires each of its edits. It is taken without the
 // DNS pods the egress rule for port 53 is bound to, which came later as well;
-// withoutClusterDNSPeers requires them. Last, it is taken without the wrapper
-// chart of the virtual cluster; withoutWrapperChart requires it.
+// withoutClusterDNSPeers requires them. It is taken without the wrapper chart
+// of the virtual cluster; withoutWrapperChart requires it. Last, it is taken
+// without the rule to the notification service (SVC-612);
+// withoutNotificationEgress requires it.
 func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 	t.Parallel()
 	committed, err := offer.Parse(offer.Default().Raw)
@@ -360,7 +400,7 @@ func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 		if len(a) == 0 || !reflect.DeepEqual(a, b) {
 			t.Errorf("plan %q mode %q ceiling %q: the render with the default document differs from the one without an offer", c.plan, c.mode, c.cpu)
 		}
-		if got := renderDigest(withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, a))))); got != c.digest {
+		if got := renderDigest(withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, withoutNotificationEgress(t, a)))))); got != c.digest {
 			t.Errorf("plan %q mode %q ceiling %q: render digest %s, want %s (the bytes before BSS-103)", c.plan, c.mode, c.cpu, got, c.digest)
 		}
 	}

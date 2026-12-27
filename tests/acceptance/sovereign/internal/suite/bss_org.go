@@ -230,28 +230,9 @@ func (o onboarding) journey(ctx context.Context, cc *CheckContext, rec StepRecor
 		case cc.API == nil:
 			return errors.New("the run has no console session: the voucher of step 3 is issued by a sovereign-admin")
 		}
-		vals, missing := map[string]string{}, []string{}
-		for _, k := range []string{envMailboxIMAP, envMailboxUser, envMailboxPhrase, envMailboxAddress} {
-			if vals[k] = strings.TrimSpace(o.getenv(k)); vals[k] == "" {
-				missing = append(missing, k)
-			}
-		}
-		switch {
-		case len(missing) == 0:
-			template = vals[envMailboxAddress]
-			if strings.Count(template, "{tag}") != 1 || strings.Count(template, "@") != 1 {
-				return fmt.Errorf("%s must be one address that holds {tag} once, for example gate+{tag}@example.org", envMailboxAddress)
-			}
-			mail = o.mailbox(vals[envMailboxIMAP], "", vals[envMailboxUser], vals[envMailboxPhrase])
-			ev["mailbox"], ev["imap"] = "gate lane", vals[envMailboxIMAP]
-		case len(missing) < 4:
-			return fmt.Errorf("%s not set: set all four BSS_GATE_MAILBOX_* for the gate lane's mailbox, or none for the Sovereign's own", strings.Join(missing, ", "))
-		default:
-			m, t, err := o.sovereignMailbox(ctx, cc, ev)
-			if err != nil {
-				return err
-			}
-			mail, template = m, t
+		var err error
+		if mail, template, err = o.runMailbox(ctx, cc, ev); err != nil {
+			return err
 		}
 		tag = strings.ToLower(o.tag())
 		res.Email, res.OrgSlug = strings.Replace(template, "{tag}", tag, 1), onboardSlugPrefix+tag
@@ -527,6 +508,30 @@ func (o onboarding) sovereignMailbox(ctx context.Context, cc *CheckContext, ev E
 		strings.Join(looked, ", "), where)
 }
 
+// runMailbox is the mailbox of the run and its address with {tag}: the gate
+// lane's when the four BSS_GATE_MAILBOX_* are set, the Sovereign's own when
+// none is.
+func (o onboarding) runMailbox(ctx context.Context, cc *CheckContext, ev Evidence) (codeReader, string, error) {
+	vals, missing := map[string]string{}, []string{}
+	for _, k := range []string{envMailboxIMAP, envMailboxUser, envMailboxPhrase, envMailboxAddress} {
+		if vals[k] = strings.TrimSpace(o.getenv(k)); vals[k] == "" {
+			missing = append(missing, k)
+		}
+	}
+	switch {
+	case len(missing) == 0:
+		template := vals[envMailboxAddress]
+		if strings.Count(template, "{tag}") != 1 || strings.Count(template, "@") != 1 {
+			return nil, "", fmt.Errorf("%s must be one address that holds {tag} once, for example gate+{tag}@example.org", envMailboxAddress)
+		}
+		ev["mailbox"], ev["imap"] = "gate lane", vals[envMailboxIMAP]
+		return o.mailbox(vals[envMailboxIMAP], "", vals[envMailboxUser], vals[envMailboxPhrase]), template, nil
+	case len(missing) < 4:
+		return nil, "", fmt.Errorf("%s not set: set all four BSS_GATE_MAILBOX_* for the gate lane's mailbox, or none for the Sovereign's own", strings.Join(missing, ", "))
+	}
+	return o.sovereignMailbox(ctx, cc, ev)
+}
+
 // forwardedMailbox is the Sovereign's own mailbox: each read starts a port
 // forward to the server's IMAP port, reads, and ends the forward.
 type forwardedMailbox struct {
@@ -544,6 +549,20 @@ func (m forwardedMailbox) Code(ctx context.Context, address string) (string, err
 	}
 	defer stop()
 	return m.o.mailbox(addr, m.host, m.user, m.password).Code(ctx, address)
+}
+
+// Holds is noticeReader over the same forward.
+func (m forwardedMailbox) Holds(ctx context.Context, address, from, subject string) (bool, error) {
+	addr, stop, err := m.o.forward(ctx, m.region, sovMailboxNamespace, m.service, m.port)
+	if err != nil {
+		return false, err
+	}
+	defer stop()
+	r, ok := m.o.mailbox(addr, m.host, m.user, m.password).(noticeReader)
+	if !ok {
+		return false, errNoNoticeReader
+	}
+	return r.Holds(ctx, address, from, subject)
 }
 
 // appHostLabels names the first label of an application's address where it is

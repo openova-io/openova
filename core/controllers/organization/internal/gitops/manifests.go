@@ -1823,6 +1823,24 @@ spec:
             - port: "{{ .Port }}"
               protocol: TCP
 {{- end }}
+    # THE NOTIFICATION SERVICE (SVC-612): a product of the Organization sends
+    # its own notices with the token of its service account in this namespace.
+    # Only the service's Pods, only its port, in the primary region behind a
+    # global Service. It is no entry of agentPlaneServices on purpose: the
+    # service checks a token at the API server of the host, which knows no
+    # token of a vCluster, so the organization fence keeps denying the way to
+    # the pods the vCluster syncs.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: notification
+            k8s:app.kubernetes.io/name: notification
+          matchExpressions:
+            - key: io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
 `
 
 // networkPolicyDoc is the apps-tree filename for the default-deny +

@@ -26,6 +26,7 @@ import (
 	"github.com/openova-io/openova/core/services/notification/internal/credential"
 	"github.com/openova-io/openova/core/services/notification/internal/migrations"
 	"github.com/openova-io/openova/core/services/notification/internal/notice"
+	"github.com/openova-io/openova/core/services/notification/internal/product"
 	"github.com/openova-io/openova/core/services/notification/internal/quota"
 	"github.com/openova-io/openova/core/services/notification/internal/store"
 )
@@ -56,6 +57,8 @@ func (testCallers) Authenticate(_ context.Context, bearer string) (caller.Caller
 	switch bearer {
 	case "child-a", "child-b":
 		return caller.Caller{ID: bearer, Kind: caller.Sovereign, DisplayName: "Example"}, nil
+	case "product-a", "product-b":
+		return caller.Caller{ID: "organization/acme/" + bearer, Kind: caller.Organization, DisplayName: bearer}, nil
 	case "suspended":
 		return caller.Caller{ID: bearer}, caller.ErrSuspended
 	case "forbidden":
@@ -77,6 +80,13 @@ func (q *testQuota) Take(_ context.Context, a quota.Ask) (quota.Decision, error)
 	defer q.mu.Unlock()
 	q.asks = append(q.asks, a)
 	return q.answer, nil
+}
+
+func (q *testQuota) Use(_ context.Context, callerID, _ string, credential bool) (quota.Use, error) {
+	if credential {
+		return quota.Use{Rate: quota.Rate{Burst: 3, Every: 10 * time.Second}, Remaining: 1}, nil
+	}
+	return quota.Use{Rate: quota.Rate{Burst: 60, Every: time.Second}, Remaining: 60 - len(callerID)}, nil
 }
 
 func (q *testQuota) count() int {
@@ -176,7 +186,8 @@ func newFixture(t *testing.T) *fixture {
 	}
 	f.deps = Deps{
 		Callers: testCallers{}, Quota: f.quota, Catalogue: cat, Channels: []channel.Channel{mailOnly{}},
-		Vault: testVault{}, Store: store.NewPostgres(db, f.clock), Signals: noSignals{}, Clock: f.clock,
+		Products: product.NewPostgres(db, f.clock),
+		Vault:    testVault{}, Store: store.NewPostgres(db, f.clock), Signals: noSignals{}, Clock: f.clock,
 	}
 	return f
 }

@@ -100,11 +100,12 @@ func (p *Postgres) Accept(ctx context.Context, n New) (Accepted, error) {
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO notices
 			(id, caller_id, caller_kind, caller_name, notice, credential, language, recipient, recipient_hash,
-			 plain_values, sealed_values, sealed_key_id, expires_at, created_at, updated_at, delete_at)
-			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15)`,
+			 plain_values, sealed_values, sealed_key_id, expires_at, created_at, updated_at, delete_at,
+			 notice_type_id)
+			VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $14, $15, NULLIF($16, ''))`,
 			n.ID, n.Caller.ID, string(n.Caller.Kind), n.Caller.DisplayName, n.Request.Notice, n.Credential,
 			n.Request.Language, recipient, n.RecipientHash, nullable(plain), nullable(sealed), sealedKey,
-			n.Request.ExpiresAt, now, now.Add(deleteAfter)); err != nil {
+			n.Request.ExpiresAt, now, now.Add(deleteAfter), n.TypeID); err != nil {
 			return err
 		}
 		// Of two calls with one key the second waits here for the first one's
@@ -251,9 +252,10 @@ func load(ctx context.Context, tx *sql.Tx, work []Work) error {
 	for i, w := range work {
 		ids[i] = w.NoticeID
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT id, caller_id, caller_kind, caller_name, notice, credential, language,
-		recipient, recipient_hash, plain_values, sealed_values, sealed_key_id, expires_at
-		FROM notices WHERE id = ANY($1)`, pq.Array(ids))
+	rows, err := tx.QueryContext(ctx, `SELECT n.id, n.caller_id, n.caller_kind, n.caller_name, n.notice, n.credential,
+		n.language, n.recipient, n.recipient_hash, n.plain_values, n.sealed_values, n.sealed_key_id, n.expires_at,
+		COALESCE(n.notice_type_id, ''), t.definition
+		FROM notices n LEFT JOIN notice_types t ON t.id = n.notice_type_id WHERE n.id = ANY($1)`, pq.Array(ids))
 	if err != nil {
 		return err
 	}
@@ -265,7 +267,8 @@ func load(ctx context.Context, tx *sql.Tx, work []Work) error {
 		var sealedKey sql.NullString
 		var expires sql.NullTime
 		if err := rows.Scan(&n.ID, &n.Caller.ID, &n.Caller.Kind, &n.Caller.DisplayName, &n.Request.Notice,
-			&n.Credential, &n.Request.Language, &recipient, &n.RecipientHash, &plain, &sealed, &sealedKey, &expires); err != nil {
+			&n.Credential, &n.Request.Language, &recipient, &n.RecipientHash, &plain, &sealed, &sealedKey, &expires,
+			&n.TypeID, &n.Definition); err != nil {
 			return err
 		}
 		if len(recipient) != 0 && json.Unmarshal(recipient, &n.Request.To) != nil {
@@ -473,7 +476,7 @@ func (p *Postgres) addEvent(ctx context.Context, tx *sql.Tx, noticeID string, c 
 		Data:            data,
 	}
 	if c.Kind == caller.Organization {
-		e.Subject = c.ID
+		e.Subject = c.Organization()
 	}
 	payload, err := json.Marshal(e)
 	if err != nil {

@@ -1,6 +1,6 @@
 # bp-notification
 
-The notification service of a Sovereign: it takes the platform's own notices, today the console's sign-in code, and gets them to the person by mail.
+The notification service of a Sovereign: it takes the platform's own notices, today the console's sign-in code, and the notices of the products of its Organizations, and gets them to the person by mail.
 
 **Role in Catalyst.** Platform service of the control plane, installed by the bootstrap kit in the primary region, never from the catalogue. The decision is [ADR-0044](../../docs/adr/0044-notification-service-of-a-parent-sovereign.md); the program is [`core/services/notification`](../../core/services/notification) (command `/notices`); how it is built is in [DESIGN.md](DESIGN.md); where it stands in the model is [`docs/ARCHITECTURE.md`](../../docs/ARCHITECTURE.md).
 
@@ -53,13 +53,31 @@ Each step is proven before the next one starts. The parent comes before the chil
 
 `MAIL_MODE=parent` takes the child's own mail server away in step 8. **Its volume claim must stay until step 9 is proven**, or the way back in step 8 starts with an empty mail store.
 
+## A product's own notices
+
+A product of an Organization sends its own notices with its own service account; no key is handed out. The Organization is the one whose namespace holds the service account, and a request that names another one is refused.
+
+1. Give the Pod a projected service-account token with the audience `notification` and send it as the bearer token to `notification.notification.svc.cluster.local:8080`. The Pod and its service account live in the namespace of the Organization on the host cluster. A Pod inside the Organization's vCluster holds a token of the virtual API server, which this service cannot check.
+2. `PUT /v1/caller` with `{"displayName":"Acme Shop"}`: the name its recipients read as the sender. Until then it is the name of the Organization's namespace.
+3. `PUT /v1/notice-types/welcome` registers the type `welcome`: its text for each language and the schema of its values. The same definition again changes nothing, so a product registers at each start.
+
+   ```json
+   {"defaultLanguage": "en",
+    "values": {"name": {"type": "string", "pattern": "[A-Za-z]+"}},
+    "texts": {"en": {"subject": "Welcome to {{caller}}", "text": "Hello {{name}}, your account is ready."}}}
+   ```
+
+4. `POST /v1/notices` with an `Idempotency-Key` sends it: `{"notice":"welcome","to":{"mail":"owner@example.org"},"language":"en","values":{"name":"Ann"}}`. A type that this service account did not register is answered 422 `unknown-notice`.
+
+`GET /v1/notice-types` lists the types of the caller and `GET /v1/quota` what is left for it. Each caller has a limit of its own; above it the answer is 429 `quota-exceeded` with `Retry-After`. The mail leaves from the environment's own sender address. The requests, the kinds of value and every limit are in [`notification-v1.openapi.yaml`](../../docs/contracts/notification-v1.openapi.yaml).
+
 ## Operation
 
 - **Health.** `/healthz` says that the process lives. `/readyz` answers 200 while the service's own database answers; its field `path` says whether a notice can leave (`open` or `closed`). A closed path does not take the Pods out of service: notices are kept and sent once it opens, as long as they are valid.
 - **Function test.** `helm test` waits for `/readyz` and, in the mode `parent`, for `"path":"open"`. It sends no mail.
 - **Scaling.** Two replicas; the worker takes notices with row locks, so more replicas share the work. The database has one instance.
 - **Regions.** One installation in the primary region. The console of the other region calls the same Service name over the cluster mesh; the stub is `services.notification` of [bp-catalyst-edge-routes](../catalyst-edge-routes).
-- **Backup.** A notice lives 15 minutes at most and its content is deleted once it is sent, so nothing in the database must be restored for service. What a restore would bring back is the register of callers (step 6 writes it again) and the record of past notices.
+- **Backup.** A notice lives 15 minutes at most and its content is deleted once it is sent, so nothing in the database must be restored for service. What a restore would bring back is the register of callers (step 6 writes it again), the notice types of the products (each product registers them again at its start) and the record of past notices.
 - **New vault key.** Add `notification-vault-<id>` to `generatedSecrets` and the id to `vaultKeys.ids`; when it is mounted set `vaultKeys.current`; remove the old id after 15 minutes.
 
 ## Tests

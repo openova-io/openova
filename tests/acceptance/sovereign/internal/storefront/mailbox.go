@@ -15,9 +15,10 @@ import (
 )
 
 // Mailbox reads the sign-in code that the sign-in service mailed to one
-// address of the gate lane's mailbox. It speaks the few IMAP commands it
+// address of the gate lane's mailbox, and tells whether a mail of a given
+// sender and subject arrived there. It speaks the few IMAP commands it
 // needs (RFC 9051) over implicit TLS: LOGIN, EXAMINE INBOX (read-only),
-// UID SEARCH by recipient and subject, UID FETCH BODY.PEEK[TEXT] and LOGOUT.
+// UID SEARCH by recipient, sender and subject, UID FETCH BODY.PEEK[TEXT] and LOGOUT.
 // It changes nothing in the mailbox: EXAMINE opens it read-only and PEEK sets
 // no flag. The password is never printed.
 type Mailbox struct {
@@ -58,9 +59,9 @@ func CodeFrom(body string) string {
 	return ""
 }
 
-// Code returns the code of the newest sign-in mail sent to address, or
-// ErrNoMail when there is none.
-func (m Mailbox) Code(ctx context.Context, address string) (string, error) {
+// open signs in and opens INBOX read-only. The caller calls stop, which signs
+// out and closes the connection.
+func (m Mailbox) open(ctx context.Context) (s *imapSession, stop func(), err error) {
 	dial := m.Dial
 	if dial == nil {
 		dial = func(ctx context.Context, addr string) (net.Conn, error) {
@@ -70,28 +71,40 @@ func (m Mailbox) Code(ctx context.Context, address string) (string, error) {
 	}
 	conn, err := dial(ctx, m.Addr)
 	if err != nil {
-		return "", fmt.Errorf("imap %s: %w", m.Addr, err)
+		return nil, nil, fmt.Errorf("imap %s: %w", m.Addr, err)
 	}
-	defer func() { _ = conn.Close() }()
+	defer func() {
+		if err != nil {
+			_ = conn.Close()
+		}
+	}()
 	if dl, ok := ctx.Deadline(); ok {
 		_ = conn.SetDeadline(dl)
 	} else {
 		_ = conn.SetDeadline(time.Now().Add(2 * time.Minute))
 	}
-	s := &imapSession{r: bufio.NewReader(conn), w: conn}
+	s = &imapSession{r: bufio.NewReader(conn), w: conn}
 	if line, err := s.line(); err != nil || !strings.HasPrefix(line, "* OK") {
-		return "", fmt.Errorf("imap %s: no greeting: %q %v", m.Addr, line, err)
+		return nil, nil, fmt.Errorf("imap %s: no greeting: %q %v", m.Addr, line, err)
 	}
 	if _, _, err := s.cmd("LOGIN " + quote(m.User) + " " + quote(m.Password)); err != nil {
-		return "", fmt.Errorf("imap %s: LOGIN: %w", m.Addr, err)
+		return nil, nil, fmt.Errorf("imap %s: LOGIN: %w", m.Addr, err)
 	}
-	defer func() { _, _, _ = s.cmd("LOGOUT") }()
 	if _, _, err := s.cmd("EXAMINE INBOX"); err != nil {
-		return "", fmt.Errorf("imap %s: EXAMINE INBOX: %w", m.Addr, err)
+		_, _, _ = s.cmd("LOGOUT")
+		return nil, nil, fmt.Errorf("imap %s: EXAMINE INBOX: %w", m.Addr, err)
 	}
-	lines, _, err := s.cmd("UID SEARCH TO " + quote(address) + " SUBJECT " + quote(codeSubject))
+	return s, func() {
+		_, _, _ = s.cmd("LOGOUT")
+		_ = conn.Close()
+	}, nil
+}
+
+// newest is the highest UID that matches the criteria, 0 when none does.
+func (m Mailbox) newest(s *imapSession, criteria string) (uint64, error) {
+	lines, _, err := s.cmd("UID SEARCH " + criteria)
 	if err != nil {
-		return "", fmt.Errorf("imap %s: UID SEARCH: %w", m.Addr, err)
+		return 0, fmt.Errorf("imap %s: UID SEARCH: %w", m.Addr, err)
 	}
 	newest := uint64(0)
 	for _, l := range lines {
@@ -103,6 +116,33 @@ func (m Mailbox) Code(ctx context.Context, address string) (string, error) {
 				newest = n
 			}
 		}
+	}
+	return newest, nil
+}
+
+// Holds tells whether a mail to address arrived whose From line holds from and
+// whose subject holds subject.
+func (m Mailbox) Holds(ctx context.Context, address, from, subject string) (bool, error) {
+	s, stop, err := m.open(ctx)
+	if err != nil {
+		return false, err
+	}
+	defer stop()
+	uid, err := m.newest(s, "TO "+quote(address)+" FROM "+quote(from)+" SUBJECT "+quote(subject))
+	return uid != 0, err
+}
+
+// Code returns the code of the newest sign-in mail sent to address, or
+// ErrNoMail when there is none.
+func (m Mailbox) Code(ctx context.Context, address string) (string, error) {
+	s, stop, err := m.open(ctx)
+	if err != nil {
+		return "", err
+	}
+	defer stop()
+	newest, err := m.newest(s, "TO "+quote(address)+" SUBJECT "+quote(codeSubject))
+	if err != nil {
+		return "", err
 	}
 	if newest == 0 {
 		return "", ErrNoMail

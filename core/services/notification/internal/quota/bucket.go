@@ -51,9 +51,9 @@ return {1, 0}
 // Take asks Valkey. When Valkey does not answer, this replica decides with a
 // small bucket of its own: the service stays up and the limit is approximate.
 func (b *Buckets) Take(ctx context.Context, a Ask) (Decision, error) {
-	class, rate := "notice", b.limits.Notices
+	class, rate := ClassNotice, b.limits.Notices
 	if a.Credential {
-		class, rate = "credential", b.limits.Credentials
+		class, rate = ClassCredential, b.limits.Credentials
 	}
 	keys := []string{keyPrefix + class + ":" + a.Channel + ":" + a.CallerID}
 	rates := []Rate{rate}
@@ -85,6 +85,48 @@ func (b *Buckets) Take(ctx context.Context, a Ask) (Decision, error) {
 		return b.local.take(class+":"+a.CallerID, b.limits.Local, b.clock.Now()), nil
 	}
 	return Decision{Allowed: out[0] == 1, RetryAfter: time.Duration(out[1]) * time.Millisecond}, nil
+}
+
+// useScript answers in how many milliseconds the bucket is full again.
+const useScript = `
+local t = redis.call('TIME')
+local now = tonumber(t[1]) * 1000 + math.floor(tonumber(t[2]) / 1000)
+local full = tonumber(redis.call('GET', KEYS[1]) or now)
+return {math.max(full - now, 0)}`
+
+// Use reads the bucket that Take uses, also the one of this replica alone while
+// Valkey does not answer.
+func (b *Buckets) Use(ctx context.Context, callerID, channel string, credential bool) (Use, error) {
+	class, rate := ClassNotice, b.limits.Notices
+	if credential {
+		class, rate = ClassCredential, b.limits.Credentials
+	}
+	if rate.Burst < 1 || rate.Every < time.Millisecond || b.limits.Local.Burst < 1 || b.limits.Local.Every < time.Millisecond {
+		return Use{}, errors.New("quota: a limit is not set")
+	}
+	evalCtx, cancel := context.WithTimeout(ctx, evalTimeout)
+	defer cancel()
+	out, err := b.store.Eval(evalCtx, useScript, []string{keyPrefix + class + ":" + channel + ":" + callerID}, nil)
+	if err == nil && len(out) != 1 {
+		err = fmt.Errorf("quota: %d numbers from the script, not 1", len(out))
+	}
+	if ctx.Err() != nil {
+		return Use{}, ctx.Err()
+	}
+	b.local.report(ctx, err)
+	if err != nil {
+		now := b.clock.Now()
+		b.local.mu.Lock()
+		defer b.local.mu.Unlock()
+		return used(b.limits.Local, b.local.full[class+":"+callerID].Sub(now)), nil
+	}
+	return used(rate, time.Duration(out[0])*time.Millisecond), nil
+}
+
+// used counts the tokens that a bucket misses when it is full again after rest.
+func used(r Rate, rest time.Duration) Use {
+	missing := (max(rest, 0) + r.Every - 1) / r.Every
+	return Use{Rate: r, Remaining: max(r.Burst-int(missing), 0)}
 }
 
 // local holds the buckets of one replica for the time without Valkey.
