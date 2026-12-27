@@ -54,6 +54,8 @@ import (
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime/schema"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
 )
 
 // cmGVR is the canonical ConfigMap GVR. We fetch ConfigMaps via the
@@ -72,15 +74,15 @@ var errNetworkingNoCache = errors.New("the resource cache is not available")
 // cluster has not answered for that kind. An informer whose first LIST is
 // refused stays empty without an error, so an empty result counts as "none"
 // only after that LIST came back.
-func (h *Handler) networkingList(clusterID, kind string) ([]*unstructured.Unstructured, error) {
-	if h.k8sCache == nil {
+func networkingList(cache *k8scache.Factory, clusterID, kind string) ([]*unstructured.Unstructured, error) {
+	if cache == nil {
 		return nil, errNetworkingNoCache
 	}
-	objs, _, err := h.k8sCache.List(clusterID, kind, labels.Everything())
+	objs, _, err := cache.List(clusterID, kind, labels.Everything())
 	if err != nil {
 		return nil, err
 	}
-	if len(objs) == 0 && !h.k8sCache.Synced()[clusterID][kind] {
+	if len(objs) == 0 && !cache.Synced()[clusterID][kind] {
 		return nil, fmt.Errorf("the cluster has not answered the list of %s yet", kind)
 	}
 	return objs, nil
@@ -88,8 +90,8 @@ func (h *Handler) networkingList(clusterID, kind string) ([]*unstructured.Unstru
 
 // networkingConfigMap reads one ConfigMap of kube-system. nil without an
 // error means that the cluster answered that it does not exist.
-func (h *Handler) networkingConfigMap(ctx context.Context, clusterID, name string) (*unstructured.Unstructured, error) {
-	dyn, err := h.k8sCache.DynamicClientFor(clusterID)
+func networkingConfigMap(ctx context.Context, cache *k8scache.Factory, clusterID, name string) (*unstructured.Unstructured, error) {
+	dyn, err := cache.DynamicClientFor(clusterID)
 	if err != nil {
 		return nil, err
 	}
@@ -146,7 +148,7 @@ func (h *Handler) HandleNetworkingPolicies(w http.ResponseWriter, r *http.Reques
 	}
 
 	for _, kind := range []string{"networkpolicy", "ciliumnetworkpolicy", "ciliumclusterwidenetworkpolicy"} {
-		objs, err := h.networkingList(clusterID, kind)
+		objs, err := networkingList(h.k8sCache, clusterID, kind)
 		if err != nil {
 			writeNetworkingReadFailed(w, err)
 			return
@@ -222,7 +224,7 @@ func (h *Handler) HandleNetworkingClusterMesh(w http.ResponseWriter, r *http.Req
 	// Existence alone is signal: when present, ClusterMesh is configured.
 	// We surface name/age/keys-present without leaking the keys themselves
 	// (k8scache strips Secret data on the cache write path).
-	secrets, err := h.networkingList(clusterID, "secret")
+	secrets, err := networkingList(h.k8sCache, clusterID, "secret")
 	if err != nil {
 		writeNetworkingReadFailed(w, err)
 		return
@@ -246,7 +248,7 @@ func (h *Handler) HandleNetworkingClusterMesh(w http.ResponseWriter, r *http.Req
 	// cluster's name; the value is the apiserver URL. Fetched via the
 	// dynamic client (not the cache) because k8scache strips ConfigMap
 	// .data during redaction.
-	peersCM, err := h.networkingConfigMap(r.Context(), clusterID, "cilium-clustermesh")
+	peersCM, err := networkingConfigMap(r.Context(), h.k8sCache, clusterID, "cilium-clustermesh")
 	if err != nil {
 		writeNetworkingReadFailed(w, err)
 		return
@@ -262,7 +264,7 @@ func (h *Handler) HandleNetworkingClusterMesh(w http.ResponseWriter, r *http.Req
 	// Source 3 — DaemonSet `cilium` in kube-system carries the
 	// `--cluster-name` flag in its container args. We surface that as
 	// the "self" cluster identity.
-	daemonsets, err := h.networkingList(clusterID, "daemonset")
+	daemonsets, err := networkingList(h.k8sCache, clusterID, "daemonset")
 	if err != nil {
 		writeNetworkingReadFailed(w, err)
 		return
@@ -334,7 +336,7 @@ func (h *Handler) HandleNetworkingNetBird(w http.ResponseWriter, r *http.Request
 		Peers:       []netbirdPeer{},
 	}
 
-	deployments, err := h.networkingList(clusterID, "deployment")
+	deployments, err := networkingList(h.k8sCache, clusterID, "deployment")
 	if err != nil {
 		writeNetworkingReadFailed(w, err)
 		return
@@ -397,7 +399,7 @@ func (h *Handler) HandleNetworkingHubble(w http.ResponseWriter, r *http.Request)
 		Deployments: []componentDeployment{},
 	}
 
-	deployments, err := h.networkingList(clusterID, "deployment")
+	deployments, err := networkingList(h.k8sCache, clusterID, "deployment")
 	if err != nil {
 		writeNetworkingReadFailed(w, err)
 		return
@@ -434,7 +436,7 @@ func (h *Handler) HandleNetworkingHubble(w http.ResponseWriter, r *http.Request)
 	// distinguish "installed but disabled in cilium values" from
 	// "not installed at all". Fetched directly (cache strips ConfigMap
 	// .data via the Sensitive flag); 1-RTT GET against the apiserver.
-	cm, err := h.networkingConfigMap(r.Context(), clusterID, "cilium-config")
+	cm, err := networkingConfigMap(r.Context(), h.k8sCache, clusterID, "cilium-config")
 	if err != nil {
 		writeNetworkingReadFailed(w, err)
 		return
