@@ -121,22 +121,15 @@ func ProvisionStartedEmail(orgName string, apps []string) string {
 }
 
 // ProvisionCompletedEmail returns the "tenant ready" email HTML.
-func ProvisionCompletedEmail(orgName, tenantURL string, apps []string) string {
-	appItems := ""
-	for _, app := range apps {
-		appItems += fmt.Sprintf(`<li style="padding:4px 0;">%s</li>`, app)
-	}
-	body := fmt.Sprintf(`<h2 style="margin:0 0 16px;color:#18181b;font-size:22px;font-weight:600;">Your tenant is ready!</h2>
+func ProvisionCompletedEmail(orgName, orgURL string) string {
+	body := fmt.Sprintf(`<h2 style="margin:0 0 16px;color:#18181b;font-size:22px;font-weight:600;">Your Organization is ready</h2>
 <p style="margin:0 0 16px;color:#3f3f46;font-size:15px;line-height:1.6;">
-  <strong>%s</strong> has been fully provisioned. The following apps are live and ready to use:
+  <strong>%s</strong> is set up. Sign in to open your applications.
 </p>
-<ul style="margin:0 0 16px;padding-left:20px;color:#3f3f46;font-size:15px;line-height:1.8;">
-  %s
-</ul>
 %s
-<p style="margin:16px 0 0;color:#71717a;font-size:13px;">Bookmark your tenant URL for quick access: <a href="%s" style="color:%s;">%s</a></p>`,
-		orgName, appItems, button("Log In to Your Tenant", tenantURL), tenantURL, brandColor, tenantURL)
-	return layout("Your Tenant is Ready", body)
+<p style="margin:16px 0 0;color:#71717a;font-size:13px;">Its address: <a href="%s" style="color:%s;">%s</a></p>`,
+		html.EscapeString(orgName), button("Sign in", orgURL), orgURL, brandColor, orgURL)
+	return layout("Your Organization is ready", body)
 }
 
 // ProvisionFailedEmail returns the email HTML for an Organization that is

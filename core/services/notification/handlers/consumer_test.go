@@ -169,6 +169,15 @@ func TestStartConsumer_DispatchTable(t *testing.T) {
 			wantSub: "redis install failed on Acme Inc",
 		},
 		{
+			name: "provision.completed tells the owner",
+			event: mkEventTenant(t, "provision.completed", "tenant-abc", map[string]any{
+				"provision_id": "prov-1",
+			}),
+			wantTo:   "owner@acme.example",
+			wantSub:  "Acme Inc is ready",
+			wantBody: []string{"<strong>Acme Inc</strong> is set up"},
+		},
+		{
 			// The payloads are what provisioning publishes: no address in them.
 			name: "provision.failed tells the owner",
 			event: mkEventTenant(t, "provision.failed", "tenant-abc", map[string]any{
