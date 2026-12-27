@@ -15,6 +15,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/provisioning/store"
 	"github.com/openova-io/openova/core/services/shared/events"
+	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
 
@@ -174,8 +175,13 @@ func (h *Handler) applyAppChange(w http.ResponseWriter, r *http.Request, run fun
 	respond.JSON(w, http.StatusAccepted, map[string]string{"status": "accepted"})
 }
 
-// List returns all provisions with pagination (admin endpoint).
+// List returns all provisions with pagination (admin endpoint): the records of
+// every Organization, so only for the superadmin role.
 func (h *Handler) List(w http.ResponseWriter, r *http.Request) {
+	if middleware.RoleFromContext(r.Context()) != "superadmin" {
+		respond.Error(w, http.StatusForbidden, "superadmin role required")
+		return
+	}
 	offsetStr := r.URL.Query().Get("offset")
 	limitStr := r.URL.Query().Get("limit")
 

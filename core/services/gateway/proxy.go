@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"path"
 	"sort"
 	"strings"
 
@@ -66,8 +67,22 @@ func NewProxyHandler(routes []Route, jwtSecret []byte, trustedProxies []*net.IPN
 	}
 }
 
-// ServeHTTP matches the request path to a route and proxies the request.
+// internalPath: p is /api/<service>/internal or a path below it. Those paths
+// are for another service, which calls the owner by its Service name; the
+// gateway carries only callers from outside, so it serves none of them, for
+// any service. p is the decoded path, so an encoded spelling is the same path.
+func internalPath(p string) bool {
+	segments := strings.Split(strings.TrimPrefix(path.Clean(p), "/"), "/")
+	return len(segments) >= 3 && segments[0] == "api" && segments[2] == "internal"
+}
+
+// ServeHTTP matches the request path to a route and proxies the request. An
+// internal path answers as an unknown one, with or without a token.
 func (ph *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	if internalPath(r.URL.Path) {
+		respond.Error(w, http.StatusNotFound, "no route matched")
+		return
+	}
 	for _, route := range ph.routes {
 		if !strings.HasPrefix(r.URL.Path, route.PathPrefix) {
 			continue

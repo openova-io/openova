@@ -645,8 +645,8 @@ func (h *Handler) launchTenant(ctx context.Context, t *store.Tenant) {
 // checkout settles (credit-only OR Stripe webhook), so an Org launches iff its
 // order was actually placed.
 //
-// Security: this lives under `/tenant/internal/*`, which both edge gateways 401
-// externally (see main.go's JWT-bypass note) — it is reachable only by
+// Security: this lives under `/tenant/internal/*`, to which the gateway
+// answers 404 (see main.go's JWT-bypass note) — it is reachable only by
 // in-cluster callers, never the browser. So the customer CANNOT self-launch to
 // skip payment; only billing (post-settlement) can.
 //

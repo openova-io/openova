@@ -150,6 +150,7 @@ func TestNeedsIdentity(t *testing.T) {
 		"/provisioning/apps/uninstall": true,
 		"/provisioning/admin/list":     true,
 		"/provisioning/start":          true,
+		"/provisioning/jobs":           true,
 		"/provisioning/status/x":       false,
 		"/provisioning/console-ready":  false,
 	} {

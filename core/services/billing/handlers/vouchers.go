@@ -176,10 +176,8 @@ type notificationSendRequest struct {
 // `Authorization: Bearer …`. The mint helper is the same one
 // catalyst-api's RS256→HS256 bridge uses (sharedauth.MintOrgAccessToken),
 // so the wire contract on the receive side is symmetric — claims carry
-// sub="org-billing", role="superadmin" so any future per-role gating in
-// notification recognises this as a privileged service caller (today
-// notification's middleware only checks signature validity; the role is
-// future-proofing, not gating).
+// sub="org-billing", role="superadmin". Notification sends only for that
+// role: a token without it is answered 403 and no email leaves.
 //
 // Empty h.JWTSecret falls back to the legacy no-header path so a stale
 // chart that doesn't wire JWT_SECRET into the billing Pod keeps the
