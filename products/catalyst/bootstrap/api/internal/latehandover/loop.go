@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"math/rand/v2"
 	"os"
 	"time"
 
@@ -116,12 +115,7 @@ func (l Loop) Run() {
 // pauseAfter doubles the pause with each hand-over that failed, up to maxPause,
 // and adds up to a fifth so that several records do not come back together.
 func pauseAfter(interval time.Duration, failures int) time.Duration {
-	pause := interval
-	for ; failures > 0 && pause < maxPause; failures-- {
-		pause *= 2
-	}
-	pause = min(pause, maxPause)
-	return pause + rand.N(pause/5+1) //nolint:gosec // spreads retries, guards nothing
+	return lifecycle.Backoff(interval, maxPause, failures)
 }
 
 // Missing applies the bar to one census: every release that is not suspended is

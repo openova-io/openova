@@ -2,16 +2,26 @@ package lifecycle
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
+	"log/slog"
 	"path/filepath"
 	"reflect"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/dynamic"
+	dynamicfake "k8s.io/client-go/dynamic/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
 const installationDoc = `apiVersion: catalyst.openova.io/v1alpha1
@@ -54,64 +64,344 @@ func parentHolds(t *testing.T, docs ...string) {
 	provisioner.ReadInstallation = provisioner.InstallationByName(provisioner.ListInstallations)
 }
 
-// TestDeliverCloudInstallation: every cluster of the deployment gets the
-// document's ConfigMap and nothing else in it, the primary first; a cluster
-// that refuses it does not stop the next one.
-func TestDeliverCloudInstallation(t *testing.T) {
-	parentHolds(t, installationDoc)
-	clusters := &fakeClusters{ids: []string{"0123456789abcdef-region-c-2", "fedcba9876543210", "0123456789abcdef-region-b-1",
-		"0123456789abcdef", "0123456789abcdef-region-d-3"}, broken: map[string]bool{"0123456789abcdef-region-d-3": true}}
-	calls := 0
-	apply := func(_ context.Context, _ dynamic.Interface, cm *unstructured.Unstructured) error {
-		calls++
-		data, _, _ := unstructured.NestedStringMap(cm.Object, "data")
-		if cm.GetKind() != "ConfigMap" || cm.GetNamespace() != "catalyst-system" || cm.GetName() != "cloud-installation-test-installation" ||
-			cm.GetLabels()["catalyst.openova.io/cloud-installation"] != "true" ||
-			!reflect.DeepEqual(data, map[string]string{"profile.yaml": installationDoc}) {
-			t.Errorf("ConfigMap %v", cm.Object)
+const installationDep = "0123456789abcdef"
+
+// region is one fake cluster: a server-side apply creates or replaces a
+// ConfigMap, unless the region refuses it.
+type region struct {
+	*dynamicfake.FakeDynamicClient
+	refuse atomic.Int32 // the next writes that fail
+	writes atomic.Int32 // the writes that were tried
+	lose   atomic.Bool  // a write is confirmed and not kept
+}
+
+func fakeRegion(t *testing.T, refuse int32) *region {
+	t.Helper()
+	r := &region{FakeDynamicClient: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme())}
+	r.refuse.Store(refuse)
+	r.PrependReactor("patch", "configmaps", func(a k8stesting.Action) (bool, runtime.Object, error) {
+		r.writes.Add(1)
+		if r.refuse.Add(-1) >= 0 {
+			return true, nil, errors.New("connection refused")
 		}
-		if calls == 2 {
-			return errors.New("connection refused")
+		obj := &unstructured.Unstructured{}
+		if err := json.Unmarshal(a.(k8stesting.PatchAction).GetPatch(), &obj.Object); err != nil {
+			return true, nil, err
 		}
-		return nil
+		if !r.lose.Load() {
+			r.put(t, obj)
+		}
+		return true, obj, nil
+	})
+	return r
+}
+
+// put stores obj in the region.
+func (r *region) put(t *testing.T, obj *unstructured.Unstructured) {
+	t.Helper()
+	err := r.Tracker().Create(configMapsGVR, obj, obj.GetNamespace())
+	if err != nil {
+		err = r.Tracker().Update(configMapsGVR, obj, obj.GetNamespace())
 	}
-	const done = ": cloud-installation-test-installation delivered (the deployment record)"
-	got := DeliverCloudInstallation(context.Background(), "huawei", "test-installation", "0123456789abcdef", clusters, apply)
-	want := []string{"0123456789abcdef" + done, "0123456789abcdef-region-b-1: connection refused",
-		"0123456789abcdef-region-c-2" + done, "0123456789abcdef-region-d-3: not registered"}
-	if !reflect.DeepEqual(got, want) || calls != 3 {
-		t.Fatalf("%d calls, report %q\nwant %q", calls, got, want)
+	if err != nil {
+		t.Error(err)
 	}
 }
 
-// TestDeliverCloudInstallationWithoutADocument: a pack that requires no
-// document has none to deliver, and one that cannot be named, read or placed
-// is said in one line and written nowhere.
-func TestDeliverCloudInstallationWithoutADocument(t *testing.T) {
+// document returns what the region holds; "" when nothing.
+func (r *region) document(t *testing.T) string {
+	t.Helper()
+	obj, err := r.Tracker().Get(configMapsGVR, "catalyst-system", "cloud-installation-test-installation")
+	if err != nil {
+		return ""
+	}
+	u := obj.(*unstructured.Unstructured)
+	data, _, _ := unstructured.NestedStringMap(u.Object, "data")
+	if u.GetLabels()["catalyst.openova.io/cloud-installation"] != "true" || len(data) != 1 {
+		t.Errorf("ConfigMap %v", u.Object)
+	}
+	return data["profile.yaml"]
+}
+
+// regionCache is a cluster cache whose regions can come later.
+type regionCache struct {
+	mu      sync.Mutex
+	regions map[string]dynamic.Interface
+}
+
+func (c *regionCache) Clusters() []string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	var ids []string
+	for id := range c.regions {
+		ids = append(ids, id)
+	}
+	return ids
+}
+
+func (c *regionCache) DynamicClientFor(id string) (dynamic.Interface, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.regions[id], nil
+}
+
+func (c *regionCache) add(id string, r dynamic.Interface) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.regions[id] = r
+}
+
+func pair(provider string) *provisioner.Request {
+	return &provisioner.Request{Provider: provider, Regions: []provisioner.RegionSpec{{CloudRegion: "region-a"}, {CloudRegion: "region-b"}}}
+}
+
+// record is the parent's record as a restart finds it: JSON on a disk.
+type record struct {
+	mu    sync.Mutex
+	saved []byte
+	saves int
+}
+
+func (r *record) save(t *testing.T, s *InstallationState) func() {
+	return func() {
+		raw, err := json.Marshal(s.Get())
+		if err != nil {
+			t.Error(err)
+		}
+		r.mu.Lock()
+		defer r.mu.Unlock()
+		r.saved, r.saves = raw, r.saves+1
+	}
+}
+
+func (r *record) read(t *testing.T) *store.InstallationDelivery {
+	t.Helper()
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if r.saved == nil {
+		return nil
+	}
+	out := &store.InstallationDelivery{}
+	if err := json.Unmarshal(r.saved, out); err != nil {
+		t.Fatal(err)
+	}
+	return out
+}
+
+// loopOver is the loop of one process over req and clusters; rec outlives it.
+func loopOver(t *testing.T, req *provisioner.Request, clusters Clusters, rec *record, log io.Writer) InstallationLoop {
+	t.Helper()
+	state := &InstallationState{}
+	state.Set(rec.read(t))
+	return InstallationLoop{
+		Loops: &Loops{}, Log: slog.New(slog.NewTextHandler(log, nil)), ID: installationDep, Interval: time.Millisecond,
+		Request: func() *provisioner.Request { return req }, Clusters: clusters, State: state,
+		Due: func() bool { return true }, HandedOver: func() bool { return false }, Save: rec.save(t, state),
+	}
+}
+
+// within runs f and fails the test when it does not return.
+func within(t *testing.T, f func()) {
+	t.Helper()
+	done := make(chan struct{})
+	go func() { defer close(done); f() }()
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("the loop did not end")
+	}
+}
+
+// TestInstallationReachesARegionThatRefusedIt: the region that refuses the
+// first writes is named with its reason in the record and in the log, gets the
+// document later, and both regions hold the same one at the end. What follows
+// the first look (the facts) does not wait for that region.
+func TestInstallationReachesARegionThatRefusedIt(t *testing.T) {
+	parentHolds(t, installationDoc)
+	primary, secondary := fakeRegion(t, 0), fakeRegion(t, 2)
+	cache := &regionCache{regions: map[string]dynamic.Interface{installationDep: primary, installationDep + "-region-b-1": secondary, "fedcba9876543210": fakeRegion(t, 0)}}
+	var log strings.Builder
+	rec := &record{}
+	l := loopOver(t, pair("huawei"), cache, rec, &log)
+	var first *store.InstallationDelivery
+	within(t, func() {
+		l.Run(func() { first = rec.read(t) })
+	})
+	want := []store.InstallationRegion{{Cluster: installationDep, Held: true},
+		{Cluster: installationDep + "-region-b-1", Detail: "write cloud-installation-test-installation: connection refused"}}
+	if first == nil || first.Complete || first.Attempts != 1 || !reflect.DeepEqual(first.Regions, want) {
+		t.Errorf("the record after the first look: %+v", first)
+	}
+	if !strings.Contains(log.String(), "region="+installationDep+"-region-b-1 err=\"write cloud-installation-test-installation: connection refused\"") {
+		t.Errorf("the log does not name the region and the reason:\n%s", log.String())
+	}
+	last := rec.read(t)
+	if !last.Complete || last.Attempts != 3 || !last.Regions[0].Held || !last.Regions[1].Held || last.Regions[1].Detail != "" {
+		t.Errorf("the record at the end: %+v", last)
+	}
+	if primary.document(t) != installationDoc || secondary.document(t) != installationDoc {
+		t.Error("the regions do not hold the same document")
+	}
+	if primary.writes.Load() != 1 || secondary.writes.Load() != 3 {
+		t.Errorf("%d and %d writes, want 1 and 3: a region that holds the document is left alone", primary.writes.Load(), secondary.writes.Load())
+	}
+	if len(l.Loops.Standing(installationDep)) != 0 {
+		t.Error("the loop still stands")
+	}
+}
+
+// TestInstallationSurvivesARestart: the process ends while a region still
+// refuses; the next one reads the record and goes on.
+func TestInstallationSurvivesARestart(t *testing.T) {
+	parentHolds(t, installationDoc)
+	primary, secondary := fakeRegion(t, 0), fakeRegion(t, 1000)
+	cache := &regionCache{regions: map[string]dynamic.Interface{installationDep: primary, installationDep + "-region-b-1": secondary}}
+	rec := &record{}
+	before := loopOver(t, pair("huawei"), cache, rec, io.Discard)
+	before.Due = func() bool { return rec.read(t) == nil } // the process ends after its first look
+	within(t, func() { before.Run(nil) })
+	if got := rec.read(t); got == nil || got.Complete || secondary.document(t) != "" {
+		t.Fatalf("before the restart: %+v", got)
+	}
+	secondary.refuse.Store(1)
+	after := loopOver(t, pair("huawei"), cache, rec, io.Discard)
+	if after.State.Complete() {
+		t.Fatal("the record says complete")
+	}
+	within(t, func() { after.Run(nil) })
+	if got := rec.read(t); !got.Complete || got.Attempts != 3 || secondary.document(t) != installationDoc || primary.writes.Load() != 1 {
+		t.Errorf("after the restart: %+v, %d writes to the primary", got, primary.writes.Load())
+	}
+}
+
+// TestInstallationNamesARegionTheCacheDoesNotHold: a region of the request
+// that the cache does not list is not left out; it gets the document once the
+// cache lists it.
+func TestInstallationNamesARegionTheCacheDoesNotHold(t *testing.T) {
+	parentHolds(t, installationDoc)
+	late := fakeRegion(t, 0)
+	cache := &regionCache{regions: map[string]dynamic.Interface{installationDep: fakeRegion(t, 0)}}
+	rec := &record{}
+	l := loopOver(t, pair("huawei"), cache, rec, io.Discard)
+	within(t, func() {
+		l.Run(func() {
+			got := rec.read(t)
+			if got.Complete || len(got.Regions) != 2 || got.Regions[1].Cluster != installationDep+"-region-b-1" || !strings.Contains(got.Regions[1].Detail, "cache does not hold") {
+				t.Errorf("the record: %+v", got)
+			}
+			cache.add(installationDep+"-region-b-1", late)
+		})
+	})
+	if !rec.read(t).Complete || late.document(t) != installationDoc {
+		t.Error("the late region does not hold the document")
+	}
+}
+
+// TestReconcileInstallation: one look, by what the clouds require and what the
+// regions hold.
+func TestReconcileInstallation(t *testing.T) {
 	second := strings.Replace(installationDoc, "name: test-installation", "name: second-installation", 1)
-	one := &fakeClusters{ids: []string{"0123456789abcdef"}}
+	old := strings.Replace(installationDoc, "location: Test", "location: Old", 1)
+	mixed := &provisioner.Request{Provider: "aws", Regions: []provisioner.RegionSpec{
+		{Provider: "aws", CloudRegion: "region-a"}, {Provider: "huawei", CloudRegion: "region-b"}}}
+	byRegion := &provisioner.Request{Regions: []provisioner.RegionSpec{{Provider: "huawei", CloudRegion: "region-a"}, {Provider: "huawei", CloudRegion: "region-b"}}}
 	for _, row := range []struct {
-		name, provider, stored string
-		docs                   []string
-		clusters               Clusters
-		want                   string
+		name     string
+		req      *provisioner.Request
+		stored   string
+		docs     []string
+		holds    string // what the second region holds before
+		own      bool
+		complete bool
+		err      bool
+		written  int32
+		at       string // what the second region holds after
 	}{
-		{"the pack requires none", "hetzner", "", nil, one, "none to deliver: "},
-		{"no document on the parent", "huawei", "", nil, one, "not delivered: "},
-		{"two documents and a record that names none", "huawei", "", []string{installationDoc, second}, one, "not delivered: "},
-		{"the record names an absent one", "huawei", "gone", []string{installationDoc}, one, "not delivered: "},
-		{"no cluster of the deployment", "huawei", "", []string{installationDoc}, &fakeClusters{}, "not delivered: "},
+		{name: "both regions get it", req: pair("huawei"), docs: []string{installationDoc}, complete: true, written: 1, at: installationDoc},
+		{name: "one region", req: &provisioner.Request{Provider: "huawei"}, docs: []string{installationDoc}, complete: true, written: 1, at: installationDoc},
+		{name: "the right document is left alone", req: pair("huawei"), docs: []string{installationDoc}, holds: installationDoc, complete: true, at: installationDoc},
+		{name: "an older version is replaced before the hand-over", req: pair("huawei"), docs: []string{installationDoc}, holds: old, complete: true, written: 1, at: installationDoc},
+		{name: "the installation's own version stays after it", req: pair("huawei"), docs: []string{installationDoc}, holds: old, own: true, complete: true, at: old},
+		{name: "a missing one is written after it too", req: pair("huawei"), docs: []string{installationDoc}, own: true, complete: true, written: 1, at: installationDoc},
+		{name: "home on another cloud", req: mixed, docs: []string{installationDoc}, complete: true, written: 1, at: installationDoc},
+		{name: "a record without a provider", req: byRegion, docs: []string{installationDoc}, complete: true, written: 1, at: installationDoc},
+		{name: "the clouds require none", req: pair("hetzner"), complete: true},
+		{name: "no document on the parent", req: pair("huawei"), err: true},
+		{name: "two documents and a record that names none", req: pair("huawei"), docs: []string{installationDoc, second}, err: true},
+		{name: "the record names an absent one", req: pair("huawei"), stored: "gone", docs: []string{installationDoc}, err: true},
 	} {
 		t.Run(row.name, func(t *testing.T) {
 			parentHolds(t, row.docs...)
-			got := DeliverCloudInstallation(context.Background(), row.provider, row.stored, "0123456789abcdef", row.clusters,
-				func(context.Context, dynamic.Interface, *unstructured.Unstructured) error {
-					t.Error("a ConfigMap was written")
-					return nil
-				})
-			if len(got) != 1 || !strings.HasPrefix(got[0], row.want) {
-				t.Fatalf("report %q, want one line that begins %q", got, row.want)
+			primary, secondary := fakeRegion(t, 0), fakeRegion(t, 0)
+			if row.holds != "" {
+				secondary.put(t, &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+					"metadata": map[string]any{"name": "cloud-installation-test-installation", "namespace": "catalyst-system",
+						"labels": map[string]any{"catalyst.openova.io/cloud-installation": "true"}}, "data": map[string]any{"profile.yaml": row.holds}}})
+			}
+			req := *row.req
+			req.Installation = row.stored
+			got := reconcileInstallation(context.Background(), &req, installationDep,
+				&regionCache{regions: map[string]dynamic.Interface{installationDep: primary, installationDep + "-region-b-1": secondary}}, row.own)
+			if got.Complete != row.complete || (got.Error != "") != row.err || secondary.writes.Load() != row.written || secondary.document(t) != row.at {
+				t.Errorf("%+v; %d writes; the region holds %q", got, secondary.writes.Load(), secondary.document(t))
 			}
 		})
+	}
+}
+
+// TestReconcileInstallationReadsBack: a write that is confirmed and not kept,
+// and a client that cannot be built, are regions without the document.
+func TestReconcileInstallationReadsBack(t *testing.T) {
+	parentHolds(t, installationDoc)
+	r := fakeRegion(t, 0)
+	r.lose.Store(true)
+	req := &provisioner.Request{Provider: "huawei"}
+	got := reconcileInstallation(context.Background(), req, installationDep, &regionCache{regions: map[string]dynamic.Interface{installationDep: r}}, false)
+	if got.Complete || len(got.Regions) != 1 || !strings.Contains(got.Regions[0].Detail, "read cloud-installation-test-installation back") {
+		t.Errorf("a lost write: %+v", got)
+	}
+	got = reconcileInstallation(context.Background(), req, installationDep, &fakeClusters{ids: []string{installationDep}, broken: map[string]bool{installationDep: true}}, false)
+	if got.Complete || len(got.Regions) != 1 || got.Regions[0].Detail != "not registered" {
+		t.Errorf("a broken client: %+v", got)
+	}
+	if got = reconcileInstallation(context.Background(), req, installationDep, &fakeClusters{}, false); got.Complete || len(got.Regions) != 1 || got.Regions[0].Held {
+		t.Errorf("an empty cache: %+v", got)
+	}
+}
+
+// TestInstallationLoopEndsWithItsRecord: a loop that waits ends when the
+// record is no longer due and somebody wakes it, and does not write the record
+// again; a second start of the same loop only runs what follows.
+func TestInstallationLoopEndsWithItsRecord(t *testing.T) {
+	parentHolds(t, installationDoc)
+	rec := &record{}
+	l := loopOver(t, pair("huawei"), &regionCache{regions: map[string]dynamic.Interface{installationDep: fakeRegion(t, 1000)}}, rec, io.Discard)
+	l.Interval = time.Hour
+	var gone atomic.Bool
+	l.Due = func() bool { return !gone.Load() }
+	within(t, func() {
+		l.Run(func() {
+			ran := false
+			if l.Run(func() { ran = true }); !ran {
+				t.Error("the second start did not run what follows")
+			}
+			gone.Store(true)
+			l.Loops.Wake(installationDep)
+		})
+	})
+	if rec.saves != 1 {
+		t.Errorf("the record was written %d times, want once", rec.saves)
+	}
+}
+
+// TestBackoff: the pause doubles, stays at its limit, and is spread by at most
+// a fifth.
+func TestBackoff(t *testing.T) {
+	for failures, want := range []time.Duration{time.Minute, 2 * time.Minute, 4 * time.Minute, 5 * time.Minute, 5 * time.Minute} {
+		for range 50 {
+			if got := Backoff(time.Minute, 5*time.Minute, failures); got < want || got > want+want/5 {
+				t.Fatalf("after %d failures: %s, want %s to a fifth more", failures, got, want)
+			}
+		}
 	}
 }

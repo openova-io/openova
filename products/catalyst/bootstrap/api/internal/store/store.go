@@ -143,6 +143,32 @@ type Record struct {
 	// Custody is what the parent keeps about its custody of the child and
 	// its release (SOV-430, lifecycle/custody.go).
 	Custody Custody `json:"custody,omitzero"`
+
+	// Installation says whether every region holds the installation document
+	// of its cloud, as the parent last saw it. nil: none is on record;
+	// the hand-over notes one before the first look.
+	// The parent looks again until it is complete, after a restart too
+	// (lifecycle.InstallationLoop). A Sovereign does not hold it.
+	Installation *InstallationDelivery `json:"installationDelivery,omitempty"`
+}
+
+// InstallationDelivery is one look at the installation document in every
+// region of a deployment. It is not changed after it was written.
+type InstallationDelivery struct {
+	Complete  bool                 `json:"complete"` // every region holds every document, or the clouds require none
+	Documents []string             `json:"documents,omitempty"`
+	Regions   []InstallationRegion `json:"regions,omitempty"`
+	Error     string               `json:"error,omitempty"` // why no region was looked at
+	Attempts  int                  `json:"attempts"`        // the looks so far
+	CheckedAt time.Time            `json:"checkedAt"`
+}
+
+// InstallationRegion is one region of an InstallationDelivery. Detail says why
+// the region does not hold the document, or that it keeps its own version.
+type InstallationRegion struct {
+	Cluster string `json:"cluster"`
+	Held    bool   `json:"held"`
+	Detail  string `json:"detail,omitempty"`
 }
 
 // StatusReleased is the status of a child that released its parent. Its
