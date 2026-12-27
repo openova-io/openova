@@ -173,7 +173,7 @@ func (p *realmPass) markRealm(ctx context.Context, standing int) error {
 	}
 	if others := accounts - standing; others > 0 {
 		p.refused = append(p.refused, fmt.Errorf("the realm was not made by this controller and holds %d accounts it cannot judge: "+
-			"none was changed, a sovereign-admin looks at them once and then marks the realm (docs/RUNBOOKS.md 2.13)", others))
+			"none was changed, a sovereign-admin looks at them once and then marks the realm (runbook 2.13)", others))
 		return nil
 	}
 	return p.write(ctx, http.MethodPut, "", map[string]any{
