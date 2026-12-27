@@ -27,7 +27,10 @@ package main
 //	                   index while its child is unknown; -absent names a
 //	                   repository the registry lacks; -stale gives it another
 //	                   image; -no-config and -no-layer serve the manifest
-//	                   while that blob is absent
+//	                   while that blob is absent; -remembers answers the
+//	                   HEAD of the layer with 200 and its GET with 404. A blob
+//	                   uploaded to the repository is there from then on;
+//	                   -no-push refuses the upload with 403
 //	proxy-ghcr/openova-io/<name>  the same in the pull-through project (the
 //	                   options name the repository without proxy-ghcr/): a
 //	                   layer -no-layer lacks is there once it was fetched by GET
@@ -81,6 +84,7 @@ type stubOptions struct {
 	fillAfter                         time.Duration
 	absent, stale, indexed, childless map[string]bool
 	noConfig, noLayer                 map[string]bool
+	remembers, noPush                 map[string]bool
 	// noLogin: the pull-through project refuses a read with a login, as a
 	// registry does for a robot that was given other projects only.
 	noLogin bool
@@ -95,7 +99,7 @@ type stub struct {
 	opt     stubOptions
 	mu      sync.Mutex
 	first   map[string]time.Time
-	fetched map[string]bool          // <repo>@<digest> of a GET-only blob fetched by GET
+	fetched map[string]bool          // <repo>@<digest> of a GET-only blob fetched by GET, or of an uploaded one
 	heads   map[string]int           // HEADs of a GET-only blob, by <repo>@<digest>
 	enough  map[string]chan struct{} // closed once heads reaches opt.holdGet
 	hits    int                      // every request but the /v2/ ping
@@ -269,6 +273,8 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		s.manifest(w, repo, ref)
 	case "blobs":
 		s.blob(w, r.Method, repo, ref)
+	case "uploads":
+		s.upload(w, r, strings.TrimSuffix(repo, "/blobs"))
 	default:
 		s.unknown(w, "NAME_UNKNOWN")
 	}
@@ -322,6 +328,40 @@ func (s *stub) manifest(w http.ResponseWriter, repo, ref string) {
 	}
 }
 
+// upload is a push of one blob in the two requests of the distribution API: a
+// POST that names where, and a PUT of the whole content with its digest.
+func (s *stub) upload(w http.ResponseWriter, r *http.Request, repo string) {
+	if name, _ := published(repo); s.opt.noPush[name] {
+		s.send(w, http.StatusForbidden, "application/json", []byte(`{"errors":[{"code":"DENIED"}]}`))
+		return
+	}
+	switch r.Method {
+	case http.MethodPost:
+		w.Header().Set("Location", "/v2/"+repo+"/blobs/uploads/?_state=1")
+		s.send(w, http.StatusAccepted, "application/json", nil)
+	case http.MethodPut:
+		body, err := io.ReadAll(r.Body)
+		digest := r.URL.Query().Get("digest")
+		if err != nil || r.URL.Query().Get("_state") != "1" || digestOf(string(body)) != digest {
+			s.send(w, http.StatusBadRequest, "application/json", []byte(`{"errors":[{"code":"DIGEST_INVALID"}]}`))
+			return
+		}
+		s.mu.Lock()
+		s.fetched[repo+"@"+digest] = true
+		s.mu.Unlock()
+		s.send(w, http.StatusCreated, "application/json", nil)
+	default:
+		s.unknown(w, "BLOB_UPLOAD_UNKNOWN")
+	}
+}
+
+// stored says whether a blob was uploaded, or fetched by GET, since the start.
+func (s *stub) stored(repo, digest string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.fetched[repo+"@"+digest]
+}
+
 func (s *stub) blob(w http.ResponseWriter, method, repo, digest string) {
 	if getOnly(repo, digest) {
 		// The origin fetches a proxied blob it lacks when, and only when, it is
@@ -360,8 +400,12 @@ func (s *stub) blob(w http.ResponseWriter, method, repo, digest string) {
 	present := digest == stubConfig || digest == stubLayer1 || digest == stubLayer2
 	name, first := published(repo)
 	switch {
-	case first && (s.opt.absent[name] || (s.opt.noConfig[name] && digest == stubConfig)):
+	case first && s.opt.absent[name]:
 		present = false
+	case first && s.opt.noConfig[name] && digest == stubConfig:
+		present = s.stored(repo, digest)
+	case first && s.opt.remembers[name] && digest == stubLayer1:
+		present = method == http.MethodHead || s.stored(repo, digest)
 	case first && s.opt.noLayer[name] && digest == stubLayer1:
 		s.mu.Lock()
 		if method == http.MethodGet && name != repo {
@@ -409,6 +453,8 @@ func runStub(args []string, stderr io.Writer) int {
 	childless := fs.String("childless", "", "first-party repositories whose index is served while its linux/amd64 child is unknown, comma separated")
 	noConfig := fs.String("no-config", "", "first-party repositories whose manifest is served while its config is absent, comma separated")
 	noLayer := fs.String("no-layer", "", "first-party repositories whose manifest is served while its layer is absent, comma separated")
+	remembers := fs.String("remembers", "", "first-party repositories whose layer answers HEAD while its content is gone, until it is uploaded, comma separated")
+	noPush := fs.String("no-push", "", "first-party repositories that refuse an upload, comma separated")
 	if fs.Parse(args) != nil || *portFile == "" {
 		return 2
 	}
@@ -428,7 +474,7 @@ func runStub(args []string, stderr io.Writer) int {
 	}
 	srv := &http.Server{Handler: newStub(stubOptions{user: *user, password: *password, fillAfter: *fillAfter,
 		absent: commaSet(*absent), stale: commaSet(*stale), indexed: commaSet(*indexed), childless: commaSet(*childless),
-		noConfig: commaSet(*noConfig), noLayer: commaSet(*noLayer)}),
+		noConfig: commaSet(*noConfig), noLayer: commaSet(*noLayer), remembers: commaSet(*remembers), noPush: commaSet(*noPush)}),
 		ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.Serve(ln); err != nil {
 		sayln(stderr, err)

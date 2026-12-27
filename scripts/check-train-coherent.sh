@@ -54,7 +54,7 @@
 #      of the list prov pre-flight check 7 builds
 #      (scripts/check-mothership-proxy-image-path.sh --list-only --first-party);
 #      each image must be at ORIGIN_REGISTRY_URL (default https://harbor.openova.io)
-#      with the digest ghcr has, and its config and layers must be served
+#      with the digest ghcr has, and its config and layers must be read whole there
 #      (tools/guards/cmd/image-path origin-has, with
 #      ORIGIN_USER/ORIGIN_TOKEN, and GHCR_TOKEN or GH_TOKEN for ghcr). Each
 #      missing image is named and the train is INCOHERENT; an origin that cannot
@@ -968,7 +968,8 @@ TOOL
     "$IMAGE_PATH_TOOL" stub -port-file "$T/ghcr.port" -indexed openova-io/openova/sovereign-ops & local ghcr_pid=$!
     "$IMAGE_PATH_TOOL" stub -port-file "$T/origin.port" -user 'robot$openova-warmup' -password origin-pw \
       -absent openova-io/openova/continuum-controller -stale openova-io/openova/catalyst-ui -indexed openova-io/openova/sovereign-ops \
-      -no-config openova-io/openova/catalyst-catalog -no-layer openova-io/agenity & local origin_pid=$!
+      -no-config openova-io/openova/catalyst-catalog -no-layer openova-io/agenity \
+      -remembers openova-io/openova/marketplace & local origin_pid=$!
     local _ G O
     for _ in $(seq 1 50); do [ -s "$T/ghcr.port" ] && [ -s "$T/origin.port" ] && break; sleep 0.1; done
     G="http://127.0.0.1:$(cat "$T/ghcr.port" 2>/dev/null)"
@@ -986,6 +987,8 @@ TOOL
     st_case "5 origin: a manifest without its config is INCOHERENT"    1 st_origin 'robot$openova-warmup' origin-pw "$T/fp-no-config" "$O" "$G"
     st_case "5 origin: an absent layer outside the hosted project too" 0 st_origin_names 'robot$openova-warmup' origin-pw "$T/fp-no-layer" "$O" "$G" \
       'MISSING AT THE ORIGIN ghcr.io/openova-io/agenity:0.9.18'
+    printf 'ghcr.io/openova-io/openova/marketplace:36440b2\n' > "$T/fp-remembers"
+    st_case "5 origin: a layer the origin only remembers is INCOHERENT" 1 st_origin 'robot$openova-warmup' origin-pw "$T/fp-remembers" "$O" "$G"
     st_case "5 origin: an origin that cannot be reached is CANNOT READ" 2 st_origin 'robot$openova-warmup' origin-pw "$T/fp-clean" "http://127.0.0.1:1" "$G"
     st_case "5 origin: no origin credential is CANNOT READ, never pass" 2 st_origin "" "" "$T/fp-clean" "$O" "$G"
     st_case "5 origin: an empty list is CANNOT READ"                   2 st_origin 'robot$openova-warmup' origin-pw "$T/missing-list" "$O" "$G"

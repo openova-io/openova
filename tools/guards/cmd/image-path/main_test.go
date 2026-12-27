@@ -347,9 +347,9 @@ func TestOriginHasBlobs(t *testing.T) {
 	rc, out = runWith(t, env, "ghcr.io/openova-io/openova-mcp:1\n", args...)
 	want(t, "a first-party image outside the hosted project", rc, 0, out, `(?m)^PRESENT ghcr.io/openova-io/openova-mcp:1 sha256:`)
 
-	// The config is read, not only asked for; a layer is only asked for.
+	// The config and the layer are read, not only asked for.
 	_, log := st.record()
-	for _, line := range []string{"GET /v2/proxy-ghcr/openova-io/openova-mcp/blobs/" + stubConfig, "HEAD /v2/proxy-ghcr/openova-io/openova-mcp/blobs/" + stubLayer1} {
+	for _, line := range []string{"GET /v2/proxy-ghcr/openova-io/openova-mcp/blobs/" + stubConfig, "GET /v2/proxy-ghcr/openova-io/openova-mcp/blobs/" + stubLayer1} {
 		if !slices.Contains(log, line) {
 			t.Errorf("the origin was not asked %q", line)
 		}

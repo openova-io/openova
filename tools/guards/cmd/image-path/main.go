@@ -94,8 +94,10 @@
 // of 23 Nov 2026 could not pair); warm the ref again. A registry can serve a
 // manifest whose blobs it has lost, and no node starts that image (27 December
 // 2026: "could not fetch content descriptor ... config ... not found"). So the
-// config is fetched and compared with its digest, and every layer is asked for
-// by HEAD; one that is absent is MISSING AT THE ORIGIN. Exit 0 every image is there;
+// config and every layer are read whole and compared with their digests: a HEAD,
+// a node's first question, can be answered from what the registry remembers of a
+// blob its storage has lost. A blob that does not answer the HEAD, or whose
+// content is gone or other, is MISSING AT THE ORIGIN. Exit 0 every image is there;
 // 1 at least one is missing or carries another image (each is named); 2 a
 // registry could not be read, so nothing is concluded.
 //
@@ -103,7 +105,8 @@
 // passing answer must not end it: a connection error, a timeout, 429 and 5xx are
 // tried again, five times in all, with a doubling pause (-retry-pause, jitter,
 // Retry-After honoured). 404, 401 and 403 are answers and are never tried again
-// this way. All reads of one image end within -image-limit, and a registry that
+// this way. All reads of one image end within -image-limit, the read of one layer
+// within a third of it (so a stalled one is tried again), and a registry that
 // did not answer five times is then asked once per request until it answers.
 //
 // origin-copy reads the same refs with the same flags and credentials and copies
@@ -111,12 +114,15 @@
 // It writes only where the origin has nothing under the tag, or has ghcr's own
 // image but not its linux/amd64 child, its config or a layer: an image already
 // there costs only reads, and a tag that carries another digest is left for
-// origin-has to name. Nobody can push into a pull-through project: there an
+// origin-has to name. After a copy the image is read again: skopeo skips a blob
+// the origin says it has, so one the origin only remembers is then read from
+// ghcr, compared with its digest and uploaded by itself; an image that still
+// lacks a blob is a failed copy. Nobody can push into a pull-through project: there an
 // absent layer is asked for by GET at the origin (the origin then fetches it
 // from ghcr and keeps it), whole and compared with its digest, until the origin
 // answers a HEAD of it, the first question of a node's pull.
 // The source is the digest it read, never the tag. Exit 0 every image it had to
-// copy was copied; 1 a copy failed (skopeo's words are on the line); 2 a registry
+// copy was copied; 1 a copy failed (the reason is on the line); 2 a registry
 // could not be read. It judges nothing: run origin-has after it.
 package main
 
@@ -282,6 +288,8 @@ type client struct {
 	tries  int           // how often one request is sent when it fails in passing (0: once)
 	pause  time.Duration // the pause before the second try, doubled before each further one
 	limit  time.Duration // the time this client has, for the sentence that says it is over
+	send   string        // a file: the body of each request, read from its start at each try
+	keep   string        // a file: takes the body of an unkept reply
 }
 
 // shared is what the copies of one client have in common.
@@ -324,6 +332,14 @@ func (c *client) within(limit time.Duration) (*client, context.CancelFunc) {
 	return &d, cancel
 }
 
+// taking is c with d for one request, its whole body included.
+func (c *client) taking(d time.Duration) *client {
+	e, h := *c, *c.http
+	h.Timeout = d
+	e.http = &h
+	return &e
+}
+
 // rest waits for d, or until the caller's context ends, and then says why.
 func (c *client) rest(d time.Duration) error {
 	t := time.NewTimer(d)
@@ -348,6 +364,7 @@ type reply struct {
 	header http.Header
 	body   []byte
 	sum    string // the digest of the whole body (limit unkept)
+	auth   string // the Authorization the request was answered with
 	err    error
 }
 
@@ -433,6 +450,18 @@ func (c *client) once(method, u string, header http.Header, limit int64) reply {
 		return reply{err: err}
 	}
 	req.Header = header.Clone()
+	if c.send != "" {
+		f, err := os.Open(c.send)
+		if err != nil {
+			return reply{err: err}
+		}
+		defer func() { _ = f.Close() }()
+		st, err := f.Stat()
+		if err != nil {
+			return reply{err: err}
+		}
+		req.Body, req.ContentLength = f, st.Size()
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return reply{err: err}
@@ -440,7 +469,16 @@ func (c *client) once(method, u string, header http.Header, limit int64) reply {
 	defer func() { _ = resp.Body.Close() }()
 	if limit == unkept {
 		h := sha256.New()
-		_, err := io.Copy(h, resp.Body)
+		to := io.Writer(h)
+		if c.keep != "" {
+			f, err := os.Create(c.keep)
+			if err != nil {
+				return reply{err: err}
+			}
+			defer func() { _ = f.Close() }()
+			to = io.MultiWriter(h, f)
+		}
+		_, err := io.Copy(to, resp.Body)
 		return reply{status: resp.StatusCode, header: resp.Header, sum: "sha256:" + hex.EncodeToString(h.Sum(nil)), err: err}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit))
@@ -569,6 +607,7 @@ func (c *client) doLimit(method, u string, header http.Header, limit int64) repl
 		}
 		break
 	}
+	r.auth = header.Get("Authorization")
 	return r
 }
 
@@ -707,11 +746,81 @@ func (c *client) heads(base, repo string, blobs []string) ([]string, error) {
 	return missing, nil
 }
 
+// unread reads each blob whole and returns those the registry does not have: 404,
+// or other bytes than the digest names. Any other answer is an error.
+func (c *client) unread(base, repo string, blobs []string) ([]string, error) {
+	var missing []string
+	for _, b := range blobs {
+		r := c.doLimit(http.MethodGet, fmt.Sprintf("%s/v2/%s/blobs/%s", base, repo, b), http.Header{}, unkept)
+		switch {
+		case r.err != nil:
+			return nil, fmt.Errorf("blob %s: %w", short(b), r.err)
+		case r.status == http.StatusNotFound || (r.status == http.StatusOK && r.sum != b):
+			missing = append(missing, b)
+		case r.status != http.StatusOK:
+			return nil, fmt.Errorf("blob %s http=%d", short(b), r.status)
+		}
+	}
+	return missing, nil
+}
+
+// upload stores the file, whose digest is digest, as a blob of repo. A failure in
+// passing starts a new upload: the blob is named by its content, so sending it
+// twice stores it once.
+func (c *client) upload(base, repo, digest, file string) error {
+	one := *c
+	one.tries = 1
+	for n, pause := 1, c.pause; ; n, pause = n+1, 2*pause {
+		r := one.uploadOnce(base, repo, digest, file)
+		if r.err == nil && r.status == http.StatusCreated {
+			return nil
+		}
+		err := r.err
+		if err == nil {
+			err = fmt.Errorf("http=%d", r.status)
+		}
+		wait := max(pause/2+rand.N(pause/2+1), retryAfter(r.header)) //nolint:gosec // G404: jitter, no secret
+		if !r.passing() || n >= c.tries || c.rest(wait) != nil {
+			return err
+		}
+	}
+}
+
+func (c *client) uploadOnce(base, repo, digest, file string) reply {
+	start := fmt.Sprintf("%s/v2/%s/blobs/uploads/", base, repo)
+	r := c.do(http.MethodPost, start, http.Header{})
+	if r.err != nil || r.status != http.StatusAccepted {
+		return r
+	}
+	from, err := url.Parse(start)
+	if err != nil {
+		return reply{err: err}
+	}
+	to, err := from.Parse(r.header.Get("Location"))
+	if err != nil {
+		return reply{err: err}
+	}
+	if to.Host != from.Host {
+		return reply{status: r.status, err: fmt.Errorf("the upload was sent to another host (%s)", to.Host)}
+	}
+	to.Scheme = from.Scheme
+	q := to.Query()
+	q.Set("digest", digest)
+	to.RawQuery = q.Encode()
+	put := *c
+	put.send = file
+	header := http.Header{"Content-Type": {"application/octet-stream"}}
+	if r.auth != "" {
+		header.Set("Authorization", r.auth) // so that no 401 comes in the middle of the body
+	}
+	return put.do(http.MethodPut, to.String(), header)
+}
+
 // lost is what a registry does not serve of an image whose manifest it serves.
 type lost struct {
 	blobs  int      // how many blobs the image has
 	config string   // its config, when it is absent or has other bytes
-	layers []string // its absent layers
+	layers []string // its layers that are absent or have other bytes
 }
 
 func (l lost) none() bool { return l.config == "" && len(l.layers) == 0 }
@@ -727,9 +836,10 @@ func (l lost) String() string {
 }
 
 // lacks says what the registry does not serve of the image manifest digest of
-// repo: the config is fetched whole and compared with its digest (a HEAD can be
-// answered from what the registry remembers of a blob its storage has lost),
-// every layer is asked for by HEAD.
+// repo. The config and every layer are read whole and compared with their
+// digests: a HEAD can be answered from what the registry remembers of a blob its
+// storage has lost. A layer is asked for by HEAD first, as a node does, and one
+// that is absent there is lost without a read.
 func (c *client) lacks(base, repo, digest string) (lost, error) {
 	w := c.manifests(base, repo, digest)
 	if w.stage != "" {
@@ -749,8 +859,16 @@ func (c *client) lacks(base, repo, digest string) (lost, error) {
 			return lost{}, fmt.Errorf("the config %s http=%d", short(w.config), r.status)
 		}
 	}
-	var err error
-	l.layers, err = c.heads(base, repo, layers)
+	layers = slices.Clone(layers)
+	slices.Sort(layers)
+	layers = slices.Compact(layers)
+	absent, err := c.heads(base, repo, layers)
+	if err != nil {
+		return l, err
+	}
+	layers = slices.DeleteFunc(layers, func(b string) bool { return slices.Contains(absent, b) })
+	hollow, err := c.taking(c.limit/3).unread(base, repo, layers)
+	l.layers = append(absent, hollow...)
 	return l, err
 }
 
@@ -1431,7 +1549,7 @@ func runOriginHas(ctx context.Context, args []string, in io.Reader, stdout, stde
 	timeout := fs.Duration("timeout", 25*time.Second, "timeout of one request")
 	parallel := fs.Int("parallel", 6, "images read at the same time")
 	pause := fs.Duration("retry-pause", time.Second, "the pause before a failed request is sent again, doubled each time")
-	limit := fs.Duration("image-limit", 5*time.Minute, "the time all reads of one image have")
+	limit := fs.Duration("image-limit", 15*time.Minute, "the time all reads of one image have")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || *origin == "" || *parallel < 1 {
 		sayln(stdout, "ORIGIN-HAS CANNOT READ: usage: image-path origin-has -origin <scheme://host> [-ghcr <scheme://host>] < refs")
 		return 2
