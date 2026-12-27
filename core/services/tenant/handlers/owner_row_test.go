@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 
 	"github.com/openova-io/openova/core/services/tenant/store"
@@ -16,8 +17,7 @@ type ownerMemStore struct {
 	tenants map[string]store.Tenant
 	roles   map[string]string // tenant id + "/" + user id
 
-	failAddMember, failGetRole, failCreate, failDelete bool
-	afterMember                                        func()
+	failAddMember, failGetRole, failCreate bool
 }
 
 func newOwnerMemStore() *ownerMemStore {
@@ -29,9 +29,6 @@ func (s *ownerMemStore) AddMember(ctx context.Context, m *store.Member) error {
 		return errDatabase
 	}
 	s.roles[m.TenantID+"/"+m.UserID] = m.Role
-	if s.afterMember != nil {
-		s.afterMember()
-	}
 	return nil
 }
 
@@ -47,19 +44,6 @@ func (s *ownerMemStore) CreateTenant(ctx context.Context, t *store.Tenant) error
 		return errDatabase
 	}
 	s.tenants[t.ID] = *t
-	return nil
-}
-
-func (s *ownerMemStore) DeleteTenant(ctx context.Context, id string) error {
-	if s.failDelete || ctx.Err() != nil {
-		return errDatabase
-	}
-	for key := range s.roles {
-		if len(key) > len(id) && key[:len(id)+1] == id+"/" {
-			delete(s.roles, key)
-		}
-	}
-	delete(s.tenants, id)
 	return nil
 }
 
@@ -87,38 +71,98 @@ func TestCreateOwnedStoresTheOrganizationWithItsOwner(t *testing.T) {
 }
 
 // An Organization without its owner row would hold the name and refuse every
-// purchase, so a creation that could not write the row leaves none behind,
-// also when the removal fails with it.
-func TestCreateOwnedLeavesNoOrganizationWithoutItsOwner(t *testing.T) {
-	for name, failDelete := range map[string]bool{"removal works": false, "removal fails too": true} {
+// purchase, so a creation that could not write the row stores none.
+func TestCreateOwnedStoresNoOrganizationWhenTheOwnerRowFails(t *testing.T) {
+	s := newOwnerMemStore()
+	s.failAddMember = true
+	if err := createOwned(context.Background(), s, newOrder("small")); !errors.Is(err, errDatabase) {
+		t.Fatalf("err = %v, want the failed write", err)
+	}
+	if len(s.tenants) != 0 {
+		t.Fatalf("tenants = %v, want none", s.tenants)
+	}
+}
+
+// lostAnswerStore stores the Organization and loses the answer. Its
+// DeleteTenant works like the real one, member rows first: it stops half way,
+// or, with lateInsert, the insert lands only after it.
+type lostAnswerStore struct {
+	*ownerMemStore
+	lateInsert bool
+	pending    *store.Tenant
+}
+
+func (s *lostAnswerStore) CreateTenant(_ context.Context, t *store.Tenant) error {
+	stored := *t
+	s.pending = &stored
+	if !s.lateInsert {
+		s.land()
+	}
+	return errDatabase
+}
+
+func (s *lostAnswerStore) land() {
+	if s.pending != nil {
+		s.tenants[s.pending.ID] = *s.pending
+		s.pending = nil
+	}
+}
+
+func (s *lostAnswerStore) DeleteTenant(_ context.Context, id string) error {
+	for key := range s.roles {
+		if strings.HasPrefix(key, id+"/") {
+			delete(s.roles, key)
+		}
+	}
+	if !s.lateInsert {
+		return errDatabase
+	}
+	delete(s.tenants, id)
+	return nil
+}
+
+// The insert lands and its answer is lost: the Organization keeps its owner,
+// and the same order of the same creator goes through.
+func TestCreateOwnedKeepsTheOwnerWhenTheAnswerIsLost(t *testing.T) {
+	for name, lateInsert := range map[string]bool{"the insert has landed": false, "the insert lands late": true} {
 		t.Run(name, func(t *testing.T) {
-			s := newOwnerMemStore()
-			s.failAddMember, s.failDelete = true, failDelete
-			if err := createOwned(context.Background(), s, newOrder("small")); !errors.Is(err, errDatabase) {
-				t.Fatalf("err = %v, want the failed write", err)
+			s, order := &lostAnswerStore{ownerMemStore: newOwnerMemStore(), lateInsert: lateInsert}, newOrder("small")
+			if err := createOwned(context.Background(), s, order); !errors.Is(err, errDatabase) {
+				t.Fatalf("err = %v, want the lost answer", err)
 			}
-			if len(s.tenants) != 0 {
-				t.Fatalf("tenants = %v, want none", s.tenants)
+			s.land()
+			if len(s.tenants) != 1 || s.roles[order.ID+"/u-1"] != roleOwner {
+				t.Fatalf("tenants = %v, roles = %v, want the Organization with its owner", s.tenants, s.roles)
 			}
-			// The database is back: the same order goes through.
-			s.failAddMember = false
-			if err := createOwned(context.Background(), s, newOrder("small")); err != nil {
-				t.Fatalf("the next try: %v", err)
+			again := newOrder("large")
+			again.ID = order.ID
+			won, err := takeUpUnpaidOrder(context.Background(), s, again)
+			if !won || err != nil {
+				t.Fatalf("the next try: won = %v, err = %v", won, err)
+			}
+			if s.tenants[order.ID].PlanID != "large" || s.roles[order.ID+"/u-1"] != roleOwner {
+				t.Fatalf("tenants = %v, roles = %v, want the new order with its owner", s.tenants, s.roles)
 			}
 		})
 	}
 }
 
-// The caller hangs up between the two writes: the row is still removed.
-func TestCreateOwnedRemovesTheRowOfAnOrganizationThatWasNotStored(t *testing.T) {
-	ctx, hangUp := context.WithCancel(context.Background())
-	s := newOwnerMemStore()
-	s.afterMember = hangUp
-	if err := createOwned(ctx, s, newOrder("small")); err == nil {
-		t.Fatal("err = nil, want the failed write")
+// A row whose Organization was never stored opens nothing: the next order of
+// that name has another id, and its owner is alone in it.
+func TestCreateOwnedLeftoverRowOpensNothing(t *testing.T) {
+	ctx, s, first := context.Background(), newOwnerMemStore(), newOrder("small")
+	s.failCreate = true
+	if err := createOwned(ctx, s, first); !errors.Is(err, errDatabase) {
+		t.Fatalf("err = %v, want the failed write", err)
 	}
-	if len(s.tenants) != 0 || len(s.roles) != 0 {
-		t.Fatalf("tenants = %v, roles = %v, want nothing left", s.tenants, s.roles)
+	s.failCreate = false
+	later := newOrder("small")
+	later.OwnerID = "u-2"
+	if err := createOwned(ctx, s, later); err != nil {
+		t.Fatal(err)
+	}
+	if later.ID == first.ID || s.roles[later.ID+"/u-1"] != "" || s.roles[later.ID+"/u-2"] != roleOwner {
+		t.Fatalf("roles = %v, want u-2 alone in %s", s.roles, later.ID)
 	}
 }
 
