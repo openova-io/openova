@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-27T21:15:03Z` |
+| Last refreshed | `2026-12-27T21:30:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-27T21:26 | [#11493](https://github.com/openova-io/openova/pull/11493) | #7087 | docs(plan): rows for the 19 tasks of ownership checks, check |
 | 2026-12-27T18:59 | [#11489](https://github.com/openova-io/openova/pull/11489) | #7087 | docs(security): the rule for the public UDP port of a produc |
 | 2026-12-27T19:06 | [#11488](https://github.com/openova-io/openova/pull/11488) | #7087 | docs(plan): rows for the 21 tasks the gate runs of 27 Decemb |
 | 2026-12-27T18:19 | [#11478](https://github.com/openova-io/openova/pull/11478) | #7087 | fix(acceptance): the gate checks that judged a sound two-reg |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-27T08:23 | [#11450](https://github.com/openova-io/openova/pull/11450) | #7087 | docs(plan): 24 merged repairs carry their merge commit |
 | 2026-12-27T08:02 | [#11449](https://github.com/openova-io/openova/pull/11449) | #7087 | fix(console): the menu stays on every page, a link survives  |
 | 2026-12-27T07:48 | [#11448](https://github.com/openova-io/openova/pull/11448) | #7087 | fix(catalyst-platform): the storefront's sign-in mail and th |
-| 2026-12-27T07:27 | [#11447](https://github.com/openova-io/openova/pull/11447) | #7087 | docs(plan): five merged repairs get the size of their change |
 
 ---
 
