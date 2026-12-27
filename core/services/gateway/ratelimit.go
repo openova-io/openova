@@ -18,10 +18,10 @@ import (
 type RateLimiter struct {
 	client valkey.Client
 	rpm    int // global requests per minute (per IP)
-	// #3376 row-92: a tighter burst limit for the voucher-redeem path. The
+	// #3376 row-92: a tighter burst limit for the paths of triesVoucher. The
 	// global per-minute rpm is far too lenient to stop redeem/checkout abuse
-	// (120/min ≈ 2/s lets a 5-in-3s burst sail through), so the redeem path
-	// additionally enforces redeemLimit requests per redeemWindowSec (per IP)
+	// (120/min ≈ 2/s lets a 5-in-3s burst sail through), so these paths
+	// additionally enforce redeemLimit requests per redeemWindowSec (per IP)
 	// on a dedicated short-window key. redeemLimit <= 0 disables it.
 	redeemLimit     int
 	redeemWindowSec int
@@ -81,13 +81,13 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 			return
 		}
 
-		// #3376 row-92: a stricter burst limit for the voucher-redeem path.
+		// #3376 row-92: a stricter burst limit where a voucher code is tried.
 		// The global per-minute rpm above is too lenient to stop a >5-in-a-few-
 		// seconds redeem/checkout flood (it sails under 120/min); enforce
-		// redeemLimit per redeemWindowSec on a dedicated short-window,
-		// path-scoped key so a single legitimate redeem is unaffected but a
+		// redeemLimit per redeemWindowSec on one dedicated short-window key
+		// for all these paths, so a single legitimate redeem is unaffected but a
 		// rapid retry storm trips a 429.
-		if rl.redeemLimit > 0 && strings.HasPrefix(r.URL.Path, "/api/billing/vouchers/redeem") {
+		if rl.redeemLimit > 0 && triesVoucher(r.URL.Path) {
 			win := rl.redeemWindowSec
 			if win <= 0 {
 				win = 10
@@ -111,6 +111,15 @@ func (rl *RateLimiter) Middleware(next http.Handler) http.Handler {
 
 		next.ServeHTTP(w, r)
 	})
+}
+
+// triesVoucher: billing answers at p, a canonical path, whether a voucher code
+// is good: the check of a code, and the order, which takes one with it and has
+// two names.
+func triesVoucher(p string) bool {
+	return strings.HasPrefix(p, "/api/billing/vouchers/redeem") ||
+		strings.HasPrefix(p, "/api/billing/checkout") ||
+		strings.HasPrefix(p, "/api/billing/purchase")
 }
 
 // parseTrustedProxies parses a comma-separated list of CIDRs into net.IPNet slices.

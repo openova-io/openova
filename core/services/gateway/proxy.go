@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -46,16 +47,18 @@ func NewProxyHandler(routes []Route, jwtSecret []byte, trustedProxies []*net.IPN
 		if err != nil {
 			panic("invalid upstream URL: " + route.Upstream + ": " + err.Error())
 		}
-		proxy := httputil.NewSingleHostReverseProxy(target)
-
-		// Override the Director to handle path stripping and header propagation.
-		defaultDirector := proxy.Director
-		proxy.Director = func(r *http.Request) {
-			defaultDirector(r)
-			// Host is already set by the default director to the target.
-		}
-
-		proxies[route.Upstream] = proxy
+		// Rewrite, and not a Director: it runs after the headers that the caller
+		// named in Connection were taken out, so what the gateway states about
+		// the caller arrives whatever the caller sent.
+		proxies[route.Upstream] = &httputil.ReverseProxy{Rewrite: func(pr *httputil.ProxyRequest) {
+			pr.SetURL(target)
+			pr.Out.Host = pr.In.Host
+			for name, values := range pr.In.Header {
+				if isIdentityHeader(name) || name == "X-Forwarded-For" {
+					pr.Out.Header[name] = values
+				}
+			}
+		}}
 	}
 
 	return &ProxyHandler{
@@ -66,6 +69,12 @@ func NewProxyHandler(routes []Route, jwtSecret []byte, trustedProxies []*net.IPN
 	}
 }
 
+// isIdentityHeader: name, in canonical form, says who the caller is. Only the
+// gateway writes such a header.
+func isIdentityHeader(name string) bool {
+	return strings.HasPrefix(name, "X-User-")
+}
+
 // ServeHTTP matches the request path, which is the canonical one
 // (withCanonicalPath), to a route and proxies the request. A path that is not
 // served answers as an unknown one, with or without a token.
@@ -74,6 +83,9 @@ func (ph *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusNotFound, "no route matched")
 		return
 	}
+	// The caller's own word about who it is goes no further, on any route. A
+	// service that finds no identity header knows that the caller is unknown.
+	maps.DeleteFunc(r.Header, func(name string, _ []string) bool { return isIdentityHeader(name) })
 	for _, route := range ph.routes {
 		if !strings.HasPrefix(r.URL.Path, route.PathPrefix) {
 			continue
