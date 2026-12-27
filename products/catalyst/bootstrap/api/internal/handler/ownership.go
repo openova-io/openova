@@ -19,7 +19,7 @@
 // at stamp time).
 //
 // SSE-stream caveat (GET /events): the helper writes the 404 body BEFORE
-// any SSE bytes are written.  Callers MUST invoke checkOwnership before
+// any SSE bytes are written.  Callers MUST invoke the check before
 // flushing any "data:" frame; once the response has been hijacked into
 // SSE mode, switching back to a JSON 404 is impossible.
 
@@ -154,7 +154,10 @@ func admitUnowned(h *Handler, w http.ResponseWriter, r *http.Request, id string)
 }
 
 // readableHere asks the owner check for a read on a parent, which holds the
-// records of many owners. A Sovereign holds its own alone.
+// records of many owners. A Sovereign holds its own alone, and whoever its
+// session middleware and OrgScopeGuard let through may read it, a viewer too.
+// Never for a write, a credential or a raw machine log: those ask
+// checkOwnership (or a tier) on a Sovereign as well.
 func readableHere(h *Handler, w http.ResponseWriter, r *http.Request, dep *Deployment) bool {
 	return isChroot() || h.checkOwnership(w, r, dep)
 }

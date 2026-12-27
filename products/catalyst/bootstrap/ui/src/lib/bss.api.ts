@@ -23,6 +23,7 @@
 
 import { API_BASE } from '@/shared/config/urls'
 import { authedFetch } from '@/shared/lib/authedFetch'
+import { ReadError } from '@/shared/lib/refusedRead'
 
 export interface BssOverview {
   /** Set when the BE returned a non-2xx — the cards still render but
@@ -355,7 +356,7 @@ export async function listVouchers(): Promise<Voucher[]> {
     headers: { Accept: 'application/json' },
   })
   if (!res.ok) {
-    throw new Error(`list vouchers: HTTP ${res.status}`)
+    throw new ReadError(res.status, `list vouchers: HTTP ${res.status}`)
   }
   const body = (await res.json()) as Voucher[] | { items?: Voucher[] } | null
   if (!body) return []

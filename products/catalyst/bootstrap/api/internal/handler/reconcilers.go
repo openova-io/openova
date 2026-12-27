@@ -62,12 +62,14 @@ const (
 	maxReconcilerLogTail     = 5000
 )
 
-// resolveReconcilerDeployment loads + ownership-gates the deployment for a
-// reconciler-management request. Returns the Deployment, or nil after
-// having already written the 404/403 response. Mirrors the RetryJob lookup
+// resolveReconcilerDeployment loads the deployment for a reconciler request
+// and asks admit: readableHere for a read, checkOwnership for an action.
+// Returns the Deployment, or nil after having already written the 404/403
+// response. Mirrors the RetryJob lookup
 // (chrootEnsureDeployment first so the Sovereign-side catalyst-api serves
 // its imported deployment by id).
-func (h *Handler) resolveReconcilerDeployment(w http.ResponseWriter, r *http.Request, depID string) *Deployment {
+func (h *Handler) resolveReconcilerDeployment(w http.ResponseWriter, r *http.Request, depID string,
+	admit func(*Handler, http.ResponseWriter, *http.Request, *Deployment) bool) *Deployment {
 	dep := h.chrootEnsureDeployment(depID)
 	if dep == nil {
 		if val, ok := h.deployments.Load(depID); ok {
@@ -78,7 +80,7 @@ func (h *Handler) resolveReconcilerDeployment(w http.ResponseWriter, r *http.Req
 		writeJSON(w, http.StatusNotFound, map[string]string{"error": "deployment not found"})
 		return nil
 	}
-	if !h.checkOwnership(w, r, dep) {
+	if !admit(h, w, r, dep) {
 		return nil // 404 already written
 	}
 	return dep
@@ -96,7 +98,7 @@ func (h *Handler) ListReconcilers(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "missing-depId"})
 		return
 	}
-	dep := h.resolveReconcilerDeployment(w, r, depID)
+	dep := h.resolveReconcilerDeployment(w, r, depID, readableHere)
 	if dep == nil {
 		return
 	}
@@ -170,7 +172,7 @@ func (h *Handler) ReconcilerAction(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dep := h.resolveReconcilerDeployment(w, r, depID)
+	dep := h.resolveReconcilerDeployment(w, r, depID, (*Handler).checkOwnership)
 	if dep == nil || refuseReleased(w, dep) {
 		return
 	}
@@ -293,7 +295,7 @@ func (h *Handler) GetReconcilerLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dep := h.resolveReconcilerDeployment(w, r, depID)
+	dep := h.resolveReconcilerDeployment(w, r, depID, readableHere)
 	if dep == nil {
 		return
 	}

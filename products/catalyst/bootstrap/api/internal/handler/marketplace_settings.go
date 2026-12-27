@@ -104,7 +104,7 @@ func (h *Handler) HandleGetMarketplace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
-	if !h.checkOwnership(w, r, dep) {
+	if !readableHere(h, w, r, dep) {
 		return
 	}
 	dep.mu.Lock()
