@@ -1577,9 +1577,9 @@ def cmd_merge_check(args):
         with open(args.result, encoding="utf-8") as fh:
             result = json.load(fh)
     except OSError as e:
-        problem = f"{os.path.basename(args.result)}: {e.strerror}"
+        problem = f"{args.result}: {e.strerror}"
     except ValueError:
-        problem = f"{os.path.basename(args.result)}: not JSON"
+        problem = f"{args.result}: not JSON"
     now = datetime.datetime.now(datetime.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
     try:
         added = merge_check(rec, result, problem, args.check, load_manifest(REPO), now)
