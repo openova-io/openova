@@ -154,7 +154,8 @@ case "$side $method $rest" in
 esac
 STUB
 chmod +x "$BIN/curl" "$BIN/sleep"
-sed -e "s#/etc/gitea-admin#$RUN/admin#g" -e "s#/tmp/#$RUN/#g" "$TMP/script.sh" > "$TMP/stubbed.sh"
+# /tmp/ first: $RUN itself may lie under /tmp, and must not be rewritten again
+sed -e "s#/tmp/#$RUN/#g" -e "s#/etc/gitea-admin#$RUN/admin#g" "$TMP/script.sh" > "$TMP/stubbed.sh"
 # servers <name>...: two new servers, the follower without a copy; every
 # repository of the writer has the commits c1 and c2
 servers() {
