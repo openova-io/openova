@@ -22,8 +22,8 @@ spec:
       This is its helper on the server. When the extension cannot tell the article from the menus and
       adverts around it, the helper asks a language model which blocks of the page are not the
       article. It answers with numbers, never with text, so the author's words cannot change. Each
-      reader has a number of pages a day. Readers cannot sign in to a helper from the
-      catalog yet, so it runs and refuses every page.
+      reader signs in with an account of the Organization and has a number of pages a day.
+      While the Organization has no sign-in realm, every page is refused.
     tags: [reading, accessibility, browser-extension]
     icon: "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 128 128'%3E%3Crect x='4' y='4' width='120' height='120' rx='28' fill='%230f1115'/%3E%3Cpath d='M64 26v12M64 90v12' stroke='%23e6e6e6' stroke-width='7' stroke-linecap='round'/%3E%3Crect x='38' y='55' width='64' height='18' rx='9' fill='%237aa7ff'/%3E%3Crect x='17' y='59' width='14' height='10' rx='5' fill='%237aa7ff'/%3E%3C/svg%3E"
   owner:

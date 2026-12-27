@@ -1,5 +1,6 @@
 # bp-arsvp. An Organization sets modelKey, model.alias and limits.pagesPerDay (configSchema of
-# ../blueprint.yaml, with the same defaults); the platform adds openova.endpoints.
+# ../blueprint.yaml, with the same defaults); the platform adds openova.endpoints
+# and openova.identity.
 # Nothing here is a secret.
 
 modelKey:
@@ -23,9 +24,9 @@ limits:
   answerTimeout: 19s
 
 identity:
-  # The readers' realm, https://<host>/realms/<realm>. Empty: there is no sign-in, and every page is
-  # refused. Never in the order form: the platform registers a client in the realm that stands here. So no
-  # install through the platform can set it yet.
+  # The readers' realm, https://<host>/realms/<realm>. Empty: the one the platform names for the
+  # Organization (openova.identity.issuerURL). Neither: there is no sign-in, and every page is refused.
+  # Never in the order form: the platform registers a client in the realm that stands here.
   issuerURL: ""
   # The extension's client in that realm, and the audience its access tokens must carry. Empty:
   # <namespace>-<release>, cut to 63 characters, because two installs may share a realm. One lower-case DNS

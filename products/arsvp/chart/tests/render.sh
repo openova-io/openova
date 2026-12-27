@@ -49,9 +49,17 @@ check "at the defaults: it runs, without a route, a sign-in client or a key" \
 check "at the defaults: no issuer, so the backend refuses every page" "" "$(env_of "$TMP/default.yaml" ISSUER)"
 check "at the defaults: no volume that a Pod would wait for" "0" "$(grep -c 'volumes:' "$TMP/default.yaml" || true)"
 
-helm template arsvp "$CHART_DIR" --set openova.identity.realm=other,openova.identity.issuerURL=https://auth.example.org/realms/other > "$TMP/other.yaml"
-check "a realm that only the platform names is not used for readers" " Deployment Job NetworkPolicy Service ServiceAccount" \
-  "$(env_of "$TMP/other.yaml" ISSUER) $(kinds "$TMP/other.yaml")"
+# The application controller writes openova.identity; it is the only way an install from the catalog gets a realm.
+PLATFORM=openova.identity.realm=other,openova.identity.issuerURL=https://auth.example.org/realms/other
+realm_of() { query "$1" 'select(.kind == "ConfigMap") | .data.realm'; }
+helm template arsvp "$CHART_DIR" --set "$PLATFORM" > "$TMP/other.yaml"
+check "the realm that the platform names is the readers' realm: issuer, signing keys and sign-in client" \
+  "https://auth.example.org/realms/other http://keycloak.keycloak.svc.cluster.local/realms/other/protocol/openid-connect/certs other" \
+  "$(env_of "$TMP/other.yaml" ISSUER) $(env_of "$TMP/other.yaml" JWKS_URL) $(realm_of "$TMP/other.yaml")"
+helm template arsvp "$CHART_DIR" --set "$PLATFORM" --set identity.issuerURL=https://auth.example.org/realms/acme > "$TMP/own.yaml"
+check "an issuer in the chart's own values wins" "https://auth.example.org/realms/acme acme" \
+  "$(env_of "$TMP/own.yaml" ISSUER) $(realm_of "$TMP/own.yaml")"
+refused "the realm master, also from the platform" 'administers Keycloak' --set openova.identity.issuerURL=https://auth.example.org/realms/master
 
 helm template arsvp "$CHART_DIR" -f "$CHART_DIR/ci/render-values.yaml" > "$TMP/full.yaml"
 objects "$TMP/full.yaml" > "$TMP/found.json"

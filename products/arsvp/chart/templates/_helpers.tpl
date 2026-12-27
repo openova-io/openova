@@ -23,10 +23,11 @@ catalyst.openova.io/blueprint: bp-arsvp
 {{- with .Values.image.digest }}@{{ . }}{{ end }}
 {{- end }}
 
-{{/* The address of the readers' realm, or empty. Which Organization may register a client in which realm is
-decided by bp-sso-bridge; Keycloak's administration realm is never one of readers. */}}
+{{/* The address of the readers' realm: identity.issuerURL, else the one the application controller wrote for
+the Organization, else empty. Which Organization may register a client in which realm is decided by
+bp-sso-bridge; Keycloak's administration realm is never one of readers. */}}
 {{- define "arsvp.issuer" -}}
-{{- $issuer := .Values.identity.issuerURL }}
+{{- $issuer := .Values.identity.issuerURL | default (dig "openova" "identity" "issuerURL" "" (.Values | toJson | fromJson)) }}
 {{- if and $issuer (not (regexMatch "^https://[^/?#@\\s]+/realms/[A-Za-z0-9_-]+$" $issuer)) }}
 {{- fail (printf "bp-arsvp: the issuer %q is not https://<host>/realms/<realm>" $issuer) }}
 {{- end }}
