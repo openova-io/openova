@@ -30,7 +30,9 @@ package bootstrapkit
 //     openova.io/tier, are admitted exactly by the rules of n163OrgRules (the
 //     S3 gateway of SeaweedFS on 8333, the collector of OpenTelemetry on 4317)
 //     and by nothing else of any allow object, so the filer and the master
-//     stay closed to them;
+//     stay closed to them; the inner ports of SeaweedFS (filer, master, volume
+//     servers) admit from outside its namespace only the pod of Gitea's object
+//     storage mirror and the peer region's filer.sync, each by its label;
 //  4. the helper network-policies.urlEgress makes a DNS rule of a host name
 //     (also one written without a scheme), a /32 of an IPv4 address, a /128 of
 //     an IPv6 address and nothing of a cluster-internal name;
@@ -116,8 +118,6 @@ var n163Edges = []n162Edge{
 	// Flows of the charts that the former entries did not name.
 	{from: "gitea", to: "gitea", port: 3000, peer: true},
 	{from: "gitea", to: "flux-system", port: 9292},
-	{from: "gitea", to: "seaweedfs", port: 8888},
-	{from: "gitea", to: "seaweedfs", port: 18888},
 	{from: "gitea", to: "keycloak", port: 8080, peer: true},
 	{from: "gitea", to: "dns:auth.t99.omani.works", port: 443},
 	{from: "gitea", to: "openbao", port: 8200},
@@ -607,6 +607,74 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		}
 		if n163LabelAdmits(p.Spec.Ingress, 8333, "guacamole", map[string]string{"app.kubernetes.io/name": "access-controller"}) {
 			t.Error("the ingress of allow-seaweedfs admits the access controller of namespace guacamole on 8333; only the frame renderer reaches the S3 gateway")
+		}
+	}
+	// The inner ports of SeaweedFS answer to the pods of its own namespace and
+	// to two named workloads on the filer: the pod of Gitea's object storage
+	// mirror and the filer.sync of the peer region. Every other pod, also one
+	// of the same namespaces, reaches its buckets through the S3 gateway.
+	if _, ok := allow["seaweedfs"]; ok {
+		store := n163Policy(t, raw["seaweedfs"])
+		filer := n164Parse(t, "seaweedfs/app.kubernetes.io/component=filer").podLabels("local")
+		mirror := n164Parse(t, "gitea/catalyst.openova.io/component=gitea-objectstorage-mirror")
+		sync := n164Parse(t, "seaweedfs/app.kubernetes.io/component=filer-sync")
+		plainGitea := n164Parse(t, "gitea/app.kubernetes.io/name=gitea")
+		for _, c := range []struct {
+			what    string
+			peer    n164End
+			cluster string
+			ports   []int
+		}{
+			{"the pod of Gitea's object storage mirror", mirror, "local", []int{8888, 18888}},
+			{"the filer.sync of the peer region", sync, "peer", []int{8888, 18888}},
+			{"a Job of its own namespace", n164Parse(t, "seaweedfs/app.kubernetes.io/name=object-bucket"), "local", []int{8888, 18888, 9333, 19333, 8080, 18080}},
+			{"a pod of Gitea", plainGitea, "local", []int{8333}},
+		} {
+			for _, port := range c.ports {
+				if !n164Admits(store, filer, true, c.peer, c.cluster, port, "TCP") {
+					t.Errorf("allow-seaweedfs does not admit %s on %d", c.what, port)
+				}
+			}
+		}
+		for _, port := range []int{8888, 18888, 9333, 19333, 8080, 18080} {
+			for _, c := range []struct {
+				what    string
+				peer    n164End
+				cluster string
+			}{
+				{"a pod of Gitea that is not the mirror", plainGitea, "local"},
+				{"a pod of namespace gitea without a label", n164Parse(t, "gitea"), "local"},
+				{"a pod of the peer region's SeaweedFS that is not filer.sync", n164Parse(t, "seaweedfs/app.kubernetes.io/component=s3"), "peer"},
+				{"the mirror pod of the peer region's Gitea", mirror, "peer"},
+				{"a pod of namespace machine-ops", n164Parse(t, "machine-ops"), "local"},
+				{"a pod of namespace harbor", n164Parse(t, "harbor"), "local"},
+				{"a pod of namespace velero", n164Parse(t, "velero"), "local"},
+				{"a database instance of namespace shared-data", n164Parse(t, "shared-data/cnpg.io/podRole=instance"), "local"},
+			} {
+				if n164Admits(store, filer, true, c.peer, c.cluster, port, "TCP") {
+					t.Errorf("allow-seaweedfs admits %s on the inner port %d; it reaches the object store through the S3 gateway alone", c.what, port)
+				}
+			}
+			if port != 8888 && port != 18888 {
+				for _, e := range []n164End{mirror, sync} {
+					cluster := "local"
+					if e.ns == "seaweedfs" {
+						cluster = "peer"
+					}
+					if n164Admits(store, filer, true, e, cluster, port, "TCP") {
+						t.Errorf("allow-seaweedfs admits a workload named for the filer in namespace %s on the inner port %d", e.ns, port)
+					}
+				}
+			}
+		}
+		git := n163Policy(t, raw["gitea"])
+		for _, port := range []int{8888, 18888} {
+			if !n164Admits(git, mirror.podLabels("local"), false, n164Parse(t, "seaweedfs"), "local", port, "TCP") {
+				t.Errorf("allow-gitea does not let the pod of the object storage mirror out to the filer on %d", port)
+			}
+			if n164Admits(git, plainGitea.podLabels("local"), false, n164Parse(t, "seaweedfs"), "local", port, "TCP") {
+				t.Errorf("allow-gitea lets a pod that is not the object storage mirror out to the filer on %d", port)
+			}
 		}
 	}
 	// Of namespace oidc-gate only the page's own gate reaches the name
