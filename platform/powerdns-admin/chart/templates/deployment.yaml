@@ -34,7 +34,7 @@ spec:
         # 09-cilium-l7-mtls): every Deployment/StatefulSet/DaemonSet Pod
         # template must carry this label so the catalyst-network controller
         # attaches the Pod to the L7 mTLS mesh. Without it the Enforce
-        # admission DENIES the Deployment — caught on the hw126 fresh prov,
+        # admission DENIES the Deployment — caught on a fresh install,
         # the first time bp-powerdns-admin ever reached kyverno admission.
         policy.cilium.io/enforced: "true"
       annotations:
@@ -108,7 +108,7 @@ spec:
             # Setting().get() DB query in before_request + inject_sitename on
             # every request) — bricking the bare-URL zero-click `/` entry and
             # the OIDC callback that onboards the SSO user, so the operator
-            # never lands on /dashboard. Measured live on hw167 (dep
+            # never lands on /dashboard. Measured live (dep
             # 28d4e96f96407bbb). PDA's lib/settings.py load_environment maps env
             # `SQLALCHEMY_ENGINE_OPTIONS` (a known `dict`-typed default) ⇄
             # app.config['SQLALCHEMY_ENGINE_OPTIONS'] via json.loads, which
@@ -165,6 +165,9 @@ spec:
             # ─── Proxy + UI behaviour ────────────────────────────────
             - name: GUNICORN_LOGLEVEL
               value: "info"
+            # Always set: absent, PowerDNS-Admin opens /register.
+            - name: SIGNUP_ENABLED
+              value: {{ ternary "True" "False" (eq (toString .Values.config.signupEnabled) "true") | quote }}
             {{- if .Values.config.proxyFix }}
             - name: REMOTE_USER_LOGOUT_URL
               value: "/login"
@@ -213,7 +216,7 @@ spec:
             # `oidc_oauth_<x>` ⇄ env `OIDC_OAUTH_<X>`; Setting().get reads
             # app.config[KEY] BEFORE the DB). The earlier `_CLAIM` / `_PROPERTY`
             # suffixes were WRONG names → PDA ignored them → Setting().get fell
-            # through to the seeded DB defaults. Caught live on hw124: with the
+            # through to the seeded DB defaults. Caught live: with the
             # wrong `OIDC_OAUTH_FIRST_NAME_PROPERTY`, the login view's
             # `user_data[Setting().get('oidc_oauth_firstname')]` resolved to the
             # DB default `given_name` → `KeyError: 'given_name'` → HTTP 500 on
@@ -238,8 +241,6 @@ spec:
               value: "groups"
             - name: OIDC_OAUTH_ACCOUNT_DESCRIPTION_PROPERTY
               value: "preferred_username"
-            - name: SIGNUP_ENABLED
-              value: {{ .Values.sso.autoOnboard | default true | quote }}
             {{- end }}
             {{- range .Values.extraEnv }}
             - name: {{ .name | quote }}

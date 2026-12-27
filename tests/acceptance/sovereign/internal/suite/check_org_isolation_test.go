@@ -401,7 +401,8 @@ func (c *isoConsole) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		reply(200, map[string]any{"environments": []map[string]string{{"name": org + "-prod", "envType": "prod", "organizationRef": org}}})
 	case r.Method == "POST" && path == "/catalyst/v1/apps/instances":
 		_ = json.NewDecoder(r.Body).Decode(&c.app)
-		reply(201, map[string]string{"name": app})
+		// 202: the commit is in Git and Flux has not applied it yet.
+		reply(202, map[string]string{"changeId": "change-1", "state": "committed"})
 	case r.Method == "GET" && path == "/api/v1/sovereigns/dep-1/applications":
 		reply(200, map[string]any{"items": []map[string]string{{"name": app, "namespace": "apps"}}})
 	case r.Method == "GET" && path == "/api/v1/sovereigns/dep-1/applications/"+app && r.URL.Query().Get("namespace") == "apps":
@@ -697,8 +698,8 @@ func TestOrgIsolationCheck_Sources(t *testing.T) {
 		text, line string
 		n          int
 	}{
-		{manifests, "      server: https://" + isoVClusterName + ".{{ .Slug }}:443", 1},
-		{manifests, "        - name: tenant-{{ .Slug }}-kubeconfig", 1},
+		{manifests, "        server: https://" + isoVClusterName + ".{{ .Slug }}:443", 1},
+		{manifests, "          - name: tenant-{{ .Slug }}-kubeconfig", 1},
 		{manifests, "      - key: " + isoManagedBy, 3},
 		{mirrors, "  name: tenant-{{ .Slug }}-kubeconfig", 2},
 		{mirrors, "  namespace: flux-system", 1},

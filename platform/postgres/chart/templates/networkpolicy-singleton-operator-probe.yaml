@@ -18,9 +18,10 @@ The active-hot-standby networkpolicy.yaml carries this exact operator carve-out
 mode renders NOTHING here" because singleton was assumed to live in a namespace
 with no default-deny (the host `shared-data`). Once #4398 lands a SINGLETON
 Cluster in a per-Org default-deny namespace, that assumption breaks. This
-template opens ONLY the operator status + metrics probe for the singleton path
-(no broad consumer 5432 rule — singleton per-Org consumers are same-Org and the
-`allow-same-org` policy already covers them).
+template opens ONLY the operator status + metrics probe for the singleton path,
+and with several instances their status port to each other (no broad consumer
+5432 rule — singleton per-Org consumers are same-Org and the `allow-same-org`
+policy already covers them).
 
 Renders only when NOT active-hot-standby (the AHS path's own netpol already
 carries the carve-out) AND the netpol is enabled AND a Cluster is actually
@@ -54,6 +55,27 @@ spec:
           protocol: TCP
         - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
           protocol: TCP
+    # The metrics collector reads the same metrics port: the state of the WAL
+    # archive is alerted from there.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ .Values.topology.networkPolicy.metricsNamespace }}
+      ports:
+        - port: {{ .Values.topology.networkPolicy.operatorMetricsPort }}
+          protocol: TCP
+    {{- if gt (int (.Values.topology.instances | default 1)) 1 }}
+    # OWN-cluster pods: a primary that loses the API server asks its peers'
+    # instance managers (/failsafe) whether it is cut off, and its liveness
+    # probe fails when they do not answer. A single instance has no peer.
+    - from:
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ include "bp-postgres.instanceName" . }}
+      ports:
+        - port: {{ .Values.topology.networkPolicy.operatorStatusPort }}
+          protocol: TCP
+    {{- end }}
     {{- if .Values.topology.networkPolicy.sharedConsumers }}
     # SHARED-PG CONSUMERS (#4442): this is a HOST shared-data instance, whose
     # consumers (keycloak, gitea, harbor, grafana, powerdns, newapi,
@@ -88,7 +110,7 @@ spec:
 # k8s-netpol rule can match → `Policy denied` DROP at the primary's bpf_lxc → an
 # 8s TCP black-hole → keycloak-0 `GenericJDBCException: Unable to acquire JDBC
 # Connection [Acquisition timeout]` → HTTP 500 `unknown_error` on every
-# region-B-served /auth → ~50% of per-app SSO logins fail (measured live on hw304,
+# region-B-served /auth → ~50% of per-app SSO logins fail (measured on a live pair,
 # dep 438d9077bc2d83e1, 2026-08-23; region-A keycloak with its LOCAL identity
 # passes, so the ELB coin-flip is the ~50%). This is the SINGLETON mirror of the
 # active-hot-standby `-crossregion-dr-primary` carve-out (#4846, networkpolicy.yaml);
@@ -98,7 +120,7 @@ spec:
 #
 # The admission MUST be identity-based: an `ipBlock`/`toCIDR` NEVER matches a
 # ClusterMesh remote pod (Cilium assigns a CIDR identity only to IPs that are NOT
-# known endpoints — proven inert on hw228), and a k8s-netpol label selector is
+# known endpoints — proven inert on a live pair), and a k8s-netpol label selector is
 # implicitly local-scoped. `io.cilium.k8s.policy.cluster: Exists` matches the
 # LOCAL cluster AND every peer, so this ONE rule covers a region-A consumer and
 # the region-B one alike — the cross-cluster mirror of `namespaceSelector:{}`.

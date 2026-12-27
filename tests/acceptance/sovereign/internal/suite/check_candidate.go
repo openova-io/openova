@@ -27,8 +27,8 @@ import (
 //     A container of a Pod that has finished (phase Succeeded or Failed) and
 //     whose status holds no digest is listed (evidence not_judged) and not
 //     judged: it runs nothing, and its status may hold no image at all, as a
-//     function-test Pod that failed and is kept until the next test run
-//     (helm.sh/hook-delete-policy before-hook-creation,hook-succeeded). A
+//     function-test Pod that finished and is kept with its Job until the next
+//     test run (helm.sh/hook-delete-policy before-hook-creation). A
 //     finished Pod's container that has a digest is judged like any other.
 //     A Pod that has not finished and has a container without a digest yet,
 //     as the Pod of a CronJob seconds after it started, is read again every

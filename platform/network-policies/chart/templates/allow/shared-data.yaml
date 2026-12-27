@@ -29,7 +29,14 @@ openbao.
 Out: the same pods of the peer region on 5432; OpenBao on 8200 (the seed
 Jobs); the API server (the dr-promoter and dr-failback, the seed Jobs, the
 retire gate Job of slot 16c, templates/retire-gate.yaml of bp-postgres, the
-CNPG instances).
+CNPG instances). The instance pods alone also reach the object store of the
+archive and the scheduled backups (backup.objectStore of slots 16a, 16c and
+16d): .Values.objectStorageEndpoint, or the S3 gateway of SeaweedFS on 8333
+where the s3-endpoint names it (the object store of the local provider,
+infra/providers/local/main.tf).
+In as well: the collector of namespace opentelemetry reads the metrics of each
+database instance on 9187 (its receiver prometheus/cnpg), on which the alerts
+of a database that does not archive stand.
 */ -}}
 {{- define "allow.shared-data.rules" }}
 ingress:
@@ -37,6 +44,8 @@ ingress:
     toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: opentelemetry}}]
+    toPorts: [{ports: [{port: "9187", protocol: TCP}]}]
   - fromEntities: [host]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
 egress:
@@ -51,5 +60,9 @@ pods:
     ingress:
       - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: openbao, app.kubernetes.io/name: openbao, component: server}}]
         toPorts: [{ports: [{port: "5432", protocol: TCP}]}]
+    egress:
+      {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 6 }}
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
+        toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

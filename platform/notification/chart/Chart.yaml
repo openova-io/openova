@@ -1,0 +1,33 @@
+apiVersion: v2
+name: bp-notification
+description: |
+  The notification service of a Sovereign (ADR-0044): one place that delivers
+  a notice, a sign-in code first of all, to a person. In the mode "own" it
+  hands the mail to this Sovereign's mail server and, when it is told to,
+  serves its child Sovereigns over one public address; in the mode "parent"
+  it hands every notice to the parent Sovereign's service over HTTPS, for a
+  Sovereign on a cloud that closes port 25. Two replicas, one private
+  CloudNativePG cluster, no Kubernetes Secret object.
+type: application
+# 0.1.0 (ADR-0044): first release: the Deployment with its disruption budget,
+#   the private database with its binder, the generated keys delivered as
+#   mounted files, the public route of a parent Sovereign, the network policy
+#   and the function test.
+#   Lockstep: blueprint.yaml 0.1.0 + slot pin.
+version: 0.1.1
+appVersion: "0.1.0"
+dependencies:
+  - name: secrets-lib
+    version: "0.1.0"
+    repository: file://../../secrets-lib/chart
+keywords:
+  - notification
+  - mail
+  - sign-in
+maintainers:
+  - name: OpenOva
+    url: https://github.com/openova-io/openova
+sources:
+  - https://github.com/openova-io/openova/tree/main/core/services/notification
+annotations:
+  catalyst.openova.io/no-upstream: "true"

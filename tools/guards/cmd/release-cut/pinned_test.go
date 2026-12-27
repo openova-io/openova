@@ -5,6 +5,8 @@ import (
 	"errors"
 	"strings"
 	"testing"
+
+	"github.com/openova-io/openova/tools/guards/internal/publishedcharts"
 )
 
 const (
@@ -250,7 +252,7 @@ func TestPinnedChartsReadsThisRepository(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	folders, err := chartFolders(root)
+	folders, err := publishedcharts.Folders(root)
 	if err != nil {
 		t.Fatal(err)
 	}

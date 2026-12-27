@@ -25,7 +25,7 @@ test always renders. The image is the kubectl image the kit already pulls
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ .Release.Name }}-function-test
+  name: {{ .Release.Name }}-function-test-account
   namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}
@@ -33,7 +33,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -45,7 +45,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 rules:
   - apiGroups: ["apiextensions.k8s.io"]
     resources: ["customresourcedefinitions"]
@@ -55,25 +55,25 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ $clusterName }}
+  name: {{ $clusterName }}-binding
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}
     app.kubernetes.io/instance: {{ .Release.Name }}
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 subjects:
   - kind: ServiceAccount
-    name: {{ .Release.Name }}-function-test
+    name: {{ .Release.Name }}-function-test-account
     namespace: {{ .Release.Namespace }}
 roleRef:
   kind: ClusterRole
   name: {{ $clusterName }}
   apiGroup: rbac.authorization.k8s.io
 ---
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   namespace: {{ .Release.Namespace }}
@@ -83,57 +83,69 @@ metadata:
     catalyst.openova.io/function-test: "true"
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: 300
-  serviceAccountName: {{ .Release.Name }}-function-test
-  containers:
-    - name: function-test
-      image: {{ $image | quote }}
-      imagePullPolicy: IfNotPresent
-      resources:
-        requests:
-          cpu: "10m"
-          memory: "32Mi"
-        limits:
-          cpu: "100m"
-          memory: "128Mi"
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1001
-        runAsGroup: 1001
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: [ALL]
-        seccompProfile:
-          type: RuntimeDefault
-      env:
-        - name: HOME
-          value: /tmp
-        - name: WANT_VERSION
-          value: {{ $pin | quote }}
-      volumeMounts:
+  # The Job runs the test until it passes: a component that comes up late is
+  # tested then, without a hand. Flux waits for it at most the test timeout of
+  # the release and goes on; seven days end a test that never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Chart.Name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ .Release.Name }}-function-test-account
+      containers:
+        - name: function-test
+          terminationMessagePolicy: FallbackToLogsOnError
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              cpu: "100m"
+              memory: "128Mi"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: HOME
+              value: /tmp
+            - name: WANT_VERSION
+              value: {{ $pin | quote }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 14 }}
+              fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              crd=gateways.gateway.networking.k8s.io
+              [ -n "${WANT_VERSION}" ] || fail "the chart pins no Gateway API version"
+              kubectl --request-timeout=15s get --raw /apis/gateway.networking.k8s.io/v1 > /tmp/answer 2>/tmp/error \
+                || fail "GET /apis/gateway.networking.k8s.io/v1 failed: $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
+              grep -q -E '"name" *: *"gateways"' /tmp/answer || fail "the API group gateway.networking.k8s.io/v1 serves no resource gateways"
+              version="$(kubectl --request-timeout=15s get crd "${crd}" -o jsonpath='{.metadata.annotations.gateway\.networking\.k8s\.io/bundle-version}' 2>/tmp/error)" \
+                || fail "the definition ${crd} cannot be read: $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
+              [ "${version}" = "${WANT_VERSION}" ] || fail "the definition ${crd} is at bundle version '${version}', not ${WANT_VERSION}"
+              established="$(kubectl --request-timeout=15s get crd "${crd}" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>/dev/null)"
+              [ "${established}" = "True" ] || fail "the definition ${crd} is not Established ('${established}')"
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} gateways.gateway.networking.k8s.io is served at ${version}"
+      volumes:
         - name: tmp
-          mountPath: /tmp
-      command: ["/bin/bash", "-c"]
-      args:
-        - |
-          set -u
-          {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 10 }}
-          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
-          crd=gateways.gateway.networking.k8s.io
-          [ -n "${WANT_VERSION}" ] || fail "the chart pins no Gateway API version"
-          kubectl --request-timeout=15s get --raw /apis/gateway.networking.k8s.io/v1 > /tmp/answer 2>/tmp/error \
-            || fail "GET /apis/gateway.networking.k8s.io/v1 failed: $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
-          grep -q -E '"name" *: *"gateways"' /tmp/answer || fail "the API group gateway.networking.k8s.io/v1 serves no resource gateways"
-          version="$(kubectl --request-timeout=15s get crd "${crd}" -o jsonpath='{.metadata.annotations.gateway\.networking\.k8s\.io/bundle-version}' 2>/tmp/error)" \
-            || fail "the definition ${crd} cannot be read: $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
-          [ "${version}" = "${WANT_VERSION}" ] || fail "the definition ${crd} is at bundle version '${version}', not ${WANT_VERSION}"
-          established="$(kubectl --request-timeout=15s get crd "${crd}" -o jsonpath='{.status.conditions[?(@.type=="Established")].status}' 2>/dev/null)"
-          [ "${established}" = "True" ] || fail "the definition ${crd} is not Established ('${established}')"
-          echo "FUNCTION-TEST pass {{ .Chart.Name }} gateways.gateway.networking.k8s.io is served at ${version}"
-  volumes:
-    - name: tmp
-      emptyDir: {}
+          emptyDir: {}

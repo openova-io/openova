@@ -14,8 +14,8 @@ import (
 	"github.com/openova-io/openova/tests/acceptance/sovereign/internal/kube"
 )
 
-// Check ACC-G13, the grant life cycle from objects (ADR-0033 decisions A4, A6
-// and A21). In the primary region, in a namespace of its own (acc-g13-<run>),
+// Check ACC-G13, the grant life cycle from objects (ADR-0033 decisions A4
+// and A6; ACC-250). In the primary region, in a namespace of its own (acc-g13-<run>),
 // it applies the target and the grants of tests/acceptance/sovereign/fixtures/access/g13
 // as the Flux account and reads their status once a second; each step names
 // what it asserts. The check deletes the namespace, and with it every object it
@@ -152,7 +152,7 @@ func (c accG13Check) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 		watched(func(ev Evidence) error { return accG13Order(scheduled, "Scheduled", "Active", scheduled.from, ev) }))
 	checkStep(rec, accG13ID, 7, "an approved grant with a window of 90 seconds is Expired within 10 seconds of notAfter",
 		watched(func(ev Evidence) error { return accG13Order(expiring, "Active", "Expired", expiring.to, ev) }))
-	checkStep(rec, accG13ID, 8, "the controller runs in the primary region only", func(ev Evidence) error {
+	checkStep(rec, accG13ID, 8, "one controller runs in every region, and one region's answers the sign-in gate", func(ev Evidence) error {
 		return c.placement(ctx, cc.Regions, ev)
 	})
 	return nil
@@ -286,29 +286,54 @@ func accG13Order(g *accG13Grant, a, b string, edge time.Time, ev Evidence) error
 	return nil
 }
 
-// placement wants the Deployment of the controller ready in the primary region
-// and no pod of the controller in any other.
+// accG13Region is the label by which the global Services tell the controllers of two regions apart.
+const accG13Region = "access.openova.io/region"
+
+// placement wants one controller in every region, ready and for the sessions
+// of its own region (ACC-250). What stays single on more than one region is the
+// controller behind Service access-controller-global, the one the sign-in gate
+// asks: one region shares the Service, and it selects that region's controller
+// in every region. Which region that is moves with a promotion.
 func (c accG13Check) placement(ctx context.Context, regions []kube.Region, ev Evidence) error {
-	var d kube.Object
-	if err := c.get(ctx, regions[0], &d, "deployment", "access-controller", "-n", "guacamole"); err != nil {
-		return err
-	}
-	ready, others := d.Int("status", "readyReplicas"), map[string][]string{}
-	ev["primary"], ev["others"] = map[string]any{"region": regions[0].ID, "readyReplicas": ready}, others
-	if ready < 1 {
-		return fmt.Errorf("the primary region %s has no ready replica of Deployment guacamole/access-controller", regions[0].ID)
-	}
-	for _, r := range regions[1:] {
-		var list kube.List
-		if err := c.get(ctx, r, &list, "pods", "-n", "guacamole", "-l", "app.kubernetes.io/name=access-controller"); err != nil {
+	labels, owner := map[string]string{}, map[string]string{} // region -> label; label -> region
+	ev["controllers"] = labels
+	for _, r := range regions {
+		var d kube.Object
+		if err := c.get(ctx, r, &d, "deployment", "access-controller", "-n", "guacamole"); err != nil {
 			return err
 		}
-		others[r.ID] = []string{}
-		for _, p := range list.Items {
-			others[r.ID] = append(others[r.ID], p.Name())
+		if n, ready := d.Int("status", "replicas"), d.Int("status", "readyReplicas"); n != 1 || ready != 1 {
+			return fmt.Errorf("region %s runs %d replicas of Deployment guacamole/access-controller, %d ready, want one and ready", r.ID, n, ready)
 		}
-		if len(others[r.ID]) > 0 {
-			return fmt.Errorf("region %s, not the primary, runs pods of the controller: %v", r.ID, others[r.ID])
+		label := d.Str("spec", "template", "metadata", "labels", accG13Region)
+		if other, taken := owner[label]; len(regions) > 1 && (label == "" || taken) {
+			return fmt.Errorf("the controller of region %s has the label %s=%q, want its own region (the same in region %q)", r.ID, accG13Region, label, other)
+		}
+		labels[r.ID], owner[label] = label, r.ID
+	}
+	if len(regions) < 2 {
+		return nil // a single region has no global Service
+	}
+	selects, sharing := map[string]string{}, []string{}
+	ev["globalServiceSelects"] = selects
+	for _, r := range regions {
+		var s kube.Object
+		if err := c.get(ctx, r, &s, "service", "access-controller-global", "-n", "guacamole"); err != nil {
+			return err
+		}
+		selects[r.ID] = s.Str("spec", "selector", accG13Region)
+		if s.Str("metadata", "annotations", "service.cilium.io/shared") != "false" { // Cilium shares a global Service unless told not to
+			sharing = append(sharing, r.ID)
+		}
+	}
+	ev["globalServiceSharedBy"] = sharing
+	if len(sharing) != 1 {
+		return fmt.Errorf("the Service guacamole/access-controller-global is shared by the regions %v, want exactly one", sharing)
+	}
+	for _, r := range regions {
+		if selects[r.ID] != labels[sharing[0]] {
+			return fmt.Errorf("the Service guacamole/access-controller-global of region %s selects the controller %q, want %q of region %s, which shares it",
+				r.ID, selects[r.ID], labels[sharing[0]], sharing[0])
 		}
 	}
 	return nil

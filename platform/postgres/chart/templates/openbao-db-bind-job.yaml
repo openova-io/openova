@@ -30,6 +30,10 @@ its placeholder Cluster is thrown away at the flip (tests/owner-roles-retired.sh
 R3 renders both sides and one region). The function test reads its static role
 (bp-postgres.functionTestRole) through SecretProviderClass
 <release>-function-test (openova.dbCredentials), with the binder's regions.
+Its ServiceAccount is rendered here, as an object of the release, never as a
+hook of the test: across regions the copy of the role logs in to OpenBao as it
+every minute (openova.dbCopyObjects), also when no test runs. The replica side
+holds it too, for the copy it writes once it is promoted.
 The OpenBao server pods reach the instances on 5432, in any namespace, through
 the rule the binder renders beside its Job (CiliumNetworkPolicy
 <cluster>-openbao-db-engine); in shared-data also through the flow
@@ -62,6 +66,16 @@ allow/openbao.yaml is its egress side).
 {{- end }}
 {{- include "openova.dbBinder" (dict "ctx" . "cluster" $cluster "namespace" (include "bp-postgres.namespace" .) "static" $static "dynamic" ($dc.dynamic | default list) "regions" $regions "peers" $peers) }}
 {{- with include "bp-postgres.functionTestRole" . | default "null" | fromJson }}
+---
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ .serviceAccount }}
+  namespace: {{ $.Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $.Chart.Name }}
+    app.kubernetes.io/instance: {{ $.Release.Name }}
+automountServiceAccountToken: false
 {{- include "openova.dbCredentials" (dict "ctx" $ "name" .serviceAccount "serviceAccount" .serviceAccount "database" .database "mode" "static" "regions" $regions) }}
 {{- end }}
 {{- end }}

@@ -26,7 +26,7 @@ echo "[function-test] Case 1: default render asks the core Service harbor-core o
 helm template harbor . --namespace harbor > "$TMP/default.yaml"
 helm template harbor . --namespace harbor --show-only "$TEST" > "$TMP/default-test.yaml"
 python3 "$CHECK" --chart bp-harbor --release harbor < "$TMP/default-test.yaml"
-[ "$(grep -c -F 'catalyst.openova.io/function-test:' "$TMP/default.yaml")" = 1 ] || fail "a document outside the test file carries the test label"
+[ "$(grep -c -F 'catalyst.openova.io/function-test:' "$TMP/default.yaml")" = "$(grep -c -F 'catalyst.openova.io/function-test:' "$TMP/default-test.yaml")" ] || fail "a document outside the test file carries the test label"
 grep -q -F 'value: "http://harbor-core.harbor.svc.cluster.local:80"' "$TMP/default-test.yaml" || fail "the test does not ask the Service harbor-core on port 80"
 grep -q -F '${CORE_URL}/v2/' "$TMP/default-test.yaml" || fail "the test does not ask the registry API /v2/"
 grep -q -F '${CORE_URL}/api/v2.0/health' "$TMP/default-test.yaml" || fail "the test does not ask the health API"
@@ -51,7 +51,7 @@ echo "[function-test] Against stand-ins: the rendered script waits for a service
 # under $TMP. It runs against stand-in commands in $TMP/bin. The stand-in sleep returns at once, so the time a test
 # spends is the shell's SECONDS, which bash takes from the environment.
 pod_script() {
-  awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' "$1" \
+  awk '/^          args:$/{a=1; next} a && /^            - [|]$/{b=1; next} b && /^$/{print; next} b && /^              /{print substr($0, 15); next} b{exit}' "$1" \
     | sed -e 's/[$][$]/$/g' -e "s#/tmp/#$TMP/run/#g" -e "s#/etc/function-test/[a-z0-9]*/#$TMP/etc/#g" -e "s#/var/run/secrets/kubernetes.io/serviceaccount/#$TMP/etc/#g"
 }
 # runs <pass|fail> <what> <VAR=value>...: runs the script with the stand-ins and the variables given; it must end that way.

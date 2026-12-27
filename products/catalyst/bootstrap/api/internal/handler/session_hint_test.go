@@ -7,7 +7,8 @@
 // entire contract, and both are asserted here against the real handlers:
 //
 //	1. The hint is emitted, alongside the session, with HttpOnly=false and the
-//	   SAME Domain/Path/Max-Age/Secure as the session. Wrong Domain and the
+//	   SAME Path/Max-Age/Secure as the session, and with the domain its
+//	   sibling hosts share, which the session never has. Wrong Domain and the
 //	   browser drops it; HttpOnly=true and the marketplace still cannot read it
 //	   — either way the fix is inert while every other test stays green.
 //	2. The hint is NOT a credential. The session JWT must not appear in it,
@@ -106,7 +107,7 @@ func TestPinVerify_EmitsReadableSessionHint(t *testing.T) {
 		t.Fatalf("status: got %d want 200; body=%s", w.Code, w.Body.String())
 	}
 
-	session := findCookie(w.Result().Cookies(), "catalyst_session")
+	session := findLiveCookie(w.Result().Cookies(), "catalyst_session")
 	if session == nil {
 		t.Fatal("control failed: catalyst_session was not set, so this test proves nothing about the hint")
 	}
@@ -126,9 +127,9 @@ func TestPinVerify_EmitsReadableSessionHint(t *testing.T) {
 		t.Error("catalyst_session must remain HttpOnly — the hint exists so the session never has to be readable")
 	}
 
-	// (2) the hint must reach the same hosts as the session, no more, no less.
-	if hint.Domain != session.Domain {
-		t.Errorf("hint Domain %q != session Domain %q — a mismatched Domain either drops the cookie or widens it beyond the session", hint.Domain, session.Domain)
+	// (2) the hint reaches the sibling hosts; the session stays on the console.
+	if session.Domain != "" {
+		t.Errorf("session Domain: got %q want none (the session stays on the console host)", session.Domain)
 	}
 	if hint.Domain != "omantel.biz" {
 		t.Errorf("hint Domain: got %q want %q (marketplace.omantel.biz must be able to read it)", hint.Domain, "omantel.biz")

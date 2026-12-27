@@ -33,7 +33,7 @@
 
 import { StatusBadge, StatusReason } from '@/components/status/StatusBadge'
 import type { ObjectStatus } from '@/lib/objectStatus'
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useRouter, Link, useParams, useNavigate } from '@tanstack/react-router'
 import { useLiveQuery } from '@/lib/useLiveQuery'
 import {
@@ -54,6 +54,8 @@ import { useWizardStore } from '@/entities/deployment/store'
 import { useConsoleScope } from '@/shared/lib/useConsoleScope'
 import { PortalShell } from './PortalShell'
 import { readyClaim } from './readyClaim'
+import { HandoverOpenButton } from './HandoverOpenButton'
+import { useHandoverLink } from './useHandoverLink'
 import { resolveApplications, resolveServerApplication, type ApplicationDescriptor } from './applicationCatalog'
 import { findComponent } from '@/shared/lib/kitComponents'
 import { BLUEPRINT_BY_ID } from '@/shared/constants/catalog.generated'
@@ -536,27 +538,15 @@ export function AppsPage({ disableStream = false }: AppsPageProps = {}) {
     })
   }, [deploymentIdValid, suppressMalformedBanner, rawDeploymentId, notify, dismiss, router])
 
-  // Issues #764 + #768 — Sovereign-is-ready handover surface. Once
-  // catalyst-api auto-fires the JWT mint (markPhase1Done →
-  // fireHandover, gated on Phase-1 OutcomeReady), the SSE stream
-  // delivers a typed `handover-ready` event AND the
-  // /deployments/{id} record acquires `handoverURL` +
-  // `handoverFiredAt`. This effect drives:
-  //
-  //   1. A persistent global toast "Sovereign is ready —
-  //      redirecting…" with an "Open Sovereign console →" action
-  //      (founder feedback 2026-05-04: the operator must see the
-  //      affordance immediately, not wait silently).
-  //   2. A 5-second window before the browser auto-redirects via
-  //      window.location.href = handoverURL. The countdown is
-  //      managed by the second effect below; this effect just
-  //      records the URL on the toast so the operator can click
-  //      sooner.
-  //   3. A document-title flip to "✓ Sovereign ready — <fqdn>" so
-  //      a backgrounded tab surfaces the completion in the OS task
-  //      switcher.
-  const handoverFired = handoverReady !== null && handoverReady.handoverURL !== ''
-  const handoverURL = handoverReady?.handoverURL ?? ''
+  // Issues #764 + #768 — Sovereign-is-ready handover surface. Once the
+  // hand-over has fired, this page shows a toast and a banner with a button
+  // to the Sovereign console, goes there by itself after five seconds, and
+  // flips the document title so that a backgrounded tab shows the
+  // completion. `handoverReady` is only the fact; the link is read by
+  // `useHandoverLink` when it is used, never kept.
+  const handoverFired = handoverReady !== null
+  const handoverLink = useHandoverLink(deploymentId)
+  const openHandoverLink = handoverLink.open
   // #7902 defect 6 — the hand-over having fired is not enough to say
   // "ready": the record's own per-region census must agree (readyClaim.ts).
   // Everything below that CLAIMS ready or redirects (the toast, the timer,
@@ -565,12 +555,21 @@ export function AppsPage({ disableStream = false }: AppsPageProps = {}) {
   // the link and no claim.
   const claim = useMemo(() => readyClaim(snapshot), [snapshot])
   const isHandoverReady = handoverFired && claim.holds
+  // The countdown is over for this deployment once the owner opens the
+  // console, chooses to stay, or the five seconds have passed.
+  const [countdownOverFor, setCountdownOverFor] = useState<string | null>(null)
+  const countdownRuns =
+    isHandoverReady && !isSovereignMode && countdownOverFor !== deploymentId
+  const openHandover = useCallback(() => {
+    setCountdownOverFor(deploymentId)
+    openHandoverLink()
+  }, [deploymentId, openHandoverLink])
   useEffect(() => {
     const id = `handover-ready:${deploymentId}`
     // Suppress handover toast on chroot — operator is already on the
     // Sovereign Console; "Sovereign is ready" is the mother's wizard
     // UX leaking through via the imported deployment's event history.
-    if (!isHandoverReady || isSovereignMode) {
+    if (!countdownRuns) {
       dismiss(id)
       return
     }
@@ -585,9 +584,7 @@ export function AppsPage({ disableStream = false }: AppsPageProps = {}) {
           label: 'Open your Sovereign console →',
           variant: 'primary',
           testId: 'sov-handover-open-now',
-          onClick: () => {
-            window.location.href = handoverURL
-          },
+          onClick: openHandover,
           dismissOnClick: false,
         },
         {
@@ -595,33 +592,23 @@ export function AppsPage({ disableStream = false }: AppsPageProps = {}) {
           variant: 'ghost',
           testId: 'sov-handover-stay',
           onClick: () => {
-            // Marker — see the redirect-timer effect below; the
-            // dismiss IS the cancel signal because the timer reads
-            // the toast presence.
-            dismiss(id)
+            setCountdownOverFor(deploymentId)
           },
         },
       ],
     })
-  }, [isHandoverReady, isSovereignMode, handoverURL, sovereignFQDN, deploymentId, notify, dismiss])
+  }, [countdownRuns, openHandover, sovereignFQDN, deploymentId, notify, dismiss])
 
   // Auto-redirect timer — 5 seconds from the moment handoverReady
   // arrives. Mother-only: on the chroot the operator is already at
   // the destination; auto-redirecting back to the same URL would loop.
   useEffect(() => {
-    if (!isHandoverReady || isSovereignMode) return
-    const target = handoverURL
-    const timeoutMs = 5000
-    const timer = window.setTimeout(() => {
-      // Final navigation — this leaves the SPA. The Sovereign-side
-      // /auth/handover handler validates the JWT, mints a session,
-      // and 302s to /console/dashboard. No SPA-side state survives.
-      window.location.href = target
-    }, timeoutMs)
+    if (!countdownRuns) return
+    const timer = window.setTimeout(openHandover, 5000)
     return () => {
       window.clearTimeout(timer)
     }
-  }, [isHandoverReady, handoverURL, isSovereignMode])
+  }, [countdownRuns, openHandover])
 
   // Document-title flip on handover-ready (founder feedback
   // 2026-05-04 — a backgrounded tab must surface the completion in
@@ -828,22 +815,24 @@ export function AppsPage({ disableStream = false }: AppsPageProps = {}) {
        * mother's handover-ready event. Suppress on chroot.
        */}
       {isHandoverReady && !isSovereignMode ? (
-        <div className="handover-ready-banner" data-testid="sov-handover-ready-banner">
+        <div className="handover-ready-banner" data-testid="sov-handover-ready-banner" role="status">
           <div className="handover-ready-body">
             <span className="handover-ready-title">
               ✓ Sovereign is ready{sovereignFQDN ? ` — ${sovereignFQDN}` : ''}
             </span>
             <span className="handover-ready-sub" data-testid="sov-handover-ready-sub">
-              Redirecting to your Sovereign console in a moment. You can open it now:
+              {handoverLink.problem ||
+                (countdownRuns
+                  ? 'Redirecting to your Sovereign console in a moment. You can open it now:'
+                  : 'You can open your Sovereign console from here at any time.')}
             </span>
           </div>
-          <a
+          <HandoverOpenButton
+            link={handoverLink}
             className="handover-ready-cta"
-            href={handoverURL}
-            data-testid="sov-handover-ready-cta"
-          >
-            Open your Sovereign console →
-          </a>
+            testId="sov-handover-ready-cta"
+            onOpen={openHandover}
+          />
         </div>
       ) : null}
 
@@ -857,14 +846,18 @@ export function AppsPage({ disableStream = false }: AppsPageProps = {}) {
               {claim.reasons.join('. ')}. The Sovereign console is reachable; this page
               stays here until the rest is installed.
             </span>
+            {handoverLink.problem ? (
+              <span className="handover-ready-sub" data-testid="sov-handover-link-problem">
+                {handoverLink.problem}
+              </span>
+            ) : null}
           </div>
-          <a
+          <HandoverOpenButton
+            link={handoverLink}
             className="handover-ready-cta"
-            href={handoverURL}
-            data-testid="sov-handover-not-ready-cta"
-          >
-            Open your Sovereign console →
-          </a>
+            testId="sov-handover-not-ready-cta"
+            onOpen={openHandover}
+          />
         </div>
       ) : null}
 
@@ -1602,8 +1595,8 @@ const APPS_PAGE_CSS = `
 /*
  * Issues #764 + #768 — handover-ready banner. Spans the full width of
  * the page surface, sits above the tabs, and uses the success-token
- * gradient so the affordance is impossible to miss. The CTA is a real
- * <a> link styled as a primary button.
+ * gradient so the affordance is impossible to miss. The CTA is a
+ * button: its link is read at the click (useHandoverLink).
  */
 .handover-ready-banner {
   display: flex;
@@ -1634,19 +1627,23 @@ const APPS_PAGE_CSS = `
   font-size: 0.82rem;
   line-height: 1.45;
 }
+/* White on the plain success colour reads 2.3:1 in the dark theme; the
+ * darker mix keeps it above 4.5:1 in every theme. */
 .handover-ready-cta {
   flex: 0 0 auto;
-  background: var(--color-success);
+  background: color-mix(in srgb, var(--color-success) 50%, #000);
   color: #fff;
   padding: 0.55rem 1.1rem;
   border-radius: 8px;
   font-size: 0.88rem;
   font-weight: 600;
-  text-decoration: none;
+  font-family: inherit;
+  cursor: pointer;
   white-space: nowrap;
   border: 1px solid transparent;
   transition: filter 0.15s, box-shadow 0.15s;
 }
+.handover-ready-cta[aria-disabled='true'] { cursor: progress; }
 .handover-ready-cta:hover {
   filter: brightness(0.92);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);

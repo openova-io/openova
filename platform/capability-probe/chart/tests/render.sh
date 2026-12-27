@@ -60,7 +60,7 @@ check "C2 it is ready when the keys are present and well formed" \
   test "$(q 'select(.kind == "Deployment") | .spec.template.spec.containers[0].readinessProbe.exec.command[2]' "$TMP/one.yaml")" = \
   "/capability-probe --probe object-storage-v1 --binding-dir /bindings/objects --keys-only"
 check "C3 the function test is a test hook that mounts the same binding" \
-  test "$(q 'select(.kind == "Pod") | .metadata.annotations["helm.sh/hook"] + " " + .spec.volumes[0].csi.volumeAttributes.secretProviderClass + " " + .spec.containers[0].volumeMounts[0].mountPath' "$TMP/one.yaml")" = \
+  test "$(q 'select(.kind == "Job") | .metadata.annotations["helm.sh/hook"] + " " + .spec.template.spec.volumes[0].csi.volumeAttributes.secretProviderClass + " " + .spec.template.spec.containers[0].volumeMounts[0].mountPath' "$TMP/one.yaml")" = \
   "test probe-objects /bindings/objects"
 check "C2 the one replica rolls with Recreate: it never needs room for a second Pod" \
   test "$(q 'select(.kind == "Deployment") | (.spec.replicas | tostring) + " " + .spec.strategy.type' "$TMP/one.yaml")" = "1 Recreate"
@@ -69,7 +69,7 @@ check "C4 the defaults render the ServiceAccount alone and no workload" \
   test "$(yq ea '[select(. != null)] | length' "$TMP/none.yaml") $(count "$TMP/none.yaml" ServiceAccount) $(q 'select(.kind == "ServiceAccount") | .automountServiceAccountToken' "$TMP/none.yaml")" = "1 1 false"
 helm template capability-probe "$CHART" -f "$CHART/ci/nodeport-render-values.yaml" >"$TMP/sweep.yaml"
 check "C4 the values of the NodePort sweep render the workload and no NodePort" \
-  test "$(count "$TMP/sweep.yaml" Deployment) $(count "$TMP/sweep.yaml" Pod) $(grep -c -i -E 'type: *NodePort|nodePort: *[1-9]' "$TMP/sweep.yaml" || true)" = "1 1 0"
+  test "$(count "$TMP/sweep.yaml" Deployment) $(count "$TMP/sweep.yaml" Job) $(grep -c -i -E 'type: *NodePort|nodePort: *[1-9]' "$TMP/sweep.yaml" || true)" = "1 1 0"
 check "C5 refuses a capability it has no probe for" refused 'bindings.objects: no probe for capability "redis" contract "v1"' "${OBJECTS/object-storage/redis}"
 check "C5 refuses a contract version it has no probe for" refused 'bindings.objects: no probe for capability "postgres" contract "v2"' \
   "$(printf '%s' "${OBJECTS/object-storage/postgres}" | sed 's/"v1"/"v2"/')"
@@ -86,7 +86,7 @@ check "C6 each object reads its own key from the binding's path" \
 check "C6 the Deployment is ready when the postgres keys are present and well formed" \
   test "$(q 'select(.kind == "Deployment") | .spec.template.spec.containers[0].readinessProbe.exec.command[2]' "$TMP/pg.yaml")" = \
   "/capability-probe --probe postgres-v1 --binding-dir /bindings/database --keys-only"
-q 'select(.kind == "Pod") | .spec.containers[0].args[0]' "$TMP/pg.yaml" >"$TMP/pg-test.sh"
+q 'select(.kind == "Job") | .spec.template.spec.containers[0].args[0]' "$TMP/pg.yaml" >"$TMP/pg-test.sh"
 check "C6 the function test calls the postgres probe once, on /bindings/database" \
   test "$(grep -c -F '/capability-probe --probe postgres-v1 --binding-dir /bindings/database)' "$TMP/pg-test.sh")" = 1
 render "$TMP/both.yaml" "$(printf '%s' "$OBJECTS" | yq -o=json -I=0 ". * $DATABASE")"
@@ -98,7 +98,7 @@ check "C5 refuses a mount path that is not /bindings/<alias>" refused 'bindings.
 check "C5 refuses to render a bound alias without a pinned image" refused 'image.tag is empty' "$OBJECTS" --set image.tag=
 
 echo "F  the rendered function test against a stub probe"
-q 'select(.kind == "Pod") | .spec.containers[0].args[0]' "$TMP/one.yaml" >"$TMP/test.sh"
+q 'select(.kind == "Job") | .spec.template.spec.containers[0].args[0]' "$TMP/one.yaml" >"$TMP/test.sh"
 check "F0 the test calls /capability-probe once, on /bindings/objects" \
   test "$(grep -c -F '/capability-probe --probe object-storage-v1 --binding-dir /bindings/objects)' "$TMP/test.sh")" = 1
 sed "s#/capability-probe #$TMP/stub #" "$TMP/test.sh" >"$TMP/test-stub.sh"

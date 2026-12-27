@@ -152,5 +152,9 @@
     ],
     "release": "substrate",
     "why": "Kit slot 86 (AIP-204): the cluster-mode Substrate release, the one of the slot's three releases that installs policies (CRDs and atelet carry none); bp-kagent in cluster mode refuses any release name but the slot's."
+  },
+  "platform/notification/chart": {
+    "namespace": "notification",
+    "why": "A platform chart (unlisted, tier empty: no Organization installs it) whose kit slot 13g comes in a later change; the namespace is the slot's. The change that adds the slot removes this entry."
   }
 }

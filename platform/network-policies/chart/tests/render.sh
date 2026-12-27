@@ -394,6 +394,17 @@ cat > "$TMP/expected-api.yaml" <<'EOF'
             protocol: TCP
 EOF
 
+# The one rule parentNotifyURL adds in catalyst-system (R4), for the pods of
+# catalyst-api: the parent's host, exactly, on 443.
+cat > "$TMP/expected-parent.yaml" <<'EOF'
+      - toFQDNs:
+        - matchName: notices.example.org
+        toPorts:
+        - ports:
+          - port: "443"
+            protocol: TCP
+EOF
+
 # The egress of the mesh API server of kube-system (label
 # k8s-app=clustermesh-apiserver) for one peer of meshPeers: the peer's address
 # and, on the same port, the entity remote-node, which a range does not select
@@ -764,6 +775,28 @@ check_chart() {
       { diff "$w/api-none-pod.yaml" "$w/api-two-pod.yaml" || true; } | { grep -E '^[<>] ' || true; } | sed 's/^> //' > "$w/api-pod.diff"
       if ! cmp -s "$w/api-all.diff" "$TMP/expected-api.yaml" || ! cmp -s "$w/api-pod.diff" "$TMP/expected-api.yaml"; then
         echo "R4: two cloudApiNames do not add exactly the two rules of expected-api.yaml to the rule list of the provider pod of crossplane-system, and nothing else"
+        bad=1
+      fi
+    fi
+  fi
+  # The parent's notification service of catalyst-system (parentNotifyURL):
+  # with an address exactly the one rule of expected-parent.yaml, in the rule
+  # list of the pods of catalyst-api, and nothing else changes.
+  local apipod='        app.kubernetes.io/name: catalyst-api'
+  if [ -e "$chart/templates/allow/catalyst-system.yaml" ]; then
+    if ! render "$chart" "$w/parent-none.yaml" --skip-tests --set 'enforcedNamespaces={catalyst-system}' \
+      || ! render "$chart" "$w/parent-one.yaml" --skip-tests --set 'enforcedNamespaces={catalyst-system}' --set parentNotifyURL=https://notices.example.org; then
+      echo "R4: the render of catalyst-system with parentNotifyURL failed: $(cat "$w/parent-none.yaml.err" "$w/parent-one.yaml.err" | tr '\n' ' ' | cut -c1-200)"
+      bad=1
+    else
+      object "$w/parent-none.yaml" allow-catalyst-system "$w/parent-none-obj.yaml"
+      object "$w/parent-one.yaml" allow-catalyst-system "$w/parent-one-obj.yaml"
+      podspec "$w/parent-none-obj.yaml" "$apipod" "$w/parent-none-pod.yaml"
+      podspec "$w/parent-one-obj.yaml" "$apipod" "$w/parent-one-pod.yaml"
+      { diff "$w/parent-none.yaml" "$w/parent-one.yaml" || true; } | { grep -E '^[<>] ' || true; } | sed 's/^> //' > "$w/parent-all.diff"
+      { diff "$w/parent-none-pod.yaml" "$w/parent-one-pod.yaml" || true; } | { grep -E '^[<>] ' || true; } | sed 's/^> //' > "$w/parent-pod.diff"
+      if [ ! -s "$w/parent-none-pod.yaml" ] || ! cmp -s "$w/parent-all.diff" "$TMP/expected-parent.yaml" || ! cmp -s "$w/parent-pod.diff" "$TMP/expected-parent.yaml"; then
+        echo "R4: parentNotifyURL does not add exactly the one rule of expected-parent.yaml to the rule list of the pods of catalyst-api, and nothing else"
         bad=1
       fi
     fi

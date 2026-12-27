@@ -104,9 +104,8 @@ ConfigMap name (Stalwart bootstrap config.toml).
 {{- end }}
 
 {{/*
-DNS-records ConfigMap name (MX/A/SPF/DKIM/DMARC required at the
-Sovereign's parent zone). Surfaced by the Sovereign Console UI until
-the orchestrator-side auto-registration sub-PR lands.
+Name of the ConfigMap that lists the DNS records of the mail domains
+(templates/dns-records-configmap.yaml).
 */}}
 {{- define "bp-stalwart-sovereign.dnsRecordsConfigMapName" -}}
 {{- printf "%s-dns-records-required" (include "bp-stalwart-sovereign.fullname" .) | trunc 63 | trimSuffix "-" }}
@@ -171,9 +170,10 @@ override via per-cluster overlay).
 {{- end -}}
 
 {{/*
-DMARC rua address — composed as `postmaster@<sovereignFQDN>` when the
-operator's `dns.dmarc.rua` is empty. Per docs/INVIOLABLE-PRINCIPLES.md
-#4 the operator may override via per-cluster overlay.
+Report address of the notify domain's DMARC record when
+`notifyDomain.dmarcRua` is empty: `dns.dmarc.rua`, else
+`postmaster@<sovereignFQDN>`. The Sovereign's own domain names a report address
+only when `dns.dmarc.rua` is set (dmarcRecord in templates/mail-domain.yaml).
 */}}
 {{- define "bp-stalwart-sovereign.dmarcRua" -}}
 {{- if .Values.dns.dmarc.rua -}}

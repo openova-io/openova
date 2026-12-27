@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rsa"
 	"log/slog"
+	"net/http"
 	"os"
 	"strings"
 
@@ -12,6 +13,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
 )
 
 // newRecordsMove serves both ends of the move of the released children to a
@@ -31,23 +33,51 @@ func newRecordsMove(log *slog.Logger, h *handler.Handler) *lifecycle.RecordsMove
 			}
 			return s.SignCustomClaims(c)
 		},
-		OwnFQDN: func() string {
-			if v := strings.TrimSpace(os.Getenv("CATALYST_OTECH_FQDN")); v != "" {
-				return v
-			}
-			return os.Getenv("SOVEREIGN_FQDN")
-		},
-		ParentKey: func() (*rsa.PublicKey, error) {
-			path := os.Getenv("CATALYST_HANDOVER_JWT_PUBLIC_PATH")
-			if path == "" {
-				path = os.Getenv("CATALYST_HANDOVER_JWT_PUBLIC_KEY_PATH")
-			}
-			if path == "" {
-				path = handler.DefaultHandoverJWTPublicKeyPath
-			}
-			return lifecycle.ParentKeyAt(path)
-		},
+		OwnFQDN:   ownFQDN,
+		ParentKey: parentKey,
 	}
+}
+
+// newParentCalls verifies the calls the parent makes at hand-over
+// (internal/parentcall) with the same name and the same key.
+func newParentCalls(log *slog.Logger) parentcall.Verifier {
+	return parentcall.Verifier{OwnFQDN: ownFQDN, ParentKey: parentKey, Log: log}
+}
+
+// onSovereign puts check in front of a route on a Sovereign only. On a parent,
+// which has no SOVEREIGN_FQDN, the route's handler does its own check.
+func onSovereign(check func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		checked := check(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN")) == "" {
+				next.ServeHTTP(w, r)
+				return
+			}
+			checked.ServeHTTP(w, r)
+		})
+	}
+}
+
+// ownFQDN is the name this Sovereign was born with.
+func ownFQDN() string {
+	if v := strings.TrimSpace(os.Getenv("CATALYST_OTECH_FQDN")); v != "" {
+		return v
+	}
+	return os.Getenv("SOVEREIGN_FQDN")
+}
+
+// parentKey reads the parent's public key from the file the sign-in hand-over
+// reads (handler/auth_handover.go).
+func parentKey() (*rsa.PublicKey, error) {
+	path := os.Getenv("CATALYST_HANDOVER_JWT_PUBLIC_PATH")
+	if path == "" {
+		path = os.Getenv("CATALYST_HANDOVER_JWT_PUBLIC_KEY_PATH")
+	}
+	if path == "" {
+		path = handler.DefaultHandoverJWTPublicKeyPath
+	}
+	return lifecycle.ParentKeyAt(path)
 }
 
 func registerPublicInternal(r chi.Router, d routeDeps) {
@@ -61,10 +91,14 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// contract (PR #976 closed the URL routing half).
 	//
 	// Outside RequireSession: cross-cluster ingress at handover happens
-	// before any operator session exists on the child. Validation is
-	// instead done by FQDN match against CATALYST_OTECH_FQDN env — a
-	// record claiming a different FQDN is rejected.
-	r.Post("/api/v1/internal/deployments/import", h.HandleDeploymentImport)
+	// before any operator session exists on the child. The caller proves
+	// itself with a token the parent signed for this Sovereign and this
+	// route (internal/parentcall); the handler then rejects a record that
+	// names another FQDN.
+	r.Group(func(r chi.Router) {
+		r.Use(newParentCalls(d.log).Only(parentcall.DeploymentsImport))
+		r.Post("/api/v1/internal/deployments/import", h.HandleDeploymentImport)
+	})
 
 	// The replacement parent takes the tombstones of the old parent's
 	// released children (internal/lifecycle/records_move.go): outside the
@@ -80,12 +114,15 @@ func registerPublicInternal(r chi.Router, d routeDeps) {
 	// the secondary regions' install rows live solely in the mothership
 	// store, so the chroot /jobs page showed half the regions until the
 	// mother started shipping its rows here at handover. Same auth model
-	// as /api/v1/internal/deployments/import — no operator session
-	// exists on the child at handover time; validation is by FQDN match
-	// against CATALYST_OTECH_FQDN + the safe-id regex on deploymentId.
+	// as /api/v1/internal/deployments/import: a token the parent signed for
+	// this Sovereign and this route, then the FQDN match and the safe-id
+	// regex on deploymentId in the handler.
 	// Idempotent: jobs.Store.ImportSnapshot never regresses a terminal
 	// row and preserves the chroot's own region-a rows.
-	r.Post("/api/v1/internal/jobs/import", h.HandleJobsImport)
+	r.Group(func(r chi.Router) {
+		r.Use(newParentCalls(d.log).Only(parentcall.JobsImport))
+		r.Post("/api/v1/internal/jobs/import", h.HandleJobsImport)
+	})
 
 	// In-cluster Self-Sovereignty Cutover trigger (issue #935 Bug 2).
 	// The bp-self-sovereign-cutover chart's auto-trigger Helm

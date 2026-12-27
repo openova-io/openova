@@ -70,7 +70,10 @@
 #       Namespace (an identity that may write Namespaces and their status is
 #       refused adding, changing or creating with it, also through the status
 #       subresource, and may set another label); after one
-#       tick of each reconciler logged in through Kubernetes auth, the seed
+#       tick of each reconciler logged in through Kubernetes auth, with a
+#       token of the audience its Pod mounts (read from the render, as is the
+#       audience of its role), roles openbao-config-admin and sso-configure
+#       admit that audience and refuse the account's token without it; the seed
 #       Job of a labelled namespace logs in as org-birth-<tier> by the label
 #       (as secrets-lib's per-release account <release>-secrets-birth, two
 #       releases of one namespace each, or as secrets-birth, the name before;
@@ -164,11 +167,16 @@ die()  { echo "FATAL: $1"; for f in "$TMP"/*.log; do echo "--- $f (head)"; head 
 
 # A dev server binds its API port AND port+1 (cluster listener). Ports picked
 # one at a time can land on another server's port+1, so pick them all at once:
-# each P with P+1 free, no two pairs overlapping.
+# each P with P+1 free, no two pairs overlapping. They lie below the range from
+# which the kernel numbers outgoing connections: a port of that range can be
+# taken by any connection of the host between this choice and the server's start
+# (etcd: "bind: address already in use", then the API server never came up).
 freeports() {  # $1 count -> space-separated ports
-  python3 - "$1" <<'PYP'
-import socket, sys
-n, picked = int(sys.argv[1]), []
+  local first_outgoing _
+  read -r first_outgoing _ < /proc/sys/net/ipv4/ip_local_port_range
+  python3 - "$1" "$first_outgoing" <<'PYP'
+import random, socket, sys
+n, first_outgoing, picked = int(sys.argv[1]), int(sys.argv[2]), []
 def free(p):
     s = socket.socket()
     try:
@@ -179,8 +187,8 @@ def free(p):
     finally:
         s.close()
 while len(picked) < n:
-    s = socket.socket(); s.bind(("127.0.0.1", 0)); p = s.getsockname()[1]; s.close()
-    if p < 65535 and free(p + 1) and all(abs(p - q) > 1 for q in picked):
+    p = random.randrange(10000, first_outgoing - 1)
+    if free(p) and free(p + 1) and all(abs(p - q) > 1 for q in picked):
         picked.append(p)
 print(" ".join(map(str, picked)))
 PYP
@@ -840,7 +848,7 @@ for n in openbao flux-system orga orgb orgc plain; do "${K[@]}" --as "$KC" creat
 lbl() { "${K[@]}" --as "$1" label namespace "$2" "$3" --overwrite >/dev/null 2>"$TMP/label.err"; }   # $1 user $2 ns $3 k=v
 lbl "$KC" orga openova.io/tier=org && lbl "$KC" orgb openova.io/tier=org && lbl "$KC" orgc openova.io/tier=corporate \
   && pass "L11 kustomize-controller sets openova.io/tier on orga, orgb (org) and orgc (corporate)" || fail "L11 kustomize-controller was refused the label: $(cat "$TMP/label.err")"
-for n in openbao/openbao openbao/openbao-config orga/bp-stalwart-tenant-secrets-birth orga/blog-a-secrets-birth orga/secrets-birthday orga/eso-reader orgb/secrets-birth orgc/bp-stalwart-tenant-secrets-birth plain/bp-stalwart-tenant-secrets-birth; do
+for n in openbao/openbao openbao/openbao-config openbao/openbao-sso-configure orga/bp-stalwart-tenant-secrets-birth orga/blog-a-secrets-birth orga/secrets-birthday orga/eso-reader orgb/secrets-birth orgc/bp-stalwart-tenant-secrets-birth plain/bp-stalwart-tenant-secrets-birth; do
   "${K[@]}" -n "${n%/*}" create serviceaccount "${n#*/}" >/dev/null
 done
 
@@ -862,16 +870,30 @@ lbl "$INTRUDER" orga team=blue && "${K[@]}" --as "$INTRUDER" create namespace fr
 
 # (b) the roles of the store, by the label, against this Kubernetes API.
 REVIEWER="$("${K[@]}" -n openbao create token openbao)"
+# The audiences as the chart renders them, on both sides of the login: the token
+# that a Deployment's Pod finds at the path its script reads, and the role that
+# the self-initialisation writes. A chart whose two sides differ fails here.
+pod_audience() {  # $1 Deployment -> the audience of its token at the service account path
+  D="$1" yq 'select(.kind == "Deployment" and .metadata.name == strenv(D)) | .spec.template.spec
+    | (.containers[0].volumeMounts[] | select(.mountPath == "/var/run/secrets/kubernetes.io/serviceaccount") | .name) as $v
+    | .volumes[] | select(.name == $v) | .projected.sources[].serviceAccountToken | select(.path == "token") | .audience' "$TMP/render-single.yaml"
+}
+CONFIG_AUD="$(pod_audience openbao-config)"; SSO_AUD="$(pod_audience openbao-sso-configure)"
+ROLE_AUD="$(yq 'select(.kind == "ConfigMap" and .metadata.name == "openbao-seal-config") | .data["initialize.hcl"]' "$TMP/render-single.yaml" \
+  | sed -n '/request "role-config-admin"/,/}/s/^ *audience *= *"\([^"]*\)".*/\1/p')"
+[ -n "$CONFIG_AUD" ] && [ -n "$SSO_AUD" ] && [ "$ROLE_AUD" = "$CONFIG_AUD" ] \
+  && pass "L11 the chart mounts tokens of audience $CONFIG_AUD (openbao-config) and $SSO_AUD (openbao-sso-configure), and role openbao-config-admin asks for $ROLE_AUD" \
+  || fail "L11 the chart's audiences: openbao-config mounts '$CONFIG_AUD', openbao-sso-configure mounts '$SSO_AUD', role openbao-config-admin asks for '$ROLE_AUD'"
 for port in "$PA" "$PB"; do
   BAO_ADDR="http://127.0.0.1:$port" BAO_TOKEN=root timeout 20 bao write auth/kubernetes/config kubernetes_host="https://127.0.0.1:$PK" \
     kubernetes_ca_cert=@"$KCA" token_reviewer_jwt="$REVIEWER" disable_local_ca_jwt=true >/dev/null
   # The self-initialisation's role of the reconciler (templates/seal-config.yaml), now on this mount.
   BAO_ADDR="http://127.0.0.1:$port" BAO_TOKEN=root timeout 20 bao write auth/kubernetes/role/openbao-config-admin \
-    bound_service_account_names=openbao-config bound_service_account_namespaces=openbao token_policies=openbao-config-admin token_ttl=15m token_max_ttl=1h >/dev/null
+    bound_service_account_names=openbao-config bound_service_account_namespaces=openbao token_policies=openbao-config-admin audience="$ROLE_AUD" token_ttl=15m token_max_ttl=1h >/dev/null
 done
 run_reconciler_k8s() {  # $1 port $2 desired dir: one tick, logged in through auth/kubernetes
   local rc=0
-  "${K[@]}" -n openbao create token openbao-config > "$TMP/sa-config-k8s.jwt"
+  "${K[@]}" -n openbao create token openbao-config --audience "$CONFIG_AUD" > "$TMP/sa-config-k8s.jwt"
   BAO_ADDR="http://127.0.0.1:$1" BAO_K8S_AUTH_PATH=kubernetes BAO_ROLE=openbao-config-admin \
     INTERVAL_SECONDS=0 MAX_TICKS=1 CONFIG_DIR="$2" SA_TOKEN_FILE="$TMP/sa-config-k8s.jwt" BAO_CACERT="$TMP/listener-ca.crt" \
     HEARTBEAT_FILE="$TMP/hb" timeout 120 sh "$TMP/reconcile.sh" >> "$TMP/reconcile-k8s-$1.log" 2>&1 || rc=$?
@@ -889,6 +911,18 @@ kube_login() {  # $1 port $2 role $3 namespace $4 service account [$5 audience] 
   "${CURL[@]}" -X POST -d "{\"role\":\"$2\",\"jwt\":\"$jwt\"}" "http://127.0.0.1:$1/v1/auth/kubernetes/login" > "$TMP/login.json"
   sed -n 's/.*"client_token":"\([^"]*\)".*/\1/p' "$TMP/login.json"
 }
+# The two accounts of the chart that configure the store: admitted with the
+# audience their Pods mount, refused with the cluster's own, in both regions.
+a11=""
+for port in "$PA" "$PB"; do
+  for r in "openbao-config-admin openbao-config $CONFIG_AUD" "sso-configure openbao-sso-configure $SSO_AUD"; do
+    read -r role sa aud <<<"$r"
+    [ -n "$(kube_login "$port" "$role" openbao "$sa" "$aud")" ] || a11="$a11 $role with audience $aud: $(cat "$TMP/login.json")"
+    [ -z "$(kube_login "$port" "$role" openbao "$sa")" ] && has "$(cat "$TMP/login.json")" 'audience' || a11="$a11 $role without the audience: $(jq -c '.errors // "logged in"' "$TMP/login.json")"
+  done
+done
+[ -z "$a11" ] && pass "L11 at A and B openbao-config-admin and sso-configure admit their account's token of the mounted audience and refuse the same account's token without it: $(jq -c .errors "$TMP/login.json")" \
+  || fail "L11 the audience of the store's own roles:$a11"
 APPS=secret/data/openova/apps
 export BAO_ADDR="http://127.0.0.1:$PB"
 SA_="$(kube_login "$PB" org-birth-org orga bp-stalwart-tenant-secrets-birth openbao)"; SAH=(-H "X-Vault-Token: $SA_")

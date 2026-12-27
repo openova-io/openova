@@ -36,6 +36,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 2m
   interval: 15m
   releaseName: cilium
   targetNamespace: kube-system
@@ -172,7 +175,7 @@ spec:
       # region-local watchdog running the UNBOUNDED CRD retry the operator lacks,
       # which restarts the local operator when the controller is provably not
       # reconciling. Refs #6255 #5511.
-      version: 1.4.37
+      version: 1.4.39
       sourceRef:
         kind: HelmRepository
         name: bp-cilium
@@ -628,6 +631,7 @@ spec:
                   - keycloak
                   - kube-system
                   - model-gateway
+                  - notification
                   - oidc-gate
                   - openbao
                   - powerdns
@@ -652,6 +656,7 @@ spec:
                   - keycloak
                   - kube-system
                   - model-gateway
+                  - notification
                   - oidc-gate
                   - openbao
                   - powerdns
@@ -690,6 +695,7 @@ spec:
                   - keycloak
                   - kube-system
                   - model-gateway
+                  - notification
                   - oidc-gate
                   - openbao
                   - powerdns

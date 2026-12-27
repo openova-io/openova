@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-opentelemetry-operator
 spec:
-  version: 1.0.6
+  version: 1.0.7
   card:
     title: OpenTelemetry Operator
     summary: Manages OpenTelemetry Collector + auto-instrumentation CRs across the Sovereign — the operator layer behind the LGTM telemetry pipeline.

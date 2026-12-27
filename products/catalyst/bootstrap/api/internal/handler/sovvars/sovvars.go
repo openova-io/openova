@@ -9,7 +9,7 @@
 //	                                                      issuer is accepted) or a host name
 //	REGISTRY_HOST         required                        host and optional :port, no scheme     invalid
 //	REGISTRY_PATH_CHARTS  required                        lower-case path segments, not empty    invalid
-//	MAIL_MODE             required                        exactly local, relay or none           invalid
+//	MAIL_MODE             required                        exactly local, relay, parent or none   invalid
 //	MAIL_RELAY_HOST       required when MAIL_MODE=relay   a host name                            invalid in relay mode; not read otherwise
 //	MAIL_RELAY_PORT       optional, read in relay mode    a number from 1 to 65535               587, the contract default
 //
@@ -28,7 +28,7 @@
 //
 // So no caller fills a gap of a present document with a company host: an
 // optional key the document lacks means its feature is off or the contract's
-// own default, and the mail of local and none names no relay at all.
+// own default, and the mail of local, parent and none names no relay at all.
 //
 // A good answer (read or not found) is kept for CacheTTL. After that a caller
 // still gets it at once while ONE refresh, bounded by RefreshTimeout, reads
@@ -95,7 +95,7 @@ var contract = []struct {
 	{"ORIGIN_PARENT_FQDN", required, func(v string) bool { return v == "" || isHostName(normalHost(v)) }},
 	{"REGISTRY_HOST", required, registryHostRE.MatchString},
 	{"REGISTRY_PATH_CHARTS", required, chartsPathRE.MatchString},
-	{"MAIL_MODE", required, func(v string) bool { return v == "local" || v == "relay" || v == "none" }},
+	{"MAIL_MODE", required, func(v string) bool { return v == "local" || v == "relay" || v == "parent" || v == "none" }},
 	{"MAIL_RELAY_HOST", inRelayMode, func(v string) bool { return isHostName(normalHost(v)) }},
 	{"MAIL_RELAY_PORT", optionalInRelayMode, func(v string) bool { _, ok := portNumber(v); return v == "" || ok }},
 }
@@ -216,7 +216,7 @@ type Relay struct {
 // MailRelay returns the relay the document names when it says MAIL_MODE
 // relay: MAIL_RELAY_HOST in lower case without a closing dot, and
 // MAIL_RELAY_PORT as a decimal number, the contract default 587 when it is
-// absent or empty. In the modes local and none it returns the zero Relay and
+// absent or empty. In the modes local, parent and none it returns the zero Relay and
 // ok: no relay. ok is false only when the document is not found. A document
 // that says relay with a host that is not a host name, or a port that is not
 // a number from 1 to 65535, is invalid and was refused when it was read

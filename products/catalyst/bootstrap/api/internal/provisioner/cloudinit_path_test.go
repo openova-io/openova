@@ -86,7 +86,7 @@ func TestRootKustomization_OneRootChildrenFromFolder(t *testing.T) {
 		t.Fatalf("read the template: %v", err)
 	}
 	tpl := string(raw)
-	if strings.Count(tpl, "\n      kind: Kustomization\n      metadata:\n        name: sovereign-root\n") != 1 || strings.Count(tpl, "kind: Kustomization\n") != 1 {
+	if strings.Count(tpl, "\n      kind: Kustomization\n      metadata: {name: sovereign-root,namespace: flux-system}\n") != 1 || strings.Count(tpl, "kind: Kustomization\n") != 1 {
 		t.Errorf("SOV-154: the cloud-init template must define exactly one Flux Kustomization, sovereign-root")
 	}
 	root, _, _ := strings.Cut(tpl[strings.Index(tpl+"name: sovereign-root", "name: sovereign-root"):], "\n      ---\n")
@@ -139,8 +139,8 @@ func TestStageModule_StagesSharedSibling(t *testing.T) {
 func TestCloudInit_CatalogIsTheVerifiedKitArtifact(t *testing.T) {
 	tpl := readCloudInit(t)
 
-	for _, want := range []string{"kind: OCIRepository\n      metadata:\n        name: catalog\n", "verify:\n          provider: cosign\n          secretRef:\n            name: release-signing-key\n",
-		"sourceRef:\n          kind: OCIRepository\n          name: catalog\n", "create secret generic release-signing-key --from-literal=cosign.pub="} {
+	for _, want := range []string{"kind: OCIRepository\n      metadata:\n        name: catalog\n", "verify: {provider: cosign,secretRef: {name: release-signing-key}}\n",
+		"sourceRef: {kind: OCIRepository,name: catalog}\n", "create secret generic release-signing-key --from-literal=cosign.pub="} {
 		if !strings.Contains(tpl, want) {
 			t.Errorf("the template must hold %q: the catalogue is the verified kit artifact", want)
 		}

@@ -11,7 +11,9 @@
 //
 // The answer decides what happens to the event:
 //
-//	200, 201   the Organization and its initial Applications are committed: ack
+//	200, 201   the Organization is committed and nothing of it waits: ack. An
+//	           initial Application refused for good is recorded as a failed Job
+//	           with its reason (refused_applications.go)
 //	202        the Organization is committed, some Applications are not yet: nak,
 //	           and the same order is sent again (catalyst-api commits nothing twice)
 //	400, 409,  the order is refused with a sentence; a new delivery cannot change
@@ -152,6 +154,9 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 	case http.StatusOK, http.StatusCreated:
 		slog.Info("tenant.created consumer: Organization committed by catalyst-api", "slug", slug, "tenant_id", data.ID,
 			"order_id", data.OrderID, "plan_slug", plan, "status", answer["status"])
+		if err := h.recordRefusedApplications(ctx, data, answer); err != nil {
+			return err
+		}
 		h.publishEvent(ctx, "provision.org_created", data.ID, map[string]string{
 			"slug":          slug,
 			"tier":          body.Tier,

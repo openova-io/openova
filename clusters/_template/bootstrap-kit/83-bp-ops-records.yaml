@@ -48,6 +48,10 @@ spec:
   releaseName: ops-records
   targetNamespace: ops-records
   dependsOn:
+    # bp-reflector mirrors the object store's Secret into this namespace: the
+    # database of this release archives its WAL with it from its first segment.
+    - name: bp-reflector
+      namespace: flux-system
     - name: bp-cnpg
       namespace: flux-system
     - name: bp-openbao
@@ -63,7 +67,7 @@ spec:
       chart: bp-ops-records
       # 0.1.0 (AIP-226): first release. Lockstep with
       # products/ops-records/chart/Chart.yaml and blueprint.yaml.
-      version: 0.1.6
+      version: 0.1.7
       sourceRef:
         kind: HelmRepository
         name: bp-flux
@@ -82,7 +86,22 @@ spec:
     disableWait: true
     remediation:
       retries: 3
+  valuesFrom:
+    # The archive and the daily backup of the slot's own database (decision
+    # record 0036, B1). Not optional: without the Secret the release waits, it
+    # does not install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: cnpg.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: cnpg.backup.objectStore.endpoint
   values:
+    cnpg:
+      backup:
+        region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
     # The step-07 cutover pivots global.imageRegistry by a sed that matches
     # `^      imageRegistry:`, so the 6-space indent is REQUIRED.
     global:

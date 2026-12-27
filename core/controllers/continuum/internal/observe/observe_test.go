@@ -73,6 +73,35 @@ func TestObserve_ReadsNativeStatusVerbatim(t *testing.T) {
 	}
 }
 
+// TestObserve_ServingReasonReachesThePeers: the reason of an Unknown Serving
+// condition decides whether a move goes on, so it is read and crosses the peer
+// protocol. No Application in this region = Unknown without a reason.
+func TestObserve_ServingReasonReachesThePeers(t *testing.T) {
+	objs := objects()
+	app := objs[len(objs)-1].(*unstructured.Unstructured)
+	if err := unstructured.SetNestedSlice(app.Object, []interface{}{map[string]interface{}{"name": region,
+		"conditions": []interface{}{map[string]interface{}{"type": "Serving", "status": "Unknown", "reason": serving.ReasonGatewayUnreachable}}}},
+		"status", "regions"); err != nil {
+		t.Fatal(err)
+	}
+	dyn := dynfake.NewSimpleDynamicClientWithCustomListKinds(runtime.NewScheme(), map[schema.GroupVersionResource]string{
+		HelmReleaseGVR: "HelmReleaseList", CNPGClusterGVR: "ClusterList", ApplicationGVR: "ApplicationList",
+	}, objs...)
+	srv := httptest.NewServer(Handler(&Observer{Dyn: dyn, Region: region}))
+	defer srv.Close()
+	p := Peers{URLFor: func(string) string { return srv.URL }}
+	got, _, err := p.Fetch(context.Background(), region, []Target{{Namespace: "acme", App: "wp"}, {Namespace: "acme", App: "nope"}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ms := got["acme/wp"]; ms.Serving != transition.Unknown || ms.ServingReason != serving.ReasonGatewayUnreachable {
+		t.Fatalf("Serving = %v/%q, want Unknown/%s", ms.Serving, ms.ServingReason, serving.ReasonGatewayUnreachable)
+	}
+	if ms := got["acme/nope"]; ms.Serving != transition.Unknown || ms.ServingReason != "" {
+		t.Fatalf("no Application: Serving = %v/%q, want Unknown without a reason", ms.Serving, ms.ServingReason)
+	}
+}
+
 func TestPeers_FetchOverHTTP(t *testing.T) {
 	srv := httptest.NewServer(Handler(newObserver()))
 	defer srv.Close()
@@ -218,7 +247,8 @@ func servingObserver(code int, extra ...runtime.Object) (*Observer, *fakeProber)
 	svc := &unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "v1", "kind": "Service",
 		"metadata": map[string]interface{}{"name": "cilium-gateway-cilium-gateway", "namespace": "kube-system"},
-		"spec": map[string]interface{}{"ports": []interface{}{
+		"status":   map[string]interface{}{"loadBalancer": map[string]interface{}{"ingress": []interface{}{map[string]interface{}{"ip": "192.0.2.11"}}}},
+		"spec": map[string]interface{}{"clusterIP": "10.43.0.7", "ports": []interface{}{
 			map[string]interface{}{"name": "port-80", "port": int64(80)},
 			map[string]interface{}{"name": "port-443", "port": int64(443)},
 		}},
@@ -246,7 +276,7 @@ func TestServingHandler_ProbesThroughThisRegionsGateway(t *testing.T) {
 	if code != 200 || m["region"] != "hw-me-east-215-b-rtz-prod" || m["status"] != "True" || m["reason"] != serving.ReasonServing {
 		t.Fatalf("code=%d body=%v, want 200 with region b's True/%s", code, m, serving.ReasonServing)
 	}
-	want := serving.Probe{Addr: "cilium-gateway-cilium-gateway.kube-system.svc.cluster.local:443", Host: "wp.acme.omani.homes", Path: "/healthz", TLS: true}
+	want := serving.Probe{Addr: "192.0.2.11:443", Host: "wp.acme.omani.homes", Path: "/healthz", TLS: true}
 	if len(fp.calls) != 1 || fp.calls[0] != want {
 		t.Fatalf("probes = %+v, want exactly %+v", fp.calls, want)
 	}

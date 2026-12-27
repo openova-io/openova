@@ -99,7 +99,9 @@ func TestRender_AllPathsAndStructuralYAML(t *testing.T) {
 	var hr struct {
 		Spec struct {
 			Values struct {
-				Networking any `json:"networking"`
+				VCluster struct {
+					Networking any `json:"networking"`
+				} `json:"vcluster"`
 			} `json:"values"`
 		} `json:"spec"`
 	}
@@ -112,13 +114,14 @@ func TestRender_AllPathsAndStructuralYAML(t *testing.T) {
 		map[string]any{"from": "catalyst-system/openova-mcp-bp-openova-mcp", "to": "openova-mcp/openova-mcp"},
 		map[string]any{"from": "catalyst-system/catalyst-api", "to": "catalyst-api/catalyst-api"},
 	}}}
-	if !reflect.DeepEqual(hr.Spec.Values.Networking, wantNetworking) {
-		t.Errorf("spec.values.networking = %v, want %v", hr.Spec.Values.Networking, wantNetworking)
+	if !reflect.DeepEqual(hr.Spec.Values.VCluster.Networking, wantNetworking) {
+		t.Errorf("spec.values.vcluster.networking = %v, want %v", hr.Spec.Values.VCluster.Networking, wantNetworking)
 	}
-	// Apart from those three added entries (two of AIP-170, one of AIP-171),
-	// vcluster.yaml is byte for byte the
+	// Apart from the wrapper chart around the upstream chart and those three
+	// added entries (two of AIP-170, one of AIP-171), vcluster.yaml is byte for byte the
 	// render of these inputs before AIP-170: SHA-256 52f7a671...f1ae over 13350
 	// bytes. A later change of the template states its new digest here.
+	vcl = string(withoutWrapperChart(t, out)["vcluster/vcluster.yaml"])
 	added := "          - from: model-gateway/model-gateway\n            to: model-gateway/model-gateway\n" +
 		"          - from: catalyst-system/openova-mcp-bp-openova-mcp\n            to: openova-mcp/openova-mcp\n" +
 		"          - from: catalyst-system/catalyst-api\n            to: catalyst-api/catalyst-api\n"
@@ -839,7 +842,7 @@ func TestRender_EveryPlanSlugIsVclusterBacked_NoTierGate(t *testing.T) {
 			t.Errorf("plan %q: no vcluster/vcluster.yaml — every Organization is vCluster-backed; a tier gate is back", slug)
 			continue
 		}
-		if !strings.Contains(string(vcl), "kind: HelmRelease") || !strings.Contains(string(vcl), "chart: vcluster") {
+		if !strings.Contains(string(vcl), "kind: HelmRelease") || !strings.Contains(string(vcl), "chart: vcluster\n") {
 			t.Errorf("plan %q: vcluster.yaml is not the vcluster HelmRelease:\n%s", slug, vcl)
 		}
 		if kz := string(out["vcluster/kustomization.yaml"]); !strings.Contains(kz, "- vcluster.yaml") {

@@ -106,7 +106,7 @@ test('ACC-G07 An SSH session with a signed certificate: the target of kind ssh i
   // The target's role read in OpenBao by the config reconciler's identity (service account openbao-config, role
   // openbao-config-admin, which reads ssh/roles/*): the role's JSON while it stands, wget's 404 once it is gone.
   const role = async () => {
-    const jwt = (await kubectl(REGION, ['-n', 'openbao', 'create', 'token', 'openbao-config', '--duration', '10m'])).trim()
+    const jwt = (await kubectl(REGION, ['-n', 'openbao', 'create', 'token', 'openbao-config', '--duration', '10m', '--audience', 'openbao'])).trim()
     return (await kubectl(REGION, ['-n', 'openbao', 'exec', 'openbao-0', '-c', 'openbao', '--', 'sh', '-c',
       't=$(wget -q -O- -T 20 --post-data "{\\"role\\":\\"openbao-config-admin\\",\\"jwt\\":\\"$1\\"}" http://127.0.0.1:8200/v1/auth/kubernetes/login | sed -n \'s/.*"client_token":"\\([^"]*\\)".*/\\1/p\'); ' +
       '[ -n "$t" ] || { echo "no login"; exit 1; }; wget -q -O- -T 20 --header "X-Vault-Token: $t" "http://127.0.0.1:8200/v1/ssh/roles/$2" 2>&1 || true',

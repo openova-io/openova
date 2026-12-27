@@ -12,7 +12,7 @@ The release's own hook Job waits for the class before the install ends, so at
 install the test meets its subject already up; after an upgrade, or when
 another class turns default, it reads the classes again every 10 seconds until
 60 seconds before its bound T and then fails naming the default classes it
-saw. T is functionTest.timeoutSeconds, the Pod's activeDeadlineSeconds: the
+saw. T is functionTest.timeoutSeconds, the test timeout of the release: the
 kit states the install timeout of its release there (docs/RUNBOOKS.md section
 4.5); without it T is 300. An empty expectedClass fails at once.
 
@@ -29,7 +29,7 @@ kubectl image of the hook Job; functionTest.image overrides it.
 apiVersion: v1
 kind: ServiceAccount
 metadata:
-  name: {{ .Release.Name }}-function-test
+  name: {{ .Release.Name }}-function-test-account
   namespace: {{ .Release.Namespace }}
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}
@@ -37,7 +37,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
@@ -49,7 +49,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 rules:
   - apiGroups: ["storage.k8s.io"]
     resources: ["storageclasses"]
@@ -58,25 +58,25 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ $clusterName }}
+  name: {{ $clusterName }}-binding
   labels:
     app.kubernetes.io/name: {{ .Chart.Name }}
     app.kubernetes.io/instance: {{ .Release.Name }}
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 subjects:
   - kind: ServiceAccount
-    name: {{ .Release.Name }}-function-test
+    name: {{ .Release.Name }}-function-test-account
     namespace: {{ .Release.Namespace }}
 roleRef:
   kind: ClusterRole
   name: {{ $clusterName }}
   apiGroup: rbac.authorization.k8s.io
 ---
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   namespace: {{ .Release.Namespace }}
@@ -86,62 +86,74 @@ metadata:
     catalyst.openova.io/function-test: "true"
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: {{ $bound }}
-  serviceAccountName: {{ .Release.Name }}-function-test
-  containers:
-    - name: function-test
-      image: {{ $image | quote }}
-      imagePullPolicy: IfNotPresent
-      resources:
-        requests:
-          cpu: "10m"
-          memory: "32Mi"
-        limits:
-          cpu: "100m"
-          memory: "128Mi"
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1001
-        runAsGroup: 1001
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: [ALL]
-        seccompProfile:
-          type: RuntimeDefault
-      env:
-        - name: HOME
-          value: /tmp
-        - name: EXPECTED_CLASS
-          value: {{ .Values.expectedClass | default "" | quote }}
-      volumeMounts:
+  # The Job runs the test until it passes: a component that comes up late is
+  # tested then, without a hand. Flux waits for it at most the test timeout of
+  # the release and goes on; seven days end a test that never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Chart.Name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ .Release.Name }}-function-test-account
+      containers:
+        - name: function-test
+          terminationMessagePolicy: FallbackToLogsOnError
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              cpu: "100m"
+              memory: "128Mi"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: HOME
+              value: /tmp
+            - name: EXPECTED_CLASS
+              value: {{ .Values.expectedClass | default "" | quote }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 14 }}
+              fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              [ -n "${EXPECTED_CLASS}" ] || fail "the value expectedClass is empty"
+              while :; do
+                if list="$(kubectl --request-timeout=15s get storageclass -o 'jsonpath={range .items[*]}{.metadata.name}{" "}{.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}{"\n"}{end}' 2>/tmp/error)"; then
+                  defaults=""
+                  while read -r name value; do
+                    [ "${value:-}" = "true" ] && defaults="${defaults:+${defaults} }${name}"
+                  done <<< "${list}"
+                  [ "${defaults}" = "${EXPECTED_CLASS}" ] && break
+                  reason="the default StorageClasses are '${defaults}'"
+                else
+                  reason="the StorageClasses cannot be read: $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
+                fi
+                [ "${SECONDS}" -lt {{ $wait }} ] || fail "StorageClass ${EXPECTED_CLASS} is not the one default class within {{ $wait }} seconds: ${reason}"
+                sleep 10
+              done
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} StorageClass ${EXPECTED_CLASS} is the one default class"
+      volumes:
         - name: tmp
-          mountPath: /tmp
-      command: ["/bin/bash", "-c"]
-      args:
-        - |
-          set -u
-          {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 10 }}
-          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
-          [ -n "${EXPECTED_CLASS}" ] || fail "the value expectedClass is empty"
-          while :; do
-            if list="$(kubectl --request-timeout=15s get storageclass -o 'jsonpath={range .items[*]}{.metadata.name}{" "}{.metadata.annotations.storageclass\.kubernetes\.io/is-default-class}{"\n"}{end}' 2>/tmp/error)"; then
-              defaults=""
-              while read -r name value; do
-                [ "${value:-}" = "true" ] && defaults="${defaults:+${defaults} }${name}"
-              done <<< "${list}"
-              [ "${defaults}" = "${EXPECTED_CLASS}" ] && break
-              reason="the default StorageClasses are '${defaults}'"
-            else
-              reason="the StorageClasses cannot be read: $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
-            fi
-            [ "${SECONDS}" -lt {{ $wait }} ] || fail "StorageClass ${EXPECTED_CLASS} is not the one default class within {{ $wait }} seconds: ${reason}"
-            sleep 10
-          done
-          echo "FUNCTION-TEST pass {{ .Chart.Name }} StorageClass ${EXPECTED_CLASS} is the one default class"
-  volumes:
-    - name: tmp
-      emptyDir: {}
+          emptyDir: {}

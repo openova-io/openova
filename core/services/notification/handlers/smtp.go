@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/smtp"
 	"net/textproto"
 	"os"
@@ -11,6 +12,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/openova-io/openova/core/services/shared/mailsettings"
 )
 
 // defaultBaseBackoff is the FIRST wait between retries when the SMTP
@@ -35,20 +38,20 @@ const defaultMaxRetries = 3
 
 // Circuit-breaker tuning (Refs #1793 deliverable PR A):
 //
-//   defaultBreakerTrip      — consecutive 503 5.5.1 responses required
-//                             to open the breaker. The issue spec
-//                             calls for 3.
-//   defaultBreakerWindow    — sliding window over which the trip count
-//                             accumulates. The issue spec calls for
-//                             90s. Older 503s age out so a slow drip
-//                             of rate-limits across minutes does not
-//                             trip the breaker.
-//   defaultBreakerCooldown  — once open, the breaker rejects every
-//                             Send immediately for this duration. The
-//                             cooldown gives Stalwart's rate-limiter
-//                             time to fully drain so the first
-//                             post-cooldown send has a chance to
-//                             succeed and reset the breaker.
+//	defaultBreakerTrip      — consecutive 503 5.5.1 responses required
+//	                          to open the breaker. The issue spec
+//	                          calls for 3.
+//	defaultBreakerWindow    — sliding window over which the trip count
+//	                          accumulates. The issue spec calls for
+//	                          90s. Older 503s age out so a slow drip
+//	                          of rate-limits across minutes does not
+//	                          trip the breaker.
+//	defaultBreakerCooldown  — once open, the breaker rejects every
+//	                          Send immediately for this duration. The
+//	                          cooldown gives Stalwart's rate-limiter
+//	                          time to fully drain so the first
+//	                          post-cooldown send has a chance to
+//	                          succeed and reset the breaker.
 const (
 	defaultBreakerTrip     = 3
 	defaultBreakerWindow   = 90 * time.Second
@@ -80,6 +83,12 @@ type nowFunc func() time.Time
 // window circuit breaker that short-circuits Send once Stalwart is
 // clearly overwhelmed (Refs #1793).
 type Mailer struct {
+	// SettingsDir is the mounted mail login the installation's own mail
+	// server wrote (every Sovereign). When set it is read on every send and
+	// wins over Host, Port, From and Auth, so a login that appears after the
+	// start is used without a restart.
+	SettingsDir string
+
 	Host string
 	Port string
 	From string
@@ -129,9 +138,9 @@ type Mailer struct {
 // the openedAt instant. Guarded by mu so concurrent Send calls (the
 // events consumer fans out per-message) share a single breaker.
 type breakerState struct {
-	mu        sync.Mutex
-	hits      []time.Time
-	openedAt  time.Time
+	mu       sync.Mutex
+	hits     []time.Time
+	openedAt time.Time
 }
 
 // NewMailer creates a Mailer configured for the given SMTP server. The
@@ -243,7 +252,16 @@ func (m *Mailer) Send(to, subject, htmlBody string) error {
 		return ErrCircuitOpen
 	}
 
-	addr := m.Host + ":" + m.Port
+	host, port, from, auth := m.Host, m.Port, m.From, m.Auth
+	if m.SettingsDir != "" {
+		login, err := mailsettings.Load(m.SettingsDir)
+		if err != nil {
+			return err
+		}
+		host, port, from = login.Host, login.Port, login.From
+		auth = smtp.PlainAuth("", login.User, login.Password, login.Host)
+	}
+	addr := net.JoinHostPort(host, port)
 
 	headers := []string{
 		"MIME-Version: 1.0",
@@ -252,7 +270,10 @@ func (m *Mailer) Send(to, subject, htmlBody string) error {
 		// relays the message as-is, so without it clients sort/thread the
 		// mail badly and some spam filters score on the absence (#5104 C).
 		fmt.Sprintf("Date: %s", time.Now().Format(time.RFC1123Z)),
-		fmt.Sprintf("From: OpenOva <%s>", m.From),
+		// One id for all attempts below: a repeated delivery stays one mail.
+		"Message-ID: " + mailsettings.NewMessageID(from),
+		"Auto-Submitted: auto-generated",
+		fmt.Sprintf("From: OpenOva <%s>", from),
 		fmt.Sprintf("To: %s", to),
 		fmt.Sprintf("Subject: %s", subject),
 	}
@@ -282,7 +303,7 @@ func (m *Mailer) Send(to, subject, htmlBody string) error {
 
 	var lastErr error
 	for attempt := 1; attempt <= maxRetries; attempt++ {
-		err := sendMail(addr, m.Auth, m.From, []string{to}, msg)
+		err := sendMail(addr, auth, from, []string{to}, msg)
 		if err == nil {
 			m.breakerResetOnSuccess()
 			return nil

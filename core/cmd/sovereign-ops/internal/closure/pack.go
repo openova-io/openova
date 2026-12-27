@@ -16,7 +16,9 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
@@ -111,12 +113,19 @@ func (o Options) pushPack(ctx context.Context, rel *release.Release) (string, er
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	tree := filepath.Join(tmp, "tree")
-	var pushed []string
-	for _, a := range all {
-		if err := o.extractPack(ctx, a, filepath.Join(tree, "infra", "providers", path.Base(a.Path))); err != nil {
-			return "", err
-		}
-		pushed = append(pushed, a.Path+"@"+a.Digest)
+	// Side by side: a mirror that fills itself starts on every pack at once, and
+	// the run waits for the slowest instead of for one after another.
+	pushed, errs := make([]string, len(all)), make([]error, len(all))
+	var wg sync.WaitGroup
+	for i, a := range all {
+		pushed[i] = a.Path + "@" + a.Digest
+		wg.Go(func() {
+			errs[i] = o.extractPack(ctx, a, filepath.Join(tree, "infra", "providers", path.Base(a.Path)))
+		})
+	}
+	wg.Wait()
+	if bad := slices.DeleteFunc(errs, func(err error) bool { return err == nil }); len(bad) > 0 {
+		return "", failedArtifacts(fmt.Sprintf("%d of %d provider packs were not read", len(bad), len(all)), bad)
 	}
 	msg := fmt.Sprintf("provider packs %s of the release %s", strings.Join(pushed, ", "), rel.Version)
 	// add -A -f: every file of the pack, whatever a .gitignore of the pack names.
@@ -231,7 +240,7 @@ func (p *packRepo) api(ctx context.Context, method, u string, body []byte) (int,
 // dir. Only regular files are written, never outside dir; a path with a part
 // named .git refuses the pack.
 func (o Options) extractPack(ctx context.Context, a release.Artifact, dir string) error {
-	b, _, _, err := o.To.manifest(ctx, a.Path, a.Digest)
+	b, _, _, err := o.To.manifest(ctx, o.at(a.Path), a.Digest)
 	if err != nil {
 		return err
 	}
@@ -241,7 +250,7 @@ func (o Options) extractPack(ctx context.Context, a release.Artifact, dir string
 	if err := json.Unmarshal(b, &m); err != nil || len(m.Layers) != 1 || m.Layers[0].MediaType != fluxContent {
 		return fmt.Errorf("the provider pack %s@%s is not a Flux artifact of one %s layer", a.Path, a.Digest, fluxContent)
 	}
-	blob, err := o.To.fetchBlob(ctx, a.Path, m.Layers[0].Digest, o.TempDir)
+	blob, err := o.To.fetchBlob(ctx, o.at(a.Path), m.Layers[0].Digest, o.TempDir)
 	if err != nil {
 		return err
 	}

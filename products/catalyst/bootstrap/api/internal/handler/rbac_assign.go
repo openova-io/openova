@@ -50,6 +50,8 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/mailaddr"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 )
 
 // isCRDNotInstalledErr — string-fallback detector for the
@@ -143,11 +145,7 @@ func rbacAssignScopeKeyForType(in string) string {
 // tier-owner roles (post-EPIC-3 T2) and the legacy
 // application-admin role (pre-EPIC-3) so the rollout can be staged
 // without breaking existing SREs.
-var rbacAssignPrivilegedRoles = []string{
-	"catalyst-admin",
-	"catalyst-owner",
-	"application-admin",
-}
+var rbacAssignPrivilegedRoles = orgaccess.GrantRoles
 
 // ── Wire shapes ──────────────────────────────────────────────────────
 
@@ -427,6 +425,10 @@ func (h *Handler) serveRBACAssign(w http.ResponseWriter, r *http.Request, dep *D
 		writeRBACAssignValidationError(w, code, msg)
 		return
 	}
+	if !orgaccess.MayGrant(auth.ClaimsFromContext(r.Context()), body.Tier) {
+		writeRBACAssignForbidden(w, orgaccess.TierAboveCaller)
+		return
+	}
 
 	client, err := h.sovereignDynamicClient(dep)
 	if err != nil {
@@ -567,7 +569,7 @@ func validateRBACAssignRequestStrict(req rbacAssignRequest) (string, string, boo
 	// RFC-5322-lite email shape check — the matrix sends "badformat"
 	// (TC-167) expecting a rejection; a missing "@" or "." after the
 	// local part is the cheap-to-evaluate signal.
-	if subj == "" && !rbacAssignLooksLikeEmail(email) {
+	if subj == "" && !mailaddr.HasAddressShape(email) {
 		return "invalid", "user.email is not a valid email address", false
 	}
 	tier := strings.ToLower(strings.TrimSpace(req.Tier))
@@ -588,21 +590,6 @@ func validateRBACAssignRequestStrict(req rbacAssignRequest) (string, string, boo
 		}
 	}
 	return "", "", true
-}
-
-// rbacAssignLooksLikeEmail is a minimal email-shape check — local
-// part + "@" + at-least-one-dot domain. NOT an RFC-5322 validator;
-// the only assertion the matrix runs is "badformat" must reject
-// (TC-167).
-func rbacAssignLooksLikeEmail(s string) bool {
-	at := strings.Index(s, "@")
-	if at < 1 || at == len(s)-1 {
-		return false
-	}
-	if !strings.Contains(s[at+1:], ".") {
-		return false
-	}
-	return true
 }
 
 // publishRBACAssignAudit emits one audit event per find-or-create
@@ -1104,20 +1091,5 @@ func validateRBACAssignRequest(req rbacAssignRequest) (string, bool) {
 // list ⇒ false. Conservative-by-default: any unrecognized claim shape
 // rejects.
 func rbacAssignCallerAuthorized(claims *auth.Claims) bool {
-	if claims == nil {
-		return false
-	}
-	for _, want := range rbacAssignPrivilegedRoles {
-		if claims.HasRealmRole(want) {
-			return true
-		}
-	}
-	// Tier check via the custom `tier` claim (admin/owner): a Sovereign
-	// with the EPIC-3 protocol mapper wired emits this claim directly,
-	// so we don't have to walk realm_access.roles for tier-* role names.
-	switch strings.ToLower(strings.TrimSpace(claims.Tier)) {
-	case "admin", "owner":
-		return true
-	}
-	return false
+	return orgaccess.HasGrantRole(claims)
 }

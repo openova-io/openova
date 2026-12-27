@@ -194,6 +194,49 @@ test("a refused key is tried again, a refused sign-in only with a new token; mea
   }
 });
 
+test("what a key rests for ends with that key, and when the provider has accepted it since", () => {
+  const clock = { t: T0 };
+  for (const [status, why] of [[429, { spentUntil: Infinity }], [401, {}], [403, {}]] as const) {
+    let token = "key-1";
+    let accepted: number | undefined;
+    const doubts: string[] = [];
+    const key: Login = { ...fixed("k"), key: { platform: "anthropic" }, token: () => token, acceptedAt: () => accepted, doubt: (k) => void doubts.push(k) };
+    const p = pool([key], "least-utilized", meters({}).fetch, { now: () => clock.t });
+    const usable = () => { try { p.release(p.acquire().name); return true; } catch { return false; } };
+    p.failed("k", "key-1", status, "m", why);
+    assert.deepEqual([usable(), doubts], [false, ["key-1"]]);
+    token = "key-2";
+    assert.equal(usable(), true);
+    p.failed("k", "key-1", status, "m", why);
+    assert.deepEqual([usable(), doubts.length], [true, 1], "a late failure of the old key");
+    p.failed("k", "key-2", status, "m", why);
+    accepted = clock.t;
+    assert.equal(usable(), false, "accepted before it failed");
+    clock.t += 30000;
+    accepted = clock.t;
+    assert.deepEqual([usable(), p.report().logins[0].usable], [true, true]);
+  }
+});
+
+test("a key that takes the place of a sign-in inherits none of its windows, nor does a sign-in after a key", async () => {
+  const clock = { t: T0 };
+  const place: { key?: Login["key"]; token: string } = { token: "tok-s" };
+  const login: Login = { ...fixed("e1"), token: () => place.token, get key() { return place.key; } };
+  const p = pool([login], "least-utilized", meters({ "tok-s": { five: 20, week: 100 } }).fetch, { now: () => clock.t });
+  const take = () => { try { return p.acquire().token; } catch (e) { return (e as { status: number }).status; } };
+  await p.poll();
+  p.observe("e1", { window: "week", rejected: true, resetsAt: (T0 + 50 * HOUR) / 1000 });
+  assert.equal(take(), 429);
+  Object.assign(place, { key: { platform: "anthropic" }, token: "key-1" });
+  assert.equal(take(), "key-1");
+  p.observe("e1", { window: "week", rejected: true, resetsAt: (T0 + 50 * HOUR) / 1000 });
+  assert.deepEqual([take(), p.report().logins[0].week], ["key-1", undefined], "a late word of the sign-in's run");
+  p.failed("e1", "key-1", 429, "m", { spentUntil: Infinity });
+  assert.equal(take(), 429);
+  Object.assign(place, { key: undefined, token: "tok-s2" });
+  assert.equal(take(), "tok-s2");
+});
+
 test("the wait is that of the first login to be back, a refused one included", async () => {
   const key: Login = { ...fixed("k"), key: { platform: "anthropic" } };
   const p = pool([fixed("a"), key], "least-utilized", meters({ "tok-a": { five: 100 } }).fetch);

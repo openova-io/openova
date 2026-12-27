@@ -45,6 +45,7 @@ on:
       - 'platform/virtual-machine/chart/templates/_helpers.tpl'
       - 'products/catalyst/chart/crds/organization.yaml'
       - 'scripts/helm-dep.sh'
+      - 'tests/e2e/chargeback/own-server.sh'
   workflow_dispatch:
 
 env:
@@ -60,23 +61,6 @@ permissions:
 jobs:
   build-chargeback:
     runs-on: ubuntu-latest
-    services:
-      # The binary applies its migrations at startup (spec §1), so the
-      # smoke gate needs a real Postgres — the same shape the chart's CNPG
-      # Cluster provides on a Sovereign.
-      postgres:
-        image: postgres:16-alpine
-        env:
-          POSTGRES_USER: chargeback
-          POSTGRES_PASSWORD: chargeback
-          POSTGRES_DB: chargeback
-        ports:
-          - 15432:5432
-        options: >-
-          --health-cmd "pg_isready -U chargeback"
-          --health-interval 5s
-          --health-timeout 5s
-          --health-retries 20
     steps:
       - uses: actions/checkout@v4
 
@@ -104,32 +88,43 @@ jobs:
           npm run build
           npm test
 
+      # The job's own PostgreSQL, on ports docker chose. A services: block can
+      # only name a fixed port here, and a fixed port of a machine that runs
+      # several jobs is shared: a program that held 18080 answered the smoke
+      # gate in place of the image. The second published port belongs to the
+      # smoke gate, whose server joins this container's network.
+      #
       # A database that lives for one job needs no durability. Without disk syncs
       # the TRUNCATE between tests no longer waits on the runner's disk (it
       # synced 253 rebuilt indexes one by one, 31 to 41 ms each on a busy
-      # runner, and ran past its 30 s). A service takes no server arguments, so
-      # the settings go over its port; all three apply on a reload, which the
-      # server takes before it accepts the next connection.
-      - name: The test database without disk syncs
-        env:
-          PGPASSWORD: chargeback
+      # runner, and ran past its 30 s).
+      - name: The test database, without disk syncs
         run: |
           set -euo pipefail
-          q() { psql -h 127.0.0.1 -p 15432 -U chargeback -d chargeback -v ON_ERROR_STOP=1 -At "$@"; }
-          q -c 'ALTER SYSTEM SET fsync = off' -c 'ALTER SYSTEM SET synchronous_commit = off' -c 'ALTER SYSTEM SET full_page_writes = off' -c 'SELECT pg_reload_conf()'
-          got="$(q -c "SELECT string_agg(name || '=' || setting, ' ' ORDER BY name) FROM pg_settings WHERE name IN ('fsync', 'full_page_writes', 'synchronous_commit')")"
+          db="cb-build-db-${GITHUB_RUN_ID}"
+          docker run -d --name "cb-build-db-${GITHUB_RUN_ID}" -p 127.0.0.1::5432 -p 127.0.0.1::8080 \
+            -e POSTGRES_USER=chargeback -e POSTGRES_PASSWORD=chargeback -e POSTGRES_DB=chargeback \
+            postgres:16-alpine -c fsync=off -c synchronous_commit=off -c full_page_writes=off
+          # Over TCP: the image's set-up server listens on its socket only.
+          for _ in $(seq 1 60); do
+            docker exec "$db" pg_isready -q -h 127.0.0.1 -U chargeback && break
+            sleep 1
+          done
+          got="$(docker exec "$db" psql -U chargeback -d chargeback -v ON_ERROR_STOP=1 -Atc "SELECT string_agg(name || '=' || setting, ' ' ORDER BY name) FROM pg_settings WHERE name IN ('fsync', 'full_page_writes', 'synchronous_commit')")" || { docker logs "$db"; exit 1; }
           echo "$got"
           [ "$got" = 'fsync=off full_page_writes=off synchronous_commit=off' ] || { echo "the test database still syncs to disk"; exit 1; }
+          port="$(docker port "$db" 5432/tcp | sed -n 1p)"; echo "CB_DB_PORT=${port##*:}" >> "$GITHUB_ENV"
+          port="$(docker port "$db" 8080/tcp | sed -n 1p)"; echo "CB_SMOKE_PORT=${port##*:}" >> "$GITHUB_ENV"
 
       - name: Run the module tests
         # The tests that need a database (internal/testdb) run against the
-        # postgres service above; in CI they fail, not skip, without it. -p 1:
+        # job's own database above; in CI they fail, not skip, without it. -p 1:
         # every package wipes the one database between its tests. Every test
         # runs, none skipped: a test that fixes its clock gives it to the
         # store too (store.SetClock) where the store reads the present, so no
         # result depends on the day or the hour the job runs at.
         env:
-          CHARGEBACK_TEST_DATABASE_URL: postgres://chargeback:chargeback@127.0.0.1:15432/chargeback?sslmode=disable
+          CHARGEBACK_TEST_DATABASE_URL: postgres://chargeback:chargeback@127.0.0.1:${{ env.CB_DB_PORT }}/chargeback?sslmode=disable
         run: |
           set -euo pipefail
           cd products/chargeback
@@ -146,7 +141,7 @@ jobs:
       # that matches nothing turns the job red instead of passing in silence.
       - name: Prove the standalone installation option
         env:
-          CHARGEBACK_TEST_DATABASE_URL: postgres://chargeback:chargeback@127.0.0.1:15432/chargeback?sslmode=disable
+          CHARGEBACK_TEST_DATABASE_URL: postgres://chargeback:chargeback@127.0.0.1:${{ env.CB_DB_PORT }}/chargeback?sslmode=disable
           NO_COLOR: "1"
         run: |
           set -euo pipefail
@@ -219,7 +214,7 @@ jobs:
             ${{ env.IMAGE }}:${{ steps.vars.outputs.sha_short }}
             ${{ env.IMAGE }}:latest
 
-      # Smoke gate: against the Postgres service the binary must migrate,
+      # Smoke gate: against the job's own database the binary must migrate,
       # serve /healthz + /readyz, serve the EMBEDDED UI at / (an image whose
       # node stage silently produced an empty ui/dist fails HERE, before
       # push) and refuse an unauthenticated /api/v1/auth/me with 401 — the
@@ -229,35 +224,34 @@ jobs:
           set -euo pipefail
           IMG="${{ env.IMAGE }}:${{ steps.vars.outputs.app_version }}"
           KEY="$(head -c 32 /dev/urandom | base64 | tr -d '\n')"
-          docker run -d --name "cb-smoke-${GITHUB_RUN_ID}" --network host \
-            -e LISTEN_ADDR=":18080" \
-            -e DATABASE_URL="postgres://chargeback:chargeback@127.0.0.1:15432/chargeback?sslmode=disable" \
+          SMOKE="cb-smoke-${GITHUB_RUN_ID}"
+          BASE="http://127.0.0.1:${CB_SMOKE_PORT}"
+          # Known to this server alone: own-server.sh recognises it by the address.
+          OPERATOR="smoke-$(od -An -N8 -tx1 /dev/urandom | tr -d ' \n')@example.invalid"
+          # Every exit of this step removes the server.
+          trap 'docker rm -f "$SMOKE" >/dev/null 2>&1 || true' EXIT
+          docker run -d --name "cb-smoke-${GITHUB_RUN_ID}" --network "container:cb-build-db-${GITHUB_RUN_ID}" \
+            -e LISTEN_ADDR=":8080" \
+            -e DATABASE_URL="postgres://chargeback:chargeback@127.0.0.1/chargeback?sslmode=disable" \
             -e APP_ENCRYPTION_KEY="$KEY" \
-            -e OPERATOR_EMAILS="smoke@example.invalid" \
-            -e PUBLIC_URL="http://127.0.0.1:18080" \
+            -e OPERATOR_EMAILS="$OPERATOR" \
+            -e TRUSTED_FORWARD_AUTH_HEADER="X-Forwarded-Email" \
+            -e PUBLIC_URL="$BASE" \
             -e PROFILE=sovereign \
             -e CLOUD_API_ENDPOINT_TEMPLATE="https://%s.%s.example-cloud.test" \
             "$IMG"
-          for i in $(seq 1 40); do
-            if curl -fsS http://127.0.0.1:18080/healthz >/dev/null 2>&1; then
-              echo "healthz OK"
-              curl -fsS http://127.0.0.1:18080/readyz >/dev/null
-              echo "readyz OK"
-              curl -fsS http://127.0.0.1:18080/ | grep '<div id="root">' >/dev/null
-              echo "embedded UI OK"
-              code=$(curl -s -o /dev/null -w '%{http_code}' http://127.0.0.1:18080/api/v1/auth/me)
-              [ "$code" = "401" ] || { echo "FAIL: unauthenticated /api/v1/auth/me returned $code, want 401"; docker logs "cb-smoke-${GITHUB_RUN_ID}"; exit 1; }
-              echo "auth gate OK"
-              if docker logs "cb-smoke-${GITHUB_RUN_ID}" 2>&1 | grep "$KEY" >/dev/null; then
-                echo "FAIL: APP_ENCRYPTION_KEY leaked into the logs"; exit 1
-              fi
-              docker rm -f "cb-smoke-${GITHUB_RUN_ID}"
-              echo "smoke gate PASSED"
-              exit 0
-            fi
-            sleep 2
-          done
-          echo "FAIL: /healthz never served"; docker logs "cb-smoke-${GITHUB_RUN_ID}"; docker rm -f "cb-smoke-${GITHUB_RUN_ID}"; exit 1
+          bash tests/e2e/chargeback/own-server.sh "$BASE" "$SMOKE" X-Forwarded-Email "$OPERATOR"
+          echo "healthz OK"
+          fail() { echo "FAIL: $1"; docker logs "$SMOKE" 2>&1 | { grep -vF "$KEY" || true; }; exit 1; }
+          curl -fsS "$BASE/readyz" >/dev/null || fail "/readyz"
+          echo "readyz OK"
+          curl -fsS "$BASE/" | grep '<div id="root">' >/dev/null || fail "/ does not serve the embedded UI"
+          echo "embedded UI OK"
+          code=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/api/v1/auth/me") || true
+          [ "$code" = "401" ] || fail "unauthenticated /api/v1/auth/me returned $code, want 401"
+          echo "auth gate OK"
+          docker logs "$SMOKE" 2>&1 | { ! grep -F "$KEY" >/dev/null; } || fail "APP_ENCRYPTION_KEY leaked into the logs"
+          echo "smoke gate PASSED"
 
       - name: Push image (only after smoke gate is green)
         id: push
@@ -297,3 +291,7 @@ jobs:
       - name: Publish the version tag (an existing one is never moved)
         if: github.event_name == 'push'
         run: bash scripts/ci/push-version-tag.sh "${{ env.IMAGE }}:${{ steps.vars.outputs.app_version }}" "${{ env.IMAGE }}@${{ steps.push.outputs.digest }}"
+
+      - name: Remove the job's containers
+        if: always()
+        run: docker rm -f "cb-smoke-${GITHUB_RUN_ID}" "cb-build-db-${GITHUB_RUN_ID}" || true

@@ -109,7 +109,8 @@ func ensure(ctx context.Context, c config, client *http.Client, pause time.Durat
 	})
 }
 
-// untilDone repeats an attempt until it succeeds or finds a deleted entry.
+// untilDone repeats an attempt until it succeeds or finds a deleted entry. The
+// attempt's own error names what is missing: the store, a login, a trust bundle.
 func untilDone(ctx context.Context, pause time.Duration, log io.Writer, attempt func() ([]string, error)) ([]string, error) {
 	for {
 		evidence, err := attempt()
@@ -119,10 +120,10 @@ func untilDone(ctx context.Context, pause time.Duration, log io.Writer, attempt 
 		if errors.Is(err, errGone) {
 			return nil, err
 		}
-		_, _ = fmt.Fprintf(log, "waiting for OpenBao: %v\n", err)
+		_, _ = fmt.Fprintf(log, "not done yet, trying again: %v\n", err)
 		select {
 		case <-ctx.Done():
-			return nil, fmt.Errorf("stopped while waiting for OpenBao: %w", err)
+			return nil, fmt.Errorf("stopped before it was done: %w", err)
 		case <-time.After(pause):
 		}
 	}

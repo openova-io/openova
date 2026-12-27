@@ -1,16 +1,10 @@
-// auth_pin_cookie_domain_test.go — #4101 BUG 1 coverage.
+// auth_pin_cookie_domain_test.go: which host each cookie of a PIN sign-in
+// reaches (#4101).
 //
-// On a Sovereign (SOVEREIGN_FQDN=omantel.biz) that ALSO serves a pool-domain
-// Org console (console.demo.omani.homes), HandlePinVerify must scope the
-// catalyst_session cookie to the REQUEST HOST, not blindly to .omantel.biz.
-//
-// Pre-#4101: the cookie carried Domain=.omantel.biz even when the PIN was
-// verified on console.demo.omani.homes. Browsers REJECT a Set-Cookie whose
-// Domain doesn't cover the current host, so the cookie was silently dropped
-// and the very next whoami on console.demo.omani.homes returned 401 (live on
-// omantel.biz 2026-06-22).
-//
-// These tests pin sessionCookieDomain() and the HandlePinVerify wiring.
+// The readable hint is scoped to the domain of the REQUEST HOST, also on a
+// pool-domain Organization console: a browser rejects a Set-Cookie whose
+// Domain does not cover the current host. The session itself carries no
+// Domain, so it stays on the console host.
 package handler
 
 import (
@@ -20,9 +14,9 @@ import (
 	"testing"
 )
 
-// TestSessionCookieDomain_Table covers the request-host → cookie-Domain
+// TestSessionHintDomain_Table covers the request-host → hint-Domain
 // derivation matrix (#4101).
-func TestSessionCookieDomain_Table(t *testing.T) {
+func TestSessionHintDomain_Table(t *testing.T) {
 	cases := []struct {
 		name       string
 		envDomain  string // CATALYST_SESSION_COOKIE_DOMAIN
@@ -88,17 +82,17 @@ func TestSessionCookieDomain_Table(t *testing.T) {
 			if tc.fwdHost != "" {
 				req.Header.Set("X-Forwarded-Host", tc.fwdHost)
 			}
-			got := sessionCookieDomain(req)
+			got := sessionHintDomain(req)
 			if got != tc.wantDomain {
-				t.Errorf("sessionCookieDomain = %q, want %q", got, tc.wantDomain)
+				t.Errorf("sessionHintDomain = %q, want %q", got, tc.wantDomain)
 			}
 		})
 	}
 }
 
-// TestPinVerify_PoolDomainCookieScopedToOrgHost is the end-to-end BUG 1
-// guard: a PIN verified on console.demo.omani.homes must mint a cookie the
-// browser will actually keep (Domain scoped to the Org host), NOT .omantel.biz.
+// TestPinVerify_PoolDomainCookieScopedToOrgHost: a PIN verified on a
+// pool-domain Organization console mints a session the browser keeps for that
+// console host, and a hint for the Organization's own domain.
 func TestPinVerify_PoolDomainCookieScopedToOrgHost(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "omantel.biz")
 	t.Setenv("CATALYST_SESSION_COOKIE_DOMAIN", "")
@@ -119,24 +113,19 @@ func TestPinVerify_PoolDomainCookieScopedToOrgHost(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status: got %d want 200; body=%s", w.Code, w.Body.String())
 	}
-	sc := findCookie(w.Result().Cookies(), "catalyst_session")
+	sc := findLiveCookie(w.Result().Cookies(), "catalyst_session")
 	if sc == nil {
 		t.Fatal("catalyst_session cookie not set")
 	}
-	// Go serialises Domain without the leading dot.
-	if sc.Domain != "demo.omani.homes" {
-		t.Errorf("catalyst_session Domain: got %q want %q (BUG 1 — a .omantel.biz cookie is dropped by the browser on this host → whoami 401)",
-			sc.Domain, "demo.omani.homes")
-	}
+	assertHostOnlySession(t, w.Result().Cookies(), "demo.omani.homes")
 	if !sc.Secure {
 		t.Error("catalyst_session must be Secure on an https forwarded request")
 	}
 }
 
-// TestPinVerify_SovereignConsoleCookieUnchanged confirms the Sovereign's OWN
-// console keeps the historical .<SOVEREIGN_FQDN> scope (no regression of the
-// G113-followup hw86 fix).
-func TestPinVerify_SovereignConsoleCookieUnchanged(t *testing.T) {
+// TestPinVerify_SovereignConsoleSessionIsHostOnly: the same on the Sovereign's
+// own console.
+func TestPinVerify_SovereignConsoleSessionIsHostOnly(t *testing.T) {
 	t.Setenv("SOVEREIGN_FQDN", "omantel.biz")
 	t.Setenv("CATALYST_SESSION_COOKIE_DOMAIN", "")
 
@@ -156,11 +145,5 @@ func TestPinVerify_SovereignConsoleCookieUnchanged(t *testing.T) {
 	if w.Code != http.StatusOK {
 		t.Fatalf("status: got %d want 200; body=%s", w.Code, w.Body.String())
 	}
-	sc := findCookie(w.Result().Cookies(), "catalyst_session")
-	if sc == nil {
-		t.Fatal("catalyst_session cookie not set")
-	}
-	if sc.Domain != "omantel.biz" {
-		t.Errorf("catalyst_session Domain: got %q want %q (Sovereign own console)", sc.Domain, "omantel.biz")
-	}
+	assertHostOnlySession(t, w.Result().Cookies(), "omantel.biz")
 }

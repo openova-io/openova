@@ -359,6 +359,10 @@ type Handler struct {
 	clusterMeshStartupRetryInterval time.Duration
 	clusterMeshStartupRetryBudget   time.Duration
 
+	// convergedLateInterval: the pause between two passes of
+	// convergedLateLoop; zero = latehandover.DefaultInterval.
+	convergedLateInterval time.Duration
+
 	// handoverCertWaitTimeout / handoverCertPollInterval — runtime knobs
 	// for the loop that waits for the sovereign-wildcard-tls Certificate
 	// Ready=True before the handover auto-fire mints the JWT. Zero falls
@@ -941,6 +945,9 @@ func (h *Handler) GetHandoverSigner() *handoverjwt.Signer { return h.handoverSig
 // SetOpenovaKC wires the openova-realm Keycloak client (PIN auth, #688).
 // Called by main.go at startup when CATALYST_OPENOVA_KC_SA_CLIENT_SECRET is set.
 func (h *Handler) SetOpenovaKC(kc keycloakClient) { h.openovaKC = kc }
+
+// PowerDNSZones gives the client SetPowerDNSZoneClient wired, or nil.
+func PowerDNSZones(h *Handler) powerdnsZoneClient { return h.powerdnsZoneClient }
 
 // SetPowerDNSZoneClient wires the multi-zone PowerDNS client used by the
 // runtime add-parent-zone endpoint (issue #827). Called by main.go at

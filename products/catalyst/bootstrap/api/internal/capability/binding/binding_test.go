@@ -9,56 +9,76 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/capability"
 )
 
-// TestPlan — Reuse plans the consumer's Context on an instance once: a second element on that instance and an
-// instance that already declares a Context of the consumer's name are refused 409 context-exists, leave their
-// target object as it was and plan no write. Writes lists the planned writes in the order they were planned,
-// each with its namespace and Organization, a reused instance carrying the appended entry.
+// TestPlan — Reuse plans the consumer's Contexts on an instance: a second element with an alias of its own
+// joins the write of the first, and an entry the instance already holds (one name and one alias, or a name
+// without an alias) is refused 409 context-exists, leaves its target as it was and plans no write. Writes lists
+// one write for each Application in the order of the list; AppendTo puts every Context on the file.
 func TestPlan(t *testing.T) {
 	app := func(name string, params map[string]interface{}) *unstructured.Unstructured {
 		return &unstructured.Unstructured{Object: map[string]interface{}{"apiVersion": "apps.openova.io/v1", "kind": "Application",
 			"metadata": map[string]interface{}{"name": name, "namespace": "acme"}, "spec": map[string]interface{}{"parameters": params}}}
 	}
-	shared := app("shared", map[string]interface{}{"replicas": int64(1)})
-	taken := app("taken", map[string]interface{}{"buckets": []interface{}{map[string]interface{}{"name": "wiki"}}})
 	entry := func(alias string) map[string]interface{} {
 		return map[string]interface{}{"name": "wiki", "alias": alias}
 	}
+	shared := app("shared", map[string]interface{}{"replicas": int64(1)})
+	nameOnly := app("name-only", map[string]interface{}{"buckets": []interface{}{map[string]interface{}{"name": "wiki"}}})
+	taken := app("taken", map[string]interface{}{"buckets": []interface{}{entry("media")}})
 
 	var p Plan
 	provider := app("wiki-objects", map[string]interface{}{})
-	p.Create("acme", "acme.example", provider)
+	p.Create("acme", "acme.example", "bucket", provider)
 	reused := shared.DeepCopy()
-	if r := p.Reuse(1, reused, "buckets", "bucket", entry("archive")); r != nil {
-		t.Fatalf("first reuse of shared refused: %+v", r)
+	for _, step := range []struct {
+		target *unstructured.Unstructured
+		alias  string
+	}{{reused, "archive"}, {shared.DeepCopy(), "media"}} {
+		if r := p.Reuse(step.target, "buckets", "bucket", entry(step.alias)); r != nil {
+			t.Fatalf("reuse of shared as %s refused: %+v", step.alias, r)
+		}
 	}
 	refusals := []struct {
 		target *unstructured.Unstructured
-		want   Refusal
+		entry  map[string]interface{}
+		want   string
 	}{
-		{shared, Refusal{Status: 409, Code: "context-exists", Message: `backing[1] and backing[2] both reuse instance "shared", and the consumer has one Context bucket/wiki on an instance`}},
-		{taken, Refusal{Status: 409, Code: "context-exists", Message: `instance "taken" already declares Context bucket/wiki`}},
+		{shared, entry("media"), `instance "shared" already declares Context bucket/wiki with alias media`},
+		{shared, map[string]interface{}{"name": "wiki"}, `instance "shared" already declares Context bucket/wiki`},
+		{nameOnly, entry("media"), `instance "name-only" already declares Context bucket/wiki with alias media`},
+		{taken, entry("media"), `instance "taken" already declares Context bucket/wiki with alias media`},
 	}
 	for _, rc := range refusals {
-		target := rc.target.DeepCopy()
-		r := p.Reuse(2, target, "buckets", "bucket", entry("media"))
-		if r == nil || *r != rc.want {
-			t.Fatalf("Reuse of %s = %+v, want %+v", rc.target.GetName(), r, rc.want)
+		target, want := rc.target.DeepCopy(), Refusal{Status: 409, Code: "context-exists", Message: rc.want}
+		r := p.Reuse(target, "buckets", "bucket", rc.entry)
+		if r == nil || *r != want {
+			t.Fatalf("Reuse of %s = %+v, want %+v", rc.target.GetName(), r, want)
 		}
 		if !reflect.DeepEqual(target.Object, rc.target.Object) {
 			t.Fatalf("a refused Reuse changed %s: %#v", rc.target.GetName(), target.Object)
 		}
 	}
 
+	both := []map[string]interface{}{entry("archive"), entry("media")}
 	want := []PlannedWrite{
-		{Obj: provider, Namespace: "acme", Org: "acme.example", Create: true},
-		{Obj: reused, Namespace: "acme", Org: "acme"},
+		{Obj: provider, Namespace: "acme", Org: "acme.example", Kind: "bucket", Create: true},
+		{Obj: reused, Namespace: "acme", Org: "acme", Kind: "bucket", valuesKey: "buckets", entries: both},
 	}
-	if got := p.Writes(); !reflect.DeepEqual(got, want) {
+	got := p.Writes()
+	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Writes = %+v, want %+v", got, want)
 	}
-	params, _, _ := unstructured.NestedMap(reused.Object, "spec", "parameters")
-	if wantParams := map[string]interface{}{"replicas": int64(1), "buckets": []interface{}{entry("archive")}}; !reflect.DeepEqual(params, wantParams) {
-		t.Fatalf("reused shared parameters = %#v, want %#v", params, wantParams)
+	file := shared.DeepCopy()
+	if r := got[1].AppendTo(file); r != nil {
+		t.Fatalf("AppendTo refused: %+v", r)
+	}
+	wantParams := map[string]interface{}{"replicas": int64(1), "buckets": []interface{}{entry("archive"), entry("media")}}
+	for name, obj := range map[string]*unstructured.Unstructured{"planned object": reused, "file": file} {
+		if params, _, _ := unstructured.NestedMap(obj.Object, "spec", "parameters"); !reflect.DeepEqual(params, wantParams) {
+			t.Fatalf("%s parameters = %#v, want %#v", name, params, wantParams)
+		}
+	}
+	if r := got[1].AppendTo(taken.DeepCopy()); r == nil || r.Code != "context-exists" {
+		t.Fatalf("AppendTo of a file that holds the Context = %+v, want context-exists", r)
 	}
 }
 

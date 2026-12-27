@@ -431,7 +431,7 @@ func TestAgentTokenThroughTheSessionChain(t *testing.T) {
 	f := newFixture(t, testCaller)
 	_, out := issue(t, f.tokens, "projected", `{"organization": "acme", "agent": "correlator", "tier": "viewer"}`)
 	pub, _ := f.signer.PublicRSAKey()
-	cfg := &auth.Config{LocalPublicKey: pub, LocalKeyID: f.signer.KeyID()} // no key-set cache: a fetch would panic
+	cfg := &auth.Config{LocalPublicKey: pub, LocalKeyID: f.signer.KeyID(), LocalIssuer: "https://console." + testFQDN} // no key-set cache: a fetch would panic
 	chain := auth.RequireSession(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))((&handler.Handler{}).OrgScopeGuard(Restrict(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))))
@@ -887,7 +887,7 @@ func TestActingPersonThroughTheSessionChain(t *testing.T) {
 	f := newActingFixture(t, acmeRoster())
 	_, out := issue(t, f.tokens, "projected", actingBody("ana@acme.example"))
 	pub, _ := f.signer.PublicRSAKey()
-	cfg := &auth.Config{LocalPublicKey: pub, LocalKeyID: f.signer.KeyID()}
+	cfg := &auth.Config{LocalPublicKey: pub, LocalKeyID: f.signer.KeyID(), LocalIssuer: "https://console." + testFQDN}
 	var seen *auth.Claims
 	chain := auth.RequireSession(cfg, slog.New(slog.NewTextHandler(io.Discard, nil)))((&handler.Handler{}).OrgScopeGuard(Restrict(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		seen = auth.ClaimsFromContext(r.Context())

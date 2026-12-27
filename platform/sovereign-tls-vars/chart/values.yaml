@@ -30,6 +30,7 @@ routeNamespaces:
   - keycloak
   - kube-system
   - model-gateway
+  - notification
   - oidc-gate
   - openbao
   - powerdns

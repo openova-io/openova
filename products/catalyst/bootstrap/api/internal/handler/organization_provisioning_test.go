@@ -603,7 +603,7 @@ func TestRenderOrganizationOverlay_NoVClusterDuplicate(t *testing.T) {
 	banned := []string{
 		"vc-acme",         // the legacy vc-<subdomain> HelmRelease name
 		"rancher/k3s",     // the un-mirrorable distro image
-		"chart: vcluster", // the upstream vcluster chart
+		"chart: vcluster", // the vcluster chart
 		"name: loft",      // the loft HelmRepository sourceRef
 		`version: "0.19`,  // the stale 0.19.x pin
 	}

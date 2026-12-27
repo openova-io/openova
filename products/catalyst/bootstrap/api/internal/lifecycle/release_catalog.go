@@ -70,10 +70,22 @@ func releaseOf(tag string) string {
 	return "1." + tag[:8] + "." + cmp.Or(strings.TrimLeft(tag[9:15], "0"), "0")
 }
 
+// firstBootKitURL is the CATALOG_URL of a region that still consumes its
+// origin, else empty.
+func firstBootKitURL(data map[string]string) string {
+	if data["SOVEREIGN_CONSUME"] == "local" {
+		return ""
+	}
+	return strings.TrimSpace(data[catalogURLName])
+}
+
 // regionKitURL is the url of a region's kit as first boot computes it: CATALOG_URL
-// when set, else the region's registry and release path.
+// when set, else the region's registry and release path. CATALOG_URL is an
+// address at the parent; a region that consumes its own registry
+// (SOVEREIGN_CONSUME local) takes the kit there, where the flip of the
+// hand-over moved the catalogue, whatever first boot was told.
 func regionKitURL(data map[string]string) string {
-	return cmp.Or(strings.TrimSpace(data[catalogURLName]),
+	return cmp.Or(firstBootKitURL(data),
 		data["REGISTRY_SCHEME"]+"://"+data["REGISTRY_HOST"]+"/"+data["REGISTRY_PATH_RELEASE"]+"/catalyst-kit")
 }
 
@@ -185,8 +197,8 @@ func (rt *ReleaseRoute) planMove(ctx context.Context, w http.ResponseWriter, cs 
 			refuse(w, http.StatusConflict, "bad-document", d.path+": "+err.Error())
 			return nil, false
 		}
-		if upstream.IsCandidateID(version) && strings.TrimSpace(data[catalogURLName]) == "" {
-			refuse(w, http.StatusBadRequest, "bad-version", "region "+d.id+" was not installed from the candidates (its document holds no "+catalogURLName+"), so it reads no candidate; "+version+" is a candidate id")
+		if upstream.IsCandidateID(version) && firstBootKitURL(data) == "" {
+			refuse(w, http.StatusBadRequest, "bad-version", "region "+d.id+" was not installed from the candidates (its document holds no "+catalogURLName+") or consumes its own registry, so it reads no candidate; "+version+" is a candidate id")
 			return nil, false
 		}
 		m := &regionMove{doc: d, data: data, catalogPath: "clusters/" + rt.FQDN + "/regions/" + d.id + "/" + CatalogFile}

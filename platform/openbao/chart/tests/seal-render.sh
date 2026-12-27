@@ -17,7 +17,8 @@
 #   S3  with an empty stanza (the chart default) no ConfigMap
 #       openbao-seal-config renders, while the server still needs it: the
 #       pod cannot start, so it fails closed instead of making a Shamir store;
-#   S4  no Job (but the bootstrap Job of the SSH authority, SEC-310),
+#   S4  no Job (but the bootstrap Job of the SSH authority, SEC-310, and
+#       the function test, a helm test hook that installs nothing),
 #       CronJob (but the writer of the listener CA, SEC-330: it reads the
 #       public ca.crt only) or Secret renders, no object is named after the
 #       unseal key, root token, init trace or recovery seed, and the agent
@@ -64,7 +65,7 @@ check_server() {
 
 # check_clean <render>: prints one line per fault of S4.
 check_clean() {
-  yq 'select(.kind == "Job" or .kind == "CronJob" or .kind == "Secret") | .kind + "/" + .metadata.name' "$1" | { grep -vE '^(---|Job/openbao-pki-bootstrap-[0-9a-f]{10}|Job/openbao-listener-ca|CronJob/openbao-listener-ca)$' || true; } > "$TMP/kinds.txt"
+  yq 'select(.kind == "Job" or .kind == "CronJob" or .kind == "Secret") | .kind + "/" + .metadata.name' "$1" | { grep -vE '^(---|Job/openbao-function-test|Job/openbao-pki-bootstrap-[0-9a-f]{10}|Job/openbao-listener-ca|CronJob/openbao-listener-ca)$' || true; } > "$TMP/kinds.txt"
   [ ! -s "$TMP/kinds.txt" ] || echo "renders $(tr '\n' ' ' < "$TMP/kinds.txt")"
   yq '.metadata.name' "$1" > "$TMP/names.txt"
   # The unseal-Secret name in parts: guard G7 counts every line that holds it.

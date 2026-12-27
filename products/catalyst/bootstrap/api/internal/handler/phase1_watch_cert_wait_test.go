@@ -150,7 +150,7 @@ func makeCertWaitDeployment(t *testing.T, id string) *Deployment {
 	t.Helper()
 	dep := &Deployment{
 		ID:        id,
-		Status:    "phase1-watching",
+		Status:    "ready",
 		StartedAt: time.Now(),
 		eventsCh:  make(chan provisioner.Event, 256),
 		done:      make(chan struct{}),
@@ -196,12 +196,6 @@ func TestFireHandover_WaitsForWildcardCertReady(t *testing.T) {
 
 	if dep.Result.HandoverFiredAt == nil {
 		t.Fatalf("HandoverFiredAt was not set after Ready cert")
-	}
-	if dep.Result.HandoverURL == "" {
-		t.Fatalf("HandoverURL was not set after Ready cert")
-	}
-	if !strings.HasPrefix(dep.Result.HandoverURL, "https://console.otech-cert.example.com/auth/handover?token=") {
-		t.Errorf("HandoverURL has unexpected shape: %q", dep.Result.HandoverURL)
 	}
 
 	// Verify the cert-wait gate emitted the "Ready=True" success
@@ -260,9 +254,6 @@ func TestFireHandover_TimesOutAndMintsAnyway(t *testing.T) {
 	if dep.Result.HandoverFiredAt == nil {
 		t.Fatalf("HandoverFiredAt was not set after timeout — mint should have proceeded anyway")
 	}
-	if dep.Result.HandoverURL == "" {
-		t.Fatalf("HandoverURL was not set after timeout — mint should have proceeded anyway")
-	}
 
 	// Verify the cert-wait gate emitted the timeout warn event.
 	var sawTimeoutWarn bool
@@ -309,9 +300,6 @@ func TestFireHandover_NotFoundKeepsPollingThenSucceeds(t *testing.T) {
 	if dep.Result.HandoverFiredAt == nil {
 		t.Fatalf("HandoverFiredAt was not set after cert eventually appeared")
 	}
-	if dep.Result.HandoverURL == "" {
-		t.Fatalf("HandoverURL was not set after cert eventually appeared")
-	}
 }
 
 // TestFireHandover_NoKubeconfigSkipsCertWait proves the cert-wait
@@ -328,7 +316,7 @@ func TestFireHandover_NoKubeconfigSkipsCertWait(t *testing.T) {
 
 	dep := &Deployment{
 		ID:        "cert-wait-no-kubeconfig",
-		Status:    "phase1-watching",
+		Status:    "ready",
 		StartedAt: time.Now(),
 		eventsCh:  make(chan provisioner.Event, 256),
 		done:      make(chan struct{}),

@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-mimir
 spec:
-  version: 1.0.39
+  version: 1.0.40
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
@@ -14,29 +14,15 @@ spec:
     docs: https://grafana.com/docs/mimir/latest/
 
 
+  # One region: the chart has no standby and no replication for a second one, so a
+  # Sovereign of two regions runs it in the primary region (the mode placementSchema allows).
   topology:
     supported:
-      - active-passive
       - singleton
     defaults:
-      multi-region: active-passive
+      multi-region: singleton
       single-region: singleton
     perTopology:
-      active-passive:
-        replication:
-          backend: s3-bucket-replication
-          mode: async
-          lagSloSeconds: 60
-        switchover:
-          mechanism: bp-continuum
-          rtoSeconds: 60
-          rpoSeconds: 60
-        placement:
-          tier: ''
-          clusters: [A, B]
-          roles:
-            A: active
-            B: passive
       singleton:
         placement:
           tier: ''

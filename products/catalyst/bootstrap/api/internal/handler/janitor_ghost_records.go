@@ -31,8 +31,9 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
+
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
 // defaultGhostRecordMaxAge — a record must be at least this old (since its last
@@ -87,7 +88,7 @@ func apiserverReachable(ctx context.Context, kcPath string) (reachable bool, pro
 	if err != nil || len(raw) == 0 {
 		return false, false
 	}
-	cfg, err := clientcmd.RESTConfigFromKubeConfig(raw)
+	cfg, err := kubeconfigrules.RESTConfig(raw)
 	if err != nil {
 		return false, false
 	}
@@ -111,7 +112,7 @@ func (h *Handler) clientsetFromKubeconfigPath(path string) (kubernetes.Interface
 	if err != nil {
 		return nil, err
 	}
-	restCfg, err := clientcmd.RESTConfigFromKubeConfig(raw)
+	restCfg, err := kubeconfigrules.RESTConfig(raw)
 	if err != nil {
 		return nil, err
 	}

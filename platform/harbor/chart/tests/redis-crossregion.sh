@@ -35,6 +35,11 @@
 #      (A k8s NetworkPolicy can never admit a ClusterMesh peer — Cilium
 #      AND-injects the LOCAL cluster label into every selector it derives, so
 #      the harbor-default-deny cannot express this. Same class as #4846/#4854.)
+#   6. A registry per region (ADR-0048, crossRegion.regionLocal): in both
+#      roles no global Service, no policy towards the peer, a session store
+#      of the region's own, and the registry's name answered from the region's
+#      own gateway by its load balancer addresses, never by a ClusterIP.
+#      Without the value nothing of it renders.
 
 set -euo pipefail
 
@@ -156,5 +161,29 @@ has "$cnp" -q 'port: "6379"' || {
 has "$cnp" -q 'key: k8s:io.kubernetes.pod.namespace' || {
   echo "FAIL: the namespace key is not referenced — Cilium will AND-inject namespace=harbor and narrow the rule"; exit 1; }
 echo "[bp-harbor] Case 5: PASS"
+
+echo "[bp-harbor] Case 6: a registry per region shares nothing across the regions and pins its name at its own gateway"
+for role in primary secondary; do
+  all=$(render --set crossRegion.enabled=true --set crossRegion.role=$role --set crossRegion.regionLocal=true \
+          --set crossRegion.peerClusters[0]=peer-b --set gateway.host=registry.example.test --api-versions cilium.io/v2)
+  if has "$all" -qE 'harbor-redis-mesh|harbor-crossregion-redis|service\.cilium\.io/(global|shared): *"?true'; then
+    echo "FAIL: $role: a region with a registry of its own renders a global Service or a policy towards the peer"; exit 1; fi
+  has "$all" -qE '^  name: "?smoke-harbor-redis"?$' || { echo "FAIL: $role: no session store of the region's own"; exit 1; }
+  pin=$(render --set crossRegion.regionLocal=true --set crossRegion.role=$role --set gateway.host=registry.example.test \
+          --show-only templates/registry-name-pin.yaml)
+  for want in 'name: coredns-custom' 'namespace: kube-system' 'cutover-registry-pin.server:' 'registry.example.test:53 {' \
+    'rewrite name exact registry.example.test cilium-gateway-cilium-gateway.kube-system.gateway.internal' \
+    'k8s_external gateway.internal' 'helm.sh/resource-policy: keep'; do
+    has "$pin" -qF "$want" || { echo "FAIL: $role: the pin of the registry's name has no line: $want"; exit 1; }
+  done
+  # A gateway on the host network answers behind its ClusterIP only on the
+  # node that carries it. The name of a Service under svc.cluster.local, or a
+  # literal address, would be that answer.
+  if has "$pin" -qE 'svc\.cluster\.local|hosts \{|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+'; then
+    echo "FAIL: $role: the pin names a Service of the cluster or a fixed address"; exit 1; fi
+done
+if has "$(render --set crossRegion.enabled=true --set crossRegion.role=secondary --set gateway.host=registry.example.test)" -q 'coredns-custom'; then
+  echo "FAIL: the pin renders without crossRegion.regionLocal"; exit 1; fi
+echo "[bp-harbor] Case 6: PASS"
 
 echo "[bp-harbor] All cross-region redis wiring cases PASS"

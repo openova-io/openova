@@ -154,6 +154,10 @@ spec:
   releaseName: catalyst-platform
   targetNamespace: catalyst-system
   dependsOn:
+    # bp-reflector mirrors the object store's Secret into this namespace: the
+    # database of this release archives its WAL with it from its first segment.
+    - name: bp-reflector
+      namespace: flux-system
     - name: bp-gitea
       namespace: flux-system  # placement-generated (#3373) — source: placement.yaml; edit THAT file + run scripts/render-slot-placement.py fix
     # bp-gateway-api (issue #503): umbrella chart ships catalyst-ui +
@@ -1628,7 +1632,7 @@ spec:
       #   bp-wordpress-tenant 0.6.0 + regionLocalVolumes, bp-seaweedfs 1.3.1,
       #   bp-openbao 1.2.71, bp-self-sovereign-cutover 0.1.207, bp-reflector).
       #   Pin bumped to match.
-      version: 1.4.2830
+      version: 1.4.2832
       sourceRef:
         kind: HelmRepository
         name: bp-catalyst-platform
@@ -1795,6 +1799,8 @@ spec:
     # #3985: the legacy belt-and-suspenders `.Values.sme.postgres.*` path
     # was removed — `orgPostgres.cluster.instances` is now the only path.
     orgPostgres:
+      backup:
+        region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       # ── Shared-instance flip (#3370 — the gitea/harbor/keycloak/pda
       # one-flag contract). Defaults keep the bundled org-pg Cluster
       # byte-identical (envs provisioned before these vars existed
@@ -1859,8 +1865,16 @@ spec:
       # from the ${PROVIDER} cloud-init postBuild substitute. The chart
       # renders it into the catalyst-api env CLOUD_PROVIDER, which
       # cloudprofile.ForSovereign reads. Empty when the substitute is absent.
+      # cloud.installation — the installation document laid over the pack, from
+      # the ${CLOUD_INSTALLATION} substitute that a pack which requires one
+      # writes at first boot (contract C5); env CLOUD_INSTALLATION. The parent
+      # delivers the document itself at the hand-over, as ConfigMap
+      # catalyst-system/cloud-installation-<name>; until then, or from an older
+      # parent, the pack profile alone answers. Empty when the substitute is
+      # absent.
       cloud:
         provider: '${PROVIDER:-}'
+        installation: '${CLOUD_INSTALLATION:-}'
       # defaultStorageClass — the storage class of this Sovereign (CLD-030),
       # from the kit key SOVEREIGN_CNPG_STORAGE_CLASS. No chart template reads
       # it since CTL-207 deleted the provisioning service's renderer; every
@@ -1975,6 +1989,15 @@ spec:
     # fireCutoverOnHandover=true) requests it. This is the North Star seam: a
     # browser-trusted Sovereign reaches cutoverComplete with ZERO manual steps.
     catalystApi:
+      # ADR-0044: the mail domain of the notification service this Sovereign
+      # offers to the ones it creates; empty offers none.
+      notification:
+        offerDomain: "${NOTIFY_OFFER_DOMAIN:=}"
+        # ADR-0045: the notification service the parent offers. In the mode
+        # local the API sends the sign-in codes for mailboxes outside the own
+        # mail server there. Empty: every code stays on the own mail server.
+        parentURL: "${ORIGIN_PARENT_NOTIFY_URL:=}"
+        mailMode: "${MAIL_MODE:=local}"
       # SOV-151: the hand-over switch is HANDOVER_AUTO of the variables; a Sovereign
       # whose variables predate that key keeps reading the kit key FIRE_CUTOVER_ON_HANDOVER.
       fireCutoverOnHandover: ${HANDOVER_AUTO:=${FIRE_CUTOVER_ON_HANDOVER:-true}}
@@ -2225,3 +2248,14 @@ spec:
       name: catalyst-platform-settings
       valuesKey: values.yaml
       optional: true
+    # The archive and the daily backup of the slot's own database (decision
+    # record 0036, B1). Not optional: without the Secret the release waits, it
+    # does not install a database nobody backs up.
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-bucket
+      targetPath: orgPostgres.backup.objectStore.bucket
+    - kind: Secret
+      name: object-storage
+      valuesKey: s3-endpoint
+      targetPath: orgPostgres.backup.objectStore.endpoint

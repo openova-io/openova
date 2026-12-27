@@ -162,7 +162,7 @@ func chartVersionOf(obj client.Object) string {
 // realmMailRelay reads the relay the realms send through from the Sovereign's
 // variables document (flux-system/sovereign-variables, contract C5), with the
 // meaning catalyst-api's reader gave it: no document, or one without a key of
-// C5, is the fallback relay; MAIL_MODE local or none is no relay; relay is
+// C5, is the fallback relay; MAIL_MODE local, parent or none is no relay; relay is
 // MAIL_RELAY_HOST (lower case, no closing dot) and MAIL_RELAY_PORT (default
 // 587). A mail mode, host or port the contract does not allow is an error.
 func (r *Reconciler) realmMailRelay(ctx context.Context) (string, string, error) {
@@ -195,7 +195,7 @@ func mailRelayOf(data map[string]string) (string, string, error) {
 	}
 	mode := strings.TrimSpace(data["MAIL_MODE"])
 	switch mode {
-	case "local", "none":
+	case "local", "none", "parent":
 		return "", "", nil
 	case "relay":
 	default:

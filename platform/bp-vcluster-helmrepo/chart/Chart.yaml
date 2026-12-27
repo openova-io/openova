@@ -29,17 +29,21 @@ name: bp-vcluster-helmrepo
 # \"loft\" not found" — convergence blocker #2 (vCluster CRD-equivalent
 # install on Sovereign). Spawning any tenant org's vCluster gates on
 # this slot.
-version: 0.2.4
+#
+# 0.2.5 — the source is the registry of the platform's own charts (OCI, with
+# a pull Secret), no longer the upstream chart server: the Organizations'
+# virtual clusters install bp-vcluster, which every release's bill lists.
+version: 0.2.5
 appVersion: "0.33.0"
 description: |
-  Catalyst Blueprint that pre-stages the upstream loft-sh vcluster
-  Helm chart source on the Sovereign cluster.
+  Catalyst Blueprint that registers the source of the chart bp-vcluster,
+  the virtual cluster of an Organization, on the Sovereign cluster.
 
   Creates:
     1. Namespace `vcluster-system` (configurable) — holds the
        HelmRepository CR and any future loft-sh tooling.
     2. HelmRepository `loft` in that namespace pointing at
-       https://charts.loft.sh — the canonical upstream chart repo.
+       the registry of the platform's charts (the registry variables).
 
   Why a separate Blueprint instead of a subchart bundle:
 
@@ -48,7 +52,7 @@ description: |
     `helm.toolkit.fluxcd.io/v2 HelmRelease` CRs in per-Org Gitea
     repos. Flux on the Sovereign reconciles them. Each HelmRelease
     references `sourceRef.kind=HelmRepository name=loft
-    namespace=vcluster-system` to pull the upstream chart.
+    namespace=vcluster-system` to pull bp-vcluster.
 
     The Sovereign-tier wrapper charts (bp-mgmt-vcluster,
     bp-dmz-vcluster, bp-rtz-vcluster) bundle loft-sh/vcluster

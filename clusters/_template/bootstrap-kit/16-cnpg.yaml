@@ -51,6 +51,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 2m
   interval: 15m
   releaseName: cnpg
   targetNamespace: cnpg-system
@@ -83,7 +86,7 @@ spec:
       # proxy-cache (proxy-ghcr/cloudnative-pg/cloudnative-pg:1.29.0) so the
       # operator pod AND the bootstrap-controller initContainer it injects
       # into every instance pod both pull harbor-proxied — bare ghcr.io ref
-      # flaky-DNS ImagePullBackOff'd the cnpg-pair replica on hw126 region-B.
+      # flaky-DNS ImagePullBackOff'd the cnpg-pair replica of the second region.
       # #3648 — lockstep with platform/cnpg Chart.yaml + blueprint.yaml 1.0.10.
       # 1.0.11 (#4220): the webhook readiness-gate (Job/RBAC) + cert-bootstrap
       #         now SKIP rendering in webhook-less mode so the un-owned Helm-hook
@@ -110,7 +113,7 @@ spec:
       #         reasserter Job BackoffLimitExceeded — /bin/sh (dash) rejected
       #         `set -o pipefail`; switched to /bin/bash. Both halves end the
       #         recurring caBundle re-hijack for good.
-      version: 1.0.19
+      version: 1.0.20
       sourceRef:
         kind: HelmRepository
         name: bp-cnpg

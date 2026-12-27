@@ -80,7 +80,7 @@ printf '[default]\naws_access_key_id=access-of-slot-34\naws_secret_access_key=se
   && pass "C1 key cloud only, the INI file of the slot's two keys" || fail "C1 keys '$keys', cloud: $(od -c "$TMP/cloud" | sed -n '1,5p' | tr '\n' ' ')"
 
 echo "[bp-velero] C2: nothing waits for a later writer"
-o="$(q 'select(.kind == "ExternalSecret" or .kind == "SecretStore" or .kind == "ClusterSecretStore" or .kind == "Password" or .kind == "PushSecret" or (.kind == "ServiceAccount" and .metadata.name == "eso-reader") or (.kind == "Job" and (.metadata.name | test("^secrets-seed-"))) or .metadata.name == "velero-keep-credentials") | .kind + "/" + .metadata.name' "$TMP/r.yaml" | tr '\n' ' ')"
+o="$(q 'select(.kind == "ExternalSecret" or .kind == "SecretStore" or .kind == "ClusterSecretStore" or .kind == "Password" or .kind == "PushSecret" or (.kind == "ServiceAccount" and .metadata.name == "eso-reader") or (.kind == "Job" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$"))) or .metadata.name == "velero-keep-credentials") | .kind + "/" + .metadata.name' "$TMP/r.yaml" | tr '\n' ' ')"
 [ -z "$o" ] && pass "C2 no ExternalSecret, store, generator or keep hook" || fail "C2 rendered: $o"
 
 # readers_ok <render>: each reader of Secret $S in the render, as

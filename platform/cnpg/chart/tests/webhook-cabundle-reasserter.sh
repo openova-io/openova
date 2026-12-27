@@ -57,6 +57,18 @@ if ! grep -qE '^\s*MANAGE_WEBHOOK_CONFIGURATIONS:\s*"false"' "$TMP/full.yaml"; t
 fi
 echo "PASS: operator config sets MANAGE_WEBHOOK_CONFIGURATIONS=false"
 
+# A1b. no env entry of the reasserter with a secret-shaped name carries a plain
+# value: the policy secret-not-in-env (bp-kyverno-policies) reports the Job and
+# the CronJob otherwise, and refuses them where it enforces. The variable that
+# holds the NAME of the CA object is therefore CA_SOURCE.
+if ! grep -qE '\{ name: CA_SOURCE, +value: "' "$TMP/full.yaml"; then
+  fail "the reasserter does not get the name of its CA object as CA_SOURCE"
+fi
+if grep -iE '\{ name: [A-Z_]*(PASSWORD|TOKEN|KEY|SECRET)[A-Z_]*, +value: ' "$TMP/full.yaml"; then
+  fail "an env entry with a secret-shaped name carries a plain value (policy secret-not-in-env)"
+fi
+echo "PASS: no secret-shaped env name with a plain value"
+
 # A2. reasserter resources render
 for kind in "kind: Job" "kind: CronJob"; do
   awk -v k="$kind" 'BEGIN{RS="\n---\n"} $0 ~ k && /cabundle-reassert/ {found=1} END{exit !found}' "$TMP/full.yaml" \

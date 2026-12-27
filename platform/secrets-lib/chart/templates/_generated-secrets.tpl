@@ -101,10 +101,17 @@ delivery mounted, scope shared: mounted/<ns>/shared/<name>/e<epoch>
   200 or 404 are refused before anything is written.
 delivery synced:   Password generator <name>-e<epoch>, PushSecret
   <name>-e<epoch> (IfNotExists) into SecretStore openbao at
-  openova/apps/<ns>/<name>/e<epoch>, plus ClusterSecretStore vault-<peer> per
-  peer for a shared value of the primary (none in another region), and the
-  ExternalSecret <name> that materialises Secret <name> (key password).
-  The PushSecret has deletionPolicy None: no finalizer, and the born value
+  openova/apps/<ns>/<name>/e<epoch>, and the ExternalSecret <name> that
+  materialises Secret <name> (key password).
+  A value the regions share, in the primary: a second PushSecret
+  <name>-e<epoch>-peers (Replace) sends the value of Secret <name>, key
+  password-e<epoch>, to ClusterSecretStore vault-<peer> per peer; another
+  region renders no generator and no push. A push from a generator makes a new
+  value at each attempt, so it names one store only: a peer it could not reach
+  at first would keep another value. The key carries the epoch, so a raised
+  epoch never sends the old value. In every region of such a value the Secret
+  holds the key epoch, and the birth Job of a mounted copy waits for it.
+  Each PushSecret has deletionPolicy None: no finalizer, and the born value
   stays in the store when the PushSecret goes (an epoch raise, a roll back,
   the namespace deleted). With Delete its finalizer sends a DELETE on the
   data path, which policy eso-ns does not grant: the PushSecret would stay
@@ -116,9 +123,10 @@ delivery synced:   Password generator <name>-e<epoch>, PushSecret
   in another namespace is refused: there, the value's producer writes it
   through, SEC-225); join adds each joined value to the data of every
   ExternalSecret of this value, and the joined value renders only its
-  Password and PushSecret.
+  Password and PushSecret. A value the regions share is joined by none: it goes
+  to the peers from its own Secret.
 delivery synced, seedFrom (SEC-254): no Password and no PushSecret. The seed
-  Job secrets-seed-<hash> (the birth script and its rules above, mount
+  Job <release>-secrets-seed-<hash> (the birth script and its rules above, mount
   secret/, Role <release>-secrets-birth-seed) writes the Secret's key, or a new random
   value only when the Secret does not exist, at openova/apps/<ns>/<name>/e<epoch>
   (key password) where that path is absent, create-only: here, and for a
@@ -176,10 +184,13 @@ release (openova.secretsReleaseName: at most 63 characters of [a-z0-9-]), so
 several releases that use the library install into one namespace (an
 Organization's: bp-stalwart-tenant and each Application release); bp-openbao's
 birth roles bind the service accounts secrets-birth (the name before) and
-*-secrets-birth. The Job's name carries a hash of the plan and of the
-ServiceAccount, so raising an epoch runs a new Job, and so does a new
-ServiceAccount (the Job's template cannot change in place). No Job has an
-activeDeadlineSeconds. Each waits, however late, for this region's store to
+*-secrets-birth. The Job and its plan are named
+<release>-secrets-birth-<hash> or <release>-secrets-seed-<hash> (the release
+cut at 38 characters), and every object carries app.kubernetes.io/instance
+<release> beside secrets.openova.io/library: the two labels find the Jobs of
+one release. The hash is of the plan and of the ServiceAccount, so raising an
+epoch runs a new Job, and so does a new ServiceAccount (the Job's template
+cannot change in place). No Job has an activeDeadlineSeconds. Each waits, however late, for this region's store to
 bind its ServiceAccount (a bp-openbao from before binds only secrets-birth,
 and nothing orders its upgrade before this library's): until then it logs in
 again every 30 s and writes nothing (openova.birthScript). A Job with a value
@@ -378,6 +389,13 @@ Settings, under .Values.openova.secrets (all optional):
 {{- /* SEC-341: a shared seeded value of pushToPeers goes to the peers from its own Secret. */ -}}
 {{- $pushed := and $push $seeded $shared -}}
 {{- $recvEpoch := 0 -}}
+{{- /* A plain value the regions share is born in the primary's own store alone and goes to the peers from there. */ -}}
+{{- $equal := and $shared (gt (len $peers) 0) (not $ext) (not $seeded) -}}
+{{- $sent := printf "password-e%d" $epoch -}}
+{{- if $equal -}}
+{{- if $isJoined }}{{ fail (printf "%s: generatedSecrets.%s joins this shared value, which goes to the peers from a Secret of its own: no value joins it" $where (index $joined $name)) }}{{ end -}}
+{{- $recvEpoch = $epoch -}}
+{{- end -}}
 {{- /* SEC-225: each reader in another namespace; the seed Job writes the value there too. */ -}}
 {{- if hasKey $spec "readers" -}}
 {{- /* SEC-224: a region that waits for a pushed value writes its readers from the value it received. */ -}}
@@ -480,12 +498,6 @@ spec:
   secretStoreRefs:
     - kind: SecretStore
       name: openbao
-{{- if $toPeers }}
-{{- range $peers }}
-    - kind: ClusterSecretStore
-      name: {{ printf "vault-%s" . }}
-{{- end }}
-{{- end }}
   selector:
     generatorRef:
       apiVersion: generators.external-secrets.io/v1alpha1
@@ -497,14 +509,44 @@ spec:
         remoteRef:
           remoteKey: {{ printf "openova/apps/%s/%s/e%d" $ns $vname $epoch }}
           property: password
+{{- if $toPeers }}
+---
+apiVersion: external-secrets.io/v1alpha1
+kind: PushSecret
+metadata:
+  name: {{ printf "%s-e%d-peers" $vname $epoch }}
+  namespace: {{ $ns | quote }}
+  labels:
+    secrets.openova.io/library: secrets-lib
+spec:
+  refreshInterval: 1h
+  updatePolicy: Replace
+  deletionPolicy: None
+  secretStoreRefs:
+{{- range $peers }}
+    - kind: ClusterSecretStore
+      name: {{ printf "vault-%s" . }}
+{{- end }}
+  selector:
+    secret:
+      name: {{ $vname }}
+  data:
+    - match:
+        secretKey: {{ $sent }}
+        remoteRef:
+          remoteKey: {{ printf "openova/apps/%s/%s/e%d" $ns $vname $epoch }}
+          property: password
+{{- end }}
 {{- end }}
 {{- if $recvEpoch -}}
-{{- /* SEC-224: the received value's Secret holds the epoch of its value, beside it. */ -}}
+{{- /* SEC-224: the Secret of a value the regions share holds the epoch of its value, beside it. */ -}}
 {{- $tpl = deepCopy (ternary $tpl dict (kindIs "map" $tpl)) -}}
 {{- $td := deepCopy (index $tpl "data" | default dict) -}}
 {{- if hasKey $td "epoch" }}{{ fail (printf "%s: template data key epoch is the epoch this region received the value at, written beside it by the library" $where) }}{{ end -}}
+{{- if eq (len $td) 0 }}{{ range $entries }}{{ $_ := set $td .secretKey (printf "{{ index . %q }}" .secretKey) }}{{ end }}{{ end -}}
 {{- $_ := set $td "password" "{{ .password }}" -}}
 {{- $_ := set $td "epoch" (toString $epoch) -}}
+{{- if and $equal $toPeers }}{{ $_ := set $td $sent "{{ .password }}" }}{{ end -}}
 {{- $_ := set $tpl "data" $td -}}
 {{- end -}}
 {{- if not $isJoined }}
@@ -536,6 +578,7 @@ metadata:
   namespace: {{ $ns | quote }}
   labels:
     app.kubernetes.io/name: secrets-birth
+    app.kubernetes.io/instance: {{ $ctx.Release.Name | quote }}
     secrets.openova.io/library: secrets-lib
 automountServiceAccountToken: false
 {{- if $roleSeeds }}
@@ -548,6 +591,7 @@ metadata:
   namespace: {{ $ns | quote }}
   labels:
     app.kubernetes.io/name: secrets-birth
+    app.kubernetes.io/instance: {{ $ctx.Release.Name | quote }}
     secrets.openova.io/library: secrets-lib
 rules:
   - apiGroups: [""]
@@ -562,6 +606,7 @@ metadata:
   namespace: {{ $ns | quote }}
   labels:
     app.kubernetes.io/name: secrets-birth
+    app.kubernetes.io/instance: {{ $ctx.Release.Name | quote }}
     secrets.openova.io/library: secrets-lib
 roleRef:
   apiGroup: rbac.authorization.k8s.io
@@ -572,8 +617,8 @@ subjects:
     name: {{ $sa }}
     namespace: {{ $ns | quote }}
 {{- end }}
-{{- $job := dict "ns" $ns "image" $image "addr" $addr "self" $self "peers" $peers "baoNs" $baoNs "sa" $sa "stage" (include "openova.openbao.listenerStage" $ctx) "trust" (printf "%s-openbao-ca" $sa) }}
-{{- if or $plan $splan }}{{ include "openova.openbao.listenerTrust" (dict "name" (printf "%s-openbao-ca" $sa) "namespace" $ns) }}{{ end }}
+{{- $job := dict "ns" $ns "image" $image "addr" $addr "self" $self "peers" $peers "baoNs" $baoNs "sa" $sa "release" $ctx.Release.Name "stage" (include "openova.openbao.listenerStage" $ctx) "trust" (printf "%s-openbao-ca" $sa) }}
+{{- if or $plan $splan }}{{ include "openova.openbao.listenerTrust" (dict "name" (printf "%s-openbao-ca" $sa) "namespace" $ns "instance" $ctx.Release.Name) }}{{ end }}
 {{- if $plan }}
 {{- include "openova.secretsBirthJob" (merge (dict "prefix" "secrets-birth" "mount" "mounted" "plan" $plan "readsApi" (gt (len $seeds) 0) "copies" $copies) $job) }}
 {{- end }}
@@ -585,10 +630,10 @@ subjects:
 
 {{- /*
 openova.secretsBirthJob (SEC-254) — the plan ConfigMap and the Job of one
-plan of openova.generatedSecrets, both named <prefix>-<hash of the plan>:
+plan of openova.generatedSecrets, both named <release>-<prefix>-<hash>:
 secrets-birth (mount mounted/, the tier B values and mountedCopies) or
 secrets-seed (mount secret/, the seeded synced values). Input: dict "prefix",
-"mount", "plan" (its lines), "readsApi" (the plan has a seed), "readers"
+"release" (its name), "mount", "plan" (its lines), "readsApi" (the plan has a seed), "readers"
 (SEC-225: the plan has a reader line; the Job then logs in as role
 secrets-birth-readers-<ns>), "copies" (the Secret volumes, each volume and
 secret), "ns", "image", "addr", "self", "peers", "baoNs" and "sa" (the
@@ -620,7 +665,10 @@ plan with a value that reaches the peers also for each peer's store.
 {{- $planText := printf "%s\n" (join "\n" $plan) -}}
 {{- $script := include "openova.birthScript" (dict "readsApi" .readsApi "readers" .readers "received" $recvd "peers" (gt (len $peerList) 0)) -}}
 {{- $hash := sha256sum (printf "%s|%s|%s|%s|%s|%s" $planText $script $image (join " " $peerList) $addr $sa) | trunc 10 -}}
-{{- $jobName := printf "%s-%s" .prefix $hash }}
+{{- /* The release comes first, so a product finds its own Job; 38 + 25 characters
+     are the 63 a Job name may have, and the hash covers the whole account name,
+     so two releases whose names are cut to the same 38 stay apart. */}}
+{{- $jobName := printf "%s-%s-%s" (.release | trunc 38 | trimSuffix "-") .prefix $hash }}
 ---
 apiVersion: v1
 kind: ConfigMap
@@ -629,6 +677,7 @@ metadata:
   namespace: {{ $ns | quote }}
   labels:
     app.kubernetes.io/name: secrets-birth
+    app.kubernetes.io/instance: {{ .release | quote }}
     secrets.openova.io/library: secrets-lib
 data:
 {{- if $recvd }}
@@ -652,6 +701,7 @@ metadata:
   namespace: {{ $ns | quote }}
   labels:
     app.kubernetes.io/name: secrets-birth
+    app.kubernetes.io/instance: {{ .release | quote }}
     secrets.openova.io/library: secrets-lib
 spec:
   backoffLimit: 6
@@ -683,6 +733,8 @@ spec:
           values: [3]
   template:
     metadata:
+      # No instance label here: a policy or Service of the product that selects
+      # on the instance alone would take this Pod for one of its own.
       labels:
         app.kubernetes.io/name: secrets-birth
         secrets.openova.io/library: secrets-lib

@@ -9,7 +9,8 @@
 #   3. the workspace container itself is as it was: the person's agents run in
 #      it, and what they need of it is not known to this chart;
 #   4. neither the workspace Pod nor the sign-in gate mounts the token of its
-#      account by itself (the tool-identity containers ask for theirs).
+#      account by itself (the tool-identity containers ask for theirs), and
+#      the gate has an account and the release label of its own.
 set -euo pipefail
 
 chart_dir="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
@@ -49,6 +50,16 @@ echo "  PASS"
 echo "[helper-containers] Case 4: neither Pod gets the token of its account unasked"
 got="$(yq ea -N '[select(.kind == "StatefulSet" or .kind == "Deployment") | .kind + "=" + (.spec.template.spec.automountServiceAccountToken | tostring)] | sort | join(" ")' - <<<"$all")"
 [ "$got" = "Deployment=false StatefulSet=false" ] || fail "automountServiceAccountToken: $got"
+echo "  PASS"
+
+echo "[helper-containers] Case 5: the gate has an account and the release label"
+gate="$(yq -N 'select(.kind == "Deployment") | .spec' - <<<"$all")"
+got="$(yq '.template.spec.serviceAccountName + " " + .template.metadata.labels["app.kubernetes.io/instance"]' <<<"$gate")"
+[ "$got" = "agenity-gate agenity" ] || fail "the account and the release label of the gate are '$got'"
+[ "$(yq '.selector.matchLabels | has("app.kubernetes.io/instance")' <<<"$gate")" = false ] || fail "the selector of the gate changed; Kubernetes refuses that at an upgrade"
+got="$(yq -N 'select(.kind == "ServiceAccount" and .metadata.name == "agenity-gate") | .automountServiceAccountToken' - <<<"$all")"
+[ "$got" = false ] || fail "the account of the gate: automountServiceAccountToken is '$got'"
+[ "$(yq -N 'select(.kind == "RoleBinding" or .kind == "ClusterRoleBinding") | .metadata.name' - <<<"$all")" = "" ] || fail "an account of this chart is bound to a role"
 echo "  PASS"
 
 echo "[bp-agenity helper-containers] All cases PASS"

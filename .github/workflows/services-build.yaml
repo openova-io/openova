@@ -68,6 +68,10 @@ jobs:
           release-key: ${{ secrets.RELEASE_COSIGN_KEY }}
           release-key-password: ${{ secrets.RELEASE_COSIGN_PASSWORD }}
 
+  # The notification image also holds /notices, the notice service of
+  # bp-notification (ADR-0044). build-bp-notification.yaml pins that chart by
+  # digest after this run completes on main.
+
   # The alert relay runs in the chart of the metric store by digest (FND-204,
   # ADR-0035 O8), pinned the way build-bp-model-gateway.yaml pins the model
   # meter. After the build of a commit of main, this job reads the digest of

@@ -1,0 +1,573 @@
+openapi: 3.1.0
+info:
+  title: Notification API
+  version: 1.0.0
+  license:
+    name: Apache-2.0
+    identifier: Apache-2.0
+  description: |
+    One request sends one notice of the catalogue to one recipient. The service
+    chooses the channel. A Sovereign that has no way out of its own sends the
+    same request, with the same key, to the service of its parent (ADR-0044).
+
+    There is no free text, subject, sender or HTML in a request: a caller names
+    a notice and gives exactly the values that notice declares.
+
+    An operation with `x-status: planned` is part of the decision, but not
+    built: it answers 404 today.
+servers:
+  - url: https://notification.{sovereignFqdn}
+    description: The published routes of one Sovereign
+    variables:
+      sovereignFqdn:
+        default: sovereign.example.org
+        description: The domain of the Sovereign that sends the notice
+security:
+  - callerToken: []
+tags:
+  - name: notices
+    description: Send a notice and read its state
+  - name: caller
+    description: What a caller does for itself
+  - name: callers
+    description: Registration of callers, inside the cluster only
+  - name: probes
+    description: Health of one replica
+
+paths:
+  /v1/notices:
+    post:
+      tags: [notices]
+      operationId: sendNotice
+      summary: Send one notice
+      description: |
+        Delivery is at least once inside the service and once per
+        `Idempotency-Key` for the caller: the same request with the same key
+        answers with the state of the first one, for 24 hours. Repeat a request
+        whose answer was lost with the SAME key.
+
+        The answer comes when the notice reaches a final state, or when the
+        time of `Prefer: wait` is over; the state is then `queued`.
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: true
+          description: A ULID the caller makes, one for each notice
+          schema:
+            $ref: '#/components/schemas/Ulid'
+        - name: Prefer
+          in: header
+          required: false
+          description: "`wait=<seconds>`, 0 to 10: how long the answer may wait for a final state"
+          schema:
+            type: string
+            pattern: '^wait=([0-9]|10)$'
+          example: wait=10
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/NoticeRequest'
+            example:
+              notice: sign-in-code
+              to:
+                mail: owner@example.org
+              language: en
+              values:
+                code: '000000'
+                validMinutes: 10
+              expiresAt: '2030-01-01T09:10:00Z'
+      responses:
+        '202':
+          description: The notice is stored. `state` says how far it is.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NoticeStatus'
+              example:
+                id: 01JFZ8Q3A1V7H2N5P8S4D6E9GK
+                state: sent
+                channel: mail
+                updatedAt: '2030-01-01T09:00:02Z'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Refused'
+        '409':
+          description: "`idempotency-conflict`: this key was used for another request"
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '422':
+          description: |
+            The request cannot be served: `unknown-notice`, `invalid-values`,
+            `invalid-recipient` or `no-channel`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: "`quota-exceeded`: the limit of this caller or of this recipient is reached"
+          headers:
+            Retry-After:
+              $ref: '#/components/headers/RetryAfter'
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /v1/notices/{id}:
+    get:
+      tags: [notices]
+      operationId: getNotice
+      summary: Read the state of one notice
+      description: |
+        A notice of another caller answers like one that does not exist. The id
+        `00000000000000000000000000` never exists: its 404 `not-found` proves
+        name, certificate, path and registration and sends nothing.
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            $ref: '#/components/schemas/Ulid'
+      responses:
+        '200':
+          description: The state of the notice
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/NoticeStatus'
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Refused'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /v1/caller/keys:
+    put:
+      tags: [caller]
+      operationId: rotateOwnKeys
+      summary: Replace the caller's own public keys
+      description: |
+        For a Sovereign only, signed with a key that is registered now. The body
+        is the whole new set. A key that is no longer in it stays valid for one
+        more hour, so that tokens already issued do not fail.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [keys]
+              properties:
+                keys:
+                  $ref: '#/components/schemas/Keys'
+      responses:
+        '204':
+          description: The new keys are valid now
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Refused'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/KeyTaken'
+        '422':
+          $ref: '#/components/responses/InvalidRegistration'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /v1/callers/{id}:
+    parameters:
+      - name: id
+        in: path
+        required: true
+        description: The deployment id of the Sovereign
+        schema:
+          $ref: '#/components/schemas/CallerId'
+    put:
+      tags: [callers]
+      operationId: putCaller
+      summary: Register a Sovereign, or replace its registration
+      description: |
+        For the service accounts named in the service's configuration only, and
+        not published outside the cluster. It replaces the whole registration:
+        a key that is not in the body is refused from the next call on, without
+        the overlap of a rotation.
+      x-exposure: cluster
+      servers:
+        - url: http://notification.notification.svc
+          description: Inside the cluster of the Sovereign
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/Registration'
+      responses:
+        '204':
+          description: The registration is in force from the next call on
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Refused'
+        '409':
+          $ref: '#/components/responses/KeyTaken'
+        '422':
+          $ref: '#/components/responses/InvalidRegistration'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+    delete:
+      tags: [callers]
+      operationId: deleteCaller
+      summary: Remove a Sovereign's registration
+      description: |
+        For the service accounts named in the service's configuration only, and
+        not published outside the cluster. The next call of the removed caller
+        is refused.
+      x-exposure: cluster
+      servers:
+        - url: http://notification.notification.svc
+          description: Inside the cluster of the Sovereign
+      responses:
+        '204':
+          description: The caller is removed
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '403':
+          $ref: '#/components/responses/Refused'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/Unavailable'
+
+  /v1/deliveries:
+    get:
+      tags: [notices]
+      operationId: streamDeliveries
+      x-status: planned
+      summary: "Planned: the caller's state changes as server-sent events"
+      parameters:
+        - name: Last-Event-ID
+          in: header
+          required: false
+          description: Resume after this event
+          schema:
+            type: string
+      responses:
+        '200':
+          description: "Planned: a stream that stays open"
+          content:
+            text/event-stream:
+              schema:
+                type: string
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          description: Not built yet
+
+  /v1/notice-types:
+    get:
+      tags: [notices]
+      operationId: listNoticeTypes
+      x-status: planned
+      summary: "Planned: the catalogue with names, values, languages and channels"
+      responses:
+        '200':
+          description: "Planned: the catalogue"
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          description: Not built yet
+
+  /v1/quota:
+    get:
+      tags: [caller]
+      operationId: getQuota
+      x-status: planned
+      summary: "Planned: limits and use of the caller"
+      responses:
+        '200':
+          description: "Planned: limits and use"
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          description: Not built yet
+
+  /v1/recipient-erasures:
+    post:
+      tags: [caller]
+      operationId: eraseRecipient
+      x-status: planned
+      summary: "Planned: erase one recipient"
+      description: The recipient stands in the body, so that no address is part of a URL.
+      responses:
+        '202':
+          description: "Planned: the recipient is erased"
+        '401':
+          $ref: '#/components/responses/Unauthenticated'
+        '404':
+          description: Not built yet
+
+  /healthz:
+    get:
+      tags: [probes]
+      operationId: healthz
+      summary: The process runs
+      x-exposure: cluster
+      security: []
+      responses:
+        '200':
+          description: It runs
+        '503':
+          description: It does not
+
+  /readyz:
+    get:
+      tags: [probes]
+      operationId: readyz
+      summary: The replica can take a request
+      description: |
+        The status depends on the service's own database alone. A Sovereign that
+        sends through its parent shows the last test of that way as `path`; a
+        closed way does not take the replica out of service.
+      x-exposure: cluster
+      security: []
+      responses:
+        '200':
+          description: Ready
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  path:
+                    type: string
+                    enum: [open, closed]
+        '503':
+          description: The database does not answer
+
+components:
+  securitySchemes:
+    callerToken:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: |
+        A short-lived service-account token, never a static one.
+
+        Another Sovereign: a token of its own cluster for exactly the registered
+        service account, signed RS256 or ES256 with a registered key, audience
+        `<public URL of this service>/callers/<caller id>`.
+
+        A workload of the same cluster: a token with the audience
+        `notification`, judged by the cluster's own TokenReview.
+
+  headers:
+    RetryAfter:
+      description: Seconds to wait before the next try
+      schema:
+        type: integer
+        minimum: 1
+
+  responses:
+    Unauthenticated:
+      description: "`unauthenticated`: no token, an expired one, or one that is not known here"
+      headers:
+        WWW-Authenticate:
+          schema:
+            type: string
+            const: Bearer
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Refused:
+      description: |
+        `caller-suspended`: registered, but suspended. `forbidden`: this kind of
+        caller may not use this route.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    NotFound:
+      description: "`not-found`: it does not exist, or it belongs to another caller"
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    KeyTaken:
+      description: "`key-taken`: a key of this set is registered for another caller"
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    InvalidRegistration:
+      description: "`invalid-registration`: `message` names the field, never its value"
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    Unavailable:
+      description: "`unavailable`: the service cannot answer now, for example while its database fails over"
+      headers:
+        Retry-After:
+          $ref: '#/components/headers/RetryAfter'
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+
+  schemas:
+    Ulid:
+      type: string
+      pattern: '^[0-7][0-9A-HJKMNP-TV-Z]{25}$'
+      examples: [01JFZ8Q3A1V7H2N5P8S4D6E9GK]
+
+    CallerId:
+      type: string
+      pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$'
+
+    Error:
+      type: object
+      description: No error repeats a value or a recipient of the request.
+      required: [error, message]
+      properties:
+        error:
+          type: string
+          enum:
+            - unauthenticated
+            - caller-suspended
+            - forbidden
+            - not-found
+            - idempotency-conflict
+            - key-taken
+            - unknown-notice
+            - invalid-values
+            - invalid-recipient
+            - no-channel
+            - invalid-registration
+            - quota-exceeded
+            - unavailable
+        message:
+          type: string
+          description: One sentence for a person
+
+    NoticeRequest:
+      type: object
+      required: [notice, to, values]
+      properties:
+        notice:
+          type: string
+          description: The name of a notice of the catalogue
+          examples: [sign-in-code]
+        to:
+          $ref: '#/components/schemas/Recipient'
+        language:
+          type: string
+          description: BCP 47. A language without a template falls back to the notice's default.
+        values:
+          type: object
+          description: Exactly the values the notice declares
+          additionalProperties: true
+        expiresAt:
+          type: string
+          format: date-time
+          description: |
+            After this time the notice is never sent. Required for a notice that
+            carries a credential, such as `sign-in-code`.
+
+    Recipient:
+      type: object
+      description: With both, the second is used when the first channel fails.
+      minProperties: 1
+      properties:
+        mail:
+          type: string
+          format: email
+        phone:
+          type: string
+          description: E.164. No channel for it is built yet.
+          pattern: '^\+[1-9][0-9]{1,14}$'
+
+    NoticeStatus:
+      type: object
+      required: [id, state, updatedAt]
+      properties:
+        id:
+          $ref: '#/components/schemas/Ulid'
+        state:
+          type: string
+          enum: [queued, sent, delivered, failed]
+          description: |
+            `sent`: the provider or the recipient's server took it. For mail this
+            can be the last state. `delivered`: a delivery report proves it.
+        channel:
+          type: string
+          description: The channel of the last attempt
+        reason:
+          type: string
+          description: Why it failed; empty or absent in every other state
+          enum: ['', recipient-refused, recipient-suppressed, expired, channel-unavailable]
+        updatedAt:
+          type: string
+          format: date-time
+
+    Registration:
+      type: object
+      additionalProperties: false
+      required: [displayName, subject, keys]
+      properties:
+        displayName:
+          type: string
+          description: The name a recipient reads in a notice
+        subject:
+          type: string
+          description: The one service account of that Sovereign that may call
+          pattern: '^system:serviceaccount:[^:]+:[^:]+$'
+        suspended:
+          type: boolean
+          description: |
+            true refuses the caller's requests and holds its queued notices back
+            until they expire; false ends that. Absent: a known caller keeps its
+            state, a new one is active.
+        keys:
+          $ref: '#/components/schemas/Keys'
+
+    Keys:
+      type: array
+      minItems: 1
+      maxItems: 32
+      items:
+        type: object
+        additionalProperties: false
+        required: [cluster, jwk]
+        properties:
+          cluster:
+            type: string
+            description: The cluster that signs with this key; a Sovereign has one per region
+            pattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,62}$'
+          jwk:
+            type: object
+            description: |
+              A public key (RFC 7517): RSA of 2048 to 8192 bits or EC P-256, with
+              a `kid`. A set with a private part is refused.
+            required: [kty, kid]
+            properties:
+              kty:
+                type: string
+                enum: [RSA, EC]
+              kid:
+                type: string
+                minLength: 1
+            additionalProperties: true

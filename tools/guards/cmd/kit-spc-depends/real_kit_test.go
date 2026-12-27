@@ -6,6 +6,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/openova-io/openova/tools/guards/internal/kitunits"
 )
 
 // The SecretProviderClass slot 86 held as a raw object of the shared kit
@@ -52,14 +54,14 @@ func realKitRaws(t *testing.T, file, extra string) []raw {
 	}
 	// The value set of the first unit that judges the shared kit (a pack, in
 	// its primary role), as run substitutes the kit.
-	units, err := plan(top, e.work)
+	units, err := kitunits.Plan(top, e.work)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var vargs []string
 	for _, u := range units {
-		if u.kit == realKit {
-			for _, v := range u.vars {
+		if u.Kit == realKit {
+			for _, v := range u.Vars {
 				vargs = append(vargs, "-vars", v)
 			}
 			break

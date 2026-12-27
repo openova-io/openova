@@ -73,7 +73,8 @@ data "aws_ami" "ubuntu" {
 # that digest fails the plan by name: it never falls back to another image of
 # the same name, an older one, var.image_id or the stock one. Of two images
 # with the digest the newest is taken. The user data is the image form of
-# that version, without the parent's six constants, which the image carries.
+# that version, without the parent's constants that the image holds with the
+# same value (parent_defaults_from_image).
 # A content version older than node_content_document_since is refused at plan:
 # its first-boot program does not know the object the user data names
 # (first-boot.tf) and stops at its first command, which the parent sees only
@@ -689,8 +690,10 @@ locals {
     }
   })
 
-  # cloud-credentials Secret — the AWS key of the deployment, for the EBS CSI
-  # driver and the cloud adoption of the kit. The Huawei keys stay empty.
+  # cloud-credentials Secret: the AWS key of the deployment, in the shape every
+  # pack's bring-up Secret has; the Huawei keys stay empty. No release of this
+  # pack reads it (workspaces/bring-up-readers.yaml): the EBS CSI driver and the
+  # cloud controller take the machine's identity (iam.tf).
   cloud_credentials_secret_yaml = <<-EOT
     apiVersion: v1
     kind: Secret
@@ -867,15 +870,18 @@ locals {
 
   control_plane_render = { for code, raw in local.control_plane_render_raw : code => replace(raw, "/(?m)^[ ]*#( |$).*\n/", "") }
 
-  # The user data of a control plane: the one call that reads the document
-  # above from the bucket of first-boot.tf. Every value is this module's or
-  # the cloud's own (the cloud names the bucket), none is the parent's.
+  # The user data of a control plane: the one call that reads its document from
+  # the bucket of first-boot.tf. The sha256 is that of the stored document,
+  # which is written once, not of the render above. Every value is this
+  # module's or the cloud's own (the cloud names the bucket), none is the
+  # parent's. The line before it masks the package timers (ADR-0046); the node
+  # image carries the masks too, so there is no running timer to stop.
   first_boot_key = { for r in var.regions : r.code => "control-plane/${local.region_position[r.code]}" }
-  control_plane_user_data = { for code, doc in local.control_plane_render : code => "#cloud-config\nruncmd:\n  - ${jsonencode([
+  control_plane_user_data = { for code, stored in aws_s3_object.boot : code => "#cloud-config\nbootcmd:\n- systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades\nruncmd:\n  - ${jsonencode([
     "sovereign-ops", "firstboot", "run",
     "--document=https://${aws_s3_bucket.boot.bucket_regional_domain_name}/${local.first_boot_key[code]}",
     "--document-region=${aws_s3_bucket.boot.region}",
-    "--document-sha256=${sha256(doc)}",
+    "--document-sha256=${sha256(stored.content)}",
   ])}\n" }
 
   # The comment lines leave the worker render as they leave the control plane's,

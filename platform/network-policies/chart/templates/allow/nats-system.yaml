@@ -28,7 +28,7 @@ KeyValue objects).
 */ -}}
 {{- define "allow.nats-system.rules" }}
 ingress:
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: newapi}}, {matchLabels: {io.kubernetes.pod.namespace: mimir}}, {matchLabels: {io.kubernetes.pod.namespace: model-gateway}}, {matchLabels: {io.kubernetes.pod.namespace: chargeback, app.kubernetes.io/name: chargeback}}, {matchLabels: {io.kubernetes.pod.namespace: falco}}, {matchLabels: {io.kubernetes.pod.namespace: machine-ops, app.kubernetes.io/name: bp-machine-operations, app.kubernetes.io/component: operations}}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: guacamole}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: newapi}}, {matchLabels: {io.kubernetes.pod.namespace: mimir}}, {matchLabels: {io.kubernetes.pod.namespace: model-gateway}}, {matchLabels: {io.kubernetes.pod.namespace: chargeback, app.kubernetes.io/name: chargeback}}, {matchLabels: {io.kubernetes.pod.namespace: notification, app.kubernetes.io/name: notification}}, {matchLabels: {io.kubernetes.pod.namespace: falco}}, {matchLabels: {io.kubernetes.pod.namespace: machine-ops, app.kubernetes.io/name: bp-machine-operations, app.kubernetes.io/component: operations}}]
     toPorts: [{ports: [{port: "4222", protocol: TCP}]}]
   - fromEntities: [host]
     toPorts: [{ports: [{port: "8222", protocol: TCP}, {port: "8081", protocol: TCP}]}]

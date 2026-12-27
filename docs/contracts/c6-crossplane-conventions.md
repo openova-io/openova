@@ -97,7 +97,10 @@ or `unit`.
   candidate too, as the tag `GITOPS_REVISION` when the tag is absent, each
   under `infra/providers/<pack>`, the path the module source names. It reads
   the packs from the registry `SOVEREIGN_CONSUME` names, so the repository is
-  filled before the cutover too.
+  filled before the cutover too. The version of a candidate has no tag in the
+  release repository before the promotion: until the cutover its bill of
+  materials and its packs are read beside its kit (`CATALOG_URL`), the bill at
+  the candidate's id (`RELEASE_VERSION`).
   The first package that commits a remote module (CLD-174) depends on SOV-230.
 - `spec.providerConfigRef: {kind: ClusterProviderConfig, name: cloud}`.
 - External name: `<namespace>-<resource name>`; `sovereign-base` for the base.

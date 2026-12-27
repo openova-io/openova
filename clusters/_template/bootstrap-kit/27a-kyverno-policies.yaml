@@ -40,6 +40,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 4m
   interval: 15m
   releaseName: kyverno-policies
   targetNamespace: kyverno
@@ -72,7 +75,7 @@ spec:
       # 1.0.29 (Refs #2737 #3236, 2026-06-11): FIX the three baseline Enforce
       # policies (probes-present / harbor-proxy-pull / image-tag-pinned) whose
       # validate patterns ALWAYS failed — they had never admitted a workload,
-      # so they gated the entire hw126 pipeline once a chart first reached
+      # so they gated the entire install pipeline once a chart first reached
       # admission. Empirically re-cut + two-directionally verified on a local
       # kind + kyverno v1.18 harness. NOTE the G60 "validate.pattern + glob"
       # claim above was the bug: autogen does NOT path-expand anyPattern, and
@@ -84,7 +87,7 @@ spec:
       # (`<cluster>-r`/`-ro`/`-rw`) + utility Jobs with no flux labels/ownerRefs
       # — definitionally un-Flux-manageable — so flux-managed (the one Enforce
       # policy matching Service) denied "Unable to create required cluster
-      # objects" the moment a gated CNPG Cluster reached admission on hw126.
+      # objects" the moment a gated CNPG Cluster reached admission.
       # Per-policy `extraExcludeNamespaces` (NOT the shared anchor): every other
       # policy stays enforced in those namespaces. Verified two-directionally on
       # the same kind + kyverno v1.18 harness. See Chart.yaml for the full RCA.
@@ -105,9 +108,9 @@ spec:
       # harbor-proxy-pull (11) Enforce policy (new per-policy
       # harborProxyPull.extraExcludeNamespaces). bp-powerdns 1.2.14 reverted its
       # pdns-auth-50 + dnsdist-19 images to raw docker.io because proxy-docker is
-      # not bootstrap-pullable on a fresh prov (#3380-D's reroute wedged hw131 +
-      # hw132). powerdns stays subject to every OTHER policy (scoped carve-out).
-      # 1.0.36 (#3825, hw165, 2026-06-19): EXEMPT `trivy-system` from BOTH
+      # not bootstrap-pullable on a fresh prov (#3380-D's reroute wedged two
+      # installs). powerdns stays subject to every OTHER policy (scoped carve-out).
+      # 1.0.36 (#3825, 2026-06-19): EXEMPT `trivy-system` from BOTH
       # flux-managed (10) + harbor-proxy-pull (11) Enforce policies. The
       # trivy-operator spawns scan Jobs into trivy-system that carry no flux
       # owner and use aquasec/trivy scanner images — both Enforce policies denied
@@ -119,7 +122,7 @@ spec:
       # CR-minter Enforce-denied → #3376 funnel could not reach ACTIVE).
       # 1.0.38 (#3971): K23 forbid-local-path-storage ClusterPolicy (Enforce-
       # always deny of local-path / rancher.io/local-path PVC/SC/PV).
-      # 1.0.39 (#3971, hw178): EXCLUDE CNPG-managed PVCs (label `cnpg.io/cluster`)
+      # 1.0.39 (#3971): EXCLUDE CNPG-managed PVCs (label `cnpg.io/cluster`)
       # from the pvc-must-be-velero-backed rule — CNPG backs up via its own
       # barman/object-store WAL-streaming, not Velero, so the over-broad rule
       # stranded the entire DB tier (harbor-pg/gitea-pg/guacamole-pg/pdns-pg).
@@ -162,9 +165,9 @@ spec:
       # #4973 family).
       # 1.0.53 — #6832: adds the storage.k8s.io/storageclasses read the
       #   pvc-volume-expansion policy's apiCall needs. Without it the rule
-      #   reported `error` on every PVC instead of pass/fail (46 on hw307) —
+      #   reported `error` on every PVC instead of pass/fail (46 on one install) —
       #   silent at Audit, and the #5505 shape one action-flip from denying.
-      version: 1.0.95
+      version: 1.0.96
       sourceRef:
         kind: HelmRepository
         name: bp-kyverno

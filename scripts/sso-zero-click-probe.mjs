@@ -125,8 +125,8 @@ function mintHandoverURL() {
   return `https://console.${FQDN}/auth/handover?token=${signingInput}.${b64url(sig)}`;
 }
 // --session-file: the raw value of the console's catalyst_session cookie,
-// minted by the caller. It is set on .<fqdn>, the domain the console itself
-// gives that cookie, and the console row opens /dashboard with it.
+// minted by the caller. It is set on console.<fqdn>, the one host the console
+// itself gives that cookie to, and the console row opens /dashboard with it.
 let sessionValue = null;
 if (args['session-file']) {
   try { sessionValue = readFileSync(args['session-file'], 'utf8').trim(); } catch (e) {
@@ -340,7 +340,7 @@ try {
   authedCtx = await browser.newContext({ ignoreHTTPSErrors: false });
   anonCtx = await browser.newContext({ ignoreHTTPSErrors: false });
   if (sessionValue) {
-    await authedCtx.addCookies([{ name: 'catalyst_session', value: sessionValue, domain: `.${FQDN}`, path: '/',
+    await authedCtx.addCookies([{ name: 'catalyst_session', value: sessionValue, domain: `console.${FQDN}`, path: '/',
       httpOnly: true, secure: true, sameSite: 'Lax' }]);
   }
 } catch (e) {

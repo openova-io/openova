@@ -41,7 +41,7 @@ FAILURES=0
 fail() { echo "  FAIL — $*"; FAILURES=$((FAILURES + 1)); }
 pass() { echo "  ok   — $*"; }
 
-helm template ssc "${CHART_DIR}" --set sovereign.fqdn="${FQDN}" --set sovereign.harborPublicURL="https://registry.${FQDN}" \
+helm template ssc "${CHART_DIR}" --set closureCopy.version=1.2.3 --set sovereign.fqdn="${FQDN}" --set sovereign.harborPublicURL="https://registry.${FQDN}" \
   >"${TMP}/render.yaml" 2>"${TMP}/render.err" || { echo "helm template failed:"; cat "${TMP}/render.err"; exit 1; }
 yq 'select(.kind == "ConfigMap" and .metadata.name == "cutover-step-08-egress-block-test") | .data["podSpec"]' "${TMP}/render.yaml" >"${TMP}/s08.yaml"
 yq '.containers[0].args[0]' "${TMP}/s08.yaml" >"${TMP}/s08.sh"
@@ -172,6 +172,14 @@ if [ "$(cat "${TMP}/4/rc")" = 0 ] && has 4 "closure check PASS" && has 4 "STEP W
     && [ "$(grep -c . "${TMP}/4/copies")" = 1 ] && ! grep -q 'lastError' "${TMP}/4/patches"; then
   pass "one verify, PASS, no failure recorded"
 else fail "case 4"; show 4; fi
+
+mkdir -p "${TMP}/4v"; echo 0 >"${TMP}/4v/ops_rc"
+sed -i "s/^export RELEASE_VERSION=.*/export RELEASE_VERSION=''/" "${TMP}/env.sh"
+run 4v closure
+sed -i "s/^export RELEASE_VERSION=.*/export RELEASE_VERSION='1.2.3'/" "${TMP}/env.sh"
+if [ "$(cat "${TMP}/4v/rc")" != 0 ] && ! has 4v "STEP WENT ON" && has 4v "no release version" && [ ! -s "${TMP}/4v/copies" ]; then
+  pass "no release version: no verify, the step fails"
+else fail "case 4, no version"; show 4v; fi
 
 echo "── Case 5: no release key anywhere: the step fails and sovereign-ops never runs ──"
 mkdir -p "${TMP}/5"; echo 0 >"${TMP}/5/ops_rc"

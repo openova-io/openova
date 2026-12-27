@@ -22,6 +22,7 @@ import (
 	"testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/deploymentbearer"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 // secondaryKubeconfigFixture is a minimal but valid kubeconfig whose
@@ -122,7 +123,13 @@ func postSecondaryKubeconfig(t *testing.T, h *Handler, body map[string]string) *
 	if !isChroot() {
 		// A parent takes the call only for a record it holds, with its bearer.
 		const token = "machine-token-of-the-test"
-		h.deployments.LoadOrStore(body["deploymentId"], &Deployment{ID: body["deploymentId"], kubeconfigBearerHash: deploymentbearer.Hash(token)})
+		h.deployments.LoadOrStore(body["deploymentId"], &Deployment{
+			ID:                   body["deploymentId"],
+			kubeconfigBearerHash: deploymentbearer.Hash(token),
+			Request: provisioner.Request{Regions: []provisioner.RegionSpec{
+				{CloudRegion: "primary"}, {CloudRegion: strings.TrimSuffix(body["regionKey"], "-1")},
+			}},
+		})
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
 	rec := httptest.NewRecorder()

@@ -94,6 +94,27 @@ test("a model that always thinks gets room for the answer when the caller names 
   }
 });
 
+test("service_tier and priority reach the queue, and the prompts after the first belong to a request that has begun", async () => {
+  assert.equal((await complete({ prompt: ["a", "b", "c"], service_tier: "flex", priority: 2 })).status, 200);
+  assert.deepEqual(s.engine.seen.map((g) => [g.tier, g.priority, g.further ?? false]), [["flex", 2, false], ["flex", 2, true], ["flex", 2, true]]);
+});
+
+test("the other prompts ask for a place only once the first one has its own", async () => {
+  let give = () => {};
+  const free = new Promise<void>((resolve) => (give = resolve));
+  s.engine.place = () => free;
+  try {
+    const asked = complete({ prompt: ["a", "b", "c", "d", "e"] });
+    while (s.engine.seen.length === 0) await new Promise((r) => setTimeout(r, 5));
+    await new Promise((r) => setTimeout(r, 30));
+    assert.equal(s.engine.seen.length, 1);
+    give();
+    assert.equal(((await (await asked).json()) as any).choices.length, 5);
+  } finally {
+    s.engine.place = undefined;
+  }
+});
+
 test("a prompt without text asks for a new text, and echo keeps it", async () => {
   for (const prompt of ["", " \n"]) {
     s.engine.seen = [];

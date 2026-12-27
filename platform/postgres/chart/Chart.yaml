@@ -612,20 +612,18 @@ name: bp-postgres
 #   under crossRegion, which singletons never set). Lockstep slot pins 16a/16c/
 #   16d → 0.2.10. tests/postgres-render.sh Case 4e/4f added.
 # 0.2.20 (#6114, Refs #6016 #5224 #5157): replica-side HUB SENTINEL — a
-#   level-triggered actor for the two ways region-B fails SILENTLY.
-#   (1) THE REAP. #6016 (shipped 0.2.19) dropped cluster.yaml's dangling
-#   bootstrap.initdb.secret on the replica side and the cluster STILL did not
-#   heal: a Job's pod template is IMMUTABLE and CNPG only creates a bootstrap
-#   Job when one is ABSENT, never recreating a stale one. On hw293 the
-#   generation-1 shared-pg-1-initdb Pod therefore sat in
-#   CreateContainerConfigError for 12h against an already-repaired generation-2
-#   spec, taking keycloak-0 (Init:0/1), harbor-jobservice (CrashLoopBackOff,
-#   150 restarts) and 8 HelmReleases with it. Repairing a spec is not repairing
-#   a cluster. The sentinel deletes a bootstrap Job ONLY on positive evidence:
-#   incomplete (.status.succeeded == 0 — a COMPLETED initdb Job is never
-#   touched, since deleting one could invite a re-bootstrap over live data),
-#   older than minWedgeAgeSeconds, and naming a Secret that does not exist.
-#   No timeout heuristic anywhere in it.
+#   level-triggered report of the two ways region-B fails SILENTLY.
+#   (1) THE WAITING BOOTSTRAP. #6016 (shipped 0.2.19) dropped cluster.yaml's
+#   dangling bootstrap.initdb.secret on the replica side and the cluster STILL
+#   did not heal: a Job's pod template is IMMUTABLE and CNPG does not replace a
+#   stale bootstrap Job. Measured live, the generation-1 shared-pg-1-initdb Pod
+#   therefore sat in CreateContainerConfigError for 12h against an
+#   already-repaired generation-2 spec, taking keycloak-0 (Init:0/1),
+#   harbor-jobservice (CrashLoopBackOff, 150 restarts) and 8 HelmReleases with
+#   it. As shipped, the sentinel was written to delete such a Job, but its calls
+#   carried no kubeconfig. Since that is repaired it only NAMES the Job and the
+#   absent Secret and deletes nothing: CNPG would not create a deleted initdb
+#   Job again, and the waiting Pod starts by itself once the Secret is there.
 #   (2) THE LOUD HALF. role-secrets.yaml is gated `not isReplicaSide` BY DESIGN
 #   (#5224 — a replica that mints its own role passwords creates a permanently
 #   divergent credential set that resource-policy:keep freezes forever). The
@@ -636,10 +634,9 @@ name: bp-postgres
 #   PRIMARY side would render and reports absence as a Warning Event + a
 #   `<instance>-replica-hub-sync-status` ConfigMap + a log line naming each one.
 #   Shape: a Deployment with a sleep loop, NOT a CronJob (#5157 — a CronJob's
-#   scheduler dies with the region's control plane) and NOT a Helm hook (a
-#   pre-upgrade hook runs BEFORE the repaired spec is applied so CNPG would
-#   recreate the Job from the broken one; a post-upgrade hook that fails blocks
-#   the release, and slot 16a runs install.remediation.retries: -1). Readiness
+#   scheduler dies with the region's control plane) and NOT a Helm hook (it
+#   fires only on a Helm operation, and one that fails blocks the release; slot
+#   16a runs install.remediation.retries: -1). Readiness
 #   reports only that the loop is alive, NEVER that the Secrets arrived —
 #   gating readiness on the synced state would turn the legitimate pre-sync
 #   window into an infinite install-remediation loop. Gated on isReplicaSide,
@@ -666,7 +663,7 @@ name: bp-postgres
 #   seeded once and carried forward from the live object (lookup) on
 #   every later render, so an upgrade never reverts the operator's
 #   Topology edit (hw307 2026-11-07, the #7061 cnpg-pair fix).
-version: 0.2.52
+version: 0.2.53
 appVersion: 0.2.31
 description: |
   Catalyst-authored data-instance Blueprint for a shareable, reusable

@@ -15,7 +15,8 @@
 //	              (backing services first — state bottom-up)
 //	peers         every other region's file: primary=<to>     HelmRelease applied (when reachable)
 //	traffic-on    — (traffic followed the chart's rendering)  new region serving: HelmRelease Ready, DB
-//	              (restored last, bottom-up)                  primary Ready, Application Serving not False
+//	              (restored last, bottom-up)                  primary Ready, Application Serving not False,
+//	                                                          gateway not reported unreachable
 //
 // Two things outside a transition can break a phase, and both are handled
 // here, level-triggered like the rest:
@@ -338,6 +339,10 @@ type MemberStatus struct {
 	// Serving is the Application's per-region Serving condition (ADR-0015
 	// D7) when the Application is visible in this region; Unknown otherwise.
 	Serving Tri `json:"serving"`
+	// ServingReason is that condition's reason. It tells the one Unknown that
+	// holds a move (serving.ReasonGatewayUnreachable) from the others. Empty
+	// when there is no condition, and from a Continuum that predates it.
+	ServingReason string `json:"servingReason,omitempty"`
 }
 
 // RegionView is everything known about one region in this evaluation.

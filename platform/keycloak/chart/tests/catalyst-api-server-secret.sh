@@ -54,7 +54,7 @@ render() { # OUT [helm flags...]
 }
 # plan RENDER JOB: the lines of the plan of the Job secrets-<JOB>-<hash>
 plan() {
-  J="$2" yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-" + strenv(J) + "-[0-9a-f]{10}$"))) | .data.plan' "$1" | grep -v '^#' | grep . || true
+  J="$2" yq -N 'select(.kind == "ConfigMap" and (.metadata.name | test("-secrets-" + strenv(J) + "-[0-9a-f]{10}$"))) | .data.plan' "$1" | grep -v '^#' | grep . || true
 }
 has() { # FILE LINE
   grep -q -x -F "$2" "$1"

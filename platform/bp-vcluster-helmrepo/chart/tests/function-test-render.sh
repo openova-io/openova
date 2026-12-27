@@ -43,4 +43,18 @@ grep -q -F 'value: "loft-mirror"' "$TMP/other-test.yaml" || fail "the test does 
 grep -q -F 'value: "vcluster-sources"' "$TMP/other-test.yaml" || fail "the test does not follow vclusterHelmRepo.namespace"
 grep -q -F 'resourceNames: ["loft-mirror"]' "$TMP/other-test.yaml" || fail "the test Role does not follow vclusterHelmRepo.name"
 
+echo "[function-test] Case 3: an OCI source with its pull Secret, and an index source"
+helm template vcluster-helmrepo . --namespace flux-system --set vclusterHelmRepo.url=oci://registry.example.org/charts \
+  --set vclusterHelmRepo.secretRef.name=pull-me > "$TMP/oci.yaml"
+python3 "$CHECK" --chart bp-vcluster-helmrepo --release vcluster-helmrepo < "$TMP/oci.yaml"
+grep -q -E '^  type: "oci"$' "$TMP/oci.yaml" || fail "the HelmRepository is not of type oci"
+grep -q -E '^  url: "oci://registry.example.org/charts"$' "$TMP/oci.yaml" || fail "the HelmRepository does not follow vclusterHelmRepo.url"
+grep -q -E '^    name: "pull-me"$' <<<"$(grep -A1 -E '^  secretRef:$' "$TMP/oci.yaml")" || fail "the HelmRepository names no pull Secret"
+grep -q -F 'want="oci://registry.example.org/charts"' "$TMP/oci.yaml" || fail "the test does not compare the address"
+if grep -q -F 'conditions[?(@.type=="Ready")]' "$TMP/oci.yaml"; then fail "the test waits for a condition an OCI source never gets"; fi
+if grep -q -E '^  secretRef:$' "$TMP/default-repo.yaml"; then fail "the HelmRepository names a pull Secret nobody set"; fi
+helm template vcluster-helmrepo . --namespace flux-system --show-only "$TEST" \
+  --set vclusterHelmRepo.type=default --set vclusterHelmRepo.url=https://charts.example.org > "$TMP/index-test.yaml"
+grep -q -F 'conditions[?(@.type=="Ready")]' "$TMP/index-test.yaml" || fail "the test of an index source does not wait for Ready"
+
 echo "function-test-render: all cases passed"

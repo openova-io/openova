@@ -12,6 +12,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"math/big"
 	"net"
 	"net/http"
@@ -467,6 +468,7 @@ func TestRunRecordsEveryFailure(t *testing.T) {
 		{"mail unreachable", "proof.mail", "fail:mail-unreachable", func(f *fake) { f.mailDown = true }, "", ""},
 		{"mail certificate for another name", "proof.mail", "fail:mail-tls", func(f *fake) { f.certName = "other.t1.example.invalid" }, "", ""},
 		{"local mail without its credentials", "proof.mail", "fail:mail-settings-incomplete", func(f *fake) { f.smtp = nil }, "", "sovereign-smtp-credentials cannot be read"},
+		{"mail through a parent without an address", "proof.mail", "fail:mail-settings-incomplete", func(f *fake) { f.vars["MAIL_MODE"] = "parent" }, "", "ORIGIN_PARENT_NOTIFY_URL is empty"},
 		{"relay Secret the sender refuses", "proof.mail", "fail:mail-settings-refused", func(f *fake) {
 			relayed(f)
 			f.vars["MAIL_RELAY_SECRET"] = "other-relay"
@@ -652,5 +654,23 @@ func TestDropWithoutAnOrigin(t *testing.T) {
 				t.Errorf("evidence %v", ev)
 			}
 		})
+	}
+}
+
+// ADR-0044: a Sovereign whose parent sends its notices has no server to dial;
+// the proof passes and its evidence says which way the mail goes.
+func TestRunMailThroughTheParent(t *testing.T) {
+	f := newFake()
+	f.smtp, f.mailDown = nil, true
+	f.vars["MAIL_MODE"], f.vars["ORIGIN_PARENT_NOTIFY_URL"] = "parent", "https://notification.parent.example.net"
+	ev, err := f.prober(t).Run(context.Background())
+	if err != nil {
+		t.Fatalf("Run: %v (%v)", err, ev)
+	}
+	if f.status["proof.mail"] != "r1:pass" || len(f.dialed) != 0 {
+		t.Errorf("proof.mail = %q, dialed %v; want a pass without a dial", f.status["proof.mail"], f.dialed)
+	}
+	if !strings.Contains(fmt.Sprint(ev), "mail: through the parent") {
+		t.Errorf("the evidence does not name the way of the mail: %v", ev)
 	}
 }

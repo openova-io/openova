@@ -41,10 +41,6 @@ var openToAnyone = map[string]string{
 	"PUT /api/v1/deployments/{id}/kubeconfig":          "the new machine; the handler compares the bearer of its deployment",
 	"POST /api/v1/internal/agent-tokens":               "a service with its own ServiceAccount token, which the handler checks",
 	"POST /api/v1/internal/cutover/trigger":            "a service with its own ServiceAccount token, which the handler checks",
-	"POST /api/v1/internal/deployments/import":         "the hand-over between two installations, before there is a session; only a record of this installation's own name",
-	"POST /api/v1/internal/jobs/import":                "the hand-over between two installations, before there is a session; only a record of this installation's own name",
-	"POST /api/v1/handover/tofu-archive":               "the hand-over between two installations, before there is a session",
-	"POST /api/v1/sovereign/secondary-kubeconfig":      "the hand-over between two installations, before there is a session",
 }
 
 // openToAViewer are open to a person on the Sovereign's own host only.

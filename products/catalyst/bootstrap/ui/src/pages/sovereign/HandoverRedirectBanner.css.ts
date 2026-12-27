@@ -53,18 +53,22 @@ export const HANDOVER_REDIRECT_BANNER_CSS = `
   align-items: center;
   flex: 0 0 auto;
 }
+/* White on the plain success colour reads 2.3:1 in the dark theme; the
+ * darker mix keeps it above 4.5:1 in every theme. */
 .handover-redirect-cta {
-  background: var(--color-success);
+  background: color-mix(in srgb, var(--color-success) 50%, #000);
   color: #fff;
   padding: 0.55rem 1.1rem;
   border-radius: 8px;
   font-size: 0.88rem;
   font-weight: 600;
-  text-decoration: none;
+  font-family: inherit;
+  cursor: pointer;
   white-space: nowrap;
   border: 1px solid transparent;
   transition: filter 0.15s, box-shadow 0.15s;
 }
+.handover-redirect-cta[aria-disabled='true'] { cursor: progress; }
 .handover-redirect-cta:hover {
   filter: brightness(0.92);
   box-shadow: 0 4px 16px rgba(0, 0, 0, 0.18);

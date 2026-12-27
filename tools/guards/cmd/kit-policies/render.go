@@ -33,7 +33,9 @@ type env struct {
 	kyverno          string
 	imagePath        string
 	helmRepos        string
-	configMaps       []obj // those of the kit, substituted
+	configMaps       []obj    // those of the kit, substituted
+	duplicates       []string // mappings of a render that hold a key twice
+	switchedOff      []string // patches this value set switches off (targetsSelect)
 }
 
 // release is one HelmRelease of the kit and the objects its render holds.
@@ -304,6 +306,11 @@ func (e *env) render(file string, hr obj, charts map[string]string) (release, er
 	if err != nil {
 		return r, fmt.Errorf("%s: chart %s does not render: %v", file, r.chart, err)
 	}
+	dup, err := e.duplicateKeys(file, r.chart, text)
+	if err != nil {
+		return r, fmt.Errorf("%s: the render of %s: %v", file, r.chart, err)
+	}
+	e.duplicates = append(e.duplicates, dup...)
 	objects, err := e.objects(text)
 	if err != nil {
 		return r, fmt.Errorf("%s: the render of %s: %v", file, r.chart, err)
@@ -506,7 +513,8 @@ func (e *env) postRender(hr obj, objects []obj) ([]obj, error) {
 			}
 			kust[field] = v
 		}
-		if err := e.targetsSelect(i, objects, list(kust["patches"])); err != nil {
+		release := str(dig(hr, "metadata", "name"))
+		if err := e.targetsSelect(release, i, objects, list(kust["patches"])); err != nil {
 			return nil, err
 		}
 		var err error
@@ -529,7 +537,14 @@ const targetProbe = "kit-policies.openova.io/target-probe"
 // has them. Each target is probed the way kustomize selects: the patches before
 // it, which may add the label or the annotation it selects by, then an
 // annotation added to every object the target selects.
-func (e *env) targetsSelect(i int, objects []obj, patches []any) error {
+//
+// A slot may switch a patch by the value set: an earlier patch of the release
+// writes an annotation from a variable, and the target asks for one value of
+// it. Where the value set writes another value, the target is probed a second
+// time on the objects as they are with the switch on (switchOn). It must select
+// an object then: only the switch itself may be the reason that it selects
+// none. Such a patch is reported as SWITCHED OFF.
+func (e *env) targetsSelect(release string, i int, objects []obj, patches []any) error {
 	for j, p := range patches {
 		raw := dig(p, "target")
 		if raw == nil {
@@ -543,22 +558,67 @@ func (e *env) targetsSelect(i int, objects []obj, patches []any) error {
 			return fmt.Errorf("postRenderer %d, patch %d: its target %s is not a selector", i, j, t)
 		}
 		probe := obj{"target": raw, "patch": fmt.Sprintf(`[{"op": "add", "path": "/metadata/annotations", "value": {%q: "selected"}}]`, targetProbe)}
-		kust := obj{"patches": append(append([]any{}, patches[:j]...), probe)}
-		built, err := e.kustomize(fmt.Sprintf("post-%d-target-%d", i, j), objects, kust)
+		name := fmt.Sprintf("post-%d-target-%d", i, j)
+		selected, err := e.selects(name, objects, append(append([]any{}, patches[:j]...), probe))
 		if err != nil {
 			return err
 		}
-		selected := 0
-		for _, o := range built {
-			if str(dig(o, "metadata", "annotations", targetProbe)) == "selected" {
-				selected++
+		if selected {
+			continue
+		}
+		patched, err := e.kustomize(name, objects, obj{"patches": patches[:j]})
+		if err != nil {
+			return err
+		}
+		if switchOn(objects, patched, str(dig(raw, "annotationSelector"))) {
+			if selected, err = e.selects(name, patched, []any{probe}); err != nil {
+				return err
 			}
 		}
-		if selected == 0 {
+		if !selected {
 			return fmt.Errorf("postRenderer %d, patch %d: its target %s selects no rendered object, so kustomize would skip the patch", i, j, t)
 		}
+		e.switchedOff = append(e.switchedOff, fmt.Sprintf("release %s, postRenderer %d, patch %d: this value set gives the annotation of its target %s another value", release, i, j, t))
 	}
 	return nil
+}
+
+// selects says whether the last of patches, a probe, reaches an object.
+func (e *env) selects(name string, objects []obj, patches []any) (bool, error) {
+	built, err := e.kustomize(name, objects, obj{"patches": patches})
+	if err != nil {
+		return false, err
+	}
+	for _, o := range built {
+		if str(dig(o, "metadata", "annotations", targetProbe)) == "selected" {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// switchOn gives the annotation a selector "key=value" names that value on
+// every object of patched that carries the key with another one, and says
+// whether there was any. The key must come from a patch of the release: an
+// annotation the chart itself renders is no switch.
+func switchOn(rendered, patched []obj, selector string) bool {
+	k, value, ok := strings.Cut(selector, "=")
+	if !ok || strings.ContainsAny(k, "!, ") || strings.ContainsAny(value, "=, ") {
+		return false
+	}
+	for _, o := range rendered {
+		if dig(o, "metadata", "annotations", k) != nil {
+			return false
+		}
+	}
+	on := false
+	for _, o := range patched {
+		if a, ok := dig(o, "metadata", "annotations").(obj); ok && a[k] != nil {
+			a[k] = value
+			on = true
+		}
+	}
+	return on
 }
 
 // kustomize builds the objects with the patches and images of kust, in a

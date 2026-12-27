@@ -13,6 +13,8 @@ package providergroup
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"os"
@@ -34,10 +36,48 @@ type Call struct {
 	Dir     string
 	Creds   map[string]string
 	Err     *providers.FieldError
+
+	// Total is the number of regions of the whole deployment when it has more
+	// than one group, 0 otherwise.
+	Total int
 }
 
 // Provider is the name of the provider of the group.
 func (c Call) Provider() string { return c.Group.Provider }
+
+// recorded is the place the deployment's record gives the group: the regions
+// of the group's request and its own directory. An adapter's destroy runs
+// there and nowhere else.
+func (c Call) recorded() providers.RecordedPlace {
+	regions := c.Request.Regions
+	if len(regions) == 0 && c.Request.Region != "" {
+		regions = []provisioner.RegionSpec{{
+			CloudRegion:      c.Request.Region,
+			ControlPlaneSize: c.Request.ControlPlaneSize,
+			WorkerSize:       c.Request.WorkerSize,
+			WorkerCount:      c.Request.WorkerCount,
+		}}
+	}
+	place := providers.RecordedPlace{Total: c.Total}
+	if c.Dir != "" {
+		place.Workdir = filepath.Base(c.Dir)
+	}
+	if c.Total > 0 {
+		place.Positions = c.Group.RegionIdx
+	}
+	for _, r := range regions {
+		place.Regions = append(place.Regions, providers.RegionSpec{
+			Code:             r.Code,
+			CloudRegion:      r.CloudRegion,
+			Zone:             r.Zone,
+			Role:             r.Role,
+			ControlPlaneSize: r.ControlPlaneSize,
+			WorkerSize:       r.WorkerSize,
+			WorkerCount:      r.WorkerCount,
+		})
+	}
+	return place
+}
 
 // Resolve resolves the credentials of provider for the adapter cp (nil when
 // none is registered) from body, the request req and the variables file of
@@ -94,6 +134,9 @@ func CallFor(id string, req provisioner.Request, groups []provisioner.ProviderGr
 	c := Call{Group: g, Request: RequestOf(req, groups, k), Dir: Dir(root, id, req, g)}
 	if k > 0 {
 		body = nil
+	}
+	if len(groups) > 1 {
+		c.Total = len(req.Regions)
 	}
 	c.Creds, c.Err = resolve(cp, g.Provider, body, c.Request, c.Dir)
 	return c
@@ -239,6 +282,7 @@ func Destroy(ctx context.Context, id, fqdn string, calls []Call, protected map[s
 			SovereignFQDN: fqdn,
 			Creds:         providers.ProviderCreds{Raw: calls[k].Creds},
 			ProtectedIDs:  protected,
+			Recorded:      calls[k].recorded(),
 		}, func(msg string) { log(name + ": " + msg) })
 		if werr != nil {
 			return werr
@@ -352,6 +396,7 @@ func Wipe(ctx context.Context, in WipeInput, c Call, home bool, emit Emit) (Repo
 		SovereignFQDN: in.FQDN,
 		Creds:         providers.ProviderCreds{Raw: maps.Clone(c.Creds)},
 		ProtectedIDs:  in.Protected,
+		Recorded:      c.recorded(),
 	}
 	progress := func(msg string) { emit("wipe", "info", name+": "+msg) }
 	var (
@@ -415,6 +460,34 @@ func Fold(groups []Report) Report {
 		f.Errors = append(f.Errors, g.Errors...)
 	}
 	return f
+}
+
+// StandingState returns the path of the first group's state under root that
+// still names a managed resource, or "" when none does: a destroy that ended
+// well empties the state, so a named resource may still stand in the cloud. A
+// state that cannot be read counts as one that names a resource.
+func StandingState(root, id string, req provisioner.Request) string {
+	for _, g := range provisioner.ProviderGroups(&req) {
+		path := filepath.Join(Dir(root, id, req, g), "terraform.tfstate")
+		raw, err := os.ReadFile(filepath.Clean(path))
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		var state struct {
+			Resources []struct {
+				Mode string `json:"mode"`
+			} `json:"resources"`
+		}
+		if err != nil || json.Unmarshal(raw, &state) != nil {
+			return path
+		}
+		for _, r := range state.Resources {
+			if r.Mode == "managed" {
+				return path
+			}
+		}
+	}
+	return ""
 }
 
 // DeliveredState returns the OpenTofu state the hand-over delivers for req,

@@ -289,9 +289,9 @@ def group_allows_dns(rules: list[tuple[str, dict]], dns_namespace: str) -> tuple
 # Repo facts — computed, never hand-kept.
 # ─────────────────────────────────────────────────────────────────────────
 def bootstrap_slot_namespaces() -> dict[str, str]:
-    """chart name -> bootstrap-kit targetNamespace. A chart absent from this
-    map has no slot, so it installs per-Organization into `<slug>`."""
-    out: dict[str, str] = {}
+    """chart name -> bootstrap-kit targetNamespace, or the `namespace` its render
+    input declares while its slot is still to come. Absent = per-Organization."""
+    out: dict[str, str] = {chart_name(c): e["namespace"] for c, e in RENDER_INPUTS.items() if "namespace" in e}
     for f in sorted(glob.glob(os.path.join(REPO, "clusters/_template/bootstrap-kit/*.yaml"))):
         txt = open(f).read()
         tns = re.findall(r"^\s+targetNamespace:\s*(\S+)", txt, re.M)

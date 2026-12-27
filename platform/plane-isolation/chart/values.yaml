@@ -215,6 +215,14 @@ components:
                                    # of the program's user. Without this carve-out the role
                                    # is never written, the CSI mount fails and the pod never
                                    # starts, on one region too.
+      - notification               # ADR-0044: the birth and binder Jobs of kit slot 13g
+                                   # (bp-notification) log in at openbao.openbao.svc:8200 with
+                                   # their own service accounts.
+      - platform                   # ADR-0044: the setup Job of the mail server
+                                   # (bp-stalwart-sovereign) writes the login of the notice
+                                   # service's sender (auth role
+                                   # producer-notification-mail-login). Without this carve-out
+                                   # the login is never written and no notice leaves by mail.
       - machine-ops                # INF-460: the controllers of kit slot 64
                                    # (bp-machine-operations) log in at openbao.openbao.svc:8200;
                                    # the operations controller destroys the version of an

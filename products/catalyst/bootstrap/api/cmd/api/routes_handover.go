@@ -1,6 +1,10 @@
 package main
 
-import "github.com/go-chi/chi/v5"
+import (
+	"github.com/go-chi/chi/v5"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
+)
 
 func registerPublicHandover(r chi.Router, d routeDeps) {
 	h := d.h
@@ -9,24 +13,18 @@ func registerPublicHandover(r chi.Router, d routeDeps) {
 	// OpenTofu state here (https://api.<sov-fqdn>/api/v1/handover/
 	// tofu-archive) so the new Sovereign writes it to OpenBao
 	// `secret/catalyst/tofu-phase0-archive` and auto-fires the cutover
-	// engine (ReceiveTofuArchive). The mother→child POST carries ONLY
-	// `Content-Type: application/json` — there is NO catalyst_session
-	// cookie (it is a server-to-server call, no browser). Therefore this
-	// route MUST live OUTSIDE RequireSession, exactly like the kubeconfig
-	// PUT (#183/#634), the cloud-init-log PUT (#3132), AuthHandover
-	// (#606), the cutover trigger (#935) and the openbao SSO shim (#3374)
-	// above. It shipped INSIDE RequireSession (#317) and stayed unnoticed
-	// because Catalyst-Zero's RequireSession is a nil-cfg passthrough — but
-	// on a REAL Sovereign (CATALYST_KC_ADDR set) the active middleware
-	// rejected every handover archive POST with 401 {"error":
-	// "unauthenticated"} before ReceiveTofuArchive ever ran, so the
-	// tofu-phase0-archive marker never sealed → the cutover never fired →
-	// `cutoverComplete` stayed false forever (caught live on the hw136
-	// cutover walk, #3379). The handler's own auth is content-based
-	// (deploymentId + sovereignFqdn validation) + the OpenBao-configured
-	// gate (503 on Catalyst-Zero), the same defence pattern as
-	// PutKubeconfig's SHA-compare — no session cookie required.
-	r.Post("/api/v1/handover/tofu-archive", h.ReceiveTofuArchive)
+	// engine (ReceiveTofuArchive). It is a server-to-server call with no
+	// browser and so no catalyst_session cookie: the route lives OUTSIDE
+	// RequireSession, as the kubeconfig PUT (#183/#634), the cloud-init-log
+	// PUT (#3132) and AuthHandover (#606) do. Inside it (#317) a real
+	// Sovereign answered 401 to every archive, the archive was never sealed
+	// and the cutover never started (#3379). What stands in the session's
+	// place is the parent's signature: parentcall.Only takes nothing but a
+	// token the parent signed for this Sovereign and this route.
+	r.Group(func(r chi.Router) {
+		r.Use(newParentCalls(d.log).Only(parentcall.TofuArchive))
+		r.Post("/api/v1/handover/tofu-archive", h.ReceiveTofuArchive)
+	})
 	// The release (SOV-430): the child, which holds its own OpenTofu state,
 	// releases the parent with the release token the parent sent in that
 	// archive. A server-to-server call with no session, so outside

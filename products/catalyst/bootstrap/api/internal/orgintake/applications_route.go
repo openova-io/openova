@@ -175,6 +175,9 @@ func (rt *Route) HandleApplications(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusCreated, map[string]any{"status": "committed", "product": product, "application": app})
 	case len(apps.Present) == 1:
 		writeJSON(w, http.StatusOK, map[string]any{"status": "present", "product": product, "application": app})
+	case len(apps.Refused) == 1:
+		refuse(w, http.StatusUnprocessableEntity, "application-refused",
+			fmt.Sprintf("the Application %s of %s cannot be installed: %s; nothing was committed", app, slug, apps.Refused[0].Reason))
 	default:
 		reasons := []string{}
 		for _, wt := range apps.Waiting {

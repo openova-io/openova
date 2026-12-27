@@ -760,6 +760,7 @@ export function AppDetail({ disableStream = false }: AppDetailProps = {}) {
               applicationName={componentId}
               namespace={appNamespace}
               orgScoped={orgScoped}
+              parameters={apiApp?.parameters}
             />
           </div>
         ) : appTab === 'members' ? (

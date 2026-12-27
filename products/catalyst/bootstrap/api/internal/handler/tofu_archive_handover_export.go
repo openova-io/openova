@@ -48,6 +48,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -125,7 +126,7 @@ func (h *Handler) exportTofuArchiveToChild(depID, fqdn string) {
 	h.log.Info("tofu-archive-export: shipping phase0 archive to child",
 		"id", depID, "url", url, "files", len(archive),
 	)
-	h.postTofuArchiveWithRetry(client, url, body, depID)
+	h.postTofuArchiveWithRetry(parentcall.Client(client, h.handoverSigner, fqdn, parentcall.TofuArchive), url, body, depID)
 }
 
 // mintReleaseToken mints the child's release token and saves its hash on

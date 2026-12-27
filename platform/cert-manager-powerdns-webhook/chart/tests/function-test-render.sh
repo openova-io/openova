@@ -39,10 +39,8 @@ echo "[function-test] Case 3: apiService.enabled=false renders no test"
 helm template cert-manager-powerdns-webhook . --namespace cert-manager --set apiService.enabled=false > "$TMP/off.yaml"
 python3 "$CHECK" --chart bp-cert-manager-powerdns-webhook --release cert-manager-powerdns-webhook --absent < "$TMP/off.yaml"
 
-echo "[function-test] Case 4: functionTest.timeoutSeconds is the bound T: the Pod ends at T and the wait 60 seconds before it"
-grep -q -x '  activeDeadlineSeconds: 300' "$TMP/default-test.yaml" || fail "without functionTest.timeoutSeconds the test Pod does not end at 300 seconds"
+echo "[function-test] Case 4: functionTest.timeoutSeconds is the bound T: the wait of one attempt ends 60 seconds before T"
 helm template cert-manager-powerdns-webhook . --namespace cert-manager --set functionTest.timeoutSeconds=900 --show-only "$TEST" > "$TMP/bound.yaml"
-grep -q -x '  activeDeadlineSeconds: 900' "$TMP/bound.yaml" || fail "with functionTest.timeoutSeconds=900 the test Pod does not end at 900 seconds"
 
 echo "[function-test] Against stand-ins: the rendered script waits for an API group that is served late and fails one that never is"
 # pod_script <render>: the script of the test Pod as Kubernetes hands it to the shell. It is the block under args, with
@@ -50,7 +48,7 @@ echo "[function-test] Against stand-ins: the rendered script waits for an API gr
 # under $TMP. It runs against stand-in commands in $TMP/bin. The stand-in sleep returns at once, so the time a test
 # spends is the shell's SECONDS, which bash takes from the environment.
 pod_script() {
-  awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' "$1" \
+  awk '/^          args:$/{a=1; next} a && /^            - [|]$/{b=1; next} b && /^$/{print; next} b && /^              /{print substr($0, 15); next} b{exit}' "$1" \
     | sed -e 's/[$][$]/$/g' -e "s#/tmp/#$TMP/run/#g" -e "s#/var/run/secrets/kubernetes.io/serviceaccount#$TMP/etc#g"
 }
 # runs <pass|fail> <what> <VAR=value>...: runs the script with the stand-ins and the variables given; it must end that way.

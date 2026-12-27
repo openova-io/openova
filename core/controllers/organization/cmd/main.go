@@ -137,7 +137,7 @@ func main() {
 	// at runtime. Per Inviolable Principle #4, env-driven.
 	envRegionProvider := strings.TrimSpace(os.Getenv("CLOUD_PROVIDER"))
 	envRegionCode := envOr("CATALYST_ENV_REGION_CODE", "mee")
-	chartVer := envOr("CATALYST_VCLUSTER_CHART_VERSION", "0.33.4")
+	chartVer := envOr("CATALYST_VCLUSTER_CHART_VERSION", "0.33.401")
 	helmRepoName := envOr("CATALYST_VCLUSTER_HELMREPO_NAME", "loft")
 	helmRepoNs := envOr("CATALYST_VCLUSTER_HELMREPO_NAMESPACE", "vcluster-system")
 	// #3760 (Refs #3376 #3754): the Sovereign-local Harbor host the per-Org

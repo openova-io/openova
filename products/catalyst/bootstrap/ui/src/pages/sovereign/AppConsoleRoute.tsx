@@ -45,6 +45,7 @@ export interface AppRow {
 export type AppConsoleState =
   | { kind: 'launch'; url: string }
   | { kind: 'installing'; appId: string; status: string }
+  | { kind: 'address-unread'; appId: string }
   | { kind: 'not-installed'; appId: string }
   | { kind: 'unknown-app'; appId: string }
 
@@ -55,16 +56,19 @@ export type AppConsoleState =
  * `launchURL` is the silent-SSO URL when the resolver produced one (null
  * when the app has no SSO endpoint — the documented 404/409/503 branch of
  * getLaunchURL), and `row` is the app's row from the live estate, or
- * undefined when the estate does not carry it.
+ * undefined when the estate does not carry it. `launchFailed` says the
+ * request for the address failed: that is not "no front door yet".
  */
 export function resolveAppConsoleState(
   appId: string,
   row: AppRow | undefined,
   launchURL: string | null,
   inCatalog: boolean,
+  launchFailed = false,
 ): AppConsoleState {
   if (launchURL) return { kind: 'launch', url: launchURL }
   if (row?.externalURL) return { kind: 'launch', url: row.externalURL }
+  if (row && launchFailed) return { kind: 'address-unread', appId }
   if (row) return { kind: 'installing', appId, status: row.status ?? 'pending' }
   if (inCatalog) return { kind: 'not-installed', appId }
   return { kind: 'unknown-app', appId }
@@ -127,6 +131,7 @@ export function AppConsoleRoute() {
     row,
     launch.data ?? null,
     view?.catalog.has(appId) ?? false,
+    launch.isError,
   )
 
   useEffect(() => {
@@ -166,6 +171,11 @@ export function AppConsoleRoute() {
               </Link>
             </p>
           </div>
+        )}
+        {!loading && state.kind === 'address-unread' && (
+          <p data-testid="app-console-address-unread">
+            {label} is installed, but its address could not be read. Reload this page to try again.
+          </p>
         )}
         {!loading && state.kind === 'not-installed' && (
           <div data-testid="app-console-not-installed">

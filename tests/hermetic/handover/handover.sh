@@ -45,7 +45,10 @@
 #              a mail catcher (MAIL, SMTP on 1025 with a login and its API on 8025 at MAIL_HOST;
 #              mail_probe) and an S3 store (S3, on 8333 at S3_HOST; handover-stub s3-probe creates
 #              the bucket S3_BUCKET). This host reaches each by its name through a line of
-#              /etc/hosts, as the registry.
+#              /etc/hosts, as the registry;
+#            - the parent's hand-over key pair (handover-stub parent-key): the private half
+#              DIR/keys/handover-parent.key signs the calls of the step handover, the public half
+#              DIR/keys/handover-parent.jwk goes to the pack at bootstrap.
 #            It writes DIR/parent.env (the digests, the version, the addresses and the URLs of the
 #            services; never a credential).
 # bootstrap  Brings up two regions of the local pack (scripts/local-pack.sh up) with the reduced
@@ -53,7 +56,9 @@
 #            fixture release key, up --kit-key, SOV-510), the variables document of the contract fixture with the lines of
 #            variables_file (fixtures/variables.env and the fixture CA, public key and version), and
 #            the node registry mirror fixtures/registries.yaml, which sends every pull of a machine
-#            to the fixture parent, with no other endpoint. Right after the apply, up calls
+#            to the fixture parent, with no other endpoint. The parent's public hand-over key goes in
+#            as the module input handover_jwt_public_key, as a parent gives it to a Sovereign it
+#            provisions (the environment variable TF_VAR_handover_jwt_public_key). Right after the apply, up calls
 #            `handover.sh attach <network> <machine>...`: the registry and the parent's services join
 #            the pack's network, each under its name, and every machine gets the fixture CA at
 #            PARENT_CA_ON_MACHINE and a line of /etc/hosts that names PARENT_HOST at the registry's
@@ -79,7 +84,8 @@
 #            under DIR/keys), and handover-stub api-probe checks that the API holds it and refuses
 #            what the parent refuses. Then the parent's courier role at hand-over (deliver_peer): the
 #            kubeconfig of region B goes to the primary through POST
-#            /api/v1/sovereign/secondary-kubeconfig, as the parent sends it, and before the flip
+#            /api/v1/sovereign/secondary-kubeconfig, as the parent sends it: with a token signed by
+#            its hand-over key (without one the route must answer 401), and before the flip
 #            region A must hold it as the step Jobs read it and a pod of the cutover's namespace
 #            must list the namespaces of region B with it (check_peer). Then POST
 #            /api/v1/sovereign/cutover/start of the console must answer 200 (its code and body are
@@ -743,6 +749,8 @@ cmd_services() {
   local u g c cn host key ip
   log "the parent's API ($API_HOST), PowerDNS ($PDNS_HOST), mail catcher ($MAIL_HOST) and S3 store ($S3_HOST)"
   ( cd "$ROOT/tools/guards" && CGO_ENABLED=0 go build -o "$DIR/bin/handover-stub" ./cmd/handover-stub ) || die "handover-stub did not build"
+  "$DIR/bin/handover-stub" parent-key -key-out "$DIR/keys/handover-parent.key" -jwk-out "$DIR/keys/handover-parent.jwk" \
+    || die "the parent's hand-over key could not be made"
   openssl req -newkey ec -pkeyopt ec_paramgen_curve:P-256 -nodes -subj "/CN=$API_HOST" \
     -keyout "$DIR/certs/api.key" -out "$DIR/keys/api.csr" 2> /dev/null || die "the API's key could not be made"
   printf 'subjectAltName=DNS:%s\nextendedKeyUsage=serverAuth\n' "$API_HOST" > "$DIR/keys/api.ext"
@@ -818,8 +826,9 @@ cmd_attach() {
 }
 
 cmd_bootstrap() {
-  local d="${LOCAL_PACK_DIR:-${RUNNER_TEMP:-/tmp}/local-pack}" branch commit code kc t0 last=0 all hosts
+  local d="${LOCAL_PACK_DIR:-${RUNNER_TEMP:-/tmp}/local-pack}" branch commit code kc t0 last=0 all hosts jwk
   [ -f "$DIR/parent.env" ] || die "no $DIR/parent.env: run parent first"
+  jwk=$(jq -ce 'select(.kty == "RSA")' "$DIR/keys/handover-parent.jwk") || die "no public hand-over key in $DIR/keys/handover-parent.jwk: run parent first"
   commit="${COMMIT:-$(git -C "$ROOT" rev-parse HEAD)}"
   branch="${BRANCH:-$(git -C "$ROOT" rev-parse --abbrev-ref HEAD)}"
   variables_file "$DIR/variables.env" "$DIR/certs/ca.pem" "$DIR/keys/release.pub"
@@ -829,7 +838,7 @@ cmd_bootstrap() {
   # The command line of the hook quotes the path of this script (a checkout path may hold a space).
   # SOV-510: the pack installs the kit artifact of this tree with the reduced kit, signed with the
   # fixture release key, whose public half the variables hand to the machines.
-  bash "$PACK" up --regions 2 --branch "$branch" --commit "$commit" ${CHANGED:+--changed "$CHANGED"} \
+  TF_VAR_handover_jwt_public_key="$jwk" bash "$PACK" up --regions 2 --branch "$branch" --commit "$commit" ${CHANGED:+--changed "$CHANGED"} \
     --kit "$KIT" --kit-key "$DIR/keys/release.key" --variables "$DIR/variables.env" --mirror "$ROOT/$HERE/fixtures/registries.yaml" \
     --after-apply "bash $(printf '%q' "$ROOT/$HERE/handover.sh") attach"
   [ -s "$DIR/parent-pack-ip" ] || die "up did not call attach"
@@ -903,7 +912,7 @@ cmd_handover() {
     -token-out "$DIR/keys/release-token" -session-out "$DIR/keys/owner-session" || die "the parent's API could not be given the child"
   "$DIR/bin/handover-stub" api-probe -url "https://$API_HOST$API_BASE" -ca "$DIR/certs/ca.pem" -id "$DEPLOYMENT_ID" \
     -session-file "$DIR/keys/owner-session" -token-file "$DIR/keys/release-token" || die "the parent's API does not refuse what it must"
-  deliver_peer "$d"
+  deliver_peer "$d" "$fqdn"
   check_peer "$d"
   log "start the flip: POST $CONSOLE_URL/api/v1/sovereign/cutover/start"
   # The evidence step takes the log of catalyst-api from this moment.
@@ -968,28 +977,42 @@ follow_flip() {
   done
 }
 
-# deliver_peer <pack folder>: the parent's courier role at hand-over, which the fixture parent
+# deliver_peer <pack folder> <Sovereign FQDN>: the parent's courier role at hand-over, which the fixture parent
 # plays here: the real parent posts each peer region's kubeconfig to POST
 # /api/v1/sovereign/secondary-kubeconfig of the primary (exportSecondaryKubeconfigsToChild of
-# products/catalyst/bootstrap/api/internal/handler/deployment_handover_export.go, SOV-141; the route
-# is outside the session, routes_sovereign.go), and the primary keeps it under
-# /var/lib/catalyst/kubeconfigs, where the cutover's pre-step reads it. The kubeconfig is the
+# products/catalyst/bootstrap/api/internal/handler/deployment_handover_export.go, SOV-141), and the
+# primary keeps it under /var/lib/catalyst/kubeconfigs, where the cutover's pre-step reads it. The
+# route takes a token that the parent signs with its hand-over key for this Sovereign and this
+# route (internal/parentcall there); without one it must answer 401. The kubeconfig is the
 # pack's own of region B (the API server at the machine address on the pack's network); a region
 # of the pack makes no peer kubeconfig of its own (it has no post-back), and a parent then forwards
-# the kubeconfig it holds (lifecycle.ForwardBody). The body (a credential) stays under DIR/keys
-# and goes once posted. The route answers 201.
+# the kubeconfig it holds (lifecycle.ForwardBody). The body and the token (credentials) stay under
+# DIR/keys and go once posted. The route answers 201.
 deliver_peer() {
-  local d=$1 kc host code
+  local d=$1 fqdn=$2 kc host code
   kc="$d/$REGION_B.kubeconfig"
   host=$(server_host "$kc") || die "$kc names no API server at an IPv4 address"
   log "the parent gives the primary the kubeconfig of $REGION_B (API server $host:6443): POST $CONSOLE_URL/api/v1/sovereign/secondary-kubeconfig"
+  code=$(post_peer '{}')
+  [ "$code" = 401 ] || die "the route answered $code to a call without the parent's token, not 401"
+  "$DIR/bin/handover-stub" parent-token -key-file "$DIR/keys/handover-parent.key" -fqdn "$fqdn" \
+    -purpose handover-secondary-kubeconfig -header-out "$DIR/keys/peer-header" || die "the parent's token could not be signed"
   ( umask 077; peer_body "$DEPLOYMENT_ID" "$REGION_B" "$kc" "$host" > "$DIR/keys/peer-kubeconfig.json" ) \
     || die "the body of the peer kubeconfig could not be written"
-  code=$(curl -sS -o "$DIR/peer-kubeconfig-answer.json" -w '%{http_code}' --max-time 60 -H 'Content-Type: application/json' \
-    --data @"$DIR/keys/peer-kubeconfig.json" "$CONSOLE_URL/api/v1/sovereign/secondary-kubeconfig" 2> "$DIR/peer-kubeconfig-answer.err") || code=none
-  rm -f "$DIR/keys/peer-kubeconfig.json"
+  code=$(post_peer @"$DIR/keys/peer-kubeconfig.json" -H @"$DIR/keys/peer-header")
+  rm -f "$DIR/keys/peer-kubeconfig.json" "$DIR/keys/peer-header"
   log "the route answered $code: $(jq -c . "$DIR/peer-kubeconfig-answer.json" 2> /dev/null || cat "$DIR/peer-kubeconfig-answer.err")"
   [ "$code" = 201 ] || die "the primary did not take the kubeconfig of $REGION_B: POST /api/v1/sovereign/secondary-kubeconfig answered $code, not 201"
+}
+
+# post_peer <data> [<curl argument>...]: posts the data to the route of deliver_peer and prints the
+# code of the answer ("none" for no answer), which stays in DIR/peer-kubeconfig-answer.json.
+post_peer() {
+  local c data=$1
+  shift
+  c=$(curl -sS -o "$DIR/peer-kubeconfig-answer.json" -w '%{http_code}' --max-time 60 -H 'Content-Type: application/json' "$@" \
+    --data "$data" "$CONSOLE_URL/api/v1/sovereign/secondary-kubeconfig" 2> "$DIR/peer-kubeconfig-answer.err") || c=none
+  echo "$c"
 }
 
 # peer_keys <kubeconfig of region A>: the key names of the Secret PEER_SECRET there, one a line;

@@ -218,10 +218,8 @@ const (
 	// landed on the other region (measured live on dep 31106b6aa4a7e8e7:
 	// region-A 200 + region-B 401 in the SAME second of one page-load).
 	//
-	// Harbor's OTHER two stateful stores are ALREADY anchored in the active
-	// region — Postgres via clusterMeshHarborPGHostSubstituteKey above, blobs via
-	// a single Object Storage bucket — so this brings Redis in line rather than
-	// adding a new cross-region dependency. bp-harbor ≥1.2.45 publishes
+	// Harbor's Postgres (clusterMeshHarborPGHostSubstituteKey above) is anchored
+	// in the active region too. bp-harbor ≥1.2.45 publishes
 	// `harbor-redis-mesh` as a Cilium ClusterMesh global Service on BOTH regions
 	// (gated on SOVEREIGN_ENABLE_CNPG_PAIR, flipped by patchOne above); flipping
 	// the SECONDARY's upstream `redis.type` to `external` is what removes its
@@ -360,15 +358,8 @@ var fluxKustomizationGVR = schema.GroupVersionResource{
 // Returning (nil, false) means "no override for this path, fall
 // through to production". Returning (client, true) injects the fake.
 //
-// #4811 part-b: stored behind an atomic.Pointer rather than a bare
-// package var. The establish reconcile loop (runAutoEstablishClusterMesh)
-// READS this hook from a background goroutine that a prior test may leak
-// past its own boundary (e.g. the bounded-retry self-heal test); the NEXT
-// test's install/restore WRITES it. Under `go test -race` that unsynchronized
-// read/write on a plain var is a reported data race that crashes the whole
-// package binary (seen only in CI, where scheduling differs). The atomic
-// load/store makes the seam race-free without any production lock on the hot
-// path (production leaves the pointer nil → a single atomic load returning nil).
+// #4811 part-b: an atomic.Pointer, not a bare package var: the establish loop
+// of an earlier test may still read it while the next test writes it.
 type clusterMeshClientFactory func(kubeconfigPath string) (kubernetes.Interface, bool)
 
 var clusterMeshTestClientFactoryPtr atomic.Pointer[clusterMeshClientFactory]
@@ -430,9 +421,8 @@ func setClusterMeshTestDynamicClientFactory(fn clusterMeshDynamicClientFactory) 
 //
 // This public wrapper preserves the (statuses, error) contract every
 // call site + test relies on. The reconcile loop calls the internal
-// autoEstablishClusterMesh directly so it can also observe whether the
-// #3236 cnpg-pair flip landed (the missing convergence signal that left
-// a test Sovereign partially flipped — see runAutoEstablishClusterMesh).
+// autoEstablishClusterMesh directly, to observe also whether the #3236
+// cnpg-pair flip landed (see runAutoEstablishClusterMesh).
 func (h *Handler) AutoEstablishClusterMesh(ctx context.Context, dep *Deployment) ([]ClusterMeshStatus, error) {
 	statuses, _, err := h.autoEstablishClusterMesh(ctx, dep)
 	return statuses, err
@@ -452,28 +442,19 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 		return nil, false, fmt.Errorf("autoEstablishClusterMesh: dep is nil")
 	}
 
-	// Resolve the primary kubeconfig path via the CONVENTIONAL fallback
-	// (#3241): dep.Result.KubeconfigPath carries json `omitempty` and is
-	// lost when a mothership roll / catalyst-api restart persists a
-	// rehydrated record before PutKubeconfig stamped it — the exact live
-	// failure where the primary mesh slot got an empty path → "kubeconfig
-	// path empty" → the secondary never peered → fullyMeshed=0 →
-	// SOVEREIGN_ENABLE_CNPG_PAIR stayed OFF. resolvePrimaryKubeconfigPath
-	// recovers the path from the PVC at `<kubeconfigsDir>/<id>.yaml` (guarded
-	// by os.Stat) WITHOUT mutating dep.Result — a stamp from this goroutine
-	// would race the other readers of the Result (it once raced the JSON of
-	// State()); the resolved value is threaded into buildRegionSlots
-	// explicitly instead. Called OUTSIDE the lock below — it takes dep.mu
-	// itself (sync.Mutex is not reentrant). The returned bool is intentionally
-	// ignored here: a genuinely-lost file leaves primaryKubeconfigPath ""
-	// and buildRegionSlots' own primary fallback + the existing
-	// kubeconfig-path-empty error slot handle it (the startup-reconcile gate
-	// shouldStartupClusterMeshReconcile already warn-and-skips that case).
+	// Resolve the primary kubeconfig path via the conventional fallback
+	// `<kubeconfigsDir>/<id>.yaml` (#3241): dep.Result.KubeconfigPath is lost
+	// when a restart persists a rehydrated record before PutKubeconfig stamped
+	// it. The value goes to buildRegionSlots and never into dep.Result, whose
+	// other readers a stamp would race. Called outside the lock below, it takes
+	// dep.mu itself. The bool is ignored: a lost file leaves the path empty and
+	// buildRegionSlots reports it.
 	primaryKubeconfigPath, _ := h.resolvePrimaryKubeconfigPath(dep)
 
 	dep.mu.Lock()
 	regions, published := append([]provisioner.RegionSpec(nil), dep.Request.Regions...), dep.Result.RegistryEntries(dep.Request) // the record is read under dep.mu
-	tunnelEntries := sitetunnel.EntriesOf(published)
+	tunnelEntries, tunnelGap := sitetunnel.EntriesOf(published), dep.Result.SiteTunnelGap(dep.Request)
+	record := lifecycle.DeploymentRecord{ID: dep.ID, Request: dep.Request}
 	secondaryPaths := make(map[string]string, len(dep.secondaryKubeconfigPaths))
 	for k, v := range dep.secondaryKubeconfigPaths {
 		secondaryPaths[k] = v
@@ -502,6 +483,10 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 
 	h.emitClusterMeshProgress(dep, "info",
 		fmt.Sprintf("ClusterMesh auto-establish: starting fan-out across %d regions", len(slots)))
+	if tunnelGap != "" {
+		h.log.Warn("clustermesh: no site tunnel between the provider groups", "id", dep.ID, "reason", tunnelGap)
+		h.emitClusterMeshProgress(dep, "warn", "Site tunnel: not wired between the provider groups: "+tunnelGap)
+	}
 
 	// Slots that failed in buildRegionSlots are surfaced BEFORE the fan-out as a warn event with region key and
 	// error (#3241: on a test Sovereign region-A failed here with ZERO events; G91: a failure never stays in a server log only).
@@ -517,7 +502,7 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 			"err", s.err,
 		)
 		h.emitClusterMeshProgress(dep, "warn",
-			fmt.Sprintf("ClusterMesh: region %q (cluster %q) unreachable before fan-out (%v) — peers will be marked disconnected", s.key, s.clusterName, s.err))
+			fmt.Sprintf("ClusterMesh: region %q (cluster %q) unreachable before fan-out (%v) — peers will be marked disconnected", meshstatus.RegionName(s.key), s.clusterName, s.err))
 	}
 
 	// #7902: the follower inputs travel early, before the mesh read, and what
@@ -533,6 +518,13 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 			Dynamic: func() (dynamic.Interface, error) { return h.clusterMeshDynamicClient(s.kubeconfigPath) }})
 	}
 	inputs.Run(ctx)
+	if !h.chrootServesDeployment(dep) { // the parent holds the provider states (lifecycle.DeliverRegistryOnce)
+		var reached lifecycle.RegionClusters
+		for _, s := range slots {
+			reached = reached.With(dep.ID, s.key, s.err, func() (dynamic.Interface, error) { return h.clusterMeshDynamicClient(s.kubeconfigPath) })
+		}
+		lifecycle.DeliverRegistryOnce(ctx, h.log, provisioner.New().WorkDir, record, reached)
+	}
 
 	// Regions in two provider groups: the site tunnel answers both ways before the mesh is wired (sitetunnel.Wiring).
 	tunnel := sitetunnel.Wiring{Entries: tunnelEntries, Dynamic: h.clusterMeshDynamicClient, Write: patchKustomization, CallTimeout: clusterMeshCallTimeout,
@@ -553,7 +545,7 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 	for i, s := range slots {
 		if s.err != nil {
 			h.emitClusterMeshProgress(dep, "warn",
-				fmt.Sprintf("ClusterMesh: region %q skipped — region unreachable (%v); 0/%d peers connected", s.key, s.err, len(slots)-1))
+				fmt.Sprintf("ClusterMesh: region %q skipped — region unreachable (%v); 0/%d peers connected", meshstatus.RegionName(s.key), s.err, len(slots)-1))
 			continue
 		}
 		connected := 0
@@ -563,7 +555,7 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 			}
 		}
 		h.emitClusterMeshProgress(dep, "info",
-			fmt.Sprintf("ClusterMesh: region %q sees %d/%d peers connected", s.key, connected, len(slots)-1))
+			fmt.Sprintf("ClusterMesh: region %q sees %d/%d peers connected", meshstatus.RegionName(s.key), connected, len(slots)-1))
 	}
 
 	// A region is fully meshed when its agents report every peer ready, not when its
@@ -1326,6 +1318,8 @@ func (h *Handler) patchSecondaryCrossRegionHosts(ctx context.Context, dep *Deplo
 				"id", dep.ID, "region", regionLabel)
 		}
 
+		// ADR-0048: a region with a registry of its own keeps its Harbor stores.
+		crossregion.KeepOwnRegistry(substitute, sub)
 		if len(sub) == 0 {
 			h.log.Info("clustermesh: secondary cross-region patch: substitute map already carries every cross-region value — no-op",
 				"id", dep.ID, "region", regionLabel)
@@ -1360,13 +1354,13 @@ func (h *Handler) patchSecondaryCrossRegionHosts(ctx context.Context, dep *Deplo
 		for k := range sub {
 			keys = append(keys, k)
 		}
-		h.log.Info("clustermesh: secondary cross-region patch: stamped shared-pg-mesh-rw WRITE host (keycloak/gitea/harbor DB, #4436) and/or the harbor-redis-mesh session store (#5406) onto the secondary region's bootstrap-kit Kustomization",
+		h.log.Info("clustermesh: secondary cross-region patch: stamped the cross-region WRITE hosts named in keys (shared-pg-mesh-rw, #4436; harbor-redis-mesh, #5406) onto the secondary region's bootstrap-kit Kustomization",
 			"id", dep.ID, "region", regionLabel, "keys", keys, "pgHost", clusterMeshSharedPGMeshRWHost, "harborRedisAddr", clusterMeshHarborRedisMeshAddr, "requestedAt", stamp)
 		patchedRegions = append(patchedRegions, regionLabel)
 	}
 	if len(patchedRegions) > 0 {
 		h.emitClusterMeshProgress(dep, "info",
-			fmt.Sprintf("ClusterMesh: flipped keycloak/gitea/harbor cross-region DB write host to %s and harbor's session/queue/cache store to %s on %d secondary region(s) (%s) — region-local shared-pg-rw NXDOMAINs the replica region (#4436) and a region-local harbor redis splits every Harbor login (#5406)",
+			fmt.Sprintf("ClusterMesh: flipped the cross-region DB write hosts to %s and, where the regions share one registry, harbor's session/queue/cache store to %s on %d secondary region(s) (%s) — region-local shared-pg-rw NXDOMAINs the replica region (#4436) and a region-local harbor redis splits every Harbor login (#5406)",
 				clusterMeshSharedPGMeshRWHost, clusterMeshHarborRedisMeshAddr, len(patchedRegions), strings.Join(patchedRegions, ", ")))
 	}
 }

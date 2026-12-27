@@ -46,9 +46,9 @@ describe('CutoverProgressCard — mid-flight progress', () => {
     const status: CutoverStatus = parseCutoverStatus({
       state: 'tethered',
       steps: [
-        { step: 'gitea-mirror', status: 'done' },
-        { step: 'harbor-projects', status: 'done' },
-        { step: 'harbor-prewarm', status: 'running' },
+        { step: 'harbor-prewarm', status: 'done' },
+        { step: 'registry-pivot', status: 'done' },
+        { step: 'upstream-flip', status: 'running' },
       ],
     })
     // Padding pending so the card renders all canonical rows.
@@ -69,12 +69,12 @@ describe('CutoverProgressCard — mid-flight progress', () => {
     )
     expect(
       screen
-        .getByTestId('cutover-step-gitea-mirror')
+        .getByTestId('cutover-step-harbor-prewarm')
         .getAttribute('data-step-status'),
     ).toBe('done')
     expect(
       screen
-        .getByTestId('cutover-step-harbor-prewarm')
+        .getByTestId('cutover-step-upstream-flip')
         .getAttribute('data-step-status'),
     ).toBe('running')
     expect(
@@ -91,7 +91,7 @@ describe('CutoverProgressCard — failure surface', () => {
       state: 'tethered',
       steps: [
         {
-          step: 'gitea-mirror',
+          step: 'harbor-prewarm',
           status: 'failed',
           message: 'cannot push to local Gitea: 503',
         },
@@ -108,7 +108,7 @@ describe('CutoverProgressCard — failure surface', () => {
     }
     render(<CutoverProgressCard status={merged} />)
     expect(
-      screen.getByTestId('cutover-step-gitea-mirror-error').textContent,
+      screen.getByTestId('cutover-step-harbor-prewarm-error').textContent,
     ).toMatch(/Gitea: 503/)
   })
 
@@ -212,13 +212,13 @@ describe('CutoverProgressCard — the rows are the steps of the status response'
     })
     const { container } = render(<CutoverProgressCard status={status} />)
     expect(rowIds(container)).toEqual(
-      ['harbor-prewarm', 'ownership-pivot', 'upstream-flip', 'registry-pivot', 'parent-release', 'egress-block-test'].map((n) => `cutover-step-${n}`),
+      ['harbor-prewarm', 'registry-pivot', 'upstream-flip', 'ownership-pivot', 'parent-release', 'egress-block-test'].map((n) => `cutover-step-${n}`),
     )
     expect(screen.getByText('Release the parent')).toBeTruthy()
     expect(screen.getByTestId('cutover-progress-pct').textContent).toBe('17%')
   })
 
-  it('renders the same eleven rows, in the same order, for the eleven-step response', () => {
+  it('renders the rows in the order of the chain, whatever the order of the response', () => {
     const ids = CUTOVER_STEPS.map((s) => s.id)
     const status = parseCutoverStatus({
       cutoverComplete: true,

@@ -160,11 +160,11 @@ both regions read, and no input computes it — so the cookie secret rides the
 proven carrier instead of being minted twice. No second synchronisation path
 is introduced.
 
-WHY A SECRET AND NOT A MOUNTED FILE (SEC-223): oauth2-proxy v7.6.0 takes the
-cookie secret only as --cookie-secret or OAUTH2_PROXY_COOKIE_SECRET
-(--cookie-secret-file came in v7.11.0), and its distroless image has no shell
-for the entrypoint shim, so the Secret stays: register entry oidc-gate-oidc,
-class U (scripts/secret-guard-baselines/secret-object-register.yaml).
+WHY A SECRET (SEC-223): the gate takes both values as variables, and the
+image has no shell for the entrypoint shim, so the Secret stays: register entry
+oidc-gate-oidc, class U
+(scripts/secret-guard-baselines/secret-object-register.yaml). Since v7.11.0 the
+program also reads the cookie secret from a file (--cookie-secret-file).
 
 Both keys land in ONE Secret because ESO already owns this target; adding a key
 to it needs no ownership migration, whereas pointing an ExternalSecret at the
@@ -277,6 +277,14 @@ spec:
             - --set-xauthrequest=true
             - --reverse-proxy=true
             - --whitelist-domain={{ $hostname }}
+            # The log holds no request address: its query can carry a one-time code
+            # or a token. The first format is the program's default without
+            # RequestURI (there is no variable for the path alone). The second
+            # leaves out the text of the standard lines that quote a request:
+            # a refused redirect (director.go, validator.go) and, before
+            # v7.15.5, the whole request of a failed callback ("&{...").
+            - {{ `--request-logging-format={{.Client}} - {{.RequestID}} - {{.Username}} [{{.Timestamp}}] {{.Host}} {{.RequestMethod}} {{.Upstream}} {{.Protocol}} {{.UserAgent}} {{.StatusCode}} {{.ResponseSize}} {{.RequestDuration}}` | quote }}
+            - {{ `--standard-logging-format=[{{.Timestamp}}] [{{.File}}] {{if or (eq (printf "%.11s" .File) "director.go") (eq (printf "%.12s" .File) "validator.go") (eq (printf "%.2s" .Message) "&{")}}(request data left out){{else}}{{.Message}}{{end}}` | quote }}
             {{- if $inst.skipJwtBearerTokens }}
             # Machine callers presenting a Bearer JWT from the same
             # issuer pass without a browser session.
