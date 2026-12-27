@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-27T08:15:03Z` |
+| Last refreshed | `2026-12-27T08:30:07Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -308,6 +308,7 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-27T08:03 | [#11451](https://github.com/openova-io/openova/pull/11451) | #7087 | docs(plan): twenty repairs found by a customer's order and a |
+| 2026-12-27T08:23 | [#11450](https://github.com/openova-io/openova/pull/11450) | #7087 | docs(plan): 24 merged repairs carry their merge commit |
 | 2026-12-27T08:02 | [#11449](https://github.com/openova-io/openova/pull/11449) | #7087 | fix(console): the menu stays on every page, a link survives  |
 | 2026-12-27T07:48 | [#11448](https://github.com/openova-io/openova/pull/11448) | #7087 | fix(catalyst-platform): the storefront's sign-in mail and th |
 | 2026-12-27T07:27 | [#11447](https://github.com/openova-io/openova/pull/11447) | #7087 | docs(plan): five merged repairs get the size of their change |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-26T12:33 | [#11423](https://github.com/openova-io/openova/pull/11423) | #7087 | fix(notification): the sign-in mail says who asked, for what |
 | 2026-12-27T04:55 | [#11422](https://github.com/openova-io/openova/pull/11422) | #7087 | fix(cnpg-pair): the function test has kubectl and reaches th |
 | 2026-12-26T12:33 | [#11421](https://github.com/openova-io/openova/pull/11421) | #7087 | fix(console): a refused own cloud key moves the focus to the |
-| 2026-12-26T12:26 | [#11420](https://github.com/openova-io/openova/pull/11420) | #11411 | docs(plan): twenty tasks found on 26 December, with points |
 
 ---
 
