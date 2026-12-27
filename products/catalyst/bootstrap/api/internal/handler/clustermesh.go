@@ -600,8 +600,8 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 	// therefore fires ONLY on the FULL-success path — every region's
 	// ReadyAt stamped, i.e. every peer pair Connected — never on
 	// partial success, never at bootstrap. Idempotent: re-running
-	// patches the same key to the same value and merely re-requests a
-	// reconcile.
+	// finds the same key at the same value, writes nothing and requests
+	// no reconcile.
 	// cnpgPairConverged is true only when the mesh is fully established
 	// AND the slot-16b flip lands on every region. When the mesh is meshed
 	// but the flip refuses (e.g. the primary postgres hasn't minted its
@@ -955,13 +955,13 @@ func (h *Handler) enableCNPGPairAfterFullMesh(ctx context.Context, dep *Deployme
 		return false
 	}
 
-	h.log.Info("clustermesh: SOVEREIGN_ENABLE_CNPG_PAIR=true merged onto bootstrap-kit Kustomizations + Flux reconcile requested (split-side: every region renders its own half of the pair)",
+	h.log.Info("clustermesh: SOVEREIGN_ENABLE_CNPG_PAIR=true settled for bootstrap-kit, except where the log says held by Git (split-side: every region renders its own half of the pair)",
 		"id", dep.ID,
 		"regionsPatched", patched,
 		"regionsTotal", len(targets),
 	)
 	h.emitClusterMeshProgress(dep, "info",
-		fmt.Sprintf("ClusterMesh confirmed across all regions — enabled bp-cnpg-pair (slot 16b) via SOVEREIGN_ENABLE_CNPG_PAIR=true on %d/%d region Kustomizations and requested Flux reconcile", patched, len(targets)))
+		fmt.Sprintf("ClusterMesh confirmed across all regions — bp-cnpg-pair (slot 16b, SOVEREIGN_ENABLE_CNPG_PAIR=true) settled for %d/%d regions; a region whose own Git holds its wiring takes the value from there", patched, len(targets)))
 
 	// Fully landed ONLY when EVERY region's Kustomization patched ON. A
 	// partial patch (some regions failed mid-loop) is a half-flipped
