@@ -100,22 +100,29 @@ func (w *world) view() View {
 	v.Standbys = w.clocks
 	for k, m := range w.members {
 		for _, r := range m.Regions {
-			w.clocks[k][r] = w.clocks[k][r].Next(v.Regions[r], k, v.Files[k][r].Fields.PeerLost, w.now)
+			w.clocks[k][r] = w.clocks[k][r].Next(v.Regions[r], k, w.now)
 		}
 	}
 	return v
 }
 
 // reading is what the primary in region r reports of its standby.
+// Only a chart that declares the rule is read.
 func (w *world) reading(k, r string) *StandbyStream {
+	if !w.live[k][r].DB.PeerRule {
+		return nil
+	}
+	pinned := w.files[k][r].Fields.PeerStandby
 	if s := w.standby[r]; s != nil {
-		return s
+		s := *s
+		s.Pinned = pinned
+		return &s
 	}
 	sr := standbyRegion(w.members[k], r)
 	if sr == "" {
 		return nil
 	}
-	s := &StandbyStream{Peer: "db-" + sr, Streams: False}
+	s := &StandbyStream{Peer: "db-" + sr, Streams: False, Pinned: pinned}
 	if _, isDown := w.down[sr]; !isDown && w.live[k][sr].DB.Found && !w.live[k][sr].DB.Primary {
 		s.Streams = True
 	}
@@ -212,7 +219,8 @@ func (w *world) run(g Group, rec *Record, p Policy, maxTicks int) (Result, *Reco
 	return res, rec
 }
 
-var policy = Policy{RegionLoss: 2 * time.Minute, PhaseTimeout: 5 * time.Minute}
+// Here the commits reach a surviving region also when any one is lost.
+var policy = Policy{RegionLoss: 2 * time.Minute, PhaseTimeout: 5 * time.Minute, GitWriterMoves: true}
 
 func wp(regions ...string) Member {
 	return Member{Name: "dr-wp", Namespace: "acme", App: "wp", Stateful: true, Regions: regions, DependsOn: []string{"dr-db"}}
@@ -386,17 +394,6 @@ func TestRegionLoss_PolicyOn_PromotesSurvivorWithoutToken(t *testing.T) {
 	// a returns: the declared placement (a) is converged onto again,
 	// starting with demoting b.
 	delete(w.down, "a")
-	// First a rejoins as a follower of b: a move towards a database that still
-	// runs as the old writer is not begun.
-	if res = Plan(g[0], rec, w.view(), p); res.Commit != nil || res.Outcome != OutcomeBlocked {
-		t.Fatalf("a still runs as the old writer: %+v", res)
-	}
-	w.apply()
-	// It follows now, but not yet for long enough to be believed.
-	if res = Plan(g[0], rec, w.view(), p); res.Commit != nil || res.Outcome != OutcomeBlocked {
-		t.Fatalf("a has followed for a moment only: %+v", res)
-	}
-	w.now = w.now.Add(StandbyHold)
 	res = Plan(g[0], rec, w.view(), p)
 	if res.Commit == nil || res.Commit.Region != "b" || res.Commit.Fields.Primary != "a" {
 		t.Fatalf("want planned move back starting at b: %+v", res)

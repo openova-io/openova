@@ -303,6 +303,7 @@ func main() {
 	}
 	c := &controller.Controller{
 		Dyn:      dyn,
+		Events:   mgr.GetEventRecorderFor("continuum"),
 		Store:    store,
 		Local:    obs,
 		Peers:    peers,
@@ -313,6 +314,7 @@ func main() {
 		Log:      log,
 
 		RebootWait: envSeconds("REBOOT_WAIT_SECONDS", transition.DefaultRebootWait),
+		GitRegion:  env("GIT_WRITER_REGION_ID", ""),
 	}
 	if agent != nil {
 		c.Reboot = agent

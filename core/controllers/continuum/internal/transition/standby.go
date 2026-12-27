@@ -9,10 +9,17 @@ import (
 // The synchronous standby of a stateful member lies in its peer region
 // (ADR-0004), so the writer confirms no commit while that standby does not
 // follow. That is the promise while it is only away. Once it is gone for longer
-// than Policy.RegionLoss the writer must take writes again (ADR-0027 R1):
-// Continuum records it in the WRITER's region file (database.topology.peerLost)
-// and the chart takes the standby from the writer's own region until the other
-// one follows again.
+// than Policy.RegionLoss the writer must take writes again (ADR-0027 R1).
+//
+// Continuum asks for that standby in the WRITER's region file
+// (database.topology.peerStandby) and takes the request back there. Without it
+// the chart renders the standby from the writer's own region, so nothing waits
+// for a peer that no Continuum watches. It is asked for only
+//   - on a member whose chart declares that it knows the field
+//     (DBStatus.PeerRule); every other member is planned without this file;
+//   - while the request could still be taken back with the peer's region gone
+//     (Policy.releasable);
+//   - after StandbyHold of readings in which the peer was caught up.
 //
 // "Follows" is read from the present primary's own list of connections
 // (StandbyStream), never from the peer Cluster's Ready condition: a replica
@@ -21,14 +28,11 @@ import (
 // old writer even confirms writes it does not have, until the writer's WAL
 // reaches that end, and stops every write from there on.
 //
-// The two bounds, which together keep the field from flapping:
-//   - released after more than RegionLoss of a lost region, or of readings in
-//     which the peer never followed for StandbyHold;
-//   - taken back after StandbyHold of readings that are all caught up.
-//
-// A reading that says nothing (StandbyStream.Streams Unknown) counts for
-// neither. Whatever makes the writer wait and is not released is said on the
-// record (writesWait).
+// The request is taken back after more than RegionLoss of a lost region, or of
+// readings in which the peer never followed for StandbyHold: with the bound
+// above this keeps the field from flapping. A reading that says nothing
+// (StandbyStream.Streams Unknown) counts for neither. Whatever makes the writer
+// wait and is not released is said on the record (writesWait).
 //
 // Only the holder of the writer lease commits, and no other region is promoted
 // while the lease is held, so the requirement is never dropped by a writer that
@@ -57,9 +61,17 @@ type StandbyStream struct {
 	// it has not applied yet (Streams True).
 	LagBytes      int64 `json:"lagBytes,omitempty"`
 	ApplyLagBytes int64 `json:"applyLagBytes,omitempty"`
-	// LocalMissing are the instances of the writer's own region that do not
-	// follow it within CaughtUpLagBytes, where a write waits for one of them
-	// too. The operator names that one; the exporter does not say which.
+	// AheadBytes is the WAL the peer has flushed and the primary does not have
+	// (Streams False): the peer then holds writes that exist nowhere else.
+	AheadBytes int64 `json:"aheadBytes,omitempty"`
+	// Pinned: the writer's Cluster names the peer in its synchronous list, so a
+	// write waits for it.
+	Pinned bool `json:"pinned,omitempty"`
+	// LocalMissing are the instances of the writer's own region a write may be
+	// waiting for: they do not follow it within CaughtUpLagBytes. Of a pinned
+	// writer the operator names one and the exporter does not say which, so
+	// each counts; without the pin any one instance is enough, so they are
+	// named only when all of them are missing.
 	LocalMissing []string `json:"localMissing,omitempty"`
 	Detail       string   `json:"detail,omitempty"`
 }
@@ -72,21 +84,22 @@ func (s *StandbyStream) CaughtUp() bool {
 
 // writesWait says what a write in the writer's region may be waiting for,
 // or what the last reading cannot rule out ("" = nothing).
-func (s *StandbyStream) writesWait(peerLost bool) string {
+func (s *StandbyStream) writesWait() string {
 	var out []string
 	switch {
 	case s == nil:
 		return ""
 	case s.Streams == Unknown:
 		return "the writer does not say whether its standbys follow (" + s.Detail + ")"
-	case peerLost:
+	case !s.Pinned:
 	case s.Streams == False:
 		out = append(out, "the standby "+s.Peer+" in the peer region does not follow the writer")
 	case !s.CaughtUp():
 		out = append(out, fmt.Sprintf("the standby %s in the peer region is %d bytes behind", s.Peer, s.LagBytes))
 	}
 	if len(s.LocalMissing) > 0 {
-		out = append(out, "in the writer's own region "+strings.Join(s.LocalMissing, ", ")+" does not follow the writer")
+		out = append(out, "in the writer's own region "+strings.Join(s.LocalMissing, ", ")+
+			" does not follow the writer (the database operator names another instance once it sees that one gone; it runs with one replica, and while it is away nobody does)")
 	}
 	return strings.Join(out, " and ")
 }
@@ -133,17 +146,16 @@ func lasted(since, now time.Time) bool {
 	return !since.IsZero() && now.Sub(since) >= StandbyHold
 }
 
-// Next is the clock after the reading of member in the writer region's view,
-// whose file says peerLost. A region that answers and holds no writer of the
-// member has no clock.
-func (c StandbyClock) Next(rv RegionView, member string, peerLost bool, now time.Time) StandbyClock {
+// Next is the clock after the reading of member in the writer region's view. A
+// region that answers and holds no writer of the member has no clock.
+func (c StandbyClock) Next(rv RegionView, member string, now time.Time) StandbyClock {
 	s := rv.Members[member].DB.Standby
 	if rv.Reachable && s == nil {
 		return StandbyClock{}
 	}
 	c.CaughtUpSince = hold(c.CaughtUpSince, s.CaughtUp(), now)
 	c.StreamsSince = hold(c.StreamsSince, s != nil && s.Streams == True, now)
-	c.WaitingSince = hold(c.WaitingSince, s.writesWait(peerLost) != "", now)
+	c.WaitingSince = hold(c.WaitingSince, s.writesWait() != "", now)
 	c.NotAppliedSince = hold(c.NotAppliedSince, s.notApplied(), now)
 	switch {
 	case lasted(c.StreamsSince, now):
@@ -171,10 +183,41 @@ func stream(m Member, writer string, v View) *StandbyStream {
 	return v.Regions[writer].Members[m.Key()].DB.Standby
 }
 
+// declared reports that the member's chart in region r knows
+// database.topology.peerStandby.
+func declared(m Member, r string, v View) bool {
+	return v.Regions[r].Members[m.Key()].DB.PeerRule
+}
+
+// notCovered reports that the member's Cluster in region r is there and its
+// chart does not know the field: Continuum leaves such a member alone. A
+// Cluster that cannot be read says nothing.
+func notCovered(m Member, r string, v View) bool {
+	db := v.Regions[r].Members[m.Key()].DB
+	return db.Found && !db.PeerRule
+}
+
+// notReleasable says why a writer must not wait for a standby in sr: with sr
+// gone nobody could take the request back ("" = somebody could).
+func (p Policy) notReleasable(sr string) string {
+	switch {
+	case p.GitWriterMoves:
+		return ""
+	case p.GitRegion == "":
+		return "Continuum was not told in which region its Git server lies, so it cannot promise to stop waiting for the standby in " + sr + " once that region is gone"
+	case p.GitRegion == sr:
+		return "the Git server that Continuum writes to lies in " + sr + ", so with that region gone nobody could tell the writer to stop waiting for its standby there; no write waits for it"
+	}
+	return ""
+}
+
 // standbyGone reports whether the writer must stop waiting for its standby in
 // sr, and why. A region that does not answer Continuum while its database
 // still streams has lost nothing.
 func standbyGone(m Member, writer, sr string, v View, p Policy) (string, bool) {
+	if why := p.notReleasable(sr); why != "" {
+		return why, true
+	}
 	s := stream(m, writer, v)
 	if s != nil && s.Streams == True {
 		return "", false
@@ -208,52 +251,56 @@ func (e evaluator) standbyGone(m Member, to string) (string, bool) {
 func (e evaluator) releasePromoted(to string) *Commit {
 	for _, m := range e.g.Members {
 		f := e.file(m, to)
-		if !f.Exists || f.Fields.Primary != to || f.Fields.PeerLost {
+		if !f.Exists || f.Fields.Primary != to || !f.Fields.PeerStandby || notCovered(m, to, e.v) {
 			continue
 		}
 		if why, gone := e.standbyGone(m, to); gone {
-			return fenceCommit(m, to, f, true, why)
+			return fenceCommit(m, to, f, false, why)
 		}
 	}
 	return nil
 }
 
-// standbyFence keeps peerLost of the writer's files true to what the standby
+// standbyFence keeps peerStandby of the writer's files true to what the standby
 // does while nothing moves. It returns the next commit, or nil.
 func standbyFence(g Group, writer string, v View, p Policy) *Commit {
 	for _, m := range g.Members {
 		f := v.Files[m.Key()][writer]
 		sr := standbyRegion(m, writer)
-		if !m.Stateful || !f.Exists || sr == "" {
+		if !m.Stateful || !f.Exists || sr == "" || notCovered(m, writer, v) {
 			continue
 		}
-		if f.Fields.PeerLost {
-			if waitsFor(m, writer, sr, v) == "" {
-				return fenceCommit(m, writer, f, false, fmt.Sprintf("the standby in %s follows the writer and has caught up", sr))
+		if !f.Fields.PeerStandby {
+			if declared(m, writer, v) && waitsFor(m, writer, sr, v, p) == "" {
+				return fenceCommit(m, writer, f, true, fmt.Sprintf("the standby in %s follows the writer and has caught up", sr))
 			}
 			continue
 		}
 		if why, gone := standbyGone(m, writer, sr, v, p); gone {
-			return fenceCommit(m, writer, f, true, why)
+			return fenceCommit(m, writer, f, false, why)
 		}
 	}
 	return nil
 }
 
-func fenceCommit(m Member, writer string, f FileView, peerLost bool, why string) *Commit {
+func fenceCommit(m Member, writer string, f FileView, peerStandby bool, why string) *Commit {
 	fields := f.Fields
-	fields.PeerLost = peerLost
+	fields.PeerStandby = peerStandby
 	return &Commit{Member: m.Key(), App: m.App, Region: writer, Fields: fields,
-		Reason: fmt.Sprintf("%s: %s; database.topology.peerLost=%t for the writer in %s", m.App, why, peerLost, writer)}
+		Reason: fmt.Sprintf("%s: %s; database.topology.peerStandby=%t for the writer in %s", m.App, why, peerStandby, writer)}
 }
 
 // waitsFor says what is missing before the writer waits for its standby in sr
-// again ("" = nothing).
-func waitsFor(m Member, writer, sr string, v View) string {
+// ("" = nothing).
+func waitsFor(m Member, writer, sr string, v View, p Policy) string {
 	rv := v.Regions[sr]
 	ms := rv.Members[m.Key()]
 	s := stream(m, writer, v)
 	switch {
+	case p.notReleasable(sr) != "":
+		return p.notReleasable(sr)
+	case s != nil && s.AheadBytes > 0:
+		return fmt.Sprintf("the peer region holds writes the local region lacks (%d bytes in %s): do not clone the database in %s again, it is the source; a sovereign-admin decides whether the writer moves there (the runbook tells how)", s.AheadBytes, sr, sr)
 	case !rv.Reachable:
 		return "region " + sr + " does not answer"
 	case !ms.Observed || ms.AppliedPrimary != writer:
@@ -263,7 +310,7 @@ func waitsFor(m Member, writer, sr string, v View) string {
 	case s == nil || s.Streams == Unknown:
 		return "the writer does not say whether the standby in " + sr + " follows"
 	case s.Streams == False:
-		return "the standby in " + sr + " does not follow the writer; if that lasts, clone it again (the runbook tells how)"
+		return "the standby in " + sr + " does not follow the writer; before anything is done to it, see in the runbook how to tell which side has more"
 	case !s.CaughtUp():
 		return "the standby in " + sr + " is catching up"
 	}
@@ -273,19 +320,19 @@ func waitsFor(m Member, writer, sr string, v View) string {
 	return ""
 }
 
-// standbyReleased names every writer whose file carries peerLost, with what is
-// missing before it waits for its peer again.
-func standbyReleased(g Group, v View) string {
+// standbyReleased names every writer that does not wait for its peer, with what
+// is missing before it does.
+func standbyReleased(g Group, v View, p Policy) string {
 	var out []string
 	for _, m := range g.Members {
 		for _, r := range m.Regions {
 			f := v.Files[m.Key()][r].Fields
-			if sr := standbyRegion(m, r); m.Stateful && f.Primary == r && f.PeerLost {
-				why := waitsFor(m, r, sr, v)
+			if sr := standbyRegion(m, r); m.Stateful && sr != "" && f.Primary == r && !f.PeerStandby && declared(m, r, v) {
+				why := waitsFor(m, r, sr, v, p)
 				if why == "" {
 					why = "the standby in " + sr + " has caught up"
 				}
-				out = append(out, fmt.Sprintf("%s: a write confirmed in %s is not yet in %s: %s", m.App, r, sr, why))
+				out = append(out, fmt.Sprintf("%s: not yet protected against the loss of region %s, a write confirmed there may not be in %s: %s", m.App, r, sr, why))
 			}
 		}
 	}
@@ -301,10 +348,10 @@ func standbyWaiting(g Group, v View) string {
 		for _, r := range m.Regions {
 			f, s, c := v.Files[m.Key()][r].Fields, stream(m, r, v), v.Standbys[m.Key()][r]
 			sr := standbyRegion(m, r)
-			if !m.Stateful || f.Primary != r || sr == "" {
+			if !m.Stateful || f.Primary != r || sr == "" || !declared(m, r, v) {
 				continue
 			}
-			if why := s.writesWait(f.PeerLost); why != "" && lasted(c.WaitingSince, v.Now) {
+			if why := s.writesWait(); why != "" && lasted(c.WaitingSince, v.Now) {
 				out = append(out, fmt.Sprintf("%s: writes in %s may be waiting: %s", m.App, r, why))
 			}
 			if s.notApplied() && lasted(c.NotAppliedSince, v.Now) {
@@ -318,12 +365,13 @@ func standbyWaiting(g Group, v View) string {
 // targetNotFollowing says why a planned move from the writer in from to
 // desired must not begin ("" = nothing speaks against it). It needs the same
 // proof as the writer's wait: readings that were caught up for StandbyHold. A
-// writer that gives no reading at all (its Cluster names no peer) is not held.
+// writer without a reading (its Cluster names no peer, or its chart does not
+// know peerStandby) is not held.
 func targetNotFollowing(g Group, from, desired string, v View) string {
 	for _, m := range g.Members {
 		s := stream(m, from, v)
 		if !m.Stateful || v.Files[m.Key()][from].Fields.Primary != from || standbyRegion(m, from) != desired ||
-			s == nil {
+			s == nil || !declared(m, from, v) {
 			continue
 		}
 		switch {

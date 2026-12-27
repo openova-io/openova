@@ -39,12 +39,14 @@ import (
 	"sync"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
+	"k8s.io/client-go/tools/record"
 
 	"github.com/openova-io/openova/core/controllers/continuum/internal/observe"
 	"github.com/openova-io/openova/core/controllers/continuum/internal/reboot"
@@ -83,7 +85,9 @@ type LocalObserver interface {
 
 // Controller is one region's Continuum.
 type Controller struct {
-	Dyn    dynamic.Interface
+	Dyn dynamic.Interface
+	// Events records a Kubernetes event on a Continuum; nil records none.
+	Events record.EventRecorder
 	Store  Store
 	Local  LocalObserver
 	Peers  PeerFetcher
@@ -105,11 +109,16 @@ type Controller struct {
 	// none, or nil = no writer lease): every group whose Primary is there
 	// moves on its loss (transition.Policy.PromotedFrom).
 	PromotedFrom func() string
+	// GitRegion is the region whose Git server the Store writes to while no
+	// writer lease moves it ("" = not known, transition.Policy.GitRegion).
+	GitRegion string
 
 	mu       sync.Mutex
 	lastSeen map[string]time.Time
 	// standbys: member key → writer region → clock of its standby readings.
 	standbys map[string]map[string]transition.StandbyClock
+	// gaps: group → the open gaps with the latest position seen.
+	gaps map[string]map[string]transition.StandbyGap
 	// The tick in progress: this region's reboot agent as read when the tick
 	// began, and what the groups need of it.
 	localReboot *transition.RebootStatus
@@ -356,7 +365,7 @@ type groupStatus struct {
 	// progress).
 	hold *transition.RebootHold
 	// standbyReleased names the writers that do not wait for the standby of
-	// their peer region (the PeerStandbyReleased condition; "" = none).
+	// their peer region (the RegionLossUnprotected condition; "" = none).
 	standbyReleased string
 	// standbyWaiting names the writers whose writes may be waiting for a
 	// standby (the StandbyWaiting condition; "" = none).
@@ -387,6 +396,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		}
 	}
 	policy.RebootWait = c.RebootWait
+	policy.GitRegion, policy.GitWriterMoves = c.GitRegion, c.PromotedFrom != nil
 	if c.PromotedFrom != nil {
 		policy.PromotedFrom = c.PromotedFrom()
 	}
@@ -459,6 +469,8 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		known: true, interruption: res.Interruption, standbyReleased: res.StandbyReleased, standbyWaiting: res.StandbyWaiting}
 
 	changed := res.Record != nil && !reflect.DeepEqual(normalize(res.Record), normalize(lease.Transition))
+	gaps, promotions, gapped := c.nextGaps(g, lease, res, view)
+	changed = changed || gapped
 	transitioning := res.Outcome == transition.OutcomeTransitioning || res.Outcome == transition.OutcomeFailed
 	ttl := c.LeaseTTL
 	if ttl <= 0 {
@@ -480,7 +492,8 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return c.statusAll(ctx, members, st)
 	}
 
-	next := transition.LeaseFile{Group: g.ID, Holder: c.Region, RenewedAt: now.Format(time.RFC3339), TTLSeconds: int(ttl / time.Second), Transition: res.Record}
+	next := transition.LeaseFile{Group: g.ID, Holder: c.Region, RenewedAt: now.Format(time.RFC3339), TTLSeconds: int(ttl / time.Second), Transition: res.Record,
+		Gaps: gaps, Promotions: promotions}
 	if !transitioning && res.Commit == nil {
 		next.Holder, next.RenewedAt = "", "" // release: the transition is over (or nothing is moving)
 	}
@@ -497,6 +510,9 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		return fmt.Errorf("write lease %s: %w", leasePath, err)
 	}
 	st.lease, st.record = next, res.Record
+	for _, p := range promotions[len(lease.Promotions):] {
+		c.promotedEvent(members, p)
+	}
 
 	if res.Commit != nil {
 		if err := c.commitRegionFile(ctx, repo, *res.Commit, raw[res.Commit.Member][res.Commit.Region], res.Record); err != nil {
@@ -562,6 +578,32 @@ func (c *Controller) observeRegion(ctx context.Context, region string, targets [
 	return transition.RegionView{Reachable: true, LastSeen: now, Members: obs, Reboot: rb}
 }
 
+// nextGaps carries the gaps of the lease file on by this tick
+// (transition.NextGaps). changed = the lease file must be written.
+func (c *Controller) nextGaps(g transition.Group, lease transition.LeaseFile, res transition.Result, v transition.View) (map[string]transition.StandbyGap, []transition.StandbyGap, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.gaps == nil {
+		c.gaps = map[string]map[string]transition.StandbyGap{}
+	}
+	gaps, promotions, changed := transition.NextGaps(transition.RememberGaps(lease.Gaps, c.gaps[g.ID]), lease.Promotions, g, res.Record, v, res.Commit)
+	c.gaps[g.ID] = gaps
+	return gaps, promotions, changed || transition.GapsDue(lease.Gaps, gaps, v.Now)
+}
+
+// promotedEvent records the one event of a promotion out of a gap, on the
+// member's Continuum. The condition PromotedWhileBehind stays when it is gone.
+func (c *Controller) promotedEvent(members []member, p transition.StandbyGap) {
+	if c.Events == nil {
+		return
+	}
+	for _, pm := range members {
+		if pm.cr != nil && pm.m.Key() == p.Member {
+			c.Events.Event(pm.cr, corev1.EventTypeWarning, conditionPromoted, p.PromotedMessage())
+		}
+	}
+}
+
 // standbyClocks advances the clock of every stateful member's standby readings
 // and returns those of this group.
 func (c *Controller) standbyClocks(g transition.Group, v transition.View) map[string]map[string]transition.StandbyClock {
@@ -577,7 +619,7 @@ func (c *Controller) standbyClocks(g transition.Group, v transition.View) map[st
 		}
 		next := map[string]transition.StandbyClock{}
 		for _, r := range m.Regions {
-			next[r] = c.standbys[m.Key()][r].Next(v.Regions[r], m.Key(), v.Files[m.Key()][r].Fields.PeerLost, v.Now)
+			next[r] = c.standbys[m.Key()][r].Next(v.Regions[r], m.Key(), v.Now)
 		}
 		c.standbys[m.Key()], out[m.Key()] = next, next
 	}
@@ -630,6 +672,13 @@ func (c *Controller) statusAll(ctx context.Context, members []member, st groupSt
 	}
 	return nil
 }
+
+// The conditions about a member's standbys.
+const (
+	conditionUnprotected = "RegionLossUnprotected"
+	conditionPromoted    = "PromotedWhileBehind"
+	conditionWaiting     = "StandbyWaiting"
+)
 
 func phaseFor(outcome string) (phase, ready, reason string) {
 	switch outcome {
@@ -714,19 +763,35 @@ func (c *Controller) writeStatus(ctx context.Context, pm member, st groupStatus)
 			"type": "Interrupted", "status": "True", "reason": in.Reason, "message": in.Message, "lastTransitionTime": since("Interrupted", "True", in.Reason),
 		})
 	}
-	// PeerStandbyReleased — present while a confirmed write is in one region
-	// only: the peer region is lost, or its database does not follow.
+	// RegionLossUnprotected — present while a confirmed write may be in one
+	// region only; the message says why.
 	if st.standbyReleased != "" {
 		conditions = append(conditions, map[string]interface{}{
-			"type": "PeerStandbyReleased", "status": "True", "reason": "PeerDoesNotFollow", "message": st.standbyReleased, "lastTransitionTime": since("PeerStandbyReleased", "True", "PeerDoesNotFollow"),
+			"type": conditionUnprotected, "status": "True", "reason": "WritesDoNotWaitForPeer", "message": st.standbyReleased, "lastTransitionTime": since(conditionUnprotected, "True", "WritesDoNotWaitForPeer"),
+		})
+	}
+	// PromotedWhileBehind — for good after a promotion out of a time in which
+	// writes did not wait for the promoted region.
+	if msg := transition.PromotedWhileBehind(st.lease.Promotions, pm.m.Key()); msg != "" {
+		conditions = append(conditions, map[string]interface{}{
+			"type": conditionPromoted, "status": "True", "reason": "WritesDidNotWaitForPeer", "message": msg, "lastTransitionTime": since(conditionPromoted, "True", "WritesDidNotWaitForPeer"),
 		})
 	}
 	// StandbyWaiting — present while a write in the writer's region may be
 	// waiting for a standby, or the peer does not apply what it has.
 	if st.standbyWaiting != "" {
 		conditions = append(conditions, map[string]interface{}{
-			"type": "StandbyWaiting", "status": "True", "reason": "StandbyDoesNotConfirm", "message": st.standbyWaiting, "lastTransitionTime": since("StandbyWaiting", "True", "StandbyDoesNotConfirm"),
+			"type": conditionWaiting, "status": "True", "reason": "StandbyDoesNotConfirm", "message": st.standbyWaiting, "lastTransitionTime": since(conditionWaiting, "True", "StandbyDoesNotConfirm"),
 		})
+	}
+	// A tick that could not read Git judged none of the three: what the last
+	// one said stays.
+	if old, ok := cur["conditions"].([]interface{}); ok && !st.known {
+		for _, x := range old {
+			if cm, ok := x.(map[string]interface{}); ok && (cm["type"] == conditionUnprotected || cm["type"] == conditionPromoted || cm["type"] == conditionWaiting) {
+				conditions = append(conditions, cm)
+			}
+		}
 	}
 	// RebootAgentHeld — present while a transition of this region is in
 	// progress and this region's Continuum holds the reboot agent for it:

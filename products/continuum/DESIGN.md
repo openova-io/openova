@@ -39,17 +39,34 @@ For a group (an Application and the governed Applications in its
 4. **traffic-on** — wait: HelmRelease Ready in the new primary, CNPG primary
    Ready, Application `Serving` not False.
 
-**The writer's synchronous standbys.** A stateful member's writer confirms a
-commit only when the peer region has it on disk (ADR-0004) and, where a region
-runs several instances, one instance of its own region too, so that a failover
-inside the region loses nothing either. It therefore waits while the peer region
-is away. When the region is lost, or its member does not follow the writer, for
-longer than `regionLossSeconds`, Continuum commits
-`database.topology.peerLost: true` to the writer's file: in steady state as a
-commit of its own, after a loss in the same commit as the promotion of step 2.
-Until it is removed the chart takes the standby from the writer region's own
-instances. Only the holder of the writer lease commits it, so a writer that is
-cut off and about to be replaced never drops the requirement.
+**The writer's synchronous standbys.** While a stateful member's region file
+carries `database.topology.peerStandby: true`, its writer confirms a commit only
+when the peer region has it on disk (ADR-0004) and, where a region runs several
+instances, one instance of its own region too, so that a failover inside the
+region loses nothing either. It then waits while the peer region is away.
+Continuum alone sets and removes the value, in the writer's file: in steady state
+as a commit of its own, at a move in the commit of the promotion. Without it the
+chart takes the standby from the writer region's own instances. Only the holder
+of the writer lease commits, so a writer that is cut off and about to be replaced
+never drops the requirement.
+
+*A positive mark.* The requirement is what has to be asked for, never what has to
+be released first. So each half alone behaves as before: a chart that knows the
+field but no controller that writes it renders the standby inside the region; a
+controller that knows the rule applies it only to a Cluster whose chart declares
+it (annotation `openova.io/peer-standby-rule: "true"`). A Cluster without the
+annotation, which includes every pair of another chart, is planned without any
+reading of its standbys and gets none of the conditions below.
+
+*No requirement that nobody could release.* The release is a commit to the writer
+Git server. If that server lies in the peer region (the writer was moved away from
+it) and no witness can move the Git writer, the loss of that region would take the
+release with it and writes would stop for good. So the value is set only while
+the Git server lies outside the peer region or can move (`git.writerRegionID`,
+`writer.witnessURL`), an unknown region counts as "not possible", and a value that
+stands is removed as soon as this no longer holds. Until then the condition
+`RegionLossUnprotected` says that the loss of the region could lose the newest
+writes, and why.
 
 *What counts as following.* A Ready replica Cluster proves only that its
 PostgreSQL runs: one whose WAL receiver fails for ever is Ready too. So the
@@ -65,25 +82,41 @@ no or unknown; unknown releases nothing and takes nothing back.
 
 | Bound | Value | Effect |
 |---|---|---|
-| Taken back after | 1 minute of readings that all follow with at most 16 MiB to flush, the region answering and its member applied as a standby | `peerLost` removed |
-| Released after | more than `regionLossSeconds` without following, or of a lost region | `peerLost: true`, condition `PeerStandbyReleased` |
+| Set after | 1 minute of readings that all follow with at most 16 MiB to flush, the region answering and its member applied as a standby | `peerStandby: true` |
+| Removed after | more than `regionLossSeconds` without following, or of a lost region; at once where the removal could no longer be committed | `peerStandby` gone, condition `RegionLossUnprotected` |
 | Planned move begun after | the same minute, and at most 16 MiB received but not applied | until then the move is `Blocked` and says why |
 | Named after | 1 minute in which writes may be waiting: the peer lags or cannot be read, or an instance of the writer's own region does not follow | condition `StandbyWaiting` with the reason; nothing is released by it |
 
 One reading that says otherwise starts the clock again, so a stream that comes
-and goes changes nothing in Git in either direction. The clocks are in memory: a
-restart of Continuum only makes each step later. A region whose instances are not
-read at all (a member without a synchronous standby) holds no move. A member that
-is lost after a planned promotion is released from the new writer by the same
-bounds. On a first install, writes go on without the peer once its base copy has
-taken longer than `regionLossSeconds`, and the peer is named when it has caught
-up. The reading proves the stream at that moment (the exporter may answer from a
-cache of 30 seconds), not that it will last: if it ends, the second bound applies.
+and goes changes nothing in Git in either direction; a peer that follows once
+within every `regionLossSeconds` is therefore never released. The clocks are in
+memory: a restart of Continuum only makes each step later. On a first install no
+write waits for the peer before it has caught up. The reading proves the stream at
+that moment (the exporter may answer from a cache of 30 seconds), not that it will
+last: if it ends, the second bound applies.
+
+*A peer that is ahead* (its flushed position lies past what the writer sent) can
+hold the only copy of confirmed writes: the primary and the instance that had
+confirmed were lost together. Continuum then neither moves the writer nor touches
+the peer, and the condition says "the peer region holds writes the local region
+lacks". What a sovereign-admin chooses is in `platform/postgres/README.md`.
+
+*The record of a gap.* From the moment a writer does not wait for its peer the
+group's lease file keeps, per member, `gaps`: the writer, since when, and the last
+known distance of the peer in bytes (the exporter gives distances, not absolute
+positions; written at most once an hour while only the distance changes). Everything
+confirmed before that moment is in the peer. The entry goes when the peer
+confirms again. If the peer becomes the writer through the loss of the region
+while the entry stands, it moves to `promotions`, which Continuum never removes: the
+condition `PromotedWhileBehind` is written from it, and one event at the
+promotion. A planned move begins only at a peer that follows, so it makes no such
+entry.
 
 *The local instance* is chosen by the database operator, not by Continuum: it
 names a Ready one and another when that one is no longer Ready. A drained or
 crashed instance is replaced as soon as the operator sees it, one that hangs once
-its readiness probe has failed. With every other instance of the region away
+its readiness probe has failed. The operator runs with one replica: while it is away
+nobody names another instance, and `StandbyWaiting` says so. With every other instance of the region away
 writes wait, as they do in one region, and `StandbyWaiting` names them.
 
 Each phase has a deadline (`phaseTimeoutSeconds`, default 900). Past it the

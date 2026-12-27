@@ -73,10 +73,11 @@ func httpMetrics(ctx context.Context, ip string) (io.ReadCloser, error) {
 // writer and names a peer. The result is complete once reads is done.
 func (o *Observer) startStandbyRead(ctx context.Context, c *unstructured.Unstructured, primary bool, reads *sync.WaitGroup) *transition.StandbyStream {
 	peer, _, _ := unstructured.NestedString(c.Object, "spec", "replica", "source")
-	if !primary || peer == "" {
+	if !primary || peer == "" || c.GetAnnotations()[AnnotationPeerStandbyRule] != "true" {
 		return nil
 	}
-	s := &transition.StandbyStream{Peer: peer}
+	pinned, locals := standbysOf(c)
+	s := &transition.StandbyStream{Peer: peer, Pinned: pinned}
 	ip := primaryIP(c)
 	if ip == "" {
 		s.Detail = "the Cluster reports no running primary"
@@ -97,7 +98,7 @@ func (o *Observer) startStandbyRead(ctx context.Context, c *unstructured.Unstruc
 			return
 		}
 		defer func() { _ = body.Close() }()
-		readStream(io.LimitReader(body, maxMetricsBytes), localStandbys(c), s)
+		readStream(io.LimitReader(body, maxMetricsBytes), locals, s)
 	}()
 	return s
 }
@@ -115,17 +116,19 @@ func primaryIP(c *unstructured.Unstructured) string {
 	return ip
 }
 
-// localStandbys are the standbys of this Cluster itself where a write waits for
-// one of them as well: more must confirm than are named from elsewhere.
-func localStandbys(c *unstructured.Unstructured) []string {
+// standbysOf says whether the Cluster names a standby from elsewhere (the peer),
+// and which standbys of its own a write may wait for as well: those count when
+// more must confirm than are named from elsewhere.
+func standbysOf(c *unstructured.Unstructured) (pinned bool, locals []string) {
 	number, _, _ := unstructured.NestedInt64(c.Object, "spec", "postgresql", "synchronous", "number")
 	named, _, _ := unstructured.NestedStringSlice(c.Object, "spec", "postgresql", "synchronous", "standbyNamesPre")
+	pinned = len(named) > 0
 	if number <= int64(len(named)) {
-		return nil
+		return pinned, nil
 	}
 	primary, _, _ := unstructured.NestedString(c.Object, "status", "currentPrimary")
 	instances, _, _ := unstructured.NestedStringSlice(c.Object, "status", "instanceNames")
-	return slices.DeleteFunc(instances, func(n string) bool { return n == primary })
+	return pinned, slices.DeleteFunc(instances, func(n string) bool { return n == primary })
 }
 
 // connection is one row of pg_stat_replication, in bytes behind the writer.
@@ -161,7 +164,7 @@ func readStream(body io.Reader, locals []string, s *transition.StandbyStream) {
 	}
 	sent, replay := byLabels(fams[metricSentDiff]), byLabels(fams[metricReplayDiff])
 	var best *connection
-	missing := slices.Clone(locals)
+	missing, ahead := slices.Clone(locals), 0.0
 	for _, m := range rows {
 		app := label(m, "application_name")
 		if app != s.Peer && !slices.Contains(locals, app) {
@@ -180,6 +183,9 @@ func readStream(body io.Reader, locals []string, s *transition.StandbyStream) {
 		}
 		switch {
 		case !c.follows():
+			if app == s.Peer {
+				ahead = max(ahead, c.sent-c.flush)
+			}
 		case app != s.Peer:
 			if c.flush <= transition.CaughtUpLagBytes {
 				missing = slices.DeleteFunc(missing, func(n string) bool { return n == app })
@@ -188,8 +194,12 @@ func readStream(body io.Reader, locals []string, s *transition.StandbyStream) {
 			best = &c
 		}
 	}
-	s.Streams, s.LocalMissing = transition.False, missing
+	if !s.Pinned && len(missing) < len(locals) {
+		missing = nil // any one of them is enough
+	}
+	s.Streams, s.LocalMissing, s.AheadBytes = transition.False, missing, int64(ahead)
 	if best != nil {
+		s.AheadBytes = 0
 		s.Streams, s.LagBytes = transition.True, int64(best.flush)
 		s.ApplyLagBytes = int64(math.Max(best.replay, best.flush))
 	}

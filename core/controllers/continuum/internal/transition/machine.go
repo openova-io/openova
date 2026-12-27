@@ -95,7 +95,7 @@ func lost(v View, region string, p Policy) (bool, time.Duration) {
 // current or last transition (nil when none was ever started).
 func Plan(g Group, rec *Record, v View, p Policy) Result {
 	res := plan(g, rec, v, p)
-	res.StandbyReleased, res.StandbyWaiting = standbyReleased(g, v), standbyWaiting(g, v)
+	res.StandbyReleased, res.StandbyWaiting = standbyReleased(g, v, p), standbyWaiting(g, v)
 	return res
 }
 
@@ -526,7 +526,7 @@ func (e evaluator) eval(s step) evalResult {
 		// a standby there: that is part of the promotion's own commit. The
 		// steady state takes it back when the peer follows (standbyFence).
 		_, gone := e.standbyGone(m, to)
-		want := regionfile.TransitionFields{Primary: to, PromotionToken: tok, PeerLost: gone}
+		want := regionfile.TransitionFields{Primary: to, PromotionToken: tok, PeerStandby: declared(m, to, e.v) && !gone}
 		if f.Fields.Primary != to || (tok != "" && f.Fields.PromotionToken != tok) {
 			return e.commit(m, to, want, "promote in the new primary")
 		}

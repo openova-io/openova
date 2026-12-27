@@ -42,6 +42,11 @@ type LeaseFile struct {
 	TTLSeconds int `json:"ttlSeconds"`
 	// Transition is the current or last transition record.
 	Transition *Record `json:"transition,omitempty"`
+	// Gaps are the times now open in which a member's writer does not wait for
+	// its peer region, by member key.
+	Gaps map[string]StandbyGap `json:"gaps,omitempty"`
+	// Promotions are the promotions out of such a gap. Nothing shortens it.
+	Promotions []StandbyGap `json:"promotions,omitempty"`
 }
 
 // ParseLease decodes a lease file (empty input = zero lease).

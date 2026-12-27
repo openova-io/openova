@@ -72,6 +72,8 @@ type sim struct {
 	down  map[string]bool
 	// stream is what the writer reads of its peer's connection; nil = nothing.
 	stream *transition.StandbyStream
+	// declares: the chart renders the peer rule and says so.
+	declares bool
 }
 
 func (s *sim) fields(region string) regionfile.TransitionFields {
@@ -117,13 +119,15 @@ func (s *sim) step(t *testing.T) {
 func (s *sim) status(region string) transition.MemberStatus {
 	db := s.dbs[region]
 	var stream *transition.StandbyStream
-	if db.primary {
-		stream = s.stream
+	if db.primary && s.stream != nil {
+		one := *s.stream
+		one.Pinned = s.declares && s.fields(region).PeerStandby
+		stream = &one
 	}
 	return transition.MemberStatus{
 		Observed: true, AppliedPrimary: s.fields(region).Primary, ReleaseReady: true,
 		DB: transition.DBStatus{Found: true, Cluster: "wordpress-db-" + region, Primary: db.primary, Ready: true,
-			DemotionToken: db.demTok, LastPromotionToken: db.lastProm, Phase: "Cluster in healthy state", Standby: stream},
+			DemotionToken: db.demTok, LastPromotionToken: db.lastProm, Phase: "Cluster in healthy state", PeerRule: s.declares, Standby: stream},
 	}
 }
 
@@ -289,9 +293,9 @@ func TestTwoRegions_StandbyThatDoesNotStreamIsReleasedAndTakenBack(t *testing.T)
 	store := newFakeStore()
 	store.files[regionfile.AppPath(regionA, "wp")] = regionFile(t, regionA, regionA, regionA)
 	store.files[regionfile.AppPath(regionB, "wp")] = regionFile(t, regionB, regionA, regionA)
-	s := &sim{store: store, dbs: map[string]*liveDB{regionA: {primary: true}, regionB: {}}, down: map[string]bool{}}
+	s := &sim{store: store, dbs: map[string]*liveDB{regionA: {primary: true}, regionB: {}}, down: map[string]bool{}, declares: true}
 	clock := time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC)
-	c := &Controller{Dyn: newDyn(), Store: store, Local: simLocal{s, regionA}, Peers: simPeers{s}, Region: regionA, Now: func() time.Time { return clock }}
+	c := &Controller{Dyn: newDyn(), Store: store, Local: simLocal{s, regionA}, Peers: simPeers{s}, Region: regionA, GitRegion: regionA, Now: func() time.Time { return clock }}
 	ctx := context.Background()
 	run := func(d time.Duration) {
 		t.Helper()
@@ -302,31 +306,29 @@ func TestTwoRegions_StandbyThatDoesNotStreamIsReleasedAndTakenBack(t *testing.T)
 			s.step(t)
 		}
 	}
-	conditionOf := func(typ string) map[string]interface{} {
-		cr, err := c.Dyn.Resource(ContinuumGVR).Namespace("acme").Get(ctx, "dr-wp", metav1GetOptions())
-		if err != nil {
-			t.Fatal(err)
-		}
-		conds, _, _ := unstructured.NestedSlice(cr.Object, "status", "conditions")
-		for _, x := range conds {
-			if m := x.(map[string]interface{}); m["type"] == typ {
-				return m
-			}
-		}
-		return nil
+	conditionOf := func(typ string) map[string]interface{} { return conditionIn(t, c, typ) }
+	condition := func() map[string]interface{} { return conditionOf("RegionLossUnprotected") }
+
+	s.stream = &transition.StandbyStream{Peer: "db-b", Streams: transition.True}
+	run(transition.StandbyHold)
+	if s.fields(regionA).PeerStandby || condition() == nil {
+		t.Fatalf("asked for the peer before it has followed for the hold: %v", condition())
 	}
-	condition := func() map[string]interface{} { return conditionOf("PeerStandbyReleased") }
+	run(time.Minute)
+	if !s.fields(regionA).PeerStandby || condition() != nil {
+		t.Fatalf("the peer that follows is not asked for: %+v %v", s.fields(regionA), condition())
+	}
 
 	s.stream = &transition.StandbyStream{Peer: "db-b", Streams: transition.False}
 	run(DefaultRegionLoss - 10*time.Second)
-	if s.fields(regionA).PeerLost || condition() != nil {
+	if !s.fields(regionA).PeerStandby || condition() != nil {
 		t.Fatalf("released before the bound: %v", condition())
 	}
 	if got := conditionOf("StandbyWaiting"); got == nil || got["status"] != "True" || got["reason"] != "StandbyDoesNotConfirm" {
 		t.Fatalf("the resource does not say that writes wait: %v", got)
 	}
 	run(time.Minute)
-	if got := condition(); !s.fields(regionA).PeerLost || got == nil || got["status"] != "True" || got["reason"] != "PeerDoesNotFollow" {
+	if got := condition(); s.fields(regionA).PeerStandby || got == nil || got["status"] != "True" || got["reason"] != "WritesDoNotWaitForPeer" {
 		t.Fatalf("not released after the bound: %+v %v", s.fields(regionA), got)
 	}
 	if got := conditionOf("StandbyWaiting"); got != nil {
@@ -334,11 +336,11 @@ func TestTwoRegions_StandbyThatDoesNotStreamIsReleasedAndTakenBack(t *testing.T)
 	}
 	s.stream = &transition.StandbyStream{Peer: "db-b", Streams: transition.True}
 	run(transition.StandbyHold - 10*time.Second)
-	if !s.fields(regionA).PeerLost {
+	if s.fields(regionA).PeerStandby {
 		t.Fatal("taken back before the peer has followed for the hold")
 	}
 	run(time.Minute)
-	if s.fields(regionA).PeerLost || condition() != nil {
+	if !s.fields(regionA).PeerStandby || condition() != nil {
 		t.Fatalf("not taken back: %+v %v", s.fields(regionA), condition())
 	}
 }

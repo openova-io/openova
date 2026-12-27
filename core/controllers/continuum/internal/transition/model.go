@@ -161,6 +161,11 @@ type Policy struct {
 	// region of the move (a node it drains, or the hold it does not yet
 	// keep). Past it the move goes on and says so. 0 = DefaultRebootWait.
 	RebootWait time.Duration
+	// GitRegion is the region whose Git server Continuum commits to ("" = not
+	// known); GitWriterMoves says that the commits go to a surviving region
+	// once that one is lost (the writer lease has a witness).
+	GitRegion      string
+	GitWriterMoves bool
 }
 
 // mayMoveOnLoss reports whether the loss of region lost may move a group off
@@ -301,6 +306,10 @@ type DBStatus struct {
 	// the peer region's Cluster. nil when this Cluster is not the writer or
 	// names no peer.
 	Standby *StandbyStream `json:"standby,omitempty"`
+	// PeerRule: the chart that rendered this Cluster knows the mark
+	// database.topology.peerStandby and declares it. Only such a member is
+	// judged by its standbys.
+	PeerRule bool `json:"peerRule,omitempty"`
 }
 
 // RebootStatus is a region's reboot agent (kured), read by that region from

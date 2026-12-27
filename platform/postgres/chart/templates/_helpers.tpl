@@ -585,7 +585,8 @@ The data instance consumes the ONE contract (platform/topology-lib):
 
   openova.topology: {mode, self, primary, peers}      region ids
   database.topology.promotionToken                    CNPG demotion token
-  database.topology.peerLost                          the other region is lost
+  database.topology.peerStandby                       true = a write also waits
+                                                      for the other region
 
 For the bootstrap-kit shared instances (slots 16a/16c/16d) it is delivered per
 region from Git: the application-controller writes
@@ -614,9 +615,9 @@ MAPPING onto the existing shapes — no second vocabulary:
                                    home), so DNS/traffic move with the render
   database.topology.promotionToken spec.replica.promotionToken on the member
                                    being promoted
-  database.topology.peerLost       true = the other region is lost: the writer waits
-                                   for a standby of its own region instead (see
-                                   bp-postgres.synchronous)
+  database.topology.peerStandby    true = the writer waits for the other region's
+                                   member too (see bp-postgres.synchronous);
+                                   absent = for a standby of its own region
 
 UNDER THE CONTRACT the imperative seams stay OFF: the topology.demoted /
 topology.promoted reshapes and the chart's own Continuum CR (the region file
@@ -670,18 +671,34 @@ promotionToken: {{ $tok | quote }}
 {{- end }}
 {{- end -}}
 
-{{- /* "true" when Continuum has recorded that the other region does not follow:
-     the region is lost, or its member does not stream. Without the
-     contract nothing records it, so the key has no effect there. */ -}}
-{{- define "bp-postgres.peerLost" -}}
-{{- if and (dig "database" "topology" "peerLost" false (.Values | toJson | fromJson)) (eq (include "bp-postgres.contractActive" .) "true") -}}true{{- end -}}
+{{- /* "true" when this release can hold a write for the other region's member
+     (bp-postgres.synchronous): the contract is on, replication is synchronous,
+     one standby is asked for (the other region has one member), and the region
+     has one instance or at least three. With two, one restart of the only local
+     standby would stop every write, so two instances keep the ordinary fence.
+     The Cluster carries the answer as the annotation
+     openova.io/peer-standby-rule: Continuum applies its rule only there, so it
+     leaves every other database, and one of an older chart, as it is. */ -}}
+{{- define "bp-postgres.peerRule" -}}
+{{- $r := .Values.topology.replication -}}
+{{- $ha := int (default 3 .Values.topology.haInstances) -}}
+{{- if and (eq (include "bp-postgres.contractActive" .) "true") (eq (default "sync" $r.mode) "sync") (eq (int (default 1 $r.sync.numSync)) 1) (ne $ha 2) -}}true{{- end -}}
+{{- end -}}
+
+{{- /* "true" when a write waits for the other region's member. Only a Continuum
+     that can also take it back writes database.topology.peerStandby, after that
+     member has caught up. Until then the render is the one from before the rule:
+     this chart under an older Continuum changes nothing. */ -}}
+{{- define "bp-postgres.peerStandby" -}}
+{{- if and (dig "database" "topology" "peerStandby" false (.Values | toJson | fromJson)) (eq (include "bp-postgres.peerRule" .) "true") -}}true{{- end -}}
 {{- end -}}
 
 {{- /* "true" when THIS release's writer replicates synchronously: the mode is
-     sync, and a standby exists. With the other region lost that is a second
-     instance of this region; a member of one instance then has none. */ -}}
+     sync, and a standby exists. Under the contract a region of one instance has
+     none but the other region's member; without that one there is no fence, and
+     CNPG's webhook refuses a fence without a standby. */ -}}
 {{- define "bp-postgres.syncOn" -}}
-{{- $noStandby := and (eq (include "bp-postgres.peerLost" .) "true") (lt (int (default 3 .Values.topology.haInstances)) 2) -}}
+{{- $noStandby := and (eq (include "bp-postgres.peerRule" .) "true") (ne (include "bp-postgres.peerStandby" .) "true") (eq (int (default 3 .Values.topology.haInstances)) 1) -}}
 {{- if and (eq (default "sync" .Values.topology.replication.mode) "sync") (not $noStandby) -}}true{{- end -}}
 {{- end -}}
 
@@ -689,21 +706,22 @@ promotionToken: {{ $tok | quote }}
      parameter `synchronous_standby_names` is refused by CNPG's webhook).
 
      CNPG fills the standby list with the instances of its OWN Cluster and never
-     with the other region's member, which is a Cluster of its own. A commit was
-     therefore confirmed by a standby in the region that can be lost, and the
-     other region followed asynchronously.
+     with the other region's member, which is a Cluster of its own. A commit is
+     then confirmed by a standby in the region that can be lost, and the other
+     region follows asynchronously.
 
-     UNDER THE CONTRACT a commit returns when TWO standbys have it on disk: the
-     other region's member (a streaming member's application_name is its Cluster
-     name) and one instance of this region: `FIRST 2 (<other member>, <local>)`.
-     Losing the other region, or the primary's node here, then loses no
-     confirmed write: the consistency side of CAP and of PACELC.
+     WITH bp-postgres.peerStandby a commit returns when TWO standbys have it on
+     disk: the other region's member (a streaming member's application_name is
+     its Cluster name) and one instance of this region:
+     `FIRST 2 (<other member>, <local>)`. Losing the other region, or the
+     primary's node here, then loses no confirmed write: the consistency side of
+     CAP and of PACELC.
        - The list has exactly these two names. A third would let two local
          instances confirm a write that the other region does not have.
        - maxStandbyNamesFromCluster 1 leaves the choice of the local name to
          CNPG, which takes a READY standby first: when the named one falls away,
          CNPG names another instance and reloads, and the waiting commits go on.
-         That needs a second local standby, so two instances are refused.
+         That takes a second local standby and a running database operator.
        - failoverQuorum lets CNPG promote inside this region only when the
          instance named here is there to be promoted. While it is not, CNPG
          waits for it, and never promotes one that may lack a confirmed write.
@@ -712,26 +730,14 @@ promotionToken: {{ $tok | quote }}
 
      While the other region does not answer, writes wait. When it is LOST, or
      its member no longer follows, for longer than regionLossSeconds, Continuum
-     commits database.topology.peerLost to this region's file: its name goes,
-     and CNPG lists the instances of this region, so a confirmed write is still
-     on two machines.
-
-     WITHOUT the contract the body is unchanged: nothing there could release the
-     fence when the other region is lost. */ -}}
+     takes database.topology.peerStandby out of this region's file: its name
+     goes, and CNPG lists the instances of this region again. Continuum never
+     sets it where it could not take it back. */ -}}
 {{- define "bp-postgres.synchronous" -}}
-{{- $num := int (default 1 .Values.topology.replication.sync.numSync) -}}
-{{- $contract := eq (include "bp-postgres.contractActive" .) "true" -}}
-{{- $pinned := and $contract (ne (include "bp-postgres.peerLost" .) "true") -}}
-{{- $ha := int (default 3 .Values.topology.haInstances) -}}
-{{- $local := and $pinned (gt $ha 1) -}}
-{{- if and $contract (ne $num 1) -}}
-{{- fail (printf "bp-postgres: topology.replication.sync.numSync is %d, but the other region has one member: with the openova.topology contract it must be 1, or no write is ever confirmed" $num) -}}
-{{- end -}}
-{{- if and $contract (eq $ha 2) -}}
-{{- fail "bp-postgres: topology.haInstances is 2: with the openova.topology contract a region has one instance, or at least three, so that a restart of the synchronous local standby does not stop every write" -}}
-{{- end -}}
+{{- $pinned := eq (include "bp-postgres.peerStandby" .) "true" -}}
+{{- $local := and $pinned (gt (int (default 3 .Values.topology.haInstances)) 1) -}}
 method: first
-number: {{ ternary 2 $num $local }}
+number: {{ ternary 2 (int (default 1 .Values.topology.replication.sync.numSync)) $local }}
 dataDurability: required
 {{- if $pinned }}
 {{- $t := include "openova.topology.get" . | fromJson }}
@@ -744,15 +750,16 @@ standbyNamesPre:
 {{- end }}
 {{- end -}}
 
-{{- /* The writer's `synchronous_commit`. UNDER THE CONTRACT it is `on`: a commit
-     waits until each named standby has the write on its DISK. That is all the
-     fence promises, because a promoted member first replays everything it has
-     received. `remote_apply` would also wait for the replay, so a standby that
-     receives but does not replay (a paused or conflicting replay) would stop
-     every write without protecting any; Continuum reports such a member and
-     does not begin a move to it. No consumer reads from a standby. */ -}}
+{{- /* The writer's `synchronous_commit`. While a write waits for the other
+     region's member it is `on`: until each named standby has the write on its
+     DISK. That is all the fence promises, because a promoted member first
+     replays everything it has received. `remote_apply` would also wait for the
+     replay, so a standby that receives but does not replay (a paused or
+     conflicting replay) would stop every write without protecting any; Continuum
+     reports such a member and does not begin a move to it. No consumer reads
+     from a standby. */ -}}
 {{- define "bp-postgres.syncCommit" -}}
-{{- if eq (include "bp-postgres.contractActive" .) "true" -}}on
+{{- if eq (include "bp-postgres.peerStandby" .) "true" -}}on
 {{- else -}}{{ default "remote_apply" .Values.topology.replication.sync.commit }}
 {{- end -}}
 {{- end -}}
@@ -803,6 +810,9 @@ standbyNamesPre:
 {{- define "bp-postgres.topologyAnnotations" -}}
 {{- if (include "bp-postgres.contractActive" .) }}
 openova.io/topology-primary: {{ (include "openova.topology.get" . | fromJson).primary | quote }}
+{{- if eq (include "bp-postgres.peerRule" .) "true" }}
+openova.io/peer-standby-rule: "true"
+{{- end }}
 {{- end }}
 {{- end -}}
 

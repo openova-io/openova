@@ -6,6 +6,8 @@ import (
 	"time"
 )
 
+// standbyWorld is a member whose chart declares the rule and whose writer waits
+// for its peer.
 func standbyWorld(t *testing.T, primary string, regions ...string) (*world, Group, string) {
 	t.Helper()
 	m := Member{Name: "dr-pg", Namespace: "acme", App: "pg", Stateful: true, Regions: regions}
@@ -13,7 +15,19 @@ func standbyWorld(t *testing.T, primary string, regions ...string) (*world, Grou
 	if len(errs) > 0 || len(g) != 1 {
 		t.Fatalf("groups: %v %v", g, errs)
 	}
-	return newWorld(t, regions, []Member{m}, primary), g[0], m.Key()
+	w := newWorld(t, regions, []Member{m}, primary)
+	for _, r := range regions {
+		w.live[m.Key()][r].DB.PeerRule = true
+	}
+	w.asks(m.Key(), primary, true)
+	return w, g[0], m.Key()
+}
+
+// asks sets the mark in the writer's file.
+func (w *world) asks(key, r string, on bool) {
+	f := w.files[key][r]
+	f.Fields.PeerStandby = on
+	w.files[key][r] = f
 }
 
 // The follower region is lost: the writer waits for it until RegionLoss has
@@ -32,7 +46,7 @@ func TestStandbyFence_LostFollowerReleasesTheWriterAndReturns(t *testing.T) {
 	if len(w.commits) != 1 || res.Outcome != OutcomeConverged {
 		t.Fatalf("want exactly one commit, converged: %+v %+v", w.commits, res)
 	}
-	if c := w.commits[0]; c.Region != "a" || c.Fields.Primary != "a" || !c.Fields.PeerLost {
+	if c := w.commits[0]; c.Region != "a" || c.Fields.Primary != "a" || c.Fields.PeerStandby {
 		t.Fatalf("release commit: %+v", c)
 	}
 
@@ -41,8 +55,8 @@ func TestStandbyFence_LostFollowerReleasesTheWriterAndReturns(t *testing.T) {
 	db := &w.live[key]["b"].DB
 	w.standby["a"] = &StandbyStream{Peer: "db-b", Streams: True}
 	for name, set := range map[string]func(){
-		"not found":       func() { *db = DBStatus{} },
-		"still a primary": func() { *db = DBStatus{Found: true, Ready: true, Primary: true} },
+		"not found":       func() { *db = DBStatus{PeerRule: true} },
+		"still a primary": func() { *db = DBStatus{Found: true, Ready: true, Primary: true, PeerRule: true} },
 	} {
 		for i := 0; i < 12; i++ {
 			set()
@@ -52,12 +66,12 @@ func TestStandbyFence_LostFollowerReleasesTheWriterAndReturns(t *testing.T) {
 			w.now = w.now.Add(10 * time.Second)
 		}
 	}
-	*db = DBStatus{Found: true, Ready: true}
+	*db = DBStatus{Found: true, Ready: true, PeerRule: true}
 	w.ticks(g, 12)
 	if len(w.commits) != 2 {
 		t.Fatalf("want one more commit: %+v", w.commits)
 	}
-	if c := w.commits[1]; c.Region != "a" || c.Fields.Primary != "a" || c.Fields.PeerLost {
+	if c := w.commits[1]; c.Region != "a" || c.Fields.Primary != "a" || !c.Fields.PeerStandby {
 		t.Fatalf("return commit: %+v", c)
 	}
 }
@@ -90,14 +104,12 @@ var (
 func TestStandbyFence_ReadyPeerThatDoesNotStreamKeepsTheWriterReleased(t *testing.T) {
 	for name, s := range map[string]*StandbyStream{"not streaming": notStreaming, "behind": behind, "unreadable": unreadable} {
 		w, g, key := standbyWorld(t, "a", "a", "b")
-		f := w.files[key]["a"]
-		f.Fields.PeerLost = true
-		w.files[key]["a"] = f
+		w.asks(key, "a", false)
 		w.standby["a"] = s
 		if c := w.ticks(g, 60); c != nil {
 			t.Fatalf("%s: a Ready replica that does not follow took the pin back: %+v", name, c)
 		}
-		if res := Plan(g, nil, w.view(), policy); !strings.Contains(res.StandbyReleased, "pg: a write confirmed in a is not yet in b") {
+		if res := Plan(g, nil, w.view(), policy); !strings.Contains(res.StandbyReleased, "pg: not yet protected against the loss of region a, a write confirmed there may not be in b") {
 			t.Fatalf("%s: the released writer is not reported: %q", name, res.StandbyReleased)
 		}
 	}
@@ -110,7 +122,7 @@ func TestStandbyFence_LostBackStreamingLostAgain(t *testing.T) {
 	step := func(name string, n int, commits int, released bool) {
 		t.Helper()
 		c := w.ticks(g, n)
-		if len(w.commits) != commits || (c != nil && c.Fields.PeerLost != released) {
+		if len(w.commits) != commits || (c != nil && c.Fields.PeerStandby == released) {
 			t.Fatalf("%s: want %d commits, released=%t; got %+v", name, commits, released, w.commits)
 		}
 	}
@@ -142,9 +154,7 @@ func TestStandbyFence_AFlappingStandby(t *testing.T) {
 	flap := func(released bool) (*world, time.Time) {
 		w, g, key := standbyWorld(t, "a", "a", "b")
 		w.clocks[key]["a"] = StandbyClock{}
-		f := w.files[key]["a"]
-		f.Fields.PeerLost = released
-		w.files[key]["a"] = f
+		w.asks(key, "a", !released)
 		begin := w.now
 		for i := 0; i < 20; i++ {
 			w.standby["a"] = streaming
@@ -161,7 +171,7 @@ func TestStandbyFence_AFlappingStandby(t *testing.T) {
 		t.Fatalf("a released writer: %+v", w.commits)
 	}
 	w, begin := flap(false)
-	if len(w.commits) != 1 || !w.commits[0].Fields.PeerLost || w.now.Sub(begin) > policy.RegionLoss+3*StandbyHold {
+	if len(w.commits) != 1 || w.commits[0].Fields.PeerStandby || w.now.Sub(begin) > policy.RegionLoss+3*StandbyHold {
 		t.Fatalf("a writer that waits: %s %+v", w.now.Sub(begin), w.commits)
 	}
 }
@@ -186,9 +196,7 @@ func TestStandbyWaiting(t *testing.T) {
 		"released, and the peer still away": {notStreaming, true, ""},
 	} {
 		w, g, key := standbyWorld(t, "a", "a", "b")
-		f := w.files[key]["a"]
-		f.Fields.PeerLost = c.released
-		w.files[key]["a"] = f
+		w.asks(key, "a", !c.released)
 		w.standby["a"] = c.s
 		w.ticks(g, 6)
 		if res := Plan(g, nil, w.view(), policy); c.want != "" && !strings.Contains(res.StandbyWaiting, c.want) || c.want == "" && res.StandbyWaiting != "" {
@@ -223,22 +231,22 @@ func TestStandbyClock(t *testing.T) {
 	at := func(s *StandbyStream) RegionView {
 		return RegionView{Reachable: true, Members: map[string]MemberStatus{"m": {DB: DBStatus{Standby: s}}}}
 	}
-	c := StandbyClock{}.Next(at(notStreaming), "m", false, t0)
+	c := StandbyClock{}.Next(at(notStreaming), "m", t0)
 	for name, rv := range map[string]RegionView{"unknown": at(unreadable), "unreachable": {}, "one short visit": at(streaming)} {
-		if got := c.Next(rv, "m", false, t0.Add(time.Minute)); got.NotStreamingSince != t0 {
+		if got := c.Next(rv, "m", t0.Add(time.Minute)); got.NotStreamingSince != t0 {
 			t.Fatalf("%s must keep the clock: %+v", name, got)
 		}
 	}
-	if got := c.Next(at(streaming), "m", false, t0).Next(at(streaming), "m", false, t0.Add(StandbyHold)); !got.NotStreamingSince.IsZero() {
+	if got := c.Next(at(streaming), "m", t0).Next(at(streaming), "m", t0.Add(StandbyHold)); !got.NotStreamingSince.IsZero() {
 		t.Fatalf("a peer that has followed for the hold still counts as away: %+v", got)
 	}
 	// The region is no longer the writer: when it is one again its old
 	// reading must not release it at once.
-	if got := c.Next(at(nil), "m", false, t0.Add(time.Minute)); got != (StandbyClock{}) {
+	if got := c.Next(at(nil), "m", t0.Add(time.Minute)); got != (StandbyClock{}) {
 		t.Fatalf("a region without the writer keeps a clock: %+v", got)
 	}
-	up := StandbyClock{}.Next(at(streaming), "m", false, t0)
-	if got := up.Next(at(unreadable), "m", false, t0.Add(time.Second)); !got.CaughtUpSince.IsZero() {
+	up := StandbyClock{}.Next(at(streaming), "m", t0)
+	if got := up.Next(at(unreadable), "m", t0.Add(time.Second)); !got.CaughtUpSince.IsZero() {
 		t.Fatalf("an unreadable reading keeps 'caught up': %+v", got)
 	}
 }
@@ -281,6 +289,7 @@ func TestPlannedMove_StandbyLostAfterThePromotionReleasesTheNewWriter(t *testing
 	w, g, key := standbyWorld(t, "a", "a", "b")
 	w.setDesired("b")
 	var rec *Record
+	promoted := false
 	for i := 0; i < 80; i++ {
 		res := Plan(g, rec, w.view(), policy)
 		if res.Record != nil {
@@ -288,7 +297,7 @@ func TestPlannedMove_StandbyLostAfterThePromotionReleasesTheNewWriter(t *testing
 		}
 		if res.Commit != nil {
 			w.commit(*res.Commit)
-			if f := res.Commit.Fields; f.PeerLost {
+			if f := res.Commit.Fields; res.Commit.Region == "b" && promoted && !f.PeerStandby {
 				if res.Commit.Region != "b" || f.Primary != "b" || f.PromotionToken == "" || res.Outcome != OutcomeTransitioning {
 					t.Fatalf("release: %+v %s", res.Commit, res.Outcome)
 				}
@@ -297,6 +306,10 @@ func TestPlannedMove_StandbyLostAfterThePromotionReleasesTheNewWriter(t *testing
 			if res.Commit.Region == "b" {
 				// Promoted in Git; its release never becomes ready, so the
 				// move stays open, and region a goes down.
+				if !res.Commit.Fields.PeerStandby {
+					t.Fatalf("a planned promotion waits for its standby: %+v", res.Commit)
+				}
+				promoted = true
 				w.live[key]["b"].ReleaseReady = false
 				w.down["a"] = w.now
 			}
@@ -308,9 +321,9 @@ func TestPlannedMove_StandbyLostAfterThePromotionReleasesTheNewWriter(t *testing
 }
 
 // A survivor promoted because the writer region is lost must accept writes at
-// once: peerLost is in the same commit as the promotion. The old writer's file
-// never carries it, and the planned move back drops it.
-func TestStandbyFence_LossPromotionCarriesPeerLost(t *testing.T) {
+// once: its promotion does not ask for the lost standby. The old writer's file
+// never asks either, and the planned move back does.
+func TestStandbyFence_LossPromotionDoesNotWait(t *testing.T) {
 	w, g, key := standbyWorld(t, "a", "a", "b")
 	w.down["a"] = w.now.Add(-10 * time.Minute)
 	p := policy
@@ -319,10 +332,10 @@ func TestStandbyFence_LossPromotionCarriesPeerLost(t *testing.T) {
 	if len(w.commits) != 2 {
 		t.Fatalf("commits: %+v", w.commits)
 	}
-	if c := w.commits[0]; c.Region != "a" || c.Fields.PeerLost {
+	if c := w.commits[0]; c.Region != "a" || c.Fields.PeerStandby {
 		t.Fatalf("the lost region's file: %+v", c)
 	}
-	if c := w.commits[1]; c.Region != "b" || c.Fields.Primary != "b" || !c.Fields.PeerLost {
+	if c := w.commits[1]; c.Region != "b" || c.Fields.Primary != "b" || c.Fields.PeerStandby {
 		t.Fatalf("the promotion must release the survivor: %+v", c)
 	}
 
@@ -341,7 +354,7 @@ func TestStandbyFence_LossPromotionCarriesPeerLost(t *testing.T) {
 		t.Fatalf("move back: %+v", res)
 	}
 	for _, r := range []string{"a", "b"} {
-		if f := w.files[key][r].Fields; f.Primary != "a" || f.PeerLost {
+		if f := w.files[key][r].Fields; f.Primary != "a" || f.PeerStandby != (r == "a") {
 			t.Fatalf("after the move back %s's file: %+v", r, f)
 		}
 	}
@@ -354,7 +367,7 @@ func TestStandbyFence_PlannedMoveNeverReleases(t *testing.T) {
 		t.Fatalf("%+v", res)
 	}
 	for _, c := range w.commits {
-		if c.Fields.PeerLost {
+		if c.Region == c.Fields.Primary && !c.Fields.PeerStandby {
 			t.Fatalf("a planned move released the standby: %+v", c)
 		}
 	}
@@ -371,8 +384,37 @@ func TestStandbyFence_OnlyTheNamedStandbyRegion(t *testing.T) {
 	m := Member{Name: "dr-web", Namespace: "acme", App: "web", Regions: []string{"a", "b"}}
 	gs, _ := Groups([]Member{m})
 	w = newWorld(t, []string{"a", "b"}, []Member{m}, "a")
+	w.asks(m.Key(), "a", true)
 	w.down["b"] = w.now.Add(-10 * time.Minute)
 	if res := Plan(gs[0], nil, w.view(), policy); res.Commit != nil {
 		t.Fatalf("a member without a database: %+v", res.Commit)
+	}
+}
+
+// After a loss the region that comes back first follows the new writer; the
+// planned move back to it does not begin before that.
+func TestStandbyFence_AReturnedRegionFollowsBeforeTheMoveBack(t *testing.T) {
+	w, g, _ := standbyWorld(t, "a", "a", "b")
+	w.down["a"] = w.now.Add(-10 * time.Minute)
+	p := policy
+	p.AutoPromoteOnRegionLoss = true
+	res, rec := w.run(g, nil, p, 40)
+	if res.Outcome != OutcomeConverged || rec.To != "b" {
+		t.Fatalf("the promotion: %+v", res)
+	}
+	delete(w.down, "a")
+	// First a rejoins as a follower of b: a move towards a database that still
+	// runs as the old writer is not begun.
+	if res = Plan(g, rec, w.view(), p); res.Commit != nil || res.Outcome != OutcomeBlocked {
+		t.Fatalf("a still runs as the old writer: %+v", res)
+	}
+	w.apply()
+	// It follows now, but not yet for long enough to be believed.
+	if res = Plan(g, rec, w.view(), p); res.Commit != nil || res.Outcome != OutcomeBlocked {
+		t.Fatalf("a has followed for a moment only: %+v", res)
+	}
+	w.now = w.now.Add(StandbyHold)
+	if res = Plan(g, rec, w.view(), p); res.Commit == nil || res.Commit.Region != "b" || res.Commit.Fields.Primary != "a" {
+		t.Fatalf("want the planned move back starting at b: %+v", res)
 	}
 }

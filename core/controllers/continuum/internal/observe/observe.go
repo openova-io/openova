@@ -78,6 +78,11 @@ type Target struct {
 // what Flux has applied — read from the rendered object, never inferred.
 const AnnotationTopologyPrimary = "openova.io/topology-primary"
 
+// AnnotationPeerStandbyRule is stamped ("true") by a chart that renders the
+// synchronous standby in the peer region from database.topology.peerStandby
+// (bp-postgres). A Cluster without it is planned as if there were no such rule.
+const AnnotationPeerStandbyRule = "openova.io/peer-standby-rule"
+
 // Key matches transition.Member.Key().
 func (t Target) Key() string { return t.Namespace + "/" + t.App }
 
@@ -314,6 +319,7 @@ func DBStatusOf(c *unstructured.Unstructured) transition.DBStatus {
 	d.DemotionToken, _, _ = unstructured.NestedString(c.Object, "status", "demotionToken")
 	d.LastPromotionToken, _, _ = unstructured.NestedString(c.Object, "status", "lastPromotionToken")
 	d.TopologyPrimary = c.GetAnnotations()[AnnotationTopologyPrimary]
+	d.PeerRule = c.GetAnnotations()[AnnotationPeerStandbyRule] == "true"
 	// The operator's own reading of each instance (isPrimary: no
 	// standby.signal in its data directory) — the same test CNPG uses to
 	// decide whether there is a primary to demote.

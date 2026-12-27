@@ -124,12 +124,12 @@ func TestTransitionFields_RoundTrip(t *testing.T) {
 	}
 }
 
-func TestTransitionFields_PeerLost(t *testing.T) {
+func TestTransitionFields_PeerStandby(t *testing.T) {
 	objs, err := Parse([]byte(sample))
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := TransitionFields{Primary: "hw-a", PeerLost: true}
+	want := TransitionFields{Primary: "hw-a", PeerStandby: true}
 	if n, err := SetTransitionFields(objs, want); err != nil || n != 1 {
 		t.Fatalf("set: %d %v", n, err)
 	}
@@ -137,7 +137,7 @@ func TestTransitionFields_PeerLost(t *testing.T) {
 		t.Fatalf("a second set must change nothing: %d %v", n, err)
 	}
 	out, _ := Marshal(objs)
-	if !strings.Contains(string(out), "peerLost: true") {
+	if !strings.Contains(string(out), "peerStandby: true") {
 		t.Fatalf("field not written:\n%s", out)
 	}
 	again, _ := Parse(out)
@@ -147,7 +147,7 @@ func TestTransitionFields_PeerLost(t *testing.T) {
 	if n, err := SetTransitionFields(again, TransitionFields{Primary: "hw-a"}); err != nil || n != 1 {
 		t.Fatalf("clear: %d %v", n, err)
 	}
-	if out, _ = Marshal(again); strings.Contains(string(out), "peerLost") {
+	if out, _ = Marshal(again); strings.Contains(string(out), "peerStandby") {
 		t.Fatalf("false must remove the key:\n%s", out)
 	}
 }

@@ -72,23 +72,24 @@ func TestReadStream(t *testing.T) {
 		body string
 		want want
 	}{
-		"streams, idle":                     {metrics("0", "1", row("db-b", "0")), want{yes, 0, 0, "db-a-2,db-a-3"}},
-		"streams beside its local ones":     {metrics("0", "3", row("db-a-2", "0"), row("db-b", "7"), row("db-a-3", "8")), want{yes, 7, 7, ""}},
-		"sent more than it has flushed":     {metrics("0", "1", conn{"db-b", "0", "4096", "8192"}), want{yes, 4096, 8192, "db-a-2,db-a-3"}},
-		"receives and does not apply":       {metrics("0", "1", conn{"db-b", "0", "0", many}), want{yes, 0, transition.CaughtUpLagBytes + 1, "db-a-2,db-a-3"}},
-		"two connections, one old":          {metrics("0", "2", diverged[1], row("db-b", "9")), want{yes, 9, 9, "db-a-2,db-a-3"}},
-		"no connection at all":              {metrics("0", "0"), want{no, 0, 0, "db-a-2,db-a-3"}},
-		"only its local ones":               {metrics("0", "2", row("db-a-2", "0"), row("db-a-3", "0")), want{no, 0, 0, ""}},
-		"a local one that went its own way": {metrics("0", "2", conn{"db-a-2", "1376", "-13216", "-13216"}, row("db-b", "0")), want{yes, 0, 0, "db-a-2,db-a-3"}},
-		"a local one far behind":            {metrics("0", "3", row("db-a-2", many), row("db-a-3", "0"), row("db-b", "0")), want{yes, 0, 0, "db-a-2"}},
-		"a connection of something else":    {metrics("0", "1", conn{"backup", "0", "NaN", ""}), want{no, 0, 0, "db-a-2,db-a-3"}},
-		"connected, nothing flushed yet":    {metrics("0", "1", conn{"db-b", "0", "NaN", "0"}), want{no, 0, 0, "db-a-2,db-a-3"}},
-		"a position is missing":             {metrics("0", "1", conn{"db-b", "", "0", "0"}), want{unknown, 0, 0, ""}},
-		"counts more than it lists":         {metrics("0", "1"), want{unknown, 0, 0, ""}},
-		"no count":                          {"cnpg_pg_replication_in_recovery 0\n", want{unknown, 0, 0, ""}},
-		"the instance is not a primary":     {metrics("1", "0"), want{unknown, 0, 0, ""}},
-		"not a metrics answer":              {"<html>", want{unknown, 0, 0, ""}},
-		"empty":                             {"", want{unknown, 0, 0, ""}},
+		"streams, idle":                       {metrics("0", "1", row("db-b", "0")), want{yes, 0, 0, "db-a-2,db-a-3"}},
+		"streams beside its local ones":       {metrics("0", "3", row("db-a-2", "0"), row("db-b", "7"), row("db-a-3", "8")), want{yes, 7, 7, ""}},
+		"sent more than it has flushed":       {metrics("0", "1", conn{"db-b", "0", "4096", "8192"}), want{yes, 4096, 8192, "db-a-2,db-a-3"}},
+		"receives and does not apply":         {metrics("0", "1", conn{"db-b", "0", "0", many}), want{yes, 0, transition.CaughtUpLagBytes + 1, "db-a-2,db-a-3"}},
+		"two connections, one old":            {metrics("0", "2", diverged[1], row("db-b", "9")), want{yes, 9, 9, "db-a-2,db-a-3"}},
+		"no connection at all":                {metrics("0", "0"), want{no, 0, 0, "db-a-2,db-a-3"}},
+		"only its local ones":                 {metrics("0", "2", row("db-a-2", "0"), row("db-a-3", "0")), want{no, 0, 0, ""}},
+		"a local one that went its own way":   {metrics("0", "2", conn{"db-a-2", "1376", "-13216", "-13216"}, row("db-b", "0")), want{yes, 0, 0, "db-a-2,db-a-3"}},
+		"a local one far behind":              {metrics("0", "3", row("db-a-2", many), row("db-a-3", "0"), row("db-b", "0")), want{yes, 0, 0, "db-a-2"}},
+		"without the pin one local is enough": {metrics("0", "3", row("db-a-2", many), row("db-a-3", "0"), row("db-b", "0")), want{yes, 0, 0, ""}},
+		"a connection of something else":      {metrics("0", "1", conn{"backup", "0", "NaN", ""}), want{no, 0, 0, "db-a-2,db-a-3"}},
+		"connected, nothing flushed yet":      {metrics("0", "1", conn{"db-b", "0", "NaN", "0"}), want{no, 0, 0, "db-a-2,db-a-3"}},
+		"a position is missing":               {metrics("0", "1", conn{"db-b", "", "0", "0"}), want{unknown, 0, 0, ""}},
+		"counts more than it lists":           {metrics("0", "1"), want{unknown, 0, 0, ""}},
+		"no count":                            {"cnpg_pg_replication_in_recovery 0\n", want{unknown, 0, 0, ""}},
+		"the instance is not a primary":       {metrics("1", "0"), want{unknown, 0, 0, ""}},
+		"not a metrics answer":                {"<html>", want{unknown, 0, 0, ""}},
+		"empty":                               {"", want{unknown, 0, 0, ""}},
 	}
 	for i, d := range diverged {
 		cases[fmt.Sprintf("an old writer that came back, row %d", i)] = struct {
@@ -97,7 +98,7 @@ func TestReadStream(t *testing.T) {
 		}{metrics("0", "1", d), want{no, 0, 0, "db-a-2,db-a-3"}}
 	}
 	for name, c := range cases {
-		s := transition.StandbyStream{Peer: "db-b"}
+		s := transition.StandbyStream{Peer: "db-b", Pinned: name != "without the pin one local is enough"}
 		readStream(strings.NewReader(c.body), []string{"db-a-2", "db-a-3"}, &s)
 		got := want{s.Streams, s.LagBytes, s.ApplyLagBytes, strings.Join(s.LocalMissing, ",")}
 		if got != c.want || (s.Streams == unknown) != (s.Detail != "") {
@@ -112,23 +113,23 @@ func TestReadStream(t *testing.T) {
 func TestAnOldWriterThatCameBackIsNeverTheStandby(t *testing.T) {
 	m := transition.Member{Name: "dr-pg", Namespace: "acme", App: "pg", Stateful: true, Regions: []string{"b", "a"}}
 	gs, _ := transition.Groups([]transition.Member{m})
-	p := transition.Policy{RegionLoss: 300 * time.Second, PhaseTimeout: 900 * time.Second}
-	plan := func(peerLost bool, desired string, c conn) (time.Duration, *transition.Commit) {
+	p := transition.Policy{RegionLoss: 300 * time.Second, PhaseTimeout: 900 * time.Second, GitWriterMoves: true}
+	plan := func(waits bool, desired string, c conn) (time.Duration, *transition.Commit) {
 		start := time.Date(2026, 12, 28, 0, 0, 0, 0, time.UTC)
 		clk := transition.StandbyClock{}
 		for now := start; now.Sub(start) < 4000*time.Second; now = now.Add(10 * time.Second) {
-			s := &transition.StandbyStream{Peer: "db-b"}
+			s := &transition.StandbyStream{Peer: "db-b", Pinned: waits}
 			readStream(strings.NewReader(metrics("0", "1", c)), nil, s)
 			st := func(primary bool, s *transition.StandbyStream) transition.RegionView {
 				return transition.RegionView{Reachable: true, LastSeen: now, Members: map[string]transition.MemberStatus{m.Key(): {
 					Observed: true, AppliedPrimary: "b", ReleaseReady: true,
-					DB: transition.DBStatus{Found: true, Ready: true, Primary: primary, Standby: s}}}}
+					DB: transition.DBStatus{Found: true, Ready: true, Primary: primary, PeerRule: true, Standby: s}}}}
 			}
 			v := transition.View{Now: now, Regions: map[string]transition.RegionView{"b": st(true, s), "a": st(false, nil)},
 				Files: map[string]map[string]transition.FileView{m.Key(): {
-					"b": {Exists: true, Desired: desired, Fields: regionfile.TransitionFields{Primary: "b", PeerLost: peerLost}},
+					"b": {Exists: true, Desired: desired, Fields: regionfile.TransitionFields{Primary: "b", PeerStandby: waits}},
 					"a": {Exists: true, Desired: desired, Fields: regionfile.TransitionFields{Primary: "b"}}}}}
-			clk = clk.Next(v.Regions["b"], m.Key(), peerLost, now)
+			clk = clk.Next(v.Regions["b"], m.Key(), now)
 			v.Standbys = map[string]map[string]transition.StandbyClock{m.Key(): {"b": clk}}
 			if res := transition.Plan(gs[0], nil, v, p); res.Commit != nil {
 				return now.Sub(start), res.Commit
@@ -137,21 +138,21 @@ func TestAnOldWriterThatCameBackIsNeverTheStandby(t *testing.T) {
 		return 0, nil
 	}
 	for i, d := range diverged {
-		if at, c := plan(true, "b", d); c != nil {
+		if at, c := plan(false, "b", d); c != nil {
 			t.Errorf("row %d: the released writer waits for it again after %s: %+v", i, at, c)
 		}
-		if at, c := plan(false, "b", d); c == nil || !c.Fields.PeerLost || at != p.RegionLoss+10*time.Second {
+		if at, c := plan(true, "b", d); c == nil || c.Fields.PeerStandby || at != p.RegionLoss+10*time.Second {
 			t.Errorf("row %d: the writer that waits for it is not released at its bound: %s %+v", i, at, c)
 		}
-		if at, c := plan(true, "a", d); c != nil {
+		if at, c := plan(false, "a", d); c != nil {
 			t.Errorf("row %d: the move back to it begins after %s: %+v", i, at, c)
 		}
 	}
 	// The same loop with a standby that follows does all three.
-	if at, c := plan(true, "b", row("db-b", "0")); c == nil || c.Fields.PeerLost || at != transition.StandbyHold {
+	if at, c := plan(false, "b", row("db-b", "0")); c == nil || !c.Fields.PeerStandby || at != transition.StandbyHold {
 		t.Errorf("a standby that follows is not waited for again: %s %+v", at, c)
 	}
-	if at, c := plan(false, "a", row("db-b", "0")); c == nil || at != transition.StandbyHold {
+	if at, c := plan(true, "a", row("db-b", "0")); c == nil || at != transition.StandbyHold {
 		t.Errorf("the move to a standby that follows does not begin after the hold: %s %+v", at, c)
 	}
 }
@@ -166,7 +167,8 @@ func writers(apps ...string) *Observer {
 			"spec":     map[string]interface{}{"releaseName": app, "targetNamespace": "acme"},
 		}}, &unstructured.Unstructured{Object: map[string]interface{}{
 			"apiVersion": "postgresql.cnpg.io/v1", "kind": "Cluster",
-			"metadata": map[string]interface{}{"name": app + "-db-a", "namespace": "acme", "labels": map[string]interface{}{"app.kubernetes.io/instance": app}},
+			"metadata": map[string]interface{}{"name": app + "-db-a", "namespace": "acme", "labels": map[string]interface{}{"app.kubernetes.io/instance": app},
+				"annotations": map[string]interface{}{AnnotationPeerStandbyRule: "true"}},
 			"spec": map[string]interface{}{"replica": map[string]interface{}{"self": app + "-db-a", "primary": app + "-db-a", "source": app + "-db-b"},
 				"postgresql": map[string]interface{}{"synchronous": map[string]interface{}{"number": int64(2), "standbyNamesPre": []interface{}{app + "-db-b"}}}},
 			"status": map[string]interface{}{"currentPrimary": app + "-db-a-1", "instanceNames": []interface{}{app + "-db-a-1", app + "-db-a-2"}, "instancesReportedState": map[string]interface{}{
@@ -195,7 +197,7 @@ func TestObserve_StandbyIsReadFromThePresentPrimary(t *testing.T) {
 		return io.NopCloser(strings.NewReader(metrics("0", "1", row("wp-db-b", "4096")))), nil
 	}
 	got := o.Observe(context.Background(), targets("wp"))["acme/wp"].DB.Standby
-	if got == nil || got.Peer != "wp-db-b" || !got.CaughtUp() || !slices.Equal(got.LocalMissing, []string{"wp-db-a-2"}) || len(asked) != 1 || asked[0] != "192.0.2.10" {
+	if got == nil || !got.Pinned || got.Peer != "wp-db-b" || !got.CaughtUp() || !slices.Equal(got.LocalMissing, []string{"wp-db-a-2"}) || len(asked) != 1 || asked[0] != "192.0.2.10" {
 		t.Fatalf("asked %v, got %+v", asked, got)
 	}
 	// The reading reaches the other region whole.
@@ -214,14 +216,38 @@ func TestObserve_StandbyIsReadFromThePresentPrimary(t *testing.T) {
 		t.Fatal(err)
 	}
 	_ = unstructured.SetNestedField(cl.Object, int64(1), "spec", "postgresql", "synchronous", "number")
-	if locals := localStandbys(cl); locals != nil {
-		t.Fatalf("number 1 with the peer named: %v", locals)
+	if pinned, locals := standbysOf(cl); !pinned || locals != nil {
+		t.Fatalf("number 1 with the peer named: %t %v", pinned, locals)
 	}
 
 	// A failed read is no reading; it never says "no connection".
 	o.Metrics = func(context.Context, string) (io.ReadCloser, error) { return nil, errors.New("refused") }
 	if got := o.Observe(context.Background(), targets("wp"))["acme/wp"].DB.Standby; got == nil || got.Streams != transition.Unknown || !strings.Contains(got.Detail, "refused") {
 		t.Fatalf("failed read: %+v", got)
+	}
+}
+
+// A Cluster whose chart does not declare the rule (a pair of another chart, or
+// this one before it) is not asked and carries nothing of the rule.
+func TestObserve_StandbyOnlyOfAChartThatDeclaresIt(t *testing.T) {
+	for name, annotations := range map[string]map[string]string{"declared": {AnnotationPeerStandbyRule: "true"}, "none": nil, "another value": {AnnotationPeerStandbyRule: "false"}} {
+		o, asked := writers("wp"), 0
+		o.Metrics = func(context.Context, string) (io.ReadCloser, error) {
+			asked++
+			return nil, errors.New("refused")
+		}
+		cl, err := o.Dyn.Resource(CNPGClusterGVR).Namespace("acme").Get(context.Background(), "wp-db-a", metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		cl.SetAnnotations(annotations)
+		if _, err := o.Dyn.Resource(CNPGClusterGVR).Namespace("acme").Update(context.Background(), cl, metav1.UpdateOptions{}); err != nil {
+			t.Fatal(err)
+		}
+		db, declared := o.Observe(context.Background(), targets("wp"))["acme/wp"].DB, name == "declared"
+		if db.PeerRule != declared || (db.Standby != nil) != declared || (asked == 1) != declared || !db.Primary {
+			t.Errorf("%s: asked %d, %+v", name, asked, db)
+		}
 	}
 }
 
