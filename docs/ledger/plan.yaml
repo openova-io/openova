@@ -61037,3 +61037,28 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "The remainder of SVC-622. Every mail of an installation greets the receiving server with the installation's own domain and goes only to a mail server whose certificate was checked. Three things were left: the notification service still greets as 'localhost', the default of the library call it uses; on the parent the sign-in service does not check the certificate of the mail Service inside the cluster, because the name in that certificate has to be read first; and a subject with letters outside ASCII has not been examined. Proof on an installation: the source of a received notification shows the greeting with the sender's own domain, a mail server with a wrong certificate is refused with a plain error in the log, and a subject with an accent arrives readable."
+- id: SEC-614
+  title: "A second region's mesh certificates are issued by themselves once its authority is signed"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "On a new Sovereign of two regions the four certificates of the mesh between the regions were refused in the second region: cert-manager could sign in to the secret store there before the parent had signed that region's certificate authority, and a refused request is asked again only after one hour, then two, so the mesh stood still until someone deleted the requests by hand. The role cert-manager signs in with is now written in a second region only once the region's authority is served. Until then the issuers are not Ready and the requests wait; within minutes of the signing they are issued without a hand. The first region and a single region are unchanged. Found on 27 December by the audit of the hand repairs of the standing pair, before the release that the next pair is created from."
