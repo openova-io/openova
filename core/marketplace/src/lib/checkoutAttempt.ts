@@ -6,10 +6,12 @@
 // after a reload, the voucher is used up by the order itself, the Organization
 // list may not be readable. So the whole order is kept with its key before it is
 // sent, and as long as it has no answer exactly that is sent again, before any
-// other order. It outlives a lost connection, a gateway error, a reload, a
-// sign-out and an expired session (after these two without a voucher order's
-// content, see forgetVoucherCodes); it is offered to the customer who sent it
-// and to nobody else.
+// other order. A repeat that is refused proves nothing about the first sending,
+// which may still be on its way: the page then asks about the key, and only
+// "paid" or "not placed" ends the kept order. It outlives a lost connection, a
+// gateway error, a reload, a sign-out and an expired session (after these two
+// without a voucher order's content, see forgetVoucherCodes); it is offered to
+// the customer who sent it and to nobody else.
 
 import type { CheckoutRequest } from './api';
 
@@ -56,12 +58,29 @@ export function endCheckoutAttempt(userId: string, key: string): void {
 }
 
 /**
+ * The question what became of a kept order. It never pays (`asks_only`). Billing
+ * answers 422 when the key has paid an order (saysAlreadyPaid). Otherwise it
+ * closes the key and says so (saysNotPlaced): also the order itself, should it
+ * arrive later, is then refused.
+ */
+export function questionAbout({ key, tenant }: CheckoutAttempt): CheckoutAttempt {
+  return {
+    key,
+    tenant,
+    asksOnly: true,
+    purchase: {
+      plan_id: '-', package_sku: '-', apps: [], addons: [], tenant_id: tenant.id, asks_only: true,
+      // A billing that does not know `asks_only` refuses this one: a spend
+      // limit belongs to grow mode only.
+      spend_limit_month: '0',
+    },
+  };
+}
+
+/**
  * When the session ends (sign-out, or a 401 that no refresh repairs): whoever
  * reads a voucher code can redeem it, so no code stays in the browser. Of a
- * voucher order only its key and its Organization stay, as a question that never
- * pays (`asks_only`). Billing answers 422 when the key has paid an order
- * (saysAlreadyPaid). Otherwise it closes the key and says so (saysNotPlaced):
- * also the order itself, should it arrive later, is then refused.
+ * voucher order only its key and its Organization stay, as questionAbout it.
  */
 export function forgetVoucherCodes(): void {
   const names = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '');
@@ -74,18 +93,7 @@ export function forgetVoucherCodes(): void {
     const code = attempt.purchase.promo_code;
     if (!code) continue;
     if (localStorage.getItem('org-pending-voucher') === code) localStorage.removeItem('org-pending-voucher');
-    const question: CheckoutAttempt = {
-      key: attempt.key,
-      tenant: attempt.tenant,
-      asksOnly: true,
-      purchase: {
-        plan_id: '-', package_sku: '-', apps: [], addons: [], tenant_id: attempt.tenant.id, asks_only: true,
-        // A billing that does not know `asks_only` refuses this one: a spend
-        // limit belongs to grow mode only.
-        spend_limit_month: '0',
-      },
-    };
-    localStorage.setItem(name, JSON.stringify(question));
+    localStorage.setItem(name, JSON.stringify(questionAbout(attempt)));
   }
 }
 
@@ -99,8 +107,8 @@ export function saysAlreadyPaid(e: Refusal): boolean {
 
 /**
  * Is this refusal billing's "nothing was paid under this key, and nothing will
- * be"? Only this ends a question: any other refusal may come from a billing that
- * did not close the key, while the order itself is still on its way.
+ * be"? Apart from "paid", only this ends an order that was sent before: any other
+ * refusal leaves the key open, while the first sending is still on its way.
  */
 export function saysNotPlaced(e: Refusal): boolean {
   return e?.status === 409 && codeOf(e) === 'order-not-placed';
@@ -117,16 +125,23 @@ function codeOf(e: Refusal): unknown {
 }
 
 /**
- * Does this refusal prove that no order was paid under the key?
- *
- * On the first sending every 4xx does (408 is a proxy giving up on an answer).
- * On a repeat only the statuses billing decides after it looked the key up do:
- * the sign-in, the rate limit and the owner check refuse before that, so the
- * first sending may still have been paid.
+ * Does this refusal of the FIRST sending prove that no order was paid under the
+ * key? Every 4xx does (408 is a proxy giving up on an answer). It proves nothing
+ * on a repeat, see refusesRepeat.
  */
-export function provesNoOrder(status: number, repeated: boolean): boolean {
-  if (repeated) return [400, 402, 409, 422].includes(status);
+export function provesNoOrder(status: number): boolean {
   return status >= 400 && status < 500 && status !== 408;
+}
+
+/**
+ * Was the repeat refused for its content (the offer changed, the Organization is
+ * gone, the credit is spent) and not for its key? Then no further repeat gets an
+ * answer, and the page asks questionAbout the key. Without a session (401) or
+ * past the rate limit (429) the question would be refused as well.
+ */
+export function refusesRepeat(e: Refusal): boolean {
+  const status = e?.status ?? 0;
+  return provesNoOrder(status) && status !== 401 && status !== 429 && !saysAlreadyPaid(e) && !saysNotPlaced(e);
 }
 
 export const ATTEMPT_STRINGS = {

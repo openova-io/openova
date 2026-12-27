@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { endCheckoutAttempt, forgetVoucherCodes, keepCheckoutAttempt, provesNoOrder, saysAlreadyPaid, saysNotPlaced, unansweredCheckout } from './checkoutAttempt';
+import { endCheckoutAttempt, forgetVoucherCodes, keepCheckoutAttempt, provesNoOrder, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout } from './checkoutAttempt';
 
 const purchase = { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: 'org-a', promo_code: 'WELCOME-5' };
 const tenant = { id: 'org-a', slug: 'demo-co' };
@@ -72,11 +72,17 @@ describe('the order that was sent and has no answer', () => {
   });
 
   it.each([
-    // status, first sending, repeat
-    [0, false, false], [400, true, true], [401, true, false], [402, true, true], [403, true, false], [408, false, false],
+    // status, ends a first sending, asks about a repeat
+    [0, false, false], [400, true, true], [401, true, false], [402, true, true], [403, true, true], [408, false, false],
     [409, true, true], [422, true, true], [429, true, false], [500, false, false], [502, false, false],
-  ])('status %i proves that nothing was paid: first %s, repeat %s', (status, first, repeat) => {
-    expect(provesNoOrder(status, false)).toBe(first);
-    expect(provesNoOrder(status, true)).toBe(repeat);
+  ])('status %i: ends a first sending %s, asks about a repeat %s', (status, first, repeat) => {
+    expect(provesNoOrder(status)).toBe(first);
+    expect(refusesRepeat({ status, body: '{"error":"x"}' })).toBe(repeat);
+  });
+
+  it.each([
+    [422, '{"error":"x","code":"idempotency-key-reused"}'], [409, '{"error":"x","code":"order-not-placed"}'],
+  ])('%i with %s is the answer about the key: nothing is left to ask', (status, body) => {
+    expect(refusesRepeat({ status, body })).toBe(false);
   });
 });

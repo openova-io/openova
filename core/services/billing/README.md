@@ -32,7 +32,9 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
   409 with the code `order-not-placed`, and every later request under it gets
   the same, also the first one when it arrives late. A question that comes
   while the first request runs waits for it under the customer's row lock. So
-  "not placed" is final and the customer can order anew without paying twice.
+  "not placed" is final and the customer can order anew without paying twice. The
+  question is about the caller's own key, so it is answered also when the
+  Organization is gone. The storefront asks it whenever a repeat is refused.
 - **A refused or failed attempt** leaves no key: the same key may run again.
 - **Two keys** are two orders, also for one Organization. So a client keeps what
   it sent, with its key, and repeats exactly that until it has an answer; it

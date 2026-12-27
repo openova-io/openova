@@ -479,6 +479,41 @@ func TestCheckoutKey_QuestionNeedsNoOffer(t *testing.T) {
 	s.saysNotPlaced(s.post("attempt-1", question()))
 }
 
+// The Organization can be gone when the client asks. The answer is about the
+// caller's own key, so it does not depend on being the owner any more; an order
+// for such an Organization is refused as before.
+func TestCheckoutKey_QuestionAboutAnOrganizationThatIsGone(t *testing.T) {
+	noCheckoutLimit(t)
+	s := newKeyShop(t)
+	s.post("attempt-paid", xlFor("org-a"))
+	srv, launches := tenantStandIn(t, nil)
+	s.h.TenantURL, s.launches = srv.URL, launches
+
+	s.saysPaid(s.post("attempt-paid", question()))
+	s.saysNotPlaced(s.post("attempt-lost", question()))
+	if rec := s.post("attempt-new", xlFor("org-a")); rec.Code != http.StatusForbidden {
+		t.Errorf("an order for a gone Organization: %d (%s), want 403", rec.Code, rec.Body)
+	}
+	var rows, orders int
+	s.scan(&rows, `SELECT count(*) FROM checkout_keys`)
+	s.scan(&orders, `SELECT count(*) FROM orders`)
+	if rows != 2 || orders != 1 || s.launches.Load() != 0 {
+		t.Errorf("%d kept rows, %d orders, %d starts, want 2, 1 and 0", rows, orders, s.launches.Load())
+	}
+}
+
+// Nobody learns anything about another customer's key, also not by its name.
+func TestCheckoutKey_QuestionAboutAnotherCustomersKey(t *testing.T) {
+	noCheckoutLimit(t)
+	s := newKeyShop(t)
+	first := s.post("attempt-1", xlFor("org-a"))
+	rec := httptest.NewRecorder()
+	s.h.Checkout(rec, s.request("attempt-1", s.stranger, question()))
+	s.saysNotPlaced(rec)
+	s.sameAnswer(first, s.post("attempt-1", xlFor("org-a")))
+	s.paid(1)
+}
+
 // The kept rows never stand in the way of an erasure: they go with the order
 // and with the customer.
 func TestCheckoutKey_GoesWithTheOrderAndTheCustomer(t *testing.T) {

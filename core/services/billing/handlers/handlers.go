@@ -224,7 +224,8 @@ func (h *Handler) checkoutCustomer(ctx context.Context, userID, tenantID string)
 // Checkout creates an order the wallet's credit covers in full, or refuses.
 //
 // The order is for an Organization the caller is owner or admin of; for any
-// other the answer is 403 and nothing is written (caller.go).
+// other the answer is 403 and nothing is written (caller.go). A question about a
+// key (asks_only) needs no Organization, see answerQuestion.
 //
 // A promo code is redeemed as credit inside the checkout transaction, before
 // the balance is read under the customer lock — it only adds credit. There is
@@ -279,6 +280,11 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if req.AsksOnly {
+		h.answerQuestion(w, r, req, userID, sentKey)
+		return
+	}
+
 	// The order starts the Organization it names, so the caller must be its
 	// owner or admin. A refusal comes before every write (caller.go).
 	if refusal := h.refuseUnlessOwner(r, req.TenantID); refusal != nil {
@@ -322,18 +328,6 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 			}
 			return
 		}
-	}
-
-	if req.AsksOnly {
-		cust, err := h.checkoutCustomer(ctx, userID, req.TenantID)
-		if err == nil {
-			err = h.Store.CloseCheckout(ctx, cust.ID, req.TenantID, key)
-		}
-		if !answerRepeatedCheckout(w, err) {
-			slog.Error("checkout: answer question", "error", err)
-			respond.Error(w, http.StatusInternalServerError, "failed to look up the order")
-		}
-		return
 	}
 
 	priced, err := h.priceOrder(ctx, req.pricing(topology))
