@@ -1,6 +1,6 @@
 # ADR-0051 — An Organization's agents may run as Pods of their own
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-28
 
 ## Context
