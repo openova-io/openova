@@ -279,6 +279,47 @@ func TestCheckoutKey_SameKeyOtherContent_422NothingWritten(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "order_id") {
 		t.Errorf("the refusal carries the first answer: %s", rec.Body)
 	}
+	s.saysPaid(rec)
+	s.paid(1)
+}
+
+// saysPaid checks the code by which a client tells "this key has paid an
+// order" from a refusal of the order itself (saysAlreadyPaid in
+// core/marketplace/src/lib/checkoutAttempt.ts).
+func (s *keyShop) saysPaid(rec *httptest.ResponseRecorder) {
+	s.Helper()
+	var body struct{ Error, Code string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		s.Fatalf("body %s: %v", rec.Body, err)
+	}
+	if rec.Code != http.StatusUnprocessableEntity || body.Error == "" || body.Code != "idempotency-key-reused" {
+		s.Errorf("%d %s, want 422 with the code idempotency-key-reused", rec.Code, rec.Body)
+	}
+}
+
+// A release of billing that reads one more field gives every kept key another
+// fingerprint. The repeat then says that the key has paid, and pays nothing.
+func TestCheckoutKey_KeptByAnEarlierRelease_SaysPaid(t *testing.T) {
+	s := newKeyShop(t)
+	s.post("attempt-1", xlFor("org-a"))
+	s.exec(`UPDATE checkout_keys SET fingerprint = 'of-an-earlier-release'`)
+	s.saysPaid(s.post("attempt-1", xlFor("org-a")))
+	s.paid(1)
+}
+
+// What the storefront sends for an order whose voucher code it removed at
+// sign-out (forgetVoucherCodes in core/marketplace/src/lib/checkoutAttempt.ts):
+// it learns whether the key has paid, and can never pay itself, although the
+// customer's credit would cover an order.
+func TestCheckoutKey_QuestionAfterSignOut_NeverPays(t *testing.T) {
+	s := newKeyShop(t)
+	question := checkoutRequest{PlanID: "-", PackageSKU: "-", TenantID: "org-a", SpendLimitMonth: "0"}
+	if rec := s.post("attempt-1", question); rec.Code != http.StatusBadRequest {
+		t.Fatalf("nothing paid yet: %d (%s), want 400", rec.Code, rec.Body)
+	}
+	s.paid(0)
+	s.post("attempt-1", xlFor("org-a"))
+	s.saysPaid(s.post("attempt-1", question))
 	s.paid(1)
 }
 
@@ -349,13 +390,13 @@ func TestCheckoutKey_RepeatNeedsNoOffer(t *testing.T) {
 	s.paid(1)
 }
 
-// A sent key is kept 24 hours, a request without one is a repeat for two
+// A sent key is kept 365 days, a request without one is a repeat for two
 // minutes. An expired key is ignored and removed at the customer's next order.
 func TestCheckoutKey_KeepingTime(t *testing.T) {
 	for _, tc := range []struct {
 		key  string
 		keep time.Duration
-	}{{"attempt-1", 24 * time.Hour}, {"", 2 * time.Minute}} {
+	}{{"attempt-1", 365 * 24 * time.Hour}, {"", 2 * time.Minute}} {
 		t.Run("key="+tc.key, func(t *testing.T) {
 			s := newKeyShop(t)
 			s.post(tc.key, xlFor("org-a"))

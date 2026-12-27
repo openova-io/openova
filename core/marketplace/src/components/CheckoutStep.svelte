@@ -5,7 +5,7 @@
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
-  import { ATTEMPT_STRINGS, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, repeatable, unansweredCheckout, type CheckoutAttempt } from '../lib/checkoutAttempt';
+  import { ATTEMPT_STRINGS, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, saysAlreadyPaid, unansweredCheckout, type CheckoutAttempt } from '../lib/checkoutAttempt';
   import { creditCoversOrder, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
   import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
   import PinInput6 from './PinInput6.svelte';
@@ -393,19 +393,28 @@
     try {
       billing = await createCheckout(attempt.purchase, attempt.key);
     } catch (e: any) {
+      if (saysAlreadyPaid(e)) {
+        // Paid, and billing started its Organization with that order.
+        endCheckoutAttempt(userId, attempt.key);
+        if (attempt.purchase.promo_code) localStorage.removeItem('org-pending-voucher');
+        openOrganization(attempt.tenant);
+        return;
+      }
       if (provesNoOrder(e?.status ?? 0, repeated)) {
-        endCheckoutAttempt(userId);
-        unanswered = null;
+        endCheckoutAttempt(userId, attempt.key);
+        unanswered = unansweredCheckout(userId);
       } else {
         unanswered = attempt;
       }
       throw e;
     }
-    endCheckoutAttempt(userId);
-    if (!billing.paid_by_credit) {
-      unanswered = null;
+    // Only billing's own "paid" is the answer. A 200 that does not say so (a
+    // proxy's page, an empty body) leaves the order kept.
+    if (billing?.paid_by_credit !== true) {
+      unanswered = attempt;
       throw new Error('Checkout did not complete. Please try again.');
     }
+    endCheckoutAttempt(userId, attempt.key);
     // The stash of the /redeem landing (#116) is spent with the order, so a
     // future signup does not silently carry over somebody else's voucher.
     if (attempt.purchase.promo_code) localStorage.removeItem('org-pending-voucher');
@@ -470,25 +479,13 @@
     const attempt = unanswered;
     checkoutLoading = true;
     try {
-      if (repeatable(attempt)) {
-        await sendAttempt(user.id, attempt, true);
-        return;
-      }
-      // Billing no longer knows the key, so sending it again could pay twice.
-      // The Organization tells: it waits for its payment until an order paid it.
-      const org = (await readMyOrgs()).find((o) => o.id === attempt.tenant.id && o.status !== 'deleted');
-      endCheckoutAttempt(user.id);
-      if (org && org.status !== 'pending_payment') {
-        openOrganization(attempt.tenant);
-        return;
-      }
-      unanswered = null;
-      provisionError = org ? ATTEMPT_STRINGS.neverPlaced : ATTEMPT_STRINGS.organizationGone;
+      await sendAttempt(user.id, attempt, true);
+      return;
     } catch (e: any) {
-      if (!unanswered) {
+      if (unanswered?.key !== attempt.key) {
         provisionError = ATTEMPT_STRINGS.neverPlaced;
         balanceReads += 1;
-      } else if (e instanceof RateLimitError || e.message === ATTEMPT_STRINGS.orgsUnread) {
+      } else if (e instanceof RateLimitError) {
         provisionError = e.message;
       } else {
         provisionError = ATTEMPT_STRINGS.stillNoAnswer;
@@ -522,6 +519,7 @@
       return;
     }
     checkoutLoading = true;
+    let sent: CheckoutAttempt | null = null;
     try {
       // Step 1: Create the tenant (workspace). Re-use a previously created
       // tenant for this cart — but only after verifying it still exists on the
@@ -578,10 +576,12 @@
         checkoutLoading = false;
         return;
       }
-      await sendAttempt(user.id, keepCheckoutAttempt(user.id, purchase, tenant), false);
+      sent = keepCheckoutAttempt(user.id, purchase, tenant);
+      await sendAttempt(user.id, sent, false);
     } catch (e: any) {
       // The panel of the unanswered order says what happened and what to do.
-      provisionError = unanswered && !(e instanceof RateLimitError) ? '' : e.message || 'Failed to create Organization';
+      const kept = sent !== null && unanswered?.key === sent.key;
+      provisionError = kept && !(e instanceof RateLimitError) ? '' : e.message || 'Failed to create Organization';
       if (e instanceof InsufficientCreditError) {
         // What is missing after the voucher that was sent, if one was. The
         // credit on the page was out of date: read it again.
@@ -733,7 +733,7 @@
           <div class="mb-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] p-4" role="status" data-testid="checkout-unanswered">
             <p class="text-sm font-medium text-[var(--color-text-strong)]">{ATTEMPT_STRINGS.title}</p>
             <p class="mt-2 text-sm text-[var(--color-text)]">Organization: <span class="font-medium">{unanswered.tenant.slug}</span></p>
-            <p class="mt-2 text-xs text-[var(--color-text-dim)]">{ATTEMPT_STRINGS.detail}</p>
+            <p class="mt-2 text-xs text-[var(--color-text-dim)]">{unanswered.asksOnly ? ATTEMPT_STRINGS.signedOut : ATTEMPT_STRINGS.detail}</p>
           </div>
         {:else}
         <!-- Workspace details — single source of truth for subdomain is AddonsStep.

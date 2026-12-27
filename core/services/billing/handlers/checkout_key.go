@@ -20,7 +20,8 @@ import (
 // transaction (store/checkout_key.go), for the caller and the Organization.
 //
 //   - the same key and the same content: the first answer again, no second order
-//   - the same key and another content: 422, nothing written
+//   - the same key and another content: 422 with the code
+//     idempotency-key-reused, nothing written; the key has paid an order
 //   - a key whose attempt was refused or failed: runs as if it were new
 //   - no key: a repeat of the same content within unkeyedCheckoutKept is the
 //     same order
@@ -29,8 +30,10 @@ const (
 	maxIdempotencyKey    = 255
 
 	// sentCheckoutKeyKept is how long a client may repeat a request it sent
-	// with a key.
-	sentCheckoutKeyKept = 24 * time.Hour
+	// with a key: a year, because a customer may come back to an unanswered
+	// order much later, and a forgotten key would pay it a second time. The
+	// customer's next paid checkout removes the keys past it.
+	sentCheckoutKeyKept = 365 * 24 * time.Hour
 	// unkeyedCheckoutKept is how long the same content without a key counts as
 	// a repeat: long enough for a double click and a client's retry after a
 	// timeout, short enough that ordering the same again stays possible.
@@ -88,7 +91,10 @@ func answerRepeatedCheckout(w http.ResponseWriter, err error) bool {
 		writeCheckoutAnswer(w, repeated.Answer)
 	case errors.Is(err, store.ErrCheckoutKeyReused):
 		slog.Warn("checkout: key reused with another content")
-		respond.Error(w, http.StatusUnprocessableEntity, "this Idempotency-Key was already used for another order")
+		respond.JSON(w, http.StatusUnprocessableEntity, map[string]string{
+			"error": "this Idempotency-Key was already used for another order",
+			"code":  "idempotency-key-reused",
+		})
 	default:
 		return false
 	}

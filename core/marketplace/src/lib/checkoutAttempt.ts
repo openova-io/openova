@@ -7,22 +7,19 @@
 // list may not be readable. So the whole order is kept with its key before it is
 // sent, and as long as it has no answer exactly that is sent again, before any
 // other order. It outlives a lost connection, a gateway error, a reload and a
-// sign-out; it is offered to the customer who sent it and to nobody else.
+// sign-out (then without a voucher order's content, see forgetVoucherCodes); it
+// is offered to the customer who sent it and to nobody else.
 
 import type { CheckoutRequest } from './api';
 
 const STORE_PREFIX = 'org-checkout-attempt:'; // + the customer's id
 
-// Billing knows a key for 24 hours (sentCheckoutKeyKept in core/services/billing).
-// After that a repeat would be a new order, so a kept order is not repeated
-// blindly near that end.
-const REPEATABLE_MS = 23 * 60 * 60 * 1000;
-
 export type CheckoutAttempt = {
   key: string;
   purchase: CheckoutRequest;
   tenant: { id: string; slug: string; console_host?: string };
-  sentAt: number;
+  /** The purchase is only a question about the key (forgetVoucherCodes). */
+  asksOnly?: boolean;
 };
 
 function newKey(): string {
@@ -34,7 +31,7 @@ function newKey(): string {
 export function keepCheckoutAttempt(
   userId: string, purchase: CheckoutRequest, tenant: CheckoutAttempt['tenant'],
 ): CheckoutAttempt {
-  const attempt = { key: newKey(), purchase, tenant, sentAt: Date.now() };
+  const attempt = { key: newKey(), purchase, tenant };
   localStorage.setItem(STORE_PREFIX + userId, JSON.stringify(attempt));
   return attempt;
 }
@@ -49,14 +46,56 @@ export function unansweredCheckout(userId: string): CheckoutAttempt | null {
   }
 }
 
-/** The order has its answer: the next one is a new order. */
-export function endCheckoutAttempt(userId: string): void {
-  localStorage.removeItem(STORE_PREFIX + userId);
+/**
+ * The order with this key has its answer: the next one is a new order. Another
+ * tab may have kept a later order meanwhile; that one has no answer yet and stays.
+ */
+export function endCheckoutAttempt(userId: string, key: string): void {
+  if (unansweredCheckout(userId)?.key === key) localStorage.removeItem(STORE_PREFIX + userId);
 }
 
-/** Does billing still know the key, so that sending it again cannot pay twice? */
-export function repeatable(attempt: CheckoutAttempt): boolean {
-  return Date.now() - attempt.sentAt < REPEATABLE_MS;
+/**
+ * At sign-out: whoever reads a voucher code can redeem it, so no code stays in
+ * the browser. Of a voucher order only its key and its Organization stay, as a
+ * question that can never pay. Billing looks the key up first: when it has paid
+ * an order it answers 422 (saysAlreadyPaid). Otherwise it refuses with 400,
+ * because a spend limit belongs to grow mode only (checkOverage in
+ * core/services/billing): the order was not placed.
+ */
+export function forgetVoucherCodes(): void {
+  const names = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '');
+  for (const name of names.filter((n) => n.startsWith(STORE_PREFIX))) {
+    const attempt = unansweredCheckout(name.slice(STORE_PREFIX.length));
+    if (!attempt) {
+      localStorage.removeItem(name);
+      continue;
+    }
+    const code = attempt.purchase.promo_code;
+    if (!code) continue;
+    if (localStorage.getItem('org-pending-voucher') === code) localStorage.removeItem('org-pending-voucher');
+    const question: CheckoutAttempt = {
+      key: attempt.key,
+      tenant: attempt.tenant,
+      asksOnly: true,
+      purchase: {
+        plan_id: '-', package_sku: '-', apps: [], addons: [], tenant_id: attempt.tenant.id, spend_limit_month: '0',
+      },
+    };
+    localStorage.setItem(name, JSON.stringify(question));
+  }
+}
+
+/**
+ * Is this refusal billing's "the key has paid an order, with another content"?
+ * It says so only for a key that paid, so the order went through.
+ */
+export function saysAlreadyPaid(e: { status?: number; body?: string }): boolean {
+  if (e?.status !== 422) return false;
+  try {
+    return JSON.parse(e.body ?? '')?.code === 'idempotency-key-reused';
+  } catch {
+    return false;
+  }
 }
 
 /**
@@ -74,11 +113,11 @@ export function provesNoOrder(status: number, repeated: boolean): boolean {
 
 export const ATTEMPT_STRINGS = {
   title: 'Your order was sent, but its answer did not arrive',
-  detail: 'Ask for the answer below. The same order is sent again, and you pay for it once, also if the first one went through.',
+  detail: 'Ask for the answer below. The same order is sent again, and you pay for it once, also if the first one went through. If it went through, your Organization starts by itself, also if you never press.',
+  signedOut: 'You signed out before the answer arrived, so the voucher code was removed from this browser. If the order went through, your Organization starts by itself, also if you never press. Ask below to see it. If the order was not placed, you did not pay and can then enter the code again.',
   button: 'Ask for my order',
   settledElsewhere: 'Your orders changed in another tab. Please check this page and press again.',
   neverPlaced: 'Your earlier order was not placed and you did not pay for it. Please check this order and press again.',
-  organizationGone: 'The Organization of your earlier order no longer exists. Please check this order and press again.',
   stillNoAnswer: 'There is still no answer. Your order is kept: please try again in a moment.',
   orgsUnread: 'We could not read your Organizations. Nothing was sent. Please try again.',
 } as const;
