@@ -76,17 +76,6 @@ name: Playwright E2E (console / marketplace / sovereign-admin)
 # every PR) rather than silently swallowing the failures. Fixing the drift
 # itself is #5762's job, not this PR's.
 #
-# core/marketplace's customer-journey.spec.ts also surfaced one real
-# finding: test `05b` mocks a 0-live-org persona while claiming to test the
-# owner-redirect path, and asserts UI copy ("Taking you to your dashboard")
-# that does not exist anywhere in `src/` — the underlying
-# resolveRedeemDestination() logic is correct and already unit-tested
-# (redeemDestination.test.ts CONTROL 4); the e2e assertion is stale. Marked
-# `test.fail()` directly in the spec (same idiom `redeemDestination.test.ts`
-# already uses via vitest's `it.fails()` for the *actual* open gap, #5421)
-# so it stays a live, visible tripwire instead of a silent skip — also
-# tracked in #5762.
-#
 # NO separate "zero executed specs" vacuity step (unlike the go-modules
 # matrix in test-ungated-trees.yaml, which needs one): verified locally
 # that `npx playwright test <nonexistent-or-non-matching-pattern>` prints

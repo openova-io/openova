@@ -25,6 +25,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { resolveReturningVisitor } from './returningVisitor';
+import { PENDING_VOUCHER_KEY, isVoucherVisit } from './voucherVisit';
 import { STORED_ORG_KEYS, decideStoredOrg, type OrgCheckAnswer } from './storedOrg';
 
 const LAYOUT = join(__dirname, '..', 'layouts', 'Layout.astro');
@@ -255,6 +256,82 @@ describe('Layout.astro inline redirect — the SHIPPED script (#5940, row 91)', 
     ] as const) {
       const out = await runLayoutScripts({ host: SOV_MARKETPLACE, cookie: HINT('uatco'), pathname, search });
       expect(out.replaceCalls, `${pathname}${search} must stay put`).toBe(0);
+    }
+  });
+});
+
+// ── A voucher and its order ──────────────────────────────────────────────
+//
+// A voucher is spent by ordering in the storefront. Handing a signed-in owner
+// to the console on the way lost the code.
+describe('Layout.astro inline redirect: a voucher keeps its holder in the storefront', () => {
+  const ORDER_STEPS = ['/plans', '/apps', '/app', '/addons', '/bcp', '/review', '/checkout'];
+  const ORGS = '/api/tenant/orgs';
+  const LIVE = { status: 200, body: [{ id: 'o1', slug: 'uatco', status: 'active' }] };
+  const visit = (pathname: string, search: string, pending: string) =>
+    runLayoutScripts({
+      host: SOV_MARKETPLACE,
+      cookie: HINT('uatco'),
+      pathname,
+      search,
+      localStorage: pending ? { [PENDING_VOUCHER_KEY]: pending } : {},
+    });
+
+  it('stays on the voucher link with a console session, with and without the slash', async () => {
+    for (const pathname of ['/redeem', '/redeem/']) {
+      const out = await visit(pathname, '?code=WELCOME-5', '');
+      expect(out.replaceCalls, pathname).toBe(0);
+    }
+  });
+
+  it('stays on the voucher link with a marketplace token, without asking the server', async () => {
+    const out = await runLayoutScripts({
+      host: SOV_MARKETPLACE,
+      cookie: '',
+      pathname: '/redeem/',
+      search: '?code=WELCOME-5',
+      localStorage: { 'org-token': 'a-token' },
+      api: { [ORGS]: LIVE },
+    });
+    expect(out.replaceCalls).toBe(0);
+    expect(out.fetched).toEqual([]);
+  });
+
+  it('stays on every order step while the voucher is pending', async () => {
+    for (const step of ORDER_STEPS) {
+      expect((await visit(step, '', 'WELCOME-5')).replaceCalls, step).toBe(0);
+      expect((await visit(`${step}/`, '', 'WELCOME-5')).replaceCalls, `${step}/`).toBe(0);
+    }
+  });
+
+  it('CONTROL: without a voucher the owner is still handed to the console', async () => {
+    for (const [pathname, search, pending] of [
+      ['/redeem', '', ''],
+      ['/redeem', '?code=%20', ''],
+      ['/redeem', '', 'WELCOME-5'],
+      ['/', '', 'WELCOME-5'],
+      ['/', '?code=WELCOME-5', ''],
+      ['/plans', '', ''],
+      ['/checkout', '', ' '],
+    ] as const) {
+      const out = await visit(pathname, search, pending);
+      expect(out.replaced, `${pathname}${search} pending='${pending}'`).toBe(
+        'https://console.uatco.t92.omani.works/dashboard',
+      );
+    }
+  });
+
+  it('the inline copy agrees with isVoucherVisit on every page', async () => {
+    const paths = ['/', '/redeem', '/redeem/', '/redeemed', '/application', ...ORDER_STEPS];
+    for (const path of paths) {
+      for (const search of ['', '?code=', '?code=WELCOME-5']) {
+        for (const pendingVoucher of ['', 'WELCOME-5']) {
+          const out = await visit(path, search, pendingVoucher);
+          expect(out.replaceCalls === 0, `${path}${search} pending='${pendingVoucher}'`).toBe(
+            isVoucherVisit({ path, search, pendingVoucher }),
+          );
+        }
+      }
     }
   });
 });
