@@ -23,6 +23,7 @@ type copier struct {
 	ghcr, origin *url.URL
 	authfile     string
 	copyLimit    time.Duration
+	limit        time.Duration // the time the reads of one image have, a copy aside
 	settle       time.Duration // how long a fetched layer may take to be answered
 	settleEvery  time.Duration
 }
@@ -75,6 +76,8 @@ func runOriginCopy(args []string, in io.Reader, stdout, stderr io.Writer) int {
 	parallel := fs.Int("parallel", 6, "images handled at the same time")
 	settle := fs.Duration("settle", 5*time.Minute, "how long the pull-through project may take to keep a layer it was asked for")
 	settleEvery := fs.Duration("settle-every", 5*time.Second, "how often that is read again")
+	pause := fs.Duration("retry-pause", time.Second, "the pause before a failed request is sent again, doubled each time")
+	limit := fs.Duration("image-limit", 5*time.Minute, "the time all reads of one image have, a copy and the wait for -settle aside")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || *origin == "" || *parallel < 1 {
 		sayln(stdout, "ORIGIN-COPY CANNOT READ: usage: image-path origin-copy -origin <scheme://host> [-ghcr <scheme://host>] < refs")
 		return 2
@@ -83,7 +86,7 @@ func runOriginCopy(args []string, in io.Reader, stdout, stderr io.Writer) int {
 		sayln(stdout, "ORIGIN-COPY CANNOT READ: no origin credential (ORIGIN_USER and ORIGIN_TOKEN): nothing is copied")
 		return 2
 	}
-	c := copier{copyLimit: *copyLimit, settle: *settle, settleEvery: *settleEvery}
+	c := copier{copyLimit: *copyLimit, limit: *limit, settle: *settle, settleEvery: *settleEvery}
 	var err error
 	if c.origin, err = registryURL(*origin); err == nil {
 		c.ghcr, err = registryURL(*ghcr)
@@ -112,9 +115,9 @@ func runOriginCopy(args []string, in io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	c.src = newClient(*timeout, os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN"))
-	c.dst = newClient(*timeout, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN"))
-	c.whole = newClient(*copyLimit, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN"))
+	c.src = newClient(*timeout, os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN")).patient(*pause)
+	c.dst = newClient(*timeout, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN")).patient(*pause)
+	c.whole = newClient(*copyLimit, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN")).patient(*pause)
 	results := make([]copied, len(refs))
 	each(len(refs), *parallel, func(i int) { results[i] = c.one(refs[i]) })
 
@@ -151,7 +154,7 @@ func (c *copier) one(ref string) copied {
 	if !ok {
 		return copied{line: fmt.Sprintf("CANNOT READ %s: not a first-party image (%s...)", ref, firstParty), code: 2}
 	}
-	have, err := pull(c.src, c.ghcr.String(), p.ghcr, p.reference)
+	have, err := pull(c.src.within(c.limit), c.ghcr.String(), p.ghcr, p.reference)
 	switch {
 	case err != nil:
 		return copied{line: fmt.Sprintf("CANNOT READ %s: ghcr: %v", ref, err), code: 2}
@@ -164,7 +167,7 @@ func (c *copier) one(ref string) copied {
 	if have.index != "" {
 		digest = have.index
 	}
-	dst := c.dst.reader(c.origin.String(), p)
+	dst := c.dst.within(c.limit).reader(c.origin.String(), p)
 	got, err := pull(dst, c.origin.String(), p.origin, p.reference)
 	switch {
 	case err != nil:
@@ -209,9 +212,9 @@ func (c *copier) fill(ref string, p place, dst *client, gone lost, digest string
 	if gone.config != "" {
 		return failed("does not serve %s: its cached copy has to be deleted there", gone)
 	}
-	whole := c.whole
-	if dst != c.dst {
-		whole = newClient(c.copyLimit, "", "")
+	whole := c.whole.within(c.copyLimit)
+	if dst.pass == "" {
+		whole = whole.anonymous()
 	}
 	for _, b := range gone.layers {
 		r := whole.doLimit(http.MethodGet, fmt.Sprintf("%s/v2/%s/blobs/%s", c.origin, p.origin, b), http.Header{}, unkept)
@@ -224,7 +227,7 @@ func (c *copier) fill(ref string, p place, dst *client, gone lost, digest string
 			return failed("served layer %s with other bytes (%s)", short(b), short(r.sum))
 		}
 	}
-	left, _, err := dst.reread(c.origin.String(), p.origin, gone.layers, time.Now(), c.settle, c.settleEvery, true)
+	left, _, err := dst.within(c.settle+c.limit).reread(c.origin.String(), p.origin, gone.layers, time.Now(), c.settle, c.settleEvery, true)
 	switch {
 	case err != nil:
 		return failed("could not be read again: %v", err)

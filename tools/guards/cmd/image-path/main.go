@@ -99,6 +99,13 @@
 // 1 at least one is missing or carries another image (each is named); 2 a
 // registry could not be read, so nothing is concluded.
 //
+// origin-has and origin-copy read well over a thousand times in one cut, so one
+// passing answer must not end it: a connection error, a timeout, 429 and 5xx are
+// tried again, five times in all, with a doubling pause (-retry-pause, jitter,
+// Retry-After honoured). 404, 401 and 403 are answers and are never tried again
+// this way. All reads of one image end within -image-limit, and a registry that
+// did not answer five times is then asked once per request until it answers.
+//
 // origin-copy reads the same refs with the same flags and credentials and copies
 // from ghcr to the origin each image the origin lacks, with the skopeo on PATH.
 // It writes only where the origin has nothing under the tag, or has ghcr's own
@@ -115,6 +122,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/hex"
@@ -123,11 +131,13 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -261,11 +271,21 @@ func resolve(ref string, mirrors map[string]mirror) resolved {
 // ---- the client: Bearer and Basic challenges, redirects, a token cache
 
 type client struct {
-	http  *http.Client
-	user  string
-	pass  string
-	mu    sync.Mutex
-	token map[string]string
+	http   *http.Client
+	user   string
+	pass   string
+	shared *shared
+	tries  int           // how often one request is sent when it fails in passing (0: once)
+	pause  time.Duration // the pause before the second try, doubled before each further one
+	limit  time.Duration // the time this client has, for the sentence that says it is over
+	until  time.Time     // when that time is over (zero: never)
+}
+
+// shared is what the copies of one client have in common.
+type shared struct {
+	mu     sync.Mutex
+	token  map[string]string
+	silent map[string]bool // hosts that gave no answer to every try of a request
 }
 
 func newClient(timeout time.Duration, user, pass string) *client {
@@ -273,8 +293,36 @@ func newClient(timeout time.Duration, user, pass string) *client {
 		http: &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
-		user: user, pass: pass, token: map[string]string{},
+		user: user, pass: pass, shared: newShared(),
 	}
+}
+
+func newShared() *shared {
+	return &shared{token: map[string]string{}, silent: map[string]bool{}}
+}
+
+// maxTries is how often a patient client sends one request.
+const maxTries = 5
+
+// patient is c trying a request again that failed in passing.
+func (c *client) patient(pause time.Duration) *client {
+	d := *c
+	d.tries, d.pause = maxTries, pause
+	return &d
+}
+
+// within is c with all its requests, tries and pauses ending in limit from now.
+func (c *client) within(limit time.Duration) *client {
+	d := *c
+	d.limit, d.until = limit, time.Now().Add(limit)
+	return &d
+}
+
+// anonymous is c without its login.
+func (c *client) anonymous() *client {
+	d := *c
+	d.user, d.pass, d.shared = "", "", newShared()
+	return &d
 }
 
 type reply struct {
@@ -291,9 +339,81 @@ const unkept = -1
 // maxBody is the most of a reply body a manifest or a token read keeps.
 const maxBody = 8 << 20
 
-// raw sends one request and keeps at most limit bytes of the reply body.
+// passing says whether the same request may well be answered a moment later: no
+// answer or a broken one, 429, 5xx. 404, 401 and 403 are answers.
+func (r reply) passing() bool {
+	return r.err != nil || r.status == http.StatusTooManyRequests || r.status >= http.StatusInternalServerError
+}
+
+// retryAfter is the pause a reply asks for (0: none).
+func retryAfter(h http.Header) time.Duration {
+	v := h.Get("Retry-After")
+	if n, err := strconv.Atoi(v); err == nil && n > 0 {
+		return time.Duration(n) * time.Second
+	}
+	if t, err := http.ParseTime(v); err == nil {
+		return max(0, time.Until(t))
+	}
+	return 0
+}
+
+// raw sends one request, again while it fails in passing and c has tries and
+// time left, and keeps at most limit bytes of the reply body. When a patient
+// client gives up, the error says after how many tries.
 func (c *client) raw(method, u string, header http.Header, limit int64) reply {
-	req, err := http.NewRequest(method, u, nil)
+	host, tries := hostOf(u), c.tries
+	c.shared.mu.Lock()
+	if c.shared.silent[host] {
+		tries = 1
+	}
+	c.shared.mu.Unlock()
+	for n, pause := 1, c.pause; ; n, pause = n+1, 2*pause {
+		r := c.once(method, u, header, limit)
+		if r.status != 0 {
+			c.setSilent(host, false)
+		}
+		if c.tries <= 1 || !r.passing() {
+			return r
+		}
+		wait := max(pause/2+rand.N(pause/2+1), retryAfter(r.header)) //nolint:gosec // G404: jitter, no secret
+		over := !c.until.IsZero() && time.Until(c.until) <= wait
+		if n < tries && !over {
+			time.Sleep(wait)
+			continue
+		}
+		if r.status == 0 {
+			c.setSilent(host, true)
+		}
+		if r.err == nil {
+			r.err = fmt.Errorf("http=%d", r.status)
+		}
+		word := "tries"
+		if n == 1 {
+			word = "try"
+		}
+		r.err = fmt.Errorf("%w after %d %s", r.err, n, word)
+		if over && n < tries {
+			r.err = fmt.Errorf("%w (the %s for this image are over)", r.err, c.limit)
+		}
+		return r
+	}
+}
+
+func (c *client) setSilent(host string, silent bool) {
+	c.shared.mu.Lock()
+	defer c.shared.mu.Unlock()
+	c.shared.silent[host] = silent
+}
+
+// once sends one request, one time.
+func (c *client) once(method, u string, header http.Header, limit int64) reply {
+	ctx := context.Background()
+	if !c.until.IsZero() {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithDeadline(ctx, c.until)
+		defer cancel()
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u, nil)
 	if err != nil {
 		return reply{err: err}
 	}
@@ -314,14 +434,18 @@ func (c *client) raw(method, u string, header http.Header, limit int64) reply {
 
 var challengeParam = regexp.MustCompile(`(\w+)="([^"]*)"`)
 
-func (c *client) bearer(challenge string) string {
+// bearer gives the token a challenge asks for, from the cache or from its realm,
+// and whether it came from the cache; refused is a cached token the registry no
+// longer takes. Without a token, the reply is that of a realm that could not be
+// read (its err is set), or empty when the realm answered and gave none.
+func (c *client) bearer(challenge, refused string) (tok string, cached bool, bad reply) {
 	params := map[string]string{}
 	for _, m := range challengeParam.FindAllStringSubmatch(challenge, -1) {
 		params[m[1]] = m[2]
 	}
 	realm := params["realm"]
 	if realm == "" {
-		return ""
+		return "", false, reply{}
 	}
 	q := url.Values{}
 	for _, k := range []string{"service", "scope"} {
@@ -333,41 +457,44 @@ func (c *client) bearer(challenge string) string {
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
-	c.mu.Lock()
-	tok, ok := c.token[u]
-	c.mu.Unlock()
-	if ok {
-		return tok
+	c.shared.mu.Lock()
+	tok, cached = c.shared.token[u]
+	c.shared.mu.Unlock()
+	if cached && tok != refused {
+		return tok, true, reply{}
 	}
 	h := http.Header{"Accept": {"application/json"}}
 	if c.pass != "" {
 		h.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(c.user+":"+c.pass)))
 	}
 	r := c.raw(http.MethodGet, u, h, maxBody)
-	if r.err != nil || r.status != http.StatusOK {
-		return ""
+	if r.err != nil {
+		return "", false, reply{err: fmt.Errorf("the token of %s: %w", hostOf(u), r.err)}
+	}
+	if r.status != http.StatusOK {
+		return "", false, reply{}
 	}
 	var d struct {
 		Token       string `json:"token"`
 		AccessToken string `json:"access_token"`
 	}
 	if json.Unmarshal(r.body, &d) != nil {
-		return ""
+		return "", false, reply{}
 	}
 	tok = d.Token
 	if tok == "" {
 		tok = d.AccessToken
 	}
 	if tok != "" {
-		c.mu.Lock()
-		c.token[u] = tok
-		c.mu.Unlock()
+		c.shared.mu.Lock()
+		c.shared.token[u] = tok
+		c.shared.mu.Unlock()
 	}
-	return tok
+	return tok, false, reply{}
 }
 
-// do sends a request, answers one 401 challenge and follows up to three
-// redirects. A credential never goes to a host other than the one asked.
+// do sends a request, answers one 401 challenge (a second one when the token
+// was a cached one: it can have expired) and follows up to three redirects. A credential never goes to a host other than the one asked.
 func (c *client) do(method, u string, header http.Header) reply {
 	return c.doLimit(method, u, header, maxBody)
 }
@@ -381,15 +508,23 @@ func (c *client) doLimit(method, u string, header http.Header, limit int64) repl
 	host := hostOf(u)
 	r := c.raw(method, u, header, limit)
 	answered := false
-	for hops := 0; hops < 4 && r.err == nil; hops++ {
-		if r.status == http.StatusUnauthorized && !answered {
+	stale := "" // the cached token just sent
+	for hops := 0; hops < 5 && r.err == nil; hops++ {
+		if r.status == http.StatusUnauthorized && (!answered || (stale != "" && header.Get("Authorization") == "Bearer "+stale)) {
 			answered = true
 			ch := r.header.Get("WWW-Authenticate")
 			switch {
 			case strings.HasPrefix(strings.ToLower(ch), "bearer"):
-				tok := c.bearer(ch)
+				tok, cached, bad := c.bearer(ch, stale)
+				if bad.err != nil {
+					return bad
+				}
 				if tok == "" {
 					return r
+				}
+				stale = ""
+				if cached {
+					stale = tok
 				}
 				header.Set("Authorization", "Bearer "+tok)
 			case strings.HasPrefix(strings.ToLower(ch), "basic") && c.pass != "":
@@ -546,7 +681,7 @@ func (c *client) heads(base, repo string, blobs []string) ([]string, error) {
 		r := c.do(http.MethodHead, fmt.Sprintf("%s/v2/%s/blobs/%s", base, repo, b), http.Header{})
 		switch {
 		case r.err != nil:
-			return nil, r.err
+			return nil, fmt.Errorf("blob %s: %w", short(b), r.err)
 		case r.status == http.StatusOK:
 		case r.status == http.StatusNotFound:
 			missing = append(missing, b)
@@ -592,7 +727,7 @@ func (c *client) lacks(base, repo, digest string) (lost, error) {
 		r := c.doLimit(http.MethodGet, fmt.Sprintf("%s/v2/%s/blobs/%s", base, repo, w.config), http.Header{}, unkept)
 		switch {
 		case r.err != nil:
-			return lost{}, r.err
+			return lost{}, fmt.Errorf("the config %s: %w", short(w.config), r.err)
 		case r.status == http.StatusNotFound || (r.status == http.StatusOK && r.sum != w.config):
 			l.config = w.config
 		case r.status != http.StatusOK:
@@ -610,7 +745,7 @@ func (c *client) reader(base string, p place) *client {
 	if p.through {
 		r := c.do(http.MethodGet, fmt.Sprintf("%s/v2/%s/manifests/%s", base, p.origin, p.reference), http.Header{"Accept": {accept}})
 		if r.err == nil && (r.status == http.StatusUnauthorized || r.status == http.StatusForbidden) {
-			return newClient(c.http.Timeout, "", "")
+			return c.anonymous()
 		}
 	}
 	return c
@@ -1276,6 +1411,8 @@ func runOriginHas(args []string, in io.Reader, stdout, stderr io.Writer) int {
 	ghcr := fs.String("ghcr", "https://ghcr.io", "the registry the first-party images are published to")
 	timeout := fs.Duration("timeout", 25*time.Second, "timeout of one request")
 	parallel := fs.Int("parallel", 6, "images read at the same time")
+	pause := fs.Duration("retry-pause", time.Second, "the pause before a failed request is sent again, doubled each time")
+	limit := fs.Duration("image-limit", 5*time.Minute, "the time all reads of one image have")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || *origin == "" || *parallel < 1 {
 		sayln(stdout, "ORIGIN-HAS CANNOT READ: usage: image-path origin-has -origin <scheme://host> [-ghcr <scheme://host>] < refs")
 		return 2
@@ -1289,12 +1426,12 @@ func runOriginHas(args []string, in io.Reader, stdout, stderr io.Writer) int {
 		sayln(stdout, "ORIGIN-HAS CANNOT READ: no first-party image to check")
 		return 2
 	}
-	src := newClient(*timeout, os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN"))
-	dst := newClient(*timeout, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN"))
+	src := newClient(*timeout, os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN")).patient(*pause)
+	dst := newClient(*timeout, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN")).patient(*pause)
 	base := strings.TrimRight(*origin, "/")
 	lines, codes := make([]string, len(refs)), make([]int, len(refs))
 	each(len(refs), *parallel, func(i int) {
-		lines[i], codes[i] = originHas(src, dst, strings.TrimRight(*ghcr, "/"), base, refs[i])
+		lines[i], codes[i] = originHas(src.within(*limit), dst.within(*limit), strings.TrimRight(*ghcr, "/"), base, refs[i])
 	})
 	var missing, unread int
 	for i, line := range lines {
