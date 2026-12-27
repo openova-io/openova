@@ -8,7 +8,11 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/valkey-io/valkey-go"
+
 	"github.com/openova-io/openova/core/services/notification/handlers"
+	"github.com/openova-io/openova/core/services/notification/internal/quota"
+	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/mailsettings"
@@ -61,9 +65,19 @@ func main() {
 	}
 	enricher := handlers.NewEnricher(tenantURL, authURL, parentZone, []byte(jwtSecret))
 
+	// The ledger that makes one mail of an event that is delivered twice. It
+	// connects in the background: the service starts without Valkey, and the
+	// events wait on the bus until Valkey answers.
+	valkeyAddr := getEnv("VALKEY_ADDR", "localhost:6379")
+	ledger := quota.NewValkey(func() (valkey.Client, error) {
+		return db.ConnectValkeyWithAuth(valkeyAddr, os.Getenv("VALKEY_USERNAME"), os.Getenv("VALKEY_PASSWORD"))
+	})
+	defer ledger.Close()
+
 	h := &handlers.Handler{
 		Mailer:   mailer,
 		Enricher: enricher,
+		Ledger:   handlers.ValkeyLedger{Script: ledger},
 	}
 
 	// Fan in every event type the service reacts to. The MultiSubscriber
