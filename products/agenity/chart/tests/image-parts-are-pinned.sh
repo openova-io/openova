@@ -1,0 +1,113 @@
+#!/usr/bin/env bash
+# bp-agenity: what runs in an agent workspace is what we chose.
+#
+#   1. Every part of the image that comes from outside is pinned by its digest or
+#      checksum: the base images, the Node archive, the programs of the agents
+#      (npm ci with a lock file) and the Python tool with all it needs. OpenCode
+#      is the program for every processor, not one chosen by the build machine.
+#   2. The gate of the image build starts OpenCode. Its step is taken out of the
+#      workflow and runs here with a stand-in for docker: it passes with the
+#      chosen program and is red without a working one.
+#
+# After each part broken variants must fail, each for its own reason.
+#
+# Usage: image-parts-are-pinned.sh [chart dir]
+# Needs yq (v4) and bash; no docker, no cluster, no network.
+set -euo pipefail
+chart_dir="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
+repo="$(cd "$chart_dir/../../.." && pwd)"
+tmp="$(mktemp -d)"
+trap 'rm -rf "$tmp"' EXIT
+
+mkdir -p "$tmp/good/products/agenity"
+cp -r "$repo/products/agenity/Containerfile" "$repo/products/agenity/agent-tools" "$tmp/good/products/agenity/"
+
+# judge <dir>: prints the first fault and returns 1, or returns 0.
+judge() {
+  local d="$1" steps line image stages=" " bad
+  # One line per instruction, without the comments.
+  steps="$(sed -E '/^[[:space:]]*#/d' "$d/products/agenity/Containerfile" | sed -E -e ':a' -e '/\\$/{N;s/[[:space:]]*\\\n[[:space:]]*/ /;ba' -e '}')"
+  while IFS= read -r line; do
+    set -- $line
+    case "$line" in
+      "FROM "*)
+        image="$2"
+        [[ "$stages" == *" $image "* || "$image" =~ @sha256:[0-9a-f]{64}$ ]] || { echo "base image without a digest: $image"; return 1; }
+        [ "${3:-}" != AS ] || stages+="$4 " ;;
+      "COPY --from="*)
+        image="${2#--from=}"
+        [[ "$stages" == *" $image "* ]] || { echo "copies from an image that is no stage: $image"; return 1; } ;;
+      "RUN "*)
+        if [[ "$line" =~ (curl|wget)\  && ! "$line" =~ apt-get ]]; then
+          [[ "$line" == *'NODE_SHA256}  /tmp/node.tar.gz" | sha256sum -c - && '* ]] || { echo "a download without a checksum: ${line:0:60}"; return 1; }
+        fi
+        [[ ! "$line" =~ npm\ (install|i|add)\  ]] || { echo "npm without the lock file: ${line:0:60}"; return 1; }
+        [[ ! "$line" =~ pip3?\ install || "$line" == *" --require-hashes "* ]] || { echo "pip without checksums: ${line:0:60}"; return 1; } ;;
+    esac
+  done <<<"$steps"
+  grep -qE '^ARG NODE_SHA256=[0-9a-f]{64}$' <<<"$steps" || { echo "no checksum of the Node archive"; return 1; }
+  # npm leaves an optional package with a wrong checksum out in silence.
+  grep -q 'cd /opt/agent-tools && npm ci --omit=optional ' <<<"$steps" || { echo "the agents' programs do not come from their lock file"; return 1; }
+
+  bad="$(yq -p=json -o=yaml -r '.packages | to_entries | .[] | select(.key != "") | select((.value.integrity // "") | test("^sha512-[A-Za-z0-9+/]{86}==$") | not) | .key' "$d/products/agenity/agent-tools/package-lock.json")"
+  [ -z "$bad" ] || { echo "no checksum in the lock file: $bad"; return 1; }
+  [ "$(yq -p=json -o=json -I=0 '.dependencies' "$d/products/agenity/agent-tools/package.json")" = "$(yq -p=json -o=json -I=0 '.packages[""].dependencies' "$d/products/agenity/agent-tools/package-lock.json")" ] \
+    || { echo "package.json and the lock file name different programs"; return 1; }
+  # The programs themselves, by name: nothing chooses them by the processor.
+  for line in @anthropic-ai/claude-code-linux-x64 @opencode/cli-linux-x64-baseline; do
+    [ "$(P="$line" yq -p=json -o=yaml '.dependencies | has(strenv(P))' "$d/products/agenity/agent-tools/package.json")" = true ] || { echo "package.json does not name $line"; return 1; }
+    [ "$(P="node_modules/$line" yq -p=json -o=yaml '.packages[strenv(P)].optional // false' "$d/products/agenity/agent-tools/package-lock.json")" = false ] || { echo "$line is optional in the lock file"; return 1; }
+  done
+
+  bad="$(grep -vE '^(#.*)?$|^[A-Za-z0-9._-]+==[^ ]+ --hash=sha256:[0-9a-f]{64}$' "$d/products/agenity/agent-tools/requirements.txt" || true)"
+  [ -z "$bad" ] || { echo "no checksum in requirements.txt: $bad"; return 1; }
+}
+
+fault="$(judge "$tmp/good")" || { echo "FAIL: $fault" >&2; exit 1; }
+echo "[image-parts-are-pinned] every part from outside has a digest or a checksum"
+
+# broken <name> <file> <sed edit> <expected fault>
+broken() {
+  cp -r "$tmp/good" "$tmp/$1"
+  sed -E "$3" "$tmp/good/products/agenity/$2" >"$tmp/$1/products/agenity/$2"
+  if fault="$(judge "$tmp/$1")"; then echo "FAIL: broken variant $1 passes" >&2; exit 1; fi
+  case "$fault" in *"$4"*) echo "  ok: $1 fails" ;; *) echo "FAIL: $1 failed for another reason: $fault" >&2; exit 1 ;; esac
+}
+broken base-by-tag Containerfile '/^FROM .*ubuntu/s/@sha256:.*//' "base image without a digest"
+broken node-unchecked Containerfile '/sha256sum -c/d' "a download without a checksum"
+broken npm-by-name Containerfile 's/npm ci --omit=optional.*/npm install -g a@1 \\/' "npm without the lock file"
+broken optional-in-silence Containerfile 's/ --omit=optional//' "do not come from their lock file"
+broken pip-by-version Containerfile 's/ --require-hashes//' "pip without checksums"
+broken lock-without-checksum agent-tools/package-lock.json '0,/"integrity"/s/"integrity"/"other"/' "no checksum in the lock file"
+broken opencode-by-processor agent-tools/package.json 's/cli-linux-x64-baseline"/cli"/' "different programs"
+broken requirement-without-checksum agent-tools/requirements.txt '/^networkx/s/ --hash.*//' "no checksum in requirements.txt"
+
+# ── The gate of the image build ──────────────────────────────────────────────
+yq -r '.jobs[].steps[] | select(.name == "Smoke-gate the built image*") | .run' \
+  "$repo/.github/workflows/agenity-build.yaml" | sed -E 's/\$\{\{[^}]*\}\}/stand-in/g' >"$tmp/gate.sh"
+grep -q 'docker run' "$tmp/gate.sh" || { echo "FAIL: the smoke gate is not in the workflow" >&2; exit 1; }
+want="$(yq -p=json -o=yaml -r '.dependencies["@opencode/cli-linux-x64-baseline"]' "$repo/products/agenity/agent-tools/package.json")"
+mkdir "$tmp/bin"
+cat >"$tmp/bin/docker" <<'STUB'
+#!/usr/bin/env bash
+# Stands in for the image: every other probe of the gate passes.
+case "$*" in
+  *"readlink -f"*opencode*) echo "/opt/agent-tools/node_modules/@opencode/$OPENCODE_PACKAGE/bin/opencode" ;;
+  *"opencode --version"*) [ -n "$OPENCODE_SAYS" ] || { echo "sh: opencode: not found" >&2; exit 127; }; echo "$OPENCODE_SAYS" ;;
+esac
+STUB
+chmod +x "$tmp/bin/docker"
+# gate <what opencode says> <its package>
+gate() { (cd "$repo" && PATH="$tmp/bin:$PATH" OPENCODE_SAYS="$1" OPENCODE_PACKAGE="$2" bash "$tmp/gate.sh") >"$tmp/gate.out" 2>&1; }
+
+gate "opencode v$want" cli-linux-x64-baseline || { cat "$tmp/gate.out" >&2; echo "FAIL: the gate is red with the chosen OpenCode" >&2; exit 1; }
+# red <name> <what opencode says> <its package> <expected fault>
+red() {
+  if gate "$2" "$3"; then echo "FAIL: the gate passes with $1" >&2; exit 1; fi
+  grep -qF "$4" "$tmp/gate.out" || { cat "$tmp/gate.out" >&2; echo "FAIL: the gate is red with $1 for another reason" >&2; exit 1; }
+  echo "  ok: the gate is red with $1"
+}
+red no-working-opencode "" cli-linux-x64-baseline "opencode does not start"
+red another-version "opencode v0.0.1" cli-linux-x64-baseline "chosen is $want"
+red the-program-of-the-build-machine "opencode v$want" cli-linux-x64 "not the program for every processor"
+echo "[image-parts-are-pinned] PASS"
