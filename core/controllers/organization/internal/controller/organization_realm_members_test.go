@@ -78,6 +78,8 @@ func (s *simRealm) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			}
 			return q.Get("q") == organizationAttribute+":"+a.mark
 		})
+	case path == "/users/count":
+		_ = json.NewEncoder(w).Encode(len(s.accounts))
 	case part[0] == "groups" && len(part) == 3:
 		s.list(w, func(a *simAccount) bool { return slices.Contains(a.groups, part[1]) })
 	case part[0] != "users" || len(part) < 2 || s.accounts[part[1]] == nil:
@@ -186,32 +188,113 @@ func TestACustomersAccountNeverBecomesAMembers(t *testing.T) {
 	s.holds(t, map[string]string{"a-owner@bank.example": "", "b-owner@bank.example": "ops marked"})
 }
 
-// A realm without the mark was made before accounts were marked. Its member
-// groups say which accounts were made for members, until each was judged once.
-func TestARealmFromBeforeTheMark(t *testing.T) {
+// In a realm without the mark nothing says whose an account is, a member group
+// neither. Nobody is removed there and no account but the controller's own is
+// touched; what cannot be judged is counted, without an address.
+func TestARealmWithoutTheMarkIsLeftToASovereignAdmin(t *testing.T) {
 	s := &simRealm{accounts: map[string]*simAccount{
 		"m1": {email: "owner@bank.example", groups: []string{"admins"}},
 		"m2": {email: "left@bank.example", groups: []string{"ops"}},
-		"c1": {email: "customer@mail.example"},
+		"c1": {email: "customer@mail.example", groups: []string{"viewers"}},
+		"o1": {email: "gone@bank.example", mark: "bank", groups: []string{"ops"}},
 	}}
-	owner := RealmMember{Email: "owner@bank.example", Group: realmGroupAdmins}
-
-	s.refuse = "DELETE /users/m2"
-	if err := s.pass(t, false, owner); err == nil {
-		t.Error("the refused removal is not reported")
+	roster := []RealmMember{
+		{Email: "owner@bank.example", Group: realmGroupAdmins}, {Email: "new@bank.example", Group: realmGroupOps},
 	}
-	if s.attributes != nil {
-		t.Errorf("the realm was marked %v while the account of a person who left still stands", s.attributes)
+	for range 2 {
+		err := s.pass(t, false, roster...)
+		if err == nil || !strings.Contains(err.Error(), "holds 4 accounts it cannot judge") || strings.Contains(err.Error(), "@") {
+			t.Errorf("refused = %v, want the count of the accounts and no address", err)
+		}
+		s.holds(t, map[string]string{
+			"owner@bank.example": "admins", "left@bank.example": "ops", "customer@mail.example": "viewers",
+			"gone@bank.example": " marked", "new@bank.example": "ops marked",
+		})
+		if s.attributes != nil {
+			t.Fatalf("the realm was marked: %v", s.attributes)
+		}
 	}
 
-	s.refuse = ""
-	if err := s.pass(t, false, owner); err != nil {
+	// The sovereign-admin removes the two old accounts and marks the realm.
+	delete(s.accounts, "m1")
+	delete(s.accounts, "m2")
+	if err := s.pass(t, true, roster...); err != nil {
 		t.Errorf("refused: %v", err)
 	}
-	s.holds(t, map[string]string{"owner@bank.example": "admins marked", "customer@mail.example": ""})
+	s.holds(t, map[string]string{
+		"owner@bank.example": "admins marked", "new@bank.example": "ops marked", "customer@mail.example": "",
+	})
+}
+
+// A realm without the mark in which nobody else has an account has nothing a
+// person must look at.
+func TestARealmOfTheMembersAloneIsMarked(t *testing.T) {
+	s := &simRealm{accounts: map[string]*simAccount{}}
+	if err := s.pass(t, false, RealmMember{Email: "owner@bank.example", Group: realmGroupAdmins}); err != nil {
+		t.Errorf("refused: %v", err)
+	}
 	if want := map[string]string{"kept": "yes", organizationAttribute: "bank"}; !reflect.DeepEqual(s.attributes, want) {
 		t.Errorf("the realm's attributes are %v, want %v", s.attributes, want)
 	}
+}
+
+// An Organization's object may name no owner. That removes nobody and is
+// reported.
+func TestAnEmptyRosterRemovesNobody(t *testing.T) {
+	for _, marked := range []bool{true, false} {
+		s := &simRealm{accounts: map[string]*simAccount{
+			"a": {email: "a@bank.example", mark: "bank", groups: []string{"admins"}},
+			"c": {email: "customer@mail.example"},
+		}}
+		if err := s.pass(t, marked); !errors.Is(err, errNoOwners) {
+			t.Errorf("marked %v: refused = %v, want %v", marked, err, errNoOwners)
+		}
+		if s.wrote != nil {
+			t.Errorf("marked %v: the pass wrote %v", marked, s.wrote)
+		}
+	}
+}
+
+// The last owner's account goes only once another owner has one.
+func TestTheLastOwnersAccountOutlivesItsRosterEntry(t *testing.T) {
+	last := func() *simRealm {
+		return &simRealm{accounts: map[string]*simAccount{"a": {email: "a@bank.example", mark: "bank", groups: []string{"admins"}}}}
+	}
+	next := RealmMember{Email: "b@bank.example", Group: realmGroupAdmins}
+
+	s := last()
+	s.refuse = "POST /users"
+	if err := s.pass(t, true, next); err == nil || !strings.Contains(err.Error(), "no owner has an account") {
+		t.Errorf("refused = %v, want the reason the last account stays", err)
+	}
+	s.holds(t, map[string]string{"a@bank.example": "admins marked"})
+
+	s = last()
+	held := next
+	held.Held = true
+	if err := s.pass(t, true, held); err == nil {
+		t.Error("the account that stays is not reported")
+	}
+	s.holds(t, map[string]string{"a@bank.example": "admins marked"})
+
+	s = last()
+	if err := s.pass(t, true, next); err != nil {
+		t.Errorf("refused: %v", err)
+	}
+	s.holds(t, map[string]string{"b@bank.example": "admins marked"})
+	if made, gone := slices.Index(s.wrote, "POST /users"), slices.Index(s.wrote, "DELETE /users/a"); made < 0 || gone < made {
+		t.Errorf("wrote %v, want the new account before the old one goes", s.wrote)
+	}
+}
+
+// Somebody else may stand behind an address that is not proven: that account
+// goes, also as the last one.
+func TestTheAccountOfAnUnprovenAddressGoes(t *testing.T) {
+	s := &simRealm{accounts: map[string]*simAccount{"a": {email: "a@bank.example", mark: "bank", groups: []string{"admins"}}}}
+	if err := s.pass(t, true, RealmMember{Email: "a@bank.example", Group: realmGroupAdmins, Unproven: true}); err != nil {
+		t.Errorf("refused: %v", err)
+	}
+	s.holds(t, map[string]string{})
 }
 
 // What is refused to one account holds nobody else's.
@@ -241,6 +324,7 @@ func TestRosterAfter(t *testing.T) {
 	a := RealmMember{Email: "a@acme.example", Group: realmGroupAdmins}
 	b := RealmMember{Email: "b@acme.example", Group: realmGroupOps}
 	held := func(m RealmMember) RealmMember { m.Held = true; return m }
+	goes := func(m RealmMember) RealmMember { m.Unproven = true; return m }
 	unproven := &accountError{Email: a.Email, Err: errAddressNotProven}
 	refused := &accountError{Email: b.Email, Err: errors.New("HTTP 403")}
 	nobody := errors.New("no answer")
@@ -250,11 +334,11 @@ func TestRosterAfter(t *testing.T) {
 	}{
 		"no refusal":                 {nil, []RealmMember{a, b}},
 		"nobody was looked at":       {nobody, []RealmMember{held(a), held(b)}},
-		"an address not proven":      {unproven, []RealmMember{b}},
+		"an address not proven":      {unproven, []RealmMember{goes(a), b}},
 		"another refusal":            {refused, []RealmMember{a, held(b)}},
-		"both":                       {errors.Join(unproven, refused), []RealmMember{held(b)}},
-		"one refused, then a break":  {errors.Join(unproven, nobody), []RealmMember{held(b)}},
-		"one refusal, still a joint": {errors.Join(unproven), []RealmMember{b}},
+		"both":                       {errors.Join(unproven, refused), []RealmMember{goes(a), held(b)}},
+		"one refused, then a break":  {errors.Join(unproven, nobody), []RealmMember{goes(a), held(b)}},
+		"one refusal, still a joint": {errors.Join(unproven), []RealmMember{goes(a), b}},
 	} {
 		if got := rosterAfter([]RealmMember{a, b}, tc.err); !reflect.DeepEqual(got, tc.want) {
 			t.Errorf("%s: %+v, want %+v", name, got, tc.want)
@@ -284,7 +368,9 @@ func TestReconcile_ARefusedOwnerDoesNotHoldTheRealm(t *testing.T) {
 	for range 4 {
 		res = reconcileOnce(t, r)
 	}
-	want := []RealmMember{{Email: "ops@acme.com", Group: realmGroupAdmins}}
+	want := []RealmMember{
+		{Email: "ceo@acme.com", Group: realmGroupAdmins, Unproven: true}, {Email: "ops@acme.com", Group: realmGroupAdmins},
+	}
 	if len(c.rosters) == 0 || !reflect.DeepEqual(c.rosters[len(c.rosters)-1], want) {
 		t.Errorf("the realm was kept to %+v, want %+v", c.rosters, want)
 	}

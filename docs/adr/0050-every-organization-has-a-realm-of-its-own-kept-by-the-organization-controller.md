@@ -42,9 +42,14 @@ Date: 2026-12-27
    into its new group before it takes it out of the old one, so a pass that was cut short leaves nobody behind.
    The controller knows its accounts by a mark, the attribute `openova.organization`, which only an administrator of the realm
    can see or change. An account without the mark belongs to an application of the Organization, for example a bank's customer:
-   it is never removed, never taken over, and never stays in a member group. In a realm made before the mark existed, which
-   the missing mark of the realm itself tells, membership in one of the three groups is the evidence, once. An account there
-   in no group cannot be told from a customer's and is left alone: a wrong removal cannot be undone.
+   it is never removed, never taken over, and never stays in a member group. The realm itself carries the same mark. In a
+   realm without it nothing tells a member from a customer, a member group least of all, because the earlier path put every
+   new account into the viewers' group. There the controller marks only the accounts it makes, changes no other, reports how
+   many it cannot judge, and is not Ready until a sovereign-admin has settled the realm: a wrong removal cannot be undone.
+   A person is matched to an account by the verified address only. The provider `sovereign-broker` takes the user name from
+   the address too, so a user name chosen elsewhere never joins two people; every pass puts that rule back.
+   A pass never locks an Organization out: with an empty list it removes nobody, and the last account of a member goes only
+   once another owner has one. Both stand in the status, and the Organization is not Ready.
    What is refused to one person holds nobody else: removals run first, in every pass, and the refusal stands in the status.
    An e-mail address is what joins a person of the list to an account, so it has to be proven: in the `sovereign` realm and
    in the Organization's realm only an administrator can change it, and an account of the `sovereign` realm whose address is
@@ -77,6 +82,10 @@ request names any. One import would also be a second code path beside the repair
 **Why accounts from `spec.owners` and not at the first sign-in:** the `sovereign` realm holds the people of every
 Organization. Being known there says who somebody is and not where that person belongs.
 
+**Why the definition does not require an owner:** Organizations without one are valid today, and the Sovereign's own may be one.
+A required field would refuse every later write to such an object, the removal of its finalizer included, on a cluster that
+does not exempt unchanged fields. The condition of the controller is the guard: it removes nobody and says what is missing.
+
 **Why a secret per realm for the bridge:** one shared secret would open every Organization's realm at once, and the client
 `organization-realms` would let the bridge remove them.
 
@@ -107,6 +116,8 @@ workload. Consistency before availability: while Keycloak cannot be read, the la
   the sign-in of its console. This record does not remove it. Bought applications no longer sign in there: neither the API
   nor the application-controller names its address any more. A release that already stores that address keeps it, with the
   client and the secret of the same server.
+- An Organization whose list of owners was emptied by mistake keeps its people, and people who should have left keep their
+  access until an owner is named. Losing everybody by one wrong edit is the greater harm.
 - The names `master` and `sovereign` can never be an Organization's realm.
 - **Follow-up, not built: no static secret for the controller.** The client `organization-realms` proves itself with a secret.
   It could prove itself with the controller's own projected service-account token (a signed JWT whose issuer is the cluster).

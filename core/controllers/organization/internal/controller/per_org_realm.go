@@ -95,9 +95,11 @@ func (r *Reconciler) reconcilePerOrgRealm(ctx context.Context, org *orgapi.Organ
 // answered groupErr. Whoever left the Organization's roster is missing here in
 // every case, so a refusal of one person holds nobody else's removal.
 //
-//   - An address the Sovereign's realm has not proven is left out: whoever
-//     typed it in there would otherwise be linked to this person's account, so
-//     the account goes until the address is settled.
+//   - An address the Sovereign's realm has not proven is flagged
+//     (RealmMember.Unproven): whoever typed it in there would otherwise be
+//     linked to this person's account, so the account goes until the address is
+//     settled. The person stays on the roster: an empty roster means that the
+//     Organization names no owner, and nothing else.
 //   - Any other refusal leaves the person as they are (RealmMember.Held). One
 //     that names no person means that nobody was looked at: all are held.
 func rosterAfter(members []RealmMember, groupErr error) []RealmMember {
@@ -122,10 +124,8 @@ func rosterAfter(members []RealmMember, groupErr error) []RealmMember {
 	}
 	out := make([]RealmMember, 0, len(members))
 	for _, m := range members {
-		if unproven[m.Email] {
-			continue
-		}
-		m.Held = all || held[m.Email]
+		m.Unproven = unproven[m.Email]
+		m.Held = !m.Unproven && (all || held[m.Email])
 		out = append(out, m)
 	}
 	return out

@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -172,22 +173,21 @@ func TestIntegrationCustomersOfTheRealm(t *testing.T) {
 	}
 }
 
-// TestIntegrationRealmFromBeforeTheMark: a realm made before the mark existed
-// carries it nowhere. There the member groups say once who was made a member;
-// from then on the mark does.
-func TestIntegrationRealmFromBeforeTheMark(t *testing.T) {
+// TestIntegrationRealmWithoutTheMark: a realm this controller did not make. Its
+// earlier path made the viewers' group the one every new account gets, so a
+// member group says nothing about anybody there. The pass counts who it cannot
+// judge and changes none of them, until a sovereign-admin has looked.
+func TestIntegrationRealmWithoutTheMark(t *testing.T) {
 	e := newOrgRealmIT(t)
-	const slug = "it-beforemark"
+	const slug = "it-withoutmark"
 	e.drop(slug)
-	all := []RealmMember{{Email: itOwner, Group: realmGroupAdmins}, {Email: itDev, Group: realmGroupOps}, {Email: itLeaver, Group: realmGroupOps}}
+	all := []RealmMember{{Email: itOwner, Group: realmGroupAdmins}, {Email: itLeaver, Group: realmGroupOps}}
 	e.ensure(OrganizationRealm{Slug: slug, Members: all})
 
+	// The realm as the earlier path left it.
 	a := e.in(slug)
-	before := map[string]string{}
 	for _, m := range all {
-		u := e.account(t, slug, m.Email)
-		before[m.Email] = u.ID
-		a.edit("users/"+u.ID, func(u map[string]any) { u["attributes"] = map[string]any{} })
+		a.edit("users/"+e.account(t, slug, m.Email).ID, func(u map[string]any) { u["attributes"] = map[string]any{} })
 	}
 	a.edit("users/profile", func(profile map[string]any) {
 		attributes, _ := profile["attributes"].([]any)
@@ -200,6 +200,12 @@ func TestIntegrationRealmFromBeforeTheMark(t *testing.T) {
 		profile["attributes"] = append(others, map[string]any{"name": "loyalty", "permissions": map[string]any{"view": []string{"admin"}, "edit": []string{"admin"}}})
 	})
 	a.edit("", func(realm map[string]any) { delete(realm["attributes"].(map[string]any), organizationAttribute) })
+	viewers := a.id("groups?exact=true&search=" + realmGroupViewers)
+	a.raw(http.MethodPut, "default-groups/"+viewers, nil)
+	e.personIn(slug, itCustomer, itPassword)
+	customer := e.account(t, slug, itCustomer)
+	a.edit("users/"+customer.ID, func(u map[string]any) { u["attributes"] = map[string]any{"loyalty": []string{"gold"}} })
+
 	realmMark := func() any {
 		var realm struct {
 			Attributes map[string]any `json:"attributes"`
@@ -207,38 +213,92 @@ func TestIntegrationRealmFromBeforeTheMark(t *testing.T) {
 		a.get("", &realm)
 		return realm.Attributes[organizationAttribute]
 	}
-	if u := e.account(t, slug, itOwner); realmMark() != nil || len(u.Attributes) > 0 {
-		t.Fatalf("precondition: the realm still carries the mark: %v %+v", realmMark(), u)
+	before := map[string]kcUser{}
+	for _, email := range []string{itOwner, itLeaver, itCustomer} {
+		before[email] = e.account(t, slug, email)
 	}
-	e.personIn(slug, itCustomer, itPassword)
-	customer := e.account(t, slug, itCustomer)
-	a.edit("users/"+customer.ID, func(u map[string]any) { u["attributes"] = map[string]any{"loyalty": []string{"gold"}} })
+	groups := e.groupsOf(slug)
+	if realmMark() != nil || groups[itCustomer] != realmGroupViewers || len(before[itOwner].Attributes) > 0 {
+		t.Fatalf("precondition: the mark %v, groups %v, the owner's account %+v", realmMark(), groups, before[itOwner])
+	}
 
-	want := OrganizationRealm{Slug: slug, Members: all[:2]}
-	e.ensure(want)
-	for _, m := range want.Members {
-		if u := e.account(t, slug, m.Email); u.ID != before[m.Email] || !hasMark(u, slug) {
-			t.Errorf("%s: account %s with %v, want the earlier account %s with the mark", m.Email, u.ID, u.Attributes, before[m.Email])
+	// Twice, as the reconciler tries again: neither pass changes one of them.
+	want := OrganizationRealm{Slug: slug, Members: []RealmMember{{Email: itOwner, Group: realmGroupAdmins}, {Email: itDev, Group: realmGroupOps}}}
+	for range 2 {
+		_, err := e.realms.EnsureRealm(e.ctx, want)
+		if err == nil || !strings.Contains(err.Error(), "holds 3 accounts it cannot judge") || strings.Contains(err.Error(), "@") {
+			t.Fatalf("EnsureRealm in a realm without the mark: %v, want the count of three accounts and no address", err)
+		}
+		for email, was := range before {
+			if u := e.account(t, slug, email); u.ID != was.ID || !maps.EqualFunc(u.Attributes, was.Attributes, slices.Equal) {
+				t.Errorf("%s was changed: %+v, was %+v", email, u, was)
+			}
+		}
+		if realmMark() != nil {
+			t.Fatal("the realm was marked while it holds accounts nobody looked at")
 		}
 	}
-	if u, found := e.userOf(slug, itLeaver); found {
-		t.Errorf("the account of a person who left is still there: %+v", u)
+	if u := e.account(t, slug, itDev); !hasMark(u, slug) {
+		t.Errorf("a new owner's account carries no mark: %+v", u)
 	}
-	if u := e.account(t, slug, itCustomer); u.ID != customer.ID || len(u.Attributes["loyalty"]) != 1 || len(u.Attributes[organizationAttribute]) > 0 {
+	got := e.groupsOf(slug)
+	for email := range before {
+		if got[email] != groups[email] {
+			t.Errorf("%s is in %q, was in %q", email, got[email], groups[email])
+		}
+	}
+
+	// The sovereign-admin settles it once, as docs/RUNBOOKS.md 2.13 says.
+	a.raw(http.MethodDelete, "default-groups/"+viewers, nil)
+	for _, m := range all {
+		a.raw(http.MethodDelete, "users/"+before[m.Email].ID, nil)
+	}
+	a.edit("", func(realm map[string]any) { realm["attributes"].(map[string]any)[organizationAttribute] = slug })
+	e.ensure(want)
+	e.settled(want)
+	for _, m := range want.Members {
+		if u := e.account(t, slug, m.Email); !hasMark(u, slug) {
+			t.Errorf("%s: an owner's account carries no mark: %+v", m.Email, u)
+		}
+	}
+	if u := e.account(t, slug, itCustomer); u.ID != customer.ID || len(u.Attributes["loyalty"]) != 1 {
 		t.Errorf("the customer's account was changed: %+v", u)
 	}
-	if got := realmMark(); got != slug {
-		t.Errorf("the realm carries the mark %v, want %s", got, slug)
+	if got, members := e.groupsOf(slug), map[string]string{itOwner: realmGroupAdmins, itDev: realmGroupOps}; !maps.Equal(got, members) {
+		t.Errorf("the member groups hold %v, want %v", got, members)
+	}
+}
+
+// TestIntegrationNobodyIsLockedOut: an Organization without owners, or with
+// owners who cannot get an account yet, keeps the accounts it has and says so.
+func TestIntegrationNobodyIsLockedOut(t *testing.T) {
+	e := newOrgRealmIT(t)
+	const slug = "it-noowner"
+	e.drop(slug)
+	want := OrganizationRealm{Slug: slug, Members: []RealmMember{{Email: itOwner, Group: realmGroupAdmins}, {Email: itDev, Group: realmGroupOps}}}
+	e.ensure(want)
+	owner := e.account(t, slug, itOwner)
+
+	if _, err := e.realms.EnsureRealm(e.ctx, OrganizationRealm{Slug: slug}); !errors.Is(err, errNoOwners) {
+		t.Fatalf("EnsureRealm without owners: %v, want %v", err, errNoOwners)
 	}
 	e.settled(want)
-
-	// The member groups say nothing more now.
-	e.joinsGroup(slug, customer.ID, realmGroupViewers)
-	e.ensure(want)
-	if u := e.account(t, slug, itCustomer); u.ID != customer.ID {
-		t.Errorf("the customer has another account: %s, was %s", u.ID, customer.ID)
+	if got := e.account(t, slug, itOwner); got.ID != owner.ID {
+		t.Errorf("the owner has another account: %s, was %s", got.ID, owner.ID)
 	}
-	if got, members := e.groupsOf(slug), map[string]string{itOwner: realmGroupAdmins, itDev: realmGroupOps}; !maps.Equal(got, members) {
+
+	// The one new owner is refused: nobody goes before somebody else stands.
+	e.personIn(slug, itCustomer, itPassword)
+	next := OrganizationRealm{Slug: slug, Members: []RealmMember{{Email: itCustomer, Group: realmGroupAdmins}}}
+	if _, err := e.realms.EnsureRealm(e.ctx, next); !errors.Is(err, errAddressTaken) || !strings.Contains(err.Error(), "no owner has an account") {
+		t.Fatalf("EnsureRealm with a refused owner alone: %v", err)
+	}
+	if got := e.account(t, slug, itOwner); got.ID != owner.ID {
+		t.Errorf("the last owner has another account: %s, was %s", got.ID, owner.ID)
+	}
+	next.Members[0].Email = itLeaver
+	e.ensure(next)
+	if got, members := e.groupsOf(slug), map[string]string{itLeaver: realmGroupAdmins}; !maps.Equal(got, members) {
 		t.Errorf("the member groups hold %v, want %v", got, members)
 	}
 }

@@ -436,8 +436,9 @@ func TestIntegrationOrganizationRealm(t *testing.T) {
 	})
 	t.Run("a sign-in and an application are no drift", func(*testing.T) { e.settled(want) })
 
+	otherMembers := []RealmMember{{Email: itOwner, Group: realmGroupAdmins}}
 	t.Run("the registrar reaches its own realm's clients only", func(t *testing.T) {
-		second := OrganizationRealm{Slug: other}
+		second := OrganizationRealm{Slug: other, Members: otherMembers}
 		e.ensure(second)
 		for _, c := range []struct{ method, path string }{
 			{http.MethodGet, other + "/clients"},
@@ -591,6 +592,6 @@ func TestIntegrationOrganizationRealm(t *testing.T) {
 		if len(e.secrets.secret) != 1 {
 			t.Errorf("%d registrar secrets are stored, want the other Organization's only", len(e.secrets.secret))
 		}
-		e.settled(OrganizationRealm{Slug: other})
+		e.settled(OrganizationRealm{Slug: other, Members: otherMembers})
 	})
 }

@@ -11,15 +11,15 @@ package controller
 // The mark tells them apart: the attribute organizationAttribute, set in the
 // request that creates the account. The realm's user profile lets only an
 // administrator see or change it (userProfile), so nobody puts it on or takes
-// it off their own account.
+// it off their own account. Nothing else is evidence, a member group neither:
+// somebody else may have made it the group every new account gets.
 //
-// The realm carries the mark too. One without it was made before the mark
-// existed, and for such a realm alone the member groups are the evidence: the
-// controller of that time created every account inside its group and removed
-// whoever was not on the roster. An account in a member group is therefore
-// this controller's and is marked or removed; an account in none cannot be told
-// from a customer's and is left alone. The realm gets its mark once each of its
-// members was judged, and the groups are no evidence from then on.
+// The realm carries the mark too. In a realm without it an account without the
+// mark may be anybody's, a former member's too. There the controller removes
+// nobody, touches no account but those it made, and is not done until a
+// sovereign-admin has looked at the others and marked the realm
+// (docs/RUNBOOKS.md 2.13). A realm that holds no other account needs nobody to
+// look: the controller marks it itself.
 
 import (
 	"context"
@@ -32,11 +32,18 @@ import (
 	"strings"
 )
 
-// errAddressTaken refuses a member whose address an application's own user
-// already holds in the realm: that account is not this controller's to take
-// over, and a realm holds one account per address.
-var errAddressTaken = errors.New("an account that an application of the Organization made already holds this address in the Organization's realm: " +
-	"it is left as it is and this owner gets no access until the Organization gives that account another address or removes it")
+var (
+	// errAddressTaken refuses a member whose address an application's own user
+	// already holds in the realm: that account is not this controller's to take
+	// over, and a realm holds one account per address.
+	errAddressTaken = errors.New("an account that an application of the Organization made already holds this address in the Organization's realm: " +
+		"it is left as it is and this owner gets no access until the Organization gives that account another address or removes it")
+
+	// errNoOwners refuses an empty roster: it is a mistake in the Organization's
+	// object far more often than a wish, and the accounts it would remove do not
+	// come back with their sign-ins to the applications.
+	errNoOwners = errors.New("the Organization names no owner (spec.owners is empty): no account was made or removed, name at least one owner")
+)
 
 // refuse notes what was refused to one account. The pass goes on with everybody
 // else and reports it at its end.
@@ -49,7 +56,7 @@ func (p *realmPass) made(u kcUser) bool {
 	return slices.Equal(u.Attributes[organizationAttribute], []string{p.want.Slug})
 }
 
-// memberAccounts reads the accounts this pass judges: those that carry the
+// memberAccounts reads the accounts this pass looks at: those that carry the
 // mark, in a group or not, and those in a member group. in says which account
 // is in which group.
 func (p *realmPass) memberAccounts(ctx context.Context) (accounts map[string]kcUser, in map[string]map[string]bool, err error) {
@@ -78,13 +85,21 @@ func (p *realmPass) memberAccounts(ctx context.Context) (accounts map[string]kcU
 }
 
 // members makes the members' accounts exactly the roster, each in the one group
-// of its role. Whoever left the roster goes first, and what is refused to one
-// account holds nobody else's: it is noted and reported at the end of the pass.
+// of its role. What is refused to one account holds nobody else's: it is noted
+// and reported at the end of the pass.
 //
-// A member's account that is not on the roster, or whose address is not
-// verified, is removed: this realm keeps nothing of its own in it, and a person
-// on the roster gets a new one at once, linked again at the next sign-in.
+// A member's account whose address is not verified is replaced by a new one,
+// linked again at the person's next sign-in. An application that knows people
+// by the account's id takes the new one for a new person, so an account is
+// removed only for a reason the roster or the address gives.
+//
+// Whoever left the roster goes first, but the last account goes only once
+// another owner has one: a roster that is wrong as a whole shuts nobody out.
 func (p *realmPass) members(ctx context.Context) error {
+	if len(p.want.Members) == 0 {
+		p.refused = append(p.refused, errNoOwners)
+		return nil
+	}
 	want := make(map[string]RealmMember, len(p.want.Members))
 	for _, m := range p.want.Members {
 		m.Email = strings.ToLower(strings.TrimSpace(m.Email))
@@ -95,37 +110,70 @@ func (p *realmPass) members(ctx context.Context) error {
 		return err
 	}
 
-	placed := map[string]bool{} // the addresses that need no new account
-	var stay []kcUser
+	settled := map[string]bool{} // the addresses that need no new account
+	var stay, left []kcUser
 	for _, id := range slices.Sorted(maps.Keys(accounts)) {
 		u := accounts[id]
-		if p.marked && !p.made(u) {
-			p.leaveGroups(ctx, u, "", in)
-			continue
-		}
-		if _, known := want[u.address()]; known && u.EmailVerified {
+		m, known := want[u.address()]
+		switch {
+		case !p.made(u):
+			if p.marked {
+				p.leaveGroups(ctx, u, "", in)
+			}
+		case !known:
+			left = append(left, u)
+		case u.EmailVerified && !m.Unproven:
 			stay = append(stay, u)
-			placed[u.address()] = true
-			continue
-		}
-		if err := p.write(ctx, http.MethodDelete, "/users/"+url.PathEscape(u.ID), nil); err != nil && !hasStatus(err, http.StatusNotFound) {
-			p.refuse(u.address(), err)
-			placed[u.address()] = true
+			settled[u.address()] = true
+		default:
+			settled[u.address()] = !p.remove(ctx, u, in)
 		}
 	}
 	for _, u := range stay {
 		p.place(ctx, u, want[u.address()].Group, in)
 	}
-	judged := len(p.refused) == 0
+	standing := len(stay)
+	if standing > 0 {
+		p.removeAll(ctx, left, in)
+		left = nil
+	}
 	for _, email := range slices.Sorted(maps.Keys(want)) {
-		if placed[email] || want[email].Held {
+		if m := want[email]; settled[email] || m.Held || m.Unproven {
 			continue
 		}
-		if err := p.addMember(ctx, email, want[email].Group); err != nil {
+		err := p.addMember(ctx, email, want[email].Group)
+		switch {
+		case err == nil:
+			standing++
+		case !p.marked && errors.Is(err, errAddressTaken):
+			// One of the accounts markRealm counts.
+		default:
 			p.refuse(email, err)
 		}
 	}
-	if p.marked || !judged {
+	switch {
+	case standing > 0:
+		p.removeAll(ctx, left, in)
+	case len(left) > 0:
+		p.refused = append(p.refused, fmt.Errorf("no owner has an account in the Organization's realm yet: "+
+			"%d of people who are no longer owners stay until one has", len(left)))
+	}
+	if p.marked {
+		return nil
+	}
+	return p.markRealm(ctx, standing)
+}
+
+// markRealm marks a realm that holds only the standing accounts of the members.
+// Any other account is counted, never named.
+func (p *realmPass) markRealm(ctx context.Context, standing int) error {
+	var accounts int
+	if err := p.get(ctx, "/users/count", &accounts); err != nil {
+		return err
+	}
+	if others := accounts - standing; others > 0 {
+		p.refused = append(p.refused, fmt.Errorf("the realm was not made by this controller and holds %d accounts it cannot judge: "+
+			"none was changed, a sovereign-admin looks at them once and then marks the realm (docs/RUNBOOKS.md 2.13)", others))
 		return nil
 	}
 	return p.write(ctx, http.MethodPut, "", map[string]any{
@@ -133,16 +181,32 @@ func (p *realmPass) members(ctx context.Context) error {
 	})
 }
 
+// remove deletes an account this controller made and reports whether it is
+// gone. In a realm without the mark nobody is deleted: the account loses its
+// groups and counts among those a sovereign-admin looks at.
+func (p *realmPass) remove(ctx context.Context, u kcUser, in map[string]map[string]bool) bool {
+	if !p.marked {
+		p.leaveGroups(ctx, u, "", in)
+		return false
+	}
+	err := p.write(ctx, http.MethodDelete, "/users/"+url.PathEscape(u.ID), nil)
+	if err != nil && !hasStatus(err, http.StatusNotFound) {
+		p.refuse(u.address(), err)
+		return false
+	}
+	return true
+}
+
+func (p *realmPass) removeAll(ctx context.Context, users []kcUser, in map[string]map[string]bool) {
+	for _, u := range users {
+		p.remove(ctx, u, in)
+	}
+}
+
 // place brings the account of one member into the group of its role alone. The
 // new group comes before the old one goes: whoever is cut off between the two
 // has a group too many, never none.
 func (p *realmPass) place(ctx context.Context, u kcUser, group string, in map[string]map[string]bool) {
-	if !p.made(u) {
-		if err := p.markAccount(ctx, u.ID); err != nil {
-			p.refuse(u.address(), err)
-			return
-		}
-	}
 	if !in[group][u.ID] {
 		if err := p.write(ctx, http.MethodPut, p.membership(u.ID, group), nil); err != nil {
 			p.refuse(u.address(), err)
@@ -164,23 +228,9 @@ func (p *realmPass) leaveGroups(ctx context.Context, u kcUser, keep string, in m
 	}
 }
 
-// markAccount puts the mark on an account made before the mark existed. The
-// whole account is written back: Keycloak drops the attributes a write leaves
-// out.
-func (p *realmPass) markAccount(ctx context.Context, id string) error {
-	path := "/users/" + url.PathEscape(id)
-	var account map[string]any
-	if err := p.get(ctx, path, &account); err != nil {
-		return err
-	}
-	return p.write(ctx, http.MethodPut, path, overlay(account, map[string]any{
-		"attributes": map[string]any{organizationAttribute: []string{p.want.Slug}},
-	}))
-}
-
 // addMember makes the account of one member, marked and in its group from the
-// start. An account that already holds the address without the mark is an
-// application's own user and is not adopted.
+// start. An account that already holds the address without the mark is not
+// adopted.
 func (p *realmPass) addMember(ctx context.Context, email, group string) error {
 	if u, err := p.accountOf(ctx, email); err != nil {
 		return err

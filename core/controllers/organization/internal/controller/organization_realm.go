@@ -103,6 +103,9 @@ type RealmMember struct {
 	// Held keeps the account the person has and makes none where there is none:
 	// the Sovereign's realm has not answered for this person (rosterAfter).
 	Held bool
+	// Unproven takes the account away and makes none: the Sovereign's realm has
+	// not proven that the address is this person's (rosterAfter).
+	Unproven bool
 }
 
 // OrganizationRealms keeps the realms of the Organizations.
@@ -378,7 +381,7 @@ func (p *realmPass) settings(ctx context.Context) error {
 	switch text(p.realmAttributes[organizationAttribute]) {
 	case p.want.Slug:
 		p.marked = true
-	case "": // made before the mark existed: members sets it
+	case "": // not made by this controller, or the mark was lost: members decides
 	default:
 		return errRealmNotOurs
 	}
@@ -674,7 +677,43 @@ func ownBrokerClient(have map[string]any, slug string) error {
 	return fmt.Errorf("the Sovereign's realm holds a client %s that is not this Organization's: it is left as it is", brokerClientID(slug))
 }
 
+// identityProvider keeps the Sovereign's realm as the realm's identity provider
+// and the mapper that names a person who comes from there.
 func (p *realmPass) identityProvider(ctx context.Context) error {
+	if err := p.sovereignBroker(ctx); err != nil {
+		return err
+	}
+	return p.brokerUserName(ctx)
+}
+
+// brokerUserName keeps the mapper that takes a person's user name in this realm
+// from the address the Sovereign's realm has verified. A person is matched to
+// an account by that address only: the user name of the Sovereign's realm can
+// come from a company's directory and proves nothing here.
+func (p *realmPass) brokerUserName(ctx context.Context) error {
+	const name = "user name is the address"
+	want := map[string]any{
+		"name":                   name,
+		"identityProviderAlias":  brokerAlias,
+		"identityProviderMapper": "oidc-username-idp-mapper",
+		"config":                 map[string]any{"template": "${CLAIM.email}", "target": "LOCAL", "syncMode": "INHERIT"},
+	}
+	path := providerPath + "/" + brokerAlias + "/mappers"
+	var mappers []map[string]any
+	if err := p.get(ctx, path, &mappers); err != nil {
+		return err
+	}
+	have := byName(mappers, name)
+	switch {
+	case have == nil:
+		return p.write(ctx, http.MethodPost, path, want)
+	case differs(want, have):
+		return p.write(ctx, http.MethodPut, path+"/"+url.PathEscape(text(have["id"])), overlay(have, want))
+	}
+	return nil
+}
+
+func (p *realmPass) sovereignBroker(ctx context.Context) error {
 	issuer := p.publicURL + "/realms/" + url.PathEscape(p.sovereign.realm)
 	oidc := issuer + "/protocol/openid-connect"
 	config := map[string]any{
