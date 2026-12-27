@@ -203,15 +203,25 @@ func (c ctlAuditCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 			UserAccess struct {
 				Name string `json:"name"`
 			} `json:"userAccess"`
+			Targets []struct {
+				Name string `json:"name"`
+			} `json:"targets"`
 		}
-		if res.Status == http.StatusCreated || res.Status == http.StatusOK {
+		if res.Status == http.StatusCreated || res.Status == http.StatusOK || res.Status == http.StatusAccepted {
 			if err := res.JSON(&out); err != nil {
 				return err
 			}
 		}
-		ev["user_access"], ev["applied"] = out.UserAccess.Name, out.Applied
-		if res.Status != http.StatusCreated || out.Applied != "created" || out.UserAccess.Name == "" {
-			return fmt.Errorf("POST %s/rbac/assign: HTTP %d, applied %q, UserAccess %q; want 201, created and a name: %s",
+		// 202: the grant is in Git and not applied yet; the answer names it
+		// only as the target of the change. Step 2 proves that it was created.
+		accepted := res.Status == http.StatusAccepted && len(out.Targets) == 1
+		if accepted {
+			out.UserAccess.Name = out.Targets[0].Name
+		}
+		ev["user_access"], ev["applied"], ev["grant_status"] = out.UserAccess.Name, out.Applied, res.Status
+		created := res.Status == http.StatusCreated && out.Applied == "created"
+		if !created && !accepted || out.UserAccess.Name == "" {
+			return fmt.Errorf("POST %s/rbac/assign: HTTP %d, applied %q, UserAccess %q; want 201 and created, or 202, and a name: %s",
 				base, res.Status, out.Applied, out.UserAccess.Name, api.Snippet(res.Body))
 		}
 		grant = out.UserAccess.Name // only a grant this run created is removed in step 5
@@ -278,7 +288,7 @@ func (c ctlAuditCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 				return err
 			}
 			ev["user_access"] = grant
-			if res.Status != http.StatusNoContent {
+			if res.Status != http.StatusNoContent && res.Status != http.StatusAccepted { // 202: the removal is in Git
 				return fmt.Errorf("DELETE %s: HTTP %d %s; the UserAccess %s may be left behind", path, res.Status, api.Snippet(res.Body), grant)
 			}
 			return nil
