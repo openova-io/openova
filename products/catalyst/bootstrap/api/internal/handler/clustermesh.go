@@ -34,7 +34,6 @@ package handler
 
 import (
 	"context"
-	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -47,7 +46,6 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime/schema"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
 
@@ -151,7 +149,6 @@ const (
 	// `cnpgPair.side` off it; the two-stage flip (#3241 first-flip
 	// deadlock) keys the patch ordering off it.
 	clusterMeshRegionRoleSubstituteKey = "SOVEREIGN_REGION_ROLE"
-	fluxReconcileRequestedAtAnnotation = "reconcile.fluxcd.io/requestedAt"
 	// fluxReconcileForceAtAnnotation (#5261) — paired with requestedAt (same
 	// token value), this is what makes helm-controller retry a HelmRelease whose
 	// install/upgrade remediation retries are EXHAUSTED (Stalled=True). A bare
@@ -527,7 +524,10 @@ func (h *Handler) autoEstablishClusterMesh(ctx context.Context, dep *Deployment)
 	}
 
 	// Regions in two provider groups: the site tunnel answers both ways before the mesh is wired (sitetunnel.Wiring).
-	tunnel := sitetunnel.Wiring{Entries: tunnelEntries, Dynamic: h.clusterMeshDynamicClient, Write: patchKustomization, CallTimeout: clusterMeshCallTimeout,
+	tunnel := sitetunnel.Wiring{Entries: tunnelEntries, Dynamic: h.clusterMeshDynamicClient, CallTimeout: clusterMeshCallTimeout,
+		Write: func(ctx context.Context, c sitetunnel.Cluster, dyn dynamic.Interface, names []string, values map[string]string) (bool, error) {
+			return wiringOf(h, dep).Write(ctx, c.Core, dyn, names, values)
+		},
 		Emit: func(level, msg string) { h.emitClusterMeshProgress(dep, level, msg) }}
 	for _, s := range slots {
 		tunnel.Clusters = append(tunnel.Clusters, sitetunnel.Cluster{Key: s.key, Name: s.clusterName, Kubeconfig: s.kubeconfigPath, Core: s.clientset, Err: s.err})
@@ -730,6 +730,7 @@ func (h *Handler) enableCNPGPairAfterFullMesh(ctx context.Context, dep *Deployme
 	// flipped split-side pair is the broken topology seen live.
 	type flipTarget struct {
 		regionKey   string
+		core        kubernetes.Interface
 		dyn         dynamic.Interface
 		primarySide bool
 		// sharedPGEnabled — the region's SOVEREIGN_ENABLE_SHARED_PG
@@ -820,6 +821,7 @@ func (h *Handler) enableCNPGPairAfterFullMesh(ctx context.Context, dep *Deployme
 		sharedPGEnabled := strings.EqualFold(strings.TrimSpace(substitute[clusterMeshSharedPGSubstituteKey]), "true")
 		targets = append(targets, flipTarget{
 			regionKey:            regionLabel,
+			core:                 s.clientset,
 			dyn:                  dyn,
 			primarySide:          role == "primary",
 			sharedPGEnabled:      sharedPGEnabled,
@@ -845,41 +847,18 @@ func (h *Handler) enableCNPGPairAfterFullMesh(ctx context.Context, dep *Deployme
 	// find. A Stage-2 refusal returns false so the level-trigger
 	// re-runs: the primary initdb proceeds meanwhile, the Secrets
 	// appear, the idempotent re-run syncs + flips the replicas.
-	stamp := time.Now().UTC().Format(time.RFC3339Nano)
-	// Per-region patch: SOVEREIGN_ENABLE_CNPG_PAIR is identical for every
+	// Per-region values: SOVEREIGN_ENABLE_CNPG_PAIR is identical for every
 	// region, but SOVEREIGN_PEER_CLUSTERMESH_NAMES (#4846) differs — each
-	// region's substitute must carry the OTHER region(s)' Cilium cluster.name,
-	// so the cross-region DR CiliumNetworkPolicy admits the correct remote
-	// peer by identity. Both keys land in ONE merge patch so the CNP appears
-	// atomically with the crossRegion netpol half it gates. The JSON merge
-	// patch (RFC 7386) merges nested objects key-by-key, so sibling substitute
-	// keys + existing annotations are preserved.
+	// region must carry the OTHER region(s)' Cilium cluster.name, so the
+	// cross-region DR CiliumNetworkPolicy admits the correct remote peer by
+	// identity. Both keys land in ONE write so the CNP appears atomically with
+	// the crossRegion netpol half it gates; the other wiring values stay.
 	patchOne := func(t flipTarget) bool {
-		substitute := map[string]any{
-			clusterMeshCNPGPairSubstituteKey: "true",
-		}
+		values := map[string]string{clusterMeshCNPGPairSubstituteKey: "true"}
 		if t.peerClusterMeshNames != "" {
-			substitute[clusterMeshPeerClusterMeshNamesSubstituteKey] = t.peerClusterMeshNames
+			values[clusterMeshPeerClusterMeshNamesSubstituteKey] = t.peerClusterMeshNames
 		}
-		patch := map[string]any{
-			"metadata": map[string]any{
-				"annotations": map[string]any{
-					fluxReconcileRequestedAtAnnotation: stamp,
-				},
-			},
-			"spec": map[string]any{
-				"postBuild": map[string]any{
-					"substitute": substitute,
-				},
-			},
-		}
-		patchBytes, err := json.Marshal(patch)
-		if err != nil {
-			h.log.Warn("clustermesh: cnpg-pair gate: marshal merge patch failed",
-				"id", dep.ID, "region", t.regionKey, "err", err)
-			return false
-		}
-		patchErr := patchKustomization(ctx, t.dyn, bootstrapKitKustomizationName, patchBytes)
+		_, patchErr := wiringOf(h, dep).Write(ctx, t.core, t.dyn, []string{bootstrapKitKustomizationName}, values)
 		if patchErr != nil {
 			h.log.Warn("clustermesh: cnpg-pair gate: Patch bootstrap-kit Kustomization failed",
 				"id", dep.ID, "region", t.regionKey, "err", patchErr)
@@ -980,7 +959,6 @@ func (h *Handler) enableCNPGPairAfterFullMesh(ctx context.Context, dep *Deployme
 		"id", dep.ID,
 		"regionsPatched", patched,
 		"regionsTotal", len(targets),
-		"requestedAt", stamp,
 	)
 	h.emitClusterMeshProgress(dep, "info",
 		fmt.Sprintf("ClusterMesh confirmed across all regions — enabled bp-cnpg-pair (slot 16b) via SOVEREIGN_ENABLE_CNPG_PAIR=true on %d/%d region Kustomizations and requested Flux reconcile", patched, len(targets)))
@@ -1281,7 +1259,7 @@ func (h *Handler) patchSecondaryCrossRegionHosts(ctx context.Context, dep *Deplo
 				"id", dep.ID, "region", regionLabel, "err", err)
 			continue
 		}
-		sub := map[string]any{}
+		sub := map[string]string{}
 
 		// ── Harbor cross-region session/queue/cache store (#5406) ──────────
 		// UNGATED by shared-pg: harbor owns its redis in BOTH the own-cluster
@@ -1325,26 +1303,7 @@ func (h *Handler) patchSecondaryCrossRegionHosts(ctx context.Context, dep *Deplo
 				"id", dep.ID, "region", regionLabel)
 			continue
 		}
-		stamp := time.Now().UTC().Format(time.RFC3339Nano)
-		patch := map[string]any{
-			"metadata": map[string]any{
-				"annotations": map[string]any{
-					fluxReconcileRequestedAtAnnotation: stamp,
-				},
-			},
-			"spec": map[string]any{
-				"postBuild": map[string]any{
-					"substitute": sub,
-				},
-			},
-		}
-		patchBytes, err := json.Marshal(patch)
-		if err != nil {
-			h.log.Warn("clustermesh: secondary PG-host patch: marshal merge patch failed — skipping (best-effort)",
-				"id", dep.ID, "region", regionLabel, "err", err)
-			continue
-		}
-		patchErr := patchKustomization(ctx, dyn, bootstrapKitKustomizationName, patchBytes)
+		_, patchErr := wiringOf(h, dep).Write(ctx, s.clientset, dyn, []string{bootstrapKitKustomizationName}, sub)
 		if patchErr != nil {
 			h.log.Warn("clustermesh: secondary PG-host patch: Patch bootstrap-kit Kustomization failed — skipping (best-effort, re-run converges)",
 				"id", dep.ID, "region", regionLabel, "err", patchErr)
@@ -1355,7 +1314,7 @@ func (h *Handler) patchSecondaryCrossRegionHosts(ctx context.Context, dep *Deplo
 			keys = append(keys, k)
 		}
 		h.log.Info("clustermesh: secondary cross-region patch: stamped the cross-region WRITE hosts named in keys (shared-pg-mesh-rw, #4436; harbor-redis-mesh, #5406) onto the secondary region's bootstrap-kit Kustomization",
-			"id", dep.ID, "region", regionLabel, "keys", keys, "pgHost", clusterMeshSharedPGMeshRWHost, "harborRedisAddr", clusterMeshHarborRedisMeshAddr, "requestedAt", stamp)
+			"id", dep.ID, "region", regionLabel, "keys", keys, "pgHost", clusterMeshSharedPGMeshRWHost, "harborRedisAddr", clusterMeshHarborRedisMeshAddr)
 		patchedRegions = append(patchedRegions, regionLabel)
 	}
 	if len(patchedRegions) > 0 {
@@ -1453,13 +1412,13 @@ func (h *Handler) updateCopiedSecret(ctx context.Context, desired *corev1.Secret
 	return changed, nil
 }
 
-// patchKustomization is the parent's one merge patch of a flux-system Kustomization in a region (cnpg-pair gate, secondary PG hosts, site tunnel).
-func patchKustomization(ctx context.Context, dyn dynamic.Interface, name string, body []byte) error {
-	patchCtx, cancelPatch := context.WithTimeout(ctx, clusterMeshCallTimeout)
-	defer cancelPatch()
-	_, err := dyn.Resource(fluxKustomizationGVR).Namespace(fluxSystemNamespace).
-		Patch(patchCtx, name, types.MergePatchType, body, metav1.PatchOptions{})
-	return err
+// wiringOf writes the values between two regions (crossregion.WriteWiring). Only a Sovereign's own API commits them once Flux owns them.
+func wiringOf(h *Handler, dep *Deployment) crossregion.Wiring {
+	w := crossregion.Wiring{CallTimeout: clusterMeshCallTimeout, Log: h.log}
+	if h.chrootServesDeployment(dep) {
+		w.Git = h.WiringGit
+	}
+	return w
 }
 
 // clusterMeshDynamicClient builds a dynamic.Interface for the cluster
