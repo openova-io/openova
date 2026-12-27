@@ -26,14 +26,14 @@ echo "[function-test] Case 1: the serving render carries the test, which sends t
 helm template speech . --namespace model-serving "${SERVE[@]}" > "$TMP/serve.yaml"
 python3 "$CHECK" --chart bp-speech --release speech < "$TMP/serve.yaml"
 helm template speech . --namespace model-serving "${SERVE[@]}" --show-only "$TEST" > "$TMP/test.yaml"
-env_of() { yq ".spec.containers[0].env[] | select(.name == \"$1\") | .value" "$TMP/test.yaml"; }
+env_of() { yq ".spec.template.spec.containers[0].env[] | select(.name == \"$1\") | .value" "$TMP/test.yaml"; }
 [ "$(env_of BASE_URL)" = "$ROOT/v1" ] || fail "the test does not ask the release's Service on the serving port"
 [ "$(env_of HEALTH_URL)" = "$ROOT/health" ] || fail "the test does not wait on the server's /health"
 [ "$(env_of MODEL)" = "whisper-large-v3-turbo" ] || fail "the test does not ask model.servedName"
 [ "$(env_of SAMPLE)" = "/sample/function-test-sample.ogg" ] || fail "the test does not send the mounted sample"
-[ "$(yq '.spec.volumes[1].configMap.name' "$TMP/test.yaml")" = "speech-bp-speech" ] || fail "the sample is not the release's ConfigMap"
-[ "$(yq '.spec.volumes[1].configMap.items[0].key' "$TMP/test.yaml")" = "function-test-sample" ] || fail "the sample is not the ConfigMap's sample key"
-[ "$(yq '.spec.containers[0].volumeMounts[1].mountPath' "$TMP/test.yaml")" = "/sample" ] || fail "the sample is not mounted at /sample"
+[ "$(yq '.spec.template.spec.volumes[1].configMap.name' "$TMP/test.yaml")" = "speech-bp-speech" ] || fail "the sample is not the release's ConfigMap"
+[ "$(yq '.spec.template.spec.volumes[1].configMap.items[0].key' "$TMP/test.yaml")" = "function-test-sample" ] || fail "the sample is not the ConfigMap's sample key"
+[ "$(yq '.spec.template.spec.containers[0].volumeMounts[1].mountPath' "$TMP/test.yaml")" = "/sample" ] || fail "the sample is not mounted at /sample"
 [ "$(yq '.metadata.labels."app.kubernetes.io/name"' "$TMP/test.yaml")" != "bp-speech" ] || fail "the Service would select the test Pod"
 grep -q -x '  name: speech-bp-speech' "$TMP/serve.yaml" || fail "the chart renders no Service speech-bp-speech"
 
@@ -47,12 +47,11 @@ python3 "$CHECK" --chart bp-speech --release speech --absent < "$TMP/enabled.yam
 
 echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T"
 helm template speech . --namespace model-serving "${SERVE[@]}" --set functionTest.timeoutSeconds=900 --show-only "$TEST" > "$TMP/bound.yaml"
-[ "$(yq '.spec.activeDeadlineSeconds' "$TMP/bound.yaml")" = "900" ] || fail "with functionTest.timeoutSeconds=900 the test Pod does not end at 900 seconds"
 grep -q -F 'within 780 seconds' "$TMP/bound.yaml" || fail "under T 900 the wait does not end 120 seconds before it"
 
 echo "[function-test] Against a stand-in curl: the rendered script judges the answer"
 # The script as Kubernetes hands it to the shell, with its /tmp moved under $TMP/run.
-yq '.spec.containers[0].args[0]' "$TMP/test.yaml" | sed -e "s#/tmp/#$TMP/run/#g" > "$TMP/run.sh"
+yq '.spec.template.spec.containers[0].args[0]' "$TMP/test.yaml" | sed -e "s#/tmp/#$TMP/run/#g" > "$TMP/run.sh"
 if grep -q -F '$$' "$TMP/run.sh"; then fail "the script writes two dollar signs in a row"; fi
 mkdir -p "$TMP/bin"
 printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/sleep"

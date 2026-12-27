@@ -21,14 +21,21 @@ func TestCreateInstance_BackingFollowsConsumerRegions_7067(t *testing.T) {
 		name, topology, regions string
 		wantMode                string
 		wantRegions             int
+		backingModes            []string // what bp-postgres allows; all modes when empty
 	}{
-		{"two-region consumer", "active-hot-standby", `["` + refTestRegionA + `","` + refTestRegionB + `"]`, "active-hot-standby", 2},
-		{"one-region consumer", "singleton", `["` + refTestRegionA + `"]`, "singleton", 1},
+		{"two-region consumer", "active-hot-standby", `["` + refTestRegionA + `","` + refTestRegionB + `"]`, "active-hot-standby", 2, nil},
+		{"one-region consumer", "singleton", `["` + refTestRegionA + `"]`, "singleton", 1, nil},
+		{"two-region consumer, backing of one region", "active-hot-standby", `["` + refTestRegionA + `","` + refTestRegionB + `"]`, "singleton", 1, []string{"singleton"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("SOVEREIGN_REGIONS", "") // the probe says single-region
 			h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-wordpress"))
+			if tc.backingModes != nil {
+				if _, err := dyn.Resource(blueprintCRGVR()).Update(context.Background(), refTestBlueprint("bp-postgres", tc.backingModes...), metav1.UpdateOptions{}); err != nil {
+					t.Fatal(err)
+				}
+			}
 			h.SetCatalogClient(newFakeCatalog(
 				shareablePostgresCatalog().byKey["bp-postgres@0.1.6"],
 				fakeBlueprintInCatalog("bp-wordpress", []map[string]interface{}{}, true, []string{"singleton", "active-hot-standby"}).byKey["bp-wordpress@1.0.0"],

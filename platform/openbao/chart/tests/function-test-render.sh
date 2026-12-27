@@ -66,7 +66,7 @@ echo "[function-test] Against stand-ins: the rendered script waits for a service
 # under $TMP. It runs against stand-in commands in $TMP/bin. The stand-in sleep returns at once, so the time a test
 # spends is the shell's SECONDS, which bash takes from the environment.
 pod_script() {
-  awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' "$1" \
+  awk '/^          args:$/{a=1; next} a && /^            - [|]$/{b=1; next} b && /^$/{print; next} b && /^              /{print substr($0, 15); next} b{exit}' "$1" \
     | sed -e 's/[$][$]/$/g' -e "s#/tmp/#$TMP/run/#g" -e "s#/etc/function-test/[a-z0-9]*/#$TMP/etc/#g" -e "s#/var/run/secrets/kubernetes.io/serviceaccount/#$TMP/etc/#g"
 }
 # runs <pass|fail> <what> <VAR=value>...: runs the script with the stand-ins and the variables given; it must end that way.
@@ -111,10 +111,8 @@ runs pass "the test does not wait for the role the openbao-config Deployment wri
 runs fail "the test passes while the role is never written" MISSING=1000000 SECONDS=239 "${TLS[@]}" AUTH_MOUNT=kubernetes AUTH_ROLE=external-secrets CHECK_LOGIN=yes
 grep -q -F 'the role external-secrets, which the Deployment openbao-config writes, is not on auth/kubernetes within 240 seconds' "$TMP/run.out" || fail "without functionTest.timeoutSeconds the wait for the role does not end at second 240 of 300"
 
-echo "[function-test] Case 5: functionTest.timeoutSeconds is the bound T: the Pod ends at T and the waits 60 seconds before it"
-grep -q -x '  activeDeadlineSeconds: 300' "$TMP/run.yaml" || fail "without functionTest.timeoutSeconds the test Pod does not end at 300 seconds"
+echo "[function-test] Case 5: functionTest.timeoutSeconds is the bound T: the waits of one attempt end 60 seconds before T"
 helm template openbao . --namespace openbao "${KIT[@]}" --set functionTest.timeoutSeconds=900 --show-only "$TEST" > "$TMP/bound.yaml"
-grep -q -x '  activeDeadlineSeconds: 900' "$TMP/bound.yaml" || fail "with functionTest.timeoutSeconds=900 the test Pod does not end at 900 seconds"
 pod_script "$TMP/bound.yaml" > "$TMP/run.sh"
 LOGIN=("${TLS[@]}" AUTH_MOUNT=kubernetes AUTH_ROLE=external-secrets CHECK_LOGIN=yes)
 rm -f "$TMP/count.health"

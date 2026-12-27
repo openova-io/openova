@@ -257,7 +257,7 @@ func (o *Observer) observeOne(ctx context.Context, t Target) transition.MemberSt
 			ms.AppliedPrimary = ms.DB.TopologyPrimary
 		}
 	}
-	ms.Serving = o.observeServing(ctx, t)
+	ms.Serving, ms.ServingReason = o.observeServing(ctx, t)
 	return ms
 }
 
@@ -317,12 +317,12 @@ func DBStatusOf(c *unstructured.Unstructured) transition.DBStatus {
 }
 
 // observeServing reads the Application's own Serving condition for this
-// region (ADR-0015 D7). Unknown when the Application is not in this region's
-// API or reports no condition for it.
-func (o *Observer) observeServing(ctx context.Context, t Target) transition.Tri {
+// region (ADR-0015 D7) with its reason. Unknown without a reason when the
+// Application is not in this region's API or reports no condition for it.
+func (o *Observer) observeServing(ctx context.Context, t Target) (transition.Tri, string) {
 	app, err := o.Dyn.Resource(ApplicationGVR).Namespace(t.Namespace).Get(ctx, t.App, metav1.GetOptions{})
 	if err != nil {
-		return transition.Unknown
+		return transition.Unknown, ""
 	}
 	regions, _, _ := unstructured.NestedSlice(app.Object, "status", "regions")
 	for _, r := range regions {
@@ -336,15 +336,17 @@ func (o *Observer) observeServing(ctx context.Context, t Target) transition.Tri 
 			if !ok || cm["type"] != "Serving" {
 				continue
 			}
+			reason, _ := cm["reason"].(string)
 			switch cm["status"] {
 			case "True":
-				return transition.True
+				return transition.True, reason
 			case "False":
-				return transition.False
+				return transition.False, reason
 			}
+			return transition.Unknown, reason
 		}
 	}
-	return transition.Unknown
+	return transition.Unknown, ""
 }
 
 // Response is the GET /v1/observations body.
@@ -540,7 +542,7 @@ func ServingHandler(o *Observer) http.Handler {
 // GET /v1/clusters?namespace=<ns>&name=<cluster>. It lets a peer region's
 // readiness probe confirm a cross-region synchronous standby it cannot see
 // through its own API server (ADR-0015 D1 removed cross-region kubeconfigs;
-// D7 Serving needs the standby's state — live hw307 2026-11-11, Refs #7067).
+// D7 Serving needs the standby's state, Refs #7067).
 // Read-only. found=false when the Cluster does not exist here.
 func ClusterHandler(o *Observer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

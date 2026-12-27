@@ -36,6 +36,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 2m
   interval: 15m
   releaseName: cilium
   targetNamespace: kube-system

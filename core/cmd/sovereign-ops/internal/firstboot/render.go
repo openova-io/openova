@@ -357,21 +357,31 @@ func fluxData(v Values) (string, error) {
 	shared := v.Str("enable_shared_pg") == "true"
 	sharedHost := pick(v.Str("replica_region_canonical_label") == "", "shared-pg-rw.shared-data.svc.cluster.local", "shared-pg-mesh-rw.shared-data.svc.cluster.local")
 	own := q(pick(shared, "false", "true"))
-	e("SOVEREIGN_GITEA_PG_OWN_CLUSTER", own)
-	e("SOVEREIGN_HARBOR_PG_OWN_CLUSTER", own)
+	// ADR-0048: every region of a multi-region Sovereign has a registry of its
+	// own; a second region's stands on its own database, Secret and path.
+	role := v.Str("sovereign_region_role")
+	multiRegion := v.Str("replica_region_canonical_label") != ""
+	ownRegistry := multiRegion && role != "primary"
+	if multiRegion {
+		e("SOVEREIGN_REGISTRY_PER_REGION", q("true"))
+	}
+	if ownRegistry {
+		e("SOVEREIGN_REGISTRY_STORAGE_PATH", q("regions/"+v.Str("region_canonical_label")))
+		e("SOVEREIGN_HARBOR_PG_OWN_CLUSTER", q("true"))
+		e("SOVEREIGN_HARBOR_PG_SECRET", q("harbor-region-database-secret"))
+		e("SOVEREIGN_HARBOR_PG_HOST", q("harbor-pg-rw.harbor.svc.cluster.local"))
+	} else {
+		e("SOVEREIGN_HARBOR_PG_OWN_CLUSTER", own)
+	}
 	e("SOVEREIGN_GITEA_PG_HOST", q(pick(shared, sharedHost, "gitea-pg-rw.gitea.svc.cluster.local")))
-	e("SOVEREIGN_GITEA_PG_SECRET", q(pick(shared, "gitea-database-secret", "gitea-pg-app")))
-	e("SOVEREIGN_HARBOR_PG_HOST", q(pick(shared, sharedHost, "harbor-pg-rw.harbor.svc.cluster.local")))
+	if !ownRegistry {
+		e("SOVEREIGN_HARBOR_PG_HOST", q(pick(shared, sharedHost, "harbor-pg-rw.harbor.svc.cluster.local")))
+	}
 	e("SOVEREIGN_KEYCLOAK_PG_HOST", q(pick(shared, sharedHost, "shared-pg-rw.shared-data.svc.cluster.local")))
 	e("SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER", own)
-	e("SOVEREIGN_GRAFANA_DB_SECRET_OPTIONAL", own)
 	e("SOVEREIGN_PDA_PG_OWN_CLUSTER", own)
 	e("SOVEREIGN_PDA_PG_SECRET", q(pick(shared, "pda-shared-database-secret", "pda-pg-app")))
-	e("SOVEREIGN_SME_PG_OWN_CLUSTER", own)
-	e("SOVEREIGN_SME_PG_HOST", q(pick(shared, "shared-pg-c-rw.shared-data.svc.cluster.local", "")))
-	e("SOVEREIGN_SME_PG_SECRET", q(pick(shared, "sme-database-secret", "")))
 	e("SOVEREIGN_BCP_TOPOLOGY", q(v.Str("bcp_topology")))
-	role := v.Str("sovereign_region_role")
 	e("SOVEREIGN_REGION_ROLE", q(role))
 	e("SECONDARY_HR_SUSPEND", q(pick(role == "primary", "false", "true")))
 	e("SECONDARY_EDGE_SUSPEND", q(pick(role == "primary", "true", "false")))

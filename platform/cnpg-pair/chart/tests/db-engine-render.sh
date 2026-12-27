@@ -61,7 +61,8 @@ r a-after "${D[@]}" $(T $A $B $B) "${E[@]}"
 r b-after "${D[@]}" $(T $B $B $A) "${E[@]}"
 r a-back "${D[@]}" $(T $A $A $B) "${E[@]}"
 }
-engine='select(.kind == "Job" or .kind == "CronJob" or .kind == "PushSecret" or .kind == "Fake" or .kind == "VaultDynamicSecret" or (.metadata.name | test("openbao-db"))) | .kind + " " + .metadata.name'
+# The function test is a Job too, and no object of the engine.
+engine='select((.metadata.name | test("-function-test$") | not) and (.kind == "Job" or .kind == "CronJob" or .kind == "PushSecret" or .kind == "Fake" or .kind == "VaultDynamicSecret" or (.metadata.name | test("openbao-db")))) | .kind + " " + .metadata.name'
 roles() { one "$1" "select(.kind == \"Cluster\") | .metadata.name + \" \" + ((.spec.managed.roles // []) | to_json(0))"; }
 baoRule() { one "$1" "select(.kind == \"NetworkPolicy\" and .metadata.name == \"$2\") | .spec.ingress[] | select(.from[0].namespaceSelector.matchLabels[\"kubernetes.io/metadata.name\"] == \"openbao\") | (.from[0].podSelector.matchLabels | to_json(0)) + \" \" + (.ports | to_json(0))"; }
 envs() { one "$1" "select(.kind == \"$2\" and (.metadata.name | test(\"$3\"))) | $4 | map(select(.name == \"DB_CLUSTER\" or .name == \"SELF_REGION\" or .name == \"PRIMARY_REGION\" or .name == \"PEER_REGIONS\" or .name == \"PAIR_NAME\")) | map(.name + \"=\" + .value) | join(\",\")"; }

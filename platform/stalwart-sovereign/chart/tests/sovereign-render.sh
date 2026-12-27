@@ -104,7 +104,7 @@ grep -q "stalwart-sovereign-dns-records-required" <<<"$out" \
   || { echo "FAIL: dns-records ConfigMap missing"; exit 1; }
 grep -q "mail.omantel.omani.works" <<<"$out" \
   || { echo "FAIL: mailHost not composed"; exit 1; }
-grep -q "v=spf1 a mx" <<<"$out" \
+grep -q "v=spf1 ip4:<each egress address of the network registry> ~all" <<<"$out" \
   || { echo "FAIL: SPF record string missing"; exit 1; }
 grep -q "v=DMARC1" <<<"$out" \
   || { echo "FAIL: DMARC record string missing"; exit 1; }

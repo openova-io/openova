@@ -32,6 +32,12 @@ import {
   Outlet,
 } from '@tanstack/react-router'
 
+// The scope of the session: a sovereign-admin unless a test says otherwise.
+const scopeMock = vi.hoisted(() =>
+  vi.fn(() => ({ orgScoped: false, org: null as string | null, loading: false })),
+)
+vi.mock('@/shared/lib/useConsoleScope', () => ({ useConsoleScope: () => scopeMock() }))
+
 import { SettingsPage } from './SettingsPage'
 import { useWizardStore } from '@/entities/deployment/store'
 import { INITIAL_WIZARD_STATE } from '@/entities/deployment/model'

@@ -101,7 +101,7 @@ yq '.data."model_aliases.json"' "$TMP/cm.yaml" > "$TMP/hf-aliases.json"
 yq '.binaryData."function-test-sample"' "$TMP/cm.yaml" | base64 -d > "$TMP/sample.ogg"
 # The function test's script as Kubernetes hands it to the shell, with its /tmp moved under $TMP/ft.
 helm template speech . --namespace model-serving "${SERVE[@]}" --show-only templates/tests/function-test.yaml \
-  | yq '.spec.containers[0].args[0]' | sed -e "s#/tmp/#$TMP/ft/#g" > "$TMP/ft.sh"
+  | yq '.spec.template.spec.containers[0].args[0]' | sed -e "s#/tmp/#$TMP/ft/#g" > "$TMP/ft.sh"
 NAME="$(yq '.model.servedName' values.yaml)"
 SRC="$(yq '.model.source' values.yaml | sed 's#^hf://##')"
 REV="$(yq '.model.revision' values.yaml)"

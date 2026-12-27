@@ -59,7 +59,7 @@ echo "[function-test] Against stand-ins: the ConfigMap changes only after Reload
 # spends waiting for Reloader is the shell's SECONDS, which bash takes from the environment; the judgement after the
 # change reads the stand-in clock.
 pod_script() {
-  awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' "$1" \
+  awk '/^          args:$/{a=1; next} a && /^            - [|]$/{b=1; next} b && /^$/{print; next} b && /^              /{print substr($0, 15); next} b{exit}' "$1" \
     | sed -e 's/[$][$]/$/g' -e "s#/tmp/#$TMP/run/#g" -e "s#/var/run/secrets/kubernetes.io/serviceaccount#$TMP/etc#g"
 }
 # runs <pass|fail> <what> <VAR=value>...: runs the script with the stand-ins and the variables given; it must end that way.
@@ -115,10 +115,8 @@ grep -q -F 'the Deployment reloader-reloader of Reloader has no ready replica wi
 runs fail "the test passes while Reloader never rolls the scratch Deployment" NOT_READY=0 ROLLS=no SECONDS=0
 grep -q -F 'Reloader did not roll the scratch Deployment within 60 seconds of the ConfigMap change' "$TMP/run.out" || fail "a Reloader that never rolls does not fail after 60 seconds of judgement"
 
-echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T: the Pod ends at T, the wait for Reloader 125 seconds before it"
-grep -q -x '  activeDeadlineSeconds: 300' "$TMP/default-test.yaml" || fail "without functionTest.timeoutSeconds the test Pod does not end at 300 seconds"
+echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T: the wait for Reloader of one attempt ends 125 seconds before T"
 helm template reloader . --namespace reloader --set functionTest.timeoutSeconds=900 --show-only "$TEST" > "$TMP/bound.yaml"
-grep -q -x '  activeDeadlineSeconds: 900' "$TMP/bound.yaml" || fail "with functionTest.timeoutSeconds=900 the test Pod does not end at 900 seconds"
 pod_script "$TMP/bound.yaml" > "$TMP/run.sh"
 runs pass "under T 900 the test does not wait for a Reloader that is ready after second 600" NOT_READY=3 SECONDS=600
 runs fail "under T 900 the test passes while Reloader is never ready" NOT_READY=1000000 SECONDS=774

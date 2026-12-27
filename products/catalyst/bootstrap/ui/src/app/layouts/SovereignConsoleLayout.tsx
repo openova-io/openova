@@ -18,7 +18,7 @@
  *      (UPDATE_PASSWORD / configure-passkey / CONFIGURE_TOTP), shows the
  *      RequiredActionsModal before rendering the console.
  *   4. Once authenticated + no required actions, renders the
- *      SovereignSidebar + main <Outlet />.
+ *      ConsoleFrame (sidebar + header + main) around the <Outlet />.
  *
  * Why /whoami first: the wizard's handover button lands the operator at
  *   GET /auth/handover?token=<jwt>
@@ -33,7 +33,7 @@
  * The SovereignSidebar uses `/console/*` routes (no deploymentId param) —
  * in Sovereign mode the sovereign context is implicit from the hostname.
  *
- * Layout contract:
+ * Layout contract (ConsoleFrame):
  *   - Left rail: SovereignSidebar (w-56 fixed, same shape as Sidebar.tsx)
  *   - Main content: ml-56 flex-1
  *   - Top header band: 56px sticky with page title + NotificationBell +
@@ -49,6 +49,7 @@
  */
 
 import { useEffect, useState } from 'react'
+import type { ReactNode } from 'react'
 import { Outlet } from '@tanstack/react-router'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
 import { API_BASE, BASE, isCatalystZeroURL } from '@/shared/config/urls'
@@ -62,6 +63,7 @@ import {
 } from '@/shared/lib/oidc'
 import type { TokenSet } from '@/shared/lib/oidc'
 import { RequiredActionsModal } from '@/components/RequiredActionsModal'
+import { ConsoleFrame } from '@/pages/sovereign/ConsoleFrame'
 import { markAuthed } from '../auth-gate'
 
 /**
@@ -177,7 +179,12 @@ async function probeSession(): Promise<WhoamiClaims | 'refused' | null> {
   }
 }
 
-export function SovereignConsoleLayout() {
+interface SovereignConsoleLayoutProps {
+  /** Shown in place of the route outlet (the page for an unknown address). */
+  children?: ReactNode
+}
+
+export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps = {}) {
   const [authState, setAuthState] = useState<AuthState>({ status: 'loading' })
   const sovereignFQDN = DETECTED_MODE.sovereignFQDN ?? ''
 
@@ -371,13 +378,12 @@ export function SovereignConsoleLayout() {
     )
   }
 
-  // Chroot byte-identical chrome: this layout is auth-gate + the
-  // required-actions modal only. The page's PortalShell brings the
-  // sidebar + header (PortalShell renders SovereignSidebar on chroot
-  // for the clean-root URLs). Rendering both this layout's chrome AND
-  // PortalShell's chrome at once produced a visible "frame in frame" —
-  // two stacked headers, two sidebars-worth of nav. Caught on
-  // omantel.biz 2026-05-06.
+  // The frame (sidebar, header, sign-out) comes from HERE for every
+  // signed-in console route, so a new page cannot forget it. A page's
+  // PortalShell sees the frame and only fills its header slots, which is
+  // what keeps a second frame from appearing inside this one. A page that
+  // must be frameless is registered outside this layout in router.tsx and
+  // named in consoleFrame.test.tsx.
   const requiredActions =
     authState.status === 'cookie-authenticated' ? [] : authState.requiredActions
   return (
@@ -389,7 +395,7 @@ export function SovereignConsoleLayout() {
           onComplete={handleRequiredActionsComplete}
         />
       ) : null}
-      <Outlet />
+      <ConsoleFrame>{children ?? <Outlet />}</ConsoleFrame>
     </>
   )
 }

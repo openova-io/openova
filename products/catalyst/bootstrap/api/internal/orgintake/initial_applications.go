@@ -109,7 +109,7 @@ func Plans() []string {
 }
 
 // Applications is what one pass over the initial Applications of an
-// Organization did. A name is in exactly one of the three lists.
+// Organization did. A name is in exactly one of the four lists.
 type Applications struct {
 	// Committed are the Applications this pass committed.
 	Committed []string `json:"committed"`
@@ -118,6 +118,9 @@ type Applications struct {
 	// Waiting are the Applications not committed yet, each with the reason;
 	// the same call commits them once their references resolve.
 	Waiting []Waiting `json:"waiting"`
+	// Refused are the Applications refused for good, each with the reason: the
+	// same call never commits them, so nothing waits for them.
+	Refused []Waiting `json:"refused"`
 }
 
 // Waiting is one Application that is not committed yet.
@@ -126,5 +129,6 @@ type Waiting struct {
 	Reason string `json:"reason"`
 }
 
-// Complete reports whether every initial Application has its file.
+// Complete reports whether nothing is waiting: every initial Application has
+// its file or is refused for good.
 func (a Applications) Complete() bool { return len(a.Waiting) == 0 }

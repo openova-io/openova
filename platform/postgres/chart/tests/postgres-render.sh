@@ -49,6 +49,14 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 es_names() { yq e -N 'select(.kind == "ExternalSecret") | .metadata.name' "$1"; }
 # es_count <file>: how many ExternalSecrets the render holds.
 es_count() { local n; n="$(es_names "$1")" || return 1; printf '%s\n' "$n" | grep -c . || true; }
+# births <file> <kind>...: whether the render holds a document of one of the kinds
+# or a Job other than the function test (a helm test hook, in every render).
+births() {
+  local f="$1" jobs; shift
+  jobs="$(yq e -N 'select(.kind == "Job") | .metadata.name' "$f")" || fail "the Jobs of $f cannot be read"
+  grep -qvE '^$|-function-test$' <<<"$jobs" && return 0
+  grep -qE "^kind: ($(IFS='|'; echo "$*"))\$" "$f"
+}
 # es_get <file> <name> <path>: one field of ExternalSecret <name> ("null" when absent).
 es_get() { N="$2" yq e -N "select(.kind == \"ExternalSecret\" and .metadata.name == strenv(N)) | $3" "$1"; }
 # es_types <file>: the target type of each ExternalSecret, one per line.
@@ -274,7 +282,7 @@ if grep -qE '^kind: Database$' "$TMP/ahs-replica.yaml"; then
 fi
 [ "$(es_count "$TMP/ahs.yaml")" -ge 2 ] || fail "SEC-231 control: the ahs primary renders no ExternalSecret of its role and hub Secrets"
 [ "$(es_count "$TMP/ahs-replica.yaml")" -eq 0 ] || fail "ahs replica side without a peer rendered the role or hub Secret's ExternalSecret (primary-side only)"
-if grep -qE '^kind: (Secret|PushSecret|Password|Job)$' "$TMP/ahs-replica.yaml"; then
+if births "$TMP/ahs-replica.yaml" Secret PushSecret Password; then
   fail "ahs replica side leaked a role-password Secret or what births one (primary-side only)"
 fi
 # Replica-side NetworkPolicy carve-out (own-cluster join + operator).
@@ -519,7 +527,7 @@ grep -q 'cnpg.io/instanceRole: primary' "$TMP/preflip-secondary.yaml" || fail "#
 # store (tests/role-passwords-store.sh), and without one (this fixture, no
 # secretRegions) it renders none of it.
 echo "[render] Case 4g: #5224 pre-flip SECONDARY (side=secondary, crossRegion=false) → ZERO Secrets (no divergent mint)"
-if grep -qE '^kind: (Secret|PushSecret|Password|Job|ExternalSecret)$' "$TMP/preflip-secondary.yaml"; then
+if births "$TMP/preflip-secondary.yaml" Secret PushSecret Password ExternalSecret; then
   fail "#5224: pre-flip SECONDARY minted a Secret — the divergent role/hub password mint is back (hw273 harbor 28P01 lockout shape)"
 fi
 # STRUCTURAL, not a bare substring (#6114). The assertion is "the secondary
@@ -559,7 +567,7 @@ grep -qE '^  name: [a-z0-9-]+-secrets-seed-[0-9a-f]+$' "$TMP/preflip-primary.yam
 helm template shared-pg . -f "$TMP/preflip.values.yaml" --namespace shared-data \
   --set topology.side=replica \
   --api-versions postgresql.cnpg.io/v1 > "$TMP/preflip-replica-alias.yaml" 2>&1 || fail "#5224 pre-flip side=replica render errored"
-if grep -qE '^kind: (Secret|PushSecret|Password|Job|ExternalSecret)$' "$TMP/preflip-replica-alias.yaml"; then
+if births "$TMP/preflip-replica-alias.yaml" Secret PushSecret Password ExternalSecret; then
   fail "#5224: pre-flip side=replica minted a Secret (alias must match side=secondary)"
 fi
 

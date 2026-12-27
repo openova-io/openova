@@ -39,6 +39,9 @@ name: Test — Bootstrap API (Go)
 # The test TestSchemaCopyMatchesSource of internal/blueprintedit keeps its
 # embedded copy of the Blueprint file schema (contract C1) equal to (SVC-200):
 #   platform/_schemas/blueprint.schema.json
+# The placement test of internal/handler installs the mail server of an
+# Organization on two regions, as its Blueprint declares it:
+#   platform/stalwart-tenant/blueprint.yaml
 # The release tests of internal/lifecycle run the lines of step 03 that read
 # the pull credential in a follower region (#7938), and check the route against
 # the API's ClusterRole (#7922):
@@ -90,6 +93,7 @@ on:
       - 'platform/_schemas/blueprint.schema.json'
       - 'platform/nats-jetstream/chart/values.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
+      - 'platform/stalwart-tenant/blueprint.yaml'
       - 'platform/self-sovereign-cutover/chart/files/release/**'
       - 'platform/self-sovereign-cutover/chart/templates/rbac.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/_helpers.tpl'
@@ -119,6 +123,7 @@ on:
       - 'platform/_schemas/blueprint.schema.json'
       - 'platform/nats-jetstream/chart/values.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/03-harbor-prewarm-job.yaml'
+      - 'platform/stalwart-tenant/blueprint.yaml'
       - 'platform/self-sovereign-cutover/chart/files/release/**'
       - 'platform/self-sovereign-cutover/chart/templates/rbac.yaml'
       - 'platform/self-sovereign-cutover/chart/templates/_helpers.tpl'

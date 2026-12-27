@@ -478,9 +478,10 @@ func TestTheNamesScanDecodesBeforeItSearches(t *testing.T) {
 // which only names the object that holds the document, and the document. The
 // user data carries no occurrence of the two words and no file, with the
 // parent's constants from the image and with them carried. The document takes the
-// parent's constants from the image: it carries no occurrence of the two
-// words at all, plain or inside an encoded value (the scan decodes before it
-// searches), each name of plantedNames put into that clean render is found,
+// parent's constants from the image: beside the one key catalyst_api_url of
+// the values contract it carries no occurrence of the two words, plain or
+// inside an encoded value (the scan decodes before it searches), each name of
+// plantedNames put into that render without the key is found,
 // and every required field of the values contract is in its
 // values or in the image's defaults. The worst case of the pack sets no
 // resource_name_prefix, so the names built from the prefix are built from the
@@ -506,6 +507,17 @@ func TestTheAWSImageFormNamesNoProductOrCompanyWord(t *testing.T) {
 	// them carried: that render stands the local in as false, a render of its
 	// own, only to show the scan sees the words the image form takes out.
 	const carriedMark = ", constants carried"
+	// The values always carry the parent's API address, and the name of its key,
+	// which the first-boot program reads, holds a product word. That one key is
+	// the only occurrence the document may have: it is taken out of the text
+	// once before the scan, so the word anywhere else is a finding.
+	//
+	// Known and not held by this test: the address of a real parent, in this key
+	// and in the first region's kubeconfig_put_url, can name the company. It is
+	// read here with the worst case's synthetic parent. That is a value of the
+	// document only, which is an object for that reason (first-boot.tf of the
+	// pack); the user data names no such address.
+	const addressField = `"catalyst_api_url":`
 	// The surface is the user data; the document is the local it is made of.
 	const document = "control_plane_render"
 	const userDataMark = ", user data"
@@ -562,6 +574,12 @@ func TestTheAWSImageFormNamesNoProductOrCompanyWord(t *testing.T) {
 			}
 			continue
 		}
+		if c := strings.Count(text, addressField+`"`+catalystAPIURL+`"`); c != 1 {
+			t.Errorf("%s: the values carry the parent's API address %d times, want once", s.label, c)
+		}
+		rendered := text
+		text = strings.Replace(text, addressField, `"parent_api_url":`, 1)
+		found, findings = nameFindings(s.label, text)
 		n := 0
 		for _, c := range found {
 			n += c
@@ -591,7 +609,7 @@ func TestTheAWSImageFormNamesNoProductOrCompanyWord(t *testing.T) {
 				planted++
 			}
 		}
-		missing, err := missingValues([]byte(text), names)
+		missing, err := missingValues([]byte(rendered), names)
 		if err != nil {
 			t.Errorf("%s: %v", layout, err)
 		}
@@ -706,5 +724,56 @@ func TestTheRequiredFieldsAreReadFromTheValuesFile(t *testing.T) {
 	}
 	if _, err := missingValues([]byte("#cloud-config\nwrite_files: []\n"), names); err == nil {
 		t.Error("user data without the values file passes")
+	}
+}
+
+// The control-plane template leaves a value of the parent to the defaults file
+// of the machine image only where both are the same: it compares with the
+// default of contract C5, which is what the generator of that file writes. The
+// parent's API address and the origin registry's host are never left out: a
+// region that read the host from the image started with another origin registry
+// than its peer, and the address is an input with no default in the template.
+func TestTheTemplateLeavesOnlyEqualValuesToTheImage(t *testing.T) {
+	text, err := os.ReadFile(filepath.Clean(filepath.Join(repo, "infra", "providers", "_shared", "cloudinit-control-plane.tftpl")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Clean(filepath.Join(repo, "docs", "contracts", "c5-upstream-variables.schema.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Default string `json:"default"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatal(err)
+	}
+	compared := regexp.MustCompile(`(?s)parent_defaults_from_image && lookup\(\{(.*?)\}, k, null\) == v`).FindAllStringSubmatch(string(text), -1)
+	if len(compared) != 1 {
+		t.Fatalf("%d comparisons with the image's defaults in the template, want one", len(compared))
+	}
+	got := map[string]string{}
+	for _, m := range regexp.MustCompile(`([A-Z_]+)\s*=\s*"([^"]*)"`).FindAllStringSubmatch(compared[0][1], -1) {
+		got[m[1]] = m[2]
+	}
+	want := map[string]string{}
+	for _, k := range []string{"GITOPS_REPO_URL", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"} {
+		if want[k] = schema.Properties[k].Default; want[k] == "" {
+			t.Errorf("contract C5 has no default for %s", k)
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the template compares with %v, contract C5's defaults are %v", got, want)
+	}
+	if n := len(regexp.MustCompile(`(?m)^ +catalyst_api_url += catalyst_api_url,$`).FindAll(text, -1)); n != 1 {
+		t.Errorf("the values file carries the parent's API address on %d lines of its own, want one", n)
+	}
+	if regexp.MustCompile(`parent_defaults_from_image && v ==`).Match(text) {
+		t.Error("the template compares a value of the parent with a literal of its own")
+	}
+	if regexp.MustCompile(`parent_defaults_from_image && contains\(`).Match(text) {
+		t.Error("the template leaves a variable to the image without comparing its value")
 	}
 }

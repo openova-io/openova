@@ -41,31 +41,15 @@ spec:
       version: ^1
     - blueprint: bp-cilium
       version: ^1
+  # One region: the chart has no standby and no replication for a second one, so a
+  # Sovereign of two regions runs it in the primary region (the mode placementSchema allows).
   topology:
     supported:
-      - active-hot-standby
       - singleton
     defaults:
-      multi-region: active-hot-standby
+      multi-region: singleton
       single-region: singleton
     perTopology:
-      active-hot-standby:
-        replication:
-          backend: cnpg-pair
-          mode: sync
-          lagSloSeconds: 0
-        switchover:
-          mechanism: bp-continuum
-          rtoSeconds: 30
-          rpoSeconds: 0
-        placement:
-          tier: ''
-          clusters:
-            - A
-            - B
-          roles:
-            A: active
-            B: passive
       singleton:
         placement:
           tier: ''
@@ -87,7 +71,7 @@ spec:
       # session is present, so the init path is the SPA root "/" — the dashboard
       # bounces straight to Keycloak (kc_idp_hint=catalyst-pin via the realm-config
       # IDR default-provider binding) → silent PIN re-use. NetBird is default-OFF
-      # (configSchema.enabled=false) and NOT installed on hw124 — a witnessed
+      # (configSchema.enabled=false) and was NOT installed when this was written — a witnessed
       # Playwright landing is required when it is first enabled to confirm the
       # SPA auto-starts (vs needing a deep-link query param).
       ssoInitPath: "/"

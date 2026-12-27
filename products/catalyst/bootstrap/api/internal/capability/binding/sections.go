@@ -275,27 +275,6 @@ func RewriteSections(ctx context.Context, deps intent.DepsFunc, idx capability.I
 	return WriteSections(ctx, d, org, placements, version, "", author)
 }
 
-// ProviderTopology places a backing Application like its consumer: the regions the install asked for decide
-// multi- against single-region, and the Sovereign-wide probe sovereignMulti only decides when no region was
-// chosen (on a two-region install the probe answered single-region, so the backing bp-postgres went in as
-// singleton across both regions, failed placement and blocked the consumer that depended on it, Refs #7067).
-// singleRegion and multiRegion are the Blueprint's topology defaults; a singleton runs in exactly one region,
-// the consumer's first.
-func ProviderTopology(regions []string, singleRegion, multiRegion string, sovereignMulti func() bool) (string, []string) {
-	multi := len(regions) > 1
-	if len(regions) == 0 {
-		multi = sovereignMulti()
-	}
-	topology := singleRegion
-	if multi {
-		topology = multiRegion
-	}
-	if topology == "singleton" && len(regions) > 1 {
-		return topology, regions[:1]
-	}
-	return topology, regions
-}
-
 // StampVersion sets spec.blueprintRef.version of obj, which the CRD requires as an exact semver: the Blueprint
 // object's own version resolved, falling back to the catalogue's fallback; neither leaves obj as it is.
 func StampVersion(obj *unstructured.Unstructured, resolved, fallback string) {

@@ -220,34 +220,37 @@ notifyDomain:
     path: "notification/sa/notification/mail-login/e1"
 
 # ─── DKIM / SPF / DMARC ──────────────────────────────────────────────────
-# Stalwart generates the DKIM keypair on first boot (RocksDB-stored).
-# The post-install Job reads the public component back via the admin
-# API and writes it into the `stalwart-sovereign-dns-records-required`
-# ConfigMap so the orchestrator-side DNS-record registration sub-PR
-# (catalyst-api → PDM dynadot adapter) can publish the record at the
-# Sovereign's parent zone. Until that sub-PR lands, the operator
-# manually publishes the records (same surface as bp-stalwart-tenant's
-# BYO mode).
-#
-# Per docs/INVIOLABLE-PRINCIPLES.md #10 the DKIM PRIVATE key NEVER
-# leaves Stalwart's RocksDB (it is generated in-pod and stored on the
-# encrypted PVC). The Job exports ONLY the public component.
+# The setup Job makes the DKIM keys of the Sovereign's own domain in the mail
+# server, publishes the three records below in the Sovereign's own name server
+# and reads them back (templates/mail-domain.yaml). It ends green only when all
+# of that is done. The private keys never leave the server's data volume.
 dns:
   dkim:
-    selector: "dkim"
-    algorithm: "ed25519-sha256"
+    # Selectors of the RSA and the Ed25519 key. They name a key when it is made;
+    # a key that exists keeps the selector it has.
+    selectors: ["a", "b"]
   spf:
-    # `~all` (soft-fail) at the Sovereign tier so the first-pass
-    # external delivery test (Gmail / Outlook acceptance) does not
-    # hard-bounce while the DNS records propagate. Operators that
-    # have validated propagation may flip to `-all` (hard-fail) via
-    # per-Sovereign overlay.
     policy: "~all"
+    # The addresses mail leaves from. Empty = the egressAddresses of every
+    # region in the network registry, read by the Job when it runs.
+    sendingAddresses: []
   dmarc:
-    # `quarantine` at the Sovereign tier — same soft-launch reasoning
-    # as SPF. Flip to `reject` after first-pass validation.
     policy: "quarantine"
-    rua: ""                              # empty = composed as `postmaster@<sovereignFQDN>`
+    # Mailbox for the reports of other mail servers. Empty = the record names
+    # none: on a Sovereign the mail Service has no address outside the cluster,
+    # so no mailbox of its own domain can receive one.
+    rua: ""
+  publish:
+    # false = no record is published; the ConfigMap below lists them.
+    enabled: true
+    nameServerAPI: "http://powerdns.powerdns.svc.cluster.local:8081/api/v1/servers/localhost"
+    nameServerNamespace: "powerdns"
+    # Copy of the API's key in the release namespace, key `api-key`; made by
+    # bp-powerdns (generatedSecrets) for the namespace `platform`.
+    credentialSecretName: "powerdns-mail-dns-api-key"
+    registry:
+      namespace: "flux-system"
+      configMapName: "sovereign-network-registry"
 
 # ─── Service exposure ────────────────────────────────────────────────────
 # SMTP (25 inbound MX), submission (587 Console relay), submissions
@@ -270,16 +273,8 @@ service:
       imaps: 993
 
 # ─── DNS-records ConfigMap ───────────────────────────────────────────────
-# Renders into `stalwart-sovereign-dns-records-required` ConfigMap. The
-# Sovereign Console UI surfaces these records to the operator until the
-# orchestrator-side auto-registration sub-PR lands.
-#
-# Public-key components in the ConfigMap:
-#   - MX:    mail.<sovereignFQDN> (priority 10)
-#   - A:     mail.<sovereignFQDN> -> <sovereign LB IPv4>
-#   - TXT:   <sovereignFQDN>      "v=spf1 a mx ~all"
-#   - TXT:   _dmarc.<sovereignFQDN> "v=DMARC1; p=quarantine; rua=mailto:postmaster@<sovereignFQDN>"
-#   - TXT:   <selector>._domainkey.<sovereignFQDN> "<dkim-pubkey>"  (post-Job)
+# `<fullname>-dns-records-required` lists the records of the mail domains, for
+# a person and for the program that publishes the notify domain.
 dnsRecords:
   enabled: true
 

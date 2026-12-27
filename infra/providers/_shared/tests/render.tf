@@ -248,8 +248,17 @@ locals {
   rendered_raw_by_fixture   = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = "", firstboot_sources = {}, parent_defaults_from_image = false })) }
   rendered_image_by_fixture = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = local.image_content_version, firstboot_sources = local.image_sources, parent_defaults_from_image = false })) }
   # The image form again, with the parent's constants left to the image's
-  # defaults file (parent_defaults_from_image = true).
+  # defaults file (parent_defaults_from_image = true). The fixtures hold the
+  # values of contract C5's defaults. The second render is of a parent whose
+  # values differ from everything the file holds.
   rendered_image_defaults_by_fixture = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = local.image_content_version, firstboot_sources = local.image_sources, parent_defaults_from_image = true })) }
+  other_parent_variables = {
+    ORIGIN_REGISTRY_HOST  = "registry.other-parent.example.test"
+    GITOPS_REPO_URL       = "http://git.other-parent.example.test/pack"
+    REGISTRY_PATH_CHARTS  = "other-charts"
+    REGISTRY_PATH_RELEASE = "other-charts/release"
+  }
+  rendered_image_other_parent_by_fixture = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = local.image_content_version, firstboot_sources = local.image_sources, parent_defaults_from_image = true, catalyst_api_url = "https://api.other-parent.example.test", variables = merge(v.variables, local.other_parent_variables) })) }
 
   rendered_raw = local.rendered_raw_by_fixture[var.provider_name]
 
@@ -515,8 +524,18 @@ locals {
     keys_added      = sort(setsubtract(keys(local.image_defaults_values), keys(local.image_form.values)))
     variables_left  = sort(setsubtract(keys(local.image_form.values.variables), keys(local.image_defaults_values.variables)))
     variables_added = sort(setsubtract(keys(local.image_defaults_values.variables), keys(local.image_form.values.variables)))
-    values_equal    = { for k, v in local.image_defaults_values : k => v if !contains(["variables", "ghcr_pull_token"], k) } == { for k, v in local.image_form.values : k => v if !contains(["variables", "catalyst_api_url", "registry_pull_user"], k) }
-    variables_equal = local.image_defaults_values.variables == { for k, v in local.image_form.values.variables : k => v if !contains(["GITOPS_REPO_URL", "ORIGIN_REGISTRY_HOST", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"], k) }
+    values_equal    = { for k, v in local.image_defaults_values : k => v if !contains(["variables", "ghcr_pull_token"], k) } == { for k, v in local.image_form.values : k => v if !contains(["variables", "registry_pull_user"], k) }
+    variables_equal = local.image_defaults_values.variables == { for k, v in local.image_form.values.variables : k => v if !contains(["GITOPS_REPO_URL", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"], k) }
+  }
+
+  # What the values file holds of the image's defaults when the parent's
+  # values differ from all of them: every one but the pull user.
+  image_other_parent_doc    = yamldecode(replace(local.rendered_image_other_parent_by_fixture[var.provider_name], "/(?m)^[ ]*#( |$).*\n/", ""))
+  image_other_parent_values = jsondecode(one([for f in local.image_other_parent_doc.write_files : f.content if f.path == local.image_values_path]))
+  image_form_other_parent = {
+    catalyst_api_url = try(local.image_other_parent_values.catalyst_api_url, "")
+    variables        = { for k, v in local.image_other_parent_values.variables : k => v if contains(keys(local.other_parent_variables), k) }
+    expected         = local.other_parent_variables
   }
 
   # Every field the values contract of the first-boot program marks required,
@@ -553,6 +572,10 @@ output "firstboot_required" {
 
 output "image_form_defaults" {
   value = local.image_form_defaults
+}
+
+output "image_form_other_parent" {
+  value = local.image_form_other_parent
 }
 
 output "image_form" {

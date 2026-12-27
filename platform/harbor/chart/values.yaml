@@ -935,6 +935,18 @@ tokenKey:
 crossRegion:
   # Render the ClusterMesh global Service + the cross-region CiliumNetworkPolicies.
   enabled: false
+  # ADR-0048: each region keeps a registry of its own (database, session store,
+  # storage path) and nothing sends a registry request to another region. True
+  # renders neither the global Redis Service nor its policies, whatever
+  # `enabled` says, and pins gateway.host in the cluster's DNS to this region's
+  # own gateway (templates/registry-name-pin.yaml). Kit slot 19 fills it with
+  # SOVEREIGN_REGISTRY_PER_REGION, a value fixed at installation; false renders
+  # exactly what an installation without the value has.
+  regionLocal: false
+  # The Service of this region's gateway as <name>.<namespace>. The pin answers
+  # its load balancer addresses, never its ClusterIP: the gateway listens on
+  # the host network, so the ClusterIP answers only on a gateway node.
+  gatewayService: cilium-gateway-cilium-gateway.kube-system
   # This region's role in the pair: primary | secondary. Drives
   # service.cilium.io/shared (the standby must never export a redis of its own)
   # and, independently of `enabled`, whether this region issues the registry

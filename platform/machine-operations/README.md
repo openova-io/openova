@@ -160,7 +160,7 @@ the Deployment `machine-controller-operations`.
 | `openbao.address` | `http://openbao.openbao.svc.cluster.local:8200` | The OpenBao the CSI provider reads the binding from. |
 | `runs.retention` | `720h` | How long a finished MachineRun is kept before the controller deletes it. |
 | `vulnerabilityDb.repository` | `""` | The OCI repository of the vulnerability database that the match Jobs fetch; set it to the one `bp-trivy` uses. Empty: Trivy's own public repositories. Kit slot 64 sets `${LOCAL_REGISTRY_HOST}/${REGISTRY_PATH_VULN_DB}` of contract C5, the repository of slot 30. |
-| `functionTest.timeoutSeconds` | `300` | The bound T of the function test: the test Pod's `activeDeadlineSeconds`; its wait ends 60 seconds before. Kit slot 64 sets its install timeout, 600. |
+| `functionTest.timeoutSeconds` | `300` | The bound T of the function test: each run of its Job waits up to 60 seconds less, and a run that fails is tried again. Kit slot 64 sets its install timeout, 600. |
 | `rematch.schedule` | `30 3 * * *` | When the daily rematch runs are created: five-field cron, UTC. |
 | `defaults.nodeScan.enabled` | `true` | Renders the default scan of the nodes: the ScanPolicy and the HardeningBaseline `nodes` in `catalyst-infra`. |
 

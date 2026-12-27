@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 
@@ -18,6 +19,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/runtime"
+	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgintake"
@@ -177,6 +179,88 @@ func TestCreateInstance_ModeNotInPlacementSchema_422(t *testing.T) {
 		`"placement":{"regions":["rgn-a","rgn-b"]}}`)
 	if rec.Code != http.StatusUnprocessableEntity || !strings.Contains(rec.Body.String(), "placement-mode-not-allowed") {
 		t.Fatalf("status = %d body=%s, want 422 placement-mode-not-allowed", rec.Code, rec.Body.String())
+	}
+}
+
+// TestCreateInstance_TwoRegions_ABlueprintOfOneRegionIsPlacedAndAdmitted walks
+// both halves on an installation of two regions: the mode that is chosen is a
+// mode the Blueprint allows, also when its default names another one, and an
+// Application of one region goes into the primary region only.
+func TestCreateInstance_TwoRegions_ABlueprintOfOneRegionIsPlacedAndAdmitted(t *testing.T) {
+	t.Setenv("SOVEREIGN_REGIONS", "rgn-a,rgn-b")
+	h, dyn := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-solo", "single-region"))
+	h.SetCatalogClient(fakeBlueprintInCatalog("bp-solo", nil, true, []string{"active-passive", "singleton"}))
+	rec := postInstance(t, h, `{"blueprint":"bp-solo","org":"acme","name":"s-1"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d body=%s, want 201", rec.Code, rec.Body.String())
+	}
+	got, err := dyn.Resource(ApplicationGVR()).Namespace("acme").Get(context.Background(), "s-1", metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	regs, _, _ := unstructured.NestedStringSlice(got.Object, "spec", "regions")
+	if len(regs) != 1 || regs[0] != refTestRegionA {
+		t.Errorf("regions = %v, want the primary region alone", regs)
+	}
+	if mode, _, _ := unstructured.NestedString(got.Object, "spec", "placement", "mode"); mode != "" && mode != "singleton" {
+		t.Errorf("placement mode = %q, want singleton", mode)
+	}
+}
+
+// TestCreateInstance_TwoRegions_TheMailServerAsItIsDeclared walks the same two
+// halves with what platform/stalwart-tenant/blueprint.yaml itself declares.
+func TestCreateInstance_TwoRegions_TheMailServerAsItIsDeclared(t *testing.T) {
+	t.Setenv("SOVEREIGN_REGIONS", "rgn-a,rgn-b")
+	raw, err := os.ReadFile("../../../../../../platform/stalwart-tenant/blueprint.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var bp struct {
+		Spec struct {
+			PlacementSchema struct {
+				Modes []string `json:"modes"`
+			} `json:"placementSchema"`
+			Topology struct {
+				Supported []string          `json:"supported"`
+				Defaults  map[string]string `json:"defaults"`
+			} `json:"topology"`
+		} `json:"spec"`
+	}
+	if err := yaml.Unmarshal(raw, &bp); err != nil {
+		t.Fatal(err)
+	}
+	multi := bp.Spec.Topology.Defaults["multi-region"]
+	if multi != "singleton" {
+		t.Errorf("default for two regions = %q, want singleton: the chart has one replica and no second-region form", multi)
+	}
+	h, _ := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-mail", bp.Spec.PlacementSchema.Modes...))
+	h.SetCatalogClient(fakeBlueprintInCatalog("bp-mail", nil, true, append([]string{multi}, bp.Spec.Topology.Supported...)))
+	if rec := postInstance(t, h, `{"blueprint":"bp-mail","org":"acme","name":"m-1"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("status = %d body=%s, want 201", rec.Code, rec.Body.String())
+	}
+}
+
+// TestInstallInitialApplications_ARefusalForGoodDoesNotHoldTheOrganization —
+// a Blueprint with no mode that fits is refused once with its reason; the
+// others are committed and the Organization is complete.
+func TestInstallInitialApplications_ARefusalForGoodDoesNotHoldTheOrganization(t *testing.T) {
+	h, _ := newTestHandlerWithEndpoint(t, refTestBlueprint("bp-wordpress-tenant"), refTestBlueprint("bp-agenity"),
+		refTestBlueprint("bp-stalwart-tenant", "no-such-mode"))
+	h.orgTenantDeps.GitOps = DefaultOrganizationGitOpsWriter{}
+	rec := store.OrganizationProvisionRecord{
+		OrganizationID: "t-acme", Subdomain: "acme", ParentDomain: "omani.homes",
+		DomainMode: store.OrganizationDomainFreeSubdomain, AdminEmail: "a@acme.test",
+		OTECHFQDN: "t01.omani.works",
+	}
+	rec.PlanSlug = "s"
+	for pass := 1; pass <= 2; pass++ {
+		apps, err := h.InstallInitialApplications(context.Background(), rec, orgintake.InitialApplicationsOf)
+		if err != nil || !apps.Complete() || len(apps.Committed)+len(apps.Present) != 2 {
+			t.Fatalf("pass %d = %+v, %v; want the two others and nothing waiting", pass, apps, err)
+		}
+		if len(apps.Refused) != 1 || apps.Refused[0].Name != "stalwart-tenant" || !strings.Contains(apps.Refused[0].Reason, "placement-mode-not-allowed") {
+			t.Fatalf("pass %d refused = %+v, want stalwart-tenant with its reason", pass, apps.Refused)
+		}
 	}
 }
 

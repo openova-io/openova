@@ -132,6 +132,12 @@ never loses its writer to a wrong value. */}}
 {{- end }}
 {{- end }}
 {{- $entry := and $multi (not $secondary) (gt (len $edges) 1) }}
+{{- /* ADR-0048: with a registry per region its public name answers the writer
+region alone; in a cluster the name is pinned to the region's own gateway. */}}
+{{- $registryAddress := "" }}
+{{- if and $entry $dz.registryPerRegion (gt (len $registry.regions) $writerIndex) }}
+{{- $registryAddress = toString (default "" (index $registry.regions $writerIndex).edgeAddress) }}
+{{- end }}
 {{- /*
 SEC-252: each region's own name bao-<region>.<zone> points at that region's
 edge address, so a secondary's OpenBao reaches the primary's root and the
@@ -429,6 +435,11 @@ spec:
             - name: ENTRY_SETS
               value: {{ join "," $edges | quote }}
             {{- end }}
+            {{- if $registryAddress }}
+            # ADR-0048: the writer region's edge address, for registry.<zone>.
+            - name: REGISTRY_ADDRESS
+              value: {{ $registryAddress | quote }}
+            {{- end }}
             {{- if $baoHosts }}
             # SEC-252: "<region>=<edge address>" per region, for bao-<region>.
             - name: BAO_HOSTS
@@ -671,6 +682,12 @@ spec:
               lua="$(rec "A \\\"ifportup(443, {${ENTRY_SETS}})\\\"")"
               patch_zone "$(del "${zone}."),$(del "*.${zone}."),$(rr "${zone}." LUA "${lua}"),$(rr "*.${zone}." LUA "${lua}")"
               echo "  [OK]  ${zone} and *.${zone} fail over by port 443 over ${ENTRY_SETS}"
+              {{- end }}
+              {{- if $registryAddress }}
+              # ADR-0048: each region has a registry of its own, so its name
+              # answers one region, never the failover set of *.<zone>.
+              patch_zone "$(rr "registry.${zone}." A "$(rec "${REGISTRY_ADDRESS}")")"
+              echo "  [OK]  registry.${zone} answers ${REGISTRY_ADDRESS}"
               {{- end }}
               {{- if $baoHosts }}
               # SEC-252: bao-<region>.<zone> answers that region's own edge

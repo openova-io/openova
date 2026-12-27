@@ -1674,19 +1674,36 @@ run "follower_harbor_shares_the_primarys_registry_store" {
     condition     = length(local.secondary_region_cloud_init) == 1 && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_REGION_ROLE: \"secondary\"") && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "path: ./clusters/_template/providers/hetzner/root/secondary\n")
     error_message = "The follower region must boot with the role secondary and the root providers/hetzner/root/secondary, which deletes infrastructure-providers: with any other role it runs the Workspaces and needs the provider packages that step 03 copies in the primary only."
   }
+  # ADR-0048: the registry of a multi-region Sovereign is region-local. The
+  # first region's Harbor is the only user of its region's shared engine, the
+  # second region's Harbor has a database, a Secret and a storage path of its
+  # own.
   assert {
-    condition = alltrue([for ud in [local.control_plane_flux_bootstrap, local.secondary_region_flux_bootstrap["nbg1-1"]] :
-      strcontains(ud, "SOVEREIGN_HARBOR_PG_HOST: \"shared-pg-mesh-rw.shared-data.svc.cluster.local\"")
-      && strcontains(ud, "SOVEREIGN_HARBOR_PG_OWN_CLUSTER: \"false\"")
-    ])
-    error_message = "With the defaults, both regions' Harbor must use the ClusterMesh write alias shared-pg-mesh-rw and no database of their own: otherwise the follower's Harbor holds no record of what step 03 copies."
+    condition = (
+      strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_REGISTRY_PER_REGION: \"true\"")
+      && strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_HARBOR_PG_HOST: \"shared-pg-mesh-rw.shared-data.svc.cluster.local\"")
+      && strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_HARBOR_PG_OWN_CLUSTER: \"false\"")
+      && !strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_REGISTRY_STORAGE_PATH")
+    )
+    error_message = "With the defaults, the first region's Harbor must use the shared engine, the root of its bucket and the installation's value of a registry per region."
+  }
+  assert {
+    condition = (
+      strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_REGISTRY_PER_REGION: \"true\"")
+      && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_HARBOR_PG_HOST: \"harbor-pg-rw.harbor.svc.cluster.local\"")
+      && !strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_HARBOR_PG_HOST: \"shared-pg-mesh-rw")
+      && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_HARBOR_PG_OWN_CLUSTER: \"true\"")
+      && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_HARBOR_PG_SECRET: \"harbor-region-database-secret\"")
+      && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_REGISTRY_STORAGE_PATH: \"regions/hz-nbg-rtz-prod\"")
+    )
+    error_message = "With the defaults, the second region's Harbor must have a database, a Secret and a storage path of its own: with the first region's database over another bucket it answers for images it does not hold."
   }
   assert {
     condition = (
       length(regexall("\n *OBJECT_STORAGE_(?:ENDPOINT|REGION|BUCKET)=[^\n]+", local.control_plane_cloud_init)) == 3
       && regexall("\n *OBJECT_STORAGE_(?:ENDPOINT|REGION|BUCKET)=[^\n]+", local.control_plane_cloud_init) == regexall("\n *OBJECT_STORAGE_(?:ENDPOINT|REGION|BUCKET)=[^\n]+", local.secondary_region_cloud_init["nbg1-1"])
     )
-    error_message = "Both regions must seed the same object-storage endpoint, region and bucket: otherwise the follower's Harbor stores its blobs elsewhere."
+    error_message = "Both regions of one cloud must seed the same object-storage endpoint, region and bucket; the second region's registry keeps its blobs apart by its storage path (ADR-0048)."
   }
 }
 

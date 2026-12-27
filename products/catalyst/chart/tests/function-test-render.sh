@@ -24,7 +24,7 @@ python3 "$CHECK" --chart bp-catalyst-platform --release catalyst-platform < "$TM
 helm template catalyst-platform . --namespace catalyst-system --show-only "$TEST" > "$TMP/test.yaml"
 grep -q -F "value: \"$API\"" "$TMP/test.yaml" || fail "the test does not ask GET /healthz of the Service catalyst-api on port 8080"
 grep -q -F "value: \"$UI\"" "$TMP/test.yaml" || fail "the test does not ask GET /healthz of the Service catalyst-ui on port 80"
-grep -q -x '  automountServiceAccountToken: false' "$TMP/test.yaml" || fail "the test Pod gets an API token it does not need"
+grep -q -x '      automountServiceAccountToken: false' "$TMP/test.yaml" || fail "the test Pod gets an API token it does not need"
 # service <name>: the port and targetPort of the Service <name> of the render, as "port target".
 service() {
   awk -v want="$1" '/^---/{s=0; n=""} /^kind: Service$/{s=1} s && /^  name: /{n=$2} s && n == want && /^    - port: /{p=$3} s && n == want && /^      targetPort: /{print p, $2; exit}' "$TMP/default.yaml"
@@ -39,10 +39,8 @@ tar -tzf "$TMP"/pkg/bp-catalyst-platform-*.tgz > "$TMP/pkg.txt"
 grep -q -x -F 'bp-catalyst-platform/templates/tests/function-test.yaml' "$TMP/pkg.txt" || fail "the package lacks templates/tests/function-test.yaml: .helmignore drops it"
 ! grep -q -E '^bp-catalyst-platform/(tests|crds/tests)/' "$TMP/pkg.txt" || fail "the package holds tests/ or crds/tests/, which .helmignore must drop"
 
-echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T: the Pod ends at T and the wait 60 seconds before it"
-grep -q -x '  activeDeadlineSeconds: 300' "$TMP/test.yaml" || fail "without functionTest.timeoutSeconds the test Pod does not end at 300 seconds"
+echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T: the wait of one attempt ends 60 seconds before T"
 helm template catalyst-platform . --namespace catalyst-system --set functionTest.timeoutSeconds=1800 --show-only "$TEST" > "$TMP/bound.yaml"
-grep -q -x '  activeDeadlineSeconds: 1800' "$TMP/bound.yaml" || fail "with functionTest.timeoutSeconds=1800 the test Pod does not end at 1800 seconds"
 
 echo "[function-test] Against stand-ins: the rendered script waits for an API and a UI that answer late and fails when one never answers 200"
 # pod_script <render>: the script of the test Pod as Kubernetes hands it to the shell. It is the block under args, with
@@ -50,7 +48,7 @@ echo "[function-test] Against stand-ins: the rendered script waits for an API an
 # stand-in commands in $TMP/bin. The stand-in sleep returns at once, so the time a test spends is the shell's SECONDS,
 # which bash takes from the environment.
 pod_script() {
-  awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' "$1" \
+  awk '/^          args:$/{a=1; next} a && /^            - [|]$/{b=1; next} b && /^$/{print; next} b && /^              /{print substr($0, 15); next} b{exit}' "$1" \
     | sed -e 's/[$][$]/$/g' -e "s#/tmp/#$TMP/run/#g"
 }
 # runs <pass|fail> <what> <VAR=value>...: runs the script with the stand-ins and the variables given; it must end that way.

@@ -80,11 +80,10 @@ description: |
   bootstrap config.toml in templates/config-configmap.yaml audits
   clean for this; tests/expression-syntax.sh enforces.
 
-  See platform/stalwart-sovereign/README.md (sub-PR follow-up) for
-  DKIM/SPF/DMARC setup and the orchestrator-side DNS/PTR registration
-  contract. Until that sub-PR lands, the operator manually publishes
-  the records emitted by `stalwart-sovereign-dns-records-required`
-  ConfigMap (same surface as bp-stalwart-tenant's BYO mode).
+  The setup Job makes the DKIM keys of the Sovereign's domain and
+  publishes SPF, DKIM and DMARC in the Sovereign's own name server
+  (templates/mail-domain.yaml, `dns.publish`). The ConfigMap
+  `stalwart-sovereign-dns-records-required` lists the same records.
 type: application
 keywords: [catalyst, blueprint, stalwart, mail, smtp, sovereign, console, pin, dkim, spf, dmarc]
 maintainers:

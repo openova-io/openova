@@ -296,6 +296,17 @@ row "the query takes an owner by its name" 1 'no "EXISTS (SELECT 1 FROM pg_catal
 row "the query holds a false condition" 1 "not the gate's owner-session query word for word" \
   sed -i 's/ GROUP BY r.rolname/ AND false GROUP BY r.rolname/' "$tmp/gate.sh"
 
+echo "[bp-postgres] G5b: a region whose Harbor has a database of its own (ADR-0048)"
+sed 's/ownDatabase: "\{0,1\}false"\{0,1\}/ownDatabase: "true"/' "$tmp/on.yaml" > "$tmp/own.yaml"
+cmp -s "$tmp/on.yaml" "$tmp/own.yaml" && fail "the kit's values carry no ownDatabase for Harbor"
+render "$tmp/own.out" shared-pg-retire -f "$tmp/own.yaml" || fail "the gate does not render with Harbor's own database"
+K=ConfigMap N=shared-pg-retire-gate yq e -N 'select(.kind == strenv(K) and .metadata.name == strenv(N)) | .data.consumers' "$tmp/own.out" > "$tmp/own.consumers"
+if [ "$(cat "$tmp/own.consumers")" = "$(grep -v '^harbor ' "$tmp/consumers")" ] && grep -q '^harbor ' "$tmp/consumers"; then
+  pass "the gate checks every consumer but Harbor, which does not use the shared database there"
+else
+  fail "with Harbor's own database the gate checks: $(tr '\n' ';' < "$tmp/own.consumers")"
+fi
+
 echo "[bp-postgres] G6: the window"
 for s in 16a-bp-postgres-shared 16c-bp-postgres-shared-b 16d-bp-postgres-shared-c; do
   n="${s#*-}"

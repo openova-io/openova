@@ -44,11 +44,12 @@ catalyst-api at the post-mesh cnpg-pair flip as
 SOVEREIGN_PEER_CLUSTERMESH_NAMES) and on the cilium.io/v2 Capabilities check
 (the #2988/#3102 idiom) so the chart still installs on CRD-less clusters
 (kind CI). EMPTY peer list (singleton / single-region) → NO policy → the
-default render is byte-identical to origin/main.
+default render is byte-identical to origin/main. `crossRegion.regionLocal`
+(ADR-0048) renders none: no Redis crosses the mesh.
 */ -}}
 {{- $cr := .Values.crossRegion | default dict -}}
 {{- $peers := $cr.peerClusters | default list -}}
-{{- if and $cr.enabled (gt (len $peers) 0) (.Capabilities.APIVersions.Has "cilium.io/v2") -}}
+{{- if and $cr.enabled (not $cr.regionLocal) (gt (len $peers) 0) (.Capabilities.APIVersions.Has "cilium.io/v2") -}}
 {{- $redis := $cr.redis | default dict -}}
 {{- $port := $redis.port | default 6379 | toString -}}
 apiVersion: cilium.io/v2

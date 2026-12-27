@@ -17,6 +17,18 @@ func write(t *testing.T, dir string, keys map[string]string) {
 	}
 }
 
+func TestTheMessageIDIsUniqueAndInTheSendersDomain(t *testing.T) {
+	one, two := NewMessageID("noreply@example.test"), NewMessageID("noreply@example.test")
+	if one == two || !strings.HasPrefix(one, "<") || !strings.HasSuffix(one, "@example.test>") {
+		t.Fatalf("got %q and %q", one, two)
+	}
+	for _, from := range []string{"", "noreply", "noreply@"} {
+		if got := SenderDomain(from); got != "localhost" {
+			t.Fatalf("SenderDomain(%q) = %q", from, got)
+		}
+	}
+}
+
 func TestLoadReadsALoginThatAppearsLater(t *testing.T) {
 	dir := t.TempDir()
 	if _, err := Load(dir); !errors.Is(err, ErrNotReady) {

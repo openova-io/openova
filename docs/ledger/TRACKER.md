@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-27T07:45:03Z` |
+| Last refreshed | `2026-12-27T13:00:05Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,11 +307,29 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-27T11:32 | [#11463](https://github.com/openova-io/openova/pull/11463) | #11394 | fix(node-content): a new content version for the first-boot  |
+| 2026-12-27T12:52 | [#11462](https://github.com/openova-io/openova/pull/11462) | #7087 | fix(harbor): each region of a multi-region Sovereign keeps i |
+| 2026-12-27T09:02 | [#11461](https://github.com/openova-io/openova/pull/11461) | #7087 | docs(plan): seven repairs named by the readers of today's ch |
+| 2026-12-27T11:10 | [#11460](https://github.com/openova-io/openova/pull/11460) | #7087 | fix(order): an order on two regions is not refused and resen |
+| 2026-12-27T12:24 | [#11459](https://github.com/openova-io/openova/pull/11459) | #7087 | fix(bootstrap-kit): a function test that ran before its comp |
+| 2026-12-27T11:06 | [#11458](https://github.com/openova-io/openova/pull/11458) | #7087 | fix(serving): checks from inside the cluster reach the gatew |
+| 2026-12-27T10:16 | [#11457](https://github.com/openova-io/openova/pull/11457) | #7087 | fix(org-services): the storefront's sign-in mail carries the |
+| 2026-12-27T09:42 | [#11456](https://github.com/openova-io/openova/pull/11456) | #7087 | fix(console): an Organization's owner reaches his workspace  |
+| 2026-12-27T11:06 | [#11455](https://github.com/openova-io/openova/pull/11455) | #7087 | fix(stalwart-sovereign): mail of the installation's own doma |
+| 2026-12-27T11:33 | [#11454](https://github.com/openova-io/openova/pull/11454) | #7087 | fix(provisioning): a region of a pinned node image starts wi |
+| 2026-12-27T09:30 | [#11453](https://github.com/openova-io/openova/pull/11453) | #7087 | fix(wordpress-tenant,powerdns-admin): no visitor becomes the |
+| 2026-12-27T08:33 | [#11452](https://github.com/openova-io/openova/pull/11452) | #7087 | fix(bootstrap): after the seed only the Git root writes the  |
+| 2026-12-27T08:03 | [#11451](https://github.com/openova-io/openova/pull/11451) | #7087 | docs(plan): twenty repairs found by a customer's order and a |
+| 2026-12-27T08:23 | [#11450](https://github.com/openova-io/openova/pull/11450) | #7087 | docs(plan): 24 merged repairs carry their merge commit |
+| 2026-12-27T08:02 | [#11449](https://github.com/openova-io/openova/pull/11449) | #7087 | fix(console): the menu stays on every page, a link survives  |
+| 2026-12-27T07:48 | [#11448](https://github.com/openova-io/openova/pull/11448) | #7087 | fix(catalyst-platform): the storefront's sign-in mail and th |
 | 2026-12-27T07:27 | [#11447](https://github.com/openova-io/openova/pull/11447) | #7087 | docs(plan): five merged repairs get the size of their change |
+| 2026-12-27T07:45 | [#11446](https://github.com/openova-io/openova/pull/11446) | #7087 | fix(catalyst-api): the first storefront visitor after a star |
 | 2026-12-27T07:27 | [#11445](https://github.com/openova-io/openova/pull/11445) | #7087 | fix(catalyst-api): the audit list shows only events that wer |
 | 2026-12-27T07:15 | [#11444](https://github.com/openova-io/openova/pull/11444) | #7087 | fix(network-policies): let the instances of one database clu |
 | 2026-12-27T06:48 | [#11443](https://github.com/openova-io/openova/pull/11443) | #7087 | docs(plan): fifteen repairs found on 27 December, with point |
 | 2026-12-27T07:14 | [#11442](https://github.com/openova-io/openova/pull/11442) | #7087 | fix(handover): a Sovereign gets its cloud installation docum |
+| 2026-12-27T10:22 | [#11441](https://github.com/openova-io/openova/pull/11441) | #7087 | fix(machine-ops): the nightly scan of the nodes gets its ima |
 | 2026-12-27T06:50 | [#11440](https://github.com/openova-io/openova/pull/11440) | #7087 | fix(bootstrap-kit): a first-boot Job waits for a late neighb |
 | 2026-12-27T06:41 | [#11439](https://github.com/openova-io/openova/pull/11439) | #11423 | fix(notification): the chart pins the image with the repaire |
 | 2026-12-27T06:22 | [#11438](https://github.com/openova-io/openova/pull/11438) | #7087 | docs(plan): three repairs found on a standing pair on 27 Dec |
@@ -319,24 +337,6 @@ flowchart LR
 | 2026-12-27T06:50 | [#11436](https://github.com/openova-io/openova/pull/11436) | #7087 | fix(gitea): fill the second region's Git server again until  |
 | 2026-12-27T05:52 | [#11435](https://github.com/openova-io/openova/pull/11435) | #7087 | docs(plan): nine tasks found on 26 and 27 December, with poi |
 | 2026-12-27T04:56 | [#11434](https://github.com/openova-io/openova/pull/11434) | #11425 | fix(secrets-lib): a generated value two regions share is bor |
-| 2026-12-27T04:56 | [#11433](https://github.com/openova-io/openova/pull/11433) | #7087 | fix(catalyst-api): an install that converges after its budge |
-| 2026-12-27T04:55 | [#11432](https://github.com/openova-io/openova/pull/11432) | #7087 | fix(sovereign-ops): seed-repo commits with a fixed summary f |
-| 2026-12-27T04:55 | [#11431](https://github.com/openova-io/openova/pull/11431) | #7087 | feat(guards): every published chart renders manifests in whi |
-| 2026-12-27T04:55 | [#11430](https://github.com/openova-io/openova/pull/11430) | #11418 | fix(first-boot): keep the network's DHCP search domain out o |
-| 2026-12-27T04:55 | [#11429](https://github.com/openova-io/openova/pull/11429) | #7087 | fix(kit): the name servers' admin page runs in one region, b |
-| 2026-12-26T13:13 | [#11428](https://github.com/openova-io/openova/pull/11428) | #7087 | docs(plan): two more repairs, and the late hand-over at its  |
-| 2026-12-26T12:45 | [#11427](https://github.com/openova-io/openova/pull/11427) | #7087 | fix(agenity): the sign-in gate gives a slow sign-in an hour  |
-| 2026-12-26T12:48 | [#11426](https://github.com/openova-io/openova/pull/11426) | #7087 | fix(agenity): the workspace image is built from agenity 0.13 |
-| 2026-12-27T04:55 | [#11425](https://github.com/openova-io/openova/pull/11425) | #7087 | fix(powerdns): the zone Jobs read a transfer key before they |
-| 2026-12-26T12:51 | [#11424](https://github.com/openova-io/openova/pull/11424) | #11233 | feat(model-gateway): opus, fable, sonnet and haiku by name,  |
-| 2026-12-26T12:33 | [#11423](https://github.com/openova-io/openova/pull/11423) | #7087 | fix(notification): the sign-in mail says who asked, for what |
-| 2026-12-27T04:55 | [#11422](https://github.com/openova-io/openova/pull/11422) | #7087 | fix(cnpg-pair): the function test has kubectl and reaches th |
-| 2026-12-26T12:33 | [#11421](https://github.com/openova-io/openova/pull/11421) | #7087 | fix(console): a refused own cloud key moves the focus to the |
-| 2026-12-26T12:26 | [#11420](https://github.com/openova-io/openova/pull/11420) | #11411 | docs(plan): twenty tasks found on 26 December, with points |
-| 2026-12-26T11:53 | [#11419](https://github.com/openova-io/openova/pull/11419) | #7087 | fix(wordpress-tenant): each hook Job holds the managed-by la |
-| 2026-12-26T11:59 | [#11418](https://github.com/openova-io/openova/pull/11418) | #7087 | fix(nodes): a node never changes its own packages |
-| 2026-12-26T11:23 | [#11417](https://github.com/openova-io/openova/pull/11417) | #7087 | fix(auth): a slow way to the mail service no longer refuses  |
-| 2026-12-26T11:29 | [#11416](https://github.com/openova-io/openova/pull/11416) | #7087 | fix(secrets-lib): the copy of the function test's database a |
 
 ---
 

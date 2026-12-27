@@ -15,7 +15,25 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+
+	"github.com/google/uuid"
 )
+
+// SenderDomain returns the domain of a sender address. It is the name a
+// receiving server compares with the signature and the greeting. An address
+// without a domain gives "localhost", Go's own default greeting.
+func SenderDomain(from string) string {
+	if i := strings.LastIndex(from, "@"); i >= 0 && i < len(from)-1 {
+		return from[i+1:]
+	}
+	return "localhost"
+}
+
+// NewMessageID returns a unique Message-ID header value (RFC 5322 3.6.4) in
+// the domain of the sender.
+func NewMessageID(from string) string {
+	return "<" + uuid.NewString() + "@" + SenderDomain(from) + ">"
+}
 
 // DirEnv names the variable that holds the directory of the mounted Secret.
 const DirEnv = "SMTP_SETTINGS_DIR"

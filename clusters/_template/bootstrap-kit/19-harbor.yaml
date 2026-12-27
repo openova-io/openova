@@ -87,6 +87,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 4m
   # G50 (Refs #2602, 2026-05-30): interval 15m → 1m so install remediation
   # retries fire within ~5min total (5 × 1m) instead of 45min (3 × 15m).
   # Catches the cnpg-webhook caBundle race (~30-60s clear time) where the
@@ -474,6 +477,14 @@ spec:
     # via one Object Storage bucket. Redis is simply brought in line: it is
     # anchored in the ACTIVE region and the standby reaches it over ClusterMesh.
     #
+    # ADR-0048 supersedes this sharing for an installation created with
+    # SOVEREIGN_REGISTRY_PER_REGION=true (every new multi-region one): two
+    # regions on two clouds have two buckets, and one database over two buckets
+    # lists images a region cannot serve. Each region then keeps its own
+    # database, session store and storage path, the global Redis Service and its
+    # policies are not rendered, and the registry's name answers the region's own
+    # gateway. The value is fixed at installation; without it nothing changes.
+    #
     # SOVEREIGN_ENABLE_CNPG_PAIR is stamped `true` on BOTH regions by
     # catalyst-api ONLY after Cilium ClusterMesh is established, so:
     #   - single-region prov  → stays false → chart renders NOTHING here
@@ -483,13 +494,14 @@ spec:
     #     bootstrap-ordering crashloop window.
     crossRegion:
       enabled: ${SOVEREIGN_ENABLE_CNPG_PAIR:=false}
+      regionLocal: ${SOVEREIGN_REGISTRY_PER_REGION:=false}
       role: ${SOVEREIGN_REGION_ROLE:=primary}
       # Peer ClusterMesh cluster name(s) — same source var bp-postgres (16a/16c/
       # 16d) + bp-cnpg-pair (16b) consume for their cross-region DR CNP. EMPTY
       # (single-region) → no CiliumNetworkPolicy rendered.
       peerClusters: ${SOVEREIGN_PEER_CLUSTERMESH_NAMES:=[]}
-    # SEC-234: where the admin password is born. The regions share Harbor's
-    # database, so it is one value in every region: the primary
+    # SEC-234: where the admin password is born. It is one value in
+    # every region (also where each region has its own registry): the primary
     # (crossRegion.role above) births it in its own store and the library's
     # PushSecret harbor-admin-e<epoch> writes it into each peer's store; a
     # secondary reads it there and births nothing (bp-harbor.secretRegions,
@@ -641,6 +653,10 @@ spec:
       database:
         external:
           host: ${SOVEREIGN_HARBOR_PG_HOST:=harbor-pg-rw.harbor.svc.cluster.local}
+          # ADR-0048: a second region with a database of its own reads its own
+          # Secret; harbor-database-secret is the shared database's, reflected
+          # into this namespace in every region.
+          existingSecret: ${SOVEREIGN_HARBOR_PG_SECRET:=harbor-database-secret}
       persistence:
         imageChartStorage:
           # #4573 F2 (Refs #3379): serve registry blobs DIRECTLY from the
@@ -673,3 +689,8 @@ spec:
             v4auth: true
             secure: true
             storageclass: STANDARD
+            # ADR-0048: the second region's own path. On a pair inside one cloud
+            # both regions have the same bucket, and two databases must never
+            # share blobs: one's garbage collection would delete the other's.
+            # Empty = the bucket's root, as on every other region.
+            rootdirectory: "${SOVEREIGN_REGISTRY_STORAGE_PATH:=}"

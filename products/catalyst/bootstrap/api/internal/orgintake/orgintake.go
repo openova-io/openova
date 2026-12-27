@@ -177,8 +177,13 @@ func (rt *Route) HandleCreate(w http.ResponseWriter, r *http.Request) {
 	default:
 		ans.Detail = fmt.Sprintf("Organization %s and its initial Applications are committed for %s", req.Slug, ans.Order)
 	}
+	if ans.Complete {
+		for _, a := range ans.Applications.Refused {
+			ans.Detail += fmt.Sprintf("; %s is refused for good: %s", a.Name, a.Reason)
+		}
+	}
 	rt.log.Info("internal organization create", "organization", req.Slug, "order", ans.Order, "status", ans.Status,
-		"complete", ans.Complete, "committed", ans.Applications.Committed, "waiting", len(ans.Applications.Waiting))
+		"complete", ans.Complete, "committed", ans.Applications.Committed, "waiting", len(ans.Applications.Waiting), "refused", ans.Applications.Refused)
 	writeJSON(w, status, ans)
 }
 

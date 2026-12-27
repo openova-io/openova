@@ -11,6 +11,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/kubernetes"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/crossregion"
 )
 
 // sovereignVariablesName is the ConfigMap the control-plane boot template
@@ -144,6 +146,55 @@ func TestAutoEstablishClusterMesh_SharedPGReadFromVariablesConfigMap(t *testing.
 		for _, suffix := range []string{"-replication", "-ca"} {
 			if _, ok := getSharedDataSecret(t, replicaCS, instance+suffix); !ok {
 				t.Errorf("follower has no %s%s: the shared-database key was not read from the ConfigMap", instance, suffix)
+			}
+		}
+	}
+}
+
+// ADR-0048: on a Sovereign installed with a registry per region the follower's
+// registry keeps its own database and session store: the function repoints only
+// Keycloak and Gitea. Without the value it repoints all of them.
+func TestPatchSecondaryCrossRegionHosts_RegistryPerRegion(t *testing.T) {
+	const own = "harbor-pg-rw.harbor.svc.cluster.local"
+	for _, perRegion := range []bool{true, false} {
+		fx := newTestFixture(t, []bool{true, true})
+		vars := map[string]string{
+			clusterMeshSharedPGSubstituteKey:       "true",
+			clusterMeshKeycloakPGHostSubstituteKey: "stale",
+			clusterMeshGiteaPGHostSubstituteKey:    "stale",
+			clusterMeshHarborPGHostSubstituteKey:   own,
+		}
+		if perRegion {
+			vars[crossregion.RegistryPerRegionKey] = "true"
+		}
+		useVariablesConfigMapInFixture(t, fx, vars)
+		restoreDyn := installClusterMeshDynamicClientFactory(fx.dynClients)
+		slots := []regionSlot{
+			{key: "", kubeconfigPath: fx.primaryKubeconfigPath, clientset: fx.clients[fx.primaryKubeconfigPath]},
+			{key: "hel1-1", kubeconfigPath: fx.secondaryKubeconfigPath, clientset: fx.clients[fx.secondaryKubeconfigPath]},
+		}
+		fx.handler.patchSecondaryCrossRegionHosts(context.Background(), fx.dep, slots)
+		restoreDyn()
+
+		ks := getBootstrapKitKustomization(t, fx.dynClients[fx.secondaryKubeconfigPath])
+		inline, _, _ := unstructured.NestedStringMap(ks.Object, "spec", "postBuild", "substitute")
+		for _, k := range []string{clusterMeshKeycloakPGHostSubstituteKey, clusterMeshGiteaPGHostSubstituteKey} {
+			if inline[k] != clusterMeshSharedPGMeshRWHost {
+				t.Errorf("perRegion=%t: %s = %q, want the shared database's mesh host", perRegion, k, inline[k])
+			}
+		}
+		want := map[string]string{
+			clusterMeshHarborPGHostSubstituteKey:    clusterMeshSharedPGMeshRWHost,
+			clusterMeshHarborRedisTypeSubstituteKey: clusterMeshHarborRedisExternalType,
+			clusterMeshHarborRedisAddrSubstituteKey: clusterMeshHarborRedisMeshAddr,
+		}
+		for k, w := range want {
+			got, held := inline[k]
+			if perRegion && held {
+				t.Errorf("a registry per region: %s = %q written on the follower", k, got)
+			}
+			if !perRegion && got != w {
+				t.Errorf("without the value: %s = %q, want %q", k, got, w)
 			}
 		}
 	}
