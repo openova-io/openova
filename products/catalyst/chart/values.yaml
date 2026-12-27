@@ -1414,7 +1414,7 @@ catalystApi:
   # host:port of the Valkey that holds the record of ended sign-in sessions
   # (ACC-617, CATALYST_SESSION_STORE_ADDR), on Sovereign installs only. Empty =
   # orgServices.valkey.host and port. Another address also needs its own egress
-  # rule (templates/network-policies/session-store-egress.yaml).
+  # rule (rule 3i of templates/network-policies/baseline-catalyst-system.yaml).
   sessionStoreAddr: ""
   # OpenBao Kubernetes-auth role (#3376) the catalyst-api logs in with to
   # seal the phase0 tofu archive (ReceiveTofuArchive). Rendered into
