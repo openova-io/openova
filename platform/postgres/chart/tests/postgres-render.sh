@@ -2386,6 +2386,10 @@ PYEOF
 #     both members in externalClusters), promotionToken only on the member
 #     being promoted, the sync fence / managed roles / managed write aliases
 #     only on the writer;
+#   - the sync fence names the OTHER region's member and no local instance, on
+#     either half: a confirmed write is in both regions. peerLost (the other
+#     region is lost) and mode=async render no fence; without the contract, and
+#     on one region, the render keeps its shape;
 #   - the consumer aliases `shared-pg-mesh` / `-mesh-rw` follow the primary:
 #     the non-writer region publishes a zero-local-backend stub selecting the
 #     writer's member, so consumer writes and DNS move with the render;
@@ -2415,11 +2419,12 @@ databases:
   - {name: registry, owner: harbor, consumer: {blueprint: bp-harbor, mode: shared}}
   - {name: gitea, owner: gitea, consumer: {blueprint: bp-gitea, mode: shared}}
 YAML
-render23() { # $1=out $2=self $3=primary [$4=token]
+render23() { # $1=out $2=self $3=primary [$4=token] [$5=one more --set]
   local out="$1" self="$2" prim="$3" tok="${4:-}" peer="$A23"
   [ "$self" = "$A23" ] && peer="$B23"
   local extra=()
   [ -n "$tok" ] && extra=(--set "database.topology.promotionToken=$tok")
+  [ -n "${5:-}" ] && extra+=(--set "$5")
   helm template shared-pg . --namespace shared-data -f "$TMP/c23-slot.yaml" \
     --api-versions postgresql.cnpg.io/v1 --api-versions dr.openova.io/v1 --api-versions apps.openova.io/v1 \
     --set openova.topology.mode=active-hot-standby --set "openova.topology.self=$self" \
@@ -2431,6 +2436,22 @@ render23 c23-b-standby  "$B23" "$A23"
 render23 c23-a-demoting "$A23" "$B23"
 render23 c23-b-promote  "$B23" "$B23" TOK-A
 render23 c23-a-back     "$A23" "$A23" TOK-B
+render23 c23-a-peerlost "$A23" "$A23" "" database.topology.peerLost=true
+render23 c23-b-peerlost "$B23" "$B23" "" database.topology.peerLost=true
+render23 c23-a-peerback "$A23" "$A23" "" database.topology.peerLost=false
+render23 c23-a-async    "$A23" "$A23" "" topology.replication.mode=async
+render23 c23-b-async    "$B23" "$B23" "" topology.replication.mode=async
+# More than one synchronous standby cannot be met by the one other member.
+if (render23 c23-a-two "$A23" "$A23" "" topology.replication.sync.numSync=2) 2>/dev/null; then
+  echo "FAIL: Case 23 numSync=2 rendered under the contract: no write would ever be confirmed." >&2; exit 1; fi
+grep -c 'numSync is 2' "$TMP/c23-a-two.err" >/dev/null || { cat "$TMP/c23-a-two.err" >&2; echo "FAIL: Case 23 numSync=2 failed for another reason." >&2; exit 1; }
+# One region: the slot values as a single-region Sovereign renders them. The
+# peerLost key must not change a render that has no contract.
+helm template shared-pg . --namespace shared-data -f "$TMP/c23-slot.yaml" --set topology.demoted=false --set topology.crossRegion=false \
+  --api-versions postgresql.cnpg.io/v1 > "$TMP/c23-one.yaml"
+helm template shared-pg . --namespace shared-data -f "$TMP/c23-slot.yaml" --set topology.demoted=false --set topology.crossRegion=false \
+  --set database.topology.peerLost=true --api-versions postgresql.cnpg.io/v1 > "$TMP/c23-one-lost.yaml"
+cmp -s "$TMP/c23-one.yaml" "$TMP/c23-one-lost.yaml" || { echo "FAIL: Case 23 peerLost changed a one-region render." >&2; exit 1; }
 # Control: the same slot values WITHOUT the contract render the legacy chart
 # (incl. its own Continuum) — so "no Continuum" below is not vacuous.
 helm template shared-pg . --namespace shared-data -f "$TMP/c23-slot.yaml" --set topology.demoted=false \
@@ -2467,7 +2488,10 @@ def check(n, name, replica, writer, applied, alias_to):
     syn = s.get('postgresql', {}).get('synchronous')
     assert bool(syn) == writer, (n, 'sync fence only on the writer', syn)
     if writer:
-        assert syn['dataDurability'] == 'required', (n, syn)
+        assert syn == {'method': 'first', 'number': 1, 'dataDurability': 'required',
+                       'maxStandbyNamesFromCluster': 0, 'standbyNamesPre': [R if name == P else P]}, \
+            (n, "the synchronous standby must be the other region's member", syn)
+        assert s['postgresql']['parameters'].get('synchronous_commit') == 'remote_apply', (n, s['postgresql']['parameters'])
     mg = s.get('managed') or {}
     if name == P:
         assert bool(mg.get('roles')) == writer, (n, 'managed roles only on the writer', mg.get('roles'))
@@ -2490,7 +2514,19 @@ check('c23-b-standby',  R, {'self': R, 'primary': P, 'source': P}, False, A, P)
 check('c23-a-demoting', P, {'self': P, 'primary': R, 'source': R}, False, B, R)
 check('c23-b-promote',  R, {'self': R, 'primary': R, 'source': P, 'promotionToken': 'TOK-A'}, True, B, R)
 check('c23-a-back',     P, {'self': P, 'primary': P, 'source': R, 'promotionToken': 'TOK-B'}, True, A, P)
-print("  PASS (pinned members · distributed topology both halves · token only on the promoted member · fence/roles/write alias on the writer only · consumer aliases follow the primary · applied annotation · no actors, no chart Continuum, no demoted re-clone · no pins = no change)")
+check('c23-a-peerback', P, {'self': P, 'primary': P, 'source': R}, True, A, P)
+# The other region is lost, or the installation chose async: the same writer, no fence.
+for n, name in (('c23-a-peerlost', P), ('c23-b-peerlost', R), ('c23-a-async', P), ('c23-b-async', R)):
+    c = cluster(n)
+    pg = c['spec']['postgresql']
+    assert c['metadata']['name'] == name and c['spec']['replica']['primary'] == name, (n, c['spec']['replica'])
+    assert 'synchronous' not in pg and 'synchronous_commit' not in pg['parameters'], (n, 'a write would wait for the lost region', pg)
+# No contract: nobody could release a pin on the other region, so there is none.
+syn = cluster('c23-legacy')['spec']['postgresql'].get('synchronous')
+assert syn == {'method': 'first', 'number': 1, 'dataDurability': 'required'}, ('c23-legacy', syn)
+pg = cluster('c23-one')['spec'].get('postgresql') or {}
+assert 'synchronous' not in pg and 'synchronous_commit' not in (pg.get('parameters') or {}), ('c23-one', pg)
+print("  PASS (pinned members · distributed topology both halves · token only on the promoted member · fence/roles/write alias on the writer only · the fence names the other region's member, none when it is lost · consumer aliases follow the primary · applied annotation · no actors, no chart Continuum, no demoted re-clone · no pins = no change)")
 PYEOF
 
 # ── Case 23b: CTL-810 — no DR actor under the openova.topology contract ──────

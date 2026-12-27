@@ -213,7 +213,7 @@ func Marshal(objs []*unstructured.Unstructured) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
-// TransitionFields are the two values a topology transition commits.
+// TransitionFields are the values a topology transition commits.
 type TransitionFields struct {
 	// Primary is `openova.topology.primary` — the region the chart treats as
 	// the writer. In the old primary's file it moves first (demotion).
@@ -221,6 +221,10 @@ type TransitionFields struct {
 	// PromotionToken is `database.topology.promotionToken` — the CNPG
 	// demotion token the new primary replays to before promoting.
 	PromotionToken string
+	// PeerLost is `database.topology.peerLost` — the other region is lost, so
+	// this region's writer confirms a write without the other region's copy.
+	// Without it a synchronous writer waits for a standby that cannot answer.
+	PeerLost bool
 }
 
 func isHelmRelease(o *unstructured.Unstructured) bool {
@@ -306,9 +310,10 @@ func ReadTransitionFields(objs []*unstructured.Unstructured) (TransitionFields, 
 			continue
 		}
 		tok, _, _ := unstructured.NestedString(v, "database", "topology", "promotionToken")
-		cur := TransitionFields{Primary: p, PromotionToken: tok}
+		lost, _, _ := unstructured.NestedBool(v, "database", "topology", "peerLost")
+		cur := TransitionFields{Primary: p, PromotionToken: tok, PeerLost: lost}
 		if found && cur != out {
-			return TransitionFields{}, false, fmt.Errorf("region file: topology carriers disagree on the topology primary (%q vs %q)", out.Primary, cur.Primary)
+			return TransitionFields{}, false, fmt.Errorf("region file: topology carriers disagree on the topology primary (%q vs %q), its promotion token or peerLost (%t vs %t)", out.Primary, cur.Primary, out.PeerLost, cur.PeerLost)
 		}
 		out, found = cur, true
 	}
@@ -316,7 +321,8 @@ func ReadTransitionFields(objs []*unstructured.Unstructured) (TransitionFields, 
 }
 
 // SetTransitionFields writes f into every topology carrier of objs that
-// carries a topology contract. An empty PromotionToken removes the key.
+// carries a topology contract. An empty PromotionToken and a false PeerLost
+// remove their key.
 // Returns the number of carriers changed.
 func SetTransitionFields(objs []*unstructured.Unstructured, f TransitionFields) (int, error) {
 	changed := 0
@@ -333,7 +339,8 @@ func SetTransitionFields(objs []*unstructured.Unstructured, f TransitionFields) 
 			continue
 		}
 		curTok, _, _ := unstructured.NestedString(v, "database", "topology", "promotionToken")
-		if cur == f.Primary && curTok == f.PromotionToken {
+		curLost, _, _ := unstructured.NestedBool(v, "database", "topology", "peerLost")
+		if cur == f.Primary && curTok == f.PromotionToken && curLost == f.PeerLost {
 			continue
 		}
 		if err := unstructured.SetNestedField(v, f.Primary, "openova", "topology", "primary"); err != nil {
@@ -345,6 +352,13 @@ func SetTransitionFields(objs []*unstructured.Unstructured, f TransitionFields) 
 			}
 		} else {
 			unstructured.RemoveNestedField(v, "database", "topology", "promotionToken")
+		}
+		if f.PeerLost {
+			if err := unstructured.SetNestedField(v, true, "database", "topology", "peerLost"); err != nil {
+				return changed, err
+			}
+		} else {
+			unstructured.RemoveNestedField(v, "database", "topology", "peerLost")
 		}
 		if err := setCarrierValues(o, v); err != nil {
 			return changed, err

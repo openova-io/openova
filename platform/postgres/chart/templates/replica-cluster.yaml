@@ -214,9 +214,9 @@ spec:
       connectionParameters:
         # Cilium ClusterMesh-global Service alias — managed by CNPG via the
         # primary Cluster's `spec.managed.services.additional` entry
-        # (selectorType: r, name: <instance>-mesh, annotated
+        # (selectorType: rw, name: <instance>-mesh, annotated
         # service.cilium.io/global: "true"). Resolves locally; ClusterMesh's
-        # affinity routing reaches the primary region's read endpoint over
+        # affinity routing reaches the primary region's write endpoint over
         # the private mesh (zero local backends on this cluster).
         host: {{ include "bp-postgres.replicationServiceName" . }}
         port: "5432"
@@ -248,12 +248,11 @@ spec:
       max_wal_senders: "10"
       max_replication_slots: "10"
       wal_level: "logical"
-      {{- if and $writer (eq (default "sync" .Values.topology.replication.mode) "sync") }}
+      {{- if and $writer (eq (include "bp-postgres.syncOn" .) "true") }}
       synchronous_commit: {{ default "remote_apply" .Values.topology.replication.sync.commit | quote }}
+    # This half writes: the standby is the other region's member.
     synchronous:
-      method: first
-      number: {{ int (default 1 .Values.topology.replication.sync.numSync) }}
-      dataDurability: required
+      {{- include "bp-postgres.synchronous" . | nindent 6 }}
       {{- end }}
   {{- if include "bp-postgres.backupOn" . }}
   {{- /* Scheduled backup, decision record 0036 B1 (FND-183). */}}

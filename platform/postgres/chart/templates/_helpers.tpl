@@ -585,10 +585,9 @@ The data instance consumes the ONE contract (platform/topology-lib):
 
   openova.topology: {mode, self, primary, peers}      region ids
   database.topology.promotionToken                    CNPG demotion token
+  database.topology.peerLost                          the other region is lost
 
-For the bootstrap-kit shared instances (slots 16c/16d — NOT 16a: shared-pg
-holds Gitea's own database, which a Gitea-commit transition cannot move) it is
-delivered per
+For the bootstrap-kit shared instances (slots 16a/16c/16d) it is delivered per
 region from Git: the application-controller writes
 clusters/<fqdn>/regions/<r>/platform/<instance>.yaml in the Sovereign region
 repo (a carrier ConfigMap) and the slot HelmRelease merges it via `valuesFrom`;
@@ -615,6 +614,8 @@ MAPPING onto the existing shapes — no second vocabulary:
                                    home), so DNS/traffic move with the render
   database.topology.promotionToken spec.replica.promotionToken on the member
                                    being promoted
+  database.topology.peerLost       true = the writer waits for no standby (see
+                                   bp-postgres.synchronous)
 
 UNDER THE CONTRACT the imperative seams stay OFF: the topology.demoted /
 topology.promoted reshapes and the chart's own Continuum CR (the region file
@@ -665,6 +666,48 @@ source: {{ $peer }}
 {{- $tok := dig "database" "topology" "promotionToken" "" (.Values | toJson | fromJson) }}
 {{- if and $t.isPrimary $tok }}
 promotionToken: {{ $tok | quote }}
+{{- end }}
+{{- end -}}
+
+{{- /* "true" when THIS release's writer replicates synchronously: the mode is
+     sync, and Continuum has not recorded the other region as lost. Without the
+     contract nothing records a lost region, so the key has no effect there. */ -}}
+{{- define "bp-postgres.syncOn" -}}
+{{- $lost := dig "database" "topology" "peerLost" false (.Values | toJson | fromJson) -}}
+{{- if and (eq (default "sync" .Values.topology.replication.mode) "sync") (not (and $lost (eq (include "bp-postgres.contractActive" .) "true"))) -}}true{{- end -}}
+{{- end -}}
+
+{{- /* The writer's `spec.postgresql.synchronous` body (CNPG-native; the raw
+     parameter `synchronous_standby_names` is refused by CNPG's webhook).
+
+     CNPG fills the standby list with the instances of its OWN Cluster and never
+     with the other region's member, which is a Cluster of its own. A commit was
+     therefore confirmed by a standby in the region that can be lost, and the
+     other region followed asynchronously.
+
+     UNDER THE CONTRACT the only name in the list is the other region's member
+     (a streaming member's application_name is its Cluster name), and
+     maxStandbyNamesFromCluster 0 keeps the local instances out. A commit
+     returns when the other region has it: the consistency side of CAP and of
+     PACELC (docs/adr/0004). While the other region does not answer, writes
+     wait. When it is LOST, Continuum commits database.topology.peerLost to this
+     region's file and the fence is not rendered (bp-postgres.syncOn).
+
+     WITHOUT the contract the body is unchanged: nothing there could release the
+     fence when the other region is lost. */ -}}
+{{- define "bp-postgres.synchronous" -}}
+{{- $num := int (default 1 .Values.topology.replication.sync.numSync) -}}
+method: first
+number: {{ $num }}
+dataDurability: required
+{{- if eq (include "bp-postgres.contractActive" .) "true" }}
+{{- if ne $num 1 }}
+{{- fail (printf "bp-postgres: topology.replication.sync.numSync is %d, but the other region has one member: with the openova.topology contract it must be 1, or no write is ever confirmed" $num) }}
+{{- end }}
+{{- $t := include "openova.topology.get" . | fromJson }}
+maxStandbyNamesFromCluster: 0
+standbyNamesPre:
+  - {{ include "bp-postgres.memberName" (dict "ctx" . "region" (first $t.peers)) | quote }}
 {{- end }}
 {{- end -}}
 
