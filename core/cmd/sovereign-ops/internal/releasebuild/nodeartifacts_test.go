@@ -172,8 +172,7 @@ func TestAWorkersFetchRuns(t *testing.T) {
 	} {
 		for _, shell := range [][]string{{"sh", "-c"}, {"bash", "-euo", "pipefail", "-c"}} {
 			t.Run(name+"/"+shell[0], func(t *testing.T) {
-				var s *httptest.Server
-				s = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 					base := "/v2/some/path/k3s-install/"
 					switch {
 					case r.URL.Path == "/upstream" && !tc.upstreamDown:
@@ -181,7 +180,7 @@ func TestAWorkersFetchRuns(t *testing.T) {
 					case r.URL.Path == "/token" && r.URL.Query().Get("scope") == "repository:some/path/k3s-install:pull" && r.URL.Query().Get("service") == "reg":
 						_, _ = w.Write([]byte("{\n  \"token\": \"abc.d-e_f\",\n  \"access_token\": \"\"\n}"))
 					case tc.token && r.Header.Get("Authorization") != "Bearer abc.d-e_f":
-						w.Header().Set("WWW-Authenticate", `Bearer realm="`+s.URL+`/token",service="reg",scope="repository:some/path/k3s-install:pull"`)
+						w.Header().Set("WWW-Authenticate", `Bearer realm="http://`+r.Host+`/token",service="reg",scope="repository:some/path/k3s-install:pull"`)
 						w.WriteHeader(http.StatusUnauthorized)
 					case !tc.missing && r.URL.Path == base+"manifests/v1.2.3-k3s1":
 						_, _ = w.Write([]byte(`{"schemaVersion":2,"config":{"digest":"sha256:` + strings.Repeat("0", 64) + `","size":2},"layers":[{"digest":"` + digest + `","size":1}]}`))
