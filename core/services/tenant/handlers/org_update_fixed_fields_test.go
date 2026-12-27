@@ -58,12 +58,16 @@ func serveDatabase(conn net.Conn, docs map[string]bson.Raw) {
 			{Key: "maxWriteBatchSize", Value: 100000}, {Key: "logicalSessionTimeoutMinutes", Value: 30},
 			{Key: "serviceId", Value: bson.NewObjectID()},
 		}
-		if first.Key() == "find" {
+		if first.Key() == "find" || first.Key() == "aggregate" {
 			collection := first.Value().StringValue()
+			batch := bson.A{docs[collection]}
+			if first.Key() == "aggregate" { // the count of a slug: not taken
+				batch = bson.A{}
+			}
 			answer = bson.D{{Key: "ok", Value: 1}, {Key: "cursor", Value: bson.D{
 				{Key: "id", Value: int64(0)},
 				{Key: "ns", Value: "test." + collection},
-				{Key: "firstBatch", Value: bson.A{docs[collection]}},
+				{Key: "firstBatch", Value: batch},
 			}}}
 		}
 		raw, err := bson.Marshal(answer)
@@ -84,6 +88,23 @@ func serveDatabase(conn net.Conn, docs map[string]bson.Raw) {
 // handler, over the real store and a scripted database. It returns the answer
 // and every update command that was sent to the database.
 func updateOverHTTP(t *testing.T, row *store.Tenant, path, body string) (*httptest.ResponseRecorder, []bson.Raw) {
+	t.Helper()
+	h, commands := overDatabase(t, row)
+	mux := http.NewServeMux()
+	mux.HandleFunc("PUT /organizations/{id}", h.UpdateOrg)
+	mux.HandleFunc("PUT /tenant/orgs/{id}", deprecatedAlias("/api/organizations/{id}", h.UpdateOrg))
+
+	req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(body))
+	req = req.WithContext(middleware.WithClaims(req.Context(), map[string]any{"sub": row.OwnerID}))
+	rec := httptest.NewRecorder()
+	mux.ServeHTTP(rec, req)
+	return rec, commands("update")
+}
+
+// overDatabase is a handler over the real store and a scripted database that
+// holds row and its owner. commands returns every command of that name that was
+// sent to the database.
+func overDatabase(t *testing.T, row *store.Tenant) (h *Handler, commands func(name string) []bson.Raw) {
 	t.Helper()
 	docs := map[string]bson.Raw{}
 	for collection, doc := range map[string]any{
@@ -111,31 +132,42 @@ func updateOverHTTP(t *testing.T, row *store.Tenant, path, body string) (*httpte
 		}
 	}()
 
-	var updates []bson.Raw
+	sent := map[string][]bson.Raw{}
 	client, err := mongo.Connect(options.Client().
 		ApplyURI("mongodb://" + listener.Addr().String() + "/?loadBalanced=true").
 		SetTimeout(10 * time.Second).
 		SetMonitor(&event.CommandMonitor{
 			Started: func(_ context.Context, e *event.CommandStartedEvent) {
-				if e.CommandName == "update" {
-					updates = append(updates, append(bson.Raw{}, e.Command...))
-				}
+				sent[e.CommandName] = append(sent[e.CommandName], append(bson.Raw{}, e.Command...))
 			},
 		}))
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = client.Disconnect(context.Background()) })
-	h := &Handler{Store: store.New(client, "tenants")}
-	mux := http.NewServeMux()
-	mux.HandleFunc("PUT /organizations/{id}", h.UpdateOrg)
-	mux.HandleFunc("PUT /tenant/orgs/{id}", deprecatedAlias("/api/organizations/{id}", h.UpdateOrg))
+	return &Handler{Store: store.New(client, "tenants")}, func(name string) []bson.Raw { return sent[name] }
+}
 
-	req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(body))
-	req = req.WithContext(middleware.WithClaims(req.Context(), map[string]any{"sub": row.OwnerID}))
-	rec := httptest.NewRecorder()
-	mux.ServeHTTP(rec, req)
-	return rec, updates
+// theSet is the $set of the one statement of an update command, without its
+// updated_at.
+func theSet(t *testing.T, command bson.Raw) bson.M {
+	t.Helper()
+	var cmd struct {
+		Updates []struct {
+			U struct {
+				Set bson.M `bson:"$set"`
+			} `bson:"u"`
+		} `bson:"updates"`
+	}
+	if err := bson.Unmarshal(command, &cmd); err != nil {
+		t.Fatal(err)
+	}
+	if len(cmd.Updates) != 1 {
+		t.Fatalf("update command holds %d updates, want 1", len(cmd.Updates))
+	}
+	set := cmd.Updates[0].U.Set
+	delete(set, "updated_at")
+	return set
 }
 
 // TestUpdateOrg_AnotherOrganizationsSlugIsRefusedAndNothingIsWritten: every
@@ -159,7 +191,9 @@ func TestUpdateOrg_AnotherOrganizationsSlugIsRefusedAndNothingIsWritten(t *testi
 }
 
 // TestUpdateOrg_TheWholeObjectSentBackPasses: a client that reads the object,
-// changes the name and sends everything back keeps working.
+// changes the name and sends everything back keeps working. What an order
+// decides (plan, apps, add-ons) is not in the write at all, so it cannot undo an
+// order that was settled between the read and the write.
 func TestUpdateOrg_TheWholeObjectSentBackPasses(t *testing.T) {
 	row := boughtOrg()
 	row.CreatedAt = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
@@ -176,24 +210,9 @@ func TestUpdateOrg_TheWholeObjectSentBackPasses(t *testing.T) {
 	if len(updates) != 1 {
 		t.Fatalf("%d updates reached the database, want 1", len(updates))
 	}
-	var cmd struct {
-		Updates []struct {
-			U struct {
-				Set store.Tenant `bson:"$set"`
-			} `bson:"u"`
-		} `bson:"updates"`
-	}
-	if err := bson.Unmarshal(updates[0], &cmd); err != nil {
-		t.Fatal(err)
-	}
-	if len(cmd.Updates) != 1 {
-		t.Fatalf("update command holds %d updates, want 1", len(cmd.Updates))
-	}
-	got := cmd.Updates[0].U.Set
-	got.UpdatedAt = time.Time{}
-	got.CreatedAt = got.CreatedAt.UTC()
-	if !reflect.DeepEqual(got, sent) {
-		t.Errorf("written = %+v\nwant      %+v", got, sent)
+	want := bson.M{"name": "Acme Two", "org_type": "", "industry": "", "custom_domains": bson.A{}}
+	if got := theSet(t, updates[0]); !reflect.DeepEqual(got, want) {
+		t.Errorf("written = %+v\nwant      %+v", got, want)
 	}
 }
 
@@ -210,6 +229,7 @@ func TestApplyOrgUpdate_AFixedFieldIsRefusedAndNothingIsApplied(t *testing.T) {
 		"bought plan, larger":  {PlanID: ptr("xl")},
 		"bought plan, by sku":  {PlanID: ptr("plan.xl")},
 		"bought plan, removed": {PlanID: ptr("")},
+		"bought plan, smaller": {PlanID: ptr("xs")},
 	}
 	for name, body := range cases {
 		t.Run(name, func(t *testing.T) {

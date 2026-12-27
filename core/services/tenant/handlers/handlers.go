@@ -267,26 +267,19 @@ type createOrgRequest struct {
 	Industry string `json:"industry"`
 	// PlanID is the slug of the chosen plan package of the committed offer
 	// (the package sku without "plan.", e.g. "m"). It is stored trimmed and
-	// lower-cased; empty means no plan (no cap).
+	// lower-cased. An empty plan is refused (checkOrderWish).
 	PlanID string   `json:"plan_id"`
 	Apps   []string `json:"apps"`
 	// AddOns is the cart's ONE add-on list: BSS add-on SKUs
 	// ("addon.backup") when the Add-ons step offered the package's optional
-	// features (#6971). Kept verbatim on the store.Tenant record.
+	// features (#6971). Kept as a wish until the order is settled.
 	AddOns []string `json:"addons"`
 	// PackageSKU — #6971 item 8. The BSS package sku ("plan.m") the
 	// storefront sends beside `plan_id` (the same plan's slug). Persisted
 	// so the Organization CR minted on launch
-	// carries spec.commerce.packageSKU. Tolerated empty (legacy deck, older
-	// clients) — then no commerce block is minted.
+	// carries spec.commerce.packageSKU. It may be empty beside a plan_id:
+	// the sku the offer gives that plan is stored.
 	PackageSKU string `json:"package_sku"`
-	// PriceSource + OrderID — order provenance. Normally EMPTY on this
-	// request (the storefront creates the Org shell BEFORE checkout) and
-	// supplied by billing's settlement launch body, which wins; accepted
-	// here so a caller that already holds an order (a replay, a BSS-side
-	// create) can stamp them at create time. Tolerated empty.
-	PriceSource string `json:"price_source"`
-	OrderID     string `json:"order_id"`
 	// Overage (founder model 2026-10-10) — the mode the customer chose
 	// ("capped" | "grow"), the grow ceiling and the monthly spend limit, like
 	// package_sku: kept on the record, and replaced by the settled order's
@@ -294,10 +287,6 @@ type createOrgRequest struct {
 	OverageMode     string              `json:"overage_mode"`
 	GrowCeiling     *events.GrowCeiling `json:"grow_ceiling"`
 	SpendLimitMonth string              `json:"spend_limit_month"`
-	// PrepaidAmount — what the checkout collected for the package and its
-	// BSS add-ons ("5.990"); like overage_mode, replaced by the settled
-	// order's value at launch. Tolerated empty.
-	PrepaidAmount string `json:"prepaid_amount"`
 	// ParentDomain — the org-pool parent apex the customer chose at
 	// the /addons step (e.g. "omani.works"). #4176/#4179: the per-Org
 	// console lives at `console.<slug>.<parent_domain>`. On a Sovereign
@@ -325,9 +314,9 @@ type createOrgRequest struct {
 	// stays `pending_payment` until billing settlement calls the internal
 	// launch endpoint. The marketplace funnel sets this so a checkout that
 	// 400s (bad/unseeded voucher, payment declined) can NEVER leave a
-	// provisioned Org behind — the integrity gap from a live walk. All
-	// other callers (BSS door, direct API) omit it and keep launching
-	// immediately, so this change is inert for every non-funnel path.
+	// provisioned Org behind — the integrity gap from a live walk.
+	// Leaving it out launches at once only for a sovereign-admin; every
+	// other caller's Organization waits for its order.
 	DeferLaunch bool `json:"defer_launch"`
 }
 
@@ -363,6 +352,10 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 	if !validTenantSlug(body.Slug) {
 		respond.Error(w, http.StatusBadRequest,
 			"slug must be 3-31 chars, lowercase alphanumeric with hyphens, starting with a letter (e.g. 'acme-co')")
+		return
+	}
+
+	if !h.checkOrderWish(r.Context(), w, &body) {
 		return
 	}
 
@@ -407,13 +400,13 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 	claims, _ := middleware.ClaimsFromContext(r.Context())
 	ownerEmail, _ := claims["email"].(string)
 
-	// #4956 — a deferred (funnel) Org is parked at `pending_payment`; the
-	// provisioning triggers only fire once billing settlement calls the internal
-	// launch endpoint. Every non-funnel caller keeps the immediate
-	// "provisioning" status + inline launch below.
-	initialStatus := "provisioning"
-	if body.DeferLaunch {
-		initialStatus = statusPendingPayment
+	// #4956 — a new Org is parked at `pending_payment`; the provisioning
+	// triggers only fire once billing settlement calls the internal launch
+	// endpoint. A launch without an order is a sovereign-admin's alone.
+	launchNow := !body.DeferLaunch && requireSuperadmin(r)
+	initialStatus := statusPendingPayment
+	if launchNow {
+		initialStatus = "provisioning"
 	}
 
 	tenant := &store.Tenant{
@@ -423,7 +416,7 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		Industry:     body.Industry,
 		OwnerID:      userID,
 		OwnerEmail:   ownerEmail,
-		PlanID:       planSlug(body.PlanID),
+		PlanID:       body.PlanID,
 		Apps:         body.Apps,
 		AddOns:       body.AddOns,
 		AppConfigs:   body.AppConfigs,
@@ -432,15 +425,13 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		Status:       initialStatus,
 		// #6971 item 8 — persisted now so the launch (inline, or deferred to
 		// billing settlement) emits them on tenant.created and the Organization
-		// CR carries spec.commerce. Empty on legacy callers → no block minted.
-		PackageSKU:  strings.ToLower(strings.TrimSpace(body.PackageSKU)),
-		PriceSource: strings.TrimSpace(body.PriceSource),
-		OrderID:     strings.TrimSpace(body.OrderID),
+		// CR carries spec.commerce. Until then plan, apps and add-ons are a wish:
+		// the settled order replaces them (applyLaunchCommerce).
+		PackageSKU: body.PackageSKU,
 		// Overage — normalised the same way the order's values are at launch.
 		OverageMode:     events.NormaliseOverageMode(body.OverageMode),
 		GrowCeiling:     nonZeroCeiling(body.GrowCeiling),
 		SpendLimitMonth: strings.TrimSpace(body.SpendLimitMonth),
-		PrepaidAmount:   strings.TrimSpace(body.PrepaidAmount),
 	}
 
 	if err := h.Store.CreateTenant(r.Context(), tenant); err != nil {
@@ -461,12 +452,10 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 	}
 
 	// #4956 — fire the provisioning triggers (tenant.created → Organization CR,
-	// funnel cart-install) INLINE only when the caller did NOT
-	// request a deferred launch. The marketplace funnel sets defer_launch=true
-	// so nothing provisions until billing settlement calls the internal launch
-	// endpoint; every non-funnel caller (BSS door, direct API) leaves it false
-	// and launches immediately, exactly as before.
-	if !body.DeferLaunch {
+	// funnel cart-install) INLINE only for a sovereign-admin who did not ask
+	// for a deferred launch. Everyone else's Org provisions when billing
+	// settlement calls the internal launch endpoint.
+	if launchNow {
 		h.launchTenant(r.Context(), tenant)
 	} else {
 		slog.Info("CreateOrg: deferred launch — Org parked at pending_payment until billing settles (#4956)",
@@ -678,8 +667,9 @@ func (h *Handler) launchTenant(ctx context.Context, t *store.Tenant) {
 // Idempotent + race-safe: the pending_payment→provisioning transition is a
 // conditional atomic store update, so repeated settlement dispatches (credit +
 // Stripe retry) launch exactly once. A tenant already past pending_payment
-// (immediate-launch caller, or a second settlement) is a benign 200 no-op. The
-// downstream tenant.created (409 AlreadyExists) + cart-install (idempotency-key)
+// is not launched again: a LATER order of it changes its plan and adds its
+// add-ons (laterOrder), the same order again changes nothing; both answer 200.
+// The downstream tenant.created (409 AlreadyExists) + cart-install (idempotency-key)
 // dedups are the defence-in-depth backstop.
 //
 // #6971 item 8 — the body is OPTIONAL and carries the settled order's
@@ -719,7 +709,21 @@ func (h *Handler) InternalLaunchTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !won {
-		// Already launched (immediate caller or a prior settlement) — benign.
+		// Already launched. A failed write answers 500, so that billing's
+		// reconciler offers the order again.
+		if delta, ok := laterOrder(*t, launch); ok {
+			changed, err := h.Store.ApplyOrder(r.Context(), id, delta)
+			if err != nil {
+				slog.Error("internal launch: applying a later order failed",
+					"tenant_id", id, "order_id", delta.OrderID, "error", err)
+				respond.Error(w, http.StatusInternalServerError, "failed to apply the order")
+				return
+			}
+			if changed {
+				slog.Info("internal launch: a later order was applied to a launched Org",
+					"tenant_id", id, "order_id", delta.OrderID, "package_sku", delta.PackageSKU)
+			}
+		}
 		slog.Info("internal launch: tenant not in pending_payment — no-op",
 			"tenant_id", id, "status", t.Status)
 		respond.JSON(w, http.StatusOK, map[string]any{
@@ -759,6 +763,11 @@ type launchRequest struct {
 	PackageSKU  string   `json:"package_sku"`
 	PriceSource string   `json:"price_source"`
 	Addons      []string `json:"addons"`
+	// Apps are the applications of the order; OrderedAt is when it was placed.
+	// A body with ordered_at names the whole purchase: a list it leaves out was
+	// not ordered. A body without it comes from an older billing service.
+	Apps      []string   `json:"apps"`
+	OrderedAt *time.Time `json:"ordered_at"`
 	// Overage — billing sends overage_mode on every package order ("capped"
 	// explicit), and grow_ceiling / spend_limit_month in grow mode.
 	OverageMode     string              `json:"overage_mode"`
@@ -803,9 +812,10 @@ func decodeLaunchRequest(body io.Reader, tenantID string) launchRequest {
 // store.Tenant and returns the delta SetCommerce must persist. The order is the
 // source, so a non-empty body value REPLACES the create-time value; an empty
 // body value leaves the record's value alone (a legacy call changes
-// nothing). Add-on SKUs are normalised through events.BSSAddonSKUs and MERGED
-// into the cart list — the storefront's catalog ids stay, the priced
-// `addon.*` SKUs are added once. Pure: no I/O, so the decode→apply contract
+// nothing). The plan follows from the package sku. When the body carries
+// ordered_at, the order's apps and add-ons REPLACE the wish of the create
+// request; without it (an older billing service) the add-ons are MERGED into
+// the list. Add-on SKUs are normalised through events.BSSAddonSKUs. Pure: no I/O, so the decode→apply contract
 // is unit-tested without a store.
 func applyLaunchCommerce(t *store.Tenant, req launchRequest) store.Commerce {
 	var delta store.Commerce
@@ -814,6 +824,9 @@ func applyLaunchCommerce(t *store.Tenant, req launchRequest) store.Commerce {
 	}
 	if sku := strings.ToLower(strings.TrimSpace(req.PackageSKU)); sku != "" {
 		t.PackageSKU, delta.PackageSKU = sku, sku
+		if strings.HasPrefix(sku, catalog.PlanPrefix) {
+			t.PlanID, delta.PlanID = planSlug(sku), planSlug(sku)
+		}
 	}
 	if src := strings.TrimSpace(req.PriceSource); src != "" {
 		t.PriceSource, delta.PriceSource = src, src
@@ -844,6 +857,14 @@ func applyLaunchCommerce(t *store.Tenant, req launchRequest) store.Commerce {
 	if amt := strings.TrimSpace(req.PrepaidAmount); amt != "" {
 		t.PrepaidAmount, delta.PrepaidAmount = amt, amt
 	}
+	if req.OrderedAt != nil {
+		at := req.OrderedAt.UTC()
+		t.OrderedAt, delta.OrderedAt = &at, &at
+		delta.ReplaceApps = append([]string{}, req.Apps...)
+		delta.ReplaceAddons = append([]string{}, events.BSSAddonSKUs(req.Addons)...)
+		t.Apps, t.AddOns = delta.ReplaceApps, delta.ReplaceAddons
+		return delta
+	}
 	for _, sku := range events.BSSAddonSKUs(req.Addons) {
 		if containsSlug(t.AddOns, sku) {
 			continue
@@ -852,6 +873,22 @@ func applyLaunchCommerce(t *store.Tenant, req launchRequest) store.Commerce {
 		delta.Addons = append(delta.Addons, sku)
 	}
 	return delta
+}
+
+// laterOrder is what a settled order changes on an Organization that already
+// runs: its plan and package, and its add-ons, which are added. Its apps stay:
+// they are changed by installing or uninstalling an app. False when the body
+// does not name an order with a package and its time.
+func laterOrder(t store.Tenant, req launchRequest) (store.Commerce, bool) {
+	if strings.TrimSpace(req.PackageSKU) == "" || strings.TrimSpace(req.OrderID) == "" || req.OrderedAt == nil {
+		return store.Commerce{}, false
+	}
+	at := req.OrderedAt.UTC()
+	t.AddOns = slices.Clone(t.AddOns)
+	req.OrderedAt = nil // merges the add-ons, leaves the apps
+	delta := applyLaunchCommerce(&t, req)
+	delta.OrderedAt = &at
+	return delta, true
 }
 
 // resolveOrgParentDomain picks the org-pool parent zone the Tenant's
@@ -976,11 +1013,14 @@ func (h *Handler) GetOrg(w http.ResponseWriter, r *http.Request) {
 	respond.OK(w, tenantWithConsoleHost{Tenant: tenant, ConsoleHost: deriveTenantConsoleHost(tenant)})
 }
 
-// UpdateOrg updates an organization (owner/admin only).
+// UpdateOrg updates an organization (its owner or admin, or a sovereign-admin).
 func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	if _, ok := h.requireOwnerOrAdmin(w, r, id); !ok {
-		return
+	admin := requireSuperadmin(r)
+	if !admin {
+		if _, ok := h.requireOwnerOrAdmin(w, r, id); !ok {
+			return
+		}
 	}
 
 	existing, err := h.Store.GetTenant(r.Context(), id)
@@ -988,7 +1028,7 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusInternalServerError, "failed to get organization")
 		return
 	}
-	if existing == nil {
+	if existing == nil || (admin && existing.Status == "deleted") {
 		respond.Error(w, http.StatusNotFound, "organization not found")
 		return
 	}
@@ -999,11 +1039,19 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	planID, sku := existing.PlanID, existing.PackageSKU
 	// A refused update answers here and the store is never written.
 	if !h.applyOrgUpdate(r.Context(), w, existing, body) {
 		return
 	}
-	if err := h.Store.UpdateTenant(r.Context(), id, existing); err != nil {
+	// Only the fields of this request are written, so that an order settled
+	// meanwhile is not overwritten with the record read above.
+	p := store.Profile{Name: existing.Name, OrgType: existing.OrgType,
+		Industry: existing.Industry, CustomDomains: existing.CustomDomains}
+	if existing.PlanID != planID || existing.PackageSKU != sku {
+		p.PlanID, p.PackageSKU = existing.PlanID, existing.PackageSKU
+	}
+	if err := h.Store.SetProfile(r.Context(), id, p); err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
 		return
 	}
@@ -1012,8 +1060,8 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 
 // orgUpdate is the partial body of PUT /organizations/{id}: a nil or absent
 // field is left as stored. The caller may set name, org_type, industry and
-// custom_domains. Subdomain, apps, addons and the plan of a bought package are
-// decoded only so that a changed value is refused aloud (fixedOrgField).
+// custom_domains; a sovereign-admin may also set the plan. Subdomain, apps and
+// addons are decoded only so that a changed value is refused aloud.
 type orgUpdate struct {
 	Name          *string  `json:"name"`
 	OrgType       *string  `json:"org_type"`
@@ -1043,8 +1091,6 @@ func fixedOrgField(t *store.Tenant, body orgUpdate) string {
 		return "The apps of an organization are changed by installing or uninstalling an app, not by this request."
 	case body.AddOns != nil && !slices.Equal(body.AddOns, t.AddOns):
 		return "The add-ons of an organization are changed by an order, not by this request."
-	case body.PlanID != nil && t.PackageSKU != "" && planSlug(*body.PlanID) != planSlug(t.PlanID):
-		return "The plan of this organization was bought with an order and is changed by an order, not by this request."
 	}
 	return ""
 }
@@ -1052,43 +1098,25 @@ func fixedOrgField(t *store.Tenant, body orgUpdate) string {
 // applyOrgUpdate applies body to t, the record UpdateOrg writes, and returns
 // false, having answered the request, when the update must not be written.
 // Every refusal comes BEFORE any field is applied, so it leaves t as stored.
-// A change of a fixed field (fixedOrgField) answers 400. On a row without a
-// package_sku a non-empty plan_id is checked against the committed offer:
-//
-//   - a value that is not a plan of the offer answers 422 plan-unknown;
-//   - an offer that cannot be read answers 502;
-//   - a plan of the offer is stored as its slug ("plan.m" and "m" store "m").
-//
-// This is the way to give a plan to a row that holds an old catalog id and no
-// package_sku (the 409 plan-unknown of an install names it).
+// A change of a fixed field (fixedOrgField) answers 400, and so does a change
+// of the plan by anyone but a sovereign-admin: a customer's plan follows from
+// the settled order (InternalLaunchTenant). A sovereign-admin's plan must be a
+// plan of the committed offer (planOfOffer); its slug and sku are stored.
 func (h *Handler) applyOrgUpdate(ctx context.Context, w http.ResponseWriter, t *store.Tenant, body orgUpdate) bool {
 	if refusal := fixedOrgField(t, body); refusal != "" {
 		respond.Error(w, http.StatusBadRequest, refusal)
 		return false
 	}
 
-	planID := t.PlanID
-	if body.PlanID != nil && t.PackageSKU == "" {
-		planID = planSlug(*body.PlanID)
-		if planID != "" {
-			if h.Offer == nil {
-				slog.Error("update organization: no offer reader configured", "plan_id", *body.PlanID)
-				respond.Error(w, http.StatusBadGateway, "failed to look up plan")
-				return false
-			}
-			pkg, err := h.Offer.PlanBySlug(ctx, planID)
-			if err != nil {
-				slog.Error("update organization: read offer", "error", err, "plan_id", *body.PlanID)
-				respond.Error(w, http.StatusBadGateway, "failed to look up plan")
-				return false
-			}
-			if pkg == nil {
-				respond.JSON(w, http.StatusUnprocessableEntity, map[string]any{
-					"error":   "plan-unknown",
-					"message": fmt.Sprintf("The plan %q is not a plan of the offer.", *body.PlanID),
-				})
-				return false
-			}
+	var pkg *catalog.Package
+	if body.PlanID != nil && planSlug(*body.PlanID) != planSlug(t.PlanID) {
+		if middleware.RoleFromContext(ctx) != "superadmin" {
+			respond.Error(w, http.StatusBadRequest, "The plan of an organization is changed by an order or by a sovereign-admin, not by this request.")
+			return false
+		}
+		var ok bool
+		if pkg, ok = h.planOfOffer(ctx, w, *body.PlanID); !ok {
+			return false
 		}
 	}
 
@@ -1101,7 +1129,9 @@ func (h *Handler) applyOrgUpdate(ctx context.Context, w http.ResponseWriter, t *
 	if body.Industry != nil {
 		t.Industry = *body.Industry
 	}
-	t.PlanID = planID
+	if pkg != nil {
+		t.PlanID, t.PackageSKU = planSlug(*body.PlanID), strings.ToLower(strings.TrimSpace(pkg.SKU))
+	}
 	if body.CustomDomains != nil {
 		t.CustomDomains = body.CustomDomains
 	}

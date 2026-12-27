@@ -9,6 +9,7 @@ import (
 	"sync/atomic"
 	"testing"
 
+	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/tenant/catalog"
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
@@ -150,7 +151,7 @@ func TestPlanAllows_AnOldCatalogIDWithoutPackageSKUNamesTheWayOut(t *testing.T) 
 		t.Fatalf("status = %d, want 409", rec.Code)
 	}
 	body := decode(t, rec)
-	want := "The plan of this organization is not a plan of the offer; an owner or admin of the organization sets a plan of the offer with PUT /api/organizations/{id}."
+	want := "The plan of this organization is not a plan of the offer; an order or a sovereign-admin sets a plan of the offer."
 	if body["error"] != "plan-unknown" || body["message"] != want {
 		t.Fatalf("body = %v, want plan-unknown with the message %q", body, want)
 	}
@@ -241,8 +242,13 @@ func TestPlanSlug_TheStoredFormIsTheSlug(t *testing.T) {
 
 func ptr(s string) *string { return &s }
 
-// PUT /organizations/{id} stores a plan of the offer as its slug, with the
-// other fields of the body.
+// asRole is the context of a signed-in caller with the given role.
+func asRole(role string) context.Context {
+	return middleware.WithClaims(context.Background(), map[string]any{"sub": "user-9", "role": role})
+}
+
+// PUT /organizations/{id} by a sovereign-admin stores a plan of the offer as
+// its slug, its sku as the package, and the other fields of the body.
 func TestApplyOrgUpdate_APlanOfTheOfferIsStoredAsItsSlug(t *testing.T) {
 	srv, _ := offerServer(t, http.StatusOK, offerDoc)
 	h := &Handler{Offer: catalog.NewOffer(srv.URL)}
@@ -250,11 +256,11 @@ func TestApplyOrgUpdate_APlanOfTheOfferIsStoredAsItsSlug(t *testing.T) {
 	for in, want := range map[string]string{"plan.M": "m", "s": "s"} {
 		row := &store.Tenant{Name: "Old", PlanID: oldCatalogID}
 		rec := httptest.NewRecorder()
-		if !h.applyOrgUpdate(context.Background(), rec, row, orgUpdate{Name: ptr("New"), PlanID: ptr(in)}) {
+		if !h.applyOrgUpdate(asRole("superadmin"), rec, row, orgUpdate{Name: ptr("New"), PlanID: ptr(in)}) {
 			t.Fatalf("plan_id %q of the offer was refused: %d %s", in, rec.Code, rec.Body.String())
 		}
-		if row.PlanID != want || row.Name != "New" {
-			t.Fatalf("plan_id %q: record = {Name:%q PlanID:%q}, want {Name:New PlanID:%q}", in, row.Name, row.PlanID, want)
+		if row.PlanID != want || row.PackageSKU != "plan."+want || row.Name != "New" {
+			t.Fatalf("plan_id %q: record = {Name:%q PlanID:%q PackageSKU:%q}, want {Name:New PlanID:%q}", in, row.Name, row.PlanID, row.PackageSKU, want)
 		}
 	}
 }
@@ -270,7 +276,7 @@ func TestApplyOrgUpdate_AnUnknownPlanIs422AndNothingIsWritten(t *testing.T) {
 		row := &store.Tenant{Name: "Old", PlanID: "s"}
 		before := *row
 		rec := httptest.NewRecorder()
-		if h.applyOrgUpdate(context.Background(), rec, row, orgUpdate{Name: ptr("New"), PlanID: ptr(in)}) {
+		if h.applyOrgUpdate(asRole("superadmin"), rec, row, orgUpdate{Name: ptr("New"), PlanID: ptr(in)}) {
 			t.Fatalf("plan_id %q is not a plan of the offer and the update went on", in)
 		}
 		if rec.Code != http.StatusUnprocessableEntity {
@@ -300,7 +306,7 @@ func TestApplyOrgUpdate_AnUnreachableOfferIs502AndNothingIsWritten(t *testing.T)
 		row := &store.Tenant{Name: "Old", PlanID: oldCatalogID}
 		before := *row
 		rec := httptest.NewRecorder()
-		if h.applyOrgUpdate(context.Background(), rec, row, orgUpdate{Name: ptr("New"), PlanID: ptr("s")}) {
+		if h.applyOrgUpdate(asRole("superadmin"), rec, row, orgUpdate{Name: ptr("New"), PlanID: ptr("s")}) {
 			t.Fatalf("%s: the update went on without the offer", name)
 		}
 		if rec.Code != http.StatusBadGateway {

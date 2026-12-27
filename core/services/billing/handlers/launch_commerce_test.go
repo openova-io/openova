@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/openova-io/openova/core/services/billing/store"
 )
@@ -151,4 +152,23 @@ func TestDispatchOrderPlaced_LaunchPOSTCarriesTheOrdersPurchase(t *testing.T) {
 		return
 	}
 	t.Fatalf("no order.placed published; got %v", prod.types())
+}
+
+// The apps and the time of the order travel with it: the time lets the tenant
+// service tell a later order from a repeated one.
+func TestSettlementLaunchBody_CarriesTheAppsAndTheTimeOfTheOrder(t *testing.T) {
+	at := time.Date(2026, 11, 2, 9, 30, 0, 0, time.UTC)
+	b := settlementLaunchBody(&store.Order{ID: "ord-1", TenantID: "tid", PackageSKU: "plan.m",
+		Apps: json.RawMessage(`["app-wp","ghost"]`), CreatedAt: at})
+	if want := []string{"app-wp", "ghost"}; !reflect.DeepEqual(b.Apps, want) {
+		t.Errorf("launch body apps = %v, want %v", b.Apps, want)
+	}
+	if b.OrderedAt == nil || !b.OrderedAt.Equal(at) {
+		t.Errorf("launch body ordered_at = %v, want %v", b.OrderedAt, at)
+	}
+	// A malformed apps column yields no apps, never a failed launch.
+	bad := settlementLaunchBody(&store.Order{ID: "ord-x", TenantID: "tid", Apps: json.RawMessage(`{"not":"an array"}`)})
+	if len(bad.Apps) != 0 || bad.OrderID != "ord-x" || bad.OrderedAt != nil {
+		t.Errorf("malformed apps column: %+v", bad)
+	}
 }

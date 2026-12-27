@@ -75,8 +75,9 @@ type Tenant struct {
 	// sku without "plan."), which the provisioning consumer sends as
 	// spec.planSlug. PriceSource ("catalog"
 	// | "bss:<price_book>@<prices_as_of>") and OrderID (billing `orders.id`)
-	// arrive from billing's settlement launch body (#4956 deferred path) and
-	// WIN over whatever the create request carried — the order is the source.
+	// arrive only from billing's settlement launch body (#4956 deferred
+	// path). PlanID, PackageSKU, Apps and AddOns of a create request are a
+	// wish: the settled order replaces them.
 	//
 	// Migration: FerretDB is schemaless, so the `omitempty` bson tags ARE the
 	// migration — a record written before these fields decodes with empty
@@ -85,6 +86,10 @@ type Tenant struct {
 	PackageSKU  string `bson:"package_sku,omitempty" json:"package_sku,omitempty"`
 	PriceSource string `bson:"price_source,omitempty" json:"price_source,omitempty"`
 	OrderID     string `bson:"order_id,omitempty" json:"order_id,omitempty"`
+	// OrderedAt is when the order in OrderID was placed. An order placed
+	// before it changes nothing any more (ApplyOrder). Absent until a settled
+	// order that names its time has reached the record.
+	OrderedAt *time.Time `bson:"ordered_at,omitempty" json:"ordered_at,omitempty"`
 	// Overage (founder model 2026-10-10). OverageMode is "capped" or "grow";
 	// GrowCeiling is the resolved quota ceiling in grow mode; SpendLimitMonth
 	// the optional monthly overage spend limit ("25.000"). Billing's
@@ -268,13 +273,24 @@ type Commerce struct {
 	ClearGrow       bool
 	// PrepaidAmount is $set when non-empty.
 	PrepaidAmount string
+	// PlanID is the slug of PackageSKU, $set when non-empty.
+	PlanID string
+	// OrderedAt is when the order was placed, $set when non-nil.
+	OrderedAt *time.Time
+	// ReplaceApps / ReplaceAddons are the whole list the order holds, $set
+	// when non-nil (an empty list is a list): the wish of a create request
+	// gives way to what was bought. nil = the order does not say. Used before
+	// the first launch only; Addons is ignored when ReplaceAddons is set.
+	ReplaceApps   []string
+	ReplaceAddons []string
 }
 
 // IsZero reports whether the Commerce carries nothing to write.
 func (c Commerce) IsZero() bool {
 	return c.PackageSKU == "" && c.PriceSource == "" && c.OrderID == "" && len(c.Addons) == 0 &&
 		c.OverageMode == "" && c.GrowCeiling.IsZero() && c.SpendLimitMonth == "" && !c.ClearGrow &&
-		c.PrepaidAmount == ""
+		c.PrepaidAmount == "" && c.PlanID == "" && c.OrderedAt == nil &&
+		c.ReplaceApps == nil && c.ReplaceAddons == nil
 }
 
 // commerceUpdate is the targeted update SetCommerce sends. Pure, so the
@@ -302,6 +318,18 @@ func commerceUpdate(c Commerce, now time.Time) bson.D {
 	if c.PrepaidAmount != "" {
 		setFields = append(setFields, bson.E{Key: "prepaid_amount", Value: c.PrepaidAmount})
 	}
+	if c.PlanID != "" {
+		setFields = append(setFields, bson.E{Key: "plan_id", Value: c.PlanID})
+	}
+	if c.OrderedAt != nil {
+		setFields = append(setFields, bson.E{Key: "ordered_at", Value: *c.OrderedAt})
+	}
+	if c.ReplaceApps != nil {
+		setFields = append(setFields, bson.E{Key: "apps", Value: c.ReplaceApps})
+	}
+	if c.ReplaceAddons != nil {
+		setFields = append(setFields, bson.E{Key: "addons", Value: c.ReplaceAddons})
+	}
 	update := bson.D{{Key: "$set", Value: setFields}}
 	if c.ClearGrow {
 		unset := bson.D{}
@@ -315,7 +343,7 @@ func commerceUpdate(c Commerce, now time.Time) bson.D {
 			update = append(update, bson.E{Key: "$unset", Value: unset})
 		}
 	}
-	if len(c.Addons) > 0 {
+	if len(c.Addons) > 0 && c.ReplaceAddons == nil {
 		update = append(update, bson.E{Key: "$addToSet", Value: bson.D{
 			{Key: "addons", Value: bson.D{{Key: "$each", Value: c.Addons}}},
 		}})
@@ -345,6 +373,81 @@ func (s *Store) SetCommerce(ctx context.Context, id string, c Commerce) error {
 	}
 	if res.MatchedCount == 0 {
 		return fmt.Errorf("store: set commerce: organization %s not found", id)
+	}
+	return nil
+}
+
+// ApplyOrder writes a settled order onto an Organization that is already
+// launched, and says whether the record changed. It is one conditional update:
+// the record takes the order only when no order at least as new has reached it,
+// so a repeated delivery changes nothing and an older order that arrives late
+// never puts the former plan back. A deleted Organization takes no order.
+func (s *Store) ApplyOrder(ctx context.Context, id string, c Commerce) (bool, error) {
+	if id == "" || c.OrderID == "" || c.OrderedAt == nil {
+		return false, nil
+	}
+	res, err := s.tenants().UpdateOne(ctx, applyOrderFilter(id, *c.OrderedAt),
+		commerceUpdate(c, time.Now().UTC()))
+	if err != nil {
+		return false, fmt.Errorf("store: apply order %s: %w", id, err)
+	}
+	return res.MatchedCount > 0, nil
+}
+
+// applyOrderFilter is the condition of ApplyOrder, pure for its unit test.
+func applyOrderFilter(id string, orderedAt time.Time) bson.D {
+	return bson.D{
+		{Key: "_id", Value: id},
+		{Key: "status", Value: bson.D{{Key: "$nin", Value: bson.A{"pending_payment", "deleted"}}}},
+		{Key: "$or", Value: bson.A{
+			bson.D{{Key: "ordered_at", Value: bson.D{{Key: "$exists", Value: false}}}},
+			bson.D{{Key: "ordered_at", Value: bson.D{{Key: "$lt", Value: orderedAt}}}},
+		}},
+	}
+}
+
+// Profile is what a request may change on an Organization: its description, and
+// its plan when a sovereign-admin sets it (PlanID and PackageSKU together).
+type Profile struct {
+	Name          string
+	OrgType       string
+	Industry      string
+	CustomDomains []string
+	PlanID        string
+	PackageSKU    string
+}
+
+// profileUpdate is the targeted update of SetProfile, pure for its unit test.
+func profileUpdate(p Profile, now time.Time) bson.D {
+	domains := p.CustomDomains
+	if domains == nil {
+		domains = []string{}
+	}
+	fields := bson.D{
+		{Key: "updated_at", Value: now},
+		{Key: "name", Value: p.Name},
+		{Key: "org_type", Value: p.OrgType},
+		{Key: "industry", Value: p.Industry},
+		{Key: "custom_domains", Value: domains},
+	}
+	if p.PlanID != "" {
+		fields = append(fields,
+			bson.E{Key: "plan_id", Value: p.PlanID},
+			bson.E{Key: "package_sku", Value: p.PackageSKU})
+	}
+	return bson.D{{Key: "$set", Value: fields}}
+}
+
+// SetProfile writes a Profile. It names its fields instead of writing the whole
+// document, so a request that read the record before an order was settled does
+// not write the former plan back over the ordered one.
+func (s *Store) SetProfile(ctx context.Context, id string, p Profile) error {
+	res, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, profileUpdate(p, time.Now().UTC()))
+	if err != nil {
+		return fmt.Errorf("store: set profile %s: %w", id, err)
+	}
+	if res.MatchedCount == 0 {
+		return fmt.Errorf("store: tenant %s not found", id)
 	}
 	return nil
 }

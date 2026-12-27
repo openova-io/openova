@@ -4,6 +4,7 @@ import (
 	"context"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"testing"
 )
 
@@ -32,5 +33,35 @@ func TestPackageLimits_DecimalShapes(t *testing.T) {
 	}
 	if p, err := o.PlanBySlug(context.Background(), "l"); err != nil || p != nil {
 		t.Fatalf("PlanBySlug(l) = %v, %v, want nil, nil", p, err)
+	}
+}
+
+// The add-ons of a plan are those the offer's feature matrix sells or includes
+// with it; an add-on of another plan, a cell without an add-on and a feature
+// that is not available are not among them.
+func TestPlanBySlug_AddonsAreThoseOfThePlansCells(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"currency":"OMR","packages":[{"sku":"plan.s"},{"sku":"plan.xl"}],"features":[
+		 {"key":"backup","addon_sku":"addon.backup","cells":{
+		   "plan.s":{"state":"optional","addon_sku":"addon.backup"},
+		   "plan.xl":{"state":"included","next_level_addon":{"addon_sku":"addon.backup-plus"}}}},
+		 {"key":"ip","addon_sku":"addon.dedicated-ip","cells":{
+		   "plan.s":{"state":"optional"},"plan.xl":{"state":"unavailable"}}},
+		 {"key":"grow","cells":{"plan.s":{"state":"optional","grow_only":true}}}
+		]}`))
+	}))
+	defer srv.Close()
+
+	for slug, want := range map[string][]string{
+		"s":  {"addon.backup", "addon.dedicated-ip"},
+		"xl": {"addon.backup", "addon.backup-plus"},
+	} {
+		p, err := NewOffer(srv.URL).PlanBySlug(context.Background(), slug)
+		if err != nil || p == nil {
+			t.Fatalf("PlanBySlug(%q) = %v, %v", slug, p, err)
+		}
+		if !slices.Equal(p.Addons, want) {
+			t.Errorf("add-ons of %q = %v, want %v", slug, p.Addons, want)
+		}
 	}
 }

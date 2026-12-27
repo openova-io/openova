@@ -4,8 +4,8 @@ package handlers
 // created must learn which package and add-ons were bought. Three seams in
 // this service, each pinned here without a store:
 //
-//  1. POST /tenant/orgs decodes `package_sku` / `price_source` / `order_id`
-//     (keeping `addons`), and a legacy body without them decodes to empties.
+//  1. POST /tenant/orgs decodes `package_sku` (keeping `addons`), and a
+//     legacy body without it decodes to empty.
 //  2. The settlement launch body from billing is applied onto the record —
 //     the order WINS, BSS add-on SKUs merge into the cart's one list, an
 //     empty or malformed body is a no-op (never a refused launch).
@@ -28,11 +28,10 @@ func TestCreateOrgRequest_DecodesCommerceFields(t *testing.T) {
 	var withSKU createOrgRequest
 	if err := json.Unmarshal([]byte(`{
 		"slug":"acme","name":"ACME","plan_id":"m","package_sku":"plan.m",
-		"addons":["waf","addon.backup"],"price_source":"catalog",
-		"order_id":"ord-1","defer_launch":true}`), &withSKU); err != nil {
+		"addons":["waf","addon.backup"],"defer_launch":true}`), &withSKU); err != nil {
 		t.Fatal(err)
 	}
-	if withSKU.PackageSKU != "plan.m" || withSKU.PriceSource != "catalog" || withSKU.OrderID != "ord-1" {
+	if withSKU.PackageSKU != "plan.m" {
 		t.Errorf("commerce fields not decoded: %+v", withSKU)
 	}
 	if !reflect.DeepEqual(withSKU.AddOns, []string{"waf", "addon.backup"}) {
@@ -48,8 +47,8 @@ func TestCreateOrgRequest_DecodesCommerceFields(t *testing.T) {
 	if err := json.Unmarshal([]byte(`{"slug":"acme","name":"ACME","plan_id":"m","addons":["waf"]}`), &legacy); err != nil {
 		t.Fatal(err)
 	}
-	if legacy.PackageSKU != "" || legacy.PriceSource != "" || legacy.OrderID != "" {
-		t.Errorf("legacy body must decode to empty commerce fields, got %+v", legacy)
+	if legacy.PackageSKU != "" {
+		t.Errorf("legacy body must decode to an empty package_sku, got %+v", legacy)
 	}
 }
 
@@ -76,9 +75,11 @@ func TestDecodeLaunchRequest_EmptyMalformedAndValid(t *testing.T) {
 }
 
 func TestApplyLaunchCommerce_OrderWinsAndMergesSKUs(t *testing.T) {
-	// Create-time state: the storefront stamped plan.s and a mixed cart.
+	// Create-time state: the storefront stamped plan.s and a mixed cart. The
+	// body is that of a billing service that does not say when it was ordered.
 	tn := &store.Tenant{
 		ID:         "tid",
+		PlanID:     "s",
 		PackageSKU: "plan.s",
 		AddOns:     []string{"waf", "addon.backup"},
 	}
@@ -90,7 +91,7 @@ func TestApplyLaunchCommerce_OrderWinsAndMergesSKUs(t *testing.T) {
 	})
 
 	// The order is the source — its package replaces the create-time one.
-	if tn.PackageSKU != "plan.m" || tn.PriceSource != "bss:OpenOva plans@2026-09-11" || tn.OrderID != "ord-1" {
+	if tn.PlanID != "m" || tn.PackageSKU != "plan.m" || tn.PriceSource != "bss:OpenOva plans@2026-09-11" || tn.OrderID != "ord-1" {
 		t.Errorf("record scalars after apply: %+v", tn)
 	}
 	// Cart list: catalog ids kept, the new SKU added once, no duplicates.
@@ -98,7 +99,7 @@ func TestApplyLaunchCommerce_OrderWinsAndMergesSKUs(t *testing.T) {
 		t.Errorf("record AddOns = %v, want %v", tn.AddOns, want)
 	}
 	// The delta is what SetCommerce persists: every scalar, only the NEW SKU.
-	if delta.PackageSKU != "plan.m" || delta.PriceSource != "bss:OpenOva plans@2026-09-11" || delta.OrderID != "ord-1" {
+	if delta.PlanID != "m" || delta.PackageSKU != "plan.m" || delta.PriceSource != "bss:OpenOva plans@2026-09-11" || delta.OrderID != "ord-1" {
 		t.Errorf("delta scalars: %+v", delta)
 	}
 	if want := []string{"addon.dedicated-ip"}; !reflect.DeepEqual(delta.Addons, want) {

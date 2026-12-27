@@ -55,6 +55,16 @@ func TestCommerceUpdate(t *testing.T) {
 				{Key: "$unset", Value: bson.D{{Key: "grow_ceiling", Value: ""}, {Key: "spend_limit_month", Value: ""}}},
 			},
 		},
+		{
+			name: "what was ordered replaces the wish of the create request",
+			in: Commerce{PackageSKU: "plan.m", OrderID: "o1", PlanID: "m", OrderedAt: &now,
+				Addons: []string{"addon.ignored"}, ReplaceApps: []string{"wordpress"}, ReplaceAddons: []string{}},
+			want: bson.D{
+				{Key: "$set", Value: bson.D{{Key: "updated_at", Value: now}, {Key: "package_sku", Value: "plan.m"}, {Key: "order_id", Value: "o1"},
+					{Key: "plan_id", Value: "m"}, {Key: "ordered_at", Value: now},
+					{Key: "apps", Value: []string{"wordpress"}}, {Key: "addons", Value: []string{}}}},
+			},
+		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			if got := commerceUpdate(tc.in, now); !reflect.DeepEqual(got, tc.want) {
@@ -82,5 +92,48 @@ func TestCommerceUpdate(t *testing.T) {
 	}
 	if want := map[string]float64{"vcpu": 8, "memory_gb": 16, "disk_gb": 250, "bandwidth_mbps": 1000}; !reflect.DeepEqual(back.GrowCeiling, want) {
 		t.Errorf("bson grow_ceiling = %v, want %v", back.GrowCeiling, want)
+	}
+}
+
+// An order is applied once and never over a later one: the write asks for a
+// record of a launched Organization with no order time or an earlier one.
+func TestApplyOrderFilter_AnEarlierOrTheSameOrderDoesNotMatch(t *testing.T) {
+	at := time.Date(2026, 10, 11, 0, 0, 0, 0, time.UTC)
+	want := bson.D{
+		{Key: "_id", Value: "org-1"},
+		{Key: "status", Value: bson.D{{Key: "$nin", Value: bson.A{"pending_payment", "deleted"}}}},
+		{Key: "$or", Value: bson.A{
+			bson.D{{Key: "ordered_at", Value: bson.D{{Key: "$exists", Value: false}}}},
+			bson.D{{Key: "ordered_at", Value: bson.D{{Key: "$lt", Value: at}}}},
+		}},
+	}
+	if got := applyOrderFilter("org-1", at); !reflect.DeepEqual(got, want) {
+		t.Errorf("filter =\n %v\nwant\n %v", got, want)
+	}
+	// A record that was never ordered has no such field, as the filter asks.
+	raw, err := bson.Marshal(Tenant{ID: "org-1"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if v, err := bson.Raw(raw).LookupErr("ordered_at"); err == nil {
+		t.Errorf("a record without an order carries ordered_at = %v", v)
+	}
+}
+
+// The plan is part of a profile update only when a sovereign-admin set it.
+func TestProfileUpdate_ThePlanIsWrittenOnlyWhenItWasSet(t *testing.T) {
+	now := time.Date(2026, 10, 11, 0, 0, 0, 0, time.UTC)
+	base := bson.D{
+		{Key: "updated_at", Value: now}, {Key: "name", Value: "Acme"}, {Key: "org_type", Value: "company"},
+		{Key: "industry", Value: "retail"}, {Key: "custom_domains", Value: []string{}},
+	}
+	p := Profile{Name: "Acme", OrgType: "company", Industry: "retail"}
+	if got, want := profileUpdate(p, now), (bson.D{{Key: "$set", Value: base}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("update =\n %v\nwant\n %v", got, want)
+	}
+	p.PlanID, p.PackageSKU = "m", "plan.m"
+	withPlan := append(append(bson.D{}, base...), bson.E{Key: "plan_id", Value: "m"}, bson.E{Key: "package_sku", Value: "plan.m"})
+	if got, want := profileUpdate(p, now), (bson.D{{Key: "$set", Value: withPlan}}); !reflect.DeepEqual(got, want) {
+		t.Errorf("update with a plan =\n %v\nwant\n %v", got, want)
 	}
 }

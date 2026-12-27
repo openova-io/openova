@@ -18,10 +18,10 @@ import (
 
 	"github.com/openova-io/openova/core/services/billing/packages"
 	"github.com/openova-io/openova/core/services/billing/store"
-	"github.com/openova-io/openova/core/services/shared/tokenreview"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 )
 
 // #2941 (2026-06-03): per-customer rate-limit on /checkout to mitigate
@@ -1329,6 +1329,10 @@ type launchBody struct {
 	PackageSKU  string   `json:"package_sku,omitempty"`
 	PriceSource string   `json:"price_source,omitempty"`
 	Addons      []string `json:"addons,omitempty"`
+	// Apps are the applications of the order and OrderedAt is when it was
+	// placed. With ordered_at, a list that is left out was not ordered.
+	Apps      []string   `json:"apps,omitempty"`
+	OrderedAt *time.Time `json:"ordered_at,omitempty"`
 	// OverageMode is set whenever the order carries a package ("capped" made
 	// explicit); omitted for an order row written without one. GrowCeiling and
 	// SpendLimitMonth only in grow mode.
@@ -1362,6 +1366,17 @@ func settlementLaunchBody(order *store.Order) launchBody {
 		} else {
 			b.Addons = events.BSSAddonSKUs(cart)
 		}
+	}
+	if len(order.Apps) > 0 {
+		if err := json.Unmarshal(order.Apps, &b.Apps); err != nil {
+			slog.Warn("settlementLaunchBody: order apps column is not a JSON string array — launching with no apps",
+				"order_id", order.ID, "error", err)
+			b.Apps = nil
+		}
+	}
+	if !order.CreatedAt.IsZero() {
+		at := order.CreatedAt.UTC()
+		b.OrderedAt = &at
 	}
 	if b.PackageSKU != "" {
 		b.OverageMode = events.NormaliseOverageMode(order.OverageMode)

@@ -218,6 +218,12 @@ three keys. The settlement launch body hands them to core/services/tenant:
 only in grow mode; the Organization CR receives them as
 `spec.commerce.overageMode` / `growCeiling` / `spendLimitMonth`.
 
+The same body names the whole purchase: `package_sku`, `apps`, `addons` and
+`ordered_at`, when the order was placed. core/services/tenant sets the plan, the
+applications and the add-ons of a waiting Organization from it. For an
+Organization that already runs, an order later than its last one changes the
+plan and adds the add-ons; the same or an older order changes nothing.
+
 ### Prepaid amount — what the checkout collected for the package
 
 A package is paid for in advance, and the checkout collects the first one.
