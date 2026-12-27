@@ -68,16 +68,40 @@ Common labels — required by docs/BLUEPRINT-AUTHORING.md §14 and by the
 Catalyst projector to track resources back to the Blueprint.
 */}}
 {{- define "bp-wordpress-tenant.labels" -}}
+{{- include "bp-wordpress-tenant.labelsManagedBy" (dict "root" . "managedBy" .Release.Service) }}
+{{- end }}
+
+{{/*
+Labels of a hook Job. The helm-controller creates a hook Job, and the
+cluster's `flux-managed` admission policy admits a Job only with
+`app.kubernetes.io/managed-by: flux`; a refused hook fails the release and
+rolls it back (#4220). A hook Job includes this helper INSTEAD of
+bp-wordpress-tenant.labels and never writes the label itself: a label key that
+stands twice in one mapping is refused by the strict parse of the helm
+controller's post-render step (SVC-610, tests/unique-mapping-keys.sh).
+*/}}
+{{- define "bp-wordpress-tenant.hookJobLabels" -}}
+{{- include "bp-wordpress-tenant.labelsManagedBy" (dict "root" . "managedBy" "flux") }}
+{{- end }}
+
+{{/*
+The one place that writes the common label keys. Called with
+(dict "root" $ "managedBy" <value>) by the two helpers above only.
+*/}}
+{{- define "bp-wordpress-tenant.labelsManagedBy" -}}
+{{- $managedBy := .managedBy }}
+{{- with .root -}}
 helm.sh/chart: {{ printf "%s-%s" .Chart.Name .Chart.Version | replace "+" "_" | trunc 63 | trimSuffix "-" }}
 app.kubernetes.io/name: {{ include "bp-wordpress-tenant.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- if .Chart.AppVersion }}
 app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 {{- end }}
-app.kubernetes.io/managed-by: {{ .Release.Service }}
+app.kubernetes.io/managed-by: {{ $managedBy }}
 catalyst.openova.io/blueprint: bp-wordpress-tenant
 {{- with (include "openova.topology.labels" .) }}
 {{ . }}
+{{- end }}
 {{- end }}
 {{- end }}
 

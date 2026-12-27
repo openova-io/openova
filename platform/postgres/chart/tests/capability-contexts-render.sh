@@ -286,7 +286,7 @@ helm template shared-pg . --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$T
 got="$(trust_of "$TMP/addr.yaml" "$JOB")$(mirrors "$TMP/addr.yaml")"
 [ "$got" = --openbao-addr=https://store.example.com:8200 ] || fail "an address of the caller's own: got '$got'"
 
-echo "[capability-contexts] Case 13: every container of every Job and test Pod of the chart names its CPU and memory limit"
+echo "[capability-contexts] Case 13: every container of every Job of the chart, the function test too, names its CPU and memory limit"
 # The baseline policy resource-limits (platform/kyverno-policies) reads the Job
 # object, so a default that a LimitRange gives the Pod does not count.
 unlimited() { # <file>: one line "Kind/name container resource" per limit that is not named
@@ -313,7 +313,7 @@ for f in rm gate login; do
 done
 [ "$(count "$TMP/gate.yaml" 'select(.kind == "Job")')" = 1 ] || fail "the retire gate's Job is not rendered (the case misses it)"
 [ "$(count "$TMP/login.yaml" 'select(.kind == "Job")')" -ge 2 ] || fail "the Job of the database logins is not rendered (the case misses it)"
-[ "$(count "$TMP/rm.yaml" 'select(.kind == "Pod")')" -ge 1 ] || fail "the function test's Pod is not rendered (the case misses it)"
+[ "$(count "$TMP/rm.yaml" 'select(.kind == "Job" and .metadata.annotations."helm.sh/hook" == "test")')" -ge 1 ] || fail "the function test's Job is not rendered (the case misses it)"
 # Control: without the CPU limit both binding Jobs are named.
 helm template shared-pg "$TMP/chart" --namespace shared-data "${API[@]}" "${TAG[@]}" -f "$TMP/ctx.values.yaml" -f "$TMP/prev.values.yaml" \
   --set capabilityBinding.resources.limits.cpu=null > "$TMP/nolimit.yaml"

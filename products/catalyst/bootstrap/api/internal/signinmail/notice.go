@@ -14,22 +14,27 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
+	"net/http/httptrace"
 	"os"
+	"sync/atomic"
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifycallers"
 )
 
-const (
-	signinNoticeWait    = 10 * time.Second
-	signinNoticeTimeout = 12 * time.Second
-)
+const signinNoticeWait = 10 * time.Second
+
+// signinNoticeTimeout limits one request; a var, so that a test shortens it.
+var signinNoticeTimeout = 12 * time.Second
 
 // ErrRecipient says that the address itself was refused: a repeat does
 // not help, the user corrects the address.
 var ErrRecipient = errors.New("the notification service refused this recipient")
+
+// ErrUnconfirmed says that a request may have reached the service and that no
+// answer settles what became of it: the service may mail the code.
+var ErrUnconfirmed = errors.New("the outcome at the notification service is unknown, the mail may still go out")
 
 // signinNotice is the body of POST /v1/notices for a sign-in code.
 type signinNotice struct {
@@ -51,8 +56,9 @@ type signinNoticeValues struct {
 
 // sendPinNotice hands the sign-in code to the notification service and returns
 // nil when the service took it: sent, delivered, or still queued after the
-// wait. A code that is known to be lost is an error. No error text holds the
-// code or the address.
+// wait. ErrUnconfirmed is an unknown outcome. Any other error is definite: the
+// service refused the request or says that the notice failed, or nothing was
+// sent. No error text holds the code or the address.
 func sendPinNotice(to, pin string) error {
 	client := notifycallers.FromEnv(os.Getenv)
 	if client == nil {
@@ -73,27 +79,38 @@ func sendPinNotice(to, pin string) error {
 	if err != nil {
 		return err
 	}
-	status, answer, err := postSigninNotice(client, key, body)
-	// A broken connection leaves open whether the service took the notice. The
-	// same key makes the repeat safe: the service sends one mail. After a
-	// timeout the user has waited long enough and asks for a new code.
-	if err != nil && !isTimeout(err) {
-		status, answer, err = postSigninNotice(client, key, body)
-	}
+	// conns counts the connections the requests were given. Without one nothing
+	// was sent; with one the service may have taken the notice, whatever error
+	// followed. net/http may repeat a request by itself, which counts too.
+	var conns atomic.Int32
+	status, answer, err := postSigninNotice(client, key, body, &conns)
 	if err != nil {
-		return fmt.Errorf("sign-in notice: %w", err)
+		// The same key makes the repeat safe: the service sends one mail. It must
+		// not wait on the connection that did not answer.
+		client.HTTP.CloseIdleConnections()
+		status, answer, err = postSigninNotice(client, key, body, &conns)
+		if err != nil {
+			err = fmt.Errorf("sign-in notice: %w", err)
+			if conns.Load() > 0 {
+				return fmt.Errorf("%w: %w", ErrUnconfirmed, err)
+			}
+			return err
+		}
 	}
-	return signinNoticeOutcome(status, answer)
+	return signinNoticeOutcome(status, answer, conns.Load() > 1)
 }
 
 // postSigninNotice does one POST and reads the whole answer.
-func postSigninNotice(client *notifycallers.Client, key string, body []byte) (int, []byte, error) {
+func postSigninNotice(client *notifycallers.Client, key string, body []byte, conns *atomic.Int32) (int, []byte, error) {
 	token, err := client.Token()
 	if err != nil {
 		return 0, nil, err
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), signinNoticeTimeout)
 	defer cancel()
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		GotConn: func(httptrace.GotConnInfo) { conns.Add(1) },
+	})
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, client.BaseURL+"/v1/notices", bytes.NewReader(body))
 	if err != nil {
 		return 0, nil, err
@@ -114,20 +131,31 @@ func postSigninNotice(client *notifycallers.Client, key string, body []byte) (in
 }
 
 // signinNoticeOutcome reads the answer of the service by the table of ADR-0044.
-func signinNoticeOutcome(status int, answer []byte) error {
+// repeated says that an earlier request may have reached the service. Then a
+// refusal of the repeat settles the notice only when the same key and body would
+// have been refused before too: a 400, or a 422 that names its validation error.
+// A 401, 403, 429 or 5xx says nothing about the earlier request. A conflict (409)
+// says that the service knows the key, so it never settles anything.
+func signinNoticeOutcome(status int, answer []byte, repeated bool) error {
 	if status != http.StatusAccepted && status != http.StatusOK {
 		code := notifycallers.ErrorCode(bytes.NewReader(answer))
 		if status == http.StatusUnprocessableEntity && code == "invalid-recipient" {
 			return ErrRecipient
 		}
-		return fmt.Errorf("sign-in notice: the notification service answered %d %s", status, code)
+		err := fmt.Errorf("sign-in notice: the notification service answered %d %s", status, code)
+		sameBefore := status == http.StatusBadRequest || (status == http.StatusUnprocessableEntity && code != "")
+		if status == http.StatusConflict || (repeated && !sameBefore) {
+			return fmt.Errorf("%w: %w", ErrUnconfirmed, err)
+		}
+		return err
 	}
 	var notice struct {
 		State  string `json:"state"`
 		Reason string `json:"reason"`
 	}
-	if err := json.Unmarshal(answer, &notice); err != nil {
-		return errors.New("sign-in notice: the answer of the notification service is not readable")
+	if err := json.Unmarshal(answer, &notice); err != nil || notice.State == "" {
+		// The service took the request, and nobody can read what became of it.
+		return fmt.Errorf("%w: sign-in notice: the answer of the notification service is not readable", ErrUnconfirmed)
 	}
 	switch notice.State {
 	case "sent", "delivered", "queued":
@@ -139,11 +167,6 @@ func signinNoticeOutcome(status int, answer []byte) error {
 		return fmt.Errorf("sign-in notice: failed: %s", notifycallers.Word(notice.Reason))
 	}
 	return fmt.Errorf("sign-in notice: unknown state %q", notifycallers.Word(notice.State))
-}
-
-func isTimeout(err error) bool {
-	var timeout net.Error
-	return errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout())
 }
 
 const crockford = "0123456789ABCDEFGHJKMNPQRSTVWXYZ"

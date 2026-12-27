@@ -49,6 +49,14 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 es_names() { yq e -N 'select(.kind == "ExternalSecret") | .metadata.name' "$1"; }
 # es_count <file>: how many ExternalSecrets the render holds.
 es_count() { local n; n="$(es_names "$1")" || return 1; printf '%s\n' "$n" | grep -c . || true; }
+# births <file> <kind>...: whether the render holds a document of one of the kinds
+# or a Job other than the function test (a helm test hook, in every render).
+births() {
+  local f="$1" jobs; shift
+  jobs="$(yq e -N 'select(.kind == "Job") | .metadata.name' "$f")" || fail "the Jobs of $f cannot be read"
+  grep -qvE '^$|-function-test$' <<<"$jobs" && return 0
+  grep -qE "^kind: ($(IFS='|'; echo "$*"))\$" "$f"
+}
 # es_get <file> <name> <path>: one field of ExternalSecret <name> ("null" when absent).
 es_get() { N="$2" yq e -N "select(.kind == \"ExternalSecret\" and .metadata.name == strenv(N)) | $3" "$1"; }
 # es_types <file>: the target type of each ExternalSecret, one per line.
@@ -274,7 +282,7 @@ if grep -qE '^kind: Database$' "$TMP/ahs-replica.yaml"; then
 fi
 [ "$(es_count "$TMP/ahs.yaml")" -ge 2 ] || fail "SEC-231 control: the ahs primary renders no ExternalSecret of its role and hub Secrets"
 [ "$(es_count "$TMP/ahs-replica.yaml")" -eq 0 ] || fail "ahs replica side without a peer rendered the role or hub Secret's ExternalSecret (primary-side only)"
-if grep -qE '^kind: (Secret|PushSecret|Password|Job)$' "$TMP/ahs-replica.yaml"; then
+if births "$TMP/ahs-replica.yaml" Secret PushSecret Password; then
   fail "ahs replica side leaked a role-password Secret or what births one (primary-side only)"
 fi
 # Replica-side NetworkPolicy carve-out (own-cluster join + operator).
@@ -357,6 +365,59 @@ for f in fails:
     print("  FAIL:", f)
 sys.exit(1 if fails else 0)
 PY
+
+# ── Case 4k: the instances of one cluster reach each other's status port ──────
+# The operator's primary isolation check: the liveness probe of a primary that
+# does not reach the API server asks the instance managers of its own cluster
+# on 8000 (/failsafe). A policy that admits only the operator there turns each
+# short slowness of the API server into a restart of a healthy primary.
+# The peers of 8000 are EXACTLY the operator and the own cluster.
+echo "[render] Case 4k: status port 8000 admits the own cluster's instances and the operator, nobody else"
+helm template shared-pg . -f "$TMP/shared.values.yaml" --namespace shared-data \
+  --set topology.instances=3 \
+  --api-versions postgresql.cnpg.io/v1 > "$TMP/singleton-3.yaml" 2>&1 \
+  || fail "singleton render with three instances errored"
+helm template shared-pg . -f "$TMP/shared.values.yaml" --namespace shared-data \
+  --set topology.instances=1 \
+  --api-versions postgresql.cnpg.io/v1 > "$TMP/singleton-1.yaml" 2>&1 \
+  || fail "singleton render with one instance errored"
+# The checker reads the one policy as JSON and answers 0 only when the peers of
+# 8000 are the wanted ones. A rule without ports, a range and a named port count
+# as open; a rule without a peer counts as open to ANY.
+STATUS_PORT_JQ='
+def own($n): {podSelector: {matchLabels: {"cnpg.io/cluster": $n}}};
+def operator: {namespaceSelector: {matchLabels: {"kubernetes.io/metadata.name": "cnpg-system"}}};
+def admits: (.ports // []) == [] or any(.ports[]; (.protocol // "TCP") == "TCP"
+  and ((.port | type) != "number" or (.port <= 8000 and (.endPort // .port) >= 8000)));
+def peers: [.spec.ingress[]? | select(admits) | if (.from // []) == [] then "ANY" else .from[] end] | unique;
+def want: [operator] + (if $shape == "peers" then [own($cluster)] else [] end) | unique;
+def right: .spec.podSelector == own($cluster).podSelector and peers == want;
+def without_own: .spec.ingress |= map(select(any(.from[]?; . == own($cluster)) | not));
+def with_other: .spec.ingress += [{from: [own("another-pg")], ports: [{port: 8000, protocol: "TCP"}]}];
+map(select(.kind? == "NetworkPolicy" and .metadata.name == $name)) |
+if length != 1 then "\(length) NetworkPolicies named \($name)"
+else .[0] |
+  (if right then empty else "\($name): 8000 is open to \(peers | tojson), wanted \(want | tojson)" end),
+  (if $shape == "peers" and (without_own | right) then "CONTROL: \($name) passes without the own-cluster rule" else empty end),
+  (if with_other | right then "CONTROL: \($name) passes with another cluster admitted" else empty end)
+end'
+status_port() { # <render> <policy> <cluster> <peers|single>
+  local said
+  said=$(yq -o=json '.' "$1" | jq -rs --arg name "$2" --arg cluster "$3" --arg shape "$4" "$STATUS_PORT_JQ") \
+    || { echo "  FAIL: $2: the render could not be read" >&2; return 1; }
+  [ -z "$said" ] || { printf '  FAIL: %s\n' "$said" >&2; return 1; }
+}
+for c in \
+  "ahs shared-pg-allow-replication-to-primary shared-pg peers" \
+  "ahs-replica shared-pg-allow-replication-to-replica shared-pg-replica peers" \
+  "ahs-replica-promoted shared-pg-allow-replication-to-replica shared-pg-replica peers" \
+  "singleton-3 shared-pg-allow-cnpg-operator-probe shared-pg peers" \
+  "singleton-1 shared-pg-allow-cnpg-operator-probe shared-pg single"; do
+  read -r render policy cluster shape <<<"$c"
+  status_port "$TMP/$render.yaml" "$policy" "$cluster" "$shape" \
+    || fail "the status port is not open to exactly the operator and the own cluster's instances"
+done
+echo "  PASS (primary, replica, promoted replica, three-instance singleton; one instance: operator only)"
 
 # ── Case 4c: crossRegion boolean (the SLOT wiring) → same pair shape ──────
 # The bootstrap-kit slots leave mode=singleton and flip topology.crossRegion to
@@ -466,7 +527,7 @@ grep -q 'cnpg.io/instanceRole: primary' "$TMP/preflip-secondary.yaml" || fail "#
 # store (tests/role-passwords-store.sh), and without one (this fixture, no
 # secretRegions) it renders none of it.
 echo "[render] Case 4g: #5224 pre-flip SECONDARY (side=secondary, crossRegion=false) → ZERO Secrets (no divergent mint)"
-if grep -qE '^kind: (Secret|PushSecret|Password|Job|ExternalSecret)$' "$TMP/preflip-secondary.yaml"; then
+if births "$TMP/preflip-secondary.yaml" Secret PushSecret Password ExternalSecret; then
   fail "#5224: pre-flip SECONDARY minted a Secret — the divergent role/hub password mint is back (hw273 harbor 28P01 lockout shape)"
 fi
 # STRUCTURAL, not a bare substring (#6114). The assertion is "the secondary
@@ -506,7 +567,7 @@ grep -qE '^  name: [a-z0-9-]+-secrets-seed-[0-9a-f]+$' "$TMP/preflip-primary.yam
 helm template shared-pg . -f "$TMP/preflip.values.yaml" --namespace shared-data \
   --set topology.side=replica \
   --api-versions postgresql.cnpg.io/v1 > "$TMP/preflip-replica-alias.yaml" 2>&1 || fail "#5224 pre-flip side=replica render errored"
-if grep -qE '^kind: (Secret|PushSecret|Password|Job|ExternalSecret)$' "$TMP/preflip-replica-alias.yaml"; then
+if births "$TMP/preflip-replica-alias.yaml" Secret PushSecret Password ExternalSecret; then
   fail "#5224: pre-flip side=replica minted a Secret (alias must match side=secondary)"
 fi
 

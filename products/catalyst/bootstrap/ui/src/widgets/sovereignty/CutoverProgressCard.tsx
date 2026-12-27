@@ -261,7 +261,7 @@ export function CutoverProgressCard({
       >
         <div
           className={`h-full transition-all duration-500 ${
-            failed ? 'bg-red-500' : status.state === 'sovereign' ? 'bg-green-500' : 'bg-[--color-brand-500]'
+            failed ? 'bg-red-500' : status.state === 'sovereign' ? 'bg-green-500' : 'bg-[var(--color-brand-500)]'
           }`}
           style={{ width: `${pct}%` }}
         />

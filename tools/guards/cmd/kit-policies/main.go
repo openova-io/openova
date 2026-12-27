@@ -19,7 +19,9 @@
 // cluster: their content is not read, a placeholder stands at the targetPath of
 // each entry that is not optional, internal/fluxvalues); then the release's postRenderers (kustomize), where
 // a patch that carries a target and selects no object stops the guard, naming
-// the slot and the target (kustomize would skip it in silence); then
+// the slot and the target (kustomize would skip it in silence), unless only a
+// switch of the release itself keeps it from an object (targetsSelect in
+// render.go), which is printed as SWITCHED OFF; then
 // helm-controller's origin labels; the release namespace on an object of a
 // namespaced kind without one. Helm 3 renders the hooks apart from the release
 // manifest, so a hook gets neither the postRenderers nor the labels, as on a
@@ -146,6 +148,9 @@ func run(args []string, out, errw io.Writer) int {
 		say(errw, "kit-policies: %v\n", err)
 		return 2
 	}
+	for _, line := range e.switchedOff {
+		say(out, "kit-policies: SWITCHED OFF %s\n", line)
+	}
 	var all []obj
 	for _, r := range releases {
 		all = append(all, r.objects...)
@@ -166,7 +171,7 @@ func run(args []string, out, errw io.Writer) int {
 		return 2
 	}
 	asked, tooMuch := checkAgents(agents, agentCeiling)
-	findings := report(out, releases, verdict, register, append(perms.findings, tooMuch...))
+	findings := report(out, releases, verdict, register, append(append(perms.findings, tooMuch...), e.duplicates...))
 	say(out, "kit-policies: %d release render(s), %d object(s); %d enforcing and %d mutating policies, %d exception(s) honoured; %d refusal(s), %d of them in the register; %d matched kind(s) and %d lookup(s) checked; %d agent(s) of every machine ask for %dm CPU of at most %dm; %d finding(s).\n",
 		len(releases), len(all), verdict.enforcing, verdict.mutating, verdict.exceptions, len(verdict.refusals), verdict.known, perms.matched, perms.lookups, len(agents), asked, agentCeiling, findings)
 	if findings > 0 {

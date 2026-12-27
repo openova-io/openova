@@ -167,4 +167,10 @@ run "another_cloud_key_is_no_difference_of_the_document" {
     condition     = length(local.control_plane_user_data) == 1 && alltrue([for code, u in local.control_plane_user_data : strcontains(nonsensitive(u), "--document-sha256=${sha256(nonsensitive(aws_s3_object.boot[code].content))}")])
     error_message = "The user data must name the sha256 of the stored document, not of a new render: a replaced control plane would refuse its document."
   }
+
+  # No node changes its own packages (ADR-0046).
+  assert {
+    condition     = alltrue([for u in values(local.control_plane_user_data) : try(jsonencode(yamldecode(nonsensitive(u)).bootcmd), "") == jsonencode(["systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades"])])
+    error_message = "A control plane does not mask the package timers and the unattended-upgrades service in bootcmd."
+  }
 }

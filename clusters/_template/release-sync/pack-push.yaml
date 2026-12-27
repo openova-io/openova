@@ -17,7 +17,11 @@
 # environment made from one knows its kit's repository (CATALOG_URL) and its id
 # (RELEASE_VERSION, the kit's tag): until the cutover the release is read there,
 # beside the kit, with the same checks. On a promoted release CATALOG_URL is
-# empty.
+# empty. That registry may be a mirror that fills itself: it answers 404 for a
+# file at the first ask and serves it minutes later. The run asks for all packs
+# at once and asks again, up to 15 minutes for each file, so it may last longer
+# than the ten minutes to the next one, which Forbid then skips. The deadline
+# leaves room for two such waits, the bill's and the packs'.
 #
 # A CronJob and not a Job: the local Gitea may start later than this folder, a
 # new release brings a new tag, and the writer region may move. In a follower
@@ -51,7 +55,7 @@ spec:
         app.kubernetes.io/part-of: sovereign-ops
     spec:
       backoffLimit: 3
-      activeDeadlineSeconds: 540
+      activeDeadlineSeconds: 2100
       podFailurePolicy:
         rules:
           - action: FailJob

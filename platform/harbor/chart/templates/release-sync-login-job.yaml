@@ -57,15 +57,21 @@ metadata:
     catalyst.openova.io/blueprint: bp-harbor
     catalyst.openova.io/component: release-sync-login
 spec:
-  backoffLimit: 12
-  activeDeadlineSeconds: 3600
+  # No activeDeadlineSeconds and no end to the retries: the admin password can
+  # reach this region hours after the release (over the link between two
+  # regions), a deadline counts that wait too, and a Job that has given up is
+  # never run again under its name. A run waits for nothing: it ends on the
+  # first call that Harbor or OpenBao refuses while they start.
+  # With OnFailure one Pod is kept and restarted (at most 5 minutes apart), so
+  # a failing run shows as that Pod's restart count and log.
+  backoffLimit: 2147483647
   template:
     metadata:
       labels:
         catalyst.openova.io/blueprint: bp-harbor
         catalyst.openova.io/component: release-sync-login
     spec:
-      restartPolicy: Never
+      restartPolicy: OnFailure
       serviceAccountName: {{ $sa }}
       automountServiceAccountToken: false
       enableServiceLinks: false

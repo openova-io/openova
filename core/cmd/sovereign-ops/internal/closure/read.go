@@ -44,7 +44,7 @@ func ReadRelease(ctx context.Context, args []string, stderr io.Writer) (*release
 	}
 	o := Options{Version: c.version, Channel: c.channel, ReleasePath: c.releasePath, From: src, To: src, Key: key, VerifyOnly: c.verifyOnly, Log: stderr}
 	if !c.verifyOnly {
-		if o.Candidate, err = c.staged(src, logins); err != nil {
+		if o.Candidate, err = c.staged(src, logins, stderr); err != nil {
 			return nil, err
 		}
 	}

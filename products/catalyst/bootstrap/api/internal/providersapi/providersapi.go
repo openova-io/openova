@@ -191,7 +191,7 @@ func (rt *Routes) SovereignProfile(ctx context.Context) (*cloudprofile.Profile, 
 			}
 		}
 		if err == nil {
-			err = fmt.Errorf("no installation document named %q", name)
+			err = fmt.Errorf("%w: %q", cloudprofile.ErrNoInstallation, name)
 		}
 		return nil, err
 	})

@@ -175,6 +175,27 @@ spec:
         upstreamModel: whisper-large-v3-turbo
         firstByteTimeoutSeconds: 120
         requestTimeoutSeconds: 120
+      # One model each by its name, for a caller that compares them (back end simulation only).
+      - name: opus
+        backend: simulation
+        upstreamModel: sim-opus
+        firstByteTimeoutSeconds: 600
+        requestTimeoutSeconds: 1800
+      - name: fable
+        backend: simulation
+        upstreamModel: sim-fable
+        firstByteTimeoutSeconds: 600
+        requestTimeoutSeconds: 1800
+      - name: sonnet
+        backend: simulation
+        upstreamModel: sim-sonnet
+        firstByteTimeoutSeconds: 600
+        requestTimeoutSeconds: 1800
+      - name: haiku
+        backend: simulation
+        upstreamModel: sim-haiku
+        firstByteTimeoutSeconds: 120
+        requestTimeoutSeconds: 600
     meter:
       replicas: 2
       spoolSize: 1Gi

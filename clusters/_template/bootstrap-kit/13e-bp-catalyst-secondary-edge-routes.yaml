@@ -85,7 +85,7 @@ spec:
     # cert-manager namespace exist (bp-cert-manager) and the ConfigMap
     # sovereign-tls-vars with CONSOLE_LISTENERS_YAML exists
     # (bp-sovereign-tls-vars). Without these two edges the release installed
-    # at 15:53:56 in region b of the fresh install of 21 Nov 2026 (hw307),
+    # at 15:53:56 in region b of the fresh install of 21 Nov 2026,
     # those two at 16:09:01-16:09:08 and the Gateway at 16:09:36: its function
     # test found no parent to accept the routes for 14 minutes and failed at
     # 16:08:14, holding one of helm-controller's four workers that whole time.
@@ -131,8 +131,8 @@ spec:
         # Service). With this host unset the region-b HR reconciled Ready
         # while rendering ZERO mcp resources, so region-b's envoy had no
         # mcp vhost and bare-404'd its share of the two-region VIP
-        # round-robin — reproduced on fresh hw292 (dep 1c56518035a83e03,
-        # 2026-08-03: 12 fresh-TCP samples alternate 404/405 ~50/50).
+        # round-robin — reproduced on a fresh two-region install
+        # (2026-08-03: 12 fresh-TCP samples alternate 404/405 ~50/50).
         # Second instance of the same activation-left-to-a-second-file
         # class on this exact chain; the render guard in
         # tests/e2e/bootstrap-kit now pins both halves.
@@ -161,6 +161,11 @@ spec:
       # gate: this HR is SECONDARY_EDGE_SUSPEND everywhere except the
       # secondary CP of a two-region prov.
       chargeback:
+        enabled: true
+      # The name servers' admin page runs in the primary region only (slot
+      # 11a), and this region's oidc-gate serves pdns-admin.<fqdn>: the same
+      # ClusterMesh stub, of the Service slot 11a publishes (multiRegion).
+      powerdnsAdmin:
         enabled: true
     functionTest:
       timeoutSeconds: 900  # T = install.timeout (15m)

@@ -157,9 +157,11 @@ sovereign:
     # send (operator console PIN-login "could not deliver code"); the in-cluster
     # svc resolves reliably with no external hairpin. Per-Sovereign overlays may
     # still repoint via the sovereign-smtp-credentials Secret (source-wins).
-    host: stalwart-web.stalwart.svc.cluster.local
+    # Empty: on the parent the chart fills in that Service and its sender; on
+    # a Sovereign it stays empty, because neither exists there.
+    host: ""
     port: "587"
-    from: noreply@openova.io
+    from: ""
   # ── Configured-but-not-active regions (qa-loop iter-16 Fix #88) ──
   # Hetzner regions the operator declared at provision time. The
   # provisioner's tofu module currently materialises the *first* entry
@@ -1872,10 +1874,14 @@ orgSecrets:
     # these fallbacks. Until A5 ships full host/port/from coverage
     # the chart-level fallback keeps gate 2 (PIN delivery) working.
     # Issue #934 follow-up.
-    host: "stalwart-web.stalwart.svc.cluster.local"   # #4696: reliable in-cluster Stalwart svc (matches auth.go default); not flaky-DNS mail.openova.io
+    # Empty: on the parent (no global.sovereignFQDN) the chart fills in the
+    # parent's mail Service and sender. On a Sovereign auth and notification
+    # read the login of its own mail server from the mounted Secret above on
+    # every send; a name that exists only on the parent is never rendered.
+    host: ""
     port: "587"
-    from: "noreply@openova.io"
-    user: "noreply@openova.io"                # SMTP submission username (often == from)
+    from: ""
+    user: ""                                  # SMTP submission username (often == from)
     # SMTP_PASS is sensitive — never inline it. Reference an existing
     # Secret in the `org-services` namespace (the per-Sovereign overlay typically
     # creates this from cloud-init or via OpenBao + ExternalSecret).

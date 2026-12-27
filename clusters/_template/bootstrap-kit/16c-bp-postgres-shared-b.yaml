@@ -53,6 +53,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 2m
   interval: 15m
   releaseName: shared-pg-b
   targetNamespace: shared-data
@@ -533,6 +536,6 @@ spec:
       enabled: ${SOVEREIGN_ENABLE_SHARED_PG:=false}
       consumers:
         - {namespace: keycloak, kind: StatefulSet, name: keycloak, secrets: [keycloak-database-secret], static: keycloak_app}
-        - {namespace: harbor, kind: Deployment, name: harbor-core, secrets: [harbor-database-secret], static: harbor_app}
+        - {namespace: harbor, kind: Deployment, name: harbor-core, secrets: [harbor-database-secret], static: harbor_app, ownDatabase: "${SOVEREIGN_HARBOR_PG_OWN_CLUSTER:=false}"}
         - {namespace: grafana, kind: Deployment, name: grafana, secrets: [grafana-database-env], static: grafana_app}
         - {namespace: powerdns-admin, kind: Deployment, name: powerdns-admin-bp-powerdns-admin, secrets: [pda-shared-database-secret], static: pda_app}

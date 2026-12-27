@@ -76,11 +76,15 @@ var _ Catalogue = (*Embedded)(nil)
 
 type entry struct {
 	Type
-	subjects map[string]string // by language; plain text, so it can hold no value
+	subjects map[string]*texttemplate.Template // by language; made from a subjectData, so it can hold no value
 	values   map[string]rule
 	texts    map[string]*texttemplate.Template
 	pages    map[string]*htmltemplate.Template
 }
+
+// subjectData is all a subject can name: mail servers log subjects, so a value
+// of the notice is out of its reach (ADR-0044 N11).
+type subjectData struct{ Caller string }
 
 // rule is what one value must be.
 type rule struct {
@@ -147,7 +151,7 @@ func loadEntry(root fs.FS, folder string) (entry, error) {
 	one := entry{
 		Type: Type{Name: file.Name, Credential: file.Credential, Channels: file.Channels,
 			DefaultLanguage: file.DefaultLanguage},
-		subjects: file.Subjects,
+		subjects: map[string]*texttemplate.Template{},
 		values:   map[string]rule{},
 		texts:    map[string]*texttemplate.Template{},
 		pages:    map[string]*htmltemplate.Template{},
@@ -167,7 +171,10 @@ func loadEntry(root fs.FS, folder string) (entry, error) {
 		}
 		one.values[name] = r
 	}
-	for lang := range file.Subjects {
+	for lang, subject := range file.Subjects {
+		if one.subjects[lang], err = parseSubject(subject); err != nil {
+			return entry{}, err
+		}
 		base := folder + "/mail." + lang
 		if one.texts[lang], err = texttemplate.New("mail."+lang+".txt").Option("missingkey=error").
 			ParseFS(root, base+".txt"); err != nil {
@@ -181,6 +188,25 @@ func loadEntry(root fs.FS, folder string) (entry, error) {
 	}
 	slices.Sort(one.Languages)
 	return one, nil
+}
+
+// parseSubject reads a subject and tries it with and without a caller, so that
+// one that names anything else is refused at the start and not at the first mail.
+func parseSubject(s string) (*texttemplate.Template, error) {
+	t, err := texttemplate.New("subject").Parse(s)
+	if err != nil {
+		return nil, err
+	}
+	for _, caller := range []string{"", "Caller"} {
+		var out bytes.Buffer
+		if err := t.Execute(&out, subjectData{caller}); err != nil {
+			return nil, err
+		}
+		if strings.TrimSpace(out.String()) == "" {
+			return nil, errors.New("a subject is empty")
+		}
+	}
+	return t, nil
 }
 
 // Lookup returns the notice with this name.
@@ -245,15 +271,17 @@ func (e *Embedded) Render(channelName string, m channel.Message) (channel.Render
 	}
 	lang := one.language(m.Request.Language)
 	data := struct {
-		Caller string
-		Values map[string]any
-	}{oneLine(m.CallerName), values}
-	var text, page bytes.Buffer
+		Caller   string
+		Operator string
+		Values   map[string]any
+	}{oneLine(m.CallerName), oneLine(m.Operator), values}
+	var subject, text, page bytes.Buffer
 	// A template's error can quote a value, so its text is not passed on.
-	if one.texts[lang].Execute(&text, data) != nil || one.pages[lang].Execute(&page, data) != nil {
+	if one.subjects[lang].Execute(&subject, subjectData{data.Caller}) != nil ||
+		one.texts[lang].Execute(&text, data) != nil || one.pages[lang].Execute(&page, data) != nil {
 		return channel.Rendered{}, fmt.Errorf("catalogue: the text of the notice %s in %s cannot be made", one.Name, lang)
 	}
-	return channel.Rendered{Subject: one.subjects[lang], Text: text.String(), HTML: page.String()}, nil
+	return channel.Rendered{Subject: subject.String(), Text: text.String(), HTML: page.String()}, nil
 }
 
 // language picks the best text: the exact tag, its main language, the default.

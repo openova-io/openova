@@ -3,7 +3,7 @@
 # reads: the principal conformance, address conformance@<fqdn>, password made in the Job and kept only in a
 # Secret of the release namespace. Usage: bash conformance-mailbox.sh [<chart dir>] | --self-test
 # M1 and M7 read the render; M2 to M6 run the Job's script from the render, with its env entries, against a
-# stand-in for curl (no network, no cluster).
+# stand-in for curl (no network, no cluster). The DNS records are the matter of setup-job.sh.
 #   M1  In the release namespace the Job may read the submission and mailbox Secrets by name and create
 #       a Secret, nothing else about Secrets.
 #   M2  First run: Secret looked for, principal created with a generated password (24+ letters and digits)
@@ -30,7 +30,7 @@ render() { # <chart dir> <out file> [helm arguments]
   cp -r "$src" "$tmp/chart"
   rm -rf "$tmp/chart/charts"
   awk '/^dependencies:/{skip=1;next} skip&&/^[^ #-]/{skip=0} !skip' "$src/Chart.yaml" > "$tmp/chart/Chart.yaml"
-  "$helm" template stalwart-sovereign "$tmp/chart" --namespace stalwart-sovereign --set global.sovereignFQDN="$fqdn" "$@" > "$out" || rc=1
+  "$helm" template stalwart-sovereign "$tmp/chart" --namespace stalwart-sovereign --set global.sovereignFQDN="$fqdn" --set dns.publish.enabled=false "$@" > "$out" || rc=1
   rm -rf "$tmp"
   return "$rc"
 }
@@ -52,7 +52,7 @@ prepare() { # <rendered file> <work dir>: the stand-in for curl, the Job's scrip
 method=GET; url=""; w=0; data=""; out=""
 while [ $# -gt 0 ]; do
   case "$1" in -X) method="$2"; shift ;; -d) data="$2"; shift ;; -w) w=1; shift ;; -o) out="$2"; shift ;;
-    -m|-u|-H|--cacert) shift ;; http*) url="$1" ;; esac
+    -K) cat > /dev/null; shift ;; -m|-u|-H|--cacert) shift ;; http*) url="$1" ;; esac
   shift
 done
 path="/${url#*://*/}"; body=""; [ -z "$data" ] || body="$(cat "${data#@}")"
@@ -67,11 +67,15 @@ case "$method $path" in
     else answer '{"data":3}'; if [ -n "$name" ] && { [ "$mine" = 0 ] || [ ! -e "$FAKE/lost" ]; }; then printf '%s' "$body" > "$FAKE/p-$name"; fi; fi ;;
   "GET /api/principal/"*)
     if [ "$mine" = 1 ] && [ -e "$FAKE/read-refused" ]; then code=500
-    elif [ -e "$FAKE/p-${path##*/}" ]; then answer '{"data":{"id":3}}'
+    elif [ -e "$FAKE/p-${path##*/}" ]; then answer '{"data":{"id":3,"emails":["postmaster@render-test.example.test","abuse@render-test.example.test"]}}'
     else answer '{"error":"notFound"}'; fi ;;
   "PATCH /api/principal/"*)
     if [ "$mine" = 1 ] && [ -e "$FAKE/write-refused" ]; then answer '{"error":"other"}'
     else answer '{"data":null}'; printf '%s' "$body" > "$FAKE/patch-${path##*/}"; fi ;;
+  "POST /api/dkim"|"GET /api/reload") answer '{"data":null}' ;;
+  "GET /api/dns/records/"*)
+    d="${path##*/}"
+    answer "{\"data\":[{\"type\":\"TXT\",\"name\":\"a._domainkey.$d.\",\"content\":\"v=DKIM1; k=rsa; h=sha256; p=UlNB\"},{\"type\":\"TXT\",\"name\":\"b._domainkey.$d.\",\"content\":\"v=DKIM1; k=ed25519; h=sha256; p=RUQy\"}]}" ;;
   "GET /api/v1/namespaces/"*"/services/"*) answer '{"spec":{"clusterIP": "10.43.0.25"}}' ;;
   "GET /api/v1/namespaces/catalyst-system/secrets/"*) code=404 ;;
   "POST /api/v1/namespaces/catalyst-system/secrets") code=201 ;;

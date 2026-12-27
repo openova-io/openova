@@ -12,6 +12,9 @@ import {
   markAuthed,
   clearAuthed,
   AUTH_MARKER_MAX_AGE_MS,
+  WANTED_PATH_KEY,
+  rememberWantedPath,
+  takeWantedPath,
 } from './auth-gate'
 
 describe('canonicalisePath', () => {
@@ -512,5 +515,44 @@ describe('integration — anti-regression for #1090 cluster A2 bypass routes', (
     expect(isPublicPath(canonical)).toBe(false)
     expect(hasCatalystSession()).toBe(false)
     // Together → rootBeforeLoad would throw redirect to /login?next=...
+  })
+})
+
+describe('the wanted path survives the sign-in round trip', () => {
+  beforeEach(() => sessionStorage.clear())
+
+  // Never a full address, never `//host`, never a scheme; the sign-in page and
+  // the bare root are no destination either.
+  const REFUSED = [
+    'https://evil.example/x',
+    '//evil.example',
+    '/\\evil.example',
+    '\\\\evil.example',
+    'javascript:alert(1)',
+    'data:text/html,x',
+    ' //evil.example',
+    '/\t/evil.example',
+    'jobs',
+    '/',
+    '/login',
+    '/login?next=/jobs',
+    '/auth/callback?code=x',
+  ]
+
+  it('is handed back once, with its query', () => {
+    rememberWantedPath('/jobs?x=1')
+    expect(takeWantedPath()).toBe('/jobs?x=1')
+    expect(takeWantedPath()).toBeUndefined()
+  })
+
+  it.each(REFUSED)('is not remembered when it is %j', (path) => {
+    rememberWantedPath('/jobs')
+    rememberWantedPath(path)
+    expect(sessionStorage.getItem(WANTED_PATH_KEY)).toBeNull()
+  })
+
+  it.each(REFUSED)('is dropped when the store was changed to %j', (path) => {
+    sessionStorage.setItem(WANTED_PATH_KEY, path)
+    expect(takeWantedPath()).toBeUndefined()
   })
 })

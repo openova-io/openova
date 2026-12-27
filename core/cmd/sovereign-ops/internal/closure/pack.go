@@ -16,7 +16,9 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
@@ -111,12 +113,19 @@ func (o Options) pushPack(ctx context.Context, rel *release.Release) (string, er
 	}
 	defer func() { _ = os.RemoveAll(tmp) }()
 	tree := filepath.Join(tmp, "tree")
-	var pushed []string
-	for _, a := range all {
-		if err := o.extractPack(ctx, a, filepath.Join(tree, "infra", "providers", path.Base(a.Path))); err != nil {
-			return "", err
-		}
-		pushed = append(pushed, a.Path+"@"+a.Digest)
+	// Side by side: a mirror that fills itself starts on every pack at once, and
+	// the run waits for the slowest instead of for one after another.
+	pushed, errs := make([]string, len(all)), make([]error, len(all))
+	var wg sync.WaitGroup
+	for i, a := range all {
+		pushed[i] = a.Path + "@" + a.Digest
+		wg.Go(func() {
+			errs[i] = o.extractPack(ctx, a, filepath.Join(tree, "infra", "providers", path.Base(a.Path)))
+		})
+	}
+	wg.Wait()
+	if bad := slices.DeleteFunc(errs, func(err error) bool { return err == nil }); len(bad) > 0 {
+		return "", failedArtifacts(fmt.Sprintf("%d of %d provider packs were not read", len(bad), len(all)), bad)
 	}
 	msg := fmt.Sprintf("provider packs %s of the release %s", strings.Join(pushed, ", "), rel.Version)
 	// add -A -f: every file of the pack, whatever a .gitignore of the pack names.

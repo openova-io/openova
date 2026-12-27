@@ -147,7 +147,8 @@ var n164Edges = []n164Edge{
 	{from: "entity:ingress", to: "oidc-gate", port: 4180},
 	{from: "entity:host", to: "oidc-gate", port: 4180},
 	{from: "entity:remote-node", to: "oidc-gate", port: 4180},
-	{from: "oidc-gate", to: "powerdns-admin", port: 80},
+	// The name servers' admin page: its own gate alone, of either region.
+	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-powerdns-admin", to: "powerdns-admin", port: 80, peer: true},
 	{from: "oidc-gate", to: "chargeback", port: 8080, peer: true},
 	// ACC-107: the guacamole gate alone, to the access controller, of either
 	// region: on a pair of regions (ACC-250) it dials the global Service whose
@@ -201,6 +202,9 @@ var n164Edges = []n164Edge{
 	{from: "powerdns-admin", to: "powerdns", port: 8081},
 	{from: "catalyst-system", to: "powerdns", port: 8081},
 	{from: "cert-manager", to: "powerdns", port: 8081},
+	// SVC-617: the setup Job of the mail server publishes the mail records of
+	// the installation's own domain.
+	{from: "platform", to: "powerdns", port: 8081},
 	{from: "qa-omantel", to: "powerdns", port: 8081},
 	{from: "cnpg-system", to: "powerdns", port: 8000},
 	{from: "opentelemetry", to: "powerdns/cnpg.io/podRole=instance", port: 9187},
@@ -278,10 +282,24 @@ var n164Edges = []n164Edge{
 	// ACC-204: catalyst-api alone forwards the disposition of a finding to the
 	// access controller of this region's cluster, on its internal port.
 	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8081},
+	// catalyst-api alone passes the Operations page through to ops-records and
+	// the Migrations page to the controller of machine migrations; the policy
+	// of each one's own chart admits it.
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "ops-records/app.kubernetes.io/name=ops-records", port: 8081},
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "vm-migration-system/app.kubernetes.io/name=bp-vm-migration,app.kubernetes.io/component=controller", port: 8080},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 443},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 6443},
 	{from: "catalyst-system", to: "entity:remote-node", port: 6443},
+	// The serving probes of the Application controller and of the continuum
+	// observer dial the gateway at the load balancer addresses in its Service's
+	// status, a node's address among them, on either listener port
+	// (core/controllers/pkg/serving/gateway_address.go).
 	{from: "catalyst-system", to: "entity:ingress", port: 443},
+	{from: "catalyst-system", to: "entity:ingress", port: 8443},
+	{from: "catalyst-system", to: "entity:host", port: 443},
+	{from: "catalyst-system", to: "entity:host", port: 8443},
+	{from: "catalyst-system", to: "entity:remote-node", port: 443},
+	{from: "catalyst-system", to: "entity:remote-node", port: 8443},
 	{from: "catalyst-system", to: "dns:pool.openova.io", port: 443},
 	{from: "catalyst-system", to: "dns:mail." + n164FQDN, port: 587},
 	{from: "catalyst-system", to: "platform", port: 587},
@@ -351,6 +369,7 @@ var n164EgressOnly = []n164Edge{
 // leg from a plain pod of a target's namespace, from a session pod of the peer
 // region and on another port (ACC-132: the session label of this region's
 // cluster alone reaches it from outside guacamole); a pod
+// of the sign-on gate but the page's own, to the name servers' admin page; a pod
 // of the sign-on gate but the guacamole ones, to the access controller, the
 // gate of a region's own host from the peer region, and a peer gate of another
 // name (ACC-250: only the gate of another region's host crosses the mesh); and
@@ -387,6 +406,8 @@ var n164Unconfigured = []n164Edge{
 	{from: "acme", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443},
 	{from: "acme/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443, peer: true},
 	{from: "acme/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 22},
+	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-chargeback", to: "powerdns-admin", port: 80},
+	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-chargeback", to: "powerdns-admin", port: 80, peer: true},
 	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-chargeback", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080},
 	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-guacamole-region", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},
 	{from: "oidc-gate/catalyst.openova.io/peer-gate=chargeback", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},

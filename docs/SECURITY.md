@@ -228,6 +228,8 @@ Target, not built. A region is one cluster, and its zones are the edge node pool
 
 The network claims that may be made are the five of ADR-0019 point 7: encryption in transit between nodes, as §2.1 defines it; identity-based default-deny policy, once gate check NET-G06 is required; no workload mutual TLS; no egress gateway; a firewall in the path only where a `WebApplicationFirewall` is Ready. No `WebApplicationFirewall` exists today, so no firewall is in the path.
 
+**The public UDP port of a product: decided, not built** ([ADR-0043](adr/0043-a-public-udp-port-of-a-product.md)). A Blueprint only declares such a port. The sovereign-admin admits it in one list per Sovereign, `extraPublicUdpPorts`, which names each port with the product that uses it; the list is empty by default, an empty list changes nothing, and two products cannot hold one port. The pod that binds the host port runs in one edge namespace with a wider Pod Security level, where a Kyverno rule admits only the listed host ports and refuses the host network, host paths and privileged containers; an Organization's namespace stays at `baseline`. The port is reached through the region's balancer, which forwards to that host port on an edge node (on AWS a worker edge node), without a node port and without a Service of type LoadBalancer. Nothing of this exists today. NET-333 builds the edge namespace, its rule and the field of the Blueprint; CLD-223 builds the ports on the balancers of Huawei and AWS; a third package, not in the plan yet, brings the product's pod into the edge namespace and the list to the balancer. They are built when a product asks for its first port, and until all three are done no product is reachable on a public UDP port.
+
 ### Why this configuration is sufficient today
 
 | Concern | How it's met today |
@@ -628,6 +630,8 @@ Every Sovereign exports its audit log to a customer-specified SIEM. Default: Ope
 > State: built. Evidence: docs/generated/security-controls.md, scripts/generators/controls.py
 
 The security controls of a Sovereign are listed, with the state of each, in the generated control matrix [`docs/generated/security-controls.md`](generated/security-controls.md). Its source is [`docs/ledger/controls.yaml`](ledger/controls.yaml), and `scripts/generators/controls.py` writes it; the check `generated-docs` fails a pull request in which it is stale. A control is listed as built only when it is on by default on a new Sovereign and a gate check in the state `required` proves it. Every other control is listed as target.
+
+No node changes its own packages, and no release patches a standing node: until the Plan of `bp-system-upgrade-controller` for it is built (INF-615), a person patches one drained node at a time ([ADR-0046](adr/0046-a-node-never-changes-its-own-packages.md)).
 
 ### 10.1 What an attacker obtains
 

@@ -18,11 +18,11 @@ export function AppLayout() {
   const { location } = useRouterState()
 
   return (
-    <div className="flex h-dvh bg-[--color-surface-0]">
+    <div className="flex h-dvh bg-[var(--color-surface-0)]">
       {/* Sidebar */}
-      <aside className="flex w-56 shrink-0 flex-col border-r border-[--color-surface-border] bg-[--color-surface-1]">
+      <aside className="flex w-56 shrink-0 flex-col border-r border-[var(--color-surface-border)] bg-[var(--color-surface-1)]">
         {/* Canonical OpenOva mark — see /brand/logo-mark.svg in openova-private */}
-        <div className="flex h-14 items-center gap-2.5 px-4 border-b border-[--color-surface-border]">
+        <div className="flex h-14 items-center gap-2.5 px-4 border-b border-[var(--color-surface-border)]">
           <OOLogo h={20} id="app-sidebar-logo" />
           <span className="text-sm font-semibold text-[var(--color-text-strong)] tracking-tight">OpenOva <span className="text-[var(--color-text-dim)] font-normal">Sovereign</span></span>
         </div>
@@ -46,10 +46,10 @@ export function AppLayout() {
                 key={to}
                 to={to}
                 className={cn(
-                  'flex items-center gap-2.5 rounded-[--radius-md] px-2.5 py-2 text-sm font-medium transition-colors duration-150',
+                  'flex items-center gap-2.5 rounded-[var(--radius-md)] px-2.5 py-2 text-sm font-medium transition-colors duration-150',
                   active
-                    ? 'bg-[--color-brand-500]/12 text-[--color-brand-300]'
-                    : 'text-[oklch(55%_0.01_250)] hover:bg-[--color-surface-2] hover:text-[var(--color-text)]'
+                    ? 'bg-[var(--color-brand-500)]/12 text-[var(--color-brand-300)]'
+                    : 'text-[oklch(55%_0.01_250)] hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text)]'
                 )}
               >
                 <Icon className="h-4 w-4 shrink-0" />
@@ -60,10 +60,10 @@ export function AppLayout() {
         </nav>
 
         {/* User menu */}
-        <div className="border-t border-[--color-surface-border] p-3">
+        <div className="border-t border-[var(--color-surface-border)] p-3">
           <DropdownMenu>
             <DropdownMenuTrigger asChild>
-              <button className="flex w-full items-center gap-2.5 rounded-[--radius-md] px-2 py-2 text-sm hover:bg-[--color-surface-2] transition-colors">
+              <button className="flex w-full items-center gap-2.5 rounded-[var(--radius-md)] px-2 py-2 text-sm hover:bg-[var(--color-surface-2)] transition-colors">
                 <Avatar className="h-7 w-7">
                   <AvatarFallback>EB</AvatarFallback>
                 </Avatar>
@@ -81,7 +81,7 @@ export function AppLayout() {
                 Settings
               </DropdownMenuItem>
               <DropdownMenuSeparator />
-              <DropdownMenuItem className="text-[--color-error] focus:text-[--color-error]">
+              <DropdownMenuItem className="text-[var(--color-error)] focus:text-[var(--color-error)]">
                 <LogOut className="h-3.5 w-3.5" />
                 Sign out
               </DropdownMenuItem>

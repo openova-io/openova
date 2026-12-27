@@ -7,7 +7,7 @@
 #      empty renders.
 #   2. Enabled side=primary render → 4 non-test resources (primary
 #      Cluster CR + audit-config ConfigMap + replication-ingress
-#      NetworkPolicy + the #5245 `-replica-mesh` Service stub) + 4
+#      NetworkPolicy + the #5245 `-replica-mesh` Service stub) + 5
 #      helm-test resources. NO replica Cluster, NO failover-readiness
 #      Deployment (those live on cluster-B — chart 0.2.0: a 2-region
 #      Sovereign is two SEPARATE clusters joined by ClusterMesh;
@@ -98,7 +98,7 @@ helm template smoke-cnpg-pair . \
 # zero-backend local anchor for the reverse-direction global-service
 # merge) + 1×Service (#6874 D2 `-primary-mesh-any` — the ALL-INSTANCES
 # liveness alias, real local backends here) = 5 non-test kinds; helm-test
-# Pod + SA + Role + RoleBinding = 4 test kinds. The replication Service
+# Pod + SA + Role + RoleBinding + NetworkPolicy = 5 test kinds. The replication Service
 # is CNPG-managed via the primary Cluster's
 # spec.managed.services.additional, so it is NOT a kind in the rendered
 # manifest.
@@ -119,8 +119,8 @@ count_resources "$TMP/primary.yaml" > "$TMP/primary-counts" || {
 }
 NONTEST=$(grep -E '^NONTEST=' "$TMP/primary-counts" | cut -d= -f2)
 TEST=$(grep -E '^TEST=' "$TMP/primary-counts" | cut -d= -f2)
-if [ "$NONTEST" -ne 5 ] || [ "$TEST" -ne 4 ]; then
-  echo "FAIL: side=primary expected 5 non-test + 4 test resources, got $NONTEST + $TEST." >&2
+if [ "$NONTEST" -ne 5 ] || [ "$TEST" -ne 5 ]; then
+  echo "FAIL: side=primary expected 5 non-test + 5 test resources, got $NONTEST + $TEST." >&2
   grep -E "^kind: " "$TMP/primary.yaml" >&2
   exit 1
 fi
@@ -239,7 +239,7 @@ grep -q 'app.kubernetes.io/name: continuum-controller' "$TMP/primary.yaml" || {
   echo "FAIL: #5311 primary-side NetworkPolicy missing the continuum-controller podSelector label — the carve-out must AND namespaceSelector+podSelector to the controller Pod alone." >&2
   exit 1
 }
-echo "  PASS (4 non-test + 4 test resources)"
+echo "  PASS (5 non-test + 5 test resources)"
 
 # ── Case 3: side=replica enabled render ──────────────────────────
 echo "[render] Case 3: enabled side=replica render emits the replica half only"
@@ -340,6 +340,50 @@ grep -qE '^\s+- port: 9187' <<<"$out" || {
   exit 1
 }
 echo "  PASS (6 non-test resources — the replica half, no dr-promoter)"
+
+# ── Case 3b: the instances of one cluster reach each other's status port ──
+# The operator's primary isolation check: the liveness probe of a primary that
+# does not reach the API server asks the instance managers of its own cluster
+# on 8000 (/failsafe). A policy that admits only the operator there turns each
+# short slowness of the API server into a restart of a healthy primary.
+# The peers of 8000 are EXACTLY the operator and the own cluster.
+echo "[render] Case 3b: status port 8000 admits the own cluster's instances and the operator, nobody else"
+# The checker reads the one policy as JSON and answers 0 only when the peers of
+# 8000 are the wanted ones. A rule without ports, a range and a named port count
+# as open; a rule without a peer counts as open to ANY.
+STATUS_PORT_JQ='
+def own($n): {podSelector: {matchLabels: {"cnpg.io/cluster": $n}}};
+def operator: {namespaceSelector: {matchLabels: {"kubernetes.io/metadata.name": "cnpg-system"}}};
+def admits: (.ports // []) == [] or any(.ports[]; (.protocol // "TCP") == "TCP"
+  and ((.port | type) != "number" or (.port <= 8000 and (.endPort // .port) >= 8000)));
+def peers: [.spec.ingress[]? | select(admits) | if (.from // []) == [] then "ANY" else .from[] end] | unique;
+def want: [operator] + (if $shape == "peers" then [own($cluster)] else [] end) | unique;
+def right: .spec.podSelector == own($cluster).podSelector and peers == want;
+def without_own: .spec.ingress |= map(select(any(.from[]?; . == own($cluster)) | not));
+def with_other: .spec.ingress += [{from: [own("another-pg")], ports: [{port: 8000, protocol: "TCP"}]}];
+map(select(.kind? == "NetworkPolicy" and .metadata.name == $name)) |
+if length != 1 then "\(length) NetworkPolicies named \($name)"
+else .[0] |
+  (if right then empty else "\($name): 8000 is open to \(peers | tojson), wanted \(want | tojson)" end),
+  (if $shape == "peers" and (without_own | right) then "CONTROL: \($name) passes without the own-cluster rule" else empty end),
+  (if with_other | right then "CONTROL: \($name) passes with another cluster admitted" else empty end)
+end'
+status_port() { # <render> <policy> <cluster> <peers|single>
+  local said
+  said=$(yq -o=json '.' "$1" | jq -rs --arg name "$2" --arg cluster "$3" --arg shape "$4" "$STATUS_PORT_JQ") \
+    || { echo "  FAIL: $2: the render could not be read" >&2; return 1; }
+  [ -z "$said" ] || { printf '  FAIL: %s\n' "$said" >&2; return 1; }
+}
+for c in \
+  "primary allow-replication-to-primary" \
+  "replica allow-probe-to-replica"; do
+  read -r side policy <<<"$c"
+  status_port "$TMP/$side.yaml" "smoke-cnpg-pair-bp-cnpg-pair-$policy" "smoke-cnpg-pair-bp-cnpg-pair-$side" peers || {
+    echo "FAIL: the status port is not open to exactly the operator and the own cluster's instances." >&2
+    exit 1
+  }
+done
+echo "  PASS (primary and replica)"
 
 # ── Case 4: side normalization + invalid side fail-fast ──────────
 echo "[render] Case 4: side=secondary aliases replica; invalid side fails fast"

@@ -82,15 +82,21 @@ metadata:
     catalyst.openova.io/blueprint: bp-harbor
     catalyst.openova.io/component: pull-robot
 spec:
-  backoffLimit: 6
-  activeDeadlineSeconds: 3600
+  # No activeDeadlineSeconds and no end to the retries: the admin password can
+  # reach this region hours after the release (over the link between two
+  # regions), a deadline counts that wait too, and a Job that has given up is
+  # never run again under its name. Each run waits up to 22 minutes for Harbor
+  # and ends on any refused call.
+  # With OnFailure one Pod is kept and restarted (at most 5 minutes apart), so
+  # a failing run shows as that Pod's restart count and log.
+  backoffLimit: 2147483647
   template:
     metadata:
       labels:
         catalyst.openova.io/blueprint: bp-harbor
         catalyst.openova.io/component: pull-robot
     spec:
-      restartPolicy: Never
+      restartPolicy: OnFailure
       serviceAccountName: {{ $sa }}
       automountServiceAccountToken: true
       securityContext:
@@ -146,9 +152,11 @@ spec:
                 || die "the key .dockerconfigjson of ${where} has no auths object"
               user="$(jq -r --arg h "${LOCAL_REGISTRY_HOST}" '.auths[$h].username // empty' /tmp/config.json)"
               pass="$(jq -r --arg h "${LOCAL_REGISTRY_HOST}" '.auths[$h].password // empty' /tmp/config.json)"
+              # /v2/ refuses a wrong login with 401. The token endpoint answers
+              # 200 to it, with a token that grants nothing.
               login_ok() {
                 c=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 30 -u "$1:$2" \
-                  "${HARBOR_CORE_URL}/service/token?service=harbor-registry") || c=000
+                  "${HARBOR_CORE_URL}/v2/") || c=000
                 [ "${c}" = 200 ]
               }
               code=$(curl -sS -o /tmp/robots.json -w '%{http_code}' --max-time 30 -u "admin:${pw}" \

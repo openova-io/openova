@@ -395,7 +395,13 @@ version: 0.5.47
 # to 90 seconds when they start, the address to sign in to Claude is whole, and an
 # agent's start reads a question of Claude Code before it answers. The licences of
 # what is in the program and in the dashboard stand in /app.
-appVersion: "0.9.17"
+# 0.9.18: the agenity source is agenity 0.13.0. The address of the workspace opens the
+# workspace, not a public page. A stopped agent stays in the list and goes on where it
+# was, a restart keeps the conversation, and Talk keeps the answers of the agents over a
+# restart of the Pod. Agents can commit and push in a repository that the workspace
+# cloned, a tab shows what they changed, and the page says when a Claude sign-in has
+# ended or the limit of the plan is reached.
+appVersion: "0.9.18"
 keywords:
   - agenity
   - agent-runtime

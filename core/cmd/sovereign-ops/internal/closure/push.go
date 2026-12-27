@@ -42,6 +42,8 @@ const (
 // (SOVEREIGN_CONSUME): the origin until the cutover, its own after it, so the
 // repository is filled before the cutover too. The running release may be a
 // candidate, whose version has no tag before its promotion: see candidateKit.
+// A candidate may be read through a mirror that fills itself, so a file it does
+// not serve yet is waited for: see registry.read.
 // Only the writer region pushes; its Gitea carries the repository to the others.
 func PackMain(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	if len(args) != 0 {
@@ -109,6 +111,9 @@ func packPush(ctx context.Context, getenv func(string) string, gitLogin, registr
 	}
 	if err != nil {
 		return nil, err
+	}
+	if kit != nil {
+		src.fill = stderr
 	}
 	// To is the registry pushPack reads the pack from; this run copies nothing.
 	o := Options{Version: version, To: src, ReleasePath: getenv("REGISTRY_PATH_RELEASE"), Candidate: cand, Key: key, Pack: repo,

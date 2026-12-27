@@ -492,6 +492,16 @@ checks:
   asserts: Exemplar agents installed
   implementation: tests/acceptance/sovereign/internal/suite/check_aip_g11.go
   delivered_by: AIP-243
+- id: AIP-G23
+  title: The model back end's console answers only behind the sign-in gate
+  owner: AIP
+  state: not-built
+  runs_in: [cloud]
+  destructive: false
+  needs: []
+  proof: running
+  asserts: a sovereign admin opens the model back end's console through the sign-in gate and sees its accounts; without a sign-in, or past the gate from another Pod, nothing of it answers
+  delivered_by: AIP-614
 - id: BSS-G01
   title: Self-service onboarding
   owner: BSS
@@ -2692,3 +2702,23 @@ checks:
   implementation: tests/acceptance/sovereign/internal/suite/check_svc_proofs.go
   implemented_by: SVC-125
   delivered_by: SVC-135
+- id: SVC-G07
+  title: A product's own notice arrives
+  owner: SVC
+  state: not-built
+  runs_in: [cloud]
+  destructive: false
+  needs: []
+  proof: running
+  asserts: a product's own service account sends a notice of a type that the product registered; the mail arrives with the caller's display name, and the same request from another service account is refused
+  delivered_by: SVC-612
+- id: SVC-G08
+  title: A notice leaves from the product's own sender domain
+  owner: SVC
+  state: not-built
+  runs_in: [cloud]
+  destructive: false
+  needs: []
+  proof: running
+  asserts: a notice of a product with a confirmed sender domain arrives from that domain with SPF, DKIM and DMARC passing, and a domain whose records are missing is not used
+  delivered_by: SVC-613

@@ -5,7 +5,7 @@
 # Sovereign: ${sovereign_fqdn}
 # Provider:  ${provider}
 # Region:    ${region}
-# Provisioned by: catalyst-provisioner (https://console.openova.io/sovereign)
+# Provisioned by: catalyst-provisioner
 #
 # ─────────────────────────────────────────────────────────────────────────────
 # THIS IS THE ONE Kubernetes-bootstrap template for EVERY cloud (#3145).
@@ -46,18 +46,20 @@
 # again block the one time-critical step. Never PUT-late.
 # ─────────────────────────────────────────────────────────────────────────────
 
+# No package timer on a node (ADR-0046): masked, and stopped if running.
+bootcmd:
+- systemctl mask --now apt-daily.timer apt-daily-upgrade.timer unattended-upgrades
 package_update: true
 packages:
-  - curl
-  - iptables
-  - jq
-  - ca-certificates
+- curl
+- iptables
+- jq
+- ca-certificates
 %{ if enable_fail2ban ~}
-  - fail2ban
+- fail2ban
 %{ endif ~}
 %{ if enable_unattended_upgrades ~}
-  - unattended-upgrades
-  - apt-listchanges
+- unattended-upgrades
 %{ endif ~}
 
 write_files:
@@ -65,9 +67,9 @@ write_files:
   # blueprints never hit "too many open files".
   - path: /etc/sysctl.d/99-catalyst-inotify.conf
     content: |
-      fs.inotify.max_user_instances = 8192
-      fs.inotify.max_user_watches = 1048576
-      fs.inotify.max_queued_events = 16384
+      fs.inotify.max_user_instances=8192
+      fs.inotify.max_user_watches=1048576
+      fs.inotify.max_queued_events=16384
 %{ if node_ipv4_only ~}
 
   # ── Disable IPv6 (#3840 — the DETERMINISTIC fix for the ghcr image-pull
@@ -351,9 +353,7 @@ write_files:
     content: |
       apiVersion: v1
       kind: ConfigMap
-      metadata:
-        name: sovereign-seal-profile
-        namespace: flux-system
+      metadata: {name: sovereign-seal-profile,namespace: flux-system}
       data:
         kind: ${seal_kind}
         stanza: |
@@ -728,8 +728,18 @@ write_files:
             # "1 engine, 2 consumers" card cannot exist zero-touch without
             # them. tofu's enable_shared_pg is the string "true"/"false", so
             # the inverse is computed here template-side.
-            SOVEREIGN_GITEA_PG_OWN_CLUSTER: "${enable_shared_pg == "true" ? "false" : "true"}"
+%{ if replica_region_canonical_label != "" ~}
+            # ADR-0048: each region has a registry of its own.
+            SOVEREIGN_REGISTRY_PER_REGION: "true"
+%{ endif ~}
+%{ if replica_region_canonical_label != "" && sovereign_region_role != "primary" ~}
+            SOVEREIGN_REGISTRY_STORAGE_PATH: "regions/${region_canonical_label}"
+            SOVEREIGN_HARBOR_PG_OWN_CLUSTER: "true"
+            SOVEREIGN_HARBOR_PG_SECRET: "harbor-region-database-secret"
+            SOVEREIGN_HARBOR_PG_HOST: "harbor-pg-rw.harbor.svc.cluster.local"
+%{ else ~}
             SOVEREIGN_HARBOR_PG_OWN_CLUSTER: "${enable_shared_pg == "true" ? "false" : "true"}"
+%{ endif ~}
             # The companion seams the slots default to own-cluster values
             # (host/secret). In SHARED mode they must point at the shared
             # engine + the reflected hub Secret (#3284) or the consumers
@@ -767,8 +777,9 @@ write_files:
             # single-region prov (empty replica label → bp-postgres renders no
             # alias) keeps `-rw`, byte-identical.
             SOVEREIGN_GITEA_PG_HOST: "${enable_shared_pg == "true" ? (replica_region_canonical_label == "" ? "shared-pg-rw.shared-data.svc.cluster.local" : "shared-pg-mesh-rw.shared-data.svc.cluster.local") : "gitea-pg-rw.gitea.svc.cluster.local"}"
-            SOVEREIGN_GITEA_PG_SECRET: "${enable_shared_pg == "true" ? "gitea-database-secret" : "gitea-pg-app"}"
+%{ if replica_region_canonical_label == "" || sovereign_region_role == "primary" ~}
             SOVEREIGN_HARBOR_PG_HOST: "${enable_shared_pg == "true" ? (replica_region_canonical_label == "" ? "shared-pg-rw.shared-data.svc.cluster.local" : "shared-pg-mesh-rw.shared-data.svc.cluster.local") : "harbor-pg-rw.harbor.svc.cluster.local"}"
+%{ endif ~}
             # #4158: keycloak (slot 09 externalDatabase.host) had NO host var —
             # it fell to the slot's bare `:=shared-pg-rw` default, which NXDOMAINs
             # on the SECONDARY. Same cross-region treatment as gitea/harbor above.
@@ -776,21 +787,15 @@ write_files:
             # #3188 three-instance model: the SAME one-flag contract
             # extends to instance A's third consumer (keycloak — slot 09
             # skips its bundled bitnami postgresql + flips to
-            # externalDatabase mode off the keycloak-database-secret hub)
-            # and instance B's grafana (slot 25 envFromSecrets
-            # `grafana-database-env`; optional=false hard-gates the Pod on
-            # the reflector push so grafana can never silently start on
-            # sqlite while sharing is live). Slots 16c/16d (shared-pg-b /
-            # shared-pg-c) ride the SOVEREIGN_ENABLE_SHARED_PG gate above.
+            # externalDatabase mode off the keycloak-database-secret hub).
+            # Slots 16c/16d (shared-pg-b / shared-pg-c) ride the
+            # SOVEREIGN_ENABLE_SHARED_PG gate above; gitea, grafana and the
+            # SME services take their engine from the kit itself, so no key
+            # of theirs but gitea's host is written here.
             SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER: "${enable_shared_pg == "true" ? "false" : "true"}"
-            SOVEREIGN_GRAFANA_DB_SECRET_OPTIONAL: "${enable_shared_pg == "true" ? "false" : "true"}"
             # #3370 — the SAME one-flag contract extends to instance B's
             # pda (slot 11a skips the bundled pda-pg Cluster + reads the
-            # reflector-pushed pda-shared-database-secret hub directly)
-            # and instance C's SME mesh (slot 13 skips the bundled
-            # sme-pg Cluster; every SME service + FerretDB dials
-            # shared-pg-c-rw with credentials from the sme-database-
-            # secret hub — one `sme` role across the three databases).
+            # reflector-pushed pda-shared-database-secret hub directly).
             #
             # #3486 — the EMBEDDED path (enable_shared_pg=false) now reads the
             # CNPG-generated `pda-pg-app` Secret DIRECTLY (same namespace,
@@ -803,9 +808,6 @@ write_files:
             # shared path still reads the reflector-PUSHED hub directly.
             SOVEREIGN_PDA_PG_OWN_CLUSTER: "${enable_shared_pg == "true" ? "false" : "true"}"
             SOVEREIGN_PDA_PG_SECRET: "${enable_shared_pg == "true" ? "pda-shared-database-secret" : "pda-pg-app"}"
-            SOVEREIGN_SME_PG_OWN_CLUSTER: "${enable_shared_pg == "true" ? "false" : "true"}"
-            SOVEREIGN_SME_PG_HOST: "${enable_shared_pg == "true" ? "shared-pg-c-rw.shared-data.svc.cluster.local" : ""}"
-            SOVEREIGN_SME_PG_SECRET: "${enable_shared_pg == "true" ? "sme-database-secret" : ""}"
             SOVEREIGN_BCP_TOPOLOGY: "${bcp_topology}"
             # SOVEREIGN_REGION_ROLE — this control plane's role in the
             # multi-region topology (primary|secondary). Both providers
@@ -847,8 +849,8 @@ write_files:
 runcmd:
   - swapoff -a
   - sed -i '/swap/d' /etc/fstab
-  - update-alternatives --set iptables /usr/sbin/iptables-legacy || true
-  - update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy || true
+  - update-alternatives --set iptables /usr/sbin/iptables-legacy ||true
+  - update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy ||true
 %{ if node_ipv4_only ~}
   # #3840 — disable IPv6 NOW (before the k3s install + every download and image
   # pull below) so containerd's Go resolver never receives/dials an unreachable
@@ -863,7 +865,7 @@ runcmd:
   - sysctl --system
   - systemctl reload ssh || systemctl reload sshd || true
 %{ if enable_fail2ban ~}
-  - systemctl enable --now fail2ban || true
+  - systemctl enable --now fail2ban ||true
 %{ endif ~}
 
   # ── NET-185: the node's own resolver leaves port 53 to dnsdist ─────────
@@ -874,16 +876,20 @@ runcmd:
   # lookups (containerd, kubelet, curl) would reach the Sovereign's
   # authoritative server and fail whenever its Pod is not running. So, before
   # k3s starts and only where systemd-resolved runs, the stub stops listening
-  # and /etc/resolv.conf links /run/systemd/resolve/resolv.conf: the network's
-  # own servers. The node resolves through them before Cilium and dnsdist run,
+  # and /etc/resolv.conf holds the network's own servers, without the search
+  # domain of its DHCP: the kubelet hands that file to every Pod, and a Pod
+  # would ask those servers for each short name with that domain first. The
+  # file is written before the restart, which empties its source for a moment;
+  # with no server known yet it links the resolver's own file, which fills once
+  # a server is known, so it is never left on the disabled stub. The node resolves
+  # through them before Cilium and dnsdist run,
   # while they start and after. Where systemd-resolved does not run (the local
   # pack masks it), nothing changes.
   - |
-    if systemctl is-active -q systemd-resolved; then
-     mkdir -p /etc/systemd/resolved.conf.d
-     printf '[Resolve]\nDNSStubListener=no\n' >/etc/systemd/resolved.conf.d/90-no-stub.conf
+    if systemctl is-active systemd-resolved; then
+     d=/etc/systemd/resolved.conf.d;mkdir -p $d;printf '[Resolve]\nDNSStubListener=no' >$d/90-no-stub.conf
+     u=/run/systemd/resolve/resolv.conf;r=/etc/resolv.conf;rm $r;grep ^n $u>$r||ln -sf $u $r
      systemctl restart systemd-resolved
-     ln -sf /run/systemd/resolve/resolv.conf /etc/resolv.conf
     fi
 
   # ── PROVIDER PRELUDE (injected) ───────────────────────────────────────
@@ -1031,12 +1037,12 @@ runcmd:
 %{ endif ~}
     for i in 1 2 3 4 5; do
       sh oci_fetch k3s-install ${replace(k3s_version, "+", "-")} k3s-install.sh https://get.k3s.io \
-        && INSTALL_K3S_VERSION=${k3s_version} K3S_TOKEN=${k3s_server_token} \
-           INSTALL_K3S_EXEC="server --cluster-init --secrets-encryption --secrets-encryption-provider=secretbox --flannel-backend=none --disable-network-policy --disable-kube-proxy --disable=traefik --disable=servicelb --embedded-registry --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=${cluster_cidr} --service-cidr=${service_cidr} --node-ip=$NODE_IP --node-external-ip=$NODE_EXTERNAL_IP --advertise-address=$NODE_IP --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --tls-san=${sovereign_fqdn} --tls-san=$NODE_IP --tls-san=$NODE_EXTERNAL_IP --node-label catalyst.openova.io/role=control-plane --node-label openova.io/region=${region_canonical_label} --agent-token=${k3s_agent_token} ${k3s_extra_args} %{ if tonumber(split(".", k3s_version)[1]) >= 35 }--kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G %{ endif }--write-kubeconfig-mode=0600" \
-           sh k3s-install.sh \
-        && break
-      [ $i = 5 ] && { echo "[k3s] install failed" >&2; ${fail_mark_cmd}k3s-install-FAILED||true; exit 88; }
-      sleep $((i*10))
+     && INSTALL_K3S_VERSION=${k3s_version} K3S_TOKEN=${k3s_server_token} \
+     INSTALL_K3S_EXEC="server --cluster-init --secrets-encryption --secrets-encryption-provider=secretbox --flannel-backend=none --disable-network-policy --disable-kube-proxy --disable=traefik --disable=servicelb --embedded-registry --disable=local-storage --disable-default-registry-endpoint --cluster-cidr=${cluster_cidr} --service-cidr=${service_cidr} --node-ip=$NODE_IP --node-external-ip=$NODE_EXTERNAL_IP --advertise-address=$NODE_IP --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --tls-san=${sovereign_fqdn} --tls-san=$NODE_IP --tls-san=$NODE_EXTERNAL_IP --node-label catalyst.openova.io/role=control-plane --node-label openova.io/region=${region_canonical_label} --agent-token=${k3s_agent_token} ${k3s_extra_args} %{ if tonumber(split(".", k3s_version)[1]) >= 35 }--kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G %{ endif }--write-kubeconfig-mode=0600" \
+     sh k3s-install.sh \
+     && break
+     [ $i = 5 ] && { echo "[k3s] install failed" >&2; ${fail_mark_cmd}k3s-install-FAILED||true;exit 88;}
+     sleep $((i*10))
     done
 
   # Wait for the API server to be reachable (Cilium comes up later, so we
@@ -1047,8 +1053,8 @@ runcmd:
   - |
     n=0
     until kubectl --kubeconfig=/etc/rancher/k3s/k3s.yaml get --raw /healthz >/dev/null 2>&1; do
-      n=$((n+1)); [ $n = 120 ] && { echo "[healthz] apiserver never healthy" >&2; ${fail_mark_cmd}apiserver-healthz-FAILED||true; exit 89; }
-      sleep 5
+     n=$((n+1)); [ $n = 120 ] && { echo "[healthz] apiserver never healthy" >&2; ${fail_mark_cmd}apiserver-healthz-FAILED||true;exit 89;}
+     sleep 5
     done
 
   # #3971 — NO StorageClass is provisioned here. k3s ran with
@@ -1096,7 +1102,7 @@ runcmd:
     for i in $(seq 60); do kubectl apply -f- <<E >/dev/null && T=$(kubectl -n $S get secret $N-token -o jsonpath='{.data.token}') && [ "$T" ] && break
     apiVersion: v1
     kind: ServiceAccount
-    metadata: {name: $N, namespace: $S}
+    metadata: {name: $N,namespace: $S}
     ---
     apiVersion: rbac.authorization.k8s.io/v1
     kind: ClusterRoleBinding
@@ -1194,12 +1200,12 @@ runcmd:
   - |
     n=0
     until kubectl get crd helmreleases.helm.toolkit.fluxcd.io >/dev/null 2>&1; do
-     n=$((n+1)); [ "$n" -gt 10 ] && { ${fail_mark_cmd}flux-install-FAILED||true; exit 93; }
+     n=$((n+1)); [ $n -gt 10 ] && { ${fail_mark_cmd}flux-install-FAILED||true; exit 93; }
      sh oci_fetch flux-install v2.8.8 flux.yaml https://github.com/fluxcd/flux2/releases/download/v2.8.8/install.yaml && kubectl apply -f flux.yaml || true
      sleep $((n*10))
     done
     kubectl -n flux-system delete netpol/allow-egress netpol/allow-scraping netpol/allow-webhooks deploy/source-watcher svc/source-watcher sa/source-watcher --ignore-not-found || true
-    for j in 1 2; do kubectl -n flux-system wait --for=condition=Available --timeout=300s deployment --all && break; [ "$j" = 2 ] && { ${fail_mark_cmd}flux-wait-FAILED||true; exit 94; }; done
+    for j in 1 2; do kubectl -n flux-system wait --for=condition=Available --timeout=300s deployment --all && break; [ $j = 2 ] && { ${fail_mark_cmd}flux-wait-FAILED||true; exit 94; }; done
 
   # Apply the bootstrap secrets BEFORE Flux reconciles bootstrap-kit (each
   # is an idempotent `kubectl apply`; re-running cloud-init rewrites bytes).
@@ -1342,17 +1348,22 @@ runcmd:
   # program installs it with, and seal_volume_device the volume the program
   # puts the seal folder on (empty: none). The failure mark is the program's
   # own path, so no command for it is here. When parent_defaults_from_image is
-  # true, the six constants of the parent (its API address, the origin
-  # registry's host, the pull user, the GitOps repository's address and the
-  # two registry paths of the charts and the release) are left out: the
-  # program reads them from the defaults file the image carries. The seed
-  # then carries no GHCR_PULL_DOCKERCONFIGJSON, whose account name is such a
-  # constant: ghcr_pull_token, its secret part, is in the values instead.
+  # true, a constant the image's defaults file also holds is left out only
+  # where the parent has the same value: the pull user always (one literal in
+  # every pack), and the GitOps repository's address and the two registry
+  # paths of the charts and the release while they equal what the file holds
+  # (the defaults of contract C5). The parent's API address and the origin
+  # registry's host are always here: they are the parent's own settings, and
+  # the regions of one installation, of which another may not read the
+  # image's file, must agree on them. The seed then
+  # carries no GHCR_PULL_DOCKERCONFIGJSON, whose account name is the pull
+  # user: ghcr_pull_token, its secret part, is in the values instead.
   - path: /var/lib/node-firstboot/values.json
     permissions: '0600'
     content: |
       ${jsonencode(merge({
         bcp_topology                      = bcp_topology,
+        catalyst_api_url                  = catalyst_api_url,
         cluster_cidr                      = cluster_cidr,
         cluster_mesh_id                   = cluster_mesh_id,
         cluster_mesh_name                 = cluster_mesh_name,
@@ -1411,10 +1422,13 @@ runcmd:
           K3S_UPGRADE_CONCURRENCY = "1", CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *",
           CLOUD_CREDENTIAL_ROTATION_NONCE = "", KURED_START_TIME = "01:00", KURED_END_TIME = "05:00",
           KURED_TIME_ZONE = ""
-        }, k, null) != v && !(parent_defaults_from_image && contains(["ORIGIN_REGISTRY_HOST", "GITOPS_REPO_URL", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"], k)) },
+        }, k, null) != v && !(parent_defaults_from_image && lookup({
+          GITOPS_REPO_URL       = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack",
+          REGISTRY_PATH_CHARTS  = "openova-io",
+          REGISTRY_PATH_RELEASE = "openova-io/release"
+        }, k, null) == v) },
         wildcard_cert_issuer              = wildcard_cert_issuer,
-        }, { for k, v in { catalyst_api_url = catalyst_api_url } : k => v if !parent_defaults_from_image },
-        { for k, v in { ghcr_pull_token = ghcr_pull_token } : k => v if parent_defaults_from_image },
+        }, { for k, v in { ghcr_pull_token = ghcr_pull_token } : k => v if parent_defaults_from_image },
         { for k, v in firstboot_sources : k => v if !(parent_defaults_from_image && k == "registry_pull_user") }))}
 
 runcmd:

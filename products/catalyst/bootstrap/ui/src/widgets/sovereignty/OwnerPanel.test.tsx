@@ -139,9 +139,40 @@ describe('the form of the own key', () => {
     send()
     const alert = await screen.findByTestId('own-cloud-key-error')
     expect(alert.textContent).toMatch(text)
-    await waitFor(() => expect(document.activeElement).toBe(alert))
+    expect(document.activeElement).toBe(alert)
     expect((screen.getByLabelText('Secret access key') as HTMLInputElement).value).toBe('')
     expect(onKeyStored).not.toHaveBeenCalled()
+  })
+
+  it('moves the focus to the refusal also when the page is drawn late', async () => {
+    // A busy machine: the answer arrives, then other work holds the thread, so
+    // every timer that is due runs before React draws the refusal.
+    const body = new Promise((resolve) => {
+      setImmediate(() => resolve({ error: 'owner-only' }))
+      setImmediate(() => {
+        const end = performance.now() + 20
+        while (performance.now() < end);
+      })
+    })
+    fetchMock.mockResolvedValue({ ok: false, status: 403, json: () => body })
+    render(<CutoverProgressCard status={status} />)
+    fill()
+    send()
+    const alert = await screen.findByTestId('own-cloud-key-error')
+    expect(document.activeElement).toBe(alert)
+  })
+
+  it('moves the focus again when the same refusal comes twice', async () => {
+    fetchMock.mockResolvedValue(answer(403, { error: 'owner-only' }))
+    render(<CutoverProgressCard status={status} />)
+    for (const tries of [1, 2]) {
+      fill()
+      screen.getByLabelText('Secret access key').focus()
+      send()
+      const alert = await screen.findByTestId('own-cloud-key-error')
+      expect(document.activeElement).toBe(alert)
+      expect(fetchMock).toHaveBeenCalledTimes(tries)
+    }
   })
 
   it('says when the platform did not answer', async () => {

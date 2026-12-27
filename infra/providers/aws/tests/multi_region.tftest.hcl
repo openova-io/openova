@@ -18,10 +18,13 @@
 #     is true, replica_region_canonical_label is not empty and
 #     region_canonical_label differs from primary_region_canonical_label;
 #   - SOVEREIGN_REGION_ROLE from sovereign_region_role;
-#   - SOVEREIGN_HARBOR_PG_HOST and SOVEREIGN_HARBOR_PG_OWN_CLUSTER from
-#     enable_shared_pg and replica_region_canonical_label (shared and paired:
-#     the ClusterMesh write alias shared-pg-mesh-rw, no database of its own;
-#     not shared: harbor-pg-rw, a database of its own);
+#   - SOVEREIGN_REGISTRY_PER_REGION, SOVEREIGN_HARBOR_PG_HOST,
+#     SOVEREIGN_HARBOR_PG_OWN_CLUSTER, SOVEREIGN_HARBOR_PG_SECRET and
+#     SOVEREIGN_REGISTRY_STORAGE_PATH from sovereign_region_role,
+#     enable_shared_pg and replica_region_canonical_label (paired: the first
+#     region's Harbor on the shared engine, the second region's Harbor with a
+#     database, a Secret and a storage path of its own, ADR-0048; not shared:
+#     harbor-pg-rw, a database of its own, in both);
 #   - OBJECT_STORAGE_ENDPOINT, OBJECT_STORAGE_REGION and OBJECT_STORAGE_BUCKET
 #     from object_storage_endpoint, object_storage_region and
 #     object_storage_bucket_name.
@@ -221,7 +224,7 @@ run "follower_harbor_shares_the_primarys_registry_store" {
       jsondecode(one([for f in yamldecode(local.control_plane_render[c]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).enable_shared_pg == "true"
       && jsondecode(one([for f in yamldecode(local.control_plane_render[c]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).replica_region_canonical_label != ""
     ])
-    error_message = "With the defaults, both regions must receive enable_shared_pg true and a replica label, from which the program gives Harbor the ClusterMesh write alias shared-pg-mesh-rw and no database of its own: otherwise the follower's Harbor holds no record of what step 03 copies."
+    error_message = "With the defaults, both regions must receive enable_shared_pg true and a replica label, from which the program gives the first region's Harbor the shared engine and the second region's Harbor a database, a Secret and a storage path of its own (ADR-0048)."
   }
   assert {
     condition = alltrue([for c in ["region-a", "region-b"] :
@@ -229,7 +232,7 @@ run "follower_harbor_shares_the_primarys_registry_store" {
       && jsondecode(one([for f in yamldecode(local.control_plane_render[c]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).object_storage_region == "cloud-region-1"
       && jsondecode(one([for f in yamldecode(local.control_plane_render[c]).write_files : f.content if f.path == "/var/lib/node-firstboot/values.json"])).object_storage_bucket_name == aws_s3_bucket.obj.bucket
     ])
-    error_message = "Both regions must receive the same object-storage endpoint, region and bucket: otherwise the follower's Harbor stores its blobs elsewhere."
+    error_message = "Both regions of one cloud must receive the same object-storage endpoint, region and bucket; the second region's registry keeps its blobs apart by its storage path (ADR-0048)."
   }
 }
 

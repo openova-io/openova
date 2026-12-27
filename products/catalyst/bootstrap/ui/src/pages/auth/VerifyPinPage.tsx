@@ -226,16 +226,16 @@ export function VerifyPinPage() {
             onClick={copyEmail}
             data-testid="verify-email-pill"
             title="Copy email"
-            className="group inline-flex items-center gap-2 rounded-full border border-[--color-surface-border] bg-[--color-surface-1] px-3.5 py-1.5 text-sm font-medium text-[var(--color-text)] hover:border-[--color-brand-500]/60 hover:bg-[--color-surface-2] transition-colors"
+            className="group inline-flex items-center gap-2 rounded-full border border-[var(--color-surface-border)] bg-[var(--color-surface-1)] px-3.5 py-1.5 text-sm font-medium text-[var(--color-text)] hover:border-[var(--color-brand-500)]/60 hover:bg-[var(--color-surface-2)] transition-colors"
           >
             <span id="verify-email-pill-text" className="select-all">
               {email}
             </span>
             {copied ? (
-              <Check className="h-3.5 w-3.5 text-[--color-success]" aria-label="Copied" />
+              <Check className="h-3.5 w-3.5 text-[var(--color-success)]" aria-label="Copied" />
             ) : (
               <Copy
-                className="h-3.5 w-3.5 text-[var(--color-text-dim)] group-hover:text-[--color-brand-400] transition-colors"
+                className="h-3.5 w-3.5 text-[var(--color-text-dim)] group-hover:text-[var(--color-brand-400)] transition-colors"
                 aria-label="Copy email"
               />
             )}
@@ -261,7 +261,7 @@ export function VerifyPinPage() {
             <p
               role="alert"
               data-testid="verify-error"
-              className="text-center text-sm text-[--color-error]"
+              className="text-center text-sm text-[var(--color-error)]"
             >
               {errorMsg}
             </p>
@@ -289,7 +289,7 @@ export function VerifyPinPage() {
                 search: next ? { next } : {},
               })
             }
-            className="text-sm text-[--color-brand-400] hover:text-[--color-brand-300] transition-colors"
+            className="text-sm text-[var(--color-brand-400)] hover:text-[var(--color-brand-300)] transition-colors"
             data-testid="verify-back"
           >
             Didn't get a code? Send a new one

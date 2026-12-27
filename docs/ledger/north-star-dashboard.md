@@ -1,16 +1,20 @@
 # North star dashboard
 
-| Merged to main | Deployed: running on hw307, not yet tested | Validated: passed the acceptance gate twice |
-|---|---|---|
-| **1,056** of 1,196 tasks · 3,379 of 3,772 points (90%) | **1,055** tasks · 3,377 points; 0 needed a hand change to run there | **3** tasks · 9 points |
+| Merged to main | Deployed: running on hw307, not yet tested | Validated: its own checks passed | In a release that passed twice |
+|---|---|---|---|
+| **1,193** of 1,317 tasks · 3,739 of 4,034 points (93%) | **1,102** tasks · 3,518 points; that they run there with no hand change is not yet proven | **5** tasks · 16 points | **5** tested + **0** not tested one by one · 16 points |
 
-<sub>Gate coverage: 234 of 1,056 merged tasks are covered by a check.</sub>
+<sub>**Validated** counts the tasks on the environment whose own gate checks are green. A check that needs the environment is green only after two gate runs in a row on one release, for 14 days; a check that needs none counts once it is green; a task with no check of its own counts only when every required check is green. **In a release that passed twice** counts these and also the tasks no gate check names. Today that adds nothing: `docs/ledger/installations.yaml` on main holds no record of an installation made with no hand change.</sub>
 
-Nothing of the deployed work counts as tested until the acceptance gate has passed twice on it; the gate tool's pair, runs [46208661784](https://github.com/openova-io/openova/actions/runs/46208661784) and [46222296673](https://github.com/openova-io/openova/actions/runs/46222296673) on candidate `rc/20261128T193956Z-2a14ae1`, was not made while the environment ran that candidate, so it counts for nothing here; no gate run on candidate `rc/20261225T100929Z-af5559e` has started.
+**Not validated: 4,018 points (1,312 tasks).** 3,158 points (1,055 tasks) are merged and wait only for the gate (221 of these points also for the next release: the running one does not hold them); 959 of these tasks have no check of their own; 565 points (133 tasks) are merged, but a gate check that names them is not built or not yet required; 295 points (124 tasks) are not merged. What moves them: two green gate runs in a row on one clean installation move the tasks with their own check into Validated, and most of the tasks without one into the second figure only; 15 tasks (60 points) also need the gate to pass on two separate fresh installations; the others need their check built, or their merge, before that.
 
-**Environment:** hw307 runs candidate `af5559e` since 25 Dec 15:57 UTC, installed with 0 hand changes, failed on its time limit on 25 Dec at 18:41 UTC; repaired forward by hand, not ready.
+<sub>Gate coverage: 234 of 1,193 merged tasks are covered by a check.</sub>
 
-**In the way:** 94 required checks (ACC-G01, ACC-G03, ACC-G04, ACC-G07, ACC-G08, ACC-G09, ACC-G10, ACC-G13, ACC-G14, ACC-G16, ACC-G17, AIP-G01, AIP-G05, AIP-G06, AIP-G07, AIP-G08, AIP-G09, AIP-G10, AIP-G13, AIP-G14, AIP-G15, AIP-G22, BSS-G01, BSS-G02, BSS-G03, CLD-G06, CLD-G07, CLD-G09, CLD-G12, CMP-G01, CMP-G02, CMP-G03, CMP-G04, CMP-G06, CMP-G07, CMP-G08, CMP-G13, CMP-G14, CMP-G16, CMP-G17, CMP-G18, CMP-G19, CMP-G24, CMP-G26, CMP-G27, CMP-G30, CTL-G07, CTL-G10, CTL-G12, FND-G03, FND-G05, FND-G06, FND-G07, FND-G08, FND-G09, FND-G10, FND-G11, FND-G12, FND-G19, INF-G01, INF-G11, INF-G12, NET-G01, NET-G02, NET-G03, NET-G04, NET-G07, NET-G08, NET-G10, NET-G12, NET-G15, NET-G17, NET-G18, NET-G19, PRD-G03, PRD-G04, PRD-G08, SEC-G01, SEC-G02, SEC-G03, SEC-G04, SEC-G05, SEC-G06, SEC-G07, SEC-G08, SEC-G10, SEC-G11, SEC-G12, SEC-G13, SEC-G15, SOV-G17, SVC-G01, SVC-G02, SVC-G05) not green in the gate tool's verdict; 822 of 1,056 merged tasks have no check in the gate.
+Nothing that needs the running environment counts as tested: the last two gate runs in a row, [46208661784](https://github.com/openova-io/openova/actions/runs/46208661784) and [46222296673](https://github.com/openova-io/openova/actions/runs/46222296673), are 28 days old (the limit is 14 days) and both ended FAIL; the 5 validated tasks rest on checks that need no environment.
+
+**Environment:** hw307 runs candidate `af5559e` since 25 Dec 15:57 UTC, installed with a number of hand changes not yet proven (no record on main), failed on its time limit on 25 Dec at 18:41 UTC; repaired forward by hand, not ready.
+
+**In the way:** 94 required checks (ACC-G01, ACC-G03, ACC-G04, ACC-G07, ACC-G08, ACC-G09, ACC-G10, ACC-G13, ACC-G14, ACC-G16, ACC-G17, AIP-G01, AIP-G05, AIP-G06, AIP-G07, AIP-G08, AIP-G09, AIP-G10, AIP-G13, AIP-G14, AIP-G15, AIP-G22, BSS-G01, BSS-G02, BSS-G03, CLD-G06, CLD-G07, CLD-G09, CLD-G12, CMP-G01, CMP-G02, CMP-G03, CMP-G04, CMP-G06, CMP-G07, CMP-G08, CMP-G13, CMP-G14, CMP-G16, CMP-G17, CMP-G18, CMP-G19, CMP-G24, CMP-G26, CMP-G27, CMP-G30, CTL-G07, CTL-G10, CTL-G12, FND-G03, FND-G05, FND-G06, FND-G07, FND-G08, FND-G09, FND-G10, FND-G11, FND-G12, FND-G19, INF-G01, INF-G11, INF-G12, NET-G01, NET-G02, NET-G03, NET-G04, NET-G07, NET-G08, NET-G10, NET-G12, NET-G15, NET-G17, NET-G18, NET-G19, PRD-G03, PRD-G04, PRD-G08, SEC-G01, SEC-G02, SEC-G03, SEC-G04, SEC-G05, SEC-G06, SEC-G07, SEC-G08, SEC-G10, SEC-G11, SEC-G12, SEC-G13, SEC-G15, SOV-G17, SVC-G01, SVC-G02, SVC-G05) not green in the gate tool's verdict; 959 of 1,193 merged tasks have no check in the gate.
 
 <table>
 <tr><td colspan="4" align="center" valign="top"><a href="#burndown-in-story-points"><img src="dashboard/burndown.svg" width="820" alt="Burndown: story points not yet merged, not yet deployed, not yet validated"></a><br><sub><a href="#burndown-in-story-points">Burndown: story points not yet merged, not yet deployed, not yet validated</a></sub></td></tr>
@@ -20,39 +24,40 @@ Nothing of the deployed work counts as tested until the acceptance gate has pass
 
 **Dates, and what each depends on.**
 
-- **The plan's end, merged: target 19 Nov 05:02 UTC.** The target has passed; the last 72 hours merged 1 a day, which ends about **17 Oct** if the scope stops growing. The plan's dates count merges only. Validation has one measurement so far (the gate pair of 15 November), too few for a pace, so the dates are not yet re-based on it.
+- **The plan's end, merged: target 19 Nov 05:02 UTC.** The target has passed; the last 72 hours merged 77 a day, which ends about **31 Dec** if the scope stops growing. The plan's dates count merges only. Validation has one measurement so far (the gate pair of 15 November), too few for a pace, so the dates are not yet re-based on it.
 - **The new mothership on Hetzner can host new projects the standard way: likely 20 Nov 12:00 UTC** (earliest 16 Nov 02:00, could slip to 25 Nov). Depends on a Hetzner API token with raised project limits (neither exists today); a candidate that reaches a green gate on hw307 first (likely 17 Nov 12:00, could slip to 19 Nov); and how many Hetzner-only defects appear, as the Hetzner pack has not been installed since 22 May.
 - **The last name has moved off the old mothership node: likely 2 Dec 18:00 UTC** (earliest 21 Nov 18:00, could slip to 20 Dec); the old node is switched off seven quiet days later, likely 9 Dec. Depends on the mothership as an installable mode, with the move of the child records (never done before); the mail move (port 25 on a new address, reverse DNS, sender reputation); and Blueprints for our own applications, two of which have no chart yet.
 - The two mothership dates are those of its plan of 15 Nov 07:30 UTC.
 
-**Today in five lines** (the 24 hours to 08:49 UTC on 26 Dec):
+**Today in five lines** (the 24 hours to 19:02 UTC on 27 Dec):
 
-1. **Fires: 1**, 1 could not finish by itself. The installation did not finish by itself: its first phase ended on its time limit with one failed component (read at 18:41 UTC). It is repaired forward by hand, fault by fault, and every repair goes into the code for the next release.
+1. **Fires:** none in the last 24 hours.
 2. **Installation:** no installation reached ready, the end of the hand-over chain, a delivery or a gate run.
 3. **Repairs of main merged: 0**.
-4. **Plan tasks merged: 1**, 2 points: SEC-263.
-5. **On the environment:** Candidates cut: cut 25 Dec at 10:51, cut 26 Dec, not signed at 05:28. The installation of 28 November was wiped (15:21 to 15:26 UTC); both clouds were read clean before the next create.
+4. **Plan tasks merged: 35**, 75 points: SVC-614, NET-619, NET-618, NET-617, FND-611, SOV-616, CTL-822, NET-620, CTL-823, SVC-615, SOV-613, SOV-617, CTL-612, SEC-612 and 21 more.
+5. **On the environment:** no candidate, no wipe and no restore.
 
 # Details
 
 ## On the environment: what is deployed and what is not
 
-Measured from git and the gate records on main at 08:49 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261225T100929Z-af5559e` since 25 Dec 15:57 UTC. Validated means it passed in two gate runs on that installation.
+Measured from git and the gate records on main at 19:02 UTC. Merged means the task's done marker is on main. Deployed means its merge commit is in the commit the environment runs: `rc/20261225T100929Z-af5559e` since 25 Dec 15:57 UTC. Validated means its own checks are green: one that needs the environment in two gate runs in a row on it, one that needs none once it is green.
 
 | State of the merged tasks | Tasks |
 |---|---|
-| Merged in total | 1054 |
-| **Deployed**: in the commit the environment runs | **1054** |
-| — of these, needed a hand change on this installation, repaired on main since | 0 |
-| **Validated**: green in the gate tool's verdict, on a pair of gate runs on the environment | **5** |
-| **Merged, NOT deployed**: merged after the commit the environment runs | **0** |
-| How the merged tasks are proven: on a running environment, by a fresh installation, with no environment (CI checks, guards, tests, records, lab results) | 578, 251, 225 |
+| Merged in total | 1193 |
+| **Deployed**: in the commit the environment runs | **1102** |
+| — of these, needed a hand change on this installation, repaired on main since | not yet proven |
+| **Validated**: its own checks are green in the gate tool's verdict | **5** |
+| **In a release that passed twice**, with no hand change: these, and the tasks with no test of their own | **5** |
+| **Merged, NOT deployed**: merged after the commit the environment runs | **91** |
+| How the merged tasks are proven: on a running environment, by a fresh installation, with no environment (CI checks, guards, tests, records, lab results) | 709, 250, 234 |
 
 **The next installation.** The environment is not updated in place: each candidate cut from main is installed fresh, after a wipe. The next one waits for the last open repair of main, then a quiet main, a new candidate, a dump of the environment's databases and the wipe; what stands in the way now is at the top of this page. On that installation the gate runs twice with the candidate's id, and only then does a task count as validated.
 
-### Deployed (1054)
+### Deployed (1102)
 
-Deployed counts merged tasks whose merge commit is an ancestor of the commit the environment runs: hw307 runs candidate `rc/20261225T100929Z-af5559e` since 25 Dec 15:57 UTC, which holds 1055 of the 1056 merged tasks. Deployed is not tested: a task counts as tested only when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. That installation was made with 0 hand changes. The installation work (candidates, fires, the lab run, the repairs of main) is in the burndown at the top of this page and in Today in five lines.
+Deployed counts merged tasks whose merge commit is an ancestor of the commit the environment runs: hw307 runs candidate `rc/20261225T100929Z-af5559e` since 25 Dec 15:57 UTC, which holds 1102 of the 1193 merged tasks. Deployed is not tested: a task counts as tested only when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it (a check that needs no environment counts once it is green). That installation was made with a number of hand changes not yet proven (no record on main). The installation work (candidates, fires, the lab run, the repairs of main) is in the burndown at the top of this page and in Today in five lines.
 
 | Task | What it does | State on the environment |
 |---|---|---|
@@ -78,6 +83,10 @@ Deployed counts merged tasks whose merge commit is an ancestor of the commit the
 | [ACC-213](plan/tickets/ACC-213.md) | Graphical database tool | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [ACC-230](plan/tickets/ACC-230.md) | Live observation | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [ACC-240](plan/tickets/ACC-240.md) | Platform nodes as SSH targets, without the static key | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| ACC-601 | A person's role comes from the Organization's own record | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| ACC-602 | Every app registration is bound to the namespace that owns it | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| ACC-603 | The client of an app registration no longer gets the full scope of roles | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| ACC-604 | A client without a secret needs PKCE and exact origins | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [AIP-040](plan/tickets/AIP-040.md) | Switch off the header-trusting metering sidecar | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [AIP-041](plan/tickets/AIP-041.md) | The quota model of an Organization follows the gateway Pod without the metering sidecar | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [AIP-042](plan/tickets/AIP-042.md) | Check AIP-G01 judges running containers only | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
@@ -139,6 +148,12 @@ Deployed counts merged tasks whose merge commit is an ancestor of the commit the
 | [AIP-280](plan/tickets/AIP-280.md) | Traces from gateway and agent runtime to the cluster collector | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [AIP-285](plan/tickets/AIP-285.md) | A usage record lands in the billing engine | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [AIP-320](plan/tickets/AIP-320.md) | Model access for a Sovereign that holds no login: backend kind upstream through the parent's gateway | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| AIP-601 | The model back end serves the OpenAI API over a pool of logins | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| AIP-602 | A login of the model back end may be a key of the provider's API | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| AIP-603 | The agent workspace admits members of its own Organization only | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| AIP-604 | The model back end has a function test and a catalog card | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| AIP-605 | Only the sign-in gate reaches the agent workspace | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| AIP-606 | The agent platform's release makes the four other secrets it needs | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [BSS-030](plan/tickets/BSS-030.md) | Order capture never prices from a second list | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [BSS-035](plan/tickets/BSS-035.md) | The storefront says when prices are unavailable | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [BSS-040](plan/tickets/BSS-040.md) | Delete core/marketplace-api | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
@@ -171,6 +186,7 @@ Deployed counts merged tasks whose merge commit is an ancestor of the commit the
 | [BSS-301](plan/tickets/BSS-301.md) | Instance identity and the usage statement intake (parent side) | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [BSS-302](plan/tickets/BSS-302.md) | An instance reports its usage (child side) | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [BSS-303](plan/tickets/BSS-303.md) | The standalone installation option is proven in CI | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| BSS-601 | A committed offer of version 0 means that none is published | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CLD-021](plan/tickets/CLD-021.md) | Delete the 24 infrastructure mutation routes and the claim writer | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CLD-022](plan/tickets/CLD-022.md) | Delete the infrastructure mutation dialogs from the console | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CLD-061](plan/tickets/CLD-061.md) | Crossplane 1.18 to 1.19 | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
@@ -206,6 +222,7 @@ Deployed counts merged tasks whose merge commit is an ancestor of the commit the
 | [CLD-168](plan/tickets/CLD-168.md) | The catalyst API no longer copies the postgres hub Secrets that External Secrets owns | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CLD-181](plan/tickets/CLD-181.md) | Hetzner pack: inventory by name prefix | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CLD-182](plan/tickets/CLD-182.md) | Re-prove Hetzner, single region | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| [CLD-204](plan/tickets/CLD-204.md) | AWS live walk | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CMP-010](plan/tickets/CMP-010.md) | Gate checks: the score moves by push; the shown mode is the engine's mode | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CMP-016](plan/tickets/CMP-016.md) | An optional informer kind starts when its definition arrives | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CMP-020](plan/tickets/CMP-020.md) | The API tells the truth: live mode, no fixture data, no invented list | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
@@ -264,10 +281,13 @@ Deployed counts merged tasks whose merge commit is an ancestor of the commit the
 | [CMP-141](plan/tickets/CMP-141.md) | Organization view | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CMP-150](plan/tickets/CMP-150.md) | Regions and producers: the Clusters view | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CMP-152](plan/tickets/CMP-152.md) | Break-glass uses on the Clusters view | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
-| CMP-154 | Secrets axis: the signals of the secrets area | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| [CMP-154](plan/tickets/CMP-154.md) | Secrets axis: the signals of the secrets area | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CMP-155](plan/tickets/CMP-155.md) | Access signals on the posture hub | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CMP-156](plan/tickets/CMP-156.md) | Machine reports in the read model | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CMP-170](plan/tickets/CMP-170.md) | Efficiency measure | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| CMP-601 | The machine scan Jobs run on an installed environment | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| CMP-602 | The drift detector reads the Sigstore trust root | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| CMP-603 | Flow records hold no header value | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CTL-030](plan/tickets/CTL-030.md) | Delete the endpoint pipeline and the two duplicate registrations | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CTL-032](plan/tickets/CTL-032.md) | Remove kubectl and helm from the API image | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CTL-035](plan/tickets/CTL-035.md) | Route registration leaves main() | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
@@ -323,6 +343,9 @@ Deployed counts merged tasks whose merge commit is an ancestor of the commit the
 | [CTL-410](plan/tickets/CTL-410.md) | Application controller on controller-runtime | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CTL-415](plan/tickets/CTL-415.md) | Identity values reach every Application of a customer Organization | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CTL-420](plan/tickets/CTL-420.md) | Watches in the organization and environment controllers | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| CTL-601 | A new card reaches the catalog | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| CTL-602 | The releases of one Organization are fenced from each other | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| CTL-603 | The list of curatable Blueprints asks the Sovereign's own Organization | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CTL-610](plan/tickets/CTL-610.md) | Rebuild-from-Git drill | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CTL-700](plan/tickets/CTL-700.md) | Pull-request mode of the commit library | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CTL-710](plan/tickets/CTL-710.md) | Push for the Organization console and the storefront | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
@@ -378,6 +401,7 @@ Deployed counts merged tasks whose merge commit is an ancestor of the commit the
 | [FND-192](plan/tickets/FND-192.md) | Remove the second matcher from the console | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [FND-207](plan/tickets/FND-207.md) | A check stays green on the newest valid pair until a newer record says otherwise | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [FND-208](plan/tickets/FND-208.md) | The size check of a pull request measures a chart that has dependencies | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| [FND-900](plan/tickets/FND-900.md) | Topology soak fixes (standing package) | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [INF-040](plan/tickets/INF-040.md) | Chart bp-kured with the node patch configuration | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [INF-051](plan/tickets/INF-051.md) | Check INF-G01: coordinated reboot, as a suite file | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [INF-052](plan/tickets/INF-052.md) | Check INF-G01: upgrade windows and recovery; set to required | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
@@ -412,6 +436,13 @@ Deployed counts merged tasks whose merge commit is an ancestor of the commit the
 | [INF-513](plan/tickets/INF-513.md) | Runner test task: the ZAP baseline scan and its SARIF report (profile web-passive) | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [INF-515](plan/tickets/INF-515.md) | Kill route; check INF-G07 | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [INF-520](plan/tickets/INF-520.md) | Agent tool and approval screens | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| INF-601 | A node pool accepts a machine size with a dash in its name | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| INF-602 | Every AWS node registers and gets its route before the kit starts | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| INF-603 | The whole provider module is staged into the work folder | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| INF-604 | The agents on every machine ask for the CPU they use | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| INF-605 | AWS worker nodes carry the region label | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| INF-606 | The file-watch limits are set before the node's cluster agent starts | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| INF-607 | No provider setting is null at the plain listener stage | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [INF-910](plan/tickets/INF-910.md) | Windows Server 2022 and later over SSH: facts, pending-update report, patch | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [INF-920](plan/tickets/INF-920.md) | Windows before 2022 over HTTPS remote management with a rotated password | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [INF-930](plan/tickets/INF-930.md) | Source type hypervisor | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
@@ -470,7 +501,15 @@ Deployed counts merged tasks whose merge commit is an ancestor of the commit the
 | [NET-255](plan/tickets/NET-255.md) | Journey WAF, its corpus and gate check NET-G15 as expected-fail | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [NET-259](plan/tickets/NET-259.md) | The console shows each Gateway's firewall state and commits the sovereign-admin's choice | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [NET-328](plan/tickets/NET-328.md) | Console: the cluster class is a choice, and features follow its capabilities | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
-| NET-329 | The managed class passes the acceptance suite on the National Cloud | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| [NET-329](plan/tickets/NET-329.md) | The managed class passes the acceptance suite on the reference cloud | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| NET-601 | Network policies admit the gateway by its entity | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| NET-602 | Every rendered release carries the listener stage | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| NET-603 | The gateway speaks HTTP/2 | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| NET-604 | The gateway Service in host-network mode holds no node port | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| NET-605 | The DNS front takes its place on a full node | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| NET-606 | The mesh test waits for the restart of the key-value store | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| NET-607 | The zone Job's Pod is no longer an address of the name server's Service | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| NET-608 | The first boot installs the network agent version of the kit | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [PRD-101](plan/tickets/PRD-101.md) | Vendor the six public documents and write the profile | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [PRD-102](plan/tickets/PRD-102.md) | Generated types and server interfaces (oapi-codegen, strict server) | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [PRD-103](plan/tickets/PRD-103.md) | Ledger port and conformance kit | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
@@ -564,6 +603,9 @@ Deployed counts merged tasks whose merge commit is an ancestor of the commit the
 | [SEC-291](plan/tickets/SEC-291.md) | Database engine across regions | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [SEC-300](plan/tickets/SEC-300.md) | Dynamic database users for one first-party service | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [SEC-310](plan/tickets/SEC-310.md) | SSH certificate authority | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| SEC-601 | The secret store's plain manifests take their address from the stage | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| SEC-602 | The verify step of the secret store reads the registry | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| SEC-603 | The registry's version is raised and its password-reset flow is off | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [SOV-030](plan/tickets/SOV-030.md) | Wipe refuses a handed-over Sovereign without confirmation | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [SOV-035](plan/tickets/SOV-035.md) | Delete the ProvisioningState kind and its unwired store | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [SOV-110](plan/tickets/SOV-110.md) | Contract C5: schema, kit key list, the upstream package and its validator | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
@@ -604,6 +646,11 @@ Deployed counts merged tasks whose merge commit is an ancestor of the commit the
 | [SOV-521](plan/tickets/SOV-521.md) | The release route promotes one region per request and rolls a region back to its recorded main | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [SOV-522](plan/tickets/SOV-522.md) | The release stage applies the provider pivot again where a candidate changes a package line | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [SOV-523](plan/tickets/SOV-523.md) | A delivery of the release route resumes after one eviction of any of its Pods | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| SOV-601 | A program in use is never written in place, and a job reports its final state | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| SOV-602 | The certificate bootstrap names the listener's issuer, and the metrics chart installs its kinds | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| SOV-603 | Five repairs of the first boot found on one fresh install | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| SOV-604 | The Sovereign's provider-pack repository is filled | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| SOV-605 | A parent uses its own credentials for a sovereign-admin only | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [SOV-610](plan/tickets/SOV-610.md) | Lifecycle journey L1, zero touch, on the train | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [SOV-710](plan/tickets/SOV-710.md) | Node scaling by Git commit | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [SOV-760](plan/tickets/SOV-760.md) | Kit keys are set by commit and at provisioning | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
@@ -634,8 +681,11 @@ Deployed counts merged tasks whose merge commit is an ancestor of the commit the
 | [SVC-280](plan/tickets/SVC-280.md) | The dialog offers the implementation; capabilities routes | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [SVC-320](plan/tickets/SVC-320.md) | The postgres contract, in-cluster | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [SVC-360](plan/tickets/SVC-360.md) | Delete the unused backing-service generator (after the topology freeze) | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| SVC-601 | The message server delivers after a restored stream, and the plain listener only redirects | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| SVC-602 | The database binder follows one rule for every consumer | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
+| SVC-603 | The database binding Jobs name a CPU limit | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 
-<details><summary>Of these, proven only by a fresh installation: 251 tasks, none validated</summary>
+<details><summary>Of these, proven only by a fresh installation: 250 tasks, none validated</summary>
 
 | Task | What it does | State |
 |---|---|---|
@@ -700,7 +750,6 @@ Deployed counts merged tasks whose merge commit is an ancestor of the commit the
 | [CLD-201](plan/tickets/CLD-201.md) | AWS bootstrap module | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CLD-202](plan/tickets/CLD-202.md) | AWS profile, adapter and overlay | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CLD-203](plan/tickets/CLD-203.md) | AWS unit module nodepool and its Composition | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
-| CLD-204 | AWS live walk | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CLD-212](plan/tickets/CLD-212.md) | Hard-zero directories; retire the old guard | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CLD-221](plan/tickets/CLD-221.md) | Object storage, native side: unit module day2/objectbucket and Composition objectbucket-native | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
 | [CLD-222](plan/tickets/CLD-222.md) | PostgreSQL, native side: unit module day2/postgresinstance and Composition postgresinstance-native | deployed in `rc/20261225T100929Z-af5559e`, not yet validated |
@@ -893,19 +942,113 @@ Deployed counts merged tasks whose merge commit is an ancestor of the commit the
 
 </details>
 
-<details><summary>Of these, proven in CI with no environment (checks, guards, tests, records, lab results): 225 tasks</summary>
+<details><summary>Of these, proven in CI with no environment (checks, guards, tests, records, lab results): 229 tasks</summary>
 
-ACC-020, ACC-030, [ACC-040](plan/tickets/ACC-040.md), [ACC-050](plan/tickets/ACC-050.md), [ACC-060](plan/tickets/ACC-060.md), [ACC-140](plan/tickets/ACC-140.md), [ACC-201](plan/tickets/ACC-201.md), [ACC-221](plan/tickets/ACC-221.md), AIP-010, AIP-020, [AIP-030](plan/tickets/AIP-030.md), [AIP-031](plan/tickets/AIP-031.md), [AIP-050](plan/tickets/AIP-050.md), [AIP-060](plan/tickets/AIP-060.md), [AIP-250](plan/tickets/AIP-250.md), [BSS-010](plan/tickets/BSS-010.md), [BSS-020](plan/tickets/BSS-020.md), [BSS-050](plan/tickets/BSS-050.md), [BSS-103](plan/tickets/BSS-103.md), [BSS-141](plan/tickets/BSS-141.md), [BSS-201](plan/tickets/BSS-201.md), [BSS-S1](plan/tickets/BSS-S1.md), BSS-S2, [CLD-010](plan/tickets/CLD-010.md), CLD-050, CLD-055, [CLD-063](plan/tickets/CLD-063.md), [CLD-070](plan/tickets/CLD-070.md), [CLD-071](plan/tickets/CLD-071.md), [CLD-075](plan/tickets/CLD-075.md), [CLD-076](plan/tickets/CLD-076.md), [CLD-087](plan/tickets/CLD-087.md), [CLD-114](plan/tickets/CLD-114.md), [CLD-164](plan/tickets/CLD-164.md), CLD-166, [CLD-211](plan/tickets/CLD-211.md), [CMP-005](plan/tickets/CMP-005.md), [CMP-012](plan/tickets/CMP-012.md), [CMP-014](plan/tickets/CMP-014.md), CMP-S1, CMP-S2, CMP-S3, CMP-S4, CMP-S5, CMP-S6, [CTL-010](plan/tickets/CTL-010.md), [CTL-020](plan/tickets/CTL-020.md), [CTL-025](plan/tickets/CTL-025.md), [CTL-044](plan/tickets/CTL-044.md), [CTL-045](plan/tickets/CTL-045.md), CTL-050, CTL-055, [CTL-060](plan/tickets/CTL-060.md), [CTL-061](plan/tickets/CTL-061.md), [CTL-170](plan/tickets/CTL-170.md), [CTL-201](plan/tickets/CTL-201.md), [CTL-800](plan/tickets/CTL-800.md), [CTL-815](plan/tickets/CTL-815.md), FND-001, FND-002, [FND-011](plan/tickets/FND-011.md), [FND-012](plan/tickets/FND-012.md), [FND-013](plan/tickets/FND-013.md), [FND-015](plan/tickets/FND-015.md), [FND-017](plan/tickets/FND-017.md), [FND-018](plan/tickets/FND-018.md), [FND-019](plan/tickets/FND-019.md), [FND-020](plan/tickets/FND-020.md), [FND-021](plan/tickets/FND-021.md), [FND-022](plan/tickets/FND-022.md), [FND-023](plan/tickets/FND-023.md), [FND-024](plan/tickets/FND-024.md), [FND-025](plan/tickets/FND-025.md), [FND-026](plan/tickets/FND-026.md), [FND-027](plan/tickets/FND-027.md), [FND-028](plan/tickets/FND-028.md), [FND-029](plan/tickets/FND-029.md), [FND-031](plan/tickets/FND-031.md), [FND-040](plan/tickets/FND-040.md), [FND-042](plan/tickets/FND-042.md), [FND-043](plan/tickets/FND-043.md), [FND-044](plan/tickets/FND-044.md), [FND-045](plan/tickets/FND-045.md), [FND-046](plan/tickets/FND-046.md), [FND-051](plan/tickets/FND-051.md), [FND-052](plan/tickets/FND-052.md), [FND-053](plan/tickets/FND-053.md), [FND-054](plan/tickets/FND-054.md), [FND-055](plan/tickets/FND-055.md), [FND-056](plan/tickets/FND-056.md), [FND-057](plan/tickets/FND-057.md), [FND-058](plan/tickets/FND-058.md), [FND-059](plan/tickets/FND-059.md), [FND-061](plan/tickets/FND-061.md), [FND-062](plan/tickets/FND-062.md), [FND-063](plan/tickets/FND-063.md), [FND-064](plan/tickets/FND-064.md), [FND-065](plan/tickets/FND-065.md), [FND-071](plan/tickets/FND-071.md), [FND-072](plan/tickets/FND-072.md), [FND-074](plan/tickets/FND-074.md), [FND-080](plan/tickets/FND-080.md), [FND-088](plan/tickets/FND-088.md), [FND-091](plan/tickets/FND-091.md), [FND-092](plan/tickets/FND-092.md), [FND-096](plan/tickets/FND-096.md), [FND-098](plan/tickets/FND-098.md), [FND-099](plan/tickets/FND-099.md), [FND-101](plan/tickets/FND-101.md), [FND-102](plan/tickets/FND-102.md), [FND-103](plan/tickets/FND-103.md), [FND-104](plan/tickets/FND-104.md), [FND-105](plan/tickets/FND-105.md), [FND-106](plan/tickets/FND-106.md), [FND-107](plan/tickets/FND-107.md), [FND-110](plan/tickets/FND-110.md), [FND-143](plan/tickets/FND-143.md), [FND-166](plan/tickets/FND-166.md), [FND-173](plan/tickets/FND-173.md), [FND-181](plan/tickets/FND-181.md), [FND-201](plan/tickets/FND-201.md), [FND-202](plan/tickets/FND-202.md), [FND-206](plan/tickets/FND-206.md), [INF-010](plan/tickets/INF-010.md), [INF-020](plan/tickets/INF-020.md), INF-030, [INF-070](plan/tickets/INF-070.md), [INF-135](plan/tickets/INF-135.md), [INF-210](plan/tickets/INF-210.md), [INF-350](plan/tickets/INF-350.md), [INF-530](plan/tickets/INF-530.md), [INF-710](plan/tickets/INF-710.md), [MIG-010](plan/tickets/MIG-010.md), [MIG-030](plan/tickets/MIG-030.md), MIG-050, [MIG-060](plan/tickets/MIG-060.md), [MIG-102](plan/tickets/MIG-102.md), [MIG-170](plan/tickets/MIG-170.md), MIG-180, [NET-033](plan/tickets/NET-033.md), [NET-050](plan/tickets/NET-050.md), [NET-052](plan/tickets/NET-052.md), [NET-055](plan/tickets/NET-055.md), [NET-090](plan/tickets/NET-090.md), [NET-102](plan/tickets/NET-102.md), [NET-120](plan/tickets/NET-120.md), [NET-121](plan/tickets/NET-121.md), [NET-221](plan/tickets/NET-221.md), [NET-222](plan/tickets/NET-222.md), [NET-227](plan/tickets/NET-227.md), [NET-251](plan/tickets/NET-251.md), [NET-252](plan/tickets/NET-252.md), [NET-253](plan/tickets/NET-253.md), [NET-270](plan/tickets/NET-270.md), [NET-280](plan/tickets/NET-280.md), NET-290, NET-300, [NET-321](plan/tickets/NET-321.md), [NET-330](plan/tickets/NET-330.md), [PRD-010](plan/tickets/PRD-010.md), [PRD-020](plan/tickets/PRD-020.md), [PRD-030](plan/tickets/PRD-030.md), PRD-040, [PRD-050](plan/tickets/PRD-050.md), PRD-060, [PRD-061](plan/tickets/PRD-061.md), PRD-070, PRD-080, [PRD-106](plan/tickets/PRD-106.md), [PRD-505](plan/tickets/PRD-505.md), [SEC-005](plan/tickets/SEC-005.md), [SEC-006](plan/tickets/SEC-006.md), [SEC-090](plan/tickets/SEC-090.md), [SEC-095](plan/tickets/SEC-095.md), [SEC-096](plan/tickets/SEC-096.md), [SEC-110](plan/tickets/SEC-110.md), [SEC-115](plan/tickets/SEC-115.md), [SEC-125](plan/tickets/SEC-125.md), [SEC-126](plan/tickets/SEC-126.md), [SEC-127](plan/tickets/SEC-127.md), SEC-130, SEC-135, SEC-140, [SEC-227](plan/tickets/SEC-227.md), [SEC-248](plan/tickets/SEC-248.md), [SEC-251](plan/tickets/SEC-251.md), [SEC-258](plan/tickets/SEC-258.md), [SEC-261](plan/tickets/SEC-261.md), SEC-271, SEC-280, [SEC-335](plan/tickets/SEC-335.md), [SOV-010](plan/tickets/SOV-010.md), [SOV-040](plan/tickets/SOV-040.md), [SOV-050](plan/tickets/SOV-050.md), SOV-060, SOV-070, SOV-080, SOV-090, [SOV-139](plan/tickets/SOV-139.md), [SOV-143](plan/tickets/SOV-143.md), [SOV-148](plan/tickets/SOV-148.md), [SOV-210](plan/tickets/SOV-210.md), [SOV-212](plan/tickets/SOV-212.md), [SOV-321](plan/tickets/SOV-321.md), [SOV-620](plan/tickets/SOV-620.md), [SOV-722](plan/tickets/SOV-722.md), [SOV-750](plan/tickets/SOV-750.md), [SVC-010](plan/tickets/SVC-010.md), [SVC-020](plan/tickets/SVC-020.md), [SVC-040](plan/tickets/SVC-040.md), [SVC-041](plan/tickets/SVC-041.md), SVC-120, [SVC-150](plan/tickets/SVC-150.md), [SVC-161](plan/tickets/SVC-161.md), [SVC-162](plan/tickets/SVC-162.md), [SVC-163](plan/tickets/SVC-163.md), [SVC-164](plan/tickets/SVC-164.md), [SVC-166](plan/tickets/SVC-166.md), [SVC-205](plan/tickets/SVC-205.md), SVC-210, [SVC-250](plan/tickets/SVC-250.md), SVC-315, SVC-340, SVC-350, SVC-365.
+ACC-020, ACC-030, [ACC-040](plan/tickets/ACC-040.md), [ACC-050](plan/tickets/ACC-050.md), [ACC-060](plan/tickets/ACC-060.md), [ACC-140](plan/tickets/ACC-140.md), [ACC-201](plan/tickets/ACC-201.md), [ACC-221](plan/tickets/ACC-221.md), AIP-010, AIP-020, [AIP-030](plan/tickets/AIP-030.md), [AIP-031](plan/tickets/AIP-031.md), [AIP-050](plan/tickets/AIP-050.md), [AIP-060](plan/tickets/AIP-060.md), [AIP-250](plan/tickets/AIP-250.md), [BSS-010](plan/tickets/BSS-010.md), [BSS-020](plan/tickets/BSS-020.md), [BSS-050](plan/tickets/BSS-050.md), [BSS-103](plan/tickets/BSS-103.md), [BSS-141](plan/tickets/BSS-141.md), [BSS-201](plan/tickets/BSS-201.md), [BSS-S1](plan/tickets/BSS-S1.md), BSS-S2, [CLD-010](plan/tickets/CLD-010.md), CLD-050, CLD-055, [CLD-063](plan/tickets/CLD-063.md), [CLD-070](plan/tickets/CLD-070.md), [CLD-071](plan/tickets/CLD-071.md), [CLD-075](plan/tickets/CLD-075.md), [CLD-076](plan/tickets/CLD-076.md), [CLD-087](plan/tickets/CLD-087.md), [CLD-114](plan/tickets/CLD-114.md), [CLD-164](plan/tickets/CLD-164.md), CLD-166, [CLD-211](plan/tickets/CLD-211.md), [CMP-005](plan/tickets/CMP-005.md), [CMP-012](plan/tickets/CMP-012.md), [CMP-014](plan/tickets/CMP-014.md), CMP-S1, CMP-S2, CMP-S3, CMP-S4, CMP-S5, CMP-S6, [CTL-010](plan/tickets/CTL-010.md), [CTL-020](plan/tickets/CTL-020.md), [CTL-025](plan/tickets/CTL-025.md), [CTL-044](plan/tickets/CTL-044.md), [CTL-045](plan/tickets/CTL-045.md), CTL-050, CTL-055, [CTL-060](plan/tickets/CTL-060.md), [CTL-061](plan/tickets/CTL-061.md), [CTL-170](plan/tickets/CTL-170.md), [CTL-201](plan/tickets/CTL-201.md), [CTL-800](plan/tickets/CTL-800.md), [CTL-815](plan/tickets/CTL-815.md), FND-001, FND-002, [FND-011](plan/tickets/FND-011.md), [FND-012](plan/tickets/FND-012.md), [FND-013](plan/tickets/FND-013.md), [FND-015](plan/tickets/FND-015.md), [FND-017](plan/tickets/FND-017.md), [FND-018](plan/tickets/FND-018.md), [FND-019](plan/tickets/FND-019.md), [FND-020](plan/tickets/FND-020.md), [FND-021](plan/tickets/FND-021.md), [FND-022](plan/tickets/FND-022.md), [FND-023](plan/tickets/FND-023.md), [FND-024](plan/tickets/FND-024.md), [FND-025](plan/tickets/FND-025.md), [FND-026](plan/tickets/FND-026.md), [FND-027](plan/tickets/FND-027.md), [FND-028](plan/tickets/FND-028.md), [FND-029](plan/tickets/FND-029.md), [FND-031](plan/tickets/FND-031.md), [FND-040](plan/tickets/FND-040.md), [FND-042](plan/tickets/FND-042.md), [FND-043](plan/tickets/FND-043.md), [FND-044](plan/tickets/FND-044.md), [FND-045](plan/tickets/FND-045.md), [FND-046](plan/tickets/FND-046.md), [FND-051](plan/tickets/FND-051.md), [FND-052](plan/tickets/FND-052.md), [FND-053](plan/tickets/FND-053.md), [FND-054](plan/tickets/FND-054.md), [FND-055](plan/tickets/FND-055.md), [FND-056](plan/tickets/FND-056.md), [FND-057](plan/tickets/FND-057.md), [FND-058](plan/tickets/FND-058.md), [FND-059](plan/tickets/FND-059.md), [FND-061](plan/tickets/FND-061.md), [FND-062](plan/tickets/FND-062.md), [FND-063](plan/tickets/FND-063.md), [FND-064](plan/tickets/FND-064.md), [FND-065](plan/tickets/FND-065.md), [FND-071](plan/tickets/FND-071.md), [FND-072](plan/tickets/FND-072.md), [FND-074](plan/tickets/FND-074.md), [FND-080](plan/tickets/FND-080.md), [FND-088](plan/tickets/FND-088.md), [FND-091](plan/tickets/FND-091.md), [FND-092](plan/tickets/FND-092.md), [FND-096](plan/tickets/FND-096.md), [FND-098](plan/tickets/FND-098.md), [FND-099](plan/tickets/FND-099.md), [FND-101](plan/tickets/FND-101.md), [FND-102](plan/tickets/FND-102.md), [FND-103](plan/tickets/FND-103.md), [FND-104](plan/tickets/FND-104.md), [FND-105](plan/tickets/FND-105.md), [FND-106](plan/tickets/FND-106.md), [FND-107](plan/tickets/FND-107.md), [FND-110](plan/tickets/FND-110.md), [FND-143](plan/tickets/FND-143.md), [FND-166](plan/tickets/FND-166.md), [FND-173](plan/tickets/FND-173.md), [FND-181](plan/tickets/FND-181.md), [FND-201](plan/tickets/FND-201.md), [FND-202](plan/tickets/FND-202.md), [FND-206](plan/tickets/FND-206.md), FND-603, FND-604, FND-605, FND-606, [INF-010](plan/tickets/INF-010.md), [INF-020](plan/tickets/INF-020.md), INF-030, [INF-070](plan/tickets/INF-070.md), [INF-135](plan/tickets/INF-135.md), [INF-210](plan/tickets/INF-210.md), [INF-350](plan/tickets/INF-350.md), [INF-530](plan/tickets/INF-530.md), [INF-710](plan/tickets/INF-710.md), [MIG-010](plan/tickets/MIG-010.md), [MIG-030](plan/tickets/MIG-030.md), MIG-050, [MIG-060](plan/tickets/MIG-060.md), [MIG-102](plan/tickets/MIG-102.md), [MIG-170](plan/tickets/MIG-170.md), [MIG-180](plan/tickets/MIG-180.md), [NET-033](plan/tickets/NET-033.md), [NET-050](plan/tickets/NET-050.md), [NET-052](plan/tickets/NET-052.md), [NET-055](plan/tickets/NET-055.md), [NET-090](plan/tickets/NET-090.md), [NET-102](plan/tickets/NET-102.md), [NET-120](plan/tickets/NET-120.md), [NET-121](plan/tickets/NET-121.md), [NET-221](plan/tickets/NET-221.md), [NET-222](plan/tickets/NET-222.md), [NET-227](plan/tickets/NET-227.md), [NET-251](plan/tickets/NET-251.md), [NET-252](plan/tickets/NET-252.md), [NET-253](plan/tickets/NET-253.md), [NET-270](plan/tickets/NET-270.md), [NET-280](plan/tickets/NET-280.md), NET-290, NET-300, [NET-321](plan/tickets/NET-321.md), [NET-330](plan/tickets/NET-330.md), [PRD-010](plan/tickets/PRD-010.md), [PRD-020](plan/tickets/PRD-020.md), [PRD-030](plan/tickets/PRD-030.md), PRD-040, [PRD-050](plan/tickets/PRD-050.md), PRD-060, [PRD-061](plan/tickets/PRD-061.md), PRD-070, PRD-080, [PRD-106](plan/tickets/PRD-106.md), [PRD-505](plan/tickets/PRD-505.md), [SEC-005](plan/tickets/SEC-005.md), [SEC-006](plan/tickets/SEC-006.md), [SEC-090](plan/tickets/SEC-090.md), [SEC-095](plan/tickets/SEC-095.md), [SEC-096](plan/tickets/SEC-096.md), [SEC-110](plan/tickets/SEC-110.md), [SEC-115](plan/tickets/SEC-115.md), [SEC-125](plan/tickets/SEC-125.md), [SEC-126](plan/tickets/SEC-126.md), [SEC-127](plan/tickets/SEC-127.md), SEC-130, SEC-135, SEC-140, [SEC-227](plan/tickets/SEC-227.md), [SEC-248](plan/tickets/SEC-248.md), [SEC-251](plan/tickets/SEC-251.md), [SEC-258](plan/tickets/SEC-258.md), [SEC-261](plan/tickets/SEC-261.md), SEC-271, SEC-280, [SEC-335](plan/tickets/SEC-335.md), [SOV-010](plan/tickets/SOV-010.md), [SOV-040](plan/tickets/SOV-040.md), [SOV-050](plan/tickets/SOV-050.md), SOV-060, SOV-070, SOV-080, SOV-090, [SOV-139](plan/tickets/SOV-139.md), [SOV-143](plan/tickets/SOV-143.md), [SOV-148](plan/tickets/SOV-148.md), [SOV-210](plan/tickets/SOV-210.md), [SOV-212](plan/tickets/SOV-212.md), [SOV-321](plan/tickets/SOV-321.md), [SOV-620](plan/tickets/SOV-620.md), [SOV-722](plan/tickets/SOV-722.md), [SOV-750](plan/tickets/SOV-750.md), [SVC-010](plan/tickets/SVC-010.md), [SVC-020](plan/tickets/SVC-020.md), [SVC-040](plan/tickets/SVC-040.md), [SVC-041](plan/tickets/SVC-041.md), SVC-120, [SVC-150](plan/tickets/SVC-150.md), [SVC-161](plan/tickets/SVC-161.md), [SVC-162](plan/tickets/SVC-162.md), [SVC-163](plan/tickets/SVC-163.md), [SVC-164](plan/tickets/SVC-164.md), [SVC-166](plan/tickets/SVC-166.md), [SVC-205](plan/tickets/SVC-205.md), SVC-210, [SVC-250](plan/tickets/SVC-250.md), SVC-315, SVC-340, [SVC-350](plan/tickets/SVC-350.md), [SVC-365](plan/tickets/SVC-365.md).
 
 </details>
 
-### Merged and NOT deployed (0)
+### Merged and NOT deployed (91)
 
-A merged task is not deployed when its merge came after the commit the environment runs; it reaches the environment with the next candidate that holds it. None today: every one of the 1054 done markers on main is in `rc/20261225T100929Z-af5559e`.
+A merged task is not deployed when its merge came after the commit the environment runs; it reaches the environment with the next candidate that holds it. These 91 merged after `rc/20261225T100929Z-af5559e` was cut.
+
+| Task | What it does | State on the environment |
+|---|---|---|
+| ACC-605 | The hand-over link never comes from the replay | **not deployed**, merged after the running candidate |
+| ACC-606 | The console cookie belongs to its own host only | **not deployed**, merged after the running candidate |
+| ACC-607 | The log of the sign-in gate (11373) | **not deployed**, merged after the running candidate |
+| ACC-608 | The sign-in page names what the visitor opens | **not deployed**, merged after the running candidate |
+| ACC-609 | The sign-in page and its API refuse a malformed address | **not deployed**, merged after the running candidate |
+| ACC-611 | A sign-in code stays valid when the mail service answers late | **not deployed**, merged after the running candidate |
+| ACC-618 | The audit list shows only what happened | **not deployed**, merged after the running candidate |
+| ACC-619 | The owner of an Organization reaches what is his, and is offered no page of the whole installation | **not deployed**, merged after the running candidate |
+| ACC-620 | A customer's Organization has its own identity, and no application is public before its sign-in is set | **not deployed**, merged after the running candidate |
+| ACC-626 | Gate check ACC-G14 creates a session pod that the session-pod policy admits | **not deployed**, merged after the running candidate |
+| AIP-607 | The image of the agent workspace (11383) | **not deployed**, merged after the running candidate |
+| AIP-608 | A person who waits goes before bulk work at the model back end | **not deployed**, merged after the running candidate |
+| AIP-609 | A stand-in answers while the model back end holds no login | **not deployed**, merged after the running candidate |
+| AIP-610 | The agent platform starts on a fresh install | **not deployed**, merged after the running candidate |
+| AIP-612 | The model gateway reads its provider key by the hand-in it is given | **not deployed**, merged after the running candidate |
+| AIP-613 | The model gateway answers for four more model names | **not deployed**, merged after the running candidate |
+| AIP-615 | The agent workspace's image is built from the next version of its source | **not deployed**, merged after the running candidate |
+| AIP-616 | The gate of the agent workspace says what happened and offers the way on | **not deployed**, merged after the running candidate |
+| AIP-621 | A new installation's model gateway can read the keys that verify agent tokens | **not deployed**, merged after the running candidate |
+| BSS-602 | The billing service checks its own server (11381) | **not deployed**, merged after the running candidate |
+| BSS-603 | The storefront's first visitor gets the prices | **not deployed**, merged after the running candidate |
+| BSS-609 | An order on an installation of two regions completes, or says why it cannot | **not deployed**, merged after the running candidate |
+| CMP-604 | The metric store (11377) | **not deployed**, merged after the running candidate |
+| CTL-604 | The console says what an uninstall does (11382) | **not deployed**, merged after the running candidate |
+| CTL-605 | The console's primary button is filled in the brand colour | **not deployed**, merged after the running candidate |
+| CTL-606 | A refused own cloud key moves the focus to the reason every time | **not deployed**, merged after the running candidate |
+| CTL-612 | A handed-over Sovereign knows its own cloud installation | **not deployed**, merged after the running candidate |
+| CTL-614 | The console's menu stays on every page, and sign-in returns to the page that was asked for | **not deployed**, merged after the running candidate |
+| CTL-822 | An install that converges after its budget reaches its hand-over by itself | **not deployed**, merged after the running candidate |
+| CTL-823 | After the hand-over the Sovereign's own API takes up the link between its regions at once, not at its next restart | **not deployed**, merged after the running candidate |
+| [FND-601](plan/tickets/FND-601.md) | Every repair merged to main is a task of the plan with points | **not deployed**, merged after the running candidate |
+| FND-607 | The register names the new virtual-cluster chart | **not deployed**, merged after the running candidate |
+| FND-608 | A chart's default render names images that exist | **not deployed**, merged after the running candidate |
+| FND-611 | A guard parses every published chart strictly | **not deployed**, merged after the running candidate |
+| INF-608 | Unready Pods never hold up the drain of a node (11379) | **not deployed**, merged after the running candidate |
+| INF-609 | The storage helper reaches the cluster's API (11385) | **not deployed**, merged after the running candidate |
+| INF-611 | The kit's value sets name the regions like the modules | **not deployed**, merged after the running candidate |
+| INF-612 | The node content gets a new version | **not deployed**, merged after the running candidate |
+| INF-613 | The node content gets its next version | **not deployed**, merged after the running candidate |
+| INF-614 | A node never upgrades its own packages | **not deployed**, merged after the running candidate |
+| INF-616 | The nightly scan of the nodes ends with a result on every node, and a release holds every image it needs | **not deployed**, merged after the running candidate |
+| INF-617 | The second region takes the address of the origin registry from the parent | **not deployed**, merged after the running candidate |
+| INF-618 | Each region's registry keeps its own database and answers its own region | **not deployed**, merged after the running candidate |
+| [NET-332](plan/tickets/NET-332.md) | The public UDP port of a product: who admits it and where its pod runs | **not deployed**, merged after the running candidate |
+| NET-609 | The link of two regions (11387) | **not deployed**, merged after the running candidate |
+| NET-610 | The network rules of an Organization name the DNS servers (11374) | **not deployed**, merged after the running candidate |
+| NET-611 | Two regions expect two name servers (11386) | **not deployed**, merged after the running candidate |
+| NET-612 | The link attempt delivers the network registry | **not deployed**, merged after the running candidate |
+| NET-613 | The tunnel agent sets its routes again | **not deployed**, merged after the running candidate |
+| NET-615 | The name-server chart installs in a two-region Sovereign with its own zone | **not deployed**, merged after the running candidate |
+| NET-616 | The console stores the model gateway's provider key and reads its state | **not deployed**, merged after the running candidate |
+| NET-617 | The DHCP search domain of the cloud's network does not reach the Pods | **not deployed**, merged after the running candidate |
+| NET-618 | The name servers' admin page runs in one region, beside its database | **not deployed**, merged after the running candidate |
+| NET-619 | The second region's name server receives the zones: a transfer key that stands is not written again | **not deployed**, merged after the running candidate |
+| NET-620 | A generated value shared by two regions ends equal in both, also when one was unreachable at first | **not deployed**, merged after the running candidate |
+| NET-621 | A database's instances reach each other's status port, so a slow API server no longer ends the primary | **not deployed**, merged after the running candidate |
+| NET-622 | An application that runs is shown as Ready | **not deployed**, merged after the running candidate |
+| [SEC-263](plan/tickets/SEC-263.md) | External Secrets to the current 2.x minor | **not deployed**, merged after the running candidate |
+| SEC-604 | Region checks, stored kubeconfigs, the post-back bearer and session tokens (11375) | **not deployed**, merged after the running candidate |
+| SEC-605 | The account token stays out of process arguments (11372) | **not deployed**, merged after the running candidate |
+| SEC-606 | Only the cluster and Flux act as the secret store's service accounts (11376) | **not deployed**, merged after the running candidate |
+| SEC-607 | The follower region's authorities are signed when its mounts are empty | **not deployed**, merged after the running candidate |
+| SEC-608 | The mesh servers of every region trust the common root | **not deployed**, merged after the running candidate |
+| SEC-610 | The copy of the function test's database account keeps its identity after the test | **not deployed**, merged after the running candidate |
+| SEC-612 | After the hand-over a Sovereign's own API reads the public root of its primary store | **not deployed**, merged after the running candidate |
+| SEC-614 | A second region's mesh certificates are issued by themselves once its authority is signed | **not deployed**, merged after the running candidate |
+| SOV-606 | The hand-over calls carry a token of the parent (11369) | **not deployed**, merged after the running candidate |
+| SOV-607 | The cutover step copies the release the Sovereign runs (11370) | **not deployed**, merged after the running candidate |
+| SOV-608 | A wipe destroys with the variables of the create and keeps the record (11371) | **not deployed**, merged after the running candidate |
+| SOV-609 | The sources of the cutover follow the release | **not deployed**, merged after the running candidate |
+| SOV-611 | The cutover asks the owner for the registry and cloud key | **not deployed**, merged after the running candidate |
+| SOV-612 | The drain of the registry is bounded in time (11380) | **not deployed**, merged after the running candidate |
+| SOV-613 | The second region's Git backfill never gives up for good | **not deployed**, merged after the running candidate |
+| SOV-615 | The provider pack's push waits for a file the mirror does not serve yet | **not deployed**, merged after the running candidate |
+| SOV-616 | The seed-repo commit has a fixed summary for any number and length of region names | **not deployed**, merged after the running candidate |
+| SOV-617 | A first-boot Job whose input comes late is run again until it has succeeded | **not deployed**, merged after the running candidate |
+| SOV-618 | After the seed, Git owns the root objects of a Sovereign | **not deployed**, merged after the running candidate |
+| SVC-604 | A Sovereign offers its notification service to its children | **not deployed**, merged after the running candidate |
+| SVC-605 | Charts and services start in a fresh install | **not deployed**, merged after the running candidate |
+| SVC-606 | Every platform database is backed up | **not deployed**, merged after the running candidate |
+| SVC-607 | The sentinel of a replica (11388) | **not deployed**, merged after the running candidate |
+| SVC-608 | A new Sovereign sends its sign-in codes through its parent | **not deployed**, merged after the running candidate |
+| SVC-610 | The sign-in Job of the WordPress chart holds each label key once | **not deployed**, merged after the running candidate |
+| SVC-611 | The sign-in mail says who asked, for what and who sent it | **not deployed**, merged after the running candidate |
+| SVC-614 | The two-region database chart's function test runs where its cluster client exists | **not deployed**, merged after the running candidate |
+| SVC-615 | The notification chart pins the image with the repaired sign-in mail | **not deployed**, merged after the running candidate |
+| SVC-617 | An installation signs the mail of its own domain and publishes its mail records | **not deployed**, merged after the running candidate |
+| SVC-618 | A function test that ran before its component was up runs again | **not deployed**, merged after the running candidate |
+| SVC-619 | The platform's own services reach their neighbours on a new installation | **not deployed**, merged after the running candidate |
+| SVC-622 | The sign-in code mail and the notification mail are written the way a receiving server expects | **not deployed**, merged after the running candidate |
+| SVC-625 | The compliance model keeps its findings in order instead of sorting all of them per event | **not deployed**, merged after the running candidate |
 
 ## The environment: its events, installations and defects
 
-hw307 runs candidate `rc/20261225T100929Z-af5559e` (commit af5559e) since 25 Dec 15:57 UTC, installed with 0 hand changes: failed on its time limit on 25 Dec at 18:41 UTC; repaired forward by hand, not ready. Of the 22 repairs of main merged for the fires, [#7898](https://github.com/openova-io/openova/pull/7898), [#7906](https://github.com/openova-io/openova/pull/7906), [#7905](https://github.com/openova-io/openova/pull/7905), [#7904](https://github.com/openova-io/openova/pull/7904), [#7907](https://github.com/openova-io/openova/pull/7907), [#7910](https://github.com/openova-io/openova/pull/7910), [#7911](https://github.com/openova-io/openova/pull/7911), [#7913](https://github.com/openova-io/openova/pull/7913), [#7914](https://github.com/openova-io/openova/pull/7914), [#7915](https://github.com/openova-io/openova/pull/7915), [#7916](https://github.com/openova-io/openova/pull/7916), [#7917](https://github.com/openova-io/openova/pull/7917), [#7918](https://github.com/openova-io/openova/pull/7918), [#7919](https://github.com/openova-io/openova/pull/7919), [#7920](https://github.com/openova-io/openova/pull/7920), [#7921](https://github.com/openova-io/openova/pull/7921), [#7923](https://github.com/openova-io/openova/pull/7923), [#7924](https://github.com/openova-io/openova/pull/7924), [#7925](https://github.com/openova-io/openova/pull/7925), [#7926](https://github.com/openova-io/openova/pull/7926), [#7927](https://github.com/openova-io/openova/pull/7927), [#7928](https://github.com/openova-io/openova/pull/7928) are in the running candidate; all are on the environment.
+hw307 runs candidate `rc/20261225T100929Z-af5559e` (commit af5559e) since 25 Dec 15:57 UTC, installed with a number of hand changes not yet proven (no record on main): failed on its time limit on 25 Dec at 18:41 UTC; repaired forward by hand, not ready. Of the 22 repairs of main merged for the fires, [#7898](https://github.com/openova-io/openova/pull/7898), [#7906](https://github.com/openova-io/openova/pull/7906), [#7905](https://github.com/openova-io/openova/pull/7905), [#7904](https://github.com/openova-io/openova/pull/7904), [#7907](https://github.com/openova-io/openova/pull/7907), [#7910](https://github.com/openova-io/openova/pull/7910), [#7911](https://github.com/openova-io/openova/pull/7911), [#7913](https://github.com/openova-io/openova/pull/7913), [#7914](https://github.com/openova-io/openova/pull/7914), [#7915](https://github.com/openova-io/openova/pull/7915), [#7916](https://github.com/openova-io/openova/pull/7916), [#7917](https://github.com/openova-io/openova/pull/7917), [#7918](https://github.com/openova-io/openova/pull/7918), [#7919](https://github.com/openova-io/openova/pull/7919), [#7920](https://github.com/openova-io/openova/pull/7920), [#7921](https://github.com/openova-io/openova/pull/7921), [#7923](https://github.com/openova-io/openova/pull/7923), [#7924](https://github.com/openova-io/openova/pull/7924), [#7925](https://github.com/openova-io/openova/pull/7925), [#7926](https://github.com/openova-io/openova/pull/7926), [#7927](https://github.com/openova-io/openova/pull/7927), [#7928](https://github.com/openova-io/openova/pull/7928) are in the running candidate; all are on the environment.
 
 <details><summary>Every event on the environment (156), the installations and the hand-changed tasks</summary>
 
@@ -1082,7 +1225,7 @@ hw307 runs candidate `rc/20261225T100929Z-af5559e` (commit af5559e) since 25 Dec
 | f0e5214e8367d994 | `rc/20261121T082107Z-da6a872` | 21 Nov 09:38 | 21 Nov 15:09 | see the burndown |
 | 3f83959f21abc560 | `rc/20261121T141543Z-58e5874` | 21 Nov 15:38 | running | see the burndown |
 | 4f3fb2986edc3756 | `rc/20261128T193956Z-2a14ae1` | 28 Nov 21:22 | 25 Dec 15:26 | see the burndown |
-| 4b10ccdd24c7db45 | `rc/20261225T100929Z-af5559e` | 25 Dec 15:57 | running | 1055 |
+| 4b10ccdd24c7db45 | `rc/20261225T100929Z-af5559e` | 25 Dec 15:57 | running | 1102 |
 
 | Task | Defect on this installation | Repair on main |
 |---|---|---|
@@ -1091,24 +1234,24 @@ hw307 runs candidate `rc/20261225T100929Z-af5559e` (commit af5559e) since 25 Dec
 
 ## Right now
 
-Measured from GitHub at 08:49 UTC on 26 December 2026. This block is rebuilt automatically every 30 minutes.
+Measured from GitHub at 19:02 UTC on 27 December 2026. This block is rebuilt automatically every 30 minutes.
 
 | | |
 |---|---|
-| **Overall completion** | **96.8%** of the tasks are merged (1056 of 1091). By effort that is 96.8% (797 of 824 agent-hours). Proven on a live environment: 5 tasks on the installation running now (4 were proven on the installation wiped on 14 November). |
-| **Estimated time still needed** | About **444 running hours** until every task is merged (about 18 days if the agents run day and night). About **444 running hours** until every task is also proven on an environment. Agent effort still to spend: about 26 agent-hours. |
-| How the estimate is made | Merged: 37 tasks are left; the last 12 hours merged 0.1 tasks an hour, lab results not counted, which gives 444 hours; the longest row of tasks that must follow one another is 8 long, at about 2 hours each, which gives 16 hours; the larger number is shown. Proven: the plan's simulation of six agents with an update of the environment every 4 hours and a fresh install every 24. Both move as the work goes; a stop or an interruption adds to them. |
+| **Overall completion** | **90.6%** of the tasks are merged (1193 of 1317). By effort that is 91.5% (898 of 982 agent-hours). Proven on a live environment: 5 tasks on the installation running now (4 were proven on the installation wiped on 14 November). |
+| **Estimated time still needed** | About **65 running hours** until every task is merged (about 3 days if the agents run day and night). About **72 running hours** until every task is also proven on an environment. Agent effort still to spend: about 84 agent-hours. |
+| How the estimate is made | Merged: 124 tasks are left; the last 12 hours merged 1.9 tasks an hour, lab results not counted, which gives 65 hours; the longest row of tasks that must follow one another is 8 long, at about 2 hours each, which gives 16 hours; the larger number is shown. Proven: the plan's simulation of six agents with an update of the environment every 4 hours and a fresh install every 24. Both move as the work goes; a stop or an interruption adds to them. |
 | **Tokens used so far** | **18.7 billion** tokens, nearly all of them since 11 November: 0.4 billion to design the plan and 18.2 billion to carry it out so far. Of the total, 17.7 billion are re-reads of text the models had already read once, which is the cheap kind; 820 million are text read for the first time and 104 million are text the models wrote. By model: Opus 5.5 9.8 billion, Fable 5.2 8.8 billion. At the published pay-as-you-go prices these tokens would cost about $10,600. |
-| **Tokens still expected** | About **1 billion** more until every task is merged, which makes about 19 billion in all; 97% of that is spent. Basis: carrying out the plan has used 23 million tokens for each agent-hour of merged work, and 26 agent-hours are left. Proving the tasks on an environment comes on top; too few are proven to measure it. |
-| **Accounts needed on the $200 plan** | The account in use now (plan Max 20x) has spent **80%** of this week's allowance, 74 hours into the week (the week runs from 23 Dec 07:00 to 30 Dec 07:00 UTC). Over the last 2.3 hours the usage meter rose by 13 points. At that rise this account's allowance is used up around **26 Dec 12:00 UTC**, 4 days before it is filled again. Paid extra usage is switched off on the account, so the agents stop there unless another account is logged in. Holding that rise for a whole week would take **10 accounts**; measured from the tokens of the last 24 hours it is 0.0. The two do not agree: the tokens counted on this machine explain about 0% of the meter's rise in those hours. Either the account is also used from somewhere this machine cannot see, or the meter weighs this kind of work more heavily than its first two days suggested. The meter decides when the work stops. The work still to merge needs about 23.0 weekly allowances by the token measure. |
+| **Tokens still expected** | About **2 billion** more until every task is merged, which makes about 20 billion in all; 92% of that is spent. Basis: carrying out the plan has used 20 million tokens for each agent-hour of merged work, and 84 agent-hours are left. Proving the tasks on an environment comes on top; too few are proven to measure it. |
+| **Accounts needed on the $200 plan** | The account in use now (plan Max 20x) has spent **13%** of this week's allowance, 103 hours into the week (the week runs from 23 Dec 12:00 to 30 Dec 12:00 UTC). Over the last 1.5 hours the usage meter rose by 10 points. At that rise this account's allowance is used up around **28 Dec 08:00 UTC**, 2 days before it is filled again. Paid extra usage is switched off on the account, so the agents stop there unless another account is logged in. Holding that rise for a whole week would take **12 accounts**; measured from the tokens of the last 24 hours it is 0.7. The two do not agree: the tokens counted on this machine explain about 18% of the meter's rise in those hours. Either the account is also used from somewhere this machine cannot see, or the meter weighs this kind of work more heavily than its first two days suggested. The meter decides when the work stops. The work still to merge needs about 4.7 weekly allowances by the token measure. |
 | How the tokens and the allowance are measured | Tokens are counted from the transcripts on the build machine, each model call once, for every agent of this work. Anthropic states no token figure for the plan, so the share of the weekly allowance that is used is read from the account's own usage meter every 30 minutes and set against the tokens counted in the same hours; by that measure one weekly allowance is about 0 billion tokens of this mix. The meter counts Fable and Opus differently, so each is weighed on its own. The pace is taken from the meter itself once it has been read for an hour (the oldest reading of the last six hours); until then from the tokens. Every session on the account counts, also work that is not this plan. |
-| Tasks merged to the main branch | **1056 of 1091** |
-| Tasks with a written ticket | 1051 |
-| Being worked on by an agent now | ACC-205, AIP-293 ([#11156](https://github.com/openova-io/openova/pull/11156)), CLD-147, CLD-184 ([#11126](https://github.com/openova-io/openova/pull/11126)), CLD-184-on-todays-main ([#11290](https://github.com/openova-io/openova/pull/11290)), CLD-201, CLD-202, CLD-203, CLD-204, CLD-212 ([#11116](https://github.com/openova-io/openova/pull/11116)), CLD-212-on-todays-main, CMP-154, CTL-178 ([#9660](https://github.com/openova-io/openova/pull/9660)), CTL-202, CTL-209 ([#11079](https://github.com/openova-io/openova/pull/11079)), CTL-212 ([#11089](https://github.com/openova-io/openova/pull/11089)), CTL-213 ([#11084](https://github.com/openova-io/openova/pull/11084)), CTL-224, CTL-264 ([#11112](https://github.com/openova-io/openova/pull/11112)), FND-107, FND-192, FND-601 ([#11405](https://github.com/openova-io/openova/pull/11405)), FND-900, INF-520, INF-540 ([#11072](https://github.com/openova-io/openova/pull/11072)), INF-910, MIG-123, MIG-180, NET-055, NET-166 ([#11133](https://github.com/openova-io/openova/pull/11133)), NET-329, PRD-800, SEC-127, SEC-215, SEC-263, SEC-330, SOV-265 ([#11033](https://github.com/openova-io/openova/pull/11033)), SOV-338, SOV-940 ([#11076](https://github.com/openova-io/openova/pull/11076)), SVC-350, SVC-365 |
+| Tasks merged to the main branch | **1193 of 1317** |
+| Tasks with a written ticket | 1056 |
+| Being worked on by an agent now | ACC-205, AIP-293 ([#11156](https://github.com/openova-io/openova/pull/11156)), CLD-147, CLD-184 ([#11126](https://github.com/openova-io/openova/pull/11126)), CLD-184-on-todays-main ([#11290](https://github.com/openova-io/openova/pull/11290)), CLD-201, CLD-202, CLD-203, CLD-204, CLD-212 ([#11116](https://github.com/openova-io/openova/pull/11116)), CLD-212-on-todays-main, CMP-154, CTL-178 ([#9660](https://github.com/openova-io/openova/pull/9660)), CTL-202, CTL-209 ([#11079](https://github.com/openova-io/openova/pull/11079)), CTL-212 ([#11089](https://github.com/openova-io/openova/pull/11089)), CTL-213 ([#11084](https://github.com/openova-io/openova/pull/11084)), CTL-224, CTL-264 ([#11112](https://github.com/openova-io/openova/pull/11112)), FND-107, FND-192, FND-601, FND-602, FND-602-27g-markers, FND-602-27i-markers, FND-900, INF-520, INF-540 ([#11072](https://github.com/openova-io/openova/pull/11072)), INF-910, MIG-123, MIG-180, NET-055, NET-166 ([#11133](https://github.com/openova-io/openova/pull/11133)), NET-329, NET-332, PRD-800, SEC-127, SEC-215, SEC-263, SEC-330, SOV-265 ([#11033](https://github.com/openova-io/openova/pull/11033)), SOV-338, SOV-940 ([#11076](https://github.com/openova-io/openova/pull/11076)), SVC-350, SVC-365, SVC-371 ([#11490](https://github.com/openova-io/openova/pull/11490)) |
 | Lab-test results waiting to merge | none |
 | Lab tests started, each on its own branch in CI | 34: ACC-020, ACC-030, ACC-201, ACC-221, AIP-010, AIP-020, AIP-030, CLD-050, CLD-055, CMP-S1, CMP-S2, CMP-S3, CMP-S4, CMP-S5, CMP-S6, CTL-050, CTL-055, INF-030, MIG-020, MIG-050, NET-270, PRD-040, PRD-060, PRD-070, PRD-080, SEC-130, SEC-140, SEC-280, SEC-335, SOV-060, SOV-722, SVC-120, SVC-210, SVC-340 |
-| Merged per day | 2026-11-12: 8, 2026-11-13: 159, 2026-11-14: 79, 2026-11-15: 40, 2026-11-16: 23, 2026-11-17: 26, 2026-11-18: 34, 2026-11-19: 55, 2026-11-20: 40, 2026-11-21: 17, 2026-11-22: 4, 2026-11-23: 3, 2026-11-24: 33, 2026-11-25: 12, 2026-11-26: 14, 2026-11-27: 36, 2026-11-28: 27, 2026-11-29: 30, 2026-11-30: 38, 2026-12-01: 21, 2026-12-02: 10, 2026-12-03: 13, 2026-12-04: 31, 2026-12-05: 22, 2026-12-06: 32, 2026-12-07: 22, 2026-12-08: 4, 2026-12-09: 5, 2026-12-10: 18, 2026-12-11: 18, 2026-12-12: 17, 2026-12-13: 24, 2026-12-14: 33, 2026-12-15: 10, 2026-12-16: 8, 2026-12-17: 29, 2026-12-18: 30, 2026-12-19: 10, 2026-12-20: 11, 2026-12-21: 5, 2026-12-23: 8, 2026-12-26: 1 |
-| Proven on the live environment hw307 | **5** on the installation running now (validated by the gate tool's verdict on a pair of gate runs made there). 4 were seen working in a browser on the installation wiped on 14 Nov 21:34 UTC: BSS-035, NET-041, NET-070, NET-072. Since that wipe hw307 is installed from release candidates cut from main and updated in place through the release route; it runs `rc/20261225T100929Z-af5559e`, which holds 1055 of the 1056 merged tasks. |
+| Merged per day | 2026-11-12: 8, 2026-11-13: 159, 2026-11-14: 79, 2026-11-15: 40, 2026-11-16: 23, 2026-11-17: 26, 2026-11-18: 34, 2026-11-19: 55, 2026-11-20: 40, 2026-11-21: 17, 2026-11-22: 4, 2026-11-23: 3, 2026-11-24: 33, 2026-11-25: 12, 2026-11-26: 14, 2026-11-27: 36, 2026-11-28: 27, 2026-11-29: 30, 2026-11-30: 38, 2026-12-01: 21, 2026-12-02: 10, 2026-12-03: 13, 2026-12-04: 31, 2026-12-05: 22, 2026-12-06: 32, 2026-12-07: 22, 2026-12-08: 4, 2026-12-09: 5, 2026-12-10: 18, 2026-12-11: 18, 2026-12-12: 17, 2026-12-13: 24, 2026-12-14: 33, 2026-12-15: 10, 2026-12-16: 8, 2026-12-17: 29, 2026-12-18: 30, 2026-12-19: 10, 2026-12-20: 11, 2026-12-21: 5, 2026-12-23: 10, 2026-12-24: 42, 2026-12-25: 31, 2026-12-26: 28, 2026-12-27: 35 |
+| Proven on the live environment hw307 | **5** on the installation running now (validated by the gate tool's verdict on a pair of gate runs made there). 4 were seen working in a browser on the installation wiped on 14 Nov 21:34 UTC: BSS-035, NET-041, NET-070, NET-072. Since that wipe hw307 is installed from release candidates cut from main and updated in place through the release route; it runs `rc/20261225T100929Z-af5559e`, which holds 1102 of the 1193 merged tasks. |
 | Milestone: replacement mothership on Hetzner (SOV-920) | **Done.** The replacement mothership is provisioned and proven. |
 | Board with every task as a card | [github.com/orgs/openova-io/projects/2](https://github.com/orgs/openova-io/projects/2) |
 
@@ -1120,14 +1263,14 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 
 | | |
 |---|---|
-| **Work left** | **393 points**. Not yet merged, of 3,772 points in the plan; 3,379 merged. |
-| **Tasks not yet merged** | **140**. Of 1,196 tasks in the plan; 1,056 merged. |
-| **Scope growth** | **+52% in 44 days**. +1,292 points since the start, from 2,480 to 3,772; 382 tasks added, +1,053 points; 27 dropped, -87 points; 138 open tasks re-sized, +326 points; 36 rises of 10 points or more are marked on the chart. |
-| **Not yet validated on the environment** | **3,751 points**. 1,190 tasks, deployed meaning in the commit the environment runs (candidate rc/20261225T100929Z-af5559e), measured at 26 Dec 08:49 UTC; not merged: 140 tasks, 393 points; merged, not deployed: 1 tasks, 2 points; deployed, not validated: 1049 tasks, 3,356 points; validated: 5 tasks; not in the task list, so not measured: 1 merged tasks. |
-| **Projected end** | **17 Oct**. At the velocity of the last 72 hours, if the scope stops growing; planned end: 19 Nov 05:02 UTC. |
-| **Velocity, last 3 days** | **1 points a day**. 4 points (2 tasks) merged in the last 72 hours. |
+| **Work left** | **295 points**. Not yet merged, of 4,034 points in the plan; 3,739 merged. |
+| **Tasks not yet merged** | **124**. Of 1,317 tasks in the plan; 1,193 merged. |
+| **Scope growth** | **+63% in 45 days**. +1,554 points since the start, from 2,480 to 4,034; 503 tasks added, +1,306 points; 27 dropped, -87 points; 143 open tasks re-sized, +335 points; 45 rises of 10 points or more are marked on the chart; 18 merged tasks were re-sized later and keep their merge points, 30 fewer than their sizes today. |
+| **Not yet validated on the environment** | **4,018 points**. 1,312 tasks, deployed meaning in the commit the environment runs (candidate rc/20261225T100929Z-af5559e), measured at 27 Dec 19:02 UTC; not merged: 124 tasks, 295 points; merged, not deployed: 91 tasks, 221 points; deployed, not validated: 1097 tasks, 3,502 points; validated: 5 tasks. |
+| **Projected end** | **31 Dec**. At the velocity of the last 72 hours, if the scope stops growing; planned end: 19 Nov 05:02 UTC. |
+| **Velocity, last 3 days** | **77 points a day**. 232 points (95 tasks) merged in the last 72 hours. |
 | **Velocity needed** | **not measured**. The plan's end date is less than a day away or has passed, so no pace reaches it. |
-| **Not yet merged, by size** | **28 XS, 65 S, 47 M**. XS: 28 tasks, 28 points; S: 65 tasks, 130 points; M: 47 tasks, 235 points. |
+| **Not yet merged, by size** | **37 XS, 59 S, 28 M**. XS: 37 tasks, 37 points; S: 59 tasks, 118 points; M: 28 tasks, 140 points. |
 
 | Day (UTC) | Scope, points | Work left, points | Ideal, points | Tasks merged | Points merged | Tasks added | Scope change, points |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -1173,12 +1316,13 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 | 20 Dec | 3,466 | 124 | 0 | 7 | 26 | 0 | +0 |
 | 21 Dec | 3,466 | 116 | 0 | 3 | 8 | 0 | +0 |
 | 22 Dec | 3,446 | 91 | 0 | 1 | 5 | 1 | -20 |
-| 23 Dec | 3,446 | 69 | 0 | 7 | 22 | 0 | +0 |
-| 24 Dec | 3,495 | 118 | 0 | 0 | 0 | 20 | +49 |
-| 25 Dec | 3,495 | 118 | 0 | 0 | 0 | 0 | +0 |
-| 26 Dec, to 08:49 | 3,772 | 393 | 0 | 1 | 2 | 94 | +277 |
+| 23 Dec | 3,446 | 69 | 0 | 9 | 29 | 0 | +0 |
+| 24 Dec | 3,495 | 118 | 0 | 42 | 125 | 20 | +49 |
+| 25 Dec | 3,495 | 118 | 0 | 31 | 102 | 0 | +0 |
+| 26 Dec | 3,857 | 193 | 0 | 28 | 53 | 137 | +362 |
+| 27 Dec, to 19:02 | 4,034 | 295 | 0 | 35 | 75 | 78 | +177 |
 
-<details><summary>Rises of the scope by 10 points or more: 36 (the dots on the grey line)</summary>
+<details><summary>Rises of the scope by 10 points or more: 45 (the dots on the grey line)</summary>
 
 | Time (UTC) | Scope change, points | Tasks added | Points from added tasks | Tasks re-sized | Points from re-sizes | Tasks dropped | Scope after, points |
 |---|---:|---:|---:|---:|---:|---:|---:|
@@ -1218,6 +1362,15 @@ A story point is fixed per task by its size in the plan: XS 1, S 2, M 5, L 8, an
 | 3 Dec 08:29 | +29 | 4 | +17 | 4 | +12 | 0 | 3,322 |
 | 24 Dec 08:34 | +49 | 20 | +49 | 0 | +0 | 0 | 3,495 |
 | 26 Dec 08:27 | +277 | 94 | +277 | 0 | +0 | 0 | 3,772 |
+| 26 Dec 09:27 | +20 | 11 | +20 | 0 | +0 | 0 | 3,792 |
+| 26 Dec 10:42 | +12 | 5 | +13 | 1 | -1 | 0 | 3,813 |
+| 26 Dec 12:26 | +38 | 20 | +38 | 0 | +0 | 0 | 3,851 |
+| 27 Dec 05:52 | +14 | 9 | +14 | 0 | +0 | 0 | 3,871 |
+| 27 Dec 06:48 | +29 | 15 | +29 | 0 | +0 | 0 | 3,904 |
+| 27 Dec 08:03 | +49 | 20 | +46 | 1 | +3 | 0 | 3,953 |
+| 27 Dec 09:02 | +20 | 7 | +20 | 0 | +0 | 0 | 3,973 |
+| 27 Dec 14:30 | +20 | 9 | +20 | 0 | +0 | 0 | 3,993 |
+| 27 Dec 15:02 | +41 | 16 | +37 | 2 | +4 | 0 | 4,034 |
 
 </details>
 
@@ -1270,27 +1423,29 @@ Tokens are counted from the transcripts on the build host, every model call once
 | 20 Dec | 24 | 7 | 26 | 2.030 | 14,777 | 290.0 | 78.1 |
 | 21 Dec | 24 | 3 | 8 | 1.631 | 16,015 | 543.7 | 203.9 |
 | 22 Dec | 24 | 1 | 5 | 1.491 | 14,604 | 1,490.8 | 298.2 |
-| 23 Dec | 24 | 7 | 22 | 0.003 | 13 | 0.4 | 0.1 |
-| 24 Dec | 24 | 0 | 0 | 0.000 | 0 | none merged | none merged |
-| 25 Dec | 24 | 0 | 0 | 0.000 | 0 | none merged | none merged |
-| 26 Dec, so far | 9 | 1 | 2 | 0.000 | 0 | 0.0 | 0.0 |
-| Average of the last 72 hours | 72 | 2 | 1 a day |  |  |  |  |
+| 23 Dec | 24 | 9 | 29 | 0.003 | 13 | 0.3 | 0.1 |
+| 24 Dec | 24 | 42 | 125 | 0.000 | 0 | 0.0 | 0.0 |
+| 25 Dec | 24 | 31 | 102 | 0.000 | 0 | 0.0 | 0.0 |
+| 26 Dec | 24 | 28 | 53 | 0.000 | 0 | 0.0 | 0.0 |
+| 27 Dec, so far | 19 | 35 | 75 | 0.000 | 0 | 0.0 | 0.0 |
+| Average of the last 72 hours | 72 | 95 | 77 a day |  |  |  |  |
 | Needed from now to the plan's end | 0 |  | not measured |  |  |  |  |
 
-How it is measured. Scope is the published plan on main as it stood at each of its 1357 commits so far, the last at 26 Dec 08:27 UTC. It is exact at every commit; a change between two commits shows at the next one, so other figures on this page that read the plan in between can differ by a task or two. Merged means the task's done marker is on the main branch. The time is that of the merge that added it, or of the merge commit the marker itself names. A merged task keeps the points it merged with. Remaining is scope minus merged at every moment, so remaining can only rise when the scope grows. The ideal line runs from the scope at the start (12 Nov 14:02 UTC) to zero at the plan's end (19 Nov 05:02 UTC). That end comes from the schedule model of the first plan, as before. Days are UTC days. The first and the last day are part days. Tokens are summed per whole UTC day, so the first day's tokens include its hours before the plan's start.
+How it is measured. Scope is the published plan on main as it stood at each of its 1370 commits so far, the last at 27 Dec 15:02 UTC. It is exact at every commit; a change between two commits shows at the next one, so other figures on this page that read the plan in between can differ by a task or two. Merged means the task's done marker is on the main branch. The time is that of the merge that added it, or of the merge commit the marker itself names. A merged task keeps the points it merged with. Remaining is scope minus merged at every moment, so remaining can only rise when the scope grows. The ideal line runs from the scope at the start (12 Nov 14:02 UTC) to zero at the plan's end (19 Nov 05:02 UTC). That end comes from the schedule model of the first plan, as before. Days are UTC days. The first and the last day are part days. Tokens are summed per whole UTC day, so the first day's tokens include its hours before the plan's start.
 
 ### On the environment: deployed and validated
 
-Read from git and the gate records on main at 08:49 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261225T100929Z-af5559e` since 25 Dec 15:57 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it. The reader of the clusters below last ran at 08:48 UTC on 26 December.
+Read from git and the gate records on main at 19:02 UTC. A task counts as deployed when its merge commit is in the commit the environment runs (`rc/20261225T100929Z-af5559e` since 25 Dec 15:57 UTC), and as validated when the gate tool's verdict calls every check it delivers green, on a pair of gate runs made while the environment ran a candidate that holds it (a check that needs no environment counts once it is green). The reader of the clusters below last ran at 19:01 UTC on 27 December.
 
 | | Tasks |
 |---|---|
-| Merged tasks | 1054 |
-| **Deployed**: in the commit the environment runs, not yet tested | **1054** |
-| — of the merged, proven on a running environment (a test or a browser) | 578 |
-| — of the merged, proven only by a fresh installation | 251 |
-| **Validated**: passed the acceptance gate twice | **5** |
-| Merged after the commit the environment runs, **not deployed** | **0** |
+| Merged tasks | 1193 |
+| **Deployed**: in the commit the environment runs, not yet tested | **1102** |
+| — of the merged, proven on a running environment (a test or a browser) | 709 |
+| — of the merged, proven only by a fresh installation | 250 |
+| **Validated**: its own checks passed | **5** |
+| **In a release that passed twice**, with no hand change: these, and the tasks with no test of their own | **5** |
+| Merged after the commit the environment runs, **not deployed** | **91** |
 
 | Release to the installation wiped on 14 Nov 21:34 UTC | When | Running now (checked) | Tasks it carried | Seen working there, before the wipe | Evidence |
 |---|---|---|---|---|---|
@@ -1301,25 +1456,25 @@ Read from git and the gate records on main at 08:49 UTC. A task counts as deploy
 | a | not read | | | | |
 | b | not read | | | | |
 
-Not deployed (0): none.
+Not deployed (91): ACC-605, ACC-606, ACC-607, ACC-608, ACC-609, ACC-611, ACC-618, ACC-619, ACC-620, ACC-626, AIP-607, AIP-608, AIP-609, AIP-610, AIP-612, AIP-613, AIP-615, AIP-616, AIP-621, BSS-602, BSS-603, BSS-609, CMP-604, CTL-604, CTL-605, CTL-606, CTL-612, CTL-614, CTL-822, CTL-823, FND-601, FND-607, FND-608, FND-611, INF-608, INF-609, INF-611, INF-612, INF-613, INF-614, INF-616, INF-617, INF-618, NET-332, NET-609, NET-610, NET-611, NET-612, NET-613, NET-615, NET-616, NET-617, NET-618, NET-619, NET-620, NET-621, NET-622, SEC-263, SEC-604, SEC-605, SEC-606, SEC-607, SEC-608, SEC-610, SEC-612, SEC-614, SOV-606, SOV-607, SOV-608, SOV-609, SOV-611, SOV-612, SOV-613, SOV-615, SOV-616, SOV-617, SOV-618, SVC-604, SVC-605, SVC-606, SVC-607, SVC-608, SVC-610, SVC-611, SVC-614, SVC-615, SVC-617, SVC-618, SVC-619, SVC-622, SVC-625.
 
 Since the wipe of 14 Nov 21:34 UTC the environment is installed from release candidates cut from main and updated in place by delivering a newer candidate through the product's release route; it runs `rc/20261225T100929Z-af5559e` now, and a merged task reaches it with the next candidate that holds it. The release in the table above ran on the installation that was wiped.
 
 ### Is it real? Delivery and quality, measured
 
-A merged task has passed its checks in CI. It counts as **validated** only when the acceptance gate has passed twice on the installation that runs it. Today **5 of the 1054** merged tasks are validated. hw307 runs candidate `rc/20261225T100929Z-af5559e` of main since 25 Dec 15:57 UTC, which holds 1054 of the 1054 merged tasks: they are deployed; 5 of them are validated by the gate tool's verdict, as no pair of gate runs was made on what runs there. The figures below are taken from GitHub and from main by script.
+A merged task has passed its checks in CI. It counts as **validated** only when its own checks are green; a check that needs the environment needs two gate runs in a row on it. Today **5 of the 1193** merged tasks are validated. hw307 runs candidate `rc/20261225T100929Z-af5559e` of main since 25 Dec 15:57 UTC, which holds 1102 of the 1193 merged tasks: they are deployed; 5 of them are validated by the gate tool's verdict, none of them by a pair of gate runs on what runs there. The figures below are taken from GitHub and from main by script.
 
 ![From plan to proof: how many tasks reached each stage](dashboard/funnel.svg)
 
 | Stage | Tasks | Agent-hours |
 |---|---|---|
-| In the plan | 1091 | 824 |
-| Ticket written | 1066 | 805 |
-| Merged to main | 1054 | 797 |
-| — of these: final at merge (a document, a guard, a check) | 156 | 105 |
-| — of these: need proof on an environment | 898 | 693 |
-| Deployed: running on hw307, in the commit it runs | 1054 | 797 |
-| Validated: passed the acceptance gate twice | 5 | 4 |
+| In the plan | 1317 | 982 |
+| Ticket written | 1230 | 923 |
+| Merged to main | 1193 | 898 |
+| — of these: final at merge (a document, a guard, a check) | 165 | 110 |
+| — of these: need proof on an environment | 1028 | 788 |
+| Deployed: running on hw307, in the commit it runs | 1102 | 833 |
+| Validated: its own checks passed | 5 | 4 |
 
 **What kind of work is merged.** If the merged work were mostly records and checks while the plan is mostly product, the bars would differ.
 
@@ -1327,18 +1482,18 @@ A merged task has passed its checks in CI. It counts as **validated** only when 
 
 | Kind of work | Merged: share of effort | Merged: tasks | Whole plan: share of effort | Whole plan: tasks |
 |---|---|---|---|---|
-| Product changes | 65% | 660 | 64% | 676 |
-| Dead code removed | 9% | 105 | 9% | 109 |
-| Guards and tests | 16% | 177 | 17% | 189 |
-| Records and decisions | 9% | 112 | 9% | 117 |
+| Product changes | 69% | 797 | 70% | 899 |
+| Dead code removed | 8% | 105 | 8% | 108 |
+| Guards and tests | 15% | 177 | 14% | 188 |
+| Records and decisions | 8% | 114 | 8% | 122 |
 
 | Measure | Now | What it tells |
 |---|---|---|
-| The plan's own checks (242) by state | 24 not-built, 119 expected-fail, 99 required | A check is the plan's definition of done for a capability. "required" means it must pass on a fresh install; none has been run on one yet. |
+| The plan's own checks (245) by state | 27 not-built, 119 expected-fail, 99 required | A check is the plan's definition of done for a capability. "required" means it must pass on a fresh install; none has been run on one yet. |
 | Acceptance commands of merged tasks, run again on main (2026-11-13 19:00 UTC, commit b44ef5300) | **842 of 891** still pass. 49 do not: 45 replaced on purpose by a later task, 4 broken by a later merge, 0 not yet explained. 30 more compare a change with its base and can only run on the pull request. | A command that passed on its pull request and fails on today's main was either replaced by plan or broken by a later merge. Each failure is explained by name. |
-| Workflow runs on main that ended red, per day | 12 Nov: 3 red of 982 (0.3%); 13 Nov: 8 red of 2508 (0.3%); 14 Nov: 64 red of 2564 (2.5%); 15 Nov: 8 red of 1210 (0.7%); 16 Nov: 0 red of 0 (0.0%); 17 Nov: 8 red of 1124 (0.7%); 18 Nov: 19 red of 1774 (1.1%); 19 Nov: 38 red of 1825 (2.1%); 20 Nov: 11 red of 1750 (0.6%); 21 Nov: 6 red of 1032 (0.6%); 22 Nov: 1 red of 552 (0.2%); 23 Nov: 7 red of 971 (0.7%); 24 Nov: 16 red of 1175 (1.4%); 25 Nov: 17 red of 1049 (1.6%); 26 Nov: 5 red of 1012 (0.5%); 27 Nov: 13 red of 1597 (0.8%); 28 Nov: 20 red of 1086 (1.8%); 29 Nov: 16 red of 1371 (1.2%); 30 Nov: 89 red of 1571 (5.7%); 1 Dec: 37 red of 844 (4.4%); 2 Dec: 7 red of 493 (1.4%); 3 Dec: 0 red of 0 (0.0%); 4 Dec: 0 red of 0 (0.0%); 5 Dec: 0 red of 0 (0.0%); 6 Dec: 0 red of 0 (0.0%); 7 Dec: 0 red of 0 (0.0%); 8 Dec: 0 red of 0 (0.0%); 9 Dec: 0 red of 0 (0.0%); 10 Dec: 0 red of 0 (0.0%); 11 Dec: 0 red of 0 (0.0%); 12 Dec: 0 red of 0 (0.0%); 13 Dec: 0 red of 0 (0.0%); 14 Dec: 0 red of 0 (0.0%); 15 Dec: 0 red of 0 (0.0%); 16 Dec: 0 red of 0 (0.0%); 17 Dec: 0 red of 0 (0.0%); 18 Dec: 0 red of 0 (0.0%); 19 Dec: 0 red of 0 (0.0%); 20 Dec: 0 red of 0 (0.0%); 21 Dec: 0 red of 0 (0.0%); 22 Dec: 0 red of 0 (0.0%); 23 Dec: 0 red of 0 (0.0%); 24 Dec: 0 red of 0 (0.0%); 25 Dec: 0 red of 0 (0.0%); 26 Dec: 0 red of 0 (0.0%) | Whether main is a base one can build on. A red run on main is a defect that reached main or a check that is not reliable. |
-| Times an executor stopped and reported a ticket or main as wrong | 82 reports on 71 tasks, against 1054 merged | A stop is the system refusing to guess. Many stops for one cause point at a defect of main or of the tickets. |
-| Lines changed on main since the plan started | Product code and configuration: +578,046 −246,457; Tests: +696,008 −88,524; Checks and tooling: +95,002 −24,644; Plan, tickets and documents: +1,858,474 −41,652; Other: +55,958 −2,603 | How much of the change is the product itself. Tickets and the plan are large by nature. Generated files count too (one generated client is about 70,000 lines), and so do the release bot's version lines. |
+| Workflow runs on main that ended red, per day | 12 Nov: 3 red of 982 (0.3%); 13 Nov: 8 red of 2508 (0.3%); 14 Nov: 64 red of 2564 (2.5%); 15 Nov: 8 red of 1210 (0.7%); 16 Nov: 0 red of 0 (0.0%); 17 Nov: 8 red of 1124 (0.7%); 18 Nov: 19 red of 1774 (1.1%); 19 Nov: 38 red of 1825 (2.1%); 20 Nov: 11 red of 1750 (0.6%); 21 Nov: 6 red of 1032 (0.6%); 22 Nov: 1 red of 552 (0.2%); 23 Nov: 7 red of 971 (0.7%); 24 Nov: 16 red of 1175 (1.4%); 25 Nov: 17 red of 1049 (1.6%); 26 Nov: 5 red of 1012 (0.5%); 27 Nov: 13 red of 1597 (0.8%); 28 Nov: 20 red of 1086 (1.8%); 29 Nov: 16 red of 1371 (1.2%); 30 Nov: 89 red of 1571 (5.7%); 1 Dec: 37 red of 844 (4.4%); 2 Dec: 7 red of 493 (1.4%); 3 Dec: 0 red of 0 (0.0%); 4 Dec: 0 red of 0 (0.0%); 5 Dec: 0 red of 0 (0.0%); 6 Dec: 0 red of 0 (0.0%); 7 Dec: 0 red of 0 (0.0%); 8 Dec: 0 red of 0 (0.0%); 9 Dec: 0 red of 0 (0.0%); 10 Dec: 0 red of 0 (0.0%); 11 Dec: 0 red of 0 (0.0%); 12 Dec: 0 red of 0 (0.0%); 13 Dec: 0 red of 0 (0.0%); 14 Dec: 0 red of 0 (0.0%); 15 Dec: 0 red of 0 (0.0%); 16 Dec: 0 red of 0 (0.0%); 17 Dec: 0 red of 0 (0.0%); 18 Dec: 0 red of 0 (0.0%); 19 Dec: 0 red of 0 (0.0%); 20 Dec: 0 red of 0 (0.0%); 21 Dec: 0 red of 0 (0.0%); 22 Dec: 0 red of 0 (0.0%); 23 Dec: 0 red of 0 (0.0%); 24 Dec: 0 red of 0 (0.0%); 25 Dec: 0 red of 0 (0.0%); 26 Dec: 0 red of 0 (0.0%); 27 Dec: 0 red of 0 (0.0%) | Whether main is a base one can build on. A red run on main is a defect that reached main or a check that is not reliable. |
+| Times an executor stopped and reported a ticket or main as wrong | 83 reports on 72 tasks, against 1193 merged | A stop is the system refusing to guess. Many stops for one cause point at a defect of main or of the tickets. |
+| Lines changed on main since the plan started | Product code and configuration: +584,018 −249,211; Tests: +707,048 −88,816; Checks and tooling: +95,238 −24,658; Plan, tickets and documents: +1,863,889 −41,348; Other: +57,716 −2,603 | How much of the change is the product itself. Tickets and the plan are large by nature. Generated files count too (one generated client is about 70,000 lines), and so do the release bot's version lines. |
 | Fresh install from main: did it start, how long, how many releases ready | **12 fires from candidates of main**: fire 1 at 14 Nov 22:19 UTC, fire 1 failed at 22:22; fire 2 at 15 Nov 04:53 UTC, fire 2 stuck at 05:42; fire 3 at 15 Nov 15:58 UTC; fire 4 at 19 Nov 17:36 UTC, fire 4 chain stuck at 20:28; test install 1 (hw308) at 20 Nov 09:20 UTC, hw308 cutover stopped at step 3 at 11:30; test install 2 (hw309) at 20 Nov 14:21 UTC; test install 3 (hw310) at 20 Nov 19:51 UTC, hw310 chain stopped at step 8 at 22:31; test install 4 (hw311) at 21 Nov 00:40 UTC; test install 5 (hw312) at 21 Nov 09:38 UTC, hw312 cutover stuck at step 3 at 12:06; hw307 fresh install (candidate 22) at 21 Nov 15:38 UTC; hw307 fresh install (candidate 34) at 28 Nov 21:22 UTC; fresh install, two clouds at 25 Dec 15:57 UTC, install failed: time limit at 18:41. None finished by itself; the events are at the top of this page. | The only proof that the merged first-boot changes work together. |
 | Acceptance suite and walk on that install | **not run twice on the running installation yet** | That a person can do the thing: the five pillars. |
 
@@ -1346,35 +1501,35 @@ A merged task has passed its checks in CI. It counts as **validated** only when 
 
 | Merged (UTC) | Task | What it did | Pull request |
 |---|---|---|---|
-| 26 Dec 08:41 | [SEC-263](plan/tickets/SEC-263.md) | refactor(external-secrets): External Secrets to 2.8.0, the newest 2.x minor tested on Kubernetes 1.35 | [#10932](https://github.com/openova-io/openova/pull/10932) |
-| 23 Dec 08:50 | [CMP-154](plan/tickets/CMP-154.md) | feat(compliance): count the secrets signals of each region on the Clusters view | [#11294](https://github.com/openova-io/openova/pull/11294) |
-| 23 Dec 08:38 | [NET-329](plan/tickets/NET-329.md) | test(acceptance): judge a workload region of a managed cluster class | [#11305](https://github.com/openova-io/openova/pull/11305) |
-| 23 Dec 08:37 | [SVC-350](plan/tickets/SVC-350.md) | feat(catalog): mark the 32 proven Blueprints as supported | [#11291](https://github.com/openova-io/openova/pull/11291) |
-| 23 Dec 08:37 | [CLD-212](plan/tickets/CLD-212.md) | feat(guards): hard-zero directories for provider names; retire the vendor-coupling guard | [#11277](https://github.com/openova-io/openova/pull/11277) |
-| 23 Dec 08:36 | [SVC-365](plan/tickets/SVC-365.md) | fix(blueprint): the Blueprint definition serves and stores v1 only | [#11276](https://github.com/openova-io/openova/pull/11276) |
-| 23 Dec 06:49 | [CLD-204](plan/tickets/CLD-204.md) | test(acceptance): judge a single-region Sovereign on a new cloud | [#11295](https://github.com/openova-io/openova/pull/11295) |
-| 23 Dec 06:49 | [MIG-180](plan/tickets/MIG-180.md) | docs(runbooks): the virtual-machine migration runbook and its status | [#11297](https://github.com/openova-io/openova/pull/11297) |
-| 22 Dec 17:41 | [FND-900](plan/tickets/FND-900.md) | docs(ledger): record the topology soak fix as done | [#11282](https://github.com/openova-io/openova/pull/11282) |
-| 21 Dec 15:21 | [CLD-147](plan/tickets/CLD-147.md) | chore(bootstrap-kit): remove the prune protection from the four provider releases | [#11092](https://github.com/openova-io/openova/pull/11092) |
-| 21 Dec 04:15 | [CLD-203](plan/tickets/CLD-203.md) | feat(infra): AWS node pools as a unit module with its Composition | [#11210](https://github.com/openova-io/openova/pull/11210) |
-| 21 Dec 01:55 | [CLD-202](plan/tickets/CLD-202.md) | feat: AWS profile, adapter and overlay | [#11203](https://github.com/openova-io/openova/pull/11203) |
-| 20 Dec 22:49 | [SEC-330](plan/tickets/SEC-330.md) | feat(openbao): TLS on the OpenBao listener | [#11120](https://github.com/openova-io/openova/pull/11120) |
-| 20 Dec 20:06 | [FND-143](plan/tickets/FND-143.md) | fix(ci): the image-tag freshness check judges the pin the next cut will use | [#11201](https://github.com/openova-io/openova/pull/11201) |
-| 20 Dec 14:44 | [CLD-201](plan/tickets/CLD-201.md) | feat: AWS bootstrap module | [#11167](https://github.com/openova-io/openova/pull/11167) |
-| 20 Dec 05:53 | [FND-143](plan/tickets/FND-143.md) | refactor(release): the release writer pushes to main once per candidate, in one batch commit made at the cut | [#11009](https://github.com/openova-io/openova/pull/11009) |
-| 20 Dec 05:01 | [MIG-170](plan/tickets/MIG-170.md) | feat(vm-migration): MigrationWave groups Migrations into a cutover window with a limit in flight and an order | [#11143](https://github.com/openova-io/openova/pull/11143) |
-| 20 Dec 03:59 | [MIG-156](plan/tickets/MIG-156.md) | test(vm-migration): intent round-trip check MIG-G09 through the migration routes | [#11146](https://github.com/openova-io/openova/pull/11146) |
-| 20 Dec 03:10 | [MIG-153](plan/tickets/MIG-153.md) | feat(console): the Migrations page of the migration area, to watch the phase of each machine and to schedule the cutover, accept, roll back or cancel | [#11137](https://github.com/openova-io/openova/pull/11137) |
-| 20 Dec 01:35 | [MIG-127](plan/tickets/MIG-127.md) | test(vm-migration): hermetic copy and land journeys on the local pack and the chart function test | [#11068](https://github.com/openova-io/openova/pull/11068) |
-| 19 Dec 23:52 | [SEC-198](plan/tickets/SEC-198.md) | refactor(secrets): keep the bring-up cloud credential and join token as class K, and remove the reads and keys nothing needs | [#11107](https://github.com/openova-io/openova/pull/11107) |
-| 19 Dec 22:49 | [MIG-152](plan/tickets/MIG-152.md) | feat(console): the Sources and Plans pages of the migration area, to register a source and its login, build a plan and read the concerns of each machine | [#11069](https://github.com/openova-io/openova/pull/11069) |
-| 19 Dec 21:49 | [CLD-182](plan/tickets/CLD-182.md) | test(acceptance): a gate check judges the single-region life cycle of a Hetzner Sovereign | [#11100](https://github.com/openova-io/openova/pull/11100) |
-| 19 Dec 21:42 | [AIP-291](plan/tickets/AIP-291.md) | feat(vllm): bp-vllm serves one model with tool calls, API key file and model cache on a GPU pool | [#11073](https://github.com/openova-io/openova/pull/11073) |
-| 19 Dec 19:58 | [MIG-151](plan/tickets/MIG-151.md) | feat(catalyst-api): migration objects and actions are validated Git commits, and the source credential goes to OpenBao | [#11086](https://github.com/openova-io/openova/pull/11086) |
+| 27 Dec 18:59 | [NET-332](plan/tickets/NET-332.md) | docs(security): the rule for the public UDP port of a product | [#11489](https://github.com/openova-io/openova/pull/11489) |
+| 27 Dec 15:31 | [SVC-625](plan/tickets/SVC-625.md) | fix(api): the compliance model keeps its findings in order instead of sorting all of them per event | [#11474](https://github.com/openova-io/openova/pull/11474) |
+| 27 Dec 15:31 | [AIP-621](plan/tickets/AIP-621.md) | fix(network-policy): a new installation's model gateway can read the keys that verify agent tokens | [#11473](https://github.com/openova-io/openova/pull/11473) |
+| 27 Dec 15:31 | [ACC-626](plan/tickets/ACC-626.md) | fix(acceptance): check ACC-G14 creates the session pod that the admission policy admits | [#11472](https://github.com/openova-io/openova/pull/11472) |
+| 27 Dec 14:36 | [SEC-614](plan/tickets/SEC-614.md) | fix(openbao): a second region's certificate requests wait for its signed authority | [#11469](https://github.com/openova-io/openova/pull/11469) |
+| 27 Dec 12:52 | [INF-618](plan/tickets/INF-618.md) | fix(harbor): each region of a multi-region Sovereign keeps its own registry | [#11462](https://github.com/openova-io/openova/pull/11462) |
+| 27 Dec 12:24 | [SVC-618](plan/tickets/SVC-618.md) | fix(bootstrap-kit): a function test that ran before its component was up runs again by itself | [#11459](https://github.com/openova-io/openova/pull/11459) |
+| 27 Dec 11:33 | [INF-617](plan/tickets/INF-617.md) | fix(provisioning): a region of a pinned node image starts with the parent's registry origin | [#11454](https://github.com/openova-io/openova/pull/11454) |
+| 27 Dec 11:10 | [BSS-609](plan/tickets/BSS-609.md) | fix(order): an order on two regions is not refused and resent for ever, and an Application that cannot be placed says so | [#11460](https://github.com/openova-io/openova/pull/11460) |
+| 27 Dec 11:06 | [SVC-617](plan/tickets/SVC-617.md) | fix(stalwart-sovereign): mail of the installation's own domain is signed and its records are published | [#11455](https://github.com/openova-io/openova/pull/11455) |
+| 27 Dec 11:06 | [NET-622](plan/tickets/NET-622.md) | fix(serving): checks from inside the cluster reach the gateway on every node | [#11458](https://github.com/openova-io/openova/pull/11458) |
+| 27 Dec 10:22 | [INF-616](plan/tickets/INF-616.md) | fix(machine-ops): the nightly scan of the nodes gets its image and its mount | [#11441](https://github.com/openova-io/openova/pull/11441) |
+| 27 Dec 10:16 | [SVC-622](plan/tickets/SVC-622.md) | fix(org-services): the storefront's sign-in mail carries the installation's own domain in its greeting and Message-ID | [#11457](https://github.com/openova-io/openova/pull/11457) |
+| 27 Dec 09:42 | [ACC-619](plan/tickets/ACC-619.md) | fix(console): an Organization's owner reaches his workspace and his users | [#11456](https://github.com/openova-io/openova/pull/11456) |
+| 27 Dec 09:30 | [ACC-620](plan/tickets/ACC-620.md) | fix(wordpress-tenant,powerdns-admin): no visitor becomes the administrator of a new application | [#11453](https://github.com/openova-io/openova/pull/11453) |
+| 27 Dec 08:33 | [SOV-618](plan/tickets/SOV-618.md) | fix(bootstrap): after the seed only the Git root writes the root Kustomizations | [#11452](https://github.com/openova-io/openova/pull/11452) |
+| 27 Dec 08:02 | [CTL-614](plan/tickets/CTL-614.md) | fix(console): the menu stays on every page, a link survives sign-in, and a new organization shows its progress | [#11449](https://github.com/openova-io/openova/pull/11449) |
+| 27 Dec 07:48 | [SVC-619](plan/tickets/SVC-619.md) | fix(catalyst-platform): the storefront's sign-in mail and the Operations page work on a new installation | [#11448](https://github.com/openova-io/openova/pull/11448) |
+| 27 Dec 07:45 | [BSS-603](plan/tickets/BSS-603.md) | fix(catalyst-api): the first storefront visitor after a start gets the prices | [#11446](https://github.com/openova-io/openova/pull/11446) |
+| 27 Dec 07:27 | [ACC-618](plan/tickets/ACC-618.md) | fix(catalyst-api): the audit list shows only events that were recorded | [#11445](https://github.com/openova-io/openova/pull/11445) |
+| 27 Dec 07:15 | [NET-621](plan/tickets/NET-621.md) | fix(network-policies): let the instances of one database cluster reach each other's status port | [#11444](https://github.com/openova-io/openova/pull/11444) |
+| 27 Dec 07:14 | [CTL-612](plan/tickets/CTL-612.md) | fix(handover): a Sovereign gets its cloud installation document and may read its region store | [#11442](https://github.com/openova-io/openova/pull/11442) |
+| 27 Dec 07:14 | [SEC-612](plan/tickets/SEC-612.md) | fix(handover): a Sovereign gets its cloud installation document and may read its region store | [#11442](https://github.com/openova-io/openova/pull/11442) |
+| 27 Dec 06:50 | [SOV-617](plan/tickets/SOV-617.md) | fix(bootstrap-kit): a first-boot Job waits for a late neighbour instead of giving up for ever | [#11440](https://github.com/openova-io/openova/pull/11440) |
+| 27 Dec 06:50 | [SOV-613](plan/tickets/SOV-613.md) | fix(gitea): fill the second region's Git server again until it has succeeded | [#11436](https://github.com/openova-io/openova/pull/11436) |
 
 ### Merged changes a user can see
 
-Of the 1056 merged tasks, 156 are documents, decisions and checks that change no running product. The tasks below change a screen. The last column says whether the change has been seen working on hw307. The record of the walk, with screenshots, is [screenshots/north-star](screenshots/north-star/README.md).
+Of the 1193 merged tasks, 165 are documents, decisions and checks that change no running product. The tasks below change a screen. The last column says whether the change has been seen working on hw307. The record of the walk, with screenshots, is [screenshots/north-star](screenshots/north-star/README.md).
 
 | Task | What changes on the screen | Pull request | On hw307 |
 |---|---|---|---|
@@ -1439,6 +1594,7 @@ Of the 1056 merged tasks, 156 are documents, decisions and checks that change no
 | [CMP-141](plan/tickets/CMP-141.md) | Organization view | [#10073](https://github.com/openova-io/openova/pull/10073) | not proven yet |
 | [CMP-150](plan/tickets/CMP-150.md) | Regions and producers: the Clusters view | [#9712](https://github.com/openova-io/openova/pull/9712) | not proven yet |
 | [CMP-152](plan/tickets/CMP-152.md) | Break-glass uses on the Clusters view | [#9850](https://github.com/openova-io/openova/pull/9850) | not proven yet |
+| [CMP-154](plan/tickets/CMP-154.md) | Secrets axis: the signals of the secrets area | [#11294](https://github.com/openova-io/openova/pull/11294) | not proven yet |
 | [CMP-155](plan/tickets/CMP-155.md) | Access signals on the posture hub | [#10600](https://github.com/openova-io/openova/pull/10600) | not proven yet |
 | [CMP-156](plan/tickets/CMP-156.md) | Machine reports in the read model | [#10298](https://github.com/openova-io/openova/pull/10298) | not proven yet |
 | [BSS-035](plan/tickets/BSS-035.md) | The storefront says when prices are unavailable | [#7202](https://github.com/openova-io/openova/pull/7202) | **seen working, ticket closed** |
@@ -1547,7 +1703,6 @@ Of the 1056 merged tasks, 156 are documents, decisions and checks that change no
 | [CLD-201](plan/tickets/CLD-201.md) | AWS bootstrap module | [#11167](https://github.com/openova-io/openova/pull/11167) |
 | [CLD-202](plan/tickets/CLD-202.md) | AWS profile, adapter and overlay | [#11203](https://github.com/openova-io/openova/pull/11203) |
 | [CLD-203](plan/tickets/CLD-203.md) | AWS unit module nodepool and its Composition | [#11210](https://github.com/openova-io/openova/pull/11210) |
-| [CLD-204](plan/tickets/CLD-204.md) | AWS live walk | [#11295](https://github.com/openova-io/openova/pull/11295) |
 | [CLD-212](plan/tickets/CLD-212.md) | Hard-zero directories; retire the old guard | [#11277](https://github.com/openova-io/openova/pull/11277) |
 | [CLD-221](plan/tickets/CLD-221.md) | Object storage, native side: unit module day2/objectbucket and Composition objectbucket-native | [#10123](https://github.com/openova-io/openova/pull/10123) |
 | [CLD-222](plan/tickets/CLD-222.md) | PostgreSQL, native side: unit module day2/postgresinstance and Composition postgresinstance-native | [#10152](https://github.com/openova-io/openova/pull/10152) |
@@ -1752,7 +1907,7 @@ Of the 1056 merged tasks, 156 are documents, decisions and checks that change no
 | [PRD-306](plan/tickets/PRD-306.md) | Transcription in the model plane: slot 85, kit key, alias | [#9883](https://github.com/openova-io/openova/pull/9883) |
 | [PRD-511](plan/tickets/PRD-511.md) | Keycloak chart option and its kit key | [#10000](https://github.com/openova-io/openova/pull/10000) |
 
-A further 530 merged tasks change a running service without a screen of their own; they are proven by a test on the environment.
+A further 660 merged tasks change a running service without a screen of their own; they are proven by a test on the environment.
 
 
 
@@ -1773,14 +1928,14 @@ This is the ground the plan stands on. It is measured from the repository.
 | Browser test specs | 56 |
 | CI workflows and guard scripts | 133 and 77 |
 
-Against the target of this plan, that work stands at **24% built** across the 14 product areas, from 60% in billing to nothing yet in migration. The plan below is the remaining distance.
+Against the target of this plan, that work stands at **25% built** across the 14 product areas, from 60% in billing to nothing yet in migration. The plan below is the remaining distance.
 
 | | |
 |---|---|
-| Built before the baseline | **24%** of the target, by the code audit |
-| Tasks of the plan delivered since | **1054 of 1091** |
-| Epics in the backlog | 101, plus single fixes in 14 areas |
-| Still to spend | about 26 agent-hours and 26 million tokens |
+| Built before the baseline | **25%** of the target, by the code audit |
+| Tasks of the plan delivered since | **1193 of 1317** |
+| Epics in the backlog | 100, plus single fixes in 14 areas |
+| Still to spend | about 84 agent-hours and 82 million tokens |
 | Last feature done, six agents in parallel | about 17 Nov (72 running hours at 16 a day) |
 | Releases | 7 updates of the environment and 3 fresh installs |
 
@@ -1788,26 +1943,26 @@ Against the target of this plan, that work stands at **24% built** across the 14
 
 The length of a bar is the size of that area, so a long bar is a big area and a short bar a small one. Dark blue is what was already built on 12 November. Green is what has been merged since. Grey is still to do. Sizes are in agent-hours: the green and grey parts are the plan's own estimate; the dark part is scaled from the audit percentage, so it is an estimate of size, not a record of hours spent.
 
-All 14 areas together: 24% was built before the baseline, and the target is now 97.6% built. 798 agent-hours of the plan are merged and 26 are still to do.
+All 14 areas together: 25% was built before the baseline, and the target is now 93.6% built. 899 agent-hours of the plan are merged and 84 are still to do.
 
 ![Progress per product area, to scale](dashboard/progress.svg)
 
 | Product area | Built before | Tasks merged | Agent-hours merged | Agent-hours to do | Share of all remaining work |
 |---|---:|---:|---:|---:|---:|
-| Network and zones | 42% | 97 of 99 | 72 | 2 | 6% |
-| Independent Sovereign | 25% | 116 of 120 | 88 | 3 | 11% |
-| Delivery engine | 23% | 123 of 124 | 87 | 1 | 3% |
-| Multi-cloud | 29% | 90 of 92 | 68 | 2 | 7% |
-| Console and change through Git | 25% | 87 of 92 | 68 | 3 | 12% |
-| Security and secrets | 10% | 111 of 112 | 83 | 1 | 3% |
-| Billing | 60% | 43 of 43 | 35 | 0 | 0% |
-| Compliance | 28% | 74 of 74 | 56 | 0 | 0% |
-| AI and agents | 22% | 77 of 79 | 58 | 1 | 5% |
-| Service catalogue | 35% | 52 of 52 | 40 | 0 | 0% |
-| Machines and virtual machines | 17% | 59 of 64 | 44 | 4 | 14% |
-| AI hub and open banking | 5% | 59 of 65 | 48 | 4 | 16% |
-| Privileged access | 17% | 41 of 41 | 33 | 0 | 0% |
-| Migration | 0% | 25 of 34 | 19 | 6 | 24% |
+| Network and zones | 42% | 119 of 123 | 87 | 3 | 3% |
+| Independent Sovereign | 25% | 132 of 138 | 101 | 4 | 4% |
+| Delivery engine | 23% | 132 of 146 | 93 | 10 | 11% |
+| Console and change through Git | 25% | 97 of 117 | 75 | 12 | 15% |
+| Security and secrets | 10% | 123 of 128 | 91 | 3 | 4% |
+| Billing | 60% | 47 of 53 | 38 | 4 | 5% |
+| Service catalogue | 35% | 69 of 88 | 53 | 14 | 16% |
+| Multi-cloud | 29% | 90 of 92 | 68 | 2 | 2% |
+| AI and agents | 22% | 92 of 100 | 69 | 6 | 7% |
+| Compliance | 28% | 78 of 78 | 59 | 0 | 0% |
+| Machines and virtual machines | 17% | 75 of 86 | 56 | 8 | 9% |
+| Privileged access | 17% | 55 of 67 | 43 | 8 | 9% |
+| AI hub and open banking | 5% | 59 of 72 | 48 | 9 | 11% |
+| Migration | 0% | 25 of 29 | 19 | 3 | 3% |
 
 ## Every epic, to scale
 
@@ -1825,20 +1980,20 @@ The number for now is the start score plus the share of the remaining distance t
 
 | Product area (start → now) | At the start | Target | Epics | Tasks | Agent-hours to do | Tokens to do, M | Done by |
 |---|---|---|---:|---:|---:|---:|---|
-| **Independent Sovereign** (25 → 98) | Installs and runs in two regions, but still depends on its parent after hand-over. | Local from first boot, owns its keys, upgrades in place, can create a child Sovereign. | 9 | 120 | 3 | 3 | 13 Nov |
+| **Independent Sovereign** (25 → 97) | Installs and runs in two regions, but still depends on its parent after hand-over. | Local from first boot, owns its keys, upgrades in place, can create a child Sovereign. | 9 | 138 | 4 | 3 | 15 Nov |
 | **Multi-cloud** (29 → 98) | Runs on the National Cloud and one other cloud by special cases in shared code. | A cloud is a pack of files behind one contract. A second cloud and a hyperscaler proven. Managed Kubernetes as an option. | 13 | 92 | 2 | 2 | 15 Nov |
-| **Security and secrets** (10 → 99) | The vault runs, but every application credential is still stored in etcd. | Credentials are mounted from the vault into the running workload. Urgent holes closed first. | 7 | 112 | 1 | 1 | 13 Nov |
-| **Network and zones** (42 → 99) | The data plane is sound. The network is open by default. | Deny by default, mesh declared in Git, edge nodes and a load balancer per region. | 6 | 99 | 2 | 2 | 15 Nov |
-| **Console and change through Git** (25 → 97) | Delivery goes through Git. Most console actions write straight to the cluster. | Every change is a commit. Screens update by push. | 2 | 92 | 3 | 3 | 13 Nov |
-| **Service catalogue** (35 → 100) | The bootstrap kit is real. Users cannot choose a cloud's native service. | Every Blueprint has a class. Object storage and PostgreSQL offered as native or self-hosted. | 3 | 52 | 0 | 0 | 13 Nov |
-| **Compliance** (28 → 100) | 24 policies and one proven score. | Posture hub, waivers, scanner reports, runtime and resilience views, frameworks. | 8 | 74 | 0 | 0 | 13 Nov |
-| **Billing** (60 → 100) | The strongest area. Works on the live environment, structurally tangled. | One plan source, metered model usage, collectors per cloud, standalone option for a cloud operator. | 7 | 43 | 0 | 0 | 13 Nov |
-| **AI and agents** (22 → 98) | Four model gateways, one agent workspace, no usable metering. | One gateway with Axon as simulator, an agent runtime, metering, service-management agents. | 7 | 79 | 1 | 1 | 17 Nov |
-| **Machines and virtual machines** (17 → 94) | No virtual-machine service exists. | Virtual machines, machine operations over SSH, golden images. | 8 | 64 | 4 | 4 | 16 Nov |
-| **Privileged access** (17 → 100) | Access control, approval and recording are not in place yet. | Controlled sessions with approval, recording and review. | 7 | 41 | 0 | 0 | 13 Nov |
-| **Migration** (0 → 75) | Nothing exists. | A migration engine with landing on the National Cloud and network extension. | 4 | 34 | 6 | 6 | 14 Nov |
-| **AI hub and open banking** (5 → 92) | Scaffolds only. | AI hub with knowledge search and chat. Open banking sandbox, payments, portal. | 7 | 65 | 4 | 4 | 15 Nov |
-| **Delivery engine** (23 → 99) | The acceptance suite exists. Very little is proven on the live environment. | Every feature proven by automatic checks on a real environment, twice, before it counts. | 13 | 124 | 1 | 1 | 13 Nov |
+| **Security and secrets** (10 → 97) | The vault runs, but every application credential is still stored in etcd. | Credentials are mounted from the vault into the running workload. Urgent holes closed first. | 7 | 128 | 3 | 3 | 14 Nov |
+| **Network and zones** (42 → 98) | The data plane is sound. The network is open by default. | Deny by default, mesh declared in Git, edge nodes and a load balancer per region. | 6 | 123 | 3 | 3 | 15 Nov |
+| **Console and change through Git** (25 → 89) | Delivery goes through Git. Most console actions write straight to the cluster. | Every change is a commit. Screens update by push. | 2 | 117 | 12 | 12 | 15 Nov |
+| **Service catalogue** (35 → 87) | The bootstrap kit is real. Users cannot choose a cloud's native service. | Every Blueprint has a class. Object storage and PostgreSQL offered as native or self-hosted. | 3 | 88 | 14 | 14 | 14 Nov |
+| **Compliance** (28 → 100) | 24 policies and one proven score. | Posture hub, waivers, scanner reports, runtime and resilience views, frameworks. | 8 | 78 | 0 | 0 | 13 Nov |
+| **Billing** (60 → 96) | The strongest area. Works on the live environment, structurally tangled. | One plan source, metered model usage, collectors per cloud, standalone option for a cloud operator. | 7 | 53 | 4 | 4 | 13 Nov |
+| **AI and agents** (22 → 94) | Four model gateways, one agent workspace, no usable metering. | One gateway with Axon as simulator, an agent runtime, metering, service-management agents. | 7 | 100 | 6 | 5 | 17 Nov |
+| **Machines and virtual machines** (17 → 90) | No virtual-machine service exists. | Virtual machines, machine operations over SSH, golden images. | 8 | 86 | 8 | 8 | 16 Nov |
+| **Privileged access** (17 → 87) | Access control, approval and recording are not in place yet. | Controlled sessions with approval, recording and review. | 7 | 67 | 8 | 8 | 13 Nov |
+| **Migration** (0 → 88) | Nothing exists. | A migration engine with landing on the National Cloud and network extension. | 3 | 29 | 3 | 2 | 14 Nov |
+| **AI hub and open banking** (5 → 84) | Scaffolds only. | AI hub with knowledge search and chat. Open banking sandbox, payments, portal. | 7 | 72 | 9 | 9 | 15 Nov |
+| **Delivery engine** (23 → 93) | The acceptance suite exists. Very little is proven on the live environment. | Every feature proven by automatic checks on a real environment, twice, before it counts. | 13 | 146 | 10 | 9 | 13 Nov |
 
 ## When each product area is worked on
 
@@ -1848,7 +2003,7 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 
 ## The backlog: every epic
 
-<details><summary><b>Independent Sovereign</b>: 9 epics, 120 tasks, 3 agent-hours, done by 13 Nov</summary>
+<details><summary><b>Independent Sovereign</b>: 9 epics, 138 tasks, 4 agent-hours, done by 15 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
@@ -1860,8 +2015,8 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Independence proven and frozen | 2 | 2 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Daily operation with the parent switched off | 10 | 10 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Mothership mode: a Sovereign creates a child | 2 | 2 | 0.0 | 0 | 13 Nov | 13 Nov |
-| Sovereign: single fixes and lab tests | 23 | 22 | 0.5 | 0.5 | 13 Nov | 13 Nov |
-| Decommission, mothership rebuild, add a region | 7 | 4 | 2.3 | 2.3 | 13 Nov | 13 Nov |
+| Decommission, mothership rebuild, add a region | 5 | 4 | 0.5 | 0.5 | 14 Nov | 14 Nov |
+| Sovereign: single fixes and lab tests | 43 | 38 | 3.1 | 2.9 | 14 Nov | 15 Nov |
 
 </details>
 
@@ -1882,11 +2037,11 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | A hyperscaler proven (AWS), by adding files only | 4 | 4 | 0.0 | 0 | 13 Nov | 13 Nov |
 | No cloud name left in shared code | 2 | 2 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Second cloud proven (Hetzner, one region) | 5 | 4 | 0.9 | 0.9 | 15 Nov | 15 Nov |
-| Cloud: single fixes and lab tests | 27 | 26 | 0.9 | 0.9 | 15 Nov | 15 Nov |
+| Cloud: single fixes and lab tests | 27 | 26 | 0.7 | 0.7 | 15 Nov | 15 Nov |
 
 </details>
 
-<details><summary><b>Security and secrets</b>: 7 epics, 112 tasks, 1 agent-hours, done by 13 Nov</summary>
+<details><summary><b>Security and secrets</b>: 7 epics, 128 tasks, 3 agent-hours, done by 14 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
@@ -1895,13 +2050,13 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Injection rolled out: identity | 4 | 4 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Injection rolled out: data and platform services | 6 | 6 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Injection rolled out: remaining charts | 6 | 6 | 0.0 | 0 | 13 Nov | 13 Nov |
+| External Secrets upgrade | 3 | 3 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Third-party charts moved to injection | 5 | 5 | 0.0 | 0 | 13 Nov | 13 Nov |
-| Security: urgent fixes and hardening, one by one | 73 | 73 | 0.0 | 0 | 13 Nov | 13 Nov |
-| External Secrets upgrade | 3 | 2 | 0.7 | 0.7 | 13 Nov | 13 Nov |
+| Security: urgent fixes and hardening, one by one | 89 | 84 | 3.0 | 2.9 | 13 Nov | 14 Nov |
 
 </details>
 
-<details><summary><b>Network and zones</b>: 6 epics, 99 tasks, 2 agent-hours, done by 15 Nov</summary>
+<details><summary><b>Network and zones</b>: 6 epics, 123 tasks, 3 agent-hours, done by 15 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
@@ -1909,34 +2064,34 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Edge nodes and a load balancer per region | 7 | 7 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Placement without the old tiers | 7 | 7 | 0.0 | 0 | 13 Nov | 13 Nov |
 | A web application firewall in the path | 9 | 9 | 0.0 | 0 | 13 Nov | 13 Nov |
-| Network: port closures, clean-up and single fixes | 55 | 55 | 0.0 | 0 | 13 Nov | 13 Nov |
-| Managed Kubernetes (CCE) as a cluster class | 10 | 9 | 0.7 | 0.7 | 13 Nov | 13 Nov |
+| Managed Kubernetes (CCE) as a cluster class | 9 | 9 | 0.0 | 0 | 13 Nov | 13 Nov |
+| Network: port closures, clean-up and single fixes | 80 | 77 | 2.0 | 2.0 | 14 Nov | 14 Nov |
 | Deny by default in every platform namespace | 7 | 6 | 0.9 | 0.9 | 15 Nov | 15 Nov |
 
 </details>
 
-<details><summary><b>Console and change through Git</b>: 2 epics, 92 tasks, 3 agent-hours, done by 13 Nov</summary>
+<details><summary><b>Console and change through Git</b>: 2 epics, 117 tasks, 12 agent-hours, done by 15 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
-| Epic: the intent lock | 3 | 2 | 0.7 | 0.7 | 13 Nov | 13 Nov |
 | One pipeline for an Organization, every change through Git | 8 | 7 | 0.9 | 0.9 | 13 Nov | 13 Nov |
-| Control plane: every screen writes through Git, one by one | 81 | 78 | 1.7 | 1.6 | 13 Nov | 13 Nov |
+| Epic: the intent lock | 5 | 2 | 2.1 | 2.1 | 13 Nov | 14 Nov |
+| Control plane: every screen writes through Git, one by one | 104 | 88 | 9.5 | 9.0 | 13 Nov | 15 Nov |
 
 </details>
 
-<details><summary><b>Service catalogue</b>: 3 epics, 52 tasks, 0 agent-hours, done by 13 Nov</summary>
+<details><summary><b>Service catalogue</b>: 3 epics, 88 tasks, 14 agent-hours, done by 14 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
 | Function tests for the core services | 15 | 15 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Choose native or self-hosted: object storage | 8 | 8 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Choose native or self-hosted: PostgreSQL | 2 | 2 | 0.0 | 0 | 13 Nov | 13 Nov |
-| Service model: classes on every Blueprint, single fixes | 27 | 27 | 0.0 | 0 | 13 Nov | 13 Nov |
+| Service model: classes on every Blueprint, single fixes | 63 | 44 | 13.8 | 13.7 | 14 Nov | 14 Nov |
 
 </details>
 
-<details><summary><b>Compliance</b>: 8 epics, 74 tasks, 0 agent-hours, done by 13 Nov</summary>
+<details><summary><b>Compliance</b>: 8 epics, 78 tasks, 0 agent-hours, done by 13 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
@@ -1948,11 +2103,11 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Runtime security view | 2 | 2 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Resilience view | 3 | 3 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Compliance frameworks | 3 | 3 | 0.0 | 0 | 13 Nov | 13 Nov |
-| Compliance: single fixes and screens | 26 | 26 | 0.0 | 0 | 13 Nov | 13 Nov |
+| Compliance: single fixes and screens | 30 | 30 | 0.0 | 0 | 13 Nov | 13 Nov |
 
 </details>
 
-<details><summary><b>Billing</b>: 7 epics, 43 tasks, 0 agent-hours, done by 13 Nov</summary>
+<details><summary><b>Billing</b>: 7 epics, 53 tasks, 4 agent-hours, done by 13 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
@@ -1963,11 +2118,11 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Billing: its secrets secured | 2 | 2 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Billing: cost collector plug-ins per cloud | 3 | 3 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Billing: standalone for a cloud operator | 3 | 3 | 0.0 | 0 | 13 Nov | 13 Nov |
-| Billing: single fixes | 15 | 15 | 0.0 | 0 | 13 Nov | 13 Nov |
+| Billing: single fixes | 25 | 19 | 3.8 | 3.6 | 13 Nov | 13 Nov |
 
 </details>
 
-<details><summary><b>AI and agents</b>: 7 epics, 79 tasks, 1 agent-hours, done by 17 Nov</summary>
+<details><summary><b>AI and agents</b>: 7 epics, 100 tasks, 6 agent-hours, done by 17 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
@@ -1977,12 +2132,12 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Agent runtime (kagent) | 4 | 4 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Operations records for agents | 9 | 9 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Service-management agents | 5 | 5 | 0.0 | 0 | 13 Nov | 13 Nov |
-| AI platform: single fixes and lab tests | 38 | 38 | 0.0 | 0 | 13 Nov | 13 Nov |
+| AI platform: single fixes and lab tests | 59 | 53 | 4.2 | 4.1 | 13 Nov | 13 Nov |
 | Self-hosted model serving, when GPUs exist | 3 | 1 | 1.3 | 1.3 | 16 Nov | 17 Nov |
 
 </details>
 
-<details><summary><b>Machines and virtual machines</b>: 8 epics, 64 tasks, 4 agent-hours, done by 16 Nov</summary>
+<details><summary><b>Machines and virtual machines</b>: 8 epics, 86 tasks, 8 agent-hours, done by 16 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
@@ -1992,13 +2147,13 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Light testing of machines | 6 | 6 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Native machine engine | 1 | 1 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Windows and hypervisor sources | 3 | 3 | 0.0 | 0 | 13 Nov | 13 Nov |
-| Machines: lab tests | 14 | 14 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Operations on machines over SSH | 13 | 12 | 0.5 | 0.5 | 13 Nov | 13 Nov |
+| Machines: lab tests | 36 | 30 | 4.0 | 3.9 | 13 Nov | 13 Nov |
 | Golden images and rotation | 4 | 0 | 3.2 | 3.2 | 13 Nov | 16 Nov |
 
 </details>
 
-<details><summary><b>Privileged access</b>: 7 epics, 41 tasks, 0 agent-hours, done by 13 Nov</summary>
+<details><summary><b>Privileged access</b>: 7 epics, 67 tasks, 8 agent-hours, done by 13 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
@@ -2009,23 +2164,22 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Privileged access: session review | 5 | 5 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Privileged access: web and graphical workbenches | 3 | 3 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Privileged access: Windows and RDP | 2 | 2 | 0.0 | 0 | 13 Nov | 13 Nov |
-| Privileged access: urgent fixes and lab tests | 12 | 12 | 0.0 | 0 | 13 Nov | 13 Nov |
+| Privileged access: urgent fixes and lab tests | 38 | 26 | 7.8 | 7.6 | 13 Nov | 13 Nov |
 
 </details>
 
-<details><summary><b>Migration</b>: 4 epics, 34 tasks, 6 agent-hours, done by 14 Nov</summary>
+<details><summary><b>Migration</b>: 3 epics, 29 tasks, 3 agent-hours, done by 14 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
 | Migration: screens | 4 | 4 | 0.0 | 0 | 13 Nov | 13 Nov |
-| Migration: lab tests and single fixes | 8 | 6 | 1.3 | 1.3 | 13 Nov | 13 Nov |
-| Migration engine | 16 | 15 | 0.7 | 0.7 | 13 Nov | 13 Nov |
+| Migration: lab tests and single fixes | 8 | 6 | 1.2 | 1.1 | 13 Nov | 13 Nov |
+| Migration engine | 16 | 15 | 0.7 | 0.7 | 14 Nov | 14 Nov |
 | Migration: landing on the National Cloud | 1 | 0 | 0.7 | 0.7 | 14 Nov | 14 Nov |
-| Migration: network extension | 5 | 0 | 3.6 | 3.5 | 13 Nov | 14 Nov |
 
 </details>
 
-<details><summary><b>AI hub and open banking</b>: 7 epics, 65 tasks, 4 agent-hours, done by 15 Nov</summary>
+<details><summary><b>AI hub and open banking</b>: 7 epics, 72 tasks, 9 agent-hours, done by 15 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
@@ -2035,12 +2189,12 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Open banking: sandbox, account information | 13 | 13 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Open banking: payments, funds confirmation, events | 7 | 7 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Open banking: portal and onboarding | 3 | 3 | 0.0 | 0 | 13 Nov | 13 Nov |
-| Products: preparation | 11 | 10 | 0.9 | 0.9 | 13 Nov | 13 Nov |
-| AI hub: GPU runtime and model choice | 5 | 0 | 3.4 | 3.3 | 13 Nov | 15 Nov |
+| Products: preparation | 18 | 10 | 5.9 | 5.9 | 14 Nov | 14 Nov |
+| AI hub: GPU runtime and model choice | 5 | 0 | 3.4 | 3.3 | 14 Nov | 15 Nov |
 
 </details>
 
-<details><summary><b>Delivery engine</b>: 13 epics, 124 tasks, 1 agent-hours, done by 13 Nov</summary>
+<details><summary><b>Delivery engine</b>: 13 epics, 146 tasks, 10 agent-hours, done by 13 Nov</summary>
 
 | Feature (epic) | Tasks | Delivered | Agent-hours | Tokens, M | Starts | Done by |
 |---|---:|---:|---:|---:|---|---|
@@ -2057,7 +2211,7 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 | Backup and restore drills | 5 | 5 | 0.0 | 0 | 13 Nov | 13 Nov |
 | One vulnerability scanner, not two | 3 | 3 | 0.0 | 0 | 13 Nov | 13 Nov |
 | Observability pipeline | 6 | 6 | 0.0 | 0 | 13 Nov | 13 Nov |
-| Foundation: single fixes and lab tests | 36 | 35 | 0.7 | 0.7 | 13 Nov | 13 Nov |
+| Foundation: single fixes and lab tests | 58 | 44 | 9.6 | 9.4 | 13 Nov | 13 Nov |
 
 </details>
 
@@ -2065,79 +2219,151 @@ Dates come from a simulation of six agents over the plan's dependencies, 16 runn
 
 A product change ships in an **update** of the running environment (R). A change to first-boot files ships in a **fresh install** (F), which creates the next environment. The batch of a ticket follows from what it depends on. Environment names and dates are indicative: they move when an environment is replaced earlier or a provisioning fails.
 
-How tickets are proven: 116 in a browser as an end user (Playwright with a screenshot), 550 by a test on the environment, 262 by a fresh install, 163 in CI only.
+How tickets are proven: 126 in a browser as an end user (Playwright with a screenshot), 742 by a test on the environment, 262 by a fresh install, 187 in CI only.
 
-<details><summary><b>R-001</b> Update of hw307 · 10 tickets · about 13 Nov</summary>
+<details><summary><b>R-001</b> Update of hw307 · 29 tickets · about 13 Nov</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
-| FND-120 | W0 exit: two consecutive records on one candidate; freeze the topology surface | test on the environment |
-| INF-610 | Spike: bake by capture on the reference cloud and the local pack | test on the environment |
-| MIG-020 | Spike: the disk-library read path and change tracking | test on the environment |
-| MIG-040 | Spike: address preservation while a subnet is split | test on the environment |
-| MIG-154 | Console: Extensions page | browser, as an end user |
-| NET-326 | A managed cluster joins the mesh of a Sovereign | test on the environment |
-| PRD-090 | Spike: GPU node on the National Cloud gate environment | test on the environment |
-| SEC-263 | External Secrets to the current 2.x minor | test on the environment |
-| SOV-940 | The Kustomize twins and the transitional keys are deleted | test on the environment |
-| SOV-950 | The residual sequencer moves to a controller (conditional) | test on the environment |
+| ACC-610 | The sign-in page says what it opens and shows its own error texts | test on the environment |
+| ACC-612 | The sign-in page says when a code is not confirmed as sent | test on the environment |
+| ACC-613 | The code page and the sign-in dialog show words, not error codes | test on the environment |
+| ACC-614 | The admin pages load no font from an outside host | test on the environment |
+| ACC-615 | Every sign-in gate says what happened, and the sign-in page names where the person goes on to | test on the environment |
+| ACC-616 | The API's own sign-in mail keeps the code out of the subject line | test on the environment |
+| ACC-617 | Sign-out ends the session on the server | test on the environment |
+| ACC-621 | The owner enters his application's administration with his own sign-in | test on the environment |
+| ACC-622 | Only an administrator of an Organization creates, deletes or lists its users | test on the environment |
+| ACC-623 | An Organization has its own settings page, and every page it is offered is its own | test on the environment |
+| ACC-624 | A second ordinary test user signs in on the installation where the products are tested | test on the environment |
+| ACC-625 | Sign-out ends the session on the server in the Organization console, the storefront and on the parent | test on the environment |
+| AIP-611 | The agent platform's database and settings are there at its first start | test on the environment |
+| AIP-614 | The model back end has a console behind the sign-in gate | test on the environment |
+| AIP-617 | The agent workspace's image is built from agenity 0.14.0 | test on the environment |
+| AIP-618 | The menu entry of the agent workspace says what is missing on an installation without an Organization | test on the environment |
+| AIP-619 | The owner of an Organization can start a conversation in his agent workspace | test on the environment |
+| AIP-620 | The agent workspace is measured with open models on a cloud's model service | test on the environment |
+| BSS-604 | The address a customer is sold is the address he gets | test on the environment |
+| BSS-605 | The menu entry Chargeback opens the running chargeback | test on the environment |
+| BSS-606 | A wrong sign-in code at checkout gets a plain sentence | test on the environment |
+| BSS-607 | A voucher link keeps its voucher for a person who is already signed in | test on the environment |
+| BSS-608 | A revoked voucher stays in the list and says who revoked it and when | test on the environment |
+| BSS-610 | After the order the page names an honest time and forwards when the console answers | test on the environment |
+| CTL-607 | The handler package's tests pass twice in one process | test on the environment |
+| CTL-608 | The filled buttons of the resource pages are readable in the dark theme | test on the environment |
+| CTL-609 | Hint texts are readable in the light sign-in dialog | test on the environment |
+| CTL-611 | The converging pill is readable in the light theme | test on the environment |
+| CTL-615 | A Git mirror between regions never overwrites a follower that is ahead | test on the environment |
 
 </details>
 
-<details><summary><b>R-002</b> Update of hw307 · 4 tickets · about 13 Nov · waits for R-001</summary>
+<details><summary><b>R-002</b> Update of hw307 · 24 tickets · about 13 Nov</summary>
+
+| Ticket | What it does | Proven by |
+|---|---|---|
+| CTL-613 | A signed-in viewer reads the installation, or is told what the role may not see | test on the environment |
+| CTL-616 | The Resources page shows the cluster's real version and all its workers | test on the environment |
+| CTL-617 | The console shows only what was measured | test on the environment |
+| CTL-618 | The audit page shows a new event without a reload | test on the environment |
+| CTL-619 | The repair of the links between regions is safe against a parallel change and a stop of the server | test on the environment |
+| CTL-621 | Removing an application removes it, and a delete by hand is answered with the right way | test on the environment |
+| CTL-622 | The import after the hand-over has no unlocked read and starts again after an error | test on the environment |
+| CTL-650 | Commit the platform Applications to Git instead of writing them to the cluster | test on the environment |
+| CTL-651 | Read an old placement form without writing it back to the cluster | test on the environment |
+| CTL-821 | Publish refuses a chart archive it would drop, and says what happens next | test on the environment |
+| FND-120 | W0 exit: two consecutive records on one candidate; freeze the topology surface | test on the environment |
+| FND-613 | The guard against polling also sees a wait by a timer in a loop | test on the environment |
+| FND-614 | The run of the tree guards before a push covers the steps that only a pull request starts | test on the environment |
+| FND-615 | A check that needs a whole machine takes the first free machine | test on the environment |
+| FND-616 | The check of the Huawei infrastructure has time enough on a loaded machine | test on the environment |
+| INF-610 | Spike: capture and boot an image on the reference cloud and the local pack | test on the environment |
+| INF-615 | Patch the operating system of standing nodes one drained node at a time | test on the environment |
+| INF-619 | The metrics server reads every node on every provider | test on the environment |
+| INF-621 | The first-boot log of each region reaches the parent as that region's own | test on the environment |
+| INF-622 | A cancelled machine scan leaves no work folder on the machine | test on the environment |
+| INF-623 | The release's image check reads each layer, and a repeated copy repairs a blob the registry only remembers | test on the environment |
+| MIG-020 | Spike: the disk-library read path and change tracking | test on the environment |
+| MIG-601 | The migration page says when migration is not installed | test on the environment |
+| SEC-609 | The live chart test of the secret library binds a free port of its own | test on the environment |
+
+</details>
+
+<details><summary><b>R-003</b> Update of hw307 · 23 tickets · about 14 Nov · waits for R-002</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
 | MIG-114 | `vddk` reader and the library init contract | test on the environment |
-| MIG-141 | `l2relay` agent: data plane | test on the environment |
-| PRD-401 | bp-gpu-runtime chart | test on the environment |
-| SOV-960 | The parent's provisioning watch moves to the same controller (conditional) | test on the environment |
+| NET-333 | An edge namespace admits only the listed public UDP ports | test on the environment |
+| NET-614 | A failed install of the DNS chart on a second region recovers | test on the environment |
+| NET-623 | Port 80 of the shared gateway sends every host to HTTPS before any other rule | test on the environment |
+| PRD-090 | Spike: serve a chat model on one accelerator node of each cloud of the pair | test on the environment |
+| SEC-611 | The storefront's sign-in code leaves through the notification service | test on the environment |
+| SEC-613 | The installation document reaches every region, and a failed write is named and tried again | test on the environment |
+| SOV-614 | A wipe removes the storage driver's disks | test on the environment |
+| SOV-651 | Ask Flux for the retry of a stuck release instead of changing its spec | test on the environment |
+| SOV-940 | The Kustomize twins and the transitional keys are deleted | test on the environment |
+| SVC-366 | An Organization orders its own Valkey instance from the catalog | browser, as an end user |
+| SVC-369 | The Valkey card of the platform declares only what its chart does | browser, as an end user |
+| SVC-372 | A product installs its own NATS JetStream instance with a mounted credential | browser, as an end user |
+| SVC-609 | The notification service's sender is proven and a bounce is reported | test on the environment |
+| SVC-612 | A product on an environment sends its own notices through the environment's notification API | test on the environment |
+| SVC-616 | The parent's release carries its offer of the notification service | test on the environment |
+| SVC-620 | The control-plane API of a Sovereign asks for a processor share that every offered worker can hold, and has no | test on the environment |
+| SVC-621 | The parent's mail service can carry the storefront's sign-in codes | test on the environment |
+| SVC-623 | The control-plane API publishes an installation's mail records, and the mail namespace holds no key of the nam | test on the environment |
+| SVC-624 | The notification mail greets with the installation's own name, and the parent's mail server is checked | test on the environment |
+| SVC-626 | The API's snapshot of the cluster state writes only the kinds that changed | test on the environment |
+| SVC-627 | Old failed test Pods go away by themselves, and every check judges the function test by its Job | test on the environment |
+| SVC-628 | The Organization services send their mail with the right sender from the first install on | test on the environment |
 
 </details>
 
-<details><summary><b>R-003</b> Update of hw307 · 3 tickets · about 14 Nov · waits for R-002</summary>
+<details><summary><b>R-004</b> Update of hw307 · 5 tickets · about 14 Nov · waits for R-003</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
 | MIG-133 | Live journeys on the reference cloud | test on the environment |
-| MIG-146 | `l2relay` control interface and image | test on the environment |
+| PRD-401 | bp-gpu-runtime chart | test on the environment |
+| PRD-801 | bp-ping: chart, card and function test | browser, as an end user |
+| SVC-367 | One write address follows the primary of a Valkey pair | test on the environment |
+| SVC-613 | A product's notices leave from the product's own sender domain | test on the environment |
+
+</details>
+
+<details><summary><b>R-005</b> Update of hw307 · 8 tickets · about 14 Nov · waits for R-003, R-004</summary>
+
+| Ticket | What it does | Proven by |
+|---|---|---|
 | PRD-404 | Allow file for the namespace of bp-gpu-runtime | test on the environment |
+| PRD-802 | bp-talentmesh: chart, card and function test | browser, as an end user |
+| PRD-803 | bp-cinova: chart, card and function test | browser, as an end user |
+| PRD-804 | bp-iogrid: chart, card and function test | browser, as an end user |
+| PRD-805 | bp-vcard: chart, card and function test | browser, as an end user |
+| PRD-806 | bp-arsvp: chart, card and function test | browser, as an end user |
+| SVC-368 | A Valkey instance with one replica and failover | browser, as an end user |
+| SVC-370 | A Blueprint whose chart another repository builds enters by a register | test on the environment |
 
 </details>
 
-<details><summary><b>R-004</b> Update of hw307 · 1 tickets · about 14 Nov · waits for R-003</summary>
-
-| Ticket | What it does | Proven by |
-|---|---|---|
-| MIG-143 | Controller wiring for extensions | test on the environment |
-
-</details>
-
-<details><summary><b>R-005</b> Update of hw307 · 1 tickets · about 14 Nov · waits for R-003, R-004</summary>
-
-| Ticket | What it does | Proven by |
-|---|---|---|
-| MIG-144 | Extension gate checks | test on the environment |
-
-</details>
-
-<details><summary><b>F-01</b> Fresh install, creates hw308 · 5 tickets · about 15 Nov · waits for R-001, R-002, R-003</summary>
+<details><summary><b>F-01</b> Fresh install, creates hw308 · 6 tickets · about 15 Nov · waits for R-002, R-003, R-004, R-005</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
 | CLD-184 | Second provider: front doors declared by the module on host ports; the value controller leaves the schema | fresh install |
-| CLD-190 | Retire Hetzner (only if CLD-182 fails or the founder chooses retirement) | fresh install |
+| CLD-223 | Extra public UDP ports on the balancer, both clouds | fresh install |
 | INF-620 | Kind MachineImage, capture module, catalogue commit | fresh install |
 | NET-166 | Enforce everywhere and delete the old policy charts | fresh install |
 | PRD-403 | GPU runtime in the kit: slot 84, two kit keys, check | fresh install |
+| SOV-650 | Carry the wiring between two regions in a ConfigMap of its own | fresh install |
 
 </details>
 
-<details><summary><b>R-006</b> Update of hw308 · 1 tickets · about 15 Nov · waits for F-01</summary>
+<details><summary><b>R-006</b> Update of hw308 · 2 tickets · about 15 Nov · waits for F-01</summary>
 
 | Ticket | What it does | Proven by |
 |---|---|---|
 | PRD-405 | The release train provisions a GPU pool and declares gpu | test on the environment |
+| SOV-652 | Remove the inline fallback of the wiring between regions | test on the environment |
 
 </details>
 
@@ -2167,22 +2393,37 @@ How tickets are proven: 116 in a browser as an end user (Playwright with a scree
 
 </details>
 
-<details><summary><b>Merged one by one, no deployment</b> · 7 tickets</summary>
+<details><summary><b>Merged one by one, no deployment</b> · 22 tickets</summary>
 
 | Ticket | What it does | About |
 |---|---|---|
 | CTL-212 | Lock stage access to deny | 13 Nov |
 | CTL-213 | Lock stage environments to deny | 13 Nov |
-| CTL-178 | Lock stage applications to deny | 13 Nov |
 | CTL-209 | Lock stage organizations to deny | 13 Nov |
+| FND-609 | The release builder runs as a check over a changed chart | 13 Nov |
+| FND-610 | A repair pull request without its task is refused | 13 Nov |
+| FND-612 | The notification chart's image pin follows the build by itself | 13 Nov |
+| FND-617 | The gate's child walk runs only when a gate run asks for it | 13 Nov |
+| FND-618 | The signing step waits until the registry serves what it has just written | 13 Nov |
+| FND-619 | The newest run of a check decides its result | 13 Nov |
+| FND-620 | The documents describe the cutover steps that exist | 13 Nov |
 | INF-540 | Lock stage machine-ops to deny | 13 Nov |
-| SOV-265 | Lock stage flux to deny | 13 Nov |
-| CTL-264 | Lock stage flux to deny | 13 Nov |
+| FND-621 | A gate run's browser checks run on the installation from our own machines | 13 Nov |
+| FND-622 | The gate's required checks run on a standing installation before a release, and what a fresh one shares is rep | 13 Nov |
+| INF-624 | The first-boot log of every node is kept before a wipe | 13 Nov |
+| SEC-615 | The image check sends the parent registry's login to the parent registry only | 14 Nov |
+| SVC-371 | The documents name NATS JetStream for the events of a product | 14 Nov |
+| CTL-178 | Lock stage applications to deny | 14 Nov |
+| SVC-373 | The documents name no graph database as a catalog item | 14 Nov |
+| PRD-807 | The runbook says how a product becomes a catalog item | 14 Nov |
+| SEC-346 | The release cut signs a product image given by digest | 14 Nov |
+| SOV-265 | Lock stage flux to deny | 15 Nov |
+| CTL-264 | Take the write verbs on the Flux kinds from the roles outside Flux | 15 Nov |
 
 </details>
 
 ## Delivered since the baseline
 
-`ACC-010`, `ACC-020`, `ACC-030`, `ACC-040`, `ACC-050`, `ACC-060`, `ACC-101`, `ACC-102`, `ACC-103`, `ACC-104`, `ACC-105`, `ACC-106`, `ACC-107`, `ACC-108`, `ACC-109`, `ACC-111`, `ACC-112`, `ACC-113`, `ACC-114`, `ACC-121`, `ACC-122`, `ACC-123`, `ACC-131`, `ACC-132`, `ACC-133`, `ACC-140`, `ACC-201`, `ACC-202`, `ACC-203`, `ACC-204`, `ACC-205`, `ACC-211`, `ACC-212`, `ACC-213`, `ACC-221`, `ACC-222`, `ACC-230`, `ACC-240`, `ACC-245`, `ACC-250`, `ACC-260`, `AIP-010`, `AIP-020`, `AIP-030`, `AIP-031`, `AIP-040`, `AIP-041`, `AIP-042`, `AIP-050`, `AIP-060`, `AIP-070`, `AIP-101`, `AIP-102`, `AIP-103`, `AIP-104`, `AIP-105`, `AIP-106`, `AIP-107`, `AIP-108`, `AIP-109`, `AIP-111`, `AIP-112`, `AIP-113`, `AIP-114`, `AIP-115`, `AIP-116`, `AIP-120`, `AIP-130`, `AIP-131`, `AIP-135`, `AIP-140`, `AIP-141`, `AIP-145`, `AIP-150`, `AIP-151`, `AIP-152`, `AIP-153`, `AIP-154`, `AIP-155`, `AIP-156`, `AIP-157`, `AIP-158`, `AIP-159`, `AIP-160`, `AIP-170`, `AIP-171`, `AIP-181`, `AIP-182`, `AIP-183`, `AIP-184`, `AIP-185`, `AIP-190`, `AIP-201`, `AIP-202`, `AIP-203`, `AIP-204`, `AIP-221`, `AIP-222`, `AIP-223`, `AIP-224`, `AIP-225`, `AIP-226`, `AIP-227`, `AIP-228`, `AIP-229`, `AIP-241`, `AIP-242`, `AIP-243`, `AIP-244`, `AIP-245`, `AIP-250`, `AIP-270`, `AIP-275`, `AIP-280`, `AIP-285`, `AIP-291`, `AIP-320`, `AIP-321`, `BSS-010`, `BSS-020`, `BSS-030`, `BSS-035`, `BSS-040`, `BSS-050`, `BSS-060`, `BSS-070`, `BSS-071`, `BSS-090`, `BSS-101`, `BSS-102`, `BSS-103`, `BSS-104`, `BSS-105`, `BSS-106`, `BSS-107`, `BSS-108`, `BSS-109`, `BSS-111`, `BSS-112`, `BSS-113`, `BSS-121`, `BSS-122`, `BSS-123`, `BSS-124`, `BSS-125`, `BSS-131`, `BSS-132`, `BSS-133`, `BSS-141`, `BSS-142`, `BSS-150`, `BSS-160`, `BSS-170`, `BSS-201`, `BSS-202`, `BSS-203`, `BSS-301`, `BSS-302`, `BSS-303`, `BSS-S1`, `BSS-S2`, `CLD-010`, `CLD-021`, `CLD-022`, `CLD-023`, `CLD-030`, `CLD-040`, `CLD-050`, `CLD-055`, `CLD-061`, `CLD-062`, `CLD-063`, `CLD-064`, `CLD-065`, `CLD-066`, `CLD-067`, `CLD-068`, `CLD-070`, `CLD-071`, `CLD-075`, `CLD-076`, `CLD-080`, `CLD-086`, `CLD-087`, `CLD-088`, `CLD-089`, `CLD-090`, `CLD-091`, `CLD-092`, `CLD-093`, `CLD-094`, `CLD-101`, `CLD-102`, `CLD-103`, `CLD-104`, `CLD-105`, `CLD-106`, `CLD-107`, `CLD-108`, `CLD-109`, `CLD-111`, `CLD-112`, `CLD-113`, `CLD-114`, `CLD-115`, `CLD-116`, `CLD-121`, `CLD-122`, `CLD-123`, `CLD-124`, `CLD-125`, `CLD-131`, `CLD-132`, `CLD-133`, `CLD-134`, `CLD-141`, `CLD-142`, `CLD-143`, `CLD-144`, `CLD-145`, `CLD-146`, `CLD-147`, `CLD-151`, `CLD-152`, `CLD-161`, `CLD-162`, `CLD-163`, `CLD-164`, `CLD-165`, `CLD-166`, `CLD-167`, `CLD-168`, `CLD-171`, `CLD-172`, `CLD-173`, `CLD-174`, `CLD-175`, `CLD-176`, `CLD-177`, `CLD-181`, `CLD-182`, `CLD-183`, `CLD-185`, `CLD-201`, `CLD-202`, `CLD-203`, `CLD-204`, `CLD-211`, `CLD-212`, `CLD-221`, `CLD-222`, `CMP-005`, `CMP-010`, `CMP-012`, `CMP-014`, `CMP-016`, `CMP-020`, `CMP-021`, `CMP-022`, `CMP-023`, `CMP-024`, `CMP-030`, `CMP-032`, `CMP-036`, `CMP-041`, `CMP-042`, `CMP-043`, `CMP-045`, `CMP-052`, `CMP-053`, `CMP-058`, `CMP-061`, `CMP-062`, `CMP-063`, `CMP-064`, `CMP-065`, `CMP-066`, `CMP-067`, `CMP-068`, `CMP-069`, `CMP-071`, `CMP-072`, `CMP-073`, `CMP-074`, `CMP-075`, `CMP-076`, `CMP-077`, `CMP-078`, `CMP-079`, `CMP-081`, `CMP-082`, `CMP-083`, `CMP-084`, `CMP-085`, `CMP-086`, `CMP-087`, `CMP-088`, `CMP-089`, `CMP-091`, `CMP-092`, `CMP-093`, `CMP-094`, `CMP-095`, `CMP-098`, `CMP-101`, `CMP-111`, `CMP-113`, `CMP-114`, `CMP-121`, `CMP-123`, `CMP-125`, `CMP-131`, `CMP-141`, `CMP-150`, `CMP-152`, `CMP-154`, `CMP-155`, `CMP-156`, `CMP-170`, `CMP-S1`, `CMP-S2`, `CMP-S3`, `CMP-S4`, `CMP-S5`, `CMP-S6`, `CTL-010`, `CTL-020`, `CTL-025`, `CTL-030`, `CTL-032`, `CTL-035`, `CTL-038`, `CTL-039`, `CTL-040`, `CTL-041`, `CTL-044`, `CTL-045`, `CTL-050`, `CTL-055`, `CTL-060`, `CTL-061`, `CTL-110`, `CTL-112`, `CTL-120`, `CTL-122`, `CTL-126`, `CTL-130`, `CTL-132`, `CTL-150`, `CTL-151`, `CTL-160`, `CTL-162`, `CTL-170`, `CTL-172`, `CTL-174`, `CTL-176`, `CTL-180`, `CTL-182`, `CTL-190`, `CTL-195`, `CTL-201`, `CTL-202`, `CTL-203`, `CTL-204`, `CTL-205`, `CTL-207`, `CTL-208`, `CTL-210`, `CTL-220`, `CTL-222`, `CTL-223`, `CTL-224`, `CTL-230`, `CTL-231`, `CTL-232`, `CTL-233`, `CTL-240`, `CTL-242`, `CTL-250`, `CTL-260`, `CTL-300`, `CTL-320`, `CTL-330`, `CTL-331`, `CTL-332`, `CTL-333`, `CTL-340`, `CTL-345`, `CTL-346`, `CTL-347`, `CTL-348`, `CTL-350`, `CTL-355`, `CTL-360`, `CTL-370`, `CTL-372`, `CTL-374`, `CTL-376`, `CTL-410`, `CTL-415`, `CTL-420`, `CTL-610`, `CTL-620`, `CTL-700`, `CTL-710`, `CTL-800`, `CTL-801`, `CTL-802`, `CTL-810`, `CTL-815`, `CTL-816`, `CTL-820`, `FND-001`, `FND-002`, `FND-011`, `FND-012`, `FND-013`, `FND-014`, `FND-015`, `FND-017`, `FND-018`, `FND-019`, `FND-020`, `FND-021`, `FND-022`, `FND-023`, `FND-024`, `FND-025`, `FND-026`, `FND-027`, `FND-028`, `FND-029`, `FND-031`, `FND-032`, `FND-033`, `FND-034`, `FND-035`, `FND-036`, `FND-037`, `FND-038`, `FND-039`, `FND-040`, `FND-041`, `FND-042`, `FND-043`, `FND-044`, `FND-045`, `FND-046`, `FND-051`, `FND-052`, `FND-053`, `FND-054`, `FND-055`, `FND-056`, `FND-057`, `FND-058`, `FND-059`, `FND-061`, `FND-062`, `FND-063`, `FND-064`, `FND-065`, `FND-070`, `FND-071`, `FND-072`, `FND-073`, `FND-074`, `FND-075`, `FND-076`, `FND-077`, `FND-078`, `FND-079`, `FND-080`, `FND-088`, `FND-089`, `FND-091`, `FND-092`, `FND-093`, `FND-094`, `FND-095`, `FND-096`, `FND-097`, `FND-098`, `FND-099`, `FND-101`, `FND-102`, `FND-103`, `FND-104`, `FND-105`, `FND-106`, `FND-107`, `FND-110`, `FND-130`, `FND-131`, `FND-132`, `FND-133`, `FND-134`, `FND-136`, `FND-138`, `FND-141`, `FND-142`, `FND-143`, `FND-144`, `FND-151`, `FND-152`, `FND-153`, `FND-154`, `FND-155`, `FND-156`, `FND-157`, `FND-161`, `FND-162`, `FND-163`, `FND-164`, `FND-165`, `FND-166`, `FND-171`, `FND-173`, `FND-181`, `FND-182`, `FND-183`, `FND-184`, `FND-185`, `FND-191`, `FND-192`, `FND-193`, `FND-201`, `FND-202`, `FND-203`, `FND-204`, `FND-205`, `FND-206`, `FND-207`, `FND-208`, `FND-209`, `INF-010`, `INF-020`, `INF-030`, `INF-040`, `INF-050`, `INF-051`, `INF-052`, `INF-053`, `INF-054`, `INF-055`, `INF-056`, `INF-057`, `INF-060`, `INF-070`, `INF-110`, `INF-112`, `INF-120`, `INF-130`, `INF-132`, `INF-133`, `INF-135`, `INF-140`, `INF-145`, `INF-160`, `INF-170`, `INF-175`, `INF-210`, `INF-220`, `INF-230`, `INF-240`, `INF-250`, `INF-260`, `INF-310`, `INF-320`, `INF-330`, `INF-340`, `INF-350`, `INF-410`, `INF-420`, `INF-430`, `INF-440`, `INF-450`, `INF-455`, `INF-460`, `INF-465`, `INF-470`, `INF-480`, `INF-490`, `INF-495`, `INF-510`, `INF-512`, `INF-513`, `INF-515`, `INF-520`, `INF-530`, `INF-710`, `INF-910`, `INF-920`, `INF-930`, `MIG-010`, `MIG-030`, `MIG-050`, `MIG-060`, `MIG-101`, `MIG-102`, `MIG-111`, `MIG-112`, `MIG-113`, `MIG-120`, `MIG-121`, `MIG-122`, `MIG-123`, `MIG-124`, `MIG-125`, `MIG-126`, `MIG-127`, `MIG-128`, `MIG-129`, `MIG-151`, `MIG-152`, `MIG-153`, `MIG-156`, `MIG-170`, `MIG-180`, `NET-010`, `NET-011`, `NET-012`, `NET-013`, `NET-020`, `NET-030`, `NET-031`, `NET-032`, `NET-033`, `NET-040`, `NET-041`, `NET-042`, `NET-050`, `NET-052`, `NET-055`, `NET-060`, `NET-070`, `NET-071`, `NET-072`, `NET-080`, `NET-081`, `NET-090`, `NET-095`, `NET-096`, `NET-097`, `NET-098`, `NET-100`, `NET-102`, `NET-103`, `NET-110`, `NET-120`, `NET-121`, `NET-125`, `NET-127`, `NET-131`, `NET-132`, `NET-133`, `NET-134`, `NET-135`, `NET-140`, `NET-150`, `NET-153`, `NET-161`, `NET-162`, `NET-163`, `NET-164`, `NET-165`, `NET-170`, `NET-171`, `NET-172`, `NET-181`, `NET-182`, `NET-183`, `NET-184`, `NET-185`, `NET-186`, `NET-187`, `NET-190`, `NET-191`, `NET-192`, `NET-195`, `NET-196`, `NET-200`, `NET-210`, `NET-212`, `NET-213`, `NET-221`, `NET-222`, `NET-223`, `NET-224`, `NET-226`, `NET-227`, `NET-228`, `NET-251`, `NET-252`, `NET-253`, `NET-254`, `NET-255`, `NET-256`, `NET-257`, `NET-258`, `NET-259`, `NET-270`, `NET-280`, `NET-290`, `NET-300`, `NET-310`, `NET-321`, `NET-322`, `NET-323`, `NET-324`, `NET-325`, `NET-327`, `NET-328`, `NET-329`, `NET-330`, `NET-331`, `PRD-010`, `PRD-020`, `PRD-030`, `PRD-040`, `PRD-050`, `PRD-060`, `PRD-061`, `PRD-070`, `PRD-080`, `PRD-101`, `PRD-102`, `PRD-103`, `PRD-104`, `PRD-105`, `PRD-106`, `PRD-201`, `PRD-202`, `PRD-203`, `PRD-204`, `PRD-205`, `PRD-206`, `PRD-207`, `PRD-208`, `PRD-209`, `PRD-210`, `PRD-211`, `PRD-212`, `PRD-301`, `PRD-302`, `PRD-303`, `PRD-304`, `PRD-305`, `PRD-306`, `PRD-307`, `PRD-308`, `PRD-501`, `PRD-502`, `PRD-503`, `PRD-504`, `PRD-505`, `PRD-506`, `PRD-507`, `PRD-508`, `PRD-509`, `PRD-510`, `PRD-511`, `PRD-512`, `PRD-513`, `PRD-601`, `PRD-602`, `PRD-603`, `PRD-604`, `PRD-605`, `PRD-606`, `PRD-607`, `PRD-701`, `PRD-702`, `PRD-703`, `PRD-800`, `SEC-005`, `SEC-006`, `SEC-010`, `SEC-020`, `SEC-030`, `SEC-040`, `SEC-060`, `SEC-061`, `SEC-071`, `SEC-073`, `SEC-080`, `SEC-090`, `SEC-095`, `SEC-096`, `SEC-100`, `SEC-103`, `SEC-104`, `SEC-105`, `SEC-110`, `SEC-115`, `SEC-120`, `SEC-125`, `SEC-126`, `SEC-127`, `SEC-130`, `SEC-135`, `SEC-140`, `SEC-150`, `SEC-152`, `SEC-153`, `SEC-154`, `SEC-161`, `SEC-162`, `SEC-163`, `SEC-164`, `SEC-170`, `SEC-180`, `SEC-181`, `SEC-190`, `SEC-192`, `SEC-196`, `SEC-197`, `SEC-198`, `SEC-200`, `SEC-201`, `SEC-205`, `SEC-207`, `SEC-211`, `SEC-212`, `SEC-213`, `SEC-214`, `SEC-216`, `SEC-217`, `SEC-218`, `SEC-219`, `SEC-221`, `SEC-222`, `SEC-223`, `SEC-224`, `SEC-225`, `SEC-226`, `SEC-227`, `SEC-228`, `SEC-229`, `SEC-231`, `SEC-232`, `SEC-233`, `SEC-234`, `SEC-235`, `SEC-236`, `SEC-237`, `SEC-238`, `SEC-239`, `SEC-242`, `SEC-244`, `SEC-246`, `SEC-247`, `SEC-248`, `SEC-249`, `SEC-250`, `SEC-251`, `SEC-252`, `SEC-253`, `SEC-254`, `SEC-255`, `SEC-256`, `SEC-257`, `SEC-258`, `SEC-259`, `SEC-261`, `SEC-262`, `SEC-264`, `SEC-265`, `SEC-271`, `SEC-272`, `SEC-273`, `SEC-274`, `SEC-275`, `SEC-280`, `SEC-290`, `SEC-291`, `SEC-292`, `SEC-300`, `SEC-310`, `SEC-330`, `SEC-335`, `SEC-341`, `SEC-342`, `SEC-343`, `SEC-344`, `SEC-345`, `SOV-010`, `SOV-020`, `SOV-030`, `SOV-035`, `SOV-040`, `SOV-050`, `SOV-060`, `SOV-070`, `SOV-080`, `SOV-090`, `SOV-110`, `SOV-120`, `SOV-121`, `SOV-130`, `SOV-131`, `SOV-132`, `SOV-133`, `SOV-134`, `SOV-135`, `SOV-136`, `SOV-137`, `SOV-138`, `SOV-139`, `SOV-140`, `SOV-141`, `SOV-142`, `SOV-143`, `SOV-144`, `SOV-145`, `SOV-146`, `SOV-147`, `SOV-148`, `SOV-149`, `SOV-150`, `SOV-151`, `SOV-152`, `SOV-153`, `SOV-154`, `SOV-155`, `SOV-160`, `SOV-161`, `SOV-162`, `SOV-163`, `SOV-170`, `SOV-171`, `SOV-175`, `SOV-180`, `SOV-181`, `SOV-182`, `SOV-183`, `SOV-190`, `SOV-210`, `SOV-212`, `SOV-220`, `SOV-225`, `SOV-230`, `SOV-231`, `SOV-240`, `SOV-241`, `SOV-242`, `SOV-250`, `SOV-260`, `SOV-270`, `SOV-310`, `SOV-311`, `SOV-320`, `SOV-321`, `SOV-322`, `SOV-323`, `SOV-330`, `SOV-331`, `SOV-335`, `SOV-336`, `SOV-337`, `SOV-338`, `SOV-340`, `SOV-341`, `SOV-342`, `SOV-343`, `SOV-344`, `SOV-405`, `SOV-410`, `SOV-420`, `SOV-430`, `SOV-435`, `SOV-436`, `SOV-437`, `SOV-440`, `SOV-450`, `SOV-510`, `SOV-520`, `SOV-521`, `SOV-522`, `SOV-523`, `SOV-530`, `SOV-540`, `SOV-610`, `SOV-620`, `SOV-710`, `SOV-720`, `SOV-721`, `SOV-722`, `SOV-723`, `SOV-724`, `SOV-730`, `SOV-740`, `SOV-750`, `SOV-760`, `SOV-761`, `SOV-765`, `SOV-810`, `SOV-820`, `SOV-910`, `SOV-920`, `SOV-930`, `SOV-970`, `SVC-010`, `SVC-020`, `SVC-030`, `SVC-040`, `SVC-041`, `SVC-060`, `SVC-070`, `SVC-080`, `SVC-090`, `SVC-100`, `SVC-110`, `SVC-120`, `SVC-125`, `SVC-130`, `SVC-135`, `SVC-136`, `SVC-137`, `SVC-138`, `SVC-139`, `SVC-140`, `SVC-150`, `SVC-159`, `SVC-160`, `SVC-161`, `SVC-162`, `SVC-163`, `SVC-164`, `SVC-166`, `SVC-170`, `SVC-180`, `SVC-185`, `SVC-190`, `SVC-200`, `SVC-205`, `SVC-210`, `SVC-220`, `SVC-230`, `SVC-250`, `SVC-260`, `SVC-261`, `SVC-270`, `SVC-275`, `SVC-280`, `SVC-290`, `SVC-300`, `SVC-315`, `SVC-320`, `SVC-330`, `SVC-340`, `SVC-350`, `SVC-360`, `SVC-365`.
+`ACC-010`, `ACC-020`, `ACC-030`, `ACC-040`, `ACC-050`, `ACC-060`, `ACC-101`, `ACC-102`, `ACC-103`, `ACC-104`, `ACC-105`, `ACC-106`, `ACC-107`, `ACC-108`, `ACC-109`, `ACC-111`, `ACC-112`, `ACC-113`, `ACC-114`, `ACC-121`, `ACC-122`, `ACC-123`, `ACC-131`, `ACC-132`, `ACC-133`, `ACC-140`, `ACC-201`, `ACC-202`, `ACC-203`, `ACC-204`, `ACC-205`, `ACC-211`, `ACC-212`, `ACC-213`, `ACC-221`, `ACC-222`, `ACC-230`, `ACC-240`, `ACC-245`, `ACC-250`, `ACC-260`, `ACC-601`, `ACC-602`, `ACC-603`, `ACC-604`, `ACC-605`, `ACC-606`, `ACC-607`, `ACC-608`, `ACC-609`, `ACC-611`, `ACC-618`, `ACC-619`, `ACC-620`, `ACC-626`, `AIP-010`, `AIP-020`, `AIP-030`, `AIP-031`, `AIP-040`, `AIP-041`, `AIP-042`, `AIP-050`, `AIP-060`, `AIP-070`, `AIP-101`, `AIP-102`, `AIP-103`, `AIP-104`, `AIP-105`, `AIP-106`, `AIP-107`, `AIP-108`, `AIP-109`, `AIP-111`, `AIP-112`, `AIP-113`, `AIP-114`, `AIP-115`, `AIP-116`, `AIP-120`, `AIP-130`, `AIP-131`, `AIP-135`, `AIP-140`, `AIP-141`, `AIP-145`, `AIP-150`, `AIP-151`, `AIP-152`, `AIP-153`, `AIP-154`, `AIP-155`, `AIP-156`, `AIP-157`, `AIP-158`, `AIP-159`, `AIP-160`, `AIP-170`, `AIP-171`, `AIP-181`, `AIP-182`, `AIP-183`, `AIP-184`, `AIP-185`, `AIP-190`, `AIP-201`, `AIP-202`, `AIP-203`, `AIP-204`, `AIP-221`, `AIP-222`, `AIP-223`, `AIP-224`, `AIP-225`, `AIP-226`, `AIP-227`, `AIP-228`, `AIP-229`, `AIP-241`, `AIP-242`, `AIP-243`, `AIP-244`, `AIP-245`, `AIP-250`, `AIP-270`, `AIP-275`, `AIP-280`, `AIP-285`, `AIP-291`, `AIP-320`, `AIP-321`, `AIP-601`, `AIP-602`, `AIP-603`, `AIP-604`, `AIP-605`, `AIP-606`, `AIP-607`, `AIP-608`, `AIP-609`, `AIP-610`, `AIP-612`, `AIP-613`, `AIP-615`, `AIP-616`, `AIP-621`, `BSS-010`, `BSS-020`, `BSS-030`, `BSS-035`, `BSS-040`, `BSS-050`, `BSS-060`, `BSS-070`, `BSS-071`, `BSS-090`, `BSS-101`, `BSS-102`, `BSS-103`, `BSS-104`, `BSS-105`, `BSS-106`, `BSS-107`, `BSS-108`, `BSS-109`, `BSS-111`, `BSS-112`, `BSS-113`, `BSS-121`, `BSS-122`, `BSS-123`, `BSS-124`, `BSS-125`, `BSS-131`, `BSS-132`, `BSS-133`, `BSS-141`, `BSS-142`, `BSS-150`, `BSS-160`, `BSS-170`, `BSS-201`, `BSS-202`, `BSS-203`, `BSS-301`, `BSS-302`, `BSS-303`, `BSS-601`, `BSS-602`, `BSS-603`, `BSS-609`, `BSS-S1`, `BSS-S2`, `CLD-010`, `CLD-021`, `CLD-022`, `CLD-023`, `CLD-030`, `CLD-040`, `CLD-050`, `CLD-055`, `CLD-061`, `CLD-062`, `CLD-063`, `CLD-064`, `CLD-065`, `CLD-066`, `CLD-067`, `CLD-068`, `CLD-070`, `CLD-071`, `CLD-075`, `CLD-076`, `CLD-080`, `CLD-086`, `CLD-087`, `CLD-088`, `CLD-089`, `CLD-090`, `CLD-091`, `CLD-092`, `CLD-093`, `CLD-094`, `CLD-101`, `CLD-102`, `CLD-103`, `CLD-104`, `CLD-105`, `CLD-106`, `CLD-107`, `CLD-108`, `CLD-109`, `CLD-111`, `CLD-112`, `CLD-113`, `CLD-114`, `CLD-115`, `CLD-116`, `CLD-121`, `CLD-122`, `CLD-123`, `CLD-124`, `CLD-125`, `CLD-131`, `CLD-132`, `CLD-133`, `CLD-134`, `CLD-141`, `CLD-142`, `CLD-143`, `CLD-144`, `CLD-145`, `CLD-146`, `CLD-147`, `CLD-151`, `CLD-152`, `CLD-161`, `CLD-162`, `CLD-163`, `CLD-164`, `CLD-165`, `CLD-166`, `CLD-167`, `CLD-168`, `CLD-171`, `CLD-172`, `CLD-173`, `CLD-174`, `CLD-175`, `CLD-176`, `CLD-177`, `CLD-181`, `CLD-182`, `CLD-183`, `CLD-185`, `CLD-201`, `CLD-202`, `CLD-203`, `CLD-204`, `CLD-211`, `CLD-212`, `CLD-221`, `CLD-222`, `CMP-005`, `CMP-010`, `CMP-012`, `CMP-014`, `CMP-016`, `CMP-020`, `CMP-021`, `CMP-022`, `CMP-023`, `CMP-024`, `CMP-030`, `CMP-032`, `CMP-036`, `CMP-041`, `CMP-042`, `CMP-043`, `CMP-045`, `CMP-052`, `CMP-053`, `CMP-058`, `CMP-061`, `CMP-062`, `CMP-063`, `CMP-064`, `CMP-065`, `CMP-066`, `CMP-067`, `CMP-068`, `CMP-069`, `CMP-071`, `CMP-072`, `CMP-073`, `CMP-074`, `CMP-075`, `CMP-076`, `CMP-077`, `CMP-078`, `CMP-079`, `CMP-081`, `CMP-082`, `CMP-083`, `CMP-084`, `CMP-085`, `CMP-086`, `CMP-087`, `CMP-088`, `CMP-089`, `CMP-091`, `CMP-092`, `CMP-093`, `CMP-094`, `CMP-095`, `CMP-098`, `CMP-101`, `CMP-111`, `CMP-113`, `CMP-114`, `CMP-121`, `CMP-123`, `CMP-125`, `CMP-131`, `CMP-141`, `CMP-150`, `CMP-152`, `CMP-154`, `CMP-155`, `CMP-156`, `CMP-170`, `CMP-601`, `CMP-602`, `CMP-603`, `CMP-604`, `CMP-S1`, `CMP-S2`, `CMP-S3`, `CMP-S4`, `CMP-S5`, `CMP-S6`, `CTL-010`, `CTL-020`, `CTL-025`, `CTL-030`, `CTL-032`, `CTL-035`, `CTL-038`, `CTL-039`, `CTL-040`, `CTL-041`, `CTL-044`, `CTL-045`, `CTL-050`, `CTL-055`, `CTL-060`, `CTL-061`, `CTL-110`, `CTL-112`, `CTL-120`, `CTL-122`, `CTL-126`, `CTL-130`, `CTL-132`, `CTL-150`, `CTL-151`, `CTL-160`, `CTL-162`, `CTL-170`, `CTL-172`, `CTL-174`, `CTL-176`, `CTL-180`, `CTL-182`, `CTL-190`, `CTL-195`, `CTL-201`, `CTL-202`, `CTL-203`, `CTL-204`, `CTL-205`, `CTL-207`, `CTL-208`, `CTL-210`, `CTL-220`, `CTL-222`, `CTL-223`, `CTL-224`, `CTL-230`, `CTL-231`, `CTL-232`, `CTL-233`, `CTL-240`, `CTL-242`, `CTL-250`, `CTL-260`, `CTL-300`, `CTL-320`, `CTL-330`, `CTL-331`, `CTL-332`, `CTL-333`, `CTL-340`, `CTL-345`, `CTL-346`, `CTL-347`, `CTL-348`, `CTL-350`, `CTL-355`, `CTL-360`, `CTL-370`, `CTL-372`, `CTL-374`, `CTL-376`, `CTL-410`, `CTL-415`, `CTL-420`, `CTL-601`, `CTL-602`, `CTL-603`, `CTL-604`, `CTL-605`, `CTL-606`, `CTL-610`, `CTL-612`, `CTL-614`, `CTL-620`, `CTL-700`, `CTL-710`, `CTL-800`, `CTL-801`, `CTL-802`, `CTL-810`, `CTL-815`, `CTL-816`, `CTL-820`, `CTL-822`, `CTL-823`, `FND-001`, `FND-002`, `FND-011`, `FND-012`, `FND-013`, `FND-014`, `FND-015`, `FND-017`, `FND-018`, `FND-019`, `FND-020`, `FND-021`, `FND-022`, `FND-023`, `FND-024`, `FND-025`, `FND-026`, `FND-027`, `FND-028`, `FND-029`, `FND-031`, `FND-032`, `FND-033`, `FND-034`, `FND-035`, `FND-036`, `FND-037`, `FND-038`, `FND-039`, `FND-040`, `FND-041`, `FND-042`, `FND-043`, `FND-044`, `FND-045`, `FND-046`, `FND-051`, `FND-052`, `FND-053`, `FND-054`, `FND-055`, `FND-056`, `FND-057`, `FND-058`, `FND-059`, `FND-061`, `FND-062`, `FND-063`, `FND-064`, `FND-065`, `FND-070`, `FND-071`, `FND-072`, `FND-073`, `FND-074`, `FND-075`, `FND-076`, `FND-077`, `FND-078`, `FND-079`, `FND-080`, `FND-088`, `FND-089`, `FND-091`, `FND-092`, `FND-093`, `FND-094`, `FND-095`, `FND-096`, `FND-097`, `FND-098`, `FND-099`, `FND-101`, `FND-102`, `FND-103`, `FND-104`, `FND-105`, `FND-106`, `FND-107`, `FND-110`, `FND-130`, `FND-131`, `FND-132`, `FND-133`, `FND-134`, `FND-136`, `FND-138`, `FND-141`, `FND-142`, `FND-143`, `FND-144`, `FND-151`, `FND-152`, `FND-153`, `FND-154`, `FND-155`, `FND-156`, `FND-157`, `FND-161`, `FND-162`, `FND-163`, `FND-164`, `FND-165`, `FND-166`, `FND-171`, `FND-173`, `FND-181`, `FND-182`, `FND-183`, `FND-184`, `FND-185`, `FND-191`, `FND-192`, `FND-193`, `FND-201`, `FND-202`, `FND-203`, `FND-204`, `FND-205`, `FND-206`, `FND-207`, `FND-208`, `FND-209`, `FND-601`, `FND-603`, `FND-604`, `FND-605`, `FND-606`, `FND-607`, `FND-608`, `FND-611`, `FND-900`, `INF-010`, `INF-020`, `INF-030`, `INF-040`, `INF-050`, `INF-051`, `INF-052`, `INF-053`, `INF-054`, `INF-055`, `INF-056`, `INF-057`, `INF-060`, `INF-070`, `INF-110`, `INF-112`, `INF-120`, `INF-130`, `INF-132`, `INF-133`, `INF-135`, `INF-140`, `INF-145`, `INF-160`, `INF-170`, `INF-175`, `INF-210`, `INF-220`, `INF-230`, `INF-240`, `INF-250`, `INF-260`, `INF-310`, `INF-320`, `INF-330`, `INF-340`, `INF-350`, `INF-410`, `INF-420`, `INF-430`, `INF-440`, `INF-450`, `INF-455`, `INF-460`, `INF-465`, `INF-470`, `INF-480`, `INF-490`, `INF-495`, `INF-510`, `INF-512`, `INF-513`, `INF-515`, `INF-520`, `INF-530`, `INF-601`, `INF-602`, `INF-603`, `INF-604`, `INF-605`, `INF-606`, `INF-607`, `INF-608`, `INF-609`, `INF-611`, `INF-612`, `INF-613`, `INF-614`, `INF-616`, `INF-617`, `INF-618`, `INF-710`, `INF-910`, `INF-920`, `INF-930`, `MIG-010`, `MIG-030`, `MIG-050`, `MIG-060`, `MIG-101`, `MIG-102`, `MIG-111`, `MIG-112`, `MIG-113`, `MIG-120`, `MIG-121`, `MIG-122`, `MIG-123`, `MIG-124`, `MIG-125`, `MIG-126`, `MIG-127`, `MIG-128`, `MIG-129`, `MIG-151`, `MIG-152`, `MIG-153`, `MIG-156`, `MIG-170`, `MIG-180`, `NET-010`, `NET-011`, `NET-012`, `NET-013`, `NET-020`, `NET-030`, `NET-031`, `NET-032`, `NET-033`, `NET-040`, `NET-041`, `NET-042`, `NET-050`, `NET-052`, `NET-055`, `NET-060`, `NET-070`, `NET-071`, `NET-072`, `NET-080`, `NET-081`, `NET-090`, `NET-095`, `NET-096`, `NET-097`, `NET-098`, `NET-100`, `NET-102`, `NET-103`, `NET-110`, `NET-120`, `NET-121`, `NET-125`, `NET-127`, `NET-131`, `NET-132`, `NET-133`, `NET-134`, `NET-135`, `NET-140`, `NET-150`, `NET-153`, `NET-161`, `NET-162`, `NET-163`, `NET-164`, `NET-165`, `NET-170`, `NET-171`, `NET-172`, `NET-181`, `NET-182`, `NET-183`, `NET-184`, `NET-185`, `NET-186`, `NET-187`, `NET-190`, `NET-191`, `NET-192`, `NET-195`, `NET-196`, `NET-200`, `NET-210`, `NET-212`, `NET-213`, `NET-221`, `NET-222`, `NET-223`, `NET-224`, `NET-226`, `NET-227`, `NET-228`, `NET-251`, `NET-252`, `NET-253`, `NET-254`, `NET-255`, `NET-256`, `NET-257`, `NET-258`, `NET-259`, `NET-270`, `NET-280`, `NET-290`, `NET-300`, `NET-310`, `NET-321`, `NET-322`, `NET-323`, `NET-324`, `NET-325`, `NET-327`, `NET-328`, `NET-329`, `NET-330`, `NET-331`, `NET-332`, `NET-601`, `NET-602`, `NET-603`, `NET-604`, `NET-605`, `NET-606`, `NET-607`, `NET-608`, `NET-609`, `NET-610`, `NET-611`, `NET-612`, `NET-613`, `NET-615`, `NET-616`, `NET-617`, `NET-618`, `NET-619`, `NET-620`, `NET-621`, `NET-622`, `PRD-010`, `PRD-020`, `PRD-030`, `PRD-040`, `PRD-050`, `PRD-060`, `PRD-061`, `PRD-070`, `PRD-080`, `PRD-101`, `PRD-102`, `PRD-103`, `PRD-104`, `PRD-105`, `PRD-106`, `PRD-201`, `PRD-202`, `PRD-203`, `PRD-204`, `PRD-205`, `PRD-206`, `PRD-207`, `PRD-208`, `PRD-209`, `PRD-210`, `PRD-211`, `PRD-212`, `PRD-301`, `PRD-302`, `PRD-303`, `PRD-304`, `PRD-305`, `PRD-306`, `PRD-307`, `PRD-308`, `PRD-501`, `PRD-502`, `PRD-503`, `PRD-504`, `PRD-505`, `PRD-506`, `PRD-507`, `PRD-508`, `PRD-509`, `PRD-510`, `PRD-511`, `PRD-512`, `PRD-513`, `PRD-601`, `PRD-602`, `PRD-603`, `PRD-604`, `PRD-605`, `PRD-606`, `PRD-607`, `PRD-701`, `PRD-702`, `PRD-703`, `PRD-800`, `SEC-005`, `SEC-006`, `SEC-010`, `SEC-020`, `SEC-030`, `SEC-040`, `SEC-060`, `SEC-061`, `SEC-071`, `SEC-073`, `SEC-080`, `SEC-090`, `SEC-095`, `SEC-096`, `SEC-100`, `SEC-103`, `SEC-104`, `SEC-105`, `SEC-110`, `SEC-115`, `SEC-120`, `SEC-125`, `SEC-126`, `SEC-127`, `SEC-130`, `SEC-135`, `SEC-140`, `SEC-150`, `SEC-152`, `SEC-153`, `SEC-154`, `SEC-161`, `SEC-162`, `SEC-163`, `SEC-164`, `SEC-170`, `SEC-180`, `SEC-181`, `SEC-190`, `SEC-192`, `SEC-196`, `SEC-197`, `SEC-198`, `SEC-200`, `SEC-201`, `SEC-205`, `SEC-207`, `SEC-211`, `SEC-212`, `SEC-213`, `SEC-214`, `SEC-216`, `SEC-217`, `SEC-218`, `SEC-219`, `SEC-221`, `SEC-222`, `SEC-223`, `SEC-224`, `SEC-225`, `SEC-226`, `SEC-227`, `SEC-228`, `SEC-229`, `SEC-231`, `SEC-232`, `SEC-233`, `SEC-234`, `SEC-235`, `SEC-236`, `SEC-237`, `SEC-238`, `SEC-239`, `SEC-242`, `SEC-244`, `SEC-246`, `SEC-247`, `SEC-248`, `SEC-249`, `SEC-250`, `SEC-251`, `SEC-252`, `SEC-253`, `SEC-254`, `SEC-255`, `SEC-256`, `SEC-257`, `SEC-258`, `SEC-259`, `SEC-261`, `SEC-262`, `SEC-263`, `SEC-264`, `SEC-265`, `SEC-271`, `SEC-272`, `SEC-273`, `SEC-274`, `SEC-275`, `SEC-280`, `SEC-290`, `SEC-291`, `SEC-292`, `SEC-300`, `SEC-310`, `SEC-330`, `SEC-335`, `SEC-341`, `SEC-342`, `SEC-343`, `SEC-344`, `SEC-345`, `SEC-601`, `SEC-602`, `SEC-603`, `SEC-604`, `SEC-605`, `SEC-606`, `SEC-607`, `SEC-608`, `SEC-610`, `SEC-612`, `SEC-614`, `SOV-010`, `SOV-020`, `SOV-030`, `SOV-035`, `SOV-040`, `SOV-050`, `SOV-060`, `SOV-070`, `SOV-080`, `SOV-090`, `SOV-110`, `SOV-120`, `SOV-121`, `SOV-130`, `SOV-131`, `SOV-132`, `SOV-133`, `SOV-134`, `SOV-135`, `SOV-136`, `SOV-137`, `SOV-138`, `SOV-139`, `SOV-140`, `SOV-141`, `SOV-142`, `SOV-143`, `SOV-144`, `SOV-145`, `SOV-146`, `SOV-147`, `SOV-148`, `SOV-149`, `SOV-150`, `SOV-151`, `SOV-152`, `SOV-153`, `SOV-154`, `SOV-155`, `SOV-160`, `SOV-161`, `SOV-162`, `SOV-163`, `SOV-170`, `SOV-171`, `SOV-175`, `SOV-180`, `SOV-181`, `SOV-182`, `SOV-183`, `SOV-190`, `SOV-210`, `SOV-212`, `SOV-220`, `SOV-225`, `SOV-230`, `SOV-231`, `SOV-240`, `SOV-241`, `SOV-242`, `SOV-250`, `SOV-260`, `SOV-270`, `SOV-310`, `SOV-311`, `SOV-320`, `SOV-321`, `SOV-322`, `SOV-323`, `SOV-330`, `SOV-331`, `SOV-335`, `SOV-336`, `SOV-337`, `SOV-338`, `SOV-340`, `SOV-341`, `SOV-342`, `SOV-343`, `SOV-344`, `SOV-405`, `SOV-410`, `SOV-420`, `SOV-430`, `SOV-435`, `SOV-436`, `SOV-437`, `SOV-440`, `SOV-450`, `SOV-510`, `SOV-520`, `SOV-521`, `SOV-522`, `SOV-523`, `SOV-530`, `SOV-540`, `SOV-601`, `SOV-602`, `SOV-603`, `SOV-604`, `SOV-605`, `SOV-606`, `SOV-607`, `SOV-608`, `SOV-609`, `SOV-610`, `SOV-611`, `SOV-612`, `SOV-613`, `SOV-615`, `SOV-616`, `SOV-617`, `SOV-618`, `SOV-620`, `SOV-710`, `SOV-720`, `SOV-721`, `SOV-722`, `SOV-723`, `SOV-724`, `SOV-730`, `SOV-740`, `SOV-750`, `SOV-760`, `SOV-761`, `SOV-765`, `SOV-810`, `SOV-820`, `SOV-910`, `SOV-920`, `SOV-930`, `SOV-970`, `SVC-010`, `SVC-020`, `SVC-030`, `SVC-040`, `SVC-041`, `SVC-060`, `SVC-070`, `SVC-080`, `SVC-090`, `SVC-100`, `SVC-110`, `SVC-120`, `SVC-125`, `SVC-130`, `SVC-135`, `SVC-136`, `SVC-137`, `SVC-138`, `SVC-139`, `SVC-140`, `SVC-150`, `SVC-159`, `SVC-160`, `SVC-161`, `SVC-162`, `SVC-163`, `SVC-164`, `SVC-166`, `SVC-170`, `SVC-180`, `SVC-185`, `SVC-190`, `SVC-200`, `SVC-205`, `SVC-210`, `SVC-220`, `SVC-230`, `SVC-250`, `SVC-260`, `SVC-261`, `SVC-270`, `SVC-275`, `SVC-280`, `SVC-290`, `SVC-300`, `SVC-315`, `SVC-320`, `SVC-330`, `SVC-340`, `SVC-350`, `SVC-360`, `SVC-365`, `SVC-601`, `SVC-602`, `SVC-603`, `SVC-604`, `SVC-605`, `SVC-606`, `SVC-607`, `SVC-608`, `SVC-610`, `SVC-611`, `SVC-614`, `SVC-615`, `SVC-617`, `SVC-618`, `SVC-619`, `SVC-622`, `SVC-625`.
 
 The same page with hover and filters is the file `north-star-dashboard.html` beside this one: download it and open it in a browser.

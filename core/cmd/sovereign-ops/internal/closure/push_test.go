@@ -16,6 +16,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"sigs.k8s.io/yaml"
 
@@ -530,7 +531,8 @@ func TestPackPushManifest(t *testing.T) {
 			ConcurrencyPolicy string
 			JobTemplate       struct {
 				Spec struct {
-					Template struct {
+					ActiveDeadlineSeconds int
+					Template              struct {
 						Metadata struct{ Labels map[string]string }
 						Spec     struct {
 							AutomountServiceAccountToken *bool
@@ -562,6 +564,10 @@ func TestPackPushManifest(t *testing.T) {
 		pod.Metadata.Labels["app.kubernetes.io/name"] != "pack-push" || len(pod.Spec.Containers) != 1 ||
 		pod.Spec.AutomountServiceAccountToken == nil || *pod.Spec.AutomountServiceAccountToken {
 		t.Fatalf("the CronJob is %+v", cj)
+	}
+	// The bill may be waited for, and after it the packs, side by side.
+	if got := time.Duration(cj.Spec.JobTemplate.Spec.ActiveDeadlineSeconds) * time.Second; got < 2*realFillBound {
+		t.Errorf("the Job is ended after %s, before a mirror's two waits of up to %s", got, realFillBound)
 	}
 	c := pod.Spec.Containers[0]
 	if len(c.Args) != 1 || c.Args[0] != "pack-push" {

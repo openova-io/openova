@@ -115,22 +115,22 @@ func TestPinIssueThroughTheService(t *testing.T) {
 		word   string
 		calls  int
 	}{
-		"sent":               {noticeAnswer(202, `{"state":"sent"}`), 200, ok, 1},
-		"delivered":          {noticeAnswer(202, `{"state":"delivered"}`), 200, ok, 1},
-		"still queued":       {noticeAnswer(202, `{"state":"queued"}`), 200, ok, 1},
-		"recipient refused":  {noticeAnswer(202, `{"state":"failed","reason":"recipient-refused"}`), 422, rejected, 1},
-		"invalid recipient":  {noticeAnswer(422, `{"error":"invalid-recipient"}`), 422, rejected, 1},
-		"suppressed":         {noticeAnswer(202, `{"state":"failed","reason":"recipient-suppressed"}`), 502, failed, 1},
-		"expired":            {noticeAnswer(202, `{"state":"failed","reason":"expired"}`), 502, failed, 1},
-		"channel gone":       {noticeAnswer(202, `{"state":"failed","reason":"channel-unavailable"}`), 502, failed, 1},
-		"invalid values":     {noticeAnswer(422, `{"error":"invalid-values"}`), 502, failed, 1},
-		"unauthenticated":    {noticeAnswer(401, `{"error":"unauthenticated"}`), 502, failed, 1},
-		"quota":              {noticeAnswer(429, `{"error":"quota-exceeded"}`), 502, failed, 1},
-		"unavailable":        {noticeAnswer(503, `{"error":"unavailable"}`), 502, failed, 1},
-		"unknown state":      {noticeAnswer(202, `{"state":"later"}`), 502, failed, 1},
-		"not readable":       {noticeAnswer(202, `<html>`), 502, failed, 1},
-		"broken once":        {broken, 200, ok, 2},
-		"connection refused": {func(_ int, w http.ResponseWriter, _ *http.Request) { breakConnection(w) }, 502, failed, 2},
+		"sent":              {noticeAnswer(202, `{"state":"sent"}`), 200, ok, 1},
+		"delivered":         {noticeAnswer(202, `{"state":"delivered"}`), 200, ok, 1},
+		"still queued":      {noticeAnswer(202, `{"state":"queued"}`), 200, ok, 1},
+		"recipient refused": {noticeAnswer(202, `{"state":"failed","reason":"recipient-refused"}`), 422, rejected, 1},
+		"invalid recipient": {noticeAnswer(422, `{"error":"invalid-recipient"}`), 422, rejected, 1},
+		"suppressed":        {noticeAnswer(202, `{"state":"failed","reason":"recipient-suppressed"}`), 502, failed, 1},
+		"expired":           {noticeAnswer(202, `{"state":"failed","reason":"expired"}`), 502, failed, 1},
+		"channel gone":      {noticeAnswer(202, `{"state":"failed","reason":"channel-unavailable"}`), 502, failed, 1},
+		"invalid values":    {noticeAnswer(422, `{"error":"invalid-values"}`), 502, failed, 1},
+		"unauthenticated":   {noticeAnswer(401, `{"error":"unauthenticated"}`), 502, failed, 1},
+		"quota":             {noticeAnswer(429, `{"error":"quota-exceeded"}`), 502, failed, 1},
+		"unavailable":       {noticeAnswer(503, `{"error":"unavailable"}`), 502, failed, 1},
+		"unknown state":     {noticeAnswer(202, `{"state":"later"}`), 502, failed, 1},
+		"not readable":      {noticeAnswer(202, `<html>`), 200, ok, 1}, // no state told: the code stays
+		"broken once":       {broken, 200, ok, 2},
+		"broken twice":      {func(_ int, w http.ResponseWriter, _ *http.Request) { breakConnection(w) }, 200, ok, 2}, // the same
 	} {
 		t.Run(name, func(t *testing.T) {
 			withMailMode(t, "parent")

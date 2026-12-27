@@ -18,7 +18,7 @@ if [ ! -d "$CHART_DIR/charts" ] || [ -z "$(ls -A "$CHART_DIR/charts" 2>/dev/null
 fi
 
 echo "[storage-ready] case 1: default render"
-helm template storage-ready "$CHART_DIR" --namespace flux-system > "$TMP/default.yaml" \
+helm template storage-ready "$CHART_DIR" --namespace flux-system --skip-tests > "$TMP/default.yaml" \
   || fail "the default render errored"
 python3 - "$TMP/default.yaml" <<'PY' || fail "case 1"
 import sys, yaml

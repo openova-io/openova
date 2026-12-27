@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"regexp"
+	"strconv"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -84,7 +86,7 @@ func TestCheckTakesExactlyTheValuesOfTheNotice(t *testing.T) {
 }
 
 func message(callerName, language string) channel.Message {
-	return channel.Message{NoticeID: "n", CallerName: callerName, Request: notice.Request{
+	return channel.Message{NoticeID: "n", CallerName: callerName, Operator: "notify.example.com", Request: notice.Request{
 		Notice: "sign-in-code", Language: language,
 		Values: values("code", `"`+code+`"`, "validMinutes", `10`),
 	}}
@@ -97,14 +99,45 @@ func TestRenderPutsTheCodeInTheTextAndNeverInTheSubject(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if r.Subject != "Your sign-in code" {
-			t.Fatalf("language %q: the subject is not the fixed one", lang)
+		if r.Subject != "Your sign-in code for Example Cloud" {
+			t.Fatalf("language %q: the subject is %q", lang, r.Subject)
 		}
 		for what, body := range map[string]string{"text": r.Text, "page": r.HTML} {
 			if !strings.Contains(body, code) || !strings.Contains(body, "10 minutes") || !strings.Contains(body, "Example Cloud") {
 				t.Fatalf("language %q: the %s misses a value", lang, what)
 			}
 		}
+	}
+}
+
+// A reader must see who asked, what to do when it was not him, and who sent it.
+// Mailbox readers of tests find the code by the words before it.
+func TestRenderSaysWhoAskedAndWhoSent(t *testing.T) {
+	r, err := newCatalogue(t).Render("mail", message("Example Cloud", "en"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for what, body := range map[string]string{"text": r.Text, "page": r.HTML} {
+		for _, want := range []string{
+			"Someone asked to sign in to Example Cloud with this mail address.",
+			"If this was not you, ignore this mail",
+			"Sent for Example Cloud by the notification service of notify.example.com.",
+		} {
+			if !strings.Contains(body, want) {
+				t.Errorf("the %s does not say %q", what, want)
+			}
+		}
+	}
+	if !strings.Contains(r.Text, "\nYour sign-in code: "+code+"\n") {
+		t.Error("the text has no line with the words and the code")
+	}
+	for _, m := range regexp.MustCompile(`font-size:(\d+)px`).FindAllStringSubmatch(r.HTML, -1) {
+		if size, _ := strconv.Atoi(m[1]); size < 13 || size > 18 {
+			t.Errorf("the page has type of %d px", size)
+		}
+	}
+	if strings.Contains(r.HTML, "letter-spacing") {
+		t.Error("the page spaces the code out")
 	}
 }
 
@@ -120,12 +153,22 @@ func TestRenderEscapesTheCallerName(t *testing.T) {
 	if strings.Contains(r.Text, "\r") || strings.Contains(r.Text, "\nBcc") {
 		t.Fatal("the name starts a new line in the text")
 	}
-	r, err = c.Render("mail", message("", "en"))
+	if strings.ContainsAny(r.Subject, "\r\n") {
+		t.Fatal("the name starts a new line in the subject")
+	}
+	bare := message("", "en")
+	bare.Operator = ""
+	r, err = c.Render("mail", bare)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(r.HTML, "sign in to") || !strings.HasPrefix(r.Text, "Your sign-in code\n") {
-		t.Fatal("an empty name leaves half a sentence")
+	if r.Subject != "Your sign-in code" {
+		t.Fatalf("without a name the subject is %q", r.Subject)
+	}
+	for _, body := range []string{r.Text, r.HTML} {
+		if !strings.Contains(body, "Someone asked to sign in with this mail address.") || strings.Contains(body, "Sent") {
+			t.Fatal("an empty name leaves half a sentence")
+		}
 	}
 }
 
@@ -189,6 +232,15 @@ func TestLoadRefusesABrokenFolder(t *testing.T) {
 		"no text":            {"a/type.json": described(good), "a/mail.en.html": text},
 		"an unknown field":   {"a/type.json": described(`{"name":"a","x":1}`)},
 		"a channel, no text": {"a/type.json": described(strings.Replace(good, `"mail"`, `"sms"`, 1))},
+		"a value in the subject": {
+			"a/type.json": described(strings.Replace(strings.Replace(good, `"values":{}`, `"values":{"v":{"type":"integer"}}`, 1),
+				`{"en":"A"}`, `{"en":"A {{.Values.v}}"}`, 1)),
+			"a/mail.en.txt": text, "a/mail.en.html": text,
+		},
+		"a subject that can be empty": {
+			"a/type.json":   described(strings.Replace(good, `{"en":"A"}`, `{"en":"{{.Caller}}"}`, 1)),
+			"a/mail.en.txt": text, "a/mail.en.html": text,
+		},
 		"a free string": {
 			"a/type.json":   described(strings.Replace(good, `"values":{}`, `"values":{"v":{"type":"string"}}`, 1)),
 			"a/mail.en.txt": text, "a/mail.en.html": text,

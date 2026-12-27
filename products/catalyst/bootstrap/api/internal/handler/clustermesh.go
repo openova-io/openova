@@ -218,10 +218,8 @@ const (
 	// landed on the other region (measured live on dep 31106b6aa4a7e8e7:
 	// region-A 200 + region-B 401 in the SAME second of one page-load).
 	//
-	// Harbor's OTHER two stateful stores are ALREADY anchored in the active
-	// region — Postgres via clusterMeshHarborPGHostSubstituteKey above, blobs via
-	// a single Object Storage bucket — so this brings Redis in line rather than
-	// adding a new cross-region dependency. bp-harbor ≥1.2.45 publishes
+	// Harbor's Postgres (clusterMeshHarborPGHostSubstituteKey above) is anchored
+	// in the active region too. bp-harbor ≥1.2.45 publishes
 	// `harbor-redis-mesh` as a Cilium ClusterMesh global Service on BOTH regions
 	// (gated on SOVEREIGN_ENABLE_CNPG_PAIR, flipped by patchOne above); flipping
 	// the SECONDARY's upstream `redis.type` to `external` is what removes its
@@ -1320,6 +1318,8 @@ func (h *Handler) patchSecondaryCrossRegionHosts(ctx context.Context, dep *Deplo
 				"id", dep.ID, "region", regionLabel)
 		}
 
+		// ADR-0048: a region with a registry of its own keeps its Harbor stores.
+		crossregion.KeepOwnRegistry(substitute, sub)
 		if len(sub) == 0 {
 			h.log.Info("clustermesh: secondary cross-region patch: substitute map already carries every cross-region value — no-op",
 				"id", dep.ID, "region", regionLabel)
@@ -1354,13 +1354,13 @@ func (h *Handler) patchSecondaryCrossRegionHosts(ctx context.Context, dep *Deplo
 		for k := range sub {
 			keys = append(keys, k)
 		}
-		h.log.Info("clustermesh: secondary cross-region patch: stamped shared-pg-mesh-rw WRITE host (keycloak/gitea/harbor DB, #4436) and/or the harbor-redis-mesh session store (#5406) onto the secondary region's bootstrap-kit Kustomization",
+		h.log.Info("clustermesh: secondary cross-region patch: stamped the cross-region WRITE hosts named in keys (shared-pg-mesh-rw, #4436; harbor-redis-mesh, #5406) onto the secondary region's bootstrap-kit Kustomization",
 			"id", dep.ID, "region", regionLabel, "keys", keys, "pgHost", clusterMeshSharedPGMeshRWHost, "harborRedisAddr", clusterMeshHarborRedisMeshAddr, "requestedAt", stamp)
 		patchedRegions = append(patchedRegions, regionLabel)
 	}
 	if len(patchedRegions) > 0 {
 		h.emitClusterMeshProgress(dep, "info",
-			fmt.Sprintf("ClusterMesh: flipped keycloak/gitea/harbor cross-region DB write host to %s and harbor's session/queue/cache store to %s on %d secondary region(s) (%s) — region-local shared-pg-rw NXDOMAINs the replica region (#4436) and a region-local harbor redis splits every Harbor login (#5406)",
+			fmt.Sprintf("ClusterMesh: flipped the cross-region DB write hosts to %s and, where the regions share one registry, harbor's session/queue/cache store to %s on %d secondary region(s) (%s) — region-local shared-pg-rw NXDOMAINs the replica region (#4436) and a region-local harbor redis splits every Harbor login (#5406)",
 				clusterMeshSharedPGMeshRWHost, clusterMeshHarborRedisMeshAddr, len(patchedRegions), strings.Join(patchedRegions, ", ")))
 	}
 }

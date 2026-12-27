@@ -176,6 +176,17 @@ metadata:
     {{- include "agenity.labels" . | nindent 4 }}
 automountServiceAccountToken: false
 ---
+# ── What the gate says to somebody who does not get in ─────────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-pages" $gateName | quote }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "agenity.labels" . | nindent 4 }}
+data:
+  error.html: {{ .Files.Get "files/gate-error.html" | quote }}
+---
 # ── oauth2-proxy Deployment ────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
@@ -199,6 +210,9 @@ spec:
         # network rule for the whole release finds the gate too.
         app.kubernetes.io/instance: {{ .Release.Name }}
         catalyst.openova.io/component: {{ $gateName | quote }}
+      annotations:
+        # The proxy reads its page once, when it starts.
+        checksum/pages: {{ .Files.Get "files/gate-error.html" | sha256sum }}
     spec:
       serviceAccountName: {{ printf "%s-gate" .Release.Name | quote }}
       automountServiceAccountToken: false
@@ -251,6 +265,11 @@ spec:
             # Several tabs loaded at once each sign in with a cookie of their own.
             - --cookie-csrf-per-request=true
             - --cookie-csrf-per-request-limit=20
+            # How long a sign-in may take, from the first page to the code that
+            # comes by mail. After it the proxy refuses a right code. Its default
+            # is 15 minutes, and a mail can be slower.
+            - --cookie-csrf-expire=1h
+            - --custom-templates-dir=/etc/openova/pages
             - --scope=openid profile email groups
 {{- if $internalRealm }}
             # #3844 — skip discovery against the public EIP (unhairpinnable
@@ -282,6 +301,9 @@ spec:
           volumeMounts:
             - name: sign-on
               mountPath: /var/run/secrets/openova
+              readOnly: true
+            - name: pages
+              mountPath: /etc/openova/pages
               readOnly: true
           ports:
             - name: http
@@ -317,6 +339,9 @@ spec:
                 path: client-secret
               - key: cookie-secret
                 path: cookie-secret
+        - name: pages
+          configMap:
+            name: {{ printf "%s-pages" $gateName | quote }}
 ---
 # ── Service ────────────────────────────────────────────────────────────
 apiVersion: v1

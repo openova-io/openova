@@ -794,8 +794,8 @@ func TestRegionVariableClasses(t *testing.T) {
 			t.Errorf("%s is fed by a module line from the number of regions or a region's position: class %d", k, variableClasses[k])
 		}
 	}
-	if count[classCopied] != 101 || count[classComputed] != 37 || count[classLeftOut] != 4 {
-		t.Errorf("classes: copied %d, computed %d, left out %d; want 101, 37, 4", count[classCopied], count[classComputed], count[classLeftOut])
+	if count[classCopied] != 101 || count[classComputed] != 40 || count[classLeftOut] != 4 {
+		t.Errorf("classes: copied %d, computed %d, left out %d; want 101, 40, 4", count[classCopied], count[classComputed], count[classLeftOut])
 	}
 	t.Logf("%d keys: copied %d, computed %d, left out %d", len(want), count[classCopied], count[classComputed], count[classLeftOut])
 }
@@ -1009,6 +1009,40 @@ func TestRegionCountKeys(t *testing.T) {
 		for _, k := range keys {
 			if got[k] != want[k] {
 				t.Errorf("%s = %v, want the template's %q", k, got[k], want[k])
+			}
+		}
+	})
+	t.Run("a region added to a Sovereign with a registry per region has its own database and path", func(t *testing.T) {
+		keys := []string{registryPerRegionKey, "SOVEREIGN_HARBOR_PG_OWN_CLUSTER", "SOVEREIGN_HARBOR_PG_HOST",
+			"SOVEREIGN_HARBOR_PG_SECRET", "SOVEREIGN_REGISTRY_STORAGE_PATH"}
+		for _, c := range []struct {
+			name string
+			seed map[string]string
+			want []interface{}
+		}{
+			{"with the value, a second region the template", map[string]string{registryPerRegionKey: "true",
+				"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "true", "SOVEREIGN_HARBOR_PG_SECRET": "harbor-region-database-secret",
+				"SOVEREIGN_REGISTRY_STORAGE_PATH": "regions/" + ckName(1)},
+				[]interface{}{"true", "true", "harbor-pg-rw.harbor.svc.cluster.local", "harbor-region-database-secret", "regions/" + ckName(2)}},
+			{"with the value, a template that holds the first region's keys", map[string]string{registryPerRegionKey: "true",
+				"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "false"},
+				[]interface{}{"true", "true", "harbor-pg-rw.harbor.svc.cluster.local", "harbor-region-database-secret", "regions/" + ckName(2)}},
+			{"without the value, as before it", map[string]string{"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": "false"},
+				[]interface{}{nil, "false", sharedPGMesh, nil, nil}},
+		} {
+			docs := ckDocs(t, 2, true, false)
+			for k, v := range c.seed {
+				docs[1].data[k] = v
+				docs[1].doc["data"].(map[string]interface{})[k] = v
+			}
+			got, ref := ckAdd(t, docs, 3, "me-east-1")
+			if ref != nil {
+				t.Fatalf("%s: refused %d %s: %s", c.name, ref.status, ref.code, ref.detail)
+			}
+			for i, k := range keys {
+				if got[k] != c.want[i] {
+					t.Errorf("%s: %s = %v, want %v", c.name, k, got[k], c.want[i])
+				}
 			}
 		}
 	})

@@ -186,7 +186,7 @@ const (
 // shouldStartupSpineReconcile reports whether a rehydrated deployment needs
 // the spine Application-CR producer kicked at catalyst-api startup — the
 // level-triggered sibling of shouldStartupClusterMeshReconcile (#3241) and
-// shouldConvergedLateRescue (#3319).
+// lateHandoverDue (#3319).
 //
 // THE GAP THIS CLOSES (#4212). runPostHandoverSpineApplications is wired ONLY
 // into the Phase-1 OutcomeReady terminal block (phase1_watch.go) + the

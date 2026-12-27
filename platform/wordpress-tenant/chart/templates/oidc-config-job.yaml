@@ -63,13 +63,8 @@ metadata:
   name: {{ include "bp-wordpress-tenant.fullname" . }}-oidc-config
   namespace: {{ $ns }}
   labels:
-    {{- include "bp-wordpress-tenant.labels" . | nindent 4 }}
+    {{- include "bp-wordpress-tenant.hookJobLabels" . | nindent 4 }}
     catalyst.openova.io/component: wordpress-oidc-config
-    # #4220: helm-controller-created hook Job — override the helper's
-    # `managed-by: Helm` to `flux` so the kyverno `flux-managed` Enforce policy
-    # admits it (else post-upgrade hook fails → release rollback → HTTPRoute
-    # dropped → customer host 404). Mirrors database-secret-sync-job.yaml.
-    app.kubernetes.io/managed-by: flux
   annotations:
     "helm.sh/hook": "post-install,post-upgrade"
     "helm.sh/hook-weight": "10"
@@ -289,6 +284,13 @@ spec:
                 exit 1
               fi
               export WORDPRESS_DB_PASSWORD
+              # Without a client secret no one could sign in, and the site
+              # stays closed (deployment.yaml, openova-sign-in-gate): stop
+              # before the install, with the reason.
+              if [ -z "${KC_CLIENT_SECRET:-}" ]; then
+                echo "[oidc-config] FATAL: the sign-in client secret is empty; the site is not installed and stays closed" >&2
+                exit 1
+              fi
               cd /var/www/html
 
               # 0. Verify the pg4wp Postgres adapter drop-in is present.

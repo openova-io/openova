@@ -118,8 +118,10 @@ func (*Channel) Name() string { return "mail" }
 // Carries says whether the recipient has a mail address.
 func (*Channel) Carries(to notice.Recipient) bool { return strings.TrimSpace(to.Mail) != "" }
 
-// Render makes the text from the catalogue.
+// Render makes the text from the catalogue. The text names the domain of the
+// visible sender as the one who operates the service.
 func (c *Channel) Render(_ context.Context, m channel.Message) (channel.Rendered, error) {
+	m.Operator = c.cfg.From.Address[strings.LastIndex(c.cfg.From.Address, "@")+1:]
 	return c.render.Render(c.Name(), m)
 }
 

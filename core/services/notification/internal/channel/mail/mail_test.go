@@ -568,6 +568,24 @@ func TestErrorsNameNoAddress(t *testing.T) {
 	}
 }
 
+// operatorText shows which operator the channel hands to the catalogue.
+type operatorText struct{}
+
+func (operatorText) Render(_ string, m channel.Message) (channel.Rendered, error) {
+	return channel.Rendered{Text: m.Operator}, nil
+}
+
+func TestRenderNamesTheDomainOfTheVisibleSender(t *testing.T) {
+	c := New(Config{
+		From:         netmail.Address{Address: "no-reply@notify.example.com"},
+		BounceDomain: "bounce.example.com",
+	}, operatorText{}, nil)
+	got, err := c.Render(context.Background(), message())
+	if err != nil || got.Text != "notify.example.com" {
+		t.Fatalf("got %q, %v", got.Text, err)
+	}
+}
+
 func TestRenderAsksForTheMailText(t *testing.T) {
 	s := newServer(t)
 	c, _ := adapter(t, s)

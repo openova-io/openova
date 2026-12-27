@@ -62,22 +62,12 @@ var phase1Phases = map[string]bool{
 	"bp-catalyst-platform": true,
 }
 
-// rewatchPhases — #6795 / #6799. A Phase-1 TIMEOUT (record
-// status=failed, phase1Outcome=timeout) on a Sovereign that later
-// converged on its own (both clusters alive, HelmReleases Ready,
-// console 200) has no honest retry path: the Phase-0 retry re-runs
-// `tofu apply`, which is NOT idempotent on the cloud once the prov-time
-// NAT-EIP rotation left region B's SNAT rule + EIP outside tofu state
-// (plan "2 to add" → VPC.20xx, record stays failed forever), and the
-// Phase-1 advisory branch above only prints an event. `phase1-watch`
-// re-runs ONLY the helmwatch observer — no tofu, no cloud writes — and
-// on OutcomeReady takes the SAME terminal path as a first-launch watch
-// (markPhase1Done → status=ready → fireHandover). Kept out of
-// phase1Phases so the Flux-owned advisory branch stays as it is.
-//
-// Measured live 2026-09-02 on a two-region Sovereign (dep 9a1f230f320d7ff9): region A
-// 64/66 HelmReleases Ready, console 200, record failed/timeout, and
-// the only offered retry would have re-applied tofu.
+// rewatchPhases — #6795 / #6799. A Phase-1 timeout on a Sovereign that
+// converged later has no honest other retry: Phase 0 re-runs `tofu apply`,
+// which is not idempotent once the NAT-EIP rotation left region B's SNAT rule
+// and EIP outside the tofu state, and Phase 1 only prints an event.
+// `phase1-watch` re-runs only the helmwatch observer, without a cloud write,
+// and on OutcomeReady takes the terminal path of a first watch.
 var rewatchPhases = map[string]bool{
 	"phase1-watch": true,
 }
@@ -92,6 +82,7 @@ var rewatchPhases = map[string]bool{
 //	      sovereign-admin may have filled from the parent's own
 //	404 — unknown deployment id, or one the caller does not own
 //	409 — deployment is still in-flight; can't retry while running
+//	409 — a wipe was asked for it; only the wipe can be run again
 //	409 — `phase1-watch` only: a watch is already attached, or the
 //	      watcher's inputs (Result + kubeconfig) were never produced;
 //	      the body's `error` names which
@@ -105,7 +96,7 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
-	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) || refuseWipeAsked(w, dep) {
 		return
 	}
 
@@ -141,6 +132,20 @@ func (h *Handler) RetryPhase(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// refuseWipeAsked: what a wipe began to destroy is not built up again, and a
+// record with the mark never reaches its hand-over (docs/adr/0047).
+func refuseWipeAsked(w http.ResponseWriter, dep *Deployment) bool {
+	dep.mu.Lock()
+	asked := dep.wipeAskedAt != nil
+	dep.mu.Unlock()
+	if asked {
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error": "a wipe was asked for this deployment, so it cannot be retried — run the wipe again to its end",
+		})
+	}
+	return asked
+}
+
 // retryPhase0 re-drives the OpenTofu workflow against the deployment's
 // existing workdir. The retry runs the FULL phase 0 sequence (init →
 // plan → apply → output → flux-bootstrap) because OpenTofu's plan/apply
@@ -170,6 +175,9 @@ func (h *Handler) retryPhase0(w http.ResponseWriter, dep *Deployment, phase stri
 	dep.Status = "provisioning"
 	dep.Error = ""
 	dep.FinishedAt = time.Time{}
+	if dep.Result != nil {
+		dep.Result.Phase1Outcome = "" // the old watch says nothing about this run
+	}
 	dep.mu.Unlock()
 
 	// Persist the retry-init state — a Pod restart between this point
