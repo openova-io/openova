@@ -88,7 +88,10 @@ began, into the ledger of the first machine (`/var/lib/ci/ledger/`, `ownci ledge
 check is made from the newest try of each workflow that has a part in it, whoever posts, also at
 the end of a run (`ownci restate`), and is read again after the post until it is what the ledger
 says. `ownci gate` reads the head's statuses once more after its own post in the same way. A machine that
-cannot reach the ledger posts from what it knows itself. The machines' clocks must agree: the time
+cannot reach the ledger posts from what it knows itself: a watcher asks it for 5 seconds at most and,
+without an answer, not again. The end of the run asks afresh, records every result, compares the
+statuses of the commit with the results and posts what is missing, so a posting that failed is
+repeated, with the ledger or without it. The machines' clocks must agree: the time
 a try began decides which is newer.
 
 The ledger keeps the newest result and the newest waiting try as two entries. A later try that

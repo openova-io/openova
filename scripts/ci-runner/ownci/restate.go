@@ -7,9 +7,16 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"sync"
+	"time"
 )
 
-// runRestate posts once more the status of every context that two or more selected workflows
+// runRestate brings the statuses of the commit to what the run's results say. The pattern is
+// level-triggered reconciliation: it compares the statuses that stand at the commit with the
+// results and posts the difference, so a posting that failed is repeated whichever machine it
+// failed on, and nobody has to remember the failure.
+//
+// It also posts once more the status of every context that two or more selected workflows
 // share (a job of the same name in each), from the results of the run (results.tsv). The watcher
 // of each workflow writes such a status from the states the machine it runs on knows; a workflow
 // that ran on another machine (light-remote.sh) is not known there, so the last writer could
@@ -34,13 +41,24 @@ func runRestate(args []string) error {
 	if err != nil {
 		return err
 	}
-	states, err := restated(all, *results)
+	return restate(newPoster(*repo, *sha, *tokenFile, *dry).withLedger(), all, *results)
+}
+
+// restate posts what runRestate says, from the ledger, or without one from this run's results.
+func restate(p *poster, all []selJob, results string) error {
+	states, err := restated(all, results)
 	if err != nil {
 		return err
 	}
-	p := newPoster(*repo, *sha, *tokenFile, *dry).withLedger()
-	if restateNewest(p, all, *results) {
+	if restateNewest(p, all, results) {
 		return nil
+	}
+	rs, err := latestResults(results)
+	if err != nil {
+		return err
+	}
+	for c, s := range lostResults(rs, sharedContexts(all), p.standing()) {
+		states[c] = s
 	}
 	names := make([]string, 0, len(states))
 	for n := range states {
@@ -55,9 +73,50 @@ func runRestate(args []string) error {
 	return nil
 }
 
+// standing is the state that stands at the commit for each context; nil when that cannot be read
+// (then nothing is known to be missing) and in dry mode, where nothing was posted.
+func (p *poster) standing() map[string]commitStatus {
+	if p.dry {
+		return nil
+	}
+	all, err := p.latest()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "ownci: a posting that failed is not looked for:", err)
+		return nil
+	}
+	out := make(map[string]commitStatus, len(all))
+	for _, s := range all {
+		out[s.Context] = s
+	}
+	return out
+}
+
+// lostResults is, for a run without a ledger, the state and description of every result of a
+// context of one workflow that the commit does not show. What was posted after the try began and
+// is a result itself is left: it may be the newer one of another run of the head, which only the
+// ledger could tell.
+func lostResults(rs []result, shared map[string][]string, at map[string]commitStatus) map[string][2]string {
+	out := map[string][2]string{}
+	if at == nil {
+		return out
+	}
+	for _, r := range rs {
+		s, stands := at[r.Context]
+		if len(shared[r.Context]) > 0 || r.State == "pending" || stands && s.State == r.State {
+			continue
+		}
+		posted, err := time.Parse(time.RFC3339, s.Updated)
+		if !stands || s.State == "pending" || err == nil && posted.UnixMilli() < r.Start {
+			out[r.Context] = [2]string{r.State, r.State + " (posted again at the end of the run); log " + filepath.Base(r.Log)}
+		}
+	}
+	return out
+}
+
 // restateNewest records every result of the run in the commit's ledger (a watcher on a machine
 // that does not reach the ledger could not) and posts from it the contexts this run may have left
-// wrong: the shared ones, and those of which another run of the head has the newer result.
+// wrong: the shared ones, those of which another run of the head has the newer result, and those
+// whose status is not what the ledger says, because a posting failed.
 func restateNewest(p *poster, all []selJob, results string) bool {
 	if p.led == nil {
 		return false
@@ -83,13 +142,19 @@ func restateNewest(p *poster, all []selJob, results string) bool {
 		}
 		return out
 	}
+	standing := sync.OnceValue(p.standing)
 	return p.postNewest(mine, others, func(c string, parts []share) bool {
 		for _, e := range parts {
 			if s, ok := own[c+"\t"+e.Workflow]; !ok || e.Start != s {
 				return true
 			}
 		}
-		return len(shared[c]) > 0
+		if len(shared[c]) > 0 {
+			return true
+		}
+		at := standing()
+		state, _ := contextState(parts, nil, "")
+		return at != nil && at[c].State != state
 	})
 }
 

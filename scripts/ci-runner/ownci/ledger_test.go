@@ -18,7 +18,7 @@ const sharedName = "validate + fmt + test"
 
 // ledgerIn is a ledger in a folder of the test, as the home machine's.
 func ledgerIn(dir string) *ledger {
-	return &ledger{pause: time.Minute, exchange: func(ps []share) ([]share, error) { return recordParts(dir, "sha", ps) }}
+	return &ledger{exchange: func(ps []share) ([]share, error) { return recordParts(dir, "sha", ps) }}
 }
 
 // runOf is a watcher of workflow wf in a run folder of its own, on the ledger in dir. shared are
@@ -169,7 +169,7 @@ func TestALedgerThatDoesNotAnswerStopsNoStatus(t *testing.T) {
 	say(w, "failure")
 	wantPosted(t, w, "failure")
 	if n != 1 {
-		t.Errorf("a ledger that does not answer was asked %d times in a minute", n)
+		t.Errorf("a ledger that does not answer was asked %d times by one watcher", n)
 	}
 }
 

@@ -215,14 +215,15 @@ func sweepLedgers(dir string, before time.Time) {
 type ledger struct {
 	// exchange records parts and returns what the ledger then has of their contexts.
 	exchange func([]share) ([]share, error)
-	pause    time.Duration // how long a ledger that did not answer is left alone
 	mu       sync.Mutex
-	until    time.Time
+	down     bool // it did not answer: this program asks it no more
 }
 
 const (
-	ledgerDir     = "/var/lib/ci/ledger"
-	ledgerTimeout = 20 * time.Second
+	ledgerDir = "/var/lib/ci/ledger"
+	// ledgerTimeout is the limit of one question to the ledger of another machine. The watchers of
+	// a machine wait for each other's reports, so it is short.
+	ledgerTimeout = 5 * time.Second
 )
 
 // newLedger is the ledger of the commit on the home machine of the machines file; without such a
@@ -230,7 +231,7 @@ const (
 func newLedger(machines, key, sha string) *ledger {
 	list, _ := os.ReadFile(machines) //nolint:gosec // G304: the machines file; missing: this machine alone
 	name, addr := homeOf(string(list))
-	l := &ledger{pause: time.Minute}
+	l := &ledger{}
 	if name == "" || name == machineName() {
 		l.exchange = func(ps []share) ([]share, error) { return recordParts(ledgerDir, sha, ps) }
 		return l
@@ -257,17 +258,19 @@ func newLedger(machines, key, sha string) *ledger {
 	return l
 }
 
-// record exchanges parts with the ledger; false: it does not answer, and is left alone for a while.
+// record exchanges parts with the ledger; false: it does not answer. It is then left alone until
+// this program ends: a watcher pays for a ledger out of reach once, not at each report. The next
+// program of the run asks afresh, so that ownci restate records at the end what was left out.
 func (l *ledger) record(ps []share) ([]share, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if time.Now().Before(l.until) {
+	if l.down {
 		return nil, false
 	}
 	got, err := l.exchange(ps)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "ownci: posting without the ledger:", err)
-		l.until = time.Now().Add(l.pause)
+		l.down = true
 		return nil, false
 	}
 	return got, true
@@ -362,10 +365,11 @@ func (p *poster) postNewest(mine []share, others func(context string) map[string
 			if posted[c] == state+"\t"+desc {
 				continue
 			}
-			posted[c], moved = state+"\t"+desc, true
 			if err := p.post(c, state, desc, ""); err != nil {
-				fmt.Fprintln(os.Stderr, "ownci:", err)
+				fmt.Fprintln(os.Stderr, "ownci:", err) // ownci restate posts it again (restate.go)
+				continue
 			}
+			posted[c], moved = state+"\t"+desc, true
 		}
 		if !moved {
 			break
