@@ -5,19 +5,22 @@
 # Renders the chart with the marketplace on and asserts:
 #   1. One ClusterRoleBinding, org-services-organizations-tokenreview, binds
 #      ClusterRole system:auth-delegator to exactly ServiceAccount
-#      org-services/organizations, and no other binding names that account.
+#      org-services/organizations; besides it only the RoleBinding of 4 names
+#      that account.
 #   2. The organizations Pod runs as organizations with no automounted token;
 #      its projected volume holds the pod's own token (no audience: the API
 #      server's) and the cluster CA, mounted read-only where
 #      core/services/shared/tokenreview/tokenreview.go reads them.
 #   3. The billing Pod carries a projected token whose audience is
 #      InternalAudience of core/services/tenant/handlers/internal_caller.go,
-#      mounted read-only where core/services/billing/main.go looks for it, and InternalCaller is the account that Pod runs as.
-#   4. INTERNAL_TOKENLESS_UNTIL renders only for the upgrade that first gives
-#      billing its token: not in this render, not with no billing Deployment,
-#      not with one that has the token; with one that lacks it, a time within
-#      the hour from now.
-#   5. With the marketplace off the binding does not render.
+#      mounted read-only where core/services/billing/main.go looks for it, and
+#      InternalCaller is the account that Pod runs as.
+#   4. The grace for billing of the release before (SEC-629) is wired at both
+#      ends. The organizations service: main.go connects the check, the Pods it
+#      looks for are the billing Pods of this render, the volume it looks for
+#      is the one with their token, and it may list Pods in org-services and
+#      nothing else. Billing: main.go hands the token file to the calls (3).
+#   5. With the marketplace off none of the bindings renders.
 #
 # Usage: bash tests/organizations-tokenreview-rbac.sh [CHART_DIR]   (yq v4, helm v3)
 set -uo pipefail
@@ -67,9 +70,9 @@ check "1 one ClusterRoleBinding org-services-organizations-tokenreview to system
 check "1 its one subject is ServiceAccount org-services/organizations" \
   "$(q "${crb}"' | .[0].subjects | map(.kind + " " + .namespace + "/" + .name) | join(";")' "${f}")" \
   "ServiceAccount org-services/organizations"
-check "1 no other binding names ServiceAccount org-services/organizations" \
-  "$(q "${binds_sa}"' | map(.kind + " " + .metadata.name) | join(";")' "${f}")" \
-  "ClusterRoleBinding org-services-organizations-tokenreview"
+check "1 the bindings that name ServiceAccount org-services/organizations are these two" \
+  "$(q "${binds_sa}"' | (map(.kind) | join(";")) + " " + (map(.metadata.name) | join(";"))' "${f}")" \
+  "ClusterRoleBinding;RoleBinding org-services-organizations-tokenreview;organizations-older-billing"
 
 check "2 the organizations Pod runs as organizations with no automounted token" \
   "$(q "$(pod organizations)"' | .serviceAccountName + " " + (.automountServiceAccountToken | tostring)' "${f}")" "organizations false"
@@ -86,42 +89,31 @@ check "3 billing's token has the audience the internal routes ask for" \
   "token|$(go_const "${tenant_go}" InternalAudience)||"
 mount="$(mount_of billing organizations-token)"
 check "3 mounted read-only" "${mount#* }" "true"
-check "3 the file is the default of billing's TENANT_TOKEN_FILE" "${mount% *}/token" \
-  "$(sed -n 's/.*getEnv("TENANT_TOKEN_FILE", "\([^"]*\)").*/\1/p' "${billing_go}")"
+check "3 the file is the one billing's main hands to its calls" "${mount% *}/token" \
+  "$(sed -n 's/^[[:space:]]*TenantTokenFile:[[:space:]]*getEnv("TENANT_TOKEN_FILE", "\([^"]*\)"),$/\1/p' "${billing_go}")"
 check "3 the admitted account is the one the billing Pod runs as" \
   "system:serviceaccount:org-services:$(q "$(pod billing)"' | .serviceAccountName' "${f}")" \
   "$(go_const "${tenant_go}" InternalCaller)"
 
-check "4 a render without a cluster demands the token" \
-  "$(q "$(pod organizations)"' | [.containers[].env[] | select(.name == "INTERNAL_TOKENLESS_UNTIL")] | length' "${f}")" 0
-# The live billing Deployment comes from a lookup, which a render cannot fill:
-# the template that judges it is rendered on its own with each state of it.
-probe="${tmp}/probe"
-mkdir -p "${probe}/templates"
-cp "${chart_dir}/templates/org-services/_internal-token-grace.tpl" "${probe}/templates/"
-printf 'apiVersion: v2\nname: probe\nversion: 0.0.1\n' >"${probe}/Chart.yaml"
-printf 'until: {{ include "org-services.internalTokenlessUntil" .Values.live | quote }}\n' >"${probe}/templates/probe.yaml"
-until_for() {  # $1 = the live Deployment as JSON
-  printf '{"live": %s}\n' "$1" >"${tmp}/live.json"
-  "$helm" template probe "${probe}" -f "${tmp}/live.json" | yq '.until'
-}
-volumes() { printf '{"kind":"Deployment","spec":{"template":{"spec":{%s}}}}' "$1"; }
-check "4 no billing Deployment (a fresh install): no grace" "$(until_for '{}')" ""
-check "4 billing already has the token: no grace" \
-  "$(until_for "$(volumes '"volumes":[{"name":"kube-api-access"},{"name":"organizations-token"}]')")" ""
-now="$(date -u +%s)"
-for state in '"volumes":[{"name":"kube-api-access"}]' '"containers":[]'; do
-  until="$(until_for "$(volumes "${state}")")"
-  end="$(date -u -d "${until:-1970-01-01}" +%s)"
-  left=$((end - now))
-  if [ "${left}" -ge 3595 ] && [ "${left}" -le 3660 ]; then
-    pass "4 billing without the token (${state%%:*}): a grace of one hour"
-  else
-    fail "4 billing without the token (${state%%:*}): got [${until}], ${left} s from now, want one hour"
-  fi
-done
+older_go="${repo_root}/core/services/tenant/handlers/older_billing.go"
+label="$(go_const "${older_go}" billingPodLabel)"
+check "4 the organizations service's main connects the check to the cluster's API, once" \
+  "$(grep -cE '^[[:space:]]*h\.CheckInternalCallersWith\(api\)$' "${repo_root}/core/services/tenant/main.go")" 1
+check "4 the Pods it looks for are the billing Deployment's, and of no other Deployment" \
+  "$(q '[select(.kind == "Deployment" and .metadata.namespace == "'"$(go_const "${older_go}" billingPodNamespace)"'" and .spec.template.metadata.labels["'"${label%%=*}"'"] == "'"${label#*=}"'")] | map(.metadata.name) | join(";")' "${f}")" \
+  "billing"
+check "4 the volume it looks for is the one that holds billing's token" \
+  "$(q "$(pod billing)"' | [.volumes[] | select(.projected.sources[].serviceAccountToken.audience == "'"$(go_const "${tenant_go}" InternalAudience)"'") | .name] | join(";")' "${f}")" \
+  "$(go_const "${older_go}" billingTokenVolume)"
+role='[select(.kind == "Role" and .metadata.name == "organizations-older-billing" and .metadata.namespace == "org-services")]'
+check "4 the Role allows the list of Pods and nothing else" \
+  "$(q "${role}"' | .[0].rules | map((.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.verbs | join(","))) | join(";")' "${f}")" \
+  "|pods|list"
+check "4 its RoleBinding in org-services names that Role and one subject" \
+  "$(q '[select(.kind == "RoleBinding" and .metadata.name == "organizations-older-billing" and .metadata.namespace == "org-services")] | map(.roleRef.kind + " " + .roleRef.name + " " + (.subjects | map(.kind + " " + .namespace + "/" + .name) | join(","))) | join(";")' "${f}")" \
+  "Role organizations-older-billing ServiceAccount org-services/organizations"
 
-check "5 marketplace off: the binding does not render" "$(q "${crb}"' | length' "${tmp}/off.yaml")" 0
+check "5 marketplace off: no binding names the account" "$(q "${binds_sa}"' | length' "${tmp}/off.yaml")" 0
 
 if [ "${failures}" -ne 0 ]; then
   echo "[organizations-tokenreview-rbac] ${failures} case(s) failed"

@@ -61,11 +61,11 @@ spec:
         app: org-organizations
     spec:
       serviceAccountName: organizations
-      # No automounted token. The one API call this service makes, the
-      # TokenReview of a caller of its internal routes
-      # (core/services/tenant/handlers/internal_caller.go, allowed by
-      # organizations-tokenreview-rbac.yaml), uses the projected volume
-      # kube-api-access below: the pod's own token and the cluster CA.
+      # No automounted token. The two API calls this service makes, both to
+      # judge a caller of its internal routes (the TokenReview and the list of
+      # the billing Pods, core/services/tenant/handlers/internal_caller.go,
+      # allowed by organizations-tokenreview-rbac.yaml), use the projected
+      # volume kube-api-access below: the pod's own token and the cluster CA.
       automountServiceAccountToken: false
       volumes:
         - name: kube-api-access
@@ -92,11 +92,6 @@ spec:
               mountPath: /var/run/secrets/kubernetes.io/serviceaccount
               readOnly: true
           env:
-            {{- /* Only in the upgrade that first gives billing its token (_internal-token-grace.tpl). */}}
-            {{- with include "org-services.internalTokenlessUntil" (lookup "apps/v1" "Deployment" "org-services" "billing") }}
-            - name: INTERNAL_TOKENLESS_UNTIL
-              value: {{ . | quote }}
-            {{- end }}
             - name: MONGODB_URI
               valueFrom:
                 configMapKeyRef:

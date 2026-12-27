@@ -92,24 +92,8 @@ func main() {
 	// Initialize store and handler.
 	tenantStore := store.New(client, mongoDBName)
 	catalogClient := catalog.New(catalogURL)
-	// The internal routes' TokenReview uses the pod's projected token and the
-	// cluster CA (chart: organization.yaml volume kube-api-access). Without
-	// the CA the reviewer is nil and the routes answer 401 to every token.
-	var internalReviewer tokenreview.TokenReviewer
-	if kr, err := tokenreview.NewInClusterTokenReviewer(handlers.InternalAudience); err != nil {
-		slog.Error("no in-cluster token review: every call of /tenant/internal/ answers 401", "error", err)
-	} else {
-		internalReviewer = kr
-	}
-	tokenlessUntil, err := handlers.ParseTokenlessUntil(getEnv("INTERNAL_TOKENLESS_UNTIL", ""))
-	if err != nil {
-		slog.Error("setting ignored: the internal routes demand a token from the start", "error", err)
-	}
 
 	h := &handlers.Handler{
-		InternalReviewer:       internalReviewer,
-		InternalTokenlessUntil: tokenlessUntil,
-
 		Store:            tenantStore,
 		Producer:         producer,
 		Catalog:          catalogClient,
@@ -121,6 +105,14 @@ func main() {
 		// chosen pool TLD instead of dropping it to AppsParentDomain.
 		PoolDomains: handlers.PoolDomainsFromEnv(),
 		DayTwoLocks: handlers.NewTenantLocks(),
+	}
+	// The internal routes judge their caller with the pod's projected token and
+	// the cluster CA (chart: organization.yaml volume kube-api-access). Without
+	// the CA the reviewer is nil and the routes answer 401 to every call.
+	if api, err := tokenreview.NewInClusterTokenReviewer(handlers.InternalAudience); err != nil {
+		slog.Error("no in-cluster token review: every call of /tenant/internal/ answers 401", "error", err)
+	} else {
+		h.CheckInternalCallersWith(api)
 	}
 	slog.Info("catalog client configured", "url", catalogURL)
 	slog.Info("provisioning URL configured", "url", provisioningURL)
