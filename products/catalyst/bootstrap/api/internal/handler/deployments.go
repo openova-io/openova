@@ -866,36 +866,13 @@ func (h *Handler) restoreFromStore() {
 		if h.shouldResumePhase1(dep, rec) {
 			resumed++
 			h.resumePhase1Watch(dep)
-		} else if h.shouldStartupClusterMeshReconcile(dep) {
-			// #3241 — level-triggered ClusterMesh reconcile on startup.
-			// A ready multi-region deployment whose Phase-1 terminated
-			// on a previous Pod gets the same retry loop markPhase1Done
-			// fires, so a partially-meshed Sovereign (the measured shape: the
-			// one-shot fan-out raced LB-IPAM and gave up forever) heals
-			// zero-touch on the next catalyst-api roll. Every establish
-			// step is idempotent, and the loop's first attempt on an
-			// already-fully-meshed Sovereign confirms + exits. Resumed
-			// Phase-1 watches are excluded — their markPhase1Done fires
-			// the loop itself on termination. Deployments with missing
-			// kubeconfigs are warn-and-skipped inside the should-helper.
-			meshReconciles++
-			h.restored.Go(func() { h.runAutoEstablishClusterMesh(dep) })
-		} else if h.clusterMeshReconcileStatusGate(dep) {
-			// #4811 — the deployment IS a ready multi-region mesh candidate but
-			// shouldStartupClusterMeshReconcile returned false ONLY because the
-			// primary kubeconfig was unresolved at restore (the k8scache
-			// dir-load race: restoreFromStore runs during New(), sometimes
-			// milliseconds before the kubeconfig file lands on the PVC, so the
-			// resolvePrimaryKubeconfigPath os.Stat misses it). The old one-shot
-			// dropped the reconcile forever, so the stale cilium-clustermesh
-			// endpoint (:2379 KINE port instead of the :12379 proxy dial port) —
-			// regenerated only by the establish loop's steady-state heal — never
-			// healed and region-b's mesh stayed 0/1 across every OOM restart.
-			// Start a bounded background retry that re-checks and fires the
-			// establish the moment the kubeconfig resolves; it self-bounds so a
-			// genuinely-lost kubeconfig still stops.
-			meshRetries++
-			h.restored.Go(func() { h.retryStartupClusterMeshReconcile(dep) })
+		} else {
+			switch startLinkLoop(h, dep) {
+			case loopClusterMesh:
+				meshReconciles++
+			case loopClusterMeshStartupRetry:
+				meshRetries++
+			}
 		}
 		// #3319 (founder, 2026-06-12) — converged-late handover. MUST be
 		// an INDEPENDENT hook, not the else-arm above: #3317 made the
@@ -903,36 +880,25 @@ func (h *Handler) restoreFromStore() {
 		// else-if this never evaluated (witnessed live: mothership
 		// logged clusterMeshReconciles=1 for one Sovereign and no rescue). The
 		// two are complementary — mesh reconcile AND rescue both fire
-		// for a converged-late record; each is idempotent.
-		// A loop, not one look: the cluster may converge after this start.
+		// for a converged-late record, each idempotent; the rescue is a loop.
 		if lateHandoverDue(h, dep) {
 			h.restored.Go(convergedLateLoop(h, dep).Run)
 		}
 
 		// #4212 — level-triggered spine Application-CR enrollment on startup.
 		// The spine producer (runPostHandoverSpineApplications) is otherwise
-		// one-shot (Phase-1 OutcomeReady + converged-late only), so a
-		// Sovereign that handed over before the producer shipped never
-		// enrolls its DR-capable spine into the object model and mints no
-		// Continuum CR. This re-fires the idempotent producer (force:true
-		// server-side-apply) for any ready, handed-over deployment, healing
-		// the seam zero-touch on the next catalyst-api roll. Independent of
-		// the rescue hook above — a normally-handed-over record never enters
-		// the converged-late branch, so the spine would otherwise stay
-		// unenrolled forever. No-op on an already-enrolled Sovereign.
+		// one-shot, so a Sovereign that handed over before the producer shipped
+		// never enrolls its DR-capable spine and mints no Continuum CR. Independent
+		// of the rescue hook above, which a normally-handed-over record never
+		// enters. Idempotent (force:true server-side-apply).
 		if h.shouldStartupSpineReconcile(dep) {
 			spineReconciles++
 			h.restored.Go(func() { h.runPostHandoverSpineApplications(dep) })
 		}
 
-		// #1907 — bake-time top-up of the canonical .omani.X org-pool.
-		// On a Pod restart the import already ran on a prior Pod and
-		// the on-disk record may still be short of 4 entries (the
-		// situation #1907 caught on t31 — mother stamped 2 entries,
-		// catalyst-api restarted, /parent-domains kept returning 2).
-		// No-op on the mothership (SOVEREIGN_FQDN unset); idempotent
-		// when the pool is already full. See
-		// chroot_parent_domains_seed.go for the full rationale.
+		// #1907 — bake-time top-up of the canonical .omani.X org-pool: the record of
+		// an import on a prior Pod may still be short of entries. No-op on the
+		// mothership, idempotent. See chroot_parent_domains_seed.go.
 		h.chrootEnsureOrgPoolSeed(dep)
 	}
 	h.log.Info("restored deployments from PVC",
@@ -943,6 +909,22 @@ func (h *Handler) restoreFromStore() {
 		"spineReconciles", spineReconciles,
 		"dir", h.store.Dir(),
 	)
+}
+
+// startLinkLoop starts the loop that keeps the links between the regions of dep up to
+// date and names the one it started ("" for none). It runs where a record enters the
+// process: at the restore and at the import after the hand-over. h.loops keeps one loop
+// of a name per record. Without the primary login (#4811) the retry waits for it.
+func startLinkLoop(h *Handler, dep *Deployment) string {
+	if h.shouldStartupClusterMeshReconcile(dep) {
+		h.restored.Go(func() { h.runAutoEstablishClusterMesh(dep) })
+		return loopClusterMesh
+	}
+	if h.clusterMeshReconcileStatusGate(dep) {
+		h.restored.Go(func() { h.retryStartupClusterMeshReconcile(dep) })
+		return loopClusterMeshStartupRetry
+	}
+	return ""
 }
 
 // WaitOrphanReleases blocks until every releaseOrphanedReservation goroutine
