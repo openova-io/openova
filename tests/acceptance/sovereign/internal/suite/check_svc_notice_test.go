@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -25,7 +26,11 @@ type svcNoticeWorld struct {
 	fail    string
 	removed []string
 	calls   []string
+	keys    []string
 }
+
+// svcNoticeKey is what the service takes as Idempotency-Key: a ULID.
+var svcNoticeKey = regexp.MustCompile(`'Idempotency-Key: ([0-7][0-9A-HJKMNP-TV-Z]{25})'`)
 
 func (w *svcNoticeWorld) kubectl(r kube.Region, _ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
 	line := strings.Join(args, " ")
@@ -59,6 +64,11 @@ func (w *svcNoticeWorld) answer(pod, script string) string {
 		delete(w.types, pod)
 		return "HTTP/1.0 204 No Content\r\n\r\n"
 	case request == "POST /v1/notices":
+		key := svcNoticeKey.FindStringSubmatch(script)
+		if key == nil || slices.Contains(w.keys, key[1]) {
+			return "HTTP/1.0 422 Unprocessable Entity\r\nX: y\r\n\r\n" + `{"error":"invalid-values","message":"The header Idempotency-Key must be a ULID."}`
+		}
+		w.keys = append(w.keys, key[1])
 		if !w.types[pod] && !w.shared {
 			return "HTTP/1.0 422 Unprocessable Entity\r\nX: y\r\n\r\n" + `{"error":"unknown-notice","message":"no such notice"}`
 		}

@@ -366,7 +366,8 @@ paths:
         For a product of an Organization. The same definition again changes
         nothing, so a product can register at each start. Another definition
         replaces the type for the next request; a notice that is already taken
-        keeps the text it was taken with.
+        keeps the text it was taken with. A name of the platform's own
+        catalogue is refused.
       x-exposure: cluster
       servers:
         - url: http://notification.notification.svc
@@ -654,7 +655,8 @@ components:
       additionalProperties: false
       description: |
         What one value of a notice may be. `string`: one line that fits
-        `pattern` as a whole and holds no web address. `integer`: between
+        `pattern` as a whole and holds no `://`; keep the pattern narrow, a
+        mail program may show a bare host name as a link. `integer`: between
         `minimum` and `maximum`. `link`: an https address on one of `hosts`,
         without a user or a port.
       required: [type]
@@ -664,6 +666,10 @@ components:
           enum: [string, integer, link]
         pattern:
           type: string
+          description: |
+            Repeats and character classes count as what they expand to; the
+            patterns of one definition together may take about 10,000 steps.
+            `[^\n]{1,200}` takes 400.
           maxLength: 200
         minimum:
           type: integer

@@ -7,6 +7,7 @@ import (
 	"html"
 	"net/url"
 	"regexp"
+	"regexp/syntax"
 	"slices"
 	"strings"
 	"unicode"
@@ -27,6 +28,10 @@ const (
 	maxSubject      = 150
 	maxProductText  = 8000
 	maxRenderedText = 64 << 10
+
+	// maxPatternCost limits what the patterns of one definition compile to, in
+	// steps of the program: a few MiB. Their length says nothing about it.
+	maxPatternCost = 10_000
 )
 
 var (
@@ -65,12 +70,12 @@ type Text struct {
 }
 
 // Product is one notice type of a product, ready to check and to render. No
-// template of a product is ever executed: its placeholders are replaced.
+// template of a product is ever executed: its placeholders are replaced. It
+// holds no compiled pattern, so that a list of types stays small.
 type Product struct {
 	Type
 	organization string
 	definition   Definition
-	patterns     map[string]*regexp.Regexp
 }
 
 var _ channel.Renderer = (*Product)(nil)
@@ -88,17 +93,19 @@ func NewProduct(organization, name string, raw []byte) (*Product, error) {
 	p := &Product{
 		Type: Type{Name: name, Credential: d.Credential, Channels: []string{mail},
 			DefaultLanguage: d.DefaultLanguage},
-		organization: organization, definition: d, patterns: map[string]*regexp.Regexp{},
+		organization: organization, definition: d,
 	}
 	if len(d.Values) > maxValues {
 		return nil, bad("values")
 	}
+	cost := 0
 	for value, r := range d.Values {
 		if !valueName.MatchString(value) || value == "caller" {
 			return nil, bad("values: a name")
 		}
-		if err := p.addRule(value, r); err != nil {
-			return nil, err
+		steps, ok := checkRule(r)
+		if cost += steps; !ok || cost > maxPatternCost {
+			return nil, bad("values." + value)
 		}
 	}
 	if _, ok := d.Texts[d.DefaultLanguage]; !ok || len(d.Texts) > maxLanguages {
@@ -124,40 +131,68 @@ func NewProduct(organization, name string, raw []byte) (*Product, error) {
 
 func bad(field string) error { return fmt.Errorf("%w: %s", ErrInvalidDefinition, field) }
 
-func (p *Product) addRule(value string, r ValueRule) error {
-	wrong := bad("values." + value)
+// checkRule says whether the rule is one, and what its pattern costs. It
+// compiles nothing: a pattern that costs too much must be refused before that.
+func checkRule(r ValueRule) (cost int, ok bool) {
 	switch r.Type {
 	case "string":
 		if r.Pattern == "" || len(r.Pattern) > maxPattern || strings.ContainsFunc(r.Pattern, unicode.IsControl) ||
 			r.Minimum != nil || r.Maximum != nil || r.Hosts != nil {
-			return wrong
+			return 0, false
 		}
-		// Compiled alone first: a pattern must not close the group around it.
-		if _, err := regexp.Compile(r.Pattern); err != nil {
-			return wrong
-		}
-		whole, err := regexp.Compile(`^(?:` + r.Pattern + `)$`)
+		// Read alone: a pattern must not close the group that whole puts around it.
+		tree, err := syntax.Parse(r.Pattern, syntax.Perl)
 		if err != nil {
-			return wrong
+			return 0, false
 		}
-		p.patterns[value] = whole
+		if _, err := syntax.Parse(whole(r.Pattern), syntax.Perl); err != nil {
+			return 0, false
+		}
+		return patternCost(tree), true
 	case "integer":
 		if r.Minimum == nil || r.Maximum == nil || *r.Minimum > *r.Maximum || r.Pattern != "" || r.Hosts != nil {
-			return wrong
+			return 0, false
 		}
 	case "link":
 		if len(r.Hosts) == 0 || len(r.Hosts) > maxValues || r.Pattern != "" || r.Minimum != nil || r.Maximum != nil {
-			return wrong
+			return 0, false
 		}
 		for _, host := range r.Hosts {
 			if len(host) > 253 || !hostName.MatchString(host) {
-				return wrong
+				return 0, false
 			}
 		}
 	default:
-		return wrong
+		return 0, false
 	}
-	return nil
+	return 0, true
+}
+
+// whole is the expression that the whole value must match.
+func whole(pattern string) string { return `^(?:` + pattern + `)$` }
+
+// patternCost is about the number of steps of the compiled program. A repeat
+// is written out as often as it counts, and each copy of a character class can
+// hold its ranges again. The parser refuses a repeat over 1,000, also a nested
+// one, so the number stays far from its limit.
+func patternCost(re *syntax.Regexp) int {
+	cost := 1
+	for _, sub := range re.Sub {
+		cost += patternCost(sub)
+	}
+	switch re.Op {
+	case syntax.OpLiteral:
+		cost += len(re.Rune)
+	case syntax.OpCharClass:
+		cost += len(re.Rune) / 32
+	case syntax.OpRepeat:
+		if re.Max < 0 { // no upper limit: a loop follows the copies
+			cost *= re.Min + 1
+		} else {
+			cost *= max(re.Max, 1)
+		}
+	}
+	return cost
 }
 
 // onlyNames says whether every {{...}} is a name this text may use.
@@ -213,8 +248,14 @@ func (p *Product) read(values map[string]json.RawMessage) (map[string]string, er
 			if !points(s, r.Hosts) {
 				return nil, ErrInvalidValues
 			}
-		} else if strings.Contains(s, "://") || !p.patterns[name].MatchString(s) {
-			return nil, ErrInvalidValues // a link has its own type, with its hosts
+		} else {
+			if strings.Contains(s, "://") {
+				return nil, ErrInvalidValues // a link has its own type, with its hosts
+			}
+			pattern, err := regexp.Compile(whole(r.Pattern)) // here only, one at a time
+			if err != nil || !pattern.MatchString(s) {
+				return nil, ErrInvalidValues
+			}
 		}
 		out[name] = s
 	}

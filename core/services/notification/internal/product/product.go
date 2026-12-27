@@ -32,6 +32,8 @@ const (
 	maxCallers  = 20  // per Organization
 	maxTypes    = 50  // in use, per caller
 	maxVersions = 200 // per caller, with the retired ones that a notice still needs
+	// The versions of an Organization, also those of callers that gave their place away.
+	maxKept     = maxCallers * maxVersions
 	keepRetired = time.Hour
 )
 
@@ -82,17 +84,14 @@ func (p *Postgres) Put(ctx context.Context, c caller.Caller, name string, defini
 		if err := retire(ctx, tx, c.ID, name, now, nil); err != nil {
 			return err
 		}
-		// The hour covers a notice that intake checked and has not stored yet.
-		if _, err := tx.ExecContext(ctx, `DELETE FROM notice_types t WHERE caller_id = $1 AND retired_at <= $2
-			AND NOT EXISTS (SELECT 1 FROM notices WHERE notice_type_id = t.id)`, c.ID, now.Add(-keepRetired)); err != nil {
+		var kept, versions, inUse int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE caller_id = $1),
+				count(*) FILTER (WHERE caller_id = $1 AND retired_at IS NULL)
+			FROM notice_types WHERE caller_id IN (SELECT id FROM product_callers WHERE organization = $2)`,
+			c.ID, c.Organization()).Scan(&kept, &versions, &inUse); err != nil {
 			return err
 		}
-		var versions, inUse int
-		if err := tx.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE retired_at IS NULL)
-			FROM notice_types WHERE caller_id = $1`, c.ID).Scan(&versions, &inUse); err != nil {
-			return err
-		}
-		if versions >= maxVersions || inUse >= maxTypes {
+		if kept >= maxKept || versions >= maxVersions || inUse >= maxTypes {
 			return ErrTooMany
 		}
 		id, err := store.NewID(now)
@@ -169,36 +168,44 @@ func (p *Postgres) read(ctx context.Context, c caller.Caller, only *string) ([]T
 
 // registered runs do with the caller's row in place. The lock makes the
 // registrations of one Organization wait for each other, so the limits hold.
+//
+// A caller holds one of the places with a type in use, and for an hour after
+// its last type or its name: without the hour, ever new service accounts would
+// give more quota. A version that only a notice still needs holds no place.
 func (p *Postgres) registered(ctx context.Context, c caller.Caller, do func(*sql.Tx, time.Time) error) error {
 	organization := c.Organization()
 	if organization == "" {
 		return caller.ErrForbidden
 	}
 	now := p.clock.Now().UTC()
+	old := now.Add(-keepRetired)
 	return p.inTx(ctx, func(tx *sql.Tx) error {
 		if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended($1, 0))`, organization); err != nil {
 			return err
 		}
-		var known bool
-		var others int
-		count := func() error {
-			return tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE id = $2) > 0, count(*) FILTER (WHERE id <> $2)
-				FROM product_callers WHERE organization = $1`, organization, c.ID).Scan(&known, &others)
-		}
-		if err := count(); err != nil {
+		// The hour covers a notice that intake checked and has not stored yet.
+		if _, err := tx.ExecContext(ctx, `DELETE FROM notice_types t WHERE retired_at <= $2
+			AND caller_id IN (SELECT id FROM product_callers WHERE organization = $1)
+			AND NOT EXISTS (SELECT 1 FROM notices WHERE notice_type_id = t.id)`, organization, old); err != nil {
 			return err
 		}
+		var known, holds bool
+		var others, holders int
+		if err := tx.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE id = $2) > 0, count(*) FILTER (WHERE id = $2 AND holds) > 0,
+				count(*) FILTER (WHERE id <> $2), count(*) FILTER (WHERE id <> $2 AND holds)
+			FROM (SELECT id, updated_at > $3 OR EXISTS (SELECT 1 FROM notice_types
+					WHERE caller_id = p.id AND (retired_at IS NULL OR retired_at > $3)) AS holds
+				FROM product_callers p WHERE organization = $1) callers`,
+			organization, c.ID, old).Scan(&known, &holds, &others, &holders); err != nil {
+			return err
+		}
+		if !holds && holders >= maxCallers {
+			return ErrTooMany
+		}
 		if !known && others >= maxCallers {
-			// A caller without a type cannot send: it gives its place away.
 			if _, err := tx.ExecContext(ctx, `DELETE FROM product_callers p WHERE organization = $1 AND updated_at <= $2
-				AND NOT EXISTS (SELECT 1 FROM notice_types WHERE caller_id = p.id)`, organization, now.Add(-keepRetired)); err != nil {
+				AND NOT EXISTS (SELECT 1 FROM notice_types WHERE caller_id = p.id)`, organization, old); err != nil {
 				return err
-			}
-			if err := count(); err != nil {
-				return err
-			}
-			if others >= maxCallers {
-				return ErrTooMany
 			}
 		}
 		if !known {

@@ -3,6 +3,8 @@ package catalogue
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
+	"runtime"
 	"strings"
 	"testing"
 
@@ -128,6 +130,89 @@ func TestDefinitionIsRefused(t *testing.T) {
 		if _, err := NewProduct("acme", name, []byte(order)); !errors.Is(err, ErrInvalidDefinition) {
 			t.Errorf("the name %q: %v", name, err)
 		}
+	}
+}
+
+// withPatterns is a type with count values that all have this pattern.
+func withPatterns(count int, pattern string) []byte {
+	d := Definition{DefaultLanguage: "en", Values: map[string]ValueRule{},
+		Texts: map[string]Text{"en": {Subject: "Hello", Text: "Hello"}}}
+	for i := range count {
+		d.Values[fmt.Sprintf("v%d", i)] = ValueRule{Type: "string", Pattern: pattern}
+	}
+	raw, _ := json.Marshal(d)
+	return raw
+}
+
+// A short pattern can compile to a large program, and any product may register
+// one: what a definition can cost is limited, not only how long it is.
+func TestPatternsAreLimitedByWhatTheyCost(t *testing.T) {
+	for _, tc := range []struct {
+		count   int
+		pattern string
+		ok      bool
+	}{
+		{1, `[A-Za-z]+`, true},
+		{20, `[^\n]{1,200}`, true},
+		{2, `[\pL ]{1,100}`, true},
+		{1, `[A-Z]{3}-[0-9]{4,12}(/[a-z]{2})?`, true},
+		{20, `(?:a{1,1000}){0,1}[^\n]{1,1000}`, false},
+		{6, `[^\n]{1,1000}`, false},
+		{1, `\pL{1,1000}`, false},
+		{1, `(?:[^\n]{1,1000}){0,1}(?:x{500,}|y{1000}|(z{31}){32}){1}` + strings.Repeat(`[^\n]{1,1000}`, 9), false},
+	} {
+		raw := withPatterns(tc.count, tc.pattern)
+		if _, err := NewProduct("acme", "order-ready", raw); (err == nil) != tc.ok || (err != nil && !errors.Is(err, ErrInvalidDefinition)) {
+			t.Errorf("%d x %s: %v, want accepted %v", tc.count, tc.pattern, err, tc.ok)
+		}
+	}
+}
+
+// The largest definitions that are accepted: 50 of them are the list of one
+// caller, and one is checked with each notice.
+func TestTheLargestDefinitionsStaySmallInMemory(t *testing.T) {
+	const mebibyte = 1 << 20
+	memory := func() (held, allocated uint64) {
+		var m runtime.MemStats
+		runtime.GC()
+		runtime.ReadMemStats(&m)
+		return m.HeapAlloc, m.TotalAlloc
+	}
+	for _, tc := range []struct {
+		count          int
+		pattern, value string
+	}{
+		{5, `[^\n]{1,999}`, "a"},
+		{20, `[^\n]{1,249}`, "a"},
+		{1, `\pL{1,230}`, "a"},
+		{1, `\pL{230}`, strings.Repeat("a", 230)},
+		{1, `(?i:` + strings.Repeat("k", 190) + `){52}`, ""},
+	} {
+		raw := withPatterns(tc.count, tc.pattern)
+		before, _ := memory()
+		var list []*Product
+		for range 50 {
+			p, err := NewProduct("acme", "order-ready", raw)
+			if err != nil {
+				t.Fatalf("%d x %.20s: %v", tc.count, tc.pattern, err)
+			}
+			list = append(list, p)
+		}
+		after, start := memory()
+		if held := int64(after) - int64(before); held > 5*mebibyte { //nolint:gosec // far below the limit of int64
+			t.Errorf("%d x %.20s: a list of 50 types holds %d MiB", tc.count, tc.pattern, held/mebibyte)
+		}
+		values := map[string]json.RawMessage{}
+		for name := range list[0].Schema() {
+			values[name], _ = json.Marshal(tc.value)
+		}
+		if err := list[0].Check(values); (err == nil) != (tc.value != "") {
+			t.Errorf("%d x %.20s: %v", tc.count, tc.pattern, err)
+		}
+		if _, end := memory(); end-start > 16*mebibyte {
+			t.Errorf("%d x %.20s: one check allocates %d MiB", tc.count, tc.pattern, (end-start)/mebibyte)
+		}
+		runtime.KeepAlive(list)
 	}
 }
 

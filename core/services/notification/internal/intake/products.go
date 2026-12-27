@@ -100,6 +100,9 @@ func (h handler) putType(w http.ResponseWriter, r *http.Request, who caller.Call
 	if err := registration(w, r, who, &d); err != nil {
 		return struct{}{}, err
 	}
+	if _, err := h.Catalogue.Lookup(r.PathValue("name")); err == nil {
+		return struct{}{}, invalid("invalid-registration", "The platform has a notice type of this name.")
+	}
 	raw, err := json.Marshal(d)
 	if err != nil {
 		return struct{}{}, err

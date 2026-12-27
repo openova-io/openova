@@ -128,6 +128,7 @@ func TestRegistrationIsRefused(t *testing.T) {
 		"a Sovereign's name":     {http.MethodPut, "/v1/caller", "child-a", `{"displayName":"x"}`, 403, "forbidden"},
 		"nobody":                 {http.MethodPut, typePath, "", welcome, 401, "unauthenticated"},
 		"an unknown field":       {http.MethodPut, typePath, "product-a", `{"organization":"other"}`, 422, "invalid-registration"},
+		"a platform's type":      {http.MethodPut, "/v1/notice-types/sign-in-code", "product-a", welcome, 422, "invalid-registration"},
 		"two documents":          {http.MethodPut, typePath, "product-a", welcome + welcome, 422, "invalid-registration"},
 		"a name with a sender":   {http.MethodPut, "/v1/caller", "product-a", `{"displayName":"a <b@example.org>"}`, 422, "invalid-registration"},
 		"a type that is not his": {http.MethodDelete, typePath, "product-a", "", 404, "not-found"},

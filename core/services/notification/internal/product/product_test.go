@@ -213,6 +213,87 @@ func TestLimitsOfOneOrganization(t *testing.T) {
 	}
 }
 
+// noticeWith stores a notice that was accepted with the version in use.
+func noticeWith(t *testing.T, db *sql.DB, callerID string, at time.Time) {
+	t.Helper()
+	if _, err := db.Exec(`INSERT INTO notices (id, caller_id, caller_kind, caller_name, notice, credential,
+		recipient_hash, state, created_at, updated_at, delete_at, notice_type_id)
+		SELECT 'n-' || id, caller_id, 'organization', 'x', name, false, '\\x00', 'sent', $2, $2, $3, id
+		FROM notice_types WHERE caller_id = $1 AND retired_at IS NULL`, callerID, at, at.Add(90*24*time.Hour)); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// The place belongs to a caller with a type in use. A notice keeps the version
+// it was accepted with for 90 days, and that holds no place.
+func TestACallerThatRemovedItsTypesGivesItsPlaceAway(t *testing.T) {
+	p, db, c := fixture(t)
+	ctx := context.Background()
+	account := func(i int) caller.Caller { return of("acme", fmt.Sprintf("a%d", i)) }
+	for i := range maxCallers {
+		if err := p.Put(ctx, account(i), "welcome", text("one")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	noticeWith(t, db, account(0).ID, c.Now())
+	c.add(2 * keepRetired)
+	if err := p.Put(ctx, of("acme", "late"), "welcome", text("one")); !errors.Is(err, ErrTooMany) {
+		t.Fatalf("20 callers with a type in use, one more: %v", err)
+	}
+	for i := range maxCallers {
+		if err := p.Remove(ctx, account(i), "welcome"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.Put(ctx, of("acme", "late"), "welcome", text("one")); !errors.Is(err, ErrTooMany) {
+		t.Errorf("a place is free at once, so more accounts give more quota: %v", err)
+	}
+	c.add(2 * keepRetired)
+	for i := range maxCallers {
+		if err := p.Put(ctx, of("acme", fmt.Sprintf("late%d", i)), "welcome", text("one")); err != nil {
+			t.Fatalf("the place of a caller that removed its types is not free: late%d: %v", i, err)
+		}
+	}
+	if err := p.Put(ctx, account(0), "welcome", text("two")); !errors.Is(err, ErrTooMany) {
+		t.Errorf("a caller that gave its place away takes a 21st: %v", err)
+	}
+	if n := count(t, db, `SELECT count(*) FROM notice_types WHERE retired_at IS NOT NULL`); n != 1 {
+		t.Errorf("%d retired versions are kept, want the one that a notice needs", n)
+	}
+	if n := count(t, db, `SELECT count(*) FROM product_callers`); n != maxCallers+1 {
+		t.Errorf("%d callers are kept", n)
+	}
+}
+
+// Without a limit on what the retired callers leave, new accounts with one
+// notice each would fill the database.
+func TestVersionsOfOneOrganizationAreLimited(t *testing.T) {
+	p, db, c := fixture(t)
+	ctx, web := context.Background(), of("acme", "web")
+	if err := p.Put(ctx, web, "welcome", text("one")); err != nil {
+		t.Fatal(err)
+	}
+	for _, statement := range []string{
+		`INSERT INTO product_callers SELECT 'organization/acme/old', 'acme', 'x', created_at, updated_at FROM product_callers`,
+		`INSERT INTO notice_types SELECT 'v' || i, 'organization/acme/old', 'old', '{}', created_at, created_at
+			FROM notice_types, generate_series(2, 4000) i`,
+	} {
+		if _, err := db.Exec(statement); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := p.Put(ctx, web, "one-more", text("one")); !errors.Is(err, ErrTooMany) {
+		t.Errorf("more versions than the limit: %v", err)
+	}
+	if err := p.Put(ctx, of("other", "web"), "welcome", text("one")); err != nil {
+		t.Errorf("one Organization takes the room of another: %v", err)
+	}
+	c.add(2 * keepRetired)
+	if err := p.Put(ctx, web, "one-more", text("one")); err != nil {
+		t.Errorf("old versions that no notice needs still count: %v", err)
+	}
+}
+
 func TestARefusalOfTheDatabaseRepeatsNoValue(t *testing.T) {
 	p, db, _ := fixture(t)
 	if _, err := db.Exec(`DROP TABLE notice_types CASCADE`); err != nil {

@@ -38,9 +38,10 @@ limit for each child, and an open relay after one mistake).
   mail server's release and is mounted as one file, its password only.
 - No Kubernetes Secret object is created by this chart. A code never stands in a log line, an
   error, an event, a subject or a metric.
-- The name of a caller and its registered notice types stay until the product removes them. A
-  replaced version of a type goes an hour later, when no notice needs it any more. Neither holds a
-  recipient or a value.
+- The registered notice types of a caller stay until the product removes them. A replaced or
+  removed version goes with the next registration of its Organization, an hour later at the
+  earliest and when no notice needs it any more. The name of a caller without a type goes when
+  another caller needs the room. Neither holds a recipient or a value.
 
 ## Surface and fences
 
@@ -48,9 +49,10 @@ limit for each child, and an open relay after one mistake).
 |---|---|
 | Someone else asks for a mail (spoofing) | TokenReview inside, the registered key set between Sovereigns; the audience is checked in both |
 | A child floods the parent | A limit for each caller and each recipient in Valkey |
-| A product floods people, or takes the room of the others | The same limits for each service account; at most 20 callers for each Organization and 50 types for each caller |
-| A product sends as another one | Types and name belong to the service account that the TokenReview names; the Organization is its namespace, and a request that names one is refused |
-| A product's value carries a link of an attacker | The text is the registered one; a value fits its schema, a string holds no address, and a link is https to a host that the type names |
+| A product floods people, or takes the room of the others | The same limits for each service account; at most 20 callers for each Organization, 50 types for each caller and 4,000 versions of types for each Organization |
+| A type takes the memory of the service with its patterns | The length of a pattern says little about its size, so a definition is limited by what its patterns compile to, before anything is compiled; a list of types holds no compiled pattern, a notice compiles one at a time |
+| A product sends as another one | Types and quota belong to the service account that the TokenReview names; the Organization is its namespace, and a request that names one is refused. A name of the platform's own catalogue cannot be registered. The visible name is free text and not unique: the last line of the mail names the Organization |
+| A product's value carries a link of an attacker | The text is the registered one; a value fits its schema, a string holds no `://`, and a link is https to a host that the type names. A mail program may turn a bare host name into a link, so a product keeps its patterns narrow |
 | Any Pod of the cluster calls the service | Port 8080 is open to the console and to namespaces with an Organization's tier label only |
 | The admin routes are reached from outside | The public route carries three method and path pairs: `POST /v1/notices`, `GET /v1/notices/…` and `PUT /v1/caller/keys`. `/v1/callers` and the probes are not published |
 | A code is read in transit or at rest | TLS between the Sovereigns; sealed content; a database that only this service reaches |
@@ -77,7 +79,7 @@ limit for each child, and an open relay after one mistake).
   server, which the TokenReview of the host does not accept. Such a product needs a service account in
   the Organization's namespace on the host.
 - A service account that is deleted keeps its place among the 20 callers of its Organization as long
-  as it has a registered type.
+  as it has a registered type. A caller that removed its types gives its place away after an hour.
 - The parent sees the code of its child's user while it sends it. It is sealed at rest, and the
   child chose this parent.
 - A parent whose own cloud closes port 25, or whose address has no reverse name, needs a relay

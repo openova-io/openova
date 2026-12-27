@@ -148,7 +148,7 @@ func (c svcNoticeCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecor
 				`"texts":{"en":{"subject":"Notice of {{caller}}","text":"Hello {{name}}, this is a test of the gate."}}}`, 2, "", ev); err != nil {
 			return err
 		}
-		return c.want(ctx, region, slug, svcNoticeProduct, "POST", "/v1/notices", tag, notice, 2, "", ev)
+		return c.want(ctx, region, slug, svcNoticeProduct, "POST", "/v1/notices", cldG04ChangeID(time.Now()), notice, 2, "", ev)
 	}) {
 		skip(4, 5, "the product sent no notice")
 		return nil
@@ -165,7 +165,7 @@ func (c svcNoticeCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecor
 		return nil
 	})
 	checkStep(rec, svcNoticeID, 5, steps[4], func(ev Evidence) error {
-		return c.want(ctx, region, slug, svcNoticeOther, "POST", "/v1/notices", tag, notice, 4, "unknown-notice", ev)
+		return c.want(ctx, region, slug, svcNoticeOther, "POST", "/v1/notices", cldG04ChangeID(time.Now()), notice, 4, "unknown-notice", ev)
 	})
 	return nil
 }
