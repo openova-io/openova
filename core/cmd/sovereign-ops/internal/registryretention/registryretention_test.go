@@ -54,6 +54,8 @@ type harbor struct {
 	requests []string          // every request, method and path
 	writes   []string          // method, path and body of every request that is no GET
 	forget   bool              // answers a write with success and stores nothing
+
+	refuseWriteOf int64 // the number of a policy whose write is answered 500
 }
 
 func newHarbor(t *testing.T) *harbor {
@@ -102,6 +104,8 @@ func (h *harbor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			w.WriteHeader(http.StatusNotFound)
 		}
+	case api == "/projects":
+		h.list(w, r, answer)
 	case strings.HasPrefix(api, "/projects/"):
 		p := h.projects[strings.TrimPrefix(api, "/projects/")]
 		if p == nil {
@@ -123,6 +127,24 @@ func (h *harbor) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
+// list answers the projects of one page, ordered by number.
+func (h *harbor) list(w http.ResponseWriter, r *http.Request, answer func(int, any)) {
+	page, _ := strconv.Atoi(r.URL.Query().Get("page"))
+	size, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
+	if page < 1 || size < 1 || size > 100 {
+		h.t.Errorf("the list of projects is asked for with %s", r.URL.RawQuery)
+		w.WriteHeader(http.StatusUnprocessableEntity)
+		return
+	}
+	all := []*project{}
+	for _, p := range h.projects {
+		all = append(all, p)
+	}
+	slices.SortFunc(all, func(a, b *project) int { return int(a.ID - b.ID) })
+	from := min((page-1)*size, len(all))
+	answer(200, all[from:min(from+size, len(all))])
+}
+
 func (h *harbor) retentions(w http.ResponseWriter, method, id string, body []byte, answer func(int, any)) {
 	n, _ := strconv.ParseInt(id, 10, 64)
 	if method == http.MethodGet {
@@ -131,6 +153,23 @@ func (h *harbor) retentions(w http.ResponseWriter, method, id string, body []byt
 			return
 		}
 		answer(200, h.policies[n])
+		return
+	}
+	if h.refuseWriteOf != 0 && n == h.refuseWriteOf {
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	if method == http.MethodDelete {
+		if h.policies[n] == nil {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		delete(h.policies, n)
+		for _, pr := range h.projects {
+			if pr.Metadata.RetentionID == id {
+				pr.Metadata.RetentionID = ""
+			}
+		}
 		return
 	}
 	var p map[string]any
@@ -171,6 +210,10 @@ func (h *harbor) collection(w http.ResponseWriter, method string, body []byte, a
 	}
 	if err := json.Unmarshal(body, &in); err != nil {
 		h.t.Error(err)
+	}
+	if in.Schedule["type"] == "None" {
+		h.schedule = nil
+		return
 	}
 	in.Parameters["redis_url_reg"] = queueLogin
 	params, _ := json.Marshal(in.Parameters)
@@ -215,8 +258,15 @@ func declared() Config {
 		ReleaseBills: []string{billRepo}, KeepTags: []string{"stable", "latest", "sha256-*"},
 		ExcludeRepositories: []string{"release-candidates/**"},
 		PulledWithinDays:    90, PushedWithinDays: 30, NewestPerRepository: 20,
-		RetentionCron: "0 0 1 * * *", CollectionCron: "0 0 3 * * *", CollectionWorkers: 1,
+		RetentionCron: "0 0 1 * * *", Collection: Collection{Cron: "0 0 3 * * *", Workers: 1},
 	}
+}
+
+// collecting is declared with the garbage collection switched on as well.
+func collecting() Config {
+	c := declared()
+	c.Collection.Enabled = true
+	return c
 }
 
 func ensure(t *testing.T, h *harbor, c Config) (string, error) {
@@ -241,8 +291,8 @@ func TestWritesTheDeclaredStateOnceAndASecondRunChangesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(h.writes) != 3 {
-		t.Fatalf("want two policies and one schedule written, got %q", h.writes)
+	if len(h.writes) != 2 {
+		t.Fatalf("want two policies and nothing else written, got %q", h.writes)
 	}
 	if !strings.Contains(out, "2 release tags kept for good") {
 		t.Errorf("evidence %s", out)
@@ -257,7 +307,7 @@ func TestWritesTheDeclaredStateOnceAndASecondRunChangesNothing(t *testing.T) {
 	}
 	var got []string
 	for _, r := range p.Rules {
-		got = append(got, fmt.Sprint(r.Action, " ", r.Template, " ", r.Params, " ", r.TagSelectors[0].Pattern, " ", r.TagSelectors[0].Extras))
+		got = append(got, fmt.Sprint(r.Action, " ", r.Template, " ", r.Params, " ", r.TagSelectors[0].Decoration, " ", r.TagSelectors[0].Pattern, " ", r.TagSelectors[0].Extras))
 		var repos []string
 		for _, s := range r.ScopeSelectors["repository"] {
 			repos = append(repos, s.Decoration+" "+s.Pattern)
@@ -267,11 +317,11 @@ func TestWritesTheDeclaredStateOnceAndASecondRunChangesNothing(t *testing.T) {
 		}
 	}
 	want := []string{
-		`retain always map[] {latest,sha256-*,stable} {"untagged":true}`,
-		`retain always map[] {1.4.2,abc1234} {"untagged":true}`,
-		`retain nDaysSinceLastPull map[nDaysSinceLastPull:90] ** {"untagged":true}`,
-		`retain nDaysSinceLastPush map[nDaysSinceLastPush:30] ** {"untagged":true}`,
-		`retain latestPushedK map[latestPushedK:20] ** {"untagged":true}`,
+		`retain always map[] matches {latest,sha256-*,stable,written-by-registry-retention} {"untagged":true}`,
+		`retain always map[] matches {1.4.2,abc1234} {"untagged":true}`,
+		`retain nDaysSinceLastPull map[nDaysSinceLastPull:90] matches ** {"untagged":true}`,
+		`retain nDaysSinceLastPush map[nDaysSinceLastPush:30] matches ** {"untagged":true}`,
+		`retain latestPushedK map[latestPushedK:20] excludes sha256-* {"untagged":true}`,
 	}
 	if !slices.Equal(got, want) {
 		t.Errorf("rules\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
@@ -282,7 +332,7 @@ func TestWritesTheDeclaredStateOnceAndASecondRunChangesNothing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(h.writes) != 0 || strings.Count(out, "nothing to do") != 3 {
+	if len(h.writes) != 0 || strings.Count(out, "nothing to do") != 2 {
 		t.Errorf("the second run wrote %q; %s", h.writes, out)
 	}
 	if !strings.Contains(out, "2026-01-02T01:00:00Z has the status Error") {
@@ -307,13 +357,13 @@ func TestRepairsAStoredRuleWithoutAnAlgorithm(t *testing.T) {
 
 func TestASchedulesRemovedByHandComeBack(t *testing.T) {
 	h := newHarbor(t)
-	if _, err := ensure(t, h, declared()); err != nil {
+	if _, err := ensure(t, h, collecting()); err != nil {
 		t.Fatal(err)
 	}
 	h.schedule = nil
 	h.policies[103]["trigger"].(map[string]any)["settings"].(map[string]any)["cron"] = ""
 	h.writes = nil
-	if _, err := ensure(t, h, declared()); err != nil {
+	if _, err := ensure(t, h, collecting()); err != nil {
 		t.Fatal(err)
 	}
 	if len(h.writes) != 2 || h.schedule == nil {
@@ -327,7 +377,7 @@ func TestAnotherCollectionScheduleIsReplacedAndNeverDeletesUntagged(t *testing.T
 		"schedule":       map[string]any{"type": "Weekly", "cron": "0 0 0 * * 0"},
 		"job_parameters": `{"delete_untagged":true,"dry_run":false,"workers":1,"redis_url_reg":"` + queueLogin + `"}`,
 	}
-	if _, err := ensure(t, h, declared()); err != nil {
+	if _, err := ensure(t, h, collecting()); err != nil {
 		t.Fatal(err)
 	}
 	last := h.writes[len(h.writes)-1]
@@ -375,7 +425,7 @@ func TestNoRequestNamesACacheOrDeletes(t *testing.T) {
 	h := newHarbor(t)
 	h.projects["dockerhub"].Metadata.RetentionID = "44"
 	h.policies[44] = map[string]any{"algorithm": ""}
-	if _, err := ensure(t, h, declared()); err != nil {
+	if _, err := ensure(t, h, collecting()); err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range h.requests {
@@ -448,8 +498,11 @@ func TestConfigRefuses(t *testing.T) {
 		"not a tag pattern":      func(c *Config) { c.KeepTags = []string{"a,b"} },
 		"not a repository":       func(c *Config) { c.ExcludeRepositories = []string{"{a}"} },
 		"must each be 1 or more": func(c *Config) { c.PulledWithinDays = 0 },
-		"collectionWorkers":      func(c *Config) { c.CollectionWorkers = 11 },
-		"six fields of a Harbor": func(c *Config) { c.CollectionCron = "0 3 * * *" },
+		"collection.workers":     func(c *Config) { c.Collection.Workers = 11 },
+		"six fields of a Harbor": func(c *Config) { c.Collection.Cron = "0 3 * * *" },
+		"name no release": func(c *Config) {
+			c.ReleaseBills, c.ReleasesNamedByKeepTags = nil, true
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c := declared()
@@ -460,6 +513,213 @@ func TestConfigRefuses(t *testing.T) {
 				t.Errorf("error %v", err)
 			}
 		})
+	}
+}
+
+func TestKeepTagsThatNameReleasesAreAccepted(t *testing.T) {
+	c := declared()
+	c.ReleaseBills, c.ReleasesNamedByKeepTags, c.KeepTags = nil, true, append(c.KeepTags, "v*")
+	if err := c.validate(); err != nil {
+		t.Error(err)
+	}
+}
+
+// Retention alone neither reads nor writes the schedule of the collection: it
+// works on the whole registry, the caches included.
+func TestRetentionAloneLeavesTheCollectionAlone(t *testing.T) {
+	h := newHarbor(t)
+	byHand := map[string]any{"schedule": map[string]any{"type": "Weekly", "cron": "0 0 0 * * 0"}, "job_parameters": "{}"}
+	h.schedule = byHand
+	if _, err := ensure(t, h, declared()); err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range h.requests {
+		if strings.Contains(q, "/system/gc") {
+			t.Errorf("request %s", q)
+		}
+	}
+}
+
+// A run that fails after an earlier one succeeded leaves no rule of this
+// feature behind: Harbor would go on deleting every night by the old list.
+func TestAFailedRunRemovesTheRulesItWrote(t *testing.T) {
+	for name, breaks := range map[string]func(*harbor, *Config){
+		"a bill that cannot be read": func(h *harbor, _ *Config) { h.bills["2.4.0"] = "a: b\n" },
+		"a project that is gone":     func(_ *harbor, c *Config) { c.Projects = append(c.Projects, "gone") },
+		"a cache among the projects": func(_ *harbor, c *Config) { c.Projects = append(c.Projects, "dockerhub") },
+		"the second of two writes": func(h *harbor, c *Config) {
+			// node-artifacts (103) is written first and stands, 102 is refused once.
+			c.PushedWithinDays = 31
+			h.refuseWriteOf = 102
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := newHarbor(t)
+			h.projects["other"] = &project{ID: 7, Name: "other"}
+			h.projects["other"].Metadata.RetentionID = "107"
+			h.policies[107] = map[string]any{"algorithm": "or", "rules": []any{}}
+			if _, err := ensure(t, h, declared()); err != nil {
+				t.Fatal(err)
+			}
+			c := declared()
+			breaks(h, &c)
+			_, err := ensure(t, h, c)
+			if err == nil {
+				t.Fatal("the run ends without an error")
+			}
+			if h.refuseWriteOf != 0 {
+				// The removal of 102 is refused as well: the error says so, 103 is gone.
+				if h.policies[103] != nil || !strings.Contains(err.Error(), "could not be removed") {
+					t.Errorf("policies %v, error %v", h.policies, err)
+				}
+				h.refuseWriteOf = 0
+				h.bills["2.4.0"] = "a: b\n"
+				if _, err = ensure(t, h, c); err == nil {
+					t.Fatal("the run ends without an error")
+				}
+			}
+			if len(h.policies) != 1 || h.policies[107] == nil {
+				t.Errorf("the registry still holds the policies %v", h.policies)
+			}
+			if !strings.Contains(err.Error(), "removed") {
+				t.Errorf("the error does not say what became of the rules: %v", err)
+			}
+			// The next good run brings them back.
+			delete(h.bills, "2.4.0")
+			if _, err := ensure(t, h, declared()); err != nil || h.policies[102] == nil || h.policies[103] == nil {
+				t.Errorf("error %v, policies %v", err, h.policies)
+			}
+		})
+	}
+}
+
+func TestARunThatIsCutStillRemovesItsRules(t *testing.T) {
+	h := newHarbor(t)
+	if _, err := ensure(t, h, declared()); err != nil {
+		t.Fatal(err)
+	}
+	s := httptest.NewServer(h)
+	defer s.Close()
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err := Ensure(ctx, s.URL, declared(), s.Client(), "pw", io.Discard); err == nil {
+		t.Fatal("the run ends without an error")
+	}
+	if len(h.policies) != 0 {
+		t.Errorf("the registry still holds the policies %v", h.policies)
+	}
+}
+
+// A project that is no longer declared loses the rules this feature wrote.
+func TestAProjectNoLongerDeclaredLosesItsRules(t *testing.T) {
+	h := newHarbor(t)
+	if _, err := ensure(t, h, declared()); err != nil {
+		t.Fatal(err)
+	}
+	c := declared()
+	c.Projects = []string{"openova-io"}
+	if _, err := ensure(t, h, c); err != nil {
+		t.Fatal(err)
+	}
+	if h.policies[103] != nil || h.policies[102] == nil {
+		t.Errorf("policies %v", h.policies)
+	}
+}
+
+// runMain runs the subcommand itself with the given declared state.
+func runMain(t *testing.T, h *harbor, state string, args ...string) (string, error) {
+	t.Helper()
+	s := httptest.NewServer(h)
+	defer s.Close()
+	file := filepath.Join(t.TempDir(), "password")
+	if err := os.WriteFile(file, []byte("pw\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	env := map[string]string{"HARBOR_CORE_URL": s.URL + "/", "REGISTRY_RETENTION": state}
+	w := wiring{getenv: func(k string) string { return env[k] }, client: s.Client(), adminFile: file}
+	out, err := w.main(context.Background(), args, io.Discard)
+	return strings.Join(out, "\n"), err
+}
+
+func state(c Config) string {
+	b, _ := json.Marshal(c)
+	return string(b)
+}
+
+// Switching off removes what this feature wrote and only that: the rules of a
+// person stay, a cache is not touched, and a second call finds nothing.
+func TestWithdrawRemovesWhatThisFeatureWroteAndOnlyThat(t *testing.T) {
+	h := newHarbor(t)
+	if _, err := ensure(t, h, collecting()); err != nil {
+		t.Fatal(err)
+	}
+	// Two pages of projects, with a person's rules on the last one.
+	for i := int64(10); i < 120; i++ {
+		n := fmt.Sprintf("p%d", i)
+		h.projects[n] = &project{ID: i, Name: n}
+	}
+	h.projects["p119"].Metadata.RetentionID = "219"
+	h.policies[219] = map[string]any{"algorithm": "or", "rules": []any{map[string]any{"tag_selectors": []any{map[string]any{"pattern": "**"}}}}}
+	h.projects["dockerhub"].Metadata.RetentionID = "44"
+	h.policies[44] = map[string]any{"algorithm": "or"}
+	h.requests, h.writes = nil, nil
+	if _, err := runMain(t, h, state(collecting()), "withdraw"); err != nil {
+		t.Fatal(err)
+	}
+	if len(h.policies) != 2 || h.policies[219] == nil || h.policies[44] == nil || h.schedule != nil {
+		t.Errorf("policies %v, schedule %v", h.policies, h.schedule)
+	}
+	for _, q := range h.requests {
+		if strings.Contains(q, "/retentions/44") {
+			t.Errorf("request %s", q)
+		}
+	}
+	for _, q := range h.writes {
+		if strings.Contains(q, "Manual") {
+			t.Errorf("wrote %s", q)
+		}
+	}
+	h.writes = nil
+	if _, err := runMain(t, h, state(collecting()), "withdraw"); err != nil || len(h.writes) != 0 {
+		t.Errorf("a second call: error %v, writes %q", err, h.writes)
+	}
+}
+
+// The state a switched-off installation hands over may be one this version
+// refuses: what it wrote is removed all the same.
+func TestWithdrawWorksWithAStateThatIsRefusedToday(t *testing.T) {
+	h := newHarbor(t)
+	if _, err := ensure(t, h, declared()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runMain(t, h, `{"anOldField":1}`, "withdraw"); err != nil || len(h.policies) != 0 {
+		t.Errorf("error %v, policies %v", err, h.policies)
+	}
+}
+
+func TestARunWithARefusedStateRemovesTheRules(t *testing.T) {
+	h := newHarbor(t)
+	if _, err := ensure(t, h, declared()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runMain(t, h, `{"anOldField":1}`); err == nil || !strings.Contains(err.Error(), "unknown field") || len(h.policies) != 0 {
+		t.Errorf("error %v, policies %v", err, h.policies)
+	}
+}
+
+func TestWithdrawCollectionRemovesOnlyItsOwnSchedule(t *testing.T) {
+	h := newHarbor(t)
+	if _, err := ensure(t, h, collecting()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runMain(t, h, state(collecting()), "withdraw-collection"); err != nil || h.schedule != nil || len(h.policies) != 2 {
+		t.Errorf("error %v, schedule %v, policies %v", err, h.schedule, h.policies)
+	}
+	for name, live := range map[string]Config{"a person's": collecting(), "never switched on here": declared()} {
+		h.schedule = map[string]any{"schedule": map[string]any{"type": "Custom", "cron": "0 0 5 * * *"}, "job_parameters": `{"workers":1}`}
+		if _, err := runMain(t, h, state(live), "withdraw-collection"); err != nil || h.schedule == nil {
+			t.Errorf("%s: error %v, schedule %v", name, err, h.schedule)
+		}
 	}
 }
 

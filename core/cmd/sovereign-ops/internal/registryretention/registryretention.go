@@ -1,13 +1,22 @@
 // Package registryretention implements sovereign-ops registry-retention
 // (SOV-623): it brings the retention rules of a Harbor's hosted first-party
-// projects and the schedule of its garbage collection to the state its chart
-// values declare, and reads both back.
+// projects to the state its chart values declare, and reads them back. The
+// schedule of the garbage collection is a decision of its own: it works on the
+// whole registry, the caches included, and is left alone unless it is enabled.
 //
 // It is a level-triggered reconcile: every run compares what Harbor stores with
 // what is wanted, writes only a difference and reads it again, so a second run
 // changes nothing and a schedule removed by hand returns with the next run. It
-// deletes nothing itself and starts neither a retention run nor a collection:
-// Harbor's own scheduler does, at the declared hours.
+// deletes no artifact itself and starts neither a retention run nor a
+// collection: Harbor's own scheduler does, at the declared hours.
+//
+// Harbor goes on by the last rules it holds, so rules must not outlive the run
+// that keeps their list of releases current. Every policy written here carries
+// ownMark. A run that fails or is cut removes the policies with that mark, the
+// next good run writes them again; "registry-retention withdraw" does the same
+// when the feature is switched off, and removes the collection's schedule it
+// set; "registry-retention withdraw-collection" removes that schedule alone. A
+// policy without the mark is never removed.
 //
 // A pull-through project (a cache of an upstream registry) is never governed.
 // Every configured project, and the project of every bill of materials, is read
@@ -15,8 +24,8 @@
 // a bill is read, because a read through a cache makes Harbor fetch and store.
 //
 // What a release names is kept for good: the bills of materials in releaseBills
-// are read and the tags of their artifacts written into the first rule. A bill
-// that cannot be read ends the run with nothing written.
+// are read and the tags of their artifacts written into a rule. A bill that
+// cannot be read fails the run.
 package registryretention
 
 import (
@@ -47,6 +56,16 @@ const (
 	pageSize = 1000
 	maxBody  = 16 << 20
 	untagged = `{"untagged":true}`
+
+	// ownMark is a tag pattern of every policy written here and the only sign by
+	// which a stored policy is taken for one: Harbor's policies have no name.
+	ownMark = "written-by-registry-retention"
+
+	// signatures are the tags of signatures and attestations.
+	signatures = "sha256-*"
+
+	// withdrawTime bounds the removal after a run that failed or was cut.
+	withdrawTime = 2 * time.Minute
 )
 
 var (
@@ -79,8 +98,17 @@ type Config struct {
 	PushedWithinDays    int      `json:"pushedWithinDays"`
 	NewestPerRepository int      `json:"newestPerRepository"`
 	RetentionCron       string   `json:"retentionCron"`
-	CollectionCron      string   `json:"collectionCron"`
-	CollectionWorkers   int      `json:"collectionWorkers"`
+	// Collection is the registry-wide garbage collection, a decision of its own.
+	Collection Collection `json:"collection"`
+}
+
+// Collection is the declared schedule of the garbage collection. It works on
+// the whole registry, so it also frees unreferenced layers inside the caches of
+// upstream registries.
+type Collection struct {
+	Enabled bool   `json:"enabled"`
+	Cron    string `json:"cron"`
+	Workers int    `json:"workers"`
 }
 
 func (c Config) validate() error {
@@ -108,6 +136,9 @@ func (c Config) validate() error {
 			return fmt.Errorf("keepTags: %q is not a tag pattern", t)
 		}
 	}
+	if c.ReleasesNamedByKeepTags && !slices.ContainsFunc(c.KeepTags, namesReleases) {
+		return errors.New("releasesNamedByKeepTags is true, but keepTags name no release: stable, latest and sha256-* are moving tags and signatures; add the tags that the releases carry")
+	}
 	for _, r := range c.ExcludeRepositories {
 		if !repoGlobRe.MatchString(r) {
 			return fmt.Errorf("excludeRepositories: %q is not a repository pattern", r)
@@ -116,15 +147,20 @@ func (c Config) validate() error {
 	if c.PulledWithinDays < 1 || c.PushedWithinDays < 1 || c.NewestPerRepository < 1 {
 		return errors.New("pulledWithinDays, pushedWithinDays and newestPerRepository must each be 1 or more")
 	}
-	if c.CollectionWorkers < 1 || c.CollectionWorkers > 10 {
-		return errors.New("collectionWorkers must be 1 to 10")
+	if c.Collection.Workers < 1 || c.Collection.Workers > 10 {
+		return errors.New("collection.workers must be 1 to 10")
 	}
-	for name, cron := range map[string]string{"retentionCron": c.RetentionCron, "collectionCron": c.CollectionCron} {
+	for name, cron := range map[string]string{"retentionCron": c.RetentionCron, "collection.cron": c.Collection.Cron} {
 		if len(strings.Fields(cron)) != 6 {
 			return fmt.Errorf("%s: %q does not have the six fields of a Harbor schedule (seconds first)", name, cron)
 		}
 	}
 	return nil
+}
+
+// namesReleases says whether a tag pattern may name releases.
+func namesReleases(tag string) bool {
+	return tag != "stable" && tag != "latest" && !strings.HasPrefix(tag, "sha256-")
 }
 
 // ConfigFrom reads Harbor's address and the declared state.
@@ -159,12 +195,14 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 }
 
 func (w wiring) main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
-	if len(args) != 0 {
-		return nil, errors.New("usage: registry-retention")
+	mode := strings.Join(args, " ")
+	if mode != "" && mode != "withdraw" && mode != "withdraw-collection" {
+		return nil, errors.New("usage: registry-retention [withdraw|withdraw-collection]")
 	}
-	core, c, err := ConfigFrom(w.getenv)
-	if err != nil {
-		return nil, err
+	_, c, refused := ConfigFrom(w.getenv)
+	core := strings.TrimSuffix(w.getenv("HARBOR_CORE_URL"), "/")
+	if core == "" {
+		return nil, refused
 	}
 	b, err := os.ReadFile(filepath.Clean(w.adminFile))
 	if err != nil {
@@ -174,7 +212,29 @@ func (w wiring) main(ctx context.Context, args []string, stderr io.Writer) ([]st
 	if admin == "" {
 		return nil, fmt.Errorf("the admin password: %s is empty", w.adminFile)
 	}
-	return Ensure(ctx, core, c, w.client, admin, stderr)
+	if mode == "" && refused == nil {
+		return Ensure(ctx, core, c, w.client, admin, stderr)
+	}
+	// A state that this version refuses still names the caches and the schedule.
+	c = Config{}
+	unreadable := json.Unmarshal([]byte(w.getenv("REGISTRY_RETENTION")), &c)
+	r := &run{core: core, cfg: c, client: w.client, admin: admin, log: stderr}
+	if mode == "" {
+		return r.out, r.failed(ctx, refused)
+	}
+	if unreadable != nil {
+		r.say("the declared state is not readable: a collection schedule it may have set is left as it is")
+	}
+	if mode == "withdraw" {
+		removed, err := r.withdraw(ctx, nil)
+		if err != nil {
+			return r.out, err
+		}
+		if len(removed) == 0 {
+			r.say("nothing to do: this registry holds no retention rules written by this command")
+		}
+	}
+	return r.out, r.withdrawCollection(ctx)
 }
 
 type run struct {
@@ -184,6 +244,8 @@ type run struct {
 	admin  string
 	log    io.Writer
 	out    []string
+	// written holds the projects whose rules this very run wrote.
+	written map[int64]bool
 }
 
 func (r *run) say(format string, a ...any) {
@@ -192,14 +254,24 @@ func (r *run) say(format string, a ...any) {
 	_, _ = fmt.Fprintf(r.log, "registry-retention: %s\n", ev)
 }
 
-// Ensure brings the rules and the schedule to c and returns one evidence line
-// per fact it read back.
+// Ensure brings the rules, and the collection's schedule where it is enabled, to
+// c and returns one evidence line per fact it read back. When the rules cannot
+// be brought there, it removes those that this command wrote.
 func Ensure(ctx context.Context, core string, c Config, client *http.Client, admin string, log io.Writer) ([]string, error) {
 	r := &run{core: core, cfg: c, client: client, admin: admin, log: log}
+	if err := r.ensureRules(ctx); err != nil {
+		return r.out, r.failed(ctx, err)
+	}
+	if !c.Collection.Enabled {
+		return r.out, nil
+	}
+	return r.out, r.ensureCollection(ctx)
+}
 
+func (r *run) ensureRules(ctx context.Context) error {
 	// Every project is judged before the first write and the first bill.
-	names := slices.Clone(c.Projects)
-	for _, b := range c.ReleaseBills {
+	names := slices.Clone(r.cfg.Projects)
+	for _, b := range r.cfg.ReleaseBills {
 		p, _, _ := strings.Cut(b, "/")
 		names = append(names, p)
 	}
@@ -209,23 +281,113 @@ func Ensure(ctx context.Context, core string, c Config, client *http.Client, adm
 	for _, n := range names {
 		p, err := r.project(ctx, n)
 		if err != nil {
-			return r.out, fmt.Errorf("%w (nothing was written)", err)
+			return err
 		}
 		projects[n] = p
 	}
 
 	named, err := r.releaseTags(ctx)
 	if err != nil {
-		return r.out, fmt.Errorf("%w (nothing was written)", err)
+		return err
 	}
-	governed := slices.Clone(c.Projects)
+	governed := slices.Clone(r.cfg.Projects)
 	slices.Sort(governed)
 	for _, n := range slices.Compact(governed) {
 		if err := r.ensureRetention(ctx, projects[n], named[n]); err != nil {
-			return r.out, err
+			return err
 		}
 	}
-	return r.out, r.ensureCollection(ctx)
+	// A project that is no longer declared does not keep yesterday's rules.
+	_, err = r.withdraw(ctx, governed)
+	return err
+}
+
+// failed removes the rules of this command after a run that did not bring them
+// up to date, also when that run was cut, and returns cause with what became of
+// them.
+func (r *run) failed(ctx context.Context, cause error) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), withdrawTime)
+	defer cancel()
+	removed, err := r.withdraw(ctx, nil)
+	switch {
+	case err != nil:
+		return fmt.Errorf("%w; the retention rules could not be removed everywhere, so Harbor may go on deleting by them: %w", cause, err)
+	case len(removed) > 0:
+		return fmt.Errorf("%w (the retention rules of %s are removed until a run succeeds)", cause, strings.Join(removed, ", "))
+	}
+	return fmt.Errorf("%w (nothing was written)", cause)
+}
+
+// withdraw removes every retention policy that this command wrote, but for the
+// projects in keep, and returns the names of the projects. It goes on after a
+// policy that it cannot remove. A cache's policy is not even read.
+func (r *run) withdraw(ctx context.Context, keep []string) ([]string, error) {
+	const perPage = 100 // the most that Harbor gives
+	var removed []string
+	var all []project
+	for page := 1; ; page++ {
+		var some []project
+		if _, err := r.api(ctx, "list the projects", http.MethodGet, fmt.Sprintf("/projects?page=%d&page_size=%d", page, perPage), nil, &some, http.StatusOK); err != nil {
+			return nil, err
+		}
+		all = append(all, some...)
+		if len(some) < perPage {
+			break
+		}
+	}
+	var errs []error
+	for _, p := range all {
+		if p.Metadata.RetentionID == "" || slices.Contains(keep, p.Name) || p.RegistryID > 0 ||
+			strings.HasPrefix(p.Name, "proxy-") || slices.Contains(r.cfg.ProxyProjects, p.Name) {
+			continue
+		}
+		gone, err := r.withdrawOne(ctx, p)
+		if err != nil {
+			errs = append(errs, err)
+		} else if gone {
+			removed = append(removed, p.Name)
+			r.say("the retention rules of project %s are removed and read back as gone", p.Name)
+		}
+	}
+	return removed, errors.Join(errs...)
+}
+
+func (r *run) withdrawOne(ctx context.Context, p project) (bool, error) {
+	id, err := strconv.ParseInt(p.Metadata.RetentionID, 10, 64)
+	if err != nil {
+		return false, fmt.Errorf("project %s has no valid retention id", p.Name)
+	}
+	path := fmt.Sprintf("/retentions/%d", id)
+	var stored policy
+	if _, err := r.api(ctx, "read the retention rules of project "+p.Name, http.MethodGet, path, nil, &stored, http.StatusOK, http.StatusNotFound); err != nil {
+		return false, err
+	}
+	if !stored.own() && !r.written[p.ID] {
+		return false, nil
+	}
+	if _, err := r.api(ctx, "remove the retention rules of project "+p.Name, http.MethodDelete, path, nil, nil, http.StatusOK); err != nil {
+		return false, err
+	}
+	after, err := r.project(ctx, p.Name)
+	if err != nil {
+		return false, err
+	}
+	if after.Metadata.RetentionID != "" {
+		return false, fmt.Errorf("project %s still has retention rules after they were removed", p.Name)
+	}
+	return true, nil
+}
+
+// own says whether this command wrote the policy.
+func (p policy) own() bool {
+	for _, r := range p.Rules {
+		for _, s := range r.TagSelectors {
+			if strings.Contains(s.Pattern, ownMark) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 type project struct {
@@ -273,7 +435,7 @@ func (r *run) releaseTags(ctx context.Context) (map[string][]string, error) {
 		if err != nil {
 			return nil, err
 		}
-		bills := 0
+		bills, names, here := 0, 0, 0
 		for _, tag := range tags {
 			// Signatures and attestations are tags of the same repository.
 			if strings.HasPrefix(tag, "sha256-") {
@@ -290,9 +452,13 @@ func (r *run) releaseTags(ctx context.Context) (map[string][]string, error) {
 					continue
 				}
 				seen[a.Path+"@"+a.Digest] = true
-				held, err := r.artifactTags(ctx, name, repo, a.Digest)
+				held, found, err := r.artifactTags(ctx, name, repo, a.Digest)
 				if err != nil {
 					return nil, err
+				}
+				names++
+				if found {
+					here++
 				}
 				named[name] = append(append(named[name], a.Tags...), held...)
 			}
@@ -300,7 +466,7 @@ func (r *run) releaseTags(ctx context.Context) (map[string][]string, error) {
 		if bills == 0 {
 			return nil, fmt.Errorf("the repository %s holds no bill of materials: what the releases name is unknown", bill)
 		}
-		r.say("%s: %d bills of materials read", bill, bills)
+		r.say("%s: %d bills of materials read; of the %d artifacts they name in the governed projects this registry holds %d", bill, bills, names, here)
 	}
 	for n := range named {
 		slices.Sort(named[n])
@@ -309,8 +475,8 @@ func (r *run) releaseTags(ctx context.Context) (map[string][]string, error) {
 	return named, nil
 }
 
-// artifactTags returns the tags of one artifact, none when it is not held here.
-func (r *run) artifactTags(ctx context.Context, project, repo, digest string) ([]string, error) {
+// artifactTags returns the tags of one artifact and whether it is held here.
+func (r *run) artifactTags(ctx context.Context, project, repo, digest string) ([]string, bool, error) {
 	var a struct {
 		Tags []struct {
 			Name string `json:"name"`
@@ -319,14 +485,15 @@ func (r *run) artifactTags(ctx context.Context, project, repo, digest string) ([
 	path := fmt.Sprintf("/projects/%s/repositories/%s/artifacts/%s?with_tag=true",
 		url.PathEscape(project), url.PathEscape(url.PathEscape(repo)), url.PathEscape(digest))
 	what := fmt.Sprintf("read the tags of %s/%s@%s", project, repo, digest)
-	if _, err := r.api(ctx, what, http.MethodGet, path, nil, &a, http.StatusOK, http.StatusNotFound); err != nil {
-		return nil, err
+	status, err := r.api(ctx, what, http.MethodGet, path, nil, &a, http.StatusOK, http.StatusNotFound)
+	if err != nil {
+		return nil, false, err
 	}
 	var out []string
 	for _, t := range a.Tags {
 		out = append(out, t.Name)
 	}
-	return out, nil
+	return out, status == http.StatusOK, nil
 }
 
 // pullLogin asks Harbor for a token that may pull one repository.
@@ -470,23 +637,26 @@ func (c Config) policyFor(p project, releaseTags []string) policy {
 
 	var out policy
 	out.Algorithm = "or"
-	add := func(template, tags string, params map[string]any) {
+	add := func(template, decoration, tags string, params map[string]any) {
 		out.Rules = append(out.Rules, rule{
 			ID: len(out.Rules) + 1, Priority: len(out.Rules) + 1,
 			Action: "retain", Template: template, Params: params,
-			TagSelectors:   []selector{{Kind: "doublestar", Decoration: "matches", Pattern: tags, Extras: untagged}},
+			TagSelectors:   []selector{{Kind: "doublestar", Decoration: decoration, Pattern: tags, Extras: untagged}},
 			ScopeSelectors: map[string][]selector{"repository": repos},
 		})
 	}
-	keep := slices.Clone(c.KeepTags)
+	keep := append(slices.Clone(c.KeepTags), ownMark)
 	slices.Sort(keep)
-	add("always", tagPattern(slices.Compact(keep)), map[string]any{})
+	add("always", "matches", tagPattern(slices.Compact(keep)), map[string]any{})
 	if len(releaseTags) > 0 {
-		add("always", tagPattern(releaseTags), map[string]any{})
+		add("always", "matches", tagPattern(releaseTags), map[string]any{})
 	}
-	add("nDaysSinceLastPull", "**", map[string]any{"nDaysSinceLastPull": c.PulledWithinDays})
-	add("nDaysSinceLastPush", "**", map[string]any{"nDaysSinceLastPush": c.PushedWithinDays})
-	add("latestPushedK", "**", map[string]any{"latestPushedK": c.NewestPerRepository})
+	add("nDaysSinceLastPull", "matches", "**", map[string]any{"nDaysSinceLastPull": c.PulledWithinDays})
+	add("nDaysSinceLastPush", "matches", "**", map[string]any{"nDaysSinceLastPush": c.PushedWithinDays})
+	// The newest are counted among the builds: signatures, attestations and
+	// artifacts without a tag take no place (with "excludes" the extra leaves the
+	// untagged out), and the first rule keeps all of those.
+	add("latestPushedK", "excludes", signatures, map[string]any{"latestPushedK": c.NewestPerRepository})
 	out.Trigger.Kind = "Schedule"
 	out.Trigger.Settings = map[string]any{"cron": c.RetentionCron}
 	out.Scope.Level = "project"
@@ -530,10 +700,12 @@ func (r *run) ensureRetention(ctx context.Context, p project, releaseTags []stri
 		if _, err := r.api(ctx, "repair the retention rules of project "+p.Name, http.MethodPut, "/retentions/"+p.Metadata.RetentionID, want, nil, http.StatusOK); err != nil {
 			return err
 		}
+		r.wrote(p)
 	} else {
 		if _, err := r.api(ctx, "create the retention rules of project "+p.Name, http.MethodPost, "/retentions", want, nil, http.StatusCreated); err != nil {
 			return err
 		}
+		r.wrote(p)
 		// The project's own record says which policy is now in force.
 		if p, err = r.project(ctx, p.Name); err != nil {
 			return err
@@ -549,6 +721,13 @@ func (r *run) ensureRetention(ctx context.Context, p project, releaseTags []stri
 	r.say("the retention rules of project %s are written and read back: %d rules, %d release tags kept for good, schedule %q; %s",
 		p.Name, len(want.Rules), len(releaseTags), r.cfg.RetentionCron, have)
 	return nil
+}
+
+func (r *run) wrote(p project) {
+	if r.written == nil {
+		r.written = map[int64]bool{}
+	}
+	r.written[p.ID] = true
 }
 
 // retention reads a project's stored policy, says whether it is the wanted one
@@ -628,7 +807,7 @@ func (r *run) collection(ctx context.Context) (collection, error) {
 // for untagged artifacts to be deleted: that would act on every project, the
 // caches included. It never sends the type Manual, which starts a run at once.
 func (r *run) ensureCollection(ctx context.Context) error {
-	want := collection{Type: "Custom", Cron: r.cfg.CollectionCron, Workers: r.cfg.CollectionWorkers}
+	want := r.cfg.Collection.stored()
 	have, err := r.collection(ctx)
 	if err != nil {
 		return err
@@ -669,6 +848,40 @@ func (r *run) ensureCollection(ctx context.Context) error {
 	} else {
 		r.say("nothing to do: the garbage collection schedule is the declared one; %s", last)
 	}
+	return nil
+}
+
+// stored is the declared schedule in the form that Harbor gives back.
+func (c Collection) stored() collection {
+	return collection{Type: "Custom", Cron: c.Cron, Workers: c.Workers}
+}
+
+// withdrawCollection removes the schedule of the garbage collection when the
+// declared state had it enabled and the stored one is still the declared one.
+// Another schedule is somebody else's. Removing it starts no collection.
+func (r *run) withdrawCollection(ctx context.Context) error {
+	if !r.cfg.Collection.Enabled {
+		return nil
+	}
+	have, err := r.collection(ctx)
+	if err != nil {
+		return err
+	}
+	if have != r.cfg.Collection.stored() {
+		r.say("nothing to do: the garbage collection schedule is not the one this command set (%s %q)", have.Type, have.Cron)
+		return nil
+	}
+	body := map[string]any{"schedule": map[string]any{"type": "None"}, "parameters": map[string]any{}}
+	if _, err := r.api(ctx, "remove the garbage collection schedule", http.MethodPut, "/system/gc/schedule", body, nil, http.StatusOK); err != nil {
+		return err
+	}
+	if have, err = r.collection(ctx); err != nil {
+		return err
+	}
+	if have.Type != "" && have.Type != "None" {
+		return fmt.Errorf("the garbage collection schedule %q is still there after it was removed", have.Cron)
+	}
+	r.say("the garbage collection schedule is removed and read back as gone")
 	return nil
 }
 

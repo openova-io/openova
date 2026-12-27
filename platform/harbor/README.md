@@ -400,28 +400,44 @@ harbor-core and kubectl.
 ## Retention and garbage collection (SOV-623)
 
 `templates/registry-retention-cronjob.yaml` (values `registryRetention`, **off by
-default**) keeps Harbor's own retention rules and its garbage collection schedule
-as desired state: the CronJob `<release>-registry-retention` runs
-`sovereign-ops registry-retention`, which writes only a difference and reads it
-back. A second run changes nothing; a rule without an algorithm is repaired, and
-a schedule removed by hand returns within the hour. Harbor's scheduler then runs
-the retention at 01:00 and the collection at 03:00 UTC.
+default**) keeps Harbor's own retention rules as desired state: the CronJob
+`<release>-registry-retention` runs `sovereign-ops registry-retention`, which
+writes only a difference and reads it back. A second run changes nothing; a rule
+without an algorithm is repaired, and one removed by hand returns within the
+hour. Harbor's scheduler then runs the retention at 01:00 UTC.
 
 - **Kept:** what a release's bill of materials names, the tags in `keepTags`,
   every artifact without a tag, what was pulled in the last 90 or pushed in the
-  last 30 days, and the 20 newest of each repository. Repositories in
-  `excludeRepositories` are never touched.
+  last 30 days, and the 20 newest builds of each repository (signatures and
+  attestations take no place). Repositories in `excludeRepositories` are never
+  touched.
 - **Never governed:** a pull-through project. The render refuses one by its
   declaration or name, the command by its upstream registry in Harbor, before it
   writes anything.
-- **Not known to Harbor:** the digests that running workloads use. The pull time,
-  the push time and the newest 20 protect them. A deleted tag does not come back.
+- **An image in use can be deleted.** Harbor does not know the digests that run.
+  One that no release's bill names goes, also while it runs, when it was pushed
+  over 30 days ago, last pulled over 90 days ago and is not among the newest 20
+  builds. A deleted tag does not come back.
+- **A failed run leaves no old list behind.** Harbor would go on deleting by the
+  last rules it holds, so a run that fails or is cut removes the rules this
+  command wrote; the next good run writes them again.
+- **The garbage collection is its own switch**, `registryRetention.collection`,
+  off by default and not switched on by the retention. A registry's proxy cache is
+  never touched, and the collection cannot keep to that: it works on the whole
+  registry and also frees unreferenced layers inside the proxy caches. Without
+  it, the layers of deleted images stay on the disk.
 - **Before switching on:** set `harbor.registry.upload_purging` to `enabled: true`,
   `age: 24h`, `dryrun: false` (the registry then removes uploads unfinished for a
-  day), name `projects` and `releaseBills`, and make a dry run of the retention
-  in Harbor.
-- **Switching off** removes the CronJob only: the rules and the schedule stay in
-  Harbor until they are removed there.
+  day), name `projects` and `releaseBills`, make a dry run of the retention in
+  Harbor and compare it with the digests and chart versions that run.
+- **Switching off** (`enabled: false`) removes the rules this command wrote, and
+  the collection schedule if it had set one, by a Job before the upgrade; if that
+  Job fails, so does the upgrade. Rules without this command's mark stay. A
+  project taken out of `projects` loses its rules with the next run. The Job
+  cannot do it for a suspended CronJob, an uninstalled release or a Harbor that does
+  not answer: delete the rules in Harbor then. A run that starts and ends
+  between that Job and the removal of the CronJob writes them again: look once
+  after switching off.
 
 Test: `chart/tests/registry-retention.sh`.
 

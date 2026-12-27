@@ -1,10 +1,20 @@
 {{- /*
 CronJob <release>-registry-retention (SOV-623), off by default: sovereign-ops
 registry-retention brings Harbor's own retention rules of the hosted first-party
-projects and its garbage collection schedule to the state that the values
-registryRetention declare, and reads both back. It runs again on schedule, so a
-rule or a schedule changed by hand returns. It deletes nothing itself: Harbor's
-scheduler runs the retention and the collection at the declared hours.
+projects to the state that the values registryRetention declare, and reads them
+back; the registry-wide collection's schedule only when
+registryRetention.collection.enabled is set too. It runs again on schedule, so a
+rule changed by hand returns. It deletes no image itself: Harbor's scheduler
+runs the retention and the collection at the declared hours. A run that fails
+removes the rules it wrote.
+
+Switching it off: the CronJob is gone after the upgrade, but Harbor would go on
+by the last rules. So the upgrade that finds the CronJob in the cluster and its
+values off first runs the Job <release>-registry-retention-off (pre-upgrade
+hook), with the account, the password copy and the declared state of that
+CronJob: it removes the rules this feature wrote and the collection's schedule
+it set, and nothing else. When it fails, the upgrade fails and the CronJob
+stays. `helm template` has no cluster and renders no such Job.
 
 A pull-through project (a cache of an upstream registry) is never governed. The
 render refuses a project that registryProjects declares as one or whose name
@@ -16,8 +26,48 @@ configuration (harbor.registry.upload_purging). A chart cannot set a value of
 its dependency from a value of its own, so the render refuses to switch this on
 while that block does not purge what is older than a day.
 */ -}}
-{{- if .Values.registryRetention.enabled }}
 {{- $rr := .Values.registryRetention }}
+{{- $sa := printf "%s-registry-retention" .Release.Name }}
+{{- $live := "" }}
+{{- with lookup "batch/v1" "CronJob" .Release.Namespace $sa }}
+{{- range (index .spec.jobTemplate.spec.template.spec.containers 0).env }}
+{{- if eq .name "REGISTRY_RETENTION" }}
+{{- $live = .value }}
+{{- end }}
+{{- end }}
+{{- end }}
+{{- $withdraw := "" }}
+{{- if $live }}
+{{- if not $rr.enabled }}
+{{- $withdraw = "withdraw" }}
+{{- else if and (dig "collection" "enabled" false (fromJson $live)) (not $rr.collection.enabled) }}
+{{- $withdraw = "withdraw-collection" }}
+{{- end }}
+{{- end }}
+{{- if $withdraw }}
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: {{ $sa }}-off
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-harbor
+    catalyst.openova.io/component: registry-retention
+  annotations:
+    helm.sh/hook: pre-upgrade
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  backoffLimit: 2
+  activeDeadlineSeconds: 600
+  template:
+    metadata:
+      labels:
+        catalyst.openova.io/component: registry-retention
+    spec:
+      {{- include "bp-harbor.registryRetentionPod" (dict "ctx" . "serviceAccount" $sa "args" (list "registry-retention" $withdraw) "state" $live) | nindent 6 }}
+---
+{{- end }}
+{{- if $rr.enabled }}
 {{- $rp := .Values.registryProjects }}
 {{- $map := $rp.defaultProxyProjects }}
 {{- if kindIs "map" $rp.proxyProjectsJSON }}
@@ -51,12 +101,21 @@ while that block does not purge what is older than a day.
 {{- if eq (empty $rr.releaseBills) (not $rr.releasesNamedByKeepTags) }}
 {{- fail "registryRetention needs either releaseBills, the repositories of the releases' bills of materials, or releasesNamedByKeepTags true with keepTags that name every release, and not both (SOV-623)" }}
 {{- end }}
+{{- if $rr.releasesNamedByKeepTags }}
+{{- $names := false }}
+{{- range $rr.keepTags }}
+{{- if not (or (has . (list "stable" "latest")) (hasPrefix "sha256-" .)) }}
+{{- $names = true }}
+{{- end }}
+{{- end }}
+{{- if not $names }}
+{{- fail "registryRetention.releasesNamedByKeepTags is true, but its keepTags name no release: stable, latest and sha256-* are moving tags and signatures, so an image of a release would be deleted. Add the tags that the releases carry, for example v* (SOV-623)" }}
+{{- end }}
+{{- end }}
 {{- $purge := .Values.harbor.registry.upload_purging | default dict }}
 {{- if or (not $purge.enabled) (ne (toString $purge.age) "24h") $purge.dryrun }}
 {{- fail "registryRetention.enabled needs harbor.registry.upload_purging with enabled true, age 24h and dryrun false: unfinished uploads are purged by the registry itself (SOV-623)" }}
 {{- end }}
-{{- $sa := printf "%s-registry-retention" .Release.Name }}
-{{- $image := printf "%s:%s" .Values.releaseSyncLogin.image.repository .Values.releaseSyncLogin.image.tag }}
 {{- $state := dict
   "projects" $rr.projects
   "proxyProjects" $proxies
@@ -68,8 +127,7 @@ while that block does not purge what is older than a day.
   "pushedWithinDays" (int $rr.pushedWithinDays)
   "newestPerRepository" (int $rr.newestPerRepository)
   "retentionCron" $rr.retentionCron
-  "collectionCron" $rr.collectionCron
-  "collectionWorkers" (int $rr.collectionWorkers)
+  "collection" (dict "enabled" $rr.collection.enabled "cron" $rr.collection.cron "workers" (int $rr.collection.workers))
 }}
 apiVersion: v1
 kind: ServiceAccount
@@ -110,45 +168,5 @@ spec:
           labels:
             catalyst.openova.io/component: registry-retention
         spec:
-          serviceAccountName: {{ $sa }}
-          automountServiceAccountToken: false
-          enableServiceLinks: false
-          restartPolicy: Never
-          imagePullSecrets:
-            - name: ghcr-pull
-          securityContext:
-            runAsNonRoot: true
-            runAsUser: 65534
-            runAsGroup: 65534
-            fsGroup: 65534
-            seccompProfile:
-              type: RuntimeDefault
-          containers:
-            - name: registry-retention
-              image: {{ $image | quote }}
-              imagePullPolicy: IfNotPresent
-              args: ["registry-retention"]
-              securityContext:
-                allowPrivilegeEscalation: false
-                readOnlyRootFilesystem: true
-                capabilities:
-                  drop: [ALL]
-              env:
-                - name: HARBOR_CORE_URL
-                  value: "http://{{ .Release.Name }}-core.{{ .Release.Namespace }}.svc.cluster.local"
-                - name: REGISTRY_RETENTION
-                  value: {{ toJson $state | quote }}
-              resources:
-                requests:
-                  cpu: 10m
-                  memory: 32Mi
-                limits:
-                  cpu: 200m
-                  memory: 128Mi
-              volumeMounts:
-                - name: harbor-admin
-                  mountPath: /etc/harbor-admin
-                  readOnly: true
-          volumes:
-            {{- include "bp-harbor.adminPasswordVolume" $sa | nindent 12 }}
+          {{- include "bp-harbor.registryRetentionPod" (dict "ctx" . "serviceAccount" $sa "args" (list "registry-retention") "state" (toJson $state)) | nindent 10 }}
 {{- end }}

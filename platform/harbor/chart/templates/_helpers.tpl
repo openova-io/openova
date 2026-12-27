@@ -154,6 +154,57 @@ HARBOR_ADMIN_PASSWORD, where the scripts read it. Input: the account. */}}
       secretProviderClass: {{ . }}-admin
 {{- end -}}
 
+{{- /* bp-harbor.registryRetentionPod (SOV-623) — the Pod spec of the CronJob
+registry-retention and of the Job that removes its rules when it is switched
+off. Input: dict "ctx" <root context> "serviceAccount" <account> "args" <list>
+"state" <the declared state as JSON>. */}}
+{{- define "bp-harbor.registryRetentionPod" -}}
+{{- $ctx := .ctx -}}
+serviceAccountName: {{ .serviceAccount }}
+automountServiceAccountToken: false
+enableServiceLinks: false
+restartPolicy: Never
+# Longer than the two minutes in which a run that is cut removes its rules.
+terminationGracePeriodSeconds: 150
+imagePullSecrets:
+  - name: ghcr-pull
+securityContext:
+  runAsNonRoot: true
+  runAsUser: 65534
+  runAsGroup: 65534
+  fsGroup: 65534
+  seccompProfile:
+    type: RuntimeDefault
+containers:
+  - name: registry-retention
+    image: {{ printf "%s:%s" $ctx.Values.releaseSyncLogin.image.repository $ctx.Values.releaseSyncLogin.image.tag | quote }}
+    imagePullPolicy: IfNotPresent
+    args: {{ toJson .args }}
+    securityContext:
+      allowPrivilegeEscalation: false
+      readOnlyRootFilesystem: true
+      capabilities:
+        drop: [ALL]
+    env:
+      - name: HARBOR_CORE_URL
+        value: "http://{{ $ctx.Release.Name }}-core.{{ $ctx.Release.Namespace }}.svc.cluster.local"
+      - name: REGISTRY_RETENTION
+        value: {{ .state | quote }}
+    resources:
+      requests:
+        cpu: 10m
+        memory: 32Mi
+      limits:
+        cpu: 200m
+        memory: 128Mi
+    volumeMounts:
+      - name: harbor-admin
+        mountPath: /etc/harbor-admin
+        readOnly: true
+volumes:
+  {{- include "bp-harbor.adminPasswordVolume" .serviceAccount | nindent 2 }}
+{{- end -}}
+
 {{- define "bp-harbor.objectStorageCredentialsSecretName" -}}
 {{- default "harbor-objectstorage-credentials" .Values.objectStorage.credentialsSecretName -}}
 {{- end -}}

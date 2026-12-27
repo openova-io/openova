@@ -6,6 +6,8 @@
 #   2 switched on: one CronJob, the declared state as its JSON, its password copy
 #   3 a pull-through project is refused, however it is named
 #   4 an incomplete declaration is refused
+#   5 switched off again: one Job before the upgrade removes what the feature
+#     wrote; the registry-wide collection is switched on and off by itself
 set -euo pipefail
 
 CHART_DIR="$(cd "${1:-$(dirname "$0")/..}" && pwd)"
@@ -63,8 +65,7 @@ want .pulledWithinDays 90
 want .pushedWithinDays 30
 want .newestPerRepository 20
 want .retentionCron '"0 0 1 * * *"'
-want .collectionCron '"0 0 3 * * *"'
-want .collectionWorkers 1
+want .collection '{"cron":"0 0 3 * * *","enabled":false,"workers":1}'
 want '.proxyProjects | length > 0' true
 yq 'select(.kind == "ConfigMap") | .data[]' "$TMP/all.yaml" > "$TMP/config.txt"
 grep -A 4 'uploadpurging:' "$TMP/config.txt" | grep -q 'age: 24h' || fail "case 2: the registry's configuration does not purge uploads older than 24h"
@@ -98,5 +99,37 @@ refused "case 4 (both)" "needs either releaseBills" --set registryRetention.rele
 refused "case 4 (uploads kept a week)" "upload_purging" --set harbor.registry.upload_purging.age=168h
 refused "case 4 (uploads never purged)" "upload_purging" --set harbor.registry.upload_purging.enabled=false
 refused "case 4 (a dry run)" "upload_purging" --set harbor.registry.upload_purging.dryrun=true
+refused "case 4 (keep tags that name no release)" "name no release" --set-json 'registryRetention.releaseBills=[]' --set registryRetention.releasesNamedByKeepTags=true
+render -f "$TMP/on.yaml" --set-json 'registryRetention.releaseBills=[]' --set registryRetention.releasesNamedByKeepTags=true \
+  --set 'registryRetention.keepTags={stable,latest,v*}' > /dev/null || fail "case 4: keep tags that name the releases are refused"
 echo "ok 4: an incomplete declaration is refused"
+# 5. `helm template` has no cluster, so a copy of the chart reads the CronJob that
+# case 2 rendered in place of the one that `lookup` finds.
+cp -r "$CHART_DIR" "$TMP/chart"
+LOOKUP='lookup "batch/v1" "CronJob" .Release.Namespace $sa'
+grep -qF "$LOOKUP" "$TMP/chart/templates/registry-retention-cronjob.yaml" || fail "case 5: the template does not look the CronJob up"
+sed -i 's|lookup "batch/v1" "CronJob" .Release.Namespace $sa|.Files.Get "live.json" \| fromJson|' "$TMP/chart/templates/registry-retention-cronjob.yaml"
+upgrade() { helm template harbor "$TMP/chart" --namespace harbor --is-upgrade "$@" > "$TMP/upgrade.yaml"; }
+OFF='select(.kind == "Job" and .metadata.name == "harbor-registry-retention-off")'
+off() { yq "$OFF | $1" "$TMP/upgrade.yaml"; }
+live() { # <values...>: the CronJob now in the cluster
+  render -f "$TMP/on.yaml" "$@" | yq -o json "$JOB" > "$TMP/chart/live.json"
+  LIVE_STATE="$(yq -p json "$POD.containers[0].env[] | select(.name == \"REGISTRY_RETENTION\") | .value" "$TMP/chart/live.json")"
+}
+live
+upgrade
+[ "$(off '.metadata.annotations."helm.sh/hook"')" = "pre-upgrade" ] || fail "case 5: switching off runs nothing before the upgrade"
+[ "$(off '.spec.template.spec.containers[0].args | join(" ")')" = "registry-retention withdraw" ] || fail "case 5: the Job does not withdraw"
+[ "$(off '.spec.template.spec.containers[0].env[] | select(.name == "REGISTRY_RETENTION") | .value')" = "$LIVE_STATE" ] || fail "case 5: the Job does not get the state of the CronJob"
+[ "$(off '.spec.template.spec.serviceAccountName')" = "harbor-registry-retention" ] || fail "case 5: the Job has another account"
+[ "$(off '.spec.template.spec.volumes[0].csi.volumeAttributes.secretProviderClass')" = "harbor-registry-retention-admin" ] || fail "case 5: the Job reads another password copy"
+[ -z "$(yq "$JOB" "$TMP/upgrade.yaml")" ] || fail "case 5: the CronJob stays"
+upgrade -f "$TMP/on.yaml"
+[ -z "$(off .kind)" ] || fail "case 5: an upgrade that leaves it on removes the rules"
+live --set registryRetention.collection.enabled=true
+upgrade -f "$TMP/on.yaml"
+[ "$(off '.spec.template.spec.containers[0].args | join(" ")')" = "registry-retention withdraw-collection" ] || fail "case 5: the collection's schedule stays"
+upgrade -f "$TMP/on.yaml" --set registryRetention.collection.enabled=true
+[ -z "$(off .kind)" ] || fail "case 5: an upgrade that leaves the collection on removes its schedule"
+echo "ok 5: switching off removes what the feature wrote"
 echo "PASS: registry-retention"
