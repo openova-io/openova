@@ -26,7 +26,12 @@ package main
 //	                   linux/amd64 child is that manifest; -childless serves the
 //	                   index while its child is unknown; -absent names a
 //	                   repository the registry lacks; -stale gives it another
-//	                   image
+//	                   image; -no-config and -no-layer serve the manifest
+//	                   while that blob is absent
+//	proxy-ghcr/openova-io/<name>  the same in the pull-through project (the
+//	                   options name the repository without proxy-ghcr/): a
+//	                   layer -no-layer lacks is there once it was fetched by GET
+//	openova-io/<name>  the same at ghcr, outside the hosted project
 //
 // Every /v2/ path but the ping needs a Bearer token from /token, which needs
 // the Basic login -user/-password when -user is set.
@@ -47,11 +52,18 @@ import (
 	"time"
 )
 
+// published is the first-party repository a path of the stand-in serves, at
+// ghcr or in a project of the origin.
+func published(repo string) (string, bool) {
+	name := strings.TrimPrefix(repo, throughPath)
+	return name, strings.HasPrefix(name, "openova-io/")
+}
+
 var (
 	okChild     = "sha256:" + strings.Repeat("a", 64)
 	brokenChild = "sha256:" + strings.Repeat("b", 64)
-	stubConfig  = "sha256:" + strings.Repeat("c", 64)
-	stubLayer1  = "sha256:" + strings.Repeat("e", 64)
+	stubConfig  = digestOf("{}")
+	stubLayer1  = digestOf("layer")
 	stubLayer2  = "sha256:" + strings.Repeat("f", 64)
 	stubTiny    = "sha256:" + strings.Repeat("1", 64)
 	stubHuge    = "sha256:" + strings.Repeat("2", 64)
@@ -59,10 +71,19 @@ var (
 	stubSizes = map[string]int64{stubTiny: 67, stubHuge: 3 << 30}
 )
 
+func digestOf(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return "sha256:" + hex.EncodeToString(sum[:])
+}
+
 type stubOptions struct {
 	user, password                    string
 	fillAfter                         time.Duration
 	absent, stale, indexed, childless map[string]bool
+	noConfig, noLayer                 map[string]bool
+	// noLogin: the pull-through project refuses a read with a login, as a
+	// registry does for a robot that was given other projects only.
+	noLogin bool
 	// holdGet: a GET of a GET-only blob is answered only once that blob was
 	// asked for by HEAD this many times (at most 20 s; 0 answers at once).
 	// Two images that share the blob then both find it missing before it is
@@ -170,10 +191,17 @@ func (s *stub) unknown(w http.ResponseWriter, code string) {
 }
 
 func (s *stub) authorized(r *http.Request) bool {
+	if s.opt.noLogin && strings.HasPrefix(r.URL.Path, "/v2/"+throughPath) {
+		return r.Header.Get("Authorization") == "Bearer stub-anonymous"
+	}
 	return r.Header.Get("Authorization") == "Bearer stub-token"
 }
 
 func (s *stub) token(w http.ResponseWriter, r *http.Request) {
+	if s.opt.noLogin && r.Header.Get("Authorization") == "" {
+		s.send(w, http.StatusOK, "application/json", []byte(`{"token":"stub-anonymous"}`))
+		return
+	}
 	if s.opt.user != "" {
 		want := "Basic " + base64.StdEncoding.EncodeToString([]byte(s.opt.user+":"+s.opt.password))
 		if r.Header.Get("Authorization") != want {
@@ -248,7 +276,8 @@ func (s *stub) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 func (s *stub) manifest(w http.ResponseWriter, repo, ref string) {
 	const index, single = "application/vnd.oci.image.index.v1+json", "application/vnd.oci.image.manifest.v1+json"
-	if strings.HasPrefix(repo, "openova-io/openova/") {
+	if name, ok := published(repo); ok {
+		repo = name
 		note := repo
 		if s.opt.stale[repo] {
 			note += " (stale)"
@@ -329,9 +358,17 @@ func (s *stub) blob(w http.ResponseWriter, method, repo, digest string) {
 		return
 	}
 	present := digest == stubConfig || digest == stubLayer1 || digest == stubLayer2
+	name, first := published(repo)
 	switch {
-	case strings.HasPrefix(repo, "openova-io/openova/") && s.opt.absent[repo]:
+	case first && (s.opt.absent[name] || (s.opt.noConfig[name] && digest == stubConfig)):
 		present = false
+	case first && s.opt.noLayer[name] && digest == stubLayer1:
+		s.mu.Lock()
+		if method == http.MethodGet && name != repo {
+			s.fetched[repo+"@"+digest] = true
+		}
+		present = s.fetched[repo+"@"+digest]
+		s.mu.Unlock()
 	case digest == stubConfig:
 	case strings.HasSuffix(repo, "neverfill/app"):
 		present = false
@@ -342,7 +379,11 @@ func (s *stub) blob(w http.ResponseWriter, method, repo, digest string) {
 		s.unknown(w, "BLOB_UNKNOWN")
 		return
 	}
-	s.send(w, http.StatusOK, "application/octet-stream", []byte("{}"))
+	body := "{}"
+	if digest == stubLayer1 {
+		body = "layer"
+	}
+	s.send(w, http.StatusOK, "application/octet-stream", []byte(body))
 }
 
 func commaSet(v string) map[string]bool {
@@ -366,6 +407,8 @@ func runStub(args []string, stderr io.Writer) int {
 	stale := fs.String("stale", "", "first-party repositories this registry holds with another digest, comma separated")
 	indexed := fs.String("indexed", "", "first-party repositories served as an index over their linux/amd64 image (as ghcr publishes them), comma separated")
 	childless := fs.String("childless", "", "first-party repositories whose index is served while its linux/amd64 child is unknown, comma separated")
+	noConfig := fs.String("no-config", "", "first-party repositories whose manifest is served while its config is absent, comma separated")
+	noLayer := fs.String("no-layer", "", "first-party repositories whose manifest is served while its layer is absent, comma separated")
 	if fs.Parse(args) != nil || *portFile == "" {
 		return 2
 	}
@@ -384,7 +427,8 @@ func runStub(args []string, stderr io.Writer) int {
 		return 2
 	}
 	srv := &http.Server{Handler: newStub(stubOptions{user: *user, password: *password, fillAfter: *fillAfter,
-		absent: commaSet(*absent), stale: commaSet(*stale), indexed: commaSet(*indexed), childless: commaSet(*childless)}),
+		absent: commaSet(*absent), stale: commaSet(*stale), indexed: commaSet(*indexed), childless: commaSet(*childless),
+		noConfig: commaSet(*noConfig), noLayer: commaSet(*noLayer)}),
 		ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.Serve(ln); err != nil {
 		sayln(stderr, err)
