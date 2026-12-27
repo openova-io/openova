@@ -69,9 +69,9 @@ func (c *ConsumerHandler) Start(ctx context.Context, consumer events.BrokerSubsc
 	return consumer.Subscribe(ctx, func(event *events.Event) error {
 		switch event.Type {
 		case "provision.completed":
-			return c.onProvisionCompleted(ctx, event)
+			return c.onProvisionCompleted(ctx, c.Store, event)
 		case "provision.failed":
-			return c.onProvisionFailed(ctx, event)
+			return c.onProvisionFailed(ctx, c.Store, event)
 		case "provision.org_create_failed":
 			return onOrgCreateFailed(ctx, c.Store, event)
 		case "provision.app_ready":
@@ -88,44 +88,77 @@ func (c *ConsumerHandler) Start(ctx context.Context, consumer events.BrokerSubsc
 	})
 }
 
-func (c *ConsumerHandler) onProvisionCompleted(ctx context.Context, event *events.Event) error {
-	if event.TenantID == "" {
-		return nil
+// The three events that end a launch (completed, failed, org_create_failed) are
+// delivered at least once and may come late. Each is a compare-and-set on the
+// status and on the mark of the launch the event is about: the first one that
+// fits ends the launch, a repeated one and one of an earlier launch change
+// nothing.
+
+// endLaunch ends the launch `run` of a tenant that has one of the statuses.
+func endLaunch(ctx context.Context, s launchStore, id, run, to, reason string, from ...string) (bool, error) {
+	for _, status := range from {
+		if ended, err := s.EndLaunch(ctx, id, status, run, to, reason); err != nil || ended {
+			return ended, err
+		}
 	}
-	if err := c.Store.UpdateTenantStatus(ctx, event.TenantID, "active"); err != nil {
-		slog.Error("failed to mark tenant active", "tenant_id", event.TenantID, "error", err)
-		return err
-	}
-	slog.Info("tenant activated", "tenant_id", event.TenantID)
-	return nil
+	return false, nil
 }
 
-func (c *ConsumerHandler) onProvisionFailed(ctx context.Context, event *events.Event) error {
+// waiting is the statuses in which a launch has not ended. The first launch
+// has its workflow from billing; when tenant.created did not reach the broker,
+// the record is back at pending_payment while that workflow runs.
+func waiting(run string) []string {
+	if run == "" {
+		return []string{statusProvisioning, statusPendingPayment}
+	}
+	return []string{statusProvisioning}
+}
+
+func (c *ConsumerHandler) onProvisionCompleted(ctx context.Context, s launchStore, event *events.Event) error {
 	if event.TenantID == "" {
 		return nil
 	}
 	var payload struct {
-		Error string `json:"error"`
+		LaunchRun string `json:"launch_run"`
 	}
-	// Best-effort parse: the status transition below does not need the
-	// detail, but schema drift still needs to be visible. A malformed payload
-	// is logged by unmarshalPayload and we continue with an empty detail.
-	c.unmarshalPayload(event, "provision.failed", &payload)
-
-	// A launch that failed keeps its reason.
-	ended, err := c.Store.EndLaunch(ctx, event.TenantID, statusProvisioning, statusFailed, payload.Error)
+	c.unmarshalPayload(event, "provision.completed", &payload)
+	// failed too: the launch may have been announced although the broker's
+	// answer was lost, and this event says that this very launch runs.
+	ended, err := endLaunch(ctx, s, event.TenantID, payload.LaunchRun, statusActive, "",
+		append(waiting(payload.LaunchRun), statusFailed)...)
 	if err != nil {
+		slog.Error("failed to mark tenant active", "tenant_id", event.TenantID, "error", err)
 		return err
 	}
-	if ended {
-		slog.Warn("tenant marked as failed", "tenant_id", event.TenantID, "reason", payload.Error)
+	slog.Info("a launch is ready", "tenant_id", event.TenantID, "launch_run", payload.LaunchRun, "marked_active", ended)
+	return nil
+}
+
+// onProvisionFailed: a tenant that failed already keeps its reason. The
+// workflow of a refused launch gives up minutes later with a cause that says
+// less.
+func (c *ConsumerHandler) onProvisionFailed(ctx context.Context, s launchStore, event *events.Event) error {
+	if event.TenantID == "" {
 		return nil
 	}
-	if err := c.Store.UpdateTenantStatus(ctx, event.TenantID, "failed"); err != nil {
+	var payload struct {
+		Error     string `json:"error"`
+		LaunchRun string `json:"launch_run"`
+	}
+	// Best-effort parse: a malformed payload is logged and counted by
+	// unmarshalPayload and we continue without the detail.
+	c.unmarshalPayload(event, "provision.failed", &payload)
+	reason := payload.Error
+	if reason == "" {
+		reason = "provisioning did not finish"
+	}
+	ended, err := endLaunch(ctx, s, event.TenantID, payload.LaunchRun, statusFailed, reason, waiting(payload.LaunchRun)...)
+	if err != nil {
 		slog.Error("failed to mark tenant failed", "tenant_id", event.TenantID, "error", err)
 		return err
 	}
-	slog.Warn("tenant marked as failed", "tenant_id", event.TenantID, "reason", payload.Error)
+	slog.Warn("a launch failed", "tenant_id", event.TenantID, "launch_run", payload.LaunchRun,
+		"reason", reason, "marked_failed", ended)
 	return nil
 }
 
@@ -133,14 +166,15 @@ func (c *ConsumerHandler) onProvisionFailed(ctx context.Context, event *events.E
 // Organization existed. The tenant waited at provisioning for something that
 // never comes; now it says failed and why, the owner gets a mail (notification
 // service) and the administrator can launch it again (AdminUpdateStatus).
-// Only a waiting tenant changes: one that runs or was deleted keeps its status.
+// Only a tenant that waits for this launch changes.
 func onOrgCreateFailed(ctx context.Context, s launchStore, event *events.Event) error {
 	if event.TenantID == "" {
 		return nil
 	}
 	var payload struct {
-		Reason string `json:"reason"`
-		Error  string `json:"error"`
+		Reason    string `json:"reason"`
+		Error     string `json:"error"`
+		LaunchRun string `json:"launch_run"`
 	}
 	if err := json.Unmarshal(event.Data, &payload); err != nil {
 		slog.Error("tenant consumer: malformed event payload", "type", event.Type,
@@ -153,7 +187,7 @@ func onOrgCreateFailed(ctx context.Context, s launchStore, event *events.Event) 
 	if reason == "" {
 		reason = "provisioning refused the Organization"
 	}
-	ended, err := s.EndLaunch(ctx, event.TenantID, statusProvisioning, statusFailed, reason)
+	ended, err := endLaunch(ctx, s, event.TenantID, payload.LaunchRun, statusFailed, reason, statusProvisioning)
 	if err != nil {
 		return err
 	}

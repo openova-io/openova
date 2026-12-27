@@ -117,3 +117,34 @@ func TestEndLaunchUpdate(t *testing.T) {
 		t.Errorf("update = %v, want %v", got, want)
 	}
 }
+
+// The mark of a launch: a launch again writes it, only over an older one, and
+// only the events of that launch end it.
+func TestLaunchRun_FiltersAndUpdate(t *testing.T) {
+	now := time.Date(2026, 10, 11, 0, 0, 0, 0, time.UTC)
+	absent := bson.D{{Key: "$exists", Value: false}}
+	id, failed := bson.E{Key: "_id", Value: "t-1"}, bson.E{Key: "status", Value: "failed"}
+	for name, tc := range map[string]struct{ got, want bson.D }{
+		"first launch": {launchFilter("t-1", "failed", ""), bson.D{id, failed}},
+		"launch again": {launchFilter("t-1", "failed", "1760000000001"), bson.D{id, failed,
+			{Key: "$or", Value: bson.A{
+				bson.D{{Key: "launch_run", Value: absent}},
+				bson.D{{Key: "launch_run", Value: bson.D{{Key: "$lt", Value: "1760000000001"}}}},
+			}}}},
+		"end of the first": {endLaunchFilter("t-1", "failed", ""), bson.D{id, failed, {Key: "launch_run", Value: absent}}},
+		"end of a later":   {endLaunchFilter("t-1", "failed", "17"), bson.D{id, failed, {Key: "launch_run", Value: "17"}}},
+		"update, first": {withLaunchRun(launchUpdate(Commerce{}, "provisioning", now), ""), bson.D{
+			{Key: "$set", Value: bson.D{{Key: "status", Value: "provisioning"}, {Key: "updated_at", Value: now}}},
+			{Key: "$unset", Value: bson.D{{Key: "failure_reason", Value: ""}, {Key: "launch_run", Value: ""}}}}},
+		"update, again": {withLaunchRun(launchUpdate(Commerce{}, "provisioning", now), "17"), bson.D{
+			{Key: "$set", Value: bson.D{{Key: "status", Value: "provisioning"}, {Key: "updated_at", Value: now}, {Key: "launch_run", Value: "17"}}},
+			{Key: "$unset", Value: bson.D{{Key: "failure_reason", Value: ""}}}}},
+		"it runs": {endLaunchUpdate("active", "", now), bson.D{
+			{Key: "$set", Value: bson.D{{Key: "status", Value: "active"}, {Key: "updated_at", Value: now}}},
+			{Key: "$unset", Value: bson.D{{Key: "failure_reason", Value: ""}}}}},
+	} {
+		if !reflect.DeepEqual(tc.got, tc.want) {
+			t.Errorf("%s:\n got %v\nwant %v", name, tc.got, tc.want)
+		}
+	}
+}

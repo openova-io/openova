@@ -45,6 +45,8 @@ type Handler struct {
 
 	// Jobs keeps the day-2 Jobs (jobs.go). nil: Store.
 	Jobs jobStore
+	// Provisions keeps the provision records; nil means Store.
+	Provisions provisionStore
 
 	// TenantURL is the tenant service, which says who may change an
 	// Organization (caller.go). Empty: DefaultTenantURL.
@@ -67,7 +69,7 @@ type startRequest struct {
 // GetStatus returns the provision status by ID.
 func (h *Handler) GetStatus(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
-	p, err := h.Store.GetProvision(r.Context(), id)
+	p, err := h.provisions().GetProvision(r.Context(), id)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to get provision")
 		return
@@ -107,7 +109,7 @@ func (h *Handler) Start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	provision, err := h.startProvisioning(r.Context(), req.TenantID, req.OrderID, req.PlanID, req.Apps, req.Subdomain)
+	provision, err := h.startProvisioning(r.Context(), req.TenantID, req.OrderID, req.PlanID, req.Apps, req.Subdomain, "")
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to start provisioning")
 		return

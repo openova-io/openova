@@ -24,12 +24,12 @@ type oneTenantStore struct {
 	got store.Commerce
 }
 
-func (s *oneTenantStore) LaunchTenant(_ context.Context, id, from, to string, c store.Commerce) (*store.Tenant, error) {
-	if s.t.ID != id || s.t.Status != from {
+func (s *oneTenantStore) LaunchTenant(_ context.Context, id, from, to, run string, c store.Commerce) (*store.Tenant, error) {
+	if s.t.ID != id || s.t.Status != from || run != "" && s.t.LaunchRun >= run {
 		return nil, nil
 	}
 	s.got, s.reason = c, ""
-	s.t.Status = to
+	s.t.Status, s.t.LaunchRun = to, run
 	s.t.UpdatedAt = s.t.UpdatedAt.Add(time.Second)
 	if c.Cart != nil {
 		s.t.Apps, s.t.AddOns, s.t.Topology = c.Cart.Apps, c.Cart.AddOns, c.Cart.Topology
@@ -38,11 +38,11 @@ func (s *oneTenantStore) LaunchTenant(_ context.Context, id, from, to string, c 
 	return &after, nil
 }
 
-func (s *oneTenantStore) EndLaunch(ctx context.Context, id, from, to, reason string) (bool, error) {
+func (s *oneTenantStore) EndLaunch(ctx context.Context, id, from, run, to, reason string) (bool, error) {
 	if err := ctx.Err(); err != nil {
 		return false, err
 	}
-	if s.t.ID != id || s.t.Status != from {
+	if s.t.ID != id || s.t.Status != from || s.t.LaunchRun != run {
 		return false, nil
 	}
 	s.t.Status, s.reason = to, reason
@@ -181,6 +181,7 @@ func TestRefusedByProvisioning_FailsAndIsLaunchedAgain(t *testing.T) {
 
 	h.Producer = deadProducer{}
 	s.t.Status = statusFailed
+	time.Sleep(2 * time.Millisecond) // a mark of its own
 	rec = httptest.NewRecorder()
 	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusFailed)
 	if rec.Code != http.StatusServiceUnavailable || s.t.Status != statusFailed {

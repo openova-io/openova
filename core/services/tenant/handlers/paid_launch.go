@@ -20,6 +20,7 @@ import (
 
 const (
 	statusProvisioning = "provisioning"
+	statusActive       = "active"
 	statusFailed       = "failed"
 	statusDeleted      = "deleted"
 )
@@ -49,8 +50,8 @@ func paymentRefusal(t *store.Tenant) string {
 
 // launchStore is the part of the store a launch needs.
 type launchStore interface {
-	LaunchTenant(ctx context.Context, id, from, to string, c store.Commerce) (*store.Tenant, error)
-	EndLaunch(ctx context.Context, id, from, to, reason string) (bool, error)
+	LaunchTenant(ctx context.Context, id, from, to, run string, c store.Commerce) (*store.Tenant, error)
+	EndLaunch(ctx context.Context, id, from, run, to, reason string) (bool, error)
 }
 
 // launchFrom launches a tenant that has the status `from`: the status and the
@@ -61,15 +62,19 @@ type launchStore interface {
 // When the broker does not take tenant.created, the tenant gets the status
 // `from` back and the caller an error, so the next attempt (billing's
 // reconciler, or the administrator) launches it. Otherwise it would stay at
-// provisioning with nobody working on it.
+// provisioning with nobody working on it. A tenant that was at provisioning
+// already gets failed: nothing ends the launch that was just given up.
+//
+// Every launch after the first has a mark, written onto the record and carried
+// by its events: what an earlier launch still sends does not end this one.
 func (h *Handler) launchFrom(ctx context.Context, s launchStore, id, from string, c store.Commerce) (*store.Tenant, error) {
-	t, err := s.LaunchTenant(ctx, id, from, statusProvisioning, c)
+	run, back := "", from
+	if from != statusPendingPayment {
+		run, back = strconv.FormatInt(time.Now().UnixMilli(), 10), statusFailed
+	}
+	t, err := s.LaunchTenant(ctx, id, from, statusProvisioning, run, c)
 	if err != nil || t == nil {
 		return nil, err
-	}
-	run := ""
-	if from != statusPendingPayment {
-		run = strconv.FormatInt(t.UpdatedAt.UnixMilli(), 10)
 	}
 	pubErr := h.launchTenantRun(ctx, t, run)
 	if pubErr == nil {
@@ -78,7 +83,7 @@ func (h *Handler) launchFrom(ctx context.Context, s launchStore, id, from string
 	// The caller may have hung up; the status must go back all the same.
 	backCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
-	if _, err := s.EndLaunch(backCtx, id, statusProvisioning, from, "the launch could not be announced"); err != nil {
+	if _, err := s.EndLaunch(backCtx, id, statusProvisioning, run, back, "the launch could not be announced"); err != nil {
 		slog.Error("launch: the tenant stays at provisioning although nothing was announced; launch it again",
 			"tenant_id", id, "error", err)
 	}
@@ -104,9 +109,13 @@ func (h *Handler) launchTenant(ctx context.Context, t *store.Tenant) error {
 	return h.launchTenantRun(ctx, t, "")
 }
 
-// launchTenantRun is launchTenant with the mark of this run: provisioning
-// installs a cart application once per key, so a launch that is repeated after
-// a failure needs keys of its own. "" is the first launch.
+// launchTenantRun is launchTenant with the mark of this run; "" is the first
+// launch. Provisioning installs a cart application once per key, so a launch
+// that is repeated after a failure needs keys of its own. And its
+// tenant.created carries the mark and the applications: provisioning starts
+// the workflow that says when the Organization is ready from it. The first
+// launch has that workflow from billing's order.placed, which is not sent
+// again because it also mails the receipt.
 func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run string) error {
 	if t == nil {
 		return nil
@@ -142,6 +151,9 @@ func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run stri
 			SpendLimitMonth: t.SpendLimitMonth,
 			PrepaidAmount:   t.PrepaidAmount,
 		})
+	if run != "" {
+		payload.LaunchRun, payload.Apps = run, t.Apps
+	}
 	evt, err := events.NewEvent("tenant.created", "tenant-service", t.ID, payload)
 	if err != nil {
 		return fmt.Errorf("tenant.created for %s: %w", t.ID, err)

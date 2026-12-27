@@ -31,8 +31,15 @@ type Provision struct {
 	Status    string          `bson:"status" json:"status"` // pending, provisioning, completed, failed
 	Steps     []ProvisionStep `bson:"steps" json:"steps"`
 	Progress  int             `bson:"progress" json:"progress"` // 0-100
-	CreatedAt time.Time       `bson:"created_at" json:"created_at"`
-	UpdatedAt time.Time       `bson:"updated_at" json:"updated_at"`
+	// LaunchRun is the mark of the launch this row watches, as the tenant
+	// service gave it in tenant.created. Empty for the first launch of an
+	// order; a launch again carries a mark that sorts after every earlier one.
+	LaunchRun string `bson:"launch_run,omitempty" json:"launch_run,omitempty"`
+	// Refused is set when the Organization of this launch was refused, so
+	// nothing is left to watch for it.
+	Refused   bool      `bson:"refused,omitempty" json:"refused,omitempty"`
+	CreatedAt time.Time `bson:"created_at" json:"created_at"`
+	UpdatedAt time.Time `bson:"updated_at" json:"updated_at"`
 }
 
 // Store provides CRUD operations against a FerretDB (MongoDB wire protocol) database.
@@ -211,7 +218,7 @@ func (s *Store) GetInFlightProvisionByTenant(ctx context.Context, tenantID strin
 // operator-free recovery.
 //
 // The reaper closes that hole: a live workflow keeps updated_at fresh
-// (UpdateStep / UpdateProvision both stamp it), so only a genuinely abandoned
+// (UpdateStep / SetProgress both stamp it), so only a genuinely abandoned
 // row — no progress for staleAfter — is reaped. Marking it "failed" drops it
 // out of inFlightProvisionStatuses, releasing the dedup guard so a re-issued
 // CreateProvisionIfAbsent succeeds.
@@ -268,10 +275,12 @@ func (s *Store) GetProvision(ctx context.Context, id string) (*Provision, error)
 	return &p, nil
 }
 
-// GetProvisionByTenant returns the provision record for a given tenant.
+// GetProvisionByTenant returns the newest provision record of a tenant: after a
+// launch again a tenant has one row per launch, and the page shows the last.
 func (s *Store) GetProvisionByTenant(ctx context.Context, tenantID string) (*Provision, error) {
 	var p Provision
-	err := s.provisions().FindOne(ctx, bson.D{{Key: "tenant_id", Value: tenantID}}).Decode(&p)
+	err := s.provisions().FindOne(ctx, bson.D{{Key: "tenant_id", Value: tenantID}},
+		options.FindOne().SetSort(bson.D{{Key: "created_at", Value: -1}})).Decode(&p)
 	if err != nil {
 		if err == mongo.ErrNoDocuments {
 			return nil, nil
@@ -281,21 +290,55 @@ func (s *Store) GetProvisionByTenant(ctx context.Context, tenantID string) (*Pro
 	return &p, nil
 }
 
-// UpdateProvision replaces the provision document by ID.
-func (s *Store) UpdateProvision(ctx context.Context, id string, p *Provision) error {
-	p.UpdatedAt = time.Now().UTC()
-	update := bson.D{{Key: "$set", Value: p}}
-	res, err := s.provisions().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
+// ListProvisionsByTenant returns every provision row of a tenant, newest first.
+func (s *Store) ListProvisionsByTenant(ctx context.Context, tenantID string) ([]Provision, error) {
+	cursor, err := s.provisions().Find(ctx, bson.D{{Key: "tenant_id", Value: tenantID}},
+		options.Find().SetSort(bson.D{{Key: "created_at", Value: -1}}))
 	if err != nil {
-		return fmt.Errorf("store: update provision %s: %w", id, err)
+		return nil, fmt.Errorf("store: list provisions of tenant %s: %w", tenantID, err)
 	}
-	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: provision %s not found", id)
+	var rows []Provision
+	if err := cursor.All(ctx, &rows); err != nil {
+		return nil, fmt.Errorf("store: decode provisions of tenant %s: %w", tenantID, err)
+	}
+	return rows, nil
+}
+
+// EndProvision writes the end of a provision, and only while it still runs. It
+// answers false when the row has already ended: its launch was refused or a
+// newer launch took its place, and then this end is nobody's news.
+func (s *Store) EndProvision(ctx context.Context, id string, p *Provision) (bool, error) {
+	p.UpdatedAt = time.Now().UTC()
+	res, err := s.provisions().UpdateOne(ctx, inFlightProvisionFilter(id), bson.D{{Key: "$set", Value: p}})
+	if err != nil {
+		return false, fmt.Errorf("store: end provision %s: %w", id, err)
+	}
+	return res.MatchedCount > 0, nil
+}
+
+// inFlightProvisionFilter names one provision while it still runs.
+func inFlightProvisionFilter(id string) bson.D {
+	return bson.D{
+		{Key: "_id", Value: id},
+		{Key: "status", Value: bson.D{{Key: "$in", Value: inFlightProvisionStatuses}}},
+	}
+}
+
+// SetProgress writes the progress of a provision that still runs. It never
+// writes the status, so a slow workflow cannot bring back a row that has ended.
+func (s *Store) SetProgress(ctx context.Context, id string, progress int) error {
+	update := bson.D{{Key: "$set", Value: bson.D{
+		{Key: "progress", Value: progress},
+		{Key: "updated_at", Value: time.Now().UTC()},
+	}}}
+	if _, err := s.provisions().UpdateOne(ctx, inFlightProvisionFilter(id), update); err != nil {
+		return fmt.Errorf("store: set progress of provision %s: %w", id, err)
 	}
 	return nil
 }
 
-// UpdateStep updates a single step within a provision record by index.
+// UpdateStep updates a single step within a provision record by index, and only
+// while the provision still runs: the steps of an ended row stay as they ended.
 func (s *Store) UpdateStep(ctx context.Context, provisionID string, stepIndex int, step ProvisionStep) error {
 	stepKey := fmt.Sprintf("steps.%d", stepIndex)
 	update := bson.D{
@@ -304,12 +347,12 @@ func (s *Store) UpdateStep(ctx context.Context, provisionID string, stepIndex in
 			{Key: "updated_at", Value: time.Now().UTC()},
 		}},
 	}
-	res, err := s.provisions().UpdateOne(ctx, bson.D{{Key: "_id", Value: provisionID}}, update)
+	res, err := s.provisions().UpdateOne(ctx, inFlightProvisionFilter(provisionID), update)
 	if err != nil {
 		return fmt.Errorf("store: update step %d for provision %s: %w", stepIndex, provisionID, err)
 	}
 	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: provision %s not found", provisionID)
+		return fmt.Errorf("store: provision %s not found or already ended", provisionID)
 	}
 	return nil
 }

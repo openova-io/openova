@@ -115,9 +115,14 @@ type Tenant struct {
 	Status   string `bson:"status" json:"status"` // pending_payment, provisioning, active, failed, suspended, deleted
 	// FailureReason says why a launched Organization could not be made. Set
 	// with the status failed (EndLaunch), removed by the next launch.
-	FailureReason string    `bson:"failure_reason,omitempty" json:"failure_reason,omitempty"`
-	CreatedAt     time.Time `bson:"created_at" json:"created_at"`
-	UpdatedAt     time.Time `bson:"updated_at" json:"updated_at"`
+	FailureReason string `bson:"failure_reason,omitempty" json:"failure_reason,omitempty"`
+	// LaunchRun is the mark of the launch this record is in: absent for the
+	// first one, the time of the press in milliseconds for a launch again. The
+	// events of a launch carry it, so the end of an earlier launch does not
+	// judge a later one.
+	LaunchRun string    `bson:"launch_run,omitempty" json:"-"`
+	CreatedAt time.Time `bson:"created_at" json:"created_at"`
+	UpdatedAt time.Time `bson:"updated_at" json:"updated_at"`
 }
 
 // Member represents a user's membership in a tenant.
@@ -223,23 +228,6 @@ func (s *Store) GetTenantBySlug(ctx context.Context, slug string) (*Tenant, erro
 	return &t, nil
 }
 
-// UpdateTenantStatus updates only the status field for a tenant.
-// Used by the provision event consumer to reflect lifecycle state.
-func (s *Store) UpdateTenantStatus(ctx context.Context, id, status string) error {
-	update := bson.D{{Key: "$set", Value: bson.D{
-		{Key: "status", Value: status},
-		{Key: "updated_at", Value: time.Now().UTC()},
-	}}, {Key: "$unset", Value: bson.D{{Key: "failure_reason", Value: ""}}}}
-	res, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
-	if err != nil {
-		return fmt.Errorf("store: update tenant status %s: %w", id, err)
-	}
-	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: tenant %s not found", id)
-	}
-	return nil
-}
-
 // Commerce is the purchase billing hands this service at settlement
 // (#6971 item 8): the fields LaunchTenant writes onto a Tenant record.
 //
@@ -323,16 +311,17 @@ func launchUpdate(c Commerce, to string, now time.Time) bson.D {
 }
 
 // LaunchTenant moves a tenant from the status `from` to `to` and stamps the
-// purchase onto it in ONE conditional update, and returns the record as it is
-// after it. nil: the tenant does not have the status `from` (or does not
-// exist) and nothing was written. A repeated settlement therefore launches
-// once (#4956), and no retake of the unpaid order can come between the change
-// of the status and the contents that are launched.
-func (s *Store) LaunchTenant(ctx context.Context, id, from, to string, c Commerce) (*Tenant, error) {
+// purchase and the mark of this launch onto it in ONE conditional update, and
+// returns the record as it is after it. nil: the tenant does not have the
+// status `from` (or does not exist, or was launched again meanwhile) and
+// nothing was written. A repeated settlement therefore launches once (#4956),
+// and no retake of the unpaid order can come between the change of the status
+// and the contents that are launched.
+func (s *Store) LaunchTenant(ctx context.Context, id, from, to, run string, c Commerce) (*Tenant, error) {
 	var t Tenant
 	err := s.tenants().FindOneAndUpdate(ctx,
-		statusFilter(id, from),
-		launchUpdate(c, to, time.Now().UTC()),
+		launchFilter(id, from, run),
+		withLaunchRun(launchUpdate(c, to, time.Now().UTC()), run),
 		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&t)
 	if errors.Is(err, mongo.ErrNoDocuments) {
 		return nil, nil
@@ -343,15 +332,52 @@ func (s *Store) LaunchTenant(ctx context.Context, id, from, to string, c Commerc
 	return &t, nil
 }
 
-// EndLaunch gives a tenant that has the status `from` the status `to` and the
-// reason the launch did not succeed. false: the tenant has another status (it
-// runs, or was deleted meanwhile) and keeps it.
-func (s *Store) EndLaunch(ctx context.Context, id, from, to, reason string) (bool, error) {
-	res, err := s.tenants().UpdateOne(ctx, statusFilter(id, from), endLaunchUpdate(to, reason, time.Now().UTC()))
+// EndLaunch ends the launch `run` of a tenant that has the status `from`: the
+// tenant gets the status `to` and the reason it did not succeed ("" when it
+// did). false: the tenant has another status (it runs, has failed already or
+// was deleted) or is in another launch, and keeps what it says. The same call
+// a second time therefore changes nothing.
+func (s *Store) EndLaunch(ctx context.Context, id, from, run, to, reason string) (bool, error) {
+	res, err := s.tenants().UpdateOne(ctx, endLaunchFilter(id, from, run), endLaunchUpdate(to, reason, time.Now().UTC()))
 	if err != nil {
 		return false, fmt.Errorf("store: end the launch of tenant %s (%s to %s): %w", id, from, to, err)
 	}
 	return res.MatchedCount > 0, nil
+}
+
+// launchFilter: a launch again must be newer than the one the record is in, so
+// of two administrators who press at the same time one launches.
+func launchFilter(id, from, run string) bson.D {
+	filter := statusFilter(id, from)
+	if run != "" {
+		filter = append(filter, bson.E{Key: "$or", Value: bson.A{
+			bson.D{{Key: "launch_run", Value: bson.D{{Key: "$exists", Value: false}}}},
+			bson.D{{Key: "launch_run", Value: bson.D{{Key: "$lt", Value: run}}}},
+		}})
+	}
+	return filter
+}
+
+// withLaunchRun adds the mark to the update of a launch; the first launch has
+// none.
+func withLaunchRun(update bson.D, run string) bson.D {
+	op, value := "$set", run
+	if run == "" {
+		op = "$unset"
+	}
+	for i := range update {
+		if fields, ok := update[i].Value.(bson.D); ok && update[i].Key == op {
+			update[i].Value = append(fields, bson.E{Key: "launch_run", Value: value})
+		}
+	}
+	return update
+}
+
+func endLaunchFilter(id, status, run string) bson.D {
+	if run == "" {
+		return append(statusFilter(id, status), bson.E{Key: "launch_run", Value: bson.D{{Key: "$exists", Value: false}}})
+	}
+	return append(statusFilter(id, status), bson.E{Key: "launch_run", Value: run})
 }
 
 func statusFilter(id, status string) bson.D {
@@ -359,6 +385,12 @@ func statusFilter(id, status string) bson.D {
 }
 
 func endLaunchUpdate(to, reason string, now time.Time) bson.D {
+	if reason == "" {
+		return bson.D{
+			{Key: "$set", Value: bson.D{{Key: "status", Value: to}, {Key: "updated_at", Value: now}}},
+			{Key: "$unset", Value: bson.D{{Key: "failure_reason", Value: ""}}},
+		}
+	}
 	return bson.D{{Key: "$set", Value: bson.D{
 		{Key: "status", Value: to},
 		{Key: "failure_reason", Value: reason},
