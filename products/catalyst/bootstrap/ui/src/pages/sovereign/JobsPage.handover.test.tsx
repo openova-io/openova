@@ -104,31 +104,37 @@ beforeEach(() => {
   useWizardStore.setState({ ...INITIAL_WIZARD_STATE })
 
   // Stub the deployment events fetch — returns a 'ready' snapshot with
-  // handoverURL + handoverFiredAt populated. Mirrors the wire shape
-  // catalyst-api emits after fireHandover persists the record.
-  globalThis.fetch = (() =>
-    Promise.resolve({
+  // handoverFiredAt populated, as an older parent still answers it.
+  const state = {
+    id: DEP_ID,
+    status: 'ready',
+    sovereignFQDN: 't120.omani.works',
+    handoverURL: DEAD_URL,
+    handoverFiredAt: '2026-05-16T09:55:06Z',
+    phase1Outcome: 'ready',
+  }
+  globalThis.fetch = ((input: RequestInfo | URL) => {
+    // The history holds the dead link of the fire time; only the record
+    // itself answers one that still opens the Sovereign.
+    const isRecord = /\/v1\/deployments\/[^/?]+$/.test(String(input))
+    const body = isRecord
+      ? { ...state, handoverURL: HANDOVER_URL }
+      : { events: [], state, done: true }
+    return Promise.resolve({
       ok: true,
-      json: () =>
-        Promise.resolve({
-          events: [],
-          state: {
-            id: DEP_ID,
-            status: 'ready',
-            sovereignFQDN: 't120.omani.works',
-            handoverURL: HANDOVER_URL,
-            handoverFiredAt: '2026-05-16T09:55:06Z',
-            phase1Outcome: 'ready',
-          },
-          done: true,
-        }),
-    } as unknown as Response)) as typeof fetch
+      status: 200,
+      json: () => Promise.resolve(body),
+    } as unknown as Response)
+  }) as typeof fetch
 })
 
 afterEach(() => {
   cleanup()
   vi.useRealTimers()
 })
+
+/** What a parent before this change replays: the link of the fire time, long dead. */
+const DEAD_URL = `${HANDOVER_URL}-DEAD`
 
 describe('JobsPage — #3646 honest list (no phantom lifecycle rows)', () => {
   it('renders no Apps/Handover rows when the backend list carries none — the client never fabricates them', async () => {
@@ -211,7 +217,7 @@ describe('JobsPage — no ready banner above rows or regions that are not ready 
       expect(notice.textContent).toContain('Not every region is installed yet')
       expect(notice.textContent).toContain('Region region-b: 55 of 63 releases installed')
       expect(notice.textContent).not.toContain('Sovereign is ready')
-      expect(screen.getByTestId('sov-jobs-handover-not-ready-cta').getAttribute('href')).toBe(HANDOVER_URL)
+      expect(screen.getByTestId('sov-jobs-handover-not-ready-cta').tagName).toBe('BUTTON')
       expect(screen.queryByTestId('sov-jobs-handover-redirect-banner')).toBeNull()
       expect(screen.queryByTestId('sov-jobs-handover-redirect-countdown')).toBeNull()
       await new Promise((resolve) => setTimeout(resolve, 4200))
@@ -252,7 +258,7 @@ describe('JobsPage — no ready banner above rows or regions that are not ready 
 })
 
 describe('JobsPage — Gap D: handover redirect banner', () => {
-  it('renders the 3-2-1 countdown banner with the canonical handoverURL when handover has fired', async () => {
+  it('renders the 3-2-1 countdown banner when handover has fired', async () => {
     renderJobs({ disableHandoverAutoRedirect: true })
 
     const banner = await screen.findByTestId('sov-jobs-handover-redirect-banner')
@@ -261,7 +267,8 @@ describe('JobsPage — Gap D: handover redirect banner', () => {
     expect(banner.textContent).toContain('t120.omani.works')
 
     const cta = await screen.findByTestId('sov-jobs-handover-redirect-cta')
-    expect(cta.getAttribute('href')).toBe(HANDOVER_URL)
+    expect(cta.tagName).toBe('BUTTON')
+    expect(document.body.innerHTML).not.toContain('token=')
     expect(cta.textContent).toContain('Open your Sovereign console')
 
     // Initial countdown value is rendered (3 seconds).
@@ -285,7 +292,7 @@ describe('JobsPage — Gap D: handover redirect banner', () => {
     })
   })
 
-  it('auto-redirect fires window.location.assign(handoverURL) once when the countdown reaches 0', async () => {
+  it('auto-redirect opens a freshly read link once when the countdown reaches 0', async () => {
     // Stub window.location.assign — production code performs a real
     // top-level navigation, which jsdom can't follow. Replace
     // window.location with a writeable proxy whose `assign` is a spy.

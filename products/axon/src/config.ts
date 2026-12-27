@@ -29,6 +29,8 @@ export interface Config {
   maxBufferBytes: number;
   /** Longest single answer before 504. */
   stepTimeoutMs: number;
+  /** While no login is stored, a stand-in answers in the place of a model (src/stand-in.ts), instead of the 503. */
+  standIn: boolean;
   /** Children started ahead of the next request (0: none), and how long an unused one lives. */
   warmMax: number;
   warmIdleMs: number;
@@ -65,7 +67,7 @@ export interface PoolConfig {
   exclude: string[];
 }
 
-/** The document mounted by CSI (read once at start), where refreshed documents are written back
+/** The document mounted by CSI (read at start, and until there is one), where refreshed documents are written back
  * (`<mount>/data/<path>` of OpenBao's KV store), the Kubernetes-auth role of that write, and the refresh margin. */
 export interface CredentialConfig {
   file: string;
@@ -215,6 +217,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     queueWaitMs: ms("AXON_QUEUE_WAIT_MS", DEFAULTS.queueWaitMs),
     maxBufferBytes: int("AXON_MAX_BUFFER_MB", DEFAULTS.maxBufferMb, 1, 65536) * 1024 * 1024,
     stepTimeoutMs: ms("AXON_STEP_TIMEOUT_MS", DEFAULTS.stepTimeoutMs),
+    standIn: oneOf("AXON_STAND_IN", env.AXON_STAND_IN || "false", ["true", "false"] as const) === "true",
     warmMax: int("AXON_WARM_MAX", DEFAULTS.warmMax, 0),
     warmIdleMs: ms("AXON_WARM_IDLE_MS", DEFAULTS.warmIdleMs),
     responses: {

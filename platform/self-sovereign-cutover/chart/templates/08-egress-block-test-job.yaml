@@ -230,8 +230,6 @@ data:
             value: {{ .Values.closureCopy.releasePath | quote }}
           - name: RELEASE_VERSION
             value: {{ .Values.closureCopy.version | quote }}
-          - name: RELEASE_CHANNEL
-            value: {{ .Values.closureCopy.channel | quote }}
           - name: RELEASE_PUBLIC_KEY_B64
             value: {{ .Values.closureCopy.publicKeyB64 | quote }}
           {{- /* #5026 — pre-hold ref-host lint toggle (treadmill-breaker). */}}
@@ -491,11 +489,10 @@ data:
              artifact missing here is a tether the hold would only surface later
              as an ImagePullBackOff: it fails the proof now, before the hold, and
              closure-copy names the artifacts. The release is the delivery's
-             candidate (CANDIDATE), else closureCopy.version, else the channel;
-             the key is closureCopy.publicKeyB64, else the key the Sovereign was
-             installed with (flux-system/release-signing-key). The login is the
-             Harbor admin login, in files under /work written with umask 077 and
-             never printed.
+             candidate (CANDIDATE), else closureCopy.version; the key is
+             closureCopy.publicKeyB64, else the installed one
+             (flux-system/release-signing-key). The login is the Harbor admin
+             login, in files under /work, umask 077, never printed.
             */}}
             # closure-check BEGIN
             closure_verify() {
@@ -512,11 +509,11 @@ data:
               fi
               export RELEASE_PUBLIC_KEY_B64
               _cv_version="${CANDIDATE:-${RELEASE_VERSION:-}}"
+              if [ -z "${_cv_version}" ]; then echo "[egress-block-test] no release version (closureCopy.version is empty): the closure to check is unknown"; return 1; fi
               set -- --verify-only --to "${LOCAL_REGISTRY_HOST}" --to-scheme "${LOCAL_REGISTRY_SCHEME}" \
-                --release-path "${REGISTRY_PATH_RELEASE}" --to-login-dir /work/login
-              if [ -n "${_cv_version}" ]; then set -- "$@" --version "${_cv_version}"; else set -- "$@" --channel "${RELEASE_CHANNEL}"; fi
+                --release-path "${REGISTRY_PATH_RELEASE}" --to-login-dir /work/login --version "${_cv_version}"
               if [ -n "${LOCAL_REGISTRY_CA_B64:-}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /work/to-ca.pem; set -- "$@" --to-ca /work/to-ca.pem; fi
-              echo "[egress-block-test] PRE-HOLD closure check: release ${_cv_version:-on channel ${RELEASE_CHANNEL}} on ${LOCAL_REGISTRY_HOST}"
+              echo "[egress-block-test] PRE-HOLD closure check: release ${_cv_version} on ${LOCAL_REGISTRY_HOST}"
               /ops/sovereign-ops closure-copy "$@"
             }
             _cv_rc=0

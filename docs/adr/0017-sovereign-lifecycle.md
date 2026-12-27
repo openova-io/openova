@@ -3,9 +3,17 @@
 Status: Accepted
 Supersedes: ADR-0002
 Supersedes: ADR-0011 in part: the custody of a Sovereign's base resources, which move whole into the Workspace `sovereign-base` (decision 6)
+Amended by: [ADR-0044](0044-notification-service-of-a-parent-sovereign.md) in part: a child without an outgoing mail path may choose its parent's notification service, the one named and revocable exception to "never a running dependency" (decision 1) and to the parent's silence after the hand-over (its points N9 and N10)
 Date: 2026-12-18
 
 Written by work package SOV-620. It records the lifecycle of a Sovereign from its first boot to its upgrades after the hand-over, and asks the stability register (`docs/ledger/stability.yaml`) to freeze the paths that carry it once the lifecycle checks have passed twice. It supersedes [ADR-0002](0002-post-handover-sovereignty-cutover.md) and amends [ADR-0011](0011-opentofu-crossplane-adoption-seam.md).
+
+> **Note (2026-12-27) — how the first-boot root lets go (notes only; the body is unchanged):**
+> - **What decision 1 left open.** The Kustomization `sovereign-root` of the first boot applies the root from the release and is never ended, because it also carries what the seed does not commit (the seed itself, the bootstrap secrets, the variables). Without a means to let go it kept writing the seeded root Kustomizations back every five minutes, against the ones the Kustomization `sovereign-region` applies from the Sovereign's own Git root.
+> - **The means.** In the release, `bootstrap-kit`, `bootstrap-kit-crs`, `sovereign-tls` and `infrastructure-providers` carry `kustomize.toolkit.fluxcd.io/ssa: IfNotPresent` (`clusters/_template/root/base-primary`): the first-boot root creates each of them once and leaves an existing one alone. `seed-repo` commits them without that annotation and without the owner labels of the first-boot root, so the Git root owns them from its first run on. They stay in the inventory of `sovereign-root`, so nothing is pruned.
+> - **Where there is no seed.** A root without `sovereign-region-bootstrap` (`clusters/_template/providers/hetzner/root`) has no Git root to hand over to; there the annotation is taken out and the first-boot root stays the one writer.
+> - **Before the seed.** Between the first boot and the seed a newer release does not change these four objects themselves; what they apply still follows the release, because each of them reads the release's artifact on its own.
+> - **Proven by** `SOV-G01`, which reads the owner only after a run of the first-boot root that began after the last run of the Git root, and says NOT MEASURED until then.
 
 Terms used here:
 

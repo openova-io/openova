@@ -91,6 +91,18 @@ func TestCLDG01Ready(t *testing.T) {
 	}
 }
 
+// TestCLDG01ReleaseInFrontOfTheKit: a release that provider-variables applied
+// (the variables/ folder of a pack) is judged as one of provider-pack.
+func TestCLDG01ReleaseInFrontOfTheKit(t *testing.T) {
+	ks := []kube.Object{cldG01Kustomization(cldG01Overlay, "True", 2, 2), cldG01Kustomization("bootstrap-kit", "True", 2, 2)}
+	for ready, want := range map[string]string{"True": "", "False": "the release bp-ccm that provider-variables applied is not Ready", "": "the release bp-ccm that provider-variables applied is not Ready"} {
+		err := cldG01Ready("region-a", ks, []kube.Object{cldG01Release("flux-system", "bp-ccm", nil, cldG01Early, ready)}, Evidence{})
+		if (err == nil) != (want == "") || (err != nil && !strings.Contains(err.Error(), want)) {
+			t.Errorf("Ready=%q: err = %v; want %q", ready, err, want)
+		}
+	}
+}
+
 // TestCLDG01Named: a flag is provider-named only by a whole word, in both
 // directions: a pack name or token inside a longer word of the flag does not
 // count, nor does a word of the flag inside a longer token.

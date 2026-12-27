@@ -3,13 +3,19 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/hex"
 	"encoding/json"
 	"encoding/pem"
 	"errors"
 	"fmt"
 	"io"
+	"log"
+	"math/big"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1030,6 +1036,75 @@ func TestRemoveTakesThePasswordOffAndDeletesTheBinding(t *testing.T) {
 	if b := r.bao.get(); code != 1 || out != want || b.logins != 1 || !b.exists {
 		t.Errorf("exit %d, output %q, logins %d, binding kept %v; want %q and the binding left", code, out, b.logins, b.exists, want)
 	}
+}
+
+// The certificate of OpenBao's TLS listener is signed by a CA of the installation, which no
+// system pool holds: both verbs verify it against --openbao-ca-file, and nothing skips the check.
+func TestBindingVerifiesTheTLSListenerOfOpenBao(t *testing.T) {
+	for _, verb := range []string{"bind", "remove"} {
+		for _, tc := range []struct {
+			name, caFile, want string
+		}{
+			{"the listener's CA", "openbao-ca.crt", ""},
+			{"no CA file", "<drop>", "x509: certificate signed by unknown authority"},
+			{"the CA of another server", "other-ca.crt", "x509: certificate signed by unknown authority"},
+			{"a file without a certificate", "jwt", "holds no PEM certificate"},
+			{"an absent file", "absent.crt", "reading the OpenBao CA: open "},
+		} {
+			t.Run(verb+"/"+tc.name, func(t *testing.T) {
+				r := newBindRig(t)
+				if verb == "remove" {
+					r = bound(t)
+				}
+				ts := httptest.NewUnstartedServer(r.bao)
+				ts.Config.ErrorLog = log.New(io.Discard, "", 0)
+				ts.StartTLS()
+				t.Cleanup(ts.Close)
+				r.writeCA("openbao-ca.crt", ts.Certificate().Raw)
+				r.writeCA("other-ca.crt", selfSigned(t))
+				before := r.bao.get().logins
+				over := map[string]string{"openbao-addr": ts.URL, "openbao-ca-file": tc.caFile}
+				if tc.caFile != "<drop>" {
+					over["openbao-ca-file"] = filepath.Join(r.dir, tc.caFile)
+				}
+				code, out := r.run(verb, over)
+				if tc.want == "" {
+					if code != 0 || !strings.HasPrefix(out, "POSTGRES-BINDING pass "+ctxName+" ") {
+						t.Fatalf("exit %d, output %q, want a pass", code, out)
+					}
+					return
+				}
+				if code != 1 || !strings.HasPrefix(out, "POSTGRES-BINDING fail "+ctxName+" ") || !strings.Contains(out, tc.want) {
+					t.Errorf("exit %d, output %q, want a failure that says %q", code, out, tc.want)
+				}
+				if got := r.bao.get().logins; got != before {
+					t.Errorf("%d logins at a listener that was not verified", got-before)
+				}
+			})
+		}
+	}
+}
+
+func (r *bindRig) writeCA(name string, der []byte) {
+	r.t.Helper()
+	if err := os.WriteFile(filepath.Join(r.dir, name), pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		r.t.Fatal(err)
+	}
+}
+
+// selfSigned is a CA that signed no server of the test (httptest signs all of its servers with one).
+func selfSigned(t *testing.T) []byte {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c := &x509.Certificate{SerialNumber: big.NewInt(1), NotAfter: time.Now().Add(time.Hour), IsCA: true, BasicConstraintsValid: true}
+	der, err := x509.CreateCertificate(rand.Reader, c, c, key.Public(), key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return der
 }
 
 func TestBindingRefusesBadFlagsBeforeAnyCall(t *testing.T) {

@@ -1470,7 +1470,8 @@ STUB
   state dunreachable a 180 true
   dran dunreachable no unreachable FAIL unreachable 0
   ok $? "discovery run, chain unreachable: the suite does not run and nothing is committed, as without the input"
-  grep -Eq "^[[:space:]]*defaultCutoverReconcileInterval[[:space:]]*=[[:space:]]*$ENGINE_TICK_MINUTES \* time\.Minute\$" \
+  # The constant stands alone or as a member of a block: both are forms Go allows for one and the same value.
+  grep -Eq "^[[:space:]]*(const[[:space:]]+)?defaultCutoverReconcileInterval[[:space:]]*=[[:space:]]*$ENGINE_TICK_MINUTES \* time\.Minute\$" \
     "$TOOLS/products/catalyst/bootstrap/api/internal/handler/cutover_reconciler.go" && [ "$NO_RECORD_MINUTES" = $(( 2 * ENGINE_TICK_MINUTES + 1 )) ]
   ok $? "the bound of a failure without a repetition record comes from the engine's pass interval, read in its source"
   # The hosted path waits with the same function: the same status gives the same outputs.

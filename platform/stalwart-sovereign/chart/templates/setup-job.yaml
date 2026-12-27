@@ -8,9 +8,11 @@ holds it) is never held by mail. The Job runs in the background and is
 bounded by activeDeadlineSeconds and backoffLimit (setupJob in values.yaml).
 
 The Job name ends in the first 10 hex characters of the SHA-256 of its pod
-template. A Job's pod template cannot be changed in place, so a changed
-template gives a new name: Helm creates the new Job and deletes the old one.
-An unchanged template keeps the name, and an upgrade leaves the Job as it is.
+template and its two bounds. A Job's pod template cannot be changed in place,
+and a Job that failed at its bounds is not run again when they change, so a
+change of either gives a new name: Helm creates the new Job and deletes the
+old one. Without a change the name stays, and an upgrade leaves the Job as it
+is.
 
 The Job's pod carries the selector labels, so the chart's NetworkPolicy
 selects it, but not the label app.kubernetes.io/component of the server's
@@ -51,11 +53,17 @@ Every step can run again with the same result:
      no Secret yet; read back; then, when it did not exist, the Secret is
      created (never replaced) with the address, the login and the host,
      Service and port of the IMAP listener with implicit TLS.
-  7. Write the DKIM public key into the dns-records ConfigMap. Best effort:
-     it never fails the run.
+  7. Two DKIM signatures of the Sovereign's own domain, made once and read
+     back, and the role addresses postmaster and abuse on the submission
+     account (templates/mail-domain.yaml).
+  8. With notifyDomain.domain, the sending identity of the notification
+     service; templates/notify-identity.yaml holds the step and its words.
+  9. SPF, DKIM and DMARC of the Sovereign's own domain into the Sovereign's
+     own name server, each read back (templates/mail-domain.yaml).
 
-A failure in steps 1 to 6 exits 1; the Job is retried until it succeeds or
-its deadline passes. No password is ever printed: credentials are read from
+A failure in any step exits 1; the Job is retried until it succeeds or its
+deadline passes. So a green Job means a domain whose mail is signed and whose
+records are published. No password is ever printed: credentials are read from
 env or the API, or made here, and written to files under /tmp that only this
 container reads.
 */}}
@@ -88,6 +96,10 @@ spec:
     runAsGroup: 2000
     seccompProfile:
       type: RuntimeDefault
+  {{- with printf "%s\n%s" (include "bp-stalwart-sovereign.mailDomainVolumes" .) (include "bp-stalwart-sovereign.notifyVolumes" .) | trim }}
+  volumes:
+    {{- . | nindent 4 }}
+  {{- end }}
   containers:
     - name: setup
       image: {{ include "bp-stalwart-sovereign.setupJobImage" . | quote }}
@@ -142,13 +154,21 @@ spec:
           value: {{ .Values.service.mail.ports.imaps | quote }}
         {{- include "bp-stalwart-sovereign.adminPasswordEnv" . | nindent 8 }}
         {{- include "bp-stalwart-sovereign.submissionPasswordEnv" . | nindent 8 }}
+        {{- include "bp-stalwart-sovereign.mailDomainEnv" . | trim | nindent 8 }}
+        {{- with include "bp-stalwart-sovereign.notifyEnv" . | trim }}
+        {{- . | nindent 8 }}
+        {{- end }}
+      {{- with printf "%s\n%s" (include "bp-stalwart-sovereign.mailDomainMounts" .) (include "bp-stalwart-sovereign.notifyMounts" .) | trim }}
+      volumeMounts:
+        {{- . | nindent 8 }}
+      {{- end }}
       command:
         - /bin/sh
         - -ec
         - |
           set -eu
           log() { echo "[stalwart-sovereign-setup] $*"; }
-          trap 'rm -f /tmp/principal.json /tmp/answer.json /tmp/service.json /tmp/pin.json /tmp/mirror.json /tmp/mailbox.json /tmp/dkim.json' EXIT
+          trap 'rm -f /tmp/principal.json /tmp/answer.json /tmp/service.json /tmp/pin.json /tmp/mirror.json /tmp/mailbox.json /tmp/dkim.json /tmp/dns-*' EXIT
           # answer: "data" for a success body of the admin API, the error name
           # for a refusal ({"error":"notFound",...} gives notFound), "other" else.
           answer() {
@@ -375,30 +395,21 @@ spec:
             fi
           fi
 
-          # 7. DKIM public key into the dns-records ConfigMap (best effort).
-          DKIM_PUBLIC_KEY="$(curl -fsS -m 10 -u "admin:${ADMIN_PASSWORD}" \
-            "${STALWART_URL}/api/settings/group?prefix=signature.dkim" 2>/dev/null \
-            | grep -oE '"public-key":"[^"]*"' | head -1 \
-            | sed -E 's/"public-key":"([^"]*)"/\1/' || true)"
-          if [ -n "${DKIM_PUBLIC_KEY:-}" ]; then
-            printf '{"metadata":{"annotations":{"catalyst.openova.io/dkim-public-key":"%s"}}}' "${DKIM_PUBLIC_KEY}" > /tmp/dkim.json
-            curl -fsS -m 10 --cacert "${CACERT}" -H "Authorization: Bearer ${K8S_TOKEN}" \
-              -H "Content-Type: application/merge-patch+json" -X PATCH \
-              "${K8S_API}/api/v1/namespaces/${RELEASE_NAMESPACE}/configmaps/${DNS_RECORDS_CONFIGMAP}" \
-              -d @/tmp/dkim.json >/dev/null 2>&1 || log "DKIM write-back answered non-2xx (continuing)"
-            rm -f /tmp/dkim.json
-          else
-            log "DKIM public key not available yet (continuing)"
-          fi
+{{ include "bp-stalwart-sovereign.mailDomainSignStep" . | trim | indent 10 }}
+          {{- with include "bp-stalwart-sovereign.notifyStep" . | trim }}
+{{ print "\n" (. | indent 10) }}
+          {{- end }}
+{{ print "\n" (include "bp-stalwart-sovereign.mailDomainPublishStep" . | trim | indent 10) }}
 
           log "done"
 {{- end -}}
 {{- if and (include "bp-stalwart-sovereign.active" .) .Values.setupJob.enabled }}
 {{- $pod := include "bp-stalwart-sovereign.setupPodTemplate" . }}
+{{- $hashed := printf "%s/%v/%v" $pod .Values.setupJob.activeDeadlineSeconds .Values.setupJob.backoffLimit }}
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: {{ printf "%s-setup-%s" (include "bp-stalwart-sovereign.fullname" .) ($pod | sha256sum | trunc 10) }}
+  name: {{ printf "%s-setup-%s" (include "bp-stalwart-sovereign.fullname" .) ($hashed | sha256sum | trunc 10) }}
   labels:
     {{- include "bp-stalwart-sovereign.labels" . | nindent 4 }}
 spec:

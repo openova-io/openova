@@ -2,8 +2,9 @@ package main
 
 // The raw manifests of clusters/_template/infrastructure at the three stages
 // (SEC-330; docs/RUNBOOKS.md section 2.29). No template renders them: they
-// read the address and the CA file from the ConfigMap openbao-client-vars of
+// read the address from the ConfigMap openbao-client-vars of
 // bp-openbao, through the postBuild of the Kustomizations that apply them.
+// The CA file is the same at every stage and stands in the manifests.
 // The table renders that ConfigMap at every stage from the chart's own
 // source, gives its values to the manifests as Flux does, and holds that
 // every place dials what the server of the stage serves and names the CA the
@@ -49,13 +50,6 @@ func clientVars(t *testing.T, address string) map[string]string {
 				t.Errorf("%s takes the address from %s, want openbao.baoAddr", varsFile, name)
 			}
 			return address
-		},
-		"hasPrefix": func(prefix, s string) bool { return strings.HasPrefix(s, prefix) },
-		"ternary": func(yes, no string, test bool) string {
-			if test {
-				return yes
-			}
-			return no
 		},
 		"quote": func(s string) string { return `"` + s + `"` },
 	}).Parse(treeFile(t, varsFile))
@@ -107,13 +101,22 @@ func TestRawManifestsFollowTheStage(t *testing.T) {
 	for _, stage := range []string{stagePlain, stageBoth, stageTLS} {
 		address := defineOf(t, "platform/openbao/chart/templates/_helpers.tpl", `openbao\.listenerAddress`, map[string]any{"stage": stage, "host": host})
 		ports := strings.Split(strings.Trim(defineOf(t, "platform/openbao/chart/templates/_helpers.tpl", `openbao\.listenerPorts`, stage), "[]"), ",")
-		want, wantCA := "https://"+host+":8202", caFile
+		want := "https://" + host + ":8202"
 		if stage == stagePlain {
-			// The first stage changes nothing: the address the register
-			// held, and no CA file in the environment of the engine.
-			want, wantCA = kitAddress, ""
+			// The first stage dials the address the register held.
+			want = kitAddress
 		}
 		vars := clientVars(t, address)
+		if len(vars) == 0 {
+			t.Errorf("%s: %s holds no variable", stage, varsFile)
+		}
+		// Flux writes a value into YAML without quotes, where an empty one
+		// is null: no variable is empty at any stage.
+		for k, v := range vars {
+			if v == "" {
+				t.Errorf("%s: %s holds %s empty, which Flux applies as null", stage, varsFile, k)
+			}
+		}
 		subst := func(s string) string {
 			for k, v := range vars {
 				s = strings.ReplaceAll(s, "${"+k+"}", v)
@@ -138,11 +141,12 @@ func TestRawManifestsFollowTheStage(t *testing.T) {
 			}
 		}
 		// The engine pod: the vault provider of the day-2 modules and the key
-		// provider of the state read the CA file from the environment.
+		// provider of the state read the CA file from the environment, at every
+		// stage: the CA is there at every stage, and an empty value is null.
 		engine := subst(treeFile(t, infra+"providers/base/provider-opentofu.yaml"))
 		for _, name := range []string{"VAULT_CACERT", "BAO_CACERT"} {
-			if !strings.Contains(engine, "- name: "+name+"\n                  value: \""+wantCA+"\"\n") {
-				t.Errorf("%s: the engine pod has no %s with value %q", stage, name, wantCA)
+			if !strings.Contains(engine, "- name: "+name+"\n                  value: "+caFile+"\n") {
+				t.Errorf("%s: the engine pod has no %s with value %q", stage, name, caFile)
 			}
 		}
 	}

@@ -5,7 +5,7 @@ metadata:
   annotations:
     catalyst.openova.io/provider: aws
 spec:
-  version: 1.0.1
+  version: 1.0.2
   card:
     title: AWS cloud controller
     summary: |

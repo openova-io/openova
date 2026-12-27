@@ -66,15 +66,15 @@ export const PLATFORM_COMPONENTS: PlatformComponent[] = [
 ]
 
 export const COMPONENT_CATEGORIES: Record<ComponentCategory, { label: string; color: string }> = {
-  networking: { label: 'Networking', color: 'text-[--color-info]' },
-  security: { label: 'Security', color: 'text-[--color-warning]' },
-  observability: { label: 'Observability', color: 'text-[--color-brand-400]' },
+  networking: { label: 'Networking', color: 'text-[var(--color-info)]' },
+  security: { label: 'Security', color: 'text-[var(--color-warning)]' },
+  observability: { label: 'Observability', color: 'text-[var(--color-brand-400)]' },
   storage: { label: 'Storage', color: 'text-[oklch(75%_0.15_180)]' },
-  gitops: { label: 'GitOps', color: 'text-[--color-success]' },
+  gitops: { label: 'GitOps', color: 'text-[var(--color-success)]' },
   data: { label: 'Data', color: 'text-[oklch(75%_0.18_300)]' },
   scaling: { label: 'Scaling', color: 'text-[oklch(78%_0.17_60)]' },
   registry: { label: 'Registry', color: 'text-[oklch(72%_0.15_200)]' },
   backup: { label: 'Backup', color: 'text-[oklch(70%_0.12_30)]' },
   dns: { label: 'DNS', color: 'text-[oklch(75%_0.14_160)]' },
-  iac: { label: 'IaC', color: 'text-[--color-brand-300]' },
+  iac: { label: 'IaC', color: 'text-[var(--color-brand-300)]' },
 }

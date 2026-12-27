@@ -61,6 +61,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 4m
   interval: 15m
   releaseName: cert-manager-issuers
   # Co-located with cert-manager so the ClusterIssuers' ACME account-key

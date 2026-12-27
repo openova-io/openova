@@ -34,6 +34,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
@@ -142,6 +143,16 @@ func (r *redirectAllToServer) RoundTrip(req *http.Request) (*http.Response, erro
 	return http.DefaultTransport.RoundTrip(&rewritten)
 }
 
+// regionKeysForExport is every name under which the second regions of dep may
+// report in.
+func regionKeysForExport(dep *Deployment) []string {
+	var out []string
+	for _, keys := range kubeconfigroute.ExportKeys(dep.Request.Regions, nil) {
+		out = append(out, keys...)
+	}
+	return out
+}
+
 // runExportWithFakeChroot wires exportSecondaryKubeconfigsToChild to a
 // fakeChrootServer, overriding the network transport for the duration
 // of the call. Returns once the export finishes (per the WaitGroup).
@@ -162,12 +173,7 @@ func runExportWithFakeChroot(t *testing.T, h *Handler, dep *Deployment, fqdn, de
 		t.Fatalf("test setup: CATALYST_K8SCACHE_KUBECONFIGS_DIR not set")
 	}
 	url := "https://api." + fqdn + "/api/v1/sovereign/secondary-kubeconfig"
-	fileWait := secondaryKubeconfigFileWaitBudget
-	if v := os.Getenv("CATALYST_D16_EXPORT_FILE_WAIT_SECONDS"); v != "" {
-		if d, perr := time.ParseDuration(v + "s"); perr == nil {
-			fileWait = d
-		}
-	}
+	fileWait := kubeconfigroute.FileWait()
 	pollInt := secondaryKubeconfigFilePollInterval
 	if v := os.Getenv("CATALYST_D16_EXPORT_FILE_POLL_SECONDS"); v != "" {
 		if d, perr := time.ParseDuration(v + "s"); perr == nil {
@@ -183,8 +189,7 @@ func runExportWithFakeChroot(t *testing.T, h *Handler, dep *Deployment, fqdn, de
 		wg.Add(1)
 		go func(regionKey string) {
 			defer wg.Done()
-			path := filepath.Join(dir, depID+"-"+regionKey+".yaml")
-			raw, ok := h.waitForSecondaryKubeconfig(path, fileWait, pollInt, depID, regionKey)
+			raw, _, ok := h.waitForSecondaryKubeconfig(dir, depID, []string{regionKey}, fileWait, pollInt)
 			if !ok {
 				return
 			}

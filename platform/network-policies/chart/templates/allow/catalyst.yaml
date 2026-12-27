@@ -9,7 +9,9 @@ app.kubernetes.io/component=sovereign-release (internal/lifecycle/release_job.go
 and files/release/release-run.sh of the cutover chart). No other pod of the
 cutover runs here: its day-two reconciler is deleted (SOV-540), and no rule
 of this file selects that component, so a pod given its label later gets the
-rules every pod gets and no outside host. Written from
+rules every pod gets and no outside host. The CronJob pack-push of kit slot 06c
+runs here too: it reads the provider pack of the running release and pushes it
+to the local Gitea. Written from
 the charts, the steps and the code, not yet from a measured flow report: the
 24-hour audit run is its proof (platform/network-policies/audit/README.md).
 In: nothing. No step renders a Service.
@@ -23,7 +25,8 @@ pushes of harbor-prewarm and the release, and the probes of the registry
 pivot) by its DNS name and through the gateway, the entities ingress, host
 and remote-node on 443; the API server.
 Out, by pod (the list pods): on 443, the origin registry that
-sovereign-ops closure-copy reads in harbor-prewarm and the release,
+sovereign-ops closure-copy reads in harbor-prewarm and the release, and
+pack-push until the cutover,
 closureCopy.originHost (ghcr.io), and the host its blobs
 redirect to, pkg-containers.githubusercontent.com; github.com for the release
 alone, whose release-region.sh fetches the upstream (upstream.repoURL);
@@ -71,6 +74,13 @@ egress:
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
 pods:
+  - matchLabels: {app.kubernetes.io/name: pack-push}
+    egress:
+      - toFQDNs:
+          {{- range $origin }}
+          - matchName: {{ . | quote }}
+          {{- end }}
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
   - matchLabels: {cutover.openova.io/step: harbor-prewarm}
     egress:
       - toFQDNs:

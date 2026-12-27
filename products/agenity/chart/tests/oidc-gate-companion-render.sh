@@ -3,7 +3,7 @@
 #
 # Every per-Org agenity install must AUTOMATICALLY get a chart-managed
 # bp-oidc-gate companion in front of its host (zero-click SSO + spaTokenSeed
-# no-paste landing) — NOT the agnstar walk's hand-created drift-disabled live
+# no-paste landing) — NOT the acme walk's hand-created drift-disabled live
 # instance. This test asserts the durable contract:
 #
 #   1. GATED install (hostname set, oidcGate.enabled default true):
@@ -30,13 +30,14 @@ set -euo pipefail
 chart_dir="${1:-$(cd "$(dirname "$0")/.." && pwd)}"
 helm="${HELM_BIN:-helm}"
 
-HOST=agenity.agnstar.omani.homes
-FQDN=agnstar.omani.homes
+HOST=agenity.acme.omani.homes
+FQDN=acme.omani.homes
 
 render_gated() {
   "$helm" template agenity "$chart_dir" \
     --set "sovereignFqdn=$FQDN" \
     --set "httpRoute.hostnames[0]=$HOST" \
+    --set "oidcGate.allowedGroups[0]=acme" \
     --api-versions "cilium.io/v2" \
     --api-versions "external-secrets.io/v1" \
     "$@" 2>/dev/null
@@ -46,12 +47,12 @@ render_gated() {
 echo "[oidc-gate-companion] Case 1: gated per-Org install renders the gate + suppresses chart route"
 g="$(render_gated)"
 
-grep -qE 'name: "oidc-gate-agenity-agnstar"' <<<"$g"                  || { echo "FAIL: no gate Deployment/Service/HTTPRoute oidc-gate-agenity-agnstar" >&2; echo "$g" >&2; exit 1; }
+grep -qE 'name: "oidc-gate-agenity-acme"' <<<"$g"                  || { echo "FAIL: no gate Deployment/Service/HTTPRoute oidc-gate-agenity-acme" >&2; echo "$g" >&2; exit 1; }
 grep -qE 'kind: Deployment' <<<"$g"                                   || { echo "FAIL: no gate Deployment" >&2; exit 1; }
-grep -qE 'name: "oidc-gate-agenity-agnstar-sso-registration"' <<<"$g" || { echo "FAIL: no AppRegistration ConfigMap" >&2; exit 1; }
-grep -qE 'sso.openova.io/app-registration: "agenity-agnstar"' <<<"$g" || { echo "FAIL: AppRegistration not labelled for bp-sso-bridge" >&2; exit 1; }
+grep -qE 'name: "oidc-gate-agenity-acme-sso-registration"' <<<"$g" || { echo "FAIL: no AppRegistration ConfigMap" >&2; exit 1; }
+grep -qE 'sso.openova.io/app-registration: "agenity-acme"' <<<"$g" || { echo "FAIL: AppRegistration not labelled for bp-sso-bridge" >&2; exit 1; }
 grep -qE 'kind: ExternalSecret' <<<"$g"                               || { echo "FAIL: no client-secret ExternalSecret (with external-secrets API)" >&2; exit 1; }
-grep -qE 'key: "sso/sovereign/agenity-agnstar"' <<<"$g"               || { echo "FAIL: ExternalSecret remoteRef not sso/sovereign/agenity-agnstar" >&2; exit 1; }
+grep -qE 'key: "sso/sovereign/agenity-acme"' <<<"$g"               || { echo "FAIL: ExternalSecret remoteRef not sso/sovereign/agenity-acme" >&2; exit 1; }
 # #5416 — the cookie secret is NO LONGER a chart-minted Secret. It is carried in
 # the SAME bp-sso-bridge/OpenBao bundle as the client secret and delivered by the
 # `-oidc` ExternalSecret, because a chart-minted value is generated INDEPENDENTLY
@@ -67,15 +68,17 @@ grep -qE 'key: "sso/sovereign/agenity-agnstar"' <<<"$g"               || { echo 
 # read a per-region value — exactly the inert-copy trap hubble was carrying.
 grep -qE 'cookie-secret: "\{\{ \.cookie_secret \}\}"' <<<"$g"         || { echo "FAIL: -oidc ExternalSecret template does not publish a cookie-secret key (#5416)" >&2; echo "$g" >&2; exit 1; }
 grep -qE 'property: cookie_secret' <<<"$g"                            || { echo "FAIL: -oidc ExternalSecret does not resolve the shared bundle's cookie_secret (#5416)" >&2; exit 1; }
-grep -qzE 'name: OAUTH2_PROXY_COOKIE_SECRET[[:space:]]+valueFrom:[[:space:]]+secretKeyRef:[[:space:]]+name: "oidc-gate-agenity-agnstar-oidc"[[:space:]]+key: cookie-secret' <<<"$g" \
-  || { echo "FAIL: OAUTH2_PROXY_COOKIE_SECRET is not consumed from oidc-gate-agenity-agnstar-oidc#cookie-secret (#5416)" >&2; echo "$g" >&2; exit 1; }
+grep -qzE 'secretName: "oidc-gate-agenity-acme-oidc"[[:space:]]+defaultMode: 0440[[:space:]]+items:[[:space:]]+- key: client-secret[[:space:]]+path: client-secret[[:space:]]+- key: cookie-secret[[:space:]]+path: cookie-secret' <<<"$g" \
+  || { echo "FAIL: the gate does not mount oidc-gate-agenity-acme-oidc#cookie-secret (#5416)" >&2; echo "$g" >&2; exit 1; }
+grep -qE -- '--cookie-secret-file=/var/run/secrets/openova/cookie-secret$' <<<"$g" \
+  || { echo "FAIL: the proxy does not read the mounted cookie secret (#5416)" >&2; echo "$g" >&2; exit 1; }
 # Regression guard: no chart-minted per-region cookie value may come back.
-if grep -qE 'name: "oidc-gate-agenity-agnstar-cookie"' <<<"$g"; then
+if grep -qE 'name: "oidc-gate-agenity-acme-cookie"' <<<"$g"; then
   echo "FAIL: a chart-minted cookie Secret rendered — that value is generated per region and breaks ~50% of requests behind the shared VIP (#5416)" >&2; exit 1
 fi
-grep -qE -- '--client-id=agenity-agnstar' <<<"$g"                     || { echo "FAIL: oauth2-proxy --client-id not agenity-agnstar" >&2; exit 1; }
+grep -qE -- '--client-id=agenity-acme' <<<"$g"                     || { echo "FAIL: oauth2-proxy --client-id not agenity-acme" >&2; exit 1; }
 grep -qE -- '--upstream=http://agenity-bp-agenity\..*\.svc\.cluster\.local:8080' <<<"$g" || { echo "FAIL: gate --upstream not the agenity Service" >&2; echo "$g" >&2; exit 1; }
-grep -qE -- '--login-url=https://auth\.agnstar\.omani\.homes/realms/sovereign.*kc_idp_hint=catalyst-pin' <<<"$g" || { echo "FAIL: silent SSO login-url/kc_idp_hint missing" >&2; exit 1; }
+grep -qE -- '--login-url=https://auth\.acme\.omani\.homes/realms/sovereign.*kc_idp_hint=catalyst-pin' <<<"$g" || { echo "FAIL: silent SSO login-url/kc_idp_hint missing" >&2; exit 1; }
 echo "  PASS — gate resource set rendered"
 
 # spaTokenSeed redirect present (Exact / -> /app/?token=sso 302)
@@ -93,7 +96,7 @@ fi
 echo "  PASS — chart's own HTTPRoute suppressed (gate owns the host)"
 
 # gateway-ingress CNP admits the ingress entity to the gate
-grep -qE 'name: "oidc-gate-agenity-agnstar-gateway-ingress"' <<<"$g" || { echo "FAIL: no gate gateway-ingress CiliumNetworkPolicy" >&2; exit 1; }
+grep -qE 'name: "oidc-gate-agenity-acme-gateway-ingress"' <<<"$g" || { echo "FAIL: no gate gateway-ingress CiliumNetworkPolicy" >&2; exit 1; }
 grep -qE 'kind: CiliumNetworkPolicy' <<<"$g"                          || { echo "FAIL: no CiliumNetworkPolicy" >&2; exit 1; }
 grep -qE 'port: "4180"' <<<"$g"                                       || { echo "FAIL: gate CNP not admitting port 4180" >&2; exit 1; }
 echo "  PASS — gateway-entity CNP present"
@@ -109,8 +112,8 @@ echo "  PASS — gateway-entity CNP present"
 # Scope every egress assertion to the egress CNP document ONLY — a match that
 # leaks in from another doc (e.g. the agenity workload's own egress CNP) would
 # pass vacuously while the gate still had no egress.
-eg="$(echo "$g" | awk 'BEGIN{RS="\n---\n"} /name: "oidc-gate-agenity-agnstar-egress"/')"
-[ -n "$eg" ] || { echo "FAIL: no gate egress CiliumNetworkPolicy oidc-gate-agenity-agnstar-egress (#5617) — under per-Org default-deny the OAuth callback 500s on a DNS timeout" >&2; echo "$g" >&2; exit 1; }
+eg="$(echo "$g" | awk 'BEGIN{RS="\n---\n"} /name: "oidc-gate-agenity-acme-egress"/')"
+[ -n "$eg" ] || { echo "FAIL: no gate egress CiliumNetworkPolicy oidc-gate-agenity-acme-egress (#5617) — under per-Org default-deny the OAuth callback 500s on a DNS timeout" >&2; echo "$g" >&2; exit 1; }
 # (1) kube-dns :53 UDP+TCP — DNS is load-bearing under default-deny.
 grep -qE 'k8s-app: kube-dns' <<<"$eg"                     || { echo "FAIL: egress CNP has no kube-dns rule (#5617)" >&2; echo "$eg" >&2; exit 1; }
 grep -qzE 'port: "53"[[:space:]]+protocol: UDP' <<<"$eg"  || { echo "FAIL: egress CNP does not allow :53 UDP (#5617)" >&2; echo "$eg" >&2; exit 1; }
@@ -139,14 +142,14 @@ fi
 echo "  PASS — #5617 egress CNP present (kube-dns + keycloak 80/8080 + upstream, identity-based only)"
 
 # world:443 discovery fallback renders ONLY when keycloakInternalURL is unset
-wg="$(render_gated --set oidcGate.keycloakInternalURL="" | awk 'BEGIN{RS="\n---\n"} /name: "oidc-gate-agenity-agnstar-egress"/')"
+wg="$(render_gated --set oidcGate.keycloakInternalURL="" | awk 'BEGIN{RS="\n---\n"} /name: "oidc-gate-agenity-acme-egress"/')"
 grep -qE '\- world' <<<"$wg"    || { echo "FAIL: keycloakInternalURL unset but egress CNP has no world:443 discovery fallback (#5617)" >&2; echo "$wg" >&2; exit 1; }
 grep -qE 'port: "443"' <<<"$wg" || { echo "FAIL: world discovery fallback not on :443 (#5617)" >&2; echo "$wg" >&2; exit 1; }
 echo "  PASS — world:443 fallback renders only in public-discovery mode"
 
 # vacuity check (both directions): networkPolicy.enabled=false → NO egress CNP
 npoff="$(render_gated --set networkPolicy.enabled=false)"
-if grep -qE 'name: "oidc-gate-agenity-agnstar-egress"' <<<"$npoff"; then
+if grep -qE 'name: "oidc-gate-agenity-acme-egress"' <<<"$npoff"; then
   echo "FAIL: egress CNP rendered with networkPolicy.enabled=false" >&2; exit 1
 fi
 echo "  PASS — egress CNP suppressed when networkPolicy.enabled=false"

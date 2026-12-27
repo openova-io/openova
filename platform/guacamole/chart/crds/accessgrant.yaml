@@ -64,7 +64,7 @@ spec:
                   x-kubernetes-validations:
                     - {rule: self == oldSelf, message: spec.subject is immutable}
                   properties:
-                    email: {type: string, maxLength: 254, pattern: '^[a-z0-9._%+-]+@[a-z0-9.-]+$', description: The identity the gate presents, in lower case.}
+                    email: {type: string, maxLength: 254, pattern: '^[a-z0-9._%+-]+@[a-z0-9.-]+$', description: 'The identity the gate presents, in lower case.'}
                 account: {type: string, minLength: 1, maxLength: 64, description: The account of the session. A target of kind pod offers none.}
                 reason: {type: string, minLength: 10, maxLength: 500}
                 ticket: {type: string, minLength: 1, maxLength: 80, description: A change or incident reference.}
@@ -84,7 +84,7 @@ spec:
                     type: object
                     required: [by, at]
                     properties:
-                      by: {type: string, maxLength: 254, pattern: '^[a-z0-9._%+-]+@[a-z0-9.-]+$', description: The approver's e-mail, in lower case.}
+                      by: {type: string, maxLength: 254, pattern: '^[a-z0-9._%+-]+@[a-z0-9.-]+$', description: 'The approver''s e-mail, in lower case.'}
                       at: {type: string, format: date-time}
                 suspended: {type: boolean, default: false}
                 suspendReason: {type: string, maxLength: 300}

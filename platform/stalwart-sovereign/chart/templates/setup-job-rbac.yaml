@@ -14,8 +14,11 @@ could use it.
     resourceNames, so it is a rule of its own.
   - Role in the pin namespace (kube-system): create the CoreDNS extension
     ConfigMap, and read and patch it by name.
+  - Role in the namespace of the network registry (flux-system): read that one
+    ConfigMap by name, for the addresses of the SPF record. Not rendered when
+    dns.spf.sendingAddresses names them.
 
-The mirror and pin Roles and RoleBindings live in those namespaces, so they
+The mirror, pin and registry Roles and RoleBindings live in those namespaces, so they
 must exist when the release is installed.
 */}}
 {{- if and (include "bp-stalwart-sovereign.active" .) .Values.setupJob.enabled }}
@@ -134,6 +137,38 @@ roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: Role
   name: {{ include "bp-stalwart-sovereign.fullname" . }}-pin
+subjects:
+  - kind: ServiceAccount
+    name: {{ include "bp-stalwart-sovereign.serviceAccountName" . }}
+    namespace: {{ .Release.Namespace | quote }}
+{{- end }}
+{{- if include "bp-stalwart-sovereign.registryRead" . }}
+{{- $reg := .Values.dns.publish.registry }}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ include "bp-stalwart-sovereign.fullname" . }}-registry
+  namespace: {{ $reg.namespace | quote }}
+  labels:
+    {{- include "bp-stalwart-sovereign.labels" . | nindent 4 }}
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    resourceNames: [{{ $reg.configMapName | quote }}]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ include "bp-stalwart-sovereign.fullname" . }}-registry
+  namespace: {{ $reg.namespace | quote }}
+  labels:
+    {{- include "bp-stalwart-sovereign.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ include "bp-stalwart-sovereign.fullname" . }}-registry
 subjects:
   - kind: ServiceAccount
     name: {{ include "bp-stalwart-sovereign.serviceAccountName" . }}

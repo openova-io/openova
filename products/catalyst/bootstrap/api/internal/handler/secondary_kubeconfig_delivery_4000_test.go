@@ -22,6 +22,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 )
 
@@ -102,7 +103,7 @@ func TestExportSecondaryKubeconfigs_ForwardsKeyTheSpecMisses(t *testing.T) {
 	dep.mu.Lock()
 	specKeys := regionKeysForExport(dep)
 	dep.mu.Unlock()
-	if containsStr(specKeys, "me-east-215-b-1") {
+	if slices.Contains(specKeys, "me-east-215-b-1") {
 		t.Fatalf("test premise broken: spec keys %v already contain the on-disk key", specKeys)
 	}
 
@@ -124,7 +125,7 @@ func TestExportSecondaryKubeconfigs_ForwardsKeyTheSpecMisses(t *testing.T) {
 // runExportToChrootWithUnion mirrors exportSecondaryKubeconfigsToChild's
 // region-key UNION (spec ∪ on-disk) + per-region POST, routing the network leg
 // at the fake chroot server. Kept local so the test exercises the SAME
-// onDiskSecondaryKubeconfigKeys + containsStr seam the production path uses
+// onDiskSecondaryKubeconfigKeys + ExportKeys seam the production path uses
 // without needing to monkey-patch the global transport.
 func runExportToChrootWithUnion(t *testing.T, h *Handler, dep *Deployment, fqdn, depID string, srv *httptest.Server) {
 	t.Helper()
@@ -133,7 +134,7 @@ func runExportToChrootWithUnion(t *testing.T, h *Handler, dep *Deployment, fqdn,
 	dep.mu.Unlock()
 	dir := secondaryKubeconfigsDir()
 	for _, k := range onDiskSecondaryKubeconfigKeys(dir, depID) {
-		if !containsStr(regions, k) {
+		if !slices.Contains(regions, k) {
 			regions = append(regions, k)
 		}
 	}

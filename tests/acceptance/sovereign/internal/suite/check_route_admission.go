@@ -15,15 +15,16 @@ import (
 )
 
 // Check NET-G11, route admission by owner (NET-191). For every Organization
-// with a public parent domain, the organization controller and the
-// catalyst-api write a listener pair on the console Gateway
-// kube-system/cilium-gateway-console: console-https-<label> and
-// console-http-<label>, host name *.<label>.<parent>. Both admit HTTPRoutes
-// only from the Organization's namespace <label> and from catalyst-system,
-// where the console's route of console.<label>.<parent> is written
+// with a public parent domain, the organization controller writes a listener
+// pair on the console Gateway kube-system/cilium-gateway-console:
+// console-https-<label> and console-http-<label>, host name
+// *.<label>.<parent>. The HTTPS listener admits HTTPRoutes only from the
+// Organization's namespace <label> and from catalyst-system, where the
+// console's route of console.<label>.<parent> is written; the plain listener
+// admits only the redirect to https in the Gateway's own namespace
 // (core/controllers/pkg/orglistener). The check proves it with one route of
-// an Organization A: the listeners of A admit it and those of a second
-// Organization B refuse it.
+// an Organization A: the HTTPS listener of A admits it, and the plain listener
+// of A and both listeners of a second Organization B refuse it.
 //
 // The regions. Only the first region of the run is asked, the region the API
 // runs in (as CLD-G07 and CMP-G02 read it): its console Gateway and the host
@@ -44,13 +45,13 @@ import (
 // Service of any type is created. Its parentRefs name the four listeners of A
 // and B by sectionName, and its host names are net-g11-<tag>.<label>.<parent>
 // of A and of B, so every listener matches it by host name and only the
-// namespace decides. Its one rule has no backend: the route serves nothing
+// namespace decides, on the plain listener of A as well. Its one rule has no backend: the route serves nothing
 // even where it is admitted.
 //
 // The assertions, on that route once the gateway controller has written a
-// condition Accepted for each of the four listeners (or the wait ended): each
-// listener of A has Accepted=True with the reason Accepted, and each listener
-// of B has Accepted=False with the reason NotAllowedByListeners. Any other
+// condition Accepted for each of the four listeners (or the wait ended): the
+// HTTPS listener of A has Accepted=True with the reason Accepted, and each of
+// the other three has Accepted=False with the reason NotAllowedByListeners. Any other
 // reason fails: such a route was refused for its host name or its section, not
 // for its owner. A listener without a condition Accepted fails: nothing was
 // measured.
@@ -86,9 +87,10 @@ func (routeAdmissionCheck) ID() string { return routeAdmissionID }
 // namespace) and its zone <label>.<parent>.
 type routeOrg struct{ label, zone string }
 
-func (o routeOrg) listeners() []string {
-	return []string{"console-https-" + o.label, "console-http-" + o.label}
-}
+func (o routeOrg) https() string { return "console-https-" + o.label }
+func (o routeOrg) plain() string { return "console-http-" + o.label }
+
+func (o routeOrg) listeners() []string { return []string{o.https(), o.plain()} }
 
 // routeOrgs returns the Organizations with a listener pair on gw, sorted by label.
 func routeOrgs(gw kube.Object) []routeOrg {
@@ -229,7 +231,8 @@ func (r *routeRun) create(ctx context.Context) func(ev Evidence) error {
 }
 
 // judge waits until the route holds a condition Accepted for every listener
-// of A and B, and records one step for A and one for B on what it read.
+// of A and B, and records one step for the listener that must admit it and one
+// for those that must refuse it.
 func (r *routeRun) judge(ctx context.Context) {
 	listeners := append(r.a.listeners(), r.b.listeners()...)
 	seen := map[string]string{}
@@ -249,12 +252,15 @@ func (r *routeRun) judge(ctx context.Context) {
 		return all, fmt.Sprint(seen), nil
 	})
 	for _, side := range []struct {
-		org        routeOrg
+		listeners  []string
 		what, want string
-	}{{r.a, "admit the route of A", "True/Accepted"}, {r.b, "refuse the route of A", "False/" + routeRefused}} {
-		r.step("the listeners "+strings.Join(side.org.listeners(), " and ")+" of "+side.org.label+" "+side.what+" (Accepted="+side.want+")", func(ev Evidence) error {
+	}{
+		{[]string{r.a.https()}, "each admit the route of A", "True/Accepted"},
+		{[]string{r.a.plain(), r.b.https(), r.b.plain()}, "each refuse the route of A", "False/" + routeRefused},
+	} {
+		r.step("the listeners "+strings.Join(side.listeners, ", ")+": "+side.what+" (Accepted="+side.want+")", func(ev Evidence) error {
 			bad := []string{}
-			for _, l := range side.org.listeners() {
+			for _, l := range side.listeners {
 				ev[l] = seen[l]
 				switch seen[l] {
 				case side.want:

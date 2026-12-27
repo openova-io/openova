@@ -46,7 +46,7 @@ regions() { printf 'secretRegions:\n  selfRegion: "%s"\n  regions: %s\n' "$1" "'
 
 ES='select(.kind == "ExternalSecret" and .metadata.name == "harbor-admin")'
 PS='select(.kind == "PushSecret")'
-SEED='select(.kind == "Job" and (.metadata.name | test("^secrets-seed-")))'
+SEED='select(.kind == "Job" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$")))'
 REF='.spec.target.template.metadata.annotations["reflector.v1.k8s.emberstack.com/'
 KEY=openova/apps/harbor/harbor-admin/e1
 
@@ -61,7 +61,7 @@ eq "$(q "$ES | .spec.target.template.data.HARBOR_ADMIN_PASSWORD" single)" '{{ .p
 eq "$(q "$ES | .spec.target.template.data.password" single)" '{{ .password }}' "key password"
 eq "$(q "$ES | ${REF}reflection-allowed-namespaces\"]" single)" catalyst "reflection-allowed-namespaces"
 eq "$(q "$ES | ${REF}reflection-auto-namespaces\"]" single)" catalyst "reflection-auto-namespaces"
-eq "$(q 'select(.kind == "ConfigMap" and (.metadata.name | test("^secrets-seed-"))) | .data.plan' single)" \
+eq "$(q 'select(.kind == "ConfigMap" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$"))) | .data.plan' single)" \
   "$KEY 32 0 seed:harbor-admin/HARBOR_ADMIN_PASSWORD self" "seed plan"
 eq "$(count "$PS" single)" 0 "PushSecrets in one region"
 eq "$(q 'select(.kind == "Deployment" and .metadata.name == "harbor-core") | .spec.template.spec.containers[0].env[] | select(.name == "HARBOR_ADMIN_PASSWORD") | .valueFrom.secretKeyRef.name + "/" + .valueFrom.secretKeyRef.key' single)" \

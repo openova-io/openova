@@ -17,8 +17,9 @@
 #       command tfvars-regenerate built from <dir>; there it
 #         copy        copies the working directory of <id> into a temporary directory, without
 #                     .terraform, and stages the module of <dir> in it the way the engine does
-#                     (the module's *.tf and *.tftpl files, those of seal/, _shared beside it);
-#                     the module files the copy held before are removed first;
+#                     (the whole module without the entries notStaged of the engine names,
+#                     _shared beside it; see pack_module);
+#                     the .tf and .tftpl files the copy held before are removed first;
 #         regenerate  writes the variables file again from the deployment record with
 #                     tfvars-regenerate, which validates it against the cloud profiles of <dir>,
 #                     checks it against the provider contract of <dir> and prints only the
@@ -113,15 +114,7 @@ stage() {
     cp -a "$f" "$dst/" || { echo "${f##*/} could not be copied" | lines; rc=1; }
   done
   rm -f "$dst"/*.tf "$dst"/*.tftpl "$dst"/seal/*.tf "$dst"/seal/*.tftpl
-  for f in "$mod"/*.tf "$mod"/*.tftpl; do
-    [ -e "$f" ] && { cp "$f" "$dst/" || rc=1; }
-  done
-  if [ -d "$mod/seal" ]; then
-    mkdir -p "$dst/seal" || rc=1
-    for f in "$mod/seal"/*.tf "$mod/seal"/*.tftpl; do
-      [ -e "$f" ] && { cp "$f" "$dst/seal/" || rc=1; }
-    done
-  fi
+  if [ -d "$mod" ]; then cp -R "$mod/." "$dst/" || rc=1; fi
   [ -f "$dst/main.tf" ] || { echo "the module of the commit under test has no main.tf" | lines; rc=1; }
 }
 # check_plan <suffix>: init and plan in the copy of one provider group.
@@ -167,9 +160,7 @@ else
       stage "$suffix" "$t/in/modules/$provider"
     fi
   done < "$t/groups"
-  for f in "$t/in/_shared"/*.tf "$t/in/_shared"/*.tftpl; do
-    [ -e "$f" ] && { cp "$f" "$t/w/_shared/" || rc=1; }
-  done
+  cp -R "$t/in/_shared/." "$t/w/_shared/" || rc=1
 fi
 finish "$rc"
 [ "$rc" = 0 ] || exit 0
@@ -229,6 +220,16 @@ pack_providers() {
   done
 }
 
+# pack_module <dir> <out>: the module folder as the engine stages it (stageTree and notStaged of
+# products/catalyst/bootstrap/api/internal/provisioner/provisioner.go): whole, links followed,
+# without hidden entries, tests, state, plan and variables files.
+pack_module() {
+  mkdir -p "$2" && cp -RL "$1/." "$2/" || return 1
+  find "$2" -mindepth 1 \( -name '.*' -o -type d \( -name tests -o -name testdata \) \
+    -o -type f \( -name '*.tftest.hcl' -o -name '*.tofutest.hcl' -o -name '*.tfstate' -o -name '*.tfstate.*' \
+    -o -name tfplan -o -name '*.tfplan' -o -name '*.tfvars' -o -name '*.tfvars.json' \) \) -prune -exec rm -rf {} +
+}
+
 run_check() {
   local id="" cand="" result="" kc="${KUBECONFIG:-}" ns=catalyst target=deploy/catalyst-api transcript="" bin=""
   while [ $# -gt 0 ]; do
@@ -280,20 +281,16 @@ print(" ".join(dict.fromkeys([first] + [(g.get("provider") or "").strip() or fir
       if [ ! -f "$mod/main.tf" ]; then
         abort "the commit under test has no module infra/providers/$p"; missing=yes; break
       fi
-      mkdir -p "$out"
-      find "$mod" -maxdepth 1 -type f \( -name '*.tf' -o -name '*.tftpl' \) -exec cp {} "$out/" \;
-      if [ -d "$mod/seal" ]; then
-        mkdir -p "$out/seal"
-        find "$mod/seal" -maxdepth 1 -type f \( -name '*.tf' -o -name '*.tftpl' \) -exec cp {} "$out/seal/" \;
+      if ! pack_module "$mod" "$out" 2>>"$transcript"; then
+        abort "the module infra/providers/$p could not be packed"; missing=yes; break
       fi
     done
     if [ -n "$missing" ]; then
       provider=""
     else
-      if [ -d "$cand/infra/providers/_shared" ]; then
-        find "$cand/infra/providers/_shared" -maxdepth 1 -type f \( -name '*.tf' -o -name '*.tftpl' \) -exec cp {} "$pack/_shared/" \;
-      fi
-      if ! pack_providers "$cand" "$pack/providers" 2>>"$transcript"; then
+      if [ -d "$cand/infra/providers/_shared" ] && ! pack_module "$cand/infra/providers/_shared" "$pack/_shared" 2>>"$transcript"; then
+        abort "infra/providers/_shared could not be packed"; provider=""
+      elif ! pack_providers "$cand" "$pack/providers" 2>>"$transcript"; then
         abort "the provider contract and the cloud profiles of the commit under test could not be packed"; provider=""
       elif [ -n "$bin" ]; then
         cp "$bin" "$pack/bin/tfvars-regenerate"
@@ -324,6 +321,10 @@ self_test() {
   echo '{"provider": "fakecloud"}' > "$eng/tofu/$id/tofu.auto.tfvars.json"
   echo 'old' > "$eng/tofu/$id/main.tf"; echo 'old' > "$eng/tofu/$id/stale.tf"; echo 'old' > "$eng/tofu/$id/seal/main.tf"
   echo '{}' > "$eng/tofu/$id/terraform.tfstate"
+  # A module reads files of any kind; the engine keeps them in the working directory.
+  mkdir -p "$eng/tofu/$id/policies" "$cand/infra/providers/fakecloud/policies" "$cand/infra/providers/fakecloud/tests"
+  echo 'old' > "$eng/tofu/$id/policies/p.json"; echo 'new' > "$cand/infra/providers/fakecloud/policies/p.json"
+  echo '{}' > "$cand/infra/providers/fakecloud/x.auto.tfvars.json"; echo 'x' > "$cand/infra/providers/fakecloud/tests/a.tf"
   echo '{"id": "'"$id"'", "request": {"provider": "fakecloud"}}' > "$eng/deployments/$id.json"
   echo 'new' > "$cand/infra/providers/fakecloud/main.tf"; echo 'new' > "$cand/infra/providers/fakecloud/seal/main.tf"
   echo 'new' > "$cand/infra/providers/fakecloud/cloudinit-worker.tftpl"; echo 'x' > "$cand/infra/providers/fakecloud/README.md"
@@ -353,10 +354,10 @@ case "$1" in
     [ "${FAKE_INIT:-ok}" = ok ] || { printf '\342\225\267\n\342\224\202 Error: Failed to query available provider packages\n'; exit 1; }
     echo "OpenTofu has been successfully initialized!"; exit 0 ;;
   plan)
-    for f in main.tf seal/main.tf cloudinit-worker.tftpl ../_shared/cloudinit-control-plane.tftpl; do
+    for f in main.tf seal/main.tf policies/p.json cloudinit-worker.tftpl ../_shared/cloudinit-control-plane.tftpl; do
       [ "$(cat "$f" 2>/dev/null)" = new ] || { echo "Error: $f is not the new module"; exit 1; }
     done
-    [ ! -e stale.tf ] && [ ! -e README.md ] && [ ! -e .terraform ] && [ -f terraform.tfstate ] || { echo "Error: the copy is not staged"; exit 1; }
+    [ ! -e stale.tf ] && [ ! -e x.auto.tfvars.json ] && [ ! -e tests ] && [ ! -e .terraform ] && [ -f terraform.tfstate ] || { echo "Error: the copy is not staged"; exit 1; }
     grep -q regenerated tofu.auto.tfvars.json || { echo "Error: the variables file of the copy is not the regenerated one"; exit 1; }
     case "$PWD" in
       *~r1) [ -f other.tf ] || { echo "Error: the second group has not its own module"; exit 1; }; FAKE_PLAN="${FAKE_PLAN_R1:-none}" ;;
@@ -524,6 +525,9 @@ EOF
   mv "$cand/infra/providers/fakecloud" "$t/module"
   case_run 1 "rule reach: a commit without the provider's module is FAIL" 'has no module infra/providers/fakecloud'
   mv "$t/module" "$cand/infra/providers/fakecloud"
+  ln -s nowhere "$cand/infra/providers/_shared/gone.tftpl"
+  case_run 1 "rule reach: shared templates that cannot be packed are FAIL" 'infra/providers/_shared could not be packed'
+  rm -f "$cand/infra/providers/_shared/gone.tftpl"
   export PATH="$oldpath"
   # judge alone
   printf 'CLD-G12 begin copy 2026-11-18T10:00:00Z\nCLD-G12 end copy 0 2026-11-18T10:00:01Z\n' > "$t/tr"

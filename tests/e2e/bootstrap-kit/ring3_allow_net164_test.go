@@ -147,7 +147,8 @@ var n164Edges = []n164Edge{
 	{from: "entity:ingress", to: "oidc-gate", port: 4180},
 	{from: "entity:host", to: "oidc-gate", port: 4180},
 	{from: "entity:remote-node", to: "oidc-gate", port: 4180},
-	{from: "oidc-gate", to: "powerdns-admin", port: 80},
+	// The name servers' admin page: its own gate alone, of either region.
+	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-powerdns-admin", to: "powerdns-admin", port: 80, peer: true},
 	{from: "oidc-gate", to: "chargeback", port: 8080, peer: true},
 	// ACC-107: the guacamole gate alone, to the access controller, of either
 	// region: on a pair of regions (ACC-250) it dials the global Service whose
@@ -166,6 +167,7 @@ var n164Edges = []n164Edge{
 	// cnpg: the pair streams and probes across the regions.
 	{from: "cnpg", to: "cnpg", port: 5432, peer: true},
 	{from: "cnpg-system", to: "cnpg", port: 8000},
+	{from: "opentelemetry", to: "cnpg/cnpg.io/podRole=instance", port: 9187},
 	{from: "entity:host", to: "cnpg", port: 8000},
 	{from: "cnpg", to: "entity:kube-apiserver", port: 443},
 	{from: "cnpg", to: "entity:kube-apiserver", port: 6443},
@@ -178,7 +180,16 @@ var n164Edges = []n164Edge{
 	// instances and rotates the static roles of the consumers (SEC-292).
 	{from: "openbao/app.kubernetes.io/name=openbao,component=server", to: "shared-data/cnpg.io/podRole=instance", port: 5432},
 	{from: "cnpg-system", to: "shared-data", port: 8000},
+	{from: "opentelemetry", to: "shared-data/cnpg.io/podRole=instance", port: 9187},
 	{from: "entity:host", to: "shared-data", port: 8000},
+	// The archive and the scheduled backups, where the object store is the
+	// S3 gateway of SeaweedFS: the instance pods alone.
+	{from: "shared-data/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "powerdns/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "powerdns-admin/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "cnpg/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "org-services/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
+	{from: "chargeback/cnpg.io/podRole=instance", to: "seaweedfs", port: 8333},
 	{from: "shared-data", to: "openbao", port: 8200},
 	{from: "shared-data", to: "openbao", port: 8202},
 	{from: "shared-data", to: "entity:kube-apiserver", port: 443},
@@ -191,8 +202,12 @@ var n164Edges = []n164Edge{
 	{from: "powerdns-admin", to: "powerdns", port: 8081},
 	{from: "catalyst-system", to: "powerdns", port: 8081},
 	{from: "cert-manager", to: "powerdns", port: 8081},
+	// SVC-617: the setup Job of the mail server publishes the mail records of
+	// the installation's own domain.
+	{from: "platform", to: "powerdns", port: 8081},
 	{from: "qa-omantel", to: "powerdns", port: 8081},
 	{from: "cnpg-system", to: "powerdns", port: 8000},
+	{from: "opentelemetry", to: "powerdns/cnpg.io/podRole=instance", port: 9187},
 	{from: "entity:host", to: "powerdns", port: 53},
 	{from: "entity:host", to: "powerdns", port: 8000},
 	{from: "entity:world", to: "powerdns/app.kubernetes.io/name=dnsdist", port: 53, proto: "UDP"},
@@ -263,13 +278,28 @@ var n164Edges = []n164Edge{
 	{from: "catalyst-system", to: "org-services", port: 8080},
 	{from: "catalyst-system", to: "org-services", port: 8082},
 	{from: "catalyst-system", to: "axon", port: 3001},
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "notification", port: 8080, peer: true},
 	// ACC-204: catalyst-api alone forwards the disposition of a finding to the
 	// access controller of this region's cluster, on its internal port.
 	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8081},
+	// catalyst-api alone passes the Operations page through to ops-records and
+	// the Migrations page to the controller of machine migrations; the policy
+	// of each one's own chart admits it.
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "ops-records/app.kubernetes.io/name=ops-records", port: 8081},
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "vm-migration-system/app.kubernetes.io/name=bp-vm-migration,app.kubernetes.io/component=controller", port: 8080},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 443},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 6443},
 	{from: "catalyst-system", to: "entity:remote-node", port: 6443},
+	// The serving probes of the Application controller and of the continuum
+	// observer dial the gateway at the load balancer addresses in its Service's
+	// status, a node's address among them, on either listener port
+	// (core/controllers/pkg/serving/gateway_address.go).
 	{from: "catalyst-system", to: "entity:ingress", port: 443},
+	{from: "catalyst-system", to: "entity:ingress", port: 8443},
+	{from: "catalyst-system", to: "entity:host", port: 443},
+	{from: "catalyst-system", to: "entity:host", port: 8443},
+	{from: "catalyst-system", to: "entity:remote-node", port: 443},
+	{from: "catalyst-system", to: "entity:remote-node", port: 8443},
 	{from: "catalyst-system", to: "dns:pool.openova.io", port: 443},
 	{from: "catalyst-system", to: "dns:mail." + n164FQDN, port: 587},
 	{from: "catalyst-system", to: "platform", port: 587},
@@ -281,6 +311,7 @@ var n164Edges = []n164Edge{
 	{from: "entity:remote-node", to: "org-services", port: 8080},
 	{from: "chargeback", to: "org-services", port: 8085},
 	{from: "cnpg-system", to: "org-services", port: 8000},
+	{from: "opentelemetry", to: "org-services/cnpg.io/podRole=instance", port: 9187},
 	{from: "entity:host", to: "org-services", port: 8081},
 	{from: "entity:host", to: "org-services", port: 8082},
 	{from: "entity:host", to: "org-services", port: 8083},
@@ -338,6 +369,7 @@ var n164EgressOnly = []n164Edge{
 // leg from a plain pod of a target's namespace, from a session pod of the peer
 // region and on another port (ACC-132: the session label of this region's
 // cluster alone reaches it from outside guacamole); a pod
+// of the sign-on gate but the page's own, to the name servers' admin page; a pod
 // of the sign-on gate but the guacamole ones, to the access controller, the
 // gate of a region's own host from the peer region, and a peer gate of another
 // name (ACC-250: only the gate of another region's host crosses the mesh); and
@@ -374,6 +406,8 @@ var n164Unconfigured = []n164Edge{
 	{from: "acme", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443},
 	{from: "acme/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443, peer: true},
 	{from: "acme/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 22},
+	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-chargeback", to: "powerdns-admin", port: 80},
+	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-chargeback", to: "powerdns-admin", port: 80, peer: true},
 	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-chargeback", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080},
 	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-guacamole-region", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},
 	{from: "oidc-gate/catalyst.openova.io/peer-gate=chargeback", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},
@@ -391,7 +425,6 @@ var n164Unconfigured = []n164Edge{
 	{from: "catalyst", to: "dns:github.com", port: 443},
 	{from: "catalyst", to: "dns:ghcr.io", port: 443},
 	{from: "catalyst", to: "dns:harbor.openova.io", port: 443},
-	{from: "catalyst", to: "dns:charts.loft.sh", port: 443},
 	{from: "catalyst", to: "entity:remote-node", port: 6443},
 	{from: "entity:world", to: "powerdns", port: 53, proto: "UDP"},
 	{from: "entity:world", to: "powerdns", port: 53},
@@ -1084,13 +1117,19 @@ var n164Also = map[string][]string{
 // upstream (upstream.repoURL, release-region.sh); harbor-prewarm and the
 // release (which runs the candidate's step 03 as its prewarm) copy from the
 // origin registry with sovereign-ops closure-copy (closureCopy.originHost).
+// The CronJob pack-push of the kit is no template of the cutover, but its pod
+// runs in the same namespace and reads the provider pack from the same origin
+// (ORIGIN_REGISTRY_HOST) until the cutover.
 // The day-two reconciler is deleted (SOV-540): no row names it, so a rule of
 // allow-catalyst for its label admits no edge and fails step 3. The test Job of egress-block-test is in no row:
 // what it must find closed is a row of intended-denials.yaml.
 var n164CutoverDialers = map[string][]string{
 	"upstream.repoURL":       {"app.kubernetes.io/component=sovereign-release"},
-	"closureCopy.originHost": {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release"},
+	"closureCopy.originHost": {"cutover.openova.io/step=harbor-prewarm", "app.kubernetes.io/component=sovereign-release", n164PackPush},
 }
+
+// n164PackPush is the pod label by which allow-catalyst selects pack-push.
+const n164PackPush = "app.kubernetes.io/name=pack-push"
 
 // n164Reference is the text by which a template of the cutover reads each
 // key of n164CutoverDialers.
@@ -1279,6 +1318,11 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		t.Error("the release Jobs (internal/lifecycle/release_job.go) no longer carry the pod label app.kubernetes.io/component=sovereign-release, by which allow-catalyst selects them")
 	}
 	podFile["app.kubernetes.io/component=sovereign-release"] = releaseGo
+	packPush := n164Read(t, root, "clusters", "_template", "release-sync", "pack-push.yaml")
+	if !regexp.MustCompile(`(?m)^      template:\n        metadata:\n          labels:\n            app\.kubernetes\.io/name: pack-push$`).MatchString(packPush) || !strings.Contains(packPush, "- name: ORIGIN_REGISTRY_HOST\n") {
+		t.Error("the pod of the CronJob pack-push (release-sync/pack-push.yaml) no longer carries the label app.kubernetes.io/name=pack-push, by which allow-catalyst selects it, or reads no ORIGIN_REGISTRY_HOST")
+	}
+	podFile[n164PackPush] = packPush
 	for key, pods := range n164CutoverDialers {
 		if len(urls[key]) == 0 {
 			t.Errorf("the cutover's values hold no %s: the outside sources it names are not checked", key)
@@ -1289,7 +1333,7 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 				t.Errorf("no template of the cutover gives a pod the label %s", pod)
 				continue
 			}
-			if pod != "app.kubernetes.io/component=sovereign-release" && !strings.Contains(text, n164Reference[key]) {
+			if pod != "app.kubernetes.io/component=sovereign-release" && pod != n164PackPush && !strings.Contains(text, n164Reference[key]) {
 				t.Errorf("the pod %s reads no %s (%s): it is not a dialer of that source", pod, key, n164Reference[key])
 			}
 			for _, u := range urls[key] {
@@ -1340,8 +1384,8 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 		t.Error("the cutover's values hold no egressTest.callHomeAssertion.hosts or no egressTest.blockedDomains: the hosts of the hold are not checked")
 	}
 	// The outside hosts other pods of namespace catalyst are granted (the
-	// release fetches github.com; harbor-prewarm and the release copy from
-	// ghcr.io): the pods of egress-block-test must find
+	// release fetches github.com; harbor-prewarm, the release and pack-push
+	// read ghcr.io): the pods of egress-block-test must find
 	// them closed too.
 	grantedElsewhere := []string{"github.com", "ghcr.io", "pkg-containers.githubusercontent.com"}
 	for _, h := range append(append([]string{}, holdHosts...), grantedElsewhere...) {
@@ -1386,7 +1430,8 @@ func TestNetworkPolicies_Ring3(t *testing.T) {
 	// The labels the pods rules select by are the labels their charts give.
 	for _, l := range []struct{ file, text, what string }{
 		{"platform/powerdns/chart/templates/dnsdist.yaml", "app.kubernetes.io/name: dnsdist", "the dnsdist pods"},
-		{"platform/powerdns/chart/templates/zone-bootstrap-job.yaml", "        catalyst.openova.io/component: zone-bootstrap", "the pods of the zone-bootstrap Job"},
+		{"platform/powerdns/chart/templates/_helpers.tpl", "\ncatalyst.openova.io/component: zone-bootstrap\n", "the pods of the zone-bootstrap Job"},
+		{"platform/powerdns/chart/templates/zone-bootstrap-job.yaml", "      labels:\n        {{- include \"bp-powerdns.zoneJobPodLabels\" . | nindent 8 }}\n", "the pods of the zone-bootstrap Job (the helper of their labels)"},
 		{"products/catalyst/chart/templates/org-services/provisioning.yaml", "        app: org-provisioning", "the pods of the provisioning service"},
 		{"products/catalyst/chart/templates/org-services/gateway.yaml", "        app: org-gateway", "the pods of the Organization gateway"},
 		{"products/catalyst/chart/templates/org-services/billing.yaml", "        app: org-billing", "the pods of the billing service"},

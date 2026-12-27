@@ -7,6 +7,7 @@ import (
 	"errors"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/textproto"
@@ -18,6 +19,12 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/notifycallers"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinmail"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/kubernetes/fake"
 )
 
 // ─── helpers ──────────────────────────────────────────────────────────────────
@@ -70,6 +77,59 @@ func noopSendPin(_, _ string) error { return nil }
 var errSMTPDown = errors.New("smtp: relay unavailable")
 
 // ─── HandlePinIssue ───────────────────────────────────────────────────────────
+
+// TestLocalAndRelayUnchanged: in the modes local and relay the sign-in code
+// leaves over SMTP, one message with the same envelope and header lines, and
+// the notification service is never called, also where its address is set. An
+// own caller token file beside the address is another case (signinmail,
+// TestSend_WayOfTheCode).
+func TestLocalAndRelayUnchanged(t *testing.T) {
+	stub := startNoticeStub(t, noticeAnswer(http.StatusAccepted, `{"state":"sent"}`))
+	t.Setenv(notifycallers.EnvTokenFile, "")
+	server := startTestRelay(t, "t2", "issued-for-t2")
+	relaySovereign(t, server.addr, "sovereign-mail-relay", "t2", "issued-for-t2")
+	if err := signinmail.Send("owner@t2.example.test", "482913"); err != nil {
+		t.Fatalf("relay: %v", err)
+	}
+
+	host, port, err := net.SplitHostPort(server.addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	local := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Namespace: signinmail.Namespace, Name: signinmail.ObjectName},
+		Data: map[string][]byte{"smtp-host": []byte(host), "smtp-port": []byte(port), "smtp-from": []byte("noreply@t2.example.test"),
+			"smtp-user": []byte("t2"), "smtp-pass": []byte("issued-for-t2")},
+	}
+	signinmail.ClientFor = func() (kubernetes.Interface, error) {
+		return fake.NewSimpleClientset(local, mailModeDocument("local")), nil
+	}
+	if err := signinmail.Send("owner@t2.example.test", "482913"); err != nil {
+		t.Fatalf("local: %v", err)
+	}
+
+	from, rcpt, data := server.delivered()
+	if len(data) != 2 || !strings.Contains(data[0], "482913") {
+		t.Fatalf("the mail server holds %d messages, want 2 with the code", len(data))
+	}
+	if from[0] != from[1] || rcpt[0] != rcpt[1] || steadyLines(data[0]) != steadyLines(data[1]) {
+		t.Error("the two modes send different mails")
+	}
+	if n := len(stub.requests()); n != 0 {
+		t.Errorf("the notification service was called %d times", n)
+	}
+}
+
+// steadyLines leaves out what differs between two sends of the same mail.
+func steadyLines(message string) string {
+	var out []string
+	for _, line := range strings.Split(message, "\r\n") {
+		if !strings.HasPrefix(line, "Date:") && !strings.HasPrefix(line, "Message-ID:") && !strings.Contains(line, "boundary=") && !strings.HasPrefix(line, "--") {
+			out = append(out, line)
+		}
+	}
+	return strings.Join(out, "\n")
+}
 
 func TestPinIssue_HappyPath(t *testing.T) {
 	h := testPinSetup(t)
@@ -691,7 +751,7 @@ func TestPinVerify_RequestIDMismatch(t *testing.T) {
 
 // TestSendPinEmail_NoMagicLinkURL asserts the email body contains
 // no magic-link URL, no clickable token, and the spaced-digit format.
-// The body is rebuilt from the exact format string sendPinEmailDefault
+// The body is rebuilt from the exact format string signinmail.Send
 // uses; if the format changes, this test is the canary.
 func TestSendPinEmail_NoMagicLinkURL(t *testing.T) {
 	pin := "372458"
@@ -750,13 +810,13 @@ func TestSendPinEmail_NoMagicLinkURL(t *testing.T) {
 func TestPinEmail_SovereignFQDNRoutesLoginURL(t *testing.T) {
 	t.Run("chroot mode routes to sovereign console", func(t *testing.T) {
 		t.Setenv("SOVEREIGN_FQDN", "t38.omani.works")
-		got := pinEmailLoginURL()
+		got := signinmail.LoginURL()
 		want := "https://console.t38.omani.works/login"
 		if got != want {
-			t.Errorf("pinEmailLoginURL: got %q want %q", got, want)
+			t.Errorf("signinmail.LoginURL: got %q want %q", got, want)
 		}
 
-		plain := pinEmailPlainText("123456", got)
+		plain := signinmail.PlainText("123456", got)
 		if !strings.Contains(plain, want) {
 			t.Errorf("plain body missing %q: %s", want, plain)
 		}
@@ -764,7 +824,7 @@ func TestPinEmail_SovereignFQDNRoutesLoginURL(t *testing.T) {
 			t.Errorf("plain body must NOT contain openova.io on a Sovereign: %s", plain)
 		}
 
-		html := pinEmailHTML("123456", got)
+		html := signinmail.HTML("123456", got)
 		if !strings.Contains(html, want) {
 			t.Errorf("html body missing %q href", want)
 		}
@@ -783,24 +843,24 @@ func TestPinEmail_SovereignFQDNRoutesLoginURL(t *testing.T) {
 
 	t.Run("chroot mode writes the host as a console origin", func(t *testing.T) {
 		t.Setenv("SOVEREIGN_FQDN", "T38.Omani.Works.")
-		if got, want := pinEmailLoginURL(), "https://console.t38.omani.works/login"; got != want {
-			t.Errorf("pinEmailLoginURL: got %q want %q", got, want)
+		if got, want := signinmail.LoginURL(), "https://console.t38.omani.works/login"; got != want {
+			t.Errorf("signinmail.LoginURL: got %q want %q", got, want)
 		}
 	})
 
 	t.Run("mothership mode keeps openova.io target", func(t *testing.T) {
 		t.Setenv("SOVEREIGN_FQDN", "")
-		got := pinEmailLoginURL()
+		got := signinmail.LoginURL()
 		want := "https://console.openova.io/sovereign/login"
 		if got != want {
-			t.Errorf("pinEmailLoginURL: got %q want %q", got, want)
+			t.Errorf("signinmail.LoginURL: got %q want %q", got, want)
 		}
 	})
 
 	t.Run("a blank SOVEREIGN_FQDN is mothership mode", func(t *testing.T) {
 		t.Setenv("SOVEREIGN_FQDN", "  ")
-		if got, want := pinEmailLoginURL(), "https://console.openova.io/sovereign/login"; got != want {
-			t.Errorf("pinEmailLoginURL: got %q want %q", got, want)
+		if got, want := signinmail.LoginURL(), "https://console.openova.io/sovereign/login"; got != want {
+			t.Errorf("signinmail.LoginURL: got %q want %q", got, want)
 		}
 	})
 }

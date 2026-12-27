@@ -33,8 +33,6 @@ import (
 	"text/template"
 
 	"sigs.k8s.io/yaml"
-
-	"github.com/openova-io/openova/core/controllers/pkg/storetls"
 )
 
 // Inputs holds everything needed to render one (Application × region)
@@ -92,15 +90,14 @@ type Inputs struct {
 	// HelmRelease.spec.chart.spec.version.
 	BlueprintVersion string
 
-	// SourceKind is the Flux source kind from
-	// Blueprint.spec.manifests.source.kind. One of {HelmChart,
-	// Kustomize, OAM}. Defaults to HelmChart when unset (matches the
-	// CRD's enum).
+	// SourceKind is Blueprint.spec.manifests.source.kind, in the
+	// Blueprint CRD's words. Defaults to HelmChart when unset.
+	// FluxSourceKind translates it into the Flux kind.
 	SourceKind string
 
 	// SourceRef is the source ref from Blueprint.spec.manifests.source.ref
-	// — the Flux GitRepository / HelmRepository / OCIRepository name
-	// the source-controller resolves. For the legacy `chart` short-form
+	// — the name of the Flux HelmRepository / GitRepository in
+	// SourceNamespace, never a chart address. For the legacy `chart` short-form
 	// (Blueprint authored without `source` block) this falls back to
 	// the chart name verbatim and the renderer points at the catalog
 	// HelmRepository.
@@ -185,22 +182,7 @@ type Inputs struct {
 	// Blueprint's `spec.manifests.helmRelease.disableWait`. Default false
 	// (byte-identical legacy shape for every chart that doesn't need it).
 	DisableWait bool
-
-	// OpenBaoListenerStage is the store's listener stage of the Sovereign
-	// (env OPENBAO_LISTENER_STAGE of the controller, SEC-330). Non-empty, it
-	// is written as values.global.openbaoListenerStage over whatever the
-	// Application's parameters say there, so the release's store clients dial
-	// the address of that stage; an unknown stage fails the render. Empty
-	// writes nothing.
-	OpenBaoListenerStage string
 }
-
-// Source kind constants — mirror the Blueprint CRD enum.
-const (
-	SourceKindHelmChart = "HelmChart"
-	SourceKindKustomize = "Kustomize"
-	SourceKindOAM       = "OAM"
-)
 
 // Result is the per-region rendered manifest set.
 type Result struct {
@@ -219,12 +201,6 @@ func Render(in Inputs) (Result, error) {
 	in.applyDefaults()
 
 	values := mergeValues(in.Values, in.Standby)
-	if in.OpenBaoListenerStage != "" {
-		if _, err := storetls.ServedPorts(in.OpenBaoListenerStage); err != nil {
-			return Result{}, fmt.Errorf("render: %w", err)
-		}
-		values["global"] = withListenerStage(values["global"], in.OpenBaoListenerStage)
-	}
 	valuesYAML, err := yaml.Marshal(values)
 	if err != nil {
 		return Result{}, fmt.Errorf("render: marshal values: %w", err)
@@ -339,19 +315,6 @@ func mergeValues(user map[string]interface{}, standby bool) map[string]interface
 	return out
 }
 
-// withListenerStage returns a copy of the values' global map with the
-// store's listener stage set; the caller's map is never changed. A global
-// that is not a map is replaced, as a chart could not read it either.
-func withListenerStage(global interface{}, stage string) map[string]interface{} {
-	user, _ := global.(map[string]interface{})
-	out := make(map[string]interface{}, len(user)+1)
-	for k, v := range user {
-		out[k] = v
-	}
-	out["openbaoListenerStage"] = stage
-	return out
-}
-
 // helmReleaseTemplate renders a Flux HelmRelease CR.
 //
 // Per slice C2 precedent we render YAML directly via text/template and
@@ -458,17 +421,9 @@ func renderHelmRelease(in Inputs, valuesYAML string) ([]byte, error) {
 		return nil, fmt.Errorf("parse template: %w", err)
 	}
 
-	// Map source.kind enum → Flux sourceRef kind. HelmChart per the
-	// Blueprint CRD is shorthand for "the catalog HelmRepository";
-	// the controller maps it to the Flux CR `HelmRepository`.
-	sourceKindCR := "HelmRepository"
-	switch in.SourceKind {
-	case SourceKindKustomize:
-		sourceKindCR = "GitRepository"
-	case SourceKindOAM:
-		sourceKindCR = "OCIRepository"
-	default:
-		sourceKindCR = "HelmRepository"
+	sourceKindCR, err := FluxSourceKind(in.SourceKind, in.SourceRef)
+	if err != nil {
+		return nil, err
 	}
 
 	indented := indentYAMLBlock(valuesYAML, 4)

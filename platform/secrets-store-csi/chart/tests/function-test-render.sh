@@ -28,9 +28,9 @@ python3 "$CHECK" --chart bp-secrets-store-csi --release secrets-store-csi < "$TM
 helm template secrets-store-csi . --namespace kube-system --show-only "$TEST" > "$TMP/test.yaml"
 sh "$ROOT/scripts/check-kube-access-rendered.sh" "$TMP/test.yaml" || fail "the test hook runs kubectl before it sets up its API access through kube-access-lib"
 [ "$(grep -c -x '  namespace: openbao' "$TMP/test.yaml")" = 4 ] || fail "the four objects of the test are not all in the store's namespace openbao"
-grep -q -x '  serviceAccountName: eso-reader' "$TMP/test.yaml" || fail "the test Pod does not run as eso-reader, the service account role eso-ns binds"
+grep -q -x '      serviceAccountName: eso-reader' "$TMP/test.yaml" || fail "the test Pod does not run as eso-reader, the service account role eso-ns binds"
 for env in 'BAO_ADDR|"https://openbao.openbao.svc.cluster.local:8202"' "VALUE_PATH|\"$VALUE_PATH\"" "READER|\"$READER\""; do
-  grep -A1 -x "        - name: ${env%%|*}" "$TMP/test.yaml" | grep -x -F "          value: ${env#*|}" >/dev/null || fail "the test Pod's ${env%%|*} is not ${env#*|}"
+  grep -A1 -x "            - name: ${env%%|*}" "$TMP/test.yaml" | grep -x -F "              value: ${env#*|}" >/dev/null || fail "the test Pod's ${env%%|*} is not ${env#*|}"
 done
 sed -n '/^kind: Role$/,/^---$/p' "$TMP/test.yaml" | sed -n '/^rules:$/,/^---$/p' > "$TMP/rules.txt"
 cat > "$TMP/rules.want" <<'EOF'
@@ -61,7 +61,7 @@ echo "[function-test] Case 2: against stand-ins, the reader passes only on the v
 # pod_script <render>: the script of the test Pod as Kubernetes hands it to the shell (the block under args; it has no $$),
 # with the Pod's paths moved under $TMP.
 pod_script() {
-  awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' "$1" \
+  awk '/^          args:$/{a=1; next} a && /^            - [|]$/{b=1; next} b && /^$/{print; next} b && /^              /{print substr($0, 15); next} b{exit}' "$1" \
     | sed -e "s#/tmp/#$TMP/run/#g" -e "s#/var/run/secrets/kubernetes.io/serviceaccount#$TMP/etc#g"
 }
 stub() { mkdir -p "$TMP/bin"; cat > "$TMP/bin/$1"; chmod +x "$TMP/bin/$1"; }
@@ -172,10 +172,8 @@ runs fail "the test passes while the driver never mounts the value" PENDING=1000
 grep -q -F "the reader Pod did not run within 240 seconds (phase 'Pending'); the driver's last mount error: 'rpc error: code = Unknown desc = provider not found" "$TMP/run.out" || fail "a value that is never mounted does not fail naming the driver's mount error"
 cleaned "after a reader that never ran"
 
-echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T: the Pod ends at T, its waits 60 seconds before it"
-grep -q -x '  activeDeadlineSeconds: 300' "$TMP/test.yaml" || fail "without functionTest.timeoutSeconds the test Pod does not end at 300 seconds"
+echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T: the waits of one attempt end 60 seconds before T"
 helm template secrets-store-csi . --namespace kube-system --set functionTest.timeoutSeconds=600 --show-only "$TEST" > "$TMP/bound.yaml"
-grep -q -x '  activeDeadlineSeconds: 600' "$TMP/bound.yaml" || fail "with functionTest.timeoutSeconds=600 the test Pod does not end at 600 seconds"
 pod_script "$TMP/bound.yaml" > "$TMP/run.sh"
 runs pass "under T 600 a store that admits the login after second 500" UNREADY=3 SECONDS=500
 runs fail "under T 600 the test passes while the store never answers" UNREADY=1000000 FIRST=down SECONDS=539

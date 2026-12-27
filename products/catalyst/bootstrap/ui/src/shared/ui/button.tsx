@@ -6,7 +6,7 @@ const buttonVariants = cva(
   [
     'inline-flex items-center justify-center gap-2 whitespace-nowrap',
     'font-medium text-sm transition-all duration-150',
-    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[--color-brand-500] focus-visible:ring-offset-2 focus-visible:ring-offset-[--color-surface-0]',
+    'focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-brand-500)] focus-visible:ring-offset-2 focus-visible:ring-offset-[var(--color-surface-0)]',
     'disabled:pointer-events-none disabled:opacity-40',
     'select-none cursor-pointer',
   ],
@@ -14,29 +14,29 @@ const buttonVariants = cva(
     variants: {
       variant: {
         primary: [
-          'bg-[--color-brand-500] text-white rounded-[--radius-md]',
-          'hover:bg-[--color-brand-400] active:bg-[--color-brand-600]',
+          'bg-[var(--color-brand-500)] text-[var(--color-on-brand)] rounded-[var(--radius-md)]',
+          'hover:bg-[var(--color-brand-400)] active:bg-[var(--color-brand-600)]',
           'shadow-sm',
         ],
         secondary: [
-          'bg-[--color-surface-2] text-[--color-text-secondary] rounded-[--radius-md]',
-          'border border-[--color-surface-border]',
-          'hover:bg-[--color-surface-3] hover:border-[--color-surface-border-hover]',
-          'active:bg-[--color-surface-1]',
+          'bg-[var(--color-surface-2)] text-[var(--color-text-secondary)] rounded-[var(--radius-md)]',
+          'border border-[var(--color-surface-border)]',
+          'hover:bg-[var(--color-surface-3)] hover:border-[var(--color-surface-border-hover)]',
+          'active:bg-[var(--color-surface-1)]',
         ],
         ghost: [
-          'text-[--color-text-muted] rounded-[--radius-md]',
-          'hover:bg-[--color-surface-2] hover:text-[--color-text-primary]',
-          'active:bg-[--color-surface-1]',
+          'text-[var(--color-text-secondary)] rounded-[var(--radius-md)]',
+          'hover:bg-[var(--color-surface-2)] hover:text-[var(--color-text-primary)]',
+          'active:bg-[var(--color-surface-1)]',
         ],
         destructive: [
-          'bg-[--color-error]/10 text-[--color-error] rounded-[--radius-md]',
-          'border border-[--color-error]/20',
-          'hover:bg-[--color-error]/20',
+          'bg-[var(--color-error)]/10 text-[var(--color-error)] rounded-[var(--radius-md)]',
+          'border border-[var(--color-error)]/20',
+          'hover:bg-[var(--color-error)]/20',
         ],
         outline: [
-          'border border-[--color-brand-500]/40 text-[--color-brand-500] rounded-[--radius-md]',
-          'hover:bg-[--color-brand-500]/10 hover:border-[--color-brand-500]/60',
+          'border border-[var(--color-brand-500)]/40 text-[var(--color-brand-500)] rounded-[var(--radius-md)]',
+          'hover:bg-[var(--color-brand-500)]/10 hover:border-[var(--color-brand-500)]/60',
         ],
       },
       size: {

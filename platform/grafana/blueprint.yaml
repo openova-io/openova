@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-grafana
 spec:
-  version: 1.0.27
+  version: 1.0.29
   visibility: unlisted
   class: platform-component
   lifecycle: experimental
@@ -17,29 +17,15 @@ spec:
     docs: https://grafana.com/docs/grafana/latest/
 
 
+  # One region: the chart has no standby and no replication for a second one, so a
+  # Sovereign of two regions runs it in the primary region (the mode placementSchema allows).
   topology:
     supported:
-      - active-hot-standby
       - singleton
     defaults:
-      multi-region: active-hot-standby
+      multi-region: singleton
       single-region: singleton
     perTopology:
-      active-hot-standby:
-        replication:
-          backend: cnpg-pair
-          mode: sync
-          lagSloSeconds: 0
-        switchover:
-          mechanism: bp-continuum
-          rtoSeconds: 30
-          rpoSeconds: 0
-        placement:
-          tier: ''
-          clusters: [A, B]
-          roles:
-            A: active
-            B: passive
       singleton:
         placement:
           tier: ''

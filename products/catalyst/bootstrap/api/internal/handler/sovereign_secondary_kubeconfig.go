@@ -24,7 +24,11 @@
 //   POSTs each secondary kubeconfig to the chroot's catalyst-api at
 //   handover, the chroot writes them to disk and registers each one.
 //
-// Auth: requires sovereign-admin role (matches /admin/* surface).
+// Auth: two machines call it, neither with a session. On a parent the caller is
+// a region's first-boot script, which proves itself with the bearer token of its
+// deployment (admitBearer). On a Sovereign the caller is the
+// parent's hand-over, which sends no token yet: the Sovereign holds no hash to
+// compare one with, so that delivery is judged by the shape of its fields only.
 //
 // Idempotent: re-POSTing the same {depID, region} overwrites the file
 // + AddCluster on a duplicate ID is a no-op per k8sCache contract.
@@ -39,10 +43,10 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"regexp"
 	"strings"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 )
@@ -143,7 +147,7 @@ func isChroot() bool {
 // and regionKey. Both come from authenticated callers but defense-in-
 // depth — the filename is composed from these and written to a
 // shared-PVC directory.
-var safeIDPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{0,62}$`)
+var safeIDPattern = kubeconfigroute.SafeName
 
 // persistSecondaryKubeconfig writes one region's kubeconfig into dir under its
 // canonical `<clusterID>.yaml` name and returns the path it wrote. The single
@@ -229,8 +233,25 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 		})
 		return
 	}
-	if val, ok := h.deployments.Load(body.DeploymentID); ok && refuseReleased(w, val.(*Deployment)) {
+	val, known := h.deployments.Load(body.DeploymentID)
+	if known && refuseReleased(w, val.(*Deployment)) {
 		return
+	}
+	if !isChroot() {
+		if !known {
+			writeJSON(w, http.StatusNotFound, map[string]string{"error": "deployment not found"})
+			return
+		}
+		dep := val.(*Deployment)
+		dep.mu.Lock()
+		hash := kubeconfigroute.BearerHash(dep.kubeconfigBearerHash, &dep.Request, dep.Result, dep.ID, body.RegionKey, h.kubeconfigsDir, secondaryKubeconfigsDir())
+		dep.mu.Unlock()
+		if !admitBearer(h, w, r, body.DeploymentID, hash, "to accept a kubeconfig") {
+			return
+		}
+		if kubeconfigroute.RefuseForeignRegion(w, &dep.mu, &dep.Request, body.RegionKey) {
+			return
+		}
 	}
 	raw := strings.TrimSpace(body.KubeconfigYAML)
 	if raw == "" {
@@ -239,6 +260,13 @@ func (h *Handler) HandleSovereignSecondaryKubeconfig(w http.ResponseWriter, r *h
 			"detail": "kubeconfigYaml is required",
 		})
 		return
+	}
+
+	// The peer document is stored beside this one, so both are checked.
+	for _, doc := range []string{raw, strings.TrimSpace(body.PeerKubeconfig)} {
+		if doc != "" && kubeconfigroute.RefuseDocument(w, h.log, body.DeploymentID, body.RegionKey, []byte(doc)) {
+			return
+		}
 	}
 
 	// Completeness gate — validate BEFORE anything touches the disk.

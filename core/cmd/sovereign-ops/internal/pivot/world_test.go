@@ -102,6 +102,7 @@ type world struct {
 	pushes   [][]byte
 	tofuArgs [][]string
 	rotates  [][]byte
+	probes   [][]byte
 	envs     [][]string
 	failAt   string
 	pushed   bool
@@ -598,12 +599,35 @@ func (f tofuFake) push(key string, args []string) ([]byte, []byte, int, error) {
 	return nil, nil, 0, nil
 }
 
-// identityFake is provider-identity: rotate answers w.identity.
+// identityFake is provider-identity: rotate answers w.identity, and probe
+// accepts every key but the one a test has the cloud refuse.
 type identityFake struct{ w *world }
+
+func (f identityFake) probe(stdin []byte, args []string) ([]byte, []byte, int, error) {
+	w := f.w
+	if strings.Join(args, " ") != "probe --provider "+w.cms["flux-system/sovereign-variables"]["PROVIDER"] {
+		w.t.Errorf("provider-identity %v: the arguments are the verb and --provider <pack>, nothing else", args)
+	}
+	w.probes = append(w.probes, stdin)
+	switch {
+	case w.hit("probe-refused"):
+		return []byte(`{"accepted":false}`), nil, 3, nil
+	case w.hit("probe-unsupported"):
+		return nil, nil, 4, nil
+	case w.hit("probe-silent"):
+		return []byte(`{}`), nil, 0, nil
+	case w.hit("probe-down"):
+		return nil, []byte("no answer for " + ownKeyFix["secret_key"]), 1, nil
+	}
+	return []byte(`{"accepted":true}`), nil, 0, nil
+}
 
 func (f identityFake) run(_ context.Context, _ string, env []string, stdin []byte, args ...string) ([]byte, []byte, int, error) {
 	w := f.w
 	w.envs = append(w.envs, env)
+	if len(args) > 0 && args[0] == "probe" {
+		return f.probe(stdin, args)
+	}
 	if strings.Join(args, " ") != "rotate --provider "+w.cms["flux-system/sovereign-variables"]["PROVIDER"] {
 		w.t.Errorf("provider-identity %v: the arguments are the verb and --provider <pack>, nothing else", args)
 	}

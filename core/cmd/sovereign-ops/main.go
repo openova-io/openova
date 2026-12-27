@@ -14,12 +14,15 @@ import (
 	"strings"
 	"syscall"
 
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/admissiongate"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/bundle"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/capools"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/firstboot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/listenerca"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/nodehosts"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/noderegistries"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/nodesshtrust"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
@@ -41,8 +44,12 @@ import (
 // the scratch OpenBao of restore-drill and runs on the owner's machine,
 // never in a Pod.
 var subcommands = map[string]func(ctx context.Context, args []string, stderr io.Writer) ([]string, error){
+	"api-admission-gate": admissiongate.Main,
 	"bundle-load":        bundle.LoadMain,
 	"bundle-make":        bundle.MakeMain,
+	"actor-pools":        capools.ActorPoolsMain,
+	"ca-pools":           capools.Main,
+	"postgres-client-ca": capools.PostgresClientCAMain,
 	"closure-copy":       closure.Main,
 	"decommission":       restore.DecommissionMain,
 	"file-place":         fileplace.Main,
@@ -51,9 +58,11 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"independence-proof": proof.Main,
 	"listener-ca":        listenerca.Main,
 	"node-registries":    noderegistries.Main,
+	"node-registry-pin":  nodehosts.Main,
 	"node-ssh-trust":     nodesshtrust.Main,
 	"origin-login-drop":  proof.DropMain,
 	"ownership-pivot":    pivot.Main,
+	"pack-push":          closure.PackMain,
 	"parent-release":     release.Main,
 	"release-build":      releasebuild.Main,
 	"release-login":      releaselogin.Main,

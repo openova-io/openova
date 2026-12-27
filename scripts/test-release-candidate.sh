@@ -85,6 +85,13 @@ echo 1 > "$W/seed/coherence-exit"; commit "incoherent"
 run 1 "cut: the coherence script fails at the commit" cut
 if [ "$(rcount)" = 1 ]; then ok "cut: an incoherent commit creates no ref"; else bad "cut: a ref was created"; fi
 RC_COHERENCE_CMD=false run 1 "cut: RC_COHERENCE_CMD=false" cut
+# The coherence check of a real cut may copy absent images to the origin; no other call may.
+RC_COHERENCE_CMD='echo "copy=${ORIGIN_COPY_MISSING-unset}"; exit 1' run 1 "cut: refused, to read what the coherence check was given" cut
+if grep -q -x -F "copy=1" "$W/err"; then ok "cut: the coherence check copies the absent images to the origin (ORIGIN_COPY_MISSING=1)"; else bad "cut: the coherence check got $(grep -F copy= "$W/err")"; fi
+ORIGIN_COPY_MISSING=1 RC_COHERENCE_CMD='echo "copy=${ORIGIN_COPY_MISSING-unset}"; exit 1' run 1 "cut --dry-run: refused, to read the same" cut --dry-run
+if grep -q -x -F "copy=0" "$W/err"; then ok "cut --dry-run: the coherence check copies nothing, whatever is inherited"; else bad "cut --dry-run: the coherence check got $(grep -F copy= "$W/err")"; fi
+ORIGIN_COPY_MISSING=1 RC_COHERENCE_CMD='echo "copy=${ORIGIN_COPY_MISSING-unset}"; exit 1' run 1 "verify: refused, to read the same" verify "$ID1"
+if grep -q -x -F "copy=0" "$W/err"; then ok "verify: the coherence check copies nothing, whatever is inherited"; else bad "verify: the coherence check got $(grep -F copy= "$W/err")"; fi
 RC_COHERENCE_CMD='exit 2' run 5 "cut: a coherence exit 2 (not measured) is exit 5, not 'not coherent'" cut
 if grep -q -F "could not all be measured" "$W/err" && ! grep -q -F "are not coherent" "$W/err"; then ok "cut: a coherence exit 2 is said as not measured"; else bad "cut: a coherence exit 2 is said as: $(tail -n 1 "$W/err")"; fi
 if [ "$(rcount)" = 1 ]; then ok "cut: a commit whose pins were not measured creates no ref"; else bad "cut: a ref was created for unmeasured pins"; fi

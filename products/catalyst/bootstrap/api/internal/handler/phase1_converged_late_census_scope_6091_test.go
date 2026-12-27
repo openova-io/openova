@@ -40,6 +40,7 @@ import (
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/latehandover"
 )
 
 // hr builds one HelmRelease with the given Ready condition status. A status of
@@ -73,12 +74,15 @@ func censusFakeClient(objs ...runtime.Object) *dynamicfake.FakeDynamicClient {
 // tenant releases whose failures have nothing to do with it.
 //
 // The seed reproduces the hw293 disagreement in miniature. Scoped to
-// flux-system it reads 9 Ready of 10 = 0.90 and the rescue PROCEEDS — the one
-// non-Ready platform entry is `bp-velero`, a by-design hcloud no-op on a Huawei
-// prov, exactly the kind of entry the 0.90 tolerance was sized for. Censused
-// cluster-wide the same instant it reads 10 of 14 = 0.714 and the rescue
-// DECLINES, purely on customer application state.
+// flux-system it reads 9 Ready of 9: the one non-Ready platform entry is
+// suspended, so nothing reconciles it and it is not counted. Censused
+// cluster-wide the same instant it reads 10 of 13 and the hand-over is HELD,
+// purely on customer application state.
 func TestCensusHelmReleases_CountsOnlyFluxNamespace6091(t *testing.T) {
+	suspended := hr(helmwatch.FluxNamespace, "bp-velero", "False")
+	if err := unstructured.SetNestedField(suspended.Object, true, "spec", "suspend"); err != nil {
+		t.Fatal(err)
+	}
 	dyn := censusFakeClient(
 		// The platform population Phase-1 watched.
 		hr(helmwatch.FluxNamespace, "bp-cilium", "True"),
@@ -90,7 +94,7 @@ func TestCensusHelmReleases_CountsOnlyFluxNamespace6091(t *testing.T) {
 		hr(helmwatch.FluxNamespace, "bp-harbor", "True"),
 		hr(helmwatch.FluxNamespace, "bp-openbao", "True"),
 		hr(helmwatch.FluxNamespace, "bp-cnpg", "True"),
-		hr(helmwatch.FluxNamespace, "bp-velero", "False"), // by-design hcloud no-op on a Huawei prov
+		suspended,
 		// Tenant application releases. Two failed on the plan-quota ceiling
 		// ("Helm install failed ... context deadline exceeded"); one is mid-install.
 		hr("hw293walkone", "uat174-wp-rtz-a", "False"),
@@ -99,15 +103,15 @@ func TestCensusHelmReleases_CountsOnlyFluxNamespace6091(t *testing.T) {
 		hr("hw293walktwo", "uatm4-agenity-rtz-a", "True"),
 	)
 
-	ready, total, readyIDs, err := censusHelmReleasesWithClient(context.Background(), dyn)
+	ready, total, readyIDs, err := latehandover.CensusWithClient(context.Background(), dyn)
 	if err != nil {
 		t.Fatalf("census: %v", err)
 	}
 
-	if total != 10 {
-		t.Errorf("total = %d, want 10 (the flux-system population only). "+
-			"A total of 14 means the census is still listing every namespace and "+
-			"tenant application releases are in the ratio denominator — #6091.", total)
+	if total != 9 {
+		t.Errorf("total = %d, want 9 (the flux-system population only). "+
+			"A total of 13 means the census is still listing every namespace and "+
+			"tenant application releases are counted — #6091.", total)
 	}
 	if ready != 9 {
 		t.Errorf("ready = %d, want 9", ready)
@@ -115,14 +119,14 @@ func TestCensusHelmReleases_CountsOnlyFluxNamespace6091(t *testing.T) {
 
 	// THE CONTROL that makes the scoping matter rather than merely differ: the
 	// SAME seeded cluster, censused across all namespaces the way #6091 did,
-	// reaches the OPPOSITE verdict under runConvergedLateRescue's own ratio
-	// gate. If both populations agreed, this test would be pinning a
+	// reaches the OPPOSITE verdict under the rule that every counted release is
+	// Ready. If both populations agreed, this test would be pinning a
 	// distinction without a consequence.
 	wideList, err := dyn.Resource(helmReleaseGVR).Namespace("").List(context.Background(), metav1.ListOptions{})
 	if err != nil {
 		t.Fatalf("cluster-wide control list: %v", err)
 	}
-	wideTotal := len(wideList.Items)
+	wideTotal := len(wideList.Items) - 1 // the suspended release
 	wideReady := 0
 	for i := range wideList.Items {
 		conds, _, _ := unstructured.NestedSlice(wideList.Items[i].Object, "status", "conditions")
@@ -133,8 +137,8 @@ func TestCensusHelmReleases_CountsOnlyFluxNamespace6091(t *testing.T) {
 			}
 		}
 	}
-	scopedDeclines := ready*10 < total*9
-	wideDeclines := wideReady*10 < wideTotal*9
+	scopedDeclines := ready < total
+	wideDeclines := wideReady < wideTotal
 	if scopedDeclines {
 		t.Errorf("scoped census %d/%d DECLINES the rescue — the platform population "+
 			"converged and must not read as unconverged", ready, total)
@@ -180,7 +184,7 @@ func TestCensusHelmReleases_TenantReleaseCannotForgeRecovery6091(t *testing.T) {
 		hr("someorg", "bp-newapi", "True"),                // a customer's own install: healthy
 	)
 
-	_, _, readyIDs, err := censusHelmReleasesWithClient(context.Background(), dyn)
+	_, _, readyIDs, err := latehandover.CensusWithClient(context.Background(), dyn)
 	if err != nil {
 		t.Fatalf("census: %v", err)
 	}
@@ -194,7 +198,7 @@ func TestCensusHelmReleases_TenantReleaseCannotForgeRecovery6091(t *testing.T) {
 	// MUST appear, so the assertion above is not passing merely because the
 	// census stopped reporting anything.
 	dyn = censusFakeClient(hr(helmwatch.FluxNamespace, "bp-newapi", "True"))
-	_, _, readyIDs, err = censusHelmReleasesWithClient(context.Background(), dyn)
+	_, _, readyIDs, err = latehandover.CensusWithClient(context.Background(), dyn)
 	if err != nil {
 		t.Fatalf("census (control): %v", err)
 	}

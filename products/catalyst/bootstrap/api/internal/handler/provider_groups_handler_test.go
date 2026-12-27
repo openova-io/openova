@@ -36,6 +36,7 @@ type s5Call struct {
 	Provider string
 	DepID    string
 	Creds    map[string]string
+	Recorded providers.RecordedPlace // of a wipe
 }
 
 var (
@@ -54,14 +55,18 @@ func s5Reset(fail ...string) {
 	}
 }
 
-func s5Record(op, provider, depID string, creds map[string]string) bool {
+func s5Record(op, provider, depID string, creds map[string]string, recorded ...providers.RecordedPlace) bool {
 	s5Mu.Lock()
 	defer s5Mu.Unlock()
 	c := make(map[string]string, len(creds))
 	for k, v := range creds {
 		c[k] = v
 	}
-	s5Seen = append(s5Seen, s5Call{Op: op, Provider: provider, DepID: depID, Creds: c})
+	call := s5Call{Op: op, Provider: provider, DepID: depID, Creds: c}
+	if len(recorded) == 1 {
+		call.Recorded = recorded[0]
+	}
+	s5Seen = append(s5Seen, call)
 	return s5Fails[provider]
 }
 
@@ -106,7 +111,7 @@ type s5Fake struct{ name string }
 func (p s5Fake) Name() string { return p.name }
 
 func (p s5Fake) Wipe(_ context.Context, spec providers.WipeSpec, _ func(msg string)) (*providers.WipeResult, error) {
-	if s5Record("wipe", p.name, spec.DeploymentID, spec.Creds.Raw) {
+	if s5Record("wipe", p.name, spec.DeploymentID, spec.Creds.Raw, spec.Recorded) {
 		return &providers.WipeResult{ProviderPurge: map[string][]string{}, Errors: []string{p.name + " destroy failed"}}, nil
 	}
 	return &providers.WipeResult{TofuDestroyed: true, VerifiedZeroOrphans: true, ProviderPurge: map[string][]string{}}, nil
@@ -231,17 +236,17 @@ func TestProviderGroupsWipe_SecondGroupFails_FirstGroupUntouched(t *testing.T) {
 		t.Errorf("the failed group's state was removed: %v", err)
 	}
 
-	calls := providergroup.Calls(dep.ID, dep.Request, root, nil, deploymentCallCredentials)
+	calls := providergroup.Calls(dep.ID, dep.Request, root, nil, providergroup.CallCredentials)
 	g := providergroup.NotWiped(calls[0], calls[1])
 	if g.Provider != s5A || g.Wiped || len(g.Errors) != 1 {
 		t.Errorf("report of the group not wiped = %+v", g)
 	}
 	var two, one wipeResponse
-	two.addGroups([]providergroup.Report{g, {Provider: s5B, Errors: []string{s5B + " destroy failed"}}})
+	two.AddGroups([]providergroup.Report{g, {Provider: s5B, Errors: []string{s5B + " destroy failed"}}})
 	if two.TofuDestroyed || !reflect.DeepEqual(two.Errors, []string{s5B + " destroy failed", g.Errors[0]}) {
 		t.Errorf("two-group report: destroyed=%v errors=%v, want false and each group's error in wipe order", two.TofuDestroyed, two.Errors)
 	}
-	one.addGroups([]providergroup.Report{{Provider: s5A, TofuDestroyed: true, VerifiedZeroOrphans: true}})
+	one.AddGroups([]providergroup.Report{{Provider: s5A, TofuDestroyed: true, VerifiedZeroOrphans: true}})
 	if !one.TofuDestroyed || !one.VerifiedZeroOrphans || one.Groups != nil {
 		t.Errorf("one-group report = %+v, want the group's own fields and no groups", one)
 	}
@@ -302,7 +307,7 @@ func TestProviderGroupsJanitor_PerProvider(t *testing.T) {
 		t.Error("DeploymentIDOfWorkdir")
 	}
 
-	calls := providergroup.Calls(dep.ID, dep.Request, root, map[string]string{"hcloud_token": "fake-hetzner-token"}, deploymentCallCredentials)
+	calls := providergroup.Calls(dep.ID, dep.Request, root, map[string]string{"hcloud_token": "fake-hetzner-token"}, providergroup.CallCredentials)
 	if len(calls) != 2 || calls[1].Dir != filepath.Join(root, dep.ID+"~r1") ||
 		len(calls[1].Request.Regions) != 1 || calls[1].Request.Regions[0].CloudRegion != "rb" ||
 		calls[1].Creds["token"] != "b-secret" || calls[1].Creds["hcloud_token"] != "" {
@@ -406,7 +411,7 @@ func TestProviderGroupsSecondaryKubeconfig_AcrossProviders(t *testing.T) {
 
 // TestProviderGroupsOneGroup_SamePathAsBase holds a deployment of one group
 // to what each handler did before groups: the base resolved the credentials
-// with deploymentCallCredentials(cp, provider, body, request, root/<id>), the
+// with providergroup.CallCredentials(cp, provider, body, request, root/<id>), the
 // janitor with janitorWipeCredsRaw, delivered root/<id>/terraform.tfstate as
 // read, archived root/<id> only, never kept a secondary region's public
 // address, and wiped with one Wipe call carrying the body's credentials.
@@ -421,8 +426,8 @@ func TestProviderGroupsOneGroup_SamePathAsBase(t *testing.T) {
 	body := map[string]string{"hcloud_token": "fake-hetzner-token"}
 	cp := s5Fake{name: s5A}
 
-	calls := providergroup.Calls(dep.ID, dep.Request, root, body, deploymentCallCredentials)
-	baseCreds, baseErr := deploymentCallCredentials(cp, s5A, body, dep.Request, dir)
+	calls := providergroup.Calls(dep.ID, dep.Request, root, body, providergroup.CallCredentials)
+	baseCreds, baseErr := providergroup.CallCredentials(cp, s5A, body, dep.Request, dir)
 	if len(calls) != 1 || calls[0].Dir != dir || !reflect.DeepEqual(calls[0].Request, dep.Request) ||
 		!reflect.DeepEqual(calls[0].Creds, baseCreds) || (calls[0].Err == nil) != (baseErr == nil) {
 		t.Fatalf("one group: %+v, base creds %v err %v", calls, baseCreds, baseErr)
@@ -501,7 +506,7 @@ func TestProviderGroupsWipe_HomeGroupDrainsOnceBeforeItsWipe(t *testing.T) {
 			root := t.TempDir()
 			t.Setenv("CATALYST_TOFU_WORKDIR", root)
 			dep := s5Dep("dep-s5-drain", tc.two)
-			calls := providergroup.Calls(dep.ID, dep.Request, root, map[string]string{"hcloud_token": "fake-hetzner-token"}, deploymentCallCredentials)
+			calls := providergroup.Calls(dep.ID, dep.Request, root, map[string]string{"hcloud_token": "fake-hetzner-token"}, providergroup.CallCredentials)
 			in := providergroup.WipeInput{
 				DeploymentID: dep.ID,
 				FQDN:         dep.Request.SovereignFQDN,

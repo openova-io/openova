@@ -726,6 +726,12 @@ type Request struct {
 	// relay of the variables document, SOV-323). Nil keeps MAIL_MODE local.
 	MailRelay *MailRelay `json:"mailRelay,omitempty"`
 
+	// MailMode — how the Sovereign sends its sign-in codes (MAIL_MODE of the
+	// variables document, ADR-0044): local, relay or parent. Empty takes relay
+	// with a MailRelay, else local, also where this Sovereign offers its
+	// notification service (EnvNotificationPublicURL, ADR-0045).
+	MailMode string `json:"mailMode,omitempty"`
+
 	// QAFixturesNamespace — explicit override for the qa-fixtures
 	// namespace name. Empty (default) → derived from SovereignFQDN's
 	// first label as "qa-<label>" at writeTfvars() time. Operator may
@@ -963,6 +969,14 @@ type Request struct {
 	// those reads it, and in a unit test of writeTfvars, where childVariables
 	// reads through the hook.
 	OwnDoc *OwnDocResult `json:"-"`
+
+	// destroying is set by Destroy: the variables it brings up to date must
+	// not need the parent's offer of a notification service (childMail).
+	destroying bool
+
+	// Recorded is set on the request an adapter's Wipe builds for Destroy: the
+	// place the deployment's record gives the provider group (destroy_variables.go).
+	Recorded *providers.RecordedPlace `json:"-"`
 }
 
 // OwnDocResult holds the three-way result of one read of ReadParentDocument:
@@ -1098,6 +1112,9 @@ func (r *Request) Validate() error {
 		return errors.New("sovereign FQDN is required")
 	}
 	if err := r.MailRelay.validate(); err != nil {
+		return err
+	}
+	if _, err := mailMode(r.MailMode, r.MailRelay, parentNotifyURL()); err != nil {
 		return err
 	}
 
@@ -1738,10 +1755,11 @@ type Result struct {
 	// HandoverFiredAt — UTC timestamp the catalyst-api auto-fired the
 	// handover JWT mint after the Phase-1 watch terminated with
 	// OutcomeReady (issues #764 + #768). Nil until the auto-fire
-	// happens; non-nil afterward. Tests + the wizard's provision page
-	// gate on (status=="ready" && HandoverURL != "" && HandoverFiredAt
-	// != nil) to render the "Open your Sovereign console →" button +
-	// the 5-second auto-redirect timer.
+	// happens; non-nil afterward. The provision page offers "Open your
+	// Sovereign console →" on (status=="ready" && HandoverFiredAt != nil).
+	// The link is not part of the record: its token lives five minutes,
+	// so GET /deployments/{id} mints one per read. Records of older
+	// releases carry a "handoverURL" key; it is dropped when they load.
 	HandoverFiredAt *time.Time `json:"handoverFiredAt,omitempty"`
 
 	// HandoverCompletedAt — UTC time the hand-over of the Sovereign to its
@@ -1775,24 +1793,6 @@ type Result struct {
 	// (providers.PreflightResult.Imports, precreated.go): the record names
 	// what the engine put in the cloud outside OpenTofu's own allocation.
 	PreCreated []providers.StateImport `json:"preCreated,omitempty"`
-
-	// HandoverURL — fully-qualified handover redirect URL (issues
-	// #764 + #768). Shape:
-	//
-	//   https://console.<sovereignFqdn>/auth/handover?token=<jwt>
-	//
-	// The token is RS256-signed by catalyst-api's handoverjwt.Signer
-	// (claims contract documented in internal/handoverjwt/signer.go);
-	// the Sovereign-side /auth/handover handler validates it, mints a
-	// session, and 302s to /console/dashboard. The URL is durable on
-	// the deployment record so a Pod restart between the mint and the
-	// browser-side redirect still surfaces the same URL on the next
-	// /deployments/{id} poll. Empty until the auto-fire happens; the
-	// JWT inside expires after 5 minutes per
-	// handoverjwt.DefaultTTL — re-mint is the operator's manual
-	// "Open Sovereign console" path (POST
-	// /deployments/{id}/mint-handover-token).
-	HandoverURL string `json:"handoverURL,omitempty"`
 
 	// Regions — per-region HelmRelease health census (#3611). For a
 	// multi-region deployment this is the ONLY honest read of how each
@@ -2703,8 +2703,8 @@ func (p *Provisioner) prepareDir(req Request, deployDir string) (string, []strin
 		return "", nil, fmt.Errorf("create workdir: %w", err)
 	}
 
-	// Stage the module by symlinking — keeps state isolated per deployment
-	// while sharing the canonical module source.
+	// Stage a copy of the module, which keeps the state isolated per
+	// deployment.
 	//
 	// Wave 4 (#2140): the per-Request Provider field selects the per-cloud
 	// tofu module under <root>/<provider>/ (resolveModulePath). Validate()
@@ -2926,6 +2926,7 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 		return ownErr
 	}
 	req.OwnDoc = &OwnDocResult{Own: p.ownDoc, Found: p.ownDocFound}
+	req.destroying = true
 
 	// The child's virtual key of this Sovereign's model gateway ends with it
 	// (AIP-321): revoked first, so a failed revoke destroys nothing and the
@@ -2940,7 +2941,8 @@ func (p *Provisioner) Destroy(ctx context.Context, req Request, events chan<- Ev
 	if groups := ProviderGroups(&req); len(groups) > 1 {
 		return p.destroyGroups(ctx, req, groups, emit)
 	}
-	return p.destroyDir(ctx, req, filepath.Join(p.WorkDir, req.workdirKey()), nil, emit)
+	dir, place := req.recordedDir()
+	return p.destroyDir(ctx, req, filepath.Join(p.WorkDir, dir), place, emit)
 }
 
 // destroyDir destroys what the tofu working directory deployDir holds for
@@ -2970,40 +2972,12 @@ func (p *Provisioner) destroyDir(ctx context.Context, req Request, deployDir str
 	if err := stageModule(modulePath, deployDir); err != nil {
 		return fmt.Errorf("stage tofu module: %w", err)
 	}
-	// #3140: the wipe-time req is often reconstructed without the topology
-	// (regions/ssh_public_key/org_email/obs_bucket_name). Overwriting the
-	// complete provision-time tofu.auto.tfvars.json with it makes `tofu destroy`
-	// fail variable-validation, forcing the providerPurge fallback. An adapter
-	// that declares providers.KeptVariables (its credentials come from the
-	// credential files, not the tfvars file) keeps the complete file when req
-	// lacks the regions; any other adapter's file is written again (its token
-	// is re-prompted into req at wipe time). A partially-cleaned workdir (file
-	// removed) still falls through to writeTfvars.
-	tfvarsPath := filepath.Join(deployDir, "tofu.auto.tfvars.json")
-	_, tfvarsStatErr := os.Stat(tfvarsPath)
-	kept, keepsVariables := keptVariables(req.Provider)
-	if keepsVariables && len(req.Regions) == 0 && tfvarsStatErr == nil {
-		emit("tofu-destroy", "info", "#3140: preserving complete provision-time tofu.auto.tfvars.json (wipe req lacks topology)")
-		// SOV-131, SOV-338: a kept file may lack the module input
-		// `variables` or hold a document of an older contract, and
-		// `tofu destroy` needs that input with exactly the contract keys.
-		if err := addVariablesIfMissing(tfvarsPath, req); err != nil {
-			return fmt.Errorf("add variables to tfvars: %w", err)
-		}
-		// CLD-090: a kept file written before module contract version 1
-		// has `regions` entries without cloud_region, and the module no
-		// longer accepts them.
-		if err := addCloudRegionIfMissing(tfvarsPath, req, kept.RegionVariable()); err != nil {
-			return fmt.Errorf("add cloud_region to tfvars: %w", err)
-		}
-		// CLD-162: a kept file written before the installation values became
-		// inputs lacks them; they are regenerated from the record and the
-		// effective profile before any tofu command, never defaulted.
-		if err := RegenerateInstallationVariables(tfvarsPath, req); err != nil {
-			return fmt.Errorf("add installation values to tfvars: %w", err)
-		}
-	} else if err := writeVariables(deployDir, req, place); err != nil {
-		return fmt.Errorf("write tfvars: %w", err)
+	// #3140: the wipe-time req is often reconstructed without the topology,
+	// so the variables of the create are kept and checked against the record
+	// before any tofu command (settleDestroyVariables).
+	if err := settleDestroyVariables(deployDir, req, place, emit); err != nil {
+		emit("tofu-destroy", "error", err.Error())
+		return err
 	}
 
 	// CLD-176: the bootstrap units go first, in reverse order, each from its
@@ -4189,7 +4163,16 @@ func childVariables(req Request, apiURL string) (map[string]string, error) {
 		v.TimeZone = tz
 	}
 	v.RingsDisabled = slices.Clone(req.RingsDisabled) // SOV-765: RINGS_DISABLED_JSON
-	req.MailRelay.apply(&v)
+	// ADR-0044: the notification service this parent offers. A parent that
+	// itself sends through its own parent offers none: there is one hop only.
+	mode, notifyURL, err := childMail(req, &OwnDocResult{Own: mine, Found: found})
+	if err != nil {
+		return nil, fmt.Errorf("variables document: %w", err)
+	}
+	v.ParentNotifyURL = notifyURL
+	if req.MailRelay.apply(&v); mode == MailModeParent {
+		v.MailMode = mode
+	}
 	v.CloudCredentialMode = "supplied"
 	if req.CloudCredentialMode == CredentialModeMinted {
 		v.CloudCredentialMode = CredentialModeMinted // SOV-405: the child holds a minted key
@@ -4371,81 +4354,118 @@ func bumpRetryAttempt(deployDir string, newAttempt int) error {
 	return os.WriteFile(path, out, 0o600)
 }
 
-// stageModule copies the canonical module's *.tf files into the per-deployment
-// workdir. We copy rather than symlink so each deployment can have its own
-// .terraform/ + state, and so OpenTofu's working-directory model works as
-// expected.
+// stageModule stages the provider module src into the per-deployment workdir
+// dst. It copies rather than symlinks, so each deployment has its own
+// .terraform/ and state.
+//
+// The workdir holds the module as OpenTofu understands it: every file its
+// configuration can read, in the repository's relative layout. A module may
+// read any file below path.module (file, templatefile, fileset, a child module,
+// a build context), so no list of names or extensions says what belongs to it;
+// notStaged names the few kinds that do not.
+//
+// #3145: the cloud-agnostic cloud-init lives in infra/providers/_shared/ and
+// each module reads it as "${path.module}/../_shared/...", so _shared is staged
+// as a sibling of the workdir.
 func stageModule(src, dst string) error {
-	if err := copyTfFiles(src, dst); err != nil {
+	if err := stageTree(src, dst); err != nil {
 		return err
 	}
-	// #3145: the cloud-agnostic cloud-init lives in infra/providers/_shared/
-	// and each provider module references it via
-	// templatefile("${path.module}/../_shared/cloudinit-control-plane.tftpl").
-	// In-repo that resolves (sibling dir), but the per-deployment tofu workdir
-	// stages ONLY the provider module, so `../_shared/` would be missing at
-	// apply time (caught live on hw119: "no file exists at ./../_shared/..."").
-	// Stage _shared as a sibling of the workdir so the cross-module reference
-	// resolves identically in-repo and at prov time.
-	sharedSrc := filepath.Join(filepath.Dir(src), "_shared")
-	if fi, err := os.Stat(sharedSrc); err == nil && fi.IsDir() {
-		sharedDst := filepath.Join(filepath.Dir(dst), "_shared")
-		if err := os.MkdirAll(sharedDst, 0o700); err != nil {
-			return err
-		}
-		if err := copyTfFiles(sharedSrc, sharedDst); err != nil {
-			return err
+	shared := filepath.Join(filepath.Dir(src), "_shared")
+	if fi, err := os.Stat(shared); err != nil || !fi.IsDir() {
+		return nil
+	}
+	return stageTree(shared, filepath.Join(filepath.Dir(dst), "_shared"))
+}
+
+// stageUnit stages the unit module <modulePath>/day2/<unit> into its folder of
+// deployDir and returns that folder. The folder is as deep below deployDir as
+// the unit is below the pack's module, so a path that climbs out of the unit
+// ("${path.module}/../../profile.yaml") finds the staged pack.
+func stageUnit(modulePath, deployDir, unit string) (string, error) {
+	unitDir := filepath.Join(deployDir, bootstrapUnitsDir, unit)
+	if err := stageTree(filepath.Join(modulePath, unitModulesDir, unit), unitDir); err != nil {
+		return "", fmt.Errorf("stage the unit module: %w", err)
+	}
+	return unitDir, nil
+}
+
+// notStaged tells whether an entry of a module folder stays out of the workdir.
+// Everything else is staged.
+func notStaged(name string, dir bool) bool {
+	// Hidden entries: .terraform/ and the lock file of a run in the repository.
+	// `tofu init` writes the workdir's own.
+	if strings.HasPrefix(name, ".") {
+		return true
+	}
+	// Test folders: OpenTofu reads them only for `tofu test`, and they hold
+	// variables files and fixtures of invented deployments.
+	if dir {
+		return name == "tests" || name == "testdata"
+	}
+	for _, pattern := range []string{
+		"*.tftest.hcl", "*.tofutest.hcl", // tests beside the module
+		"*.tfstate", "*.tfstate.*", "tfplan", "*.tfplan", // the state or plan of another run
+		"*.tfvars", "*.tfvars.json", // OpenTofu loads *.auto.tfvars* as values of this deployment
+	} {
+		if ok, _ := filepath.Match(pattern, name); ok {
+			return true
 		}
 	}
-	// SEC-150: the seal hook of a provider pack is the child module
-	// <module>/seal, and the pack's main.tf calls it with source "./seal"
-	// (contract C8, docs/contracts/c8-seal-provider.md). copyTfFiles does not
-	// descend into directories, so stage that one directory beside the
-	// module's own files. Without it `tofu init` fails in the workdir with an
-	// unreadable module directory, although it passes in the repository.
-	sealSrc := filepath.Join(src, "seal")
-	if fi, err := os.Stat(sealSrc); err == nil && fi.IsDir() {
-		sealDst := filepath.Join(dst, "seal")
-		if err := os.MkdirAll(sealDst, 0o700); err != nil {
+	return false
+}
+
+// stageTree copies the folder src into dst with its subfolders, without the
+// entries notStaged names. It adds and updates files and never removes one: dst
+// also holds the deployment's own state and variables file. A file that already
+// has the same content is not written again: _shared is one folder for all
+// deployments, and another run may be reading it.
+func stageTree(src, dst string) error {
+	entries, err := os.ReadDir(src)
+	if err != nil {
+		return err
+	}
+	if err := os.MkdirAll(dst, 0o700); err != nil {
+		return err
+	}
+	for _, e := range entries {
+		from, to := filepath.Join(src, e.Name()), filepath.Join(dst, e.Name())
+		info, err := os.Stat(from) // a link counts as what it points to
+		if err != nil {
 			return err
 		}
-		if err := copyTfFiles(sealSrc, sealDst); err != nil {
+		if notStaged(e.Name(), info.IsDir()) {
+			continue
+		}
+		if info.IsDir() {
+			err = stageTree(from, to)
+		} else {
+			err = stageFile(from, to, info.Mode())
+		}
+		if err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// copyTfFiles copies the .tf/.tftpl files from src into dst (non-recursive),
-// skipping unchanged files. Shared by the provider-module + _shared staging
-// (#3145) so both go through one code path.
-func copyTfFiles(src, dst string) error {
-	entries, err := os.ReadDir(src)
+// stageFile copies the file from, whose mode is fromMode, to to, readable by
+// its owner only; an executable file stays executable.
+func stageFile(from, to string, fromMode os.FileMode) error {
+	if !fromMode.IsRegular() {
+		return fmt.Errorf("%s is neither a file nor a folder: a provider module holds nothing else", from)
+	}
+	raw, err := os.ReadFile(from) //nolint:gosec // a file of the provider module in the image
 	if err != nil {
 		return err
 	}
-	for _, e := range entries {
-		if e.IsDir() || !strings.HasSuffix(e.Name(), ".tf") && !strings.HasSuffix(e.Name(), ".tftpl") {
-			continue
-		}
-		from := filepath.Join(src, e.Name())
-		to := filepath.Join(dst, e.Name())
-		// Skip if already there and unchanged — re-runs of the same wizard
-		// flow shouldn't re-copy module files.
-		srcInfo, _ := os.Stat(from)
-		dstInfo, _ := os.Stat(to)
-		if dstInfo != nil && dstInfo.ModTime() == srcInfo.ModTime() && dstInfo.Size() == srcInfo.Size() {
-			continue
-		}
-		raw, err := os.ReadFile(from)
-		if err != nil {
-			return err
-		}
-		if err := os.WriteFile(to, raw, 0o600); err != nil {
+	mode := 0o600 | fromMode.Perm()&0o100
+	if have, err := os.ReadFile(to); err != nil || !bytes.Equal(have, raw) { //nolint:gosec // a file of the deployment's own workdir
+		if err := os.WriteFile(to, raw, mode); err != nil {
 			return err
 		}
 	}
-	return nil
+	return os.Chmod(to, mode)
 }
 
 // ── Bootstrap units (CLD-176) ─────────────────────────────────────────────
@@ -4603,12 +4623,9 @@ func tfvarsValues(path string) (map[string]json.RawMessage, error) {
 // writes the unit's variables file there from sources, in order (the first
 // source holding a variable gives its value). It returns the unit's folder.
 func prepareBootstrapUnit(modulePath, deployDir, unit string, sources ...map[string]json.RawMessage) (string, error) {
-	unitDir := filepath.Join(deployDir, bootstrapUnitsDir, unit)
-	if err := os.MkdirAll(unitDir, 0o700); err != nil {
-		return "", fmt.Errorf("create the unit folder: %w", err)
-	}
-	if err := copyTfFiles(filepath.Join(modulePath, unitModulesDir, unit), unitDir); err != nil {
-		return "", fmt.Errorf("stage the unit module: %w", err)
+	unitDir, err := stageUnit(modulePath, deployDir, unit)
+	if err != nil {
+		return "", err
 	}
 	vars, err := unitVariables(unitDir)
 	if err != nil {

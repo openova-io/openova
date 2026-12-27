@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"math/rand/v2"
 	"net/http"
 	"net/url"
 	"os"
@@ -38,6 +39,17 @@ var (
 	errNotFound = errors.New("not found")
 )
 
+// A mirror that fills itself on demand answers 404 for a blob it is asked for
+// the first time, fetches it behind that answer, and serves it once it is
+// stored: more than two and up to eleven minutes later, as measured on a live
+// cluster. Every object is therefore asked again for up to fillBound, after
+// pauses that double from fillPause to fillPauseMax.
+var (
+	fillBound    = 15 * time.Minute
+	fillPause    = 5 * time.Second
+	fillPauseMax = time.Minute
+)
+
 // maxManifest is the largest manifest or signature payload read into memory.
 const maxManifest = 4 << 20
 
@@ -50,8 +62,12 @@ type registry struct {
 	host, scheme string
 	client       *http.Client
 	login        string // base64 user:password, or empty for anonymous
-	mu           sync.Mutex
-	tokens       map[string]string // repository -> the last token its challenge gave
+	// fill is set on the registry a candidate is staged on, which may be a mirror
+	// that fills itself: a 404 for a digest is asked again there (see read), and
+	// each wait is written to it. Nil: every 404 is final.
+	fill   io.Writer
+	mu     sync.Mutex
+	tokens map[string]string // repository -> the last token its challenge gave
 }
 
 func newRegistry(host, scheme, caFile, login string) (*registry, error) {
@@ -251,19 +267,63 @@ func (r *registry) token(ctx context.Context, challenge string) (string, error) 
 	return b.AccessToken, nil
 }
 
+// read GETs the manifest or the file (kind) ref of repo and returns the answer
+// 200. Any other answer is an error. A 404 is final and names what was asked;
+// only on a registry with fill, and only for a digest, which names the same
+// bytes for ever, it is asked again until fillBound has passed. A tag may
+// rightly be absent, so its 404 is final everywhere.
+func (r *registry) read(ctx context.Context, kind, repo, ref string, h http.Header) (*http.Response, error) {
+	what := r.host + "/" + repo + refSep(ref) + ref
+	at := "/blobs/"
+	if kind == "manifest" {
+		at = "/manifests/"
+	}
+	since, asked := time.Now(), 0
+	for pause := fillPause; ; pause = min(2*pause, fillPauseMax) {
+		resp, err := r.do(ctx, http.MethodGet, "/v2/"+repo+at+ref, repo, h, nil)
+		if err != nil {
+			return nil, err
+		}
+		if resp.StatusCode == http.StatusOK {
+			return resp, nil
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusNotFound {
+			return nil, classify(http.MethodGet, what, resp.StatusCode)
+		}
+		asked++
+		if r.fill == nil || !digestRe.MatchString(ref) {
+			return nil, fmt.Errorf("GET %s: %s %w", what, kind, errNotFound)
+		}
+		// Jitter: the reads that wait side by side do not ask in one burst.
+		wait := pause/2 + rand.N(pause/2+1) // #nosec G404 -- spreads requests, guards nothing
+		waited := time.Since(since)
+		if waited+wait > fillBound {
+			return nil, fmt.Errorf("GET %s: %s %w, asked %d times in %s", what, kind, errNotFound, asked, waited.Round(time.Second))
+		}
+		r.mu.Lock()
+		_, _ = fmt.Fprintf(r.fill, "GET %s: %s %v yet, asked again in %s\n", what, kind, errNotFound, wait.Round(time.Second))
+		r.mu.Unlock()
+		t := time.NewTimer(wait)
+		select {
+		case <-ctx.Done():
+			t.Stop()
+			return nil, fmt.Errorf("GET %s: %s %w: %w", what, kind, errNotFound, ctx.Err())
+		case <-t.C:
+		}
+	}
+}
+
 // manifest reads repo:ref (a tag or a digest). It returns the bytes, their
 // media type and their digest. A digest ref must be the digest of the bytes
 // read: a registry that serves other bytes for it is refused.
 func (r *registry) manifest(ctx context.Context, repo, ref string) ([]byte, string, string, error) {
 	what := r.host + "/" + repo + refSep(ref) + ref
-	resp, err := r.do(ctx, http.MethodGet, "/v2/"+repo+"/manifests/"+ref, repo, http.Header{"Accept": {accept}}, nil)
+	resp, err := r.read(ctx, "manifest", repo, ref, http.Header{"Accept": {accept}})
 	if err != nil {
 		return nil, "", "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, "", "", classify(http.MethodGet, what, resp.StatusCode)
-	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxManifest+1))
 	if err != nil {
 		return nil, "", "", ops.Transient(fmt.Errorf("GET %s: %w", what, err))
@@ -409,14 +469,11 @@ func (r *registry) putManifest(ctx context.Context, repo, ref, mediaType string,
 // The bytes must be of digest d, else the blob is refused.
 func (r *registry) fetchBlob(ctx context.Context, repo, d, dir string) (string, error) {
 	what := r.host + "/" + repo + "@" + d
-	resp, err := r.do(ctx, http.MethodGet, "/v2/"+repo+"/blobs/"+d, repo, nil, nil)
+	resp, err := r.read(ctx, "file", repo, d, nil)
 	if err != nil {
 		return "", err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return "", classify(http.MethodGet, what, resp.StatusCode)
-	}
 	f, err := os.CreateTemp(dir, "blob-")
 	if err != nil {
 		return "", err
@@ -438,14 +495,11 @@ func (r *registry) fetchBlob(ctx context.Context, repo, d, dir string) (string, 
 // memory, refused unless it is of digest d.
 func (r *registry) blobBytes(ctx context.Context, repo, d string) ([]byte, error) {
 	what := r.host + "/" + repo + "@" + d
-	resp, err := r.do(ctx, http.MethodGet, "/v2/"+repo+"/blobs/"+d, repo, nil, nil)
+	resp, err := r.read(ctx, "file", repo, d, nil)
 	if err != nil {
 		return nil, err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
-		return nil, classify(http.MethodGet, what, resp.StatusCode)
-	}
 	b, err := io.ReadAll(io.LimitReader(resp.Body, maxManifest+1))
 	if err != nil {
 		return nil, ops.Transient(fmt.Errorf("GET %s: %w", what, err))

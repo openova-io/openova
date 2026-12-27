@@ -11,14 +11,8 @@
  *   the operator gets stranded on the mothership Jobs view even
  *   though the Sovereign is ready.
  *
- *   Per founder feedback (Gap D, session_2026_05_16_t117_dod_partial.md):
- *
- *     "After handoverFiredAt, the operator should be auto-routed to
- *      https://console.<fqdn>/auth/handover?token=<jwt>. Currently the
- *      operator stays on the mothership Jobs page indefinitely."
- *
  *   This component renders the SAME affordance as the AppsPage banner
- *   (green hero panel + CTA link) but adds a visible 3-2-1 countdown
+ *   (green hero panel + button) but adds a visible 3-2-1 countdown
  *   + a "Stay on this page" Cancel button so the operator can pin the
  *   mothership view if they want to inspect state first.
  *
@@ -35,11 +29,8 @@
  *      Cancel button = stay on mothership."
  *
  * Idempotency:
- *   The redirect MUST fire at most once per page lifetime — even if
- *   the deployment record's handoverFiredAt arrives via multiple
- *   channels (SSE typed event, GET-replay, snapshot reload). A
- *   `redirectFiredRef` ref guards window.location.assign() so a
- *   re-render with the same handover state doesn't re-navigate.
+ *   The countdown runs once per mount and then calls `useHandoverLink`,
+ *   which reads a fresh link and navigates at most once at a time.
  *
  * Test seam:
  *   `disableAutoRedirect` short-circuits the timer + window navigate
@@ -48,7 +39,9 @@
  *   call sites never set it.
  */
 
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useState } from 'react'
+import { HandoverOpenButton } from './HandoverOpenButton'
+import { useHandoverLink } from './useHandoverLink'
 
 // CSS for this banner lives in `./HandoverRedirectBanner.css.ts` —
 // non-component exports break Vite's HMR boundary
@@ -63,11 +56,8 @@ import { useEffect, useRef, useState } from 'react'
 const COUNTDOWN_SECONDS = 3
 
 export interface HandoverRedirectBannerProps {
-  /**
-   * Canonical handover URL — empty string disables the redirect even
-   * if `active` is true (defensive guard against partial states).
-   */
-  handoverURL: string
+  /** The deployment whose record is asked for the link when it is used. */
+  deploymentId: string
   /**
    * True when the deployment record proves handover has fired AND the
    * caller wants the redirect to run (chroot Sovereign-side renders
@@ -89,7 +79,7 @@ export interface HandoverRedirectBannerProps {
    * What on this page contradicts "ready" (see `readyClaim.ts`): a region
    * short of its releases, install rows still running or failed. When
    * non-empty the banner makes no ready claim and starts no redirect: it
-   * names the contradictions and keeps the link, because the hand-over has
+   * names the contradictions and keeps the button, because the hand-over has
    * fired and the console is reachable. #7902 defects 6 and 8.
    */
   notReadyReasons?: readonly string[]
@@ -100,8 +90,8 @@ export interface HandoverRedirectBannerProps {
  * record or rows say it is not ready. No countdown, no redirect, no "ready".
  */
 function HandoverNotReadyNotice(props: HandoverRedirectBannerProps) {
-  const { handoverURL, sovereignFQDN, notReadyReasons = [] } = props
-  if (handoverURL === '') return null
+  const { deploymentId, sovereignFQDN, notReadyReasons = [] } = props
+  const link = useHandoverLink(deploymentId)
   return (
     <div
       className="handover-redirect-banner"
@@ -119,15 +109,21 @@ function HandoverNotReadyNotice(props: HandoverRedirectBannerProps) {
           {notReadyReasons.join('. ')}. The Sovereign console is reachable; this
           page stays here until the rest is installed.
         </span>
+        {link.problem ? (
+          <span
+            className="handover-redirect-sub"
+            data-testid="sov-jobs-handover-link-problem"
+          >
+            {link.problem}
+          </span>
+        ) : null}
       </div>
       <div className="handover-redirect-actions">
-        <a
+        <HandoverOpenButton
+          link={link}
           className="handover-redirect-cta"
-          href={handoverURL}
-          data-testid="sov-jobs-handover-not-ready-cta"
-        >
-          Open your Sovereign console →
-        </a>
+          testId="sov-jobs-handover-not-ready-cta"
+        />
       </div>
     </div>
   )
@@ -143,50 +139,43 @@ function HandoverNotReadyNotice(props: HandoverRedirectBannerProps) {
  * anti-pattern of resetting state imperatively when a prop flips.
  */
 function HandoverRedirectBannerInner(props: HandoverRedirectBannerProps) {
-  const { handoverURL, sovereignFQDN, disableAutoRedirect = false } = props
+  const { deploymentId, sovereignFQDN, disableAutoRedirect = false } = props
+  const link = useHandoverLink(deploymentId)
+  const openLink = link.open
 
   // Operator cancel — drops the banner and the timer for the rest of
   // this mount's lifetime.
   const [cancelled, setCancelled] = useState(false)
   // Countdown tick — decrements each second.
   const [remaining, setRemaining] = useState<number>(COUNTDOWN_SECONDS)
-  // Idempotency guard — once we've fired the redirect for THIS mount,
-  // never fire again. Lives across re-renders.
-  const redirectFiredRef = useRef(false)
+  // The countdown ended: by itself or because the owner opened the console.
+  const [countdownOver, setCountdownOver] = useState(false)
 
-  // Tick driver — 1s interval that decrements `remaining` while the
-  // banner is uncancelled. When remaining hits 0 the redirect fires
-  // once and the interval is cleared. Disabled entirely under the
-  // test seam.
+  // Tick driver — one second per step while the banner is uncancelled. At
+  // zero it asks for a fresh link and goes there. Disabled entirely under
+  // the test seam.
   useEffect(() => {
-    if (cancelled || disableAutoRedirect) return
-    if (handoverURL === '') return
-    if (redirectFiredRef.current) return
-
+    if (cancelled || countdownOver || disableAutoRedirect) return
+    let left = COUNTDOWN_SECONDS
     const id = window.setInterval(() => {
-      setRemaining((prev) => {
-        if (prev <= 1) {
-          // Fire the redirect exactly once. Use window.location.assign
-          // per the brief — it pushes to history (unlike replace) so
-          // the operator's back button still works to return to the
-          // mothership view. Guarded by the ref to survive a stray
-          // double-tick under React Strict Mode.
-          if (!redirectFiredRef.current) {
-            redirectFiredRef.current = true
-            window.location.assign(handoverURL)
-          }
-          return 0
-        }
-        return prev - 1
-      })
+      left -= 1
+      setRemaining(left)
+      if (left > 0) return
+      window.clearInterval(id)
+      setCountdownOver(true)
+      openLink()
     }, 1000)
-
     return () => {
       window.clearInterval(id)
     }
-  }, [cancelled, disableAutoRedirect, handoverURL])
+  }, [cancelled, countdownOver, disableAutoRedirect, openLink])
 
-  if (cancelled || handoverURL === '') return null
+  if (cancelled) return null
+
+  const openNow = () => {
+    setCountdownOver(true)
+    openLink()
+  }
 
   const targetLabel = sovereignFQDN ?? 'your new Sovereign'
 
@@ -204,29 +193,39 @@ function HandoverRedirectBannerInner(props: HandoverRedirectBannerProps) {
           className="handover-redirect-sub"
           data-testid="sov-jobs-handover-redirect-sub"
         >
-          Redirecting to {targetLabel} in{' '}
-          <span
-            className="handover-redirect-count"
-            data-testid="sov-jobs-handover-redirect-countdown"
-          >
-            {remaining}
-          </span>
-          {' '}second{remaining === 1 ? '' : 's'}.
+          {link.problem ? (
+            link.problem
+          ) : countdownOver ? (
+            `Opening ${targetLabel}.`
+          ) : (
+            <>
+              Redirecting to {targetLabel} in{' '}
+              <span
+                className="handover-redirect-count"
+                data-testid="sov-jobs-handover-redirect-countdown"
+              >
+                {remaining}
+              </span>
+              {' '}second{remaining === 1 ? '' : 's'}.
+            </>
+          )}
         </span>
       </div>
       <div className="handover-redirect-actions">
-        <a
+        <HandoverOpenButton
+          link={link}
           className="handover-redirect-cta"
-          href={handoverURL}
-          data-testid="sov-jobs-handover-redirect-cta"
-        >
-          Open your Sovereign console →
-        </a>
+          testId="sov-jobs-handover-redirect-cta"
+          onOpen={openNow}
+        />
         <button
           type="button"
           className="handover-redirect-cancel"
           data-testid="sov-jobs-handover-redirect-cancel"
-          onClick={() => setCancelled(true)}
+          onClick={() => {
+            link.cancel()
+            setCancelled(true)
+          }}
         >
           Stay on mothership
         </button>
@@ -237,7 +236,7 @@ function HandoverRedirectBannerInner(props: HandoverRedirectBannerProps) {
 
 /**
  * Public wrapper — gates on `active` so the inner banner's state
- * (countdown + cancel + redirect-fired ref) gets a fresh React
+ * (countdown + cancel) gets a fresh React
  * lifecycle every time the deployment record transitions to
  * handover-fired. The conditional render here is the only React-
  * idiomatic way to "reset" a child's useState without falling back

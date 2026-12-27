@@ -22,6 +22,7 @@ variables {
   subnet_ids_json         = "{\"region-a\":\"subnet-a-0001\",\"region-b\":\"subnet-b-0002\"}"
   security_group_ids_json = "{\"region-a\":\"sg-a-0001\",\"region-b\":\"sg-b-0002\"}"
   k3s_server_url          = "{\"region-a\":\"https://10.40.1.2:6443\",\"region-b\":\"https://10.41.1.2:6443\"}"
+  node_label_files_json   = "{\"region-a\":{\"url\":\"https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/config.yaml.d/region-0.yaml\",\"sha256\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"instance_profile\":\"plat-node-0001\"},\"region-b\":{\"url\":\"https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/config.yaml.d/region-1.yaml\",\"sha256\":\"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\",\"instance_profile\":\"plat-node-0001\"}}"
   keypair_name            = "plat-t01-omani-works-0123abcd-key"
   image_ref               = "ami-0123456789abcdef0"
   name_prefix             = "plat-t01-omani-works-0123abcd"
@@ -77,6 +78,17 @@ run "three_replicas" {
   }
 }
 
+# No node changes its own packages (ADR-0046): bootcmd masks the package
+# timers on every boot, as the node image does.
+run "every_node_masks_the_package_timers" {
+  command = plan
+
+  assert {
+    condition     = try(jsonencode(yamldecode(aws_instance.node[0].user_data).bootcmd), "") == jsonencode(["systemctl mask apt-daily.timer apt-daily-upgrade.timer unattended-upgrades"])
+    error_message = "A node does not mask the package timers and the unattended-upgrades service in bootcmd."
+  }
+}
+
 # The join: the k3s configuration names the region's server and the join
 # token, the template's role, region and zone labels, then the module's own
 # (pool, provider, region) and the pool's labels in key order, the pool's
@@ -94,11 +106,11 @@ run "labels_and_taints_at_join" {
     condition = jsonencode(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))) == jsonencode({
       server      = "https://10.40.1.2:6443"
       token       = "agenttoken0123456789"
-      node-label  = ["plat/role=worker", "topology.kubernetes.io/region=region-a", "topology.kubernetes.io/zone=eu-central-1b", "gpu.example.com/kind=a100", "node.kubernetes.io/exclude-from-external-load-balancers=", "plat/pool=gpu", "plat/provider=aws", "plat/region=aws-region-a-rtz-prod"]
+      node-label  = ["plat/role=worker", "topology.kubernetes.io/region=eu-central-1", "topology.kubernetes.io/zone=eu-central-1b", "gpu.example.com/kind=a100", "node.kubernetes.io/exclude-from-external-load-balancers=", "plat/pool=gpu", "plat/provider=aws", "plat/region=aws-region-a-rtz-prod"]
       node-taint  = ["dedicated=gpu:NoSchedule", "spot:PreferNoSchedule"]
-      kubelet-arg = ["feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"]
+      kubelet-arg = ["cloud-provider=external", "provider-id=aws:///eu-central-1b/{{ds.meta_data.instance_id+''}}", "feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"]
     })
-    error_message = "The k3s configuration of a node is not exactly the server, the token, the labels and taints of the pool and the gates of the bootstrap workers."
+    error_message = "The k3s configuration of a node is not exactly the server, the token, the labels and taints of the pool, the machine's provider ID and the gates of the bootstrap workers."
   }
   assert {
     condition     = strcontains(aws_instance.node[0].user_data, "'https://github.com/k3s-io/k3s/releases/download/${urlencode(regex("variable \"k3s_version\" \\{[^}]*default *= *\"([^\"]+)\"", file("${path.module}/../../variables.tf"))[0])}/k3s'")
@@ -106,7 +118,8 @@ run "labels_and_taints_at_join" {
   }
 }
 
-# Below k3s 1.35 the agent turns on no feature gate, as the bootstrap workers.
+# Below k3s 1.35 the agent turns on no feature gate, as the bootstrap workers;
+# the provider ID is given to every release.
 run "no_feature_gates_below_k3s_1_35" {
   command = plan
 
@@ -116,8 +129,12 @@ run "no_feature_gates_below_k3s_1_35" {
   }
 
   assert {
-    condition     = jsonencode(sort(keys(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))))) == jsonencode(["node-label", "server", "token"])
-    error_message = "A node of k3s 1.34 turns on a feature gate, or a pool without taints writes a node-taint list."
+    condition     = jsonencode(sort(keys(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))))) == jsonencode(["kubelet-arg", "node-label", "server", "token"])
+    error_message = "A pool without taints writes a node-taint list, or a node of k3s 1.34 has another key than its join and its kubelet arguments."
+  }
+  assert {
+    condition     = jsonencode(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))["kubelet-arg"]) == jsonencode(["cloud-provider=external", "provider-id=aws:///eu-central-1b/{{ds.meta_data.instance_id+''}}"])
+    error_message = "A node of k3s 1.34 turns on a feature gate, or does not give its kubelet the external cloud provider and its provider ID."
   }
   assert {
     condition     = strcontains(aws_instance.node[0].user_data, "'https://github.com/k3s-io/k3s/releases/download/v1.34.13%2Bk3s1/k3s'")
@@ -136,8 +153,20 @@ run "feature_gates_from_k3s_1_35" {
   }
 
   assert {
-    condition     = jsonencode(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))["kubelet-arg"]) == jsonencode(["feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"])
-    error_message = "A node of k3s 1.36 does not turn on exactly the Pod Certificate feature gates."
+    condition     = jsonencode(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))["kubelet-arg"]) == jsonencode(["cloud-provider=external", "provider-id=aws:///eu-central-1b/{{ds.meta_data.instance_id+''}}", "feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"])
+    error_message = "A node of k3s 1.36 does not take exactly the external cloud provider, its provider ID and the Pod Certificate feature gates."
+  }
+}
+
+# cloud-init fills in the machine's own ID, which it read from the metadata
+# service, before it writes the k3s configuration. The first line turns that
+# on, and nothing else of the user data reads as such an expression.
+run "the_machine_declares_its_provider_id" {
+  command = plan
+
+  assert {
+    condition     = length(aws_instance.node) > 0 && alltrue([for n in aws_instance.node : startswith(n.user_data, "## template: jinja\n#cloud-config\n") && length(regexall("\\{\\{|\\{%|\\{#", n.user_data)) == 1])
+    error_message = "cloud-init does not fill in the machine's ID, or it reads another part of the user data as an expression."
   }
 }
 
@@ -271,11 +300,61 @@ run "second_region" {
     condition = jsonencode(yamldecode(one([for f in yamldecode(aws_instance.node[0].user_data).write_files : f.content if f.path == "/etc/rancher/k3s/config.yaml"]))) == jsonencode({
       server      = "https://10.41.1.2:6443"
       token       = "agenttoken0123456789"
-      node-label  = ["plat/role=worker", "topology.kubernetes.io/region=region-b", "topology.kubernetes.io/zone=eu-central-1c", "plat/pool=gpu", "plat/provider=aws", "plat/region=aws-region-b-rtz-prod"]
-      kubelet-arg = ["feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"]
+      node-label  = ["plat/role=worker", "topology.kubernetes.io/region=eu-central-1", "topology.kubernetes.io/zone=eu-central-1c", "plat/pool=gpu", "plat/provider=aws", "plat/region=aws-region-b-rtz-prod"]
+      kubelet-arg = ["cloud-provider=external", "provider-id=aws:///eu-central-1c/{{ds.meta_data.instance_id+''}}", "feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true"]
     })
     error_message = "The node of region region-b does not join that region's server with that region's and its subnet's labels."
   }
+}
+
+# The label openova.io/region reaches a node as the region label file of its
+# region (the file's content is held by the tests of the bootstrap module): the
+# user data reads that file, checked by its sha256, before k3s starts, with the
+# workers' identity. It names neither the label nor another region's file.
+run "region_label_file" {
+  command = plan
+  variables { replicas = 1 }
+
+  assert {
+    condition = (
+      length([for c in yamldecode(aws_instance.node[0].user_data).runcmd : c if strcontains(try(tostring(c), ""), "get config.yaml.d/region.yaml 'https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/config.yaml.d/region-0.yaml' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ")]) == 1
+      && strcontains(aws_instance.node[0].user_data, "--aws-sigv4 'aws:amz:eu-central-1:s3'")
+      && aws_instance.node[0].iam_instance_profile == "plat-node-0001"
+    )
+    error_message = "A node of region region-a does not read its region label file with the workers' identity."
+  }
+  assert {
+    condition     = !strcontains(aws_instance.node[0].user_data, "region-1.yaml") && !strcontains(aws_instance.node[0].user_data, "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb") && !strcontains(aws_instance.node[0].user_data, "openova.io")
+    error_message = "The user data of a node names another region's label file or the product."
+  }
+  assert {
+    condition     = strcontains(split("/k3s'", aws_instance.node[0].user_data)[0], "get config.yaml.d/region.yaml")
+    error_message = "The region label file is read after k3s is fetched."
+  }
+}
+
+run "region_label_file_of_the_second_region" {
+  command = plan
+  variables {
+    replicas    = 1
+    region_code = "region-b"
+  }
+
+  assert {
+    condition     = strcontains(aws_instance.node[0].user_data, "get config.yaml.d/region.yaml 'https://node-boot-0001.s3.eu-central-1.amazonaws.com/worker/config.yaml.d/region-1.yaml' bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ") && !strcontains(aws_instance.node[0].user_data, "region-0.yaml") && !strcontains(aws_instance.node[0].user_data, "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+    error_message = "A node of region region-b does not read that region's label file alone."
+  }
+}
+
+# Facts recorded by an earlier release hold no label file: the pool is planned
+# as before and the plan warns.
+run "facts_without_label_files_warn" {
+  command = plan
+  variables {
+    replicas              = 1
+    node_label_files_json = "{}"
+  }
+  expect_failures = [check.region_label_file]
 }
 
 run "no_key_pair" {
@@ -407,6 +486,12 @@ run "provider_label_key_refused" {
 run "region_label_key_refused" {
   command = plan
   variables { node_labels = { "plat/region" = "other" } }
+  expect_failures = [aws_instance.node]
+}
+
+run "canonical_region_label_key_refused" {
+  command = plan
+  variables { node_labels = { "openova.io/region" = "other" } }
   expect_failures = [aws_instance.node]
 }
 
@@ -576,5 +661,38 @@ run "a_pool_of_a_region_without_a_control_plane_takes_no_route" {
   assert {
     condition     = length(aws_instance.node) == 3 && length(data.aws_route_table.cloud) == 0
     error_message = "A pool of a region without a control plane is bounded by a route table no cloud controller writes."
+  }
+}
+
+# Every node of a pool raises the kernel's three file-watch limits before k3s starts:
+# the default of 128 inotify instances per user is too few for a full node, and
+# a pod that watches a file then ends with "too many open files". The file
+# stands in /etc/sysctl.d, so the limits hold after a stop and start as well.
+run "a_pool_node_raises_the_file_watch_limits_before_k3s" {
+  command = plan
+
+  variables {
+    replicas = 1
+  }
+
+  assert {
+    condition = length(aws_instance.node[*].user_data) > 0 && alltrue([for u in aws_instance.node[*].user_data :
+      try(tomap({
+        for l in compact(split("\n", one([for f in yamldecode(u).write_files : f.content if f.path == "/etc/sysctl.d/99-inotify.conf"]))) :
+        trimspace(split("=", l)[0]) => trimspace(split("=", l)[1])
+        }), tomap({})) == tomap({
+        "fs.inotify.max_user_instances" = "8192"
+        "fs.inotify.max_user_watches"   = "1048576"
+        "fs.inotify.max_queued_events"  = "16384"
+      })
+    ])
+    error_message = "A node of the pool does not write the three file-watch limits below /etc/sysctl.d."
+  }
+
+  assert {
+    condition = alltrue([for u in aws_instance.node[*].user_data :
+      try(index(yamldecode(u).runcmd, "sysctl --system") < index(yamldecode(u).runcmd, "systemctl enable --now k3s-agent.service"), false)
+    ])
+    error_message = "A node of the pool does not make the file-watch limits live before the k3s agent starts."
   }
 }

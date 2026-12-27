@@ -75,7 +75,7 @@ func (f *sealFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, ar
 		return []byte(f.secrets), nil
 	case strings.HasSuffix(line, " get jobs -o name"):
 		return []byte(f.jobs), nil
-	case strings.HasSuffix(line, " bao status -format=json"):
+	case strings.HasSuffix(line, " bao status -address=https://127.0.0.1:8202 -format=json"):
 		s := f.status
 		if f.restartedPod {
 			s = f.restarted
@@ -84,7 +84,7 @@ func (f *sealFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, ar
 			return []byte(s), errors.New("exit status 2")
 		}
 		return []byte(s), nil
-	case strings.HasSuffix(line, " bao write -f "+secGenerateRoot):
+	case strings.HasSuffix(line, " bao write -address=https://127.0.0.1:8202 -f "+secGenerateRoot):
 		return []byte(`{"started":false}`), f.genRoot
 	case strings.HasSuffix(line, " delete pod/openbao-0 --wait=false"):
 		f.deletes = append(f.deletes, line)
@@ -98,7 +98,7 @@ func (f *sealFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, ar
 		return []byte(f.hcl), nil
 	case strings.Contains(line, " get pod openbao-0 -o jsonpath={.spec.containers[?(@.name==\"openbao\")].args[0]}"):
 		return []byte(f.args), nil
-	case strings.Contains(line, " bao read secret/data/sec-g05-"):
+	case strings.Contains(line, " bao read -address=https://127.0.0.1:8202 secret/data/sec-g05-"):
 		return nil, f.read
 	case strings.HasSuffix(line, " logs openbao-0 -c openbao --since=60s"):
 		return []byte(f.logs), nil
@@ -239,5 +239,21 @@ func TestSecSealRegistered(t *testing.T) {
 	audit, isAudit := registry[secAuditID].(secAuditCheck)
 	if !isSeal || !isAudit || seal.kubectl == nil || audit.kubectl == nil || audit.run == nil || audit.run() == "" {
 		t.Errorf("the registry must hold %s and %s, each with kube.Region.Run", secSealID, secAuditID)
+	}
+}
+
+// baoTLS refuses a script for the OpenBao server pod that does not begin by
+// naming the TLS listener: the pod's own BAO_ADDR is https on the plain 8200.
+func baoTLS(script string) error {
+	if !strings.HasPrefix(script, "export BAO_ADDR=https://127.0.0.1:8202\n") {
+		return errors.New("http: server gave HTTP response to HTTPS client")
+	}
+	return nil
+}
+
+func wantBaoTLS(t *testing.T, script string) {
+	t.Helper()
+	if err := baoTLS(script); err != nil {
+		t.Errorf("a script in the OpenBao pod does not speak to the TLS listener: %v", err)
 	}
 }

@@ -19,7 +19,7 @@
  *     original bug).
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import { render, screen, cleanup, within } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
@@ -30,6 +30,12 @@ import {
   createMemoryHistory,
   Outlet,
 } from '@tanstack/react-router'
+
+// The scope of the session: a sovereign-admin unless a test says otherwise.
+const scopeMock = vi.hoisted(() =>
+  vi.fn(() => ({ orgScoped: false, org: null as string | null, loading: false })),
+)
+vi.mock('@/shared/lib/useConsoleScope', () => ({ useConsoleScope: () => scopeMock() }))
 
 import { SettingsPage } from './SettingsPage'
 import { useWizardStore } from '@/entities/deployment/store'
@@ -322,5 +328,40 @@ describe('SettingsPage — DNS + Domain mode reflect wizard store', () => {
     expect(sub.textContent).toContain('omantel')
     const mode = screen.getByTestId('settings-domain-mode-value')
     expect(mode.textContent).toContain('pool')
+  })
+})
+
+describe("SettingsPage in an Organization's console", () => {
+  afterEach(() => {
+    scopeMock.mockImplementation(() => ({ orgScoped: false, org: null, loading: false }))
+    vi.unstubAllGlobals()
+  })
+
+  function renderFor(scope: { orgScoped: boolean; org: string | null; loading: boolean }) {
+    scopeMock.mockImplementation(() => scope)
+    const asked: string[] = []
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL) => {
+        asked.push(String(input instanceof Request ? input.url : input))
+        return new Response('{}', { status: 404 })
+      }),
+    )
+    renderSettings('d-1')
+    return () => asked.filter((u) => /parent-domains|cutover|api-tokens|marketplace/.test(u))
+  }
+
+  it('offers none of the settings of the Sovereign and asks for none', async () => {
+    const installation = renderFor({ orgScoped: true, org: 'acme', loading: false })
+    expect(await screen.findByTestId('settings-not-for-organization')).toBeTruthy()
+    expect(screen.queryByTestId('settings-page')).toBeNull()
+    expect(installation()).toEqual([])
+  })
+
+  it('asks for nothing before the scope of the session is known', async () => {
+    const installation = renderFor({ orgScoped: false, org: null, loading: true })
+    expect(await screen.findByTestId('settings-loading')).toBeTruthy()
+    expect(screen.queryByTestId('settings-page')).toBeNull()
+    expect(installation()).toEqual([])
   })
 })

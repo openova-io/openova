@@ -200,7 +200,7 @@ func TestProviderPack_OverlaysBuildAsFlux(t *testing.T) {
 	tree := ppRead(t)
 	_, components := ppPackSpec(t)
 	want := map[string][]string{
-		"aws":     {"Composition <nil>/nodepool-native", "Composition <nil>/waf-coraza", "ConfigMap flux-system/provider-values-bp-machine-operations", "HelmRelease flux-system/bp-aws-cloud-controller", "HelmRelease flux-system/bp-aws-ebs-csi", "HelmRepository flux-system/bp-aws-cloud-controller", "HelmRepository flux-system/bp-aws-ebs-csi"},
+		"aws":     {"Composition <nil>/nodepool-native", "Composition <nil>/waf-coraza", "ConfigMap flux-system/provider-values-bp-machine-operations", "HelmRelease flux-system/bp-aws-ebs-csi", "HelmRepository flux-system/bp-aws-ebs-csi"},
 		"hetzner": {"Composition <nil>/waf-coraza", "HelmRelease flux-system/bp-cluster-autoscaler-hcloud", "HelmRelease flux-system/bp-hcloud-ccm", "HelmRelease flux-system/bp-hcloud-csi", "HelmRepository flux-system/bp-hcloud-ccm", "HelmRepository flux-system/bp-hcloud-csi"},
 		"huawei":  {"Composition <nil>/nodepool-native", "Composition <nil>/objectbucket-native", "Composition <nil>/postgresinstance-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/virtualmachinesnapshot-native", "Composition <nil>/waf-coraza", "Composition <nil>/waf-native", "ConfigMap flux-system/provider-values-bp-machine-operations", "HelmRelease flux-system/bp-huawei-cloud-controller", "HelmRelease flux-system/bp-huawei-evs-csi", "HelmRepository flux-system/bp-huawei-cloud-controller", "HelmRepository flux-system/bp-huawei-evs-csi"},
 		"local":   {"Composition <nil>/nodepool-native", "Composition <nil>/virtualmachine-native", "Composition <nil>/virtualmachinesnapshot-native", "Composition <nil>/waf-coraza", "ConfigMap flux-system/provider-values-bp-machine-operations", "ConfigMap flux-system/provider-values-vm-migration"},
@@ -345,6 +345,29 @@ func ppOverlayProblems(fsys fs.FS) []string {
 				inOverlay[file] = true
 				sources = append(sources, file)
 			}
+		}
+		// variables/ is applied in front of the kit; it may list a slot of the
+		// pack that the kit itself needs, with both its parts.
+		front, _, err := ppList(fsys, dir+"/variables")
+		if err != nil {
+			bad("%v", err)
+		}
+		var frontReleases []string
+		for _, e := range front {
+			file, slot := strings.CutPrefix(e, "../../../bootstrap-kit/")
+			if !slot {
+				continue
+			}
+			inOverlay[file] = true
+			if strings.HasSuffix(file, "-source.yaml") {
+				sources = append(sources, file)
+			} else {
+				frontReleases = append(frontReleases, file)
+			}
+		}
+		for _, file := range frontReleases {
+			listedBy[file] = append(listedBy[file], pack)
+			problems = append(problems, ppReleasePart(fsys, pack, file, inKit, inOverlay)...)
 		}
 		for _, file := range sources {
 			listedBy[file] = append(listedBy[file], pack)

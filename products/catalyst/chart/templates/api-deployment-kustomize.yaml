@@ -187,7 +187,7 @@ spec:
           # values.yaml `images.catalystApi.tag` is also bumped (but
           # unused for catalyst-api; kept for Organization services that DO read
           # from values).
-          image: "ghcr.io/openova-io/openova/catalyst-api:4e71291"
+          image: "ghcr.io/openova-io/openova/catalyst-api:2510098"
           imagePullPolicy: IfNotPresent
           ports:
             - containerPort: 8080
@@ -195,6 +195,20 @@ spec:
           env:
             - name: PORT
               value: "8080"
+            # The notification service of a parent (ADR-0044) — off here:
+            # an empty value registers no caller and offers nothing.
+            - name: CATALYST_NOTIFICATION_URL
+              value: ""
+            # ADR-0045: only an API with a parent names its token here. Empty:
+            # this one sends no sign-in code through a parent.
+            - name: CATALYST_NOTIFICATION_TOKEN_FILE
+              value: ""
+            - name: CATALYST_NOTIFICATION_PUBLIC_URL
+              value: ""
+            - name: NOTIFY_OFFER_DOMAIN
+              value: ""
+            - name: NOTIFY_RECORDS_CONFIGMAP
+              value: ""
             # CATALYST_BUILD_SHA / CATALYST_CHART_VERSION — qa-loop iter-3
             # Fix #18 (TC-261). The /api/v1/version handler resolves these
             # env vars first (envOrTrim) before falling back to the ldflag
@@ -910,6 +924,15 @@ spec:
                   name: sovereign-fqdn
                   key: orgEmail
                   optional: true
+            # The mailboxes, comma-separated, whose sign-in on this parent has the
+            # sovereign-admin tier. The parent's sovereign-admin provides the
+            # ConfigMap; without it nobody has the tier through this list.
+            - name: CATALYST_PARENT_ADMIN_EMAILS
+              valueFrom:
+                configMapKeyRef:
+                  name: catalyst-parent-admins
+                  key: emails
+                  optional: true
             - name: SOVEREIGN_CONTROL_PLANE_IP
               valueFrom:
                 configMapKeyRef:
@@ -1411,6 +1434,9 @@ spec:
             # in the manifest itself rather than only in Go source.
             - name: CATALYST_CATALOG_URL
               value: "http://catalyst-catalog.catalyst-system.svc.cluster.local:8080"
+            # The public catalog Organization (services.catalog.publicOrg in values.yaml).
+            - name: CATALOG_PUBLIC_ORG
+              value: "catalog"
             # CATALYST_MIMIR_URL — bp-mimir (bootstrap-kit slot 23)
             # query-frontend HTTP API base. Consumed by
             # internal/handler/k8s_resource_metrics_mimir.go to drive a

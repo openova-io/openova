@@ -80,6 +80,17 @@ var n162Edges = []n162Edge{
 	{from: "entity:kube-apiserver", to: "vpa", port: 8000},
 	{from: "opentelemetry", to: "entity:host", port: 10250},
 	{from: "opentelemetry", to: "catalyst-system", port: 8080, app: "catalyst-api"},
+	// The metrics of the database instances, their archive's state among them.
+	{from: "opentelemetry", to: "chargeback", port: 9187},
+	{from: "opentelemetry", to: "cnpg", port: 9187},
+	{from: "opentelemetry", to: "gitea", port: 9187},
+	{from: "opentelemetry", to: "harbor", port: 9187},
+	{from: "opentelemetry", to: "newapi", port: 9187},
+	{from: "opentelemetry", to: "ops-records", port: 9187},
+	{from: "opentelemetry", to: "org-services", port: 9187},
+	{from: "opentelemetry", to: "powerdns", port: 9187},
+	{from: "opentelemetry", to: "powerdns-admin", port: 9187},
+	{from: "opentelemetry", to: "shared-data", port: 9187},
 	{from: "grafana", to: "shared-data", port: 5432, peer: true},
 	{from: "grafana", to: "entity:kube-apiserver", port: 6443},
 	{from: "mimir", to: "entity:kube-apiserver", port: 6443},
@@ -88,11 +99,13 @@ var n162Edges = []n162Edge{
 	{from: "vpa", to: "entity:kube-apiserver", port: 6443},
 	{from: "trivy-system", to: "entity:kube-apiserver", port: 6443},
 	// DNS names: the sign-on host of the slot's SOVEREIGN_FQDN, falcoctl's
-	// index and registry, the scan Jobs' registries and the slot's registryHost.
+	// index, registry and Sigstore mirror (it verifies the signature of the rules
+	// at every pod start), the scan Jobs' registries and the slot's registryHost.
 	{from: "grafana", to: "dns:auth.t99.omani.works", port: 443},
 	{from: "falco", to: "dns:falcosecurity.github.io", port: 443},
 	{from: "falco", to: "dns:ghcr.io", port: 443},
 	{from: "falco", to: "dns:pkg-containers.githubusercontent.com", port: 443},
+	{from: "falco", to: "dns:tuf-repo-cdn.sigstore.dev", port: 443},
 	{from: "trivy-system", to: "dns:harbor.openova.io", port: 443},
 	{from: "trivy-system", to: "dns:ghcr.io", port: 443},
 	{from: "trivy-system", to: "dns:mirror.gcr.io", port: 443},

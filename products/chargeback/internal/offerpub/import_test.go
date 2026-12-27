@@ -113,12 +113,16 @@ func TestCommittedFrom(t *testing.T) {
 	data := map[string]string{DataKey: `{"schema":"x"}`}
 	if c, ok := CommittedFrom(ann(" 7 ", "sha256:ab"), data); !ok || c.Version != 7 || c.Hash != "sha256:ab" || string(c.Body) != data[DataKey] {
 		t.Fatalf("CommittedFrom = %+v, %v; want version 7", c, ok)
+	} else if !c.Published() {
+		t.Error("version 7 is not Published")
+	}
+	if c, ok := CommittedFrom(ann("0", "sha256:ab"), data); !ok || c.Version != 0 || c.Published() {
+		t.Errorf("version 0: CommittedFrom = %+v, %v, Published %v; want it read and not published", c, ok, c.Published())
 	}
 	for name, tc := range map[string]struct {
 		ann, data map[string]string
 	}{
 		"no annotations":  {nil, data},
-		"version 0":       {ann("0", "sha256:ab"), data},
 		"negative":        {ann("-1", "sha256:ab"), data},
 		"not a number":    {ann("v1", "sha256:ab"), data},
 		"no hash":         {ann("1", " "), data},

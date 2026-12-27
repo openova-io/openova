@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/controllers/pkg/upstream"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
@@ -62,7 +63,7 @@ func TestCreateDeployment_ManagedPoolReservesViaPDM(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 
 	// 201 — deployment row created. The runProvisioning goroutine is
@@ -128,7 +129,7 @@ func TestCreateDeployment_PDMConflictBlocksDeployment(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 
 	if w.Code != http.StatusConflict {
@@ -163,7 +164,7 @@ func TestCreateDeployment_BYODoesNotReserve(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 
 	if w.Code != http.StatusCreated {
@@ -212,7 +213,7 @@ func TestCreateDeployment_DerivesObjectStorageBucketFromFQDN(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
 	h.CreateDeployment(w, r)
 	if w.Code != http.StatusCreated {
 		t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -294,7 +295,7 @@ func TestCreateDeployment_MarketplaceEnabledDefaultsTrue(t *testing.T) {
 			raw, _ := json.Marshal(body)
 
 			w := httptest.NewRecorder()
-			r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(raw))
+			r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(raw))
 			h.CreateDeployment(w, r)
 			if w.Code != http.StatusCreated {
 				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -370,7 +371,7 @@ func TestCreateDeployment_EnableSharedPostgresDefaultsTrue(t *testing.T) {
 			raw, _ := json.Marshal(body)
 
 			w := httptest.NewRecorder()
-			r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(raw))
+			r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(raw))
 			h.CreateDeployment(w, r)
 			if w.Code != http.StatusCreated {
 				t.Fatalf("status=%d body=%s", w.Code, w.Body.String())
@@ -477,7 +478,8 @@ func TestCreateDeployment_AcceptsMatchingOrgEmail(t *testing.T) {
 	})
 
 	w := httptest.NewRecorder()
-	r := httptest.NewRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r := adminRequest(http.MethodPost, "/api/v1/deployments", bytes.NewReader(body))
+	r = r.WithContext(context.WithValue(r.Context(), auth.ClaimsKey, &auth.Claims{Email: "me@example.com", Tier: "owner"}))
 	r.Header.Set("X-User-Email", "me@example.com")
 	h.CreateDeployment(w, r)
 

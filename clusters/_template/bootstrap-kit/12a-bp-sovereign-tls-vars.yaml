@@ -17,8 +17,8 @@
 # the secondary (DR-standby) region therefore never got the ConfigMap —
 # its own `sovereign-tls` Kustomization sat Ready=False forever
 # (`configmaps "sovereign-tls-vars" not found`), and the standby's own
-# wildcard Certificate + Gateway never issued/programmed (caught live on
-# hw268, dep 7e7a0a1f42b2fdf4, region-b me-east-215-b).
+# wildcard Certificate + Gateway never issued/programmed (caught live in
+# the second region of a two-region install).
 #
 # Why pre-warming the standby's Gateway/cert matters (not merely
 # cosmetic): a region-kill promotes the standby to primary, and the
@@ -71,6 +71,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 2m
   interval: 15m
   releaseName: sovereign-tls-vars
   targetNamespace: flux-system
@@ -99,7 +102,7 @@ spec:
   chart:
     spec:
       chart: bp-sovereign-tls-vars
-      version: 0.1.8
+      version: 0.1.9
       sourceRef:
         kind: HelmRepository
         name: bp-sovereign-tls-vars

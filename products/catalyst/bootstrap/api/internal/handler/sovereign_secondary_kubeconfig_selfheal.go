@@ -56,9 +56,8 @@ import (
 	"strings"
 	"time"
 
-	"k8s.io/client-go/tools/clientcmd"
-
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/k8scache"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
 )
 
 // secondaryDialTimeout bounds each TCP+TLS probe against a candidate
@@ -157,7 +156,7 @@ func apiserverCertPrivateSANs(host string) []string {
 // server URL in a kubeconfig. Empty when the kubeconfig is unparseable or
 // has no clusters.
 func kubeconfigServerHost(raw string) string {
-	cfg, err := clientcmd.Load([]byte(raw))
+	cfg, err := kubeconfigrules.Load([]byte(raw))
 	if err != nil || cfg == nil {
 		return ""
 	}
@@ -264,6 +263,11 @@ func (h *Handler) SelfHealSecondaryKubeconfigsOnDisk(log *slog.Logger) {
 		raw, rerr := os.ReadFile(path)
 		if rerr != nil {
 			log.Warn("secondary-kubeconfig self-heal: read failed", "path", path, "err", rerr)
+			continue
+		}
+		// This pass stores the document again, so it is an entrance too.
+		if cerr := kubeconfigrules.Check(raw); cerr != nil {
+			log.Warn("secondary-kubeconfig self-heal: skipped", "clusterID", stem, "err", cerr)
 			continue
 		}
 		healed, healedTo, reason := selfHealKubeconfigServer(string(raw))

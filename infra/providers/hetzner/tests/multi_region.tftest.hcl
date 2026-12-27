@@ -1046,7 +1046,7 @@ run "pod_certificate_gates_from_k3s_1_35" {
   }
 
   assert {
-    condition     = strcontains(local.control_plane_cloud_init, "\n    G=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true\n    for i in 1 2 3 4 5; do\n") && strcontains(local.control_plane_cloud_init, " --kube-apiserver-arg=feature-gates=$G --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G --write-kubeconfig-mode=0600")
+    condition     = strcontains(local.control_plane_cloud_init, "\n    G=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true\n    for i in 1 2 3 4 5; do\n") && strcontains(local.control_plane_cloud_init, " --kube-apiserver-arg=feature-gates=$G,MutatingAdmissionPolicy=true --kube-apiserver-arg=runtime-config=certificates.k8s.io/v1beta1=true,admissionregistration.k8s.io/v1beta1=true --kube-controller-manager-arg=feature-gates=$G --kube-scheduler-arg=feature-gates=$G --kubelet-arg=feature-gates=$G --write-kubeconfig-mode=0600")
     error_message = "AIP-201: on k3s 1.35 the control-plane cloud-init must start k3s with the five gate flags after k3s_extra_args (SOV-153: the gate string written once, as G, before the install loop)."
   }
 
@@ -1189,7 +1189,7 @@ run "catalog_is_the_verified_kit_artifact" {
   command = plan
 
   assert {
-    condition     = alltrue([for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) : strcontains(doc, "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(doc, "\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify:\n    provider: cosign\n    secretRef:\n      name: release-signing-key\n") && !strcontains(doc, "insecure") && !strcontains(doc, "GitRepository") && !strcontains(doc, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(doc, "\n  sourceRef:\n    kind: OCIRepository\n    name: catalog\n")])
+    condition     = alltrue([for doc in concat([local.control_plane_flux_bootstrap], values(local.secondary_region_flux_bootstrap)) : strcontains(doc, "\nkind: OCIRepository\nmetadata:\n  name: catalog\n") && strcontains(doc, "\n  url: oci://registry.parent.example.test/openova-io/release/catalyst-kit\n  ref:\n    tag: \"RELEASE_VERSION-is-empty\"\n  verify: {provider: cosign,secretRef: {name: release-signing-key}}\n") && !strcontains(doc, "insecure") && !strcontains(doc, "GitRepository") && !strcontains(doc, "FIRE_CUTOVER_ON_HANDOVER") && strcontains(doc, "\n  sourceRef: {kind: OCIRepository,name: catalog}\n")])
     error_message = "SOV-510: every control plane's flux bootstrap must read the catalogue from the verified OCIRepository catalog at the tag of RELEASE_VERSION, with no Git source and no kit key FIRE_CUTOVER_ON_HANDOVER."
   }
 }
@@ -1407,6 +1407,7 @@ run "post_back_render_fits_the_size_guards_with_room" {
       "ORIGIN_PARENT_FQDN"                 = "vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
       "ORIGIN_PARENT_MODEL_UPSTREAM"       = "true"
       "ORIGIN_PARENT_MODEL_URL"            = "https://models.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
+      "ORIGIN_PARENT_NOTIFY_URL"           = "https://notification.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
       "ORIGIN_PROXY_ENDPOINTS_JSON"        = "{}"
       "ORIGIN_REGISTRY_CA_B64"             = ""
       "ORIGIN_REGISTRY_HOST"               = "registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"
@@ -1673,19 +1674,36 @@ run "follower_harbor_shares_the_primarys_registry_store" {
     condition     = length(local.secondary_region_cloud_init) == 1 && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_REGION_ROLE: \"secondary\"") && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "path: ./clusters/_template/providers/hetzner/root/secondary\n")
     error_message = "The follower region must boot with the role secondary and the root providers/hetzner/root/secondary, which deletes infrastructure-providers: with any other role it runs the Workspaces and needs the provider packages that step 03 copies in the primary only."
   }
+  # ADR-0048: the registry of a multi-region Sovereign is region-local. The
+  # first region's Harbor is the only user of its region's shared engine, the
+  # second region's Harbor has a database, a Secret and a storage path of its
+  # own.
   assert {
-    condition = alltrue([for ud in [local.control_plane_flux_bootstrap, local.secondary_region_flux_bootstrap["nbg1-1"]] :
-      strcontains(ud, "SOVEREIGN_HARBOR_PG_HOST: \"shared-pg-mesh-rw.shared-data.svc.cluster.local\"")
-      && strcontains(ud, "SOVEREIGN_HARBOR_PG_OWN_CLUSTER: \"false\"")
-    ])
-    error_message = "With the defaults, both regions' Harbor must use the ClusterMesh write alias shared-pg-mesh-rw and no database of their own: otherwise the follower's Harbor holds no record of what step 03 copies."
+    condition = (
+      strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_REGISTRY_PER_REGION: \"true\"")
+      && strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_HARBOR_PG_HOST: \"shared-pg-mesh-rw.shared-data.svc.cluster.local\"")
+      && strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_HARBOR_PG_OWN_CLUSTER: \"false\"")
+      && !strcontains(local.control_plane_flux_bootstrap, "SOVEREIGN_REGISTRY_STORAGE_PATH")
+    )
+    error_message = "With the defaults, the first region's Harbor must use the shared engine, the root of its bucket and the installation's value of a registry per region."
+  }
+  assert {
+    condition = (
+      strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_REGISTRY_PER_REGION: \"true\"")
+      && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_HARBOR_PG_HOST: \"harbor-pg-rw.harbor.svc.cluster.local\"")
+      && !strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_HARBOR_PG_HOST: \"shared-pg-mesh-rw")
+      && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_HARBOR_PG_OWN_CLUSTER: \"true\"")
+      && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_HARBOR_PG_SECRET: \"harbor-region-database-secret\"")
+      && strcontains(local.secondary_region_flux_bootstrap["nbg1-1"], "SOVEREIGN_REGISTRY_STORAGE_PATH: \"regions/hz-nbg-rtz-prod\"")
+    )
+    error_message = "With the defaults, the second region's Harbor must have a database, a Secret and a storage path of its own: with the first region's database over another bucket it answers for images it does not hold."
   }
   assert {
     condition = (
       length(regexall("\n *OBJECT_STORAGE_(?:ENDPOINT|REGION|BUCKET)=[^\n]+", local.control_plane_cloud_init)) == 3
       && regexall("\n *OBJECT_STORAGE_(?:ENDPOINT|REGION|BUCKET)=[^\n]+", local.control_plane_cloud_init) == regexall("\n *OBJECT_STORAGE_(?:ENDPOINT|REGION|BUCKET)=[^\n]+", local.secondary_region_cloud_init["nbg1-1"])
     )
-    error_message = "Both regions must seed the same object-storage endpoint, region and bucket: otherwise the follower's Harbor stores its blobs elsewhere."
+    error_message = "Both regions of one cloud must seed the same object-storage endpoint, region and bucket; the second region's registry keeps its blobs apart by its storage path (ADR-0048)."
   }
 }
 
@@ -2002,11 +2020,11 @@ run "seal_volume_bytes_paid_without_a_change_of_behaviour" {
   }
 
   assert {
-    condition     = can(regex("(?s)\n    NODE_EXTERNAL_IP=\\$\\(curl -fsSL --retry 30 --retry-delay 2 http://169\\.254\\.169\\.254/hetzner/v1/metadata/public-ipv4\\)\n    \\[ -n \"\\$\\{NODE_EXTERNAL_IP\\}\" \\] \\|\\| [^\n]*exit 87; \\}\n.*\n  - 'sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{NODE_EXTERNAL_IP\\}:6443\\|g\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig'\n  - \\|\n    curl -fsSL --retry 60 ", local.control_plane_cloud_init))
+    condition     = can(regex("(?s)\n    NODE_EXTERNAL_IP=\\$\\(curl -fsSL --retry 30 --retry-delay 2 http://169\\.254\\.169\\.254/hetzner/v1/metadata/public-ipv4\\)\n    \\[ \"\\$NODE_EXTERNAL_IP\" \\] \\|\\| [^\n]*exit 87; \\}\n.*\n  - 'sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{NODE_EXTERNAL_IP\\}:6443\\|g\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig'\n  - \\|\n    curl -fsSL --retry 60 ", local.control_plane_cloud_init))
     error_message = "CLD-183: the primary's PUT-back must rewrite 127.0.0.1 to NODE_EXTERNAL_IP, which the k3s step reads from metadata and checks earlier in the script."
   }
   assert {
-    condition     = can(regex("(?s)\n    NODE_EXTERNAL_IP=\\$\\(curl -fsSL --retry 30 --retry-delay 2 http://169\\.254\\.169\\.254/hetzner/v1/metadata/public-ipv4\\)\n    \\[ -n \"\\$\\{NODE_EXTERNAL_IP\\}\" \\] \\|\\| [^\n]*exit 87; \\}\n.*\n  - 'sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{NODE_EXTERNAL_IP\\}:6443\\|g\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig /var/lib/catalyst/handover-peer\\.kubeconfig'\n  - \\|\n    curl -fsSL --retry 60 ", local.secondary_region_cloud_init["hel1-1"]))
+    condition     = can(regex("(?s)\n    NODE_EXTERNAL_IP=\\$\\(curl -fsSL --retry 30 --retry-delay 2 http://169\\.254\\.169\\.254/hetzner/v1/metadata/public-ipv4\\)\n    \\[ \"\\$NODE_EXTERNAL_IP\" \\] \\|\\| [^\n]*exit 87; \\}\n.*\n  - 'sed -i \"s\\|https://127\\.0\\.0\\.1:6443\\|https://\\$\\{NODE_EXTERNAL_IP\\}:6443\\|g\" /var/lib/catalyst/parent-bootstrap\\.kubeconfig /var/lib/catalyst/handover-peer\\.kubeconfig'\n  - \\|\n    curl -fsSL --retry 60 ", local.secondary_region_cloud_init["hel1-1"]))
     error_message = "CLD-183: the secondary's PUT-back must rewrite 127.0.0.1 to NODE_EXTERNAL_IP in both kubeconfig files."
   }
   assert {

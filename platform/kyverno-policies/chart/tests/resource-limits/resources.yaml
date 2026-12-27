@@ -84,9 +84,8 @@ spec:
             limits:
               memory: 256Mi
 ---
-# 5. A CronJob whose container sets both limits at the CronJob path. The policy
-#    reads spec.template, which a CronJob does not have, so it is not compliant
-#    (measured on the legacy policy; kept as it is: CMP-062 changes no verdict).
+# 5. A CronJob whose container sets both limits at the CronJob path
+#    (spec.jobTemplate.spec.template): compliant.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -107,7 +106,27 @@ spec:
                   cpu: 500m
                   memory: 256Mi
 ---
-# 6. A StatefulSet without limits in an excluded namespace: excluded.
+# 6. A CronJob whose container sets only the memory limit: not compliant.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cronjob-memory-limit-only
+  namespace: example
+spec:
+  schedule: "0 * * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: app
+              image: ghcr.io/example/app:v1.0.0
+              resources:
+                limits:
+                  memory: 256Mi
+---
+# 7. A StatefulSet without limits in an excluded namespace: excluded.
 apiVersion: apps/v1
 kind: StatefulSet
 metadata:

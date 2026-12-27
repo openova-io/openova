@@ -28,14 +28,16 @@ import (
 // oidcprovider.Provider.SessionSubjectFromCookie.
 //
 // The closure reads the `catalyst_session` cookie, verifies its
-// signature against the handoverSigner's public RSA key, and extracts
+// signature against the handoverSigner's public RSA key, holds it to the
+// rule of the API's own sessions (auth.CheckOwnSession: this issuer, the kind
+// "session", an expiry), and extracts
 // `email` + `realm_access.roles` (interpreted as groups for the
 // downstream OIDC id_token).
 //
 // Errors are logged at Debug level; the broker flow handles the
 // no-session case by 302-redirecting back to the catalyst-ui /login
 // page with `next=<original-oidc-auth-url>` so PIN verify resumes.
-func makeSessionValidator(signer *handoverjwt.Signer, log *slog.Logger) func(*http.Request) (string, []string, error) {
+func makeSessionValidator(signer *handoverjwt.Signer, issuer string, log *slog.Logger) func(*http.Request) (string, []string, error) {
 	return func(r *http.Request) (string, []string, error) {
 		cookie, err := r.Cookie(auth.SessionCookieName)
 		if err != nil {
@@ -60,6 +62,10 @@ func makeSessionValidator(signer *handoverjwt.Signer, log *slog.Logger) func(*ht
 		if err != nil || !parsed.Valid {
 			log.Debug("oidc-provider: catalyst_session JWT invalid", "err", err)
 			return "", nil, errors.New("invalid catalyst_session JWT")
+		}
+		if err := auth.CheckOwnSession(cookie.Value, issuer); err != nil {
+			log.Debug("oidc-provider: catalyst_session is not a session of this API", "err", err)
+			return "", nil, err
 		}
 
 		claims, ok := parsed.Claims.(jwt.MapClaims)

@@ -8,7 +8,7 @@
 # details" → the ENTIRE CEC upsert fails → cilium-envoy gets 0 listeners → the
 # whole gateway 404s. This is the unfixed upstream bug cilium#35728 /
 # cilium#34982 — no config flag and no fix on the pinned Cilium 1.16.5
-# (platform/cilium/chart/Chart.lock). Confirmed live on hw182 (newapi install
+# (platform/cilium/chart/Chart.lock). Confirmed live (newapi install
 # #3831's bridge Service poisoned the shared gateway and took down the console).
 #
 # Fix: because the CEC is ONE-PER-GATEWAY, this dedicated console Gateway
@@ -64,6 +64,11 @@ metadata:
   labels:
     catalyst.openova.io/sovereign: ${SOVEREIGN_FQDN}
     catalyst.openova.io/component: cilium-gateway-console
+  annotations:
+    # The address external-dns publishes for the names routed here (see
+    # cilium-gateway.yaml): the console's own public address, or the shared one
+    # where the provider gives the console none, as the zone writers do.
+    external-dns.alpha.kubernetes.io/target: "${SOVEREIGN_CONSOLE_LB_IP:=${SOVEREIGN_LB_IP:=}}"
 spec:
   gatewayClassName: cilium
   # Hetzner LB annotations for the console gateway's auto-created Service.

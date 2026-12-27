@@ -136,8 +136,9 @@ func TestPoolAddCommitsTheFile(t *testing.T) {
 	}{
 		{plHuawei, "m7n.xlarge.8"},
 		{plAws, "m7i.xlarge"},
+		{plAws, "m7i-flex.large"},
 	} {
-		t.Run(pc.c.pack, func(t *testing.T) {
+		t.Run(pc.c.pack+"/"+pc.flavor, func(t *testing.T) {
 			plAddCommitsTheFile(t, pc.c, pc.flavor)
 		})
 	}

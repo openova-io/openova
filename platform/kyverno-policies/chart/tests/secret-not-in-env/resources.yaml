@@ -155,9 +155,8 @@ spec:
             - name: CLIENT_SECRET
               value: s3cr3t
 ---
-# 10. A CronJob with a plaintext PASSWORD: not judged. The legacy rule read the
-#     containers at spec.containers or spec.template.spec.containers, and a
-#     CronJob has neither (measured on the legacy policy).
+# 10. A CronJob with a plaintext PASSWORD at the CronJob path
+#     (spec.jobTemplate.spec.template): not compliant.
 apiVersion: batch/v1
 kind: CronJob
 metadata:
@@ -177,7 +176,30 @@ spec:
                 - name: DB_PASSWORD
                   value: hunter2
 ---
-# 11. A DaemonSet with a plaintext PASSWORD in an excluded namespace: not judged.
+# 11. A CronJob whose PASSWORD comes from a secretKeyRef: compliant.
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: cron-secret-ref
+  namespace: example
+spec:
+  schedule: "0 * * * *"
+  jobTemplate:
+    spec:
+      template:
+        spec:
+          restartPolicy: Never
+          containers:
+            - name: app
+              image: ghcr.io/example/app:v1.0.0
+              env:
+                - name: DB_PASSWORD
+                  valueFrom:
+                    secretKeyRef:
+                      name: db
+                      key: password
+---
+# 12. A DaemonSet with a plaintext PASSWORD in an excluded namespace: not judged.
 apiVersion: apps/v1
 kind: DaemonSet
 metadata:

@@ -178,6 +178,7 @@ var variableClasses = map[string]varClass{
 	"ORIGIN_REGISTRY_CA_B64": classComputed, "ORIGIN_PROXY_ENDPOINTS_JSON": classComputed,
 	"ORIGIN_PARENT_FQDN": classComputed, "ORIGIN_PARENT_API_URL": classComputed,
 	"ORIGIN_PARENT_MODEL_URL": classComputed, "ORIGIN_PARENT_MODEL_UPSTREAM": classComputed,
+	"ORIGIN_PARENT_NOTIFY_URL": classComputed,
 
 	// Kit keys, the same for every region (_shared/cloudinit-control-plane.tftpl
 	// :573-826, each cloud's provider-substitutes and the one var.dns_edge_only).
@@ -192,6 +193,7 @@ var variableClasses = map[string]varClass{
 	"HARBOR_PROXY_MIRROR_ENDPOINT": classCopied,
 	"KEYCLOAK_OPEN_BANKING":        classCopied, "MARKETPLACE_ENABLED": classCopied,
 	"MODEL_PLANE_EMBEDDINGS": classCopied, "MODEL_PLANE_TRANSCRIPTION": classCopied,
+	"NOTIFY_OFFER_DOMAIN":   classCopied,
 	"OBJECT_STORAGE_BUCKET": classCopied, "ORG_DNS": classCopied, "ORG_EMAIL": classCopied,
 	"ORG_NAME": classCopied, "ORG_POOL_DOMAINS": classCopied, "PARENT_DOMAINS_FILTER": classCopied,
 	"PARENT_DOMAINS_YAML": classCopied, "POWERDNS_DNSDIST_EDGE_ONLY": classCopied, "POWERDNS_DNSDIST_HOSTPORT": classCopied,
@@ -205,12 +207,16 @@ var variableClasses = map[string]varClass{
 	"SOVEREIGN_ENABLE_SHARED_PG": classCopied, "SOVEREIGN_FQDN": classCopied,
 	"SOVEREIGN_FQDN_DASHED": classCopied, "SOVEREIGN_FQDN_SLUG": classCopied,
 	"SOVEREIGN_GATEWAY_HTTPS_PORT": classCopied, "SOVEREIGN_GATEWAY_HTTP_PORT": classCopied,
+	// The two GITEA_PG keys here, the GRAFANA_DB and the three SME_PG keys: no
+	// kit file reads them and first boot no longer writes them; a Sovereign
+	// installed before still carries them.
 	"SOVEREIGN_GITEA_PG_OWN_CLUSTER":       classCopied,
 	"SOVEREIGN_GITEA_PG_SECRET":            classCopied,
 	"SOVEREIGN_GRAFANA_DB_SECRET_OPTIONAL": classCopied,
-	"SOVEREIGN_HARBOR_PG_OWN_CLUSTER":      classCopied,
-	"SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER":    classCopied,
-	"SOVEREIGN_OWNER_EMAIL":                classCopied, "SOVEREIGN_PDA_PG_OWN_CLUSTER": classCopied,
+	// ADR-0048, fixed when the Sovereign is installed.
+	"SOVEREIGN_REGISTRY_PER_REGION":     classCopied,
+	"SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER": classCopied,
+	"SOVEREIGN_OWNER_EMAIL":             classCopied, "SOVEREIGN_PDA_PG_OWN_CLUSTER": classCopied,
 	"SOVEREIGN_PDA_PG_SECRET": classCopied, "SOVEREIGN_SME_PG_HOST": classCopied,
 	"SOVEREIGN_SME_PG_OWN_CLUSTER": classCopied, "SOVEREIGN_SME_PG_SECRET": classCopied,
 	"TENANT_PARENT_DOMAIN": classCopied, "WILDCARD_CERT_ISSUER": classCopied,
@@ -234,9 +240,13 @@ var variableClasses = map[string]varClass{
 	"SOVEREIGN_REPLICA_REGION":   classComputed, // :1351 / :889-891
 	"SOVEREIGN_GITEA_PG_HOST":    classComputed, // tftpl:750, on the replica
 	"SOVEREIGN_HARBOR_PG_HOST":   classComputed, // tftpl:752, on the replica
-	"SOVEREIGN_KEYCLOAK_PG_HOST": classComputed, // tftpl:756, on the replica
-	"CILIUM_MESH_ENABLED":        classComputed, // tftpl:686-687, on the replica
-	"CILIUM_MESH_AUTH_MODE":      classComputed, // tftpl:686-689, on the replica
+	// The registry of a region other than the first (ADR-0048).
+	"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": classComputed,
+	"SOVEREIGN_HARBOR_PG_SECRET":      classComputed,
+	"SOVEREIGN_REGISTRY_STORAGE_PATH": classComputed,
+	"SOVEREIGN_KEYCLOAK_PG_HOST":      classComputed, // tftpl:756, on the replica
+	"CILIUM_MESH_ENABLED":             classComputed, // tftpl:686-687, on the replica
+	"CILIUM_MESH_AUTH_MODE":           classComputed, // tftpl:686-689, on the replica
 	// The lists of every region in order, the new one appended by
 	// appendRegionLists: :1363-1372 / :922-925.
 	regionsJSONKey: classComputed, configuredRegionsKey: classComputed,
@@ -281,6 +291,7 @@ var localConsume = map[string]string{
 	"ORIGIN_PARENT_API_URL":        "",
 	"ORIGIN_PARENT_MODEL_URL":      "",
 	"ORIGIN_PARENT_MODEL_UPSTREAM": "false",
+	"ORIGIN_PARENT_NOTIFY_URL":     "",
 }
 
 // RegionsRoute serves POST /api/v1/sovereign/infrastructure/regions.
@@ -836,6 +847,10 @@ type newRegion struct {
 	count                                   int
 }
 
+// registryPerRegionKey is "true" on a Sovereign installed with a registry of
+// its own in every region (ADR-0048) and absent on every other.
+const registryPerRegionKey = "SOVEREIGN_REGISTRY_PER_REGION"
+
 // Values a module line gives from the number of regions.
 const (
 	sharedPGHost   = "shared-pg-rw.shared-data.svc.cluster.local"
@@ -898,6 +913,20 @@ func countKeys(primary, template *varsDoc, docs []*varsDoc, nr newRegion, lbKey 
 			put(k, sharedPGMesh)
 		default:
 			put(k, own)
+		}
+	}
+	// ADR-0048: where each region has a registry of its own, the new region
+	// has its own database, its credentials and its own path in the bucket,
+	// whatever region the template is. Without the value the keys are the
+	// template's.
+	if template.str(registryPerRegionKey) == "true" {
+		out["SOVEREIGN_HARBOR_PG_OWN_CLUSTER"] = "true"
+		out["SOVEREIGN_HARBOR_PG_HOST"] = "harbor-pg-rw.harbor.svc.cluster.local"
+		out["SOVEREIGN_HARBOR_PG_SECRET"] = "harbor-region-database-secret"
+		out["SOVEREIGN_REGISTRY_STORAGE_PATH"] = "regions/" + nr.id
+	} else {
+		for _, k := range []string{"SOVEREIGN_HARBOR_PG_OWN_CLUSTER", "SOVEREIGN_HARBOR_PG_SECRET", "SOVEREIGN_REGISTRY_STORAGE_PATH"} {
+			put(k, template.str(k))
 		}
 	}
 	// The mesh is on with a replica and a peer list: tftpl:686-690, the
@@ -988,6 +1017,14 @@ func newVariables(primary, template *varsDoc, docs []*varsDoc, nr newRegion, cha
 		return nil, refuseWith(http.StatusConflict, "no-local-registry", "", template.path+": "+localRegistryKey+" is empty; the new region consumes its own registry")
 	}
 	peers, peersHeld := data[peersKey].(string)
+	parentMail := map[string]string{}
+	notifyURL, _ := data["ORIGIN_PARENT_NOTIFY_URL"].(string)
+	// ADR-0045: in the mode local the address alone sends the console's codes.
+	if data["MAIL_MODE"] == "parent" || (data["MAIL_MODE"] == "local" && notifyURL != "") {
+		for _, k := range []string{"ORIGIN_PARENT_FQDN", "ORIGIN_PARENT_NOTIFY_URL"} {
+			parentMail[k], _ = data[k].(string)
+		}
+	}
 	var lbKeys []string
 	for _, k := range keys {
 		if classOf(k) != classCopied {
@@ -1007,6 +1044,11 @@ func newVariables(primary, template *varsDoc, docs []*varsDoc, nr newRegion, cha
 	computed["SECONDARY_HR_SUSPEND"] = strconv.FormatBool(nr.role != "primary")
 	computed["SECONDARY_EDGE_SUSPEND"] = strconv.FormatBool(nr.role == "primary")
 	for k, v := range localConsume {
+		computed[k] = v
+	}
+	// ADR-0044: MAIL_MODE parent is copied to every region, and rule 3 of the
+	// document wants the parent it sends through beside it.
+	for k, v := range parentMail {
 		computed[k] = v
 	}
 	computed["REGISTRY_HOST"] = local

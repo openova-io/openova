@@ -62,6 +62,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 2m
   interval: 15m
   releaseName: network-policies
   targetNamespace: catalyst-system
@@ -81,12 +84,13 @@ spec:
       # 1.0.5 (#4291 Workstream C): allowSystemNamespaces drops the retired
       # plane vCluster syncer namespaces + adds guacamole + sandbox
       # (de-vclustered to their own host namespaces).
-      version: 1.0.37
+      version: 1.0.39
       sourceRef:
         kind: HelmRepository
         name: bp-network-policies
         namespace: flux-system
-  # enabled: true renders one cluster-wide object, baseline-deny-metadata:
+  # enabled: true renders two cluster-wide objects. baseline-hubble-relay lets
+  # only the Hubble page reach the Hubble relay. baseline-deny-metadata is
   # an egress deny to the instance metadata address 169.254.169.254 for every
   # pod whose label network.openova.io/metadata-access is not "true". It puts
   # no pod under default deny, so no other path is cut. Pods on the host
@@ -118,8 +122,8 @@ spec:
   # objectStorageEndpoint: the key s3-endpoint of the Secret object-storage,
   # the key slots 19 and 34 read; read here with optional: true, so that
   # without the Secret no rule names it (slots 19 and 34 read it without):
-  # the allow files of harbor and velero let the registry and the backups
-  # reach it.
+  # the allow files of harbor, velero and shared-data let the registry, the
+  # backups and the shared databases reach it.
   # originRegistry: the registry the vulnerability-database project of
   # Harbor pulls through from (slot 19, registryProjects.origin).
   # dragonflyUpstreamRegistry: the registry the seed peers of slot 06 fetch
@@ -177,6 +181,9 @@ spec:
       - model-serving
     registryHost: ${LOCAL_REGISTRY_HOST:=mirror.gcr.io}
     sovereignFQDN: ${SOVEREIGN_FQDN}
+    # The parent's notification service (ADR-0045): catalyst-api alone may
+    # reach its host on 443. Empty: no rule.
+    parentNotifyURL: "${ORIGIN_PARENT_NOTIFY_URL:=}"
     originRegistry: "${ORIGIN_REGISTRY_SCHEME:=https}://${ORIGIN_REGISTRY_HOST:=}"
     dragonflyUpstreamRegistry: ${SOVEREIGN_DRAGONFLY_UPSTREAM_REGISTRY:=}
     providerAPICIDRs: ${PROVIDER_API_CIDRS_YAML:=[]}

@@ -321,6 +321,19 @@ func (s Settings) SSHJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, tasks []
 	}
 }
 
+// onNode lets a pod run on the Node of this name alone and leaves the placing to the
+// scheduler, the way a DaemonSet's pods are placed. A pod that names its Node itself
+// passes the scheduler by: on a Node without room the kubelet refuses it at once
+// (OutOfcpu), which fails the Job. Through the scheduler it waits until the Node has
+// room, at most until the Job's deadline.
+func onNode(name string) *corev1.Affinity {
+	return &corev1.Affinity{NodeAffinity: &corev1.NodeAffinity{
+		RequiredDuringSchedulingIgnoredDuringExecution: &corev1.NodeSelector{NodeSelectorTerms: []corev1.NodeSelectorTerm{{
+			MatchFields: []corev1.NodeSelectorRequirement{{Key: metav1.ObjectNameField, Operator: corev1.NodeSelectorOpIn, Values: []string{name}}},
+		}}},
+	}}
+}
+
 // NodeJob builds the Job of one run on one Machine of class node: one container per
 // task, on the target's Node, as root with a read-only root file system, the Node's file
 // system read-only at /host, a memory volume of its own as the work folder and the
@@ -333,7 +346,7 @@ func (s Settings) NodeJob(run *v1alpha1.MachineRun, m *v1alpha1.Machine, tasks [
 	pod := corev1.PodSpec{
 		ServiceAccountName:           NodeServiceAccount,
 		AutomountServiceAccountToken: &no,
-		NodeName:                     m.Spec.ExternalID,
+		Affinity:                     onNode(m.Spec.ExternalID),
 		RestartPolicy:                corev1.RestartPolicyNever,
 		EnableServiceLinks:           &no,
 		Tolerations:                  []corev1.Toleration{{Operator: corev1.TolerationOpExists}},

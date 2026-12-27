@@ -252,8 +252,11 @@ awk -F'\t' -v held=" $(tr '\n' ' ' < "$run/held.txt")" 'index(held, " " $2 " ") 
   while read -r wf; do
     n=$((n + 1))
     log "host workflow $wf waits for the machine"
-    sh "$here/run-workflow.sh" "$run" "$wf" host $((34600 + n)) > "$run/out-${wf%.y*ml}.txt" 2>&1 \
-      || log "host workflow $wf failed"
+    code=0
+    sh "$here/run-workflow.sh" "$run" "$wf" host $((34600 + n)) > "$run/out-${wf%.y*ml}.txt" 2>&1 || code=$?
+    [ "$code" = 0 ] || log "host workflow $wf failed"
+    ownci unrun -run "$run" -workflow "$wf" -code "$code" -sha "$head_sha" -repo "$REPO" 2>&1 \
+      || log "host workflow $wf ended without a result for every job"
     log "host workflow $wf ended"
   done < "$run/host-workflows.txt"
 ) &
@@ -269,7 +272,7 @@ while read -r wf; do
   n=$((n + 1))
   printf '%s %s\n' "$wf" $((base_port + n))
 done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
-  run="$1"; here="$2"; wf="$3"; port="$4"
+  run="$1"; here="$2"; repo="$3"; sha="$4"; wf="$5"; port="$6"
   printf "%s start %s\n" "$(date -u +%H:%M:%S)" "$wf"
   target="$(sh "$here/pick-light.sh" 2> /dev/null)"
   if [ -z "$target" ] || [ "$target" = "$(hostname)" ]; then
@@ -277,9 +280,14 @@ done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
   else
     set -- light-remote.sh "$run" "$wf" "$port" "$target"
   fi
-  if sh "$here/$1" "$2" "$3" "$4" "${5:-}" > "$run/out-${wf%.y*ml}.txt" 2>&1; then r=ok; else r=failed; fi
+  code=0
+  sh "$here/$1" "$2" "$3" "$4" "${5:-}" > "$run/out-${wf%.y*ml}.txt" 2>&1 || code=$?
+  r=ok
+  [ "$code" = 0 ] || r=failed
+  # Every job it was selected for has a final state now, or it is not ok (ownci/unrun.go).
+  ownci unrun -run "$run" -workflow "$wf" -code "$code" -sha "$sha" -repo "$repo" 2>&1 || r=failed
   printf "%s end   %s %s\n" "$(date -u +%H:%M:%S)" "$wf" "$r"
-' sh "$run" "$here" || true
+' sh "$run" "$here" "$REPO" "$head_sha" || true
 
 # 5. ci-gate, from the light workflows alone (the install-after-merge rule: the install is judged on main after
 # merges, it is no gate for a merge): success when every other status of the head but the

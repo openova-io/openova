@@ -1,6 +1,7 @@
-// tenant_console_tls_net191_test.go — NET-191. The per-Org console listener
-// pair admits HTTPRoutes only from the Organization's own namespace and from
-// the namespace of its console route. A listener that admits every namespace
+// tenant_console_tls_net191_test.go — NET-191. The per-Org HTTPS listener
+// admits HTTPRoutes only from the Organization's own namespace and from the
+// namespace of its console route, and the plain listener only from the
+// Gateway's own namespace, where the redirect to https is. A listener that admits every namespace
 // lets a route of any other Organization attach to this Organization's host
 // names, so the pair the controller wrote before NET-191 must be repaired in
 // place.
@@ -15,8 +16,25 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 )
 
-// net191Admission is the allowedRoutes the pair must carry, written out in
-// full: a selector on the built-in name label with exactly these two values in
+// redirectOnlyAdmission is the allowedRoutes the plain listener must carry.
+const redirectOnlyAdmission = `{"namespaces":{"from":"Same"}}`
+
+// wantPairAdmission fails unless the pair of acme carries the admission of the
+// two namespaces on the HTTPS listener and the redirect's on the plain one.
+func wantPairAdmission(t *testing.T, got map[string]string, orgNS, consoleNS string) {
+	t.Helper()
+	for n, want := range map[string]string{
+		"console-https-acme": net191Admission(orgNS, consoleNS),
+		"console-http-acme":  redirectOnlyAdmission,
+	} {
+		if got[n] != want {
+			t.Errorf("%s allowedRoutes:\n got %s\nwant %s", n, got[n], want)
+		}
+	}
+}
+
+// net191Admission is the allowedRoutes the HTTPS listener must carry, written
+// out in full: a selector on the built-in name label with exactly these two values in
 // this order.
 func net191Admission(orgNS, consoleNS string) string {
 	return `{"namespaces":{"from":"Selector","selector":{"matchExpressions":[` +
@@ -79,9 +97,10 @@ func admitAllPair() []any {
 	}
 }
 
-// The up-path of a pool Organization writes both listeners with the selector
-// of its own namespace (acme) and of its console route (catalyst-system), and
-// leaves the apex pair as it found it.
+// The up-path of a pool Organization writes the HTTPS listener with the
+// selector of its own namespace (acme) and of its console route
+// (catalyst-system), the plain one for the redirect only, and leaves the apex
+// pair as it found it.
 func TestReconcileTenantConsoleTLS_NET191_PairAdmitsOnlyItsOrganization(t *testing.T) {
 	t.Parallel()
 	org := poolOrgFor()
@@ -92,12 +111,7 @@ func TestReconcileTenantConsoleTLS_NET191_PairAdmitsOnlyItsOrganization(t *testi
 	}
 
 	got := listenerAdmissions(t, r)
-	want := net191Admission("acme", "catalyst-system")
-	for _, n := range []string{"console-https-acme", "console-http-acme"} {
-		if got[n] != want {
-			t.Errorf("%s allowedRoutes:\n got %s\nwant %s", n, got[n], want)
-		}
-	}
+	wantPairAdmission(t, got, "acme", "catalyst-system")
 	for _, n := range []string{consoleApexListenerHTTPSName, consoleApexListenerHTTPName} {
 		if got[n] != "absent" {
 			t.Errorf("apex listener %s must be left as found (no allowedRoutes), got %s", n, got[n])
@@ -137,12 +151,7 @@ func TestEnsureConsoleOrgListener_NET191_RepairsAdmitAllInPlace(t *testing.T) {
 	}
 
 	after := listenerAdmissions(t, r)
-	want := net191Admission("acme", "catalyst-system")
-	for _, n := range []string{"console-https-acme", "console-http-acme"} {
-		if after[n] != want {
-			t.Errorf("%s allowedRoutes after repair:\n got %s\nwant %s", n, after[n], want)
-		}
-	}
+	wantPairAdmission(t, after, "acme", "catalyst-system")
 	if len(after) != 4 {
 		t.Errorf("repair must be in place, not an append: got %d listeners %v, want 4", len(after), after)
 	}
@@ -169,12 +178,7 @@ func TestEnsureConsoleOrgListener_NET191_FollowsConsoleRouteNamespace(t *testing
 		t.Fatalf("ensureConsoleOrgListener: %v", err)
 	}
 	got := listenerAdmissions(t, r)
-	want := net191Admission("acme", "console-routes")
-	for _, n := range []string{"console-https-acme", "console-http-acme"} {
-		if got[n] != want {
-			t.Errorf("%s allowedRoutes:\n got %s\nwant %s", n, got[n], want)
-		}
-	}
+	wantPairAdmission(t, got, "acme", "console-routes")
 	ns, _, ok := r.tenantRouteNameNS(org)
 	if !ok || ns != "console-routes" {
 		t.Errorf("console route namespace: got %q (ok=%v), want console-routes", ns, ok)

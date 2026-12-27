@@ -101,6 +101,11 @@ type Record struct {
 	// catalyst-api roll.
 	AdoptedAt *time.Time `json:"adoptedAt,omitempty"`
 
+	// WipeAskedAt is the time of the first wipe request. It is never cleared:
+	// a wipe that did not finish leaves a partly destroyed cluster, and only a
+	// repeated wipe ends such a record (docs/adr/0047).
+	WipeAskedAt *time.Time `json:"wipeAskedAt,omitempty"`
+
 	// OwnerEmail — the operator who created this deployment (issue #689).
 	// Stamped at CreateDeployment time from the authenticated session
 	// (X-User-Email injected by auth.RequireSession middleware). Every
@@ -295,6 +300,7 @@ type RedactedRequest struct {
 	QATestEnabled           bool                       `json:"qaTestEnabled,omitempty"`
 	FireCutoverOnHandover   *bool                      `json:"fireCutoverOnHandover,omitempty"`
 	MailRelay               *provisioner.MailRelay     `json:"mailRelay,omitempty"` // host, port and sender; the relay's login is a Secret of the Sovereign
+	MailMode                string                     `json:"mailMode,omitempty"`  // local, relay or parent; empty: the default of the create
 	QAFixturesNamespace     string                     `json:"qaFixturesNamespace,omitempty"`
 	QAOrganization          string                     `json:"qaOrganization,omitempty"`
 	ClusterMeshName         string                     `json:"clusterMeshName,omitempty"`
@@ -362,6 +368,7 @@ func Redact(req provisioner.Request) RedactedRequest {
 		QATestEnabled:           req.QATestEnabled,
 		FireCutoverOnHandover:   req.FireCutoverOnHandover,
 		MailRelay:               req.MailRelay,
+		MailMode:                req.MailMode,
 		QAFixturesNamespace:     req.QAFixturesNamespace,
 		QAOrganization:          req.QAOrganization,
 		ClusterMeshName:         req.ClusterMeshName,
@@ -464,6 +471,7 @@ func (r RedactedRequest) ToProvisionerRequest() provisioner.Request {
 		QATestEnabled:           r.QATestEnabled,
 		FireCutoverOnHandover:   r.FireCutoverOnHandover,
 		MailRelay:               r.MailRelay,
+		MailMode:                r.MailMode,
 		QAFixturesNamespace:     r.QAFixturesNamespace,
 		QAOrganization:          r.QAOrganization,
 		ClusterMeshName:         r.ClusterMeshName,

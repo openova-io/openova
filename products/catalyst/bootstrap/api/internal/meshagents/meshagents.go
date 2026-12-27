@@ -89,7 +89,7 @@ func Demote(ctx context.Context, statuses []meshstatus.ClusterMeshStatus, region
 		for k := range st.Peers {
 			st.Peers[k].Connected, st.Peers[k].Error = false, why
 		}
-		out = append(out, fmt.Sprintf("ClusterMesh: region %q has its peer configuration but is not connected: %s", st.RegionKey, why))
+		out = append(out, fmt.Sprintf("ClusterMesh: region %q has its peer configuration but is not connected: %s", meshstatus.RegionName(st.RegionKey), why))
 	}
 	return out
 }

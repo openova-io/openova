@@ -1,0 +1,78 @@
+{{- /*
+archive-name-policy.yaml: a running database keeps the name of its archive.
+
+An archive is an append-only log of ONE life of a database. The charts take
+the name from the live Cluster at every render (_cnpg-backup.tpl), but a Helm
+rollback applies a stored manifest without a render, and that manifest may
+hold the name of an earlier life. The operator would then write the log of
+this database into the archive of another one, and neither could be restored.
+
+The rule judges an UPDATE of a Cluster, never its creation:
+  - the name stays, or the Cluster had no archive, or it gives its archive up:
+    admitted;
+  - the name changes while the operator reports that archiving works
+    (condition ContinuousArchiving is True): refused;
+  - archiving does not work: only a LATER name is admitted (a name is
+    <cluster> or <cluster>-<UTC time>, so a later life sorts higher). This is
+    the cure by hand of docs/RUNBOOKS.md for a Cluster that was made again
+    from a stored manifest.
+A Cluster without serverName archives under its own name: the operator's
+default. A change of destinationPath (another bucket) is not judged.
+
+Only the platform's release carries the rule: it is cluster-wide, and the
+operator of an Organization (webhook-less) owns nothing cluster-wide.
+failurePolicy Fail: a rule that cannot be evaluated refuses the request.
+Evaluated by core/cmd/cert-manager-dynadot-webhook/remotekeyscope/
+database_archive_test.go.
+*/ -}}
+{{- if eq (include "bp-cnpg.webhookConfigsCreated" .) "true" }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: database-archive-name
+  labels:
+    catalyst.openova.io/blueprint: bp-cnpg
+    catalyst.openova.io/component: database-archive-name
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: ["postgresql.cnpg.io"]
+        apiVersions: ["*"]
+        operations: ["UPDATE"]
+        resources: ["clusters"]
+  variables:
+    - name: oldArchive
+      expression: >-
+        !has(oldObject.spec.backup) || !has(oldObject.spec.backup.barmanObjectStore) ? '' :
+        (oldObject.spec.backup.barmanObjectStore.?serverName.orValue('') != ''
+        ? oldObject.spec.backup.barmanObjectStore.serverName : oldObject.metadata.name)
+    - name: newArchive
+      expression: >-
+        !has(object.spec.backup) || !has(object.spec.backup.barmanObjectStore) ? '' :
+        (object.spec.backup.barmanObjectStore.?serverName.orValue('') != ''
+        ? object.spec.backup.barmanObjectStore.serverName : object.metadata.name)
+    - name: archiving
+      expression: >-
+        oldObject.?status.?conditions.orValue([]).exists(c,
+        c.type == 'ContinuousArchiving' && c.status == 'True')
+  validations:
+    - expression: >-
+        variables.oldArchive == '' || variables.newArchive == '' ||
+        variables.oldArchive == variables.newArchive ||
+        (!variables.archiving && variables.newArchive > variables.oldArchive)
+      message: >-
+        spec.backup.barmanObjectStore.serverName names the archive of this database's life: a running database keeps it, and a database that does not archive may only take a later name
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: database-archive-name
+  labels:
+    catalyst.openova.io/blueprint: bp-cnpg
+    catalyst.openova.io/component: database-archive-name
+spec:
+  policyName: database-archive-name
+  validationActions: ["Deny"]
+{{- end }}

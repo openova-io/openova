@@ -71,6 +71,11 @@ spec:
         checksum/config: {{ tpl .Values.dnsdist.config . | sha256sum }}
     spec:
       {{- if $hostPort }}
+      # No other node can take this Pod: when ordinary Pods filled its node
+      # first, it preempts one instead of staying Pending. The parent zone's
+      # delegation, and every certificate after it, waits for its answer. The
+      # class is Kubernetes' own, so it exists before this chart installs.
+      priorityClassName: system-node-critical
       {{- if .Values.dnsdist.edgeNodesOnly }}
       # DNS front door on the edge nodes only (NET-186): the region's
       # balancer targets node:53 of the edge pool, nothing else listens.

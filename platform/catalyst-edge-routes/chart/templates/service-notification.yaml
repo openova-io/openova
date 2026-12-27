@@ -1,0 +1,76 @@
+{{- /*
+The notice service (bp-notification, kit slot 13g) runs in the primary region
+only. This region has no pod of it: the stub Service below is global, so the
+console API here reaches the pods of the other region over the cluster mesh.
+
+With publicHost and offerDomain set (this Sovereign offers notices to the ones
+it creates) the public route is made here as well. It carries the same
+three calls as the route of bp-notification and nothing else.
+
+Gating: services.notification.enabled, set by slot 13e. Default render is empty
+(smoke-render-mode:default-off).
+*/ -}}
+{{- $x := ((.Values.services).notification) | default dict }}
+{{- if $x.enabled }}
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: notification
+  labels:
+    catalyst.openova.io/blueprint: bp-catalyst-edge-routes
+  annotations:
+    helm.sh/resource-policy: keep
+    catalyst.openova.io/created-by: bp-catalyst-edge-routes
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $x.service }}
+  namespace: notification
+  labels:
+    catalyst.openova.io/blueprint: bp-catalyst-edge-routes
+    catalyst.openova.io/component: notification
+  annotations:
+    # single-region backend: the pods run in the primary region
+    service.cilium.io/global: "true"
+    service.cilium.io/shared: "true"
+spec:
+  type: ClusterIP
+  selector:
+    app.kubernetes.io/name: notification
+    app.kubernetes.io/instance: {{ $x.service }}
+  ports:
+    - name: http
+      port: {{ $x.port }}
+      targetPort: {{ $x.port }}
+      protocol: TCP
+{{- if and $x.publicHost $x.offerDomain }}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata:
+  name: {{ $x.service }}
+  namespace: notification
+  labels:
+    catalyst.openova.io/blueprint: bp-catalyst-edge-routes
+    catalyst.openova.io/component: notification
+spec:
+  parentRefs:
+    - name: {{ $x.gateway.name }}
+      namespace: {{ $x.gateway.namespace }}
+  hostnames:
+    - {{ $x.publicHost | quote }}
+  rules:
+    - matches:
+        - method: POST
+          path: {type: Exact, value: /v1/notices}
+        - method: GET
+          path: {type: PathPrefix, value: /v1/notices/}
+        - method: PUT
+          path: {type: Exact, value: /v1/caller/keys}
+      backendRefs:
+        - name: {{ $x.service }}
+          port: {{ $x.port }}
+{{- end }}
+{{- end }}

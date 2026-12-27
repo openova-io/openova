@@ -9,13 +9,11 @@
 // This closes the data half of the mother→child contract. Combined with
 // PR #976's URL routing (clean /dashboard, /apps, /jobs etc on child),
 // the operator's Sovereign Console renders pixel-byte-byte identical to
-// the mother view at console.openova.io/sovereign/provision/<id>/<page>.
+// the mother view at <parent console>/sovereign/provision/<id>/<page>.
 //
-// Auth: NOT session-gated. The endpoint validates the request body by
-// checking that the deployment record's SovereignFQDN matches the
-// receiving cluster's own CATALYST_OTECH_FQDN env. A request to import
-// a record claiming a different FQDN is silently rejected — protects
-// against cross-cluster data poisoning.
+// Auth: no session; the route takes only a token the parent signed for this
+// Sovereign and this route (internal/parentcall). The handler then rejects a
+// record whose SovereignFQDN is not the cluster's own CATALYST_OTECH_FQDN.
 //
 // Idempotent: a record with the same id is OVERWRITTEN (the mother is the
 // source of truth; a re-fire of handover is a legitimate retry), except its
@@ -97,6 +95,9 @@ func (h *Handler) HandleDeploymentImport(w http.ResponseWriter, r *http.Request)
 		now := time.Now().UTC()
 		rec.AdoptedAt = &now
 	}
+	// The record arrives after the hand-over, where the post-back bearer has
+	// ended (see bearerHashOf).
+	rec.KubeconfigBearerHash = ""
 
 	if err := h.store.Save(rec); err != nil {
 		h.log.Error("deployment-import: store.Save failed",
@@ -116,17 +117,19 @@ func (h *Handler) HandleDeploymentImport(w http.ResponseWriter, r *http.Request)
 	// also rewrites in-flight Status fields to "failed" — irrelevant
 	// here since the mother only exports terminal-state records.
 	dep := fromRecord(rec)
-	h.deployments.Store(rec.ID, dep)
+	if val, held := h.deployments.LoadOrStore(rec.ID, dep); held && val.(*Deployment).StartedAt.IsZero() {
+		h.deployments.Store(rec.ID, dep) // held was only synthesised from the environment (jobs.go)
+	} else if held {
+		dep = val.(*Deployment)
+		takeOverRecord(dep, rec)
+		h.persistDeployment(dep) // a loop may have saved the former state after the Save above
+	}
 	h.deploymentRecordArrived.Announce() // a cutover fired by the seal may be waiting for this record
 
-	// #1907 — bake-time top-up of the canonical .omani.X org-pool.
-	// The mother only stamps the single operator-selected pool entry,
-	// but the marketplace UI's /addons subdomain picker offers all
-	// four. Ensure the Sovereign-side pool matches the picker so a
-	// customer never sees 422 invalid-parent-domain after a successful
-	// subdomain pick. See chroot_parent_domains_seed.go for the full
-	// rationale.
+	// #1907: the marketplace offers every pool domain; see chroot_parent_domains_seed.go.
 	h.chrootEnsureOrgPoolSeed(dep)
+	// The second region's login may come later: each attempt of the loop looks for it anew.
+	startLinkLoop(h, dep)
 
 	h.log.Info("deployment-import: persisted",
 		"id", rec.ID,
@@ -137,4 +140,20 @@ func (h *Handler) HandleDeploymentImport(w http.ResponseWriter, r *http.Request)
 		"ok":           true,
 		"deploymentId": rec.ID,
 	})
+}
+
+// takeOverRecord puts a record that arrives again into the object the process holds. A
+// loop of the deployment reads and saves that object: a second object beside it would
+// let the loop write the former record back. After the hand-over only the request's
+// domain fields still change; the rest is read without the lock and stays.
+func takeOverRecord(held *Deployment, rec store.Record) {
+	next := fromRecord(rec)
+	held.retries.Set(rec.RetryCalls, rec.RetryCallsSent)
+	held.mu.Lock()
+	defer held.mu.Unlock()
+	held.Status, held.Error, held.Result, held.FinishedAt = next.Status, next.Error, next.Result, next.FinishedAt
+	held.Request.ParentDomains, held.Request.ZoneDelegation, held.Request.OrgNames = next.Request.ParentDomains, next.Request.ZoneDelegation, next.Request.OrgNames
+	held.pdmReservationToken, held.pdmPoolDomain, held.pdmSubdomain = next.pdmReservationToken, next.pdmPoolDomain, next.pdmSubdomain
+	held.AdoptedAt, held.wipeAskedAt, held.OwnerEmail = next.AdoptedAt, next.wipeAskedAt, next.OwnerEmail
+	held.kubeconfigBearerHash, held.custody, held.eventsBuf = next.kubeconfigBearerHash, next.custody, next.eventsBuf
 }

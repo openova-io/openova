@@ -227,6 +227,87 @@ func withoutListenerTLS(t *testing.T, out map[string][]byte) map[string][]byte {
 	return cp
 }
 
+// clusterDNSPeers are the lines that bind the DNS egress rule of the
+// Organization's NetworkPolicy to the DNS pods; the older rule was the bare
+// port list with the comment dnsAnyAddress.
+const clusterDNSPeers = "    # DNS resolution: the DNS pods of the cluster and of the virtual cluster,\n" +
+	"    # and no other address.\n" +
+	"    - to:\n" +
+	"        - namespaceSelector:\n" +
+	"            matchLabels:\n" +
+	"              kubernetes.io/metadata.name: kube-system\n" +
+	"          podSelector:\n" +
+	"            matchLabels:\n" +
+	"              k8s-app: kube-dns\n" +
+	"        - namespaceSelector:\n" +
+	"            matchLabels:\n" +
+	"              kubernetes.io/metadata.name: kube-system\n" +
+	"          podSelector:\n" +
+	"            matchLabels:\n" +
+	"              k8s-app: vcluster-kube-dns\n" +
+	"      ports:\n"
+
+const dnsAnyAddress = "    # DNS resolution (cluster CoreDNS).\n    - ports:\n"
+
+// withoutClusterDNSPeers returns a copy of out with that one edit undone in
+// every file that carries it. It fails when no file does, so a digest of the
+// copy proves the render is the older bytes plus exactly that edit.
+func withoutClusterDNSPeers(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	cp := make(map[string][]byte, len(out))
+	n := 0
+	for k, v := range out {
+		n += strings.Count(string(v), clusterDNSPeers)
+		cp[k] = []byte(strings.ReplaceAll(string(v), clusterDNSPeers, dnsAnyAddress))
+	}
+	if n == 0 {
+		t.Fatal("no file binds the DNS egress rule to the DNS pods")
+	}
+	return cp
+}
+
+// wrapperHead is what the wrapper chart added to the virtual cluster's values:
+// the one key every value lies below.
+const wrapperHead = `    # The Blueprint chart wraps the upstream chart as its subchart
+    # vcluster: every value below belongs to that subchart.
+    vcluster:
+`
+
+// chartNameNote is the comment above the release's chart name.
+const chartNameNote = `      # The upstream chart's name is also the name of the Blueprint chart over it.
+      # helm-controller uninstalls a release whose chart name changes, and with
+      # it the virtual cluster and its volumes: never change this line.
+`
+
+// withoutWrapperChart takes the wrapper chart out of the virtual cluster's
+// release: its two comments, and every value two columns to the left. So the
+// digests also hold that the wrapper changed no value and nothing above the
+// values, the release's identity included.
+func withoutWrapperChart(t *testing.T, out map[string][]byte) map[string][]byte {
+	t.Helper()
+	const file = "vcluster/vcluster.yaml"
+	head, values, ok := strings.Cut(string(out[file]), wrapperHead)
+	if !ok || strings.Count(head, chartNameNote) != 1 {
+		t.Fatal("the virtual cluster's release does not install the wrapper chart with its values below the key vcluster")
+	}
+	lines := strings.SplitAfter(values, "\n")
+	for i, l := range lines {
+		if strings.TrimSpace(l) == "" {
+			continue
+		}
+		if !strings.HasPrefix(l, "      ") {
+			t.Fatalf("%s: %q lies outside the key vcluster", file, l)
+		}
+		lines[i] = l[2:]
+	}
+	cp := make(map[string][]byte, len(out))
+	for k, v := range out {
+		cp[k] = v
+	}
+	cp[file] = []byte(strings.Replace(head, chartNameNote, "", 1) + strings.Join(lines, ""))
+	return cp
+}
+
 // TestRender_DefaultOfferIsByteIdentical: a Sovereign with no published offer
 // (Inputs.Offer nil) and one whose committed offer is the default document
 // render the same bytes for every plan and mode, and those bytes are the ones
@@ -238,7 +319,10 @@ func withoutListenerTLS(t *testing.T, out map[string][]byte) map[string][]byte {
 // digest is taken without the namespace's three pod security labels, which came
 // later (CMP-068); withoutPodSecurityLabels requires each of them once. It is
 // also taken without the store's listener TLS, which came later (SEC-330);
-// withoutListenerTLS requires each of its edits.
+// withoutListenerTLS requires each of its edits. It is taken without the
+// DNS pods the egress rule for port 53 is bound to, which came later as well;
+// withoutClusterDNSPeers requires them. Last, it is taken without the wrapper
+// chart of the virtual cluster; withoutWrapperChart requires it.
 func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 	t.Parallel()
 	committed, err := offer.Parse(offer.Default().Raw)
@@ -276,7 +360,7 @@ func TestRender_DefaultOfferIsByteIdentical(t *testing.T) {
 		if len(a) == 0 || !reflect.DeepEqual(a, b) {
 			t.Errorf("plan %q mode %q ceiling %q: the render with the default document differs from the one without an offer", c.plan, c.mode, c.cpu)
 		}
-		if got := renderDigest(withoutListenerTLS(t, withoutPodSecurityLabels(t, a))); got != c.digest {
+		if got := renderDigest(withoutWrapperChart(t, withoutClusterDNSPeers(t, withoutListenerTLS(t, withoutPodSecurityLabels(t, a))))); got != c.digest {
 			t.Errorf("plan %q mode %q ceiling %q: render digest %s, want %s (the bytes before BSS-103)", c.plan, c.mode, c.cpu, got, c.digest)
 		}
 	}

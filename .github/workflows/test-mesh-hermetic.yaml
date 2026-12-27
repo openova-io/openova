@@ -122,12 +122,22 @@ jobs:
           set -euo pipefail
           d="$RUNNER_TEMP/kit-tools"
           mkdir -p "$d"
-          wget -qO "$d/cosign" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64
-          echo "8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b  $d/cosign" | sha256sum -c -
-          wget -qO "$d/oras.tgz" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz
-          echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
-          tar -xzf "$d/oras.tgz" -C "$d" oras
-          sudo install -m 0755 "$d/cosign" "$d/oras" /usr/local/bin/
+          # This job runs on the machine itself, beside workflows that start these programs: none
+          # is written in place ("Text file busy"), each is renamed into place, and only when
+          # the machine does not have its version.
+          if ! cosign version 2> /dev/null | grep -E '^GitVersion:[[:space:]]+v2\.4\.1$' > /dev/null; then
+            wget -qO "$d/cosign" https://github.com/sigstore/cosign/releases/download/v2.4.1/cosign-linux-amd64
+            echo "8b24b946dd5809c6bd93de08033bcf6bc0ed7d336b7785787c080f574b89249b  $d/cosign" | sha256sum -c -
+            sudo install -m 0755 "$d/cosign" "/usr/local/bin/.cosign.$$"
+            sudo mv -f "/usr/local/bin/.cosign.$$" /usr/local/bin/cosign
+          fi
+          if ! oras version 2> /dev/null | grep -E '^Version:[[:space:]]+1\.2\.2$' > /dev/null; then
+            wget -qO "$d/oras.tgz" https://github.com/oras-project/oras/releases/download/v1.2.2/oras_1.2.2_linux_amd64.tar.gz
+            echo "bff970346470e5ef888e9f2c0bf7f8ee47283f5a45207d6e7a037da1fb0eae0d  $d/oras.tgz" | sha256sum -c -
+            tar -xzf "$d/oras.tgz" -C "$d" oras
+            sudo install -m 0755 "$d/oras" "/usr/local/bin/.oras.$$"
+            sudo mv -f "/usr/local/bin/.oras.$$" /usr/local/bin/oras
+          fi
           cosign version | grep -F v2.4.1
           oras version | grep -F 1.2.2
 

@@ -4,31 +4,41 @@ package bootstrapkit
 //
 // Flux runs the test of a HelmRelease that sets spec.test.enable once after
 // each install or upgrade, and a release whose test failed with
-// spec.test.ignoreFailures counts as tested: the test is not run again until
-// the next upgrade. On a fresh install the releases arrive over about an hour
-// and most install without waiting for their workloads (install.disableWait),
-// so a test that gives up before its subject is up fails once and stays
-// failed. A function test therefore waits for its subject itself, within one
-// bound T, and every release of the kit that enables its test obeys:
+// spec.test.ignoreFailures counts as tested: Flux does not run the test again
+// until the next upgrade. On a fresh install the releases arrive over about an
+// hour, most install without waiting for their workloads
+// (install.disableWait), and some components come up hours later, so one run
+// of a test may end before its subject is up. The test is therefore a Job that
+// runs again by itself until it passes, for seven days (B5), and Flux waits
+// for it only for the test timeout (B2): the kit goes on, and a component that
+// came up late is tested then, without a hand. One run of the test waits for
+// its subject within a bound T. Every release of the kit that enables its test
+// obeys:
 //
 //	B1  T is the install timeout of the release. T is
 //	    spec.values.functionTest.timeoutSeconds, else the chart default of
 //	    300 seconds; the install timeout is spec.install.timeout, else
 //	    spec.timeout, else Flux's 5 minutes.
-//	B2  Flux waits for the test as long: the test timeout (spec.test.timeout,
-//	    else spec.timeout, else 5 minutes) equals the install timeout.
+//	B2  Flux waits for the test no longer than for the install: the test
+//	    timeout (spec.test.timeout, else spec.timeout, else 5 minutes) is at
+//	    most the install timeout, and a failed test is ignored
+//	    (spec.test.ignoreFailures): it neither holds the releases that depend
+//	    on this one nor uninstalls or rolls back the component.
 //	B3  A release whose test judges what another release delivers, and that
 //	    cannot depend on it, has an install timeout no shorter than that
 //	    release's (testNeeds).
 //	B4  T is stated as a whole number of seconds, not as text.
-//	B5  The chart reads T: the test Pod its chart renders with the release's
-//	    values has activeDeadlineSeconds T. Without it a stated T would pass
-//	    B1 while the Pod still ends at 300 seconds. (Each chart's render test
-//	    proves that the wait ends 60 seconds before T.) Every targetPath of
-//	    the release's valuesFrom, which Flux reads from the cluster at
-//	    install, gets a stand-in value in the render, and a value that is
-//	    only a variable without a default, which the cluster's variables
-//	    supply, is left to the chart's default.
+//	B5  The test the chart renders with the release's values is one Job that
+//	    runs again until it passes (restartPolicy OnFailure,
+//	    activeDeadlineSeconds of seven days, a backoffLimit those days do not
+//	    reach, no deadline of its Pod, no ttlSecondsAfterFinished), and no Pod
+//	    is a test: a Pod that failed once would stand failed for ever. Where
+//	    the release states T the chart reads it: another T gives another Job.
+//	    (Each chart's render test proves that the wait ends 60 seconds before
+//	    T.) Every targetPath of the release's valuesFrom, which Flux reads
+//	    from the cluster at install, gets a stand-in value in the render, and
+//	    a value that is only a variable without a default, which the
+//	    cluster's variables supply, is left to the chart's default.
 //
 // owed lists the releases that break B1 to B3 and that a later change repairs.
 // The list only shrinks: a release on it that breaks no rule any more fails
@@ -42,6 +52,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -51,7 +62,7 @@ import (
 	"gopkg.in/yaml.v3"
 )
 
-// The chart default of T (scripts/check-function-test.py rule FT8) and Flux's
+// The chart default of T (docs/RUNBOOKS.md section 4.5) and Flux's
 // default of spec.timeout, which spec.install.timeout and spec.test.timeout
 // fall back to.
 const (
@@ -101,7 +112,6 @@ var owed = map[string]bool{
 	"bp-postgres-shared-c":      true,
 	"bp-powerdns":               true,
 	"bp-reflector":              true,
-	"bp-seaweedfs":              true,
 	"bp-self-sovereign-cutover": true,
 	"bp-sovereign-tls-vars":     true,
 }
@@ -112,11 +122,13 @@ type ftbRelease struct {
 	File, Name, Chart, ReleaseName, Namespace string
 	Install, Test                             time.Duration
 	InstallFrom, TestFrom                     string
+	Ignore                                    bool // B2: spec.test.ignoreFailures
 	Bound                                     time.Duration
 	BoundFrom                                 string
 	BoundBad                                  string // B4: the stated value when it is not a whole number
 	Values                                    map[string]any
-	StandIns                                  []string // B5: the targetPath of every valuesFrom entry
+	StandIns                                  []string        // B5: the targetPath of every valuesFrom entry
+	Excluded                                  map[string]bool // B5: the hooks spec.test.filters takes out
 }
 
 func ftbDig(v any, path ...string) any {
@@ -177,10 +189,20 @@ func ftbParse(file string, raw []byte, installs map[string]time.Duration) ([]ftb
 		if ftbDig(doc, "spec", "test", "enable") != true {
 			continue
 		}
+		r.Ignore = ftbDig(doc, "spec", "test", "ignoreFailures") == true
 		r.Chart, _ = ftbDig(doc, "spec", "chart", "spec", "chart").(string)
 		r.ReleaseName, _ = ftbDig(doc, "spec", "releaseName").(string)
 		r.Namespace, _ = ftbDig(doc, "spec", "targetNamespace").(string)
 		r.Values, _ = ftbDig(doc, "spec", "values").(map[string]any)
+		filters, _ := ftbDig(doc, "spec", "test", "filters").([]any)
+		for _, f := range filters {
+			if name, _ := ftbDig(f, "name").(string); name != "" && ftbDig(f, "exclude") == true {
+				if r.Excluded == nil {
+					r.Excluded = map[string]bool{}
+				}
+				r.Excluded[name] = true
+			}
+		}
 		entries, _ := ftbDig(doc, "spec", "valuesFrom").([]any)
 		for _, e := range entries {
 			if p, _ := ftbDig(e, "targetPath").(string); p != "" {
@@ -219,9 +241,12 @@ func ftbFindings(rels []ftbRelease, installs map[string]time.Duration, needs map
 			add(r, "B1 T is %s (%s) but the install timeout is %s (%s): the test gives up before the release may still be installing",
 				ftbSeconds(r.Bound), r.BoundFrom, ftbSeconds(r.Install), r.InstallFrom)
 		}
-		if r.Test != r.Install {
-			add(r, "B2 the test timeout is %s (%s) but the install timeout is %s (%s)",
+		if r.Test > r.Install {
+			add(r, "B2 the test timeout is %s (%s), longer than the install timeout %s (%s)",
 				ftbSeconds(r.Test), r.TestFrom, ftbSeconds(r.Install), r.InstallFrom)
+		}
+		if !r.Ignore {
+			add(r, "B2 spec.test.ignoreFailures is not true: a failed test holds the kit and starts the remediation of a component that is up")
 		}
 		if other, ok := needs[r.Name]; ok {
 			install, found := installs[other]
@@ -307,19 +332,36 @@ func TestFunctionTestBound_KitHoldsTheBound(t *testing.T) {
 	}
 }
 
-// ftbSovereign holds the two variables every Sovereign has and that a chart may
-// refuse to render without, inside a longer value: bp-model-gateway checks
-// meter.eventSource, model-gateway/<sovereign-fqdn>/<region-id>.
+// ftbSovereign holds the variables every Sovereign has and that a chart may
+// refuse to render without, where ftbWithoutBareVariables does not reach:
+// inside a longer value (bp-model-gateway checks meter.eventSource,
+// model-gateway/<sovereign-fqdn>/<region-id>) or inside a list (bp-seaweedfs
+// refuses a StorageClass without a provisioner). It also switches on what an
+// installation may leave off (the database pair, the models), so that the test
+// of such a component is rendered and read too.
 var ftbSovereign = map[string]string{
-	"SOVEREIGN_FQDN":       "t1.example.org",
-	"SOVEREIGN_REGION_KEY": "region-a",
+	"SOVEREIGN_FQDN":                   "t1.example.org",
+	"SOVEREIGN_REGION_KEY":             "region-a",
+	"CLOUD_STORAGE_DRIVER":             "csi.example.org",
+	"CLUSTER_MESH_NAME":                "region-a",
+	"PARENT_DOMAINS_YAML":              `[{name: "t1.example.org", role: "primary"}]`,
+	"SOVEREIGN_ENABLE_CNPG_PAIR":       "true",
+	"SOVEREIGN_ENABLE_SHARED_PG":       "true",
+	"SOVEREIGN_REGION_CANONICAL_LABEL": "region-a",
+	"SOVEREIGN_REGIONS_JSON":           `["region-a", "region-b"]`,
+	"SOVEREIGN_PRIMARY_REGION":         "region-a",
+	"SOVEREIGN_REPLICA_REGION":         "region-b",
+	"CONTINUUM_ENABLED":                "true",
+	"SOVEREIGN_VLLM_ENABLED":           "true",
+	"MODEL_PLANE_EMBEDDINGS":           "true",
+	"MODEL_PLANE_TRANSCRIPTION":        "true",
 }
 
 // ftbSubstitute applies Flux's post-build substitution with the variables of
 // ftbSovereign set and no other: ${NAME:=default}, ${NAME:-default},
 // ${NAME=default} and ${NAME-default} give the default, ${NAME} gives the empty
 // text.
-var ftbVariable = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?[=-]([^}]*))?\}`)
+var ftbVariable = regexp.MustCompile(`\$\{([A-Za-z_][A-Za-z0-9_]*)(?::?[=-]((?:[^{}]|\$?\{[^{}]*\})*))?\}`)
 
 func ftbSubstitute(s string) string {
 	// A default may hold a further ${...}: the inner one is left by the first
@@ -340,15 +382,27 @@ func ftbSubstitute(s string) string {
 	return s
 }
 
+// ftbServed are the kinds an installation serves and a chart asks for before it
+// renders: bp-postgres the database operator's, bp-cilium the Gateway API's.
+var ftbServed = []string{
+	"postgresql.cnpg.io/v1",
+	"gateway.networking.k8s.io/v1/GatewayClass",
+	"gateway.networking.k8s.io/v1/Gateway",
+	"gateway.networking.k8s.io/v1/HTTPRoute",
+	"gateway.networking.k8s.io/v1/GRPCRoute",
+	"gateway.networking.k8s.io/v1/TLSRoute",
+	"gateway.networking.k8s.io/v1/ReferenceGrant",
+	"gateway.networking.k8s.io/v1/BackendTLSPolicy",
+}
+
 // ftbBareVariable is a value that is only a variable without a default.
-var ftbBareVariable = regexp.MustCompile(`^\$\{[A-Za-z_][A-Za-z0-9_]*\}$`)
+var ftbBareVariable = regexp.MustCompile(`^\$\{([A-Za-z_][A-Za-z0-9_]*)\}$`)
 
 // ftbWithoutBareVariables returns a copy of values without every key whose
-// value is only a variable without a default. The cluster's variables supply
+// value is only a variable without a default that ftbSovereign lacks. The cluster's variables supply
 // such a value at install, as a ConfigMap supplies a valuesFrom target, and a
 // render has not got them: the empty text would be null, which removes the
-// chart's default of the key (bp-catalyst-platform's parentZones, a list,
-// from ${PARENT_DOMAINS_YAML}). Without the key the chart's default holds.
+// chart's default of the key. Without the key the chart's default holds.
 func ftbWithoutBareVariables(values map[string]any) map[string]any {
 	out := make(map[string]any, len(values))
 	for k, x := range values {
@@ -356,7 +410,7 @@ func ftbWithoutBareVariables(values map[string]any) map[string]any {
 		case map[string]any:
 			x = ftbWithoutBareVariables(v)
 		case string:
-			if ftbBareVariable.MatchString(v) {
+			if f := ftbBareVariable.FindStringSubmatch(v); f != nil && ftbSovereign[f[1]] == "" {
 				continue
 			}
 		}
@@ -369,8 +423,9 @@ func ftbWithoutBareVariables(values map[string]any) map[string]any {
 // from a ConfigMap or Secret of the cluster at install, which a render has
 // not got, and a chart's test may render only when it is set: bp-openbao's
 // needs seal.stanza, which slot 08 takes from the ConfigMap
-// sovereign-seal-profile.
-const ftbStandIn = "stand-in for a valuesFrom target"
+// sovereign-seal-profile. It is an address, because bp-network-policies reads
+// one from its target objectStorageEndpoint.
+const ftbStandIn = "https://stand-in.example.org"
 
 func ftbCopy(v map[string]any) map[string]any {
 	out := make(map[string]any, len(v))
@@ -415,23 +470,56 @@ func ftbWithStandIns(values map[string]any, paths []string) (map[string]any, err
 	return out, nil
 }
 
-// ftbPodDeadline applies B5 to a render: the function test Pod's
-// activeDeadlineSeconds must be want.
-func ftbPodDeadline(docs []map[string]any, want time.Duration) string {
-	var pods []map[string]any
+// The days a function test goes on, and the runs those days cannot reach: the
+// kubelet waits up to five minutes between two runs of a container, so seven
+// days hold about 2016 (scripts/check-function-test.py rule FT8).
+const (
+	ftbDeadline = 7 * 24 * 60 * 60
+	ftbBackoff  = 2100
+)
+
+// ftbTestJob applies B5 to a render: the one function test Job, or what is
+// wrong with it. excluded holds the names the release's test filters take out:
+// Flux does not run them.
+func ftbTestJob(docs []map[string]any, excluded map[string]bool) (job map[string]any, finding string) {
+	var jobs []map[string]any
 	for _, d := range docs {
-		if d["kind"] == "Pod" && ftbDig(d, "metadata", "labels", "catalyst.openova.io/function-test") == "true" {
-			pods = append(pods, d)
+		if name, _ := ftbDig(d, "metadata", "name").(string); excluded[name] {
+			continue
+		}
+		hooks, _ := ftbDig(d, "metadata", "annotations", "helm.sh/hook").(string)
+		isTest := false
+		for _, h := range strings.Split(hooks, ",") {
+			isTest = isTest || strings.TrimSpace(h) == "test"
+		}
+		labelled := ftbDig(d, "metadata", "labels", "catalyst.openova.io/function-test") == "true"
+		switch {
+		case d["kind"] == "Pod" && (isTest || labelled):
+			return nil, fmt.Sprintf("B5 the test %v is a Pod: it runs once and a late component leaves it failed for ever", ftbDig(d, "metadata", "name"))
+		case d["kind"] == "Job" && isTest && labelled:
+			jobs = append(jobs, d)
 		}
 	}
-	if len(pods) != 1 {
-		return fmt.Sprintf("B5 the chart renders %d function test Pods with the release's values, not 1", len(pods))
+	if len(jobs) != 1 {
+		return nil, fmt.Sprintf("B5 the chart renders %d function test Jobs with the release's values, not 1", len(jobs))
 	}
-	got := ftbDig(pods[0], "spec", "activeDeadlineSeconds")
-	if n, ok := got.(int); !ok || time.Duration(n)*time.Second != want {
-		return fmt.Sprintf("B5 the test Pod's activeDeadlineSeconds is %v, not T (%s): the chart does not read functionTest.timeoutSeconds", got, ftbSeconds(want))
+	spec := []string{"spec", "template", "spec"}
+	if got := ftbDig(jobs[0], append(spec, "restartPolicy")...); got != "OnFailure" {
+		return nil, fmt.Sprintf("B5 the test's restartPolicy is %v, not OnFailure: a late component leaves failed Pods behind", got)
 	}
-	return ""
+	if got := ftbDig(jobs[0], append(spec, "activeDeadlineSeconds")...); got != nil {
+		return nil, fmt.Sprintf("B5 the test's Pod has a deadline of its own (%v): it ends the test before a late component is up", got)
+	}
+	if got := ftbDig(jobs[0], "spec", "activeDeadlineSeconds"); got != ftbDeadline {
+		return nil, fmt.Sprintf("B5 the test Job's activeDeadlineSeconds is %v, not %d (seven days)", got, ftbDeadline)
+	}
+	if got := ftbDig(jobs[0], "spec", "backoffLimit"); got != ftbBackoff {
+		return nil, fmt.Sprintf("B5 the test Job's backoffLimit is %v, not %d", got, ftbBackoff)
+	}
+	if got := ftbDig(jobs[0], "spec", "ttlSecondsAfterFinished"); got != nil {
+		return nil, fmt.Sprintf("B5 the test Job has ttlSecondsAfterFinished %v: its result would vanish", got)
+	}
+	return jobs[0], ""
 }
 
 // ftbChartDeps builds the dependencies of a chart once, and only when its
@@ -507,10 +595,71 @@ func ftbChartDirs(t *testing.T, root string) map[string]string {
 	return out
 }
 
-// TestFunctionTestBound_ChartsReadTheBound applies B5 to every tested release
-// that states T: its chart, rendered with the release's values, gives the test
-// Pod activeDeadlineSeconds T.
-func TestFunctionTestBound_ChartsReadTheBound(t *testing.T) {
+// ftbNoTest names the tested releases of the kit whose chart ships no function
+// test yet: Flux finds nothing to run. Their render must hold no test at all.
+var ftbNoTest = map[string]bool{
+	"bp-kyverno":                true,
+	"bp-reflector":              true,
+	"bp-self-sovereign-cutover": true,
+}
+
+// ftbRender renders the chart in dir with the release's values, and with
+// functionTest.timeoutSeconds bound where bound is not 0.
+func ftbRender(t *testing.T, helmBin, dir string, r ftbRelease, bound int) ([]map[string]any, error) {
+	t.Helper()
+	given, err := ftbWithStandIns(ftbWithoutBareVariables(r.Values), r.StandIns)
+	if err != nil {
+		return nil, err
+	}
+	text, err := yaml.Marshal(given)
+	if err != nil {
+		return nil, err
+	}
+	values := filepath.Join(t.TempDir(), "values.yaml")
+	if err := os.WriteFile(values, []byte(ftbSubstitute(string(text))), 0o600); err != nil {
+		return nil, err
+	}
+	release := r.ReleaseName
+	if release == "" {
+		release = r.Name
+	}
+	args := []string{"template", release, dir, "--namespace", r.Namespace, "-f", values}
+	for _, api := range ftbServed {
+		args = append(args, "--api-versions", api)
+	}
+	if bound != 0 {
+		args = append(args, "--set", fmt.Sprintf("functionTest.timeoutSeconds=%d", bound))
+	}
+	out, err := exec.Command(helmBin, args...).Output() //nolint:gosec // helm on PATH or HELM_BIN, arguments from the kit
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) {
+			err = fmt.Errorf("%w: %s", err, exit.Stderr)
+		}
+		return nil, fmt.Errorf("helm template %s: %w", dir, err)
+	}
+	var docs []map[string]any
+	dec := yaml.NewDecoder(strings.NewReader(string(out)))
+	for {
+		var doc map[string]any
+		err := dec.Decode(&doc)
+		if errors.Is(err, io.EOF) {
+			return docs, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("the render of %s: %w", dir, err)
+		}
+		if doc != nil {
+			docs = append(docs, doc)
+		}
+	}
+}
+
+// TestFunctionTestBound_EveryTestRunsAgainUntilItPasses applies B5 to every
+// tested release of the kit: its chart, rendered with the release's values,
+// gives one test Job that runs again until its component answers, and reads
+// the T the release states.
+func TestFunctionTestBound_EveryTestRunsAgainUntilItPasses(t *testing.T) {
 	helmBin := os.Getenv("HELM_BIN")
 	if helmBin == "" {
 		helmBin = "helm"
@@ -518,63 +667,50 @@ func TestFunctionTestBound_ChartsReadTheBound(t *testing.T) {
 	if _, err := exec.LookPath(helmBin); err != nil {
 		t.Skipf("helm not on PATH (%v)", err)
 	}
-	root := repoRoot(t)
-	dirs := ftbChartDirs(t, root)
-	stated := 0
+	dirs := ftbChartDirs(t, repoRoot(t))
+	stated, without := 0, 0
 	rels, _ := ftbKit(t)
 	for _, r := range rels {
-		if r.BoundFrom != "spec.values.functionTest.timeoutSeconds" {
-			continue
-		}
-		stated++
 		dir, ok := dirs[r.Chart]
 		if !ok {
 			t.Errorf("%s (%s): its chart %s is not a chart of platform/ or products/", r.Name, r.File, r.Chart)
 			continue
 		}
-		given, err := ftbWithStandIns(ftbWithoutBareVariables(r.Values), r.StandIns)
+		ftbChartDeps(t, helmBin, dir)
+		docs, err := ftbRender(t, helmBin, dir, r, 0)
 		if err != nil {
 			t.Errorf("%s (%s): %v", r.Name, r.File, err)
 			continue
 		}
-		text, err := yaml.Marshal(given)
-		if err != nil {
-			t.Fatalf("%s: %v", r.Name, err)
-		}
-		values := filepath.Join(t.TempDir(), "values.yaml")
-		if err := os.WriteFile(values, []byte(ftbSubstitute(string(text))), 0o600); err != nil {
-			t.Fatal(err)
-		}
-		ftbChartDeps(t, helmBin, dir)
-		release := r.ReleaseName
-		if release == "" {
-			release = r.Name
-		}
-		cmd := exec.Command(helmBin, "template", release, dir, "--namespace", r.Namespace, "-f", values) //nolint:gosec // helm on PATH or HELM_BIN, arguments from the kit
-		out, err := cmd.Output()
-		if err != nil {
-			t.Errorf("%s (%s): helm template %s: %v", r.Name, r.File, dir, err)
+		job, finding := ftbTestJob(docs, r.Excluded)
+		if ftbNoTest[r.Name] {
+			without++
+			if !strings.HasPrefix(finding, "B5 the chart renders 0 ") {
+				t.Errorf("%s (%s) is listed as a release without a function test, but its render holds one (%s): remove it from ftbNoTest", r.Name, r.File, finding)
+			}
 			continue
 		}
-		var docs []map[string]any
-		dec := yaml.NewDecoder(strings.NewReader(string(out)))
-		for {
-			var doc map[string]any
-			if dec.Decode(&doc) != nil {
-				break
-			}
-			if doc != nil {
-				docs = append(docs, doc)
-			}
+		if finding != "" {
+			t.Errorf("%s (%s): %s", r.Name, r.File, finding)
+			continue
 		}
-		if p := ftbPodDeadline(docs, r.Bound); p != "" {
-			t.Errorf("%s (%s): %s", r.Name, r.File, p)
+		if r.BoundFrom != "spec.values.functionTest.timeoutSeconds" {
+			continue
+		}
+		stated++
+		docs, err = ftbRender(t, helmBin, dir, r, int(r.Bound.Seconds())+60)
+		if err != nil {
+			t.Errorf("%s (%s): %v", r.Name, r.File, err)
+			continue
+		}
+		if other, _ := ftbTestJob(docs, r.Excluded); reflect.DeepEqual(job, other) {
+			t.Errorf("%s (%s): B5 the test Job is the same with another functionTest.timeoutSeconds: the chart does not read T", r.Name, r.File)
 		}
 	}
 	if stated == 0 {
 		t.Error("no tested release of the kit states spec.values.functionTest.timeoutSeconds")
 	}
-	t.Logf("%d releases state T; each chart renders its test Pod with activeDeadlineSeconds T", stated)
+	t.Logf("%d tested releases: %d without a function test, %d that state T", len(rels), without, stated)
 }
 
 // TestFunctionTestBound_EachRuleCanFail shows that each rule fails on a kit
@@ -588,6 +724,7 @@ spec:
   test:
     enable: true
     timeout: 15m
+    ignoreFailures: true
   install:
     timeout: 15m
   values:
@@ -601,6 +738,7 @@ metadata:
 spec:
   test:
     enable: true
+    ignoreFailures: true
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -629,8 +767,8 @@ spec:
 	cases := []struct{ name, from, to, rule string }{
 		{"B1 a stated T that is not the install timeout", "timeoutSeconds: 900", "timeoutSeconds: 600", "B1"},
 		{"B1 no T under a longer install timeout", "    functionTest:\n      timeoutSeconds: 900\n", "    functionTest: {}\n", "B1"},
-		{"B2 a test timeout that is not the install timeout", "    enable: true\n    timeout: 15m", "    enable: true\n    timeout: 5m", "B2"},
-		{"B2 the test timeout left at Flux's default", "    enable: true\n    timeout: 15m", "    enable: true", "B2"},
+		{"B2 a test timeout longer than the install timeout", "    enable: true\n    timeout: 15m", "    enable: true\n    timeout: 16m", "B2"},
+		{"B2 a failed test that is not ignored", "    timeout: 15m\n    ignoreFailures: true\n  install:", "    timeout: 15m\n  install:", "B2"},
 		{"B3 an install timeout shorter than the needed release's", "  install:\n    timeout: 15m\n  values:", "  install:\n    timeout: 10m\n  values:", "B3"},
 		{"B4 T stated as text", "timeoutSeconds: 900", "timeoutSeconds: \"900\"", "B4"},
 	}
@@ -666,19 +804,44 @@ spec:
 		t.Errorf("an owed name outside the kit: problems %v; want one that says so", p)
 	}
 
-	// B5 on renders: the deadline T passes; 300 under T 900 and no test Pod fail.
-	pod := func(deadline int) map[string]any {
-		return map[string]any{"kind": "Pod", "metadata": map[string]any{"labels": map[string]any{"catalyst.openova.io/function-test": "true"}},
-			"spec": map[string]any{"activeDeadlineSeconds": deadline}}
+	// B5 on renders: the Job that runs again passes; no test, a bare Pod and
+	// each field that ends the test early or hides its result fail.
+	job := func(change func(job, jobSpec, podSpec map[string]any)) []map[string]any {
+		podSpec := map[string]any{"restartPolicy": "OnFailure"}
+		jobSpec := map[string]any{"activeDeadlineSeconds": ftbDeadline, "backoffLimit": ftbBackoff, "template": map[string]any{"spec": podSpec}}
+		j := map[string]any{"kind": "Job", "metadata": map[string]any{
+			"labels":      map[string]any{"catalyst.openova.io/function-test": "true"},
+			"annotations": map[string]any{"helm.sh/hook": "test"}}, "spec": jobSpec}
+		change(j, jobSpec, podSpec)
+		return []map[string]any{j}
 	}
-	if p := ftbPodDeadline([]map[string]any{pod(900)}, 900*time.Second); p != "" {
-		t.Errorf("B5 a Pod with the deadline T: %s", p)
+	if _, p := ftbTestJob(job(func(_, _, _ map[string]any) {}), nil); p != "" {
+		t.Errorf("B5 a Job that runs again: %s", p)
 	}
-	if p := ftbPodDeadline([]map[string]any{pod(300)}, 900*time.Second); !strings.HasPrefix(p, "B5 ") {
-		t.Errorf("B5 a Pod that ends at 300 seconds under T 900: no finding")
+	for name, change := range map[string]func(j, jobSpec, podSpec map[string]any){
+		"a bare Pod":                    func(j, _, _ map[string]any) { j["kind"] = "Pod" },
+		"a Job that is no test hook":    func(j, _, _ map[string]any) { ftbDig(j, "metadata").(map[string]any)["annotations"] = nil },
+		"restartPolicy Never":           func(_, _, p map[string]any) { p["restartPolicy"] = "Never" },
+		"a deadline of the Pod":         func(_, _, p map[string]any) { p["activeDeadlineSeconds"] = 300 },
+		"a Job that ends in minutes":    func(_, s, _ map[string]any) { s["activeDeadlineSeconds"] = 300 },
+		"a Job without a deadline":      func(_, s, _ map[string]any) { delete(s, "activeDeadlineSeconds") },
+		"the default backoffLimit":      func(_, s, _ map[string]any) { delete(s, "backoffLimit") },
+		"a Job that deletes its result": func(_, s, _ map[string]any) { s["ttlSecondsAfterFinished"] = 60 },
+	} {
+		if _, p := ftbTestJob(job(change), nil); !strings.HasPrefix(p, "B5 ") {
+			t.Errorf("B5 %s: no finding", name)
+		}
 	}
-	if p := ftbPodDeadline(nil, 900*time.Second); !strings.HasPrefix(p, "B5 ") {
-		t.Errorf("B5 a render without a test Pod: no finding")
+	// B5 filters: an upstream test Pod is a finding, and none once the release's
+	// own filter takes it out.
+	upstream := append(job(func(_, _, _ map[string]any) {}), map[string]any{"kind": "Pod", "metadata": map[string]any{
+		"name": "upstream-check", "annotations": map[string]any{"helm.sh/hook": "test"}}})
+	if _, p := ftbTestJob(upstream, nil); !strings.HasPrefix(p, "B5 ") {
+		t.Errorf("B5 an upstream test Pod beside the Job: no finding")
+	}
+	filtered, _ := parse(strings.Replace(good, "ignoreFailures: true", "ignoreFailures: true\n    filters:\n      - name: upstream-check\n        exclude: true", 1))
+	if _, p := ftbTestJob(upstream, filtered[0].Excluded); p != "" {
+		t.Errorf("B5 an upstream test Pod the release filters out: %s", p)
 	}
 	if got := ftbSubstitute("a: ${X:=1}\nb: ${Y:-x.${Z}}\nc: ${W}\nd: ${V=on}\n"); got != "a: 1\nb: x.\nc: \nd: on\n" {
 		t.Errorf("the substitution gives %q", got)
@@ -712,15 +875,17 @@ spec:
 	// B5 bare variables: a value that is only a variable without a default is
 	// left out at any depth, a variable with a default or inside a text stays,
 	// and the release's values are not changed.
-	withVars := map[string]any{"parentZones": "${PARENT_DOMAINS_YAML}", "keep": "${X:=1}", "host": "console.${FQDN}",
+	withVars := map[string]any{"parentZones": "${ZONES}", "known": "${SOVEREIGN_FQDN}", "keep": "${X:=1}", "host": "console.${FQDN}",
 		"global": map[string]any{"sovereignFQDN": "${FQDN}", "n": 2}}
 	bare := ftbWithoutBareVariables(withVars)
 	switch _, zones := bare["parentZones"]; {
 	case zones || ftbDig(bare, "global", "sovereignFQDN") != nil:
 		t.Errorf("B5 a value that is only a variable without a default is kept: %v", bare)
+	case bare["known"] != "${SOVEREIGN_FQDN}":
+		t.Errorf("B5 a bare variable ftbSovereign holds is left out: %v", bare)
 	case bare["keep"] != "${X:=1}" || bare["host"] != "console.${FQDN}" || ftbDig(bare, "global", "n") != 2:
 		t.Errorf("B5 a value that is not only a variable without a default is left out: %v", bare)
-	case withVars["parentZones"] != "${PARENT_DOMAINS_YAML}" || ftbDig(withVars, "global", "sovereignFQDN") != "${FQDN}":
+	case withVars["parentZones"] != "${ZONES}" || ftbDig(withVars, "global", "sovereignFQDN") != "${FQDN}":
 		t.Errorf("B5 leaving out the bare variables changes the release's own values: %v", withVars)
 	}
 }

@@ -409,4 +409,13 @@ spec:
   # switchover (primary↔replica failover) is driven by Continuum
   # K-Cont-2 — NOT by CNPG itself.
   enableSuperuserAccess: false
+  {{- /* Decision record 0036, B1: archive and daily backup (_cnpg-backup.tpl). */}}
+  {{- $backup := (dict "backup" .Values.cnpgPair.backup "name" (include "cnpg-pair.primaryName" .) "namespace" .Release.Namespace) }}
+  {{- with include "cnpg-pair.cnpgBackupSpec" $backup }}
+  {{- . | nindent 2 }}
+  {{- end }}
+{{- with include "cnpg-pair.cnpgBackupSchedule" $backup }}
+---
+{{ . }}
+{{- end }}
 {{- end }}

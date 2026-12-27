@@ -38,6 +38,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -200,7 +201,7 @@ func TestSpawnSecondaryRegionWatchers_FluxCRDAbsent(t *testing.T) {
 	// Both last: the CRD never lands, so nothing clears them.
 	if !waitUntil(eventWait, func() bool {
 		dep.mu.Lock()
-		recorded := containsStr(dep.Result.SecondaryFluxCRDAbsentRegions, region)
+		recorded := slices.Contains(dep.Result.SecondaryFluxCRDAbsentRegions, region)
 		dep.mu.Unlock()
 		return recorded && hasWarnEventContaining(dep, region, "flux-install", "#5012")
 	}) {
@@ -278,7 +279,7 @@ func TestSpawnSecondaryRegionWatchers_FluxCRDPresent(t *testing.T) {
 
 	dep.mu.Lock()
 	defer dep.mu.Unlock()
-	if containsStr(dep.Result.SecondaryFluxCRDAbsentRegions, region) {
+	if slices.Contains(dep.Result.SecondaryFluxCRDAbsentRegions, region) {
 		t.Errorf("region %q recorded flux-crd-absent on a CRD-PRESENT prov — the probe false-positived", region)
 	}
 }
@@ -319,7 +320,7 @@ func TestSpawnSecondaryRegionWatchers_FluxCRDLandsLate(t *testing.T) {
 	// degraded (the surface fires while flux genuinely isn't there yet).
 	if !waitUntil(eventWait, func() bool {
 		dep.mu.Lock()
-		recorded := containsStr(dep.Result.SecondaryFluxCRDAbsentRegions, region)
+		recorded := slices.Contains(dep.Result.SecondaryFluxCRDAbsentRegions, region)
 		dep.mu.Unlock()
 		return recorded
 	}) {
@@ -333,7 +334,7 @@ func TestSpawnSecondaryRegionWatchers_FluxCRDLandsLate(t *testing.T) {
 	// must be registered.
 	if !waitUntil(eventWait, func() bool {
 		dep.mu.Lock()
-		cleared := !containsStr(dep.Result.SecondaryFluxCRDAbsentRegions, region)
+		cleared := !slices.Contains(dep.Result.SecondaryFluxCRDAbsentRegions, region)
 		sw, exists := dep.secondaryWatchers[region]
 		dep.mu.Unlock()
 		return cleared && exists && sw != nil

@@ -65,14 +65,16 @@ done
 mkdir -p "${TMP}/bin"
 cat >"${TMP}/bin/curl" <<'EOF'
 #!/bin/sh
-# OpenBao. Records "<url> <X-Vault-Token or -> <-d body>" per request.
+# OpenBao. Records "<url> <X-Vault-Token or -> <-d body>" per request, each
+# read from the file its option names; the arguments themselves go to argv.
 # LOGIN=fail answers the login without a token; PUT_CODE sets the code of a write.
 # Records "<url> <--cacert value or ->" per request in cacerts, "insecure" for -k.
 url=""; tok="-"; body=""; prev=""; ca="-"
+printf '%s\n' "$*" >>"${T_DIR}/argv"
 for a in "$@"; do
   case "${prev}" in
-    -H) case "${a}" in "X-Vault-Token: "*) tok="${a#X-Vault-Token: }" ;; esac ;;
-    -d) body="${a}" ;;
+    -K) tok="$(sed -n 's/^header = "X-Vault-Token: \(.*\)"$/\1/p' "${a}")" ;;
+    -d) case "${a}" in @*) body="$(cat "${a#@}")" ;; *) body="${a}" ;; esac ;;
     --cacert) ca="${a}" ;;
   esac
   case "${a}" in http*) url="${a}" ;; -k|--insecure) ca="insecure" ;; esac
@@ -88,10 +90,17 @@ case "${url}" in
 esac
 exit 0
 EOF
-chmod +x "${TMP}/bin/curl"
+cat >"${TMP}/bin/kubectl" <<'EOF'
+#!/bin/sh
+# The namespace of the platform's releases, which reconcile_one reads.
+case "$*" in *"get namespace flux-system"*) echo '{"metadata":{"name":"flux-system","labels":{}}}' ;; esac
+exit 0
+EOF
+chmod +x "${TMP}/bin/curl" "${TMP}/bin/kubectl"
 cat >"${TMP}/overrides.sh" <<'EOF'
 openbao_put() { printf '%s\n' "$1" >>"${T_DIR}/legacy"; }
 upsert_client() { :; }
+app_reg_lookup() { echo null; }
 EOF
 
 run() {  # $1 = run name, $2 = shell code to run after the functions; the rest: VAR=value
@@ -104,7 +113,7 @@ run() {  # $1 = run name, $2 = shell code to run after the functions; the rest: 
     OPENBAO_ADDR=http://openbao.test OPENBAO_KV_MOUNT=secret OPENBAO_K8S_AUTH_PATH=kubernetes OPENBAO_K8S_AUTH_ROLE=sso-bridge \
     INTERVAL_SECONDS=77 TIMEOUT_SECONDS=600 SOVEREIGN_FQDN_CM_NS=catalyst SOVEREIGN_FQDN_CM_NAME=sovereign-fqdn \
     SOVEREIGN_FQDN_ORG_EMAIL_KEY=orgEmail SOVEREIGN_FQDN_SOVEREIGN_FQDN_KEY=sovereignFQDN RECONCILER_NAMESPACE=sso-bridge \
-    OPENBAO_PRODUCER_ROLE=producer-sso-bridge OPENBAO_PRODUCER_JWT_FILE="${d}/token" "$@" \
+    OPENBAO_PRODUCER_ROLE=producer-sso-bridge OPENBAO_PRODUCER_JWT_FILE="${d}/token" APP_REG_RELEASE_NAMESPACES=flux-system "$@" \
     bash -c '. "$1"; . "$2"; . "$3"' run "${TMP}/funcs.sh" "${TMP}/overrides.sh" "${d}/run.sh" >"${d}/log" 2>&1
   echo $? >"${d}/rc"
 }
@@ -124,6 +133,8 @@ check "3 one write, to mounted/data/grafana/shared/sso-oidc/e1 with the login's 
 check "3 the write carries the client id and the client secret" \
   "$(printf '%s\n' "${w}" | cut -d' ' -f3- | jq -r '.data.client_id + " " + .data.client_secret')" "grafana client-secret-of-test"
 check "3 the legacy bundle sso/grafana is still written" "$(cat "${TMP}/on/legacy")" "sso/grafana"
+check "3 no token and no client secret is an argument of a call" \
+  "$(grep -cE 'producer-token-1|projected-jwt-1|client-secret-of-test' "${TMP}/on/argv")" 0
 
 run off 'emit_external_secret grafana grafana true false'
 check "4 control, mountedCopy false: the call succeeds" "$(cat "${TMP}/off/rc")" 0

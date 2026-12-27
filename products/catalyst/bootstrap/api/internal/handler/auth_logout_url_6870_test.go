@@ -8,6 +8,8 @@ import (
 	"os"
 	"strings"
 	"testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 )
 
 // #6870 — Sovereign console sign-out redirected the browser to
@@ -59,7 +61,7 @@ func TestBuildKeycloakLogoutURL_Sovereign_PublicIssuerCatalystUILogin(t *testing
 	req.Header.Set("X-Forwarded-Host", "console.hw307.omani.works")
 	req.Header.Set("X-Forwarded-Proto", "https")
 
-	raw := buildKeycloakLogoutURL(req)
+	raw := auth.LogoutURL(req, requestHost(req))
 	if raw == "" {
 		t.Fatal("expected a Keycloak logout URL on a Sovereign, got empty")
 	}
@@ -99,7 +101,7 @@ func TestBuildKeycloakLogoutURL_Sovereign_PerOrgConsoleHost(t *testing.T) {
 	req.Header.Set("X-Forwarded-Host", "console.acmewalk307.omani.rest:443")
 	req.Header.Set("X-Forwarded-Proto", "https")
 
-	_, q := parseLogoutURL(t, buildKeycloakLogoutURL(req))
+	_, q := parseLogoutURL(t, auth.LogoutURL(req, requestHost(req)))
 	if got := q.Get("post_logout_redirect_uri"); got != "https://console.acmewalk307.omani.rest/login" {
 		t.Fatalf("#6870: per-Org console must return to its own /login (no :port), got %q", got)
 	}
@@ -120,7 +122,7 @@ func TestBuildKeycloakLogoutURL_Sovereign_ExplicitOverridesWin(t *testing.T) {
 	req.TLS = nil
 	req.Header.Set("X-Forwarded-Proto", "https")
 
-	u, q := parseLogoutURL(t, buildKeycloakLogoutURL(req))
+	u, q := parseLogoutURL(t, auth.LogoutURL(req, requestHost(req)))
 	if u.Host != "sso.example.test" {
 		t.Fatalf("CATALYST_KC_PUBLIC_ADDR must win, got host %q", u.Host)
 	}
@@ -149,7 +151,7 @@ func TestBuildKeycloakLogoutURL_CatalystZero_Unchanged(t *testing.T) {
 	req := httptest.NewRequest(http.MethodDelete, "https://console.openova.io/sovereign/api/v1/auth/session", nil)
 	req.Header.Set("X-Forwarded-Proto", "https")
 
-	raw := buildKeycloakLogoutURL(req)
+	raw := auth.LogoutURL(req, requestHost(req))
 	want := "https://auth.openova.io/realms/openova/protocol/openid-connect/logout?" +
 		"client_id=catalyst-zero-ui&post_logout_redirect_uri=" + url.QueryEscape("https://console.openova.io/sovereign/login")
 	if raw != want {
@@ -164,7 +166,7 @@ func TestBuildKeycloakLogoutURL_NoKeycloakWired(t *testing.T) {
 	t.Setenv("CATALYST_KC_ADDR", "")
 	t.Setenv("CATALYST_KC_PUBLIC_ADDR", "")
 	req := httptest.NewRequest(http.MethodDelete, "http://localhost/api/v1/auth/session", nil)
-	if got := buildKeycloakLogoutURL(req); got != "" {
+	if got := auth.LogoutURL(req, requestHost(req)); got != "" {
 		t.Fatalf("expected empty logout URL when no Keycloak is wired, got %q", got)
 	}
 }

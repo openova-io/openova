@@ -40,22 +40,18 @@ import (
 	"os"
 	"regexp"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
-	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/client-go/dynamic"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/rest"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgroster"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/sacaller"
 )
 
@@ -123,9 +119,6 @@ var (
 	// actingRoles are the roles of an entry of spec.owners of an
 	// Organization that hold tier admin there.
 	actingRoles = map[string]bool{"admin": true, "owner": true}
-	// organizationResource is the cluster-scoped Organization object; its
-	// name is the slug, and spec.owners lists its people and their roles.
-	organizationResource = schema.GroupVersionResource{Group: "orgs.openova.io", Version: "v1", Resource: "organizations"}
 )
 
 // Caller is one entry of CallersEnv.
@@ -324,32 +317,7 @@ func New(signer *handoverjwt.Signer, clients Clients, bus *audit.Bus, log *slog.
 	if log == nil {
 		log = slog.New(slog.NewTextHandler(io.Discard, nil))
 	}
-	return &Tokens{signer: signer, clients: clients, orgs: inClusterOrganizations, audit: bus, log: log, now: time.Now}
-}
-
-var (
-	inClusterOrgsMu sync.Mutex
-	inClusterOrgs   dynamic.Interface
-)
-
-// inClusterOrganizations is the Organizations of the cluster this pod runs
-// in. It builds the client on first use and keeps it once it is built.
-func inClusterOrganizations() (dynamic.Interface, error) {
-	inClusterOrgsMu.Lock()
-	defer inClusterOrgsMu.Unlock()
-	if inClusterOrgs != nil {
-		return inClusterOrgs, nil
-	}
-	cfg, err := rest.InClusterConfig()
-	if err != nil {
-		return nil, err
-	}
-	dyn, err := dynamic.NewForConfig(cfg)
-	if err != nil {
-		return nil, err
-	}
-	inClusterOrgs = dyn
-	return dyn, nil
+	return &Tokens{signer: signer, clients: clients, orgs: orgroster.InCluster, audit: bus, log: log, now: time.Now}
 }
 
 // issuer is the claim iss: the session issuer of this Sovereign, the rule
@@ -547,26 +515,11 @@ func (t *Tokens) roleIn(ctx context.Context, org, email string) (string, error) 
 	if err != nil {
 		return "", fmt.Errorf("the client of Organization objects: %v", err)
 	}
-	obj, err := dyn.Resource(organizationResource).Get(ctx, org, metav1.GetOptions{})
-	if apierrors.IsNotFound(err) {
+	role, err := orgroster.RoleIn(ctx, dyn, org, email)
+	if errors.Is(err, orgroster.ErrNotFound) {
 		return "", nil
 	}
-	if err != nil {
-		return "", fmt.Errorf("the Organization %s could not be read: %v", org, err)
-	}
-	owners, _, err := unstructured.NestedSlice(obj.Object, "spec", "owners")
-	if err != nil {
-		return "", fmt.Errorf("spec.owners of Organization %s: %v", org, err)
-	}
-	for _, o := range owners {
-		entry, _ := o.(map[string]any)
-		e, _ := entry["email"].(string)
-		role, _ := entry["role"].(string)
-		if strings.EqualFold(strings.TrimSpace(e), email) {
-			return strings.ToLower(strings.TrimSpace(role)), nil
-		}
-	}
-	return "", nil
+	return role, err
 }
 
 // readRequest decodes and checks the body of the issue route.

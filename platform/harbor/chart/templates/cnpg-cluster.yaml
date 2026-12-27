@@ -114,4 +114,13 @@ spec:
 
   monitoring:
     enablePodMonitor: false
+  {{- /* Decision record 0036, B1: archive and daily backup (_cnpg-backup.tpl). */}}
+  {{- $backup := (dict "backup" .Values.postgres.backup "name" (.Values.postgres.cluster.name | default "harbor-pg") "namespace" (.Values.postgres.cluster.namespace | default .Release.Namespace) "secret" (include "bp-harbor.objectStorageCredentialsSecretName" .)) }}
+  {{- with include "bp-harbor.cnpgBackupSpec" $backup }}
+  {{- . | nindent 2 }}
+  {{- end }}
+{{- with include "bp-harbor.cnpgBackupSchedule" $backup }}
+---
+{{ . }}
+{{- end }}
 {{- end }}

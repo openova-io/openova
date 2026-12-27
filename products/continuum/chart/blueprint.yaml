@@ -5,7 +5,7 @@ metadata:
   labels:
     openova.io/category: customer-facing-capability
 spec:
-  version: 0.2.28
+  version: 0.2.29
   card:
     title: Continuum
     summary: |

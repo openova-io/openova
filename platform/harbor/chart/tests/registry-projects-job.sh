@@ -30,7 +30,7 @@ assert job["metadata"]["name"].startswith("harbor-registry-projects-"), job["met
 assert job["metadata"]["namespace"] == "harbor"
 assert "helm.sh/hook" not in (job["metadata"].get("annotations") or {}), "the Job must not be a Helm hook"
 pod = job["spec"]["template"]["spec"]
-assert pod["restartPolicy"] == "Never"
+assert pod["restartPolicy"] == "OnFailure"
 assert pod["securityContext"]["runAsNonRoot"] is True
 (c,) = pod["containers"]
 assert "/proxy-" in c["image"], "the image must come through a proxy project: " + c["image"]

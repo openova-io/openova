@@ -72,6 +72,13 @@ service:
   targetPort: 80
   type: ClusterIP
 
+# On a two-region installation the page runs in one region, beside its writable
+# database. enabled publishes its Service over ClusterMesh, so that the sign-on
+# gate of the other region reaches it through a Service of the same name and
+# namespace (bp-catalyst-edge-routes, services.powerdnsAdmin).
+multiRegion:
+  enabled: false
+
 # Catalyst HTTPRoute (Cilium Gateway API, issue #387). Per-Sovereign
 # overlay supplies gateway.host (e.g. pdns-admin.<sovereign-fqdn>).
 gateway:
@@ -91,6 +98,22 @@ gateway:
 # CNPG Cluster + reflect the generated `<cluster>-app` Secret to give
 # the upstream container a stable password binding.
 postgres:
+  # The daily backup and the write-ahead log archive of the Cluster (decision
+  # record 0036, B1). On as soon as objectStore.bucket is set: the kit's slot
+  # passes bucket and endpoint from Secret flux-system/object-storage.
+  backup:
+    # Six fields, the first is the second: every day at 02:00.
+    schedule: "0 0 2 * * *"
+    # Backups and archive older than this are removed by the operator.
+    retentionPolicy: "30d"
+    # The Sovereign's region name, the first part of the path. Required with a bucket.
+    region: ""
+    objectStore:
+      bucket: ""
+      endpoint: ""
+      # A Secret in the Cluster's namespace with the keys s3-access-key,
+      # s3-secret-key and s3-region.
+      secretName: object-storage
   cluster:
     # 0.1.12 (#3370): embedded-cluster gate. false → the bundled pda-pg
     # Cluster is skipped; PDA runs against the shared-pg-b instance's `pda`
@@ -259,9 +282,6 @@ sso:
   # #2744); empty: no hint.
   idpHint: catalyst-pin
   adminGroup: sovereign-admins
-  # Auto-onboarding — PDA creates a local user record on first OIDC
-  # sign-in if it doesn't already exist.
-  autoOnboard: true
   # ── Bare-URL zero-click entry (#3374) ──────────────────────────────
   # Gateway-level 302 of ONLY the bare root `/` into /oidc/login — the
   # callback-aware replacement for the reverted 0.1.10 /login rule
@@ -275,6 +295,11 @@ config:
   # Trust the per-Sovereign Gateway's X-Forwarded-* headers so PDA's
   # internal URL generation matches the public scheme/host.
   proxyFix: true
+  # Self-registration at /register. PowerDNS-Admin leaves it open by default
+  # and makes the first registered user its Administrator, so on a new
+  # install whoever comes first would own it. The sign-on needs none of it:
+  # it creates the user's record at the first sign-in either way.
+  signupEnabled: false
   # Default landing page after sign-in.
   defaultLandingPage: dashboard
   # ── SQLAlchemy connection resilience (#3374, 0.1.17) ──────────────────

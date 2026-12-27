@@ -103,20 +103,27 @@ behaviour out of the box.
 empty. The same rule as bp-powerdns (templates/zone-bootstrap-job.yaml,
 $secondary), so that a region sends updates exactly where its PowerDNS holds
 copies: two or more regions listed, and the writer value names another listed
-region; where it names none, the role is not primary.
+region; where it names none, the role is not primary. The list is a JSON
+string or, from the kit slot, a list: Flux drops the quotes around a variable
+before it substitutes. A list that cannot be read fails the render.
 */}}
 {{- define "bp-cert-manager-powerdns-webhook.zoneWriterElsewhere" -}}
 {{- $reg := (.Values.ownZone | default dict).regions | default dict -}}
 {{- $list := list -}}
-{{- if $reg.json }}{{- $list = fromJsonArray (toString $reg.json) }}{{- end -}}
+{{- $raw := $reg.json | default "" -}}
+{{- if kindIs "string" $raw }}{{- $raw = trim $raw }}{{- if $raw }}{{- $raw = mustFromJson $raw }}{{- end }}{{- end -}}
+{{- if kindIs "slice" $raw }}{{- $list = $raw }}
+{{- else if $raw }}{{- fail (printf "ownZone.regions.json is not a JSON list of regions but a %s" (kindOf $raw)) }}{{- end -}}
 {{- if gt (len $list) 1 -}}
 {{- $self := toString (default "" $reg.self) -}}
 {{- $writer := toString (default "" $reg.writer) -}}
 {{- $listed := false -}}
-{{- range $list -}}
-{{- $id := . -}}
-{{- if kindIs "map" . }}{{- $id = .cloudRegion | default "" }}{{- end -}}
-{{- if and $writer (eq ($id | toString | trim) $writer) }}{{- $listed = true }}{{- end -}}
+{{- range $i, $item := $list -}}
+{{- $id := $item | default "" -}}
+{{- if kindIs "map" $item }}{{- $id = $item.cloudRegion | default "" }}{{- end -}}
+{{- $id = $id | toString | trim -}}
+{{- if not $id }}{{- fail (printf "ownZone.regions.json: element %d of the region list names no region (cloudRegion)" $i) }}{{- end -}}
+{{- if and $writer (eq $id $writer) }}{{- $listed = true }}{{- end -}}
 {{- end -}}
 {{- if and $self $listed -}}
 {{- if ne $self $writer }}true{{ end -}}

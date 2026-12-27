@@ -44,6 +44,7 @@ import (
 	ktesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/meshstatus"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -587,6 +588,119 @@ func TestAutoEstablishClusterMesh_UnconfiguredPeerIsReportedInTheEventStream(t *
 		t.Errorf("expected an info clustermesh-progress event carrying region key %q + %q; events:\n%s",
 			regionKey, "sees 0/1 peers connected", dumpClusterMeshEvents(fx.dep))
 	}
+	// The primary's key is empty: its line names it "primary".
+	if !hasClusterMeshEvent(fx.dep, "info", `region "primary" sees `) || hasClusterMeshEvent(fx.dep, "info", `region ""`) {
+		t.Errorf("expected the primary region by name; events:\n%s", dumpClusterMeshEvents(fx.dep))
+	}
+}
+
+// TestAutoEstablishClusterMesh_DeliversTheNetworkRegistry: a link attempt of a
+// deployment whose record reads failed, with no cluster cache, writes the
+// network registry into both regions.
+func TestAutoEstablishClusterMesh_DeliversTheNetworkRegistry(t *testing.T) {
+	fx := newTestFixture(t, []bool{true, true})
+	defer installClusterMeshClientFactory(fx.clients)()
+	defer installClusterMeshDynamicClientFactory(fx.dynClients)()
+	writeNetworkRegistryState(t, fx)
+	fx.dep.Status = "failed"
+
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	defer cancel()
+	if _, err := fx.handler.AutoEstablishClusterMesh(ctx, fx.dep); err != nil {
+		t.Fatal(err)
+	}
+	if got := regionsGivenTheRegistry(fx); got != 2 {
+		t.Errorf("%d of 2 regions were given the network registry", got)
+	}
+}
+
+// TestClusterMeshLoops_GiveNoRegistryToAWipedDeployment: the link attempt does
+// not read the status, its loops do. A deployment that is being wiped or is
+// wiped gets no network registry from them; a failed one, through the same
+// loop, does.
+func TestClusterMeshLoops_GiveNoRegistryToAWipedDeployment(t *testing.T) {
+	for _, status := range []string{"wiping", "wiped", "failed"} {
+		t.Run(status, func(t *testing.T) {
+			fx := newTestFixture(t, []bool{true, true})
+			defer installClusterMeshClientFactory(fx.clients)()
+			defer installClusterMeshDynamicClientFactory(fx.dynClients)()
+			writeNetworkRegistryState(t, fx)
+			fx.dep.Status = status
+			fx.handler.clusterMeshSteadyStateInterval = 10 * time.Millisecond
+
+			done := make(chan struct{})
+			go func() {
+				defer close(done)
+				if status != "failed" { // a failed deployment would start a second loop here
+					fx.handler.retryStartupClusterMeshReconcile(fx.dep)
+				}
+				fx.handler.runClusterMeshSteadyStateHeal(fx.dep, nil)
+			}()
+			want := 0
+			if status == "failed" {
+				want = 2
+				for end := time.Now().Add(20 * time.Second); regionsGivenTheRegistry(fx) < want && time.Now().Before(end); {
+					time.Sleep(5 * time.Millisecond)
+				}
+				fx.dep.mu.Lock()
+				fx.dep.Status = "wiped"
+				fx.dep.mu.Unlock()
+			}
+			select {
+			case <-done:
+			case <-time.After(20 * time.Second):
+				t.Fatal("the loops did not end for a wiped deployment")
+			}
+			time.Sleep(200 * time.Millisecond) // a loop started in the background would write by now
+			if got := regionsGivenTheRegistry(fx); got != want {
+				t.Errorf("%d regions were given the network registry, want %d", got, want)
+			}
+		})
+	}
+}
+
+// writeNetworkRegistryState writes the state of each provider group of the
+// deployment, whose registries together name both regions, where the parent
+// keeps it.
+func writeNetworkRegistryState(t *testing.T, fx *testFixture) {
+	t.Helper()
+	work := t.TempDir()
+	t.Setenv("CATALYST_TOFU_WORKDIR", work)
+	for _, g := range provisioner.ProviderGroups(&fx.dep.Request) {
+		dir := filepath.Join(work, fx.dep.ID)
+		if g.RegionIdx[0] > 0 {
+			dir += "~r" + strconv.Itoa(g.RegionIdx[0])
+		}
+		var regions []string
+		for _, i := range g.RegionIdx {
+			regions = append(regions, fmt.Sprintf(`{"code":"region-%d","edgeAddress":"192.0.2.%d"}`, i, 20+i))
+		}
+		registry := strconv.Quote(`{"regions":[` + strings.Join(regions, ",") + `]}`)
+		state := `{"version":4,"outputs":{"network_registry":{"type":"string","value":` + registry + `}},"resources":[]}`
+		if err := os.MkdirAll(dir, 0o750); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "terraform.tfstate"), []byte(state), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// regionsGivenTheRegistry counts the regions that got a write of the network
+// registry.
+func regionsGivenTheRegistry(fx *testFixture) int {
+	n := 0
+	for _, dyn := range fx.dynClients {
+		wrote := false
+		for _, a := range dyn.(*dynamicfake.FakeDynamicClient).Actions() {
+			p, ok := a.(ktesting.PatchAction)
+			wrote = wrote || ok && a.GetResource().Resource == "configmaps" && p.GetName() == lifecycle.NetworkRegistryName
+		}
+		if wrote {
+			n++
+		}
+	}
+	return n
 }
 
 // ── Level-triggered reconcile + silent-path kill (#3241) ────────────

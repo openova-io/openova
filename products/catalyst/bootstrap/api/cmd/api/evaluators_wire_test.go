@@ -15,6 +15,7 @@ import (
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	kfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance/adapters"
@@ -65,6 +66,30 @@ func TestSyntheticEventReachesTheEvaluatorAdapter(t *testing.T) {
 	}
 	if (adapters.Evaluator{}).SourceKey(gone) != (adapters.Evaluator{}).SourceKey(ev) {
 		t.Fatal("a withdrawn row must name the same source as the row it withdraws")
+	}
+}
+
+// watchOpensWithin bounds the time from an informer's list to its watch on a
+// fake client: no input or output lies between them, only the scheduling of
+// the informer's goroutine on a loaded machine.
+const watchOpensWithin = 30 * time.Second
+
+// awaitWatch returns once the fake client whose calls are actions has the watch
+// of resource in namespace open. A test that deletes an object an informer has
+// read needs it: the informer lists first and watches after, and the fake,
+// unlike an API server, never replays to a new watch a deletion that fell
+// between the two. The fake records the watch and opens it under one lock.
+func awaitWatch(t *testing.T, actions func() []k8stesting.Action, resource, namespace string) {
+	t.Helper()
+	for start := time.Now(); ; time.Sleep(time.Millisecond) {
+		if slices.ContainsFunc(actions(), func(a k8stesting.Action) bool {
+			return a.Matches("watch", resource) && a.GetNamespace() == namespace
+		}) {
+			return
+		}
+		if time.Since(start) > watchOpensWithin {
+			t.Fatalf("no watch of %s in namespace %q opened within %s", resource, namespace, watchOpensWithin)
+		}
 	}
 }
 
@@ -126,6 +151,7 @@ func TestEvaluatorEngineWiring(t *testing.T) {
 		}
 	}
 	await(k8scache.EventModified, "no row of backup-schedule-declared for acme/db after the first pass: the backup evaluator or the cluster ids are not wired")
+	awaitWatch(t, dyn.Actions, "statefulsets", metav1.NamespaceAll)
 	if err := dyn.Resource(gvr).Namespace("acme").Delete(context.Background(), "db", metav1.DeleteOptions{}); err != nil {
 		t.Fatal(err)
 	}

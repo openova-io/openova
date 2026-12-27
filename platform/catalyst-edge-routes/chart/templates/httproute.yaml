@@ -60,6 +60,15 @@ spec:
       backendRefs:
         - name: catalyst-api
           port: 8080
+    # /oidc/auth Exact → catalyst-api: mirror of the region-a rule. The session
+    # cookie belongs to the console host, so the bridge's browser step is here.
+    - matches:
+        - path:
+            type: Exact
+            value: "/oidc/auth"
+      backendRefs:
+        - name: catalyst-api
+          port: 8080
     # CTL-205 — mirror of the region-a rule: /api/v1/internal/organizations is
     # called inside the cluster only. This rule, the longest prefix that
     # matches, has no backendRefs, so the gateway forwards nothing under it.

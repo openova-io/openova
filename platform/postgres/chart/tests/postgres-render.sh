@@ -49,6 +49,14 @@ fail() { echo "FAIL: $1" >&2; exit 1; }
 es_names() { yq e -N 'select(.kind == "ExternalSecret") | .metadata.name' "$1"; }
 # es_count <file>: how many ExternalSecrets the render holds.
 es_count() { local n; n="$(es_names "$1")" || return 1; printf '%s\n' "$n" | grep -c . || true; }
+# births <file> <kind>...: whether the render holds a document of one of the kinds
+# or a Job other than the function test (a helm test hook, in every render).
+births() {
+  local f="$1" jobs; shift
+  jobs="$(yq e -N 'select(.kind == "Job") | .metadata.name' "$f")" || fail "the Jobs of $f cannot be read"
+  grep -qvE '^$|-function-test$' <<<"$jobs" && return 0
+  grep -qE "^kind: ($(IFS='|'; echo "$*"))\$" "$f"
+}
 # es_get <file> <name> <path>: one field of ExternalSecret <name> ("null" when absent).
 es_get() { N="$2" yq e -N "select(.kind == \"ExternalSecret\" and .metadata.name == strenv(N)) | $3" "$1"; }
 # es_types <file>: the target type of each ExternalSecret, one per line.
@@ -274,7 +282,7 @@ if grep -qE '^kind: Database$' "$TMP/ahs-replica.yaml"; then
 fi
 [ "$(es_count "$TMP/ahs.yaml")" -ge 2 ] || fail "SEC-231 control: the ahs primary renders no ExternalSecret of its role and hub Secrets"
 [ "$(es_count "$TMP/ahs-replica.yaml")" -eq 0 ] || fail "ahs replica side without a peer rendered the role or hub Secret's ExternalSecret (primary-side only)"
-if grep -qE '^kind: (Secret|PushSecret|Password|Job)$' "$TMP/ahs-replica.yaml"; then
+if births "$TMP/ahs-replica.yaml" Secret PushSecret Password; then
   fail "ahs replica side leaked a role-password Secret or what births one (primary-side only)"
 fi
 # Replica-side NetworkPolicy carve-out (own-cluster join + operator).
@@ -357,6 +365,59 @@ for f in fails:
     print("  FAIL:", f)
 sys.exit(1 if fails else 0)
 PY
+
+# ── Case 4k: the instances of one cluster reach each other's status port ──────
+# The operator's primary isolation check: the liveness probe of a primary that
+# does not reach the API server asks the instance managers of its own cluster
+# on 8000 (/failsafe). A policy that admits only the operator there turns each
+# short slowness of the API server into a restart of a healthy primary.
+# The peers of 8000 are EXACTLY the operator and the own cluster.
+echo "[render] Case 4k: status port 8000 admits the own cluster's instances and the operator, nobody else"
+helm template shared-pg . -f "$TMP/shared.values.yaml" --namespace shared-data \
+  --set topology.instances=3 \
+  --api-versions postgresql.cnpg.io/v1 > "$TMP/singleton-3.yaml" 2>&1 \
+  || fail "singleton render with three instances errored"
+helm template shared-pg . -f "$TMP/shared.values.yaml" --namespace shared-data \
+  --set topology.instances=1 \
+  --api-versions postgresql.cnpg.io/v1 > "$TMP/singleton-1.yaml" 2>&1 \
+  || fail "singleton render with one instance errored"
+# The checker reads the one policy as JSON and answers 0 only when the peers of
+# 8000 are the wanted ones. A rule without ports, a range and a named port count
+# as open; a rule without a peer counts as open to ANY.
+STATUS_PORT_JQ='
+def own($n): {podSelector: {matchLabels: {"cnpg.io/cluster": $n}}};
+def operator: {namespaceSelector: {matchLabels: {"kubernetes.io/metadata.name": "cnpg-system"}}};
+def admits: (.ports // []) == [] or any(.ports[]; (.protocol // "TCP") == "TCP"
+  and ((.port | type) != "number" or (.port <= 8000 and (.endPort // .port) >= 8000)));
+def peers: [.spec.ingress[]? | select(admits) | if (.from // []) == [] then "ANY" else .from[] end] | unique;
+def want: [operator] + (if $shape == "peers" then [own($cluster)] else [] end) | unique;
+def right: .spec.podSelector == own($cluster).podSelector and peers == want;
+def without_own: .spec.ingress |= map(select(any(.from[]?; . == own($cluster)) | not));
+def with_other: .spec.ingress += [{from: [own("another-pg")], ports: [{port: 8000, protocol: "TCP"}]}];
+map(select(.kind? == "NetworkPolicy" and .metadata.name == $name)) |
+if length != 1 then "\(length) NetworkPolicies named \($name)"
+else .[0] |
+  (if right then empty else "\($name): 8000 is open to \(peers | tojson), wanted \(want | tojson)" end),
+  (if $shape == "peers" and (without_own | right) then "CONTROL: \($name) passes without the own-cluster rule" else empty end),
+  (if with_other | right then "CONTROL: \($name) passes with another cluster admitted" else empty end)
+end'
+status_port() { # <render> <policy> <cluster> <peers|single>
+  local said
+  said=$(yq -o=json '.' "$1" | jq -rs --arg name "$2" --arg cluster "$3" --arg shape "$4" "$STATUS_PORT_JQ") \
+    || { echo "  FAIL: $2: the render could not be read" >&2; return 1; }
+  [ -z "$said" ] || { printf '  FAIL: %s\n' "$said" >&2; return 1; }
+}
+for c in \
+  "ahs shared-pg-allow-replication-to-primary shared-pg peers" \
+  "ahs-replica shared-pg-allow-replication-to-replica shared-pg-replica peers" \
+  "ahs-replica-promoted shared-pg-allow-replication-to-replica shared-pg-replica peers" \
+  "singleton-3 shared-pg-allow-cnpg-operator-probe shared-pg peers" \
+  "singleton-1 shared-pg-allow-cnpg-operator-probe shared-pg single"; do
+  read -r render policy cluster shape <<<"$c"
+  status_port "$TMP/$render.yaml" "$policy" "$cluster" "$shape" \
+    || fail "the status port is not open to exactly the operator and the own cluster's instances"
+done
+echo "  PASS (primary, replica, promoted replica, three-instance singleton; one instance: operator only)"
 
 # ── Case 4c: crossRegion boolean (the SLOT wiring) → same pair shape ──────
 # The bootstrap-kit slots leave mode=singleton and flip topology.crossRegion to
@@ -466,7 +527,7 @@ grep -q 'cnpg.io/instanceRole: primary' "$TMP/preflip-secondary.yaml" || fail "#
 # store (tests/role-passwords-store.sh), and without one (this fixture, no
 # secretRegions) it renders none of it.
 echo "[render] Case 4g: #5224 pre-flip SECONDARY (side=secondary, crossRegion=false) → ZERO Secrets (no divergent mint)"
-if grep -qE '^kind: (Secret|PushSecret|Password|Job|ExternalSecret)$' "$TMP/preflip-secondary.yaml"; then
+if births "$TMP/preflip-secondary.yaml" Secret PushSecret Password ExternalSecret; then
   fail "#5224: pre-flip SECONDARY minted a Secret — the divergent role/hub password mint is back (hw273 harbor 28P01 lockout shape)"
 fi
 # STRUCTURAL, not a bare substring (#6114). The assertion is "the secondary
@@ -500,13 +561,13 @@ PY
   || fail "#5224: pre-flip PRIMARY lost its role-password Secret (the gate must only exclude the replica side)"
 [ "$(es_get "$TMP/preflip-primary.yaml" harbor-database-secret '.spec.target.name')" = harbor-database-secret ] \
   || fail "#5224: pre-flip PRIMARY lost its hub connection Secret"
-grep -qE '^  name: secrets-seed-[0-9a-f]+$' "$TMP/preflip-primary.yaml" \
+grep -qE '^  name: [a-z0-9-]+-secrets-seed-[0-9a-f]+$' "$TMP/preflip-primary.yaml" \
   || fail "#5224: pre-flip PRIMARY renders no seed Job: nothing births its role passwords"
 # And the replica-spelling alias must behave identically to `secondary`.
 helm template shared-pg . -f "$TMP/preflip.values.yaml" --namespace shared-data \
   --set topology.side=replica \
   --api-versions postgresql.cnpg.io/v1 > "$TMP/preflip-replica-alias.yaml" 2>&1 || fail "#5224 pre-flip side=replica render errored"
-if grep -qE '^kind: (Secret|PushSecret|Password|Job|ExternalSecret)$' "$TMP/preflip-replica-alias.yaml"; then
+if births "$TMP/preflip-replica-alias.yaml" Secret PushSecret Password ExternalSecret; then
   fail "#5224: pre-flip side=replica minted a Secret (alias must match side=secondary)"
 fi
 
@@ -1484,7 +1545,7 @@ awk '/^kind: Cluster$/{c=1} c&&/^  name: shared-pg-replica$/{r=1} r&&/^    enabl
   || fail "#5623 topology.promoted=true must render replica.enabled: false (CNPG promotes the survivor)"
 echo "  PASS (promoted:false -> replica.enabled:true; promoted:true -> replica.enabled:false)"
 
-# ── Case 21: #6114 — the replica-side hub sentinel (reap + loud absence) ──────
+# ── Case 21: #6114 — the replica-side hub sentinel (it reports, deletes nothing) ─
 #
 # TWO defects, one workload. role-secrets.yaml births nothing on the replica
 # side DELIBERATELY (#5224) — so the replica depends ENTIRELY on another writer
@@ -1494,17 +1555,16 @@ echo "  PASS (promoted:false -> replica.enabled:true; promoted:true -> replica.e
 #
 #   (1) #6016 repaired cluster.yaml's dangling bootstrap.initdb.secret, and the
 #       cluster STILL did not heal. A Job's pod template is IMMUTABLE and CNPG
-#       never recreates a stale bootstrap Job, so the generation-1
+#       does not replace a stale bootstrap Job, so the generation-1
 #       shared-pg-1-initdb Pod stayed in CreateContainerConfigError for 12h
-#       against an already-correct generation-2 spec. Repairing a spec is not
-#       repairing a cluster; the wedged Job needs an ACTOR.
+#       against an already-correct generation-2 spec, and nothing named it.
 #   (2) Region-B's shared-data held ZERO of region-A's 14 consumer hub Secrets
 #       and reported success anyway.
 #
 # Case 4h pins the RENDER half of (1) — no dangling reference. It cannot see a
-# stale Job, because a render test has no cluster. This case pins the actor that
-# can.
-echo "[render] Case 21: #6114 replica-hub sentinel — reap actor + loud absence, primary CONTROL, readiness must NOT gate on sync"
+# waiting Job, because a render test has no cluster. This case pins the workload
+# that names it; replica-hub-sentinel-api-access.sh runs its script.
+echo "[render] Case 21: #6114 replica-hub sentinel — waiting bootstrap + loud absence, no delete, primary CONTROL, readiness must NOT gate on sync"
 cat > "$TMP/sentinel.values.yaml" <<'YAML'
 instance: { name: shared-pg, namespace: shared-data }
 topology:
@@ -1541,27 +1601,33 @@ grep -qE '^  name: "shared-pg-replica-hub-sentinel-egress"$' "$TMP/sentinel-repl
 grep -q 'kube-apiserver' "$TMP/sentinel-replica.yaml" \
   || fail "#6114 sentinel egress CNP must admit the kube-apiserver entity"
 
-# 21b — the reap criterion is POSITIVE EVIDENCE, and a COMPLETED initdb Job is
-# never touched. This is the single most important line in the actor: deleting a
-# succeeded bootstrap Job could invite a re-bootstrap over live data.
-grep -q 'succeeded' "$TMP/sentinel-replica.yaml" \
-  || fail "#6114 reap has no .status.succeeded guard — it could delete a COMPLETED initdb Job and invite a re-bootstrap over live data"
-grep -q 'MIN_WEDGE_AGE' "$TMP/sentinel-replica.yaml" \
-  || fail "#6114 reap has no minimum-age guard — it would race a Secret that is seconds from syncing"
-# The age guard must compute with jq's fromdateiso8601, NOT `date -d "<rfc3339>"`.
-# busybox date (this IS an Alpine image) rejects an RFC3339 string outright —
-# `date: invalid date '2026-08-11T04:23:42Z'` — and the natural fallback for
-# that is age=0, which makes the reap NEVER fire. A repair that quietly does
-# nothing is worse than no repair, because it looks present.
-grep -q 'fromdateiso8601' "$TMP/sentinel-replica.yaml" \
-  || fail "#6114 reap must compute Job age with jq fromdateiso8601 — busybox date cannot parse RFC3339 and the reap would be permanently inert"
-if grep -qE 'date -u -d "\$\{created\}"|date -d "\$\{created\}"' "$TMP/sentinel-replica.yaml"; then
-  fail "#6114 reap parses creationTimestamp with date -d, which busybox rejects — the age guard would silently pin age to 0 and never reap"
+# 21b — the sentinel DELETES NOTHING, by its Role and by its script: CNPG does
+# not create a deleted initdb Job again (its volume still counts as an
+# instance), so a delete would leave the Cluster without a bootstrap for ever.
+# It names a waiting Job from the Job's OWN pod template, never a complete one.
+# (replica-hub-sentinel-api-access.sh reads the same Role as YAML and runs the script.)
+sentinel_doc() {
+  awk -v kind="kind: $1" '
+    function flush() { if (k && n) printf "%s", doc; doc = ""; k = 0; n = 0 }
+    /^---/ { flush(); next }
+    $0 == kind { k = 1 }
+    /^  name: "shared-pg-replica-hub-sentinel"$/ { n = 1 }
+    !/^[[:space:]]*#/ { doc = doc $0 "\n" }
+    END { flush() }' "$TMP/sentinel-replica.yaml"
+}
+sentinel_doc Role > "$TMP/sentinel-role.txt"
+sentinel_doc Deployment > "$TMP/sentinel-deployment.txt"
+[ "$(grep -A1 'resources: \[jobs\]' "$TMP/sentinel-role.txt" | grep 'verbs:' | tr -d ' ')" = "verbs:[get,list]" ] \
+  || fail "#6114 the sentinel's Role must hold exactly get and list on Jobs"
+if grep -qE 'delete|\*' "$TMP/sentinel-role.txt"; then
+  fail "#6114 the sentinel's Role can delete"
 fi
-grep -q 'secretKeyRef.name' "$TMP/sentinel-replica.yaml" \
-  || fail "#6114 reap must read the Job's OWN pod-template Secret references (positive evidence), not guess from a status string"
-grep -q 'delete job' "$TMP/sentinel-replica.yaml" \
-  || fail "#6114 sentinel never actually reaps — a reporter that cannot repair leaves the 12h wedge in place"
+for part in report_waiting_initdb_jobs .status.succeeded secretKeyRef secretRef .optional; do
+  grep -qF -- "$part" "$TMP/sentinel-deployment.txt" || fail "#6114 the sentinel's script does not read $part"
+done
+if grep -qw 'delete' "$TMP/sentinel-deployment.txt"; then
+  fail "#6114 the sentinel's script holds a delete"
+fi
 
 # 21c — the loud half asserts on the VALUE, not the key (the #5639 lesson): the
 # watch-list must name BOTH the hub Secrets and the role Secrets, because
@@ -1601,13 +1667,13 @@ fi
 # DOES mint the role Secrets whose absence the replica sentinel watches for
 # (SEC-231: the ExternalSecrets that write them, and the seed Job).
 [ "$(es_get "$TMP/sentinel-primary.yaml" harbor-database-secret '.spec.target.name')" = harbor-database-secret ] \
-  && grep -qE '^  name: secrets-seed-[0-9a-f]+$' "$TMP/sentinel-primary.yaml" \
+  && grep -qE '^  name: [a-z0-9-]+-secrets-seed-[0-9a-f]+$' "$TMP/sentinel-primary.yaml" \
   || fail "#6114 CONTROL VACUOUS: the primary fixture minted no hub Secret, so 'sentinel absent here' proves nothing"
 
 # 21f — the gate is isReplicaSide, NOT renderReplicaHalf. The hw293 wedge lived
 # in the PRE-FLIP window (side=secondary AND activeHotStandby=false), where the
 # placeholder singleton Cluster renders and renderReplicaHalf is still false.
-# A sentinel gated on the flip would not exist during the outage it repairs.
+# A sentinel gated on the flip would not exist during the outage it reports.
 grep -qE '^  name: "shared-pg-replica-hub-sentinel"$' "$TMP/preflip-secondary.yaml" \
   || fail "#6114 the sentinel is ABSENT from the pre-flip secondary render — that is precisely the window the initdb wedge lives in (#4460 placeholder)"
 
@@ -1643,7 +1709,7 @@ grep -q '"/bin/bash"' "$TMP/sentinel-replica.yaml" \
 # on a full node — maxSurge 25% ceils to 1 but maxUnavailable 25% floors to 0, so
 # the old Pod may never be evicted to make room for the new one. A reconciler
 # that cannot be rolled out is stuck on whatever image it first got, which for
-# THIS workload means the repair silently stops updating.
+# THIS workload means the report silently stops updating.
 # (scripts/check-single-replica-rollout.py is the
 # repo-wide gate; this pins it at the point of use.)
 awk '/^kind: Deployment$/{d=1} d&&/replica-hub-sentinel/{n=1} n&&/type: Recreate/{f=1} END{exit f?0:1}' "$TMP/sentinel-replica.yaml" \
@@ -1665,7 +1731,7 @@ PY
 sh -n "$TMP/sentinel-script.sh" \
   || fail "#6114 the sentinel loop is not valid POSIX sh — it would CrashLoopBackOff on the Alpine-based image"
 
-echo "  PASS (sentinel on replica + pre-flip; reap guards completed/age/positive-evidence; watch-list names hub AND role Secrets; readiness cannot wedge Helm wait; absent on primary CONTROL; opt-out clean; admission label + UID + HOME + POSIX-sh parse pinned)"
+echo "  PASS (sentinel on replica + pre-flip; no delete in Role or script; watch-list names hub AND role Secrets; readiness cannot wedge Helm wait; absent on primary CONTROL; opt-out clean; admission label + UID + HOME + POSIX-sh parse pinned)"
 # ── Case 21a: the primary half of a pair with a reflected keycloak database ───
 # This render is the input of Cases 21b, 21c, 21j, 21k, 4i and 22a; it keeps its
 # historical file name. CTL-810 deleted the region-A dr-failback (ADR-0027 R5:
@@ -2446,3 +2512,23 @@ for r in c23-a-primary c23-b-standby c23-a-demoting c23-b-promote c23-a-back; do
   if grep -q 'NodePort' "$TMP/$r.yaml"; then fail "CTL-810 contract render $r leaked a NodePort (ABSOLUTELY FORBIDDEN)"; fi
 done
 echo "  PASS (5 contract renders: a Cluster each, no promoter / failback / readiness probe by role label or by name, no NodePort)"
+
+# ── Case 24: two orders in one namespace share no object ─────────────────────
+# The platform writes the name of the Application into instance.name of every
+# new order. Two orders of one Organization lie in one namespace, so each object
+# the chart renders must carry the name of its own server.
+echo "[render] Case 24: two ordered servers in one namespace share no object name"
+for r in shop-db crm-db; do
+  helm template "$r" "$CHART_DIR" --namespace shared-data --api-versions postgresql.cnpg.io/v1 \
+    --set "instance.name=$r" > "$TMP/c24-$r.yaml"
+  yq ea -N 'select(.kind) | .kind + "/" + .metadata.name' "$TMP/c24-$r.yaml" | sort -u > "$TMP/c24-$r.names"
+  grep -qx "Cluster/$r" "$TMP/c24-$r.names" || fail "the order $r has no Cluster of its own name: $(tr '\n' ' ' < "$TMP/c24-$r.names")"
+done
+both="$(comm -12 "$TMP/c24-shop-db.names" "$TMP/c24-crm-db.names")"
+[ -z "$both" ] || fail "two orders in one namespace both render: $both"
+# A release installed without a name keeps the server it has.
+helm template old-order "$CHART_DIR" --namespace shared-data --api-versions postgresql.cnpg.io/v1 > "$TMP/c24-old.yaml"
+old_name="$(yq ea -N 'select(.kind == "Cluster") | .metadata.name' "$TMP/c24-old.yaml")"
+grep -qx postgres <<<"$old_name" \
+  || fail "a release without instance.name no longer renders the Cluster postgres: an upgrade would replace a running server by an empty one"
+echo "  PASS (no kind/name in common; a release without a name keeps the Cluster postgres)"

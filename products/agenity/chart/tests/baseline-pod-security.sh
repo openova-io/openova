@@ -35,6 +35,7 @@ render() {
     --set sovereignFqdn=acme.omani.homes \
     --set "httpRoute.hostnames[0]=agenity.acme.omani.homes" \
     --set oidcGate.issuerHost=t99.omani.works \
+    --set "oidcGate.allowedGroups[0]=acme" \
     --api-versions cilium.io/v2 \
     --api-versions external-secrets.io/v1 \
     --api-versions gateway.networking.k8s.io/v1 \

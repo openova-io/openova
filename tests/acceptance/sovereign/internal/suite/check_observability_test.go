@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -22,8 +23,9 @@ import (
 
 // The tests of check FND-G19. obsFake is a Sovereign of two regions: kubectl
 // answers from each region's nodes, collector DaemonSet and collector
-// workloads; the forwards are, per region, an OTLP collector that files what
-// it is sent into the region's three stores, the metric store with the
+// workloads, and plays the dial Pod, whose writes reach the region's OTLP
+// collector, which files what it is sent into the region's three stores; the
+// forwards are, per region, the metric store with the
 // Alertmanager behind it, the log store, the trace store, and a NATS server.
 // The Alertmanager plays the alert relay: each alert it is posted is
 // published on the bus as an event of ADR-0035 O7, firing while its end is in
@@ -37,6 +39,10 @@ type obsRegionFake struct {
 	collectors []string       // the workloads labelled as a collector, "<Kind> <ns>/<name>"
 	series     map[string]string
 
+	podNotReady  bool   // the dial Pod
+	podStays     bool   // its deletion fails
+	dialOut      string // nc's words of a dial to the collector that fails; "": it connects
+	writeOut     string // the whole output of a write; "": the collector's answer
 	otlpStatus   int    // the collector's answer; 0: 200
 	otlpAnswer   string // its body
 	dropMetric   bool
@@ -75,7 +81,7 @@ type obsPosted struct {
 func newObsRegion(id string) *obsRegionFake {
 	return &obsRegionFake{id: id, nodes: []string{id + "-n1", id + "-n2", id + "-n3"},
 		ds:         map[string]int{"generation": 3, "observedGeneration": 3, "desired": 3, "ready": 3, "updated": 3, "available": 3},
-		collectors: []string{"DaemonSet opentelemetry/opentelemetry-opentelemetry-collector"},
+		collectors: []string{"DaemonSet opentelemetry/opentelemetry-opentelemetry-collector-agent"},
 		series:     map[string]string{id + "-n1": "41", id + "-n2": "38", id + "-n3": "40"},
 		samples:    map[string]string{}, logs: map[string][]string{}, traces: map[string][]string{}, calls: map[string]int{}}
 }
@@ -86,14 +92,86 @@ type obsFake struct {
 	mu        sync.Mutex
 	forwarded []string
 	stopped   int
+	created   []string // the dial Pods, "<region> <ns>/<name>"
+	deleted   []string
 }
 
 func newObsFake(t *testing.T) *obsFake {
 	return &obsFake{t: t, regions: map[string]*obsRegionFake{"region-a": newObsRegion("region-a"), "region-b": newObsRegion("region-b")}}
 }
 
-func (f *obsFake) kubectl(r kube.Region, _ context.Context, _ io.Reader, args ...string) ([]byte, error) {
+const obsCollectorHost = "opentelemetry-opentelemetry-collector.opentelemetry.svc.cluster.local"
+
+// dialPod answers the calls that start, use and delete a dial Pod; false: args
+// is no such call.
+func (f *obsFake) dialPod(g *obsRegionFake, stdin io.Reader, args []string) ([]byte, error, bool) {
+	if len(args) < 4 || args[0] != "-n" {
+		return nil, nil, false
+	}
+	ns := args[1]
+	switch line := strings.Join(args[2:], " "); {
+	case line == "create -f -":
+		var pod struct {
+			Kind     string `json:"kind"`
+			Metadata struct {
+				Namespace string `json:"namespace"`
+				Name      string `json:"name"`
+			} `json:"metadata"`
+		}
+		if err := json.NewDecoder(stdin).Decode(&pod); err != nil || pod.Kind != "Pod" || ns != "catalyst-system" {
+			return nil, fmt.Errorf("create %+v in %s: %v; want a dial Pod in catalyst-system", pod, ns, err), true
+		}
+		f.created = append(f.created, g.id+" "+ns+"/"+pod.Metadata.Name)
+		return nil, nil, true
+	case strings.HasPrefix(line, "wait --for=condition=Ready pod/"):
+		if g.podNotReady {
+			return nil, errors.New("timed out waiting for the condition"), true
+		}
+		return nil, nil, true
+	case strings.HasPrefix(line, "delete pod "):
+		if g.podStays {
+			return nil, errors.New("the deletion was refused"), true
+		}
+		f.deleted = append(f.deleted, g.id+" "+ns+"/"+args[4])
+		return nil, nil, true
+	case args[2] == "exec" && len(args) > 11:
+		script, _ := io.ReadAll(stdin)
+		in := args[slices.Index(args, "--")+1:] // sh -s -- <the script's arguments>
+		switch string(script) {
+		case dialScript:
+			if len(in) != 7 || in[5] != obsCollectorHost || in[6] != "4318" {
+				return nil, fmt.Errorf("unexpected dial %v", in), true
+			}
+			if g.dialOut != "" {
+				return []byte("control_rc=0\ncontrol_out=open\ntarget_rc=1\ntarget_out=" + g.dialOut + "\n"), nil, true
+			}
+			return []byte("control_rc=0\ncontrol_out=open\ntarget_rc=0\ntarget_out=open\n"), nil, true
+		case obsWriteScript:
+			if g.writeOut != "" {
+				return []byte(g.writeOut), nil, true
+			}
+			path, ok := strings.CutPrefix(in[3], "http://"+obsCollectorHost+":4318")
+			if !ok {
+				return nil, fmt.Errorf("unexpected write to %s", in[3]), true
+			}
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(in[5]))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			g.collector(w, req)
+			if w.Code != http.StatusOK { // wget drops the body of a refusal
+				return fmt.Appendf(nil, "\nwrite_rc=1\nwrite_said=  HTTP/1.1 %d X wget: server returned error: HTTP/1.1 %d X\n", w.Code, w.Code), nil, true
+			}
+			return fmt.Appendf(nil, "%s\nwrite_rc=0\nwrite_said=  HTTP/1.1 200 OK   Content-Type: application/json\n", w.Body.String()), nil, true
+		}
+	}
+	return nil, nil, false
+}
+
+func (f *obsFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
 	g := f.regions[r.ID]
+	if out, err, ok := f.dialPod(g, stdin, args); ok {
+		return out, err
+	}
 	list := func(items []map[string]any) ([]byte, error) { return json.Marshal(map[string]any{"items": items}) }
 	switch strings.Join(args, " ") {
 	case "get nodes -o json":
@@ -102,7 +180,7 @@ func (f *obsFake) kubectl(r kube.Region, _ context.Context, _ io.Reader, args ..
 			items = append(items, map[string]any{"kind": "Node", "metadata": map[string]any{"name": n}})
 		}
 		return list(items)
-	case "-n opentelemetry get daemonset opentelemetry-opentelemetry-collector -o json":
+	case "-n opentelemetry get daemonset opentelemetry-opentelemetry-collector-agent -o json":
 		if g.ds == nil {
 			return nil, fmt.Errorf("[%s] kubectl get daemonset: NotFound", r.ID)
 		}
@@ -142,7 +220,8 @@ func (f *obsFake) forward(_ context.Context, r kube.Region, ns, service string, 
 	var h http.HandlerFunc
 	switch key {
 	case "opentelemetry/opentelemetry-opentelemetry-collector:4318":
-		h = g.collector
+		// The receivers listen on the pod's address, a forward dials its loopback.
+		h = func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }
 	case "mimir/mimir-gateway:80":
 		h = g.mimir
 	case "loki/loki:3100":
@@ -571,8 +650,11 @@ func TestObservabilityPassesInEveryRegion(t *testing.T) {
 			t.Errorf("%s: the alert was posted to end at %v and resolved at %v, want 15 minutes after its start %s and then now", region, g.posts[0].endsAt, g.posts[1].endsAt, g.posts[0].startsAt)
 		}
 	}
-	if len(f.forwarded) != 10 || f.stopped != 10 {
-		t.Errorf("forwards %v, %d stopped; want five per region, all stopped", f.forwarded, f.stopped)
+	if len(f.forwarded) != 8 || f.stopped != 8 {
+		t.Errorf("forwards %v, %d stopped; want four per region, all stopped", f.forwarded, f.stopped)
+	}
+	if len(f.created) != 2 || !slices.Equal(f.created, f.deleted) {
+		t.Errorf("dial Pods created %v, deleted %v; want one per region, deleted", f.created, f.deleted)
 	}
 }
 
@@ -587,10 +669,10 @@ func TestObservabilityCollectorFails(t *testing.T) {
 			g.ds["desired"], g.ds["ready"], g.ds["updated"], g.ds["available"] = 2, 2, 2, 2
 		}},
 		{"a new spec is not observed", "observed at generation 2, its spec is at 3", func(g *obsRegionFake) { g.ds["observedGeneration"] = 2 }},
-		{"a second collector runs", "want only DaemonSet opentelemetry/opentelemetry-opentelemetry-collector", func(g *obsRegionFake) {
+		{"a second collector runs", "want only DaemonSet opentelemetry/opentelemetry-opentelemetry-collector-agent", func(g *obsRegionFake) {
 			g.collectors = append(g.collectors, "Deployment alloy/alloy")
 		}},
-		{"the collector is missing", "read the DaemonSet opentelemetry/opentelemetry-opentelemetry-collector", func(g *obsRegionFake) {
+		{"the collector is missing", "read the DaemonSet opentelemetry/opentelemetry-opentelemetry-collector-agent", func(g *obsRegionFake) {
 			g.ds, g.collectors = nil, nil
 		}},
 		{"the region lists no node", "the region lists no node", func(g *obsRegionFake) { g.nodes = nil }},
@@ -630,6 +712,16 @@ func TestObservabilityTelemetryFails(t *testing.T) {
 		}, ""}, // step 3 reads the same path once more
 		{"the trace store refuses", "want 200 or 404", func(g *obsRegionFake) { g.storeStatus = map[string]int{"/api/traces/": 500} }, "/api/traces/"},
 		{"the collector refuses", "the collector answered POST /v1/metrics with 400", func(g *obsRegionFake) { g.otlpStatus = 400 }, ""},
+		{"the dial Pod is not Ready", "is not Ready", func(g *obsRegionFake) { g.podNotReady = true }, ""},
+		{"the dial Pod stays", "the deletion was refused", func(g *obsRegionFake) { g.podStays = true }, ""},
+		{"the collector is closed to its callers", "port 4318: timed-out", func(g *obsRegionFake) { g.dialOut = "nc: connect: Connection timed out" }, ""},
+		{"the collector hangs up", "POST /v1/metrics: no answer (wget ended with 1)", func(g *obsRegionFake) {
+			g.writeOut = "\nwrite_rc=1\nwrite_said=wget: error getting response\n"
+		}, ""},
+		{"the answer breaks off", "the answer 200 broke off", func(g *obsRegionFake) {
+			g.writeOut = "{\nwrite_rc=1\nwrite_said=  HTTP/1.1 200 OK wget: connection closed prematurely\n"
+		}, ""},
+		{"the write prints nothing", "printed no result", func(g *obsRegionFake) { g.writeOut = "\n" }, ""},
 		{"the collector rejects a point", "rejected 1 items", func(g *obsRegionFake) {
 			g.otlpAnswer = `{"partialSuccess":{"rejectedDataPoints":"1","errorMessage":"out of order"}}`
 		}, ""},
@@ -641,6 +733,9 @@ func TestObservabilityTelemetryFails(t *testing.T) {
 			}
 			if s := obsStep(t, steps, 6); s.Status != Pass {
 				t.Errorf("step 6 of the sound region: %s %s, want PASS", s.Status, s.Error)
+			}
+			if !f.regions["region-a"].podStays && !slices.Equal(f.created, f.deleted) {
+				t.Errorf("dial Pods created %v, deleted %v; want every one deleted", f.created, f.deleted)
 			}
 			if tc.calls != "" {
 				if n := f.regions["region-a"].calls[tc.calls]; n != 1 {

@@ -88,6 +88,11 @@
 #       With KIT_RENDER_DIR=<dir> each release render is also written there as
 #       JSON, one object a line, in <n>.<chart>.<namespace>.jsonl (the namespace
 #       the release installs into): the input of tools/guards/cmd/cronjob-jobs.
+#   scripts/check-freshprov-image-registry.sh --list-org-images  # "<file><TAB><ref>"
+#       of every image of the Applications the platform itself installs in each
+#       new Organization (see the --list-org-images block below)
+#   scripts/check-freshprov-image-registry.sh --handed-images  # stdin: manifests;
+#       stdout: the first-party images they hand to a program (handed_images)
 # Exit: 0 = clean, 1 = a hostage image ref reappeared, 2 = usage/setup error.
 
 set -euo pipefail
@@ -166,6 +171,23 @@ ref_is_hostage() {
   return 0
 }
 
+# handed_images: stdin manifests, stdout every first-party image they hand to a
+# container in an item of command or args (alone or behind its flag, --name=) or
+# in the value of an environment variable. A controller gets there the image of
+# the Jobs and Pods it starts, and no manifest has it as its image: a list
+# without it left the image of the nightly machine scan out of the origin, and
+# every scan Pod ended in ImagePullBackOff. A name with neither tag nor digest is
+# a prefix, not an image. It is the rule by which the release lists its images
+# (core/cmd/sovereign-ops/internal/releasebuild/refs.go, handedImages): what one
+# of the two lists misses, a node cannot pull. Needs yq and jq.
+handed_images() {
+  yq -o=json -I=0 '.' | jq -r '.. | objects
+    | ((.command, .args) | arrays | .[]), (.env | arrays | .[] | objects | .value)
+    | strings | sub("^--?[A-Za-z0-9][A-Za-z0-9._-]*="; "")
+    | select(test("^ghcr[.]io/openova-io/openova/[a-z0-9]+([._/-]+[a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$"))' | sort -u
+}
+if [ "${1:-}" = "--handed-images" ]; then handed_images; exit; fi
+
 # ─── Negative control (self-test) ─────────────────────────────────────────
 # Proves the classifier CATCHES a host with no working node-mirror proxy and
 # does NOT flag a mirror-served host / proxy route / allowlisted ref. Wired
@@ -211,7 +233,7 @@ cd "${ROOT}"
 # --list-images: render-and-emit mode (see usage). Everything diagnostic goes
 # to stderr so stdout is exactly the image set.
 LIST_MODE=0
-[ "${1:-}" = "--list-images" ] && LIST_MODE=1
+case "${1:-}" in --list-images|--list-org-images) LIST_MODE=1 ;; esac
 
 EXIT=0
 fail() { echo "FAIL: $1" >&2; EXIT=1; }
@@ -325,6 +347,41 @@ extract_install_images() {
   ' | sed '/^$/d' | sort -u
 }
 
+# private_repo_list <dir>: a private copy of the helm repository list, so add_dep_repos never writes the host's.
+private_repo_list() {
+  local cfg="${HELM_REPOSITORY_CONFIG:-$(helm env HELM_REPOSITORY_CONFIG 2>/dev/null)}"
+  if [ -n "$cfg" ] && [ -s "$cfg" ]; then cp "$cfg" "$1/repositories.yaml"; else printf 'apiVersion: ""\nrepositories: []\n' > "$1/repositories.yaml"; fi
+  export HELM_REPOSITORY_CONFIG="$1/repositories.yaml"
+}
+
+# ─── --list-org-images — the Applications of a new Organization ───────────
+#
+# The platform installs them itself when an Organization is made, without an
+# order: every name in initialApplications of ORG_APPS, each from the Blueprint
+# bp-<name>. The catalogue pins the chart version of this tree, so the chart is
+# rendered from its folder, at its defaults, as the release builder renders a
+# chart that is no slot of the kit. A list that cannot be read, a name without a
+# chart or a chart that does not render is exit 2: an image it hides is one no
+# cut asks for, and the Pod of the first Organization is where it is missed.
+if [ "${1:-}" = "--list-org-images" ]; then
+  ORG_APPS="products/catalyst/bootstrap/api/internal/orgintake/initial_applications.go"
+  ORG_TMP="$(mktemp -d)"; trap 'rm -rf "$ORG_TMP" "$RENDER_STATUS_FILE" "${RENDER_STATUS_FILE}.err"' EXIT
+  mapfile -t apps < <(awk '/^var initialApplications = /{f=1; next} f && /^}/{exit} f{sub(/^[^{]*\{/, ""); print}' "$ORG_APPS" 2>/dev/null | grep -oE '"[a-z0-9-]+"' | tr -d '"' | sort -u)
+  [ "${#apps[@]}" -gt 0 ] || { echo "FATAL: $ORG_APPS names no initial Application (var initialApplications)" >&2; exit 2; }
+  private_repo_list "$ORG_TMP"
+  printf '{}\n' > "$ORG_TMP/values.json"
+  for app in "${apps[@]}"; do
+    dir="$(grep -rl --include=Chart.yaml -E "^name: bp-${app}\$" platform products 2>/dev/null | head -1 | xargs -r dirname || true)"
+    [ -n "$dir" ] || { echo "FATAL: no chart folder for the initial Application '$app' (bp-$app)" >&2; exit 2; }
+    rendered="$(render_chart "$dir" "bp-$app" "org-fixture" "$ORG_TMP/values.json")"
+    if [ "$(render_status)" != ok ]; then
+      echo "FATAL: the chart of the initial Application '$app' does not render ($(render_status)): $(grep -v '^WARNING' "${RENDER_STATUS_FILE}.err" 2>/dev/null | head -1)" >&2; exit 2
+    fi
+    { extract_install_images <<<"$rendered"; handed_images <<<"$rendered"; } | sort -u | at="$dir/values.yaml" awk '{print ENVIRON["at"] "\t" $0}'
+  done
+  exit 0
+fi
+
 # ─── Enumerate the fresh-prov bootstrap-kit chart set (dynamic) ───────────
 BK_DIR="clusters/_template/bootstrap-kit"
 if [ ! -d "$BK_DIR" ]; then echo "FATAL: $BK_DIR not found — run from repo root." >&2; exit 2; fi
@@ -352,9 +409,9 @@ echo "Fresh-prov bootstrap-kit chart set: ${#CHART_DIR[@]} charts resolved." >&2
 # substitutes the kit (the model of scripts/check-kit-render-equivalence.sh,
 # run by `tools/guards/cmd/image-path subst`), a suspended release is skipped
 # (it installs nothing), and the chart is rendered with the release's name,
-# target namespace and values (valuesFrom names objects of the cluster: their
-# content is not read, a placeholder stands at the targetPath of each entry
-# that is not optional). So a chart that renders EMPTY at its defaults (a master gate the
+# target namespace and values (release_values below: a values document the kit
+# itself carries in a ConfigMap is read, and a placeholder stands at the
+# targetPath of each other entry that is not optional). So a chart that renders EMPTY at its defaults (a master gate the
 # kit's values open: cert-manager, the Flux controllers, CNPG) and a component
 # only a kit variable switches on (the continuum controller) are in the set.
 # KIT_VALUE_SETS: the value sets, each a path under ROOT or several joined by
@@ -365,6 +422,8 @@ echo "Fresh-prov bootstrap-kit chart set: ${#CHART_DIR[@]} charts resolved." >&2
 # neither the image list nor a guard that reads KIT_RENDER_DIR would see its
 # Pod. The tunnel list stays empty: the Pod is the same without an entry.
 # A release whose chart cannot be rendered leaves the list incomplete: exit 2.
+# KIT_IMAGE_ORIGINS: a file that receives the same refs with the kit file whose
+# release names each, "<file><TAB><ref>" (a caller that judges a ref names it).
 if [ "$LIST_MODE" = "1" ]; then
   for t in helm yq jq; do
     command -v "$t" >/dev/null 2>&1 || { echo "FATAL: $t not on PATH — cannot render the image set." >&2; exit 2; }
@@ -375,24 +434,43 @@ if [ "$LIST_MODE" = "1" ]; then
     ( cd "$SELF_ROOT/tools/guards" && go build -o "$IMAGE_PATH_BIN" ./cmd/image-path ) \
       || { echo "FATAL: cannot build tools/guards/cmd/image-path (the substitution of the kit)" >&2; exit 2; }
   fi
-  # A private copy of the helm repository list, so add_dep_repos never writes the host's.
-  repo_cfg="${HELM_REPOSITORY_CONFIG:-$(helm env HELM_REPOSITORY_CONFIG 2>/dev/null)}"
-  if [ -n "$repo_cfg" ] && [ -s "$repo_cfg" ]; then cp "$repo_cfg" "$LIST_TMP/repositories.yaml"; else printf 'apiVersion: ""\nrepositories: []\n' > "$LIST_TMP/repositories.yaml"; fi
-  export HELM_REPOSITORY_CONFIG="$LIST_TMP/repositories.yaml"
+  private_repo_list "$LIST_TMP"
   mapfile -t KIT_FILES < <(yq -r '.resources[]' "$BK_DIR/kustomization.yaml")
   [ "${#KIT_FILES[@]}" -gt 0 ] || { echo "FATAL: $BK_DIR/kustomization.yaml lists no resource" >&2; exit 2; }
-  # The values of a release: spec.values, plus a placeholder string at the
-  # targetPath of each valuesFrom entry that is not optional and that spec.values
-  # leaves unset (Flux merges valuesFrom first and spec.values over it). Such an
-  # entry is always in the cluster, or the release does not install, so a chart
+  # The values of a release, in Flux's order: the whole values documents of
+  # valuesFrom ($from, read by release_values), spec.values over them, plus a
+  # placeholder string at the targetPath of each valuesFrom entry that is not
+  # optional and that both leave unset. Such an entry is always in the cluster, or the release does not install, so a chart
   # may `required` it (the credentials of bp-huawei-cloud-controller, CLD-151);
   # its content is not here, and no image depends on it. A targetPath with an
-  # index ([0]) and an entry without targetPath (a whole values document) are
-  # not modelled.
-  VALUES_FROM_PLACEHOLDERS='(.spec.values // {}) as $v | reduce ((.spec.valuesFrom // [])[] | select((.targetPath // "") | test("^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$")) | select((.optional // false) | not)) as $f ($v; ($f.targetPath | split(".")) as $p | if (try getpath($p) catch true) == null then setpath($p; "valuesFrom \($f.kind)/\($f.name) \($f.valuesKey // "values.yaml")") else . end)'
+  # index ([0]) is not modelled. tools/guards/internal/fluxvalues is the same rule.
+  VALUES_FROM_PLACEHOLDERS='($from * (.spec.values // {})) as $v | reduce ((.spec.valuesFrom // [])[] | select((.targetPath // "") | test("^[A-Za-z0-9_-]+([.][A-Za-z0-9_-]+)*$")) | select((.optional // false) | not)) as $f ($v; ($f.targetPath | split(".")) as $p | if (try getpath($p) catch true) == null then setpath($p; "valuesFrom \($f.kind)/\($f.name) \($f.valuesKey // "values.yaml")") else . end)'
+  # release_values <HelmRelease json>: its values on stdout. An entry of
+  # valuesFrom without targetPath is a whole values document, and it can switch
+  # components on: the storefront of slot 13 is on only by one. So it is read
+  # from the ConfigMaps the kit applies ($LIST_TMP/cm.jsonl). One the kit does
+  # not carry is left out when it is optional (a fresh install has none); when it
+  # is required the values are not known and the release fails (1, the reason on
+  # stderr), because a component it switches on would vanish from the list.
+  release_values() {
+    local hr="$1" ns kind name key optional text doc from='{}'
+    ns="$(jq -r '.metadata.namespace // "default"' <<<"$hr")"
+    while IFS=$'\t' read -r kind name key optional; do
+      text="$(jq -rs --arg kind "$kind" --arg ns "$ns" --arg name "$name" --arg key "$key" \
+        'map(select(.kind == $kind and (.metadata.namespace // "default") == $ns and .metadata.name == $name)) | last | .data[$key] // empty' "$LIST_TMP/cm.jsonl")"
+      if [ -z "$text" ]; then
+        [ "$optional" = "true" ] && continue
+        echo "its values document $kind/$name $key is required and no file of the kit carries it, so what it switches on is not known" >&2; return 1
+      fi
+      if ! doc="$(yq -o=json -I=0 '.' <<<"$text" 2>/dev/null)" || ! from="$(jq -c --argjson doc "$doc" '. * ($doc // {})' <<<"$from" 2>/dev/null)"; then
+        echo "its values document $kind/$name $key is not a YAML map" >&2; return 1
+      fi
+    done < <(jq -r '(.spec.valuesFrom // [])[] | select((.targetPath // "") == "") | [.kind, .name, .valuesKey // "values.yaml", (.optional // false | tostring)] | @tsv' <<<"$hr")
+    jq --argjson from "$from" "$VALUES_FROM_PLACEHOLDERS" <<<"$hr"
+  }
   declare -A RENDERED_KEY=()
   LIST_EMPTY=(); LIST_FAILED=(); LIST_RENDERED=0; LIST_SUSPENDED=0; LIST_RELEASES=0
-  : > "$LIST_TMP/images"
+  : > "$LIST_TMP/images"; : > "${KIT_IMAGE_ORIGINS:=$LIST_TMP/origins.tsv}"
   printf 'SITE_TUNNEL_ENABLED=true\n' > "$LIST_TMP/site-tunnel.env"
   # The default is held by the self-test of check-mothership-proxy-image-path.sh
   # (a fixture component only the overlay switches on must be in the list).
@@ -408,6 +486,16 @@ if [ "$LIST_MODE" = "1" ]; then
     files=("${KIT_FILES[@]}")
     ov="$(sed -n 's/^PROVIDER_OVERLAY_PATH=//p' "${parts[@]}" | tail -n 1)"
     [ -z "$ov" ] || mapfile -t -O "${#files[@]}" files < <(yq -r '.resources[] | select(test("^[.][.]/[.][.]/bootstrap-kit/[^/]+$")) | sub("^[.][.]/[.][.]/bootstrap-kit/"; "")' "${ov#./}/kustomization.yaml")
+    # The ConfigMaps of the set's files, substituted like the releases.
+    : > "$LIST_TMP/cm.jsonl"
+    for f in "${files[@]}"; do
+      [ -f "$BK_DIR/$f" ] && grep -q '^kind: ConfigMap' "$BK_DIR/$f" || continue
+      if ! yq 'select(.kind == "ConfigMap") | ... comments=""' "$BK_DIR/$f" > "$LIST_TMP/cm.yaml" 2>/dev/null \
+        || ! "$IMAGE_PATH_BIN" subst "${vargs[@]}" < "$LIST_TMP/cm.yaml" > "$LIST_TMP/cm.sub.yaml" 2>/dev/null \
+        || ! yq -o=json -I=0 '.' "$LIST_TMP/cm.sub.yaml" >> "$LIST_TMP/cm.jsonl" 2>/dev/null; then
+        LIST_FAILED+=("$f: its ConfigMaps cannot be read with $set")
+      fi
+    done
     for f in "${files[@]}"; do
       # An entry that is not a file of the kit (a folder, a remote) applies
       # what this list does not read: it fails the source, never vanishes.
@@ -429,7 +517,9 @@ if [ "$LIST_MODE" = "1" ]; then
         chart="$(jq -r '.spec.chart.spec.chart // empty' <<<"$hr")"
         ns="$(jq -r '.spec.targetNamespace // .metadata.namespace // "default"' <<<"$hr")"
         release="$(jq -r 'if .spec.releaseName then .spec.releaseName elif .spec.targetNamespace then .spec.targetNamespace + "-" + .metadata.name else .metadata.name end' <<<"$hr")"
-        jq "$VALUES_FROM_PLACEHOLDERS" <<<"$hr" > "$LIST_TMP/values.json"
+        if ! release_values "$hr" > "$LIST_TMP/values.json" 2> "$LIST_TMP/values.err"; then
+          LIST_FAILED+=("$f: $chart ($set): $(head -1 "$LIST_TMP/values.err")"); continue
+        fi
         dir="${CHART_DIR[$chart]:-}"
         if [ -z "$dir" ]; then LIST_FAILED+=("$f: no chart folder for '$chart'"); continue; fi
         key="$chart $release $ns $(sha256sum < "$LIST_TMP/values.json" | cut -c1-16)"
@@ -445,7 +535,12 @@ if [ "$LIST_MODE" = "1" ]; then
         if [ -n "${KIT_RENDER_DIR:-}" ] && ! yq -o=json -I=0 '.' <<<"$rendered" > "$KIT_RENDER_DIR/$LIST_RENDERED.$chart.$ns.jsonl"; then
           LIST_FAILED+=("$chart ($set): its render is not YAML, so it cannot be written to KIT_RENDER_DIR"); continue
         fi
-        printf '%s\n' "$rendered" | extract_install_images packages >> "$LIST_TMP/images"
+        printf '%s\n' "$rendered" | extract_install_images packages > "$LIST_TMP/release-images"
+        if [[ "$rendered" == *ghcr.io/openova-io/openova/* ]] && ! handed_images <<<"$rendered" >> "$LIST_TMP/release-images"; then
+          LIST_FAILED+=("$chart ($set): the images it hands to its programs cannot be read"); continue
+        fi
+        cat "$LIST_TMP/release-images" >> "$LIST_TMP/images"
+        at="$BK_DIR/$f" awk '{print ENVIRON["at"] "\t" $0}' "$LIST_TMP/release-images" >> "$KIT_IMAGE_ORIGINS"
       done < "$LIST_TMP/hr.jsonl"
     done
   done

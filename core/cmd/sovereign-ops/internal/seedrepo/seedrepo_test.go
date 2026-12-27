@@ -42,7 +42,8 @@ func newCluster() *fakeCluster {
 		return map[string]interface{}{"name": name, "namespace": "flux-system", "uid": "u-1", "resourceVersion": "7",
 			"generation": int64(2), "finalizers": []interface{}{"finalizers.fluxcd.io"},
 			"managedFields": []interface{}{map[string]interface{}{"manager": "kubectl"}},
-			"annotations":   map[string]interface{}{"kubectl.kubernetes.io/last-applied-configuration": "{}"}}
+			"labels":        map[string]interface{}{"kustomize.toolkit.fluxcd.io/name": "sovereign-root", "kustomize.toolkit.fluxcd.io/namespace": "flux-system"},
+			"annotations":   map[string]interface{}{"kubectl.kubernetes.io/last-applied-configuration": "{}", "kustomize.toolkit.fluxcd.io/ssa": "IfNotPresent"}}
 	}
 	ks := func(name string) map[string]interface{} {
 		return map[string]interface{}{"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization", "metadata": meta(name),
@@ -95,7 +96,8 @@ func TestSeedRepoWritesOnceThenNoop(t *testing.T) {
 			t.Fatalf("sovereign-variables.yaml lacks %q:\n%s", s, v)
 		}
 	}
-	for _, s := range []string{"status", "uid", "resourceVersion", "generation", "finalizers", "managedFields", "last-applied"} {
+	for _, s := range []string{"status", "uid", "resourceVersion", "generation", "finalizers", "managedFields", "last-applied",
+		"kustomize.toolkit.fluxcd.io/ssa", "kustomize.toolkit.fluxcd.io/name"} {
 		if strings.Contains(v+k, s) || !strings.HasSuffix(k, "path: ./clusters/_template/bootstrap-kit\n  postBuild: {}\n  prune: true\n") {
 			t.Fatalf("a committed object holds %q or lost its spec:\n%s\n%s", s, v, k)
 		}

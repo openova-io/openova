@@ -39,11 +39,12 @@ import (
 	"fmt"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
+
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
-	"k8s.io/client-go/tools/clientcmd"
 )
 
 // drainPVSettleTimeout bounds the post-delete wait for CSI to remove the PVs
@@ -63,7 +64,7 @@ func drainClusterCloudResources(ctx context.Context, kcRaw []byte, progress func
 	if len(kcRaw) == 0 {
 		return nil // no kubeconfig on the PVC → nothing to drain (already gone)
 	}
-	restCfg, err := clientcmd.RESTConfigFromKubeConfig(kcRaw)
+	restCfg, err := kubeconfigrules.RESTConfig(kcRaw)
 	if err != nil {
 		progress("drain: skipped — bad kubeconfig: " + err.Error())
 		return nil

@@ -52,6 +52,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigrules"
+
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/labels"
@@ -61,7 +63,6 @@ import (
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
-	"k8s.io/client-go/tools/clientcmd"
 	"k8s.io/client-go/transport"
 )
 
@@ -352,11 +353,11 @@ type clusterState struct {
 	// discovery did not serve their GVR, keyed "<group>/<resource>"
 	// (optionalKey). An entry is removed when its informer starts.
 	skippedOptional map[string]Kind
-	informers     map[string]cache.SharedIndexInformer // keyed by Kind.Name
-	indexers      map[string]cache.Indexer             // keyed by Kind.Name
-	synced        map[string]bool                      // keyed by Kind.Name
-	lastEventAt   map[string]time.Time                 // keyed by Kind.Name
-	lastEventLock sync.RWMutex
+	informers       map[string]cache.SharedIndexInformer // keyed by Kind.Name
+	indexers        map[string]cache.Indexer             // keyed by Kind.Name
+	synced          map[string]bool                      // keyed by Kind.Name
+	lastEventAt     map[string]time.Time                 // keyed by Kind.Name
+	lastEventLock   sync.RWMutex
 
 	// stop — per-cluster shutdown channel passed into
 	// dynamicinformer.Factory.Start. Closing it tears down every
@@ -504,10 +505,15 @@ func LoadClustersFromDir(log *slog.Logger, dir string) ([]ClusterRef, error) {
 			continue
 		}
 		path := filepath.Join(dir, name)
-		// Validate the kubeconfig now so a malformed file fails
-		// loud at boot, not at first watch.
-		if _, err := clientcmd.LoadFromFile(path); err != nil {
-			log.Warn("k8scache: skipping unparseable kubeconfig",
+		// Validate the kubeconfig now so a malformed file, or one
+		// that names a program or a file, fails loud at boot, not
+		// at first watch.
+		raw, err := os.ReadFile(path) //nolint:gosec // a file of the listed kubeconfig folder
+		if err == nil {
+			_, err = kubeconfigrules.Load(raw)
+		}
+		if err != nil {
+			log.Warn("k8scache: skipping unusable kubeconfig",
 				"path", path, "err", err)
 			continue
 		}
@@ -752,7 +758,7 @@ func (f *Factory) AddCluster(c ClusterRef) error {
 			return nil
 		}
 
-		restCfg, err = clientcmd.RESTConfigFromKubeConfig(raw)
+		restCfg, err = kubeconfigrules.RESTConfig(raw)
 		if err != nil {
 			return fmt.Errorf("parse kubeconfig %q: %w", c.KubeconfigPath, err)
 		}
@@ -805,19 +811,19 @@ func (f *Factory) AddCluster(c ClusterRef) error {
 	// the architectural rationale. Every Kind in DefaultKinds now has a
 	// naturally-bounded population, so one unbounded factory is correct.
 	cs := &clusterState{
-		id:             c.ID,
-		kubeconfigPath: c.KubeconfigPath, // #3987 — empty for pre-built-client (chroot/test) clusters; rescan-prune only evicts file-backed clusters whose file disappeared.
-		kubeconfigSHA:  kubeconfigSHA,    // #5642 — idempotence key; empty for pre-built-client refs, which always rebuild.
-		dyn:            dyn,
-		core:           core,
-		restCfg:        restCfg, // G95.1 (Refs #2642) — nil on pre-built-client test path; production kubeconfig path populates it for exec-stream SPDY dials.
-		factory:     dynamicinformer.NewDynamicSharedInformerFactory(dyn, f.cfg.Resync),
+		id:              c.ID,
+		kubeconfigPath:  c.KubeconfigPath, // #3987 — empty for pre-built-client (chroot/test) clusters; rescan-prune only evicts file-backed clusters whose file disappeared.
+		kubeconfigSHA:   kubeconfigSHA,    // #5642 — idempotence key; empty for pre-built-client refs, which always rebuild.
+		dyn:             dyn,
+		core:            core,
+		restCfg:         restCfg, // G95.1 (Refs #2642) — nil on pre-built-client test path; production kubeconfig path populates it for exec-stream SPDY dials.
+		factory:         dynamicinformer.NewDynamicSharedInformerFactory(dyn, f.cfg.Resync),
 		skippedOptional: map[string]Kind{},
-		informers:   map[string]cache.SharedIndexInformer{},
-		indexers:    map[string]cache.Indexer{},
-		synced:      map[string]bool{},
-		lastEventAt: map[string]time.Time{},
-		stop:        make(chan struct{}),
+		informers:       map[string]cache.SharedIndexInformer{},
+		indexers:        map[string]cache.Indexer{},
+		synced:          map[string]bool{},
+		lastEventAt:     map[string]time.Time{},
+		stop:            make(chan struct{}),
 	}
 
 	// Spawn one informer per registered kind. AddCluster MUST stay
@@ -2255,4 +2261,3 @@ func redactObject(k Kind, u *unstructured.Unstructured) *unstructured.Unstructur
 	}
 	return clone
 }
-

@@ -9,8 +9,12 @@
 package handler
 
 import (
+	"encoding/json"
+	"net/http"
 	"strings"
 	"testing"
+
+	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 )
 
 func TestDecodeBlueprintPublishBody_Canonical(t *testing.T) {
@@ -117,5 +121,71 @@ func TestSynthesizeMinimalBlueprintYAML(t *testing.T) {
 	req := blueprintPublishRequest{Name: "bp-foo", Version: "1.2.3", BlueprintYAML: yaml}
 	if msg, ok := validateBlueprintYAML(req); !ok {
 		t.Fatalf("synthesized yaml fails validateBlueprintYAML: %s", msg)
+	}
+}
+
+// TestBlueprintListCuratable_ShowsWhatWasPublishedIntoTheOwnOrganization —
+// a Blueprint published into the Sovereign's own Organization is in the list
+// that is asked without "orgs", also when the publish named no Org.
+func TestBlueprintListCuratable_ShowsWhatWasPublishedIntoTheOwnOrganization(t *testing.T) {
+	const ownOrg = "env1-example-com"
+	for name, body := range map[string]any{
+		"publish names the Organization": blueprintPublishRequest{
+			Org: ownOrg, Name: "bp-x", Version: "1.0.0", BlueprintYAML: validBlueprintYAML("bp-x", "1.0.0"),
+		},
+		"publish names no Organization": map[string]string{"name": "bp-x", "version": "1.0.0", "chartTar": "QkFTRTY0"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h := NewWithPDM(silentLogger(), &fakePDM{})
+			gc := newFakeGitea()
+			h.SetGiteaClient(gc)
+			dep := installUserAccessDeployment(t, h, "dep-bp-own-org")
+			dep.Request.SovereignFQDN = "env1.example.com"
+			if got := spineOrganizationSlug(dep); got != ownOrg {
+				t.Fatalf("the Organization committed at start-up is %q, want %q", got, ownOrg)
+			}
+			base := "/api/v1/sovereigns/" + dep.ID + "/blueprints/"
+
+			rec := callUserAccess(t, h, http.MethodPost, base+"publish", body, registerBlueprintRoutes)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("publish: got %d want 200; body=%s", rec.Code, rec.Body.String())
+			}
+			// The fake keeps files and folders apart: show the folder of each
+			// committed file in the Org it was really committed to.
+			for _, c := range gc.changes {
+				for _, f := range c.Files {
+					folder, _, _ := strings.Cut(f.Path, "/")
+					key := c.Repo.Owner + "/" + c.Repo.Name + "/"
+					gc.dirs[key] = append(gc.dirs[key], gitea.ContentEntry{Name: folder, Type: "dir"})
+				}
+			}
+
+			rec = callUserAccess(t, h, http.MethodGet, base+"curatable", nil, registerBlueprintRoutes)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("list: got %d want 200; body=%s", rec.Code, rec.Body.String())
+			}
+			var got curatableBlueprintsResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("decode the list: %v", err)
+			}
+			if len(got.Items) != 1 || got.Items[0].Org != ownOrg || got.Items[0].Name != "bp-x" {
+				t.Fatalf("list without orgs: got %+v, want bp-x of %s", got.Items, ownOrg)
+			}
+		})
+	}
+}
+
+// TestDeploymentDefaultOrg_EmptyWithoutAnAddress — no deployment and no
+// address give no Org, so the caller falls back to "default-org".
+func TestDeploymentDefaultOrg_EmptyWithoutAnAddress(t *testing.T) {
+	t.Setenv("SOVEREIGN_FQDN", "")
+	h := NewWithPDM(silentLogger(), &fakePDM{})
+	if got := h.deploymentDefaultOrg("dep-unknown"); got != "" {
+		t.Errorf("unknown deployment: got %q, want none", got)
+	}
+	dep := installUserAccessDeployment(t, h, "dep-bp-no-address")
+	dep.Request.SovereignFQDN = " "
+	if got := h.deploymentDefaultOrg(dep.ID); got != "" {
+		t.Errorf("deployment without an address: got %q, want none", got)
 	}
 }

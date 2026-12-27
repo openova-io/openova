@@ -11,6 +11,11 @@ ClusterRole grants:
     for orgEmail + sovereignFqdn)
   - Events create in `sso-bridge` ns (loop emits ReconcileSucceeded /
     ReconcileFailed Events for operator observability)
+  - Namespace get and Organization get cluster-wide: the facts that decide
+    which realm a registration ConfigMap may name
+  - Events create cluster-wide (create only): a refused registration is
+    written as a Warning Event beside its ConfigMap, where the Organization
+    reads it
 
 No HelmRelease patch/update — bp-sso-bridge is read-only with respect to
 HRs. The contract is that the APP author sets sso.enabled=true; the bridge
@@ -37,6 +42,12 @@ rules:
   - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["get", "list", "watch"]
+  - apiGroups: ["orgs.openova.io"]
+    resources: ["organizations"]
+    verbs: ["get"]
+  - apiGroups: [""]
+    resources: ["events"]
+    verbs: ["create"]
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding

@@ -27,7 +27,10 @@
 import { useEffect, useMemo, useState } from 'react'
 import { useNavigate, useParams } from '@tanstack/react-router'
 import { DETECTED_MODE } from '@/shared/lib/detectMode'
+import { UsersPage as OrgUsersPage } from '@/pages/org/UsersPage'
 import { PortalShell } from '@/pages/sovereign/PortalShell'
+import { useConsoleScope } from '@/shared/lib/useConsoleScope'
+import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import {
   createUserAccess,
   listUserAccess,
@@ -67,16 +70,24 @@ const DEFAULT_FORM: FormState = {
   namespaces: '',
 }
 
+const NO_DEPLOYMENT =
+  'This console does not know its Sovereign yet, so this access entry cannot be read or saved.'
+
 export function UserAccessEditPage({
   initialItem = null,
   disableFetch = false,
   onSubmitOverride,
 }: UserAccessEditPageProps = {}) {
   const params = useParams({ strict: false }) as {
-    deploymentId: string
+    deploymentId?: string
     name?: string
   }
-  const deploymentId = params.deploymentId
+  // The console's own route (/users/$name) carries no deployment id, so it
+  // comes from the Sovereign itself, as on the list page.
+  const { deploymentId: resolvedId, isLoading: resolving } = useResolvedDeploymentId()
+  const deploymentId = params.deploymentId ?? resolvedId ?? ''
+  const scope = useConsoleScope()
+  const mayAsk = !disableFetch && !scope.loading && !scope.orgScoped && deploymentId !== ''
   const editName = params.name ?? null
   const isEdit = !!editName
   const navigate = useNavigate()
@@ -87,7 +98,9 @@ export function UserAccessEditPage({
   const [loading, setLoading] = useState(isEdit && !initialItem && !disableFetch)
 
   useEffect(() => {
-    if (!isEdit || disableFetch || initialItem) return
+    // No request without the Sovereign's id (it would go to `/deployments//…`)
+    // and none for an Organization's session.
+    if (!isEdit || !mayAsk || initialItem) return
     let cancelled = false
     setLoading(true)
     listUserAccess(deploymentId)
@@ -109,7 +122,7 @@ export function UserAccessEditPage({
     return () => {
       cancelled = true
     }
-  }, [isEdit, disableFetch, deploymentId, editName, initialItem])
+  }, [isEdit, mayAsk, deploymentId, editName, initialItem])
 
   const validationError = useMemo(() => validate(form, isEdit), [form, isEdit])
 
@@ -125,6 +138,8 @@ export function UserAccessEditPage({
     try {
       if (onSubmitOverride) {
         await onSubmitOverride(req)
+      } else if (deploymentId === '') {
+        throw new Error(NO_DEPLOYMENT)
       } else if (isEdit) {
         await updateUserAccess(deploymentId, editName!, req)
       } else {
@@ -143,6 +158,17 @@ export function UserAccessEditPage({
     }
   }
 
+  if (scope.orgScoped) {
+    return (
+      <PortalShell deploymentId={deploymentId} pageTitle="Users">
+        <OrgUsersPage />
+      </PortalShell>
+    )
+  }
+
+  const noDeployment = !disableFetch && !scope.loading && !resolving && deploymentId === ''
+  const sentence = error ?? (noDeployment ? NO_DEPLOYMENT : null)
+
   return (
     <PortalShell
       deploymentId={deploymentId}
@@ -150,9 +176,9 @@ export function UserAccessEditPage({
     >
       <div data-testid="user-access-edit-page" className="mx-auto max-w-2xl px-6 py-4">
         <form onSubmit={onSubmit} className="flex flex-col gap-4">
-          {error ? (
+          {sentence ? (
             <div data-testid="user-access-form-error" className="rounded-md border border-red-500/40 bg-red-500/10 px-3 py-2 text-sm text-red-300">
-              {error}
+              {sentence}
             </div>
           ) : null}
 

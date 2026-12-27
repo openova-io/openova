@@ -19,6 +19,12 @@
 #       API token and the cluster CA, the roles ConfigMap and its script;
 #   B4  the Job's name moves when an entry changes and stays when nothing
 #       does; with no entry nothing renders;
+#   B5  on a cluster with Cilium the rule that lets the OpenBao server pods
+#       reach this Cluster's instances on 5432 renders beside the Job, with
+#       exactly the text below (a default deny is never started by it);
+#       without the API, or with no entry, it does not render;
+#   B6  the Job never gives up (restartPolicy OnFailure, the largest
+#       backoffLimit): nothing else would run it again;
 #   F1-F14 each refused input fails the render with its message.
 #
 # Then the Job's script runs (sh, as the image runs it) with stand-ins for
@@ -126,6 +132,25 @@ j3="$(one "$TMP/r3.yaml" 'select(.kind == "Job") | .metadata.name')"
 if [ -n "$j2" ] && [ "$j2" != "$job" ] && [ "$j3" = "$job" ] && [ "$(grep -c '^kind:' "$TMP/r4.yaml" || true)" = 0 ]; then
   pass "B4 a changed entry renames the Job ($job -> $j2), an unchanged render keeps it, no entry renders nothing"
 else fail "B4 Job names '$job' '$j2' '$j3'; objects with no entry: $(grep -c '^kind:' "$TMP/r4.yaml" || true)"; fi
+
+# B5
+CILIUM=(--api-versions cilium.io/v2)
+render "${CILIUM[@]}" > "$TMP/r5.yaml"
+render "${CILIUM[@]}" --set 'static=null' --set 'dynamic=null' > "$TMP/r6.yaml"
+render "${CILIUM[@]}" --set openova.secrets.openbaoNamespace=store > "$TMP/r7.yaml"
+RULESEL='select(.kind == "CiliumNetworkPolicy")'
+rule="$(one "$TMP/r5.yaml" "$RULESEL"' | .metadata.namespace + "/" + .metadata.name + " " + (.spec | del(.description) | tojson)' | tr -d ' \n')"
+want_rule='acme/wordpress-db-openbao-db-engine{"endpointSelector":{"matchLabels":{"cnpg.io/cluster":"wordpress-db"}},"enableDefaultDeny":{"ingress":false},"ingress":[{"fromEndpoints":[{"matchLabels":{"k8s:io.kubernetes.pod.namespace":"openbao","app.kubernetes.io/name":"openbao","component":"server"}}],"toPorts":[{"ports":[{"port":"5432","protocol":"TCP"}]}]}]}'
+rule_ns="$(one "$TMP/r7.yaml" "$RULESEL"' | .spec.ingress[0].fromEndpoints[0].matchLabels["k8s:io.kubernetes.pod.namespace"]')"
+if [ "$rule" = "$want_rule" ] && [ "$rule_ns" = store ] && ! grep -q 'kind: CiliumNetworkPolicy' "$TMP/r.yaml" \
+  && ! grep -q '^kind:' "$TMP/r6.yaml"; then
+  pass "B5 the rule for the OpenBao server pods on 5432 renders beside the Job, for this Cluster's instances only"
+else fail "B5 rule: '$rule' namespace setting: '$rule_ns' without the API: $(grep -c 'kind: CiliumNetworkPolicy' "$TMP/r.yaml" || true) with no entry: $(grep -c '^kind:' "$TMP/r6.yaml" || true)"; fi
+
+# B6
+retry="$(one "$TMP/r.yaml" 'select(.kind == "Job") | .spec.template.spec.restartPolicy + " " + (.spec.backoffLimit | tostring)')"
+if [ "$retry" = "OnFailure 2147483647" ]; then pass "B6 the Job runs again until it succeeds ($retry)"
+else fail "B6 the Job gives up: '$retry'"; fi
 
 # F1-F14
 refuse() {  # $1 label $2 message, rest: helm flags

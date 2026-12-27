@@ -179,12 +179,12 @@ export async function mintSession(email: string, extra: Record<string, unknown> 
   return `${signed}.${createSign('RSA-SHA256').update(signed).sign(key, 'base64url')}`
 }
 
-/** A browser context that carries a console session as the catalyst_session cookie of the Sovereign's domain. */
+/** A browser context that carries a console session as the catalyst_session cookie of the console host. */
 export function sessionContext(browser: Browser, session: string): Promise<BrowserContext> {
   return browser.newContext({
     viewport: { width: 1440, height: 900 },
     storageState: {
-      cookies: [{ name: 'catalyst_session', value: session, domain: `.${fqdn()}`, path: '/', expires: -1, httpOnly: true, secure: scheme() === 'https', sameSite: 'Lax' }],
+      cookies: [{ name: 'catalyst_session', value: session, domain: `console.${fqdn()}`, path: '/', expires: -1, httpOnly: true, secure: scheme() === 'https', sameSite: 'Lax' }],
       origins: [],
     },
   })

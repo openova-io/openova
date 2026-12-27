@@ -78,11 +78,13 @@ const (
 
 // Event is one notification from the node. Name is the link's name for a link
 // event and the file's name for a configuration event; LinkIndex is the index
-// of the link the link, address or route belongs to.
+// of the link the link, address or route belongs to. Addr is the address of an
+// address event, set for one that appears and for one that goes.
 type Event struct {
 	Kind      EventKind
 	Name      string
 	LinkIndex int
+	Addr      netip.Addr
 }
 
 // Link is the part of a network link the agent keeps in state, and its index,

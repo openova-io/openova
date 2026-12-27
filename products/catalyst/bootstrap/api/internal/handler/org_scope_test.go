@@ -13,6 +13,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/compliance/decisions"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
 )
 
@@ -70,7 +71,7 @@ func TestPathIsOrgSafe(t *testing.T) {
 		"/catalyst/v1/apps/instances",
 	}
 	for _, p := range safe {
-		if !pathIsOrgSafe(p) {
+		if !orgaccess.PathIsOrgSafe(p) {
 			t.Errorf("expected %q to be Org-safe", p)
 		}
 	}
@@ -92,8 +93,9 @@ func TestPathIsOrgSafe(t *testing.T) {
 		// /api/v1/org/applications (allowlisted above) is the reachable path.
 		"/api/v1/sovereigns/29b7e14918178f7e/applications",
 		"/api/v1/sovereigns/29b7e14918178f7e/applications/shop",
-		// #4937 stays NARROW: the sibling catalyst/v1 app surfaces (endpoint
-		// mutation, launch-url) are NOT opened to Org sessions by this change.
+		// #4937 stays NARROW: the sibling endpoint surface is not opened to Org
+		// sessions, and launch-url only as a read (this check knows no method;
+		// TestOrgOwner_LaunchURL_* cover the read).
 		"/catalyst/v1/apps/uid-1/endpoints",
 		"/catalyst/v1/apps/uid-1/launch-url",
 		// #5401 — the DESTRUCTIVE deployment routes, named explicitly.
@@ -113,7 +115,7 @@ func TestPathIsOrgSafe(t *testing.T) {
 		"/api/v1/sandbox/byos/claude-code/status",
 	}
 	for _, p := range unsafe {
-		if pathIsOrgSafe(p) {
+		if orgaccess.PathIsOrgSafe(p) {
 			t.Errorf("expected %q to be DENIED (not Org-safe)", p)
 		}
 	}
@@ -142,7 +144,7 @@ func orgScopeGuardTestHandler(w http.ResponseWriter, _ *http.Request) {
 // wrapped handler records whether it was invoked, and the assertion is that it
 // was not.
 //
-// The POST method is deliberate: pathIsOrgSafe is method-blind, and the guard
+// The POST method is deliberate: orgaccess.PathIsOrgSafe is method-blind, and the guard
 // must not become method-sensitive in a way that lets a write through on a path
 // whose reads are denied.
 func TestOrgScopeGuard_OrgScoped_CannotReachDeploymentWipe(t *testing.T) {
@@ -243,6 +245,7 @@ func TestOrgScopeGuard_OrgScoped_DeniesSovereignEndpoint(t *testing.T) {
 // the deployment-addressed seam 403s, the own-org seam passes.
 func TestOrgScopeGuard_OrgScoped_DeniesDeploymentAddressedApplicationRoutes(t *testing.T) {
 	h := &Handler{log: quietLog()}
+	h.SetSovereignDepsFactory(rosterDeps("acme", "openova-mcp@acme"))
 	guard := h.OrgScopeGuard(http.HandlerFunc(orgScopeGuardTestHandler))
 
 	// The exact claim set mintOrgScopedMCPBearer produces, PLUS a
@@ -302,6 +305,7 @@ func TestOrgScopeGuard_OrgScoped_AllowsOwnSurface(t *testing.T) {
 // mapping store next to it, and every write, stay denied.
 func TestOrgScopeGuard_OrgScoped_ReadsMergedSidebarOnly(t *testing.T) {
 	h := &Handler{log: quietLog()}
+	h.SetSovereignDepsFactory(rosterDeps("demo", "demo@openova.io"))
 	guard := h.OrgScopeGuard(http.HandlerFunc(orgScopeGuardTestHandler))
 	claims := &auth.Claims{Email: "demo@openova.io", Tier: orgScopedTier, Org: "demo"}
 
@@ -438,12 +442,12 @@ func TestOrgComplianceRoutes_AreOnTheOrgAllowlist(t *testing.T) {
 		{http.MethodPost, "/api/v1/org/compliance/decisions"},
 		{http.MethodPost, "/api/v1/org/compliance/decisions/waiver-x/revocation"},
 	} {
-		if !requestIsOrgSafe(c.method, c.path) {
+		if !orgaccess.RequestIsOrgSafe(c.method, c.path) {
 			t.Errorf("%s %s is refused for an Organization session", c.method, c.path)
 		}
 	}
 	for _, p := range []string{"/api/v1/sovereigns/dep/compliance/posture", "/api/v1/sovereigns/dep/compliance/decisions", "/api/v1/org/compliancex"} {
-		if requestIsOrgSafe(http.MethodGet, p) {
+		if orgaccess.RequestIsOrgSafe(http.MethodGet, p) {
 			t.Errorf("GET %s must stay refused for an Organization session", p)
 		}
 	}

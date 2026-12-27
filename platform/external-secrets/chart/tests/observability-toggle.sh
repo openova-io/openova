@@ -36,24 +36,43 @@ if grep -q "kind: ServiceMonitor" "$TMP/default.yaml"; then
   echo "FAIL: default render of bp-external-secrets contains kind: ServiceMonitor." >&2
   exit 1
 fi
+# The upstream template renders only where the cluster serves the kind, so
+# the default must also stay off on a cluster that serves ServiceMonitor.
+helm template smoke-eso . \
+    --api-versions "monitoring.coreos.com/v1" \
+    --api-versions "monitoring.coreos.com/v1/ServiceMonitor" > "$TMP/default-cap.yaml"
+if grep -q "kind: ServiceMonitor" "$TMP/default-cap.yaml"; then
+  echo "FAIL: default render on a cluster that serves ServiceMonitor contains kind: ServiceMonitor." >&2
+  exit 1
+fi
 echo "  PASS"
 
 echo "[observability-toggle] Case 2: opt-in (serviceMonitor.enabled=true) renders cleanly"
-# Upstream ESO chart gates the ServiceMonitor template behind
-# `.Capabilities.APIVersions.Has "monitoring.coreos.com/v1"`, so we must
-# pass --api-versions on this opt-in render to simulate a cluster on which
+# Upstream ESO chart gates the ServiceMonitor template behind the
+# kind-qualified capability `monitoring.coreos.com/v1/ServiceMonitor`
+# (2.x; 0.16 checked the group version alone), so we must pass
+# --api-versions on this opt-in render to simulate a cluster on which
 # kube-prometheus-stack has installed the CRD. Without --api-versions
 # the template is skipped (as it correctly is on a fresh Sovereign).
 if ! helm template smoke-eso . \
     --set "external-secrets.serviceMonitor.enabled=true" \
     --api-versions "monitoring.coreos.com/v1" \
+    --api-versions "monitoring.coreos.com/v1/ServiceMonitor" \
     > "$TMP/optin.yaml" 2> "$TMP/optin.err"; then
   echo "FAIL: opt-in render failed:" >&2
   cat "$TMP/optin.err" >&2
   exit 1
 fi
-if ! grep -q "kind: ServiceMonitor" "$TMP/optin.yaml"; then
-  echo "FAIL: opt-in render did NOT produce a ServiceMonitor — the toggle is broken." >&2
+sm_count="$(grep -c "^kind: ServiceMonitor$" "$TMP/optin.yaml" || true)"
+if [ "$sm_count" -ne 3 ]; then
+  echo "FAIL: opt-in render produced ${sm_count} ServiceMonitors, not 3 (controller, webhook, cert controller) — the toggle is broken." >&2
+  exit 1
+fi
+# Without the kind the opt-in must render none (renderMode skipIfMissing).
+helm template smoke-eso . \
+    --set "external-secrets.serviceMonitor.enabled=true" > "$TMP/optin-nocap.yaml"
+if grep -q "kind: ServiceMonitor" "$TMP/optin-nocap.yaml"; then
+  echo "FAIL: opt-in render on a cluster without ServiceMonitor still contains kind: ServiceMonitor." >&2
   exit 1
 fi
 echo "  PASS"

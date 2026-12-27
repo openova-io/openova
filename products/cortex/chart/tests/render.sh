@@ -7,7 +7,7 @@
 # B  The values the application controller writes (ci/render-values.yaml, namespace default): every
 #    kind once as listed; one SecretProviderClass per alias whose objects are the keys of the
 #    contract file in its order, each read from the binding's path; the model key from the shared
-#    tier; no Secret, no secretKeyRef, no secretObjects, no Job, no ClusterRole (the A3 count);
+#    tier; no Secret, no secretKeyRef, no secretObjects, no Job but the function test, no ClusterRole (the A3 count);
 #    one ClusterIP Service on 8080 that selects the query process alone and no NodePort; the
 #    arguments of both processes, the agent-token issuer and Organization named from the realm or
 #    set, and in the realm sovereign without one no --organization (POST /mcp answers 503 there);
@@ -78,7 +78,7 @@ check "U1 every endpoint selector of the fetch Jobs' deny names every cluster of
 echo "B  bound"
 helm template x "$CHART" -f "$CI" >"$TMP/on.yaml"
 check "B1 the kinds of one Application" \
-  test "$(kinds "$TMP/on.yaml")" = "ConfigMap ConfigMap Deployment Deployment HTTPRoute NetworkPolicy NetworkPolicy Pod Role RoleBinding SecretProviderClass SecretProviderClass SecretProviderClass SecretProviderClass Service Service ServiceAccount ServiceAccount ServiceAccount ServiceAccount"
+  test "$(kinds "$TMP/on.yaml")" = "ConfigMap ConfigMap Deployment Deployment HTTPRoute Job NetworkPolicy NetworkPolicy Role RoleBinding SecretProviderClass SecretProviderClass SecretProviderClass SecretProviderClass Service Service ServiceAccount ServiceAccount ServiceAccount ServiceAccount"
 for pair in db:postgres originals:object-storage; do
   alias=${pair%%:*} cap=${pair#*:}
   want=$(yq '.spec.contracts[] | select(.version == "v1") | .keys[].name' "$CAPS/$cap.yaml" | tr '\n' ' ')
@@ -92,8 +92,9 @@ check "B3 the model key comes from the shared tier, key key, file model-key" \
   test "$(q 'select(.metadata.name == "x-model-key") | .spec.parameters.objects' "$TMP/on.yaml" | yq '.[0].objectName + " " + .[0].secretPath + " " + .[0].secretKey')" = "model-key mounted/data/default/shared/model-key-cortex/e1 key"
 check "B3 every SecretProviderClass is openbao's, role workload, audience openbao" \
   test "$(q 'select(.kind == "SecretProviderClass") | .spec.provider + "/" + .spec.parameters.roleName + "/" + .spec.parameters.audience' "$TMP/on.yaml" | sort -u)" = "openbao/workload/openbao"
-check "B4 A3: no Secret, ClusterRole, Job, CronJob, secretKeyRef or secretObjects" \
-  test "$(grep -c -E '^kind: (Secret|ClusterRole|Job|CronJob)$|secretKeyRef|secretObjects' "$TMP/on.yaml" || true)" = 0
+helm template x "$CHART" -f "$CI" --skip-tests >"$TMP/untested.yaml"
+check "B4 A3: no Secret, ClusterRole, CronJob, secretKeyRef or secretObjects, and no Job but the function test" \
+  test "$(grep -h -c -E '^kind: (Secret|ClusterRole|CronJob)$|secretKeyRef|secretObjects' "$TMP/on.yaml" || true) $(grep -c '^kind: Job$' "$TMP/untested.yaml" || true)" = "0 0"
 check "B5 two Services with the blueprint label, each ClusterIP without a nodePort: x on 8080, x-results on 9091" \
   test "$(q 'select(.kind == "Service" and .metadata.labels."catalyst.openova.io/blueprint" == "bp-cortex") | .metadata.name + " " + .spec.type + " " + (.spec.ports | map(.port | tostring) | join(",")) + " " + (.spec.ports | map(has("nodePort")) | any | tostring)' "$TMP/on.yaml" | tr '\n' ' ')" = "x ClusterIP 8080 false x-results ClusterIP 9091 false "
 check "B5 the result Service selects the index process alone, never a fetch Job" \
@@ -140,13 +141,13 @@ check "B6 both Deployments roll with Recreate, one replica" \
 check "B7 every Deployment container has /healthz liveness and /readyz readiness on port health" \
   test "$(q 'select(.kind == "Deployment") | .spec.template.spec.containers[] | .livenessProbe.httpGet.path + .readinessProbe.httpGet.path + .readinessProbe.httpGet.port' "$TMP/on.yaml" | tr '\n' ' ')" = "/healthz/readyzhealth /healthz/readyzhealth "
 check "B7 all three containers run as non-root, read-only root, no privilege escalation" \
-  test "$(q 'select((.kind == "Deployment") or (.kind == "Pod")) | .spec.template.spec.containers // .spec.containers | .[] | .securityContext | (.runAsNonRoot | tostring) + "/" + (.readOnlyRootFilesystem | tostring) + "/" + (.allowPrivilegeEscalation | tostring)' "$TMP/on.yaml" | tr '\n' ' ')" = "true/true/false true/true/false true/true/false "
+  test "$(q 'select((.kind == "Deployment") or (.kind == "Job")) | .spec.template.spec.containers | .[] | .securityContext | (.runAsNonRoot | tostring) + "/" + (.readOnlyRootFilesystem | tostring) + "/" + (.allowPrivilegeEscalation | tostring)' "$TMP/on.yaml" | tr '\n' ' ')" = "true/true/false true/true/false true/true/false "
 check "B8 the Role reads the definitions ConfigMap and creates and ends Jobs, nothing else" \
   test "$(q 'select(.kind == "Role") | .rules | to_json(0)' "$TMP/on.yaml")" = '[{"apiGroups":[""],"resources":["configmaps"],"resourceNames":["x-definitions"],"verbs":["get","list","watch"]},{"apiGroups":["batch"],"resources":["jobs"],"verbs":["create","get","list","watch","delete"]}]'
 check "B8 the RoleBinding gives it to the index ServiceAccount alone" \
   test "$(q 'select(.kind == "RoleBinding") | .roleRef.name + " " + (.subjects | map(.name) | join(","))' "$TMP/on.yaml")" = "x-index x-index"
 check "B8 of the three pods only the index pod mounts an API token, each under its own ServiceAccount" \
-  test "$(q 'select((.kind == "Deployment") or (.kind == "Pod")) | .spec.template.spec // .spec | .serviceAccountName + "=" + (.automountServiceAccountToken | tostring)' "$TMP/on.yaml" | tr '\n' ' ')" = "x-query=false x-index=true x-function-test=false "
+  test "$(q 'select((.kind == "Deployment") or (.kind == "Job")) | .spec.template.spec | .serviceAccountName + "=" + (.automountServiceAccountToken | tostring)' "$TMP/on.yaml" | tr '\n' ' ')" = "x-query=false x-index=true x-function-test=false "
 q 'select(.metadata.name == "x-definitions") | .data."definitions.yaml"' "$TMP/on.yaml" >"$TMP/defs.yaml"
 check "B9 the definitions carry the embedding, the policy and the upload source" \
   test "$(yq '.models.embed.alias + " " + (.models.embed.dimensions | tostring) + " " + (.policy.maxUploadMb | tostring) + " " + .sources[0].id + " " + .sources[0].connector.type' "$TMP/defs.yaml")" = "embed-small 768 25 handbook upload"
@@ -174,7 +175,7 @@ SRC='[{"id":"handbook","connector":{"type":"upload"}},{"id":"docs","connector":{
 helm template x "$CHART" -f "$CI" --set-json "sources=$SRC" >"$TMP/sched.yaml"
 cronjobs() { q "select(.kind == \"CronJob\") | $1" "$TMP/sched.yaml" | tr '\n' '|'; }
 check "S1 the scheduled sources add one CronJob each, the schedule ServiceAccount and its fence, nothing else" \
-  test "$(kinds "$TMP/sched.yaml")" = "ConfigMap ConfigMap CronJob CronJob Deployment Deployment HTTPRoute NetworkPolicy NetworkPolicy NetworkPolicy Pod Role RoleBinding SecretProviderClass SecretProviderClass SecretProviderClass SecretProviderClass Service Service ServiceAccount ServiceAccount ServiceAccount ServiceAccount ServiceAccount"
+  test "$(kinds "$TMP/sched.yaml")" = "ConfigMap ConfigMap CronJob CronJob Deployment Deployment HTTPRoute Job NetworkPolicy NetworkPolicy NetworkPolicy Role RoleBinding SecretProviderClass SecretProviderClass SecretProviderClass SecretProviderClass Service Service ServiceAccount ServiceAccount ServiceAccount ServiceAccount ServiceAccount"
 check "S1 each CronJob is named after its source and runs its schedule in UTC, one Job at a time" \
   test "$(cronjobs '.metadata.name + " " + .metadata.labels."cortex.openova.io/source" + " " + .spec.schedule + " " + .spec.timeZone + " " + .spec.concurrencyPolicy')" = "x-sync-46b42b4229 docs * * * * * Etc/UTC Forbid|x-sync-b2de2480c3 runbooks 0 3 * * 1-5 Etc/UTC Forbid|"
 check "S1 a missed run starts within 300 s or not at all; one succeeded and three failed Jobs are kept; a Job runs at most 120 s" \

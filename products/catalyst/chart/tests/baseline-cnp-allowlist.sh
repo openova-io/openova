@@ -140,6 +140,19 @@ if ! grep -q '\- world' <<<"$(awk '/egress:/,0' "$TMP/cnp.yaml" | grep -B30 'por
 fi
 echo "  PASS (egress TCP/6443 to world allowed — secondary CP fan-out unblocked)"
 
+echo "[baseline-cnp] Case 5b2: every pod reaches the gateway from inside: a node's address on any port, a cloud's load balancer on 443 and 8443"
+nodes=$(yq -N 'select(.metadata.name == "baseline-default-deny") | .spec.egress[] | select((.toEntities // []) | contains(["host", "remote-node"])) | (.toPorts // "every port")' "$TMP/cnp.yaml")
+if [ "$nodes" != "every port" ]; then
+  echo "FAIL: the entities host and remote-node are not admitted on every port: '$nodes'" >&2
+  exit 1
+fi
+balancer=$(yq -N -o=json -I=0 'select(.metadata.name == "baseline-default-deny") | [.spec.egress[] | select((.toEntities // []) | contains(["world"])) | .toPorts[].ports[] | select(.protocol == "TCP" and (.port == "443" or .port == "8443")) | .port]' "$TMP/cnp.yaml")
+if [ "$balancer" != '["443","8443"]' ]; then
+  echo "FAIL: the entity world is admitted on $balancer of 443 and 8443" >&2
+  exit 1
+fi
+echo "  PASS (the gateway's load balancer addresses are admitted)"
+
 echo "[baseline-cnp] Case 5c: egress allow-list includes 'org-services' namespace — #1917/#1920 regression guard (TBD-A38/A43; #3383 renamed 'sme' → 'org-services')"
 # catalyst-ui (catalyst-system) → gateway.org-services.svc:8080 carries every
 # tenant-facing Organization action (admin, auth, billing, catalog, console,
@@ -237,9 +250,8 @@ echo "  PASS (ingress from 'flux-system' allowed)"
 
 echo "[baseline-cnp] Case 9: ingress allow-list includes 'kube-system' (operator + ccm + CoreDNS)"
 # kube-system Pods (cilium-operator, hcloud-ccm, coredns) need cluster
-# introspection into catalyst-system. The reserved.ingress gateway
-# endpoint also in kube-system is matched separately via the
-# `reserved.ingress: ""` selector.
+# introspection into catalyst-system. The gateway's proxy is not one of
+# them: the entity `ingress` admits it (Case 21).
 if ! grep -q '"kube-system"' "$TMP/cnp.yaml"; then
   echo "FAIL: ingress allow-list missing 'kube-system' — Cilium operator + ccm + CoreDNS introspection broken" >&2
   exit 1
@@ -248,9 +260,9 @@ echo "  PASS (ingress from 'kube-system' allowed)"
 
 echo "[baseline-cnp] Case 10: ingress allow-list is namespace-scoped (NOT reserved/world/cluster wildcard)"
 # The baseline CNP MUST stay namespace-scoped per issue #1746 design:
-# only `reserved.ingress: ""` (which is a SPECIFIC label selector for
-# the cilium-gateway endpoint, not a wildcard) AND `matchExpressions`
-# In-listed namespaces are allowed. A future "simplify" refactor that
+# only the entity `ingress` (the gateway's proxy alone, not a wildcard),
+# the node entities AND `matchExpressions` In-listed namespaces are
+# allowed. A future "simplify" refactor that
 # replaces the namespace allow-list with `fromEntities: [cluster]` or
 # `fromEntities: [world]` would render the default-deny CNP toothless
 # and must fail here.
@@ -643,5 +655,92 @@ if ! grep -q 'k8s:io.kubernetes.pod.namespace: "chargeback-alt"' "$TMP/enforceme
   exit 1
 fi
 echo "  PASS (policy disappears on both toggles; port + namespace are genuinely values-derived)"
+
+echo "[baseline-cnp] Case 21: baseline-default-deny admits the gateway by its entity"
+# The gateway's proxy reaches a backend with Cilium's reserved identity
+# `ingress`. Without this rule every public host whose backend is in
+# catalyst-system answers 503 (connection timeout). The label spelling
+# `reserved.ingress: ""` renders and applies, and matches no identity since
+# Cilium 1.20: a fresh install stood dead behind it with every case above
+# green.
+_ing21=$(awk '
+  /^  name:/ {on = ($2 == "baseline-default-deny"); ing = 0}
+  on && /^  ingress:/ {ing = 1; next}
+  on && /^  egress:/ {ing = 0}
+  ing {print}' "$TMP/cnp.yaml")
+if [ -z "$_ing21" ]; then
+  echo "FAIL: no ingress section of baseline-default-deny was read — Case 21 would prove nothing." >&2
+  exit 1
+fi
+if ! grep -qE '^\s*-\s*ingress\s*$' <<<"$_ing21"; then
+  echo "FAIL: baseline-default-deny does not admit the entity 'ingress' — the gateway's requests are dropped and the console and the API answer 503." >&2
+  exit 1
+fi
+echo "  PASS (fromEntities: ingress)"
+
+echo "[baseline-cnp] Case 22: the gateway's own policy selects its endpoint and adds no default deny"
+# The gateway's endpoint has the label reserved:ingress and no namespace, and
+# the agent adds a namespaced policy's namespace to its endpointSelector: only
+# a cluster-wide policy selects it, in the colon form.
+GATEWAY_TEMPLATE="templates/network-policies/baseline-cilium-gateway.yaml"
+helm template smoke . --show-only "${GATEWAY_TEMPLATE}" > "$TMP/gateway.yaml"
+for _want in '^kind: CiliumClusterwideNetworkPolicy$' '^      - key: reserved:ingress$' '^        operator: Exists$' \
+  '^  enableDefaultDeny:$' '^    ingress: false$' '^    egress: false$'; do
+  if ! grep -qE "${_want}" "$TMP/gateway.yaml"; then
+    echo "FAIL: ${GATEWAY_TEMPLATE} renders no line ${_want} — the policy selects nothing, or closes the gateway to senders it does not name." >&2
+    exit 1
+  fi
+done
+if grep -qE '^  namespace:' "$TMP/gateway.yaml"; then
+  echo "FAIL: ${GATEWAY_TEMPLATE} names a namespace — a namespaced policy cannot select the gateway's endpoint." >&2
+  exit 1
+fi
+echo "  PASS (cluster-wide, reserved:ingress Exists, no default deny)"
+
+echo "[baseline-cnp] Case 23: the gateway allow of the QA fixtures selects the same endpoint"
+_qa23=$(awk '/^  name:/ {on = ($2 == "allow-gateway-world-ingress")} /^---/ {on = 0} on {print}' "$TMP/qa-cnp.yaml")
+if [ -z "$_qa23" ]; then
+  echo "FAIL: allow-gateway-world-ingress is not in the render of the QA fixtures — Case 23 would prove nothing." >&2
+  exit 1
+fi
+if ! grep -qE '^\s*- key: reserved:ingress$' <<<"$_qa23"; then
+  echo "FAIL: allow-gateway-world-ingress does not select reserved:ingress — the fixtures' default deny then closes the gateway (403 on every public host)." >&2
+  exit 1
+fi
+echo "  PASS (reserved:ingress Exists)"
+
+echo "[baseline-cnp] Case 24: no policy of these templates names a reserved identity by a dotted label"
+for _f in "$TMP/cnp.yaml" "$TMP/gateway.yaml" "$TMP/qa-cnp.yaml"; do
+  if grep -nE '^[^#]*\breserved\.(ingress|host|world|remote-node|kube-apiserver|health|init|unmanaged)\b' "$_f" >&2; then
+    echo "FAIL: a dotted reserved label in ${_f##*/} — it matches nothing since Cilium 1.20." >&2
+    exit 1
+  fi
+done
+echo "  PASS (entities and the colon form only)"
+
+echo "[baseline-cnp] Case 25: egress reaches the state port of Axon in every region, and nothing else of it"
+# catalyst-api reads GET /stats of Axon (axon.axon.svc:3001) to say whether the
+# stored model credential works. Without the rule the call is dropped and
+# /api/v1/sovereign/simulation-credential answers 503 axon-unavailable.
+_ax25=$(awk '
+  /^  egress:/ {eg = 1; next}
+  eg && /^    - / {if (rule ~ /pod.namespace: axon\n/) print rule; rule = ""}
+  eg && !/^ *#/ {rule = rule $0 "\n"}
+  END {if (rule ~ /pod.namespace: axon\n/) print rule}' "$TMP/cnp.yaml")
+if [ "$(grep -c 'k8s:io.kubernetes.pod.namespace: axon$' <<<"$_ax25")" != "1" ]; then
+  echo "FAIL: baseline-default-deny has no egress rule, or more than one, to namespace axon." >&2
+  exit 1
+fi
+for _want in 'k8s:app.kubernetes.io/name: axon$' 'key: io.cilium.k8s.policy.cluster$' 'operator: Exists$' 'port: "3001"$'; do
+  if ! grep -qE "${_want}" <<<"$_ax25"; then
+    echo "FAIL: the egress rule to Axon has no line ${_want}" >&2
+    exit 1
+  fi
+done
+if [ "$(grep -c 'port: ' <<<"$_ax25")" != "1" ]; then
+  echo "FAIL: the egress rule to Axon opens more than its state port 3001." >&2
+  exit 1
+fi
+echo "  PASS (egress TCP/3001 to the Axon Pods of every cluster)"
 
 echo "[baseline-cnp] All gates green."

@@ -75,7 +75,10 @@ func TestTheDocumentsOfTheTreeAreRendered(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !strings.Contains(string(doc), valuesPath) || !strings.Contains(string(doc), "topology.kubernetes.io/region="+f[1]) && !strings.Contains(string(doc), `"`+f[1]+`"`) {
+		// The region's own label among the values. The node's topology label is
+		// the cloud's region, which two regions of a pair can share.
+		own := `"region_canonical_label":"aws-` + f[1] + `-rtz-prod"`
+		if !strings.Contains(string(doc), valuesPath) || !strings.Contains(string(doc), own) {
 			t.Errorf("%s is not the image-form document of region %s", f[2], f[1])
 		}
 	}

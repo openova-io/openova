@@ -75,6 +75,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 2m
   interval: 15m
   releaseName: gateway-api
   # CRDs are cluster-scoped; targetNamespace is just where the Helm
@@ -87,7 +90,7 @@ spec:
   chart:
     spec:
       chart: bp-gateway-api
-      version: 1.3.4
+      version: 1.3.5
       sourceRef:
         kind: HelmRepository
         name: bp-gateway-api

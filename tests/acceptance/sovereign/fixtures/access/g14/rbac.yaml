@@ -1,7 +1,7 @@
 # Fixture of check ACC-G14 (internal/suite/check_acc_g14.go): for the check's
 # run, the access controller may create pods in ${NAMESPACE} and do nothing
 # else there, so that the check can create the session pods as the controller
-# (its ClusterRole has no create of pods before ACC-104). The check fills in
+# also where its ClusterRole does not let it create pods. The check fills in
 # ${NAMESPACE} and ${NAME}, creates both objects in namespace guacamole and in
 # its own namespace, and deletes them.
 apiVersion: rbac.authorization.k8s.io/v1

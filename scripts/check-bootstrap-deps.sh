@@ -278,13 +278,15 @@ done < <(yq -r '.resources[]' "${KUSTOMIZATION_FILE}" 2>/dev/null || true)
 # CLD-144) list the release parts of the slots that only one cloud runs: files
 # of this folder that the kit does not list. A file one overlay lists is
 # registered there; a file listed by the kit and an overlay, by two overlays,
-# or by nobody is an error.
+# or by nobody is an error. A pack's variables/kustomization.yaml, which the
+# Kustomization provider-variables applies in front of the kit, registers a file
+# in the same way; a file named by it and by the overlay is listed twice.
 OVERLAY_ROOT="${KIT_DIR}/../providers"
 declare -A OVERLAY_OF=()
-for ok in "${OVERLAY_ROOT}"/*/kustomization.yaml; do
+for ok in "${OVERLAY_ROOT}"/*/kustomization.yaml "${OVERLAY_ROOT}"/*/variables/kustomization.yaml; do
   [[ -f "${ok}" ]] || continue
   odir="$(dirname "${ok}")"
-  pack="$(basename "${odir}")"
+  pack="${odir#"${OVERLAY_ROOT}/"}"
   while IFS= read -r res; do
     [[ -z "${res}" ]] && continue
     target="$(realpath -m "${odir}/${res}")"
@@ -341,7 +343,7 @@ fi
 # (LoadRestrictionsNone): a provider overlay names files of this folder, which
 # lie outside its own.
 if [[ -n "${_KUSTOMIZE}" ]]; then
-  for kdir in "${KIT_DIR}" "${OVERLAY_ROOT}"/*/; do
+  for kdir in "${KIT_DIR}" "${OVERLAY_ROOT}"/*/ "${OVERLAY_ROOT}"/*/variables/; do
     [[ -f "${kdir%/}/kustomization.yaml" ]] || continue
     kdir="${kdir%/}"
     if _kustomize_err="$(${_KUSTOMIZE} --load-restrictor LoadRestrictionsNone "${kdir}" 2>&1 >/dev/null)"; then
