@@ -19,7 +19,9 @@ import (
 
 // viewerReads names every read of a deployment that a console page needs and
 // the status it answers a person who may read. A job that does not exist
-// answers its own 404, which names the job and not the deployment.
+// answers its own 404, which names the job and not the deployment. The own
+// cluster of a Sovereign is out of reach of a test, so the reconcilers answer
+// 502: the reader was admitted, and the cluster was asked.
 var viewerReads = []struct {
 	name, path string
 	status     int
@@ -29,14 +31,15 @@ var viewerReads = []struct {
 	{"events", "/api/v1/deployments/dep-manage/events", http.StatusOK},
 	{"jobs", "/api/v1/deployments/dep-manage/jobs", http.StatusOK},
 	{"one job", "/api/v1/deployments/dep-manage/jobs/dep-manage:none", http.StatusNotFound},
-	{"reconcilers", "/api/v1/deployments/dep-manage/reconcilers", http.StatusOK},
+	{"reconcilers", "/api/v1/deployments/dep-manage/reconcilers", http.StatusBadGateway},
 	{"marketplace settings", "/api/v1/sovereigns/dep-manage/marketplace", http.StatusOK},
 }
 
 // viewerReadsRouter serves the reads above and the two routes that stay with
-// the owner, for one deployment of owner@example.com.
+// the owner, for the deployment otech.example of owner@example.com.
 func viewerReadsRouter(t *testing.T) (http.Handler, *Handler, *Deployment) {
 	t.Helper()
+	t.Setenv("KUBERNETES_SERVICE_HOST", "")
 	r, h, depID := manageHarness(t, "owner@example.com")
 	store, err := jobs.NewStore(t.TempDir())
 	if err != nil {
@@ -62,6 +65,7 @@ func viewerReadsRouter(t *testing.T) (http.Handler, *Handler, *Deployment) {
 	}
 	val, _ := h.deployments.Load(depID)
 	dep := val.(*Deployment)
+	dep.Request.SovereignFQDN = "otech.example"
 	// The run has ended: the log stream replays what is there and closes.
 	dep.done = make(chan struct{})
 	close(dep.done)
@@ -127,26 +131,46 @@ func TestViewerReads_ChangeNothing(t *testing.T) {
 }
 
 // TestViewerReads_ParentHidesTheRecord: a parent holds the records of many
-// owners. A session of another owner, of whatever tier, gets the same 404 as
-// for a record that does not exist.
+// owners, and a Sovereign can be a parent too. A session of another owner gets
+// a 404 there: its role counts for the parent's own record, not for a child.
 func TestViewerReads_ParentHidesTheRecord(t *testing.T) {
-	t.Setenv("SOVEREIGN_FQDN", "")
-	r, h, dep := viewerReadsRouter(t)
-	for _, tier := range []string{"viewer", "owner"} {
-		claims := &auth.Claims{Email: "another@example.com", Tier: tier}
-		for _, read := range viewerReads {
-			t.Run(tier+" "+read.name, func(t *testing.T) {
+	for _, c := range []struct{ parent, ownName, tier string }{
+		{"a parent", "", "viewer"},
+		{"a parent", "", "owner"},
+		{"a Sovereign as parent", "parent.example", "viewer"},
+	} {
+		t.Run(c.parent+", "+c.tier, func(t *testing.T) {
+			t.Setenv("SOVEREIGN_FQDN", c.ownName)
+			r, h, dep := viewerReadsRouter(t)
+			claims := &auth.Claims{Email: "another@example.com", Tier: c.tier}
+			for _, read := range viewerReads {
+				t.Run(read.name, func(t *testing.T) {
+					w := httptest.NewRecorder()
+					r.ServeHTTP(w, signedInRequest(http.MethodGet, read.path, claims))
+					if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), hiddenDeployment) {
+						t.Errorf("got %d %s, want the 404", w.Code, w.Body.String())
+					}
+				})
+			}
+			t.Run("live jobs", func(t *testing.T) {
 				w := httptest.NewRecorder()
-				r.ServeHTTP(w, signedInRequest(http.MethodGet, read.path, claims))
-				if w.Code != http.StatusNotFound || !strings.Contains(w.Body.String(), hiddenDeployment) {
-					t.Errorf("got %d %s, want the 404", w.Code, w.Body.String())
+				if _, ok := h.JobsReadAccess(w, signedInRequest(http.MethodGet, "/", claims), dep.ID); ok || w.Code != http.StatusNotFound {
+					t.Errorf("the live jobs were opened (%d)", w.Code)
 				}
 			})
-		}
-		w := httptest.NewRecorder()
-		if _, ok := h.JobsReadAccess(w, signedInRequest(http.MethodGet, "/", claims), dep.ID); ok || w.Code != http.StatusNotFound {
-			t.Errorf("%s: the live jobs were opened (%d)", tier, w.Code)
-		}
+		})
+	}
+}
+
+// TestViewerReads_OwnerOfAChildReads: the owner of a child reads its record on
+// a Sovereign that is its parent, with no more than a viewer's role there.
+func TestViewerReads_OwnerOfAChildReads(t *testing.T) {
+	t.Setenv("SOVEREIGN_FQDN", "parent.example")
+	r, _, dep := viewerReadsRouter(t)
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, signedInRequest(http.MethodGet, "/api/v1/deployments/"+dep.ID, &auth.Claims{Email: "owner@example.com", Tier: "viewer"}))
+	if w.Code != http.StatusOK {
+		t.Errorf("got %d %s, want 200", w.Code, w.Body.String())
 	}
 }
 

@@ -153,11 +153,11 @@ func admitUnowned(h *Handler, w http.ResponseWriter, r *http.Request, id string)
 	return false
 }
 
-// readableHere admits a read: on a parent, which holds many owners' records,
-// the owner; on a Sovereign whoever OrgScopeGuard let through, a viewer too.
-// A write, a credential or a raw machine log asks checkOwnership instead.
+// readableHere admits a read: of a Sovereign's own record whoever OrgScopeGuard
+// let through, a viewer too; of any other record, such as a child's on a parent,
+// the owner. A write, a credential or a raw machine log asks checkOwnership.
 func readableHere(h *Handler, w http.ResponseWriter, r *http.Request, dep *Deployment) bool {
-	return isChroot() || h.checkOwnership(w, r, dep)
+	return h.chrootServesDeployment(dep) || h.checkOwnership(w, r, dep)
 }
 
 // admitParentCredentials asks the admission policy whether req may be filled
@@ -194,7 +194,7 @@ func admitBearer(h *Handler, w http.ResponseWriter, r *http.Request, id, storedH
 }
 
 // administersOrReads admits a sovereign-admin and whoever readableHere admits:
-// on a Sovereign its session, elsewhere the owner of the deployment.
+// of a Sovereign's own record its session, of any other record the owner.
 func administersOrReads(h *Handler, w http.ResponseWriter, r *http.Request, dep *Deployment) bool {
 	return callerIsSovereignAdmin(r) || readableHere(h, w, r, dep)
 }

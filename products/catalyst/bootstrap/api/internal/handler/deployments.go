@@ -1153,9 +1153,9 @@ func (d *Deployment) State() map[string]any {
 		"numEvents":     len(d.eventsBuf),
 		// ownerEmail — the operator who created this deployment (issue #689).
 		// Always emitted so the UI can compare against the current session;
-		// only operators authorised by checkOwnership() ever reach this path,
-		// so the email shown is necessarily either the current user's or
-		// blank (legacy record).
+		// whoever readableHere() admits reaches this path, so on a Sovereign a
+		// viewer reads the address of the person who ordered it (blank on a
+		// legacy record).
 		"ownerEmail": d.OwnerEmail,
 	}
 	// C8-001 (2026-05-17 t143): lift the Sovereign-provisioning request
@@ -2054,8 +2054,8 @@ func (h *Handler) GetDeployment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "deployment not found", http.StatusNotFound)
 		return
 	}
-	// Issue #689 — on a parent another owner gets 404 (not 403), so existence
-	// is never leaked. On a Sovereign every signed-in viewer reads (CTL-613).
+	// Issue #689 — another owner gets 404 (not 403) for a child's record on a
+	// parent. A Sovereign's own record every signed-in viewer reads (CTL-613).
 	if !readableHere(h, w, r, dep) {
 		return
 	}
