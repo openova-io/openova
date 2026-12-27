@@ -41,14 +41,36 @@ For a group (an Application and the governed Applications in its
 
 **The writer's synchronous standby.** A stateful member's writer confirms a
 commit only when the peer region has it (ADR-0004), so it waits while that
-region is away. When the region is lost for longer than `regionLossSeconds`,
-Continuum commits `database.topology.peerLost: true` to the writer's file: in
-steady state as a commit of its own, after a loss in the same commit as the
-promotion of step 2. It is removed when the member in that region answers,
-applied the writer's name, and its database is a Ready standby; a planned move
-drops it too. Until then the chart takes the standby from the surviving region's
-own instances. Only the holder of the writer lease commits it, so a writer
-that is cut off and about to be replaced never drops the requirement.
+region is away. When the region is lost, or its member does not stream from the
+writer, for longer than `regionLossSeconds`, Continuum commits
+`database.topology.peerLost: true` to the writer's file: in steady state as a
+commit of its own, after a loss in the same commit as the promotion of step 2.
+Until it is removed the chart takes the standby from the writer region's own
+instances. Only the holder of the writer lease commits it, so a writer that is
+cut off and about to be replaced never drops the requirement.
+
+*What counts as following.* A Ready replica Cluster proves only that its
+PostgreSQL runs: one whose WAL receiver fails for ever (the segment it needs is
+recycled, or it returned on another timeline) is Ready too. So the observation
+of the writer's region reads the present primary's own `pg_stat_replication`
+from the metrics port of that instance (`status.currentPrimary`, 9187; no
+credential): the row with the peer Cluster's name in state `streaming`, and its
+flush lag. The answer is yes, no or unknown; unknown moves nothing.
+
+| Bound | Value | Effect |
+|---|---|---|
+| Taken back after | 1 minute of readings that all stream with at most 16 MiB to flush, the region answering and its member applied as a standby | `peerLost` removed |
+| Released after | more than `regionLossSeconds` without a stream, or of a lost region | `peerLost: true`, condition `PeerStandbyReleased` |
+
+One reading that says otherwise starts the clock again, so a stream that comes
+and goes changes nothing in Git in either direction. The clocks are in memory: a restart
+of Continuum only makes either step later. A planned move is not begun towards
+a member that reads as not following (`Blocked`). A member that is lost after a
+planned promotion is released from the new writer by the same bounds. On a
+first install, writes go on without the peer once its base copy has taken
+longer than `regionLossSeconds`, and the peer is named when it has caught up.
+The reading proves the stream at that moment (the exporter may answer from a
+cache of 30 seconds), not that it will last: if it ends, the second bound applies.
 
 Each phase has a deadline (`phaseTimeoutSeconds`, default 900). Past it the
 phase reports `failed` and the group reports Failed; the machine keeps

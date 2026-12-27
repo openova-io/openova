@@ -62,14 +62,19 @@ Each `databases[]` entry: `name` (isolated DB), `owner` (login role),
 - **Two regions.** Under the topology contract the one synchronous standby is
   the replica cluster of the PEER region, never a Pod of the writer's own
   region: a confirmed write is in both regions. While the peer region does not
-  answer, writes WAIT (consistency before availability). Once it is lost for
-  longer than `regionLossSeconds` (default 300), Continuum commits
+  answer, writes WAIT (consistency before availability). Once it is lost, or
+  its database does not stream from the writer, for longer than
+  `regionLossSeconds` (default 300), Continuum commits
   `database.topology.peerLost: true` to the writer's region file and writes go
-  on with a synchronous standby inside the surviving region (none, if it runs
-  one instance). The value is removed when the peer's database follows again
-  and is Ready. A peer region that answers while only its database is broken
-  is not a lost region: writes keep waiting. An instance in one region keeps
-  its standby inside the region.
+  on with a synchronous standby inside the writer's region (none, if it runs
+  one instance). The value is removed only when the writer itself has reported
+  for a minute that the peer's database streams and is caught up; a Ready
+  Cluster is not that proof. Continuum reads it from the writer's metrics port
+  (`topology.networkPolicy.continuumNamespace`). A follower that cannot attach
+  again (its WAL is gone, or it returned on another timeline) must be cloned
+  again; until then writes are safe in one region only, and the Continuum's
+  condition `PeerStandbyReleased` says so. An instance in one region keeps its
+  standby inside the region.
 - **Blast radius.** A shared engine is one StatefulSet / PVC / failover unit.
   Use a `private` instance for consumers that need isolation; `shared` is opt-in
   for the consumer that declares `instanceRef`.

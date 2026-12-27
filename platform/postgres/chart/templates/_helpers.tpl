@@ -670,7 +670,8 @@ promotionToken: {{ $tok | quote }}
 {{- end }}
 {{- end -}}
 
-{{- /* "true" when Continuum has recorded the other region as lost. Without the
+{{- /* "true" when Continuum has recorded that the other region does not follow:
+     the region is lost, or its member does not stream. Without the
      contract nothing records it, so the key has no effect there. */ -}}
 {{- define "bp-postgres.peerLost" -}}
 {{- if and (dig "database" "topology" "peerLost" false (.Values | toJson | fromJson)) (eq (include "bp-postgres.contractActive" .) "true") -}}true{{- end -}}
@@ -697,7 +698,8 @@ promotionToken: {{ $tok | quote }}
      maxStandbyNamesFromCluster 0 keeps the local instances out. A commit
      returns when the other region has it: the consistency side of CAP and of
      PACELC (docs/adr/0004). While the other region does not answer, writes
-     wait. When it is LOST, Continuum commits database.topology.peerLost to this
+     wait. When it is LOST, or its member no longer streams, for longer than
+     regionLossSeconds, Continuum commits database.topology.peerLost to this
      region's file: the name goes, and CNPG lists the instances of this region
      again, so a confirmed write is still on two machines.
 

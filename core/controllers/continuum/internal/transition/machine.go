@@ -94,6 +94,12 @@ func lost(v View, region string, p Policy) (bool, time.Duration) {
 // Plan evaluates one group. rec is the persisted record of the group's
 // current or last transition (nil when none was ever started).
 func Plan(g Group, rec *Record, v View, p Policy) Result {
+	res := plan(g, rec, v, p)
+	res.StandbyReleased = standbyReleased(g, v)
+	return res
+}
+
+func plan(g Group, rec *Record, v View, p Policy) Result {
 	res := Result{}
 	if len(g.Members) == 0 {
 		res.Outcome, res.Message = OutcomeBlocked, "group has no members"
@@ -196,6 +202,17 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 		if from == "" {
 			res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
 			res.Message = "region files disagree on the primary and no transition record explains it — fix the files in Git"
+			return res
+		}
+		// A planned move demotes the writer first. A target that does not
+		// follow the writer could then not promote with its token, and the
+		// group would have no writer: such a move is not begun.
+		if why := targetNotFollowing(g, from, desired, v); why != "" {
+			res.Outcome, res.Record = OutcomeBlocked, paused(rec, v, p)
+			res.Message = fmt.Sprintf("the move from %s to %s is not begun: %s", from, desired, why)
+			if res.Commit = standbyFence(g, from, v, p); res.Commit != nil {
+				res.Message += "; " + res.Commit.Reason
+			}
 			return res
 		}
 		// from == desired (re-targeted back to where the writer still is):
@@ -399,6 +416,13 @@ func (e evaluator) commit(m Member, region string, f regionfile.TransitionFields
 func (e evaluator) eval(s step) evalResult {
 	from, to := e.rec.From, e.rec.To
 	m := s.member
+	if s.phase != PhaseTrafficOff {
+		// A writer this move has promoted may lose its standby before the
+		// move ends: it is released at once, not when the move is over.
+		if c := e.releasePromoted(to); c != nil {
+			return evalResult{commit: c, msg: c.Reason}
+		}
+	}
 	switch s.phase {
 	case PhaseTrafficOff:
 		if from == to {
@@ -499,10 +523,11 @@ func (e evaluator) eval(s step) evalResult {
 			}
 		}
 		// A writer promoted because its peer region is lost must not wait for
-		// a standby there. Only a missing value is committed here: the steady
-		// state takes it back when the peer follows again (standbyFence).
-		want := regionfile.TransitionFields{Primary: to, PromotionToken: tok, PeerLost: e.standbyLost(m, to)}
-		if f.Fields.Primary != to || (tok != "" && f.Fields.PromotionToken != tok) || (want.PeerLost && !f.Fields.PeerLost) {
+		// a standby there: that is part of the promotion's own commit. The
+		// steady state takes it back when the peer follows (standbyFence).
+		_, gone := e.standbyGone(m, to)
+		want := regionfile.TransitionFields{Primary: to, PromotionToken: tok, PeerLost: gone}
+		if f.Fields.Primary != to || (tok != "" && f.Fields.PromotionToken != tok) {
 			return e.commit(m, to, want, "promote in the new primary")
 		}
 		ms, rv := e.obs(m, to)

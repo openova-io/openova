@@ -2549,6 +2549,18 @@ fence23 c23-one        shared-pg         false none
 cmp -s "$TMP/c23-a-primary.yaml" "$TMP/c23-a-peerback.yaml" || { echo "FAIL: Case 23 peerLost=false differs from the ordinary writer." >&2; exit 1; }
 echo "  PASS (the fence names the other region's member; a local instance while that region is lost; none with one instance, async or one region)"
 
+# Continuum reads the writer's own view of that standby on the metrics port, so
+# either member admits its controller pods there: each can be the writer.
+echo "[render] Case 23c: both members admit Continuum to the metrics port and to nothing else"
+for n in c23-a-primary c23-b-standby c23-b-promote; do
+  got="$(yq -o=json "$TMP/$n.yaml" | jq -Sc 'select(.kind == "NetworkPolicy") | .spec.podSelector.matchLabels["cnpg.io/cluster"] as $c
+    | .spec.ingress[] | select(any(.from[]?; .podSelector.matchLabels["app.kubernetes.io/name"] == "continuum-controller")) | [$c, .from, .ports]')"
+  case "$n" in c23-a-*) member=shared-pg ;; *) member=shared-pg-replica ;; esac
+  want='["'"$member"'",[{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"catalyst-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"continuum-controller"}}}],[{"port":9187,"protocol":"TCP"}]]'
+  [ "$got" = "$want" ] || { printf 'FAIL: Case 23c %s\n  want %s\n  got  %s\n' "$n" "$want" "$got" >&2; exit 1; }
+done
+echo "  PASS (each member's policy opens 9187 to the continuum controller)"
+
 # ── Case 23b: CTL-810 — no DR actor under the openova.topology contract ──────
 # The contract is the production shape of slots 16a/16c/16d (valuesFrom of the
 # region file's carrier ConfigMap). Case 20a scans the legacy-values renders;

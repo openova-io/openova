@@ -30,14 +30,21 @@ type world struct {
 	interrupt map[string]int
 	// reboot: region → its reboot agent report (nil = not reported).
 	reboot map[string]*RebootStatus
+	// standby: writer region → what its primary reports of the peer (nil = the
+	// truth: a replica of it in a region that is up streams).
+	standby map[string]*StandbyStream
+	members map[string]Member
+	clocks  map[string]map[string]StandbyClock
 }
 
 func newWorld(t *testing.T, regions []string, members []Member, primary string) *world {
 	w := &world{t: t, now: time.Date(2026, 11, 8, 10, 0, 0, 0, time.UTC), regions: regions,
 		down: map[string]time.Time{}, files: map[string]map[string]FileView{},
 		live: map[string]map[string]*MemberStatus{}, stateful: map[string]bool{},
-		interrupt: map[string]int{}, reboot: map[string]*RebootStatus{}}
+		interrupt: map[string]int{}, reboot: map[string]*RebootStatus{},
+		standby: map[string]*StandbyStream{}, members: map[string]Member{}, clocks: map[string]map[string]StandbyClock{}}
 	for _, m := range members {
+		w.members[m.Key()], w.clocks[m.Key()] = m, map[string]StandbyClock{}
 		w.stateful[m.Key()] = m.Stateful
 		w.files[m.Key()] = map[string]FileView{}
 		w.live[m.Key()] = map[string]*MemberStatus{}
@@ -78,12 +85,39 @@ func (w *world) view() View {
 			for k := range w.live {
 				if ms := w.live[k][r]; ms != nil {
 					rv.Members[k] = *ms
+					if ms.DB.Primary {
+						ms := rv.Members[k]
+						ms.DB.Standby = w.reading(k, r)
+						rv.Members[k] = ms
+					}
 				}
 			}
 		}
 		v.Regions[r] = rv
 	}
+	v.Standbys = w.clocks
+	for k, m := range w.members {
+		for _, r := range m.Regions {
+			w.clocks[k][r] = w.clocks[k][r].Next(v.Regions[r], k, w.now)
+		}
+	}
 	return v
+}
+
+// reading is what the primary in region r reports of its standby.
+func (w *world) reading(k, r string) *StandbyStream {
+	if s := w.standby[r]; s != nil {
+		return s
+	}
+	sr := standbyRegion(w.members[k], r)
+	if sr == "" {
+		return nil
+	}
+	s := &StandbyStream{Peer: "db-" + sr, Streams: False}
+	if _, isDown := w.down[sr]; !isDown && w.live[k][sr].DB.Found && !w.live[k][sr].DB.Primary {
+		s.Streams = True
+	}
+	return s
 }
 
 func (w *world) commit(c Commit) {
@@ -350,6 +384,12 @@ func TestRegionLoss_PolicyOn_PromotesSurvivorWithoutToken(t *testing.T) {
 	// a returns: the declared placement (a) is converged onto again,
 	// starting with demoting b.
 	delete(w.down, "a")
+	// First a rejoins as a follower of b: a move towards a database that still
+	// runs as the old writer is not begun.
+	if res = Plan(g[0], rec, w.view(), p); res.Commit != nil || res.Outcome != OutcomeBlocked {
+		t.Fatalf("a still runs as the old writer: %+v", res)
+	}
+	w.apply()
 	res = Plan(g[0], rec, w.view(), p)
 	if res.Commit == nil || res.Commit.Region != "b" || res.Commit.Fields.Primary != "a" {
 		t.Fatalf("want planned move back starting at b: %+v", res)

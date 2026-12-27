@@ -108,6 +108,8 @@ type Controller struct {
 
 	mu       sync.Mutex
 	lastSeen map[string]time.Time
+	// standbys: member key → writer region → clock of its standby readings.
+	standbys map[string]map[string]transition.StandbyClock
 	// The tick in progress: this region's reboot agent as read when the tick
 	// began, and what the groups need of it.
 	localReboot *transition.RebootStatus
@@ -353,6 +355,9 @@ type groupStatus struct {
 	// RebootAgentHeld condition; nil = no transition of this region in
 	// progress).
 	hold *transition.RebootHold
+	// standbyReleased names the writers that do not wait for the standby of
+	// their peer region (the PeerStandbyReleased condition; "" = none).
+	standbyReleased string
 }
 
 func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byKey map[string]member) error {
@@ -432,6 +437,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 		}
 		view.Regions[r] = c.observeRegion(ctx, r, targets, now)
 	}
+	view.Standbys = c.standbyClocks(g, view)
 
 	// Lease + record.
 	leasePath := layout.LeasePath(g.ID)
@@ -447,7 +453,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 
 	res := transition.Plan(g, lease.Transition, view, policy)
 	st := groupStatus{group: g.ID, outcome: res.Outcome, message: res.Message, committed: res.Committed, desired: res.Desired, lease: lease, record: lease.Transition,
-		known: true, interruption: res.Interruption}
+		known: true, interruption: res.Interruption, standbyReleased: res.StandbyReleased}
 
 	changed := res.Record != nil && !reflect.DeepEqual(normalize(res.Record), normalize(lease.Transition))
 	transitioning := res.Outcome == transition.OutcomeTransitioning || res.Outcome == transition.OutcomeFailed
@@ -551,6 +557,28 @@ func (c *Controller) observeRegion(ctx context.Context, region string, targets [
 	}
 	c.lastSeen[region] = now
 	return transition.RegionView{Reachable: true, LastSeen: now, Members: obs, Reboot: rb}
+}
+
+// standbyClocks advances the clock of every stateful member's standby readings
+// and returns those of this group.
+func (c *Controller) standbyClocks(g transition.Group, v transition.View) map[string]map[string]transition.StandbyClock {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.standbys == nil {
+		c.standbys = map[string]map[string]transition.StandbyClock{}
+	}
+	out := map[string]map[string]transition.StandbyClock{}
+	for _, m := range g.Members {
+		if !m.Stateful {
+			continue
+		}
+		next := map[string]transition.StandbyClock{}
+		for _, r := range m.Regions {
+			next[r] = c.standbys[m.Key()][r].Next(v.Regions[r], m.Key(), v.Now)
+		}
+		c.standbys[m.Key()], out[m.Key()] = next, next
+	}
+	return out
 }
 
 func (c *Controller) commitRegionFile(ctx context.Context, repo Repo, cm transition.Commit, fs fileState, rec *transition.Record) error {
@@ -681,6 +709,13 @@ func (c *Controller) writeStatus(ctx context.Context, pm member, st groupStatus)
 	if in := st.interruption; in != nil {
 		conditions = append(conditions, map[string]interface{}{
 			"type": "Interrupted", "status": "True", "reason": in.Reason, "message": in.Message, "lastTransitionTime": since("Interrupted", "True", in.Reason),
+		})
+	}
+	// PeerStandbyReleased — present while a confirmed write is in one region
+	// only: the peer region is lost, or its database does not follow.
+	if st.standbyReleased != "" {
+		conditions = append(conditions, map[string]interface{}{
+			"type": "PeerStandbyReleased", "status": "True", "reason": "PeerDoesNotFollow", "message": st.standbyReleased, "lastTransitionTime": since("PeerStandbyReleased", "True", "PeerDoesNotFollow"),
 		})
 	}
 	// RebootAgentHeld — present while a transition of this region is in

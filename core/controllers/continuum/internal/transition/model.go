@@ -297,6 +297,10 @@ type DBStatus struct {
 	// demoting the Cluster (fenced, waiting for the shutdown to read the
 	// token).
 	Switching bool `json:"switching,omitempty"`
+	// Standby — what the present primary itself reports of the connection of
+	// the peer region's Cluster. nil when this Cluster is not the writer or
+	// names no peer.
+	Standby *StandbyStream `json:"standby,omitempty"`
 }
 
 // RebootStatus is a region's reboot agent (kured), read by that region from
@@ -374,6 +378,8 @@ type View struct {
 	Files map[string]map[string]FileView
 	// Regions: region id → view.
 	Regions map[string]RegionView
+	// Standbys: member key → writer region → clock of its standby readings.
+	Standbys map[string]map[string]StandbyClock
 }
 
 // Activity is one status.activity[] entry — the exact ADR-0015 D7 shape.
@@ -448,4 +454,7 @@ type Result struct {
 	// Interruption names what outside the transition holds it up (nil =
 	// nothing).
 	Interruption *Interruption
+	// StandbyReleased names every writer that does not wait for a standby in
+	// its peer region, and what is missing before it does again ("" = none).
+	StandbyReleased string
 }

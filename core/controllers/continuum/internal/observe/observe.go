@@ -5,7 +5,10 @@
 // it — the HelmRelease's own Ready condition and the values Flux applied, the
 // CNPG Cluster's own status (demotionToken, lastPromotionToken, phase, Ready
 // condition), the Application's own per-region Serving condition (ADR-0015
-// D7). The package only READS (get/list); it has no write path. GET
+// D7). One reading is not a Kubernetes resource, because no status carries it:
+// whether the peer region's Cluster streams from the present primary comes from
+// that primary's own metrics endpoint (stream.go).
+// The package only READS (get/list, and that GET); it has no write path. GET
 // /v1/serving runs the functional probe (core/controllers/pkg/serving: the
 // endpoint answers AND a database that requires synchronous replication has
 // its standby) for this region's legs, so the writer region's
@@ -91,6 +94,9 @@ type Observer struct {
 	// Standbys finds a named synchronous standby that is not in this
 	// region (Peers.Standbys); nil = such a standby is unobservable.
 	Standbys serving.StandbyLookup
+	// Metrics reads one instance's metrics endpoint; nil = the production
+	// HTTP reader (stream.go).
+	Metrics MetricsReader
 
 	// A peer asks once per group per tick; the agent is read once per
 	// rebootReadEvery and the read is shared.
@@ -133,9 +139,14 @@ func (o *Observer) reboot(ctx context.Context) *transition.RebootStatus {
 // Observe returns the native status of every target in this region.
 func (o *Observer) Observe(ctx context.Context, targets []Target) map[string]transition.MemberStatus {
 	out := make(map[string]transition.MemberStatus, len(targets))
+	// The primaries are read beside each other and beside the API reads, each
+	// within standbyReadTimeout: an instance that does not answer costs a
+	// peer's request that long once, not once per member.
+	var reads sync.WaitGroup
 	for _, t := range targets {
-		out[t.Key()] = o.observeOne(ctx, t)
+		out[t.Key()] = o.observeOne(ctx, t, &reads)
 	}
+	reads.Wait()
 	return out
 }
 
@@ -220,7 +231,7 @@ func (o *Observer) ServingOf(ctx context.Context, t Target, path string) serving
 	return serving.Worst(vs)
 }
 
-func (o *Observer) observeOne(ctx context.Context, t Target) transition.MemberStatus {
+func (o *Observer) observeOne(ctx context.Context, t Target, reads *sync.WaitGroup) transition.MemberStatus {
 	ms := transition.MemberStatus{Serving: transition.Unknown}
 	hrs, why := o.releases(ctx, t)
 	if len(hrs) == 0 {
@@ -250,7 +261,7 @@ func (o *Observer) observeOne(ctx context.Context, t Target) transition.MemberSt
 	}
 	ms.ReleaseMessage = strings.Join(msgs, "; ")
 	if t.Stateful {
-		ms.DB = o.observeDB(ctx, &hrs[0])
+		ms.DB = o.observeDB(ctx, &hrs[0], reads)
 		if ms.AppliedPrimary == "" && t.HelmRelease != "" {
 			// The contract arrived through valuesFrom: what Helm applied is
 			// stamped on the rendered Cluster (AnnotationTopologyPrimary).
@@ -261,7 +272,7 @@ func (o *Observer) observeOne(ctx context.Context, t Target) transition.MemberSt
 	return ms
 }
 
-func (o *Observer) observeDB(ctx context.Context, hr *unstructured.Unstructured) transition.DBStatus {
+func (o *Observer) observeDB(ctx context.Context, hr *unstructured.Unstructured, reads *sync.WaitGroup) transition.DBStatus {
 	sel := "app.kubernetes.io/instance=" + releaseName(hr)
 	l, err := o.Dyn.Resource(CNPGClusterGVR).Namespace(targetNamespace(hr)).List(ctx, metav1.ListOptions{LabelSelector: sel})
 	if err != nil || len(l.Items) == 0 {
@@ -276,7 +287,9 @@ func (o *Observer) observeDB(ctx context.Context, hr *unstructured.Unstructured)
 			break
 		}
 	}
-	return DBStatusOf(c)
+	d := DBStatusOf(c)
+	d.Standby = o.startStandbyRead(ctx, c, d.Primary, reads)
+	return d
 }
 
 // DBStatusOf reads one CNPG Cluster's own status. A Cluster is the primary

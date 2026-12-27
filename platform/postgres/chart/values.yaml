@@ -167,8 +167,8 @@ topology:
       commit: remote_apply  # on | remote_write | remote_apply
       # Under the topology contract the one synchronous standby is the replica
       # cluster of the peer region, so only 1 renders there. Writes wait while
-      # that region is away, until Continuum records it as lost
-      # (database.topology.peerLost in the writer's region file).
+      # that region is away or its member does not stream, until Continuum
+      # records it (database.topology.peerLost in the writer's region file).
       numSync: 1
 
   # ── DR failover promotion seam (#5623, mirror of bp-cnpg-pair 0.2.12) ──
@@ -222,6 +222,10 @@ topology:
     # The namespace of the metrics collector, admitted to operatorMetricsPort
     # only: the alerts on the WAL archive are computed from what it reads.
     metricsNamespace: opentelemetry
+    # The namespace of Continuum, whose controller pods are admitted to
+    # operatorMetricsPort only: it reads there whether the other region's
+    # member streams from this region's writer.
+    continuumNamespace: catalyst-system
     # sharedConsumers (#4442) — when true, the SINGLETON operator-probe
     # NetworkPolicy ALSO opens 5432 to every in-cluster namespace
     # (namespaceSelector:{}), restoring cross-namespace consumer reach.
