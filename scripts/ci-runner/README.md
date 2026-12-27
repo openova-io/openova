@@ -87,7 +87,8 @@ The ledger keeps the newest result and the newest waiting try as two entries. A 
 waits or runs shows the check as pending, and `ownci gate` counts it as not ended; it never erases
 the result, so an older green cannot come out over a newer red. The wait ends with the try's own
 result, with `ownci unrun` (`error`) when its workflow ended without one, or when the poll starts
-a lost run again. A try that was killed with nobody left to report it ends after
+a lost run again. The entry of `ownci queue` is as old as its run, so that the error of a workflow
+that never started ends it; the time in its text is the time it was queued. A try that was killed with nobody left to report it ends after
 `OWNCI_WAIT_LIMIT` (12 hours): the poll calls `ownci settle` for a head whose run has ended, and
 the newest result counts again, or `error` where there is none.
 

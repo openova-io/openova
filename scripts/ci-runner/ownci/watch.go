@@ -895,12 +895,14 @@ func runQueue(args []string) error {
 	if err := os.MkdirAll(filepath.Join(*logdir, "state"), 0o750); err != nil {
 		return err
 	}
-	queueAll(newPoster(*repo, *sha, *tokenFile, *dry).withLedger(), all, *logdir, *runner)
+	queueAll(newPoster(*repo, *sha, *tokenFile, *dry).withLedger(), all, *logdir, *runner, runStart(filepath.Dir(*selPath)))
 	return nil
 }
 
-// queueAll records every named job as pending in one exchange with the ledger and posts them.
-func queueAll(p *poster, all []selJob, logdir, runner string) {
+// queueAll records every named job as pending in one exchange with the ledger and posts them. An
+// entry is as old as its run (began, the selection lies in the run's folder), not as this call:
+// the error of a workflow that never started has the run's time (ownci unrun) and must end it.
+func queueAll(p *poster, all []selJob, logdir, runner string, began int64) {
 	now := time.Now().UTC()
 	var ws []*watcher
 	var parts []share
@@ -909,7 +911,7 @@ func queueAll(p *poster, all []selJob, logdir, runner string) {
 		if len(j.MatrixKeys) > 0 || strings.Contains(j.Name, "${{") {
 			continue
 		}
-		w := &watcher{p: p, logdir: logdir, workflow: j.File, runner: runner, began: now.UnixMilli()}
+		w := &watcher{p: p, logdir: logdir, workflow: j.File, runner: runner, began: began}
 		e := share{j.Name, j.File, w.began, "pending", fmt.Sprintf("queued on %s since %s UTC (%s)", runner, now.Format("15:04"), j.File)}
 		w.keepState(e.Context, e.State, e.Desc)
 		ws, parts = append(ws, w), append(parts, e)
