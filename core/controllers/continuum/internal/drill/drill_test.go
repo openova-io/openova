@@ -150,8 +150,8 @@ func TestMeasuresALoss(t *testing.T) {
 	}
 	// From write 3 (40 s) to the first accepted write (360 s); the loss is
 	// seen at 60 s, so at most 20 s of commits are lost.
-	if m.RecoverySeconds != 320 || m.DataLossSeconds != 20 {
-		t.Errorf("want 320 s and 20 s, got %d and %d", m.RecoverySeconds, m.DataLossSeconds)
+	if m.RecoverySeconds != 320 || m.DataLossSeconds == nil || *m.DataLossSeconds != 20 {
+		t.Errorf("want 320 s and 20 s, got %+v", m)
 	}
 }
 
@@ -164,7 +164,7 @@ func TestCountsTheConfirmedWritesTheSurvivorLacks(t *testing.T) {
 	p.leads = true
 	p.ticks(1, false)
 	m := p.ended("hel", Recovered, "").Services["git"]
-	if m.LostWrites != 2 || m.Found.Seq != 1 || m.DataLossSeconds != 60 {
+	if m.LostWrites != 2 || m.Found.Seq != 1 || m.DataLossSeconds == nil || *m.DataLossSeconds != 60 {
 		t.Errorf("want 2 writes and 60 s lost, got %+v", m)
 	}
 }
@@ -177,8 +177,8 @@ func TestSurvivorHoldsNoWrite(t *testing.T) {
 	p.ticks(2, false)
 	p.leads = true
 	p.ticks(1, false)
-	if m := p.ended("hel", Recovered, "").Services["git"]; m.LostWrites != 3 || m.DataLossSeconds != 60 {
-		t.Errorf("want 3 writes and 60 s lost, got %+v", m)
+	if m := p.ended("hel", Recovered, "").Services["git"]; m.LostWrites != 3 || m.DataLossSeconds != nil {
+		t.Errorf("want 3 writes lost and no bound on the time, got %+v", m)
 	}
 }
 

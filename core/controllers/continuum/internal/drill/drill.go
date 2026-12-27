@@ -78,7 +78,10 @@ type Measurement struct {
 	FirstAcceptedAt  time.Time `json:"firstAcceptedAt"`  // the survivor confirmed a write
 	RecoverySeconds  int64     `json:"recoverySeconds"`  // at most: from lastAcknowledged to firstAcceptedAt
 	LostWrites       int64     `json:"lostWrites"`       // confirmed writes the survivor lacks
-	DataLossSeconds  int64     `json:"dataLossSeconds"`  // at most: from found to lostAt
+	// DataLossSeconds is at most: from found to lostAt. It is absent when the
+	// survivor holds no write of the drill: its copy may have stopped long
+	// before the drill began, so nothing bounds the loss.
+	DataLossSeconds *int64 `json:"dataLossSeconds,omitempty"`
 }
 
 // Record is what one surviving region measured. While the drill is armed the
@@ -321,18 +324,18 @@ func (d *Drill) finish(ctx context.Context, own gitwrite.Writer, rec Record, sha
 	m.FirstAcceptedAt = accepted
 	m.RecoverySeconds = seconds(accepted.Sub(m.LastAcknowledged.WrittenAt))
 	m.LostWrites = max(0, m.LastAcknowledged.Seq-m.Found.Seq)
-	from := m.Found.WrittenAt
-	if m.Found.Seq == 0 {
-		from = rec.ArmedAt
+	loss := "not bounded: the survivor holds no write of the drill"
+	if m.Found.Seq > 0 {
+		s := seconds(m.LostAt.Sub(m.Found.WrittenAt))
+		m.DataLossSeconds, loss = &s, fmt.Sprintf("at most %d s", s)
 	}
-	m.DataLossSeconds = seconds(m.LostAt.Sub(from))
 	rec.Phase = Recovered
 	if _, err := d.write(ctx, own, &rec, sha); err != nil {
 		return fmt.Errorf("loss drill: write the record: %w", err)
 	}
 	d.ended = true
 	d.log().Info("loss drill measured", "drill", rec.Drill, "lostRegion", rec.LostRegion,
-		"recoverySeconds", m.RecoverySeconds, "lostWrites", m.LostWrites, "dataLossSeconds", m.DataLossSeconds)
+		"recoverySeconds", m.RecoverySeconds, "lostWrites", m.LostWrites, "dataLoss", loss)
 	return nil
 }
 

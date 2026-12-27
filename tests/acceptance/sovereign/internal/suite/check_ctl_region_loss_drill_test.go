@@ -41,13 +41,13 @@ func TestRegionLossDrillStep(t *testing.T) {
 		"the newest record decides": {strings.Replace(change(`"recovered"`, `"expired"`), "10:06:41Z", "11:06:41Z", 1), good, "is expired", ""},
 		"an older copy on the returned region": {strings.Replace(change(`"recovered"`, `"armed"`), "10:06:41Z", "10:00:40Z", 1), good,
 			regionLossUnmeasured, "armed"},
-		"Git too late":               {"", change("10:06:40Z", "10:10:41Z"), "accepted commits after 10m1s, more than 10m0s", ""},
-		"too many commits lost":      {"", change(`"found":{"seq":3,"writtenAt":"2026-12-28T10:00:40Z"`, `"found":{"seq":0,"writtenAt":"0001-01-01T00:00:00Z"`), regionLossUnmeasured, "lost, more"},
-		"commits lost for 61 s":      {"", change(`"lostAt":"2026-12-28T10:01:00Z"`, `"lostAt":"2026-12-28T10:01:41Z"`), "up to 1m1s of commits are lost, more than 1m0s", ""},
-		"accepted before the loss":   {"", change("10:06:40Z", "10:00:50Z"), "not in the order of a loss", ""},
-		"no confirmed write":         {"", change(`{"seq":3`, `{"seq":0`), "not in the order of a loss", ""},
-		"Git is not measured":        {"", change(`"git"`, `"other"`), "Git is not measured", ""},
-		"the script prints an error": {"", "fatal: bad object\n", `printed "fatal: bad object", not a drill`, ""},
+		"Git too late":                   {"", change("10:06:40Z", "10:10:41Z"), "accepted commits after 10m1s, more than 10m0s", ""},
+		"no commit reached the survivor": {"", change(`"found":{"seq":3,"writtenAt":"2026-12-28T10:00:40Z"`, `"found":{"seq":0,"writtenAt":"0001-01-01T00:00:00Z"`), "the survivor holds none of the drill's commits", ""},
+		"commits lost for 61 s":          {"", change(`"lostAt":"2026-12-28T10:01:00Z"`, `"lostAt":"2026-12-28T10:01:41Z"`), "up to 1m1s of commits are lost, more than 1m0s", ""},
+		"accepted before the loss":       {"", change("10:06:40Z", "10:00:50Z"), "not in the order of a loss", ""},
+		"no confirmed write":             {"", change(`{"seq":3`, `{"seq":0`), "not in the order of a loss", ""},
+		"Git is not measured":            {"", change(`"git"`, `"other"`), "the record holds no times of Git", ""},
+		"the script prints an error":     {"", "fatal: bad object\n", `printed "fatal: bad object", not a drill`, ""},
 	} {
 		f := lossGood()
 		f.drills = map[string]string{"region-a": c.a, "region-b": c.b}
@@ -74,7 +74,7 @@ func TestRegionLossDrillsScript(t *testing.T) {
 	root := t.TempDir()
 	work, bare := filepath.Join(root, "work"), filepath.Join(root, "repos", "openova", "sovereign-regions.git")
 	dir := filepath.Join(work, "clusters", "t1.omani.works", "continuum")
-	if err := os.MkdirAll(filepath.Join(dir, "drills", "d1"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "drills", "d1"), 0o750); err != nil {
 		t.Fatal(err)
 	}
 	for f, body := range map[string]string{"writer.yaml": "region: region-a\n", "drill.yaml": "name: d1\n", "drills/d1/region-b.json": lossRecord + "\n"} {
@@ -88,12 +88,12 @@ func TestRegionLossDrillsScript(t *testing.T) {
 		{"-C", work, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", "commit", "-q", "-m", "x"},
 		{"clone", "-q", "--bare", work, bare},
 	} {
-		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil { //nolint:gosec // G204: git, with arguments this test composes
 			t.Fatalf("git %v: %v: %s", args, err, out)
 		}
 	}
 	script := strings.Replace(regionLossDrills, "/data/git/gitea-repositories", filepath.Join(root, "repos"), 1)
-	out, err := exec.Command("sh", "-c", script).CombinedOutput()
+	out, err := exec.Command("sh", "-c", script).CombinedOutput() //nolint:gosec // G204: the check's own script
 	if want := lossDeclared + "record " + lossRecord + "\n"; err != nil || string(out) != want {
 		t.Errorf("want %q, got %q (%v)", want, out, err)
 	}

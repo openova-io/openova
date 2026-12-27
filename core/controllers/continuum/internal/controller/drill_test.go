@@ -11,7 +11,7 @@ import (
 func TestStart_RunsTheLossDrillAfterEachTick(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 	defer cancel()
-	s := &sim{store: newFakeStore(), dbs: map[string]*liveDB{}, down: map[string]bool{}}
+	s := &sim{store: newFakeStore(), dbs: map[string]*liveDB{regionA: {primary: true}, regionB: {}}, down: map[string]bool{}}
 	n := 0
 	c := &Controller{Dyn: newDyn(), Store: s.store, Local: simLocal{s, regionB}, Peers: simPeers{s}, Region: regionB,
 		Tick: time.Millisecond, Drill: func(context.Context) error {

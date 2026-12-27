@@ -118,10 +118,10 @@ func (c regionLossCheck) drilled(ctx context.Context, regions []kube.Region, ev 
 func (r *regionLossRecord) git(ev Evidence) error {
 	m, ok := r.Services["git"]
 	if !ok {
-		return errors.New("Git is not measured")
+		return errors.New("the record holds no times of Git")
 	}
-	held := m.Found.WrittenAt
-	if m.Found.Seq == 0 {
+	bounded, held := m.Found.Seq > 0, m.Found.WrittenAt
+	if !bounded {
 		held = r.ArmedAt
 	}
 	last := m.LastAcknowledged
@@ -130,13 +130,19 @@ func (r *regionLossRecord) git(ev Evidence) error {
 		return errors.New("the recorded times of Git are not in the order of a loss")
 	}
 	recovery, loss := m.FirstAcceptedAt.Sub(last.WrittenAt), m.LostAt.Sub(held)
-	ev["git"] = Evidence{"recovery_seconds": recovery.Seconds(), "data_loss_seconds": loss.Seconds(),
-		"lost_writes": max(0, last.Seq-m.Found.Seq)}
+	numbers := Evidence{"recovery_seconds": recovery.Seconds(), "lost_writes": max(0, last.Seq-m.Found.Seq)}
+	if bounded {
+		numbers["data_loss_seconds"] = loss.Seconds()
+	}
+	ev["git"] = numbers
 	faults := []string{}
 	if recovery > regionLossGitRecovery {
 		faults = append(faults, fmt.Sprintf("the survivor's Git accepted commits after %v, more than %v", recovery, regionLossGitRecovery))
 	}
-	if loss > regionLossGitLoss {
+	switch {
+	case !bounded:
+		faults = append(faults, "the survivor holds none of the drill's commits: its copy may have stopped long before the loss")
+	case loss > regionLossGitLoss:
 		faults = append(faults, fmt.Sprintf("up to %v of commits are lost, more than %v", loss, regionLossGitLoss))
 	}
 	if len(faults) > 0 {
