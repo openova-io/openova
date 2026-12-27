@@ -123,6 +123,25 @@ spec:
             # SOV-330: the pool domains this Sovereign serves (global.orgPoolDomains), the only funnel picks honoured.
             - name: TENANT_POOL_DOMAINS
               value: {{ .Values.global.orgPoolDomains | default (eq (.Values.global.orgDNS | default "central") "local" | ternary "" .Values.orgServices.provisioning.seededPoolDomains) | quote }}
+            {{- with include "catalyst.organizationsDatabase" . }}
+            # The connection to the Organizations' own database (decision record 0049, step 1;
+            # organizations-database.yaml). The service does not read it yet. User and password
+            # are the files `username` and `password` of the folder, never an environment value.
+            - name: ORGANIZATIONS_DB_HOST
+              valueFrom:
+                configMapKeyRef:
+                  name: org-services-config
+                  key: POSTGRES_HOST
+            - name: ORGANIZATIONS_DB_PORT
+              valueFrom:
+                configMapKeyRef:
+                  name: org-services-config
+                  key: POSTGRES_PORT
+            - name: ORGANIZATIONS_DB_NAME
+              value: {{ . | quote }}
+            - name: ORGANIZATIONS_DB_CREDENTIAL_DIR
+              value: /var/run/secrets/organizations-db
+            {{- end }}
           resources:
             requests:
               cpu: 25m
@@ -149,6 +168,24 @@ spec:
             allowPrivilegeEscalation: false
             runAsNonRoot: true
             runAsUser: 65534
+          {{- if include "catalyst.organizationsDatabase" . }}
+          volumeMounts:
+            - name: organizations-db
+              mountPath: /var/run/secrets/organizations-db
+              readOnly: true
+      volumes:
+        # The login CNPG writes for the owner of the bundled Cluster, the one billing, auth and
+        # FerretDB use. Optional: the pod starts without it, and the kubelet adds the files later.
+        - name: organizations-db
+          secret:
+            secretName: {{ .Values.orgPostgres.credentialSecret | default (printf "%s-app" (.Values.orgPostgres.cluster.name | default "org-pg")) }}
+            optional: true
+            items:
+              - key: username
+                path: username
+              - key: password
+                path: password
+          {{- end }}
 ---
 apiVersion: v1
 kind: Service
