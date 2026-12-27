@@ -12,7 +12,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
 )
 
-const fqdn = "t1.omani.works"
+const fqdn = "sovereign.example"
 
 var (
 	repo  = gitwrite.Repo{Owner: "openova", Name: "sovereign-regions", Branch: "main"}

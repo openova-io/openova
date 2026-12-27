@@ -18,7 +18,7 @@ const lossRecord = `{"drill":"d1","lostRegion":"region-a","measuredBy":"region-b
 	`"lostAt":"2026-12-28T10:01:00Z","found":{"seq":3,"writtenAt":"2026-12-28T10:00:40Z"},"firstAcceptedAt":"2026-12-28T10:06:40Z",` +
 	`"recoverySeconds":1,"lostWrites":0,"dataLossSeconds":1}}}`
 
-const lossDeclared = "declared clusters/t1.omani.works/continuum/drill.yaml\n"
+const lossDeclared = "declared clusters/sovereign.example/continuum/drill.yaml\n"
 
 func TestRegionLossDrillStep(t *testing.T) {
 	change := func(old, new string) string {
@@ -73,7 +73,7 @@ func TestRegionLossDrillStep(t *testing.T) {
 func TestRegionLossDrillsScript(t *testing.T) {
 	root := t.TempDir()
 	work, bare := filepath.Join(root, "work"), filepath.Join(root, "repos", "openova", "sovereign-regions.git")
-	dir := filepath.Join(work, "clusters", "t1.omani.works", "continuum")
+	dir := filepath.Join(work, "clusters", "sovereign.example", "continuum")
 	if err := os.MkdirAll(filepath.Join(dir, "drills", "d1"), 0o750); err != nil {
 		t.Fatal(err)
 	}
