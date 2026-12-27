@@ -1154,66 +1154,45 @@ func buildKCBrokerURL(r *http.Request) string {
 
 // HandleAuthLogout handles DELETE /api/v1/auth/session.
 //
-// Clears the session cookie AND returns a JSON body containing the
-// Keycloak end_session_endpoint URL so the UI can hard-navigate there
-// to also drop the upstream KC SSO session. Without that second hop,
-// the OIDC PKCE auth-guard on next page load silently re-authenticates
-// against the still-active KC session and the operator ends up
-// logged in as the same identity — the "sign-out is broken" symptom
-// caught live 2026-05-04.
+// It ends the session on the server, so that a copy of the cookie is refused
+// by every replica (auth.Config.EndSessions), clears the browser's cookies,
+// and answers the sign-in server's end-session address: without that second
+// hop its own session signs the person in again without a word. The address
+// returns only to a console of this installation (auth.ReturnHost).
 //
-// Cookie-clear MUST mirror the EXACT same Path / Domain / Secure /
-// SameSite the cookie was set with. Browsers require an exact-match
-// Set-Cookie to delete; a mismatched Domain creates a NEW empty cookie
-// scoped to the current host while the original cookie scoped to the
-// shared parent domain stays alive (and continues to authenticate
-// every request via Cookie ordering).
+// When the record of ended sessions cannot be reached, the answer is 503 with
+// sessionEnded=false: the browser is signed out, but a copy of the cookie is
+// not. The body still carries the address, so the console finishes there.
 func (h *Handler) HandleAuthLogout(w http.ResponseWriter, r *http.Request) {
-	// Mirror the exact attributes used at PIN-verify SetCookie above
-	// (Path=/, Domain from CATALYST_SESSION_COOKIE_DOMAIN, Secure derived
-	// from request scheme, SameSite=Lax) — browsers require an exact
-	// attribute match to actually delete the cookie that was set on
-	// login. SameSite=Lax (not Strict) is required because the KC
-	// post-logout redirect back to this origin is a cross-site
-	// navigation; Strict would block the clear-cookie from being
-	// honoured on that hop.
-	//
-	// We do NOT call cfg.ClearSessionCookie here: that helper emits a
-	// Strict-SameSite Set-Cookie which doesn't match the Lax attribute
-	// the cookie was set with at /pin/verify, so the browser keeps the
-	// original Lax cookie alive (cookies are keyed by name+domain+path
-	// only — but a Strict clear-cookie creates a Strict-domain cookie
-	// shadow, leaving the Lax one untouched).
-	//
-	// Set-Cookie is written through w.Header().Add directly rather than
-	// via http.SetCookie(&http.Cookie{MaxAge: -1}) because Go's net/http
-	// renders any Cookie with negative MaxAge as the literal token
-	// `Max-Age=0`. The cookie-deletion contract requires the literal
-	// token `Max-Age=-1` to appear in the wire response so test fixtures
-	// (and any downstream cookie auditor) can assert that the server
-	// explicitly negative-aged the cookie. Browsers honour both `=-1`
-	// and `=0` per RFC 6265bis (any non-positive value = immediate
-	// expiry), so this is a wire-shape choice, not a semantic one.
-	// The clear carries the Domain the sign-in used: browsers require an exact
-	// match to delete.
+	endErr := h.authConfig.EndSessions(r)
+
+	// The clear carries the Path, Domain, Secure and SameSite=Lax of the
+	// sign-in: a browser deletes only an exact match. The header is written
+	// as text because http.SetCookie renders a negative age as Max-Age=0,
+	// and the wire shape is fixed at Max-Age=-1. cfg.ClearSessionCookie is
+	// not used: it writes SameSite=Strict.
 	cookieDomain := sessionCookieDomain()
 	secure := r.TLS != nil || r.Header.Get("X-Forwarded-Proto") == "https"
 	w.Header().Add("Set-Cookie", buildClearSessionCookie(auth.SessionCookieName, cookieDomain, secure))
 	w.Header().Add("Set-Cookie", buildClearSessionCookie("catalyst_refresh", cookieDomain, secure))
 	expireWideSessionCookies(w, r, secure)
-	// #5940: the hint must die with the session. A hint that outlives
-	// sign-out bounces a signed-OUT visitor to a console that immediately
-	// asks them to sign in, with no way back to the storefront.
+	// #5940: the hint must die with the session, or it bounces a signed-out
+	// visitor to a console that only asks them to sign in.
 	w.Header().Add("Set-Cookie", buildClearSessionHintCookie(sessionHintDomain(r), secure, "Max-Age=-1"))
 
-	// Build the Keycloak end_session_endpoint URL. Returns "" when KC
-	// is not wired (CATALYST_KC_ADDR unset, e.g. CI / contabo bring-up).
-	// In that case the UI just clears local state and stays on /login.
-	logoutURL := auth.LogoutURL(r, requestHost(r))
-	writeJSON(w, http.StatusOK, map[string]any{
-		"ok":                true,
-		"keycloakLogoutURL": logoutURL,
-	})
+	// The address is "" when Keycloak is not wired (CATALYST_KC_ADDR unset).
+	_, organization := h.resolveOrgScope(r)
+	body := map[string]any{
+		"ok":                endErr == nil,
+		"keycloakLogoutURL": auth.LogoutURL(r, auth.ReturnHost(r, requestHost(r), organization)),
+	}
+	if endErr != nil {
+		h.log.Error("sign-out: the session was not ended on the server", "err", endErr)
+		body["error"], body["sessionEnded"] = "session-check-unavailable", false
+		writeJSON(w, http.StatusServiceUnavailable, body)
+		return
+	}
+	writeJSON(w, http.StatusOK, body)
 }
 
 // buildClearSessionCookie returns a Set-Cookie header value that
@@ -1501,6 +1480,7 @@ func whoamiInjectTierRoles(ra *whoamiRealmAccess, tier string) {
 // auth_logout_test.go's TestHandleAuthSessionLogout_PostWireShape (qa-loop iter-4
 // auth-session-logout-405 fix; restored 2026-05-10 after a cherry-pick lost it).
 func (h *Handler) HandleAuthSessionLogout(w http.ResponseWriter, r *http.Request) {
+	endErr := h.authConfig.EndSessions(r)
 	domain := sessionCookieDomain()
 	secure := strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
 	for _, name := range []string{"catalyst_session", "catalyst_refresh"} {
@@ -1522,6 +1502,11 @@ func (h *Handler) HandleAuthSessionLogout(w http.ResponseWriter, r *http.Request
 	// DELETE path.
 	w.Header().Add("Set-Cookie", buildClearSessionHintCookie(sessionHintDomain(r), secure, "Max-Age=0"))
 	w.Header().Set("Content-Type", "application/json")
+	if endErr != nil {
+		h.log.Error("sign-out: the session was not ended on the server", "err", endErr)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{"ok": false, "error": "session-check-unavailable", "sessionEnded": false})
+		return
+	}
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.WriteString(w, `{"ok":true,"loggedOut":true}`+"\n")
 }

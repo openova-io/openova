@@ -1073,6 +1073,13 @@ spec:
             # sso-configure BAO_ADDR value in bp-openbao.
             - name: CATALYST_OPENBAO_ADDR
               value: '{{ if .Values.global.sovereignFQDN }}{{ .Values.catalystApi.openbaoAddr | default (include "openova.openbao.address" .) }}{{ end }}'
+            # CATALYST_SESSION_STORE_ADDR (ACC-617) — host:port of the Valkey
+            # of this region, which holds the record of ended sign-in
+            # sessions; every authenticated request reads it, and a session
+            # it cannot be asked about is refused. Empty without a
+            # sovereignFQDN: the parent runs no bp-valkey.
+            - name: CATALYST_SESSION_STORE_ADDR
+              value: '{{ if .Values.global.sovereignFQDN }}{{ .Values.catalystApi.sessionStoreAddr | default (printf "%s:%v" .Values.orgServices.valkey.host .Values.orgServices.valkey.port) }}{{ end }}'
             # CATALYST_OPENBAO_CA_FILE (SEC-330) — the certificate authority
             # of the store's TLS listener: ca.crt of the ConfigMap
             # openbao-listener-ca that bp-openbao writes and reflects here.

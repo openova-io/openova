@@ -14,6 +14,8 @@ import (
 	"net/http"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
 )
 
 const (
@@ -257,6 +259,14 @@ type Config struct {
 	// LocalIssuer is the claim iss of the sessions and agent tokens this
 	// API signs. Empty = no token of LocalPublicKey is accepted.
 	LocalIssuer string
+	// Ended is the server's record of sessions that ended before their
+	// expiry. ValidateToken asks it for every token. nil = an installation
+	// without the record (endedsessions.FromEnvironment says which).
+	Ended *endedsessions.Record
+
+	// EndRealmSessions ends a person's sessions at the sign-in server; nil =
+	// not wired. EndSessions calls it at a sign-out.
+	EndRealmSessions func(ctx context.Context, email string) error
 }
 
 // tokenURL returns the Keycloak token endpoint for the configured realm.
@@ -416,6 +426,11 @@ func (c *Config) ValidateToken(ctx context.Context, rawToken string) (*Claims, e
 		return nil, err
 	}
 
+	// The token is good; was its session ended since it was given?
+	if err := c.Ended.Check(ctx, s.endedSession(rawToken)); err != nil {
+		return nil, err
+	}
+
 	return claims, nil
 }
 
@@ -514,12 +529,17 @@ func (c *Config) ReadSessionToken(r *http.Request) string {
 	if err != nil || cookie.Value == "" {
 		return ""
 	}
+	return c.cookieToken(cookie.Value)
+}
 
+// cookieToken returns the token in the value of a session cookie, "" when it
+// holds none.
+func (c *Config) cookieToken(value string) string {
 	// Option A: HMAC-wrapped. Only attempt HMAC verification when a
 	// CookieSecret is configured — avoids mis-treating a raw JWT as a
 	// corrupt HMAC-wrapped value.
 	if c.CookieSecret != "" {
-		if stripped := c.verifyAndStrip(cookie.Value); stripped != "" {
+		if stripped := c.verifyAndStrip(value); stripped != "" {
 			return stripped
 		}
 	}
@@ -527,9 +547,9 @@ func (c *Config) ReadSessionToken(r *http.Request) string {
 	// Option B: raw Keycloak JWT. A compact JWT has exactly 3 base64url
 	// segments separated by '.'. Check that the value looks like a JWT
 	// (two dots minimum) and return it directly.
-	parts := strings.Split(cookie.Value, ".")
+	parts := strings.Split(value, ".")
 	if len(parts) == 3 {
-		return cookie.Value
+		return value
 	}
 
 	return ""

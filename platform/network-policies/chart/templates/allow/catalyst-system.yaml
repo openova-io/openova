@@ -76,7 +76,9 @@ asks (defaultResolvers of internal/handler/parent_domains.go lines 778 to
 784, dialled at line 850; CATALYST_DNS_PROPAGATION_RESOLVERS is set by no
 chart); catalyst-api alone (its pods entry) to the access controller of
 namespace guacamole on 8081, this region's (CATALYST_ACCESS_BROKER_URL, the
-disposition of a finding of a recorded access session, ACC-204) and, where
+disposition of a finding of a recorded access session, ACC-204), to Valkey of
+namespace valkey on 6379 (CATALYST_SESSION_STORE_ADDR, the record of ended
+sign-in sessions, ACC-617) and, where
 parentNotifyURL names it, to the notification service of the parent on 443
 (the sign-in codes in mail mode local, ADR-0045).
 Left denied: the parent's PowerDNS pdns.openova.io, since no workload of a
@@ -167,6 +169,8 @@ pods:
         toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: vm-migration-system, app.kubernetes.io/name: bp-vm-migration, app.kubernetes.io/component: controller}}]
         toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: valkey}}]
+        toPorts: [{ports: [{port: "6379", protocol: TCP}]}]
 {{- with .Values.parentNotifyURL }}
       - toFQDNs: [{matchName: {{ trimPrefix "https://" . | quote }}}]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]

@@ -102,7 +102,7 @@ func TestSetK8sCacheStartsTheNetworkRegistryPass(t *testing.T) {
 	}
 	h := &handler.Handler{}
 
-	setK8sCache(log, h, f, k8scache.NewSARCache(), "")
+	setK8sCache(log, h, nil, f, k8scache.NewSARCache(), "")
 
 	if h.K8sCache() != f {
 		t.Fatal("the cache is not wired into the handler")

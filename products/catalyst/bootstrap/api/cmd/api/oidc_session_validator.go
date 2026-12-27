@@ -21,6 +21,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverjwt"
 )
 
@@ -37,7 +38,7 @@ import (
 // Errors are logged at Debug level; the broker flow handles the
 // no-session case by 302-redirecting back to the catalyst-ui /login
 // page with `next=<original-oidc-auth-url>` so PIN verify resumes.
-func makeSessionValidator(signer *handoverjwt.Signer, issuer string, log *slog.Logger) func(*http.Request) (string, []string, error) {
+func makeSessionValidator(signer *handoverjwt.Signer, issuer string, ended *endedsessions.Record, log *slog.Logger) func(*http.Request) (string, []string, error) {
 	return func(r *http.Request) (string, []string, error) {
 		cookie, err := r.Cookie(auth.SessionCookieName)
 		if err != nil {
@@ -65,6 +66,12 @@ func makeSessionValidator(signer *handoverjwt.Signer, issuer string, log *slog.L
 		}
 		if err := auth.CheckOwnSession(cookie.Value, issuer); err != nil {
 			log.Debug("oidc-provider: catalyst_session is not a session of this API", "err", err)
+			return "", nil, err
+		}
+		// An ended session gives no new sign-in, nor does one that nobody
+		// can check: the browser goes to the sign-in page.
+		if err := auth.CheckNotEnded(r.Context(), ended, cookie.Value); err != nil {
+			log.Info("oidc-provider: catalyst_session refused by the record of ended sessions", "err", err)
 			return "", nil, err
 		}
 

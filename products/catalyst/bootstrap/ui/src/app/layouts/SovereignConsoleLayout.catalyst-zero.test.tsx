@@ -50,6 +50,7 @@ initiateLoginSpy.mockResolvedValue(undefined)
 silentRefreshSpy.mockResolvedValue(null)
 loadTokensSpy.mockReturnValue(null)
 vi.mock('@/shared/lib/oidc', () => ({
+  clearTokens: () => undefined,
   loadTokens: () => loadTokensSpy(),
   isTokenExpired: () => true,
   silentRefresh: (fqdn: string) => silentRefreshSpy(fqdn),

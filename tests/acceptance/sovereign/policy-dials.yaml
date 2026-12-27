@@ -131,6 +131,11 @@
   {"name": "gate-to-pdns-admin", "from": {"namespace": "oidc-gate", "labels": {"catalyst.openova.io/component": "oidc-gate-powerdns-admin"}}, "to": {"namespace": "powerdns-admin", "service": "powerdns-admin-bp-powerdns-admin", "port": 80}, "expect": "allow"},
   {"name": "default-to-registry", "from": {"namespace": "default"}, "to": {"namespace": "harbor", "service": "harbor-core", "port": 80}, "expect": "deny"},
   {"name": "default-to-bus", "from": {"namespace": "default"}, "to": {"namespace": "nats-system", "service": "nats-jetstream", "port": 4222}, "expect": "deny"},
+# ACC-617: of catalyst-system only the catalyst-api pods reach the cache (the
+# record of ended sign-in sessions). No allow row stands for them: a dial Pod
+# with their label would become an endpoint of the Service catalyst-api. A
+# signed-in request that is answered proves that flow.
+  {"name": "catalyst-system-to-cache", "from": {"namespace": "catalyst-system"}, "to": {"namespace": "valkey", "service": "valkey-primary", "port": 6379}, "expect": "deny"},
   {"name": "default-to-cache", "from": {"namespace": "default"}, "to": {"namespace": "valkey", "service": "valkey-primary", "port": 6379}, "expect": "deny"},
   {"name": "default-to-object-store", "from": {"namespace": "default"}, "to": {"namespace": "seaweedfs", "service": "seaweedfs-s3", "port": 8333}, "expect": "deny"},
   {"name": "org-to-filer-http", "from": {"namespace": "conformance"}, "to": {"namespace": "seaweedfs", "service": "seaweedfs-filer", "port": 8888}, "expect": "deny"},

@@ -55,6 +55,9 @@ type Deps struct {
 	// virtual-machine). Nil refuses the create of a virtual machine and an edit that changes its flavor,
 	// with 503 intent-not-configured; an edit that keeps the flavor reads no profile.
 	MachineFlavors func(ctx context.Context) ([]string, error)
+	// EndSessions ends every session a person holds (email address or the sign-in server's subject). The
+	// change and the revoke of a grant call it before they commit; nil ends none.
+	EndSessions func(ctx context.Context, person string) error
 }
 
 // ObjectCache is the part of the informer cache the package uses. A kind is
