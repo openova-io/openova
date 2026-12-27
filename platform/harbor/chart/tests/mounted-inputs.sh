@@ -14,7 +14,10 @@
 #         harbor-sso); the birth Job copies Secret harbor-admin to the five
 #         paths, this region only; the only pod that mounts a Secret is that
 #         birth Job; no ExternalSecret but harbor-admin, no Role of the
-#         configurer.
+#         configurer. In Cases 1 to 3 the three one-shot readers (pull-robot,
+#         registry-projects, release-sync-login) never give up: no deadline,
+#         no end to the retries, and one Pod that is restarted; the password
+#         they mount can come hours late.
 # Case 2  primary of two regions: the copies reach this region only (the
 #         PushSecret carries the value to the peer).
 # Case 3  follower: the birth Job only copies the five paths, with no
@@ -51,6 +54,7 @@ secret_volumes() {
 PLAN='select(.kind == "ConfigMap" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$"))) | .data.plan'
 BIRTH='select(.kind == "Job" and (.metadata.name | test("-secrets-birth-[0-9a-f]{10}$")))'
 SEED='select(.kind == "Job" and (.metadata.name | test("-secrets-seed-[0-9a-f]{10}$")))'
+ONE_SHOT="harbor-pull-robot harbor-registry-projects harbor-release-sync-login"
 READERS="harbor-sso-configure harbor-pull-robot harbor-registry-projects harbor-proxy-cache-integrity harbor-release-sync-login"
 copy_plan() {
   i=0
@@ -80,6 +84,14 @@ readers() {
     eq "$(q "$C | .parameters.objects" "$1")" \
       "$(printf -- '- objectName: HARBOR_ADMIN_PASSWORD\n  secretPath: mounted/data/harbor/sa/%s/harbor-admin/e1\n  secretKey: password' "$sa")" \
       "$1: objects of class $sa-admin"
+  done
+  for sa in $ONE_SHOT; do
+    J="select(.kind == \"Job\" and (.metadata.name | test(\"^$sa-[0-9a-f]{8}\$\"))) | .spec"
+    eq "$(count "$J" "$1")" 1 "$1: Jobs of $sa"
+    eq "$(q "$J | .activeDeadlineSeconds" "$1")" null "$1: deadline of the Job of $sa"
+    eq "$(q "$J | .template.spec.activeDeadlineSeconds" "$1")" null "$1: deadline of the Pod of $sa"
+    eq "$(q "$J | .backoffLimit" "$1")" 2147483647 "$1: retries of the Job of $sa"
+    eq "$(q "$J | .template.spec.restartPolicy" "$1")" OnFailure "$1: restart policy of the Job of $sa"
   done
   eq "$(q "$(spec harbor-sso-configure) | .volumes[] | select(.name == \"sso-creds\") | .csi.volumeAttributes.secretProviderClass" "$1")" \
     harbor-sso "$1: volume sso-creds of the configurer"

@@ -291,9 +291,12 @@ dnsRecords:
 # replaces `registry` for both images. The server pod starts only when the
 # certificate of the submission host is issued (templates/statefulset.yaml),
 # and on a first boot the issuer comes with a later slot of the bootstrap kit
-# than this release: about 50 minutes, more when an order is retried. The
-# deadline is therefore 6 hours, and the retries (one run waits 5 to 7
-# minutes for the server) outlast it, so the deadline is the one bound. A Job
+# than this release: about 50 minutes, more when an order is retried, and 6
+# hours were measured to be too short on an installation of two regions. The
+# deadline is therefore 7 days (604800 s), and the retries outlast it, so the
+# deadline is the one bound: a run that waits for the server takes 300 to 420 s
+# (60 tries of 5 s and up to 2 s), a run that fails at once is followed by a
+# pause of 300 s after the first few, and 604800 / 300 = 2016, so 2100. A Job
 # that failed is never run again under the same name. The release never waits
 # for the Job.
 setupJob:
@@ -304,8 +307,8 @@ setupJob:
     tag: "8.10.1"
     digest: "sha256:d9b4541e214bcd85196d6e92e2753ac6d0ea699f0af5741f8c6cccbfcf00ef4b"
     pullPolicy: IfNotPresent
-  activeDeadlineSeconds: 21600
-  backoffLimit: 72
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
   resources:
     requests:
       cpu: 10m
