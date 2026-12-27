@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -40,6 +41,10 @@ type onboardWorld struct {
 	issued, orgReq, provReq map[string]any
 	orgSlug                 string
 	deleted, revoked        bool
+
+	// The first label of the application's routed host, and where its / sends
+	// a visitor who has no session ("": it answers itself with appStatus).
+	appLabel, signIn string
 
 	// The platform's delete: its answer (0: 204), whether it was called, and
 	// whether it removes the Organization (the storefront's delete alone does
@@ -117,7 +122,8 @@ func newOnboardWorld(t *testing.T) *onboardWorld {
 	return &onboardWorld{t: t, env: map[string]string{envMailboxIMAP: "imap.test:993", envMailboxUser: "gate", envMailboxPhrase: "pw",
 		envMailboxAddress: "gate+{tag}@mail.test"}, offer: onboardOffer, apps: onboardApps, checkout: onboardCheckout,
 		issueStatus: 200, appStatus: 200, mailCode: "123456", token: "customer-token", role: "member", previewCredit: 5,
-		orgReady: "True", quota: true, doc: priceListDoc, quote: `{"amount_baisa":2490}`, quoteStatus: 200}
+		orgReady: "True", quota: true, doc: priceListDoc, quote: `{"amount_baisa":2490}`, quoteStatus: 200,
+		appLabel: "ghost"}
 }
 
 func (w *onboardWorld) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
@@ -175,6 +181,8 @@ func (w *onboardWorld) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 	case host == "chargeback.sov.test" && path == "/api/v1/public/packages":
 		rw.Header().Set("Access-Control-Allow-Origin", "https://marketplace.sov.test")
 		out(200, w.doc)
+	case strings.HasSuffix(host, ".omani.homes") && path == "/" && w.signIn != "":
+		http.Redirect(rw, r, w.signIn, http.StatusFound)
 	case strings.HasSuffix(host, ".omani.homes"):
 		out(w.appStatus, "<html>ok</html>")
 	case host != "marketplace.sov.test":
@@ -267,7 +275,7 @@ func (w *onboardWorld) kubectl(r kube.Region, _ context.Context, _ io.Reader, ar
 		}
 	case "httproutes.gateway.networking.k8s.io":
 		if there {
-			return []byte(fmt.Sprintf(`{"items":[{"spec":{"hostnames":["console.%s.omani.homes","ghost.%s.omani.homes"]}}]}`, w.orgSlug, w.orgSlug)), nil
+			return []byte(fmt.Sprintf(`{"items":[{"spec":{"hostnames":["console.%s.omani.homes","%s.%s.omani.homes"]}}]}`, w.orgSlug, w.appLabel, w.orgSlug)), nil
 		}
 		return []byte(`{"items":[]}`), nil
 	case "namespace":
@@ -451,6 +459,73 @@ func TestOnboardingCleanUpRecordsThatNothingWasLeft(t *testing.T) {
 	r := onboardRun(t, newOnboardWorld(t))
 	if ev := onboardStep(r, "BSS-G01.9").Evidence; fmt.Sprint(ev["earlier"]) != "[]" {
 		t.Errorf("step 9 evidence: %v", ev)
+	}
+}
+
+// mailApps is a catalog whose application with the fewest dependencies is the
+// mail application, which serves on mail.<organization domain>.
+const mailApps = `[{"id":"a-wp","slug":"wordpress","deployable":true,"dependencies":["mysql"]},{"id":"a-ml","slug":"stalwart-mail","deployable":true}]`
+
+func TestOnboardingJourneyBuysTheMailApplication(t *testing.T) {
+	const host = "mail.g01-tag1.omani.homes"
+	for _, c := range []struct {
+		name, label, signIn string
+		status              int
+		fail                string // "": the journey passes
+	}{
+		{"it answers at its own address", "mail", "", 200, ""},
+		{"it sends a visitor to its sign-in page", "mail", "/login", 200, ""},
+		{"its sign-in page fails", "mail", "/login", 503, "https://" + host + "/ answered 503"},
+		{"it does not serve", "mail", "", 503, "https://" + host + "/ answered 503"},
+		{"the gateway does not know it", "mail", "", 404, "https://" + host + "/ answered 404"},
+		{"only another address is routed", "stalwart-mail", "", 200, "a: no HTTPRoute with a host mail.g01-tag1.*"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			w := newOnboardWorld(t)
+			w.apps, w.appLabel, w.signIn, w.appStatus = mailApps, c.label, c.signIn, c.status
+			r := onboardRun(t, w)
+			got, step := r.run.Checks[0], onboardStep(r, "BSS-G01.6")
+			if fmt.Sprint(w.orgReq["apps"]) != "[a-ml]" {
+				t.Fatalf("bought %v, want the mail application", w.orgReq["apps"])
+			}
+			if c.fail == "" {
+				if got.Status != Pass || step.Evidence["app_host"] != host {
+					t.Errorf("want PASS at %s, got %s %q; step 6 evidence %v", host, got.Status, got.Reason, step.Evidence)
+				}
+				return
+			}
+			if got.Status != Fail || step.Status != Fail || !strings.Contains(got.Reason, c.fail) {
+				t.Errorf("want step 6 to fail with %q, got %s %q", c.fail, got.Status, got.Reason)
+			}
+		})
+	}
+}
+
+// The address the journey asks for the mail application is the one its
+// Blueprint publishes: this test fails when the Blueprint moves it.
+func TestAppHostLabelMirrorsTheMailBlueprint(t *testing.T) {
+	raw, err := os.ReadFile("../../../../../platform/stalwart-tenant/blueprint.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	product, template, launch := "", "", ""
+	for _, line := range strings.Split(string(raw), "\n") {
+		key, val, _ := strings.Cut(strings.TrimPrefix(strings.TrimSpace(line), "- "), ":")
+		val = strings.Trim(strings.TrimSpace(val), `"'`)
+		switch {
+		case key == "product":
+			product = val
+		case key == "hostnameTemplate":
+			template = val
+		case key == "launchDefault" && val == "true":
+			launch = template
+		}
+	}
+	if _, ok := appHostLabels[product]; !ok {
+		t.Errorf("the mail Blueprint sells the product %q, which appHostLabels %v does not hold", product, appHostLabels)
+	}
+	if want := appHostPrefix(product, "org"); strings.Replace(launch, "{{.OrgDomain}}", "org.", 1) != want {
+		t.Errorf("the mail Blueprint opens at %q, the journey asks a host that begins %q", launch, want)
 	}
 }
 

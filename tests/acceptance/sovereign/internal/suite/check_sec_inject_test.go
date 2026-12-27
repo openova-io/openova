@@ -103,6 +103,8 @@ func (f *injectFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, 
 // the write); get answers FAKE_BAO_OTHER for sec-g08-other and FAKE_BAO_OWN
 // for sec-g08-reader; metadata delete removes FAKE_STORE.
 const fakeInjectBao = `#!/bin/sh
+# The pod's 8200 is a plain listener: only the TLS listener answers.
+[ "$BAO_ADDR" = "https://127.0.0.1:8202" ] || { echo "http: server gave HTTP response to HTTPS client" >&2; exit 2; }
 answer() {
 	case "$1" in
 	denied) printf 'Error: Error making API request.\n\nCode: 403. Errors:\n\n* permission denied\n' >&2; exit 2 ;;

@@ -70,9 +70,9 @@ func (c regionLossCheck) drilled(ctx context.Context, regions []kube.Region, ev 
 	var newest *regionLossRecord
 	declared := false
 	for _, r := range regions {
-		pod, out, err := c.onGit(ctx, r, regionLossDrills)
+		pod, out, err := c.inGitPod(ctx, r, regionLossDrills)
 		if err != nil {
-			return fmt.Errorf("region %s: %v", r.ID, err)
+			return fmt.Errorf("region %s: reading the drills: %v", r.ID, err)
 		}
 		for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
 			kind, rest, _ := strings.Cut(line, " ")

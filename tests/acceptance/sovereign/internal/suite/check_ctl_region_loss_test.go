@@ -16,7 +16,7 @@ import (
 // lossCluster is the kubectl of check CTL-G10 in the tests: two regions,
 // region-a the writer and region-b the follower.
 type lossCluster struct {
-	host        map[string]string   // region id -> database HOST of bp-gitea; absent: the own cluster
+	host        map[string]string   // region id -> database HOST of the Git server; absent: the own cluster
 	noGitDB     string              // the region without cluster gitea/gitea-pg
 	syncJob     string              // the region that runs the one-minute copy job
 	heads       map[string][]string // region id -> its answers to the heads script, one per read (the last repeats)
@@ -41,16 +41,25 @@ const lossPairReplica = `{"metadata": {"name": "shared-pg-replica", "namespace":
   "spec": {"replica": {"enabled": true, "source": "shared-pg"}},
   "status": {"currentPrimary": "shared-pg-replica-1", "instanceNames": ["shared-pg-replica-1"]}}`
 
+// lossTopology is a cluster of a pair in CNPG's distributed topology: no
+// spec.replica.enabled, both halves name the primary and themselves.
+func lossTopology(name, primary string) string {
+	return fmt.Sprintf(`{"metadata": {"name": %[1]q, "namespace": "shared-data"},
+	  "spec": {"replica": {"self": %[1]q, "primary": %[2]q, "source": %[2]q},
+	    "postgresql": {"synchronous": {"method": "first", "number": 1, "dataDurability": "required"}}},
+	  "status": {"currentPrimary": "%[1]s-1", "instanceNames": ["%[1]s-1"]}}`, name, primary)
+}
+
 func (f *lossCluster) kubectl(r kube.Region, _ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
 	call := r.ID + ": " + strings.Join(args, " ")
 	f.calls = append(f.calls, call)
 	switch {
-	case args[0] == "get" && args[1] == hrResource:
+	case args[0] == "exec" && args[3] == "gitea-7c9-y" && args[len(args)-1] == regionLossGitHost:
 		host, ok := f.host[r.ID]
 		if !ok {
 			host = regionLossGitOwnHost
 		}
-		return []byte(`{"spec": {"values": {"gitea": {"gitea": {"config": {"database": {"HOST": "` + host + `"}}}}}}}`), nil
+		return []byte(host + "\n"), nil
 	case args[0] == "get" && args[1] == regionLossCNPG && args[2] == regionLossGitDB:
 		if r.ID == f.noGitDB {
 			return nil, errors.New(`Error from server (NotFound): clusters.postgresql.cnpg.io "gitea-pg" not found`)
@@ -92,7 +101,7 @@ func (f *lossCluster) kubectl(r kube.Region, _ context.Context, stdin io.Reader,
 func lossGood() lossCluster {
 	return lossCluster{
 		heads: map[string][]string{
-			"region-a": {"openova/sovereign-regions.git " + lossHead1 + "\nacme/empty.git -\n"},
+			"region-a": {"openova/sovereign-regions.git " + lossHead1 + "\nacme/empty.git -\nopenova/openova.git " + lossHead2 + "\n"},
 			"region-b": {"openova/sovereign-regions.git " + lossHead1 + "\n"},
 		},
 		pairs:       lossPair,
@@ -125,6 +134,8 @@ func TestRegionLossCheck(t *testing.T) {
 		"the follower's Git server uses the shared pair": {func(f *lossCluster) {
 			f.host = map[string]string{"region-b": "shared-pg-mesh-rw.shared-data.svc.cluster.local:5432"}
 		}, 2, `region region-b: the Git server's database is "shared-pg-mesh-rw.shared-data.svc.cluster.local:5432"`},
+		"the follower's Git server names no database host": {func(f *lossCluster) { f.host = map[string]string{"region-b": ""} }, 2,
+			`region region-b: the Git server's database is "", not its own cluster`},
 		"the follower has no gitea-pg": {func(f *lossCluster) { f.noGitDB = "region-b" }, 2, `region region-b: get clusters.postgresql.cnpg.io gitea-pg`},
 		"the follower runs the one-minute job": {func(f *lossCluster) { f.syncJob = "region-b" }, 3,
 			"region region-b: CronJob gitea/region-git-sync copies Git every minute"},
@@ -138,8 +149,11 @@ func TestRegionLossCheck(t *testing.T) {
 			f.heads["region-a"] = []string{line + lossHead1 + "\n", line + lossHead2 + "\n"}
 			f.heads["region-b"] = []string{line + lossHead2 + "\n"}
 		}, 0, ""},
+		"the writer holds the repository that is not mirrored only": {func(f *lossCluster) {
+			f.heads["region-a"] = []string{"openova/openova.git " + lossHead1 + "\n"}
+		}, 4, "holds no mirrored repository with a commit; nothing is measured"},
 		"the writer has no commit": {func(f *lossCluster) { f.heads["region-a"] = []string{"acme/empty.git -\n"} }, 4,
-			"writer region-a: its Git server holds no repository with a commit; nothing is measured"},
+			"writer region-a: its Git server holds no mirrored repository with a commit; nothing is measured"},
 		"the heads script prints something else": {func(f *lossCluster) { f.heads["region-b"] = []string{"fatal: not a git repository\n"} }, 4,
 			`follower region-b: pod gitea-7c9-y printed "fatal: not a git repository"`},
 		"the pair streams to its own instance only": {func(f *lossCluster) { f.replication = "shared-pg-2 sync\nshared-pg-replica async\n" }, 5,
@@ -151,6 +165,15 @@ func TestRegionLossCheck(t *testing.T) {
 		}, 5, "shared-data/shared-pg streams to 0 synchronous standby(s) in a follower region, it declares 1"},
 		"the follower has no replica cluster": {func(f *lossCluster) { f.replicas = "" }, 5,
 			"shared-data/shared-pg streams to 0 synchronous standby(s) in a follower region, it declares 1"},
+		"the replica cluster names another primary": {func(f *lossCluster) {
+			f.pairs, f.replicas = lossTopology("shared-pg", "shared-pg"), lossTopology("shared-pg-replica", "shared-pg")
+		}, 0, ""},
+		"the synchronous standby on the follower is a primary of its own": {func(f *lossCluster) {
+			f.pairs, f.replicas = lossTopology("shared-pg", "shared-pg"), lossTopology("shared-pg-replica", "shared-pg-replica")
+		}, 5, "shared-data/shared-pg streams to 0 synchronous standby(s) in a follower region, it declares 1"},
+		"the cluster of the writer region names another primary": {func(f *lossCluster) {
+			f.pairs = lossTopology("shared-pg", "shared-pg-replica")
+		}, 5, "has no database pair at dataDurability required"},
 		"the pair names no instance": {func(f *lossCluster) {
 			f.pairs = strings.Replace(lossPair, `, "instanceNames": ["shared-pg-1", "shared-pg-2"]`, "", 1)
 		}, 5, "shared-data/shared-pg names no instance in status.instanceNames; nothing is measured"},

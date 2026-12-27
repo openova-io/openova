@@ -58,6 +58,7 @@ type fullSizeFake struct {
 	t                             *testing.T
 	nodes                         map[string]string // region -> the answer to get nodes
 	hostMTU, answers              map[string]string // node -> MTU of cilium_host (default 1500); "<node> <address>:<port>" -> "<exit> <bytes>"
+	registry                      map[string]string // region -> NETWORK_REGISTRY_JSON; without one the ConfigMap is not there
 	waitErr                       error
 	pods                          map[string]string // "<region>/<pod>" -> node
 	pod                           string            // the last object created with create -f -
@@ -65,7 +66,7 @@ type fullSizeFake struct {
 }
 
 func newFullSizeFake(t *testing.T) *fullSizeFake {
-	return &fullSizeFake{t: t, hostMTU: map[string]string{}, answers: map[string]string{}, pods: map[string]string{}, nodes: map[string]string{
+	return &fullSizeFake{t: t, hostMTU: map[string]string{}, registry: map[string]string{}, answers: map[string]string{}, pods: map[string]string{}, nodes: map[string]string{
 		"region-a": kubeList(fullSizeNodeObj("a-w4", "worker"), fullSizeNodeObj("a-w3", "worker"), fullSizeNodeObj("a-cp1", "control"),
 			fullSizeNodeObj("a-w2", "worker"), fullSizeNodeObj("a-w1", "notready"), fullSizeNodeObj("a-w0", "cordoned")),
 		"region-b": kubeList(fullSizeNodeObj("b-cp1", "control"), fullSizeNodeObj("b-w2", "worker"), fullSizeNodeObj("b-w1", "worker")),
@@ -82,6 +83,13 @@ func (f *fullSizeFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader
 		return []byte(f.nodes[r.ID]), nil
 	case verb == "get" && strings.Join(args, " ") == "-n kube-system get configmap cilium-config -o jsonpath={.data.mtu}":
 		return []byte("1500"), nil
+	case verb == "get" && strings.Join(args, " ") == "-n kube-system get configmap cilium-config -o jsonpath={.data.cluster-name}":
+		return []byte("cluster-" + r.ID + "\n"), nil
+	case verb == "get" && strings.Join(args, " ") == "-n flux-system get configmap sovereign-network-registry -o jsonpath={.data.NETWORK_REGISTRY_JSON}":
+		if f.registry[r.ID] == "" {
+			return nil, errors.New("not found")
+		}
+		return []byte(f.registry[r.ID]), nil
 	case verb == "create" && args[1] == "namespace":
 		f.created = append(f.created, r.ID+"/"+args[2])
 	case verb == "create":
@@ -183,6 +191,37 @@ func TestFullSizePathCheck(t *testing.T) {
 		f := newFullSizeFake(t)
 		f.hostMTU["b-w2"] = "1420"
 		fullSizeFails(t, f, "node b-w2 of region region-b: cilium_host has MTU 1420 and the interface eth0 that holds 10.0.2.22 has MTU 1500")
+	})
+	t.Run("a region with a site tunnel runs with the MTU of its own tunnel", func(t *testing.T) {
+		// tunnel is a fake whose region-b nodes have cilium_host at host and whose registry is registry.
+		tunnel := func(host, registry string) *fullSizeFake {
+			f := newFullSizeFake(t)
+			f.hostMTU["b-w1"], f.hostMTU["b-w2"], f.registry["region-b"] = host, host, registry
+			return f
+		}
+		doc := func(mtuB string) string {
+			return `{"mtu":1420,"regions":[{"clusterName":"cluster-region-a","siteTunnel":{"mtu":1380}},{"clusterName":"cluster-region-b","siteTunnel":{"mtu":` + mtuB + `}}]}`
+		}
+		r, failed := fullSizeRun(t, tunnel("1420", doc("1420")))
+		if failed != "" {
+			t.Errorf("want a pass with cilium_host at the tunnel's MTU, got %q", failed)
+		}
+		if e := r.run.Steps[7].Evidence; e["site_tunnel_mtu"] != 1420 || e["cilium_host_mtu"] != "1420" || e["interface_mtu"] != "1500" {
+			t.Errorf("the MTU step of b-w1 records %v", e)
+		}
+		for name, c := range map[string]struct{ host, registry, want string }{
+			"cilium_host at the interface's MTU":  {"1500", doc("1420"), "cilium_host has MTU 1500, the site tunnel of the region has MTU 1420"},
+			"cilium_host below the tunnel's MTU":  {"1380", doc("1420"), "cilium_host has MTU 1380, the site tunnel of the region has MTU 1420"},
+			"a tunnel the interface cannot carry": {"1600", doc("1600"), "the interface must carry it"},
+			"a tunnel of another region only": {"1420", `{"mtu":1420,"regions":[{"clusterName":"cluster-region-a","siteTunnel":{"mtu":1420}},{"clusterName":"cluster-region-b"}]}`,
+				"Cilium must run with the MTU of the node's interface"},
+			"a region the registry does not name": {"1420", `{"mtu":1420,"regions":[{"clusterName":"other","siteTunnel":{"mtu":1420}}]}`, "Cilium must run with the MTU of the node's interface"},
+			"a registry that is not JSON":         {"1420", "x", "Cilium must run with the MTU of the node's interface"},
+		} {
+			if _, failed := fullSizeRun(t, tunnel(c.host, c.registry)); strings.Count(failed, "\n") != 1 || strings.Count(failed, c.want) != 2 {
+				t.Errorf("%s: want the MTU step of b-w1 and b-w2 red with %q, got %q", name, c.want, failed)
+			}
+		}
 	})
 	t.Run("a transfer that does not end within 5 seconds fails", func(t *testing.T) {
 		f := newFullSizeFake(t)
