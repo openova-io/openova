@@ -1,0 +1,47 @@
+# bp-valkey-instance: one Valkey server for one Application (SVC-366).
+
+# cache    an evicting cache in memory: no append-only file, no volume. A
+#          restart of the pod starts empty.
+# durable  a data store: an append-only file, written to disk each second, on
+#          one volume; writes are refused when the memory is full. A restart of
+#          the pod reads the data back.
+# Choose it at the order: the volume of a StatefulSet cannot be added later.
+profile: cache
+
+# How much data the server holds, in MiB (Valkey's `maxmemory`). 0 takes the
+# default of the profile: 192 for cache, 1024 for durable. The memory limit of
+# the container follows from it: 4/3 of it for cache (256Mi), and twice of it
+# for durable (2Gi), because a rewrite of the append-only file copies memory.
+maxmemoryMiB: 0
+
+# The volume of profile durable; profile cache has none.
+volume:
+  size: 5Gi
+  # "" takes the default storage class of the cluster.
+  storageClass: ""
+
+global:
+  # The registry the image is named by. The nodes of a Sovereign pull
+  # docker.io through the platform's registry (its pull-through cache). To name
+  # that cache in the reference itself, set <registry host>/proxy-dockerhub.
+  imageRegistry: docker.io
+
+image:
+  repository: valkey/valkey
+  tag: 8.1.13-alpine
+  digest: sha256:082126f460d612af52b7266ca1b20e870a2f03487c680fabd1d6c053f6d2d6b1
+
+# The password, declared to platform/secrets-lib: a Job generates it in
+# OpenBao at mounted/<namespace>/shared/<release>-password/e<epoch>, once.
+# perRelease keeps two instances in one namespace apart (SEC-264). A new
+# password: raise the epoch, then restart the pods of the clients.
+generatedSecrets:
+  password:
+    delivery: mounted
+    scope: shared
+    perRelease: true
+    epoch: 1
+
+functionTest:
+  # Hard limit of the function test (`helm test`, docs/RUNBOOKS.md 4.5).
+  timeoutSeconds: 300
