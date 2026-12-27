@@ -792,6 +792,9 @@ jobs:
       - name: 'chart-strict-yaml | No published chart renders a manifest in which a mapping key stands twice, at its defaults, its own value files and the values of the kit'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/chart-strict-yaml
+      - name: 'tree-guards-run | Tests of the run of this job before a push, which reads every step above and below'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/tree-guards-run
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |
