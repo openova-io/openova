@@ -5,7 +5,7 @@
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
-  import { ATTEMPT_STRINGS, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt } from '../lib/checkoutAttempt';
+  import { ATTEMPT_STRINGS, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt } from '../lib/checkoutAttempt';
   import { creditCoversOrder, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
   import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
   import PinInput6 from './PinInput6.svelte';
@@ -55,7 +55,9 @@
   // #6971 — the grow choice as the quote echoed it (the cart's until it answers).
   const overage = $derived(overageSummary(quote, cart, null, formatOMR));
 
+  let offerReads = $state(0); // raised to read the offer again
   $effect(() => {
+    void offerReads;
     loadPublicPackages().then(documentOf).then(d => {
       doc = d;
       if (!d) { planNotice = PACKAGE_STRINGS.pricesUnavailable; return; }
@@ -386,36 +388,48 @@
     throw lastErr || new Error('Organization name is taken — please choose a different subdomain');
   }
 
+  // A repeat that is refused for its content says nothing about the first
+  // sending, which may still be on its way. So the question about the key follows
+  // at once, and its answer counts.
+  async function sendAgain(attempt: CheckoutAttempt) {
+    try {
+      return await createCheckout(attempt.purchase, attempt.key);
+    } catch (e: any) {
+      if (attempt.asksOnly || !refusesRepeat(e)) throw e;
+      return await createCheckout(questionAbout(attempt).purchase, attempt.key);
+    }
+  }
+
   // Send one kept order, the first time or again, and go to its Organization.
-  // It stays kept until an answer says what became of it.
+  // It stays kept until an answer says what became of it: "paid", "not placed",
+  // or a refusal of the first sending.
   async function sendAttempt(userId: string, attempt: CheckoutAttempt, repeated: boolean) {
     let billing: Awaited<ReturnType<typeof createCheckout>>;
     try {
-      billing = await createCheckout(attempt.purchase, attempt.key);
+      billing = repeated ? await sendAgain(attempt) : await createCheckout(attempt.purchase, attempt.key);
     } catch (e: any) {
-      if (saysAlreadyPaid(e)) {
-        // Paid, and billing started its Organization with that order.
-        endCheckoutAttempt(userId, attempt.key);
-        if (attempt.purchase.promo_code) localStorage.removeItem('org-pending-voucher');
+      const paid = saysAlreadyPaid(e);
+      if (!paid && !(repeated ? saysNotPlaced(e) : provesNoOrder(e?.status ?? 0))) {
+        // As it is stored: a session that ended meanwhile took the code out.
+        unanswered = unansweredCheckout(userId) ?? attempt;
+        throw e;
+      }
+      endCheckoutAttempt(userId, attempt.key);
+      if (paid && attempt.purchase.promo_code) localStorage.removeItem('org-pending-voucher');
+      // Billing also answers for an Organization that was deleted meanwhile.
+      const gone = repeated && await organizationGone(attempt.tenant.id);
+      if (paid && !gone) {
+        // Billing started its Organization with that order.
         openOrganization(attempt.tenant);
         return;
       }
-      // Without its Organization a kept order can never be answered: billing
-      // refuses everybody but the owner, before it looks at the key.
-      const gone = repeated && e?.status === 403 && await organizationGone(attempt.tenant.id);
-      if (gone || (attempt.asksOnly ? saysNotPlaced(e) : provesNoOrder(e?.status ?? 0, repeated))) {
-        endCheckoutAttempt(userId, attempt.key);
-        unanswered = unansweredCheckout(userId);
-      } else {
-        // As it is stored: a session that ended meanwhile took the code out.
-        unanswered = unansweredCheckout(userId) ?? attempt;
-      }
+      unanswered = unansweredCheckout(userId);
       throw gone ? new Error(ATTEMPT_STRINGS.organizationGone) : e;
     }
     // Only billing's own "paid" is the answer. A 200 that does not say so (a
     // proxy's page, an empty body) leaves the order kept.
     if (billing?.paid_by_credit !== true) {
-      unanswered = attempt;
+      unanswered = unansweredCheckout(userId) ?? attempt;
       throw new Error('Checkout did not complete. Please try again.');
     }
     endCheckoutAttempt(userId, attempt.key);
@@ -498,6 +512,7 @@
       if (unanswered?.key !== attempt.key) {
         provisionError = e?.message === ATTEMPT_STRINGS.organizationGone ? e.message : ATTEMPT_STRINGS.neverPlaced;
         balanceReads += 1;
+        offerReads += 1; // it may be what refused the repeat
       } else if (e instanceof RateLimitError) {
         provisionError = e.message;
       } else {

@@ -28,7 +28,8 @@ import (
 //     is closed and the answer is 409 with the code order-not-placed; so is the
 //     answer to every later request under the key, the first one included when
 //     it arrives late. "Not placed" is therefore final, and the customer can
-//     order anew without paying twice
+//     order anew without paying twice. It is answered also when the Organization
+//     is gone or no longer the caller's
 //   - no key: a repeat of the same content within unkeyedCheckoutKept is the
 //     same order
 const (
@@ -121,5 +122,24 @@ func writeCheckoutAnswer(w http.ResponseWriter, answer []byte) {
 	w.WriteHeader(http.StatusOK)
 	if _, err := w.Write(answer); err != nil {
 		slog.Warn("checkout: write answer", "error", err)
+	}
+}
+
+// answerQuestion says for good what became of the caller's own key, and orders
+// and starts nothing. It comes before the owner check: keys are looked up per
+// customer, so it tells nobody anything about another one's, and an order whose
+// Organization was deleted meanwhile would else never get an answer.
+func (h *Handler) answerQuestion(w http.ResponseWriter, r *http.Request, req checkoutRequest, userID, sentKey string) {
+	ctx := r.Context()
+	key, err := req.checkoutKey(sentKey, "")
+	if err == nil {
+		var cust *store.Customer
+		if cust, err = h.checkoutCustomer(ctx, userID, req.TenantID); err == nil {
+			err = h.Store.CloseCheckout(ctx, cust.ID, req.TenantID, key)
+		}
+	}
+	if !answerRepeatedCheckout(w, err) {
+		slog.Error("checkout: answer question", "error", err)
+		respond.Error(w, http.StatusInternalServerError, "failed to look up the order")
 	}
 }

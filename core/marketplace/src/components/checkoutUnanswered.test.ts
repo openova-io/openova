@@ -8,7 +8,7 @@ import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { logout } from '../lib/api';
-import { ATTEMPT_STRINGS, keepCheckoutAttempt, unansweredCheckout } from '../lib/checkoutAttempt';
+import { ATTEMPT_STRINGS, endCheckoutAttempt, keepCheckoutAttempt, unansweredCheckout } from '../lib/checkoutAttempt';
 import CheckoutStep from './CheckoutStep.svelte';
 
 const OFFER = JSON.parse(readFileSync(join(__dirname, '..', '..', 'fixtures', 'public-packages.json'), 'utf8'));
@@ -38,6 +38,40 @@ let stall = false; // the next checkout is on its way for longer than the browse
 let late: (() => unknown) | null = null; // ... and this lets it arrive
 let notOwner = false;
 let sessionOver = false;
+let plansOffered = ['s', 'm', 'l', 'xl'];
+let refuseRepeats: number | null = null; // every order is refused with this, before billing looks at its key
+let refuseQuestions: number | null = null; // ... and every question (0: no answer at all)
+// What came back for each key, and each kept order that left the browser
+// although nothing that came back says what became of it.
+let answers = new Map<string | null, { status: number; body?: any }[]>();
+let ended: string[] = [];
+let endedUnanswered: string[] = [];
+function answered(key: string): boolean {
+  const all = answers.get(key) ?? [];
+  return all.some((a) => a.body?.paid_by_credit === true || a.body?.code === 'idempotency-key-reused' || a.body?.code === 'order-not-placed')
+    // Each sending was refused: none is on its way.
+    || (all.length > 0 && all.every((a) => a.status >= 400 && a.status < 500 && a.status !== 408));
+}
+function watchKeptOrders() {
+  const keyIn = (name: string, text: string | null) => {
+    if (!name.startsWith('org-checkout-attempt:') || !text) return null;
+    try { return JSON.parse(text).key as string; } catch { return null; }
+  };
+  const { removeItem, setItem } = Storage.prototype;
+  const leaves = (key: string | null, next: string | null) => {
+    if (!key || key === next) return;
+    ended.push(key);
+    if (!answered(key)) endedUnanswered.push(key);
+  };
+  vi.spyOn(Storage.prototype, 'removeItem').mockImplementation(function (this: Storage, name: string) {
+    leaves(keyIn(name, this.getItem(name)), null);
+    removeItem.call(this, name);
+  });
+  vi.spyOn(Storage.prototype, 'setItem').mockImplementation(function (this: Storage, name: string, text: string) {
+    leaves(keyIn(name, this.getItem(name)), keyIn(name, text));
+    setItem.call(this, name, text);
+  });
+}
 
 function server(path: string, method: string, body: any, key: string | null): { status: number; body: unknown } {
   const ok = (b: unknown) => ({ status: 200, body: b });
@@ -68,7 +102,10 @@ function server(path: string, method: string, body: any, key: string | null): { 
   if (path === '/api/billing/checkout') {
     sent.push({ key, body });
     if (refuseNext) { const status = refuseNext; refuseNext = null; return { status, body: { error: 'x' } }; }
-    if (notOwner) return { status: 403, body: { error: 'not your Organization' } };
+    const refuse = body.asks_only ? refuseQuestions : refuseRepeats;
+    if (refuse) return { status: refuse, body: { error: 'x' } };
+    // A question is about the customer's own key: no Organization is touched.
+    if (notOwner && !body.asks_only) return { status: 403, body: { error: 'not your Organization' } };
     const notPlaced = { status: 409, body: { error: 'the order was not placed', code: 'order-not-placed' } };
     if (closed.has(key)) return notPlaced;
     const known = orders.find((o) => o.key === key && o.tenant === body.tenant_id && serverNow - o.at < 365 * 24);
@@ -77,6 +114,7 @@ function server(path: string, method: string, body: any, key: string | null): { 
     }
     if (known) return ok({ paid_by_credit: true, order_id: known.id });
     if (body.asks_only) { closed.add(key); return notPlaced; }
+    if (!plansOffered.includes(body.plan_id)) return { status: 400, body: { error: 'the package is not on offer' } };
     // overage_mode is capped when absent (checkOverage in core/services/billing).
     if (body.spend_limit_month && body.overage_mode !== 'grow') return { status: 400, body: { error: 'spend_limit_month applies only in grow mode' } };
     let b = balance;
@@ -138,26 +176,37 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   orgs = []; orders = []; balance = 0; vouchers = {}; redeemed = new Set();
   loseCheckoutAnswer = false; networkDown = false; orgsFailOnce = false; refuseNext = null; sent = [];
+  plansOffered = ['s', 'm', 'l', 'xl']; refuseRepeats = null; refuseQuestions = null;
+  answers = new Map(); ended = []; endedUnanswered = [];
+  watchKeptOrders();
   closed = new Set(); stall = false; late = null; notOwner = false; sessionOver = false;
   serverNow = 0; raw200 = null; reused = false; loseCreateAnswer = false; holdCheckout = null;
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
-    if (networkDown) throw new TypeError('Failed to fetch');
     const path = new URL(input, 'https://x').pathname;
+    const key = new Headers(init?.headers).get('Idempotency-Key');
+    const came = (a: { status: number; body?: unknown }) => {
+      if (path === '/api/billing/checkout') answers.set(key, [...(answers.get(key) ?? []), a]);
+    };
+    const failed = () => { came({ status: 0 }); return new TypeError('Failed to fetch'); };
+    if (networkDown) throw failed();
     if (path === '/api/billing/checkout' && raw200 !== null) {
       const text = raw200;
       raw200 = null;
+      came({ status: 200 });
       return new Response(text, { status: 200 });
     }
-    const arrive = () => server(path, (init?.method ?? 'GET').toUpperCase(), init?.body ? JSON.parse(String(init.body)) : null,
-      new Headers(init?.headers).get('Idempotency-Key'));
+    const arrive = () => server(path, (init?.method ?? 'GET').toUpperCase(), init?.body ? JSON.parse(String(init.body)) : null, key);
     if (path === '/api/billing/checkout' && stall) {
       stall = false;
-      late = arrive;
-      throw new TypeError('Failed to fetch');
+      // It passed the look at the offer when it was sent and waits after it.
+      late = () => { const now = plansOffered; plansOffered = ['s', 'm', 'l', 'xl']; const a = arrive(); plansOffered = now; return a; };
+      throw failed();
     }
+    if (path === '/api/billing/checkout' && refuseQuestions === 0 && JSON.parse(String(init?.body)).asks_only) throw failed();
     const a = arrive();
-    if (path === '/api/billing/checkout' && loseCheckoutAnswer) throw new TypeError('Failed to fetch');
+    if (path === '/api/billing/checkout' && loseCheckoutAnswer) throw failed();
     if (path === '/api/billing/checkout' && holdCheckout) await holdCheckout;
+    came(a);
     if (path === '/api/tenant/orgs' && init?.method === 'POST' && loseCreateAnswer) {
       loseCreateAnswer = false;
       throw new TypeError('Failed to fetch');
@@ -176,6 +225,7 @@ afterEach(() => {
   vi.useRealTimers();
   localStorage.clear();
   document.body.innerHTML = '';
+  expect(endedUnanswered, 'kept orders that ended without billing saying "paid" or "not placed"').toEqual([]);
 });
 
 describe('checkout — an order whose answer was lost is paid once', () => {
@@ -275,7 +325,7 @@ describe('checkout — an order whose answer was lost is paid once', () => {
     expect(orders).toHaveLength(1);
   });
 
-  it.each([401, 403, 429, 500, 503])('a repeat answered %i does not say the first was unpaid: the order stays kept', async (status) => {
+  it.each([401, 408, 429, 500, 503])('a repeat answered %i does not say the first was unpaid: the order stays kept', async (status) => {
     balance = 20_000;
     loseCheckoutAnswer = true;
     await load();
@@ -290,6 +340,90 @@ describe('checkout — an order whose answer was lost is paid once', () => {
     await load();
     await press();
     expect(orders).toHaveLength(1);
+  });
+
+  // The refusals billing (or something before it) can give a repeat. Each is
+  // about the request, never about the first sending of the same order.
+  const REFUSALS = [400, 401, 402, 403, 404, 408, 409, 410, 413, 422, 429, 500, 502, 503, 504];
+  const QUESTION_REFUSALS = [0, 400, 403, 404, 408, 409, 422, 429, 500, 503];
+  it.each(REFUSALS.flatMap((s) => QUESTION_REFUSALS.map((q) => [s, q])))(
+    'a repeat refused with %i while the question gets %i: the order stays kept and is paid once', async (status, question) => {
+      balance = 20_000;
+      stall = true;
+      await load();
+      await press();
+      const key = sent[0]?.key ?? unansweredCheckout('user-1')!.key;
+      refuseRepeats = status;
+      refuseQuestions = question;
+      await press();
+      expect(unansweredCheckout('user-1')?.key).toBe(key);
+      expect(ended).toEqual([]);
+      expect(panel()).not.toBeNull();
+      expect(error()).not.toBe('');
+      expect(error()).not.toBe(ATTEMPT_STRINGS.neverPlaced);
+      refuseRepeats = null;
+      refuseQuestions = null;
+      late!();
+      localStorage.setItem('org-token', 'tok-1');
+      await load();
+      await press();
+      expect(orders).toHaveLength(1);
+      expect(balance).toBe(20_000 - TOTAL);
+      expect(ended).toEqual([key]);
+    });
+
+  it.each([400, 402, 403, 404, 409, 410, 413, 422])('a repeat refused with %i, the first one paid: the question finds it and its console opens', async (status) => {
+    await lost();
+    refuseRepeats = status;
+    await press();
+    expect(sent.at(-1)).toMatchObject({ key: sent[0].key, body: { asks_only: true } });
+    expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+    expect(unansweredCheckout('user-1')).toBeNull();
+    expect(orders).toHaveLength(1);
+  });
+
+  describe('the offer changed while the order is on its way', () => {
+    async function refusedForTheOffer() {
+      balance = 50_000;
+      stall = true;
+      await load();
+      await press();
+      plansOffered = ['s', 'l', 'xl'];
+      await press();
+      expect(error()).toBe(ATTEMPT_STRINGS.neverPlaced);
+      expect(panel()).toBeNull();
+    }
+    async function orderTheNewOffer() {
+      localStorage.setItem('org-cart', JSON.stringify({ ...CART, plan: 'l', planName: 'L', packageSku: 'plan.l' }));
+      await load();
+      await press();
+    }
+
+    it('the first one lands after the refusal: one order, one debit', async () => {
+      await refusedForTheOffer();
+      late!();
+      await orderTheNewOffer();
+      expect(orders).toHaveLength(1);
+      expect(JSON.parse(orders[0].body).plan_id).toBe('l');
+      expect(balance).toBe(50_000 - TOTAL);
+    });
+
+    it('the first one lands after the new order: one order, one debit', async () => {
+      await refusedForTheOffer();
+      await orderTheNewOffer();
+      late!();
+      expect(orders).toHaveLength(1);
+      expect(balance).toBe(50_000 - TOTAL);
+    });
+
+    it('the first one never lands: the customer orders the new offer, one debit', async () => {
+      await refusedForTheOffer();
+      expect(sent.at(-1)!.body.asks_only).toBe(true);
+      await orderTheNewOffer();
+      expect(orders).toHaveLength(1);
+      expect(JSON.parse(orders[0].body).plan_id).toBe('l');
+      expect(balance).toBe(50_000 - TOTAL);
+    });
   });
 
   it('a first order that was refused is not kept: the customer changes it and orders', async () => {
@@ -404,6 +538,10 @@ describe('checkout — an order whose answer was lost is paid once', () => {
     holdCheckout = new Promise((r) => { answer = r; });
     await load();
     await press();
+    // The other tab asked about this order, heard "paid", and ordered another one.
+    const first = unansweredCheckout('user-1')!.key;
+    answers.set(first, [{ status: 422, body: { code: 'idempotency-key-reused' } }]);
+    endCheckoutAttempt('user-1', first);
     const other = keepCheckoutAttempt('user-1', { plan_id: 'l', apps: [], addons: [], package_sku: 'plan.l', tenant_id: 'tenant-2' },
       { id: 'tenant-2', slug: 'two' });
     answer();
@@ -579,15 +717,40 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       expect(panel()).toBeNull();
     });
 
-    it('the list cannot be read: nothing changes', async () => {
+    it('the Organization is gone and the question gets no answer: the order stays kept', async () => {
       await lost();
       orgs = [];
       notOwner = true;
-      orgsFailOnce = true;
+      refuseQuestions = 0;
       await press();
       expect(panel()).not.toBeNull();
       expect(error()).toBe(ATTEMPT_STRINGS.stillNoAnswer);
       expect(unansweredCheckout('user-1')?.key).toBe(sent[0].key);
+    });
+
+    it('the Organization is gone and the first one is still on its way: it is refused when it lands', async () => {
+      balance = 20_000;
+      stall = true;
+      await load();
+      await press();
+      orgs = [];
+      notOwner = true;
+      await press();
+      expect(error()).toBe(ATTEMPT_STRINGS.organizationGone);
+      notOwner = false;
+      late!();
+      await press();
+      expect(orders).toHaveLength(1);
+      expect(balance).toBe(20_000 - TOTAL);
+    });
+
+    it('paid, and the list cannot be read: the paid Organization opens', async () => {
+      await lost();
+      notOwner = true;
+      orgsFailOnce = true;
+      await press();
+      expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+      expect(orders).toHaveLength(1);
     });
   });
 
