@@ -247,25 +247,40 @@ func (b *boot) resolver(ctx context.Context) error {
 		b.logf("[resolver] systemd-resolved not active: unchanged")
 		return nil
 	}
+	// The kubelet hands the search domains of /etc/resolv.conf to every Pod, and
+	// a Pod then asks the network's servers for each short name with that domain
+	// first. So the file holds the network's servers and not the search domain of
+	// its DHCP. It is read before the restart, which empties it for a moment.
+	const resolved = "/run/systemd/resolve/resolv.conf"
+	data, _ := os.ReadFile(b.path(resolved)) // #nosec G304 -- the resolver's own file; a missing file counts zero
+	var servers strings.Builder
+	n := 0
+	for _, l := range strings.Split(string(data), "\n") {
+		if strings.HasPrefix(l, "nameserver") {
+			servers.WriteString(l + "\n")
+			n++
+		}
+	}
 	if err := writeFile(b.path("/etc/systemd/resolved.conf.d/90-no-stub.conf"), []byte("[Resolve]\nDNSStubListener=no\n"), 0o644); err != nil {
+		return err
+	}
+	conf := b.path("/etc/resolv.conf")
+	next := b.path("/etc/resolv.new")
+	if err := os.Remove(next); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+	if n > 0 {
+		if err := writeFile(next, []byte(servers.String()), 0o644); err != nil {
+			return err
+		}
+	} else if err := os.Symlink(resolved, next); err != nil {
+		return err
+	}
+	if err := os.Rename(next, conf); err != nil {
 		return err
 	}
 	if _, err := b.r.Run(ctx, Cmd{Name: "systemctl", Args: []string{"restart", "systemd-resolved"}}); err != nil {
 		return err
-	}
-	link := b.path("/etc/resolv.conf")
-	if err := os.Remove(link); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		return err
-	}
-	if err := os.Symlink("/run/systemd/resolve/resolv.conf", link); err != nil {
-		return err
-	}
-	data, _ := os.ReadFile(b.path("/run/systemd/resolve/resolv.conf")) // #nosec G304 -- the resolver's own file; a missing file counts zero
-	n := 0
-	for _, l := range strings.Split(string(data), "\n") {
-		if strings.HasPrefix(l, "nameserver") {
-			n++
-		}
 	}
 	b.logf("[resolver] stub off: %d servers", n)
 	return nil
