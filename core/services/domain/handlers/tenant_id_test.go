@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -128,7 +129,7 @@ func TestCheckTenantMembership_EscapesTheID(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r.RequestURI }))
 	defer srv.Close()
 	h := &Handler{TenantURL: srv.URL, TenantClient: http.DefaultClient}
-	h.checkTenantMembership(t.Context(), "Bearer x", "a/b?c#d")
+	h.checkTenantMembership(context.Background(), "Bearer x", "a/b?c#d")
 	if want := orgroutes.Path(orgroutes.Organization, "a/b?c#d"); got != want || strings.ContainsAny(got, "?#") {
 		t.Errorf("the tenant service was asked for %q, want %q", got, want)
 	}

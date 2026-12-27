@@ -116,7 +116,7 @@ func (h *Handler) GetTenantBackingServices(w http.ResponseWriter, r *http.Reques
 	// The inner namespace is NOT a constant. This used to hardcode
 	// `-x-apps-x-vcluster`, but since #4290 the inner namespace is the Org slug,
 	// so real pods look like `umami-7c4df67dc6-vdwb7-x-theta-corp-x-vcluster`.
-	// Verified live on hw290: ZERO pods across the whole cluster carried the
+	// Verified on a running Sovereign: ZERO pods across the whole cluster carried the
 	// hardcoded `-x-apps-x-vcluster` form, so this matched nothing and every
 	// service reported "not_found" — a silent, total miss that looked like an
 	// answer.
