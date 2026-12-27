@@ -12,9 +12,19 @@ import (
 	"time"
 )
 
-// stoppedCode is the exit code of a workflow that was stopped together with its run (TERM: a newer
-// head, relight.sh, stop-installs.sh): whoever stopped it answers for its jobs.
+// stoppedCode is the exit code of a workflow that was stopped (TERM). Stopped together with its run
+// or on this machine (a newer head, relight.sh, stop-installs.sh), whoever stopped it answers for
+// its jobs. Stopped on another machine alone, its run goes on and nobody else answers for them:
+// light-remote.sh then leaves stoppedThere, whose text is the reason their statuses give.
 const stoppedCode = 143
+
+func stoppedThere(run, wf string) string {
+	b, err := os.ReadFile(filepath.Join(run, ".stopped-"+stem(wf))) // #nosec G304 -- a file of the run folder
+	if err != nil {
+		return ""
+	}
+	return strings.TrimSpace(string(b))
+}
 
 // runUnrun is called by run-pr.sh after every workflow of a round has ended. A workflow that ends
 // without a result for a job it was selected for (it died before act ran, or its results never
@@ -42,7 +52,11 @@ func runUnrun(args []string) error {
 }
 
 func unrun(p *poster, run, wf, runner string, code int) error {
-	if _, err := os.Stat(filepath.Join(run, "stopped")); code == stoppedCode || err == nil {
+	there := ""
+	if code == stoppedCode {
+		there = stoppedThere(run, wf)
+	}
+	if _, err := os.Stat(filepath.Join(run, "stopped")); err == nil || (code == stoppedCode && there == "") {
 		return nil
 	}
 	all, err := readSelection(filepath.Join(run, "selection.tsv"))
@@ -95,6 +109,9 @@ func unrun(p *poster, run, wf, runner string, code int) error {
 	desc := "the workflow did not run: " + firstWords(lines, code)
 	if started {
 		desc = fmt.Sprintf("the workflow ended (exit %d) without judging this job: %s", code, lastWords(lines))
+	}
+	if there != "" {
+		desc = there
 	}
 	logdir := filepath.Dir(run)
 	if err := os.MkdirAll(filepath.Join(logdir, "state"), 0o750); err != nil {

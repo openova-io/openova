@@ -261,7 +261,7 @@ awk -F'\t' -v held=" $(tr '\n' ' ' < "$run/held.txt")" 'index(held, " " $2 " ") 
       log "host workflow $wf waits for a machine"
       code=0
       sh "$here/host-run.sh" "$run" "$wf" $((34600 + n)) > "$run/out-${wf%.y*ml}.txt" 2>&1 < /dev/null || code=$?
-      [ "$code" = 0 ] || log "host workflow $wf failed"
+      case "$code" in 0) ;; 143) log "host workflow $wf was stopped" ;; *) log "host workflow $wf failed" ;; esac
       ownci unrun -run "$run" -workflow "$wf" -code "$code" -sha "$head_sha" -repo "$REPO" 2>&1 < /dev/null \
         || log "host workflow $wf ended without a result for every job"
       log "host workflow $wf ended"
@@ -295,6 +295,7 @@ done < "$run/light-workflows.txt" | xargs -r -P "$PARALLEL" -L 1 sh -c '
   [ "$code" = 0 ] || r=failed
   # Every job it was selected for has a final state now, or it is not ok (ownci/unrun.go).
   ownci unrun -run "$run" -workflow "$wf" -code "$code" -sha "$sha" -repo "$repo" 2>&1 || r=failed
+  [ "$code" != 143 ] || r=stopped
   printf "%s end   %s %s\n" "$(date -u +%H:%M:%S)" "$wf" "$r"
 ' sh "$run" "$here" "$REPO" "$head_sha" || true
 

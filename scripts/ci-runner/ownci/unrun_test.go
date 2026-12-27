@@ -89,6 +89,7 @@ func TestUnrunJudgesOnlyWhatIsLeft(t *testing.T) {
 		name, results, output string
 		code                  int
 		stopped               bool
+		there                 string
 		want                  map[string]string // context: the status posted, "" for none
 	}{
 		{name: "every job is judged", results: start + one + rest, code: 1, want: map[string]string{"one": "", "two": ""}},
@@ -100,12 +101,18 @@ func TestUnrunJudgesOnlyWhatIsLeft(t *testing.T) {
 		{name: "a note of run-workflow.sh is the reason", output: "light-remote: a\nrun-workflow: a secret is missing\nlight-remote: b\n", code: 2,
 			want: map[string]string{"one": "error: the workflow did not run: run-workflow: a secret is missing"}},
 		{name: "stopped with its run", code: stoppedCode, want: map[string]string{"one": "", "two": ""}},
+		{name: "stopped on another machine, its run goes on", results: start + one, output: "x\n", code: stoppedCode, there: "the workflow was stopped on m\n",
+			want: map[string]string{"one": "", "two": "error: the workflow was stopped on m"}},
+		{name: "stopped there, then the run too", code: stoppedCode, stopped: true, there: "the workflow was stopped on m\n", want: map[string]string{"one": "", "two": ""}},
 		{name: "the run was stopped", code: 1, stopped: true, want: map[string]string{"one": "", "two": ""}},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			run, _ := unrunRound(t, c.results, c.output)
 			if c.stopped {
 				put(t, filepath.Join(run, "stopped"), "", 0o600)
+			}
+			if c.there != "" {
+				put(t, filepath.Join(run, ".stopped-w"), c.there, 0o600)
 			}
 			p := newPoster("o/r", "sha", "", true)
 			err := unrun(p, run, "w.yaml", "r", c.code)
@@ -251,12 +258,16 @@ func TestLightRemoteReturnsHowTheWorkflowEnded(t *testing.T) {
 		leftover       bool
 		code           int
 		mode           string // "" = light
+		says           string
 	}{
 		{name: "it succeeded", workflow: "echo done", code: 0},
 		{name: "it died before it ran", workflow: "echo 'yq: Text file busy'; exit 1", code: 1},
 		{name: "it asks for something", workflow: "exit 2", code: 2},
 		{name: "it was killed", workflow: "kill -9 $$", code: 137},
-		{name: "it was stopped there, not with this run", workflow: "kill -15 $$", code: 1},
+		{name: "it was stopped there, not with this run", workflow: "kill -15 $$", code: 143, says: "w.yaml was stopped on other-1"},
+		{name: "it answers a stop itself", workflow: "exit 143", code: 143, says: "w.yaml was stopped on other-1"},
+		{name: "its lease ran out, and the contact is back", workflow: ": > \"$LEASE.lost\"; exit 143", code: 99, says: "ran here"},
+		{name: "it ended by itself as its lease ran out", workflow: ": > \"$LEASE.lost\"; exit 3", code: 3},
 		{name: "an earlier run's failed unit has its name", workflow: "echo done", leftover: true, code: 0},
 		{name: "a host workflow", workflow: "echo done", code: 0, mode: "host"},
 		{name: "a host workflow gives its place up there", workflow: "exit 77", code: 77, mode: "host"},
@@ -290,12 +301,12 @@ func TestLightRemoteReturnsHowTheWorkflowEnded(t *testing.T) {
 				script = strings.ReplaceAll(script, from, to)
 			}
 			put(t, filepath.Join(dir, "opt", "light-remote.sh"), script, 0o600)
-			out, code := runScript("sh '"+filepath.Join(dir, "opt", "light-remote.sh")+"' '"+run+"' w.yaml 1 other-1 "+c.mode, bin, "UNITS="+units, "WORKFLOW="+c.workflow,
+			out, code := runScript("sh '"+filepath.Join(dir, "opt", "light-remote.sh")+"' '"+run+"' w.yaml 1 other-1 "+c.mode, bin, "UNITS="+units, "WORKFLOW="+c.workflow, "LEASE="+filepath.Join(run, ".lease-w"),
 				"OWNCI_HOST_SINCE=1700000000", "OWNCI_HOST_REPICK=120")
 			if code != c.code {
 				t.Errorf("exit %d, want %d:\n%s", code, c.code, out)
 			}
-			if !strings.Contains(out, "light-remote: w.yaml ended on other-1") {
+			if !strings.Contains(out, "light-remote: w.yaml ended on other-1") || !strings.Contains(out, c.says) {
 				t.Errorf("output:\n%s", out)
 			}
 			mode := c.mode
@@ -310,6 +321,13 @@ func TestLightRemoteReturnsHowTheWorkflowEnded(t *testing.T) {
 			}
 			if left, _ := filepath.Glob(filepath.Join(units, "ownci-*")); len(left) != 0 {
 				t.Errorf("the unit is left behind: %v", left)
+			}
+			if left, _ := filepath.Glob(filepath.Join(run, ".lease-*")); len(left) != 0 {
+				t.Errorf("the lease is left behind: %v", left)
+			}
+			_, err := os.Stat(filepath.Join(run, ".stopped-w"))
+			if (err == nil) != (c.code == stoppedCode) {
+				t.Errorf("the word for ownci unrun that it was stopped there: %v", err)
 			}
 		})
 	}

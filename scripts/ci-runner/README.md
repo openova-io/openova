@@ -71,7 +71,10 @@ workflow runs for several pull requests at once; the steps read the original nam
 machine run no head and no install: `run-pr.sh` of the install machines hands it their light
 workflows (`light-remote.sh`: the run folder is copied there once per run, the workflow runs in a
 unit of its own in that machine's queue, the priority file first, and its output, job logs and
-results come back; when it does not answer, the workflow runs where its head runs). Its limits
+results come back; when it does not answer, the workflow runs where its head runs). The unit there runs under a
+lease: every look of `light-remote.sh` renews it, and a unit whose lease nobody renewed for
+`OWNCI_LIGHT_LOST` (180) seconds ends by itself, so a run whose first machine is gone keeps no
+machine busy. Its limits
 are in its `/etc/ownci/machine.env` (ci-runner-3: `OWNCI_MAX_LIGHT=14`, `OWNCI_MAX_LOAD=32`; the
 memory rule unchanged). `relight.sh <pr>` hands the light workflows of a running head that have
 not started yet to it. The unit there is kept when it fails, until its exit status is read: a unit
@@ -100,6 +103,8 @@ result of every job it was selected for. A job without one gets the status `erro
 did not run:" with the first line of the workflow's output (or "the workflow ended (exit N)
 without judging this job:" with the last line, when act had begun), and the log of the run says
 that the workflow failed. Nothing is run again by itself. A run that was stopped is left as it is.
+A stopped workflow ends with 143 on every machine; one that was stopped on another machine while its
+run goes on gets `error` "the workflow was stopped on <machine>".
 
 **Programs of the machine.** The host workflows (`host-jobs.txt`) run on the machine, beside the
 light workflows of other pull requests. One that needs a program in `/usr/local/bin` writes it
