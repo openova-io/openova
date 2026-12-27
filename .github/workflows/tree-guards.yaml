@@ -699,6 +699,12 @@ jobs:
       - name: 'storefront-list | The storefront application list is the one the Blueprints give, and docs/ledger/storefront-sold-before-supported.txt names no Blueprint it did not name at the base (go run ./cmd/storefront-list in tools/guards writes the list)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/storefront-list --check --base HEAD^1
+      - name: 'blueprint-modes | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/blueprint-modes
+      - name: 'blueprint-modes | The topology default of every Blueprint is one of the modes its placementSchema allows, so the platform never chooses a placement it then refuses'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/blueprint-modes
       - name: 'base-workspace-observe | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./cmd/check-base-workspace-observe
