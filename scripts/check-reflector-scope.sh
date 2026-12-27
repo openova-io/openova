@@ -3,8 +3,9 @@
 #
 # No new wide reflector scope and no new use of the legacy cluster-wide
 # store: (a) a reflection-auto-namespaces value that is empty or holds .*
-# or [a-z], outside comments, under infra/, clusters/, own chart templates
-# and Go code; (b) in an own chart template that declares an ExternalSecret
+# or [a-z], or a reflection-auto-enabled mark without any such list beside
+# it (also in annotations that an operator inherits to its Secrets), outside
+# comments, under infra/, clusters/, own chart templates and Go code; (b) in an own chart template that declares an ExternalSecret
 # or a PushSecret, a 'name:' line naming the store vault-region1.
 #
 # Allow-list: scripts/secret-guard-baselines/check-reflector-scope.txt, one
