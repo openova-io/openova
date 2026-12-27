@@ -232,6 +232,7 @@ POST /api/v1/internal/deployments/import-released lifecycle.(*RecordsMove).Impor
 POST /api/v1/internal/jobs/import handler.(*Handler).HandleJobsImport-fm 2
 POST /api/v1/internal/organizations orgintake.(*Route).HandleCreate-fm 1
 POST /api/v1/internal/organizations/{id}/applications orgintake.(*Route).HandleApplications-fm 1
+POST /api/v1/internal/sign-in-codes signinrelay.(*Route).HandleCode-fm 1
 POST /api/v1/migration/migrations/{name}/accept migration.(*Route).Accept-fm 3
 POST /api/v1/migration/migrations/{name}/cancel migration.(*Route).Cancel-fm 3
 POST /api/v1/migration/migrations/{name}/cutover migration.(*Route).Cutover-fm 3

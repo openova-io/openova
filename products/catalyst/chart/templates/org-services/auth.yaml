@@ -173,6 +173,14 @@ spec:
                 secretKeyRef:
                   name: org-services-secrets
                   key: ADMIN_PASSWORD
+            {{- if include "catalyst.signInCodesByNotification" . }}
+            # The storefront's sign-in code goes to catalyst-api, the caller
+            # the parent's notification service knows (ADR-0049).
+            - name: CATALYST_API_URL
+              value: "http://catalyst-api.catalyst-system.svc.cluster.local:8080"
+            - name: CATALYST_API_TOKEN_FILE
+              value: /var/run/secrets/catalyst-api/token
+            {{- end }}
           resources:
             requests:
               cpu: 25m
@@ -203,6 +211,11 @@ spec:
             {{- if include "catalyst.orgMailLoginMounted" . }}
             {{- include "catalyst.orgMailLoginMount" . | nindent 12 }}
             {{- end }}
+            {{- if include "catalyst.signInCodesByNotification" . }}
+            - name: catalyst-api-token
+              mountPath: /var/run/secrets/catalyst-api
+              readOnly: true
+            {{- end }}
       volumes:
         - name: openova-secrets
           csi:
@@ -212,6 +225,14 @@ spec:
               secretProviderClass: auth
         {{- if include "catalyst.orgMailLoginMounted" . }}
         {{- include "catalyst.orgMailLoginVolume" . | nindent 8 }}
+        {{- end }}
+        {{- if include "catalyst.signInCodesByNotification" . }}
+        - name: catalyst-api-token
+          projected:
+            sources:
+              - serviceAccountToken:
+                  path: token
+                  expirationSeconds: 3600
         {{- end }}
 ---
 apiVersion: v1
