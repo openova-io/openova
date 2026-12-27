@@ -835,6 +835,11 @@ delegatedZone:
   name: ""
   lbIP: ""
   consoleLBIP: ""
+  # ADR-0048: each region has a registry of its own. With two or more edge
+  # addresses the writer then answers registry.<name> with its own edge address
+  # alone instead of the failover set of *.<name>. Kit slot 11 fills it with
+  # SOVEREIGN_REGISTRY_PER_REGION; false writes no such record.
+  registryPerRegion: false
   ttl: 300
 
 # ─── Regions: every zone the same in every region (NET-200) ──────────────

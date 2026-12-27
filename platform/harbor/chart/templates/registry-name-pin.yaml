@@ -1,0 +1,47 @@
+{{- /*
+ADR-0048: the registry's name answers this region's own registry, from the
+installation on.
+
+The Sovereign's public zone answers *.<fqdn> with the first region whose port
+443 answers, so a Pod could reach another region's registry, which has other
+images. This server block of the cluster's DNS (k3s CoreDNS imports every key
+*.server of the ConfigMap kube-system/coredns-custom) answers gateway.host with
+the load balancer addresses of this region's own gateway Service, in every
+region.
+
+The answer comes from the Service's status (CoreDNS plugin k8s_external), so it
+follows the live addresses: until the gateway has one the name does not
+resolve, and a node that joins or leaves the edge needs no new pin. It is never
+the ClusterIP: the gateway listens on the host network and the ClusterIP's only
+backend is 127.0.0.1, so it answers on a gateway node and times out on every
+other one.
+
+The key is the one the cutover's step harbor-prewarm writes later
+(platform/self-sovereign-cutover, install_coredns_registry_pin), which replaces
+this block with the same answer: two blocks for one name would stop CoreDNS.
+Other keys of the ConfigMap have other writers and stay theirs. The policy
+"keep" leaves the ConfigMap when the release goes, because of those writers.
+*/ -}}
+{{- $cr := .Values.crossRegion | default dict -}}
+{{- if $cr.regionLocal -}}
+{{- $host := required "gateway.host is required with crossRegion.regionLocal" .Values.gateway.host -}}
+{{- $target := required "crossRegion.gatewayService is required with crossRegion.regionLocal" $cr.gatewayService -}}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: coredns-custom
+  namespace: kube-system
+  annotations:
+    helm.sh/resource-policy: keep
+data:
+  cutover-registry-pin.server: |
+    {{ $host }}:53 {
+        errors
+        cache 30
+        rewrite name exact {{ $host }} {{ $target }}.gateway.internal
+        k8s_external gateway.internal
+        kubernetes cluster.local {
+            noendpoints
+        }
+    }
+{{- end }}

@@ -207,12 +207,16 @@ var variableClasses = map[string]varClass{
 	"SOVEREIGN_ENABLE_SHARED_PG": classCopied, "SOVEREIGN_FQDN": classCopied,
 	"SOVEREIGN_FQDN_DASHED": classCopied, "SOVEREIGN_FQDN_SLUG": classCopied,
 	"SOVEREIGN_GATEWAY_HTTPS_PORT": classCopied, "SOVEREIGN_GATEWAY_HTTP_PORT": classCopied,
+	// The two GITEA_PG keys here, the GRAFANA_DB and the three SME_PG keys: no
+	// kit file reads them and first boot no longer writes them; a Sovereign
+	// installed before still carries them.
 	"SOVEREIGN_GITEA_PG_OWN_CLUSTER":       classCopied,
 	"SOVEREIGN_GITEA_PG_SECRET":            classCopied,
 	"SOVEREIGN_GRAFANA_DB_SECRET_OPTIONAL": classCopied,
-	"SOVEREIGN_HARBOR_PG_OWN_CLUSTER":      classCopied,
-	"SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER":    classCopied,
-	"SOVEREIGN_OWNER_EMAIL":                classCopied, "SOVEREIGN_PDA_PG_OWN_CLUSTER": classCopied,
+	// ADR-0048, fixed when the Sovereign is installed.
+	"SOVEREIGN_REGISTRY_PER_REGION":     classCopied,
+	"SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER": classCopied,
+	"SOVEREIGN_OWNER_EMAIL":             classCopied, "SOVEREIGN_PDA_PG_OWN_CLUSTER": classCopied,
 	"SOVEREIGN_PDA_PG_SECRET": classCopied, "SOVEREIGN_SME_PG_HOST": classCopied,
 	"SOVEREIGN_SME_PG_OWN_CLUSTER": classCopied, "SOVEREIGN_SME_PG_SECRET": classCopied,
 	"TENANT_PARENT_DOMAIN": classCopied, "WILDCARD_CERT_ISSUER": classCopied,
@@ -236,9 +240,13 @@ var variableClasses = map[string]varClass{
 	"SOVEREIGN_REPLICA_REGION":   classComputed, // :1351 / :889-891
 	"SOVEREIGN_GITEA_PG_HOST":    classComputed, // tftpl:750, on the replica
 	"SOVEREIGN_HARBOR_PG_HOST":   classComputed, // tftpl:752, on the replica
-	"SOVEREIGN_KEYCLOAK_PG_HOST": classComputed, // tftpl:756, on the replica
-	"CILIUM_MESH_ENABLED":        classComputed, // tftpl:686-687, on the replica
-	"CILIUM_MESH_AUTH_MODE":      classComputed, // tftpl:686-689, on the replica
+	// The registry of a region other than the first (ADR-0048).
+	"SOVEREIGN_HARBOR_PG_OWN_CLUSTER": classComputed,
+	"SOVEREIGN_HARBOR_PG_SECRET":      classComputed,
+	"SOVEREIGN_REGISTRY_STORAGE_PATH": classComputed,
+	"SOVEREIGN_KEYCLOAK_PG_HOST":      classComputed, // tftpl:756, on the replica
+	"CILIUM_MESH_ENABLED":             classComputed, // tftpl:686-687, on the replica
+	"CILIUM_MESH_AUTH_MODE":           classComputed, // tftpl:686-689, on the replica
 	// The lists of every region in order, the new one appended by
 	// appendRegionLists: :1363-1372 / :922-925.
 	regionsJSONKey: classComputed, configuredRegionsKey: classComputed,
@@ -839,6 +847,10 @@ type newRegion struct {
 	count                                   int
 }
 
+// registryPerRegionKey is "true" on a Sovereign installed with a registry of
+// its own in every region (ADR-0048) and absent on every other.
+const registryPerRegionKey = "SOVEREIGN_REGISTRY_PER_REGION"
+
 // Values a module line gives from the number of regions.
 const (
 	sharedPGHost   = "shared-pg-rw.shared-data.svc.cluster.local"
@@ -901,6 +913,20 @@ func countKeys(primary, template *varsDoc, docs []*varsDoc, nr newRegion, lbKey 
 			put(k, sharedPGMesh)
 		default:
 			put(k, own)
+		}
+	}
+	// ADR-0048: where each region has a registry of its own, the new region
+	// has its own database, its credentials and its own path in the bucket,
+	// whatever region the template is. Without the value the keys are the
+	// template's.
+	if template.str(registryPerRegionKey) == "true" {
+		out["SOVEREIGN_HARBOR_PG_OWN_CLUSTER"] = "true"
+		out["SOVEREIGN_HARBOR_PG_HOST"] = "harbor-pg-rw.harbor.svc.cluster.local"
+		out["SOVEREIGN_HARBOR_PG_SECRET"] = "harbor-region-database-secret"
+		out["SOVEREIGN_REGISTRY_STORAGE_PATH"] = "regions/" + nr.id
+	} else {
+		for _, k := range []string{"SOVEREIGN_HARBOR_PG_OWN_CLUSTER", "SOVEREIGN_HARBOR_PG_SECRET", "SOVEREIGN_REGISTRY_STORAGE_PATH"} {
+			put(k, template.str(k))
 		}
 	}
 	// The mesh is on with a replica and a peer list: tftpl:686-690, the

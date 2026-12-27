@@ -209,3 +209,35 @@ curl_no_answer() {
 - name: TOFU_CLI_FILE
   value: {{ .Values.tofuProviders.cliConfigFile | quote }}
 {{- end -}}
+
+{{/*
+The readiness probes of step 03 and of a follower's pre-warm Job: ready only
+when this pod resolves registry.<fqdn>, and to nothing but the addresses the
+pin stands for (#7900: the public path answers 401 too). The argument is the
+shell variable that holds them, separated by spaces; empty = the pin is off.
+*/}}
+{{- define "bp-self-sovereign-cutover.pinServed" -}}
+if [ -n "${{ "{" }}{{ . }}:-}" ]; then
+  _pr_got=$(getent ahostsv4 "${HARBOR_HOST}" 2>/dev/null | awk '{print $1}' | sort -u || true)
+  [ -n "${_pr_got}" ] || _pr_code="pin-not-served"
+  for _pr_a in ${_pr_got}; do
+    case " ${{ "{" }}{{ . }}} " in *" ${_pr_a} "*) : ;; *) _pr_code="pin-not-served" ;; esac
+  done
+fi
+{{- end -}}
+
+{{/*
+A pod whose readiness probe proves the registry's name: it prefers a node that
+does not carry the gateway, because an address that answers only on a gateway
+node (the ClusterIP of a host-network gateway) looks right from there.
+Preferred, not required: a single-node installation has no other node.
+*/}}
+{{- define "bp-self-sovereign-cutover.awayFromGateway" -}}
+affinity:
+  nodeAffinity:
+    preferredDuringSchedulingIgnoredDuringExecution:
+      - weight: 100
+        preference:
+          matchExpressions:
+            - {key: catalyst.openova.io/node-role, operator: NotIn, values: [edge]}
+{{- end -}}

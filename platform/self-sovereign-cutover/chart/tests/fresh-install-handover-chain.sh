@@ -179,19 +179,19 @@ run_probe() {
     echo "${_pr_ok}:${_pr_i}"
   ) 2>&1 | tail -1
 }
-r=$(run_probe "${S03}" '_cip=10.96.22.235')
+r=$(run_probe "${S03}" '_pin_ips="10.96.22.234 10.96.22.235"')
 [ "${r}" = "1:3" ] && pass "primary: ready at the third probe, the first one whose lookup returns the pinned address (not at the first 401)" \
   || fail "primary: the readiness loop ended '${r}' (wanted ready at probe 3): a 401 over the public path counts as ready before CoreDNS serves the pin"
-r=$(run_probe "${S03}" 'unset _cip')
+r=$(run_probe "${S03}" 'unset _pin_ips')
 [ "${r}" = "1:1" ] && pass "primary, pin switched off: ready at the first 401, as before" || fail "primary, pin switched off: the readiness loop ended '${r}' (wanted 1:1)"
 SEC="${TMP}/two/cutover-secondary-harbor-prewarm-script.secondary-harbor-prewarm.sh"
-r=$(run_probe "${SEC}" 'REGISTRY_PIN_IP=10.96.22.235')
+r=$(run_probe "${SEC}" 'REGISTRY_PIN_IP="10.96.22.235 10.96.22.234"')
 [ "${r}" = "1:3" ] && pass "follower Job: ready only when its pod resolves the pinned address" \
   || fail "follower Job: the readiness loop ended '${r}' (wanted ready at probe 3)"
 r=$(run_probe "${SEC}" 'REGISTRY_PIN_IP=')
 [ "${r}" = "1:1" ] && pass "follower Job, no pin address handed over: ready at the first 401, as before" || fail "follower Job, no pin address: the readiness loop ended '${r}' (wanted 1:1)"
 if has 'value: "__REGISTRY_PIN_IP__"' "${TMP}/two/cutover-secondary-harbor-prewarm-script.secondary-harbor-prewarm-job.yaml" \
-   && has 's/__REGISTRY_PIN_IP__/${_sec_cip:-}/g' "${TMP}/two/harbor-prewarm.sh"; then
+   && has 's/__REGISTRY_PIN_IP__/${_pin_ips:-}/g' "${TMP}/two/harbor-prewarm.sh"; then
   pass "the primary leg hands the follower Job the address it pinned"
 else
   fail "the follower Job never receives the pinned address (placeholder or its substitution is missing)"

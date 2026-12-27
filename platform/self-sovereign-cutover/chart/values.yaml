@@ -2067,7 +2067,7 @@ secondaryRegions:
   # This leg mirrors the #6490 secondary-gitea-mirror pattern one layer up:
   # step-03, after the primary prewarm, iterates the mounted secondary
   # kubeconfigs and — for each region — installs a region-local coredns-custom
-  # pin (registry.<fqdn> -> that region's OWN gateway ClusterIP), copies that
+  # pin (registry.<fqdn> -> that region's OWN gateway load balancer), copies that
   # region's ghcr-pull cred into the harbor ns, enumerates that region's OWN
   # openova-io images+charts, and stamps an in-region Job that skopeo-pushes them
   # into that region's OWN local Harbor + self-verifies via its /v2 API before

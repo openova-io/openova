@@ -111,5 +111,25 @@ if awk '/^kind: Secret$/{k=1;next} k&&/^  name: harbor-database-secret$/{print "
 fi
 echo "  PASS"
 
+# ADR-0048: a second region's own database publishes its credentials under a
+# name of its own, because the shared engine's Secret harbor-database-secret is
+# reflected into the same namespace.
+echo "[shared-pg] Case 4: a second region's own database → its Secret name reaches the renamer Job and Harbor alike"
+"$helm" template smoke "$chart_dir" --api-versions postgresql.cnpg.io/v1 \
+  --set harbor.database.external.existingSecret=harbor-region-database-secret \
+  > "$tmp/region.yaml" 2> "$tmp/region.err" || { cat "$tmp/region.err" >&2; fail "region render errored"; }
+dest="$(grep -A1 'name: DEST_SECRET' "$tmp/region.yaml" || true)"
+grep -q 'value: "harbor-region-database-secret"' <<<"$dest" \
+  || fail "region: the sync Job does not write harbor-region-database-secret"
+grep -qE '^ +name: harbor-region-database-secret$' "$tmp/region.yaml" \
+  || fail "region: Harbor does not read its password from harbor-region-database-secret"
+if grep -E '^ +name: harbor-database-secret$' "$tmp/region.yaml" >/dev/null; then
+  fail "region: an object still names the shared engine's Secret harbor-database-secret"
+fi
+dest="$(grep -A1 'name: DEST_SECRET' "$tmp/own.yaml" || true)"
+grep -q 'value: "harbor-database-secret"' <<<"$dest" \
+  || fail "default: the sync Job no longer writes harbor-database-secret"
+echo "  PASS"
+
 echo
 echo "[shared-pg-consumer-wiring] ALL CASES PASS"

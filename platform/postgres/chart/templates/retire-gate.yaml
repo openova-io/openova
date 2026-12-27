@@ -45,6 +45,9 @@ consumers never depend on this release.
 {{- $byNs := dict }}
 {{- $lines := list }}
 {{- range $i, $c := $g.consumers }}
+{{- /* ADR-0048: a consumer with a database of its own in this region logs in
+with its own cluster's password, not with a login of this one. */}}
+{{- if eq (toString $c.ownDatabase) "true" }}{{ continue }}{{ end }}
 {{- if or (not $c.namespace) (not $c.name) (not $c.secrets) (not $c.static) (not (has (toString $c.kind) (list "Deployment" "StatefulSet"))) }}
 {{- fail (printf "bp-postgres: retireGate.consumers[%d] needs namespace, name, secrets, static and kind Deployment or StatefulSet, got %v (SEC-292)" $i $c) }}
 {{- end }}
