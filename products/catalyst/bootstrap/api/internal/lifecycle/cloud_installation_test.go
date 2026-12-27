@@ -12,6 +12,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -551,5 +552,47 @@ func TestInstallationDoesNotSaveAReleasedRecord(t *testing.T) {
 	within(t, func() { l.Run(nil) })
 	if rec.saves != 0 {
 		t.Errorf("the record was written %d times after its release", rec.saves)
+	}
+}
+
+// TestInstallationLooksLessOftenWithTime: a region that stays out of reach is
+// not asked every minute for ever: each pause is twice the last one, up to an
+// hour, and at most a fifth more.
+func TestInstallationLooksLessOftenWithTime(t *testing.T) {
+	parentHolds(t, installationDoc)
+	synctest.Test(t, func(t *testing.T) {
+		l := loopOver(t, pair("huawei"), &regionCache{regions: map[string]dynamic.Interface{installationDep: fakeRegion(t, 1000)}}, &record{}, io.Discard)
+		l.Interval = 0
+		var looks []time.Time
+		l.Save = func() { looks = append(looks, time.Now()) }
+		l.Due = func() bool { return len(looks) < 9 }
+		l.Run(nil)
+		for i, minutes := range []time.Duration{1, 2, 4, 8, 16, 32, 60, 60} {
+			want := minutes * time.Minute
+			if got := looks[i+1].Sub(looks[i]); got < want || got > want+want/5 {
+				t.Errorf("pause %d: %s, want %s to a fifth more", i+1, got, want)
+			}
+		}
+	})
+}
+
+// TestInstallationRemembersEachDocument: a region keeps its own version of one
+// document and gets a second one for the first time. Both stay remembered, so
+// that a later look does not write over the first.
+func TestInstallationRemembersEachDocument(t *testing.T) {
+	parentHolds(t, installationDoc)
+	labels := map[string]any{"catalyst.openova.io/cloud-installation": "true"}
+	first := installationMap(labels, map[string]any{"profile.yaml": installationDoc})
+	second := first.DeepCopy()
+	second.SetName("cloud-installation-second")
+	r := fakeRegion(t, 0)
+	r.put(t, installationMap(labels, map[string]any{"profile.yaml": ownDoc}))
+	own, delivered, err := holdInstallation(context.Background(), &regionCache{regions: map[string]dynamic.Interface{installationDep: r}}, installationDep,
+		[]*unstructured.Unstructured{first, second}, true, []string{first.GetName()})
+	if err != nil || !reflect.DeepEqual(own, []string{first.GetName()}) || !reflect.DeepEqual(delivered, []string{first.GetName(), second.GetName()}) {
+		t.Errorf("own %v, delivered %v, %v", own, delivered, err)
+	}
+	if got := r.document(t); got != ownDoc {
+		t.Errorf("the parent wrote over the region's own version:\n%s", got)
 	}
 }
