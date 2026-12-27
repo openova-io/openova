@@ -20,7 +20,7 @@ func TestReadsOrganizationEvents(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer db.Close()
+	t.Cleanup(func() { _ = db.Close() })
 	c := &TenantConsumer{Store: store.New(db)}
 	event := outboxtest.Example(t, subject)
 

@@ -71,7 +71,7 @@ func TestOutboxEnvelopeMatchesC3(t *testing.T) {
 			if !stored[subject] {
 				t.Fatalf("no stored example in %s", examplesFolder)
 			}
-			raw, err := os.ReadFile(filepath.Join(examplesFolder, subject+".json"))
+			raw, err := os.ReadFile(filepath.Join(examplesFolder, subject+".json")) // #nosec G304 -- a stored example of this repository
 			if err != nil {
 				t.Fatal(err)
 			}

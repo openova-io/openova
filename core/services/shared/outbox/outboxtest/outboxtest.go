@@ -42,7 +42,7 @@ func Example(t testing.TB, subject string) Wire {
 		t.Fatal(err)
 	}
 	for {
-		raw, err := os.ReadFile(filepath.Join(dir, "docs", "contracts", "C3-examples", subject+".json"))
+		raw, err := os.ReadFile(filepath.Join(dir, "docs", "contracts", "C3-examples", subject+".json")) // #nosec G304 -- a stored example of this repository
 		if err == nil {
 			var out bytes.Buffer
 			if err := json.Compact(&out, raw); err != nil {
