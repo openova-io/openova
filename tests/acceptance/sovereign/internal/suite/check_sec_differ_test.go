@@ -159,6 +159,38 @@ func TestSecDifferFailsWithoutMeasurement(t *testing.T) {
 	}
 }
 
+// The imports of a Sovereign whose client secrets are all generated hold only
+// the files the Secrets Store driver mounts: they pass. One other placeholder
+// among them, or a path outside the driver's mount, is not such a file; and a
+// secret derived without the salt stays red next to them.
+func TestSecDifferGeneratedFiles(t *testing.T) {
+	const file = "$(file:UTF-8:/var/run/secrets/openova/grafana-client-secret)"
+	for name, c := range map[string]struct{ second, want string }{
+		"all are generated files":     {"$(file:UTF-8:/var/run/secrets/openova/gitea-client-secret)", ""},
+		"one is another placeholder":  {"$(env:GITEA_SECRET)", "1 of them are not the file of a generated secret"},
+		"a file outside the mount":    {"$(file:UTF-8:/etc/gitea-client-secret)", "nothing was measured"},
+		"a path that leaves it":       {"$(file:UTF-8:/var/run/secrets/openova/../gitea)", "nothing was measured"},
+		"text after the placeholder":  {"$(file:UTF-8:/var/run/secrets/openova/gitea)x", "nothing was measured"},
+		"one is derived without salt": {differSeed("keycloak|keycloak|tier1-sso|gitea", ""), "client:gitea is the SHA-256 of"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			imp := realmImports{release: "keycloak", maps: []string{"keycloak-sovereign-realm-config"}, ids: []string{"gitea", "grafana"},
+				secrets: []realmSecret{{where: "client:grafana", value: file}, {where: "client:gitea", value: c.second}}}
+			ev := Evidence{}
+			err := judgeRealmSecrets(imp, ev)
+			if c.want == "" {
+				if err != nil || ev["generated_files"] != 2 {
+					t.Fatalf("want a pass with 2 generated files, got %v, %v", err, ev)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("want a failure with %q, got %v", c.want, err)
+			}
+		})
+	}
+}
+
 // TestSecDifferRealChart renders the realm imports of bp-keycloak with helm,
 // as slot 09 installs it, and gives them to the check. Nine client secrets are
 // placeholders of a value the secrets library generates: the seven sign-on
@@ -202,6 +234,11 @@ func TestSecDifferRealChart(t *testing.T) {
 		return differConfigMaps(t, string(out))
 	}
 	unsalted := collectRealmImports(render(""))
+	for _, s := range unsalted.secrets {
+		if strings.HasPrefix(s.value, "$(") && !secDifferFile.MatchString(s.value) {
+			t.Errorf("the chart writes the placeholder %s for %s, which the check does not know as the file of a generated secret", s.value, s.where)
+		}
+	}
 	ev := Evidence{}
 	err = judgeRealmSecrets(unsalted, ev)
 	if err == nil {
