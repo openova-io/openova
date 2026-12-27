@@ -29,6 +29,8 @@ import { Button } from '@/shared/ui/button'
 import { Input } from '@/shared/ui/input'
 import { PinInput6 } from '@/components/PinInput6'
 import { API_BASE } from '@/shared/config/urls'
+import { INVALID_ADDRESS, UNREACHABLE, isAddress, refusalText } from '@/shared/lib/signInErrors'
+import type { Refusal } from '@/shared/lib/signInErrors'
 import { useSignInMailFailed } from '@/shared/lib/useSignInMailFailed'
 
 export interface PinSignInModalProps {
@@ -128,8 +130,15 @@ export function PinSignInModal({
   async function submitEmail(e: React.FormEvent) {
     e.preventDefault()
     if (!email.trim()) return
+    if (!isAddress(email.trim())) {
+      setErrorMsg(INVALID_ADDRESS)
+      setStatus('error')
+      return
+    }
     setStatus('submitting')
     setErrorMsg('')
+    // What a failure of this request says; once it is answered, the answer decides.
+    let failure = UNREACHABLE
 
     // Try PIN-issue first (issue #688). Fall back to magic-link if the
     // endpoint is not yet present (404 / 405) — keeps this modal
@@ -159,29 +168,25 @@ export function PinSignInModal({
         await sendMagicLink()
         return
       }
-      const body = (await res.json().catch(() => ({}))) as {
-        error?: string
-        retryAfterSec?: number
-      }
+      const body = ((await res.json().catch(() => null)) ?? {}) as Refusal
+      failure = refusalText(body)
       if (body.error === 'pin-rate-limited') {
         // The address has a PIN that is less than a minute old and still
         // valid: back to the form that takes it.
         if (issued?.email.toLowerCase() !== email.trim().toLowerCase()) setIssued(null)
         setStage('pin')
-        setErrorMsg(
-          `Please wait ${Number(body.retryAfterSec) || 60} seconds before you ask for another PIN.`,
-        )
+        setErrorMsg(failure)
         setStatus('error')
         return
       }
       throw new Error(body.error ?? `HTTP ${res.status}`)
-    } catch (err) {
+    } catch {
       // Network error — try magic-link as a last resort. If THAT also
       // fails, show the error.
       try {
         await sendMagicLink()
       } catch {
-        setErrorMsg(err instanceof Error ? err.message : 'Sign-in failed')
+        setErrorMsg(failure)
         setStatus('error')
       }
     }
@@ -216,6 +221,7 @@ export function PinSignInModal({
     if (trimmed.length !== 6) return
     setStatus('submitting')
     setErrorMsg('')
+    let failure = UNREACHABLE
     try {
       const res = await fetch(`${API_BASE}/v1/auth/pin/verify`, {
         method: 'POST',
@@ -224,20 +230,30 @@ export function PinSignInModal({
         body: JSON.stringify({ email: email.trim(), pin: trimmed }),
       })
       if (!res.ok) {
-        const body = await res.json().catch(() => ({}))
-        throw new Error((body as { error?: string }).error ?? `Invalid PIN`)
+        const body = ((await res.json().catch(() => null)) ?? {}) as Refusal
+        failure = refusalText(body)
+        throw new Error(body.error ?? `HTTP ${res.status}`)
       }
       // Per credential hygiene #10 — clear the PIN from component state
       // immediately after a successful POST so it never lingers in
       // memory longer than necessary.
       setPin('')
       onAuthenticated(email.trim())
-    } catch (err) {
-      setErrorMsg(err instanceof Error ? err.message : 'Invalid PIN')
+    } catch {
+      setErrorMsg(failure)
       setStatus('error')
       // Clear the boxes so the user can retype without backspace-chasing.
       setPin('')
       setPinResetCounter((n) => n + 1)
+    }
+  }
+
+  function onAddressChange(value: string) {
+    setEmail(value)
+    // The text spoke about the address or the try before this one.
+    if (status === 'error') {
+      setErrorMsg('')
+      setStatus('idle')
     }
   }
 
@@ -253,10 +269,10 @@ export function PinSignInModal({
   }
 
   function pinStageText(): string {
-    if (mailFailed) return `We could not send the PIN to ${email}.`
-    if (!issued) return `A PIN for ${email} was asked for a moment ago. Enter it when it arrives.`
-    if (pendingId !== null) return `Your 6-digit PIN is still on its way to ${email}.`
-    return `We sent a 6-digit PIN to ${email}. The PIN expires in 10 minutes.`
+    if (mailFailed) return `We could not send the code to ${email}.`
+    if (!issued) return `A code for ${email} was asked for a moment ago. Enter it when it arrives.`
+    if (pendingId !== null) return `Your 6-digit code is still on its way to ${email}.`
+    return `We sent a 6-digit code to ${email}. The code expires in 10 minutes.`
   }
 
   if (!open) return null
@@ -350,8 +366,8 @@ export function PinSignInModal({
                   ? 'Check your inbox'
                   : stage === 'pin'
                     ? mailFailed
-                      ? 'Your PIN was not sent'
-                      : 'Enter your 6-digit PIN'
+                      ? 'Your code was not sent'
+                      : 'Enter your 6-digit code'
                     : title}
               </h2>
               {(subtitle || stage !== 'email') && (
@@ -403,7 +419,7 @@ export function PinSignInModal({
                 autoComplete="email"
                 autoFocus
                 value={email}
-                onChange={(e) => setEmail(e.target.value)}
+                onChange={(e) => onAddressChange(e.target.value)}
                 error={status === 'error' ? errorMsg : undefined}
                 data-testid="pin-modal-email-input"
               />
@@ -415,7 +431,7 @@ export function PinSignInModal({
                 className="mt-1 w-full"
                 data-testid="pin-modal-submit-email"
               >
-                Send PIN
+                Send code
                 <ArrowRight className="h-4 w-4" />
               </Button>
             </form>
@@ -430,7 +446,7 @@ export function PinSignInModal({
               onClick={askForNewCode}
               data-testid="pin-modal-new-code"
             >
-              Send a new PIN
+              Send a new code
               <ArrowRight className="h-4 w-4" />
             </Button>
           )}
@@ -535,7 +551,7 @@ export function PinSignInModal({
                   padding: 4,
                 }}
               >
-                Didn't get a PIN? Send a new one
+                Didn't get a code? Send a new one
               </button>
             </form>
           )}
