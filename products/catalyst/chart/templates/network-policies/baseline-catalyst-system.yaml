@@ -332,6 +332,34 @@ spec:
         - ports:
             - port: "3001"
               protocol: TCP
+
+    # 3g. The incidents and judgements of the Operations page (bp-ops-records),
+    #     its console port 8081: catalyst-api passes /ops through to it
+    #     (opsproxy). Rule 4 does not name ops-records: without this rule the
+    #     connection is dropped and the page never loads. The other side admits
+    #     catalyst-api alone there.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: ops-records
+            k8s:app.kubernetes.io/name: ops-records
+      toPorts:
+        - ports:
+            - port: "8081"
+              protocol: TCP
+
+    # 3h. The controller of machine migrations (bp-vm-migration, installed on
+    #     demand), port 8080: catalyst-api passes the Migrations page through
+    #     to it (internal/migration/machines.go). Its own policy admits
+    #     catalyst-api there; without the Blueprint the rule selects nothing.
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: vm-migration-system
+            k8s:app.kubernetes.io/name: bp-vm-migration
+            k8s:app.kubernetes.io/component: controller
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
     # 4. Platform namespaces — operator-tunable list. Defaults cover
     #    every namespace catalyst-system legitimately reaches in a
     #    canonical Sovereign install.
