@@ -4,6 +4,7 @@
 //	ownci queue   posts pending for every selected job before it runs
 //	ownci watch   runs act, reads its JSON log, writes one log per job, posts a commit status per job
 //	ownci unrun   gives every job an ended workflow has not judged the final state error, with the reason (run-pr.sh; unrun.go)
+//	ownci ledger  the newest result of each job of a commit, kept on the home machine (ledger.go)
 //	ownci status  posts one commit status
 //	ownci gate    posts ci-gate: success only when every other status of the head is success
 //	ownci supersede  marks the statuses of an old head that have not ended as error "superseded"
@@ -29,7 +30,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|status|gate|supersede|match|claim|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight [flags]")
+		fmt.Fprintln(os.Stderr, "usage: ownci select|queue|watch|unrun|ledger|status|gate|supersede|match|claim|fetch-logs|push-judge|publishes|secrets|vars|timeout|flight [flags]")
 		os.Exit(2)
 	}
 	var err error
@@ -42,6 +43,8 @@ func main() {
 		err = runQueue(os.Args[2:])
 	case "unrun":
 		err = runUnrun(os.Args[2:])
+	case "ledger":
+		err = runLedger(os.Args[2:])
 	case "status":
 		err = runStatus(os.Args[2:])
 	case "gate":

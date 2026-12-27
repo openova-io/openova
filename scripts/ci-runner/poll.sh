@@ -24,8 +24,9 @@
 #     branches fix/, then the oldest pull request first.
 #
 # Machines (/etc/ownci/machines, lines "<name> <private address>", "local" for this one; this
-# machine alone without the file). A head runs whole on ONE machine: its light workflows and its
-# install, its statuses written there, once per job. The head goes to the reachable machine with
+# machine alone without the file). A head belongs to ONE machine: its run is there and its gate is
+# written there; its light workflows and its host workflows run where there is room
+# (pick-light.sh, pick-host.sh). The head goes to the reachable machine with
 # the fewest installs, then the fewest runs: so the installs of the priority pull requests,
 # taken first, run on different machines at once. ci-runner-1 starts the run on another
 # machine over ssh (the key /root/.ssh/ownci_workers, the private network), keeps the scripts,

@@ -1,0 +1,166 @@
+package main
+
+import (
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+	"time"
+)
+
+// These tests hold what a commit's status must say when two runs of one head write it: a workflow
+// was run again by name and ended green while the head's whole run still went on, and the whole
+// run's end posted its own older error over it. The result of the try that started last counts.
+
+const sharedName = "validate + fmt + test"
+
+// ledgerIn is a ledger in a folder of the test, as the home machine's.
+func ledgerIn(dir string) *ledger {
+	return &ledger{pause: time.Minute, exchange: func(ps []share) ([]share, error) { return recordParts(dir, "sha", ps) }}
+}
+
+// runOf is a watcher of workflow wf in a run folder of its own, on the ledger in dir. shared are
+// the workflows that have a job of that name.
+func runOf(t *testing.T, dir, wf string, began int64, shared ...string) *watcher {
+	t.Helper()
+	w, _ := newFixtureWatcher(t, 1)
+	w.workflow, w.began, w.p.led = wf, began, ledgerIn(dir)
+	if len(shared) > 0 {
+		w.shared = map[string][]string{sharedName: shared}
+	}
+	return w
+}
+
+func say(w *watcher, state string) {
+	w.report(&entry{context: sharedName}, state, w.workflow+" of "+fmt.Sprint(w.began)+" "+state)
+}
+
+func wantPosted(t *testing.T, w *watcher, state string) {
+	t.Helper()
+	if got := w.p.lastPosted(sharedName); !strings.HasPrefix(got, state+": ") {
+		t.Fatalf("posted %q, want %s", got, state)
+	}
+}
+
+func TestAnOlderErrorDoesNotCoverTheNewerResult(t *testing.T) {
+	dir := t.TempDir()
+	whole, again := runOf(t, dir, "a.yaml", 1000), runOf(t, dir, "a.yaml", 2000)
+	say(whole, "pending")
+	say(again, "pending")
+	say(again, "success")
+	wantPosted(t, again, "success")
+	say(whole, "error") // the whole run ends last
+	wantPosted(t, whole, "success")
+	third := runOf(t, dir, "a.yaml", 3000)
+	say(third, "failure") // a newer failure counts, as a newer success does
+	wantPosted(t, third, "failure")
+}
+
+func TestANewerSuccessDoesNotCoverAnotherWorkflowsPart(t *testing.T) {
+	dir := t.TempDir()
+	shared := []string{"a.yaml", "b.yaml"}
+	b := runOf(t, dir, "b.yaml", 1000, shared...)
+	again := runOf(t, dir, "a.yaml", 2000, shared...)
+	say(again, "success") // nothing is known of b.yaml yet
+	wantPosted(t, again, "pending")
+	say(b, "failure")
+	wantPosted(t, b, "failure")
+	say(again, "success")
+	wantPosted(t, again, "failure")
+	say(runOf(t, dir, "b.yaml", 3000, shared...), "success")
+	say(again, "success")
+	wantPosted(t, again, "success")
+}
+
+func TestWhichResultIsTheNewer(t *testing.T) {
+	for _, c := range []struct {
+		name      string
+		old, next share
+		want      bool
+	}{
+		{"a later result", share{Start: 1, State: "error"}, share{Start: 2, State: "success"}, true},
+		{"an older result", share{Start: 2, State: "success"}, share{Start: 1, State: "error"}, false},
+		{"the same try again", share{Start: 1, State: "success"}, share{Start: 1, State: "failure"}, true},
+		{"pending of a later try", share{Start: 1, State: "error"}, share{Start: 2, State: "pending"}, true},
+		{"pending of the same try", share{Start: 1, State: "error"}, share{Start: 1, State: "pending"}, false},
+		{"a result over a later try that only waits", share{Start: 2, State: "pending"}, share{Start: 1, State: "error"}, true},
+	} {
+		if got := newer(c.old, c.next); got != c.want {
+			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		}
+	}
+}
+
+// A second writer moves the ledger between this one's look and its post: it posts once more.
+func TestAPostThatWasOvertakenIsRepeated(t *testing.T) {
+	dir := t.TempDir()
+	w := runOf(t, dir, "a.yaml", 1000)
+	n := 0
+	w.p.led.exchange = func(ps []share) ([]share, error) {
+		got, err := recordParts(dir, "sha", ps)
+		if n++; n == 1 && err == nil {
+			_, err = recordParts(dir, "sha", []share{{sharedName, "a.yaml", 2000, "success", "the run again"}})
+		}
+		return got, err
+	}
+	say(w, "error")
+	wantPosted(t, w, "success")
+}
+
+func TestALedgerThatDoesNotAnswerStopsNoStatus(t *testing.T) {
+	w := runOf(t, "", "a.yaml", 1000)
+	n := 0
+	w.p.led.exchange = func([]share) ([]share, error) { n++; return nil, errors.New("no answer") }
+	say(w, "pending")
+	say(w, "failure")
+	wantPosted(t, w, "failure")
+	if n != 1 {
+		t.Errorf("a ledger that does not answer was asked %d times in a minute", n)
+	}
+}
+
+func TestTheEndOfARunRepairsAStalePost(t *testing.T) {
+	dir := t.TempDir()
+	say(runOf(t, dir, "a.yaml", 2000), "success")
+	jobs := []selJob{{ID: "a", File: "a.yaml", Name: sharedName}, {ID: "x", File: "x.yaml", Name: "x"}}
+	res := filepath.Join(t.TempDir(), "results.tsv")
+	write(t, res, "a.yaml\t"+sharedName+"\terror\t1\tl\t1\ta\t1000\nx.yaml\tx\tsuccess\t1\tl\t1\tx\t1000\n", 0)
+	p := newPoster("o/r", "sha", "", true)
+	p.led = ledgerIn(dir)
+	if !restateNewest(p, jobs, res) {
+		t.Fatal("not restated from the ledger")
+	}
+	if got := p.lastPosted(sharedName); !strings.HasPrefix(got, "success: ") {
+		t.Errorf("posted %q, want the newer success", got)
+	}
+	if got := p.lastPosted("x"); got != "" {
+		t.Errorf("a context that is right was posted again: %q", got)
+	}
+}
+
+func TestAResultLineCarriesTheStartOfItsTry(t *testing.T) {
+	w, dir := newFixtureWatcher(t, 1)
+	w.began, w.try = 1234, 2
+	w.result("", "", "start", 0, "")
+	started, try, began, err := triesOf(filepath.Join(dir, "results.tsv"), "w.yaml")
+	if err != nil || !started || try != 2 || began != 1234 {
+		t.Errorf("started %v try %d began %d %v", started, try, began, err)
+	}
+	if got := runStart("/x/run-20261227T101112Z-77"); got != time.Date(2026, 12, 27, 10, 11, 12, 0, time.UTC).UnixMilli() {
+		t.Errorf("the run's start: %d", got)
+	}
+}
+
+func TestOldLedgersAreSwept(t *testing.T) {
+	dir := t.TempDir()
+	old := filepath.Join(dir, "old.tsv")
+	write(t, old, "", 2*ledgerKeep)
+	if _, err := recordParts(dir, "new", []share{{"c", "a.yaml", 1, "success", "d"}}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(old); !os.IsNotExist(err) {
+		t.Error("the ledger of a commit nobody wrote for two months is still there")
+	}
+}
