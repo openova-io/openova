@@ -376,8 +376,9 @@ func TestWorkloadRegionJourneys(t *testing.T) {
 		if want := map[string]any{"regions": []any{workloadID}}; !reflect.DeepEqual(last["placement"], want) || last["name"] != workloadApp {
 			t.Errorf("the create call is %v; want the placement %v", last, want)
 		}
-		if got, want := runDBVolumes(r.run.Steps), map[string][]string{workloadID: {workloadNamespace + "/" + workloadApp + "-db-1 Bound disk"}}; !reflect.DeepEqual(got, want) {
-			t.Errorf("J1.4 records the volumes %v; want %v", got, want)
+		volumes, unread := runDBVolumes(r.run.Steps)
+		if want := (map[string][]string{workloadID: {workloadNamespace + "/" + workloadApp + "-db-1 Bound disk"}}); !reflect.DeepEqual(volumes, want) || len(unread) != 0 {
+			t.Errorf("J1.4 records the volumes %v, unread %v; want %v and none unread", volumes, unread, want)
 		}
 
 		site := oneRegionSite(t)
