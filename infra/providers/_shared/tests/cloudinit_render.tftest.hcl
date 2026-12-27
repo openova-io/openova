@@ -883,11 +883,6 @@ run "image_form_hetzner" {
   }
 
   assert {
-    condition     = jsonencode(output.image_form_other_parent.own_parent_left) == jsonencode(["catalyst_api_url"])
-    error_message = "With parent_defaults_from_image the parent's API address must be left out where it is the provisioner's own default, which the image holds; got ${jsonencode(output.image_form_other_parent)}."
-  }
-
-  assert {
     condition     = jsonencode(sort(keys(output.image_form.values))) == jsonencode(["bcp_topology", "catalyst_api_url", "cluster_cidr", "cluster_mesh_id", "cluster_mesh_name", "console_isolation_enabled", "console_load_balancer_ipv4", "continuum_enabled", "crossplane_provider_yaml", "deployment_id", "enable_hot_standby", "enable_shared_pg", "gateway_host_network", "k3s_agent_token", "k3s_control_plane_taint", "k3s_node_region", "k3s_node_zone", "k3s_server_token", "k3s_version", "kubeconfig_bearer_token", "kubeconfig_put_url", "kubeconfig_region_key", "load_balancer_ipv4", "marketplace_enabled", "mesh_peers_json", "node_external_ip_cmd", "node_ip_cmd", "object_storage_bucket_name", "object_storage_endpoint", "object_storage_region", "org_email", "org_name", "parent_domains_yaml", "pod_supernet", "primary_region_canonical_label", "provider", "provider_api_cidrs_yaml", "provider_id_cmd", "provider_overlay_path", "provider_prelude", "provider_substitutes_yaml", "qa_fixtures_enabled", "region_canonical_label", "registry_host", "registry_pull_password", "registry_pull_user", "render_region_kustomization", "replica_region_canonical_label", "seal_files", "seal_volume_device", "service_cidr", "sovereign_cnpg_instances", "sovereign_configured_regions_yaml", "sovereign_fqdn", "sovereign_fqdn_slug", "sovereign_region_key", "sovereign_region_role", "sovereign_regions_json", "variables", "wildcard_cert_issuer"])
     error_message = "/var/lib/node-firstboot/values.json must carry every value the first-boot program reads and the sources of the pack, and no other; got ${jsonencode(sort(keys(output.image_form.values)))}."
   }
@@ -963,11 +958,6 @@ run "image_form_huawei" {
   assert {
     condition     = output.image_form_other_parent.catalyst_api_url == "https://api.other-parent.example.test" && output.image_form_other_parent.variables == output.image_form_other_parent.expected
     error_message = "With parent_defaults_from_image a value of the parent that differs from the image's default must be in the values file; got ${jsonencode(output.image_form_other_parent)}."
-  }
-
-  assert {
-    condition     = jsonencode(output.image_form_other_parent.own_parent_left) == jsonencode(["catalyst_api_url"])
-    error_message = "With parent_defaults_from_image the parent's API address must be left out where it is the provisioner's own default, which the image holds; got ${jsonencode(output.image_form_other_parent)}."
   }
 
   assert {

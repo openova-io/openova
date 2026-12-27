@@ -1348,12 +1348,12 @@ runcmd:
   # own path, so no command for it is here. When parent_defaults_from_image is
   # true, a constant the image's defaults file also holds is left out only
   # where the parent has the same value: the pull user always (one literal in
-  # every pack), and the parent's API address, the GitOps repository's address
-  # and the two registry paths of the charts and the release while they equal
-  # what the file holds (the provisioner's own default address, the defaults
-  # of contract C5). The origin registry's host is always here: the regions
-  # of one installation, of which another may not read the image's file, must
-  # agree on it, and the file holds an older one. The seed then
+  # every pack), and the GitOps repository's address and the two registry
+  # paths of the charts and the release while they equal what the file holds
+  # (the defaults of contract C5). The parent's API address and the origin
+  # registry's host are always here: they are the parent's own settings, and
+  # the regions of one installation, of which another may not read the
+  # image's file, must agree on them. The seed then
   # carries no GHCR_PULL_DOCKERCONFIGJSON, whose account name is the pull
   # user: ghcr_pull_token, its secret part, is in the values instead.
   - path: /var/lib/node-firstboot/values.json
@@ -1361,6 +1361,7 @@ runcmd:
     content: |
       ${jsonencode(merge({
         bcp_topology                      = bcp_topology,
+        catalyst_api_url                  = catalyst_api_url,
         cluster_cidr                      = cluster_cidr,
         cluster_mesh_id                   = cluster_mesh_id,
         cluster_mesh_name                 = cluster_mesh_name,
@@ -1425,8 +1426,7 @@ runcmd:
           REGISTRY_PATH_RELEASE = "openova-io/release"
         }, k, null) == v) },
         wildcard_cert_issuer              = wildcard_cert_issuer,
-        }, { for k, v in { catalyst_api_url = catalyst_api_url } : k => v if !(parent_defaults_from_image && v == "https://console.openova.io/sovereign") },
-        { for k, v in { ghcr_pull_token = ghcr_pull_token } : k => v if parent_defaults_from_image },
+        }, { for k, v in { ghcr_pull_token = ghcr_pull_token } : k => v if parent_defaults_from_image },
         { for k, v in firstboot_sources : k => v if !(parent_defaults_from_image && k == "registry_pull_user") }))}
 
 runcmd:

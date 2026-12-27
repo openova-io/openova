@@ -247,7 +247,7 @@ variable "node_content_digest" {
 
 variable "parent_defaults_from_image" {
   type        = bool
-  description = "With node_content_version set: true leaves out of the user data what the defaults file of the machine image holds with the same value: the pull user and, while they equal what the file holds, the parent's API address, the GitOps repository's address and the two registry paths of the charts and the release. The origin registry's host is always carried. False carries all of them in the user data. No effect on the shell first boot."
+  description = "With node_content_version set: true leaves out of the user data what the defaults file of the machine image holds with the same value: the pull user and, while they equal what the file holds, the GitOps repository's address and the two registry paths of the charts and the release. The parent's API address and the origin registry's host are always carried. False carries all of them in the user data. No effect on the shell first boot."
   default     = false
 }
 

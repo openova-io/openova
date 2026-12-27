@@ -249,14 +249,9 @@ locals {
   rendered_image_by_fixture = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = local.image_content_version, firstboot_sources = local.image_sources, parent_defaults_from_image = false })) }
   # The image form again, with the parent's constants left to the image's
   # defaults file (parent_defaults_from_image = true). The fixtures hold the
-  # values of contract C5's defaults and an API address of their own. The
-  # second render is of a parent whose values differ from everything the file
-  # holds, the third of the parent whose API address is the one the template
-  # compares with; tools/guards/cmd/first-boot-size holds that one equal to the
-  # provisioner's own default, which the generator of the file writes into it.
-  rendered_image_defaults_by_fixture   = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = local.image_content_version, firstboot_sources = local.image_sources, parent_defaults_from_image = true })) }
-  image_parent_api_url                 = regex("parent_defaults_from_image && v == \"([^\"]+)\"", file("${path.module}/../cloudinit-control-plane.tftpl"))[0]
-  rendered_image_own_parent_by_fixture = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = local.image_content_version, firstboot_sources = local.image_sources, parent_defaults_from_image = true, catalyst_api_url = local.image_parent_api_url })) }
+  # values of contract C5's defaults. The second render is of a parent whose
+  # values differ from everything the file holds.
+  rendered_image_defaults_by_fixture = { for fixture, v in local.template_vars_by_fixture : fixture => templatefile("${path.module}/../cloudinit-control-plane.tftpl", merge(v, { node_content_version = local.image_content_version, firstboot_sources = local.image_sources, parent_defaults_from_image = true })) }
   other_parent_variables = {
     ORIGIN_REGISTRY_HOST  = "registry.other-parent.example.test"
     GITOPS_REPO_URL       = "http://git.other-parent.example.test/pack"
@@ -537,10 +532,7 @@ locals {
   # values differ from all of them: every one but the pull user.
   image_other_parent_doc    = yamldecode(replace(local.rendered_image_other_parent_by_fixture[var.provider_name], "/(?m)^[ ]*#( |$).*\n/", ""))
   image_other_parent_values = jsondecode(one([for f in local.image_other_parent_doc.write_files : f.content if f.path == local.image_values_path]))
-  image_own_parent_doc      = yamldecode(replace(local.rendered_image_own_parent_by_fixture[var.provider_name], "/(?m)^[ ]*#( |$).*\n/", ""))
-  image_own_parent_values   = jsondecode(one([for f in local.image_own_parent_doc.write_files : f.content if f.path == local.image_values_path]))
   image_form_other_parent = {
-    own_parent_left  = sort(setsubtract(keys(local.image_defaults_values), keys(local.image_own_parent_values)))
     catalyst_api_url = try(local.image_other_parent_values.catalyst_api_url, "")
     variables        = { for k, v in local.image_other_parent_values.variables : k => v if contains(keys(local.other_parent_variables), k) }
     expected         = local.other_parent_variables
