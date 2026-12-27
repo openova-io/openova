@@ -121,6 +121,7 @@ on:
       - 'core/controllers/access/internal/broker/internal.go'
       - 'core/controllers/organization/cmd/main.go'
       - 'core/controllers/organization/internal/gitops/manifests.go'
+      - 'core/controllers/organization/internal/gitops/model_trial_fence.go'
       - 'core/controllers/organization/internal/gitops/org_tenant.go'
       - 'core/controllers/organization/internal/iacbootstrap/openbao_store.go'
       - 'core/controllers/pkg/offer/offer.go'
