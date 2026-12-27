@@ -609,7 +609,7 @@ func (h *Handler) AdminDeletePromo(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "code path parameter is required")
 		return
 	}
-	if err := h.Store.DeletePromoCode(r.Context(), code); err != nil {
+	if err := h.Store.DeletePromoCode(r.Context(), code, revokingPerson(r)); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {
 			respond.Error(w, http.StatusNotFound, "promo code not found")
 			return

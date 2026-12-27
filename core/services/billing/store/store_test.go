@@ -137,12 +137,12 @@ func TestDeletePromoCode_SoftDelete(t *testing.T) {
 	s := New(db)
 
 	mock.ExpectExec(regexp.QuoteMeta(
-		`UPDATE promo_codes SET deleted_at = now(), active = false
+		`UPDATE promo_codes SET deleted_at = now(), active = false, revoked_by = $2
 		 WHERE code = $1 AND deleted_at IS NULL`)).
-		WithArgs("WELCOME-2026").
+		WithArgs("WELCOME-2026", "admin@example.test").
 		WillReturnResult(sqlmock.NewResult(0, 1))
 
-	if err := s.DeletePromoCode(context.Background(), "WELCOME-2026"); err != nil {
+	if err := s.DeletePromoCode(context.Background(), "WELCOME-2026", "admin@example.test"); err != nil {
 		t.Fatalf("DeletePromoCode: %v", err)
 	}
 	if err := mock.ExpectationsWereMet(); err != nil {
@@ -162,10 +162,10 @@ func TestDeletePromoCode_AlreadyGoneReturnsNoRows(t *testing.T) {
 	s := New(db)
 
 	mock.ExpectExec(regexp.QuoteMeta(`UPDATE promo_codes SET deleted_at`)).
-		WithArgs("NEVER-EXISTED").
+		WithArgs("NEVER-EXISTED", "admin@example.test").
 		WillReturnResult(sqlmock.NewResult(0, 0))
 
-	err = s.DeletePromoCode(context.Background(), "NEVER-EXISTED")
+	err = s.DeletePromoCode(context.Background(), "NEVER-EXISTED", "admin@example.test")
 	if err == nil {
 		t.Fatal("expected error, got nil")
 	}
@@ -600,12 +600,12 @@ func TestListPromoCodes_ExcludesSoftDeleted(t *testing.T) {
 
 	// The query must filter WHERE deleted_at IS NULL.
 	mock.ExpectQuery(regexp.QuoteMeta(
-		`SELECT code, credit_omr, description, plan_tier, active, max_redemptions, times_redeemed, created_at, deleted_at
+		`SELECT code, credit_omr, description, plan_tier, active, max_redemptions, times_redeemed, created_at, deleted_at, revoked_by
 		 FROM promo_codes WHERE deleted_at IS NULL ORDER BY created_at DESC`)).
 		WillReturnRows(sqlmock.NewRows([]string{
 			"code", "credit_omr", "description", "plan_tier", "active",
-			"max_redemptions", "times_redeemed", "created_at", "deleted_at",
-		}).AddRow("LIVE", 10, "", "", true, 100, 5, time.Now(), nil))
+			"max_redemptions", "times_redeemed", "created_at", "deleted_at", "revoked_by",
+		}).AddRow("LIVE", 10, "", "", true, 100, 5, time.Now(), nil, ""))
 
 	out, err := s.ListPromoCodes(context.Background())
 	if err != nil {
