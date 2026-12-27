@@ -93,6 +93,7 @@ func newResourceRigWithPrep(t *testing.T, prep func(*dynamicfake.FakeDynamicClie
 		{Group: "apps", Version: "v1", Resource: "deployments"}:               "DeploymentList",
 		{Group: "apps", Version: "v1", Resource: "replicasets"}:               "ReplicaSetList",
 		{Group: "catalyst.openova.io", Version: "v1", Resource: "blueprints"}: "BlueprintList",
+		{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "pods"}:       "PodMetricsList",
 	}
 	dyn := dynamicfake.NewSimpleDynamicClientWithCustomListKinds(scheme, gvrToListKind, objs...)
 	// Install any reactors BEFORE the informer factory starts — see the
@@ -105,6 +106,8 @@ func newResourceRigWithPrep(t *testing.T, prep func(*dynamicfake.FakeDynamicClie
 	r := k8scache.NewRegistry()
 	for _, k := range []k8scache.Kind{
 		{Name: "pod", GVR: schema.GroupVersionResource{Version: "v1", Resource: "pods"}, Namespaced: true},
+		// The metrics API is served; it holds no figure for any Pod.
+		{Name: "podmetrics", GVR: schema.GroupVersionResource{Group: "metrics.k8s.io", Version: "v1beta1", Resource: "pods"}, Namespaced: true},
 		{Name: "configmap", GVR: schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}, Namespaced: true, Sensitive: true},
 		{Name: "deployment", GVR: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "deployments"}, Namespaced: true},
 		{Name: "replicaset", GVR: schema.GroupVersionResource{Group: "apps", Version: "v1", Resource: "replicasets"}, Namespaced: true},

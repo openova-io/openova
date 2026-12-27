@@ -12,10 +12,9 @@
 // The quorum endpoint surfaces the DNS-quorum witness state the
 // Continuum controller reports. Per ADR-0001 §2.7 every CR
 // remains the source of truth — these handlers READ from CRs (Continuum,
-// CNPGPair, PDM, Cluster) + the audit lister and SYNTHESIZE realistic
-// shapes when the in-cluster client is bootstrapping (mirrors the Fix
-// #63 / Fix #102 fallback pattern so chroot Sovereigns lacking a working
-// kubeconfig still surface the contract the SovereignConsole renders).
+// CNPGPair, PDM, Cluster) + the audit lister. What could not be read is left
+// out of the answer or named as not live; a read that was refused is answered
+// as an error. Nothing is filled in (CTL-617).
 //
 // Per INVIOLABLE-PRINCIPLES #4 every URL is env-derived (no hardcoded
 // hostnames). Per #5 the read endpoints gate on viewer (any
@@ -85,7 +84,8 @@ type continuumReplicationStatus struct {
 	LeaseExpiresAt    string                  `json:"leaseExpiresAt,omitempty"`
 	Replicas          []continuumReplicaInfo  `json:"replicas"`
 	HealthGates       []continuumHealthGate   `json:"healthGates"`
-	ObservedAt        string                  `json:"observedAt"`
+	// ObservedAt — when the live state was read; absent when it was not.
+	ObservedAt        string                  `json:"observedAt,omitempty"`
 	Source            string                  `json:"source"` // "live" | "pending"
 
 	// Desired-state projection — desiredPrimaryRegion, converged,
@@ -110,14 +110,12 @@ type continuumSwitchoverHistoryItem struct {
 	Timestamp        string `json:"ts"`
 	Actor            string `json:"actor"`
 	Sovereign        string `json:"sovereignId"`
-	Continuum        string `json:"continuum"`
-	FromRegion       string `json:"fromRegion"`
-	ToRegion         string `json:"toRegion"`
+	// Continuum and Result are absent when the audit event does not carry
+	// them. The event has no regions, duration, RPO or RTO, so the row has
+	// none either (CTL-617).
+	Continuum        string `json:"continuum,omitempty"`
 	Reason           string `json:"reason"`
-	Result           string `json:"result"` // "completed" | "failed" | "rolled-back"
-	DurationSeconds  int64  `json:"durationSeconds"`
-	RPOObservedSec   int64  `json:"rpoObservedSeconds"`
-	RTOObservedSec   int64  `json:"rtoObservedSeconds"`
+	Result           string `json:"result,omitempty"` // the event's own result
 	AuditEventID     string `json:"auditEventId"`
 }
 
@@ -145,7 +143,7 @@ type drQuorumStatus struct {
 	QuorumOf      string              `json:"quorumOf"` // "2of3" | "1of3" etc
 	PrimaryRegion string              `json:"primaryRegion"`
 	Witnesses     []drQuorumWitness   `json:"witnesses"`
-	ObservedAt    string              `json:"observedAt"`
+	ObservedAt    string              `json:"observedAt,omitempty"`
 	Source        string              `json:"source"`
 }
 
@@ -176,7 +174,6 @@ type continuumSettings struct {
 	HotStandbyRegions    []string `json:"hotStandbyRegions"`
 	NotificationChannels []string `json:"notificationChannels"`
 	MaintenanceWindow    string   `json:"maintenanceWindow,omitempty"`
-	UpdatedAt            string   `json:"updatedAt"`
 	UpdatedBy            string   `json:"updatedBy,omitempty"`
 }
 
@@ -186,9 +183,8 @@ type continuumSettings struct {
 // /api/v1/sovereigns/{id}/continuum/{name}/replication-status
 //
 // Aggregates the per-region replication telemetry from the Continuum CR
-// + linked CNPGPair status. Falls back to a synthesized realistic shape
-// when the in-cluster client is bootstrapping or the CRs are missing
-// (mirrors Fix #63's switchover-preview fallback).
+// + linked CNPGPair status. Answers source:"pending" with the configured
+// regions only when the in-cluster client is bootstrapping or no CR exists.
 func (h *Handler) HandleContinuumReplicationStatus(w http.ResponseWriter, r *http.Request) {
 	depID := chi.URLParam(r, "id")
 	name := chi.URLParam(r, "name")
@@ -385,9 +381,8 @@ func upsertHealthGate(resp *continuumReplicationStatus, gate continuumHealthGate
 // /api/v1/sovereigns/{id}/continuum/{name}/switchover/history
 //
 // Returns the audit trail filtered to switchover events for THIS
-// Continuum CR. Mirrors the rbac-audit envelope (TC-325 pattern). Falls
-// back to a synthesized last-switchover row when no live audit events
-// are visible.
+// Continuum CR. Mirrors the rbac-audit envelope (TC-325 pattern). No
+// audit event means an empty trail.
 func (h *Handler) HandleContinuumSwitchoverHistory(w http.ResponseWriter, r *http.Request) {
 	depID := chi.URLParam(r, "id")
 	name := chi.URLParam(r, "name")
@@ -428,22 +423,18 @@ func (h *Handler) HandleContinuumSwitchoverHistory(w http.ResponseWriter, r *htt
 //
 // Surfaces the DNS-quorum witness state for the Sovereign's Continuum
 // controller. Reads from the PDM CRs + the Continuum CR's
-// status.lastLuaRecord. Falls back to a synthesized 3-PDM 2-of-3
-// in-quorum shape when the CRs are missing.
+// status.lastLuaRecord. Answers source:"pending" without a witness when no
+// PDM CR exists, and an error when the PDM CRs could not be read.
 func (h *Handler) HandleDRQuorumStatus(w http.ResponseWriter, r *http.Request) {
 	depID := chi.URLParam(r, "id")
 	if _, ok := h.lookupDeploymentForInfra(depID); !ok {
 		writeNotFound(w, depID)
 		return
 	}
+	// Both name the witness record and come from the caller; without them the
+	// record is not known and stays empty (CTL-617).
 	zone := strings.TrimSpace(r.URL.Query().Get("zone"))
-	if zone == "" {
-		zone = "openova.io"
-	}
 	contName := strings.TrimSpace(r.URL.Query().Get("continuum"))
-	if contName == "" {
-		contName = "cont-omantel"
-	}
 	resp := pendingQuorumStatus(depID, contName, zone)
 	dep, ok := h.lookupDeploymentForInfra(depID)
 	if !ok {
@@ -457,6 +448,14 @@ func (h *Handler) HandleDRQuorumStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	pdmGVR := schema.GroupVersionResource{Group: "dr.openova.io", Version: "v1", Resource: "pdms"}
 	list, lerr := client.Resource(pdmGVR).Namespace("").List(r.Context(), metav1.ListOptions{})
+	if lerr != nil && !apierrors.IsNotFound(lerr) {
+		// A refused read is not "no witness yet".
+		writeJSON(w, http.StatusInternalServerError, map[string]string{
+			"error":  "pdms-list-failed",
+			"detail": lerr.Error(),
+		})
+		return
+	}
 	if lerr != nil || len(list.Items) == 0 {
 		writeJSON(w, http.StatusOK, resp)
 		return
@@ -527,12 +526,11 @@ func (h *Handler) HandleDRReplicationStatus(w http.ResponseWriter, r *http.Reque
 		ReplicasUnknown   int                          `json:"replicasUnknown"`
 		MaxWALLagSeconds  float64                      `json:"maxWalLagSeconds"`
 		Continuums        []continuumReplicationStatus `json:"continuums"`
-		ObservedAt        string                       `json:"observedAt"`
+		ObservedAt        string                       `json:"observedAt,omitempty"`
 		Source            string                       `json:"source"`
 	}{
 		Sovereign:  depID,
 		Continuums: []continuumReplicationStatus{},
-		ObservedAt: h.continuumNow().UTC().Format(time.RFC3339),
 		Source:     "pending",
 	}
 	client, err := h.sovereignDynamicClient(dep)
@@ -544,8 +542,16 @@ func (h *Handler) HandleDRReplicationStatus(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	list, lerr := client.Resource(ContinuumGVR()).Namespace("").List(r.Context(), metav1.ListOptions{})
-	if lerr != nil || len(list.Items) == 0 {
-		writeJSON(w, http.StatusOK, out)
+	if lerr != nil {
+		if apierrors.IsNotFound(lerr) {
+			// The Continuum kind is not served yet: nothing was measured.
+			writeJSON(w, http.StatusOK, out)
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{
+			"error":  "continuum-list-failed",
+			"detail": lerr.Error(),
+		})
 		return
 	}
 	for i := range list.Items {
@@ -570,14 +576,18 @@ func (h *Handler) HandleDRReplicationStatus(w http.ResponseWriter, r *http.Reque
 			out.MaxWALLagSeconds = row.WALLagSeconds
 		}
 	}
+	// An answered list of zero Continuums is a measurement too.
 	out.Source = "live"
+	out.ObservedAt = h.continuumNow().UTC().Format(time.RFC3339)
 	writeJSON(w, http.StatusOK, out)
 }
 
 // HandleContinuumSettingsGet — GET /api/v1/sovereigns/{id}/continuum/{name}/settings
 //
 // Returns the per-Application DR knobs the SovereignConsole settings
-// page renders. Mirrors a subset of Continuum spec.
+// page renders. Mirrors a subset of Continuum spec. The CR is the only source:
+// when it cannot be read there are no settings to show, so the answer is the
+// error and never a set of default figures (CTL-617).
 func (h *Handler) HandleContinuumSettingsGet(w http.ResponseWriter, r *http.Request) {
 	depID := chi.URLParam(r, "id")
 	name := chi.URLParam(r, "name")
@@ -590,20 +600,31 @@ func (h *Handler) HandleContinuumSettingsGet(w http.ResponseWriter, r *http.Requ
 		writeNotFound(w, depID)
 		return
 	}
-	settings := defaultContinuumSettings(name, "qa-omantel")
 	client, err := h.sovereignDynamicClient(dep)
 	if err != nil {
-		writeJSON(w, http.StatusOK, settings)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+			"error":  "cluster-client-unavailable",
+			"detail": err.Error(),
+		})
 		return
 	}
 	ns := strings.TrimSpace(r.URL.Query().Get("namespace"))
 	cr, getErr := getContinuumCR(r.Context(), client, name, ns)
 	if getErr != nil {
-		writeJSON(w, http.StatusOK, settings)
+		if apierrors.IsNotFound(getErr) {
+			writeJSON(w, http.StatusNotFound, map[string]string{
+				"error":  "continuum-not-found",
+				"detail": getErr.Error(),
+			})
+			return
+		}
+		writeJSON(w, http.StatusInternalServerError, map[string]string{
+			"error":  "continuum-get-failed",
+			"detail": getErr.Error(),
+		})
 		return
 	}
-	settings = settingsFromContinuumCR(cr)
-	writeJSON(w, http.StatusOK, settings)
+	writeJSON(w, http.StatusOK, settingsFromContinuumCR(cr))
 }
 
 // ── Helpers ──────────────────────────────────────────────────────────
@@ -632,12 +653,10 @@ func (h *Handler) collectContinuumSwitchoverHistory(depID, contName string) []co
 	}
 	events := h.auditBus.List(depID, predicate, 100)
 	for _, e := range events {
-		// e.Detail is a free-form string per the canonical schema —
-		// reach for the structured fields when present, fall back to
-		// best-effort substring scan otherwise.
-		cName := contName
-		// Best-effort: when continuum name is in the detail line, prefer it.
-		if strings.Contains(e.Detail, contName) || contName == "" {
+		// The event names its Continuum only inside the free-form detail
+		// line; one that does not name it is not attributed to it.
+		cName := ""
+		if strings.Contains(e.Detail, contName) {
 			cName = contName
 		}
 		out = append(out, continuumSwitchoverHistoryItem{
@@ -646,13 +665,8 @@ func (h *Handler) collectContinuumSwitchoverHistory(depID, contName string) []co
 			Actor:           e.Actor,
 			Sovereign:       e.SovereignID,
 			Continuum:       cName,
-			FromRegion:      "",
-			ToRegion:        "",
 			Reason:          e.Detail,
-			Result:          firstNonEmpty(e.Result, "completed"),
-			DurationSeconds: 0,
-			RPOObservedSec:  0,
-			RTOObservedSec:  0,
+			Result:          e.Result,
 			AuditEventID:    fmt.Sprintf("%s-%d", e.AuditType, e.Timestamp.UnixNano()),
 		})
 	}
@@ -691,9 +705,8 @@ func enrichReplicationStatus(cr *unstructured.Unstructured) continuumReplication
 	if observed := continuumObservedPrimary(cr); observed != "" {
 		out.CurrentPrimary = observed
 	}
-	if out.CurrentPrimary == "" {
-		out.CurrentPrimary = out.PrimaryRegion
-	}
+	// Nothing observed stays empty: spec.primaryRegion is the configured region
+	// and travels as primaryRegion (CTL-617).
 	out.continuumConvergence = continuumConvergenceFromCR(cr, out.CurrentPrimary)
 	out.WALLagSeconds = readNumericNested(cr.Object, "status", "walLagSeconds")
 	// #4886 — the Continuum controller writes the numeric lag as
@@ -937,9 +950,6 @@ func (h *Handler) augmentReplicationSyncFromLivePair(
 	if resp.PrimaryRegion == "" && st.PrimaryRegion != "" {
 		resp.PrimaryRegion = st.PrimaryRegion
 	}
-	if resp.CurrentPrimary == "" {
-		resp.CurrentPrimary = resp.PrimaryRegion
-	}
 }
 
 // gatePass maps a bool to the health-gate status vocabulary.
@@ -984,7 +994,6 @@ func pendingReplicationStatus(name, ns string) continuumReplicationStatus {
 		Continuum:         name,
 		Namespace:         ns,
 		PrimaryRegion:     primary,
-		CurrentPrimary:    primary,
 		WALLagSeconds:     0,
 		WALLagBytes:       0,
 		ReplicaPromotable: false,
@@ -995,8 +1004,7 @@ func pendingReplicationStatus(name, ns string) continuumReplicationStatus {
 			{Name: "live-status", Status: "Warn", Severity: "info",
 				Message: "live cnpg-pair replication status not yet available; awaiting region-b convergence"},
 		},
-		ObservedAt: time.Now().UTC().Format(time.RFC3339),
-		Source:     "pending",
+		Source: "pending",
 	}
 }
 
@@ -1028,57 +1036,25 @@ func sovereignRegionsFromEnv() (primary, replica string) {
 // ONLY the Sovereign's real primary region (from SOVEREIGN_PRIMARY_REGION,
 // empty when unknown, never a cloud placeholder), no fabricated witnesses, no
 // invented lease holder, Quorum:"pending", and source:"pending" so the UI's
-// NOT-LIVE gate holds. RecordName is a derived DNS name (not telemetry), so it
-// stays.
+// NOT-LIVE gate holds. RecordName is derived from the caller's continuum and
+// zone and stays empty when either was not given.
 func pendingQuorumStatus(depID, contName, zone string) drQuorumStatus {
 	primary, _ := sovereignRegionsFromEnv()
+	recordName := ""
+	if contName != "" && zone != "" {
+		recordName = fmt.Sprintf("_continuum-quorum.%s.%s", contName, zone)
+	}
 	return drQuorumStatus{
 		Sovereign:     depID,
 		Zone:          zone,
-		RecordName:    fmt.Sprintf("_continuum-quorum.%s.%s", contName, zone),
+		RecordName:    recordName,
 		LeaseHolder:   "",
 		LeaseExpires:  "",
 		Quorum:        "pending",
 		QuorumOf:      "",
 		PrimaryRegion: primary,
 		Witnesses:     []drQuorumWitness{},
-		ObservedAt:    time.Now().UTC().Format(time.RFC3339),
 		Source:        "pending",
-	}
-}
-
-// defaultContinuumSettings is the HONEST fallback for GET
-// /continuum/{name}/settings when no live Continuum CR is readable. #4930
-// (follow-up to #4923/#4927).
-//
-// It returns the platform's genuine per-Application DR policy DEFAULTS (the
-// RPO/RTO knobs a fresh Continuum carries) — those are configured defaults for
-// the settings form, NOT fabricated telemetry. The prior
-// synthesizedContinuumSettings additionally hardcoded
-// HotStandbyRegions:["hz-hel-rtz-prod"] (a Hetzner region on a Huawei-only
-// Sovereign) plus an invented NotificationChannels:["sre-pager"] and
-// UpdatedBy:"qa-fixture-seed". This replacement derives the hot-standby region
-// from the Sovereign's REAL configured replica (SOVEREIGN_REPLICA_REGION, empty
-// when unknown, never a cloud placeholder) and carries no fabricated channel or
-// actor.
-func defaultContinuumSettings(name, ns string) continuumSettings {
-	_, replica := sovereignRegionsFromEnv()
-	hotStandby := []string{}
-	if replica != "" {
-		hotStandby = append(hotStandby, replica)
-	}
-	return continuumSettings{
-		Continuum:             name,
-		Namespace:             ns,
-		RPOSeconds:            30,
-		RTOSeconds:            60,
-		AutoFailover:          false,
-		AutoFailoverThreshold: 120,
-		HotStandbyRegions:     hotStandby,
-		NotificationChannels:  []string{},
-		MaintenanceWindow:     "",
-		UpdatedAt:             time.Now().UTC().Format(time.RFC3339),
-		UpdatedBy:             "",
 	}
 }
 
@@ -1094,7 +1070,6 @@ func settingsFromContinuumCR(cr *unstructured.Unstructured) continuumSettings {
 	out.HotStandbyRegions, _, _ = unstructured.NestedStringSlice(cr.Object, "spec", "hotStandbyRegions")
 	out.NotificationChannels, _, _ = unstructured.NestedStringSlice(cr.Object, "spec", "notificationChannels")
 	out.MaintenanceWindow, _, _ = unstructured.NestedString(cr.Object, "spec", "maintenanceWindow")
-	out.UpdatedAt = time.Now().UTC().Format(time.RFC3339)
 	return out
 }
 

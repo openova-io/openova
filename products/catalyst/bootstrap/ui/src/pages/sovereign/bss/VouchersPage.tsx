@@ -39,6 +39,7 @@
 
 import { useMemo, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
+import { isRefused, unreadableText } from '@/shared/lib/refusedRead'
 import { useResolvedDeploymentId } from '@/shared/lib/useResolvedDeploymentId'
 import { PortalShell } from '../PortalShell'
 import { BillingSectionNav } from './BillingSectionNav'
@@ -106,8 +107,10 @@ export function VouchersPage({
   const loading = !initialItemsOverride && query.isLoading
   const fetchError =
     !initialItemsOverride && query.isError
-      ? (query.error as Error | undefined)?.message ?? 'Failed to load vouchers'
+      ? unreadableText(query.error, 'vouchers')
       : null
+  // Who may not see the vouchers may not issue one either.
+  const refused = !initialItemsOverride && isRefused(query.error)
 
   const [search, setSearch] = useState('')
   const [statusFilter, setStatusFilter] = useState<StatusFilter>('all')
@@ -186,14 +189,16 @@ export function VouchersPage({
               <option value="revoked">Revoked</option>
             </select>
           </div>
-          <button
-            type="button"
-            data-testid="bss-vouchers-issue-cta"
-            onClick={() => setShowIssueModal(true)}
-            className="rounded-md bg-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-white hover:opacity-90"
-          >
-            + Issue voucher
-          </button>
+          {refused ? null : (
+            <button
+              type="button"
+              data-testid="bss-vouchers-issue-cta"
+              onClick={() => setShowIssueModal(true)}
+              className="rounded-md bg-[var(--color-accent)] px-3 py-1.5 text-sm font-medium text-white hover:opacity-90"
+            >
+              + Issue voucher
+            </button>
+          )}
         </div>
 
         {fetchError ? (
@@ -221,7 +226,7 @@ export function VouchersPage({
           >
             Loading…
           </div>
-        ) : filtered.length === 0 ? (
+        ) : fetchError && items.length === 0 ? null : filtered.length === 0 ? (
           <div
             data-testid="bss-vouchers-empty"
             className="rounded-md border border-[var(--color-border)] px-4 py-8 text-center text-sm text-[var(--color-text-dim)]"
