@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-27T19:15:04Z` |
+| Last refreshed | `2026-12-27T21:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10690](https://github.com/openova-io/openova/issues/10690) | MIG-122 Plan validation | Other |
 | [#10699](https://github.com/openova-io/openova/issues/10699) | SEC-274 Delete the second image verifier: kit slot 32 and platform/sigstore | Other |
 | [#10715](https://github.com/openova-io/openova/issues/10715) | SEC-224 Roll-out: products/catalyst | Other |
 | [#10721](https://github.com/openova-io/openova/issues/10721) | SOV-530 Offline bundle load | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11289](https://github.com/openova-io/openova/issues/11289) | CMP-154 Secrets axis: the signals of the secrets area | Other |
 | [#11301](https://github.com/openova-io/openova/issues/11301) | bp-agenity: a restart of the workspace Pod loses the daemon's data | Other |
 | [#11310](https://github.com/openova-io/openova/issues/11310) | bp-agenity: the sign-in screen reports a failure after a sign-in that worked, an | Other |
+| [#11499](https://github.com/openova-io/openova/issues/11499) | SOV-651 Ask Flux for the retry of a stuck release instead of changing its spec | Other |
 
 ---
 
