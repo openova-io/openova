@@ -15,7 +15,7 @@ The kit installs this release without waiting for its workloads
 (install.disableWait), so at install the test runs before the server is up: it
 tries again every 5 seconds until 60 seconds before its bound T, and fails
 naming the Service and the last answer when no banner came by then. T is
-functionTest.timeoutSeconds, the Pod's activeDeadlineSeconds: the kit states
+functionTest.timeoutSeconds, the test timeout of the release: the kit states
 the install timeout of its release there (docs/RUNBOOKS.md section 4.5);
 without it T is 300.
 
@@ -33,8 +33,8 @@ overrides it.
 {{- $wait := sub $bound 60 }}
 {{- $g := .Values.global | default dict }}
 {{- $image := $ft.image | default (printf "%s/alpine/k8s:1.31.4" ($g.imageRegistry | default "harbor.openova.io/proxy-dockerhub")) }}
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   namespace: {{ .Release.Namespace }}
@@ -43,65 +43,76 @@ metadata:
     catalyst.openova.io/function-test: "true"
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: {{ $bound }}
-  automountServiceAccountToken: false
-  containers:
-    - name: function-test
-      image: {{ $image | quote }}
-      imagePullPolicy: IfNotPresent
-      resources:
-        requests:
-          cpu: "10m"
-          memory: "32Mi"
-        limits:
-          cpu: "100m"
-          memory: "128Mi"
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1001
-        runAsGroup: 1001
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: [ALL]
-        seccompProfile:
-          type: RuntimeDefault
-      env:
-        - name: HOME
-          value: /tmp
-        - name: SMTP_HOST
-          value: {{ printf "%s-mail.%s.svc.cluster.local" (include "bp-stalwart-sovereign.fullname" .) .Release.Namespace | quote }}
-        - name: SMTP_PORT
-          value: {{ .Values.service.mail.ports.smtp | quote }}
-      volumeMounts:
+  # The Job runs the test until it passes: a component that comes up late is
+  # tested then, without a hand. Flux waits for it at most the test timeout of
+  # the release and goes on; seven days end a test that never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      containers:
+        - name: function-test
+          terminationMessagePolicy: FallbackToLogsOnError
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              cpu: "100m"
+              memory: "128Mi"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: HOME
+              value: /tmp
+            - name: SMTP_HOST
+              value: {{ printf "%s-mail.%s.svc.cluster.local" (include "bp-stalwart-sovereign.fullname" .) .Release.Namespace | quote }}
+            - name: SMTP_PORT
+              value: {{ .Values.service.mail.ports.smtp | quote }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              oneline() { printf '%s' "$1" | tr -d '\r' | tr '\n' ' ' | cut -c1-160; }
+              # banner: opens the smtp port, prints the first line the server sends, then says QUIT.
+              banner() {
+                exec 3<>"/dev/tcp/${SMTP_HOST}/${SMTP_PORT}" || return 1
+                IFS= read -r -t 10 line <&3 || return 1
+                printf 'QUIT\r\n' >&3
+                exec 3<&-
+                printf '%s\n' "${line%$'\r'}"
+              }
+              export -f banner
+              out=""
+              while [ "${SECONDS}" -lt {{ $wait }} ]; do
+                out="$(timeout 15 bash -c banner 2>&1)" && [ "${out:0:3}" = "220" ] && break
+                sleep 5
+              done
+              [ "${out:0:3}" = "220" ] || fail "no SMTP banner 220 from ${SMTP_HOST}:${SMTP_PORT} within {{ $wait }} seconds: $(oneline "${out}")"
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} ${SMTP_HOST}:${SMTP_PORT} greets with the SMTP banner: $(oneline "${out}")"
+      volumes:
         - name: tmp
-          mountPath: /tmp
-      command: ["/bin/bash", "-c"]
-      args:
-        - |
-          set -u
-          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
-          oneline() { printf '%s' "$1" | tr -d '\r' | tr '\n' ' ' | cut -c1-160; }
-          # banner: opens the smtp port, prints the first line the server sends, then says QUIT.
-          banner() {
-            exec 3<>"/dev/tcp/${SMTP_HOST}/${SMTP_PORT}" || return 1
-            IFS= read -r -t 10 line <&3 || return 1
-            printf 'QUIT\r\n' >&3
-            exec 3<&-
-            printf '%s\n' "${line%$'\r'}"
-          }
-          export -f banner
-          out=""
-          while [ "${SECONDS}" -lt {{ $wait }} ]; do
-            out="$(timeout 15 bash -c banner 2>&1)" && [ "${out:0:3}" = "220" ] && break
-            sleep 5
-          done
-          [ "${out:0:3}" = "220" ] || fail "no SMTP banner 220 from ${SMTP_HOST}:${SMTP_PORT} within {{ $wait }} seconds: $(oneline "${out}")"
-          echo "FUNCTION-TEST pass {{ .Chart.Name }} ${SMTP_HOST}:${SMTP_PORT} greets with the SMTP banner: $(oneline "${out}")"
-  volumes:
-    - name: tmp
-      emptyDir: {}
+          emptyDir: {}
 {{- end }}

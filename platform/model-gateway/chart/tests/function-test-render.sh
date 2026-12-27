@@ -27,10 +27,10 @@ echo "[function-test] Case 1: the primary region's render carries the test, whic
 render "${SERVE[@]}" > "$TMP/serve.yaml"
 python3 "$CHECK" --chart bp-model-gateway --release model-gateway < "$TMP/serve.yaml"
 render "${SERVE[@]}" --show-only "$TEST" > "$TMP/test.yaml"
-pod() { yq "select(.kind == \"Pod\") | $1" "$TMP/test.yaml"; }
-[ "$(pod '.spec.containers[0].env[] | select(.name == "METER_URL") | .value')" = "http://model-meter.model-gateway.svc.cluster.local:9090/readyz" ] || fail "the test does not ask the meter's admin Service"
-[ "$(pod '.spec.containers[0].env[] | select(.name == "GATEWAY_URL") | .value')" = "http://model-gateway.model-gateway.svc.cluster.local:8080/v1/chat/completions" ] || fail "the test does not ask the gateway's Service"
-[ "$(pod '.metadata.labels["app.kubernetes.io/name"]')" = "model-gateway-function-test" ] || fail "a Service or a policy of the chart would take the test Pod for its own"
+pod() { yq "select(.kind == \"Job\") | $1" "$TMP/test.yaml"; }
+[ "$(pod '.spec.template.spec.containers[0].env[] | select(.name == "METER_URL") | .value')" = "http://model-meter.model-gateway.svc.cluster.local:9090/readyz" ] || fail "the test does not ask the meter's admin Service"
+[ "$(pod '.spec.template.spec.containers[0].env[] | select(.name == "GATEWAY_URL") | .value')" = "http://model-gateway.model-gateway.svc.cluster.local:8080/v1/chat/completions" ] || fail "the test does not ask the gateway's Service"
+[ "$(pod '.spec.template.metadata.labels["app.kubernetes.io/name"]')" = "model-gateway-function-test" ] || fail "a Service or a policy of the chart would take the test Pod for its own"
 
 echo "[function-test] Case 2: no gateway in the release, no test"
 render > "$TMP/controller.yaml"
@@ -40,17 +40,16 @@ python3 "$CHECK" --chart bp-model-gateway --release model-gateway --absent < "$T
 
 echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T"
 render "${SERVE[@]}" --set functionTest.timeoutSeconds=3600 --show-only "$TEST" > "$TMP/bound.yaml"
-[ "$(yq 'select(.kind == "Pod") | .spec.activeDeadlineSeconds' "$TMP/bound.yaml")" = "3600" ] || fail "with functionTest.timeoutSeconds=3600 the test Pod does not end at 3600 seconds"
 grep -q -F 'within 3540 seconds' "$TMP/bound.yaml" || fail "under T 3600 the wait does not end 60 seconds before it"
 
 echo "[function-test] Case 4: the policies of the test open the two ports it asks and no other"
 cnp() { N="$1" yq "select(.kind == \"CiliumNetworkPolicy\" and .metadata.name == strenv(N)) | $2" "$TMP/test.yaml"; }
-[ "$(cnp model-gateway-function-test '.spec.egress[].toPorts[0].ports[0].port' | tr '\n' ' ')" = "53 8080 9090 " ] || fail "the test Pod's egress is not DNS, the gateway and the meter"
+[ "$(cnp model-gateway-function-test-egress '.spec.egress[].toPorts[0].ports[0].port' | tr '\n' ' ')" = "53 8080 9090 " ] || fail "the test Pod's egress is not DNS, the gateway and the meter"
 [ "$(cnp model-gateway-function-test-meter '.spec.endpointSelector.matchLabels["app.kubernetes.io/name"] + " " + .spec.ingress[0].fromEndpoints[0].matchLabels["app.kubernetes.io/name"] + " " + .spec.ingress[0].toPorts[0].ports[0].port')" = "model-meter model-gateway-function-test 9090" ] \
   || fail "the meter does not admit the test Pod on 9090 alone"
 
 echo "[function-test] Against a stand-in curl: the rendered script judges the answers"
-pod '.spec.containers[0].args[0]' | sed -e "s#/tmp/#$TMP/run/#g" > "$TMP/run.sh"
+pod '.spec.template.spec.containers[0].args[0]' | sed -e "s#/tmp/#$TMP/run/#g" > "$TMP/run.sh"
 if grep -q -F '$$' "$TMP/run.sh"; then fail "the script writes two dollar signs in a row"; fi
 mkdir -p "$TMP/bin"
 printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/sleep"

@@ -60,23 +60,23 @@ YAML
 # reads no Secret. Prints the first broken clause and returns 1.
 check_write() {
   local f="$1" got
-  got="$(one "$f" 'select(.kind == "Pod") | .spec.containers[0].env[] | select(.name == "TEST_MODE") | .value')"
+  got="$(one "$f" 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "TEST_MODE") | .value')"
   [ "$got" = write ] || { echo "the test is in mode '$got', not write"; return 1; }
-  got="$(one "$f" 'select(.kind == "Pod") | .spec.containers[0].env[] | select(.name == "PGHOST") | .value')"
+  got="$(one "$f" 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "PGHOST") | .value')"
   [ "$got" = shared-pg-rw.shared-data.svc.cluster.local ] || { echo "the test dials '$got', not shared-pg-rw"; return 1; }
-  got="$(one "$f" 'select(.kind == "Pod") | .spec.containers[0].env[] | select(.name == "PGDATABASE") | .value')"
+  got="$(one "$f" 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "PGDATABASE") | .value')"
   [ "$got" = registry ] || { echo "the test logs in to '$got', not the first database registry"; return 1; }
-  got="$(one "$f" 'select(.kind == "Pod") | .spec.serviceAccountName')"
+  got="$(one "$f" 'select(.kind == "Job") | .spec.template.spec.serviceAccountName')"
   [ "$got" = "$SA" ] || { echo "the test Pod runs as ServiceAccount '$got', not $SA"; return 1; }
   got="$(count "$f" 'select(.kind == "ServiceAccount")')"
   [ "$got" = 0 ] || { echo "the test file renders $got ServiceAccounts, want none: an object of the test is deleted when the test passes"; return 1; }
-  got="$(one "$f" 'select(.kind == "Pod") | .spec.volumes[] | .name + " " + .csi.driver + " " + .csi.volumeAttributes.secretProviderClass')"
+  got="$(one "$f" 'select(.kind == "Job") | .spec.template.spec.volumes[] | .name + " " + .csi.driver + " " + .csi.volumeAttributes.secretProviderClass')"
   [ "$got" = "role secrets-store.csi.k8s.io $SA" ] || { echo "the test mounts the volumes '$got', want 'role secrets-store.csi.k8s.io $SA' only"; return 1; }
-  got="$(one "$f" 'select(.kind == "Pod") | .spec.containers[0].volumeMounts[] | .name + " " + .mountPath')"
+  got="$(one "$f" 'select(.kind == "Job") | .spec.template.spec.containers[0].volumeMounts[] | .name + " " + .mountPath')"
   [ "$got" = "role /etc/function-test/role" ] || { echo "the test mounts '$got', want 'role /etc/function-test/role'"; return 1; }
-  got="$(count "$f" 'select(.kind == "Pod") | .. | select(tag == "!!map") | select(has("secret") or has("secretName") or has("secretKeyRef") or has("secretRef") or has("projected"))')"
+  got="$(count "$f" 'select(.kind == "Job") | .. | select(tag == "!!map") | select(has("secret") or has("secretName") or has("secretKeyRef") or has("secretRef") or has("projected"))')"
   [ "$got" = 0 ] || { echo "the test Pod names a Secret ($got places)"; return 1; }
-  got="$(count "$f" 'select(.kind == "Pod") | .spec.containers[0].env[] | select(.name == "PGUSER" or .name == "PGPASSWORD")')"
+  got="$(count "$f" 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "PGUSER" or .name == "PGPASSWORD")')"
   [ "$got" = 0 ] || { echo "the test Pod sets PGUSER or PGPASSWORD in its env, not from the mounted files"; return 1; }
   grep -q -F 'PGUSER="$(cat /etc/function-test/role/username)"' "$f" || { echo "the script does not read the user from the mounted username file"; return 1; }
   grep -q -F 'PGPASSWORD="$(cat /etc/function-test/role/password)"' "$f" || { echo "the script does not read the password from the mounted password file"; return 1; }
@@ -176,7 +176,7 @@ grep -q -F 'value: "ready"' "$TMP/replica-test.yaml" || fail "a replica side doe
 grep -q -F 'value: "this is a replica side, so no login was tried"' "$TMP/replica-test.yaml" || fail "the replica-side test does not say why it tried no login"
 grep -q -F 'value: "shared-pg-replica-rw.shared-data.svc.cluster.local"' "$TMP/replica-test.yaml" || fail "the replica-side test does not dial shared-pg-replica-rw"
 grep -q -x '              cnpg.io/cluster: shared-pg-replica' "$TMP/replica-test.yaml" || fail "the test NetworkPolicy does not let the Pod reach the Cluster shared-pg-replica"
-[ "$(count "$TMP/replica-test.yaml" 'select(.kind == "Pod") | .. | select(tag == "!!map") | select(has("secretName") or has("csi"))')" = 0 ] || fail "the replica-side test mounts a credential, but it logs in nowhere"
+[ "$(count "$TMP/replica-test.yaml" 'select(.kind == "Job") | .. | select(tag == "!!map") | select(has("secretName") or has("csi"))')" = 0 ] || fail "the replica-side test mounts a credential, but it logs in nowhere"
 check_account "$TMP/replica.yaml" > "$TMP/why" || fail "replica side: $(cat "$TMP/why")"
 # Promoted, this side writes the copies, while its test stays at readiness.
 helm template shared-pg . --namespace shared-data "${API[@]}" -f "$TMP/replica.values.yaml" --set topology.promoted=true > "$TMP/promoted.yaml"
@@ -189,7 +189,7 @@ echo "  ok    a replica side holds $SA too, so its copy of the test's role has i
 helm template shared-pg . --namespace shared-data "${API[@]}" -f "$TMP/write.values.yaml" --set topology.side=replica > "$TMP/preflip.yaml"
 python3 "$CHECK" --chart bp-postgres --release shared-pg < "$TMP/preflip.yaml"
 [ "$(count "$TMP/preflip.yaml" 'select((.kind == "SecretProviderClass" or .kind == "ServiceAccount") and .metadata.name == "'"$SA"'"), (select(.kind == "Cluster") | .spec.managed.roles[]? | select(.name == "function_test")), (select(.kind == "Database") | .spec.schemas[]?), (select(.kind == "ConfigMap") | .data."shared-data.shared-pg-function-test.registry" | select(. != null))')" = 0 ] || fail "a pre-flip secondary declares the test's role, its SecretProviderClass, ServiceAccount, binder entry or schema"
-[ "$(one "$TMP/preflip.yaml" 'select(.kind == "Pod") | .spec.containers[0].env[] | select(.name == "TEST_MODE") | .value')" = ready ] || fail "the test of a pre-flip secondary is not at readiness"
+[ "$(one "$TMP/preflip.yaml" 'select(.kind == "Job") | .spec.template.spec.containers[0].env[] | select(.name == "TEST_MODE") | .value')" = ready ] || fail "the test of a pre-flip secondary is not at readiness"
 echo "  ok    a pre-flip secondary: readiness, and neither the test's role nor its SecretProviderClass, binder entry or schema"
 
 echo "[function-test] Case 6: no static role declared for the test (functionTest false): readiness only, no login"
@@ -199,7 +199,7 @@ helm template shared-pg . --namespace shared-data "${API[@]}" -f "$TMP/write.val
   --show-only templates/tests/function-test.yaml > "$TMP/nort-test.yaml"
 grep -q -F 'value: "ready"' "$TMP/nort-test.yaml" || fail "without the test's role the test is not in mode ready"
 grep -q -F 'value: "no static role is declared for the test (databaseCredentials.functionTest), so no login was tried"' "$TMP/nort-test.yaml" || fail "without the test's role the test does not say why it tried no login"
-[ "$(count "$TMP/nort-test.yaml" 'select(.kind == "ServiceAccount"), (select(.kind == "Pod") | .spec.volumes[]?), (select(.kind == "Pod") | .spec.serviceAccountName | select(. != null))')" = 0 ] || fail "without the test's role the test renders a ServiceAccount or a volume"
+[ "$(count "$TMP/nort-test.yaml" 'select(.kind == "ServiceAccount"), (select(.kind == "Job") | .spec.template.spec.volumes[]?), (select(.kind == "Job") | .spec.template.spec.serviceAccountName | select(. != null))')" = 0 ] || fail "without the test's role the test renders a ServiceAccount or a volume"
 [ "$(count "$TMP/nort.yaml" 'select((.kind == "SecretProviderClass" or .kind == "ServiceAccount") and .metadata.name == "'"$SA"'"), (select(.kind == "Cluster") | .spec.managed.roles[]? | select(.name == "function_test"))')" = 0 ] || fail "without the test's role the chart still declares role function_test, its SecretProviderClass or its ServiceAccount"
 echo "  ok    readiness only, no ServiceAccount, no volume, no role function_test"
 if helm template shared-pg . --namespace shared-data "${API[@]}" -f "$TMP/write.values.yaml" --set instance.namespace=other > "$TMP/ns.yaml" 2> "$TMP/ns.err"; then
@@ -210,11 +210,11 @@ echo "  ok    an instance outside the release's namespace is refused: the test r
 
 echo "[function-test] Case 7: mutant, the test mounts the old role Secret shared-pg-harbor"
 cp -r "$CHART_DIR" "$TMP/mutant"
-sed -i -e 's/^      csi:$/      secret:/' -e 's/^        driver: secrets-store.csi.k8s.io$/        secretName: "shared-pg-harbor"/' \
-  -e '/^        readOnly: true$/d' -e '/^        volumeAttributes:$/d' -e '/^          secretProviderClass: /d' "$TMP/mutant/templates/tests/function-test.yaml"
+sed -i -e 's/^          csi:$/          secret:/' -e 's/^            driver: secrets-store.csi.k8s.io$/            secretName: "shared-pg-harbor"/' \
+  -e '/^            readOnly: true$/d' -e '/^            volumeAttributes:$/d' -e '/^              secretProviderClass: /d' "$TMP/mutant/templates/tests/function-test.yaml"
 helm template shared-pg "$TMP/mutant" --namespace shared-data "${API[@]}" -f "$TMP/write.values.yaml" \
   --show-only templates/tests/function-test.yaml > "$TMP/mutant-test.yaml"
-grep -q -x '        secretName: "shared-pg-harbor"' "$TMP/mutant-test.yaml" || fail "the mutant was not applied"
+grep -q -x '            secretName: "shared-pg-harbor"' "$TMP/mutant-test.yaml" || fail "the mutant was not applied"
 if check_write "$TMP/mutant-test.yaml" > "$TMP/why"; then
   fail "a test that mounts the role Secret shared-pg-harbor passes the check of Case 4"
 fi

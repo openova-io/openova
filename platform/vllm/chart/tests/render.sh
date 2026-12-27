@@ -55,7 +55,7 @@ refuses "model.revision must be the 40-character commit" --set model.revision=ma
 
 echo "[render] Case 2: an hf:// model: a ClusterIP Service, one replica, the pinned image and revision, no route, no credential"
 render "${HF[@]}" > "$TMP/hf.yaml"
-[ "$(kinds "$TMP/hf.yaml" | sort | tr '\n' ' ')" = "Deployment NetworkPolicy PersistentVolumeClaim Pod Service ServiceAccount " ] \
+[ "$(kinds "$TMP/hf.yaml" | sort | tr '\n' ' ')" = "Deployment Job NetworkPolicy PersistentVolumeClaim Service ServiceAccount " ] \
   || fail "the hf:// render has the kinds $(kinds "$TMP/hf.yaml" | sort | tr '\n' ' ')"
 if grep -q -E '^kind: (HTTPRoute|Ingress|Gateway|GRPCRoute|Namespace|Secret)$' "$TMP/hf.yaml"; then fail "the chart renders a route, a Namespace or a Secret"; fi
 render "${HF[@]}" --show-only templates/service.yaml > "$TMP/svc.yaml"
@@ -154,7 +154,7 @@ args "$TMP/gpu1.yaml" | grep -F -- '--tensor-parallel-size 1 --gpu-memory-utiliz
 
 echo "[render] Case 5: the API key is a file of the secret store, read as vLLM's config file; its logger stays quiet"
 render "${HF[@]}" "${KEY[@]}" --set hubToken.secretProviderClass=vllm-hub-token > "$TMP/key.yaml"
-[ "$(kinds "$TMP/key.yaml" | sort | tr '\n' ' ')" = "ConfigMap Deployment NetworkPolicy PersistentVolumeClaim Pod Service ServiceAccount " ] \
+[ "$(kinds "$TMP/key.yaml" | sort | tr '\n' ' ')" = "ConfigMap Deployment Job NetworkPolicy PersistentVolumeClaim Service ServiceAccount " ] \
   || fail "the render with a key has the kinds $(kinds "$TMP/key.yaml" | sort | tr '\n' ' ')"
 if grep -q -E 'secretKeyRef|kind: Secret$|api-key:' "$TMP/key.yaml"; then fail "the render with a key carries a Secret or a key"; fi
 dep "${HF[@]}" "${KEY[@]}" --set hubToken.secretProviderClass=vllm-hub-token > "$TMP/key-dep.yaml"

@@ -22,13 +22,13 @@ echo "[function-test] Case 1: the published chart carries the test"
 helm template fingate-sandbox "$CHART_DIR" -n org-acme -f "$CI" > "$TMP/on.yaml"
 python3 "$CHECK" --chart bp-fingate-sandbox --release fingate-sandbox < "$TMP/on.yaml"
 helm template fingate-sandbox "$CHART_DIR" -n org-acme -f "$CI" --show-only "$TEST" > "$TMP/test.yaml"
-[ "$(yq '(.spec.containers[0].command | join(" ")) + " " + (.spec.containers[0].args | join(" "))' "$TMP/test.yaml")" = "/fingate-ledger-conformance --target=fingate-sandbox.org-acme.svc:8443 --server-name=fingate-sandbox.org-acme.svc --ca-file=/tls/ca.crt --fixture=/fixtures/kit.json --timeout=240s --pass-line=FUNCTION-TEST pass bp-fingate-sandbox  --fail-line=FUNCTION-TEST fail bp-fingate-sandbox " ] \
+[ "$(yq '(.spec.template.spec.containers[0].command | join(" ")) + " " + (.spec.template.spec.containers[0].args | join(" "))' "$TMP/test.yaml")" = "/fingate-ledger-conformance --target=fingate-sandbox.org-acme.svc:8443 --server-name=fingate-sandbox.org-acme.svc --ca-file=/tls/ca.crt --fixture=/fixtures/kit.json --timeout=240s --pass-line=FUNCTION-TEST pass bp-fingate-sandbox  --fail-line=FUNCTION-TEST fail bp-fingate-sandbox " ] \
   || fail "the test does not run the conformance kit against this release's ledger through the issuing CA with both lines"
-[ "$(yq '([.spec.containers[0].volumeMounts[] | .name + "=" + .mountPath + ":" + (.readOnly | tostring)] | join(" ")) + " " +.spec.volumes[0].csi.volumeAttributes.secretProviderClass' "$TMP/test.yaml")" = "tls=/tls:true fingate-sandbox-tls" ] \
+[ "$(yq '([.spec.template.spec.containers[0].volumeMounts[] | .name + "=" + .mountPath + ":" + (.readOnly | tostring)] | join(" ")) + " " +.spec.template.spec.volumes[0].csi.volumeAttributes.secretProviderClass' "$TMP/test.yaml")" = "tls=/tls:true fingate-sandbox-tls" ] \
   || fail "the test does not mount the serving certificate's volume read-only"
-[ "$(yq '.spec.serviceAccountName + " " + (.spec.automountServiceAccountToken | tostring)' "$TMP/test.yaml")" = "fingate-ledger false" ] \
+[ "$(yq '.spec.template.spec.serviceAccountName + " " + (.spec.template.spec.automountServiceAccountToken | tostring)' "$TMP/test.yaml")" = "fingate-ledger false" ] \
   || fail "the test does not run as the ledger's ServiceAccount without an API token"
-[ "$(yq '.metadata.labels."app.kubernetes.io/component"' "$TMP/test.yaml")" = "function-test" ] || fail "the Service would select the test Pod"
+[ "$(yq '.spec.template.metadata.labels."app.kubernetes.io/component"' "$TMP/test.yaml")" = "function-test" ] || fail "the Service would select the test Pod"
 
 echo "[function-test] Case 2: the source tree (image tag empty), no test"
 helm template fingate-sandbox "$CHART_DIR" -n org-acme > "$TMP/off.yaml"

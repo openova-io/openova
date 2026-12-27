@@ -30,21 +30,21 @@ python3 "$CHECK" --chart bp-cnpg-pair --release cnpg-pair < "$TMP/on.yaml"
 [ "$(ls templates/tests)" = "function-test.yaml" ] || fail "templates/tests holds another file than function-test.yaml"
 helm template cnpg-pair . --namespace cnpg "${ON[@]}" --show-only "$TEST" > "$TMP/test.yaml"
 # part <container> <render>: the lines of one container of the test Pod.
-part() { awk -v n="$1" '/^    - name: /{on=($3==n)} /^  [a-zA-Z]/{on=0} on' "$2"; }
+part() { awk -v n="$1" '/^        - name: /{on=($3==n)} /^      [a-zA-Z]/{on=0} on' "$2"; }
 part function-test "$TMP/test.yaml" > "$TMP/main.yaml"
 part tools "$TMP/test.yaml" > "$TMP/tools.yaml"
 IMAGE="$(sed -n 's/^  imageName: //p' "$TMP/on.yaml" | tr -d '"')"
 [ -n "$IMAGE" ] || fail "the Cluster names no image"
-grep -q -x -F "      image: \"$IMAGE\"" "$TMP/main.yaml" || fail "the test does not run in the image of its Cluster, $IMAGE"
-grep -q -x -F '      image: "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4"' "$TMP/tools.yaml" || fail "the init container does not take kubectl from the kit's kubectl image"
+grep -q -x -F "          image: \"$IMAGE\"" "$TMP/main.yaml" || fail "the test does not run in the image of its Cluster, $IMAGE"
+grep -q -x -F '          image: "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4"' "$TMP/tools.yaml" || fail "the init container does not take kubectl from the kit's kubectl image"
 helm template cnpg-pair . --namespace cnpg "${ON[@]}" --set functionTest.image=registry.example/proxy-dockerhub/alpine/k8s:9 --show-only "$TEST" > "$TMP/image.yaml"
-part tools "$TMP/image.yaml" | grep -x -F '      image: "registry.example/proxy-dockerhub/alpine/k8s:9"' >/dev/null || fail "functionTest.image does not set the image kubectl comes from"
-grep -A 1 -x -F '        - name: PRIMARY' "$TMP/test.yaml" | grep -x -F "          value: \"$PRIMARY\"" >/dev/null || fail "the test does not judge the Cluster $PRIMARY"
-grep -A 1 -x -F '        - name: MESH' "$TMP/test.yaml" | grep -x -F "          value: \"$MESH\"" >/dev/null || fail "the test does not judge the Service $MESH"
+part tools "$TMP/image.yaml" | grep -x -F '          image: "registry.example/proxy-dockerhub/alpine/k8s:9"' >/dev/null || fail "functionTest.image does not set the image kubectl comes from"
+grep -A 1 -x -F '            - name: PRIMARY' "$TMP/test.yaml" | grep -x -F "              value: \"$PRIMARY\"" >/dev/null || fail "the test does not judge the Cluster $PRIMARY"
+grep -A 1 -x -F '            - name: MESH' "$TMP/test.yaml" | grep -x -F "              value: \"$MESH\"" >/dev/null || fail "the test does not judge the Service $MESH"
 grep -A 2 -x -F 'kind: Cluster' "$TMP/on.yaml" | grep -x -F "  name: $PRIMARY" >/dev/null || fail "the chart renders no Cluster $PRIMARY"
 grep -A 2 -x -F '            metadata:' "$TMP/on.yaml" | grep -x -F "              name: $MESH" >/dev/null || fail "the Cluster declares no managed Service $MESH"
 grep -q -x -F '                service.cilium.io/global: "true"' "$TMP/on.yaml" || fail "the managed Service does not carry service.cilium.io/global true"
-[ "$(grep -E '^kind: ' "$TMP/test.yaml" | tr '\n' ' ')" = "kind: NetworkPolicy kind: ServiceAccount kind: Role kind: RoleBinding kind: Pod " ] || fail "the test renders another set than its ServiceAccount, Role, RoleBinding, NetworkPolicy and Pod"
+[ "$(grep -E '^kind: ' "$TMP/test.yaml" | tr '\n' ' ')" = "kind: NetworkPolicy kind: ServiceAccount kind: Role kind: RoleBinding kind: Job " ] || fail "the test renders another set than its ServiceAccount, Role, RoleBinding, NetworkPolicy and Job"
 # The policy opens port 5432 of the primary to the test Pod only, and never stands without the chart's own policy.
 awk '/^---$/{on=0} /^kind: NetworkPolicy$/{on=1} on' "$TMP/test.yaml" | sed -n '/^spec:$/,$p' > "$TMP/policy.txt"
 cat > "$TMP/policy.want" <<EOF
@@ -64,8 +64,8 @@ spec:
           protocol: TCP
 EOF
 diff "$TMP/policy.want" "$TMP/policy.txt" >&2 || fail "the policy of the test does not admit exactly the test Pod to port 5432 of $PRIMARY"
-awk '/^kind: Pod$/{on=1} on' "$TMP/test.yaml" > "$TMP/pod.yaml"
-grep -q -x -F '    app.kubernetes.io/instance: cnpg-pair' "$TMP/pod.yaml" && grep -q -x -F '    catalyst.openova.io/function-test: "true"' "$TMP/pod.yaml" || fail "the test Pod does not carry the labels its policy admits"
+awk '/^kind: Job$/{on=1} on' "$TMP/test.yaml" > "$TMP/pod.yaml"
+grep -q -x -F '        app.kubernetes.io/instance: cnpg-pair' "$TMP/pod.yaml" && grep -q -x -F '        catalyst.openova.io/function-test: "true"' "$TMP/pod.yaml" || fail "the test Pod does not carry the labels its policy admits"
 helm template cnpg-pair . --namespace cnpg "${ON[@]}" --set cnpgPair.networkPolicy.enabled=false --show-only "$TEST" > "$TMP/open.yaml"
 if grep -q -x 'kind: NetworkPolicy' "$TMP/open.yaml"; then fail "without the chart's own policy the test's policy would close the primary to every other client"; fi
 
@@ -79,7 +79,7 @@ echo "[function-test] Against stand-ins: the rendered script passes only when al
 pod_script() {
   local y
   y="$(part "$1" "$2")"
-  awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' <<<"$y" \
+  awk '/^          args:$/{a=1; next} a && /^            - [|]$/{b=1; next} b && /^$/{print; next} b && /^              /{print substr($0, 15); next} b{exit}' <<<"$y" \
     | sed -e 's#/tools#@TOOLS@#g' -e 's#/tmp/#@RUN@/#g' -e 's#/var/run/secrets/kubernetes.io/serviceaccount#@ACCOUNT@#g' \
       -e "s#@TOOLS@#$TMP/tools#g" -e "s#@RUN@#$TMP/run#g" -e "s#@ACCOUNT@#$TMP/etc#g"
 }
@@ -154,10 +154,8 @@ if env PATH="$TMP/empty" "$SH_BIN" "$TMP/init.sh" > "$TMP/init.out" 2>/dev/null;
 if env PATH="$TMP/pg" PRIMARY="$PRIMARY" MESH="$MESH" "$BASH_BIN" "$TMP/run.sh" > "$TMP/run.out" 2>&1; then fail "the test passes without the copied kubectl"; fi
 [ "$(tail -n 1 "$TMP/run.out")" = "FUNCTION-TEST fail bp-cnpg-pair the init container left no $TMP/tools/kubectl" ] || fail "without the copied kubectl the test does not say so"
 
-echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T: the Pod ends at T and the wait 60 seconds before it"
-grep -q -x '  activeDeadlineSeconds: 300' "$TMP/test.yaml" || fail "without functionTest.timeoutSeconds the test Pod does not end at 300 seconds"
+echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T: the wait of one attempt ends 60 seconds before T"
 helm template cnpg-pair . --namespace cnpg "${ON[@]}" --set functionTest.timeoutSeconds=900 --show-only "$TEST" > "$TMP/bound.yaml"
-grep -q -x '  activeDeadlineSeconds: 900' "$TMP/bound.yaml" || fail "with functionTest.timeoutSeconds=900 the test Pod does not end at 900 seconds"
 pod_script function-test "$TMP/bound.yaml" > "$TMP/run.sh"
 runs pass "under T 900 the test does not wait for a Cluster that is Ready after second 600" "${GOOD[@]}" SECONDS=600
 runs fail "under T 900 the test passes against a Cluster that never reports Ready" "${GOOD[@]}" READY_AFTER=1000000 SECONDS=839

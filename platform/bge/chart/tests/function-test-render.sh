@@ -25,11 +25,11 @@ echo "[function-test] Case 1: the serving render carries the test, which asks th
 helm template bge . --namespace model-serving "${SERVE[@]}" > "$TMP/serve.yaml"
 python3 "$CHECK" --chart bp-bge --release bge < "$TMP/serve.yaml"
 helm template bge . --namespace model-serving "${SERVE[@]}" --show-only "$TEST" > "$TMP/test.yaml"
-[ "$(yq '.spec.containers[0].env[] | select(.name == "BASE_URL") | .value' "$TMP/test.yaml")" = "http://bge-bp-bge.model-serving.svc.cluster.local:7997/v1" ] \
+[ "$(yq '.spec.template.spec.containers[0].env[] | select(.name == "BASE_URL") | .value' "$TMP/test.yaml")" = "http://bge-bp-bge.model-serving.svc.cluster.local:7997/v1" ] \
   || fail "the test does not ask the release's Service on the serving port"
-[ "$(yq '.spec.containers[0].env[] | select(.name == "DIMENSIONS") | .value' "$TMP/test.yaml")" = "384" ] || fail "the test does not assert embedding.dimensions"
-[ "$(yq '.spec.containers[0].env[] | select(.name == "HEALTH_URL") | .value' "$TMP/test.yaml")" = "http://bge-bp-bge.model-serving.svc.cluster.local:7997/health" ] || fail "the test does not wait on the server's /health"
-[ "$(yq '.spec.containers[0].env[] | select(.name == "MODEL") | .value' "$TMP/test.yaml")" = "granite-embedding-107m-multilingual" ] || fail "the test does not ask embedding.servedName"
+[ "$(yq '.spec.template.spec.containers[0].env[] | select(.name == "DIMENSIONS") | .value' "$TMP/test.yaml")" = "384" ] || fail "the test does not assert embedding.dimensions"
+[ "$(yq '.spec.template.spec.containers[0].env[] | select(.name == "HEALTH_URL") | .value' "$TMP/test.yaml")" = "http://bge-bp-bge.model-serving.svc.cluster.local:7997/health" ] || fail "the test does not wait on the server's /health"
+[ "$(yq '.spec.template.spec.containers[0].env[] | select(.name == "MODEL") | .value' "$TMP/test.yaml")" = "granite-embedding-107m-multilingual" ] || fail "the test does not ask embedding.servedName"
 [ "$(yq '.metadata.labels."app.kubernetes.io/name"' "$TMP/test.yaml")" != "bp-bge" ] || fail "the Service would select the test Pod"
 grep -q -x '  name: bge-bp-bge' "$TMP/serve.yaml" || fail "the chart renders no Service bge-bp-bge"
 
@@ -43,12 +43,11 @@ python3 "$CHECK" --chart bp-bge --release bge --absent < "$TMP/enabled.yaml"
 
 echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T"
 helm template bge . --namespace model-serving "${SERVE[@]}" --set functionTest.timeoutSeconds=900 --show-only "$TEST" > "$TMP/bound.yaml"
-[ "$(yq '.spec.activeDeadlineSeconds' "$TMP/bound.yaml")" = "900" ] || fail "with functionTest.timeoutSeconds=900 the test Pod does not end at 900 seconds"
 grep -q -F 'within 840 seconds' "$TMP/bound.yaml" || fail "under T 900 the wait does not end 60 seconds before it"
 
 echo "[function-test] Against a stand-in curl: the rendered script judges the answer"
 # The script as Kubernetes hands it to the shell, with its /tmp moved under $TMP/run.
-yq '.spec.containers[0].args[0]' "$TMP/test.yaml" | sed -e "s#/tmp/#$TMP/run/#g" > "$TMP/run.sh"
+yq '.spec.template.spec.containers[0].args[0]' "$TMP/test.yaml" | sed -e "s#/tmp/#$TMP/run/#g" > "$TMP/run.sh"
 if grep -q -F '$$' "$TMP/run.sh"; then fail "the script writes two dollar signs in a row"; fi
 mkdir -p "$TMP/bin"
 printf '#!/bin/sh\nexit 0\n' > "$TMP/bin/sleep"

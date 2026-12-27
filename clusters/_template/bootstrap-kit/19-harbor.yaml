@@ -87,6 +87,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 4m
   # G50 (Refs #2602, 2026-05-30): interval 15m → 1m so install remediation
   # retries fire within ~5min total (5 × 1m) instead of 45min (3 × 15m).
   # Catches the cnpg-webhook caBundle race (~30-60s clear time) where the

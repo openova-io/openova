@@ -42,7 +42,7 @@ refuses "model.revision must be the 40-character commit" --set model.revision=ma
 
 echo "[render] Case 2: an hf:// model: a ClusterIP Service, one replica, the pinned image and revision, no route"
 render "${HF[@]}" > "$TMP/hf.yaml"
-[ "$(kinds "$TMP/hf.yaml" | sort | tr '\n' ' ')" = "ConfigMap Deployment NetworkPolicy Pod Service ServiceAccount " ] \
+[ "$(kinds "$TMP/hf.yaml" | sort | tr '\n' ' ')" = "ConfigMap Deployment Job NetworkPolicy Service ServiceAccount " ] \
   || fail "the hf:// render has the kinds $(kinds "$TMP/hf.yaml" | sort | tr '\n' ' ')"
 if grep -q -E '^kind: (HTTPRoute|Ingress|Gateway|GRPCRoute|Namespace)$' "$TMP/hf.yaml"; then fail "the chart renders a route or a Namespace"; fi
 render "${HF[@]}" --show-only templates/service.yaml > "$TMP/svc.yaml"

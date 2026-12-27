@@ -1791,38 +1791,60 @@ When default URL is `http://svc.ns.svc...` but the real Service is `svc-bp-svc.n
 
 ### 4.5 Function test of a chart
 
-**Chart contract.** Every chart installed by a kit slot of the foundation ring, and every chart whose Blueprint is to be `supported`, ships exactly one file `chart/templates/tests/function-test.yaml` that renders one Pod with:
+**Chart contract.** Every chart installed by a kit slot of the foundation ring, and every chart whose Blueprint is to be `supported`, ships exactly one file `chart/templates/tests/function-test.yaml` that renders one Job with:
 
 ```yaml
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
   labels:
     catalyst.openova.io/function-test: "true"
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: 300
+  backoffLimit: 2100
+  activeDeadlineSeconds: 604800
+  template:
+    metadata:
+      labels:
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
 ```
 
-**Rules.** The test proves the chart's function, not its presence: it performs at least one write-then-read or request-then-response against the thing the chart installs. It exits 0 on pass and non-zero on fail. It prints one last line of the form `FUNCTION-TEST <pass|fail> <blueprint name> <one-line reason>`. It needs no network access outside the cluster. It uses an image the chart already ships or one already mirrored for the kit. It must render nothing when the chart's own master gate renders no resources. It must finish within its bound T: 300 seconds, unless the kit states another (below). It reads a credential only from a file mounted for the test Pod or from the chart's own existing Secret; it never creates a Secret.
+**Rules.** The test proves the chart's function, not its presence: it performs at least one write-then-read or request-then-response against the thing the chart installs. It exits 0 on pass and non-zero on fail. It prints one last line of the form `FUNCTION-TEST <pass|fail> <blueprint name> <one-line reason>`. It needs no network access outside the cluster. It uses an image the chart already ships or one already mirrored for the kit. It must render nothing when the chart's own master gate renders no resources. One run of it must finish within its bound T: 300 seconds, unless the kit states another (below). It must be safe to run again: the Job repeats it until it passes. It reads a credential only from a file mounted for the test Pod or from the chart's own existing Secret; it never creates a Secret.
 
 **How this repository applies it.**
 
 - The `<blueprint name>` of the last line is the `name` of the chart's `Chart.yaml`, written as `{{ .Chart.Name }}`.
-- Besides the Pod, the file may render only a ServiceAccount, a Role, a RoleBinding, a ClusterRole, a ClusterRoleBinding, a NetworkPolicy or a CiliumNetworkPolicy for the test, each with the same two hook annotations. A ClusterRole is only for a test that reads an object without a namespace, and its name carries the release namespace. A namespace under the platform's default-deny policy needs such a policy so that the test Pod can reach cluster DNS and the service it tests. Every container of the Pod requests cpu and memory: the policy that enforces requests matches Pods.
+- Besides the Job, the file may render only a ServiceAccount, a Role, a RoleBinding, a ClusterRole, a ClusterRoleBinding, a NetworkPolicy or a CiliumNetworkPolicy for the test, each with the same two hook annotations and each with a name of its own: `<release>-function-test-account`, `-role`, `-rolebinding`, `-egress` or `-ingress`. Flux records the outcome of a test hook by its name alone, so a policy with the Job's name would write `Succeeded` over a Job that is failing (guard `test-hook-names`). A ClusterRole is only for a test that reads an object without a namespace, and its name carries the release namespace. A namespace under the platform's default-deny policy needs such a policy so that the test Pod can reach cluster DNS and the service it tests. Every container of the Pod requests cpu and memory: the policy that enforces requests matches Pods.
 - Each such chart has a render test `chart/tests/function-test-render.sh`. It pipes `helm template` into `python3 scripts/check-function-test.py --chart <chart name> --release <release>`, and adds `--absent` for each gate under which the test must render nothing. The checker's rules are listed in its header; `--self-test` shows that each can fail. CI runs the render test with the chart's other `chart/tests/*.sh`.
 - `python3 scripts/check-service-model.py` counts the charts that carry such a file (`G6.function-test-charts`). The pull request that adds one raises that count in `scripts/service-model-baseline.yaml` by one.
 - `helm test <release>` runs the tests. Flux runs them only for a HelmRelease that sets `spec.test.enable: true`.
 
-**The bound of a test in the kit.** Flux runs a release's tests once after each install or upgrade, and with `spec.test.ignoreFailures` a failed test counts as run: it runs again only at the next upgrade. On a fresh install the releases arrive over about an hour, most without waiting for their workloads (`install.disableWait`), so a test that judges its subject before the subject is up fails and stays failed. So:
+**A test that ran too early runs again.** Flux runs a release's tests once after each install or upgrade, and with `spec.test.ignoreFailures` a failed test counts as run: Flux runs it again only at the next upgrade. On a fresh install a component can come up hours after its release. The test is therefore a Job. Flux waits for it at most `spec.test.timeout`. Until the test has passed or that time is over, the release is not Ready, the releases that depend on it wait, and an upgrade of it is held. Then Flux records the hook as `Failed`, the release is Ready, and nothing waits for the test any more. The Job goes on by itself: the same Pod runs the test again, at most five minutes apart, until it passes or seven days have passed. No failed Pod is left behind by a late start.
+
+**What a reader of an installation reads.** `kubectl get jobs -A -l catalyst.openova.io/function-test=true`:
+
+| The Job | Means |
+|---|---|
+| `Complete` | The test passed, on time or late. |
+| Not complete | The test has not passed yet. The last line of its last run is the message of the container's last termination (`kubectl logs job/<release>-function-test --previous`). |
+| `Failed`, reason `DeadlineExceeded` | The test did not pass in seven days. |
+
+The HelmRelease does not show a late pass. Its hook phase (`status.history[0].testHooks`) and its condition `TestSuccess` are what Flux saw when it stopped waiting: after a late pass the phase stays `Failed` and `TestSuccess` stays `False` until the next upgrade, while `Ready` is `True`. Only the Job shows the pass, so check SVC-G06 of `tests/acceptance/sovereign` decides by the Job, whatever phase Flux recorded: a Job that is failing, gone, or still not complete past its release's test timeout is not green.
+
+**The bound of a test in the kit.** Most releases do not wait for their workloads (`install.disableWait`), so a test that judges at once would often fail its first run. So:
 
 - A function test proves the function its own release delivers, in its own region. It never judges an object of another region: `bp-external-secrets-stores` reads the store of its own region, never a peer store.
-- It waits for its subject itself, then judges as before, and fails naming a subject that never comes up. Its one bound T is the install timeout of its release in the kit (`spec.install.timeout`). A release whose test needs what another release delivers, and that cannot depend on it without moving behind it, has an install timeout no shorter than that release's: `bp-plane-isolation` judges `bp-keycloak`'s Service, so its install timeout is 30m, as `bp-keycloak`'s.
-- The kit states T once, as `spec.values.functionTest.timeoutSeconds` of the HelmRelease. The chart makes it the test Pod's `activeDeadlineSeconds` and ends its wait 60 seconds before it; the HelmRelease sets `spec.test.timeout` to the install timeout, so that Flux waits as long. Without the value the chart default of 300 seconds holds (the wait ends at second 240), under Flux's default test timeout of 5 minutes.
+- It waits for its subject itself, then judges as before, and one run fails naming a subject that did not come up. The one bound T of a run is the install timeout of its release in the kit (`spec.install.timeout`). A release whose test needs what another release delivers, and that cannot depend on it without moving behind it, has an install timeout no shorter than that release's: `bp-plane-isolation` judges `bp-keycloak`'s Service, so its install timeout is 30m, as `bp-keycloak`'s.
+- The kit states T once, as `spec.values.functionTest.timeoutSeconds` of the HelmRelease. The chart ends the wait of one run 60 seconds before it. Without the value the chart default of 300 seconds holds (the wait ends at second 240).
+- `spec.test.timeout` is how long Flux waits for the Job, and what waits for the release waits with it. It is never above the install timeout, and never raised to let a late component pass: the Job does that.
 - No `dependsOn` and no end of `install.disableWait` replaces the wait.
-- `tests/e2e/bootstrap-kit/function_test_bound_test.go` holds every HelmRelease of the kit that enables its test to this: T is the install timeout (B1), so is the test timeout (B2), a release that judges what another delivers has an install timeout no shorter (B3), T is a whole number of seconds (B4), and the chart renders the test Pod with `activeDeadlineSeconds` T (B5). The releases it still reports are named in its list `owed`, which only shrinks.
+- A test Pod that an upstream chart brings runs once and would stay failed after a late start: the release leaves it out by `spec.test.filters` (slots 07, 08 and 27).
+- `tests/e2e/bootstrap-kit/function_test_bound_test.go` holds every HelmRelease of the kit that enables its test to this: T is the install timeout (B1), the test timeout is no longer and a failed test is ignored (B2), a release that judges what another delivers has an install timeout no shorter (B3), T is a whole number of seconds (B4), and the chart renders the test as the Job above, with no Pod of its own as a test hook (B5). The releases it still reports are named in its list `owed`, which only shrinks.
 
 What each test asserts:
 

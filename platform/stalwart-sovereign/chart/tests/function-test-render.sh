@@ -52,10 +52,8 @@ for set in mailMode=relay mailMode=none stalwart.enabled=false; do
   python3 "$CHECK" --chart bp-stalwart-sovereign --release bp-stalwart-sovereign --absent < "$TMP/off.yaml"
 done
 
-echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T: the Pod ends at T and the wait 60 seconds before it"
-grep -q -x '  activeDeadlineSeconds: 300' "$TMP/test.yaml" || fail "without functionTest.timeoutSeconds the test Pod does not end at 300 seconds"
+echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T: the wait of one attempt ends 60 seconds before T"
 helm template bp-stalwart-sovereign . --namespace platform -f "$TMP/kit.values.yaml" --set functionTest.timeoutSeconds=900 --show-only "$TEST" > "$TMP/bound.yaml"
-grep -q -x '  activeDeadlineSeconds: 900' "$TMP/bound.yaml" || fail "with functionTest.timeoutSeconds=900 the test Pod does not end at 900 seconds"
 
 echo "[function-test] Against stand-ins: the rendered script waits for a server that greets late and fails one that never greets with 220"
 # pod_script <render>: the script of the test Pod as Kubernetes hands it to the shell. It is the block under args, with
@@ -64,7 +62,7 @@ echo "[function-test] Against stand-ins: the rendered script waits for a server 
 # script reads the first line from it and writes its QUIT after that line. The stand-in sleep returns at once, so the
 # time a test spends is the shell's SECONDS, which bash takes from the environment.
 pod_script() {
-  awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' "$1" \
+  awk '/^          args:$/{a=1; next} a && /^            - [|]$/{b=1; next} b && /^$/{print; next} b && /^              /{print substr($0, 15); next} b{exit}' "$1" \
     | sed -e 's/[$][$]/$/g' -e "s#/tmp/#$TMP/run/#g" -e "s#/dev/tcp/[\$]{SMTP_HOST}/[\$]{SMTP_PORT}#$TMP/smtp/server#g"
 }
 # runs <pass|fail> <what> <VAR=value>...: runs the script with the stand-ins and the variables given; it must end that way.
