@@ -28,6 +28,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/ops"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/pivot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/proof"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/registryretention"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/release"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasebuild"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releaselogin"
@@ -64,6 +65,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"ownership-pivot":    pivot.Main,
 	"pack-push":          closure.PackMain,
 	"parent-release":     release.Main,
+	"registry-retention": registryretention.Main,
 	"release-build":      releasebuild.Main,
 	"release-login":      releaselogin.Main,
 	"release-refs":       releasebuild.KitRefs,

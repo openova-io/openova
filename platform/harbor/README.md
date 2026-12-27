@@ -319,7 +319,8 @@ goharbor/harbor-helm 1.18.6; source at
   retention lists through the API, `src/pkg/clients/core/image.go` lines 24-32),
   and deleting a referenced child is refused (`src/controller/artifact/controller.go`
   lines 354-374). Neither removes a child while its tagged index stays. This
-  chart sets no retention rule and schedules no garbage collection of its own.
+  chart sets no retention rule for a pull-through project, and the garbage
+  collection it can schedule (below, SOV-623) never deletes untagged artifacts.
 
 The check, `templates/proxy-cache-integrity.yaml` (values
 `proxyCacheIntegrity`, on by default): the CronJob
@@ -394,6 +395,35 @@ harbor-core and kubectl.
 ```
 
 ---
+
+
+## Retention and garbage collection (SOV-623)
+
+`templates/registry-retention-cronjob.yaml` (values `registryRetention`, **off by
+default**) keeps Harbor's own retention rules and its garbage collection schedule
+as desired state: the CronJob `<release>-registry-retention` runs
+`sovereign-ops registry-retention`, which writes only a difference and reads it
+back. A second run changes nothing; a rule without an algorithm is repaired, and
+a schedule removed by hand returns within the hour. Harbor's scheduler then runs
+the retention at 01:00 and the collection at 03:00 UTC.
+
+- **Kept:** what a release's bill of materials names, the tags in `keepTags`,
+  every artifact without a tag, what was pulled in the last 90 or pushed in the
+  last 30 days, and the 20 newest of each repository. Repositories in
+  `excludeRepositories` are never touched.
+- **Never governed:** a pull-through project. The render refuses one by its
+  declaration or name, the command by its upstream registry in Harbor, before it
+  writes anything.
+- **Not known to Harbor:** the digests that running workloads use. The pull time,
+  the push time and the newest 20 protect them. A deleted tag does not come back.
+- **Before switching on:** set `harbor.registry.upload_purging` to `enabled: true`,
+  `age: 24h`, `dryrun: false` (the registry then removes uploads unfinished for a
+  day), name `projects` and `releaseBills`, and make a dry run of the retention
+  in Harbor.
+- **Switching off** removes the CronJob only: the rules and the schedule stay in
+  Harbor until they are removed there.
+
+Test: `chart/tests/registry-retention.sh`.
 
 ## Security Scanning
 

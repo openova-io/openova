@@ -595,6 +595,55 @@ proxyCacheIntegrity:
   schedule: "17 * * * *"
   metricsPort: 9090
 
+# ─── Retention rules and garbage collection (SOV-623) ─────────────────────
+# templates/registry-retention-cronjob.yaml: on schedule a CronJob brings
+# Harbor's retention rules of the projects named here, and its garbage
+# collection schedule, to these values and reads both back. OFF by default: an
+# installation switches it on in its own values, and from that night on Harbor
+# deletes. A DELETED TAG DOES NOT COME BACK; only a new build brings its image.
+# Look first with Harbor's own dry run of the retention.
+#
+# Harbor keeps an artifact that ANY of these holds for, and deletes the rest:
+#   - a tag that a release's bill of materials names
+#   - a tag that matches keepTags, or no tag at all (named by digest only)
+#   - pulled within pulledWithinDays, or pushed within pushedWithinDays
+#   - one of the newestPerRepository newest of its repository
+# Harbor cannot know which digests running workloads use. The pull time, the
+# push time and the newest N protect those; a node that holds an image does not
+# pull it again, so keep pulledWithinDays longer than a node or a workload stays
+# unchanged. A tag immutability rule in Harbor protects a tag for good.
+#
+# A pull-through project (a cache of an upstream registry) is refused: its rules
+# and its content are never touched. The collection frees the layers that no
+# artifact names, in the whole registry; it never deletes an artifact.
+#
+# To switch it on, set also harbor.registry.upload_purging to enabled true, age
+# 24h, dryrun false: the registry itself then removes uploads that were not
+# finished within a day. The render refuses without it.
+registryRetention:
+  enabled: false
+  # When the CronJob compares and repairs; it starts no deletion.
+  schedule: "20 * * * *"
+  # Hosted first-party projects to govern, for example [openova-io].
+  projects: []
+  # Repositories <project>/<repository> whose tags are releases' bills of
+  # materials. One that cannot be read ends the run with nothing written.
+  releaseBills: []
+  # True only where no bill lies in this registry and keepTags name every
+  # release; one of the two is required.
+  releasesNamedByKeepTags: false
+  # sha256-* are the tags of signatures and attestations.
+  keepTags: ["stable", "latest", "sha256-*"]
+  # Repositories, without the project, that no rule touches.
+  excludeRepositories: ["release/**", "release-candidates/**", "provider-packs/**"]
+  pulledWithinDays: 90
+  pushedWithinDays: 30
+  newestPerRepository: 20
+  # Harbor's schedules have six fields, seconds first; the time is UTC.
+  retentionCron: "0 0 1 * * *"
+  collectionCron: "0 0 3 * * *"
+  collectionWorkers: 1
+
 # ─── Catalyst overlay values (consumed by templates/ in this chart) ──────
 # Reserved for Catalyst-side overlays added in a follow-up PR once
 # bp-harbor is consumed in clusters/_template/:

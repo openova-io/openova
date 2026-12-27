@@ -1,0 +1,154 @@
+{{- /*
+CronJob <release>-registry-retention (SOV-623), off by default: sovereign-ops
+registry-retention brings Harbor's own retention rules of the hosted first-party
+projects and its garbage collection schedule to the state that the values
+registryRetention declare, and reads both back. It runs again on schedule, so a
+rule or a schedule changed by hand returns. It deletes nothing itself: Harbor's
+scheduler runs the retention and the collection at the declared hours.
+
+A pull-through project (a cache of an upstream registry) is never governed. The
+render refuses a project that registryProjects declares as one or whose name
+begins with proxy-; the command refuses one that has an upstream registry in
+Harbor.
+
+Unfinished uploads are purged by the registry itself, from its own
+configuration (harbor.registry.upload_purging). A chart cannot set a value of
+its dependency from a value of its own, so the render refuses to switch this on
+while that block does not purge what is older than a day.
+*/ -}}
+{{- if .Values.registryRetention.enabled }}
+{{- $rr := .Values.registryRetention }}
+{{- $rp := .Values.registryProjects }}
+{{- $map := $rp.defaultProxyProjects }}
+{{- if kindIs "map" $rp.proxyProjectsJSON }}
+{{- $map = $rp.proxyProjectsJSON }}
+{{- else if $rp.proxyProjectsJSON }}
+{{- $map = fromJson $rp.proxyProjectsJSON }}
+{{- if hasKey $map "Error" }}
+{{- fail "registryProjects.proxyProjectsJSON is not a JSON object" }}
+{{- end }}
+{{- end }}
+{{- $proxies := list }}
+{{- range $path := append (values $map) $rp.xpkgPath | concat (list $rp.vulnDBPath) }}
+{{- $p := first (splitList "/" (toString ($path | default ""))) }}
+{{- if $p }}
+{{- $proxies = append $proxies $p }}
+{{- end }}
+{{- end }}
+{{- $proxies = $proxies | uniq | sortAlpha }}
+{{- if not $rr.projects }}
+{{- fail "registryRetention.enabled needs registryRetention.projects: name the hosted first-party projects to govern (SOV-623)" }}
+{{- end }}
+{{- $named := $rr.projects }}
+{{- range $rr.releaseBills }}
+{{- $named = append $named (first (splitList "/" .)) }}
+{{- end }}
+{{- range $named }}
+{{- if or (hasPrefix "proxy-" .) (has . $proxies) }}
+{{- fail (printf "registryRetention names %s, a pull-through project: a cache is never governed or read (SOV-623)" .) }}
+{{- end }}
+{{- end }}
+{{- if eq (empty $rr.releaseBills) (not $rr.releasesNamedByKeepTags) }}
+{{- fail "registryRetention needs either releaseBills, the repositories of the releases' bills of materials, or releasesNamedByKeepTags true with keepTags that name every release, and not both (SOV-623)" }}
+{{- end }}
+{{- $purge := .Values.harbor.registry.upload_purging | default dict }}
+{{- if or (not $purge.enabled) (ne (toString $purge.age) "24h") $purge.dryrun }}
+{{- fail "registryRetention.enabled needs harbor.registry.upload_purging with enabled true, age 24h and dryrun false: unfinished uploads are purged by the registry itself (SOV-623)" }}
+{{- end }}
+{{- $sa := printf "%s-registry-retention" .Release.Name }}
+{{- $image := printf "%s:%s" .Values.releaseSyncLogin.image.repository .Values.releaseSyncLogin.image.tag }}
+{{- $state := dict
+  "projects" $rr.projects
+  "proxyProjects" $proxies
+  "releaseBills" ($rr.releaseBills | default list)
+  "releasesNamedByKeepTags" $rr.releasesNamedByKeepTags
+  "keepTags" $rr.keepTags
+  "excludeRepositories" ($rr.excludeRepositories | default list)
+  "pulledWithinDays" (int $rr.pulledWithinDays)
+  "pushedWithinDays" (int $rr.pushedWithinDays)
+  "newestPerRepository" (int $rr.newestPerRepository)
+  "retentionCron" $rr.retentionCron
+  "collectionCron" $rr.collectionCron
+  "collectionWorkers" (int $rr.collectionWorkers)
+}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-harbor
+    catalyst.openova.io/component: registry-retention
+automountServiceAccountToken: false
+---
+{{ include "bp-harbor.adminPasswordClass" (dict "ctx" . "serviceAccount" $sa) }}
+---
+apiVersion: batch/v1
+kind: CronJob
+metadata:
+  name: {{ $sa }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-harbor
+    catalyst.openova.io/component: registry-retention
+spec:
+  schedule: {{ $rr.schedule | quote }}
+  concurrencyPolicy: Forbid
+  startingDeadlineSeconds: 600
+  successfulJobsHistoryLimit: 1
+  failedJobsHistoryLimit: 3
+  jobTemplate:
+    metadata:
+      labels:
+        app.kubernetes.io/managed-by: flux
+        catalyst.openova.io/component: registry-retention
+    spec:
+      backoffLimit: 0
+      activeDeadlineSeconds: 1800
+      template:
+        metadata:
+          labels:
+            catalyst.openova.io/component: registry-retention
+        spec:
+          serviceAccountName: {{ $sa }}
+          automountServiceAccountToken: false
+          enableServiceLinks: false
+          restartPolicy: Never
+          imagePullSecrets:
+            - name: ghcr-pull
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65534
+            runAsGroup: 65534
+            fsGroup: 65534
+            seccompProfile:
+              type: RuntimeDefault
+          containers:
+            - name: registry-retention
+              image: {{ $image | quote }}
+              imagePullPolicy: IfNotPresent
+              args: ["registry-retention"]
+              securityContext:
+                allowPrivilegeEscalation: false
+                readOnlyRootFilesystem: true
+                capabilities:
+                  drop: [ALL]
+              env:
+                - name: HARBOR_CORE_URL
+                  value: "http://{{ .Release.Name }}-core.{{ .Release.Namespace }}.svc.cluster.local"
+                - name: REGISTRY_RETENTION
+                  value: {{ toJson $state | quote }}
+              resources:
+                requests:
+                  cpu: 10m
+                  memory: 32Mi
+                limits:
+                  cpu: 200m
+                  memory: 128Mi
+              volumeMounts:
+                - name: harbor-admin
+                  mountPath: /etc/harbor-admin
+                  readOnly: true
+          volumes:
+            {{- include "bp-harbor.adminPasswordVolume" $sa | nindent 12 }}
+{{- end }}
