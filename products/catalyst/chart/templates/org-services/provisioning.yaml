@@ -182,6 +182,21 @@ spec:
                 configMapKeyRef:
                   name: org-services-config
                   key: NATS_URL
+            # The record of ended sessions (ACC-625): a request whose session
+            # ended is refused, and none is served without the record.
+            - name: VALKEY_ADDR
+              valueFrom:
+                configMapKeyRef:
+                  name: org-services-config
+                  key: VALKEY_ADDR
+            {{- if .Values.orgServices.valkey.auth.enabled }}
+            - name: VALKEY_PASSWORD
+              valueFrom:
+                secretKeyRef:
+                  name: {{ .Values.orgServices.valkey.destSecretName | default "org-valkey-auth" }}
+                  key: {{ .Values.orgServices.valkey.sourcePasswordKey | default "valkey-password" }}
+                  optional: false
+            {{- end }}
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:
