@@ -33,7 +33,9 @@ func TestOrganizationSampleReservedSlug(t *testing.T) {
 func TestThePlatformsOwnRealmsAreNoOrganizationsName(t *testing.T) {
 	obj := readSample(t, "organization-sample-reserved-slug.yaml")
 	for slug, want := range map[string]bool{
-		"sovereign": true, "master": true, "openova": true, "catalog-sovereign": true, "vcluster-system": true,
+		"sovereign": true, "master": true, "openova": true, "catalog-sovereign": true,
+		"catalyst-policy-exceptions": true, "gateway-system": true, "knative-serving": true, "kube-node-lease": true,
+		"kube-public": true, "local-path-storage": true, "openova-system": true, "vcluster-system": true,
 		"acme-co": false, "sovereign-bank": false, "masters": false,
 	} {
 		if err := unstructured.SetNestedField(obj.Object, slug, "spec", "slug"); err != nil {

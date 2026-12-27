@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """check-reserved-slugs.py - an Organization never takes the name of a platform namespace.
 
-An Organization's slug names its namespace on the host cluster, its sign-in realm and its
-Gitea Org. Two lists refuse the slugs that would take one of the platform's over:
+An Organization's slug names its namespace on the host cluster. Two lists refuse the slugs
+that would take a platform namespace over:
 
   CRD  the not.enum list of spec.slug in products/catalyst/chart/crds/organization.yaml
        (every version of the kind);
@@ -23,7 +23,6 @@ cannot be read; one line per finding. 2: wrong usage.
 The rules, exactly.
 
   kit  Every namespace of a placement.yaml is in the CRD list.
-  own  The platform's own sign-in realms and Gitea Orgs (OWN below) are in the CRD list.
   go   The GO list holds exactly the words of the CRD list that name no cloud provider. A word
        names a cloud provider when the provider-leak scanner counts it (TIER1 or TIER2 of
        scripts/check-provider-leaks.py): shared code names no provider, and the
@@ -47,14 +46,6 @@ PACKS = "clusters/_template/providers/*/placement.yaml"
 CRD = "products/catalyst/chart/crds/organization.yaml"
 GO = "core/services/tenant/handlers/handlers.go"
 LEAKS = "scripts/check-provider-leaks.py"
-# Names no file of the bootstrap kit states as a namespace. An Organization of that name would
-# get the platform's own realm or Gitea Org as its own, and lose it again at its deletion.
-OWN = {
-    "sovereign": "the Sovereign's sign-in realm",
-    "master": "the administration realm of the sign-in service",
-    "openova": "the Gitea Org of the platform's own repositories",
-    "catalog-sovereign": "the Gitea Org of the Sovereign's curated catalog",
-}
 GO_VAR = "var reservedSlugs = func() map[string]bool {"
 GO_WORDS = re.compile(r"strings\.Fields\(`([^`]*)`\)")
 
@@ -128,7 +119,6 @@ def findings(root):
     names_provider = provider_rule(root)
     out = ["kit: namespace %s of a slot is not in the list of %s" % (n, CRD)
            for n in sorted(kit - crd)]
-    out += ["own: %s, %s, is not in the list of %s" % (n, OWN[n], CRD) for n in sorted(set(OWN) - crd)]
     want = {w for w in crd if not names_provider(w)}
     out += ["go: %s is in the list of %s but not in reservedSlugs of %s" % (w, CRD, GO)
             for w in sorted(want - go)]
@@ -171,7 +161,7 @@ spec:
               properties:
                 slug:
                   not:
-                    enum: [system, sovereign, master, openova, catalog-sovereign, acmecloud, acmecloud-csi, mgmt, kube-system]
+                    enum: [system, acmecloud, acmecloud-csi, mgmt, kube-system]
 """
 GO_OK = """package handlers
 
@@ -179,7 +169,6 @@ var reservedSlugs = func() map[string]bool {
 	m := map[string]bool{}
 	for _, s := range strings.Fields(`
 		system mgmt
-		sovereign master openova catalog-sovereign
 		kube-system
 	`) {
 		m[s] = true
@@ -223,10 +212,6 @@ def self_test():
          (PLACEMENT, "namespace: kube-system}", "namespace: kube-system}\n    - {file: 03-c.yaml, namespace: vpa}"))
     case("kit: a namespace of a provider pack missing from the kind fails", "kit: namespace acmecloud-csi",
          (CRD, ", acmecloud-csi", ""))
-    case("own: the Sovereign's realm missing from the kind fails", "own: sovereign, ",
-         (CRD, "system, sovereign, ", "system, "))
-    case("own: a Gitea Org of the platform missing from the kind fails", "own: openova, ",
-         (CRD, ", openova", ""))
     case("go: a word of the kind missing from reservedSlugs fails", "go: mgmt is in the list",
          (GO, "system mgmt", "system"))
     case("go: a word reservedSlugs holds besides fails", "holds edge, which the list",
@@ -238,7 +223,7 @@ def self_test():
     case("unreadable: reservedSlugs not written as expected fails", "is there 0 times",
          (GO, "var reservedSlugs = func", "var otherSlugs = func"))
     case("unreadable: reservedSlugs without a word list fails", "no strings.Fields",
-         (GO, "strings.Fields(`\n\t\tsystem mgmt\n\t\tsovereign master openova catalog-sovereign\n\t\tkube-system\n\t`)", "strings.Fields(``)"))
+         (GO, "strings.Fields(`\n\t\tsystem mgmt\n\t\tkube-system\n\t`)", "strings.Fields(``)"))
     case("unreadable: a kind without not.enum fails", "no spec.slug.not.enum",
          (CRD, "                  not:\n", "                  nope:\n"))
     case("unreadable: placement without slots fails", "no spec.slots[].namespace",
@@ -246,9 +231,9 @@ def self_test():
     case("unreadable: a missing placement file fails", "cannot be read", drop=PLACEMENT)
     case("unreadable: a missing provider-leak scanner fails", "cannot be read", drop=LEAKS)
     if failures:
-        print("self-test: %d of 16 cases failed" % len(failures))
+        print("self-test: %d of 14 cases failed" % len(failures))
         return 1
-    print("self-test: ok, 16 cases")
+    print("self-test: ok, 14 cases")
     return 0
 
 
