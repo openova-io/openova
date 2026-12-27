@@ -28,7 +28,10 @@ package main
 //	                   repository the registry lacks; -stale gives it another
 //	                   image; -no-config and -no-layer serve the manifest
 //	                   while that blob is absent; -remembers answers the
-//	                   HEAD of the layer with 200 and its GET with 404. A blob
+//	                   HEAD of the layer with 200 and its GET with 200 and the
+//	                   full Content-Length, sends no byte and closes, as
+//	                   distribution does; -remembers-config the same for the
+//	                   config; -forgets answers that GET with 404. A blob
 //	                   uploaded to the repository is there from then on;
 //	                   -no-push refuses the upload with 403
 //	proxy-ghcr/openova-io/<name>  the same in the pull-through project (the
@@ -85,6 +88,7 @@ type stubOptions struct {
 	absent, stale, indexed, childless map[string]bool
 	noConfig, noLayer                 map[string]bool
 	remembers, noPush                 map[string]bool
+	remembersConfig, forgets          map[string]bool
 	// noLogin: the pull-through project refuses a read with a login, as a
 	// registry does for a robot that was given other projects only.
 	noLogin bool
@@ -404,8 +408,13 @@ func (s *stub) blob(w http.ResponseWriter, method, repo, digest string) {
 		present = false
 	case first && s.opt.noConfig[name] && digest == stubConfig:
 		present = s.stored(repo, digest)
-	case first && s.opt.remembers[name] && digest == stubLayer1:
+	case first && s.opt.forgets[name] && digest == stubLayer1:
 		present = method == http.MethodHead || s.stored(repo, digest)
+	case first && (s.opt.remembers[name] && digest == stubLayer1 || s.opt.remembersConfig[name] && digest == stubConfig):
+		if method == http.MethodGet && !s.stored(repo, digest) {
+			endsShort(w, nil)
+			return
+		}
 	case first && s.opt.noLayer[name] && digest == stubLayer1:
 		s.mu.Lock()
 		if method == http.MethodGet && name != repo {
@@ -428,6 +437,13 @@ func (s *stub) blob(w http.ResponseWriter, method, repo, digest string) {
 		body = "layer"
 	}
 	s.send(w, http.StatusOK, "application/octet-stream", []byte(body))
+}
+
+// endsShort answers 200 with a Content-Length and no content: the server then
+// closes the connection.
+func endsShort(w http.ResponseWriter, _ *http.Request) {
+	w.Header().Set("Content-Length", "5")
+	w.WriteHeader(http.StatusOK)
 }
 
 func commaSet(v string) map[string]bool {
@@ -453,7 +469,9 @@ func runStub(args []string, stderr io.Writer) int {
 	childless := fs.String("childless", "", "first-party repositories whose index is served while its linux/amd64 child is unknown, comma separated")
 	noConfig := fs.String("no-config", "", "first-party repositories whose manifest is served while its config is absent, comma separated")
 	noLayer := fs.String("no-layer", "", "first-party repositories whose manifest is served while its layer is absent, comma separated")
-	remembers := fs.String("remembers", "", "first-party repositories whose layer answers HEAD while its content is gone, until it is uploaded, comma separated")
+	remembers := fs.String("remembers", "", "first-party repositories whose layer answers HEAD while its GET answers 200 and ends without content, until it is uploaded, comma separated")
+	remembersConfig := fs.String("remembers-config", "", "the same for the config, comma separated")
+	forgets := fs.String("forgets", "", "first-party repositories whose layer answers HEAD while its GET answers 404, until it is uploaded, comma separated")
 	noPush := fs.String("no-push", "", "first-party repositories that refuse an upload, comma separated")
 	if fs.Parse(args) != nil || *portFile == "" {
 		return 2
@@ -474,7 +492,8 @@ func runStub(args []string, stderr io.Writer) int {
 	}
 	srv := &http.Server{Handler: newStub(stubOptions{user: *user, password: *password, fillAfter: *fillAfter,
 		absent: commaSet(*absent), stale: commaSet(*stale), indexed: commaSet(*indexed), childless: commaSet(*childless),
-		noConfig: commaSet(*noConfig), noLayer: commaSet(*noLayer), remembers: commaSet(*remembers), noPush: commaSet(*noPush)}),
+		noConfig: commaSet(*noConfig), noLayer: commaSet(*noLayer), remembers: commaSet(*remembers), noPush: commaSet(*noPush),
+		remembersConfig: commaSet(*remembersConfig), forgets: commaSet(*forgets)}),
 		ReadHeaderTimeout: 10 * time.Second}
 	if err := srv.Serve(ln); err != nil {
 		sayln(stderr, err)

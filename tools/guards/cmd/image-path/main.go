@@ -97,7 +97,10 @@
 // config and every layer are read whole and compared with their digests: a HEAD,
 // a node's first question, can be answered from what the registry remembers of a
 // blob its storage has lost. A blob that does not answer the HEAD, or whose
-// content is gone or other, is MISSING AT THE ORIGIN. Exit 0 every image is there;
+// content is gone or other, is MISSING AT THE ORIGIN. A registry that remembers a
+// lost blob also answers its GET with 200 and the full Content-Length, sends no
+// content and closes: a blob that ends short of its length at every try is lost
+// too, a read that ran out of time is not. Exit 0 every image is there;
 // 1 at least one is missing or carries another image (each is named); 2 a
 // registry could not be read, so nothing is concluded.
 //
@@ -138,6 +141,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -365,6 +369,7 @@ type reply struct {
 	body   []byte
 	sum    string // the digest of the whole body (limit unkept)
 	auth   string // the Authorization the request was answered with
+	cut    bool   // a 200 whose body ended short of its Content-Length (of raw: at every try)
 	err    error
 }
 
@@ -394,7 +399,9 @@ func retryAfter(h http.Header) time.Duration {
 
 // raw sends one request, again while it fails in passing and c has tries and
 // time left, and keeps at most limit bytes of the reply body. When a patient
-// client gives up, the error says after how many tries.
+// client gives up, the error says after how many tries. One body that ended short
+// can be a broken connection, so the reply is cut only when all of a patient
+// client's tries were.
 func (c *client) raw(method, u string, header http.Header, limit int64) reply {
 	host, tries := hostOf(u), c.tries
 	c.shared.mu.Lock()
@@ -402,8 +409,11 @@ func (c *client) raw(method, u string, header http.Header, limit int64) reply {
 		tries = 1
 	}
 	c.shared.mu.Unlock()
+	cut := true
 	for n, pause := 1, c.pause; ; n, pause = n+1, 2*pause {
 		r := c.once(method, u, header, limit)
+		cut = cut && r.cut
+		r.cut = cut && c.tries > 1 && n == c.tries
 		if r.status != 0 {
 			c.setSilent(host, false)
 		}
@@ -478,8 +488,11 @@ func (c *client) once(method, u string, header http.Header, limit int64) reply {
 			defer func() { _ = f.Close() }()
 			to = io.MultiWriter(h, f)
 		}
-		_, err := io.Copy(to, resp.Body)
-		return reply{status: resp.StatusCode, header: resp.Header, sum: "sha256:" + hex.EncodeToString(h.Sum(nil)), err: err}
+		n, err := io.Copy(to, resp.Body)
+		var late net.Error
+		cut := err != nil && resp.StatusCode == http.StatusOK && n < resp.ContentLength &&
+			c.keep == "" && c.ctx.Err() == nil && (!errors.As(err, &late) || !late.Timeout())
+		return reply{status: resp.StatusCode, header: resp.Header, sum: "sha256:" + hex.EncodeToString(h.Sum(nil)), cut: cut, err: err}
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	return reply{status: resp.StatusCode, header: resp.Header, body: body, err: err}
@@ -520,7 +533,9 @@ func (c *client) bearer(challenge, refused string) (tok string, cached bool, bad
 	if c.pass != "" {
 		h.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(c.user+":"+c.pass)))
 	}
-	r := c.raw(http.MethodGet, u, h, maxBody)
+	ask := *c
+	ask.send = "" // the blob of an upload is not for the realm
+	r := ask.raw(http.MethodGet, u, h, maxBody)
 	if r.err != nil {
 		return "", false, reply{err: fmt.Errorf("the token of %s: %w", hostOf(u), r.err)}
 	}
@@ -746,17 +761,24 @@ func (c *client) heads(base, repo string, blobs []string) ([]string, error) {
 	return missing, nil
 }
 
-// unread reads each blob whole and returns those the registry does not have: 404,
-// or other bytes than the digest names. Any other answer is an error.
+// gone says whether the reply to the read of a whole blob shows that the registry
+// does not have it: 404, other bytes than the digest names, or a body that ended
+// short at every try.
+func (r reply) gone(digest string) bool {
+	return r.cut || (r.err == nil && (r.status == http.StatusNotFound || (r.status == http.StatusOK && r.sum != digest)))
+}
+
+// unread reads each blob whole and returns those that are gone. Any other answer
+// but the blob is an error.
 func (c *client) unread(base, repo string, blobs []string) ([]string, error) {
 	var missing []string
 	for _, b := range blobs {
 		r := c.doLimit(http.MethodGet, fmt.Sprintf("%s/v2/%s/blobs/%s", base, repo, b), http.Header{}, unkept)
 		switch {
+		case r.gone(b):
+			missing = append(missing, b)
 		case r.err != nil:
 			return nil, fmt.Errorf("blob %s: %w", short(b), r.err)
-		case r.status == http.StatusNotFound || (r.status == http.StatusOK && r.sum != b):
-			missing = append(missing, b)
 		case r.status != http.StatusOK:
 			return nil, fmt.Errorf("blob %s http=%d", short(b), r.status)
 		}
@@ -851,10 +873,10 @@ func (c *client) lacks(base, repo, digest string) (lost, error) {
 		layers = layers[1:]
 		r := c.doLimit(http.MethodGet, fmt.Sprintf("%s/v2/%s/blobs/%s", base, repo, w.config), http.Header{}, unkept)
 		switch {
+		case r.gone(w.config):
+			l.config = w.config
 		case r.err != nil:
 			return lost{}, fmt.Errorf("the config %s: %w", short(w.config), r.err)
-		case r.status == http.StatusNotFound || (r.status == http.StatusOK && r.sum != w.config):
-			l.config = w.config
 		case r.status != http.StatusOK:
 			return lost{}, fmt.Errorf("the config %s http=%d", short(w.config), r.status)
 		}
