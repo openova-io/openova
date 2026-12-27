@@ -33,9 +33,15 @@ let reused = false; // billing reads the content of a stored key differently
 let loseCreateAnswer = false;
 let holdCheckout: Promise<void> | null = null;
 let sent: { key: string | null; body: any }[] = [];
+let closed = new Set<string | null>(); // keys a question closed
+let stall = false; // the next checkout is on its way for longer than the browser waits
+let late: (() => unknown) | null = null; // ... and this lets it arrive
+let notOwner = false;
+let sessionOver = false;
 
 function server(path: string, method: string, body: any, key: string | null): { status: number; body: unknown } {
   const ok = (b: unknown) => ({ status: 200, body: b });
+  if (sessionOver) return { status: 401, body: { error: 'the session is over' } };
   if (path === '/api/auth/me') return ok({ user: { id: 'user-1', email: 'demo@example.com', name: 'Demo' } });
   if (path === '/api/billing/offer') return ok(OFFER);
   if (path === '/api/billing/quote') {
@@ -62,11 +68,15 @@ function server(path: string, method: string, body: any, key: string | null): { 
   if (path === '/api/billing/checkout') {
     sent.push({ key, body });
     if (refuseNext) { const status = refuseNext; refuseNext = null; return { status, body: { error: 'x' } }; }
+    if (notOwner) return { status: 403, body: { error: 'not your Organization' } };
+    const notPlaced = { status: 409, body: { error: 'the order was not placed', code: 'order-not-placed' } };
+    if (closed.has(key)) return notPlaced;
     const known = orders.find((o) => o.key === key && o.tenant === body.tenant_id && serverNow - o.at < 365 * 24);
     if (known && (reused || known.body !== JSON.stringify(body))) {
       return { status: 422, body: { error: 'this Idempotency-Key was already used for another order', code: 'idempotency-key-reused' } };
     }
     if (known) return ok({ paid_by_credit: true, order_id: known.id });
+    if (body.asks_only) { closed.add(key); return notPlaced; }
     // overage_mode is capped when absent (checkOverage in core/services/billing).
     if (body.spend_limit_month && body.overage_mode !== 'grow') return { status: 400, body: { error: 'spend_limit_month applies only in grow mode' } };
     let b = balance;
@@ -128,6 +138,7 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   orgs = []; orders = []; balance = 0; vouchers = {}; redeemed = new Set();
   loseCheckoutAnswer = false; networkDown = false; orgsFailOnce = false; refuseNext = null; sent = [];
+  closed = new Set(); stall = false; late = null; notOwner = false; sessionOver = false;
   serverNow = 0; raw200 = null; reused = false; loseCreateAnswer = false; holdCheckout = null;
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     if (networkDown) throw new TypeError('Failed to fetch');
@@ -137,8 +148,14 @@ beforeEach(() => {
       raw200 = null;
       return new Response(text, { status: 200 });
     }
-    const a = server(path, (init?.method ?? 'GET').toUpperCase(), init?.body ? JSON.parse(String(init.body)) : null,
+    const arrive = () => server(path, (init?.method ?? 'GET').toUpperCase(), init?.body ? JSON.parse(String(init.body)) : null,
       new Headers(init?.headers).get('Idempotency-Key'));
+    if (path === '/api/billing/checkout' && stall) {
+      stall = false;
+      late = arrive;
+      throw new TypeError('Failed to fetch');
+    }
+    const a = arrive();
     if (path === '/api/billing/checkout' && loseCheckoutAnswer) throw new TypeError('Failed to fetch');
     if (path === '/api/billing/checkout' && holdCheckout) await holdCheckout;
     if (path === '/api/tenant/orgs' && init?.method === 'POST' && loseCreateAnswer) {
@@ -447,6 +464,152 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       await type('GIFT');
       await press();
       expect(orders).toMatchObject([{ promo: 'GIFT' }]);
+    });
+  });
+
+  async function inAgain() {
+    localStorage.setItem('org-token', 'tok-1');
+    localStorage.setItem('org-refresh-token', 'ref-1');
+    localStorage.setItem('org-cart', JSON.stringify(CART));
+    await load();
+  }
+  const stored = () => Object.keys(localStorage).map((k) => k + '=' + localStorage.getItem(k)).join('\n');
+
+  // The first request has not reached billing when the customer asks for it.
+  describe('a voucher order still on its way, signed out and in, asked for', () => {
+    async function askedWhileOnItsWay() {
+      vouchers.GIFT = { omr: 20, left: 5 };
+      stall = true;
+      await load();
+      await type('GIFT');
+      await press();
+      expect(orders).toHaveLength(0);
+      await logout();
+      await inAgain();
+      await press();
+      expect(error()).toBe(ATTEMPT_STRINGS.neverPlaced);
+      expect(panel()).toBeNull();
+    }
+
+    it('the first one arrives after the answer, pressed again: one order', async () => {
+      await askedWhileOnItsWay();
+      late!();
+      await load();
+      await type('GIFT');
+      await press();
+      expect(orders).toHaveLength(1);
+      expect(balance).toBe(20_000 - TOTAL);
+    });
+
+    it('a reload before and after the question, the first one arrives last: one order', async () => {
+      vouchers.GIFT = { omr: 20, left: 5 };
+      stall = true;
+      await load();
+      await type('GIFT');
+      await press();
+      await load();
+      await logout();
+      await inAgain();
+      await load();
+      await press();
+      await load();
+      await type('GIFT');
+      await press();
+      late!();
+      expect(orders).toHaveLength(1);
+      expect(balance).toBe(20_000 - TOTAL);
+    });
+
+    it('the first one arrives before the question: its console opens', async () => {
+      vouchers.GIFT = { omr: 20, left: 5 };
+      stall = true;
+      await load();
+      await type('GIFT');
+      await press();
+      await logout();
+      await inAgain();
+      late!();
+      await press();
+      expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+      expect(orders).toHaveLength(1);
+    });
+
+    it('the first one never arrives: the customer orders anew at once, one debit', async () => {
+      await askedWhileOnItsWay();
+      await type('GIFT');
+      await press();
+      expect(orders).toHaveLength(1);
+      expect(balance).toBe(20_000 - TOTAL);
+    });
+  });
+
+  it('a question refused with anything but "not placed" is no answer: it stays kept', async () => {
+    vouchers.GIFT = { omr: 20, left: 5 };
+    stall = true;
+    await load();
+    await type('GIFT');
+    await press();
+    await logout();
+    await inAgain();
+    refuseNext = 400; // a billing that does not know the question
+    await press();
+    expect(error()).toBe(ATTEMPT_STRINGS.stillNoAnswer);
+    expect(panel()).not.toBeNull();
+  });
+
+  describe('a repeat refused with 403', () => {
+    it('the Organization is gone: the kept order ends and the customer orders anew', async () => {
+      await lost();
+      orgs = [];
+      notOwner = true;
+      await press();
+      expect(panel()).toBeNull();
+      expect(error()).toBe(ATTEMPT_STRINGS.organizationGone);
+      notOwner = false;
+      await press();
+      expect(orders).toHaveLength(2);
+      expect(sent.at(-1)!.key).not.toBe(sent[0].key);
+    });
+
+    it('the Organization is listed as deleted: the same', async () => {
+      await lost();
+      orgs[0].status = 'deleted';
+      notOwner = true;
+      await press();
+      expect(panel()).toBeNull();
+    });
+
+    it('the list cannot be read: nothing changes', async () => {
+      await lost();
+      orgs = [];
+      notOwner = true;
+      orgsFailOnce = true;
+      await press();
+      expect(panel()).not.toBeNull();
+      expect(error()).toBe(ATTEMPT_STRINGS.stillNoAnswer);
+      expect(unansweredCheckout('user-1')?.key).toBe(sent[0].key);
+    });
+  });
+
+  describe('the session expires with a voucher order that has no answer', () => {
+    it.each([['its refresh is refused', true], ['it cannot be refreshed', false]])('%s: the code leaves the browser, one order', async (_name, refresh) => {
+      vouchers.GIFT = { omr: 20, left: 5 };
+      loseCheckoutAnswer = true;
+      await load();
+      await type('GIFT');
+      await press();
+      loseCheckoutAnswer = false;
+      if (!refresh) localStorage.removeItem('org-refresh-token');
+      sessionOver = true;
+      await press();
+      expect(stored()).not.toContain('GIFT');
+      expect(panel()?.textContent).toContain(ATTEMPT_STRINGS.signedOut);
+      sessionOver = false;
+      await inAgain();
+      await press();
+      expect(sent.at(-1)!.body.promo_code).toBeUndefined();
+      expect(orders).toHaveLength(1);
+      expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
     });
   });
 });

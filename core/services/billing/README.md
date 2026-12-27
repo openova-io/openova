@@ -26,19 +26,27 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
   second order, debit, redemption, event or launch. Two at the same moment are
   judged one after the other under the customer's row lock.
 - **Same key, other content:** 422 with the code `idempotency-key-reused`,
-  nothing is written. A key is kept only with a paid order, so this answer means
-  that the key has paid one.
+  nothing is written. This answer means that the key has paid an order.
+- **A question** (`"asks_only": true` in the body, with the key): never pays. 422
+  as above when the key has paid. Otherwise the key is closed and the answer is
+  409 with the code `order-not-placed`, and every later request under it gets
+  the same, also the first one when it arrives late. A question that comes
+  while the first request runs waits for it under the customer's row lock. So
+  "not placed" is final and the customer can order anew without paying twice.
 - **A refused or failed attempt** leaves no key: the same key may run again.
 - **Two keys** are two orders, also for one Organization. So a client keeps what
   it sent, with its key, and repeats exactly that until it has an answer; it
   never builds the order again. The storefront does so, also over a reload
   and a sign-out. At sign-out it drops the content of a voucher order, because a
-  code is a bearer value, and asks with the key alone: 422 means paid, 400 (a
-  spend limit on a capped order) means never placed.
+  code is a bearer value, and sends a question instead.
 - **Scope:** a key belongs to one customer and one Organization; the ownership
   check runs first, also for a repeat.
-- **Keeping time:** 365 days, one row per paid checkout. The customer's next paid
-  checkout removes that customer's older keys; nothing else does. A request
+- **What a row holds:** the customer id, the Organization id, the key, the
+  fingerprint, the order id and the answer (the priced purchase and the credit
+  left). No mail address and no voucher code.
+- **Keeping time:** 365 days, one row per paid or closed key. The customer's next
+  paid or closed key removes that customer's expired rows, and a row goes at
+  once with its order or its customer (`ON DELETE CASCADE`). A request
   without the header is a repeat when the same customer sent the same content
   without a header in the last 2 minutes; a client that wants two equal orders
   at once sends two keys.

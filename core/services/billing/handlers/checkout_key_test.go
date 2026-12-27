@@ -66,13 +66,15 @@ func TestCheckoutKey_FingerprintIsTheContent(t *testing.T) {
 	var changed checkoutRequest
 	fields := reflect.TypeOf(changed)
 	for i := 0; i < fields.NumField(); i++ {
-		tag := fields.Field(i).Tag.Get("json")
+		tag, _, _ := strings.Cut(fields.Field(i).Tag.Get("json"), ",")
 		body := map[string]any{"plan_id": "xl", "tenant_id": "org-fp"}
 		switch fields.Field(i).Type.Kind() {
 		case reflect.String:
 			body[tag] = "other"
 		case reflect.Slice:
 			body[tag] = []string{"other"}
+		case reflect.Bool:
+			body[tag] = true
 		default:
 			body[tag] = map[string]any{}
 		}
@@ -307,19 +309,207 @@ func TestCheckoutKey_KeptByAnEarlierRelease_SaysPaid(t *testing.T) {
 	s.paid(1)
 }
 
-// What the storefront sends for an order whose voucher code it removed at
-// sign-out (forgetVoucherCodes in core/marketplace/src/lib/checkoutAttempt.ts):
-// it learns whether the key has paid, and can never pay itself, although the
-// customer's credit would cover an order.
-func TestCheckoutKey_QuestionAfterSignOut_NeverPays(t *testing.T) {
-	s := newKeyShop(t)
-	question := checkoutRequest{PlanID: "-", PackageSKU: "-", TenantID: "org-a", SpendLimitMonth: "0"}
-	if rec := s.post("attempt-1", question); rec.Code != http.StatusBadRequest {
-		t.Fatalf("nothing paid yet: %d (%s), want 400", rec.Code, rec.Body)
+// question is what the storefront sends for an order whose voucher code it
+// removed at sign-out (forgetVoucherCodes in
+// core/marketplace/src/lib/checkoutAttempt.ts).
+func question() checkoutRequest {
+	return checkoutRequest{PlanID: "-", PackageSKU: "-", TenantID: "org-a", SpendLimitMonth: "0", AsksOnly: true}
+}
+
+// saysNotPlaced checks the code by which a client learns that the key has paid
+// nothing and never will (saysNotPlaced in checkoutAttempt.ts).
+func (s *keyShop) saysNotPlaced(rec *httptest.ResponseRecorder) {
+	s.Helper()
+	var body struct{ Error, Code string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		s.Fatalf("body %s: %v", rec.Body, err)
 	}
+	if rec.Code != http.StatusConflict || body.Error == "" || body.Code != "order-not-placed" {
+		s.Errorf("%d %s, want 409 with the code order-not-placed", rec.Code, rec.Body)
+	}
+}
+
+// inBackground runs one checkout and gives its answer when it has one.
+func (s *keyShop) inBackground(key string, req checkoutRequest) <-chan *httptest.ResponseRecorder {
+	r := s.request(key, s.user, req)
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		s.h.Checkout(rec, r)
+		done <- rec
+	}()
+	return done
+}
+
+// holdCustomer takes the customer row, so that a checkout waits where it would
+// wait behind another one. waiting returns when n of them do; release runs
+// the statements as the holder and lets the row go.
+func (s *keyShop) holdCustomer() (waiting func(n int), release func(statements ...string)) {
+	s.Helper()
+	ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+	s.Cleanup(cancel)
+	hold, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		s.Fatal(err)
+	}
+	if _, err := hold.ExecContext(ctx, `SELECT id FROM customers WHERE user_id = $1 FOR UPDATE`, s.user); err != nil {
+		s.Fatal(err)
+	}
+	waiting = func(n int) {
+		s.Helper()
+		for got := 0; got < n; time.Sleep(10 * time.Millisecond) {
+			if err := s.db.QueryRowContext(ctx,
+				`SELECT count(*) FROM pg_stat_activity
+				  WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'SELECT id FROM customers%'`,
+			).Scan(&got); err != nil {
+				s.Fatalf("%d of %d requests waited for the customer row: %v", got, n, err)
+			}
+		}
+	}
+	return waiting, func(statements ...string) {
+		s.Helper()
+		for _, q := range statements {
+			if _, err := hold.ExecContext(ctx, q); err != nil {
+				s.Fatal(err)
+			}
+		}
+		if err := hold.Commit(); err != nil {
+			s.Fatal(err)
+		}
+	}
+}
+
+// The question learns whether the key has paid, and can never pay itself,
+// although the customer's credit would cover an order. Asked again it gives
+// the same answer.
+func TestCheckoutKey_Question_NeverPays(t *testing.T) {
+	noCheckoutLimit(t)
+	s := newKeyShop(t)
+	s.saysNotPlaced(s.post("attempt-1", question()))
+	s.saysNotPlaced(s.post("attempt-1", question()))
 	s.paid(0)
+	s.post("attempt-2", xlFor("org-a"))
+	s.saysPaid(s.post("attempt-2", question()))
+	s.paid(1)
+	if rec := s.post("", question()); rec.Code != http.StatusBadRequest {
+		t.Errorf("a question without a key: %d (%s), want 400", rec.Code, rec.Body)
+	}
+}
+
+// "Not placed" is final: the first request, still on its way while the
+// question was answered, is refused when it arrives. The customer orders anew
+// under another key and pays once.
+func TestCheckoutKey_FirstArrivesAfterTheQuestion_IsRefused(t *testing.T) {
+	noCheckoutLimit(t)
+	s := newKeyShop(t)
+	s.saysNotPlaced(s.post("attempt-1", question()))
+	s.saysNotPlaced(s.post("attempt-1", xlFor("org-a")))
+	s.paid(0)
+	if rec := s.post("attempt-2", xlFor("org-a")); rec.Code != http.StatusOK {
+		t.Fatalf("a new order: %d (%s)", rec.Code, rec.Body)
+	}
+	s.saysNotPlaced(s.post("attempt-1", xlFor("org-a")))
+	s.paid(1)
+}
+
+// The first request runs already and has not paid yet when the question
+// arrives. Whichever of the two takes the customer row first, their answers
+// agree: placed and paid, or not placed and refused.
+func TestCheckoutKey_QuestionWhileTheFirstRuns_AnswersAgree(t *testing.T) {
+	noCheckoutLimit(t)
+	s := newKeyShop(t)
+	waiting, release := s.holdCustomer()
+	first := s.inBackground("attempt-1", xlFor("org-a"))
+	waiting(1)
+	asked := s.inBackground("attempt-1", question())
+	select {
+	case rec := <-asked:
+		t.Errorf("answered while the first request still ran: %d %s", rec.Code, rec.Body)
+	case <-time.After(300 * time.Millisecond):
+		waiting(2)
+	}
+	release()
+	placed := <-first
+	if t.Failed() {
+		return
+	}
+	answer := <-asked
+	if placed.Code == http.StatusOK {
+		s.saysPaid(answer)
+		s.paid(1)
+		return
+	}
+	s.saysNotPlaced(placed)
+	s.saysNotPlaced(answer)
+	s.paid(0)
+}
+
+// The first request reached billing before the question but read the key before
+// it was closed: under the customer row it reads it again.
+func TestCheckoutKey_ClosedWhileTheFirstWaits_IsRefused(t *testing.T) {
+	noCheckoutLimit(t)
+	s := newKeyShop(t)
+	waiting, release := s.holdCustomer()
+	first := s.inBackground("attempt-1", xlFor("org-a"))
+	waiting(1)
+	release(`INSERT INTO checkout_keys (customer_id, tenant_id, key, fingerprint, order_id, answer, expires_at)
+		SELECT id, 'org-a', 'sent:attempt-1', 'of the question', NULL, '', now() + interval '1 day'
+		  FROM customers WHERE user_id = '` + s.user + `'`)
+	s.saysNotPlaced(<-first)
+	s.paid(0)
+}
+
+// A user whose very first order got no answer has no customer row yet.
+func TestCheckoutKey_QuestionOfANewCustomer(t *testing.T) {
+	s := newKeyShop(t)
+	ask := func(req checkoutRequest) *httptest.ResponseRecorder {
+		rec := httptest.NewRecorder()
+		s.h.Checkout(rec, s.request("attempt-1", s.stranger, req))
+		return rec
+	}
+	s.saysNotPlaced(ask(question()))
+	s.saysNotPlaced(ask(xlFor("org-a")))
+	s.paid(0)
+}
+
+// A question asks nothing of the offer: it is answered when that is gone.
+func TestCheckoutKey_QuestionNeedsNoOffer(t *testing.T) {
+	s := newKeyShop(t)
+	s.h.Packages = nil
+	s.saysNotPlaced(s.post("attempt-1", question()))
+}
+
+// The kept rows never stand in the way of an erasure: they go with the order
+// and with the customer.
+func TestCheckoutKey_GoesWithTheOrderAndTheCustomer(t *testing.T) {
+	noCheckoutLimit(t)
+	s := newKeyShop(t)
+	rows := func(want int) {
+		t.Helper()
+		var n int
+		s.scan(&n, `SELECT count(*) FROM checkout_keys`)
+		if n != want {
+			t.Errorf("%d kept rows, want %d", n, want)
+		}
+	}
 	s.post("attempt-1", xlFor("org-a"))
-	s.saysPaid(s.post("attempt-1", question))
+	s.post("attempt-2", question())
+	rows(2)
+	s.exec(`DELETE FROM orders`)
+	rows(1)
+	s.exec(`DELETE FROM credit_ledger`)
+	s.exec(`DELETE FROM customers WHERE user_id = $1`, s.user)
+	rows(0)
+}
+
+// Migrate runs at every start of billing, also beside a running one.
+func TestCheckoutKeysTable_MigrateAgainKeepsTheRows(t *testing.T) {
+	s := newKeyShop(t)
+	first := s.post("attempt-1", xlFor("org-a"))
+	if err := s.h.Store.Migrate(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	s.sameAnswer(first, s.post("attempt-1", xlFor("org-a")))
 	s.paid(1)
 }
 

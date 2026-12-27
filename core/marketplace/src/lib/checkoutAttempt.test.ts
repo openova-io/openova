@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 
-import { endCheckoutAttempt, forgetVoucherCodes, keepCheckoutAttempt, provesNoOrder, saysAlreadyPaid, unansweredCheckout } from './checkoutAttempt';
+import { endCheckoutAttempt, forgetVoucherCodes, keepCheckoutAttempt, provesNoOrder, saysAlreadyPaid, saysNotPlaced, unansweredCheckout } from './checkoutAttempt';
 
 const purchase = { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: 'org-a', promo_code: 'WELCOME-5' };
 const tenant = { id: 'org-a', slug: 'demo-co' };
@@ -43,7 +43,7 @@ describe('the order that was sent and has no answer', () => {
     forgetVoucherCodes();
     const left = unansweredCheckout('u1');
     expect(left).toMatchObject({ key: attempt.key, tenant, asksOnly: true });
-    expect(left?.purchase).toEqual({ plan_id: '-', package_sku: '-', apps: [], addons: [], tenant_id: 'org-a', spend_limit_month: '0' });
+    expect(left?.purchase).toEqual({ plan_id: '-', package_sku: '-', apps: [], addons: [], tenant_id: 'org-a', spend_limit_month: '0', asks_only: true });
     expect(unansweredCheckout('u2')).toEqual(JSON.parse(JSON.stringify(plain)));
     expect(localStorage.getItem('org-checkout-attempt:u3')).toBeNull();
     expect(localStorage.getItem('org-pending-voucher')).toBeNull();
@@ -62,6 +62,13 @@ describe('the order that was sent and has no answer', () => {
     [422, 'null', false], [422, '<html>', false], [500, '{"code":"idempotency-key-reused"}', false],
   ])('%i with %s says that the key has paid an order: %s', (status, body, paid) => {
     expect(saysAlreadyPaid({ status, body })).toBe(paid);
+  });
+
+  it.each([
+    [409, '{"error":"x","code":"order-not-placed"}', true],
+    [409, '{"error":"x"}', false], [409, '<html>', false], [400, '{"code":"order-not-placed"}', false],
+  ])('%i with %s says that the key paid nothing and never will: %s', (status, body, notPlaced) => {
+    expect(saysNotPlaced({ status, body })).toBe(notPlaced);
   });
 
   it.each([
