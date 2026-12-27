@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-27T15:45:04Z` |
+| Last refreshed | `2026-12-27T16:00:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-27T15:47 | [#11476](https://github.com/openova-io/openova/pull/11476) | #7087 | fix(acceptance): the three access checks judge the access pl |
 | 2026-12-27T15:42 | [#11475](https://github.com/openova-io/openova/pull/11475) | #7087 | fix(acceptance): an install answered with 202 is an accepted |
 | 2026-12-27T15:31 | [#11474](https://github.com/openova-io/openova/pull/11474) | #7087 | fix(api): the compliance model keeps its findings in order i |
 | 2026-12-27T15:31 | [#11473](https://github.com/openova-io/openova/pull/11473) | #7087 | fix(network-policy): a new installation's model gateway can  |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-27T07:27 | [#11445](https://github.com/openova-io/openova/pull/11445) | #7087 | fix(catalyst-api): the audit list shows only events that wer |
 | 2026-12-27T07:15 | [#11444](https://github.com/openova-io/openova/pull/11444) | #7087 | fix(network-policies): let the instances of one database clu |
 | 2026-12-27T06:48 | [#11443](https://github.com/openova-io/openova/pull/11443) | #7087 | docs(plan): fifteen repairs found on 27 December, with point |
-| 2026-12-27T07:14 | [#11442](https://github.com/openova-io/openova/pull/11442) | #7087 | fix(handover): a Sovereign gets its cloud installation docum |
 
 ---
 
