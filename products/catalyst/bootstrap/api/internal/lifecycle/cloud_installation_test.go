@@ -265,7 +265,7 @@ func TestInstallationSurvivesARestart(t *testing.T) {
 	}
 	secondary.refuse.Store(1)
 	after := loopOver(t, pair("huawei"), cache, rec, io.Discard)
-	if after.State.Complete() {
+	if after.State.Settled() {
 		t.Fatal("the record says complete")
 	}
 	within(t, func() { after.Run(nil) })
@@ -312,7 +312,9 @@ func TestReconcileInstallation(t *testing.T) {
 		docs     []string
 		holds    string // what the second region holds before
 		own      bool
+		readBack bool // the parent read its document back there at an earlier look
 		complete bool
+		differs  bool
 		err      bool
 		written  int32
 		at       string // what the second region holds after
@@ -321,7 +323,9 @@ func TestReconcileInstallation(t *testing.T) {
 		{name: "one region", req: &provisioner.Request{Provider: "huawei"}, docs: []string{installationDoc}, complete: true, written: 1, at: installationDoc},
 		{name: "the right document is left alone", req: pair("huawei"), docs: []string{installationDoc}, holds: installationDoc, complete: true, at: installationDoc},
 		{name: "an older version is replaced before the hand-over", req: pair("huawei"), docs: []string{installationDoc}, holds: old, complete: true, written: 1, at: installationDoc},
-		{name: "the installation's own version stays after it", req: pair("huawei"), docs: []string{installationDoc}, holds: old, own: true, complete: true, at: old},
+		{name: "after it too, until the parent's was read back there once", req: pair("huawei"), docs: []string{installationDoc}, holds: old, own: true, complete: true, written: 1, at: installationDoc},
+		{name: "then the installation's own version stays", req: pair("huawei"), docs: []string{installationDoc}, holds: old, own: true, readBack: true, differs: true, at: old},
+		{name: "before the hand-over it does not", req: pair("huawei"), docs: []string{installationDoc}, holds: old, readBack: true, complete: true, written: 1, at: installationDoc},
 		{name: "a missing one is written after it too", req: pair("huawei"), docs: []string{installationDoc}, own: true, complete: true, written: 1, at: installationDoc},
 		{name: "home on another cloud", req: mixed, docs: []string{installationDoc}, complete: true, written: 1, at: installationDoc},
 		{name: "a record without a provider", req: byRegion, docs: []string{installationDoc}, complete: true, written: 1, at: installationDoc},
@@ -338,11 +342,15 @@ func TestReconcileInstallation(t *testing.T) {
 					"metadata": map[string]any{"name": "cloud-installation-test-installation", "namespace": "catalyst-system",
 						"labels": map[string]any{"catalyst.openova.io/cloud-installation": "true"}}, "data": map[string]any{"profile.yaml": row.holds}}})
 			}
+			var last *store.InstallationDelivery
+			if row.readBack {
+				last = &store.InstallationDelivery{Delivered: map[string][]string{installationDep + "-region-b-1": {"cloud-installation-test-installation"}}}
+			}
 			req := *row.req
 			req.Installation = row.stored
 			got := reconcileInstallation(context.Background(), &req, installationDep,
-				&regionCache{regions: map[string]dynamic.Interface{installationDep: primary, installationDep + "-region-b-1": secondary}}, row.own)
-			if got.Complete != row.complete || (got.Error != "") != row.err || secondary.writes.Load() != row.written || secondary.document(t) != row.at {
+				&regionCache{regions: map[string]dynamic.Interface{installationDep: primary, installationDep + "-region-b-1": secondary}}, row.own, last)
+			if got.Complete != row.complete || got.Differs != row.differs || (got.Error != "") != row.err || secondary.writes.Load() != row.written || secondary.document(t) != row.at {
 				t.Errorf("%+v; %d writes; the region holds %q", got, secondary.writes.Load(), secondary.document(t))
 			}
 		})
@@ -356,15 +364,15 @@ func TestReconcileInstallationReadsBack(t *testing.T) {
 	r := fakeRegion(t, 0)
 	r.lose.Store(true)
 	req := &provisioner.Request{Provider: "huawei"}
-	got := reconcileInstallation(context.Background(), req, installationDep, &regionCache{regions: map[string]dynamic.Interface{installationDep: r}}, false)
+	got := reconcileInstallation(context.Background(), req, installationDep, &regionCache{regions: map[string]dynamic.Interface{installationDep: r}}, false, nil)
 	if got.Complete || len(got.Regions) != 1 || !strings.Contains(got.Regions[0].Detail, "read cloud-installation-test-installation back") {
 		t.Errorf("a lost write: %+v", got)
 	}
-	got = reconcileInstallation(context.Background(), req, installationDep, &fakeClusters{ids: []string{installationDep}, broken: map[string]bool{installationDep: true}}, false)
+	got = reconcileInstallation(context.Background(), req, installationDep, &fakeClusters{ids: []string{installationDep}, broken: map[string]bool{installationDep: true}}, false, nil)
 	if got.Complete || len(got.Regions) != 1 || got.Regions[0].Detail != "not registered" {
 		t.Errorf("a broken client: %+v", got)
 	}
-	if got = reconcileInstallation(context.Background(), req, installationDep, &fakeClusters{}, false); got.Complete || len(got.Regions) != 1 || got.Regions[0].Held {
+	if got = reconcileInstallation(context.Background(), req, installationDep, &fakeClusters{}, false, nil); got.Complete || len(got.Regions) != 1 || got.Regions[0].Held {
 		t.Errorf("an empty cache: %+v", got)
 	}
 }
@@ -403,5 +411,145 @@ func TestBackoff(t *testing.T) {
 				t.Fatalf("after %d failures: %s, want %s to a fifth more", failures, got, want)
 			}
 		}
+	}
+}
+
+const secondRegion = installationDep + "-region-b-1"
+
+// ownDoc is a version that the installation made of its document.
+var ownDoc = strings.Replace(installationDoc, "location: Test", "location: Own", 1)
+
+// installationMap is the ConfigMap of the document with any label and data.
+func installationMap(labels, data map[string]any) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{"apiVersion": "v1", "kind": "ConfigMap",
+		"metadata": map[string]any{"name": "cloud-installation-test-installation", "namespace": "catalyst-system", "labels": labels}, "data": data}}
+}
+
+// unusable are the copies that the Sovereign itself could not read.
+func unusable() map[string]*unstructured.Unstructured {
+	label := map[string]any{"catalyst.openova.io/cloud-installation": "true"}
+	return map[string]*unstructured.Unstructured{
+		"no label":             installationMap(map[string]any{}, map[string]any{"profile.yaml": ownDoc}),
+		"garbled":              installationMap(label, map[string]any{"profile.yaml": "::"}),
+		"empty text":           installationMap(label, map[string]any{"profile.yaml": ""}),
+		"no data":              installationMap(label, map[string]any{}),
+		"another installation": installationMap(label, map[string]any{"profile.yaml": strings.Replace(ownDoc, "name: test-installation", "name: other-installation", 1)}),
+	}
+}
+
+// handedOverPair is the loop of a parent whose hand-over is on record.
+func handedOverPair(t *testing.T, rec *record, log io.Writer) (l InstallationLoop, primary, secondary *region) {
+	t.Helper()
+	parentHolds(t, installationDoc)
+	primary, secondary = fakeRegion(t, 0), fakeRegion(t, 0)
+	l = loopOver(t, pair("huawei"), &regionCache{regions: map[string]dynamic.Interface{installationDep: primary, secondRegion: secondary}}, rec, log)
+	l.HandedOver = func() bool { return true }
+	return l, primary, secondary
+}
+
+// TestInstallationHandOverWritesOverWhatIsNotTheirs: the first look of the
+// hand-over runs with the hand-over on record already. A region that holds an
+// older or a broken copy then gets the parent's document; "complete" is not
+// said of a region that holds another one.
+func TestInstallationHandOverWritesOverWhatIsNotTheirs(t *testing.T) {
+	held := unusable()
+	held["an older version"] = installationMap(map[string]any{"catalyst.openova.io/cloud-installation": "true"}, map[string]any{"profile.yaml": ownDoc})
+	for name, cm := range held {
+		t.Run(name, func(t *testing.T) {
+			rec := &record{}
+			l, _, secondary := handedOverPair(t, rec, io.Discard)
+			secondary.put(t, cm)
+			l.State.Owe()
+			within(t, func() { l.Run(nil) })
+			if got := rec.read(t); !got.Complete || got.Differs || got.Attempts != 1 || secondary.writes.Load() != 1 || secondary.document(t) != installationDoc {
+				t.Errorf("%+v; %d writes; the region holds %q", got, secondary.writes.Load(), secondary.document(t))
+			}
+		})
+	}
+}
+
+// TestInstallationKeepsTheirOwnVersion: a region got the document, the other
+// one is still owed. The installation then changes the document of the first on
+// purpose. The parent does not write over it, not after a restart and not after
+// looks that reached nothing, and the record says that the regions differ.
+func TestInstallationKeepsTheirOwnVersion(t *testing.T) {
+	rec := &record{}
+	one, primary, secondary := handedOverPair(t, rec, io.Discard)
+	secondary.refuse.Store(1000)
+	one.Due = func() bool { return rec.read(t) == nil } // the process ends after its first look
+	within(t, func() { one.Run(nil) })
+	if got := rec.read(t); got.Settled() || !got.Regions[0].Held || got.Regions[1].Held {
+		t.Fatalf("the first look: %+v", got)
+	}
+	label := map[string]any{"catalyst.openova.io/cloud-installation": "true"}
+	primary.put(t, installationMap(label, map[string]any{"profile.yaml": ownDoc}))
+
+	// Looks that see nothing: no document on the parent, then no region.
+	read := provisioner.ReadInstallation
+	provisioner.ReadInstallation = func(context.Context, string) ([]byte, error) { return nil, errors.New("not now") }
+	two := loopOver(t, pair("huawei"), one.Clusters, rec, io.Discard)
+	two.HandedOver = one.HandedOver
+	two.look()
+	provisioner.ReadInstallation = read
+	two.Clusters = &regionCache{regions: map[string]dynamic.Interface{}}
+	two.look()
+	if got := rec.read(t); got.Attempts != 3 || got.Settled() {
+		t.Fatalf("the looks that see nothing: %+v", got)
+	}
+
+	secondary.refuse.Store(0)
+	var log strings.Builder
+	three := loopOver(t, pair("huawei"), one.Clusters, rec, &log)
+	three.HandedOver = one.HandedOver
+	within(t, func() { three.Run(nil) })
+	got := rec.read(t)
+	if got.Complete || !got.Differs || !got.Settled() || !got.Regions[0].Held || got.Regions[0].Detail != "keeps its own version of cloud-installation-test-installation" || !got.Regions[1].Held {
+		t.Errorf("the record at the end: %+v", got)
+	}
+	if primary.document(t) != ownDoc || primary.writes.Load() != 1 || secondary.document(t) != installationDoc {
+		t.Errorf("%d writes to the primary, which holds %q", primary.writes.Load(), primary.document(t))
+	}
+	if !strings.Contains(log.String(), "keeps its own version; the parent does not write over it") {
+		t.Errorf("the log does not say that the regions differ:\n%s", log.String())
+	}
+	if len(three.Loops.Standing(installationDep)) != 0 {
+		t.Error("the loop still stands")
+	}
+}
+
+// TestInstallationNamesACopyThatCannotBeUsed: a region got the document once
+// and holds something now that the Sovereign cannot read. That is not held, the
+// record says why, and the parent does not write over it.
+func TestInstallationNamesACopyThatCannotBeUsed(t *testing.T) {
+	for name, cm := range unusable() {
+		t.Run(name, func(t *testing.T) {
+			rec := &record{}
+			l, _, secondary := handedOverPair(t, rec, io.Discard)
+			if l.look(); !rec.read(t).Complete {
+				t.Fatalf("the first look: %+v", rec.read(t))
+			}
+			secondary.put(t, cm)
+			if l.look() {
+				t.Error("nothing is owed any more")
+			}
+			got := rec.read(t)
+			if got.Settled() || got.Regions[1].Held || !strings.Contains(got.Regions[1].Detail, "is not written over") || secondary.writes.Load() != 1 {
+				t.Errorf("%+v; %d writes", got, secondary.writes.Load())
+			}
+		})
+	}
+}
+
+// TestInstallationDoesNotSaveAReleasedRecord: the installation releases the
+// parent while a look runs. That look does not write the record again.
+func TestInstallationDoesNotSaveAReleasedRecord(t *testing.T) {
+	rec := &record{}
+	l, _, _ := handedOverPair(t, rec, io.Discard)
+	var gone atomic.Bool
+	l.Due = func() bool { return !gone.Load() }
+	l.HandedOver = func() bool { gone.Store(true); return true }
+	within(t, func() { l.Run(nil) })
+	if rec.saves != 0 {
+		t.Errorf("the record was written %d times after its release", rec.saves)
 	}
 }

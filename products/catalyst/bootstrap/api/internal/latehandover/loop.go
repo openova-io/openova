@@ -127,6 +127,19 @@ func Missing(ready, total int) string {
 	return ""
 }
 
+// ResumeInstallation goes on with the delivery of the installation document
+// after a restart, once the cache lists the regions. The caller builds the loop
+// when it runs, not when it is queued: the restore of the records comes before
+// the cluster cache. Without a cache the record keeps what is owed.
+func ResumeInstallation(loop lifecycle.InstallationLoop) {
+	if !loop.HasClusters() {
+		loop.Log.Warn("cloud-installation: this process has no cluster cache; the delivery stays owed", "id", loop.ID)
+		return
+	}
+	AwaitClusters(loop.Clusters.Clusters, loop.ID, len(loop.Request().Regions))
+	loop.Run(nil)
+}
+
 // AwaitClusters waits, at most two minutes, until the cache lists every region
 // of the record again after its quarantine was lifted.
 func AwaitClusters(clusters func() []string, id string, regions int) {

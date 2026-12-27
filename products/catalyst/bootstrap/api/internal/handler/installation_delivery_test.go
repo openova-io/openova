@@ -15,6 +15,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/latehandover"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -60,11 +61,18 @@ func TestInstallationDelivery_RestartGoesOn(t *testing.T) {
 	clusters[second].PrependReactor("patch", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
 		return refuse.Load(), nil, errors.New("the region refuses the write")
 	})
-	// A parent that starts over the same disk.
-	start := func() (*Handler, *Deployment) {
+	// A parent that starts over the same disk, in the order of cmd/api: the
+	// records are restored first, the cluster cache comes later, and only then
+	// does the work of the restore begin.
+	start := func(cache bool) (*Handler, *Deployment) {
 		h, _ := sov340Handler(t, t.TempDir())
-		h.store, h.k8sCache = st, newK8sCacheWithClusters(t, clusters)
+		h.store = st
+		h.restored.Hold()
 		h.restoreFromStore()
+		if cache {
+			h.k8sCache = newK8sCacheWithClusters(t, clusters)
+		}
+		StartRestored(h)
 		return h, sov340Restored(t, h, depID)
 	}
 	// saved waits for a look on record that is complete, or is not.
@@ -81,7 +89,16 @@ func TestInstallationDelivery_RestartGoesOn(t *testing.T) {
 		}
 	}
 
-	before, dep := start()
+	// A parent without a cluster cache delivers nothing and forgets nothing.
+	blind, dep := start(false)
+	sov340WaitStandingEmpty(t, blind, depID)
+	latehandover.ResumeInstallation(installationLoop(blind, dep))
+	if rec, err := st.Load(depID); err != nil || rec.Installation == nil || rec.Installation.Settled() || rec.Installation.Attempts != 0 {
+		t.Errorf("a parent without a cluster cache left the record at %+v (%v)", rec.Installation, err)
+	}
+	blind.deployments.Delete(depID)
+
+	before, dep := start(true)
 	got := saved(false)
 	if len(got.Regions) != 2 || !got.Regions[0].Held || got.Regions[1].Cluster != second || got.Regions[1].Held || got.Regions[1].Detail == "" {
 		t.Fatalf("the record says %+v, want the second region named with its refusal", got.Regions)
@@ -93,7 +110,7 @@ func TestInstallationDelivery_RestartGoesOn(t *testing.T) {
 	sov340WaitStandingEmpty(t, before, depID)
 
 	refuse.Store(false)
-	after, dep := start()
+	after, dep := start(true)
 	got = saved(true)
 	if len(got.Regions) != 2 || !got.Regions[0].Held || !got.Regions[1].Held || got.Attempts != 2 {
 		t.Errorf("the record says %+v after the restart, want both regions after two looks", got)
@@ -108,6 +125,12 @@ func TestInstallationDelivery_RestartGoesOn(t *testing.T) {
 	if installationDue(after, older) {
 		t.Error("a restart goes to a handed-over Sovereign that has no delivery on record")
 	}
+	older.Result = &provisioner.Result{KubeconfigPath: dep.Result.KubeconfigPath}
+	older.Status = "failed"
+	if installationDue(after, older) {
+		t.Error("a restart delivers to an installation that never came up")
+	}
+	older.Status, older.Result = "ready", dep.Result
 	older.installation.Owe()
 	if !installationDue(after, older) {
 		t.Error("a restart forgets a delivery that the hand-over recorded")
@@ -149,5 +172,48 @@ func TestInstallationDelivery_HandoverRecordsIt(t *testing.T) {
 	}
 	if rec.Installation == nil || rec.Installation.Complete || rec.Installation.Error == "" {
 		t.Errorf("the record says %+v, want a delivery that is still owed", rec.Installation)
+	}
+}
+
+// TestInstallationDelivery_DueEnds: the loop is over once the installation is
+// wiped or released, its record or the way into its cluster is gone, or this
+// process is that installation itself (SEC-613).
+func TestInstallationDelivery_DueEnds(t *testing.T) {
+	now := time.Now()
+	for name, end := range map[string]func(t *testing.T, h *Handler, dep *Deployment){
+		"":                     func(*testing.T, *Handler, *Deployment) {},
+		"a wipe was asked for": func(_ *testing.T, _ *Handler, dep *Deployment) { dep.wipeAskedAt = &now },
+		"a wipe runs":          func(_ *testing.T, _ *Handler, dep *Deployment) { dep.wipeInFlight = true },
+		"wiping":               func(_ *testing.T, _ *Handler, dep *Deployment) { dep.Status = "wiping" },
+		"wiped":                func(_ *testing.T, _ *Handler, dep *Deployment) { dep.Status = "wiped" },
+		"released":             func(_ *testing.T, _ *Handler, dep *Deployment) { dep.Status = lifecycle.StatusReleased },
+		"the record is gone":   func(_ *testing.T, h *Handler, dep *Deployment) { h.deployments.Delete(dep.ID) },
+		"the record is another one": func(_ *testing.T, h *Handler, dep *Deployment) {
+			h.deployments.Store(dep.ID, &Deployment{ID: dep.ID, Status: "ready"})
+		},
+		"the kubeconfig is gone": func(t *testing.T, _ *Handler, dep *Deployment) {
+			if err := os.Remove(dep.Result.KubeconfigPath); err != nil {
+				t.Fatal(err)
+			}
+		},
+		"this is the installation itself": func(t *testing.T, _ *Handler, dep *Deployment) {
+			t.Setenv("SOVEREIGN_FQDN", dep.Request.SovereignFQDN)
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			t.Setenv("SOVEREIGN_FQDN", "")
+			h, _ := sov340Handler(t, t.TempDir())
+			kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
+			if err := os.WriteFile(kubeconfig, []byte("not read\n"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			dep := &Deployment{ID: "0123456789abcdef", Status: "ready", Request: provisioner.Request{SovereignFQDN: "t99.example.test"},
+				Result: &provisioner.Result{SovereignFQDN: "t99.example.test", KubeconfigPath: kubeconfig, HandoverFiredAt: &now}}
+			h.deployments.Store(dep.ID, dep)
+			end(t, h, dep)
+			if got, want := installationLoop(h, dep).Due(), name == ""; got != want {
+				t.Errorf("due = %t, want %t", got, want)
+			}
+		})
 	}
 }

@@ -42,6 +42,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/latehandover"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgnames"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
@@ -890,7 +891,7 @@ func (h *Handler) restoreFromStore() {
 		}
 		// A region that does not hold its installation document yet gets it.
 		if installationDue(h, dep) {
-			h.restored.Go(func() { resumeInstallation(h, dep) })
+			h.restored.Go(func() { latehandover.ResumeInstallation(installationLoop(h, dep)) })
 		}
 
 		// #4212 — level-triggered spine Application-CR enrollment on startup.

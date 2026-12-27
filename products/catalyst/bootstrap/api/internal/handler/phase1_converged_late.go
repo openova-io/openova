@@ -68,22 +68,17 @@ func installationLoop(h *Handler, dep *Deployment) lifecycle.InstallationLoop {
 	}
 }
 
-// resumeInstallation goes on after a restart, once the cache lists the regions.
-func resumeInstallation(h *Handler, dep *Deployment) {
-	latehandover.AwaitClusters(h.k8sCache.Clusters, dep.ID, len(dep.Request.Regions))
-	installationLoop(h, dep).Run(nil)
-}
-
-// installationDue: a restart found a delivery that is not complete, or a record
+// installationDue: a restart found a delivery that is still owed, or a record
 // that is ready and not handed over. A Sovereign that was handed over with no
-// delivery on record is left alone (SOV-340).
+// delivery on record is left alone (SOV-340). It reads the record alone: main
+// restores the records before it builds the cluster cache.
 func installationDue(h *Handler, dep *Deployment) bool {
 	loop := installationLoop(h, dep)
 	dep.mu.Lock()
 	past := dep.Status == "ready" || (dep.Result != nil && dep.Result.HandoverFiredAt != nil)
 	dep.mu.Unlock()
 	owed := dep.installation.Get() != nil || !loop.HandedOver()
-	return h.k8sCache != nil && past && owed && !dep.installation.Complete() && loop.Due()
+	return past && owed && !dep.installation.Settled() && loop.Due()
 }
 
 // lateHandoverDue: this parent still holds this very record, does not run on

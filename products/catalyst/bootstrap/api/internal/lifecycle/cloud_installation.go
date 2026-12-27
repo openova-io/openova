@@ -19,12 +19,24 @@
 // The delivery is a state, not a step: InstallationLoop
 // (cloud_installation_loop.go) looks at every region until each one holds the
 // document. This file is one look.
+//
+// Who wins where a region holds another document: the parent, until it has read
+// its own document back in that region once. What lies there before that is a
+// leftover or a broken copy, never a decision of the Sovereign, also when the
+// hand-over is on record already. After that, and after the hand-over, the
+// Sovereign wins: it may change its document on purpose, so the parent never
+// writes over it again. Not even over one that this parent cannot read: a newer
+// Sovereign may write a form that an older parent does not know. The parent
+// names such a region as not holding the document, and goes on looking. What
+// was read back is kept in the record (InstallationDelivery.Delivered), so a
+// restart does not forget it.
 package lifecycle
 
 import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"time"
@@ -32,6 +44,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/client-go/dynamic"
 	"sigs.k8s.io/yaml"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
@@ -101,10 +114,13 @@ func installationTargets(req *provisioner.Request, deploymentID string, listed [
 
 // reconcileInstallation is one look: it makes every region of req hold every
 // required document and returns what it saw. ownVersion says that the
-// installation has taken over: a region that holds another version of the
-// document then keeps it.
-func reconcileInstallation(ctx context.Context, req *provisioner.Request, deploymentID string, clusters Clusters, ownVersion bool) store.InstallationDelivery {
-	out := store.InstallationDelivery{}
+// installation has taken over. last is the look before, or nil: what it read
+// back stays on record, also through a look that reaches no region.
+func reconcileInstallation(ctx context.Context, req *provisioner.Request, deploymentID string, clusters Clusters, ownVersion bool, last *store.InstallationDelivery) store.InstallationDelivery {
+	out := store.InstallationDelivery{Delivered: map[string][]string{}}
+	if last != nil {
+		maps.Copy(out.Delivered, last.Delivered)
+	}
 	docs, err := installationDocuments(ctx, req)
 	if err != nil {
 		out.Error = err.Error()
@@ -123,57 +139,107 @@ func reconcileInstallation(ctx context.Context, req *provisioner.Request, deploy
 		return out
 	}
 	targets, absent := installationTargets(req, deploymentID, listed)
-	out.Complete = true
+	held, differs := true, false
 	for _, id := range targets {
 		region := store.InstallationRegion{Cluster: id}
 		if absent[id] {
 			err = errors.New("the parent's cluster cache does not hold this region")
 		} else {
-			region.Detail, err = holdInstallation(ctx, clusters, id, docs, ownVersion)
+			var own, delivered []string
+			own, delivered, err = holdInstallation(ctx, clusters, id, docs, ownVersion, out.Delivered[id])
+			if len(delivered) > 0 {
+				out.Delivered[id] = delivered
+			}
+			if len(own) > 0 {
+				differs = true
+				region.Detail = "keeps its own version of " + strings.Join(own, ", ")
+			}
 		}
 		if region.Held = err == nil; !region.Held {
-			region.Detail, out.Complete = err.Error(), false
+			region.Detail, held = err.Error(), false
 		}
 		out.Regions = append(out.Regions, region)
 	}
+	out.Complete, out.Differs = held && !differs, held && differs
 	return out
 }
 
-// holdInstallation makes the cluster id hold docs and reads each one back. A
-// document that is there already is not written again.
-func holdInstallation(ctx context.Context, clusters Clusters, id string, docs []*unstructured.Unstructured, ownVersion bool) (string, error) {
+// holdInstallation makes the cluster id hold docs. before names the documents
+// that were read back there at an earlier look; delivered is before with what
+// this look read back. own names the documents that the region keeps in its own
+// version. A document that fails does not hold up the next one.
+func holdInstallation(ctx context.Context, clusters Clusters, id string, docs []*unstructured.Unstructured, ownVersion bool, before []string) (own, delivered []string, err error) {
 	ctx, cancel := context.WithTimeout(ctx, installationRegionTimeout)
 	defer cancel()
+	delivered = slices.Clone(before)
 	dyn, err := clusters.DynamicClientFor(id)
 	if err != nil {
-		return "", err
+		return nil, delivered, err
 	}
-	detail := ""
+	var failed []error
 	for _, cm := range docs {
-		at := dyn.Resource(configMapsGVR).Namespace(cm.GetNamespace())
-		live, err := at.Get(ctx, cm.GetName(), metav1.GetOptions{})
+		keeps, err := holdDocument(ctx, dyn, cm, ownVersion && slices.Contains(before, cm.GetName()))
 		switch {
-		case apierrors.IsNotFound(err):
 		case err != nil:
-			return "", fmt.Errorf("read %s: %w", cm.GetName(), err)
-		case sameInstallation(live, cm):
-			continue
-		case ownVersion:
-			detail = "keeps its own version of " + cm.GetName()
-			continue
-		}
-		if err := applyConfigMapAs(ctx, dyn, cloudInstallationManager, cm); err != nil {
-			return "", fmt.Errorf("write %s: %w", cm.GetName(), err)
-		}
-		live, err = at.Get(ctx, cm.GetName(), metav1.GetOptions{})
-		if err != nil {
-			return "", fmt.Errorf("read %s back: %w", cm.GetName(), err)
-		}
-		if !sameInstallation(live, cm) {
-			return "", fmt.Errorf("read %s back: it holds another document", cm.GetName())
+			failed = append(failed, err)
+		case keeps:
+			own = append(own, cm.GetName())
+		case !slices.Contains(delivered, cm.GetName()):
+			delivered = append(delivered, cm.GetName())
 		}
 	}
-	return detail, nil
+	return own, delivered, errors.Join(failed...)
+}
+
+// holdDocument makes one cluster hold want and reads it back. A document that is
+// there already is not written again. theirs: the document of this region is the
+// installation's own, so another version of it is kept, never written over.
+func holdDocument(ctx context.Context, dyn dynamic.Interface, want *unstructured.Unstructured, theirs bool) (keeps bool, err error) {
+	at := dyn.Resource(configMapsGVR).Namespace(want.GetNamespace())
+	live, err := at.Get(ctx, want.GetName(), metav1.GetOptions{})
+	switch {
+	case apierrors.IsNotFound(err):
+	case err != nil:
+		return false, fmt.Errorf("read %s: %w", want.GetName(), err)
+	case sameInstallation(live, want):
+		return false, nil
+	case theirs:
+		if err := readableInstallation(live, want); err != nil {
+			return false, fmt.Errorf("%s was delivered once and is not written over, but what the region holds now cannot be used: %w", want.GetName(), err)
+		}
+		return true, nil
+	}
+	if err := applyConfigMapAs(ctx, dyn, cloudInstallationManager, want); err != nil {
+		return false, fmt.Errorf("write %s: %w", want.GetName(), err)
+	}
+	live, err = at.Get(ctx, want.GetName(), metav1.GetOptions{})
+	if err != nil {
+		return false, fmt.Errorf("read %s back: %w", want.GetName(), err)
+	}
+	if !sameInstallation(live, want) {
+		return false, fmt.Errorf("read %s back: it holds another document", want.GetName())
+	}
+	return false, nil
+}
+
+// readableInstallation says why live is no document that the Sovereign can use:
+// it reads its document by the label and with the check that is made here.
+func readableInstallation(live, want *unstructured.Unstructured) error {
+	if live.GetLabels()[cloudprofile.InstallationLabel] != want.GetLabels()[cloudprofile.InstallationLabel] {
+		return fmt.Errorf("it does not carry the label %s", cloudprofile.InstallationLabel)
+	}
+	data, _, err := unstructured.NestedString(live.Object, "data", cloudprofile.InstallationKey)
+	if err != nil {
+		return err
+	}
+	have, err := cloudprofile.CheckInstallation(provisioner.ProvidersDir, []byte(data))
+	if err != nil {
+		return err
+	}
+	if name := cloudprofile.InstallationConfigMapPrefix + have.Metadata.Name; name != live.GetName() {
+		return fmt.Errorf("it is the document of %s", name)
+	}
+	return nil
 }
 
 // sameInstallation reports whether live is a ConfigMap that the reader of the
