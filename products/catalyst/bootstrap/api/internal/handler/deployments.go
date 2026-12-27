@@ -218,6 +218,8 @@ type Deployment struct {
 	regionGate        *crossregion.Verdict
 	crossRegionLanded crossregion.Signal
 
+	meshTold lifecycle.Told // what the ClusterMesh loop told last, in memory
+
 	// wipeInFlight — #5193. True only while THIS catalyst-api process's
 	// goroutine owns an active tofu-destroy purge for this deployment.
 	// Guarded by mu. Deliberately in-memory-only (never persisted via
@@ -913,7 +915,7 @@ func (h *Handler) restoreFromStore() {
 
 // startLinkLoop starts the loop that keeps the links between the regions of dep up to
 // date and names the one it started ("" for none). It runs where a record enters the
-// process: at the restore and at the import after the hand-over. h.loops keeps one loop
+// process: at the restore and at the import after the hand-over. h.Loops keeps one loop
 // of a name per record. Without the primary login (#4811) the retry waits for it.
 func startLinkLoop(h *Handler, dep *Deployment) string {
 	if h.shouldStartupClusterMeshReconcile(dep) {

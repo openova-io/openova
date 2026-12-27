@@ -398,6 +398,8 @@ func newTestFixture(t *testing.T, declaresPeers []bool) *testFixture {
 	}
 
 	h := &Handler{log: silentLogger(), kubeconfigsDir: dir}
+	h.deployments.Store(depID, dep) // the loops serve only a record the handler holds
+	endLoopsWithTest(t, h, depID)
 	return &testFixture{
 		dir:                     dir,
 		clients:                 clients,
@@ -864,7 +866,6 @@ func TestRunAutoEstablishClusterMesh_RetryConvergesAfterPeerConfigurationAppears
 	// Fast knobs: retry backoff so the loop converges in milliseconds.
 	fx.handler.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	fx.handler.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
-	fx.handler.clusterMeshRetryBudget = 20 * time.Second
 	fx.handler.clusterMeshAttemptTimeout = 5 * time.Second
 	// #3583: convergence now hands off to the steady-state heal phase rather
 	// than returning. Fast interval so the heal goroutine notices the
@@ -1007,8 +1008,8 @@ func TestRestoreFromStore_StartupKicksClusterMeshReconcile(t *testing.T) {
 	h := &Handler{log: silentLogger(), kubeconfigsDir: dir, store: st}
 	h.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	h.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
-	h.clusterMeshRetryBudget = 20 * time.Second
 	h.clusterMeshAttemptTimeout = 5 * time.Second
+	endLoopsWithTest(t, h, depID)
 
 	h.restoreFromStore()
 
@@ -1149,7 +1150,7 @@ func TestShouldStartupClusterMeshReconcile_ConventionalFallback(t *testing.T) {
 
 	t.Run("empty-field-no-file-still-skips", func(t *testing.T) {
 		// A different id whose conventional file does NOT exist must still
-		// warn-and-skip (no spinning the retry budget against a phantom).
+		// warn-and-skip (no loop against a phantom).
 		dep := &Deployment{ID: "no-such-id", Status: "ready",
 			Request: provisioner.Request{Regions: twoRegions},
 			Result:  &provisioner.Result{}}
@@ -1213,7 +1214,6 @@ func TestStartupClusterMeshRetry_SelfHealsTransientKubeconfigMiss(t *testing.T) 
 	fx.handler.clusterMeshStartupRetryBudget = 10 * time.Second
 	fx.handler.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	fx.handler.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
-	fx.handler.clusterMeshRetryBudget = 10 * time.Second
 	fx.handler.clusterMeshAttemptTimeout = 5 * time.Second
 	fx.handler.clusterMeshSteadyStateInterval = 20 * time.Millisecond
 
@@ -1987,7 +1987,6 @@ func TestAutoEstablishClusterMesh_ReRunAfterSecretsAppearConverges(t *testing.T)
 	// Fast retry knobs so the loop's two attempts complete in milliseconds.
 	fx.handler.clusterMeshRetryInitialBackoff = 20 * time.Millisecond
 	fx.handler.clusterMeshRetryMaxBackoff = 60 * time.Millisecond
-	fx.handler.clusterMeshRetryBudget = 20 * time.Second
 	fx.handler.clusterMeshAttemptTimeout = 5 * time.Second
 	// #3583: release the post-convergence steady-state heal phase so the loop
 	// returns (this test asserts the convergence path).

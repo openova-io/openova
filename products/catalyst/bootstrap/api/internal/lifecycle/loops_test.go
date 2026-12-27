@@ -157,3 +157,67 @@ func TestWaitReturnsOnWakeTimerOrContext(t *testing.T) {
 		t.Fatalf("ended ctx: err = %v, want context.Canceled", err)
 	}
 }
+
+// TestLoopsEndEndsTheContext: Context has no deadline; End ends it for the loops
+// that wait under it and for one that starts later.
+func TestLoopsEndEndsTheContext(t *testing.T) {
+	var l Loops
+	wakeA, _ := l.Start("a", "mesh")
+	wakeB, _ := l.Start("b", "mesh")
+	if _, bounded := l.Context().Deadline(); bounded || l.Context().Err() != nil {
+		t.Fatal("the context of the loops must have no deadline and be alive before End")
+	}
+	ended := make(chan error, 2)
+	for _, wake := range []<-chan struct{}{wakeA, wakeB} {
+		ctx := l.Context()
+		go func() { ended <- Wait(ctx, time.Hour, wake) }()
+	}
+	l.End()
+	for range 2 {
+		select {
+		case err := <-ended:
+			if !errors.Is(err, context.Canceled) {
+				t.Fatalf("Wait after End = %v, want %v", err, context.Canceled)
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("a loop still waits after End")
+		}
+	}
+
+	var unused Loops
+	unused.End()
+	if unused.Context().Err() == nil {
+		t.Fatal("End before the first loop left the context of later loops alive")
+	}
+}
+
+// TestCaught_APanicIsThePassesError: a pass that panics fails like any other
+// pass, and the caller goes on.
+func TestCaught_APanicIsThePassesError(t *testing.T) {
+	var buf bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&buf, nil))
+	if err := Caught(log, "d1", "clustermesh", func() error { panic("no client") }); err == nil || !strings.Contains(err.Error(), "no client") {
+		t.Fatalf("err = %v, want the panic's own words", err)
+	}
+	if out := buf.String(); !strings.Contains(out, "id=d1") || !strings.Contains(out, "loop=clustermesh") || !strings.Contains(out, "no client") {
+		t.Fatalf("log = %q, want the deployment, the loop and the panic", out)
+	}
+	buf.Reset()
+	want := errors.New("not yet")
+	if err := Caught(log, "d1", "clustermesh", func() error { return want }); err != want || buf.Len() != 0 {
+		t.Fatalf("err = %v, log = %q, want the pass's own error and no line", err, buf.String())
+	}
+}
+
+// TestLogPanic_APanicOutsideAPassNeverLeavesTheLoop: the deferred call itself
+// recovers.
+func TestLogPanic_APanicOutsideAPassNeverLeavesTheLoop(t *testing.T) {
+	var buf bytes.Buffer
+	func() {
+		defer LogPanic(slog.New(slog.NewTextHandler(&buf, nil)), "d1", "clustermesh")
+		panic("outside")
+	}()
+	if out := buf.String(); !strings.Contains(out, "id=d1") || !strings.Contains(out, "outside") {
+		t.Fatalf("log = %q, want the deployment and the panic", out)
+	}
+}
