@@ -17,7 +17,7 @@ async function jobsFeed(page: Page): Promise<JobRow[]> {
   return body.jobs as JobRow[]
 }
 
-/** The cutover group row and its step rows of the jobs feed; the eleven steps must all be there. */
+/** The cutover group row and its step rows of the jobs feed; every step must be there. */
 async function cutoverJobs(page: Page): Promise<{ group: JobRow; steps: JobRow[] }> {
   const feed = await jobsFeed(page)
   const group = feed.find((j) => j.jobName === 'cutover')
@@ -42,14 +42,14 @@ async function openCutoverRows(page: Page, groupId: string): Promise<void> {
   await page.getByTestId('jobs-filter-parent').selectOption(groupId)
 }
 
-test('G11 sovereignty cutover — the 11-step chain runs to completion and the 10-min deny-egress hold at step 08 (egress-block-test) holds green, so cutoverComplete=true is EARNED rather than asserted. ADR-0002 specified eight sequential Jobs; the shipped platform/self-sovereign-cutover/chart runs 11, which is what the live catalyst/self-sovereign-cutover-status ConfigMap enumerates and what rows 159 / 162 / 166 already assert.', async () => {
+test('G11 sovereignty cutover — the 6-step chain runs to completion and the 10-min deny-egress hold of its last step (egress-block-test) holds green, so cutoverComplete=true is EARNED rather than asserted. ADR-0002 specified eight sequential Jobs; the shipped platform/self-sovereign-cutover/chart runs six, which is what the live catalyst/self-sovereign-cutover-status ConfigMap enumerates and what rows 159 / 162 / 166 already assert.', async () => {
   const declared = (await list('a', 'configmaps', 'catalyst')).filter((c) => c.metadata.labels?.['app.kubernetes.io/component'] === 'cutover-step')
   expect(declared.map((c) => str(c, 'data.stepName')).sort(), 'the steps the chart declares (cutover-step ConfigMaps)').toEqual([...CUTOVER_STEPS].sort())
   const s = await cutoverStatus()
   expect(s.cutoverComplete, 'cutoverComplete').toBe('true')
   expect(s.failedStep ?? '', 'failedStep').toBe('')
   expect(CUTOVER_STEPS.filter((n) => !['success', 'skipped'].includes(s[`step.${n}.result`] ?? '')).map((n) => `${n}=${s[`step.${n}.result`] ?? ''}`), 'steps that did not complete').toEqual([])
-  expect(s['step.egress-block-test.result'], 'step 08, the deny-egress hold, ran and held').toBe('success')
+  expect(s['step.egress-block-test.result'], 'the last step, the deny-egress hold, ran and held').toBe('success')
   const held = (Date.parse(s['step.egress-block-test.finishedAt'] ?? '') - Date.parse(s['step.egress-block-test.startedAt'] ?? '')) / 1000
   expect(held, 'seconds the deny-egress hold lasted').toBeGreaterThanOrEqual(600)
   const finished = Date.parse(s.cutoverFinishedAt ?? '')
@@ -59,7 +59,7 @@ test('G11 sovereignty cutover — the 11-step chain runs to completion and the 1
   expect(finished, 'cutoverComplete was set after the last step finished, not before').toBeGreaterThanOrEqual(lastStep)
 })
 
-test('159 Settings → Sovereignty section renders a "Cluster sovereignty" panel with a "TETHERED" badge + an "Achieve True Sovereignty" cutover CTA (runs the 11-step cutover + 10-min egress-block self-test).', async ({ page }) => {
+test('159 Settings → Sovereignty section renders a "Cluster sovereignty" panel with a "TETHERED" badge + an "Achieve True Sovereignty" cutover CTA (runs the 6-step cutover + 10-min egress-block self-test).', async ({ page }) => {
   const s = await cutoverStatus()
   expect(s.cutoverComplete, 'the candidate is still tethered (the state this row describes)').toBe('false')
   expect(CUTOVER_STEPS.filter((n) => (s[`step.${n}.result`] ?? '') !== ''), 'cutover steps already started (the panel offers the CTA only before the first)').toEqual([])
@@ -119,7 +119,7 @@ test('161 Open /jobs (zero-login, signed in as owner) → the canvas table rende
   }
 })
 
-test('162 Find the cutover group row and expand it → it renders the 11 cutover-step-* rows (gitea-mirror, harbor-projects, harbor-prewarm, registry-pivot, … vcluster-registry-p… — the 11-step execution tree.', async ({ page }) => {
+test('162 Find the cutover group row and expand it → it renders the 6 cutover-step-* rows (harbor-prewarm, registry-pivot, upstream-flip, ownership-pivot, parent-release, egress-block-test) — the 6-step execution tree.', async ({ page }) => {
   // The group row is expanded with the table's parent filter (jobs-filter-parent), which narrows the table
   // to the children of one group.
   const { group, steps } = await cutoverJobs(page)
@@ -174,7 +174,7 @@ test('165 Every cutover-step-* row on the Jobs page renders its actions cell PRE
   }
 })
 
-test('166 (After a COMPLETE cutover) the cutover group reads all-11-green on /jobs — every step Succeeded, including egress-block-test and registry-pivot.', async ({ page }) => {
+test('166 (After a COMPLETE cutover) the cutover group reads all-green on /jobs — every step Succeeded, including egress-block-test and registry-pivot.', async ({ page }) => {
   const s = await cutoverStatus()
   expect(s.cutoverComplete, 'the cutover of the candidate is complete (the state this row describes)').toBe('true')
   const { group, steps } = await cutoverJobs(page)

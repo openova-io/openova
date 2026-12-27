@@ -15,8 +15,8 @@
 global:
   # When set, post-pivot step ConfigMaps render image references through
   # this prefix (so catalyst-api stamps Jobs that pull from the local
-  # Harbor proxy-cache). Pre-pivot steps (gitea-mirror, harbor-projects,
-  # harbor-prewarm, registry-pivot) MUST use upstream-public images
+  # Harbor proxy-cache). Pre-pivot steps
+  # (harbor-prewarm, registry-pivot) MUST use upstream-public images
   # because they run BEFORE the local Harbor proxy-cache + containerd
   # registries.yaml v2 are in place. Default empty = upstream-public for
   # all steps (safe default for smoke render).
@@ -30,8 +30,8 @@ sovereign:
   # placeholder below lets `helm template` smoke-render in CI; runtime
   # use with the placeholder is non-functional by design.
   fqdn: "example.local"
-  # Local Harbor URL (in-cluster Service form). Used by step 02
-  # (harbor-projects) and step 03 (harbor-prewarm). The PUBLIC
+  # Local Harbor URL (in-cluster Service form). Used by step 03
+  # (harbor-prewarm). The PUBLIC
   # `registry.<sovereign.fqdn>` URL is what registries.yaml v2 (step 04) and
   # the upstream flip (step 05, REGISTRY_HOST) point at (since containerd + Flux
   # source-controller resolve through public DNS, not in-cluster
@@ -68,9 +68,8 @@ sovereign:
 # The cutover step Jobs are stamped by catalyst-api into THIS chart's
 # release namespace (`.Release.Namespace`, the `catalyst` ns). Several
 # steps must reach the platform-plane apps gitea / harbor / openbao:
-#   - step 01 (gitea-mirror)               -> gitea-http.gitea.svc
-#   - step 02/03 (harbor-projects/prewarm) -> harbor-core.harbor.svc
-#   - step 09 (gitea-token-mint)           -> gitea-http.gitea.svc
+#   - step 03 (harbor-prewarm) -> harbor-core.harbor.svc
+#   - step 05 (upstream-flip)  -> gitea-http.gitea.svc
 #
 # The platform planes are first-class HOST namespaces
 # (gitea / harbor / openbao), each carrying a per-component default-deny
@@ -78,8 +77,8 @@ sovereign:
 # admit `catalyst-system`, `flux-system`, `cnpg-system`,
 # `external-secrets-system` — but NOT `catalyst`. So every cutover Job's
 # dial from the `catalyst` ns into a plane namespace is dropped at the
-# Cilium policy verdict and the cutover wedges at step 01/02/03/09 with
-# `watch Job catalyst/cutover-gitea-mirror-...: context deadline exceeded`.
+# Cilium policy verdict and the cutover wedges at that step with
+# `watch Job catalyst/cutover-<step>-...: context deadline exceeded`.
 #
 # These chart-owned CiliumNetworkPolicies are PURELY ADDITIVE (Cilium unions
 # every NetworkPolicy + CiliumNetworkPolicy selecting an endpoint) so they
@@ -153,7 +152,7 @@ upstream:
   # from Huawei NAT EIPs hit intermittent DNS NXDOMAIN.
   harborProxyMirrorEndpoint: ""
 
-# Local Gitea target — the org + repo created by step 01 (gitea-mirror).
+# Local Gitea target — the org + repo the bootstrap kit seeds.
 gitea:
   org: "openova"
   repo: "openova"
@@ -228,7 +227,7 @@ giteaAdminSecretBridge:
   # bridge Secret is never emitted into the release namespace. Once the cutover
   # HR reaches Ready (no drift) helm-controller does NOT re-render, so the
   # render-time bridge stays absent indefinitely and the first cutover step Job
-  # that references `gitea-admin-secret` (09-gitea-token-mint, secretKeyRef in
+  # that references `gitea-admin-secret` (secretKeyRef in
   # the Pod's OWN namespace) fails
   # `CreateContainerConfigError: secret "gitea-admin-secret" not found` → the
   # cutover wedges at step-06 (live on prov 17c2e8b2).
@@ -269,8 +268,8 @@ giteaAdminSecretBridge:
 # The `catalyst-gitea-token` PAT (key `token`) that bp-catalyst-platform's
 # pre-install hook mints at BOOTSTRAP, long before cutover fires. A Gitea PAT is
 # accepted as the HTTP git password (bp-gitea sets REQUIRE_SIGNIN_VIEW=true, so
-# an anonymous clone 401s). Step 01 (gitea-mirror) and step 03 read it at
-# runtime via kubectl and embed `<username>:<PAT>@` in the git remote URL; step 05 (upstream-flip) copies it into a file of its pod's own
+# an anonymous clone 401s). Step 03 (harbor-prewarm) reads it at
+# runtime via kubectl; step 05 (upstream-flip) copies it into a file of its pod's own
 # memory volume and commits the flipped variables documents with it.
 gitRepositorySecretRef:
   # Source PAT Secret minted at bootstrap by bp-catalyst-platform
@@ -1731,9 +1730,10 @@ status:
 # Per-step Job-stamp tuning. Each value lands inside the corresponding
 # PodSpec ConfigMap; catalyst-api copies it onto the stamped Job.
 stepTimeouts:
-  # #6511 step-01 DeadlineExceeded (hw302, 2026-08-20): raised 1200 -> 2700 (45m).
+  # History of the first step of earlier charts, a full mirror of the repository
+  # (deleted since). #6511 step-01 DeadlineExceeded (hw302, 2026-08-20): raised 1200 -> 2700 (45m).
   # Step-01 bare-clones the openova monorepo — now ~470 MB packed history (the
-  # 01-gitea-mirror script already documents "472 MB bare, ~19 min over the
+  # script of that step documented "472 MB bare, ~19 min over the
   # kom4dc IPv4-only egress" at #6487) — from github.com and force-pushes every
   # branch + tag into the local Gitea. The old 1200s (20m) ceiling was blown by
   # the DNS-readiness wait (<=150s) + PAT-read wait (<=150s) + that ~19-min
@@ -1831,10 +1831,9 @@ stepTimeouts:
   # restart > 60min → DeadlineExceeded ×2 (NOT an egress failure). 7200s covers
   # roll+hold+one restart; paired with the oauth2-proxy + falco excludeWorkloads.
   egressBlockTestSeconds: 7200
-  # Step 09 (gitea-token-mint, TBD-C18) — short-lived: a single
-  # Gitea API mint + validate + Secret patch + best-effort rollout.
-  # 600s leaves generous headroom for the provisioning Deployment
-  # rollout (which can take a few minutes on a cold-start cluster).
+  # The deadline of a step of earlier charts (deleted since): no template
+  # reads it, and tests/deleted-steps-stay-deleted.sh proves that setting it
+  # brings no step back.
   giteaTokenMintSeconds: 600
 
 # Step 05 (upstream-flip, templates/05-upstream-flip-job.yaml): the Sovereign
@@ -1865,7 +1864,7 @@ crossplaneProviderPivot:
   # Upstream package host literal of a package reference.
   upstreamHost: "xpkg.upbound.io"
   # Sovereign-local Harbor proxy-cache project path that proxies
-  # `xpkg.upbound.io`. Step 02 (harbor-projects) creates this project
+  # `xpkg.upbound.io`. The kit's registry-projects Job creates this project
   # from `.Values.harbor.proxyProjects[name=proxy-xpkg]`. Do NOT
   # diverge from that project name unless the proxyProjects list is
   # updated in lockstep.
@@ -1899,7 +1898,7 @@ crossplaneProviderPivot:
 
 # ── #5359 SECONDARY-REGION (region-B) pivot legs ──────────────────────
 #
-# On a 2-region Sovereign the 11-step chain runs in the CONTROL-PLANE
+# On a 2-region Sovereign the chain runs in the CONTROL-PLANE
 # (region-A) cluster only, and pre-0.1.151 it pivoted ONLY region-A:
 # live-proven on hw288 (dep 027f07559af1f9f7) region-B's Flux
 # GitRepository still pointed at github.com, all 64 HelmRepositories at
@@ -1923,6 +1922,9 @@ crossplaneProviderPivot:
 #            carve-outs) and requires EVERY region's Flux to stay green
 #            through the window — the sovereignty proof now covers the
 #            whole Sovereign, not just its control-plane region.
+#
+# The legs of steps 05 and 06 went with those steps (SOV-240): the one
+# commit of the step upstream-flip points every region at its registry.
 #
 # CREDENTIAL SOURCE (no new secret contract): catalyst-api's cutover
 # engine (cutover.go runCutover, #5359) materializes the secondary

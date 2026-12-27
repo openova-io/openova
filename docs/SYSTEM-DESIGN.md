@@ -84,7 +84,7 @@ is [`ledger/UAT.md`](ledger/UAT.md), ~286 rows):
 2. **Multi-region BCP topology choice at signup** — active-active / active-hot-standby / singleton.
 3. **Two CNPG clusters + region-kill failover** — kill a region; data + control survive.
 4. **Per-Org Agenity workspace + `bp-openova-mcp`** — an in-Org AI agent that can `create_application`.
-5. **Sovereign independence post-cutover** — the 11-step `bp-self-sovereign-cutover` + egress-block proof.
+5. **Sovereign independence post-cutover** — the 6-step `bp-self-sovereign-cutover` + egress-block proof.
 
 ---
 
@@ -147,7 +147,7 @@ graph LR
   as a convenience. It already serves 100% of its own traffic without us. Losing the mothership at this
   stage only stops *new catalog updates*, not operation.
 - **Post-cutover:** the Sovereign pulls **exclusively** from its own Gitea + Harbor. The 10-minute
-  egress-block self-test (cutover step 08) *proves* it keeps reconciling green with `github.com`, `ghcr.io`,
+  egress-block self-test (the last cutover step) *proves* it keeps reconciling green with `github.com`, `ghcr.io`,
   and `harbor.openova.io` denied. **After cutover a Sovereign is 100% self-sufficient. Full stop.**
 
 ---
@@ -415,7 +415,7 @@ identities — use `fromEndpoints`; the region-local reconciler must be a **Depl
 
 ## 12. Sovereignty cutover (Pillar 5 — the headline)
 
-`bp-self-sovereign-cutover` (dormant at slot 06a) runs an **11-step chain** that severs all 8 mothership
+`bp-self-sovereign-cutover` (dormant at slot 06a) runs a **6-step chain** that severs all 9 mothership
 tethers and proves independence with a 10-minute egress block. State lives in the
 `catalyst/self-sovereign-cutover-status` ConfigMap.
 
@@ -423,11 +423,10 @@ tethers and proves independence with a 10-minute egress block. State lives in th
 stateDiagram-v2
   [*] --> Tethered
   Tethered --> InFlight: operator clicks "Achieve True Sovereignty"
-  InFlight --> S: 01 gitea-mirror → 02 harbor-projects → 03 harbor-prewarm
-  S --> P: 04 registry-pivot (node containerd → local Harbor) → 05 flux-gitrepo-patch → 06 helmrepo-patch → 07 api-env-patch
-  P --> Proof: 08 egress-block-test (10-min deny github.com + ghcr.io + harbor.openova.io)
-  Proof --> Final: 09 gitea-token-mint → 10 vcluster-registry-pivot → 11 crossplane-provider-pivot
-  Final --> Sovereign: cutoverComplete=true (ONLY if step-08 held green)
+  InFlight --> Local: 1 harbor-prewarm → 2 registry-pivot (node containerd → local Harbor) → 3 upstream-flip
+  Local --> Owned: 4 ownership-pivot → 5 parent-release
+  Owned --> Proof: 6 egress-block-test (10-min deny github.com + ghcr.io + harbor.openova.io)
+  Proof --> Sovereign: cutoverComplete=true (ONLY if the hold stayed green)
   Sovereign --> [*]
 ```
 

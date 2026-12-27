@@ -13,7 +13,7 @@
 // hatch.
 //
 // The console side was the gap. `cutover_activity_bridge.go` projects each
-// of the 11 steps into the jobs store as a leaf with `Kind = jobs.KindStep`
+// step into the jobs store as a leaf with `Kind = jobs.KindStep`
 // and JobName `cutover-step-<slug>`, and JobsTable already renders the
 // generic Retry control on any `failed` row — but `dispatchRetry` had no
 // `KindStep` case, so the control fell through to `default:` and every
