@@ -10,6 +10,7 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/util/validation"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 )
@@ -497,5 +498,25 @@ func TestCommitOwnerGrantsFollowsGitNotTheCache(t *testing.T) {
 	}
 	if g := scheduleFileAt(t, f, AccessPath(d.FQDN, "beta-owner-at-beta-test")); g == nil || !OwnerGrant(g) {
 		t.Fatalf("the grant of beta's owner is not in the create commit: %v", g)
+	}
+}
+
+// Every address of the table gives a valid name; the same table stands in the organization-controller.
+func TestOwnerNameLeafGivesAValidName(t *testing.T) {
+	for address, want := range map[string]string{
+		"CEO@Acme.com":              "ceo-at-acme-com",
+		"\u00f6@acme.example":       "at-acme-example-d8f24b6f01",
+		"\u00e4@acme.example":       "at-acme-example-e48186d3f3",
+		"a&b'c=d{e}@acme.example":   "a-b-c-d-e--at-acme-example-880f6a3a14",
+		"owner@b\u00fccher.example": "owner-at-b-cher-example-88b0d83d00",
+		"!@acme.example":            "at-acme-example-b5bd653ab2",
+	} {
+		got := ownerNameLeaf(address)
+		if got != want {
+			t.Errorf("ownerNameLeaf(%q) = %q, want %q", address, got, want)
+		}
+		if errs := validation.IsDNS1123Subdomain("acme-" + got); len(errs) > 0 {
+			t.Errorf("%q is no object name: %v", got, errs)
+		}
 	}
 }

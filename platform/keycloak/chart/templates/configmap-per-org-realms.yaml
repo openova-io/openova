@@ -93,7 +93,7 @@ Anti-patterns this template specifically prevents
 When tenantRealms is empty (default) this template is a NO-OP.
 */}}
 {{- if and .Values.tenantRealms (gt (len .Values.tenantRealms) 0) }}
-{{- $sov := required "tenantRealms requires .Values.sovereignFQDN (per Org realm needs sovereign-broker IdP URLs)" .Values.sovereignFQDN -}}
+{{- $sov := required "tenantRealms requires .Values.sovereignFQDN (per Org realm needs sovereign-broker IdP URLs)" (include "bp-keycloak.sovereignDomain" .) -}}
 {{- range $idx, $org := .Values.tenantRealms }}
 {{- /* ── Per-Org variable resolution ──────────────────────────────────── */}}
 {{- $slug := required (printf "tenantRealms[%d].slug is required" $idx) $org.slug -}}
@@ -122,9 +122,9 @@ metadata:
 data:
   org-realm.json: |
     {
-      "realm": {{ $slug | quote }},
+      "realm": {{ include "bp-keycloak.importLiteral" $slug }},
       "enabled": true,
-      "displayName": {{ $displayName | quote }},
+      "displayName": {{ include "bp-keycloak.importLiteral" $displayName }},
       "sslRequired": "external",
       "registrationAllowed": false,
       "loginWithEmailAllowed": true,
@@ -185,7 +185,7 @@ data:
               "consentRequired": false,
               "config": {
                 "claim.name": "org_slug",
-                "claim.value": {{ $slug | quote }},
+                "claim.value": {{ include "bp-keycloak.importLiteral" $slug }},
                 "jsonType.label": "String",
                 "id.token.claim": "true",
                 "access.token.claim": "true",
@@ -242,15 +242,15 @@ data:
           "linkOnly": false,
           "firstBrokerLoginFlowAlias": "first broker login auto link",
           "config": {
-            "clientId": {{ printf "%s-broker" $slug | quote }},
-            "clientSecret": {{ $brokerSecret | quote }},
+            "clientId": {{ include "bp-keycloak.importLiteral" (printf "%s-broker" $slug) }},
+            "clientSecret": {{ include "bp-keycloak.importLiteral" $brokerSecret }},
             "clientAuthMethod": "client_secret_post",
-            "authorizationUrl": {{ $sovAuthURL | quote }},
-            "tokenUrl": {{ $sovTokenURL | quote }},
-            "userInfoUrl": {{ $sovUserInfoURL | quote }},
-            "jwksUrl": {{ $sovJWKsURL | quote }},
-            "logoutUrl": {{ $sovLogoutURL | quote }},
-            "issuer": {{ $sovIssuer | quote }},
+            "authorizationUrl": {{ include "bp-keycloak.importLiteral" $sovAuthURL }},
+            "tokenUrl": {{ include "bp-keycloak.importLiteral" $sovTokenURL }},
+            "userInfoUrl": {{ include "bp-keycloak.importLiteral" $sovUserInfoURL }},
+            "jwksUrl": {{ include "bp-keycloak.importLiteral" $sovJWKsURL }},
+            "logoutUrl": {{ include "bp-keycloak.importLiteral" $sovLogoutURL }},
+            "issuer": {{ include "bp-keycloak.importLiteral" $sovIssuer }},
             "defaultScope": "openid profile email groups",
             "syncMode": "FORCE",
             "validateSignature": "true",

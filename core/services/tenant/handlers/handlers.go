@@ -15,6 +15,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgname"
 	"github.com/openova-io/openova/core/services/shared/respond"
 	"github.com/openova-io/openova/core/services/tenant/catalog"
 	"github.com/openova-io/openova/core/services/tenant/store"
@@ -329,6 +330,20 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusUnprocessableEntity, "slug is reserved")
 		return
 	}
+	if msg := orgname.Check(body.Name); msg != "" {
+		respond.Error(w, http.StatusBadRequest, msg)
+		return
+	}
+	// Owner email is derived from the caller's JWT claim and persisted on the
+	// tenant so the DEFERRED-launch path (#4956) can emit tenant.created with a
+	// non-empty owner_email once billing settles — the launch is triggered
+	// server-to-server by billing, long after these request claims are gone.
+	claims, _ := middleware.ClaimsFromContext(r.Context())
+	ownerEmail, _ := claims["email"].(string)
+	if msg := orgname.CheckAddress(ownerEmail); ownerEmail != "" && msg != "" {
+		respond.Error(w, http.StatusBadRequest, msg)
+		return
+	}
 	// Slug becomes a DNS subdomain AND a filesystem path component in
 	// clusters/.../tenants/<slug>/ — it MUST match a tight regex or we
 	// open a path-traversal vector (slug="../etc/passwd" would have the
@@ -374,13 +389,6 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 			"funnel_parent_domain", funnelParentDomain,
 			"resolved_parent_domain", parentDomain)
 	}
-
-	// Owner email is derived from the caller's JWT claim and persisted on the
-	// tenant so the DEFERRED-launch path (#4956) can emit tenant.created with a
-	// non-empty owner_email once billing settles — the launch is triggered
-	// server-to-server by billing, long after these request claims are gone.
-	claims, _ := middleware.ClaimsFromContext(r.Context())
-	ownerEmail, _ := claims["email"].(string)
 
 	// #4956 — a deferred (funnel) Org is parked at `pending_payment`; the
 	// provisioning triggers only fire once billing settlement calls the internal
@@ -1010,6 +1018,14 @@ type orgUpdate struct {
 // This is the way to give a plan to a row that holds an old catalog id and no
 // package_sku (the 409 plan-unknown of an install names it).
 func (h *Handler) applyOrgUpdate(ctx context.Context, w http.ResponseWriter, t *store.Tenant, body orgUpdate) bool {
+	// Only a new name is judged: an Organization that has carried its name since
+	// before the check keeps it, and its other fields stay editable.
+	if body.Name != nil && *body.Name != t.Name {
+		if msg := orgname.Check(*body.Name); msg != "" {
+			respond.Error(w, http.StatusBadRequest, msg)
+			return false
+		}
+	}
 	planID := t.PlanID
 	if body.PlanID != nil {
 		planID = planSlug(*body.PlanID)

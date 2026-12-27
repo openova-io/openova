@@ -197,3 +197,31 @@ region and in a render without the kit, where the value is generated here.
 {{- end -}}
 {{- dict "self" $self "peers" $peers "primary" (eq $role "primary") | toJson -}}
 {{- end -}}
+
+{{- /*
+bp-keycloak.importLiteral: a value from outside the chart, written as a
+quoted JSON string.
+
+Usage: {{ include "bp-keycloak.importLiteral" $value }} in place of a quoted
+value.
+*/ -}}
+{{- define "bp-keycloak.importLiteral" -}}
+{{- $s := . | toString | toJson | replace "$" "\\u0024" -}}
+{{- range $c := concat (untilStep 127 160 1) (list 65279 65534 65535) -}}
+{{- $s = $s | replace (printf "%c" $c) (printf "\\u%04x" $c) -}}
+{{- end -}}
+{{- $s -}}
+{{- end -}}
+
+{{- /*
+bp-keycloak.sovereignDomain: .Values.sovereignFQDN, which is a host name or
+empty. The realm files build their addresses from it.
+*/ -}}
+{{- define "bp-keycloak.sovereignDomain" -}}
+{{- $domain := .Values.sovereignFQDN | default "" | toString -}}
+{{- $label := "[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?" -}}
+{{- if and $domain (not (regexMatch (printf `^%s(\.%s)*$` $label $label) $domain)) -}}
+{{- fail (printf "bp-keycloak: sovereignFQDN %q is not a host name; write it like cloud.example.com" $domain) -}}
+{{- end -}}
+{{- $domain -}}
+{{- end -}}

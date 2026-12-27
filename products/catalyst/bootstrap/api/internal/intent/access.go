@@ -20,6 +20,8 @@ package intent
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -145,13 +147,28 @@ func OwnerGrants(org *unstructured.Unstructured) []*unstructured.Unstructured {
 // ownerNameLeaf is the e-mail of an owner made the end of a grant name, as the
 // organization-controller made it (sanitizeEmail): lower case, "@" as
 // "-at-", "." and "_" as "-", "+" as "-plus-", at most 200 characters, no
-// "-" at either end.
+// "-" at either end. Any other sign outside a-z, 0-9 and "-" is a "-" too, and
+// the name then ends in ten digits of the address's SHA-256. The
+// organization-controller's sanitizeEmail is the same.
 func ownerNameLeaf(email string) string {
 	out := strings.ToLower(email)
 	out = strings.ReplaceAll(out, "@", "-at-")
 	out = strings.ReplaceAll(out, ".", "-")
 	out = strings.ReplaceAll(out, "+", "-plus-")
 	out = strings.ReplaceAll(out, "_", "-")
+	plain := strings.Map(func(r rune) rune {
+		if r == '-' || r >= 'a' && r <= 'z' || r >= '0' && r <= '9' {
+			return r
+		}
+		return '-'
+	}, out)
+	if plain != out {
+		sum := sha256.Sum256([]byte(strings.ToLower(email)))
+		if len(plain) > 189 {
+			plain = plain[:189]
+		}
+		return strings.Trim(plain, "-") + "-" + hex.EncodeToString(sum[:5])
+	}
 	if len(out) > 200 {
 		out = out[:200]
 	}
