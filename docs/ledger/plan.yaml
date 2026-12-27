@@ -66,7 +66,7 @@ locks:
   - products/chargeback/internal/**
   - products/chargeback/docrender/**
 bootstrap: [FND-021, FND-022]
-adr_next: 53
+adr_next: 55
 record_files:
 - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
 - scripts/secret-guard-baselines/check-no-derived-credentials.txt
@@ -61845,7 +61845,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "An installation that has left its parent can still pull every image it needs in later life. Before, the bill of images missed three that no step of the cutover needs at once: the node scanner of Trivy, the kubectl image of the node upgrades and the solver of cert-manager. Node scans and node upgrades would fail after the cutover. Two more are not proven: the image of the capability probe is not shown to be in the bill, and the two desktop images of ACC-G12 come from the environment of the run. Now all of them are in the bill by digest and are staged with the release. Proof: the builder fails when a chart names an image that the bill does not hold, and with the way out blocked a node scan and a node upgrade Job start."
+  delivers: "An installation that has left its parent can still pull every image it needs in later life. Before, the bill of images missed three that no step of the cutover needs at once: the node scanner of Trivy, the kubectl image of the node upgrades and the solver of cert-manager. Node scans and node upgrades would fail after the cutover. The two desktop images of ACC-G12 come from the environment of the run, so no guard that reads the images of the gate can see them there; they are part of this row. That the image of the capability probe is in the bill is read from the code and still to be shown. Now all of them are in the bill by digest and are staged with the release. Proof: the builder fails when a chart names an image that the bill does not hold, and with the way out blocked a node scan and a node upgrade Job start."
 - id: SOV-622
   title: "The cutover checks both regions before it starts and has a way back"
   area: SOV
@@ -62720,7 +62720,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "A customer who presses the button twice, or whose browser repeats a request after a lost connection, pays once. Follow-up of BSS-615. Now the storefront sends an idempotency key with each checkout, and billing keeps the key with the order in the same transaction: a second request with the same key gets the first one's answer and makes no second order and no second debit, also when both arrive at the same moment; the same key with another content is refused. Proof: a test sends the same request twice, one after the other and at once, and finds one order and one debit; in a browser a double click at checkout leaves one order in the list."
+  delivers: "A customer who presses the button twice, or whose browser repeats a request after a lost connection, pays once. Follow-up of BSS-615. Now the storefront sends an idempotency key with each checkout, and billing keeps the key with the order in the same transaction: a second request with the same key gets the first one's answer and makes no second order and no second debit, also when both arrive at the same moment; the same key with another content is refused. In a release, billing is rolled out completely before the storefront, so no storefront sends a key that billing does not know. Proof: a test sends the same request twice, one after the other and at once, and finds one order and one debit; in a browser a double click at checkout leaves one order in the list."
 - id: BSS-617
   title: "An Organization's plan, applications and add-ons follow from its order"
   area: BSS
@@ -62870,7 +62870,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "The way is decided and prepared on which two changes of one Organization can no longer undo each other. Decision record 0049 is accepted: the records of the Organizations move from the document database, which compares and writes in two steps, to PostgreSQL, where one transaction holds the check, the write and the event. This row holds the record and the first two of its eight steps. Step 1: the database `org_organizations` is there on a new and on an upgraded installation, and the tenant service has its connection and does not use it yet. Step 2: billing's outbox becomes one shared outbox, and the events that others read keep their bytes. The next steps are rows of their own: SVC-639 (one seam for every change), SVC-640 (the new store), SVC-641 (the rehearsal), SVC-642 (the move, which ends the fault), SVC-643 (the old copies are erased) and SVC-644 (the jobs and provisions). SVC-645 brings the databases to the shared pair of two regions, SEC-628 gives the database a login of its own, and ACC-630 lets an invited person become a member. BSS-613 (late events that name another launch) stays its own task. Proof: on an upgraded installation the database resource reports that it is applied and the storefront works as before; billing's tests pass unchanged, two relays at once publish no event twice, and each reader of the Organization events still acts on them."
+  delivers: "The way is decided and prepared on which two changes of one Organization can no longer undo each other. Decision record 0049 is accepted: the records of the Organizations move from the document database, which compares and writes in two steps, to PostgreSQL, where one transaction holds the check, the write and the event. This row holds the record and the first two of its eight steps. Step 1: the database `org_organizations` is there on a new and on an upgraded installation, and the tenant service has its connection and does not use it yet. Step 2: billing's outbox becomes one shared outbox, and the events that others read keep their bytes. Billing's outbox carries one event today, the credit of a voucher, and not the paid order. The relay sends only the subjects it knows, so a new subject is in the relay one release before anything writes it. The next steps are rows of their own: SVC-639 (one seam for every change), SVC-640 (the new store), SVC-641 (the rehearsal), SVC-642 (the move, which ends the fault), SVC-643 (the old copies are erased) and SVC-644 (the jobs and provisions). SVC-645 brings the databases to the shared pair of two regions, SEC-628 gives the database a login of its own, and ACC-630 lets an invited person become a member. BSS-613 (late events that name another launch) stays its own task. Proof: on an upgraded installation the database resource reports that it is applied and the storefront works as before; billing's tests pass unchanged, two relays at once publish no event twice, and each reader of the Organization events still acts on them."
 - id: SVC-633
   title: "One address belongs to one Organization, and older records are put right"
   area: SVC
@@ -63595,7 +63595,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "An owner sees no difference: every action on an Organization works as before, and the store below can be replaced in one place. Step 3 of the move that decision record 0049 describes. Before, each handler and each event consumer of the tenant service writes to the document store by itself. Now one function changes a record, one creates an Organization with its owner, one removes it, and the member calls and the reads stand beside them; the events of a change are handed to the same function. Proof: the handler tests pass unchanged, and a test that lists the store's writing methods is red when one of them is used outside the store's package."
+  delivers: "An owner sees no difference: every action on an Organization works as before, and the store below can be replaced in one place. Step 3 of the move that decision record 0049 describes. Before, each handler and each event consumer of the tenant service writes to the document store by itself. Now one function changes a record, one creates an Organization with its owner, one removes it, and the member calls and the reads stand beside them; the events of a change are handed to the same function. A new event subject is in the shared relay one release before anything writes it, so an upgrade can be rolled back. Proof: the handler tests pass unchanged, a test is red when the event of a new Organization lacks its order or its plan, and a test that lists the store's writing methods is red when one of them is used outside the store's package."
 - id: SVC-640
   title: "The PostgreSQL store of the Organizations stands beside the old one"
   area: SVC
@@ -63620,7 +63620,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "Two changes of one Organization at the same moment are both kept, or one of them is refused, in the new store that the move will use. Step 4 of the move of decision record 0049. Now Organizations, members and waiting events are PostgreSQL tables, and one transaction holds the check, the write and the event. No installation opens this store yet. Proof: both stores pass one set of tests, and on a real PostgreSQL each pair of overlapping changes runs 300 times without a lost change; a creation that is stopped half way leaves nothing behind."
+  delivers: "Two changes of one Organization at the same moment are both kept, or one of them is refused, in the new store that the move will use. Step 4 of the move of decision record 0049. Now Organizations, members and waiting events are PostgreSQL tables, and one transaction holds the check, the write and the event. No installation opens this store yet. A new event subject is in the shared relay one release before anything writes it, so an upgrade can be rolled back. Proof: both stores pass one set of tests, and on a real PostgreSQL each pair of overlapping changes runs 300 times without a lost change; a creation that is stopped half way leaves nothing behind."
 - id: SVC-641
   title: "An installation rehearses the move of its Organizations and changes nothing"
   area: SVC
@@ -63645,7 +63645,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "A sovereign-admin can read, before the move, whether it will succeed on this installation. Step 5 of the move of decision record 0049. Now one image carries both stores, the copy, the comparison and the marker that says which store is in use. The rehearsal copies and compares in a transaction that is always taken back, and reports sums, differing ids and the duration, never a mail address. It also covers an installation whose chart does not make the database itself (`orgPostgres.cluster.enabled=false`): today neither the database nor the connection of the tenant service is rendered there. Proof: a test finds no row left by the rehearsal and each planted difference in its report; a slow or failed rehearsal never holds back the service; a render test finds the database and the connection in both modes."
+  delivers: "A sovereign-admin can read, before the move, whether it will succeed on this installation. Step 5 of the move of decision record 0049. Now one image carries both stores, the copy, the comparison and the marker that says which store is in use. A new event subject is in the shared relay one release before anything writes it, so an upgrade can be rolled back. The rehearsal copies and compares in a transaction that is always taken back, and reports sums, differing ids and the duration, never a mail address. It also covers an installation whose chart does not make the database itself (`orgPostgres.cluster.enabled=false`): today neither the database nor the connection of the tenant service is rendered there. Proof: a test finds no row left by the rehearsal and each planted difference in its report; a slow or failed rehearsal never holds back the service; a render test finds the database and the connection in both modes."
 - id: SVC-642
   title: "Two changes of one Organization at the same moment never undo each other"
   area: SVC
@@ -63654,7 +63654,7 @@ packages:
   wave: W4
   size: M
   lane: CONTROL
-  depends_on: [SVC-641]
+  depends_on: [SVC-641, SVC-647]
   after: []
   touches: []
   resources: []
@@ -63670,7 +63670,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "A decision about an Organization stays decided: what was refused stays refused, and what was deleted stays deleted. Step 6 of the move of decision record 0049: PostgreSQL becomes the store of the Organizations. This step can lose data when it is wrong, so an independent reader checks it before the merge, a backup of the database is restored in a test and compared with its source, and the old tables refuse every write from then on. It ends the first aid of SVC-636, one lock in one copy of the service. Proof: on an installation the move runs, an upgrade that fails and is rolled back loses no change, and the new image goes on where it stopped; each pair of overlapping changes runs many times on the installation's database and no refusal is lost."
+  delivers: "A decision about an Organization stays decided: what was refused stays refused, and what was deleted stays deleted. Step 6 of the move of decision record 0049: PostgreSQL becomes the store of the Organizations. This step can lose data when it is wrong, so an independent reader checks it before the merge, a backup of the database is restored in a test and compared with its source, and the old tables refuse every write from then on. The alert of SVC-647 is there before the events of the Organizations use the shared outbox. A new event subject is in the shared relay one release before anything writes it, so an upgrade can be rolled back. It ends the first aid of SVC-636, one lock in one copy of the service. Proof: on an installation the move runs, an upgrade that fails and is rolled back loses no change, and the new image goes on where it stopped; each pair of overlapping changes runs many times on the installation's database and no refusal is lost."
 - id: SVC-643
   title: "The old copies of the Organization records are erased"
   area: SVC
@@ -63720,7 +63720,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "A customer's order is carried out once, and its progress is never set back, also when the service runs in several copies or starts again. Step 8 of decision record 0049: the jobs and their steps follow the Organizations to PostgreSQL by the same way (seam, store, rehearsal, move, erasure). Now the claim of a job, the progress of its steps and the recovery after a restart are each one transaction. Proof: two workers and one job, 300 rounds, always one owner; two steps that report at once are both kept; the roll-back tests of SVC-642 pass for this service too."
+  delivers: "A customer's order is carried out once, and its progress is never set back, also when the service runs in several copies or starts again. Step 8 of decision record 0049: the jobs and their steps follow the Organizations to PostgreSQL by the same way (seam, store, rehearsal, move, erasure). A new event subject is in the shared relay one release before anything writes it, so an upgrade can be rolled back. Now the claim of a job, the progress of its steps and the recovery after a restart are each one transaction. Proof: two workers and one job, 300 rounds, always one owner; two steps that report at once are both kept; the roll-back tests of SVC-642 pass for this service too."
 - id: SVC-645
   title: "The storefront's records survive the loss of a region"
   area: SVC
@@ -63845,7 +63845,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "An Organization can learn from one record what an agent Pod of its workspace may do and what holds it. Now decision record 0051 decides that the workspace may start one Pod for each agent, and names it as the one exception to the rule that a Pod of a product writes no cluster object: a separate starter with an exact role in its own namespace may create, read and delete Pods, and nothing else. It names the conditions: an exact role, a fixed form of the Pod, no platform login and no secret in it, a network that allows only what an agent needs, the customer's plan as the limit. Agent Pods stay off until SEC-625, SEC-626, SEC-627, CTL-825 and CTL-826 are done. It adds no new kind, no controller and no console page. Proof: the record is accepted in the index of decision records, and each condition in it names the row and the test that holds it."
+  delivers: "An Organization can learn from one record what an agent Pod of its workspace may do and what holds it. Now decision record 0051 decides that the workspace may start one Pod for each agent, and names it as the one exception to the rule that a Pod of a product writes no cluster object: a separate starter with an exact role in its own namespace may create, read and delete Pods, and nothing else. It names the conditions: an exact role, a fixed form of the Pod, no platform login and no secret in it, a network that allows only the workspace, the customer's plan as the limit. An agent Pod speaks only to its workspace, which reaches the model and the Git server for it; an Organization can switch on four names of the model provider. Agent Pods stay off until SEC-625, SEC-626, SEC-627, SEC-633, CTL-825 and CTL-826 are done. It adds no new kind, no controller and no console page. Proof: the record is accepted in the index of decision records, and each condition in it names the row and the test that holds it."
 - id: SEC-625
   title: "The guard on product roles reads the agent workspace's chart too"
   area: SEC
@@ -63897,14 +63897,14 @@ packages:
   dropped: false
   delivers: "A sovereign-admin can rely on it that an agent Pod never has more than decision record 0051 grants. Now an admission policy of the cluster itself checks each creation and each deletion that the starter asks for: the form of the Pod, its image, its limits, no service-account token and no secret. When the policy cannot be read, the request is refused. Proof: a test sends the allowed form and one Pod for each forbidden property, and only the allowed one is accepted; on an installation an agent runs, and the starter is refused for every other Pod of the namespace."
 - id: SEC-627
-  title: "An agent Pod reaches only the model gateway and its Organization's Git server"
+  title: "An agent Pod reaches the agent workspace's port and the cluster's DNS and nothing else; an Organization can switch on four names of the model provider"
   area: SEC
   epic: null
   type: fix
   wave: W4
   size: M
   lane: CONTROL
-  depends_on: [SEC-624, CTL-825]
+  depends_on: [SEC-624, SEC-633, CTL-825]
   after: []
   touches: []
   resources: []
@@ -63920,7 +63920,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "An agent that was misled by what it reads cannot reach the rest of the Organization. Now the organization controller writes the network rules of agent Pods together with the Organization: the model gateway and the Organization's Git server are allowed, and the cluster's API server, the secret store and the rest of the namespace are not. Security work with an independent reader. Proof: on an installation a session in an agent Pod answers with the model and clones a repository, and a connection to each other place ends without an answer; a test of the controller is red when one of the rules is missing."
+  delivers: "An agent that was misled by what it reads cannot reach the rest of the Organization. Now the organization controller writes the network rules of agent Pods together with the Organization: the port of the agent workspace and the cluster's DNS are allowed, and nothing else in the cluster or outside is. The workspace itself is not touched by these rules. An Organization can switch on four names of the model provider for its agents; the switch is off by default. Security work with an independent reader. Proof: on an installation a session in an agent Pod reaches the workspace's port 9090, and one try each to the model gateway, the Git server, the API server, the secret store by its service and by its public name, another Pod of the namespace and an outside name ends without an answer; with the switch on the four names answer on 443 and a fifth name at another address does not; the controller's test is red when one rule is missing."
 - id: CTL-825
   title: "Agent Pods count in the customer's plan and on the bill"
   area: CTL
@@ -64171,3 +64171,253 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A recording of a person's access session is kept as long as its target says and not longer. Now the access controller removes a recording after its keeping time and leaves the entry that it existed, who removed it and when. Decision record 0033 gets the paragraph that is missing: how the right to erasure is met for a recording, who may ask, and what stays in the entry. The acceptance check ACC-G06, which proves the lock of a recording, becomes required once an installation with ACC-637 has shown it green. Proof: on an installation a recording whose time has ended is gone from the store and from the replay, its entry says so, one whose time has not ended cannot be removed by anybody, and ACC-G06 is required and green."
+- id: ACC-644
+  title: "An Organization's name is taken as plain text"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The name that a person types for an Organization is stored and shown exactly as it was typed, and it never changes what the identity provider imports. An independent reader checks it before the merge. Proof: on an installation an Organization whose name holds special signs is created, and its name reads the same on its sign-in page, in the console and in its mail; after a change of the name the new one reads the same in all three places."
+- id: SVC-646
+  title: "Provisioning acknowledges only what it published"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The end of a provisioning or of a removal always reaches the services that wait for it, also when the message broker was away. Before, the provisioning service acknowledged the event it had received even when its own event had not left, so the record of a removed Organization stayed. Now it acknowledges an event only after the broker has accepted the one that follows from it; the events of a job are kept with the job's record and are sent until they are accepted, also by the next process. The module's list of dependencies is tidy again in the same change. Proof: with the broker refusing, an Organization is removed, and its removal arrives after the broker answers again; an event that is given up after hours of refusals leaves one error line that names it."
+- id: SVC-647
+  title: "An event that does not leave the shared outbox raises an alert"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: [SVC-632]
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever runs an installation learns that events stand still before a customer does. The relay of the shared outbox sends the events in their order, so one that cannot leave holds back all that follow, and today only a line in the log says so. Now the age of the oldest event that has not left is a measured value, and an alert is raised when it is too old. This comes before the events of the Organizations use the outbox (SVC-642). Proof: on an installation an event is held back, the alert appears with its age and names the subject, and it is gone after the event has left."
+- id: FND-638
+  title: "A release run takes OpenTofu from the check machine, not from an outside site"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A release does not stop because the site of a tool's publisher is slow. Before, a setup step asked the publisher for its list of versions; one such request ran into its time limit and cost a release 15 minutes. Now the workflows of a release take OpenTofu from the check machine's own tool store, at the pinned version and with its checksum, and read no outside site for it. Proof: the step passes with the publisher's address refused, and it is red when the stored program does not have the pinned checksum."
+- id: FND-639
+  title: "A second attempt that succeeds counts, and the release chain goes on"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A release goes on by itself after a workflow that failed in its setup and then succeeded in its second attempt. Before, the table of results kept the rows of the first attempt, a job as pending and a matrix job that was never expanded as an error under its template name, so the chain stopped although the second attempt was green. Now a second attempt replaces the rows of the first, and a matrix job that was never expanded posts no row under its template name. The program that judges the release chain comes into the repository's runner folder and judges only the rows after the last start of a run. Proof: a run whose first attempt fails in a setup step and whose second is green ends as done, and one whose second attempt fails too still stops the chain."
+- id: SEC-631
+  title: "The backup key of a product's database reaches the database operator and no other workload"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: [SEC-632]
+  after: [SEC-622]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: 53
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A product that brings its own database gets a backup outside its cluster, and the product itself never holds the key of that backup. Now a Blueprint says in its `requires` entry that a bucket is for the backup of a named database. The key goes to a path of the secret store that no Pod's role reads, and from there into one Secret that only the backup section of this database names; that Secret has its entry in the exception register, also for an Organization's namespace. `bp-postgres` and a chart that brings its own database take the same values. The bucket lies outside the cluster where the cloud offers one; where it does not, the installation says so. Decision record 0053 adds the databases of products to record 0036. SEC-630 stands beside it for the store itself. Proof: contract and render tests are red on the charts of today; on an installation the database archives its log and takes its daily copy, another service account of the namespace is refused the key by the store and by the Kubernetes API, another Organization is refused it too, the database is restored into an empty one and a known row is read there, and the removal of the order removes the key and keeps the bucket."
+- id: SEC-632
+  title: "An ExternalSecret of one namespace reads only that namespace's values"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "What a product of one Organization keeps in the secret store is delivered into that Organization's namespace and into no other. docs/SECURITY.md names this as the target state; SEC-080 brought it for the namespaces outside an Organization. The first step finds out who can create an ExternalSecret in an Organization's namespace, only the controllers of the platform or also what an Organization installs, and writes the answer into docs/SECURITY.md; the limit is then set at the secret store itself and not only at admission. Security work with an independent reader. Proof: on an installation an ExternalSecret that names a value of another namespace becomes not ready and delivers nothing, every product that is installed still gets its own values, also after an upgrade, and a test is red when the limit is taken away."
+- id: SEC-633
+  title: "The agent workspace knows each caller on the port that its agents use"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: [SEC-624]
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Agents that run as Pods of their own can work with their workspace, and only they can. Now the workspace checks each call on the port for agents, and after that its chart lets in on this port only the Pods that carry the label of an agent. The web port stays closed to agents, and each other Pod of the namespace stays closed out as before. The workspace now fetches Git for its agents, so its standard list of hosts holds the Organization's Git server. The product's own developers build the check in the workspace; the chart in products/agenity follows it. SEC-627 opens the network for it afterwards. Proof: with the sign-in gate on, an agent Pod with its own proof of identity works through this port, the same Pod without it is refused, a Pod without the label gets no connection, and the workspace clones a repository from the Organization's Git server."
+- id: CTL-827
+  title: "The database operator runs with two replicas, so naming another standby does not wait for one Pod"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: [CTL-624]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "When a machine is lost, writes to the databases go on without waiting until the database operator has started on another machine. Only the operator can name another instance as the standby that confirms a write, and today it is one Pod. Now it runs with two replicas on two machines, one acting and one ready to take over, and an installation with a single machine keeps one. Proof: on an installation the machine with the acting operator and one standby is lost, the second replica takes over and names another standby, and a write is confirmed again before the lost Pod is back; the measured time stands in the result."
+- id: CTL-828
+  title: "A paired database confirms a write when the other region and one more local instance hold it"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: [CTL-624]
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: 54
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A confirmed write of a product's paired database survives the loss of its region and also the loss of one machine, and writes go on after either. CTL-624 does this for the shared databases; this row does it for `bp-cnpg-pair` and for the chart `wordpress-tenant`, which has the same shape. Now a write is confirmed when the other region and one more instance in its own region hold it; after the loss of a region the demand for the other region is taken back by the recorded loss, not by hand; and in the same change the network rules let Continuum read the metrics of the instances, because it decides by them. Decision record 0054 names the level at which a write is confirmed and replaces that point of record 0004. Proof: on an installation of two regions a write that was confirmed is there after the loss of the region and after the loss of the primary's machine, writes go on in both cases, and Continuum shows the measured delay of the other region; render tests cover the first start, the missing region and the lost one."
