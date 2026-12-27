@@ -39,6 +39,16 @@ For a group (an Application and the governed Applications in its
 4. **traffic-on** — wait: HelmRelease Ready in the new primary, CNPG primary
    Ready, Application `Serving` not False.
 
+**The writer's synchronous standby.** A stateful member's writer confirms a
+commit only when the peer region has it (ADR-0004), so it waits while that
+region is away. When the region is lost for longer than `regionLossSeconds`,
+Continuum commits `database.topology.peerLost: true` to the writer's file: in
+steady state as a commit of its own, after a loss in the same commit as the
+promotion of step 2. It is removed when the member in that region answers,
+applied the writer's name, and its database is a Ready standby; a planned move
+drops it too. Only the holder of the writer lease commits it, so a writer
+that is cut off and about to be replaced never drops the requirement.
+
 Each phase has a deadline (`phaseTimeoutSeconds`, default 900). Past it the
 phase reports `failed` and the group reports Failed; the machine keeps
 evaluating and resumes by itself if the native condition later holds. A

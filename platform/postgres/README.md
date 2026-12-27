@@ -59,6 +59,16 @@ Each `databases[]` entry: `name` (isolated DB), `owner` (login role),
   (`synchronous_commit: remote_apply` + `synchronous_standby_names`) per
   ADR-0004 — the Pillar-3 zero-tx-loss bar. This is a property of the
   *instance*, inherited by every consumer that shares it.
+- **Two regions.** Under the topology contract the one synchronous standby is
+  the replica cluster of the PEER region, never a Pod of the writer's own
+  region: a confirmed write is in both regions. While the peer region does not
+  answer, writes WAIT (consistency before availability). Once it is lost for
+  longer than `regionLossSeconds` (default 300), Continuum commits
+  `database.topology.peerLost: true` to the writer's region file and writes go
+  on without it; the value is removed when the peer's database follows again
+  and is Ready. A peer region that answers while only its database is broken
+  is not a lost region: writes keep waiting. An instance in one region keeps
+  its standby inside the region.
 - **Blast radius.** A shared engine is one StatefulSet / PVC / failover unit.
   Use a `private` instance for consumers that need isolation; `shared` is opt-in
   for the consumer that declares `instanceRef`.

@@ -165,6 +165,10 @@ topology:
     mode: sync           # sync (Pillar-3 default) | async (forensic/lab)
     sync:
       commit: remote_apply  # on | remote_write | remote_apply
+      # Under the topology contract the one synchronous standby is the replica
+      # cluster of the peer region, so only 1 renders there. Writes wait while
+      # that region is away, until Continuum records it as lost
+      # (database.topology.peerLost in the writer's region file).
       numSync: 1
 
   # ── DR failover promotion seam (#5623, mirror of bp-cnpg-pair 0.2.12) ──
