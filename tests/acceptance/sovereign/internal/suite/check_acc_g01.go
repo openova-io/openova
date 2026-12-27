@@ -12,7 +12,7 @@ import (
 )
 
 // Check ACC-G01, Gateway closed by default. In every region: (1) the Deployment oidc-gate/oidc-gate-guacamole is
-// absent, or its container oauth2-proxy has accessGateUpstreamArg, or the groups it admits (a member of any one of its
+// absent, or its container oauth2-proxy has one of accessGateUpstreamArgs, or the groups it admits (a member of any one of its
 // --allowed-group and OAUTH2_PROXY_ALLOWED_GROUPS entries; none admits every realm user) are exactly accessGateGroup;
 // (2) namespace guacamole holds no Deployment guacamole-server and no CloudNativePG Cluster: the web application and
 // its database are removed (ACC-102, ADR-0033 decision A3); (3) the DaemonSet catalyst-system/k8s-ws-proxy has
@@ -22,11 +22,18 @@ import (
 const accessGateID = "ACC-G01"
 
 const (
-	accessGateGroup       = "sovereign-admins"
-	accessGateUpstreamArg = "--upstream=http://access-controller.guacamole.svc.cluster.local:8080"
-	accessGateWebapp      = "guacamole-server"
-	accessGateAllowed     = "catalyst-system"
+	accessGateGroup   = "sovereign-admins"
+	accessGateWebapp  = "guacamole-server"
+	accessGateAllowed = "catalyst-system"
 )
+
+// accessGateUpstreamArgs are the two Services of the access controller that slot 13c-bp-oidc-gate.yaml gives the gate:
+// the region's own (upstream) and, on more than one region, the global one that every region's gate opens
+// (upstreamMultiRegion, ACC-250). The controller decides who may enter, so the gate needs no group.
+var accessGateUpstreamArgs = []string{
+	"--upstream=http://access-controller.guacamole.svc.cluster.local:8080",
+	"--upstream=http://access-controller-global.guacamole.svc.cluster.local:8080",
+}
 
 // accessGateLeftovers are the objects that the chart before ACC-102 leaves in namespace guacamole on an upgrade in
 // place, because Helm never deletes them: the three hooks of its templates/jdbc-schema-seed-job.yaml and the Secret
@@ -118,7 +125,7 @@ func accessGateGate(ctx context.Context, region kube.Region) (string, error) {
 	for _, a := range args {
 		s, _ := a.(string)
 		switch {
-		case s == accessGateUpstreamArg:
+		case slices.Contains(accessGateUpstreamArgs, s):
 			return "upstream is the access controller", nil
 		case s == "--allowed-group" || strings.HasPrefix(s, "--allowed-group="): // a bare flag is an unread group: it fails
 			groups = append(groups, strings.Split(strings.TrimPrefix(s, "--allowed-group="), ",")...)

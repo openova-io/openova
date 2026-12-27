@@ -241,7 +241,7 @@ func (p *fgpRun) baoAs(ctx context.Context, sa, role, path string) ([]byte, erro
 		return nil, fmt.Errorf("the API server returned no token for %s/%s", p.c.org, sa)
 	}
 	in := strings.Join([]string{"path=" + shellQuote(path), "jwt=" + shellQuote(tok), "role=" + shellQuote(role), fgpKeyScript}, "\n")
-	res, err := p.c.kubectl(p.region, ctx, strings.NewReader(in), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
+	res, err := p.c.kubectl(p.region, ctx, strings.NewReader(secBaoEnv+in), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
 	if err != nil {
 		return nil, fmt.Errorf("the reading script in %s/%s failed; its output is not shown because it may hold a token", secScopeBaoNS, pods[0])
 	}

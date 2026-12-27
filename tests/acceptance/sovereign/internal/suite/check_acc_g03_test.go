@@ -2,8 +2,13 @@ package suite
 
 import (
 	"context"
+	"crypto/ed25519"
+	"crypto/x509"
+	"encoding/json"
+	"encoding/pem"
 	"errors"
 	"io"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -18,6 +23,7 @@ import (
 type g03Cluster struct {
 	now, created, deleted time.Time
 	defect, session       string
+	rules, key            string // the ConfigMap access-review-rules of namespace guacamole; a private key as PEM
 	calls                 []string
 }
 
@@ -80,14 +86,43 @@ func (f *g03Cluster) kubectl(r kube.Region, _ context.Context, stdin io.Reader, 
 		}
 		return nil, nil
 	case strings.Contains(cmd, " get configmaps,pods "), strings.Contains(cmd, " get accesssessions "):
-		if f.defect == "a key in a ConfigMap" && strings.Contains(cmd, "configmaps") {
-			return []byte("ConfigMap/x {} {\"k\":\"-----BEGIN EC PRIVATE KEY-----\"}\n"), nil
-		}
-		return []byte("{}"), nil
+		return []byte(f.objectsText(cmd)), nil
 	case strings.HasPrefix(cmd, "--as="+accG13Flux+" apply"), strings.HasPrefix(cmd, "create namespace"), cmd == "create -f -", strings.HasPrefix(cmd, "delete namespace"):
 		return nil, nil
 	}
 	return nil, errors.New("the fake cluster does not know: " + cmd)
+}
+
+// objectsText prints the ConfigMaps and Pods, or the sessions, of a namespace
+// as kubectl does: every value as JSON, and of a Pod's spec only when asked.
+func (f *g03Cluster) objectsText(cmd string) string {
+	text := func(key, value string) string {
+		b, _ := json.Marshal(map[string]string{key: value})
+		return string(b)
+	}
+	switch {
+	case !strings.HasPrefix(cmd, "-n guacamole"):
+		return "{}"
+	case strings.Contains(cmd, "accesssessions"):
+		if f.defect == "a key in a session" {
+			return text("message", f.key)
+		}
+		return `{"items": []}`
+	}
+	rules, annotations, spec := f.rules, "{}", "{}"
+	switch f.defect {
+	case "a key among the review rules":
+		rules += "\n" + f.key
+	case "a locked key among the review rules":
+		rules += "\n" + strings.Replace(f.key, "-----\n", "-----\nProc-Type: 4,ENCRYPTED\nDEK-Info: AES-256-CBC,00\n\n", 1)
+	case "a key in an annotation":
+		annotations = text("kubectl.kubernetes.io/last-applied-configuration", text("k", f.key))
+	case "a key in a Pod":
+		if strings.Contains(cmd, "{.spec}") {
+			spec = text("value", f.key)
+		}
+	}
+	return "ConfigMap/access-review-rules " + annotations + " " + text("rules.yaml", rules) + "\nPod/x {}  " + spec + "\n"
 }
 
 func TestAccG03Check(t *testing.T) {
@@ -95,20 +130,37 @@ func TestAccG03Check(t *testing.T) {
 		t.Fatalf("check %s is not registered", accG03ID)
 	}
 	root := filepath.Join("..", "..", "..", "..", "..")
+	rules, err := os.ReadFile(filepath.Clean(filepath.Join(root, "platform", "guacamole", "chart", "files", "review-rules.yaml")))
+	if err != nil || !strings.Contains(string(rules), "PRIVATE KEY") {
+		t.Fatalf("the review rules of the chart hold no pattern for a private key: %v", err)
+	}
+	_, private, err := ed25519.GenerateKey(nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	der, err := x509.MarshalPKCS8PrivateKey(private)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key, holds := string(pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: der})), "ACC-G03.3: a configmaps,pods of namespace guacamole holds a private key"
 	for defect, want := range map[string]string{
-		"":                            "",
-		"the session never starts":    "ACC-G03.2: not within 1m30s",
-		"named by the session's name": "ACC-G03.2: not within 1m30s",
-		"the class syncs a Secret":    "ACC-G03.2: the mount class sets secretObjects",
-		"the pod has a token":         "ACC-G03.2: the session pod mounts a service-account token",
-		"a Secret appears":            "ACC-G03.3: the Secrets changed",
-		"a key in a ConfigMap":        "ACC-G03.3: a configmaps,pods of namespace guacamole holds PRIVATE KEY",
-		"the pod stays":               "ACC-G03.4: not within 1m0s",
-		"the class stays":             "ACC-G03.4: not within 1m0s",
-		"the policy stays":            "ACC-G03.4: not within 1m0s",
-		"reads after the delete fail": "ACC-G03.4: not within 1m0s",
+		"":                                    "",
+		"the session never starts":            "ACC-G03.2: not within 1m30s",
+		"named by the session's name":         "ACC-G03.2: not within 1m30s",
+		"the class syncs a Secret":            "ACC-G03.2: the mount class sets secretObjects",
+		"the pod has a token":                 "ACC-G03.2: the session pod mounts a service-account token",
+		"a Secret appears":                    "ACC-G03.3: the Secrets changed",
+		"a key among the review rules":        holds,
+		"a locked key among the review rules": holds,
+		"a key in an annotation":              holds,
+		"a key in a Pod":                      holds,
+		"a key in a session":                  "ACC-G03.3: a accesssessions of namespace guacamole holds a private key",
+		"the pod stays":                       "ACC-G03.4: not within 1m0s",
+		"the class stays":                     "ACC-G03.4: not within 1m0s",
+		"the policy stays":                    "ACC-G03.4: not within 1m0s",
+		"reads after the delete fail":         "ACC-G03.4: not within 1m0s",
 	} {
-		f := &g03Cluster{now: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC), defect: defect}
+		f := &g03Cluster{now: time.Date(2026, 12, 4, 9, 0, 0, 0, time.UTC), defect: defect, rules: string(rules), key: key}
 		c := accG03Check{kubectl: f.kubectl, now: func() time.Time { return f.now }, sleep: func(_ context.Context, d time.Duration) error { f.now = f.now.Add(d); return nil }}
 		r := runCheck(t, "none", c, &CheckContext{RepoRoot: root})
 		got, failed := r.run.Checks[0], []string{}
