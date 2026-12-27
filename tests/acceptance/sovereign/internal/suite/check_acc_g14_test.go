@@ -42,6 +42,13 @@ func (f *g14Cluster) kubectl(r kube.Region, _ context.Context, stdin io.Reader, 
 		return []byte(`{"status": {"conditions": [{"type": "Ready", "status": "True", "reason": "Present", "message": "m"}]}}`), nil
 	case strings.HasPrefix(cmd, "get serviceaccount access-session -n guacamole"):
 		return []byte(`{"metadata": {"name": "access-session"}}`), nil
+	case cmd == "get deployment access-controller -n guacamole -o json":
+		agent := `{"name": "ACCESS_IMAGE_AGENT", "value": "registry.example/agent@sha256:a"}`
+		if f.defect == "no image" {
+			agent = `{"name": "OTHER", "value": "x"}`
+		}
+		return []byte(`{"spec": {"template": {"spec": {"containers": [{"name": "sidecar", "env": [{"name": "ACCESS_IMAGE_AGENT", "value": "registry.example/wrong"}]},
+			{"name": "controller", "env": [{"name": "ACCESS_IMAGE_GUACD", "value": "registry.example/guacd@sha256:b"}, ` + agent + `]}]}}}}`), nil
 	case strings.Contains(cmd, " get secrets -o jsonpath="):
 		out := ""
 		if strings.HasPrefix(cmd, "-n guacamole ") {
@@ -99,6 +106,7 @@ func TestAccG14Check(t *testing.T) {
 	for defect, want := range map[string]string{
 		"":                       "",
 		"no grant":               `ACC-G14.2: the controller may not create pods in namespace guacamole 10s after the Role was bound (can-i: "no")`,
+		"no image":               "ACC-G14.2: the container controller of the Deployment guacamole/access-controller has no ACCESS_IMAGE_AGENT",
 		"session refused":        "ACC-G14.2: the pod guacamole/acc-g14-",
 		"default account mounts": "ACC-G14.3: the pod guacamole/acc-g14-",
 		"any namespace mounts":   "ACC-G14.4: the pod acc-g14-",
@@ -117,7 +125,7 @@ func TestAccG14Check(t *testing.T) {
 			}
 		}
 		calls := strings.Join(f.calls, "\n")
-		steps := map[string]int{"": 5, "no grant": 2, "session refused": 2}
+		steps := map[string]int{"": 5, "no grant": 2, "no image": 2, "session refused": 2}
 		if n, ok := steps[defect]; ok && len(r.run.Steps) != n {
 			t.Errorf("%q: want %d steps, got %d: %v", defect, n, len(r.run.Steps), failed)
 		}
@@ -153,6 +161,23 @@ func TestAccG14Check(t *testing.T) {
 			if !strings.Contains(all, part) {
 				t.Errorf("the created objects lack %q:\n%s", part, all)
 			}
+		}
+		// The policy access-session-pods: the chart's images in the two session
+		// pods, and a mount class of the session pod's own name in each namespace.
+		own := ""
+		for key := range f.as {
+			if ns, name, _ := strings.Cut(key, "/"); ns == "guacamole" && strings.HasSuffix(name, "-session") {
+				own = name
+			}
+		}
+		for part, want := range map[string]int{"image: registry.example/guacd@sha256:b\n": 2, "image: registry.example/agent@sha256:a\n": 2,
+			"kind: SecretProviderClass\nmetadata:\n  name: " + own + "\n": 2, "secretProviderClass: " + own + "\n": 3} {
+			if n := strings.Count(all, part); n != want {
+				t.Errorf("the created objects hold %q %d times, want %d:\n%s", part, n, want, all)
+			}
+		}
+		if !strings.Contains(calls, "-n guacamole delete secretproviderclass/"+own+" ") {
+			t.Errorf("the mount class %s is not deleted: %s", own, calls)
 		}
 		if strings.Contains(all, "secretObjects:") {
 			t.Errorf("a mount class names secretObjects:\n%s", all)
