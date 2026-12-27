@@ -194,6 +194,9 @@ func (w *aipG18World) run(_ kube.Region, _ context.Context, stdin io.Reader, arg
 		return []byte("e30.e30.sig\n"), nil
 	case got == "-n openbao exec -i openbao-0 -c openbao -- sh -s":
 		script, _ := io.ReadAll(stdin)
+		if err := baoTLS(string(script)); err != nil {
+			return nil, err
+		}
 		path := ""
 		for _, line := range strings.Split(string(script), "\n") {
 			if v, ok := strings.CutPrefix(line, "path="); ok {

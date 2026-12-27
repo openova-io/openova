@@ -340,7 +340,7 @@ func (r *aipG18Run) bao(ctx context.Context, ev Evidence, path string) (string, 
 		return "", "", fmt.Errorf("the API server returned no token for %s/%s", r.ns, aipG18Reader)
 	}
 	script := "jwt=" + shellQuote(jwt) + "\npath=" + shellQuote(path) + "\n" + aipG18Script
-	out, err = r.c.kubectl(r.region, ctx, strings.NewReader(script), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
+	out, err = r.c.kubectl(r.region, ctx, strings.NewReader(secBaoEnv+script), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
 	if err != nil {
 		return "", "", errors.New("kubectl exec of the read in an OpenBao pod failed") // its output may hold the key
 	}

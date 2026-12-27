@@ -120,19 +120,35 @@ func (it regionsItem) listsItsProducers() error {
 
 // regionsNamed returns the ids of the run's regions that R18's clusters do not
 // name: the first cluster, the API's own, names the run's first region; another
-// is a cluster whose id is the region's, or "<deployment>-<region>".
+// is a cluster whose id is the region's, or "<deployment>-<region>", where the
+// API registers a further region under the key its pack posts the kubeconfig
+// with, "<cloud region>-<position>": eu-west-1-1 for the second region
+// aws-eu-west-1-rtz-prod.
 func regionsNamed(run []kube.Region, clusters []string) []string {
 	missing := []string{}
 	for i, r := range run {
 		named := i == 0 && len(clusters) > 0
+		key := regionKeyOf(r.ID, i)
 		for _, c := range clusters {
-			named = named || r.ID != "" && (c == r.ID || strings.HasSuffix(c, "-"+r.ID))
+			named = named || r.ID != "" && (c == r.ID || strings.HasSuffix(c, "-"+r.ID)) || key != "" && strings.HasSuffix(c, "-"+key)
 		}
 		if !named {
 			missing = append(missing, r.ID)
 		}
 	}
 	return missing
+}
+
+// regionKeyOf is the registration key of the region at a position after the
+// first: its id "<provider>-<cloud region>-rtz-prod" gives
+// "<cloud region>-<position>"; any other id has none.
+func regionKeyOf(id string, position int) string {
+	label, canonical := strings.CutSuffix(id, "-rtz-prod")
+	_, cloudRegion, _ := strings.Cut(label, "-")
+	if !canonical || cloudRegion == "" || position == 0 {
+		return ""
+	}
+	return fmt.Sprintf("%s-%d", cloudRegion, position)
 }
 
 // sumOfRegions is one round of step 2: the unfiltered posture before and
