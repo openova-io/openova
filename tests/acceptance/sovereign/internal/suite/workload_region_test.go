@@ -277,7 +277,8 @@ func TestWorkloadRegionClass(t *testing.T) {
 
 // workloadConsole is a console that creates the Application and serves its
 // site. It answers 422 for an unknown Organization, Environment or region and
-// notes the body of every create call.
+// notes the body of every create call. It answers 202, as the API does while
+// Flux has not yet applied the commit of the Application.
 func workloadConsole(t *testing.T) (string, func() []map[string]any) {
 	t.Helper()
 	site := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -305,7 +306,7 @@ func workloadConsole(t *testing.T) (string, func() []map[string]any) {
 			mu.Lock()
 			bodies = append(bodies, body)
 			mu.Unlock()
-			w.WriteHeader(map[bool]int{true: http.StatusUnprocessableEntity, false: http.StatusCreated}[strings.Contains(string(raw), "accept-no")])
+			w.WriteHeader(map[bool]int{true: http.StatusUnprocessableEntity, false: http.StatusAccepted}[strings.Contains(string(raw), "accept-no")])
 			return
 		}
 		answer, ok := answers[strings.TrimPrefix(r.URL.Path, "/sovereign")]
