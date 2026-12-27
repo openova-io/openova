@@ -67,6 +67,8 @@ func init() {
 	fakeAnswers["accgate-gate-open"] = with("* deployments oidc-gate", accGateGate(accGateOldUpstream))
 	fakeAnswers["accgate-gate-absent"] = with("* deployments oidc-gate", kubeList())
 	fakeAnswers["accgate-gate-controller"] = with("* deployments oidc-gate", accGateGate("--upstream=http://access-controller.guacamole.svc.cluster.local:8080"))
+	fakeAnswers["accgate-gate-controller-global"] = with("* deployments oidc-gate", accGateGate("--upstream=http://access-controller-global.guacamole.svc.cluster.local:8080"))
+	fakeAnswers["accgate-gate-controller-other"] = with("* deployments oidc-gate", accGateGate("--upstream=http://access-controller-global.other.svc.cluster.local:8080"))
 	fakeAnswers["accgate-gate-other-group"] = with("* deployments oidc-gate", accGateGate(accGateOldUpstream, "--allowed-group=sovereign-viewers"))
 	fakeAnswers["accgate-gate-admins-and-viewers"] = with("* deployments oidc-gate", accGateGate(accGateOldUpstream, "--allowed-group=sovereign-admins", "--allowed-group=sovereign-viewers"))
 	fakeAnswers["accgate-gate-env-group"] = with("* deployments oidc-gate", accGateFixture("oidc-gate", "oidc-gate-guacamole", "oauth2-proxy", []string{"--allowed-group=sovereign-admins"}, "OAUTH2_PROXY_ALLOWED_GROUPS", "sovereign-admins,sovereign-viewers"))
@@ -107,6 +109,8 @@ func TestAccessGateCheck(t *testing.T) {
 		"the gate admits every realm user":      {"accgate-gate-open", "region region-a: oidc-gate/oidc-gate-guacamole admits the groups [] (none: every user of the realm), want exactly [sovereign-admins] or the access controller as upstream (upstream: http://guacamole-server.guacamole.svc.cluster.local:80)"},
 		"the gate instance is absent":           {"accgate-gate-absent", ""},
 		"the gate's upstream is the controller": {"accgate-gate-controller", ""},
+		"the upstream is the global controller": {"accgate-gate-controller-global", ""},
+		"a controller in another namespace":     {"accgate-gate-controller-other", "(upstream: http://access-controller-global.other.svc.cluster.local:8080)"},
 		"the gate admits another group":         {"accgate-gate-other-group", "admits the groups [sovereign-viewers]"},
 		"the gate admits a second group":        {"accgate-gate-admins-and-viewers", "admits the groups [sovereign-admins,sovereign-viewers]"},
 		"the env var adds a group":              {"accgate-gate-env-group", "admits the groups [sovereign-admins,sovereign-admins,sovereign-viewers]"},
