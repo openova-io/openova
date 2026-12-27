@@ -17,13 +17,16 @@ objects() { yq -o=json -I=0 'explode(.)' "$1" | jq -s 'map(select(type == "objec
 check() {
   local bad
   bad="$(objects "$1" | jq -r '
-    def pod: if .kind == "Pod" then .spec elif .kind == "StatefulSet" then .spec.template.spec else null end;
+    # The pods that hold the password: the server and its function test. The
+    # Job that generates the password belongs to platform/secrets-lib.
+    def tests: .kind == "Job" and .metadata.labels["catalyst.openova.io/function-test"] == "true";
+    def pod: if .kind == "StatefulSet" or tests then .spec.template.spec else null end;
     # Every command the container runs: its own and those of its probes.
     def commands: .command, .args, (.readinessProbe, .livenessProbe, .startupProbe | .exec.command) | select(. != null);
     map(select(.kind == "SecretProviderClass")) as $classes
     | map(select(.kind == "StatefulSet")) as $servers
-    | if ($classes | length) != 1 or ($servers | length) != 1 then
-        "expected one SecretProviderClass and one StatefulSet"
+    | if ($classes | length) != 1 or ($servers | length) != 1 or (map(select(tests)) | length) != 1 then
+        "expected one SecretProviderClass, one StatefulSet and one function test"
       else
         .[]
         | "\(.kind)/\(.metadata.name)" as $who

@@ -4,11 +4,15 @@ built the way the README tells a product to build one. It has the client label,
 mounts the password through the same SecretProviderClass and uses the client
 Service. It signs in, writes, reads and deletes one key, and shows that a
 client without the password is refused.
+
+It waits for the server at most until 60 seconds before the test timeout of
+the release (functionTest.timeoutSeconds, 300 without it) and then fails; the
+Job starts it again, so a server that comes up later is still tested.
 */ -}}
 {{- $bound := int ((.Values.functionTest | default dict).timeoutSeconds | default 300) }}
 {{- $wait := sub $bound 60 }}
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   namespace: {{ .Release.Namespace }}
@@ -20,67 +24,79 @@ metadata:
     {{ include "valkey-instance.clientLabel" . }}: "true"
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: {{ $bound }}
-  automountServiceAccountToken: false
-  securityContext:
-    {{- include "valkey-instance.podSecurity" . | nindent 4 }}
-  containers:
-    - name: function-test
-      image: {{ include "valkey-instance.image" . }}
-      env:
-        - name: VALKEY_HOST
-          value: {{ include "valkey-instance.name" . }}
-        - name: CREDENTIAL_FILE
-          value: /mnt/valkey-password/password
-      command:
-        - /bin/sh
-        - -c
-        - |
-          set -u
-          step="starting"
-          last="none"
-          start=$(date +%s)
-          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
-          oneline() { printf '%s' "$1" | tr '\n' ' ' | cut -c1-200; }
-          trap 'fail "TERM at the deadline of the Pod, after $(( $(date +%s) - start )) s while ${step}; last answer: $(oneline "$last")"' TERM
-          # The password goes in on standard input, never as an argument.
-          signed() { timeout 10 valkey-cli -h "$VALKEY_HOST" -p 6379 --askpass "$@" < "$CREDENTIAL_FILE" 2>&1; }
-          unsigned() { timeout 10 valkey-cli -h "$VALKEY_HOST" -p 6379 "$@" < /dev/null 2>&1; }
-
-          step="waiting for the server to answer a signed-in client"
-          while :; do
-            last=$(signed PING)
-            [ "$last" = "PONG" ] && break
-            [ $(( $(date +%s) - start )) -lt {{ $wait }} ] || fail "no signed-in answer from ${VALKEY_HOST} within {{ $wait }} s; last answer: $(oneline "$last")"
-            sleep 5
-          done
-
-          key="function-test:$(date +%s):$(hostname)"
-          step="writing a key"
-          last=$(signed SET "$key" works EX 600)
-          [ "$last" = "OK" ] || fail "SET was not accepted: $(oneline "$last")"
-          step="reading the key"
-          last=$(signed GET "$key")
-          [ "$last" = "works" ] || fail "GET did not return the value written: $(oneline "$last")"
-          step="reading the key without the password"
-          last=$(unsigned GET "$key")
-          case "$last" in
-            NOAUTH*) ;;
-            *) fail "a client without the password was not refused: $(oneline "$last")" ;;
-          esac
-          step="deleting the key"
-          last=$(signed DEL "$key")
-          [ "$last" = "1" ] || fail "DEL did not remove the key: $(oneline "$last")"
-          echo "FUNCTION-TEST pass {{ .Chart.Name }} a signed-in client wrote and read a key, and one without the password was refused"
-      resources:
-        requests: {cpu: 10m, memory: 32Mi}
-        limits: {cpu: 100m, memory: 64Mi}
+  # The Job runs the test until it passes; seven days end a test that never does.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Chart.Name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        app.kubernetes.io/component: function-test
+        catalyst.openova.io/function-test: "true"
+        {{ include "valkey-instance.clientLabel" . }}: "true"
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
       securityContext:
-        {{- include "valkey-instance.containerSecurity" . | nindent 8 }}
-      volumeMounts:
-        - {name: password, mountPath: /mnt/valkey-password, readOnly: true}
-  volumes:
-    {{- include "valkey-instance.passwordVolume" . | nindent 4 }}
+        {{- include "valkey-instance.podSecurity" . | nindent 8 }}
+      containers:
+        - name: function-test
+          terminationMessagePolicy: FallbackToLogsOnError
+          image: {{ include "valkey-instance.image" . }}
+          env:
+            - name: VALKEY_HOST
+              value: {{ include "valkey-instance.name" . }}
+            - name: CREDENTIAL_FILE
+              value: /mnt/valkey-password/password
+          command:
+            - /bin/sh
+            - -c
+            - |
+              set -u
+              step="starting"
+              last="none"
+              start=$(date +%s)
+              fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              oneline() { printf '%s' "$1" | tr '\n' ' ' | cut -c1-200; }
+              trap 'fail "the test was stopped after $(( $(date +%s) - start )) s while ${step}; last answer: $(oneline "$last")"' TERM
+              # The password goes in on standard input, never as an argument.
+              signed() { timeout 10 valkey-cli -h "$VALKEY_HOST" -p 6379 --askpass "$@" < "$CREDENTIAL_FILE" 2>&1; }
+              unsigned() { timeout 10 valkey-cli -h "$VALKEY_HOST" -p 6379 "$@" < /dev/null 2>&1; }
+
+              step="waiting for the server to answer a signed-in client"
+              while :; do
+                last=$(signed PING)
+                [ "$last" = "PONG" ] && break
+                [ $(( $(date +%s) - start )) -lt {{ $wait }} ] || fail "no signed-in answer from ${VALKEY_HOST} within {{ $wait }} s; last answer: $(oneline "$last")"
+                sleep 5
+              done
+
+              key="function-test:$(date +%s):$(hostname)"
+              step="writing a key"
+              last=$(signed SET "$key" works EX 600)
+              [ "$last" = "OK" ] || fail "SET was not accepted: $(oneline "$last")"
+              step="reading the key"
+              last=$(signed GET "$key")
+              [ "$last" = "works" ] || fail "GET did not return the value written: $(oneline "$last")"
+              step="reading the key without the password"
+              last=$(unsigned GET "$key")
+              case "$last" in
+                NOAUTH*) ;;
+                *) fail "a client without the password was not refused: $(oneline "$last")" ;;
+              esac
+              step="deleting the key"
+              last=$(signed DEL "$key")
+              [ "$last" = "1" ] || fail "DEL did not remove the key: $(oneline "$last")"
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} a signed-in client wrote and read a key, and one without the password was refused"
+          resources:
+            requests: {cpu: 10m, memory: 32Mi}
+            limits: {cpu: 100m, memory: 64Mi}
+          securityContext:
+            {{- include "valkey-instance.containerSecurity" . | nindent 12 }}
+          volumeMounts:
+            - {name: password, mountPath: /mnt/valkey-password, readOnly: true}
+      volumes:
+        {{- include "valkey-instance.passwordVolume" . | nindent 8 }}

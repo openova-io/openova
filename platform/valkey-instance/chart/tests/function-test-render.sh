@@ -17,14 +17,14 @@ python3 "$REPO/scripts/check-function-test.py" --self-test > /dev/null || fail "
 helm template vk "$CHART_DIR" --namespace org > "$TMP/render.yaml"
 python3 "$REPO/scripts/check-function-test.py" --chart bp-valkey-instance --release vk < "$TMP/render.yaml" || fail "the form of the function test"
 
-# pod_script <render> <out>: the script of the Pod.
-pod_script() {
-  yq 'select(.kind == "Pod") | .spec.containers[0].command[2]' "$1" > "$2"
-  [ -s "$2" ] || fail "no script in the Pod of $1"
+# test_script <render> <out>: the script of the function test.
+test_script() {
+  yq 'select(.kind == "Job" and .metadata.labels."catalyst.openova.io/function-test" == "true") | .spec.template.spec.containers[0].command[2]' "$1" > "$2"
+  [ -s "$2" ] || fail "no script in the function test of $1"
 }
-pod_script "$TMP/render.yaml" "$TMP/script.sh"
+test_script "$TMP/render.yaml" "$TMP/script.sh"
 helm template vk "$CHART_DIR" --namespace org --set functionTest.timeoutSeconds=62 > "$TMP/short.yaml"
-pod_script "$TMP/short.yaml" "$TMP/short.sh"
+test_script "$TMP/short.yaml" "$TMP/short.sh"
 
 # A stand-in for valkey-cli: it takes the password on standard input only.
 mkdir -p "$TMP/bin"

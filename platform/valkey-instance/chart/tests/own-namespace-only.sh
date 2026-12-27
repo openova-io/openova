@@ -32,7 +32,7 @@ check() {
                else $namespace == $home end)
               and ((.podSelector // {}) | selects($have))))));
     first(.[] | select(.kind == "StatefulSet")) as $server
-    | first(.[] | select(.kind == "Pod")).metadata.labels as $client
+    | first(.[] | select(.kind == "Job" and .metadata.labels["catalyst.openova.io/function-test"] == "true")).spec.template.metadata.labels as $client
     | ($client | with_entries(select(.key | endswith("-client") | not))) as $other
     | $server.metadata.namespace as $home
     | $server.spec.template.metadata.labels as $labels
