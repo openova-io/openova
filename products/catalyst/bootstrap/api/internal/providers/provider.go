@@ -342,10 +342,13 @@ type LeftoverLister interface {
 }
 
 // LeftoverSpec names the wiped deployment. Creds is the credential bag of
-// its cloud account; each adapter documents the keys it reads.
+// its cloud account; each adapter documents the keys it reads. CloudRegion is
+// the cloud's own name of the region the deployment ran in, for a cloud whose
+// address does not come with the credentials.
 type LeftoverSpec struct {
 	DeploymentID  string
 	SovereignFQDN string
+	CloudRegion   string
 	Creds         ProviderCreds
 }
 
@@ -354,10 +357,12 @@ type LeftoverSpec struct {
 // wiped deployment left (never nil). NotCounted names, sorted, what looks
 // abandoned but carries no identity of the deployment: it is for a person to
 // read and is no part of LeftoverCount. Note says what the listing could not
-// establish.
+// establish. Limit is the number of the kind that the account may hold, absent
+// when the cloud states none.
 type LeftoverKind struct {
 	Kind       string   `json:"kind"`
 	Used       int      `json:"used"`
+	Limit      *int     `json:"limit,omitempty"`
 	Leftovers  []string `json:"leftovers"`
 	NotCounted []string `json:"notThisDeploymentsNotCounted,omitempty"`
 	Note       string   `json:"note,omitempty"`
@@ -376,6 +381,13 @@ func (r *LeftoverReport) LeftoverCount() int {
 		n += len(k.Leftovers)
 	}
 	return n
+}
+
+// NodeCounter is an OPTIONAL extension: a provider that states which region id
+// and how many machines its module makes of one requested region. The module
+// decides both; a test of the adapter holds the two equal. Pure (no I/O).
+type NodeCounter interface {
+	RegionNodes(code, controlPlaneSize string, workers int) (regionID string, machines int)
 }
 
 // ServerInfo — one cloud-side server in the deployment's inventory.
