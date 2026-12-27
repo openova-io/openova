@@ -467,6 +467,18 @@ export interface LaunchURLResponse {
   endpoint: string
 }
 
+/**
+ * What the launch route answered: the address, or the code of its refusal
+ * ('' when the answer carries none).
+ */
+export type LaunchAnswer = { launch: LaunchURLResponse } | { refused: string }
+
+/**
+ * The refusal of an application whose address is the one of an Organization,
+ * when the request names none (api/internal/launchapp, CodeOrganizationRequired).
+ */
+export const ORGANIZATION_REQUIRED = 'organization-required'
+
 /** PreviewManifest — one rendered file in the preview output. */
 export interface PreviewManifest {
   path: string
@@ -562,6 +574,15 @@ export async function getLaunchURL(
   uid: string,
   endpoint?: string,
 ): Promise<LaunchURLResponse | null> {
+  const answer = await getLaunchAnswer(uid, endpoint)
+  return 'launch' in answer ? answer.launch : null
+}
+
+/**
+ * The same read with the refusal kept: a page that has to say WHY there is no
+ * address needs the code that getLaunchURL folds into null.
+ */
+export async function getLaunchAnswer(uid: string, endpoint?: string): Promise<LaunchAnswer> {
   const qs = endpoint ? `?endpoint=${encodeURIComponent(endpoint)}` : ''
   // G117.4 #2878-followup (2026-06-03): the /catalyst/v1/... route group
   // is registered at cmd/api/main.go:1410 (HandleGetLaunchURL) WITHOUT
@@ -575,11 +596,14 @@ export async function getLaunchURL(
   // Mirrors the PR #2878 fix for listBlueprintInstancesByName.
   const url = `${BASE}catalyst/v1/apps/${encodeURIComponent(uid)}/launch-url${qs}`
   const res = await authedFetch(url, { headers: { Accept: 'application/json' } })
-  if (res.status === 404 || res.status === 409 || res.status === 503) return null
+  if (res.status === 404 || res.status === 409 || res.status === 503) {
+    const body = (await res.json().catch(() => null)) as { code?: unknown } | null
+    return { refused: typeof body?.code === 'string' ? body.code : '' }
+  }
   if (!res.ok) {
     throw new Error(`getLaunchURL: HTTP ${res.status}`)
   }
-  return res.json()
+  return { launch: (await res.json()) as LaunchURLResponse }
 }
 
 export async function getApplicationStatus(
