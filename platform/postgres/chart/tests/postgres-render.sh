@@ -2491,10 +2491,7 @@ def check(n, name, replica, writer, applied, alias_to):
     syn = s.get('postgresql', {}).get('synchronous')
     assert bool(syn) == writer, (n, 'sync fence only on the writer', syn)
     if writer:
-        assert syn == {'method': 'first', 'number': 1, 'dataDurability': 'required',
-                       'maxStandbyNamesFromCluster': 0, 'standbyNamesPre': [R if name == P else P]}, \
-            (n, "the synchronous standby must be the other region's member", syn)
-        assert s['postgresql']['parameters'].get('synchronous_commit') == 'remote_apply', (n, s['postgresql']['parameters'])
+        assert syn['dataDurability'] == 'required', (n, syn)
     mg = s.get('managed') or {}
     if name == P:
         assert bool(mg.get('roles')) == writer, (n, 'managed roles only on the writer', mg.get('roles'))
@@ -2517,29 +2514,40 @@ check('c23-b-standby',  R, {'self': R, 'primary': P, 'source': P}, False, A, P)
 check('c23-a-demoting', P, {'self': P, 'primary': R, 'source': R}, False, B, R)
 check('c23-b-promote',  R, {'self': R, 'primary': R, 'source': P, 'promotionToken': 'TOK-A'}, True, B, R)
 check('c23-a-back',     P, {'self': P, 'primary': P, 'source': R, 'promotionToken': 'TOK-B'}, True, A, P)
-check('c23-a-peerback', P, {'self': P, 'primary': P, 'source': R}, True, A, P)
-# The other region is lost: the same writer, with a synchronous standby among its
-# own instances (CNPG lists those when no name is given).
-LOCAL = {'method': 'first', 'number': 1, 'dataDurability': 'required'}
-for n, name in (('c23-a-peerlost', P), ('c23-b-peerlost', R)):
-    c = cluster(n)
-    pg = c['spec']['postgresql']
-    assert c['metadata']['name'] == name and c['spec']['replica']['primary'] == name, (n, c['spec']['replica'])
-    assert c['spec']['instances'] > 1 and pg.get('synchronous') == LOCAL, (n, 'a write must wait for a local standby, not for the lost region', pg)
-    assert pg['parameters'].get('synchronous_commit') == 'remote_apply', (n, pg['parameters'])
-# Lost with no second instance here, or async chosen: the same writer, no fence.
-for n, name in (('c23-a-lostone', P), ('c23-b-lostone', R), ('c23-a-async', P), ('c23-b-async', R)):
-    c = cluster(n)
-    pg = c['spec']['postgresql']
-    assert c['metadata']['name'] == name and c['spec']['replica']['primary'] == name, (n, c['spec']['replica'])
-    assert 'synchronous' not in pg and 'synchronous_commit' not in pg['parameters'], (n, 'a write would wait for a standby that does not exist', pg)
-# No contract: nobody could release a pin on the other region, so there is none.
-syn = cluster('c23-legacy')['spec']['postgresql'].get('synchronous')
-assert syn == LOCAL, ('c23-legacy', syn)
-pg = cluster('c23-one')['spec'].get('postgresql') or {}
-assert 'synchronous' not in pg and 'synchronous_commit' not in (pg.get('parameters') or {}), ('c23-one', pg)
-print("  PASS (pinned members · distributed topology both halves · token only on the promoted member · fence/roles/write alias on the writer only · the fence names the other region's member, a local instance when that is lost · consumer aliases follow the primary · applied annotation · no actors, no chart Continuum, no demoted re-clone · no pins = no change)")
+print("  PASS (pinned members · distributed topology both halves · token only on the promoted member · fence/roles/write alias on the writer only · consumer aliases follow the primary · applied annotation · no actors, no chart Continuum, no demoted re-clone · no pins = no change)")
 PYEOF
+# The standby a confirmed write waits for, per render. <who>: `peer <name>` = the
+# other region's member and nobody else; `local` = one of the writer's own
+# instances (CNPG lists those when no name is given); `none` = no fence.
+fence23() { # <render> <member name> <more than one instance: true|false> <who> [peer name]
+  local n="$1" want got sync='null' commit='null'
+  case "$4" in
+    peer)  sync='{"dataDurability":"required","maxStandbyNamesFromCluster":0,"method":"first","number":1,"standbyNamesPre":["'"$5"'"]}'; commit='"remote_apply"' ;;
+    local) sync='{"dataDurability":"required","method":"first","number":1}'; commit='"remote_apply"' ;;
+  esac
+  want="[\"$2\",true,$3,$sync,$commit]"
+  got="$(yq -o=json 'select(.kind == "Cluster")' "$TMP/$n.yaml" | jq -Sc '[.metadata.name,
+    ((.spec.replica.primary // .metadata.name) == .metadata.name), (.spec.instances > 1),
+    .spec.postgresql.synchronous, .spec.postgresql.parameters.synchronous_commit]')"
+  [ "$got" = "$want" ] || { printf 'FAIL: Case 23 %s: [member, writes, several instances, synchronous, synchronous_commit]\n  want %s\n  got  %s\n' "$n" "$want" "$got" >&2; exit 1; }
+}
+fence23 c23-a-primary  shared-pg         true  peer shared-pg-replica
+fence23 c23-b-promote  shared-pg-replica true  peer shared-pg
+fence23 c23-a-back     shared-pg         true  peer shared-pg-replica
+# The other region is lost: the same writer waits for a local instance.
+fence23 c23-a-peerlost shared-pg         true  local
+fence23 c23-b-peerlost shared-pg-replica true  local
+# Lost with no second instance here, or async chosen: no fence.
+fence23 c23-a-lostone  shared-pg         false none
+fence23 c23-b-lostone  shared-pg-replica false none
+fence23 c23-a-async    shared-pg         true  none
+fence23 c23-b-async    shared-pg-replica true  none
+# No contract: nobody could release a pin on the other region, so there is none.
+fence23 c23-legacy     shared-pg         true  local
+fence23 c23-one        shared-pg         false none
+# The other region is back: the render of the ordinary writer, byte for byte.
+cmp -s "$TMP/c23-a-primary.yaml" "$TMP/c23-a-peerback.yaml" || { echo "FAIL: Case 23 peerLost=false differs from the ordinary writer." >&2; exit 1; }
+echo "  PASS (the fence names the other region's member; a local instance while that region is lost; none with one instance, async or one region)"
 
 # ── Case 23b: CTL-810 — no DR actor under the openova.topology contract ──────
 # The contract is the production shape of slots 16a/16c/16d (valuesFrom of the

@@ -414,8 +414,8 @@ func DeclarePromotionMechanism(objs []*unstructured.Unstructured, mechanism stri
 // UNINSTALL: for a two-region database app it deletes the first region's CNPG
 // Cluster while the other region's standby — already cloned from it — keeps
 // the old system identifier and can never stream again ("database system
-// identifier differs"), so the pair is permanently split (live hw307
-// 2026-11-11, Refs #7067). A failed first install now stays failed and
+// identifier differs"), so the pair is permanently split (measured
+// 2026-11-11 on a two-region installation, Refs #7067). A failed first install now stays failed and
 // visible; upgrades keep their rollback remediation (non-destructive).
 // Returns the number of carriers changed.
 func DisableDestructiveInstallRemediation(objs []*unstructured.Unstructured) (int, error) {
