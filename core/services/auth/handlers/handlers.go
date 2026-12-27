@@ -665,9 +665,10 @@ func generateCode() (string, error) {
 // With SMTPSettingsDir (every Sovereign) the login is the one the
 // installation's own mail server wrote, read now. Its host is the server's
 // public mail name, so the certificate is verified against it, as the console
-// API does for its sign-in mail. Without the directory (the parent) the
-// SMTP_* variables apply; there the host is a cluster-internal Service name
-// that no public certificate carries.
+// API does for its sign-in mail. Without the directory (the parent, or an
+// installation that sends through an outside relay) the SMTP_* variables apply.
+// A relay's certificate is verified too; only the parent's cluster-internal
+// Service name, which no public certificate carries, is not.
 func (h *Handler) mailLogin() (mailsettings.Settings, *tls.Config, error) {
 	if h.SMTPSettingsDir != "" {
 		login, err := mailsettings.Load(h.SMTPSettingsDir)
@@ -676,9 +677,30 @@ func (h *Handler) mailLogin() (mailsettings.Settings, *tls.Config, error) {
 		}
 		return login, &tls.Config{ServerName: login.Host, MinVersion: tls.VersionTLS12}, nil
 	}
+	inCluster := strings.HasSuffix(h.SMTPHost, ".svc.cluster.local")
 	return mailsettings.Settings{
 		Host: h.SMTPHost, Port: h.SMTPPort, From: h.FromEmail, User: h.SMTPUser, Password: h.SMTPPass,
-	}, &tls.Config{ServerName: h.SMTPHost, InsecureSkipVerify: true}, nil //nolint:gosec // G402: the parent alone, unchanged: a cluster-internal name no public certificate carries
+	}, &tls.Config{ServerName: h.SMTPHost, MinVersion: tls.VersionTLS12, InsecureSkipVerify: inCluster}, nil //nolint:gosec // G402: the parent alone, unchanged: a cluster-internal name no public certificate carries
+}
+
+// codeMessage composes the sign-in mail. The mail server relays it as
+// composed, so every header a receiving server judges is written here: the
+// sender's own domain in the Message-ID, the date, the MIME type, and the mark
+// of a mail no person wrote (RFC 3834).
+func codeMessage(from, to, code string) string {
+	return strings.Join([]string{
+		"Date: " + time.Now().Format(time.RFC1123Z),
+		"From: " + from,
+		"To: " + to,
+		"Subject: Your login code",
+		"Message-ID: " + mailsettings.NewMessageID(from),
+		"Auto-Submitted: auto-generated",
+		"MIME-Version: 1.0",
+		"Content-Type: text/plain; charset=UTF-8",
+		"",
+		"Your login code: " + code,
+		"",
+	}, "\r\n")
 }
 
 // sendCodeEmail delivers the magic link code via SMTP.
@@ -690,16 +712,7 @@ func (h *Handler) sendCodeEmail(to, code string) error {
 		return err
 	}
 	addr := net.JoinHostPort(login.Host, login.Port)
-	// RFC 5322 §3.6.1: Date is a REQUIRED originator field; Stalwart relays
-	// as-composed. #5116 stamped the other two composers (billing Mailer +
-	// catalyst-api PIN mail) but missed this one — the mail every funnel
-	// customer receives arrived with no Date header (a browser walk:
-	// msg.get('Date')==None on 2/2 samples), breaking client sorting and
-	// feeding spam scoring.
-	msg := fmt.Sprintf(
-		"Date: %s\r\nFrom: %s\r\nTo: %s\r\nSubject: Your login code\r\n\r\nYour login code: %s\r\n",
-		time.Now().Format(time.RFC1123Z), login.From, to, code,
-	)
+	msg := codeMessage(login.From, to, code)
 
 	conn, err := smtp.Dial(addr)
 	if err != nil {
@@ -707,7 +720,7 @@ func (h *Handler) sendCodeEmail(to, code string) error {
 	}
 	defer conn.Close()
 
-	if err := conn.Hello("openova.io"); err != nil {
+	if err := conn.Hello(mailsettings.SenderDomain(login.From)); err != nil {
 		return fmt.Errorf("smtp ehlo: %w", err)
 	}
 	if login.User != "" && login.Password != "" {

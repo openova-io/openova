@@ -270,6 +270,9 @@ func (m *Mailer) Send(to, subject, htmlBody string) error {
 		// relays the message as-is, so without it clients sort/thread the
 		// mail badly and some spam filters score on the absence (#5104 C).
 		fmt.Sprintf("Date: %s", time.Now().Format(time.RFC1123Z)),
+		// One id for all attempts below: a repeated delivery stays one mail.
+		"Message-ID: " + mailsettings.NewMessageID(from),
+		"Auto-Submitted: auto-generated",
 		fmt.Sprintf("From: OpenOva <%s>", from),
 		fmt.Sprintf("To: %s", to),
 		fmt.Sprintf("Subject: %s", subject),
