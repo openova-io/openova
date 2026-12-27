@@ -1410,6 +1410,17 @@ Alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting`. The database still
 
 **To restore from an earlier life**, take the name of its archive from the record: `kubectl -n <namespace> get configmap <cluster>-archives -o yaml` (one key per archive, its value is the `destinationPath`; the record stays when the Cluster and its release are gone). Without the namespace, the names are the folders below `database/<region>/<namespace>/` in the bucket. The name goes into `externalClusters[].barmanObjectStore.serverName` of the restored Cluster. The retention of 30 days works only on the archive of the life that runs: the archives of earlier lives stay until a person removes them.
 
+### 2.31 Removing an Application for good
+
+An Application is the file `intent/applications/<name>.yaml` in its Organization's repository; Flux creates the object in the cluster from it. So there is one way to remove one that lasts:
+
+1. In the console open the Application, tab **Settings**, section **Danger zone**, **Uninstall…**. Read what happens to its data, type the name and confirm. The console calls `DELETE /api/v1/sovereigns/{id}/applications/{name}`, which deletes the file; Flux then removes the object, and the application-controller removes the software from every region.
+2. The proof: the file is gone from the repository, and `kubectl -n <organization> get applications.apps.openova.io <name>` answers `NotFound`, also after the next reconciles of Flux.
+
+**Do not delete the object by hand** (`kubectl delete`). The intent lock answers such a delete with a sentence that names this way. While `intentLock.stages.applications` is `audit` the sentence is a warning and the delete goes through: the controller uninstalls the software, with what that does to its data, and Flux creates the Application again from its file, usually within a minute. At `deny` the delete is refused. If it has happened, and the Application should go, use the console once it is back.
+
+An Application the platform itself brings (label `apps.openova.io/bootstrap-owned`) has no file in the Organization's repository; the chart or bootstrap that brings it can create it again.
+
 ## §3 — Blueprint authoring
 
 How to author a **Blueprint** for Catalyst — the unified unit of installable software (replaces what was previously called "module" + "template"). Defer to [`GLOSSARY.md`](GLOSSARY.md) for terminology and [`ARCHITECTURE.md`](ARCHITECTURE.md) for the broader model.

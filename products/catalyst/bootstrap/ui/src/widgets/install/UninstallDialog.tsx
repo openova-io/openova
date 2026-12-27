@@ -86,8 +86,9 @@ export function UninstallDialog({
       <div className="w-full max-w-lg rounded-lg border border-red-500/40 bg-[var(--color-bg)] p-5">
         <h3 className="mb-2 text-base font-semibold text-red-400">Uninstall {applicationName}?</h3>
         <p className="mb-3 text-xs text-[var(--color-text-dim)]">
-          This deletes the Application CR. The application-controller cascades the removal
-          across every region's HelmRelease and cleans up the per-Org Gitea repo.
+          This removes the Application for good: from Git, which holds its desired state, and
+          then from every region. Deleting it by hand in the cluster does not last, because it
+          is created again from Git.
         </p>
         <RemovalDataNotice parameters={parameters} testId="uninstall-dialog" />
         <p className="mb-2 text-xs text-[var(--color-text-dim)]" data-testid="uninstall-dialog-confirm-prompt">
