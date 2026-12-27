@@ -187,6 +187,39 @@ func TestListAppEndpoints_HappyPath(t *testing.T) {
 	}
 }
 
+// Nothing measures the route of an endpoint: the list says that its state is
+// not known, and says a declared `tls: false` instead of dropping it.
+func TestListAppEndpoints_StateIsNotMeasured(t *testing.T) {
+	app := seedApp("uid-001", "wp-prod", "acme", "wordpress")
+	h, _ := newTestHandlerWithEndpoint(t, app)
+	h.SetCatalogClient(fakeBlueprintInCatalog("wordpress",
+		[]map[string]interface{}{
+			{"name": "ui", "hostnameTemplate": "{AppName}.{OrgSlug}.{SovereignFQDN}", "port": 80, "protocol": "http", "tls": false},
+		}, false, []string{"singleton"}))
+	rec := httptest.NewRecorder()
+	newTestRouter(h).ServeHTTP(rec, httptest.NewRequest("GET", "/catalyst/v1/apps/uid-001/endpoints", nil))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d (body=%s)", rec.Code, rec.Body.String())
+	}
+	var resp struct {
+		Items []map[string]any `json:"items"`
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	if len(resp.Items) != 1 {
+		t.Fatalf("expected 1 endpoint, got %d", len(resp.Items))
+	}
+	if got := resp.Items[0]["status"]; got != "Unknown" {
+		t.Errorf("status = %v, want Unknown: nothing measured it", got)
+	}
+	for _, key := range []string{"tls", "ssoEnabled"} {
+		if got, ok := resp.Items[0][key]; !ok || got != false {
+			t.Errorf("%s = %v (sent %v), want false on the wire", key, got, ok)
+		}
+	}
+}
+
 func TestListAppEndpoints_NotFound(t *testing.T) {
 	h, _ := newTestHandlerWithEndpoint(t)
 	h.SetCatalogClient(newFakeCatalog())
