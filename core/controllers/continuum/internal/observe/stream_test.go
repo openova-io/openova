@@ -107,6 +107,25 @@ func TestReadStream(t *testing.T) {
 	}
 }
 
+// The bytes only the peer holds: what it has flushed beyond what it was sent.
+// They are named only while it does not follow.
+func TestReadStream_HowFarThePeerIsAhead(t *testing.T) {
+	read := func(rows ...conn) int64 {
+		s := transition.StandbyStream{Peer: "db-b"}
+		readStream(strings.NewReader(metrics("0", strconv.Itoa(len(rows)), rows...)), nil, &s)
+		return s.AheadBytes
+	}
+	if got := read(conn{"db-b", "1376", "-13216", "-13216"}); got != 14592 {
+		t.Errorf("the peer is 14592 bytes ahead, read %d", got)
+	}
+	if got := read(conn{"db-b", "1376", "-13216", "-13216"}, row("db-b", "9")); got != 0 {
+		t.Errorf("a peer that follows is read as %d bytes ahead", got)
+	}
+	if got := read(conn{"db-a-2", "1376", "-13216", "-13216"}); got != 0 {
+		t.Errorf("another instance's bytes are read as the peer's: %d", got)
+	}
+}
+
 // An old writer that came back with a WAL tail of its own, from the reading to
 // the decision: the writer in b never waits for it again, is released if it
 // does, and is not demoted in its favour.

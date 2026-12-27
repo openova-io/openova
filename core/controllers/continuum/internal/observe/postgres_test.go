@@ -218,7 +218,8 @@ func confirmed(done <-chan time.Time, within time.Duration) bool {
 	}
 }
 
-// read is the server's connections through the exporter's query and readStream.
+// read is the server's connections through the exporter's query and readStream,
+// for a Cluster whose writes wait for the peer.
 func (s *pgServer) read(peer string, locals ...string) (transition.StandbyStream, string) {
 	s.lab.t.Helper()
 	raw := s.sql(exporterQuery)
@@ -233,7 +234,7 @@ func (s *pgServer) read(peer string, locals ...string) (transition.StandbyStream
 		}
 		rows = append(rows, conn{f[0], f[1], f[2], f[3]})
 	}
-	out := transition.StandbyStream{Peer: peer}
+	out := transition.StandbyStream{Peer: peer, Pinned: true}
 	readStream(strings.NewReader(metrics("0", strconv.Itoa(len(rows)), rows...)), locals, &out)
 	return out, raw
 }
@@ -273,7 +274,7 @@ func TestPostgres_AnOldWriterThatCameBackDoesNotFollow(t *testing.T) {
 			a.follow(b)
 			a.start()
 
-			seen := map[string]bool{}
+			seen, mostAhead := map[string]bool{}, int64(0)
 			watch := func(d time.Duration) {
 				for end := time.Now().Add(d); time.Now().Before(end); time.Sleep(200 * time.Millisecond) {
 					s, raw := b.read("db-a")
@@ -281,12 +282,13 @@ func TestPostgres_AnOldWriterThatCameBackDoesNotFollow(t *testing.T) {
 					if s.Streams == transition.True {
 						t.Fatalf("read as following: %+v from %s", s, raw)
 					}
+					mostAhead = max(mostAhead, s.AheadBytes)
 				}
 			}
 			watch(8 * time.Second)
 			b.sql("insert into t select i, repeat('y',500) from generate_series(100001,190000) i")
 			watch(4 * time.Second)
-			t.Logf("rows seen: %q", slices.Collect(maps.Keys(seen)))
+			t.Logf("rows seen: %q, at most %d bytes ahead", slices.Collect(maps.Keys(seen)), mostAhead)
 		})
 	}
 }

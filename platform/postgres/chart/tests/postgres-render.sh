@@ -2494,8 +2494,7 @@ assert any(d.get('kind') == 'Continuum' for d in docs('c23-legacy')), 'control: 
 def check(n, name, replica, writer, applied, alias_to):
     c = cluster(n)
     assert c['metadata']['name'] == name, (n, 'member name must stay pinned', c['metadata']['name'])
-    assert (c['metadata'].get('annotations') or {}).get('openova.io/topology-primary') == applied, (n, c['metadata'].get('annotations'))
-    assert c['metadata']['annotations'].get('openova.io/peer-standby-rule') == 'true', (n, 'both halves declare the rule', c['metadata']['annotations'])
+    assert [(c['metadata'].get('annotations') or {}).get('openova.io/' + a) for a in ('topology-primary', 'peer-standby-rule')] == [applied, 'true'], (n, c['metadata'].get('annotations'))
     s = c['spec']
     assert s['replica'] == replica, (n, s['replica'], replica)
     assert [e['name'] for e in s['externalClusters']] == [P, R], (n, [e['name'] for e in s['externalClusters']])
