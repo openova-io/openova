@@ -14,7 +14,8 @@
 #      no privilege, one file of the node.
 #   4. The line the node's pin writes ends with the marker of the cutover's
 #      DaemonSet registry-pivot: each replaces the other's line, never adds one.
-#   5. With the switch and without the registry's name the render fails.
+#   5. The node's pin has both probes: Ready means that the node has its line.
+#   6. With the switch and without the registry's name the render fails.
 set -euo pipefail
 
 chart="$(cd "$(dirname "$0")/.." && pwd)"
@@ -57,7 +58,7 @@ fi
 
 yq 'select(.kind == "DaemonSet" and .metadata.name == "harbor-node-registry-pin")' "$tmp/on.yaml" > "$tmp/ds.yaml"
 expect "arguments of the node pin" \
-  "node-registry-pin --host=$host --service=kube-system/cilium-gateway-cilium-gateway --hosts-file=/host/etc/hosts" \
+  "node-registry-pin --host=$host --service=kube-system/cilium-gateway-cilium-gateway --hosts-file=/host/etc/hosts --health-address=:8080" \
   "$(yq '.spec.template.spec.containers[0].args | join(" ")' "$tmp/ds.yaml")"
 expect "the node pin runs on every node" Exists \
   "$(yq '.spec.template.spec.tolerations[] | select(has("key") | not) | .operator' "$tmp/ds.yaml")"
@@ -79,7 +80,13 @@ pivot="$(sed -n 's/^ *pin_marker="\(.*\)"$/\1/p' "$root/platform/self-sovereign-
 [ -n "$program" ] || fail "no marker found in nodehosts.go"
 expect "the marker" "$pivot" "$program"
 
-echo "Case 5: the switch needs the registry's name"
+echo "Case 5: the node pin's probes"
+container="$(yq -o=json -I=0 '.spec.template.spec.containers[0]' "$tmp/ds.yaml")"
+expect "the port" '[{"name":"health","containerPort":8080}]' "$(jq -c '.ports' <<<"$container")"
+expect "liveness" '{"path":"/livez","port":"health"}' "$(jq -c '.livenessProbe.httpGet' <<<"$container")"
+expect "readiness" '{"path":"/readyz","port":"health"}' "$(jq -c '.readinessProbe.httpGet' <<<"$container")"
+
+echo "Case 6: the switch needs the registry's name"
 if helm template harbor "$chart" -n harbor --set gateway.host= \
   --set crossRegion.regionLocal=true > /dev/null 2> "$tmp/err"; then
   fail "the chart renders a pin without a name"

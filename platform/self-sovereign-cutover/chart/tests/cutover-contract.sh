@@ -1621,7 +1621,12 @@ if [ -z "$_pin_ln" ] || [ -z "$_probe_ln" ] || [ "$_pin_ln" -ge "$_probe_ln" ]; 
   echo "FAIL: step-03 install_coredns_registry_pin is not invoked BEFORE the public-dest readiness probe (pin@${_pin_ln:-none} probe@${_probe_ln:-none}) — a push could race an unpinned registry.<fqdn> (#5007)" >&2
   exit 1
 fi
-# (d) FAIL-LOUD: an enabled pin whose gateway publishes no address exits
+# (d) a gateway may get its address late: 60 reads, 10 seconds apart, before it is given up.
+if ! grep -qF 'while [ "${_pin_attempt}" -le 60 ]; do' "$TMP/s03pin.yaml" || ! grep -qF 'has no load balancer address yet (attempt ${_pin_attempt}/60); retry in 10s' "$TMP/s03pin.yaml"; then
+  echo "FAIL: step-03 pin does not wait ten minutes for the gateway Service's address (ADR-0048)" >&2
+  exit 1
+fi
+# (e) FAIL-LOUD: an enabled pin whose gateway publishes no address exits
 #     non-zero instead of silently pushing over the flaky public path.
 if ! grep -qF 'Refusing to push over the flaky public DNS path' "$TMP/s03pin.yaml"; then
   echo "FAIL: step-03 pin does not fail loud when the gateway publishes no address — it could silently fall back to public DNS (#5007)" >&2

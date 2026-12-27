@@ -650,7 +650,8 @@ data:
      what the name must resolve to.
 
      ONE function for this region (no argument) and for every follower (its
-     kubeconfig and its name). FAIL-LOUD: a gateway without an address exits
+     kubeconfig and its name). A gateway may get its address late: the function
+     waits up to ten minutes for it. FAIL-LOUD: a gateway without one exits
      non-zero rather than push over the public path. The readiness probe is
      the sync-confirm; the pod prefers a node without the gateway, so its
      answer is the proof for the pods that need the pin.
@@ -666,16 +667,16 @@ data:
       [ -n "${HARBOR_HOST}" ] || { echo "[harbor-prewarm] FATAL: HARBOR_PUBLIC_URL yielded an empty registry host — cannot pin (#5007)"; exit 1; }
       if [ -n "${GATEWAY_LB_SVC_NAME:-}" ]; then
         _pin_attempt=1
-        while [ "${_pin_attempt}" -le 20 ]; do
+        while [ "${_pin_attempt}" -le 60 ]; do
           _pin_ips=$(kubectl ${_pin_kc:+--kubeconfig "${_pin_kc}"} get svc "${GATEWAY_LB_SVC_NAME}" -n "${GATEWAY_LB_SVC_NAMESPACE}" -o jsonpath='{.status.loadBalancer.ingress[*].ip}' 2>/dev/null || true)
           [ -z "${_pin_ips}" ] || break
-          echo "[harbor-prewarm] ${_pin_who}: gateway Service ${GATEWAY_LB_SVC_NAMESPACE}/${GATEWAY_LB_SVC_NAME} has no load balancer address yet (attempt ${_pin_attempt}/20); retry in 3s"
+          echo "[harbor-prewarm] ${_pin_who}: gateway Service ${GATEWAY_LB_SVC_NAMESPACE}/${GATEWAY_LB_SVC_NAME} has no load balancer address yet (attempt ${_pin_attempt}/60); retry in 10s"
           _pin_attempt=$((_pin_attempt+1))
-          sleep 3
+          sleep 10
         done
       fi
       if [ -z "${_pin_ips}" ]; then
-        echo "[harbor-prewarm] FATAL: ${_pin_who}: the gateway Service ${GATEWAY_LB_SVC_NAMESPACE:-}/${GATEWAY_LB_SVC_NAME:-<unset>} publishes no load balancer address (status.loadBalancer.ingress). Its ClusterIP does not answer from every node, so it is not used. Refusing to push over the flaky public DNS path (#5007). Give the gateway Service an address, or name the right Service (registryPivot.localRegistryHostPin.gatewayServiceName), then re-trigger."
+        echo "[harbor-prewarm] FATAL: ${_pin_who}: the gateway Service ${GATEWAY_LB_SVC_NAMESPACE:-}/${GATEWAY_LB_SVC_NAME:-<unset>} publishes no load balancer address after 10 minutes: its status.loadBalancer.ingress is empty, or the Service does not exist. Its ClusterIP does not answer from every node, so it is not used. Refusing to push over the flaky public DNS path (#5007). Give the gateway Service an address, or name the right Service (registryPivot.localRegistryHostPin.gatewayServiceName), then re-trigger."
         exit 1
       fi
       _cdns_key="cutover-registry-pin.server"

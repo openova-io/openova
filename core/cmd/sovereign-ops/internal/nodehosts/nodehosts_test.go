@@ -55,12 +55,26 @@ func TestPin(t *testing.T) {
 		"an alias on another line is replaced too":  {"198.51.100.7 other " + host + " # x\n" + own, own + line(first), true},
 		"an empty file gets the line":               {"", line(first), true},
 		"a file without a last newline stays whole": {strings.TrimSuffix(own, "\n"), own + line(first), true},
+		"a line added after it is no difference":    {line(first) + own, line(first) + own, false},
+		"the line twice becomes one":                {line(first) + own + line(first), own + line(first), true},
+		"a shorter text leaves no old end":          {own + "198.51.100.7 " + strings.Repeat("x", 300) + " " + host + "\n", own + line(first), true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			f := hostsFile(t, c.old)
+			before := time.Date(2020, 1, 1, 0, 0, 0, 0, time.UTC)
+			if err := os.Chtimes(f, before, before); err != nil {
+				t.Fatal(err)
+			}
 			changed, err := pin(f, host, first)
 			if err != nil || changed != c.changed || read(t, f) != c.want {
 				t.Fatalf("changed=%v err=%v file:\n%s\nwant changed=%v:\n%s", changed, err, read(t, f), c.changed, c.want)
+			}
+			info, err := os.Stat(f)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if written := !info.ModTime().Equal(before); written != c.changed {
+				t.Fatalf("the file was written: %v, want %v", written, c.changed)
 			}
 		})
 	}
@@ -124,7 +138,7 @@ func TestMain_FollowsTheService(t *testing.T) {
 				}
 				_, _ = io.WriteString(w, c.answers[n])
 			})
-			if _, err := Main(ctx, []string{"--host", host, "--service", "kube-system/gateway", "--hosts-file", file}, io.Discard); err != nil {
+			if _, err := Main(ctx, []string{"--host", host, "--service", "kube-system/gateway", "--hosts-file", file, "--health-address", "127.0.0.1:0"}, io.Discard); err != nil {
 				t.Fatal(err)
 			}
 			if requests <= len(c.answers) || read(t, file) != c.want {
@@ -141,6 +155,7 @@ func TestMain_Usage(t *testing.T) {
 		{"--host", "two words", "--service", "a/b"},
 		{"--host", host, "--service", "gateway"},
 		{"--host", host, "--service", "a/b", "more"},
+		{"--host", host, "--service", "a/b", "--health-address", "no address"},
 	} {
 		if _, err := Main(context.Background(), args, io.Discard); err == nil {
 			t.Errorf("%q is accepted", args)

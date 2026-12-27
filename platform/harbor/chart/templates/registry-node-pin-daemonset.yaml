@@ -13,6 +13,10 @@ the cutover's DaemonSet registry-pivot writes (tests/registry-pins.sh holds the
 two texts equal). It lives here because this chart runs in every region, while
 a second region keeps the cutover chart suspended.
 
+A Pod is Ready only while its node's file gives gateway.host the Service's
+present address: a node without the line shows as a Pod that is not Ready. The
+liveness probe fails when the program no longer begins a watch.
+
 The container is root because /etc/hosts belongs to root; it has no capability,
 a read-only root file system and that one file of the node. It runs on every
 node, tainted ones too. Its image is releaseSyncLogin.image: one pin.
@@ -105,6 +109,23 @@ spec:
             - --host={{ required "gateway.host is required with crossRegion.regionLocal" .Values.gateway.host }}
             - --service={{ $namespace }}/{{ $service }}
             - --hosts-file=/host/etc/hosts
+            - --health-address=:8080
+          ports:
+            - name: health
+              containerPort: 8080
+          livenessProbe:
+            httpGet:
+              path: /livez
+              port: health
+            initialDelaySeconds: 10
+            periodSeconds: 60
+            timeoutSeconds: 5
+          readinessProbe:
+            httpGet:
+              path: /readyz
+              port: health
+            periodSeconds: 15
+            timeoutSeconds: 5
           securityContext:
             runAsUser: 0
             allowPrivilegeEscalation: false
@@ -113,7 +134,9 @@ spec:
               drop: [ALL]
           resources:
             requests:
-              cpu: 5m
+              # One watch that is idle but for an event in five minutes, and
+              # five small answers a minute.
+              cpu: 1m
               memory: 16Mi
             limits:
               cpu: 100m

@@ -11,7 +11,9 @@
 //
 // It watches the one Service; nothing is polled. The API server ends a watch
 // after watchSeconds and the next one begins with the object as it is, which
-// also restores a line another program took out.
+// also restores a line another program took out. GET /readyz answers 200 only
+// while the node's file gives the name the Service's present address, GET
+// /livez while watches begin (health.go).
 package nodehosts
 
 import (
@@ -69,25 +71,34 @@ func (s service) address() string {
 }
 
 // Main runs until ctx ends: sovereign-ops node-registry-pin --host <name>
-// --service <namespace>/<name> [--hosts-file <path>].
+// --service <namespace>/<name> [--hosts-file <path>] [--health-address <address>].
 func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error) {
 	fs := flag.NewFlagSet("node-registry-pin", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	host := fs.String("host", "", "the registry's host name")
 	svc := fs.String("service", "", "the region's gateway Service, <namespace>/<name>")
 	file := fs.String("hosts-file", "/host/etc/hosts", "the node's hosts file")
+	health := fs.String("health-address", ":8080", "where /livez and /readyz answer")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
 	namespace, name, ok := strings.Cut(*svc, "/")
 	if fs.NArg() > 0 || !hostName.MatchString(*host) || !ok || namespace == "" || name == "" {
-		return nil, errors.New("usage: sovereign-ops node-registry-pin --host <name> --service <namespace>/<name> [--hosts-file <path>]")
+		return nil, errors.New("usage: sovereign-ops node-registry-pin --host <name> --service <namespace>/<name> [--hosts-file <path>] [--health-address <address>]")
 	}
+	st := &state{host: *host, file: *file, began: time.Now()}
+	stop, err := st.serve(ctx, *health)
+	if err != nil {
+		return nil, err
+	}
+	defer stop()
 	for {
+		st.begin()
 		err := watch(ctx, namespace, name, func(s service) error {
 			ip := s.address()
+			st.see(ip)
 			if ip == "" {
-				_, _ = fmt.Fprintf(stderr, "%s has no load balancer address yet: %s stays as it is\n", *svc, *file)
+				_, _ = fmt.Fprintf(stderr, "%s has no load balancer address: %s stays as it is\n", *svc, *file)
 				return nil
 			}
 			changed, err := pin(*file, *host, ip)
@@ -111,12 +122,14 @@ func Main(ctx context.Context, args []string, stderr io.Writer) ([]string, error
 }
 
 // pin makes "<ip> <host> <marker>" the one line of file that names host. Every
-// other line stays. The file is rewritten in place, because it is a bind mount
-// of a single file and a rename would leave the node's own copy untouched.
+// other line stays, and a file that is right already is not written.
 func pin(file, host, ip string) (bool, error) {
 	old, err := os.ReadFile(file) // #nosec G304 -- the hosts file the chart mounts
 	if err != nil {
 		return false, err
+	}
+	if pinned(string(old), host, ip) {
+		return false, nil
 	}
 	var kept []string
 	for _, line := range strings.Split(strings.TrimSuffix(string(old), "\n"), "\n") {
@@ -125,15 +138,48 @@ func pin(file, host, ip string) (bool, error) {
 		}
 	}
 	body := strings.TrimPrefix(strings.Join(append(kept, ip+" "+host+" "+marker), "\n")+"\n", "\n")
-	if body == string(old) {
-		return false, nil
-	}
-	f, err := os.OpenFile(file, os.O_WRONLY|os.O_TRUNC, 0) // #nosec G304 -- as above
+	f, err := os.OpenFile(file, os.O_WRONLY, 0) // #nosec G304 -- as above
 	if err != nil {
 		return false, err
 	}
-	_, err = f.WriteString(body)
+	err = overwrite(f, body)
 	return err == nil, errors.Join(err, f.Close())
+}
+
+// overwrite makes body the whole text of f, in place: the hosts file is a bind
+// mount of a single file, and a rename would leave the node's own copy
+// untouched. The text goes over the old one in one write and only then is a
+// longer old end cut off, so at no moment is the file empty.
+func overwrite(f *os.File, body string) error {
+	if _, err := f.WriteString(body); err != nil {
+		return err
+	}
+	if err := f.Truncate(int64(len(body))); err != nil {
+		return err
+	}
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Size() != int64(len(body)) {
+		return fmt.Errorf("%s holds %d bytes after a write of %d", f.Name(), info.Size(), len(body))
+	}
+	return nil
+}
+
+// pinned says whether text names host on one line only, the managed one with
+// address ip.
+func pinned(text, host, ip string) bool {
+	var found []string
+	for _, line := range strings.Split(text, "\n") {
+		if names(line, host) {
+			found = append(found, line)
+		}
+	}
+	return len(found) == 1 && found[0] == ip+" "+host+" "+marker
 }
 
 // names says whether a line of a hosts file gives host an address.
@@ -190,6 +236,10 @@ func watch(ctx context.Context, namespace, name string, each func(service) error
 				return err
 			}
 			if err := each(s); err != nil {
+				return err
+			}
+		case "DELETED":
+			if err := each(service{}); err != nil {
 				return err
 			}
 		case "ERROR":
