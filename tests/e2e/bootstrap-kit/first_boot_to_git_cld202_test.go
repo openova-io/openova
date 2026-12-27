@@ -33,7 +33,7 @@ import (
 var cld202Values = map[string]map[string]string{
 	"hetzner": {"POWERDNS_DNSDIST_HOSTPORT": "true"},
 	"huawei":  cld202HostPortPack,
-	"local":   cld202HostPortPack,
+	"local":   cld202LocalPack,
 	"aws":     cld202AWSPack,
 }
 
@@ -59,6 +59,14 @@ var cld202HostPortPack = map[string]string{
 	"SOVEREIGN_GATEWAY_HTTPS_PORT":       "443",
 	"SOVEREIGN_GATEWAY_HTTP_PORT":        "80",
 }
+
+// cld202LocalPack adds the API's processor request, which must fit the pack's
+// one machine (SVC-620); no substitutes file ever wrote it.
+var cld202LocalPack = func() map[string]string {
+	m := maps.Clone(cld202HostPortPack)
+	m["CATALYST_API_CPU_REQUEST"] = "100m"
+	return m
+}()
 
 // cld202Gone are the keys no substitutes file may carry: the eight moved to
 // the overlays and the three nothing reads.

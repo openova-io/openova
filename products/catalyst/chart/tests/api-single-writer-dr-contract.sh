@@ -130,4 +130,69 @@ else
   echo "  SKIP (bootstrap-kit not in tree — packaged-chart run)"
 fi
 
+echo "[api-single-writer-dr] Case 6: the autoscaler's maximum is one and no value raises it (SVC-620)"
+helm template smoke . --show-only templates/api-hpa.yaml > "$TMP/hpa.yaml"
+for key in minReplicas maxReplicas; do
+  if ! grep -qE "^  ${key}: 1\$" "$TMP/hpa.yaml"; then
+    echo "FAIL: the HorizontalPodAutoscaler of catalyst-api has no '${key}: 1'. See ${DOC_REF}." >&2
+    exit 1
+  fi
+  for n in 0 3; do
+    if helm template smoke . --show-only templates/api-hpa.yaml \
+      --set "catalystApi.hpa.${key}=${n}" > /dev/null 2> "$TMP/hpa.err"; then
+      echo "FAIL: catalystApi.hpa.${key}=${n} renders; a second replica splits the store. See ${DOC_REF}." >&2
+      exit 1
+    fi
+    if ! grep -q "catalystApi.hpa.${key} must be 1" "$TMP/hpa.err"; then
+      echo "FAIL: catalystApi.hpa.${key}=${n} fails for another reason:" >&2
+      cat "$TMP/hpa.err" >&2
+      exit 1
+    fi
+  done
+done
+helm template smoke . --set catalystApi.hpa.enabled=false > "$TMP/no-hpa.yaml"
+if grep -qE '^# Source: .*/templates/api-hpa\.yaml$' "$TMP/no-hpa.yaml"; then
+  echo "FAIL: catalystApi.hpa.enabled=false still renders the HorizontalPodAutoscaler." >&2
+  exit 1
+fi
+echo "  PASS (minReplicas 1, maxReplicas 1, another number fails the render, enabled=false leaves it out)"
+
+echo "[api-single-writer-dr] Case 7: the processor request fits the measured use, so the autoscaler's figure means something (SVC-620)"
+# 1553 % of the old request of 100m, the highest reading of an installed Sovereign.
+MEASURED_USE_M=1553
+# cpu_of <requests|limits> <file>: the container's figure in thousandths of a core.
+cpu_of() {
+  awk -v want="$1:" '
+    $1 == "resources:" { r = 1; next }
+    r && ($1 == "requests:" || $1 == "limits:") { s = $1; next }
+    r && s == want && $1 == "cpu:" { v = $2 }
+    END { gsub(/"/, "", v); if (v ~ /m$/) { sub(/m$/, "", v) } else { v *= 1000 } print v + 0 }' "$2"
+}
+REQUEST_M="$(cpu_of requests "$TMP/api.yaml")"
+LIMIT_M="$(cpu_of limits "$TMP/api.yaml")"
+TARGET="$(awk '$1 == "averageUtilization:" { v = $2 } END { print v + 0 }' "$TMP/hpa.yaml")"
+if [ "$REQUEST_M" -le 0 ] || [ "$REQUEST_M" -gt "$LIMIT_M" ] || [ $((MEASURED_USE_M * 100)) -ge $((TARGET * REQUEST_M)) ]; then
+  echo "FAIL: catalyst-api requests ${REQUEST_M}m (limit ${LIMIT_M}m): the measured use of ${MEASURED_USE_M}m" >&2
+  echo "      does not stay below the target of ${TARGET} % of the request." >&2
+  exit 1
+fi
+helm template smoke . --show-only templates/api-deployment.yaml \
+  --set catalystApi.resources.requests.cpu=100m > "$TMP/api-small.yaml"
+if [ "$(cpu_of requests "$TMP/api-small.yaml")" != 100 ]; then
+  echo "FAIL: catalystApi.resources.requests.cpu does not reach the Deployment." >&2
+  exit 1
+fi
+echo "  PASS (request ${REQUEST_M}m, limit ${LIMIT_M}m, target ${TARGET} %)"
+
+echo "[api-single-writer-dr] Case 8: slot 13 hands the request over, and its default is the chart's (SVC-620)"
+if [ -n "$KIT_SLOT" ] && [ -f "$KIT_SLOT/clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml" ]; then
+  if ! grep -qF "cpu: \"\${CATALYST_API_CPU_REQUEST:=${REQUEST_M}m}\"" "$KIT_SLOT/clusters/_template/bootstrap-kit/13-bp-catalyst-platform.yaml"; then
+    echo "FAIL: slot 13 does not set the request from CATALYST_API_CPU_REQUEST with the default ${REQUEST_M}m." >&2
+    exit 1
+  fi
+  echo "  PASS (CATALYST_API_CPU_REQUEST, default ${REQUEST_M}m)"
+else
+  echo "  SKIP (bootstrap-kit not in tree — packaged-chart run)"
+fi
+
 echo "[api-single-writer-dr] ALL PASS — control-plane DR contract intact (404-during-outage → 200-on-failback is deliberate, ${DOC_REF})"

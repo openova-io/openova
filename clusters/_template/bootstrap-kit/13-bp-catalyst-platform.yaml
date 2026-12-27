@@ -2013,6 +2013,12 @@ spec:
       # values.yaml defaults it false so mothership / catalyst-zero on contabo is
       # unaffected.
       avoidControlPlane: true
+      # SVC-620: the processor request of the API, by default its limit (the
+      # chart's values.yaml says why). A pack whose machines cannot spare two
+      # cores sets the key in its provider-variables.
+      resources:
+        requests:
+          cpu: "${CATALYST_API_CPU_REQUEST:=2000m}"
     # ─── Sovereign-side region seeding (DoD D5) ─────────────────────
     # regionsJson — JSON-array literal of the canonical multi-region
     # RegionSpec[] this Sovereign was provisioned with. Threaded
