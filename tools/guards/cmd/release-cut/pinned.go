@@ -7,6 +7,8 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+
+	"github.com/openova-io/openova/tools/guards/internal/publishedcharts"
 )
 
 // The release set of a cut (release) is the charts whose files changed after their version was
@@ -33,7 +35,6 @@ var (
 	seedVersion  = regexp.MustCompile(`(?m)^    version:[ \t]*(\S.*)$`)
 	registerRow  = regexp.MustCompile(`^  - chart:[ \t]*(\S.*)$`)
 	registerHead = regexp.MustCompile(`(?m)^unpublished:[ \t]*$`)
-	libraryChart = regexp.MustCompile(`(?m)^type:[ \t]*["']?library\b`)
 	yamlDocument = regexp.MustCompile(`(?m)^---.*$`)
 )
 
@@ -100,34 +101,6 @@ func readIfThere(file string) (string, error) {
 	return string(text), err
 }
 
-// chartFolders are the charts a cut can publish, name to folder: every platform/<x>/chart and
-// products/<x>/chart (the folders the release set is formed of) that is no library.
-func chartFolders(worktree string) (map[string]string, error) {
-	folders := map[string]string{}
-	for _, tree := range []string{"platform", "products"} {
-		files, err := filepath.Glob(filepath.Join(worktree, tree, "*", "chart", "Chart.yaml"))
-		if err != nil {
-			return nil, err
-		}
-		for _, f := range files {
-			text, err := os.ReadFile(filepath.Clean(f))
-			if err != nil {
-				return nil, err
-			}
-			m := chartNameLine.FindSubmatch(text)
-			if m == nil || libraryChart.Match(text) {
-				continue
-			}
-			rel, err := filepath.Rel(worktree, filepath.Dir(f))
-			if err != nil {
-				return nil, err
-			}
-			folders[string(m[1])] = filepath.ToSlash(rel)
-		}
-	}
-	return folders, nil
-}
-
 // registered is whether the register declares the chart a known gap of the catalogue.
 func registered(register, name string) bool {
 	for _, l := range strings.Split(register, "\n") {
@@ -164,7 +137,7 @@ func (s pinState) readPins(o cutOptions, w gitRepo) error {
 	if err != nil {
 		return err
 	}
-	folders, err := chartFolders(w.dir)
+	folders, err := publishedcharts.Folders(w.dir)
 	if err != nil {
 		return err
 	}
@@ -262,7 +235,7 @@ func (s pinState) refuseHoles(o cutOptions, w gitRepo, pins []chartPin, later fu
 // dropRegistered takes the rows of the register away whose charts have a folder: every pin of such
 // a chart is published once the cut is. The comment above a row goes with it.
 func dropRegistered(worktree string) error {
-	folders, err := chartFolders(worktree)
+	folders, err := publishedcharts.Folders(worktree)
 	if err != nil {
 		return err
 	}

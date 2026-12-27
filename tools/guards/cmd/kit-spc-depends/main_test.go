@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/openova-io/openova/tools/guards/internal/kitunits"
 )
 
 // ---------------------------------------------------------------- the verdict, without tools
@@ -266,7 +268,7 @@ func TestPackSubstitutes(t *testing.T) {
 }
 `,
 	})
-	got, err := packSubstitutes(filepath.Join(root, "p"))
+	got, err := kitunits.PackSubstitutes(filepath.Join(root, "p"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -274,7 +276,7 @@ func TestPackSubstitutes(t *testing.T) {
 	if strings.Join(got, "|") != want {
 		t.Fatalf("got %q, want %q", strings.Join(got, "|"), want)
 	}
-	none, err := packSubstitutes(filepath.Join(root, "absent"))
+	none, err := kitunits.PackSubstitutes(filepath.Join(root, "absent"))
 	if err != nil || len(none) != 0 {
 		t.Fatalf("a pack without either file: %q %v, want none and no error", none, err)
 	}
@@ -282,9 +284,9 @@ func TestPackSubstitutes(t *testing.T) {
 
 func TestPlan(t *testing.T) {
 	files := map[string]string{
-		baseVars:      "K=1\n",
-		secondaryVars: "K=2\n",
-		sharedKit:     "resources: []\n",
+		kitunits.BaseVars:      "K=1\n",
+		kitunits.SecondaryVars: "K=2\n",
+		kitunits.SharedKit:     "resources: []\n",
 		"clusters/_template/providers/beta/kit/kustomization.yaml":  "resources: []\n",
 		"clusters/_template/providers/gamma/kit/kustomization.yaml": "resources: []\n",
 		"infra/providers/alpha/pack.yaml":                           "{}\n",
@@ -294,14 +296,14 @@ func TestPlan(t *testing.T) {
 	}
 	root := write(t, files)
 	work := t.TempDir()
-	units, err := plan(root, work)
+	units, err := kitunits.Plan(root, work)
 	if err != nil {
 		t.Fatal(err)
 	}
 	var got []string
 	for _, u := range units {
 		var vs []string
-		for _, v := range u.vars {
+		for _, v := range u.Vars {
 			vs = append(vs, filepath.Base(v))
 		}
 		got = append(got, u.String()+" "+strings.Join(vs, "+"))
@@ -321,8 +323,8 @@ func TestPlan(t *testing.T) {
 	if err != nil || string(b) != "K=3\n" {
 		t.Fatalf("pack-alpha.env: %q %v, want K=3", b, err)
 	}
-	delete(files, secondaryVars)
-	if _, err := plan(write(t, files), work); err == nil || !strings.Contains(err.Error(), secondaryVars) {
+	delete(files, kitunits.SecondaryVars)
+	if _, err := kitunits.Plan(write(t, files), work); err == nil || !strings.Contains(err.Error(), kitunits.SecondaryVars) {
 		t.Fatalf("a missing value set: %v, want an error that names it", err)
 	}
 }
@@ -392,12 +394,12 @@ const toDriver = "  dependsOn:\n    - name: bp-secrets-store-csi\n      namespac
 // bp-store renders it only as a test hook, which its release does not enable.
 func fixture() map[string]string {
 	t := map[string]string{
-		baseVars:                          "APP_SSO=false\nSECONDARY_HR_SUSPEND=false\n",
-		secondaryVars:                     "SECONDARY_HR_SUSPEND=true\n",
-		"infra/providers/alpha/pack.yaml": "{}\n",
+		kitunits.BaseVars:                                          "APP_SSO=false\nSECONDARY_HR_SUSPEND=false\n",
+		kitunits.SecondaryVars:                                     "SECONDARY_HR_SUSPEND=true\n",
+		"infra/providers/alpha/pack.yaml":                          "{}\n",
 		"infra/providers/alpha/provider-substitutes.yaml.tftpl":    "APP_SSO: \"true\"\nOTHER: \"${computed}\"\n",
 		"infra/providers/beta/pack.yaml":                           "{}\n",
-		sharedKit:                                                  "resources:\n  - 08-store.yaml\n  - 15b-driver.yaml\n  - 13-console.yaml\n  - 25-app.yaml\n",
+		kitunits.SharedKit:                                         "resources:\n  - 08-store.yaml\n  - 15b-driver.yaml\n  - 13-console.yaml\n  - 25-app.yaml\n",
 		"clusters/_template/bootstrap-kit/08-store.yaml":           hr("08", "bp-store", "bp-store", ""),
 		"clusters/_template/bootstrap-kit/15b-driver.yaml":         hr("15b", "bp-secrets-store-csi", "bp-secrets-store-csi", "  dependsOn:\n    - name: bp-store\n"),
 		"clusters/_template/bootstrap-kit/13-console.yaml":         hr("13", "bp-console", "bp-console", "  suspend: ${SECONDARY_HR_SUSPEND:=false}\n"+toDriver),

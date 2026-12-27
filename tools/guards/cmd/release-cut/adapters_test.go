@@ -17,6 +17,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/openova-io/openova/tools/guards/internal/publishedcharts"
 )
 
 const (
@@ -93,7 +95,7 @@ func digestOf(b []byte) string {
 }
 
 func nameVersion(text []byte) (string, string) {
-	n, v := chartNameLine.FindSubmatch(text), chartVersionLine.FindSubmatch(text)
+	n, v := publishedcharts.NameLine.FindSubmatch(text), chartVersionLine.FindSubmatch(text)
 	if n == nil || v == nil {
 		return "", ""
 	}
