@@ -62036,7 +62036,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "The registry of the parent does not fill its disk. Before, it had no schedule for garbage collection, and its retention runs had ended in Error since at least 24 December; on 27 December the disk of its node was 6.8 percent free, close to the 5 percent at which workloads are evicted. First the cause of the failing retention runs is found and repaired. Then the schedule for retention and for garbage collection is set by code. The cache of the pull-through projects is never emptied as a remedy. Proof: a retention run and a garbage collection started by the schedule both end in Success on the parent, the used space falls, and an image that an installation uses can still be pulled."
+  delivers: "The registry of the parent does not fill its disk. Before, it had no schedule for garbage collection, and its retention runs had ended in Error since at least 24 December; on 27 December the disk of its node was 6.8 percent free, close to the 5 percent at which workloads are evicted. Its own trial run found about 67 GiB of layers that nothing uses, and its disk filled by 17 GiB in three hours. Four of the five stored retention rules name no algorithm, and their runs end in Error. Now the harbor Blueprint sets three things as desired state: retention rules that are complete (a stored rule without an algorithm is repaired, not only a new one written), a garbage collection every night, and the removal of uploads that were never finished. The cache of the pull-through projects is never emptied as a remedy. Proof: a retention run and a garbage collection started by the schedule both end in Success on the parent, for every rule; an old unfinished upload is gone and a running one is not; the used space falls; a schedule removed by hand comes back; and an image that an installation uses can still be pulled."
 - id: CTL-626
   title: "The parent no longer holds the database of the removed flow engine"
   area: CTL
@@ -62437,3 +62437,128 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A race in the control-plane API is seen in the round and not on an installation. Before, a test wrote the variable `clusterMeshAgents` (`clustermesh_agents_test.go:33`) while a goroutine left behind by `TestStartupClusterMeshRetry_SelfHealsTransientKubeconfigMiss` still read it (`clustermesh.go:563`). A reading found writes only in tests, so the program itself seems free of this race; that is confirmed first, and repaired if it is not so. Now the test waits for its goroutine to end, and the check round runs the package under the race detector. Proof: `go test -race` over the package is green ten times in a row, and the round is red on the old test."
+- id: SEC-616
+  title: "A shared database server's passwords stay in the namespaces that need them"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Only the namespaces that use a database can read its password. Before, the Postgres Blueprint marked the password Secrets of a server for mirroring into every namespace: on an installation with two regions 366 copies stood in 61 namespaces, and gate step SEC-G11.1 was red. The mark comes from the annotations that the database operator inherits to its Secrets, and it only merges them, so a removed annotation would stay. Now the chart sets the mirroring marks to \"false\" on the server and on the connection Secret, and the mirroring controller then removes the copies it made. Proof: the chart's render test covers the eight shared servers and four of single Organizations and is red on the old chart; on an installation the copies are gone after the upgrade, every application still reaches its database, and SEC-G11.1 is green."
+- id: SEC-617
+  title: "The passwords that every namespace could read are replaced by themselves"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A database password that was readable too widely opens nothing any more. Follow-up of SEC-616. Before, the upgrade removed the copies of the passwords, but the passwords themselves stayed valid on an installation that had run with the fault. Now the superuser and application passwords of each shared database server are replaced once after the upgrade, as desired state and without a step by hand; the consumers take the new password without a lasting interruption, both regions end with the same one, and a server created after the repair is left as it is. Proof: on an installation upgraded from the faulty version the old passwords are refused, every application of the shared servers answers in both regions, and a second reconcile replaces nothing."
+- id: SEC-618
+  title: "The secret guard sees a Secret that is mirrored everywhere because no list is given"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A change that would spread a Secret into every namespace is stopped before it is merged. Follow-up of SEC-616. Before, guard G6 (`scripts/secret-guards.py`) judged only a namespace list that is there and is empty or a pattern. A Secret marked for automatic mirroring without any list goes into every namespace as well, and it passed. Now the mark without a list is judged like an empty list, also where it stands in annotations that an operator inherits to its Secrets. Every place that the wider rule finds is repaired or stands in the guard's baseline with its reason. Proof: the self-test holds the case of SEC-616 and is red on the old guard, and the guard is green over the tree."
+- id: NET-625
+  title: "An installation on two providers states how far its regions lie apart"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The console and the gate know that an installation on two providers survives the loss of a site. Before, the merged outputs of the two providers kept the region separation \"none\", so gate steps NET-G12.1 to NET-G12.3 were red; in another case \"site\" was stated although two regions shared a cloud region. Now the separation is computed over all regions of all providers: \"site\" when every region lies in its own cloud region, \"zone\" when cloud regions repeat but every pair of cloud region and zone differs, else \"none\". The parent corrects the record of an existing installation when it starts, without a step by hand. Proof: one table of cases is read by the tests of the merge and of a single provider, and NET-G12.1 to NET-G12.3 are green on an installation on two providers."
+- id: NET-626
+  title: "A new installation has a web application firewall in front of its gateway"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The public hosts of a new installation are protected against known attacks from the first day. Before, NET-257 and NET-259 delivered the firewall and its place in the console, but nothing creates one on a new installation: gate check NET-G15 requires it and is red, while ADR-0038 (WF6) leaves it to the choice of each installation. Now a decision record settles the default, and one change creates the firewall object in every region and moves the gateway's listeners to the inner ports (`SOVEREIGN_GATEWAY_HTTPS_PORT` and `SOVEREIGN_GATEWAY_HTTP_PORT`). Before that is switched on, four points are settled: the front answers for the zones in which Organizations get their hosts, not only for the installation's own name; the console's redirect route no longer binds to port 80; on a cloud where the gateway is served through a load balancer Service the traffic passes the front as well; and a second firewall object that would claim the same ports of the same nodes is not reported as ready. At least one public host blocks and one only detects, since NET-G15 measures both. No node port is used. Proof: NET-G15 (WAF-1 to WAF-5) is green in every region of a new installation, and a host in an Organization's zone still answers over HTTPS."
