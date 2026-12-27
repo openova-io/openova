@@ -12,6 +12,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"sync"
 	"testing"
 	"time"
 
@@ -20,9 +21,11 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/watch"
 	dynamicfake "k8s.io/client-go/dynamic/fake"
 	"k8s.io/client-go/kubernetes"
 	kfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/offer"
@@ -88,19 +91,19 @@ func commerceTestUntil(t *testing.T, what string, fn func() bool) {
 }
 
 func TestOfferSourceStartsWhenTheClusterIsKnown(t *testing.T) {
-	stop := make(chan struct{})
-	defer close(stop)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
 	v7, _ := commerceTestOffer(t, 7, "2.590")
 	var client kubernetes.Interface
-	s := &offerSource{client: func() kubernetes.Interface { return client }, stop: stop}
-	if cm, synced := s.CommerceOffer(); cm != nil || synced {
+	s := &offerSource{ctx: ctx, wait: time.Second, client: func() kubernetes.Interface { return client }}
+	if cm, synced := s.CommerceOffer(ctx); cm != nil || synced {
 		t.Fatalf("without a cluster: %v, %v; want nil, false", cm, synced)
 	}
 	cs := kfake.NewSimpleClientset(commerceTestCM("catalyst-system", v7), commerceTestCM("other", []byte("{}")))
 	client = cs
 	var got *corev1.ConfigMap
 	commerceTestUntil(t, "the ConfigMap is read", func() bool {
-		cm, synced := s.CommerceOffer()
+		cm, synced := s.CommerceOffer(ctx)
 		got = cm
 		return synced && cm != nil
 	})
@@ -112,7 +115,7 @@ func TestOfferSourceStartsWhenTheClusterIsKnown(t *testing.T) {
 		t.Fatal(err)
 	}
 	commerceTestUntil(t, "the deletion is seen", func() bool {
-		cm, synced := s.CommerceOffer()
+		cm, synced := s.CommerceOffer(ctx)
 		return synced && cm == nil
 	})
 }
@@ -126,22 +129,7 @@ func TestCommerceOfferRoute(t *testing.T) {
 	v7, h7 := commerceTestOffer(t, 7, "2.590")
 	decoy, _ := commerceTestOffer(t, 9, "9.990")
 	cs := kfake.NewSimpleClientset(commerceTestCM("catalyst-system", v7), commerceTestCM("other", decoy))
-	f, err := k8scache.NewFactory(k8scache.Config{
-		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
-		Registry: k8scache.NewRegistry(),
-		Clusters: []k8scache.ClusterRef{{ID: "c1", DynamicClient: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme()), CoreClient: cs}},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(f.Stop)
-	if err := f.Start(context.Background()); err != nil {
-		t.Fatal(err)
-	}
-	d := goldenDeps()
-	d.h = &handler.Handler{}
-	d.h.SetK8sCache(f, nil, "")
-	r := buildRouter(d)
+	r := commerceTestRouter(t, context.Background(), cs)
 	get := func() *httptest.ResponseRecorder {
 		rec := httptest.NewRecorder()
 		r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/commerce/offer", nil))
@@ -167,6 +155,122 @@ func TestCommerceOfferRoute(t *testing.T) {
 	if rec.Body.String() != string(def) || rec.Header().Get("X-Offer-Version") != "0" {
 		t.Fatalf("served version %s; want the default offer byte for byte, version 0", rec.Header().Get("X-Offer-Version"))
 	}
+}
+
+// commerceTestRouter is the router over a started informer cache of one
+// cluster, read through cs; ctx is the life of the process.
+func commerceTestRouter(t *testing.T, ctx context.Context, cs kubernetes.Interface) http.Handler {
+	t.Helper()
+	f, err := k8scache.NewFactory(k8scache.Config{
+		Logger:   slog.New(slog.NewTextHandler(io.Discard, nil)),
+		Registry: k8scache.NewRegistry(),
+		Clusters: []k8scache.ClusterRef{{ID: "c1", DynamicClient: dynamicfake.NewSimpleDynamicClient(runtime.NewScheme()), CoreClient: cs}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(f.Stop)
+	if err := f.Start(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	d := goldenDeps()
+	d.h = &handler.Handler{}
+	d.h.SetK8sCache(f, nil, "")
+	d.ctx = ctx
+	return buildRouter(d)
+}
+
+// TestCommerceOfferFirstRequestAfterTheStart: the informer opens when the
+// router is built, before any request, and the first request waits for a list
+// that is still on its way instead of answering 503.
+func TestCommerceOfferFirstRequestAfterTheStart(t *testing.T) {
+	t.Setenv("CATALYST_SELF_DEPLOYMENT_ID", "")
+	t.Setenv("SOVEREIGN_FQDN", "")
+	v7, _ := commerceTestOffer(t, 7, "2.590")
+	cs := kfake.NewSimpleClientset(commerceTestCM("catalyst-system", v7))
+	listed, release := make(chan struct{}, 1), make(chan struct{})
+	cs.PrependReactor("list", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		listed <- struct{}{}
+		<-release
+		return false, nil, nil
+	})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	r := commerceTestRouter(t, ctx, cs)
+	select {
+	case <-listed:
+	case <-time.After(5 * time.Second):
+		close(release)
+		t.Fatal("no list of the ConfigMap before the first request")
+	}
+	time.AfterFunc(200*time.Millisecond, func() { close(release) })
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/commerce/offer", nil))
+	if rec.Code != http.StatusOK || rec.Body.String() != string(v7) {
+		t.Fatalf("the first request: status %d, body %.80s; want 200 with the committed offer", rec.Code, rec.Body.String())
+	}
+}
+
+// TestOfferSourceWaitsNoLongerThanItsBound: while the list is refused, a call
+// returns false after the wait, not before it, and at once when its request
+// has ended.
+func TestOfferSourceWaitsNoLongerThanItsBound(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cs := kfake.NewSimpleClientset()
+	cs.PrependReactor("list", "configmaps", func(k8stesting.Action) (bool, runtime.Object, error) {
+		return true, nil, errors.New("refused")
+	})
+	const wait = 300 * time.Millisecond
+	s := &offerSource{ctx: ctx, wait: wait, client: func() kubernetes.Interface { return cs }}
+	begin := time.Now()
+	cm, synced := s.CommerceOffer(ctx)
+	if took := time.Since(begin); cm != nil || synced || took < wait || took > wait+2*time.Second {
+		t.Fatalf("%v, %v after %s; want nil, false after %s", cm, synced, took, wait)
+	}
+	s.wait = time.Minute
+	gone, end := context.WithCancel(ctx)
+	end()
+	begin = time.Now()
+	if _, synced := s.CommerceOffer(gone); synced || time.Since(begin) > 5*time.Second {
+		t.Fatalf("%v after %s for a request that has ended; want false at once", synced, time.Since(begin))
+	}
+}
+
+// TestOfferSourceIsOneInformerForTheLifeOfItsContext: the start and many calls
+// at once open one watch, and it stops when the context ends.
+func TestOfferSourceIsOneInformerForTheLifeOfItsContext(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	cs := kfake.NewSimpleClientset()
+	watches := make(chan *watch.FakeWatcher, 20)
+	cs.PrependWatchReactor("configmaps", func(k8stesting.Action) (bool, watch.Interface, error) {
+		w := watch.NewFake()
+		watches <- w
+		return true, w, nil
+	})
+	s := &offerSource{ctx: ctx, wait: 5 * time.Second, client: func() kubernetes.Interface { return cs }}
+	s.start()
+	var wg sync.WaitGroup
+	for range 10 {
+		wg.Go(func() {
+			if cm, synced := s.CommerceOffer(ctx); cm != nil || !synced {
+				t.Errorf("%v, %v; want nil, true: the cluster has no ConfigMap", cm, synced)
+			}
+		})
+	}
+	wg.Wait()
+	var w *watch.FakeWatcher
+	select {
+	case w = <-watches:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no watch of the ConfigMap")
+	}
+	if n := len(watches); n != 0 {
+		t.Fatalf("%d more watches; want one informer", n)
+	}
+	cancel()
+	commerceTestUntil(t, "the watch stops with the context", w.IsStopped)
 }
 
 func TestCommerceOfferRouteWithoutTheCache(t *testing.T) {

@@ -11,6 +11,7 @@ import (
 	"io"
 	"log/slog"
 	"math/big"
+	"net"
 	"net/http"
 	"net/smtp"
 	"net/url"
@@ -22,6 +23,7 @@ import (
 	"github.com/valkey-io/valkey-go"
 
 	"github.com/openova-io/openova/core/services/auth/store"
+	"github.com/openova-io/openova/core/services/shared/mailsettings"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
@@ -40,6 +42,8 @@ type Handler struct {
 	FromEmail          string
 	SMTPUser           string
 	SMTPPass           string
+	// SMTPSettingsDir is the mounted mail login of the installation; it wins over the SMTP fields above.
+	SMTPSettingsDir string
 }
 
 // --- Request / Response types ---
@@ -72,8 +76,8 @@ type logoutRequest struct {
 }
 
 type tokenResponse struct {
-	AccessToken  string     `json:"token"`
-	RefreshToken string     `json:"refresh_token"`
+	AccessToken  string      `json:"token"`
+	RefreshToken string      `json:"refresh_token"`
 	User         *store.User `json:"user"`
 }
 
@@ -124,11 +128,11 @@ func (h *Handler) GoogleLogin(w http.ResponseWriter, r *http.Request) {
 }
 
 // Magic link brute-force hardening (#81):
-// - Code TTL reduced from 15m → 5m (smaller attack window).
-// - Max 5 wrong verify attempts per code; the 6th wrong attempt invalidates
-//   the code (deletes `magic:<email>` and `magic:<email>:attempts`).
-// - Per-IP leaky bucket: at most `magicRateMax` verify attempts per
-//   `magicRateWindow` per source IP.
+//   - Code TTL reduced from 15m → 5m (smaller attack window).
+//   - Max 5 wrong verify attempts per code; the 6th wrong attempt invalidates
+//     the code (deletes `magic:<email>` and `magic:<email>:attempts`).
+//   - Per-IP leaky bucket: at most `magicRateMax` verify attempts per
+//     `magicRateWindow` per source IP.
 const (
 	// magicCodeTTL — how long an issued 6-digit sign-in code stays valid.
 	//
@@ -655,20 +659,46 @@ func generateCode() (string, error) {
 	return fmt.Sprintf("%06d", n.Int64()), nil
 }
 
+// mailLogin returns the mail login for one send and the TLS settings that
+// belong to it.
+//
+// With SMTPSettingsDir (every Sovereign) the login is the one the
+// installation's own mail server wrote, read now. Its host is the server's
+// public mail name, so the certificate is verified against it, as the console
+// API does for its sign-in mail. Without the directory (the parent) the
+// SMTP_* variables apply; there the host is a cluster-internal Service name
+// that no public certificate carries.
+func (h *Handler) mailLogin() (mailsettings.Settings, *tls.Config, error) {
+	if h.SMTPSettingsDir != "" {
+		login, err := mailsettings.Load(h.SMTPSettingsDir)
+		if err != nil {
+			return mailsettings.Settings{}, nil, err
+		}
+		return login, &tls.Config{ServerName: login.Host, MinVersion: tls.VersionTLS12}, nil
+	}
+	return mailsettings.Settings{
+		Host: h.SMTPHost, Port: h.SMTPPort, From: h.FromEmail, User: h.SMTPUser, Password: h.SMTPPass,
+	}, &tls.Config{ServerName: h.SMTPHost, InsecureSkipVerify: true}, nil //nolint:gosec // G402: the parent alone, unchanged: a cluster-internal name no public certificate carries
+}
+
 // sendCodeEmail delivers the magic link code via SMTP.
 // Uses a custom SMTP client to set a proper EHLO hostname (scratch containers lack /etc/hostname)
 // and authenticates with PLAIN when SMTP_USER/SMTP_PASS are configured.
 func (h *Handler) sendCodeEmail(to, code string) error {
-	addr := h.SMTPHost + ":" + h.SMTPPort
+	login, tlsConfig, err := h.mailLogin()
+	if err != nil {
+		return err
+	}
+	addr := net.JoinHostPort(login.Host, login.Port)
 	// RFC 5322 §3.6.1: Date is a REQUIRED originator field; Stalwart relays
 	// as-composed. #5116 stamped the other two composers (billing Mailer +
 	// catalyst-api PIN mail) but missed this one — the mail every funnel
-	// customer receives arrived with no Date header (hw256 walk:
+	// customer receives arrived with no Date header (a browser walk:
 	// msg.get('Date')==None on 2/2 samples), breaking client sorting and
 	// feeding spam scoring.
 	msg := fmt.Sprintf(
 		"Date: %s\r\nFrom: %s\r\nTo: %s\r\nSubject: Your login code\r\n\r\nYour login code: %s\r\n",
-		time.Now().Format(time.RFC1123Z), h.FromEmail, to, code,
+		time.Now().Format(time.RFC1123Z), login.From, to, code,
 	)
 
 	conn, err := smtp.Dial(addr)
@@ -680,18 +710,17 @@ func (h *Handler) sendCodeEmail(to, code string) error {
 	if err := conn.Hello("openova.io"); err != nil {
 		return fmt.Errorf("smtp ehlo: %w", err)
 	}
-	if h.SMTPUser != "" && h.SMTPPass != "" {
+	if login.User != "" && login.Password != "" {
 		// Upgrade to TLS before sending credentials (STARTTLS on port 587).
-		tlsConfig := &tls.Config{ServerName: h.SMTPHost, InsecureSkipVerify: true}
 		if err := conn.StartTLS(tlsConfig); err != nil {
 			return fmt.Errorf("smtp starttls: %w", err)
 		}
-		auth := smtp.PlainAuth("", h.SMTPUser, h.SMTPPass, h.SMTPHost)
+		auth := smtp.PlainAuth("", login.User, login.Password, login.Host)
 		if err := conn.Auth(auth); err != nil {
 			return fmt.Errorf("smtp auth: %w", err)
 		}
 	}
-	if err := conn.Mail(h.FromEmail); err != nil {
+	if err := conn.Mail(login.From); err != nil {
 		return fmt.Errorf("smtp mail: %w", err)
 	}
 	if err := conn.Rcpt(to); err != nil {

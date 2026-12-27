@@ -70,12 +70,17 @@ spec:
     # 5432 tcp SYN"). hw128's region-kill walk never caught it: those
     # writes ran via kubectl exec (unix socket — never crossed the
     # wire). Only a live multi-instance join exercises this path.
+    # The status port too: a primary that loses the API server asks its peers'
+    # instance managers (/failsafe) whether it is cut off, and its liveness
+    # probe fails when they do not answer.
     - from:
         - podSelector:
             matchLabels:
               cnpg.io/cluster: {{ include "cnpg-pair.primaryName" . }}
       ports:
         - port: 5432
+          protocol: TCP
+        - port: {{ .Values.cnpgPair.networkPolicy.operatorStatusPort }}
           protocol: TCP
     # CNPG operator status + metrics probe — without this the operator
     # cannot extract the primary instance's status and the Cluster phase
@@ -207,12 +212,17 @@ spec:
     # at "Creating a new replica" (dial timeout to replica-rw:5432), exactly
     # the primary side's own-cluster gap (lines above). hw130 caught this
     # live (24h wedge). Mirror the primary carve-out.
+    # The status port too: a primary that loses the API server asks its peers'
+    # instance managers (/failsafe) whether it is cut off, and its liveness
+    # probe fails when they do not answer.
     - from:
         - podSelector:
             matchLabels:
               cnpg.io/cluster: {{ include "cnpg-pair.replicaName" . }}
       ports:
         - port: 5432
+          protocol: TCP
+        - port: {{ .Values.cnpgPair.networkPolicy.operatorStatusPort }}
           protocol: TCP
     # CNPG operator status + metrics probe — the replica side selects its
     # own instance CR Pods, so it needs the same operator carve-out as the

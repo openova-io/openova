@@ -37,19 +37,22 @@
  * therefore only needs the deployment id + an optional resolved
  * sovereign FQDN to mirror the same chrome.
  *
+ * Inside the signed-in console the frame is NOT this component's job:
+ * SovereignConsoleLayout mounts one ConsoleFrame around every route, and
+ * PortalShell only fills that frame's header slots. It draws the frame
+ * itself only for the routes outside that layout (`/provision/...`,
+ * `/app/...`), so there is never a frame inside a frame.
+ *
  * Per docs/INVIOLABLE-PRINCIPLES.md #4 (never hardcode), every layout
  * value is a Tailwind utility (so it follows core/console's CSS), not
  * an inlined px / hex.
  */
 
+import { useContext, useEffect } from 'react'
 import type { ReactNode } from 'react'
-import { Sidebar } from './Sidebar'
-import { SovereignSidebar } from './SovereignSidebar'
-import { ThemeToggle } from '@/components/ThemeToggle'
-import { NotificationBell } from '@/shared/ui/notifications'
-import { ProfileMenu } from '@/widgets/auth/ProfileMenu'
-import { DETECTED_MODE } from '@/shared/lib/detectMode'
-import { ReadinessChip, OperationBanner } from '@/components/ReadinessChip'
+import { createPortal } from 'react-dom'
+import { ConsoleFrameChrome } from './ConsoleFrame'
+import { ConsoleFrameContext } from './consoleFrameContext'
 
 interface PortalShellProps {
   /** Stable deploymentId from the URL parameter. */
@@ -76,68 +79,47 @@ export function PortalShell({
   headerSlotRight,
   children,
 }: PortalShellProps) {
-  // PortalShell is the single chrome owner for both surfaces (mother +
-  // chroot). The ONLY mode-aware bit is the sidebar's URL prefix:
-  //   - Mother (/sovereign/provision/$id): Sidebar with /provision/$id/X URLs
-  //   - Chroot (console.<sov-fqdn>):       SovereignSidebar with clean /X URLs
-  // Both render the same shape (w-56 fixed aside, same nav layout).
-  // SovereignConsoleLayout above is auth-only on chroot — it does not
-  // render its own sidebar/header any more (would produce frame-in-frame).
-  const isSovereign = DETECTED_MODE.mode === 'sovereign'
-  return (
-    <div
-      className="flex min-h-screen bg-[var(--color-bg)] text-[var(--color-text)]"
-      data-testid="sov-portal-shell"
-    >
-      {isSovereign ? (
-        <SovereignSidebar sovereignFQDN={sovereignFQDN ?? ''} />
-      ) : (
-        <Sidebar deploymentId={deploymentId} sovereignFQDN={sovereignFQDN} />
-      )}
-      <div className="ml-56 flex flex-1 flex-col">
-        {/* Sovereign portal top header band — title-left, controls-right. */}
-        <header
-          data-testid="portal-header"
-          className="sticky top-0 z-40 flex h-14 items-center gap-3 border-b border-[var(--color-border)] bg-[var(--color-bg-2)]/90 px-4 backdrop-blur"
+  const frame = useContext(ConsoleFrameContext)
+  const setPageScope = frame?.setPageScope
+
+  useEffect(() => {
+    if (!setPageScope) return
+    setPageScope({ deploymentId, sovereignFQDN })
+    return () => setPageScope(null)
+  }, [setPageScope, deploymentId, sovereignFQDN])
+
+  const headerLeft = (
+    <>
+      {pageTitle ? (
+        <h1
+          data-testid="portal-header-title"
+          className="truncate text-base font-semibold text-[var(--color-text-strong)]"
         >
-          <div
-            data-testid="portal-header-left"
-            className="flex min-w-0 flex-1 items-center gap-3"
-          >
-            {pageTitle ? (
-              <h1
-                data-testid="portal-header-title"
-                className="truncate text-base font-semibold text-[var(--color-text-strong)]"
-              >
-                {pageTitle}
-              </h1>
-            ) : null}
-            {headerSlotLeft}
-          </div>
-          <div
-            data-testid="portal-header-right"
-            className="flex shrink-0 items-center gap-3"
-          >
-            {headerSlotRight}
-            {/* #3925 surface D — readiness chip on every page. Click →
-                Dashboard. Only rendered once a deploymentId is resolved
-                (on the chroot it's empty for one render while
-                /sovereign/self resolves; the chip then mounts). */}
-            {deploymentId ? <ReadinessChip deploymentId={deploymentId} /> : null}
-            <NotificationBell />
-            <ThemeToggle />
-            {/* Issue #750 — signed-in user identity in the top-right
-                slot (anonymous renders [Sign in], signed-in renders the
-                email-initial avatar with a Sign-out dropdown). */}
-            <ProfileMenu />
-          </div>
-        </header>
-        {/* #3925 surface D — operation-in-progress banner. Renders null
-            in every state except `operation` (DECISION: banner + toggle,
-            not auto-flip-back). */}
-        {deploymentId ? <OperationBanner deploymentId={deploymentId} /> : null}
-        <main className="flex-1 p-8">{children}</main>
-      </div>
-    </div>
+          {pageTitle}
+        </h1>
+      ) : null}
+      {headerSlotLeft}
+    </>
+  )
+
+  if (frame) {
+    return (
+      <>
+        {frame.leftSlot ? createPortal(headerLeft, frame.leftSlot) : null}
+        {frame.rightSlot ? createPortal(headerSlotRight, frame.rightSlot) : null}
+        {children}
+      </>
+    )
+  }
+
+  return (
+    <ConsoleFrameChrome
+      deploymentId={deploymentId}
+      sovereignFQDN={sovereignFQDN}
+      headerLeft={headerLeft}
+      headerRight={headerSlotRight}
+    >
+      {children}
+    </ConsoleFrameChrome>
   )
 }

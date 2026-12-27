@@ -360,9 +360,9 @@ secretRegions:
 # Gitea's push mirror and sync on commit. Every creation of a repository by the
 # controllers and the API makes the repository on each follower and then the
 # push mirror (core/controllers/pkg/gitea/followers.go);
-# templates/mirror-backfill-job.yaml does both once for every repository the
-# writer holds, as soon as each follower answers (the follower is reached over
-# the mesh, which comes up after the install). followers: the follower region
+# templates/mirror-backfill-job.yaml, a CronJob, does both for every repository
+# the writer holds, as soon as each follower answers (the follower is reached
+# over the mesh, which comes up after the install). followers: the follower region
 # ids, spaces between them (slot 10: SOVEREIGN_REPLICA_REGION; empty on a
 # Sovereign of one region). Nothing of it renders where platformRepos.follower
 # is true. A follower's Git server is reached through the stub Service
@@ -371,8 +371,13 @@ secretRegions:
 mirror:
   followers: ""
   image: "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4"
-  # The backfill waits for each Git server this many times, 30 seconds apart.
-  waitAttempts: 690
+  # The backfill runs at this schedule, one run at a time, and so never gives up
+  # on a follower that comes late; with everything in step a run only reads.
+  # It never pushes over a commit that only a follower holds: that run fails.
+  schedule: "*/10 * * * *"
+  # One run waits for each Git server this many times, 30 seconds apart, and
+  # then fails, so that a missing follower is seen; the next run tries again.
+  waitAttempts: 20
   # Gitea pushes again at this interval what a sync on commit did not carry.
   interval: "8h0m0s"
   # The cutover copies these into each region itself and rewrites them there

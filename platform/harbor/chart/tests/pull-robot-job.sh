@@ -65,7 +65,7 @@ assert binding["subjects"] == [{"kind": "ServiceAccount", "name": "harbor-pull-r
 assert job["metadata"]["name"].startswith("harbor-pull-robot-"), job["metadata"]["name"]
 assert job["metadata"]["namespace"] == "harbor"
 assert "helm.sh/hook" not in (job["metadata"].get("annotations") or {}), "the Job must not be a Helm hook"
-assert pod["restartPolicy"] == "Never"
+assert pod["restartPolicy"] == "OnFailure"
 assert pod["serviceAccountName"] == "harbor-pull-robot"
 assert pod["automountServiceAccountToken"] is True
 assert pod["securityContext"]["runAsNonRoot"] is True

@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-27T05:30:04Z` |
+| Last refreshed | `2026-12-27T09:00:02Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,23 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-27T08:33 | [#11452](https://github.com/openova-io/openova/pull/11452) | #7087 | fix(bootstrap): after the seed only the Git root writes the  |
+| 2026-12-27T08:03 | [#11451](https://github.com/openova-io/openova/pull/11451) | #7087 | docs(plan): twenty repairs found by a customer's order and a |
+| 2026-12-27T08:23 | [#11450](https://github.com/openova-io/openova/pull/11450) | #7087 | docs(plan): 24 merged repairs carry their merge commit |
+| 2026-12-27T08:02 | [#11449](https://github.com/openova-io/openova/pull/11449) | #7087 | fix(console): the menu stays on every page, a link survives  |
+| 2026-12-27T07:48 | [#11448](https://github.com/openova-io/openova/pull/11448) | #7087 | fix(catalyst-platform): the storefront's sign-in mail and th |
+| 2026-12-27T07:27 | [#11447](https://github.com/openova-io/openova/pull/11447) | #7087 | docs(plan): five merged repairs get the size of their change |
+| 2026-12-27T07:45 | [#11446](https://github.com/openova-io/openova/pull/11446) | #7087 | fix(catalyst-api): the first storefront visitor after a star |
+| 2026-12-27T07:27 | [#11445](https://github.com/openova-io/openova/pull/11445) | #7087 | fix(catalyst-api): the audit list shows only events that wer |
+| 2026-12-27T07:15 | [#11444](https://github.com/openova-io/openova/pull/11444) | #7087 | fix(network-policies): let the instances of one database clu |
+| 2026-12-27T06:48 | [#11443](https://github.com/openova-io/openova/pull/11443) | #7087 | docs(plan): fifteen repairs found on 27 December, with point |
+| 2026-12-27T07:14 | [#11442](https://github.com/openova-io/openova/pull/11442) | #7087 | fix(handover): a Sovereign gets its cloud installation docum |
+| 2026-12-27T06:50 | [#11440](https://github.com/openova-io/openova/pull/11440) | #7087 | fix(bootstrap-kit): a first-boot Job waits for a late neighb |
+| 2026-12-27T06:41 | [#11439](https://github.com/openova-io/openova/pull/11439) | #11423 | fix(notification): the chart pins the image with the repaire |
+| 2026-12-27T06:22 | [#11438](https://github.com/openova-io/openova/pull/11438) | #7087 | docs(plan): three repairs found on a standing pair on 27 Dec |
+| 2026-12-27T06:25 | [#11437](https://github.com/openova-io/openova/pull/11437) | #7087 | fix(catalyst-api): a new Sovereign keeps the links between i |
+| 2026-12-27T06:50 | [#11436](https://github.com/openova-io/openova/pull/11436) | #7087 | fix(gitea): fill the second region's Git server again until  |
+| 2026-12-27T05:52 | [#11435](https://github.com/openova-io/openova/pull/11435) | #7087 | docs(plan): nine tasks found on 26 and 27 December, with poi |
 | 2026-12-27T04:56 | [#11434](https://github.com/openova-io/openova/pull/11434) | #11425 | fix(secrets-lib): a generated value two regions share is bor |
 | 2026-12-27T04:56 | [#11433](https://github.com/openova-io/openova/pull/11433) | #7087 | fix(catalyst-api): an install that converges after its budge |
 | 2026-12-27T04:55 | [#11432](https://github.com/openova-io/openova/pull/11432) | #7087 | fix(sovereign-ops): seed-repo commits with a fixed summary f |
@@ -320,23 +337,6 @@ flowchart LR
 | 2026-12-26T12:51 | [#11424](https://github.com/openova-io/openova/pull/11424) | #11233 | feat(model-gateway): opus, fable, sonnet and haiku by name,  |
 | 2026-12-26T12:33 | [#11423](https://github.com/openova-io/openova/pull/11423) | #7087 | fix(notification): the sign-in mail says who asked, for what |
 | 2026-12-27T04:55 | [#11422](https://github.com/openova-io/openova/pull/11422) | #7087 | fix(cnpg-pair): the function test has kubectl and reaches th |
-| 2026-12-26T12:33 | [#11421](https://github.com/openova-io/openova/pull/11421) | #7087 | fix(console): a refused own cloud key moves the focus to the |
-| 2026-12-26T12:26 | [#11420](https://github.com/openova-io/openova/pull/11420) | #11411 | docs(plan): twenty tasks found on 26 December, with points |
-| 2026-12-26T11:53 | [#11419](https://github.com/openova-io/openova/pull/11419) | #7087 | fix(wordpress-tenant): each hook Job holds the managed-by la |
-| 2026-12-26T11:59 | [#11418](https://github.com/openova-io/openova/pull/11418) | #7087 | fix(nodes): a node never changes its own packages |
-| 2026-12-26T11:23 | [#11417](https://github.com/openova-io/openova/pull/11417) | #7087 | fix(auth): a slow way to the mail service no longer refuses  |
-| 2026-12-26T11:29 | [#11416](https://github.com/openova-io/openova/pull/11416) | #7087 | fix(secrets-lib): the copy of the function test's database a |
-| 2026-12-26T10:45 | [#11415](https://github.com/openova-io/openova/pull/11415) | wrong(CTL-264) |  |
-| 2026-12-26T10:42 | [#11414](https://github.com/openova-io/openova/pull/11414) | #7087 | docs(plan): amend SOV-265, CTL-178 and CTL-264 and add five  |
-| 2026-12-26T11:47 | [#11413](https://github.com/openova-io/openova/pull/11413) | #7087 | fix(auth): the sign-in page and its API refuse a malformed a |
-| 2026-12-26T11:06 | [#11412](https://github.com/openova-io/openova/pull/11412) | #11409 | fix(console): Settings no longer asks for a model provider's |
-| 2026-12-26T10:38 | [#11411](https://github.com/openova-io/openova/pull/11411) | #11407 | docs(plan): five more repairs found on 26 December are tasks |
-| 2026-12-26T10:02 | [#11410](https://github.com/openova-io/openova/pull/11410) | #7087 | fix(console): fill the primary button in the brand colour (C |
-| 2026-12-26T09:57 | [#11409](https://github.com/openova-io/openova/pull/11409) | #11401 | feat(console): a sovereign-admin stores the models' key in S |
-| 2026-12-26T10:03 | [#11408](https://github.com/openova-io/openova/pull/11408) | #7087 | fix(sovereign-ops): wait for a file a candidate's mirror doe |
-| 2026-12-26T09:27 | [#11407](https://github.com/openova-io/openova/pull/11407) | #11403 | docs(plan): eleven repairs found on 26 December are tasks wi |
-| 2026-12-26T11:24 | [#11406](https://github.com/openova-io/openova/pull/11406) | #11389 | fix(powerdns): no manifest holds a mapping key twice |
-| 2026-12-26T09:08 | [#11405](https://github.com/openova-io/openova/pull/11405) | #7087 | docs(protocol): every merged repair counts as a task of the  |
 
 ---
 
