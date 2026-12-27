@@ -373,7 +373,8 @@ export async function logout(): Promise<void> {
   localStorage.removeItem('org-cart');
   localStorage.removeItem('org-checkout-tenant');
   localStorage.removeItem('org-checkout-tenant-slug');
-  localStorage.removeItem('org-checkout-attempt'); // lib/checkoutAttempt.ts
+  // An order without an answer stays (lib/checkoutAttempt.ts, kept per customer):
+  // forgotten here, the same customer would pay it again after signing in.
   for (let i = localStorage.length - 1; i >= 0; i--) {
     const k = localStorage.key(i);
     if (k && k.startsWith('org-tenant:')) localStorage.removeItem(k);

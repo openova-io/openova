@@ -23,6 +23,7 @@ import { join } from 'node:path';
 import { flushSync, mount, unmount } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { unansweredCheckout } from '../lib/checkoutAttempt';
 import CheckoutStep from './CheckoutStep.svelte';
 
 // The sentence a shortfall reads as, written out here so the copy the customer
@@ -103,7 +104,7 @@ async function settle() {
 const text = () => document.body.textContent ?? '';
 const purchaseButton = () =>
   Array.from(document.querySelectorAll('button')).find((b) =>
-    /Purchase ·|Launch my Organization/.test(b.textContent ?? ''),
+    /Purchase ·|Launch my Organization|Ask for my order/.test(b.textContent ?? ''),
   ) as HTMLButtonElement | undefined;
 const COVERED = '✓ Credit covers this order — no card charge needed.'; // read by the gate, FND-G23 row 85
 const voucherField = () => document.querySelector('input[placeholder="e.g. OPENOVA-DEV-2026"]') as HTMLInputElement;
@@ -427,7 +428,7 @@ describe('checkout — one purchase is paid once (Idempotency-Key)', () => {
     expect(checkoutKeys[0]).toBeTruthy();
     expect(new Set(checkoutKeys).size).toBe(1);
     // The purchase was answered: the next one is a new attempt.
-    expect(localStorage.getItem('org-checkout-attempt')).toBeNull();
+    expect(unansweredCheckout('user-1')).toBeNull();
   });
 
   it('the repeat after a refreshed session token carries the same key', async () => {

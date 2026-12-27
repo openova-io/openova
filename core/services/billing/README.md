@@ -27,7 +27,9 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
   judged one after the other under the customer's row lock.
 - **Same key, other content:** 422, nothing is written.
 - **A refused or failed attempt** leaves no key: the same key may run again.
-- **Two keys** are two orders.
+- **Two keys** are two orders, also for one Organization. So a client keeps what
+  it sent, with its key, and repeats exactly that until it has an answer; it
+  never builds the order again. The storefront does so, also over a reload.
 - **Scope:** a key belongs to one customer and one Organization; the ownership
   check runs first, also for a repeat.
 - **Keeping time:** 24 hours. A request without the header is a repeat when the
