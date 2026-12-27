@@ -43,6 +43,15 @@ func TestCreateOrg_SlugMgmtIsRefused(t *testing.T) {
 	assertReserved(t, "mgmt", createOrgAs(t, `{"slug":"mgmt","name":"Mgmt"}`))
 }
 
+// TestCreateOrg_ThePlatformsOwnRealmsAreRefused: the realm of the Sovereign
+// and the administration realm of the sign-in service are no Organization's
+// name, nor are the Gitea Orgs that hold the platform's own repositories.
+func TestCreateOrg_ThePlatformsOwnRealmsAreRefused(t *testing.T) {
+	for _, slug := range []string{"sovereign", "master", "openova", "catalog-sovereign"} {
+		assertReserved(t, slug, createOrgAs(t, `{"slug":"`+slug+`","name":"Taken"}`))
+	}
+}
+
 // TestCreateOrg_RefusesEveryReservedSlug: every word of reservedSlugs is
 // answered with HTTP 422, before the store is asked.
 func TestCreateOrg_RefusesEveryReservedSlug(t *testing.T) {

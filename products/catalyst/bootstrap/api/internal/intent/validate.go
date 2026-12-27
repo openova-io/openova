@@ -109,6 +109,35 @@ func Validate(obj *unstructured.Unstructured) field.ErrorList {
 	return errs
 }
 
+// organizationSchema is the key of the Organization's schema in the bundle.
+const organizationSchema = "orgs.openova.io/v1/Organization"
+
+// ReservedOrganizationSlug says whether slug is one of the names the
+// Organization definition reserves (the not.enum list of spec.slug): the
+// platform's own namespaces, sign-in realms, groups and Gitea Orgs. A door
+// that makes something under the name before it commits the Organization asks
+// here first. A bundle without that list is an error, never "not reserved".
+func ReservedOrganizationSlug(slug string) (bool, error) {
+	all, err := loadSchemas()
+	if err != nil {
+		return false, err
+	}
+	organization, ok := all[organizationSchema]
+	if !ok {
+		return false, fmt.Errorf("intent: the schema bundle holds no %s", organizationSchema)
+	}
+	slugSchema := organization.Properties["spec"].Properties["slug"]
+	if slugSchema.Not == nil || len(slugSchema.Not.Enum) == 0 {
+		return false, fmt.Errorf("intent: %s reserves no slug", organizationSchema)
+	}
+	for _, word := range slugSchema.Not.Enum {
+		if word == slug {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
 // toFieldError turns one error of the schema validator into a field error.
 func toFieldError(e error) *field.Error {
 	v, ok := e.(*openapierrors.Validation)

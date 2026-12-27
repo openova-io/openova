@@ -28,11 +28,13 @@ import (
 var tenantSlugRE = regexp.MustCompile(`^[a-z][a-z0-9-]{2,30}$`)
 
 // reservedSlugs are the slugs no Organization may take: platform names,
-// provider codes, retired zone codes, environment types, and every namespace
-// of the bootstrap kit, and the groups and roles of the Sovereign's realm (the
-// slug also names the Organization's group there). An Organization's slug names its namespace on the
-// host cluster, so a slug equal to a platform namespace would take that
-// namespace over. The words are those of the not.enum list of spec.slug in
+// provider codes, retired zone codes, environment types, every namespace of
+// the bootstrap kit and those the platform and Kubernetes make beside it, the
+// groups and roles of the Sovereign's realm (the slug also names the
+// Organization's group there), and the platform's own sign-in realms and Gitea
+// Orgs. An Organization's slug names its namespace on the host cluster, its
+// sign-in realm and its Gitea Org, so a slug equal to one of the platform's
+// would take that one over. The words are those of the not.enum list of spec.slug in
 // products/catalyst/chart/crds/organization.yaml without the words that name
 // a cloud provider: the Organization kind refuses those on its own, and
 // shared code names no provider. scripts/check-reserved-slugs.py keeps both
@@ -54,6 +56,9 @@ var reservedSlugs = func() map[string]bool {
 		admin catalyst-admin catalyst-developer catalyst-operator catalyst-owner catalyst-viewer
 		developer openova-users operator org-admin owner sovereign-admin sovereign-admins sovereign-ops
 		sovereign-viewers viewer
+		sovereign master openova catalog-sovereign
+		catalyst-policy-exceptions gateway-system knative-serving kube-node-lease kube-public
+		local-path-storage openova-system vcluster-system
 	`) {
 		m[s] = true
 	}

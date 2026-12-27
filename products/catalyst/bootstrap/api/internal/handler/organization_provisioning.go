@@ -755,6 +755,26 @@ func (h *Handler) HandleCreateOrganization(w http.ResponseWriter, r *http.Reques
 			"subdomain must match RFC 1123 label rules (lowercase, alphanumerics + hyphens, 1-63 chars)")
 		return
 	}
+	// The subdomain becomes the Organization's name, and with it the name of
+	// its namespace, its sign-in realm and its Gitea Org. The Organization
+	// itself is committed at a late step, so a reserved name is refused here,
+	// before anything is made under it.
+	reserved, err := intent.ReservedOrganizationSlug(subdomain)
+	if err != nil {
+		h.log.Error("org-provisioning: read the reserved Organization names", "err", err)
+		writeJSON(w, http.StatusInternalServerError, map[string]string{
+			"error":  "reserved-names-unreadable",
+			"detail": "the reserved Organization names cannot be read",
+		})
+		return
+	}
+	if reserved {
+		writeJSON(w, http.StatusUnprocessableEntity, map[string]string{
+			"error":  "subdomain-reserved",
+			"detail": fmt.Sprintf("the name %q is reserved for the platform; choose another subdomain", subdomain),
+		})
+		return
+	}
 	if email == "" || !strings.Contains(email, "@") {
 		writeBadRequest(w, "admin-email-invalid", "admin_email must be a valid email")
 		return

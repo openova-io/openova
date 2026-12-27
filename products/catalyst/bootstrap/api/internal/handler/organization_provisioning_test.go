@@ -316,6 +316,27 @@ func TestCreateOrganization_ValidationErrors(t *testing.T) {
 	}
 }
 
+// TestCreateOrganization_AReservedNameIsRefusedBeforeAnythingIsMade: the
+// platform's own realms, a Gitea Org of the platform and a platform namespace
+// are no Organization's name. The answer is 422 and the store holds no record,
+// so no step of the pipeline runs for such a name.
+func TestCreateOrganization_AReservedNameIsRefusedBeforeAnythingIsMade(t *testing.T) {
+	for _, name := range []string{"sovereign", "master", "openova", "kube-system", " Sovereign "} {
+		h, _, _, _, _ := newTestHandlerWithOrganizationDeps(t)
+		req := httptest.NewRequest(http.MethodPost, "/api/v1/organizations",
+			strings.NewReader(`{"subdomain":"`+name+`","admin_email":"a@b.test"}`))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.HandleCreateOrganization(w, req)
+		if w.Code != http.StatusUnprocessableEntity || !strings.Contains(w.Body.String(), "subdomain-reserved") {
+			t.Errorf("subdomain %q: got %d %s, want 422 subdomain-reserved", name, w.Code, w.Body.String())
+		}
+		if left := h.orgTenantDeps.Store.List(); len(left) != 0 {
+			t.Errorf("subdomain %q: %d records were made for a refused name", name, len(left))
+		}
+	}
+}
+
 func TestCreateOrganization_NoStoreReturns503(t *testing.T) {
 	h := &Handler{log: slog.New(slog.NewTextHandler(io.Discard, nil))}
 	h.SetOrganizationDeps(OrganizationDeps{}) // empty -> no store

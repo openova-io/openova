@@ -25,3 +25,25 @@ func TestOrganizationSampleReservedSlug(t *testing.T) {
 		t.Fatalf("the sample with the slug acme-co: %v", errs)
 	}
 }
+
+// TestThePlatformsOwnRealmsAreNoOrganizationsName: an Organization's slug names
+// its sign-in realm and its Gitea Org. The realms sovereign and master and the
+// platform's Gitea Orgs are refused by the schema and by
+// ReservedOrganizationSlug, and an ordinary name by neither.
+func TestThePlatformsOwnRealmsAreNoOrganizationsName(t *testing.T) {
+	obj := readSample(t, "organization-sample-reserved-slug.yaml")
+	for slug, want := range map[string]bool{
+		"sovereign": true, "master": true, "openova": true, "catalog-sovereign": true, "vcluster-system": true,
+		"acme-co": false, "sovereign-bank": false, "masters": false,
+	} {
+		if err := unstructured.SetNestedField(obj.Object, slug, "spec", "slug"); err != nil {
+			t.Fatal(err)
+		}
+		if refused := len(Validate(obj)) != 0; refused != want {
+			t.Errorf("slug %s: the schema refuses it: %v, want %v", slug, refused, want)
+		}
+		if got, err := ReservedOrganizationSlug(slug); err != nil || got != want {
+			t.Errorf("ReservedOrganizationSlug(%s) = %v, %v; want %v", slug, got, err, want)
+		}
+	}
+}

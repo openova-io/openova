@@ -156,16 +156,19 @@ func TestCreateOrganizationRefusesANameThatHasAFileOrRuns(t *testing.T) {
 	}
 }
 
-// The schema judges a create before the commit: the reserved slug mgmt.
+// The schema judges a create before the commit: the reserved slug mgmt, and the
+// names of the platform's own sign-in realms.
 func TestCreateOrganizationRefusesASpecItsSchemaRefuses(t *testing.T) {
-	f, _, d := newTest(t)
-	_, err := CreateOrganization(context.Background(), d, organization("mgmt"), testUser, gitwrite.ViaAPI)
-	var schema *SchemaError
-	if !errors.As(err, &schema) || !strings.Contains(err.Error(), "spec.slug") {
-		t.Fatalf("err %v; want a schema refusal of spec.slug", err)
-	}
-	if n := len(f.Commits()); n != 0 {
-		t.Fatalf("%d commits; want none", n)
+	for _, slug := range []string{"mgmt", "sovereign", "master"} {
+		f, _, d := newTest(t)
+		_, err := CreateOrganization(context.Background(), d, organization(slug), testUser, gitwrite.ViaAPI)
+		var schema *SchemaError
+		if !errors.As(err, &schema) || !strings.Contains(err.Error(), "spec.slug") {
+			t.Fatalf("%s: err %v; want a schema refusal of spec.slug", slug, err)
+		}
+		if n := len(f.Commits()); n != 0 {
+			t.Fatalf("%s: %d commits; want none", slug, n)
+		}
 	}
 }
 
