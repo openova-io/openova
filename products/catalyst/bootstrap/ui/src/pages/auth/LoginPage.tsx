@@ -43,6 +43,8 @@ const REFUSALS = new Map([
 interface IssueReply {
   ok?: boolean
   requestId?: string
+  /** false: the mail had no outcome yet when the page was answered. */
+  sent?: boolean
   error?: string
   retryAfterSec?: number
 }
@@ -127,6 +129,7 @@ export function LoginPage() {
       requestId: body.requestId,
     }
     if (next) params.next = next
+    if (body.sent === false) params.mail = 'pending'
     navigate({
       to: '/login/verify',
       search: params,

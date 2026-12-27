@@ -370,3 +370,30 @@ describe('LoginPage — deep-link `next` propagation (#1089)', () => {
     expect(fetchSpy).toHaveBeenCalled()
   })
 })
+
+describe('LoginPage — what the code page is told about the mail', () => {
+  async function searchAfter(answer: object): Promise<Record<string, string>> {
+    vi.stubGlobal(
+      'fetch',
+      vi.fn().mockResolvedValue(new Response(JSON.stringify(answer), { status: 200 })),
+    )
+    render(<LoginPage />)
+    const email = screen.getByTestId('login-email')
+    fireEvent.change(email, { target: { value: 'person@example.test' } })
+    fireEvent.submit(email.closest('form')!)
+    await waitFor(() => expect(navigateSpy).toHaveBeenCalled())
+    return (navigateSpy.mock.calls[0]![0] as { search: Record<string, string> }).search
+  }
+
+  it('passes on that the mail has no outcome yet', async () => {
+    const search = await searchAfter({ ok: true, requestId: 'req-1', sent: false })
+    expect(search.mail).toBe('pending')
+  })
+
+  it.each([{ ok: true, requestId: 'req-1', sent: true }, { ok: true, requestId: 'req-1' }])(
+    'says nothing about the mail on %j',
+    async (answer) => {
+      expect(await searchAfter(answer)).not.toHaveProperty('mail')
+    },
+  )
+})

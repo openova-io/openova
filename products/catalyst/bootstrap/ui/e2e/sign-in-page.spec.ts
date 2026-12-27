@@ -67,6 +67,25 @@ for (const width of [1280, 390]) {
       expect(text).not.toMatch(/call-this-number|made-up-state|oidc/)
     })
 
+    test('says that the code is on its way, and then that its mail failed', async ({ page }) => {
+      await openSignIn(page)
+      let failed = false
+      await page.route(ISSUE, (route) =>
+        route.fulfill({ json: { ok: true, requestId: 'req-1', sent: false } }),
+      )
+      await page.route(`${ISSUE}/req-1`, (route) => route.fulfill({ json: { failed } }))
+      await askForCode(page)
+      await expect(page.getByTestId('verify-mail-state')).toHaveText(
+        'Your 6-digit code is still on its way to',
+      )
+      failed = true
+      await expect(page.getByRole('heading', { name: 'Your code was not sent' })).toBeVisible({
+        timeout: 10_000,
+      })
+      await page.getByTestId('verify-new-code').click()
+      await expect(page.getByTestId('login-email')).toBeVisible()
+    })
+
     test('tells a failed connection and a server fault in its own words', async ({ page }) => {
       await openSignIn(page)
       await page.route(ISSUE, (route) => route.abort('connectionrefused'))

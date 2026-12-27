@@ -54,6 +54,17 @@ export function codeExpiryNotice(expiresInSec?: number | null): string {
 }
 
 /**
+ * The words in front of the address on the 6-digit screen.
+ *
+ * `sent: false` means that the mail had no outcome yet when the server
+ * answered: the code is valid and may still arrive. A server that does not
+ * report the field answers only after the mail was handed over.
+ */
+export function codeSentNotice(sent?: boolean): string {
+  return sent === false ? 'Your 6-digit code is still on its way to' : 'A 6-digit code was sent to';
+}
+
+/**
  * `true` when the error the verify call came back with means the code is gone
  * (expired, or burned by the attempt cap) rather than merely mistyped.
  *

@@ -6,7 +6,7 @@
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
   import { creditCoversOrder, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
-  import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
+  import { codeExpiryNotice, codeSentNotice, needsFreshCode } from '../lib/checkoutSignIn';
   import PinInput6 from './PinInput6.svelte';
 
   let cart = $state(readCart());
@@ -77,6 +77,8 @@
   // instead of a hardcoded sentence, which had drifted to twice the real TTL.
   // Null until the send call answers; codeExpiryNotice falls back then.
   let codeExpiresInSec = $state<number | null>(null);
+  // false while the mail had no outcome yet when the server answered.
+  let codeSent = $state<boolean | undefined>(undefined);
   let checkoutLoading = $state(false);
   let provisionError = $state('');
   let tenantId = $state('');
@@ -276,6 +278,7 @@
       // Render the expiry the server actually granted. An older server that
       // does not report it leaves this null and the notice falls back.
       codeExpiresInSec = typeof res?.expires_in_sec === 'number' ? res.expires_in_sec : null;
+      codeSent = res?.sent;
       authMode = 'verify';
     } catch (e: any) {
       authError = e instanceof RateLimitError ? e.message : 'We could not send the code. Please try again in a minute.';
@@ -302,6 +305,7 @@
     pinResetCounter += 1;
     authError = '';
     codeExpiresInSec = null;
+    codeSent = undefined;
   }
 
   async function handleVerify() {
@@ -560,7 +564,7 @@
         {:else}
           <form onsubmit={(e) => { e.preventDefault(); handleVerify(); }}>
             <p class="mb-2 text-center text-sm text-[var(--color-text-dim)]">
-              A 6-digit code was sent to
+              {codeSentNotice(codeSent)}
             </p>
             <div class="mb-5 flex justify-center">
               <button

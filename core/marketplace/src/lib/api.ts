@@ -320,7 +320,7 @@ export const getIndustries = async (): Promise<Industry[]> => {
 // state it instead of hardcoding a number that drifts (UAT row 84). Optional:
 // a server predating the field simply omits it and the client falls back.
 export const sendMagicLink = (email: string) =>
-  request<{ message: string; expires_in_sec?: number }>('/auth/magic-link', {
+  request<{ message: string; expires_in_sec?: number; sent?: boolean }>('/auth/magic-link', {
     method: 'POST',
     body: JSON.stringify({ email }),
   });

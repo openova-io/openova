@@ -4,6 +4,8 @@ import (
 	"net/http"
 
 	"github.com/go-chi/chi/v5"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/signinmail"
 )
 
 func registerPublicAuth(r chi.Router, d routeDeps) {
@@ -15,12 +17,14 @@ func registerPublicAuth(r chi.Router, d routeDeps) {
 	// PIN auth replaces the magic-link flow rejected by the founder
 	// (looks like phishing, 2026-05-03):
 	//   POST /api/v1/auth/pin/issue   — generate + email a 6-digit code
+	//   GET  /api/v1/auth/pin/issue/{requestId} — did that mail fail since
 	//   POST /api/v1/auth/pin/verify  — validate code + set session cookie
 	//
 	// The legacy /auth/callback and /auth/magic routes are kept as 302
 	// redirects to /login so any cached Keycloak redirect_uri bookmarks
 	// or stale magic-link emails degrade gracefully.
 	r.Post("/api/v1/auth/pin/issue", h.HandlePinIssue)
+	r.Get("/api/v1/auth/pin/issue/{requestId}", signinmail.HandleLateFailure)
 	r.Post("/api/v1/auth/pin/verify", h.HandlePinVerify)
 
 	// QA-loop iter-11 Cluster-A: tier-scoped session minting.
