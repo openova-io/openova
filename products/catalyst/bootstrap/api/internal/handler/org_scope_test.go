@@ -93,8 +93,9 @@ func TestPathIsOrgSafe(t *testing.T) {
 		// /api/v1/org/applications (allowlisted above) is the reachable path.
 		"/api/v1/sovereigns/29b7e14918178f7e/applications",
 		"/api/v1/sovereigns/29b7e14918178f7e/applications/shop",
-		// #4937 stays NARROW: the sibling catalyst/v1 app surfaces (endpoint
-		// mutation, launch-url) are NOT opened to Org sessions by this change.
+		// #4937 stays NARROW: the sibling endpoint surface is not opened to Org
+		// sessions, and launch-url only as a read (this check knows no method;
+		// TestOrgOwner_LaunchURL_* cover the read).
 		"/catalyst/v1/apps/uid-1/endpoints",
 		"/catalyst/v1/apps/uid-1/launch-url",
 		// #5401 — the DESTRUCTIVE deployment routes, named explicitly.

@@ -5,6 +5,7 @@
 package commerce
 
 import (
+	"context"
 	"encoding/json"
 	"log/slog"
 	"net/http"
@@ -21,8 +22,9 @@ import (
 // catalyst-system/commerce-offer, of the cluster that applies the intent.
 type OfferSource interface {
 	// CommerceOffer returns the ConfigMap, nil when the cluster has none,
-	// and false while the source has not synced.
-	CommerceOffer() (*corev1.ConfigMap, bool)
+	// and false while the source has not synced. It may wait a short time
+	// for the first sync, never longer than ctx.
+	CommerceOffer(ctx context.Context) (*corev1.ConfigMap, bool)
 }
 
 // OfferRoute is the route GET /api/v1/commerce/offer. It needs no
@@ -34,8 +36,8 @@ type OfferSource interface {
 //     default offer (version 0) the same way; it never answers 404.
 //   - 304 with the same headers and no body when If-None-Match names the
 //     content hash, or is "*".
-//   - 503 {"error":"cache-not-synced"} while Source has not synced, or when
-//     there is no Source.
+//   - 503 {"error":"cache-not-synced"} when Source has not synced within its
+//     short wait, or when there is no Source.
 //   - 503 {"error":"offer-invalid"} when the ConfigMap's offer.json fails
 //     offer.Parse: a reader must not price from it, and the default offer
 //     is not what this Sovereign sells.
@@ -54,7 +56,7 @@ func (c *OfferRoute) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		offerRefuse(w, "cache-not-synced")
 		return
 	}
-	cm, synced := c.Source.CommerceOffer()
+	cm, synced := c.Source.CommerceOffer(r.Context())
 	if !synced {
 		offerRefuse(w, "cache-not-synced")
 		return

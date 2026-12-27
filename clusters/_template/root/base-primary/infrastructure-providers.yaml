@@ -45,6 +45,10 @@ kind: Kustomization
 metadata:
   name: infrastructure-providers
   namespace: flux-system
+  annotations:
+    # First boot creates this object once; after the seed the Sovereign's own Git owns it
+    # (ADR-0017 decision 1; kustomization.yaml in this folder).
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
 spec:
   interval: 5m
   # NO dependsOn (pure bootstrap-kit-crs idiom): the Provider CR's only

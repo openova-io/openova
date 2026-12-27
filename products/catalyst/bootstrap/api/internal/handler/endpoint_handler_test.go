@@ -24,6 +24,7 @@ import (
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/launchapp"
 )
 
 // ── Test helpers ───────────────────────────────────────────────────
@@ -1254,7 +1255,7 @@ func TestFindApplicationByUID_NameFallback(t *testing.T) {
 	_, client := fakeEndpointDynamic(app)
 
 	t.Run("resolves by uid (primary)", func(t *testing.T) {
-		got, err := findApplicationByUID(context.Background(), client, "uid-qa-wp-123")
+		got, err := launchapp.Find(context.Background(), client, ApplicationGVR(), "uid-qa-wp-123")
 		if err != nil {
 			t.Fatalf("uid lookup: unexpected error %v", err)
 		}
@@ -1264,7 +1265,7 @@ func TestFindApplicationByUID_NameFallback(t *testing.T) {
 	})
 
 	t.Run("resolves by name (fallback — the grid instance-card key)", func(t *testing.T) {
-		got, err := findApplicationByUID(context.Background(), client, "qa-wp")
+		got, err := launchapp.Find(context.Background(), client, ApplicationGVR(), "qa-wp")
 		if err != nil {
 			t.Fatalf("name lookup: unexpected error %v — grid Open button would bypass SSO", err)
 		}
@@ -1273,14 +1274,14 @@ func TestFindApplicationByUID_NameFallback(t *testing.T) {
 		}
 		// The resolved CR must carry the org label so the launch-url builds
 		// the correct org-scoped hostname (not the empty-org HR fallback).
-		if org := extractOrgFromApp(got); org != "qa-omantel" {
+		if org := launchapp.OrgOf(got); org != "qa-omantel" {
 			t.Fatalf("name lookup: org %q, want qa-omantel", org)
 		}
 	})
 
 	t.Run("unknown key still errors", func(t *testing.T) {
-		if _, err := findApplicationByUID(context.Background(), client, "does-not-exist"); err == nil {
-			t.Fatal("expected errAppNotFound for an unknown uid/name")
+		if _, err := launchapp.Find(context.Background(), client, ApplicationGVR(), "does-not-exist"); err == nil {
+			t.Fatal("expected launchapp.ErrNotFound for an unknown uid/name")
 		}
 	})
 }

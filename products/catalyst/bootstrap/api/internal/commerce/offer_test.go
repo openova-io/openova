@@ -1,6 +1,7 @@
 package commerce
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -23,7 +24,9 @@ type offerStub struct {
 	synced bool
 }
 
-func (s *offerStub) CommerceOffer() (*corev1.ConfigMap, bool) { return s.cm, s.synced }
+func (s *offerStub) CommerceOffer(context.Context) (*corev1.ConfigMap, bool) {
+	return s.cm, s.synced
+}
 
 func offerTestDefault(t *testing.T) ([]byte, string) {
 	t.Helper()

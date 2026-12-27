@@ -112,8 +112,8 @@ spec:
         # permitted". This short root init (CAP_CHOWN/FOWNER only, no shell
         # privesc) re-owns the PVC to 33:33 once so all later uid-33 steps
         # succeed. Uses the wordpress image (not busybox) to satisfy the
-        # kyverno harbor-proxy single-glob rule (#3461). Validated live on
-        # omantel.biz demo Org (kom4dc) — pod reached Apache-serving. (#4152)
+        # kyverno harbor-proxy single-glob rule (#3461). Validated live on a
+        # demo Organization — pod reached Apache-serving. (#4152)
         - name: wp-fix-perms
           image: {{ include "bp-wordpress-tenant.wordpressImage" . | quote }}
           imagePullPolicy: {{ .Values.wordpress.image.pullPolicy }}
@@ -180,7 +180,7 @@ spec:
         # downloads.wordpress.org and (b) from github.com AT INSTALL TIME.
         # Cutover step-08 (`egress-block-test`) exists precisely to hold a
         # 10-minute deny-egress NetworkPolicy against github.com / ghcr.io /
-        # harbor.openova.io and require the cluster to reconcile green
+        # the mothership registry and require the cluster to reconcile green
         # through it — a customer Application that reaches GitHub to install
         # cannot exist on a sovereign Sovereign (Pillar 5, ADR-0002).
         #
@@ -340,6 +340,45 @@ spec:
                 if (isset($_SERVER['HTTP_X_FORWARDED_PROTO']) && $_SERVER['HTTP_X_FORWARDED_PROTO'] === 'https') {
                   $_SERVER['HTTPS'] = 'on';
                 }
+                /* openova-install-gate: the installer page makes its first
+                   visitor the administrator. Only the oidc-config hook
+                   installs (wp-cli, never over HTTP), so the page is closed
+                   for good, whatever route reaches this Pod. An uninstalled
+                   site answers every other page with a redirect to it. */
+                if (PHP_SAPI !== 'cli' && array_intersect(array('install.php', 'setup-config.php'), array(basename((string) ($_SERVER['SCRIPT_FILENAME'] ?? '')), basename((string) ($_SERVER['SCRIPT_NAME'] ?? ''))))) {
+                  http_response_code(503);
+                  header('Retry-After: 30');
+                  header('Cache-Control: no-store');
+                  header('Content-Type: text/plain; charset=utf-8');
+                  exit('This site is being prepared. Please try again in a moment.');
+                }
+                {{- if .Values.oidc.enabled }}
+                /* openova-sign-in-gate: installed, but the hook has not
+                   written the sign-in settings yet. WordPress registers an
+                   action set before wp-settings.php runs. The kubelet probe
+                   gets a bare 200: the Pod is healthy, and a 503 would keep
+                   `helm --wait` from ever reaching the hook. */
+                if (PHP_SAPI !== 'cli') {
+                  $GLOBALS['wp_filter']['muplugins_loaded'][0]['openova_sign_in_gate'] = array(
+                    'accepted_args' => 0,
+                    'function' => function () {
+                      $s = get_option('openid_connect_generic_settings');
+                      if (is_array($s) && !empty($s['client_id']) && !empty($s['client_secret'])) {
+                        return;
+                      }
+                      if (strpos((string) ($_SERVER['HTTP_USER_AGENT'] ?? ''), 'kube-probe/') === 0) {
+                        http_response_code(200);
+                        exit;
+                      }
+                      http_response_code(503);
+                      header('Retry-After: 30');
+                      header('Cache-Control: no-store');
+                      header('Content-Type: text/plain; charset=utf-8');
+                      exit('This site is being prepared. Please try again in a moment.');
+                    },
+                  );
+                }
+                {{- end }}
                 {{- if eq $mediaStore "s3" }}
                 /* ADR-0015 D6: wp-content is rebuilt from the image on every
                    Pod start — plugin/theme installs from wp-admin would be
