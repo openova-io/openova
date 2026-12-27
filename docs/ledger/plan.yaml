@@ -59511,3 +59511,229 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "After a hand-over the Sovereign itself keeps the mesh Secrets, the replication and input Secrets of the second region and the network registry up to date from the first minute, with no restart of its API."
+- id: SVC-615
+  title: "The notification chart pins the image with the repaired sign-in mail"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A Sovereign's own notification service, and the one a parent offers to its children, send the sign-in mail of SVC-611. Before, the chart still named the image built before that repair, so the old mail left although the repair was on main. The chart names the digest of the image built from 1ccb896108. A parent that already runs is moved to the same image by hand, and a test notice that arrives with the new text is the proof."
+- id: FND-612
+  title: "The notification chart's image pin follows the build by itself"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After a build of the backend services on main a job of services-build.yaml writes the digest of the new notification image into the notification chart, in the form of the jobs pin-alert-relay and pin-rule-loader, held on release/pending until the next cut. Before, build-bp-notification.yaml wrote it on the event workflow_run, which the repository's own runner does not start, so the pin stayed behind without a word. The chart's pin has one writer: that workflow no longer waits for the event."
+- id: ACC-616
+  title: "The API's own sign-in mail keeps the code out of the subject line"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The sign-in mail that the control-plane API still sends itself over the Sovereign's own mail server has a subject without the code and shows the code in the same normal type as the sign-in notice. Before, its subject read 'Your OpenOva sign-in code: <code>' and its body set the code at 34 px, against ADR-0044: a sign-in code is a credential and does not stand in the subject line, because mail servers log subjects. A test refuses a subject that holds the code."
+- id: AIP-617
+  title: "The agent workspace's image is built from agenity 0.14.0"
+  area: AIP
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "In the per-Organization agent workspace a person reads and downloads the files an agent made, /exit in an agent's terminal stops the agent and no longer removes it, and one agent is readable on a desk and on a phone at the same time. The page of the sign-in gate offers a new sign-in after a sign-in that failed (500), instead of saying that the workspace does not answer yet and trying the same link for ever."
+- id: NET-620
+  title: "A generated value shared by two regions ends equal in both, also when one was unreachable at first"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after:
+  - NET-619
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The repair of pull request 11434, merged. The primary region alone makes a shared generated value and sends the one it holds to the other regions, again and again until they hold it. Before, one push from a generator gave every region's store a value of its own, so the name server refused the second region's certificate challenge: 'Signature with TSIG key acme-challenge failed to validate'. The key is now the same in both regions, the second region's wildcard certificate is issued and renewed, and a pair that already holds two different keys is cured by the upgrade."
+- id: SEC-612
+  title: "After the hand-over a Sovereign's own API reads the public root of its primary store"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The API of a handed-over Sovereign with several regions may read the public root certificate of its primary secret store through the service proxy (one Role in the store's namespace, verb get, one Service, nothing that signs or logs in), so it goes on checking and delivering the listener authorities of its regions. Before, its account had no such right, and every five minutes the log said 'regiontrust: waiting ... the root of the primary region: not there yet', for ever. A refused answer now names itself as a warning; only an answer that says not found or not ready stays a wait."
+- id: CTL-612
+  title: "A handed-over Sovereign knows its own cloud installation"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The hand-over delivers the parent's installation document to the new Sovereign, and kit slot 13 passes its name to the API, both together. The Sovereign then offers the machine sizes, the migration plans and the regions of its own cloud. Before, the document existed on the parent only and the API logged '[JANITOR] the orphan sweep of the operator's account gets no installation ... 0 installation documents named ... on the parent; exactly one is needed'; on a cloud whose profile alone names no regions and sizes these functions are refused. The document is checked to hold no secret before it is sent, and the message no longer speaks of the parent on a Sovereign."
+- id: INF-616
+  title: "The nightly scan of the nodes ends with a result on every node"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Each node of a Sovereign gets its inventory and hardening report every night. On a standing pair of regions every scan Job of one night, one for each of the twelve nodes, ended 'Failed, reason DeadlineExceeded' after its hour, and no node had a result. The image that the release did not list is not the cause here: its repair CMP-601 was in the release. The cause is not known yet: the first step reads the events of one scan Pod."
+- id: SOV-617
+  title: "A first-boot Job whose input comes late is run again until it has succeeded"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "On an install whose certificates and links between the regions came late, one-time Jobs ended 'Failed, reason DeadlineExceeded' and nothing ran them again: the restart of the gateway's proxy in both regions, the pull robot, the projects and the release login of the second region's registry, and the setup of the Sovereign's mail server. Such a Job is made again until it has succeeded, and a try that failed stays visible; a Job that has succeeded is never run a second time by this. The Git server's backfill Job is SOV-613."
