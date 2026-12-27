@@ -7,8 +7,8 @@
 //	                        given: the manifest of the tag, the linux/amd64 child,
 //	                        then the config and EVERY layer by HEAD.
 //	image-path origin-has   check 5 of scripts/check-train-coherent.sh: every
-//	                        first-party image is at the origin's hosted project
-//	                        with the digest ghcr has.
+//	                        first-party image is at the origin with the digest
+//	                        ghcr has, and the origin serves its config and layers.
 //	image-path resolve REF  the node's resolution of one ref.
 //	image-path subst        Flux's substitution of the kit, for the list builder.
 //	image-path stub         the registry stand-in of the self-tests.
@@ -74,11 +74,14 @@
 // Exit codes: 0 every image passed; 1 at least one failed; 2 nothing could be
 // judged (no credential, no image, a usage error).
 //
-// origin-has reads refs ghcr.io/openova-io/openova/<name>:<tag> and compares,
-// for each, what a node pulls from ghcr (GHCR_USER, GHCR_TOKEN) and from the
-// origin (-origin, with ORIGIN_USER and ORIGIN_TOKEN) at the same path and tag:
-// the node map rewrites ghcr.io/openova-io/openova/<name> to the hosted project
-// path openova-io/openova/<name>. What a node pulls is the linux/amd64 image
+// origin-has reads first-party refs and compares, for each, what a node pulls
+// from ghcr (GHCR_USER, GHCR_TOKEN) and from the origin (-origin, with
+// ORIGIN_USER and ORIGIN_TOKEN), at the path the node map gives it (locate):
+// ghcr.io/openova-io/openova/<name> is at the hosted project path
+// openova-io/openova/<name>; every other ghcr.io/openova-io/<name>, and a ref
+// that names <origin>/proxy-ghcr/openova-io/... itself, is at the
+// pull-through project, proxy-ghcr/openova-io/<name>. What a node pulls is the
+// linux/amd64 image
 // manifest: the child when the tag holds an index, else the manifest itself.
 // It must be ghcr's and be served; and when ghcr's tag holds an index, the
 // origin's tag must hold that index, at ghcr's digest. The warm-up
@@ -88,15 +91,23 @@
 // `skopeo copy` at its default carries only ghcr's linux/amd64 child and
 // fails: the Sovereign's registry (step 03) serves the index for the same tag,
 // so a Pod restarted across the cutover runs another digest (the gate records
-// of 23 Nov 2026 could not pair); warm the ref again. Exit 0 every image is there;
+// of 23 Nov 2026 could not pair); warm the ref again. A registry can serve a
+// manifest whose blobs it has lost, and no node starts that image (27 December
+// 2026: "could not fetch content descriptor ... config ... not found"). So the
+// config is fetched and compared with its digest, and every layer is asked for
+// by HEAD; one that is absent is MISSING AT THE ORIGIN. Exit 0 every image is there;
 // 1 at least one is missing or carries another image (each is named); 2 a
 // registry could not be read, so nothing is concluded.
 //
 // origin-copy reads the same refs with the same flags and credentials and copies
 // from ghcr to the origin each image the origin lacks, with the skopeo on PATH.
-// It writes only where the origin has nothing under the tag, or has ghcr's index
-// without its linux/amd64 image: an image already there costs two reads and no
-// write, and a tag that carries another digest is left for origin-has to name.
+// It writes only where the origin has nothing under the tag, or has ghcr's own
+// image but not its linux/amd64 child, its config or a layer: an image already
+// there costs only reads, and a tag that carries another digest is left for
+// origin-has to name. Nobody can push into a pull-through project: there an
+// absent layer is asked for by GET at the origin (the origin then fetches it
+// from ghcr and keeps it), whole and compared with its digest, until the origin
+// answers a HEAD of it, the first question of a node's pull.
 // The source is the digest it read, never the tag. Exit 0 every image it had to
 // copy was copied; 1 a copy failed (skopeo's words are on the line); 2 a registry
 // could not be read. It judges nothing: run origin-has after it.
@@ -127,7 +138,38 @@ const accept = "application/vnd.oci.image.index.v1+json, " +
 	"application/vnd.oci.image.manifest.v1+json, " +
 	"application/vnd.docker.distribution.manifest.v2+json"
 
-const firstParty = "ghcr.io/openova-io/openova/"
+// The first-party images: every repository of the organisation at ghcr. The
+// node map sends those under hostedPath to the origin's hosted project at the
+// same path and the others to the pull-through project; a chart may also name
+// that project itself, <origin>/proxy-ghcr/openova-io/<name>.
+const (
+	firstParty  = "ghcr.io/openova-io/"
+	hostedPath  = "openova-io/openova/"
+	throughPath = "proxy-ghcr/"
+)
+
+// place is where one first-party ref is read: its path at ghcr, its path at the
+// origin, and whether the origin has it in the pull-through project.
+type place struct {
+	ghcr, origin, reference string
+	through                 bool
+}
+
+// locate gives the place of a first-party ref by the node map's rules
+// (node_registry_hosted_rewrites of the provider modules), ok false for any
+// other ref.
+func locate(ref string) (p place, ok bool) {
+	_, path, reference := splitRef(ref)
+	switch {
+	case strings.HasPrefix(path, throughPath+"openova-io/"):
+		return place{ghcr: strings.TrimPrefix(path, throughPath), origin: path, reference: reference, through: true}, true
+	case strings.HasPrefix(ref, "ghcr.io/"+hostedPath):
+		return place{ghcr: path, origin: path, reference: reference}, true
+	case strings.HasPrefix(ref, firstParty):
+		return place{ghcr: path, origin: throughPath + path, reference: reference, through: true}, true
+	}
+	return place{}, false
+}
 
 // ---- resolution: the node's mirror map
 
@@ -239,8 +281,12 @@ type reply struct {
 	status int
 	header http.Header
 	body   []byte
+	sum    string // the digest of the whole body (limit unkept)
 	err    error
 }
+
+// unkept as a limit reads the whole reply body and keeps only its digest.
+const unkept = -1
 
 // maxBody is the most of a reply body a manifest or a token read keeps.
 const maxBody = 8 << 20
@@ -257,6 +303,11 @@ func (c *client) raw(method, u string, header http.Header, limit int64) reply {
 		return reply{err: err}
 	}
 	defer func() { _ = resp.Body.Close() }()
+	if limit == unkept {
+		h := sha256.New()
+		_, err := io.Copy(h, resp.Body)
+		return reply{status: resp.StatusCode, header: resp.Header, sum: "sha256:" + hex.EncodeToString(h.Sum(nil)), err: err}
+	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, limit))
 	return reply{status: resp.StatusCode, header: resp.Header, body: body, err: err}
 }
@@ -428,6 +479,7 @@ type walked struct {
 	status int
 	detail string
 	child  string
+	config string
 	blobs  []string
 	sizes  map[string]int64 // the size each blob's descriptor gives (none for schema 1)
 }
@@ -469,6 +521,7 @@ func (c *client) manifests(base, repo, reference string) walked {
 	}
 	w.sizes = map[string]int64{}
 	if m.Config.Digest != "" {
+		w.config = m.Config.Digest
 		w.blobs = append(w.blobs, m.Config.Digest)
 		w.sizes[m.Config.Digest] = m.Config.Size
 	}
@@ -502,6 +555,65 @@ func (c *client) heads(base, repo string, blobs []string) ([]string, error) {
 		}
 	}
 	return missing, nil
+}
+
+// lost is what a registry does not serve of an image whose manifest it serves.
+type lost struct {
+	blobs  int      // how many blobs the image has
+	config string   // its config, when it is absent or has other bytes
+	layers []string // its absent layers
+}
+
+func (l lost) none() bool { return l.config == "" && len(l.layers) == 0 }
+
+func (l lost) String() string {
+	n, first := len(l.layers), ""
+	if l.config != "" {
+		n, first = n+1, "the config "+short(l.config)
+	} else if n > 0 {
+		first = "layer " + short(l.layers[0])
+	}
+	return fmt.Sprintf("%d of its %d blobs, first %s", n, l.blobs, first)
+}
+
+// lacks says what the registry does not serve of the image manifest digest of
+// repo: the config is fetched whole and compared with its digest (a HEAD can be
+// answered from what the registry remembers of a blob its storage has lost),
+// every layer is asked for by HEAD.
+func (c *client) lacks(base, repo, digest string) (lost, error) {
+	w := c.manifests(base, repo, digest)
+	if w.stage != "" {
+		return lost{}, fmt.Errorf("the manifest %s was served and now is not (http=%d %s)", short(digest), w.status, w.detail)
+	}
+	l := lost{blobs: len(w.blobs)}
+	layers := w.blobs
+	if w.config != "" {
+		layers = layers[1:]
+		r := c.doLimit(http.MethodGet, fmt.Sprintf("%s/v2/%s/blobs/%s", base, repo, w.config), http.Header{}, unkept)
+		switch {
+		case r.err != nil:
+			return lost{}, r.err
+		case r.status == http.StatusNotFound || (r.status == http.StatusOK && r.sum != w.config):
+			l.config = w.config
+		case r.status != http.StatusOK:
+			return lost{}, fmt.Errorf("the config %s http=%d", short(w.config), r.status)
+		}
+	}
+	var err error
+	l.layers, err = c.heads(base, repo, layers)
+	return l, err
+}
+
+// reader is the client that reads p at the origin: the login's, or, where the
+// pull-through project (it is public) refuses that login, one without a login.
+func (c *client) reader(base string, p place) *client {
+	if p.through {
+		r := c.do(http.MethodGet, fmt.Sprintf("%s/v2/%s/manifests/%s", base, p.origin, p.reference), http.Header{"Accept": {accept}})
+		if r.err == nil && (r.status == http.StatusUnauthorized || r.status == http.StatusForbidden) {
+			return newClient(c.http.Timeout, "", "")
+		}
+	}
+	return c
 }
 
 func short(d string) string {
@@ -1088,13 +1200,83 @@ func pull(c *client, base, repo, reference string) (pulled, error) {
 	return p, nil
 }
 
+// each runs f for 0..n-1, at most parallel at the same time, and waits for all.
+func each(n, parallel int, f func(int)) {
+	slots := make(chan struct{}, parallel)
+	var wg sync.WaitGroup
+	for i := range n {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			slots <- struct{}{}
+			defer func() { <-slots }()
+			f(i)
+		}()
+	}
+	wg.Wait()
+}
+
+// originHas judges one ref: its report line, and 0 when it is there, 1 when it
+// is missing, 2 when a registry could not be read.
+func originHas(src, dst *client, ghcr, base, ref string) (string, int) {
+	p, ok := locate(ref)
+	if !ok {
+		return fmt.Sprintf("CANNOT READ %s: not a first-party image (%s...)", ref, firstParty), 2
+	}
+	want, err := pull(src, ghcr, p.ghcr, p.reference)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("CANNOT READ %s: ghcr: %v", ref, err), 2
+	case want.status == http.StatusNotFound && want.inChild:
+		return fmt.Sprintf("MISSING ON GHCR %s: the index names a linux/amd64 child %s that ghcr does not serve", ref, want.image), 1
+	case want.status == http.StatusNotFound:
+		return fmt.Sprintf("MISSING ON GHCR %s: the commit pins a tag that was never published", ref), 1
+	case want.status != http.StatusOK:
+		return fmt.Sprintf("CANNOT READ %s: ghcr answered http=%d", ref, want.status), 2
+	case want.noAmd64:
+		return fmt.Sprintf("MISSING ON GHCR %s: the index %s carries no linux/amd64 image, the one a node pulls", ref, want.index), 1
+	}
+	dst = dst.reader(base, p)
+	got, err := pull(dst, base, p.origin, p.reference)
+	at := fmt.Sprintf("%s/%s:%s", base, p.origin, p.reference)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("CANNOT READ %s: the origin %s: %v", ref, base, err), 2
+	case got.status == http.StatusNotFound && got.inChild:
+		return fmt.Sprintf("MISSING AT THE ORIGIN %s: %s is an index whose linux/amd64 child %s is absent: publish it again", ref, at, got.image), 1
+	case got.status == http.StatusNotFound:
+		return fmt.Sprintf("MISSING AT THE ORIGIN %s: %s is absent (ghcr has %s)", ref, at, want.image), 1
+	case got.status != http.StatusOK:
+		return fmt.Sprintf("CANNOT READ %s: the origin %s answered http=%d", ref, base, got.status), 2
+	case got.noAmd64:
+		return fmt.Sprintf("MISSING AT THE ORIGIN %s: %s is an index without a linux/amd64 image (ghcr has %s)", ref, at, want.image), 1
+	case got.image != want.image:
+		return fmt.Sprintf("MISSING AT THE ORIGIN %s: %s carries %s, ghcr has %s (the linux/amd64 image a node pulls)", ref, at, got.image, want.image), 1
+	case want.index != "" && got.index != want.index:
+		holds := "the index " + got.index
+		if got.index == "" {
+			holds = "only ghcr's linux/amd64 child " + got.image
+		}
+		return fmt.Sprintf("MISSING AT THE ORIGIN %s: %s carries %s, ghcr has the index %s: one tag, two digests (warm the ref again)", ref, at, holds, want.index), 1
+	}
+	gone, err := dst.lacks(base, p.origin, got.image)
+	switch {
+	case err != nil:
+		return fmt.Sprintf("CANNOT READ %s: the origin %s: %v", ref, base, err), 2
+	case !gone.none():
+		return fmt.Sprintf("MISSING AT THE ORIGIN %s: %s serves the manifest %s but not %s: copy it again", ref, at, got.image, gone), 1
+	}
+	return fmt.Sprintf("PRESENT %s %s", ref, want.image), 0
+}
+
 func runOriginHas(args []string, in io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("origin-has", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	origin := fs.String("origin", "", "the origin registry, scheme and host (https://harbor.openova.io)")
 	ghcr := fs.String("ghcr", "https://ghcr.io", "the registry the first-party images are published to")
 	timeout := fs.Duration("timeout", 25*time.Second, "timeout of one request")
-	if fs.Parse(args) != nil || fs.NArg() != 0 || *origin == "" {
+	parallel := fs.Int("parallel", 6, "images read at the same time")
+	if fs.Parse(args) != nil || fs.NArg() != 0 || *origin == "" || *parallel < 1 {
 		sayln(stdout, "ORIGIN-HAS CANNOT READ: usage: image-path origin-has -origin <scheme://host> [-ghcr <scheme://host>] < refs")
 		return 2
 	}
@@ -1110,67 +1292,18 @@ func runOriginHas(args []string, in io.Reader, stdout, stderr io.Writer) int {
 	src := newClient(*timeout, os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN"))
 	dst := newClient(*timeout, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN"))
 	base := strings.TrimRight(*origin, "/")
+	lines, codes := make([]string, len(refs)), make([]int, len(refs))
+	each(len(refs), *parallel, func(i int) {
+		lines[i], codes[i] = originHas(src, dst, strings.TrimRight(*ghcr, "/"), base, refs[i])
+	})
 	var missing, unread int
-	for _, ref := range refs {
-		if !strings.HasPrefix(ref, firstParty) {
-			say(stdout, "CANNOT READ %s: not a first-party image (%s...)\n", ref, firstParty)
+	for i, line := range lines {
+		sayln(stdout, line)
+		switch codes[i] {
+		case 1:
+			missing++
+		case 2:
 			unread++
-			continue
-		}
-		_, path, reference := splitRef(ref)
-		want, err := pull(src, strings.TrimRight(*ghcr, "/"), path, reference)
-		switch {
-		case err != nil:
-			say(stdout, "CANNOT READ %s: ghcr: %v\n", ref, err)
-			unread++
-			continue
-		case want.status == http.StatusNotFound && want.inChild:
-			say(stdout, "MISSING ON GHCR %s: the index names a linux/amd64 child %s that ghcr does not serve\n", ref, want.image)
-			missing++
-			continue
-		case want.status == http.StatusNotFound:
-			say(stdout, "MISSING ON GHCR %s: the commit pins a tag that was never published\n", ref)
-			missing++
-			continue
-		case want.status != http.StatusOK:
-			say(stdout, "CANNOT READ %s: ghcr answered http=%d\n", ref, want.status)
-			unread++
-			continue
-		case want.noAmd64:
-			say(stdout, "MISSING ON GHCR %s: the index %s carries no linux/amd64 image, the one a node pulls\n", ref, want.index)
-			missing++
-			continue
-		}
-		got, err := pull(dst, base, path, reference)
-		at := fmt.Sprintf("%s/%s:%s", base, path, reference)
-		switch {
-		case err != nil:
-			say(stdout, "CANNOT READ %s: the origin %s: %v\n", ref, base, err)
-			unread++
-		case got.status == http.StatusNotFound && got.inChild:
-			say(stdout, "MISSING AT THE ORIGIN %s: %s is an index whose linux/amd64 child %s is absent: publish it again\n", ref, at, got.image)
-			missing++
-		case got.status == http.StatusNotFound:
-			say(stdout, "MISSING AT THE ORIGIN %s: %s is absent (ghcr has %s)\n", ref, at, want.image)
-			missing++
-		case got.status != http.StatusOK:
-			say(stdout, "CANNOT READ %s: the origin %s answered http=%d\n", ref, base, got.status)
-			unread++
-		case got.noAmd64:
-			say(stdout, "MISSING AT THE ORIGIN %s: %s is an index without a linux/amd64 image (ghcr has %s)\n", ref, at, want.image)
-			missing++
-		case got.image != want.image:
-			say(stdout, "MISSING AT THE ORIGIN %s: %s carries %s, ghcr has %s (the linux/amd64 image a node pulls)\n", ref, at, got.image, want.image)
-			missing++
-		case want.index != "" && got.index != want.index:
-			holds := "the index " + got.index
-			if got.index == "" {
-				holds = "only ghcr's linux/amd64 child " + got.image
-			}
-			say(stdout, "MISSING AT THE ORIGIN %s: %s carries %s, ghcr has the index %s: one tag, two digests (warm the ref again)\n", ref, at, holds, want.index)
-			missing++
-		default:
-			say(stdout, "PRESENT %s %s\n", ref, want.image)
 		}
 	}
 	switch {

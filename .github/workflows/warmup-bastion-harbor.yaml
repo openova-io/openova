@@ -41,6 +41,12 @@
 # another block) and the just-pushed catalyst SHA tags passed by
 # catalyst-build. A run started by hand warms the list of one ref.
 #
+# The list also holds the first-party images outside ghcr.io/openova-io/openova/
+# (the agent workspace every new Organization gets, for one). A node takes those
+# from the pull-through project proxy-ghcr, into which nobody can push: they are
+# read through it (`image-path origin-copy`), which makes the origin fetch and
+# keep them, and then judged (`image-path origin-has`).
+#
 # The copy is one pinned skopeo (the install step's SKOPEO_VERSION, SKOPEO_URL
 # and SKOPEO_SHA256: the file runs only if its sha256 matches) with
 # --multi-arch all --preserve-digests: a list is copied entry by entry, then
@@ -350,6 +356,9 @@ jobs:
           fi
           echo "[warmup] ${count} image(s) to push into ${HARBOR_HOST}/${HARBOR_PROJECT}:"
           printf '%s\n' "${images}"
+          # Outside the hosted project: nothing is pushed there, see below.
+          through="$(printf '%s\n' "${images}" | grep -vE '^(ghcr\.io/openova-io/openova/|$)' || true)"
+          images="$(printf '%s\n' "${images}" | grep -E '^ghcr\.io/openova-io/openova/' || true)"
 
           cpdir="/tmp/warmup-copies"; rm -rf "${cpdir}"; mkdir -p "${cpdir}"
 
@@ -417,6 +426,22 @@ jobs:
           # of it `needs:` this one.
           if [ "${fail}" -gt 0 ]; then
             echo "::error title=#4049 warmup partial::${fail}/${count} image(s) failed to warm the bastion — a node cannot pull those (see logs above)."
+          fi
+          # The images a node takes from the pull-through project: read through
+          # it until the origin serves the config and every layer.
+          if [ -n "${through}" ]; then
+            printf '%s\n' "${through}" >"${RUNNER_TEMP}/through.txt"
+            export ORIGIN_USER="${HARBOR_USERNAME}" ORIGIN_TOKEN="${HARBOR_PASSWORD}" GHCR_TOKEN="${GHCR_PAT}"
+            if ! ( cd openova-src/tools/guards && go build -o "${RUNNER_TEMP}/image-path" ./cmd/image-path ); then
+              echo "::error title=warmup pull-through::tools/guards/cmd/image-path could not be built, so the images of the pull-through project were not read"
+              fail=$((fail+1))
+            else
+              "${RUNNER_TEMP}/image-path" origin-copy -origin "https://${HARBOR_HOST}" <"${RUNNER_TEMP}/through.txt" || true
+              if ! "${RUNNER_TEMP}/image-path" origin-has -origin "https://${HARBOR_HOST}" <"${RUNNER_TEMP}/through.txt"; then
+                echo "::error title=warmup pull-through::a first-party image of the pull-through project is not whole at the origin (named above): a node cannot pull it"
+                fail=$((fail+1))
+              fi
+            fi
           fi
           # The list of the fresh install could not be built: the images above
           # are pushed, the install's own are not, and that is a failure.

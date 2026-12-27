@@ -5,6 +5,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -31,7 +32,7 @@ func fakeSkopeo(t *testing.T, body string) (calls func() []string, auth string) 
 }
 
 func TestOriginCopy(t *testing.T) {
-	const name = "openova-io/openova/"
+	const name, firstParty = "openova-io/openova/", "ghcr.io/openova-io/openova/"
 	const user, pw = "robot$openova-warmup", "origin-pw"
 	index := map[string]bool{name + "sovereign-ops": true, name + "half": true}
 	ghcr := httptest.NewServer(newStub(stubOptions{indexed: index, absent: map[string]bool{name + "unpublished": true}}))
@@ -109,6 +110,47 @@ func TestOriginCopy(t *testing.T) {
 	env["ORIGIN_TOKEN"] = ""
 	rc, out = runWith(t, env, firstParty+"catalyst-api:1\n", args...)
 	want(t, "no origin credential", rc, 2, out, `(?m)^ORIGIN-COPY CANNOT READ: no origin credential`)
+}
+
+// TestOriginCopyBlobs: the origin has ghcr's manifest and not every blob of it.
+func TestOriginCopyBlobs(t *testing.T) {
+	const user, pw = "robot$openova-warmup", "origin-pw"
+	const hosted, through = "ghcr.io/openova-io/openova/", "ghcr.io/openova-io/"
+	broken := map[string]bool{"openova-io/openova/no-config": true, "openova-io/agenity": true}
+	holed := map[string]bool{"openova-io/openova/no-layer": true, "openova-io/openova-mcp": true}
+	ghcr := httptest.NewServer(newStub(stubOptions{}))
+	t.Cleanup(ghcr.Close)
+	st, base, _ := originStub(t, stubOptions{user: user, password: pw, noConfig: broken, noLayer: holed, absent: map[string]bool{"openova-io/ops-records": true}})
+	env := map[string]string{"ORIGIN_USER": user, "ORIGIN_TOKEN": pw, "GHCR_USER": "", "GHCR_TOKEN": ""}
+	args := []string{"origin-copy", "-origin", base, "-ghcr", ghcr.URL, "-settle-every", "10ms"}
+
+	// The hosted project: the copy runs again.
+	for _, image := range []string{"no-config", "no-layer"} {
+		calls, _ := fakeSkopeo(t, "exit 0")
+		rc, out := runWith(t, env, hosted+image+":1\n", args...)
+		want(t, image+" is copied again", rc, 0, out, `(?m)^COPIED `+hosted+image+`:1 sha256:[0-9a-f]{64}$`)
+		if got := calls(); len(got) != 1 || !strings.HasSuffix(got[0], "/openova-io/openova/"+image+":1") {
+			t.Errorf("%s: skopeo was called as %q, want once", image, got)
+		}
+	}
+
+	// The pull-through project: nobody pushes, a GET fills.
+	calls, _ := fakeSkopeo(t, "exit 0")
+	rc, out := runWith(t, env, through+"openova-mcp:1\n", args...)
+	want(t, "an absent layer is fetched through the project", rc, 0, out, `(?m)^COPIED `+through+`openova-mcp:1 sha256:[0-9a-f]{64} \(1 layer\(s\) fetched through the pull-through project\)$`)
+	_, log := st.record()
+	if get := "GET /v2/proxy-ghcr/openova-io/openova-mcp/blobs/" + stubLayer1; !slices.Contains(log, get) {
+		t.Errorf("the origin was not asked %q", get)
+	}
+	rc, out = runWith(t, env, through+"openova-mcp:1\n", args...)
+	want(t, "and then it is there", rc, 0, out, `^ORIGIN-COPY 1 first-party image\(s\): 0 copied to `)
+	rc, out = runWith(t, env, through+"agenity:1\n", args...)
+	want(t, "a config the project does not serve is not hidden", rc, 1, out, `(?m)^COPY FAILED `+through+`agenity:1: the origin's pull-through project does not serve 1 of its 2 blobs, first the config `)
+	rc, out = runWith(t, env, through+"ops-records:1\n", args...)
+	want(t, "an image the project does not serve", rc, 0, out, `(?m)^LEFT `+through+`ops-records:1: the origin's pull-through project does not serve it`)
+	if got := calls(); got != nil {
+		t.Errorf("skopeo was started for the pull-through project: %q", got)
+	}
 }
 
 // TestOneSkopeo: the cut and the warm-up write to the same project, so they

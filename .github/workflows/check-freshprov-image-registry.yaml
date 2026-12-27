@@ -153,6 +153,9 @@ jobs:
         # machine-runner is the image of the nightly scan of the nodes: only an
         # argument of the machine controller names it. While the list lacked it,
         # no cut copied it to the origin and no node could pull it.
+        # The six repositories after that loop lie outside openova-io/openova/:
+        # the agent workspace (every new Organization gets it), four of the kit
+        # and the sovereign-ops that bp-openbao names in the pull-through project.
         run: |
           set -euo pipefail
           bash scripts/check-mothership-proxy-image-path.sh --list-only --first-party > "$RUNNER_TEMP/first-party.txt"
@@ -163,6 +166,12 @@ jobs:
             grep -qE "^ghcr\.io/openova-io/openova/${repo}:[^[:space:]]+$" "$RUNNER_TEMP/first-party.txt" \
               || { echo "::error title=image list::ghcr.io/openova-io/openova/${repo} is not in the first-party list of a fresh install"; exit 1; }
             grep -E "^ghcr\.io/openova-io/openova/${repo}:" "$RUNNER_TEMP/first-party.txt"
+          done
+          for path in ghcr.io/openova-io/agenity ghcr.io/openova-io/openova-mcp ghcr.io/openova-io/chargeback \
+            ghcr.io/openova-io/chargeback-docrender ghcr.io/openova-io/ops-records \
+            proxy-ghcr/openova-io/openova/sovereign-ops; do
+            grep -E "^([a-z0-9.-]+/)?${path//./\\.}:[^[:space:]]+$" "$RUNNER_TEMP/first-party.txt" \
+              || { echo "::error title=image list::${path} is not in the first-party list of a fresh install"; exit 1; }
           done
 
       - name: Run fresh-prov image-registry guard

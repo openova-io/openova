@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -281,6 +282,77 @@ func TestProbeFillShared(t *testing.T) {
 	if g := blobGets(st); len(g) != 1 {
 		t.Errorf("a shared object is asked for once, got %q", g)
 	}
+}
+
+// TestLocateIsTheNodeMap: a first-party image is read at the origin where the
+// node map of the provider modules sends a node.
+func TestLocateIsTheNodeMap(t *testing.T) {
+	_, mirrors := origin(t, stubOptions{})
+	var m map[string]mirror
+	if err := json.Unmarshal([]byte(mirrors), &m); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct {
+		ref, origin string
+		through     bool
+	}{
+		{"ghcr.io/openova-io/openova/catalyst-api:1", "openova-io/openova/catalyst-api", false},
+		{"ghcr.io/openova-io/agenity:0.9.18", "proxy-ghcr/openova-io/agenity", true},
+		{"ghcr.io/openova-io/openova-mcp:0.2.15", "proxy-ghcr/openova-io/openova-mcp", true},
+		{"ghcr.io/openova-io/ops-records:0.1.2", "proxy-ghcr/openova-io/ops-records", true},
+	} {
+		p, ok := locate(c.ref)
+		node := resolve(c.ref, m)
+		if !ok || p.origin != c.origin || p.through != c.through || p.origin != node.repo || p.reference != node.ref || "ghcr.io/"+p.ghcr+":"+p.reference != c.ref {
+			t.Errorf("locate(%s) = %+v, %v; a node asks for %s:%s, want %s", c.ref, p, ok, node.repo, node.ref, c.origin)
+		}
+	}
+	// A chart can name the pull-through project itself: no rule rewrites that.
+	if p, ok := locate("origin.example.test/proxy-ghcr/openova-io/openova/sovereign-ops:1"); !ok || !p.through ||
+		p.origin != "proxy-ghcr/openova-io/openova/sovereign-ops" || p.ghcr != "openova-io/openova/sovereign-ops" {
+		t.Errorf("the pull-through project named by a chart: %+v, %v", p, ok)
+	}
+	for _, ref := range []string{"ghcr.io/openova-iox/app:1", "docker.io/library/busybox:1", "origin.example.test/proxy-ghcr/other/app:1"} {
+		if p, ok := locate(ref); ok {
+			t.Errorf("%s is not first-party, located at %+v", ref, p)
+		}
+	}
+}
+
+// TestOriginHasBlobs: a manifest without its config or a layer is no image a
+// node can start (27 December 2026: the workspace of an Organization).
+func TestOriginHasBlobs(t *testing.T) {
+	const user, pw = "robot$openova-warmup", "pw"
+	gone := func(names ...string) map[string]bool { return commaSet(strings.Join(names, ",")) }
+	ghcr := httptest.NewServer(newStub(stubOptions{indexed: gone("openova-io/openova/no-layer")}))
+	t.Cleanup(ghcr.Close)
+	st, base, _ := originStub(t, stubOptions{user: user, password: pw, indexed: gone("openova-io/openova/no-layer"),
+		noConfig: gone("openova-io/openova/no-config", "openova-io/agenity"), noLayer: gone("openova-io/openova/no-layer")})
+	env := map[string]string{"ORIGIN_USER": user, "ORIGIN_TOKEN": pw, "GHCR_USER": "", "GHCR_TOKEN": ""}
+	args := []string{"origin-has", "-origin", base, "-ghcr", ghcr.URL}
+
+	rc, out := runWith(t, env, "ghcr.io/openova-io/openova/no-config:1\n", args...)
+	want(t, "a manifest without its config", rc, 1, out, `(?m)^MISSING AT THE ORIGIN ghcr.io/openova-io/openova/no-config:1: .*/openova-io/openova/no-config:1 serves the manifest sha256:[0-9a-f]+ but not 1 of its 2 blobs, first the config `+stubConfig[:19]+`: copy it again$`)
+	rc, out = runWith(t, env, "ghcr.io/openova-io/openova/no-layer:1\n", args...)
+	want(t, "an index whose child lacks a layer", rc, 1, out, `(?m)^MISSING AT THE ORIGIN ghcr.io/openova-io/openova/no-layer:1: .* but not 1 of its 2 blobs, first layer `+stubLayer1[:19]+`: copy it again$`)
+	rc, out = runWith(t, env, "ghcr.io/openova-io/agenity:1\nghcr.io/openova-io/openova/catalyst-api:1\n", args...)
+	want(t, "a config absent from the pull-through project", rc, 1, out, `(?m)^MISSING AT THE ORIGIN ghcr.io/openova-io/agenity:1: .*/proxy-ghcr/openova-io/agenity:1 serves the manifest`)
+	want(t, "  and only that image is named", rc, 1, out, `(?m)^ORIGIN-HAS FAIL 1/2 `)
+	rc, out = runWith(t, env, "ghcr.io/openova-io/openova-mcp:1\n", args...)
+	want(t, "a first-party image outside the hosted project", rc, 0, out, `(?m)^PRESENT ghcr.io/openova-io/openova-mcp:1 sha256:`)
+
+	// The config is read, not only asked for; a layer is only asked for.
+	_, log := st.record()
+	for _, line := range []string{"GET /v2/proxy-ghcr/openova-io/openova-mcp/blobs/" + stubConfig, "HEAD /v2/proxy-ghcr/openova-io/openova-mcp/blobs/" + stubLayer1} {
+		if !slices.Contains(log, line) {
+			t.Errorf("the origin was not asked %q", line)
+		}
+	}
+
+	// The pull-through project may refuse the login of the hosted one.
+	refusing, _ := origin(t, stubOptions{user: user, password: pw, noLogin: true})
+	rc, out = runWith(t, env, "ghcr.io/openova-io/agenity:1\nghcr.io/openova-io/openova/catalyst-api:1\n", "origin-has", "-origin", refusing, "-ghcr", ghcr.URL)
+	want(t, "a login the pull-through project refuses is not used there", rc, 0, out, `(?m)^ORIGIN-HAS PASS 2 `)
 }
 
 func TestOriginHas(t *testing.T) {
