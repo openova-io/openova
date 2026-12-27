@@ -159,3 +159,61 @@ func collectOrphans(group int, stop <-chan struct{}) {
 		}
 	}
 }
+
+// The end of the connection does not reach a command under finishScript: with the pipes of
+// the session closed it still writes its output and comes to its end.
+func TestFinishScriptOutlivesTheConnection(t *testing.T) {
+	for _, shell := range stopShells(t) {
+		dir := t.TempDir()
+		ready, finish, done := filepath.Join(dir, "group"), filepath.Join(dir, "finish"), filepath.Join(dir, "done")
+		script := `echo "$PPID" > "$1.new" && mv "$1.new" "$1"
+while ! test -e "$2"; do sleep 0.02; done
+/bin/echo output && /bin/echo words >&2 && echo done > "$3"`
+		cmd := exec.Command(shell, "-c", finishScript, "sh", filepath.Join(dir, "log"), //nolint:gosec // the wrapper under test
+			"timeout", "60", "sh", "-c", script, "sh", ready, finish, done)
+		in, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stdout, err := cmd.StdoutPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		stderr, err := cmd.StderrPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		waitForGroup(t, ready)
+		for _, pipe := range []io.Closer{in, stdout, stderr} {
+			if err := pipe.Close(); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := os.WriteFile(finish, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		_ = cmd.Wait()
+		if _, err := os.Stat(done); err != nil {
+			t.Errorf("%s: the command did not come to its end: %v", shell, err)
+		}
+	}
+}
+
+// finishScript gives the exit status of the command and its error output, and no more.
+func TestFinishScriptPassesTheEndOfTheCommandOn(t *testing.T) {
+	for _, shell := range stopShells(t) {
+		for _, code := range []int{0, 2, 124} {
+			cmd := exec.Command(shell, "-c", finishScript, "sh", filepath.Join(t.TempDir(), "log"), //nolint:gosec // the wrapper under test
+				"sh", "-c", "echo output; echo words >&2; exit "+strconv.Itoa(code))
+			var stdout, stderr bytes.Buffer
+			cmd.Stdout, cmd.Stderr = &stdout, &stderr
+			_ = cmd.Run()
+			if cmd.ProcessState.ExitCode() != code || stderr.String() != "words\n" || stdout.Len() != 0 {
+				t.Errorf("ended with %v, stdout %q, stderr %q, want code %d and the words", cmd.ProcessState, &stdout, &stderr, code)
+			}
+		}
+	}
+}

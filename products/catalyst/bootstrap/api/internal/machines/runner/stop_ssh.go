@@ -12,7 +12,8 @@ import (
 // The end of a cancelled scan. Closing an SSH session does not end its command: without a
 // terminal the server sends it no signal, and the runner's user may not signal a process of
 // root. So a command that writes into the work folder is told to stop through its standard
-// input, and the folder is removed only once the command has ended.
+// input, and the folder is removed only once the command has ended. A command that changes
+// the machine, the remediation of the task harden, is not stopped: see finishScript.
 const (
 	// stopWait is how long the runner waits after a cancel for the running command to end.
 	// It covers the five seconds stopScript gives the command, and the kill after them.
@@ -74,6 +75,41 @@ func (s *scanSession) writingStep(ctx context.Context, what, command string, std
 			" later and may still write into the work folder " + s.dir
 	}
 	return t
+}
+
+// finishScript runs its arguments, after the name of a log file, as a command that the end
+// of the connection does not reach. It gives the command no pipe of the session: a program
+// that writes into a closed one is ended by SIGPIPE. The error output goes into the log file
+// and from there to the runner once the command has ended.
+const finishScript = `log=$1
+shift
+"$@" </dev/null >/dev/null 2>"$log"
+c=$?
+cat "$log" >&2
+exit "$c"`
+
+// unstopped is the command that runs line as root under finishScript, with its log in dir.
+func unstopped(dir, line string) string {
+	return "sudo -n sh -c " + shellWord(finishScript) + " sh " + shellWord(dir+"/finish.log") + " " + line
+}
+
+// unstoppedStep is step for a command that changes the machine and must not be cut: a cancel
+// and a lost connection leave it running, for at most its own budget. goesOn says that the
+// command may still run: only an exit code says that it has ended, a signal ends the shell or
+// sudo around it. The caller then leaves the work folder, which the command uses, and the
+// message names it.
+func (s *scanSession) unstoppedStep(ctx context.Context, what, line string, budget time.Duration, ok ...int) (t *taskResult, goesOn bool) {
+	if ctx.Err() != nil {
+		return &taskResult{outcome: runresult.Cancelled, message: "cancelled before " + what}, false
+	}
+	code, stderr, err := s.run(ctx, unstopped(s.dir, line), nil, nil)
+	t = verdict(ctx, what, code, stderr, err, ok)
+	if err == nil {
+		return t, false
+	}
+	t.message += "; " + what + " changes the machine, so it was not stopped: it may go on there for up to " +
+		budget.String() + ", and its work folder " + s.dir + " is left on the machine"
+	return t, true
 }
 
 // outlive gives a context that ends d after ctx has ended, or at the cancel.

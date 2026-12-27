@@ -3,6 +3,7 @@ package runner
 import (
 	"bytes"
 	"context"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -52,10 +53,12 @@ func newScanMachine() *scanMachine {
 	return &scanMachine{files: map[string][]byte{}, executable: map[string]bool{}, oscapExit: 2, removing: make(chan struct{})}
 }
 
-// inner is the command that stopScript runs as root, or command itself.
+// inner is the command that stopScript or finishScript runs as root, or command itself.
 func inner(command string) string {
-	if line, ok := strings.CutPrefix(command, stoppable("")); ok {
-		return "sudo -n " + line
+	for _, wrapper := range []string{stoppable(""), unstopped(scanDir, "")} {
+		if line, ok := strings.CutPrefix(command, wrapper); ok {
+			return "sudo -n " + line
+		}
 	}
 	return command
 }
@@ -863,6 +866,118 @@ func TestHardenOverSSHRemediatesWithTheTailoring(t *testing.T) {
 	want := append([]string{"sudo", "-n"}, oscapArgs(hardenEval, scanDir, scanBudgetSeconds, "ssg-ubuntu2404-ds.xml", TailoredProfileID(cfg.ProfileID), true)...)
 	if !reflect.DeepEqual(rec.oscap, want) || !slices.Contains(rec.oscap, "--remediate") || !slices.Contains(rec.oscap, scanDir+"/"+fileTailoring) {
 		t.Errorf("oscap ran as %q, want %q", rec.oscap, want)
+	}
+}
+
+// A remediation that is at work when the run is cancelled, or when the connection is lost,
+// is not stopped, because a fix cut halfway can break the machine. Its work folder stays,
+// because oscap still uses it, and the message says both.
+func TestHardenOverSSHIsNotStopped(t *testing.T) {
+	const goesOn = "; oscap changes the machine, so it was not stopped: it may go on there for up to 20m0s, " +
+		"and its work folder " + scanDir + " is left on the machine"
+	for _, tailored := range []bool{false, true} {
+		for _, c := range []struct {
+			name, message string
+			outcome       runresult.Outcome
+			lost, signal  bool
+		}{
+			{name: "cancel", outcome: runresult.Cancelled, message: "cancelled during oscap" + goesOn},
+			{name: "lost connection", outcome: runresult.Incomplete, message: "oscap did not finish: ", lost: true},
+			{name: "the shell around it killed", outcome: runresult.Incomplete, message: "oscap did not finish: stopped by the signal KILL", signal: true},
+		} {
+			t.Run(fmt.Sprintf("%s, tailored %v", c.name, tailored), func(t *testing.T) {
+				cfg, env, _, _, m, sm := scanSetup(t, TaskHarden)
+				if tailored {
+					cfg.DisabledRules = []string{"xccdf_org.ssgproject.content_rule_a"}
+				}
+				sm.set(func(s *scanMachine) { s.hasOscap = true })
+				ctx, cancel := context.WithCancel(context.Background())
+				defer cancel()
+				over, ended := make(chan struct{}), make(chan uint32, 1)
+				var command string
+				m.handle(func(line string, stdin io.Reader, stdout io.Writer) uint32 {
+					if !strings.HasPrefix(inner(line), "sudo -n 'timeout'") {
+						return sm.exec(line, stdin, stdout)
+					}
+					command = line
+					sm.set(func(s *scanMachine) { s.writers++ })
+					// The remediation is still at work when the run is over, and then ends.
+					remediate := func() uint32 {
+						select {
+						case <-over:
+						case <-sm.removing:
+						}
+						code := sm.exec(line, stdin, stdout)
+						sm.set(func(s *scanMachine) { s.writers-- })
+						ended <- code
+						return code
+					}
+					switch {
+					case c.signal:
+						go remediate()
+						return killed
+					case c.lost:
+						_ = stdout.(io.Closer).Close()
+					default:
+						cancel()
+					}
+					return remediate()
+				})
+				doc := Run(ctx, cfg, env)
+				close(over)
+				if code := <-ended; code != 2 {
+					t.Errorf("the remediation ended with %d on the machine, want 2: it lost its work folder", code)
+				}
+				if strings.HasPrefix(command, stoppable("")) || !strings.HasPrefix(command, unstopped(scanDir, "")) {
+					t.Errorf("the remediation ran as %q, want it under finishScript", command)
+				}
+				if doc.Outcome != c.outcome || !strings.HasPrefix(doc.Message, c.message) || !strings.HasSuffix(doc.Message, goesOn) {
+					t.Errorf("outcome %s %q, want %s %q and that oscap goes on", doc.Outcome, doc.Message, c.outcome, c.message)
+				}
+				if rec := sm.record(); rec.removed || rec.overtaken || doc.Completed || markerExists(env, TaskHarden) {
+					t.Errorf("folder removed %v under the running oscap %v, completed %v", rec.removed, rec.overtaken, doc.Completed)
+				}
+			})
+		}
+	}
+}
+
+// A harden run cancelled before oscap starts changes nothing and leaves nothing, and one
+// whose oscap has ended, in whatever way, removes its folder.
+func TestHardenOverSSHRemovesTheFolderWhenOscapDoesNotRun(t *testing.T) {
+	for _, c := range []struct {
+		name    string
+		cancel  bool
+		exit    uint32
+		outcome runresult.Outcome
+		message string
+	}{
+		{name: "cancelled during the copy", cancel: true, outcome: runresult.Cancelled,
+			message: "cancelled during the copy of ssg-ubuntu2404-ds.xml"},
+		{name: "oscap was killed", exit: 137, outcome: runresult.Failed, message: "oscap exited 137"},
+		{name: "oscap failed", exit: 1, outcome: runresult.Failed, message: "oscap exited 1"},
+		{name: "oscap ran out of its budget", exit: 124, outcome: runresult.Timeout, message: "oscap ran out of its budget of 20m0s"},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			cfg, env, _, _, m, sm := scanSetup(t, TaskHarden)
+			sm.set(func(s *scanMachine) { s.hasOscap, s.oscapExit = true, c.exit })
+			ctx, cancel := context.WithCancel(context.Background())
+			defer cancel()
+			m.handle(func(command string, stdin io.Reader, stdout io.Writer) uint32 {
+				if c.cancel && strings.HasPrefix(command, "umask 077 && cat > ") {
+					return sm.runsUntilStopped(command, cancel, stdin, func() uint32 { return sm.exec(command, stdin, stdout) })
+				}
+				return sm.exec(command, stdin, stdout)
+			})
+			doc := Run(ctx, cfg, env)
+			if doc.Outcome != c.outcome || doc.Message != c.message {
+				t.Errorf("outcome %s %q, want %s %q", doc.Outcome, doc.Message, c.outcome, c.message)
+			}
+			rec := sm.record()
+			if !rec.removed || len(sm.left()) != 0 || c.cancel && rec.oscap != nil {
+				t.Errorf("removed %v, left %q, oscap ran as %q", rec.removed, sm.left(), rec.oscap)
+			}
+		})
 	}
 }
 

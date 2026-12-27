@@ -87,6 +87,11 @@ const PatchThenHardenBudget = applyBudget + commandMargin + rebootCommandBudget 
 // and the tailoring file when rules are disabled, into the work folder on the machine,
 // runs the evaluation as root under a time budget, fetches the result document and
 // removes the folder. The completion marker is written only once the folder is gone.
+//
+// A cancel stops the evaluation of the task hardening, which only reads the machine. It does
+// not stop the remediation of the task harden: a fix cut halfway can leave a machine that
+// nobody can log in to. That one goes on to its end or its budget, and its work folder stays
+// on the machine, because oscap still reads and writes there; the message says both.
 func hardeningSSH(ctx context.Context, cfg Config, env Env, e evaluation) taskResult {
 	p, t := planHardening(cfg, env, e)
 	if t != nil {
@@ -116,8 +121,16 @@ func hardeningSSH(ctx context.Context, cfg Config, env Env, e evaluation) taskRe
 		t = s.put(ctx, fileTailoring, bytes.NewReader(tailoring), false)
 	}
 	if t == nil {
-		command := stoppable(shellLine(oscapArgs(e, s.dir, scanBudgetSeconds, p.results.DataStream, profile, tailored)))
-		t = s.writingStep(ctx, "oscap", command, nil, oscapResults...)
+		line := shellLine(oscapArgs(e, s.dir, scanBudgetSeconds, p.results.DataStream, profile, tailored))
+		if e.remediate {
+			var goesOn bool
+			if t, goesOn = s.unstoppedStep(ctx, "oscap", line, scanBudget, oscapResults...); goesOn {
+				_ = s.close()
+				return *t
+			}
+		} else {
+			t = s.writingStep(ctx, "oscap", stoppable(line), nil, oscapResults...)
+		}
 	}
 	if t == nil {
 		t = s.fetch(ctx, e.arf, env)
