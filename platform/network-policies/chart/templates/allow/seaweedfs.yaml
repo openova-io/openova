@@ -24,12 +24,11 @@ index in the recordings bucket.
 The filer, the master and the volume servers are inner ports: they answer only
 to the pods of this namespace and to the workloads named here, each by its
 namespace and its pod label, never a namespace as a whole. In, on the filer
-8888 and 18888: the pod of Gitea's object storage mirror (objectStorage.mirror
-of bp-gitea, templates/objectstorage-mirror.yaml, off by default) and, under
-two regions, the filer.sync pods of the peer region's SeaweedFS (bp-seaweedfs
-templates/filer-sync.yaml), by the key io.cilium.k8s.policy.cluster. The
-kubelet probes 8333, 8888, 9333 and 8080. Every other workload reaches its
-buckets through the S3 gateway, with its own key.
+8888 and 18888, under two regions: the filer.sync pods of the peer region's
+SeaweedFS (bp-seaweedfs templates/filer-sync.yaml), by the key
+io.cilium.k8s.policy.cluster. The kubelet probes 8333, 8888, 9333 and 8080.
+Every other workload reaches its buckets through the S3 gateway, with its own
+key.
 Out: the filer of the peer region's SeaweedFS on 8888 and 18888 (filer.sync);
 OpenBao on 8200 (the Jobs of bp-object-bucket write the binding of each
 object-storage Context, auth role producer-binding). No pod of the namespace
@@ -37,9 +36,7 @@ calls the API server (the Jobs mount no account token; the servers of
 SeaweedFS have no client of it).
 Left denied: the filer (8888, 18888), the master (9333, 19333) and the volume
 servers (8080, 18080) to every workload not named above, an Organization's
-among them; for the filer and the master this closes the path by which spike
-SVC-250 (docs/ledger/plan/spikes/SVC-250.md) made an Admin identity with no
-credential.
+among them.
 */ -}}
 {{- define "allow.seaweedfs.rules" }}
 ingress:
@@ -53,8 +50,6 @@ ingress:
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-frame-renderer}}]
     toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: gitea, catalyst.openova.io/component: gitea-objectstorage-mirror}}]
-    toPorts: [{ports: [{port: "8888", protocol: TCP}, {port: "18888", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs, app.kubernetes.io/component: filer-sync}, matchExpressions: [{key: io.cilium.k8s.policy.cluster, operator: Exists}]}]
     toPorts: [{ports: [{port: "8888", protocol: TCP}, {port: "18888", protocol: TCP}]}]
   - fromEntities: [host]

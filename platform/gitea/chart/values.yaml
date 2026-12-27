@@ -629,6 +629,10 @@ objectStorage:
   # mirror.enabled. The lowest-complexity native SeaweedFS mechanism for the
   # row's "async ~seconds lag cross-region mirror" — see the chart-template
   # header comment for the exact command sequence.
+  # Switching it on needs the mirror's path named in the object store's rules
+  # first (bp-network-policies, templates/allow/gitea.yaml and seaweedfs.yaml):
+  # it reads the filer and the volume servers, inner ports of the object store
+  # which answer only to the workloads named for them.
   mirror:
     enabled: false
     # This region's role. The mirror Deployment renders ONLY on the primary

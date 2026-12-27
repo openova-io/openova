@@ -7,15 +7,16 @@
 # gRPC 19333) and the volume servers (8080, gRPC 18080) are inner ports. The
 # render with every allow file enforced must hold:
 #   I1  allow-seaweedfs admits to the inner ports exactly its own namespace of
-#       this region, the peer region's filer.sync pods and Gitea's object
-#       storage mirror pod on the filer, each by its pod label, and the probes
-#       of the node; no other peer, and none by its namespace alone.
-#   I2  allow-gitea lets only the mirror's pod dial the filer; the namespace's
-#       other pods dial the S3 gateway and no inner port.
+#       this region, the peer region's filer.sync pods on the filer, by their
+#       pod label, and the probes of the node; no other peer, and none of
+#       another namespace.
+#   I2  allow-gitea lets no pod dial an inner port, also not one with the label
+#       of the object storage mirror (off by default); its pods dial the S3
+#       gateway.
 #   I3  The S3 gateway admits every caller it admitted before: the full list
 #       of the peers on 8333, and on that port alone.
-#   I4  The labels named in I1 are those the charts of Gitea and SeaweedFS put
-#       on these pods.
+#   I4  The label named in I1 is the one the chart of SeaweedFS puts on these
+#       pods.
 #   I5  No other allow object names the object store on an inner port.
 # A rule without ports, or with a port range, counts for every port it covers.
 #
@@ -87,7 +88,6 @@ same() {
   fi
 }
 
-mirror="catalyst.openova.io/component=gitea-objectstorage-mirror"
 sync="app.kubernetes.io/component=filer-sync"
 cluster="io.cilium.k8s.policy.cluster Exists"
 
@@ -96,22 +96,20 @@ jq -r -L "$TMP" 'include "lib"; rules("allow-seaweedfs"; "in") | .rule | covered
   | "\($p | map(tostring) | join(",")) from \(peers("in"))"' "$TMP/all.json" > "$TMP/i1.got"
 {
   echo "8080,8888,9333,18080,18888,19333 from $(ns seaweedfs)"
-  echo "8888,18888 from $mirror $(ns gitea)"
   echo "8888,18888 from $sync $(ns seaweedfs) $cluster"
   echo "8080,8888,9333 from entity host"
 } > "$TMP/i1.want"
-same "I1 the inner ports admit the store's own pods, the two named workloads and the node's probes, and no other peer" "$TMP/i1.got" "$TMP/i1.want"
+same "I1 the inner ports admit the store's own pods, the peer region's filer.sync and the node's probes, and no other peer" "$TMP/i1.got" "$TMP/i1.want"
 
-# I2 — of namespace gitea only the mirror's pod dials the filer.
+# I2 — no pod of namespace gitea dials an inner port.
 jq -r -L "$TMP" 'include "lib"; rules("allow-gitea"; "out") | .subject as $s | .rule
   | covered(inner + [8333]) as $p | select($p != []) | peers("out") | select(test("namespace=seaweedfs"))
   | "\($s): \($p | map(tostring) | join(",")) to \(.)"' "$TMP/all.json" > "$TMP/i2.got"
 {
   echo "$(ns gitea): 8333 to $(ns seaweedfs)"
   echo "cnpg.io/podRole=instance $(ns gitea): 8333 to $(ns seaweedfs)"
-  echo "$mirror $(ns gitea): 8888,18888 to $(ns seaweedfs)"
 } > "$TMP/i2.want"
-same "I2 of namespace gitea only the mirror's pod dials the filer; the others dial the S3 gateway" "$TMP/i2.got" "$TMP/i2.want"
+same "I2 no pod of namespace gitea dials an inner port; they dial the S3 gateway" "$TMP/i2.got" "$TMP/i2.want"
 
 # I3 — the S3 gateway keeps every caller.
 jq -r -L "$TMP" 'include "lib"; rules("allow-seaweedfs"; "in") | .rule | select(covered([8333]) != []) | peers("in")' \
@@ -128,9 +126,9 @@ jq -r -L "$TMP" 'include "lib"; rules("allow-seaweedfs"; "in") | .rule | select(
 } > "$TMP/i3.want"
 same "I3 the S3 gateway admits every caller of the object store on 8333" "$TMP/i3.got" "$TMP/i3.want"
 
-# I4 — the charts put these labels on these pods. The source is read, since
-# both workloads are off by default; the pod's labels stand deeper than the
-# object's own.
+# I4 — the chart puts this label on these pods. The source is read, since the
+# workload is off by default; the pod's labels stand deeper than the object's
+# own.
 platform="$(cd "$CHART_DIR/../.." && pwd)"
 pod_label() { # FILE LABEL VALUE WHAT
   if [ ! -f "$1" ]; then fail "I4 $4: ${1#"$platform/"} is not in the tree"; return; fi
@@ -144,7 +142,6 @@ pod_label() { # FILE LABEL VALUE WHAT
     fail "I4 $4 does not carry the label $2: $3 on its pod: the allow file names a pod nobody runs"
   fi
 }
-pod_label "$platform/gitea/chart/templates/objectstorage-mirror.yaml" "${mirror%%=*}" "${mirror#*=}" "the object storage mirror of Gitea"
 pod_label "$platform/seaweedfs/chart/templates/filer-sync.yaml" "${sync%%=*}" "${sync#*=}" "the filer.sync of SeaweedFS"
 
 # I5 — no other object names the store on an inner port.

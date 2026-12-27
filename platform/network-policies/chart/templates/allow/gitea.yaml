@@ -29,9 +29,7 @@ auth.<sovereignFQDN> by its DNS name and through the in-cluster gateway on
 the token requests of Gitea); the webhook receiver of Flux,
 webhook-receiver.flux-system.svc (pod port 9292), which every push calls
 (ALLOWED_HOST_LIST of the chart, clusters/_template/sovereign-region/base/receiver.yaml);
-the object storage of SeaweedFS, the S3 gateway on 8333 (objectStorage), and
-for the pod of its cross-region mirror alone the filer on 8888 and 18888
-(objectStorage.mirror, off by default); the
+the object storage of SeaweedFS, the S3 gateway on 8333 (objectStorage); the
 Gitea pods of the peer region on 3000 (the push mirrors and the mirror
 backfill, clusters/_template/sovereign-region/multi-region/gitea-follower-egress.yaml);
 OpenBao on 8200 (the seed Job); the API server (the configurator, the Jobs,
@@ -83,9 +81,5 @@ pods:
       {{- include "network-policies.urlEgress" .Values.objectStorageEndpoint | nindent 6 }}
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
         toPorts: [{ports: [{port: "8333", protocol: TCP}]}]
-  - matchLabels: {catalyst.openova.io/component: gitea-objectstorage-mirror}
-    egress:
-      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: seaweedfs}}]
-        toPorts: [{ports: [{port: "8888", protocol: TCP}, {port: "18888", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}
