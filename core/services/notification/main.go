@@ -9,6 +9,7 @@ import (
 	"syscall"
 
 	"github.com/openova-io/openova/core/services/notification/handlers"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/mailsettings"
@@ -119,7 +120,7 @@ func main() {
 
 	// HTTP server
 	routes := h.Routes()
-	jwtMiddleware := middleware.JWTAuth([]byte(jwtSecret))
+	jwtMiddleware := middleware.JWTAuth([]byte(jwtSecret), endedsessions.ForServices(slog.Default()))
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /healthz", health.Handler())

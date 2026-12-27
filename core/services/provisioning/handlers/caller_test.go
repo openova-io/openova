@@ -98,7 +98,7 @@ func TestDay2Change_CallerOwnsTheOrganization(t *testing.T) {
 			req.Header.Set("Authorization", bearerOf(t, c.bearer))
 		}
 		rec := httptest.NewRecorder()
-		Serve(h.Routes(), []byte(callerTestSecret)).ServeHTTP(rec, req)
+		Serve(h.Routes(), []byte(callerTestSecret), nil).ServeHTTP(rec, req)
 		if rec.Code != c.status {
 			t.Errorf("%s: answered %d %s, want %d", c.name, rec.Code, rec.Body.String(), c.status)
 			continue

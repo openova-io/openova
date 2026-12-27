@@ -1,3 +1,7 @@
+//go:build go1.25
+
+//go:debug asynctimerchan=0
+
 package endedsessions_test
 
 import (
@@ -8,8 +12,8 @@ import (
 	"testing/synctest"
 	"time"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions/endedsessionstest"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/endedsessions/endedsessionstest"
 )
 
 // The record is down when a grant is changed: the sessions of the person are

@@ -8,12 +8,14 @@ package main
 // (GET /tenant/orgs/{id}: the membership check, which gives the slug), and
 // relays frame by frame catalyst-api's internal stream of that Organization
 // with its projected ServiceAccount token. The relay ends when the client
-// leaves, catalyst-api ends it, or the User's token expires (maxRelay at
-// most); the client then reconnects with its current token.
+// leaves, catalyst-api ends it, the User signs out, or the User's token
+// expires (maxRelay at most); the client then reconnects with its current
+// token.
 
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -24,6 +26,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
 
@@ -42,6 +46,9 @@ const (
 	// maxRelay bounds a relay, for a token without an expiry too.
 	relayHeaderTimeout = 10 * time.Second
 	maxRelay           = 15 * time.Minute
+	// sessionCheckEvery is how often an open relay asks whether its session
+	// was ended.
+	sessionCheckEvery = 15 * time.Second
 )
 
 var (
@@ -54,30 +61,35 @@ var (
 // StreamHandler serves the stream.
 type StreamHandler struct {
 	secret      []byte
+	ended       *endedsessions.Record
 	tenantURL   string
 	catalystURL string
 	tokenFile   string
 	lookup      *http.Client
 	relay       *http.Client
 	maxRelay    time.Duration
+	checkEvery  time.Duration
 }
 
-// NewStreamHandler returns the handler. secret checks the User's token;
+// NewStreamHandler returns the handler. secret checks the User's token, ended
+// says whether its session was ended;
 // tenantURL is the tenant service, catalystURL catalyst-api; tokenFile is
 // the gateway's projected ServiceAccount token, read at every connection
 // because the kubelet rotates it.
-func NewStreamHandler(secret []byte, tenantURL, catalystURL, tokenFile string) *StreamHandler {
+func NewStreamHandler(secret []byte, ended *endedsessions.Record, tenantURL, catalystURL, tokenFile string) *StreamHandler {
 	noRedirect := func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	transport := http.DefaultTransport.(*http.Transport).Clone()
 	transport.ResponseHeaderTimeout = relayHeaderTimeout
 	return &StreamHandler{
 		secret:      secret,
+		ended:       ended,
 		tenantURL:   strings.TrimRight(tenantURL, "/"),
 		catalystURL: strings.TrimRight(catalystURL, "/"),
 		tokenFile:   tokenFile,
 		lookup:      &http.Client{Timeout: lookupTimeout, CheckRedirect: noRedirect},
 		relay:       &http.Client{CheckRedirect: noRedirect, Transport: transport},
 		maxRelay:    maxRelay,
+		checkEvery:  sessionCheckEvery,
 	}
 }
 
@@ -103,6 +115,9 @@ func (s *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusUnauthorized, "invalid or missing token")
 		return
 	}
+	if middleware.RefuseEnded(w, r, s.ended, token, claims) {
+		return
+	}
 	slug, status, msg := s.organization(r.Context(), id, token)
 	if status != http.StatusOK {
 		respond.Error(w, status, msg)
@@ -122,6 +137,7 @@ func (s *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
+	go s.cancelWhenEnded(ctx, cancel, endedsessions.OfToken(token, claims))
 	q := url.Values{"organization": {id}}
 	if kinds := r.URL.Query().Get("kinds"); kinds != "" {
 		q.Set("kinds", kinds)
@@ -174,6 +190,25 @@ func (s *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if err != nil {
 			return
+		}
+	}
+}
+
+// cancelWhenEnded ends an open relay whose session was ended. A record that
+// cannot be read leaves the relay open: it is asked again, the relay has its
+// own end, and a new one is refused.
+func (s *StreamHandler) cancelWhenEnded(ctx context.Context, cancel context.CancelFunc, session endedsessions.Session) {
+	tick := time.NewTicker(s.checkEvery)
+	defer tick.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+			if errors.Is(s.ended.Check(ctx, session), endedsessions.ErrEnded) {
+				cancel()
+				return
+			}
 		}
 	}
 }

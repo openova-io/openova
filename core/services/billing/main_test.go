@@ -20,7 +20,7 @@ func TestBillingHandler_DebitPortBypassesTheSessionCheck(t *testing.T) {
 		reached = r.Method + " " + r.URL.Path
 		w.WriteHeader(http.StatusTeapot)
 	})
-	h := billingHandler(routes, middleware.JWTAuth([]byte("session-secret")))
+	h := billingHandler(routes, middleware.JWTAuth([]byte("session-secret"), nil))
 	cases := []struct {
 		method, path string
 		code         int

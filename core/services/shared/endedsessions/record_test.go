@@ -3,6 +3,7 @@ package endedsessions_test
 import (
 	"context"
 	"errors"
+	"io"
 	"log/slog"
 	"net"
 	"os"
@@ -11,8 +12,8 @@ import (
 
 	"github.com/valkey-io/valkey-go"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions/endedsessionstest"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/endedsessions/endedsessionstest"
 )
 
 func session(id string, issued time.Time, persons ...string) endedsessions.Session {
@@ -99,9 +100,10 @@ func TestNamelessIsRefused(t *testing.T) {
 }
 
 func TestFromEnvironment(t *testing.T) {
-	ctx, log := context.Background(), slog.New(slog.DiscardHandler)
+	ctx, log := context.Background(), slog.New(slog.NewTextHandler(io.Discard, nil))
 	s := session("jti:a", time.Now(), "ada@example.com")
 
+	t.Setenv(endedsessions.DirectoryEnv, "")
 	t.Setenv(endedsessions.AddressEnv, "")
 	t.Setenv("SOVEREIGN_FQDN", "")
 	if r := endedsessions.FromEnvironment(log); r != nil || r.Check(ctx, s) != nil || r.End(ctx, s) != nil || r.EndPerson(ctx, "ada") != nil {
@@ -136,7 +138,7 @@ func TestRecordInValkey(t *testing.T) {
 		t.Skip("no Valkey: REDIS_ADDR is not set")
 	}
 	t.Setenv(endedsessions.AddressEnv, addr)
-	log := slog.New(slog.DiscardHandler)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	c, err := valkey.NewClient(valkey.ClientOption{InitAddress: []string{addr}, ForceSingleClient: true, DisableCache: true})
 	if err != nil {
 		t.Fatal(err)

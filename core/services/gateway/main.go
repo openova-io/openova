@@ -2,12 +2,14 @@ package main
 
 import (
 	"log"
+	"log/slog"
 	"net/http"
 	"os"
 	"strconv"
 	"time"
 
 	"github.com/openova-io/openova/core/services/shared/db"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/valkey-io/valkey-go"
@@ -75,8 +77,9 @@ func main() {
 	}
 
 	rl := NewRateLimiter(valkeyClient, rateLimit, redeemRateLimit, redeemRateWindow, trustedProxies)
-	proxy := NewProxyHandler(routes, []byte(jwtSecret), trustedProxies)
-	stream := NewStreamHandler([]byte(jwtSecret), tenantURL, catalystAPIURL, catalystAPITokenFile)
+	ended := endedsessions.ForServices(slog.Default())
+	proxy := NewProxyHandler(routes, []byte(jwtSecret), ended, trustedProxies)
+	stream := NewStreamHandler([]byte(jwtSecret), ended, tenantURL, catalystAPIURL, catalystAPITokenFile)
 
 	// A header-read limit and no write limit: a state stream stays open.
 	srv := &http.Server{Addr: ":" + port, Handler: newMux(proxy, stream, rl, corsOrigin), ReadHeaderTimeout: 10 * time.Second}

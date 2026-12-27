@@ -15,7 +15,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 )
 
 const (

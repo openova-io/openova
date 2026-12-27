@@ -13,7 +13,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 )
 
 // ErrSessionCheckUnavailable means that nobody can say whether the session was
@@ -25,7 +25,10 @@ var ErrSessionCheckUnavailable = endedsessions.ErrUnavailable
 //
 // A realm token is named by the sign-in server's session (sid): its refresh
 // gives a new token of the same session, and ending one token must end them
-// all, so its entry is kept for the longest life of a session. Any other token
+// all, so its entry is kept for the longest life of a session. A session that
+// began with a sign-in at the Organization services carries that sign-in's id
+// (see AuthOrgHandover) and is one with it: ending either ends both, for as
+// long as the sign-in's refresh token lives. Any other token
 // is named by its id (jti), and one without an id by its own digest.
 func (s stamp) endedSession(rawToken string) endedsessions.Session {
 	session := endedsessions.Session{
@@ -37,8 +40,11 @@ func (s stamp) endedSession(rawToken string) endedsessions.Session {
 	}
 	switch {
 	case s.Kind == typAccess && s.RealmSession != "":
-		session.ID = "sid:" + s.RealmSession
+		session.ID = endedsessions.SignIn(s.RealmSession)
 		session.Expires = time.Now().Add(endedsessions.Lifetime)
+	case s.Kind == TypSession && s.RealmSession != "":
+		session.ID = endedsessions.SignIn(s.RealmSession)
+		session.Expires = time.Now().Add(endedsessions.SignInLife)
 	case s.ID != "":
 		session.ID = "jti:" + s.ID
 	default:
@@ -149,6 +155,19 @@ func ReturnHost(r *http.Request, requested string, organizationConsole bool) str
 		return requested
 	}
 	return own
+}
+
+// OwnPage reports whether origin is a page of this installation beside its own
+// console: https, on the default port, one name under the console's domain (the
+// storefront, the admin page and the consoles listed under that domain).
+func OwnPage(r *http.Request, origin string) bool {
+	page, err := url.Parse(origin)
+	if err != nil || page.Scheme != "https" || page.Host == "" || origin != "https://"+page.Host || page.Port() != "" {
+		return false
+	}
+	domain, isConsole := strings.CutPrefix(ownConsoleHost(r), "console.")
+	label, rest, _ := strings.Cut(strings.ToLower(page.Host), ".")
+	return isConsole && label != "" && strings.Contains(domain, ".") && rest == domain
 }
 
 // ownConsoleHost is the host of this installation's own console: on a

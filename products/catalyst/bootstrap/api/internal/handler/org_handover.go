@@ -47,6 +47,7 @@
 package handler
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -54,6 +55,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 )
 
@@ -66,6 +68,21 @@ type orgHandoverClaims struct {
 	Email string `json:"email"`
 	Role  string `json:"role"`
 	Typ   string `json:"typ"`
+	// Sid is the sign-in at the Organization services that gave the token.
+	Sid string `json:"sid"`
+}
+
+// notEnded asks the record of ended sessions about the token raw, under the
+// name the Organization services give it.
+func (c orgHandoverClaims) notEnded(h *Handler, r *http.Request, raw string) error {
+	if h.authConfig == nil {
+		return nil
+	}
+	named := map[string]any{"sid": c.Sid, "jti": c.ID, "typ": c.Typ, "email": c.Email, "sub": c.Subject}
+	if c.IssuedAt != nil {
+		named["iat"] = float64(c.IssuedAt.Unix())
+	}
+	return h.authConfig.Ended.Check(r.Context(), endedsessions.OfToken(raw, named))
 }
 
 // AuthOrgHandover handles GET /auth/org-handover?token=<member-jwt>.
@@ -148,6 +165,17 @@ func (h *Handler) AuthOrgHandover(w http.ResponseWriter, r *http.Request) {
 		writeAuthError(w, "invalid token")
 		return
 	}
+	// A copy of the token of a sign-in that has ended opens no new session.
+	if err := claims.notEnded(h, r, raw); err != nil {
+		if errors.Is(err, endedsessions.ErrUnavailable) {
+			h.log.Error("auth_org_handover: cannot say whether the session was ended", "err", err)
+			w.Header().Set("Retry-After", "5")
+			writeJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "session-check-unavailable"})
+			return
+		}
+		writeAuthError(w, "session ended")
+		return
+	}
 
 	email := strings.TrimSpace(claims.Email)
 	if email == "" {
@@ -195,6 +223,10 @@ func (h *Handler) AuthOrgHandover(w http.ResponseWriter, r *http.Request) {
 		"typ":    "session",
 		"org":    scope.Org,
 		"org_id": scope.Org,
+	}
+	// One sign-in, two sessions: the sign-out of either ends both.
+	if claims.Sid != "" {
+		sessionClaims["sid"] = claims.Sid
 	}
 	accessToken, serr := h.handoverSigner.SignCustomClaims(sessionClaims)
 	if serr != nil {

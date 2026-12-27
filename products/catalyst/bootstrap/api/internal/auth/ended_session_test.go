@@ -7,8 +7,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions/endedsessionstest"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/endedsessions/endedsessionstest"
 )
 
 func TestEndedSessionNamesTheSession(t *testing.T) {
@@ -22,6 +22,10 @@ func TestEndedSessionNamesTheSession(t *testing.T) {
 	own := stamp{Kind: "session", ID: "t1", Expires: now + 300}
 	if got := own.endedSession("a"); got.ID != "jti:t1" || got.Expires.Unix() != now+300 || !got.IssuedAt.IsZero() {
 		t.Errorf("the API's own token: %+v", got)
+	}
+	own.RealmSession = "in-1" // an Organization's console session, opened by a sign-in there
+	if got := own.endedSession("a"); got.ID != "sid:in-1" || time.Until(got.Expires) < 29*24*time.Hour {
+		t.Errorf("a session of a sign-in at the Organization services: %+v", got)
 	}
 	var bare stamp
 	if a, b := bare.endedSession("a"), bare.endedSession("b"); a.ID == b.ID || a.ID == "" {

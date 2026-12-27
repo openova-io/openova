@@ -16,6 +16,9 @@ import (
 	"time"
 
 	"github.com/golang-jwt/jwt/v5"
+
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/endedsessions/endedsessionstest"
 )
 
 var streamSecret = []byte("stream-test-secret")
@@ -113,6 +116,7 @@ func (f *fakeCatalyst) request() *http.Request {
 type streamRig struct {
 	tenant                 *fakeTenant
 	catalyst               *fakeCatalyst
+	ended                  *endedsessionstest.Memory
 	tenantSrv, catalystSrv *httptest.Server
 	handler                *StreamHandler
 	gateway                *httptest.Server
@@ -121,6 +125,7 @@ type streamRig struct {
 func newStreamRig(t *testing.T, tokenFile string) *streamRig {
 	t.Helper()
 	rig := &streamRig{
+		ended:    endedsessionstest.NewMemory(),
 		tenant:   &fakeTenant{status: http.StatusOK, slug: "acme"},
 		catalyst: &fakeCatalyst{status: http.StatusOK, release: make(chan struct{}), gone: make(chan struct{})},
 	}
@@ -133,7 +138,7 @@ func newStreamRig(t *testing.T, tokenFile string) *streamRig {
 			t.Fatal(err)
 		}
 	}
-	rig.handler = NewStreamHandler(streamSecret, rig.tenantSrv.URL+"/", rig.catalystSrv.URL, tokenFile)
+	rig.handler = NewStreamHandler(streamSecret, endedsessions.New(rig.ended), rig.tenantSrv.URL+"/", rig.catalystSrv.URL, tokenFile)
 	rig.gateway = httptest.NewServer(rig.handler)
 	t.Cleanup(rig.gateway.Close)
 	return rig
@@ -446,7 +451,7 @@ func TestStreamRelayIsBounded(t *testing.T) {
 // other path through the proxy.
 func TestRouteTable(t *testing.T) {
 	rig := newStreamRig(t, "")
-	mux := newMux(NewProxyHandler(nil, streamSecret, nil), rig.handler, NewRateLimiter(nil, 1, 1, 1, nil), "*")
+	mux := newMux(NewProxyHandler(nil, streamSecret, nil, nil), rig.handler, NewRateLimiter(nil, 1, 1, 1, nil), "*")
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 	res, err := http.Get(srv.URL + streamPrefix + "t-1?access_token=" + userJWT(t, streamSecret, time.Now().Add(time.Hour)))

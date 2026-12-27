@@ -9,6 +9,8 @@ import (
 	"strings"
 
 	"github.com/golang-jwt/jwt/v5"
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
+	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
 
@@ -24,12 +26,13 @@ type Route struct {
 type ProxyHandler struct {
 	routes         []Route // sorted by PathPrefix length descending (longest first)
 	jwtSecret      []byte
+	ended          *endedsessions.Record
 	proxies        map[string]*httputil.ReverseProxy
 	trustedProxies []*net.IPNet
 }
 
 // NewProxyHandler creates a ProxyHandler with pre-built reverse proxies for each upstream.
-func NewProxyHandler(routes []Route, jwtSecret []byte, trustedProxies []*net.IPNet) *ProxyHandler {
+func NewProxyHandler(routes []Route, jwtSecret []byte, ended *endedsessions.Record, trustedProxies []*net.IPNet) *ProxyHandler {
 	// Sort routes by prefix length descending for longest-prefix-first matching.
 	sorted := make([]Route, len(routes))
 	copy(sorted, routes)
@@ -61,6 +64,7 @@ func NewProxyHandler(routes []Route, jwtSecret []byte, trustedProxies []*net.IPN
 	return &ProxyHandler{
 		routes:         sorted,
 		jwtSecret:      jwtSecret,
+		ended:          ended,
 		proxies:        proxies,
 		trustedProxies: trustedProxies,
 	}
@@ -78,6 +82,9 @@ func (ph *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			claims, err := ph.validateJWT(r)
 			if err != nil {
 				respond.Error(w, http.StatusUnauthorized, "invalid or missing token")
+				return
+			}
+			if middleware.RefuseEnded(w, r, ph.ended, strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), claims) {
 				return
 			}
 			// Set identity headers for the upstream service.

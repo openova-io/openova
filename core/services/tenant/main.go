@@ -14,6 +14,7 @@ import (
 	"go.mongodb.org/mongo-driver/v2/mongo"
 	"go.mongodb.org/mongo-driver/v2/mongo/options"
 
+	"github.com/openova-io/openova/core/services/shared/endedsessions"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
@@ -118,7 +119,7 @@ func main() {
 	}
 	slog.Info("starting tenant service", "port", port)
 	var ready atomic.Bool
-	s, err := start(ln, routes(h, jwtSecret, corsOrigin, &ready), &ready, natsConn, events.DefaultBindWait)
+	s, err := start(ln, routes(h, jwtSecret, endedsessions.ForServices(slog.Default()), corsOrigin, &ready), &ready, natsConn, events.DefaultBindWait)
 	if err != nil {
 		slog.Error("failed to create subscriber", "error", err)
 		os.Exit(1)
@@ -163,7 +164,7 @@ func main() {
 
 // routes is the service's handler: /healthz and the tenant routes, in the
 // global middleware chain.
-func routes(h *handlers.Handler, jwtSecret []byte, corsOrigin string, ready *atomic.Bool) http.Handler {
+func routes(h *handlers.Handler, jwtSecret []byte, ended *endedsessions.Record, corsOrigin string, ready *atomic.Bool) http.Handler {
 	mux := http.NewServeMux()
 
 	// Health check — no middleware. The readiness probe reads it: 503
@@ -174,7 +175,7 @@ func routes(h *handlers.Handler, jwtSecret []byte, corsOrigin string, ready *ato
 
 	// Tenant routes — JWT middleware applied to all except slug check.
 	tenantRoutes := h.Routes()
-	jwtMiddleware := middleware.JWTAuth(jwtSecret)
+	jwtMiddleware := middleware.JWTAuth(jwtSecret, ended)
 
 	mux.Handle("/tenant/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Slug check is public — no JWT required.
