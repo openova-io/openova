@@ -206,7 +206,7 @@ func waitsFor(m Member, writer, sr string, v View) string {
 	case s == nil || s.Streams == Unknown:
 		return "the writer does not say whether the standby in " + sr + " follows"
 	case s.Streams == False:
-		return "the standby in " + sr + " does not stream from the writer; if that lasts, clone it again (docs/RUNBOOKS.md)"
+		return "the standby in " + sr + " does not stream from the writer; if that lasts, clone it again (the runbook tells how)"
 	case !s.CaughtUp():
 		return "the standby in " + sr + " is catching up"
 	}
