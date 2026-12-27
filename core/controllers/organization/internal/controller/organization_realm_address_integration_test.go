@@ -4,10 +4,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -146,7 +146,7 @@ func chartMasterClient(t *testing.T) map[string]any {
 	if folder == "" {
 		return nil
 	}
-	b, err := os.ReadFile(filepath.Join(folder, "master-realm.json"))
+	b, err := fs.ReadFile(os.DirFS(folder), "master-realm.json")
 	if err != nil {
 		t.Fatal(err)
 	}
