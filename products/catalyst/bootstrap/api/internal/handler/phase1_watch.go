@@ -50,6 +50,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handoverlink"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/helmwatch"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/kubeconfigroute"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/latehandover"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
@@ -1155,11 +1156,13 @@ func (h *Handler) spawnPostHandoverHook(fn func()) {
 	go fn()
 }
 
-// runPostHandoverStateDelivery reads the deploy workdir's terraform.tfstate
-// and delivers, to every region, the network registry (SOV-175) and the
-// infrastructure facts (CLD-173) the Sovereign reads after the hand-over. Only
-// it writes the facts; the registry also travels earlier (DeliverRegistryWhile,
+// runPostHandoverStateDelivery delivers, to every region, what the Sovereign
+// reads after the hand-over: the installation document of its cloud and, from
+// the deploy workdir's terraform.tfstate, the network registry (SOV-175) and
+// the infrastructure facts (CLD-173). Only it writes the document and the
+// facts; the registry also travels earlier (DeliverRegistryWhile,
 // DeliverRegistryOnce). It creates no cloud claim, never fails the hand-over.
+// It lifts the quarantine an earlier failed verdict left (#5285); no caller does.
 func (h *Handler) runPostHandoverStateDelivery(dep *Deployment) {
 	defer func() {
 		if r := recover(); r != nil {
@@ -1170,6 +1173,11 @@ func (h *Handler) runPostHandoverStateDelivery(dep *Deployment) {
 		h.log.Warn("state-delivery: kubeconfigsDir unset; skipping", "id", dep.ID)
 		return
 	}
+	if h.k8sCache != nil {
+		h.k8sCache.UnquarantineDeployment(dep.ID)
+		latehandover.AwaitClusters(h.k8sCache.Clusters, dep.ID, len(dep.Request.Regions))
+	}
+	h.log.Info("cloud-installation", "id", dep.ID, "regions", lifecycle.DeliverCloudInstallation(context.Background(), dep.Request.Provider, dep.Request.Installation, dep.ID, h.k8sCache, lifecycle.ApplyCloudInstallation))
 	stateRaw, statePath, err := providergroup.DeliveredState(provisioner.New().WorkDir, dep.ID, dep.Request)
 	if err != nil {
 		h.log.Warn("state-delivery: read terraform.tfstate failed; skipping", "id", dep.ID, "path", statePath, "err", err)
@@ -1663,8 +1671,8 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		// the watchers as soon as markPhase1Done returns.
 		h.runHandoverJobSweep(dep)
 
-		// Deliver the network registry (again, idempotent) and the infrastructure facts
-		// from the workdir's state. Background: a failure logs, never fails the hand-over.
+		// Deliver the installation document, the network registry (again, idempotent) and
+		// the infrastructure facts. Background: a failure logs, never fails the hand-over.
 		h.spawnPostHandoverHook(func() { h.runPostHandoverStateDelivery(dep) })
 
 		// #4212 Seam 3 (folds #3829): enroll the DR-capable bootstrap spine

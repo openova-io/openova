@@ -51,7 +51,10 @@ Organization gateway and catalogue of namespace org-services on 8080 and 8082
 (the voucher, purchase and catalogue clients); the simulation statistics of
 Axon of namespace axon on 3001, of either region (the model simulator, which
 the primary region alone runs); the notice service of
-namespace notification on 8080 (sign-in codes in mail mode parent); the continuum
+namespace notification on 8080 (sign-in codes in mail mode parent); from
+catalyst-api alone, the incidents and judgements of namespace ops-records on
+8081 and the controller of machine migrations of namespace vm-migration-system
+on 8080, each of which admits it; the continuum
 controller of the peer region on 8082; the API server; the API server of the
 follower region on 6443, the private address of its control-plane node in the
 kubeconfigs catalyst-api keeps for the follower (the force reconcile of a
@@ -160,6 +163,10 @@ pods:
     egress:
       - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: guacamole, app.kubernetes.io/name: access-controller}}]
         toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: ops-records, app.kubernetes.io/name: ops-records}}]
+        toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
+      - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: vm-migration-system, app.kubernetes.io/name: bp-vm-migration, app.kubernetes.io/component: controller}}]
+        toPorts: [{ports: [{port: "8080", protocol: TCP}]}]
 {{- with .Values.parentNotifyURL }}
       - toFQDNs: [{matchName: {{ trimPrefix "https://" . | quote }}}]
         toPorts: [{ports: [{port: "443", protocol: TCP}]}]

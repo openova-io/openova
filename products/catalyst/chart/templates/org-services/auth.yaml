@@ -155,6 +155,9 @@ spec:
                 secretKeyRef:
                   name: org-services-secrets
                   key: SMTP_PASS
+            {{- if include "catalyst.orgMailLoginMounted" . }}
+            {{- include "catalyst.orgMailLoginEnv" . | nindent 12 }}
+            {{- end }}
             - name: CORS_ORIGIN
               valueFrom:
                 configMapKeyRef:
@@ -197,6 +200,9 @@ spec:
             - name: openova-secrets
               mountPath: /var/run/secrets/openova
               readOnly: true
+            {{- if include "catalyst.orgMailLoginMounted" . }}
+            {{- include "catalyst.orgMailLoginMount" . | nindent 12 }}
+            {{- end }}
       volumes:
         - name: openova-secrets
           csi:
@@ -204,6 +210,9 @@ spec:
             readOnly: true
             volumeAttributes:
               secretProviderClass: auth
+        {{- if include "catalyst.orgMailLoginMounted" . }}
+        {{- include "catalyst.orgMailLoginVolume" . | nindent 8 }}
+        {{- end }}
 ---
 apiVersion: v1
 kind: Service
