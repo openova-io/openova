@@ -379,6 +379,25 @@ spec:
                   );
                 }
                 {{- end }}
+                {{- if include "bp-wordpress-tenant.rolesFromIdentity" . }}
+                /* openova-role-from-groups: at every sign-in, before the
+                   session exists, the role follows the Organization's record.
+                   Its realm puts owners and admins into org-admins. Anyone
+                   else, also a sign-in without the claim, is no
+                   administrator. Other roles are the site's own to give. */
+                $GLOBALS['wp_filter']['openid-connect-generic-update-user-using-current-claim'][10]['openova_role_from_groups'] = array(
+                  'accepted_args' => 2,
+                  'function' => function ($user, $claim) {
+                    $groups = is_array($claim) ? ($claim['groups'] ?? null) : null;
+                    $admin = is_array($groups) && in_array('org-admins', $groups, true);
+                    if ($admin === in_array('administrator', (array) $user->roles, true)) {
+                      return;
+                    }
+                    $default = (string) get_option('default_role');
+                    $user->set_role($admin ? 'administrator' : ($default === 'administrator' ? 'subscriber' : $default));
+                  },
+                );
+                {{- end }}
                 {{- if eq $mediaStore "s3" }}
                 /* ADR-0015 D6: wp-content is rebuilt from the image on every
                    Pod start — plugin/theme installs from wp-admin would be

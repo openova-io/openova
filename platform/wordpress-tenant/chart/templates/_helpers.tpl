@@ -649,6 +649,18 @@ configmap-tenant-realm.yaml), so this chart uses that client and its secret.
 {{- end -}}
 
 {{/*
+"true" when people sign in at the Organization's own realm (ADR-0050): the
+Organization controller keeps the groups of that realm equal to the
+Organization's record, so the claim `groups` decides who administers the site
+(deployment.yaml, openova-role-from-groups). The Sovereign's realm carries an
+idpHint, and an Organization's own Keycloak is ssoFromOrgKeycloak: neither
+holds these groups, so there the admin-user Job names the administrator.
+*/}}
+{{- define "bp-wordpress-tenant.rolesFromIdentity" -}}
+{{- if and .Values.oidc.enabled (include "bp-wordpress-tenant.ssoFromIdentity" .) (not (dig "openova" "identity" "idpHint" "" (.Values | toJson | fromJson))) -}}true{{- end -}}
+{{- end -}}
+
+{{/*
 "true" when a multi-region release reads that client secret from its region's
 store (sso-client-secret.yaml): the Organization's Keycloak runs in one region
 and publishes the value to every region's store. A client secret Secret that

@@ -483,6 +483,8 @@ ssoIdpHint: "sovereign-broker"
 # The admin-user-job pre-seeds a wp_users row with `user_login = email`
 # and the SSO email mapping so the Organization admin's first Keycloak login
 # logs them in as the WP administrator without seeing the install wizard.
+# Unused when people sign in at the Organization's own realm (openova.identity
+# without idpHint): there the realm group org-admins names the administrators.
 adminUser:
   # Operator-supplied, e.g. `admin@acme.com`. Same email as the Organization
   # admin's Keycloak account — that's how openid-connect-generic
