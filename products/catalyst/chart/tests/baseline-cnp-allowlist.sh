@@ -140,6 +140,19 @@ if ! grep -q '\- world' <<<"$(awk '/egress:/,0' "$TMP/cnp.yaml" | grep -B30 'por
 fi
 echo "  PASS (egress TCP/6443 to world allowed — secondary CP fan-out unblocked)"
 
+echo "[baseline-cnp] Case 5b2: every pod reaches the gateway from inside: a node's address on any port, a cloud's load balancer on 443 and 8443"
+nodes=$(yq -N 'select(.metadata.name == "baseline-default-deny") | .spec.egress[] | select((.toEntities // []) | contains(["host", "remote-node"])) | (.toPorts // "every port")' "$TMP/cnp.yaml")
+if [ "$nodes" != "every port" ]; then
+  echo "FAIL: the entities host and remote-node are not admitted on every port: '$nodes'" >&2
+  exit 1
+fi
+balancer=$(yq -N -o=json -I=0 'select(.metadata.name == "baseline-default-deny") | [.spec.egress[] | select((.toEntities // []) | contains(["world"])) | .toPorts[].ports[] | select(.protocol == "TCP" and (.port == "443" or .port == "8443")) | .port]' "$TMP/cnp.yaml")
+if [ "$balancer" != '["443","8443"]' ]; then
+  echo "FAIL: the entity world is admitted on $balancer of 443 and 8443" >&2
+  exit 1
+fi
+echo "  PASS (the gateway's load balancer addresses are admitted)"
+
 echo "[baseline-cnp] Case 5c: egress allow-list includes 'org-services' namespace — #1917/#1920 regression guard (TBD-A38/A43; #3383 renamed 'sme' → 'org-services')"
 # catalyst-ui (catalyst-system) → gateway.org-services.svc:8080 carries every
 # tenant-facing Organization action (admin, auth, billing, catalog, console,
