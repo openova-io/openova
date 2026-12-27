@@ -713,22 +713,46 @@ rules() {
   esac
 }
 
+# pack_nodes <provider> — how the module of one provider, in the tree of the product (PREFLIGHT_PRODUCT_ROOT, else this
+# tree), makes the nodes of a region, as "<prefix> <control planes> <workers>". The prefix is the one of the region's
+# label "<prefix>-<code>-rtz-prod": sovereign_region_key of its main.tf, or the map region_label that names it. The
+# control planes are the default of its variable <provider>_control_plane_count (the request cannot set it), or "size"
+# when the module makes one machine for each region with a control-plane size. The workers are the count the module
+# makes when the request says 0. Exit 3: the module does not say all three.
+pack_nodes() {
+  local dir="${PREFLIGHT_PRODUCT_ROOT:-$REPO_ROOT}/infra/providers/$1" pre cp w
+  local lab='"([a-z0-9]+)-[$][{]r[.]code[}]-rtz-prod"'
+  pre="$(sed -n -E "s/^[[:space:]]*sovereign_region_key[[:space:]]*=[[:space:]]*${lab}.*\$/\1/p" "$dir/main.tf" 2>/dev/null | sort -u)"
+  if [ -z "$pre" ] && grep -qsE '^[[:space:]]*sovereign_region_key[[:space:]]*=[[:space:]]*local[.]region_label\[r[.]code\]' "$dir/main.tf"; then
+    pre="$(sed -n -E "s/^[[:space:]]*region_label[[:space:]]*=[[:space:]]*[{] for r in var[.]regions : r[.]code => ${lab} [}]\$/\1/p" "$dir/main.tf" | sort -u)"
+  fi
+  cp="$(awk -v v="variable \"$1_control_plane_count\" {" '$0 == v {f = 1; next} f && /^}/ {exit} f && $1 == "default" && $2 == "=" {print $3; exit}' "$dir/variables.tf" 2>/dev/null)"
+  if [ -z "$cp" ] && grep -qsE '^[[:space:]]*control_plane_regions[[:space:]]*=[[:space:]]*[{] for code, r in local[.]region_by_code : code => r if r[.]control_plane_size != "" [}]$' "$dir/main.tf" \
+    && awk '/^resource "[a-z0-9_]+" "cp" [{]$/ {f = 1; next} f && /^}/ {f = 0} f && $1 == "for_each" && $3 == "local.control_plane_regions" {n = 1} END {exit !n}' "$dir/main.tf"; then cp=size; fi
+  w="$(sed -n -E -e 's/^.*for i in range\(r[.]worker_count\) :.*$/0/p' -e 's/^.*for i in range\(r[.]worker_count > 0 [?] r[.]worker_count : ([0-9]+)\) :.*$/\1/p' "$dir/main.tf" 2>/dev/null | sort -u)"
+  [[ "$pre" =~ ^[a-z0-9]+$ ]] && [[ "$cp" =~ ^([1-9][0-9]*|size)$ ]] && [[ "$w" =~ ^[0-9]+$ ]] || return 3
+  echo "$pre $cp $w"
+}
+
 # nodes <body file> — the gate input nodes_requested (check FND-G03) of the body a flight fires: per region of the
-# body "<region id>=<nodes>", as the provider module of the body's one provider, in the tree of the product
-# (PREFLIGHT_PRODUCT_ROOT, else this tree), makes them: the region id is its label "<prefix>-<code>-rtz-prod"
-# (sovereign_region_key of its main.tf; the code is the region's code, else its cloudRegion), the nodes are the
-# default of its variable <provider>_control_plane_count (the request cannot set it) plus the workers (workerCount,
-# 3 when it is 0). Exit 2: usage; 3: not measured (the body names no one provider, the module says neither).
+# body "<region id>=<nodes>", as the module of that region's own provider makes them (pack_nodes): a Sovereign may have
+# its regions on two providers. The code in the region id is the region's code, else its cloudRegion; the nodes are the
+# control planes plus the workers (workerCount, the module's own count when it is 0). Exit 2: usage; 3: not measured
+# (a region names no provider, its module does not say the numbers, or the region has no control-plane size where the
+# module makes the control plane by it).
 nodes() {
-  local f="${1:-}" root="${PREFLIGHT_PRODUCT_ROOT:-$REPO_ROOT}" p pre cp
+  local f="${1:-}" p list said packs='{}'
   [ "$#" = 1 ] && [ -s "$f" ] || { echo "usage: $0 nodes <body file>" >&2; return 2; }
-  p="$(jq -er '[.regions[].provider] | unique | if length == 1 and (.[0] | test("^[a-z0-9-]+$")) then .[0] else error("") end' "$f" 2>/dev/null)" \
-    || { echo "NODES NOT MEASURED: the regions of the body do not name one provider" >&2; return 3; }
-  pre="$(sed -n -E 's/^[[:space:]]*sovereign_region_key[[:space:]]*=[[:space:]]*"([a-z0-9]+)-[$][{]r[.]code[}]-rtz-prod".*$/\1/p' "${root}/infra/providers/${p}/main.tf" 2>/dev/null | sort -u)"
-  cp="$(awk -v v="variable \"${p}_control_plane_count\" {" '$0 == v {f = 1; next} f && /^}/ {exit} f && $1 == "default" && $2 == "=" {print $3; exit}' "${root}/infra/providers/${p}/variables.tf" 2>/dev/null)"
-  [[ "$pre" =~ ^[a-z0-9]+$ ]] && [[ "$cp" =~ ^[1-9][0-9]*$ ]] \
-    || { echo "NODES NOT MEASURED: infra/providers/${p} of ${root} names no one region label or no control-plane count" >&2; return 3; }
-  jq -er --arg pre "$pre" --argjson cp "$cp" '[.regions[] | "\($pre)-\(if (.code // "") != "" then .code else .cloudRegion end)-rtz-prod=\($cp + (if (.workerCount // 0) > 0 then .workerCount else 3 end))"] | join(",")' "$f"
+  list="$(jq -er '[.regions[].provider] | if length > 0 and all(.[]; type == "string" and test("^[a-z0-9-]+$")) then unique | .[] else error("") end' "$f" 2>/dev/null)" \
+    || { echo "NODES NOT MEASURED: a region of the body names no provider" >&2; return 3; }
+  while IFS= read -r p; do
+    said="$(pack_nodes "$p")" || { echo "NODES NOT MEASURED: infra/providers/${p} of ${PREFLIGHT_PRODUCT_ROOT:-$REPO_ROOT} does not name one region label, one control-plane count and one worker count" >&2; return 3; }
+    packs="$(jq -c --arg p "$p" --arg s "$said" '.[$p] = ($s | split(" ") | {pre: .[0], cp: .[1], w: (.[2] | tonumber)})' <<<"$packs")" || return 3
+  done <<<"$list"
+  jq -er --argjson packs "$packs" '[.regions[] | $packs[.provider] as $m
+    | (if $m.cp != "size" then ($m.cp | tonumber) elif (.controlPlaneSize // "") != "" then 1 else error("no control-plane size") end) as $cp
+    | "\($m.pre)-\(if (.code // "") != "" then .code else .cloudRegion end)-rtz-prod=\($cp + (if (.workerCount // 0) > 0 then .workerCount else $m.w end))"] | join(",")' "$f" 2>/dev/null \
+    || { echo "NODES NOT MEASURED: a region of the body has no control-plane size" >&2; return 3; }
 }
 
 # providers <body file> — the gate input providers_requested (check D0.11) of the same body: per region
@@ -1152,7 +1176,7 @@ self_test() {
   [ "$(FIRE_REQUEST='{"qaTestEnabled":true,"x":"y"}' request_body t1 omani.works | jq -c '[.qaTestEnabled, .x, .sovereignFQDN]')" = '[true,"y","t1.omani.works"]' ] \
     && echo "ok   request body: the keys of FIRE_REQUEST replace and add keys" || { echo "FAIL request body"; failed=1; }
   mkdir -p "$d/root/infra/providers/p1"
-  printf '%s\n' 'locals {' '  x = {' '      sovereign_region_key  = "px-${r.code}-rtz-prod"' '  }' '}' > "$d/root/infra/providers/p1/main.tf"
+  printf '%s\n' 'locals {' '  x = {' '      sovereign_region_key  = "px-${r.code}-rtz-prod"' '  }' '    for i in range(r.worker_count > 0 ? r.worker_count : 3) : {' '}' > "$d/root/infra/providers/p1/main.tf"
   printf '%s\n' 'variable "p1_control_plane_count" {' '  type        = number' '  default     = 2' '}' > "$d/root/infra/providers/p1/variables.tf"
   printf '{"regions":[{"provider":"p1","cloudRegion":"ra","workerCount":5},{"provider":"p1","cloudRegion":"rb","code":"cb","workerCount":0}]}\n' > "$d/nb.json"
   got="$(PREFLIGHT_PRODUCT_ROOT="$d/root" nodes "$d/nb.json" 2>&1)"
@@ -1162,8 +1186,22 @@ self_test() {
   printf '{"regions":[{"provider":"p2","cloudRegion":"ra"}]}\n' > "$d/n2.json"
   PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a provider whose module names no region label is not measured" 3 "" nodes "$d/n2.json"
   printf '{"regions":[{"provider":"p1","cloudRegion":"ra"},{"provider":"p2","cloudRegion":"rb"}]}\n' > "$d/n3.json"
-  PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a body whose regions name two providers is not measured" 3 "" nodes "$d/n3.json"
+  PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a body with one region whose module does not say its nodes is not measured" 3 "" nodes "$d/n3.json"
   PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "providers: a body whose region ids are not measured gives none" 3 "" providers "$d/n3.json"
+  # Two providers: each region counts as its own module makes it. p3 makes one control plane for each region with a size.
+  mkdir -p "$d/root/infra/providers/p3"; : > "$d/root/infra/providers/p3/variables.tf"
+  printf '%s\n' 'locals {' '  region_label   = { for r in var.regions : r.code => "py-${r.code}-rtz-prod" }' '  workers = merge([for r in var.regions : { for i in range(r.worker_count) : "w" => {' \
+    '    sovereign_region_key  = local.region_label[r.code]' '  control_plane_regions = { for code, r in local.region_by_code : code => r if r.control_plane_size != "" }' '}' \
+    'resource "px_instance" "cp" {' '  for_each = local.control_plane_regions' '}' > "$d/root/infra/providers/p3/main.tf"
+  printf '{"regions":[{"provider":"p1","cloudRegion":"ra","workerCount":5},{"provider":"p3","cloudRegion":"rb","controlPlaneSize":"c","workerCount":3},{"provider":"p3","cloudRegion":"rc","controlPlaneSize":"c"}]}\n' > "$d/n4.json"
+  got="$(PREFLIGHT_PRODUCT_ROOT="$d/root" nodes "$d/n4.json" 2>&1) $(PREFLIGHT_PRODUCT_ROOT="$d/root" providers "$d/n4.json" 2>&1)"
+  [ "$got" = "px-ra-rtz-prod=7,py-rb-rtz-prod=4,py-rc-rtz-prod=1 px-ra-rtz-prod=p1,py-rb-rtz-prod=p3,py-rc-rtz-prod=p3" ] \
+    && echo "ok   nodes: the regions of a body on two providers count as their own modules make them" || { echo "FAIL nodes on two providers: $got"; failed=1; }
+  jq -c 'del(.regions[1].controlPlaneSize)' "$d/n4.json" > "$d/n5.json"
+  PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a region without the control-plane size its module needs is not measured" 3 "" nodes "$d/n5.json"
+  printf '{"regions":[{"provider":"huawei","cloudRegion":"ra","controlPlaneSize":"c","workerCount":7},{"provider":"aws","cloudRegion":"rb","controlPlaneSize":"c","workerCount":3}]}\n' > "$d/n6.json"
+  got="$(PREFLIGHT_PRODUCT_ROOT="$REPO_ROOT" nodes "$d/n6.json" 2>&1)"
+  [ "$got" = "hw-ra-rtz-prod=8,aws-rb-rtz-prod=4" ] && echo "ok   nodes: the modules of this tree give a body on two providers its ids and counts" || { echo "FAIL nodes on two providers of this tree: $got"; failed=1; }
   # The body of the flight: the request the workflow gives (TRAIN_PROVISION_REQUEST, its one place) over the built body.
   local r0 r1 req
   req="$(awk '/^  TRAIN_PROVISION_REQUEST: [|]$/{f=1;next} f && /^    /{print;next} f{exit}' "${REPO_ROOT}/.github/workflows/release-flight.yaml" | jq -c --arg k "$k" '. + {sshPublicKey: $k}' 2>/dev/null)"
