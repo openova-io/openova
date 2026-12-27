@@ -478,6 +478,7 @@ func runPivotChain(t *testing.T, flip bool, acks map[string]string, followerObjs
 			}
 			return cs, nil
 		}
+		settledRegions(t, h)
 	}
 	installJobReactor(t, client, batchv1.JobComplete)
 

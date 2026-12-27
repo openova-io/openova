@@ -7,36 +7,25 @@ import (
 
 	"k8s.io/client-go/kubernetes"
 
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/audit"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/ownerkey"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wayback"
 )
 
 // #4635 — LEVEL-TRIGGERED sovereignty-cutover reconciler.
 //
-// The cutover used to be driven ONLY by edge-triggered events: the
-// bp-self-sovereign-cutover Helm post-install hook (source="internal",
-// fires once at chart-install) and the handover-seal path (handover.go's
-// ReceiveTofuArchive fires the engine once, source="handover"). Both are
-// fire-once. If either loses its timing race or the engine crashes/wedges
-// mid-run, NOTHING re-fires it — the Sovereign sits sealed-but-uncut for
-// hours until an unrelated chart roll happens to re-fire the upgrade hook
-// (observed live on dep 8fd457a8: trigger 425'd, seal written 2 min later,
-// cutover stuck at 0% for hours). That is non-deterministic.
-//
+// The other triggers fire once: the chart's post-install hook and the hand-over.
+// If one loses its race or the engine ends mid-run, nothing else fires again.
 // This reconciler closes the gap: it ensures the cutover engine is running
 // whenever the cause (phase HandedOver) exists and the effect (the durable
 // cutover-complete seal) does not. A FAILED step is repeated only within a
 // bounded budget (SOV-242); a step that waits for the owner uses none of it.
 //
-// Safety: spawnCutoverEngine is fully idempotent — it no-ops when the
-// durable cutover-complete seal exists (#3667), when a run is already in
-// flight on this Pod, and (for source="internal") when handover is not yet
-// sealed. We fire with source="reconcile", which is NOT the internal arm,
-// so the handover-gate is skipped — but runCutoverReconcilePass only fires
-// AFTER confirming the seal exists itself, so the engine never half-pivots
-// the registry pre-handover. The net effect of a redundant pass is a cheap
-// status read + an "already running"/"already complete" no-op.
+// Safety: spawnCutoverEngine does nothing when the cutover is complete (#3667),
+// was taken back (package wayback) or already runs on this Pod, and a pass fires
+// only after it confirmed the hand-over itself.
 
 const defaultCutoverReconcileInterval = 2 * time.Minute
 
@@ -111,4 +100,9 @@ func OwnerKeyDeps(h *Handler) ownerkey.Deps {
 		return deps.core, nil
 	}
 	return ownerkey.DepsOf(func() cutoverreconcile.Ops { return cutoverOps(h) }, core, func() *openbao.Client { return h.openbao }, h.AuditBus)
+}
+
+// WayBackRoute is the owner's request to take an unfinished cutover back.
+func WayBackRoute(h *Handler) *wayback.Route {
+	return wayback.New(h.log, func() cutoverreconcile.Ops { return cutoverOps(h) }, func() *audit.Bus { return h.auditBus })
 }

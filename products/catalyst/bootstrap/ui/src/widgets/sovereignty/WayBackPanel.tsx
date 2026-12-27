@@ -1,0 +1,87 @@
+/**
+ * WayBackPanel — the owner's one action that takes a running cutover back:
+ * every region follows its parent again. The API decides whether that is
+ * still possible and says why when it is not; the panel is gone once the
+ * release from the parent has begun.
+ */
+
+import { useState } from 'react'
+import { Button } from '@/shared/ui/button'
+import { API_BASE } from '@/shared/config/urls'
+import type { CutoverStatus } from '@/shared/types/cutover'
+
+/** The step from which on there is no way back. */
+const RELEASE_STEP = 'parent-release'
+
+/** Asks for the way back; answers null, or the reason of a refusal. */
+async function askWayBack(): Promise<string | null> {
+  try {
+    const resp = await fetch(`${API_BASE}/v1/sovereign/cutover/way-back`, {
+      method: 'POST',
+      headers: { Accept: 'application/json' },
+    })
+    if (resp.ok) return null
+    const body = (await resp.json().catch(() => null)) as { detail?: unknown } | null
+    return typeof body?.detail === 'string' && body.detail !== ''
+      ? body.detail
+      : `The cutover is not taken back (HTTP ${resp.status}).`
+  } catch {
+    return 'The platform did not answer. Check your connection and try again.'
+  }
+}
+
+export function WayBackPanel({ status }: { status: CutoverStatus }) {
+  const [confirming, setConfirming] = useState(false)
+  const [sending, setSending] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+
+  if (status.wayBack === 'requested') {
+    return (
+      <p role="status" data-testid="cutover-way-back-requested" className="mt-4 text-xs text-[var(--color-text)]">
+        The cutover is being taken back. A step that runs now ends first; then every region follows its parent again.
+      </p>
+    )
+  }
+  const released = status.steps.some((s) => s.step === RELEASE_STEP && s.status !== 'pending')
+  const begun = status.failedStep !== undefined || status.steps.some((s) => s.status !== 'pending')
+  if (status.cutoverComplete || released || !begun) return null
+
+  async function send() {
+    setSending(true)
+    setError(null)
+    const refusal = await askWayBack()
+    setSending(false)
+    setError(refusal)
+    if (refusal === null) setConfirming(false)
+  }
+
+  return (
+    <div data-testid="cutover-way-back" className="mt-4 rounded-md border border-[var(--color-border)] p-3 text-xs text-[var(--color-text)]">
+      {confirming ? (
+        <>
+          <p>
+            Every region goes back to the registry and the Git source of its parent. The cutover then stays off until
+            you start it again.
+          </p>
+          <div className="mt-2 flex gap-2">
+            <Button size="sm" data-testid="cutover-way-back-confirm" loading={sending} onClick={() => void send()}>
+              Take the cutover back
+            </Button>
+            <Button size="sm" variant="ghost" disabled={sending} onClick={() => setConfirming(false)}>
+              Keep it running
+            </Button>
+          </div>
+        </>
+      ) : (
+        <Button size="sm" variant="ghost" data-testid="cutover-way-back-button" onClick={() => setConfirming(true)}>
+          Take the cutover back…
+        </Button>
+      )}
+      {error ? (
+        <p role="alert" data-testid="cutover-way-back-error" className="mt-2 text-red-300">
+          {error}
+        </p>
+      ) : null}
+    </div>
+  )
+}

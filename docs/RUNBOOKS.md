@@ -1321,6 +1321,10 @@ The reason `bootstrap-key-in-use` says that both keys are one key, or share one 
 
 The engine looks again every few minutes and goes on by itself. "Check now" on the card, or `POST /api/v1/sovereign/cutover/start`, looks at once. On a Sovereign whose catalyst-api has `CATALYST_FIRE_CUTOVER_ON_HANDOVER=false` nothing looks by itself: use "Check now" after each act.
 
+**Take a cutover back.** Until step parent-release begins, an owner can take the cutover back: "Take the cutover back" on the card, or `POST /api/v1/sovereign/cutover/way-back`. A step that runs ends first. Then the Git sources and the node registries of every region follow the parent again, and the step records are empty. The cutover stays off until an owner starts it again. A way back that fails keeps the request and shows its reason as failed step `way-back`. A Sovereign whose sources were flipped by a release without this function has no record of the earlier values and is refused.
+
+**Two regions.** The cutover starts only when both regions run the same release candidate with the same digest and the second region is settled. Otherwise it stops with failed step `second-region` or `secondary-kubeconfigs` and the reason.
+
 **The node DaemonSet of the first cloud's disk driver.** `csi-evs-node` in namespace `huawei-evs-csi` updates OnDelete. Its chart states that a replaced node Pod drops the stage mount of every volume attached to its node (`platform/huawei-evs-csi/chart/templates/node-daemonset.yaml`, the comment on `updateStrategy`). The step therefore never deletes those Pods; it names the nodes whose Pod still runs on the old key. For each named node, one at a time:
 
 1. `kubectl cordon <node>`, then `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`.
