@@ -1,0 +1,33 @@
+# Every route under /api/v1/internal/, one line each (SVC-621, SVC-629):
+#
+#   closed  <path prefix>       <who calls it>
+#   outside <path>  <api|console>  <who calls it>
+#
+# The whole prefix /api/v1/internal is closed on every public route: each holds
+# one rule for it without a backend, so the gateway forwards nothing under it,
+# also not a route that is registered tomorrow. The five public routes that
+# send /api/ or / to catalyst-api: catalyst-ui and catalyst-api of
+# products/catalyst/chart, their mirrors in platform/catalyst-edge-routes/chart,
+# and the console route of an Organization
+# (core/controllers/organization/internal/controller/tenant_route.go).
+#
+# closed: only workloads of this cluster call it, on catalyst-api's Service.
+#
+# outside: a caller in another cluster or behind a public host needs it, and the
+# handler checks a signed token of its own. Exactly this path is opened, on the
+# one kind of host the line names: api (the API host) or console (the console
+# host of the Sovereign and of an Organization).
+#
+# Read by TestInternalRoutesAreClosedOrDeclared (a registered internal route
+# without a line here is red, and so is a line without a route), by
+# products/catalyst/chart/tests/internal-org-route-not-public.sh, by
+# platform/catalyst-edge-routes/chart/tests/internal-routes-closed.sh and by the
+# organization-controller's test of the console route.
+
+closed  /api/v1/internal/organizations                the storefront's provisioning service, the chargeback application, the storefront's gateway (stream)
+closed  /api/v1/internal/sign-in-codes                the storefront's auth service
+closed  /api/v1/internal/cutover/trigger              a program inside the API's own pod (scripts/drive-cutover.sh)
+outside /api/v1/internal/deployments/import           api      the parent, at the Sovereign it hands over
+outside /api/v1/internal/jobs/import                  api      the parent, at the Sovereign it hands over
+outside /api/v1/internal/deployments/import-released  api      the old parent, at the parent that replaces it
+outside /api/v1/internal/agent-tokens                 console  the tool identity of an agent workspace

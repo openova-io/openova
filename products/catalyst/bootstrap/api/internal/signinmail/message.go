@@ -86,19 +86,9 @@ func Send(to, pin string) error {
 	if len(pin) != 6 {
 		return errors.New("sign-in mail: pin must be 6 digits")
 	}
-	// A registered caller of a notification service sends the code there,
-	// whatever the mail mode; a code the service refused is an error, never a
-	// mail over SMTP. Only a mailbox on this Sovereign's own mail server stays
-	// with that server: the service cannot reach it.
-	if notifycallers.IsCaller(os.Getenv) && !onOwnMailServer(context.Background(), to) {
-		return sendPinNotice(to, pin)
-	}
-	// The Sovereign's own mail server, read live (see Resolve).
-	mail := Resolve(context.Background())
-	// MAIL_MODE parent: this Sovereign submits no mail over SMTP; its
-	// notification service carries the code (ADR-0044).
-	if errors.Is(mail.Refused, mailsettings.ErrParent) {
-		return sendPinNotice(to, pin)
+	mail, notice := wayOf(context.Background(), to)
+	if notice {
+		return sendPinNotice(to, pin, "")
 	}
 	if mail.Refused != nil {
 		return fmt.Errorf("sign-in mail: refused: %w", mail.Refused)
@@ -122,6 +112,42 @@ func Send(to, pin string) error {
 	}
 
 	return smtp.SendMail(mail.Addr(), authMethod, from, []string{to}, []byte(msg))
+}
+
+// ErrNotCarried says that no notification service carries a code to this
+// address, and that nothing was sent.
+var ErrNotCarried = errors.New("no notification service carries codes to this address")
+
+// SendNotice sends the code through the notification service, on the way Send
+// takes, and answers ErrNotCarried where Send would use the mail server. It is
+// for a caller with a mail text of its own (internal/signinrelay): Send's mail
+// names the page of the console. Its codes count against the storefront's own
+// allowance at the service, so a crowd there leaves the console's alone.
+func SendNotice(to, pin string) error {
+	if len(pin) != 6 {
+		return errors.New("sign-in mail: pin must be 6 digits")
+	}
+	if _, notice := wayOf(context.Background(), to); !notice {
+		return ErrNotCarried
+	}
+	return sendPinNotice(to, pin, "storefront")
+}
+
+// wayOf says whether the notification service carries a code to this address,
+// and names the mail server for the case that it does not.
+func wayOf(ctx context.Context, to string) (mail Settings, notice bool) {
+	// A registered caller of a notification service sends the code there,
+	// whatever the mail mode; a code the service refused is an error, never a
+	// mail over SMTP. Only a mailbox on this Sovereign's own mail server stays
+	// with that server: the service cannot reach it.
+	if notifycallers.IsCaller(os.Getenv) && !onOwnMailServer(ctx, to) {
+		return Settings{}, true
+	}
+	// The Sovereign's own mail server, read live (see Resolve).
+	mail = Resolve(ctx)
+	// MAIL_MODE parent: this Sovereign submits no mail over SMTP; its
+	// notification service carries the code (ADR-0044).
+	return mail, errors.Is(mail.Refused, mailsettings.ErrParent)
 }
 
 // LoginURL returns the console login URL the PIN email body

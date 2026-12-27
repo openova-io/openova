@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -22,6 +23,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/valkey-io/valkey-go"
 
+	"github.com/openova-io/openova/core/services/auth/internal/codecarrier"
 	"github.com/openova-io/openova/core/services/auth/store"
 	"github.com/openova-io/openova/core/services/shared/mailsettings"
 	"github.com/openova-io/openova/core/services/shared/middleware"
@@ -44,6 +46,9 @@ type Handler struct {
 	SMTPPass           string
 	// SMTPSettingsDir is the mounted mail login of the installation; it wins over the SMTP fields above.
 	SMTPSettingsDir string
+	// CodeCarrier takes the sign-in code where a notification service carries
+	// it; nil means the mail server above.
+	CodeCarrier *codecarrier.Carrier
 }
 
 // --- Request / Response types ---
@@ -204,8 +209,12 @@ func (h *Handler) SendMagicLink(w http.ResponseWriter, r *http.Request) {
 	h.Valkey.Do(ctx, h.Valkey.B().Del().Key(attemptsKey).Build())
 
 	// Send email with the code.
-	if err := h.sendCodeEmail(req.Email, code); err != nil {
-		slog.Error("failed to send magic link email", "error", err, "email", req.Email)
+	if err := h.sendCode(ctx, req.Email, code); err != nil {
+		slog.Error("failed to send the sign-in code", "error", err)
+		if errors.Is(err, codecarrier.ErrAddress) {
+			respond.Error(w, http.StatusUnprocessableEntity, "we cannot send mail to this address, please check it")
+			return
+		}
 		respond.Error(w, http.StatusInternalServerError, "failed to send email")
 		return
 	}
@@ -217,6 +226,17 @@ func (h *Handler) SendMagicLink(w http.ResponseWriter, r *http.Request) {
 		"message":        "check your email",
 		"expires_in_sec": magicCodeExpiresInSec(),
 	})
+}
+
+// sendCode offers the code to the notification service that carries the codes
+// of the console. The own mail server sends it only where none carries it: a
+// code that service refused is an error, never a mail over SMTP (ADR-0045).
+func (h *Handler) sendCode(ctx context.Context, to, code string) error {
+	carried, err := h.CodeCarrier.Carry(ctx, to, code)
+	if err != nil || carried {
+		return err
+	}
+	return h.sendCodeEmail(to, code)
 }
 
 // VerifyMagicLink validates the code and issues tokens.
@@ -557,10 +577,10 @@ func (h *Handler) checkMagicRateLimit(ctx context.Context, bucket, ip string, ma
 	return nil
 }
 
-// clientIP returns the best-effort client IP from the request.
-// Prefers X-Forwarded-For (gateway sets this, first hop wins) and falls back
-// to the direct TCP peer. The gateway strips spoofed XFF before forwarding,
-// so trusting it here is safe in our topology.
+// clientIP returns the address the sign-in limits count by: the first entry of
+// X-Forwarded-For, which core/services/gateway writes itself in place of what
+// the client sent, else the direct TCP peer. No other header is read: only that
+// one entry is vouched for.
 func clientIP(r *http.Request) string {
 	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
 		// First entry is the original client; remaining entries are the
@@ -569,9 +589,6 @@ func clientIP(r *http.Request) string {
 			return strings.TrimSpace(xff[:comma])
 		}
 		return strings.TrimSpace(xff)
-	}
-	if xr := r.Header.Get("X-Real-IP"); xr != "" {
-		return strings.TrimSpace(xr)
 	}
 	host := r.RemoteAddr
 	if colon := strings.LastIndexByte(host, ':'); colon > 0 {

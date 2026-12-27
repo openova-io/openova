@@ -63,6 +63,17 @@ paths:
             type: string
             pattern: '^wait=([0-9]|10)$'
           example: wait=10
+        - name: Notice-Allowance
+          in: header
+          required: false
+          description: >-
+            The share of the caller's limit that this notice counts against.
+            `storefront` has a limit of its own, as large as the common one.
+            Without the header, or with a value the service does not know, the
+            notice counts against the common share.
+          schema:
+            type: string
+          example: storefront
       requestBody:
         required: true
         content:

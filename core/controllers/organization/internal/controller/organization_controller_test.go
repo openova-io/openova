@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1178,16 +1179,16 @@ func TestReconcile_TenantPublic_RendersHTTPRoute(t *testing.T) {
 	if pr["name"] != "cilium-gateway-console" || pr["namespace"] != "kube-system" {
 		t.Errorf("parentRef: got %+v, want cilium-gateway-console/kube-system", pr)
 	}
-	// #4186 console-route shape: 6 rules. The catch-all `/` → catalyst-ui
+	// #4186 console-route shape: 7 rules, one of them the closed internal prefix. The catch-all `/` → catalyst-ui
 	// is LAST; the auth/api/catalyst rules → catalyst-api. Crucially the
 	// /auth/org-handover endpoint (the secure marketplace→console session
 	// handoff, #4182) is routed to catalyst-api.
 	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
-	if len(rules) != 6 {
-		t.Fatalf("rules: got %d, want 6 (health/handover/internal/api/catalyst/catch-all)", len(rules))
+	if len(rules) != 7 {
+		t.Fatalf("rules: got %d, want 7 (health/handover/closed internal prefix/agent tokens/api/catalyst/catch-all)", len(rules))
 	}
 	// Last rule is the catch-all `/` → catalyst-ui.
-	lastBrs, _, _ := unstructured.NestedSlice(rules[5].(map[string]any), "backendRefs")
+	lastBrs, _, _ := unstructured.NestedSlice(rules[6].(map[string]any), "backendRefs")
 	if len(lastBrs) != 1 || lastBrs[0].(map[string]any)["name"] != "catalyst-ui" {
 		t.Errorf("catch-all rule backend: got %v, want catalyst-ui", lastBrs)
 	}
@@ -1224,10 +1225,10 @@ func TestReconcile_TenantPublic_RendersHTTPRoute(t *testing.T) {
 }
 
 // TestConsoleRoute_TheGatewayForwardsNothingUnderTheInternalOrganizationsPath
-// — CTL-205: the console route of an Organization holds exactly one rule for
-// the prefix /api/v1/internal/organizations, and it has no backendRefs, so the
-// gateway forwards nothing under it (the longest prefix wins over /api/);
-// every other rule keeps its backend.
+// — CTL-205, SVC-621, SVC-629: the console route of an Organization closes the
+// whole prefix /api/v1/internal with one rule that has no backendRefs, and
+// opens by an exact match only the paths that the API's list of internal routes
+// opens on a console host; every other rule keeps its backend.
 func TestConsoleRoute_TheGatewayForwardsNothingUnderTheInternalOrganizationsPath(t *testing.T) {
 	t.Parallel()
 	org := sampleOrg()
@@ -1243,24 +1244,56 @@ func TestConsoleRoute_TheGatewayForwardsNothingUnderTheInternalOrganizationsPath
 		t.Fatalf("get the console route: %v", err)
 	}
 	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
-	internal := 0
+	want := map[string]bool{"PathPrefix /api/v1/internal": false}
+	for _, path := range internalPathsOpenedOnConsoleHosts(t) {
+		want["Exact "+path] = true
+	}
+	seen := map[string]int{}
 	for i, rule := range rules {
 		m := rule.(map[string]any)
 		matches, _, _ := unstructured.NestedSlice(m, "matches")
 		_, hasBackends := m["backendRefs"]
-		value, _, _ := unstructured.NestedString(matches[0].(map[string]any), "path", "value")
-		switch {
-		case value == "/api/v1/internal/organizations" && (hasBackends || len(matches) != 1):
-			t.Errorf("rule %d = %v: the internal prefix must have one match and no backendRefs", i, m)
-		case value == "/api/v1/internal/organizations":
-			internal++
-		case !hasBackends:
-			t.Errorf("rule %d = %v lost its backend", i, m)
+		for _, match := range matches {
+			kind, _, _ := unstructured.NestedString(match.(map[string]any), "path", "type")
+			value, _, _ := unstructured.NestedString(match.(map[string]any), "path", "value")
+			wantBackends, listed := want[kind+" "+value]
+			switch {
+			case listed && (hasBackends != wantBackends || len(matches) != 1):
+				t.Errorf("rule %d = %v: want one match and backendRefs = %v", i, m, wantBackends)
+			case listed:
+				seen[kind+" "+value]++
+			case strings.HasPrefix(value, "/api/v1/internal"):
+				t.Errorf("rule %d = %v names an internal path that the list does not open on a console host", i, m)
+			case !hasBackends:
+				t.Errorf("rule %d = %v lost its backend", i, m)
+			}
 		}
 	}
-	if internal != 1 {
-		t.Fatalf("rules for /api/v1/internal/organizations = %d, want 1: %v", internal, rules)
+	for match := range want {
+		if seen[match] != 1 {
+			t.Errorf("rules for %s = %d, want 1: %v", match, seen[match], rules)
+		}
 	}
+}
+
+// internalPathsOpenedOnConsoleHosts are the `outside` lines of the API's list
+// of internal routes that name the console host.
+func internalPathsOpenedOnConsoleHosts(t *testing.T) []string {
+	t.Helper()
+	raw, err := os.ReadFile("../../../../../products/catalyst/bootstrap/api/cmd/api/testdata/internal-routes.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var opened []string
+	for _, line := range strings.Split(string(raw), "\n") {
+		if f := strings.Fields(line); len(f) > 3 && f[0] == "outside" && f[2] == "console" {
+			opened = append(opened, f[1])
+		}
+	}
+	if len(opened) == 0 {
+		t.Fatal("the list opens nothing on a console host: the test would check too little")
+	}
+	return opened
 }
 
 // TestReconcile_ConsoleServing_LandsEvenWhenAppProvisioningStepFails is the
@@ -1328,8 +1361,8 @@ func TestReconcile_ConsoleServing_LandsEvenWhenAppProvisioningStepFails(t *testi
 	}
 	// The route wires /auth/org-handover → catalyst-api (the sign-in path).
 	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
-	if len(rules) != 6 {
-		t.Fatalf("console route rules: got %d, want 6 (health/handover/internal/api/catalyst/catch-all)", len(rules))
+	if len(rules) != 7 {
+		t.Fatalf("console route rules: got %d, want 7 (health/handover/closed internal prefix/agent tokens/api/catalyst/catch-all)", len(rules))
 	}
 	handoverMatches, _, _ := unstructured.NestedSlice(rules[1].(map[string]any), "matches")
 	var sawOrgHandover bool
@@ -1444,8 +1477,8 @@ func TestReconcile_TenantPublic_ParentDomainSet_BackendPending(t *testing.T) {
 		t.Fatalf("console route MUST render while backendService is pending (#4186); get catalyst-system/%s: %v", wantName, err)
 	}
 	rules, _, _ := unstructured.NestedSlice(hr.Object, "spec", "rules")
-	if len(rules) != 6 {
-		t.Fatalf("rules: got %d, want 6 console-route rules", len(rules))
+	if len(rules) != 7 {
+		t.Fatalf("rules: got %d, want 7 console-route rules", len(rules))
 	}
 }
 
