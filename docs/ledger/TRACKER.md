@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-27T18:15:03Z` |
+| Last refreshed | `2026-12-27T18:30:06Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-27T18:19 | [#11478](https://github.com/openova-io/openova/pull/11478) | #7087 | fix(acceptance): the gate checks that judged a sound two-reg |
 | 2026-12-27T16:21 | [#11477](https://github.com/openova-io/openova/pull/11477) | #7087 | docs(plan): four repairs merged this evening carry their mer |
 | 2026-12-27T15:47 | [#11476](https://github.com/openova-io/openova/pull/11476) | #7087 | fix(acceptance): the three access checks judge the access pl |
 | 2026-12-27T15:42 | [#11475](https://github.com/openova-io/openova/pull/11475) | #7087 | fix(acceptance): an install answered with 202 is an accepted |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-27T07:27 | [#11447](https://github.com/openova-io/openova/pull/11447) | #7087 | docs(plan): five merged repairs get the size of their change |
 | 2026-12-27T07:45 | [#11446](https://github.com/openova-io/openova/pull/11446) | #7087 | fix(catalyst-api): the first storefront visitor after a star |
 | 2026-12-27T07:27 | [#11445](https://github.com/openova-io/openova/pull/11445) | #7087 | fix(catalyst-api): the audit list shows only events that wer |
-| 2026-12-27T07:15 | [#11444](https://github.com/openova-io/openova/pull/11444) | #7087 | fix(network-policies): let the instances of one database clu |
 
 ---
 
