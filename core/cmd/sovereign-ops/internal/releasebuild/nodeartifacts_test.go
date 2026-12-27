@@ -195,7 +195,7 @@ func TestAWorkersFetchRuns(t *testing.T) {
 				code := strings.NewReplacer("${registry_path_node_artifacts}", "some/path", `${replace(k3s_version, "+", "-")}`, "v1.2.3-k3s1",
 					"${origin_registry_scheme}://${origin_registry_host}", s.URL,
 					"curl -fsSLm60 https://get.k3s.io", "curl -fsSLm60 "+s.URL+"/upstream").Replace(workerFetch(t, workerFiles[0]))
-				cmd := exec.Command(shell[0], append(append([]string{}, shell[1:]...), code)...)
+				cmd := exec.Command(shell[0], append(append([]string{}, shell[1:]...), code)...) //nolint:gosec // G204: the shells of the table above run the text this repository ships
 				cmd.Dir = t.TempDir()
 				out, err := cmd.CombinedOutput()
 				if err != nil {
