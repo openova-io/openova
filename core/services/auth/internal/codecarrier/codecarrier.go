@@ -30,9 +30,10 @@ const (
 
 	defaultTokenFile = "/var/run/secrets/catalyst-api/token" //nolint:gosec // G101: a file path, not a credential
 	path             = "/api/v1/internal/sign-in-codes"
-	// timeout is longer than the patience of catalyst-api, which answers
-	// "unconfirmed" by itself when the notification service is slow.
-	timeout = 15 * time.Second
+	// timeout is longer than the longest send of catalyst-api, which waits for
+	// the real outcome: two requests of 12 seconds to the notification service
+	// and 5 seconds of cluster reads (internal/signinmail/notice.go).
+	timeout = 35 * time.Second
 )
 
 // ErrAddress reports that the notification service refuses this address.
@@ -72,7 +73,9 @@ func New(url, tokenFile string) *Carrier {
 	}
 }
 
-// Carry reports whether a notification service has the code. False without an
+// Carry reports whether a notification service took the code. An outcome that
+// nobody knows is an error: the customer is never told of a mail that may not
+// have left, and the code stays valid if it arrives after all. False without an
 // error means that nobody carries it, so the caller sends it with the own mail
 // server. No error text holds the code or the address.
 func (c *Carrier) Carry(ctx context.Context, email, code string) (bool, error) {
@@ -102,6 +105,7 @@ func (c *Carrier) Carry(ctx context.Context, email, code string) (bool, error) {
 
 	var answer struct {
 		Carrier string `json:"carrier"`
+		Outcome string `json:"outcome"`
 		Error   string `json:"error"`
 	}
 	decodeErr := json.NewDecoder(io.LimitReader(resp.Body, 4<<10)).Decode(&answer)
@@ -118,8 +122,10 @@ func (c *Carrier) Carry(ctx context.Context, email, code string) (bool, error) {
 		return false, fmt.Errorf("the answer of catalyst-api: %w", decodeErr)
 	case answer.Carrier == "own":
 		return false, nil
-	case answer.Carrier == "notification":
+	case answer.Carrier == "notification" && answer.Outcome == "sent":
 		return true, nil
+	case answer.Carrier == "notification":
+		return false, fmt.Errorf("catalyst-api does not say that the code left: outcome %q", answer.Outcome)
 	}
 	return false, fmt.Errorf("catalyst-api named the unknown carrier %q", answer.Carrier)
 }

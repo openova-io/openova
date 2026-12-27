@@ -9,9 +9,11 @@
 //
 //	POST /api/v1/internal/sign-in-codes   {"email": "...", "code": "123456"}
 //
-// with its projected ServiceAccount token. The answer says who carries the
-// code. Carrier "own" means that nothing was sent and that the caller uses the
-// Sovereign's own mail server, with its own text and its own mail login.
+// with a projected ServiceAccount token of the audience TokenAudience. The
+// answer says who carries the code. Carrier "own" means that nothing was sent
+// and that the caller uses the Sovereign's own mail server, with its own text
+// and its own mail login. "notification" is said only of a code that the
+// notification service took; an unknown outcome is an error (ADR-0049).
 //
 // No log line and no answer holds the code or the address.
 package signinrelay
@@ -20,6 +22,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"regexp"
@@ -36,6 +39,10 @@ import (
 // service (products/catalyst/chart/templates/org-services/auth.yaml), the only
 // caller of this route.
 const SignInServiceAccount = "system:serviceaccount:org-services:auth"
+
+// TokenAudience is the audience the caller's token must have. auth.yaml of the
+// chart asks for it, so no token made for another service opens this route.
+const TokenAudience = "sign-in-codes"
 
 // Who carries the code.
 const (
@@ -77,28 +84,47 @@ func (rt *Route) HandleCode(w http.ResponseWriter, r *http.Request) {
 		refuse(w, http.StatusBadRequest, "invalid-body", "the body must be {\"email\", \"code\"}")
 		return
 	}
-	if !codeShape.MatchString(req.Code) || !mailShape.MatchString(req.Email) {
-		refuse(w, http.StatusBadRequest, "invalid-body", "email must be one mail address and code six digits")
+	if !codeShape.MatchString(req.Code) {
+		refuse(w, http.StatusBadRequest, "invalid-body", "code must be six digits")
+		return
+	}
+	// The address is what the customer typed: the answer is the one of a
+	// refused address, so that the page asks the customer to check it.
+	if !mailShape.MatchString(req.Email) {
+		refuse(w, http.StatusUnprocessableEntity, "invalid-recipient", "email must be one mail address")
 		return
 	}
 
 	requestID := middleware.GetReqID(r.Context())
-	// The caller holds the code, so there is nothing to take back here: it
-	// lapses there with its ten minutes.
-	err := signinmail.Deliver(rt.log, rt.send, req.Email, req.Code, requestID, func() {})
+	// The console answers its page after signinmail.Patience and follows the
+	// mail in the background. This route waits for the real outcome: its
+	// caller tells a customer whether the code left, and has no second word.
+	err := rt.carry(req.Email, req.Code)
 	switch {
 	case err == nil:
 		answer(w, http.StatusOK, map[string]string{"carrier": CarrierNotification, "outcome": "sent"})
 	case errors.Is(err, signinmail.ErrNotCarried):
 		answer(w, http.StatusOK, map[string]string{"carrier": CarrierOwn})
 	case errors.Is(err, signinmail.ErrUnconfirmed):
-		answer(w, http.StatusOK, map[string]string{"carrier": CarrierNotification, "outcome": "unconfirmed"})
+		rt.log.Error("storefront sign-in code: the mail's outcome is unknown, it counts as not sent", "requestID", requestID, "err", err)
+		refuse(w, http.StatusGatewayTimeout, "notice-unconfirmed", "it is not known whether the code left")
 	case errors.Is(err, signinmail.ErrRecipient):
 		refuse(w, http.StatusUnprocessableEntity, "invalid-recipient", "the notification service refused this address")
 	default:
 		rt.log.Error("storefront sign-in code: the notification service did not take it", "requestID", requestID, "err", err)
 		refuse(w, http.StatusBadGateway, "notice-failed", "the notification service did not take the code")
 	}
+}
+
+// carry sends one code and returns the send's own outcome. A panic is an
+// unknown outcome; only its type is told, its text could hold the code.
+func (rt *Route) carry(to, code string) (err error) {
+	defer func() {
+		if p := recover(); p != nil {
+			err = fmt.Errorf("%w: the send panicked with a %T", signinmail.ErrUnconfirmed, p)
+		}
+	}()
+	return rt.send(to, code)
 }
 
 // authenticate admits the storefront's sign-in service only, with the answers
@@ -130,7 +156,7 @@ func (rt *Route) authenticate(w http.ResponseWriter, r *http.Request) bool {
 }
 
 func (rt *Route) review(ctx context.Context, core kubernetes.Interface, bearer string) (string, error) {
-	user, err := sacaller.Validate(ctx, core, bearer)
+	user, err := sacaller.ValidateAudience(ctx, core, bearer, TokenAudience)
 	if err != nil {
 		rt.log.Warn("storefront sign-in code: the caller's token was not accepted", "err", err)
 	}

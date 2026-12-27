@@ -38,7 +38,7 @@ wired() {
   render "${@:2}"
   is "address and token file" auth.yaml "$env" "CATALYST_API_URL=http://catalyst-api.catalyst-system.svc.cluster.local:8080 CATALYST_API_TOKEN_FILE=/var/run/secrets/catalyst-api/token"
   is "mount" auth.yaml "$mount" '[{"name":"catalyst-api-token","mountPath":"/var/run/secrets/catalyst-api","readOnly":true}]'
-  is "token" auth.yaml "$volume" '[{"name":"catalyst-api-token","projected":{"sources":[{"serviceAccountToken":{"path":"token","expirationSeconds":3600}}]}}]'
+  is "token" auth.yaml "$volume" '[{"name":"catalyst-api-token","projected":{"sources":[{"serviceAccountToken":{"path":"token","audience":"sign-in-codes","expirationSeconds":3600}}]}}]'
   is "account" auth.yaml "$pod.serviceAccountName" auth
   is "pod label" auth.yaml '.spec.template.metadata.labels.app' org-auth
   is "policy rules" cnp.yaml '.spec.ingress | length' 2

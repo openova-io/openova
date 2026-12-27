@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -27,15 +28,31 @@ const (
 )
 
 // reviewer answers every TokenReview with this user, or rejects the token when
-// user is "".
+// user is "". The token is made for the audience of this route.
 func reviewer(user string) func() (kubernetes.Interface, error) {
+	return reviewerOf(user, "sign-in-codes")
+}
+
+// reviewerOf judges a token of one audience as the API server does: a review
+// that names no audience asks for the API server's own.
+func reviewerOf(user, audience string) func() (kubernetes.Interface, error) {
 	client := fakek8s.NewClientset()
 	client.PrependReactor("create", "tokenreviews", func(action clienttesting.Action) (bool, k8sruntime.Object, error) {
 		out := action.(clienttesting.CreateAction).GetObject().(*authnv1.TokenReview).DeepCopy()
-		if user == "" {
+		asked := out.Spec.Audiences
+		if len(asked) == 0 {
+			asked = []string{"api-server"}
+		}
+		switch {
+		case user == "":
 			out.Status = authnv1.TokenReviewStatus{Error: "token expired"}
-		} else {
+		case audience != "" && !slices.Contains(asked, audience):
+			out.Status = authnv1.TokenReviewStatus{Error: "token audiences do not match"}
+		default:
 			out.Status = authnv1.TokenReviewStatus{Authenticated: true, User: authnv1.UserInfo{Username: user}}
+			if audience != "" {
+				out.Status.Audiences = []string{audience}
+			}
 		}
 		return true, out, nil
 	})
@@ -56,21 +73,23 @@ func TestHandleCode(t *testing.T) {
 	}{
 		"sent":              {storefront, "Bearer t", good, nil, 200, `"carrier":"notification","outcome":"sent"`, true},
 		"not carried":       {storefront, "Bearer t", good, signinmail.ErrNotCarried, 200, `{"carrier":"own"}`, true},
-		"outcome unknown":   {storefront, "Bearer t", good, fmt.Errorf("%w: reset", signinmail.ErrUnconfirmed), 200, `"outcome":"unconfirmed"`, true},
+		"outcome unknown":   {storefront, "Bearer t", good, fmt.Errorf("%w: reset", signinmail.ErrUnconfirmed), 504, "notice-unconfirmed", true},
 		"address refused":   {storefront, "Bearer t", good, signinmail.ErrRecipient, 422, "invalid-recipient", true},
 		"service refuses":   {storefront, "Bearer t", good, errors.New("answered 503"), 502, "notice-failed", true},
 		"no bearer":         {storefront, "", good, nil, 401, "missing-bearer", false},
 		"another scheme":    {storefront, "Basic t", good, nil, 401, "missing-bearer", false},
 		"token rejected":    {reviewer(""), "Bearer t", good, nil, 502, "token-review-failed", false},
+		"API server token":  {reviewerOf(SignInServiceAccount, "api-server"), "Bearer t", good, nil, 502, "token-review-failed", false},
+		"no audience named": {reviewerOf(SignInServiceAccount, ""), "Bearer t", good, nil, 502, "token-review-failed", false},
 		"no cluster":        {noCluster, "Bearer t", good, nil, 503, "no-cluster-client", false},
 		"another account":   {reviewer("system:serviceaccount:org-services:gateway"), "Bearer t", good, nil, 403, "unauthorized-sa", false},
 		"another namespace": {reviewer("system:serviceaccount:default:auth"), "Bearer t", good, nil, 403, "unauthorized-sa", false},
 		"no JSON":           {storefront, "Bearer t", "code", nil, 400, "invalid-body", false},
 		"five digits":       {storefront, "Bearer t", `{"email":"a@example.org","code":"12345"}`, nil, 400, "invalid-body", false},
 		"letters":           {storefront, "Bearer t", `{"email":"a@example.org","code":"12345a"}`, nil, 400, "invalid-body", false},
-		"no address":        {storefront, "Bearer t", `{"code":"123456"}`, nil, 400, "invalid-body", false},
-		"two addresses":     {storefront, "Bearer t", `{"email":"a@example.org,b@example.org","code":"123456"}`, nil, 400, "invalid-body", false},
-		"a header line":     {storefront, "Bearer t", `{"email":"a@example.org\r\nBcc: b","code":"123456"}`, nil, 400, "invalid-body", false},
+		"no address":        {storefront, "Bearer t", `{"code":"123456"}`, nil, 422, "invalid-recipient", false},
+		"two addresses":     {storefront, "Bearer t", `{"email":"a@example.org,b@example.org","code":"123456"}`, nil, 422, "invalid-recipient", false},
+		"a header line":     {storefront, "Bearer t", `{"email":"a@example.org\r\nBcc: b","code":"123456"}`, nil, 422, "invalid-recipient", false},
 		"too long":          {storefront, "Bearer t", `{"email":"` + strings.Repeat("a", 4096) + `@example.org","code":"123456"}`, nil, 400, "invalid-body", false},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -106,23 +125,36 @@ func TestHandleCode(t *testing.T) {
 	}
 }
 
-// A slow notification service is no failure: the storefront gets its answer
-// after Patience, not after the send.
-func TestHandleCode_SlowServiceIsUnconfirmed(t *testing.T) {
+// A slow notification service gets its time: the answer is the send's own
+// outcome, never a success told before the code left.
+func TestHandleCode_WaitsForTheRealOutcome(t *testing.T) {
 	prev := signinmail.Patience
-	signinmail.Patience = 10 * time.Millisecond
+	signinmail.Patience = time.Millisecond
 	t.Cleanup(func() { signinmail.Patience = prev })
 
-	rt := New(slog.New(slog.DiscardHandler), reviewer(SignInServiceAccount))
-	release := make(chan struct{})
-	t.Cleanup(func() { close(release) })
-	rt.send = func(string, string) error { <-release; return nil }
-
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/sign-in-codes", strings.NewReader(good))
-	req.Header.Set("Authorization", "Bearer t")
-	rec := httptest.NewRecorder()
-	rt.HandleCode(rec, req)
-	if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"outcome":"unconfirmed"`) {
-		t.Errorf("answer %d %s, want 200 and the outcome unconfirmed", rec.Code, rec.Body)
+	for name, c := range map[string]struct {
+		send   func(string, string) error
+		status int
+		want   string
+	}{
+		"fails late": {func(string, string) error { <-time.After(50 * time.Millisecond); return errors.New("answered 503") }, 502, "notice-failed"},
+		"sent late":  {func(string, string) error { <-time.After(50 * time.Millisecond); return nil }, 200, `"outcome":"sent"`},
+		"panics":     {func(_, pin string) error { panic("at " + pin) }, 504, "notice-unconfirmed"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var logged bytes.Buffer
+			rt := New(slog.New(slog.NewTextHandler(&logged, nil)), reviewer(SignInServiceAccount))
+			rt.send = c.send
+			req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/sign-in-codes", strings.NewReader(good))
+			req.Header.Set("Authorization", "Bearer t")
+			rec := httptest.NewRecorder()
+			rt.HandleCode(rec, req)
+			if rec.Code != c.status || !strings.Contains(rec.Body.String(), c.want) {
+				t.Errorf("answer %d %s, want %d with %s", rec.Code, rec.Body, c.status, c.want)
+			}
+			if strings.Contains(rec.Body.String()+logged.String(), code) {
+				t.Error("the answer or the log holds the code")
+			}
+		})
 	}
 }

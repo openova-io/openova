@@ -12,9 +12,9 @@ This record adds to [ADR-0045](0045-sign-in-codes-of-a-child-with-its-own-mail-s
 
 ## Decision
 
-1. **auth hands the code to its own Sovereign's catalyst-api**, `POST /api/v1/internal/sign-in-codes`, with a projected ServiceAccount token. catalyst-api checks the token with a TokenReview and admits no account but that of auth.
+1. **auth hands the code to its own Sovereign's catalyst-api**, `POST /api/v1/internal/sign-in-codes`, with a projected ServiceAccount token made for the audience `sign-in-codes` alone. catalyst-api checks the token with a TokenReview for that audience and admits no account but that of auth. The path is called inside the cluster only, so every public route closes it with a rule that has no backend.
 2. **catalyst-api decides who carries the code** by the rule it uses for the console's codes. A mailbox on the Sovereign's own mail server stays there: the answer says so and auth sends by SMTP, as before.
-3. **No second try after a refusal.** When the notification service refuses or does not answer, the storefront says that the code could not be sent. The own mail server is not tried for that code (ADR-0045). A catalyst-api that does not know the route yet counts as "the own mail server carries it".
+3. **No second try after a refusal.** catalyst-api waits for the real outcome of the send, up to half a minute. When the notification service refuses, does not answer, or leaves the outcome unknown, the storefront says that the code could not be sent; a code is never reported sent that may not have left. If the mail arrives after all, its code is valid until it lapses or a newer one replaces it. An address the service refuses, or that is no mail address, is told to the customer as such. The own mail server is not tried for that code (ADR-0045). A catalyst-api that does not know the route yet counts as "the own mail server carries it".
 4. **The chart wires it only where a parent carries the codes**: the parent's address with the mode `local`, or the mode `parent`. The address, the token and the rule of the network policy appear together. Everywhere else auth renders as before.
 5. **Everything else** that sends mail, the order and payment mails of the storefront included, keeps the own mail server.
 

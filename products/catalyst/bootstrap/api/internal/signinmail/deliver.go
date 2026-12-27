@@ -55,6 +55,6 @@ func follow(log *slog.Logger, settled <-chan error, requestID string, takeBack f
 		log.Error("sign-in code: the mail's outcome stays unknown, the code stays valid", "requestID", requestID, "err", err)
 	default:
 		takeBack()
-		log.Error("sign-in code: the send failed after the page was answered", "requestID", requestID, "err", err)
+		log.Error("sign-in code: the send failed after the page was answered, the code is taken back", "requestID", requestID, "err", err)
 	}
 }

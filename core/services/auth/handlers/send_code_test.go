@@ -54,7 +54,8 @@ func TestTheCodeLeavesByTheNotificationService(t *testing.T) {
 		err    string
 	}{
 		"carried":                {200, `{"carrier":"notification","outcome":"sent"}`, 0, ""},
-		"carried, not confirmed": {200, `{"carrier":"notification","outcome":"unconfirmed"}`, 0, ""},
+		"carried, not confirmed": {200, `{"carrier":"notification","outcome":"unconfirmed"}`, 0, "does not say that the code left"},
+		"the outcome is unknown": {504, `{"error":"notice-unconfirmed"}`, 0, `504 "notice-unconfirmed"`},
 		"nobody carries it":      {200, `{"carrier":"own"}`, 1, "EOF"},
 		"an older catalyst-api":  {404, `404 page not found`, 1, "EOF"},
 		"address refused":        {422, `{"error":"invalid-recipient"}`, 0, codecarrier.ErrAddress.Error()},
@@ -158,7 +159,8 @@ func TestSendMagicLinkThroughTheNotificationService(t *testing.T) {
 		want   int
 		text   string
 	}{
-		"carried":         {200, `{"carrier":"notification"}`, 200, "expires_in_sec"},
+		"carried":         {200, `{"carrier":"notification","outcome":"sent"}`, 200, "expires_in_sec"},
+		"outcome unknown": {504, `{"error":"notice-unconfirmed"}`, 500, "failed to send email"},
 		"address refused": {422, `{"error":"invalid-recipient"}`, 422, "check it"},
 		"refused":         {502, `{"error":"notice-failed"}`, 500, "failed to send email"},
 	} {

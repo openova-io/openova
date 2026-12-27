@@ -232,6 +232,8 @@ spec:
             sources:
               - serviceAccountToken:
                   path: token
+                  # The one audience internal/signinrelay of catalyst-api takes.
+                  audience: sign-in-codes
                   expirationSeconds: 3600
         {{- end }}
 ---
