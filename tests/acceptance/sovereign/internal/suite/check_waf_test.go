@@ -28,7 +28,9 @@ type wafFake struct {
 	pastOK, futureNo           bool   // admission accepts the past date, refuses the future one
 	benign                     int    // the answer to GET /
 	logs                       []string
-	nodes, maps                []obj // nil: one node with an ExternalIP, and no ConfigMap
+	nodes, maps                []obj  // nil: one node with an ExternalIP, and no ConfigMap
+	silent                     string // the control that does not answer
+	old                        bool   // the recorded address serves another region's certificate
 }
 
 func (f *wafFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
@@ -98,7 +100,8 @@ func (f *wafFake) RoundTrip(r *http.Request) (*http.Response, error) {
 func wafRun(t *testing.T, f *wafFake, root string) (failed []string, reason string) {
 	c := wafCheck{kubectl: f.kubectl, scheme: "http", transport: f,
 		dial: func(_ context.Context, addr string) error {
-			return map[bool]error{true: nil, false: errors.New("connection refused")}[addr == f.connects]
+			control := strings.HasSuffix(addr, ":6443") || addr == "198.51.100.7:443"
+			return map[bool]error{true: nil, false: errors.New("connection refused")}[addr == f.connects || control && addr != f.silent]
 		},
 		lookup: func(context.Context, string) ([]string, error) { return []string{"198.51.100.7"}, nil },
 		now:    func() time.Time { return time.Date(2026, 11, 19, 10, 0, 0, 0, time.UTC) }}
@@ -129,7 +132,6 @@ func TestWAFCheck(t *testing.T) {
 	inside, recorded := []obj{outsideInside}, []obj{outsideCA, outsideFactsOf("203.0.113.2")}
 	saved := outsideAPIServes
 	defer func() { outsideAPIServes = saved }()
-	outsideAPIServes = func(context.Context, string, string) error { return nil }
 	for name, c := range map[string]struct {
 		f          *wafFake
 		root, want string // want: "failed step names|text of their errors"; "" passes
@@ -144,10 +146,14 @@ func TestWAFCheck(t *testing.T) {
 		"denied in mode detect":       {&wafFake{impl: "coraza", denyDetect: true}, repo, "WAF-3|HTTP 403, denied in mode detect"},
 		"passed but not logged":       {&wafFake{impl: "coraza", second: true}, repo, "WAF-3|passed but not logged"},
 		"no log reader":               {&wafFake{impl: "native", ports: []any{443}}, repo, `WAF-3|implementation "native": the check reads the log of implementation coraza only`},
-		"internal port reachable":     {&wafFake{impl: "coraza", connects: "198.51.100.7:18443"}, repo, "WAF-4|198.51.100.7:18443 connected"},
-		"listener on a public port":   {&wafFake{impl: "coraza", ports: []any{18443, 443}}, repo, "WAF-4|a listener of the Gateway is on port 80 or 443"},
+		"internal port reachable":     {&wafFake{impl: "coraza", connects: "198.51.100.7:8443"}, repo, "WAF-4|198.51.100.7:8443 connected"},
+		"listener on a public port":   {&wafFake{impl: "coraza", ports: []any{8443, 443}}, repo, "WAF-4|a listener of the Gateway is on port 80 or 443"},
 		"recorded address, closed":    {&wafFake{impl: "coraza", nodes: inside, maps: recorded}, repo, ""},
-		"recorded address, reachable": {&wafFake{impl: "coraza", nodes: inside, maps: recorded, connects: "203.0.113.2:18443"}, repo, "WAF-4|203.0.113.2:18443 connected"},
+		"recorded address, reachable": {&wafFake{impl: "coraza", nodes: inside, maps: recorded, connects: "203.0.113.2:8443"}, repo, "WAF-4|203.0.113.2:8443 connected"},
+		"recorded address, old":       {&wafFake{impl: "coraza", nodes: inside, maps: recorded, old: true}, repo, "WAF-4|recorded in catalyst-infra/infrastructure-facts, does not serve the API of region region-a"},
+		"no control at a node":        {&wafFake{impl: "coraza", nodes: inside, maps: recorded, silent: "203.0.113.2:6443"}, repo, "WAF-4|203.0.113.2: not judged: port 6443, which must be open there, does not answer"},
+		"no control at an entry":      {&wafFake{impl: "coraza", silent: "198.51.100.7:443"}, repo, "WAF-4|198.51.100.7: not judged: port 443, which must be open there, does not answer"},
+		"a port the Job may not dial": {&wafFake{impl: "coraza", ports: []any{18443}}, repo, "WAF-4|198.51.100.7: not judged: the network policy of the release gate's Job does not admit port 18443"},
 		"address recorded nowhere":    {&wafFake{impl: "coraza", nodes: inside, maps: []obj{outsideCA}}, repo, "WAF-4|" + strings.ReplaceAll(outsideNowhere, "region-b", "region-a")},
 		"past expiry accepted":        {&wafFake{impl: "coraza", pastOK: true}, repo, "WAF-5|expired yesterday was accepted"},
 		"every expiry refused":        {&wafFake{impl: "coraza", futureNo: true}, repo, "WAF-5|not shown to be about the date"},
@@ -156,7 +162,10 @@ func TestWAFCheck(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			if c.f.ports == nil {
-				c.f.ports = []any{18443}
+				c.f.ports = []any{8443}
+			}
+			outsideAPIServes = func(context.Context, string, string) error {
+				return map[bool]error{true: errors.New("x509: certificate signed by unknown authority")}[c.f.old]
 			}
 			failed, reason := wafRun(t, c.f, c.root)
 			if want := strings.SplitN(c.want+"|", "|", 2); strings.Join(failed, ",") != want[0] || !strings.Contains(reason, strings.TrimSuffix(want[1], "|")) {

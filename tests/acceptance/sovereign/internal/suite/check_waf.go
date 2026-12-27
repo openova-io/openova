@@ -180,8 +180,23 @@ func (c wafCheck) object(ctx context.Context, cc *CheckContext, rec StepRecorder
 		if err != nil {
 			return err
 		}
+		// Silence is "closed" only at an address a control reached.
+		controls := map[string]string{}
+		judged := func(address string, control int, ports []int) {
+			if _, done := controls[address]; done || len(ports) == 0 {
+				return
+			}
+			controls[address] = closedNotJudged(ctx, c.dial, address, control, ports)
+			if why := controls[address]; why != "" {
+				bad = append(bad, why)
+			} else {
+				controls[address] = "port " + strconv.Itoa(control) + " answers"
+			}
+		}
+		ev["controls"] = controls
 		for _, address := range outside {
 			add(address, nodePorts...)
+			judged(address, peerPortsControlPort, nodePorts)
 		}
 		for _, h := range hosts {
 			addrs, err := c.lookup(ctx, h)
@@ -190,6 +205,7 @@ func (c wafCheck) object(ctx context.Context, cc *CheckContext, rec StepRecorder
 			}
 			for _, a := range addrs {
 				add(a, internal...)
+				judged(a, entryControlPort, internal)
 			}
 		}
 		slices.Sort(targets)

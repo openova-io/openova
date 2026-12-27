@@ -26,8 +26,8 @@ import (
 // zone-bootstrap-job.yaml). From the gate run's machine:
 //
 //   - ENTRY-1: the registry lists the edge address of two or more regions,
-//     and the name server of each region (at the address check NET-G19 reads,
-//     nameServersAddresses) answers the apex and a name only the wildcard
+//     and the name server of each region (at the address the delegation names,
+//     delegatedAddresses) answers the apex and a name only the wildcard
 //     covers with authority and one edge address;
 //   - ENTRY-2: within 60 seconds every region's name server answers both
 //     names with the edge address of the first region, in registry order,
@@ -88,7 +88,7 @@ func (entryFailoverCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 		ev["nameServers"] = sources
 		for i, region := range cc.Regions {
 			sources[region.ID] = Evidence{}
-			addresses, err := nameServersAddresses(ctx, cc.Regions, i, sources[region.ID])
+			addresses, err := delegatedAddresses(ctx, cc.Regions, i, sources[region.ID])
 			if err != nil {
 				return err
 			}
@@ -153,6 +153,22 @@ func (entryFailoverCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 // registryEdges are the edge addresses of the network registry region holds,
 // in the registry's order of the regions.
 func registryEdges(ctx context.Context, region kube.Region) ([]string, error) {
+	entries, err := registryEdgeEntries(ctx, region)
+	if err != nil {
+		return nil, err
+	}
+	edges := []string{}
+	for _, edge := range entries {
+		if edge != "" {
+			edges = append(edges, edge)
+		}
+	}
+	return edges, nil
+}
+
+// registryEdgeEntries is one edge address per region of that registry, "" for
+// a region without one, so that entry i belongs to region i.
+func registryEdgeEntries(ctx context.Context, region kube.Region) ([]string, error) {
 	maps, err := region.GetList(ctx, "configmaps", "flux-system")
 	if err != nil {
 		return nil, err
@@ -171,9 +187,7 @@ func registryEdges(ctx context.Context, region kube.Region) ([]string, error) {
 		}
 		edges := []string{}
 		for _, r := range doc.Regions {
-			if r.EdgeAddress != "" {
-				edges = append(edges, r.EdgeAddress)
-			}
+			edges = append(edges, r.EdgeAddress)
 		}
 		return edges, nil
 	}

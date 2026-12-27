@@ -7,9 +7,11 @@
 # ServiceAccount gate (jobs and pods: create, get, list, watch, delete; pods/log: get; secrets:
 # create, delete, never read; networkpolicies: create, get, delete), Pod Security restricted, a quota
 # of 4 pods. The namespace's standing NetworkPolicy denies everything but DNS; each run creates its own
-# NetworkPolicy, named as its Job, that lets the Job's Pods reach TCP 6443 and 443, and port 53 over UDP
-# and TCP (the name servers, check NET-G19), of the addresses of the install under
-# test only (/32 each, given with --targets), and deletes it with the Job. The manifest of the access is
+# NetworkPolicy, named as its Job, that lets the Job's Pods reach TCP 6443 and 443, port 53 over UDP
+# and TCP (the name servers, check NET-G19), and TCP 80, 8080 and 8443 (the ports checks NET-G13 and
+# NET-G15 prove closed: without them the probe would time out on this policy and read as closed), of the
+# addresses of the install under test only (/32 each, given with --targets), and deletes it with the Job.
+# The suite's test TestGatePolicyAdmitsEveryProbedPort holds these ports equal to the ones its checks probe. The manifest of the access is
 # scripts/gate-parent-access.yaml. The node's container runtime pulls the images, outside the Pod's
 # network, so every image is named by its digest.
 #
@@ -228,7 +230,7 @@ policy_json() { # $1 the run's name, $2 its addresses (as norm_targets prints th
   printf '{"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",\n'
   printf ' "metadata": {"name": "%s", "namespace": "%s", "labels": {"app.kubernetes.io/managed-by": "gate-parent-job", "openova.io/gate-run": "%s"}},\n' "$1" "$NS" "${run:-none}"
   printf ' "spec": {"podSelector": {"matchLabels": {"batch.kubernetes.io/job-name": "%s"}}, "policyTypes": ["Egress"],\n' "$1"
-  printf '  "egress": [{"to": [%s], "ports": [{"protocol": "TCP", "port": 6443}, {"protocol": "TCP", "port": 443}, {"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]}]}}\n' "$to"
+  printf '  "egress": [{"to": [%s], "ports": [{"protocol": "TCP", "port": 6443}, {"protocol": "TCP", "port": 443}, {"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}, {"protocol": "TCP", "port": 80}, {"protocol": "TCP", "port": 8080}, {"protocol": "TCP", "port": 8443}]}]}}\n' "$to"
 }
 
 cmd_policy() {
@@ -677,7 +679,7 @@ cmd_run() {
   policy_json "$name" "$targets" > "$RUN_OUT/policy.json"
   pk create -f "$RUN_OUT/policy.json" > /dev/null \
     || die "the NetworkPolicy of the run could not be created: the Role of the gate needs create, get and delete on networkpolicies (scripts/gate-parent-access.yaml)"
-  echo "gate-parent-job: created the NetworkPolicy $name: the Pods of the Job may reach TCP 6443 and 443 and UDP and TCP 53 of $targets and nothing else but DNS" >&2
+  echo "gate-parent-job: created the NetworkPolicy $name: the Pods of the Job may reach TCP 6443, 443, 80, 8080 and 8443 and UDP and TCP 53 of $targets and nothing else but DNS" >&2
   pk create -f "$RUN_OUT/secret.json" > /dev/null || die "the Secret of the run could not be created"
   rm -f "$RUN_OUT/secret.json"
   if [ -s "$RUN_OUT/pull.json" ]; then
@@ -814,9 +816,11 @@ rk_until() { # rk_until REGION WHAT ARGS...: rk until the region answers (rk's c
 # The nodes of each region, and the three ConfigMaps from which the suite (sovereign-acceptance outside-addresses,
 # the function that NET-G01 and NET-G02 use) takes the address of a region whose nodes state none: the facts of the
 # infrastructure, and the network registry with the name of the region's own entry in it. A ConfigMap that is absent or
-# refused is left out: the suite names the region when that leaves it without an address.
+# refused is left out: the suite names the region when that leaves it without an address. The image holds the program
+# of the commit under test: when that is older than the subcommand, gate-outside-dial.py addresses takes the way of
+# before and says so (way=).
 inner_addresses() {
-  local r o list rc=0
+  local r o found="" rc=0
   for r in a b; do
     rk_until "$r" "the nodes" get nodes -o json
     case "$?" in
@@ -834,8 +838,9 @@ inner_addresses() {
     done
   done
   if [ "$rc" = 0 ]; then
-    list="$(sovereign-acceptance outside-addresses "$SCRATCH/a.json" "$SCRATCH/b.json")" || rc=1
-    out "list=$list"
+    found="$(python3 "$SECRET_DIR/gate-outside-dial.py" addresses "$SCRATCH/a.json" "$SCRATCH/b.json")" || rc=1
+    out "list=$(sed -n 's/^list=//p' <<< "$found")"
+    out "way=$(sed -n 's/^way=//p' <<< "$found")"
   fi
   out "rc=$rc"
 }
@@ -1319,6 +1324,7 @@ STUB
 
   # the addresses of the install: the API servers of the kubeconfigs and the gateway hosts in the DNS, nothing dialed
   mkdir -p "$T/sec" "$T/scr" "$T/sh"
+  cp "$TOOLS/scripts/gate-outside-dial.py" "$T/sec/"
   printf 'apiVersion: v1\nclusters:\n- cluster:\n    server: https://203.0.113.1:6443\n  name: a\n' > "$T/sec/ka"
   printf 'apiVersion: v1\nclusters:\n- cluster:\n    server: https://203.0.113.24:6443\n  name: b\n' > "$T/sec/kb"
   sed 's#https://203.0.113.24:6443#https://api-b.example.org:6443#' "$T/sec/kb" > "$T/kb-name"
@@ -1332,13 +1338,13 @@ STUB
   [ $? = 1 ] && grep -q 'console.hw400.omani.works has no IPv4 address' "$T/t3.out"
   ok $? "targets: a console the DNS does not resolve stops before any Job"
 
-  # the run's NetworkPolicy: the addresses in, one exact /32 each out, TCP 6443 and 443 and UDP and TCP 53 only, the Pods of the run's Job only
+  # the run's NetworkPolicy: the addresses in, one exact /32 each out, TCP 6443, 443, 80, 8080 and 8443 and UDP and TCP 53 only, the Pods of the run's Job only
   cmd_policy gate-9-1-live-abcdef ' 203.0.113.35, 203.0.113.1,203.0.113.1' > "$T/pol.json"
   jq -e '.kind == "NetworkPolicy" and .metadata.namespace == "acceptance-gate" and .metadata.name == "gate-9-1-live-abcdef"
     and .spec.podSelector == {"matchLabels": {"batch.kubernetes.io/job-name": "gate-9-1-live-abcdef"}} and .spec.policyTypes == ["Egress"]
     and .spec.egress == [{"to": [{"ipBlock": {"cidr": "203.0.113.1/32"}}, {"ipBlock": {"cidr": "203.0.113.35/32"}}],
-                          "ports": [{"protocol": "TCP", "port": 6443}, {"protocol": "TCP", "port": 443}, {"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}]}]' "$T/pol.json" > /dev/null
-  ok $? "policy: each address once as an exact /32, TCP 6443 and 443 and UDP and TCP 53 only, for the Pods of the run's Job only"
+                          "ports": [{"protocol": "TCP", "port": 6443}, {"protocol": "TCP", "port": 443}, {"protocol": "UDP", "port": 53}, {"protocol": "TCP", "port": 53}, {"protocol": "TCP", "port": 80}, {"protocol": "TCP", "port": 8080}, {"protocol": "TCP", "port": 8443}]}]' "$T/pol.json" > /dev/null
+  ok $? "policy: each address once as an exact /32, TCP 6443, 443, 80, 8080 and 8443 and UDP and TCP 53 only, for the Pods of the run's Job only"
   local bad_t rc_t=0
   for bad_t in '' ' , ' '203.0.113.0/24' '0.0.0.0' '203.0.113.256' '127.0.0.1' '224.0.0.1' 'console.hw399.omani.works' '203.0.113.1,*'; do
     ( cmd_policy gate-9-1-live-abcdef "$bad_t" ) > /dev/null 2>&1; [ $? = 2 ] || { echo "not refused: '$bad_t'"; rc_t=1; }
@@ -1382,6 +1388,8 @@ STUB
   cat > "$T/bin/sovereign-acceptance" <<'STUB'
 #!/usr/bin/env bash
 if [ "${1:-}" = outside-addresses ]; then
+  # the program of a release older than the subcommand
+  [ -z "${STUB_OLD_PROGRAM:-}" ] || { echo "usage: sovereign-acceptance run|discover|mint-session|waf-proof [flags]  (see README.md)" >&2; exit 2; }
   shift; [ "$#" = 2 ] || exit 2; list=""
   for f in "$@"; do
     r="$(basename "$f" .json)"
@@ -1591,9 +1599,27 @@ PY
   grep -q '^gate: the ConfigMap flux-system/sovereign-network-registry of region b (203.0.113.24) could not be read: Error from server (Forbidden)' "$T/w9.out" \
     && grep -q '^outside-addresses: no control-plane node of region a has an ExternalIP address' "$T/w9.out" && grep -qx 'GATE-OUTPUT rc=1' "$T/w9.out"
   ok $? "addresses: a region without an outside address is an error that names it"
-  body="$(awk '/^ +for r in a b; do$/ {f = 1; b = ""} f {sub(/^            /, ""); b = b $0 "\n"} f && /sovereign-acceptance outside-addresses/ {printf "%s", b; exit}' "$wf")"
+  # An installation created from an older release: its program answers with its usage line and exit 2. Region b's node
+  # states no address, so the way of before ends in its own error; with an address on both nodes it gives the list.
+  ( export STUB_OLD_PROGRAM=1; SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5
+    inner_setup; inner_addresses ) > "$T/w11.out" 2>&1
+  grep -qx 'gate-outside-dial: b.json: no control-plane node has an ExternalIP address' "$T/w11.out" && grep -qx 'GATE-OUTPUT rc=1' "$T/w11.out"
+  ok $? "addresses: an older program and a node without an address is an error that names the region"
+  cp "$T/nodesb.json" "$T/nodesb.saved"; sed 's/10\.0\.0\.5/10.1.0.5/; s/203\.0\.113\.1"/203.0.113.24"/' "$T/nodesa.json" > "$T/nodesb.json"
+  ( export STUB_OLD_PROGRAM=1; SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5
+    inner_setup; inner_addresses ) > "$T/w12.out" 2>&1
+  grep -qx 'GATE-OUTPUT list=203.0.113.1,203.0.113.24' "$T/w12.out" && grep -qx 'GATE-OUTPUT rc=0' "$T/w12.out" \
+    && grep -q '^GATE-OUTPUT way=the ExternalIP of the control-plane nodes, as before' "$T/w12.out" \
+    && grep -q '^GATE-OUTPUT way=the program of the commit under test' "$T/w8.out"
+  ok $? "addresses: an older program without the subcommand: the way of before, and the output says which way it was"
+  body="$(awk '/^ +for r in a b; do$/ {f = 1; b = ""} f {sub(/^            /, ""); b = b $0 "\n"} f && /gate-outside-dial.py addresses/ {printf "%s", b; exit}' "$wf")"
+  ( cd "$TOOLS" && d="$T/w13" && mkdir -p "$d" && cp "$T/sec/ka" "$d/a.yaml" && cp "$T/sec/kb" "$d/b.yaml" && export d STUB_OLD_PROGRAM=1 \
+    && bash --noprofile --norc -euo pipefail -c "$body"$'\n''cat "$o/outputs"' ) > "$T/w13.out" 2>&1
+  [ -n "$body" ] && grep -qx 'list=203.0.113.1,203.0.113.24' "$T/w13.out" && grep -q '^way=the ExternalIP of the control-plane nodes, as before' "$T/w13.out"
+  ok $? "workflow: a run on its own machine takes the way of before for an older program too"
+  mv "$T/nodesb.saved" "$T/nodesb.json"
   ( cd "$TOOLS" && d="$T/w10" && mkdir -p "$d" && cp "$T/sec/ka" "$d/a.yaml" && cp "$T/sec/kb" "$d/b.yaml" && export d \
-    && bash --noprofile --norc -euo pipefail -c "$body"$'\n''echo "list=$list"' ) > "$T/w10.out" 2>&1
+    && bash --noprofile --norc -euo pipefail -c "$body"$'\n''cat "$o/outputs"' ) > "$T/w10.out" 2>&1
   [ -n "$body" ] && grep -qx 'list=203.0.113.1,192.0.2.44' "$T/w10.out"
   ok $? "workflow: a run on its own machine reads the same addresses"
   rm -f "$T"/nodes*.json "$T"/cilium-config*.json "$T"/sovereign-network-registry*.json "$T"/infrastructure-facts*.json

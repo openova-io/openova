@@ -37,6 +37,8 @@ import (
 //     the node's ExternalIP; for a control plane without one it is the
 //     recorded address (nodesOutsideAddresses). The evidence names the nodes
 //     whose outside address nobody states: they are judged by their Pods only.
+//     An address counts as closed only when the same machine reaches its port
+//     6443; else it is not judged and the step fails (closedNotJudged).
 //
 // A last step reads the edge addresses of the network registry
 // (flux-system/sovereign-network-registry, as check ENTRY reads them): each
@@ -154,6 +156,19 @@ func (edgeListenersCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 					failures = append(failures, fmt.Sprintf("%s answers on port %d over %s from outside: the port is open on a node that is no edge node", p.Address, p.Port, p.Transport))
 				}
 			}
+			// Silence is "closed" only at an address a control reached.
+			controls := map[string]string{}
+			ev["controls"] = controls
+			for i, why := range edgeControls(ctx, others) {
+				controls[others[i]] = "port " + strconv.Itoa(peerPortsControlPort) + " answers"
+				if why != "" {
+					controls[others[i]] = why
+					failures = append(failures, why)
+				}
+			}
+			if len(others) == 0 {
+				ev["note"] = "no node outside the edge pool has a known outside address: the nodes are judged by their Pods only"
+			}
 			if len(failures) > 0 {
 				return fmt.Errorf("region %s: %v", region.ID, failures)
 			}
@@ -245,6 +260,29 @@ func edgeHolders(pods []kube.Object, isEdge map[string]bool) []edgeHolder {
 		}
 		return a.Protocol < b.Protocol
 	})
+	return out
+}
+
+// edgeControls says for each address why the silence of its public ports proves
+// nothing, or "" (closedNotJudged). The controls run at once.
+func edgeControls(ctx context.Context, addresses []string) []string {
+	out := make([]string, len(addresses))
+	var wg sync.WaitGroup
+	for i, address := range addresses {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			out[i] = closedNotJudged(ctx, func(ctx context.Context, target string) error {
+				conn, err := edgeListenersDial(ctx, target)
+				if err != nil {
+					return err
+				}
+				_ = conn.Close()
+				return nil
+			}, address, peerPortsControlPort, edgePublicPorts)
+		}()
+	}
+	wg.Wait()
 	return out
 }
 

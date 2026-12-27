@@ -89,12 +89,26 @@ func init() {
 		for suffix, change := range map[string]map[string]string{
 			"-recorded":   {"b configmaps": fakeAnswers["outside-facts"]["b configmaps"]},
 			"-no-address": {"b configmaps": fakeAnswers["outside-none"]["b configmaps"]},
-			"-on-edge":    {"a configmaps flux-system": efMaps("true", efEdgeA, efEdgeB)},
+			"-on-edge":    {"* configmaps flux-system": efMaps("true", efEdgeA, efEdgeB)},
+			// A pack with a balancer and the switch off; region b's Node has
+			// an outside address of its own, which the delegation does not name.
+			"-balancer-off": {"* configmaps flux-system": efMaps("false", efEdgeA, efEdgeB),
+				"b nodes": kubeList(edgeNode("b-edge1", "InternalIP", "10.30.0.9"), peerNode("b-cp1", "control-plane", "ExternalIP", "203.0.113.2"))},
+			// Two clouds, each with its own place of the switch.
+			"-two-clouds": {"a configmaps flux-system": efMapsIn("provider-variables", "true", efEdgeA, efEdgeB),
+				"b configmaps flux-system": efMaps("true", efEdgeA, efEdgeB)},
 		} {
 			m := map[string]string{}
 			for _, from := range []map[string]string{fakeAnswers[base], {"b nodes": kubeList(edgeNode("b-edge1", "InternalIP", "10.30.0.9"), outsideInside)}, change} {
 				for k, v := range from {
 					m[k] = v
+				}
+			}
+			// "b configmaps" is every namespace of region b, and a fake's answer
+			// for a region wins over the answer for each region.
+			if every, has := m["* configmaps flux-system"]; has {
+				if _, own := m["b configmaps flux-system"]; !own {
+					m["b configmaps flux-system"] = every
 				}
 			}
 			fakeAnswers[base+suffix] = m
@@ -121,6 +135,10 @@ func TestOutsideAddressOfTheOtherChecks(t *testing.T) {
 			m[resolver].records["ns1.sov.test. 1"], m[resolver].records["ns2.sov.test. 1"] = []string{efEdgeA}, []string{efEdgeB}
 		}
 	})
+	// The name servers answer at the edge addresses, and the parent zone names
+	// the control planes' addresses.
+	wrongGlue := zdServers(nil)
+	wrongGlue[efEdgeA], wrongGlue[efEdgeB] = wrongGlue["203.0.113.1"], wrongGlue["203.0.113.2"]
 	entry := efServers(efEdgeA, efEdgeA)
 	entryOnEdge := map[string]*zdServer{efEdgeA: entry["203.0.113.1"], efEdgeB: entry["203.0.113.2"]}
 	zone := func(servers map[string]*zdServer) func(*testing.T) {
@@ -130,6 +148,7 @@ func TestOutsideAddressOfTheOtherChecks(t *testing.T) {
 		return func(t *testing.T) { fakeZoneServers(t, servers); fakeEdges(t, efEdgeA, efEdgeB) }
 	}
 	names := func(t *testing.T) { fakeNameServers(t, nil) }
+	namesOnEdge := func(t *testing.T) { fakeNameServers(t, edgesAnswer(nil)) }
 	listeners := func(open ...string) func(*testing.T) {
 		return func(t *testing.T) { fakeEdgeNet(t, edgesAnswer(nil), open...) }
 	}
@@ -150,6 +169,13 @@ func TestOutsideAddressOfTheOtherChecks(t *testing.T) {
 		{"zone-delegated-no-address", zoneDelegatedCheck{}, zone(zdServers(nil)), nil, outsideNowhere},
 		{"zone-delegated-on-edge", zoneDelegatedCheck{}, zone(onEdge), nil, ""},
 		{"zone-delegated-on-edge", zoneDelegatedCheck{}, zone(zdServers(nil)), nil, efEdgeA},
+		{"zone-delegated-balancer-off", zoneDelegatedCheck{}, zone(onEdge), nil, ""},
+		{"zone-delegated-balancer-off", zoneDelegatedCheck{}, zone(wrongGlue), nil, efEdgeA},
+		{"zone-delegated-two-clouds", zoneDelegatedCheck{}, zone(onEdge), nil, ""},
+		{"zone-delegated-two-clouds", zoneDelegatedCheck{}, zone(wrongGlue), nil, efEdgeA},
+		{"name-servers-two-clouds", nameServersCheck{}, namesOnEdge, nil, ""},
+		{"entry-failover-balancer-off", entryFailoverCheck{}, failover(entryOnEdge), nil, ""},
+		{"entry-failover-two-clouds", entryFailoverCheck{}, failover(entryOnEdge), nil, ""},
 		{"entry-failover-recorded", entryFailoverCheck{}, failover(entry), nil, ""},
 		{"entry-failover-recorded", entryFailoverCheck{}, failover(entry), old, isOld},
 		{"entry-failover-no-address", entryFailoverCheck{}, failover(entry), nil, outsideNowhere},
@@ -157,6 +183,7 @@ func TestOutsideAddressOfTheOtherChecks(t *testing.T) {
 		{"entry-failover-on-edge", entryFailoverCheck{}, failover(entry), nil, efEdgeA},
 		{"edge-listeners-recorded", edgeListenersCheck{}, listeners(), nil, ""},
 		{"edge-listeners-recorded", edgeListenersCheck{}, listeners("203.0.113.2:443"), nil, "203.0.113.2 answers on port 443 over tcp from outside"},
+		{"edge-listeners-recorded", edgeListenersCheck{}, listeners("-203.0.113.2:6443"), nil, "203.0.113.2: not judged: port 6443, which must be open there, does not answer"},
 		{"edge-listeners-recorded", edgeListenersCheck{}, listeners(), old, isOld},
 		{"edge-listeners-no-address", edgeListenersCheck{}, listeners(), nil, outsideNowhere},
 	} {

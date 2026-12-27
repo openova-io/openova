@@ -21,13 +21,13 @@ import (
 //
 // The parent writes, in its own zone, the NS set of the Sovereign's zone, one
 // name server per region, and the glue of each: the region's edge address where
-// the name servers run on the edge pool, else the outside address of its
-// control plane (products/catalyst/bootstrap/api/internal/provisioner/
+// its provider module publishes one with port 53, whether or not the control
+// planes answer there too, else the outside address of its control plane (products/catalyst/bootstrap/api/internal/provisioner/
 // delegation.go); the Sovereign's PowerDNS serves the zone.
 // From the gate run's machine, outside every network of the Sovereign:
 //
-//   - each region's name-server address (as check NET-G19 reads it,
-//     nameServersAddresses) answers the SOA of the zone and its probe record,
+//   - each region's name-server address (the address the delegation
+//     names, delegatedAddresses) answers the SOA of the zone and its probe record,
 //     console.<zone> A, with authority: the Sovereign's own answer;
 //   - the public resolvers 1.1.1.1 and 9.9.9.9 (the two the gate Job's
 //     NetworkPolicy admits on port 53, scripts/gate-parent-job.sh) each
@@ -97,7 +97,7 @@ func (zoneDelegatedCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 		ev["nameServers"] = sources
 		for i, region := range cc.Regions {
 			sources[region.ID] = Evidence{}
-			addresses, err := nameServersAddresses(ctx, cc.Regions, i, sources[region.ID])
+			addresses, err := delegatedAddresses(ctx, cc.Regions, i, sources[region.ID])
 			if err != nil {
 				return err
 			}

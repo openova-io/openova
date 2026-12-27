@@ -189,7 +189,7 @@ func init() {
 	base := fakeAnswers["peer-ports"]
 	with := func(cert obj, issuer obj) map[string]string {
 		m := map[string]string{"a nodes": base["a nodes"], "b nodes": base["b nodes"],
-			"a configmaps flux-system":                   efRegistry(efEdgeA, efEdgeB),
+			"* configmaps flux-system":                   efRegistry(efEdgeA, efEdgeB),
 			"* certificates.cert-manager.io kube-system": kubeList(cert),
 			"* clusterissuers.cert-manager.io":           kubeList(issuer)}
 		return m

@@ -19,11 +19,12 @@ import (
 
 // Check NET-G19, the name servers answer on public port 53 in every region.
 //
-// The addresses asked are the ones the delegation names. The deployment's
-// switch is the key POWERDNS_DNSDIST_EDGE_ONLY of the ConfigMap
-// flux-system/sovereign-variables, the key the powerdns chart reads. The
-// switch and the edge addresses are read from the flux-system ConfigMaps of
-// the first region, the source check NET-G13 reads its edge addresses from:
+// The addresses asked are the ones the name servers answer on. The switch is
+// the key POWERDNS_DNSDIST_EDGE_ONLY the powerdns chart reads, taken from the
+// region's own ConfigMaps flux-system/sovereign-variables or, where that one
+// does not hold it, flux-system/provider-variables: each cloud writes its own.
+// The edge addresses are read from the ConfigMap of the first region that
+// check NET-G13 reads too:
 //
 //   - the switch "true": the name-server address of a region is its edge
 //     address of the network registry (flux-system/sovereign-network-registry,
@@ -57,9 +58,13 @@ import (
 // run that did not learn the Sovereign's name. The check creates nothing.
 const nameServersID = "NET-G19"
 
-// nameServersSwitch is the key of flux-system/sovereign-variables that puts
-// the name servers on the edge pool (the chart's edgeNodesOnly).
+// nameServersSwitch is the key that puts the name servers on the edge pool
+// (the chart's edgeNodesOnly).
 const nameServersSwitch = "POWERDNS_DNSDIST_EDGE_ONLY"
+
+// nameServersSwitchMaps are the ConfigMaps of flux-system that may hold the
+// switch, in the order they are read.
+var nameServersSwitchMaps = []string{"sovereign-variables", "provider-variables"}
 
 const (
 	nameServersPort        = 53
@@ -145,39 +150,93 @@ func (nameServersCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecor
 	return nil
 }
 
-// nameServersAddresses are the addresses the delegation names for region i of
-// regions, sorted: its edge address when the deployment's switch is on, the
-// outside addresses of its control plane when it is off. The switch and the
-// edge addresses come from the first region, as check NET-G13 reads them. The
-// evidence records the switch, the addresses and their source. Checks SOV-G19
-// and NET-G14 take the name servers from here too.
+// nameServersEdgeSwitch reads the switch from region's own ConfigMaps: a cloud
+// writes it into flux-system/sovereign-variables or into
+// flux-system/provider-variables, and the two regions of a pair may be on two
+// clouds. from is the ConfigMap that holds the key, "" when neither does. A
+// region without sovereign-variables, and a value that is neither true nor
+// false, is an error. The evidence records the value and where it was read.
+func nameServersEdgeSwitch(ctx context.Context, region kube.Region, ev Evidence) (value, from string, err error) {
+	maps, err := region.GetList(ctx, "configmaps", "flux-system")
+	if err != nil {
+		return "", "", err
+	}
+	data := map[string]map[string]string{}
+	for _, m := range maps {
+		data[m.Name()] = sovereignObjectStrings(m.Get("data"))
+	}
+	if data[nameServersSwitchMaps[0]] == nil {
+		return "", "", fmt.Errorf("region %s has no ConfigMap flux-system/%s", region.ID, nameServersSwitchMaps[0])
+	}
+	for _, name := range nameServersSwitchMaps {
+		if v, ok := data[name][nameServersSwitch]; ok {
+			value, from = v, "flux-system/"+name
+			break
+		}
+	}
+	ev["edgeOnly"], ev["edgeOnly_from"] = value, from
+	if from != "" && value != "true" && value != "false" {
+		return "", "", fmt.Errorf("%s of %s is %q, neither true nor false", nameServersSwitch, from, value)
+	}
+	return value, from, nil
+}
+
+// nameServersAddresses are the addresses the name servers of region i of
+// regions answer on, sorted: its edge address when the region's switch is on,
+// the outside addresses of its control plane when it is off or absent. The
+// evidence records the switch, the addresses and their source.
 func nameServersAddresses(ctx context.Context, regions []kube.Region, i int, ev Evidence) ([]string, error) {
-	region := regions[i]
-	vars, err := bornLocalVariables(ctx, regions[0])
+	value, _, err := nameServersEdgeSwitch(ctx, regions[i], ev)
 	if err != nil {
 		return nil, err
 	}
-	value := vars[nameServersSwitch]
-	ev["edgeOnly"] = value
-	addresses := []string{}
-	switch value {
-	case "true":
-		edges, err := registryEdges(ctx, regions[0])
-		if err != nil {
-			return nil, err
-		}
-		if len(edges) > i {
-			addresses = append(addresses, edges[i])
-		}
-		ev["addresses"], ev["addresses_from"] = addresses, "edgeAddress of flux-system/sovereign-network-registry"
-		if len(addresses) == 0 {
-			return nil, fmt.Errorf("%s is true and the network registry lists no edge address for region %s: not measured", nameServersSwitch, region.ID)
-		}
-		return addresses, nil
-	case "", "false":
-	default:
-		return nil, fmt.Errorf("%s of flux-system/sovereign-variables is %q, neither true nor false", nameServersSwitch, value)
+	if value == "true" {
+		return nameServersEdge(ctx, regions, i, ev)
 	}
+	return nameServersControlPlane(ctx, regions[i], ev)
+}
+
+// delegatedAddresses are the addresses the delegation names for region i of
+// regions, as the parent takes them (nameServerAddresses of
+// products/catalyst/bootstrap/api/internal/provisioner/delegation.go): the
+// edge address wherever the region's provider module publishes one with port
+// 53, whatever the switch says, else the control plane's outside addresses.
+// The modules that publish such an address are the ones that write the switch,
+// on or off, so its presence tells the two apart. Checks SOV-G19 and NET-G14
+// ask the name servers the world asks, and take them from here.
+func delegatedAddresses(ctx context.Context, regions []kube.Region, i int, ev Evidence) ([]string, error) {
+	_, from, err := nameServersEdgeSwitch(ctx, regions[i], ev)
+	if err != nil {
+		return nil, err
+	}
+	if from != "" {
+		return nameServersEdge(ctx, regions, i, ev)
+	}
+	return nameServersControlPlane(ctx, regions[i], ev)
+}
+
+// nameServersEdge is the edge address of region i of regions: entry i of the
+// network registry the first region holds, as check NET-G13 reads it.
+func nameServersEdge(ctx context.Context, regions []kube.Region, i int, ev Evidence) ([]string, error) {
+	edges, err := registryEdgeEntries(ctx, regions[0])
+	if err != nil {
+		return nil, err
+	}
+	addresses := []string{}
+	if len(edges) > i && edges[i] != "" {
+		addresses = append(addresses, edges[i])
+	}
+	ev["addresses"], ev["addresses_from"] = addresses, "edgeAddress of flux-system/sovereign-network-registry"
+	if len(addresses) == 0 {
+		return nil, fmt.Errorf("the name servers of region %s are reached at its edge address (%s is %v) and the network registry lists no edge address for it: not measured",
+			regions[i].ID, nameServersSwitch, ev["edgeOnly"])
+	}
+	return addresses, nil
+}
+
+// nameServersControlPlane are the outside addresses of region's control plane.
+// One from the installation's record must serve the region's own API.
+func nameServersControlPlane(ctx context.Context, region kube.Region, ev Evidence) ([]string, error) {
 	outsideOf, err := regionOutsideAddresses(ctx, region)
 	ev["addresses"] = outsideOf.Addresses
 	if err != nil {

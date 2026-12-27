@@ -17,15 +17,27 @@ import (
 const efEdgeA, efEdgeB = "198.51.100.1", "198.51.100.2"
 
 // efRegistry are the first region's ConfigMaps of flux-system with the edges
-// and with the name servers' switch "false": they answer on the control plane.
-func efRegistry(edges ...string) string { return efMaps("false", edges...) }
+// and without the name servers' switch: a cloud whose balancer has no port 53,
+// so the name servers answer, and are delegated to, on the control plane.
+func efRegistry(edges ...string) string { return efMaps("", edges...) }
 
 func efMaps(edgeOnly string, edges ...string) string {
+	return efMapsIn("sovereign-variables", edgeOnly, edges...)
+}
+
+// efMapsIn is efMaps with the switch in the ConfigMap named where: each pack
+// keeps it in sovereign-variables or in provider-variables.
+func efMapsIn(where, edgeOnly string, edges ...string) string {
 	regions := []string{}
 	for _, e := range edges {
 		regions = append(regions, `{"cloudRegion":"x","edgeAddress":"`+e+`"}`)
 	}
-	return kubeList(obj{"metadata": obj{"name": "sovereign-variables", "namespace": "flux-system"}, "data": obj{nameServersSwitch: edgeOnly}},
+	data := map[string]obj{"sovereign-variables": {"SOVEREIGN_FQDN": "sov.test"}, "provider-variables": {"CLUSTER_MESH": "x"}}
+	if edgeOnly != "" {
+		data[where][nameServersSwitch] = edgeOnly
+	}
+	return kubeList(obj{"metadata": obj{"name": "sovereign-variables", "namespace": "flux-system"}, "data": data["sovereign-variables"]},
+		obj{"metadata": obj{"name": "provider-variables", "namespace": "flux-system"}, "data": data["provider-variables"]},
 		obj{"metadata": obj{"name": "sovereign-network-registry", "namespace": "flux-system"},
 			"data": obj{"NETWORK_REGISTRY_JSON": `{"regions":[` + strings.Join(regions, ",") + `]}`}})
 }
@@ -33,7 +45,7 @@ func efMaps(edgeOnly string, edges ...string) string {
 func init() {
 	base := fakeAnswers["peer-ports"]
 	with := func(registry string) map[string]string {
-		return map[string]string{"a nodes": base["a nodes"], "b nodes": base["b nodes"], "a configmaps flux-system": registry}
+		return map[string]string{"a nodes": base["a nodes"], "b nodes": base["b nodes"], "* configmaps flux-system": registry}
 	}
 	fakeAnswers["entry-failover"] = with(efRegistry(efEdgeA, efEdgeB))
 	fakeAnswers["entry-failover-one-edge"] = with(efRegistry(efEdgeA))
