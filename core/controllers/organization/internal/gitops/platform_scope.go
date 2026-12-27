@@ -7,6 +7,7 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 
 	"github.com/openova-io/openova/core/controllers/pkg/offer"
+	"github.com/openova-io/openova/core/controllers/pkg/platformscope"
 )
 
 // ─── Two admission scopes in one namespace: platform vs customer ────────────
@@ -143,7 +144,7 @@ func InPlatformScope(labels map[string]string) bool {
 		return false
 	}
 	for _, c := range recognisedScope.ExcludeComponents {
-		if labels["app.kubernetes.io/component"] == c {
+		if labels[platformscope.ComponentLabel] == c {
 			return false
 		}
 	}
@@ -215,19 +216,25 @@ type platformScopeSelectors struct {
 	CNPGClusterSuffixes []string
 	// ExcludeComponents — app.kubernetes.io/component values that are the
 	// customer's usage even under a platform release (they apply to every
-	// clause, as the Policy's not-the-customers-usage condition).
+	// clause, as the Policy's not-the-customers-usage condition). The ones of
+	// a release every Organization runs come from pkg/platformscope, the
+	// definition the billing's usage collector applies too.
 	ExcludeComponents []string
 }
 
 // platformScope is what every Organization runs. It holds no per-Organization
 // gateway and no proxy shell: the platform no longer writes either
 // (AIP-181, ADR-0030); while one still runs in an Organization it is a
-// retiring release (below).
+// retiring release (below). An agent Pod carries the agent workspace's labels
+// but is the customer's usage: it gets no platform class and no classless
+// credit, so it counts in the customer's plan.
 var platformScope = platformScopeSelectors{
 	InstanceReleases: []string{"bp-keycloak", "bp-agenity"},
 	ChartNames:       []string{"bp-agenity", "bp-oidc-gate"},
 	Blueprints:       []string{"bp-agenity"},
 	ControlPlaneApp:  "vcluster",
+
+	ExcludeComponents: platformscope.CustomerComponents(),
 }
 
 // retiringRelease is a per-Organization release the platform no longer writes
@@ -331,6 +338,9 @@ var recognisedScope = func() platformScopeSelectors {
 		ChartNames:       append([]string(nil), platformScope.ChartNames...),
 		Blueprints:       append([]string(nil), platformScope.Blueprints...),
 		ControlPlaneApp:  platformScope.ControlPlaneApp,
+
+		CNPGClusterSuffixes: append([]string(nil), platformScope.CNPGClusterSuffixes...),
+		ExcludeComponents:   append([]string(nil), platformScope.ExcludeComponents...),
 	}
 	for _, r := range retiring {
 		s.InstanceReleases = append(s.InstanceReleases, r.Scope.InstanceReleases...)

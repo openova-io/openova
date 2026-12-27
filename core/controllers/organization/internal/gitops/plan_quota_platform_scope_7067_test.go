@@ -327,22 +327,21 @@ func TestPlatformScope_PolicyMatchesTable(t *testing.T) {
 }
 
 // TestPlatformScope_EmptyListsRenderNoCondition: celList of an empty list
-// renders ” — `in [”]` would match every pod without the label. The static
-// table alone has no exclusion and no CNPG suffix, so a render over it must
-// carry neither condition, never an empty list.
+// renders ” — `in [”]` would match every pod without the label. A table
+// with no exclusion and no CNPG suffix must render neither condition, never an
+// empty list.
 func TestPlatformScope_EmptyListsRenderNoCondition(t *testing.T) {
 	t.Parallel()
-	if len(platformScope.ExcludeComponents) != 0 || len(platformScope.CNPGClusterSuffixes) != 0 {
-		t.Fatalf("vacuity: the static table now carries %v / %v", platformScope.ExcludeComponents, platformScope.CNPGClusterSuffixes)
-	}
+	scope := platformScope
+	scope.ExcludeComponents, scope.CNPGClusterSuffixes = nil, nil
 	tpl := template.Must(template.New("p").Funcs(funcs()).Parse(platformScopePolicyTemplate))
 	var b strings.Builder
-	if err := tpl.Execute(&b, map[string]any{"Slug": "acme", "Scope": platformScope, "PlatformScopePolicy": PlatformScopePolicyName, "PlatformPriorityClass": OrgPlatformPriorityClassName}); err != nil {
+	if err := tpl.Execute(&b, map[string]any{"Slug": "acme", "Scope": scope, "PlatformScopePolicy": PlatformScopePolicyName, "PlatformPriorityClass": OrgPlatformPriorityClassName}); err != nil {
 		t.Fatal(err)
 	}
 	for _, bad := range []string{"not-the-customers-usage", "endsWith", "in ['']", "in []"} {
 		if strings.Contains(b.String(), bad) {
-			t.Errorf("a render over the static table carries %q", bad)
+			t.Errorf("a render over empty lists carries %q", bad)
 		}
 	}
 	if !strings.Contains(b.String(), "'bp-keycloak'") {
