@@ -87,7 +87,7 @@ helm template catalyst "$CHART_DIR" --namespace catalyst-system \
   || fail "perOrgRealmEnabled=false does not reach the controller"
 off="$(yq ea -N "$ctrl"' | .spec.template.spec.volumes[] | select(.secret.secretName == "organization-realms") | .name' "$TMP/off.yaml") $(env_of "$TMP/off.yaml" CATALYST_KC_REALMS_SECRET_FILE)"
 [ "$off" = "$vol $file" ] || fail "with the switch off the controller has '$off' of the secret, want '$vol $file'"
-yq ea -N 'select(.kind == "ExternalSecret") | .metadata.name' "$TMP/off.yaml" | grep -qx organization-realms \
-  || fail "with the switch off nothing reads the secret for the controller"
+reader="$(yq ea -N 'select(.kind == "ExternalSecret" and .metadata.name == "organization-realms") | .metadata.name' "$TMP/off.yaml")"
+[ "$reader" = "organization-realms" ] || fail "with the switch off nothing reads the secret for the controller"
 echo "ok   with the switch off the controller keeps the secret it removes realms with"
 echo "PASS organization-realms-secret-file"
