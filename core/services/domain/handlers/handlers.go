@@ -3,6 +3,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -33,6 +34,9 @@ type Handler struct {
 	// TenantClient is the HTTP client used to call the tenant service. Set in
 	// tests to avoid real network calls.
 	TenantClient *http.Client
+	// LookupCNAME asks the DNS where a name points. Nil means net.LookupCNAME;
+	// tests set it.
+	LookupCNAME func(host string) (string, error)
 }
 
 // tenantHTTPClient returns the configured HTTP client or a sensible default.
@@ -385,7 +389,19 @@ type verifyResponse struct {
 	Message   string `json:"message"`
 }
 
+// maxChecks bounds how often one request repeats its check because another
+// change of the same domain came first. Each time at least one other change was
+// written, so only a crowd of checks of one domain reaches it.
+const maxChecks = 5
+
 // VerifyDNS checks whether a BYOD domain's CNAME record points to the expected target.
+//
+// The DNS answer can take seconds, and in that time another check may finish or
+// the domain may be removed. So the result is written only while the record is
+// the one read before the lookup (store.RecordCheck). If it changed, the check
+// starts again from the changed record: a written result always comes from a
+// lookup that began after the previous result was written, so the record shows
+// the newest check. The caller hears a result only when it is written.
 func (h *Handler) VerifyDNS(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
@@ -414,50 +430,55 @@ func (h *Handler) VerifyDNS(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Look up the CNAME record.
-	cname, err := net.LookupCNAME(d.Domain)
-	if err != nil {
-		d.DNSStatus = "failed"
-		h.Store.UpdateDomain(r.Context(), id, d)
-
-		respond.OK(w, verifyResponse{
-			ID:        d.ID,
-			Domain:    d.Domain,
-			DNSStatus: "failed",
-			Message:   fmt.Sprintf("DNS lookup failed: %v", err),
-		})
+	for check := 1; ; check++ {
+		result, verified := h.checkCNAME(d)
+		err := h.Store.RecordCheck(r.Context(), d, verified)
+		if err == nil {
+			respond.OK(w, result)
+			return
+		}
+		if errors.Is(err, store.ErrDomainChanged) {
+			if check == maxChecks {
+				respond.Error(w, http.StatusConflict, "other checks of this domain are running, please try again")
+				return
+			}
+			if d, err = h.Store.GetDomain(r.Context(), id); err == nil && d != nil {
+				continue
+			}
+		}
+		if err == nil || errors.Is(err, store.ErrDomainRemoved) {
+			respond.Error(w, http.StatusNotFound, "domain not found")
+			return
+		}
+		slog.Error("failed to record the DNS check", "id", id, "error", err)
+		respond.Error(w, http.StatusInternalServerError, "failed to save the result of the DNS check")
 		return
+	}
+}
+
+// checkCNAME asks the DNS about the domain and says what a caller is told.
+func (h *Handler) checkCNAME(d *store.Domain) (result verifyResponse, verified bool) {
+	lookup := h.LookupCNAME
+	if lookup == nil {
+		lookup = net.LookupCNAME
+	}
+	result = verifyResponse{ID: d.ID, Domain: d.Domain, DNSStatus: "failed"}
+	cname, err := lookup(d.Domain)
+	if err != nil {
+		result.Message = fmt.Sprintf("DNS lookup failed: %v", err)
+		return result, false
 	}
 
 	// Normalize: strip trailing dot.
-	cname = strings.TrimSuffix(cname, ".")
+	result.CNAME = strings.TrimSuffix(cname, ".")
 	target := strings.TrimSuffix(h.CNAMETarget, ".")
-
-	if cname == target {
-		d.DNSStatus = "verified"
-		d.TLSReady = true
-		h.Store.UpdateDomain(r.Context(), id, d)
-
-		respond.OK(w, verifyResponse{
-			ID:        d.ID,
-			Domain:    d.Domain,
-			DNSStatus: "verified",
-			CNAME:     cname,
-			Message:   "DNS is correctly configured",
-		})
-		return
+	if result.CNAME != target {
+		result.Message = fmt.Sprintf("CNAME points to %s, expected %s", result.CNAME, target)
+		return result, false
 	}
-
-	d.DNSStatus = "failed"
-	h.Store.UpdateDomain(r.Context(), id, d)
-
-	respond.OK(w, verifyResponse{
-		ID:        d.ID,
-		Domain:    d.Domain,
-		DNSStatus: "failed",
-		CNAME:     cname,
-		Message:   fmt.Sprintf("CNAME points to %s, expected %s", cname, target),
-	})
+	result.DNSStatus = "verified"
+	result.Message = "DNS is correctly configured"
+	return result, true
 }
 
 // ---------------------------------------------------------------------------

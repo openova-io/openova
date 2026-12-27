@@ -95,7 +95,6 @@ KNOWN_TRAPPED = {
     "products/catalyst/chart/templates/org-services/billing.yaml",
     "products/catalyst/chart/templates/org-services/catalog.yaml",
     "products/catalyst/chart/templates/org-services/console.yaml",
-    "products/catalyst/chart/templates/org-services/domain.yaml",
     "products/catalyst/chart/templates/org-services/gateway.yaml",
     "products/catalyst/chart/templates/org-services/marketplace.yaml",
     "products/catalyst/chart/templates/org-services/notification.yaml",

@@ -5,7 +5,14 @@ metadata:
   name: domain
   namespace: org-services
 spec:
+  # One process writes the records of the domains: the changes of one domain wait
+  # for each other inside it (core/services/domain/store/domain_lock.go). A
+  # rolling update would run two for a moment. So the Pod is replaced, and the
+  # service does not answer for the seconds in between.
+  # tests/domain-one-writer.sh keeps this.
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: org-domain

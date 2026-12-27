@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -46,7 +47,8 @@ type Domain struct {
 
 // Store provides CRUD operations against a FerretDB (MongoDB wire protocol) database.
 type Store struct {
-	db *mongo.Database
+	db    *mongo.Database
+	locks domainLocks
 }
 
 // New creates a Store backed by the given database.
@@ -102,18 +104,54 @@ func (s *Store) ListDomainsByTenant(ctx context.Context, tenantID string) ([]Dom
 	return domains, nil
 }
 
-// UpdateDomain updates a domain by ID, setting updated_at.
-func (s *Store) UpdateDomain(ctx context.Context, id string, d *Domain) error {
-	d.UpdatedAt = time.Now().UTC()
-	update := bson.D{{Key: "$set", Value: d}}
-	res, err := s.domains().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
+// ErrDomainChanged says that the record changed after it was read. Nothing was
+// written: whoever decided on the old record reads it again and decides anew.
+var ErrDomainChanged = errors.New("store: the domain changed after it was read")
+
+// ErrDomainRemoved says that the record is gone. Nothing was written.
+var ErrDomainRemoved = errors.New("store: the domain was removed")
+
+// RecordCheck writes the result of a DNS check of the domain read, and nothing
+// else of the record. It writes only while the record is still the one that was
+// read before the check; if not, the error is ErrDomainChanged or
+// ErrDomainRemoved.
+//
+// updated_at tells two states of the record apart, so every check moves it on:
+// the database keeps milliseconds, and two checks can end within one.
+//
+// A check that finds the DNS wrong leaves tls_ready as it is.
+func (s *Store) RecordCheck(ctx context.Context, read *Domain, verified bool) error {
+	release, err := s.locks.acquire(ctx, read.ID)
 	if err != nil {
-		return fmt.Errorf("store: update domain %s: %w", id, err)
+		return err
 	}
-	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: domain %s not found", id)
+	defer release()
+
+	now := time.Now().UTC().Truncate(time.Millisecond)
+	if !now.After(read.UpdatedAt) {
+		now = read.UpdatedAt.Add(time.Millisecond)
 	}
-	return nil
+	result := bson.D{{Key: "dns_status", Value: "failed"}, {Key: "updated_at", Value: now}}
+	if verified {
+		result = bson.D{{Key: "dns_status", Value: "verified"}, {Key: "tls_ready", Value: true}, {Key: "updated_at", Value: now}}
+	}
+	res, err := s.domains().UpdateOne(ctx,
+		bson.D{{Key: "_id", Value: read.ID}, {Key: "updated_at", Value: read.UpdatedAt}},
+		bson.D{{Key: "$set", Value: result}})
+	if err != nil {
+		return fmt.Errorf("store: record the check of domain %s: %w", read.ID, err)
+	}
+	if res.MatchedCount == 1 {
+		return nil
+	}
+	current, err := s.GetDomain(ctx, read.ID)
+	if err != nil {
+		return err
+	}
+	if current == nil {
+		return ErrDomainRemoved
+	}
+	return ErrDomainChanged
 }
 
 // DeleteDomainsByTenant removes every domain record owned by the given
@@ -127,20 +165,52 @@ func (s *Store) DeleteDomainsByTenant(ctx context.Context, tenantID string) (int
 	if tenantID == "" {
 		return 0, nil
 	}
-	res, err := s.domains().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: tenantID}})
+	cursor, err := s.domains().Find(ctx, bson.D{{Key: "tenant_id", Value: tenantID}},
+		options.Find().SetProjection(bson.D{{Key: "_id", Value: 1}}))
 	if err != nil {
 		return 0, fmt.Errorf("store: delete domains for tenant %s: %w", tenantID, err)
+	}
+	var owned []struct {
+		ID string `bson:"_id"`
+	}
+	if err := cursor.All(ctx, &owned); err != nil {
+		return 0, fmt.Errorf("store: delete domains for tenant %s: %w", tenantID, err)
+	}
+	// One lock at a time, never two together. A failure half way leaves the rest
+	// to the next delivery of the event.
+	var deleted int64
+	for _, d := range owned {
+		n, err := s.remove(ctx, d.ID)
+		if err != nil {
+			return deleted, err
+		}
+		deleted += n
+	}
+	return deleted, nil
+}
+
+// remove deletes one record while no other change of it runs, and says how many
+// records that were.
+func (s *Store) remove(ctx context.Context, id string) (int64, error) {
+	release, err := s.locks.acquire(ctx, id)
+	if err != nil {
+		return 0, err
+	}
+	defer release()
+	res, err := s.domains().DeleteOne(ctx, bson.D{{Key: "_id", Value: id}})
+	if err != nil {
+		return 0, fmt.Errorf("store: delete domain %s: %w", id, err)
 	}
 	return res.DeletedCount, nil
 }
 
 // DeleteDomain removes a domain by ID.
 func (s *Store) DeleteDomain(ctx context.Context, id string) error {
-	res, err := s.domains().DeleteOne(ctx, bson.D{{Key: "_id", Value: id}})
+	n, err := s.remove(ctx, id)
 	if err != nil {
-		return fmt.Errorf("store: delete domain %s: %w", id, err)
+		return err
 	}
-	if res.DeletedCount == 0 {
+	if n == 0 {
 		return fmt.Errorf("store: domain %s not found", id)
 	}
 	return nil
