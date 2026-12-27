@@ -1985,11 +1985,11 @@ func TestSessionRecording_ChunksStayAway(t *testing.T) {
 			t.Fatalf("%s: phase %q, condition %+v", when, s.Status.Phase, h)
 		}
 	}
-	rig.now = at.Add(shortFinal - time.Second)
+	rig.now = at.Add(24*time.Hour - time.Second)
 	rig.reconcile(t)
 	open("within the day")
 	rig.restart()
-	rig.now = at.Add(shortFinal + time.Hour)
+	rig.now = at.Add(25 * time.Hour)
 	rig.reconcile(t)
 	rig.reconcile(t)
 	open("the first list after a restart")
@@ -2002,7 +2002,8 @@ func TestSessionRecording_ChunksStayAway(t *testing.T) {
 
 // TestSessionRecording_ShortListWhileStreaming: a restarted controller that
 // reads a short list does not go on from it: the chunk is refused as one the
-// store could not take, and is stored once the list is whole.
+// store could not take, and is stored once the list is whole. The same holds
+// for a stored chunk that is sent again and would fit the end of that list.
 func TestSessionRecording_ShortListWhileStreaming(t *testing.T) {
 	for _, progress := range []bool{true, false} { // written to the status before the restart
 		rig := active(t, acmeNS())
@@ -2021,6 +2022,11 @@ func TestSessionRecording_ShortListWhileStreaming(t *testing.T) {
 		rig.st.Listed = func(objs []recording.Object) []recording.Object { return objs[:min(1, len(objs))] }
 		if code := rig.put("typescript-0", 3, "c"); code != 503 {
 			t.Errorf("progress %v: chunk 3 on a short list: %d, want 503", progress, code)
+		}
+		if progress {
+			if code := rig.put("typescript-0", 2, "other"); code != 503 {
+				t.Errorf("chunk 2 again on a list without it: %d, want 503", code)
+			}
 		}
 		rig.st.Listed = nil
 		if code := rig.put("typescript-0", 3, "c"); code != 204 {
