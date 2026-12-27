@@ -3,6 +3,8 @@ package aws
 import (
 	"context"
 	"encoding/json"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -30,6 +32,11 @@ func TestWipe_DestroysInTheCreatedRegion(t *testing.T) {
 		return upstream.Variables{}, false, nil
 	}
 	t.Cleanup(func() { provisioner.OwnVariables = variables })
+
+	cloud := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("<DescribeVolumesResponse><volumeSet/></DescribeVolumesResponse>"))
+	}))
+	t.Cleanup(cloud.Close)
 
 	const id, created = "0a1b2c3d", "eu-west-1"
 	region := func(name string) []providers.RegionSpec {
@@ -62,7 +69,9 @@ func TestWipe_DestroysInTheCreatedRegion(t *testing.T) {
 				t.Fatal(err)
 			}
 
-			res, err := New().Wipe(context.Background(), providers.WipeSpec{DeploymentID: id, SovereignFQDN: "t01.omani.works", Creds: fixtureCreds(), Recorded: tc.recorded}, nil)
+			p := New()
+			p.client, p.ec2 = cloud.Client(), func(string) string { return cloud.URL }
+			res, err := p.Wipe(context.Background(), providers.WipeSpec{DeploymentID: id, SovereignFQDN: "t01.omani.works", Creds: fixtureCreds(), Recorded: tc.recorded}, nil)
 			if err != nil {
 				t.Fatal(err)
 			}
