@@ -126,6 +126,10 @@ describe('orderRefusal', () => {
     expect(orderRefusal(refused(422, reason), 'acme.x.example')).toBe(reason);
     expect(orderRefusal(refused(409, 'slug is already taken'), 'acme.one.example')).toBe(AS.taken('acme.one.example'));
   });
+  it('tells the customer that the order is already paid', () => {
+    const paid = 'This order is already paid. Nothing was charged now.';
+    expect(orderRefusal(refused(409, paid), 'acme.one.example')).toBe(paid);
+  });
   it('keeps the error\'s own message for a code, another status or an unreadable body', () => {
     expect(orderRefusal(refused(503, 'offer-unavailable'), 'a.b')).toBe('503: raw');
     expect(orderRefusal(refused(500, 'some inner fault'), 'a.b')).toBe('500: raw');

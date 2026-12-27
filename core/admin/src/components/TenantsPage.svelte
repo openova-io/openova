@@ -1,7 +1,7 @@
 <script lang="ts">
   import AdminShell from './AdminShell.svelte';
   import BackingServices from './BackingServices.svelte';
-  import { getAdminTenants, adminDeleteTenant, type User, type Tenant } from '../lib/api';
+  import { getAdminTenants, adminDeleteTenant, updateTenantStatus, type User, type Tenant } from '../lib/api';
 
   let tenants = $state<Tenant[]>([]);
   let total = $state(0);
@@ -33,6 +33,23 @@
     deleting = false;
   }
 
+  // A paid order whose Organization was not made. The tenant service launches
+  // the paid order again; nothing is charged. It is also offered while the
+  // status is provisioning, for a launch whose message was lost.
+  let launching = $state('');
+  const canLaunchAgain = (tenant: Tenant) => tenant.status === 'failed' || tenant.status === 'provisioning';
+  async function launchAgain(tenant: Tenant) {
+    launching = tenant.id;
+    error = '';
+    try {
+      await updateTenantStatus(tenant.id, 'provisioning');
+      await loadTenants(page);
+    } catch (e: any) {
+      error = e.message;
+    }
+    launching = '';
+  }
+
   const perPage = 20;
   let totalPages = $derived(Math.ceil(total / perPage));
 
@@ -58,7 +75,7 @@
   function statusColor(status: string) {
     if (status === 'active') return 'var(--color-success)';
     if (status === 'provisioning') return 'var(--color-warn)';
-    if (status === 'suspended') return 'var(--color-danger)';
+    if (status === 'suspended' || status === 'failed') return 'var(--color-danger)';
     return 'var(--color-text-dim)';
   }
 </script>
@@ -128,9 +145,20 @@
                 >
                   {tenant.status}
                 </span>
+                {#if tenant.status === 'failed' && tenant.failure_reason}
+                  <p class="mt-1 max-w-xs text-xs text-[var(--color-danger)]">{tenant.failure_reason}</p>
+                {/if}
               </td>
               <td class="px-4 py-3 text-[var(--color-text-dim)]">{formatDate(tenant.created_at)}</td>
               <td class="px-4 py-3 text-right">
+                {#if canLaunchAgain(tenant)}
+                  <button
+                    onclick={() => launchAgain(tenant)}
+                    disabled={launching !== ''}
+                    title="Set up the paid order again. Nothing is charged."
+                    class="rounded-md border border-[var(--color-border)] px-2 py-1 text-xs text-[var(--color-text)] hover:bg-[var(--color-surface-hover)] disabled:opacity-50"
+                  >{launching === tenant.id ? 'Launching…' : 'Launch again'}</button>
+                {/if}
                 {#if tenant.status !== 'deleted'}
                   <button
                     onclick={() => (deleteTarget = tenant)}
