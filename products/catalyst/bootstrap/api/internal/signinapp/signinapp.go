@@ -22,6 +22,8 @@ import (
 	"os"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/google/uuid"
 
@@ -35,6 +37,8 @@ const (
 	// maxLookups bounds what this route, which needs no session, can ask of the
 	// realm at one time. A request beyond it gets no name.
 	maxLookups = 8
+	// maxName is the longest name shown, in characters.
+	maxName = 48
 )
 
 // lookup returns the registered client with this id.
@@ -43,7 +47,7 @@ type lookup func(ctx context.Context, id string) (keycloak.OIDCClient, error)
 // Handler answers GET /api/v1/auth/application?state=<state> with
 // {"name": "<name>"}. The person has no session yet, so the route needs none. Its
 // answer is always 200, and the name is empty for a state it cannot read, an
-// unknown or disabled client, a client without a name and a realm that does not
+// unknown or disabled client, a client without a plain name and a realm that does not
 // answer: a reader cannot tell these apart, and learns a name only with the
 // random id of its client.
 type Handler struct {
@@ -87,11 +91,20 @@ func (h *Handler) name(ctx context.Context, state string) string {
 		return ""
 	}
 	name := strings.TrimSpace(client.Name)
-	// "${...}" is a message key of the realm's own clients, not a name.
-	if !client.Enabled || strings.HasPrefix(name, "${") {
+	if !client.Enabled || !plain(name) {
 		return ""
 	}
 	return name
+}
+
+// plain says whether a registered name may stand on the sign-in page. An
+// Organization registers clients of its own, so the text is not ours: a sentence,
+// an address or a control character is no name of an application. "${...}", a
+// message key of the realm's own clients, is none either.
+func plain(name string) bool {
+	return utf8.RuneCountInString(name) <= maxName && !strings.ContainsFunc(name, func(r rune) bool {
+		return !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune(" -.()&'+", r)
+	})
 }
 
 // clientID reads the id of the client out of the realm's state value.

@@ -1,14 +1,15 @@
 {{define "error.html"}}{{/*
 The page of the sign-in gate when somebody does not get in. The proxy's own page
 shows "403 Forbidden" in the size of a poster for all of these, also when the
-only thing to do is to sign in once more.
+only thing to do is to sign in once more. A sign-in that failed is a 500: the same
+address fails again, so only 502, 503 and 504 try again by themselves.
 */}}<!DOCTYPE html>
 <html lang="en">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="robots" content="noindex">
-{{- if ge .StatusCode 500 }}
+{{- if eq .StatusCode 502 503 504 }}
 <meta http-equiv="refresh" content="10">
 {{- end }}
 <title>Sign-in</title>
@@ -26,7 +27,7 @@ only thing to do is to sign in once more.
 </head>
 <body>
 <main>
-{{- if ge .StatusCode 500 }}
+{{- if eq .StatusCode 502 503 504 }}
   <h1>The application does not answer yet</h1>
   <p>It may be starting. This page tries again by itself every ten seconds.</p>
   <a class="go" href="">Try now</a>

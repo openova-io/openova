@@ -61,8 +61,9 @@ done
 echo "  PASS (clients=$actual)"
 
 # The sign-in page shows a client's name to the person who signs in.
-names=$(jq -r '.clients[].name // empty' <<<"${realm_json}")
-if grep -E 'SSO|Tier-' <<<"$names" >&2; then
+names=$(jq -r '.clients[] | select(.standardFlowEnabled != false) | .name // empty' <<<"${realm_json}")
+[ -n "$names" ] || { echo "FAIL: no client a person signs in to has a name" >&2; exit 1; }
+if grep -E 'SSO|Tier-|Catalyst|[()]' <<<"$names" >&2; then
   echo "FAIL: a client's name is not the name of its application" >&2
   exit 1
 fi

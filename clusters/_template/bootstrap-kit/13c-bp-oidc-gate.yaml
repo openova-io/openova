@@ -209,7 +209,7 @@ spec:
       # makes the AppRegistration register BOTH /oauth2/callback AND
       # /oidc/authorized on the powerdns-admin client. bp-oidc-gate 0.1.4.
       - name: powerdns-admin
-        displayName: PowerDNS Admin
+        displayName: PowerDNS-Admin
         enabled: true
         clientId: powerdns-admin
         hostname: "pdns-admin.${SOVEREIGN_FQDN}"

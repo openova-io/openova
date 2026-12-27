@@ -416,7 +416,7 @@ data:
       "clients": [
         {
           "clientId": "kubectl",
-          "name": "kubectl (per-Sovereign K8s api-server OIDC client)",
+          "name": "kubectl",
           "description": "Public OIDC client for kubectl OIDC login against k3s api-server (issue #326). Left intact from bp-keycloak 1.2.x.",
           "enabled": true,
           "publicClient": true,
@@ -454,7 +454,7 @@ data:
         },
         {
           "clientId": "catalyst-ui",
-          "name": "Catalyst UI (Sovereign console)",
+          "name": "Sovereign console",
           "description": "Public PKCE client for the catalyst-ui SPA at console.<sovereignFQDN>. ID token includes groups + requiredActions claims for first-login UX (issue #604).",
           "enabled": true,
           "publicClient": true,

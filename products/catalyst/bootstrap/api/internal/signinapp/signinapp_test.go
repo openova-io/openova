@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
@@ -54,6 +55,15 @@ func TestNamesTheRegisteredClient(t *testing.T) {
 	}
 }
 
+// The names the charts register pass the limit on a name's form.
+func TestNamesOfTheChartsAreShown(t *testing.T) {
+	for _, name := range []string{"PowerDNS-Admin", "Apache Guacamole", "Langfuse (acme)", "WordPress (site.acme.example.com)", "Bücher & Co.", strings.Repeat("é", maxName)} {
+		if got := ask(t, registered(keycloak.OIDCClient{Name: name, Enabled: true}, nil), "random.tab."+part); got != name {
+			t.Errorf("name %q, want %q", got, name)
+		}
+	}
+}
+
 // Whoever writes a link writes its state, so nothing of the state is ever a
 // name, and one that holds no id does not reach the realm.
 func TestAStateWithoutAnIDIsNotLookedUp(t *testing.T) {
@@ -77,6 +87,10 @@ func TestNamesNothing(t *testing.T) {
 		"unknown client":  registered(keycloak.OIDCClient{}, keycloak.ErrClientNotFound),
 		"disabled client": registered(keycloak.OIDCClient{Name: "Agenity"}, nil),
 		"no name":         registered(keycloak.OIDCClient{ClientID: "agenity", Enabled: true}, nil),
+		"too long":        registered(keycloak.OIDCClient{Name: strings.Repeat("a", maxName+1), Enabled: true}, nil),
+		"an address":      registered(keycloak.OIDCClient{Name: "Go to https://example.com", Enabled: true}, nil),
+		"two lines":       registered(keycloak.OIDCClient{Name: "Agenity\nexpired", Enabled: true}, nil),
+		"turned text":     registered(keycloak.OIDCClient{Name: "Agenity\u202e", Enabled: true}, nil),
 		"message key":     registered(keycloak.OIDCClient{Name: "${client_account}", Enabled: true}, nil),
 		"realm is down":   registered(keycloak.OIDCClient{Name: "Agenity", Enabled: true}, errors.New("no answer")),
 	} {
