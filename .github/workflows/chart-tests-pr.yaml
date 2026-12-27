@@ -113,6 +113,7 @@ on:
       - 'core/controllers/pkg/mailsettings/**'
       - 'products/catalyst/bootstrap/api/internal/signinmail/**'
       - '.github/workflows/blueprint-release.yaml'
+      - '.github/workflows/build-bp-notification.yaml'
       - '.github/workflows/services-build.yaml'
       - 'clusters/_template/**'
       - 'core/cmd/sovereign-ops/internal/flip/flip.go'
