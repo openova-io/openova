@@ -688,7 +688,8 @@ Flow, order → Organization → BSS:
    order is the source.
 3. On settlement (credit-only, Stripe webhook, or the settlement-launch
    reconciler) billing `POST`s `/tenant/internal/tenants/{id}/launch` with the
-   body `{order_id, package_sku, price_source, addons[addon.* SKUs]}`.
+   body `{order_id, package_sku, price_source, addons[addon.* SKUs]}`. The
+   route admits only billing's projected service-account token.
 4. `core/services/tenant` persists them on the record (`store.Tenant.PackageSKU /
    PriceSource / OrderID`, SKUs merged into `AddOns`; the order wins over the
    create-time values) and emits them on `tenant.created`

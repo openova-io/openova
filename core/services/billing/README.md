@@ -233,12 +233,22 @@ Organization CR receives it as `spec.commerce.prepaidAmount`. BSS credits it
 on the Organization's first statement, so the package the checkout collected
 is never charged twice.
 
+### Calls to the organizations service
+
+Billing reads an Organization's subdomain and app values and launches a paid
+Organization at `/tenant/internal/...` of `core/services/tenant`. Those routes
+admit only billing: each call carries billing's projected ServiceAccount token
+with audience `organizations-internal` (volume `organizations-token` in
+`billing.yaml`, read at every call because the kubelet renews it), and the
+service judges it with a `TokenReview`.
+
 ### Configuration
 
 | Env | Default | Source |
 |---|---|---|
 | `COMMERCE_OFFER_URL` | `http://catalyst-api.catalyst-system.svc.cluster.local:8080/api/v1/commerce/offer` — catalyst-api's public offer route | set in `billing.yaml`; empty means the default |
 | `WALLET_CALLER` | `system:serviceaccount:chargeback:chargeback` — the engine, bootstrap-kit slot 13f | unset in the chart: the default is the engine |
+| `TENANT_TOKEN_FILE` | `/var/run/secrets/openova.io/organizations/token` | unset in the chart: it mounts the token at the default |
 
 The offer client reads with a 5 s timeout and keeps one copy for at most
 60 s per pod.
