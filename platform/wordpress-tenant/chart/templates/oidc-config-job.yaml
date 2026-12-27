@@ -284,6 +284,13 @@ spec:
                 exit 1
               fi
               export WORDPRESS_DB_PASSWORD
+              # Without a client secret no one could sign in, and the site
+              # stays closed (deployment.yaml, openova-sign-in-gate): stop
+              # before the install, with the reason.
+              if [ -z "${KC_CLIENT_SECRET:-}" ]; then
+                echo "[oidc-config] FATAL: the sign-in client secret is empty; the site is not installed and stays closed" >&2
+                exit 1
+              fi
               cd /var/www/html
 
               # 0. Verify the pg4wp Postgres adapter drop-in is present.
