@@ -402,7 +402,7 @@
 
   // Send one kept order, the first time or again, and go to its Organization.
   // It stays kept until an answer says what became of it: "paid", "not placed",
-  // or a refusal of the first sending.
+  // or a refusal of the first sending that provesNoOrder.
   async function sendAttempt(userId: string, attempt: CheckoutAttempt, repeated: boolean) {
     let billing: Awaited<ReturnType<typeof createCheckout>>;
     try {
@@ -441,16 +441,20 @@
     // paid, and billing starts the Organization from it too (order.placed),
     // so a failure here is not the order's: shown as one, it would make the
     // customer press Purchase again and pay a second order.
-    try {
-      await startProvisioning({
-        tenant_id: attempt.tenant.id,
-        order_id: billing.order_id || ('direct-' + attempt.tenant.id),
-        plan_id: attempt.purchase.plan_id,
-        apps: attempt.purchase.apps,
-        subdomain: attempt.tenant.slug,
-      });
-    } catch (e) {
-      console.warn('checkout: the direct start failed; the placed order starts the Organization', e);
+    // Not after a repeat: the order may be old, its Organization running, and
+    // an app of that order removed since. A new run would wait for it and fail.
+    if (!repeated) {
+      try {
+        await startProvisioning({
+          tenant_id: attempt.tenant.id,
+          order_id: billing.order_id || ('direct-' + attempt.tenant.id),
+          plan_id: attempt.purchase.plan_id,
+          apps: attempt.purchase.apps,
+          subdomain: attempt.tenant.slug,
+        });
+      } catch (e) {
+        console.warn('checkout: the direct start failed; the placed order starts the Organization', e);
+      }
     }
     openOrganization(attempt.tenant);
   }
