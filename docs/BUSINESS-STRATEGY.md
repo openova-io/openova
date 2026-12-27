@@ -192,7 +192,7 @@ OpenOva maintains a minimal, authentic product naming approach. Only genuinely d
 
 | Product | Description |
 |---------|-------------|
-| **OpenOva Cortex** | Enterprise AI Hub. LLM serving (vLLM), RAG pipelines (Milvus + Neo4j), AI safety (NeMo Guardrails), LLM observability (LangFuse), chat interfaces (LibreChat). Self-hosted AI infrastructure. |
+| **OpenOva Cortex** | Enterprise AI Hub. LLM serving (vLLM), RAG pipelines (Milvus), AI safety (NeMo Guardrails), LLM observability (LangFuse), chat interfaces (LibreChat). Self-hosted AI infrastructure. |
 | **OpenOva Axon** | SaaS LLM Gateway. The neural link to Cortex. Provides managed AI inference for customers who don't want to invest in GPU infrastructure. Powers Specter agents by default. Routes to Claude, GPT-4, or self-hosted vLLM. |
 | **OpenOva Fingate** | Open Banking product. PSD2/FAPI-compliant fintech sandbox with Keycloak (FAPI authorization), metering (OpenMeter), and 6 custom banking services. Production-ready open banking in hours. |
 | **OpenOva Specter** | AI-powered SOC/NOC agents. Self-healing ecosystem that monitors, detects, correlates, and remediates issues autonomously. DevOps, DevSecOps, SRE, FinOps, and Compliance agents working 24/7. Core built-in capability - not an add-on. |
@@ -348,7 +348,7 @@ Without promotion, the sovereign-admin would see cnpg as opt-in in Tab 1 even th
 | **GUARDIAN** | mandatory | no | — | falco, kyverno, trivy, syft-grype, sigstore, keycloak, openbao, external-secrets, cert-manager |
 | **INSIGHTS** | recommended | no | — | grafana, opentelemetry, alloy, loki, mimir, tempo, opensearch, litmus, openmeter, specter |
 | **FABRIC** | recommended | no | — | cnpg, valkey, strimzi, debezium, flink, temporal, clickhouse, ferretdb, iceberg, superset |
-| **CORTEX** | optional | **yes** | — | kserve, knative, axon, neo4j, vllm, milvus, bge, langfuse, librechat |
+| **CORTEX** | optional | **yes** | — | kserve, knative, axon, vllm, milvus, bge, langfuse, librechat |
 | **RELAY** | optional | no | — | stalwart, livekit, stunner, matrix, ntfy |
 
 `Cascade on member?` controls whether selecting any single component triggers the full family. Only **CORTEX** has it today, per the sovereign-admin's explicit request: *"BGE alone doesn't have much meaning unless we have Cortex. [...] when chosen the entire family needs to be selected."*
@@ -360,7 +360,7 @@ Without promotion, the sovereign-admin would see cnpg as opt-in in Tab 1 even th
 1. `addComponent('specter')` selects Specter.
 2. Component-deps cascade: bge, milvus, langfuse, vllm, kserve added.
 3. The store's product-cascade walk sees that bge belongs to CORTEX, and CORTEX has `cascadeOnMemberSelection: true`.
-4. Every other CORTEX member added: knative, axon, neo4j, librechat.
+4. Every other CORTEX member added: knative, axon, librechat.
 5. Component-level deps of the new CORTEX members cascade — only `langfuse → cnpg` and `librechat → ferretdb → cnpg` fire; cnpg is already mandatory after promotion. **No FABRIC family pull.** The audit at #0b6bb3ea explicitly removed CORTEX's prior `familyDependencies: ['fabric']` because the runtime needs are localised at component-level, not family-level.
 
 Net: selecting one component, Specter, brings in **the entire CORTEX family** plus only the FABRIC primitives the dependency graph literally requires (cnpg, ferretdb) — not Strimzi / Debezium / Flink / Temporal / ClickHouse / Iceberg / Superset.
