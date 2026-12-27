@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-27T07:00:07Z` |
+| Last refreshed | `2026-12-27T07:45:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,7 +307,11 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-27T07:27 | [#11447](https://github.com/openova-io/openova/pull/11447) | #7087 | docs(plan): five merged repairs get the size of their change |
+| 2026-12-27T07:27 | [#11445](https://github.com/openova-io/openova/pull/11445) | #7087 | fix(catalyst-api): the audit list shows only events that wer |
+| 2026-12-27T07:15 | [#11444](https://github.com/openova-io/openova/pull/11444) | #7087 | fix(network-policies): let the instances of one database clu |
 | 2026-12-27T06:48 | [#11443](https://github.com/openova-io/openova/pull/11443) | #7087 | docs(plan): fifteen repairs found on 27 December, with point |
+| 2026-12-27T07:14 | [#11442](https://github.com/openova-io/openova/pull/11442) | #7087 | fix(handover): a Sovereign gets its cloud installation docum |
 | 2026-12-27T06:50 | [#11440](https://github.com/openova-io/openova/pull/11440) | #7087 | fix(bootstrap-kit): a first-boot Job waits for a late neighb |
 | 2026-12-27T06:41 | [#11439](https://github.com/openova-io/openova/pull/11439) | #11423 | fix(notification): the chart pins the image with the repaire |
 | 2026-12-27T06:22 | [#11438](https://github.com/openova-io/openova/pull/11438) | #7087 | docs(plan): three repairs found on a standing pair on 27 Dec |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-26T11:59 | [#11418](https://github.com/openova-io/openova/pull/11418) | #7087 | fix(nodes): a node never changes its own packages |
 | 2026-12-26T11:23 | [#11417](https://github.com/openova-io/openova/pull/11417) | #7087 | fix(auth): a slow way to the mail service no longer refuses  |
 | 2026-12-26T11:29 | [#11416](https://github.com/openova-io/openova/pull/11416) | #7087 | fix(secrets-lib): the copy of the function test's database a |
-| 2026-12-26T10:45 | [#11415](https://github.com/openova-io/openova/pull/11415) | wrong(CTL-264) |  |
-| 2026-12-26T10:42 | [#11414](https://github.com/openova-io/openova/pull/11414) | #7087 | docs(plan): amend SOV-265, CTL-178 and CTL-264 and add five  |
-| 2026-12-26T11:47 | [#11413](https://github.com/openova-io/openova/pull/11413) | #7087 | fix(auth): the sign-in page and its API refuse a malformed a |
-| 2026-12-26T11:06 | [#11412](https://github.com/openova-io/openova/pull/11412) | #11409 | fix(console): Settings no longer asks for a model provider's |
 
 ---
 

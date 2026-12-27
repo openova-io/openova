@@ -70,8 +70,20 @@ func TestForSovereignMergesInstallation(t *testing.T) {
 	}
 }
 
+// TestForSovereignWithoutTheDocumentIsThePack: a Sovereign whose parent has
+// not delivered the document answers with its pack profile.
+func TestForSovereignWithoutTheDocumentIsThePack(t *testing.T) {
+	t.Setenv(ProviderEnv, "demo")
+	t.Setenv(InstallationEnv, "site-a")
+	read := InstallationFromCluster(dynamicfake.NewSimpleDynamicClient(runtime.NewScheme()))
+	p, err := ForSovereign(context.Background(), fixtureDir(t, demoPackProfile), read)
+	if err != nil || p.Metadata.Name != "demo" || PackName(p) != "demo" {
+		t.Fatalf("ForSovereign: %+v, %v; want the pack profile", p, err)
+	}
+}
+
 // TestForSovereignRefusesBadInstallation: a document with another name, a
-// missing reader or ConfigMap, and a non-installation field give no profile.
+// missing reader, a failed read, and a non-installation field give no profile.
 func TestForSovereignRefusesBadInstallation(t *testing.T) {
 	dir := fixtureDir(t, demoPackProfile)
 	ctx := context.Background()
@@ -80,7 +92,8 @@ func TestForSovereignRefusesBadInstallation(t *testing.T) {
 	_, err := ForSovereign(ctx, dir, docReader(installation))
 	wantField(t, err, ErrBadValue, "metadata.name")
 	t.Setenv(InstallationEnv, "site-a")
-	for _, read := range []InstallationReader{nil, InstallationFromCluster(dynamicfake.NewSimpleDynamicClient(runtime.NewScheme()))} {
+	failed := func(context.Context, string) ([]byte, error) { return nil, errors.New("forbidden") }
+	for _, read := range []InstallationReader{nil, failed} {
 		if p, err := ForSovereign(ctx, dir, read); err == nil || p != nil {
 			t.Errorf("got %+v, %v; want an error", p, err)
 		}

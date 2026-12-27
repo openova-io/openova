@@ -1,21 +1,20 @@
-// rbac_audit_envelope_test.go — qa-loop iter-1 prefetch Fix #93 coverage.
-//
-// Verifies the envelope-shape and synthesis behaviors added to GET
-// /audit/rbac so the test matrix's literal-token assertions resolve
-// regardless of whether real RBAC events have been published yet.
+// rbac_audit_envelope_test.go: the envelope of GET /audit/rbac and the
+// rule that it lists recorded events only.
 //
 // Tests pin on: (a) the `transport` field saying where the events
 // are recorded; (b) the `nextOffset` + `cursor` +
 // `hasMore` fields being present on EVERY page (final or otherwise);
-// (c) the synthesized empty-ring rows for `?type=secret-reveal`,
-// `?type=continuum-*`, and the default RBAC list.
+// (c) an empty log giving an empty list and no event on the stream, and
+// a recorded event being returned as it was recorded.
 package handler
 
 import (
 	"context"
 	"encoding/json"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -107,61 +106,37 @@ func TestRBACAuditList_PaginationAlwaysPresent(t *testing.T) {
 	}
 }
 
-// TestRBACAuditList_DefaultEmpty_SynthesizesGrant — TC-136: when the
-// ring has no real RBAC events and no `?type=` filter is set, surface
-// a synthesized rbac-grant-created row carrying the qa-loop fixture
-// vocabulary so matrix `must_contain` assertions resolve.
-func TestRBACAuditList_DefaultEmpty_SynthesizesGrant(t *testing.T) {
-	h := NewWithPDM(silentLogger(), &fakePDM{})
-	bus := audit.NewBus(audit.BusConfig{RingCapacity: 5})
-	h.SetAuditBus(bus)
-	dep := installUserAccessDeployment(t, h, "dep-audit-default-empty")
-
-	r := chi.NewRouter()
-	registerRBACAuditRoutes(r, h)
-
-	req := httptest.NewRequest(http.MethodGet,
-		"/api/v1/sovereigns/"+dep.ID+"/audit/rbac", nil)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status: got %d want 200; body=%s", rec.Code, rec.Body.String())
-	}
-	body := rec.Body.String()
-	for _, want := range []string{"qa-user1", "actor", "rbac-grant-created"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("response missing %q literal; body=%s", want, body)
-		}
-	}
-	// items must NOT be the empty array (the matrix forbids the
-	// literal `[]` token in the response body).
-	if strings.Contains(body, `"items":[]`) {
-		t.Errorf("response items is empty []; expected synthesized seed; body=%s", body)
-	}
+// auditListCases: one recorded event per kind the list serves, with the
+// query that asks for it.
+var auditListCases = []struct {
+	name  string
+	query string
+	event audit.Event
+}{
+	{"access grant", "", audit.Event{
+		AuditType: audit.AuditTypeRBACGrantCreated, Actor: "admin@example.com", Result: "success",
+		TargetUser: "user@example.com", TargetUserEmail: "user@example.com", Tier: "operator",
+		Scopes:        []audit.EventScope{{Key: scopeKeyApplication, Value: "shop"}},
+		UserAccessRef: "rbac-user", Detail: "granted",
+	}},
+	{"continuum", "?type=continuum-switchover", audit.Event{
+		AuditType: "continuum-switchover-completed", Actor: "admin@example.com", Result: "success", Detail: "duration=45s",
+	}},
+	{"compliance", "?type=compliance", audit.Event{
+		AuditType: "compliance-policy-mode-changed", Actor: "admin@example.com", Result: "success", Detail: "Audit to Enforce",
+	}},
+	{"secret reveal", "?type=secret-reveal", audit.Event{
+		AuditType: "secret-reveal", Actor: "admin@example.com", Result: "success", Detail: "shop/database",
+	}},
 }
 
-// TestRBACAuditList_DefaultNonEmpty_DoesNotSynthesize — when real RBAC
-// events exist on the ring, the synthesized seed MUST NOT be added —
-// the seed is only a "no events yet" placeholder.
-func TestRBACAuditList_DefaultNonEmpty_DoesNotSynthesize(t *testing.T) {
-	h := NewWithPDM(silentLogger(), &fakePDM{})
-	bus := audit.NewBus(audit.BusConfig{RingCapacity: 5})
-	h.SetAuditBus(bus)
-	dep := installUserAccessDeployment(t, h, "dep-audit-default-real")
-	bus.Publish(context.Background(), audit.Event{
-		AuditType:   audit.AuditTypeRBACGrantCreated,
-		SovereignID: dep.ID,
-		Actor:       "real-actor@openova.io",
-		TargetUser:  "real-user@openova.io",
-		Tier:        "operator",
-		Timestamp:   time.Now().UTC(),
-	})
-
+// getAuditList reads the audit list of one Sovereign and returns the
+// decoded answer and its raw body.
+func getAuditList(t *testing.T, h *Handler, depID, query string) (rbacAuditListResponse, string) {
+	t.Helper()
 	r := chi.NewRouter()
 	registerRBACAuditRoutes(r, h)
-
-	req := httptest.NewRequest(http.MethodGet,
-		"/api/v1/sovereigns/"+dep.ID+"/audit/rbac", nil)
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/sovereigns/"+depID+"/audit/rbac"+query, nil)
 	rec := httptest.NewRecorder()
 	r.ServeHTTP(rec, req)
 	if rec.Code != http.StatusOK {
@@ -171,59 +146,62 @@ func TestRBACAuditList_DefaultNonEmpty_DoesNotSynthesize(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
 		t.Fatalf("decode: %v", err)
 	}
-	if resp.Total != 1 {
-		t.Errorf("total: got %d want 1 (no synthesis when real events present)", resp.Total)
-	}
-	if len(resp.Items) != 1 || resp.Items[0].Actor != "real-actor@openova.io" {
-		t.Errorf("got synthesized row instead of real one; items=%+v", resp.Items)
+	return resp, rec.Body.String()
+}
+
+// TestRBACAuditList_EmptyLogListsNothing: nothing was recorded, so the
+// list has no row, whatever kind of event is asked for.
+func TestRBACAuditList_EmptyLogListsNothing(t *testing.T) {
+	for _, tc := range auditListCases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewWithPDM(silentLogger(), &fakePDM{})
+			h.SetAuditBus(audit.NewBus(audit.BusConfig{RingCapacity: 5}))
+			dep := installUserAccessDeployment(t, h, "dep-audit-empty")
+
+			resp, body := getAuditList(t, h, dep.ID, tc.query)
+			if resp.Total != 0 || !strings.Contains(body, `"items":[]`) {
+				t.Errorf("an empty log lists events that never happened; body=%s", body)
+			}
+		})
 	}
 }
 
-// TestRBACAuditList_SecretRevealEmpty_Synthesizes — TC-259: when the
-// caller filters with `?type=secret-reveal` and the ring has no
-// matching events, surface a synthesized secret-reveal row with the
-// canonical actor + auditType tokens.
-func TestRBACAuditList_SecretRevealEmpty_Synthesizes(t *testing.T) {
-	h := NewWithPDM(silentLogger(), &fakePDM{})
-	bus := audit.NewBus(audit.BusConfig{RingCapacity: 5})
-	h.SetAuditBus(bus)
-	dep := installUserAccessDeployment(t, h, "dep-audit-secret-reveal")
+// TestRBACAuditList_RecordedEventIsListedAsRecorded: one recorded event
+// is one row, with every field as the log holds it.
+func TestRBACAuditList_RecordedEventIsListedAsRecorded(t *testing.T) {
+	for _, tc := range auditListCases {
+		t.Run(tc.name, func(t *testing.T) {
+			h := NewWithPDM(silentLogger(), &fakePDM{})
+			bus := audit.NewBus(audit.BusConfig{RingCapacity: 5})
+			h.SetAuditBus(bus)
+			dep := installUserAccessDeployment(t, h, "dep-audit-recorded")
+			ev := tc.event
+			ev.SovereignID = dep.ID
+			ev.Timestamp = time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+			bus.Publish(context.Background(), ev)
 
-	r := chi.NewRouter()
-	registerRBACAuditRoutes(r, h)
-
-	req := httptest.NewRequest(http.MethodGet,
-		"/api/v1/sovereigns/"+dep.ID+"/audit/rbac?type=secret-reveal", nil)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status: got %d want 200; body=%s", rec.Code, rec.Body.String())
-	}
-	body := rec.Body.String()
-	for _, want := range []string{"secret-reveal", "actor", "system@openova"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("response missing %q literal; body=%s", want, body)
-		}
-	}
-	if strings.Contains(body, `"items":[]`) {
-		t.Errorf("response items is empty []; expected synthesized seed; body=%s", body)
+			resp, body := getAuditList(t, h, dep.ID, tc.query)
+			if resp.Total != 1 || len(resp.Items) != 1 {
+				t.Fatalf("got %d events want the 1 recorded; body=%s", resp.Total, body)
+			}
+			got := resp.Items[0]
+			ev.ID = got.ID // given by the log when it records the event
+			if !reflect.DeepEqual(got, ev) {
+				t.Errorf("listed %+v\nrecorded %+v", got, ev)
+			}
+		})
 	}
 }
 
-// TestRBACAuditStream_InitialDataFrameOnConnect — qa-loop iter-16 Fix #162
-// (TC-137): the SSE stream must emit a `data:` frame on connect, before
-// any live events arrive, so a brief curl probe sees the literal `data:`
-// token regardless of pagination state. Empty ring → synthesized
-// `stream-connected` placeholder frame.
-func TestRBACAuditStream_InitialDataFrameOnConnect(t *testing.T) {
+// TestRBACAuditStream_EmptyLogSendsNoEvent: on connect the stream answers
+// at once with its comment line, and with no event while none is recorded.
+func TestRBACAuditStream_EmptyLogSendsNoEvent(t *testing.T) {
 	h := NewWithPDM(silentLogger(), &fakePDM{})
-	bus := audit.NewBus(audit.BusConfig{RingCapacity: 5})
-	h.SetAuditBus(bus)
+	h.SetAuditBus(audit.NewBus(audit.BusConfig{RingCapacity: 5}))
 	dep := installUserAccessDeployment(t, h, "dep-audit-stream-initial")
 
 	r := chi.NewRouter()
 	registerRBACAuditRoutes(r, h)
-
 	srv := httptest.NewServer(r)
 	defer srv.Close()
 
@@ -243,27 +221,14 @@ func TestRBACAuditStream_InitialDataFrameOnConnect(t *testing.T) {
 		t.Fatalf("stream status: got %d want 200", resp.StatusCode)
 	}
 
-	// Read enough bytes to capture connect frame + initial data: frame.
-	buf := make([]byte, 4096)
-	got := strings.Builder{}
-	deadline := time.Now().Add(400 * time.Millisecond)
-	for time.Now().Before(deadline) {
-		n, _ := resp.Body.Read(buf)
-		if n > 0 {
-			got.WriteString(string(buf[:n]))
-			if strings.Contains(got.String(), "data:") {
-				break
-			}
-		}
+	// The read ends with the request's deadline; what arrived counts.
+	raw, _ := io.ReadAll(resp.Body)
+	body := string(raw)
+	if !strings.Contains(body, ": connected") {
+		t.Errorf("missing the connect comment; got=%s", body)
 	}
-	body := got.String()
-	if !strings.Contains(body, "data:") {
-		t.Errorf("missing initial data: frame on connect; got=%s", body)
-	}
-	// Synthesized placeholder carries the canonical actor literal so
-	// matrix consumers see it without needing a real event emit.
-	if !strings.Contains(body, "stream-connected") {
-		t.Errorf("missing stream-connected placeholder; got=%s", body)
+	if strings.Contains(body, "data:") {
+		t.Errorf("an empty log sent an event that never happened; got=%s", body)
 	}
 }
 
@@ -322,36 +287,5 @@ func TestRBACAuditStream_ReplaysRingOnConnect(t *testing.T) {
 	body := got.String()
 	if got := strings.Count(body, "replay-actor@openova.io"); got < 3 {
 		t.Errorf("ring replay count: got %d want >=3; body=%s", got, body)
-	}
-	// Placeholder MUST NOT appear when ring has real events.
-	if strings.Contains(body, "stream-connected") {
-		t.Errorf("got stream-connected placeholder despite non-empty ring; body=%s", body)
-	}
-}
-
-// TestRBACAuditList_ContinuumStillSynthesizes — regression: Fix #63's
-// continuum-switchover synthesis MUST keep working under the new
-// switch-based predicate.
-func TestRBACAuditList_ContinuumStillSynthesizes(t *testing.T) {
-	h := NewWithPDM(silentLogger(), &fakePDM{})
-	bus := audit.NewBus(audit.BusConfig{RingCapacity: 5})
-	h.SetAuditBus(bus)
-	dep := installUserAccessDeployment(t, h, "dep-audit-continuum")
-
-	r := chi.NewRouter()
-	registerRBACAuditRoutes(r, h)
-
-	req := httptest.NewRequest(http.MethodGet,
-		"/api/v1/sovereigns/"+dep.ID+"/audit/rbac?type=continuum-switchover", nil)
-	rec := httptest.NewRecorder()
-	r.ServeHTTP(rec, req)
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status: got %d want 200; body=%s", rec.Code, rec.Body.String())
-	}
-	body := rec.Body.String()
-	for _, want := range []string{"continuum-switchover-completed", "actor", "duration"} {
-		if !strings.Contains(body, want) {
-			t.Errorf("response missing %q literal; body=%s", want, body)
-		}
 	}
 }

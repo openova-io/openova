@@ -139,16 +139,8 @@ func convergedLateHandOver(h *Handler, dep *Deployment) bool {
 		return false // refused or failed; what follows is for a handed-over record
 	}
 	h.runHandoverJobSweep(dep)
-	// Deliver the network registry and the infrastructure facts on this path
-	// too. The failed verdict put the clusters into quarantine (#5285): lift it
-	// first.
-	go func() {
-		if h.k8sCache != nil {
-			h.k8sCache.UnquarantineDeployment(dep.ID)
-			latehandover.AwaitClusters(h.k8sCache.Clusters, dep.ID, len(dep.Request.Regions))
-		}
-		h.runPostHandoverStateDelivery(dep)
-	}()
+	// Deliver what the Sovereign reads after the hand-over on this path too.
+	go h.runPostHandoverStateDelivery(dep)
 	// #4212 — enroll the DR-capable spine into the object model on this path too.
 	go h.runPostHandoverSpineApplications(dep)
 	return true

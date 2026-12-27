@@ -58316,7 +58316,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: SUBSTRATE
   depends_on: []
   after: []
@@ -58741,7 +58741,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: XS
+  size: S
   lane: CHARTS
   depends_on: []
   after: []
@@ -58766,7 +58766,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: RAILS
   depends_on: []
   after: []
@@ -59377,7 +59377,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: XS
+  size: S
   lane: CHARTS
   depends_on: []
   after: []
@@ -59402,7 +59402,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: XS
   lane: CHARTS
   depends_on: []
   after: []
