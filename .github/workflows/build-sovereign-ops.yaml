@@ -75,6 +75,7 @@ on:
       - 'platform/openbao/chart/templates/listener-ca.yaml'
       - 'platform/postgres/chart/templates/retire-gate.yaml'
       - 'platform/self-sovereign-cutover/**'
+      - 'scripts/helm-dep.sh'
       - 'scripts/release-tool'
       - 'scripts/tests/check-network-registry/valid-two-regions.json'
       - 'tests/fixtures/release/**'

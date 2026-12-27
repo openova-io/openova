@@ -419,7 +419,7 @@ echo "Fresh-prov bootstrap-kit chart set: ${#CHART_DIR[@]} charts resolved." >&2
 # check renders with (tests/fixtures/variables/today.env) and that file with a
 # region of a two-region install laid over it (two-region-secondary.env). The
 # third set lays model-plane.env over the primary: the capabilities a creation
-# may switch on, whose slots (09, 42, 85) render their images only with their key.
+# may switch on, whose slots (09, 42, 81, 85) render their images only with their key.
 # A release whose chart cannot be rendered leaves the list incomplete: exit 2.
 # KIT_IMAGE_ORIGINS: a file that receives the same refs with the kit file whose
 # release names each, "<file><TAB><ref>" (a caller that judges a ref names it).
