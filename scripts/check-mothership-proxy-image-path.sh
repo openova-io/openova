@@ -39,7 +39,10 @@
 #      Crossplane Provider, Function or Configuration (pkg.crossplane.io): the
 #      package fetch bypasses containerd, but the provider's and function's
 #      Deployment runs that same ref as its container image, which the kubelet
-#      pulls through the node map:
+#      pulls through the node map. So is a first-party image that a manifest of
+#      kit or raw hands to a program in an argument or an environment variable:
+#      the image of the Jobs and Pods a controller starts
+#      (check-freshprov-image-registry.sh, handed_images). The sources:
 #        kit     every HelmRelease of clusters/_template/bootstrap-kit (the
 #                files its kustomization.yaml lists), rendered with the values
 #                the kit gives it: `check-freshprov-image-registry.sh
@@ -276,7 +279,7 @@ src_kit() {
 src_raw() {
   local kdir="${LIST_ROOT}/clusters/_template" p f set img found="${WORK}/raw-found.tsv" ov="${WORK}/raw-overrides.jsonl"
   local -a folders vargs
-  : > "$found"; : > "$ov"
+  : > "$found"; : > "$ov"; : > "${WORK}/raw-handed.tsv"
   mapfile -t folders < <(grep -rhoE 'path: \./clusters/_template/[A-Za-z0-9._/-]+' "$kdir" "${LIST_ROOT}/infra/providers/_shared" 2>/dev/null \
     | sed -E 's#^path: \./clusters/_template/##; s#/+$##' | sort -u)
   [ "${#folders[@]}" -gt 0 ] || { echo "  raw: no Flux Kustomization under $kdir names a folder" >&2; return 0; }
@@ -301,9 +304,15 @@ src_raw() {
             | .spec.package | select(tag == "!!str"))' "${WORK}/raw.sub.yaml" > "${WORK}/raw.images" 2>"${WORK}/raw.err" \
           || { echo "  raw: the images of ${f#"${LIST_ROOT}"/} cannot be read: $(head -1 "${WORK}/raw.err")" >&2; return 2; }
         while IFS= read -r img; do [ -z "$img" ] || printf '%s\t%s\t%s\n' "$p" "${f#"${LIST_ROOT}"/}" "$img"; done < "${WORK}/raw.images" >> "$found"
+        # A handed image: no override of a Kustomization reaches it, so it is listed as written.
+        grep -q 'ghcr\.io/openova-io/openova/' "${WORK}/raw.sub.yaml" || continue
+        bash "${SCRIPT_DIR}/check-freshprov-image-registry.sh" --handed-images < "${WORK}/raw.sub.yaml" > "${WORK}/raw.images" 2>"${WORK}/raw.err" \
+          || { echo "  raw: the images ${f#"${LIST_ROOT}"/} hands to its programs cannot be read: $(head -1 "${WORK}/raw.err")" >&2; return 2; }
+        while IFS= read -r img; do printf '%s\t%s\n' "${f#"${LIST_ROOT}"/}" "$img"; done < "${WORK}/raw.images" >> "${WORK}/raw-handed.tsv"
       done
     done < <(find "$kdir/$p" -type f \( -name '*.yaml' -o -name '*.yml' \) ! -name kustomization.yaml | sort)
   done
+  sort -u "${WORK}/raw-handed.tsv"
   # An override of the Kustomization that applies the folder: newName, then a
   # digest or newTag (kustomize's images transformer).
   sort -u "$found" | jq -R -r --slurpfile ov "$ov" '
@@ -590,6 +599,18 @@ YAML
   printf 'enabled: false\nimage: ghcr.io/openova-io/openova/fixture-app:default\npackage: xpkg.upbound.io/crossplane-contrib/fixture-provider:default\n' > "$F/platform/fixture/chart/values.yaml"
   printf '{{- if .Values.enabled }}\napiVersion: v1\nkind: Pod\nmetadata:\n  name: app\nspec:\n  containers:\n    - name: app\n      image: {{ .Values.image }}\n{{- end }}\n' \
     > "$F/platform/fixture/chart/templates/pod.yaml"
+  hdg="sha256:$(printf '%064d' 5)"
+  # A controller is handed the image of the Jobs it starts: in an argument or an
+  # environment variable, never as the image of a rendered object. A name
+  # without a tag is a prefix, and a script that names an image hands none.
+  printf '%s\n' '{{- if .Values.enabled }}' 'apiVersion: apps/v1' 'kind: Deployment' 'metadata:' '  name: controller' 'spec:' '  template:' '    spec:' '      containers:' \
+    '        - name: controller' '          image: {{ .Values.image }}' '          command:' '            - /controller' \
+    "            - \"--runner-image=ghcr.io/openova-io/openova/fixture-runner:1@${hdg}\"" \
+    '          args: ["--image-prefix=ghcr.io/openova-io/openova/fixture-prefix", "echo ghcr.io/openova-io/openova/fixture-script:1"]' \
+    '          env:' '            - name: SESSION_IMAGE' '              value: ghcr.io/openova-io/openova/fixture-session:1' '{{- end }}' \
+    > "$F/platform/fixture/chart/templates/controller.yaml"
+  printf 'apiVersion: batch/v1\nkind: Job\nmetadata:\n  name: handed\nspec:\n  template:\n    spec:\n      containers:\n        - name: ops\n          image: ghcr.io/openova-io/openova/fixture-ops\n          args: [--copy-image, ghcr.io/openova-io/openova/fixture-copied:1]\n' \
+    > "$F/clusters/_template/fixture-raw/handed.yaml"
   # A system-upgrade-controller Plan names its image without a tag: the node pulls it at spec.version, "+" as "-".
   printf '{{- if .Values.enabled }}\napiVersion: upgrade.cattle.io/v1\nkind: Plan\nmetadata:\n  name: fixture\nspec:\n  upgrade:\n    image: ghcr.io/openova-io/openova/fixture-plan\n  version: "v1.0.0+fx1"\n{{- end }}\n' \
     > "$F/platform/fixture/chart/templates/plan.yaml"
@@ -611,7 +632,12 @@ YAML
   lacks "  and spec.values wins over that document" "fixture-store:document" "$out"
   lacks "  but not the package of a kind that is not a Crossplane package" "fixture-not-an-image" "$out"
   expect "a Plan's name-only image is listed at the Plan's version, as the node pulls it" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-plan:v1.0.0-fx1$" "$out"
-  expect "  and counts each source" 0 "$rc" "^  ℹ source raw: 2 image(s), 1 first-party$" "$out"
+  for img in "ghcr.io/openova-io/openova/fixture-runner:1@${hdg}" ghcr.io/openova-io/openova/fixture-session:1 ghcr.io/openova-io/openova/fixture-copied:1; do
+    expect "an image handed to a program is listed: ${img}" 0 "$rc" "^${img}$" "$out"
+  done
+  lacks "  but not a name without a tag" "fixture-prefix" "$out"
+  lacks "  nor an image a script only names" "fixture-script" "$out"
+  expect "  and counts each source" 0 "$rc" "^  ℹ source raw: 3 image(s), 2 first-party$" "$out"
   out="$(KIT_VALUE_SETS=tests/fixtures/variables/today.env bash "$0" --list-only --root "$F" 2>&1)"; rc=$?
   expect "with today.env alone the list still builds" 0 "$rc" "^ghcr.io/openova-io/openova/fixture-base:kit1$" "$out"
   lacks "  but loses the component only the overlay switches on" "fixture-app:kit1" "$out"
@@ -665,7 +691,7 @@ YAML
   for img in ghcr.io/openova-io/openova/fixture-doc-a:1 localhost:5000/fixture/doc-b:1; do
     expect "a file of two documents that each name an image: the list holds ${img}" 0 "$rc" "^${img}$" "$out"
   done
-  expect "  and the two images are all it adds to the source" 0 "$rc" "^  ℹ source raw: 4 image(s), 2 first-party$" "$out"
+  expect "  and the two images are all it adds to the source" 0 "$rc" "^  ℹ source raw: 5 image(s), 3 first-party$" "$out"
   lacks "  and the document separator is not in the list" '^---$' "$out"
   rm "$F/clusters/_template/fixture-raw/two-documents.yaml"
   notimg() { # notimg <source> <file> <line>: the list of $F fails and names the three

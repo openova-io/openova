@@ -150,10 +150,13 @@ jobs:
         # document of the kit (ConfigMap catalyst-platform-defaults, slot 13,
         # read through the release's valuesFrom); a builder that skips such a
         # document lists none of them, and no gate and no warm-up sees them.
+        # machine-runner is the image of the nightly scan of the nodes: only an
+        # argument of the machine controller names it. While the list lacked it,
+        # no cut copied it to the origin and no node could pull it.
         run: |
           set -euo pipefail
           bash scripts/check-mothership-proxy-image-path.sh --list-only --first-party > "$RUNNER_TEMP/first-party.txt"
-          for repo in continuum-controller sovereign-ops \
+          for repo in continuum-controller sovereign-ops machine-runner \
             admin console marketplace \
             services-auth services-billing services-catalog services-domain \
             services-gateway services-notification services-provisioning services-tenant; do

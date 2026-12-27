@@ -88,6 +88,8 @@
 #       With KIT_RENDER_DIR=<dir> each release render is also written there as
 #       JSON, one object a line, in <n>.<chart>.<namespace>.jsonl (the namespace
 #       the release installs into): the input of tools/guards/cmd/cronjob-jobs.
+#   scripts/check-freshprov-image-registry.sh --handed-images  # stdin: manifests;
+#       stdout: the first-party images they hand to a program (handed_images)
 # Exit: 0 = clean, 1 = a hostage image ref reappeared, 2 = usage/setup error.
 
 set -euo pipefail
@@ -165,6 +167,23 @@ ref_is_hostage() {
   # Anything else has no working Phase-1 proxy → HOSTAGE.
   return 0
 }
+
+# handed_images: stdin manifests, stdout every first-party image they hand to a
+# container in an item of command or args (alone or behind its flag, --name=) or
+# in the value of an environment variable. A controller gets there the image of
+# the Jobs and Pods it starts, and no manifest has it as its image: a list
+# without it left the image of the nightly machine scan out of the origin, and
+# every scan Pod ended in ImagePullBackOff. A name with neither tag nor digest is
+# a prefix, not an image. It is the rule by which the release lists its images
+# (core/cmd/sovereign-ops/internal/releasebuild/refs.go, handedImages): what one
+# of the two lists misses, a node cannot pull. Needs yq and jq.
+handed_images() {
+  yq -o=json -I=0 '.' | jq -r '.. | objects
+    | ((.command, .args) | arrays | .[]), (.env | arrays | .[] | objects | .value)
+    | strings | sub("^--?[A-Za-z0-9][A-Za-z0-9._-]*="; "")
+    | select(test("^ghcr[.]io/openova-io/openova/[a-z0-9]+([._/-]+[a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$"))' | sort -u
+}
+if [ "${1:-}" = "--handed-images" ]; then handed_images; exit; fi
 
 # ─── Negative control (self-test) ─────────────────────────────────────────
 # Proves the classifier CATCHES a host with no working node-mirror proxy and
@@ -482,6 +501,9 @@ if [ "$LIST_MODE" = "1" ]; then
           LIST_FAILED+=("$chart ($set): its render is not YAML, so it cannot be written to KIT_RENDER_DIR"); continue
         fi
         printf '%s\n' "$rendered" | extract_install_images packages > "$LIST_TMP/release-images"
+        if [[ "$rendered" == *ghcr.io/openova-io/openova/* ]] && ! handed_images <<<"$rendered" >> "$LIST_TMP/release-images"; then
+          LIST_FAILED+=("$chart ($set): the images it hands to its programs cannot be read"); continue
+        fi
         cat "$LIST_TMP/release-images" >> "$LIST_TMP/images"
         at="$BK_DIR/$f" awk '{print ENVIRON["at"] "\t" $0}' "$LIST_TMP/release-images" >> "$KIT_IMAGE_ORIGINS"
       done < "$LIST_TMP/hr.jsonl"
