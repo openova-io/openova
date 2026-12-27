@@ -26,6 +26,8 @@ type server struct {
 	down bool
 	// failCommit fails that many commits.
 	failCommit int
+	// loseReply applies that many commits and loses their replies.
+	loseReply int
 }
 
 func (s *server) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Result, error) {
@@ -36,7 +38,12 @@ func (s *server) Commit(ctx context.Context, c gitwrite.Change) (gitwrite.Result
 		s.failCommit--
 		return gitwrite.Result{}, gitwrite.ErrUnavailable
 	}
-	return s.Writer.Commit(ctx, c)
+	res, err := s.Writer.Commit(ctx, c)
+	if s.loseReply > 0 {
+		s.loseReply--
+		return gitwrite.Result{}, gitwrite.ErrUnavailable
+	}
+	return res, err
 }
 
 func (s *server) Read(ctx context.Context, sc gitwrite.Scope, r gitwrite.Repo, p string) ([]byte, string, error) {
@@ -204,7 +211,7 @@ func TestABreakIsNoLoss(t *testing.T) {
 	}
 	p.leads = true
 	p.ticks(1, false)
-	p.ended("hel", Failed, "still answered: nothing was lost")
+	p.ended("hel", Failed, "answered when region hel became the writer")
 }
 
 // A Continuum that restarted after the last confirmed write cannot know it,
@@ -333,10 +340,143 @@ func TestWritesNothing(t *testing.T) {
 			t.Errorf("%s: the drill wrote %d commits", what, n)
 		}
 	}
-	p := newPair(t, good)
+	// The writer itself is declared lost, and leads.
+	p := newPair(t, declared("hel", "2026-12-28T10:00:00Z", "2026-12-28T11:00:00Z"))
+	p.leads = true
+	p.ticks(6, false)
+	if n := len(p.git["fsn"].Commits()) + len(p.git["hel"].Commits()); n != 0 {
+		t.Errorf("the region that is to be lost wrote %d commits", n)
+	}
+	p = newPair(t, good)
 	p.git["fsn"].Put(repo, writerlease.ValuePath(fqdn), []byte("region: hel\n"))
 	p.ticks(6, false)
 	if n := len(p.git["fsn"].Commits()); n != 0 {
 		t.Errorf("the region that is to be lost is not the writer, and the drill wrote %d commits to it", n)
+	}
+}
+
+// One failed attempt is no loss when the region answers again and the writer
+// then moves by plan.
+func TestAPlannedMoveAfterABreakIsNoLoss(t *testing.T) {
+	p := newPair(t, good)
+	p.ticks(2, true)
+	p.lose()
+	p.ticks(2, false)
+	if p.d.lostAt.IsZero() {
+		t.Fatal("the failed attempt marks no loss")
+	}
+	p.git["fsn"].down, p.answer = false, true
+	for _, g := range p.git {
+		g.Put(repo, writerlease.ValuePath(fqdn), []byte("region: hel\n"))
+	}
+	p.ticks(2, false)
+	p.leads = true
+	p.ticks(1, false)
+	if r := p.ended("hel", Failed, "answered when region hel became the writer"); r.Services != nil {
+		t.Errorf("a planned move holds the numbers of a loss: %+v", r.Services["git"])
+	}
+}
+
+// The lease can end between the question at the head of a step and a commit:
+// each commit on the survivor's own Git server asks again (0027 R3).
+func TestNoCommitOnceTheLeaseEnded(t *testing.T) {
+	for what, c := range map[string]struct {
+		armed bool
+		held  int // how many questions the lease answers with yes
+		want  int // commits on hel
+	}{
+		"the first write":    {true, 1, 0},
+		"the measured end":   {true, 2, 1},
+		"the end of a fault": {false, 1, 0},
+	} {
+		p := newPair(t, good)
+		if c.armed {
+			p.ticks(2, true)
+			p.lose()
+			p.ticks(2, false)
+		}
+		asked := 0
+		p.d.Leads = func() bool { asked++; return asked <= c.held }
+		if err := p.d.Step(context.Background()); err == nil {
+			t.Errorf("%s: a write without the lease is not reported", what)
+		}
+		if n := len(p.git["hel"].Commits()); n != c.want {
+			t.Errorf("%s: want %d commits before the lease ended, got %d", what, c.want, n)
+		}
+		// Once the region leads again, the drill comes to its end.
+		p.d.Leads = func() bool { return true }
+		p.ticks(1, false)
+		if r := p.record("hel"); r == nil || !r.ended() {
+			t.Errorf("%s: the drill does not end once the region leads again: %+v", what, r)
+		}
+	}
+}
+
+// A write whose reply is lost can arrive after the loss was seen: then the
+// time of the loss is not known, and a negative loss is no measurement.
+func TestAWriteThatArrivesAfterTheLossMeasuresNothing(t *testing.T) {
+	p := newPair(t, good)
+	p.ticks(2, true)
+	p.lose()
+	p.ticks(2, false) // the loss is seen at 20 s
+	p.git["fsn"].down, p.git["fsn"].loseReply = false, 1
+	p.ticks(2, true) // write 2, at 40 s, arrives without a reply
+	p.git["fsn"].down = true
+	p.ticks(2, false)
+	p.leads = true
+	p.ticks(1, false)
+	if r := p.ended("hel", Failed, "took write 2 after"); r.Services != nil {
+		t.Errorf("a failed drill holds numbers: %+v", r.Services["git"])
+	}
+}
+
+// A declaration left standing makes a leading region write nothing after the
+// period, unless the drill had begun.
+func TestADeclarationLeftStanding(t *testing.T) {
+	p := newPair(t, good)
+	p.now, p.leads = t0.Add(48*time.Hour), true
+	p.ticks(6, false)
+	if n := len(p.git["fsn"].Commits()) + len(p.git["hel"].Commits()); n != 0 {
+		t.Errorf("a drill that was never armed wrote %d commits days after its period", n)
+	}
+
+	// Armed, and nobody saw its end: the record says so.
+	p = newPair(t, good)
+	p.ticks(2, true)
+	p.lose()
+	p.restart()
+	p.now, p.leads = t0.Add(48*time.Hour), true
+	p.ticks(1, false)
+	p.ended("hel", Failed, "the Continuum restarted")
+
+	// The first write is in: the drill ends, also after the period.
+	p = newPair(t, good)
+	p.ticks(2, true)
+	p.lose()
+	p.ticks(2, false)
+	p.leads = true
+	asked := 0
+	p.d.Leads = func() bool { asked++; return asked <= 2 }
+	p.ticks(1, false)
+	p.ended("hel", Recovering, "")
+	p.restart()
+	p.now = t0.Add(2 * time.Hour)
+	p.ticks(1, false)
+	p.ended("hel", Recovered, "")
+}
+
+// What a record says of its drill and its region never decides where the next
+// write goes: the declaration and this region do.
+func TestTheRecordDoesNotNameItsOwnPath(t *testing.T) {
+	p := newPair(t, good)
+	p.git["fsn"].Put(repo, RecordPath(fqdn, "d1", "hel"),
+		[]byte(`{"drill":"../../../regions/fsn","lostRegion":"hel","measuredBy":"fsn","phase":"armed","seq":4}`))
+	p.ticks(1, false)
+	commits := p.git["fsn"].Commits()
+	if len(commits) != 1 {
+		t.Fatalf("want write 5, got %d commits", len(commits))
+	}
+	if r := p.record("fsn"); r.Seq != 5 || r.Drill != "d1" || r.LostRegion != "fsn" || r.MeasuredBy != "hel" {
+		t.Errorf("want write 5 of d1 for the loss of fsn by hel at its own path, got %+v", r)
 	}
 }

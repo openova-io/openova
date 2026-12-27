@@ -198,6 +198,24 @@ func TestRegionLossCheck(t *testing.T) {
 	}
 }
 
+// Step 7 judges the recorded drill: with a good one it no longer says that
+// there is none, and stays red for the services that nothing measures yet.
+func TestRegionLossCheckReadsTheDrill(t *testing.T) {
+	f := lossGood()
+	f.reads = map[string]int{}
+	f.drills = map[string]string{"region-b": lossDeclared + "record " + lossRecord + "\n"}
+	r := runCheck(t, "none", regionLossCheck{kubectl: f.kubectl, lag: time.Millisecond}, &CheckContext{})
+	if got := failedIDs(r); !slices.Equal(got, []string{"CTL-G10.7"}) {
+		t.Fatalf("want only step 7 failed, got %v: %v", got, failedSteps(r))
+	}
+	if why := failedSteps(r)[0]; why == regionLossNoDrill || !strings.Contains(why, regionLossUnmeasured) {
+		t.Errorf("step 7 does not judge the recorded drill: %q", why)
+	}
+	if r.run.Checks[0].Status != Fail {
+		t.Errorf("the check is %s; while a service is unmeasured it must fail", r.run.Checks[0].Status)
+	}
+}
+
 // The Git heads are read on the writer before and after the wait, and on the
 // follower after it.
 func TestRegionLossCheckWaitsBeforeReadingTheFollower(t *testing.T) {

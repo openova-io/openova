@@ -397,6 +397,9 @@ func TestPromoterPlannedMove(t *testing.T) {
 	if f.rendered("fsn", "fsn") != "hel" {
 		t.Fatal("fsn's render does not name hel")
 	}
+	if f.p["fsn"].Leads() {
+		t.Fatal("fsn holds the lease until hel shows the move, but the value names hel: fsn no longer leads")
+	}
 	f.mirror("fsn", "hel")
 	f.run(time.Minute)
 	if f.p["fsn"].Holder.Holds() || !f.p["hel"].Holder.Holds() || f.lease().Holder != "hel" {

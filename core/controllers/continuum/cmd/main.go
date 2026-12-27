@@ -226,6 +226,13 @@ func lossDrill(p *writerlease.Promoter) *drill.Drill {
 	}
 }
 
+// wire gives the controller what the writer lease knows: the promoted region
+// and the loss drill.
+func wire(c *controller.Controller, p *writerlease.Promoter) {
+	c.PromotedFrom = p.PromotedFrom
+	c.Drill = lossDrill(p).Step
+}
+
 func main() {
 	var metricsAddr, probeAddr string
 	var leaderElect bool
@@ -328,8 +335,7 @@ func main() {
 		c.Reboot = agent
 	}
 	if promoter != nil {
-		c.PromotedFrom = promoter.PromotedFrom
-		c.Drill = lossDrill(promoter).Step
+		wire(c, promoter)
 		if err := mgr.Add(manager.RunnableFunc(promoter.Run)); err != nil {
 			fmt.Fprintf(os.Stderr, "add writer lease: %v\n", err)
 			os.Exit(1)

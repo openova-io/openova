@@ -90,20 +90,31 @@ commit of ADR-0027 R4: the drill neither starts nor hastens it.
    accepts ends the recovery time. Before the promotion nothing is written to
    it, because it is still a mirror.
 4. **expired**: the period ended without a loss. **failed**: the writer moved
-   and the loss was not seen from its start, for example after a restart of the
-   measuring Continuum. Neither carries a number.
+   and no loss was measured: it was not seen from its start, for example after a
+   restart of the measuring Continuum; the lost region answered again before the
+   first commit on the survivor, as in a planned move; or a line arrived after
+   the loss was seen. Neither carries a number.
+
+Each commit on the survivor's own Git server asks for the writer lease again
+right before it (ADR-0027 R3). A declaration that is left standing after its
+period writes nothing when its drill was never armed.
 
 The record is `clusters/<fqdn>/continuum/drills/<name>/<region-id>.json`. Beside
 the numbers it carries the times they come from; CTL-G10 computes the numbers
-again and compares them with R1. The numbers are upper bounds: the recovery
+again and compares them with R1. The numbers are rounded upwards: the recovery
 runs from the last confirmed line (its time is taken before the commit is sent),
 the loss of data from the last line the survivor holds. Both exceed the truth by
 up to the 20 s between two lines, one tick and the timeouts of the calls. All
 times come from the survivor's clock. When the survivor holds no line of the
 drill, its copy may have stopped long before: the record then carries no bound
-for the loss of data, and the gate check says so. One case is not an upper bound:
-a region that returns for less than 20 s, between two lines, and is lost again
-is not seen, and the loss of data is then too small by at most that time.
+for the loss of data, and the gate check says so.
+
+In two cases the loss of data is larger than the number. A region that returns
+for less than 20 s, between two lines, and is lost again is not seen: the number
+is then too small by at most that time. And when only the link between the
+regions breaks, the writer region lives and goes on accepting its users' commits
+until its lease ends, up to about 60 s after the loss was seen: these commits are
+lost and not counted. A region that is really taken down accepts none.
 
 The drill runs only where the writer lease does (`writer.witnessURL`). To the
 survivor a broken link between the regions looks like a loss; the lease, not the

@@ -9,8 +9,10 @@
 // commits a numbered line to the writer's Git server until that server and the
 // region stop answering, and once it leads, reads from its own Git server
 // which line arrived there. Every time comes from the survivor's clock, and
-// every bound is rounded against the installation: a measured number is never
-// smaller than the true one.
+// every bound is rounded against the installation. Two losses are not in the
+// number: a region that returns for less than one interval, and the commits
+// that a writer region which is only cut off goes on accepting until its lease
+// ends, up to a minute after the loss was seen.
 //
 // The record is a file of the same repository, RecordPath. Until the survivor
 // leads, nothing is written to its Git server, which is still a mirror.
@@ -78,7 +80,9 @@ type Measurement struct {
 	FirstAcceptedAt  time.Time `json:"firstAcceptedAt"`  // the survivor confirmed a write
 	RecoverySeconds  int64     `json:"recoverySeconds"`  // at most: from lastAcknowledged to firstAcceptedAt
 	LostWrites       int64     `json:"lostWrites"`       // confirmed writes the survivor lacks
-	// DataLossSeconds is at most: from found to lostAt. It is absent when the
+	// DataLossSeconds is at most, for the commits until lostAt: from found to
+	// lostAt. What a region that is only cut off accepts later is not in it.
+	// It is absent when the
 	// survivor holds no write of the drill: its copy may have stopped long
 	// before the drill began, so nothing bounds the loss.
 	DataLossSeconds *int64 `json:"dataLossSeconds,omitempty"`
@@ -200,10 +204,10 @@ func (d *Drill) Step(ctx context.Context) error {
 	if d.ended || decl.LostRegion == d.Self || now.Before(decl.From) {
 		return nil
 	}
-	if d.Leads() {
-		return d.measure(ctx, own, decl)
-	}
 	over := !now.Before(decl.Until)
+	if d.Leads() {
+		return d.measure(ctx, own, decl, over)
+	}
 	if over && d.last.Seq == 0 {
 		return nil // this process never armed it
 	}
@@ -273,8 +277,9 @@ func (d *Drill) probe(ctx context.Context, own gitwrite.Writer, decl Declaration
 }
 
 // measure runs on the survivor once it leads: it reads which numbered write
-// arrived, writes the next one, and records the numbers.
-func (d *Drill) measure(ctx context.Context, own gitwrite.Writer, decl Declaration) error {
+// arrived, writes the next one, and records the numbers. A region that answers
+// again by then takes a seen loss back: the move may be a planned one.
+func (d *Drill) measure(ctx context.Context, own gitwrite.Writer, decl Declaration, over bool) error {
 	rec, sha, err := d.read(ctx, own, decl)
 	if err != nil {
 		return fmt.Errorf("loss drill: read the survivor's record: %w", err)
@@ -284,15 +289,24 @@ func (d *Drill) measure(ctx context.Context, own gitwrite.Writer, decl Declarati
 		return nil
 	}
 	if rec.Phase != Recovering {
-		if d.last.Seq > 0 && d.lostAt.IsZero() && !d.Reachable(ctx, decl.LostRegion) {
-			d.lostAt = d.now()
+		if over && d.last.Seq == 0 && rec.Seq == 0 {
+			return nil // the drill was never armed
+		}
+		if d.last.Seq > 0 {
+			if d.Reachable(ctx, decl.LostRegion) {
+				d.lostAt = time.Time{}
+			} else if d.lostAt.IsZero() {
+				d.lostAt = d.now()
+			}
 		}
 		switch {
 		case d.last.Seq == 0:
 			return d.fail(ctx, own, rec, sha, "no write on region "+decl.LostRegion+" was confirmed to this Continuum before region "+d.Self+
 				" became the writer: it was not the writer, was lost before the drill was armed, or the Continuum restarted since")
 		case d.lostAt.IsZero():
-			return d.fail(ctx, own, rec, sha, "the writer moved to region "+d.Self+" while region "+decl.LostRegion+" still answered: nothing was lost")
+			return d.fail(ctx, own, rec, sha, "region "+decl.LostRegion+" answered when region "+d.Self+" became the writer: no loss is measured")
+		case rec.WrittenAt.After(d.lostAt):
+			return d.fail(ctx, own, rec, sha, fmt.Sprintf("region %s took write %d after its loss was seen: the time of the loss is not known", decl.LostRegion, rec.Seq))
 		}
 		found := rec.Mark
 		// The facts go in with the first write, so a restart keeps them.
@@ -302,7 +316,7 @@ func (d *Drill) measure(ctx context.Context, own gitwrite.Writer, decl Declarati
 			LastAcknowledged: d.last, LostAt: d.lostAt, Found: found,
 		}}
 		rec.Seq = max(rec.Seq, d.last.Seq)
-		if _, err := d.write(ctx, own, &rec, sha); err != nil {
+		if _, err := d.writeOwn(ctx, own, &rec, sha); err != nil {
 			return fmt.Errorf("loss drill: first write on the survivor: %w", err)
 		}
 		accepted := d.now()
@@ -330,7 +344,7 @@ func (d *Drill) finish(ctx context.Context, own gitwrite.Writer, rec Record, sha
 		m.DataLossSeconds, loss = &s, fmt.Sprintf("at most %d s", s)
 	}
 	rec.Phase = Recovered
-	if _, err := d.write(ctx, own, &rec, sha); err != nil {
+	if _, err := d.writeOwn(ctx, own, &rec, sha); err != nil {
 		return fmt.Errorf("loss drill: write the record: %w", err)
 	}
 	d.ended = true
@@ -341,7 +355,7 @@ func (d *Drill) finish(ctx context.Context, own gitwrite.Writer, rec Record, sha
 
 func (d *Drill) fail(ctx context.Context, own gitwrite.Writer, rec Record, sha, why string) error {
 	rec.Phase, rec.Reason, rec.Services = Failed, why, nil
-	if _, err := d.write(ctx, own, &rec, sha); err != nil {
+	if _, err := d.writeOwn(ctx, own, &rec, sha); err != nil {
 		return fmt.Errorf("loss drill: write the record: %w", err)
 	}
 	d.ended = true
@@ -368,20 +382,33 @@ func (d *Drill) writerOn(ctx context.Context, git gitwrite.Writer) (string, erro
 }
 
 // read is this region's record of the drill on a Git server; a missing one is
-// a record without a number.
+// a record without a number. The drill, its lost region and the measuring
+// region come from the declaration and this region, never from the file: write
+// takes its path from them.
 func (d *Drill) read(ctx context.Context, git gitwrite.Writer, decl Declaration) (Record, string, error) {
-	rec := Record{Drill: decl.Name, LostRegion: decl.LostRegion, MeasuredBy: d.Self}
+	named := Record{Drill: decl.Name, LostRegion: decl.LostRegion, MeasuredBy: d.Self}
 	data, sha, err := git.Read(ctx, d.scope(), d.Repo, RecordPath(d.FQDN, decl.Name, d.Self))
 	if errors.Is(err, gitwrite.ErrNotFound) {
-		return rec, gitwrite.AbsentSHA, nil
+		return named, gitwrite.AbsentSHA, nil
 	}
 	if err != nil {
-		return rec, "", err
+		return named, "", err
 	}
+	var rec Record
 	if err := json.Unmarshal(data, &rec); err != nil {
-		return rec, "", fmt.Errorf("the record does not parse: %w", err)
+		return named, "", fmt.Errorf("the record does not parse: %w", err)
 	}
+	rec.Drill, rec.LostRegion, rec.MeasuredBy = named.Drill, named.LostRegion, named.MeasuredBy
 	return rec, sha, nil
+}
+
+// writeOwn is write on this region's own Git server: only while this region
+// leads, asked right before each commit (decision record 0027 R3).
+func (d *Drill) writeOwn(ctx context.Context, own gitwrite.Writer, rec *Record, sha string) (Mark, error) {
+	if !d.Leads() {
+		return Mark{}, fmt.Errorf("region %s no longer leads", d.Self)
+	}
+	return d.write(ctx, own, rec, sha)
 }
 
 // write commits rec as the next numbered write, on condition that the file is
