@@ -513,14 +513,6 @@ spec:
       # asks for it. false renders the chart as without the block.
       fapi:
         enabled: ${KEYCLOAK_OPEN_BANKING:=false}
-      # The login of the Pod's images. With open banking on, its init container
-      # runs the first-party image keycloak-fapi-consent, which both ghcr.io and,
-      # after the cutover, the Sovereign's own registry serve only to a login.
-      # ghcr-pull is reflected into every namespace (bootstrap-secrets/ghcr-pull.yaml).
-      # Guard: tools/guards/cmd/pull-credentials.
-      image:
-        pullSecrets:
-          - ghcr-pull
       postgresql:
         enabled: ${SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER:=true}
       externalDatabase:
