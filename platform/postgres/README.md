@@ -56,25 +56,37 @@ Each `databases[]` entry: `name` (isolated DB), `owner` (login role),
 ## Operational notes
 
 - **Topology.** `active-hot-standby` renders the synchronous-replication shape
-  (`synchronous_commit: remote_apply` + `synchronous_standby_names`) per
-  ADR-0004 — the Pillar-3 zero-tx-loss bar. This is a property of the
-  *instance*, inherited by every consumer that shares it.
-- **Two regions.** Under the topology contract the one synchronous standby is
-  the replica cluster of the PEER region, never a Pod of the writer's own
-  region: a confirmed write is in both regions. While the peer region does not
-  answer, writes WAIT (consistency before availability). Once it is lost, or
-  its database does not stream from the writer, for longer than
-  `regionLossSeconds` (default 300), Continuum commits
+  (`synchronous_commit` + `synchronous_standby_names`) per ADR-0004, the
+  Pillar-3 zero-tx-loss bar. This is a property of the *instance*, inherited by
+  every consumer that shares it.
+- **Two regions.** Under the topology contract a commit is confirmed only when
+  TWO standbys have it on disk: the replica cluster of the PEER region and one
+  instance of the writer's own region (`FIRST 2 (<peer>, <one instance>)`). So
+  neither the loss of the region nor of the primary's node loses a confirmed
+  write. The operator chooses the local instance and names another one when it
+  is no longer Ready; exactly one is named, because a longer list would let two
+  local instances confirm a write the peer does not have. With one instance per
+  region the peer alone confirms and a failover goes to the peer;
+  `topology.haInstances: 2` is refused, since the only local standby would stop
+  every write each time it restarts.
+- **Commit level under the contract** is `on` (flushed to the standby's disk):
+  a promoted member replays everything it has received first, so waiting for the
+  replay (`remote_apply`, used in one region) protects no further write and lets
+  a paused replay stop them all.
+- **When the peer region is away**, writes WAIT (consistency before
+  availability). Once it is lost, or its database does not follow the writer,
+  for longer than `regionLossSeconds` (default 300), Continuum commits
   `database.topology.peerLost: true` to the writer's region file and writes go
-  on with a synchronous standby inside the writer's region (none, if it runs
-  one instance). The value is removed only when the writer itself has reported
-  for a minute that the peer's database streams and is caught up; a Ready
-  Cluster is not that proof. Continuum reads it from the writer's metrics port
+  on with a synchronous standby inside the writer's region (none, if it runs one
+  instance). The value is removed only when the writer itself has reported for a
+  minute that the peer's database follows and is caught up; a Ready Cluster is
+  not that proof. Continuum reads it from the writer's metrics port
   (`topology.networkPolicy.continuumNamespace`). A follower that cannot attach
-  again (its WAL is gone, or it returned on another timeline) must be cloned
+  again (its WAL is gone, or it holds writes the writer never had) must be cloned
   again; until then writes are safe in one region only, and the Continuum's
-  condition `PeerStandbyReleased` says so. An instance in one region keeps its
-  standby inside the region.
+  condition `PeerStandbyReleased` says so. When writes may be waiting and
+  nothing is released, the condition `StandbyWaiting` names the reason. An
+  instance in one region keeps its standby inside the region.
 - **Blast radius.** A shared engine is one StatefulSet / PVC / failover unit.
   Use a `private` instance for consumers that need isolation; `shared` is opt-in
   for the consumer that declares `instanceRef`.

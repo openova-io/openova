@@ -302,28 +302,35 @@ func TestTwoRegions_StandbyThatDoesNotStreamIsReleasedAndTakenBack(t *testing.T)
 			s.step(t)
 		}
 	}
-	condition := func() map[string]interface{} {
+	conditionOf := func(typ string) map[string]interface{} {
 		cr, err := c.Dyn.Resource(ContinuumGVR).Namespace("acme").Get(ctx, "dr-wp", metav1GetOptions())
 		if err != nil {
 			t.Fatal(err)
 		}
 		conds, _, _ := unstructured.NestedSlice(cr.Object, "status", "conditions")
 		for _, x := range conds {
-			if m := x.(map[string]interface{}); m["type"] == "PeerStandbyReleased" {
+			if m := x.(map[string]interface{}); m["type"] == typ {
 				return m
 			}
 		}
 		return nil
 	}
+	condition := func() map[string]interface{} { return conditionOf("PeerStandbyReleased") }
 
 	s.stream = &transition.StandbyStream{Peer: "db-b", Streams: transition.False}
 	run(DefaultRegionLoss - 10*time.Second)
 	if s.fields(regionA).PeerLost || condition() != nil {
 		t.Fatalf("released before the bound: %v", condition())
 	}
+	if got := conditionOf("StandbyWaiting"); got == nil || got["status"] != "True" || got["reason"] != "StandbyDoesNotConfirm" {
+		t.Fatalf("the resource does not say that writes wait: %v", got)
+	}
 	run(time.Minute)
 	if got := condition(); !s.fields(regionA).PeerLost || got == nil || got["status"] != "True" || got["reason"] != "PeerDoesNotFollow" {
 		t.Fatalf("not released after the bound: %+v %v", s.fields(regionA), got)
+	}
+	if got := conditionOf("StandbyWaiting"); got != nil {
+		t.Fatalf("a released writer waits for nothing: %v", got)
 	}
 	s.stream = &transition.StandbyStream{Peer: "db-b", Streams: transition.True}
 	run(transition.StandbyHold - 10*time.Second)

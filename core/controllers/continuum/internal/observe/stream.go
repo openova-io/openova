@@ -7,6 +7,9 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"slices"
+	"strconv"
+	"strings"
 	"sync"
 	"time"
 
@@ -34,10 +37,13 @@ const (
 
 	metricInRecovery = "cnpg_pg_replication_in_recovery"
 	metricReplicas   = "cnpg_pg_replication_streaming_replicas"
-	// metricFlushDiff is NULL (NaN) until the standby has reported a flushed
-	// position. replay_diff_bytes would not do: the query turns its NULL
-	// into 0, which reads as "caught up".
-	metricFlushDiff = "cnpg_pg_stat_replication_flush_diff_bytes"
+	// How far behind the writer's WAL end each position of a connection is.
+	// The exporter gives them from one row, without the connection's state.
+	// flush is NULL (NaN) until the standby has reported a position; the query
+	// turns a NULL of replay into 0.
+	metricSentDiff   = "cnpg_pg_stat_replication_sent_diff_bytes"
+	metricFlushDiff  = "cnpg_pg_stat_replication_flush_diff_bytes"
+	metricReplayDiff = "cnpg_pg_stat_replication_replay_diff_bytes"
 )
 
 // MetricsReader returns the metrics text of the instance at ip.
@@ -91,7 +97,7 @@ func (o *Observer) startStandbyRead(ctx context.Context, c *unstructured.Unstruc
 			return
 		}
 		defer func() { _ = body.Close() }()
-		readStream(io.LimitReader(body, maxMetricsBytes), s)
+		readStream(io.LimitReader(body, maxMetricsBytes), localStandbys(c), s)
 	}()
 	return s
 }
@@ -109,10 +115,34 @@ func primaryIP(c *unstructured.Unstructured) string {
 	return ip
 }
 
-// readStream fills s from one metrics answer. "The peer has no connection" is
-// said only of an answer that proves it: the instance is a primary, and it
-// lists as many connections as it counts (a failed query lists none).
-func readStream(body io.Reader, s *transition.StandbyStream) {
+// localStandbys are the standbys of this Cluster itself where a write waits for
+// one of them as well: more must confirm than are named from elsewhere.
+func localStandbys(c *unstructured.Unstructured) []string {
+	number, _, _ := unstructured.NestedInt64(c.Object, "spec", "postgresql", "synchronous", "number")
+	named, _, _ := unstructured.NestedStringSlice(c.Object, "spec", "postgresql", "synchronous", "standbyNamesPre")
+	if number <= int64(len(named)) {
+		return nil
+	}
+	primary, _, _ := unstructured.NestedString(c.Object, "status", "currentPrimary")
+	instances, _, _ := unstructured.NestedStringSlice(c.Object, "status", "instanceNames")
+	return slices.DeleteFunc(instances, func(n string) bool { return n == primary })
+}
+
+// connection is one row of pg_stat_replication, in bytes behind the writer.
+type connection struct{ sent, flush, replay float64 }
+
+// follows reports that the standby has a flushed position in the writer's own
+// history. A standby cannot have flushed what it was not sent. One that has
+// went its own way before it connected (an old writer that came back): it
+// keeps a lasting connection in state "startup", sent up to the point where
+// the histories part, and its flushed position never becomes the writer's.
+func (c connection) follows() bool { return c.flush >= c.sent }
+
+// readStream fills s from one metrics answer. locals are the standbys of the
+// writer's own Cluster a write may wait for. "The peer does not follow" is said only of
+// an answer that proves it: the instance is a primary, and it lists as many
+// connections as it counts (a failed query lists none).
+func readStream(body io.Reader, locals []string, s *transition.StandbyStream) {
 	var parser expfmt.TextParser
 	fams, err := parser.TextToMetricFamilies(body)
 	if err != nil {
@@ -125,24 +155,63 @@ func readStream(body io.Reader, s *transition.StandbyStream) {
 		return
 	}
 	rows := fams[metricFlushDiff].GetMetric()
-	best := math.NaN()
-	for _, m := range rows {
-		if label(m, "application_name") != s.Peer {
-			continue
-		}
-		if v := value(m); !math.IsNaN(v) && !math.IsInf(v, 0) && !(v >= best) {
-			best = v
-		}
-	}
-	if !math.IsNaN(best) {
-		s.Streams, s.LagBytes = transition.True, int64(math.Max(best, 0))
-		return
-	}
 	if n, ok := single(fams[metricReplicas]); !ok || float64(len(rows)) < n {
 		s.Detail = "the primary does not list its connections"
 		return
 	}
-	s.Streams = transition.False
+	sent, replay := byLabels(fams[metricSentDiff]), byLabels(fams[metricReplayDiff])
+	var best *connection
+	missing := slices.Clone(locals)
+	for _, m := range rows {
+		app := label(m, "application_name")
+		if app != s.Peer && !slices.Contains(locals, app) {
+			continue
+		}
+		c := connection{flush: value(m)}
+		if math.IsNaN(c.flush) {
+			continue // it has not reported a position yet
+		}
+		var hasSent, hasReplay bool
+		c.sent, hasSent = sent[labels(m)]
+		c.replay, hasReplay = replay[labels(m)]
+		if !hasSent || !hasReplay || math.IsNaN(c.sent) || math.IsNaN(c.replay) {
+			s.Detail = "the primary lists a connection without all of its positions"
+			return
+		}
+		switch {
+		case !c.follows():
+		case app != s.Peer:
+			if c.flush <= transition.CaughtUpLagBytes {
+				missing = slices.DeleteFunc(missing, func(n string) bool { return n == app })
+			}
+		case best == nil || c.flush < best.flush:
+			best = &c
+		}
+	}
+	s.Streams, s.LocalMissing = transition.False, missing
+	if best != nil {
+		s.Streams, s.LagBytes = transition.True, int64(best.flush)
+		s.ApplyLagBytes = int64(math.Max(best.replay, best.flush))
+	}
+}
+
+// byLabels is every sample of f by its labels.
+func byLabels(f *dto.MetricFamily) map[string]float64 {
+	out := map[string]float64{}
+	for _, m := range f.GetMetric() {
+		out[labels(m)] = value(m)
+	}
+	return out
+}
+
+// labels identifies the row a sample is from.
+func labels(m *dto.Metric) string {
+	var ls []string
+	for _, l := range m.GetLabel() {
+		ls = append(ls, l.GetName()+"="+strconv.Quote(l.GetValue()))
+	}
+	slices.Sort(ls)
+	return strings.Join(ls, ",")
 }
 
 func single(f *dto.MetricFamily) (float64, bool) {

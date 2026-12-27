@@ -17,16 +17,18 @@ import (
 // "Follows" is read from the present primary's own list of connections
 // (StandbyStream), never from the peer Cluster's Ready condition: a replica
 // whose WAL position the primary has recycled, or an old writer that came back
-// with a WAL end of its own, is Ready and will never follow. A pin on it stops
-// every write for ever.
+// with a WAL end of its own, is Ready and will never follow. A pin on such an
+// old writer even confirms writes it does not have, until the writer's WAL
+// reaches that end, and stops every write from there on.
 //
 // The two bounds, which together keep the field from flapping:
-//   - released after more than RegionLoss of a lost region, or of readings
-//     without a connection of the peer;
+//   - released after more than RegionLoss of a lost region, or of readings in
+//     which the peer never followed for StandbyHold;
 //   - taken back after StandbyHold of readings that are all caught up.
 //
 // A reading that says nothing (StandbyStream.Streams Unknown) counts for
-// neither.
+// neither. Whatever makes the writer wait and is not released is said on the
+// record (writesWait).
 //
 // Only the holder of the writer lease commits, and no other region is promoted
 // while the lease is held, so the requirement is never dropped by a writer that
@@ -47,19 +49,52 @@ type StandbyStream struct {
 	// Peer is the application_name looked for: the name of the peer's Cluster
 	// (spec.replica.source of the writer's Cluster).
 	Peer string `json:"peer"`
-	// Streams — True: the primary has a connection of the peer that reports a
-	// flushed position. False: the primary answered and has none. Unknown:
-	// there is no usable answer; Detail says why.
+	// Streams — True: the primary has a connection of the peer whose flushed
+	// position lies in the primary's own history. False: the primary answered
+	// and has none. Unknown: there is no usable answer; Detail says why.
 	Streams Tri `json:"streams"`
-	// LagBytes is the WAL the peer has not flushed yet (Streams True).
-	LagBytes int64  `json:"lagBytes,omitempty"`
-	Detail   string `json:"detail,omitempty"`
+	// LagBytes is the WAL the peer has not flushed yet, ApplyLagBytes the WAL
+	// it has not applied yet (Streams True).
+	LagBytes      int64 `json:"lagBytes,omitempty"`
+	ApplyLagBytes int64 `json:"applyLagBytes,omitempty"`
+	// LocalMissing are the instances of the writer's own region that do not
+	// follow it within CaughtUpLagBytes, where a write waits for one of them
+	// too. The operator names that one; the exporter does not say which.
+	LocalMissing []string `json:"localMissing,omitempty"`
+	Detail       string   `json:"detail,omitempty"`
 }
 
 // CaughtUp reports that the peer streams from the present primary and is
 // within CaughtUpLagBytes of it.
 func (s *StandbyStream) CaughtUp() bool {
 	return s != nil && s.Streams == True && s.LagBytes <= CaughtUpLagBytes
+}
+
+// writesWait says what a write in the writer's region may be waiting for,
+// or what the last reading cannot rule out ("" = nothing).
+func (s *StandbyStream) writesWait(peerLost bool) string {
+	var out []string
+	switch {
+	case s == nil:
+		return ""
+	case s.Streams == Unknown:
+		return "the writer does not say whether its standbys follow (" + s.Detail + ")"
+	case peerLost:
+	case s.Streams == False:
+		out = append(out, "the standby "+s.Peer+" in the peer region does not follow the writer")
+	case !s.CaughtUp():
+		out = append(out, fmt.Sprintf("the standby %s in the peer region is %d bytes behind", s.Peer, s.LagBytes))
+	}
+	if len(s.LocalMissing) > 0 {
+		out = append(out, "in the writer's own region "+strings.Join(s.LocalMissing, ", ")+" does not follow the writer")
+	}
+	return strings.Join(out, " and ")
+}
+
+// notApplied says that the peer keeps the writer's WAL and does not apply it:
+// no write waits for that, but a promotion there would.
+func (s *StandbyStream) notApplied() bool {
+	return s != nil && s.Streams == True && s.ApplyLagBytes > CaughtUpLagBytes
 }
 
 // StandbyClock says since when the readings of one writer have agreed. The
@@ -69,30 +104,52 @@ type StandbyClock struct {
 	// CaughtUpSince: every reading since then was caught up (zero = the last
 	// one was not).
 	CaughtUpSince time.Time
-	// NotStreamingSince: a reading then was Streams=False and none since was
-	// True (zero = the last known reading streams, or there is none).
+	// StreamsSince: every reading since then was Streams=True.
+	StreamsSince time.Time
+	// NotStreamingSince: a reading then was Streams=False, and the peer has not
+	// followed for StandbyHold since. One reading of a peer that comes and goes
+	// does not begin the time anew.
 	NotStreamingSince time.Time
+	// WaitingSince: in every reading since then a write may have been waiting.
+	WaitingSince time.Time
+	// NotAppliedSince: in every reading since then the peer had WAL it does
+	// not apply.
+	NotAppliedSince time.Time
 }
 
-// Next is the clock after the reading of member in the writer region's view. A
-// region that answers and holds no writer of the member has no clock.
-func (c StandbyClock) Next(rv RegionView, member string, now time.Time) StandbyClock {
+// hold is since while on, now when on begins, and zero otherwise.
+func hold(since time.Time, on bool, now time.Time) time.Time {
+	switch {
+	case !on:
+		return time.Time{}
+	case since.IsZero():
+		return now
+	}
+	return since
+}
+
+// lasted reports that since is at least StandbyHold ago.
+func lasted(since, now time.Time) bool {
+	return !since.IsZero() && now.Sub(since) >= StandbyHold
+}
+
+// Next is the clock after the reading of member in the writer region's view,
+// whose file says peerLost. A region that answers and holds no writer of the
+// member has no clock.
+func (c StandbyClock) Next(rv RegionView, member string, peerLost bool, now time.Time) StandbyClock {
 	s := rv.Members[member].DB.Standby
 	if rv.Reachable && s == nil {
 		return StandbyClock{}
 	}
+	c.CaughtUpSince = hold(c.CaughtUpSince, s.CaughtUp(), now)
+	c.StreamsSince = hold(c.StreamsSince, s != nil && s.Streams == True, now)
+	c.WaitingSince = hold(c.WaitingSince, s.writesWait(peerLost) != "", now)
+	c.NotAppliedSince = hold(c.NotAppliedSince, s.notApplied(), now)
 	switch {
-	case !s.CaughtUp():
-		c.CaughtUpSince = time.Time{}
-	case c.CaughtUpSince.IsZero():
-		c.CaughtUpSince = now
-	}
-	switch {
-	case s == nil || s.Streams == Unknown:
-	case s.Streams == True:
+	case lasted(c.StreamsSince, now):
 		c.NotStreamingSince = time.Time{}
-	case c.NotStreamingSince.IsZero():
-		c.NotStreamingSince = now
+	case s != nil && s.Streams == False:
+		c.NotStreamingSince = hold(c.NotStreamingSince, true, now)
 	}
 	return c
 }
@@ -130,7 +187,7 @@ func standbyGone(m Member, writer, sr string, v View, p Policy) (string, bool) {
 		return "", false
 	}
 	d := v.Now.Sub(since)
-	return fmt.Sprintf("the standby in %s has not streamed from the writer for %s", sr, d.Round(time.Second)), d > p.RegionLoss
+	return fmt.Sprintf("the standby in %s has not followed the writer for %s", sr, d.Round(time.Second)), d > p.RegionLoss
 }
 
 // standbyGone is the same for a writer this transition promotes in region to:
@@ -172,7 +229,7 @@ func standbyFence(g Group, writer string, v View, p Policy) *Commit {
 		}
 		if f.Fields.PeerLost {
 			if waitsFor(m, writer, sr, v) == "" {
-				return fenceCommit(m, writer, f, false, fmt.Sprintf("the standby in %s streams from the writer and has caught up", sr))
+				return fenceCommit(m, writer, f, false, fmt.Sprintf("the standby in %s follows the writer and has caught up", sr))
 			}
 			continue
 		}
@@ -206,11 +263,11 @@ func waitsFor(m Member, writer, sr string, v View) string {
 	case s == nil || s.Streams == Unknown:
 		return "the writer does not say whether the standby in " + sr + " follows"
 	case s.Streams == False:
-		return "the standby in " + sr + " does not stream from the writer; if that lasts, clone it again (the runbook tells how)"
+		return "the standby in " + sr + " does not follow the writer; if that lasts, clone it again (the runbook tells how)"
 	case !s.CaughtUp():
 		return "the standby in " + sr + " is catching up"
 	}
-	if since := v.Standbys[m.Key()][writer].CaughtUpSince; since.IsZero() || v.Now.Sub(since) < StandbyHold {
+	if !lasted(v.Standbys[m.Key()][writer].CaughtUpSince, v.Now) {
 		return fmt.Sprintf("the standby in %s has caught up for less than %s", sr, StandbyHold)
 	}
 	return ""
@@ -235,21 +292,52 @@ func standbyReleased(g Group, v View) string {
 	return strings.Join(out, "; ")
 }
 
+// standbyWaiting names every writer whose writes may have waited for longer
+// than StandbyHold, with what for, and every writer whose peer keeps its WAL
+// without applying it.
+func standbyWaiting(g Group, v View) string {
+	var out []string
+	for _, m := range g.Members {
+		for _, r := range m.Regions {
+			f, s, c := v.Files[m.Key()][r].Fields, stream(m, r, v), v.Standbys[m.Key()][r]
+			sr := standbyRegion(m, r)
+			if !m.Stateful || f.Primary != r || sr == "" {
+				continue
+			}
+			if why := s.writesWait(f.PeerLost); why != "" && lasted(c.WaitingSince, v.Now) {
+				out = append(out, fmt.Sprintf("%s: writes in %s may be waiting: %s", m.App, r, why))
+			}
+			if s.notApplied() && lasted(c.NotAppliedSince, v.Now) {
+				out = append(out, fmt.Sprintf("%s: the standby in %s has every confirmed write and does not apply them (%d bytes behind); no write waits for that, a promotion there would", m.App, sr, s.ApplyLagBytes))
+			}
+		}
+	}
+	return strings.Join(out, "; ")
+}
+
 // targetNotFollowing says why a planned move from the writer in from to
-// desired must not begin ("" = nothing speaks against it). It needs the
-// writer's own word that the target does not follow; no reading does not stop
-// a move.
+// desired must not begin ("" = nothing speaks against it). It needs the same
+// proof as the writer's wait: readings that were caught up for StandbyHold. A
+// writer that gives no reading at all (its Cluster names no peer) is not held.
 func targetNotFollowing(g Group, from, desired string, v View) string {
 	for _, m := range g.Members {
 		s := stream(m, from, v)
 		if !m.Stateful || v.Files[m.Key()][from].Fields.Primary != from || standbyRegion(m, from) != desired ||
-			s == nil || s.Streams == Unknown || s.CaughtUp() {
+			s == nil {
 			continue
 		}
-		if s.Streams == False {
-			return fmt.Sprintf("%s: the standby in %s does not stream from the writer", m.App, desired)
+		switch {
+		case s.Streams == Unknown:
+			return fmt.Sprintf("%s: the writer does not say whether the standby in %s follows (%s)", m.App, desired, s.Detail)
+		case s.Streams == False:
+			return fmt.Sprintf("%s: the standby in %s does not follow the writer", m.App, desired)
+		case !s.CaughtUp():
+			return fmt.Sprintf("%s: the standby in %s has not caught up with the writer", m.App, desired)
+		case s.notApplied():
+			return fmt.Sprintf("%s: the standby in %s has not applied what it received", m.App, desired)
+		case !lasted(v.Standbys[m.Key()][from].CaughtUpSince, v.Now):
+			return fmt.Sprintf("%s: the standby in %s has caught up for less than %s", m.App, desired, StandbyHold)
 		}
-		return fmt.Sprintf("%s: the standby in %s has not caught up with the writer", m.App, desired)
 	}
 	return ""
 }

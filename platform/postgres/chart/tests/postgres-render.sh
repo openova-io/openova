@@ -2386,10 +2386,12 @@ PYEOF
 #     both members in externalClusters), promotionToken only on the member
 #     being promoted, the sync fence / managed roles / managed write aliases
 #     only on the writer;
-#   - the sync fence names the OTHER region's member and no local instance, on
-#     either half: a confirmed write is in both regions. peerLost (the other
-#     region is lost) names no one, so CNPG takes a local instance, and renders
-#     no fence where there is only one instance; mode=async renders none;
+#   - the sync fence names the OTHER region's member first and leaves exactly one
+#     more name to CNPG, a local instance, and both must confirm: a confirmed
+#     write survives the loss of either region and of the primary's node. One
+#     instance per region: the other member alone; two are refused. peerLost (the
+#     other region is lost) names no one, so CNPG takes a local instance, and
+#     renders no fence where there is only one; mode=async renders none;
 #     without the contract, and on one region, the render keeps its shape;
 #   - the consumer aliases `shared-pg-mesh` / `-mesh-rw` follow the primary:
 #     the non-writer region publishes a zero-local-backend stub selecting the
@@ -2448,6 +2450,12 @@ render23 c23-b-async    "$B23" "$B23" "" topology.replication.mode=async
 if (render23 c23-a-two "$A23" "$A23" "" topology.replication.sync.numSync=2) 2>/dev/null; then
   echo "FAIL: Case 23 numSync=2 rendered under the contract: no write would ever be confirmed." >&2; exit 1; fi
 grep -c 'numSync is 2' "$TMP/c23-a-two.err" >/dev/null || { cat "$TMP/c23-a-two.err" >&2; echo "FAIL: Case 23 numSync=2 failed for another reason." >&2; exit 1; }
+# Two instances: a restart of the one local standby would stop every write.
+if (render23 c23-a-pairof2 "$A23" "$A23" "" topology.haInstances=2) 2>/dev/null; then
+  echo "FAIL: Case 23 haInstances=2 rendered under the contract: one restart would stop every write." >&2; exit 1; fi
+grep -c 'haInstances is 2' "$TMP/c23-a-pairof2.err" >/dev/null || { cat "$TMP/c23-a-pairof2.err" >&2; echo "FAIL: Case 23 haInstances=2 failed for another reason." >&2; exit 1; }
+render23 c23-a-one      "$A23" "$A23" "" topology.haInstances=1
+render23 c23-b-one      "$B23" "$B23" "" topology.haInstances=1
 # One region: the slot values as a single-region Sovereign renders them. The
 # peerLost key must not change a render that has no contract.
 helm template shared-pg . --namespace shared-data -f "$TMP/c23-slot.yaml" --set topology.demoted=false --set topology.crossRegion=false \
@@ -2516,14 +2524,18 @@ check('c23-b-promote',  R, {'self': R, 'primary': R, 'source': P, 'promotionToke
 check('c23-a-back',     P, {'self': P, 'primary': P, 'source': R, 'promotionToken': 'TOK-B'}, True, A, P)
 print("  PASS (pinned members · distributed topology both halves · token only on the promoted member · fence/roles/write alias on the writer only · consumer aliases follow the primary · applied annotation · no actors, no chart Continuum, no demoted re-clone · no pins = no change)")
 PYEOF
-# The standby a confirmed write waits for, per render. <who>: `peer <name>` = the
-# other region's member and nobody else; `local` = one of the writer's own
-# instances (CNPG lists those when no name is given); `none` = no fence.
+# The standbys a confirmed write waits for, per render. <who>: `both <name>` = the
+# other region's member AND the one local instance CNPG names; `peer <name>` = the
+# other member alone; `local` = one of the writer's own instances (CNPG lists
+# those when no name is given); `legacy` = the same without the contract, which
+# waits for the replay; `none` = no fence.
 fence23() { # <render> <member name> <more than one instance: true|false> <who> [peer name]
   local n="$1" want got sync='null' commit='null'
   case "$4" in
-    peer)  sync='{"dataDurability":"required","maxStandbyNamesFromCluster":0,"method":"first","number":1,"standbyNamesPre":["'"$5"'"]}'; commit='"remote_apply"' ;;
-    local) sync='{"dataDurability":"required","method":"first","number":1}'; commit='"remote_apply"' ;;
+    both)  sync='{"dataDurability":"required","failoverQuorum":true,"maxStandbyNamesFromCluster":1,"method":"first","number":2,"standbyNamesPre":["'"$5"'"]}'; commit='"on"' ;;
+    peer)  sync='{"dataDurability":"required","maxStandbyNamesFromCluster":0,"method":"first","number":1,"standbyNamesPre":["'"$5"'"]}'; commit='"on"' ;;
+    local) sync='{"dataDurability":"required","method":"first","number":1}'; commit='"on"' ;;
+    legacy) sync='{"dataDurability":"required","method":"first","number":1}'; commit='"remote_apply"' ;;
   esac
   want="[\"$2\",true,$3,$sync,$commit]"
   got="$(yq -o=json 'select(.kind == "Cluster")' "$TMP/$n.yaml" | jq -Sc '[.metadata.name,
@@ -2531,9 +2543,12 @@ fence23() { # <render> <member name> <more than one instance: true|false> <who> 
     .spec.postgresql.synchronous, .spec.postgresql.parameters.synchronous_commit]')"
   [ "$got" = "$want" ] || { printf 'FAIL: Case 23 %s: [member, writes, several instances, synchronous, synchronous_commit]\n  want %s\n  got  %s\n' "$n" "$want" "$got" >&2; exit 1; }
 }
-fence23 c23-a-primary  shared-pg         true  peer shared-pg-replica
-fence23 c23-b-promote  shared-pg-replica true  peer shared-pg
-fence23 c23-a-back     shared-pg         true  peer shared-pg-replica
+fence23 c23-a-primary  shared-pg         true  both shared-pg-replica
+fence23 c23-b-promote  shared-pg-replica true  both shared-pg
+fence23 c23-a-back     shared-pg         true  both shared-pg-replica
+# One instance per region: no local standby exists, the other member alone.
+fence23 c23-a-one      shared-pg         false peer shared-pg-replica
+fence23 c23-b-one      shared-pg-replica false peer shared-pg
 # The other region is lost: the same writer waits for a local instance.
 fence23 c23-a-peerlost shared-pg         true  local
 fence23 c23-b-peerlost shared-pg-replica true  local
@@ -2543,11 +2558,11 @@ fence23 c23-b-lostone  shared-pg-replica false none
 fence23 c23-a-async    shared-pg         true  none
 fence23 c23-b-async    shared-pg-replica true  none
 # No contract: nobody could release a pin on the other region, so there is none.
-fence23 c23-legacy     shared-pg         true  local
+fence23 c23-legacy     shared-pg         true  legacy
 fence23 c23-one        shared-pg         false none
 # The other region is back: the render of the ordinary writer, byte for byte.
 cmp -s "$TMP/c23-a-primary.yaml" "$TMP/c23-a-peerback.yaml" || { echo "FAIL: Case 23 peerLost=false differs from the ordinary writer." >&2; exit 1; }
-echo "  PASS (the fence names the other region's member; a local instance while that region is lost; none with one instance, async or one region)"
+echo "  PASS (the fence names the other region's member and one local instance, the other member alone with one instance per region; a local instance while that region is lost; none with one instance, async or one region)"
 
 # Continuum reads the writer's own view of that standby on the metrics port, so
 # either member admits its controller pods there: each can be the writer.

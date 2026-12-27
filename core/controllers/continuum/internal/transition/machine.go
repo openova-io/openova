@@ -95,7 +95,7 @@ func lost(v View, region string, p Policy) (bool, time.Duration) {
 // current or last transition (nil when none was ever started).
 func Plan(g Group, rec *Record, v View, p Policy) Result {
 	res := plan(g, rec, v, p)
-	res.StandbyReleased = standbyReleased(g, v)
+	res.StandbyReleased, res.StandbyWaiting = standbyReleased(g, v), standbyWaiting(g, v)
 	return res
 }
 

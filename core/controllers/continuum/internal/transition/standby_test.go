@@ -135,23 +135,70 @@ func TestStandbyFence_LostBackStreamingLostAgain(t *testing.T) {
 	step("lost again", 1, 5, true)
 }
 
-// A standby that comes and goes faster than the bounds moves nothing, in
-// either state.
-func TestStandbyFence_AFlappingStandbyMovesNothing(t *testing.T) {
-	for _, released := range []bool{false, true} {
+// A standby that comes and goes is never waited for again, and a writer that
+// waits for one is released at the bound: each time the peer is away its writes
+// stand, however short its visits keep each absence.
+func TestStandbyFence_AFlappingStandby(t *testing.T) {
+	flap := func(released bool) (*world, time.Time) {
 		w, g, key := standbyWorld(t, "a", "a", "b")
+		w.clocks[key]["a"] = StandbyClock{}
 		f := w.files[key]["a"]
 		f.Fields.PeerLost = released
 		w.files[key]["a"] = f
+		begin := w.now
 		for i := 0; i < 20; i++ {
 			w.standby["a"] = streaming
 			w.ticks(g, 5)
 			w.standby["a"] = notStreaming
 			w.ticks(g, 5)
+			if len(w.commits) > 0 && !released && begin.Before(w.now) {
+				return w, begin
+			}
 		}
-		if len(w.commits) != 0 {
-			t.Fatalf("released=%t: %+v", released, w.commits)
+		return w, begin
+	}
+	if w, _ := flap(true); len(w.commits) != 0 {
+		t.Fatalf("a released writer: %+v", w.commits)
+	}
+	w, begin := flap(false)
+	if len(w.commits) != 1 || !w.commits[0].Fields.PeerLost || w.now.Sub(begin) > policy.RegionLoss+3*StandbyHold {
+		t.Fatalf("a writer that waits: %s %+v", w.now.Sub(begin), w.commits)
+	}
+}
+
+// Whatever may keep the writer's writes waiting is said on the record once it
+// has lasted, also where no commit can help.
+func TestStandbyWaiting(t *testing.T) {
+	alone := &StandbyStream{Peer: "db-b", Streams: True, LocalMissing: []string{"db-a-2"}}
+	unapplied := &StandbyStream{Peer: "db-b", Streams: True, ApplyLagBytes: CaughtUpLagBytes + 1}
+	for name, c := range map[string]struct {
+		s        *StandbyStream
+		released bool
+		want     string
+	}{
+		"the reading says nothing":          {unreadable, false, "does not say whether its standbys follow (read the primary's metrics: timeout)"},
+		"nothing, on a released writer":     {unreadable, true, "does not say whether its standbys follow"},
+		"the peer does not follow":          {notStreaming, false, "db-b in the peer region does not follow"},
+		"the peer is behind":                {behind, false, "bytes behind"},
+		"no local one follows":              {alone, false, "in the writer's own region db-a-2 does not follow"},
+		"receives and does not apply":       {unapplied, false, "does not apply them"},
+		"all follow":                        {streaming, false, ""},
+		"released, and the peer still away": {notStreaming, true, ""},
+	} {
+		w, g, key := standbyWorld(t, "a", "a", "b")
+		f := w.files[key]["a"]
+		f.Fields.PeerLost = c.released
+		w.files[key]["a"] = f
+		w.standby["a"] = c.s
+		w.ticks(g, 6)
+		if res := Plan(g, nil, w.view(), policy); c.want != "" && !strings.Contains(res.StandbyWaiting, c.want) || c.want == "" && res.StandbyWaiting != "" {
+			t.Errorf("%s: %q", name, res.StandbyWaiting)
 		}
+	}
+	w, g, _ := standbyWorld(t, "a", "a", "b")
+	w.standby["a"] = unreadable
+	if res := Plan(g, nil, w.view(), policy); res.StandbyWaiting != "" {
+		t.Errorf("said after one reading: %q", res.StandbyWaiting)
 	}
 }
 
@@ -176,35 +223,42 @@ func TestStandbyClock(t *testing.T) {
 	at := func(s *StandbyStream) RegionView {
 		return RegionView{Reachable: true, Members: map[string]MemberStatus{"m": {DB: DBStatus{Standby: s}}}}
 	}
-	c := StandbyClock{}.Next(at(notStreaming), "m", t0)
-	for name, rv := range map[string]RegionView{"unknown": at(unreadable), "unreachable": {}} {
-		if got := c.Next(rv, "m", t0.Add(time.Minute)); got != c {
+	c := StandbyClock{}.Next(at(notStreaming), "m", false, t0)
+	for name, rv := range map[string]RegionView{"unknown": at(unreadable), "unreachable": {}, "one short visit": at(streaming)} {
+		if got := c.Next(rv, "m", false, t0.Add(time.Minute)); got.NotStreamingSince != t0 {
 			t.Fatalf("%s must keep the clock: %+v", name, got)
 		}
 	}
+	if got := c.Next(at(streaming), "m", false, t0).Next(at(streaming), "m", false, t0.Add(StandbyHold)); !got.NotStreamingSince.IsZero() {
+		t.Fatalf("a peer that has followed for the hold still counts as away: %+v", got)
+	}
 	// The region is no longer the writer: when it is one again its old
 	// reading must not release it at once.
-	if got := c.Next(at(nil), "m", t0.Add(time.Minute)); got != (StandbyClock{}) {
+	if got := c.Next(at(nil), "m", false, t0.Add(time.Minute)); got != (StandbyClock{}) {
 		t.Fatalf("a region without the writer keeps a clock: %+v", got)
 	}
-	up := StandbyClock{}.Next(at(streaming), "m", t0)
-	if got := up.Next(at(unreadable), "m", t0.Add(time.Second)); !got.CaughtUpSince.IsZero() {
+	up := StandbyClock{}.Next(at(streaming), "m", false, t0)
+	if got := up.Next(at(unreadable), "m", false, t0.Add(time.Second)); !got.CaughtUpSince.IsZero() {
 		t.Fatalf("an unreadable reading keeps 'caught up': %+v", got)
 	}
 }
 
 // A planned move demotes the writer first: it is not begun towards a standby
-// that the writer says does not follow, and nothing is committed.
+// that has not been proven to follow for StandbyHold, and nothing is committed.
 func TestPlannedMove_NotBegunTowardsAStandbyThatDoesNotFollow(t *testing.T) {
-	for name, s := range map[string]*StandbyStream{"not streaming": notStreaming, "behind": behind} {
-		w, g, _ := standbyWorld(t, "a", "a", "b")
+	unapplied := &StandbyStream{Peer: "db-b", Streams: True, ApplyLagBytes: CaughtUpLagBytes + 1}
+	for name, s := range map[string]*StandbyStream{"not streaming": notStreaming, "behind": behind, "unreadable": unreadable, "not applied": unapplied} {
+		w, g, key := standbyWorld(t, "a", "a", "b")
 		w.setDesired("b")
 		w.standby["a"] = s
 		res := Plan(g, nil, w.view(), policy)
 		if res.Outcome != OutcomeBlocked || res.Commit != nil || !strings.Contains(res.Message, "the move from a to b is not begun") {
 			t.Fatalf("%s: %+v", name, res)
 		}
-		w.standby["a"] = streaming
+		w.standby["a"], w.clocks[key]["a"] = streaming, StandbyClock{}
+		if c := w.ticks(g, 6); c != nil { // 0 s .. 50 s
+			t.Fatalf("%s: the move begins on less than the hold: %+v", name, c)
+		}
 		if res, _ := w.run(g, nil, policy, 40); res.Outcome != OutcomeConverged || res.Committed != "b" {
 			t.Fatalf("%s: the move does not begin once the standby follows: %+v", name, res)
 		}
@@ -265,7 +319,15 @@ func TestStandbyFence_LossPromotionCarriesPeerLost(t *testing.T) {
 
 	delete(w.down, "a")
 	w.apply()
+	n := len(w.commits)
+	if res := Plan(g, rec, w.view(), p); res.Commit != nil {
+		t.Fatalf("a has followed for a moment only: %+v", res)
+	}
+	w.now = w.now.Add(StandbyHold)
 	res, _ := w.run(g, rec, p, 60)
+	if len(w.commits) == n {
+		t.Fatal("the move back never began")
+	}
 	if res.Outcome != OutcomeConverged || res.Committed != "a" {
 		t.Fatalf("move back: %+v", res)
 	}

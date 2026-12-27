@@ -358,6 +358,9 @@ type groupStatus struct {
 	// standbyReleased names the writers that do not wait for the standby of
 	// their peer region (the PeerStandbyReleased condition; "" = none).
 	standbyReleased string
+	// standbyWaiting names the writers whose writes may be waiting for a
+	// standby (the StandbyWaiting condition; "" = none).
+	standbyWaiting string
 }
 
 func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byKey map[string]member) error {
@@ -453,7 +456,7 @@ func (c *Controller) reconcileGroup(ctx context.Context, g transition.Group, byK
 
 	res := transition.Plan(g, lease.Transition, view, policy)
 	st := groupStatus{group: g.ID, outcome: res.Outcome, message: res.Message, committed: res.Committed, desired: res.Desired, lease: lease, record: lease.Transition,
-		known: true, interruption: res.Interruption, standbyReleased: res.StandbyReleased}
+		known: true, interruption: res.Interruption, standbyReleased: res.StandbyReleased, standbyWaiting: res.StandbyWaiting}
 
 	changed := res.Record != nil && !reflect.DeepEqual(normalize(res.Record), normalize(lease.Transition))
 	transitioning := res.Outcome == transition.OutcomeTransitioning || res.Outcome == transition.OutcomeFailed
@@ -574,7 +577,7 @@ func (c *Controller) standbyClocks(g transition.Group, v transition.View) map[st
 		}
 		next := map[string]transition.StandbyClock{}
 		for _, r := range m.Regions {
-			next[r] = c.standbys[m.Key()][r].Next(v.Regions[r], m.Key(), v.Now)
+			next[r] = c.standbys[m.Key()][r].Next(v.Regions[r], m.Key(), v.Files[m.Key()][r].Fields.PeerLost, v.Now)
 		}
 		c.standbys[m.Key()], out[m.Key()] = next, next
 	}
@@ -716,6 +719,13 @@ func (c *Controller) writeStatus(ctx context.Context, pm member, st groupStatus)
 	if st.standbyReleased != "" {
 		conditions = append(conditions, map[string]interface{}{
 			"type": "PeerStandbyReleased", "status": "True", "reason": "PeerDoesNotFollow", "message": st.standbyReleased, "lastTransitionTime": since("PeerStandbyReleased", "True", "PeerDoesNotFollow"),
+		})
+	}
+	// StandbyWaiting — present while a write in the writer's region may be
+	// waiting for a standby, or the peer does not apply what it has.
+	if st.standbyWaiting != "" {
+		conditions = append(conditions, map[string]interface{}{
+			"type": "StandbyWaiting", "status": "True", "reason": "StandbyDoesNotConfirm", "message": st.standbyWaiting, "lastTransitionTime": since("StandbyWaiting", "True", "StandbyDoesNotConfirm"),
 		})
 	}
 	// RebootAgentHeld — present while a transition of this region is in

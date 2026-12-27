@@ -457,4 +457,7 @@ type Result struct {
 	// StandbyReleased names every writer that does not wait for a standby in
 	// its peer region, and what is missing before it does again ("" = none).
 	StandbyReleased string
+	// StandbyWaiting names every writer whose writes may have been waiting for
+	// a standby for longer than StandbyHold, and what for ("" = none).
+	StandbyWaiting string
 }

@@ -249,7 +249,7 @@ spec:
       max_replication_slots: "10"
       wal_level: "logical"
       {{- if and $writer (eq (include "bp-postgres.syncOn" .) "true") }}
-      synchronous_commit: {{ default "remote_apply" .Values.topology.replication.sync.commit | quote }}
+      synchronous_commit: {{ include "bp-postgres.syncCommit" . | quote }}
     # This half writes. Its standby: `bp-postgres.synchronous` in _helpers.tpl.
     synchronous:
       {{- include "bp-postgres.synchronous" . | nindent 6 }}

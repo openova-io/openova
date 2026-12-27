@@ -484,9 +484,9 @@ spec:
       active-hot-standby + sync: append the synchronous-replication GUCs
       (ADR-0004). The replica region's externalCluster connects via the
       `streaming_replica` user CNPG provisions automatically.
-      `synchronous_commit = remote_apply` blocks COMMIT until the replica
-      has REPLAYED the WAL — the Pillar-3 zero-tx-loss bar. It is a
-      SETTABLE GUC so it stays a raw parameter.
+      `synchronous_commit` (`bp-postgres.syncCommit` in _helpers.tpl) blocks
+      COMMIT until the standby has the WAL — the Pillar-3 zero-tx-loss bar.
+      It is a SETTABLE GUC so it stays a raw parameter.
 
       `synchronous_standby_names` is NOT settable as a raw parameter — CNPG
       marks it a FIXED configuration parameter and the admission webhook
@@ -501,7 +501,7 @@ spec:
       max_replication_slots: "10"
       wal_level: "logical"
       {{- if $sync }}
-      synchronous_commit: {{ default "remote_apply" .Values.topology.replication.sync.commit | quote }}
+      synchronous_commit: {{ include "bp-postgres.syncCommit" . | quote }}
       {{- end }}
       {{- end }}
     {{- if $sync }}

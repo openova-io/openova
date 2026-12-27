@@ -44,7 +44,9 @@ func newWorld(t *testing.T, regions []string, members []Member, primary string) 
 		interrupt: map[string]int{}, reboot: map[string]*RebootStatus{},
 		standby: map[string]*StandbyStream{}, members: map[string]Member{}, clocks: map[string]map[string]StandbyClock{}}
 	for _, m := range members {
-		w.members[m.Key()], w.clocks[m.Key()] = m, map[string]StandbyClock{}
+		// The writer's standby has followed for a while when a test begins.
+		since := w.now.Add(-StandbyHold)
+		w.members[m.Key()], w.clocks[m.Key()] = m, map[string]StandbyClock{primary: {CaughtUpSince: since, StreamsSince: since}}
 		w.stateful[m.Key()] = m.Stateful
 		w.files[m.Key()] = map[string]FileView{}
 		w.live[m.Key()] = map[string]*MemberStatus{}
@@ -98,7 +100,7 @@ func (w *world) view() View {
 	v.Standbys = w.clocks
 	for k, m := range w.members {
 		for _, r := range m.Regions {
-			w.clocks[k][r] = w.clocks[k][r].Next(v.Regions[r], k, w.now)
+			w.clocks[k][r] = w.clocks[k][r].Next(v.Regions[r], k, v.Files[k][r].Fields.PeerLost, w.now)
 		}
 	}
 	return v
@@ -390,6 +392,11 @@ func TestRegionLoss_PolicyOn_PromotesSurvivorWithoutToken(t *testing.T) {
 		t.Fatalf("a still runs as the old writer: %+v", res)
 	}
 	w.apply()
+	// It follows now, but not yet for long enough to be believed.
+	if res = Plan(g[0], rec, w.view(), p); res.Commit != nil || res.Outcome != OutcomeBlocked {
+		t.Fatalf("a has followed for a moment only: %+v", res)
+	}
+	w.now = w.now.Add(StandbyHold)
 	res = Plan(g[0], rec, w.view(), p)
 	if res.Commit == nil || res.Commit.Region != "b" || res.Commit.Fields.Primary != "a" {
 		t.Fatalf("want planned move back starting at b: %+v", res)

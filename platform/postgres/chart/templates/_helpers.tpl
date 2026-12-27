@@ -693,34 +693,68 @@ promotionToken: {{ $tok | quote }}
      therefore confirmed by a standby in the region that can be lost, and the
      other region followed asynchronously.
 
-     UNDER THE CONTRACT the only name in the list is the other region's member
-     (a streaming member's application_name is its Cluster name), and
-     maxStandbyNamesFromCluster 0 keeps the local instances out. A commit
-     returns when the other region has it: the consistency side of CAP and of
-     PACELC (docs/adr/0004). While the other region does not answer, writes
-     wait. When it is LOST, or its member no longer streams, for longer than
-     regionLossSeconds, Continuum commits database.topology.peerLost to this
-     region's file: the name goes, and CNPG lists the instances of this region
-     again, so a confirmed write is still on two machines.
+     UNDER THE CONTRACT a commit returns when TWO standbys have it on disk: the
+     other region's member (a streaming member's application_name is its Cluster
+     name) and one instance of this region: `FIRST 2 (<other member>, <local>)`.
+     Losing the other region, or the primary's node here, then loses no
+     confirmed write: the consistency side of CAP and of PACELC.
+       - The list has exactly these two names. A third would let two local
+         instances confirm a write that the other region does not have.
+       - maxStandbyNamesFromCluster 1 leaves the choice of the local name to
+         CNPG, which takes a READY standby first: when the named one falls away,
+         CNPG names another instance and reloads, and the waiting commits go on.
+         That needs a second local standby, so two instances are refused.
+       - failoverQuorum lets CNPG promote inside this region only when the
+         instance named here is there to be promoted. While it is not, CNPG
+         waits for it, and never promotes one that may lack a confirmed write.
+     A region of one instance has no local standby: there the other region's
+     member is the only name, and the failover goes to it.
+
+     While the other region does not answer, writes wait. When it is LOST, or
+     its member no longer follows, for longer than regionLossSeconds, Continuum
+     commits database.topology.peerLost to this region's file: its name goes,
+     and CNPG lists the instances of this region, so a confirmed write is still
+     on two machines.
 
      WITHOUT the contract the body is unchanged: nothing there could release the
      fence when the other region is lost. */ -}}
 {{- define "bp-postgres.synchronous" -}}
 {{- $num := int (default 1 .Values.topology.replication.sync.numSync) -}}
+{{- $contract := eq (include "bp-postgres.contractActive" .) "true" -}}
+{{- $pinned := and $contract (ne (include "bp-postgres.peerLost" .) "true") -}}
+{{- $ha := int (default 3 .Values.topology.haInstances) -}}
+{{- $local := and $pinned (gt $ha 1) -}}
+{{- if and $contract (ne $num 1) -}}
+{{- fail (printf "bp-postgres: topology.replication.sync.numSync is %d, but the other region has one member: with the openova.topology contract it must be 1, or no write is ever confirmed" $num) -}}
+{{- end -}}
+{{- if and $contract (eq $ha 2) -}}
+{{- fail "bp-postgres: topology.haInstances is 2: with the openova.topology contract a region has one instance, or at least three, so that a restart of the synchronous local standby does not stop every write" -}}
+{{- end -}}
 method: first
-number: {{ $num }}
+number: {{ ternary 2 $num $local }}
 dataDurability: required
-{{- if eq (include "bp-postgres.contractActive" .) "true" }}
-{{- if ne $num 1 }}
-{{- fail (printf "bp-postgres: topology.replication.sync.numSync is %d, but the other region has one member: with the openova.topology contract it must be 1, or no write is ever confirmed" $num) }}
-{{- end }}
-{{- if ne (include "bp-postgres.peerLost" .) "true" }}
+{{- if $pinned }}
 {{- $t := include "openova.topology.get" . | fromJson }}
-maxStandbyNamesFromCluster: 0
+{{- if $local }}
+failoverQuorum: true
+{{- end }}
+maxStandbyNamesFromCluster: {{ ternary 1 0 $local }}
 standbyNamesPre:
   - {{ include "bp-postgres.memberName" (dict "ctx" . "region" (first $t.peers)) | quote }}
 {{- end }}
-{{- end }}
+{{- end -}}
+
+{{- /* The writer's `synchronous_commit`. UNDER THE CONTRACT it is `on`: a commit
+     waits until each named standby has the write on its DISK. That is all the
+     fence promises, because a promoted member first replays everything it has
+     received. `remote_apply` would also wait for the replay, so a standby that
+     receives but does not replay (a paused or conflicting replay) would stop
+     every write without protecting any; Continuum reports such a member and
+     does not begin a move to it. No consumer reads from a standby. */ -}}
+{{- define "bp-postgres.syncCommit" -}}
+{{- if eq (include "bp-postgres.contractActive" .) "true" -}}on
+{{- else -}}{{ default "remote_apply" .Values.topology.replication.sync.commit }}
+{{- end -}}
 {{- end -}}
 
 {{- /* Both members as externalClusters (CNPG's distributed topology lists
