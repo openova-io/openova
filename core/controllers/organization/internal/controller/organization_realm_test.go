@@ -116,17 +116,18 @@ func TestRealmMembersReadsTheRoster(t *testing.T) {
 	}
 }
 
-// An Organization may be called what the Sovereign calls its own realm. Its
-// realm must then neither be written nor removed.
+// An Organization may be called what the Sovereign calls its own realm. That
+// realm is then neither written nor removed, and the removal of the
+// Organization goes on.
 func TestTheSovereignsOwnRealmsAreNoOrganizations(t *testing.T) {
 	for _, slug := range []string{"", "master", "sovereign"} {
 		book := &registrarBook{}
 		kc, realms := refusingRealms(t, nil, book)
-		if _, err := realms.EnsureRealm(context.Background(), OrganizationRealm{Slug: slug}); err == nil {
-			t.Errorf("realm %q was accepted for an Organization", slug)
+		if _, err := realms.EnsureRealm(context.Background(), OrganizationRealm{Slug: slug}); !errors.Is(err, errReservedRealm) {
+			t.Errorf("realm %q: %v, want the name refused", slug, err)
 		}
-		if err := realms.DeleteRealm(context.Background(), slug); err == nil {
-			t.Errorf("realm %q was accepted for removal", slug)
+		if err := realms.DeleteRealm(context.Background(), slug); err != nil {
+			t.Errorf("realm %q holds the removal of its Organization: %v", slug, err)
 		}
 		if len(kc.seen) > 0 || len(book.deleted) > 0 {
 			t.Errorf("realm %q: Keycloak was called %v, the store %v", slug, kc.seen, book.deleted)
@@ -141,6 +142,10 @@ func TestARealmOfSomebodyElseIsLeftAlone(t *testing.T) {
 	for name, answers := range map[string]map[string]kcAnswer{
 		"refused at the look":   {"GET /acme": refused, "DELETE /acme": refused},
 		"refused at the change": {"GET /acme": {http.StatusOK, `{"realm":"acme"}`}, "PUT /acme": refused, "DELETE /acme": refused},
+		"marked as another's": {
+			"GET /acme":    {http.StatusOK, `{"realm":"acme","attributes":{"` + organizationAttribute + `":"globex"}}`},
+			"DELETE /acme": {http.StatusNoContent, ``},
+		},
 	} {
 		t.Run(name, func(t *testing.T) {
 			book := &registrarBook{}

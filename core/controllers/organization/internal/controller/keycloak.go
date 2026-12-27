@@ -59,6 +59,8 @@ type KeycloakClient interface {
 
 	// EnsureGroupMembers makes the members of the group exactly the people
 	// with these e-mail addresses, creating an account where there is none.
+	// Every account is judged, also after one was refused: the refusals come
+	// back joined, each an *accountError.
 	EnsureGroupMembers(ctx context.Context, groupID string, emails []string) error
 
 	// EnsureIdentityProvider find-or-creates a realm IdP, replacing

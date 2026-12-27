@@ -18,9 +18,10 @@ const groupMembersPage = 100
 
 // kcUser is the part of a Keycloak user this file reads.
 type kcUser struct {
-	ID            string `json:"id"`
-	Email         string `json:"email"`
-	EmailVerified bool   `json:"emailVerified"`
+	ID            string              `json:"id"`
+	Email         string              `json:"email"`
+	EmailVerified bool                `json:"emailVerified"`
+	Attributes    map[string][]string `json:"attributes"`
 }
 
 // address is the account's e-mail as the roster is compared with it.
@@ -31,6 +32,16 @@ func (u kcUser) address() string { return strings.ToLower(strings.TrimSpace(u.Em
 // right given to it is a right given to a stranger.
 var errAddressNotProven = errors.New("keycloak: the account with this owner's e-mail address has not proven that it owns the mailbox, " +
 	"so it gets no access: a sovereign-admin gives that account its own address back or removes it, and the owner then gets an account of their own")
+
+// accountError is the refusal of one account. It says whose, so the caller can
+// go on with everybody else.
+type accountError struct {
+	Email string
+	Err   error
+}
+
+func (e *accountError) Error() string { return e.Email + ": " + e.Err.Error() }
+func (e *accountError) Unwrap() error { return e.Err }
 
 // ownerEmails returns the e-mail of every entry of the owner roster of org.
 func ownerEmails(org *orgapi.Organization) []string {
@@ -52,6 +63,11 @@ func ownerEmails(org *orgapi.Organization) []string {
 //
 // An account whose address is not verified is nobody's on the roster: it loses
 // the group, and an owner's place is refused to it (errAddressNotProven).
+//
+// Every account is judged, also after one was refused: who leaves the roster is
+// removed first, and one owner's refusal holds nobody else's place or removal.
+// What was refused comes back together, each as an accountError; any other
+// error means that the group was not looked at.
 //
 // A write that lost a race (the account was created, or the member left,
 // between the read and the write) is an error or a re-read here and settles at
@@ -81,6 +97,8 @@ func (k *LiveKeycloak) EnsureGroupMembers(ctx context.Context, groupID string, e
 		return err
 	}
 
+	var refused []error
+	refuse := func(email string, err error) { refused = append(refused, &accountError{Email: email, Err: err}) }
 	have := map[string]bool{}
 	for _, m := range members {
 		if want[m.address()] && m.EmailVerified {
@@ -88,7 +106,7 @@ func (k *LiveKeycloak) EnsureGroupMembers(ctx context.Context, groupID string, e
 			continue
 		}
 		if _, err := k.adminDo(ctx, tok, http.MethodDelete, membershipPath(realm, m.ID, groupID), nil); err != nil {
-			return err
+			refuse(m.address(), err)
 		}
 	}
 	for _, email := range order {
@@ -97,13 +115,14 @@ func (k *LiveKeycloak) EnsureGroupMembers(ctx context.Context, groupID string, e
 		}
 		id, err := k.ensureUser(ctx, tok, realm, email)
 		if err != nil {
-			return err
+			refuse(email, err)
+			continue
 		}
 		if _, err := k.adminDo(ctx, tok, http.MethodPut, membershipPath(realm, id, groupID), nil); err != nil {
-			return err
+			refuse(email, err)
 		}
 	}
-	return nil
+	return errors.Join(refused...)
 }
 
 // membershipPath is the Admin REST path of one user's place in one group.
@@ -116,11 +135,16 @@ func (k *LiveKeycloak) groupMembers(ctx context.Context, tok, realm, groupID str
 	return k.accounts(ctx, tok, realm+"/groups/"+url.PathEscape(groupID)+"/members")
 }
 
-// accounts reads a list of accounts to its end, page by page.
+// accounts reads a list of accounts to its end, page by page. list may carry a
+// query.
 func (k *LiveKeycloak) accounts(ctx context.Context, tok, list string) ([]kcUser, error) {
 	var all []kcUser
+	sep := "?"
+	if strings.Contains(list, "?") {
+		sep = "&"
+	}
 	for {
-		path := list + "?first=" + strconv.Itoa(len(all)) + "&max=" + strconv.Itoa(groupMembersPage)
+		path := list + sep + "first=" + strconv.Itoa(len(all)) + "&max=" + strconv.Itoa(groupMembersPage)
 		var page []kcUser
 		if err := k.adminGet(ctx, tok, path, &page); err != nil {
 			return nil, err
@@ -133,9 +157,9 @@ func (k *LiveKeycloak) accounts(ctx context.Context, tok, list string) ([]kcUser
 }
 
 // ensureUser returns the id of the account with this e-mail and creates the
-// account when there is none, as a member of the named groups from the start.
-// An account that has not proven the address is refused, never adopted.
-func (k *LiveKeycloak) ensureUser(ctx context.Context, tok, realm, email string, groups ...string) (string, error) {
+// account when there is none. An account that has not proven the address is
+// refused, never adopted.
+func (k *LiveKeycloak) ensureUser(ctx context.Context, tok, realm, email string) (string, error) {
 	id, err := k.userIDByEmail(ctx, tok, realm, email)
 	if err != nil || id != "" {
 		return id, err
@@ -146,9 +170,6 @@ func (k *LiveKeycloak) ensureUser(ctx context.Context, tok, realm, email string,
 		"emailVerified":   true,
 		"enabled":         true,
 		"requiredActions": []string{},
-	}
-	if len(groups) > 0 {
-		account["groups"] = groups
 	}
 	_, createErr := k.adminDo(ctx, tok, http.MethodPost, realm+"/users", account)
 	// Read back in both cases: the create answers no body, and a refused one
@@ -177,7 +198,7 @@ func (k *LiveKeycloak) userIDByEmail(ctx context.Context, tok, realm, email stri
 			continue
 		}
 		if !u.EmailVerified {
-			return "", fmt.Errorf("%w (%s)", errAddressNotProven, email)
+			return "", errAddressNotProven
 		}
 		return u.ID, nil
 	}

@@ -717,14 +717,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		"org":  {org.Spec.Slug},
 		"tier": {org.Spec.Tier},
 	}
-	kcID, kcPath, kcRealm, err := r.Keycloak.EnsureGroup(ctx, "/"+org.Spec.Slug, kcAttrs)
-	if err != nil {
-		return fail("KeycloakGroupFailed", err.Error())
-	}
-	// Its members are the owner roster: the `groups` claim of a sign-in
-	// carries the group's name, and the workspace's gate admits by it.
-	if err := r.Keycloak.EnsureGroupMembers(ctx, kcID, ownerEmails(&org)); err != nil {
-		return fail("KeycloakGroupMembersFailed", err.Error())
+	kcID, kcPath, kcRealm, groupErr := r.Keycloak.EnsureGroup(ctx, "/"+org.Spec.Slug, kcAttrs)
+	groupReason := "KeycloakGroupFailed"
+	if groupErr == nil {
+		// Its members are the owner roster: the `groups` claim of a sign-in
+		// carries the group's name, and the workspace's gate admits by it.
+		groupReason = "KeycloakGroupMembersFailed"
+		groupErr = r.Keycloak.EnsureGroupMembers(ctx, kcID, ownerEmails(&org))
 	}
 
 	// 1b. The Organization's own realm (ADR-0050), after the members above:
@@ -732,7 +731,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// Sovereign realm, whose verified address the realm's sign-in links to.
 	// Applications sign in with the realm, so a failure fails the reconcile,
 	// which is tried again. Switched off, it returns State=Disabled, ok=true.
-	realmStatus, realmOK := r.reconcilePerOrgRealm(ctx, &org)
+	//
+	// It runs also after a refusal above, which is reported behind it: the
+	// refusal of one owner must not leave an account to somebody who was taken
+	// off the roster.
+	realmStatus, realmOK := r.reconcilePerOrgRealm(ctx, &org, rosterAfter(realmMembers(&org), groupErr))
+	if groupErr != nil {
+		message := groupErr.Error()
+		if !realmOK {
+			message += "; the Organization's own realm: " + realmStatus.LastError
+		}
+		return fail(groupReason, message)
+	}
 	if !realmOK {
 		return fail("PerOrgRealmFailed", realmStatus.LastError)
 	}

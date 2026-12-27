@@ -187,13 +187,30 @@ func TestEnsureGroupMembers_AMemberWithAnAddressNotProvenLeaves(t *testing.T) {
 	t.Parallel()
 	s, kc := newSimGroupKC(t, "owner@acme.example", "stays@acme.example")
 	s.unverified = map[string]bool{"owner@acme.example": true}
-	// The person who is not refused is served first, the refusal is reported.
-	err := kc.EnsureGroupMembers(context.Background(), "g1", []string{"stays@acme.example", "owner@acme.example"})
+	err := kc.EnsureGroupMembers(context.Background(), "g1", []string{"owner@acme.example", "stays@acme.example"})
 	if !errors.Is(err, errAddressNotProven) {
 		t.Errorf("error = %v, want the refusal", err)
 	}
 	if !slices.Equal(s.members, []string{"stays@acme.example"}) {
 		t.Errorf("members = %v, want the account without a proven address gone", s.members)
+	}
+}
+
+// One account that is refused holds nobody else's: whoever left goes, whoever
+// came is added, and every refusal is reported.
+func TestEnsureGroupMembers_ARefusalHoldsNobodyElse(t *testing.T) {
+	t.Parallel()
+	s, kc := newSimGroupKC(t, "held@acme.example", "left@acme.example")
+	s.users["owner@acme.example"] = "id-somebody-else"
+	s.unverified = map[string]bool{"owner@acme.example": true}
+	s.refuse = "DELETE /admin/realms/sovereign/users/id-held"
+	err := kc.EnsureGroupMembers(context.Background(), "g1", []string{"owner@acme.example", "new@acme.example"})
+	if !errors.Is(err, errAddressNotProven) || !strings.Contains(err.Error(), "owner@acme.example") ||
+		!strings.Contains(err.Error(), "held@acme.example") {
+		t.Errorf("error = %v, want both refusals with their addresses", err)
+	}
+	if want := []string{"held@acme.example", "new@acme.example"}; !slices.Equal(s.members, want) {
+		t.Errorf("members = %v, want %v", s.members, want)
 	}
 }
 

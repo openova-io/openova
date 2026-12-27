@@ -3,10 +3,11 @@
 //
 // The group /<slug> of the SOVEREIGN realm (EnsureGroup) says who belongs to
 // the Organization at the platform. The realm <slug> is what the applications
-// the Organization bought sign their users in with: its accounts are the
-// Organization's people and no one else's. OrganizationRealms
-// (organization_realm.go) writes the realm piece by piece and reads each piece
-// back; this file decides when it runs and what the status says.
+// the Organization bought sign their users in with: the Organization's people
+// have their accounts there, and an application may keep its own users beside
+// them. OrganizationRealms (organization_realm.go) writes the realm piece by
+// piece and reads each piece back; this file decides when it runs, with which
+// people, and what the status says.
 //
 // Status: Ready only after the whole realm was read back as it should be.
 // Failed names the piece and fails the reconcile, which is tried again: the
@@ -53,8 +54,8 @@ const PerOrgRealmFinalizer = "orgs.openova.io/per-org-realm"
 // succeeded (false → the caller should fail the Reconcile so it requeues,
 // since the realm is auth-critical). When the feature is disabled the
 // status is State=Disabled and ok=true (a disabled feature is not a
-// failure).
-func (r *Reconciler) reconcilePerOrgRealm(ctx context.Context, org *orgapi.Organization) (orgapi.PerOrgRealmStatus, bool) {
+// failure). members is the roster the realm is kept to (rosterAfter).
+func (r *Reconciler) reconcilePerOrgRealm(ctx context.Context, org *orgapi.Organization, members []RealmMember) (orgapi.PerOrgRealmStatus, bool) {
 	if !r.PerOrgRealmEnabled {
 		return orgapi.PerOrgRealmStatus{
 			State:     "Disabled",
@@ -71,7 +72,7 @@ func (r *Reconciler) reconcilePerOrgRealm(ctx context.Context, org *orgapi.Organ
 	realmName, err := r.Realms.EnsureRealm(ctx, OrganizationRealm{
 		Slug:        org.Spec.Slug,
 		DisplayName: org.Spec.DisplayName,
-		Members:     realmMembers(org),
+		Members:     members,
 		// A realm profile brings its own browser flow (reconcileRealmProfile).
 		OwnSignInFlow: strings.TrimSpace(org.Annotations[RealmProfileAnnotation]) != "",
 	})
@@ -88,6 +89,46 @@ func (r *Reconciler) reconcilePerOrgRealm(ctx context.Context, org *orgapi.Organ
 		RealmName: realmName,
 		State:     "Ready",
 	}, true
+}
+
+// rosterAfter is the roster the realm is kept to when the group step before it
+// answered groupErr. Whoever left the Organization's roster is missing here in
+// every case, so a refusal of one person holds nobody else's removal.
+//
+//   - An address the Sovereign's realm has not proven is left out: whoever
+//     typed it in there would otherwise be linked to this person's account, so
+//     the account goes until the address is settled.
+//   - Any other refusal leaves the person as they are (RealmMember.Held). One
+//     that names no person means that nobody was looked at: all are held.
+func rosterAfter(members []RealmMember, groupErr error) []RealmMember {
+	if groupErr == nil {
+		return members
+	}
+	refusals := []error{groupErr}
+	if joined, ok := groupErr.(interface{ Unwrap() []error }); ok {
+		refusals = joined.Unwrap()
+	}
+	all, unproven, held := false, map[string]bool{}, map[string]bool{}
+	for _, err := range refusals {
+		var one *accountError
+		switch {
+		case !errors.As(err, &one):
+			all = true
+		case errors.Is(err, errAddressNotProven):
+			unproven[one.Email] = true
+		default:
+			held[one.Email] = true
+		}
+	}
+	out := make([]RealmMember, 0, len(members))
+	for _, m := range members {
+		if unproven[m.Email] {
+			continue
+		}
+		m.Held = all || held[m.Email]
+		out = append(out, m)
+	}
+	return out
 }
 
 // teardownPerOrgRealm runs OrganizationRealms.DeleteRealm when the Organization is

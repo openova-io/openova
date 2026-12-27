@@ -12,9 +12,11 @@ package controller
 //     a second one, so "Ready" is always something that was read.
 //   - Creation and repair are the same path: a realm that was half made by a
 //     pass that failed is completed by the next one, piece by piece.
-//   - Only the people of the Organization's roster have an account. A person
+//   - The people of the Organization's roster have an account here. A person
 //     the Sovereign knows but the roster does not is refused at the first
-//     sign-in; a person who leaves the roster loses the account.
+//     sign-in; a person who leaves the roster loses the account. The accounts
+//     an application makes for its own users are left alone
+//     (organization_realm_members.go).
 //
 // Two service accounts are used, each with the least that does the work: one
 // of realm `master` that may create realms and administers only those it
@@ -30,6 +32,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"reflect"
 	"slices"
 	"strings"
 
@@ -50,10 +53,10 @@ const (
 	// Organization's applications with: it reaches this one realm.
 	registrarClientID = "application-registrar"
 
-	// organizationAttribute marks a broker client in the Sovereign's realm as
-	// this controller's, with the Organization it belongs to. A client of that
-	// name without the mark is somebody else's: it is neither taken over nor
-	// deleted.
+	// organizationAttribute marks what this controller made, with the
+	// Organization it belongs to: the realm, each member's account in it and
+	// the broker client in the Sovereign's realm. An account or a client
+	// without the mark is somebody else's: it is neither taken over nor deleted.
 	organizationAttribute = "openova.organization"
 
 	// registrarVersionAttribute holds, on the registrar client, the version of
@@ -76,6 +79,10 @@ var registrarRoles = []string{"manage-clients", "query-clients", "view-clients",
 // administrator: the controller's account has no right on it.
 var errRealmNotOurs = errors.New("the realm exists and was made by another administrator: it is left as it is")
 
+// errReservedRealm refuses the names of the platform's own realms.
+var errReservedRealm = errors.New("this name belongs to a realm of the platform itself, so the Organization gets no sign-in realm: " +
+	"delete it and create it again under another name")
+
 // OrganizationRealm is the wanted state of one Organization's realm.
 type OrganizationRealm struct {
 	// Slug names the realm.
@@ -93,6 +100,9 @@ type OrganizationRealm struct {
 type RealmMember struct {
 	Email string
 	Group string
+	// Held keeps the account the person has and makes none where there is none:
+	// the Sovereign's realm has not answered for this person (rosterAfter).
+	Held bool
 }
 
 // OrganizationRealms keeps the realms of the Organizations.
@@ -196,7 +206,7 @@ func (l *LiveOrganizationRealms) ApplyRealmProfile(ctx context.Context, realm st
 // nameAllowed refuses the realms that are the Sovereign's own.
 func (l *LiveOrganizationRealms) nameAllowed(slug string) error {
 	if slug == "" || slug == "master" || slug == l.sovereign.realm {
-		return fmt.Errorf("realm %q: the name is not an Organization's", slug)
+		return fmt.Errorf("realm %q: %w", slug, errReservedRealm)
 	}
 	return nil
 }
@@ -236,8 +246,14 @@ type realmPass struct {
 	firstLoginFlow string
 	broker         clientSecret
 
-	piece string
-	wrote []string
+	// realmAttributes are the realm's as they were read, marked whether the
+	// mark of this Organization is among them.
+	realmAttributes map[string]any
+	marked          bool
+
+	piece   string
+	wrote   []string
+	refused []error // what was refused to single accounts
 }
 
 // clientSecret is a confidential client with the secret Keycloak holds for it.
@@ -263,12 +279,14 @@ func (l *LiveOrganizationRealms) pass(ctx context.Context, want OrganizationReal
 		{"settings", p.settings},
 		{"user profile", p.userProfile},
 		{"groups", p.groups},
+		// As early as it can: whoever left the roster loses the account also
+		// when a later piece fails.
+		{"members", p.members},
 		{"client scopes", p.clientScopes},
 		{"sign-in flow", p.signInFlow},
 		{"first sign-in flow", p.firstSignInFlow},
 		{"broker client", p.brokerClient},
 		{"identity provider", p.identityProvider},
-		{"members", p.members},
 		{"registrar client", p.registrarClient},
 	}
 	var err error
@@ -283,6 +301,9 @@ func (l *LiveOrganizationRealms) pass(ctx context.Context, want OrganizationReal
 		if err := s.run(ctx); err != nil {
 			return nil, fmt.Errorf("%s: %w", s.piece, err)
 		}
+	}
+	if err := errors.Join(p.refused...); err != nil {
+		return nil, fmt.Errorf("members: %w", err)
 	}
 	return p.wrote, nil
 }
@@ -341,15 +362,25 @@ func (p *realmPass) settings(ctx context.Context) error {
 		return fmt.Errorf("%w (%w)", errRealmNotOurs, err)
 	case hasStatus(err, http.StatusNotFound):
 		p.changed()
-		if _, err := p.master.adminDo(ctx, p.masterTok, http.MethodPost, "", want); err != nil {
+		marked := overlay(want, map[string]any{"attributes": map[string]any{organizationAttribute: p.want.Slug}})
+		if _, err := p.master.adminDo(ctx, p.masterTok, http.MethodPost, "", marked); err != nil {
 			return err
 		}
+		p.marked = true
 		// The right on the new realm came with its creation: only a token
 		// minted after it carries it.
 		p.masterTok, err = p.master.serviceAccountToken(ctx)
 		return err
 	case err != nil:
 		return err
+	}
+	p.realmAttributes, _ = observed["attributes"].(map[string]any)
+	switch text(p.realmAttributes[organizationAttribute]) {
+	case p.want.Slug:
+		p.marked = true
+	case "": // made before the mark existed: members sets it
+	default:
+		return errRealmNotOurs
 	}
 	if !differs(want, observed) {
 		return nil
@@ -365,17 +396,27 @@ func (p *realmPass) settings(ctx context.Context) error {
 
 // userProfile lets a person in who gave no first or last name: the account is
 // made from the roster, which holds an address and a role. The address is what
-// ties the account to the roster, so only an administrator changes it.
+// ties the account to the roster, so only an administrator changes it. The mark
+// of a member's account is an administrator's alone, to read and to write: a
+// person can neither put it on their account nor take it off.
 func (p *realmPass) userProfile(ctx context.Context) error {
 	var profile map[string]any
 	if err := p.get(ctx, "/users/profile", &profile); err != nil {
 		return err
 	}
 	attributes, _ := profile["attributes"].([]any)
-	differ := false
+	admin := []any{"admin"}
+	differ, declared := false, false
 	for _, a := range attributes {
 		attribute, _ := a.(map[string]any)
 		switch attribute["name"] {
+		case organizationAttribute:
+			declared = true
+			only := map[string]any{"view": admin, "edit": admin}
+			if !reflect.DeepEqual(attribute["permissions"], only) {
+				attribute["permissions"] = only
+				differ = true
+			}
 		case "firstName", "lastName":
 			if _, required := attribute["required"]; required {
 				delete(attribute, "required")
@@ -389,6 +430,15 @@ func (p *realmPass) userProfile(ctx context.Context) error {
 			attribute["permissions"] = map[string]any{"view": []any{"admin", "user"}, "edit": []any{"admin"}}
 			differ = true
 		}
+	}
+	if !declared {
+		profile["attributes"] = append(attributes, map[string]any{
+			"name":        organizationAttribute,
+			"displayName": "Member of the Organization",
+			"permissions": map[string]any{"view": admin, "edit": admin},
+			"multivalued": false,
+		})
+		differ = true
 	}
 	if !differ {
 		return nil
@@ -675,82 +725,6 @@ func (p *realmPass) identityProvider(ctx context.Context) error {
 	return p.write(ctx, http.MethodPut, providerPath+"/"+brokerAlias, overlay(have, want))
 }
 
-// members makes the accounts of the realm exactly the roster, each in the one
-// group of its role. It looks at every account, not at the groups' members: a
-// pass cut between two writes leaves an account in no group, and an account in
-// no group still signs in.
-//
-// An account that is not on the roster, or whose address is not verified, is
-// removed: this realm keeps nothing of its own in an account, and a person on
-// the roster gets a new one at once, linked again at the next sign-in.
-func (p *realmPass) members(ctx context.Context) error {
-	want := make(map[string]string, len(p.want.Members))
-	for _, m := range p.want.Members {
-		want[strings.ToLower(strings.TrimSpace(m.Email))] = m.Group
-	}
-	accounts, err := p.master.accounts(ctx, p.masterTok, p.base+"/users")
-	if err != nil {
-		return err
-	}
-	in := map[string]map[string]bool{} // group -> the ids of its accounts
-	for _, group := range realmGroups {
-		users, err := p.master.groupMembers(ctx, p.masterTok, p.base, p.groupIDs[group])
-		if err != nil {
-			return err
-		}
-		in[group] = make(map[string]bool, len(users))
-		for _, u := range users {
-			in[group][u.ID] = true
-		}
-	}
-	placed := map[string]bool{}
-	for _, u := range accounts {
-		group, known := want[u.address()]
-		if !known || !u.EmailVerified {
-			if err := p.write(ctx, http.MethodDelete, "/users/"+url.PathEscape(u.ID), nil); err != nil {
-				return err
-			}
-			continue
-		}
-		placed[u.address()] = true
-		// The new group comes before the old one goes: whoever is cut off
-		// between the two has a group too many, never none.
-		if !in[group][u.ID] {
-			if err := p.write(ctx, http.MethodPut, p.membership(u.ID, group), nil); err != nil {
-				return err
-			}
-		}
-		for _, other := range realmGroups {
-			if other == group || !in[other][u.ID] {
-				continue
-			}
-			if err := p.write(ctx, http.MethodDelete, p.membership(u.ID, other), nil); err != nil {
-				return err
-			}
-		}
-	}
-	for _, m := range p.want.Members {
-		email := strings.ToLower(strings.TrimSpace(m.Email))
-		if placed[email] {
-			continue
-		}
-		p.changed()
-		id, err := p.master.ensureUser(ctx, p.masterTok, p.base, email, m.Group)
-		if err != nil {
-			return err
-		}
-		if err := p.write(ctx, http.MethodPut, p.membership(id, m.Group), nil); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// membership is the path of one account's place in one of the realm's groups.
-func (p *realmPass) membership(userID, group string) string {
-	return "/users/" + url.PathEscape(userID) + "/groups/" + url.PathEscape(p.groupIDs[group])
-}
-
 // registrarClient keeps the client the SSO bridge registers applications with:
 // its roles, and the stored copy of its secret.
 func (p *realmPass) registrarClient(ctx context.Context) error {
@@ -846,14 +820,28 @@ func (p *realmPass) registrarRoles(ctx context.Context, clientUUID string) error
 }
 
 // DeleteRealm removes the realm first: with it go the accounts and every
-// application's client. What it leaves on a failure the next call removes.
+// application's client. What it leaves on a failure the next call removes. A
+// realm of the platform itself was never made here: nothing of it is touched,
+// and an Organization that carries such a name can go.
 func (l *LiveOrganizationRealms) DeleteRealm(ctx context.Context, slug string) error {
-	if err := l.nameAllowed(slug); err != nil {
-		return err
+	if errors.Is(l.nameAllowed(slug), errReservedRealm) {
+		return nil
 	}
 	tok, err := l.master.serviceAccountToken(ctx)
 	if err != nil {
 		return fmt.Errorf("realm %s: sign-in to realm master: %w", slug, err)
+	}
+	var realm struct {
+		Attributes map[string]string `json:"attributes"`
+	}
+	if err := l.master.adminGet(ctx, tok, url.PathEscape(slug), &realm); err != nil && !hasStatus(err, http.StatusNotFound) {
+		if hasStatus(err, http.StatusForbidden) {
+			err = fmt.Errorf("%w (%w)", errRealmNotOurs, err)
+		}
+		return fmt.Errorf("realm %s: %w", slug, err)
+	}
+	if mark := realm.Attributes[organizationAttribute]; mark != "" && mark != slug {
+		return fmt.Errorf("realm %s: %w", slug, errRealmNotOurs)
 	}
 	if _, err := l.master.adminDo(ctx, tok, http.MethodDelete, url.PathEscape(slug), nil); err != nil && !hasStatus(err, http.StatusNotFound) {
 		if hasStatus(err, http.StatusForbidden) {
