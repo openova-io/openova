@@ -542,7 +542,7 @@ func ServingHandler(o *Observer) http.Handler {
 // GET /v1/clusters?namespace=<ns>&name=<cluster>. It lets a peer region's
 // readiness probe confirm a cross-region synchronous standby it cannot see
 // through its own API server (ADR-0015 D1 removed cross-region kubeconfigs;
-// D7 Serving needs the standby's state — live hw307 2026-11-11, Refs #7067).
+// D7 Serving needs the standby's state, Refs #7067).
 // Read-only. found=false when the Cluster does not exist here.
 func ClusterHandler(o *Observer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
