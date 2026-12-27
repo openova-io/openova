@@ -16,6 +16,8 @@ import (
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+
+	"github.com/openova-io/openova/core/controllers/pkg/serving"
 )
 
 type fakeProber struct {
@@ -59,7 +61,7 @@ func d7RegionServing(t *testing.T, app *unstructured.Unstructured) map[string]in
 
 // gatewayRoute builds the live acmewalk307 shape: an HTTPRoute labelled with
 // the HR's instance, parented on kube-system/cilium-gateway-console, and that
-// gateway's Service (ports 8080/8443).
+// gateway's Service (ports 8080/8443, the address of an edge node in its status).
 func gatewayRoute(ns, hr, host string) []*unstructured.Unstructured {
 	rt := &unstructured.Unstructured{}
 	rt.SetAPIVersion("gateway.networking.k8s.io/v1")
@@ -79,7 +81,9 @@ func gatewayRoute(ns, hr, host string) []*unstructured.Unstructured {
 	svc.SetKind("Service")
 	svc.SetNamespace("kube-system")
 	svc.SetName("cilium-gateway-cilium-gateway-console")
+	svc.Object["status"] = map[string]interface{}{"loadBalancer": map[string]interface{}{"ingress": []interface{}{map[string]interface{}{"ip": "192.0.2.11"}}}}
 	svc.Object["spec"] = map[string]interface{}{
+		"clusterIP": "10.43.0.7",
 		"ports": []interface{}{
 			map[string]interface{}{"name": "port-8080", "port": int64(8080)},
 			map[string]interface{}{"name": "port-8443", "port": int64(8443)},
@@ -171,7 +175,7 @@ func TestD7_SyncStandbyStreaming_Serving(t *testing.T) {
 }
 
 // TestD7_HTTPProbe_503_ServingFalse and _200_Serving — the endpoint probe
-// goes through the region gateway Service with Host = route hostname.
+// goes through the region's gateway with Host = route hostname.
 func TestD7_HTTPProbe_503_ServingFalse(t *testing.T) {
 	r := newAppOverCNPG(t, gatewayRoute("acme", "obs-mgmt-a", "obs.acme.omani.homes")...)
 	fp := &fakeProber{code: 503}
@@ -189,18 +193,34 @@ func TestD7_HTTPProbe_503_ServingFalse(t *testing.T) {
 		t.Fatalf("prober never called")
 	}
 	c := fp.calls[0]
-	if c.Addr != "cilium-gateway-cilium-gateway-console.kube-system.svc.cluster.local:8443" || !c.TLS || c.Host != "obs.acme.omani.homes" || c.Path != "/" {
-		t.Fatalf("probe target = %+v, want TLS via the gateway Service :8443 with Host=route host, path /", c)
+	if c.Addr != "192.0.2.11:8443" || !c.TLS || c.Host != "obs.acme.omani.homes" || c.Path != "/" {
+		t.Fatalf("probe target = %+v, want TLS via the gateway's load balancer address :8443 with Host=route host, path /", c)
 	}
 }
 
 func TestD7_HTTPProbe_TransportError_ServingFalse(t *testing.T) {
 	r := newAppOverCNPG(t, gatewayRoute("acme", "obs-mgmt-a", "obs.acme.omani.homes")...)
-	r.Prober = &fakeProber{err: errors.New("dial tcp: i/o timeout")}
+	r.Prober = &fakeProber{err: errors.New("read tcp: connection reset by peer")}
 	reconcileFromCluster(t, r, "acme", "obs")
 	got := readApp(t, r, "acme", "obs")
-	if s := d7Cond(t, d7AppConds(t, got), ConditionServing); s["status"] != "False" || !strings.Contains(s["message"].(string), "i/o timeout") {
+	if s := d7Cond(t, d7AppConds(t, got), ConditionServing); s["status"] != "False" || !strings.Contains(s["message"].(string), "connection reset by peer") {
 		t.Fatalf("Serving = %v, want False carrying the transport error", s)
+	}
+}
+
+// A check that got no connection to the gateway knows nothing about the
+// application: Ready is Unknown with the check's own reason, never False.
+func TestD7_HTTPProbe_GatewayNotReached_ReadyUnknown(t *testing.T) {
+	r := newAppOverCNPG(t, gatewayRoute("acme", "obs-mgmt-a", "obs.acme.omani.homes")...)
+	r.Prober = &fakeProber{err: &serving.UnreachableError{Addr: "192.0.2.11:8443", Err: errors.New("i/o timeout")}}
+	reconcileFromCluster(t, r, "acme", "obs")
+	got := readApp(t, r, "acme", "obs")
+	phase, reason, msg := readPhaseAndReason(t, got)
+	if st := readyConditionStatus(t, got); st != "Unknown" || phase != PhaseProvisioning || reason != serving.ReasonServingProbeUnverifiable {
+		t.Fatalf("Ready/phase/reason = %q/%q/%q, want Unknown/%s/%s", st, phase, reason, PhaseProvisioning, serving.ReasonServingProbeUnverifiable)
+	}
+	if !strings.Contains(msg, "the check could not reach the gateway from inside: ") || !strings.Contains(msg, "192.0.2.11:8443: i/o timeout") {
+		t.Errorf("message %q must say that the check did not reach the gateway, with the address and the reason", msg)
 	}
 }
 

@@ -218,7 +218,8 @@ func servingObserver(code int, extra ...runtime.Object) (*Observer, *fakeProber)
 	svc := &unstructured.Unstructured{Object: map[string]interface{}{
 		"apiVersion": "v1", "kind": "Service",
 		"metadata": map[string]interface{}{"name": "cilium-gateway-cilium-gateway", "namespace": "kube-system"},
-		"spec": map[string]interface{}{"ports": []interface{}{
+		"status":   map[string]interface{}{"loadBalancer": map[string]interface{}{"ingress": []interface{}{map[string]interface{}{"ip": "192.0.2.11"}}}},
+		"spec": map[string]interface{}{"clusterIP": "10.43.0.7", "ports": []interface{}{
 			map[string]interface{}{"name": "port-80", "port": int64(80)},
 			map[string]interface{}{"name": "port-443", "port": int64(443)},
 		}},
@@ -246,7 +247,7 @@ func TestServingHandler_ProbesThroughThisRegionsGateway(t *testing.T) {
 	if code != 200 || m["region"] != "hw-me-east-215-b-rtz-prod" || m["status"] != "True" || m["reason"] != serving.ReasonServing {
 		t.Fatalf("code=%d body=%v, want 200 with region b's True/%s", code, m, serving.ReasonServing)
 	}
-	want := serving.Probe{Addr: "cilium-gateway-cilium-gateway.kube-system.svc.cluster.local:443", Host: "wp.acme.omani.homes", Path: "/healthz", TLS: true}
+	want := serving.Probe{Addr: "192.0.2.11:443", Host: "wp.acme.omani.homes", Path: "/healthz", TLS: true}
 	if len(fp.calls) != 1 || fp.calls[0] != want {
 		t.Fatalf("probes = %+v, want exactly %+v", fp.calls, want)
 	}
