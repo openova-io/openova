@@ -39,7 +39,8 @@ Rule 2, values:
                written to the cluster), X (an outside API), D (a database, map or file), N (no
                durable change).
   writeClass   where the durable effect goes in the target: git (the route commits intent),
-               database, external (identity provider, DNS, registrar, cloud API) or none.
+               database, external (identity provider, DNS, registrar, cloud API, and the event bus
+               for a route whose only durable effect is the event it publishes) or none.
   operation    "" or a value of operations; not "" only with writeClass none.
   disposition  keep, migrate, refuse or delete.
   batch        "-" or one capital letter (the batch of the migration); "-" with keep.
@@ -54,7 +55,12 @@ Rule 4, completeness: for a component that this script reads from code, the tabl
   there, a mount, and is not listed). The components of FOLDERS: every HandleFunc("<METHOD> <path>"
   or Handle("<METHOD> <path>" with one of those four methods, in a .go file under the folder that
   is not a _test.go file, on a line that does not start with //. A folder that is absent has no
-  routes. marketplace-api, openova-mcp and continuum-worker choose the method inside a handler, so
+  routes. The components of METHOD_IN_HANDLER register a path without a method and choose the
+  method inside the handler, so in their folders a path registered without a method counts as POST
+  (but not the paths of PROBES), and so does a prefix that a handler serves itself, read from
+  strings.HasPrefix(<request>.URL.Path, "/<prefix>/"). There the path of a registration is a string
+  or a string constant of the folder; one that cannot be read is an input that cannot be read, exit
+  2, so that no route goes unseen. marketplace-api, openova-mcp and continuum-worker choose the method inside a handler, so
   their entries are written by hand and only rules 1 to 3 judge them.
 Rule 5, ratchet: open_cluster_writers, the entries with today C or K and done false, less the
   allow entries, equals its count in the baseline (form openova.io/guard-baseline/v1, metric
@@ -85,12 +91,15 @@ DONE = "docs/ledger/plan/done"
 SCHEMA = "openova.io/mutating-routes/v1"
 METRIC = "open_cluster_writers"
 KEYS = ["component", "method", "path", "today", "writeClass", "operation", "disposition", "batch", "package", "done"]
-COMPONENTS = ["auth", "billing", "catalog", "catalyst-api", "chargeback", "continuum-worker", "domain",
-              "marketplace-api", "notification", "openova-mcp", "provisioning", "tenant"]
-FOLDERS = {"auth": "core/services/auth", "billing": "core/services/billing", "catalog": "core/services/catalog",
+COMPONENTS = ["alert-relay", "auth", "billing", "catalog", "catalyst-api", "chargeback", "continuum-worker", "domain",
+              "marketplace-api", "model-meter", "notification", "openova-mcp", "provisioning", "tenant"]
+FOLDERS = {"alert-relay": "core/services/alert-relay", "auth": "core/services/auth",
+           "billing": "core/services/billing", "catalog": "core/services/catalog",
            "chargeback": "products/chargeback", "domain": "core/services/domain",
-           "notification": "core/services/notification", "provisioning": "core/services/provisioning",
-           "tenant": "core/services/tenant"}
+           "model-meter": "core/services/model-meter", "notification": "core/services/notification",
+           "provisioning": "core/services/provisioning", "tenant": "core/services/tenant"}
+METHOD_IN_HANDLER = ["alert-relay", "model-meter"]
+PROBES = ["/healthz", "/readyz", "/metrics"]
 HTTP_METHODS = ["DELETE", "PATCH", "POST", "PUT"]
 TODAY = ["G", "G-no-reader", "C", "C-dead", "K", "X", "D", "N"]
 WRITE_CLASSES = ["git", "database", "external", "none"]
@@ -102,6 +111,11 @@ AREA = re.compile(r"^[A-Z]{3}$")
 PACKAGE = re.compile(r"^[A-Z]{3}-([0-9]{3}|S[0-9])$")
 PLAIN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9_.-]*$")
 REGISTRATION = re.compile(r'\b(?:HandleFunc|Handle)\(\s*"(POST|PUT|PATCH|DELETE) ([^"\s]+)"')
+# The four below are for the components of METHOD_IN_HANDLER only.
+REGISTRATION_CALL = re.compile(r'\.(?:HandleFunc|Handle)\(')
+REGISTRATION_PATH = re.compile(r'\.(?:HandleFunc|Handle)\(\s*(?:"([^"]*)"|([A-Za-z_][\w.]*))\s*,')
+SERVED_PREFIX = re.compile(r'\bstrings\.HasPrefix\(\s*\w+\.URL\.Path\s*,\s*"(/[^"]*)"\s*\)')
+STRING_CONSTANT = re.compile(r'^\s*(?:const\s+)?([A-Za-z_]\w*)\s*(?:string\s*)?=\s*"([^"]*)"')
 HEADER = """# Contract C9: the mutating-route table. One entry per route or tool that changes state.
 # The rules, and the meaning of every field, are at the head of scripts/generators/mutating-routes.py.
 # Edit an entry, then run: python3 scripts/generators/mutating-routes.py (it sorts and formats).
@@ -207,6 +221,33 @@ def value_errors(entry, operations, root):
     return out
 
 
+def handler_routes(sources):
+    """Rule 4 for a component of METHOD_IN_HANDLER. sources is a list of (file, code lines)."""
+    constants, found = {}, set()
+    for _, lines in sources:
+        for line in lines:
+            match = STRING_CONSTANT.match(line)
+            if match:
+                constants.setdefault(match.group(1), set()).add(match.group(2))
+    for name, lines in sources:
+        for line in lines:
+            calls = REGISTRATION_PATH.findall(line)
+            if len(calls) != len(REGISTRATION_CALL.findall(line)):
+                raise InputError("%s: the path of this registration cannot be read: %s" % (name, line.strip()))
+            for literal, constant in calls:
+                values = constants.get(constant.split(".")[-1], set()) if constant else {literal}
+                if len(values) != 1:
+                    raise InputError("%s: %s is not one string constant of the folder: %s"
+                                     % (name, constant, line.strip()))
+                words = next(iter(values)).split()
+                if len(words) == 1 and words[0] not in PROBES:
+                    found.add(("POST", words[0]))
+                elif len(words) == 2 and words[0] in HTTP_METHODS:
+                    found.add((words[0], words[1]))
+            found.update(("POST", prefix) for prefix in SERVED_PREFIX.findall(line))
+    return found
+
+
 def code_routes(root):
     """Rule 4: the routes each component that is read from code registers."""
     found = {"catalyst-api": set()}
@@ -215,7 +256,7 @@ def code_routes(root):
         if len(words) >= 2 and words[0] in HTTP_METHODS:
             found["catalyst-api"].add((words[0], words[1]))
     for component, folder in FOLDERS.items():
-        found[component] = set()
+        found[component], sources = set(), []
         for top, dirs, files in os.walk(os.path.join(root, folder)):
             dirs.sort()
             for name in sorted(files):
@@ -227,11 +268,13 @@ def code_routes(root):
                         text = handle.read()
                 except (OSError, UnicodeDecodeError) as error:
                     raise InputError("%s: cannot be read: %s" % (os.path.relpath(path, root), error))
-                for line in text.splitlines():
-                    if line.lstrip().startswith("//"):
-                        continue
+                code = [line for line in text.splitlines() if not line.lstrip().startswith("//")]
+                sources.append((os.path.relpath(path, root), code))
+                for line in code:
                     for match in REGISTRATION.finditer(line):
                         found[component].add((match.group(1), match.group(2)))
+        if component in METHOD_IN_HANDLER:
+            found[component] |= handler_routes(sources)
     return found
 
 
@@ -324,9 +367,10 @@ BASE = [("catalyst-api", "DELETE", "/api/x/{id}", "K", "git", '""', "migrate", "
 
 
 def fixture(root, entries=BASE, operations="[restart, exec]", baseline=1, golden=None, go=None, top="",
-            schema=SCHEMA, allow=(), tail=""):
+            schema=SCHEMA, allow=(), tail="", more=None):
     """A throw-away tree with a valid table (BASE is valid but not sorted), unless a case changes a part.
-    baseline is the allowed count, or a whole baseline document when it is a dict."""
+    baseline is the allowed count, or a whole baseline document when it is a dict. more holds the
+    content of further files by their path."""
     text = HEADER + top + "schema: %s\noperations: %s\nroutes:\n" % (schema, operations)
     text += "".join(ENTRY % e + "\n" for e in entries) + tail
     if not isinstance(baseline, dict):
@@ -340,6 +384,7 @@ def fixture(root, entries=BASE, operations="[restart, exec]", baseline=1, golden
              'mux.HandleFunc("POST /v1/y", h.y)\nmux.HandleFunc("GET /v1/y", h.z)\n',
              "products/chargeback/server_test.go": 'mux.HandleFunc("POST /v1/test", h.t)\n',
              DONE + "/ABC-002.yaml": "id: ABC-002\n"}
+    files.update(more or {})
     for relative, content in files.items():
         if content is None:
             continue
@@ -357,6 +402,13 @@ def self_test():
         entries[n][KEYS.index(field)] = value
         return [tuple(e) for e in entries]
 
+    # Two components whose handler chooses the method: a constant as the path, and a served prefix.
+    relay, meter = "core/services/alert-relay/relay/relay.go", "core/services/model-meter/meter/meter.go"
+    relay_go = ('const HookPath = "/hook"\nmux.Handle(HookPath, r)\nmux.HandleFunc("/healthz", h)\n'
+                'mux.HandleFunc("GET /list", l)\n')
+    meter_go = 'case !strings.HasPrefix(r.URL.Path, "/v1/"):\nif strings.HasPrefix(name, "/other/") {\n'
+    handlers = [(c, "POST", p, "X", "external", '""', "keep", '"-"', '"-"', "true")
+                for c, p in (("alert-relay", "/hook"), ("model-meter", "/v1/"))]
     sorted_base = sorted(base, key=lambda e: (e[0], e[2], e[1]))
     cases = [
         # name, fixture arguments, check, expected code, a text the output must hold
@@ -397,6 +449,20 @@ def self_test():
          False, 1, "chargeback PUT /v1/z is registered"),
         ("rule 4: an entry without a service route", {"go": '// mux.HandleFunc("POST /v1/y", a)\n'}, False, 1,
          "chargeback POST /v1/y has an entry"),
+        ("rule 4: a path constant and a served prefix with their entries",
+         {"entries": base + handlers, "more": {relay: relay_go, meter: meter_go}}, False, 0, "routes=6"),
+        ("rule 4: a path constant without an entry", {"more": {relay: relay_go}}, False, 1,
+         "alert-relay POST /hook is registered"),
+        ("rule 4: a served prefix without an entry", {"more": {meter: meter_go}}, False, 1,
+         "model-meter POST /v1/ is registered"),
+        ("rule 4: an entry without its path constant", {"entries": base + handlers, "more": {meter: meter_go}}, False, 1,
+         "alert-relay POST /hook has an entry"),
+        ("rule 4: an entry without its served prefix", {"entries": base + handlers, "more": {relay: relay_go}}, False, 1,
+         "model-meter POST /v1/ has an entry"),
+        ("rule 4: a path that is no constant of the folder", {"more": {relay: "mux.Handle(other.Path, r)\n"}}, False, 2,
+         "other.Path is not one string constant"),
+        ("rule 4: a path that is put together", {"more": {relay: 'mux.Handle(base+"/hook", r)\n'}}, False, 2,
+         "the path of this registration cannot be read"),
         ("rule 5: above the baseline", {"entries": sorted_base, "baseline": 0}, True, 1, "is above the baseline 0"),
         ("rule 5: below the baseline", {"entries": sorted_base, "baseline": 2}, True, 1, "lower the baseline"),
         ("rule 5: an allow entry is subtracted", {"entries": sorted_base, "baseline": 0, "allow": [
