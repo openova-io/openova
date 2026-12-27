@@ -28,6 +28,45 @@ write_files:
     content: |
       ${indent(6, chomp(registry_mirror_yaml))}
 
+  # SOV-624: the k3s install script comes from the origin registry, as on the
+  # control plane. The three keys and the script are the control plane's own
+  # (_shared/cloudinit-control-plane.tftpl explains oci_fetch); the test
+  # TestWorkersCarryTheControlPlanesFetch holds the copies equal.
+  - path: /var/lib/catalyst/variables.env
+    permissions: '0600'
+    content: |
+      ORIGIN_REGISTRY_SCHEME=${origin_registry_scheme}
+      ORIGIN_REGISTRY_HOST=${origin_registry_host}
+      REGISTRY_PATH_NODE_ARTIFACTS=${registry_path_node_artifacts}
+
+  - path: /var/lib/catalyst/oci_fetch
+    permissions: '0700'
+    content: |
+      #!/bin/sh
+      NODE_ARTIFACT_FALLBACK=true
+      v() { sed -n "s/^$1=//p" /var/lib/catalyst/variables.env; }
+      h=$(v ORIGIN_REGISTRY_HOST) r=$(v REGISTRY_PATH_NODE_ARTIFACTS)/$1 o=$3.oci s= t=
+      u=$(v ORIGIN_REGISTRY_SCHEME)://$h/v2/$r
+      trap 'rm -f $o $o.h' 0
+      c="curl -sS --connect-timeout 10 -m 300"
+      m="Accept: application/vnd.oci.image.manifest.v1+json"
+      if [ -n "$h" ]; then
+        s=$($c -o $o -D $o.h -w '%%{http_code}' -H "$m" $u/manifests/$2)
+        if [ "$s" = 401 ]; then
+          t=$($c -f "$(tr -d '\r' < $o.h | sed -n 's/.*realm="\([^"]*\)",service="\([^"]*\)".*/\1?service=\2/p')&scope=repository:$r:pull" | jq -r .token)
+          s=$($c -o $o -w '%%{http_code}' -H "$m" -H "Authorization: Bearer $t" $u/manifests/$2)
+        fi
+      fi
+      if [ "$s" = 200 ]; then
+        d=$(jq -r '.layers[0].digest' $o)
+        $c -fL -o $o $${t:+-H "Authorization: Bearer $t"} $u/blobs/$d && [ "sha256:$(sha256sum $o | cut -d' ' -f1)" = "$d" ] && mv $o $3 && exit
+        echo "oci_fetch: $1:$2: bad layer $d" >&2
+        false
+      else
+        echo "oci_fetch: $1:$2 not at the origin ($s), fallback $NODE_ARTIFACT_FALLBACK: $4" >&2
+        [ "$NODE_ARTIFACT_FALLBACK" = true ] && curl -fsSL --max-time 60 $4 -o $3
+      fi
+
   - path: /etc/sysctl.d/99-catalyst-inotify.conf
     permissions: '0644'
     content: |
@@ -80,12 +119,12 @@ runcmd:
       echo "openova-k3s-agent-install: k3s-agent already active; nothing to do"
       exit 0
     fi
-    if ! curl -sfL --max-time 30 https://get.k3s.io | \
+    if ! sh /var/lib/catalyst/oci_fetch k3s-install ${replace(k3s_version, "+", "-")} /var/lib/catalyst/k3s-install.sh https://get.k3s.io || ! \
       INSTALL_K3S_VERSION=${k3s_version} \
       K3S_TOKEN=${k3s_token} \
       K3S_URL=${server_url} \
       INSTALL_K3S_EXEC="agent --disable-default-registry-endpoint --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h%{ for l in node_labels } --node-label=${l}%{ endfor }%{ for t in node_taints } --node-taint=${t}%{ endfor }%{ if tonumber(split(".", k3s_version)[1]) >= 35 } --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true%{ endif }" \
-      sh -; then
+      sh /var/lib/catalyst/k3s-install.sh; then
       echo "openova-k3s-agent-install: the k3s install step failed; exiting nonzero for systemd retry"
       exit 1
     fi

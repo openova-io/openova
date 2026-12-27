@@ -128,6 +128,7 @@ packages:
   - curl
   - iptables
   - ca-certificates
+  - jq
 {{ if .w.enableFail2ban }}  - fail2ban
 {{ end }}{{ if .w.enableUnattendedUpgrades }}  - unattended-upgrades
 {{ end }}
@@ -164,6 +165,41 @@ write_files:
     permissions: '0600'
     content: |
       {{ .registries }}
+
+  - path: /var/lib/catalyst/variables.env
+    permissions: '0600'
+    content: |
+      ORIGIN_REGISTRY_SCHEME={{ .w.originRegistryScheme }}
+      ORIGIN_REGISTRY_HOST={{ .w.originRegistryHost }}
+      REGISTRY_PATH_NODE_ARTIFACTS={{ .w.registryPathNodeArtifacts }}
+
+  - path: /var/lib/catalyst/oci_fetch
+    permissions: '0700'
+    content: |
+      #!/bin/sh
+      NODE_ARTIFACT_FALLBACK=true
+      v() { sed -n "s/^$1=//p" /var/lib/catalyst/variables.env; }
+      h=$(v ORIGIN_REGISTRY_HOST) r=$(v REGISTRY_PATH_NODE_ARTIFACTS)/$1 o=$3.oci s= t=
+      u=$(v ORIGIN_REGISTRY_SCHEME)://$h/v2/$r
+      trap 'rm -f $o $o.h' 0
+      c="curl -sS --connect-timeout 10 -m 300"
+      m="Accept: application/vnd.oci.image.manifest.v1+json"
+      if [ -n "$h" ]; then
+        s=$($c -o $o -D $o.h -w '%{http_code}' -H "$m" $u/manifests/$2)
+        if [ "$s" = 401 ]; then
+          t=$($c -f "$(tr -d '\r' < $o.h | sed -n 's/.*realm="\([^"]*\)",service="\([^"]*\)".*/\1?service=\2/p')&scope=repository:$r:pull" | jq -r .token)
+          s=$($c -o $o -w '%{http_code}' -H "$m" -H "Authorization: Bearer $t" $u/manifests/$2)
+        fi
+      fi
+      if [ "$s" = 200 ]; then
+        d=$(jq -r '.layers[0].digest' $o)
+        $c -fL -o $o ${t:+-H "Authorization: Bearer $t"} $u/blobs/$d && [ "sha256:$(sha256sum $o | cut -d' ' -f1)" = "$d" ] && mv $o $3 && exit
+        echo "oci_fetch: $1:$2: bad layer $d" >&2
+        false
+      else
+        echo "oci_fetch: $1:$2 not at the origin ($s), fallback $NODE_ARTIFACT_FALLBACK: $4" >&2
+        [ "$NODE_ARTIFACT_FALLBACK" = true ] && curl -fsSL --max-time 60 $4 -o $3
+      fi
 
 runcmd:
   - swapoff -a
@@ -213,7 +249,12 @@ runcmd:
      exit 1
     fi
 
-  - 'curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION={{ .w.k3sVersion }} K3S_URL=https://{{ .cpPrivateIP }}:6443 K3S_TOKEN={{ .k3sToken }} INSTALL_K3S_EXEC="agent --disable-default-registry-endpoint --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --node-label catalyst.openova.io/role=worker{{ if .podCertGates }} --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true{{ end }}" sh -'
+  - |
+    for i in 1 2 3 4 5; do
+      sh /var/lib/catalyst/oci_fetch k3s-install {{ .w.k3sVersion | replace "+" "-" }} /var/lib/catalyst/k3s-install.sh https://get.k3s.io && break
+      sleep 10
+    done
+  - 'INSTALL_K3S_VERSION={{ .w.k3sVersion }} K3S_URL=https://{{ .cpPrivateIP }}:6443 K3S_TOKEN={{ .k3sToken }} INSTALL_K3S_EXEC="agent --disable-default-registry-endpoint --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --node-label catalyst.openova.io/role=worker{{ if .podCertGates }} --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true{{ end }}" sh /var/lib/catalyst/k3s-install.sh'
   - mkdir -p /var/lib/catalyst
   - touch /var/lib/catalyst/cloud-init-complete
 final_message: "Catalyst worker bootstrap complete after $UPTIME seconds"

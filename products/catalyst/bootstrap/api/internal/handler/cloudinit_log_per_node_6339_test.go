@@ -29,6 +29,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/firstbootlog"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -187,7 +189,7 @@ func TestSanitiseNodeKey_NoTraversal(t *testing.T) {
 		"   ":                         "",
 		"node..name":                  "node-name",
 		"node\x00name":                "node-name",
-		strings.Repeat("a", 200):      strings.Repeat("a", maxNodeKeyLen),
+		strings.Repeat("a", 200):      strings.Repeat("a", firstbootlog.MaxNodeKeyLen),
 	}
 	for in, want := range cases {
 		if got := sanitiseNodeKey(in); got != want {

@@ -830,13 +830,16 @@ locals {
   # (templates/_worker-cloudinit.tpl), proven byte for byte by
   # tests/e2e/bootstrap-kit/worker_cloudinit_sov153_test.go.
   worker_cloud_init = replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
-    sovereign_fqdn             = var.sovereign_fqdn
-    k3s_version                = var.k3s_version
-    k3s_token                  = random_password.k3s_agent_token["primary"].result
-    cp_private_ip              = "10.0.1.2" # First static IP in the subnet — control plane
-    enable_unattended_upgrades = var.enable_unattended_upgrades
-    enable_fail2ban            = var.enable_fail2ban
-    registry_mirror_yaml       = local.registry_mirror_yaml_hetzner # SOV-132: the control plane's file
+    sovereign_fqdn               = var.sovereign_fqdn
+    k3s_version                  = var.k3s_version
+    k3s_token                    = random_password.k3s_agent_token["primary"].result
+    cp_private_ip                = "10.0.1.2" # First static IP in the subnet — control plane
+    enable_unattended_upgrades   = var.enable_unattended_upgrades
+    enable_fail2ban              = var.enable_fail2ban
+    registry_mirror_yaml         = local.registry_mirror_yaml_hetzner # SOV-132: the control plane's file
+    origin_registry_scheme       = var.variables["ORIGIN_REGISTRY_SCHEME"]
+    origin_registry_host         = var.variables["ORIGIN_REGISTRY_HOST"]
+    registry_path_node_artifacts = var.variables["REGISTRY_PATH_NODE_ARTIFACTS"]
   }), "/(?m)^[ ]*#( |$).*\n/", "")
 
   # Strip ALL pure-comment lines (any indent) from the rendered cloud-init
@@ -1655,13 +1658,16 @@ locals {
   secondary_region_worker_cloud_init = {
     for k, r in local.secondary_regions :
     k => replace(templatefile("${path.module}/cloudinit-worker.tftpl", {
-      sovereign_fqdn             = var.sovereign_fqdn
-      k3s_version                = var.k3s_version
-      k3s_token                  = random_password.k3s_agent_token[k].result
-      cp_private_ip              = local.secondary_region_cp_ips[k]
-      enable_unattended_upgrades = var.enable_unattended_upgrades
-      enable_fail2ban            = var.enable_fail2ban
-      registry_mirror_yaml       = local.registry_mirror_yaml_hetzner # SOV-132: the control plane's file
+      sovereign_fqdn               = var.sovereign_fqdn
+      k3s_version                  = var.k3s_version
+      k3s_token                    = random_password.k3s_agent_token[k].result
+      cp_private_ip                = local.secondary_region_cp_ips[k]
+      enable_unattended_upgrades   = var.enable_unattended_upgrades
+      enable_fail2ban              = var.enable_fail2ban
+      registry_mirror_yaml         = local.registry_mirror_yaml_hetzner # SOV-132: the control plane's file
+      origin_registry_scheme       = var.variables["ORIGIN_REGISTRY_SCHEME"]
+      origin_registry_host         = var.variables["ORIGIN_REGISTRY_HOST"]
+      registry_path_node_artifacts = var.variables["REGISTRY_PATH_NODE_ARTIFACTS"]
     }), "/(?m)^[ ]*#( |$).*\n/", "")
   }
 

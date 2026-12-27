@@ -8,6 +8,7 @@ packages:
   - curl
   - iptables
   - ca-certificates
+  - jq
   - fail2ban
   - unattended-upgrades
 
@@ -44,6 +45,41 @@ write_files:
     permissions: '0600'
     content: |
       {"configs":{"registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz":{"auth":{"password":"sov153-test-robot-secretxxxxxxxx","username":"robot$openova-bot"}}},"mirrors":{"*":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works"]},"docker.io":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"],"rewrite":{"(.*)":"proxy-dockerhub/$1"}},"gcr.io":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"],"rewrite":{"(.*)":"proxy-gcr/$1"}},"ghcr.io":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"],"rewrite":{"(.*)":"proxy-ghcr/$1"}},"public.ecr.aws":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"],"rewrite":{"(.*)":"proxy-ecr/$1"}},"quay.io":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"],"rewrite":{"(.*)":"proxy-quay/$1"}},"registry-1.docker.io":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"],"rewrite":{"(.*)":"proxy-dockerhub/$1"}},"registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works"]},"registry.k8s.io":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"],"rewrite":{"(.*)":"proxy-k8s/$1"}},"registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"]},"xpkg.upbound.io":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"],"rewrite":{"(.*)":"proxy-xpkg/$1"}}}}
+
+  - path: /var/lib/catalyst/variables.env
+    permissions: '0600'
+    content: |
+      ORIGIN_REGISTRY_SCHEME=https
+      ORIGIN_REGISTRY_HOST=registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz
+      REGISTRY_PATH_NODE_ARTIFACTS=node-artifacts
+
+  - path: /var/lib/catalyst/oci_fetch
+    permissions: '0700'
+    content: |
+      #!/bin/sh
+      NODE_ARTIFACT_FALLBACK=true
+      v() { sed -n "s/^$1=//p" /var/lib/catalyst/variables.env; }
+      h=$(v ORIGIN_REGISTRY_HOST) r=$(v REGISTRY_PATH_NODE_ARTIFACTS)/$1 o=$3.oci s= t=
+      u=$(v ORIGIN_REGISTRY_SCHEME)://$h/v2/$r
+      trap 'rm -f $o $o.h' 0
+      c="curl -sS --connect-timeout 10 -m 300"
+      m="Accept: application/vnd.oci.image.manifest.v1+json"
+      if [ -n "$h" ]; then
+        s=$($c -o $o -D $o.h -w '%{http_code}' -H "$m" $u/manifests/$2)
+        if [ "$s" = 401 ]; then
+          t=$($c -f "$(tr -d '\r' < $o.h | sed -n 's/.*realm="\([^"]*\)",service="\([^"]*\)".*/\1?service=\2/p')&scope=repository:$r:pull" | jq -r .token)
+          s=$($c -o $o -w '%{http_code}' -H "$m" -H "Authorization: Bearer $t" $u/manifests/$2)
+        fi
+      fi
+      if [ "$s" = 200 ]; then
+        d=$(jq -r '.layers[0].digest' $o)
+        $c -fL -o $o ${t:+-H "Authorization: Bearer $t"} $u/blobs/$d && [ "sha256:$(sha256sum $o | cut -d' ' -f1)" = "$d" ] && mv $o $3 && exit
+        echo "oci_fetch: $1:$2: bad layer $d" >&2
+        false
+      else
+        echo "oci_fetch: $1:$2 not at the origin ($s), fallback $NODE_ARTIFACT_FALLBACK: $4" >&2
+        [ "$NODE_ARTIFACT_FALLBACK" = true ] && curl -fsSL --max-time 60 $4 -o $3
+      fi
 
 runcmd:
   - swapoff -a
@@ -93,7 +129,12 @@ runcmd:
      exit 1
     fi
 
-  - 'curl -sfL https://get.k3s.io | INSTALL_K3S_VERSION=v1.35.10+k3s1 K3S_URL=https://10.0.1.2:6443 K3S_TOKEN=sov153-test-join-token-primary-regionxxxxxxxxxxxxxxxxxxxxxxxxxxx INSTALL_K3S_EXEC="agent --disable-default-registry-endpoint --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --node-label catalyst.openova.io/role=worker --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true" sh -'
+  - |
+    for i in 1 2 3 4 5; do
+      sh /var/lib/catalyst/oci_fetch k3s-install v1.35.10-k3s1 /var/lib/catalyst/k3s-install.sh https://get.k3s.io && break
+      sleep 10
+    done
+  - 'INSTALL_K3S_VERSION=v1.35.10+k3s1 K3S_URL=https://10.0.1.2:6443 K3S_TOKEN=sov153-test-join-token-primary-regionxxxxxxxxxxxxxxxxxxxxxxxxxxx INSTALL_K3S_EXEC="agent --disable-default-registry-endpoint --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --node-label catalyst.openova.io/role=worker --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true" sh /var/lib/catalyst/k3s-install.sh'
   - mkdir -p /var/lib/catalyst
   - touch /var/lib/catalyst/cloud-init-complete
 final_message: "Catalyst worker bootstrap complete after $UPTIME seconds"

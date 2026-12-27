@@ -1272,7 +1272,10 @@ locals {
       # standard topology labels by default; cloudinit fills the gap.
       region = r.code
       # SOV-132: the control plane's registry file, with its robot login.
-      registry_mirror_yaml = local.registry_mirror_yaml_huawei
+      registry_mirror_yaml         = local.registry_mirror_yaml_huawei
+      origin_registry_scheme       = var.variables["ORIGIN_REGISTRY_SCHEME"]
+      origin_registry_host         = var.variables["ORIGIN_REGISTRY_HOST"]
+      registry_path_node_artifacts = var.variables["REGISTRY_PATH_NODE_ARTIFACTS"]
     }
   }
 
