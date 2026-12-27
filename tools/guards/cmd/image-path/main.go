@@ -20,7 +20,10 @@
 // --disable-default-registry-endpoint, so there is no fallback to a public
 // registry: what the origin cannot serve, the node cannot pull. The node's
 // credential is PROBE_USER and PROBE_TOKEN; without it the probe refuses to run
-// (exit 2), because an anonymous read is not what a node does. PROBE_ORIGIN
+// (exit 2), because an anonymous read is not what a node does. As on a node,
+// that login goes to the origin alone: to the endpoints the map rewrites into a
+// proxy project, to PROBE_ORIGIN and to the token address these name; every
+// other registry of the map is asked without a login. PROBE_ORIGIN
 // (scheme and host) is the origin registry itself, whose proxy projects the
 // node path fronts (the script passes ORIGIN_REGISTRY_URL, by default
 // https://harbor.openova.io); without it nothing is filled and a blob no wait
@@ -70,6 +73,8 @@
 //	                        push, so the remedy is to publish it again.
 //	NOT AT THE ORIGIN       a proxy project answers no manifest for the tag.
 //	CREDENTIAL REFUSED      the origin refuses the node's credential.
+//	LOGIN REQUIRED          a registry other than the origin wants a login, and
+//	                        a node has none for it.
 //
 // Exit codes: 0 every image passed; 1 at least one failed; 2 nothing could be
 // judged (no credential, no image, a usage error).
@@ -278,6 +283,7 @@ type client struct {
 	http   *http.Client
 	user   string
 	pass   string
+	logins map[string]bool // the hosts user and pass were given for: no other host gets them
 	shared *shared
 	tries  int           // how often one request is sent when it fails in passing (0: once)
 	pause  time.Duration // the pause before the second try, doubled before each further one
@@ -287,22 +293,37 @@ type client struct {
 // shared is what the copies of one client have in common.
 type shared struct {
 	mu     sync.Mutex
-	token  map[string]string
+	token  map[tokenKey]string
 	silent map[string]bool // hosts that gave no answer to every try of a request
 }
 
-func newClient(ctx context.Context, timeout time.Duration, user, pass string) *client {
+// tokenKey is the token address with its query, and whether the login was sent
+// there: a token the login gained is not one for a registry without a login.
+type tokenKey struct {
+	url   string
+	login bool
+}
+
+// newClient is a client whose login goes to the named registries (scheme and
+// host) and their token addresses only; with none named it goes nowhere.
+func newClient(ctx context.Context, timeout time.Duration, user, pass string, registries ...string) *client {
+	logins := map[string]bool{}
+	for _, r := range registries {
+		if h := hostOf(r); h != "" {
+			logins[h] = true
+		}
+	}
 	return &client{
 		ctx: ctx,
 		http: &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
-		user: user, pass: pass, shared: newShared(),
+		user: user, pass: pass, logins: logins, shared: newShared(),
 	}
 }
 
 func newShared() *shared {
-	return &shared{token: map[string]string{}, silent: map[string]bool{}}
+	return &shared{token: map[tokenKey]string{}, silent: map[string]bool{}}
 }
 
 // maxTries is how often a patient client sends one request.
@@ -451,9 +472,10 @@ var challengeParam = regexp.MustCompile(`(\w+)="([^"]*)"`)
 
 // bearer gives the token a challenge asks for, from the cache or from its realm,
 // and whether it came from the cache; refused is a cached token the registry no
-// longer takes. Without a token, the reply is that of a realm that could not be
+// longer takes; login says whether the registry that sent the challenge is one
+// the login was given for. Without a token, the reply is that of a realm that could not be
 // read (its err is set), or empty when the realm answered and gave none.
-func (c *client) bearer(challenge, refused string) (tok string, cached bool, bad reply) {
+func (c *client) bearer(challenge, refused string, login bool) (tok string, cached bool, bad reply) {
 	params := map[string]string{}
 	for _, m := range challengeParam.FindAllStringSubmatch(challenge, -1) {
 		params[m[1]] = m[2]
@@ -472,14 +494,15 @@ func (c *client) bearer(challenge, refused string) (tok string, cached bool, bad
 	if len(q) > 0 {
 		u += "?" + q.Encode()
 	}
+	key := tokenKey{u, login}
 	c.shared.mu.Lock()
-	tok, cached = c.shared.token[u]
+	tok, cached = c.shared.token[key]
 	c.shared.mu.Unlock()
 	if cached && tok != refused {
 		return tok, true, reply{}
 	}
 	h := http.Header{"Accept": {"application/json"}}
-	if c.pass != "" {
+	if login {
 		h.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(c.user+":"+c.pass)))
 	}
 	r := c.raw(http.MethodGet, u, h, maxBody)
@@ -502,14 +525,16 @@ func (c *client) bearer(challenge, refused string) (tok string, cached bool, bad
 	}
 	if tok != "" {
 		c.shared.mu.Lock()
-		c.shared.token[u] = tok
+		c.shared.token[key] = tok
 		c.shared.mu.Unlock()
 	}
 	return tok, false, reply{}
 }
 
 // do sends a request, answers one 401 challenge (a second one when the token
-// was a cached one: it can have expired) and follows up to three redirects. A credential never goes to a host other than the one asked.
+// was a cached one: it can have expired) and follows up to three redirects. A
+// credential never goes to a host other than the one asked, and the login only
+// to a registry it was given for: another one is answered without it.
 func (c *client) do(method, u string, header http.Header) reply {
 	return c.doLimit(method, u, header, maxBody)
 }
@@ -528,9 +553,10 @@ func (c *client) doLimit(method, u string, header http.Header, limit int64) repl
 		if r.status == http.StatusUnauthorized && (!answered || (stale != "" && header.Get("Authorization") == "Bearer "+stale)) {
 			answered = true
 			ch := r.header.Get("WWW-Authenticate")
+			login := c.pass != "" && c.logins[host]
 			switch {
 			case strings.HasPrefix(strings.ToLower(ch), "bearer"):
-				tok, cached, bad := c.bearer(ch, stale)
+				tok, cached, bad := c.bearer(ch, stale, login)
 				if bad.err != nil {
 					return bad
 				}
@@ -542,7 +568,7 @@ func (c *client) doLimit(method, u string, header http.Header, limit int64) repl
 					stale = tok
 				}
 				header.Set("Authorization", "Bearer "+tok)
-			case strings.HasPrefix(strings.ToLower(ch), "basic") && c.pass != "":
+			case strings.HasPrefix(strings.ToLower(ch), "basic") && login:
 				header.Set("Authorization", "Basic "+base64.StdEncoding.EncodeToString([]byte(c.user+":"+c.pass)))
 			default:
 				return r
@@ -590,13 +616,34 @@ func proxiedBy(u string, mirrors map[string]mirror, proxies map[string]bool) str
 		return ""
 	}
 	for _, h := range []string{p.Host, p.Hostname()} {
-		for _, to := range mirrors[h].Rewrite {
-			if project, _, _ := strings.Cut(to, "/"); proxies[project] {
-				return project
-			}
+		if project := mirrors[h].proxied(proxies); project != "" {
+			return project
 		}
 	}
 	return ""
+}
+
+// proxied names a proxy project into which m rewrites, or "".
+func (m mirror) proxied(proxies map[string]bool) string {
+	for _, to := range m.Rewrite {
+		if project, _, _ := strings.Cut(to, "/"); proxies[project] {
+			return project
+		}
+	}
+	return ""
+}
+
+// originsOf lists the registries of the node map a node has a login for, the
+// rule of the node module's own `configs`: the endpoints that serve a proxy
+// project of the origin.
+func originsOf(mirrors map[string]mirror, proxies map[string]bool) []string {
+	var origins []string
+	for _, m := range mirrors {
+		if m.proxied(proxies) != "" {
+			origins = append(origins, m.Endpoint...)
+		}
+	}
+	return origins
 }
 
 // ---- the walk
@@ -1063,6 +1110,8 @@ func probe(c *client, cfg probeConfig, ref string) string {
 	where := fmt.Sprintf("%s/%s:%s", res.base, res.repo, res.ref)
 	w := c.manifests(res.base, res.repo, res.ref)
 	switch {
+	case w.stage == "index" && (w.status == http.StatusUnauthorized || w.status == http.StatusForbidden) && !c.logins[hostOf(res.base)]:
+		return fmt.Sprintf("FAIL %s LOGIN REQUIRED http=%d %s [a node has no login for this registry: its credential is the origin's alone]", ref, w.status, where)
 	case w.stage == "index" && (w.status == http.StatusUnauthorized || w.status == http.StatusForbidden):
 		return fmt.Sprintf("FAIL %s CREDENTIAL REFUSED http=%d %s [the origin refuses the node's credential %s]", ref, w.status, where, cfg.user)
 	case w.stage == "index" && w.status == http.StatusNotFound && !proxy:
@@ -1188,7 +1237,7 @@ func runProbe(ctx context.Context, args []string, in io.Reader, stdout, stderr i
 			origin, hostOf(origin), p)
 		return 2
 	}
-	c := newClient(ctx, *timeout, user, token)
+	c := newClient(ctx, *timeout, user, token, append(originsOf(cfg.mirrors, cfg.proxies), origin)...)
 	fillDesc := ", no fill: PROBE_ORIGIN names no origin"
 	if origin != "" {
 		cfg.fill = &filler{c: c, origin: origin, max: *fillMax, state: map[string]*fillState{}}
@@ -1445,8 +1494,8 @@ func runOriginHas(ctx context.Context, args []string, in io.Reader, stdout, stde
 		sayln(stdout, "ORIGIN-HAS CANNOT READ: no first-party image to check")
 		return 2
 	}
-	src := newClient(ctx, *timeout, os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN")).patient(*pause)
-	dst := newClient(ctx, *timeout, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN")).patient(*pause)
+	src := newClient(ctx, *timeout, os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN"), *ghcr).patient(*pause)
+	dst := newClient(ctx, *timeout, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN"), *origin).patient(*pause)
 	base := strings.TrimRight(*origin, "/")
 	lines, codes := make([]string, len(refs)), make([]int, len(refs))
 	each(len(refs), *parallel, func(i int) {
