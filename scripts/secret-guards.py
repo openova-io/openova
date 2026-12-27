@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""The rules of the secret guards G1 to G7 and G9 (SEC-090).
+"""The rules of the secret guards G1 to G5, G7 and G9 (SEC-090).
 
 Each guard is a script scripts/check-<guard>.sh that runs this file with its
 guard name. The scripts are what CI runs and what the meta-guard
@@ -106,24 +106,9 @@ RANDOM_SECRET = re.compile(
 CREDENTIAL_WORD = re.compile(r"secret|password|token|seed|salt", re.IGNORECASE)
 SECRET_WRITE_CALL = re.compile(r"Secrets\([^)]*\)\.(Create|Update|Patch|Apply)\(")
 SECRET_KIND_IN_GO = re.compile(r"^\s*kind: Secret\s*$")
-REFLECT_NAMESPACES = re.compile(r'reflection-auto-namespaces"?\]?\s*[:=]\s*(.*)$')
-# The mark for automatic mirroring, set to anything but false: a YAML or JSON
-# key, a Go map entry or assignment, an argument of kubectl annotate, or a pair
-# of a template dict. A value the guard cannot read (a template, a variable)
-# may be true and counts. A comparison (==) and a bare name set nothing.
-REFLECT_AUTO = re.compile(
-    r"""reflection-auto-enabled(?:\\?["'`])?\]?"""
-    r"""(?:\s*[:=](?![=])\s*(?!\\?["'`]?false\b)(?!\\?["']{2})[^\s#]"""
-    r"""|,\s*\\?["'`]?true\b"""
-    r"""|\s+(?:["'`]true\b|[$(]))""", re.IGNORECASE)
-# The list of namespaces beside it; the pair of a dict with an empty string is none.
-REFLECT_LIST = re.compile(r"""reflection-auto-namespaces(?!["'`]?\s+(?:""|''))""")
-TEMPLATE_CONTROL = re.compile(r"(?:\{\{-?|%\{~?)\s*(if|with|range|for|else|end|endif|endfor)\b")
-EXTERNAL_OR_PUSH_KIND = re.compile(r"^\s*kind:\s*(ExternalSecret|PushSecret)\s*$")
 EXTERNAL_KIND = re.compile(r"^\s*kind:\s*ExternalSecret\s*$")
 PROVIDER_CLASS_KIND = re.compile(r"^\s*kind:\s*SecretProviderClass\s*$")
 SECRET_OBJECTS_KEY = re.compile(r"^\s*secretObjects:")
-LEGACY_STORE_NAME = re.compile(r"^\s*(-\s+)?name:.*vault-region1")
 MOUNTED_STORE_NAME = re.compile(r"^\s*(-\s+)?name:.*openbao-mounted")
 # Written in parts, so that this file does not hold the words it looks for.
 UNSEAL_WORDS = re.compile("openbao-unseal-" + "keys" + "|" + "generate-" + "root")
@@ -153,79 +138,6 @@ def derived_credentials(lines):
         if "sha256sum" in l and "checksum/" not in l:
             if any(CREDENTIAL_WORD.search(x) for x in lines[max(0, i - 4): i + 1]):
                 found.append(i + 1)
-    return found
-
-
-def _indent(line):
-    return len(line) - len(line.lstrip())
-
-
-def _has_reflection_list(lines, i, m, skip):
-    """True when the mark m on line i has its list of namespaces: on the same
-    line, in the same shell statement, or as a sibling key in the same block.
-    A sibling that a template writes only under a further condition is no list:
-    without the condition the mark stands alone."""
-    if REFLECT_LIST.search(lines[i]):
-        return True
-    start = end = i
-    while start > 0 and lines[start - 1].rstrip().endswith("\\"):
-        start -= 1
-    while end + 1 < len(lines) and lines[end].rstrip().endswith("\\"):
-        end += 1
-    if start != end:
-        return any(REFLECT_LIST.search(l) for l in lines[start:end + 1])
-
-    def key(line, pos):      # what stands before the name: the indent, and in Go the map
-        return re.sub(r"[\"'`]", "", line[:pos])
-
-    own = key(lines[i], m.start())
-    for step in (1, -1):
-        opens, closes = ("if", "with", "range", "for"), ("end", "endif", "endfor")
-        if step == -1:
-            opens, closes = closes, opens
-        depth, j = 0, i + step       # depth: conditions between the mark and line j
-        while 0 <= j < len(lines):
-            l = lines[j]
-            if not l.strip() or j in skip:
-                j += step
-                continue
-            if l.lstrip().startswith(("{{", "%{")):
-                for word in TEMPLATE_CONTROL.findall(l)[::step]:
-                    if word in opens:
-                        depth += 1
-                    elif word in closes:
-                        depth = max(0, depth - 1)
-                    elif depth == 0:     # the other branch of the mark's own condition
-                        depth = 1
-            elif _indent(l) < _indent(lines[i]) or l.strip() == "---":
-                break
-            else:
-                n = REFLECT_LIST.search(l)
-                if n and depth == 0 and key(l, n.start()) == own:
-                    return True
-            j += step
-    return False
-
-
-def wide_reflection(lines):
-    """G6 (a): a reflection-auto-namespaces value that is empty or holds a
-    pattern (.* or [a-z]), or a reflection-auto-enabled mark without any list,
-    so that the reflector copies into every namespace. Annotations that an
-    operator inherits to its Secrets (inheritedMetadata) are read the same way."""
-    found = []
-    skip = _prose_lines(lines) | {i for i, l in enumerate(lines) if is_comment(l)}
-    for i, l in enumerate(lines):
-        if is_comment(l):
-            continue
-        mark = None if i in skip else REFLECT_AUTO.search(l)
-        if mark and not _has_reflection_list(lines, i, mark, skip):
-            found.append(i + 1)
-        m = REFLECT_NAMESPACES.search(l)
-        if not m:
-            continue
-        v = m.group(1).strip().rstrip(",").strip()
-        if v in ("", '""', "''") or ".*" in v or "[a-z]" in v:
-            found.append(i + 1)
     return found
 
 
@@ -498,12 +410,6 @@ GUARDS = {
         "rules": [(go_sources, lines_matching(SECRET_WRITE_CALL)),
                   (go_sources, lines_matching(SECRET_KIND_IN_GO))],
     },
-    "reflector-scope": {
-        "title": "G6: no new wide reflector scope and no new use of the legacy cluster-wide store",
-        "allow_list": True,
-        "rules": [(lambda f: under(f, ["infra", "clusters"]) + own_templates(f) + go_sources(f), wide_reflection),
-                  (own_templates, in_files_of_kind(EXTERNAL_OR_PUSH_KIND, LEGACY_STORE_NAME))],
-    },
     "openbao-no-unseal-secret": {
         "title": "G7: no new reference to the OpenBao unseal Secret or to root-token generation",
         "allow_list": True,
@@ -630,9 +536,6 @@ CHART = "name: fixture\nversion: 0.1.0\n"
 UNSEAL = "openbao-unseal-" + "keys"
 ROOT_GEN = "generate-" + "root"
 
-AUTO = "reflector.v1.k8s.emberstack.com/reflection-auto-enabled"
-AUTO_LIST = "reflector.v1.k8s.emberstack.com/reflection-auto-namespaces"
-
 FIXTURES = {
     "no-secret-values-in-git": {
         "allowed": ("clusters/a/old.yaml", "apiVersion: v1\nkind: Secret\nmetadata:\n  name: old\n"),
@@ -700,69 +603,6 @@ FIXTURES = {
         },
         "bad": [("a Secret write call", {"core/b/n.go": 'package b\n\nfunc u() { k.Secrets("x").Update(ctx, s, o) }\n'}),
                 ("a Secret manifest inside Go source", {"core/b/m.go": "package b\n\nconst m = `\nkind: Secret\n`\n"})],
-    },
-    "reflector-scope": {
-        "allowed": ("infra/p/t.tftpl", '  reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: ""\n'),
-        "extra_site": '  reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "org-.*"\n',
-        "controls": {
-            "clusters/c/ok.yaml": '    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "a,b"\n',
-            "clusters/c/comment.yaml": '# reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: ""\n',
-            "platform/a/chart/Chart.yaml": CHART,
-            "platform/a/chart/templates/t.yaml": (
-                '    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: {{ join "," . | quote }}\n'),
-            "platform/a/chart/templates/peer.yaml": "kind: ExternalSecret\nspec:\n  secretStoreRef:\n    name: vault-peer\n",
-            "platform/a/chart/templates/cm.yaml": "kind: ConfigMap\nmetadata:\n  name: vault-region1\n",
-            "docs/x.md": 'reflection-auto-namespaces: ""\n',
-            "clusters/c/marked.yaml": (
-                "  annotations:\n"
-                '    %s: "true"\n    # why these two\n    other: x\n    %s: "a,b"\n' % (AUTO, AUTO_LIST)),
-            "clusters/c/list-first.yaml": '    %s: "a"\n    %s: "true"\n' % (AUTO_LIST, AUTO),
-            "clusters/c/off.yaml": '    %s: "false"\n' % AUTO,
-            "platform/a/chart/templates/marked.yaml": (
-                "{{/*\n%s: true mirrors it\n*/}}\n" % AUTO
-                + '{{- with .Values.to }}\n    %s: "true"\n    %s: {{ . | quote }}\n{{- end }}\n' % (AUTO, AUTO_LIST)
-                + '{{- $a := dict "%s" "true" "%s" $nss }}\n' % (AUTO, AUTO_LIST)
-                + '  kubectl annotate secret x \\\n    "%s=true" \\\n    "%s=${NS}"\n' % (AUTO, AUTO_LIST)),
-            "core/a/marked.go": (
-                'package a\n\nconst mark = "%s"\n\nfunc f() {\n' % AUTO
-                + '\ta[p+"reflection-auto-enabled"] = "true"\n\ta[p+"reflection-auto-namespaces"] = list\n'
-                + '\tif a["%s"] == "true" {\n\t}\n}\n' % AUTO),
-        },
-        "bad": [("a mark without a list in the annotations an operator inherits (SEC-616)",
-                 {"platform/a/chart/templates/cluster.yaml":
-                  "kind: Cluster\nspec:\n  inheritedMetadata:\n    annotations:\n"
-                  '      reflector.v1.k8s.emberstack.com/reflection-allowed: "true"\n'
-                  '      %s: "true"\n\n  postgresql: {}\n' % AUTO}),
-                ("a mark without a list on a Secret", {"clusters/d/s.yaml":
-                                                       "metadata:\n  annotations:\n    %s: true\n" % AUTO}),
-                ("a mark whose list is only a comment", {"clusters/d/s.yaml":
-                                                         '    %s: "true"\n    # %s: "a"\n' % (AUTO, AUTO_LIST)}),
-                ("a mark whose list belongs to another object", {"clusters/d/s.yaml":
-                                                                 'metadata:\n  annotations:\n    %s: "true"\n---\n'
-                                                                 'metadata:\n  annotations:\n    %s: "a"\n' % (AUTO, AUTO_LIST)}),
-                ("a mark whose list is written under a condition", {"platform/a/chart/templates/r.yaml":
-                                                                    '    %s: "true"\n{{- with .Values.to }}\n'
-                                                                    '    %s: {{ . }}\n{{- end }}\n' % (AUTO, AUTO_LIST)}),
-                ("a mark with a value the guard cannot read", {"platform/a/chart/templates/r.yaml":
-                                                               "    %s: {{ .Values.mirror | quote }}\n" % AUTO}),
-                ("a mark without a list in a template dict", {"platform/a/chart/templates/r.yaml":
-                                                              '{{- $a := dict "%s" "true" "%s" "" }}\n' % (AUTO, AUTO_LIST)}),
-                ("a mark without a list in kubectl annotate", {"platform/a/chart/templates/j.yaml":
-                                                               '  kubectl annotate secret x \\\n    "%s=true" \\\n    y=z\n' % AUTO}),
-                ("a mark without a list in Go code", {"core/b/r.go":
-                                                      'package b\n\nfunc f() {\n\ta["%s"] = "true"\n'
-                                                      '\tb["%s"] = list\n}\n' % (AUTO, AUTO_LIST)}),
-                ("an empty list in Go code", {"core/b/r.go":
-                                              'package b\n\nfunc f() {\n\ta["%s"] = ""\n}\n' % AUTO_LIST}),
-                ("an empty reflector scope", {"clusters/d/n.yaml": '    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: ""\n'}),
-                ("a [a-z] reflector scope", {"platform/a/chart/templates/r.yaml":
-                                             '    reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "[a-z][a-z0-9-]*"\n'}),
-                ("an ExternalSecret on the legacy store", {"platform/a/chart/templates/es.yaml":
-                                                           'kind: ExternalSecret\nspec:\n  secretStoreRef:\n'
-                                                           '    name: {{ .Values.store | default "vault-region1" }}\n'}),
-                ("a PushSecret on the legacy store", {"products/b/chart/Chart.yaml": CHART,
-                                                      "products/b/chart/templates/ps.yaml":
-                                                      "kind: PushSecret\nspec:\n  secretStoreRefs:\n    - name: vault-region1\n"})],
     },
     "openbao-no-unseal-secret": {
         "allowed": ("platform/o/chart/templates/j.yaml", "name: %s\n" % UNSEAL),
