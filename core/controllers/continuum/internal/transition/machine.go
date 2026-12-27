@@ -175,6 +175,9 @@ func Plan(g Group, rec *Record, v View, p Policy) Result {
 			rec = &Record{ID: fmt.Sprintf("%s-to-%s-%d", desired, survivor, v.Now.Unix()), From: desired, To: survivor, StartedAt: ts(v.Now), LossMode: true}
 		} else {
 			res.Outcome, res.Message, res.Record = OutcomeConverged, "every region file names "+desired, paused(rec, v, p)
+			if res.Commit = standbyFence(g, desired, v, p); res.Commit != nil {
+				res.Message += "; " + res.Commit.Reason
+			}
 			return res
 		}
 	default:
@@ -495,8 +498,11 @@ func (e evaluator) eval(s step) evalResult {
 				return evalResult{msg: "waiting: no demotion token recorded for " + m.App}
 			}
 		}
-		want := regionfile.TransitionFields{Primary: to, PromotionToken: tok}
-		if f.Fields.Primary != to || (tok != "" && f.Fields.PromotionToken != tok) {
+		// A writer promoted because its peer region is lost must not wait for
+		// a standby there. Only a missing value is committed here: the steady
+		// state takes it back when the peer follows again (standbyFence).
+		want := regionfile.TransitionFields{Primary: to, PromotionToken: tok, PeerLost: e.standbyLost(m, to)}
+		if f.Fields.Primary != to || (tok != "" && f.Fields.PromotionToken != tok) || (want.PeerLost && !f.Fields.PeerLost) {
 			return e.commit(m, to, want, "promote in the new primary")
 		}
 		ms, rv := e.obs(m, to)
