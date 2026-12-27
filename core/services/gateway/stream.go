@@ -46,9 +46,11 @@ const (
 	// maxRelay bounds a relay, for a token without an expiry too.
 	relayHeaderTimeout = 10 * time.Second
 	maxRelay           = 15 * time.Minute
-	// sessionCheckEvery is how often an open relay asks whether its session
-	// was ended.
-	sessionCheckEvery = 15 * time.Second
+	// sessionCheckEvery is the age at which an open relay asks again whether
+	// its session was ended, before it passes on the next bytes. It is below
+	// the 15 seconds of catalyst-api's heartbeat, so a quiet stream asks with
+	// every heartbeat.
+	sessionCheckEvery = 10 * time.Second
 )
 
 var (
@@ -137,7 +139,7 @@ func (s *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	ctx, cancel := context.WithDeadline(r.Context(), deadline)
 	defer cancel()
-	go s.cancelWhenEnded(ctx, cancel, endedsessions.OfToken(token, claims))
+	session, checked := endedsessions.OfToken(token, claims), time.Now()
 	q := url.Values{"organization": {id}}
 	if kinds := r.URL.Query().Get("kinds"); kinds != "" {
 		q.Set("kinds", kinds)
@@ -181,6 +183,12 @@ func (s *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for {
 		n, err := res.Body.Read(buf)
 		if n > 0 {
+			if time.Since(checked) >= s.checkEvery {
+				if s.sessionEnded(ctx, session) {
+					return
+				}
+				checked = time.Now()
+			}
 			if _, werr := w.Write(buf[:n]); werr != nil {
 				return
 			}
@@ -194,23 +202,11 @@ func (s *StreamHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// cancelWhenEnded ends an open relay whose session was ended. A record that
-// cannot be read leaves the relay open: it is asked again, the relay has its
-// own end, and a new one is refused.
-func (s *StreamHandler) cancelWhenEnded(ctx context.Context, cancel context.CancelFunc, session endedsessions.Session) {
-	tick := time.NewTicker(s.checkEvery)
-	defer tick.Stop()
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case <-tick.C:
-			if errors.Is(s.ended.Check(ctx, session), endedsessions.ErrEnded) {
-				cancel()
-				return
-			}
-		}
-	}
+// sessionEnded says whether the session of an open relay was ended. A record
+// that cannot be read leaves the relay open: it is asked again, the relay has
+// its own end, and a new one is refused.
+func (s *StreamHandler) sessionEnded(ctx context.Context, session endedsessions.Session) bool {
+	return errors.Is(s.ended.Check(ctx, session), endedsessions.ErrEnded)
 }
 
 // userToken is the User's token: the bearer of the request, or its

@@ -85,7 +85,7 @@ func TestStreamRefusesAnEndedSession(t *testing.T) {
 // record that cannot be read for a while does not end it.
 func TestOpenStreamEndsWithTheSession(t *testing.T) {
 	rig := newStreamRig(t, "")
-	rig.handler.checkEvery = 20 * time.Millisecond
+	rig.handler.checkEvery = 0
 	res := get(t, rig.gateway.URL+"/api/stream/organizations/t-1", signInToken(t, "s-1"))
 	if res.StatusCode != http.StatusOK {
 		t.Fatalf("got %d, want 200", res.StatusCode)
@@ -94,13 +94,13 @@ func TestOpenStreamEndsWithTheSession(t *testing.T) {
 	readFrame(t, r)
 	readFrame(t, r)
 	rig.ended.SetDown(true)
-	select {
-	case <-rig.catalyst.gone:
-		t.Fatal("the stream ended because the record could not be read")
-	case <-time.After(200 * time.Millisecond):
+	rig.catalyst.ping <- struct{}{}
+	if got := readFrame(t, r); got != ": ping" {
+		t.Fatalf("while the record cannot be read: got %q, want the heartbeat", got)
 	}
 	rig.ended.SetDown(false)
 	endSignIn(t, rig.ended, "s-1")
+	rig.catalyst.ping <- struct{}{}
 	if got := readFrame(t, r); got != "EOF" {
 		t.Fatalf("after the sign-out: got %q, want the end of the stream", got)
 	}

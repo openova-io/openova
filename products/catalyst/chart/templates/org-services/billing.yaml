@@ -87,14 +87,7 @@ spec:
                 configMapKeyRef:
                   name: org-services-config
                   key: VALKEY_ADDR
-            {{- if .Values.orgServices.valkey.auth.enabled }}
-            - name: VALKEY_PASSWORD
-              valueFrom:
-                secretKeyRef:
-                  name: {{ .Values.orgServices.valkey.destSecretName | default "org-valkey-auth" }}
-                  key: {{ .Values.orgServices.valkey.sourcePasswordKey | default "valkey-password" }}
-                  optional: false
-            {{- end }}
+            {{- include "catalyst.orgValkeyPasswordEnv" . }}
             - name: JWT_SECRET
               valueFrom:
                 secretKeyRef:

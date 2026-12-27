@@ -71,10 +71,14 @@ name: Test — Bootstrap API (Go)
 # the register of Secret objects that the API embeds with its source, so a
 # change of the source alone runs it:
 #   scripts/secret-guard-baselines/**
+# The record of ended sessions that every route of the API asks is a package of
+# the services' shared module (ACC-625):
+#   core/services/shared/**
 on:
   push:
     paths:
       - 'products/catalyst/bootstrap/api/**'
+      - 'core/services/shared/**'
       # The provisioner tests read the first-boot templates (cloudinit_path_test.go).
       - 'infra/providers/_shared/**'
       # TestZeroChangePlanPack packs the providers directory with the zero-change plan check.
@@ -105,6 +109,7 @@ on:
   pull_request:
     paths:
       - 'products/catalyst/bootstrap/api/**'
+      - 'core/services/shared/**'
       # The provisioner tests read the first-boot templates (cloudinit_path_test.go).
       - 'infra/providers/_shared/**'
       # TestZeroChangePlanPack packs the providers directory with the zero-change plan check.

@@ -68,11 +68,13 @@ func (f *fakeTenant) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // fakeCatalyst is catalyst-api's internal stream: it writes the first frame,
 // flushes, and writes the second only when release is closed; it records the
-// request it was given and whether its client went away.
+// request it was given and whether its client went away. Between the two it
+// writes a heartbeat for every value of ping.
 type fakeCatalyst struct {
 	status  int
 	body    string
 	release chan struct{}
+	ping    chan struct{}
 	gone    chan struct{}
 	stall   bool
 	mu      sync.Mutex
@@ -97,12 +99,17 @@ func (f *fakeCatalyst) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	_, _ = fmt.Fprint(w, ": connected cluster=c kinds=organization,pod\n\ndata: {\"type\":\"ready\"}\n\n")
 	w.(http.Flusher).Flush()
-	select {
-	case <-f.release:
-		_, _ = fmt.Fprint(w, "data: {\"kind\":\"pod\",\"type\":\"ADDED\"}\n\n")
-		w.(http.Flusher).Flush()
-		<-r.Context().Done()
-	case <-r.Context().Done():
+	for release := f.release; r.Context().Err() == nil; {
+		select {
+		case <-f.ping:
+			_, _ = fmt.Fprint(w, ": ping\n\n")
+			w.(http.Flusher).Flush()
+		case <-release:
+			release = nil
+			_, _ = fmt.Fprint(w, "data: {\"kind\":\"pod\",\"type\":\"ADDED\"}\n\n")
+			w.(http.Flusher).Flush()
+		case <-r.Context().Done():
+		}
 	}
 	close(f.gone)
 }
@@ -127,7 +134,7 @@ func newStreamRig(t *testing.T, tokenFile string) *streamRig {
 	rig := &streamRig{
 		ended:    endedsessionstest.NewMemory(),
 		tenant:   &fakeTenant{status: http.StatusOK, slug: "acme"},
-		catalyst: &fakeCatalyst{status: http.StatusOK, release: make(chan struct{}), gone: make(chan struct{})},
+		catalyst: &fakeCatalyst{status: http.StatusOK, release: make(chan struct{}), ping: make(chan struct{}), gone: make(chan struct{})},
 	}
 	rig.tenantSrv, rig.catalystSrv = httptest.NewServer(rig.tenant), httptest.NewServer(rig.catalyst)
 	t.Cleanup(rig.tenantSrv.Close)

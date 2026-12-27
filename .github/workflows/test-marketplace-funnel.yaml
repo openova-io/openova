@@ -21,18 +21,22 @@ name: Test — Marketplace Funnel (vitest)
 # storefront's stream client (src/lib/orgStream.test.ts holds the two equal),
 # and src/components/streamPages.test.ts mounts the console's AppsPage and
 # JobsPage, so a change under core/console/src alone runs this suite too.
+# ACC-625 — src/lib/signOut.test.ts holds the sign-out of the storefront, the
+# console and the admin page equal, so core/admin/src runs it as well.
 
 on:
   push:
     paths:
       - 'core/marketplace/**'
       - 'core/console/src/**'
+      - 'core/admin/src/**'
       - '.github/workflows/test-marketplace-funnel.yaml'
     branches: [main]
   pull_request:
     paths:
       - 'core/marketplace/**'
       - 'core/console/src/**'
+      - 'core/admin/src/**'
       - '.github/workflows/test-marketplace-funnel.yaml'
   workflow_dispatch:
 
