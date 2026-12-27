@@ -279,6 +279,11 @@ var n164Edges = []n164Edge{
 	// ACC-204: catalyst-api alone forwards the disposition of a finding to the
 	// access controller of this region's cluster, on its internal port.
 	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8081},
+	// catalyst-api alone passes the Operations page through to ops-records and
+	// the Migrations page to the controller of machine migrations; the policy
+	// of each one's own chart admits it.
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "ops-records/app.kubernetes.io/name=ops-records", port: 8081},
+	{from: "catalyst-system/app.kubernetes.io/name=catalyst-api", to: "vm-migration-system/app.kubernetes.io/name=bp-vm-migration,app.kubernetes.io/component=controller", port: 8080},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 443},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 6443},
 	{from: "catalyst-system", to: "entity:remote-node", port: 6443},

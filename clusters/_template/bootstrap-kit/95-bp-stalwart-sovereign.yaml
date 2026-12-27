@@ -84,6 +84,11 @@ spec:
       openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     # Sovereigns made before MAIL_MODE was a variable carry no such key.
     mailMode: ${MAIL_MODE:=local}
+    # Who else sends with the login the setup Job writes in catalyst-system:
+    # chargeback, and the storefront's auth and notification services, which
+    # mount it in org-services.
+    sovereignSMTPCredentialsMirror:
+      reflectionNamespaces: "chargeback,org-services"
     # The sending domain of a Sovereign that offers notices to others
     # (ADR-0044 N12). Empty, the default: the chart makes no such identity.
     notifyDomain:

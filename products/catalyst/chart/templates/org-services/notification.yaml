@@ -106,6 +106,9 @@ spec:
                 secretKeyRef:
                   name: org-services-secrets
                   key: SMTP_PASS
+            {{- if include "catalyst.orgMailLoginMounted" . }}
+            {{- include "catalyst.orgMailLoginEnv" . | nindent 12 }}
+            {{- end }}
             # CORS_ORIGIN — sourced from the shared configmap so per-Sovereign
             # FQDN substitution (TBD-A68 / #1994, 2026-05-19) flows through
             # automatically. Pre-fix this value hardcoded `https://sme.openova.io`
@@ -136,10 +139,18 @@ spec:
               port: 8087
             initialDelaySeconds: 3
             periodSeconds: 5
+          {{- if include "catalyst.orgMailLoginMounted" . }}
+          volumeMounts:
+            {{- include "catalyst.orgMailLoginMount" . | nindent 12 }}
+          {{- end }}
           securityContext:
             allowPrivilegeEscalation: false
             runAsNonRoot: true
             runAsUser: 65534
+      {{- if include "catalyst.orgMailLoginMounted" . }}
+      volumes:
+        {{- include "catalyst.orgMailLoginVolume" . | nindent 8 }}
+      {{- end }}
 ---
 apiVersion: v1
 kind: Service
