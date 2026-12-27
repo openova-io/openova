@@ -32,7 +32,14 @@ import (
 //
 //	(a) on each worker the interface that holds the node's InternalIP and
 //	    its MTU, and the MTU of cilium_host, are read from /sys/class/net;
-//	    they must be equal (cilium_wg0 and cilium-config's mtu are evidence);
+//	    they must be equal (cilium_wg0 and cilium-config's mtu are evidence).
+//	    A region that reaches the other through the encrypted site tunnel is
+//	    the one exception: every node of it must run with the tunnel's MTU, or
+//	    a full packet does not fit the tunnel. There cilium_host must have
+//	    exactly the siteTunnel.mtu the network registry publishes for the
+//	    region (its entry is the one with the cluster-name of cilium-config),
+//	    and that must not be above the MTU of the interface. A registry that
+//	    cannot be read, or names no tunnel, leaves the two MTUs to be equal;
 //	(b) each worker fetches http://<InternalIP>:9965/metrics, the Hubble
 //	    metrics listener that the Cilium agent serves on the host network of
 //	    every node (hubble.metrics.port, the default of Cilium 1.19.3 in its
@@ -105,6 +112,8 @@ type fullSizeNode struct{ name, address string }
 type fullSizeRegion struct {
 	region           kube.Region
 	ns, configMTU    string
+	tunnelMTU        int    // the MTU of the region's site tunnel, 0 without one
+	tunnelNote       string // where tunnelMTU comes from, or why it is 0
 	control          fullSizeNode
 	workers          []fullSizeNode
 	created, started bool
@@ -132,7 +141,7 @@ func (c fullSizeCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 			continue
 		}
 		for i, w := range r.workers {
-			step("the MTU of cilium_host equals the MTU of the interface of node "+w.name+" of region "+r.region.ID, func(ev Evidence) error {
+			step("the MTU of cilium_host is the MTU of the interface, or of the site tunnel, of node "+w.name+" of region "+r.region.ID, func(ev Evidence) error {
 				return c.mtu(ctx, r, i, ev)
 			})
 		}
@@ -214,6 +223,7 @@ func (c fullSizeCheck) start(ctx context.Context, r *fullSizeRegion, ev Evidence
 	if b, err := c.kubectl(r.region, ctx, nil, "-n", "kube-system", "get", "configmap", "cilium-config", "-o", "jsonpath={.data.mtu}"); err == nil {
 		r.configMTU = strings.TrimSpace(string(b))
 	}
+	r.tunnelMTU, r.tunnelNote = c.siteTunnel(ctx, r.region)
 	if _, err := c.kubectl(r.region, ctx, nil, "create", "namespace", r.ns); err != nil {
 		return err
 	}
@@ -235,6 +245,41 @@ func (c fullSizeCheck) probe(ctx context.Context, r *fullSizeRegion, i int, args
 	return parseProbe(out), err
 }
 
+// siteTunnel is the MTU of the site tunnel the network registry publishes for
+// the region itself, and where it comes from; 0 and the reason without one.
+func (c fullSizeCheck) siteTunnel(ctx context.Context, region kube.Region) (int, string) {
+	name, err := c.kubectl(region, ctx, nil, "-n", "kube-system", "get", "configmap", "cilium-config", "-o", "jsonpath={.data.cluster-name}")
+	if err != nil {
+		return 0, "the cluster name of cilium-config is not readable: " + err.Error()
+	}
+	own := strings.TrimSpace(string(name))
+	b, err := c.kubectl(region, ctx, nil, "-n", "flux-system", "get", "configmap", sovereignObjectRegistry, "-o", "jsonpath={.data.NETWORK_REGISTRY_JSON}")
+	if err != nil {
+		return 0, "the network registry is not readable: " + err.Error()
+	}
+	var doc struct {
+		Regions []struct {
+			ClusterName string `json:"clusterName"`
+			SiteTunnel  *struct {
+				MTU int `json:"mtu"`
+			} `json:"siteTunnel"`
+		} `json:"regions"`
+	}
+	if err := json.Unmarshal(b, &doc); err != nil {
+		return 0, "the network registry is not JSON: " + err.Error()
+	}
+	for _, r := range doc.Regions {
+		switch {
+		case own == "" || r.ClusterName != own:
+		case r.SiteTunnel == nil || r.SiteTunnel.MTU <= 0:
+			return 0, "the network registry publishes no site tunnel MTU for cluster " + own
+		default:
+			return r.SiteTunnel.MTU, "siteTunnel.mtu of cluster " + own + " in the network registry"
+		}
+	}
+	return 0, fmt.Sprintf("the network registry has no region with the cluster name %q", own)
+}
+
 func (c fullSizeCheck) mtu(ctx context.Context, r *fullSizeRegion, i int, ev Evidence) error {
 	w := r.workers[i]
 	v, err := c.probe(ctx, r, i, "mtu", w.address)
@@ -243,10 +288,19 @@ func (c fullSizeCheck) mtu(ctx context.Context, r *fullSizeRegion, i int, ev Evi
 	}
 	ev["node"], ev["address"], ev["interface"] = w.name, w.address, v.one("iface")
 	ev["interface_mtu"], ev["cilium_host_mtu"], ev["cilium_wg0_mtu"], ev["cilium_config_mtu"] = v.one("iface_mtu"), v.one("cilium_host_mtu"), v.one("cilium_wg0_mtu"), r.configMTU
+	ev["site_tunnel_mtu"], ev["site_tunnel"] = r.tunnelMTU, r.tunnelNote
 	if v.one("iface") == "none" || v.one("iface") == "" {
 		return fmt.Errorf("node %s of region %s: no interface holds the node's address %s", w.name, r.region.ID, w.address)
 	}
-	if host, link := v.one("cilium_host_mtu"), v.one("iface_mtu"); host != link || host == "none" {
+	host, link := v.one("cilium_host_mtu"), v.one("iface_mtu")
+	if r.tunnelMTU > 0 {
+		if n, err := strconv.Atoi(link); err != nil || host != strconv.Itoa(r.tunnelMTU) || r.tunnelMTU > n {
+			return fmt.Errorf("node %s of region %s: cilium_host has MTU %s, the site tunnel of the region has MTU %d and the interface %s that holds %s has MTU %s: Cilium must run with the MTU of the tunnel, and the interface must carry it",
+				w.name, r.region.ID, host, r.tunnelMTU, v.one("iface"), w.address, link)
+		}
+		return nil
+	}
+	if host != link || host == "none" {
 		return fmt.Errorf("node %s of region %s: cilium_host has MTU %s and the interface %s that holds %s has MTU %s: Cilium must run with the MTU of the node's interface",
 			w.name, r.region.ID, host, v.one("iface"), w.address, link)
 	}
