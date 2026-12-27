@@ -15,6 +15,7 @@ import (
 	"path/filepath"
 	"reflect"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -85,6 +86,9 @@ type childWalkWorld struct {
 	installAt string
 	pem       []byte
 	children  []*childWalkChild
+	list      string            // regionsJson, the parent's own list of its regions
+	provider  map[string]string // the provider each region of the parent runs on
+	inputs    map[string]string // the base inputs each region of the parent holds
 }
 
 type childWalkChild struct {
@@ -153,10 +157,22 @@ func (w *childWalkWorld) kubectl(r kube.Region, _ context.Context, stdin io.Read
 		if child {
 			return childWalkOut(obj{"data": obj{"ORIGIN_PARENT_FQDN": w.origin}})
 		}
-		return childWalkOut(obj{"data": obj{"SOVEREIGN_FQDN": "t1.omani.works", "SOVEREIGN_MODE": w.mode[r.ID]}})
+		return childWalkOut(obj{"data": obj{"SOVEREIGN_FQDN": "t1.omani.works", "SOVEREIGN_MODE": w.mode[r.ID], "PROVIDER": w.provider[r.ID]}})
+	case !child && strings.Contains(a, "get configmap sovereign-fqdn -n catalyst-system"):
+		if r.ID != w.regions[0] {
+			w.t.Errorf("kubectl %s in region %s, want the first region", a, r.ID)
+		}
+		data := obj{"fqdn": "t1.omani.works"}
+		if w.list != "" {
+			data["regionsJson"] = w.list
+		}
+		return childWalkOut(obj{"data": data})
 	case !child && strings.Contains(a, "get configmap sovereign-base-inputs -n "+cldG04NS):
-		inputs := `{"regions":[{"code":"ra","cloud_region":"cloud-a"},{"code":"rb","cloud_region":"cloud-b"}]}`
-		return childWalkOut(obj{"data": obj{"inputs.auto.tfvars.json": inputs}})
+		data := obj{}
+		if in, ok := w.inputs[r.ID]; ok {
+			data["inputs.auto.tfvars.json"] = in
+		}
+		return childWalkOut(obj{"data": data})
 	case strings.HasPrefix(a, "get "+cldG04Kustom):
 		path := "./clusters/t1.omani.works/regions/" + r.ID
 		if child {
@@ -399,13 +415,19 @@ func newChildWalk(t *testing.T, regions ...string) (*childWalkWorld, childWalkCh
 	w := &childWalkWorld{t: t, clock: time.Date(2026, 12, 18, 9, 0, 0, 0, time.UTC), regions: regions,
 		files: map[string]string{}, versions: map[string][]string{}, mode: map[string]string{}, ccnp: map[string]bool{},
 		replicas: map[string]string{regions[0]: "2"}, probe: childWalkTestProbe, pool: 3, status: "ready", phase: zeroTouchHandoverIndependent,
-		childFQDN: "c1.omani.works", origin: "t1.omani.works", custodyOf: "dep-1", pem: pem}
+		childFQDN: "c1.omani.works", origin: "t1.omani.works", custodyOf: "dep-1", pem: pem,
+		provider: map[string]string{}, inputs: map[string]string{}}
 	var where []kube.Region
+	var list []string
 	for _, id := range regions {
 		w.files[childWalkTestAt(id, childWalkVarsAt)] = childWalkTestVars
 		w.files[childWalkTestAt(id, childWalkListAt)] = childWalkTestList
 		where = append(where, kube.Region{ID: id, Kubectl: "kubectl"})
+		list = append(list, `{"provider":"p","cloudRegion":"canonical","controlPlaneSize":"cp-p","workerSize":"w-p","workerCount":3}`)
+		w.provider[id] = "p"
+		w.inputs[id] = `{"regions":[{"code":"ra","cloud_region":"cloud-a"},{"code":"rb","cloud_region":"cloud-b"}]}`
 	}
+	w.list = "[" + strings.Join(list, ",") + "]"
 	w.seed = maps.Clone(w.files)
 	w.apply()
 	w.children = []*childWalkChild{{id: "SOV-G03"}, {id: "SOV-G05"}}
@@ -566,11 +588,11 @@ func TestChildWalkRefusesWithoutWhatItNeeds(t *testing.T) {
 	}
 }
 
-// A body that names its orgEmail is sent as it is: its keys keep their order,
+// A body that names its orgEmail and its regions is sent as it is: its keys keep their order,
 // which a body the walk writes again would not.
 func TestChildWalkKeepsTheOrgEmailOfTheBody(t *testing.T) {
 	w, c, cc := newChildWalk(t)
-	body := `{"sovereignFQDN":"c1.omani.works","orgEmail":"owner@omani.homes"}`
+	body := `{"sovereignFQDN":"c1.omani.works","regions":[{"cloudRegion":"r1"}],"orgEmail":"owner@omani.homes"}`
 	c.read = func(string) ([]byte, error) { return []byte(body), nil }
 	r := runChildWalk(c, cc)
 	if f := failedSteps(r); len(f) > 0 {
@@ -584,8 +606,9 @@ func TestChildWalkKeepsTheOrgEmailOfTheBody(t *testing.T) {
 // The gate's workflow names the committed request body, and the walk passes
 // with it: a byo request with a label and no FQDN, so the child is named
 // inside the parent's own zone (<label>.<the parent's test Sovereign name of
-// the domains canon of docs/DOD.md>) and no pool manager is asked; two
-// regions, no company address, and the e-mail of the owner's session.
+// the domains canon of docs/DOD.md>) and no pool manager is asked; no
+// company address, the regions of the parent, here two, and the e-mail of the
+// owner's session.
 func TestChildWalkRequestOfTheGate(t *testing.T) {
 	root := filepath.Join("..", "..", "..", "..", "..")
 	wf, err := os.ReadFile(filepath.Clean(filepath.Join(root, ".github", "workflows", "foundation-gate.yaml")))
@@ -624,10 +647,10 @@ func TestChildWalkRequestOfTheGate(t *testing.T) {
 		t.Errorf("%s asks for FQDN %q, mode %q, pool %q, label %q; want byo, no pool, a label t<NN> and no FQDN",
 			at, req.SovereignFQDN, req.SovereignDomainMode, req.SovereignPoolDomain, req.SovereignSubdomain)
 	}
-	if req.OrgEmail != "" || len(req.Regions) != 2 {
-		t.Errorf("%s names orgEmail %q and %d regions, want none (the session's) and two", at, req.OrgEmail, len(req.Regions))
+	if req.OrgEmail != "" || len(req.Regions) != 0 {
+		t.Errorf("%s names orgEmail %q and %d regions, want none (the session's) and none (the parent's)", at, req.OrgEmail, len(req.Regions))
 	}
-	w, c, cc := newChildWalk(t)
+	w, c, cc := newChildWalk(t, "a", "b")
 	c.env = func(k string) string {
 		if k == childWalkRequest {
 			return at
@@ -639,7 +662,7 @@ func TestChildWalkRequestOfTheGate(t *testing.T) {
 	if f := failedSteps(r); len(f) > 0 {
 		t.Fatalf("failed steps: %v", f)
 	}
-	// The body names no cloud region: each region takes the parent's at its place.
+	// The body names no region: the child takes each region of the parent.
 	// The child's name is the label inside the parent's own zone (the
 	// parent of this test is t1.omani.works).
 	var posted struct {
@@ -711,6 +734,134 @@ func TestChildWalkRefusesARegionTheParentCannotPlace(t *testing.T) {
 	w.assertRestored(t)
 }
 
+const (
+	childWalkTestHuawei = `{"provider":"huawei","cloudRegion":"canonical-1","controlPlaneSize":"cp-h","workerSize":"w-h","workerCount":3}`
+	childWalkTestAWS    = `{"provider":"aws","cloudRegion":"canonical-2","controlPlaneSize":"","workerSize":"w-a","workerCount":2}`
+)
+
+// childWalkOnTwoClouds is a parent whose two regions run on two providers: the
+// base inputs of each region hold the regions of its own provider alone.
+func childWalkOnTwoClouds(t *testing.T) (*childWalkWorld, childWalkCheck, *CheckContext) {
+	t.Helper()
+	w, c, cc := newChildWalk(t, "a", "b")
+	w.list = "[" + childWalkTestHuawei + "," + childWalkTestAWS + "]"
+	w.provider = map[string]string{"a": "huawei", "b": "aws"}
+	w.inputs = map[string]string{"a": `{"regions":[{"code":"ra","cloud_region":"cloud-h"}]}`, "b": `{"regions":[{"code":"rb","cloud_region":"cloud-w"}]}`}
+	return w, c, cc
+}
+
+// A body without regions asks for the regions of the parent, in their order:
+// provider, sizes and workers of the parent's own list, and the cloud region
+// each region's own base inputs hold. What the body names stays.
+func TestChildWalkTakesTheShapeOfTheParent(t *testing.T) {
+	const (
+		first  = `{"cloudRegion":"cloud-h","controlPlaneSize":"cp-h","provider":"huawei","workerCount":3,"workerSize":"w-h"}`
+		second = `{"cloudRegion":"cloud-w","controlPlaneSize":"","provider":"aws","workerCount":2,"workerSize":"w-a"}`
+		same   = `{"cloudRegion":"cloud-i","controlPlaneSize":"cp-h","provider":"huawei","workerCount":3,"workerSize":"w-h"}`
+	)
+	for name, tc := range map[string]struct {
+		body, provider, regions, providers, clouds string
+		change                                     func(w *childWalkWorld)
+	}{
+		"two clouds": {body: `{"sovereignFQDN":"c1.omani.works"}`, provider: "huawei",
+			regions: "[" + first + "," + second + "]", providers: "[huawei aws]", clouds: "[cloud-h cloud-w]"},
+		"two clouds, the list held as a string": {body: `{"sovereignFQDN":"c1.omani.works","regions":[]}`, provider: "huawei",
+			regions: "[" + first + "," + second + "]", providers: "[huawei aws]", clouds: "[cloud-h cloud-w]",
+			change: func(w *childWalkWorld) { w.list = strconv.Quote(w.list) }},
+		"one cloud": {body: `{"sovereignFQDN":"c1.omani.works"}`, provider: "huawei",
+			regions: "[" + first + "," + same + "]", providers: "[huawei huawei]", clouds: "[cloud-h cloud-i]",
+			change: func(w *childWalkWorld) {
+				w.list = "[" + childWalkTestHuawei + "," + childWalkTestHuawei + "]"
+				w.provider["b"] = "huawei"
+				w.inputs["a"] = `{"regions":[{"code":"ra","cloud_region":"cloud-h"},{"code":"rb","cloud_region":"cloud-i"}]}`
+				w.inputs["b"] = w.inputs["a"]
+			}},
+		"a provider the body names stays": {body: `{"sovereignFQDN":"c1.omani.works","provider":"named"}`, provider: "named",
+			regions: "[" + first + "," + second + "]", providers: "[huawei aws]", clouds: "[cloud-h cloud-w]"},
+		"regions the body names stay": {body: `{"sovereignFQDN":"c1.omani.works","regions":[{"provider":"named"}]}`,
+			regions: `[{"cloudRegion":"cloud-h","provider":"named"}]`, providers: "<nil>", clouds: "[cloud-h]",
+			change: func(w *childWalkWorld) { w.list = "" }},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, c, cc := childWalkOnTwoClouds(t)
+			if tc.change != nil {
+				tc.change(w)
+			}
+			c.read = func(string) ([]byte, error) { return []byte(tc.body), nil }
+			r := runChildWalk(c, cc)
+			if f := failedSteps(r); len(f) > 0 {
+				t.Fatalf("failed steps: %v", f)
+			}
+			var posted struct {
+				Provider string          `json:"provider"`
+				Regions  json.RawMessage `json:"regions"`
+			}
+			if err := json.Unmarshal([]byte(w.posted), &posted); err != nil || posted.Provider != tc.provider || string(posted.Regions) != tc.regions {
+				t.Errorf("the parent was asked %s\nwant the provider %q and the regions %s", w.posted, tc.provider, tc.regions)
+			}
+			s := childWalkStep(r, "the parent's API accepts the request for a child")
+			if s == nil || fmt.Sprint(s.Evidence["child_providers"]) != tc.providers || fmt.Sprint(s.Evidence["parent_cloud_regions"]) != tc.clouds {
+				t.Errorf("the request step is %+v, want the providers %s in the cloud regions %s", s, tc.providers, tc.clouds)
+			}
+			w.assertRestored(t)
+		})
+	}
+}
+
+// A parent whose shape cannot be read whole is refused before anything on it
+// changes, and the refusal names the region.
+func TestChildWalkRefusesARegionWithoutABase(t *testing.T) {
+	for name, tc := range map[string]struct {
+		change func(w *childWalkWorld)
+		want   string
+	}{
+		"no list":             {func(w *childWalkWorld) { w.list = "" }, "the parent holds no list of its regions"},
+		"an empty string":     {func(w *childWalkWorld) { w.list = `""` }, "the parent holds no list of its regions"},
+		"an empty list":       {func(w *childWalkWorld) { w.list = "[]" }, "names 0 regions, the run 2"},
+		"a list that is none": {func(w *childWalkWorld) { w.list = "{" }, "the parent's list of its regions"},
+		"one region too few":  {func(w *childWalkWorld) { w.list = "[" + childWalkTestHuawei + "]" }, "names 1 regions, the run 2"},
+		"no base inputs":      {func(w *childWalkWorld) { delete(w.inputs, "b") }, "region 1 (b): the base inputs cannot be read"},
+		"no cloud region in the base inputs": {func(w *childWalkWorld) { w.inputs["b"] = `{"regions":[{"code":"rb"}]}` },
+			"region 1 (b): its base inputs hold no cloud region for it"},
+		"no region in the base inputs": {func(w *childWalkWorld) { w.inputs["a"] = `{"regions":[]}` },
+			"region 0 (a): its base inputs hold no cloud region for it"},
+		"two different providers": {func(w *childWalkWorld) { w.provider["b"] = "huawei" },
+			`region 1 (b): the parent's own list names the provider "aws", the region itself "huawei"`},
+		"no provider in the region": {func(w *childWalkWorld) { delete(w.provider, "a") },
+			`region 0 (a): the parent's own list names the provider "huawei", the region itself ""`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, c, cc := childWalkOnTwoClouds(t)
+			tc.change(w)
+			r := runChildWalk(c, cc)
+			s := childWalkStep(r, "the parent's own list of regions gives the shape of the child")
+			if s == nil || s.Status != Fail || !strings.Contains(s.Error, tc.want) {
+				t.Fatalf("the shape step is %+v, want a failure with %q", s, tc.want)
+			}
+			if w.posted != "" || len(w.commits) > 0 {
+				t.Errorf("a refused walk asked the parent %q and committed %v", w.posted, w.commits)
+			}
+		})
+	}
+}
+
+// The committed body names no cloud: the shape of the child is the parent's.
+func TestChildRequestFixtureNamesNoCloud(t *testing.T) {
+	raw, err := os.ReadFile(filepath.Join("..", "..", "fixtures", "child-request.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var body map[string]any
+	if err := json.Unmarshal(raw, &body); err != nil {
+		t.Fatal(err)
+	}
+	for _, k := range []string{"provider", "region", "regions", "controlPlaneSize", "workerSize", "workerCount"} {
+		if v, ok := body[k]; ok {
+			t.Errorf("the request of the gate names %s: %v", k, v)
+		}
+	}
+}
+
 func TestChildWalkPasses(t *testing.T) {
 	w, c, cc := newChildWalk(t)
 	r := runChildWalk(c, cc)
@@ -736,8 +887,9 @@ func TestChildWalkPasses(t *testing.T) {
 			t.Errorf("no step %q in\n%s", want, all)
 		}
 	}
-	// The body names no orgEmail: it takes the e-mail of the owner's session.
-	if w.posted != `{"orgEmail":"owner@omani.homes","region":"b","sovereignFQDN":"c1.omani.works"}` {
+	// The body names no orgEmail and no region: it takes the e-mail of the
+	// owner's session and the region of the parent.
+	if w.posted != `{"orgEmail":"owner@omani.homes","provider":"p","region":"b","regions":[{"cloudRegion":"cloud-a","controlPlaneSize":"cp-p","provider":"p","workerCount":3,"workerSize":"w-p"}],"sovereignFQDN":"c1.omani.works"}` {
 		t.Errorf("the parent was asked %q", w.posted)
 	}
 	if !strings.HasPrefix(w.installed, "b gate-l2-") || !strings.HasSuffix(w.installed, " l2-site") || w.installAt != "map[a:0]" {
