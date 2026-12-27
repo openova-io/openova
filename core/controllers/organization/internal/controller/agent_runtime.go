@@ -117,7 +117,9 @@ func agentWorkerNamespace(slug string) *unstructured.Unstructured {
 // and writes the pool's status, and its ClusterRole holds no write right. It is
 // the grant of the Organization's own namespace (agentSpaceRoleBindings) without
 // the Secret reader's, which has nothing to read here. It lies in the same file
-// as the namespace, so Flux applies and prunes the two together.
+// as the namespace, so Flux applies and prunes the two together. The access
+// rules end at that namespace, its Pods do not: it is privileged, so a Pod made
+// there can reach the node. No admission rule limits it to the workers yet.
 func agentWorkerGrant(slug string) *unstructured.Unstructured {
 	return &unstructured.Unstructured{Object: map[string]any{
 		"apiVersion": "rbac.authorization.k8s.io/v1",
