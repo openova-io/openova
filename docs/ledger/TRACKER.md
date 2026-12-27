@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-27T14:30:04Z` |
+| Last refreshed | `2026-12-27T14:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,9 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-27T14:36 | [#11469](https://github.com/openova-io/openova/pull/11469) | #7087 | fix(openbao): a second region's certificate requests wait fo |
+| 2026-12-27T14:31 | [#11467](https://github.com/openova-io/openova/pull/11467) | #7087 | docs(plan): 22 more merged repairs carry their merge commit |
+| 2026-12-27T14:30 | [#11466](https://github.com/openova-io/openova/pull/11466) | #7087 | docs(plan): nine tasks found today and the right size of thi |
 | 2026-12-27T11:32 | [#11463](https://github.com/openova-io/openova/pull/11463) | #11394 | fix(node-content): a new content version for the first-boot  |
 | 2026-12-27T12:52 | [#11462](https://github.com/openova-io/openova/pull/11462) | #7087 | fix(harbor): each region of a multi-region Sovereign keeps i |
 | 2026-12-27T09:02 | [#11461](https://github.com/openova-io/openova/pull/11461) | #7087 | docs(plan): seven repairs named by the readers of today's ch |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-27T06:41 | [#11439](https://github.com/openova-io/openova/pull/11439) | #11423 | fix(notification): the chart pins the image with the repaire |
 | 2026-12-27T06:22 | [#11438](https://github.com/openova-io/openova/pull/11438) | #7087 | docs(plan): three repairs found on a standing pair on 27 Dec |
 | 2026-12-27T06:25 | [#11437](https://github.com/openova-io/openova/pull/11437) | #7087 | fix(catalyst-api): a new Sovereign keeps the links between i |
-| 2026-12-27T06:50 | [#11436](https://github.com/openova-io/openova/pull/11436) | #7087 | fix(gitea): fill the second region's Git server again until  |
-| 2026-12-27T05:52 | [#11435](https://github.com/openova-io/openova/pull/11435) | #7087 | docs(plan): nine tasks found on 26 and 27 December, with poi |
-| 2026-12-27T04:56 | [#11434](https://github.com/openova-io/openova/pull/11434) | #11425 | fix(secrets-lib): a generated value two regions share is bor |
 
 ---
 
