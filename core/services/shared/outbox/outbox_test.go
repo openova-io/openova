@@ -451,13 +451,13 @@ func TestOrderSurvivesAClockSetBack(t *testing.T) {
 // younger one stays, and so does one that was never published, however old.
 func TestRetentionOfPublishedRows(t *testing.T) {
 	db, _ := database(t)
-	for id, published := range map[string]string{
-		"old":   `now() - interval '7 days 1 minute'`,
-		"young": `now() - interval '6 days 23 hours'`,
-		"due":   `NULL`,
+	for id, age := range map[string]any{
+		"old":   "7 days 1 minute",
+		"young": "6 days 23 hours",
+		"due":   nil,
 	} {
 		if _, err := db.Exec(`INSERT INTO event_outbox (id, subject, payload, created_at, published_at)
-			VALUES ($1, 'catalyst.wallet.credited.v1', '{}', now() - interval '30 days', `+published+`)`, id); err != nil {
+			VALUES ($1, 'catalyst.wallet.credited.v1', '{}', now() - interval '30 days', now() - $2::interval)`, id, age); err != nil {
 			t.Fatal(err)
 		}
 	}
