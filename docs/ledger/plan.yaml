@@ -66,7 +66,7 @@ locks:
   - products/chargeback/internal/**
   - products/chargeback/docrender/**
 bootstrap: [FND-021, FND-022]
-adr_next: 49
+adr_next: 51
 record_files:
 - scripts/secret-guard-baselines/check-no-chart-random-secrets.txt
 - scripts/secret-guard-baselines/check-no-derived-credentials.txt
@@ -49732,8 +49732,8 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
-  delivers: A release train that reaches the lab vSphere proves a warm Linux migration onto the reference cloud and its rollback, and both checks are required.
+  dropped: true
+  delivers: "A release train that reaches the lab vSphere proves a warm Linux migration onto the reference cloud and its rollback, and both checks are required. Dropped: MIG-131 and MIG-132, which give the reference cloud its landing, are dropped, so there is nothing to prove; it returns with them."
 - id: MIG-134
   title: Live journey for a Windows guest on the reference cloud (outline)
   area: MIG
@@ -59091,8 +59091,8 @@ packages:
   budget: null
   repeatable: false
   ticket_rev: 0
-  dropped: false
-  delivers: "A sovereign admin sees each account of the model back end with its use and its next renewal, pauses and resumes an account, and sets the rule that spreads the requests; the rule is kept over a restart. The console is reached only through its own instance of the sign-in gate, the network admits only the gate's Pods to it, and the rule can no longer be changed on the back end's admin port."
+  dropped: true
+  delivers: "A sovereign admin sees each account of the model back end with its use and its next renewal, pauses and resumes an account, and sets the rule that spreads the requests; the rule is kept over a restart. The console is reached only through its own instance of the sign-in gate, the network admits only the gate's Pods to it, and the rule can no longer be changed on the back end's admin port. Dropped: the model back end has its own repository and its own console there; this repository installs it and builds no console for it."
 - id: SVC-612
   title: "A product on an environment sends its own notices through the environment's notification API"
   area: SVC
@@ -62161,7 +62161,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "Nobody pays and gets nothing in silence. Before, there were narrow ways to it: the Organization is deleted between the question and the debit, or its id is unknown to the service that is asked; it was not checked that the payer owns the Organization; a paid order not launched within 24 hours was not offered again and nobody was told; the installation of an application from the cart whose event could not be published was only logged; and a new launch without the order's id may be refused with 409. The price charged is also the offer's price at the time of payment and is not kept with the order. Now the check stands directly before the debit, a paid order stays open until it is launched or paid back, the operator sees each one that waits, and the order keeps its price. Proof: one test for each case, red before."
+  delivers: "Nobody pays and gets nothing in silence. Before, there were narrow ways to it: the Organization is deleted between the question and the debit, or its id is unknown to the service that is asked; a paid order not launched within 24 hours was not offered again and nobody was told; the installation of an application from the cart whose event could not be published was only logged; and a new launch without the order's id may be refused with 409. The price charged is also the offer's price at the time of payment and is not kept with the order. Now the check stands directly before the debit, a paid order stays open until it is launched or paid back, the operator sees each one that waits, and the order keeps its price. The check that the buyer owns the Organization is BSS-615's. Proof: one test for each case, red before."
 - id: ACC-630
   title: "An invitation from the Team page lets the invited person sign in"
   area: ACC
@@ -62555,7 +62555,7 @@ packages:
   precondition: null
   acceptance: []
   rollback: revert
-  adr: null
+  adr: 50
   due: null
   budget: null
   repeatable: false
@@ -62855,13 +62855,13 @@ packages:
   precondition: null
   acceptance: []
   rollback: revert
-  adr: null
+  adr: 49
   due: null
   budget: null
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "A decision about an Organization stays decided: what was refused stays refused, and what was deleted stays deleted. The row begins with a decision record, because the document database that holds these records compares and writes in two steps, so a condition in the update is not a guard when two updates overlap. The record chooses between three patterns: a version field with compare-and-set in one statement of the database below; a move of these records to PostgreSQL tables, where one transaction holds check and write; or a single writer per Organization, which orders the updates. Then every guarded update of the tenant store follows the chosen pattern: the replacement of an unpaid Organization, the start and the end of a launch, the state of an application, the general update, the lists of applications and the claim of a job. BSS-613 (late events that name another launch) stays its own task. Proof: a test against the real database runs each pair of overlapping updates many times and never finds a lost refusal or a deleted Organization that is back; it is red on the old store."
+  delivers: "A decision about an Organization stays decided: what was refused stays refused, and what was deleted stays deleted. The row begins with a decision record, because the document database that holds these records compares and writes in two steps, so a condition in the update is not a guard when two updates overlap. The record chooses between three patterns: a version field with compare-and-set in one statement of the database below; a move of these records to PostgreSQL tables, where one transaction holds check and write; or a single writer per Organization, which orders the updates. Then every guarded update of the tenant store follows the chosen pattern: the replacement of an unpaid Organization, the start and the end of a launch, the state of an application, the general update, the lists of applications and the claim of a job. This replaces the first aid of SVC-636, one lock in one copy of the service. BSS-613 (late events that name another launch) stays its own task. Proof: a test against the real database runs each pair of overlapping updates many times and never finds a lost refusal or a deleted Organization that is back; it is red on the old store."
 - id: SVC-633
   title: "One address belongs to one Organization, and older records are put right"
   area: SVC
@@ -62888,7 +62888,7 @@ packages:
   dropped: false
   delivers: "Two Organizations never share an address, and an Organization whose record was changed before ACC-634 has its right one again. Follow-up of ACC-634. Now the tenant store holds the slug and the host name under a unique index, so that the second of two creations at the same moment is refused with the message that the address is taken. When the service starts, it compares each record with the Organization that runs under it, puts a differing slug back, and reports two records with one address to the sovereign-admin instead of choosing between them; only then the index is made. If the decision record of SVC-632 moves these records to another store, the index is made there. Proof: a test starts the service on a store with a changed record and with a double one, and two creations at once end with one Organization."
 - id: SVC-634
-  title: "The buttons of the Organization's console reach the service behind them"
+  title: "The Organization console calls no route that does not exist"
   area: SVC
   epic: null
   type: fix
@@ -62911,7 +62911,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "An owner can rename and delete an Organization and install and remove an application in the Organization's own console. Read from the code and not yet seen live: the console calls these actions under `/api/organizations/`, while the tenant service answers under `/tenant/` only, so the first step is to press each button in a browser on an installation and to write down each answer. What is confirmed is then repaired in one place, the gateway's route or the console's address, for the four actions and for the state of the applications, which the console reads the same way; the checks of ACC-634 and SEC-619 hold for the repaired path as well. SVC-631 (the Domains page of the same console) stays its own task. Proof: a browser test presses each of the four buttons, sees the change in the page and finds it in the record afterwards."
+  delivers: "Whoever reads or changes the Organization console finds in it only calls that a service answers. Before, its code called routes of the gateway that do not exist, for the Organization itself and for its applications. An installed Sovereign does not serve this console, so no user gains from new routes: the dead calls and the controls that use them are removed, and no route is added. SVC-631 (the Domains page of the same console) stays its own task. Proof: a test compares every call of the console with the routes of the gateway; it is red on the old code and names each dead call."
 - id: SVC-635
   title: "The default address of the tenant service names a Service that exists"
   area: SVC
@@ -63037,3 +63037,528 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A change that the platform's own policies would refuse on a Sovereign with the model capabilities is stopped before it is merged. Follow-up of PRD-608. Before, the guard `kit-policies` (CMP-067) rendered the kit without the model keys, so nothing judged these slots; one run by hand with the keys on found no violation. Now the guard renders the kit with the keys on as well. Proof: a violation put into one of the model slots turns the guard red, and the guard is green over the tree."
+- id: FND-633
+  title: "The release gate signs in to the identity provider and its browser checks run"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A release is judged by what a person sees in the browser. Before, the gate looked for the identity provider's administrator password in a folder that the chart no longer uses, so every check that begins with a sign-in ended without a measured result. Now each reader takes the place of the password from the identity provider's own container, the test suites use the same value, and the second person of the browser checks is expected in the groups that person really has. Proof: a test finds no fixed folder in the gate; on an installation FND-G07, INF-G12 and the browser checks of the access area give a measured result."
+- id: ACC-637
+  title: "A recorded access session is stored, sealed and closed"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An auditor finds the recording of an ended access session and can rely on it that nobody changed it. Before, three gaps in the settings kept a session open after its end: the network path from the recorder to the object store, the lock on the bucket for recordings, and the right of the access controller at the secret store. Now the charts set all three, and a bucket that was made without the lock is made again. Proof: a session on an installation reaches `Closed` with its recording `sealed`, and ACC-G04, ACC-G07, ACC-G08, ACC-G09, ACC-G10 and ACC-G16 give a measured result."
+- id: FND-634
+  title: "The gate learns each region's outside address from the installation's own record"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The gate's dial from outside reaches every region on every cloud. Before, it took the address from the nodes, and on a cloud whose nodes do not report an outside address it had nothing to dial. Now it reads the network registry, the record in which the installation keeps the outside address of each region, and it is red with the region's name when the address is missing there. Proof: a test runs the dial with nodes that report no outside address; on an installation NET-G01 and NET-G02 give a measured result in every region."
+- id: INF-627
+  title: "Every node reports its outside address on the second cloud too"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: []
+  after: [FND-634]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An administrator sees the outside address of every node, on each cloud alike. Before, the control-plane node of the second cloud came up without one, because only the kubelets of the workers used the cloud's own provider. Now the first boot of the control-plane node uses it as well, and the first boot still ends when the provider starts later than the node. This changes the first boot, so it counts on an environment created from a release that carries it. FND-634 (where the gate reads the address) stays its own task. Proof: a render test of the first boot, and on a new environment every node of both regions reports an outside address and NET-G01 and NET-G02 are green."
+- id: SOV-626
+  title: "The Sovereign's record keeps the site tunnel of each region"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "What is recorded about a region's site tunnel is still there when it is read again. Before, the record's schema did not know the field, so the API server left it out on every write without an error. Now the schema has it as an optional field of a region, the check of the network registry knows it, and a contract test compares what the control plane writes with what the schema keeps. Proof: the contract test is red on the old schema, and SOV-G17 is green in both regions of an installation."
+- id: CMP-606
+  title: "The audit check starts a workload that the scanner sees"
+  area: CMP
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The check that an unsafe workload is found measures the scanner and not its own seed. Before, the seeded workload had no Pod, and the scanner reads only what runs, so CMP-G14 could never be green. Now the seed has one Pod whose command cannot start, so there is something to find and nothing to run. Proof: a test holds the seed at one Pod, and CMP-G14 gives a measured result on an installation."
+- id: CTL-824
+  title: "An application installed on two regions has an address, and the address follows the Primary"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: [SOV-626, FND-634]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever installs an application on two regions opens it at one address, before and after a change of the Primary. Follow-up of CTL-802; ADR-0027 (R9) says who writes the name. Before, no DNS entry was made for such an application. Now each region publishes the address of its front door in the network registry, the desired state of the application's name points to that door, and the application controller writes the entries of the regions. A name has one writer; when an address is missing the application says so in its status and no half entry is made. Proof: tests for a missing address, a change of the Primary and a removal; on an installation of two regions FND-G11 is green, and the name answers from the other region after the Primary moved."
+- id: BSS-618
+  title: "An order that is told twice starts one launch"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [BSS-613, SVC-632]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A paid order leads to one launch, however often its message arrives. Follow-up of BSS-613 and ACC-634. Before, a message that came again after the first launch had ended made a second launch, and two copies at the same moment could do so as well. Now the launch keeps the order's id under a unique key: a copy finds the launch that exists and announces nothing. A new try after a failed launch stays possible as its own action. Proof: a test delivers the same order after the end of its launch and twice at once and finds one launch and one announcement; it is red before."
+- id: BSS-619
+  title: "A new Organization never continues the billing record of an earlier one with the same name"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [ACC-634]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A name that is free again starts with an empty account: no usage, price or invoice of its earlier owner. Follow-up of ACC-634. Before, the billing of usage found a customer by the Organization's name alone. Now its record carries the Organization's own identity, and a record of another identity is closed and kept for its own invoices, never continued. Records from before get their identity once, and one that cannot be decided is shown to the sovereign-admin. Proof: a test deletes an Organization, creates another with the same name and finds two records, the second one empty."
+- id: SEC-621
+  title: "A database takes connections only from the applications bound to it"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The data of an application is reachable for the applications that were bound to it, and the network says so too, not only the password. Now the PostgreSQL Blueprint renders a network rule at the database itself: the bound releases, its own instances, the database operator, the secret store and the metrics collector may connect, and in a pair of two regions the rule names the consumers of the other region. Whoever installs a database sees in its card who may reach it. Proof: a render test for one region and for a pair; on an installation a bound application works as before and an unbound Pod gets no connection."
+- id: SEC-622
+  title: "A binding can be read by one service account alone"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: [SEC-621]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The part of an application that handles the most sensitive data can hold its database access alone, and the other parts of the same application do not have it. Now a Blueprint names in its `requires` entry the service account that a binding is for; the secret store keeps each such binding under its own path with its own role, and only this account reads it. The first kind is PostgreSQL in the cluster; the entry of the other kinds is refused with a clear message until they have it. An application that is installed already moves without an interruption, through a second login that replaces the first. SEC-621 (who may connect) stays its own task. Proof: contract and render tests; on an installation the named account reads its binding, another account of the same application is refused, and the application answers during the move."
+- id: FND-635
+  title: "The contract of the changing routes also names those outside the control plane's API"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: [FND-630]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever reads `docs/contracts/C9-mutating-routes.yaml` sees every route of the platform that changes something. Follow-up of FND-630. Before, the guard G7 did not look into the access controller's broker and frame renderer, the pool-domain manager, the Continuum and application controllers, the web-socket proxy and the services of the products Cortex, Fingate and ops-records. Now it does, each of their routes has its entry with the class of what it writes, and a new folder with an HTTP server that the guard does not know is red. Proof: the guard is red on the old contract and names each missing route, and green on the new one."
+- id: PRD-610
+  title: "The models of an independent Sovereign come from its own registry"
+  area: PRD
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CHARTS
+  depends_on: [PRD-608]
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A Sovereign that has become independent starts its model capabilities again without any site outside. Follow-up of PRD-608; ADR-0002 is the principle. Before, a model was fetched from the public model site at each start of its Pod, also after the cutover. Now the models are signed artifacts of the release, the cutover brings them into the Sovereign's own registry, and the Pods load them from there; the cutover's last step also holds the model site as closed. Proof: on an installation with the capabilities on, the Pods of both models start again during that step and answer."
+- id: SOV-627
+  title: "The cutover copies only the images of the capabilities that are switched on"
+  area: SOV
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: [PRD-608]
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A Sovereign without the model capabilities becomes independent without copying their images, about 2.2 GB for each region. Follow-up of PRD-608. Now the release's image list says to which capability an image belongs, the cutover copies the base and what is switched on, and a capability that is switched on later first fetches its images, from the release or from the medium of an installation without internet, checks their signatures and then starts. Proof: a test for the list and for each of the two orders; on an installation the capability is switched on after the cutover and starts from the Sovereign's own registry."
+- id: ACC-638
+  title: "The platform's sign-in page offers a way back to the application"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: [ACC-615]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever comes from an application to the platform's sign-in page can go back to it without a sign-in. Follow-up of ACC-615, which names the application on that page. Now the page has one plain link back; it leads only to an address that is registered for this application, and without such an address there is no link. Proof: a test for a registered, an unknown and a missing address, and in a browser the link leads back to the application's own page."
+- id: SEC-623
+  title: "The gateway's limits hold for every caller, and only the gateway says who the caller is"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: [SEC-619]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Vouchers and sign-ins are protected against being tried out in large numbers, and a service behind the gateway can rely on the identity it is told. Follow-up of SEC-619. Now the limits per address, the one for vouchers included, are counted for each caller in the same way on every route, and the identity that a service receives is always the one the gateway itself established. Proof: tests in the gateway hold each limit and the identity for every kind of request and are red before; on an installation the voucher page still answers a customer and refuses after the limit."
+- id: SVC-636
+  title: "First aid: two changes of one Organization wait for each other"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Until SVC-632 moves the records, a refused Organization stays refused and a paid one stays paid when two changes come at the same moment. Before, the service that holds the Organizations took its lock only when an application was added or removed. Now every handler and every event consumer of this service that changes a record takes the one lock of that Organization, and holds it from the reading to the writing. The lock lives in one process, so the service runs as exactly one copy, and a new version starts after the old one has ended; the short pause in an upgrade is the price. SVC-632 replaces this state and makes a second copy possible again. Proof: a test runs each pair of overlapping changes through the handlers and consumers and finds no lost change; it is red before. A second test is red on a handler or consumer that changes a record without the lock, and a render test holds the one copy and the way it is replaced."
+- id: SVC-637
+  title: "Two changes of one custom domain at the same moment never undo each other"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A customer's own domain shows the result of its newest check, and a domain that was removed stays removed. Before, the domain service read the whole record, asked the DNS and wrote the whole record back, so a slow check could undo what had changed in between. Now a check writes only its own result, and only while the record is still the one it read; the writing is one step that a second change cannot come between, in the pattern of decision record 49, or under one lock for each domain as in SVC-636 until then. A write that fails is told to the caller. SVC-632 (the Organization's records) stays its own task. Proof: a test against the real database runs two checks, and a check and a removal, at the same moment many times and never finds an older result or a removed domain; it is red before."
+- id: SVC-638
+  title: "A product is registered at the Organization's Git server as an application people can connect"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A product that works with code lets each person connect to the Organization's Git server with one consent, and nobody copies a token by hand. Now a Blueprint declares a Git client in the same way as its sign-in client, with one exact redirect address and the scopes it needs. The platform registers it at the Git server of each region, by the authorization code flow with PKCE, and puts the client's id and secret into the secret store, where only this product reads them. A changed declaration changes the registration, a removed product loses it, and a wrong declaration is refused with its reason. The declaration and its reconciler are one task, because neither can be proven without the other. Proof: contract tests for a new, a changed, a removed and a wrong declaration; on an installation of two regions the consent page of each region's Git server names the product and returns only to the declared address."
+- id: ACC-639
+  title: "The people of an Organization are members of it at the Git server and have a work repository"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever belongs to an Organization opens its Git server and finds a repository for daily work: code, issues and pull requests. Before, a person got an account at the first sign-in and was a member of nothing. Now the Organization's controller keeps the membership at the Git server equal to the Organization's member list, with the rights of each role, also for a person who signs in for the first time later; who leaves the Organization loses the access. The work repository stands beside the repository of the desired state, which people still change only through the platform. Issues and pull requests of this Git server are not copied to the second region, only the repositories are (ADR-0027); the repository's first page and the runbook say so. Proof: tests for a new member, a changed role, a member without an account and a member who leaves; on an installation a member pushes to the work repository and opens an issue, and a person of another Organization sees neither."
+- id: ACC-640
+  title: "A person's Git connection is kept by the product and can be ended by the person"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: [SVC-638]
+  after: [ACC-639]
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A person presses 'Connect' once and the product works in that person's name at the Organization's Git server, with that person's rights and no more. Now a product that declares a Git client gets one narrow place in the secret store where it may write, for the grants of its own users only; everything else there stays as it is, readable or closed. The product renews a grant by itself. 'Disconnect' ends the grant at the Git server and removes it from the store, and so does the end of the membership. Each region's Git server knows only its own grants, so after a change of the region the product asks the person to connect again and says why. Proof: a policy test holds the write right at this one place and is red when it is wider; on an installation two people connect, each change carries the name of its own person, and after 'Disconnect' the product is refused."
