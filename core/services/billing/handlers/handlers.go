@@ -208,6 +208,9 @@ type checkoutResponse struct {
 
 // Checkout creates an order the wallet's credit covers in full, or refuses.
 //
+// The order is for an Organization the caller is owner or admin of; for any
+// other the answer is 403 and nothing is written (caller.go).
+//
 // A promo code is redeemed as credit inside the checkout transaction, before
 // the balance is read under the customer lock — it only adds credit. There is
 // no card payment: when the balance is short of the total the answer is 402
@@ -245,6 +248,15 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 			"error":       "checkout rate-limit exceeded — please wait before retrying",
 			"retry_after": retryAfter,
 		})
+		return
+	}
+
+	// The order starts the Organization it names, so the caller must be its
+	// owner or admin. A refusal comes before every write (caller.go).
+	if refusal := h.refuseUnlessOwner(r, req.TenantID); refusal != nil {
+		slog.Warn("checkout: refused", "status", refusal.status, "reason", refusal.msg,
+			"userID", userID, "tenant_id", req.TenantID)
+		respond.Error(w, refusal.status, refusal.msg)
 		return
 	}
 

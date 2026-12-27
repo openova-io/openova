@@ -7,6 +7,11 @@ the order row and the subscription, and emits `order.placed`. It also owns
 vouchers (`/billing/vouchers/*`), the credit balance, Stripe webhooks, the
 billing engine's debit port and the settlement-launch reconciler (#6242).
 
+A checkout is only for an Organization the caller is owner or admin of:
+billing asks the tenant service with the caller's own bearer before it
+prices or writes anything (`handlers/caller.go`). A foreign and a nonexistent
+Organization both answer 403; an unreachable tenant service answers 502.
+
 One Go module (`go test ./...` from this directory); `handlers/` is the HTTP
 surface, `store/` the PostgreSQL store and migrations, `packages/` the
 committed-offer client. Deployed by `products/catalyst/chart/templates/org-services/billing.yaml`

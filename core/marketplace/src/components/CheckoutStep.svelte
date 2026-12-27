@@ -468,14 +468,21 @@
         throw new Error('Checkout did not complete. Please try again.');
       }
 
-      // Credit-covered: trigger provisioning directly (broker event is best-effort).
-      await startProvisioning({
-        tenant_id: tenant.id,
-        order_id: billing.order_id || ('direct-' + tenant.id),
-        plan_id: order.planId,
-        apps: cart.apps,
-        subdomain: tenant.slug,
-      });
+      // Credit-covered: trigger provisioning directly. The order is placed and
+      // paid, and billing starts the Organization from it too (order.placed),
+      // so a failure here is not the order's: shown as one, it would make the
+      // customer press Purchase again and pay a second order.
+      try {
+        await startProvisioning({
+          tenant_id: tenant.id,
+          order_id: billing.order_id || ('direct-' + tenant.id),
+          plan_id: order.planId,
+          apps: cart.apps,
+          subdomain: tenant.slug,
+        });
+      } catch (e) {
+        console.warn('checkout: the direct start failed; the placed order starts the Organization', e);
+      }
 
       // Step 3: Redirect to console — user watches progress there on the Jobs page.
       setActiveOrg(tenant.id);

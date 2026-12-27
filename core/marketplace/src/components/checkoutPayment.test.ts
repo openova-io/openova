@@ -52,6 +52,7 @@ const ok = (body: unknown): Answer => ({ status: 200, body });
 let balance: Answer;
 let preview: Answer;
 let checkout: Answer;
+let start: Answer;
 let calls: string[];
 let bodies: Record<string, any>; // the last JSON body sent to each path
 
@@ -84,6 +85,7 @@ function answerFor(path: string, init?: RequestInit): Answer {
   }
   if (path === '/api/tenant/orgs') return ok([]);
   if (path === '/api/billing/checkout') return checkout;
+  if (path === '/api/provisioning/start') return start;
   return { status: 404, body: { error: 'not found' } };
 }
 
@@ -136,6 +138,7 @@ beforeEach(() => {
   balance = ok({ credit_baisa: 0, entries: [] });
   preview = { status: 404, body: { error: 'voucher not valid' } };
   checkout = { status: 500, body: { error: 'unexpected checkout' } };
+  start = { status: 404, body: { error: 'not found' } };
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = new URL(input, 'https://x').pathname;
     calls.push(path);
@@ -347,5 +350,26 @@ describe('checkout — billing refuses a shortfall (402)', () => {
     expect(error).not.toContain('402');
     expect(error).not.toContain('{');
     expectNoCardOffer();
+  });
+});
+
+describe('checkout — the order is placed and paid', () => {
+  it.each([
+    ['answers', ok({ id: 'prov-1' })],
+    ['fails', { status: 502, body: { error: 'dial tcp internal:8083' } }],
+  ])('the direct start %s: no error, one order, the cart is cleared', async (_name, answer) => {
+    balance = ok({ credit_baisa: 5_000, entries: [] });
+    checkout = ok({ paid_by_credit: true, order_id: 'order-1' });
+    start = answer;
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    await render();
+    purchaseButton()!.click();
+    await settle();
+    expect(calls).toContain('/api/provisioning/start');
+    expect(document.querySelector('[data-testid="checkout-error"]')?.textContent?.trim() ?? '').toBe('');
+    expect(text()).not.toContain('dial tcp');
+    expect(calls.filter((c) => c === '/api/billing/checkout')).toHaveLength(1);
+    expect(localStorage.getItem('org-cart') ?? '').not.toContain('demo-co');
+    vi.restoreAllMocks();
   });
 });

@@ -103,6 +103,7 @@ func TestCheckout_VoucherCoversFullTotal_PaidByCredit(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/billing/checkout", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = withCustomerClaims(req, "user-acme-1", "ops@acme.test")
+	ownsTenant(t, h, req, "user-acme-1", "tenant-acme")
 
 	rec := httptest.NewRecorder()
 	h.Checkout(rec, req)
@@ -173,6 +174,7 @@ func TestCheckout_PreExistingCreditCoversTotal_PaidByCredit(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/billing/checkout", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = withCustomerClaims(req, "user-acme-2", "ops2@acme.test")
+	ownsTenant(t, h, req, "user-acme-2", "tenant-acme-2")
 
 	rec := httptest.NewRecorder()
 	h.Checkout(rec, req)
@@ -238,6 +240,7 @@ func TestCheckout_VoucherPartialCover_402RollsBackRedemption(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, "/billing/checkout", bytes.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
 	req = withCustomerClaims(req, "user-t38", "walk@t38.test")
+	ownsTenant(t, h, req, "user-t38", "tenant-t38")
 
 	rec := httptest.NewRecorder()
 	h.Checkout(rec, req)

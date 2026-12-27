@@ -271,6 +271,8 @@ func TestCheckout_Grow_CreditOnly_PersistsOverageAndHandsItOver(t *testing.T) {
 	)
 	tenant := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch {
+		case r.URL.Path == "/tenant/orgs/"+tenantID+"/members":
+			_, _ = w.Write([]byte(`[{"user_id":"user-grow","role":"owner"}]`))
 		case strings.HasSuffix(r.URL.Path, "/subdomain"):
 			_, _ = w.Write([]byte(`{"subdomain":"grow"}`))
 		case strings.HasSuffix(r.URL.Path, "/app-configs"):

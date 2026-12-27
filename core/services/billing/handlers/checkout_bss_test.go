@@ -68,6 +68,7 @@ func postCheckout(t *testing.T, h *Handler, req checkoutRequest, userID string) 
 	r := httptest.NewRequest(http.MethodPost, "/billing/checkout", bytes.NewReader(body))
 	r.Header.Set("Content-Type", "application/json")
 	r = withCustomerClaims(r, userID, "ops@t99.omani.works")
+	ownsTenant(t, h, r, userID, req.TenantID)
 	rec := httptest.NewRecorder()
 	h.Checkout(rec, r)
 	return rec
