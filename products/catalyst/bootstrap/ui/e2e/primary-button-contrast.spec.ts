@@ -14,8 +14,9 @@
  *   - its text has at least 4.5:1 against it (WCAG 2.2 AA, 1.4.3).
  *
  * The filled buttons of the resource list and of the apply page do not use the
- * shared button component, so they are held to the same contract here. So is
- * the text of the converging pill in the header of every console page.
+ * shared button component, so they are held to the same contract here. So are
+ * the text of the converging pill in the header of every console page and the
+ * hint texts of the sign-in dialog.
  */
 
 import { test, expect, type Locator, type Page } from '@playwright/test'
@@ -30,10 +31,12 @@ interface Painted {
 /**
  * The computed colours, resolved to sRGB bytes by a canvas, so that the test
  * does not depend on the notation (rgb, oklch, color-mix) the browser reports.
- * A translucent background is laid over those of the elements around it.
+ * A translucent background is laid over those of the elements around it, and a
+ * translucent text over that ground. `pseudo` reads the text of a pseudo
+ * element, such as a field's placeholder.
  */
-async function painted(element: Locator): Promise<Painted> {
-  return element.evaluate((el) => {
+async function painted(element: Locator, pseudo?: string): Promise<Painted> {
+  return element.evaluate((el, pseudoElement) => {
     const canvas = document.createElement('canvas')
     canvas.width = canvas.height = 1
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!
@@ -59,9 +62,10 @@ async function painted(element: Locator): Promise<Painted> {
       layers.unshift(getComputedStyle(node).backgroundColor)
     }
     const ground = bytes(...layers)
-    const [high, low] = [luminance(bytes(style.color)), luminance(ground)].sort((a, b) => b - a)
+    const text = bytes(...layers, getComputedStyle(el, pseudoElement).color)
+    const [high, low] = [luminance(text), luminance(ground)].sort((a, b) => b - a)
     return { alpha: fill[3] / 255, contrast: (high + 0.05) / (low + 0.05) }
-  })
+  }, pseudo)
 }
 
 async function expectReadableFill(button: Locator, state: string) {
@@ -92,12 +96,18 @@ async function expectReadableInEveryState(page: Page, button: Locator) {
 }
 
 /**
- * Opens a resource page in one theme, with an empty answer for every call.
- * The router mounts these pages in the catalyst-zero mode only, and the check
- * starts the dev server in the sovereign mode, so the mode is replaced in the
- * one module that reads it.
+ * Opens a page in one theme, with an empty answer for every call; `statuses`
+ * gives the calls whose path ends so another status than 200. The router
+ * mounts these pages in the catalyst-zero mode only, and the check starts the
+ * dev server in the sovereign mode, so the mode is replaced in the one module
+ * that reads it.
  */
-async function openResourcePage(page: Page, theme: string, path: string) {
+async function openPage(
+  page: Page,
+  theme: string,
+  path: string,
+  statuses: Record<string, number> = {},
+) {
   await page.addInitScript((t) => localStorage.setItem('oo-theme', t), theme)
   await page.route(/\/src\/shared\/constants\/env\.ts/, async (route) => {
     const response = await route.fetch()
@@ -107,13 +117,53 @@ async function openResourcePage(page: Page, theme: string, path: string) {
     )
     await route.fulfill({ response, body })
   })
-  await page.route(/\/api\/v1\//, (route) => route.fulfill({ json: { items: [] } }))
+  await page.route(/\/api\/v1\//, (route) => {
+    const { pathname } = new URL(route.request().url())
+    const call = Object.keys(statuses).find((end) => pathname.endsWith(end))
+    return route.fulfill({ status: call ? statuses[call] : 200, json: { items: [] } })
+  })
   await page.goto(path)
   await page.addStyleTag({ content: '* { transition: none !important }' })
   await expect(page.locator('html')).toHaveAttribute('data-theme', theme)
 }
 
+/**
+ * Opens the sign-in dialog of the wizard in one theme. `issueStatus` is the
+ * API's answer to "Send PIN": 200 leads to the code, 404 to a sign-in link.
+ */
+async function openSignInDialog(page: Page, theme: string, issueStatus: number) {
+  await openPage(page, theme, '/wizard', { '/whoami': 401, '/auth/pin/issue': issueStatus })
+  await page.getByTestId('profile-menu-signin').click()
+  return page.getByRole('dialog')
+}
+
+async function expectReadableHint(hint: Locator, name: string, pseudo?: string) {
+  await expect(hint).toBeVisible()
+  const { contrast } = await painted(hint, pseudo)
+  expect.soft(contrast, name).toBeGreaterThanOrEqual(4.5)
+}
+
 for (const theme of ['dark', 'light'] as const) {
+  test(`the hints of the sign-in dialog are readable in the ${theme} theme`, async ({ page }) => {
+    const dialog = await openSignInDialog(page, theme, 200)
+    const email = page.getByTestId('pin-modal-email-input')
+    await expect(email).toHaveAttribute('placeholder', /.+/)
+    await expectReadableHint(email, 'the example address in the field', '::placeholder')
+
+    await email.fill('person@example.com')
+    await page.getByTestId('pin-modal-submit-email').click()
+    await expectReadableHint(dialog.getByText('We sent a 6-digit PIN to'), 'where the code went')
+    await expectReadableHint(dialog.getByText('check your spam folder'), 'how long the code lives')
+  })
+
+  test(`the hints about a sign-in link are readable in the ${theme} theme`, async ({ page }) => {
+    const dialog = await openSignInDialog(page, theme, 404)
+    await page.getByTestId('pin-modal-email-input').fill('person@example.com')
+    await page.getByTestId('pin-modal-submit-email').click()
+    await expectReadableHint(dialog.getByText('We sent a sign-in link to'), 'where the link went')
+    await expectReadableHint(dialog.getByText('Click the link in your email'), 'what to do next')
+  })
+
   test(`the primary button is filled and readable in the ${theme} theme`, async ({ page }) => {
     await page.addInitScript((t) => localStorage.setItem('oo-theme', t), theme)
     await page.goto('/login')
@@ -129,7 +179,7 @@ for (const theme of ['dark', 'light'] as const) {
   })
 
   test(`the active kind of the resource list is readable in the ${theme} theme`, async ({ page }) => {
-    await openResourcePage(page, theme, '/app/example/resources')
+    await openPage(page, theme, '/app/example/resources')
     const tab = page.getByTestId('resources-kind-tab-pods')
     await expect(tab).toHaveAttribute('aria-selected', 'true')
     await expectReadableFill(tab, 'at rest')
@@ -138,13 +188,13 @@ for (const theme of ['dark', 'light'] as const) {
   })
 
   test(`"Apply YAML" of the resource list is readable in the ${theme} theme`, async ({ page }) => {
-    await openResourcePage(page, theme, '/app/example/resources')
+    await openPage(page, theme, '/app/example/resources')
     await expectReadableInEveryState(page, page.getByTestId('resources-apply-cta'))
   })
 
   test(`the converging pill is readable in the ${theme} theme`, async ({ page }) => {
     // An answer without a status reads as converging, never as ready.
-    await openResourcePage(page, theme, '/app/example/resources')
+    await openPage(page, theme, '/app/example/resources')
     const pill = page.getByTestId('readiness-chip')
     await expect(pill).toHaveAttribute('data-state', 'converging')
     const { alpha, contrast } = await painted(pill)
@@ -153,7 +203,7 @@ for (const theme of ['dark', 'light'] as const) {
   })
 
   test(`"Apply" of the apply page is readable in the ${theme} theme`, async ({ page }) => {
-    await openResourcePage(page, theme, '/app/example/resources/apply')
+    await openPage(page, theme, '/app/example/resources/apply')
     await page.getByTestId('apply-yaml-editor').fill('kind: ConfigMap')
     const button = page.getByTestId('apply-submit')
     await expect(button).toBeEnabled()
