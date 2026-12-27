@@ -427,6 +427,11 @@ spec:
     #    TLS client-cert-authenticated requests, and only the
     #    secondary-region kubeconfigs (mounted on the catalyst-api
     #    Pod's PVC) hold valid client certs.
+    #  - TCP/8443: the serving probe of the application-controller dials
+    #    the gateway at the load balancer address in its Service's status,
+    #    on the port of the listener (443 or 8443). The address of a cloud's
+    #    load balancer is outside the cluster, so it is the entity world; a
+    #    node's address is host or remote-node, admitted above.
     - toEntities:
         - world
       toPorts:
@@ -440,5 +445,7 @@ spec:
             - port: "25"
               protocol: TCP
             - port: "6443"
+              protocol: TCP
+            - port: "8443"
               protocol: TCP
 {{- end }}

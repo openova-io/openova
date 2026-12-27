@@ -12,7 +12,8 @@ and the other nodes; ExternalDNS of namespace external-dns (--pdns-server);
 PowerDNS-Admin of namespace powerdns-admin (PDNS_API_URL); catalyst-api of
 namespace catalyst-system (CATALYST_POWERDNS_API_URL); the DNS-01 webhook of
 namespace cert-manager for the Sovereign's own zone (ownZone.host of slot
-49); the PDM status seeder of the QA fixtures of bp-catalyst-platform, namespace
+49); the setup Job of the mail server in namespace platform (dns.publish of
+bp-stalwart-sovereign, kit slot 95); the PDM status seeder of the QA fixtures of bp-catalyst-platform, namespace
 qa-omantel, while they are on (PDNS_API_URL of templates/qa-fixtures/pdm-qa.yaml
 of that chart). The CNPG operator reads the status of pdns-pg on 8000; the kubelet
 probes 53, 8081 and 8000. dnsdist reaches the server on 5353 in this
@@ -82,7 +83,7 @@ of a database that does not archive stand.
 ingress:
   - fromEntities: [ingress, host, remote-node]
     toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
-  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: external-dns}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: qa-omantel}}]
+  - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: external-dns}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: catalyst-system}}, {matchLabels: {io.kubernetes.pod.namespace: cert-manager}}, {matchLabels: {io.kubernetes.pod.namespace: platform}}, {matchLabels: {io.kubernetes.pod.namespace: qa-omantel}}]
     toPorts: [{ports: [{port: "8081", protocol: TCP}]}]
   - fromEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg-system}}]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]

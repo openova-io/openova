@@ -256,6 +256,11 @@ paths:
         already logged in. Otherwise the legacy app-root shape with
         `prompt=none&kc_idp_hint=catalyst-pin` is returned (locked
         decision #3).
+
+        For an Organization's session the `{id}` resolves only among the
+        Applications of the session's own Organization, and only an
+        address under that Organization's domain is returned. Anything
+        else answers 404, the same as an application that does not exist.
       parameters:
         - name: endpoint
           in: query
@@ -284,6 +289,11 @@ paths:
         '404': { $ref: '#/components/responses/NotFound' }
         '409':
           description: Endpoint exists but does not have SSO enabled — no silent-SSO URL is possible.
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/Error' }
+        '503':
+          description: The Applications of the session's Organization could not be read.
           content:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }

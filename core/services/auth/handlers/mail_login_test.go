@@ -5,8 +5,10 @@ import (
 	"crypto/tls"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http/httptest"
+	"net/mail"
 	"os"
 	"path/filepath"
 	"strings"
@@ -59,6 +61,98 @@ func TestMailLoginWithoutADirectoryIsTheEnvironment(t *testing.T) {
 	}
 	if login.Host != h.SMTPHost || login.Port != h.SMTPPort || login.From != h.FromEmail || login.User != h.SMTPUser || login.Password != h.SMTPPass {
 		t.Fatal("the login differs from the environment's")
+	}
+}
+
+// Without the directory the host may be an outside relay: its certificate is
+// verified. Only a cluster-internal Service name is not.
+func TestARelaysCertificateIsVerified(t *testing.T) {
+	for host, skip := range map[string]bool{
+		"relay.example.test":                 false,
+		"mail.example.svc.cluster.local":     true,
+		"svc.cluster.local.example.test":     false,
+		"mail.svc.cluster.local.example.com": false,
+	} {
+		_, tlsConfig, err := (&Handler{SMTPHost: host}).mailLogin()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tlsConfig.InsecureSkipVerify != skip || tlsConfig.ServerName != host {
+			t.Errorf("%s: skip=%v name=%q, want skip=%v", host, tlsConfig.InsecureSkipVerify, tlsConfig.ServerName, skip)
+		}
+	}
+}
+
+// What a receiving server judges carries the sender's own domain: the greeting
+// and the Message-ID; date and MIME headers are there.
+func TestTheSignInMailCarriesTheSendersDomain(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = ln.Close() }()
+	greeting, message := make(chan string, 1), make(chan string, 1)
+	go func() {
+		defer close(greeting)
+		defer close(message)
+		conn, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer func() { _ = conn.Close() }()
+		_, _ = fmt.Fprint(conn, "220 mail\r\n")
+		for in := bufio.NewReader(conn); ; {
+			line, err := in.ReadString('\n')
+			if err != nil {
+				return
+			}
+			switch {
+			case strings.HasPrefix(line, "EHLO "):
+				greeting <- strings.TrimSpace(strings.TrimPrefix(line, "EHLO "))
+			case strings.HasPrefix(line, "DATA"):
+				_, _ = fmt.Fprint(conn, "354 go\r\n")
+				var body strings.Builder
+				for {
+					if line, err = in.ReadString('\n'); err != nil || line == ".\r\n" {
+						break
+					}
+					body.WriteString(line)
+				}
+				message <- body.String()
+			}
+			_, _ = fmt.Fprint(conn, "250 ok\r\n")
+		}
+	}()
+
+	host, port, _ := net.SplitHostPort(ln.Addr().String())
+	h := &Handler{SMTPHost: host, SMTPPort: port, FromEmail: "noreply@example.test"}
+	// The server answers QUIT with 250, not 221; the mail is delivered before.
+	if err := h.sendCodeEmail("to@example.com", "123456"); err != nil && !strings.HasPrefix(err.Error(), "250") {
+		t.Fatal(err)
+	}
+	if got := <-greeting; got != "example.test" {
+		t.Errorf("greeting = %q, want the sender's domain", got)
+	}
+	parsed, err := mail.ReadMessage(strings.NewReader(<-message))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if id := parsed.Header.Get("Message-ID"); !strings.HasSuffix(id, "@example.test>") {
+		t.Errorf("Message-ID = %q, want one in the sender's domain", id)
+	}
+	if _, err := parsed.Header.Date(); err != nil {
+		t.Errorf("Date: %v", err)
+	}
+	for name, want := range map[string]string{
+		"From": "noreply@example.test", "To": "to@example.com", "MIME-Version": "1.0",
+		"Content-Type": "text/plain; charset=UTF-8", "Auto-Submitted": "auto-generated",
+	} {
+		if got := parsed.Header.Get(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+	if body, _ := io.ReadAll(parsed.Body); string(body) != "Your login code: 123456\r\n" {
+		t.Errorf("body = %q", body)
 	}
 }
 

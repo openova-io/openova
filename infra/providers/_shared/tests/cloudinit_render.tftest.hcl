@@ -837,10 +837,12 @@ run "first_boot_has_no_dead_lines" {
 # k3s_agent_token in the values, the seal install is the program's and not a
 # step of the user data, and no command for the failure mark is passed. With
 # the parent's constants left to the image's defaults file
-# (parent_defaults_from_image), the values file drops exactly those six and
-# carries the pull token, the seed drops GHCR_PULL_DOCKERCONFIGJSON (its
-# account name is such a constant), and nothing else changes. No step of the shell
-# form is in it: each old step is named by a text only that step writes, and
+# (parent_defaults_from_image), the values file drops exactly the pull user and
+# the three values that equal contract C5's defaults (a value of the parent that
+# differs from the image's is always carried, else this region starts with
+# another setting than its peer) and carries the pull token, the seed drops
+# GHCR_PULL_DOCKERCONFIGJSON (its account name is such a constant), and nothing
+# else changes. No step of the shell form is in it: each old step is named by a text only that step writes, and
 # the shell form of the same inputs must still carry every one of them, so a
 # marker that stops naming a step fails here instead of passing for nothing.
 run "image_form_hetzner" {
@@ -871,8 +873,13 @@ run "image_form_hetzner" {
   }
 
   assert {
-    condition     = output.image_form_defaults.others_equal && output.image_form_defaults.runcmd_equal && output.image_form_defaults.values_equal && output.image_form_defaults.variables_equal && jsonencode(output.image_form_defaults.keys_left_out) == jsonencode(["catalyst_api_url", "registry_pull_user"]) && jsonencode(output.image_form_defaults.keys_added) == jsonencode(["ghcr_pull_token"]) && output.image_form_defaults.ghcr_token && jsonencode(output.image_form_defaults.ghcr_in_seed) == jsonencode([1, 0]) && jsonencode(output.image_form_defaults.variables_left) == jsonencode(["GITOPS_REPO_URL", "ORIGIN_REGISTRY_HOST", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"]) && length(output.image_form_defaults.variables_added) == 0
-    error_message = "With parent_defaults_from_image the values file must leave out exactly catalyst_api_url, registry_pull_user and variables ORIGIN_REGISTRY_HOST, GITOPS_REPO_URL, REGISTRY_PATH_CHARTS and REGISTRY_PATH_RELEASE, add only ghcr_pull_token (the pull token), and the seed must lose only its GHCR_PULL_DOCKERCONFIGJSON line, whose account name is the parent's constant; nothing else changes; got ${jsonencode(output.image_form_defaults)}."
+    condition     = output.image_form_defaults.others_equal && output.image_form_defaults.runcmd_equal && output.image_form_defaults.values_equal && output.image_form_defaults.variables_equal && jsonencode(output.image_form_defaults.keys_left_out) == jsonencode(["registry_pull_user"]) && jsonencode(output.image_form_defaults.keys_added) == jsonencode(["ghcr_pull_token"]) && output.image_form_defaults.ghcr_token && jsonencode(output.image_form_defaults.ghcr_in_seed) == jsonencode([1, 0]) && jsonencode(output.image_form_defaults.variables_left) == jsonencode(["GITOPS_REPO_URL", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"]) && length(output.image_form_defaults.variables_added) == 0
+    error_message = "With parent_defaults_from_image the values file must leave out exactly registry_pull_user and, at the defaults of contract C5, the variables GITOPS_REPO_URL, REGISTRY_PATH_CHARTS and REGISTRY_PATH_RELEASE, add only ghcr_pull_token (the pull token), and the seed must lose only its GHCR_PULL_DOCKERCONFIGJSON line, whose account name is the parent's constant; nothing else changes; got ${jsonencode(output.image_form_defaults)}."
+  }
+
+  assert {
+    condition     = output.image_form_other_parent.catalyst_api_url == "https://api.other-parent.example.test" && output.image_form_other_parent.variables == output.image_form_other_parent.expected
+    error_message = "With parent_defaults_from_image a value of the parent that differs from the image's default must be in the values file; got ${jsonencode(output.image_form_other_parent)}."
   }
 
   assert {
@@ -897,7 +904,7 @@ run "image_form_hetzner" {
 # file names its source); a list that loses names fails on its count. With the
 # parent's constants left to the image, a required field is in the values file
 # or among the keys of the image's defaults file (firstboot-image-defaults.txt),
-# and only catalyst_api_url is supplied that way.
+# and none is supplied that way.
 run "image_form_required_fields" {
   command = plan
 
@@ -911,7 +918,7 @@ run "image_form_required_fields" {
   }
 
   assert {
-    condition     = jsonencode(output.firstboot_required.image_defaults) == jsonencode(["catalyst_api_url", "registry_pull_user", "variables.ORIGIN_REGISTRY_HOST", "variables.GITOPS_REPO_URL", "variables.REGISTRY_PATH_CHARTS", "variables.REGISTRY_PATH_RELEASE"]) && jsonencode(sort(keys(output.firstboot_required.missing_with_defaults))) == jsonencode(["hetzner", "huawei"]) && alltrue([for fixture, missing in output.firstboot_required.missing_with_defaults : length(missing) == 0]) && alltrue([for fixture, supplied in output.firstboot_required.supplied_from_defaults : jsonencode(supplied) == jsonencode(["catalyst_api_url"])])
+    condition     = jsonencode(output.firstboot_required.image_defaults) == jsonencode(["catalyst_api_url", "registry_pull_user", "variables.ORIGIN_REGISTRY_HOST", "variables.GITOPS_REPO_URL", "variables.REGISTRY_PATH_CHARTS", "variables.REGISTRY_PATH_RELEASE"]) && jsonencode(sort(keys(output.firstboot_required.missing_with_defaults))) == jsonencode(["hetzner", "huawei"]) && alltrue([for fixture, missing in output.firstboot_required.missing_with_defaults : length(missing) == 0]) && alltrue([for fixture, supplied in output.firstboot_required.supplied_from_defaults : length(supplied) == 0])
     error_message = "With parent_defaults_from_image every required field must be in the values file or among the image's defaults; missing ${jsonencode(output.firstboot_required.missing_with_defaults)}, supplied by the defaults ${jsonencode(output.firstboot_required.supplied_from_defaults)}."
   }
 }
@@ -944,8 +951,13 @@ run "image_form_huawei" {
   }
 
   assert {
-    condition     = output.image_form_defaults.others_equal && output.image_form_defaults.runcmd_equal && output.image_form_defaults.values_equal && output.image_form_defaults.variables_equal && jsonencode(output.image_form_defaults.keys_left_out) == jsonencode(["catalyst_api_url", "registry_pull_user"]) && jsonencode(output.image_form_defaults.keys_added) == jsonencode(["ghcr_pull_token"]) && output.image_form_defaults.ghcr_token && jsonencode(output.image_form_defaults.ghcr_in_seed) == jsonencode([1, 0]) && jsonencode(output.image_form_defaults.variables_left) == jsonencode(["GITOPS_REPO_URL", "ORIGIN_REGISTRY_HOST", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"]) && length(output.image_form_defaults.variables_added) == 0
-    error_message = "With parent_defaults_from_image the values file must leave out exactly catalyst_api_url, registry_pull_user and variables ORIGIN_REGISTRY_HOST, GITOPS_REPO_URL, REGISTRY_PATH_CHARTS and REGISTRY_PATH_RELEASE, add only ghcr_pull_token (the pull token), and the seed must lose only its GHCR_PULL_DOCKERCONFIGJSON line, whose account name is the parent's constant; nothing else changes; got ${jsonencode(output.image_form_defaults)}."
+    condition     = output.image_form_defaults.others_equal && output.image_form_defaults.runcmd_equal && output.image_form_defaults.values_equal && output.image_form_defaults.variables_equal && jsonencode(output.image_form_defaults.keys_left_out) == jsonencode(["registry_pull_user"]) && jsonencode(output.image_form_defaults.keys_added) == jsonencode(["ghcr_pull_token"]) && output.image_form_defaults.ghcr_token && jsonencode(output.image_form_defaults.ghcr_in_seed) == jsonencode([1, 0]) && jsonencode(output.image_form_defaults.variables_left) == jsonencode(["GITOPS_REPO_URL", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"]) && length(output.image_form_defaults.variables_added) == 0
+    error_message = "With parent_defaults_from_image the values file must leave out exactly registry_pull_user and, at the defaults of contract C5, the variables GITOPS_REPO_URL, REGISTRY_PATH_CHARTS and REGISTRY_PATH_RELEASE, add only ghcr_pull_token (the pull token), and the seed must lose only its GHCR_PULL_DOCKERCONFIGJSON line, whose account name is the parent's constant; nothing else changes; got ${jsonencode(output.image_form_defaults)}."
+  }
+
+  assert {
+    condition     = output.image_form_other_parent.catalyst_api_url == "https://api.other-parent.example.test" && output.image_form_other_parent.variables == output.image_form_other_parent.expected
+    error_message = "With parent_defaults_from_image a value of the parent that differs from the image's default must be in the values file; got ${jsonencode(output.image_form_other_parent)}."
   }
 
   assert {

@@ -88,6 +88,11 @@
 #       With KIT_RENDER_DIR=<dir> each release render is also written there as
 #       JSON, one object a line, in <n>.<chart>.<namespace>.jsonl (the namespace
 #       the release installs into): the input of tools/guards/cmd/cronjob-jobs.
+#   scripts/check-freshprov-image-registry.sh --list-org-images  # "<file><TAB><ref>"
+#       of every image of the Applications the platform itself installs in each
+#       new Organization (see the --list-org-images block below)
+#   scripts/check-freshprov-image-registry.sh --handed-images  # stdin: manifests;
+#       stdout: the first-party images they hand to a program (handed_images)
 # Exit: 0 = clean, 1 = a hostage image ref reappeared, 2 = usage/setup error.
 
 set -euo pipefail
@@ -166,6 +171,23 @@ ref_is_hostage() {
   return 0
 }
 
+# handed_images: stdin manifests, stdout every first-party image they hand to a
+# container in an item of command or args (alone or behind its flag, --name=) or
+# in the value of an environment variable. A controller gets there the image of
+# the Jobs and Pods it starts, and no manifest has it as its image: a list
+# without it left the image of the nightly machine scan out of the origin, and
+# every scan Pod ended in ImagePullBackOff. A name with neither tag nor digest is
+# a prefix, not an image. It is the rule by which the release lists its images
+# (core/cmd/sovereign-ops/internal/releasebuild/refs.go, handedImages): what one
+# of the two lists misses, a node cannot pull. Needs yq and jq.
+handed_images() {
+  yq -o=json -I=0 '.' | jq -r '.. | objects
+    | ((.command, .args) | arrays | .[]), (.env | arrays | .[] | objects | .value)
+    | strings | sub("^--?[A-Za-z0-9][A-Za-z0-9._-]*="; "")
+    | select(test("^ghcr[.]io/openova-io/openova/[a-z0-9]+([._/-]+[a-z0-9]+)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}(@sha256:[0-9a-f]{64})?|@sha256:[0-9a-f]{64})$"))' | sort -u
+}
+if [ "${1:-}" = "--handed-images" ]; then handed_images; exit; fi
+
 # ─── Negative control (self-test) ─────────────────────────────────────────
 # Proves the classifier CATCHES a host with no working node-mirror proxy and
 # does NOT flag a mirror-served host / proxy route / allowlisted ref. Wired
@@ -211,7 +233,7 @@ cd "${ROOT}"
 # --list-images: render-and-emit mode (see usage). Everything diagnostic goes
 # to stderr so stdout is exactly the image set.
 LIST_MODE=0
-[ "${1:-}" = "--list-images" ] && LIST_MODE=1
+case "${1:-}" in --list-images|--list-org-images) LIST_MODE=1 ;; esac
 
 EXIT=0
 fail() { echo "FAIL: $1" >&2; EXIT=1; }
@@ -325,6 +347,41 @@ extract_install_images() {
   ' | sed '/^$/d' | sort -u
 }
 
+# private_repo_list <dir>: a private copy of the helm repository list, so add_dep_repos never writes the host's.
+private_repo_list() {
+  local cfg="${HELM_REPOSITORY_CONFIG:-$(helm env HELM_REPOSITORY_CONFIG 2>/dev/null)}"
+  if [ -n "$cfg" ] && [ -s "$cfg" ]; then cp "$cfg" "$1/repositories.yaml"; else printf 'apiVersion: ""\nrepositories: []\n' > "$1/repositories.yaml"; fi
+  export HELM_REPOSITORY_CONFIG="$1/repositories.yaml"
+}
+
+# ─── --list-org-images — the Applications of a new Organization ───────────
+#
+# The platform installs them itself when an Organization is made, without an
+# order: every name in initialApplications of ORG_APPS, each from the Blueprint
+# bp-<name>. The catalogue pins the chart version of this tree, so the chart is
+# rendered from its folder, at its defaults, as the release builder renders a
+# chart that is no slot of the kit. A list that cannot be read, a name without a
+# chart or a chart that does not render is exit 2: an image it hides is one no
+# cut asks for, and the Pod of the first Organization is where it is missed.
+if [ "${1:-}" = "--list-org-images" ]; then
+  ORG_APPS="products/catalyst/bootstrap/api/internal/orgintake/initial_applications.go"
+  ORG_TMP="$(mktemp -d)"; trap 'rm -rf "$ORG_TMP" "$RENDER_STATUS_FILE" "${RENDER_STATUS_FILE}.err"' EXIT
+  mapfile -t apps < <(awk '/^var initialApplications = /{f=1; next} f && /^}/{exit} f{sub(/^[^{]*\{/, ""); print}' "$ORG_APPS" 2>/dev/null | grep -oE '"[a-z0-9-]+"' | tr -d '"' | sort -u)
+  [ "${#apps[@]}" -gt 0 ] || { echo "FATAL: $ORG_APPS names no initial Application (var initialApplications)" >&2; exit 2; }
+  private_repo_list "$ORG_TMP"
+  printf '{}\n' > "$ORG_TMP/values.json"
+  for app in "${apps[@]}"; do
+    dir="$(grep -rl --include=Chart.yaml -E "^name: bp-${app}\$" platform products 2>/dev/null | head -1 | xargs -r dirname || true)"
+    [ -n "$dir" ] || { echo "FATAL: no chart folder for the initial Application '$app' (bp-$app)" >&2; exit 2; }
+    rendered="$(render_chart "$dir" "bp-$app" "org-fixture" "$ORG_TMP/values.json")"
+    if [ "$(render_status)" != ok ]; then
+      echo "FATAL: the chart of the initial Application '$app' does not render ($(render_status)): $(grep -v '^WARNING' "${RENDER_STATUS_FILE}.err" 2>/dev/null | head -1)" >&2; exit 2
+    fi
+    { extract_install_images <<<"$rendered"; handed_images <<<"$rendered"; } | sort -u | at="$dir/values.yaml" awk '{print ENVIRON["at"] "\t" $0}'
+  done
+  exit 0
+fi
+
 # ─── Enumerate the fresh-prov bootstrap-kit chart set (dynamic) ───────────
 BK_DIR="clusters/_template/bootstrap-kit"
 if [ ! -d "$BK_DIR" ]; then echo "FATAL: $BK_DIR not found — run from repo root." >&2; exit 2; fi
@@ -377,10 +434,7 @@ if [ "$LIST_MODE" = "1" ]; then
     ( cd "$SELF_ROOT/tools/guards" && go build -o "$IMAGE_PATH_BIN" ./cmd/image-path ) \
       || { echo "FATAL: cannot build tools/guards/cmd/image-path (the substitution of the kit)" >&2; exit 2; }
   fi
-  # A private copy of the helm repository list, so add_dep_repos never writes the host's.
-  repo_cfg="${HELM_REPOSITORY_CONFIG:-$(helm env HELM_REPOSITORY_CONFIG 2>/dev/null)}"
-  if [ -n "$repo_cfg" ] && [ -s "$repo_cfg" ]; then cp "$repo_cfg" "$LIST_TMP/repositories.yaml"; else printf 'apiVersion: ""\nrepositories: []\n' > "$LIST_TMP/repositories.yaml"; fi
-  export HELM_REPOSITORY_CONFIG="$LIST_TMP/repositories.yaml"
+  private_repo_list "$LIST_TMP"
   mapfile -t KIT_FILES < <(yq -r '.resources[]' "$BK_DIR/kustomization.yaml")
   [ "${#KIT_FILES[@]}" -gt 0 ] || { echo "FATAL: $BK_DIR/kustomization.yaml lists no resource" >&2; exit 2; }
   # The values of a release, in Flux's order: the whole values documents of
@@ -482,6 +536,9 @@ if [ "$LIST_MODE" = "1" ]; then
           LIST_FAILED+=("$chart ($set): its render is not YAML, so it cannot be written to KIT_RENDER_DIR"); continue
         fi
         printf '%s\n' "$rendered" | extract_install_images packages > "$LIST_TMP/release-images"
+        if [[ "$rendered" == *ghcr.io/openova-io/openova/* ]] && ! handed_images <<<"$rendered" >> "$LIST_TMP/release-images"; then
+          LIST_FAILED+=("$chart ($set): the images it hands to its programs cannot be read"); continue
+        fi
         cat "$LIST_TMP/release-images" >> "$LIST_TMP/images"
         at="$BK_DIR/$f" awk '{print ENVIRON["at"] "\t" $0}' "$LIST_TMP/release-images" >> "$KIT_IMAGE_ORIGINS"
       done < "$LIST_TMP/hr.jsonl"

@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
+	"github.com/openova-io/openova/core/controllers/pkg/serving"
 )
 
 // step is one (phase, member) cell of a transition.
@@ -560,6 +561,12 @@ func (e evaluator) eval(s step) evalResult {
 			return evalResult{msg: fmt.Sprintf("waiting: Application Serving=False in %s", to)}
 		case True:
 			return evalResult{done: true, msg: "serving in " + to}
+		}
+		// Unknown because nothing is declared or observable does not hold the
+		// move. Unknown because the gateway took no connection does: traffic
+		// would go to a region that cannot take it. PhaseTimeout bounds it.
+		if ms.ServingReason == serving.ReasonGatewayUnreachable {
+			return evalResult{msg: fmt.Sprintf("waiting: no connection to the gateway in %s (Serving=Unknown, %s)", to, ms.ServingReason)}
 		}
 		return evalResult{done: true, msg: fmt.Sprintf("HelmRelease Ready in %s (Serving not observable from %s's region)", to, to)}
 	}
