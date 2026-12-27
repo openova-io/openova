@@ -79,7 +79,7 @@ spec:
           type: RuntimeDefault
       containers:
         - name: wait
-          image: "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4"
+          image: {{ include "bp-guacamole.kubectlImage" . | quote }}
           imagePullPolicy: IfNotPresent
           securityContext:
             allowPrivilegeEscalation: false
