@@ -399,13 +399,15 @@ func TestAgentPlane_EveryMirroredServiceAnswersThroughTheFence(t *testing.T) {
 	var hr struct {
 		Spec struct {
 			Values struct {
-				Networking struct {
-					ReplicateServices struct {
-						FromHost []struct {
-							From string `json:"from"`
-						} `json:"fromHost"`
-					} `json:"replicateServices"`
-				} `json:"networking"`
+				VCluster struct {
+					Networking struct {
+						ReplicateServices struct {
+							FromHost []struct {
+								From string `json:"from"`
+							} `json:"fromHost"`
+						} `json:"replicateServices"`
+					} `json:"networking"`
+				} `json:"vcluster"`
 			} `json:"values"`
 		} `json:"spec"`
 	}
@@ -413,7 +415,7 @@ func TestAgentPlane_EveryMirroredServiceAnswersThroughTheFence(t *testing.T) {
 		t.Fatalf("vcluster.yaml: %v", err)
 	}
 	var mirrored []string
-	for _, e := range hr.Spec.Values.Networking.ReplicateServices.FromHost {
+	for _, e := range hr.Spec.Values.VCluster.Networking.ReplicateServices.FromHost {
 		mirrored = append(mirrored, e.From)
 	}
 	if want := []string{"keycloak/keycloak", "model-gateway/model-gateway", "catalyst-system/openova-mcp-bp-openova-mcp", "catalyst-system/catalyst-api"}; !reflect.DeepEqual(mirrored, want) {

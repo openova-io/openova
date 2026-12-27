@@ -842,10 +842,10 @@ test("a caller that leaves in the very moment its run gets a slot ends it", asyn
 
 // ---- Runs that nobody waits for
 
-test("patient runs take half of the places, stand behind the callers and out of their count", async () => {
+test("background runs take half of the places, stand behind the callers and out of their count", async () => {
   const [held, late] = [gate(), gate()];
   const { engine, upstream } = setup((spec) => [spec.model === "slow" ? held.promise : late.promise, ...text("x"), end()], { maxActive: 4, queueMax: 1 });
-  const patient = Array.from({ length: 6 }, () => engine.generate(gen({ model: "slow", patient: "" })));
+  const background = Array.from({ length: 6 }, () => engine.generate(gen({ model: "slow", tier: "background" })));
   await tick();
   assert.deepEqual([upstream.open, engine.stats().queued], [2, 4]);
   // the callers have the other half, and their own queue
@@ -857,10 +857,10 @@ test("patient runs take half of the places, stand behind the callers and out of 
   assert.equal((await Promise.all(callers)).length, 3);
   assert.equal(upstream.runs.filter((r) => r.spec.model === "slow").length, 2);
   held.open();
-  assert.equal((await Promise.all(patient)).length, 6);
+  assert.equal((await Promise.all(background)).length, 6);
   assert.deepEqual([engine.stats().active, engine.stats().queued], [0, 0]);
   // with one place there is one for them too
-  assert.equal((await setup([...text("x"), end()], { maxActive: 1 }).engine.generate(gen({ patient: "" })))[0].text, "x");
+  assert.equal((await setup([...text("x"), end()], { maxActive: 1 }).engine.generate(gen({ tier: "background" })))[0].text, "x");
 });
 
 test("the organizations take turns with the runs that nobody waits for", async () => {
@@ -868,7 +868,7 @@ test("the organizations take turns with the runs that nobody waits for", async (
     const gates = Array.from({ length: 12 }, gate);
     const order: string[] = [];
     const { engine, upstream } = setup((spec) => [gates[order.push(spec.model) - 1].promise, ...text("x"), end()], { maxActive });
-    const runs = [..."aaaaaabbc"].map((o) => engine.generate(gen({ model: o, patient: o })));
+    const runs = [..."aaaaaabbc"].map((o) => engine.generate(gen({ model: o, tier: "background", organization: o })));
     await tick();
     assert.equal(upstream.open, most);
     for (const g of gates) {
@@ -881,18 +881,192 @@ test("the organizations take turns with the runs that nobody waits for", async (
   }
 });
 
-test("a patient run that is given up leaves its queue", async () => {
+test("a background run that is given up leaves the queue", async () => {
   const held = gate();
   const { engine } = setup([held.promise, ...text("x"), end()], { maxActive: 1 });
-  const first = engine.generate(gen({ patient: "" }));
+  const first = engine.generate(gen({ tier: "background" }));
   const gone = new AbortController();
-  const second = engine.generate(gen({ patient: "" }), undefined, gone.signal);
+  const second = engine.generate(gen({ tier: "background" }), undefined, gone.signal);
   await tick();
   gone.abort();
   await assert.rejects(second, Disconnected);
   assert.equal(engine.stats().queued, 0);
   held.open();
   await first;
+});
+
+// ---- Who goes first
+
+/** One place, held; then everybody asks at once. The order in which they get it, by the names of their models. */
+async function orderOf(asked: Partial<Generation & { model: string }>[]): Promise<string> {
+  const held = gate();
+  const order: string[] = [];
+  const { engine } = setup((spec) => [spec.model === "held" ? held.promise : (order.push(spec.model), undefined), ...text("x"), end()].filter(Boolean) as Step[], { maxActive: 1 });
+  const first = engine.generate(gen({ model: "held", organization: "h" }));
+  const runs = asked.map((o) => engine.generate(gen(o)));
+  await tick();
+  held.open();
+  await Promise.all([first, ...runs]);
+  await tick();
+  assert.deepEqual([engine.stats().active, engine.stats().queued], [0, 0]);
+  return order.join("");
+}
+
+test("tiers go in their order, whoever came first", async () => {
+  assert.equal(await orderOf([{ model: "b", tier: "background" }, { model: "f", tier: "flex" }, { model: "d" }, { model: "p", tier: "priority" }, { model: "e", tier: "default" }, { model: "q", tier: "priority" }]), "pqdefb");
+  // the further answers of a request keep its tier
+  assert.equal(await orderOf([{ model: "d", principal: "other" }, { model: "p", tier: "priority", n: 3 }]), "pppd");
+});
+
+test("a lower priority goes first among one caller's requests of one tier, and passes nobody else's", async () => {
+  assert.equal(await orderOf([{ model: "a" }, { model: "b", priority: 5 }, { model: "c", priority: -1 }, { model: "d" }, { model: "e", priority: 9, tier: "priority" }]), "ecadb");
+  assert.equal(await orderOf([{ model: "a", organization: "one" }, { model: "b", organization: "one" }, { model: "c", organization: "two", priority: -9 }, { model: "d", organization: "two", priority: -10 }]), "adbc");
+  assert.equal(await orderOf([{ model: "a", organization: "two" }, { model: "b", organization: "one", priority: -9 }, { model: "c", organization: "two", priority: -1 }]), "cba");
+  assert.equal(await orderOf([{ model: "a", principal: "one" }, { model: "b", principal: "two", priority: -9 }, { model: "c", principal: "one", priority: -1 }]), "cba");
+});
+
+test("the organizations take turns, and the callers of one with its turns", async () => {
+  const of = (organization: string, principal: string) => (model: string) => ({ model, organization, principal });
+  const [a, b, c] = [of("one", "cinema"), of("one", "talks"), of("two", "cinema")];
+  assert.equal(await orderOf([a("1"), a("2"), a("3"), b("4"), c("5"), c("6")]), "154623");
+});
+
+test("what an organization or a caller gets in one tier takes none of its turns in another", async () => {
+  for (const [one, two] of [[{ organization: "one" }, { organization: "two" }], [{ principal: "one" }, { principal: "two" }]]) {
+    assert.equal(await orderOf([{ model: "p", tier: "priority", ...one }, { model: "d", ...one }, { model: "e", ...two }, { model: "f", ...two }]), "pdef");
+  }
+});
+
+test("what a caller has at work does not push its next request back", async () => {
+  const held = gate();
+  const { engine } = setup((spec) => [...text("x"), spec.model === "long" ? held.promise : new Promise((r) => setTimeout(r, 2)), end()], { maxActive: 4, queueWaitMs: 300 });
+  const long = [engine.generate(gen({ model: "long", organization: "a" })), engine.generate(gen({ model: "long", organization: "a", tier: "background" }))];
+  await tick();
+  let busy = true;
+  const others = Array.from({ length: 12 }, async (_, i) => {
+    while (busy) await engine.generate(gen({ organization: `o${i}` })).catch(() => {});
+  });
+  await tick();
+  assert.equal((await engine.generate(gen({ organization: "a" })))[0].text, "x");
+  busy = false;
+  held.open();
+  await Promise.all([...long, ...others]);
+});
+
+test("a caller's begun request is finished before its next one, and each answer is a turn", async () => {
+  assert.equal(await orderOf([{ model: "a", n: 3 }, { model: "b", priority: -9, tier: "flex" }, { model: "c" }]), "aaacb");
+  assert.equal(await orderOf([{ model: "a", n: 3, organization: "one" }, { model: "b", organization: "two" }, { model: "c", organization: "two" }]), "abaca");
+  // many prompts of one request pass nobody
+  const [more, two] = [(model: string) => ({ model, organization: "one", further: true }), { model: "d", organization: "two" }];
+  assert.equal(await orderOf([more("a"), more("b"), more("c"), two]), "adbc");
+  assert.equal(await orderOf([{ model: "d", organization: "one" }, more("a")]), "da");
+  // and what waits of a begun request takes no room of the others
+  const held = gate();
+  const { engine } = setup([...text("x"), held.promise, end()], { maxActive: 1, queueMax: 1 });
+  const all = [engine.generate(gen({ n: 5 }))];
+  await tick();
+  all.push(engine.generate(gen()));
+  await tick();
+  assert.equal(engine.stats().queued, 5);
+  held.open();
+  assert.deepEqual((await Promise.all(all)).map((a) => a.length), [5, 1]);
+});
+
+test("further answers come through behind steady callers of a higher tier", async () => {
+  const { engine } = setup((spec) => [...text("x"), new Promise((r) => setTimeout(r, 2)), end()], { maxActive: 2, queueWaitMs: 40 });
+  let busy = true;
+  const many = engine.generate(gen({ n: 3 }));
+  const others = Array.from({ length: 4 }, async () => {
+    while (busy) await engine.generate(gen({ tier: "priority" })).catch(() => {});
+  });
+  const late = setTimeout(() => (busy = false), 5000);
+  assert.equal((await many).length, 3);
+  assert.equal(busy, true);
+  clearTimeout(late);
+  busy = false;
+  await Promise.all(others);
+});
+
+test("overdue answers take at most every second place", async () => {
+  const held = gate();
+  const order: string[] = [];
+  const { engine } = setup((spec) => [...text("x"), order.push(spec.model) === 1 ? held.promise : Promise.resolve(), end()], { maxActive: 1, queueWaitMs: 300 });
+  const runs: Promise<unknown>[] = [engine.generate(gen({ model: "a", n: 4 }))];
+  await new Promise((r) => setTimeout(r, 350));
+  runs.push(...[1, 2, 3].map(() => engine.generate(gen({ model: "p", tier: "priority" }))));
+  held.open();
+  await Promise.all(runs);
+  assert.equal(order.join(""), "aapapap");
+});
+
+test("callers that come anew do not pass one that waits, and nobody is remembered who does not wait", async () => {
+  const { engine } = setup([...text("x"), new Promise((r) => setTimeout(r, 1)), end()], { maxActive: 1 });
+  const { turns } = engine as unknown as { turns: Map<string, number> };
+  let [busy, name, most] = [true, 0, 0];
+  const strangers = Array.from({ length: 8 }, async () => {
+    while (busy) {
+      await engine.generate(gen({ principal: `new-${name++}` }));
+      most = Math.max(most, turns.size);
+    }
+  });
+  for (let i = 0; i < 10; i++) assert.equal((await engine.generate(gen({ principal: "steady" })))[0].text, "x");
+  busy = false;
+  await Promise.all(strangers);
+  assert.ok(name > 40 && most <= 10, `${name} callers, ${most} remembered`);
+  assert.equal(turns.size, 0);
+});
+
+test("an overdue answer that has no room yet holds nobody up", async () => {
+  const [low, other] = [gate(), gate()];
+  const { engine } = setup((spec) => [...text("x"), spec.model === "low" ? low.promise : spec.model === "held" ? other.promise : Promise.resolve(), end()], { maxActive: 2, queueWaitMs: 20 });
+  const flex = engine.generate(gen({ model: "low", tier: "flex", n: 2 })); // one runs in the half of the places, one waits
+  const first = engine.generate(gen({ model: "held" }));
+  await new Promise((r) => setTimeout(r, 40)); // it is overdue now
+  const second = engine.generate(gen());
+  await tick();
+  other.open();
+  assert.equal((await Promise.all([first, second])).length, 2);
+  low.open();
+  assert.equal((await flex).length, 2);
+});
+
+test("background runs share the half of flex, and wait longer than a caller", async () => {
+  const held = gate();
+  const { engine, upstream } = setup([held.promise, ...text("x"), end()], { maxActive: 4, queueWaitMs: 20 });
+  const runs = [...["flex", "flex", "background", "background"] as const].map((tier) => engine.generate(gen({ tier })));
+  await new Promise((r) => setTimeout(r, 40));
+  assert.deepEqual([upstream.open, engine.stats().queued], [2, 2]);
+  held.open();
+  assert.equal((await Promise.all(runs)).length, 4);
+});
+
+test("flex requests leave half of the places free, their further answers too, and wait as long as any caller", async () => {
+  const held = gate();
+  const { engine, upstream } = setup((spec) => [...text("x"), spec.model === "slow" ? held.promise : Promise.resolve(), end()], { maxActive: 4, queueMax: 1, queueWaitMs: 40 });
+  const many = engine.generate(gen({ model: "slow", tier: "flex", n: 6 }));
+  await tick();
+  assert.deepEqual([upstream.open, engine.stats().queued], [2, 4]);
+  const late = rejects(engine.generate(gen({ tier: "flex" })), 429, "rate_limit_exceeded");
+  await rejects(engine.generate(gen({ tier: "flex" })), 429, "rate_limit_exceeded"); // their own queue holds one
+  assert.equal((await engine.generate(gen({ tier: "priority" })))[0].text, "x");
+  assert.equal((await engine.generate(gen()))[0].text, "x");
+  await late; // after the wait of a caller, not after an hour
+  held.open();
+  assert.equal((await many).length, 6);
+  await tick();
+  assert.deepEqual([engine.stats().active, engine.stats().queued, engine.stats().rejected429], [0, 0, 2]);
+});
+
+test("a full queue of one tier refuses nobody of another", async () => {
+  const held = gate();
+  const { engine } = setup([held.promise, ...text("x"), end()], { maxActive: 1, queueMax: 1 });
+  const taken = [engine.generate(gen()), engine.generate(gen())];
+  await rejects(engine.generate(gen({ priority: -5 })), 429, "rate_limit_exceeded");
+  const others = (["priority", "flex", "background"] as const).map((tier) => engine.generate(gen({ tier })));
+  await tick();
+  assert.equal(engine.stats().queued, 4);
+  held.open();
+  assert.equal((await Promise.all([...taken, ...others])).length, 5);
 });
 
 // ---- Searches

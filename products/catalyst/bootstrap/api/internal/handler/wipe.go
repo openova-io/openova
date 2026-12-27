@@ -38,7 +38,9 @@
 // status=wiping forever (#5193 incident, 2026-07-18). Poll GET
 // /api/v1/deployments/{id} for status=wiped + the `lastWipeReport`
 // field (same shape this file used to return synchronously), or GET
-// .../events for the live SSE purge log.
+// .../events for the live SSE purge log. A wipe whose tofu destroy failed or
+// was refused ends at status=failed with recordRetained=true: the record and
+// the tofu workdir stay, and the same request runs the destroy again.
 package handler
 
 import (
@@ -47,7 +49,6 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"maps"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -57,14 +58,14 @@ import (
 
 	"github.com/go-chi/chi/v5"
 
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cloudprofile"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/lifecycle"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgnames"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgrecords"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentadmission"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/pdm"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
-	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/wipereport"
 
 	// Side-effect import — registers every cloud-provider adapter so
 	// providers.Get(dep.Request.Provider) returns a usable instance.
@@ -168,64 +169,13 @@ func shouldRefuseWipe(status string, startedAt, now time.Time, threshold time.Du
 // re-prompted because catalyst-api GCs secrets from the in-memory Request
 // after writeTfvars. The map is the only field of the body that carries a
 // credential (CLD-124). A key the body leaves out comes from the
-// record, the workdir variables file or the operator (deploymentCredentials).
+// record, the workdir variables file or the operator (providergroup.Credentials).
 type wipeRequest struct {
 	Credentials map[string]string `json:"credentials,omitempty"`
 }
 
-// wipeResponse summarises what was actually purged. The wizard renders
-// the counts in a "Wipe complete — N servers, M load balancers, …
-// removed" success banner.
-//
-// Wave 3 / Issue #2140 — wire shape renamed from `hetznerPurge` to
-// `providerPurge` (per-resource-kind map) to match the cross-provider
-// shape providers.WipeResult.ProviderPurge emits. The map is keyed
-// by canonical resource-kind ("servers", "load_balancers",
-// "networks", "firewalls", "ssh_keys", "s3_buckets", "volumes",
-// "primary_ips", "floating_ips") so the UI can render the same
-// banner regardless of underlying cloud — Hetzner emits its native
-// kinds; Huawei emits ECS / EIP / SG / VPC under the same map keys
-// ("servers" / "floating_ips" / "firewalls" / "networks"). The
-// `provider` field surfaces which adapter ran the purge so the UI
-// can label the banner correctly.
-type wipeResponse struct {
-	DeploymentID  string              `json:"deploymentId"`
-	SovereignFQDN string              `json:"sovereignFQDN"`
-	Provider      string              `json:"provider,omitempty"`
-	TofuDestroyed bool                `json:"tofuDestroyed"`
-	ProviderPurge map[string][]string `json:"providerPurge"`
-	S3Buckets     []string            `json:"s3Buckets,omitempty"`
-	PDMReleased   bool                `json:"pdmReleased"`
-	LocalCleaned  bool                `json:"localCleaned"`
-	Errors        []string            `json:"errors"`
-	WipedAt       string              `json:"wipedAt"`
-
-	// G103 (Refs #2670) — post-wipe orphan-verification surface.
-	// VerifiedZeroOrphans == true means the provider ran a post-wipe
-	// scan AND found zero catalyst-* resources (bastion-* excluded).
-	// This is the canonical "wipe was complete" signal the operator
-	// admin console + the G104 (Refs #2671) CI zero-touch gate read.
-	//
-	// When false, ResidualOrphans carries the per-resource-kind names
-	// of every survivor so the operator (or the gate) can see exactly
-	// what survived without re-scanning the cloud account.
-	VerifiedZeroOrphans bool                `json:"verifiedZeroOrphans"`
-	ResidualOrphans     map[string][]string `json:"residualOrphans,omitempty"`
-	// The record sets of the Sovereign's Organizations: released, left, or not enumerated (orgrecords).
-	OrgRecordSets *orgrecords.Report `json:"orgRecordSets,omitempty"`
-	// Groups: each provider group's wipe, only for more than one group (folded above by addGroups).
-	Groups []providergroup.Report `json:"groups,omitempty"`
-}
-
-// providerPurgeTotal sums every per-resource-kind slice in a
-// providers.WipeResult.ProviderPurge map for the SSE log banner.
-func providerPurgeTotal(p map[string][]string) int {
-	n := 0
-	for _, v := range p {
-		n += len(v)
-	}
-	return n
-}
+// wipeResponse is the wipe's report, on the wire and in lastWipeReport.
+type wipeResponse = wipereport.Report
 
 // WipeDeployment handles POST /api/v1/deployments/{id}/wipe.
 //
@@ -236,11 +186,13 @@ func providerPurgeTotal(p map[string][]string) int {
 //     inside this request). Poll GET /api/v1/deployments/{id} for
 //     status=wiped + the `lastWipeReport` field (the same shape this
 //     endpoint used to return synchronously in a 200 body), or GET
-//     .../events for the live SSE purge log.
+//     .../events for the live SSE purge log. status=failed with
+//     lastWipeReport.recordRetained: the destroy did not end well, the
+//     record stays, and this request may be sent again.
 //   - 400 Bad Request when the body cannot be parsed, when the record
 //     names no provider ("provider unknown"; it is read from the record,
 //     never inferred or defaulted), or when a credential the cloud profile
-//     requires resolves from no source (deploymentCredentials).
+//     requires resolves from no source (providergroup.Credentials).
 //   - 404 Not Found when the deployment id is unknown
 //   - 409 Conflict if a purge goroutine is ALREADY running for this
 //     deployment in this process (dep.wipeInFlight==true), OR (issue
@@ -281,7 +233,8 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	// #5193: an environment the platform created must always be wipeable,
 	// so a credential the body leaves out comes from the record, the
 	// per-deployment variables file on the PVC (a partial destroy may have
-	// deleted it) or the operator's configuration, never a 400 loop.
+	// deleted it) or, for a sovereign-admin only, the operator's
+	// configuration, never a 400 loop.
 	var body wipeRequest
 	raw, rerr := []byte(nil), errors.New("empty body")
 	if r.Body != nil {
@@ -297,13 +250,20 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Per provider group: its own adapter, credentials and working directory (one group as before).
-	calls := providergroup.Calls(id, dep.Request, h.tofuWorkDir(), body.Credentials, deploymentCallCredentials)
+	admin, resolve := callerIsSovereignAdmin(r), providergroup.OwnCallCredentials
+	if admin {
+		resolve = providergroup.CallCredentials
+	}
+	calls := providergroup.Calls(id, dep.Request, h.tofuWorkDir(), body.Credentials, resolve)
+	if !noRefusal(h, w, r, parentadmission.Wipe(admin, calls)) {
+		return
+	}
 	for k, c := range calls {
 		if c.Err != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": c.Err.Field, "message": c.Err.Message})
 			return
 		}
-		if fe := missingCredential(c.Provider(), c.Request.Installation, c.Creds); fe != nil {
+		if fe := providergroup.MissingCredential(c.Provider(), c.Request.Installation, c.Creds); fe != nil {
 			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-field", "field": providergroup.CredentialField(k, c.Provider(), fe.Field), "message": fe.Message + ": not in the body, the record, its variables file or the operator's configuration"})
 			return
 		}
@@ -312,7 +272,7 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	// Issue #914 — minimum-life guard against externally-triggered
 	// wipes that destroy still-converging Sovereigns.
 	//
-	// otech106.omani.works (2026-05-05) was 28/40 components installed,
+	// One Sovereign (2026-05-05) was 28/40 components installed,
 	// 4 actively installing in their 15m install windows, when an
 	// external POST /wipe at T+24m destroyed it. Same shape as B2 #910
 	// (orchestrator marking deployment FAILED prematurely) but on the
@@ -400,6 +360,14 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 	dep.Status = "wiping"
 	dep.wipeInFlight = true
 	dep.mu.Unlock()
+	if err := markWipeAsked(h, dep, func() bool { return false }); err != nil {
+		dep.mu.Lock()
+		dep.Status, dep.wipeInFlight = prevStatus, false
+		dep.mu.Unlock()
+		h.log.Error("wipe refused: its mark could not be saved", "id", dep.ID, "err", err)
+		http.Error(w, "the wipe could not be saved to the deployment record, nothing was destroyed; run it again", http.StatusInternalServerError)
+		return
+	}
 
 	// Re-open the events channel for the wipe phase. The previous one
 	// (from provisioning) may have already been closed by the Phase-1
@@ -436,9 +404,10 @@ func (h *Handler) WipeDeployment(w http.ResponseWriter, r *http.Request) {
 		"deploymentId":  id,
 		"sovereignFQDN": dep.Request.SovereignFQDN,
 		"status":        "wiping",
-		"message":       "wipe started; poll GET /api/v1/deployments/" + id + " for status=wiped, or GET .../events for the live purge log",
+		"message":       "wipe started; poll GET /api/v1/deployments/" + id + " for status=wiped (or status=failed with lastWipeReport.recordRetained: ask for the wipe again), or GET .../events for the live purge log",
 	})
 
+	notifyRegistrar(h).Remove(id)
 	go h.runWipePurge(dep, id, calls, prevStatus)
 }
 
@@ -596,7 +565,11 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		Summary: func(g providergroup.Report) { emitWipeGroupSummary(emit, g) },
 	}
 	groups := providergroup.WipeAll(tofuCtx, in, calls, emit)
-	report.addGroups(groups)
+	report.AddGroups(groups)
+	// Objects may still stand: the record, its kubeconfigs and its pool name stay until a later wipe destroys them.
+	if !report.TofuDestroyed {
+		report.RetainRecord(id)
+	}
 
 	// Step 2b — sovereign DNS teardown (#4732 item 7): the canonical A records the prov wrote into
 	// EVERY parent zone (upsertSovereignParentZoneRecords), else a wiped env's console.<fqdn> keeps
@@ -661,7 +634,10 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 		}
 	}
 	pdmReleaseFailed := false
-	if dep.Request.SovereignDomainMode == "pool" && poolDomain != "" && subdomain != "" {
+	if report.RecordRetained {
+		// A released name could go to another deployment, whose DNS records and allocation the second wipe of this record would then remove.
+		emit("wipe", "warn", "pool allocation NOT released: the record still holds its name until a wipe destroys the Sovereign")
+	} else if dep.Request.SovereignDomainMode == "pool" && poolDomain != "" && subdomain != "" {
 		if h.pdm == nil {
 			pdmReleaseFailed = true
 			report.Errors = append(report.Errors, "pdm release skipped: pool-domain-manager client is not configured")
@@ -691,7 +667,8 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	//   - tofu workdir (already removed by Destroy on success, but be
 	//     defensive in case Destroy returned an error and left it)
 	//   - on-disk deployment record JSON
-	if h.kubeconfigsDir != "" {
+	// A retained record keeps its kubeconfigs: the second wipe drains the cluster with them.
+	if h.kubeconfigsDir != "" && !report.RecordRetained {
 		// Primary kubeconfig.
 		kcPath := filepath.Join(h.kubeconfigsDir, id+".yaml")
 		if err := os.Remove(kcPath); err != nil && !os.IsNotExist(err) {
@@ -733,7 +710,11 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	// restart and DELETE /release-subdomain can drive the manual recovery.
 	// Deleting it here is what historically stranded the orphan `active`
 	// row with no actor left to release it.
-	if h.store != nil && !pdmReleaseFailed {
+	// A record whose destroy did not end well stays for the same reason: it is
+	// the only thing through which the API can destroy the objects.
+	if report.RecordRetained {
+		emit("wipe", "error", report.NextStep)
+	} else if h.store != nil && !pdmReleaseFailed {
 		if err := h.store.Delete(id); err != nil {
 			report.Errors = append(report.Errors, "store delete: "+err.Error())
 		} else {
@@ -750,9 +731,14 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	// the events channel so the SSE stream terminates with a clean
 	// boundary. The next GET /events returns the full purge log; any
 	// future GET on the deployment id returns 410 Gone (handled in
-	// GetDeployment).
+	// GetDeployment). A retained record ends "failed" instead: the wipe route
+	// accepts it again, also after a restart, and the janitor neither sweeps its
+	// objects as orphans nor reaps it before a probe finds them gone.
 	dep.mu.Lock()
 	dep.Status = "wiped"
+	if report.RecordRetained {
+		dep.Status = "failed"
+	}
 	dep.FinishedAt = time.Now().UTC()
 	dep.mu.Unlock()
 
@@ -767,14 +753,16 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	// SOV-330: a pool domain still delegated (its give-back failed) keeps the deployment, which holds it, until the wipe runs again.
 	if poolHeld := keptOrgNames(dep).Delegated; len(poolHeld) > 0 {
 		emit("wipe", "warn", "the Organization pool domains "+strings.Join(poolHeld, ", ")+" are still delegated to this Sovereign, which keeps holding them: run the wipe again")
-	} else if reap := cmp.Or(dep.reapAfter, 60*time.Second); !pdmReleaseFailed {
+	} else if reap := cmp.Or(dep.reapAfter, 60*time.Second); !pdmReleaseFailed && !report.RecordRetained {
 		go func() {
 			time.Sleep(reap)
 			h.deployments.Delete(id)
 		}()
 	}
 
-	emit("wipe", "info", "Wipe complete. Start a fresh deployment from /sovereign.")
+	if !report.RecordRetained {
+		emit("wipe", "info", "Wipe complete. Start a fresh deployment from /sovereign.")
+	}
 
 	// Close the events channel so SSE consumers get a clean EOF after
 	// replaying the purge log.
@@ -808,7 +796,9 @@ func (h *Handler) runWipePurge(dep *Deployment, id string, calls []providergroup
 	// lastWipeReport; empty on a clean wipe.
 	dep.mu.Lock()
 	dep.lastWipeReport = &report
-	if len(report.Errors) > 0 {
+	if report.RecordRetained {
+		dep.Error = wipeNotComplete + " " + report.NextStep + ": " + strings.Join(report.Errors, "; ")
+	} else if len(report.Errors) > 0 {
 		dep.Error = "wipe completed with errors: " + strings.Join(report.Errors, "; ")
 	} else {
 		dep.Error = ""
@@ -822,25 +812,17 @@ func emitWipeGroupSummary(emit func(phase, level, msg string), g providergroup.R
 	if !g.Wiped {
 		return
 	}
-	if providerPurgeTotal(g.ProviderPurge) > 0 {
-		emit("wipe", "info", g.Provider+" orphan purge removed "+itoa(providerPurgeTotal(g.ProviderPurge))+" resource(s) across kinds: "+kindCountSummary(g.ProviderPurge))
+	if wipereport.PurgeTotal(g.ProviderPurge) > 0 {
+		emit("wipe", "info", g.Provider+" orphan purge removed "+itoa(wipereport.PurgeTotal(g.ProviderPurge))+" resource(s) across kinds: "+kindCountSummary(g.ProviderPurge))
 	} else {
 		emit("wipe", "info", g.Provider+" orphan purge: nothing to remove (clean account)")
 	}
 	// G103 (Refs #2670) — the post-wipe verification verdict, for the console and the G104 gate.
 	if g.VerifiedZeroOrphans {
 		emit("wipe", "info", g.Provider+" G103 verification: zero orphans — wipe contract honoured")
-	} else if residualTotal := providerPurgeTotal(g.ResidualOrphans); residualTotal > 0 {
+	} else if residualTotal := wipereport.PurgeTotal(g.ResidualOrphans); residualTotal > 0 {
 		emit("wipe", "error", g.Provider+" G103 verification: "+itoa(residualTotal)+" catalyst-* resource(s) survived wipe (bastion-* excluded): "+kindCountSummary(g.ResidualOrphans))
 	}
-}
-
-// addGroups folds the provider groups' reports into the wipe report (providergroup.Fold).
-func (r *wipeResponse) addGroups(groups []providergroup.Report) {
-	f := providergroup.Fold(groups)
-	r.TofuDestroyed, r.VerifiedZeroOrphans = f.TofuDestroyed, f.VerifiedZeroOrphans
-	r.ProviderPurge, r.ResidualOrphans, r.S3Buckets = f.ProviderPurge, f.ResidualOrphans, f.S3Buckets
-	r.Errors = append(r.Errors, f.Errors...)
 }
 
 // retainOrRemoveGroupDir judges provider group g's working directory by g's own wipe verdict.
@@ -904,7 +886,7 @@ type releaseSubdomainResponse struct {
 // Response codes:
 //
 //	200 — release succeeded (or was a no-op)
-//	404 — unknown deployment id
+//	404 — unknown deployment id, or one the caller does not own
 //	409 — deployment is still in-flight; cannot release while running
 //	410 — deployment was already wiped
 //	422 — deployment has been adopted by a customer; protected
@@ -918,7 +900,7 @@ func (h *Handler) ReleaseSubdomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
-	if refuseReleased(w, dep) {
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
 		return
 	}
 
@@ -1047,100 +1029,6 @@ func (h *Handler) ReleaseSubdomain(w http.ResponseWriter, r *http.Request) {
 		Subdomain:    subdomain,
 		PDMReleased:  true,
 	})
-}
-
-// deploymentCredentials resolves the credentials of an existing deployment of
-// provider name (a wipe, the janitor), key by key, the first non-blank value
-// winning:
-//
-//  1. body, the credentials map of a wipe body (credentialsOf);
-//  2. the record, dep.Request.Credential: everything until a Pod roll, then
-//     only the keys the profile marks not secret;
-//  3. the variables file the adapter wrote into workdir (#5135,
-//     provisioner.WorkdirCredentials);
-//  4. the operator's configuration (#5193): the files cloud-credential.<provider>.<key>
-//     of --cloud-credentials-dir (CLD-106); one that cannot be read fills nothing.
-//
-// The keys are those of the cloud profile, the server-only keys, and every
-// key of the body or the record. No value is defaulted: the settings of the
-// cloud calls, and the region when none is found, are stamped from the
-// installation (deploymentCallCredentials). cp nil (no adapter) skips the variables file.
-func deploymentCredentials(cp providers.CloudProvider, name string, body map[string]string, depReq provisioner.Request, workdir string) map[string]string {
-	creds := credentialsOf(body).Raw
-	keys := map[string]bool{}
-	if profile := profileOf(name, depReq.Installation); profile != nil {
-		for _, f := range profile.Spec.Credentials.Fields {
-			keys[f.Key] = true
-		}
-	}
-	for _, k := range provisioner.ServerOnlyCredentialKeys {
-		keys[k] = true
-	}
-	for k := range creds {
-		keys[k] = true
-	}
-	for k := range depReq.Credentials {
-		keys[k] = true
-	}
-	sorted := slices.Sorted(maps.Keys(keys))
-	fill := func(get func(string) string) {
-		for _, k := range sorted {
-			if creds[k] == "" {
-				if v := strings.TrimSpace(get(k)); v != "" {
-					creds[k] = v
-				}
-			}
-		}
-	}
-	fill(depReq.Credential)
-	if cp != nil && workdir != "" {
-		file := provisioner.WorkdirCredentials(cp, sorted, workdir)
-		fill(func(k string) string { return file[k] })
-	}
-	operator, _ := provisioner.OperatorCredentials(name)
-	fill(func(k string) string { return operator[k] })
-	return creds
-}
-
-// deploymentCallCredentials is deploymentCredentials stamped with the settings
-// of the cloud calls of the deployment's installation, or the error that says
-// why it has none (provisioner.StampRecordCloudCall, CLD-162); a body that
-// names a setting is refused and nothing is resolved.
-func deploymentCallCredentials(cp providers.CloudProvider, name string, body map[string]string, depReq provisioner.Request, workdir string) (map[string]string, *providers.FieldError) {
-	if fe := provisioner.RefuseCloudCallKeys(body); fe != nil {
-		return nil, fe
-	}
-	creds := deploymentCredentials(cp, name, body, depReq, workdir)
-	return creds, provisioner.StampRecordCloudCall(context.Background(), name, depReq.Installation, creds)
-}
-
-// missingCredential returns the first credential field that the cloud
-// profile of name marks required and that creds leaves blank, or nil. A
-// provider whose profile cannot be read is not checked: its adapter's Wipe
-// refuses missing credentials itself.
-func missingCredential(name, installation string, creds map[string]string) *providers.FieldError {
-	profile := profileOf(name, installation)
-	if profile == nil {
-		return nil
-	}
-	for _, f := range profile.Spec.Credentials.Fields {
-		if f.Required && strings.TrimSpace(creds[f.Key]) == "" {
-			return &providers.FieldError{Field: f.Key, Message: "required (" + f.Label + ")"}
-		}
-	}
-	return nil
-}
-
-// profileOf returns the effective cloud profile of provider name for the
-// installation, else its pack profile, else nil.
-func profileOf(name, installation string) *cloudprofile.Profile {
-	if p, err := provisioner.EffectiveProfile(name, installation); err == nil {
-		return p
-	}
-	if p, err := provisioner.EffectiveProfile(name, ""); err == nil {
-		return p
-	}
-	return nil
 }
 
 // kindCountSummary returns a stable "kind=N, kind=N, ..." string for

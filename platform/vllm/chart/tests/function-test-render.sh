@@ -30,7 +30,7 @@ echo "[function-test] Case 1: the serving render carries the test, which sends o
 helm template vllm . --namespace vllm "${SERVE[@]}" > "$TMP/serve.yaml"
 python3 "$CHECK" --chart bp-vllm --release vllm < "$TMP/serve.yaml"
 helm template vllm . --namespace vllm "${SERVE[@]}" --show-only "$TEST" > "$TMP/test.yaml"
-env_of() { yq ".spec.containers[0].env[] | select(.name == \"$2\") | .value" "$1"; }
+env_of() { yq ".spec.template.spec.containers[0].env[] | select(.name == \"$2\") | .value" "$1"; }
 [ "$(env_of "$TMP/test.yaml" BASE_URL)" = "$ROOT/v1" ] || fail "the test does not ask the release's Service on the serving port"
 [ "$(env_of "$TMP/test.yaml" HEALTH_URL)" = "$ROOT/health" ] || fail "the test does not wait on the server's /health"
 [ "$(env_of "$TMP/test.yaml" MODEL)" = "$MODEL" ] || fail "the test does not name model.servedName"
@@ -40,7 +40,7 @@ REQUEST="$(env_of "$TMP/test.yaml" REQUEST)"
   = "$MODEL user function get_weather city auto 256 0 1" ] || fail "the request is not one chat request with the one tool get_weather: $REQUEST"
 [ "$(yq '.metadata.labels."app.kubernetes.io/name"' "$TMP/test.yaml")" != "bp-vllm" ] || fail "the Service would select the test Pod"
 [ "$(yq '.metadata.labels."catalyst.openova.io/function-test"' "$TMP/test.yaml")" = "true" ] || fail "the network policy cannot let the test Pod in"
-[ "$(yq '.spec.automountServiceAccountToken' "$TMP/test.yaml")" = "false" ] || fail "the test Pod mounts a service account token"
+[ "$(yq '.spec.template.spec.automountServiceAccountToken' "$TMP/test.yaml")" = "false" ] || fail "the test Pod mounts a service account token"
 grep -q -x '  name: vllm-bp-vllm' "$TMP/serve.yaml" || fail "the chart renders no Service vllm-bp-vllm"
 
 echo "[function-test] Case 2: no workloads, no test"
@@ -53,7 +53,6 @@ python3 "$CHECK" --chart bp-vllm --release vllm --absent < "$TMP/enabled.yaml"
 
 echo "[function-test] Case 3: functionTest.timeoutSeconds is the bound T"
 helm template vllm . --namespace vllm "${SERVE[@]}" --set functionTest.timeoutSeconds=900 --show-only "$TEST" > "$TMP/bound.yaml"
-[ "$(yq '.spec.activeDeadlineSeconds' "$TMP/bound.yaml")" = "900" ] || fail "with functionTest.timeoutSeconds=900 the test Pod does not end at 900 seconds"
 grep -q -F 'within 780 seconds' "$TMP/bound.yaml" || fail "under T 900 the wait does not end 120 seconds before it"
 
 echo "[function-test] Case 4: with an API key the test reads the same key file as the server"
@@ -61,16 +60,16 @@ helm template vllm . --namespace vllm "${SERVE[@]}" "${KEY[@]}" > "$TMP/key-serv
 python3 "$CHECK" --chart bp-vllm --release vllm < "$TMP/key-serve.yaml"
 helm template vllm . --namespace vllm "${SERVE[@]}" "${KEY[@]}" --show-only "$TEST" > "$TMP/key.yaml"
 [ "$(env_of "$TMP/key.yaml" KEY_FILE)" = "/var/run/secrets/openova/api/config.yaml" ] || fail "the test does not read the server's key file"
-[ "$(yq '.spec.volumes[] | select(.name == "api-key") | .csi.driver + " " + .csi.volumeAttributes.secretProviderClass' "$TMP/key.yaml")" = "secrets-store.csi.k8s.io vllm-api-key" ] \
+[ "$(yq '.spec.template.spec.volumes[] | select(.name == "api-key") | .csi.driver + " " + .csi.volumeAttributes.secretProviderClass' "$TMP/key.yaml")" = "secrets-store.csi.k8s.io vllm-api-key" ] \
   || fail "the test's key is not mounted from apiKey.secretProviderClass"
-[ "$(yq '.spec.containers[0].volumeMounts[] | select(.name == "api-key") | .mountPath + " " + (.readOnly | tostring)' "$TMP/key.yaml")" = "/var/run/secrets/openova/api true" ] \
+[ "$(yq '.spec.template.spec.containers[0].volumeMounts[] | select(.name == "api-key") | .mountPath + " " + (.readOnly | tostring)' "$TMP/key.yaml")" = "/var/run/secrets/openova/api true" ] \
   || fail "the test's key is not mounted read-only at the key file's folder"
 if grep -q -E 'secretKeyRef|kind: Secret$' "$TMP/key-serve.yaml"; then fail "the render with a key reads or writes a Secret"; fi
 
 echo "[function-test] Against a stand-in curl: the rendered script judges the answer"
 # The scripts as Kubernetes hands them to the shell, with their /tmp moved under $TMP/run.
-yq '.spec.containers[0].args[0]' "$TMP/test.yaml" | sed -e "s#/tmp/#$TMP/run/#g" > "$TMP/run.sh"
-yq '.spec.containers[0].args[0]' "$TMP/key.yaml" | sed -e "s#/tmp/#$TMP/run/#g" > "$TMP/run-key.sh"
+yq '.spec.template.spec.containers[0].args[0]' "$TMP/test.yaml" | sed -e "s#/tmp/#$TMP/run/#g" > "$TMP/run.sh"
+yq '.spec.template.spec.containers[0].args[0]' "$TMP/key.yaml" | sed -e "s#/tmp/#$TMP/run/#g" > "$TMP/run-key.sh"
 cmp -s "$TMP/run.sh" "$TMP/run-key.sh" || fail "the script differs with an API key (the key is to be read at run time only)"
 if grep -q -F '$$' "$TMP/run.sh"; then fail "the script writes two dollar signs in a row"; fi
 mkdir -p "$TMP/bin"

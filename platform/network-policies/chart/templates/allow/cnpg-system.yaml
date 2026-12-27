@@ -11,7 +11,7 @@ monitoring.podMonitorEnabled false) and no rule.
 Out: the API server; the instance manager of every CNPG Cluster on 8000,
 in the namespaces whose allow files admit the operator there (cnpg,
 shared-data, powerdns, org-services, gitea, harbor, chargeback, newapi,
-powerdns-admin) and in the Organizations, whose namespace baseline admits
+powerdns-admin, notification, ate-system) and in the Organizations, whose namespace baseline admits
 it for their own databases (core/controllers/organization/internal/gitops/
 manifests.go line 1579).
 */ -}}
@@ -22,7 +22,7 @@ ingress:
 egress:
   - toEntities: [kube-apiserver]
     toPorts: [{ports: [{port: "443", protocol: TCP}, {port: "6443", protocol: TCP}]}]
-  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: gitea}}, {matchLabels: {io.kubernetes.pod.namespace: harbor}}, {matchLabels: {io.kubernetes.pod.namespace: chargeback}}, {matchLabels: {io.kubernetes.pod.namespace: newapi}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}]}]
+  - toEndpoints: [{matchLabels: {io.kubernetes.pod.namespace: cnpg}}, {matchLabels: {io.kubernetes.pod.namespace: shared-data}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns}}, {matchLabels: {io.kubernetes.pod.namespace: org-services}}, {matchLabels: {io.kubernetes.pod.namespace: gitea}}, {matchLabels: {io.kubernetes.pod.namespace: harbor}}, {matchLabels: {io.kubernetes.pod.namespace: chargeback}}, {matchLabels: {io.kubernetes.pod.namespace: newapi}}, {matchLabels: {io.kubernetes.pod.namespace: powerdns-admin}}, {matchLabels: {io.kubernetes.pod.namespace: notification}}, {matchLabels: {io.kubernetes.pod.namespace: ate-system}}, {matchExpressions: [{key: io.cilium.k8s.namespace.labels.openova.io/tier, operator: In, values: [org, corporate]}]}]
     toPorts: [{ports: [{port: "8000", protocol: TCP}]}]
 {{- end }}
 {{- include "network-policies.allow" . }}

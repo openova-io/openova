@@ -53,6 +53,10 @@ func init() {
 	fakeAnswers["releases-none"] = with("b "+hrResource, kubeList())
 	fakeAnswers["releases-crash-loop"] = with("b pods", kubeList(fakePod("gitea", "gitea-0", 2, "CrashLoopBackOff")))
 	fakeAnswers["releases-four-restarts"] = with("b pods", kubeList(fakePod("gitea", "gitea-0", 4, "")))
+	// A Job pod that restarted while it waited for its prerequisite and then finished.
+	finished := fakePod("chargeback", "chargeback-db-bind-1", 9, "")
+	finished["status"].(obj)["phase"] = "Succeeded"
+	fakeAnswers["releases-finished-job-restarts"] = with("b pods", kubeList(finished))
 	fakeAnswers["releases-no-pods"] = with("b pods", kubeList(fakePod("acme", "shop-1", 0, "")))
 	fakeAnswers["releases-region-b-unreachable"] = map[string]string{"a " + hrResource: healthy, "a namespaces": organizations, "a pods": pods}
 }
@@ -62,16 +66,17 @@ func TestReleasesCheck(t *testing.T) {
 		t.Fatalf("check %s is not registered", releasesID)
 	}
 	for scenario, want := range map[string]string{
-		"releases-healthy":              "",
-		"releases-one-not-ready":        "1 of 2 HelmReleases are not Ready: flux-system/bp-harbor is Ready=False (Fixture)",
-		"releases-one-unknown":          "flux-system/bp-harbor is Ready=Unknown",
-		"releases-one-stalled":          "flux-system/bp-harbor is stalled",
-		"releases-no-condition":         "flux-system/bp-harbor has no Ready condition",
-		"releases-none":                 "no HelmRelease was found: nothing was measured",
-		"releases-crash-loop":           "1 containers are in CrashLoopBackOff: gitea/gitea-0/main",
-		"releases-four-restarts":        "1 containers have more than 3 restarts: gitea/gitea-0/main (4)",
-		"releases-no-pods":              "no pod was found in the platform namespaces: nothing was measured",
-		"releases-region-b-unreachable": "[region-b] kubectl get " + hrResource,
+		"releases-healthy":               "",
+		"releases-one-not-ready":         "1 of 2 HelmReleases are not Ready: flux-system/bp-harbor is Ready=False (Fixture)",
+		"releases-one-unknown":           "flux-system/bp-harbor is Ready=Unknown",
+		"releases-one-stalled":           "flux-system/bp-harbor is stalled",
+		"releases-no-condition":          "flux-system/bp-harbor has no Ready condition",
+		"releases-none":                  "no HelmRelease was found: nothing was measured",
+		"releases-crash-loop":            "1 containers are in CrashLoopBackOff: gitea/gitea-0/main",
+		"releases-four-restarts":         "1 containers have more than 3 restarts: gitea/gitea-0/main (4)",
+		"releases-finished-job-restarts": "",
+		"releases-no-pods":               "no pod was found in the platform namespaces: nothing was measured",
+		"releases-region-b-unreachable":  "[region-b] kubectl get " + hrResource,
 	} {
 		r := runCheck(t, scenario, releasesCheck{}, &CheckContext{})
 		got := r.run.Checks[0]

@@ -17,7 +17,7 @@ jq; functionTest.image overrides it. The server fetches and loads its models
 after the install, so the test waits: it asks GET /health every 5 seconds
 until 60 seconds before its bound T, and fails naming the health route when
 the server has not answered 200 by then. T is functionTest.timeoutSeconds, the
-Pod's activeDeadlineSeconds; the kit states the install timeout of its release
+test timeout of the release; the kit states the install timeout of its release
 there; without it T is 300. The script never writes two dollar signs in a row:
 Kubernetes turns them into one in a container's args before the shell reads
 them.
@@ -27,8 +27,8 @@ them.
 {{- $bound := int ($ft.timeoutSeconds | default 300) }}
 {{- $wait := sub $bound 60 }}
 {{- $root := printf "http://%s.%s.svc.cluster.local:%v" (include "bp-bge.fullname" .) .Release.Namespace .Values.port }}
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   namespace: {{ .Release.Namespace }}
@@ -38,69 +38,81 @@ metadata:
     catalyst.openova.io/function-test: "true"
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: {{ $bound }}
-  automountServiceAccountToken: false
-  enableServiceLinks: false
-  containers:
-    - name: function-test
-      image: {{ $ft.image | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" | quote }}
-      imagePullPolicy: IfNotPresent
-      resources:
-        requests:
-          cpu: 10m
-          memory: 32Mi
-        limits:
-          cpu: 100m
-          memory: 128Mi
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1001
-        runAsGroup: 1001
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: [ALL]
-        seccompProfile:
-          type: RuntimeDefault
-      env:
-        - name: HOME
-          value: /tmp
-        - name: BASE_URL
-          value: {{ printf "%s/v1" $root | quote }}
-        - name: HEALTH_URL
-          value: {{ printf "%s/health" $root | quote }}
-        - name: MODEL
-          value: {{ .Values.embedding.servedName | quote }}
-        - name: DIMENSIONS
-          value: {{ int .Values.embedding.dimensions | quote }}
-      volumeMounts:
+  # The Job runs the test until it passes: a component that comes up late is
+  # tested then, without a hand. Flux waits for it at most the test timeout of
+  # the release and goes on; seven days end a test that never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Chart.Name }}-function-test
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: function-test
+          terminationMessagePolicy: FallbackToLogsOnError
+          image: {{ $ft.image | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" | quote }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: HOME
+              value: /tmp
+            - name: BASE_URL
+              value: {{ printf "%s/v1" $root | quote }}
+            - name: HEALTH_URL
+              value: {{ printf "%s/health" $root | quote }}
+            - name: MODEL
+              value: {{ .Values.embedding.servedName | quote }}
+            - name: DIMENSIONS
+              value: {{ int .Values.embedding.dimensions | quote }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              step="the wait for GET ${HEALTH_URL}"
+              trap 'fail "the test was stopped during ${step}"' TERM
+              code=""
+              while [ "${SECONDS}" -lt {{ $wait }} ]; do
+                code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "${HEALTH_URL}" 2>/tmp/error)" && [ "${code}" = "200" ] && break
+                sleep 5
+              done
+              [ "${code}" = "200" ] || fail "the server did not answer GET ${HEALTH_URL} with 200 within {{ $wait }} seconds (last: ${code:-none} $(head -c 200 /tmp/error 2>/dev/null))"
+              step="POST ${BASE_URL}/embeddings"
+              body="$(jq -cn --arg m "${MODEL}" '{model: $m, input: ["function test of bp-bge"]}')"
+              code="$(curl -sS --max-time 60 -o /tmp/answer -w '%{http_code}' -H 'Content-Type: application/json' -d "${body}" "${BASE_URL}/embeddings" 2>/tmp/error)" || fail "POST ${BASE_URL}/embeddings failed: $(head -c 200 /tmp/error)"
+              [ "${code}" = "200" ] || fail "POST ${BASE_URL}/embeddings answered ${code}: $(head -c 200 /tmp/answer)"
+              n="$(jq -r '.data[0].embedding | if type == "array" and all(type == "number") then length else "none" end' /tmp/answer 2>/dev/null)" || n="none"
+              [ "${n}" = "${DIMENSIONS}" ] || fail "${MODEL} returned a vector of ${n} numbers, not ${DIMENSIONS}"
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} ${MODEL} returned a vector of ${DIMENSIONS} numbers"
+      volumes:
         - name: tmp
-          mountPath: /tmp
-      command: ["/bin/bash", "-c"]
-      args:
-        - |
-          set -u
-          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
-          step="the wait for GET ${HEALTH_URL}"
-          trap 'fail "the bound of {{ $bound }} seconds ended during ${step}"' TERM
-          code=""
-          while [ "${SECONDS}" -lt {{ $wait }} ]; do
-            code="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code}' "${HEALTH_URL}" 2>/tmp/error)" && [ "${code}" = "200" ] && break
-            sleep 5
-          done
-          [ "${code}" = "200" ] || fail "the server did not answer GET ${HEALTH_URL} with 200 within {{ $wait }} seconds (last: ${code:-none} $(head -c 200 /tmp/error 2>/dev/null))"
-          step="POST ${BASE_URL}/embeddings"
-          body="$(jq -cn --arg m "${MODEL}" '{model: $m, input: ["function test of bp-bge"]}')"
-          code="$(curl -sS --max-time 60 -o /tmp/answer -w '%{http_code}' -H 'Content-Type: application/json' -d "${body}" "${BASE_URL}/embeddings" 2>/tmp/error)" || fail "POST ${BASE_URL}/embeddings failed: $(head -c 200 /tmp/error)"
-          [ "${code}" = "200" ] || fail "POST ${BASE_URL}/embeddings answered ${code}: $(head -c 200 /tmp/answer)"
-          n="$(jq -r '.data[0].embedding | if type == "array" and all(type == "number") then length else "none" end' /tmp/answer 2>/dev/null)" || n="none"
-          [ "${n}" = "${DIMENSIONS}" ] || fail "${MODEL} returned a vector of ${n} numbers, not ${DIMENSIONS}"
-          echo "FUNCTION-TEST pass {{ .Chart.Name }} ${MODEL} returned a vector of ${DIMENSIONS} numbers"
-  volumes:
-    - name: tmp
-      emptyDir:
-        sizeLimit: 16Mi
+          emptyDir:
+            sizeLimit: 16Mi
 {{- end }}

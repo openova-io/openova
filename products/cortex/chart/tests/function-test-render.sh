@@ -21,13 +21,13 @@ echo "[function-test] Case 1: the bound render carries the test"
 helm template cortex "$CHART_DIR" -f "$CI" > "$TMP/on.yaml"
 python3 "$CHECK" --chart bp-cortex --release cortex < "$TMP/on.yaml"
 helm template cortex "$CHART_DIR" -f "$CI" --show-only "$TEST" > "$TMP/test.yaml"
-[ "$(yq '.spec.containers[0].args | join(" ")' "$TMP/test.yaml")" = "function-test --database-dir=/bindings/db --originals-dir=/bindings/originals --embed-alias=embed-small --embed-dimensions=768 --model-gateway-url=http://model-gateway.model-gateway.svc.cluster.local:8080/v1 --model-key-file=/var/run/secrets/openova/model-key --definitions-file=/etc/cortex/definitions.yaml --wait=240s --pass-line=FUNCTION-TEST pass bp-cortex  --fail-line=FUNCTION-TEST fail bp-cortex " ] \
+[ "$(yq '.spec.template.spec.containers[0].args | join(" ")' "$TMP/test.yaml")" = "function-test --database-dir=/bindings/db --originals-dir=/bindings/originals --embed-alias=embed-small --embed-dimensions=768 --model-gateway-url=http://model-gateway.model-gateway.svc.cluster.local:8080/v1 --model-key-file=/var/run/secrets/openova/model-key --definitions-file=/etc/cortex/definitions.yaml --wait=240s --pass-line=FUNCTION-TEST pass bp-cortex  --fail-line=FUNCTION-TEST fail bp-cortex " ] \
   || fail "the test does not run function-test on the bindings, the model key and the definitions with both lines"
-[ "$(yq '[.spec.containers[0].volumeMounts[] | .name + "=" + .mountPath] | join(" ")' "$TMP/test.yaml")" = "binding-db=/bindings/db binding-originals=/bindings/originals model-key=/var/run/secrets/openova definitions=/etc/cortex tmp=/tmp" ] \
+[ "$(yq '[.spec.template.spec.containers[0].volumeMounts[] | .name + "=" + .mountPath] | join(" ")' "$TMP/test.yaml")" = "binding-db=/bindings/db binding-originals=/bindings/originals model-key=/var/run/secrets/openova definitions=/etc/cortex tmp=/tmp" ] \
   || fail "the test does not mount both bindings, the model key, the definitions and /tmp"
-[ "$(yq '.spec.serviceAccountName + " " + (.spec.automountServiceAccountToken | tostring)' "$TMP/test.yaml")" = "cortex-function-test false" ] \
+[ "$(yq '.spec.template.spec.serviceAccountName + " " + (.spec.template.spec.automountServiceAccountToken | tostring)' "$TMP/test.yaml")" = "cortex-function-test false" ] \
   || fail "the test does not run as its own ServiceAccount without an API token"
-[ "$(yq '.metadata.labels."app.kubernetes.io/component"' "$TMP/test.yaml")" = "function-test" ] || fail "the Service would select the test Pod"
+[ "$(yq '.spec.template.metadata.labels."app.kubernetes.io/component"' "$TMP/test.yaml")" = "function-test" ] || fail "the Service would select the test Pod"
 
 echo "[function-test] Case 2: nothing bound, no test"
 helm template cortex "$CHART_DIR" > "$TMP/off.yaml"

@@ -227,7 +227,7 @@ func TestFailsNamingMissingArtifact(t *testing.T) {
 	_, err := Run(context.Background(), x.opts(t))
 	n := x.origin.tries("GET /v2/" + chartRep + "/manifests/" + x.chart)
 	if err == nil || !strings.Contains(err.Error(), "1 of 5 artifacts were not copied") ||
-		!strings.Contains(err.Error(), chartRep+"@"+x.chart+": GET "+x.origin.host()+"/"+chartRep+"@"+x.chart+": not found") ||
+		!strings.Contains(err.Error(), chartRep+"@"+x.chart+": GET "+x.origin.host()+"/"+chartRep+"@"+x.chart+": manifest not found") ||
 		!strings.Contains(err.Error(), "so catalyst-bom was not copied") || errors.Is(err, ops.ErrTransient) || n != 1 {
 		t.Fatalf("error %v; the absent manifest was asked %d times, want once", err, n)
 	}
@@ -517,7 +517,7 @@ func TestExitCodeOfFailedArtifacts(t *testing.T) {
 		{"one absent, beside one transient", false, func(x *fixture, _ *Options) {
 			x.origin.failRead = downs(chartRep)
 			delete(x.origin.manifests[imgRepo], x.img)
-		}, ops.ExitFailed, "2" + copied + imgRepo + "@{img}: GET {O}/" + imgRepo + "@{img}: not found",
+		}, ops.ExitFailed, "2" + copied + imgRepo + "@{img}: GET {O}/" + imgRepo + "@{img}: manifest not found",
 			func(x *fixture) int { return x.origin.tries("GET /v2/" + imgRepo + "/manifests/" + x.img) }, 1},
 		{"a certificate verification failure", false, func(x *fixture, o *Options) { o.To, _ = newRegistry(x.dest.host(), "https", "", "") },
 			ops.ExitFailed, "4" + copied + chartRep + "@{chart}: HEAD https://{D}/v2/" + chartRep + "/manifests/{chart}: Head \"https://{D}/v2/" + chartRep + "/manifests/{chart}\": " +
@@ -842,7 +842,7 @@ func TestVerifiesAfterCopy(t *testing.T) {
 		lie        func(repo, ref string) bool
 		kept       []byte // what the lying registry keeps in place of the manifest it was given
 	}{
-		{"a manifest", "1 of 5 artifacts were not copied from " + x.origin.host() + " to " + x.dest.host() + ", so catalyst-bom was not copied: " + chartRep + "@" + x.chart + ": GET " + x.dest.host() + "/" + chartRep + "@" + x.chart + ": not found",
+		{"a manifest", "1 of 5 artifacts were not copied from " + x.origin.host() + " to " + x.dest.host() + ", so catalyst-bom was not copied: " + chartRep + "@" + x.chart + ": GET " + x.dest.host() + "/" + chartRep + "@" + x.chart + ": manifest not found",
 			func(repo, ref string) bool { return repo == chartRep && ref == x.chart }, nil},
 		{"a listed tag", "the release is not whole on " + x.dest.host() + ": 1 of 5 artifacts fail: " + chartRep + ":1.4.2 does not hold " + x.chart + ` (holds "` + x.imgA + `"`,
 			func(repo, ref string) bool { return repo == chartRep && ref == "1.4.2" }, other.b},

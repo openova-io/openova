@@ -174,8 +174,8 @@ func (c *Claims) UnmarshalJSON(data []byte) error {
 }
 
 // audienceOf reads the claim aud: one string or a list of strings. Any
-// other shape gives no audience, and the token is not refused for it here:
-// the session check does not read aud.
+// other shape gives no audience, and an agent token without one is refused by
+// the session check (session_rules.go).
 func audienceOf(raw json.RawMessage) []string {
 	var one string
 	if json.Unmarshal(raw, &one) == nil && one != "" {
@@ -229,8 +229,13 @@ type Config struct {
 	KeycloakAddr string
 	// Realm is the Keycloak realm name (e.g. "openova").
 	Realm string
-	// ClientID is the OIDC client ID (e.g. "catalyst-zero-ui").
+	// ClientID is the OIDC client ID (e.g. "catalyst-zero-ui"). Of the
+	// realm's tokens only those issued to this client are sessions.
 	ClientID string
+	// RealmIssuers are the names under which the configured realm issues
+	// tokens: the claim iss of a realm token is one of them. Empty = no
+	// realm token is accepted.
+	RealmIssuers []string
 	// RedirectURI is the callback URL (e.g. https://console.<fqdn>/sovereign/auth/callback).
 	RedirectURI string
 	// CookieSecret is used to HMAC-sign the session cookie value
@@ -249,6 +254,9 @@ type Config struct {
 	// verified with LocalPublicKey, with no key-set fetch. Agent tokens
 	// name it; sessions name no key.
 	LocalKeyID string
+	// LocalIssuer is the claim iss of the sessions and agent tokens this
+	// API signs. Empty = no token of LocalPublicKey is accepted.
+	LocalIssuer string
 }
 
 // tokenURL returns the Keycloak token endpoint for the configured realm.
@@ -308,9 +316,10 @@ func (c *Config) ExchangeCode(ctx context.Context, code, codeVerifier string) (a
 	return tokenResp.AccessToken, tokenResp.RefreshToken, claims, nil
 }
 
-// ValidateToken validates a Keycloak-issued JWT against the JWKS and returns
-// the parsed Claims. Returns an error if the token is expired, invalid, or
-// the JWKS cannot be fetched.
+// ValidateToken verifies the signature of rawToken with the API's own key or
+// the realm's key set, then holds the token to the rule of the key that
+// verified it (session_rules.go): the issuer, the kind, the client or the
+// audience, and an expiry that has not passed. It returns the parsed Claims.
 func (c *Config) ValidateToken(ctx context.Context, rawToken string) (*Claims, error) {
 	// Split header.payload.sig
 	parts := strings.Split(rawToken, ".")
@@ -339,9 +348,14 @@ func (c *Config) ValidateToken(ctx context.Context, rawToken string) (*Claims, e
 	// a successful 6-digit code entry. Always try local first for low
 	// latency and to avoid an unnecessary JWKS fetch on the hot path.
 	var pubKey *rsa.PublicKey
+	own := false // the API's own key verifies the token, not the realm's
 	if c.LocalPublicKey != nil && (header.Kid == "" || header.Kid == c.LocalKeyID) {
+		own = true
 		pubKey = c.LocalPublicKey
 	} else {
+		if c.JWKSCache == nil {
+			return nil, fmt.Errorf("auth: no key verifies a token of kid %q", header.Kid)
+		}
 		// Fall back to Keycloak JWKS (Sovereign-side / legacy KC tokens).
 		keys, err := c.JWKSCache.Keys(ctx)
 		if err != nil {
@@ -359,7 +373,7 @@ func (c *Config) ValidateToken(ctx context.Context, rawToken string) (*Claims, e
 			// Last-resort fallback: try LocalPublicKey even if kid is set
 			// (some signers stamp a kid header).
 			if c.LocalPublicKey != nil {
-				pubKey = c.LocalPublicKey
+				pubKey, own = c.LocalPublicKey, true
 			} else {
 				return nil, fmt.Errorf("auth: no JWKS key for kid %q", header.Kid)
 			}
@@ -388,19 +402,18 @@ func (c *Config) ValidateToken(ctx context.Context, rawToken string) (*Claims, e
 		return nil, err
 	}
 
-	// Check expiry
-	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	// Issuer, kind, client or audience, and expiry.
+	s, err := readStamp(rawToken)
 	if err != nil {
-		return nil, fmt.Errorf("auth: decode JWT payload: %w", err)
+		return nil, err
 	}
-	var expClaims struct {
-		Exp int64 `json:"exp"`
+	if own {
+		err = s.ownToken(c.LocalIssuer, time.Now())
+	} else {
+		err = s.realmToken(c.RealmIssuers, c.ClientID, time.Now())
 	}
-	if err := json.Unmarshal(payload, &expClaims); err != nil {
-		return nil, fmt.Errorf("auth: parse JWT exp: %w", err)
-	}
-	if expClaims.Exp > 0 && time.Unix(expClaims.Exp, 0).Before(time.Now()) {
-		return nil, fmt.Errorf("auth: JWT expired at %s", time.Unix(expClaims.Exp, 0))
+	if err != nil {
+		return nil, err
 	}
 
 	return claims, nil
@@ -463,12 +476,12 @@ func (c *Config) ClearSessionCookie(w http.ResponseWriter) {
 //
 //  3. catalyst_session cookie — two shapes accepted:
 //     a. HMAC-wrapped (Option A legacy): "<token>.<hmac>" — produced by
-//        IssueSessionCookie. The HMAC suffix is verified and stripped.
+//     IssueSessionCookie. The HMAC suffix is verified and stripped.
 //     b. Raw self-signed JWT (PIN auth, issue #688): the cookie value is
-//        a compact JWT ("<header>.<payload>.<sig>"). Recognised by exactly
-//        3 base64url segments. When CookieSecret is empty, only this path
-//        is used so existing single-component deployments (Sovereign
-//        clusters) continue to work unchanged.
+//     a compact JWT ("<header>.<payload>.<sig>"). Recognised by exactly
+//     3 base64url segments. When CookieSecret is empty, only this path
+//     is used so existing single-component deployments (Sovereign
+//     clusters) continue to work unchanged.
 //
 // Returns "" when no valid token source is present.
 func (c *Config) ReadSessionToken(r *http.Request) string {

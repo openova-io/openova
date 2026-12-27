@@ -3,6 +3,10 @@ kind: Kustomization
 metadata:
   name: bootstrap-kit
   namespace: flux-system
+  annotations:
+    # First boot creates this object once; after the seed the Sovereign's own Git owns it
+    # (ADR-0017 decision 1; kustomization.yaml in this folder).
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
 spec:
   interval: 5m
   path: ./clusters/_template/bootstrap-kit

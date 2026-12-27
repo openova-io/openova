@@ -117,6 +117,14 @@ spec:
             - --set-xauthrequest=true
             - --reverse-proxy=true
             - --whitelist-domain={{ $hostname }}
+            # The log holds no request address: its query can carry a one-time code
+            # or a token. The first format is the program's default without
+            # RequestURI (there is no variable for the path alone). The second
+            # leaves out the text of the standard lines that quote a request:
+            # a refused redirect (director.go, validator.go) and, before
+            # v7.15.5, the whole request of a failed callback ("&{...").
+            - {{ `--request-logging-format={{.Client}} - {{.RequestID}} - {{.Username}} [{{.Timestamp}}] {{.Host}} {{.RequestMethod}} {{.Upstream}} {{.Protocol}} {{.UserAgent}} {{.StatusCode}} {{.ResponseSize}} {{.RequestDuration}}` | quote }}
+            - {{ `--standard-logging-format=[{{.Timestamp}}] [{{.File}}] {{if or (eq (printf "%.11s" .File) "director.go") (eq (printf "%.12s" .File) "validator.go") (eq (printf "%.2s" .Message) "&{")}}(request data left out){{else}}{{.Message}}{{end}}` | quote }}
             # #4507 — The Hubble UI flow stream is a gRPC-Web/Connect
             # server-streaming XHR to /api/v1/... A gRPC-Web client cannot
             # follow a 302 to the Keycloak login HTML page, so when the

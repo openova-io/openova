@@ -2,8 +2,8 @@
  * SovereignSidebar.orgscope.test.tsx — #4110 Org-console scoping.
  *
  * Asserts that an Org-scoped customer session sees ONLY its own-estate nav
- * (Apps / Catalog / Users / Settings) and NONE of the sovereign-admin nav
- * (Dashboard / Cloud / Jobs / Compliance / Organizations), while a
+ * (Apps / Catalog / Users) and NONE of the sovereign-admin nav
+ * (Dashboard / Cloud / Jobs / Compliance / Organizations / Settings), while a
  * Sovereign-admin session still sees the full nav (zero regression).
  *
  * #6723: the former static `sandbox` (Agenity) row is gone from FLAT_NAV —
@@ -115,7 +115,8 @@ describe('SovereignSidebar — #4110 Org-console scope', () => {
     expect(screen.queryByTestId('sov-console-nav-bp-app:grafana')).toBeNull()
     // A console page candidate names a view of the whole Sovereign: hidden too.
     expect(screen.queryByTestId('sov-console-nav-bp-page:test-view')).toBeNull()
-    expect(screen.getByTestId('sov-console-nav-settings')).toBeTruthy()
+    // Settings shows the whole Sovereign's settings: not offered here.
+    expect(screen.queryByTestId('sov-console-nav-settings')).toBeNull()
     // CMP-141 — Compliance opens the posture hub of the session's own
     // Organization, whose routes force the scope from the session.
     const compliance = screen.getByTestId('sov-console-nav-compliance')

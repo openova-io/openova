@@ -3,9 +3,11 @@
 # the Gateway API listeners in the host network of the nodes labelled
 # catalyst.openova.io/node-role=edge, as the managed cluster class sets them
 # (NET-325, ADR-0037 MC7; the public load balancer targets host ports 443 and
-# 80 of those nodes). In this mode Cilium's operator gives every Gateway a
-# Service of type ClusterIP: the render must hold no Service of type NodePort
-# and no node port.
+# 80 of those nodes). The render must hold no Service of type NodePort and no
+# node port. It cannot show the Services of the Gateways: Cilium's operator
+# makes those at run time, since 1.20 with the type NodePort. The policy
+# templates/gateway-service-without-node-ports.yaml rewrites them at admission,
+# and scripts/check-live-nodeports.sh looks for them on a live region.
 cilium:
   gatewayAPI:
     hostNetwork:
@@ -13,3 +15,5 @@ cilium:
       nodes:
         matchLabels:
           catalyst.openova.io/node-role: edge
+  nodeIPAM:
+    enabled: true

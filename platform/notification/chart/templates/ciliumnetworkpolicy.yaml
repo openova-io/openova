@@ -1,0 +1,114 @@
+{{- /*
+The service's own policy. In: the console API of any region of this Sovereign,
+the kubelet's probes and, only while the public route renders, the shared
+Gateway. Out: DNS, the private database, Valkey, NATS and the API server; and
+exactly one way for a notice: the mail server's submission port (mode own with
+an offer) or the parent's address on 443 (mode parent). The service itself
+never speaks to OpenBao: the kubelet's driver mounts its files.
+*/ -}}
+{{- $mode := include "notification.mode" . }}
+{{- $offer := include "notification.offer" . }}
+{{- $outside := "" }}
+{{- if eq $mode "parent" }}
+{{- $outside = include "notification.parentHost" . }}
+{{- else if and $offer (not .Values.mail.namespace) }}
+{{- $outside = .Values.mail.host }}
+{{- end }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "notification.fullname" . }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "notification.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "notification.selectorLabels" . | nindent 6 }}
+  ingress:
+    - fromEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: catalyst-system
+            k8s:app.kubernetes.io/name: catalyst-api
+          matchExpressions:
+            - key: k8s:io.cilium.k8s.policy.cluster
+              operator: Exists
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+    - fromEntities:
+        - host
+        - remote-node
+        {{- if include "notification.route" . }}
+        - ingress
+        {{- end }}
+      toPorts:
+        - ports:
+            - port: "8080"
+              protocol: TCP
+  egress:
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: kube-system
+            k8s:k8s-app: kube-dns
+      toPorts:
+        - ports:
+            - port: "53"
+              protocol: UDP
+            - port: "53"
+              protocol: TCP
+          {{- if $outside }}
+          rules:
+            dns:
+              - matchPattern: "*"
+          {{- end }}
+    - toEndpoints:
+        - matchLabels:
+            k8s:cnpg.io/cluster: {{ include "notification.cnpgClusterName" . }}
+      toPorts:
+        - ports:
+            - port: "5432"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: valkey
+      toPorts:
+        - ports:
+            - port: "6379"
+              protocol: TCP
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: nats-system
+      toPorts:
+        - ports:
+            - port: "4222"
+              protocol: TCP
+    - toEntities:
+        - kube-apiserver
+      toPorts:
+        - ports:
+            - port: "443"
+              protocol: TCP
+            - port: "6443"
+              protocol: TCP
+    {{- if and $offer .Values.mail.namespace }}
+    - toEndpoints:
+        - matchLabels:
+            k8s:io.kubernetes.pod.namespace: {{ .Values.mail.namespace }}
+            {{- range $key, $value := .Values.mail.podLabels }}
+            k8s:{{ $key }}: {{ $value | quote }}
+            {{- end }}
+      toPorts:
+        - ports:
+            - port: {{ .Values.mail.port | quote }}
+              protocol: TCP
+    {{- end }}
+    {{- if $outside }}
+    - toFQDNs:
+        - matchName: {{ $outside | quote }}
+      toPorts:
+        - ports:
+            - port: {{ ternary "443" (.Values.mail.port | toString) (eq $mode "parent") | quote }}
+              protocol: TCP
+    {{- end }}

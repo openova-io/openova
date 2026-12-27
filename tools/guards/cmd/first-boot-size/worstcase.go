@@ -745,6 +745,7 @@ func variablesDoc(root, fqdn string) (map[string]any, error) {
 		"ORIGIN_PARENT_API_URL":        catalystAPIURL,
 		"ORIGIN_PARENT_MODEL_URL":      "https://models." + parentFQDN,
 		"ORIGIN_PARENT_MODEL_UPSTREAM": "true",
+		"ORIGIN_PARENT_NOTIFY_URL":     "https://notification." + parentFQDN,
 		"DNS_MODE":                     "delegated",
 		"MAIL_MODE":                    "local",
 		"K3S_VERSION":                  "v1.35.10+k3s1",

@@ -56,8 +56,8 @@ variable "node_labels" {
     error_message = "Every key of node_labels must be a label key ([prefix/]name, name at most 63 letters, digits, dashes, dots and underscores) and every value a label value (at most 63 such characters, starting and ending with a letter or digit, or empty)."
   }
   # The keys this module sets (<tag_key_prefix>/pool, /role, /provider and
-  # /region) are refused by a precondition of the node (main.tf): the prefix
-  # is the installation's.
+  # /region, and openova.io/region) are refused by a precondition of the node
+  # (main.tf): the prefix of the first four is the installation's.
   validation {
     condition = alltrue([for k, v in var.node_labels :
       !can(regex("^([^/]+\\.)?(kubernetes\\.io|k8s\\.io)/", k)) || can(regex("^(node|kubelet)\\.kubernetes\\.io/", k))
@@ -119,6 +119,12 @@ variable "security_group_ids_json" {
 variable "k3s_server_url" {
   type        = string
   description = "JSON object: region code to the address the region's nodes join, https://<address>:6443."
+}
+
+variable "node_label_files_json" {
+  type        = string
+  description = "JSON object: region code to the region label file its nodes read at their first boot: url, sha256 and instance_profile, the profile whose role may read it. Empty for facts recorded before the pack wrote these files: the nodes then join without the label openova.io/region and the plan warns."
+  default     = "{}"
 }
 
 variable "keypair_name" {

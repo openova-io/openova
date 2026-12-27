@@ -89,12 +89,15 @@ var n163Edges = []n162Edge{
 	{from: "org-services", to: "gitea", port: 3000},
 	{from: "catalyst-system", to: "gitea", port: 3000, peer: true},
 	{from: "cnpg-system", to: "gitea", port: 8000},
+	{from: "opentelemetry", to: "gitea", port: 9187},
 	{from: "entity:ingress", to: "gitea", port: 3000},
 	{from: "entity:ingress", to: "harbor", port: 8080},
 	{from: "cnpg-system", to: "harbor", port: 8000},
+	{from: "opentelemetry", to: "harbor", port: 9187},
 	{from: "entity:ingress", to: "newapi", port: 3000},
 	{from: "catalyst-system", to: "newapi", port: 3000, peer: true},
 	{from: "cnpg-system", to: "newapi", port: 8000},
+	{from: "opentelemetry", to: "newapi", port: 9187},
 	{from: "org-services", to: "nats-system", port: 4222},
 	{from: "guacamole", to: "nats-system", port: 4222},
 	{from: "catalyst-system", to: "nats-system", port: 4222},
@@ -148,9 +151,10 @@ var n163Edges = []n162Edge{
 	// bus admits the engine's pods of the namespace and not the renderer.
 	{from: "chargeback", to: "nats-system", port: 4222},
 	{from: "cnpg-system", to: "chargeback", port: 8000},
+	{from: "opentelemetry", to: "chargeback", port: 9187},
+	{from: "opentelemetry", to: "powerdns-admin", port: 9187},
 	{from: "velero", to: "dns:obs.example.test", port: 443},
 	{from: "entity:host", to: "velero", port: 8085},
-	{from: "oidc-gate", to: "powerdns-admin", port: 80},
 	{from: "powerdns-admin", to: "powerdns", port: 8081},
 	{from: "powerdns-admin", to: "shared-data", port: 5432, peer: true},
 	{from: "powerdns-admin", to: "dns:auth.t99.omani.works", port: 443},
@@ -603,6 +607,19 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 		}
 		if n163LabelAdmits(p.Spec.Ingress, 8333, "guacamole", map[string]string{"app.kubernetes.io/name": "access-controller"}) {
 			t.Error("the ingress of allow-seaweedfs admits the access controller of namespace guacamole on 8333; only the frame renderer reaches the S3 gateway")
+		}
+	}
+	// Of namespace oidc-gate only the page's own gate reaches the name
+	// servers' admin page; the ingress of allow-powerdns-admin admits it by its
+	// label, never another page's gate and never the namespace as a whole.
+	if p, ok := allow["powerdns-admin"]; ok {
+		if !n163LabelAdmits(p.Spec.Ingress, 80, "oidc-gate", map[string]string{"catalyst.openova.io/component": "oidc-gate-powerdns-admin"}) {
+			t.Error("the ingress of allow-powerdns-admin does not admit the page's own gate (catalyst.openova.io/component oidc-gate-powerdns-admin) on 80")
+		}
+		for _, labels := range []map[string]string{nil, {"catalyst.openova.io/component": "oidc-gate-chargeback"}} {
+			if n163LabelAdmits(p.Spec.Ingress, 80, "oidc-gate", labels) {
+				t.Errorf("the ingress of allow-powerdns-admin admits a pod of namespace oidc-gate with the labels %v on 80; only the page's own gate dials it", labels)
+			}
 		}
 	}
 	// The edge is a flow of the tree: slot 13f turns the adapter on and sets

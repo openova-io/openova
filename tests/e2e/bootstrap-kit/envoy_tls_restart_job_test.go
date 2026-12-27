@@ -9,9 +9,13 @@ import (
 )
 
 // envoyFirstBoot is the least time the Job must wait for the wildcard
-// certificate: a first boot takes about 50 minutes, more when a certificate
-// order is retried.
-const envoyFirstBoot = 4 * time.Hour
+// certificate. In one region that comes after about 50 minutes, more when an
+// order is retried; in the second region of a pair it comes only after the
+// regions are connected, and 6 hours were measured to be too short.
+const envoyFirstBoot = 6 * 24 * time.Hour
+
+// envoyDeadline is the least deadline of the Job.
+const envoyDeadline = 7 * 24 * time.Hour
 
 var (
 	envoyPolls   = regexp.MustCompile(`for i in \$\(seq 1 (\d+)\); do`)
@@ -80,6 +84,9 @@ func TestEnvoyTLSRestartJobOutlastsAFirstBoot(t *testing.T) {
 
 			if wait < envoyFirstBoot {
 				t.Errorf("the Job waits %s for the certificate, want at least %s", wait, envoyFirstBoot)
+			}
+			if deadline < envoyDeadline {
+				t.Errorf("activeDeadlineSeconds is %s, want at least %s", deadline, envoyDeadline)
 			}
 			if wait+rollout >= deadline {
 				t.Errorf("activeDeadlineSeconds (%s) ends the Job inside its own waits (%s + %s)", deadline, wait, rollout)

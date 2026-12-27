@@ -24,16 +24,17 @@ global:
   imageRegistry: ""
 
 catalystBlueprint:
-  upstream: { chart: external-secrets, version: "0.16.2", repo: "https://charts.external-secrets.io" }
+  upstream: { chart: external-secrets, version: "2.8.0", repo: "https://charts.external-secrets.io" }
 
 # ─── Upstream chart values (subchart key: external-secrets) ───────────────
 # `helm dependency build` resolves the upstream as a subchart; values here
 # under the `external-secrets:` key flow into that subchart unchanged.
 external-secrets:
   # #3532 — proxy-glob all three ESO component images through the Sovereign-
-  # local Harbor proxy-cache. The upstream subchart defaults every image
-  # (controller + webhook + certController) to
-  # `oci.external-secrets.io/external-secrets/external-secrets`, a registry
+  # local Harbor proxy-cache. The upstream subchart up to 0.16.x defaulted
+  # every image (controller + webhook + certController) to
+  # `oci.external-secrets.io/external-secrets/external-secrets` (2.x defaults
+  # to ghcr.io direct, which the kyverno glob below still denies), a registry
   # that is in NONE of the Huawei containerd proxy-mirrors (#2842 lists 7:
   # ghcr.io, docker.io, registry.k8s.io, gcr.io, quay.io, xpkg.upbound.io,
   # public.ecr.aws). On the IPv4-only kom4dc/Huawei VPC that raw registry
@@ -56,7 +57,7 @@ external-secrets:
   # converges on EVERY Huawei prov. Also satisfies the kyverno
   # `harbor-proxy-pull` Enforce glob (`*/proxy-*/*`) for converged-env rolls.
   # The tag stays empty → subchart derives it from the chart appVersion
-  # (v0.16.2), same as upstream. Same fix class + convention as #3375
+  # (v2.8.0), same as upstream. Same fix class + convention as #3375
   # (openbao) and #3296 (harbor). The webhook + certController image overrides
   # live in their existing blocks below (one YAML key per component — no
   # duplicate keys).

@@ -54,6 +54,7 @@ func document() map[string]string {
 		"ORIGIN_PARENT_API_URL":              "https://console.parent.example.net/sovereign",
 		"ORIGIN_PARENT_MODEL_URL":            "https://models.parent.example.net",
 		"ORIGIN_PARENT_MODEL_UPSTREAM":       "true",
+		"ORIGIN_PARENT_NOTIFY_URL":           "https://notification.parent.example.net",
 		"DNS_MODE":                           "delegated",
 		"DNS_UPSTREAM_API_URL":               "",
 		"MAIL_MODE":                          "local",

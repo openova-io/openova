@@ -65,9 +65,12 @@ output "seal_kind" {
 # infra/providers/PROVIDER-INTERFACE.md section 2). A per-region fact is a
 # JSON object from the region code to the value of that region. A unit's
 # machines go in the private subnet of the region (subnet B, egress through
-# the NAT gateway), with the security group of the region.
+# the NAT gateway), with the security group of the region. They read the region
+# label file of first-boot.tf at their first boot, as the workers do:
+# node_label_files_json gives its address, its sha256 and the instance profile
+# that may read it.
 output "day2_facts" {
-  description = "Facts of the unit modules: VPC, private subnet, security group and k3s server address per region code, the key pair, the machine image and the prefix of resource names."
+  description = "Facts of the unit modules: VPC, private subnet, security group, k3s server address and region label file per region code, the key pair, the machine image and the prefix of resource names."
   value = {
     network_ids_json        = jsonencode({ for code in local.region_keys : code => aws_vpc.region[code].id })
     subnet_ids_json         = jsonencode({ for code in local.region_keys : code => aws_subnet.b[code].id })
@@ -76,5 +79,10 @@ output "day2_facts" {
     image_ref               = local.image_id
     k3s_server_url          = jsonencode({ for code in local.region_keys : code => "https://${local.control_plane_ip[code]}:6443" })
     name_prefix             = local.name_prefix
+    node_label_files_json = jsonencode({ for code in local.region_keys : code => {
+      url              = local.worker_label_url[code]
+      sha256           = sha256(local.worker_label_file[code])
+      instance_profile = aws_iam_instance_profile.node.name
+    } })
   }
 }

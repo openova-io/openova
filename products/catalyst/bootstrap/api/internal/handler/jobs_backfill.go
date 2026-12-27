@@ -309,7 +309,7 @@ func (h *Handler) RefreshWatch(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
-	if refuseReleased(w, dep) {
+	if !h.checkOwnership(w, r, dep) || refuseReleased(w, dep) {
 		return
 	}
 
@@ -535,6 +535,9 @@ func (h *Handler) GetComponentsState(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	dep := val.(*Deployment)
+	if !readableHere(h, w, r, dep) {
+		return
+	}
 
 	dep.mu.Lock()
 	watcher := dep.liveWatcher

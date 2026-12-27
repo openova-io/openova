@@ -155,8 +155,10 @@ spec:
               # (the ConfigMap openbao-client-vars of bp-openbao): by the key
               # provider of TF_ENCRYPTION, and by the vault provider of a day-2
               # module, which names no address and reads VAULT_ADDR. Both read
-              # the listener's CA from the file BAO_CACERT or VAULT_CACERT names;
-              # both are empty while the stage dials the plain port.
+              # the listener's CA from the file BAO_CACERT or VAULT_CACERT names:
+              # the mount openbao-listener-ca below, at every stage. Never a
+              # variable that a stage leaves empty: Flux applies it as null, and
+              # the API server then refuses the whole Kustomization.
               env:
                 - name: TF_ENCRYPTION
                   value: |
@@ -189,9 +191,9 @@ spec:
                 - name: VAULT_ADDR
                   value: "${OPENBAO_CLIENT_ADDRESS}"
                 - name: VAULT_CACERT
-                  value: "${OPENBAO_CLIENT_CA_FILE}"
+                  value: /etc/openbao-listener-ca/ca.crt
                 - name: BAO_CACERT
-                  value: "${OPENBAO_CLIENT_CA_FILE}"
+                  value: /etc/openbao-listener-ca/ca.crt
               # SOV-342: the OpenTofu CLI configuration (the ClusterProviderConfig cloud
               # copies /etc/opentofu/cli/.tofurc into each Workspace's folder) and the
               # pull credential it names (/etc/opentofu/oci/config.json): providers
@@ -318,7 +320,9 @@ spec:
                 optional: true
             # SEC-330: the CA of OpenBao's TLS listener, written by bp-openbao
             # at every stage and copied into this namespace by the reflector.
-            # optional: at the plain stage nothing reads it.
+            # VAULT_CACERT and BAO_CACERT name its file at every stage.
+            # optional: the pod starts before the copy exists and the kubelet
+            # adds the file later; until then every tofu run fails on it.
             - name: openbao-listener-ca
               configMap:
                 name: openbao-listener-ca

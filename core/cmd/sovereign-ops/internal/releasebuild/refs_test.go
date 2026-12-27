@@ -101,6 +101,42 @@ func TestSubstitute(t *testing.T) {
 	}
 }
 
+// TestHandedImages: a first-party image that a container gets in an argument
+// or an environment variable is an image of the release; a repository without
+// tag and digest, an image of another publisher and any other word are not.
+func TestHandedImages(t *testing.T) {
+	const own = "ghcr.io/openova-io/openova/"
+	text := `kind: Deployment
+spec:
+  template:
+    spec:
+      containers:
+      - name: c
+        image: a/controller:1
+        command:
+        - /controller
+        - --runner-image=` + own + `runner:abc@` + dg("1") + `
+        - --prefix=` + own + `
+        - --repository=` + own + `bare
+        - --other=quay.io/x/y:1
+        args:
+        - --image
+        - ` + own + `two-words:1
+        - --note=see ` + own + `sentence:1 there
+        - 7
+        env:
+        - {name: WORKER_IMAGE, value: "` + own + `worker@` + dg("2") + `"}
+        - {name: URL, value: "https://` + own + `page:1"}
+        - {name: FROM, valueFrom: {fieldRef: {fieldPath: spec.nodeName}}}
+`
+	want := []string{"a/controller:1", own + "runner:abc@" + dg("1"), own + "two-words:1", own + "worker@" + dg("2")}
+	got, err := imagesIn([]byte(text))
+	sort.Strings(got)
+	if err != nil || strings.Join(got, " ") != strings.Join(want, " ") {
+		t.Errorf("%q, %v; want %q", got, err, want)
+	}
+}
+
 // TestPlanImages: an image of a Plan without tag and digest is the one the
 // system-upgrade-controller runs, with spec.version as its tag. The same words
 // in another object stay as they are.

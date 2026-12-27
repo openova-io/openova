@@ -36,6 +36,7 @@ The keys are a closed list of the alias document, the values of kit slot 81. Eac
 | `agent-default` | Agents that decide, and tool use | back end `simulation`, upstream model `sim-default` | back end `selfhosted`, the served model name |
 | `agent-fast` | Short reads and summaries | back end `simulation`, upstream model `sim-fast` | back end `selfhosted`, the same or a smaller model |
 | `conformance-echo` | Gate checks only | back end `stub` | back end `stub` |
+| `opus`, `fable`, `sonnet`, `haiku` | A person or an application that tries or compares one named model. First reader: the lab applications of a Sovereign | back end `simulation`, upstream models `sim-opus`, `sim-fable`, `sim-sonnet`, `sim-haiku` | removed with the back end `simulation`; a caller that must outlive it uses the first two |
 
 A request whose `model` is not an alias gets HTTP 404 with the error code `model_not_found`. A new alias is added by a work package that names its first reader. A change of back end is a change of the alias mapping in Git; it never changes a caller. The aliases of the task back ends are added that way, together with the `url` of their back end in slot 81.
 
@@ -67,7 +68,8 @@ A request whose `model` is not an alias gets HTTP 404 with the error code `model
 | `n` | native, up to 8 | native |
 | `temperature`, `top_p` | native where the model takes them, else ignored; a `temperature` above 1 becomes 1 (emulated), and `top_p` beside `temperature` is ignored | native |
 | `seed`, `presence_penalty`, `frequency_penalty`, `logit_bias` | ignored | native |
-| `prediction`, `service_tier`, `moderation`, `messages[].name`, `image_url.detail` other than `auto` | ignored | ignored |
+| `service_tier` | native: when all places are taken, `priority` (or `fast`) goes before `default`, and `flex` after it and into at most half of the places; the answer names the tier | ignored |
+| `prediction`, `moderation`, `messages[].name`, `image_url.detail` other than `auto` | ignored | ignored |
 | `verbosity` | emulated by an instruction | ignored |
 | `store` | the completion is kept, but the gateway has no route to read it | ignored |
 | `logprobs`, `top_logprobs` | refused | native |
@@ -206,7 +208,7 @@ The gateway sets these headers from the verified credential, after it has remove
 | `x-openova-alias` | the `model` that the caller sent | the same |
 | `x-request-id` | the caller's value if it matches `^[A-Za-z0-9._-]{8,64}$`, otherwise a new ULID | the same |
 
-Every header is required. Readers: the usage event reads the Organization and the alias; the counters and the log line of the meter read the principal kind and the principal; gate checks read `x-request-id`. A header with no reader is not added.
+Every header is required. Readers: the usage event reads the Organization and the alias; the counters and the log line of the meter read the principal kind and the principal; the simulation back end reads the Organization, the principal and its kind, who take turns when its places are taken; gate checks read `x-request-id`. A header with no reader is not added.
 
 ## 4. Usage event
 

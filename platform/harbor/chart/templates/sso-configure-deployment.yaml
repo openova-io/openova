@@ -171,9 +171,10 @@ data:
     }
     JSON
 
-      HTTP_CODE="$(curl -sS -o /tmp/resp.out -w '%{http_code}' \
+      # The password reaches curl on its standard input, never as an argument.
+      HTTP_CODE="$(printf 'user = "%s"\n' "$(printf '%s' "${HARBOR_ADMIN_USER}:${HARBOR_ADMIN_PASS}" | sed 's/[\\"]/\\&/g')" | curl -sS -o /tmp/resp.out -w '%{http_code}' \
         -X PUT \
-        -u "${HARBOR_ADMIN_USER}:${HARBOR_ADMIN_PASS}" \
+        -K - \
         -H 'Content-Type: application/json' \
         --data-binary @/tmp/payload.json \
         "${HARBOR_CORE_URL}/api/v2.0/configurations" 2>/dev/null)"

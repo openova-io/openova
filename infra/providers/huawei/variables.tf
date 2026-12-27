@@ -350,7 +350,7 @@ variable "catalyst_api_url" {
 
 variable "enable_unattended_upgrades" {
   type        = bool
-  description = "Install + enable unattended-upgrades. Default true; disable only for short-lived test sovereigns."
+  description = "Installs the unattended-upgrades package, for a run by hand only: its service and the package timers are masked (ADR-0046)."
   default     = true
 }
 
@@ -379,7 +379,7 @@ variable "node_content_digest" {
 
 variable "parent_defaults_from_image" {
   type        = bool
-  description = "With node_content_version set: true leaves the parent's six constants out of the user data (its API address, the origin registry's host, the pull user, the GitOps repository's address and the two registry paths of the charts and the release), because the machine image carries them in its defaults file. False carries them in the user data. No effect on the shell first boot."
+  description = "With node_content_version set: true leaves out of the user data what the defaults file of the machine image holds with the same value: the pull user and, while they equal what the file holds, the GitOps repository's address and the two registry paths of the charts and the release. The parent's API address and the origin registry's host are always carried. False carries all of them in the user data. No effect on the shell first boot."
   default     = false
 }
 
@@ -661,6 +661,8 @@ variable "qa_fixtures_enabled" {
 # less ORIGIN_PARENT_MODEL_URL and ORIGIN_PARENT_MODEL_UPSTREAM: those two are
 # optional here, and an absent key keeps the back end upstream of the model
 # gateway off (kit slot 81 reads them with an empty and a false default).
+# ORIGIN_PARENT_NOTIFY_URL is optional too: absent, the parent offers no
+# notification service.
 # HANDOVER_AUTO replaces the former input fire_cutover_on_handover.
 # A further key is a kit key of the create request (kitKeys, SOV-761); the
 # API admits only the keys of docs/contracts/c5-kit-keys-settable.txt.

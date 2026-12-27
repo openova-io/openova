@@ -321,7 +321,7 @@ func perRegionDynamicClient(in LoaderInput, rs provisioner.RegionSpec) dynamic.I
 	// kubeconfig the mothership shipped as "<depID>-hel1-1". Every secondary
 	// kubeconfig id ends with its region's provisioning index (the tofu
 	// secondary_regions key "<cloud_region>-<i>", PutKubeconfig ?region=<k>,
-	// handler.regionKeysForExport), and the region list is in provisioning
+	// kubeconfigroute.ExportKeys), and the region list is in provisioning
 	// order (ADR-0015 D3), so declared region i resolves to the ONE
 	// registered cluster whose materialisation index is i. Two such
 	// clusters resolve nothing.

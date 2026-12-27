@@ -15,6 +15,8 @@ ADR-0001 multi-tenant isolation). Explicit allows:
     - HTTP 8080 (admin API) to this chart's own pods. The setup Job's pod
       carries the selector labels, so this policy selects it too; without
       this rule it could never reach the admin API.
+    - The API of the Sovereign's own name server (8081), where the setup Job
+      publishes the mail records and reads them back.
 */}}
 {{- if and (include "bp-stalwart-sovereign.active" .) .Values.networkPolicy.enabled }}
 apiVersion: networking.k8s.io/v1
@@ -82,4 +84,29 @@ spec:
       ports:
         - protocol: TCP
           port: 8080
+    {{- if include "bp-stalwart-sovereign.publishEnabled" . }}
+    # The Sovereign's own name server: the setup Job publishes the mail records
+    # through its API and reads them back.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: {{ required "dns.publish.nameServerNamespace" .Values.dns.publish.nameServerNamespace | quote }}
+      ports:
+        - protocol: TCP
+          port: 8081
+    {{- end }}
+    {{- if include "bp-stalwart-sovereign.notifyEnabled" . }}
+    # OpenBao: the setup Job stores the login of the notification service's
+    # sender. 8202 is its TLS listener, 8200 the plain one while a Sovereign
+    # walks to TLS.
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: openbao
+      ports:
+        - protocol: TCP
+          port: 8202
+        - protocol: TCP
+          port: 8200
+    {{- end }}
 {{- end }}

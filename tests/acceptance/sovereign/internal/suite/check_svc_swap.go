@@ -737,7 +737,7 @@ func (b svcSwapBao) run(ctx context.Context, region kube.Region, ns, sa, role, s
 	for _, a := range args {
 		head += " " + shellQuote(strings.TrimPrefix(a, "mounted/data/"))
 	}
-	out, err = b.kubectl(region, ctx, strings.NewReader(head+"\n"+script), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
+	out, err = b.kubectl(region, ctx, strings.NewReader(secBaoEnv+head+"\n"+script), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
 	if err != nil {
 		return nil, fmt.Errorf("the OpenBao call in %s: %v", pods[0], err)
 	}

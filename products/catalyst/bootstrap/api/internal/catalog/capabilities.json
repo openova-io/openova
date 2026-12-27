@@ -61,9 +61,9 @@
             },
             {
               "name": "ca.crt",
-              "required": false,
+              "required": true,
               "secret": false,
-              "description": "PEM bundle; present and not empty when the endpoint certificate is not publicly trusted."
+              "description": "PEM bundle of the endpoint certificate's issuer. Always written; empty when the endpoint is HTTP or its certificate is publicly trusted."
             }
           ],
           "contextFields": [
@@ -183,13 +183,13 @@
               "name": "sslmode",
               "required": true,
               "secret": false,
-              "description": "require, verify-ca or verify-full. The server always speaks TLS; verify-ca and verify-full need ca.crt."
+              "description": "require, verify-ca or verify-full. The server always speaks TLS; verify-ca and verify-full need a ca.crt that is not empty."
             },
             {
               "name": "ca.crt",
-              "required": false,
+              "required": true,
               "secret": false,
-              "description": "PEM bundle of the server certificate's issuer; present and not empty when sslmode is verify-ca or verify-full."
+              "description": "PEM bundle of the server certificate's issuer. Always written; empty when there is none, never empty when sslmode is verify-ca or verify-full."
             }
           ],
           "contextFields": [],

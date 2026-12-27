@@ -15,6 +15,11 @@
 #       that binds that ServiceAccount to that Role; every Job of the release
 #       runs as that ServiceAccount, and no object names secrets-birth or
 #       secrets-birth-seed alone.
+#   N3  each birth or seed Job and its plan carry the release: in the name
+#       (<release>-secrets-birth-<hash>, <release>-secrets-seed-<hash>, the
+#       release cut at 38 characters) and in app.kubernetes.io/instance, so a
+#       product finds its own Job among those of its neighbours; the Pod has
+#       no instance label.
 #
 # Usage: tests/one-namespace.sh [library chart dir]. Tools: helm, yq (the
 # release's v4.44.3: plain selections, one document at a time), awk. The
@@ -107,6 +112,38 @@ for rel in $RELS; do
 done
 [ -z "$n2" ] && pass "N2 each release runs its birth or seed Job as its own ServiceAccount <release>-secrets-birth, bound by its own Role and RoleBinding <release>-secrets-birth-seed; no object is named secrets-birth or secrets-birth-seed alone" \
   || fail "N2:$n2"
+
+# ── N3 ──────────────────────────────────────────────────────────────────
+# Two release names of the longest length the library takes (44 characters:
+# <release>-secrets-birth-seed is 63) and the same in the 38 characters the
+# name of a Job keeps.
+LONG="a-release-name-of-more-than-thirty-eight"
+helm template "$LONG-one" "$FX" --namespace acme > "$TMP/$LONG-one.yaml"
+helm template "$LONG-two" "$FX" --namespace acme > "$TMP/$LONG-two.yaml"
+n3=""
+: > "$TMP/runs"
+for rel in $RELS "$LONG-one" "$LONG-two"; do
+  f="$TMP/$rel.yaml"
+  cut38="$(printf '%s' "${rel:0:38}" | sed 's/-$//')"
+  for kind in Job ConfigMap; do
+    own="$(yq e -N "select(.kind == \"$kind\" and .metadata.labels[\"secrets.openova.io/library\"] == \"secrets-lib\") | .metadata.name + \" \" + (.metadata.labels[\"app.kubernetes.io/instance\"] // \"none\")" "$f")"
+    [ -n "$own" ] || n3="$n3 $rel-has-no-$kind"
+    while read -r name inst; do
+      [ -n "$name" ] || continue
+      [ "$inst" = "$rel" ] || n3="$n3 $kind/$name(instance-$inst)"
+      # The copy of the public CA keeps one name per release.
+      [ "$kind/$name" != "ConfigMap/$rel-secrets-birth-openbao-ca" ] || continue
+      echo "$kind/$name" >> "$TMP/runs"
+      [[ "$name" =~ ^"$cut38"-secrets-(birth|seed)-[0-9a-f]{10}$ ]] && [ "${#name}" -le 63 ] || n3="$n3 $kind/$name(of-$rel)"
+    done <<< "$own"
+  done
+  pods="$(yq e -N 'select(.kind == "Job" and .metadata.labels["secrets.openova.io/library"] == "secrets-lib") | .spec.template.metadata.labels["app.kubernetes.io/instance"] // "none"' "$f" | LC_ALL=C sort -u | tr '\n' ' ')"
+  [ "$pods" = "none " ] || n3="$n3 $rel-pod-instance($pods)"
+done
+twice="$(LC_ALL=C sort "$TMP/runs" | uniq -d | tr '\n' ' ')"
+[ -z "$twice" ] || n3="$n3 twice($twice)"
+[ -z "$n3" ] && pass "N3 $(wc -l < "$TMP/runs" | tr -d ' ') birth and seed Jobs and plans are named <release>-secrets-(birth|seed)-<hash>, at most 63 characters, and carry app.kubernetes.io/instance <release>; two releases of the same first 38 characters stay apart" \
+  || fail "N3 a product cannot tell its own birth Job:$n3"
 
 [ "$FAIL" = 0 ] || { echo "FAIL: secrets-lib one namespace"; exit 1; }
 echo "PASS: secrets-lib one namespace"

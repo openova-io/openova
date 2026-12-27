@@ -140,6 +140,19 @@ if ! grep -q '\- world' <<<"$(awk '/egress:/,0' "$TMP/cnp.yaml" | grep -B30 'por
 fi
 echo "  PASS (egress TCP/6443 to world allowed — secondary CP fan-out unblocked)"
 
+echo "[baseline-cnp] Case 5b2: every pod reaches the gateway from inside: a node's address on any port, a cloud's load balancer on 443 and 8443"
+nodes=$(yq -N 'select(.metadata.name == "baseline-default-deny") | .spec.egress[] | select((.toEntities // []) | contains(["host", "remote-node"])) | (.toPorts // "every port")' "$TMP/cnp.yaml")
+if [ "$nodes" != "every port" ]; then
+  echo "FAIL: the entities host and remote-node are not admitted on every port: '$nodes'" >&2
+  exit 1
+fi
+balancer=$(yq -N -o=json -I=0 'select(.metadata.name == "baseline-default-deny") | [.spec.egress[] | select((.toEntities // []) | contains(["world"])) | .toPorts[].ports[] | select(.protocol == "TCP" and (.port == "443" or .port == "8443")) | .port]' "$TMP/cnp.yaml")
+if [ "$balancer" != '["443","8443"]' ]; then
+  echo "FAIL: the entity world is admitted on $balancer of 443 and 8443" >&2
+  exit 1
+fi
+echo "  PASS (the gateway's load balancer addresses are admitted)"
+
 echo "[baseline-cnp] Case 5c: egress allow-list includes 'org-services' namespace — #1917/#1920 regression guard (TBD-A38/A43; #3383 renamed 'sme' → 'org-services')"
 # catalyst-ui (catalyst-system) → gateway.org-services.svc:8080 carries every
 # tenant-facing Organization action (admin, auth, billing, catalog, console,
@@ -704,5 +717,30 @@ for _f in "$TMP/cnp.yaml" "$TMP/gateway.yaml" "$TMP/qa-cnp.yaml"; do
   fi
 done
 echo "  PASS (entities and the colon form only)"
+
+echo "[baseline-cnp] Case 25: egress reaches the state port of Axon in every region, and nothing else of it"
+# catalyst-api reads GET /stats of Axon (axon.axon.svc:3001) to say whether the
+# stored model credential works. Without the rule the call is dropped and
+# /api/v1/sovereign/simulation-credential answers 503 axon-unavailable.
+_ax25=$(awk '
+  /^  egress:/ {eg = 1; next}
+  eg && /^    - / {if (rule ~ /pod.namespace: axon\n/) print rule; rule = ""}
+  eg && !/^ *#/ {rule = rule $0 "\n"}
+  END {if (rule ~ /pod.namespace: axon\n/) print rule}' "$TMP/cnp.yaml")
+if [ "$(grep -c 'k8s:io.kubernetes.pod.namespace: axon$' <<<"$_ax25")" != "1" ]; then
+  echo "FAIL: baseline-default-deny has no egress rule, or more than one, to namespace axon." >&2
+  exit 1
+fi
+for _want in 'k8s:app.kubernetes.io/name: axon$' 'key: io.cilium.k8s.policy.cluster$' 'operator: Exists$' 'port: "3001"$'; do
+  if ! grep -qE "${_want}" <<<"$_ax25"; then
+    echo "FAIL: the egress rule to Axon has no line ${_want}" >&2
+    exit 1
+  fi
+done
+if [ "$(grep -c 'port: ' <<<"$_ax25")" != "1" ]; then
+  echo "FAIL: the egress rule to Axon opens more than its state port 3001." >&2
+  exit 1
+fi
+echo "  PASS (egress TCP/3001 to the Axon Pods of every cluster)"
 
 echo "[baseline-cnp] All gates green."

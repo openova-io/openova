@@ -48,6 +48,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 2m
   interval: 15m
   releaseName: keycloak
   targetNamespace: keycloak
@@ -268,7 +271,7 @@ spec:
       #   organization-controller registers; a per-Org console's sign-out no
       #   longer 400s "Invalid redirect uri" at Keycloak (a test Sovereign). Pairs with the
       #   catalyst-api end-session URL fix (public issuer + catalyst-ui + /login).
-      version: 1.5.37
+      version: 1.5.40
       sourceRef:
         kind: HelmRepository
         name: bp-keycloak

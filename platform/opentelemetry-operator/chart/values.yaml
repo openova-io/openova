@@ -26,8 +26,8 @@ defaultInstrumentation:
     type: "parentbased_traceidratio"
     argument: "0.25"
   # Per-language toggles. Each populates the corresponding section of
-  # the Instrumentation spec — disabled languages won't auto-inject when
-  # an annotation requests them.
+  # the Instrumentation spec. No Pod is injected today: the operator's
+  # webhook for Pods is not rendered (templates/admission-webhooks.yaml).
   java:
     enabled: true
   nodejs:
@@ -82,6 +82,13 @@ opentelemetry-operator:
   kubeRBACProxy:
     image:
       repository: harbor.openova.io/proxy-quay/brancz/kube-rbac-proxy
+  # create: false leaves out the upstream chart's webhook objects, because they
+  # include a mutating webhook for every Pod and no value leaves out only that
+  # one. templates/admission-webhooks.yaml renders the others. secretName keeps
+  # the operator's webhook server and its Service: it is the Secret that
+  # template's Certificate fills.
   admissionWebhooks:
+    create: false
+    secretName: opentelemetry-operator-controller-manager-service-cert
     certManager:
       enabled: true

@@ -101,6 +101,8 @@ var n165Edges = []n164Edge{
 	{from: "cnpg-system", to: "entity:kube-apiserver", port: 443},
 	{from: "cnpg-system", to: "entity:kube-apiserver", port: 6443},
 	{from: "cnpg-system", to: "org", port: 8000},
+	{from: "cnpg-system", to: "notification", port: 8000},
+	{from: "cnpg-system", to: "ate-system", port: 8000},
 	// crossplane-system: webhooks, probes, the key provider of the state.
 	{from: "entity:kube-apiserver", to: "crossplane-system", port: 9443},
 	{from: "entity:remote-node", to: "crossplane-system", port: 9443},
@@ -155,6 +157,10 @@ var n165Edges = []n164Edge{
 	{from: n165Solver, to: "powerdns", port: 8081},
 	// openbao: the callers of plane-isolation's entry that no allow file of
 	// rings 1 to 3 names (the mirror adds the others), the peers, the gateway.
+	{from: "notification", to: "openbao", port: 8200},
+	{from: "notification", to: "openbao", port: 8202},
+	{from: "platform", to: "openbao", port: 8200},
+	{from: "platform", to: "openbao", port: 8202},
 	{from: "axon", to: "openbao", port: 8200},
 	{from: "axon", to: "openbao", port: 8202},
 	{from: "openbao", to: "openbao", port: 8200, peer: true},

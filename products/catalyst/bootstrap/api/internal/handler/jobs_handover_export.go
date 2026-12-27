@@ -1,7 +1,7 @@
 // jobs_handover_export.go — mother-side handover jobs transfer
 // (Refs #3263 #3277).
 //
-// FOUNDER-DoD gap (hw126, re-verified hw130): the Sovereign console's
+// FOUNDER-DoD gap (measured on two installs): the Sovereign console's
 // /jobs page "shows only half of the regions". Root cause: the chroot's
 // jobs store is seeded only by its OWN bootstrap watch (region-a); the
 // secondary regions' rows ("install-<region>:<chart>") are written
@@ -19,16 +19,16 @@
 // The chroot upserts the rows idempotently (jobs.Store.ImportSnapshot —
 // never regresses a terminal row, preserves its own region-a rows), so
 // the local /jobs surface carries both regions exactly like the mother
-// view. Auth + retry follow exportDeploymentToChild verbatim: no
-// session exists on the child at handover time, the child validates by
-// FQDN match against CATALYST_OTECH_FQDN; transient EOF/refused during
+// view. Auth + retry follow exportDeploymentToChild: no session exists
+// on the child at handover time, so the call carries the parent's signed
+// token (internal/parentcall); transient EOF/refused during
 // the child's gateway programming window is absorbed by the 5s→60s
 // backoff with a 5-minute budget.
 //
 // Recovery path: the export ALSO re-fires from MintHandoverToken (the
 // operator's "Open Sovereign console" re-mint), mirroring the D16
 // secondary-kubeconfig re-fire — an env whose handover predates this
-// wire (hw130) receives its region-b rows on the next re-mint without
+// wire receives its region-b rows on the next re-mint without
 // a re-prov.
 package handler
 
@@ -39,6 +39,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/parentcall"
 )
 
 // jobsImportPayload is the wire shape POSTed to the chroot's
@@ -138,7 +139,7 @@ func (h *Handler) exportJobsToChild(depID, fqdn string) {
 	h.log.Info("jobs-export: shipping snapshot to child",
 		"id", depID, "url", url, "jobs", nJobs, "executions", nExecs,
 	)
-	h.postJobsExportWithRetry(client, url, body, depID)
+	h.postJobsExportWithRetry(parentcall.Client(client, h.handoverSigner, fqdn, parentcall.JobsImport), url, body, depID)
 }
 
 // postJobsExportWithRetry POSTs body to url via the shared handover-export

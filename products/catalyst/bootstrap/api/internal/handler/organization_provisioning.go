@@ -1427,7 +1427,7 @@ func (h *Handler) runOrganizationPipeline(ctx context.Context, rec store.Organiz
 		if !appsReady {
 			apps, appsErr := h.InstallInitialApplications(ctx, appsRec, orgintake.InitialApplicationsOf)
 			appsReady = errors.Is(appsErr, errNoInitialApplicationRenderer) || (appsErr == nil && apps.Complete())
-			h.log.Info("org-tenant: initial Applications pass", "slug", rec.Subdomain, "ready", appsReady, "err", appsErr)
+			h.log.Info("org-tenant: initial Applications pass", "slug", rec.Subdomain, "ready", appsReady, "refused", apps.Refused, "err", appsErr)
 		}
 		if !appsReady {
 			rec.LastError = ""

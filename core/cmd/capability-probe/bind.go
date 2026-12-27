@@ -188,7 +188,7 @@ func (c bindConfig) check() (map[string]string, error) {
 	}
 	// ca.crt is written empty: the probe chart mounts every key of the contract (one
 	// CSI object each, and the OpenBao CSI provider fails the mount on an absent
-	// key), and an empty file stands for an absent optional key (readBinding).
+	// key), and an empty file is a key without a value (readBinding).
 	keys := map[string]string{"type": "postgresql", "provider": c.provider, "host": c.host, "port": c.port,
 		"database": c.database, "username": c.role, "password": "-", "sslmode": c.sslmode, "ca.crt": ""}
 	if _, err := checkPostgres(keys); err != nil {

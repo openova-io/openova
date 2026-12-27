@@ -227,7 +227,9 @@ func (f *fakeCluster) renderStorage() {
 	}
 	f.data[storagePath] = map[string]string{"s3-access-key": ak, "s3-secret-key": sk}
 	f.data["harbor/harbor-objectstorage-credentials"] = map[string]string{"REGISTRY_STORAGE_S3_ACCESSKEY": ak, "REGISTRY_STORAGE_S3_SECRETKEY": sk}
-	f.data["crossplane-system/object-storage"], f.data["openbao/object-storage"] = f.data[storagePath], f.data[storagePath]
+	for _, ns := range []string{"crossplane-system", "openbao", "shared-data", "gitea", "powerdns", "powerdns-admin", "cnpg", "org-services", "chargeback", "ops-records", "ate-system"} {
+		f.data[ns+"/object-storage"] = f.data[storagePath]
+	}
 	f.data[veleroPath] = map[string]string{"cloud": "[default]\naws_access_key_id=" + ak + "\naws_secret_access_key=" + sk + "\n"}
 }
 

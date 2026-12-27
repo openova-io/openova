@@ -1,6 +1,6 @@
 apiVersion: v2
 name: bp-aws-cloud-controller
-version: 1.0.1
+version: 1.0.2
 description: |
   Catalyst Blueprint for the AWS cloud controller manager. It runs the node
   controller, which keeps each node's addresses from the machine it runs on,

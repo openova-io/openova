@@ -146,5 +146,14 @@ spec:
 
   monitoring:
     enablePodMonitor: false
+  {{- /* Decision record 0036, B1: archive and daily backup (_cnpg-backup.tpl). */}}
+  {{- $backup := (dict "backup" .Values.orgPostgres.backup "name" (.Values.orgPostgres.cluster.name | default "org-pg") "namespace" (.Values.orgPostgres.cluster.namespace | default "org-services")) }}
+  {{- with include "bp-catalyst-platform.cnpgBackupSpec" $backup }}
+  {{- . | nindent 2 }}
+  {{- end }}
+{{- with include "bp-catalyst-platform.cnpgBackupSchedule" $backup }}
+---
+{{ . }}
+{{- end }}
 {{- end }}
 {{- end }}

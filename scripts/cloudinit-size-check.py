@@ -149,7 +149,7 @@ def variables_doc(fqdn, parent_fqdn, api_url):
              + "==\n-----END PUBLIC KEY-----\n").encode()).decode(),
         "RELEASE_CHANNEL": "candidate",
         "ORIGIN_PARENT_FQDN": parent_fqdn,
-        "ORIGIN_PARENT_API_URL": api_url, "ORIGIN_PARENT_MODEL_URL": "https://models." + parent_fqdn, "ORIGIN_PARENT_MODEL_UPSTREAM": "true",  # models.<parent FQDN>: kit slot 81
+        "ORIGIN_PARENT_API_URL": api_url, "ORIGIN_PARENT_MODEL_URL": "https://models." + parent_fqdn, "ORIGIN_PARENT_MODEL_UPSTREAM": "true", "ORIGIN_PARENT_NOTIFY_URL": "https://notification." + parent_fqdn,  # models.<parent FQDN>: kit slot 81
         "DNS_MODE": "delegated",  # the only mode the packs accept (SOV-311)
         "MAIL_MODE": "local",
         "K3S_VERSION": "v1.35.10+k3s1",

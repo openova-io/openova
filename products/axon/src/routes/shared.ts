@@ -79,7 +79,9 @@ export function toGeneration(deps: RouteDeps, request: FastifyRequest, chat: Jso
     if (typeof (chat[field] ?? "") !== "string") throw bad(`Invalid type for '${field}': expected a string.`, field);
   }
   metadataOf(chat.metadata);
-  return chatToGeneration(chat as never, { ...deps.ctx, organization: organizationOf(request) });
+  const organization = organizationOf(request);
+  const principal = `${request.headers["x-openova-principal-kind"] ?? ""}/${request.headers["x-openova-principal"] ?? ""}`;
+  return { ...chatToGeneration(chat as never, { ...deps.ctx, organization }), organization, principal };
 }
 
 /** The same for every answer of one model map, as OpenAI's names one back-end configuration. */

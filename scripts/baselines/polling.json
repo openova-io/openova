@@ -1,5 +1,7 @@
 {
   "allow": [
+    {"count": 3, "metric": "go_ticker", "owner": "CTL", "path": "core/services/notification/internal/dispatch/dispatch.go", "reason": "the timer on the own outbox that covers a lost LISTEN signal, the end of notices past their time, and the hourly retention; it reads no other service"},
+    {"count": 1, "metric": "go_ticker", "owner": "CTL", "path": "core/services/notification/internal/store/signals.go", "reason": "connection heartbeat, not a poll of remote state"},
     {"count": 1, "metric": "go_sleep", "owner": "INF", "path": "scripts/ci-runner/ownci/gate.go", "reason": "the backoff between retries of one failed read of a commit's statuses, not a poll"},
     {"count": 1, "metric": "go_sleep", "owner": "INF", "path": "scripts/ci-runner/ownci/status.go", "reason": "the backoff between retries of one failed post of a commit status, not a poll"},
     {"count": 1, "metric": "go_ticker", "owner": "INF", "path": "scripts/ci-runner/ownci/watch.go", "reason": "the runner's watchdog of the time limit (timeout-minutes) of the jobs it runs; it reads its own clock, not remote state"},
@@ -14,6 +16,7 @@
     {"count": 1, "metric": "go_ticker", "owner": "CTL", "path": "products/catalyst/bootstrap/api/internal/orgstream/orgstream.go", "reason": "connection heartbeat, not a poll of remote state"},
     {"count": 1, "metric": "ui_interval", "owner": "CTL", "path": "core/console/src/lib/orgStream.ts", "reason": "the 60-second read only while the state stream of the Organization is not connected (the fallback of CTL-710)"},
     {"count": 1, "metric": "ui_interval", "owner": "CTL", "path": "core/marketplace/src/lib/orgStream.ts", "reason": "the 60-second read only while the state stream of the Organization is not connected (the fallback of CTL-710)"},
+    {"count": 1, "metric": "ui_interval", "owner": "SOV", "path": "products/catalyst/bootstrap/ui/src/widgets/sovereignty/useCutoverEvents.ts", "reason": "the 60-second read only while a cutover step waits for the owner and its event stream has ended"},
     {"count": 1, "metric": "go_ticker", "owner": "CTL", "path": "core/controllers/continuum/internal/controller/controller.go", "reason": "Continuum controller ticker; kept until the region-loss contract replaces it"},
     {"count": 1, "metric": "go_ticker", "owner": "CTL", "path": "core/controllers/continuum/internal/writerlease/promoter.go", "reason": "the writer lease of decision record 0027 R3 (CTL-802) is kept by renewal every 20 s against a 60 s TTL; a lease lives by time, and no event announces that a writer region is lost"},
     {"count": 1, "metric": "go_ticker", "owner": "CTL", "path": "core/controllers/pkg/gitea/followers.go", "reason": "safety net, ten minutes: the follower reconcile of the Git copy (decision record 0027 R2, CTL-801); no event announces that a follower region is reachable again"},
@@ -22,7 +25,6 @@
     {"count": 1, "metric": "requeue", "owner": "CTL", "path": "core/controllers/application/internal/controller/reconcile_serial.go", "reason": "an Application that is not settled is read again after 30 s, only while it waits on what no object announces: a peer region's readiness and the functional Serving probe (both read over HTTP), a backing object, a Gitea organization still to be created"},
     {"count": 1, "metric": "requeue", "owner": "ACC", "path": "core/controllers/access/internal/controller/grant_controller.go", "reason": "clock event: the next edge of a grant's window, which no object announces"},
     {"count": 1, "metric": "requeue", "owner": "ACC", "path": "core/controllers/access/internal/controller/session_controller.go", "reason": "clock event: a session's notAfter, the end of its 20-second close wait and the end of its object's lifetime, which no object announces"},
-    {"count": 1, "metric": "go_sleep", "owner": "SOV", "path": "tools/guards/cmd/image-path/main.go", "reason": "pre-flight tool, not the platform: a bounded re-read (10 minutes) of a blob the origin fills by itself after its manifest is asked for; a registry offers no watch"},
     {"count": 1, "metric": "shell_loop", "owner": "FND", "path": "platform/seaweedfs/chart/templates/filer-sync.yaml", "reason": "after a failed filer.sync start (exit 0) the supervisor polls the gRPC port of the peer region's filer and of the local filer every 5 s, with no time limit, until both accept; no event exists for a port in another cluster; it replaces the kubelet's restart back-off"},
     {"count": 1, "metric": "shell_loop", "owner": "SEC", "path": "platform/secrets-lib/chart/templates/_birth.tpl", "reason": "the birth Job logs in again every 30 s, writing nothing, only while its region's OpenBao answers 403 service account name not authorized (a bp-openbao from before the per-release account); OpenBao announces no role change to a Job, and a Job that fails instead is never run again; a Job with peers repeats the login at a peer region's store in the same way, writing nothing, until that store answers over the mesh"},
     {"count": 1, "metric": "shell_loop", "owner": "SEC", "path": "platform/openbao/chart/templates/pki-bootstrap-job.yaml", "reason": "the PKI Job repeats its login, the listing of its issuers and the read of the ssh authority every 10 s, writing nothing, while the store of its region is not initialised, sealed, restarting or has not bound the Job's role yet; OpenBao announces none of that to a Job, and a Job that fails instead is gone when the parent comes to sign the region's authority"},
@@ -48,8 +50,8 @@
       "core/services/billing/handlers/settlement_launch_reconciler.go": 1,
       "core/services/model-meter/meter/publisher.go": 1,
       "platform/huawei-evs-csi/driver-src/pkg/utils/mounts/mount.go": 1,
+      "products/catalyst/bootstrap/api/internal/cutoverreconcile/cutoverreconcile.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/cutover_engine_lease.go": 1,
-      "products/catalyst/bootstrap/api/internal/handler/cutover_reconciler.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/janitor.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/phase1_watch.go": 1,
       "products/catalyst/bootstrap/api/internal/handler/pinstore.go": 1,

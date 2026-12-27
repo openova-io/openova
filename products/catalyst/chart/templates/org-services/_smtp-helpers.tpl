@@ -44,3 +44,54 @@ first-install randAlphaNum path.
 {{- $pass := (index $d "smtp-pass" | default (index $d "password" | default "")) -}}
 {{- printf "%s|%s|%s|%s|%s" $host $port $from $user $pass | sha256sum -}}
 {{- end -}}
+
+{{/*
+The mail server's name and sender where the values name none.
+
+Only the parent installation (no global.sovereignFQDN) runs its mail server
+under this Service name and sends from this address. A Sovereign has its own
+mail server and gets an empty string: its login is the Secret that server
+writes, never a name that does not exist there.
+*/}}
+{{- define "catalyst.parentSMTPHost" -}}
+{{- if not (.Values.global | default dict).sovereignFQDN -}}stalwart-web.stalwart.svc.cluster.local{{- end -}}
+{{- end -}}
+{{- define "catalyst.parentSMTPSender" -}}
+{{- if not (.Values.global | default dict).sovereignFQDN -}}noreply@openova.io{{- end -}}
+{{- end -}}
+
+{{/*
+"true" where auth and notification read the mail login from the mounted Secret:
+on a Sovereign that sends through its own mail server (MAIL_MODE local). The
+server's setup Job writes `sovereign-smtp-credentials` after this chart has
+rendered, so a value looked up at render time comes too early; the volume is
+optional and the kubelet fills it when the Secret arrives (kit slot 95 has the
+Secret reflected into org-services). The services read it on every send, as
+the console API does.
+*/}}
+{{- define "catalyst.orgMailLoginMounted" -}}
+{{- $mode := dig "notification" "mailMode" "local" (.Values.catalystApi | default dict) | default "local" -}}
+{{- if and (.Values.global | default dict).sovereignFQDN (eq $mode "local") -}}true{{- end -}}
+{{- end -}}
+{{- define "catalyst.orgMailLoginEnv" -}}
+- name: SMTP_SETTINGS_DIR
+  value: /var/run/secrets/sovereign-smtp
+{{- end -}}
+{{- define "catalyst.orgMailLoginMount" -}}
+- name: sovereign-smtp
+  mountPath: /var/run/secrets/sovereign-smtp
+  readOnly: true
+{{- end -}}
+{{- define "catalyst.orgMailLoginVolume" -}}
+- name: sovereign-smtp
+  secret:
+    secretName: {{ .Values.orgSecrets.smtp.sovereignSecretName | default "sovereign-smtp-credentials" }}
+    optional: true
+    defaultMode: 0444
+    items:
+      - {key: smtp-host, path: smtp-host}
+      - {key: smtp-port, path: smtp-port}
+      - {key: smtp-from, path: smtp-from}
+      - {key: smtp-user, path: smtp-user}
+      - {key: smtp-pass, path: smtp-pass}
+{{- end -}}

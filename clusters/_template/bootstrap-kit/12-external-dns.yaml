@@ -51,6 +51,9 @@ spec:
   test:
     enable: true
     ignoreFailures: true
+    # Flux waits this long for the function test and goes on; the test Job runs
+    # again until the component answers.
+    timeout: 4m
   interval: 15m
   releaseName: external-dns
   targetNamespace: external-dns
@@ -64,13 +67,13 @@ spec:
       # 1.1.9: image routed via Sovereign-local Harbor proxy (#5017 —
       # kyverno harbor-proxy-pull denied the raw registry.k8s.io ref under
       # cutover step-08 deny-egress; strategy Recreate took DNS sync to
-      # ZERO pods on hw242).
+      # ZERO pods).
       # 1.1.7: companion CiliumNetworkPolicy with toEntities[kube-apiserver]
       # so external-dns can reach the kube-apiserver on Cilium clusters
       # (default policy-cidr-match-mode=""). Fixes #770 — the vanilla
       # NetworkPolicy 0.0.0.0/0 ipBlock does NOT match apiserver traffic
       # under Cilium's identity model.
-      version: 1.1.12
+      version: 1.1.14
       sourceRef:
         kind: HelmRepository
         name: bp-external-dns

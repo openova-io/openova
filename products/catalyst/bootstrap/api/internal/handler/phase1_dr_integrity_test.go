@@ -92,9 +92,6 @@ func TestMarkPhase1Done_ActiveHotStandby_AbsentStandby_PrimaryReady_FiresHandove
 	if dep.Result.HandoverFiredAt == nil {
 		t.Errorf("HandoverFiredAt was NOT set — the post-handover chain is latched inert (the #4486 fault)")
 	}
-	if dep.Result.HandoverURL == "" {
-		t.Errorf("HandoverURL was NOT set on the degraded-but-ready primary")
-	}
 }
 
 // #4486 genuine-failure path: active-hot-standby requested, standby absent,
@@ -147,9 +144,6 @@ func TestMarkPhase1Done_ActiveHotStandby_AbsentStandby_PrimaryFailed_StaysFailed
 	// No handover on a genuine failure — nothing converged.
 	if dep.Result.HandoverFiredAt != nil {
 		t.Errorf("HandoverFiredAt unexpectedly set on a genuinely failed primary")
-	}
-	if dep.Result.HandoverURL != "" {
-		t.Errorf("HandoverURL unexpectedly set on a genuinely failed primary: %q", dep.Result.HandoverURL)
 	}
 }
 

@@ -1,0 +1,50 @@
+{{- /*
+Role and RoleBinding for the listener certificate read of catalyst-api's
+region trust step (products/catalyst/bootstrap/api/internal/regiontrust).
+
+A region trusts the secret store of the other region by the certificate of
+its PKI root. catalyst-api reads that public certificate through the service
+proxy of the API server, so that the read does not depend on the store's
+public name. It is a GET without a store token.
+
+The right is one verb on one name in one namespace: `get` on services/proxy of
+https:openbao:8202, the name the reader asks for. A rule in the ClusterRole
+catalyst-api-cutover-driver would open an HTTP path to every Service of the
+Sovereign. RBAC cannot narrow a proxy to one URL path; what the store answers
+on every other path stays behind the store's own sign-in.
+
+Helm only, like role-mesh-agent-status.yaml: the subject's namespace is the
+release namespace. The Kustomize-mode installation is the parent, which reads
+a Sovereign with that Sovereign's own kubeconfig and needs no right in its own
+cluster. The namespace is made by bootstrap-kit slot 08.
+*/ -}}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: catalyst-api-region-trust-store-proxy
+  namespace: openbao
+  labels:
+    app.kubernetes.io/name: catalyst-api
+    app.kubernetes.io/component: region-trust-store-proxy-rbac
+rules:
+  - apiGroups: [""]
+    resources: ["services/proxy"]
+    resourceNames: ["https:openbao:8202"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: catalyst-api-region-trust-store-proxy
+  namespace: openbao
+  labels:
+    app.kubernetes.io/name: catalyst-api
+    app.kubernetes.io/component: region-trust-store-proxy-rbac
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: catalyst-api-region-trust-store-proxy
+subjects:
+  - kind: ServiceAccount
+    name: catalyst-api-cutover-driver
+    namespace: {{ .Release.Namespace }}

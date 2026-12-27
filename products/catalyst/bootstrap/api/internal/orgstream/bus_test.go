@@ -9,30 +9,22 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"testing"
 	"time"
 
 	"github.com/nats-io/nats.go"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/natstest"
 )
 
-// natsServer runs the server of the chart (nats-server v2.10.16, built once
-// with go install) and returns its URL and the functions that kill it and
+// natsServer runs the server of the chart (natstest.Binary) and returns its URL and the functions that kill it and
 // start it again on the same port. A start returns once the server logged
 // "Server is ready", which it does after its client port listens.
 func natsServer(t *testing.T) (string, func(), func()) {
 	t.Helper()
-	bin := filepath.Join(os.TempDir(), "offer-consumer-nats-server-2.10.16", "nats-server")
-	if _, err := os.Stat(bin); err != nil {
-		cmd := exec.Command("go", "install", "github.com/nats-io/nats-server/v2@v2.10.16")
-		cmd.Dir, cmd.Env = os.TempDir(), append(os.Environ(), "GOBIN="+filepath.Dir(bin), "GOFLAGS=", "GOWORK=off")
-		if out, err := cmd.CombinedOutput(); err != nil {
-			t.Fatalf("go install nats-server: %v\n%s", err, out)
-		}
-	}
+	bin := natstest.Binary(t)
 	l, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)

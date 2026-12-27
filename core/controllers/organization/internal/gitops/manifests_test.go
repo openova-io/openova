@@ -99,7 +99,9 @@ func TestRender_AllPathsAndStructuralYAML(t *testing.T) {
 	var hr struct {
 		Spec struct {
 			Values struct {
-				Networking any `json:"networking"`
+				VCluster struct {
+					Networking any `json:"networking"`
+				} `json:"vcluster"`
 			} `json:"values"`
 		} `json:"spec"`
 	}
@@ -112,13 +114,14 @@ func TestRender_AllPathsAndStructuralYAML(t *testing.T) {
 		map[string]any{"from": "catalyst-system/openova-mcp-bp-openova-mcp", "to": "openova-mcp/openova-mcp"},
 		map[string]any{"from": "catalyst-system/catalyst-api", "to": "catalyst-api/catalyst-api"},
 	}}}
-	if !reflect.DeepEqual(hr.Spec.Values.Networking, wantNetworking) {
-		t.Errorf("spec.values.networking = %v, want %v", hr.Spec.Values.Networking, wantNetworking)
+	if !reflect.DeepEqual(hr.Spec.Values.VCluster.Networking, wantNetworking) {
+		t.Errorf("spec.values.vcluster.networking = %v, want %v", hr.Spec.Values.VCluster.Networking, wantNetworking)
 	}
-	// Apart from those three added entries (two of AIP-170, one of AIP-171),
-	// vcluster.yaml is byte for byte the
+	// Apart from the wrapper chart around the upstream chart and those three
+	// added entries (two of AIP-170, one of AIP-171), vcluster.yaml is byte for byte the
 	// render of these inputs before AIP-170: SHA-256 52f7a671...f1ae over 13350
 	// bytes. A later change of the template states its new digest here.
+	vcl = string(withoutWrapperChart(t, out)["vcluster/vcluster.yaml"])
 	added := "          - from: model-gateway/model-gateway\n            to: model-gateway/model-gateway\n" +
 		"          - from: catalyst-system/openova-mcp-bp-openova-mcp\n            to: openova-mcp/openova-mcp\n" +
 		"          - from: catalyst-system/catalyst-api\n            to: catalyst-api/catalyst-api\n"
@@ -650,6 +653,75 @@ func TestRender_NetworkPolicyBaselineInAppsTree(t *testing.T) {
 	}
 }
 
+// TestRender_NetworkPolicyOpensDNSToTheClusterDNSOnly proves that every egress
+// rule of the baseline names its destination, and that port 53 is open to the
+// cluster DNS pods and to nothing else. A rule without `to` opens its ports to
+// every address.
+func TestRender_NetworkPolicyOpensDNSToTheClusterDNSOnly(t *testing.T) {
+	t.Parallel()
+	type selector struct {
+		MatchLabels map[string]string `yaml:"matchLabels"`
+	}
+	type policy struct {
+		Metadata struct {
+			Name string `yaml:"name"`
+		} `yaml:"metadata"`
+		Spec struct {
+			Egress []struct {
+				To []struct {
+					NamespaceSelector *selector `yaml:"namespaceSelector"`
+					PodSelector       *selector `yaml:"podSelector"`
+				} `yaml:"to"`
+				Ports []struct {
+					Protocol string `yaml:"protocol"`
+					Port     int    `yaml:"port"`
+				} `yaml:"ports"`
+			} `yaml:"egress"`
+		} `yaml:"spec"`
+	}
+	out := fenceRender(t, "m", nil)
+	dns := 0
+	for _, doc := range strings.Split(string(out["vcluster/apps/networkpolicy.yaml"]), "\n---\n") {
+		var p policy
+		if err := yaml.Unmarshal([]byte(doc), &p); err != nil {
+			t.Fatalf("networkpolicy.yaml: %v\n%s", err, doc)
+		}
+		for i, rule := range p.Spec.Egress {
+			if len(rule.To) == 0 {
+				t.Errorf("%s: egress rule %d names no destination", p.Metadata.Name, i)
+			}
+			if len(rule.Ports) == 0 {
+				continue
+			}
+			dns++
+			protocols := map[string]bool{}
+			for _, port := range rule.Ports {
+				if port.Port != 53 {
+					t.Errorf("%s: egress rule %d opens port %d", p.Metadata.Name, i, port.Port)
+				}
+				protocols[port.Protocol] = true
+			}
+			if !protocols["UDP"] || !protocols["TCP"] {
+				t.Errorf("%s: DNS needs UDP and TCP, got %v", p.Metadata.Name, protocols)
+			}
+			servers := map[string]bool{}
+			for _, to := range rule.To {
+				if to.NamespaceSelector == nil || to.NamespaceSelector.MatchLabels["kubernetes.io/metadata.name"] != "kube-system" || to.PodSelector == nil {
+					t.Errorf("%s: port 53 is open to more than the DNS pods: %+v", p.Metadata.Name, to)
+					continue
+				}
+				servers[to.PodSelector.MatchLabels["k8s-app"]] = true
+			}
+			if len(servers) != 2 || !servers["kube-dns"] || !servers["vcluster-kube-dns"] {
+				t.Errorf("%s: port 53 is open to %v, want the two DNS servers", p.Metadata.Name, servers)
+			}
+		}
+	}
+	if dns != 1 {
+		t.Fatalf("found %d DNS rules, want 1", dns)
+	}
+}
+
 // TestRender_CiliumNetworkPolicyReservedEntities proves the MANDATORY CNP
 // companion renders into the HOST-applied host-apps/ tree (#4475 §1) — NOT the
 // syncer-reflected apps/ tree, because a CiliumNetworkPolicy cannot apply into a
@@ -770,7 +842,7 @@ func TestRender_EveryPlanSlugIsVclusterBacked_NoTierGate(t *testing.T) {
 			t.Errorf("plan %q: no vcluster/vcluster.yaml — every Organization is vCluster-backed; a tier gate is back", slug)
 			continue
 		}
-		if !strings.Contains(string(vcl), "kind: HelmRelease") || !strings.Contains(string(vcl), "chart: vcluster") {
+		if !strings.Contains(string(vcl), "kind: HelmRelease") || !strings.Contains(string(vcl), "chart: vcluster\n") {
 			t.Errorf("plan %q: vcluster.yaml is not the vcluster HelmRelease:\n%s", slug, vcl)
 		}
 		if kz := string(out["vcluster/kustomization.yaml"]); !strings.Contains(kz, "- vcluster.yaml") {

@@ -1,0 +1,33 @@
+apiVersion: catalyst.openova.io/v1
+kind: Blueprint
+metadata:
+  name: bp-vcluster
+spec:
+  # This chart's own version, never the upstream's (chart/Chart.yaml says why).
+  version: 0.33.401
+  visibility: unlisted              # rendered by the Organization controller only
+  class: platform-component
+  lifecycle: experimental
+  card:
+    title: vCluster
+    summary: The virtual cluster of one Organization, installed by the Organization controller.
+    icon: vcluster.svg
+  topology:
+    supported: [singleton]
+    defaults:
+      multi-region: singleton
+      single-region: singleton
+    perTopology:
+      singleton:
+        placement:
+          tier: ""
+          clusters: [A, B]
+          roles:
+            A: singleton
+            B: singleton
+  placementSchema:
+    modes: [single-region]
+    default: single-region
+  manifests:
+    chart: vcluster                 # the name in chart/Chart.yaml, which says why
+  endpoints: []

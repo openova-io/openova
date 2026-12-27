@@ -47,20 +47,21 @@ spec:
   matchConditions:
     - name: exclude-namespaces
       expression: {{ include "bp-kyverno-policies.excludeNamespacesExpr" .Values.compliancePolicies.runAsNonRootReadonlyRootFs.excludeNamespaces | quote }}
-  # Both validations read spec.template for every kind. A CronJob has no
-  # spec.template, so it never complies (the legacy patterns read the same
-  # path; measured).
+  variables:
+    # The Pod spec at the real path of each kind.
+    - name: podSpec
+      expression: >-
+        object.kind == 'CronJob' ? object.spec.jobTemplate.spec.template.spec :
+        object.spec.template.spec
   validations:
     - expression: >-
-        has(object.spec.template) &&
-        (object.spec.template.spec.?securityContext.?runAsNonRoot.orValue(false) == true ||
-        object.spec.template.spec.containers.all(c, c.?securityContext.?runAsNonRoot.orValue(false) == true))
+        variables.podSpec.?securityContext.?runAsNonRoot.orValue(false) == true ||
+        variables.podSpec.containers.all(c, c.?securityContext.?runAsNonRoot.orValue(false) == true)
       message: >-
-        This workload must set spec.template.spec.securityContext.runAsNonRoot=true
+        The Pod template of this workload must set spec.securityContext.runAsNonRoot=true
         (Pod-level) OR every container must set securityContext.runAsNonRoot=true.
     - expression: >-
-        has(object.spec.template) &&
-        object.spec.template.spec.containers.all(c, c.?securityContext.?readOnlyRootFilesystem.orValue(false) == true)
+        variables.podSpec.containers.all(c, c.?securityContext.?readOnlyRootFilesystem.orValue(false) == true)
       message: >-
         Every container in this workload must set
         securityContext.readOnlyRootFilesystem=true.

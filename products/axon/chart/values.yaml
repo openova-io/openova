@@ -7,7 +7,7 @@ secondary: false
 # image it pushes from main here.
 image:
   repository: ghcr.io/openova-io/openova/axon
-  digest: sha256:a21d93cbfbde24a886016def156a82b16a17b8e7a401afa51c2938294e465969
+  digest: sha256:cd8297d3281ce8ff7c6838dc3314b1d3481c560571ce3f8f45b8ee7f23b76270
 
 # The login the Pod pulls its image with. After the cutover the node pulls it
 # from the Sovereign's own registry, project openova-io, which is private and
@@ -31,6 +31,11 @@ axon:
     strategy: least-utilized
     capFiveHour: 95
     capWeek: 98
+  # true: while no login is stored, a stand-in answers every request in the form
+  # that was asked for, marked with the header x-openova-emulated: model, so that
+  # an application can be proven before there is a model. false: 503 until then.
+  # For an environment without users only; with a login it does nothing.
+  standIn: false
   # Answers generated at once, and children started ahead of the next request
   # (0: none, and every request waits for a child to start); an unused child
   # ends after warmIdleMs.
@@ -43,6 +48,10 @@ axon:
   modelMap:
     sim-default: claude-sonnet-4-6
     sim-fast: claude-haiku-4-5-20251001
+    sim-opus: claude-opus-5-6
+    sim-fable: claude-fable-5-2
+    sim-sonnet: claude-sonnet-5-6
+    sim-haiku: claude-haiku-5-5
   # Resident memory of one child process in MiB: generating (spike AIP-020) and
   # warm (measured 191 to 198 with agent kit 0.3.220). The memory limit is
   # 512Mi + rssActiveMi x maxActive + rssWarmMi x warmMax, rounded up.

@@ -23,7 +23,8 @@
 #       only the roles; it can rewrite its own policy, not its own role;
 #   C4  no Job renders but the bootstrap Job of the SSH authority (SEC-310)
 #       and the writer of the listener CA (SEC-330, a CronJob that reads the
-#       public ca.crt only), and the self-initialisation block is rendered;
+#       public ca.crt only) and the function test, a helm test hook, and
+#       the self-initialisation block is rendered;
 #   C5  policies are written before any role (ordering, #5829);
 #   C6  the reconciler logs in on the mount the role is bound on;
 #   C7  the first op writes sys/policies/acl/openbao-config-admin with the
@@ -265,7 +266,7 @@ if mode == "render":
     if m: errs.extend(check_scope(json.loads(m.group(1))))
     ok(re.search(r'bound_service_account_names\s*=\s*\["openbao-config"\]\n\s*bound_service_account_namespaces\s*=\s*\["openbao"\]', init) is not None, "C3 config-admin role must bind ONLY the openbao-config SA")
     # C4
-    ok(not [d for d in docs if d["kind"] in ("Job", "CronJob") and not re.fullmatch(r"openbao-pki-bootstrap-[0-9a-f]{10}|openbao-listener-ca", d["metadata"]["name"])], "C4 a Job other than the SSH authority's bootstrap Job renders; the store initialises itself and nothing else may")
+    ok(not [d for d in docs if d["kind"] in ("Job", "CronJob") and not re.fullmatch(r"openbao-pki-bootstrap-[0-9a-f]{10}|openbao-listener-ca|openbao-function-test", d["metadata"]["name"])], "C4 a Job other than the SSH authority's bootstrap Job renders; the store initialises itself and nothing else may")
     ok('initialize "platform"' in init, "C4 the self-initialisation block is missing from ConfigMap openbao-seal-config")
     # C5
     kinds = [("policy" if o[1].startswith("sys/policies/") else "other") for o in man if o[0] != "secrets-mount"]
@@ -361,6 +362,7 @@ producer_text '+/shared/sso-oidc/e1' > "$TMP/want-sso.hcl"
 producer_text '+/shared/binding-*' > "$TMP/want-object-bucket.hcl"
 producer_text 'catalyst-system/sa/catalyst-api-cutover-driver/gitea-robot-*' > "$TMP/want-org.hcl"
 producer_text 'model-gateway/sa/model-meter/upstream-key/e1' > "$TMP/want-model-upstream.hcl"
+producer_text 'notification/sa/notification/mail-login/e1' > "$TMP/want-notification-mail.hcl"
 producer_text 'flux-system/sa/release-sync/registry-login/e1' > "$TMP/want-release-sync-login.hcl"
 cat > "$TMP/want-axon.hcl" <<'EOF'
 path "mounted/data/axon/sa/axon/model-credential/*" {
@@ -380,8 +382,8 @@ check "C8 axon-credential: create, update and read on its own model-credential p
   same_policy "$TMP/default.yaml" axon-credential "$TMP/want-axon.hcl"
 check "C8 role axon-credential binds axon of axon, audience openbao, 15m / 15m" \
   same_role "$TMP/default.yaml" axon-credential '{"audience":"openbao","bound_service_account_names":["axon"],"bound_service_account_namespaces":["axon"],"max_ttl":"15m","policies":["axon-credential"],"ttl":"15m"}'
-check "C8 the default renders seven producer identities, catalyst-api, sso-bridge, binding, organization-controller, model-upstream-key, provider-opentofu and release-sync-login (sso-bridge: create + update on +/shared/sso-oidc/e1; role binds sso-bridge-reconciler of sso-bridge, audience openbao, 15m / 1h)" \
-  test "$(ops_named "$TMP/default.yaml" /producer-)" = "$(printf 'write sys/policies/acl/producer-catalyst-api\nwrite sys/policies/acl/producer-sso-bridge\nwrite sys/policies/acl/producer-binding\nwrite sys/policies/acl/producer-organization-controller\nwrite sys/policies/acl/producer-model-upstream-key\nwrite sys/policies/acl/producer-provider-opentofu\nwrite sys/policies/acl/producer-release-sync-login\nwrite auth/kubernetes/role/producer-catalyst-api\nwrite auth/kubernetes/role/producer-sso-bridge\nwrite auth/kubernetes/role/producer-binding\nwrite auth/kubernetes/role/producer-organization-controller\nwrite auth/kubernetes/role/producer-model-upstream-key\nwrite auth/kubernetes/role/producer-provider-opentofu\nwrite auth/kubernetes/role/producer-release-sync-login')" \
+check "C8 the default renders eight producer identities, catalyst-api, sso-bridge, binding, organization-controller, model-upstream-key, provider-opentofu, release-sync-login and notification-mail-login (sso-bridge: create + update on +/shared/sso-oidc/e1; role binds sso-bridge-reconciler of sso-bridge, audience openbao, 15m / 1h)" \
+  test "$(ops_named "$TMP/default.yaml" /producer-)" = "$(printf 'write sys/policies/acl/producer-catalyst-api\nwrite sys/policies/acl/producer-sso-bridge\nwrite sys/policies/acl/producer-binding\nwrite sys/policies/acl/producer-organization-controller\nwrite sys/policies/acl/producer-model-upstream-key\nwrite sys/policies/acl/producer-provider-opentofu\nwrite sys/policies/acl/producer-release-sync-login\nwrite sys/policies/acl/producer-notification-mail-login\nwrite auth/kubernetes/role/producer-catalyst-api\nwrite auth/kubernetes/role/producer-sso-bridge\nwrite auth/kubernetes/role/producer-binding\nwrite auth/kubernetes/role/producer-organization-controller\nwrite auth/kubernetes/role/producer-model-upstream-key\nwrite auth/kubernetes/role/producer-provider-opentofu\nwrite auth/kubernetes/role/producer-release-sync-login\nwrite auth/kubernetes/role/producer-notification-mail-login')" \
   -a "$(same_policy "$TMP/default.yaml" producer-sso-bridge "$TMP/want-sso.hcl" && echo y)" = y \
   -a "$(same_role "$TMP/default.yaml" producer-sso-bridge '{"audience":"openbao","bound_service_account_names":["sso-bridge-reconciler"],"bound_service_account_namespaces":["sso-bridge"],"max_ttl":"1h","policies":["producer-sso-bridge"],"ttl":"15m"}' && echo y)" = y
 check "C8 default producer-binding (SVC-270): create + update on +/shared/binding-*, read + delete on its metadata, update on its destroy/, no read" \
@@ -396,6 +398,10 @@ check "C8 default producer-model-upstream-key (AIP-321): create + update on the 
   same_policy "$TMP/default.yaml" producer-model-upstream-key "$TMP/want-model-upstream.hcl"
 check "C8 default role producer-model-upstream-key binds model-meter-upstream-key of model-gateway, the Job of bp-model-gateway, and not the meter, audience openbao, 15m / 1h" \
   same_role "$TMP/default.yaml" producer-model-upstream-key '{"audience":"openbao","bound_service_account_names":["model-meter-upstream-key"],"bound_service_account_namespaces":["model-gateway"],"max_ttl":"1h","policies":["producer-model-upstream-key"],"ttl":"15m"}'
+check "C8 default producer-notification-mail-login (ADR-0044): create + update on the mail login notification/sa/notification/mail-login/e1 and nothing else, read + delete on its metadata, update on its destroy/, no read" \
+  same_policy "$TMP/default.yaml" producer-notification-mail-login "$TMP/want-notification-mail.hcl"
+check "C8 default role producer-notification-mail-login binds bp-stalwart-sovereign of platform, the setup Job of the mail server, audience openbao, 15m / 1h" \
+  same_role "$TMP/default.yaml" producer-notification-mail-login '{"audience":"openbao","bound_service_account_names":["bp-stalwart-sovereign"],"bound_service_account_namespaces":["platform"],"max_ttl":"1h","policies":["producer-notification-mail-login"],"ttl":"15m"}'
 check "C8 default producer-provider-opentofu (CLD-221): create + update on +/shared/binding-* and nothing else, read + delete on its metadata, update on its destroy/, no read" \
   same_policy "$TMP/default.yaml" producer-provider-opentofu "$TMP/want-object-bucket.hcl"
 check "C8 default role producer-provider-opentofu binds provider-opentofu of crossplane-system, the engine pod of every Workspace, audience openbao, 15m / 1h" \

@@ -16,7 +16,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { createOrganization, listOrganizationRecords } from './org.api'
+import { createOrganization, listOrganizationRecords, listOrgPeople } from './org.api'
 
 const CREATE_REQ = {
   subdomain: 'acme',
@@ -66,5 +66,17 @@ describe('org.api — create/list organization error copy (row 214)', () => {
 
     expect(createErr.message.toLowerCase()).not.toContain('tenant')
     expect(listErr.message.toLowerCase()).not.toContain('tenant')
+  })
+})
+
+describe('org.api — the people of the Organization', () => {
+  it('reads the owners and the users, and a null list as empty', async () => {
+    ;(global.fetch as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+      new Response(JSON.stringify({ owners: [{ email: 'owner@acme.example', role: 'owner' }], items: null })),
+    )
+    await expect(listOrgPeople()).resolves.toEqual({
+      owners: [{ email: 'owner@acme.example', role: 'owner' }],
+      users: [],
+    })
   })
 })

@@ -96,6 +96,40 @@ func TestRead(t *testing.T) {
 	}
 }
 
+// full is a local server's object that would answer in mode local.
+func full() map[string][]byte {
+	return map[string][]byte{"smtp-host": []byte("mail.t1.example.invalid"), "smtp-user": []byte("u"), "smtp-pass": []byte("p")}
+}
+
+func TestUnknownModeIsRefused(t *testing.T) {
+	for _, mode := range []string{"Parent", "smtp", "locale", "relay2"} {
+		r := Read(context.Background(), source(relayDoc(map[string]string{"MAIL_MODE": mode}), full(), nil), Defaults())
+		if r.Refused == nil || !strings.Contains(r.Refused.Error(), "unknown MAIL_MODE \""+mode+"\"") {
+			t.Fatalf("MAIL_MODE %s: Refused = %v, want a refusal that names it", mode, r.Refused)
+		}
+		if r.Host != "" || r.User != "" || r.Relay || r.Parent || errors.Is(r.Refused, ErrParent) {
+			t.Fatalf("MAIL_MODE %s was answered as another mode: relay=%v parent=%v host=%q", mode, r.Relay, r.Parent, r.Host)
+		}
+	}
+}
+
+func TestParentIsNotLocal(t *testing.T) {
+	r := Read(context.Background(), source(relayDoc(map[string]string{"MAIL_MODE": " parent "}), full(),
+		map[string]string{"smtp-user": "u", "smtp-pass": "p"}), Defaults())
+	if !r.Parent || r.Relay || !errors.Is(r.Refused, ErrParent) {
+		t.Fatalf("parent=%v relay=%v refused=%v, want the refusal of mode parent", r.Parent, r.Relay, r.Refused)
+	}
+	if r.Host != "" || r.User != "" || r.Pass != "" {
+		t.Fatalf("mode parent took a mail server: host=%q", r.Host)
+	}
+	for _, mode := range []string{"", "local", "none"} {
+		r := Read(context.Background(), source(map[string]string{"MAIL_MODE": mode}, full(), nil), Defaults())
+		if r.Parent || r.Refused != nil || r.Host != "mail.t1.example.invalid" {
+			t.Fatalf("MAIL_MODE %q: parent=%v refused=%v host=%q, want the local server", mode, r.Parent, r.Refused, r.Host)
+		}
+	}
+}
+
 func TestDefaultsAndAddr(t *testing.T) {
 	if got := Defaults().Addr(); got != DefaultHost+":"+DefaultPort {
 		t.Fatalf("Defaults().Addr() = %q", got)

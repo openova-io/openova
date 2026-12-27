@@ -28,9 +28,54 @@ app.kubernetes.io/name: {{ include "agenity.name" . }}
 app.kubernetes.io/instance: {{ .Release.Name }}
 {{- end -}}
 
+{{- /*
+agenity.imageRef — one image reference, for every image of this chart. Given
+root, repository (registry host first) and tag. global.imageRegistry, when set,
+takes the place of the registry host. The path stays, but for ghcr.io: a
+Sovereign's registry holds openova-io/openova/* at its own path and every other
+image of ghcr.io, the workspace's too, under proxy-ghcr/ (the rule of the nodes
+and of the release, hostedRewrites in sovereign-ops).
+*/ -}}
+{{- define "agenity.imageRef" -}}
+{{- $repository := .repository -}}
+{{- with (.root.Values.global).imageRegistry -}}
+{{- $path := join "/" (rest (splitList "/" $repository)) -}}
+{{- if and (hasPrefix "ghcr.io/" $repository) (not (hasPrefix "openova-io/openova/" $path)) -}}
+{{- $path = printf "proxy-ghcr/%s" $path -}}
+{{- end -}}
+{{- $repository = printf "%s/%s" (trimSuffix "/" .) $path -}}
+{{- end -}}
+{{- printf "%s:%s" $repository .tag -}}
+{{- end -}}
+
 {{/* image ref */}}
 {{- define "agenity.image" -}}
-{{- printf "%s:%s" .Values.image.repository (default .Chart.AppVersion .Values.image.tag) -}}
+{{- include "agenity.imageRef" (dict "root" . "repository" .Values.image.repository "tag" (default .Chart.AppVersion .Values.image.tag)) -}}
+{{- end -}}
+
+{{- /*
+agenity.helperSecurityContext — the containers beside the workspace container:
+the restricted pod-security level and a read-only root filesystem. They write
+into mounted folders only. The uid is the workspace's, which reads their files.
+*/ -}}
+{{- define "agenity.helperSecurityContext" -}}
+runAsUser: 1000
+runAsGroup: 1000
+allowPrivilegeEscalation: false
+readOnlyRootFilesystem: true
+capabilities:
+  drop: ["ALL"]
+seccompProfile:
+  type: RuntimeDefault
+{{- end -}}
+
+{{- /*
+agenity.mcpPort — the port of the daemon's MCP server, the agents' tools:
+service.mcpPort. service.metricsPort, the earlier name of this key, has no
+default any more and wins when an installation still sets it.
+*/ -}}
+{{- define "agenity.mcpPort" -}}
+{{- .Values.service.metricsPort | default .Values.service.mcpPort -}}
 {{- end -}}
 
 {{- /*
@@ -118,6 +163,32 @@ to catalyst-api, both on a Sovereign host and on an Organization host.
 {{- .Values.openovaMCP.catalystApiUrl -}}
 {{- else -}}
 {{- printf "https://console.%s" (.Values.sovereignFqdn | default "openova.io") -}}
+{{- end -}}
+{{- end -}}
+
+{{- /*
+agenity.egressNames — the names of the egress rule toFQDNs, one list item each:
+networkPolicy.egress.hosts, then .extraHosts, then the host of
+agenity.catalystApiUrl while the tool server is on (a name of the cluster's own
+DNS is no host outside and gets no item). A name that starts with * is a
+matchPattern, every other one a matchName. Whatever Cilium would accept and
+never match (an address with https://, a port or a path, an IP address) stops
+the render: the person who wrote it would only see a call time out.
+*/ -}}
+{{- define "agenity.egressNames" -}}
+{{- $egress := .Values.networkPolicy.egress -}}
+{{- $names := concat ($egress.hosts | default list) ($egress.extraHosts | default list) -}}
+{{- if .Values.openovaMCP.enabled -}}
+{{- $console := lower (urlParse (include "agenity.catalystApiUrl" .)).hostname -}}
+{{- if not (regexMatch "(^[^.]*|[.]svc|[.]cluster[.]local)$" $console) -}}
+{{- $names = append $names $console -}}
+{{- end -}}
+{{- end -}}
+{{- range $name := uniq $names -}}
+{{- if not (regexMatch "^([*]{1,2}[.])?([a-z0-9]([-a-z0-9]{0,61}[a-z0-9])?[.])+[a-z]([-a-z0-9]{0,61}[a-z0-9])?$" (toString $name)) -}}
+{{- fail (printf "networkPolicy.egress: %q is no host name; write git.example.com, or *.example.com for the names under it, in small letters, without https://, port or path" (toString $name)) -}}
+{{- end }}
+- {{ ternary "matchPattern" "matchName" (hasPrefix "*" $name) }}: {{ $name | quote }}
 {{- end -}}
 {{- end -}}
 

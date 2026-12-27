@@ -45,7 +45,9 @@
 //      verified-gone re-probe. See gateFailedReap.
 //   3. For each with Status=wiped AND wipedAt > JanitorWipedMaxAge
 //      (default 1h): cascading delete kubeconfig + tofu workdir +
-//      record (HCS resources already destroyed during the wipe)
+//      record. A record whose OpenTofu state still names a managed
+//      resource is preserved: its destroy did not end well, and the
+//      state is what a second wipe needs. See keepsState.
 //   4. Walk kubeconfigsDir + tofuDir for orphan files/dirs whose ID
 //      has no matching record in deployments/ — delete the orphan.
 //
@@ -105,6 +107,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providergroup"
@@ -208,6 +211,21 @@ func (h *Handler) StartJanitor(ctx context.Context, tofuWorkDir string) {
 	}()
 }
 
+// keepsState returns the path of the OpenTofu state in which a provider group
+// of deployment id still names a managed resource, "" when none does. Such a
+// record is kept also when its status says "wiped": the wipe can be asked again.
+func keepsState(deployments *sync.Map, id, tofuWorkDir string) string {
+	value, _ := deployments.Load(id)
+	dep, ok := value.(*Deployment)
+	if !ok {
+		return ""
+	}
+	dep.mu.Lock()
+	req := dep.Request
+	dep.mu.Unlock()
+	return providergroup.StandingState(tofuWorkDir, id, req)
+}
+
 // runJanitorPass performs one pass of the janitor. Exposed for tests.
 func (h *Handler) runJanitorPass(tofuWorkDir string, failedMaxAge, wipedMaxAge time.Duration) {
 	startedAt := time.Now()
@@ -261,6 +279,13 @@ func (h *Handler) runJanitorPass(tofuWorkDir string, failedMaxAge, wipedMaxAge t
 		if t.Reason == "failed-too-long" && !h.gateFailedReap(t.ID, tofuWorkDir) {
 			stats.FailedPreserved++
 			continue
+		}
+		if t.Reason == "wiped-bookkeeping" {
+			if state := keepsState(&h.deployments, t.ID, tofuWorkDir); state != "" {
+				h.log.Warn("[JANITOR] preserved a wiped record whose state still names resources; ask its wipe again", "id", t.ID, "state", state)
+				stats.FailedPreserved++
+				continue
+			}
 		}
 		if err := h.reapDeployment(t.ID, t.Reason, tofuWorkDir); err != nil {
 			h.log.Warn("[JANITOR] reap failed",
@@ -408,6 +433,7 @@ func (h *Handler) reapDeployment(id, reason, tofuWorkDir string) error {
 	// In-memory cache. Evict only after the on-disk pieces are gone so
 	// a crash mid-reap leaves the deployment recoverable via restoreFromStore.
 	h.deployments.Delete(id)
+	h.loops.Wake(id) // its standing loops end now
 
 	// Eject the chroot client from k8scache.Factory so helmwatch.Bridge
 	// stops connecting to a kubeconfig that no longer exists.
@@ -485,6 +511,13 @@ func (h *Handler) gateFailedReap(id, tofuWorkDir string) bool {
 	if destroy == nil {
 		destroy = h.destroyFailedDeploymentInfra
 	}
+	// The probe took its time: a hand-over or a retry may have taken the record.
+	if err := markWipeAsked(h, dep, func() bool {
+		return dep.Status != "failed" || dep.wipeInFlight || !holdsRecord(h, dep)
+	}); err != nil {
+		h.log.Warn("[JANITOR] failed record not destroyed: its wipe mark was not saved", "id", id, "err", err)
+		return false
+	}
 	// Same wall-clock budget the wipe handler grants its async destroy
 	// (#5193) — a 2-region tofu destroy legitimately takes tens of minutes.
 	destroyCtx, dcancel := context.WithTimeout(context.Background(), 30*time.Minute)
@@ -547,12 +580,12 @@ func (h *Handler) destroyFailedDeploymentInfra(ctx context.Context, dep *Deploym
 }
 
 // janitorWipeCredsRaw is the wipe handler's body-less credential resolution
-// (deploymentCredentials) for the janitor's background probe + destroy: the
+// (providergroup.Credentials) for the janitor's background probe + destroy: the
 // record, then the durable per-deployment variables file on the PVC (#5135 —
 // the failed dep's workdir still exists precisely BECAUSE gateFailedReap
 // preserved it), then the operator's configuration (#5193).
 func (h *Handler) janitorWipeCredsRaw(cp providers.CloudProvider, providerName string, dep *Deployment, tofuWorkDir string) map[string]string {
-	creds, fe := deploymentCallCredentials(cp, providerName, nil, dep.Request, filepath.Join(tofuWorkDir, dep.ID))
+	creds, fe := providergroup.CallCredentials(cp, providerName, nil, dep.Request, filepath.Join(tofuWorkDir, dep.ID))
 	if fe != nil {
 		h.log.Warn("[JANITOR] the cloud calls of the deployment get no installation, so the adapter refuses them", "id", dep.ID, "err", fe.Error())
 	}
@@ -561,7 +594,7 @@ func (h *Handler) janitorWipeCredsRaw(cp providers.CloudProvider, providerName s
 
 // janitorCalls is janitorWipeCredsRaw per provider group of dep, in the group's own directory.
 func janitorCalls(log *slog.Logger, dep *Deployment, tofuWorkDir string) []providergroup.Call {
-	calls := providergroup.Calls(dep.ID, dep.Request, tofuWorkDir, nil, deploymentCallCredentials)
+	calls := providergroup.Calls(dep.ID, dep.Request, tofuWorkDir, nil, providergroup.CallCredentials)
 	for _, c := range calls {
 		if c.Err != nil {
 			log.Warn("[JANITOR] the cloud calls of the deployment get no installation, so the adapter refuses them", "id", dep.ID, "provider", c.Provider(), "err", c.Err.Error())
@@ -748,20 +781,20 @@ func (h *Handler) sweepCredentials(cp providers.CloudProvider, name, tofuWorkDir
 	slices.SortFunc(deps, func(a, b *Deployment) int { return strings.Compare(a.ID, b.ID) })
 	for _, dep := range deps {
 		groups := provisioner.ProviderGroups(&dep.Request)
-		c := providergroup.CallFor(dep.ID, dep.Request, groups, providergroup.IndexOf(&dep.Request, name), tofuWorkDir, nil, cp, deploymentCallCredentials)
+		c := providergroup.CallFor(dep.ID, dep.Request, groups, providergroup.IndexOf(&dep.Request, name), tofuWorkDir, nil, cp, providergroup.CallCredentials)
 		if c.Err != nil {
 			h.log.Warn("[JANITOR] the cloud calls of the deployment get no installation, so the adapter refuses them", "id", dep.ID, "err", c.Err.Error())
 		}
-		if missingCredential(name, c.Request.Installation, c.Creds) == nil {
+		if providergroup.MissingCredential(name, c.Request.Installation, c.Creds) == nil {
 			return c.Creds, true
 		}
 	}
-	creds, fe := deploymentCallCredentials(cp, name, nil, provisioner.Request{}, "")
+	creds, fe := providergroup.CallCredentials(cp, name, nil, provisioner.Request{}, "")
 	if fe != nil {
 		h.log.Warn("[JANITOR] the orphan sweep of the operator's account gets no installation", "provider", name, "err", fe.Error())
 		return nil, false
 	}
-	return creds, missingCredential(name, "", creds) == nil
+	return creds, providergroup.MissingCredential(name, "", creds) == nil
 }
 
 // cleanOrphanTofuWorkdirs walks tofuWorkDir and deletes any sub-dir

@@ -5,7 +5,11 @@ import (
 	"os"
 	"time"
 
+	"k8s.io/client-go/kubernetes"
+
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/cutoverreconcile"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/openbao"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/ownerkey"
 )
 
 // #4635 — LEVEL-TRIGGERED sovereignty-cutover reconciler.
@@ -20,12 +24,10 @@ import (
 // (observed live on dep 8fd457a8: trigger 425'd, seal written 2 min later,
 // cutover stuck at 0% for hours). That is non-deterministic.
 //
-// This reconciler closes the gap: it continuously, idempotently ensures the
-// cutover engine is running whenever the cause (phase HandedOver) exists
-// and the effect (the durable cutover-complete seal) does not; a FAILED step
-// is repeated only within a bounded budget (SOV-242). It is the level-triggered half that makes
-// cutoverComplete a function of state, not of a one-shot event landing at
-// exactly the right moment.
+// This reconciler closes the gap: it ensures the cutover engine is running
+// whenever the cause (phase HandedOver) exists and the effect (the durable
+// cutover-complete seal) does not. A FAILED step is repeated only within a
+// bounded budget (SOV-242); a step that waits for the owner uses none of it.
 //
 // Safety: spawnCutoverEngine is fully idempotent — it no-ops when the
 // durable cutover-complete seal exists (#3667), when a run is already in
@@ -36,19 +38,16 @@ import (
 // the registry pre-handover. The net effect of a redundant pass is a cheap
 // status read + an "already running"/"already complete" no-op.
 
-const (
-	defaultCutoverReconcileInterval = 2 * time.Minute
-	// Warmup so a freshly-(re)started Pod gives the handover-seal path in
-	// ReceiveTofuArchive (which also fires the engine) a moment to run first
-	// — avoiding a redundant double-fire on the very first tick. The
-	// "already running" guard makes a double-fire harmless either way; this
-	// just keeps the logs clean.
-	cutoverReconcileWarmup = 90 * time.Second
-)
+const defaultCutoverReconcileInterval = 2 * time.Minute
+
+// Warmup lets the handover-seal path in ReceiveTofuArchive (which also fires
+// the engine) run first on a new Pod. A double fire is harmless; this keeps the
+// logs clean. A variable only so that a test need not wait.
+var cutoverReconcileWarmup = 90 * time.Second
 
 // StartCutoverReconciler launches the level-triggered cutover reconciler in
-// a background goroutine. Returns immediately; ctx cancellation stops the
-// loop. Run from main.go after the handler + OpenBao client are wired.
+// a background goroutine; ctx cancellation stops the loop. Run from main.go
+// after the handler + OpenBao client are wired.
 //
 // Gated to Sovereigns configured to auto-cut-over: when
 // CATALYST_FIRE_CUTOVER_ON_HANDOVER=false (the #4061 default on a PERMANENT
@@ -68,37 +67,21 @@ func (h *Handler) StartCutoverReconciler(ctx context.Context) {
 
 	interval := durationEnv("CATALYST_CUTOVER_RECONCILE_INTERVAL", defaultCutoverReconcileInterval)
 	h.log.Info("[CUTOVER-RECONCILE] starting (level-triggered; a failed step is repeated within a bounded budget)",
-		"intervalSec", int(interval.Seconds()),
-		"warmupSec", int(cutoverReconcileWarmup.Seconds()),
-	)
-
-	go func() {
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(cutoverReconcileWarmup):
-		}
-		t := time.NewTicker(interval)
-		defer t.Stop()
-		for {
-			h.runCutoverReconcilePass(ctx)
-			select {
-			case <-ctx.Done():
-				h.log.Info("[CUTOVER-RECONCILE] stopped")
-				return
-			case <-t.C:
-			}
-		}
-	}()
+		"intervalSec", int(interval.Seconds()), "warmupSec", int(cutoverReconcileWarmup.Seconds()))
+	go cutoverreconcile.Every(ctx, cutoverReconcileWarmup, interval, h.runCutoverReconcilePass, h.log)
 }
 
-// runCutoverReconcilePass performs one idempotent reconcile pass. Exposed
-// for tests. The decision (fire iff handed over, cutover-complete seal
-// absent, and no failed step waiting or halted) lives in package
-// cutoverreconcile; this wires the engine's operations into it.
+// runCutoverReconcilePass performs one idempotent reconcile pass. The decision
+// lives in package cutoverreconcile; cutoverOps wires the engine into it.
 func (h *Handler) runCutoverReconcilePass(ctx context.Context) {
+	cutoverreconcile.Pass(ctx, cutoverOps(h), time.Now(), cutoverreconcile.DefaultPolicy, h.log)
+}
+
+// cutoverOps answers the engine's operations for one pass or one request: Read
+// comes first, the others use the client it found.
+func cutoverOps(h *Handler) cutoverreconcile.Ops {
 	var deps *cutoverDeps
-	cutoverreconcile.Pass(ctx, cutoverreconcile.Ops{
+	return cutoverreconcile.Ops{
 		HandoverSealed: h.sovereignHandedOver,
 		CutoverSealed:  h.sovereignCutoverComplete,
 		Read: func(ctx context.Context) (status map[string]string, err error) {
@@ -115,5 +98,17 @@ func (h *Handler) runCutoverReconcilePass(ctx context.Context) {
 		Publish: func(snap string) {
 			h.publishCutoverEvent(h.cutoverBusFor(), cutoverEvent{Phase: cutoverPhaseSnapshot, Level: "info", Message: snap})
 		},
-	}, time.Now(), cutoverreconcile.DefaultPolicy, h.log)
+	}
+}
+
+// OwnerKeyDeps hands package ownerkey what its route needs of the platform.
+func OwnerKeyDeps(h *Handler) ownerkey.Deps {
+	core := func() (kubernetes.Interface, error) {
+		deps, err := h.cutoverDepsFor()
+		if err != nil {
+			return nil, err
+		}
+		return deps.core, nil
+	}
+	return ownerkey.DepsOf(func() cutoverreconcile.Ops { return cutoverOps(h) }, core, func() *openbao.Client { return h.openbao }, h.AuditBus)
 }

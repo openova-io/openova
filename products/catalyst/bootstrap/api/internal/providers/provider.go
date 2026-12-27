@@ -215,6 +215,29 @@ type WipeSpec struct {
 	// storage driver) leaves the resources of these prefixes alone, and
 	// reclaims nothing of that kind when ProtectedIDs is nil.
 	ProtectedIDs map[string]struct{}
+
+	// Recorded is the place the deployment's record gives the regions this
+	// Wipe is asked for. The adapter hands it to the engine's Destroy, which
+	// refuses to run tofu in any other cloud region.
+	Recorded RecordedPlace
+}
+
+// RecordedPlace is where the record of a deployment says that one provider
+// group of it stands.
+type RecordedPlace struct {
+	// Regions are the regions of the group, in the order of the record; empty
+	// when the record names none.
+	Regions []RegionSpec
+
+	// Workdir is the name of the group's OpenTofu working directory below the
+	// engine's root; "" = the directory of the deployment id.
+	Workdir string
+
+	// Positions are the positions of Regions in the whole deployment and Total
+	// the number of its regions, for a deployment of several provider groups;
+	// nil and 0 for a deployment of one.
+	Positions []int
+	Total     int
 }
 
 // WipeResult — generic, provider-agnostic summary of what Wipe

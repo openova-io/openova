@@ -21,13 +21,15 @@ set -uo pipefail
 
 API="https://console.openova.io/sovereign/api/v1/deployments"
 export KEY="${CATALYST_MOTHERSHIP_KEY:-/tmp/hw-priv.pem}"
+# The issuer of the owner session: the console that serves the API.
+export ISS="${API%%/sovereign/*}"
 REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 EVID_DIR="${REPO_ROOT}/docs/sessions/$(date +%F)/prov-diagnostics"
 # Kept variables documents (they hold cloud credentials): outside the repository.
 FLIGHT_DIR="${FLIGHT_DIR:-/tmp/flight}"
 
 _tok() {
-  python3 -c 'import jwt,time,os;k=open(os.environ["KEY"]).read();n=int(time.time());print(jwt.encode({"email":"emrah.baysal@openova.io","sub":"emrah.baysal@openova.io","realm_access":{"roles":["catalyst-owner"]},"tier":"owner","iat":n,"exp":n+900},k,algorithm="RS256"))'
+  python3 -c 'import jwt,time,os;k=open(os.environ["KEY"]).read();n=int(time.time());print(jwt.encode({"iss":os.environ["ISS"],"typ":"session","email":"emrah.baysal@openova.io","sub":"emrah.baysal@openova.io","realm_access":{"roles":["catalyst-owner"]},"tier":"owner","iat":n,"exp":n+900},k,algorithm="RS256"))'
 }
 
 # http <curl arguments...> — curl -sk with them; prints the HTTP code once (curl writes 000 when nothing answered).

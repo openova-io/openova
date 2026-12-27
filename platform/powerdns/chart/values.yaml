@@ -61,6 +61,9 @@ catalystBlueprint:
 # the cert-manager namespace only: the reflector mirrors this copy there
 # under the same name (reflection-auto), so the webhook writes the
 # challenges of the Sovereign's own zone with the key generated here.
+#
+# The copy powerdns-mail-dns-api-key (SVC-617) holds the same key for the setup
+# Job of the mail server in the namespace platform.
 generatedSecrets:
   powerdns-api-credentials:
     delivery: synced
@@ -107,6 +110,20 @@ generatedSecrets:
             reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "catalyst-system"
           data:
             api-key: "{{ .password }}"
+      # Mounted by the setup Job of bp-stalwart-sovereign, which publishes the SPF,
+      # DKIM and DMARC records of the Sovereign's own domain.
+      - name: powerdns-mail-dns-api-key
+        template:
+          labels:
+            catalyst.openova.io/blueprint: bp-powerdns
+            catalyst.openova.io/component: mail-dns-writer
+          annotations:
+            reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
+            reflector.v1.k8s.emberstack.com/reflection-allowed-namespaces: "platform"
+            reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+            reflector.v1.k8s.emberstack.com/reflection-auto-namespaces: "platform"
+          data:
+            api-key: "{{ .password }}"
   webserver-password:
     delivery: synced
     epoch: 1
@@ -135,17 +152,20 @@ generatedSecrets:
   # own, not the transfer key: it may update the zones and may not transfer
   # them, and it is replaced alone. The name server ties a key to whole zones,
   # not to names: it can change any record of the zones of this Sovereign.
-  # The primary region generates it once, into its own store and each peer's.
+  # The primary region generates it once, into its own store, and sends the
+  # value of its own Secret to each peer's store, so it is equal everywhere.
   # cert-manager reads its key only from a Secret in its own namespace, so in
   # every region the Secret acme-solver-key is mirrored there and nowhere
   # else; the name server's Jobs read the mounted copy. 64 letters and digits,
-  # a valid base64 secret for hmac-sha256. A new key is a new epoch.
+  # a valid base64 secret for hmac-sha256. A new key is a new epoch. Epoch 1
+  # was generated into every region's store by one push, which could leave the
+  # regions with two values: nothing reads it any more.
   # onlyWithPeers: rendered when the own zone is delegated and `regions.json`
   # lists two or more regions, else not at all.
   acme-solver-key:
     delivery: synced
     registerId: acme-solver-key
-    epoch: 1
+    epoch: 2
     onlyWithPeers: true
     sharedAcrossRegions: true
     length: 64
@@ -465,6 +485,22 @@ powerdns:
 # DB outage in one doesn't cascade. Per INVIOLABLE-PRINCIPLES #4 every
 # value is configurable.
 postgres:
+  # The daily backup and the write-ahead log archive of the Cluster (decision
+  # record 0036, B1). On as soon as objectStore.bucket is set: the kit's slot
+  # passes bucket and endpoint from Secret flux-system/object-storage.
+  backup:
+    # Six fields, the first is the second: every day at 02:00.
+    schedule: "0 0 2 * * *"
+    # Backups and archive older than this are removed by the operator.
+    retentionPolicy: "30d"
+    # The Sovereign's region name, the first part of the path. Required with a bucket.
+    region: ""
+    objectStore:
+      bucket: ""
+      endpoint: ""
+      # A Secret in the Cluster's namespace with the keys s3-access-key,
+      # s3-secret-key and s3-region.
+      secretName: object-storage
   # ─── Cluster ────────────────────────────────────────────────────────
   cluster:
     name: pdns-pg
@@ -799,6 +835,11 @@ delegatedZone:
   name: ""
   lbIP: ""
   consoleLBIP: ""
+  # ADR-0048: each region has a registry of its own. With two or more edge
+  # addresses the writer then answers registry.<name> with its own edge address
+  # alone instead of the failover set of *.<name>. Kit slot 11 fills it with
+  # SOVEREIGN_REGISTRY_PER_REGION; false writes no such record.
+  registryPerRegion: false
   ttl: 300
 
 # ─── Regions: every zone the same in every region (NET-200) ──────────────
@@ -844,6 +885,9 @@ delegatedZone:
 # there at the render, the key, the transfer of each zone, which it reads
 # back from its own server).
 # One region (`json` empty or of one entry) renders exactly as before.
+# `json` is a JSON string or the list itself: Flux drops the quotes of the
+# slot before it substitutes, so from the kit it arrives as a list. A value
+# that is neither fails the render.
 regions:
   role: primary
   json: ""
@@ -972,6 +1016,11 @@ zoneBootstrap:
   # clusters can raise this without forking the chart per
   # docs/INVIOLABLE-PRINCIPLES.md #4.
   apiReadyTimeoutSeconds: 1800
+  # arrivalSeconds: two or more regions: how long one try of the Job
+  # powerdns-zone-replica-* of a region that does not write the zones waits
+  # for them, from the moment it knows the writer's address. Then the try ends
+  # with a [FAIL] line; backoffLimit gives the further tries.
+  arrivalSeconds: 1800
 
 # ── Bootstrap self-registration (#3687, extends #3370) ───────────────────
 # When a bootstrap-kit slot installs this chart, it flips

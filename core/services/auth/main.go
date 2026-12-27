@@ -12,6 +12,7 @@ import (
 	"github.com/openova-io/openova/core/services/auth/store"
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/health"
+	"github.com/openova-io/openova/core/services/shared/mailsettings"
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/valkey-io/valkey-go"
 )
@@ -88,6 +89,7 @@ func main() {
 		FromEmail:          smtpFrom,
 		SMTPUser:           smtpUser,
 		SMTPPass:           smtpPass,
+		SMTPSettingsDir:    os.Getenv(mailsettings.DirEnv),
 	}
 
 	// Build the main mux.

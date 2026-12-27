@@ -34,4 +34,20 @@ OCI artifact: `ghcr.io/openova-io/bp-nats-jetstream:1.0.0`.
 
 ---
 
+## Server version
+
+The server is **NATS 2.15.4**, pinned by version and digest in `chart/values.yaml` (`nats.container.image.tag`). That line is the only place that names it: the release derives its image list from the render, and the Go tests of the catalyst API run the version they read there (`products/catalyst/bootstrap/api/internal/natstest`). The config reloader, nats-box and the JetStream controller have versions of their own and are not tied to the server's.
+
+**Why not the 2.10.16 of the subchart.** When the files of a stream come back from an older copy and the stored position of a consumer is newer than the stream, server 2.10 skips every new event up to that position for good and reports no error. Server 2.14.0 repaired it ([nats-server pull request 7692](https://github.com/nats-io/nats-server/pull/7692)): at its start the server sets such a consumer back to the stream. `natstest` holds the case as a test. Events that were in the stream only after the copy was made are still lost with the files.
+
+**How a running Sovereign moves to it.**
+
+- The StatefulSet replaces one member at a time, the highest number first. A member drains its clients for up to 40 seconds (lame duck), stops by itself within the grace period of 60 seconds, and starts on its own volume; the next one follows when `/healthz` says that its streams are current. `chart/tests/server-version.sh` holds these settings.
+- `CATALYST_ORG` has one replica, so it lives on one member. While that member restarts, the stream takes no event and delivers none; no stored event is lost. A producer with an outbox sends again; a consumer goes on from its stored position, and a client that waited on the restarted member may ask again only after about 30 seconds.
+- Do not change replicas or placement of a stream until all three members run the new version. The upstream guide recommends 2.14.7 or newer as the step before 2.15 because of such changes; the platform makes none by itself.
+- Since 2.12 the server refuses a JetStream request with an unknown field. The Go client before 1.44.0 sends one when it asks for the state of a stream with its subjects; the catalyst API reads the stored audit events that way and therefore runs 1.56.0. An older catalyst API that starts against the new server logs `audit replay` with `unknown field "total"` and shows an empty audit list until its own update; it still publishes. Since 2.15 a stream takes at most 1,000 consumers unless its configuration says otherwise.
+- **Going back:** upstream supports a downgrade from 2.15 only to 2.14.7 or newer. Do not go back to 2.10: repair forward.
+
+---
+
 *Part of [OpenOva](https://openova.io)*

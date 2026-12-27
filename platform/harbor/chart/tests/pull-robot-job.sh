@@ -65,7 +65,7 @@ assert binding["subjects"] == [{"kind": "ServiceAccount", "name": "harbor-pull-r
 assert job["metadata"]["name"].startswith("harbor-pull-robot-"), job["metadata"]["name"]
 assert job["metadata"]["namespace"] == "harbor"
 assert "helm.sh/hook" not in (job["metadata"].get("annotations") or {}), "the Job must not be a Helm hook"
-assert pod["restartPolicy"] == "Never"
+assert pod["restartPolicy"] == "OnFailure"
 assert pod["serviceAccountName"] == "harbor-pull-robot"
 assert pod["automountServiceAccountToken"] is True
 assert pod["securityContext"]["runAsNonRoot"] is True
@@ -232,12 +232,12 @@ base = "/" + path.split("?", 1)[0]
 open(st + "/calls.log", "a").write("%s %s\n" % (method, base))
 admin = auth == "admin:" + open(os.environ["ADMIN_FILE"]).read()
 code, body = 404, {}
-if base == "/api/v2.0/ping":
-    code, body = 200, "Pong"
-elif base == "/service/token":
+if base in ("/api/v2.0/ping", "/service/token"):  # like Harbor: a wrong login gets a token too, one that grants nothing
+    code, body = 200, {"token": "t"} if "token" in base else "Pong"
+elif base == "/v2/":
     user, _, pw = (auth or "").partition(":")
     ok = any(r["name"] == user and r["secret"] == pw and not r["disable"] for r in h["robots"])
-    code, body = (200, {"token": "t"}) if ok else (401, {"errors": [{"code": "UNAUTHORIZED"}]})
+    code, body = (200, {}) if ok else (401, {"errors": [{"code": "UNAUTHORIZED"}]})
 elif not admin:
     code, body = 401, {"errors": [{"code": "UNAUTHORIZED"}]}
 elif base == "/api/v2.0/robots" and method == "GET":

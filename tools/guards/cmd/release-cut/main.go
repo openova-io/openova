@@ -177,6 +177,16 @@ var releaseWriter = struct{ name, email string }{"github-actions[bot]", "4189828
 // gitRepo runs git in one directory.
 type gitRepo struct{ dir string }
 
+// git is `git args...` in the repository, without git's background maintenance. A fetch or a
+// commit otherwise leaves a detached `git maintenance run --auto` behind, and one of its tasks is
+// `git worktree prune`. That prune deletes the entry of the next `git worktree add` when it meets
+// it in the moment between its folder .git/worktrees/<name> and its file locked: the add then
+// ends with "could not open '.git/worktrees/tree/locked' for writing". Every git command of the
+// tool starts here.
+func (g gitRepo) git(args ...string) *exec.Cmd {
+	return command(g.dir, "git", append([]string{"-c", "maintenance.auto=false"}, args...)...)
+}
+
 func (g gitRepo) run(args ...string) (string, error) {
 	return g.runEnv(nil, args...)
 }
@@ -193,7 +203,7 @@ func (g gitRepo) commitTree(args ...string) (string, error) {
 
 // runEnv is run with env added after the process's environment (the last of a name wins).
 func (g gitRepo) runEnv(env []string, args ...string) (string, error) {
-	cmd := command(g.dir, "git", args...)
+	cmd := g.git(args...)
 	if env != nil {
 		cmd.Env = append(os.Environ(), env...)
 	}

@@ -27,6 +27,15 @@ const sampleApp = {
   },
 }
 
+const boundParameters = {
+  bindings: {
+    db: { capability: 'postgres', implementation: 'bp-postgres-managed' },
+    audit: { capability: 'postgres', implementation: 'bp-postgres-managed' },
+    cache: { capability: 'postgres', implementation: 'bp-postgres' },
+    files: { capability: 'object-storage', implementation: 'bp-object-bucket-managed' },
+  },
+}
+
 afterEach(() => cleanup())
 
 describe('SettingsTab', () => {
@@ -77,5 +86,66 @@ describe('SettingsTab', () => {
     )
     fireEvent.click(screen.getByTestId('settings-tab-upgrade-btn'))
     expect(screen.getByTestId('upgrade-dialog')).toBeTruthy()
+  })
+
+  it('with bound managed databases: names each one that goes, and no other binding', () => {
+    render(
+      withProviders(
+        <SettingsTab
+          sovereignId="dep-1"
+          applicationName="wp-prod"
+          parameters={boundParameters}
+          namespace="acme"
+          initialApp={sampleApp}
+          disableNetwork
+        />,
+      ),
+    )
+    const warning = screen.getByTestId('settings-tab-uninstall-managed-databases').textContent
+    expect(warning).toBe(
+      'Warning: uninstalling deletes these managed databases at once, with all data: audit, db.',
+    )
+    const text = screen.getByTestId('settings-tab-uninstall-data').textContent
+    expect(text).toContain('A managed database bound to the Application is deleted at once with its data')
+    expect(text).toContain('A managed bucket is deleted once it is empty.')
+    expect(text).toContain('A database or bucket bound from the in-cluster service is kept.')
+    expect(document.body.textContent).not.toMatch(/survives/)
+  })
+
+  it('without a bound managed database: the general sentence alone', () => {
+    render(
+      withProviders(
+        <SettingsTab
+          sovereignId="dep-1"
+          applicationName="wp-prod"
+          parameters={{ domain: 'shop.acme.com' }}
+          namespace="acme"
+          initialApp={sampleApp}
+          disableNetwork
+        />,
+      ),
+    )
+    expect(screen.queryByTestId('settings-tab-uninstall-managed-databases')).toBeNull()
+    const text = screen.getByTestId('settings-tab-uninstall-data').textContent
+    expect(text).toContain('A managed database bound to the Application is deleted at once with its data')
+    expect(text).toContain('A managed bucket is deleted once it is empty.')
+    expect(text).toContain('A database or bucket bound from the in-cluster service is kept.')
+    expect(document.body.textContent).not.toMatch(/survives/)
+  })
+
+  it('hands the bound managed databases to the uninstall dialog', () => {
+    render(
+      withProviders(
+        <SettingsTab
+          sovereignId="dep-1"
+          applicationName="wp-prod"
+          parameters={boundParameters}
+          initialApp={sampleApp}
+          disableNetwork
+        />,
+      ),
+    )
+    fireEvent.click(screen.getByTestId('settings-tab-uninstall-btn'))
+    expect(screen.getByTestId('uninstall-dialog-managed-databases').textContent).toContain('audit, db')
   })
 })

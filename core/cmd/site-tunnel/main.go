@@ -6,9 +6,10 @@
 // node it does nothing. It runs no shell: every call on the node goes through
 // netlink, the WireGuard control interface or a file.
 //
-// Without a subcommand it is the agent, which reconciles at start and then on
-// events only. `site-tunnel probe` is one measurement of the tunnel, run by the
-// kubelet as the pod's readiness probe; its exit codes are in ProbeOnce.
+// Without a subcommand it is the agent, which reconciles at start, on events
+// and, after a reconcile that failed, again until one succeeds. `site-tunnel
+// probe` is one measurement of the tunnel, run by the kubelet as the pod's
+// readiness probe; its exit codes are in ProbeOnce.
 package main
 
 import (

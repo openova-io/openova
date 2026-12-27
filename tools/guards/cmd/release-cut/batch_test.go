@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -651,6 +652,36 @@ func TestCutLeavesAnAbsentPendingAbsent(t *testing.T) {
 	}
 	if pending := f.ref(t, "release/pending"); pending != "" {
 		t.Errorf("release/pending is %s after a cut without it, want it absent", pending)
+	}
+}
+
+// No git command of a hold or a cut leaves background maintenance behind: its worktree prune can
+// delete the entry of the cut's work tree while git worktree add still makes it.
+func TestCutStartsNoGitMaintenance(t *testing.T) {
+	f := cutFixture(t, appPR, "1.0.0")
+	// The remote is a local folder, so the git that receives a push is in the trace too; its
+	// maintenance is the remote's and has no work tree of the cut.
+	mustGit(t, mustGit(t, f.work, "remote", "get-url", "origin"), "config", "receive.autogc", "false")
+	traces := t.TempDir()
+	t.Setenv("GIT_TRACE", filepath.Join(traces, "git.log"))
+	writeFile(t, f.work, appDir+"/values.yaml", appValues("1.2.5", "c"))
+	holdPins(t, f.work, "2026-12-18T01:00:00Z", "deploy: app 1.2.5", appDir+"/values.yaml")
+	if _, err := cut(f.options(t)); err != nil {
+		t.Fatal(err)
+	}
+	trace, err := fs.ReadFile(os.DirFS(traces), "git.log")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"git fetch ", "git worktree add "} {
+		if !strings.Contains(string(trace), want) {
+			t.Fatalf("the trace holds no %q: it did not see the cut's git", want)
+		}
+	}
+	for _, l := range strings.Split(string(trace), "\n") {
+		if strings.Contains(l, "maintenance run") || strings.Contains(l, "gc --auto") {
+			t.Errorf("a git command of the tool started maintenance: %s", l)
+		}
 	}
 }
 

@@ -21,7 +21,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
   return (
     <div className="h-dvh flex items-stretch overflow-hidden">
       {/* Left panel — branding */}
-      <div className="hidden lg:flex lg:w-[420px] xl:w-[480px] shrink-0 flex-col justify-between bg-[--color-surface-1] border-r border-[--color-surface-border] p-10 overflow-y-auto">
+      <div className="hidden lg:flex lg:w-[420px] xl:w-[480px] shrink-0 flex-col justify-between bg-[var(--color-surface-1)] border-r border-[var(--color-surface-border)] p-10 overflow-y-auto">
         <div className="flex items-center gap-2.5">
           {/* Canonical OpenOva mark — see /brand/logo-mark.svg in openova-private */}
           <OOLogo h={22} id="auth-left-logo" />
@@ -51,7 +51,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
               { stat: '<5 min', label: 'to a running cluster' },
             ].map(({ stat, label }) => (
               <div key={label} className="flex items-center gap-3">
-                <span className="text-lg font-bold text-[--color-brand-400] tabular-nums">{stat}</span>
+                <span className="text-lg font-bold text-[var(--color-brand-400)] tabular-nums">{stat}</span>
                 <span className="text-sm text-[var(--color-text-dimmer)]">{label}</span>
               </div>
             ))}
@@ -71,7 +71,7 @@ export function AuthShell({ children }: { children: React.ReactNode }) {
           when the card fits — when it doesn't, items-center degrades
           gracefully (browsers respect overflow start when content
           exceeds container) and py-8 keeps top/bottom breathing room. */}
-      <div className="flex-1 overflow-y-auto bg-[--color-surface-0]">
+      <div className="flex-1 overflow-y-auto bg-[var(--color-surface-0)]">
         <div className="min-h-full flex items-center justify-center p-6 sm:p-8">
           <div className="w-full max-w-sm py-8">{children}</div>
         </div>

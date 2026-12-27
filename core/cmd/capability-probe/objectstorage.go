@@ -22,8 +22,9 @@ import (
 
 // bindingKey is one key of a contract version: one file in the binding directory.
 type bindingKey struct {
-	name     string
-	required bool
+	name string
+	// value: the key must hold a value. A key without it may be an empty file, never an absent one.
+	value bool
 }
 
 // objectStorageV1Keys are the keys of contract v1 of platform/_capabilities/object-storage.yaml.
@@ -41,23 +42,22 @@ var objectStorageV1Keys = []bindingKey{
 
 var bucketName = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{1,61}[a-z0-9]$`)
 
-// readBinding reads one file per key. A required key must be a file with a value; an optional key
-// may be absent or empty (an empty file stands for an absent key: the producer writes every key).
+// readBinding reads one file per key. Every key of the contract must be a file: the producer writes
+// each of them, because the store's CSI provider fails the whole mount of a consumer that lists an
+// absent key. A key without a value is an empty file.
 func readBinding(dir string, keys []bindingKey) (map[string]string, error) {
 	values := make(map[string]string, len(keys))
 	fsys := os.DirFS(dir)
 	for _, k := range keys {
 		raw, err := fs.ReadFile(fsys, k.name)
 		switch {
-		case errors.Is(err, fs.ErrNotExist) && !k.required:
-			continue
 		case errors.Is(err, fs.ErrNotExist):
 			return nil, fmt.Errorf("key %s missing", k.name)
 		case err != nil:
 			return nil, fmt.Errorf("key %s unreadable: %v", k.name, err)
 		}
 		v := strings.TrimSpace(string(raw))
-		if v == "" && k.required {
+		if v == "" && k.value {
 			return nil, fmt.Errorf("key %s empty", k.name)
 		}
 		values[k.name] = v

@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/json"
+	"fmt"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -187,6 +188,16 @@ spec:
   restartPolicy: Never
   containers:
     - {name: test, image: "registry.example/proxy-dockerhub/library/busybox:1.36"}
+{{- if .Values.twice }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: twice
+  labels:
+    component: app
+    component: twice
+{{- end }}
 {{- if eq (toString .Values.qa) "true" }}
 ---
 apiVersion: apps/v1
@@ -396,6 +407,14 @@ func TestKit(t *testing.T) {
 					"patch": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  template:\n    spec:\n      containers:\n        - name: web\n          livenessProbe: {tcpSocket: {port: 80}}\n          readinessProbe: {tcpSocket: {port: 80}}\n"},
 			}}}}, "spec", "postRenderers")
 		}, code: 0},
+		{name: "a patch the value set switches off is not applied, and is named", edit: func(k *kit) {
+			set(k.app, []any{obj{"kustomize": obj{"patches": []any{
+				obj{"patch": "apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: web\n  annotations: {probes: kept}\n"},
+				obj{"target": obj{"kind": "Deployment", "name": "web", "annotationSelector": "probes=removed"},
+					"patch": "apiVersion: apps/v1\nkind: Deployment\nmetadata: {name: web}\nspec:\n  template:\n    spec:\n      containers:\n        - name: web\n          livenessProbe: null\n"},
+			}}}}, "spec", "postRenderers")
+		}, code: 0,
+			lines: []string{`kit-policies: SWITCHED OFF release bp-app, postRenderer 0, patch 1: this value set gives the annotation of its target {"annotationSelector":"probes=removed","kind":"Deployment","name":"web"} another value`}},
 		{name: "a policy that is not enforcing refuses nothing, the same policy denying does", edit: func(k *kit) { set(k.policies, "Deny", "spec", "values", "refusesAll") }, code: 1,
 			lines: []string{
 				"kit-policies: REFUSED Deployment apps/upstream-worker by refuses-all: refuses every Deployment; rendered by 03-app.yaml (release flux-system/bp-app, chart bp-app)",
@@ -407,6 +426,8 @@ func TestKit(t *testing.T) {
 				"kit-policies: PERMISSION ValidatingPolicy local-path: it matches /persistentvolumes; the reports-controller lacks list on /persistentvolumes (no ClusterRole of the render bound or aggregated to it grants it; the policy is never ready)",
 				"kit-policies: PERMISSION ValidatingPolicy local-path: it matches /persistentvolumes; the reports-controller lacks watch on /persistentvolumes (no ClusterRole of the render bound or aggregated to it grants it; the policy is never ready)",
 			}},
+		{name: "an object whose labels hold a key twice", edit: func(k *kit) { set(k.app, true, "spec", "values", "twice") }, code: 1,
+			lines: []string{"kit-policies: DUPLICATE KEY ConfigMap/twice: metadata.labels: component; Flux refuses the whole release; rendered by 03-app.yaml (chart bp-app)"}},
 		{name: "a refusal the register names passes", edit: func(k *kit) { set(k.app, false, "spec", "values", "webProbes") },
 			gaps: `{"gaps": [{"kind": "Deployment", "namespace": "apps", "name": "web", "policy": "probes", "reason": "r", "since": "2026-11-26", "retiredBy": "FND-193"}]}`, code: 0,
 			lines: []string{"kit-policies: KNOWN Deployment apps/web, refused by probes, in the register (since 2026-11-26, retired by FND-193): 03-app.yaml (release flux-system/bp-app, chart bp-app)"}},
@@ -417,7 +438,7 @@ func TestKit(t *testing.T) {
 			gaps: `{"gaps": [{"kind": "Deployment", "namespace": "apps", "name": "web", "policy": "probes", "reason": "r", "since": "2026-11-26", "retiredBy": "FND-193"}]}`, code: 1,
 			lines: []string{"kit-policies: GAP ROW Deployment apps/web (probes): the policy admits it; delete the row from tools/guards/cmd/kit-policies/known-gaps.json"}},
 	}
-	marked := regexp.MustCompile(`^kit-policies: (REFUSED|KNOWN|GAP ROW|PERMISSION) `)
+	marked := regexp.MustCompile(`^kit-policies: (REFUSED|KNOWN|GAP ROW|PERMISSION|DUPLICATE KEY|SWITCHED OFF) `)
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
 			k := baseKit()
@@ -544,5 +565,32 @@ func TestPostRendererTargetSelectsNoObject(t *testing.T) {
 	want := `03-app.yaml: the postRenderers of flux-system/bp-app: postRenderer 0, patch 1: its target {"kind":"Deployment","name":"web-renamed"} selects no rendered object`
 	if err == nil || !strings.Contains(err.Error(), want) {
 		t.Fatalf("error %v, want one naming the slot and the target: %s", err, want)
+	}
+
+	// A target the value set switches off passes only while the switch is the
+	// one reason that it selects nothing.
+	annotate := func(name, key string) obj {
+		return obj{"patch": fmt.Sprintf("apiVersion: apps/v1\nkind: Deployment\nmetadata:\n  name: %s\n  annotations: {%s: other}\n", name, key)}
+	}
+	switched := func(name string) obj {
+		return obj{"target": obj{"kind": "Deployment", "name": name, "annotationSelector": "switch=on"}, "patch": web["patch"]}
+	}
+	r, err = e.render("03-app.yaml", withPatches(annotate("web", "switch"), switched("web")), charts)
+	if err != nil {
+		t.Fatalf("a patch the value set switches off stops the render: %v", err)
+	}
+	for _, o := range r.objects {
+		if str(dig(o, "metadata", "labels", "patched")) == "yes" {
+			t.Fatalf("a patch that is switched off was applied to %v", dig(o, "metadata", "name"))
+		}
+	}
+	for name, patches := range map[string][]any{
+		"the object the target names is gone": {annotate("web", "switch"), switched("web-renamed")},
+		"no patch writes the switch":          {annotate("web", "another"), switched("web")},
+		"the switch comes after the target":   {switched("web"), annotate("web", "switch")},
+	} {
+		if _, err := e.render("03-app.yaml", withPatches(patches...), charts); err == nil || !strings.Contains(err.Error(), "selects no rendered object") {
+			t.Errorf("%s: error %v, want one that the target selects no rendered object", name, err)
+		}
 	}
 }

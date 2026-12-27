@@ -130,6 +130,22 @@ spec:
 
 ## Backup Strategy
 
+Every database cluster the platform installs has a WAL archive and a daily base
+backup in the Sovereign's object store, below
+`database/<region>/<namespace>/<archive>/`, kept 30 days.
+
+- **An archive belongs to one life of a database, not to its name.** The chart
+  keeps the archive name of the Cluster that stands; a Cluster made new gets
+  `<cluster>-<UTC time>`. The operator refuses a non-empty archive for a new data
+  directory, so a fixed name would stop the archive of a database made again.
+- The ConfigMap `<cluster>-archives` lists the archives of all lives of a
+  database and stays when the Cluster or its release is removed.
+- The admission rule `database-archive-name` refuses a change of the archive name
+  of a running database, unless it does not archive and the name is a later one.
+- The alerts `DatabaseArchiveFailing` and `DatabaseArchiveWaiting` report a
+  database that does not archive: `docs/RUNBOOKS.md`, "A database does not archive".
+- The databases that an Organization orders are not covered yet.
+
 | Type | Schedule | Retention |
 |------|----------|-----------|
 | WAL Archive | Continuous | 7 days |

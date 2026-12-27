@@ -7,7 +7,7 @@
  *   • Mounts inside the PortalShell
  */
 
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import { render, screen, cleanup } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import {
@@ -165,5 +165,85 @@ describe('UserAccessListPage', () => {
     // undefined the page should render the empty-state without crashing.
     renderList(null as unknown as UserAccessItem[])
     expect(await screen.findByTestId('user-access-empty-state')).toBeTruthy()
+  })
+})
+
+/** The page on the console's own route, which carries no deployment id. */
+function renderConsoleUsers(answers: Record<string, () => Response>) {
+  const asked: string[] = []
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input instanceof Request ? input.url : input)
+      asked.push(url)
+      const hit = Object.keys(answers).find((k) => url.includes(k))
+      return hit ? answers[hit]() : new Response('{}', { status: 404 })
+    }),
+  )
+  const rootRoute = createRootRoute({ component: () => <Outlet /> })
+  const usersRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    path: '/users',
+    component: () => <UserAccessListPage />,
+  })
+  const router = createRouter({
+    routeTree: rootRoute.addChildren([usersRoute]),
+    history: createMemoryHistory({ initialEntries: ['/users'] }),
+  })
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <QueryClientProvider client={qc}>
+      <RouterProvider router={router} />
+    </QueryClientProvider>,
+  )
+  return asked
+}
+
+const json = (body: unknown, status = 200) => () =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json' } })
+
+describe("UserAccessListPage on a console's own route", () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('shows an Organization its own people and asks no installation-wide route', async () => {
+    const asked = renderConsoleUsers({
+      '/v1/whoami': json({ orgScoped: true, org: 'acme' }),
+      '/v1/sovereign/self': json({ deploymentId: 'd-1' }),
+      '/v1/org/users': json({ owners: [{ email: 'owner@acme.example', role: 'owner' }], items: [] }),
+    })
+    expect(await screen.findByTestId('org-users-owner-owner@acme.example')).toBeTruthy()
+    expect(screen.queryByTestId('user-access-list-page')).toBeNull()
+    expect(screen.queryByTestId('org-users-empty')).toBeNull()
+    expect(asked.filter((u) => u.includes('/admin/user-access'))).toEqual([])
+  })
+
+  it('waits for the id: the only list request carries it', async () => {
+    const asked = renderConsoleUsers({
+      '/v1/whoami': json({ orgScoped: false }),
+      '/v1/sovereign/self': json({ deploymentId: 'd-1' }),
+      '/admin/user-access': json({ items: [] }),
+    })
+    expect(await screen.findByTestId('user-access-empty-state')).toBeTruthy()
+    const lists = asked.filter((u) => u.includes('/admin/user-access'))
+    expect(lists).toHaveLength(1)
+    expect(lists[0]).toContain('/deployments/d-1/admin/user-access')
+  })
+
+  it('without an id: one sentence, no request, no empty state', async () => {
+    const asked = renderConsoleUsers({ '/v1/whoami': json({ orgScoped: false }) })
+    expect((await screen.findByTestId('user-access-error')).textContent).toMatch(/does not know its Sovereign/)
+    expect(screen.queryByTestId('user-access-empty-state')).toBeNull()
+    expect(screen.queryByTestId('user-access-loading')).toBeNull()
+    expect(asked.filter((u) => u.includes('/admin/user-access'))).toEqual([])
+  })
+
+  it('a refused list is one sentence, not an error and an empty state', async () => {
+    renderConsoleUsers({
+      '/v1/whoami': json({ orgScoped: false }),
+      '/v1/sovereign/self': json({ deploymentId: 'd-1' }),
+      '/admin/user-access': json({ error: 'forbidden' }, 403),
+    })
+    expect(await screen.findByTestId('user-access-error')).toBeTruthy()
+    expect(screen.queryByTestId('user-access-empty-state')).toBeNull()
   })
 })

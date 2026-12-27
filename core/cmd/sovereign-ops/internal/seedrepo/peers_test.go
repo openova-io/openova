@@ -98,8 +98,9 @@ func TestSeedRegionsSeedsEveryRegion(t *testing.T) {
 	if len(commits) != 1 || len(ev) != 11 || ev[0] != "commit "+commits[0].SHA {
 		t.Fatalf("%d commits, evidence %q: want every region in one commit", len(commits), ev)
 	}
-	if !strings.HasPrefix(commits[0].Message, "seed-repo: root of regions region-a, region-b") {
-		t.Fatalf("the commit message is %q: want it to name both regions", commits[0].Message)
+	want := "\nSeeded-Roots: clusters/" + fqdn + "/regions/region-a/platform/root/, clusters/" + fqdn + "/regions/region-b/platform/root/"
+	if !strings.HasPrefix(commits[0].Message, commitSummary+"\n") || !strings.Contains(commits[0].Message, want) {
+		t.Fatalf("the commit message is %q: want the fixed summary and both roots in the trailer", commits[0].Message)
 	}
 	for _, region := range []string{"region-a", "region-b"} {
 		if !strings.Contains(regionRoot(t, w, region), "sovereign-variables.yaml") {
@@ -117,6 +118,36 @@ func TestSeedRegionsSeedsEveryRegion(t *testing.T) {
 	}
 	if n := len(w.Commits()); n != 1 {
 		t.Fatalf("%d commits after the second run, want 1", n)
+	}
+}
+
+// TestSeedRegionsLongNames: a Sovereign name of 60 characters and three
+// regions with long names are committed; the summary of the commit has a limit
+// of 72 characters, so neither may be part of it.
+func TestSeedRegionsLongNames(t *testing.T) {
+	long := strings.Repeat("a", 60-len(".example.invalid")) + ".example.invalid"
+	regions := []string{"first-region-with-a-long-name", "second-region-with-a-long-name", "third-region-with-a-long-name"}
+	cluster := func(key, region string) *fakeCluster {
+		c := regionCluster(key, region)
+		c.objects["ConfigMap/sovereign-variables"]["data"].(map[string]interface{})["SOVEREIGN_FQDN"] = long
+		return c
+	}
+	w := fake.New()
+	defer w.Close()
+	peers := []Peer{{Key: "b", Cluster: cluster("b", regions[1])}, {Key: "c", Cluster: cluster("c", regions[2])}}
+	_, err := SeedRegions(context.Background(), cluster("a", regions[0]), peers,
+		func(string) (gitwrite.Writer, error) { return w, nil }, regions[0], regions[1:], repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	commits := w.Commits()
+	if len(commits) != 1 {
+		t.Fatalf("%d commits, want one for the three regions", len(commits))
+	}
+	for _, region := range regions {
+		if dir := "clusters/" + long + "/regions/" + region + "/platform/root/"; !strings.Contains(commits[0].Message, dir) {
+			t.Fatalf("the commit message is %q: want it to name %s", commits[0].Message, dir)
+		}
 	}
 }
 

@@ -32,7 +32,7 @@ image:
   # writes the digests of platform/mimir/chart/values.yaml; the next cut of a
   # release candidate applies it to main. A digest that is not
   # sha256:<64 hex> fails an enabled render.
-  digest: "sha256:4a385e73a84d984b78c3ced8da7043c61837254aab4b2303914d81703565ecb2"
+  digest: "sha256:345ac2001c088afe3891aa46a0e62b21f28e4252d662c7fd36390b8f981d0238"
   pullPolicy: IfNotPresent
 
 # The pull Secret of the image, which bp-reflector copies into every namespace.

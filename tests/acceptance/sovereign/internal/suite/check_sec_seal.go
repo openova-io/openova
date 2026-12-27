@@ -47,12 +47,21 @@ import (
 // that container log. The check records the request identifier of the line.
 // A token-free check cannot list audit devices (sys/audit needs sudo); the
 // workflow test-bp-openbao-fresh-prov lists stdout/ with a test-only token.
+//
+// Every bao command names its address. The TLS listener is 8202 in every
+// listener stage of bp-openbao, while BAO_ADDR of the pod names https on 8200,
+// which is the plain listener until the last stage: without an address the
+// command gets no answer from a healthy server.
 const (
 	secSealID     = "SEC-G03"
 	secAuditID    = "SEC-G05"
 	secBaoNS      = "openbao"
 	secBaoPod     = "openbao-0"
 	secBaoBox     = "openbao"
+	secBaoAddress = "https://127.0.0.1:8202"
+	// secBaoEnv is the first line of a script that runs bao in the server pod:
+	// the same address for a script as -address gives a single command.
+	secBaoEnv     = "export BAO_ADDR=" + secBaoAddress + "\n"
 	secBaoRestart = 60 * time.Second
 )
 
@@ -147,7 +156,7 @@ func (c secSealCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 		})
 		n++
 		checkStep(rec, secSealID, n, "a token-free PUT "+secGenerateRoot+" inside region "+region.ID+" is refused", func(ev Evidence) error {
-			out, err := c.kubectl(region, ctx, nil, "-n", secBaoNS, "exec", secBaoPod, "-c", secBaoBox, "--", "bao", "write", "-f", secGenerateRoot)
+			out, err := c.kubectl(region, ctx, nil, "-n", secBaoNS, "exec", secBaoPod, "-c", secBaoBox, "--", "bao", "write", "-address="+secBaoAddress, "-f", secGenerateRoot)
 			return judgeGenerateRoot(out, err, ev)
 		})
 		n++
@@ -226,7 +235,7 @@ type baoStatus struct {
 // output is read whatever the exit code.
 func (c secSealCheck) status(ctx context.Context, region kube.Region) (baoStatus, error) {
 	var s baoStatus
-	out, err := c.kubectl(region, ctx, nil, "-n", secBaoNS, "exec", secBaoPod, "-c", secBaoBox, "--", "bao", "status", "-format=json")
+	out, err := c.kubectl(region, ctx, nil, "-n", secBaoNS, "exec", secBaoPod, "-c", secBaoBox, "--", "bao", "status", "-address="+secBaoAddress, "-format=json")
 	if jerr := json.Unmarshal(out, &s); jerr != nil {
 		if err != nil {
 			return s, err
@@ -360,7 +369,7 @@ type auditLine struct {
 func (c secAuditCheck) audited(ctx context.Context, region kube.Region, ev Evidence) error {
 	path := "secret/data/sec-g05-" + strings.ToLower(c.run())
 	ev["path"] = path
-	_, err := c.kubectl(region, ctx, nil, "-n", secBaoNS, "exec", secBaoPod, "-c", secBaoBox, "--", "bao", "read", path)
+	_, err := c.kubectl(region, ctx, nil, "-n", secBaoNS, "exec", secBaoPod, "-c", secBaoBox, "--", "bao", "read", "-address="+secBaoAddress, path)
 	if err == nil {
 		return fmt.Errorf("a token-free read of %s was answered; want a refusal", path)
 	}

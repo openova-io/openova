@@ -237,6 +237,7 @@ jobs:
           - org-tier-rbac
           - parent-domains-829
           - post-v2-polish-366
+          - primary-button-contrast
           - rbac-management
           - rbac-membership
           - resource-detail

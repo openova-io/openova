@@ -6,6 +6,8 @@ type Json = Record<string, unknown>;
 
 /** Deepest nesting of any JSON a caller passes through; far below what overflows the stack. */
 export const MAX_JSON_DEPTH = 100;
+/** Before the keywords that moved into a description, as JSON. */
+export const CONSTRAINTS = "Constraints: ";
 /** Normalising may copy (a union beside properties); this bounds the work of a hostile schema. */
 const MAX_NODES = 20_000;
 
@@ -32,7 +34,7 @@ const has = (o: Json, key: string) => Object.hasOwn(o, key);
 const primitive = (v: unknown) => typeof v !== "object" || v === null;
 
 /** The part of `root` a local reference names: "#", "#/$defs/x", "#/properties/x/items". */
-function refTarget(root: Json, ref: string): unknown {
+export function refTarget(root: Json, ref: string): unknown {
   if (ref !== "#" && !ref.startsWith("#/")) return undefined;
   let at: unknown = root;
   for (const step of ref.split("/").slice(1)) {
@@ -71,7 +73,7 @@ function recursive(root: Json): boolean {
 const strings = (v: unknown): string[] => (Array.isArray(v) ? v.filter((x) => typeof x === "string") : []);
 
 /** Both schemas at once; `b` wins where they name the same thing. */
-function merge(a: Json, b: Json): Json {
+export function merge(a: Json, b: Json): Json {
   const out: Json = { ...a, ...b };
   if (isObject(a.properties) && isObject(b.properties)) out.properties = { ...a.properties, ...b.properties };
   if (Array.isArray(a.required) && Array.isArray(b.required)) out.required = [...new Set([...a.required, ...b.required])];
@@ -181,7 +183,7 @@ export function normalizeSchema(input: unknown, param: string): Normalized {
     if (isObject(out.properties)) optional += Object.keys(out.properties).length - strings(out.required).length;
     if (out.anyOf || Array.isArray(out.type)) unions++;
     const said = typeof s.description === "string" ? s.description : "";
-    const more = Object.keys(notes).length > 0 ? `Constraints: ${JSON.stringify(notes)}` : "";
+    const more = Object.keys(notes).length > 0 ? `${CONSTRAINTS}${JSON.stringify(notes)}` : "";
     if (said || more) out.description = [said, more].filter(Boolean).join("\n");
     return out;
   }
