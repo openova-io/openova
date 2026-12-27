@@ -64,6 +64,7 @@ import type { TokenSet } from '@/shared/lib/oidc'
 import { RequiredActionsModal } from '@/components/RequiredActionsModal'
 import { ConsoleFrame } from '@/pages/sovereign/ConsoleFrame'
 import { markAuthed } from '../auth-gate'
+import { OrganizationPageGate } from './OrganizationPageGate'
 
 /**
  * Build the basepath-aware URL prefix so the redirect target works both
@@ -120,7 +121,8 @@ interface WhoamiClaims {
  * UX half of the hide-AND-enforce contract — never the only guard.
  *
  * Allowed for an Org session (NOT in this list): /apps, /catalog, /users,
- * /settings, /login, /auth/*.
+ * /settings (the Organization's own settings), /login, /auth/*. The pages that
+ * say in a sentence whose they are stand in OrganizationPageGate.
  */
 const SOVEREIGN_ONLY_PATH_RES: readonly RegExp[] = [
   /^\/dashboard(\/|$)/,
@@ -374,6 +376,8 @@ export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps
   // named in consoleFrame.test.tsx.
   const requiredActions =
     authState.status === 'cookie-authenticated' ? [] : authState.requiredActions
+  const page = children ?? <Outlet />
+  const orgScoped = authState.status === 'cookie-authenticated' && authState.claims.orgScoped === true
   return (
     <>
       {requiredActions.length > 0 ? (
@@ -383,7 +387,7 @@ export function SovereignConsoleLayout({ children }: SovereignConsoleLayoutProps
           onComplete={handleRequiredActionsComplete}
         />
       ) : null}
-      <ConsoleFrame>{children ?? <Outlet />}</ConsoleFrame>
+      <ConsoleFrame>{orgScoped ? <OrganizationPageGate>{page}</OrganizationPageGate> : page}</ConsoleFrame>
     </>
   )
 }

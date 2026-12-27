@@ -61,9 +61,8 @@ import {
 // from the session, CMP-141); every sovereign-admin surface (Dashboard
 // fleet/treemap, the whole-cluster Cloud view, provisioning Jobs, the
 // cross-org Organizations directory) is hidden. Settings is rendered after
-// FLAT_NAV and is hidden too: every section of /settings belongs to the whole
-// Sovereign (API tokens, parent domains, the cutover) and the API refuses its
-// calls to an Org session.
+// FLAT_NAV for both sessions: an Organization's console shows the
+// Organization's own settings there (ACC-623), never those of the Sovereign.
 // (#6723: the static `sandbox` row that used to sit here is now the
 // Blueprint-sourced Agenity entry, which still renders on an Org-scoped
 // console — see the source-based scope rule on visibleEntries below. Only
@@ -424,8 +423,8 @@ export function SovereignSidebar({ sovereignFQDN }: SovereignSidebarProps) {
           <DynamicNavLink key={`bp-${entry.id}`} entry={entry} pathname={pathname} />
         ))}
 
-        {/* Settings at the bottom of the nav list, never for an Org session */}
-        {!orgScoped && (() => {
+        {/* Settings at the bottom of the nav list: the Organization's own for an Org session */}
+        {(() => {
           const isActive = activeSection === SETTINGS_ITEM.id
           const cls = isActive
             ? 'bg-[var(--color-accent)]/10 text-[var(--color-accent)]'

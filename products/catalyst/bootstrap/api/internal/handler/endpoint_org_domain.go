@@ -59,35 +59,6 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/launchapp"
 )
 
-// orgDomainFromOrgCR derives the Organization's domain suffix from a single
-// Organization CR, mirroring orgConsoleTLSRecordFromOrgCR +
-// orgconsole.FromOrgCR field-for-field so all three agree on the host
-// shape. Returns "" when the CR carries no pool parent (the caller applies the
-// Sovereign-apex fallback) — never a partially substituted string.
-func orgDomainFromOrgCR(obj *unstructured.Unstructured) string {
-	if obj == nil {
-		return ""
-	}
-	parentDomain := strings.ToLower(strings.TrimSpace(
-		nestedString(obj.Object, "spec", "tenantPublic", "parentDomain")))
-	if parentDomain == "" {
-		return ""
-	}
-	subdomain := strings.ToLower(strings.TrimSpace(
-		nestedString(obj.Object, "spec", "tenantPublic", "subdomain")))
-	if subdomain == "" {
-		subdomain = strings.ToLower(strings.TrimSpace(
-			nestedString(obj.Object, "spec", "slug")))
-	}
-	if subdomain == "" {
-		subdomain = strings.ToLower(strings.TrimSpace(obj.GetName()))
-	}
-	if subdomain == "" {
-		return ""
-	}
-	return subdomain + "." + parentDomain
-}
-
 // nestedString reads a string field of an object; absent or not a string
 // reads "".
 func nestedString(obj map[string]any, fields ...string) string {
@@ -138,7 +109,7 @@ func (h *Handler) resolveOrgDomain(ctx context.Context, client dynamic.Interface
 	if err != nil {
 		return "", err
 	}
-	if d := orgDomainFromOrgCR(record); d != "" {
+	if d := launchapp.OrgDomain(record); d != "" {
 		return d, nil
 	}
 	// No object, or a single-domain Organization: the apex wildcard.

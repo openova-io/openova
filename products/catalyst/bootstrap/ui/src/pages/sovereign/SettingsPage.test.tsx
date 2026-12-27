@@ -351,9 +351,9 @@ describe("SettingsPage in an Organization's console", () => {
     return () => asked.filter((u) => /parent-domains|cutover|api-tokens|marketplace/.test(u))
   }
 
-  it('offers none of the settings of the Sovereign and asks for none', async () => {
+  it('shows the settings of the Organization, offers none of the Sovereign and asks for none', async () => {
     const installation = renderFor({ orgScoped: true, org: 'acme', loading: false })
-    expect(await screen.findByTestId('settings-not-for-organization')).toBeTruthy()
+    expect(await screen.findByTestId('org-settings-loading')).toBeTruthy()
     expect(screen.queryByTestId('settings-page')).toBeNull()
     expect(installation()).toEqual([])
   })
