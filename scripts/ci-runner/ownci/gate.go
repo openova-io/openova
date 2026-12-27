@@ -134,14 +134,19 @@ func runGate(args []string) error {
 	if *sha == "" {
 		return fmt.Errorf("gate needs -sha")
 	}
-	ex := map[string]bool{}
-	for _, c := range strings.Split(*exclude, ",") {
+	p := newPoster(*repo, *sha, *tokenFile, *dry)
+	return postVerdict(p, *context, contextSet(*exclude))
+}
+
+// contextSet is the set of a comma-separated list of contexts.
+func contextSet(list string) map[string]bool {
+	out := map[string]bool{}
+	for _, c := range strings.Split(list, ",") {
 		if c = strings.TrimSpace(c); c != "" {
-			ex[c] = true
+			out[c] = true
 		}
 	}
-	p := newPoster(*repo, *sha, *tokenFile, *dry)
-	return postVerdict(p, *context, ex)
+	return out
 }
 
 // postVerdict posts the verdict and looks again: when another run of the head wrote a newer

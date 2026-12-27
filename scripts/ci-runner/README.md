@@ -80,7 +80,16 @@ began, into the ledger of the first machine (`/var/lib/ci/ledger/`, `ownci ledge
 check is made from the newest try of each workflow that has a part in it, whoever posts, also at
 the end of a run (`ownci restate`), and is read again after the post until it is what the ledger
 says. `ownci gate` reads the head's statuses once more after its own post in the same way. A machine that
-cannot reach the ledger posts from what it knows itself.
+cannot reach the ledger posts from what it knows itself. The machines' clocks must agree: the time
+a try began decides which is newer.
+
+The ledger keeps the newest result and the newest waiting try as two entries. A later try that
+waits or runs shows the check as pending, and `ownci gate` counts it as not ended; it never erases
+the result, so an older green cannot come out over a newer red. The wait ends with the try's own
+result, with `ownci unrun` (`error`) when its workflow ended without one, or when the poll starts
+a lost run again. A try that was killed with nobody left to report it ends after
+`OWNCI_WAIT_LIMIT` (12 hours): the poll calls `ownci settle` for a head whose run has ended, and
+the newest result counts again, or `error` where there is none.
 
 **A workflow that did not run.** When a workflow of a run has ended, `ownci unrun` looks for a
 result of every job it was selected for. A job without one gets the status `error` "the workflow

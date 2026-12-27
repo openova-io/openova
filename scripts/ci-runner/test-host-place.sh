@@ -7,6 +7,8 @@
 #   3. host-run.sh: three heads with three host workflows each on three machines; each workflow runs
 #      once, never two at a time on a machine, more than one machine is used, nothing waits forever.
 #   4. the wait behind light workflows (OWNCI_HOST_MAX_WAIT) is paid once by a head.
+#   5. a workflow that waits on one machine is brought to the one that comes free, and the time the
+#      head has waited counts there too, before a light workflow that waits there.
 # Prints each case; exits 1 on any failure. Takes about a minute (flock and GNU date).
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
@@ -97,9 +99,9 @@ fresh() {
 # queued <machine>: a host workflow waits there; light <machine>: a light one (this process stands in).
 queued() { : > "$LAB/$1/ci/queue/host/1.0_0000009_$$_x"; }
 light() { : > "$LAB/$1/ci/queue/light/1.0_0000009_$$_l"; }
-# running <machine>: a host workflow runs there, until stop_all.
+# running <machine> [seconds]: a host workflow runs there, for that long or until stop_all.
 running() {
-  flock "$LAB/$1/ci/host.lock" sleep 60 &
+  flock "$LAB/$1/ci/host.lock" sleep "${2:-60}" &
   pids="$pids $!"
   n=0
   while flock -n "$LAB/$1/ci/host.lock" true && [ "$n" -lt 50 ]; do
@@ -262,6 +264,25 @@ took=$(($(date +%s) - began))
 verdict "the head's three host workflows paid that wait once (${took}s)" $?
 [ ! -s "$LAB/overlap" ]
 verdict "one at a time" $?
+stop_all
+wait 2> /dev/null
+
+# 5. A host workflow runs on each machine and a light one always waits on b; the one on b ends first.
+# The head has waited 1000 s, more than the 60 s a host workflow waits behind light ones here.
+fresh
+export OWNCI_HOST_MAX_WAIT=60
+light b
+running a
+running c
+running b 6
+mkdir -p "$LAB/run-7"
+echo "PR=7" > "$LAB/run-7/head.env"
+env PR=7 WORK=1 OWNCI_HOST_REPICK=2 OWNCI_HOST_SINCE=$(($(date +%s) - 1000)) \
+  sh "$LAB/src/host-run.sh" "$LAB/run-7" x.yaml 1 > "$LAB/run-7/out" 2>&1 &
+pids="$pids $!"
+ended 1 30
+[ "$(cat "$LAB/ran")" = "7 x.yaml b" ] && grep -c 'left the queue' "$LAB/run-7/out" > "$LAB/run-7/moved"
+verdict "the waiting workflow was brought to b and ran there at once (${n}s)" $?
 stop_all
 wait 2> /dev/null
 

@@ -17,14 +17,23 @@ import (
 )
 
 // The ledger of a commit holds, for each context and each workflow that has a job of that name,
-// the newest result: the one of the workflow try that STARTED last. A commit status is one value
-// that every run of the head overwrites, so without it the last writer won: a workflow run again
-// by name ended green, and the head's whole run, still going, posted its own older error over it.
+// the newest result, the one of the workflow try that STARTED last, and beside it the newest try
+// that still waits or runs. A commit status is one value that every run of the head overwrites, so
+// without it the last writer won: a workflow run again by name ended green, and the head's whole
+// run, still going, posted its own older error over it.
 //
 // The pattern: at-least-once posting onto a last-writer-wins register whose version is the start
 // time of the try, not the time of the post. Every writer first records its part, then posts what
 // the ledger says, then looks again and posts once more when the ledger has moved meanwhile. A
 // post is therefore idempotent, and two writers at the same moment end on the same value.
+//
+// The start is the clock of the machine the try runs on, not a number the ledger gives out: the
+// order in which tries reach the ledger is not the order in which they started (a machine that did
+// not reach it reports at the end of its run), and a late report of an old try must stay old. Two
+// tries of one workflow start minutes apart; the machines' clocks must agree better than that.
+//
+// A try that is killed while it waits would hold its context pending: ownci settle ends that wait
+// (settle.go).
 //
 // It lies on the first machine of the machines file, as the claims do, because a head's runs may
 // be on two machines; the others reach it over ssh. A ledger that does not answer never stops a
@@ -58,43 +67,75 @@ func readParts(text string) []share {
 	return out
 }
 
-// newer says whether next takes the place of old. Results are ordered by the start of their try.
-// "pending" is no result: it takes the place of a result only when its try started later (the run
-// again is under way), and any result takes the place of a pending one, so that a run that was
-// killed while it waited does not hold the context pending for good.
-func newer(old, next share) bool {
-	switch {
-	case next.State == "pending" && old.State != "pending":
-		return next.Start > old.Start
-	case next.State != "pending" && old.State == "pending":
-		return true
+// newer says whether next takes the place of old, an entry of the same kind (a result, or a try
+// that waits): the one whose try started later counts, and a try may correct itself.
+func newer(old, next share) bool { return next.Start >= old.Start }
+
+// waits: the entry is no result, its try goes on.
+func waits(e share) bool { return e.State == "pending" }
+
+// partsOf is where the ledger has the result and the waiting try of one workflow's part of a
+// context; -1: it has none.
+func partsOf(all []share, context, workflow string) (result, waiting int) {
+	result, waiting = -1, -1
+	for i, e := range all {
+		switch {
+		case e.Context != context || e.Workflow != workflow:
+		case waits(e):
+			waiting = i
+		default:
+			result = i
+		}
 	}
-	return next.Start >= old.Start
+	return result, waiting
 }
 
-// mergeParts puts next into the ledger's parts. A part without a description (ownci restate knows
-// the state only) keeps the one the ledger has of the same try and state.
+// mergeParts puts next into the ledger's parts. The newest RESULT and the newest try that WAITS
+// are two entries: a waiting try never erases a result, and a result gives way only to one whose
+// try started at the same time or later. With one entry for both, a third try that only waited
+// erased a newer red, and the older green that ended after it was then taken for the newest. A
+// result ends the wait of its own try and of every earlier one. A result without a description
+// (ownci restate knows the state only) keeps the one the ledger has of the same try and state.
 func mergeParts(have, next []share) []share {
-	at := map[string]int{}
 	out := append([]share{}, have...)
-	for i, e := range out {
-		at[e.Context+"\t"+e.Workflow] = i
-	}
 	for _, e := range next {
-		k := e.Context + "\t" + e.Workflow
-		i, ok := at[k]
-		if !ok {
-			at[k] = len(out)
+		r, w := partsOf(out, e.Context, e.Workflow)
+		if waits(e) {
+			switch {
+			case r >= 0 && e.Start <= out[r].Start: // that try, or a later one, has ended
+			case w < 0:
+				out = append(out, e)
+			case newer(out[w], e):
+				out[w] = e
+			}
+			continue
+		}
+		switch {
+		case r < 0:
 			out = append(out, e)
+		case !newer(out[r], e):
 			continue
+		case e.Desc != "" || e.State != out[r].State || e.Start != out[r].Start:
+			out[r] = e
 		}
-		if !newer(out[i], e) {
-			continue
+		if w >= 0 && out[w].Start <= e.Start {
+			out = append(out[:w], out[w+1:]...)
 		}
-		if e.Desc == "" && e.State == out[i].State && e.Start == out[i].Start {
-			continue
+	}
+	return out
+}
+
+// shownParts is what counts of each part, one entry for each context and workflow: the try that
+// waits when it started later than the newest result (ci-gate counts it as not ended), else the
+// result. The writers and the gate see only these; the result behind a waiting try stays in the
+// file.
+func shownParts(all []share) []share {
+	var out []share
+	for i, e := range all {
+		r, w := partsOf(all, e.Context, e.Workflow)
+		if i == w && (r < 0 || e.Start > all[r].Start) || i == r && (w < 0 || all[w].Start <= e.Start) {
+			out = append(out, e)
 		}
-		out[i] = e
 	}
 	return out
 }
@@ -102,9 +143,38 @@ func mergeParts(have, next []share) []share {
 // ledgerKeep is how long the ledger of a commit is kept after its last entry.
 const ledgerKeep = 30 * 24 * time.Hour
 
-// recordParts merges next into the ledger file of the commit and returns the parts it then has of
-// the contexts next names.
+// recordParts merges next into the ledger file of the commit and returns what then counts of the
+// contexts next names (shownParts).
 func recordParts(dir, sha string, next []share) ([]share, error) {
+	// Entries go through their line form, so that a context reads the same here and over ssh.
+	next = readParts(lines(next))
+	all, err := changeLedger(dir, sha, func(have []share) []share { return mergeParts(have, next) })
+	if err != nil {
+		return nil, err
+	}
+	asked := map[string]bool{}
+	for _, e := range next {
+		asked[e.Context] = true
+	}
+	var out []share
+	for _, e := range shownParts(all) {
+		if asked[e.Context] {
+			out = append(out, e)
+		}
+	}
+	return out, nil
+}
+
+func lines(parts []share) string {
+	var b strings.Builder
+	for _, e := range parts {
+		b.WriteString(e.line())
+	}
+	return b.String()
+}
+
+// changeLedger rewrites the ledger file of the commit under its lock and returns its new entries.
+func changeLedger(dir, sha string, change func(have []share) []share) ([]share, error) {
 	unlock, err := lockHead(dir, sha)
 	if err != nil {
 		return nil, err
@@ -118,37 +188,16 @@ func recordParts(dir, sha string, next []share) ([]share, error) {
 	if err != nil {
 		sweepLedgers(dir, time.Now().Add(-ledgerKeep))
 	}
-	// Entries go through their line form, so that a context reads the same here and over ssh.
-	var in strings.Builder
-	for _, e := range next {
-		in.WriteString(e.line())
+	all := change(readParts(string(b)))
+	text := lines(all)
+	if text == string(b) {
+		return all, nil
 	}
-	next = readParts(in.String())
-	all := mergeParts(readParts(string(b)), next)
-	var text strings.Builder
-	for _, e := range all {
-		text.WriteString(e.line())
+	tmp := path + ".new"
+	if err := os.WriteFile(tmp, []byte(text), 0o600); err != nil {
+		return nil, err
 	}
-	if text.String() != string(b) {
-		tmp := path + ".new"
-		if err := os.WriteFile(tmp, []byte(text.String()), 0o600); err != nil {
-			return nil, err
-		}
-		if err := os.Rename(tmp, path); err != nil {
-			return nil, err
-		}
-	}
-	asked := map[string]bool{}
-	for _, e := range next {
-		asked[e.Context] = true
-	}
-	var out []share
-	for _, e := range all {
-		if asked[e.Context] {
-			out = append(out, e)
-		}
-	}
-	return out, nil
+	return all, os.Rename(tmp, path)
 }
 
 // sweepLedgers removes the ledgers (and their locks) nobody wrote since before.

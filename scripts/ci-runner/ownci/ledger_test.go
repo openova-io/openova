@@ -85,11 +85,63 @@ func TestWhichResultIsTheNewer(t *testing.T) {
 		{"the same try again", share{Start: 1, State: "success"}, share{Start: 1, State: "failure"}, true},
 		{"pending of a later try", share{Start: 1, State: "error"}, share{Start: 2, State: "pending"}, true},
 		{"pending of the same try", share{Start: 1, State: "error"}, share{Start: 1, State: "pending"}, false},
-		{"a result over a later try that only waits", share{Start: 2, State: "pending"}, share{Start: 1, State: "error"}, true},
+		{"a result over a later try that only waits", share{Start: 2, State: "pending"}, share{Start: 1, State: "error"}, false},
+		{"the result of the try that waits", share{Start: 1, State: "pending"}, share{Start: 1, State: "error"}, true},
 	} {
-		if got := newer(c.old, c.next); got != c.want {
-			t.Errorf("%s: %v, want %v", c.name, got, c.want)
+		shown := shownParts(mergeParts([]share{c.old}, []share{c.next}))
+		want := c.old
+		if c.want {
+			want = c.next
 		}
+		if len(shown) != 1 || shown[0] != want {
+			t.Errorf("%s: %v counts, want %v", c.name, shown, want)
+		}
+	}
+}
+
+func notPosted(t *testing.T, w *watcher, state string) {
+	t.Helper()
+	if got := w.p.lastPosted(sharedName); strings.HasPrefix(got, state+": ") {
+		t.Fatalf("posted %q", got)
+	}
+}
+
+// The whole run still goes on, its re-run ended red, a second re-run waits: the older green of
+// the whole run must not come out, neither now nor when the second re-run has ended.
+func TestAnOlderGreenDoesNotCoverANewerRedBehindAWaitingTry(t *testing.T) {
+	dir := t.TempDir()
+	whole, second, third := runOf(t, dir, "a.yaml", 1000), runOf(t, dir, "a.yaml", 2000), runOf(t, dir, "a.yaml", 3000)
+	say(whole, "pending")
+	say(second, "pending")
+	say(second, "failure")
+	say(third, "pending")
+	say(whole, "success")
+	notPosted(t, whole, "success")
+	wantPosted(t, whole, "pending") // the third try goes on
+	say(third, "failure")
+	say(whole, "success")
+	wantPosted(t, whole, "failure")
+}
+
+// The end of the whole run (ownci restate, directly before ownci gate) of a context two workflows
+// share brings no old green back.
+func TestRestateBringsNoOldGreenBack(t *testing.T) {
+	dir := t.TempDir()
+	both := []string{"a.yaml", "b.yaml"}
+	say(runOf(t, dir, "a.yaml", 1000, both...), "success")
+	say(runOf(t, dir, "b.yaml", 1000, both...), "success")
+	say(runOf(t, dir, "a.yaml", 2000, both...), "failure")
+	say(runOf(t, dir, "a.yaml", 3000, both...), "pending")
+	jobs := []selJob{{ID: "a", File: "a.yaml", Name: sharedName}, {ID: "b", File: "b.yaml", Name: sharedName}}
+	res := filepath.Join(t.TempDir(), "results.tsv")
+	write(t, res, "a.yaml\t"+sharedName+"\tsuccess\t1\tl\t1\ta\t1000\nb.yaml\t"+sharedName+"\tsuccess\t1\tl\t1\tb\t1000\n", 0)
+	p := newPoster("o/r", "sha", "", true)
+	p.led = ledgerIn(dir)
+	if !restateNewest(p, jobs, res) {
+		t.Fatal("not restated from the ledger")
+	}
+	if got := p.lastPosted(sharedName); !strings.HasPrefix(got, "pending: ") {
+		t.Errorf("posted %q, want pending: a later try goes on", got)
 	}
 }
 

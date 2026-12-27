@@ -19,6 +19,8 @@
 #     ownci-run-<pr>-<sha>, on the machine that runs it), then marks every status of that old
 #     head that had not ended as error "superseded" (ownci supersede); nothing is written on
 #     the new head;
+#   - ends the wait of a job whose try was killed before it had a result, 12 hours after the try
+#     began (OWNCI_WAIT_LIMIT, ownci settle): the newest result counts again, or error without one;
 #   - starts run-pr.sh for each head that has no run yet, in its own systemd unit, at most
 #     OWNCI_MAX_ACTIVE (12) runs at once on each machine, in this order: the priority file,
 #     branches fix/, then the oldest pull request first.
@@ -288,6 +290,27 @@ while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
     log "pull request $pr: the run of $sha on $m was lost (its unit is gone without an end): queued again"
     rm -f "$h/.started" "$h/.machine"
   fi
+done < "$tmp/prs.tsv"
+
+# A try that was killed before it had a result (a run started by hand, which nothing queues again)
+# leaves its context pending: after OWNCI_WAIT_LIMIT its wait ends and the newest result counts
+# (ownci settle, which does nothing where no wait is that old). Not while a run of the head is
+# there or its installs are held: those waits are alive.
+while IFS="$(printf '\t')" read -r pr sha _ _ kind _; do
+  h="$CI/$pr/$sha"
+  [ "$kind" = ok ] && [ -f "$h/.done" ] || continue
+  [ ! -f "$h/.install-held" ] || [ ! -f "$HOLD_FILE" ] || continue
+  [ -f "$CI/ledger/$sha.tsv" ] && [ "$DRY" != 1 ] || continue
+  grep -q -E "^[^ ]+ ownci-(run|install)-$pr-" "$tmp/units" && continue
+  sel=""
+  for f in "$h"/run-*/selection-all.tsv; do
+    [ ! -f "$f" ] || sel="$f" # the newest run: the folders carry the time
+  done
+  [ -n "$sel" ] || continue
+  excl="$(awk 'NR == FNR { if ($1 !~ /^#/ && $3 == "install") inst[$1 " " $2] = 1; next }
+    ($2 " " $3) in inst {print $5}' "$here/host-jobs.txt" FS='\t' "$sel" | sort -u | paste -s -d, -)"
+  ownci settle -repo "$REPO" -sha "$sha" -select "$sel" -exclude "$excl" -limit "${OWNCI_WAIT_LIMIT:-12h}" < /dev/null \
+    || log "pull request $pr: a wait of $sha that ended without a result could not be settled"
 done < "$tmp/prs.tsv"
 
 # While the priority file names pull requests, nothing else runs: a run of any other pull
