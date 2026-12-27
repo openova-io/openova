@@ -121,7 +121,7 @@ DISABLE_NEW_PUSH = false
 DEFAULT_INTERVAL = 1m
 ```
 
-A push mirror to a follower region forces: without a check it would replace whatever the follower holds. The Git server therefore asks the follower first (`chart/templates/mirror-hooks.yaml`). When the follower holds a commit this server lacks, nothing is pushed, and the mirror's last error and the log of the organization-controller name the ref and the commit. Bring the commit to the writer, or remove it on the follower; the next push then goes through.
+A push mirror to a follower region forces: without a check it would replace whatever the follower holds. The Git server therefore asks the follower first (`chart/templates/mirror-hooks.yaml`). When the follower holds a commit this server lacks, nothing is pushed, and the mirror's last error and the log of the organization-controller name the ref and the commit. Bring the commit to the writer, or remove it on the follower; the follower reconcile asks for the push again at each pass (every ten minutes by default), so the mirror then resumes by itself.
 
 ---
 

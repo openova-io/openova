@@ -28,7 +28,8 @@ type regionGitea struct {
 	repos   map[string]repoCreate
 	empty   map[string]bool // repositories created empty, no commit pushed yet
 	mirrors map[string][]pushMirrorCreate
-	lastErr map[string]string // the last error of the push mirrors of a repository
+	lastErr map[string]string // by remote address: the last error of a push mirror
+	pushErr map[string]string // by remote address: how the next push ends, empty = it goes through
 	syncs   map[string]int
 	hooks   []hookJSON
 	log     *[]string // shared across regions: the order of the writes
@@ -37,7 +38,7 @@ type regionGitea struct {
 
 func newRegionGitea(name, auth string, log *[]string) *regionGitea {
 	return &regionGitea{name: name, auth: auth, log: log, orgs: map[string]Org{}, repos: map[string]repoCreate{},
-		empty: map[string]bool{}, mirrors: map[string][]pushMirrorCreate{}, syncs: map[string]int{}}
+		empty: map[string]bool{}, mirrors: map[string][]pushMirrorCreate{}, syncs: map[string]int{}, lastErr: map[string]string{}}
 }
 
 func (g *regionGitea) handler() http.Handler {
@@ -119,7 +120,7 @@ func (g *regionGitea) handler() http.Handler {
 			if r.Method == http.MethodGet {
 				out := []pushMirror{}
 				for _, m := range g.mirrors[key] {
-					out = append(out, pushMirror{RemoteAddress: m.RemoteAddress, LastError: g.lastErr[key]})
+					out = append(out, pushMirror{RemoteAddress: m.RemoteAddress, LastError: g.lastErr[m.RemoteAddress]})
 				}
 				writeJSON(w, http.StatusOK, out)
 				return
@@ -130,8 +131,19 @@ func (g *regionGitea) handler() http.Handler {
 			write("POST mirror " + key)
 			writeJSON(w, http.StatusOK, map[string]string{"remote_address": body.RemoteAddress})
 		case r.Method == http.MethodPost && len(parts) == 4 && parts[0] == "repos" && parts[3] == "push_mirrors-sync":
-			g.syncs[parts[1]+"/"+parts[2]]++
-			write("POST sync " + parts[1] + "/" + parts[2])
+			key := parts[1] + "/" + parts[2]
+			g.syncs[key]++
+			write("POST sync " + key)
+			// As Gitea 1.22.3: the mirrors are pushed one after another inside
+			// the request, each stores how its push ended, and the first push
+			// that fails ends the request with a 500.
+			for _, m := range g.mirrors[key] {
+				g.lastErr[m.RemoteAddress] = g.pushErr[m.RemoteAddress]
+				if g.lastErr[m.RemoteAddress] != "" {
+					http.Error(w, `{"message":"error occurred when syncing push mirror"}`, http.StatusInternalServerError)
+					return
+				}
+			}
 			w.WriteHeader(http.StatusOK)
 		case r.Method == http.MethodGet && p == "/admin/hooks":
 			writeJSON(w, http.StatusOK, g.hooks)
@@ -496,8 +508,8 @@ func TestFollowerReconcile_ARepositoryTheFollowerRefusesDoesNotStopTheOthers_CTL
 const refusedAhead = "gitea-mirror: the follower region is ahead of the writer: it holds refs/heads/main at 0123456789abcdef0123456789abcdef01234567, which this Git server lacks. Nothing was pushed.\nerror: failed to push some refs\n"
 
 // aheadFixture: acme/held and acme/other are on both regions with their push
-// mirrors, and the last push of acme/held ended with lastErr.
-func aheadFixture(t *testing.T, lastErr string) (*Client, *regionGitea, *bytes.Buffer) {
+// mirrors; the last push of acme/held ended with lastErr and so does the next.
+func aheadFixture(t *testing.T, lastErr string) (*Client, *regionGitea, *regionGitea, *bytes.Buffer) {
 	t.Helper()
 	c, writer, follower, _ := twoRegions(t)
 	addr := c.Followers[0].BaseURL + "/acme/"
@@ -511,48 +523,104 @@ func aheadFixture(t *testing.T, lastErr string) (*Client, *regionGitea, *bytes.B
 	writer.set(func(g *regionGitea) {
 		g.mirrors["acme/held"] = []pushMirrorCreate{{RemoteAddress: addr + "held.git"}}
 		g.mirrors["acme/other"] = []pushMirrorCreate{{RemoteAddress: addr + "other.git"}}
-		g.lastErr = map[string]string{"acme/held": lastErr}
+		g.lastErr[addr+"held.git"] = lastErr
+		g.pushErr = map[string]string{addr + "held.git": lastErr}
 	})
 	logs := &bytes.Buffer{}
 	before := slog.Default()
 	slog.SetDefault(slog.New(slog.NewTextHandler(logs, nil)))
 	t.Cleanup(func() { slog.SetDefault(before) })
-	return c, writer, logs
+	return c, writer, follower, logs
 }
 
 // The writer's Git server refuses a push to a follower that is ahead; each
-// pass of the follower reconcile names the repository, the ref and the commit
-// as a fault, and goes on with the other repositories.
+// pass of the follower reconcile asks for the push again, names the repository,
+// the ref and the commit as a fault while it is refused, and goes on with the
+// other repositories: acme/later, sorted after it, is copied in the same pass.
+// Once the push goes through, that pass names no fault.
 func TestFollowerReconcile_AFollowerThatIsAheadIsNamed_CTL615(t *testing.T) {
-	c, writer, logs := aheadFixture(t, refusedAhead)
-	for pass := 1; pass <= 2; pass++ {
+	c, writer, follower, logs := aheadFixture(t, refusedAhead)
+	writer.set(func(g *regionGitea) { g.repos["acme/later"] = repoCreate{Name: "later", Private: true} })
+	pass := func(n int, summary string) {
+		t.Helper()
 		logs.Reset()
 		if err := c.ReconcileFollowers(context.Background()); err != nil {
 			t.Fatal(err)
 		}
-		for _, want := range []string{"level=WARN", "repository=acme/held", "region=b", "refs/heads/main at 0123456789abcdef0123456789abcdef01234567", "copiesInPlace=1 copiesRefused=1"} {
+		if !strings.Contains(logs.String(), summary) {
+			t.Errorf("pass %d does not log %q:\n%s", n, summary, logs)
+		}
+		writer.set(func(g *regionGitea) {
+			if g.syncs["acme/held"] != n || g.syncs["acme/other"] != 0 || g.syncs["acme/later"] != 1 {
+				t.Errorf("after pass %d the pushes asked for are %v, want one for each pass for acme/held, none for acme/other and the first one for acme/later", n, g.syncs)
+			}
+		})
+	}
+	for n, summary := range []string{"copiesMade=1 copiesInPlace=1 copiesRefused=1 followersLost=0", "copiesMade=0 copiesInPlace=2 copiesRefused=1 followersLost=0"} {
+		pass(n+1, summary)
+		follower.set(func(g *regionGitea) { g.empty["acme/later"] = false }) // its first push filled it
+		for _, want := range []string{"level=WARN", "repository=acme/held", "region=b", "refs/heads/main at 0123456789abcdef0123456789abcdef01234567"} {
 			if !strings.Contains(logs.String(), want) {
-				t.Errorf("pass %d does not log %q:\n%s", pass, want, logs)
+				t.Errorf("pass %d does not log %q:\n%s", n+1, want, logs)
 			}
 		}
 		if strings.Contains(logs.String(), "failed to push some refs") {
-			t.Errorf("pass %d logs more than the reason of the refusal:\n%s", pass, logs)
+			t.Errorf("pass %d logs more than the reason of the refusal:\n%s", n+1, logs)
 		}
 	}
-	writer.set(func(g *regionGitea) { g.lastErr = nil }) // a push went through
+	// The commit is on the writer, or gone from the follower: nothing else
+	// asks for a push, the next pass does and the mirror resumes.
+	writer.set(func(g *regionGitea) { g.pushErr = nil })
+	pass(3, "copiesMade=0 copiesInPlace=3 copiesRefused=0 followersLost=0")
+	if strings.Contains(logs.String(), "level=WARN") {
+		t.Errorf("the fault is still named by the pass whose push went through:\n%s", logs)
+	}
+	pass(3, "copiesMade=0 copiesInPlace=3 copiesRefused=0 followersLost=0") // in step: no further push
+}
+
+// A repository held for one follower region is that region's fault only: a
+// second region whose push the same request did not reach is neither named as
+// ahead nor given up for the pass or put into back-off.
+func TestFollowers_OneThatIsAheadIsNotTheFaultOfAnother_CTL615(t *testing.T) {
+	c, writer, _, logs := aheadFixture(t, refusedAhead)
+	third := newRegionGitea("c", "Basic Z2l0ZWFfYWRtaW46YWRtaW4tcGFzc3dvcmQ=", &[]string{})
+	ts := httptest.NewServer(third.handler())
+	t.Cleanup(ts.Close)
+	c.Followers = append(c.Followers, Follower{Region: "c", BaseURL: ts.URL, Username: "gitea_admin", Password: "admin-password"})
+
+	if _, err := c.EnsureRepo(context.Background(), "acme", "held", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(logs.String(), "region=c repository=acme/held err=\"gitea: the follower region is ahead") {
+		t.Errorf("region c is named as ahead, region b is:\n%s", logs)
+	}
+	if _, err := c.EnsureRepo(context.Background(), "acme", "other", "", true); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := third.repos["acme/other"]; !ok {
+		t.Errorf("region c was put into back-off for a push region b refused:\n%s", logs)
+	}
+
+	third.set(func(g *regionGitea) { g.repos, g.empty = map[string]repoCreate{}, map[string]bool{} })
+	writer.set(func(g *regionGitea) { g.repos["acme/later"] = repoCreate{Name: "later", Private: true} })
 	logs.Reset()
 	if err := c.ReconcileFollowers(context.Background()); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(logs.String(), "copiesInPlace=2 copiesRefused=0") {
-		t.Errorf("the fault is still named after a push went through:\n%s", logs)
+	for _, repo := range []string{"acme/held", "acme/other", "acme/later"} {
+		if _, ok := third.repos[repo]; !ok {
+			t.Errorf("the pass did not copy %s to region c:\n%s", repo, logs)
+		}
+	}
+	if !strings.Contains(logs.String(), "followersLost=0") {
+		t.Errorf("a region was given up for the pass:\n%s", logs)
 	}
 }
 
 // Any other last error is not a fault here: decision record 0027 does not
 // take it as a health signal.
 func TestFollowerReconcile_AnotherLastErrorIsNotAFault_CTL615(t *testing.T) {
-	c, _, logs := aheadFixture(t, "fatal: unable to access the remote: time-out")
+	c, _, _, logs := aheadFixture(t, "fatal: unable to access the remote: time-out")
 	if err := c.ReconcileFollowers(context.Background()); err != nil {
 		t.Fatal(err)
 	}
@@ -565,7 +633,7 @@ func TestFollowerReconcile_AnotherLastErrorIsNotAFault_CTL615(t *testing.T) {
 // the commits by now), and the repository that is held does not delay the
 // copies of the others.
 func TestEnsureRepo_AFollowerThatIsAheadDoesNotDelayTheOthers_CTL615(t *testing.T) {
-	c, writer, logs := aheadFixture(t, refusedAhead)
+	c, writer, _, logs := aheadFixture(t, refusedAhead)
 	for _, repo := range []string{"held", "other"} {
 		if _, err := c.EnsureRepo(context.Background(), "acme", repo, "", true); err != nil {
 			t.Fatal(err)
@@ -575,7 +643,7 @@ func TestEnsureRepo_AFollowerThatIsAheadDoesNotDelayTheOthers_CTL615(t *testing.
 		t.Errorf("the follower that is ahead is not named:\n%s", logs)
 	}
 	writer.set(func(g *regionGitea) {
-		if g.syncs["acme/held"] != 1 || g.syncs["acme/other"] != 1 {
+		if g.syncs["acme/held"] != 1 || g.syncs["acme/other"] != 1 { // acme/other: the region is not in back-off
 			t.Errorf("pushes %v, want one for each repository", g.syncs)
 		}
 	})
