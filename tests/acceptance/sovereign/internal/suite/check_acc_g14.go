@@ -23,8 +23,8 @@ import (
 //  2. in namespace guacamole, with one mount class that asks
 //     pki/issue/access-exec for the URI name
 //     urn:openova:access:exec:acc-conformance:acc-conformance:main (role
-//     access-session-platform, fixtures/access/g14/class.yaml), a pod of the
-//     fixed shape of a session pod with service account access-session,
+//     access-session-platform, fixtures/access/g14/class.yaml), a session pod
+//     as the controller builds it, with service account access-session,
 //     created as the access controller, is Running within 60 seconds;
 //  3. a pod with the same mount and service account default, created as the
 //     suite, is not Running after 60 seconds and has a FailedMount event;
@@ -38,10 +38,14 @@ import (
 //
 // Steps 3 to 5 are measured only when step 2 passed: a mount refused to the
 // other identities proves nothing while the session identity is refused too.
-// The pods run the dial image of the network checks with sleep. The
-// controller's ClusterRole creates service accounts but no pods before
-// ACC-104, so for its run the check binds the controller, in each of the two
-// namespaces, to a Role that creates pods and nothing else
+// The admission policy access-session-pods lets the controller create only the
+// session pod of its own shape, with the images its chart names and a mount
+// class of the pod's name. So the session pods have that shape
+// (fixtures/access/g14/pod-session.yaml), the check reads the two images from
+// the Deployment of the controller, and the class has the name that the session
+// pod has in both namespaces. The pod of step 3 runs the dial image of the
+// network checks with sleep. For its run the check binds the controller, in
+// each of the two namespaces, to a Role that creates pods and nothing else
 // (fixtures/access/g14/rbac.yaml), and waits until kubectl auth can-i answers
 // yes. Every object the check creates carries the label acc-check: acc-g14 and
 // is deleted at its end.
@@ -104,14 +108,15 @@ func (c accG14Check) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 		return err
 	}
 	ns := "acc-g14-" + strings.ToLower(NewRunID(c.now()))
-	vars := map[string]string{"NAME": ns, "UID": uid, "CLASS": ns, "IMAGE": secProbeImage}
+	// The session pod has the same name in both namespaces: it names the class.
+	vars := map[string]string{"NAME": ns, "UID": uid, "CLASS": ns + "-session", "IMAGE": secProbeImage}
 	session := &accG14Pod{ns: accG14NS, name: ns + "-session", fixture: "session", as: accG14Controller}
 	other := &accG14Pod{ns: accG14NS, name: ns + "-default", fixture: "other"}
 	away := &accG14Pod{ns: ns, name: ns + "-session", fixture: "session", as: accG14Controller}
 	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 	defer cancel()
 	defer func() {
-		for _, kind := range []string{"pod/" + session.name, "pod/" + other.name, "secretproviderclass/" + ns, "rolebinding/" + ns, "role/" + ns} {
+		for _, kind := range []string{"pod/" + session.name, "pod/" + other.name, "secretproviderclass/" + vars["CLASS"], "rolebinding/" + ns, "role/" + ns} {
 			_, _ = c.kubectl(region, cleanup, nil, "-n", accG14NS, "delete", kind, "--wait=false", "--ignore-not-found")
 		}
 		_, _ = c.kubectl(region, cleanup, nil, "delete", "namespace", ns, "--wait=false", "--ignore-not-found")
@@ -124,6 +129,9 @@ func (c accG14Check) Run(ctx context.Context, cc *CheckContext, rec StepRecorder
 	var before map[string]string
 	if !checkStep(rec, accG14ID, 2, "in namespace guacamole a session pod with service account access-session, created as the access controller, mounts pki/issue/access-exec and is Running within 60 seconds", func(ev Evidence) error {
 		if before, err = c.secrets(ctx, region, ns); err != nil {
+			return err
+		}
+		if err := c.images(ctx, region, vars, ev); err != nil {
 			return err
 		}
 		if err := c.prepare(ctx, region, ns, fx, vars, ev); err != nil {
@@ -188,6 +196,43 @@ func (c accG14Check) secrets(ctx context.Context, region kube.Region, ns string)
 	return out, nil
 }
 
+// images reads the images of a session pod from the Deployment of the access
+// controller into vars: the same values that the chart gives to the policy.
+func (c accG14Check) images(ctx context.Context, region kube.Region, vars map[string]string, ev Evidence) error {
+	var d struct {
+		Spec struct {
+			Template struct {
+				Spec struct {
+					Containers []struct {
+						Name string `json:"name"`
+						Env  []struct {
+							Name  string `json:"name"`
+							Value string `json:"value"`
+						} `json:"env"`
+					} `json:"containers"`
+				} `json:"spec"`
+			} `json:"template"`
+		} `json:"spec"`
+	}
+	if err := (accG13Check{kubectl: c.kubectl}).get(ctx, region, &d, "deployment", "access-controller", "-n", accG14NS); err != nil {
+		return err
+	}
+	for name, env := range map[string]string{"IMAGE_GUACD": "ACCESS_IMAGE_GUACD", "IMAGE_AGENT": "ACCESS_IMAGE_AGENT"} {
+		for _, k := range d.Spec.Template.Spec.Containers {
+			for _, e := range k.Env {
+				if k.Name == "controller" && e.Name == env {
+					vars[name] = e.Value
+				}
+			}
+		}
+		if vars[name] == "" {
+			return fmt.Errorf("the container controller of the Deployment %s/access-controller has no %s: it can start no session pod", accG14NS, env)
+		}
+		ev[env] = vars[name]
+	}
+	return nil
+}
+
 // prepare makes, in the check's namespace, the service account access-session
 // as the controller; in both namespaces the Role that lets the controller
 // create pods, and the mount class; then waits until the controller may create
@@ -197,8 +242,8 @@ func (c accG14Check) prepare(ctx context.Context, region kube.Region, ns string,
 		return fmt.Errorf("create the service account %s/%s as the controller: %w", ns, accG14Account, err)
 	}
 	for _, n := range []string{accG14NS, ns} {
-		for _, f := range []string{"rbac", "class"} {
-			manifest, err := accG13Fill(fx[f], map[string]string{"NAMESPACE": n, "NAME": vars["NAME"], "UID": vars["UID"]})
+		for f, name := range map[string]string{"rbac": vars["NAME"], "class": vars["CLASS"]} {
+			manifest, err := accG13Fill(fx[f], map[string]string{"NAMESPACE": n, "NAME": name, "UID": vars["UID"]})
 			if err == nil {
 				_, err = c.kubectl(region, ctx, strings.NewReader(manifest), "create", "-f", "-")
 			}
@@ -229,7 +274,8 @@ func (c accG14Check) prepare(ctx context.Context, region kube.Region, ns string,
 
 // create creates the pod from its fixture as its identity.
 func (c accG14Check) create(ctx context.Context, region kube.Region, p *accG14Pod, fx, vars map[string]string) error {
-	manifest, err := accG13Fill(fx[p.fixture], map[string]string{"NAMESPACE": p.ns, "NAME": p.name, "UID": vars["UID"], "CLASS": vars["CLASS"], "IMAGE": vars["IMAGE"]})
+	manifest, err := accG13Fill(fx[p.fixture], map[string]string{"NAMESPACE": p.ns, "NAME": p.name, "UID": vars["UID"],
+		"CLASS": vars["CLASS"], "IMAGE": vars["IMAGE"], "IMAGE_GUACD": vars["IMAGE_GUACD"], "IMAGE_AGENT": vars["IMAGE_AGENT"]})
 	if err != nil {
 		return err
 	}

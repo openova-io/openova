@@ -1,10 +1,20 @@
-# Fixture of check ACC-G14 (internal/suite/check_acc_g14.go): a pod of the
-# fixed shape of a session pod (ADR-0033) with service account access-session
-# and the credential volume of the mount class. Its one container runs the dial
-# image of the network checks. The check fills in ${NAMESPACE}, ${NAME}, ${UID},
-# ${CLASS} and ${IMAGE}, creates it as the access controller in namespace
-# guacamole and in its own namespace, and deletes it. The requests are what the
-# policy resource-requests asks of every container.
+# Fixture of check ACC-G14 (internal/suite/check_acc_g14.go): the session pod of
+# kind pod (ADR-0033) as the access controller builds it
+# (core/controllers/access/internal/kinds/kinds.go), because the admission
+# policy access-session-pods of bp-guacamole admits no other pod from the
+# controller. The test accesssessionpods of
+# core/cmd/cert-manager-dynadot-webhook judges this file against that policy.
+#
+# The check fills in ${NAMESPACE}, ${NAME}, ${UID}, ${IMAGE_GUACD} and
+# ${IMAGE_AGENT} (the two images the running controller names), creates it as the
+# access controller in namespace guacamole and in its own namespace, and deletes
+# it. The mount class has the name of the pod, as the policy asks.
+#
+# It belongs to no AccessSession, so it carries no annotation
+# access.openova.io/session-ref (the controller maps a pod to its session by it)
+# and its configuration is empty: the agent ends at its start without a call to
+# anything, and guacd keeps the pod Running. A container starts only after every
+# volume of its pod is mounted, so Running means that the credential was issued.
 apiVersion: v1
 kind: Pod
 metadata:
@@ -16,6 +26,8 @@ metadata:
     access.openova.io/kind: pod
     app.kubernetes.io/managed-by: access-controller
     acc-check: acc-g14
+  annotations:
+    access.openova.io/config: "{}"
 spec:
   serviceAccountName: access-session
   automountServiceAccountToken: false
@@ -31,23 +43,54 @@ spec:
     seccompProfile:
       type: RuntimeDefault
   containers:
-    - name: probe
-      image: ${IMAGE}
-      command: ["sleep", "600"]
+    - name: guacd
+      image: ${IMAGE_GUACD}
+      command: ["/opt/guacamole/sbin/guacd", "-b", "127.0.0.1", "-l", "4822", "-f"]
+      env:
+        - {name: HOME, value: /tmp}
       resources:
-        requests: {cpu: 10m, memory: 16Mi}
-        limits: {memory: 64Mi}
+        requests: {cpu: 50m, memory: 64Mi}
+        limits: {memory: 512Mi}
       securityContext:
         allowPrivilegeEscalation: false
         readOnlyRootFilesystem: true
         capabilities:
           drop: [ALL]
       volumeMounts:
+        - {name: rec, mountPath: /rec}
+        - {name: tmp, mountPath: /tmp}
+    - name: agent
+      image: ${IMAGE_AGENT}
+      ports:
+        - {name: tunnel, containerPort: 8443, protocol: TCP}
+      resources:
+        requests: {cpu: 10m, memory: 32Mi}
+        limits: {memory: 128Mi}
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities:
+          drop: [ALL]
+      volumeMounts:
+        - {name: rec, mountPath: /rec, readOnly: true}
         - {name: creds, mountPath: /var/run/secrets/openova, readOnly: true}
+        - {name: config, mountPath: /etc/access, readOnly: true}
   volumes:
+    - name: rec
+      emptyDir: {sizeLimit: 2Gi}
+    - name: tmp
+      emptyDir: {medium: Memory}
     - name: creds
       csi:
         driver: secrets-store.csi.k8s.io
         readOnly: true
         volumeAttributes:
-          secretProviderClass: ${CLASS}
+          secretProviderClass: ${NAME}
+    - name: config
+      projected:
+        sources:
+          - downwardAPI:
+              items:
+                - path: config.json
+                  fieldRef:
+                    fieldPath: metadata.annotations['access.openova.io/config']
