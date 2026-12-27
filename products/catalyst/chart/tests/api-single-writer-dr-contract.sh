@@ -184,8 +184,8 @@ if [ "$REQUEST_M" -le 0 ] || [ "$REQUEST_M" -gt "$LIMIT_M" ]; then
   exit 1
 fi
 helm template smoke . --show-only templates/api-deployment.yaml \
-  --set catalystApi.resources.requests.cpu=100m > "$TMP/api-small.yaml"
-if [ "$(cpu_of requests "$TMP/api-small.yaml")" != 100 ]; then
+  --set catalystApi.resources.requests.cpu=130m > "$TMP/api-small.yaml"
+if [ "$(cpu_of requests "$TMP/api-small.yaml")" != 130 ]; then
   echo "FAIL: catalystApi.resources.requests.cpu does not reach the Deployment." >&2
   exit 1
 fi
