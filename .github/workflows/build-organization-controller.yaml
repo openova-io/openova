@@ -41,6 +41,7 @@ on:
       - 'core/controllers/go.mod'
       - 'core/controllers/go.sum'
       - '.github/workflows/build-organization-controller.yaml'
+      - 'docs/contracts/C3-examples/**'
       # The files outside this module that the quota pin tests of
       # core/controllers/organization/internal/gitops read (their table
       # pinnedSources, plan_quota_plus_platform_stack_test.go): a change to
