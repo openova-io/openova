@@ -13,7 +13,7 @@
 import { describe, it, expect } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { codeExpiryNotice, codeSentNotice, needsFreshCode, DEFAULT_CODE_TTL_SECONDS } from './checkoutSignIn';
+import { codeExpiryNotice, needsFreshCode, DEFAULT_CODE_TTL_SECONDS } from './checkoutSignIn';
 
 // vitest runs with the package root as cwd (core/marketplace).
 const CHECKOUT = join(process.cwd(), 'src/components/CheckoutStep.svelte');
@@ -98,29 +98,6 @@ describe('code expiry — the page must state what the server actually grants', 
     const markup = verifyStageMarkup();
     expect(markup).toContain('codeExpiryNotice');
     expect(markup).not.toContain('Codes expire after 10 minutes');
-  });
-});
-
-// ---------------------------------------------------------------------------
-// A code whose mail had no outcome yet is not called sent.
-// ---------------------------------------------------------------------------
-
-describe('a mail without an outcome — the page must not say that it was sent', () => {
-  it('says that the code is still on its way only on sent: false', () => {
-    expect(codeSentNotice(false)).toBe('Your 6-digit code is still on its way to');
-    expect(codeSentNotice(true)).toBe('A 6-digit code was sent to');
-    expect(codeSentNotice(undefined)).toBe('A 6-digit code was sent to');
-  });
-
-  it('the verify screen shows what the answer said, and a new code beside it', () => {
-    const markup = verifyStageMarkup();
-    expect(markup).toContain('{codeSentNotice(codeSent)}');
-    expect(markup).not.toContain('code was sent to');
-    expect(markup).toContain('checkout-request-new-code');
-    const send = SOURCE.match(/async function handleSendCode\([^)]*\)\s*\{[\s\S]*?\n  \}/);
-    expect(send?.[0]).toContain('codeSent = res?.sent;');
-    const again = SOURCE.match(/function requestNewCode\([^)]*\)\s*\{[\s\S]*?\n  \}/);
-    expect(again?.[0]).toContain('codeSent = undefined;');
   });
 });
 

@@ -229,6 +229,8 @@ export function VerifyPinPage() {
             {mailFailed ? 'Your code was not sent' : 'Enter the verification code'}
           </h1>
           <p
+            // A new element, so that a screen reader announces the alert.
+            key={String(mailFailed)}
             role={mailFailed ? 'alert' : undefined}
             data-testid="verify-mail-state"
             className="text-[15px] text-[var(--color-text-dim)] leading-snug"

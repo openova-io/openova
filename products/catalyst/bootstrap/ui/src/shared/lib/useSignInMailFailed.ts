@@ -16,7 +16,8 @@ import { useEffect, useState } from 'react'
 import { API_BASE } from '@/shared/config/urls'
 
 const READ_EVERY_MS = 3_000
-const READ_FOR_MS = 120_000
+// Longer than the two minutes after which a connection to a silent mail server fails.
+const READ_FOR_MS = 180_000
 
 /** `requestId` is null while there is nothing to wait for. */
 export function useSignInMailFailed(requestId: string | null): boolean {

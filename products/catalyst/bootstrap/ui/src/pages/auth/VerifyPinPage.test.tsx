@@ -278,14 +278,17 @@ describe('VerifyPinPage — what it says about the mail', () => {
   it.each<[string, () => Promise<Response>]>([
     ['an API without the route', async () => new Response('404 page not found', { status: 404 })],
     ['a lost connection', async () => Promise.reject(new TypeError('Failed to fetch'))],
-  ])('keeps the code form on %s, and stops asking after two minutes', async (_name, reply) => {
+  ])('keeps the code form on %s, and stops asking after three minutes', async (_name, reply) => {
     const read = answerState(reply)
     render(<VerifyPinPage />)
-    await pass(130_000)
+    await pass(150_000)
+    const early = read.mock.calls.length
+    await pass(40_000)
     expect(said()).toBe('Your 6-digit code is still on its way to')
     expect(screen.getByTestId('pin-complete-stub')).toBeTruthy()
     const reads = read.mock.calls.length
-    expect(reads).toBeLessThanOrEqual(41)
+    expect(reads).toBeGreaterThan(early)
+    expect(reads).toBeLessThanOrEqual(61)
     await pass(60_000)
     expect(read).toHaveBeenCalledTimes(reads)
   })
