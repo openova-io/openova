@@ -2532,3 +2532,31 @@ old_name="$(yq ea -N 'select(.kind == "Cluster") | .metadata.name' "$TMP/c24-old
 grep -qx postgres <<<"$old_name" \
   || fail "a release without instance.name no longer renders the Cluster postgres: an upgrade would replace a running server by an empty one"
 echo "  PASS (no kind/name in common; a release without a name keeps the Cluster postgres)"
+
+# ── Case 25: the server's own credentials are never mirrored ─────────────────
+# CNPG copies spec.inheritedMetadata onto the Secrets it generates, among them
+# <instance>-superuser. "true" without a list of namespaces makes bp-reflector
+# copy them into EVERY namespace. An absent annotation fails too: CNPG merges
+# and never removes, so an installed server would keep "true" and its copies.
+# The -replica Cluster never carried the annotations: absent is right there.
+# Shapes: the platform's shared server (single region, two regions, the
+# topology contract) and the install of a single Organization.
+echo "[render] Case 25: the superuser and app Secrets of a server are never mirrored to another namespace"
+no_mirror() { # $1 render, $2 shape
+  local rows name allowed auto
+  rows="$(yq ea -N 'select(.kind == "Cluster") | [.metadata.name, .spec.inheritedMetadata.annotations["reflector.v1.k8s.emberstack.com/reflection-allowed"] // "absent", .spec.inheritedMetadata.annotations["reflector.v1.k8s.emberstack.com/reflection-auto-enabled"] // "absent"] | join(" ")' "$1")"
+  [ -n "$rows" ] || fail "$2: no Cluster in the render, the check would prove nothing"
+  while read -r name allowed auto; do
+    case "$name:$allowed:$auto" in
+      *:false:false|*-replica:absent:absent) ;;
+      *) fail "$2: Cluster $name hands its credential Secrets to the mirroring controller (reflection-allowed=$allowed reflection-auto-enabled=$auto, want false and false): the superuser password lands in every namespace" ;;
+    esac
+  done <<<"$rows"
+}
+for r in shared ahs c23-a-primary c23-b-standby c23-a-demoting c23-b-promote c23-a-back c23-legacy; do
+  no_mirror "$TMP/$r.yaml" "shared server ($r)"
+done
+for r in c23-org-nocontract c23-org-contract c24-shop-db c24-old; do
+  no_mirror "$TMP/$r.yaml" "server of a single Organization ($r)"
+done
+echo "  PASS (8 renders of the shared server, 4 of a single Organization: no credential Secret of a server is mirrored)"

@@ -464,16 +464,22 @@ spec:
                   protocol: TCP
     {{- end }}
   {{- end }}
-  # inheritedMetadata: CNPG propagates these onto every Secret it generates
-  # (<instance>-app, <instance>-<role>, <instance>-superuser). bp-reflector
-  # requires the SOURCE Secret to carry reflection-allowed before it copies
-  # data into a DESTINATION Secret in a consumer namespace. This is the
-  # CNPG v1.24+ mechanism (#584); setting annotations on the Cluster
-  # metadata directly does NOT propagate to generated Secrets.
+  # inheritedMetadata: CNPG writes these annotations onto the credential
+  # Secrets it generates (<instance>-app, <instance>-superuser). Those Secrets
+  # never leave this namespace: no workload elsewhere reads them. A consumer
+  # gets its own role's connection Secret, limited to its own namespace
+  # (templates/role-secrets.yaml), or a mounted file from OpenBao.
+  #
+  # The "false" is written out on purpose; do not delete the block. Earlier
+  # versions wrote "true" without a list of namespaces, which bp-reflector
+  # reads as EVERY namespace. CNPG only merges inherited annotations and never
+  # removes one, so without these lines an installed server keeps its "true"
+  # and all its copies. With "false" the operator corrects the source Secret
+  # and bp-reflector then deletes the copies it made.
   inheritedMetadata:
     annotations:
-      reflector.v1.k8s.emberstack.com/reflection-allowed: "true"
-      reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "true"
+      reflector.v1.k8s.emberstack.com/reflection-allowed: "false"
+      reflector.v1.k8s.emberstack.com/reflection-auto-enabled: "false"
 
   postgresql:
     parameters:
