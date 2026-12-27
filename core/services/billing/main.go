@@ -25,9 +25,6 @@ func main() {
 	corsOrigin := getEnv("CORS_ORIGIN", "*")
 	port := getEnv("PORT", "8085")
 	tenantURL := getEnv("TENANT_URL", "http://organization.org-services.svc.cluster.local:8083")
-	// TENANT_TOKEN_FILE — billing's projected token for the organizations
-	// service's internal routes. The chart mounts it at the default.
-	tenantTokenFile := getEnv("TENANT_TOKEN_FILE", "/var/run/secrets/openova.io/organizations/token")
 	// NOTIFICATION_SERVICE_URL — org-notification's POST /notification/send
 	// endpoint, used by D28 (voucher-issued gifting email). Default points at
 	// the in-cluster ClusterIP DNS the chart wires per sovereign.
@@ -113,11 +110,13 @@ func main() {
 	}
 	defer producer.Close()
 
+	// TENANT_TOKEN_FILE — billing's projected token for the organizations
+	// service's internal routes. The chart mounts it at the default.
 	h := &handlers.Handler{
 		Store:           billingStore,
 		Producer:        producer,
 		TenantURL:       tenantURL,
-		TenantTokenFile: tenantTokenFile,
+		TenantTokenFile: getEnv("TENANT_TOKEN_FILE", "/var/run/secrets/openova.io/organizations/token"),
 		NotificationURL: notificationURL,
 		SovereignFQDN:   sovereignFQDN,
 		NotificationClient: &http.Client{

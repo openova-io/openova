@@ -2,11 +2,9 @@ package handlers
 
 import (
 	"errors"
-	"fmt"
 	"log/slog"
 	"net/http"
 	"strings"
-	"time"
 
 	"github.com/openova-io/openova/core/services/shared/respond"
 	"github.com/openova-io/openova/core/services/shared/tokenreview"
@@ -26,20 +24,6 @@ const InternalAudience = "organizations-internal"
 // only caller.
 const InternalCaller = "system:serviceaccount:org-services:billing"
 
-// ParseTokenlessUntil reads the setting INTERNAL_TOKENLESS_UNTIL (RFC 3339),
-// see Handler.InternalTokenlessUntil. Empty is the zero time: a token is
-// demanded from the start. So is a value that does not parse, with the error.
-func ParseTokenlessUntil(value string) (time.Time, error) {
-	if value == "" {
-		return time.Time{}, nil
-	}
-	t, err := time.Parse(time.RFC3339, value)
-	if err != nil {
-		return time.Time{}, fmt.Errorf("INTERNAL_TOKENLESS_UNTIL: %w", err)
-	}
-	return t, nil
-}
-
 // internalOnly wraps every route below /tenant/internal/ in the caller check,
 // so that a route added there cannot be served without it.
 func (h *Handler) internalOnly(next http.Handler) http.Handler {
@@ -56,13 +40,21 @@ func (h *Handler) internalOnly(next http.Handler) http.Handler {
 // otherwise the status and the error text to answer with: 401 unauthenticated
 // (no bearer, no reviewer, or a token the review rejects, one of another
 // audience included), 403 forbidden (a valid token of another account), 502
-// token-review-failed (the review could not be made).
+// token-review-failed (the review could not be made). A call with no
+// Authorization header at all is admitted while billing of the release before
+// still runs (older_billing.go); 502 caller-check-failed when that cannot be read.
 func (h *Handler) internalCallerRefusal(r *http.Request) (int, string) {
 	auth := r.Header.Get("Authorization")
-	if auth == "" && time.Now().Before(h.InternalTokenlessUntil) {
-		slog.Warn("internal route: call without a token admitted during the upgrade",
-			"path", r.URL.Path, "until", h.InternalTokenlessUntil)
-		return 0, ""
+	if auth == "" && h.OlderBillingRuns != nil {
+		older, err := h.OlderBillingRuns(r.Context())
+		if err != nil {
+			slog.Error("internal route: cannot tell whether an older billing still runs", "path", r.URL.Path, "error", err)
+			return http.StatusBadGateway, "caller-check-failed"
+		}
+		if older {
+			slog.Warn("internal route: call without a token admitted, billing of the release before still runs", "path", r.URL.Path)
+			return 0, ""
+		}
 	}
 	token, isBearer := strings.CutPrefix(auth, "Bearer ")
 	token = strings.TrimSpace(token)

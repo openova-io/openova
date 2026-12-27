@@ -85,11 +85,11 @@ type Handler struct {
 	// InternalReviewer judges the bearer of the internal routes with a
 	// TokenReview (internal_caller.go). A nil reviewer refuses every token.
 	InternalReviewer tokenreview.TokenReviewer
-	// InternalTokenlessUntil: before this moment an internal call that carries
-	// no Authorization header at all is admitted. The chart sets it only in
-	// the upgrade that first gives billing its token, because the billing Pod
-	// of the release before still answers then. Zero: a token is demanded.
-	InternalTokenlessUntil time.Time
+	// OlderBillingRuns tells whether a billing Pod of a release without the
+	// internal routes' token still exists (older_billing.go). While it does, an
+	// internal call that carries no Authorization header at all is admitted.
+	// Nil: a token is demanded.
+	OlderBillingRuns func(context.Context) (bool, error)
 	// Producer is the broker publisher used to emit tenant lifecycle
 	// events (tenant.created, tenant.deleted, tenant.app_install_requested,
 	// tenant.app_uninstall_requested). Type is the BrokerPublisher
