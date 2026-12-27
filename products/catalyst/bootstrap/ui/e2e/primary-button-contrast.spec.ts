@@ -14,31 +14,35 @@
  *   - its text has at least 4.5:1 against it (WCAG 2.2 AA, 1.4.3).
  *
  * The filled buttons of the resource list and of the apply page do not use the
- * shared button component, so they are held to the same contract here.
+ * shared button component, so they are held to the same contract here. So is
+ * the text of the converging pill in the header of every console page.
  */
 
 import { test, expect, type Locator, type Page } from '@playwright/test'
 
 interface Painted {
-  /** Alpha of the background, 0 to 1. */
+  /** Alpha of the element's own background, 0 to 1. */
   alpha: number
-  /** WCAG 2.2 contrast ratio of the text against the background. */
+  /** WCAG 2.2 contrast ratio of the text against the ground the user sees. */
   contrast: number
 }
 
 /**
  * The computed colours, resolved to sRGB bytes by a canvas, so that the test
  * does not depend on the notation (rgb, oklch, color-mix) the browser reports.
+ * A translucent background is laid over those of the elements around it.
  */
-async function painted(button: Locator): Promise<Painted> {
-  return button.evaluate((el) => {
+async function painted(element: Locator): Promise<Painted> {
+  return element.evaluate((el) => {
     const canvas = document.createElement('canvas')
     canvas.width = canvas.height = 1
     const ctx = canvas.getContext('2d', { willReadFrequently: true })!
-    const bytes = (color: string) => {
+    const bytes = (...layers: string[]) => {
       ctx.clearRect(0, 0, 1, 1)
-      ctx.fillStyle = color
-      ctx.fillRect(0, 0, 1, 1)
+      for (const color of layers) {
+        ctx.fillStyle = color
+        ctx.fillRect(0, 0, 1, 1)
+      }
       return Array.from(ctx.getImageData(0, 0, 1, 1).data)
     }
     const luminance = (rgb: number[]) => {
@@ -50,7 +54,12 @@ async function painted(button: Locator): Promise<Painted> {
     }
     const style = getComputedStyle(el)
     const fill = bytes(style.backgroundColor)
-    const [high, low] = [luminance(bytes(style.color)), luminance(fill)].sort((a, b) => b - a)
+    const layers: string[] = []
+    for (let node: Element | null = el; node; node = node.parentElement) {
+      layers.unshift(getComputedStyle(node).backgroundColor)
+    }
+    const ground = bytes(...layers)
+    const [high, low] = [luminance(bytes(style.color)), luminance(ground)].sort((a, b) => b - a)
     return { alpha: fill[3] / 255, contrast: (high + 0.05) / (low + 0.05) }
   })
 }
@@ -131,6 +140,16 @@ for (const theme of ['dark', 'light'] as const) {
   test(`"Apply YAML" of the resource list is readable in the ${theme} theme`, async ({ page }) => {
     await openResourcePage(page, theme, '/app/example/resources')
     await expectReadableInEveryState(page, page.getByTestId('resources-apply-cta'))
+  })
+
+  test(`the converging pill is readable in the ${theme} theme`, async ({ page }) => {
+    // An answer without a status reads as converging, never as ready.
+    await openResourcePage(page, theme, '/app/example/resources')
+    const pill = page.getByTestId('readiness-chip')
+    await expect(pill).toHaveAttribute('data-state', 'converging')
+    const { alpha, contrast } = await painted(pill)
+    expect(alpha, 'the pill has a tint').toBeGreaterThan(0)
+    expect(contrast, 'text against the tint').toBeGreaterThanOrEqual(4.5)
   })
 
   test(`"Apply" of the apply page is readable in the ${theme} theme`, async ({ page }) => {
