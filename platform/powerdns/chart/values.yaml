@@ -135,17 +135,20 @@ generatedSecrets:
   # own, not the transfer key: it may update the zones and may not transfer
   # them, and it is replaced alone. The name server ties a key to whole zones,
   # not to names: it can change any record of the zones of this Sovereign.
-  # The primary region generates it once, into its own store and each peer's.
+  # The primary region generates it once, into its own store, and sends the
+  # value of its own Secret to each peer's store, so it is equal everywhere.
   # cert-manager reads its key only from a Secret in its own namespace, so in
   # every region the Secret acme-solver-key is mirrored there and nowhere
   # else; the name server's Jobs read the mounted copy. 64 letters and digits,
-  # a valid base64 secret for hmac-sha256. A new key is a new epoch.
+  # a valid base64 secret for hmac-sha256. A new key is a new epoch. Epoch 1
+  # was generated into every region's store by one push, which could leave the
+  # regions with two values: nothing reads it any more.
   # onlyWithPeers: rendered when the own zone is delegated and `regions.json`
   # lists two or more regions, else not at all.
   acme-solver-key:
     delivery: synced
     registerId: acme-solver-key
-    epoch: 1
+    epoch: 2
     onlyWithPeers: true
     sharedAcrossRegions: true
     length: 64

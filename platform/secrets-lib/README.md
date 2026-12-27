@@ -203,9 +203,18 @@ generatedSecrets:
   epoch of a seeded value writes the Secret's value again at the new path
   while that Secret exists: to rotate, drop `seedFrom` with the raise.
 - **synced** — Password generator and PushSecret (`IfNotExists`) into
-  SecretStore `openbao` at `openova/apps/<ns>/<name>/e<epoch>`, plus
-  ClusterSecretStore `vault-<peer>` per peer in the primary; ExternalSecret
-  `<name>` with the register id. The PushSecret has `deletionPolicy: None`:
+  SecretStore `openbao` at `openova/apps/<ns>/<name>/e<epoch>`; ExternalSecret
+  `<name>` with the register id. A shared value with peers is generated into the
+  primary's own store alone: a second PushSecret, `<name>-e<epoch>-peers`
+  (`Replace`), sends the value of Secret `<name>` to ClusterSecretStore
+  `vault-<peer>` per peer. One push with a generator source must not name two
+  stores: External Secrets makes a new value at each attempt, so a store that
+  was not reachable at the first attempt would get, and with `IfNotExists` keep,
+  another value than the first. The push reads the Secret's key
+  `password-e<epoch>`, so after an epoch raise it waits for the new value and
+  never sends the old one; in every region the Secret holds the key `epoch`, for
+  which the birth Job of a `mountedCopies` entry waits. No value joins such a
+  value (the render fails). Each PushSecret has `deletionPolicy: None`:
   no finalizer, and the born value stays in the store when the PushSecret is
   deleted (an epoch raise, a roll back, the namespace deleted); a later roll
   forward finds it. With `Delete` the finalizer sends a DELETE on the data
@@ -332,7 +341,8 @@ generatedSecrets:
   merged in the template would hide from a reader of the chart, and from the
   guards, which values the library receives. A value that joins it is
   `onlyWithPeers` too: without peers the join names a value that is not there
-  and the render fails. Absent or `false`: as before, byte for byte.
+  and the render fails. A synced value of it that the regions share is joined
+  by none. Absent or `false`: as before, byte for byte.
 - **The birth identity is always per release**: ServiceAccount
   `<release>-secrets-birth` (the birth and seed Jobs run as it) and, with a
   seed, Role and RoleBinding `<release>-secrets-birth-seed`, whatever
@@ -408,7 +418,8 @@ generatedSecrets:
 The render fails on a missing or unknown `delivery`, a synced value without
 `registerId` (or a mounted one with it), a mounted `scope: sa` value without
 `serviceAccount`, `mountedCopies` on a mounted value, an epoch below 1, a
-name outside `[a-z0-9-]+`, a shared value for peers without `self`, `key` or
+name outside `[a-z0-9-]+`, a shared value for peers without `self`, a join of a
+generated synced value that is shared with peers, `key` or
 `placeholder` on a synced value, an empty or malformed `key`, a `placeholder`
 that is not a boolean, a placeholder with `length` or `symbols`, a
 `namespace` that is not a namespace name (a DNS label; an empty string too),
@@ -535,6 +546,11 @@ readers sets `openova.secrets.birthReaders` to that same list of its region
   `x3_test.go` (T1 to T7) in the envtest suite of the pinned External
   Secrets. It builds External Secrets, so no workflow runs it: run it again
   when the pin moves.
+- `chart/tests/eso-peer-push/run.sh <work directory>` — why a shared synced
+  value is pushed to the peers from the primary's own Secret:
+  `peer_push_test.go` (P1 to P4) runs the push controller of the pinned
+  External Secrets against a peer store that is not reachable at first, or
+  holds another value. No workflow runs it either.
 - `chart/tests/birth-live.sh` — the birth script against two real OpenBao
   servers configured by bp-openbao's own reconciler: present in every region
   after one run, a second run changes nothing, the create-only rights, the
