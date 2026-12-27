@@ -16,6 +16,7 @@ func TestTakenSlugRefusal(t *testing.T) {
 		change(&c)
 		return &c
 	}
+	offered := func(domain string) bool { return domain != "gone.example" }
 	for _, tc := range []struct {
 		name     string
 		holder   *store.Tenant
@@ -30,26 +31,20 @@ func TestTakenSlugRefusal(t *testing.T) {
 		{"the record is gone", nil, "one.example", true, slugTaken},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := takenSlugRefusal(tc.holder, "u-1", tc.domain, tc.deferred); got != tc.want {
+			if got := takenSlugRefusal(tc.holder, "u-1", tc.domain, tc.deferred, offered); got != tc.want {
 				t.Fatalf("refusal = %q, want %q", got, tc.want)
 			}
 		})
 	}
-	got := takenSlugRefusal(&parked, "u-1", "two.example", true)
+	got := takenSlugRefusal(&parked, "u-1", "two.example", true, offered)
 	if !strings.Contains(got, `under "one.example"`) || got == slugTaken {
 		t.Fatalf("a changed domain: refusal = %q, want the domain he holds", got)
 	}
-}
-
-// An unpaid order taken up with another package: the plan that runs is the one
-// of the order that was paid.
-func TestApplyLaunchCommerce_ThePaidPackageSetsThePlan(t *testing.T) {
-	tn := store.Tenant{PlanID: "l", PackageSKU: "plan.l"}
-	delta := applyLaunchCommerce(&tn, launchRequest{PackageSKU: "plan.s"})
-	if tn.PlanID != "s" || delta.PlanID != "s" {
-		t.Fatalf("plan = %q, delta %q, want s", tn.PlanID, delta.PlanID)
-	}
-	if again := applyLaunchCommerce(&tn, launchRequest{PackageSKU: "plan.s"}); again.PlanID != "" {
-		t.Fatalf("an unchanged plan is written again: %q", again.PlanID)
+	// A domain the pool no longer offers is no advice, nor is an empty one.
+	for _, domain := range []string{"gone.example", ""} {
+		got := takenSlugRefusal(with(func(c *store.Tenant) { c.ParentDomain = domain }), "u-1", "two.example", true, offered)
+		if !strings.Contains(got, "Choose another name.") || strings.Contains(got, "gone.example") || strings.Contains(got, `""`) {
+			t.Errorf("held under %q: refusal = %q, want the advice of another name alone", domain, got)
+		}
 	}
 }

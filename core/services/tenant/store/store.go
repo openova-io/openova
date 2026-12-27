@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -59,7 +60,7 @@ type Tenant struct {
 	// (core/marketplace/src/lib/cart.ts): catalog add-on ids, or BSS add-on
 	// SKUs such as "addon.backup" when the Sovereign's BSS published the
 	// package document (#6971). Billing's settlement launch merges the priced
-	// `addon.*` SKUs into it (SetCommerce). The `tenant.created` emitter
+	// `addon.*` SKUs into it (LaunchTenant). The `tenant.created` emitter
 	// filters it through events.BSSAddonSKUs so the Organization CR carries
 	// BSS SKUs only.
 	AddOns    []string `bson:"addons" json:"addons"`
@@ -106,9 +107,15 @@ type Tenant struct {
 	// console host is mis-derived to console.<slug>.omantel.biz (unreachable)
 	// so every org-create lands on a dead host. Empty on legacy records
 	// (callers fall back to the Sovereign FQDN, preserving back-compat).
-	ParentDomain  string    `bson:"parent_domain,omitempty" json:"parent_domain,omitempty"`
-	CustomDomains []string  `bson:"custom_domains" json:"custom_domains"`
-	Status        string    `bson:"status" json:"status"` // active, suspended, provisioning, deleted
+	ParentDomain  string   `bson:"parent_domain,omitempty" json:"parent_domain,omitempty"`
+	CustomDomains []string `bson:"custom_domains" json:"custom_domains"`
+	// Topology is the topology of the paid order ("single-region" or
+	// "active-hot-standby"), written by LaunchTenant.
+	Topology string `bson:"topology,omitempty" json:"topology,omitempty"`
+	Status   string `bson:"status" json:"status"` // pending_payment, provisioning, active, failed, suspended, deleted
+	// FailureReason says why a launched Organization could not be made. Set
+	// with the status failed (EndLaunch), removed by the next launch.
+	FailureReason string    `bson:"failure_reason,omitempty" json:"failure_reason,omitempty"`
 	CreatedAt     time.Time `bson:"created_at" json:"created_at"`
 	UpdatedAt     time.Time `bson:"updated_at" json:"updated_at"`
 }
@@ -222,7 +229,7 @@ func (s *Store) UpdateTenantStatus(ctx context.Context, id, status string) error
 	update := bson.D{{Key: "$set", Value: bson.D{
 		{Key: "status", Value: status},
 		{Key: "updated_at", Value: time.Now().UTC()},
-	}}}
+	}}, {Key: "$unset", Value: bson.D{{Key: "failure_reason", Value: ""}}}}
 	res, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
 	if err != nil {
 		return fmt.Errorf("store: update tenant status %s: %w", id, err)
@@ -233,41 +240,26 @@ func (s *Store) UpdateTenantStatus(ctx context.Context, id, status string) error
 	return nil
 }
 
-// TryTransitionTenantStatus atomically flips a tenant's status from `from` to
-// `to`, but ONLY if it currently equals `from`. It returns true iff the row was
-// matched-and-updated (i.e. this caller won the transition), false if the
-// tenant's status was not `from` (already transitioned by a concurrent caller,
-// or never in that state). This is the idempotency + race guard for the #4956
-// deferred launch: the settlement trigger flips `pending_payment → provisioning`
-// exactly once even if billing dispatches order.placed more than once (credit +
-// Stripe-retry), so the Org CR / cart-install fire a single time.
-func (s *Store) TryTransitionTenantStatus(ctx context.Context, id, from, to string) (bool, error) {
-	update := bson.D{{Key: "$set", Value: bson.D{
-		{Key: "status", Value: to},
-		{Key: "updated_at", Value: time.Now().UTC()},
-	}}}
-	res, err := s.tenants().UpdateOne(ctx,
-		bson.D{{Key: "_id", Value: id}, {Key: "status", Value: from}}, update)
-	if err != nil {
-		return false, fmt.Errorf("store: transition tenant status %s (%s→%s): %w", id, from, to, err)
-	}
-	return res.ModifiedCount > 0, nil
-}
-
 // Commerce is the purchase billing hands this service at settlement
-// (#6971 item 8): the fields SetCommerce writes onto a Tenant record. Empty scalars
-// are left untouched (never cleared); Addons are ADDED to the cart list, never
-// removed, so a re-delivered settlement is a no-op.
+// (#6971 item 8): the fields LaunchTenant writes onto a Tenant record.
+//
+// With a Cart it is the WHOLE paid order: the cart replaces the record's, and
+// a field the order does not have is removed from the record. An unpaid order
+// can be taken up again with another cart while the first one is being paid,
+// so what the record holds at that moment is no statement of what was paid.
+// Without a Cart (a billing service of an earlier release) empty scalars leave
+// the record's value alone and Addons are added to its list.
 type Commerce struct {
-	// PlanID is set only when the paid package differs from the stored plan.
+	Cart *Cart
+	// PlanID is the slug of the paid plan; an empty one is never written.
 	PlanID      string
 	PackageSKU  string
 	PriceSource string
 	OrderID     string
 	Addons      []string
 	// OverageMode / GrowCeiling / SpendLimitMonth are $set when non-empty.
-	// ClearGrow $unsets grow_ceiling and spend_limit_month: the order says
-	// capped, so a create-time grow ceiling or spend limit no longer holds.
+	// ClearGrow $unsets the grow_ceiling and spend_limit_month the order does
+	// not carry: a create-time grow ceiling or spend limit no longer holds.
 	OverageMode     string
 	GrowCeiling     *events.GrowCeiling
 	SpendLimitMonth string
@@ -276,55 +268,53 @@ type Commerce struct {
 	PrepaidAmount string
 }
 
-// IsZero reports whether the Commerce carries nothing to write.
-func (c Commerce) IsZero() bool {
-	return c.PlanID == "" && c.PackageSKU == "" && c.PriceSource == "" && c.OrderID == "" && len(c.Addons) == 0 &&
-		c.OverageMode == "" && c.GrowCeiling.IsZero() && c.SpendLimitMonth == "" && !c.ClearGrow &&
-		c.PrepaidAmount == ""
+// Cart is what the paid order bought beside its plan.
+type Cart struct {
+	Apps     []string
+	AddOns   []string
+	Topology string
 }
 
-// commerceUpdate is the targeted update SetCommerce sends. Pure, so the
-// update shape is unit-tested without a database.
-func commerceUpdate(c Commerce, now time.Time) bson.D {
-	setFields := bson.D{{Key: "updated_at", Value: now}}
-	if c.PlanID != "" {
-		setFields = append(setFields, bson.E{Key: "plan_id", Value: c.PlanID})
-	}
-	if c.PackageSKU != "" {
-		setFields = append(setFields, bson.E{Key: "package_sku", Value: c.PackageSKU})
-	}
-	if c.PriceSource != "" {
-		setFields = append(setFields, bson.E{Key: "price_source", Value: c.PriceSource})
-	}
-	if c.OrderID != "" {
-		setFields = append(setFields, bson.E{Key: "order_id", Value: c.OrderID})
-	}
-	if c.OverageMode != "" {
-		setFields = append(setFields, bson.E{Key: "overage_mode", Value: c.OverageMode})
-	}
-	if !c.GrowCeiling.IsZero() {
-		setFields = append(setFields, bson.E{Key: "grow_ceiling", Value: *c.GrowCeiling})
-	}
-	if c.SpendLimitMonth != "" {
-		setFields = append(setFields, bson.E{Key: "spend_limit_month", Value: c.SpendLimitMonth})
-	}
-	if c.PrepaidAmount != "" {
-		setFields = append(setFields, bson.E{Key: "prepaid_amount", Value: c.PrepaidAmount})
-	}
-	update := bson.D{{Key: "$set", Value: setFields}}
-	if c.ClearGrow {
-		unset := bson.D{}
-		if c.GrowCeiling.IsZero() {
-			unset = append(unset, bson.E{Key: "grow_ceiling", Value: ""})
-		}
-		if c.SpendLimitMonth == "" {
-			unset = append(unset, bson.E{Key: "spend_limit_month", Value: ""})
-		}
-		if len(unset) > 0 {
-			update = append(update, bson.E{Key: "$unset", Value: unset})
+// topologyStandby is the one topology that keeps a standby in a second region.
+const topologyStandby = "active-hot-standby"
+
+// launchUpdate is the ONE update of a launch: the new status together with the
+// purchase. Every value comes from the order, none from an earlier read of the
+// record. Pure, so its shape is unit-tested without a database.
+func launchUpdate(c Commerce, to string, now time.Time) bson.D {
+	set := bson.D{{Key: "status", Value: to}, {Key: "updated_at", Value: now}}
+	unset := bson.D{{Key: "failure_reason", Value: ""}}
+	field := func(key string, value any, present, drop bool) {
+		switch {
+		case present:
+			set = append(set, bson.E{Key: key, Value: value})
+		case drop:
+			unset = append(unset, bson.E{Key: key, Value: ""})
 		}
 	}
-	if len(c.Addons) > 0 {
+	whole := c.Cart != nil
+	field("plan_id", c.PlanID, c.PlanID != "", false)
+	field("package_sku", c.PackageSKU, c.PackageSKU != "", whole)
+	field("price_source", c.PriceSource, c.PriceSource != "", whole)
+	field("order_id", c.OrderID, c.OrderID != "", whole)
+	field("overage_mode", c.OverageMode, c.OverageMode != "", whole)
+	hasCeiling := c.GrowCeiling != nil && !c.GrowCeiling.IsZero()
+	field("grow_ceiling", c.GrowCeiling, hasCeiling, whole || c.ClearGrow)
+	field("spend_limit_month", c.SpendLimitMonth, c.SpendLimitMonth != "", whole || c.ClearGrow)
+	field("prepaid_amount", c.PrepaidAmount, c.PrepaidAmount != "", whole)
+	if whole {
+		set = append(set,
+			bson.E{Key: "apps", Value: append([]string{}, c.Cart.Apps...)},
+			bson.E{Key: "addons", Value: append([]string{}, c.Cart.AddOns...)})
+		field("topology", c.Cart.Topology, c.Cart.Topology != "", true)
+		if c.Cart.Topology != topologyStandby {
+			// The storefront keeps the choice of a standby in this app config
+			// too; the order that was paid has none.
+			unset = append(unset, bson.E{Key: "app_configs.postgres.active_hot_standby", Value: ""})
+		}
+	}
+	update := bson.D{{Key: "$set", Value: set}, {Key: "$unset", Value: unset}}
+	if !whole && len(c.Addons) > 0 {
 		update = append(update, bson.E{Key: "$addToSet", Value: bson.D{
 			{Key: "addons", Value: bson.D{{Key: "$each", Value: c.Addons}}},
 		}})
@@ -332,30 +322,48 @@ func commerceUpdate(c Commerce, now time.Time) bson.D {
 	return update
 }
 
-// SetCommerce stamps the purchase onto a Tenant record in ONE targeted update:
-// `$set` for each non-empty scalar (package_sku / price_source / order_id /
-// overage_mode / grow_ceiling / spend_limit_month / prepaid_amount), `$unset` of the grow
-// fields when the order is capped (ClearGrow), and `$addToSet $each` for the
-// add-on SKUs. Targeted rather than the
-// whole-document UpdateTenant so a concurrent day-2 AtomicAppendApps on the
-// same record is not overwritten (the lost-update class dod-chaos scenario7
-// found). Idempotent: $addToSet ignores SKUs already present and re-setting
-// the same scalar is a no-op, so billing's redelivered settlement (credit +
-// Stripe-retry, #4956) leaves the record unchanged. A zero Commerce returns
-// nil without a round-trip.
-func (s *Store) SetCommerce(ctx context.Context, id string, c Commerce) error {
-	if id == "" || c.IsZero() {
-		return nil
+// LaunchTenant moves a tenant from the status `from` to `to` and stamps the
+// purchase onto it in ONE conditional update, and returns the record as it is
+// after it. nil: the tenant does not have the status `from` (or does not
+// exist) and nothing was written. A repeated settlement therefore launches
+// once (#4956), and no retake of the unpaid order can come between the change
+// of the status and the contents that are launched.
+func (s *Store) LaunchTenant(ctx context.Context, id, from, to string, c Commerce) (*Tenant, error) {
+	var t Tenant
+	err := s.tenants().FindOneAndUpdate(ctx,
+		statusFilter(id, from),
+		launchUpdate(c, to, time.Now().UTC()),
+		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&t)
+	if errors.Is(err, mongo.ErrNoDocuments) {
+		return nil, nil
 	}
-	update := commerceUpdate(c, time.Now().UTC())
-	res, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
 	if err != nil {
-		return fmt.Errorf("store: set commerce %s: %w", id, err)
+		return nil, fmt.Errorf("store: launch tenant %s (%s to %s): %w", id, from, to, err)
 	}
-	if res.MatchedCount == 0 {
-		return fmt.Errorf("store: set commerce: organization %s not found", id)
+	return &t, nil
+}
+
+// EndLaunch gives a tenant that has the status `from` the status `to` and the
+// reason the launch did not succeed. false: the tenant has another status (it
+// runs, or was deleted meanwhile) and keeps it.
+func (s *Store) EndLaunch(ctx context.Context, id, from, to, reason string) (bool, error) {
+	res, err := s.tenants().UpdateOne(ctx, statusFilter(id, from), endLaunchUpdate(to, reason, time.Now().UTC()))
+	if err != nil {
+		return false, fmt.Errorf("store: end the launch of tenant %s (%s to %s): %w", id, from, to, err)
 	}
-	return nil
+	return res.MatchedCount > 0, nil
+}
+
+func statusFilter(id, status string) bson.D {
+	return bson.D{{Key: "_id", Value: id}, {Key: "status", Value: status}}
+}
+
+func endLaunchUpdate(to, reason string, now time.Time) bson.D {
+	return bson.D{{Key: "$set", Value: bson.D{
+		{Key: "status", Value: to},
+		{Key: "failure_reason", Value: reason},
+		{Key: "updated_at", Value: now},
+	}}}
 }
 
 // SetAppState sets AppStates[appID] = state on the given tenant.

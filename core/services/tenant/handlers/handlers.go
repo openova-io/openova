@@ -350,7 +350,7 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 			respond.Error(w, http.StatusInternalServerError, "failed to check slug availability")
 			return
 		}
-		if refusal := takenSlugRefusal(holder, userID, parentDomain, body.DeferLaunch); refusal != "" {
+		if refusal := takenSlugRefusal(holder, userID, parentDomain, body.DeferLaunch, h.domainOffered); refusal != "" {
 			respond.Error(w, http.StatusConflict, refusal)
 			return
 		}
@@ -445,7 +445,10 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 	// endpoint; every non-funnel caller (BSS door, direct API) leaves it false
 	// and launches immediately, exactly as before.
 	if !body.DeferLaunch {
-		h.launchTenant(r.Context(), tenant)
+		if err := h.launchTenant(r.Context(), tenant); err != nil {
+			slog.Error("CreateOrg: the launch was not announced; an administrator can launch it again",
+				"tenant_id", tenant.ID, "error", err)
+		}
 	} else {
 		slog.Info("CreateOrg: deferred launch — Org parked at pending_payment until billing settles (#4956)",
 			"tenant_id", tenant.ID, "slug", tenant.Slug, "apps", tenant.Apps)
@@ -484,7 +487,9 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 // is excluded (no Application template). When the Catalog client is unwired
 // (capacity was validated at checkout, the consumer resolves slugs itself) the
 // helper still dispatches the raw cart slugs so provisioning can render them.
-func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant) {
+//
+// run marks a repeated launch (launchTenantRun): it makes the keys new.
+func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant, run string) {
 	if t == nil || len(t.Apps) == 0 {
 		return
 	}
@@ -546,6 +551,9 @@ func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant
 		// Mirror InstallApp's dispatch shape exactly so the provisioning service
 		// dedups + renders identically across the funnel and day-2 doors.
 		idempotencyKey := t.ID + ":cart:" + slug
+		if run != "" {
+			idempotencyKey += ":" + run
+		}
 		payload := map[string]any{
 			"tenant_id":       t.ID,
 			"tenant_slug":     t.Subdomain,
@@ -575,266 +583,6 @@ func (h *Handler) dispatchFunnelCartInstall(ctx context.Context, t *store.Tenant
 		slog.Info("funnel cart-install: dispatched cart app",
 			"tenant_id", t.ID, "slug", t.Subdomain, "app", slug)
 	}
-}
-
-// launchTenant fires the provisioning triggers for a tenant: the
-// `tenant.created` event (→ provisioning mints the Organization CR → the
-// org-controller renders the boundary ns + vCluster + network policies) and the
-// funnel cart-install (→ the customer's purchased Applications land in the
-// per-Org gitops tree).
-//
-// #4956 — this is the SINGLE place the funnel Org is provisioned. On the
-// immediate path (defer_launch=false) CreateOrg calls it inline; on the
-// deferred path it is called by InternalLaunchTenant ONLY after billing
-// settlement, so a checkout that 400s / is abandoned can never leave a
-// provisioned Org behind. owner_email is read off the persisted tenant (not
-// the request), so the deferred call — which runs server-to-server with no
-// user context — still emits a complete tenant.created. Best-effort +
-// non-blocking: broker outages log loud but never fail
-// the caller (the Org shell already exists; the day-2 page / redelivery
-// recover).
-func (h *Handler) launchTenant(ctx context.Context, t *store.Tenant) {
-	if t == nil {
-		return
-	}
-	// #3687 (fold #3690/#3673): emit the ONE canonical
-	// events.TenantCreatedPayload — the same struct the provisioning consumer
-	// decodes into and the bootstrap-API funnel maps onto. Tier / BillingMode
-	// stay empty here (the Organization-pool wizard default); the consumer
-	// applies the canonical defaults (tier→"org", billing→"real").
-	//
-	// #4176/#4179: ParentDomain is carried through so the provisioning consumer
-	// can create the per-Org `console.<slug>.<parent_domain>` record + HTTPRoute.
-	//
-	// #6971 item 8: the purchase rides along — package sku, the BSS add-on
-	// SKUs (events.BSSAddonSKUs filters the catalog ids out of the cart's one
-	// list), price provenance and the order id — so the provisioning consumer
-	// stamps spec.commerce on the Organization CR. All read off the PERSISTED
-	// store.Tenant record: on the deferred path billing's settlement body landed them via
-	// SetCommerce before this runs. Legacy records carry none → `omitempty`
-	// keeps the wire bytes identical to before.
-	tenantCreatedPayload := events.NewTenantCreatedPayload(
-		t.ID, t.Slug, t.Name, t.OwnerID, t.OwnerEmail,
-		t.PlanID, "", "", t.ParentDomain).
-		WithCommerce(events.TenantCommerce{
-			PackageSKU:  t.PackageSKU,
-			Addons:      t.AddOns,
-			PriceSource: t.PriceSource,
-			OrderID:     t.OrderID,
-			// Overage (founder model 2026-10-10) — same rule: legacy records
-			// carry none, so the wire bytes stay as before.
-			OverageMode:     t.OverageMode,
-			GrowCeiling:     t.GrowCeiling,
-			SpendLimitMonth: t.SpendLimitMonth,
-			PrepaidAmount:   t.PrepaidAmount,
-		})
-	if evt, err := events.NewEvent("tenant.created", "tenant-service", t.ID, tenantCreatedPayload); err == nil {
-		pubCtx, pubCancel := context.WithTimeout(context.Background(), 3*time.Second)
-		if pubErr := h.Producer.Publish(pubCtx, "org.tenant.events", evt); pubErr != nil {
-			slog.Error("failed to publish tenant.created event", "tenant_id", t.ID, "error", pubErr)
-		}
-		pubCancel()
-	}
-
-	// Funnel cart-placement (#4360): render each deployable cart app into the
-	// per-Org gitops tree. Absent here, the customer's purchased apps never land
-	// (the vcluster/apps tree carried only networkpolicy.yaml).
-	h.dispatchFunnelCartInstall(ctx, t)
-}
-
-// InternalLaunchTenant transitions a DEFERRED (pending_payment) Org to
-// provisioning and fires its launch — the settlement gate for #4956. It is
-// called SERVER-TO-SERVER by the billing service from dispatchOrderPlaced once a
-// checkout settles (credit-only OR Stripe webhook), so an Org launches iff its
-// order was actually placed.
-//
-// Security: this lives under `/tenant/internal/*`, which both edge gateways 401
-// externally (see main.go's JWT-bypass note) — it is reachable only by
-// in-cluster callers, never the browser. So the customer CANNOT self-launch to
-// skip payment; only billing (post-settlement) can.
-//
-// Idempotent + race-safe: the pending_payment→provisioning transition is a
-// conditional atomic store update, so repeated settlement dispatches (credit +
-// Stripe retry) launch exactly once. A tenant already past pending_payment
-// (immediate-launch caller, or a second settlement) is a benign 200 no-op. The
-// downstream tenant.created (409 AlreadyExists) + cart-install (idempotency-key)
-// dedups are the defence-in-depth backstop.
-//
-// #6971 item 8 — the body is OPTIONAL and carries the settled order's
-// purchase (launchRequest). Billing is the only caller and the order is the
-// source, so when present these WIN over whatever POST /tenant/orgs stamped
-// at create time; they are persisted (SetCommerce) BEFORE launchTenant runs
-// so the tenant.created payload — and the Organization CR minted from it —
-// carry spec.commerce. An absent or empty body is the pre-#6971 call and
-// launches exactly as before. A malformed body is logged and IGNORED, never
-// 400'd: the launch is the money-critical action, and refusing it would park
-// a PAID Org at pending_payment for the reconciler to retry against the same
-// malformed body forever.
-func (h *Handler) InternalLaunchTenant(w http.ResponseWriter, r *http.Request) {
-	id := r.PathValue("id")
-	if id == "" {
-		respond.Error(w, http.StatusBadRequest, "tenant id is required")
-		return
-	}
-	launch := decodeLaunchRequest(r.Body, id)
-
-	t, err := h.Store.GetTenant(r.Context(), id)
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to fetch tenant")
-		return
-	}
-	if t == nil {
-		respond.Error(w, http.StatusNotFound, "tenant not found")
-		return
-	}
-
-	// Only a pending_payment Org is launchable here. Win the atomic transition
-	// before firing the triggers so a concurrent settlement dispatch can't
-	// double-launch.
-	won, err := h.Store.TryTransitionTenantStatus(r.Context(), id, statusPendingPayment, "provisioning")
-	if err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to transition tenant status")
-		return
-	}
-	if !won {
-		// Already launched (immediate caller or a prior settlement) — benign.
-		slog.Info("internal launch: tenant not in pending_payment — no-op",
-			"tenant_id", id, "status", t.Status)
-		respond.JSON(w, http.StatusOK, map[string]any{
-			"id": id, "launched": false, "status": t.Status,
-		})
-		return
-	}
-
-	// Stamp the order's purchase onto the record first, so the launch below
-	// emits it. A persist failure is logged loud and does NOT stop the launch —
-	// the in-memory store.Tenant already carries the fields, so the CR still gets
-	// them; only the Mongo record lags, and the next settlement redelivery
-	// re-offers the same idempotent write.
-	if delta := applyLaunchCommerce(t, launch); !delta.IsZero() {
-		if err := h.Store.SetCommerce(r.Context(), id, delta); err != nil {
-			slog.Error("internal launch: persisting the order's purchase failed — launching anyway, record lags the CR (#6971)",
-				"tenant_id", id, "order_id", launch.OrderID, "error", err)
-		}
-	}
-
-	t.Status = "provisioning"
-	slog.Info("internal launch: billing settlement — launching deferred Org (#4956)",
-		"tenant_id", id, "slug", t.Slug, "apps", t.Apps,
-		"order_id", t.OrderID, "package_sku", t.PackageSKU)
-	h.launchTenant(r.Context(), t)
-	respond.JSON(w, http.StatusOK, map[string]any{
-		"id": id, "launched": true, "status": "provisioning",
-	})
-}
-
-// launchRequest is the optional POST /tenant/internal/tenants/{id}/launch
-// body billing sends at settlement (#6971 item 8): the settled order's
-// purchase. Wire names match the order.placed event and the tenant.created
-// payload so the same four fields read the same everywhere.
-type launchRequest struct {
-	OrderID     string   `json:"order_id"`
-	PackageSKU  string   `json:"package_sku"`
-	PriceSource string   `json:"price_source"`
-	Addons      []string `json:"addons"`
-	// Overage — billing sends overage_mode on every package order ("capped"
-	// explicit), and grow_ceiling / spend_limit_month in grow mode.
-	OverageMode     string              `json:"overage_mode"`
-	GrowCeiling     *events.GrowCeiling `json:"grow_ceiling"`
-	SpendLimitMonth string              `json:"spend_limit_month"`
-	// PrepaidAmount — what the checkout collected for the package and its
-	// BSS add-on lines ("5.990"), on a package order; BSS credits it on the
-	// Organization's first statement.
-	PrepaidAmount string `json:"prepaid_amount"`
-}
-
-// nonZeroCeiling copies a ceiling that sets at least one dimension; nil else.
-func nonZeroCeiling(c *events.GrowCeiling) *events.GrowCeiling {
-	if c.IsZero() {
-		return nil
-	}
-	out := *c
-	return &out
-}
-
-// decodeLaunchRequest reads the optional launch body. Empty body → zero
-// value (the pre-#6971 call). Malformed → zero value + a loud log; see
-// InternalLaunchTenant for why that is never a 400.
-func decodeLaunchRequest(body io.Reader, tenantID string) launchRequest {
-	var req launchRequest
-	if body == nil {
-		return req
-	}
-	raw, err := io.ReadAll(io.LimitReader(body, 64<<10))
-	if err != nil || len(bytes.TrimSpace(raw)) == 0 {
-		return launchRequest{}
-	}
-	if err := json.Unmarshal(raw, &req); err != nil {
-		slog.Warn("internal launch: malformed settlement body — launching without the order's purchase (#6971)",
-			"tenant_id", tenantID, "error", err)
-		return launchRequest{}
-	}
-	return req
-}
-
-// applyLaunchCommerce stamps the settled order's purchase onto the in-memory
-// store.Tenant and returns the delta SetCommerce must persist. The order is the
-// source, so a non-empty body value REPLACES the create-time value; an empty
-// body value leaves the record's value alone (a legacy call changes
-// nothing). Add-on SKUs are normalised through events.BSSAddonSKUs and MERGED
-// into the cart list — the storefront's catalog ids stay, the priced
-// `addon.*` SKUs are added once. Pure: no I/O, so the decode→apply contract
-// is unit-tested without a store.
-func applyLaunchCommerce(t *store.Tenant, req launchRequest) store.Commerce {
-	var delta store.Commerce
-	if t == nil {
-		return delta
-	}
-	if sku := strings.ToLower(strings.TrimSpace(req.PackageSKU)); sku != "" {
-		t.PackageSKU, delta.PackageSKU = sku, sku
-		// An unpaid order can be taken up again with another package
-		// (CreateOrg); the plan that runs is the one of the order that was paid.
-		if plan := planSlug(sku); strings.HasPrefix(sku, catalog.PlanPrefix) && t.PlanID != plan {
-			t.PlanID, delta.PlanID = plan, plan
-		}
-	}
-	if src := strings.TrimSpace(req.PriceSource); src != "" {
-		t.PriceSource, delta.PriceSource = src, src
-	}
-	if oid := strings.TrimSpace(req.OrderID); oid != "" {
-		t.OrderID, delta.OrderID = oid, oid
-	}
-	// Overage: the order's mode wins. Grow carries its ceiling and spend
-	// limit; capped clears any create-time ones, so the record never says
-	// capped beside a grow ceiling.
-	switch events.NormaliseOverageMode(req.OverageMode) {
-	case events.OverageModeGrow:
-		t.OverageMode, delta.OverageMode = events.OverageModeGrow, events.OverageModeGrow
-		if c := nonZeroCeiling(req.GrowCeiling); c != nil {
-			t.GrowCeiling, delta.GrowCeiling = c, c
-		}
-		if lim := strings.TrimSpace(req.SpendLimitMonth); lim != "" {
-			t.SpendLimitMonth, delta.SpendLimitMonth = lim, lim
-		}
-	case events.OverageModeCapped:
-		t.OverageMode, delta.OverageMode = events.OverageModeCapped, events.OverageModeCapped
-		if t.GrowCeiling != nil || t.SpendLimitMonth != "" {
-			t.GrowCeiling, t.SpendLimitMonth = nil, ""
-			delta.ClearGrow = true
-		}
-	}
-	// The prepaid amount the order collected wins over a create-time value.
-	if amt := strings.TrimSpace(req.PrepaidAmount); amt != "" {
-		t.PrepaidAmount, delta.PrepaidAmount = amt, amt
-	}
-	for _, sku := range events.BSSAddonSKUs(req.Addons) {
-		if containsSlug(t.AddOns, sku) {
-			continue
-		}
-		t.AddOns = append(t.AddOns, sku)
-		delta.Addons = append(delta.Addons, sku)
-	}
-	return delta
 }
 
 // deriveTenantConsoleHost composes the per-Org customer console host:
@@ -1253,7 +1001,9 @@ func (h *Handler) AdminGetTenant(w http.ResponseWriter, r *http.Request) {
 	respond.OK(w, tenant)
 }
 
-// AdminUpdateStatus changes a tenant's status (superadmin only).
+// AdminUpdateStatus changes a tenant's status (superadmin only). The status
+// provisioning on an Organization whose launch failed or got stuck launches it
+// again (adminRelaunch).
 func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	if !requireSuperadmin(r) {
 		respond.Error(w, http.StatusForbidden, "superadmin role required")
@@ -1282,6 +1032,11 @@ func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	}
 	if tenant == nil {
 		respond.Error(w, http.StatusNotFound, "tenant not found")
+		return
+	}
+
+	if body.Status == statusProvisioning && relaunchable(tenant.Status) {
+		h.adminRelaunch(w, r, h.Store, id, tenant.Status)
 		return
 	}
 
@@ -1346,7 +1101,8 @@ func (h *Handler) AdminDeleteTenant(w http.ResponseWriter, r *http.Request) {
 // route is only registered at the cluster-internal service IP and is used
 // by billing: it enriches order.placed events with the subdomain that
 // store.Order doesn't carry (#105), and it asks before a checkout whether the
-// address can be made as sold (address_refusal, see addressRefusal). Only
+// address can be made as sold (address_refusal, see addressRefusal) and whether
+// anything is to be paid at all (payment_refusal, see paymentRefusal). Only
 // these fields are returned, which keeps the blast radius small even if the
 // path were ever exposed at a gateway by accident.
 func (h *Handler) InternalGetSubdomain(w http.ResponseWriter, r *http.Request) {
@@ -1368,6 +1124,7 @@ func (h *Handler) InternalGetSubdomain(w http.ResponseWriter, r *http.Request) {
 		"id":              t.ID,
 		"subdomain":       t.Subdomain,
 		"address_refusal": h.addressRefusal(t),
+		"payment_refusal": paymentRefusal(t),
 	})
 }
 

@@ -15,3 +15,9 @@ func (h *Handler) addressRefusal(t *store.Tenant) string {
 	}
 	return ""
 }
+
+// domainOffered reports whether the pool still offers the domain.
+func (h *Handler) domainOffered(domain string) bool {
+	_, err := h.Pool.Resolve(domain)
+	return err == nil
+}

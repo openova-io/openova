@@ -127,6 +127,7 @@ func main() {
 		"nats_subjects", []string{
 			"catalyst.provision.completed",
 			"catalyst.provision.failed",
+			"catalyst.provision.org_create_failed",
 			"catalyst.provision.app_ready",
 			"catalyst.provision.app_removed",
 			"catalyst.provision.app_failed",
@@ -219,8 +220,8 @@ func start(ln net.Listener, handler http.Handler, ready *atomic.Bool, natsConn *
 	go func() { served <- s.server.Serve(ln) }()
 
 	// Provision-events consumer drives the tenant state machine when
-	// provisioning publishes provision.completed / .failed / .app_ready
-	// / .app_removed / .app_failed / .tenant_removed. Listens on the
+	// provisioning publishes provision.completed / .failed / .org_create_failed
+	// / .app_ready / .app_removed / .app_failed / .tenant_removed. Listens on the
 	// canonical NATS subjects `catalyst.provision.*`.
 	var err error
 	s.prov, err = events.NewMultiSubscriberWaiting(context.Background(), events.MultiSubscriberConfig{
@@ -229,6 +230,7 @@ func start(ln net.Listener, handler http.Handler, ready *atomic.Bool, natsConn *
 		EventTypes: []string{
 			"provision.completed",
 			"provision.failed",
+			"provision.org_create_failed",
 			"provision.app_ready",
 			"provision.app_removed",
 			"provision.app_failed",

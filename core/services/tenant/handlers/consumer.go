@@ -72,6 +72,8 @@ func (c *ConsumerHandler) Start(ctx context.Context, consumer events.BrokerSubsc
 			return c.onProvisionCompleted(ctx, event)
 		case "provision.failed":
 			return c.onProvisionFailed(ctx, event)
+		case "provision.org_create_failed":
+			return onOrgCreateFailed(ctx, c.Store, event)
 		case "provision.app_ready":
 			return c.onAppReady(ctx, event)
 		case "provision.app_removed":
@@ -110,11 +112,53 @@ func (c *ConsumerHandler) onProvisionFailed(ctx context.Context, event *events.E
 	// is logged by unmarshalPayload and we continue with an empty detail.
 	c.unmarshalPayload(event, "provision.failed", &payload)
 
+	// A launch that failed keeps its reason.
+	ended, err := c.Store.EndLaunch(ctx, event.TenantID, statusProvisioning, statusFailed, payload.Error)
+	if err != nil {
+		return err
+	}
+	if ended {
+		slog.Warn("tenant marked as failed", "tenant_id", event.TenantID, "reason", payload.Error)
+		return nil
+	}
 	if err := c.Store.UpdateTenantStatus(ctx, event.TenantID, "failed"); err != nil {
 		slog.Error("failed to mark tenant failed", "tenant_id", event.TenantID, "error", err)
 		return err
 	}
 	slog.Warn("tenant marked as failed", "tenant_id", event.TenantID, "reason", payload.Error)
+	return nil
+}
+
+// onOrgCreateFailed handles a launch that provisioning refused before the
+// Organization existed. The tenant waited at provisioning for something that
+// never comes; now it says failed and why, the owner gets a mail (notification
+// service) and the administrator can launch it again (AdminUpdateStatus).
+// Only a waiting tenant changes: one that runs or was deleted keeps its status.
+func onOrgCreateFailed(ctx context.Context, s launchStore, event *events.Event) error {
+	if event.TenantID == "" {
+		return nil
+	}
+	var payload struct {
+		Reason string `json:"reason"`
+		Error  string `json:"error"`
+	}
+	if err := json.Unmarshal(event.Data, &payload); err != nil {
+		slog.Error("tenant consumer: malformed event payload", "type", event.Type,
+			"tenant_id", event.TenantID, "event_id", event.ID, "error", err)
+	}
+	reason := payload.Reason
+	if reason == "" {
+		reason = payload.Error
+	}
+	if reason == "" {
+		reason = "provisioning refused the Organization"
+	}
+	ended, err := s.EndLaunch(ctx, event.TenantID, statusProvisioning, statusFailed, reason)
+	if err != nil {
+		return err
+	}
+	slog.Error("the Organization of an order was not made", "tenant_id", event.TenantID,
+		"reason", reason, "marked_failed", ended)
 	return nil
 }
 
