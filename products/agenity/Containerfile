@@ -177,8 +177,10 @@ RUN cd /opt/agent-tools && npm ci --omit=optional --no-audit --no-fund \
  && node_modules/@opencode/cli-linux-x64-baseline/bin/opencode --version
 
 FROM runtime-base
-# The files belong to root here: an agent can start its programs and not change them.
-COPY --from=agent-tools /opt/agent-tools /opt/agent-tools
+# A copy from a stage keeps the owner that the file has there, and the user 1000 of the page's
+# stage is the user of the agents here. So every copy gives its files to root: an agent can start
+# its programs and not change them, nor the page that the daemon serves to a person's browser.
+COPY --chown=0:0 --from=agent-tools /opt/agent-tools /opt/agent-tools
 # agentcatalog's claude-code row expects the binary at /usr/bin/claude.
 RUN ln -sf /opt/agent-tools/node_modules/.bin/claude /usr/bin/claude \
  && ln -sf /opt/agent-tools/node_modules/@opencode/cli-linux-x64-baseline/bin/opencode /usr/local/bin/opencode
@@ -193,18 +195,18 @@ RUN useradd -m -u 1000 -s /bin/bash chepherd \
     && echo "chepherd:100000:65536" >> /etc/subuid \
     && echo "chepherd:100000:65536" >> /etc/subgid
 
-COPY --from=go-builder  /usr/local/bin/chepherd /usr/local/bin/chepherd
-COPY --from=web-builder /build/web/dist          /app/web/dist
-COPY --from=go-builder  /build/catalog            /app/catalog
-COPY --from=go-builder  /build/LICENSE /build/THIRD_PARTY_NOTICES /app/
-COPY --from=agenity-src /src/scripts/chepherd-entrypoint.sh /usr/local/bin/chepherd-entrypoint
+COPY --chown=0:0 --from=go-builder  /usr/local/bin/chepherd /usr/local/bin/chepherd
+COPY --chown=0:0 --from=web-builder /build/web/dist          /app/web/dist
+COPY --chown=0:0 --from=go-builder  /build/catalog            /app/catalog
+COPY --chown=0:0 --from=go-builder  /build/LICENSE /build/THIRD_PARTY_NOTICES /app/
+COPY --chown=0:0 --from=agenity-src /src/scripts/chepherd-entrypoint.sh /usr/local/bin/chepherd-entrypoint
 # The help and the messages of the program name the command agenity.
 RUN chmod +x /usr/local/bin/chepherd-entrypoint \
  && ln -s chepherd /usr/local/bin/agenity
 
 # Bake the openova-mcp binary in at the path the chart's
 # CHEPHERD_EXTRA_MCP_JSON stanza references (openovaMCP.binaryPath).
-COPY --from=mcp-builder /usr/local/bin/openova-mcp /usr/local/bin/openova-mcp
+COPY --chown=0:0 --from=mcp-builder /usr/local/bin/openova-mcp /usr/local/bin/openova-mcp
 
 # Podman storage config for rootless inside container.
 RUN mkdir -p /home/chepherd/.config/containers && \

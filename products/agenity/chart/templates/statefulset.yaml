@@ -26,13 +26,12 @@ spec:
       serviceAccountName: {{ .Values.toolIdentity.serviceAccount }}
       automountServiceAccountToken: false
       # ── Run the chepherd daemon + forked agents as ONE uid (#4111) ──────────
-      # chepherd's BareExec spawner runs the daemon as the container uid but
-      # forks each claude-code agent after DROPPING to a non-root uid (it sets a
-      # syscall.Credential). When the daemon runs as root it creates the
-      # per-session dir (…/sessions/<name>) mode 0700 OWNED BY ROOT, so the
-      # non-root agent gets EACCES reading its own --mcp-config .mcp.json and
-      # exits code 1 ("Invalid MCP configuration: EACCES"). Pinning the whole
-      # pod to runAsUser:1000 (the chepherd user the agent forks to) makes the
+      # chepherd's BareExec spawner starts each agent as the uid of the daemon.
+      # An earlier daemon that ran as root started them as a non-root uid: it
+      # created the per-session dir (…/sessions/<name>) mode 0700 OWNED BY ROOT,
+      # so the agent got EACCES reading its own --mcp-config .mcp.json and
+      # exited code 1 ("Invalid MCP configuration: EACCES"). Pinning the whole
+      # pod to runAsUser:1000 (the image's user chepherd) makes the
       # daemon, the session dirs, and the agent all the same uid — the agent can
       # read its .mcp.json and stays alive to service chat. fsGroup:1000 makes
       # the CSI state/repo PVCs group-writable so the non-root daemon can still
