@@ -90,8 +90,8 @@ locals {
     enable_unattended_upgrades = var.enable_unattended_upgrades
     enable_fail2ban            = var.enable_fail2ban
     registry_mirror_yaml       = local.registry_mirror_yaml_huawei
-    origin_registry_scheme     = var.variables["ORIGIN_REGISTRY_SCHEME"]
-    origin_registry_host       = var.variables["ORIGIN_REGISTRY_HOST"]
+    origin_registry_scheme     = local.node_registry_origin_on ? var.variables["ORIGIN_REGISTRY_SCHEME"] : "https"
+    origin_registry_host       = local.node_registry_origin_on ? var.variables["ORIGIN_REGISTRY_HOST"] : var.variables["LOCAL_REGISTRY_HOST"]
     # Not in the validated six: a pool written before SOV-624 keeps working
     # with the contract's default.
     registry_path_node_artifacts = lookup(var.variables, "REGISTRY_PATH_NODE_ARTIFACTS", "node-artifacts")

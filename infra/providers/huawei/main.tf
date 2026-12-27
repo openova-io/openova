@@ -1273,8 +1273,8 @@ locals {
       region = r.code
       # SOV-132: the control plane's registry file, with its robot login.
       registry_mirror_yaml         = local.registry_mirror_yaml_huawei
-      origin_registry_scheme       = var.variables["ORIGIN_REGISTRY_SCHEME"]
-      origin_registry_host         = var.variables["ORIGIN_REGISTRY_HOST"]
+      origin_registry_scheme       = local.node_registry_origin_on ? var.variables["ORIGIN_REGISTRY_SCHEME"] : "https"
+      origin_registry_host         = local.node_registry_origin_on ? var.variables["ORIGIN_REGISTRY_HOST"] : var.variables["LOCAL_REGISTRY_HOST"]
       registry_path_node_artifacts = var.variables["REGISTRY_PATH_NODE_ARTIFACTS"]
     }
   }

@@ -8,7 +8,6 @@ packages:
   - curl
   - iptables
   - ca-certificates
-  - jq
   - fail2ban
   - unattended-upgrades
 
@@ -46,46 +45,10 @@ write_files:
     content: |
       {"configs":{"registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz":{"auth":{"password":"sov153-test-robot-secretxxxxxxxx","username":"robot$openova-bot"}}},"mirrors":{"*":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works"]},"docker.io":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"],"rewrite":{"(.*)":"proxy-dockerhub/$1"}},"gcr.io":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"],"rewrite":{"(.*)":"proxy-gcr/$1"}},"ghcr.io":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"],"rewrite":{"(.*)":"proxy-ghcr/$1"}},"public.ecr.aws":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"],"rewrite":{"(.*)":"proxy-ecr/$1"}},"quay.io":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"],"rewrite":{"(.*)":"proxy-quay/$1"}},"registry-1.docker.io":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"],"rewrite":{"(.*)":"proxy-dockerhub/$1"}},"registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works"]},"registry.k8s.io":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"],"rewrite":{"(.*)":"proxy-k8s/$1"}},"registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"]},"xpkg.upbound.io":{"endpoint":["https://registry.ae1r3b3eqk10j5wbg8ulhppktid7yj0g9.omani.works","https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz"],"rewrite":{"(.*)":"proxy-xpkg/$1"}}}}
 
-  - path: /var/lib/catalyst/variables.env
-    permissions: '0600'
-    content: |
-      ORIGIN_REGISTRY_SCHEME=https
-      ORIGIN_REGISTRY_HOST=registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz
-      REGISTRY_PATH_NODE_ARTIFACTS=node-artifacts
-
-  - path: /var/lib/catalyst/oci_fetch
-    permissions: '0700'
-    content: |
-      #!/bin/sh
-      NODE_ARTIFACT_FALLBACK=true
-      v() { sed -n "s/^$1=//p" /var/lib/catalyst/variables.env; }
-      h=$(v ORIGIN_REGISTRY_HOST) r=$(v REGISTRY_PATH_NODE_ARTIFACTS)/$1 o=$3.oci s= t=
-      u=$(v ORIGIN_REGISTRY_SCHEME)://$h/v2/$r
-      trap 'rm -f $o $o.h' 0
-      c="curl -sS --connect-timeout 10 -m 300"
-      m="Accept: application/vnd.oci.image.manifest.v1+json"
-      if [ -n "$h" ]; then
-        s=$($c -o $o -D $o.h -w '%{http_code}' -H "$m" $u/manifests/$2)
-        if [ "$s" = 401 ]; then
-          t=$($c -f "$(tr -d '\r' < $o.h | sed -n 's/.*realm="\([^"]*\)",service="\([^"]*\)".*/\1?service=\2/p')&scope=repository:$r:pull" | jq -r .token)
-          s=$($c -o $o -w '%{http_code}' -H "$m" -H "Authorization: Bearer $t" $u/manifests/$2)
-        fi
-      fi
-      if [ "$s" = 200 ]; then
-        d=$(jq -r '.layers[0].digest' $o)
-        $c -fL -o $o ${t:+-H "Authorization: Bearer $t"} $u/blobs/$d && [ "sha256:$(sha256sum $o | cut -d' ' -f1)" = "$d" ] && mv $o $3 && exit
-        echo "oci_fetch: $1:$2: bad layer $d" >&2
-        false
-      else
-        echo "oci_fetch: $1:$2 not at the origin ($s), fallback $NODE_ARTIFACT_FALLBACK: $4" >&2
-        [ "$NODE_ARTIFACT_FALLBACK" = true ] && curl -fsSL --max-time 60 $4 -o $3
-      fi
-
 runcmd:
   - swapoff -a
   - sed -i '/swap/d' /etc/fstab
-  - update-alternatives --set iptables /usr/sbin/iptables-legacy || true
-  - update-alternatives --set ip6tables /usr/sbin/ip6tables-legacy || true
+  - for i in iptables ip6tables;do update-alternatives --set $i /usr/sbin/$i-legacy||true;done
   - systemctl reload ssh || systemctl reload sshd || true
   - systemctl enable --now fail2ban
   - |
@@ -94,47 +57,38 @@ runcmd:
      u=/run/systemd/resolve/resolv.conf;r=/etc/resolv.conf;rm $r;grep ^n $u>$r||ln -sf $u $r
      systemctl restart systemd-resolved
      echo "[resolver] stub off: $(grep -c ^nameserver /etc/resolv.conf) servers"
-    else echo "[resolver] systemd-resolved not active: unchanged"; fi
-
-  - |
-    PRIMARY_NIC=$(ip -br link | awk '$1 == "eth0" {print $1; exit}')
-    echo "[private-nic] waiting for private NIC to reach the CP 10.0.1.2..."
-    for i in $(seq 1 60); do
-     if ip -4 route get 10.0.1.2 2>/dev/null | grep -qE "dev (eth|en|ens|enp)"; then
-      SRC=$(ip -4 route get 10.0.1.2 | awk '/src/ {for(i=1;i<=NF;i++) if($i=="src") print $(i+1)}')
-      echo "[private-nic] route to 10.0.1.2 is up via src ${SRC} (iter ${i})"
-      break
-     fi
-     EXTRA=$(ip -br link | awk -v primary="${PRIMARY_NIC}" '$1 != "lo" && $1 != primary && $1 !~ /^(docker|veth|tun|wg|cni|flannel|cilium)/ {print $1; exit}')
-     if [ -n "${EXTRA}" ] && ! grep -q "${EXTRA}:" /etc/netplan/*.yaml 2>/dev/null; then
-      echo "[private-nic] generating netplan stanza for ${EXTRA}"
-      cat >/etc/netplan/60-private-network.yaml <<NETPLAN
-    network:
-      version: 2
-      ethernets:
-        ${EXTRA}:
-          dhcp4: true
-          dhcp4-overrides:
-            use-dns: false
-            use-routes: false
-    NETPLAN
-      chmod 0600 /etc/netplan/60-private-network.yaml
-      netplan apply || true
-     fi
-     sleep 2
-    done
-    if ! ip -4 route get 10.0.1.2 2>/dev/null | grep -qE "dev (eth|en|ens|enp)"; then
-     echo "[private-nic] FATAL: no route to CP 10.0.1.2 after 120s; k3s agent join will fail" >&2
-     ip -br addr >&2
-     exit 1
     fi
 
   - |
-    for i in 1 2 3 4 5; do
-      sh /var/lib/catalyst/oci_fetch k3s-install v1.35.10-k3s1 /var/lib/catalyst/k3s-install.sh https://get.k3s.io && break
-      sleep 10
+    C=10.0.1.2
+    up() { ip -4 route get $C 2>/dev/null|grep -qE 'dev (eth|en)'; }
+    for i in $(seq 60); do
+     up&&break
+     E=$(ip -br link|awk '$1!~/^(lo$|eth0$|docker|veth|tun|wg|cni|flannel|cilium)/{print $1;exit}')
+     if [ "$E" ]&&! grep -sq "$E:" /etc/netplan/*.yaml; then
+      echo "[private-nic] netplan for $E"
+      n=/etc/netplan/60-private-network.yaml
+      echo "network: {version: 2, ethernets: {$E: {dhcp4: true, dhcp4-overrides: {use-dns: false, use-routes: false}}}}">$n
+      chmod 0600 $n
+      netplan apply||true
+     fi
+     sleep 2
     done
-  - 'INSTALL_K3S_VERSION=v1.35.10+k3s1 K3S_URL=https://10.0.1.2:6443 K3S_TOKEN=sov153-test-join-token-primary-regionxxxxxxxxxxxxxxxxxxxxxxxxxxx INSTALL_K3S_EXEC="agent --disable-default-registry-endpoint --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --node-label catalyst.openova.io/role=worker --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true" sh /var/lib/catalyst/k3s-install.sh'
+    up||{ echo "[private-nic] FATAL: no route to CP $C after 120s">&2;ip -br addr>&2;exit 1;}
+
   - mkdir -p /var/lib/catalyst
+  - |
+    cd /var/lib/catalyst
+    r=node-artifacts/k3s-install t=v1.35.10-k3s1
+    u=https://registry.vhwtxhpiag5nlbjhyfkfz36kcox31rsv6.omantel.biz/v2/$r
+    g() { curl -sSL --connect-timeout 10 -m 300 -H @k3s.auth "$@"; }
+    :>k3s.auth
+    a=$(g -I $u/manifests/$t|sed -n 's/.*realm="\([^"]*\)",service="\([^"]*\)".*/\1?service=\2/p')||:
+    [ -z "$a" ]||printf 'Authorization: Bearer %s' "$(g "$a&scope=repository:$r:pull"|sed -n 's/.*"token": *"\([^"]*\).*/\1/p')">k3s.auth
+    d=$(g -fH 'Accept: application/vnd.oci.image.manifest.v1+json' $u/manifests/$t|grep -o 'sha256:[0-9a-f]*'|tail -c65)||:
+    g -fo k3s.sh $u/blobs/sha256:$d&&echo "$d  k3s.sh"|sha256sum -c||{
+     echo "oci_fetch: k3s-install:$t not at the origin ($d), fallback get.k3s.io">&2;curl -fsSLm60 https://get.k3s.io -o k3s.sh||rm -f k3s.sh
+    }
+  - 'INSTALL_K3S_VERSION=v1.35.10+k3s1 K3S_URL=https://10.0.1.2:6443 K3S_TOKEN=sov153-test-join-token-primary-regionxxxxxxxxxxxxxxxxxxxxxxxxxxx INSTALL_K3S_EXEC="agent --disable-default-registry-endpoint --kubelet-arg=max-pods=220 --kubelet-arg=image-gc-high-threshold=70 --kubelet-arg=image-gc-low-threshold=60 --kubelet-arg=minimum-image-ttl-duration=2h --node-label catalyst.openova.io/role=worker --kubelet-arg=feature-gates=ClusterTrustBundle=true,ClusterTrustBundleProjection=true,PodCertificateRequest=true" sh k3s.sh'
   - touch /var/lib/catalyst/cloud-init-complete
 final_message: "Catalyst worker bootstrap complete after $UPTIME seconds"

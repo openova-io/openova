@@ -473,19 +473,20 @@ write_files:
       v() { sed -n "s/^$1=//p" /var/lib/catalyst/variables.env; }
       h=$(v ORIGIN_REGISTRY_HOST) r=$(v REGISTRY_PATH_NODE_ARTIFACTS)/$1 o=$3.oci s= t=
       u=$(v ORIGIN_REGISTRY_SCHEME)://$h/v2/$r
-      trap 'rm -f $o $o.h' 0
+      trap 'rm -f $o $o.h $o.a' 0
       c="curl -sS --connect-timeout 10 -m 300"
       m="Accept: application/vnd.oci.image.manifest.v1+json"
       if [ -n "$h" ]; then
         s=$($c -o $o -D $o.h -w '%%{http_code}' -H "$m" $u/manifests/$2)
         if [ "$s" = 401 ]; then
           t=$($c -f "$(tr -d '\r' < $o.h | sed -n 's/.*realm="\([^"]*\)",service="\([^"]*\)".*/\1?service=\2/p')&scope=repository:$r:pull" | jq -r .token)
-          s=$($c -o $o -w '%%{http_code}' -H "$m" -H "Authorization: Bearer $t" $u/manifests/$2)
+          printf 'Authorization: Bearer %s' "$t" >$o.a
+          s=$($c -o $o -w '%%{http_code}' -H "$m" -H @$o.a $u/manifests/$2)
         fi
       fi
       if [ "$s" = 200 ]; then
         d=$(jq -r '.layers[0].digest' $o)
-        $c -fL -o $o $${t:+-H "Authorization: Bearer $t"} $u/blobs/$d && [ "sha256:$(sha256sum $o | cut -d' ' -f1)" = "$d" ] && mv $o $3 && exit
+        $c -fL -o $o $${t:+-H @$o.a} $u/blobs/$d && [ "sha256:$(sha256sum $o | cut -d' ' -f1)" = "$d" ] && mv $o $3 && exit
         echo "oci_fetch: $1:$2: bad layer $d" >&2
         false
       else
@@ -1313,19 +1314,20 @@ runcmd:
       v() { sed -n "s/^$1=//p" "$(dirname "$0")/variables.env"; }
       h=$(v ORIGIN_REGISTRY_HOST) r=$(v REGISTRY_PATH_NODE_ARTIFACTS)/$1 o=$3.oci s= t=
       u=$(v ORIGIN_REGISTRY_SCHEME)://$h/v2/$r
-      trap 'rm -f $o $o.h' 0
+      trap 'rm -f $o $o.h $o.a' 0
       c="curl -sS --connect-timeout 10 -m 300"
       m="Accept: application/vnd.oci.image.manifest.v1+json"
       if [ -n "$h" ]; then
         s=$($c -o $o -D $o.h -w '%%{http_code}' -H "$m" $u/manifests/$2)
         if [ "$s" = 401 ]; then
           t=$($c -f "$(tr -d '\r' < $o.h | sed -n 's/.*realm="\([^"]*\)",service="\([^"]*\)".*/\1?service=\2/p')&scope=repository:$r:pull" | jq -r .token)
-          s=$($c -o $o -w '%%{http_code}' -H "$m" -H "Authorization: Bearer $t" $u/manifests/$2)
+          printf 'Authorization: Bearer %s' "$t" >$o.a
+          s=$($c -o $o -w '%%{http_code}' -H "$m" -H @$o.a $u/manifests/$2)
         fi
       fi
       if [ "$s" = 200 ]; then
         d=$(jq -r '.layers[0].digest' $o)
-        $c -fL -o $o $${t:+-H "Authorization: Bearer $t"} $u/blobs/$d && [ "sha256:$(sha256sum $o | cut -d' ' -f1)" = "$d" ] && mv $o $3 && exit
+        $c -fL -o $o $${t:+-H @$o.a} $u/blobs/$d && [ "sha256:$(sha256sum $o | cut -d' ' -f1)" = "$d" ] && mv $o $3 && exit
         echo "oci_fetch: $1:$2: bad layer $d" >&2
         false
       else
