@@ -1,13 +1,11 @@
 {{- /*
-DNS-records ConfigMap — surfaces the records the operator (or the
-follow-up orchestrator-side PDM dynadot adapter sub-PR) MUST publish
-at the Sovereign's parent zone for Sovereign Console mail to deliver
-externally.
+ConfigMap with the DNS records of the mail domains, for a person and for the
+programs that publish them.
 
-The DKIM TXT record's value is initially empty — the post-install
-setup Job reads the public key from Stalwart's admin API on first
-boot and patches THIS ConfigMap with the populated value (via the
-Job's RBAC binding in templates/setup-job-rbac.yaml).
+records.json holds the SPF and DMARC records of the Sovereign's own domain. The
+public DKIM values are written by the setup Job as the key dkim.json, which is
+never rendered here, so that an upgrade does not empty it. The Job publishes all
+of them itself (templates/mail-domain.yaml).
 
 With notifyDomain.domain the key notify.json holds the records of the sending
 domain of the notification service (ADR-0044 N12) but its DKIM values: the
@@ -20,7 +18,13 @@ gates: skip when sovereignFQDN unset (smoke-render-safe).
 */}}
 {{- $fqdn := include "bp-stalwart-sovereign.sovereignFQDN" . -}}
 {{- $mailHost := include "bp-stalwart-sovereign.mailFQDN" . -}}
-{{- $rua := include "bp-stalwart-sovereign.dmarcRua" . -}}
+{{- $inbound := eq .Values.service.mail.type "LoadBalancer" -}}
+{{- $addresses := list -}}
+{{- range .Values.dns.spf.sendingAddresses -}}
+{{- $addresses = append $addresses (printf "%s:%s" (ternary "ip6" "ip4" (contains ":" .)) .) -}}
+{{- end -}}
+{{- if not $addresses -}}{{- $addresses = list "ip4:<each egress address of the network registry>" -}}{{- end -}}
+{{- $spf := printf "v=spf1 %s %s" (join " " $addresses) .Values.dns.spf.policy -}}
 {{- if and .Values.dnsRecords.enabled $fqdn $mailHost (include "bp-stalwart-sovereign.active" .) -}}
 apiVersion: v1
 kind: ConfigMap
@@ -30,59 +34,58 @@ metadata:
     {{- include "bp-stalwart-sovereign.labels" . | nindent 4 }}
     catalyst.openova.io/component: stalwart-sovereign-dns-records
   annotations:
-    # Keep across helm uninstall — operator may still need the
-    # records list to clean up the parent zone.
+    # Kept across helm uninstall: the list is needed to remove the records.
     helm.sh/resource-policy: keep
 data:
-  # Operator-readable summary surfaced by the Sovereign Console UI.
+  # What a person reads.
   README.md: |
-    # Sovereign Console mail DNS records
+    # DNS records of the Sovereign's mail domain
+{{ if include "bp-stalwart-sovereign.publishEnabled" . }}
+    The setup Job of this chart publishes these records in the Sovereign's own
+    name server and reads them back; it ends green only when they are there.
+{{- else }}
+    Publish these records in the zone of `{{ $fqdn }}`: this release does not do
+    it (dns.publish.enabled is false).
+{{- end }}
 
-    Publish the records below at the parent zone of `{{ $fqdn }}` for
-    `noreply@{{ $fqdn }}` mail to deliver externally with valid SPF /
-    DKIM / DMARC posture. The orchestrator-side sub-PR will register
-    these automatically via the PDM dynadot adapter; until that lands,
-    publish them manually via the parent registrar's control panel.
+    | Type | Name | Value |
+    |------|------|-------|
+    | TXT  | {{ $fqdn }} | {{ $spf }} |
+    | TXT  | _dmarc.{{ $fqdn }} | {{ include "bp-stalwart-sovereign.dmarcRecord" . }} |
+    | TXT  | <selector>._domainkey.{{ $fqdn }} | the two values of the key dkim.json, written by the setup Job |
+    {{- if $inbound }}
+    | MX   | {{ $fqdn }} | 10 {{ $mailHost }} |
+    | A    | {{ $mailHost }} | the address of the mail LoadBalancer Service |
 
-    | Type | Name | Value | Priority |
-    |------|------|-------|----------|
-    | MX   | {{ $fqdn }} | {{ $mailHost }} | 10 |
-    | A    | {{ $mailHost }} | <Sovereign LoadBalancer IPv4> | — |
-    | TXT  | {{ $fqdn }} | "v=spf1 a mx {{ .Values.dns.spf.policy }}" | — |
-    | TXT  | _dmarc.{{ $fqdn }} | "v=DMARC1; p={{ .Values.dns.dmarc.policy }}; rua=mailto:{{ $rua }}" | — |
-    | TXT  | {{ .Values.dns.dkim.selector }}._domainkey.{{ $fqdn }} | <DKIM public key — populated by setup Job> | — |
+    MX and A are not published by the Job: publish them to receive mail from
+    outside.
+    {{- else }}
 
-    PTR (rDNS) for the Sovereign LoadBalancer IPv4 must point at
-    `{{ $mailHost }}` — set via the cloud provider's reverse-DNS API
-    (Hetzner: `hcloud server set-rdns`). The orchestrator-side sub-PR
-    will automate this.
-  # Machine-readable shape for the orchestrator-side registration job.
+    There is no MX record: the mail Service has no address outside the cluster,
+    so the domain sends mail and receives none from outside.
+    {{- end }}
+
+    The reverse name (PTR) of each sending address is set at the provider of
+    that address.
+  # What a program reads. The DKIM values are in dkim.json (setup Job).
   records.json: |
     {
       "sovereignFQDN": {{ $fqdn | quote }},
       "mailHost": {{ $mailHost | quote }},
+      {{- if $inbound }}
       "mx": {
         "name": {{ $fqdn | quote }},
         "value": {{ $mailHost | quote }},
         "priority": 10
       },
+      {{- end }}
       "spf": {
         "name": {{ $fqdn | quote }},
-        "value": {{ printf "v=spf1 a mx %s" .Values.dns.spf.policy | quote }}
+        "value": {{ $spf | quote }}
       },
       "dmarc": {
         "name": {{ printf "_dmarc.%s" $fqdn | quote }},
-        "value": {{ printf "v=DMARC1; p=%s; rua=mailto:%s" .Values.dns.dmarc.policy $rua | quote }}
-      },
-      "dkim": {
-        "selector": {{ .Values.dns.dkim.selector | quote }},
-        "name": {{ printf "%s._domainkey.%s" .Values.dns.dkim.selector $fqdn | quote }},
-        "algorithm": {{ .Values.dns.dkim.algorithm | quote }},
-        "publicKey": ""
-      },
-      "ptr": {
-        "name": "<Sovereign LoadBalancer IPv4>",
-        "value": {{ $mailHost | quote }}
+        "value": {{ include "bp-stalwart-sovereign.dmarcRecord" . | quote }}
       }
     }
   {{- if include "bp-stalwart-sovereign.notifyEnabled" . }}

@@ -112,6 +112,7 @@ while [ $# -gt 0 ]; do
     -w) w=1; shift ;;
     -o) out="$2"; shift ;;
     -H) if [ "$2" = "@$TMPD/notify-header" ] && [ "$(cat "$TMPD/notify-header")" = "X-Vault-Token: standin-client-token" ]; then token=1; fi; shift ;;
+    -K) cat > /dev/null; shift ;;
     -m|-u|--cacert) shift ;;
     http*) url="$1" ;;
   esac
@@ -134,12 +135,14 @@ else
     "GET /api/principal/no-reply")
       if [ -e "$FAKE/user" ]; then answer '{"data":{"id":3,"name":"no-reply"}}'; else answer '{"error":"notFound","item":"no-reply"}'; fi ;;
     "PATCH /api/principal/no-reply") body > "$FAKE/user"; answer '{"data":null}' ;;
-    "GET /api/principal/"*) answer '{"data":{"id":2}}' ;;
+    "GET /api/principal/"*) answer '{"data":{"id":2,"emails":["noreply@sov.example.org","postmaster@sov.example.org","abuse@sov.example.org"]}}' ;;
     "PATCH /api/principal/"*) answer '{"data":null}' ;;
     "POST /api/dkim")
       if grep -q -F "$(body)" "$FAKE/signatures" 2>/dev/null; then answer '{"error":"fieldAlreadyExists","field":"id"}'
       else body >> "$FAKE/signatures"; echo >> "$FAKE/signatures"; answer '{"data":null}'; fi ;;
     "GET /api/reload") answer '{"data":{"warnings":{},"errors":{}}}' ;;
+    "GET /api/dns/records/sov.example.org")
+      answer '{"data":[{"type":"TXT","name":"a._domainkey.sov.example.org.","content":"v=DKIM1; k=rsa; h=sha256; p=U09W"},{"type":"TXT","name":"b._domainkey.sov.example.org.","content":"v=DKIM1; k=ed25519; h=sha256; p=U09F"}]}' ;;
     "GET /api/dns/records/notify.example.org")
       b='{"type":"TXT","name":"b._domainkey.notify.example.org.","content":"v=DKIM1; k=ed25519; h=sha256; p=c3RhbmRpbg=="},'
       if [ -e "$FAKE/no-dkim" ]; then b=""; fi
@@ -162,7 +165,8 @@ fi
 if [ "$w" = 1 ]; then printf '%s' "$code"; fi
 FAKE_CURL
 chmod +x "$w/bin/curl" "$w/bin/sleep"
-render "$work/job" "${on[@]}" --set sovereignSMTPCredentialsMirror.enabled=false --set corednsPin.enabled=false --set conformanceMailbox.user=
+# The DNS records of the Sovereign's own domain are the matter of setup-job.sh.
+render "$work/job" "${on[@]}" --set dns.publish.enabled=false --set sovereignSMTPCredentialsMirror.enabled=false --set corednsPin.enabled=false --set conformanceMailbox.user=
 awk '/^kind: Job$/{j=1} j&&/^            - \|$/{s=1;next} s&&/^---/{exit} s{sub(/^              /,""); print}' "$work/job" \
   | sed "s#/tmp/#$w/tmp/#g; s#/var/run/secrets/kubernetes.io/serviceaccount#$w/sa#g; s#/var/run/secrets/openbao#$w/store#g; s#/etc/openbao-listener-ca#$w/ca#g" > "$w/script.sh"
 # The Job's own environment: every plain value the render gives it.
@@ -187,7 +191,7 @@ show() { grep -v -i -e secret "$w/out" | tail -5; }
 
 # D5
 if [ "$(run)" != 0 ]; then bad D5 "a first run fails"; show; fi
-if [ "$(sort "$w/fake/signatures" 2>/dev/null | tr -d '\n')" != '{"id":"ed25519-notify.example.org","algorithm":"Ed25519","domain":"notify.example.org","selector":"b"}{"id":"rsa-notify.example.org","algorithm":"Rsa","domain":"notify.example.org","selector":"a"}' ]; then bad D5 "not exactly the two DKIM signatures are asked for"; fi
+if [ "$(grep -F '"domain":"notify.example.org"' "$w/fake/signatures" 2>/dev/null | sort | tr -d '\n')" != '{"id":"ed25519-notify.example.org","algorithm":"Ed25519","domain":"notify.example.org","selector":"b"}{"id":"rsa-notify.example.org","algorithm":"Rsa","domain":"notify.example.org","selector":"a"}' ]; then bad D5 "not exactly the two DKIM signatures are asked for"; fi
 if ! grep -q -F '"emails":["no-reply@notify.example.org","@notify.example.org"],"roles":[],"enabledPermissions":["authenticate","email-send"],"disabledPermissions":[' "$w/fake/user" \
   || ! grep -q -F '"imap-authenticate"' "$w/fake/user"; then bad D5 "the user is not a send-only one of this domain"; fi
 if [ "$(login_of | tr -d '\n' | wc -c)" != 32 ] || ! stored_is_login; then bad D5 "OpenBao does not hold the user's login"; fi

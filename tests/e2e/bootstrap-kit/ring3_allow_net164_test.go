@@ -202,6 +202,9 @@ var n164Edges = []n164Edge{
 	{from: "powerdns-admin", to: "powerdns", port: 8081},
 	{from: "catalyst-system", to: "powerdns", port: 8081},
 	{from: "cert-manager", to: "powerdns", port: 8081},
+	// SVC-617: the setup Job of the mail server publishes the mail records of
+	// the installation's own domain.
+	{from: "platform", to: "powerdns", port: 8081},
 	{from: "qa-omantel", to: "powerdns", port: 8081},
 	{from: "cnpg-system", to: "powerdns", port: 8000},
 	{from: "opentelemetry", to: "powerdns/cnpg.io/podRole=instance", port: 9187},

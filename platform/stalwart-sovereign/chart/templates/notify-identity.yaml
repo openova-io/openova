@@ -108,65 +108,40 @@ openbao-plain-address holds them alike. */ -}}
 
 {{- define "bp-stalwart-sovereign.notifyMounts" -}}
 {{- if include "bp-stalwart-sovereign.notifyEnabled" . }}
-volumeMounts:
-  - name: openbao-token
-    mountPath: /var/run/secrets/openbao
-    readOnly: true
-  - name: openbao-listener-ca
-    mountPath: /etc/openbao-listener-ca
-    readOnly: true
+- name: openbao-token
+  mountPath: /var/run/secrets/openbao
+  readOnly: true
+- name: openbao-listener-ca
+  mountPath: /etc/openbao-listener-ca
+  readOnly: true
 {{- end }}
 {{- end -}}
 
 {{- define "bp-stalwart-sovereign.notifyVolumes" -}}
 {{- if include "bp-stalwart-sovereign.notifyEnabled" . }}
-volumes:
-  - name: openbao-token
-    projected:
-      sources:
-        - serviceAccountToken:
-            audience: openbao
-            expirationSeconds: 3600
-            path: token
-  # Optional, so that the Job runs its other steps, and names this one, while
-  # the CA is not reflected into the namespace yet.
-  - name: openbao-listener-ca
-    configMap:
-      name: openbao-listener-ca
-      optional: true
+- name: openbao-token
+  projected:
+    sources:
+      - serviceAccountToken:
+          audience: openbao
+          expirationSeconds: 3600
+          path: token
+# Optional, so that the Job runs its other steps, and names this one, while
+# the CA is not reflected into the namespace yet.
+- name: openbao-listener-ca
+  configMap:
+    name: openbao-listener-ca
+    optional: true
 {{- end }}
 {{- end -}}
 
 {{- define "bp-stalwart-sovereign.notifyStep" -}}
 {{- if include "bp-stalwart-sovereign.notifyEnabled" . }}
 
-# 8. The sending identity of the notification service.
-trap 'rm -f /tmp/principal.json /tmp/answer.json /tmp/service.json /tmp/pin.json /tmp/mirror.json /tmp/mailbox.json /tmp/dkim.json /tmp/notify-body.json /tmp/notify-answer.json /tmp/notify-header' EXIT
+# 8. The sending identity of the notification service. Step 7 defines sign,
+# admin, patch_records and the two logins.
+trap 'rm -f /tmp/principal.json /tmp/answer.json /tmp/service.json /tmp/pin.json /tmp/mirror.json /tmp/mailbox.json /tmp/dkim.json /tmp/dns-* /tmp/notify-body.json /tmp/notify-answer.json /tmp/notify-header' EXIT
 NOTIFY_SENDER="${NOTIFY_USER}@${NOTIFY_DOMAIN}"
-RECORDS="${K8S_API}/api/v1/namespaces/${RELEASE_NAMESPACE}/configmaps/${DNS_RECORDS_CONFIGMAP}"
-
-# The two logins reach curl on its standard input (-K -), so no process list
-# shows them. The admin password is letters and digits (admin-secret.yaml).
-admin_login() { printf 'user = "admin:%s"\n' "${ADMIN_PASSWORD}"; }
-api_login() { printf 'header = "Authorization: Bearer %s"\n' "${K8S_TOKEN}"; }
-
-# admin <method> <path> [body file]: one call of the admin API; sets code and a.
-admin() {
-  if [ -n "${3:-}" ]; then
-    code="$(admin_login | curl -sS -m 30 -K - -o /tmp/answer.json -w '%{http_code}' -H "Content-Type: application/json" \
-      -X "$1" "${STALWART_URL}$2" -d "@$3")" || code=000
-  else
-    code="$(admin_login | curl -sS -m 30 -K - -o /tmp/answer.json -w '%{http_code}' -X "$1" "${STALWART_URL}$2")" || code=000
-  fi
-  a="$(answer)"
-}
-# patch_records: merges /tmp/dkim.json into the records ConfigMap; sets code.
-patch_records() {
-  code="$(api_login | curl -sS -m 10 -K - --cacert "${CACERT}" \
-    -H "Content-Type: application/merge-patch+json" -o /dev/null -w '%{http_code}' \
-    -X PATCH "${RECORDS}" -d @/tmp/dkim.json)" || code=000
-  rm -f /tmp/dkim.json
-}
 
 # 8a. The domain.
 printf '{"type":"domain","name":"%s","description":"Sender of the notification service"}' "${NOTIFY_DOMAIN}" > /tmp/principal.json
@@ -177,16 +152,8 @@ if [ "${code}" != "200" ] || { [ "${a}" != "data" ] && [ "${a}" != "fieldAlready
 fi
 
 # 8b. Two DKIM signatures; the server makes the key pairs and keeps them.
-sign() { # <algorithm> <signature id> <selector>
-  printf '{"id":"%s","algorithm":"%s","domain":"%s","selector":"%s"}' "$2" "$1" "${NOTIFY_DOMAIN}" "$3" > /tmp/principal.json
-  admin POST /api/dkim /tmp/principal.json
-  if [ "${code}" != "200" ] || { [ "${a}" != "data" ] && [ "${a}" != "fieldAlreadyExists" ]; }; then
-    log "the mail server refused the DKIM signature $2 (HTTP ${code}, ${a}); no notice may leave unsigned; the Job retries"
-    exit 1
-  fi
-}
-sign Rsa "rsa-${NOTIFY_DOMAIN}" "${NOTIFY_SELECTOR_RSA}"
-sign Ed25519 "ed25519-${NOTIFY_DOMAIN}" "${NOTIFY_SELECTOR_ED25519}"
+sign Rsa "${NOTIFY_DOMAIN}" "rsa-${NOTIFY_DOMAIN}" "${NOTIFY_SELECTOR_RSA}"
+sign Ed25519 "${NOTIFY_DOMAIN}" "ed25519-${NOTIFY_DOMAIN}" "${NOTIFY_SELECTOR_ED25519}"
 admin GET /api/reload
 if [ "${code}" != "200" ] || [ "${a}" != "data" ]; then
   log "the mail server did not load the DKIM signatures (HTTP ${code}, ${a}); the Job retries"
