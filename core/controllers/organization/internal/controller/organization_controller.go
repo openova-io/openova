@@ -112,6 +112,12 @@ type Reconciler struct {
 	// cached Client (tests).
 	PodReader client.Reader
 
+	// DNSItemsReader is the uncached reader of the DNS items, the one
+	// ConfigMap that says which names of an Organization the DNS engine writes
+	// (tenant_dns_items.go, CTL-824): mgr.GetAPIReader() in production. Nil =
+	// no name is claimed (tests).
+	DNSItemsReader client.Reader
+
 	// ControllerServiceAccount / ControllerNamespace are this controller's own
 	// ServiceAccount, bound per Org namespace for that read (empty = the
 	// chart defaults, gitops.DefaultControllerServiceAccount / Namespace).
@@ -467,7 +473,8 @@ type httpDoer interface {
 // Certificates labelled with an Organization (CTL-204) and the retired source
 // flux-system/org-tenants (CTL-208), and the committed offer
 // catalyst-system/commerce-offer, whose change enqueues every Organization
-// (offer_source.go, BSS-103).
+// (offer_source.go, BSS-103), as does a change of the DNS items
+// (tenant_dns_items.go, CTL-824).
 //
 // The Organization's space on the agent platform of kit slot 86 (AIP-204) is
 // not written here but by AgentSpaceReconciler in a Pod of its own
@@ -477,6 +484,9 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	b, err := r.watchCommittedOffer(mgr, r.withDependencyWatches(ctrl.NewControllerManagedBy(mgr).
 		For(&orgapi.Organization{})))
 	if err != nil {
+		return err
+	}
+	if b, err = r.watchDNSItems(mgr, b); err != nil {
 		return err
 	}
 	return b.Complete(r)

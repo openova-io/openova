@@ -16,6 +16,7 @@
       "nodeCIDR": "10.127.1.0/24",
       "podCIDR": "10.42.0.0/16",
       "serviceCIDR": "10.96.0.0/16",
+      "consoleAddress": "203.0.113.10",
       "edgeAddress": "203.0.113.10",
       "egressAddresses": [
         "203.0.113.12",

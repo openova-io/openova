@@ -35,18 +35,18 @@ func TestAppDNSItems(t *testing.T) {
 		want    []dnsItem
 	}{
 		{"primary first", eps("wp.acme.omani.homes"), "b", []string{"a", "b", "c"},
-			[]dnsItem{{Hostname: "wp.acme.omani.homes", Regions: []string{"b", "a", "c"}, TTL: 60, ProbePort: 443}}},
+			[]dnsItem{{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{"b", "a", "c"}, TTL: 60, ProbePort: 443}}},
 		{"primary already first", eps("wp.acme.omani.homes"), "a", []string{"a", "b"},
-			[]dnsItem{{Hostname: "wp.acme.omani.homes", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}}},
+			[]dnsItem{{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}}},
 		{"primary not placed keeps the placement order", eps("wp.acme.omani.homes"), "z", []string{"a", "b"},
-			[]dnsItem{{Hostname: "wp.acme.omani.homes", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}}},
+			[]dnsItem{{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}}},
 		{"one region has no item", eps("wp.acme.omani.homes"), "a", []string{"a"}, nil},
 		{"a repeated region counts once", eps("wp.acme.omani.homes"), "a", []string{"a", "a"}, nil},
 		{"no endpoints", nil, "a", []string{"a", "b"}, []dnsItem{}},
 		{"names normalised, repeated and invalid dropped, sorted", eps("WP.acme.omani.homes.", "wp.acme.omani.homes", "localhost", "bad_name.omani.homes", "", "api.acme.omani.homes"), "b", []string{"a", "b"},
 			[]dnsItem{
-				{Hostname: "api.acme.omani.homes", Regions: []string{"b", "a"}, TTL: 60, ProbePort: 443},
-				{Hostname: "wp.acme.omani.homes", Regions: []string{"b", "a"}, TTL: 60, ProbePort: 443},
+				{Hostname: "api.acme.omani.homes", Door: "console", Regions: []string{"b", "a"}, TTL: 60, ProbePort: 443},
+				{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{"b", "a"}, TTL: 60, ProbePort: 443},
 			}},
 	}
 	for _, tc := range cases {
@@ -100,8 +100,8 @@ func TestMergeDNSItems(t *testing.T) {
 // values the exact geoFailover.records shape, and it parses back.
 func TestRenderDNSItems(t *testing.T) {
 	in := []ownedItem{
-		{item: dnsItem{Hostname: "wp.acme.omani.homes", Regions: []string{"b", "a"}, TTL: 60, ProbePort: 443}, owner: "org-acme/wp"},
-		{item: dnsItem{Hostname: "api.acme.omani.homes", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}, owner: "org-acme/api"},
+		{item: dnsItem{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{"b", "a"}, TTL: 60, ProbePort: 443}, owner: "org-acme/wp"},
+		{item: dnsItem{Hostname: "api.acme.omani.homes", Door: "console", Regions: []string{"a", "b"}, TTL: 60, ProbePort: 443}, owner: "org-acme/api"},
 	}
 	data, err := renderDNSItems(in)
 	if err != nil {
@@ -119,8 +119,8 @@ func TestRenderDNSItems(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantValues := map[string]interface{}{"geoFailover": map[string]interface{}{"records": []interface{}{
-		map[string]interface{}{"hostname": "api.acme.omani.homes", "regions": []interface{}{"a", "b"}, "ttl": float64(60), "probePort": float64(443)},
-		map[string]interface{}{"hostname": "wp.acme.omani.homes", "regions": []interface{}{"b", "a"}, "ttl": float64(60), "probePort": float64(443)},
+		map[string]interface{}{"hostname": "api.acme.omani.homes", "door": "console", "regions": []interface{}{"a", "b"}, "ttl": float64(60), "probePort": float64(443)},
+		map[string]interface{}{"hostname": "wp.acme.omani.homes", "door": "console", "regions": []interface{}{"b", "a"}, "ttl": float64(60), "probePort": float64(443)},
 	}}}
 	if !reflect.DeepEqual(values, wantValues) {
 		t.Fatalf("values = %#v, want %#v", values, wantValues)
@@ -166,7 +166,7 @@ func dnsFile(t *testing.T, fg *fakeGitea) []ownedItem {
 // made when missing, removal on delete, a lost compare-and-swap requeues.
 func TestSyncDNSItems(t *testing.T) {
 	ctx := context.Background()
-	wp := []dnsItem{{Hostname: "wp.acme.omani.homes", Regions: []string{testRegionB, testRegionA}, TTL: 60, ProbePort: 443}}
+	wp := []dnsItem{{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{testRegionB, testRegionA}, TTL: 60, ProbePort: 443}}
 
 	t.Run("ensure makes an empty file once", func(t *testing.T) {
 		fg := newFakeGitea()
@@ -202,7 +202,7 @@ func TestSyncDNSItems(t *testing.T) {
 		if err := r.syncDNSItems(ctx, "org-acme/wp", wp, true); err != nil || len(fg.commits) != 1 {
 			t.Fatalf("an unchanged item committed again: err %v commits %d", err, len(fg.commits))
 		}
-		moved := []dnsItem{{Hostname: "wp.acme.omani.homes", Regions: []string{testRegionA, testRegionB}, TTL: 60, ProbePort: 443}}
+		moved := []dnsItem{{Hostname: "wp.acme.omani.homes", Door: "console", Regions: []string{testRegionA, testRegionB}, TTL: 60, ProbePort: 443}}
 		if err := r.syncDNSItems(ctx, "org-acme/wp", moved, true); err != nil {
 			t.Fatal(err)
 		}

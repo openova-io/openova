@@ -74,7 +74,7 @@ REGION_KEYS = {
     "edgeAddress",
     "egressAddresses",
 }
-REGION_OPTIONAL = {"meshEndpoint", "siteTunnel"}
+REGION_OPTIONAL = {"consoleAddress", "meshEndpoint", "siteTunnel"}
 MESH_KEYS = {"ips", "port"}
 SITE_TUNNEL_KEYS = {"endpoint", "port", "gatewayAddress", "tunnelAddress", "mtu"}
 SEPARATIONS = ("none", "zone", "site")
@@ -195,8 +195,9 @@ def check_region_shape(i, r):
             n = ipv4_net(r[name])
             if n is None or n.prefixlen != 16:
                 out.append(f"document-shape: {where}.{name} {r[name]!r} is not an IPv4 CIDR of prefix length 16")
-    if "edgeAddress" in r and not ipv4_addr(r["edgeAddress"]):
-        out.append(f"document-shape: {where}.edgeAddress {r['edgeAddress']!r} is not an IPv4 address")
+    for name in ("edgeAddress", "consoleAddress"):
+        if name in r and not ipv4_addr(r[name]):
+            out.append(f"document-shape: {where}.{name} {r[name]!r} is not an IPv4 address")
     if "egressAddresses" in r:
         v = r["egressAddresses"]
         if not (isinstance(v, list) and v and all(ipv4_addr(a) for a in v)):
@@ -299,14 +300,16 @@ def self_test_published():
     for f in entries:
         entry = load(f)
         lines = check_region_shape(0, entry)
-        if lines or "siteTunnel" not in entry:
+        if lines or "siteTunnel" not in entry or "consoleAddress" not in entry:
             failed += 1
-            print(f"SELF-TEST FAIL: the published entry {f.name} must pass and carry siteTunnel, got: {lines}")
+            print(f"SELF-TEST FAIL: the published entry {f.name} must pass and carry siteTunnel and consoleAddress, got: {lines}")
             continue
         tunnel = entry["siteTunnel"]
         broken = {f"without {k}": {n: v for n, v in tunnel.items() if n != k} for k in SITE_TUNNEL_KEYS}
         broken["with an unknown field"] = {**tunnel, "unknown": 1}
         accepted = sorted(what for what, t in broken.items() if not check_region_shape(0, {**entry, "siteTunnel": t}))
+        if not check_region_shape(0, {**entry, "consoleAddress": ""}):
+            accepted.append("an empty consoleAddress")
         if accepted:
             failed += 1
             print(f"SELF-TEST FAIL: {f.name} must fail {', '.join(accepted)}")

@@ -653,6 +653,31 @@ grep -qF '[OK]  wp.t1.sov.test follows its Primary (zone t1.sov.test)' "$tmp/out
 [ -z "$(envof "$tmp/items-secondary.yaml" GEO_RECORDS)" ] || fail "D16 a secondary renders items"
 pass "D16 the writer writes each item into the zone that holds it, its Primary first; one known edge or no zone: not written"
 
+# D16b: the item's door chooses the address of each region; a region without that
+# address, or a door this chart does not know, leaves the whole item unwritten.
+yq -o=json '.regions[0].consoleAddress = "192.0.2.31" | .regions[1].consoleAddress = "192.0.2.32"' "$tmp/registry.json" > "$tmp/doors.json"
+yq -o=json 'del(.regions[1].consoleAddress)' "$tmp/doors.json" > "$tmp/nodoor.json"
+cat > "$tmp/door-items.yaml" <<'VALUES'
+geoFailover:
+  records:
+    - {hostname: wp.t1.sov.test, regions: [b, a], door: console}
+    - {hostname: edge.t1.sov.test, regions: [a, b], door: edge}
+    - {hostname: old.t1.sov.test, regions: [a, b]}
+    - {hostname: three.t1.sov.test, regions: [a, b, c], door: console}
+    - {hostname: other.t1.sov.test, regions: [a, b], door: window}
+VALUES
+doors() { # doors <registry>: "<host> <address,address>" of each item the writer writes
+  multi --set-file "regions.registry=$1" -f "$tmp/door-items.yaml" --set regions.self=a > "$tmp/doors.yaml"
+  envof "$tmp/doors.yaml" GEO_RECORDS | sed -E "s/^([^ ]+) .*ifportup\(443, \{\{'([0-9.]+)'\}, \{'([0-9.]+)'\}\}\).*/\1 \2,\3/" | tr '\n' ';'
+}
+got="$(doors "$tmp/doors.json")"
+want="wp.t1.sov.test 192.0.2.32,192.0.2.31;edge.t1.sov.test 192.0.2.21,192.0.2.22;old.t1.sov.test 192.0.2.21,192.0.2.22;"
+[ "${got%;}" = "${want%;}" ] || fail "D16b the doors: $got"
+got="$(doors "$tmp/nodoor.json")"
+want="edge.t1.sov.test 192.0.2.21,192.0.2.22;old.t1.sov.test 192.0.2.21,192.0.2.22;"
+[ "${got%;}" = "${want%;}" ] || fail "D16b a region without a console address: $got"
+pass "D16b each item answers the addresses of its own door; a missing address or an unknown door: not written"
+
 # D17: the registry is no value and no ConfigMap where the chart renders.
 multi --set regions.self=a > "$tmp/early.yaml"
 [ "$(envof "$tmp/early.yaml" SOVEREIGN_ZONE)" = t1.sov.test ] && [ -z "$(envof "$tmp/early.yaml" BAO_HOSTS)" ] || fail "D17 the hook Job of a render without a registry: zone '$(envof "$tmp/early.yaml" SOVEREIGN_ZONE)', BAO_HOSTS '$(envof "$tmp/early.yaml" BAO_HOSTS)'"

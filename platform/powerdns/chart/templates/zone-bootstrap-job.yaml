@@ -124,7 +124,9 @@ never loses its writer to a wrong value. */}}
 {{- $writerAddress := default "" $reg.writerAddress }}
 {{- $edges := list }}
 {{- $regionEdges := dict }}
+{{- $regionConsoles := dict }}
 {{- range $i, $r := (default list $registry.regions) }}
+{{- if and $r.consoleAddress (lt $i (len $regionIds)) }}{{- $_ := set $regionConsoles (index $regionIds $i) $r.consoleAddress }}{{- end }}
 {{- if and (eq $i $writerIndex) (not $writerAddress) $r.edgeAddress }}{{- $writerAddress = toString $r.edgeAddress }}{{- end }}
 {{- if $r.edgeAddress }}
 {{- if eq $i $writerIndex }}{{- $edges = prepend $edges (printf "{'%s'}" $r.edgeAddress) }}{{- else }}{{- $edges = append $edges (printf "{'%s'}" $r.edgeAddress) }}{{- end }}
@@ -159,17 +161,23 @@ pair up one to one.
 {{- end }}
 {{- end }}
 {{- /* ADR-0027 R9: each item of geoFailover.records, as "<hostname> <PATCH
-body>": the A record replaced by ifportup over the edges of its regions in
-its order (the Primary first); an item with fewer than two known edges is
-not written. Only the zone writer writes them. */}}
+body>": the A record replaced by ifportup over the addresses of its regions in
+its order (the Primary first): the address of the door the item names (console
+or edge) in each region. An item without a door means the edge. Fail closed: an
+item that names a door is written only when every one of its regions publishes
+that address, an unknown door never, and no item with fewer than two known
+addresses. Only the zone writer writes them. */}}
 {{- $geo := .Values.geoFailover | default dict }}
 {{- $geoLines := list }}
 {{- if and $multi (not $secondary) $geo.enabled }}
 {{- range $rec := (default list $geo.records) }}
 {{- $host := trimSuffix "." (toString (default "" $rec.hostname)) }}
 {{- $sets := list }}
-{{- range $rec.regions }}{{- $e := get $regionEdges (toString .) }}{{- if $e }}{{- $sets = append $sets (printf "{'%s'}" $e) }}{{- end }}{{- end }}
-{{- if and $host (gt (len $sets) 1) }}
+{{- $door := toString (default "" $rec.door) }}
+{{- $doors := dict "" $regionEdges "edge" $regionEdges "console" $regionConsoles }}
+{{- $addresses := default dict (get $doors $door) }}
+{{- range $rec.regions }}{{- $e := get $addresses (toString .) }}{{- if $e }}{{- $sets = append $sets (printf "{'%s'}" $e) }}{{- end }}{{- end }}
+{{- if and $host (gt (len $sets) 1) (or (not $door) (eq (len $sets) (len $rec.regions))) }}
 {{- $lua := printf "A \"ifportup(%d, {%s})\"" (int (default (default 443 $geo.probePort) $rec.probePort)) (join ", " $sets) }}
 {{- $del := dict "name" (printf "%s." $host) "type" "A" "changetype" "DELETE" }}
 {{- $set := dict "name" (printf "%s." $host) "type" "LUA" "ttl" (int (default (default 60 $geo.ttl) $rec.ttl)) "changetype" "REPLACE" "records" (list (dict "content" $lua "disabled" false)) }}

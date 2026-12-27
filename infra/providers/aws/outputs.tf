@@ -1,6 +1,6 @@
 # Outputs of contract version 1 (infra/providers/_contract/contract.json).
 # The front doors of the AWS pack are Elastic IPs: the gateway balancer's
-# address and, with console isolation, the console balancer's address.
+# address and, with console isolation, the console balancer's address, both in every region.
 
 output "contract_version" {
   description = "Version of the module contract this module meets."
@@ -37,7 +37,7 @@ output "edge_addresses" {
 }
 
 output "network_registry" {
-  description = "Network registry (JSON): pod supernet, MTU, region separation, control-plane access lists, and per region the cluster name and identifier, node, pod and service ranges, mesh endpoint, edge address and egress addresses."
+  description = "Network registry (JSON): pod supernet, MTU, region separation, control-plane access lists, and per region the cluster name and identifier, node, pod and service ranges, mesh endpoint, edge address, console address and egress addresses."
   value       = jsonencode(local.network_registry)
 
   # The first boot of every control plane reads the Sovereign's region list

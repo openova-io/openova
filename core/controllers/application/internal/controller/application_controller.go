@@ -1306,14 +1306,30 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 	//      when it is placed in two or more regions, the Primary the region
 	//      files name first, in the one file of the fleet repository that
 	//      bp-powerdns reads. A placement of one region removes them.
+	dnsRegions := planRegionIDs
+	if fanoutOwnsInstall {
+		// The regions the fan-out delivers to, in the placement's order.
+		placed := make([]string, 0, len(plan.Regions))
+		for _, rp := range plan.Regions {
+			if id, rerr := r.Cfg.Regions.Canonical(rp.Name); rerr == nil {
+				placed = append(placed, id)
+			}
+		}
+		ids, rerr := fanoutRegionIDs(r.Cfg.Regions, perClusterFanout, placed)
+		if rerr != nil {
+			return r.markFailed(ctx, app, ReasonInvalid, fmt.Sprintf("DNS items: %v", rerr))
+		}
+		dnsRegions = ids
+	}
 	dnsPrimary := ""
-	if len(planRegionIDs) > 0 {
-		dnsPrimary = planRegionIDs[0]
+	if len(dnsRegions) > 0 {
+		dnsPrimary = dnsRegions[0]
 	}
 	if governed {
-		dnsPrimary = r.filesPrimary(ctx, orgSlug, tenantRepo, tenantBranch, regionfile.OrgLayout, app.GetName(), planRegionIDs)
+		dnsPrimary = r.filesPrimary(ctx, orgSlug, tenantRepo, tenantBranch, regionfile.OrgLayout, app.GetName(), dnsRegions)
 	}
-	if err := r.syncDNSItems(ctx, app.GetNamespace()+"/"+app.GetName(), appDNSItems(appEndpoints, dnsPrimary, planRegionIDs), true); err != nil {
+	dnsNote, err := r.syncAppDNSItems(ctx, app.GetNamespace()+"/"+app.GetName(), appDNSItems(appEndpoints, dnsPrimary, dnsRegions), dnsRegions)
+	if err != nil {
 		if errors.Is(err, errRegionFileMoved) {
 			return err // requeue (backoff) and read the file again
 		}
@@ -1514,6 +1530,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, app *unstructured.Unstructur
 		}
 	}
 	regionStatuses = withRegionServing(regionStatuses, serving)
+	if dnsNote != "" {
+		finalMessage = strings.TrimPrefix(finalMessage+"; "+dnsNote, "; ")
+	}
 	su := statusUpdate{
 		Phase:         finalPhase,
 		PrimaryRegion: plan.PrimaryRegion,

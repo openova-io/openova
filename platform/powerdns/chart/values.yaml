@@ -911,6 +911,7 @@ regions:
 #     records:
 #       - hostname: shop.acme.omani.homes
 #         regions: [hw-me1-rtz-prod, hw-me2-rtz-prod]   # the Primary first
+#         door: console
 #         ttl: 60
 #         probePort: 443
 #
@@ -918,11 +919,14 @@ regions:
 # into the most specific zone it serves that holds the name, replacing its A
 # record:
 #
-#   <hostname>.  60  IN  LUA  A  "ifportup(443, {{'<edge of Primary>'}, {'<edge of next>'}})"
+#   <hostname>.  60  IN  LUA  A  "ifportup(443, {{'<door of Primary>'}, {'<door of next>'}})"
 #
-# A region maps to its edge address through `regions.json` (cloudRegion)
-# and the network registry; an item with fewer than two known edges is not
-# written. The resolver gets the first region, in the item's order, whose
+# `door` is the gateway that serves the name: `console` (the registry's
+# consoleAddress, the gateway of the Organizations' names) or `edge` (its
+# edgeAddress, also when an item names no door). A region maps to that address
+# through `regions.json` (cloudRegion) and the network registry. An item that
+# names a door is written only when each of its regions publishes the address,
+# and no item with fewer than two known addresses. The resolver gets the first region, in the item's order, whose
 # port answers, so the name follows the Primary. The ConfigMap
 # `powerdns-geo-failover-spec` records the items as rendered.
 geoFailover:

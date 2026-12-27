@@ -5,7 +5,8 @@ package controller
 // For each name of an Application placed in more than one region there is
 // one item of the shape of the bp-powerdns `geoFailover.records`: the
 // hostname, the regions with the Primary first and then the Application's
-// other regions in placement order, ttl 60 and probePort 443. The items of
+// other regions in placement order, the door that serves the name in each
+// region, ttl 60 and probePort 443. The items of
 // every Application live in ONE file of the fleet repository,
 // clusters/<fqdn>/continuum/dns-items/dns-items.yaml: a ConfigMap
 // flux-system/powerdns-dns-items that the Kustomization
@@ -13,10 +14,18 @@ package controller
 // through `valuesFrom` into bp-powerdns. The hook of the zone writer's
 // bp-powerdns writes each item as a LUA record
 //
-//	<name> 60 IN LUA A "ifportup(443, {{'<edge of the Primary>'}, {'<edge of the next region>'}})"
+//	<name> 60 IN LUA A "ifportup(443, {{'<door of the Primary>'}, {'<door of the next region>'}})"
 //
-// so a lost edge drops out without a commit and a planned move, which
+// so a lost region drops out without a commit and a planned move, which
 // changes the order, moves the name.
+//
+// The door of an Application is the console door: the routes of an
+// Organization's names attach to the gateway of the Organizations, whose
+// address each region publishes as `consoleAddress` in the network
+// registry (the same address as the edge where the two gateways are one).
+// An item is written only when every region of the Application publishes
+// that address. Otherwise the items that stand stay as they are, and the
+// Application's status names the regions without an address.
 //
 // The file is the controller's own: one commit per change, a compare-and-
 // swap on the blob the controller read (a concurrent reconcile that wrote
@@ -25,18 +34,25 @@ package controller
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"sort"
 	"strings"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"sigs.k8s.io/yaml"
 
+	topo "github.com/openova-io/openova/core/controllers/application/internal/render"
 	"github.com/openova-io/openova/core/controllers/pkg/endpoints"
 	"github.com/openova-io/openova/core/controllers/pkg/gitea"
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/core/controllers/pkg/regionfile"
+	"github.com/openova-io/openova/core/controllers/pkg/regions"
 )
 
 const (
@@ -51,7 +67,16 @@ const (
 	// item (ADR-0027 R9).
 	dnsItemTTL       = 60
 	dnsItemProbePort = 443
+	// dnsItemDoor is the door the routes of an Application attach to.
+	dnsItemDoor = "console"
+
+	// networkRegistryConfigMap in flux-system holds the network registry:
+	// the published addresses of every region, in provisioning order.
+	networkRegistryConfigMap = "sovereign-network-registry"
+	networkRegistryKey       = "NETWORK_REGISTRY_JSON"
 )
+
+var configMapGVR = schema.GroupVersionResource{Version: "v1", Resource: "configmaps"}
 
 // dnsItemsHeader opens the file.
 const dnsItemsHeader = `# Written by the Application controller (ADR-0027 R9). Do not edit: the
@@ -66,6 +91,7 @@ func dnsItemsPath(fqdn string) string {
 // dnsItem is one item: the shape of bp-powerdns geoFailover.records.
 type dnsItem struct {
 	Hostname  string   `json:"hostname"`
+	Door      string   `json:"door,omitempty"`
 	Regions   []string `json:"regions"`
 	TTL       int      `json:"ttl"`
 	ProbePort int      `json:"probePort"`
@@ -203,7 +229,7 @@ func appDNSItems(eps []endpoints.Endpoint, primary string, placed []string) []dn
 	}
 	out := make([]dnsItem, 0, len(hosts))
 	for h := range hosts {
-		out = append(out, dnsItem{Hostname: h, Regions: append([]string(nil), order...), TTL: dnsItemTTL, ProbePort: dnsItemProbePort})
+		out = append(out, dnsItem{Hostname: h, Door: dnsItemDoor, Regions: append([]string(nil), order...), TTL: dnsItemTTL, ProbePort: dnsItemProbePort})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].Hostname < out[j].Hostname })
 	return out
@@ -240,7 +266,7 @@ func mergeDNSItems(cur []ownedItem, owner string, want []dnsItem) []ownedItem {
 // errRegionFileMoved: the reconcile requeues and reads again.
 func (r *Reconciler) syncDNSItems(ctx context.Context, owner string, want []dnsItem, ensure bool) error {
 	fqdn := r.Cfg.SovereignFQDN
-	if fqdn == "" || r.Cfg.Regions.Len() < 2 || r.Git == nil {
+	if !r.writesDNSItems() {
 		return nil
 	}
 	repoOwner, repoName := r.Cfg.SovereignRegionRepoOwner, r.Cfg.SovereignRegionRepo
@@ -290,6 +316,102 @@ func (r *Reconciler) syncDNSItems(ctx context.Context, owner string, want []dnsI
 		return errRegionFileMoved
 	}
 	return err
+}
+
+// writesDNSItems: a Sovereign of one region has no items.
+func (r *Reconciler) writesDNSItems() bool {
+	return r.Cfg.SovereignFQDN != "" && r.Cfg.Regions.Len() >= 2 && r.Git != nil
+}
+
+// fanoutRegionIDs are the canonical regions the region-by-region install
+// delivers to: the one region whose legs are the active ones (the target
+// with the role Primary) first, then the order of the placement (placed,
+// canonical ids); a region the placement does not name follows in the order
+// of the legs. Where every region is active the placement's order decides.
+func fanoutRegionIDs(reg regions.Registry, legs []*unstructured.Unstructured, placed []string) ([]string, error) {
+	delivered, active := map[string]bool{}, map[string]bool{}
+	order := append([]string(nil), placed...)
+	for _, hr := range legs {
+		id, err := reg.Canonical(hr.GetLabels()[topo.LabelRegion])
+		if err != nil {
+			return nil, fmt.Errorf("HelmRelease %s: %w", hr.GetName(), err)
+		}
+		delivered[id] = true
+		order = append(order, id)
+		if hr.GetLabels()[topo.LabelRole] == string(topo.RoleActive) {
+			active[id] = true
+		}
+	}
+	if len(active) == 1 {
+		for id := range active {
+			order = append([]string{id}, order...)
+		}
+	}
+	out := make([]string, 0, len(delivered))
+	for _, id := range order {
+		if delivered[id] {
+			out = append(out, id)
+			delete(delivered, id)
+		}
+	}
+	return out, nil
+}
+
+// regionsWithoutDoor are the regions of placed whose console address the
+// network registry does not publish. Entry i of the registry is region i of
+// the Sovereign. A registry that does not exist publishes no address.
+func (r *Reconciler) regionsWithoutDoor(ctx context.Context, placed []string) ([]string, error) {
+	published := map[string]bool{}
+	cm, err := r.Dynamic.Resource(configMapGVR).Namespace("flux-system").Get(ctx, networkRegistryConfigMap, metav1.GetOptions{})
+	if err != nil && !apierrors.IsNotFound(err) {
+		return nil, fmt.Errorf("read ConfigMap flux-system/%s: %w", networkRegistryConfigMap, err)
+	}
+	if err == nil {
+		raw, _, _ := unstructured.NestedString(cm.Object, "data", networkRegistryKey)
+		var doc struct {
+			Regions []struct {
+				ConsoleAddress string `json:"consoleAddress"`
+			} `json:"regions"`
+		}
+		if err := json.Unmarshal([]byte(raw), &doc); err != nil {
+			return nil, fmt.Errorf("ConfigMap flux-system/%s, key %s: %w", networkRegistryConfigMap, networkRegistryKey, err)
+		}
+		for i, e := range doc.Regions {
+			if id, ok := r.Cfg.Regions.At(i); ok && e.ConsoleAddress != "" {
+				published[id] = true
+			}
+		}
+	}
+	var missing []string
+	for _, id := range placed {
+		if !published[id] {
+			missing = append(missing, id)
+		}
+	}
+	return missing, nil
+}
+
+// syncAppDNSItems writes the items of the Application owner, or takes them
+// away when it has none (one region, or no name). With an address missing it
+// writes no item and changes no standing one, and returns what the status of
+// the Application says about it.
+func (r *Reconciler) syncAppDNSItems(ctx context.Context, owner string, want []dnsItem, placed []string) (note string, err error) {
+	if len(want) == 0 || !r.writesDNSItems() {
+		return "", r.syncDNSItems(ctx, owner, want, true)
+	}
+	missing, err := r.regionsWithoutDoor(ctx, placed)
+	switch {
+	case err != nil:
+		note = fmt.Sprintf("the address of the Application is not written: %v", err)
+	case len(missing) > 0:
+		note = fmt.Sprintf("the address of the Application is not written: the network registry publishes no console address for %s", strings.Join(missing, ", "))
+	default:
+		return "", r.syncDNSItems(ctx, owner, want, true)
+	}
+	if r.Log != nil {
+		r.Log.Warn("DNS items not written", "app", owner, "reason", note)
+	}
+	return note, r.syncDNSItems(ctx, "", nil, true)
 }
 
 // filesPrimary is the Primary the region files of a governed Application

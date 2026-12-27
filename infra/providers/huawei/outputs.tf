@@ -164,7 +164,7 @@ output "s3_bucket_per_region" {
 # Check it with: tofu output -json network_registry > r.json &&
 # python3 scripts/check-network-registry.py r.json
 output "network_registry" {
-  description = "Network registry (JSON): pod supernet, MTU, region separation, control-plane access lists, and per region the cluster name and identifier, node, pod and service ranges, mesh endpoint, edge address and egress addresses."
+  description = "Network registry (JSON): pod supernet, MTU, region separation, control-plane access lists, and per region the cluster name and identifier, node, pod and service ranges, mesh endpoint, edge address, console address and egress addresses."
   value       = jsonencode(local.network_registry)
 }
 
