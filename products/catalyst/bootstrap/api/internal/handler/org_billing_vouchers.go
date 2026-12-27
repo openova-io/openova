@@ -284,25 +284,18 @@ func (h *Handler) HandleRevokeOrgBillingVoucher(w http.ResponseWriter, r *http.R
 	code := chi.URLParam(r, "code")
 	if r.URL.RawPath != "" {
 		// chi matches the escaped path then and hands the segment over as is.
-		plain, err := url.PathUnescape(code)
-		if err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-code"})
-			return
-		}
-		code = plain
+		// The server parsed RawPath already, so it always decodes; a value
+		// that did not would be empty and end as missing-code below.
+		code, _ = url.PathUnescape(code)
 	}
-	code = strings.TrimSpace(code)
-	if code == "" {
+	if code = strings.TrimSpace(code); code == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{
 			"error": "missing-code",
 		})
 		return
 	}
-	body, err := json.Marshal(map[string]string{"code": code})
-	if err != nil {
-		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid-code"})
-		return
-	}
+	// A map of strings always marshals.
+	body, _ := json.Marshal(map[string]string{"code": code})
 	r.Body = io.NopCloser(bytes.NewReader(body))
 	r.ContentLength = int64(len(body))
 	r.Header.Set("Content-Type", "application/json")
