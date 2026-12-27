@@ -125,8 +125,8 @@ of the repository for them.
   and whose tag `<tag prefix>/content-digest` equals `node_content_digest` (the
   node-image module writes that tag from the digest it baked), the newest of
   two such images, in the image form of first boot (the document's one call is
-  `sovereign-ops firstboot run --want=<node_content_version>`), without the parent's six constants,
-  which the image carries. The name stays readable by version; the identity is
+  `sovereign-ops firstboot run --want=<node_content_version>`), without the parent's
+  constants that the image holds with the same value. The name stays readable by version; the identity is
   the digest. No image of the pinned digest fails the plan by name ("no
   machine image holds the pinned node content ..."); nothing falls back, not
   to another image, an older one of the same name, `image_id`, nor a stock one.

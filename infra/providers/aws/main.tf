@@ -73,7 +73,8 @@ data "aws_ami" "ubuntu" {
 # that digest fails the plan by name: it never falls back to another image of
 # the same name, an older one, var.image_id or the stock one. Of two images
 # with the digest the newest is taken. The user data is the image form of
-# that version, without the parent's six constants, which the image carries.
+# that version, without the parent's constants that the image holds with the
+# same value (parent_defaults_from_image).
 # A content version older than node_content_document_since is refused at plan:
 # its first-boot program does not know the object the user data names
 # (first-boot.tf) and stops at its first command, which the parent sees only

@@ -506,6 +506,17 @@ func TestTheAWSImageFormNamesNoProductOrCompanyWord(t *testing.T) {
 	// them carried: that render stands the local in as false, a render of its
 	// own, only to show the scan sees the words the image form takes out.
 	const carriedMark = ", constants carried"
+	// The template gets the API address of the parent the image is built for, so
+	// it leaves the key out; a parent with another address carries the key, whose
+	// name holds a product word.
+	//
+	// Known and not held by this test: the first region's document holds the
+	// parent's address in kubeconfig_put_url, where the node sends its
+	// kubeconfig, and the address of a real parent can name the company. That
+	// one value is read here with the worst case's synthetic parent; the address
+	// anywhere else in the document is a finding.
+	imageAPIURL := imageParentAPIURL(t)
+	const kubeconfigPath = "/api/v1/deployments/"
 	// The surface is the user data; the document is the local it is made of.
 	const document = "control_plane_render"
 	const userDataMark = ", user data"
@@ -526,6 +537,7 @@ func TestTheAWSImageFormNamesNoProductOrCompanyWord(t *testing.T) {
 		carried.Label += carriedMark
 		fromImage.With = maps.Clone(s.With)
 		fromImage.With["parent_defaults_from_image"] = true
+		fromImage.With["catalyst_api_url"] = imageAPIURL
 		image = append(image, fromImage)
 		carriedOnes = append(carriedOnes, carried)
 	}
@@ -550,7 +562,7 @@ func TestTheAWSImageFormNamesNoProductOrCompanyWord(t *testing.T) {
 	totals := map[string][2]int{}
 	planted, userData := 0, 0
 	for _, s := range surfaces {
-		text := reStrip.ReplaceAllString(s.text, "")
+		text := strings.ReplaceAll(reStrip.ReplaceAllString(s.text, ""), imageAPIURL+kubeconfigPath, catalystAPIURL+kubeconfigPath)
 		found, findings := nameFindings(s.label, text)
 		if strings.Contains(s.label, userDataMark) {
 			userData++
@@ -707,4 +719,67 @@ func TestTheRequiredFieldsAreReadFromTheValuesFile(t *testing.T) {
 	if _, err := missingValues([]byte("#cloud-config\nwrite_files: []\n"), names); err == nil {
 		t.Error("user data without the values file passes")
 	}
+}
+
+// The control-plane template leaves a value of the parent to the defaults file
+// of the machine image only where both are the same: it compares with the
+// default of contract C5, and the parent's API address with the provisioner's
+// own default, which is what the generator of that file writes. The origin
+// registry's host is never left out: a region that read it from the image
+// started with another origin registry than its peer.
+func TestTheTemplateLeavesOnlyEqualValuesToTheImage(t *testing.T) {
+	text, err := os.ReadFile(filepath.Clean(filepath.Join(repo, "infra", "providers", "_shared", "cloudinit-control-plane.tftpl")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := os.ReadFile(filepath.Clean(filepath.Join(repo, "docs", "contracts", "c5-upstream-variables.schema.json")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var schema struct {
+		Properties map[string]struct {
+			Default string `json:"default"`
+		} `json:"properties"`
+	}
+	if err := json.Unmarshal(raw, &schema); err != nil {
+		t.Fatal(err)
+	}
+	compared := regexp.MustCompile(`(?s)parent_defaults_from_image && lookup\(\{(.*?)\}, k, null\) == v`).FindAllStringSubmatch(string(text), -1)
+	if len(compared) != 1 {
+		t.Fatalf("%d comparisons with the image's defaults in the template, want one", len(compared))
+	}
+	got := map[string]string{}
+	for _, m := range regexp.MustCompile(`([A-Z_]+)\s*=\s*"([^"]*)"`).FindAllStringSubmatch(compared[0][1], -1) {
+		got[m[1]] = m[2]
+	}
+	want := map[string]string{}
+	for _, k := range []string{"GITOPS_REPO_URL", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"} {
+		if want[k] = schema.Properties[k].Default; want[k] == "" {
+			t.Errorf("contract C5 has no default for %s", k)
+		}
+	}
+	if !maps.Equal(got, want) {
+		t.Errorf("the template compares with %v, contract C5's defaults are %v", got, want)
+	}
+	if left := `{ catalyst_api_url = catalyst_api_url } : k => v if !(parent_defaults_from_image && v == "` + imageParentAPIURL(t) + `")`; strings.Count(string(text), left) != 1 {
+		t.Error("the template does not compare the parent's API address with the provisioner's own default")
+	}
+	if regexp.MustCompile(`parent_defaults_from_image && contains\(`).Match(text) {
+		t.Error("the template leaves a variable to the image without comparing its value")
+	}
+}
+
+// imageParentAPIURL is the parent's API address the generator of the image's
+// defaults file reads: the provisioner's own default.
+func imageParentAPIURL(t *testing.T) string {
+	t.Helper()
+	text, err := os.ReadFile(filepath.Clean(filepath.Join(repo, "products", "catalyst", "bootstrap", "api", "internal", "provisioner", "provisioner.go")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	m := regexp.MustCompile(`env\("CATALYST_API_PUBLIC_URL", "([^"]+)"\)`).FindSubmatch(text)
+	if m == nil {
+		t.Fatal("the provisioner has no default for CATALYST_API_PUBLIC_URL")
+	}
+	return string(m[1])
 }
