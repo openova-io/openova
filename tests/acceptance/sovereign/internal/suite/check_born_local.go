@@ -43,11 +43,19 @@ import (
 //     GitRepository inside the Sovereign with the path
 //     openova/sovereign-regions, and that Kustomization is Ready with a
 //     lastAppliedRevision equal to the revision of its source's artifact.
+//     The labels name whichever Kustomization applied last, and the
+//     first-boot root (bornLocalFirstBoot) holds the same objects. So they
+//     are judged only after a run of the first-boot root that began when the
+//     last run of the owner had ended (status.history of both): if the
+//     first-boot root still wrote them, they would name it by then. Without
+//     such a run, or with the first-boot root absent or suspended, the
+//     ownership is not measured and the step fails with NOT MEASURED.
 //     Each pass reads the Kustomizations, then the GitRepositories, and
 //     judges them together. While every fault of a pass is an owner that is
 //     not Ready or has not applied the revision its source holds, as after a
-//     commit to the Sovereign's repository, the pass is repeated every
-//     bornLocalEvery for up to bornLocalSettle; any other fault fails at once.
+//     commit to the Sovereign's repository, or a run of the first-boot root
+//     that is still to come, the pass is repeated every bornLocalEvery for
+//     up to bornLocalSettle; any other fault fails at once.
 //  4. The catalogue is the kit artifact (SOV-510): the OCIRepository
 //     flux-system/catalog exists with verification on (spec.verify.provider
 //     cosign and a spec.verify.secretRef) and is Ready, so what the region
@@ -60,6 +68,7 @@ const bornLocalID = "SOV-G01"
 const (
 	bornLocalFlag        = "--disable-default-registry-endpoint"
 	bornLocalPrimaryOnly = "infrastructure-providers"
+	bornLocalFirstBoot   = "sovereign-root"
 	bornLocalRepository  = "/openova/sovereign-regions"
 	bornLocalGit         = "gitrepositories.source.toolkit.fluxcd.io"
 	bornLocalKs          = "kustomizations.kustomize.toolkit.fluxcd.io"
@@ -82,8 +91,9 @@ if [ -r "$f" ]; then echo "registries=$(base64 < "$f" | tr -d '\n')"; else echo 
 // bornLocalSettle and bornLocalEvery bound the repeated pass of step 3: the
 // owner sovereign-region reconciles within its spec.timeout (5m) once its
 // source has fetched the commit, every spec.interval (1m), both in
-// clusters/_template/sovereign-region/base.
-const bornLocalSettle, bornLocalEvery = 6 * time.Minute, 15 * time.Second
+// clusters/_template/sovereign-region/base. The first-boot root runs again
+// within its spec.interval (5m) after that; one minute is for its run.
+const bornLocalSettle, bornLocalEvery = 12 * time.Minute, 15 * time.Second
 
 // bornLocalCheck is check SOV-G01. get reads the Flux objects (kube.Region.GetList);
 // settle and every bound the repeated pass of step 3, and a zero settle makes one pass.
@@ -267,7 +277,7 @@ func bornLocalInside(raw, fqdn string) bool {
 }
 
 // bornLocalOwned judges one pass of step 3. settling reports that it failed
-// and that every fault is an owner that settles by itself (bornLocalOwner).
+// and that every fault settles by itself (bornLocalOwner, bornLocalLetGo).
 func bornLocalOwned(region kube.Region, primary bool, ks, repos []kube.Object, fqdn string, ev Evidence) (settling bool, err error) {
 	byName, sources := map[string]kube.Object{}, map[string]kube.Object{}
 	for _, k := range ks {
@@ -311,7 +321,64 @@ func bornLocalOwned(region kube.Region, primary bool, ks, repos []kube.Object, f
 	if len(faults) > 0 {
 		return settles == len(faults), fmt.Errorf("region %s: %s", region.ID, strings.Join(faults, "; "))
 	}
+	for _, o := range slices.Sorted(maps.Keys(owners)) {
+		if fault, settling := bornLocalLetGo(byName, o, ev); fault != "" {
+			return settling, fmt.Errorf("region %s: NOT MEASURED: %s, so the owner %s of [%s] may only be the last of two writers",
+				region.ID, fault, o, strings.Join(owners[o], " "))
+		}
+	}
 	return false, nil
+}
+
+// bornLocalLetGo says why the ownership of a pass is not measured, "" when it
+// is: the last run of the first-boot root began after the last run of the
+// owner had ended, so a root that still wrote the objects would own them.
+// settling reports that the run that is missing comes by itself.
+func bornLocalLetGo(byName map[string]kube.Object, owner string, ev Evidence) (fault string, settling bool) {
+	root, ok := byName[bornLocalFirstBoot]
+	if !ok {
+		return "no Kustomization flux-system/" + bornLocalFirstBoot, false
+	}
+	if suspended, _ := root.Get("spec", "suspend").(bool); suspended {
+		return bornLocalFirstBoot + " is suspended", false
+	}
+	_, applied, err := bornLocalLastRun(byName[owner])
+	if err != nil {
+		return "the last run of " + owner + " is unknown (" + err.Error() + ")", false
+	}
+	if status, _, message, _ := root.Condition("Ready"); status != "True" {
+		return bornLocalFirstBoot + " is not Ready (" + message + ")", true
+	}
+	began, _, err := bornLocalLastRun(root)
+	if err != nil {
+		return "the last run of " + bornLocalFirstBoot + " is unknown (" + err.Error() + ")", false
+	}
+	at := func(t time.Time) string { return t.UTC().Format(time.RFC3339) }
+	ev["first_boot_root"] = Evidence{"began": at(began), "owner_applied": at(applied)}
+	if began.Before(applied) {
+		return fmt.Sprintf("%s has not run since %s applied (it began at %s, %s ended at %s)", bornLocalFirstBoot, owner, at(began), owner, at(applied)), true
+	}
+	return "", false
+}
+
+// bornLocalLastRun is the begin and the end of the last run of a
+// Kustomization, from status.history, whose first entry is the newest. Flux
+// writes the end in whole seconds, rounded down: the begin is the earliest
+// and the end the latest that it can have been.
+func bornLocalLastRun(k kube.Object) (began, ended time.Time, err error) {
+	runs := k.Objects("status", "history")
+	if len(runs) == 0 {
+		return began, ended, errors.New("status.history is empty")
+	}
+	last, err := time.Parse(time.RFC3339, runs[0].Str("lastReconciled"))
+	if err != nil {
+		return began, ended, err
+	}
+	took, err := time.ParseDuration(runs[0].Str("lastReconciledDuration"))
+	if err != nil {
+		return began, ended, err
+	}
+	return last.Add(-took), last.Add(time.Second), nil
 }
 
 // bornLocalOwner judges the Kustomization that applied a root Kustomization:

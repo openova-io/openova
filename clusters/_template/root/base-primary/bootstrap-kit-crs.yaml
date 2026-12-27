@@ -11,7 +11,7 @@
 # fresh prov's FIRST pass. That aborted the WHOLE bootstrap-kit
 # reconcile → 0 HRs ever applied → the operators never installed → the
 # CRDs never appeared → permanent 0-HelmRelease deadlock (diagnosed live
-# on hw161; pre-#3642 there were zero raw CRs in bootstrap-kit).
+# on an installation; pre-#3642 there were zero raw CRs in bootstrap-kit).
 #
 # Fix: this SEPARATE Flux Kustomization carries those CRs and reconciles
 # in PARALLEL with bootstrap-kit (NO dependsOn), RETRYING (retryInterval)
@@ -23,7 +23,7 @@
 # (wait:true) cannot go Ready until those apps ARE Ready. A dependsOn would
 # deadlock CIRCULARLY: app waits for its DB CR → DB CR (this Kustomization)
 # waits for bootstrap-kit Ready → bootstrap-kit waits for the app. Caught
-# live on hw162: keycloak-0 stuck Init:0/2 with no DB, convergence frozen
+# live: keycloak-0 stuck Init:0/2 with no DB, convergence frozen
 # at 49/64 HRs. Reconciling independently + retrying breaks the circle yet
 # still applies the CRs only AFTER their CRDs exist. wait:false — per-CR
 # health (CNPG cluster ready, ESO sync) reconciles async + must NOT gate
@@ -33,6 +33,10 @@ kind: Kustomization
 metadata:
   name: bootstrap-kit-crs
   namespace: flux-system
+  annotations:
+    # First boot creates this object once; after the seed the Sovereign's own Git owns it
+    # (ADR-0017 decision 1; kustomization.yaml in this folder).
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
 spec:
   interval: 5m
   # retryInterval short: with NO dependsOn (see header), the CRs fail the
