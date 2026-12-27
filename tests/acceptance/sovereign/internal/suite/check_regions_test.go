@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"sync"
 	"testing"
@@ -142,5 +143,27 @@ func TestRegionsCheck(t *testing.T) {
 				t.Fatalf("status %s, reason %q; want a reason that holds %q (empty: PASS)", res.Status, res.Reason, want)
 			}
 		})
+	}
+}
+
+// The API names its own cluster by the deployment id and a further region by
+// "<deployment>-<cloud region>-<position>"; the run names both by region label.
+func TestRegionsNamedByTheRegistrationKey(t *testing.T) {
+	run := []kube.Region{{ID: "hw-me-east-1-rtz-prod"}, {ID: "aws-eu-west-1-rtz-prod"}}
+	for name, c := range map[string]struct {
+		clusters []string
+		missing  []string
+	}{
+		"both named":                          {[]string{"dep", "dep-eu-west-1-1"}, []string{}},
+		"named by its label":                  {[]string{"dep", "dep-aws-eu-west-1-rtz-prod"}, []string{}},
+		"the second is absent":                {[]string{"dep"}, []string{"aws-eu-west-1-rtz-prod"}},
+		"another cloud region":                {[]string{"dep", "dep-eu-west-2-1"}, []string{"aws-eu-west-1-rtz-prod"}},
+		"the same cloud region, not position": {[]string{"dep", "dep-eu-west-1-2"}, []string{"aws-eu-west-1-rtz-prod"}},
+		"without a position":                  {[]string{"dep", "dep-eu-west-1"}, []string{"aws-eu-west-1-rtz-prod"}},
+		"no cluster":                          {nil, []string{"hw-me-east-1-rtz-prod", "aws-eu-west-1-rtz-prod"}},
+	} {
+		if got := regionsNamed(run, c.clusters); !reflect.DeepEqual(got, c.missing) {
+			t.Errorf("%s: missing %v, want %v", name, got, c.missing)
+		}
 	}
 }

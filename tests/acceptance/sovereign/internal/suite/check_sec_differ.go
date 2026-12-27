@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"regexp"
 	"sort"
 	"strings"
 
@@ -34,7 +35,11 @@ import (
 // (label catalyst.openova.io/org-slug) the imports name. When no region holds
 // a realm import, one step fails: nothing was measured. A placeholder that the
 // import resolves later (a value starting with "$(" or "${") is counted, not
-// judged. The evidence holds, per secret, the first 16 hexadecimal characters
+// judged. One kind of placeholder answers the question by itself: the file of
+// a secret the secrets library generates (SEC-224), whose value no seed of the
+// chart gives; imports that hold only those pass. With any other placeholder
+// and no value to judge, nothing was measured and the step fails.
+// The evidence holds, per secret, the first 16 hexadecimal characters
 // of its SHA-256, never the secret, so two records of one pass can be
 // compared.
 const secDifferID = "SEC-G06"
@@ -45,6 +50,10 @@ const (
 	secDifferOrgSlug = "catalyst.openova.io/org-slug" // label of a per-Organization realm import
 	secDifferPrefix  = 16                             // hexadecimal characters of a secret's hash kept as evidence
 )
+
+// secDifferFile is the one form in which bp-keycloak names a generated secret
+// (configmap-sovereign-realm.yaml): the file the Secrets Store driver mounts.
+var secDifferFile = regexp.MustCompile(`^\$\(file:UTF-8:/var/run/secrets/openova/[A-Za-z0-9][A-Za-z0-9._-]*\)$`)
 
 type secDifferCheck struct{ kubectl kubectlFunc }
 
@@ -194,9 +203,9 @@ func unsaltedSeeds(release string, ids, orgs []string) map[string]string {
 	return out
 }
 
-// judgeRealmSecrets passes when the imports hold a secret and none is a seed
-// without the salt. Imports that hold placeholders only pass: they carry no
-// secret as a value, which is the state the chart is meant to be in (ADR-0050).
+// judgeRealmSecrets passes when the imports hold a secret, none is a seed
+// without the salt, and at least one was judged or all are generated files.
+// Generated files only is the state the chart is meant to be in (ADR-0050).
 func judgeRealmSecrets(imp realmImports, ev Evidence) error {
 	ev["realm_imports"] = imp.maps
 	if imp.release == "" {
@@ -208,10 +217,13 @@ func judgeRealmSecrets(imp realmImports, ev Evidence) error {
 	}
 	known := unsaltedSeeds(imp.release, imp.ids, imp.orgs)
 	hashes := map[string]string{}
-	derived, placeholders := []string{}, 0
+	derived, placeholders, files := []string{}, 0, 0
 	for _, s := range imp.secrets {
 		if strings.HasPrefix(s.value, "$(") || strings.HasPrefix(s.value, "${") {
 			placeholders++
+			if secDifferFile.MatchString(s.value) {
+				files++
+			}
 			continue
 		}
 		hashes[s.where] = sha256Hex(s.value)[:secDifferPrefix]
@@ -220,6 +232,11 @@ func judgeRealmSecrets(imp realmImports, ev Evidence) error {
 		}
 	}
 	ev["secrets"], ev["placeholders"], ev["secret_sha256_prefix"] = len(imp.secrets), placeholders, hashes
+	ev["generated_files"] = files
+	if len(hashes) == 0 && files < placeholders {
+		return fmt.Errorf("every client secret of the realm imports is a placeholder (%d) and %d of them are not the file of a generated secret: nothing was measured",
+			placeholders, placeholders-files)
+	}
 	if len(derived) > 0 {
 		sort.Strings(derived)
 		return errors.New("client secrets are derived from constants, without the salt of the Sovereign: " + strings.Join(derived, "; "))

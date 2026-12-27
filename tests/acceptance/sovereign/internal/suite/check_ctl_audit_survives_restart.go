@@ -23,7 +23,7 @@ import (
 //  2. reads the audit listing: it must hold the event of that grant with an
 //     identifier, and name the JetStream stream as its transport;
 //  3. deletes the pods of Deployment catalyst-system/catalyst-api in every
-//     region that runs them and waits until the Deployment has replaced them;
+//     region that runs them and waits until new pods exist and are Ready;
 //  4. reads the listing again: it must still hold the event;
 //  5. removes the grant through the console API, whatever happened before.
 //
@@ -31,7 +31,13 @@ import (
 // node drain does, so the Deployment carries no restart annotation after it.
 // After the restart the gateway needs a moment to learn the new pod: step 4
 // asks at most ctlAuditAttempts times and waits between two attempts, and it
-// asks again only when it got no answer or a 502, 503 or 504.
+// asks again only when it got no answer or a 502, 503 or 504. Step 5 does the
+// same, so that a grant is not left behind because the API was still starting.
+//
+// Step 3 does not trust kubectl rollout status alone: asked right after the
+// delete it can read the status from before it and return while no new pod
+// exists yet. So the check then reads the pods until they are there and Ready,
+// at most ctlAuditPodReads times.
 const (
 	ctlAuditID         = "CTL-G07"
 	ctlAuditNamespace  = "catalyst-system"
@@ -41,12 +47,14 @@ const (
 	ctlAuditGrantType  = "rbac-grant-created"
 	ctlAuditScopeKey   = "openova.io/application"
 	ctlAuditAttempts   = 5
+	ctlAuditPodReads   = 100 // five minutes with ctlAuditPause
+	ctlAuditRemovals   = 15  // 45 seconds with ctlAuditPause: inside the minute of step 5
 	ctlAuditPause      = 3 * time.Second
 )
 
 type ctlAuditCheck struct {
 	kubectl kubectlFunc
-	pause   time.Duration // between two attempts of step 4
+	pause   time.Duration // between two attempts of steps 3, 4 and 5
 }
 
 func init() { RegisterCheck(ctlAuditCheck{kubectl: kube.Region.Run, pause: ctlAuditPause}) }
@@ -136,6 +144,66 @@ func podNames(pods map[string]string) []string {
 	return out
 }
 
+// wait lets the pause between two attempts pass, or returns the error of ctx.
+func (c ctlAuditCheck) wait(ctx context.Context) error {
+	timer := time.NewTimer(c.pause)
+	defer timer.Stop()
+	select {
+	case <-timer.C:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+// ctlAuditAgain reports whether a request is asked again: status is 0 when
+// there was no answer. Any other answer is the API's own and stands.
+func ctlAuditAgain(status int) bool {
+	return status == 0 || status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
+}
+
+// newPods reads the pods of the API in one region until at least one exists,
+// none is of before and all are Ready.
+func (c ctlAuditCheck) newPods(ctx context.Context, region kube.Region, before map[string]string) (after map[string]string, err error) {
+	for read := 1; ; read++ {
+		var notReady []string
+		after, notReady, err = c.apiPods(ctx, region)
+		if err != nil {
+			return after, err
+		}
+		for uid, name := range after {
+			if _, old := before[uid]; old {
+				return after, fmt.Errorf("region %s: pod %s was not replaced", region.ID, name)
+			}
+		}
+		if len(after) > 0 && len(notReady) == 0 {
+			return after, nil
+		}
+		if read == ctlAuditPodReads {
+			return after, fmt.Errorf("region %s: after the rollout %d pods of the API exist and these are not Ready: %s",
+				region.ID, len(after), strings.Join(notReady, ","))
+		}
+		if err := c.wait(ctx); err != nil {
+			return after, err
+		}
+	}
+}
+
+// remove sends the DELETE of step 5, again while the API gives no answer of
+// its own, and returns the last answer.
+func (c ctlAuditCheck) remove(ctx context.Context, console *api.Client, path string) (*api.Response, error) {
+	for attempt := 1; ; attempt++ {
+		res, err := console.Do(ctx, http.MethodDelete, path, nil)
+		status := 0
+		if err == nil {
+			status = res.Status
+		}
+		if !ctlAuditAgain(status) || attempt == ctlAuditRemovals || c.wait(ctx) != nil {
+			return res, err
+		}
+	}
+}
+
 // restart replaces the pods of the API in every region that runs them. It
 // returns an error unless every such region ends with pods that are all new
 // and all Ready.
@@ -157,21 +225,12 @@ func (c ctlAuditCheck) restart(ctx context.Context, regions []kube.Region, ev Ev
 			"-n", ctlAuditNamespace, "--timeout=10m"); err != nil {
 			return err
 		}
-		after, notReady, err := c.apiPods(ctx, region)
-		if err != nil {
-			return err
-		}
+		after, err := c.newPods(ctx, region, before)
 		replaced = append(replaced, fmt.Sprintf("%s: %s -> %s", region.ID,
 			strings.Join(podNames(before), ","), strings.Join(podNames(after), ",")))
 		ev["pods"] = replaced
-		for uid, name := range after {
-			if _, old := before[uid]; old {
-				return fmt.Errorf("region %s: pod %s was not replaced", region.ID, name)
-			}
-		}
-		if len(after) == 0 || len(notReady) > 0 {
-			return fmt.Errorf("region %s: after the rollout %d pods of the API exist and these are not Ready: %s",
-				region.ID, len(after), strings.Join(notReady, ","))
+		if err != nil {
+			return err
 		}
 	}
 	if len(replaced) == 0 {
@@ -203,15 +262,25 @@ func (c ctlAuditCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 			UserAccess struct {
 				Name string `json:"name"`
 			} `json:"userAccess"`
+			Targets []struct {
+				Name string `json:"name"`
+			} `json:"targets"`
 		}
-		if res.Status == http.StatusCreated || res.Status == http.StatusOK {
+		if res.Status == http.StatusCreated || res.Status == http.StatusOK || res.Status == http.StatusAccepted {
 			if err := res.JSON(&out); err != nil {
 				return err
 			}
 		}
-		ev["user_access"], ev["applied"] = out.UserAccess.Name, out.Applied
-		if res.Status != http.StatusCreated || out.Applied != "created" || out.UserAccess.Name == "" {
-			return fmt.Errorf("POST %s/rbac/assign: HTTP %d, applied %q, UserAccess %q; want 201, created and a name: %s",
+		// 202: the grant is in Git and not applied yet; the answer names it
+		// only as the target of the change. Step 2 proves that it was created.
+		accepted := res.Status == http.StatusAccepted && len(out.Targets) == 1
+		if accepted {
+			out.UserAccess.Name = out.Targets[0].Name
+		}
+		ev["user_access"], ev["applied"], ev["grant_status"] = out.UserAccess.Name, out.Applied, res.Status
+		created := res.Status == http.StatusCreated && out.Applied == "created"
+		if !created && !accepted || out.UserAccess.Name == "" {
+			return fmt.Errorf("POST %s/rbac/assign: HTTP %d, applied %q, UserAccess %q; want 201 and created, or 202, and a name: %s",
 				base, res.Status, out.Applied, out.UserAccess.Name, api.Snippet(res.Body))
 		}
 		grant = out.UserAccess.Name // only a grant this run created is removed in step 5
@@ -246,16 +315,11 @@ func (c ctlAuditCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 				if err == nil {
 					break
 				}
-				again := status == 0 || status == http.StatusBadGateway || status == http.StatusServiceUnavailable || status == http.StatusGatewayTimeout
-				if !again || attempt == ctlAuditAttempts {
+				if !ctlAuditAgain(status) || attempt == ctlAuditAttempts {
 					return err
 				}
-				timer := time.NewTimer(c.pause)
-				select {
-				case <-timer.C:
-				case <-ctx.Done():
-					timer.Stop()
-					return ctx.Err()
+				if err := c.wait(ctx); err != nil {
+					return err
 				}
 			}
 			ev["transport"], ev["event_id_after"] = page.Transport, ""
@@ -273,12 +337,12 @@ func (c ctlAuditCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecord
 			cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
 			defer cancel()
 			path := "/api/v1/deployments/" + url.PathEscape(cc.Deploy.ID) + "/admin/user-access/" + url.PathEscape(grant)
-			res, err := cc.API.Do(cleanup, http.MethodDelete, path, nil)
+			res, err := c.remove(cleanup, cc.API, path)
 			if err != nil {
-				return err
+				return fmt.Errorf("%w; the UserAccess %s may be left behind", err, grant)
 			}
 			ev["user_access"] = grant
-			if res.Status != http.StatusNoContent {
+			if res.Status != http.StatusNoContent && res.Status != http.StatusAccepted { // 202: the removal is in Git
 				return fmt.Errorf("DELETE %s: HTTP %d %s; the UserAccess %s may be left behind", path, res.Status, api.Snippet(res.Body), grant)
 			}
 			return nil

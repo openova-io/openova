@@ -201,7 +201,7 @@ func (c secInjectCheck) bao(ctx context.Context, region kube.Region, ev Evidence
 	}
 	script := "jwt=" + shellQuote(jwt) + "\nrole=" + shellQuote(role) + "\nop=" + op + "\npath=" + shellQuote(path) +
 		"\nvalue=" + shellQuote(value) + "\n" + secInjectScript
-	out, err = c.kubectl(region, ctx, strings.NewReader(script), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
+	out, err = c.kubectl(region, ctx, strings.NewReader(secBaoEnv+script), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
 	if err != nil {
 		return err
 	}

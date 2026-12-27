@@ -143,6 +143,8 @@ func TestSecDifferFailsWithoutMeasurement(t *testing.T) {
 		"no region holds a realm import": {differFake{}, "nothing was measured"},
 		"the imports hold no secret": {differFake{regions: map[string][]obj{"region-a": {
 			{"metadata": obj{"name": "keycloak-sovereign-realm-config"}, "data": obj{"sovereign-realm.json": `{"realm":"sovereign","clients":[{"clientId":"catalyst-ui"}]}`}}}}}, "hold no client secret"},
+		"every secret is a placeholder": {differFake{regions: map[string][]obj{"region-a": {
+			{"metadata": obj{"name": "keycloak-sovereign-realm-config"}, "data": obj{"sovereign-realm.json": `{"realm":"sovereign","clients":[{"clientId":"grafana","secret":"$(env:GRAFANA_SECRET)"}]}`}}}}}, "placeholder"},
 		"no import of the realm sovereign": {differFake{regions: map[string][]obj{"region-a": differRealms(differSalt)[1:]}}, "release name is unknown"},
 		"kubectl fails":                    {differFake{regions: map[string][]obj{"region-a": differRealms(differSalt)}, fail: map[string]bool{"region-b": true}}, "the server is unreachable"},
 	}
@@ -157,21 +159,53 @@ func TestSecDifferFailsWithoutMeasurement(t *testing.T) {
 	}
 }
 
-// TestSecDifferPassesPlaceholdersOnly (ADR-0050): imports whose every secret is
-// a placeholder carry no computable secret, and one derived value beside them
-// is still named.
-func TestSecDifferPassesPlaceholdersOnly(t *testing.T) {
+// TestSecDifferPassesGeneratedFilesOnly (ADR-0050): the whole check passes a
+// Sovereign whose every client secret is the file of a generated secret, and
+// one derived value beside them is still named.
+func TestSecDifferPassesGeneratedFilesOnly(t *testing.T) {
 	imports := func(second string) []obj {
 		return []obj{{"metadata": obj{"name": "keycloak-sovereign-realm-config"}, "data": obj{"sovereign-realm.json": `{"realm":"sovereign","clients":[` +
-			`{"clientId":"grafana","secret":"$(env:GRAFANA_SECRET)"},{"clientId":"gitea","secret":"` + second + `"}]}`}}}
+			`{"clientId":"grafana","secret":"$(file:UTF-8:/var/run/secrets/openova/grafana-client-secret)"},{"clientId":"gitea","secret":"` + second + `"}]}`}}}
 	}
-	if f := failedSteps(runDiffer(t, differFake{regions: map[string][]obj{"region-a": imports("$(env:GITEA_SECRET)")}})); len(f) != 0 {
-		t.Errorf("imports with placeholders only fail: %v", f)
+	if f := failedSteps(runDiffer(t, differFake{regions: map[string][]obj{"region-a": imports("$(file:UTF-8:/var/run/secrets/openova/gitea-client-secret)")}})); len(f) != 0 {
+		t.Errorf("imports with generated files only fail: %v", f)
 	}
 	derived := differSeed("keycloak|keycloak|tier1-sso|gitea", "")
 	f := failedSteps(runDiffer(t, differFake{regions: map[string][]obj{"region-a": imports(derived)}}))
 	if len(f) != 1 || !strings.Contains(f[0], "client:gitea is the SHA-256 of") {
-		t.Errorf("a derived secret beside a placeholder is not named: %v", f)
+		t.Errorf("a derived secret beside a generated file is not named: %v", f)
+	}
+}
+
+// The imports of a Sovereign whose client secrets are all generated hold only
+// the files the Secrets Store driver mounts: they pass. One other placeholder
+// among them, or a path outside the driver's mount, is not such a file; and a
+// secret derived without the salt stays red next to them.
+func TestSecDifferGeneratedFiles(t *testing.T) {
+	const file = "$(file:UTF-8:/var/run/secrets/openova/grafana-client-secret)"
+	for name, c := range map[string]struct{ second, want string }{
+		"all are generated files":     {"$(file:UTF-8:/var/run/secrets/openova/gitea-client-secret)", ""},
+		"one is another placeholder":  {"$(env:GITEA_SECRET)", "1 of them are not the file of a generated secret"},
+		"a file outside the mount":    {"$(file:UTF-8:/etc/gitea-client-secret)", "nothing was measured"},
+		"a path that leaves it":       {"$(file:UTF-8:/var/run/secrets/openova/../gitea)", "nothing was measured"},
+		"text after the placeholder":  {"$(file:UTF-8:/var/run/secrets/openova/gitea)x", "nothing was measured"},
+		"one is derived without salt": {differSeed("keycloak|keycloak|tier1-sso|gitea", ""), "client:gitea is the SHA-256 of"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			imp := realmImports{release: "keycloak", maps: []string{"keycloak-sovereign-realm-config"}, ids: []string{"gitea", "grafana"},
+				secrets: []realmSecret{{where: "client:grafana", value: file}, {where: "client:gitea", value: c.second}}}
+			ev := Evidence{}
+			err := judgeRealmSecrets(imp, ev)
+			if c.want == "" {
+				if err != nil || ev["generated_files"] != 2 {
+					t.Fatalf("want a pass with 2 generated files, got %v, %v", err, ev)
+				}
+				return
+			}
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("want a failure with %q, got %v", c.want, err)
+			}
+		})
 	}
 }
 
@@ -217,6 +251,11 @@ func TestSecDifferRealChart(t *testing.T) {
 		return differConfigMaps(t, string(out))
 	}
 	imports := collectRealmImports(render())
+	for _, s := range imports.secrets {
+		if strings.HasPrefix(s.value, "$(") && !secDifferFile.MatchString(s.value) {
+			t.Errorf("the chart writes the placeholder %s for %s, which the check does not know as the file of a generated secret", s.value, s.where)
+		}
+	}
 	ev := Evidence{}
 	if err := judgeRealmSecrets(imports, ev); err != nil {
 		t.Fatalf("the check fails the realm imports of the chart: %v", err)

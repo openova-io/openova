@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-27T14:45:04Z` |
+| Last refreshed | `2026-12-27T21:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -200,7 +200,6 @@ flowchart LR
 
 | # | Title | Bucket |
 |---|---|---|
-| [#10690](https://github.com/openova-io/openova/issues/10690) | MIG-122 Plan validation | Other |
 | [#10699](https://github.com/openova-io/openova/issues/10699) | SEC-274 Delete the second image verifier: kit slot 32 and platform/sigstore | Other |
 | [#10715](https://github.com/openova-io/openova/issues/10715) | SEC-224 Roll-out: products/catalyst | Other |
 | [#10721](https://github.com/openova-io/openova/issues/10721) | SOV-530 Offline bundle load | Other |
@@ -300,6 +299,7 @@ flowchart LR
 | [#11289](https://github.com/openova-io/openova/issues/11289) | CMP-154 Secrets axis: the signals of the secrets area | Other |
 | [#11301](https://github.com/openova-io/openova/issues/11301) | bp-agenity: a restart of the workspace Pod loses the daemon's data | Other |
 | [#11310](https://github.com/openova-io/openova/issues/11310) | bp-agenity: the sign-in screen reports a failure after a sign-in that worked, an | Other |
+| [#11499](https://github.com/openova-io/openova/issues/11499) | SOV-651 Ask Flux for the retry of a stuck release instead of changing its spec | Other |
 
 ---
 
@@ -307,6 +307,18 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-27T21:37 | [#11501](https://github.com/openova-io/openova/pull/11501) | #7087 | docs(plan): the repair of the gate's checks carries its merg |
+| 2026-12-27T21:26 | [#11493](https://github.com/openova-io/openova/pull/11493) | #7087 | docs(plan): rows for the 19 tasks of ownership checks, check |
+| 2026-12-27T18:59 | [#11489](https://github.com/openova-io/openova/pull/11489) | #7087 | docs(security): the rule for the public UDP port of a produc |
+| 2026-12-27T19:06 | [#11488](https://github.com/openova-io/openova/pull/11488) | #7087 | docs(plan): rows for the 21 tasks the gate runs of 27 Decemb |
+| 2026-12-27T18:19 | [#11478](https://github.com/openova-io/openova/pull/11478) | #7087 | fix(acceptance): the gate checks that judged a sound two-reg |
+| 2026-12-27T16:21 | [#11477](https://github.com/openova-io/openova/pull/11477) | #7087 | docs(plan): four repairs merged this evening carry their mer |
+| 2026-12-27T15:47 | [#11476](https://github.com/openova-io/openova/pull/11476) | #7087 | fix(acceptance): the three access checks judge the access pl |
+| 2026-12-27T15:42 | [#11475](https://github.com/openova-io/openova/pull/11475) | #7087 | fix(acceptance): an install answered with 202 is an accepted |
+| 2026-12-27T15:31 | [#11474](https://github.com/openova-io/openova/pull/11474) | #7087 | fix(api): the compliance model keeps its findings in order i |
+| 2026-12-27T15:31 | [#11473](https://github.com/openova-io/openova/pull/11473) | #7087 | fix(network-policy): a new installation's model gateway can  |
+| 2026-12-27T15:31 | [#11472](https://github.com/openova-io/openova/pull/11472) | #7087 | fix(acceptance): check ACC-G14 creates the session pod that  |
+| 2026-12-27T15:02 | [#11471](https://github.com/openova-io/openova/pull/11471) | #7087 | docs(plan): sixteen tasks found this evening, and SVC-620 sa |
 | 2026-12-27T14:36 | [#11469](https://github.com/openova-io/openova/pull/11469) | #7087 | fix(openbao): a second region's certificate requests wait fo |
 | 2026-12-27T14:31 | [#11467](https://github.com/openova-io/openova/pull/11467) | #7087 | docs(plan): 22 more merged repairs carry their merge commit |
 | 2026-12-27T14:30 | [#11466](https://github.com/openova-io/openova/pull/11466) | #7087 | docs(plan): nine tasks found today and the right size of thi |
@@ -325,18 +337,6 @@ flowchart LR
 | 2026-12-27T08:03 | [#11451](https://github.com/openova-io/openova/pull/11451) | #7087 | docs(plan): twenty repairs found by a customer's order and a |
 | 2026-12-27T08:23 | [#11450](https://github.com/openova-io/openova/pull/11450) | #7087 | docs(plan): 24 merged repairs carry their merge commit |
 | 2026-12-27T08:02 | [#11449](https://github.com/openova-io/openova/pull/11449) | #7087 | fix(console): the menu stays on every page, a link survives  |
-| 2026-12-27T07:48 | [#11448](https://github.com/openova-io/openova/pull/11448) | #7087 | fix(catalyst-platform): the storefront's sign-in mail and th |
-| 2026-12-27T07:27 | [#11447](https://github.com/openova-io/openova/pull/11447) | #7087 | docs(plan): five merged repairs get the size of their change |
-| 2026-12-27T07:45 | [#11446](https://github.com/openova-io/openova/pull/11446) | #7087 | fix(catalyst-api): the first storefront visitor after a star |
-| 2026-12-27T07:27 | [#11445](https://github.com/openova-io/openova/pull/11445) | #7087 | fix(catalyst-api): the audit list shows only events that wer |
-| 2026-12-27T07:15 | [#11444](https://github.com/openova-io/openova/pull/11444) | #7087 | fix(network-policies): let the instances of one database clu |
-| 2026-12-27T06:48 | [#11443](https://github.com/openova-io/openova/pull/11443) | #7087 | docs(plan): fifteen repairs found on 27 December, with point |
-| 2026-12-27T07:14 | [#11442](https://github.com/openova-io/openova/pull/11442) | #7087 | fix(handover): a Sovereign gets its cloud installation docum |
-| 2026-12-27T10:22 | [#11441](https://github.com/openova-io/openova/pull/11441) | #7087 | fix(machine-ops): the nightly scan of the nodes gets its ima |
-| 2026-12-27T06:50 | [#11440](https://github.com/openova-io/openova/pull/11440) | #7087 | fix(bootstrap-kit): a first-boot Job waits for a late neighb |
-| 2026-12-27T06:41 | [#11439](https://github.com/openova-io/openova/pull/11439) | #11423 | fix(notification): the chart pins the image with the repaire |
-| 2026-12-27T06:22 | [#11438](https://github.com/openova-io/openova/pull/11438) | #7087 | docs(plan): three repairs found on a standing pair on 27 Dec |
-| 2026-12-27T06:25 | [#11437](https://github.com/openova-io/openova/pull/11437) | #7087 | fix(catalyst-api): a new Sovereign keeps the links between i |
 
 ---
 

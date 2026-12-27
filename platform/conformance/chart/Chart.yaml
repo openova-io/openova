@@ -1,6 +1,6 @@
 apiVersion: v2
 name: bp-conformance
-version: 0.1.1
+version: 0.1.2
 appVersion: "0.1.0"
 description: |
   The Sovereign runs the conformance suite on itself: one bounded Job of the
@@ -16,6 +16,26 @@ annotations:
   # there is no Sovereign to name. chart/ci/nodeport-render-values.yaml and
   # chart/tests/render.sh render the Job.
   catalyst.openova.io/smoke-render-mode: default-off
+  # The images of the pods that the acceptance gate starts on a Sovereign. No
+  # chart renders those pods, so the release's bill takes the images from here:
+  # after the cutover the nodes ask only the Sovereign's own registry, which
+  # holds what the bill lists. Each is named at its upstream registry; the bill
+  # gives it the path of the proxy project the gate asks for.
+  # tools/guards/internal/gateimages fails when the gate names an image that is
+  # not here, and when an entry here is unused.
+  artifacthub.io/images: |
+    - name: probe
+      image: docker.io/library/alpine:3.20@sha256:d9e853e87e55526f6b2917df91a2115c36dd7c696a35be12163d44e6e2a4b6bc
+    - name: etcd-restore
+      image: quay.io/coreos/etcd:v3.5.21
+    - name: etcd-restore-download
+      image: docker.io/curlimages/curl:8.10.1
+    - name: rebuild-from-git
+      image: docker.io/alpine/k8s:1.31.4
+    - name: access-ssh-target
+      image: docker.io/linuxserver/openssh-server:10.3_p1-r2-ls246
+    - name: access-web-target
+      image: docker.io/alpine/socat:1.8.0.0
 maintainers:
   - name: OpenOva Catalyst
     email: catalyst@openova.io
