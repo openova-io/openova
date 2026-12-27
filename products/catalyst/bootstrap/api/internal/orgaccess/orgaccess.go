@@ -72,42 +72,48 @@ func (a Records) RoleOf(ctx context.Context, scope Scope, email string) (string,
 	return "", err
 }
 
-// ownerRole reads spec.owners. The object has the name of the Organization's
-// namespace. An Organization whose namespace is org-<id> has its name in the
-// provisioning record, which also carries the first owner until the object
-// exists: a new customer arrives on the console before it does.
+// ownerRole is the role spec.owners gives this person.
 func (a Records) ownerRole(ctx context.Context, scope Scope, email string) (string, error) {
+	people, err := a.OwnersOf(ctx, scope)
+	return orgroster.RoleOf(people, email), err
+}
+
+// OwnersOf returns the people spec.owners lists. The object has the name of the
+// Organization's namespace. An Organization whose namespace is org-<id> has its
+// name in the provisioning record, which also carries the first owner until the
+// object exists: a new customer arrives on the console before it does.
+func (a Records) OwnersOf(ctx context.Context, scope Scope) ([]orgroster.Person, error) {
 	dyn, err := a.Cluster()
 	if err != nil {
-		return "", err
+		return nil, err
 	}
 	name := strings.ToLower(strings.TrimSpace(scope.Namespace))
 	if name == "" {
 		name = strings.ToLower(strings.TrimSpace(scope.Org))
 	}
 	if name != "" {
-		role, err := orgroster.RoleIn(ctx, dyn, name, email)
+		people, err := orgroster.People(ctx, dyn, name)
 		if !errors.Is(err, orgroster.ErrNotFound) {
-			return role, err
+			return people, err
 		}
 	}
 	if a.Provisioning == nil || scope.TenantID == "" {
-		return "", nil
+		return nil, nil
 	}
 	rec, ok := a.Provisioning.Get(scope.TenantID)
 	if !ok {
-		return "", nil
+		return nil, nil
 	}
 	if slug := strings.ToLower(strings.TrimSpace(rec.Subdomain)); slug != "" && slug != name {
-		role, err := orgroster.RoleIn(ctx, dyn, slug, email)
+		people, err := orgroster.People(ctx, dyn, slug)
 		if !errors.Is(err, orgroster.ErrNotFound) {
-			return role, err
+			return people, err
 		}
 	}
-	if strings.EqualFold(strings.TrimSpace(rec.AdminEmail), email) {
-		return "owner", nil
+	if first := strings.TrimSpace(rec.AdminEmail); first != "" {
+		return []orgroster.Person{{Email: first, Role: "owner"}}, nil
 	}
-	return "", nil
+	return nil, nil
 }
 
 // RefusalOf is the answer to a person who may not enter the Organization of

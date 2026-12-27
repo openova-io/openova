@@ -35,6 +35,7 @@
 package handler
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -61,6 +62,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/catalog"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/instances"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/launchapp"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/passthrough"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/siblings"
 )
@@ -304,60 +306,33 @@ func (h *Handler) endpointSovereignFQDN() string {
 	return strings.TrimSpace(os.Getenv("SOVEREIGN_FQDN"))
 }
 
-// ── App-by-UID lookup ───────────────────────────────────────────────
-
-// findApplicationByUID lists Applications across every namespace and
-// returns the one whose .metadata.uid matches. Returns ErrAppNotFound
-// when no match.
-func findApplicationByUID(ctx context.Context, c dynamic.Interface, uid string) (*unstructured.Unstructured, error) {
-	key := strings.TrimSpace(uid)
-	if key == "" {
-		return nil, errAppNotFound
+// launchNamespace is the namespace of the Organization a confined request
+// belongs to: by the console host, else by the session's registration. "" when
+// neither names one, which finds no application.
+func launchNamespace(h *Handler, r *http.Request) string {
+	if ns := h.orgNamespaceForRequest(r); ns != "" {
+		return ns
 	}
-	list, err := c.Resource(ApplicationGVR()).Namespace("").List(ctx, metav1.ListOptions{})
-	if err != nil {
-		return nil, err
+	sc := orgAccess(h).ScopeOfSession(auth.ClaimsFromContext(r.Context()))
+	if name := cmp.Or(sc.Namespace, sc.Org); name != "" {
+		return orgNamespace(name)
 	}
-	// Primary match: metadata.uid (the canonical launch-url key for
-	// Org-scoped apps the FE learned from a GET-Application response).
-	for i := range list.Items {
-		if string(list.Items[i].GetUID()) == key {
-			return list.Items[i].DeepCopy(), nil
-		}
-	}
-	// #3374 — fallback match on metadata.name. The AppsPage grid INSTANCE
-	// card keys its launch on the Application CR's NAME (the instance
-	// identity it projects: sovereignAppItem.ID = app.GetName()), not the
-	// uid the AppDetail page carries. Without this fallback, a grid Open
-	// click on an Org-scoped instance (e.g. "qa-wp") missed the uid match,
-	// fell through to the HR-backed branch with an EMPTY org, and produced a
-	// wrong hostname → the operator landed on a login form (the exact
-	// silent-SSO bypass #3374 closes). Matching by name resolves the real CR
-	// so the correct org + blueprint flow through. uid (a 36-char UUID) and
-	// name (a DNS label) never collide, and uid is tried first, so this is a
-	// strict superset that only ever resolves MORE valid apps.
-	for i := range list.Items {
-		if list.Items[i].GetName() == key {
-			return list.Items[i].DeepCopy(), nil
-		}
-	}
-	return nil, errAppNotFound
+	return ""
 }
 
-var errAppNotFound = errors.New("application not found")
-
-// extractOrgFromApp lifts the Org slug from the Application labels.
-// Falls back to the namespace name when no label is set (legacy CRs).
-func extractOrgFromApp(app *unstructured.Unstructured) string {
-	if app == nil {
-		return ""
+// refuseConfinedLaunch answers a launch request of one Organization that has no
+// address: 404 in the same words for every reason but a failed read, 503.
+func refuseConfinedLaunch(h *Handler, w http.ResponseWriter, uid, org string, err error) {
+	if errors.Is(err, launchapp.ErrNotFound) || errors.Is(err, launchapp.ErrAmbiguous) {
+		h.log.Info("launch-url: no address inside the Organization", "org", org, "err", err)
+		writeAppNotFound(w, uid, launchapp.ErrNotFound)
+		return
 	}
-	if labels := app.GetLabels(); labels != nil {
-		if v := labels["catalyst.openova.io/organization"]; v != "" {
-			return v
-		}
-	}
-	return app.GetNamespace()
+	h.log.Error("launch-url: the Organization's applications could not be read", "org", org, "err", err)
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+		"code":    "applications-unavailable",
+		"message": "the applications of this Organization could not be read; try again",
+	})
 }
 
 // ── HTTP handlers ───────────────────────────────────────────────────
@@ -373,7 +348,7 @@ func (h *Handler) HandleListAppEndpoints(w http.ResponseWriter, r *http.Request)
 		})
 		return
 	}
-	app, err := findApplicationByUID(r.Context(), client, uid)
+	app, err := launchapp.Find(r.Context(), client, ApplicationGVR(), uid)
 	if err != nil {
 		writeAppNotFound(w, uid, err)
 		return
@@ -407,7 +382,7 @@ func (h *Handler) HandleGetLaunchURL(w http.ResponseWriter, r *http.Request) {
 	// #3150 — the `{id}` is normally an Application CR's metadata.uid.
 	// But every bootstrap-kit app (grafana, harbor, openbao, gitea,
 	// keycloak, guacamole, powerdns-admin, …) ships as a HelmRelease with
-	// NO companion Application CR — so findApplicationByUID misses and the
+	// NO companion Application CR — so launchapp.Find misses and the
 	// silent-SSO launch URL 404s, forcing the console's Open button to
 	// fall back to the plain externalURL where the app shows its own login
 	// form. To close that gap we resolve the blueprint two ways:
@@ -419,21 +394,29 @@ func (h *Handler) HandleGetLaunchURL(w http.ResponseWriter, r *http.Request) {
 	//       Blueprint CR seeded by the chart). The hostname template for
 	//       these Sovereign-singleton apps does not reference an Org
 	//       slug, so an empty org is correct.
-	app, appErr := findApplicationByUID(r.Context(), client, uid)
+	//
+	// A request confined to one Organization has neither way: its id is looked
+	// up in that Organization's own namespace, and a miss is a 404.
 	var (
-		bp      string
-		org     string
-		appName string
+		target launchapp.Target
+		appErr error
 	)
-	if appErr == nil {
-		bp = siblings.BlueprintOf(app)
-		org = extractOrgFromApp(app)
-		appName = app.GetName()
+	scopedOrg, scoped := h.orgScopeForRequest(r)
+	if scoped {
+		target, appErr = launchapp.InOrganization(r.Context(), client, ApplicationGVR(), scopedOrg, launchNamespace(h, r), uid)
+		if appErr != nil {
+			refuseConfinedLaunch(h, w, uid, scopedOrg, appErr)
+			return
+		}
+	} else if app, err := launchapp.Find(r.Context(), client, ApplicationGVR(), uid); err == nil {
+		target = launchapp.Target{Blueprint: siblings.BlueprintOf(app), Org: launchapp.OrgOf(app), Name: app.GetName()}
 	} else {
 		// HR-backed fallback: the id is the blueprint/release name.
-		bp = strings.TrimPrefix(strings.TrimSpace(uid), "bp-")
-		appName = bp
+		appErr = err
+		target.Blueprint = strings.TrimPrefix(strings.TrimSpace(uid), "bp-")
+		target.Name = target.Blueprint
 	}
+	bp, org, appName := target.Blueprint, target.Org, target.Name
 
 	bpDoc, bpErr := h.fetchBlueprint(r.Context(), r, bp)
 	if bpErr != nil {
@@ -468,11 +451,16 @@ func (h *Handler) HandleGetLaunchURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	orgDomain, domainErr := h.resolveOrgDomain(r.Context(), client, org, scoped)
+	if scoped && domainErr != nil {
+		refuseConfinedLaunch(h, w, uid, scopedOrg, domainErr)
+		return
+	}
 	hostname, hostErr := resolveHostnameTemplate(ep.HostnameTemplate, hostnameVars{
 		SovereignFQDN: h.endpointSovereignFQDN(),
 		OrgSlug:       org,
 		AppName:       appName,
-		OrgDomain:     h.resolveOrgDomain(r.Context(), client, org),
+		OrgDomain:     orgDomain,
 	})
 	if hostErr != nil {
 		// #5389 fail LOUD. Pre-fix, an unsupported/typo'd token survived the
@@ -490,12 +478,13 @@ func (h *Handler) HandleGetLaunchURL(w http.ResponseWriter, r *http.Request) {
 		})
 		return
 	}
-	tls := true
-	if ep.TLS != nil {
-		tls = *ep.TLS
+	if scoped && !launchapp.HostBelongsTo(hostname, orgDomain) {
+		writeAppNotFound(w, uid, launchapp.ErrNotFound)
+		return
 	}
+	tls := scoped || ep.TLS == nil || *ep.TLS
 	var urlStr string
-	if shim := buildSSOShimURL(h.endpointSovereignFQDN(), uid); ep.SSOShim && shim != "" {
+	if shim := buildSSOShimURL(h.endpointSovereignFQDN(), uid); ep.SSOShim && shim != "" && !scoped {
 		// #3226 — return the server-side shim URL (catalyst-api origin)
 		// instead of the app deep-link. window.open() follows the shim's
 		// 302 to Keycloak for zero-click parity. The {id} we echo is the
@@ -943,7 +932,7 @@ func (h *Handler) findInstanceByName(ctx context.Context, client dynamic.Interfa
 			return item.DeepCopy(), nil
 		}
 	}
-	return nil, errAppNotFound
+	return nil, launchapp.ErrNotFound
 }
 
 // HandleListBlueprintInstances — GET /catalyst/v1/catalog/{blueprint}/instances
@@ -1014,7 +1003,7 @@ func (h *Handler) HandleListBlueprintInstances(w http.ResponseWriter, r *http.Re
 		if blueprint != bp {
 			continue
 		}
-		org := extractOrgFromApp(item)
+		org := launchapp.OrgOf(item)
 		// When the listing is already namespace-confined (listNS != "", the
 		// #4937 Org-scoped path) the org-label filter is skipped: the label
 		// may legitimately be the real `org-<uuid>` namespace rather than the
@@ -1445,9 +1434,10 @@ func (h *Handler) resolveEndpoints(ctx context.Context, client dynamic.Interface
 	if bp == nil {
 		return out
 	}
-	org := extractOrgFromApp(app)
+	org := launchapp.OrgOf(app)
 	appName := app.GetName()
 	fqdn := h.endpointSovereignFQDN()
+	orgDomain, _ := h.resolveOrgDomain(ctx, client, org, false)
 	vars := hostnameVars{
 		SovereignFQDN: fqdn,
 		OrgSlug:       org,
@@ -1455,7 +1445,7 @@ func (h *Handler) resolveEndpoints(ctx context.Context, client dynamic.Interface
 		// #5389 — the Organization's own domain. Resolved once per request,
 		// not per endpoint: every endpoint of one Application belongs to the
 		// same Org.
-		OrgDomain: h.resolveOrgDomain(ctx, client, org),
+		OrgDomain: orgDomain,
 	}
 	for _, ep := range bp.Endpoints {
 		tls := true

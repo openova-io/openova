@@ -9,7 +9,7 @@
  *     gateway-key or key-Secret step
  */
 
-import { afterEach, describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { cleanup, render, screen } from '@testing-library/react'
 import { UsersPage } from './UsersPage'
 import type { OrgUser } from './org.api'
@@ -76,5 +76,35 @@ describe('UsersPage', () => {
     expect(Array.from(badge('done'), (b) => b.getAttribute('data-testid'))).toEqual(['org-step-keycloak-done'])
     expect(Array.from(badge('failed'), (b) => b.getAttribute('data-testid'))).toEqual(['org-step-keycloak-failed'])
     expect(screen.queryAllByTestId(/^org-step-/).length).toBe(3)
+  })
+})
+
+describe('UsersPage — the people of the Organization', () => {
+  afterEach(() => vi.unstubAllGlobals())
+
+  it('lists the owners of the record with their role, and nobody twice', () => {
+    render(
+      <UsersPage
+        initialOwners={[
+          { email: 'owner@acme.example', role: 'owner' },
+          { email: 'Alice@acme.example', role: 'admin' },
+        ]}
+        initialItems={[user(), user({ uuid: 'uuid-2', email: 'bob@acme.example' })]}
+        disableFetch
+      />,
+    )
+    const owner = screen.getByTestId('org-users-owner-owner@acme.example')
+    expect(owner.textContent).toContain('owner')
+    expect(owner.querySelector('button')).toBeNull()
+    expect(screen.queryByTestId('org-users-owner-Alice@acme.example')).toBeNull()
+    expect(screen.getByTestId('org-users-row-uuid-1').textContent).toContain('admin')
+    expect(screen.getByTestId('org-users-row-uuid-2').textContent).toContain('member')
+  })
+
+  it('a refused list is one sentence, not an error and an empty state', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 403 })))
+    render(<UsersPage />)
+    expect(await screen.findByText(/list org users: HTTP 403/)).toBeTruthy()
+    expect(screen.queryByTestId('org-users-empty')).toBeNull()
   })
 })

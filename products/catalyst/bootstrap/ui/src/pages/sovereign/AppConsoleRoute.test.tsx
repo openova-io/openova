@@ -132,6 +132,14 @@ describe('resolveAppConsoleState', () => {
     })
   })
 
+  it('a failed request for the address is not called "no front door yet"', () => {
+    const row: AppRow = { id: 'bp-agenity', status: 'ready' }
+    expect(resolveAppConsoleState('bp-agenity', row, null, true, true)).toEqual({
+      kind: 'address-unread',
+      appId: 'bp-agenity',
+    })
+  })
+
   it('defaults a missing status rather than rendering an empty state', () => {
     expect(resolveAppConsoleState('bp-agenity', { id: 'bp-agenity' }, null, true)).toEqual({
       kind: 'installing',

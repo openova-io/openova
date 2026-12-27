@@ -56,13 +56,14 @@ import {
 
 // #4110 — the ONLY nav items an Org-scoped customer console may show. The
 // customer sees their OWN estate (apps + catalog browse + their users) and
-// their OWN settings and the posture of their OWN Organization (Compliance:
+// the posture of their OWN Organization (Compliance:
 // the hub reads the routes of the Organization, whose scope the API forces
 // from the session, CMP-141); every sovereign-admin surface (Dashboard
 // fleet/treemap, the whole-cluster Cloud view, provisioning Jobs, the
-// cross-org Organizations directory) is hidden. Settings is handled
-// separately (rendered after FLAT_NAV) and is allowed for an Org session —
-// it shows only the Org's own settings.
+// cross-org Organizations directory) is hidden. Settings is rendered after
+// FLAT_NAV and is hidden too: every section of /settings belongs to the whole
+// Sovereign (API tokens, parent domains, the cutover) and the API refuses its
+// calls to an Org session.
 // (#6723: the static `sandbox` row that used to sit here is now the
 // Blueprint-sourced Agenity entry, which still renders on an Org-scoped
 // console — see the source-based scope rule on visibleEntries below. Only
@@ -423,8 +424,8 @@ export function SovereignSidebar({ sovereignFQDN }: SovereignSidebarProps) {
           <DynamicNavLink key={`bp-${entry.id}`} entry={entry} pathname={pathname} />
         ))}
 
-        {/* Settings at the bottom of the nav list */}
-        {(() => {
+        {/* Settings at the bottom of the nav list, never for an Org session */}
+        {!orgScoped && (() => {
           const isActive = activeSection === SETTINGS_ITEM.id
           const cls = isActive
             ? 'bg-[var(--color-accent)]/10 text-[var(--color-accent)]'
