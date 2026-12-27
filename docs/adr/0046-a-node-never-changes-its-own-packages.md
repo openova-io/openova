@@ -28,14 +28,18 @@ Pattern: desired state with one writer. A node takes part in no change that a pe
 
 It takes one node of a region at a time, whatever its role, and does on each one, in this order:
 
-1. Wait until every other node of the region is Ready. Nothing has changed until here.
+1. Go on only inside the window of the Plan, and only when every other node of the region is Ready and not cordoned. Nothing has changed until here.
 2. Cordon and drain the node.
 3. Install the security packages in the node, and restart it when the operating system asks for that.
 4. End only when the node is Ready since its last start and its network agent is Ready. The controller then uncordons it and takes the next node.
 
 A node that fails a step stays cordoned and no other node is taken: the roll stops there.
 
-A roll starts when the version value of the Plan changes (`NODE_PACKAGES_VERSION`, a setting of the sovereign-admin), never by a timer of a node. Without a value there is no Plan. Its window lies between the reboot span of kured and the upgrade window of k3s, so the three take turns. Each region has its own controller: give the value to one region, and to the next one when the first roll has ended.
+A roll starts when the version value of the Plan changes (`NODE_PACKAGES_VERSION`, a setting of the sovereign-admin), never by a timer of a node. Without a value there is no Plan. While a value is set, a node that joins later is taken once too.
+
+Its window lies between the reboot span of kured and the upgrade window of k3s. The controller itself looks at a Plan's window only when it takes the first node of a roll, so the program of the Plan looks at it again for every node: outside the window no node is begun, and a node that was begun inside it may be finished for the time of one Job after the end, which is before the window of k3s. A restart begins only while there is time left for it to end. A cordoned peer counts as away, because k3s upgrades and kured cordon a node before they take it. This order has one side only: the Plans of k3s and kured do not look at this Plan, so a node that has not come back when their hours begin is still away while they take another one. A stopped roll is therefore a fault to repair before those hours, or the other two have to be held back.
+
+Each region has its own controller: give the value to one region, and to the next one when the first roll has ended.
 
 The controller chooses the order of the nodes; it does not put control-plane nodes last. A region with one control-plane node has no API server while that node restarts, and drain does not move the network programs of a node that carries the tunnel: its peers lose it for the length of the restart.
 

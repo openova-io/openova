@@ -29,10 +29,29 @@ func item(name, ready, boot string) string {
 	return fmt.Sprintf(`{"metadata":{"name":%q},"status":{"conditions":[{"type":"Ready","status":%q}],"nodeInfo":{"bootID":%q}}}`, name, ready, boot)
 }
 
+// cordoned is the item of a node that is Ready and cordoned.
+func cordoned(name string) string {
+	return strings.Replace(item(name, "True", "x"), `"status":{`, `"spec":{"unschedulable":true},"status":{`, 1)
+}
+
+// day is the window of the tests; monday is a day in it.
+var day = []string{"--days", "monday,tuesday", "--from", "05:30", "--to", "22:00", "--zone", "UTC", "--finish", "1h"}
+
+func monday(t *testing.T, clock string) time.Time {
+	t.Helper()
+	at, err := time.Parse(time.DateTime, "2026-12-28 "+clock)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return at
+}
+
 // state is what the API server of a test answers.
 type state struct {
 	status int
 	peer   string   // the Ready condition of node b
+	peers  []string // node b, one per look at all nodes; empty = as peer says
+	begun  bool     // node a is cordoned
 	self   []string // node a, one per look; the last one stays
 	agent  string   // the items of the network agent's list
 }
@@ -62,7 +81,18 @@ func setup(t *testing.T, s *state) (host string) {
 			}
 		case r.URL.Path == "/api/v1/nodes":
 			// This node may be away here: only the others count.
-			items = item("a", "False", oldBoot) + "," + item("b", s.peer, "x")
+			items = item("a", "False", oldBoot)
+			if s.begun {
+				items = cordoned("a")
+			}
+			if len(s.peers) == 0 {
+				items += "," + item("b", s.peer, "x")
+				break
+			}
+			items += "," + s.peers[0]
+			if len(s.peers) > 1 {
+				s.peers = s.peers[1:]
+			}
 		}
 		_, _ = io.WriteString(w, `{"items":[`+items+`]}`)
 	}))
@@ -88,9 +118,9 @@ func setup(t *testing.T, s *state) (host string) {
 		t.Fatal(err)
 	}
 
-	account, boot, wait, peers, back, inHost := serviceAccount, bootIDFile, pause, peersLimit, backLimit, run
+	account, boot, wait, peers, back, inHost, clock := serviceAccount, bootIDFile, pause, peersLimit, backLimit, run, now
 	t.Cleanup(func() {
-		serviceAccount, bootIDFile, pause, peersLimit, backLimit, run = account, boot, wait, peers, back, inHost
+		serviceAccount, bootIDFile, pause, peersLimit, backLimit, run, now = account, boot, wait, peers, back, inHost, clock
 	})
 	serviceAccount, bootIDFile = dir, filepath.Join(dir, "boot")
 	pause, peersLimit, backLimit = time.Millisecond, 300*time.Millisecond, 300*time.Millisecond
@@ -108,24 +138,71 @@ func TestMainSteps(t *testing.T) {
 	good, agent := item("a", "True", thisBoot), item("cilium-1", "True", "")
 	const update, patch, reboot = "apt-get update", "unattended-upgrade -v", "systemctl reboot"
 	for name, c := range map[string]struct {
-		args   []string
+		check  bool
 		state  state
+		at     []string // the clock, one per look; the last one stays; empty = noon
+		held   bool     // the Pod waits until its Job ends
 		marker bool
-		fails  string // the command that fails
+		back   time.Duration // backLimit, where the case is about it
+		fails  string        // the command that fails
 		ran    []string
 		want   string // a part of the error; empty = success
 	}{
 		"check: the other node is Ready": {
-			args: []string{"--check"}, state: state{peer: "True"},
+			check: true, state: state{peer: "True"},
 		},
 		"check: the other node is away, nothing runs": {
-			args: []string{"--check"}, state: state{peer: "Unknown"}, want: "not Ready: b",
+			check: true, state: state{peer: "Unknown"}, want: "away: b (not Ready)",
 		},
 		"check: the API server refuses": {
-			args: []string{"--check"}, state: state{peer: "True", status: http.StatusForbidden}, want: "HTTP 403",
+			check: true, state: state{peer: "True", status: http.StatusForbidden}, want: "HTTP 403",
+		},
+		"check: the other node is Ready and cordoned": {
+			check: true, state: state{peers: []string{cordoned("b")}}, want: "away: b (cordoned)",
+		},
+		"check: the other node is given back after a look": {
+			check: true, state: state{peers: []string{cordoned("b"), item("b", "True", "x")}},
+		},
+		"check: before the window": {
+			check: true, state: state{peer: "True"}, at: []string{"05:29:59"}, held: true,
+		},
+		"check: a node that was not begun does not begin at the end of the window": {
+			check: true, state: state{peer: "True"}, at: []string{"22:00:00"}, held: true,
+		},
+		"check: the window ends during the wait for the others": {
+			check: true, state: state{peer: "True"}, at: []string{"21:59:59", "22:00:01"}, held: true,
+		},
+		"check: a node that was begun is finished after the window": {
+			check: true, state: state{peer: "True", begun: true}, at: []string{"22:59:59"},
+		},
+		"check: a cordoned node is not taken for a begun one in the window of k3s": {
+			check: true, state: state{peer: "True", begun: true}, at: []string{"23:00:00"}, held: true,
+		},
+		"after the drain: no package once the node's time is over": {
+			state: state{peer: "True", begun: true}, at: []string{"23:00:00"}, held: true,
+		},
+		"after the window a begun node is finished": {
+			state: state{peer: "True", begun: true, self: []string{good}, agent: agent}, at: []string{"22:58:00"},
+			ran: []string{update, patch},
+		},
+		"after the window a restart begins while it can still end": {
+			state: state{peer: "True", begun: true}, at: []string{"22:58:00"}, marker: true, back: 30 * time.Second,
+			ran: []string{update, patch, reboot}, held: true, want: "a restarts",
+		},
+		"after the window a restart that cannot end does not begin": {
+			state: state{peer: "True", begun: true}, at: []string{"22:58:00"}, marker: true, back: 15 * time.Minute,
+			ran: []string{update, patch}, held: true,
+		},
+		"the other node is away at the look before the restart": {
+			state: state{peers: []string{item("b", "True", "x"), item("b", "False", "x")}}, marker: true,
+			ran: []string{update, patch}, want: "away: b (not Ready)",
+		},
+		"the other node is cordoned at the look before the restart": {
+			state: state{peers: []string{item("b", "True", "x"), cordoned("b")}}, marker: true,
+			ran: []string{update, patch}, want: "away: b (cordoned)",
 		},
 		"the other node is away: no package is touched": {
-			state: state{peer: "False"}, want: "not Ready: b",
+			state: state{peer: "False"}, want: "away: b (not Ready)",
 		},
 		"no restart is due": {
 			state: state{peer: "True", self: []string{good}, agent: agent}, ran: []string{update, patch},
@@ -159,6 +236,28 @@ func TestMainSteps(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			host := setup(t, &c.state)
+			ctx := t.Context()
+			if c.back > 0 {
+				backLimit = c.back
+			}
+			if len(c.at) == 0 {
+				c.at = []string{"12:00:00"}
+			}
+			now = func() time.Time {
+				at := monday(t, c.at[0])
+				if len(c.at) > 1 {
+					c.at = c.at[1:]
+				}
+				return at
+			}
+			if c.held {
+				var cancel context.CancelFunc
+				ctx, cancel = context.WithTimeout(ctx, time.Second)
+				defer cancel()
+				if c.want == "" {
+					c.want = "the window of the Plan is closed"
+				}
+			}
 			if c.marker {
 				write(t, filepath.Join(host, marker), "")
 			}
@@ -174,11 +273,14 @@ func TestMainSteps(t *testing.T) {
 				}
 				return nil
 			}
-			args := c.args
-			if args == nil {
-				args = []string{"--host", host}
+			args := append([]string{"--host", host}, day...)
+			if c.check {
+				args = append([]string{"--check"}, day...)
 			}
-			evidence, err := Main(t.Context(), args, io.Discard)
+			evidence, err := Main(ctx, args, io.Discard)
+			if c.held && ctx.Err() == nil {
+				t.Error("the Pod ended before its Job")
+			}
 			if !slices.Equal(ran, c.ran) {
 				t.Errorf("ran %q, want %q", ran, c.ran)
 			}
@@ -215,18 +317,49 @@ func TestUntilHoldsInARow(t *testing.T) {
 }
 
 func TestRefusals(t *testing.T) {
-	for _, args := range [][]string{{}, {"x"}, {"--check", "--host", "/host"}, {"--host", "host"}, {"--check", "x"}} {
-		if _, err := Main(t.Context(), args, io.Discard); err == nil || err.Error() != usage {
+	check := slices.Clip(append([]string{"--check"}, day...))
+	for _, args := range [][]string{
+		{}, {"x"}, append([]string{"--host", "/host"}, check...), append([]string{"--host", "host"}, day...), append(check, "x"),
+		{"--check"}, {"--host", "/host"}, append(check, "--days", "someday"), append(check, "--days", ""), append(check, "--from", "25:00"),
+		append(check, "--to", "10pm"), append(check, "--zone", ""), append(check, "--zone", "Nowhere/Here"), append(check, "--finish", "0s"),
+	} {
+		if _, err := Main(t.Context(), args, io.Discard); err == nil || !strings.HasSuffix(err.Error(), usage) {
 			t.Errorf("%q: error %v, want the usage", args, err)
 		}
 	}
 	t.Setenv("SYSTEM_UPGRADE_NODE_NAME", "")
-	if _, err := Main(t.Context(), []string{"--check"}, io.Discard); err == nil || !strings.Contains(err.Error(), "SYSTEM_UPGRADE_NODE_NAME") {
+	if _, err := Main(t.Context(), check, io.Discard); err == nil || !strings.Contains(err.Error(), "SYSTEM_UPGRADE_NODE_NAME") {
 		t.Errorf("no node name: error %v", err)
 	}
 	t.Setenv("SYSTEM_UPGRADE_NODE_NAME", "a")
 	t.Setenv("KUBERNETES_SERVICE_HOST", "")
-	if _, err := Main(t.Context(), []string{"--check"}, io.Discard); err == nil || !strings.Contains(err.Error(), "runs in a Pod") {
+	if _, err := Main(t.Context(), check, io.Discard); err == nil || !strings.Contains(err.Error(), "runs in a Pod") {
 		t.Errorf("no cluster: error %v", err)
+	}
+}
+
+func TestWindow(t *testing.T) {
+	for name, c := range map[string]struct {
+		days, from, to, zone, at string
+		want                     bool
+	}{
+		"the start counts":                    {"mon", "05:30", "22:00", "UTC", "05:30:00", true},
+		"the end does not":                    {"1", "05:30", "22:00", "UTC", "22:00:00", false},
+		"another day":                         {"su,tuesday", "05:30", "22:00", "UTC", "12:00:00", false},
+		"the clock is that of the zone":       {"monday", "05:30", "22:00", "Asia/Tokyo", "13:00:00", false},
+		"and so is the day":                   {"tuesday", "00:00", "05:00", "Asia/Tokyo", "16:00:00", true},
+		"past midnight, before it":            {"MONDAY", "23:00", "04:00", "UTC", "23:30:00", true},
+		"past midnight, after it":             {"monday", "23:00", "04:00", "UTC", "03:59:59", true},
+		"past midnight, the hours of the day": {"monday", "23:00", "04:00", "UTC", "12:00:00", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w, err := newWindow(c.days, c.from, c.to, c.zone)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := w.contains(monday(t, c.at)); got != c.want {
+				t.Errorf("contains = %t, want %t", got, c.want)
+			}
+		})
 	}
 }

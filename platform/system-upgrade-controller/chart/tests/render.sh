@@ -219,9 +219,15 @@ check "C11 no Plan node-packages by default" \
 check "C11 one node at a time, every Linux node, control-plane nodes included" \
   test "$(q "$NP"' | (.concurrency | tostring) + " " + (.nodeSelector | to_json(0)) + " " + (.tolerations | to_json(0))' "$TMP/packages.yaml" | tr -d '\n')" = \
   '1 {"matchExpressions":[{"key":"kubernetes.io/os","operator":"In","values":["linux"]}]} [{"operator":"Exists"}]'
+LOOK="--days monday,tuesday,wednesday,thursday,friday,saturday,sunday --from 05:30 --to 22:00 --zone UTC --finish 3600s"
+OTHER="--days su,mo --from 06:00 --to 21:00 --zone Asia/Tokyo --finish 1800s"
+render "$TMP/other-window.yaml" --set-string nodePackages.version=1 --set-json 'nodePackages.window={"days":["su","mo"],"startTime":"06:00","endTime":"21:00","timeZone":"Asia/Tokyo"}' --set nodePackages.jobActiveDeadlineSeconds=1800
 check "C11 the order: the check, then the drain, then the packages in the node's root" \
   test "$(q "$NP"' | (.prepare.args | join(" ")) + "; " + (.drain.force | tostring) + " " + .drain.timeout + "; " + (.upgrade.args | join(" "))' "$TMP/packages.yaml")" = \
-  "node-packages --check; true 10m; node-packages --host /host"
+  "node-packages --check $LOOK; true 10m; node-packages --host /host $LOOK"
+check "C11 both steps judge the Plan's own window, whatever its values" \
+  test "$(q "$NP"' | (.prepare.args | .[2:] | join(" ")) + "; " + (.upgrade.args | .[3:] | join(" ")) + "; " + (.window.days | join(",")) + " " + .window.startTime + " " + .window.endTime + " " + .window.timeZone + " " + (.jobActiveDeadlineSecs | tostring)' "$TMP/other-window.yaml")" = \
+  "$OTHER; $OTHER; su,mo 06:00 21:00 Asia/Tokyo 1800"
 check "C11 no step runs a shell, and the drain is the one way the node is cordoned" \
   test "$(q "$NP"' | .prepare.command // .upgrade.command // .cordon // "none"' "$TMP/packages.yaml")" = none
 check "C11 both steps run the image of the Plan node-ssh-trust at its pin" \
@@ -235,6 +241,10 @@ check "C11 the check has no privilege, the packages have it" \
   "false ALL true"
 check "C11 refuses a version that is no label value" \
   refused "nodePackages.version must be a short name" --set-string 'nodePackages.version=a b'
+check "C11 refuses a time the program cannot read" \
+  refused "a time is HH:MM" --set-string nodePackages.version=1 --set-string nodePackages.window.endTime=10pm
+check "C11 refuses a window without a time zone" \
+  refused "nodePackages.window.timeZone must name" --set-string nodePackages.version=1 --set-string nodePackages.window.timeZone=
 check "C11 refuses a window without a day" \
   refused "nodePackages.window.days must name a day" --set-string nodePackages.version=1 --set-json 'nodePackages.window.days=[]'
 REPO=$(cd "$CHART/../../.." && pwd)
