@@ -57,11 +57,45 @@ func TestEveryServiceThatTakesTheTokenAsksTheRecord(t *testing.T) {
 		if !made || given == 0 {
 			t.Errorf("%s takes the access token but does not ask the record of ended sessions", path)
 		}
-		asked = append(asked, filepath.Base(filepath.Dir(path)))
+		service := filepath.Base(filepath.Dir(path))
+		// The auth service also writes the record: without it a sign-out
+		// answers 200 and ends nothing.
+		if service == "auth" && !handlerHoldsTheRecord(file) {
+			t.Errorf("%s: handlers.Handler is not given the record of ended sessions (Ended: ended)", path)
+		}
+		asked = append(asked, service)
 	}
 	if len(asked) != 8 {
 		t.Errorf("services that take the access token: %v, want 8; a new one belongs into this test's reach", asked)
 	}
+}
+
+// handlerHoldsTheRecord says whether the file makes its handlers.Handler with
+// the field Ended set to the record that main made.
+func handlerHoldsTheRecord(file *ast.File) bool {
+	holds := false
+	ast.Inspect(file, func(n ast.Node) bool {
+		lit, ok := n.(*ast.CompositeLit)
+		if !ok {
+			return true
+		}
+		if made, ok := lit.Type.(*ast.SelectorExpr); !ok || made.Sel.Name != "Handler" {
+			return true
+		}
+		for _, elt := range lit.Elts {
+			field, ok := elt.(*ast.KeyValueExpr)
+			if !ok {
+				continue
+			}
+			key, _ := field.Key.(*ast.Ident)
+			value, _ := field.Value.(*ast.Ident)
+			if key != nil && value != nil && key.Name == "Ended" && value.Name == "ended" {
+				holds = true
+			}
+		}
+		return true
+	})
+	return holds
 }
 
 func called(call *ast.CallExpr) string {

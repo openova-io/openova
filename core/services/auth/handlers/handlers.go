@@ -588,7 +588,8 @@ func (h *Handler) LogoutAll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// One name, one write: the address, which the user's control-plane
-	// sessions carry as well as these tokens.
+	// sessions carry as well as these tokens. It reaches those sessions where
+	// the control plane reads the same store; the parent's has its own.
 	claims, _ := middleware.ClaimsFromContext(ctx)
 	person, _ := claims["email"].(string)
 	if person == "" {
