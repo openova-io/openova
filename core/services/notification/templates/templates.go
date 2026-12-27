@@ -2,6 +2,7 @@ package templates
 
 import (
 	"fmt"
+	"html"
 	"strings"
 )
 
@@ -138,11 +139,13 @@ func ProvisionCompletedEmail(orgName, tenantURL string, apps []string) string {
 	return layout("Your Tenant is Ready", body)
 }
 
-// ProvisionFailedEmail returns the "something went wrong" email HTML.
-func ProvisionFailedEmail(orgName, errorMsg string) string {
-	body := fmt.Sprintf(`<h2 style="margin:0 0 16px;color:#18181b;font-size:22px;font-weight:600;">Something went wrong</h2>
+// ProvisionFailedEmail returns the email HTML for an Organization that is
+// ordered but could not be set up. It promises nothing that no service does:
+// the setup is started again, or the money given back, by a person.
+func ProvisionFailedEmail(orgName, cause string) string {
+	body := fmt.Sprintf(`<h2 style="margin:0 0 16px;color:#18181b;font-size:22px;font-weight:600;">Your Organization is not set up yet</h2>
 <p style="margin:0 0 16px;color:#3f3f46;font-size:15px;line-height:1.6;">
-  We encountered an issue while setting up <strong>%s</strong>.
+  We received your order for <strong>%s</strong>, but it could not be set up. The cause is:
 </p>
 <table role="presentation" cellpadding="0" cellspacing="0" width="100%%" style="margin:0 0 16px;">
   <tr>
@@ -152,12 +155,12 @@ func ProvisionFailedEmail(orgName, errorMsg string) string {
   </tr>
 </table>
 <p style="margin:0 0 16px;color:#3f3f46;font-size:15px;line-height:1.6;">
-  Our team has been notified and is looking into this. If the issue persists, please contact support.
+  Please do not order or pay again: your order stays on record. Write to support with the name of your Organization; they can start the setup again or give you the money back.
 </p>
 %s
 <p style="margin:0;color:#71717a;font-size:13px;">You can also reach us at <a href="mailto:support@openova.io" style="color:%s;">support@openova.io</a></p>`,
-		orgName, errorMsg, button("Contact Support", "mailto:support@openova.io"), brandColor)
-	return layout("Provisioning Issue", body)
+		html.EscapeString(orgName), html.EscapeString(cause), button("Contact Support", "mailto:support@openova.io"), brandColor)
+	return layout("Your Organization is not set up yet", body)
 }
 
 // InviteMemberEmail returns the invitation email HTML.

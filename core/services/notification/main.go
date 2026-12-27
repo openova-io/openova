@@ -78,6 +78,7 @@ func main() {
 		"provision.started",
 		"provision.completed",
 		"provision.failed",
+		"provision.org_create_failed",
 		"provision.app_ready",
 		"provision.app_removed",
 		"provision.app_failed",

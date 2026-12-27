@@ -106,10 +106,11 @@ func TestStartConsumer_DispatchTable(t *testing.T) {
 	defer authSvc.Close()
 
 	cases := []struct {
-		name    string
-		event   *events.Event
-		wantTo  string
-		wantSub string
+		name     string
+		event    *events.Event
+		wantTo   string
+		wantSub  string
+		wantBody []string
 	}{
 		{
 			name: "user.login first login sends welcome",
@@ -168,6 +169,27 @@ func TestStartConsumer_DispatchTable(t *testing.T) {
 			wantSub: "redis install failed on Acme Inc",
 		},
 		{
+			// The payloads are what provisioning publishes: no address in them.
+			name: "provision.failed tells the owner",
+			event: mkEventTenant(t, "provision.failed", "tenant-abc", map[string]any{
+				"provision_id": "prov-1",
+				"error":        "commit manifests: <conflict>",
+			}),
+			wantTo:   "owner@acme.example",
+			wantSub:  "Acme Inc could not be set up yet",
+			wantBody: []string{"commit manifests: &lt;conflict&gt;", "do not order or pay again"},
+		},
+		{
+			name: "provision.org_create_failed tells the owner",
+			event: mkEventTenant(t, "provision.org_create_failed", "tenant-abc", map[string]any{
+				"slug":   "acme",
+				"reason": "parent domain is not in the pool",
+			}),
+			wantTo:   "owner@acme.example",
+			wantSub:  "Acme Inc could not be set up yet",
+			wantBody: []string{"parent domain is not in the pool", "do not order or pay again"},
+		},
+		{
 			name: "domain.registered sends reminder",
 			event: mkEventTenant(t, "domain.registered", "tenant-abc", map[string]any{
 				"domain":    "shop.acme.com",
@@ -217,6 +239,11 @@ func TestStartConsumer_DispatchTable(t *testing.T) {
 			}
 			if got.Subject != tc.wantSub {
 				t.Fatalf("subject: want %q, got %q", tc.wantSub, got.Subject)
+			}
+			for _, want := range tc.wantBody {
+				if !strings.Contains(got.Body, want) {
+					t.Errorf("the mail does not say %q:\n%s", want, got.Body)
+				}
 			}
 		})
 	}
