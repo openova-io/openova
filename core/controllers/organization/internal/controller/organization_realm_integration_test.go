@@ -81,9 +81,24 @@ type orgRealmIT struct {
 	sovereign string
 	secrets   *memorySecrets
 	realms    *LiveOrganizationRealms
+	// signInRealm holds the sign-in form a person ends at.
+	signInRealm string
+}
+
+// orgRealmSetup is what a test gives instead of the plain Keycloak. The zero
+// value is a Sovereign's realm with Keycloak's defaults.
+type orgRealmSetup struct {
+	sovereign    string         // a Sovereign's realm that is there already
+	masterClient map[string]any // the representation of the client that may create realms
+	limit        time.Duration
 }
 
 func newOrgRealmIT(t *testing.T) *orgRealmIT {
+	t.Helper()
+	return newOrgRealmITOf(t, orgRealmSetup{})
+}
+
+func newOrgRealmITOf(t *testing.T, setup orgRealmSetup) *orgRealmIT {
 	t.Helper()
 	addr := os.Getenv("KEYCLOAK_IT_URL")
 	if addr == "" {
@@ -92,7 +107,10 @@ func newOrgRealmIT(t *testing.T) *orgRealmIT {
 		}
 		t.Skip("KEYCLOAK_IT_URL is unset: no Keycloak to run the integration test against")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Minute)
+	if setup.limit == 0 {
+		setup.limit = 4 * time.Minute
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), setup.limit)
 	t.Cleanup(cancel)
 	stamp := fmt.Sprint(time.Now().UnixNano())
 	e := &orgRealmIT{
@@ -101,14 +119,27 @@ func newOrgRealmIT(t *testing.T) *orgRealmIT {
 		sovereign: "sov-" + stamp,
 		secrets:   newMemorySecrets(),
 	}
-	itRealm(ctx, t, e.admin, e.sovereign)
+	if setup.sovereign != "" {
+		e.sovereign = setup.sovereign
+	}
+	e.signInRealm = e.sovereign
+	if setup.sovereign == "" {
+		itRealm(ctx, t, e.admin, e.sovereign)
+	}
 
 	const sovereignClient, sovereignSecret = "sovereign-api", "sovereign-api-test"
 	e.serviceClient(e.sovereign, sovereignClient, sovereignSecret)
 	e.grantClientRoles(e.sovereign, sovereignClient, "realm-management", "manage-users", "view-users", "query-users", "view-clients", "manage-clients", "view-realm", "manage-realm")
 
 	masterClient, masterSecret := "organization-realms-"+stamp, "organization-realms-test"
-	e.serviceClient("master", masterClient, masterSecret)
+	if setup.masterClient == nil {
+		// As the Keycloak chart makes it: with a token that does not name every
+		// realm the client administers (TestIntegrationManyOrganizations).
+		setup.masterClient = serviceClientOf("", "")
+		setup.masterClient["attributes"] = map[string]any{"client.use.lightweight.access.token.enabled": "true"}
+	}
+	setup.masterClient["clientId"], setup.masterClient["secret"] = masterClient, masterSecret
+	e.in("master").raw(http.MethodPost, "clients", setup.masterClient)
 	master := e.in("master")
 	id := master.id("clients?clientId=" + masterClient)
 	t.Cleanup(func() {
@@ -134,10 +165,14 @@ func (e *orgRealmIT) in(realm string) itAdmin {
 }
 
 func (e *orgRealmIT) serviceClient(realm, id, secret string) {
-	e.in(realm).raw(http.MethodPost, "clients", map[string]any{
+	e.in(realm).raw(http.MethodPost, "clients", serviceClientOf(id, secret))
+}
+
+func serviceClientOf(id, secret string) map[string]any {
+	return map[string]any{
 		"clientId": id, "secret": secret, "publicClient": false,
 		"serviceAccountsEnabled": true, "standardFlowEnabled": false,
-	})
+	}
 }
 
 func (e *orgRealmIT) accountOf(realm, clientID string) string {
@@ -161,7 +196,11 @@ func (e *orgRealmIT) grantClientRoles(realm, clientID, holder string, names ...s
 
 // person makes an account with a password in the Sovereign's realm.
 func (e *orgRealmIT) person(email, password string) {
-	e.in(e.sovereign).raw(http.MethodPost, "users", map[string]any{
+	e.personIn(e.sovereign, email, password)
+}
+
+func (e *orgRealmIT) personIn(realm, email, password string) {
+	e.in(realm).raw(http.MethodPost, "users", map[string]any{
 		"username": email, "email": email, "emailVerified": true, "enabled": true,
 		"firstName": "Example", "lastName": "Person",
 		"credentials": []any{map[string]any{"type": "password", "value": password, "temporary": false}},
@@ -271,7 +310,7 @@ func (e *orgRealmIT) signIn(t *testing.T, realm, clientID, secret, email, passwo
 		"client_id": {clientID}, "redirect_uri": {itCallback}, "response_type": {"code"},
 		"scope": {"openid email profile"}, "state": {"s"},
 	}.Encode(), nil)
-	if !strings.Contains(resp.Request.URL.Path, "/realms/"+e.sovereign+"/") {
+	if !strings.Contains(resp.Request.URL.Path, "/realms/"+e.signInRealm+"/") {
 		t.Fatalf("the application's sign-in did not reach the Sovereign's: %d at %s", resp.StatusCode, resp.Request.URL.Path)
 	}
 	action := formAction.FindStringSubmatch(body)
@@ -314,6 +353,28 @@ func (e *orgRealmIT) signIn(t *testing.T, realm, clientID, secret, email, passwo
 	return claims, ""
 }
 
+// blog is an application with a sign-in of its own, as the SSO bridge registers
+// one in the realm slug.
+func (e *orgRealmIT) blog(t *testing.T, slug string) {
+	t.Helper()
+	app := map[string]any{
+		"clientId": "blog", "secret": "blog-test", "publicClient": false,
+		"redirectUris": []string{itCallback}, "defaultClientScopes": []string{"web-origins", "profile", "email", "groups", "org"},
+		"optionalClientScopes": []string{"roles"},
+	}
+	if code, body := e.registrarCall(slug, http.MethodPost, slug+"/clients", app); code != http.StatusCreated {
+		t.Fatalf("the registrar could not register an application: %d %s", code, body)
+	}
+}
+
+// signsIn tells whether the person reaches the application of the realm slug,
+// and with which groups.
+func (e *orgRealmIT) signsIn(t *testing.T, slug, email, password string) (groups any, in bool) {
+	t.Helper()
+	claims, _ := e.signIn(t, slug, "blog", "blog-test", email, password)
+	return claims["groups"], claims != nil
+}
+
 // registrarCall sends one request to the Admin API with the token the SSO
 // bridge would mint from the stored secret of the realm slug.
 func (e *orgRealmIT) registrarCall(slug, method, path string, in any) (int, []byte) {
@@ -349,12 +410,7 @@ func TestIntegrationOrganizationRealm(t *testing.T) {
 	a := e.in(slug)
 
 	// The bridge registers the application with the stored secret.
-	app := map[string]any{"clientId": "blog", "secret": "blog-test", "publicClient": false,
-		"redirectUris": []string{itCallback}, "defaultClientScopes": []string{"web-origins", "profile", "email", "groups", "org"},
-		"optionalClientScopes": []string{"roles"}}
-	if code, body := e.registrarCall(slug, http.MethodPost, slug+"/clients", app); code != http.StatusCreated {
-		t.Fatalf("the registrar cannot register an application: %d %s", code, body)
-	}
+	e.blog(t, slug)
 
 	t.Run("a member signs in", func(t *testing.T) {
 		for email, group := range map[string]string{"owner@acme.example": realmGroupAdmins, "dev@acme.example": realmGroupOps} {
@@ -429,7 +485,8 @@ func TestIntegrationOrganizationRealm(t *testing.T) {
 			"registrar roles": func() {
 				e.grantClientRoles(slug, registrarClientID, "realm-management", "manage-users")
 			},
-			"stored registrar secret": func() { delete(e.secrets.version, slug) },
+			"stored registrar secret":        func() { delete(e.secrets.version, slug) },
+			"address editable by its holder": func() { setEmailEditors(a, "admin", "user") },
 		}
 		for name, change := range tests {
 			change()

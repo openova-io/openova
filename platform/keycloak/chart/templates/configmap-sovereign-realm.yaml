@@ -56,7 +56,15 @@ renders nothing.
      (Keycloak stores the profile as serialized JSON), so we build the
      map with Go templating then `toJson`-encode it twice: once for the
      inner profile document, once (implicitly, via the realm being valid
-     JSON) for the surrounding string. */ -}}
+     JSON) for the surrounding string.
+
+     `email` is edited by an administrator only. The platform gives rights by
+     the address: the owner roster of an Organization names people by it, the
+     organization-controller finds their account by it, and the realm of an
+     Organization (ADR-0050) links a sign-in to an account by it. An address a
+     person could type in themselves would be somebody else's rights (STRIDE,
+     elevation of privilege). A new person's address comes from the mailbox
+     code, which proves it. */ -}}
 {{- $userProfileDoc := dict
     "attributes" (list
       (dict "name" "username" "displayName" "${username}"
@@ -66,7 +74,7 @@ renders nothing.
       (dict "name" "email" "displayName" "${email}"
         "validations" (dict "email" (dict) "length" (dict "max" 255))
         "required" (dict "roles" (list "user"))
-        "permissions" (dict "view" (list "admin" "user") "edit" (list "admin" "user"))
+        "permissions" (dict "view" (list "admin" "user") "edit" (list "admin"))
         "multivalued" false)
       (dict "name" "firstName" "displayName" "${firstName}"
         "validations" (dict "length" (dict "max" 255) "person-name-prohibited-characters" (dict))

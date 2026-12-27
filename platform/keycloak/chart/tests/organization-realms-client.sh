@@ -13,7 +13,8 @@
 # Asserts:
 #   1. one region: the import of realm master holds that client and its account
 #      and nothing else, with create-realm as the only role; the secret is the
-#      mounted file; the seed Job writes the value and its one reader copy;
+#      mounted file; the seed Job writes the value and its one reader copy; in
+#      realm sovereign only an administrator changes a person's address;
 #   2. two regions: the primary pushes the value; the secondary seeds none and
 #      writes the reader copy from what it received, and its render fails
 #      without the birthReaders entry;
@@ -65,6 +66,9 @@ jq -e --arg f "$FILE" '
        and .fullScopeAllowed == true and (.defaultClientScopes | index("roles") != null))
   and (.users[0] | .serviceAccountClientId == "organization-realms" and .realmRoles == ["create-realm"] and (has("clientRoles") | not))
 ' "$TMP/master.json" >/dev/null || fail "1: the import of realm master is not the one client organization-realms whose account holds create-realm alone: $(jq -c 'del(.clients[].description)' "$TMP/master.json")"
+yq -r 'select(.kind == "ConfigMap" and .metadata.name == "keycloak-sovereign-realm-config") | .data["sovereign-realm.json"]' "$TMP/one.yaml" >"$TMP/sovereign.json"
+editors="$(jq -c '[.. | objects | select(.providerId? == "declarative-user-profile") | .config["kc.user.profile.config"][0] | fromjson | .attributes[] | select(.name == "email") | .permissions.edit]' "$TMP/sovereign.json")"
+[ "$editors" = '[["admin"]]' ] || fail "1: in realm sovereign the address of an account is edited by $editors, want an administrator alone: an Organization knows its owners by it"
 plan "$TMP/one.yaml" seed >"$TMP/seed"
 grep -F '/organization-realms/' "$TMP/seed" | sort >"$TMP/seed.got" || true
 printf '%s\n' 'openova/apps/keycloak/organization-realms/e1 32 0 seed:organization-realms/password self' "$READER" | sort >"$TMP/seed.want"
@@ -76,7 +80,7 @@ yq -N 'select(.kind == "SecretProviderClass" and .metadata.name == "keycloak-sso
   | yq -N '.[] | select(.objectName == "organization-realms") | .secretPath + " " + .secretKey' >"$TMP/spc"
 [ "$(cat "$TMP/spc")" = "mounted/data/keycloak/sa/keycloak/organization-realms/e1 password" ] \
   || fail "1: the realm import does not mount organization-realms from its copy: '$(cat "$TMP/spc")'"
-echo "PASS 1: realm master gets one client whose account may make realms and nothing else; its secret is a mounted file with one reader copy"
+echo "PASS 1: realm master gets one client whose account may make realms and nothing else; its secret is a mounted file with one reader copy; a person's address is changed by an administrator only"
 
 # 2. two regions
 printf "secretRegions:\n  selfRegion: region-a\n  regions: '%s'\n  regionRole: primary\n" "$REGIONS" >"$TMP/pri.yaml"

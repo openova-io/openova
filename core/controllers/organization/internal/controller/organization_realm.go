@@ -364,25 +364,33 @@ func (p *realmPass) settings(ctx context.Context) error {
 }
 
 // userProfile lets a person in who gave no first or last name: the account is
-// made from the roster, which holds an address and a role.
+// made from the roster, which holds an address and a role. The address is what
+// ties the account to the roster, so only an administrator changes it.
 func (p *realmPass) userProfile(ctx context.Context) error {
 	var profile map[string]any
 	if err := p.get(ctx, "/users/profile", &profile); err != nil {
 		return err
 	}
 	attributes, _ := profile["attributes"].([]any)
-	found := false
+	differ := false
 	for _, a := range attributes {
 		attribute, _ := a.(map[string]any)
-		if name := attribute["name"]; name != "firstName" && name != "lastName" {
-			continue
-		}
-		if _, required := attribute["required"]; required {
-			delete(attribute, "required")
-			found = true
+		switch attribute["name"] {
+		case "firstName", "lastName":
+			if _, required := attribute["required"]; required {
+				delete(attribute, "required")
+				differ = true
+			}
+		case "email":
+			permissions, _ := attribute["permissions"].(map[string]any)
+			if edit, _ := permissions["edit"].([]any); len(edit) == 1 && edit[0] == "admin" {
+				continue
+			}
+			attribute["permissions"] = map[string]any{"view": []any{"admin", "user"}, "edit": []any{"admin"}}
+			differ = true
 		}
 	}
-	if !found {
+	if !differ {
 		return nil
 	}
 	return p.write(ctx, http.MethodPut, "/users/profile", profile)
@@ -640,9 +648,10 @@ func (p *realmPass) identityProvider(ctx context.Context) error {
 		"displayName": "Sovereign SSO",
 		"providerId":  "keycloak-oidc",
 		"enabled":     true,
-		// The Sovereign's realm holds one account per address and the roster's
-		// people were given theirs there before this realm knew them, so an
-		// address it vouches for is that person's.
+		// The Sovereign's realm holds one account per address, only an
+		// administrator changes that address, and the roster's people have a
+		// verified account there before this realm knows them
+		// (EnsureGroupMembers), so an address it vouches for is that person's.
 		"trustEmail":                true,
 		"storeToken":                false,
 		"addReadTokenRoleOnCreate":  false,

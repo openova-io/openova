@@ -3,6 +3,7 @@ package controller
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -12,14 +13,24 @@ import (
 	orgapi "github.com/openova-io/openova/core/controllers/organization/internal/orgapi"
 )
 
-// groupMembersPage is the page size of the member list of a group.
+// groupMembersPage is the page size of a list of accounts.
 const groupMembersPage = 100
 
 // kcUser is the part of a Keycloak user this file reads.
 type kcUser struct {
-	ID    string `json:"id"`
-	Email string `json:"email"`
+	ID            string `json:"id"`
+	Email         string `json:"email"`
+	EmailVerified bool   `json:"emailVerified"`
 }
+
+// address is the account's e-mail as the roster is compared with it.
+func (u kcUser) address() string { return strings.ToLower(strings.TrimSpace(u.Email)) }
+
+// errAddressNotProven refuses an account that carries an address nobody has
+// proven. Whoever holds such an account may have typed the address in, so a
+// right given to it is a right given to a stranger.
+var errAddressNotProven = errors.New("keycloak: the account with this owner's e-mail address has not proven that it owns the mailbox, " +
+	"so it gets no access: a sovereign-admin gives that account its own address back or removes it, and the owner then gets an account of their own")
 
 // ownerEmails returns the e-mail of every entry of the owner roster of org.
 func ownerEmails(org *orgapi.Organization) []string {
@@ -38,6 +49,9 @@ func ownerEmails(org *orgapi.Organization) []string {
 // A person with no account yet gets one: no later event would add them, and
 // the account opens only with the PIN sent to that mailbox. The account has no
 // required action for the same reason: sign-in is by PIN, not by password.
+//
+// An account whose address is not verified is nobody's on the roster: it loses
+// the group, and an owner's place is refused to it (errAddressNotProven).
 //
 // A write that lost a race (the account was created, or the member left,
 // between the read and the write) is an error or a re-read here and settles at
@@ -69,9 +83,8 @@ func (k *LiveKeycloak) EnsureGroupMembers(ctx context.Context, groupID string, e
 
 	have := map[string]bool{}
 	for _, m := range members {
-		email := strings.ToLower(strings.TrimSpace(m.Email))
-		if want[email] {
-			have[email] = true
+		if want[m.address()] && m.EmailVerified {
+			have[m.address()] = true
 			continue
 		}
 		if _, err := k.adminDo(ctx, tok, http.MethodDelete, membershipPath(realm, m.ID, groupID), nil); err != nil {
@@ -100,10 +113,14 @@ func membershipPath(realm, userID, groupID string) string {
 
 // groupMembers reads every member of the group, page by page.
 func (k *LiveKeycloak) groupMembers(ctx context.Context, tok, realm, groupID string) ([]kcUser, error) {
+	return k.accounts(ctx, tok, realm+"/groups/"+url.PathEscape(groupID)+"/members")
+}
+
+// accounts reads a list of accounts to its end, page by page.
+func (k *LiveKeycloak) accounts(ctx context.Context, tok, list string) ([]kcUser, error) {
 	var all []kcUser
 	for {
-		path := realm + "/groups/" + url.PathEscape(groupID) + "/members?first=" +
-			strconv.Itoa(len(all)) + "&max=" + strconv.Itoa(groupMembersPage)
+		path := list + "?first=" + strconv.Itoa(len(all)) + "&max=" + strconv.Itoa(groupMembersPage)
 		var page []kcUser
 		if err := k.adminGet(ctx, tok, path, &page); err != nil {
 			return nil, err
@@ -117,6 +134,7 @@ func (k *LiveKeycloak) groupMembers(ctx context.Context, tok, realm, groupID str
 
 // ensureUser returns the id of the account with this e-mail and creates the
 // account when there is none, as a member of the named groups from the start.
+// An account that has not proven the address is refused, never adopted.
 func (k *LiveKeycloak) ensureUser(ctx context.Context, tok, realm, email string, groups ...string) (string, error) {
 	id, err := k.userIDByEmail(ctx, tok, realm, email)
 	if err != nil || id != "" {
@@ -148,15 +166,20 @@ func (k *LiveKeycloak) ensureUser(ctx context.Context, tok, realm, email string,
 }
 
 // userIDByEmail returns the id of the account with exactly this e-mail, or "".
+// It fails with errAddressNotProven when that account's address is not verified.
 func (k *LiveKeycloak) userIDByEmail(ctx context.Context, tok, realm, email string) (string, error) {
 	var users []kcUser
 	if err := k.adminGet(ctx, tok, realm+"/users?exact=true&email="+url.QueryEscape(email), &users); err != nil {
 		return "", err
 	}
 	for _, u := range users {
-		if strings.EqualFold(u.Email, email) {
-			return u.ID, nil
+		if !strings.EqualFold(u.Email, email) {
+			continue
 		}
+		if !u.EmailVerified {
+			return "", fmt.Errorf("%w (%s)", errAddressNotProven, email)
+		}
+		return u.ID, nil
 	}
 	return "", nil
 }

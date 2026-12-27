@@ -19,14 +19,15 @@ import (
 
 // simGroupKC is a Keycloak that holds accounts and the members of one group.
 type simGroupKC struct {
-	mu        sync.Mutex
-	users     map[string]string // e-mail -> id
-	members   []string          // e-mails, in order
-	created   []map[string]any
-	writes    int
-	raceOn    string // a create of this e-mail answers 409: a sign-in was first
-	refuse    string // a request whose "METHOD path" starts with it answers 403
-	pagesRead int
+	mu         sync.Mutex
+	users      map[string]string // e-mail -> id
+	members    []string          // e-mails, in order
+	created    []map[string]any
+	writes     int
+	raceOn     string // a create of this e-mail answers 409: a sign-in was first
+	refuse     string // a request whose "METHOD path" starts with it answers 403
+	pagesRead  int
+	unverified map[string]bool // the addresses whose account has not proven them
 }
 
 func (s *simGroupKC) emailOf(id string) string {
@@ -59,13 +60,14 @@ func (s *simGroupKC) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("max"))
 		out := []kcUser{}
 		for i := first; i < len(s.members) && i < first+limit; i++ {
-			out = append(out, kcUser{ID: s.users[s.members[i]], Email: s.members[i]})
+			out = append(out, kcUser{ID: s.users[s.members[i]], Email: s.members[i], EmailVerified: !s.unverified[s.members[i]]})
 		}
 		answer(out)
 	case r.Method == http.MethodGet && path == "/users":
 		out := []kcUser{}
 		if id, ok := s.users[r.URL.Query().Get("email")]; ok && r.URL.Query().Get("exact") == "true" {
-			out = append(out, kcUser{ID: id, Email: r.URL.Query().Get("email")})
+			email := r.URL.Query().Get("email")
+			out = append(out, kcUser{ID: id, Email: email, EmailVerified: !s.unverified[email]})
 		}
 		answer(out)
 	case r.Method == http.MethodPost && path == "/users":
@@ -162,6 +164,36 @@ func TestEnsureGroupMembers_AccountCreatedByASignInMeanwhile(t *testing.T) {
 	}
 	if !slices.Equal(s.members, []string{"new@acme.example"}) {
 		t.Errorf("members = %v", s.members)
+	}
+}
+
+// A person of the Sovereign may have written another person's address into the
+// own account. Such an account is never taken for the owner's.
+func TestEnsureGroupMembers_AnAddressNotProvenIsRefused(t *testing.T) {
+	t.Parallel()
+	s, kc := newSimGroupKC(t)
+	s.users["owner@acme.example"] = "id-somebody-else"
+	s.unverified = map[string]bool{"owner@acme.example": true}
+	err := kc.EnsureGroupMembers(context.Background(), "g1", []string{"owner@acme.example"})
+	if !errors.Is(err, errAddressNotProven) || !strings.Contains(err.Error(), "owner@acme.example") {
+		t.Errorf("error = %v, want the refusal with the address", err)
+	}
+	if s.writes != 0 || len(s.members) != 0 {
+		t.Errorf("writes %d, members %v; want none", s.writes, s.members)
+	}
+}
+
+func TestEnsureGroupMembers_AMemberWithAnAddressNotProvenLeaves(t *testing.T) {
+	t.Parallel()
+	s, kc := newSimGroupKC(t, "owner@acme.example", "stays@acme.example")
+	s.unverified = map[string]bool{"owner@acme.example": true}
+	// The person who is not refused is served first, the refusal is reported.
+	err := kc.EnsureGroupMembers(context.Background(), "g1", []string{"stays@acme.example", "owner@acme.example"})
+	if !errors.Is(err, errAddressNotProven) {
+		t.Errorf("error = %v, want the refusal", err)
+	}
+	if !slices.Equal(s.members, []string{"stays@acme.example"}) {
+		t.Errorf("members = %v, want the account without a proven address gone", s.members)
 	}
 }
 
