@@ -77,7 +77,7 @@ func newLab(t *testing.T) *pgLab {
 
 // run starts one PostgreSQL program without the PG variables of the caller.
 func (l *pgLab) run(ctx context.Context, program string, args ...string) (string, error) {
-	cmd := exec.CommandContext(ctx, filepath.Join(l.bin, program), args...)
+	cmd := exec.CommandContext(ctx, filepath.Join(l.bin, program), args...) //nolint:gosec // PostgreSQL's own programs, named by the test
 	cmd.Env = slices.DeleteFunc(os.Environ(), func(v string) bool { return strings.HasPrefix(v, "PG") })
 	out, err := cmd.CombinedOutput()
 	return strings.TrimSpace(string(out)), err
@@ -101,7 +101,7 @@ func (s *pgServer) data() string { return filepath.Join(s.lab.dir, s.name) }
 
 func (s *pgServer) write(file, text string) {
 	s.lab.t.Helper()
-	f, err := os.OpenFile(filepath.Join(s.data(), file), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600)
+	f, err := os.OpenFile(filepath.Join(s.data(), file), os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // a file of the test's own server
 	if err != nil {
 		s.lab.t.Fatal(err)
 	}

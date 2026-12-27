@@ -247,12 +247,21 @@ func TestStandbyClock(t *testing.T) {
 // that has not been proven to follow for StandbyHold, and nothing is committed.
 func TestPlannedMove_NotBegunTowardsAStandbyThatDoesNotFollow(t *testing.T) {
 	unapplied := &StandbyStream{Peer: "db-b", Streams: True, ApplyLagBytes: CaughtUpLagBytes + 1}
-	for name, s := range map[string]*StandbyStream{"not streaming": notStreaming, "behind": behind, "unreadable": unreadable, "not applied": unapplied} {
+	for name, c := range map[string]struct {
+		s   *StandbyStream
+		why string
+	}{
+		"not streaming": {notStreaming, "does not follow the writer"},
+		"behind":        {behind, "has not caught up"},
+		"unreadable":    {unreadable, "does not say whether the standby in b follows"},
+		"not applied":   {unapplied, "has not applied what it received"},
+	} {
 		w, g, key := standbyWorld(t, "a", "a", "b")
 		w.setDesired("b")
-		w.standby["a"] = s
+		w.standby["a"] = c.s
 		res := Plan(g, nil, w.view(), policy)
-		if res.Outcome != OutcomeBlocked || res.Commit != nil || !strings.Contains(res.Message, "the move from a to b is not begun") {
+		if res.Outcome != OutcomeBlocked || res.Commit != nil || !strings.Contains(res.Message, "the move from a to b is not begun") ||
+			!strings.Contains(res.Message, c.why) {
 			t.Fatalf("%s: %+v", name, res)
 		}
 		w.standby["a"], w.clocks[key]["a"] = streaming, StandbyClock{}
