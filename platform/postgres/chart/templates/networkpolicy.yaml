@@ -72,12 +72,17 @@ spec:
     # OWN-cluster pods (#3322 carve-out): this policy selects ALL primary-CR
     # Pods, default-denying the cluster's OWN internal 5432 (instance-2's
     # pg_basebackup join, instance-to-instance streaming, switchover rejoin).
+    # The status port too: a primary that loses the API server asks its peers'
+    # instance managers (/failsafe) whether it is cut off, and its liveness
+    # probe fails when they do not answer.
     - from:
         - podSelector:
             matchLabels:
               cnpg.io/cluster: {{ include "bp-postgres.instanceName" . }}
       ports:
         - port: 5432
+          protocol: TCP
+        - port: {{ .Values.topology.networkPolicy.operatorStatusPort }}
           protocol: TCP
     # CNPG operator status + metrics probe — without this the operator cannot
     # extract instance status and the Cluster phase stalls at "Instance Status
@@ -203,12 +208,17 @@ spec:
     # joins instance-1 via the replica's -rw Service on 5432; without an
     # explicit allow for the replica's OWN cnpg.io/cluster label it
     # default-denies that join (a wedge of 24 hours).
+    # The status port too: a primary that loses the API server asks its peers'
+    # instance managers (/failsafe) whether it is cut off, and its liveness
+    # probe fails when they do not answer.
     - from:
         - podSelector:
             matchLabels:
               cnpg.io/cluster: {{ include "bp-postgres.replicaName" . }}
       ports:
         - port: 5432
+          protocol: TCP
+        - port: {{ .Values.topology.networkPolicy.operatorStatusPort }}
           protocol: TCP
     # (#6627 — the same rule above covers the promoted-pair shape.)
     # CNPG operator status + metrics probe — the replica side selects its own

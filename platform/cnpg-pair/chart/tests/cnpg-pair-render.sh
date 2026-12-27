@@ -341,6 +341,50 @@ grep -qE '^\s+- port: 9187' <<<"$out" || {
 }
 echo "  PASS (6 non-test resources — the replica half, no dr-promoter)"
 
+# ── Case 3b: the instances of one cluster reach each other's status port ──
+# The operator's primary isolation check: the liveness probe of a primary that
+# does not reach the API server asks the instance managers of its own cluster
+# on 8000 (/failsafe). A policy that admits only the operator there turns each
+# short slowness of the API server into a restart of a healthy primary.
+# The peers of 8000 are EXACTLY the operator and the own cluster.
+echo "[render] Case 3b: status port 8000 admits the own cluster's instances and the operator, nobody else"
+# The checker reads the one policy as JSON and answers 0 only when the peers of
+# 8000 are the wanted ones. A rule without ports, a range and a named port count
+# as open; a rule without a peer counts as open to ANY.
+STATUS_PORT_JQ='
+def own($n): {podSelector: {matchLabels: {"cnpg.io/cluster": $n}}};
+def operator: {namespaceSelector: {matchLabels: {"kubernetes.io/metadata.name": "cnpg-system"}}};
+def admits: (.ports // []) == [] or any(.ports[]; (.protocol // "TCP") == "TCP"
+  and ((.port | type) != "number" or (.port <= 8000 and (.endPort // .port) >= 8000)));
+def peers: [.spec.ingress[]? | select(admits) | if (.from // []) == [] then "ANY" else .from[] end] | unique;
+def want: [operator] + (if $shape == "peers" then [own($cluster)] else [] end) | unique;
+def right: .spec.podSelector == own($cluster).podSelector and peers == want;
+def without_own: .spec.ingress |= map(select(any(.from[]?; . == own($cluster)) | not));
+def with_other: .spec.ingress += [{from: [own("another-pg")], ports: [{port: 8000, protocol: "TCP"}]}];
+map(select(.kind? == "NetworkPolicy" and .metadata.name == $name)) |
+if length != 1 then "\(length) NetworkPolicies named \($name)"
+else .[0] |
+  (if right then empty else "\($name): 8000 is open to \(peers | tojson), wanted \(want | tojson)" end),
+  (if $shape == "peers" and (without_own | right) then "CONTROL: \($name) passes without the own-cluster rule" else empty end),
+  (if with_other | right then "CONTROL: \($name) passes with another cluster admitted" else empty end)
+end'
+status_port() { # <render> <policy> <cluster> <peers|single>
+  local said
+  said=$(yq -o=json '.' "$1" | jq -rs --arg name "$2" --arg cluster "$3" --arg shape "$4" "$STATUS_PORT_JQ") \
+    || { echo "  FAIL: $2: the render could not be read" >&2; return 1; }
+  [ -z "$said" ] || { printf '  FAIL: %s\n' "$said" >&2; return 1; }
+}
+for c in \
+  "primary allow-replication-to-primary" \
+  "replica allow-probe-to-replica"; do
+  read -r side policy <<<"$c"
+  status_port "$TMP/$side.yaml" "smoke-cnpg-pair-bp-cnpg-pair-$policy" "smoke-cnpg-pair-bp-cnpg-pair-$side" peers || {
+    echo "FAIL: the status port is not open to exactly the operator and the own cluster's instances." >&2
+    exit 1
+  }
+done
+echo "  PASS (primary and replica)"
+
 # ── Case 4: side normalization + invalid side fail-fast ──────────
 echo "[render] Case 4: side=secondary aliases replica; invalid side fails fast"
 helm template smoke-cnpg-pair . \
