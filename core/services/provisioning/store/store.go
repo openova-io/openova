@@ -307,6 +307,12 @@ func (s *Store) ListProvisionsByTenant(ctx context.Context, tenantID string) ([]
 // EndProvision writes the end of a provision, and only while it still runs. It
 // answers false when the row has already ended: its launch was refused or a
 // newer launch took its place, and then this end is nobody's news.
+//
+// The status is a condition of the call, not a lock: the deployed document
+// database reads and filters the row first and then writes the whole row back
+// by its id. A second writer in the same moment can therefore put its older
+// copy over this end, and both callers are answered true. What must not be
+// lost that way stands on a row of its own.
 func (s *Store) EndProvision(ctx context.Context, id string, p *Provision) (bool, error) {
 	p.UpdatedAt = time.Now().UTC()
 	res, err := s.provisions().UpdateOne(ctx, inFlightProvisionFilter(id), bson.D{{Key: "$set", Value: p}})
@@ -324,8 +330,9 @@ func inFlightProvisionFilter(id string) bson.D {
 	}
 }
 
-// SetProgress writes the progress of a provision that still runs. It never
-// writes the status, so a slow workflow cannot bring back a row that has ended.
+// SetProgress writes the progress of a provision that still runs. A row that has
+// ended when the call begins stays as it ended; for an end in the same moment
+// see EndProvision.
 func (s *Store) SetProgress(ctx context.Context, id string, progress int) error {
 	update := bson.D{{Key: "$set", Value: bson.D{
 		{Key: "progress", Value: progress},
@@ -338,7 +345,8 @@ func (s *Store) SetProgress(ctx context.Context, id string, progress int) error 
 }
 
 // UpdateStep updates a single step within a provision record by index, and only
-// while the provision still runs: the steps of an ended row stay as they ended.
+// while the provision still runs: the steps of an ended row stay as they ended
+// (for an end in the same moment see EndProvision).
 func (s *Store) UpdateStep(ctx context.Context, provisionID string, stepIndex int, step ProvisionStep) error {
 	stepKey := fmt.Sprintf("steps.%d", stepIndex)
 	update := bson.D{

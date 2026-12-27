@@ -170,7 +170,8 @@ func (s *Store) CreateTenant(ctx context.Context, t *Tenant) error {
 
 // ReplaceUnpaidTenant replaces the record t.ID with t, but only while it still
 // has the status `unpaid` and the same owner. It returns false when the record
-// is no longer in that state: the settlement of the order won.
+// is no longer in that state: the settlement of the order won. The condition is
+// no lock (see LaunchTenant).
 func (s *Store) ReplaceUnpaidTenant(ctx context.Context, t *Tenant, unpaid string) (bool, error) {
 	t.UpdatedAt = time.Now().UTC()
 	t.fillEmptyLists()
@@ -266,8 +267,8 @@ type Cart struct {
 // topologyStandby is the one topology that keeps a standby in a second region.
 const topologyStandby = "active-hot-standby"
 
-// launchUpdate is the ONE update of a launch: the new status together with the
-// purchase. Every value comes from the order, none from an earlier read of the
+// launchUpdate is the update of a launch: the new status together with the
+// purchase, in one call. Every value comes from the order, none from an earlier read of the
 // record. Pure, so its shape is unit-tested without a database.
 func launchUpdate(c Commerce, to string, now time.Time) bson.D {
 	set := bson.D{{Key: "status", Value: to}, {Key: "updated_at", Value: now}}
@@ -311,12 +312,18 @@ func launchUpdate(c Commerce, to string, now time.Time) bson.D {
 }
 
 // LaunchTenant moves a tenant from the status `from` to `to` and stamps the
-// purchase and the mark of this launch onto it in ONE conditional update, and
+// purchase and the mark of this launch onto it in one conditional call, and
 // returns the record as it is after it. nil: the tenant does not have the
 // status `from` (or does not exist, or was launched again meanwhile) and
-// nothing was written. A repeated settlement therefore launches once (#4956),
-// and no retake of the unpaid order can come between the change of the status
-// and the contents that are launched.
+// nothing was written. A settlement repeated after this call therefore
+// launches nothing (#4956), and status and contents are written together.
+//
+// The condition is no lock. The deployed document database reads and filters
+// the record first and then writes the whole record back by its id, in two
+// steps. So every conditional call in this file holds against a repeated and
+// against a late caller, and not against another write of the same record
+// within the same moment: that one can be overwritten, and both callers can be
+// told that they were first.
 func (s *Store) LaunchTenant(ctx context.Context, id, from, to, run string, c Commerce) (*Tenant, error) {
 	var t Tenant
 	err := s.tenants().FindOneAndUpdate(ctx,
@@ -336,7 +343,8 @@ func (s *Store) LaunchTenant(ctx context.Context, id, from, to, run string, c Co
 // tenant gets the status `to` and the reason it did not succeed ("" when it
 // did). false: the tenant has another status (it runs, has failed already or
 // was deleted) or is in another launch, and keeps what it says. The same call
-// a second time therefore changes nothing.
+// a second time therefore changes nothing. A delete in the same moment can be
+// overwritten (see LaunchTenant).
 func (s *Store) EndLaunch(ctx context.Context, id, from, run, to, reason string) (bool, error) {
 	res, err := s.tenants().UpdateOne(ctx, endLaunchFilter(id, from, run), endLaunchUpdate(to, reason, time.Now().UTC()))
 	if err != nil {
@@ -346,7 +354,7 @@ func (s *Store) EndLaunch(ctx context.Context, id, from, run, to, reason string)
 }
 
 // launchFilter: a launch again must be newer than the one the record is in, so
-// of two administrators who press at the same time one launches.
+// of two administrators who press one after the other the second is refused.
 func launchFilter(id, from, run string) bson.D {
 	filter := statusFilter(id, from)
 	if run != "" {

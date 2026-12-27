@@ -17,9 +17,12 @@ import (
 // events that end a launch, so an old workflow never judges a newer launch. It
 // is a fencing token: whoever holds an older one is not listened to.
 //
-// Delivery is at least once, so every step here can run twice: a row ends once
-// (compare-and-set in the store), and a launch that has a row starts no second
-// workflow.
+// Delivery is at least once, so every step here can run twice: a launch that has
+// a row starts no second workflow, and a row that has ended is not ended again.
+// The database reads a row and writes it back in two steps, so two writers of
+// one row in the same moment can lose one of the two writes. An INSERT cannot be
+// lost, so a decision that ends a launch from outside stands on a row of its own,
+// and a workflow looks at the other rows before it speaks (overruled).
 
 // provisionStore is what the handlers need from the provision records.
 // *store.Store satisfies it; tests put one in memory.
@@ -121,56 +124,93 @@ func (h *Handler) startLaunchedAgain(ctx context.Context, data tenantCreatedPayl
 // recordRefusal makes the refusal the end of the launch: the workflow that
 // watches it ends without a word, and one that would start later finds the
 // refusal. So the reason of the refusal stays the only one the owner is told.
+//
+// The refusal has a row of its own, which no workflow writes. The row of a
+// running workflow is ended too, but a step written in the same moment can put
+// its old copy back (store.EndProvision), and then only the refusal's own row
+// still tells (overruled).
 func (h *Handler) recordRefusal(ctx context.Context, data tenantCreatedPayload, slug, reason string) error {
-	ended, err := h.endRefused(ctx, data, reason)
-	if err != nil || ended {
-		return err
-	}
-	orderID := strings.TrimSpace(data.OrderID)
-	p := &store.Provision{
-		TenantID: data.ID, OrderID: orderID, PlanID: data.PlanID, Apps: append([]string{}, data.Apps...),
-		Subdomain: slug, Steps: buildProvisionSteps(nil, nil, nil), LaunchRun: data.LaunchRun, Refused: true,
-	}
-	markProvisionFailed(p, 0, reason)
-	if err := h.provisions().CreateProvision(ctx, p); err != nil {
-		return err
-	}
-	// A workflow that started between the look and the insert saw no refusal.
-	_, err = h.endRefused(ctx, data, reason)
-	return err
-}
-
-// endRefused ends the running rows of the refused launch. It answers true when
-// the refusal stands on a row, from now or from an earlier delivery.
-func (h *Handler) endRefused(ctx context.Context, data tenantCreatedPayload, reason string) (bool, error) {
 	rows, err := h.provisions().ListProvisionsByTenant(ctx, data.ID)
 	if err != nil {
-		return false, err
+		return err
 	}
 	recorded := false
 	for i := range rows {
-		p := &rows[i]
-		if p.LaunchRun != data.LaunchRun || !sameOrder(p.OrderID, strings.TrimSpace(data.OrderID)) {
-			continue
+		recorded = recorded || (rows[i].Refused && ofLaunch(&rows[i], data))
+	}
+	if !recorded {
+		p := &store.Provision{
+			TenantID: data.ID, OrderID: strings.TrimSpace(data.OrderID), PlanID: data.PlanID, Apps: append([]string{}, data.Apps...),
+			Subdomain: slug, Steps: buildProvisionSteps(nil, nil, nil), LaunchRun: data.LaunchRun, Refused: true,
 		}
-		if !inFlight(p) {
-			recorded = recorded || p.Refused
+		markProvisionFailed(p, 0, reason)
+		if err := h.provisions().CreateProvision(ctx, p); err != nil {
+			return err
+		}
+	}
+	return h.endRefused(ctx, data, reason)
+}
+
+// ofLaunch says whether p is a row of the launch that data asks for.
+func ofLaunch(p *store.Provision, data tenantCreatedPayload) bool {
+	return p.LaunchRun == data.LaunchRun && sameOrder(p.OrderID, strings.TrimSpace(data.OrderID))
+}
+
+// endRefused ends the running rows of the refused launch. It looks after the
+// refusal's own row was inserted: a workflow that starts later finds that row.
+func (h *Handler) endRefused(ctx context.Context, data tenantCreatedPayload, reason string) error {
+	rows, err := h.provisions().ListProvisionsByTenant(ctx, data.ID)
+	if err != nil {
+		return err
+	}
+	for i := range rows {
+		p := &rows[i]
+		if !inFlight(p) || !ofLaunch(p, data) {
 			continue
 		}
 		p.Refused = true
 		markProvisionFailed(p, 0, reason)
-		ended, err := h.provisions().EndProvision(ctx, p.ID, p)
-		if err != nil {
-			return false, err
+		if _, err := h.provisions().EndProvision(ctx, p.ID, p); err != nil {
+			return err
 		}
-		recorded = recorded || ended
 	}
-	return recorded, nil
+	return nil
+}
+
+// overruled says whether another row of the tenant takes the word from the
+// workflow of own: the refusal of its launch, or a newer launch. A workflow
+// asks right before it publishes its end, because its own row can have lost
+// that mark. When the rows cannot be read it speaks: an owner who is told
+// nothing at all is worse off than one who is told twice.
+func (h *Handler) overruled(ctx context.Context, own *store.Provision) bool {
+	rows, err := h.provisions().ListProvisionsByTenant(ctx, own.TenantID)
+	if err != nil {
+		slog.Error("cannot see whether the launch was refused or replaced; its end is announced", "provision_id", own.ID, "error", err)
+		return false
+	}
+	for i := range rows {
+		p := &rows[i]
+		if p.ID == own.ID || !sameOrder(p.OrderID, own.OrderID) {
+			continue
+		}
+		if p.LaunchRun > own.LaunchRun || (p.LaunchRun == own.LaunchRun && p.Refused) {
+			return true
+		}
+	}
+	return false
 }
 
 // yieldToDecided ends a row that was inserted while its launch was refused or
-// launched again. It answers true when the workflow must not start.
-func (h *Handler) yieldToDecided(ctx context.Context, own *store.Provision) (bool, error) {
+// launched again. It answers true when the workflow must not start. After an
+// error the caller returns it, so that the event comes again; the row is then
+// remembered as one whose workflow never started (takeUnstarted), or the next
+// delivery would take it for a launch that is under way.
+func (h *Handler) yieldToDecided(ctx context.Context, own *store.Provision) (yielded bool, err error) {
+	defer func() {
+		if err != nil {
+			h.unstarted.Store(own.ID, true)
+		}
+	}()
 	rows, err := h.provisions().ListProvisionsByTenant(ctx, own.TenantID)
 	if err != nil {
 		return false, err
@@ -187,6 +227,22 @@ func (h *Handler) yieldToDecided(ctx context.Context, own *store.Provision) (boo
 	own.Status = "failed"
 	_, err = h.provisions().EndProvision(ctx, own.ID, own)
 	return true, err
+}
+
+// takeUnstarted returns the running row of this launch whose workflow never
+// started, or nil. One caller gets it. The memory is this process's: a restart
+// between the two deliveries loses it, as it loses every running workflow.
+func (h *Handler) takeUnstarted(rows []store.Provision, orderID, run string) *store.Provision {
+	for i := range rows {
+		p := &rows[i]
+		if !inFlight(p) || p.LaunchRun != run || !sameOrder(p.OrderID, orderID) {
+			continue
+		}
+		if _, ok := h.unstarted.LoadAndDelete(p.ID); ok {
+			return p
+		}
+	}
+	return nil
 }
 
 // completeProvision ends a provision as completed and says so. A row that has
@@ -206,6 +262,10 @@ func (h *Handler) completeProvision(ctx context.Context, provisionID, tenantID, 
 	}
 	if !ended {
 		slog.Info("provision completed after its end — not announced", "provision_id", provisionID, "tenant", subdomain)
+		return
+	}
+	if h.overruled(ctx, p) {
+		slog.Info("provision completed for a launch that was refused or replaced — not announced", "provision_id", provisionID, "tenant", subdomain)
 		return
 	}
 	h.publishEvent(ctx, "provision.completed", tenantID, endOfLaunch(p, nil))

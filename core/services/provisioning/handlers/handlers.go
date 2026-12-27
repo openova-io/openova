@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/openova-io/openova/core/services/provisioning/store"
@@ -55,6 +56,11 @@ type Handler struct {
 	// day2Cancels tracks in-flight day-2 job wait contexts so tenant.deleted
 	// can preempt them (issue #99). Zero value is ready to use.
 	day2Cancels day2CancelRegistry
+
+	// unstarted holds the ids of provision rows that were inserted but whose
+	// workflow did not start because the database failed (launch.go). Zero
+	// value is ready to use.
+	unstarted sync.Map
 }
 
 // startRequest is the JSON body for manually starting a provision.

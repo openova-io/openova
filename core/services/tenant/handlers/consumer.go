@@ -89,10 +89,10 @@ func (c *ConsumerHandler) Start(ctx context.Context, consumer events.BrokerSubsc
 }
 
 // The three events that end a launch (completed, failed, org_create_failed) are
-// delivered at least once and may come late. Each is a compare-and-set on the
-// status and on the mark of the launch the event is about: the first one that
-// fits ends the launch, a repeated one and one of an earlier launch change
-// nothing.
+// delivered at least once and may come late. Each names the status and the mark
+// of the launch it is about as conditions: the first one that fits ends the
+// launch, a repeated one and one of an earlier launch change nothing. The
+// conditions are no lock (store.LaunchTenant).
 
 // endLaunch ends the launch `run` of a tenant that has one of the statuses.
 func endLaunch(ctx context.Context, s launchStore, id, run, to, reason string, from ...string) (bool, error) {

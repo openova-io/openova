@@ -1,6 +1,6 @@
 package store
 
-// commerce_update_test.go — the one update LaunchTenant sends, pinned without a
+// commerce_update_test.go — the update LaunchTenant sends, pinned without a
 // database: the #6971 scalars and add-ons as before, plus the overage fields
 // (founder model 2026-10-10) and the $unset of the grow fields when the
 // settled order is capped.

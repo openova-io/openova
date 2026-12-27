@@ -597,7 +597,8 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 	if err != nil {
 		return nil, err
 	}
-	if p := decidedLaunch(rows, orderID, run); p != nil {
+	unstarted := h.takeUnstarted(rows, orderID, run)
+	if p := decidedLaunch(rows, orderID, run); p != nil && unstarted == nil {
 		slog.Info("no workflow started: the launch is already decided",
 			"tenant_id", tenantID, "order_id", orderID, "provision_id", p.ID, "refused", p.Refused)
 		return p, nil
@@ -648,7 +649,12 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 	// double-fire → single-provision semantics are unit-testable without Mongo.
 	// The helper also folds in the #3898 stale-in-flight reap so a crashed/rolled
 	// provisioning Pod can't permanently wedge a tenant out of the #3376 funnel.
-	result, err := dedupProvisionCreate(ctx, h.provisions(), provision, tenantID)
+	//
+	// A row that an earlier delivery left without a workflow is taken up as it is.
+	result := dedupDecision{provision: unstarted, fork: true}
+	if unstarted == nil {
+		result, err = dedupProvisionCreate(ctx, h.provisions(), provision, tenantID)
+	}
 	if err != nil {
 		slog.Error("provision-create dedup failed", "tenant_id", tenantID, "error", err)
 		return nil, err
@@ -667,6 +673,7 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 			"tenant_id", tenantID, "provision_id", result.provision.ID)
 		return result.provision, nil
 	}
+	provision = result.provision
 	if yielded, err := h.yieldToDecided(ctx, provision); err != nil || yielded {
 		return provision, err
 	}
@@ -676,7 +683,7 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 		"plan_id":      planID,
 	})
 
-	go h.runProvisioningWorkflow(provision.ID, tenantID, subdomain, depSlugs, appSlugs, len(steps))
+	go h.runProvisioningWorkflow(provision.ID, tenantID, subdomain, depSlugs, appSlugs, len(provision.Steps))
 
 	return provision, nil
 }
@@ -1018,6 +1025,10 @@ func (h *Handler) failProvision(ctx context.Context, provisionID, tenantID strin
 		// The launch was refused or replaced: its owner already has the reason,
 		// and a second one would replace the true cause with a timeout.
 		slog.Info("provision failed after its end — not announced", "provision_id", provisionID, "error", message)
+		return
+	}
+	if h.overruled(ctx, p) {
+		slog.Info("provision failed for a launch that was refused or replaced — not announced", "provision_id", provisionID, "error", message)
 		return
 	}
 

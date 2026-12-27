@@ -55,8 +55,8 @@ type launchStore interface {
 }
 
 // launchFrom launches a tenant that has the status `from`: the status and the
-// purchase change in one conditional update, then the events go out for the
-// record as that update left it. nil without an error: another call was
+// purchase change in one conditional call, then the events go out for the
+// record as that call left it. nil without an error: another call was
 // first, or the tenant has another status.
 //
 // When the broker does not take tenant.created, the tenant gets the status
@@ -182,9 +182,9 @@ func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run stri
 // in-cluster callers, never the browser. So the customer CANNOT self-launch to
 // skip payment; only billing (post-settlement) can.
 //
-// Idempotent + race-safe: the pending_payment→provisioning transition is a
-// conditional atomic store update, so repeated settlement dispatches launch
-// exactly once. A tenant already past pending_payment is a benign 200 no-op.
+// Idempotent: the pending_payment→provisioning transition is a conditional
+// store call, so settlement dispatches that follow each other launch once (two
+// in the same moment: store.LaunchTenant). A tenant already past pending_payment is a benign 200 no-op.
 // The downstream tenant.created (409 AlreadyExists) + cart-install
 // (idempotency-key) dedups are the defence-in-depth backstop.
 //
