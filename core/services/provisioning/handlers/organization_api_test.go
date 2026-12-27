@@ -21,6 +21,7 @@ import (
 	"time"
 
 	"github.com/openova-io/openova/core/services/shared/events"
+	"github.com/openova-io/openova/core/services/shared/orgpool"
 )
 
 // recordingPublisher captures Publish calls so tests can assert that
@@ -111,10 +112,10 @@ func apiHarness(t *testing.T, status int, answer string) (*Handler, *fakeCatalys
 	}
 	pub := &recordingPublisher{}
 	h := &Handler{
-		Producer:         pub,
-		AppsParentDomain: "omani.homes",
-		SovereignFQDN:    "test.omani.works",
-		OrganizationAPI:  &OrganizationAPI{URL: srv.URL, TokenFile: token},
+		Producer:        pub,
+		Pool:            orgpool.New("omani.homes", "omani.rest"),
+		SovereignFQDN:   "test.omani.works",
+		OrganizationAPI: &OrganizationAPI{URL: srv.URL, TokenFile: token},
 	}
 	return h, api, pub
 }

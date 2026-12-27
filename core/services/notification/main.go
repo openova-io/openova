@@ -36,7 +36,7 @@ func main() {
 	authURL := getEnv("AUTH_URL", "http://auth.org-services.svc.cluster.local:8081")
 	// TBD-A67 issue #1990: the per-Sovereign parent zone (e.g.
 	// "omani.homes") drives WorkspaceURL rendering. Same env name the
-	// provisioning service uses for Handler.TenantParentDomain so the
+	// pool of the other services uses (core/services/shared/orgpool) so the
 	// Sovereign operator wires it once via bootstrap-kit slot 13 and
 	// every back-end service reads the same value. Empty disables the
 	// URL field rather than fall back to a hardcoded domain — the old

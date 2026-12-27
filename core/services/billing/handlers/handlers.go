@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -279,6 +280,12 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	// exact total the order row, the response and the ledger debit carry.
 	totalOMR := priced.WholeOMR()
 	quote := priced.response(req.PlanID)
+
+	// The address is made as it is sold, or nothing is charged: the last
+	// question before the customer row, the voucher and the debit.
+	if !h.addressCanBeMade(w, r, req.TenantID) {
+		return
+	}
 
 	cust, err := h.Store.GetCustomerByUserID(ctx, userID)
 	if err != nil {
@@ -1475,38 +1482,84 @@ func (h *Handler) lookupTenantAppConfigs(tenantID string) map[string]map[string]
 	return t.AppConfigs
 }
 
+// tenantAddress is what the tenant service says about an Organization's
+// address (GET /tenant/internal/tenants/{id}/subdomain).
+type tenantAddress struct {
+	Subdomain string `json:"subdomain"`
+	// Refusal is the sentence for the customer when the address of an order
+	// that is not paid yet cannot be made as sold; "" when it can.
+	Refusal string `json:"address_refusal"`
+}
+
+// errTenantUnknown: the tenant service holds no Organization of that id.
+var errTenantUnknown = errors.New("the tenant service does not know this Organization")
+
+// fetchTenantAddress asks the tenant service for the address. Short timeout so
+// we don't block the checkout's answer.
+func (h *Handler) fetchTenantAddress(ctx context.Context, tenantID string) (tenantAddress, error) {
+	var address tenantAddress
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
+		h.TenantURL+"/tenant/internal/tenants/"+url.PathEscape(tenantID)+"/subdomain", nil)
+	if err != nil {
+		return address, err
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		return address, err
+	}
+	defer resp.Body.Close()
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return address, json.NewDecoder(resp.Body).Decode(&address)
+	case http.StatusNotFound:
+		return address, errTenantUnknown
+	default:
+		return address, fmt.Errorf("tenant service answered %d", resp.StatusCode)
+	}
+}
+
 // lookupTenantSubdomain fetches the tenant's subdomain from the tenant
 // service. Returns "" if the call fails — the provisioning consumer's
 // validTenantSlug guard will then refuse the event rather than producing a
-// malformed git path. Short timeout so we don't block checkout response.
+// malformed git path.
 func (h *Handler) lookupTenantSubdomain(tenantID string) string {
 	if h.TenantURL == "" || tenantID == "" {
 		return ""
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		h.TenantURL+"/tenant/internal/tenants/"+tenantID+"/subdomain", nil)
-	if err != nil {
-		return ""
-	}
-	resp, err := http.DefaultClient.Do(req)
+	address, err := h.fetchTenantAddress(context.Background(), tenantID)
 	if err != nil {
 		slog.Warn("lookupTenantSubdomain: tenant fetch", "tenant_id", tenantID, "error", err)
 		return ""
 	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusOK {
-		slog.Warn("lookupTenantSubdomain: non-200", "tenant_id", tenantID, "status", resp.StatusCode)
-		return ""
+	return address.Subdomain
+}
+
+// addressCanBeMade answers the checkout's last question before money moves: can
+// the installation make the address this order sells? It writes the refusal
+// itself and returns false when the checkout must stop. An Organization the
+// tenant service does not hold (one that was not ordered in the storefront) has
+// no address on sale there and passes.
+func (h *Handler) addressCanBeMade(w http.ResponseWriter, r *http.Request, tenantID string) bool {
+	if h.TenantURL == "" {
+		return true
 	}
-	var t struct {
-		Subdomain string `json:"subdomain"`
+	address, err := h.fetchTenantAddress(r.Context(), tenantID)
+	switch {
+	case errors.Is(err, errTenantUnknown):
+		return true
+	case err != nil:
+		slog.Error("checkout: address not confirmed — nothing charged", "tenant_id", tenantID, "error", err)
+		respond.Error(w, http.StatusServiceUnavailable,
+			"Your address could not be confirmed just now. Nothing was charged. Please try again in a moment.")
+		return false
+	case address.Refusal != "":
+		slog.Warn("checkout: refused, the address cannot be made as sold — nothing charged", "tenant_id", tenantID, "reason", address.Refusal)
+		respond.Error(w, http.StatusUnprocessableEntity, address.Refusal+" Nothing was charged.")
+		return false
 	}
-	if err := json.NewDecoder(resp.Body).Decode(&t); err != nil {
-		return ""
-	}
-	return t.Subdomain
+	return true
 }
 
 // The caller check of the debit port (POST /billing/metering/record). The

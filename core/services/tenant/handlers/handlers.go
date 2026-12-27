@@ -15,6 +15,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgpool"
 	"github.com/openova-io/openova/core/services/shared/respond"
 	"github.com/openova-io/openova/core/services/tenant/catalog"
 	"github.com/openova-io/openova/core/services/tenant/store"
@@ -100,26 +101,10 @@ type Handler struct {
 	// when the event bus is unavailable.
 	ProvisioningURL string
 
-	// AppsParentDomain is the Sovereign's EFFECTIVE org-pool apps zone
-	// (env TENANT_PARENT_DOMAIN, e.g. "omani.homes") — the SAME value the
-	// provisioning service + org-controller key off. #4821 Finding-2: when
-	// non-empty it WINS over the funnel-selected `parent_domain`, so the
-	// server-authoritative `console_host` this service returns (and the
-	// `parent_domain` it persists + emits on `tenant.created`) matches the pool
-	// the org-controller actually provisions the per-Org DNS / TLS / HTTPRoute
-	// under. See resolveOrgParentDomain below + the identical #4421 apps-pool-wins
-	// invariant on the provisioning door (core/services/provisioning/handlers/
-	// organization_create.go::resolveOrgParentDomain, which the org-controller CR
-	// then honours). Empty preserves the legacy behaviour: honour the funnel pick
-	// verbatim (single-domain / degenerate Sovereigns with no apps pool wired).
-	AppsParentDomain string
-
-	// PoolDomains is the served org-pool TLD set (#4999) — env
-	// TENANT_POOL_DOMAINS, the pool domains given to this Sovereign; empty serves
-	// none but AppsParentDomain (SOV-330, see pool_domains.go). resolveOrgParentDomain honors a funnel pick
-	// only when it is in this set, so a customer can provision a 2nd Org on a
-	// DIFFERENT served TLD instead of being collapsed onto AppsParentDomain.
-	PoolDomains []string
+	// Pool is the installation's domain pool: the domains a customer's address
+	// can be made in. The storefront offers exactly these (the
+	// chart renders both from the same values) and CreateOrg refuses any other.
+	Pool orgpool.Pool
 
 	// DayTwoLocks serializes day-2 install/uninstall on a given tenant so
 	// concurrent callers see consistent tenant.Apps reads. Issue #110.
@@ -278,11 +263,9 @@ type createOrgRequest struct {
 	// console lives at `console.<slug>.<parent_domain>`. On a Sovereign
 	// whose marketplace runs on the Sovereign domain (omantel.biz) while
 	// Orgs provision on a SEPARATE pool domain (omani.works), this is the
-	// ONLY signal that carries the chosen pool apex — without it the
-	// console_host is mis-derived to console.<slug>.omantel.biz, an
-	// unreachable host that breaks EVERY org-create redirect. Tolerated
-	// empty (legacy / single-domain Sovereigns fall back to the
-	// Sovereign FQDN in deriveConsoleHost).
+	// ONLY signal that carries the chosen pool apex. A domain outside the
+	// installation's pool refuses the order (422). Empty means no choice: the
+	// Organization gets the pool's first domain.
 	ParentDomain string `json:"parent_domain"`
 	// TBD-V18-D follow-up to PR #2038 — per-app configSchema
 	// values, keyed by app SLUG. Each inner map is `ConfigField.Key`
@@ -341,38 +324,37 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The address is made as it is sold, or the order is refused here: before
+	// the Organization is stored and long before it is paid. A pick outside the
+	// pool is never replaced by another domain.
+	parentDomain, err := h.Pool.Resolve(body.ParentDomain)
+	if err != nil {
+		slog.Warn("CreateOrg: refused an address outside the domain pool",
+			"slug", body.Slug, "parent_domain", body.ParentDomain, "pool", h.Pool)
+		respond.Error(w, http.StatusUnprocessableEntity, err.Error())
+		return
+	}
+
 	// Check slug uniqueness.
 	available, err := h.Store.CheckSlugAvailable(r.Context(), body.Slug)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to check slug availability")
 		return
 	}
+	// The name may be taken by the caller himself: his order that was never
+	// paid holds it. That order is taken up again instead of refusing him.
+	var parked *store.Tenant
 	if !available {
-		respond.Error(w, http.StatusConflict, "slug is already taken")
-		return
-	}
-
-	// #4176/#4179: normalize the chosen org-pool parent apex. Strip any
-	// leading dot the marketplace TLD <select> may carry (".omani.works")
-	// and lowercase so deriveConsoleHost composes a clean RFC-1123 host.
-	funnelParentDomain := strings.ToLower(strings.TrimSpace(strings.TrimPrefix(body.ParentDomain, ".")))
-
-	// #4999: HONOR the customer's funnel pick when the Sovereign serves that pool
-	// zone; else fall back to the apps pool. resolveOrgParentDomain keeps the
-	// returned/persisted/emitted console_host in lockstep with the zone the
-	// org-controller provisions the per-Org DNS / TLS / HTTPRoute under AND the
-	// zone the apps generator renders app hosts under (both now follow the pick),
-	// so a 2nd Org on `omani.rest` gets console.<slug>.omani.rest — not the
-	// dropped-to-primary omani.homes of the pre-#4999 #4421 band-aid.
-	parentDomain := resolveOrgParentDomain(h.AppsParentDomain, h.PoolDomains, funnelParentDomain)
-	if funnelParentDomain != "" && parentDomain != funnelParentDomain {
-		// The pick was NOT served — we fell back to the apps pool. Log loud so an
-		// operator notices the funnel is offering a pool the Sovereign doesn't
-		// serve (fix the offer or add the zone to TENANT_POOL_DOMAINS).
-		slog.Warn("CreateOrg: funnel-selected parent_domain is not a served pool zone — fell back to the Sovereign apps pool (#4999); offer must match TENANT_POOL_DOMAINS",
-			"slug", body.Slug,
-			"funnel_parent_domain", funnelParentDomain,
-			"resolved_parent_domain", parentDomain)
+		holder, err := h.Store.GetTenantBySlug(r.Context(), body.Slug)
+		if err != nil {
+			respond.Error(w, http.StatusInternalServerError, "failed to check slug availability")
+			return
+		}
+		if refusal := takenSlugRefusal(holder, userID, parentDomain, body.DeferLaunch); refusal != "" {
+			respond.Error(w, http.StatusConflict, refusal)
+			return
+		}
+		parked = holder
 	}
 
 	// Owner email is derived from the caller's JWT claim and persisted on the
@@ -416,6 +398,27 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		GrowCeiling:     nonZeroCeiling(body.GrowCeiling),
 		SpendLimitMonth: strings.TrimSpace(body.SpendLimitMonth),
 		PrepaidAmount:   strings.TrimSpace(body.PrepaidAmount),
+	}
+
+	if parked != nil {
+		tenant.ID, tenant.CreatedAt = parked.ID, parked.CreatedAt
+		won, err := h.Store.ReplaceUnpaidTenant(r.Context(), tenant, statusPendingPayment)
+		if err != nil {
+			respond.Error(w, http.StatusInternalServerError, "failed to update organization")
+			return
+		}
+		if !won {
+			// Paid in the meantime: the Organization is launching.
+			respond.Error(w, http.StatusConflict, slugTaken)
+			return
+		}
+		slog.Info("CreateOrg: the owner's unpaid order is taken up again",
+			"tenant_id", tenant.ID, "slug", tenant.Slug, "plan_id", tenant.PlanID)
+		respond.JSON(w, http.StatusOK, tenantWithConsoleHost{
+			Tenant:      tenant,
+			ConsoleHost: deriveTenantConsoleHost(tenant),
+		})
+		return
 	}
 
 	if err := h.Store.CreateTenant(r.Context(), tenant); err != nil {
@@ -789,6 +792,11 @@ func applyLaunchCommerce(t *store.Tenant, req launchRequest) store.Commerce {
 	}
 	if sku := strings.ToLower(strings.TrimSpace(req.PackageSKU)); sku != "" {
 		t.PackageSKU, delta.PackageSKU = sku, sku
+		// An unpaid order can be taken up again with another package
+		// (CreateOrg); the plan that runs is the one of the order that was paid.
+		if plan := planSlug(sku); strings.HasPrefix(sku, catalog.PlanPrefix) && t.PlanID != plan {
+			t.PlanID, delta.PlanID = plan, plan
+		}
 	}
 	if src := strings.TrimSpace(req.PriceSource); src != "" {
 		t.PriceSource, delta.PriceSource = src, src
@@ -827,38 +835,6 @@ func applyLaunchCommerce(t *store.Tenant, req launchRequest) store.Commerce {
 		delta.Addons = append(delta.Addons, sku)
 	}
 	return delta
-}
-
-// resolveOrgParentDomain picks the org-pool parent zone the Tenant's
-// ParentDomain (→ console_host + tenant.created payload) is stamped with.
-// It MIRRORS the provisioning door's resolver of the same name
-// (core/services/provisioning/handlers/organization_create.go) so BOTH doors —
-// and the org-controller CR they mint — agree on the pool.
-//
-// #4999 (Refs #3376): HONOR the customer's funnel-selected pool TLD when the
-// Sovereign actually SERVES it (poolDomains, the pool domains given to this
-// Sovereign; SOV-330). The per-Org console DNS/TLS/route AND the apps generator both
-// render under THAT zone, so "two Orgs on two different TLDs" (Pillar-1) holds
-// without re-breaking the #4421 invariant (console-pool == apps-pool) — both
-// simply move together to the chosen zone instead of being collapsed onto the
-// single apps pool. This SUPERSEDES the #4821 Finding-2 / #4421 "apps-pool-wins"
-// band-aid that silently dropped every non-primary pick.
-//
-// THE INVARIANT (#4421) still holds: we NEVER return a zone the Sovereign does
-// not serve. A pick outside poolDomains (or empty) falls back to appsParentDomain
-// (the Sovereign's EFFECTIVE apps pool, env TENANT_PARENT_DOMAIN — non-empty on
-// any real Sovereign), and only a degenerate Sovereign with no apps pool wired
-// falls through to the raw pick (matching the org-controller's empty-appsPool
-// fallback). Returns lowercased/trimmed.
-func resolveOrgParentDomain(appsParentDomain string, poolDomains []string, funnelParentDomain string) string {
-	pick := normalizePoolZone(funnelParentDomain)
-	if pick != "" && isServedPoolDomain(pick, poolDomains) {
-		return pick
-	}
-	if primary := normalizePoolZone(appsParentDomain); primary != "" {
-		return primary
-	}
-	return pick
 }
 
 // deriveTenantConsoleHost composes the per-Org customer console host:
@@ -1368,10 +1344,11 @@ func (h *Handler) AdminDeleteTenant(w http.ResponseWriter, r *http.Request) {
 
 // InternalGetSubdomain returns the tenant's subdomain by ID. No auth — this
 // route is only registered at the cluster-internal service IP and is used
-// by billing to enrich order.placed events with the subdomain that
-// store.Order doesn't carry. Returning just id+subdomain (no other
-// sensitive fields) keeps the blast radius small even if the path were
-// ever exposed at a gateway by accident. Issue #105.
+// by billing: it enriches order.placed events with the subdomain that
+// store.Order doesn't carry (#105), and it asks before a checkout whether the
+// address can be made as sold (address_refusal, see addressRefusal). Only
+// these fields are returned, which keeps the blast radius small even if the
+// path were ever exposed at a gateway by accident.
 func (h *Handler) InternalGetSubdomain(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if id == "" {
@@ -1388,8 +1365,9 @@ func (h *Handler) InternalGetSubdomain(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond.JSON(w, http.StatusOK, map[string]string{
-		"id":        t.ID,
-		"subdomain": t.Subdomain,
+		"id":              t.ID,
+		"subdomain":       t.Subdomain,
+		"address_refusal": h.addressRefusal(t),
 	})
 }
 

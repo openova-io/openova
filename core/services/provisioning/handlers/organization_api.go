@@ -128,10 +128,9 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 	// "plan."), and it goes to catalyst-api as it is, which refuses a plan the
 	// offer does not hold with a sentence.
 	plan := strings.ToLower(strings.TrimSpace(data.PlanID))
-	parentDomain := resolveOrgParentDomain(h.AppsParentDomain, h.PoolDomains, data.ParentDomain)
-	if pd := strings.ToLower(strings.TrimSpace(data.ParentDomain)); pd != "" && pd != parentDomain {
-		slog.Warn("tenant.created consumer: payload parent_domain is not a served pool zone — fell back to the Sovereign apps pool (#4999)",
-			"slug", slug, "payload_parent_domain", pd, "resolved_parent_domain", parentDomain)
+	parentDomain, err := h.Pool.Resolve(data.ParentDomain)
+	if err != nil {
+		return h.failOrgCreate(ctx, data.ID, slug, err.Error())
 	}
 	body := organizationRequest{
 		Slug: slug, DisplayName: strings.TrimSpace(data.Name), OwnerEmail: strings.TrimSpace(data.OwnerEmail),
@@ -455,26 +454,6 @@ func organizationCommerceBlock(data tenantCreatedPayload) (map[string]any, bool)
 		block["orderID"] = p.OrderID
 	}
 	return block, true
-}
-
-// resolveOrgParentDomain picks the org-pool parent zone of the Organization's
-// spec.tenantPublic.parentDomain (#4999, superseding #4421), lowercased and
-// trimmed. It MIRRORS the tenant-service resolver of the same name so both
-// doors and the apps generator agree on ONE zone per Org: it honours the
-// customer's served pick (payloadParentDomain ∈ poolDomains) and otherwise
-// falls back to appsParentDomain (the EFFECTIVE pool, non-empty on any real
-// Sovereign), so it never provisions under a zone the Sovereign cannot serve.
-// Only a degenerate Sovereign with no apps pool falls through to the raw pick.
-// An empty poolDomains serves no pick (SOV-330).
-func resolveOrgParentDomain(appsParentDomain string, poolDomains []string, payloadParentDomain string) string {
-	pick := normalizePoolZone(payloadParentDomain)
-	if pick != "" && isServedPoolDomain(pick, poolDomains) {
-		return pick
-	}
-	if primary := normalizePoolZone(appsParentDomain); primary != "" {
-		return primary
-	}
-	return pick
 }
 
 // failOrgCreate logs and publishes `provision.org_create_failed` and returns

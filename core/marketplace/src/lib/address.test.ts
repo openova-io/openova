@@ -1,0 +1,138 @@
+// address.test.ts — the domains and the address a customer is sold are the
+// installation's, and nothing about them is replaced without a sentence.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { ADDRESS_STRINGS as AS, checkAddress, loadPool, normalizeSlug, orderRefusal, otherAddress, poolProblem, settleDomain } from './address';
+import { RequestError } from './api';
+
+let answers: Record<string, { status: number; body: unknown }>;
+let calls: string[];
+
+beforeEach(() => {
+  answers = {};
+  calls = [];
+  vi.stubGlobal('fetch', async (input: string) => {
+    const path = new URL(input, 'https://x').pathname;
+    calls.push(path);
+    const a = answers[path] ?? { status: 500, body: { error: 'down' } };
+    return new Response(JSON.stringify(a.body), { status: a.status });
+  });
+});
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  localStorage.clear();
+});
+
+describe('loadPool — the domains on offer are read from the installation', () => {
+  it('answers exactly its list, in its order', async () => {
+    answers['/order-domains.json'] = { status: 200, body: { domains: ['two.example', 'one.example'] } };
+    expect(await loadPool()).toEqual({ state: 'ready', domains: ['two.example', 'one.example'] });
+  });
+
+  it('tells no domains apart from a list that could not be read', async () => {
+    answers['/order-domains.json'] = { status: 200, body: { domains: [] } };
+    expect(await loadPool()).toEqual({ state: 'empty' });
+    answers['/order-domains.json'] = { status: 200, body: {} };
+    expect(await loadPool()).toEqual({ state: 'error' });
+    delete answers['/order-domains.json'];
+    expect(await loadPool()).toEqual({ state: 'error' });
+  });
+
+  it('takes a page in the place of the list for an error', async () => {
+    vi.stubGlobal('fetch', async () => new Response('<!doctype html><title>Store</title>', { status: 200 }));
+    expect(await loadPool()).toEqual({ state: 'error' });
+  });
+});
+
+describe('settleDomain', () => {
+  const domains = ['one.example', 'two.example'];
+  it('keeps a served choice', () => {
+    expect(settleDomain(domains, 'two.example')).toEqual({ tld: 'two.example', notice: null });
+  });
+  it('starts with the first one, without a notice, when nothing was chosen', () => {
+    expect(settleDomain(domains, '')).toEqual({ tld: 'one.example', notice: null });
+  });
+  it('says so when a choice had to be given up', () => {
+    expect(settleDomain(domains, 'elsewhere.example')).toEqual({
+      tld: 'one.example',
+      notice: 'Addresses under ".elsewhere.example" are not offered here. Your address is now under ".one.example".',
+    });
+  });
+});
+
+describe('poolProblem', () => {
+  it('names why no address can be ordered, and nothing for a served domain', () => {
+    const ready = { state: 'ready' as const, domains: ['one.example'] };
+    expect(poolProblem(ready, 'one.example')).toBeNull();
+    expect(poolProblem(ready, 'elsewhere.example')).toBe(AS.notOffered('elsewhere.example'));
+    expect(poolProblem({ state: 'empty' }, 'one.example')).toBe(AS.empty);
+    expect(poolProblem({ state: 'error' }, 'one.example')).toBe(AS.unreadable);
+  });
+});
+
+describe('checkAddress', () => {
+  const taken = { status: 200, body: { available: false } };
+  const held = (over: object) => ({
+    status: 200,
+    body: [{ id: 't1', slug: 'acme', status: 'pending_payment', parent_domain: 'one.example', ...over }],
+  });
+
+  it('free, taken, and not checked are three answers', async () => {
+    answers['/api/tenant/check-slug/acme'] = { status: 200, body: { available: true } };
+    expect(await checkAddress('acme', 'one.example')).toEqual({ status: 'available' });
+    answers['/api/tenant/check-slug/acme'] = taken;
+    expect(await checkAddress('acme', 'one.example')).toEqual({ status: 'taken', reason: AS.taken('acme.one.example') });
+    delete answers['/api/tenant/check-slug/acme'];
+    expect(await checkAddress('acme', 'one.example')).toEqual({ status: 'error' });
+  });
+
+  it('does not ask for the organizations of a visitor who is not signed in', async () => {
+    answers['/api/tenant/check-slug/acme'] = taken;
+    await checkAddress('acme', 'one.example');
+    expect(calls).not.toContain('/api/tenant/orgs');
+  });
+
+  it('a name held by the customer\'s own unpaid order is his, under the domain he ordered', async () => {
+    localStorage.setItem('org-token', 'signed-in');
+    answers['/api/tenant/check-slug/acme'] = taken;
+    answers['/api/tenant/orgs'] = held({});
+    expect(await checkAddress('acme', 'one.example')).toEqual({ status: 'yours' });
+    expect(await checkAddress('acme', 'two.example')).toEqual({ status: 'taken', reason: AS.heldUnder('acme', 'one.example') });
+  });
+
+  it('a name of an Organization that is already paid is taken, also for its owner', async () => {
+    localStorage.setItem('org-token', 'signed-in');
+    answers['/api/tenant/check-slug/acme'] = taken;
+    answers['/api/tenant/orgs'] = held({ status: 'active' });
+    expect(await checkAddress('acme', 'one.example')).toEqual({ status: 'taken', reason: AS.taken('acme.one.example') });
+  });
+});
+
+describe('otherAddress', () => {
+  it('is null only for the address that was ordered', () => {
+    expect(otherAddress({ slug: 'acme', parent_domain: 'one.example' }, 'acme', 'one.example')).toBeNull();
+    expect(otherAddress({ slug: 'acme' }, 'acme', 'one.example')).toBeNull();
+    expect(otherAddress({ slug: 'acme', parent_domain: 'two.example' }, 'acme', 'one.example')).toBe('acme.two.example');
+    expect(otherAddress({ slug: 'acme-2', parent_domain: 'one.example' }, 'acme', 'one.example')).toBe('acme-2.one.example');
+  });
+});
+
+describe('orderRefusal', () => {
+  const refused = (status: number, error: string) => new RequestError(`${status}: raw`, status, JSON.stringify({ error }));
+  it('shows the sentence of the service', () => {
+    const reason = 'Addresses under "x.example" cannot be made here. Choose one of: one.example.';
+    expect(orderRefusal(refused(422, reason), 'acme.x.example')).toBe(reason);
+    expect(orderRefusal(refused(409, 'slug is already taken'), 'acme.one.example')).toBe(AS.taken('acme.one.example'));
+  });
+  it('keeps the error\'s own message for a code, another status or an unreadable body', () => {
+    expect(orderRefusal(refused(503, 'offer-unavailable'), 'a.b')).toBe('503: raw');
+    expect(orderRefusal(refused(500, 'some inner fault'), 'a.b')).toBe('500: raw');
+    expect(orderRefusal(new RequestError('422: raw', 422, 'not json'), 'a.b')).toBe('422: raw');
+  });
+});
+
+it('normalizeSlug makes one DNS label', () => {
+  expect(normalizeSlug('  My Company! ')).toBe('my-company');
+});

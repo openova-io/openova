@@ -15,6 +15,7 @@ import (
 
 	"github.com/openova-io/openova/core/services/provisioning/store"
 	"github.com/openova-io/openova/core/services/shared/events"
+	"github.com/openova-io/openova/core/services/shared/orgpool"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
 
@@ -30,19 +31,11 @@ type Handler struct {
 	// catalyst-api (organization_api.go).
 	SovereignFQDN string
 
-	// AppsParentDomain is the org-pool parent zone of an Organization whose
-	// funnel pick is empty or not served: TENANT_PARENT_DOMAIN, resolved by
-	// ResolveParentDomain (omani.homes when the variable is unset). The
-	// tenant.created consumer stamps it on the Organization, so the per-Org
-	// DNS-writer pool and the Applications' hosts name one zone (#4421).
-	AppsParentDomain string
-
-	// PoolDomains is the served org-pool TLD set (#4999) — env
-	// TENANT_POOL_DOMAINS, the pool domains given to this Sovereign; empty serves
-	// none but AppsParentDomain (SOV-330, see pool_domains.go). resolveOrgParentDomain honors a customer's
-	// funnel pick only when it is in this set (else it falls back to
-	// AppsParentDomain), so a 2nd Org can provision under a DIFFERENT served TLD.
-	PoolDomains []string
+	// Pool is the installation's domain pool. The tenant.created consumer makes
+	// an Organization's address in the domain the customer chose, in the
+	// pool's first one when he chose none, and refuses any other: it never
+	// moves an address to another domain.
+	Pool orgpool.Pool
 
 	// OrganizationAPI creates the Organization of a `tenant.created` and adds
 	// the Applications of a day-2 install through catalyst-api
@@ -60,16 +53,6 @@ type Handler struct {
 	// day2Cancels tracks in-flight day-2 job wait contexts so tenant.deleted
 	// can preempt them (issue #99). Zero value is ready to use.
 	day2Cancels day2CancelRegistry
-}
-
-// ResolveParentDomain is the org-pool parent zone of a Sovereign: the
-// supplied TENANT_PARENT_DOMAIN value, trimmed, when non-empty, else
-// "omani.homes". main.go resolves it once for the Handler (#4421).
-func ResolveParentDomain(parentDomain string) string {
-	if pd := strings.TrimSpace(parentDomain); pd != "" {
-		return pd
-	}
-	return "omani.homes"
 }
 
 // startRequest is the JSON body for manually starting a provision.

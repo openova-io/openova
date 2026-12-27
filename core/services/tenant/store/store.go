@@ -148,6 +148,37 @@ func (s *Store) CreateTenant(ctx context.Context, t *Tenant) error {
 	now := time.Now().UTC()
 	t.CreatedAt = now
 	t.UpdatedAt = now
+	t.fillEmptyLists()
+	_, err := s.tenants().InsertOne(ctx, t)
+	if err != nil {
+		return fmt.Errorf("store: create tenant: %w", err)
+	}
+	return nil
+}
+
+// ReplaceUnpaidTenant replaces the record t.ID with t, but only while it still
+// has the status `unpaid` and the same owner. It returns false when the record
+// is no longer in that state: the settlement of the order won.
+func (s *Store) ReplaceUnpaidTenant(ctx context.Context, t *Tenant, unpaid string) (bool, error) {
+	t.UpdatedAt = time.Now().UTC()
+	t.fillEmptyLists()
+	res, err := s.tenants().ReplaceOne(ctx, unpaidFilter(t, unpaid), t)
+	if err != nil {
+		return false, fmt.Errorf("store: replace unpaid tenant %s: %w", t.ID, err)
+	}
+	return res.MatchedCount > 0, nil
+}
+
+func unpaidFilter(t *Tenant, unpaid string) bson.D {
+	return bson.D{
+		{Key: "_id", Value: t.ID},
+		{Key: "owner_id", Value: t.OwnerID},
+		{Key: "status", Value: unpaid},
+	}
+}
+
+// fillEmptyLists stores an absent list as an empty one, never as null.
+func (t *Tenant) fillEmptyLists() {
 	if t.Apps == nil {
 		t.Apps = []string{}
 	}
@@ -157,11 +188,6 @@ func (s *Store) CreateTenant(ctx context.Context, t *Tenant) error {
 	if t.CustomDomains == nil {
 		t.CustomDomains = []string{}
 	}
-	_, err := s.tenants().InsertOne(ctx, t)
-	if err != nil {
-		return fmt.Errorf("store: create tenant: %w", err)
-	}
-	return nil
 }
 
 // GetTenant returns a single tenant by ID.
@@ -233,6 +259,8 @@ func (s *Store) TryTransitionTenantStatus(ctx context.Context, id, from, to stri
 // are left untouched (never cleared); Addons are ADDED to the cart list, never
 // removed, so a re-delivered settlement is a no-op.
 type Commerce struct {
+	// PlanID is set only when the paid package differs from the stored plan.
+	PlanID      string
 	PackageSKU  string
 	PriceSource string
 	OrderID     string
@@ -250,7 +278,7 @@ type Commerce struct {
 
 // IsZero reports whether the Commerce carries nothing to write.
 func (c Commerce) IsZero() bool {
-	return c.PackageSKU == "" && c.PriceSource == "" && c.OrderID == "" && len(c.Addons) == 0 &&
+	return c.PlanID == "" && c.PackageSKU == "" && c.PriceSource == "" && c.OrderID == "" && len(c.Addons) == 0 &&
 		c.OverageMode == "" && c.GrowCeiling.IsZero() && c.SpendLimitMonth == "" && !c.ClearGrow &&
 		c.PrepaidAmount == ""
 }
@@ -259,6 +287,9 @@ func (c Commerce) IsZero() bool {
 // update shape is unit-tested without a database.
 func commerceUpdate(c Commerce, now time.Time) bson.D {
 	setFields := bson.D{{Key: "updated_at", Value: now}}
+	if c.PlanID != "" {
+		setFields = append(setFields, bson.E{Key: "plan_id", Value: c.PlanID})
+	}
 	if c.PackageSKU != "" {
 		setFields = append(setFields, bson.E{Key: "package_sku", Value: c.PackageSKU})
 	}

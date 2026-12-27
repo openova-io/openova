@@ -1,6 +1,8 @@
 <script lang="ts">
-  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, createCheckout, getQuote, startProvisioning, checkSlug, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type User, type QuoteResponse } from '../lib/api';
+  import { untrack } from 'svelte';
+  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, createCheckout, getQuote, startProvisioning, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type User, type QuoteResponse } from '../lib/api';
   import { readCart, clearCart, cartForOrder, settleCart, tenantCacheKey, CART_STRINGS } from '../lib/cart';
+  import { ADDRESS_STRINGS as AS, checkAddress, loadPool, normalizeSlug, orderRefusal, otherAddress, poolProblem, type AddressCheck, type Pool } from '../lib/address';
   import { formatOMR } from '../lib/currency';
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
@@ -132,13 +134,19 @@
       }
     }
   }
-  let slugStatus = $state<'idle' | 'checking' | 'available' | 'taken' | 'invalid'>('idle');
+  // The address is ordered as it stands on this page or not at all. The
+  // domain is the one chosen on /addons; a customer who skipped that step gets
+  // the installation's first, shown before he orders.
+  let pool = $state<Pool>({ state: 'loading' });
+  function readPool() {
+    pool = { state: 'loading' };
+    void loadPool().then(p => { pool = p; });
+  }
+  $effect(() => { untrack(readPool); });
+  const tld = $derived(cart.tld || (pool.state === 'ready' ? pool.domains[0] : ''));
+  let slugCheck = $state<AddressCheck>({ status: 'idle' });
   let slugChecked = $state('');
   let slugTimer: ReturnType<typeof setTimeout> | null = null;
-
-  function normalizeSlug(s: string): string {
-    return s.toLowerCase().replace(/[^a-z0-9-]/g, '-').replace(/-+/g, '-').replace(/^-|-$/g, '');
-  }
 
   function derivedSlug(): string {
     // Subdomain wins only if the user has actually edited it. Otherwise we
@@ -159,24 +167,31 @@
   // who only type a workspace name (leaving subdomain blank) still see whether
   // the derived slug is available.
   $effect(() => {
-    // Track both so Svelte re-runs this effect when either changes.
-    void subdomain; void orgName;
+    // Track all, so Svelte re-runs this effect when one changes. The visitor
+    // too: a name his own unpaid order holds is free for him once he signs in.
+    void subdomain; void orgName; void user;
+    const domain = tld;
     if (slugTimer) { clearTimeout(slugTimer); slugTimer = null; }
     const s = derivedSlug();
-    if (!s) { slugStatus = 'idle'; slugChecked = ''; return; }
-    if (s.length < 3) { slugStatus = 'invalid'; slugChecked = s; return; }
-    slugStatus = 'checking';
+    if (!s || !domain) { slugCheck = { status: 'idle' }; slugChecked = ''; return; }
     slugChecked = s;
+    if (s.length < 3) { slugCheck = { status: 'invalid' }; return; }
+    slugCheck = { status: 'checking' };
     slugTimer = setTimeout(async () => {
-      try {
-        const { available } = await checkSlug(s);
-        if (slugChecked !== s) return;
-        slugStatus = available ? 'available' : 'taken';
-      } catch {
-        if (slugChecked !== s) return;
-        slugStatus = 'idle';
-      }
+      const answer = await checkAddress(s, domain);
+      if (slugChecked === s && tld === domain) slugCheck = answer;
     }, 400);
+  });
+
+  // Why the address on the page cannot be ordered, or null. It holds
+  // Purchase. A check that is under way or failed does not: the tenant
+  // service judges the address again before anything is charged.
+  const addressProblem = $derived.by(() => {
+    if (pool.state === 'loading') return null;
+    const p = poolProblem(pool, tld);
+    if (p) return p;
+    if (derivedSlug().length < 3) return AS.tooShort;
+    return slugCheck.status === 'taken' ? slugCheck.reason : null;
   });
 
   // Check if already authenticated
@@ -324,65 +339,57 @@
     authLoading = false;
   }
 
-  async function createTenantWithRetry(baseSlug: string, name: string, order: { packageSku: string; planId: string }): Promise<{ id: string; slug: string; console_host?: string }> {
-    // Try the requested slug first, then -2, -3, ... up to -6 on 409.
-    let lastErr: any;
-    for (let i = 0; i < 6; i++) {
-      const s = i === 0 ? baseSlug : `${baseSlug}-${i + 1}`;
-      try {
-        const t = await createTenant({
-          slug: s,
-          name,
-          plan_id: order.planId,
-          apps: cart.apps,
-          addons: cart.addons,
-          // #6971 — the offer package sku rides beside plan_id on every
-          // order; `addons` above holds the package's add-on SKUs.
-          package_sku: order.packageSku,
-          // #4176/#4179 — forward the customer-chosen org-pool parent apex
-          // (e.g. "omani.works") so the tenant-service composes + returns the
-          // correct per-Org console host `console.<slug>.<parent_domain>`.
-          // WITHOUT this, the server returns no console_host and the redirect
-          // falls back to console.<slug>.<marketplace-host-domain> =
-          // console.<slug>.omantel.biz on the production Sovereign — an
-          // unreachable host that broke every org-create (the #4176 P0).
-          parent_domain: cart.tld || '',
-          // TBD-V18-D (follow-up to PR #2038) — thread the
-          // customer-chosen configSchema values into the install POST
-          // body, keyed by app slug. Tenant-service persists this on
-          // store.Tenant.AppConfigs and re-emits it on the
-          // tenant.created event so any downstream consumer (Path A
-          // Organization-controller-via-Org-CR, Path B
-          // gitops-commit-to-tenant-repo, per TBD-V26 #2040) can read
-          // the values when materialising the HelmRelease values.
-          // Empty record when no app in the cart exposes a
-          // configSchema (Ghost / Nextcloud today).
-          app_configs: cart.appConfigs || {},
-          // #4956 — DEFER the Org launch until billing settles. The tenant
-          // service persists the Org shell (so billing can reference its id)
-          // but does NOT mint the Organization CR / dispatch the cart apps
-          // until /billing/checkout succeeds and calls the internal launch
-          // endpoint. This closes the funnel integrity gap where a checkout
-          // that 400'd on a bad voucher still left a provisioned Org with no
-          // purchased apps. The purchased app stack attaches on settlement
-          // (from the persisted cart), so it lands regardless of the re-nav
-          // path that previously skipped createTenant's inline dispatch.
-          defer_launch: true,
-        });
-        return { id: t.id, slug: t.slug || s, console_host: t.console_host };
-      } catch (e: any) {
-        lastErr = e;
-        const msg = String(e?.message || '');
-        if (msg.startsWith('409') && msg.includes('slug is already taken')) continue;
-        throw e;
-      }
-    }
-    throw lastErr || new Error('Organization name is taken — please choose a different subdomain');
+  // Creates the Organization under exactly the address on the page. A taken
+  // name is refused, never replaced by a numbered one.
+  async function createOrganization(slug: string, parentDomain: string, name: string, order: { packageSku: string; planId: string }): Promise<{ id: string; slug: string; parent_domain?: string; console_host?: string }> {
+    const t = await createTenant({
+      slug,
+      name,
+      plan_id: order.planId,
+      apps: cart.apps,
+      addons: cart.addons,
+      // #6971 — the offer package sku rides beside plan_id on every
+      // order; `addons` above holds the package's add-on SKUs.
+      package_sku: order.packageSku,
+      // #4176/#4179 — forward the customer-chosen org-pool parent apex
+      // (e.g. "omani.works") so the tenant-service composes + returns the
+      // correct per-Org console host `console.<slug>.<parent_domain>`.
+      // WITHOUT this, the server returns no console_host and the redirect
+      // falls back to console.<slug>.<marketplace-host-domain> =
+      // console.<slug>.omantel.biz on the production Sovereign — an
+      // unreachable host that broke every org-create (the #4176 P0).
+      parent_domain: parentDomain,
+      // TBD-V18-D (follow-up to PR #2038) — thread the
+      // customer-chosen configSchema values into the install POST
+      // body, keyed by app slug. Tenant-service persists this on
+      // store.Tenant.AppConfigs and re-emits it on the
+      // tenant.created event so any downstream consumer (Path A
+      // Organization-controller-via-Org-CR, Path B
+      // gitops-commit-to-tenant-repo, per TBD-V26 #2040) can read
+      // the values when materialising the HelmRelease values.
+      // Empty record when no app in the cart exposes a
+      // configSchema (Ghost / Nextcloud today).
+      app_configs: cart.appConfigs || {},
+      // #4956 — DEFER the Org launch until billing settles. The tenant
+      // service persists the Org shell (so billing can reference its id)
+      // but does NOT mint the Organization CR / dispatch the cart apps
+      // until /billing/checkout succeeds and calls the internal launch
+      // endpoint. This closes the funnel integrity gap where a checkout
+      // that 400'd on a bad voucher still left a provisioned Org with no
+      // purchased apps. The purchased app stack attaches on settlement
+      // (from the persisted cart), so it lands regardless of the re-nav
+      // path that previously skipped createTenant's inline dispatch.
+      defer_launch: true,
+    });
+    return { id: t.id, slug: t.slug || slug, parent_domain: t.parent_domain, console_host: t.console_host };
   }
 
   async function handleCheckout() {
     if (!user) return;
     provisionError = '';
+    const slug = derivedSlug();
+    const domain = tld;
+    const address = `${slug}.${domain}`;
     // The cart is read again at the moment of ordering (another tab, the back
     // button or a cart stored before the storefront read the offer may have
     // changed it) and is never sent without an offer package.
@@ -400,21 +407,30 @@
       provisionError = CART_STRINGS.changed;
       return;
     }
+    // Nor is one whose domain was changed since: the page now shows it.
+    if (tld !== domain) {
+      provisionError = AS.changed;
+      return;
+    }
+    if (addressProblem) {
+      provisionError = addressProblem;
+      return;
+    }
     checkoutLoading = true;
     try {
       // Step 1: Create the tenant (workspace). Re-use a previously created
       // tenant for this cart — but only after verifying it still exists on the
       // backend. Stale localStorage from a wiped DB otherwise silently ships a
       // phantom tenant_id to billing and produces an orphan provision.
-      const cartKey = tenantCacheKey(user.id, order.planId, derivedSlug());
+      const cartKey = tenantCacheKey(user.id, order.planId, slug, domain);
       const cachedTenantId = localStorage.getItem(cartKey);
-      let tenant: { id: string; slug: string; console_host?: string } | null = null;
+      let tenant: { id: string; slug: string; parent_domain?: string; console_host?: string } | null = null;
       if (cachedTenantId) {
         try {
           const orgs = await getMyOrgs();
           const match = orgs.find(o => o.id === cachedTenantId && o.status !== 'deleted');
           if (match) {
-            tenant = { id: match.id, slug: match.slug || derivedSlug(), console_host: match.console_host };
+            tenant = { id: match.id, slug: match.slug || slug, parent_domain: match.parent_domain, console_host: match.console_host };
           } else {
             localStorage.removeItem(cartKey);
           }
@@ -424,14 +440,20 @@
         }
       }
       if (!tenant) {
-        const baseSlug = derivedSlug();
-        tenant = await createTenantWithRetry(
-          baseSlug,
+        tenant = await createOrganization(
+          slug,
+          domain,
           orgName || user.email.split('@')[0] + "'s Organization",
           order,
         );
-        localStorage.setItem(cartKey, tenant.id);
       }
+      // Nothing is paid for an address other than the one ordered.
+      const other = otherAddress(tenant, slug, domain);
+      if (other) {
+        localStorage.removeItem(cartKey);
+        throw new Error(AS.notAsOrdered(address, other));
+      }
+      localStorage.setItem(cartKey, tenant.id);
       tenantId = tenant.id;
 
       // Step 2: Billing checkout — billing redeems the voucher into the credit
@@ -490,7 +512,7 @@
       clearCart();
       redirectToConsole(tenant.slug);
     } catch (e: any) {
-      provisionError = e.message || 'Failed to create Organization';
+      provisionError = orderRefusal(e, address);
       if (e instanceof InsufficientCreditError) {
         // What is missing after the voucher that was sent, if one was. The
         // credit on the page was out of date: read it again.
@@ -640,8 +662,26 @@
 
         <!-- Workspace details — single source of truth for subdomain is AddonsStep.
              We show a compact read-only summary here with a link back to edit, so
-             the user never re-enters what they already chose. Availability was
-             already validated in AddonsStep. -->
+             the user never re-enters what they already chose. The address is
+             checked again here: it may have been taken since. -->
+        {#snippet addressStatus()}
+          {#if pool.state === 'loading'}
+            <span class="text-[var(--color-text-dim)]">{AS.loading}</span>
+          {:else if addressProblem}
+            <span class="text-[var(--color-danger)]" data-testid="checkout-address-problem">✗ {addressProblem}</span>
+            {#if pool.state === 'error'}
+              <button type="button" class="ml-2 cursor-pointer border-0 bg-transparent p-0 text-[var(--color-accent)] underline" onclick={readPool}>{AS.retry}</button>
+            {/if}
+          {:else if slugCheck.status === 'checking'}
+            <span class="text-[var(--color-text-dim)]">Checking availability…</span>
+          {:else if slugCheck.status === 'available'}
+            <span class="text-[var(--color-success)]">✓ {slugChecked}.{tld} is available</span>
+          {:else if slugCheck.status === 'yours'}
+            <span class="text-[var(--color-success)]">✓ {slugChecked}.{tld} {AS.yours}</span>
+          {:else if slugCheck.status === 'error'}
+            <span class="text-[var(--color-danger)]">{AS.checkFailed}</span>
+          {/if}
+        {/snippet}
         <div class="mb-4 space-y-3">
           <div>
             <label class="text-xs font-medium text-[var(--color-text-dim)]">Organization name</label>
@@ -658,9 +698,9 @@
                 <a href="/addons" class="text-xs text-[var(--color-accent)] no-underline hover:underline">Change</a>
               </div>
               <div class="mt-1 rounded-lg border border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 font-mono text-sm text-[var(--color-text)]">
-                {cart.subdomain}.{cart.tld}
+                {derivedSlug()}{tld ? `.${tld}` : ''}
               </div>
-              <p class="mt-1 text-[11px] text-[var(--color-text-dimmer)]">Already validated — you can change this during add-ons.</p>
+              <div class="mt-1 text-xs" role="status">{@render addressStatus()}</div>
             </div>
           {:else}
             <!-- Fallback: user landed on checkout without going through add-ons. -->
@@ -673,19 +713,12 @@
                   placeholder="my-company"
                   class="w-full rounded-l-lg border border-r-0 border-[var(--color-border)] bg-[var(--color-bg)] px-3 py-2 text-sm text-[var(--color-text)] outline-none focus:border-[var(--color-accent)]"
                 />
-                <span class="rounded-r-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text-dim)]">.{cart.tld}</span>
+                <span class="rounded-r-lg border border-[var(--color-border)] bg-[var(--color-surface)] px-3 py-2 text-sm text-[var(--color-text-dim)]">{tld ? `.${tld}` : ''}</span>
               </div>
-              <div class="mt-1 text-xs h-4">
-                {#if slugStatus === 'checking'}
-                  <span class="text-[var(--color-text-dim)]">Checking availability…</span>
-                {:else if slugStatus === 'available'}
-                  <span class="text-[var(--color-success)]">✓ {slugChecked}.{cart.tld} is available</span>
-                {:else if slugStatus === 'taken'}
-                  <span class="text-[var(--color-danger)]">✗ {slugChecked}.{cart.tld} is already taken</span>
-                {:else if slugStatus === 'invalid'}
-                  <span class="text-[var(--color-danger)]">Subdomain must be at least 3 characters</span>
-                {:else}
-                  <span class="text-[var(--color-text-dimmer)]">Auto-synced from Organization name — edit to override</span>
+              <div class="mt-1 text-xs" role="status">
+                {@render addressStatus()}
+                {#if !userEditedSubdomain}
+                  <span class="block text-[var(--color-text-dimmer)]">Auto-synced from Organization name — edit to override</span>
                 {/if}
               </div>
             </div>
@@ -799,7 +832,7 @@
 
         <button
           onclick={handleCheckout}
-          disabled={checkoutLoading || !cart.packageSku || cart.apps.length === 0 || !quote || creditReading || problem !== null}
+          disabled={checkoutLoading || !cart.packageSku || cart.apps.length === 0 || !quote || creditReading || problem !== null || pool.state === 'loading' || addressProblem !== null}
           class="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-6 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)] disabled:cursor-not-allowed disabled:opacity-50"
         >
           {#if checkoutLoading}

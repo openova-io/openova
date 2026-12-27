@@ -1,5 +1,6 @@
 <script lang="ts">
   import PortalShell from './PortalShell.svelte';
+  import { orgAddress } from '../lib/orgAddress';
   import { getPlans, planFor, type User, type Org, type Plan } from '../lib/api';
   import { path, MARKETPLACE_URL } from '../lib/config';
 
@@ -38,7 +39,7 @@
         </div>
         <div class="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
           <p class="text-sm text-[var(--color-text-dim)]">Organization</p>
-          <p class="mt-1 truncate text-sm font-mono text-[var(--color-accent)]">{org.slug}.omani.rest</p>
+          <p class="mt-1 truncate text-sm font-mono text-[var(--color-accent)]">{orgAddress(org) ?? org.slug}</p>
         </div>
       </div>
 
