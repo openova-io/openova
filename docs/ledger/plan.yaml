@@ -58341,7 +58341,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: SUBSTRATE
   depends_on: []
   after: []
@@ -59668,7 +59668,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: CONTROL
   depends_on: []
   after: []
@@ -59693,7 +59693,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: CONTROL
   depends_on: []
   after: []
@@ -59718,7 +59718,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: XS
   lane: SUBSTRATE
   depends_on: []
   after: []
@@ -59743,7 +59743,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: XS
   lane: CHARTS
   depends_on: []
   after: []
@@ -59818,7 +59818,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: XS
+  size: S
   lane: CONTROL
   depends_on: []
   after: []
@@ -59843,7 +59843,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: CHARTS
   depends_on: []
   after: []
@@ -59893,7 +59893,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: CHARTS
   depends_on: []
   after: []
@@ -59918,7 +59918,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: CONTROL
   depends_on: []
   after: []
@@ -60143,7 +60143,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: CHARTS
   depends_on: []
   after: []
@@ -60493,7 +60493,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: CONTROL
   depends_on: []
   after: []
@@ -60518,7 +60518,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: CONTROL
   depends_on: []
   after: []
@@ -60568,7 +60568,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: M
+  size: S
   lane: CONTROL
   depends_on: []
   after: []
@@ -60686,7 +60686,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "A person's sign-in code and an Organization's notifications arrive as ordinary mail of the installation and are not judged as forged. Before, the sign-in service of the Organization services greeted the receiving server with one fixed name on every installation, neither mail had a Message-ID, the code mail had no MIME header, and the certificate of a mail server without a mounted login was not checked. Now the greeting and the Message-ID carry the domain of the sender, both mails carry MIME and Auto-Submitted headers, and the certificate of a relay outside the cluster is checked. Three things remain in this task: the notification service still greets as 'localhost'; on the parent the certificate of the mail Service inside the cluster is not checked; and a subject with letters outside ASCII has not been examined. Proof on an installation: the source of a received code mail and of a received notification shows the greeting, the Message-ID and the headers with the sender's own domain."
+  delivers: "A person's sign-in code and an Organization's notifications arrive as ordinary mail of the installation and are not judged as forged. Before, the sign-in service of the Organization services greeted the receiving server with one fixed name on every installation, neither mail had a Message-ID, the code mail had no MIME header, and the certificate of a mail server without a mounted login was not checked. Now the greeting and the Message-ID carry the domain of the sender, both mails carry MIME and Auto-Submitted headers, and the certificate of a relay outside the cluster is checked. Three things are left to SVC-624: the notification service still greets as 'localhost'; on the parent the certificate of the mail Service inside the cluster is not checked; and a subject with letters outside ASCII has not been examined. Proof on an installation: the source of a received code mail and of a received notification shows the greeting, the Message-ID and the headers with the sender's own domain."
 - id: INF-622
   title: "A cancelled machine scan leaves no work folder on the machine"
   area: INF
@@ -60837,3 +60837,203 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "Follow-up of INF-616. A release that passes its check can be pulled in full. Two notes of the reader of INF-616 remain. A registry may answer the question whether a layer exists (a HEAD request) from its cache although the content is gone, so the check now reads the layer's content and compares its digest. And a repeated copy skips a blob that the registry wrongly remembers, so it repairs nothing; the copy now sends such a blob again, or says that it could not. Proof: a test registry that answers the HEAD request for a missing layer makes the check fail with the name of the image and the layer, and after the repeated copy the same check passes."
+- id: FND-613
+  title: "The guard against polling also sees a wait by a timer in a loop"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A new polling loop is refused however its wait is written. Read in the code: the guard 'scripts/check-no-new-polling.py' counts tickers and 'time.Sleep' in Go files, so a loop that waits on 'time.After' or on a timer is not counted. Found with INF-616: a bounded second read of a blob changed from a sleep to a timer, and its entry left the list of allowed polls although the loop is still there. The guard now also counts a wait on a timer inside a loop, the places that exist today go into its baseline once, and the loop of INF-616 is an allowed entry again with its reason. A timeout outside a loop is not counted. Proof: the guard's self-test refuses a file with a new loop that waits on a timer, passes a file with a single timeout, and the count over the repository equals the baseline."
+- id: FND-614
+  title: "The run of the tree guards before a push covers the steps that only a pull request starts"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A developer learns before the push what the tree guards will say to the pull request. Counted today: the run before a push covers 111 of the 203 steps of the tree-guards job, because it leaves out every step with the condition 'github.event_name == pull_request'; a pull request whose run was clean was then refused in the check round by such a step and cost a second full round. The run now takes the base commit and the text of the pull request, runs those steps too, and names each step it still leaves out with the reason. Proof: on a commit that breaks one rule that only a pull request checks, the run before the push fails with the name of the same step as the check round, and the number of steps it ran and left out adds up to the number of steps of the job."
+- id: FND-615
+  title: "A check that needs a whole machine takes the first free machine"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A pull request is judged sooner when several are checked at once. Some checks run on the check machine itself, one at a time per machine (the list is 'scripts/ci-runner/host-jobs.txt'), and all of one commit's run on the machine that took the commit. Measured today: they ran one after another there, about 50 minutes for the mesh test and 20 for the registry drain, while the same place on other machines was free. Such a check now goes to any machine whose place is free, one machine takes it and no other runs it a second time, and a machine that dies gives the check back. The order in which commits are judged does not change. Proof: two commits checked at the same time finish their machine checks on more than one machine, each check has exactly one result, and a machine stopped in the middle of a check leads to one new run and not to a missing result."
+- id: FND-616
+  title: "The check of the Huawei infrastructure has time enough on a loaded machine"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A correct change is not refused because the check machine was busy. The job 'infra/huawei' runs the tests of its eight folders one after another under a limit of 20 minutes. Measured today: one run was cut at 20 minutes with every test up to there passed, and the next, which passed, took 20 minutes and 4 seconds. The folders now run side by side or the limit follows the measured time of a loaded machine; no test is left out. Proof: three rounds on a loaded machine end green with at least a quarter of the limit left, and the number of tests in the log is the same as before."
+- id: ACC-624
+  title: "A second ordinary test user signs in on the installation where the products are tested"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "What one person may not see of another can be tested. The tests of the products on their installation have one ordinary user, so every rule between two users (a private page, a shared item, a role) is untested there. A second ordinary user with an address of its own in the test mailbox now exists, the sign-in script of the tests takes the user as an argument and keeps one session file for each, and neither user has more rights than a customer. Proof: both users are signed in at the same time in two browsers, and a page that belongs to the first answers the second with a refusal."
+- id: AIP-620
+  title: "The agent workspace is measured with open models on a cloud's model service"
+  area: AIP
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The choice of a model for the agent workspace rests on measurements. A trial installation of the workspace runs the same tasks with several open models of a cloud's model service, and a table shows for each the share of tasks solved, the time and the cost. The trial calls the models only through the platform's model gateway, with a key of its own from the secret store; it reaches the name service and the gateway and nothing else, and it holds no key of a cloud. Proof: a call from the trial to any other address fails, a call with the key withdrawn is refused, and the table names the date, the tasks and the version of each model."
+- id: CTL-622
+  title: "The import after the hand-over has no unlocked read and starts again after an error"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Follow-up of CTL-823, four notes of its reader. A handed-over Sovereign finishes the import of its own installation without a restart by hand. Today the function that names the deployment's address reads the record's result without the lock while a repeated import writes it; the loop ends for good after six hours, or after a panic that was caught, until a restart or another import; the loop is not tied to the server's context; and one test of the delegation fails when it runs alone, because it depends on what another test left behind. Now the read takes the lock, the loop goes on at its longest pause instead of ending and stops with the server, and the test sets up its own state. Proof: the package's tests pass under the race detector, the test passes alone and in the full run, and a test shows an import that succeeds after a caught panic."
+- id: SVC-624
+  title: "The notification mail greets with the installation's own name, and the parent's mail server is checked"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The remainder of SVC-622. Every mail of an installation greets the receiving server with the installation's own domain and goes only to a mail server whose certificate was checked. Three things were left: the notification service still greets as 'localhost', the default of the library call it uses; on the parent the sign-in service does not check the certificate of the mail Service inside the cluster, because the name in that certificate has to be read first; and a subject with letters outside ASCII has not been examined. Proof on an installation: the source of a received notification shows the greeting with the sender's own domain, a mail server with a wrong certificate is refused with a plain error in the log, and a subject with an accent arrives readable."
