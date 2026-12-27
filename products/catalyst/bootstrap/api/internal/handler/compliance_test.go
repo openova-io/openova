@@ -887,6 +887,56 @@ func TestCompliance_ScorecardEchoesRegion(t *testing.T) {
 	}
 }
 
+// TestCompliance_WithoutAReportNothingIsMeasured — no report was read: the
+// scorecard names the Sovereign and gives neither a score nor an update time
+// nor a region, and one resource has no update time either.
+func TestCompliance_WithoutAReportNothingIsMeasured(t *testing.T) {
+	t.Setenv("CATALYST_CONFIGURED_REGIONS", "region-a,region-b")
+	h, _, _, _ := newComplianceTestRig(t)
+	r := chi.NewRouter()
+	r.Get("/api/v1/sovereigns/{id}/compliance/scorecard", h.HandleComplianceScorecard)
+	rec := httptest.NewRecorder()
+	r.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/api/v1/sovereigns/acme/compliance/scorecard?region=region-a", nil))
+	var doc map[string]any
+	if err := json.Unmarshal(rec.Body.Bytes(), &doc); err != nil || rec.Code != http.StatusOK {
+		t.Fatalf("scorecard: %d %s %v", rec.Code, rec.Body.String(), err)
+	}
+	sov, _ := doc["sovereign"].(map[string]any)
+	if sov["scope"] != "sovereign" || sov["id"] != "acme" {
+		t.Fatalf("the Sovereign must be named: %s", rec.Body.String())
+	}
+	for _, key := range []string{"score", "total", "updatedAt"} {
+		if v, ok := sov[key]; ok {
+			t.Errorf("sovereign.%s = %v without any report, want it absent", key, v)
+		}
+	}
+	if v, ok := doc["regions"]; ok {
+		t.Errorf("regions = %v: configured regions are not observed ones", v)
+	}
+	if doc["regionMeasured"] != false {
+		t.Errorf("regionMeasured = %v, want false: no report carries a region", doc["regionMeasured"])
+	}
+	raw, err := json.Marshal(h.ComplianceHandler().resourceComplianceFor("acme", "Deployment", "ns1", "web"))
+	if err != nil || strings.Contains(string(raw), "updatedAt") {
+		t.Errorf("a resource no report judged has no update time: %s %v", raw, err)
+	}
+}
+
+// TestCompliance_ModeWithoutAPolicyObjectIsUnknown — a check of the model
+// whose policy object was not read has no known mode.
+func TestCompliance_ModeWithoutAPolicyObjectIsUnknown(t *testing.T) {
+	h, _, _, f := newComplianceTestRig(t)
+	publishModel(f, k8scache.EventAdded, testComplianceModel(kyverno("flux-managed"), 1))
+	var got []PolicyView
+	waitFor(t, time.Second, func() bool {
+		got = h.ComplianceHandler().policiesFor(context.Background(), "acme")
+		return len(got) == 1
+	})
+	if got[0].Mode != "unknown" {
+		t.Fatalf("mode = %q without a policy object, want unknown", got[0].Mode)
+	}
+}
+
 // mkClusterPolicy builds a legacy Kyverno ClusterPolicy event payload.
 // action is spec.validationFailureAction ("" leaves it out); ruleAction
 // is validate.failureAction of its one rule ("" leaves it out).

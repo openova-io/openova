@@ -32,7 +32,7 @@ import (
 var statusDerivationAllowlist = map[string]int{
 	// Endpoint-card / launch readiness (owned by the endpoint slice; this PR
 	// must not edit endpoint_handler.go). Tracked for the D7 follow-up.
-	"endpoint_handler.go": 2,
+	"endpoint_handler.go": 1,
 	// mapNode: a Kubernetes Node row's own NodeReady condition rendered as
 	// Ready/NotReady/Unknown — a node, not an Application/Continuum status.
 	"sovereign.go": 1,
