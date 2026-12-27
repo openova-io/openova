@@ -1,0 +1,100 @@
+{{- /*
+The database of an Organization's agent runtime: the CloudNativePG Cluster
+kagent-postgres in the Organization's own namespace, with the sessions and tasks
+of its agents. Rendered with database.create; without it the release expects a
+database somebody else runs (database.service).
+
+It is built like the Substrate's (postgres.yaml, which gives the reasons): sign-in
+by client certificate only (organization-postgres-client-ca.yaml), one owner of
+the schema, one role that reads and writes rows, one user for each, every other
+network login refused. The controller connects to the operator's own Service
+kagent-postgres-rw and trusts the authority of the server's certificate, ca.crt
+of the operator's Secret kagent-postgres-ca (controller.yaml).
+
+The user names are the same in every Organization, and the signer of the client
+certificates is one for the cluster. What keeps one Organization's controller
+from another's database is the network: only the controller's pods of this
+namespace reach port 5432 (ciliumnetworkpolicy.yaml, the runtime's fence).
+
+helm.sh/resource-policy keep: an uninstall never drops the agents' state.
+*/ -}}
+{{- include "kagent.validate" . }}
+{{- if and (not .Values.cluster) .Values.database.create }}
+{{- $c := .Values.cnpg.cluster }}
+{{- $instances := int ($c.instances | default 1) }}
+{{- $name := "kagent-postgres" }}
+{{- $db := .Values.database.name }}
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/component: database
+    catalyst.openova.io/blueprint: bp-kagent
+    catalyst.openova.io/component: kagent
+  annotations:
+    helm.sh/resource-policy: keep
+spec:
+  instances: {{ $instances }}
+  {{- if eq $instances 1 }}
+  # One instance: a PodDisruptionBudget would block every node drain.
+  enablePDB: false
+  {{- end }}
+  imageName: {{ printf "%s/%s:%s" (index .Values "substrate-podcert").image.registry $c.image.repository $c.image.tag | quote }}
+  {{- if gt $instances 1 }}
+  affinity:
+    enablePodAntiAffinity: true
+    topologyKey: kubernetes.io/hostname
+    podAntiAffinityType: preferred
+  {{- end }}
+  storage:
+    size: {{ $c.storage | default "5Gi" }}
+    {{- with $c.storageClassName }}
+    storageClass: {{ . }}
+    {{- end }}
+  certificates:
+    clientCASecret: {{ $name }}-client-ca
+    # The controller verifies the full name of its connection string.
+    serverAltDNSNames:
+      - {{ $name }}-rw
+      - {{ $name }}-rw.{{ .Release.Namespace }}
+      - {{ $name }}-rw.{{ .Release.Namespace }}.svc
+      - {{ $name }}-rw.{{ .Release.Namespace }}.svc.cluster.local
+  bootstrap:
+    initdb:
+      database: {{ $db | quote }}
+      owner: kagent_owner
+      postInitApplicationSQL:
+        - ALTER ROLE kagent_owner NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+        - CREATE ROLE kagent_readwrite NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+        - CREATE ROLE kagent_owner_user LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+        - CREATE ROLE kagent_readwrite_user LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+        - GRANT kagent_owner TO kagent_owner_user
+        - GRANT kagent_readwrite TO kagent_readwrite_user
+        - CREATE SCHEMA kagent AUTHORIZATION kagent_owner
+        - REVOKE CREATE ON SCHEMA public FROM PUBLIC
+        - REVOKE ALL ON SCHEMA kagent FROM PUBLIC
+        - GRANT USAGE ON SCHEMA kagent TO kagent_readwrite
+        - ALTER DEFAULT PRIVILEGES FOR ROLE kagent_owner IN SCHEMA kagent GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO kagent_readwrite
+        - ALTER DEFAULT PRIVILEGES FOR ROLE kagent_owner IN SCHEMA kagent GRANT USAGE, SELECT, UPDATE ON SEQUENCES TO kagent_readwrite
+        - ALTER DEFAULT PRIVILEGES FOR ROLE kagent_owner IN SCHEMA kagent GRANT EXECUTE ON ROUTINES TO kagent_readwrite
+        - ALTER DEFAULT PRIVILEGES FOR ROLE kagent_owner IN SCHEMA kagent GRANT USAGE ON TYPES TO kagent_readwrite
+  postgresql:
+    pg_hba:
+      - hostssl {{ $db }} kagent_owner_user,kagent_readwrite_user all cert
+      - host all all all reject
+  enableSuperuserAccess: false
+  resources:
+    {{- toYaml $c.resources | nindent 4 }}
+  {{- $backup := (dict "backup" .Values.cnpg.backup "name" $name "namespace" .Release.Namespace) }}
+  {{- with include "kagent.cnpgBackupSpec" $backup }}
+  {{- . | nindent 2 }}
+  {{- end }}
+{{- with include "kagent.cnpgBackupSchedule" $backup }}
+---
+{{ . }}
+{{- end }}
+{{- end }}

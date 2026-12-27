@@ -1,0 +1,28 @@
+{{- /*
+Who may sign in to the database of an Organization's agent runtime
+(organization-postgres.yaml): the Job and the ExternalSecret of
+_postgres-client-ca.tpl, which says how they work, with the ServiceAccount and
+the trust anchor they need. The client is the runtime's controller.
+
+The secret store `openbao` of the namespace is the Organization's own; the store
+admits the Job's ServiceAccount by its name suffix -secrets-birth.
+
+The Secret is entry kagent-postgres-client-ca of the exception register
+(scripts/secret-guard-baselines/secret-object-register.yaml).
+*/ -}}
+{{- include "kagent.validate" . }}
+{{- if and (not .Values.cluster) .Values.database.create }}
+{{- $sa := printf "%s-secrets-birth" .Release.Name }}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $sa }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: secrets-birth
+    catalyst.openova.io/component: postgres-client-ca
+automountServiceAccountToken: false
+{{ include "openova.openbao.listenerTrust" (dict "name" (printf "%s-openbao-ca" $sa) "namespace" .Release.Namespace) }}
+---
+{{ include "kagent.postgresClientCA" (dict "ctx" . "entry" "kagent-postgres-client-ca" "instance" .Release.Name) }}
+{{- end }}

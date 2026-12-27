@@ -115,7 +115,7 @@ func isVClusterControlPlane(labels, annotations map[string]string) bool {
 // platformStack) so the stack never eats into what the customer bought; the
 // same split applies here. The stack is overhead the Sovereign delivers, not
 // usage the customer bought, so it must not become k8s.* meter rows on the
-// customer's source. Measured on hw307 (Acme Walk, plan S, 2026-09-10):
+// customer's source. Measured on a live Organization (plan S, 2026-09-10):
 // keycloak 1 CPU / 2Gi, its postgresql 500m / 512Mi, agenity 1005m / 2064Mi
 // and the oidc-gate 50m / 64Mi were all rows on the customer's source.
 //
@@ -131,7 +131,10 @@ func isVClusterControlPlane(labels, annotations map[string]string) bool {
 //     oidc-gate Deployment stamps (its pod template carries no instance label);
 //   - cnpg.io/cluster ending in -newapi-pg — the CNPG operator labels the
 //     bp-newapi database pods and PVCs with the Cluster name the chart fixes
-//     as <fullname>-newapi-pg and propagates no Helm label to them.
+//     as <fullname>-newapi-pg and propagates no Helm label to them;
+//   - the Organization's agent runtime (ADR-0030 M7), which the Organization
+//     controller installs: release bp-kagent, and its database by the exact
+//     cnpg.io/cluster name the chart fixes, kagent-postgres.
 //
 // bp-wordpress-tenant and bp-stalwart-tenant are the customer's purchase and
 // stay metered, as does anything else a customer installs from the catalog —
@@ -146,13 +149,15 @@ const (
 	cnpgClusterLabel  = "cnpg.io/cluster"
 	newapiCNPGSuffix  = "-newapi-pg"
 	oidcGateChartName = "bp-oidc-gate"
+	// agentRuntimeCNPG is the Cluster name of the agent runtime's database.
+	agentRuntimeCNPG = "kagent-postgres"
 )
 
 var (
 	// platformStackReleases are the HelmRelease names the BSS door renders for
 	// every Organization (organization_gitops.go orgTenantTemplates, minus the
-	// customer's purchase).
-	platformStackReleases = map[string]bool{"bp-keycloak": true, "bp-newapi": true, "bp-openclaw": true, "bp-agenity": true}
+	// customer's purchase) and the one of the Organization controller (bp-kagent).
+	platformStackReleases = map[string]bool{"bp-keycloak": true, "bp-newapi": true, "bp-openclaw": true, "bp-agenity": true, "bp-kagent": true}
 	// platformStackCharts are the chart-fixed app.kubernetes.io/name values of
 	// the OpenOva-authored charts in that stack, independent of release name.
 	platformStackCharts = map[string]bool{"bp-newapi": true, "bp-openclaw": true, "bp-agenity": true, oidcGateChartName: true}
@@ -165,7 +170,7 @@ func isPlatformStack(labels map[string]string) bool {
 	if platformStackReleases[labels[instanceLabel]] || platformStackCharts[labels[nameLabel]] {
 		return true
 	}
-	if c := labels[cnpgClusterLabel]; c != "" && strings.HasSuffix(c, newapiCNPGSuffix) {
+	if c := labels[cnpgClusterLabel]; c == agentRuntimeCNPG || strings.HasSuffix(c, newapiCNPGSuffix) {
 		return true
 	}
 	return false

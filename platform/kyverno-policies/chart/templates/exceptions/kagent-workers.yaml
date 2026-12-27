@@ -1,0 +1,31 @@
+{{- /*
+kagent-workers.yaml - the gVisor workers of an Organization's agent runtime are
+exempt from probes-present and flux-managed. The Substrate's ate-controller
+makes one Deployment per WorkerPool: its API has no field for a probe, and the
+Deployment is the controller's, not Flux's (Flux manages the WorkerPool). Only
+a Deployment whose Pods carry the Substrate's own label ate.dev/worker-pool, in
+a namespace the Organization controller made for one Organization's workers
+(core/controllers/organization/internal/gitops/agent_runtime.go). That
+namespace does not carry openova.io/organization, because the UserAccess
+controller gives an Organization's members their role in every namespace with
+that label, so the policies' own exclusion of Organization namespaces does not
+apply. The engine honours an exception only in this namespace
+(namespace-exceptions.yaml).
+*/ -}}
+apiVersion: policies.kyverno.io/v1
+kind: PolicyException
+metadata:
+  name: kagent-workers
+  namespace: catalyst-policy-exceptions
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: policy-exceptions
+spec:
+  policyRefs:
+    - name: probes-present
+      kind: ValidatingPolicy
+    - name: flux-managed
+      kind: ValidatingPolicy
+  matchConditions:
+    - name: scope
+      expression: "object.metadata.?namespace.orValue('').startsWith('organization-agent-worker-pool-') && object.kind == 'Deployment' && 'ate.dev/worker-pool' in object.spec.template.metadata.?labels.orValue({})"

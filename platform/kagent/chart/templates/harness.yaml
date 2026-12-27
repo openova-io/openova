@@ -7,9 +7,16 @@ the upstream chart writes them. The workers run under gVisor
 name this pool and namespace, so the ActorTemplates of another Organization do
 not select its workers. The workers' Pods carry policy.cilium.io/enforced, so
 the worker network policy below is what admits their traffic.
+
+workerPool.namespace set: the workers run in that namespace, because Pod Security
+baseline, the level of an Organization's namespace, refuses the gVisor worker
+(docs/ledger/plan/spikes/AIP-030.md). The Harness can name a pool of its own
+namespace only, so a pool of the same name stays here with no worker, and the
+pool that runs them keeps the placement labels of this one (T2, attempt 3).
 */ -}}
 {{- if not .Values.cluster }}
 {{- $wp := .Values.workerPool }}
+{{- $workers := include "kagent.workerNamespace" . }}
 apiVersion: api.kagent.dev/v1alpha3
 kind: Harness
 metadata:
@@ -24,18 +31,19 @@ spec:
       name: kagent-default
     snapshotPolicy:
       location: s3://ate-snapshots/kagent/
+{{- range $namespace := list $.Release.Namespace $workers | uniq }}
 ---
 apiVersion: ate.dev/v1
 kind: WorkerPool
 metadata:
   name: kagent-default
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ $namespace }}
   labels:
-    {{- include "kagent.labels" (dict "name" "kagent-default" "ctx" .) | nindent 4 }}
+    {{- include "kagent.labels" (dict "name" "kagent-default" "ctx" $) | nindent 4 }}
     kagent.dev/worker-pool-name: kagent-default
-    kagent.dev/worker-pool-namespace: {{ .Release.Namespace }}
+    kagent.dev/worker-pool-namespace: {{ $.Release.Namespace }}
 spec:
-  replicas: {{ int $wp.replicas }}
+  replicas: {{ ternary (int $wp.replicas) 0 (eq $namespace $workers) }}
   workerImage: {{ printf "%s@%s" $wp.image.repository $wp.image.digest | quote }}
   sandboxClasses:
     - name: gvisor
@@ -44,9 +52,9 @@ spec:
   template:
     labels:
       policy.cilium.io/enforced: "true"
+      app.kubernetes.io/instance: {{ $.Release.Name }}
     serviceAccountName: kagent-default
     resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
+      {{- toYaml $wp.resources | nindent 6 }}
+{{- end }}
 {{- end }}

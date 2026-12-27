@@ -672,6 +672,7 @@ func newAgentSpaceFixture(t *testing.T, objs ...client.Object) *agentSpaceFixtur
 			Data: map[string]string{"config.yaml": routerBase(testOrgControllerID)}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "ate-system", Name: "k8s-credential-provider-namespace-policy"},
 			Data: map[string]string{"namespace-policy.yaml": injectorPolicyBase}},
+		databaseClientsSeed(),
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(base, objs...)...).Build()
 	sub := newFakeSubstrate()
@@ -1221,6 +1222,7 @@ func agentSpaceReconciler(t *testing.T, refuse bool, org *orgapi.Organization) (
 			Data: map[string]string{"namespace-policy.yaml": injectorPolicyBase}},
 		&corev1.ConfigMap{ObjectMeta: metav1.ObjectMeta{Namespace: "ate-system", Name: AgentSpaceNamesConfigMap},
 			Data: map[string]string{org.Spec.Slug: string(org.UID)}},
+		databaseClientsSeed(),
 	).WithInterceptorFuncs(interceptor.Funcs{
 		Delete: func(ctx context.Context, cl client.WithWatch, obj client.Object, opts ...client.DeleteOption) error {
 			if _, rb := obj.(*rbacv1.RoleBinding); rb && refuse {

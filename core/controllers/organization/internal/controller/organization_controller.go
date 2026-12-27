@@ -829,6 +829,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return fail("ManifestRenderFailed", err.Error())
 	}
+	// ADR-0030 M7: the agent runtime follows the kit's own bp-kagent release.
+	runtimeInputs, err := r.agentRuntimeInputs(ctx)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("agent runtime version unknown, nothing written: %w", err)
+	}
 	// BSS-103 — the plan-quota is sized by the committed offer. An offer that
 	// cannot be known writes nothing: what Git holds stays until it is known,
 	// and so does what the status says — only Ready turns False.
@@ -840,6 +845,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	manifests, err := gitops.Render(gitops.Inputs{
 		Offer:                     committed,
 		OrgTenant:                 tenantInputs,
+		AgentRuntime:              runtimeInputs,
 		ClasslessPlatformCredit:   credit,
 		CreditUnknown:             !creditKnown,
 		LivePlanQuotaHard:         liveHard,
@@ -1198,6 +1204,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if ownCond, ok := r.ownDomainValidatedCondition(ctx, &org); ok {
 		conds = append(conds, ownCond)
 	}
+	// The agent runtime is read back from its release and is no part of Ready.
+	conds = append(conds, r.agentRuntimeCondition(ctx, org.Spec.Slug, runtimeInputs))
 	desired := orgapi.OrganizationStatus{
 		VCluster: vclusterStatusFor(org.Spec.Slug, r.HostCluster, vcPhase),
 		KeycloakGroup: orgapi.KeycloakGroupStatus{

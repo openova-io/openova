@@ -38,6 +38,7 @@ SHELL_TESTS=(
   decision-admission.sh
   job-stamped-at-create.sh
   base-workspace-window-now.sh
+  kagent-workers-exception.sh
 )
 
 # step <label> <command...>

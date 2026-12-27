@@ -210,6 +210,11 @@ type Inputs struct {
 	// (storetls.StageOf); a stage that disagrees with the address, or neither
 	// value given, fails the render: there is no default.
 	OpenBaoListenerStage string
+
+	// AgentRuntime is the Organization's agent runtime (bp-kagent), nil while
+	// the kit has not installed the shared half of that chart: the tree is then
+	// rendered without it.
+	AgentRuntime *AgentRuntimeInputs
 }
 
 // RetiredPlanFlexi is the pay-per-use plan the commercial model retired
@@ -866,7 +871,7 @@ var platformStack = []platformStackWorkload{
 		Containers: []containerShape{{RequestsCPU: "500m", RequestsMemory: "512Mi", LimitsCPU: "500m", LimitsMemory: "512Mi"}},
 	},
 	{
-		Name: "bp-agenity-0", Release: "bp-agenity",
+		Name: agenityRelease + "-0", Release: agenityRelease,
 		Source: "products/agenity/chart/values.yaml resources (chepherd) and toolIdentity.resources (tool-identity, rendered under openovaMCP.enabled); " +
 			"workspace-home and tool-identity-init are unsized in templates/statefulset.yaml and take the LimitRange defaults",
 		Containers: []containerShape{
@@ -876,7 +881,7 @@ var platformStack = []platformStackWorkload{
 		Inits: []containerShape{{}, {}}, // workspace-home, tool-identity-init → LimitRange defaults of the plan
 	},
 	{
-		Name: "oidc-gate-agenity-<slug>", Release: "bp-agenity",
+		Name: "oidc-gate-agenity-<slug>", Release: agenityRelease,
 		Source:     "products/agenity/chart/values.yaml oidcGate.resources",
 		Surge:      true,
 		Containers: []containerShape{{RequestsCPU: "50m", RequestsMemory: "64Mi", LimitsCPU: "50m", LimitsMemory: "64Mi"}},
@@ -2566,6 +2571,9 @@ type renderView struct {
 	// when the Organization carries the per-Organization substrate:
 	// HostAppsResources plus bp-keycloak.yaml and certificate.yaml.
 	HomeHostAppsResources []string
+
+	// AgentRuntime is nil unless the release of bp-kagent is rendered.
+	AgentRuntime *agentRuntimeView
 	// Tenant (CTL-208) is the per-Organization substrate's view; nil unless
 	// Inputs.OrgTenant is set (org_tenant.go).
 	Tenant *orgTenantView
@@ -2936,6 +2944,9 @@ func Render(in Inputs) (map[string][]byte, error) {
 	// CTL-208 — the per-Organization Keycloak and Certificate, home region
 	// only: added after the baseline copy so no other region gets them.
 	if err := addOrgTenant(files, &view, in); err != nil {
+		return nil, err
+	}
+	if err := addAgentRuntime(files, &view, in); err != nil {
 		return nil, err
 	}
 	files["vcluster/"+kubeconfigMirrorDoc] = kubeconfigMirrorTemplate

@@ -11,6 +11,8 @@
 #   4. An archive belongs to one life of a database: a Cluster that does not stand
 #      yet gets a new archive name, one that stands keeps the name it has, and the
 #      kept record names the earlier ones.
+#   5. The same holds for the database an Organization release makes for itself
+#      (database.create), in the Organization's namespace.
 #
 # Usage: bash tests/cnpg-backup-render.sh [CHART_DIR]   (helm 3, yq v4)
 export KUBECONFIG=/dev/null LC_ALL=C
@@ -100,5 +102,14 @@ while read -r name ns; do
   if [ "${got%% *}" = "$name" ]; then pass "$name: an archive without a serverName is the one of the Cluster's name"
   else fail "$name: an archive without a serverName becomes '$got'"; fi
 done < "$TMP/names"
+
+ORG=(--namespace probe-org --api-versions postgresql.cnpg.io/v1 --set database.create=true)
+helm template bp-kagent . "${ORG[@]}" "${BUCKET[@]}" "${ENDPOINT[@]}" "${REGION[@]}" > "$TMP/org.yaml"
+got="$(q "$CLUSTERS | .metadata.name + \" \" + .spec.backup.barmanObjectStore.destinationPath + \" \" + .spec.backup.retentionPolicy" "$TMP/org.yaml")"
+if [ "$got" = "kagent-postgres s3://probe-bucket/database/probe-region/probe-org 30d" ]; then pass "the Organization's database archives into its own path"; else fail "the Organization's database: backup is '$got'"; fi
+got="$(q 'select(.kind == "ScheduledBackup") | [.metadata.namespace, .spec.cluster.name, .spec.schedule] | join("|")' "$TMP/org.yaml")"
+if [ "$got" = "probe-org|kagent-postgres|0 0 2 * * *" ]; then pass "the Organization's database has a daily ScheduledBackup"; else fail "the Organization's database: ScheduledBackup is '$got'"; fi
+helm template bp-kagent . "${ORG[@]}" > "$TMP/org-off.yaml"
+if [ -z "$(q "$CLUSTERS | select(.spec | has(\"backup\")) | .metadata.name" "$TMP/org-off.yaml")" ]; then pass "the Organization's database without a bucket has no backup section"; else fail "the Organization's database has a backup section without a bucket"; fi
 
 exit "$FAIL"

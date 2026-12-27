@@ -29,6 +29,10 @@ runtimes send their traces.
 
 The kubelet's probes and kubectl port-forward come from the node and are not
 judged by these rules.
+
+kagent-postgres (the database of database.create, organization-postgres.yaml)
+stands whether networkPolicy.enabled is set or not: the user names are the same
+in every Organization, so this policy is what keeps them apart.
 */ -}}
 {{- if and (not .Values.cluster) .Values.networkPolicy.enabled }}
 {{- $gateway := include "kagent.address" .Values.modelGateway.url | fromJson }}
@@ -73,7 +77,7 @@ spec:
     {{- end }}
     - fromEndpoints:
         - matchLabels:
-            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace }}
+            k8s:io.kubernetes.pod.namespace: {{ include "kagent.workerNamespace" . }}
           matchExpressions:
             - key: k8s:ate.dev/worker-pool
               operator: Exists
@@ -162,7 +166,7 @@ apiVersion: cilium.io/v2
 kind: CiliumNetworkPolicy
 metadata:
   name: kagent-workers
-  namespace: {{ .Release.Namespace }}
+  namespace: {{ include "kagent.workerNamespace" . }}
   labels:
     {{- include "kagent.labels" (dict "name" "kagent-default" "ctx" .) | nindent 4 }}
 spec:
@@ -200,6 +204,9 @@ spec:
               protocol: TCP
     - toEndpoints:
         - matchLabels:
+            {{- if .Values.workerPool.namespace }}
+            k8s:io.kubernetes.pod.namespace: {{ .Release.Namespace }}
+            {{- end }}
             {{- include "kagent.controllerSelectorLabels" . | nindent 12 }}
       toPorts:
         - ports:
@@ -212,4 +219,60 @@ spec:
         - ports:
             - port: {{ $collector.port | quote }}
               protocol: TCP
+{{- end }}
+{{- if and (not .Values.cluster) .Values.database.create }}
+{{- $instances := int (.Values.cnpg.cluster.instances | default 1) }}
+{{- $name := "kagent-postgres" }}
+---
+# The database admits its one client, its operator, the metrics collector and,
+# with more than one instance, its own replicas; nothing else in the cluster.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    app.kubernetes.io/name: {{ $name }}
+    catalyst.openova.io/blueprint: bp-kagent
+    catalyst.openova.io/component: kagent
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: {{ $name }}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              {{- include "kagent.controllerSelectorLabels" . | nindent 14 }}
+        {{- if gt $instances 1 }}
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $name }}
+        {{- end }}
+      ports:
+        - port: 5432
+          protocol: TCP
+    # The operator reads each instance's status from its manager; without it the
+    # Cluster never becomes ready.
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: cnpg-system
+        {{- if gt $instances 1 }}
+        # A primary asks its replicas' managers whether it is cut off.
+        - podSelector:
+            matchLabels:
+              cnpg.io/cluster: {{ $name }}
+        {{- end }}
+      ports:
+        - port: 8000
+          protocol: TCP
+    - from:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: opentelemetry
+      ports:
+        - port: 9187
+          protocol: TCP
 {{- end }}

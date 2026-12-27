@@ -400,6 +400,11 @@ func (f failingReader) List(ctx context.Context, list client.ObjectList, opts ..
 	return apierrors.NewForbidden(schema.GroupResource{Resource: "pods"}, "", errors.New("RBAC: pods is forbidden"))
 }
 
+// Get: the same reader reads the kit's agent platform, which is not installed here.
+func (f failingReader) Get(_ context.Context, key client.ObjectKey, _ client.Object, _ ...client.GetOption) error {
+	return apierrors.NewNotFound(schema.GroupResource{Group: "helm.toolkit.fluxcd.io", Resource: "helmreleases"}, key.Name)
+}
+
 // (d) Pods not listable: never lower than the safe bound — per resource, the
 // larger of the live hard and plan + coredns + the given applications + the
 // whole modelled stack; platform-quota never below its live hard either.
