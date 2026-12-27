@@ -61336,7 +61336,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "The first mail of a new installation comes from the installation's own address. Before, the sender of the Organization services is read while the chart is rendered; on a new installation the value is not there yet, so the chart's fallback stands until the next upgrade, and receivers see a sender that the signature of the domain does not cover. Now the release takes the sender from the installation's settings, or waits for it, and an install without one fails with a message instead of going on with the fallback. Proof: a render without the value fails, and on a new installation the first sign-in code of the storefront carries the installation's own sender before any upgrade."
+  delivers: "The first mail of a new installation comes from the installation's own address. Before, the sender of the Organization services is read while the chart is rendered; on a new installation the value is not there yet, so the chart's fallback, the parent's sender, stands until the next upgrade, and receivers see a sender that the signature of the installation's domain does not cover. Now the first install already gets the installation's own sender, and the parent's sender stands only where the parent carries the mail. Proof: a test of the chart renders a first install and finds the installation's own sender, and on a new installation the first sign-in code of the storefront carries the installation's own sender before any upgrade."
 - id: FND-620
   title: "The documents describe the cutover steps that exist"
   area: FND
@@ -61387,3 +61387,78 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "The gate can say yes to an installation again. Eight required checks (ACC-G04, ACC-G07, ACC-G08, ACC-G09, ACC-G10, ACC-G16, ACC-G17 and INF-G12) are recorded as failed in every gate run on our own machines, because the browser step runs only on hosted machines and no other route exists. Now a Job on the parent, the route the other live checks already take, runs the browser harness: its image holds the browser and the test folder by digest, it makes its test users, signs them in, runs the checks, removes the users also after a failure, and returns the results, which the gate puts into its record. A check that did not run is still a failure. Proof: a gate run on our own machines records a real result for each of the eight, and no test user is left behind."
+- id: AIP-621
+  title: "A new installation's model gateway can read the keys that verify agent tokens"
+  area: AIP
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An agent in an Organization's workspace gets an answer from the model gateway with its own token. Before, the network baseline of the control plane's namespace did not admit the model gateway's controller to the control-plane API, so the gateway never got the signers' keys and answered 401 to every agent token, on every installation. Measured on 27 December on two installations: the gateway's token policy model-auth stands at PartiallyValid because the key set is not available, its controller's requests time out, and the gate checks AIP-G05 and AIP-G09 are red. Now one more network policy admits exactly that controller to exactly that port. Proof on a new installation: model-auth is accepted without a remark, a valid agent token passes the gateway's token check, and a request without a valid token still gets 401. Whether a model answers behind the gateway depends on its credential and is not part of this task."
+- id: ACC-626
+  title: "Gate check ACC-G14 creates a session pod that the session-pod policy admits"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The required check ACC-G14 can pass on an installation whose remote sessions work. Before, the check (30 November) and the policy access-session-pods (6 December) disagreed: the policy refuses the pod that the check makes, for its containers, its volumes, its images and the mount of the credential, while it admits the pods that the controller makes for real sessions. So the check was red on every installation, and nothing judged its pod against the policy. Now the check makes a pod of the shape the controller makes, the policy itself does not change, and a test judges the check's pod with the policy rendered from the chart, also when only one of the two changes. Proof: that test is red on the state before, and ACC-G14 is green in a gate run on an installation."
+- id: FND-622
+  title: "The gate's required checks run on a standing installation before a release, and what a fresh one shares is repaired"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A release is not the first place where a required check of the acceptance gate runs. On 27 December 45 required checks had never been in a record, so nobody knew their result, and a check that is wrong itself can be repaired only before the release, because the counting run takes the checks of the release's commit. The required checks are run on a standing installation before the release, without the child walk and with the test users removed afterwards. Each check that fails is read to its cause: a cause that a fresh installation shares is repaired before the release under a task of its own, a cause that only the standing installation has is written down with its reason. Such a trial never counts as the gate's record. Proof: a list with a result and a cause for every required check, and each shared cause names its merged repair."
