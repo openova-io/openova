@@ -1,13 +1,7 @@
 <script lang="ts">
   import PortalShell from './PortalShell.svelte';
-  import { getDomains, type User, type Org, type Domain } from '../lib/api';
-
-  let domains = $state<Domain[]>([]);
-
-  async function loadDomains(org: Org | null) {
-    if (!org) return;
-    try { domains = await getDomains(org.id); } catch { /* empty */ }
-  }
+  import DomainList from './DomainList.svelte';
+  import type { User, Org } from '../lib/api';
 </script>
 
 <PortalShell activePage="domains">
@@ -30,30 +24,11 @@
         </div>
       </div>
 
-      {#if domains.length > 0}
-        <div class="mt-4 flex flex-col gap-3">
-          {#each domains as domain}
-            <div class="rounded-xl border border-[var(--color-border)] bg-[var(--color-surface)] p-5">
-              <div class="flex items-center justify-between">
-                <div>
-                  <p class="font-mono text-sm text-[var(--color-text-strong)]">{domain.domain}</p>
-                  <p class="text-xs text-[var(--color-text-dim)]">Custom domain</p>
-                </div>
-                <span class="rounded-full px-2.5 py-0.5 text-xs
-                  {domain.dns_status === 'verified' ? 'bg-[var(--color-success)]/15 text-[var(--color-success)]' : 'bg-[var(--color-warn)]/15 text-[var(--color-warn)]'}">
-                  {domain.dns_status}
-                </span>
-              </div>
-            </div>
-          {/each}
-        </div>
-      {/if}
+      <DomainList orgId={org.id} />
 
       <button class="mt-4 rounded-xl border border-dashed border-[var(--color-border)] bg-[var(--color-surface)] px-6 py-4 text-sm text-[var(--color-text-dim)] hover:border-[var(--color-accent)] hover:text-[var(--color-accent)] w-full transition-colors">
         + Connect Custom Domain
       </button>
-
-      {@const _ = loadDomains(org)}
     {/if}
   {/snippet}
 </PortalShell>
