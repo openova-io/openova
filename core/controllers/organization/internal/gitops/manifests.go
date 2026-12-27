@@ -2679,6 +2679,8 @@ func ceilDiv(n, d int64, unit string) string {
 //     CiliumNetworkPolicy cannot be applied into the CRD-less vcluster apiserver.
 //   - host-apps/org-fence.yaml + host-apps/org-fence-api.yaml are the
 //     Organization fence (NET-170, see orgFenceTemplate), in the same tree.
+//   - host-apps/agenity-model-trial-fence.yaml is the fence of the model trial
+//     (AIP-620, see modelTrialFenceTemplate), in the same tree.
 //   - host-apps/eso-stores.yaml is the namespace's External Secrets reader:
 //     ServiceAccount eso-reader and SecretStore openbao (SEC-205, see
 //     esoStoresTemplate), in the same tree.
@@ -2897,6 +2899,8 @@ func Render(in Inputs) (map[string][]byte, error) {
 	// NET-170 — the Organization fence (see orgFenceTemplate).
 	files["vcluster/host-apps/"+orgFenceDoc] = orgFenceTemplate
 	files["vcluster/host-apps/"+orgFenceAPIDoc] = orgFenceAPITemplate
+	// AIP-620 — the fence of the model trial (see modelTrialFenceTemplate).
+	files["vcluster/host-apps/"+modelTrialFenceDoc] = modelTrialFenceTemplate
 	// SEC-205 — the namespace's External Secrets reader (see esoStoresTemplate).
 	files["vcluster/host-apps/"+esoStoresDoc] = esoStoresTemplate
 	// #4991 — the kubeConfig-targeted apps Kustomization applies INTO the Org
@@ -2919,7 +2923,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 	// Kustomization's `kustomize build ./vcluster/host-apps` enumerates the CNP
 	// + provisioning RBAC + the fence + the External Secrets reader
 	// deterministically.
-	hostAppsResources := []string{ciliumNetworkPolicyDoc, provisioningRBACDoc, orgFenceDoc, orgFenceAPIDoc, esoStoresDoc}
+	hostAppsResources := []string{ciliumNetworkPolicyDoc, provisioningRBACDoc, orgFenceDoc, orgFenceAPIDoc, modelTrialFenceDoc, esoStoresDoc}
 	// NET-171 — the fence's exception for the authorization listener of the
 	// open-banking product, only in an Organization that declares the product
 	// (orgFenceAuthzTemplate).
