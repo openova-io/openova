@@ -792,6 +792,12 @@ jobs:
       - name: 'chart-strict-yaml | No published chart renders a manifest in which a mapping key stands twice, at its defaults, its own value files and the values of the kit'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/chart-strict-yaml
+      - name: 'api-format | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/api-format
+      - name: 'api-format | Every Go file of the control-plane API that the change touches is in the form of gofmt'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/api-format --base HEAD^1
       - name: 'secret-guards | a randAlphaNum added to a real chart template fails G2'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |
