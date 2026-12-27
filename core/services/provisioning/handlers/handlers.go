@@ -54,7 +54,7 @@ type Handler struct {
 	Jobs jobStore
 
 	// TenantURL is the tenant service, which says who may change an
-	// Organization (caller.go). Empty: DefaultTenantURL.
+	// Organization (caller.go). Empty: orgroutes.DefaultURL.
 	TenantURL string
 
 	// day2Cancels tracks in-flight day-2 job wait contexts so tenant.deleted

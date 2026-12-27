@@ -31,10 +31,6 @@ import (
 	"github.com/openova-io/openova/core/services/shared/orgroutes"
 )
 
-// DefaultTenantURL is the tenant service as the chart deploys it
-// (products/catalyst/chart/templates/org-services/configmap.yaml, TENANT_URL).
-const DefaultTenantURL = "http://organizations.org-services.svc.cluster.local:8083"
-
 const (
 	msgNotMember         = "not a member of this organization"
 	msgTenantUnavailable = "your organization could not be checked right now; no order was placed, please try again"
@@ -56,7 +52,7 @@ func (h *Handler) refuseUnlessOwner(r *http.Request, tenantID string) *callerRef
 	}
 	base := strings.TrimRight(h.TenantURL, "/")
 	if base == "" {
-		base = DefaultTenantURL
+		base = orgroutes.DefaultURL
 	}
 	status, members, err := readMembers(r.Context(),
 		base+orgroutes.Path(orgroutes.Members, tenantID), r.Header.Get("Authorization"))

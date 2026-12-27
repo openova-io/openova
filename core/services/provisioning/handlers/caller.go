@@ -28,8 +28,8 @@ package handlers
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -38,9 +38,9 @@ import (
 	"github.com/openova-io/openova/core/services/shared/orgroutes"
 )
 
-// DefaultTenantURL is the tenant service as the chart deploys it
-// (products/catalyst/chart/templates/org-services/configmap.yaml, TENANT_URL).
-const DefaultTenantURL = "http://organizations.org-services.svc.cluster.local:8083"
+// msgTenantUnavailable is the 502 the customer reads. The cause carries an
+// address inside the cluster or a raw error, so it goes to the log only.
+const msgTenantUnavailable = "your organization could not be checked right now; nothing was changed, please try again"
 
 // NeedsIdentity: the path is served only to a verified caller (main.go wraps
 // it in middleware.JWTAuth) — the admin and start endpoints and the day-2
@@ -83,7 +83,7 @@ func (h *Handler) callerOrganization(r *http.Request, orgID, bodySlug string) (s
 	bearer := r.Header.Get("Authorization")
 	base := strings.TrimRight(h.TenantURL, "/")
 	if base == "" {
-		base = DefaultTenantURL
+		base = orgroutes.DefaultURL
 	}
 
 	var members []struct {
@@ -110,12 +110,19 @@ func (h *Handler) callerOrganization(r *http.Request, orgID, bodySlug string) (s
 		return "", refusal
 	}
 	if record.Subdomain == "" {
-		return "", &callerRefusal{http.StatusBadGateway, "the tenant service gave the Organization no subdomain"}
+		return "", tenantUnavailable("the organization has no subdomain", "tenant_id", orgID)
 	}
 	if bodySlug != "" && bodySlug != record.Subdomain {
 		return "", &callerRefusal{http.StatusForbidden, "tenant_slug names another Organization than tenant_id"}
 	}
 	return record.Subdomain, nil
+}
+
+// tenantUnavailable logs why the tenant service gave no usable answer and is
+// the refusal the customer gets for it.
+func tenantUnavailable(cause string, detail ...any) *callerRefusal {
+	slog.Error("day-2 change: the tenant service cannot answer: "+cause, detail...)
+	return &callerRefusal{http.StatusBadGateway, msgTenantUnavailable}
 }
 
 // askTenant reads one answer of the tenant service into v. The service's own
@@ -125,12 +132,12 @@ func askTenant(ctx context.Context, address, bearer string, v any) *callerRefusa
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, address, nil)
 	if err != nil {
-		return &callerRefusal{http.StatusBadGateway, err.Error()}
+		return tenantUnavailable("the request is not built", "error", err)
 	}
 	req.Header.Set("Authorization", bearer)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return &callerRefusal{http.StatusBadGateway, fmt.Sprintf("the tenant service is not reached: %v", err)}
+		return tenantUnavailable("not reached", "error", err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
@@ -140,10 +147,10 @@ func askTenant(ctx context.Context, address, bearer string, v any) *callerRefusa
 	case resp.StatusCode == http.StatusForbidden || resp.StatusCode == http.StatusNotFound:
 		return &callerRefusal{http.StatusForbidden, "not a member of this organization"}
 	case resp.StatusCode != http.StatusOK:
-		return &callerRefusal{http.StatusBadGateway, fmt.Sprintf("the tenant service answered %d", resp.StatusCode)}
+		return tenantUnavailable("unexpected status", "url", address, "status", resp.StatusCode)
 	}
 	if err := json.Unmarshal(body, v); err != nil {
-		return &callerRefusal{http.StatusBadGateway, fmt.Sprintf("the tenant service answer is not read: %v", err)}
+		return tenantUnavailable("the answer is not read", "url", address, "error", err)
 	}
 	return nil
 }

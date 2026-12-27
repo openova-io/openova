@@ -23,7 +23,7 @@ import (
 // hit these endpoints; the gateway does not expose /tenant/admin or
 // /auth/admin.
 type Enricher struct {
-	TenantURL string // e.g. http://tenant.org-services.svc.cluster.local:8083
+	TenantURL string // e.g. http://organizations.org-services.svc.cluster.local:8083
 	AuthURL   string // e.g. http://auth.org-services.svc.cluster.local:8081
 	// ParentZone is the Sovereign's org-pool parent domain (e.g.
 	// "omani.homes" / "talents.scope") used to render WorkspaceURL.

@@ -10,6 +10,7 @@ import (
 	"github.com/openova-io/openova/core/services/shared/db"
 	"github.com/openova-io/openova/core/services/shared/health"
 	"github.com/openova-io/openova/core/services/shared/middleware"
+	"github.com/openova-io/openova/core/services/shared/orgroutes"
 	"github.com/valkey-io/valkey-go"
 )
 
@@ -43,7 +44,7 @@ func main() {
 	// Service URLs (all in same K8s namespace).
 	authURL := getEnv("AUTH_URL", "http://auth:8081")
 	catalogURL := getEnv("CATALOG_URL", "http://catalog:8082")
-	tenantURL := getEnv("TENANT_URL", "http://organization:8083")
+	tenantURL := getEnv("TENANT_URL", orgroutes.DefaultURL)
 	provisioningURL := getEnv("PROVISIONING_URL", "http://provisioning:8084")
 	billingURL := getEnv("BILLING_URL", "http://billing:8085")
 	domainURL := getEnv("DOMAIN_URL", "http://domain:8086")

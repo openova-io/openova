@@ -15,6 +15,14 @@ import (
 	"strings"
 )
 
+// DefaultURL is the address of the tenant service when TENANT_URL is not set:
+// the Service the chart creates
+// (products/catalyst/chart/templates/org-services/organization.yaml). Every
+// service that asks the tenant service takes its default from here. The chart
+// test products/catalyst/chart/tests/tenant-service-default-address.sh compares
+// it with the rendered Service.
+const DefaultURL = "http://organizations.org-services.svc.cluster.local:8083"
+
 const (
 	// Members lists the members of Organization {id}: user_id and role.
 	Members = "/tenant/orgs/{id}/members"
