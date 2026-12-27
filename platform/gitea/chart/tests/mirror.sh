@@ -11,11 +11,17 @@
 #   1b. one region as the kit delivers it: an empty Flux variable reaches the
 #      chart as null, and the render is still that of case 1, without "<nil>"
 #   2. the writer of two regions: allowedDomains names the follower's stub
-#      Service, and one backfill CronJob renders in the shape below: it is
-#      repeated until the followers are in step and never gives up (SOV-613)
-#   2b. the script of case 2 against a stub of the two Git servers: a follower
-#      that comes late fails one run and the next one fills it; a run with all in
-#      step only reads; a follower that stays behind fails the run
+#      Service, and one backfill renders: it is repeated until the followers
+#      are in step and never gives up (SOV-613)
+#   2b. what the rendered object does, against a stub of the two Git servers: a
+#      follower that comes late fails one run and a later one fills it; a run
+#      with all in step only reads; a follower that stays behind fails the run
+#   2c. no push over a commit that only the follower holds: a follower ahead of
+#      the writer, and a writer installed anew against a follower with history,
+#      keep their commits and fail the run; the other repositories are filled
+#   2d. an archived repository (423) is left out and one that fails does not stop
+#      the run: the repositories after them are filled
+#   2e. the shape of the CronJob and the text of its script
 #   3. three regions: one host per follower, comma separated
 #   4. a follower (platformRepos.follower true): empty, no CronJob
 #   5. a region that is not the writer (writerRegionId names another): no CronJob
@@ -67,8 +73,159 @@ if grep -q -F '<nil>' "$TMP/null.yaml"; then fail "one region (null followers): 
 echo "[mirror] Case 2: the writer of two regions"
 render "$TMP/two.yaml" --set mirror.followers=hw-b-rtz-prod --set platformRepos.regionId=hw-a-rtz-prod --set platformRepos.writerRegionId=hw-a-rtz-prod
 [ "$(domains "$TMP/two.yaml")" = "gitea-hw-b-rtz-prod.gitea.svc.cluster.local" ] || fail "two regions: allowedDomains is '$(domains "$TMP/two.yaml")'"
+yq 'select((.kind == "CronJob" or .kind == "Job") and .metadata.labels["catalyst.openova.io/component"] == "gitea-mirror-backfill")' "$TMP/two.yaml" > "$TMP/job.yaml"
+kind="$(yq '.kind' "$TMP/job.yaml")"
+case "$kind" in
+  CronJob) yq '.spec.jobTemplate.spec.template.spec.containers[0].args[0]' "$TMP/job.yaml" > "$TMP/script.sh" ;;
+  Job) yq '.spec.template.spec.containers[0].args[0]' "$TMP/job.yaml" > "$TMP/script.sh" ;;
+  *) fail "two regions: want one backfill, have '$kind'" ;;
+esac
+
+echo "[mirror] Case 2b: a follower that comes late, against a stub of the two Git servers"
+BIN="$TMP/bin"; STATE="$TMP/state"; RUN="$TMP/run"
+mkdir -p "$BIN" "$RUN/admin"
+printf 'stub' > "$RUN/admin/username"
+printf 'stub' > "$RUN/admin/password"
+printf '#!/bin/sh\nexit 0\n' > "$BIN/sleep"
+# The repositories of the organisation acme. $STATE holds: up (the follower
+# answers), org (it has the organisation), names (the writer's repositories in
+# the order of its search), writer/<name> and follower/<name> (the commits of main,
+# the head last; an empty file is a repository without a commit), mirror/<name>,
+# archived/<name>, broken/<name> (its mirrors answer 500), stuck (a push carries
+# nothing). A push is forced: the follower's commits become the writer's. Every
+# call is written to calls.
+cat > "$BIN/curl" <<'STUB'
+#!/bin/sh
+out=/dev/null; method=GET; url=; data=
+while [ $# -gt 0 ]; do
+  case "$1" in
+    -o) out=$2; shift ;;
+    -X) method=$2; shift ;;
+    --data) data=${2#@}; shift ;;
+    http://*) url=$1 ;;
+  esac
+  shift
+done
+say() { printf '%s' "$2" > "$out"; printf '%s' "$1"; exit 0; }
+echo "$method $url" >> "$STATE/calls"
+case "$url" in
+  http://gitea-b.*) [ -e "$STATE/up" ] || { printf 000; exit 7; }; side=follower ;;
+  *) side=writer ;;
+esac
+path=${url#*/api/v1}
+case "$side $method $path" in
+  *" GET /user") say 200 '{}' ;;
+  "writer GET /repos/search?limit=50&page=1")
+    all=
+    for n in $(cat "$STATE/names"); do
+      a=false; [ ! -e "$STATE/archived/$n" ] || a=true
+      all="$all${all:+,}{\"full_name\":\"acme/$n\",\"private\":true,\"archived\":$a,\"default_branch\":\"main\",\"owner\":{\"login\":\"acme\"}}"
+    done
+    say 200 "{\"data\":[$all]}" ;;
+  "writer GET /repos/search"*) say 200 '{"data":[]}' ;;
+  "writer GET /orgs/acme") say 200 '{"visibility":"private"}' ;;
+  "follower GET /orgs/acme") if [ -e "$STATE/org" ]; then say 200 '{}'; else say 404 '{}'; fi ;;
+  "follower POST /orgs") : > "$STATE/org"; say 201 '{}' ;;
+  "follower POST /orgs/acme/repos") : > "$STATE/follower/$(jq -r .name "$data")"; say 201 '{}' ;;
+  *" /repos/acme/"*) ;;
+  *) say 500 '{}' ;;
+esac
+n=${path#/repos/acme/}; rest=${n#"${n%%/*}"}; n=${n%%/*}
+[ -e "$STATE/$side/$n" ] || say 404 '{}'
+case "$side $method $rest" in
+  *" GET ") say 200 '{"default_branch":"main"}' ;;
+  *" GET /branches/main")
+    [ -s "$STATE/$side/$n" ] || say 404 '{}'
+    say 200 "{\"commit\":{\"id\":\"$(tail -n 1 "$STATE/$side/$n")\"}}" ;;
+  "writer GET /git/commits/"*)
+    c=${rest#/git/commits/}
+    if grep -q -x "${c%%\?*}" "$STATE/writer/$n"; then say 200 '{}'; else say 404 '{}'; fi ;;
+  "writer "*" /push_mirrors"*) [ ! -e "$STATE/broken/$n" ] || say 500 '{}' ;;
+esac
+case "$side $method $rest" in
+  "writer GET /push_mirrors")
+    if [ -e "$STATE/mirror/$n" ]; then say 200 "[{\"remote_address\":\"http://gitea-b.gitea.svc.cluster.local:3000/acme/$n.git\"}]"; else say 200 '[]'; fi ;;
+  "writer POST /push_mirrors"*)
+    [ ! -e "$STATE/archived/$n" ] || say 423 '{}'
+    if [ "$rest" = /push_mirrors ]; then : > "$STATE/mirror/$n"; say 201 '{}'; fi
+    [ -e "$STATE/stuck" ] || [ ! -e "$STATE/mirror/$n" ] || cp "$STATE/writer/$n" "$STATE/follower/$n"
+    say 200 '{}' ;;
+  *) say 500 '{}' ;;
+esac
+STUB
+chmod +x "$BIN/curl" "$BIN/sleep"
+sed -e "s#/etc/gitea-admin#$RUN/admin#g" -e "s#/tmp/#$RUN/#g" "$TMP/script.sh" > "$TMP/stubbed.sh"
+# servers <name>...: two new servers, the follower without a copy; every
+# repository of the writer has the commits c1 and c2
+servers() {
+  rm -rf "$STATE"
+  mkdir -p "$STATE/writer" "$STATE/follower" "$STATE/mirror" "$STATE/archived" "$STATE/broken"
+  echo "$@" > "$STATE/names"
+  for n in "$@"; do printf 'c1\nc2\n' > "$STATE/writer/$n"; done
+}
+backfill() {
+  : > "$STATE/calls"
+  PATH="$BIN:$PATH" STATE="$STATE" GITEA_URL=http://gitea-http.gitea.svc.cluster.local:3000 FOLLOWERS=b \
+    WAIT_ATTEMPTS=2 INTERVAL=8h0m0s SKIP_REPOS=openova/openova sh "$TMP/stubbed.sh" > "$TMP/run.log" 2>&1
+}
+# later: what happens after a run has ended. Kubernetes starts a CronJob again;
+# a Job that has ended stays ended.
+later() {
+  if [ "$kind" = Job ]; then echo "nothing runs any more: the Job has ended" > "$TMP/run.log"; return 1; fi
+  backfill
+}
+writes() { grep -c '^POST ' "$STATE/calls" || true; }
+in_step() { cmp -s "$STATE/writer/$1" "$STATE/follower/$1"; }
+servers site
+if backfill; then fail "a run whose follower does not answer succeeds: $(cat "$TMP/run.log")"; fi
+[ "$(writes)" = "0" ] || fail "a run whose follower does not answer writes: $(cat "$STATE/calls")"
+: > "$STATE/up"
+later || fail "a follower that comes after the first run has ended is never filled: $(cat "$TMP/run.log")"
+in_step site || fail "the run after the follower came starts no push"
+later || fail "a run with everything in step fails: $(cat "$TMP/run.log")"
+[ "$(writes)" = "0" ] || fail "a run with everything in step writes: $(grep '^POST ' "$STATE/calls")"
+echo c1 > "$STATE/follower/site"
+later || fail "a run does not push to a follower that is behind a mirror in place: $(cat "$TMP/run.log")"
+in_step site || fail "a follower that is behind is not pushed to"
+: > "$STATE/follower/site"
+: > "$STATE/stuck"
+if later; then fail "a run that leaves a follower behind succeeds: $(cat "$TMP/run.log")"; fi
+grep -q -F 'NOT DONE: 1 default branches' "$TMP/run.log" || fail "a run that leaves a follower behind does not say so: $(cat "$TMP/run.log")"
+
+echo "[mirror] Case 2c: no push over a commit that only the follower holds"
+# kept <case>: after a run, site keeps the commit own of the follower, the run
+# failed and named both, and the repository after it is filled
+kept() {
+  if backfill; then fail "$1: the run succeeds: $(cat "$TMP/run.log")"; fi
+  grep -q -x own "$STATE/follower/site" || fail "$1: the commit that only the follower holds is gone: $(cat "$TMP/run.log")"
+  if grep -q '^POST .*/acme/site/push_mirrors' "$STATE/calls"; then fail "$1: a mirror or a push is started: $(grep '^POST ' "$STATE/calls")"; fi
+  grep -q 'acme/site.*commit own' "$TMP/run.log" || fail "$1: the repository and the commit are not named: $(cat "$TMP/run.log")"
+  in_step next || fail "$1: the repository after it is not filled: $(cat "$TMP/run.log")"
+}
+servers site next
+: > "$STATE/up"; : > "$STATE/org"; : > "$STATE/mirror/site"
+printf 'c1\nc2\nown\n' > "$STATE/follower/site"
+kept "a follower ahead"
+servers site next
+: > "$STATE/up"; : > "$STATE/org"
+echo readme > "$STATE/writer/site"
+printf 'c1\nc2\nown\n' > "$STATE/follower/site"
+kept "a writer installed anew"
+
+echo "[mirror] Case 2d: an archived repository and a failing one do not stop the run"
+servers old site
+: > "$STATE/up"; : > "$STATE/archived/old"
+backfill || fail "an archived repository fails the run: $(cat "$TMP/run.log")"
+in_step site || fail "the repository after an archived one is not filled: $(cat "$TMP/run.log")"
+[ ! -e "$STATE/follower/old" ] || fail "an archived repository is not left out"
+servers bad site
+: > "$STATE/up"; : > "$STATE/broken/bad"
+if backfill; then fail "a run with a failing repository succeeds: $(cat "$TMP/run.log")"; fi
+in_step site || fail "the repository after a failing one is not filled: $(cat "$TMP/run.log")"
+grep -q 'FAILED: acme/bad' "$TMP/run.log" || fail "the failing repository is not named: $(cat "$TMP/run.log")"
+
+echo "[mirror] Case 2e: the CronJob"
 [ "$(jobs "$TMP/two.yaml")" = "1" ] || fail "two regions: want one backfill CronJob, have $(jobs "$TMP/two.yaml")"
-yq 'select(.kind == "CronJob" and .metadata.labels["catalyst.openova.io/component"] == "gitea-mirror-backfill")' "$TMP/two.yaml" > "$TMP/job.yaml"
 case "$(yq '.metadata.name' "$TMP/job.yaml")" in gitea-mirror-backfill-*) ;; *) fail "the CronJob is named $(yq '.metadata.name' "$TMP/job.yaml")" ;; esac
 [ "$(yq '.metadata.annotations["helm.sh/hook"]' "$TMP/job.yaml")" = "null" ] || fail "the CronJob must not be a Helm hook (slot 10 installs with disableWait)"
 [ "$(yq 'select(.kind == "Job" and .metadata.labels["catalyst.openova.io/component"] == "gitea-mirror-backfill") | .metadata.name' "$TMP/two.yaml" | grep -c .)" = "0" ] || fail "a Job that runs once renders: it ends for good when the follower comes late"
@@ -89,12 +246,11 @@ case "$(yq '.spec.jobTemplate.spec.template.spec.containers[0].image' "$TMP/job.
 [ "$(yq '.spec.jobTemplate.spec.template.spec.containers[0].env[] | select(.name == "INTERVAL") | .value' "$TMP/job.yaml")" = "8h0m0s" ] || fail "INTERVAL is not 8h0m0s"
 [ "$(yq '.spec.jobTemplate.spec.template.spec.containers[0].env[] | select(.name == "SKIP_REPOS") | .value' "$TMP/job.yaml")" = "openova/openova" ] || fail "SKIP_REPOS is not openova/openova"
 [ "$(yq '.spec.jobTemplate.spec.template.spec.volumes[] | select(.name == "gitea-admin") | .secret.secretName' "$TMP/job.yaml")" = "gitea-admin-secret" ] || fail "the CronJob does not mount gitea-admin-secret"
-yq '.spec.jobTemplate.spec.template.spec.containers[0].args[0]' "$TMP/job.yaml" > "$TMP/script.sh"
 for text in \
   'http://gitea-%s.gitea.svc.cluster.local:3000' \
   'auto_init: false' \
   '/repos/${full}/push_mirrors' \
-  '/repos/$1/push_mirrors-sync' \
+  '/repos/${full}/push_mirrors-sync' \
   'sync_on_commit: true' \
   'remote_username: $u, remote_password: $p' \
   '/repos/${full}/branches/${branch}'; do
@@ -107,74 +263,6 @@ mirrored=$(grep -n -F 'call "${GITEA_URL}" POST "/repos/${full}/push_mirrors" /t
 grep -q -E 'while (true|:)' "$TMP/script.sh" && fail "the backfill script holds an endless loop"
 grep -q -E 'DELETE|PATCH' "$TMP/script.sh" && fail "the backfill must never change or delete a repository"
 sh -n "$TMP/script.sh" || fail "the backfill script is not valid sh"
-
-echo "[mirror] Case 2b: the script against a stub of the two Git servers"
-BIN="$TMP/bin"; STATE="$TMP/state"; RUN="$TMP/run"
-mkdir -p "$BIN" "$STATE" "$RUN/admin"
-printf 'stub' > "$RUN/admin/username"
-printf 'stub' > "$RUN/admin/password"
-printf '#!/bin/sh\nexit 0\n' > "$BIN/sleep"
-# One repository, acme/site. $STATE holds what exists: up (the follower
-# answers), org, repo, mirror, copy (the follower holds the writer's head),
-# stuck (a push carries nothing). Every call is written to calls.
-cat > "$BIN/curl" <<'STUB'
-#!/bin/sh
-out=/dev/null; method=GET; url=
-while [ $# -gt 0 ]; do
-  case "$1" in
-    -o) out=$2; shift ;;
-    -X) method=$2; shift ;;
-    http://*) url=$1 ;;
-  esac
-  shift
-done
-say() { printf '%s' "$2" > "$out"; printf '%s' "$1"; exit 0; }
-have() { if [ -e "$STATE/$1" ]; then say 200 "$2"; else say 404 '{}'; fi; }
-echo "$method $url" >> "$STATE/calls"
-case "$url" in
-  http://gitea-b.*) [ -e "$STATE/up" ] || { printf 000; exit 7; }; side=follower ;;
-  *) side=writer ;;
-esac
-case "$side $method ${url#*/api/v1}" in
-  *" GET /user") say 200 '{}' ;;
-  "writer GET /repos/search?limit=50&page=1") say 200 '{"data":[{"full_name":"acme/site","private":true,"owner":{"login":"acme"}}]}' ;;
-  "writer GET /repos/search"*) say 200 '{"data":[]}' ;;
-  "writer GET /orgs/acme") say 200 '{"visibility":"private"}' ;;
-  "writer GET /repos/acme/site") say 200 '{"default_branch":"main"}' ;;
-  "writer GET /repos/acme/site/branches/main") say 200 '{"commit":{"id":"c1"}}' ;;
-  "writer GET /repos/acme/site/push_mirrors")
-    if [ -e "$STATE/mirror" ]; then say 200 '[{"remote_address":"http://gitea-b.gitea.svc.cluster.local:3000/acme/site.git"}]'; else say 200 '[]'; fi ;;
-  "writer POST /repos/acme/site/push_mirrors") : > "$STATE/mirror"; say 200 '{}' ;;
-  "writer POST /repos/acme/site/push_mirrors-sync") [ -e "$STATE/stuck" ] || : > "$STATE/copy"; say 200 '{}' ;;
-  "follower GET /orgs/acme") have org '{}' ;;
-  "follower POST /orgs") : > "$STATE/org"; say 201 '{}' ;;
-  "follower GET /repos/acme/site") have repo '{}' ;;
-  "follower POST /orgs/acme/repos") : > "$STATE/repo"; say 201 '{}' ;;
-  "follower GET /repos/acme/site/branches/main") have copy '{"commit":{"id":"c1"}}' ;;
-  *) say 500 '{}' ;;
-esac
-STUB
-chmod +x "$BIN/curl" "$BIN/sleep"
-sed -e "s#/etc/gitea-admin#$RUN/admin#g" -e "s#/tmp/#$RUN/#g" "$TMP/script.sh" > "$TMP/stubbed.sh"
-backfill() {
-  : > "$STATE/calls"
-  PATH="$BIN:$PATH" STATE="$STATE" GITEA_URL=http://gitea-http.gitea.svc.cluster.local:3000 FOLLOWERS=b \
-    WAIT_ATTEMPTS=2 INTERVAL=8h0m0s SKIP_REPOS=openova/openova sh "$TMP/stubbed.sh" > "$TMP/run.log" 2>&1
-}
-writes() { grep -c '^POST ' "$STATE/calls" || true; }
-if backfill; then fail "a run whose follower does not answer succeeds: $(cat "$TMP/run.log")"; fi
-[ "$(writes)" = "0" ] || fail "a run whose follower does not answer writes: $(cat "$STATE/calls")"
-: > "$STATE/up"
-backfill || fail "the run after the follower came does not fill it: $(cat "$TMP/run.log")"
-[ -e "$STATE/copy" ] || fail "the run after the follower came starts no push"
-backfill || fail "a run with everything in step fails: $(cat "$TMP/run.log")"
-[ "$(writes)" = "0" ] || fail "a run with everything in step writes: $(grep '^POST ' "$STATE/calls")"
-rm "$STATE/copy"
-backfill || fail "a run does not push to a follower whose copy is missing behind a mirror in place: $(cat "$TMP/run.log")"
-rm "$STATE/copy"
-: > "$STATE/stuck"
-if backfill; then fail "a run that leaves a follower behind succeeds: $(cat "$TMP/run.log")"; fi
-grep -q -F 'NOT DONE: 1 default branches' "$TMP/run.log" || fail "a run that leaves a follower behind does not say so: $(cat "$TMP/run.log")"
 
 echo "[mirror] Case 3: three regions"
 render "$TMP/three.yaml" --set 'mirror.followers=b c'
