@@ -57,8 +57,8 @@ hasnot "nosso: no wait for a sign-in that never comes" "$TMP/nosso.txt" "openova
 # The hook: the empty-secret stop comes before the install.
 yq 'select(.kind == "Job" and .metadata.name == "*oidc-config*") | .spec.template.spec.containers[0] | (.command // []) + (.args // []) | .[]' \
   "$TMP/default.yaml" >"$TMP/hook.txt"
-stop="$(grep -nF 'if [ -z "${KC_CLIENT_SECRET:-}" ]; then' "$TMP/hook.txt" | head -1 | cut -d: -f1)"
-inst="$(grep -nE '^[^#]*wp .*core install|^[^#]*core install' "$TMP/hook.txt" | head -1 | cut -d: -f1)"
+stop="$(grep -m 1 -nF 'if [ -z "${KC_CLIENT_SECRET:-}" ]; then' "$TMP/hook.txt" | cut -d: -f1)"
+inst="$(grep -m 1 -nE '^[^#]*wp .*core install|^[^#]*core install' "$TMP/hook.txt" | cut -d: -f1)"
 if [ -n "$stop" ] && [ -n "$inst" ] && [ "$stop" -lt "$inst" ]; then pass "hook: an empty client secret stops it before the install"
 else fail "hook: stop at line [$stop], install at line [$inst]"; fi
 
