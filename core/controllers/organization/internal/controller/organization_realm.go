@@ -675,36 +675,57 @@ func (p *realmPass) identityProvider(ctx context.Context) error {
 	return p.write(ctx, http.MethodPut, providerPath+"/"+brokerAlias, overlay(have, want))
 }
 
-// members makes the accounts of the realm's three groups exactly the roster.
+// members makes the accounts of the realm exactly the roster, each in the one
+// group of its role. It looks at every account, not at the groups' members: a
+// pass cut between two writes leaves an account in no group, and an account in
+// no group still signs in.
+//
+// An account that is not on the roster, or whose address is not verified, is
+// removed: this realm keeps nothing of its own in an account, and a person on
+// the roster gets a new one at once, linked again at the next sign-in.
 func (p *realmPass) members(ctx context.Context) error {
 	want := make(map[string]string, len(p.want.Members))
 	for _, m := range p.want.Members {
 		want[strings.ToLower(strings.TrimSpace(m.Email))] = m.Group
 	}
-	placed, gone := map[string]bool{}, map[string]bool{}
+	accounts, err := p.master.accounts(ctx, p.masterTok, p.base+"/users")
+	if err != nil {
+		return err
+	}
+	in := map[string]map[string]bool{} // group -> the ids of its accounts
 	for _, group := range realmGroups {
 		users, err := p.master.groupMembers(ctx, p.masterTok, p.base, p.groupIDs[group])
 		if err != nil {
 			return err
 		}
+		in[group] = make(map[string]bool, len(users))
 		for _, u := range users {
-			email := strings.ToLower(strings.TrimSpace(u.Email))
-			switch wanted, known := want[email]; {
-			case !known:
-				if gone[u.ID] {
-					continue
-				}
-				gone[u.ID] = true
-				if err := p.write(ctx, http.MethodDelete, "/users/"+url.PathEscape(u.ID), nil); err != nil {
-					return err
-				}
-			case wanted == group:
-				placed[email] = true
-			default:
-				p.changed()
-				if _, err := p.master.adminDo(ctx, p.masterTok, http.MethodDelete, membershipPath(p.base, u.ID, p.groupIDs[group]), nil); err != nil {
-					return err
-				}
+			in[group][u.ID] = true
+		}
+	}
+	placed := map[string]bool{}
+	for _, u := range accounts {
+		group, known := want[u.address()]
+		if !known || !u.EmailVerified {
+			if err := p.write(ctx, http.MethodDelete, "/users/"+url.PathEscape(u.ID), nil); err != nil {
+				return err
+			}
+			continue
+		}
+		placed[u.address()] = true
+		// The new group comes before the old one goes: whoever is cut off
+		// between the two has a group too many, never none.
+		if !in[group][u.ID] {
+			if err := p.write(ctx, http.MethodPut, p.membership(u.ID, group), nil); err != nil {
+				return err
+			}
+		}
+		for _, other := range realmGroups {
+			if other == group || !in[other][u.ID] {
+				continue
+			}
+			if err := p.write(ctx, http.MethodDelete, p.membership(u.ID, other), nil); err != nil {
+				return err
 			}
 		}
 	}
@@ -718,11 +739,16 @@ func (p *realmPass) members(ctx context.Context) error {
 		if err != nil {
 			return err
 		}
-		if _, err := p.master.adminDo(ctx, p.masterTok, http.MethodPut, membershipPath(p.base, id, p.groupIDs[m.Group]), nil); err != nil {
+		if err := p.write(ctx, http.MethodPut, p.membership(id, m.Group), nil); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// membership is the path of one account's place in one of the realm's groups.
+func (p *realmPass) membership(userID, group string) string {
+	return "/users/" + url.PathEscape(userID) + "/groups/" + url.PathEscape(p.groupIDs[group])
 }
 
 // registrarClient keeps the client the SSO bridge registers applications with:

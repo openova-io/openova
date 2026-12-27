@@ -485,8 +485,17 @@ func TestIntegrationOrganizationRealm(t *testing.T) {
 			"registrar roles": func() {
 				e.grantClientRoles(slug, registrarClientID, "realm-management", "manage-users")
 			},
-			"stored registrar secret":        func() { delete(e.secrets.version, slug) },
-			"address editable by its holder": func() { setEmailEditors(a, "admin", "user") },
+			"stored registrar secret":           func() { delete(e.secrets.version, slug) },
+			"address editable by its holder":    func() { setEmailEditors(a, "admin", "user") },
+			"account that is not on the roster": func() { e.personIn(slug, "stranger@evil.example", password) },
+			"account whose address is not verified": func() {
+				a.raw(http.MethodPut, "users/"+a.id("users?exact=true&email=dev@acme.example"), map[string]any{"emailVerified": false})
+			},
+			"account in no group": func() {
+				var groups []kcGroup
+				a.get("groups?search="+realmGroupOps, &groups)
+				a.raw(http.MethodDelete, "users/"+a.id("users?exact=true&email=dev@acme.example")+"/groups/"+groups[0].ID, nil)
+			},
 		}
 		for name, change := range tests {
 			change()
