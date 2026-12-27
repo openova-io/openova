@@ -10,7 +10,8 @@
 # workflows that both take themselves for the first cannot start together.
 #
 # A host workflow of a pull request that waits here looks every OWNCI_HOST_REPICK seconds (host-run.sh;
-# unset = never) for another machine where it would start now (pick-host.sh -free). wait_turn then
+# unset = never) for another machine where it would start now (pick-host.sh -free, which leaves out
+# the machines given to other host workflows of the same run, OWNCI_HOST_AT). wait_turn then
 # removes its ticket and names that machine in moved. The waiting process itself decides, between
 # two tries at its own admission: a workflow is never both admitted here and given away. A
 # workflow that has already run here (OWNCI_DISK_REQUEUE) stays.
@@ -153,7 +154,7 @@ wait_turn() {
     if [ "$first" = "${ticket##*/}" ] && admit; then break; fi
     if [ "$mode" = host ] && [ "$repick" -gt 0 ] && [ "${OWNCI_DISK_REQUEUE:-0}" -eq 0 ] && [ "$waited" -ge "$repick_at" ]; then
       repick_at=$((waited + repick))
-      moved="$(sh "$here/pick-host.sh" -free "$PR" "${OWNCI_HOST_SINCE:-0}" 2> /dev/null || true)"
+      moved="$(sh "$here/pick-host.sh" -free "$PR" "${OWNCI_HOST_SINCE:-0}" "${OWNCI_HOST_AT:-}" 2> /dev/null || true)"
       if [ -n "$moved" ]; then break; fi
     fi
     [ $((waited % 300)) -ne 0 ] || echo "run-workflow: $wf waits in the queue of $mode workflows (${waited}s)"

@@ -38,13 +38,16 @@ on, so that it holds no place while it waits. The jobs of `host-jobs.txt` (the i
 on a machine itself, one at a time on each machine.
 
 **Where a host workflow runs.** All host workflows of a head queue at once, each on the machine
-where it starts soonest (`host-run.sh`, `pick-host.sh`: fewest host workflows running and waiting,
-memory over the floor, no light workflow waiting, then the load; the head's own machine unless
-another is better). Choosing takes nothing: the one place of a machine is `host.lock`, taken by that
+where it starts soonest (`host-run.sh`, `pick-host.sh`: fewest host workflows running and waiting
+(a release chain that runs there counts as one, and so does a workflow of the same run that was just
+sent there), memory over the floor, no light workflow waiting, then the load; the head's own machine unless
+another is better). A machine with less than `OWNCI_MIN_DISK_GB` (40) of free disk is passed over.
+Choosing takes nothing: the one place of a machine is `host.lock`, taken by that
 machine's own admission, so a machine never runs two and the cleanup of the local pack's leftovers
 meets no other. A host workflow that waits looks every `OWNCI_HOST_REPICK` (120) seconds for a
 machine where it would start now; it then gives its ticket up itself (exit 77, nothing of it has
-run) and is placed again. Its age goes with it.
+run) and is placed again. Its age goes with it. Before each new placement there is a pause that grows to a
+minute, and after `OWNCI_HOST_MOVES` (20) moves the workflow ends with an error that says so.
 
 **Priority, light first (the install-after-merge rule: the install is judged on main after merges and gates no merge).** While `/var/lib/ci/queue/priority` names pull requests,
 only they run: a run of any other is stopped and its head waits behind them. On a machine an

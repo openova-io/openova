@@ -9,7 +9,7 @@
 # copies the workflow's output, its job logs and its results back here. When the light machine
 # cannot be reached, or stops answering for OWNCI_LIGHT_LOST (180) seconds, the workflow runs
 # here instead (run-workflow.sh). A stop (TERM) stops the unit there. A host workflow takes its
-# age there (OWNCI_HOST_SINCE); one that gives its place up there ends with 77 here too (host-run.sh).
+# age and the place of its run's list of machines there (OWNCI_HOST_SINCE, OWNCI_HOST_AT); one that gives its place up there ends with 77 here too (host-run.sh).
 set -u
 run="$1"
 wf="$2"
@@ -67,6 +67,7 @@ if ! $SSH "root@$addr" "rm -f '$run/out-$stem.txt'; systemctl reset-failed '$u' 
   --setenv=HOME=/root --setenv=PATH=/usr/local/bin:/usr/local/sbin:/usr/bin:/usr/sbin:/bin:/sbin \
   --setenv=OWNCI_PRIORITY='${OWNCI_PRIORITY:-1.9999999999}' \
   --setenv=OWNCI_HOST_SINCE='${OWNCI_HOST_SINCE:-}' --setenv=OWNCI_HOST_REPICK='${OWNCI_HOST_REPICK:-0}' \
+  --setenv=OWNCI_HOST_AT='${OWNCI_HOST_AT:-}' \
   /bin/sh /opt/ownci/src/run-workflow.sh '$run' '$wf' '$mode' '$port'" < /dev/null; then
   echo "light-remote: $u could not be started on $name: $wf runs here"
   local_run

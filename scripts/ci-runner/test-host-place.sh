@@ -9,7 +9,10 @@
 #   4. the wait behind light workflows (OWNCI_HOST_MAX_WAIT) is paid once by a head.
 #   5. a workflow that waits on one machine is brought to the one that comes free, and the time the
 #      head has waited counts there too, before a light workflow that waits there.
-# Prints each case; exits 1 on any failure. Takes about a minute (flock and GNU date).
+#   6. host-run.sh: a workflow that is sent on again and again pauses before each placement and ends
+#      with an error after OWNCI_HOST_MOVES moves.
+#   7. light-remote.sh (the real one): the other machine is told where the run's list of machines is.
+# Prints each case; exits 1 on any failure. Takes about two minutes (flock and GNU date).
 set -u
 here="$(cd "$(dirname "$0")" && pwd)"
 
@@ -81,15 +84,20 @@ cp "$here/test-host-place.sh" "$LAB/src/"
 
 export PATH="$LAB/bin:$PATH" OWNCI_KEY="$LAB/key" OWNCI_MACHINES="$LAB/machines"
 export OWNCI_ME=a OWNCI_CI="$LAB/a/ci" OWNCI_MACHINE_ENV="$LAB/a/machine.env" OWNCI_MIN_FREE_GB=0
-unset OWNCI_HOST_MAX_WAIT OWNCI_DISK_REQUEUE OWNCI_HOST_REPICK OWNCI_HOST_SINCE
+unset OWNCI_HOST_MAX_WAIT OWNCI_DISK_REQUEUE OWNCI_HOST_REPICK OWNCI_HOST_SINCE OWNCI_HOST_AT OWNCI_HOST_MOVES
+export OWNCI_HOST_MOVE_PAUSE=1
 
+# roomy <machine>: it has the memory and the disk it needs, whatever this one has.
+roomy() { printf 'OWNCI_MIN_FREE_GB=0\nOWNCI_MIN_DISK_GB=0\n' > "$LAB/$1/machine.env"; }
+# full <machine>: it has too little free disk.
+full() { printf 'OWNCI_MIN_FREE_GB=0\nOWNCI_MIN_DISK_GB=9999999\n' > "$LAB/$1/machine.env"; }
 # fresh: three idle machines, a (this one), b and c.
 fresh() {
   rm -rf "$LAB/a" "$LAB/b" "$LAB/c" "$LAB/at" "$LAB/ran" "$LAB/moves" "$LAB/overlap"
   for m in a b c; do
     mkdir -p "$LAB/$m/ci/queue/light" "$LAB/$m/ci/queue/host" "$LAB/$m/ci/queue/running" "$LAB/$m/ci/queue/heavy"
     : > "$LAB/$m/ci/.installed"
-    echo 'OWNCI_MIN_FREE_GB=0' > "$LAB/$m/machine.env"
+    roomy "$m"
   done
   printf '# name address role\na a\nb b\nc c\n' > "$LAB/machines"
   : > "$LAB/ran"
@@ -100,11 +108,15 @@ fresh() {
 queued() { : > "$LAB/$1/ci/queue/host/1.0_0000009_$$_x"; }
 light() { : > "$LAB/$1/ci/queue/light/1.0_0000009_$$_l"; }
 # running <machine> [seconds]: a host workflow runs there, for that long or until stop_all.
-running() {
-  flock "$LAB/$1/ci/host.lock" sleep "${2:-60}" &
+running() { held "$1" host.lock "${2:-60}"; }
+# chain <machine>: a release chain runs there (run-push.sh), until stop_all.
+chain() { held "$1" push.lock 60; }
+held() {
+  # -o: the lock ends with flock itself, not with a sleep that outlives stop_all.
+  flock -o "$LAB/$1/ci/$2" sleep "$3" &
   pids="$pids $!"
   n=0
-  while flock -n "$LAB/$1/ci/host.lock" true && [ "$n" -lt 50 ]; do
+  while flock -n "$LAB/$1/ci/$2" true && [ "$n" -lt 50 ]; do
     sleep 0.1
     n=$((n + 1))
   done
@@ -154,9 +166,9 @@ want "... which is this one" c -free 8 "$old"
 rm "$LAB/c/ci/queue/host.hold" "$LAB/c/ci/.installed"
 want "... and c is not installed" none -free 7 "$old"
 : > "$LAB/c/ci/.installed"
-echo 'OWNCI_MIN_FREE_GB=9999999' > "$LAB/c/machine.env"
+printf 'OWNCI_MIN_FREE_GB=9999999\nOWNCI_MIN_DISK_GB=0\n' > "$LAB/c/machine.env"
 want "... and c has no memory" none -free 7 "$old"
-echo 'OWNCI_MIN_FREE_GB=0' > "$LAB/c/machine.env"
+roomy c
 : > "$LAB/c/down"
 want "... and c does not answer" none -free 7 "$old"
 rm "$LAB/c/down"
@@ -184,6 +196,45 @@ want "... and another one b" c 7 "$now" "$LAB/at"
 echo c > "$LAB/at/third"
 want "... and another one c" a 7 "$now" "$LAB/at"
 
+fresh
+chain a
+want "a release chain runs here: another machine" "b c" 7 "$now"
+chain b
+want "... and one runs on b" c 7 "$now"
+want "... for one that waits here: only c would start it now" c -free 7 "$now"
+queued c
+want "... and a host workflow waits on c: none" none -free 7 "$now"
+stop_all
+wait 2> /dev/null
+rm "$LAB/c/ci/queue/host/"*
+want "the chains have ended: this machine" a 7 "$now"
+
+fresh
+full a
+want "this machine has little free disk: another one" "b c" 7 "$now"
+full b
+want "... and so has b" c 7 "$now"
+want "... for one that waits here: only c" c -free 7 "$now"
+full c
+want "... and so has c, for one that waits here: none" none -free 7 "$now"
+want "... all three have: this one" a 7 "$now"
+
+# The list of the machines given to the workflows of the run, for one that waits: on this machine,
+# and on the machine where the run was started (OWNCI_HOST_AT).
+fresh
+mkdir "$LAB/at"
+echo a > "$LAB/at/first"
+echo b > "$LAB/at/second"
+want "waits here, b was just given to a sibling: c" c -free 7 "$now" "$LAB/at"
+want "... the list is named with this machine" c -free 7 "$now" "a:$LAB/at"
+want "... the list is on b" c -free 7 "$now" "b:$LAB/at"
+echo c > "$LAB/at/third"
+want "... and c was given to another: none" none -free 7 "$now" "b:$LAB/at"
+rm "$LAB/at/second" "$LAB/at/third"
+: > "$LAB/b/down"
+want "... the list is on b, which does not answer: it stays" none -free 7 "$now" "b:$LAB/at"
+want "... the list is on a machine nobody knows: it stays" none -free 7 "$now" "z:$LAB/at"
+
 # 2. A host workflow that waits here (a host workflow runs here).
 # waits <seconds> <variable=value...>: how the one that waits ended; 124 = it still waits.
 waits() {
@@ -208,6 +259,12 @@ queued c
 waits 7 OWNCI_HOST_REPICK=2
 [ "$code" -eq 124 ]
 verdict "no machine is free: it keeps its place (exit $code)" $?
+rm "$LAB/c/ci/queue/host/"*
+mkdir -p "$LAB/at"
+echo c > "$LAB/at/sibling"
+waits 7 OWNCI_HOST_REPICK=2 OWNCI_HOST_AT="a:$LAB/at"
+[ "$code" -eq 124 ]
+verdict "c is free, but a sibling was just sent there: it keeps its place (exit $code)" $?
 stop_all
 wait 2> /dev/null
 
@@ -285,6 +342,53 @@ ended 1 30
 verdict "the waiting workflow was brought to b and ran there at once (${n}s)" $?
 stop_all
 wait 2> /dev/null
+
+# 6. Every machine sends it on: three moves are allowed, with pauses of 1, 2 and 3 s.
+fresh
+mkdir -p "$LAB/six/src" "$LAB/run-8"
+echo "PR=8" > "$LAB/run-8/head.env"
+cp "$LAB/src/pick-host.sh" "$LAB/src/host-run.sh" "$LAB/six/src/"
+cat > "$LAB/six/src/run-workflow.sh" << 'EOF'
+#!/bin/sh
+echo "$OWNCI_HOST_AT" >> "$LAB/six/starts"
+exit 77
+EOF
+cp "$LAB/six/src/run-workflow.sh" "$LAB/six/src/light-remote.sh"
+: > "$LAB/six/starts"
+began="$(date +%s)"
+env OWNCI_HOST_MOVES=3 timeout 30 sh "$LAB/six/src/host-run.sh" "$LAB/run-8" x.yaml 1 > "$LAB/run-8/out" 2>&1
+code=$?
+took=$(($(date +%s) - began))
+[ "$code" -eq 1 ] && [ "$(wc -l < "$LAB/six/starts")" -eq 4 ] && grep -q '^host-run: ERROR: x.yaml did not start' "$LAB/run-8/out"
+verdict "sent on again and again: an error after three moves (exit $code, $(wc -l < "$LAB/six/starts") placements)" $?
+[ "$took" -ge 6 ] && [ "$took" -lt 20 ]
+verdict "... with a pause before each new placement (${took}s)" $?
+[ -z "$(ls "$LAB/run-8/host-at")" ]
+verdict "... and it is on no machine's list any more" $?
+[ "$(sort -u "$LAB/six/starts")" = "a:$LAB/run-8/host-at" ]
+verdict "... each placement was told where the run's list is" $?
+
+# 7. The command light-remote.sh starts the workflow with on machine b.
+mkdir -p "$LAB/seven" "$LAB/run-9"
+printf 'PR=9\nHEAD_SHA=0123456789abcdef\n' > "$LAB/run-9/head.env"
+sed -e "s#/root/.ssh/ownci_workers#$LAB/key#" -e "s#/etc/ownci/machines#$LAB/machines#g" "$here/light-remote.sh" > "$LAB/seven/light-remote.sh"
+cat > "$LAB/seven/ssh" << 'EOF'
+#!/bin/sh
+for c in "$@"; do :; done
+case "$c" in
+  *systemd-run*) printf '%s\n' "$c" > "$LAB/seven/started" ;;
+  *is-active*) echo inactive ;;
+  *ExecMainCode*) printf 'ExecMainCode=1\nExecMainStatus=77\n' ;;
+esac
+EOF
+printf '#!/bin/sh\nexit 0\n' > "$LAB/seven/rsync"
+cp "$LAB/seven/rsync" "$LAB/seven/ownci"
+chmod +x "$LAB/seven/ssh" "$LAB/seven/rsync" "$LAB/seven/ownci"
+env PATH="$LAB/seven:$PATH" OWNCI_HOST_AT="a:$LAB/run-9/host-at" \
+  timeout 60 sh "$LAB/seven/light-remote.sh" "$LAB/run-9" x.yaml 1 b host > "$LAB/run-9/out" 2>&1
+code=$?
+[ "$code" -eq 77 ] && grep -q -F -e "--setenv=OWNCI_HOST_AT='a:$LAB/run-9/host-at'" "$LAB/seven/started"
+verdict "the workflow on b is told where the run's list is, and its 77 comes back (exit $code)" $?
 
 [ "$rc" -eq 0 ] && echo "test-host-place: all as it must be" || echo "test-host-place: FAILED"
 exit "$rc"
