@@ -50,11 +50,11 @@ bridge watches for ConfigMaps with label
   1. Reads the realm JSON from `data.org-realm.json`
   2. Mints a KC admin token
   3. POST /admin/realms with the JSON (HTTP 201 on create, 409 ignore)
-  4. POST /admin/realms/sovereign/clients with `<slug>-broker` Client
-     using the same secret baked into this template (see helper
-     `bp-keycloak.tenantBrokerClientSecret` in _helpers.tpl)
-  5. PUT the broker secret into OpenBao at
-     `kv/org/<slug>/keycloak/sovereign-broker-secret`
+  4. Draws the secret of the broker client once, at random, and keeps it
+     in OpenBao at `kv/org/<slug>/keycloak/sovereign-broker-secret`
+     (ACC-641). This template carries NO secret and no rule to compute one
+  5. Gives that value to both ends: the `<slug>-broker` Client in the
+     `sovereign` realm and the `sovereign-broker` IdP of the Org realm
 
 This split keeps the realm-config in version-controlled chart values
 (operator can inspect/diff before merge) while keeping the actual KC
@@ -64,13 +64,12 @@ the first tick after the ConfigMap appears).
 
 Idempotency / persistence guarantees
 ─────────────────────────────────────
-  - `bp-keycloak.tenantBrokerClientSecret` is deterministic on
-    (Release.Name, Release.Namespace, orgSlug) so chart re-renders
+  - the ConfigMap holds no generated value, so chart re-renders
     produce identical ConfigMap bytes → no Helm churn
   - bp-sso-bridge's POST /admin/realms is idempotent: 409 on second
     call → log + continue
-  - OpenBao KV-v2 versioned write: re-applying the same secret is a
-    no-op version
+  - the broker secret is drawn once: a later tick reads it back from
+    OpenBao and changes nothing
   - Cross-Org isolation: each Org's IdP `clientId=<slug>-broker` lives
     in a distinct row in the sovereign realm's clients table → no
     collision, no privilege leak
@@ -98,8 +97,6 @@ When tenantRealms is empty (default) this template is a NO-OP.
 {{- /* ── Per-Org variable resolution ──────────────────────────────────── */}}
 {{- $slug := required (printf "tenantRealms[%d].slug is required" $idx) $org.slug -}}
 {{- $displayName := default $slug $org.displayName -}}
-{{- /* Broker client secret — deterministic per-(release, namespace, slug). */}}
-{{- $brokerSecret := include "bp-keycloak.tenantBrokerClientSecret" (dict "ctx" $ "orgSlug" $slug) -}}
 {{- /* URLs into the sovereign realm — issuer = https://auth.<sov-fqdn>/realms/sovereign. */}}
 {{- $sovIssuer := printf "https://auth.%s/realms/sovereign" $sov -}}
 {{- $sovAuthURL := printf "%s/protocol/openid-connect/auth" $sovIssuer -}}
@@ -243,7 +240,6 @@ data:
           "firstBrokerLoginFlowAlias": "first broker login auto link",
           "config": {
             "clientId": {{ printf "%s-broker" $slug | quote }},
-            "clientSecret": {{ $brokerSecret | quote }},
             "clientAuthMethod": "client_secret_post",
             "authorizationUrl": {{ $sovAuthURL | quote }},
             "tokenUrl": {{ $sovTokenURL | quote }},

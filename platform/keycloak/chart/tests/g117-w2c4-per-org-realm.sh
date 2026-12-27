@@ -166,7 +166,7 @@ assert sb['trustEmail'] is True, 'trustEmail must be True for auto-link without 
 assert sb['firstBrokerLoginFlowAlias'] == 'first broker login auto link', sb['firstBrokerLoginFlowAlias']
 cfg = sb['config']
 assert cfg['clientId'] == 'acme-broker', f\"clientId={cfg['clientId']}\"
-assert cfg['clientSecret'] and len(cfg['clientSecret']) >= 32, f\"clientSecret too short: {cfg.get('clientSecret','')}\"
+assert 'clientSecret' not in cfg, 'the chart must carry no broker secret (bp-sso-bridge makes it)'
 assert cfg['authorizationUrl'] == 'https://auth.smoke.omani.works/realms/sovereign/protocol/openid-connect/auth', cfg['authorizationUrl']
 assert cfg['tokenUrl'] == 'https://auth.smoke.omani.works/realms/sovereign/protocol/openid-connect/token', cfg['tokenUrl']
 assert cfg['userInfoUrl'] == 'https://auth.smoke.omani.works/realms/sovereign/protocol/openid-connect/userinfo', cfg['userInfoUrl']
@@ -200,7 +200,7 @@ print('ok')
 " || { echo "FAIL: displayName fallback to slug broken" >&2; exit 1; }
 echo "  PASS"
 
-echo "[g117-w2c4-per-org-realm] Case 10: multi-Org render emits one ConfigMap per entry with distinct broker secrets"
+echo "[g117-w2c4-per-org-realm] Case 10: multi-Org render emits one ConfigMap per entry, each with its own broker Client and no secret"
 out_multi=$(helm template smoke "$CHART_DIR" \
   --set sovereignFQDN="${SOV_FQDN}" \
   --set "tenantRealms[0].slug=acme" \
@@ -211,26 +211,20 @@ rj_b=$(echo "$out_multi" | extract_org_realm beta-org)
 [ -n "$rj_a" ] || { echo "FAIL: acme realm missing in multi-Org render" >&2; exit 1; }
 [ -n "$rj_b" ] || { echo "FAIL: beta-org realm missing in multi-Org render" >&2; exit 1; }
 
-secret_a=$(echo "$rj_a" | "$PYTHON" -c "import json,sys; print(json.load(sys.stdin)['identityProviders'][0]['config']['clientSecret'])")
-secret_b=$(echo "$rj_b" | "$PYTHON" -c "import json,sys; print(json.load(sys.stdin)['identityProviders'][0]['config']['clientSecret'])")
-if [ "$secret_a" = "$secret_b" ]; then
-  echo "FAIL: broker secrets are identical across Orgs (cross-Org isolation violation)" >&2
-  exit 1
-fi
-# #5467 — the assertion above already compared the two secrets in FULL; the
-# echo only has to report the verdict. Printing 8 characters of each adds no
-# diagnostic and discloses two derived broker secrets into public CI logs.
-echo "  PASS (acme len=${#secret_a}  beta-org len=${#secret_b}  distinct)"
+for pair in "acme|$rj_a" "beta-org|$rj_b"; do
+  jq -e --arg id "${pair%%|*}-broker" '.identityProviders[0].config | .clientId == $id and (has("clientSecret") | not)' \
+    <<<"${pair#*|}" >/dev/null || { echo "FAIL: the broker of ${pair%%|*} has another Client id or carries a secret" >&2; exit 1; }
+done
+echo "  PASS"
 
-echo "[g117-w2c4-per-org-realm] Case 11: broker secret is deterministic across renders (idempotent)"
+echo "[g117-w2c4-per-org-realm] Case 11: the realm is the same in every render (idempotent)"
 out_re=$(helm template smoke "$CHART_DIR" \
   --set sovereignFQDN="${SOV_FQDN}" \
   --set "tenantRealms[0].slug=acme" \
   2>/dev/null)
 rj_re=$(echo "$out_re" | extract_org_realm acme)
-secret_re=$(echo "$rj_re" | "$PYTHON" -c "import json,sys; print(json.load(sys.stdin)['identityProviders'][0]['config']['clientSecret'])")
-if [ "$secret_re" != "$secret_a" ]; then
-  echo "FAIL: broker secret changed across renders (chart upgrade would rotate it)" >&2
+if [ "$rj_re" != "$rj_a" ]; then
+  echo "FAIL: the realm changed across renders" >&2
   exit 1
 fi
 echo "  PASS (deterministic across re-renders)"

@@ -78,6 +78,9 @@ path "{{ .kv }}/data/sso/*" {
 path "{{ .kv }}/metadata/sso/*" {
   capabilities = ["read", "list", "delete"]
 }
+path "{{ .kv }}/data/org/+/keycloak/sovereign-broker-secret" {
+  capabilities = ["create", "read", "update"]
+}
 {{ end -}}
 
 {{- /* G91.openbao #2655 + #3150 — the sso-configure reconciler's grant. */ -}}

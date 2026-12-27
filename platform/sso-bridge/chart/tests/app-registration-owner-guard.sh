@@ -184,6 +184,8 @@ case "${rest}" in
     else
       jq -ce --arg i "${id}" '.[] | select(.id == $i)' "${db}"
     fi ;;
+  */identity-provider/instances/sovereign-broker)
+    [ "${method}" = PUT ] || echo '{"alias":"sovereign-broker","config":{}}' ;;
   *) echo "stub curl: ${method} ${u}" >&2; exit 22 ;;
 esac
 EOF
@@ -238,7 +240,7 @@ org_realm() {
     metadata: {name: "keycloak-org-realm-test-config", namespace: $ns,
       labels: {"catalyst.openova.io/per-org-realm": "true", "catalyst.openova.io/org-slug": $s}},
     data: {"org-realm.json": ({realm: $r, enabled: true,
-      identityProviders: [{alias: "sovereign-broker", config: {clientSecret: "broker-secret"}}]} | tojson)}}]}' \
+      identityProviders: [{alias: "sovereign-broker", config: {clientId: ($s + "-broker")}}]} | tojson)}}]}' \
     >"${T_DIR}/cluster/realms.json"
 }
 have() {
