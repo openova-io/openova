@@ -114,7 +114,7 @@ must be addressable.
 
 ## The chain of steps (SOV-260)
 
-The cutover has six steps by design. Five are built and rendered by this chart,
+The cutover has six steps, all rendered by this chart and
 run in the order of their `bp.openova.io/cutover-order` label:
 
 | Order | Step | Template |
@@ -123,11 +123,10 @@ run in the order of their `bp.openova.io/cutover-order` label:
 | 2 | registry-pivot | `04-registry-pivot-daemonset.yaml` |
 | 3 | upstream-flip | `05-upstream-flip-job.yaml` |
 | 4 | ownership-pivot | `03x-ownership-pivot-job.yaml` |
-| 5 | egress-block-test | `08-egress-block-test-job.yaml` |
+| 5 | parent-release | `07-parent-release-job.yaml` |
+| 6 | egress-block-test | `08-egress-block-test-job.yaml` |
 
-The sixth step of the design, parent-release, belongs to another story and is
-not built yet; nothing in this chart renders it, and
-`09-cutover-status-configmap.yaml` seeds `totalSteps: "5"`.
+`09-cutover-status-configmap.yaml` seeds `totalSteps: "6"`.
 
 Step 4 runs `sovereign-ops ownership-pivot` under its own ServiceAccount
 `sovereign-ops` (end of `rbac.yaml`), which may read only the status

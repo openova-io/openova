@@ -11,9 +11,9 @@
 # the 600s deny-egress hold. That is the SAME defect class #5650 found on
 # vcluster-system/loft — a source with its own timing, invisible to a
 # time-boxed hold — one CRD kind wider than the issue's original finding.
-# Step-11 (crossplane-provider-pivot) already pivots spec.package durably;
+# Step upstream-flip already pivots spec.package durably;
 # this is the interval-independent proof that the pivot HELD, matching the
-# relationship flux-source-host-lint.sh has to steps 05/06.
+# relationship flux-source-host-lint.sh has to the same step.
 #
 # Same behavioural-test discipline as flux-source-host-lint.sh: extract the
 # real shell function out of the RENDER (not a hand-kept copy — #5646) and

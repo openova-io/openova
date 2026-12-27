@@ -1171,7 +1171,7 @@ spec:
     # Secret are gone. bp-harbor mints the
     # plain `harbor-admin` Secret in ns `harbor` and reflects it to the HOST
     # `catalyst` ns (reflector `reflectionAllowedNamespaces: catalyst`,
-    # admin-secret.yaml) — where step-02 (harbor-projects) runs. Point the Job's
+    # admin-secret.yaml) — where the cutover's step Jobs run. Point the Job's
     # same-namespace secretKeyRef at the host-native name. (HARBOR_ADMIN_USERNAME
     # stays optional → the Job defaults `admin`, matching upstream Harbor's
     # hardcoded admin user.) Refs #3379 #3926.

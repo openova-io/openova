@@ -280,33 +280,34 @@ A franchised Sovereign is tethered to the OpenOva mothership and the public
 registries in 9 places (full list in [`docs/DOD.md`](docs/DOD.md) §Pillar 5 and
 [`docs/adr/0002-post-handover-sovereignty-cutover.md`](docs/adr/0002-post-handover-sovereignty-cutover.md)).
 The ninth is the OpenTofu provider binaries of the cloud Workspaces and of the
-provisioning engine from `registry.opentofu.org`: `harbor-prewarm` and
-`crossplane-provider-pivot` move them, `egress-block-test` proves it (SOV-344).
+provisioning engine from `registry.opentofu.org`: `harbor-prewarm` copies them,
+`upstream-flip` moves the OpenTofu CLI configuration to the local registry, and
+`egress-block-test` proves it (SOV-344).
 `bp-self-sovereign-cutover` installs dormant at bootstrap-kit slot 06a during
-Phase 1 and runs an **11-step chain** post-handover that pivots all 9 tethers
+Phase 1 and runs a **6-step chain** post-handover that pivots all 9 tethers
 (ADR-0002 originally specified eight sequential Jobs; the shipped chart —
-`platform/self-sovereign-cutover/chart` — runs the 11 steps below, tracked
+`platform/self-sovereign-cutover/chart` — runs the 6 steps below, tracked
 per-step in the `self-sovereign-cutover-status` ConfigMap). The steps run one
 after another in ascending order of the label `bp.openova.io/cutover-order` on
 each step ConfigMap, which is the order of this list; the number in a chart
 file name is not the order:
 
-1. `gitea-mirror` — mirror the public catalog into the local Gitea
-2. `harbor-projects` — create the local Harbor projects
-3. `harbor-prewarm` — skopeo-push every workload image + Helm chart into the local Harbor
-4. `registry-pivot` — DaemonSet rewrites node containerd `certs.d` to the local registry
-5. `flux-gitrepository-patch` — Flux `GitRepository.url` → local Gitea
-6. `helmrepository-patches` — OCI `HelmRepository` URLs → local Harbor
-7. `catalyst-api-env-patch` — catalyst-api env fallbacks → local endpoints
-8. `gitea-token-mint` — mint the local Gitea token for the host GitOps loop
-9. `vcluster-registry-pivot` — pivot vcluster control-plane images to the local registry
-10. `crossplane-provider-pivot` — pivot Crossplane provider packages off `xpkg.upbound.io`
-11. `egress-block-test` — the **10-minute deny-egress NetworkPolicy hold** against
-    `github.com`, `ghcr.io`, and `harbor.openova.io` (the sovereignty proof; chart
-    file `08-egress-block-test-job.yaml`)
+1. `harbor-prewarm` — copy the images, charts and packages of the release into the local Harbor
+2. `registry-pivot` — DaemonSet rewrites node containerd `certs.d` to the local registry
+3. `upstream-flip` — one commit to the Sovereign's own Git repository points every
+   chart, kit and package source of every region at the local registry
+4. `ownership-pivot` — the Sovereign takes over its own infrastructure: credentials,
+   OpenTofu state and the base Workspace
+5. `parent-release` — the bootstrap cloud key and the parent's access are revoked
+6. `egress-block-test` — the **10-minute deny-egress NetworkPolicy hold** against
+   `github.com`, `ghcr.io`, and `harbor.openova.io` (the sovereignty proof; chart
+   file `08-egress-block-test-job.yaml`)
 
-`cutoverComplete=true` is set only if all 11 steps succeed AND the cluster
-reconciles green during the deny-egress hold of step 11, `egress-block-test`,
+The local Gitea and the Harbor projects are not steps: the bootstrap kit seeds
+them in Phase 1.
+
+`cutoverComplete=true` is set only if all 6 steps succeed AND the cluster
+reconciles green during the deny-egress hold of step 6, `egress-block-test`,
 the last step. No cutover claim without the egress-block proof.
 
 ### Customer-sync — Gitea mirroring

@@ -118,10 +118,9 @@ func registerSessionSovereign(rg chi.Router, d routeDeps) {
 
 	// Self-Sovereignty Cutover (issue #792 — parent epic #790). The
 	// post-handover step that severs a Sovereign's remaining
-	// tethers to the openova-io mothership: gitea-mirror,
-	// harbor-projects, harbor-prewarm, registry-pivot DaemonSet,
-	// flux-gitrepository-patch, helmrepository-patches,
-	// catalyst-api-env-patch, and an egress-block self-test.
+	// tethers to the openova-io mothership: harbor-prewarm,
+	// registry-pivot DaemonSet, upstream-flip, ownership-pivot,
+	// parent-release, and an egress-block self-test.
 	// PodSpec ConfigMaps are shipped by bp-self-sovereign-cutover
 	// (issue #791); catalyst-api creates the actual Jobs.
 	// Operator-admin gating is provided by RequireSession above —
