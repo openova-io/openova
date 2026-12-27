@@ -41,6 +41,9 @@ let sessionOver = false;
 let plansOffered = ['s', 'm', 'l', 'xl'];
 let refuseRepeats: number | null = null; // every order is refused with this, before billing looks at its key
 let refuseQuestions: number | null = null; // ... and every question (0: no answer at all)
+let hideAnswer: number | null = null; // the next checkout does its work, but the browser gets this status
+let otherTab: (() => void) | null = null; // what another tab does while this one creates its Organization
+let starts: any[] = []; // the direct starts of provisioning
 // What came back for each key, and each kept order that left the browser
 // although nothing that came back says what became of it.
 let answers = new Map<string | null, { status: number; body?: any }[]>();
@@ -49,8 +52,8 @@ let endedUnanswered: string[] = [];
 function answered(key: string): boolean {
   const all = answers.get(key) ?? [];
   return all.some((a) => a.body?.paid_by_credit === true || a.body?.code === 'idempotency-key-reused' || a.body?.code === 'order-not-placed')
-    // Each sending was refused: none is on its way.
-    || (all.length > 0 && all.every((a) => a.status >= 400 && a.status < 500 && a.status !== 408));
+    // Each sending was refused after a look at the key: none is on its way.
+    || (all.length > 0 && all.every((a) => [400, 402, 409, 422].includes(a.status)));
 }
 function watchKeptOrders() {
   const keyIn = (name: string, text: string | null) => {
@@ -128,7 +131,7 @@ function server(path: string, method: string, body: any, key: string | null): { 
     orders.push({ id: `order-${orders.length + 1}`, key, tenant: body.tenant_id, promo: body.promo_code, body: JSON.stringify(body), at: serverNow });
     return ok({ paid_by_credit: true, order_id: orders[orders.length - 1].id });
   }
-  if (path === '/api/provisioning/start') return ok({ id: 'prov-1' });
+  if (path === '/api/provisioning/start') { starts.push(body); return ok({ id: 'prov-1' }); }
   return { status: 404, body: { error: 'not found' } };
 }
 
@@ -178,6 +181,7 @@ beforeEach(() => {
   loseCheckoutAnswer = false; networkDown = false; orgsFailOnce = false; refuseNext = null; sent = [];
   plansOffered = ['s', 'm', 'l', 'xl']; refuseRepeats = null; refuseQuestions = null;
   answers = new Map(); ended = []; endedUnanswered = [];
+  hideAnswer = null; otherTab = null; starts = [];
   watchKeptOrders();
   closed = new Set(); stall = false; late = null; notOwner = false; sessionOver = false;
   serverNow = 0; raw200 = null; reused = false; loseCreateAnswer = false; holdCheckout = null;
@@ -206,6 +210,17 @@ beforeEach(() => {
     const a = arrive();
     if (path === '/api/billing/checkout' && loseCheckoutAnswer) throw failed();
     if (path === '/api/billing/checkout' && holdCheckout) await holdCheckout;
+    if (path === '/api/billing/checkout' && hideAnswer) {
+      const status = hideAnswer;
+      hideAnswer = null;
+      came({ status });
+      return new Response('{"error":"x"}', { status });
+    }
+    if (path === '/api/tenant/orgs' && init?.method === 'POST' && otherTab) {
+      const act = otherTab;
+      otherTab = null;
+      act();
+    }
     came(a);
     if (path === '/api/tenant/orgs' && init?.method === 'POST' && loseCreateAnswer) {
       loseCreateAnswer = false;
@@ -435,6 +450,67 @@ describe('checkout — an order whose answer was lost is paid once', () => {
     await press();
     expect(orders).toHaveLength(1);
     expect(sent[1].key).not.toBe(sent[0].key);
+  });
+
+  // Billing answers these, or something before it does, without a look at the
+  // key: a second copy of a paid request can get one.
+  it.each([401, 403, 404, 410, 413, 429])('a first sending answered %i, but paid: it stays kept, and the next press finds it', async (status) => {
+    balance = 20_000;
+    hideAnswer = status;
+    await load();
+    await press();
+    expect(orders).toHaveLength(1);
+    expect.soft(panel()).not.toBeNull();
+    await load();
+    await press();
+    expect(orders).toHaveLength(1);
+    expect(balance).toBe(20_000 - TOTAL);
+    expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+  });
+
+  it.each([403, 429])('a first sending answered %i and not paid: asked, then ordered once', async (status) => {
+    balance = 20_000;
+    refuseNext = status;
+    await load();
+    await press();
+    expect(orders).toHaveLength(0);
+    await press();
+    expect(orders).toHaveLength(1);
+    expect(balance).toBe(20_000 - TOTAL);
+  });
+
+  // Billing started the Organization with the order. A start with the apps of
+  // the old order would fail for one that the customer has removed since.
+  it('a repeat of a paid order starts nothing again', async () => {
+    await lost();
+    orgs[0].status = 'active';
+    serverNow = 60 * 24;
+    await load();
+    await press();
+    expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+    expect(orders).toHaveLength(1);
+    expect(starts).toEqual([]);
+  });
+
+  // A known fault: the other tab orders and hears "paid" while this one still
+  // creates its Organization. This turns red the day BSS-621 repairs it: then
+  // make it a plain test. A set-up that breaks turns it red as well.
+  it.fails('BSS-621: two tabs order at the same time: one order, one debit', async () => {
+    let theirs = 0;
+    balance = 20_000;
+    await load();
+    otherTab = () => {
+      const kept = keepCheckoutAttempt('user-1', { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: 'tenant-x' },
+        { id: 'tenant-x', slug: 'x' });
+      const a = server('/api/billing/checkout', 'POST', kept.purchase, kept.key);
+      answers.set(kept.key, [a]);
+      theirs = orders.length;
+      endCheckoutAttempt('user-1', kept.key);
+    };
+    button()?.click();
+    await settle();
+    if (theirs !== 1) return;
+    expect(orders).toHaveLength(1);
   });
 
   it('a repeat that billing refuses was never paid: the page says so and takes a new order', async () => {

@@ -126,22 +126,25 @@ function codeOf(e: Refusal): unknown {
 
 /**
  * Does this refusal of the FIRST sending prove that no order was paid under the
- * key? Every 4xx does (408 is a proxy giving up on an answer). It proves nothing
- * on a repeat, see refusesRepeat.
+ * key? Only the statuses that billing gives after its look at the key do. Every
+ * other one (401, 403, 429, ...) comes from billing or from something in front of
+ * it before that look, so a second copy of a paid request can get it. None proves
+ * anything on a repeat, see refusesRepeat.
  */
 export function provesNoOrder(status: number): boolean {
-  return status >= 400 && status < 500 && status !== 408;
+  return [400, 402, 409, 422].includes(status);
 }
 
 /**
  * Was the repeat refused for its content (the offer changed, the Organization is
  * gone, the credit is spent) and not for its key? Then no further repeat gets an
  * answer, and the page asks questionAbout the key. Without a session (401) or
- * past the rate limit (429) the question would be refused as well.
+ * past the rate limit (429) the question would be refused as well, and 408 is a
+ * proxy that gave up on an answer.
  */
 export function refusesRepeat(e: Refusal): boolean {
   const status = e?.status ?? 0;
-  return provesNoOrder(status) && status !== 401 && status !== 429 && !saysAlreadyPaid(e) && !saysNotPlaced(e);
+  return status >= 400 && status < 500 && ![401, 408, 429].includes(status) && !saysAlreadyPaid(e) && !saysNotPlaced(e);
 }
 
 export const ATTEMPT_STRINGS = {
