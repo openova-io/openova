@@ -58459,7 +58459,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "The wipe of a deployment finds the disks the storage driver made by the cluster's tag and removes them on every cloud."
+  delivers: "The wipe of a deployment finds the disks the storage driver made by the deployment's tag and removes them on every cloud. Before, a wipe left them on AWS (46 disks, 904 GB, on one pair of regions): only the first cluster group is drained before the destroy, the disks carry no tag of the deployment, and the AWS adapter has no sweep. The driver now tags each disk at its creation with the deployment id; after a destroy that ended well the adapter deletes the free disks with that tag, reads again and names what is left. Disks made before this repair carry no tag and are still removed by hand."
 - id: SVC-609
   title: "The notification service's sender is proven and a bounce is reported"
   area: SVC
@@ -59737,3 +59737,53 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "On an install whose certificates and links between the regions came late, one-time Jobs ended 'Failed, reason DeadlineExceeded' and nothing ran them again: the restart of the gateway's proxy in both regions, the pull robot, the projects and the release login of the second region's registry, and the setup of the Sovereign's mail server. Such a Job is made again until it has succeeded, and a try that failed stays visible; a Job that has succeeded is never run a second time by this. The Git server's backfill Job is SOV-613."
+- id: NET-621
+  title: "A database's instances reach each other's status port, so a slow API server no longer ends the primary"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The network policies of the databases admit the status port 8000 between the instances of one database, in and out, beside the operator. CloudNativePG's liveness probe of a primary passes when the primary reaches the API server or its peers on that port. Before, the policies admitted the port only from the operator, so a primary whose read of the API server failed for a while was ended by its own probe: 'Liveness probe failed: HTTP probe failed with statuscode: 500', with 'instance connectivity error ... :8000/failsafe: context deadline exceeded' in its log; three primaries of one region restarted 21, 7 and 6 times in two days. The render tests of the charts hold the rule. Why the API server answered slowly is not known and is not part of this task."
+- id: SVC-616
+  title: "The parent's release carries its offer of the notification service"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A parent's own control-plane API offers the notification service to its children from the release, without a step by hand. The manifest that a parent's Flux object applies (api-deployment-kustomize.yaml) takes the service's two addresses from an optional ConfigMap and mounts the service's token; without the ConfigMap nothing is offered, as today. The notification chart takes the namespace of the API as a value instead of the fixed catalyst-system, with a render check. Before, that manifest set both addresses to the empty text and had no token volume, so the offer was put in by hand and the next reconcile takes it away. The kit slot that installs the service itself on a parent is not part of this task: it belongs to the parent's move to Blueprints."
