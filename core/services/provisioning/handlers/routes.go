@@ -6,8 +6,8 @@ import "net/http"
 func (h *Handler) Routes() http.Handler {
 	mux := http.NewServeMux()
 
-	// Public — provision status polling. The record itself goes only to a member
-	// of the Organization (provision_reads.go).
+	// The provision of an Organization: a member of it, or the superadmin role
+	// (provision_reads.go; Serve puts both reads behind the JWT).
 	mux.HandleFunc("GET /provisioning/status/{id}", h.GetStatus)
 	mux.HandleFunc("GET /provisioning/tenant/{tenantId}", h.GetByTenant)
 	// Public — #5205 same-origin readiness proxy for the marketplace funnel
@@ -31,8 +31,9 @@ func (h *Handler) Routes() http.Handler {
 	// alongside the initial provision.
 	mux.HandleFunc("GET /provisioning/jobs", h.ListJobs)
 	// Internal — backing-service pod status used by the tenant service to
-	// build the per-tenant "Backing services" view, by its Service name. The
-	// gateway does not serve it (gateway/proxy.go, notServed).
+	// build the per-tenant "Backing services" view, by its Service name, with
+	// its caller's token: the same readers as above. The gateway does not serve
+	// it (gateway/proxy.go, notServed).
 	mux.HandleFunc("GET /provisioning/backing-services", h.GetTenantBackingServices)
 
 	return mux

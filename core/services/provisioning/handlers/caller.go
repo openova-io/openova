@@ -24,6 +24,10 @@ package handlers
 //	the tenant service cannot answer              502, nothing runs
 //	owner or admin                                the change runs on the slug
 //	                                              the tenant service gives
+//
+// A read of what this service knows of an Organization (its provision, its
+// backing services) asks the same question with a smaller right: any member of
+// the Organization, or the superadmin role (mayRead).
 
 import (
 	"context"
@@ -43,55 +47,29 @@ import (
 const DefaultTenantURL = "http://organizations.org-services.svc.cluster.local:8083"
 
 // NeedsIdentity: the path is served only to a verified caller (main.go wraps
-// it in middleware.JWTAuth) — the admin and start endpoints and the day-2
-// changes.
+// it in middleware.JWTAuth) — the admin and start endpoints, the day-2 changes
+// and the reads of one Organization.
 func NeedsIdentity(path string) bool {
 	return strings.HasPrefix(path, "/provisioning/admin/") || path == "/provisioning/start" ||
 		path == "/provisioning/apps/install" || path == "/provisioning/apps/uninstall" ||
-		path == "/provisioning/jobs"
+		path == "/provisioning/jobs" || path == "/provisioning/backing-services" ||
+		strings.HasPrefix(path, "/provisioning/status/") || strings.HasPrefix(path, "/provisioning/tenant/")
 }
 
 // Serve is the /provisioning/ handler main.go mounts: a path NeedsIdentity
-// names passes middleware.JWTAuth(jwtSecret) first; status and tenant lookups
-// stay public (the frontend polls them) and know their caller when he brings
-// a valid token, because the record goes only to a member (provision_reads.go).
+// names passes middleware.JWTAuth(jwtSecret) first.
 func Serve(routes http.Handler, jwtSecret []byte) http.Handler {
 	gated := middleware.JWTAuth(jwtSecret)(routes)
-	known := identified(routes, jwtSecret)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if NeedsIdentity(r.URL.Path) {
 			gated.ServeHTTP(w, r)
-			return
-		}
-		if strings.HasPrefix(r.URL.Path, "/provisioning/status/") || strings.HasPrefix(r.URL.Path, "/provisioning/tenant/") {
-			known.ServeHTTP(w, r)
 			return
 		}
 		routes.ServeHTTP(w, r)
 	})
 }
 
-// identified serves next to everybody, with the claims of the caller in the
-// context when middleware.JWTAuth accepts his token and without them otherwise.
-func identified(next http.Handler, jwtSecret []byte) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		accepted := r
-		middleware.JWTAuth(jwtSecret)(http.HandlerFunc(func(_ http.ResponseWriter, withClaims *http.Request) {
-			accepted = withClaims
-		})).ServeHTTP(unsent{http.Header{}}, r)
-		next.ServeHTTP(w, accepted)
-	})
-}
-
-// unsent takes the refusal of a check that decides nothing but who the caller
-// is; it goes to nobody.
-type unsent struct{ header http.Header }
-
-func (u unsent) Header() http.Header         { return u.header }
-func (u unsent) Write(b []byte) (int, error) { return len(b), nil }
-func (u unsent) WriteHeader(int)             {}
-
-// callerRefusal is why a day-2 change is refused before it runs.
+// callerRefusal is why a day-2 change or a read is refused before it runs.
 type callerRefusal struct {
 	status int
 	msg    string
@@ -107,7 +85,32 @@ func (h *Handler) callerOrganization(r *http.Request, orgID, bodySlug string) (s
 	if role != "owner" && role != "admin" {
 		return "", &callerRefusal{http.StatusForbidden, "owner or admin role required"}
 	}
+	return h.organizationSlug(r, orgID, bodySlug)
+}
 
+// mayRead refuses a caller who is neither a member of the Organization orgID,
+// in whatever role, nor the superadmin role.
+func (h *Handler) mayRead(r *http.Request, orgID string) *callerRefusal {
+	if middleware.RoleFromContext(r.Context()) == "superadmin" {
+		return nil
+	}
+	_, refusal := h.callerRole(r, orgID)
+	return refusal
+}
+
+// mayReadSlug is mayRead for a request that names the Organization by its slug
+// too: the member's Organization orgID must be the one with that slug.
+func (h *Handler) mayReadSlug(r *http.Request, orgID, slug string) *callerRefusal {
+	if refusal := h.mayRead(r, orgID); refusal != nil || middleware.RoleFromContext(r.Context()) == "superadmin" {
+		return refusal
+	}
+	_, refusal := h.organizationSlug(r, orgID, slug)
+	return refusal
+}
+
+// organizationSlug is the slug the tenant service gives the Organization
+// orgID; a slug the request names, when it names one, must be that slug.
+func (h *Handler) organizationSlug(r *http.Request, orgID, named string) (string, *callerRefusal) {
 	var record struct {
 		Subdomain string `json:"subdomain"`
 	}
@@ -117,8 +120,8 @@ func (h *Handler) callerOrganization(r *http.Request, orgID, bodySlug string) (s
 	if record.Subdomain == "" {
 		return "", &callerRefusal{http.StatusBadGateway, "the tenant service gave the Organization no subdomain"}
 	}
-	if bodySlug != "" && bodySlug != record.Subdomain {
-		return "", &callerRefusal{http.StatusForbidden, "tenant_slug names another Organization than tenant_id"}
+	if named != "" && named != record.Subdomain {
+		return "", &callerRefusal{http.StatusForbidden, "the slug names another Organization than tenant_id"}
 	}
 	return record.Subdomain, nil
 }

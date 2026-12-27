@@ -142,17 +142,19 @@ func TestDay2Change_HandlerRefusesWithoutIdentity(t *testing.T) {
 	}
 }
 
-// TestNeedsIdentity — the day-2 changes, admin and start are gated; status
-// polling is public.
+// TestNeedsIdentity — the day-2 changes, admin, start and the reads of one
+// Organization are gated; whether a console host answers is public.
 func TestNeedsIdentity(t *testing.T) {
 	for path, want := range map[string]bool{
-		"/provisioning/apps/install":   true,
-		"/provisioning/apps/uninstall": true,
-		"/provisioning/admin/list":     true,
-		"/provisioning/start":          true,
-		"/provisioning/jobs":           true,
-		"/provisioning/status/x":       false,
-		"/provisioning/console-ready":  false,
+		"/provisioning/apps/install":     true,
+		"/provisioning/apps/uninstall":   true,
+		"/provisioning/admin/list":       true,
+		"/provisioning/start":            true,
+		"/provisioning/jobs":             true,
+		"/provisioning/status/x":         true,
+		"/provisioning/tenant/x":         true,
+		"/provisioning/backing-services": true,
+		"/provisioning/console-ready":    false,
 	} {
 		if got := NeedsIdentity(path); got != want {
 			t.Errorf("NeedsIdentity(%s) = %v, want %v", path, got, want)

@@ -118,9 +118,9 @@ func apiRoutes(u upstreams) []Route {
 		{PathPrefix: "/api/tenant/check-slug/", Upstream: tenantURL, StripPrefix: "/api", Public: true},
 		// naming-guard: alias — legacy `/api/tenant/*`, one-release deprecation.
 		{PathPrefix: "/api/tenant/", Upstream: tenantURL, StripPrefix: "/api", Public: false},
-		// Provisioning — status polling is public, admin/start require auth.
-		{PathPrefix: "/api/provisioning/status/", Upstream: provisioningURL, StripPrefix: "/api", Public: true},
-		{PathPrefix: "/api/provisioning/tenant/", Upstream: provisioningURL, StripPrefix: "/api", Public: true},
+		// Provisioning — everything but console-ready requires auth. The two
+		// reads of a provision (status/{id}, tenant/{tenantId}) go to a member of
+		// the Organization only; the service itself judges the membership.
 		// #5205 — same-origin readiness proxy the funnel completion
 		// interstitial polls instead of a cross-origin no-cors fetch straight
 		// at the per-Org console host (whose opaque Response the browser can

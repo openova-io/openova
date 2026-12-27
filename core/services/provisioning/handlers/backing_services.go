@@ -31,11 +31,17 @@ type BackingServiceStatus struct {
 //	services — comma-separated list of service slugs to report on (required).
 //	           Unknown slugs are skipped; callers typically pass the set they
 //	           already know is installed per the catalog.
+//	tenant_id — id of the Organization the slug belongs to (required but for
+//	           the superadmin role)
 //
 // Response:
 //
 //	200 { services: [ { slug, pod_status, ready_replicas, total_replicas, image } ] }
 //	400 missing slug/services, or a slug that is not an Organization's
+//	401 no verified caller
+//	403 the caller is not a member of tenant_id, or the slug is another
+//	    Organization's
+//	502 the tenant service cannot say whether he is
 //
 // This endpoint has no persistent state — the tenant service proxies it so
 // the per-tenant "Backing services" view can show runtime status without
@@ -67,6 +73,10 @@ func (h *Handler) GetTenantBackingServices(w http.ResponseWriter, r *http.Reques
 	}
 	if len(wanted) == 0 {
 		respond.Error(w, http.StatusBadRequest, "services is empty")
+		return
+	}
+	if refusal := h.mayReadSlug(r, strings.TrimSpace(r.URL.Query().Get("tenant_id")), slug); refusal != nil {
+		respond.Error(w, refusal.status, refusal.msg)
 		return
 	}
 

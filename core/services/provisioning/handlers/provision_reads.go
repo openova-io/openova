@@ -1,20 +1,19 @@
 package handlers
 
-// Who reads a provision, and how much of it.
+// Who reads a provision.
 //
-// The storefront's waiting page reads the provision of a customer who has no
-// session yet, so both reads answer without a sign-in. What such a caller gets
-// is the state, and each step's name and state, never a free text: a step's
-// message can name the Organization or quote an answer of the cluster. The
-// messages and the rest of the record (its order, plan, Applications, subdomain
-// and times) go to a member of the Organization and to the superadmin role.
+// The provision of an Organization (its state, steps with their messages,
+// order, plan, Applications, subdomain and times) goes to a member of the
+// Organization and to the superadmin role, and to nobody else: main.go lets
+// only a verified caller in (NeedsIdentity), and the reads here ask whether he
+// is a member (mayRead). The storefront's waiting page sends the session the
+// customer bought with.
 
 import (
 	"context"
 	"net/http"
 
 	"github.com/openova-io/openova/core/services/provisioning/store"
-	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/respond"
 )
 
@@ -31,38 +30,31 @@ func (h *Handler) provisions() provisionStore {
 	return h.Store
 }
 
-// GetStatus returns the provision status by ID.
+// GetStatus returns the provision by ID. Whose it is stands in the record, so
+// the record is read before the caller's membership is.
 func (h *Handler) GetStatus(w http.ResponseWriter, r *http.Request) {
 	p, err := h.provisions().GetProvision(r.Context(), r.PathValue("id"))
-	h.answerProvision(w, r, p, err, "provision not found")
-}
-
-// GetByTenant returns the provision status for a given tenant.
-func (h *Handler) GetByTenant(w http.ResponseWriter, r *http.Request) {
-	p, err := h.provisions().GetProvisionByTenant(r.Context(), r.PathValue("tenantId"))
-	h.answerProvision(w, r, p, err, "provision not found for tenant")
-}
-
-// publicProvision is what a caller who is not a member reads.
-type publicProvision struct {
-	Status string       `json:"status"`
-	Steps  []publicStep `json:"steps"`
-}
-
-type publicStep struct {
-	Name   string `json:"name"`
-	Status string `json:"status"`
-}
-
-func publicView(p *store.Provision) publicProvision {
-	view := publicProvision{Status: p.Status, Steps: make([]publicStep, 0, len(p.Steps))}
-	for _, s := range p.Steps {
-		view.Steps = append(view.Steps, publicStep{Name: s.Name, Status: s.Status})
+	if err == nil && p != nil {
+		if refusal := h.mayRead(r, p.TenantID); refusal != nil {
+			respond.Error(w, refusal.status, refusal.msg)
+			return
+		}
 	}
-	return view
+	answerProvision(w, p, err, "provision not found")
 }
 
-func (h *Handler) answerProvision(w http.ResponseWriter, r *http.Request, p *store.Provision, err error, missing string) {
+// GetByTenant returns the provision of a given Organization.
+func (h *Handler) GetByTenant(w http.ResponseWriter, r *http.Request) {
+	orgID := r.PathValue("tenantId")
+	if refusal := h.mayRead(r, orgID); refusal != nil {
+		respond.Error(w, refusal.status, refusal.msg)
+		return
+	}
+	p, err := h.provisions().GetProvisionByTenant(r.Context(), orgID)
+	answerProvision(w, p, err, "provision not found for tenant")
+}
+
+func answerProvision(w http.ResponseWriter, p *store.Provision, err error, missing string) {
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to get provision")
 		return
@@ -71,23 +63,8 @@ func (h *Handler) answerProvision(w http.ResponseWriter, r *http.Request, p *sto
 		respond.Error(w, http.StatusNotFound, missing)
 		return
 	}
-	switch {
-	case middleware.UserIDFromContext(r.Context()) == "":
-		respond.OK(w, publicView(p))
-		return
-	case middleware.RoleFromContext(r.Context()) == "superadmin":
-		respond.OK(w, p)
-		return
-	}
-	if _, refusal := h.callerRole(r, p.TenantID); refusal != nil {
-		// Whether the caller is a member is not known: saying so keeps a
-		// member's console from taking the short answer for the record.
-		if refusal.status == http.StatusBadGateway {
-			respond.Error(w, refusal.status, refusal.msg)
-			return
-		}
-		respond.OK(w, publicView(p))
-		return
+	if p.Steps == nil {
+		p.Steps = []store.ProvisionStep{} // a list to its readers, never null
 	}
 	respond.OK(w, p)
 }

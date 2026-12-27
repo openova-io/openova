@@ -40,6 +40,7 @@
   import { API_BASE } from '../lib/config';
   import { latest, openOrgStream } from '../lib/orgStream';
   import ProvisioningTimeline from './ProvisioningTimeline.svelte';
+  import { getProvisionByTenant } from '../lib/api';
   import type { ProvisionStep } from '../lib/api';
 
   type Phase = 'provisioning' | 'forwarding' | 'timeout' | 'error' | 'failed';
@@ -192,22 +193,29 @@
   // `completed` does NOT forward here — the console host's DNS/TLS/HTTPRoute
   // can still be landing, so forwarding stays gated on the readiness probe.
   const statusRead = latest();
-  async function readStatus(id: string) {
+  //
+  // The record is for members of the Organization. The storefront's own session
+  // is renewed by the shared client when it ends during a long launch; without
+  // one the read carries the token this page was handed.
+  async function readStatus(id: string, p: LaunchParams) {
     if (cancelled || terminated) return;
     const current = statusRead();
     try {
-      const res = await fetch(
-        `${API_BASE}/provisioning/tenant/${encodeURIComponent(id)}`,
-        { method: 'GET', cache: 'no-store' },
-      );
-      if (res.ok) {
-        const data = (await res.json().catch(() => null)) as
-          | { status?: string; steps?: ProvisionStep[] }
-          | null;
+      let data: { status?: string; steps?: ProvisionStep[] } | null = null;
+      if (storedToken()) {
+        data = await getProvisionByTenant(encodeURIComponent(id));
+      } else {
+        const res = await fetch(
+          `${API_BASE}/provisioning/tenant/${encodeURIComponent(id)}`,
+          { method: 'GET', cache: 'no-store', headers: { Authorization: `Bearer ${p.token}` } },
+        );
+        if (res.ok) data = await res.json().catch(() => null);
+      }
+      if (data) {
         if (!current()) return;
-        if (data && Array.isArray(data.steps)) stages = data.steps;
-        if (data && typeof data.status === 'string') provisionStatus = data.status;
-        if (data?.status === 'failed') {
+        if (Array.isArray(data.steps)) stages = data.steps;
+        if (typeof data.status === 'string') provisionStatus = data.status;
+        if (data.status === 'failed') {
           terminated = true;
           phase = 'failed';
           cleanup();
@@ -219,16 +227,19 @@
     }
   }
 
+  // The session the storefront holds, or '' (none, or the storage is blocked).
+  function storedToken(): string {
+    try {
+      return (localStorage.getItem('org-token') || '').trim();
+    } catch {
+      return '';
+    }
+  }
+
   // The stream's token: the session the storefront holds, else the one this
   // page was handed for the console handover (the same session token).
   function streamToken(p: LaunchParams): string | null {
-    try {
-      const stored = (localStorage.getItem('org-token') || '').trim();
-      if (stored) return stored;
-    } catch {
-      // Storage blocked — fall through to the handed token.
-    }
-    return p.token || null;
+    return storedToken() || p.token || null;
   }
 
   function forward(p: LaunchParams) {
@@ -293,7 +304,7 @@
         orgId: id,
         kinds: STREAM_KINDS,
         token: () => streamToken(p),
-        onChange: () => { void readStatus(id); },
+        onChange: () => { void readStatus(id, p); },
       });
     }
   }

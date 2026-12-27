@@ -307,9 +307,17 @@ async function launch(page: Page, name: string): Promise<{ tenantId: string; sum
   return { tenantId, summary, covers, stripe, label }
 }
 
-/** The provisioning record of a tenant on the storefront (GET /api/provisioning/tenant/{id}, what the timeline renders). */
-async function provision(request: APIRequestContext, tenantId: string): Promise<{ status: string; steps: Array<{ name: string; status: string }> }> {
-  const r = await request.get(mkt(`/api/provisioning/tenant/${encodeURIComponent(tenantId)}`))
+/** The customer's storefront session. It lives 15 minutes, a launch may take longer: a read that finds it ended signs in anew. */
+interface Customer { token: string; mailbox: Mailbox }
+
+/** The provisioning record of a tenant on the storefront (GET /api/provisioning/tenant/{id}, what the timeline renders), read as its member. */
+async function provision(request: APIRequestContext, customer: Customer, tenantId: string): Promise<{ status: string; steps: Array<{ name: string; status: string }> }> {
+  const read = () => request.get(mkt(`/api/provisioning/tenant/${encodeURIComponent(tenantId)}`), { headers: { Authorization: `Bearer ${customer.token}` } })
+  let r = await read()
+  if (r.status() === 401) {
+    customer.token = await customerToken(request, customer.mailbox)
+    r = await read()
+  }
   if (r.status() !== 200) throw new Error(`GET /api/provisioning/tenant/${tenantId} answered ${r.status()}`)
   const body = (await r.json()) as { status?: unknown; steps?: unknown }
   if (typeof body.status !== 'string' || !Array.isArray(body.steps)) throw new Error(`GET /api/provisioning/tenant/${tenantId} answered no status and steps`)
@@ -317,10 +325,10 @@ async function provision(request: APIRequestContext, tenantId: string): Promise<
 }
 
 /** Waits for the end of a provisioning, collecting every stage it saw go red. */
-async function provisioned(request: APIRequestContext, tenantId: string, slug: string): Promise<{ status: string; steps: Array<{ name: string; status: string }>; failedSeen: string[] }> {
+async function provisioned(request: APIRequestContext, customer: Customer, tenantId: string, slug: string): Promise<{ status: string; steps: Array<{ name: string; status: string }>; failedSeen: string[] }> {
   const failedSeen = new Set<string>()
   const final = await until(`the provisioning of ${slug} ends`, async () => {
-    const p = await provision(request, tenantId)
+    const p = await provision(request, customer, tenantId)
     for (const s of p.steps) if (s.status === 'failed') failedSeen.add(s.name)
     return p.status === 'completed' || p.status === 'failed' ? p : null
   }, 2_400_000, 15_000)
@@ -449,7 +457,7 @@ async function walk(adm: BrowserContext, cus: BrowserContext, request: APIReques
   })
   const one = await cus.newPage()
   await walkOrg(one, 'one', ONE.slug, code1, true)
-  let token = ''
+  const customer: Customer = { token: '', mailbox: m }
   await at('one', '84', async () => {
     await one.locator('input[type="email"]').fill(m.address)
     const floor = (await codeMails(m, Number.MAX_SAFE_INTEGER)).newest
@@ -458,7 +466,7 @@ async function walk(adm: BrowserContext, cus: BrowserContext, request: APIReques
     await one.locator('input[maxlength="6"]').first().fill(code, { force: true })
     const verify = one.getByRole('button', { name: 'Verify & Continue' })
     if (await verify.isEnabled().catch(() => false)) await verify.click().catch(() => undefined)
-    token = await until('the customer is signed in', async () => { const t = await one.evaluate(() => window.localStorage.getItem('org-token') ?? ''); return t ? t : null }, 60_000, 2_000)
+    customer.token = await until('the customer is signed in', async () => { const t = await one.evaluate(() => window.localStorage.getItem('org-token') ?? ''); return t ? t : null }, 60_000, 2_000)
     await one.locator('input[placeholder="My Company"]').waitFor({ timeout: 60_000 })
     return { text: await one.locator('main').innerText(), loginFields: await one.locator('input[type="password"], input[maxlength="6"]').count(), signedIn: true }
   })
@@ -494,7 +502,7 @@ async function walk(adm: BrowserContext, cus: BrowserContext, request: APIReques
   // The timeline the launch page renders, read while the second walk runs; row 86 compares it with the record.
   const timeline = rec.stopped.one ? null : renderedTimeline(one, 2_400_000)
   // The second Organization: the same customer, a second voucher and the second pool domain.
-  if (!token && !rec.stopped.two) rec.stopped.two = `the first walk did not sign the customer in (${rec.stopped.one})`
+  if (!customer.token && !rec.stopped.two) rec.stopped.two = `the first walk did not sign the customer in (${rec.stopped.one})`
   const two = await cus.newPage()
   const nav2 = watchNavigation(two, consoleOf(TWO.slug, rec.tld.two))
   let tenant2 = ''
@@ -505,7 +513,7 @@ async function walk(adm: BrowserContext, cus: BrowserContext, request: APIReques
     return undefined as never
   })
   await at('one', '86', async () => {
-    const p = await provisioned(request, tenant1, ONE.slug)
+    const p = await provisioned(request, customer, tenant1, ONE.slug)
     const t = timeline ? await timeline : null
     if (!t || t.samples === 0) throw new Error(`the launch page rendered no provisioning timeline before it left the storefront${t?.error ? ` (${t.error})` : ''}`)
     if (t.error) throw new Error(`reading the provisioning timeline of the launch page: ${t.error}`)
@@ -545,7 +553,7 @@ async function walk(adm: BrowserContext, cus: BrowserContext, request: APIReques
   await at('one', '91', async () => {
     await one.goto(mkt('/'))
     await one.waitForURL((u) => !isAt(u.href, 'marketplace'), { timeout: 600_000 })
-    const consoles = (await customerOrgs(request, token)).filter((o) => o.status !== 'deleted').map((o) => o.console_host ?? '')
+    const consoles = (await customerOrgs(request, customer.token)).filter((o) => o.status !== 'deleted').map((o) => o.console_host ?? '')
     return { url: bare(one.url()), consoles }
   }, false)
   await at('one', 'R15', async () => {
@@ -573,7 +581,7 @@ async function walk(adm: BrowserContext, cus: BrowserContext, request: APIReques
   }, false)
   await at('two', '93', async () => {
     const host = consoleOf(TWO.slug, rec.tld.two)
-    const p = await provisioned(request, tenant2, TWO.slug)
+    const p = await provisioned(request, customer, tenant2, TWO.slug)
     const seen = await landing(two, host, nav2, 900_000)
     rec.seen['94'] = seen
     const cr = (await orgCRs()).find((o) => slugOf(o) === TWO.slug)
