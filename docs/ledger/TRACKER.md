@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-27T10:15:03Z` |
+| Last refreshed | `2026-12-27T10:30:10Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -308,6 +308,7 @@ flowchart LR
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
 | 2026-12-27T09:02 | [#11461](https://github.com/openova-io/openova/pull/11461) | #7087 | docs(plan): seven repairs named by the readers of today's ch |
+| 2026-12-27T10:16 | [#11457](https://github.com/openova-io/openova/pull/11457) | #7087 | fix(org-services): the storefront's sign-in mail carries the |
 | 2026-12-27T09:42 | [#11456](https://github.com/openova-io/openova/pull/11456) | #7087 | fix(console): an Organization's owner reaches his workspace  |
 | 2026-12-27T09:30 | [#11453](https://github.com/openova-io/openova/pull/11453) | #7087 | fix(wordpress-tenant,powerdns-admin): no visitor becomes the |
 | 2026-12-27T08:33 | [#11452](https://github.com/openova-io/openova/pull/11452) | #7087 | fix(bootstrap): after the seed only the Git root writes the  |
@@ -321,6 +322,7 @@ flowchart LR
 | 2026-12-27T07:15 | [#11444](https://github.com/openova-io/openova/pull/11444) | #7087 | fix(network-policies): let the instances of one database clu |
 | 2026-12-27T06:48 | [#11443](https://github.com/openova-io/openova/pull/11443) | #7087 | docs(plan): fifteen repairs found on 27 December, with point |
 | 2026-12-27T07:14 | [#11442](https://github.com/openova-io/openova/pull/11442) | #7087 | fix(handover): a Sovereign gets its cloud installation docum |
+| 2026-12-27T10:22 | [#11441](https://github.com/openova-io/openova/pull/11441) | #7087 | fix(machine-ops): the nightly scan of the nodes gets its ima |
 | 2026-12-27T06:50 | [#11440](https://github.com/openova-io/openova/pull/11440) | #7087 | fix(bootstrap-kit): a first-boot Job waits for a late neighb |
 | 2026-12-27T06:41 | [#11439](https://github.com/openova-io/openova/pull/11439) | #11423 | fix(notification): the chart pins the image with the repaire |
 | 2026-12-27T06:22 | [#11438](https://github.com/openova-io/openova/pull/11438) | #7087 | docs(plan): three repairs found on a standing pair on 27 Dec |
@@ -335,8 +337,6 @@ flowchart LR
 | 2026-12-27T04:55 | [#11429](https://github.com/openova-io/openova/pull/11429) | #7087 | fix(kit): the name servers' admin page runs in one region, b |
 | 2026-12-26T13:13 | [#11428](https://github.com/openova-io/openova/pull/11428) | #7087 | docs(plan): two more repairs, and the late hand-over at its  |
 | 2026-12-26T12:45 | [#11427](https://github.com/openova-io/openova/pull/11427) | #7087 | fix(agenity): the sign-in gate gives a slow sign-in an hour  |
-| 2026-12-26T12:48 | [#11426](https://github.com/openova-io/openova/pull/11426) | #7087 | fix(agenity): the workspace image is built from agenity 0.13 |
-| 2026-12-27T04:55 | [#11425](https://github.com/openova-io/openova/pull/11425) | #7087 | fix(powerdns): the zone Jobs read a transfer key before they |
 
 ---
 
