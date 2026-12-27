@@ -106,9 +106,12 @@ type Tenant struct {
 	// console host is mis-derived to console.<slug>.omantel.biz (unreachable)
 	// so every org-create lands on a dead host. Empty on legacy records
 	// (callers fall back to the Sovereign FQDN, preserving back-compat).
-	ParentDomain  string    `bson:"parent_domain,omitempty" json:"parent_domain,omitempty"`
-	CustomDomains []string  `bson:"custom_domains" json:"custom_domains"`
-	Status        string    `bson:"status" json:"status"` // active, suspended, provisioning, deleted
+	ParentDomain  string   `bson:"parent_domain,omitempty" json:"parent_domain,omitempty"`
+	CustomDomains []string `bson:"custom_domains" json:"custom_domains"`
+	Status        string   `bson:"status" json:"status"` // active, suspended, provisioning, deleted, deletion_failed
+	// StatusMessage says why, in the words the customer reads. It belongs to
+	// the status deletion_failed and has no meaning beside another one.
+	StatusMessage string    `bson:"status_message,omitempty" json:"status_message,omitempty"`
 	CreatedAt     time.Time `bson:"created_at" json:"created_at"`
 	UpdatedAt     time.Time `bson:"updated_at" json:"updated_at"`
 }
@@ -224,6 +227,25 @@ func (s *Store) TryTransitionTenantStatus(ctx context.Context, id, from, to stri
 		bson.D{{Key: "_id", Value: id}, {Key: "status", Value: from}}, update)
 	if err != nil {
 		return false, fmt.Errorf("store: transition tenant status %s (%s→%s): %w", id, from, to, err)
+	}
+	return res.ModifiedCount > 0, nil
+}
+
+// FailDeletion records that an ordered deletion was not carried out: the record
+// leaves the status "deleted" for "deletion_failed", so its owner sees the
+// Organization again, with the sentence that says why. Any other status is left
+// alone (the event is delivered at least once and may come late); the result
+// says whether the record changed.
+func (s *Store) FailDeletion(ctx context.Context, id, sentence string) (bool, error) {
+	update := bson.D{{Key: "$set", Value: bson.D{
+		{Key: "status", Value: "deletion_failed"},
+		{Key: "status_message", Value: sentence},
+		{Key: "updated_at", Value: time.Now().UTC()},
+	}}}
+	res, err := s.tenants().UpdateOne(ctx,
+		bson.D{{Key: "_id", Value: id}, {Key: "status", Value: "deleted"}}, update)
+	if err != nil {
+		return false, fmt.Errorf("store: fail deletion of tenant %s: %w", id, err)
 	}
 	return res.ModifiedCount > 0, nil
 }

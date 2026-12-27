@@ -185,6 +185,8 @@ func TestInternalOrgCreate_AnOrderIsAcceptedOnce(t *testing.T) {
 		committed  int    // Applications this call committed
 		waiting    int
 	}
+	foreign := order("zeta", "order-1", "m")
+	foreign["tenantID"] = "tenant-of-somebody-else"
 	cases := []struct {
 		name  string
 		steps []step
@@ -199,6 +201,10 @@ func TestInternalOrgCreate_AnOrderIsAcceptedOnce(t *testing.T) {
 		{"two orders for one name: the first wins, the second is told", []step{
 			{order("zeta", "order-1", "m"), true, http.StatusCreated, "accepted", 1, 3, 3, 0},
 			{order("zeta", "order-2", "m"), false, http.StatusConflict, "organization-taken", 1, 3, 0, 0},
+		}},
+		{"the same order with another tenant id is not a repeat", []step{
+			{order("zeta", "order-1", "m"), true, http.StatusCreated, "accepted", 1, 3, 3, 0},
+			{foreign, false, http.StatusConflict, "not-the-organization", 1, 3, 0, 0},
 		}},
 		{"the second order first in its own name, after the first was half done", []step{
 			{order("zeta", "order-1", "m"), false, http.StatusAccepted, "accepted", 1, 0, 0, 3},

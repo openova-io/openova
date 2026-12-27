@@ -11,6 +11,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/openova-io/openova/core/services/provisioning/store"
@@ -60,6 +61,10 @@ type Handler struct {
 	// day2Cancels tracks in-flight day-2 job wait contexts so tenant.deleted
 	// can preempt them (issue #99). Zero value is ready to use.
 	day2Cancels day2CancelRegistry
+
+	// failedDeletions counts the ordered deletions that were not done
+	// (failDeletion); FailedDeletionCount reads it.
+	failedDeletions atomic.Uint64
 }
 
 // ResolveParentDomain is the org-pool parent zone of a Sovereign: the

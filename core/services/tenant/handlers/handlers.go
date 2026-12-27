@@ -132,6 +132,30 @@ type Handler struct {
 // Exposed so main.go can wire it at construction.
 func NewTenantLocks() *tenantLocks { return newTenantLocks() }
 
+// membershipReader is the narrow slice of the store memberRole needs.
+type membershipReader interface {
+	GetMemberRole(ctx context.Context, tenantID, userID string) (string, error)
+	GetTenant(ctx context.Context, id string) (*store.Tenant, error)
+}
+
+// memberRole returns the user's role in the tenant, or "" where there is none. A
+// record whose deletion is ordered gives no role: its member rows stay until the
+// deletion is reported, so that a refused deletion leaves the owner his access.
+func memberRole(ctx context.Context, s membershipReader, tenantID, userID string) (string, error) {
+	role, err := s.GetMemberRole(ctx, tenantID, userID)
+	if err != nil || role == "" {
+		return "", err
+	}
+	tenant, err := s.GetTenant(ctx, tenantID)
+	if err != nil {
+		return "", err
+	}
+	if tenant != nil && tenant.Status == "deleted" {
+		return "", nil
+	}
+	return role, nil
+}
+
 // requireMembership checks that the calling user is a member of the tenant
 // and returns the role. Returns empty string and writes an error response if
 // the user is not a member.
@@ -141,7 +165,7 @@ func (h *Handler) requireMembership(w http.ResponseWriter, r *http.Request, tena
 		respond.Error(w, http.StatusUnauthorized, "missing user identity")
 		return "", false
 	}
-	role, err := h.Store.GetMemberRole(r.Context(), tenantID, userID)
+	role, err := memberRole(r.Context(), h.Store, tenantID, userID)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to check membership")
 		return "", false
