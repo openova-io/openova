@@ -281,9 +281,10 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	totalOMR := priced.WholeOMR()
 	quote := priced.response(req.PlanID)
 
-	// The address is made as it is sold, or nothing is charged: the last
-	// question before the customer row, the voucher and the debit.
-	if !h.addressCanBeMade(w, r, req.TenantID) {
+	// The order still waits for a payment and its address is made as it is
+	// sold, or nothing is charged: the last question before the customer row,
+	// the voucher and the debit.
+	if !h.mayBePaid(w, r, req.TenantID) {
 		return
 	}
 
@@ -349,6 +350,12 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 			respond.JSON(w, http.StatusPaymentRequired, map[string]any{
 				"error": "insufficient-credit", "missing_micro": short.MissingMicro,
 			})
+			return
+		}
+		if errors.Is(err, store.ErrOrderAlreadyPaid) {
+			slog.Warn("checkout: refused, the order is already paid — nothing charged",
+				"tenant_id", req.TenantID, "customer_id", cust.ID)
+			respond.Error(w, http.StatusConflict, orderAlreadyPaid+nothingChargedNow)
 			return
 		}
 		slog.Error("checkout: credit-only checkout", "error", err)
@@ -1347,29 +1354,57 @@ type launchBody struct {
 	// omitted when zero. The Organization CR receives it as
 	// spec.commerce.prepaidAmount and BSS credits it on the first statement.
 	PrepaidAmount string `json:"prepaid_amount,omitempty"`
+	// Cart is everything the order bought. The tenant service launches this
+	// and not the cart of its own record: the unpaid order may have been taken
+	// up again with another cart after this one was priced.
+	Cart launchCart `json:"cart"`
+}
+
+// launchCart is the paid cart. The lists are never null; Addons is the whole
+// list of the order, catalog ids and priced SKUs.
+type launchCart struct {
+	PlanID   string   `json:"plan_id"`
+	Apps     []string `json:"apps"`
+	Addons   []string `json:"addons"`
+	Topology string   `json:"topology"`
+}
+
+// orderList reads a JSON list of an order row; never nil.
+func orderList(orderID, column string, raw json.RawMessage) []string {
+	list := []string{}
+	if len(raw) == 0 {
+		return list
+	}
+	if err := json.Unmarshal(raw, &list); err != nil {
+		slog.Error("settlementLaunchBody: the order's list is not a JSON string array — launching without it",
+			"order_id", orderID, "column", column, "error", err)
+		return []string{}
+	}
+	if list == nil { // the column holds null: nothing was chosen
+		return []string{}
+	}
+	return list
 }
 
 // settlementLaunchBody builds the launch body from an order. Addons carries
 // the BSS add-on SKUs ONLY (events.BSSAddonSKUs over the order's `addons`
 // JSON array) — the other add-on ids the storefront mixes into the same
 // list are not a purchase BSS can attach a line to, so they stay off the
-// Organization CR. A malformed `addons` column (never written by this
+// Organization CR; Cart carries the whole list. A malformed `addons` column (never written by this
 // service) yields no SKUs rather than a failed launch.
 func settlementLaunchBody(order *store.Order) launchBody {
 	b := launchBody{
 		OrderID:     order.ID,
 		PackageSKU:  strings.ToLower(strings.TrimSpace(order.PackageSKU)),
 		PriceSource: strings.TrimSpace(order.PriceSource),
+		Cart: launchCart{
+			PlanID:   order.PlanID,
+			Apps:     orderList(order.ID, "apps", order.Apps),
+			Addons:   orderList(order.ID, "addons", order.Addons),
+			Topology: order.Topology,
+		},
 	}
-	if len(order.Addons) > 0 {
-		var cart []string
-		if err := json.Unmarshal(order.Addons, &cart); err != nil {
-			slog.Warn("settlementLaunchBody: order addons column is not a JSON string array — launching with no add-on SKUs",
-				"order_id", order.ID, "error", err)
-		} else {
-			b.Addons = events.BSSAddonSKUs(cart)
-		}
-	}
+	b.Addons = events.BSSAddonSKUs(b.Cart.Addons)
 	if b.PackageSKU != "" {
 		b.OverageMode = events.NormaliseOverageMode(order.OverageMode)
 		if b.OverageMode == "" {
@@ -1489,7 +1524,18 @@ type tenantAddress struct {
 	// Refusal is the sentence for the customer when the address of an order
 	// that is not paid yet cannot be made as sold; "" when it can.
 	Refusal string `json:"address_refusal"`
+	// PaymentRefusal is the sentence for the customer when nothing may be
+	// paid for this Organization: its order is paid, it is set up, or it was
+	// deleted. "" when its order waits for a payment.
+	PaymentRefusal string `json:"payment_refusal"`
 }
+
+// The words of a second payment. orderAlreadyPaid is also what the tenant
+// service answers for a paid order.
+const (
+	orderAlreadyPaid  = "This order is already paid."
+	nothingChargedNow = " Nothing was charged now."
+)
 
 // errTenantUnknown: the tenant service holds no Organization of that id.
 var errTenantUnknown = errors.New("the tenant service does not know this Organization")
@@ -1536,12 +1582,13 @@ func (h *Handler) lookupTenantSubdomain(tenantID string) string {
 	return address.Subdomain
 }
 
-// addressCanBeMade answers the checkout's last question before money moves: can
-// the installation make the address this order sells? It writes the refusal
-// itself and returns false when the checkout must stop. An Organization the
-// tenant service does not hold (one that was not ordered in the storefront) has
-// no address on sale there and passes.
-func (h *Handler) addressCanBeMade(w http.ResponseWriter, r *http.Request, tenantID string) bool {
+// mayBePaid answers the checkout's last question before money moves: does the
+// order wait for a payment, and can the installation make the address it sells?
+// It writes the refusal itself and returns false when the checkout must stop.
+// An Organization the tenant service does not hold (one that was not ordered in
+// the storefront) has no address on sale there and passes. Two payments at the
+// same moment both pass here; CreditOnlyCheckout lets one of them through.
+func (h *Handler) mayBePaid(w http.ResponseWriter, r *http.Request, tenantID string) bool {
 	if h.TenantURL == "" {
 		return true
 	}
@@ -1553,6 +1600,11 @@ func (h *Handler) addressCanBeMade(w http.ResponseWriter, r *http.Request, tenan
 		slog.Error("checkout: address not confirmed — nothing charged", "tenant_id", tenantID, "error", err)
 		respond.Error(w, http.StatusServiceUnavailable,
 			"Your address could not be confirmed just now. Nothing was charged. Please try again in a moment.")
+		return false
+	case address.PaymentRefusal != "":
+		slog.Warn("checkout: refused, nothing to pay for this Organization — nothing charged",
+			"tenant_id", tenantID, "reason", address.PaymentRefusal)
+		respond.Error(w, http.StatusConflict, address.PaymentRefusal+nothingChargedNow)
 		return false
 	case address.Refusal != "":
 		slog.Warn("checkout: refused, the address cannot be made as sold — nothing charged", "tenant_id", tenantID, "reason", address.Refusal)

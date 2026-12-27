@@ -220,6 +220,7 @@ func expectCustomerLock(mock sqlmock.Sqlmock, custID string, balance int64) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM customers WHERE id = $1 FOR UPDATE`)).
 		WithArgs(custID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(custID))
+	expectTenantPaid(mock, false)
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000`)).
 		WithArgs(custID).WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(balance))
 }
@@ -413,6 +414,7 @@ func TestCreditOnlyCheckout_VoucherShort_RedeemsInTxAndRollsBack(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM customers WHERE id = $1 FOR UPDATE`)).
 		WithArgs("cust").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust"))
+	expectTenantPaid(mock, false)
 	expectRedeemInTx(mock, "cust", "TENOFF", 10)
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000`)).
 		WithArgs("cust").WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(11000000)))
@@ -442,6 +444,7 @@ func TestCreditOnlyCheckout_VoucherCovers_ReturnsBalanceAfter(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM customers WHERE id = $1 FOR UPDATE`)).
 		WithArgs("cust").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust"))
+	expectTenantPaid(mock, false)
 	expectRedeemInTx(mock, "cust", "TENOFF", 10)
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000`)).
 		WithArgs("cust").WillReturnRows(sqlmock.NewRows([]string{"balance"}).AddRow(int64(15000000)))
@@ -478,6 +481,7 @@ func TestCreditOnlyCheckout_InvalidVoucher_PromoCodeErrorRollsBack(t *testing.T)
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM customers WHERE id = $1 FOR UPDATE`)).
 		WithArgs("cust").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust"))
+	expectTenantPaid(mock, false)
 	mock.ExpectQuery(regexp.QuoteMeta(`SELECT credit_omr, active, max_redemptions, times_redeemed, deleted_at FROM promo_codes WHERE code = $1 FOR UPDATE`)).
 		WithArgs("USED").
 		WillReturnRows(sqlmock.NewRows([]string{"credit_omr", "active", "max_redemptions", "times_redeemed", "deleted_at"}).
@@ -515,6 +519,7 @@ func TestCreditOnlyCheckout_LockOrBalanceReadFails_RollsBack(t *testing.T) {
 			program: func(mock sqlmock.Sqlmock) {
 				mock.ExpectQuery(regexp.QuoteMeta(`SELECT id FROM customers WHERE id = $1 FOR UPDATE`)).
 					WithArgs("cust").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust"))
+				expectTenantPaid(mock, false)
 				mock.ExpectQuery(regexp.QuoteMeta(`SELECT COALESCE(CAST(SUM(amount_omr) AS BIGINT) * 1000000`)).
 					WithArgs("cust").WillReturnError(fmt.Errorf("connection reset"))
 			},

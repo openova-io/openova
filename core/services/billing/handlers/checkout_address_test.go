@@ -32,6 +32,14 @@ func TestCheckout_StopsBeforeThePaymentWhenTheAddressCannotBeMade(t *testing.T) 
 			wantText:   []string{"cannot be made here. Choose one of: homes.example.", "Nothing was charged."},
 		},
 		{
+			name: "the order is paid",
+			answer: func(w http.ResponseWriter, _ *http.Request) {
+				_, _ = w.Write([]byte(`{"subdomain":"acme","payment_refusal":"This order is already paid."}`))
+			},
+			wantStatus: http.StatusConflict,
+			wantText:   []string{"This order is already paid. Nothing was charged now."},
+		},
+		{
 			name:       "the tenant service does not answer",
 			answer:     func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusInternalServerError) },
 			wantStatus: http.StatusServiceUnavailable,
@@ -69,9 +77,9 @@ func TestCheckout_StopsBeforeThePaymentWhenTheAddressCannotBeMade(t *testing.T) 
 	}
 }
 
-// TestAddressCanBeMade_Passes: a served address and an Organization that was
+// TestMayBePaid_Passes: a served address and an Organization that was
 // not ordered in the storefront go on to the payment.
-func TestAddressCanBeMade_Passes(t *testing.T) {
+func TestMayBePaid_Passes(t *testing.T) {
 	for _, tc := range []struct {
 		name   string
 		answer http.HandlerFunc
@@ -84,7 +92,7 @@ func TestAddressCanBeMade_Passes(t *testing.T) {
 			defer tenant.Close()
 			rec := httptest.NewRecorder()
 			h := &Handler{TenantURL: tenant.URL}
-			if !h.addressCanBeMade(rec, httptest.NewRequest(http.MethodPost, "/billing/checkout", nil), "org-a") {
+			if !h.mayBePaid(rec, httptest.NewRequest(http.MethodPost, "/billing/checkout", nil), "org-a") {
 				t.Fatalf("the checkout was stopped: %d %s", rec.Code, rec.Body.String())
 			}
 		})
