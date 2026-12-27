@@ -71,6 +71,11 @@ reads:
     by: core/cmd/sovereign-ops/internal/releasebuild/layers_test.go (TestTheReleaseListsTheCapabilitiesOfACreation, a file:// dependency of the Keycloak chart)
     reason: the Keycloak chart does not render without it, so a change of it
       must start the same test
+  - workflow: .github/workflows/build-sovereign-ops.yaml
+    path: platform/site-tunnel/chart
+    by: core/cmd/sovereign-ops/internal/releasebuild/layers_test.go (TestTheReleaseListsTheCapabilitiesOfACreation, path built with filepath.Join)
+    reason: the test renders the chart with the tunnel on and looks for its
+      image; a chart change that loses it must start it
 
 # Gaps kept: adding the path would start a heavy check (more than ten
 # minutes) on most pull requests. The reason names the cheaper check that

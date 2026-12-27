@@ -290,13 +290,14 @@ func TestTheReleaseListsTheMeshAPIServer(t *testing.T) {
 
 // TestTheReleaseListsTheCapabilitiesOfACreation: the slots of the capabilities
 // a creation may switch on (bp-bge by MODEL_PLANE_EMBEDDINGS, bp-speech by
-// MODEL_PLANE_TRANSCRIPTION, bp-keycloak by KEYCLOAK_OPEN_BANKING), with the
-// charts of this tree, give the build the image the capability runs. The first
-// two charts render nothing until their key is true, the third no open-banking
-// init container, so a release built without a value set that holds the keys
-// leaves a Sovereign created with them without the images. The test downloads
-// nothing: the library chart of the first two gives no object and is an empty
-// stand-in, the dependencies of the third lie in this tree (own).
+// MODEL_PLANE_TRANSCRIPTION, bp-keycloak by KEYCLOAK_OPEN_BANKING), and the
+// tunnel between the sites of a pair (bp-site-tunnel by SITE_TUNNEL_ENABLED),
+// with the charts of this tree, give the build the image they run. The Keycloak
+// chart renders no open-banking init container until its key is true, the others
+// render nothing at all, so a release built without a value set that holds the
+// keys leaves a Sovereign that switches them on without the images. The test
+// downloads nothing: the library chart gives no object and is an empty stand-in,
+// the dependencies of the Keycloak chart lie in this tree (own).
 func TestTheReleaseListsTheCapabilitiesOfACreation(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Fatal("helm is not on PATH: the build renders with it")
@@ -309,6 +310,8 @@ func TestTheReleaseListsTheCapabilitiesOfACreation(t *testing.T) {
 		"bp-bge":      {"bge", "michaelf34/infinity:", false},
 		"bp-speech":   {"speech", "speaches-ai/speaches:", false},
 		"bp-keycloak": {"keycloak", "openova-io/openova/keycloak-fapi-consent:", true},
+		// Not at a creation: the tunnel turns on when the installation is linked to a second site.
+		"bp-site-tunnel": {"site-tunnel", "openova-io/openova/site-tunnel@", false},
 	} {
 		t.Run(name, func(t *testing.T) {
 			standIn, skip := map[string]string{

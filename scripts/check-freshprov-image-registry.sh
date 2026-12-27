@@ -417,10 +417,7 @@ echo "Fresh-prov bootstrap-kit chart set: ${#CHART_DIR[@]} charts resolved." >&2
 # KIT_VALUE_SETS: the value sets, each a path under ROOT or several joined by
 # "+" (later files win); the default is the single-region primary every kit
 # check renders with (tests/fixtures/variables/today.env) and that file with a
-# region of a two-region install laid over it (two-region-secondary.env), whose
-# site tunnel is on: slot 26c renders nothing without SITE_TUNNEL_ENABLED, so
-# neither the image list nor a guard that reads KIT_RENDER_DIR would see its
-# Pod. The tunnel list stays empty: the Pod is the same without an entry. The
+# region of a two-region install laid over it (two-region-secondary.env). The
 # third set lays model-plane.env over the primary: the capabilities a creation
 # may switch on, whose slots (09, 42, 85) render their images only with their key.
 # A release whose chart cannot be rendered leaves the list incomplete: exit 2.
@@ -473,10 +470,9 @@ if [ "$LIST_MODE" = "1" ]; then
   declare -A RENDERED_KEY=()
   LIST_EMPTY=(); LIST_FAILED=(); LIST_RENDERED=0; LIST_SUSPENDED=0; LIST_RELEASES=0
   : > "$LIST_TMP/images"; : > "${KIT_IMAGE_ORIGINS:=$LIST_TMP/origins.tsv}"
-  printf 'SITE_TUNNEL_ENABLED=true\n' > "$LIST_TMP/site-tunnel.env"
   # The default is held by the self-test of check-mothership-proxy-image-path.sh
   # (a fixture component only the overlay switches on must be in the list).
-  for set in ${KIT_VALUE_SETS:-tests/fixtures/variables/today.env tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env+$LIST_TMP/site-tunnel.env tests/fixtures/variables/today.env+tests/fixtures/variables/model-plane.env}; do
+  for set in ${KIT_VALUE_SETS:-tests/fixtures/variables/today.env tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env tests/fixtures/variables/today.env+tests/fixtures/variables/model-plane.env}; do
     vargs=()
     IFS='+' read -r -a parts <<< "$set"
     for p in "${parts[@]}"; do
