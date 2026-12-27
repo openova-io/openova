@@ -8,7 +8,7 @@
 # and EVERY `*.<fqdn>` surface terminate on — they must NOT be gated on
 # all ~50 bootstrap-kit HRs being Ready. With `dependsOn: [bootstrap-kit]
 # + wait:true`, a SINGLE non-foundational leaf app failing (caught live
-# hw167: bp-guacamole slot 52's jdbc-seed post-install Job stuck on a
+# on an installation: bp-guacamole slot 52's jdbc-seed post-install Job stuck on a
 # missing guacamole-pg-app secret → DeadlineExceeded → bp-guacamole
 # never Ready → bootstrap-kit health-check never completes) wedged
 # bootstrap-kit, which blocked sovereign-tls, so the wildcard Certificate
@@ -30,6 +30,9 @@ metadata:
   namespace: flux-system
   annotations:
     openova.io/wildcard-cert-issuer-tag: "${WILDCARD_CERT_ISSUER}"
+    # First boot creates this object once; after the seed the Sovereign's own Git owns it
+    # (ADR-0017 decision 1; kustomization.yaml in this folder).
+    kustomize.toolkit.fluxcd.io/ssa: IfNotPresent
 spec:
   interval: 5m
   # retryInterval short (cf. bootstrap-kit-crs): with NO dependsOn the

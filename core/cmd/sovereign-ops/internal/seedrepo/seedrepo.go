@@ -73,11 +73,17 @@ var RootKustomizations = []string{"bootstrap-kit", "bootstrap-kit-crs", "soverei
 var secretSuffixes = []string{"_KEY", "_TOKEN", "_PASSWORD", "_SECRET_VALUE"}
 var secretNameExceptions = []string{"RELEASE_PUBLIC_KEY_B64", "SOVEREIGN_REGION_KEY"}
 
-// dropMetadata are the metadata fields and annotations that the API server
-// or a client writes. They never go into Git.
+// dropMetadata, dropAnnotations and dropLabels are the metadata that the API
+// server, a client or the first-boot root writes. They never go into Git. The
+// annotation ssa: IfNotPresent tells the first-boot root to let go of an
+// object that exists; in Git it would make Flux skip the committed object as
+// well. The two labels name the Kustomization that applied the live object,
+// which is not the one that applies the committed object.
 var dropMetadata = []string{"managedFields", "resourceVersion", "uid", "creationTimestamp", "generation",
 	"selfLink", "finalizers", "ownerReferences", "deletionTimestamp", "deletionGracePeriodSeconds"}
-var dropAnnotations = []string{"kubectl.kubernetes.io/last-applied-configuration", "reconcile.fluxcd.io/requestedAt"}
+var dropAnnotations = []string{"kubectl.kubernetes.io/last-applied-configuration", "reconcile.fluxcd.io/requestedAt",
+	"kustomize.toolkit.fluxcd.io/ssa"}
+var dropLabels = []string{"kustomize.toolkit.fluxcd.io/name", "kustomize.toolkit.fluxcd.io/namespace"}
 
 // Cluster reads one object of the region's cluster. It returns nil and no
 // error when the object does not exist, and an error that wraps
@@ -319,7 +325,7 @@ func namesSecret(key string) bool {
 }
 
 // clean returns a copy of obj without status and the fields of
-// dropMetadata and dropAnnotations, with the label
+// dropMetadata, dropAnnotations and dropLabels, with the label
 // app.kubernetes.io/managed-by flux and the annotation
 // catalyst.openova.io/change-id that every committed object carries.
 func clean(obj map[string]interface{}, changeID string) map[string]interface{} {
@@ -338,6 +344,9 @@ func clean(obj map[string]interface{}, changeID string) map[string]interface{} {
 	l, _ := m["labels"].(map[string]interface{})
 	for k, v := range l {
 		labels[k] = v
+	}
+	for _, k := range dropLabels {
+		delete(labels, k)
 	}
 	a, _ := m["annotations"].(map[string]interface{})
 	for k, v := range a {

@@ -247,3 +247,61 @@ func toStrings(v interface{}) []string {
 	}
 	return out
 }
+
+// TestFirstBootRootLetsGoOfTheSeededRoots holds the hand-over of ADR-0017
+// decision 1. The first-boot root sovereign-root and, after the seed, the
+// Sovereign's own Git both hold the objects of RootKustomizations. In a root
+// folder that brings the seed each of them carries ssa: IfNotPresent, so
+// sovereign-root creates it and never writes it again. A folder without the
+// seed has no other writer, so there none of them carries it. No other object
+// carries it: only what the seed commits has a second writer.
+func TestFirstBootRootLetsGoOfTheSeededRoots(t *testing.T) {
+	const ssa = "kustomize.toolkit.fluxcd.io/ssa"
+	folders, err := filepath.Glob(repoRoot + "clusters/_template/root/*/kustomization.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byProvider, err := filepath.Glob(repoRoot + "clusters/_template/providers/*/root/*/kustomization.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(folders) == 0 || len(byProvider) == 0 {
+		t.Fatalf("root folders: %d shared, %d of a provider", len(folders), len(byProvider))
+	}
+	withSeed, without := 0, 0
+	for _, f := range append(folders, byProvider...) {
+		dir := filepath.Dir(f)
+		name, _ := filepath.Rel(repoRoot+"clusters/_template", dir)
+		objs := render(t, dir)
+		want := ""
+		if find(objs, "Kustomization", "flux-system", "sovereign-region-bootstrap") != nil {
+			want = "IfNotPresent"
+			withSeed++
+		} else {
+			without++
+		}
+		seeded := map[string]bool{}
+		for _, n := range RootKustomizations {
+			seeded[n] = true
+			o := find(objs, "Kustomization", "flux-system", n)
+			if o == nil {
+				if n == "infrastructure-providers" && strings.HasSuffix(name, "secondary") {
+					continue
+				}
+				t.Errorf("%s: no Kustomization %s", name, n)
+				continue
+			}
+			if got := str(o, "metadata", "annotations", ssa); got != want {
+				t.Errorf("%s: %s carries %s %q, want %q", name, n, ssa, got, want)
+			}
+		}
+		for _, o := range objs {
+			if n := str(o, "metadata", "name"); !seeded[n] && str(o, "metadata", "annotations", ssa) != "" {
+				t.Errorf("%s: %s carries %s, but the seed does not commit it", name, n, ssa)
+			}
+		}
+	}
+	if withSeed == 0 || without == 0 {
+		t.Errorf("%d root folders with the seed, %d without: both kinds were expected", withSeed, without)
+	}
+}
