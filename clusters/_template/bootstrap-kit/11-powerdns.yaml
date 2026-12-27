@@ -338,6 +338,9 @@ spec:
       name: ${SOVEREIGN_FQDN}
       lbIP: "${SOVEREIGN_LB_IP:=}"
       consoleLBIP: "${SOVEREIGN_CONSOLE_LB_IP:=}"
+      # ADR-0048: a registry per region; its public name answers the writer
+      # region alone, never the failover set of the wildcard.
+      registryPerRegion: ${SOVEREIGN_REGISTRY_PER_REGION:=false}
     # NET-200: with the own zone delegated and two or more regions listed,
     # every zone is the same in every region: the primary region writes,
     # the others hold each zone as a Slave of the writer, whose address and

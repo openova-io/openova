@@ -1554,7 +1554,7 @@ grep -q 'skip (rule c' <<<"$_off_out" \
   && { printf 'FAIL: rule c fired while FRESH_PULL_RWO_EVS_EXCLUDE=false — the switch does not gate it; output:\n%s\n' "$_off_out" >&2; exit 1; }
 echo "  PASS (rule c skips gitea [evs-ssd] + keycloak-postgresql [evs.csi driver], names the offending claim; stateless source-controller/harbor-core/web still roll; toggle-off reverts to force-roll)"
 
-# ── Case 57 (#5007 round 3): step-03 pins registry.<fqdn> to the gateway ClusterIP
+# ── Case 57 (#5007 round 3): step-03 pins registry.<fqdn> to the gateway's load balancer
 # via a coredns-custom override (the hardened non-root pod can't write /etc/hosts) ─
 # #5051 round 2 (Case 54) correctly forced the step-03 skopeo push DEST back to the
 # PUBLIC host registry.<fqdn> (only the TLS-terminating gateway serves Harbor's
@@ -1563,13 +1563,13 @@ echo "  PASS (rule c skips gitea [evs-ssd] + keycloak-postgresql [evs.csi driver
 # flap (hw252: push_ok=131 push_fail=7). harbor-prewarm runs runAsNonRoot + readOnly-
 # RootFilesystem + drop-ALL, so it can't write its own /etc/hosts; it instead installs
 # a kube-system coredns-custom `.server` override (registry.<fqdn> -> the gateway
-# Service ClusterIP, always allocated incl. the §854 ELB-direct TYPE=ClusterIP model)
+# Service's load balancer address; its ClusterIP answers only on a gateway node, ADR-0048)
 # BEFORE the readiness probe, and FAILS LOUD (never silently push over the flaky
-# public path) if the ClusterIP can't be resolved. Request host / SNI stay
+# public path) if the gateway publishes no address. Request host / SNI stay
 # registry.<fqdn> (bearer realm + HTTPRoute + wildcard cert still match) — only
 # resolution is pinned. A `.server` block (NOT `.override`, which would put two
 # `hosts` plugins in `.:53` and crash CoreDNS — the #3804 trap).
-echo "[cutover-contract] Case 57: step-03 pins registry.<fqdn> to the gateway ClusterIP via coredns-custom before pushing — DNS-independent + fail-loud (#5007)"
+echo "[cutover-contract] Case 57: step-03 pins registry.<fqdn> to the gateway's load balancer via coredns-custom before pushing — DNS-independent + fail-loud (#5007)"
 awk '/name: cutover-step-03-harbor-prewarm/{c=1} /name: cutover-step-04-registry-pivot/{c=0} c' "$TMP/render.yaml" > "$TMP/s03pin.yaml" || true
 [ -s "$TMP/s03pin.yaml" ] || cp "$TMP/render.yaml" "$TMP/s03pin.yaml"
 # (a) the pin toggle + gateway-Service envs are wired from the SAME values PR #5008
@@ -1582,10 +1582,19 @@ if ! grep -qF 'name: GATEWAY_LB_SVC_NAME' "$TMP/s03pin.yaml"; then
   echo "FAIL: step-03 does not carry GATEWAY_LB_SVC_NAME — the pin cannot resolve the gateway Service (#5007)" >&2
   exit 1
 fi
-# (b) the pin resolves the gateway Service CLUSTERIP (not the LB VIP) — the robust
-#     in-cluster target present in BOTH the LB and the ELB-direct gateway models.
-if ! grep -qF "jsonpath='{.spec.clusterIP}'" "$TMP/s03pin.yaml"; then
-  echo "FAIL: step-03 pin does not read the gateway Service .spec.clusterIP — the CoreDNS override must point at the ClusterIP (always allocated, incl. ELB-direct), not the LB VIP (#5007)" >&2
+# (b) the pin stands for the gateway Service's LOAD BALANCER addresses. Its ClusterIP
+#     (one backend, 127.0.0.1, in host-network mode) answers only a pod on a gateway node,
+#     so neither leg may read it, and both legs go through the one function (ADR-0048).
+if ! grep -qF "jsonpath='{.status.loadBalancer.ingress[*].ip}'" "$TMP/s03pin.yaml"; then
+  echo "FAIL: step-03 pin does not read the gateway Service's load balancer addresses (ADR-0048)" >&2
+  exit 1
+fi
+if grep -qF 'spec.clusterIP' "$TMP/s03pin.yaml"; then
+  echo "FAIL: step-03 reads a ClusterIP: that address answers only on a node that carries the gateway (ADR-0048)" >&2
+  exit 1
+fi
+if [ "$(grep -cF 'k8s_external gateway.internal' "$TMP/s03pin.yaml")" != 1 ]; then
+  echo "FAIL: step-03 does not write the registry pin in exactly one place (the primary and the secondary leg share one function, ADR-0048)" >&2
   exit 1
 fi
 # (c) the pin installs a kube-system coredns-custom `.server` override (NOT .override,
@@ -1612,13 +1621,13 @@ if [ -z "$_pin_ln" ] || [ -z "$_probe_ln" ] || [ "$_pin_ln" -ge "$_probe_ln" ]; 
   echo "FAIL: step-03 install_coredns_registry_pin is not invoked BEFORE the public-dest readiness probe (pin@${_pin_ln:-none} probe@${_probe_ln:-none}) — a push could race an unpinned registry.<fqdn> (#5007)" >&2
   exit 1
 fi
-# (d) FAIL-LOUD: an enabled pin that cannot resolve the gateway ClusterIP exits
+# (d) FAIL-LOUD: an enabled pin whose gateway publishes no address exits
 #     non-zero instead of silently pushing over the flaky public path.
 if ! grep -qF 'Refusing to push over the flaky public DNS path' "$TMP/s03pin.yaml"; then
-  echo "FAIL: step-03 pin does not fail loud when the gateway ClusterIP can't be resolved — it could silently fall back to public DNS (#5007)" >&2
+  echo "FAIL: step-03 pin does not fail loud when the gateway publishes no address — it could silently fall back to public DNS (#5007)" >&2
   exit 1
 fi
-echo "  PASS (#5007 contract: step-03 installs a coredns-custom .server pin registry.<fqdn> -> gateway ClusterIP before the readiness probe; merge-patch preserves github-ipv4; fail-loud; closure-copy dest host unchanged so the bearer realm still matches)"
+echo "  PASS (#5007 contract: step-03 installs a coredns-custom .server pin registry.<fqdn> -> gateway load balancer before the readiness probe; merge-patch preserves github-ipv4; fail-loud; closure-copy dest host unchanged so the bearer realm still matches)"
 
 # ── Case 61 (#5191): step-04 registry-pivot toolchain (curl+jq) fail-loud ──
 # curl+jq are load-bearing in the pivot (Harbor CA extraction, dragonfly-CA/

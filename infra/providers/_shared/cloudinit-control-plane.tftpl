@@ -728,8 +728,18 @@ write_files:
             # "1 engine, 2 consumers" card cannot exist zero-touch without
             # them. tofu's enable_shared_pg is the string "true"/"false", so
             # the inverse is computed here template-side.
-            SOVEREIGN_GITEA_PG_OWN_CLUSTER: "${enable_shared_pg == "true" ? "false" : "true"}"
+%{ if replica_region_canonical_label != "" ~}
+            # ADR-0048: each region has a registry of its own.
+            SOVEREIGN_REGISTRY_PER_REGION: "true"
+%{ endif ~}
+%{ if replica_region_canonical_label != "" && sovereign_region_role != "primary" ~}
+            SOVEREIGN_REGISTRY_STORAGE_PATH: "regions/${region_canonical_label}"
+            SOVEREIGN_HARBOR_PG_OWN_CLUSTER: "true"
+            SOVEREIGN_HARBOR_PG_SECRET: "harbor-region-database-secret"
+            SOVEREIGN_HARBOR_PG_HOST: "harbor-pg-rw.harbor.svc.cluster.local"
+%{ else ~}
             SOVEREIGN_HARBOR_PG_OWN_CLUSTER: "${enable_shared_pg == "true" ? "false" : "true"}"
+%{ endif ~}
             # The companion seams the slots default to own-cluster values
             # (host/secret). In SHARED mode they must point at the shared
             # engine + the reflected hub Secret (#3284) or the consumers
@@ -767,8 +777,9 @@ write_files:
             # single-region prov (empty replica label → bp-postgres renders no
             # alias) keeps `-rw`, byte-identical.
             SOVEREIGN_GITEA_PG_HOST: "${enable_shared_pg == "true" ? (replica_region_canonical_label == "" ? "shared-pg-rw.shared-data.svc.cluster.local" : "shared-pg-mesh-rw.shared-data.svc.cluster.local") : "gitea-pg-rw.gitea.svc.cluster.local"}"
-            SOVEREIGN_GITEA_PG_SECRET: "${enable_shared_pg == "true" ? "gitea-database-secret" : "gitea-pg-app"}"
+%{ if replica_region_canonical_label == "" || sovereign_region_role == "primary" ~}
             SOVEREIGN_HARBOR_PG_HOST: "${enable_shared_pg == "true" ? (replica_region_canonical_label == "" ? "shared-pg-rw.shared-data.svc.cluster.local" : "shared-pg-mesh-rw.shared-data.svc.cluster.local") : "harbor-pg-rw.harbor.svc.cluster.local"}"
+%{ endif ~}
             # #4158: keycloak (slot 09 externalDatabase.host) had NO host var —
             # it fell to the slot's bare `:=shared-pg-rw` default, which NXDOMAINs
             # on the SECONDARY. Same cross-region treatment as gitea/harbor above.
@@ -776,21 +787,15 @@ write_files:
             # #3188 three-instance model: the SAME one-flag contract
             # extends to instance A's third consumer (keycloak — slot 09
             # skips its bundled bitnami postgresql + flips to
-            # externalDatabase mode off the keycloak-database-secret hub)
-            # and instance B's grafana (slot 25 envFromSecrets
-            # `grafana-database-env`; optional=false hard-gates the Pod on
-            # the reflector push so grafana can never silently start on
-            # sqlite while sharing is live). Slots 16c/16d (shared-pg-b /
-            # shared-pg-c) ride the SOVEREIGN_ENABLE_SHARED_PG gate above.
+            # externalDatabase mode off the keycloak-database-secret hub).
+            # Slots 16c/16d (shared-pg-b / shared-pg-c) ride the
+            # SOVEREIGN_ENABLE_SHARED_PG gate above; gitea, grafana and the
+            # SME services take their engine from the kit itself, so no key
+            # of theirs but gitea's host is written here.
             SOVEREIGN_KEYCLOAK_PG_OWN_CLUSTER: "${enable_shared_pg == "true" ? "false" : "true"}"
-            SOVEREIGN_GRAFANA_DB_SECRET_OPTIONAL: "${enable_shared_pg == "true" ? "false" : "true"}"
             # #3370 — the SAME one-flag contract extends to instance B's
             # pda (slot 11a skips the bundled pda-pg Cluster + reads the
-            # reflector-pushed pda-shared-database-secret hub directly)
-            # and instance C's SME mesh (slot 13 skips the bundled
-            # sme-pg Cluster; every SME service + FerretDB dials
-            # shared-pg-c-rw with credentials from the sme-database-
-            # secret hub — one `sme` role across the three databases).
+            # reflector-pushed pda-shared-database-secret hub directly).
             #
             # #3486 — the EMBEDDED path (enable_shared_pg=false) now reads the
             # CNPG-generated `pda-pg-app` Secret DIRECTLY (same namespace,
@@ -803,9 +808,6 @@ write_files:
             # shared path still reads the reflector-PUSHED hub directly.
             SOVEREIGN_PDA_PG_OWN_CLUSTER: "${enable_shared_pg == "true" ? "false" : "true"}"
             SOVEREIGN_PDA_PG_SECRET: "${enable_shared_pg == "true" ? "pda-shared-database-secret" : "pda-pg-app"}"
-            SOVEREIGN_SME_PG_OWN_CLUSTER: "${enable_shared_pg == "true" ? "false" : "true"}"
-            SOVEREIGN_SME_PG_HOST: "${enable_shared_pg == "true" ? "shared-pg-c-rw.shared-data.svc.cluster.local" : ""}"
-            SOVEREIGN_SME_PG_SECRET: "${enable_shared_pg == "true" ? "sme-database-secret" : ""}"
             SOVEREIGN_BCP_TOPOLOGY: "${bcp_topology}"
             # SOVEREIGN_REGION_ROLE — this control plane's role in the
             # multi-region topology (primary|secondary). Both providers

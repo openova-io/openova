@@ -142,8 +142,8 @@ job='select(.kind == "Job" and .metadata.name == "powerdns-zone-bootstrap")'
 pass "D1 the default render holds no delegated zone"
 
 # D2
-dz="$(yq 'select(.kind == "HelmRelease" and .metadata.name == "bp-powerdns") | .spec.values.delegatedZone | .issuer + " " + .name + " " + .lbIP + " " + .consoleLBIP + " " + (keys | join(","))' "$slot")"
-want='${WILDCARD_CERT_ISSUER:=} ${SOVEREIGN_FQDN} ${SOVEREIGN_LB_IP:=} ${SOVEREIGN_CONSOLE_LB_IP:=} issuer,name,lbIP,consoleLBIP'
+dz="$(yq 'select(.kind == "HelmRelease" and .metadata.name == "bp-powerdns") | .spec.values.delegatedZone | .issuer + " " + .name + " " + .lbIP + " " + .consoleLBIP + " " + .registryPerRegion + " " + (keys | join(","))' "$slot")"
+want='${WILDCARD_CERT_ISSUER:=} ${SOVEREIGN_FQDN} ${SOVEREIGN_LB_IP:=} ${SOVEREIGN_CONSOLE_LB_IP:=} ${SOVEREIGN_REGISTRY_PER_REGION:=false} issuer,name,lbIP,consoleLBIP,registryPerRegion'
 [ "$dz" = "$want" ] || fail "D2 slot 11 delegatedZone is '$dz', want '$want'"
 pass "D2 slot 11 sets delegatedZone from the kit keys, the decision from WILDCARD_CERT_ISSUER only"
 
@@ -582,6 +582,24 @@ printf '%s' '{"regions":[{"meshEndpoint":{"ips":["10.1.0.5"]},"edgeAddress":"192
 multi --set-file "regions.registry=$tmp/noedge.json" --set regions.self=a > "$tmp/noedge.yaml"
 [ "$(envof "$tmp/noedge.yaml" BAO_HOSTS)" = "a=192.0.2.21" ] || fail "D13 a registry region with no edge address: BAO_HOSTS '$(envof "$tmp/noedge.yaml" BAO_HOSTS)'"
 pass "D13 two regions, the writer: bao-<region>.<zone> answers each region's own edge address (a region list of maps or strings; a region with no edge address gets none); a secondary, one region or an unpaired registry writes none"
+
+# D13b (ADR-0048): a registry per region.
+grep -q -e 'registry\.t1' "$tmp/calls" && fail "D13b registry.<zone> is written without delegatedZone.registryPerRegion"
+multi --set-file "regions.registry=$tmp/registry.json" --set regions.self=a --set delegatedZone.registryPerRegion=true > "$tmp/perregion.yaml"
+run "$tmp/perregion.yaml" || fail "D13b the writer's script failed: $(tail -5 "$tmp/out")"
+regrec() { printf '%s' "PATCH $api/zones/t1.sov.test. {\"rrsets\":[{\"name\":\"registry.t1.sov.test.\",\"type\":\"A\",\"ttl\":300,\"changetype\":\"REPLACE\",\"records\":[{\"content\":\"$1\",\"disabled\":false}]}]}"; }
+has "$(regrec 192.0.2.21)" D13b
+multi --set-file "regions.registry=$tmp/registry.json" --set regions.role=secondary --set regions.self=b --set regions.writer=b \
+  --set delegatedZone.registryPerRegion=true > "$tmp/perregion-b.yaml"
+run "$tmp/perregion-b.yaml" || fail "D13b the promoted region's script failed: $(tail -5 "$tmp/out")"
+has "$(regrec 192.0.2.22)" "D13b promoted"
+multi --set-file "regions.registry=$tmp/registry.json" --set regions.role=secondary --set regions.self=b --set delegatedZone.registryPerRegion=true > "$tmp/perregion-s.yaml"
+"$helm" template powerdns "$chart_dir" -n powerdns -f "$tmp/values.yaml" --is-upgrade --set-file "regions.json=$tmp/one.json" \
+  --set-file "regions.registry=$tmp/registry.json" --set delegatedZone.registryPerRegion=true > "$tmp/perregion-one.yaml"
+for r in perregion-s perregion-one; do
+  [ -z "$(envof "$tmp/$r.yaml" REGISTRY_ADDRESS)" ] || fail "D13b the render $r writes registry.<zone>"
+done
+pass "D13b a registry per region: the writer answers registry.<zone> with its own edge address alone, also after a promotion; without the value, on a secondary and with one region there is no such record"
 
 # D14: region b holds the writer value; its first-boot role says secondary.
 multi --set-file "regions.registry=$tmp/registry.json" --set regions.role=secondary --set regions.self=b --set regions.writer=b > "$tmp/promoted.yaml"

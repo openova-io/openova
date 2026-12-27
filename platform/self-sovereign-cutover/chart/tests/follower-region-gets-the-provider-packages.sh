@@ -1,12 +1,11 @@
 #!/usr/bin/env bash
-# follower-region-gets-the-provider-packages — why step 03 copies the OpenTofu provider
-# packages in the primary region only, and the guarantees that make that enough.
+# follower-region-gets-the-provider-packages — how a follower region stands to the OpenTofu
+# provider packages step 03 copies in the primary region, and the guarantees behind it.
 #
 # Step 03, Phase A5 copies every package the ConfigMap crossplane-system/opentofu-providers
 # lists into the registry (offlinemirror_copy). The follower's prewarm script
 # (secondary-harbor-prewarm-script-configmap.yaml) has no such leg and the follower has no
-# such ConfigMap. For a pack whose kit has a Harbor that is enough, for two reasons; the
-# first holds in every configuration, the second only with the default enable_shared_pg:
+# such ConfigMap. For a pack whose kit has a Harbor that is enough, because:
 #
 #   LIST   the follower needs no package. The list rides in the Flux Kustomization
 #          infrastructure-providers together with its consumers (provider-opentofu, the CLI
@@ -16,14 +15,12 @@
 #          Continuum moves Application placements and the D8 data pairs (ADR-0015; shared-pg
 #          and the harbor slot are not moved), and the control plane stays in the primary
 #          region (docs/ARCHITECTURE.md §10.7). A follower runs no Workspace.
-#   SHARE  with enable_shared_pg "true" (the default of every pack's variables.tf and of
-#          catalyst-api's request) the follower's Harbor serves the packages anyway: every
-#          region's Harbor uses ONE database, the ClusterMesh write alias shared-pg-mesh-rw
-#          (the value catalyst-api re-stamps on followers, clustermesh.go) with no harbor-pg
-#          of its own, and ONE object store (the same bucket, endpoint and region, which
-#          slot 19 reads from flux-system/object-storage with storage type s3). With
-#          enable_shared_pg "false", a supported input, each region's Harbor has a database
-#          of its own and the follower's holds nothing step 03 copied: LIST alone carries it.
+#   OWN    each region has a registry of its own (ADR-0048): the follower's Harbor has its
+#          own database (harbor-pg), session store and path in the object store, so nothing
+#          step 03 stores in the primary's registry is in it. What the follower's nodes pull
+#          is copied into it by its own prewarm Job, which runs the release's closure
+#          (`sovereign-ops closure-copy`) against the follower's registry. The primary's
+#          Harbor keeps the shared database, of which it is the only registry.
 #
 # What checks what:
 #   RENDER (tofu test, not this script) each pack's real two-region render, from the pack's
@@ -38,16 +35,18 @@
 #          any region, so no follower: it is not selected, and it must instead carry
 #          tests/not-offered.tftest.hcl, the shared not-offered body after its marker (the
 #          contract's proof that the role is refused at plan).
-#   DB     the template turns enable_shared_pg into Harbor's seams in a two-region render,
-#          the alias equals clustermesh.go's, slot 19 turns the seams into the database host
-#          and a harbor-pg of its own or none.
+#   DB     the template turns the role and enable_shared_pg into Harbor's seams in a
+#          two-region render, the primary's alias equals clustermesh.go's, slot 19 turns the
+#          seams into the database host, a harbor-pg of its own or none, the switch
+#          regionLocal and the follower's path in the object store.
 #   STORE  flux-system/object-storage carries the seeded values, slot 19 reads them, type s3.
 #   LIST   as above, from the root folders.
 # A control run of every part on the unmutated mirror comes first; then a mutant per part
 # switches one guarantee off and must turn that part red with its own failure line. If this
-# test fails, the follower's registry may lack what step 03 copies while the follower needs
-# it: give the follower's prewarm script the Phase A5 leg (the same offlinemirror_copy, and
-# the list) or restore what failed.
+# test fails, two regions may share one registry database again (records of one region whose
+# content lies in the other's store), or the follower needs packages its registry lacks: give
+# the follower's prewarm script the Phase A5 leg (the same offlinemirror_copy, and the list)
+# or restore what failed.
 #
 # CI: .github/workflows/test-follower-region-provider-packages.yaml runs this script on a
 # change to any file it reads; chart-tests-pr runs it on a change to the chart.
@@ -137,6 +136,14 @@ key_expr() {
     index($0, k "=${") { s = $0; sub(/^[^$]*\$\{/, "", s); sub(/\}[ \t]*$/, "", s); print s; n++ }
     END { exit n == 1 ? 0 : 4 }' "$1"
 }
+# The literal of KEY in the template's block for a second region of a multi-region render.
+follower_literal() {
+  awk -v k="$2" '
+    index($0, "%{ if replica_region_canonical_label != \"\" && sovereign_region_role != \"primary\" ~}") == 1 { on = 1; next }
+    on && index($0, "%{ e") == 1 { on = 0 }
+    on && index($0, k ": \"") { s = $0; sub(/^[^"]*"/, "", s); sub(/"[ \t]*$/, "", s); print s; n++ }
+    END { exit n == 1 ? 0 : 4 }' "$1"
+}
 # Every provider pack under ROOT: a folder whose main.tf renders the shared template.
 packs() {
   local d
@@ -176,35 +183,54 @@ check_render() {
   return "${bad}"
 }
 
+# A second region's registry is its own, whatever enable_shared_pg says (ADR-0048).
+check_follower_db() { # $1=root
+  local root="$1" b="${TMP}/bind.follower.$$" k v got want
+  : >"${b}"
+  for k in SOVEREIGN_HARBOR_PG_HOST SOVEREIGN_HARBOR_PG_OWN_CLUSTER SOVEREIGN_HARBOR_PG_SECRET SOVEREIGN_REGISTRY_STORAGE_PATH; do
+    v=$(follower_literal "${root}/${TPL}" "${k}") || { echo "  FAIL — DB secondary: the template's block for a second region has no single ${k}"; return 1; }
+    printf '%s\t%s\n' "${k}" "${v//'${region_canonical_label}'/region-b}" >>"${b}"
+  done
+  grep -qE '^ *SOVEREIGN_REGISTRY_PER_REGION: "true"$' "${root}/${TPL}" || { echo "  FAIL — DB secondary: the template does not set SOVEREIGN_REGISTRY_PER_REGION"; return 1; }
+  printf 'SOVEREIGN_REGISTRY_PER_REGION\ttrue\n' >>"${b}"
+  flux_subst "${root}/${SLOT}" "${b}" >"${b}.yaml"
+  got=$(yq -N 'select(.kind == "HelmRelease") | .spec.values | [.harbor.database.external.host, .postgres.cluster.enabled, .harbor.database.external.existingSecret, .crossRegion.regionLocal, .harbor.persistence.imageChartStorage.s3.rootdirectory] | join(" ")' "${b}.yaml" 2>/dev/null | sed '/^$/d')
+  want="harbor-pg-rw.harbor.svc.cluster.local true harbor-region-database-secret true regions/region-b"
+  if [ "${got}" != "${want}" ]; then
+    echo "  FAIL — DB secondary: slot 19 renders '${got}', not a registry of the region's own '${want}'"; return 1
+  fi
+  echo "  ok   — DB secondary: a database, a Secret and a path of the region's own, regionLocal (template + slot 19)"
+}
+
 # ── DB: the seams of Harbor's database in a two-region render, and what slot 19 makes of them ──
 check_db() { # $1=root  ->  prints the lines; returns 1 on any failure
   local root="$1" bad=0 mesh shared role b host own p pown
   mesh=$(sed -n 's/^[[:space:]]*clusterMeshSharedPGMeshRWHost[[:space:]]*=[[:space:]]*"\([^"]*\)".*/\1/p' "${root}/${MESH_GO}")
   [ -n "${mesh}" ] || { echo "  FAIL — DB: ${MESH_GO} names no clusterMeshSharedPGMeshRWHost"; return 1; }
+  check_follower_db "${root}" || bad=1
+  role=primary
   for shared in true false; do
-    for role in primary secondary; do
-      # A two-region render: its replica label is not empty. Which label, role and
-      # enable_shared_pg each pack passes to each region is the RENDER runs' part.
-      b="${TMP}/bind.${shared}.${role}.$$"
-      printf 'enable_shared_pg\t%s\nreplica_region_canonical_label\t%s\nsovereign_region_role\t%s\n' "${shared}" "two-region" "${role}" >"${b}"
-      host=$(evaluate "$(key_expr "${root}/${TPL}" SOVEREIGN_HARBOR_PG_HOST)" "${b}" 2>&1) || { echo "  FAIL — DB enable_shared_pg=${shared} ${role}: SOVEREIGN_HARBOR_PG_HOST ${host}"; bad=1; continue; }
-      own=$(evaluate "$(key_expr "${root}/${TPL}" SOVEREIGN_HARBOR_PG_OWN_CLUSTER)" "${b}" 2>&1) || { echo "  FAIL — DB enable_shared_pg=${shared} ${role}: SOVEREIGN_HARBOR_PG_OWN_CLUSTER ${own}"; bad=1; continue; }
-      printf 'SOVEREIGN_HARBOR_PG_HOST\t%s\nSOVEREIGN_HARBOR_PG_OWN_CLUSTER\t%s\n' "${host}" "${own}" >"${b}.sub"
-      flux_subst "${root}/${SLOT}" "${b}.sub" >"${b}.yaml"
-      p=$(yq 'select(.kind == "HelmRelease") | .spec.values.harbor.database.external.host' "${b}.yaml" 2>/dev/null)
-      pown=$(yq 'select(.kind == "HelmRelease") | .spec.values.postgres.cluster.enabled' "${b}.yaml" 2>/dev/null)
-      if [ "${p}" != "${host}" ] || [ "${pown}" != "${own}" ]; then
-        echo "  FAIL — DB enable_shared_pg=${shared} ${role}: slot 19 renders the database host ${p:-none} and a harbor-pg of its own=${pown:-none}, not the seams ${host} and ${own}"; bad=1; continue
+    # A two-region render: its replica label is not empty. Which label, role and
+    # enable_shared_pg each pack passes to each region is the RENDER runs' part.
+    b="${TMP}/bind.${shared}.${role}.$$"
+    printf 'enable_shared_pg\t%s\nreplica_region_canonical_label\t%s\nsovereign_region_role\t%s\n' "${shared}" "two-region" "${role}" >"${b}"
+    host=$(evaluate "$(key_expr "${root}/${TPL}" SOVEREIGN_HARBOR_PG_HOST)" "${b}" 2>&1) || { echo "  FAIL — DB enable_shared_pg=${shared} ${role}: SOVEREIGN_HARBOR_PG_HOST ${host}"; bad=1; continue; }
+    own=$(evaluate "$(key_expr "${root}/${TPL}" SOVEREIGN_HARBOR_PG_OWN_CLUSTER)" "${b}" 2>&1) || { echo "  FAIL — DB enable_shared_pg=${shared} ${role}: SOVEREIGN_HARBOR_PG_OWN_CLUSTER ${own}"; bad=1; continue; }
+    printf 'SOVEREIGN_HARBOR_PG_HOST\t%s\nSOVEREIGN_HARBOR_PG_OWN_CLUSTER\t%s\n' "${host}" "${own}" >"${b}.sub"
+    flux_subst "${root}/${SLOT}" "${b}.sub" >"${b}.yaml"
+    p=$(yq 'select(.kind == "HelmRelease") | .spec.values.harbor.database.external.host' "${b}.yaml" 2>/dev/null)
+    pown=$(yq 'select(.kind == "HelmRelease") | .spec.values.postgres.cluster.enabled' "${b}.yaml" 2>/dev/null)
+    if [ "${p}" != "${host}" ] || [ "${pown}" != "${own}" ]; then
+      echo "  FAIL — DB enable_shared_pg=${shared} ${role}: slot 19 renders the database host ${p:-none} and a harbor-pg of its own=${pown:-none}, not the seams ${host} and ${own}"; bad=1; continue
+    fi
+    if [ "${shared}" = true ]; then
+      if [ "${host}" != "${mesh}" ] || [ "${own}" != "false" ]; then
+        echo "  FAIL — DB enable_shared_pg=true ${role}: Harbor's database is ${host} (own cluster ${own}), not the one write alias ${mesh}: the first region leaves the shared database"; bad=1; continue
       fi
-      if [ "${shared}" = true ]; then
-        if [ "${host}" != "${mesh}" ] || [ "${own}" != "false" ]; then
-          echo "  FAIL — DB enable_shared_pg=true ${role}: Harbor's database is ${host} (own cluster ${own}), not the one write alias ${mesh}: this region's Harbor keeps records of its own"; bad=1; continue
-        fi
-        echo "  ok   — DB enable_shared_pg=true ${role}: Harbor's database is ${mesh}, no harbor-pg of its own (template + slot 19)"
-      else
-        echo "  info — DB enable_shared_pg=false ${role}: Harbor's database is ${host}, a harbor-pg of its own=${own} (template + slot 19): the follower's Harbor holds nothing step 03 copied; LIST alone carries the guarantee"
-      fi
-    done
+      echo "  ok   — DB enable_shared_pg=true ${role}: Harbor's database is ${mesh}, no harbor-pg of its own (template + slot 19)"
+    else
+      echo "  info — DB enable_shared_pg=false ${role}: Harbor's database is ${host}, a harbor-pg of its own=${own} (template + slot 19)"
+    fi
   done
   return "${bad}"
 }
@@ -280,7 +306,7 @@ check_list() {
 }
 
 PARTS="check_render check_db check_store check_list"
-echo "[follower-packages] the follower's Harbor serves what step 03 copies into the primary's, or the follower needs none of it"
+echo "[follower-packages] each region's registry is its own, and the follower needs no package that only the primary's holds"
 for c in ${PARTS}; do "${c}" "${REPO_ROOT}" || FAILURES=$((FAILURES + 1)); done
 
 # ── Control, then mutants: each switches one guarantee off and must turn its part red ──
@@ -329,9 +355,12 @@ exempt() { # a pack that lists control-plane as not offered and carries the not-
 MUT=0
 echo "[follower-packages] control and mutants"
 if control; then
-  mutant "the follower's Harbor gets a database of its own" check_db "${TPL}" \
-    's|SOVEREIGN_HARBOR_PG_HOST: "\${\(.*\)}"$|SOVEREIGN_HARBOR_PG_HOST: "${sovereign_region_role == "secondary" ? "harbor-pg-rw.harbor.svc.cluster.local" : (\1)}"|' \
-    "DB enable_shared_pg=true secondary: Harbor's database is harbor-pg-rw"
+  mutant "the follower's Harbor goes back to the first region's database" check_db "${TPL}" \
+    's|SOVEREIGN_HARBOR_PG_HOST: "harbor-pg-rw.harbor.svc.cluster.local"|SOVEREIGN_HARBOR_PG_HOST: "shared-pg-mesh-rw.shared-data.svc.cluster.local"|' \
+    "DB secondary: slot 19 renders 'shared-pg-mesh-rw.shared-data.svc.cluster.local true"
+  mutant "the follower's Harbor shares the primary's path" check_db "${SLOT}" \
+    's|rootdirectory: "\${SOVEREIGN_REGISTRY_STORAGE_PATH:=}"|rootdirectory: ""|' \
+    "DB secondary: slot 19 renders 'harbor-pg-rw"
   mutant "slot 19 ignores the host seam" check_db "${SLOT}" \
     's|host: \${SOVEREIGN_HARBOR_PG_HOST:=harbor-pg-rw.harbor.svc.cluster.local}|host: harbor-pg-rw.harbor.svc.cluster.local|' \
     "DB enable_shared_pg=true primary: slot 19 renders the database host harbor-pg-rw"

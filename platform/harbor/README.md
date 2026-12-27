@@ -168,51 +168,54 @@ bucket): Harbor's own database archives to the same object store with this
 Secret, and without the region key its archive fails (alert
 `DatabaseArchiveFailing`).
 
-### Multi-region: one session/queue/cache store per Sovereign (#5406)
+### Multi-region: a registry of its own in each region (ADR-0048)
 
-A 2-region Sovereign runs a Harbor front-end on **both** control planes, and one
-shared wildcard VIP fans `registry.<sovereign-fqdn>` at both regions' envoys —
-so both regions serve. Harbor's three stateful stores are therefore anchored in
-the **active** region and reached from the standby over Cilium ClusterMesh:
+Each region of a multi-region Sovereign runs a Harbor with its own database,
+its own session store and its own object storage. Nothing replicates between
+them: the cutover's pre-warm and `release-sync` fill each region's registry.
 
-| Store | Contents | Anchor |
+| Store | First region | Every further region |
 |---|---|---|
-| Postgres | registry metadata | `shared-pg-mesh-rw.shared-data` (global-Service alias) |
-| Object Storage | image + chart blobs | one bucket, written by both regions |
-| **Redis** | OIDC **session** (db 0), jobservice queue (db 1), registry blob-descriptor cache (db 2) | **`harbor-redis-mesh.harbor`** (global-Service alias) |
+| Postgres | database `registry` on `shared-pg` | own cluster `harbor-pg` in the namespace `harbor` |
+| Object storage | the bucket of its cloud, from the root | the bucket of its cloud, under `regions/<region label>` |
+| Redis (sessions, job queue, blob-descriptor cache) | `redis.type: internal` | `redis.type: internal` |
 
-Redis used to be the exception: upstream's `redis.type: internal` default gave
-each region its own store, so a session minted by whichever region handled
-`/c/oidc/callback` was invisible to the other and `/api/v2.0/users/current`
-401'd on every request that landed on the other region — per-request, within a
-single page load. The same split ran the jobservice queue and the registry blob
-cache twice, uncoordinated, over one shared database and one shared bucket.
+`registry.<sovereign-fqdn>` is one name in every region and leads to the
+region's own registry. With `crossRegion.regionLocal: true` the chart keeps:
 
-The chart now publishes `harbor-redis-mesh` as a Cilium ClusterMesh global
-Service on both regions (`crossRegion.enabled`, wired by bootstrap-kit slot 19
-to `SOVEREIGN_ENABLE_CNPG_PAIR`), and the standby's upstream redis is flipped to
-`type: external` pointing at it — which both removes its duplicate store and
-repoints every consumer. Ships alongside identity-based CiliumNetworkPolicies,
-because a plain NetworkPolicy can never admit a ClusterMesh peer (Cilium
-AND-injects the local cluster label into every selector it derives).
+- a CoreDNS entry for the Pods (`templates/registry-name-pin.yaml`);
+- one line in `/etc/hosts` of each node, because a node does not ask CoreDNS
+  (`templates/registry-node-pin-daemonset.yaml`).
 
-**Failover:** on an active-region kill the standby loses this Redis — it already
-loses its Postgres the same way, so Harbor's control plane needs
-`bp-continuum`'s switchover either way (see `blueprint.yaml`
-`topology.perTopology.active-hot-standby.switchover`). The Redis anchor rides
-the same substitute seam as `SOVEREIGN_HARBOR_PG_HOST`, so a switchover
-repoints it exactly the way it repoints the database.
+Both use the load balancer address of the gateway's Service. Its ClusterIP
+answers only on a node that carries the gateway. From outside the name answers
+the writer region. A network policy that admits the registry by its name also
+needs the entities `host` and `remote-node` on TCP 443.
 
-A **single-region** Sovereign never reaches the ClusterMesh gate: no global
-Service, no policy, `redis.type: internal` — identical to the pre-#5406 render.
+Slot 19 sets `crossRegion.regionLocal` from `SOVEREIGN_REGISTRY_PER_REGION`,
+which is fixed at installation. **Do not set it on an existing installation:**
+the Jobs that create projects, robots and the login of `release-sync` do not
+run again when only the database changes.
+
+**Installations without that value** keep the shared layout (#5406): both
+registries use the database `shared-pg-mesh-rw.shared-data` and the session
+store `harbor-redis-mesh.harbor`, a Cilium ClusterMesh global Service with
+identity-based CiliumNetworkPolicies (`crossRegion.enabled`), and both follow a
+switchover of the active region. This is only correct where both regions write
+one bucket. Across two clouds each region has its own bucket, and an artifact
+stored in one region answers `MANIFEST_UNKNOWN` in the other.
+
+A **single-region** Sovereign has none of this: no global Service, no policy,
+no pin, `redis.type: internal`.
 
 ### Multi-region: one registry token key per Sovereign (#7908)
 
 Harbor's core signs every registry token with one RSA key and drops a presented
 token that this key does not verify; the request is then anonymous, and a push
 is refused (`unauthorized ... action: push`). A push is many requests on several
-connections, and `registry.<sovereign-fqdn>` sends them to both regions, so both
-regions must hold the same key.
+connections. In the shared layout `registry.<sovereign-fqdn>` sends them to both
+regions, so both regions must hold the same key. With a registry of its own in
+each region the key is copied in the same way.
 
 The core reads the key pair from `harbor/harbor-token-key`
 (`harbor.core.secretName`). Left to itself, the upstream chart generates a new

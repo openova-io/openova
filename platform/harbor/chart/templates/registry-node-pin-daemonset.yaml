@@ -1,0 +1,129 @@
+{{- /*
+ADR-0048: every node reaches its own region's registry, from the installation
+on. templates/registry-name-pin.yaml settles the name for the Pods; a node's
+container runtime resolves with the node's own resolvers, never with the
+cluster's DNS, and the public name may answer another region.
+
+`sovereign-ops node-registry-pin` watches the region's gateway Service
+(crossRegion.gatewayService) and keeps one line of the node's /etc/hosts:
+gateway.host at the first load balancer address of that Service, never at its
+ClusterIP. While the gateway has no address the file stays as it is, and the
+node's mirror file falls through to the origin registry. The line is the one
+the cutover's DaemonSet registry-pivot writes (tests/registry-pins.sh holds the
+two texts equal). It lives here because this chart runs in every region, while
+a second region keeps the cutover chart suspended.
+
+The container is root because /etc/hosts belongs to root; it has no capability,
+a read-only root file system and that one file of the node. It runs on every
+node, tainted ones too. Its image is releaseSyncLogin.image: one pin.
+*/ -}}
+{{- $cr := .Values.crossRegion | default dict -}}
+{{- if $cr.regionLocal -}}
+{{- $target := splitList "." (required "crossRegion.gatewayService is required with crossRegion.regionLocal" $cr.gatewayService) -}}
+{{- $service := first $target -}}
+{{- $namespace := index $target 1 -}}
+{{- $name := printf "%s-node-registry-pin" .Release.Name -}}
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-harbor
+    catalyst.openova.io/component: node-registry-pin
+automountServiceAccountToken: false
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-harbor
+    catalyst.openova.io/component: node-registry-pin
+rules:
+  - apiGroups: [""]
+    resources: [services]
+    resourceNames: [{{ $service }}]
+    verbs: [watch]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: {{ $name }}
+  namespace: {{ $namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-harbor
+    catalyst.openova.io/component: node-registry-pin
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: {{ $name }}
+subjects:
+  - kind: ServiceAccount
+    name: {{ $name }}
+    namespace: {{ .Release.Namespace }}
+---
+apiVersion: apps/v1
+kind: DaemonSet
+metadata:
+  name: {{ $name }}
+  namespace: {{ .Release.Namespace }}
+  labels:
+    catalyst.openova.io/blueprint: bp-harbor
+    catalyst.openova.io/component: node-registry-pin
+spec:
+  selector:
+    matchLabels:
+      catalyst.openova.io/component: node-registry-pin
+  updateStrategy:
+    type: RollingUpdate
+    rollingUpdate:
+      maxUnavailable: 25%
+  template:
+    metadata:
+      labels:
+        catalyst.openova.io/blueprint: bp-harbor
+        catalyst.openova.io/component: node-registry-pin
+    spec:
+      serviceAccountName: {{ $name }}
+      automountServiceAccountToken: true
+      enableServiceLinks: false
+      imagePullSecrets:
+        - name: ghcr-pull
+      tolerations:
+        - operator: Exists
+      securityContext:
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+        - name: node-registry-pin
+          image: {{ printf "%s:%s" .Values.releaseSyncLogin.image.repository .Values.releaseSyncLogin.image.tag | quote }}
+          imagePullPolicy: IfNotPresent
+          args:
+            - node-registry-pin
+            - --host={{ required "gateway.host is required with crossRegion.regionLocal" .Values.gateway.host }}
+            - --service={{ $namespace }}/{{ $service }}
+            - --hosts-file=/host/etc/hosts
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+          resources:
+            requests:
+              cpu: 5m
+              memory: 16Mi
+            limits:
+              cpu: 100m
+              memory: 64Mi
+          volumeMounts:
+            - name: node-hosts
+              mountPath: /host/etc/hosts
+      volumes:
+        - name: node-hosts
+          hostPath:
+            path: /etc/hosts
+            type: File
+{{- end }}

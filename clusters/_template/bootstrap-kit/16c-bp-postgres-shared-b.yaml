@@ -533,6 +533,6 @@ spec:
       enabled: ${SOVEREIGN_ENABLE_SHARED_PG:=false}
       consumers:
         - {namespace: keycloak, kind: StatefulSet, name: keycloak, secrets: [keycloak-database-secret], static: keycloak_app}
-        - {namespace: harbor, kind: Deployment, name: harbor-core, secrets: [harbor-database-secret], static: harbor_app}
+        - {namespace: harbor, kind: Deployment, name: harbor-core, secrets: [harbor-database-secret], static: harbor_app, ownDatabase: "${SOVEREIGN_HARBOR_PG_OWN_CLUSTER:=false}"}
         - {namespace: grafana, kind: Deployment, name: grafana, secrets: [grafana-database-env], static: grafana_app}
         - {namespace: powerdns-admin, kind: Deployment, name: powerdns-admin-bp-powerdns-admin, secrets: [pda-shared-database-secret], static: pda_app}
