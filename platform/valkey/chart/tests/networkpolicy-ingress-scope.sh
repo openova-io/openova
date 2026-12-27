@@ -54,7 +54,7 @@ fi
 check() {
   local mode="$1" file="$2"
   python3 - "$mode" "$file" <<'PY'
-import sys, yaml
+import json, sys, yaml
 
 mode, path = sys.argv[1], sys.argv[2]
 with open(path) as fh:
@@ -141,21 +141,26 @@ for pol in pols:
                   "the hole by breaking org-services/newapi/notification/catalyst-api.", file=sys.stderr)
             rc = 1
 
+    elif mode == "api-pods-only":
+        # Whoever writes to Valkey can delete the record of an ended sign-in
+        # session (ACC-617), so of catalyst-system the catalyst-api pods alone
+        # are admitted: exactly one peer names it, and by exactly this selector.
+        want = [{"matchLabels": {"app.kubernetes.io/name": "catalyst-api"}}]
+        got = [peer.get("podSelector", "every pod")
+               for rule in pol.get("spec", {}).get("ingress", []) or []
+               for peer in rule.get("from") or []
+               if "catalyst-system" in json.dumps(peer.get("namespaceSelector"))]
+        if got != want:
+            print(f"NetworkPolicy/{name} admits pods of catalyst-system by "
+                  f"{json.dumps(got)}, want {json.dumps(want)}", file=sys.stderr)
+            rc = 1
+
     else:
         print(f"unknown check mode {mode!r}", file=sys.stderr)
         sys.exit(2)
 
 sys.exit(rc)
 PY
-}
-
-# The pod selector of every peer that names namespace catalyst-system. Whoever
-# writes to Valkey can delete the record of an ended sign-in session (ACC-617),
-# so of that namespace only the catalyst-api pods are admitted. yq v4, as in CI.
-api_only() {
-  local got want='[{"matchLabels":{"app.kubernetes.io/name":"catalyst-api"}}]'
-  got="$(yq ea -o=json -I=0 '[select(.kind == "NetworkPolicy") | .spec.ingress[].from[] | select(.namespaceSelector | to_json(0) | contains("catalyst-system")) | .podSelector // "every pod"]' "$1")"
-  [ "$got" = "$want" ] || { echo "admits pods of catalyst-system by $got, want $want"; return 1; }
 }
 
 echo "[netpol] rendering default values"
@@ -173,7 +178,7 @@ check scoped "$TMP/default.yaml" \
 echo "[netpol] Case 3: the declared consumers are still admitted"
 check consumers "$TMP/default.yaml" \
   || fail "the ingress allow-list no longer names the declared Valkey consumers"
-api_only "$TMP/default.yaml" \
+check api-pods-only "$TMP/default.yaml" \
   || fail "of catalyst-system the catalyst-api pods alone may reach Valkey"
 
 echo "[netpol] Case 4: NEGATIVE CONTROL — allowExternal=true must trip Case 2"
@@ -201,7 +206,7 @@ helm template valkey . --namespace valkey \
   --set-json 'valkey.networkPolicy.extraIngress=[{"ports":[{"port":6379,"protocol":"TCP"}],"from":[{"namespaceSelector":{"matchExpressions":[{"key":"kubernetes.io/metadata.name","operator":"In","values":["org-services","newapi","notification","catalyst-system"]}]}},{"namespaceSelector":{"matchLabels":{"kubernetes.io/metadata.name":"catalyst-system"}},"podSelector":{"matchLabels":{"app.kubernetes.io/name":"catalyst-api"}}}]}]' \
   > "$TMP/wide.yaml" 2> "$TMP/wide.err" || {
   cat "$TMP/wide.err" >&2; fail "negative-control render errored"; }
-if api_only "$TMP/wide.yaml" > "$TMP/wide.out" 2>&1; then
+if check api-pods-only "$TMP/wide.yaml" > "$TMP/wide.out" 2>&1; then
   cat "$TMP/wide.out" >&2
   fail "the Case-3 detector did NOT fire against a render that admits every pod of catalyst-system"
 fi

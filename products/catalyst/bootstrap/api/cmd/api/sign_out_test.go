@@ -22,14 +22,15 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/endedsessions/endedsessionstest"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/handler"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/jobs"
 )
 
 // signOutChange is a state-changing route behind the session check. Its handler
-// here has no jobs store and answers so: signOutReached proves that the request
-// came through the check to the handler.
+// here knows no deployment and answers so: signOutReached proves that the
+// request came through the check to the handler.
 const (
 	signOutChange  = "/api/v1/deployments/d1/refresh-watch"
-	signOutReached = "jobs-store-unavailable"
+	signOutReached = "deployment-not-found"
 )
 
 // signOutTest is one installation: replicas of the API (each its own handler,
@@ -49,6 +50,12 @@ func newSignOutTest(t *testing.T) *signOutTest {
 	t.Setenv("CATALYST_KC_ADDR", "http://keycloak.keycloak.svc.cluster.local")
 	t.Setenv("CATALYST_KC_REALM", "sovereign")
 	t.Setenv("CATALYST_KC_PUBLIC_ADDR", "")
+	// The handler's folders are the test's own. Their defaults lie under /var/lib,
+	// where root may write and nobody else: the answer of the handler would
+	// depend on who runs the test.
+	for _, dir := range []string{"CATALYST_DEPLOYMENTS_DIR", "CATALYST_KUBECONFIGS_DIR", jobs.EnvDir} {
+		t.Setenv(dir, t.TempDir())
+	}
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
 		t.Fatal(err)
