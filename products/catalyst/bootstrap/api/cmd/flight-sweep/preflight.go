@@ -1,6 +1,3 @@
-// preflight.go: the two outputs made of a report, the pre-flight value that
-// gate check FND-G13 reads and the judgement of the headroom.
-
 package main
 
 import (
@@ -28,7 +25,7 @@ type kind struct {
 // numbers cannot be judged: every kind has its list of leftovers, and the count
 // of a cloud is the number of its leftovers.
 func readReport(path string) (*report, error) {
-	data, err := os.ReadFile(path)
+	data, err := readFile(path)
 	if err != nil {
 		return nil, err
 	}
@@ -75,7 +72,7 @@ func value(path, logPath, at string, stdout io.Writer, fail func(int, string, ..
 	if err != nil {
 		return fail(3, "not measured: %v", err)
 	}
-	log, err := os.ReadFile(logPath)
+	log, err := readFile(logPath)
 	if err != nil {
 		return fail(2, "%v", err)
 	}

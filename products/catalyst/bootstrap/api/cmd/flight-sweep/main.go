@@ -24,7 +24,6 @@
 // could not be asked). With several clouds the worst code counts, in the order
 // 2, 3, 1, 0, and 2 and 3 print no report: a cloud that was not read is never
 // reported beside one that was.
-//
 // The two outputs made of a report are in preflight.go, -nodes in nodes.go.
 package main
 
@@ -34,7 +33,9 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -185,9 +186,14 @@ func list(vars []string, stdout io.Writer, get func(string) (providers.CloudProv
 	return 0
 }
 
+// readFile reads a file that the caller names on the command line.
+func readFile(path string) ([]byte, error) {
+	return fs.ReadFile(os.DirFS(filepath.Dir(path)), filepath.Base(path))
+}
+
 // readDocument reads one variables document.
 func readDocument(path string) (document, error) {
-	data, err := os.ReadFile(path)
+	data, err := readFile(path)
 	if err != nil {
 		return document{}, err
 	}

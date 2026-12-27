@@ -1,6 +1,7 @@
 package huawei
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -14,7 +15,7 @@ import (
 // say what the adapter states.
 func TestNodesMatchTheModule(t *testing.T) {
 	read := func(name string) string {
-		raw, err := os.ReadFile(filepath.Join(filepath.Dir(moduleMainTF), name))
+		raw, err := fs.ReadFile(os.DirFS(filepath.Dir(moduleMainTF)), name)
 		if err != nil {
 			t.Fatal(err)
 		}

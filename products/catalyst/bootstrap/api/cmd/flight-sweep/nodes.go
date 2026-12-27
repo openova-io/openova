@@ -1,12 +1,9 @@
-// nodes.go: the machines a request body asks for, per region.
-
 package main
 
 import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"os"
 	"strings"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/providers"
@@ -17,7 +14,7 @@ import (
 // states what its module builds (providers.NodeCounter). The code of a region
 // is its code, else its cloudRegion.
 func nodes(path string, stdout io.Writer, get func(string) (providers.CloudProvider, error), fail func(int, string, ...any) int) int {
-	data, err := os.ReadFile(path)
+	data, err := readFile(path)
 	if err != nil {
 		return fail(2, "%v", err)
 	}
