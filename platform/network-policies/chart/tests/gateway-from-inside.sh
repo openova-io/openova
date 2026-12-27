@@ -31,22 +31,22 @@ is() { # WHAT GOT WANT
 }
 
 # render <mesh peers JSON> <registry JSON>: allow-catalyst-system of the region
-# with those peers into $TMP/allow.yaml.
+# with those peers into $TMP/allow.json.
 render() {
   sed -e "s|\${CILIUM_MESH_PEERS_JSON:=\[\]}|$1|g" -e 's|${SOVEREIGN_FQDN}|t01.example.org|g' \
     -e 's/${[A-Z0-9_]*:[=-]\([^{}]*\)}/\1/g' "$SLOT" > "$TMP/slot.yaml"
   yq 'select(.kind == "HelmRelease") | .spec.values' "$TMP/slot.yaml" > "$TMP/values.yaml"
   helm template np "$CHART_DIR" --skip-tests -f "$TMP/values.yaml" --set 'enforcedNamespaces={catalyst-system}' \
-    --set-json "networkRegistry=$(printf '%s' "$2" | jq -Rs .)" > "$TMP/out.yaml"
-  yq 'select(.kind == "CiliumClusterwideNetworkPolicy" and .metadata.name == "allow-catalyst-system")' "$TMP/out.yaml" > "$TMP/allow.yaml"
-  [ -s "$TMP/allow.yaml" ] || { echo "FAIL: allow-catalyst-system is not rendered"; exit 1; }
+    --set-json "networkRegistry=$(jq -cn --arg r "$2" '$r')" > "$TMP/out.yaml"
+  yq -o=json 'select(.kind == "CiliumClusterwideNetworkPolicy" and .metadata.name == "allow-catalyst-system")' "$TMP/out.yaml" > "$TMP/allow.json"
+  [ -s "$TMP/allow.json" ] || { echo "FAIL: allow-catalyst-system is not rendered"; exit 1; }
 }
 
 # The rules of the whole namespace: .spec, or in the form with a list the entry
 # whose selector names no pod label.
-whole='(.spec, .specs[]) | select(. != null) | select((.endpointSelector.matchLabels | keys) == ["io.kubernetes.pod.namespace"]) | .egress[]'
-entities() { yq -N -o=json -I=0 "$whole"' | select((.toEntities // []) | contains(["host"])) | [.toEntities, .toPorts]' "$TMP/allow.yaml"; }
-edges() { yq -N -o=json -I=0 "$whole"' | select(.toCIDR != null) | select(.toPorts[].ports[].port == "8443") | [.toCIDR, .toPorts]' "$TMP/allow.yaml"; }
+whole='(.spec, .specs[]?) | select(. != null) | select((.endpointSelector.matchLabels | keys) == ["io.kubernetes.pod.namespace"]) | .egress[]'
+entities() { jq -c "$whole"' | select((.toEntities // []) | index("host")) | [.toEntities, .toPorts]' "$TMP/allow.json"; }
+edges() { jq -c "$whole"' | select(.toCIDR != null) | select(any(.toPorts[]?.ports[]; .port == "8443")) | [.toCIDR, .toPorts]' "$TMP/allow.json"; }
 
 ports='[{"ports":[{"port":"443","protocol":"TCP"},{"port":"8443","protocol":"TCP"}]}]'
 one='{"regions":[{"edgeAddress":"203.0.113.10"}]}'

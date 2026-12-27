@@ -92,7 +92,7 @@ audit/intended-denials.yaml and the found file).
 Beside it the chart's own namespace baseline
 (templates/network-policies/baseline-catalyst-system.yaml of
 bp-catalyst-platform) selects every pod of this namespace and lets it out to
-the entity world on 443, 587, 465, 25 and 6443, and to and from the entities
+the entity world on 443, 8443, 587, 465, 25 and 6443, and to and from the entities
 host and remote-node on every port. Cilium admits the union of every policy that
 selects a pod, so while that baseline stands the narrower rules of this
 file add nothing on those ports, and this file narrows nothing; NET-166
