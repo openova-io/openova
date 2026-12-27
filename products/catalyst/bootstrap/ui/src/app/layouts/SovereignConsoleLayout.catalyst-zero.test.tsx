@@ -71,6 +71,17 @@ vi.mock('@/shared/ui/notifications', () => ({
 vi.mock('@/components/ThemeToggle', () => ({
   ThemeToggle: () => <div data-testid="sov-theme-stub" />,
 }))
+// The layout draws the whole console frame; its other parts read the query
+// client too.
+vi.mock('@/widgets/auth/ProfileMenu', () => ({
+  ProfileMenu: () => <div data-testid="sov-profile-stub" />,
+}))
+vi.mock('@/shared/lib/useResolvedDeploymentId', () => ({
+  useResolvedDeploymentId: () => ({ deploymentId: null, isLoading: false }),
+}))
+vi.mock('@/pages/sovereign/Sidebar', () => ({
+  Sidebar: () => <div data-testid="sov-sidebar-stub" />,
+}))
 vi.mock('@tanstack/react-router', async (importOriginal) => {
   const actual = (await importOriginal()) as object
   return {
