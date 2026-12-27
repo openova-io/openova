@@ -19,24 +19,14 @@ spec:
   #   A=Active, B=Passive. Stateless auth bridge (G91/G112/G113
   #   chain). Secrets via External-Secrets / openbao — no per-Pod state.
   #   Switchover: bp-continuum DNS flip.
+  # One region: the chart has no standby and no replication for a second one, so a
+  # Sovereign of two regions runs it in the primary region (the mode placementSchema allows).
   topology:
-    supported: [active-passive, singleton]
+    supported: [singleton]
     defaults:
-      multi-region: active-passive
+      multi-region: singleton
       single-region: singleton
     perTopology:
-      active-passive:
-        replication:
-          backend: none
-          mode: none
-        switchover:
-          mechanism: none
-        placement:
-          tier: ''
-          clusters: [A, B]
-          roles:
-            A: active
-            B: passive
       singleton:
         placement:
           tier: ''

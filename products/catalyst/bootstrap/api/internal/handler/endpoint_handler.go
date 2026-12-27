@@ -64,6 +64,7 @@ import (
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/launchapp"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/passthrough"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/placementmode"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/siblings"
 )
 
@@ -641,11 +642,7 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 	// Topology gating per locked decision #1+#7.
 	// G117.3d #2780: multi-region detection MUST consult
 	// Sovereign.spec.regions, not the SOVEREIGN_REGIONS env var.
-	multiRegion := h.detectMultiRegion(ctx)
-	chosen, derr := chooseTopology(bpDoc, body.Topology, multiRegion)
-	if derr != nil {
-		return nil, "", &refError{Status: http.StatusBadRequest, Code: "invalid-topology", Field: "topology", Message: derr.Error()}
-	}
+	choice := bpDoc.modeChoice(body.Topology, h.detectMultiRegion(ctx))
 
 	var reqRegions []string
 	if body.Placement != nil {
@@ -655,7 +652,7 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		Org:         body.Org,
 		Environment: body.Environment,
 		Blueprint:   body.Blueprint,
-		Mode:        chosen,
+		Choice:      &choice,
 		Regions:     reqRegions,
 	})
 	if rerr != nil {
@@ -699,7 +696,7 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		return nil, "", &refError{Status: rejection.StatusCode, Code: string(rejection.Code), Message: rejection.Message}
 	}
 
-	seed, err := body.Build(chosen)
+	seed, err := body.Build(refs.Mode)
 	if err != nil {
 		return nil, "", &refError{Status: http.StatusBadRequest, Code: "invalid-body", Message: err.Error()}
 	}
@@ -750,7 +747,7 @@ func (h *Handler) createApplicationInstance(ctx context.Context, client dynamic.
 		return nil, "", err
 	}
 	*out = o
-	return intent.Object(d, o), chosen, nil
+	return intent.Object(d, o), refs.Mode, nil
 }
 
 // backingError is the structured error wireBackingServices maps to the
@@ -841,21 +838,18 @@ func (h *Handler) wireBackingServices(ctx context.Context, client dynamic.Interf
 				return nil, nil, &backingError{status: http.StatusServiceUnavailable, code: "blueprint-unavailable", message: bpErr.Error()}
 			}
 			// The backing instance is placed like its consumer (Refs #7067).
-			single, multi, version := "", "", ""
-			if bpDoc != nil {
-				if version = bpDoc.Version; bpDoc.Topology != nil {
-					single, multi = bpDoc.Topology.Defaults.SingleRegion, bpDoc.Topology.Defaults.MultiRegion
-				}
+			version, choice := "", bpDoc.modeChoice("", len(refs.Regions) > 1)
+			if choice.Follows = true; bpDoc != nil {
+				version = bpDoc.Version
 			}
-			backingTopology, backingRegions := binding.ProviderTopology(refs.Regions, single, multi, func() bool { return h.detectMultiRegion(ctx) })
 			backingRefs, rerr := validateInstallRefs(ctx, client, installRefs{
 				Org: body.Org, Environment: refs.Environment, Blueprint: bpFull,
-				Mode: backingTopology, Regions: backingRegions,
+				Choice: &choice, Regions: refs.Regions,
 			})
 			if rerr != nil {
 				return nil, nil, &backingError{status: rerr.Status, code: rerr.Code, message: "backing " + rerr.Message}
 			}
-			backingSeed, serr := backing.Build(backingTopology)
+			backingSeed, serr := backing.Build(backingRefs.Mode)
 			if serr != nil {
 				return nil, nil, &backingError{status: http.StatusBadRequest, code: "backing-invalid", message: serr.Error()}
 			}
@@ -1682,75 +1676,19 @@ func buildSSOShimURL(fqdn, id string) string {
 	return fmt.Sprintf("https://api.%s/catalyst/v1/apps/%s/openbao-sso-init", fqdn, url.PathEscape(id))
 }
 
-// chooseTopology selects the active topology for a createInstance call.
-// `override` wins if non-empty AND in `supported`. Otherwise the
-// Blueprint's default (multi-region vs single-region) is used; the
-// caller passes `multiRegion=true` when the active Sovereign has >1
-// region per locked decision #7 (`len(Sovereign.spec.regions) > 1`).
-//
-// G117.3d #2780 (was: this function read SOVEREIGN_REGIONS env directly,
-// which the W1.B4 verifier flagged as fragile because env vars are a
-// bastion-only artefact and drift from the live Sovereign CR). The
-// per-call decision is now computed by Handler.detectMultiRegion and
-// passed in here so this helper stays pure + table-test-friendly.
-func chooseTopology(bp *blueprintMeta, override string, multiRegion bool) (string, error) {
-	// #3648 — the catalyst-ui posts the placement-editor dialect
-	// (single-region / active-active / active-hotstandby); Blueprint
-	// SupportedTopologies use the canonical vocabulary (singleton /
-	// active-active / active-hot-standby / active-passive). Canonicalise the
-	// operator override so either spelling resolves against Supported. Empty
-	// stays empty (the default-selection path below).
-	override = canonicalizeTopology(override)
-	if bp == nil || bp.Topology == nil || len(bp.Topology.Supported) == 0 {
-		// Permissive fallback — no topology declared → singleton.
-		if override != "" && override != "singleton" && override != "active-hot-standby" &&
-			override != "active-active" && override != "active-passive" {
-			return "", fmt.Errorf("topology %q not in supported {singleton}", override)
-		}
-		if override == "" {
-			return "singleton", nil
-		}
-		return override, nil
+// modeChoice is what validateInstallRefs chooses the placement mode from:
+// the requested one, or the Blueprint's topology declaration (#2780).
+func (bp *blueprintMeta) modeChoice(requested string, multiRegion bool) placementmode.Choice {
+	c := placementmode.Choice{Requested: requested, Multi: multiRegion}
+	if bp != nil && bp.Topology != nil {
+		c.Supported = bp.Topology.Supported
+		c.MultiRegion, c.SingleRegion = bp.Topology.Defaults.MultiRegion, bp.Topology.Defaults.SingleRegion
 	}
-	if override != "" {
-		for _, s := range bp.Topology.Supported {
-			if s == override {
-				return override, nil
-			}
-		}
-		return "", fmt.Errorf("topology %q not in supported %v", override, bp.Topology.Supported)
-	}
-	if multiRegion && bp.Topology.Defaults.MultiRegion != "" {
-		return bp.Topology.Defaults.MultiRegion, nil
-	}
-	if bp.Topology.Defaults.SingleRegion != "" {
-		return bp.Topology.Defaults.SingleRegion, nil
-	}
-	return bp.Topology.Supported[0], nil
+	return c
 }
 
-// canonicalizeTopology maps the catalyst-ui placement-editor dialect
-// (single-region / active-active / active-hotstandby) onto the canonical
-// Blueprint topology vocabulary (singleton / active-active /
-// active-hot-standby / active-passive) so a create or placement-change
-// posted with either spelling resolves against bp.Topology.Supported
-// (#3648). Empty input returns empty (preserves the default-selection
-// path); an unknown non-empty value is returned trimmed so the caller
-// still rejects it as unsupported with its original spelling.
-func canonicalizeTopology(raw string) string {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "active-hot-standby", "active-hotstandby", "active_hot_standby":
-		return "active-hot-standby"
-	case "active-passive", "active_passive":
-		return "active-passive"
-	case "active-active", "active_active":
-		return "active-active"
-	case "singleton", "single-region", "single_region":
-		return "singleton"
-	default:
-		return strings.TrimSpace(raw)
-	}
-}
+// canonicalizeTopology is placementmode.Canonical (#3648).
+func canonicalizeTopology(raw string) string { return placementmode.Canonical(raw) }
 
 // detectMultiRegion computes whether the active Sovereign is
 // multi-region. Per G117 locked decision #7 the canonical truth-source

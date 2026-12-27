@@ -473,35 +473,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-hot-standby",
         "singleton"
       ],
-      "multiRegion": "active-hot-standby",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-hot-standby": {
-          "replication": {
-            "backend": "cnpg-pair",
-            "mode": "sync",
-            "lagSloSeconds": 0
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 30,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -1465,35 +1441,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-hot-standby",
         "singleton"
       ],
-      "multiRegion": "active-hot-standby",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-hot-standby": {
-          "replication": {
-            "backend": "cnpg-pair",
-            "mode": "sync",
-            "lagSloSeconds": 0
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 30,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -1816,35 +1768,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "none",
-            "mode": "none",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "none",
-            "rtoSeconds": null,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2047,35 +1975,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-active",
         "singleton"
       ],
-      "multiRegion": "active-active",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-active": {
-          "replication": {
-            "backend": "none",
-            "mode": "none",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "none",
-            "rtoSeconds": null,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "active"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2239,35 +2143,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "cnpg-pair",
-            "mode": "sync",
-            "lagSloSeconds": 0
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 60,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2422,35 +2302,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-active",
         "singleton"
       ],
-      "multiRegion": "active-active",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-active": {
-          "replication": {
-            "backend": "none",
-            "mode": "none",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "none",
-            "rtoSeconds": null,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "active"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2490,35 +2346,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "s3-bucket-replication",
-            "mode": "async",
-            "lagSloSeconds": 60
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 60,
-            "rpoSeconds": 60
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2585,35 +2417,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "cnpg-pair",
-            "mode": "sync",
-            "lagSloSeconds": 0
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 60,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2648,35 +2456,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "s3-bucket-replication",
-            "mode": "async",
-            "lagSloSeconds": 60
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 60,
-            "rpoSeconds": 60
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2741,35 +2525,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "none",
-            "mode": "async",
-            "lagSloSeconds": 30
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 60,
-            "rpoSeconds": 30
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2811,35 +2571,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-active",
         "singleton"
       ],
-      "multiRegion": "active-active",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-active": {
-          "replication": {
-            "backend": "flux-git",
-            "mode": "async",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "none",
-            "rtoSeconds": null,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "active"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -2877,35 +2613,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-hot-standby",
         "singleton"
       ],
-      "multiRegion": "active-hot-standby",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-hot-standby": {
-          "replication": {
-            "backend": "cnpg-pair",
-            "mode": "sync",
-            "lagSloSeconds": 0
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 30,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -3106,35 +2818,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "none",
-            "mode": "none",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 30,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -4026,35 +3714,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "none",
-            "mode": "none",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "none",
-            "rtoSeconds": null,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -4147,35 +3811,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "cnpg-pair",
-            "mode": "sync",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 60,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -4251,35 +3891,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-active",
         "singleton"
       ],
-      "multiRegion": "active-active",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-active": {
-          "replication": {
-            "backend": "none",
-            "mode": "none",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "none",
-            "rtoSeconds": null,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "active"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -4355,35 +3971,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "s3-bucket-replication",
-            "mode": "async",
-            "lagSloSeconds": 60
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 60,
-            "rpoSeconds": 60
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -4423,35 +4015,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     "contextSchema": null,
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "cnpg-pair",
-            "mode": "sync",
-            "lagSloSeconds": 0
-          },
-          "switchover": {
-            "mechanism": "bp-continuum",
-            "rtoSeconds": 60,
-            "rpoSeconds": 0
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,
@@ -4535,35 +4103,11 @@ export const ALL_BLUEPRINTS: readonly BlueprintCardEntry[] = [
     },
     "topology": {
       "supported": [
-        "active-passive",
         "singleton"
       ],
-      "multiRegion": "active-passive",
+      "multiRegion": "singleton",
       "singleRegion": "singleton",
       "perTopology": {
-        "active-passive": {
-          "replication": {
-            "backend": "sentinel",
-            "mode": "async",
-            "lagSloSeconds": null
-          },
-          "switchover": {
-            "mechanism": "sentinel-failover",
-            "rtoSeconds": 30,
-            "rpoSeconds": null
-          },
-          "placement": {
-            "tier": "",
-            "clusters": [
-              "A",
-              "B"
-            ],
-            "roles": {
-              "A": "active",
-              "B": "passive"
-            }
-          }
-        },
         "singleton": {
           "replication": null,
           "switchover": null,

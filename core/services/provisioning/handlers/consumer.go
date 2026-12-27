@@ -859,9 +859,14 @@ func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain strin
 		wg.Add(1)
 		go func(appSlug, stepName string, stepIdx int) {
 			defer wg.Done()
-			if err := h.waitForVclusterApp(ctx, hostNS, appSlug, 10*time.Minute); err != nil {
+			refused, err := h.waitForOrderedApp(ctx, tenantID, hostNS, appSlug, 10*time.Minute)
+			if err != nil {
 				failed.Store(true)
 				h.failStep(ctx, provisionID, tenantID, stepIdx, stepName, err.Error())
+				return
+			}
+			if refused != "" { // this app's part ends here, the order goes on
+				h.failStep(ctx, provisionID, tenantID, stepIdx, stepName, refused)
 				return
 			}
 			h.completeStep(ctx, provisionID, tenantID, stepIdx, stepName, totalSteps)

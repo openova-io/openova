@@ -33,6 +33,7 @@ import (
 	"k8s.io/client-go/dynamic"
 
 	"github.com/openova-io/openova/core/controllers/pkg/regionlocal"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/placementmode"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regionpin"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/regions"
 )
@@ -74,11 +75,12 @@ func refLookupFailed(kind, name string, err error) *refError {
 
 // installRefs is what a create request names.
 type installRefs struct {
-	Org         string   // Organization CR name
-	Environment string   // Environment CR name ("" → resolved, see file doc)
-	Blueprint   string   // Blueprint CR name, exactly as stored (bp-…)
-	Mode        string   // placement mode ("" → not checked here)
-	Regions     []string // canonical region ids ("" → registry primary)
+	Org         string                // Organization CR name
+	Environment string                // Environment CR name ("" → resolved, see file doc)
+	Blueprint   string                // Blueprint CR name, exactly as stored (bp-…)
+	Mode        string                // placement mode ("" → not checked here)
+	Choice      *placementmode.Choice // set → the mode is chosen here, among the Blueprint's allowed modes
+	Regions     []string              // canonical region ids ("" → registry primary)
 }
 
 // resolvedRefs is the validated result — every field names a live object.
@@ -88,6 +90,7 @@ type resolvedRefs struct {
 	Environment      string
 	Blueprint        string
 	BlueprintVersion string
+	Mode             string // canonical
 	Regions          []string
 }
 
@@ -149,13 +152,16 @@ func validateInstallRefs(ctx context.Context, client dynamic.Interface, in insta
 	}
 	out.Blueprint = bpObj.GetName()
 	out.BlueprintVersion, _, _ = unstructured.NestedString(bpObj.Object, "spec", "version")
-	if mode := canonicalizeTopology(in.Mode); mode != "" {
-		allowed := blueprintAllowedModes(bpObj)
-		if !refContains(allowed, mode) {
-			return out, unprocessable("placement-mode-not-allowed", "placement.mode",
-				"placement mode %q is not allowed by Blueprint %q (placementSchema.modes: %s)",
-				mode, out.Blueprint, strings.Join(allowed, ", "))
-		}
+	allowed, rej := placementmode.Allowed(bpObj.Object), (*placementmode.Refusal)(nil)
+	if in.Choice != nil {
+		out.Mode, rej = in.Choice.Among(out.Blueprint, allowed)
+		in.Regions = in.Choice.Regions(out.Mode, in.Regions)
+	} else {
+		out.Mode = canonicalizeTopology(in.Mode)
+		rej = placementmode.Check(out.Blueprint, out.Mode, allowed)
+	}
+	if rej != nil {
+		return out, &refError{Status: rej.Status, Code: rej.Code, Field: rej.Field, Message: rej.Message}
 	}
 
 	// 4. Regions — every entry is in the Sovereign's region registry.
@@ -166,7 +172,7 @@ func validateInstallRefs(ctx context.Context, client dynamic.Interface, in insta
 				"this Sovereign declares no regions; name a region explicitly once the registry is configured")
 		}
 		out.Regions = []string{primary.ID}
-		if m := canonicalizeTopology(in.Mode); m != "" && m != "singleton" {
+		if out.Mode != "" && out.Mode != placementmode.Singleton {
 			// A multi-region posture spans the registry (primary first).
 			out.Regions = regions.IDs()
 		}
@@ -188,12 +194,12 @@ func validateInstallRefs(ctx context.Context, client dynamic.Interface, in insta
 	//     old region. The message names the volume. Same rule as the
 	//     application-controller (package regionlocal), so a placement edited
 	//     in Git is refused there too.
-	if err := regionlocal.Refusal(out.Blueprint, bpObj.Object, canonicalizeTopology(in.Mode), len(out.Regions)); err != nil {
+	if err := regionlocal.Refusal(out.Blueprint, bpObj.Object, out.Mode, len(out.Regions)); err != nil {
 		return out, unprocessable("region-local-volume-not-replicated", "placement.mode", "%s", err.Error())
 	}
 
 	// 4c. spec.regionPinned: only a singleton in one region (package regionpin).
-	if rej := regionpin.InstallRefusal(out.Blueprint, bpObj.Object, canonicalizeTopology(in.Mode), out.Regions); rej != nil {
+	if rej := regionpin.InstallRefusal(out.Blueprint, bpObj.Object, out.Mode, out.Regions); rej != nil {
 		return out, &refError{Status: rej.Status, Code: rej.Code, Field: "placement", Message: rej.Message}
 	}
 
@@ -239,22 +245,6 @@ func defaultEnvironmentFor(ctx context.Context, client dynamic.Interface, org *u
 			org.GetName(), len(candidates), wantType, strings.Join(candidates, ", "))
 	}
 	return candidates[0], nil
-}
-
-// blueprintAllowedModes reads spec.placementSchema.modes in the canonical
-// vocabulary. A Blueprint that declares none allows singleton only.
-func blueprintAllowedModes(bp *unstructured.Unstructured) []string {
-	raw, _, _ := unstructured.NestedStringSlice(bp.Object, "spec", "placementSchema", "modes")
-	out := make([]string, 0, len(raw))
-	for _, m := range raw {
-		if c := canonicalizeTopology(m); c != "" && !refContains(out, c) {
-			out = append(out, c)
-		}
-	}
-	if len(out) == 0 {
-		out = []string{"singleton"}
-	}
-	return out
 }
 
 func refContains(list []string, v string) bool {

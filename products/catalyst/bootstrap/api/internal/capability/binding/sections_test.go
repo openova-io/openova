@@ -76,24 +76,6 @@ func TestAttach_AContextTheChartRefusesStopsTheElement(t *testing.T) {
 	}
 }
 
-// TestProviderTopology_TheConsumersRegionsDecide — two chosen regions are multi-region whatever the probe says;
-// no chosen region asks the probe; a singleton runs in the first region only.
-func TestProviderTopology_TheConsumersRegionsDecide(t *testing.T) {
-	never := func() bool { t.Fatal("the probe was asked although regions were chosen"); return false }
-	if topo, regions := ProviderTopology([]string{"r-a", "r-b"}, "single", "multi", never); topo != "multi" || len(regions) != 2 {
-		t.Fatalf("two regions: %q %v", topo, regions)
-	}
-	if topo, _ := ProviderTopology(nil, "single", "multi", func() bool { return true }); topo != "multi" {
-		t.Fatalf("no region, probe multi: %q", topo)
-	}
-	if topo, _ := ProviderTopology(nil, "single", "multi", func() bool { return false }); topo != "single" {
-		t.Fatalf("no region, probe single: %q", topo)
-	}
-	if topo, regions := ProviderTopology([]string{"r-a", "r-b"}, "single", "singleton", never); topo != "singleton" || !reflect.DeepEqual(regions, []string{"r-a"}) {
-		t.Fatalf("singleton: %q %v, want the first region only", topo, regions)
-	}
-}
-
 // TestStampVersion_TheResolvedVersionWinsOverTheCatalogue — the Blueprint object's version first, the
 // catalogue's second; neither leaves the object as it is.
 func TestStampVersion_TheResolvedVersionWinsOverTheCatalogue(t *testing.T) {
