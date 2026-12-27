@@ -10,9 +10,11 @@ import (
 // (docs/contracts/model-contract.md section 1.4). On agent-default: a tool
 // round trip, two tool calls in one answer, a streamed tool call as deltas
 // with an index, and a usage with no zero count. On agent-fast: a tool round
-// trip. These aliases need the simulation back end and its credential, so
-// the check stays expected-fail with a nightly record (AIP-135) until
-// AIP-320 flips it.
+// trip. The gate is required. On a new installation the answer comes from the
+// model gateway of the parent, by the virtual key the parent issued at the
+// creation (ADR-0051), so no step by hand comes before this check. Where the
+// parent offers no gateway and nothing was added since, no model answers and
+// the check fails, as it must.
 const aipG05ID = "AIP-G05"
 
 func init() { RegisterCheck(modelCheck{id: aipG05ID, steps: aipG05Steps}) }

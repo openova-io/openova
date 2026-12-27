@@ -5579,9 +5579,10 @@ func parentAPIURL() string {
 
 // parentModelURL is the address of this Sovereign's model gateway as its
 // children reach it, https://<host> of the route the gateway publishes
-// (bp-model-gateway publish.hostname, AIP-321). Empty, the default and the
-// mothership's value, means the parent publishes no gateway: a child gets no
-// key and keeps its upstream back end off.
+// (bp-model-gateway publish.hostname, AIP-321). The kit key MODEL_PLANE_OFFER
+// sets it together with that route (ADR-0051). Empty, the default, means the
+// parent publishes no gateway: a child gets no key and keeps its upstream back
+// end off.
 func parentModelURL() string {
 	return strings.TrimSpace(os.Getenv("CATALYST_MODEL_GATEWAY_URL"))
 }

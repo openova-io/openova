@@ -4,10 +4,11 @@
 # token, maps the alias to its back end, sets the identity headers and sends
 # the request through the meter model-meter, which publishes one usage event
 # per answered request. ClusterIP, never a node port; the route that publishes
-# the gateway to this Sovereign's children (publish, AIP-321) is off here.
+# the gateway to this Sovereign's children (publish, AIP-321) is off unless the
+# kit key MODEL_PLANE_OFFER is true.
 #
-# A Sovereign that holds no model sign-in of its own reaches its parent's
-# gateway (AIP-321): the variables document carries the parent's endpoint,
+# The agent models of a new Sovereign answer from its parent's gateway
+# (ADR-0051, AIP-321): the variables document carries the parent's endpoint,
 # ORIGIN_PARENT_MODEL_URL, and ORIGIN_PARENT_MODEL_UPSTREAM true where the
 # parent issued this Sovereign a virtual key at provisioning, which switches the
 # back end upstream on with that endpoint. The key reaches OpenBao by the Job
@@ -201,8 +202,9 @@ spec:
       spoolSize: 1Gi
       natsURL: nats://nats-jetstream.nats-system.svc.cluster.local:4222
       eventSource: model-gateway/${SOVEREIGN_FQDN}/${SOVEREIGN_REGION_KEY:-}
-    # The route that publishes this gateway to this Sovereign's children: off;
-    # a commit to this slot switches it on.
+    # The route that publishes this gateway to this Sovereign's children. The
+    # same key gives catalyst-api the address in slot 13 (ADR-0051), so the
+    # route and the virtual keys come and go together.
     publish:
-      enabled: false
+      enabled: ${MODEL_PLANE_OFFER:=false}
       hostname: models.${SOVEREIGN_FQDN}
