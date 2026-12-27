@@ -59,6 +59,9 @@ const (
 	secBaoPod     = "openbao-0"
 	secBaoBox     = "openbao"
 	secBaoAddress = "https://127.0.0.1:8202"
+	// secBaoEnv is the first line of a script that runs bao in the server pod:
+	// the same address for a script as -address gives a single command.
+	secBaoEnv     = "export BAO_ADDR=" + secBaoAddress + "\n"
 	secBaoRestart = 60 * time.Second
 )
 

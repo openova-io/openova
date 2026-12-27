@@ -241,3 +241,19 @@ func TestSecSealRegistered(t *testing.T) {
 		t.Errorf("the registry must hold %s and %s, each with kube.Region.Run", secSealID, secAuditID)
 	}
 }
+
+// baoTLS refuses a script for the OpenBao server pod that does not begin by
+// naming the TLS listener: the pod's own BAO_ADDR is https on the plain 8200.
+func baoTLS(script string) error {
+	if !strings.HasPrefix(script, "export BAO_ADDR=https://127.0.0.1:8202\n") {
+		return errors.New("http: server gave HTTP response to HTTPS client")
+	}
+	return nil
+}
+
+func wantBaoTLS(t *testing.T, script string) {
+	t.Helper()
+	if err := baoTLS(script); err != nil {
+		t.Errorf("a script in the OpenBao pod does not speak to the TLS listener: %v", err)
+	}
+}
