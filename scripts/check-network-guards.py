@@ -334,16 +334,10 @@ def listener_copies(repo, names):
         if isinstance(d, dict) and d.get("kind") == "Gateway":
             for l in (d.get("spec") or {}).get("listeners") or []:
                 listeners += 1
-                if l.get("protocol") == "HTTP":
-                    # A plain listener redirects to https and reaches no service (NET-623).
-                    if l.get("allowedRoutes") != {"namespaces": {"from": "Same"}}:
-                        problems.append(f"{SLOT_COPY}: plain-HTTP listener {l.get('name')} of Gateway "
-                                        f"{(d.get('metadata') or {}).get('name')} admits more than the "
-                                        "Gateway's own namespace: a service would answer over plain HTTP")
-                elif l.get("allowedRoutes") != want:
+                if l.get("allowedRoutes") != ({"namespaces": {"from": "Same"}} if l.get("protocol") == "HTTP" else want):
                     problems.append(f"{SLOT_COPY}: listener {l.get('name')} of Gateway "
                                     f"{(d.get('metadata') or {}).get('name')} does not admit exactly "
-                                    f"the namespaces of {ALLOWLIST}")
+                                    f"the namespaces of {ALLOWLIST} (plain HTTP: the Gateway's own only)")
     if not listeners and not problems:
         problems.append(f"{SLOT_COPY}: no Gateway listener found")
     try:
@@ -486,8 +480,8 @@ def self_test():
                   "  namespace: flux-system\nspec:\n  targetNamespace: {ns}\n  chart:\n    spec:\n"
                   "      chart: bp-rt\n---\n")
         kit_gw = ("apiVersion: gateway.networking.k8s.io/v1\nkind: Gateway\nmetadata:\n  name: gw\n"
-                  "  namespace: kube-system\nspec:\n  listeners:\n    - name: https\n      allowedRoutes:\n"
-                  "        namespaces:\n          from: Selector\n          selector:\n"
+                  "  namespace: kube-system\nspec:\n  listeners:\n    - {{name: http, protocol: HTTP, allowedRoutes: "
+                  "{{namespaces: {{from: Same}}}}}}\n    - name: https\n      allowedRoutes:\n        namespaces:\n          from: Selector\n          selector:\n"
                   "            matchExpressions:\n              - key: kubernetes.io/metadata.name\n"
                   "                operator: In\n                values:\n{vals}")
         def vals(names, pad):
@@ -622,20 +616,12 @@ def self_test():
         case("G4: a route under clusters/ in a namespace the list lacks turns the check red", g4, 1,
              "clusters/k/route.yaml:1: HTTPRoute in namespace other")
         drop("clusters/k/route.yaml")
-        put(SLOT_COPY, kit_hr.format(ns="rt") + kit_gw.format(vals=vals(["rt"], " " * 18)))
-        case("G4: a kit listener that admits other namespaces turns the check red", g4, 1,
-             "listener https of Gateway gw does not admit exactly")
-        put(SLOT_COPY, kit_hr.format(ns="rt") + kit_gw.format(vals=vals(["lit", "rt"], " " * 18)).replace(
-            "          from: Selector\n", "          from: Same\n"))
-        case("G4: a kit listener that admits by another rule turns the check red", g4, 1,
-             "listener https of Gateway gw does not admit exactly")
-        plain = "    - name: http\n      protocol: HTTP\n      allowedRoutes:\n        namespaces:\n          from: Same\n"
-        both = kit_hr.format(ns="rt") + kit_gw.format(vals=vals(["lit", "rt"], " " * 18))
-        put(SLOT_COPY, both + plain)
-        case("G4: a kit plain-HTTP listener for the Gateway's own namespace passes", g4, 0)
-        put(SLOT_COPY, both + plain.replace("from: Same", "from: All"))
-        case("G4: a kit plain-HTTP listener that admits a service turns the check red", g4, 1,
-             "plain-HTTP listener http of Gateway gw admits more than")
+        for was, now, who, what in (("- lit\n", "- x\n", "https", "admits other namespaces"),
+                                    ("from: Selector\n", "from: Same\n", "https", "admits by another rule"),
+                                    ("from: Same}", "from: All}", "http", "hands plain HTTP to a service")):
+            put(SLOT_COPY, slot.replace(was, now))
+            case(f"G4: a kit {who} listener that {what} turns the check red", g4, 1,
+                 f"listener {who} of Gateway gw does not admit exactly")
         put(SLOT_COPY, kit_hr.format(ns="rt"))
         case("G4: a kit slot file without a Gateway listener turns the check red", g4, 1,
              "no Gateway listener found")
