@@ -401,8 +401,8 @@ version: 0.5.47
 # restart of the Pod. Agents can commit and push in a repository that the workspace
 # cloned, a tab shows what they changed, and the page says when a Claude sign-in has
 # ended or the limit of the plan is reached.
-# 0.9.19: the agenity source is agenity 0.14.0. A person can read and download what an agent
-# made. /exit in the terminal of an agent stops it and no longer removes it, one agent is
+# 0.9.19: the agenity source is agenity 0.14.1. A person can start an agent and write to it on
+# a phone, and can read and download what an agent made. /exit in the terminal of an agent stops it and no longer removes it, one agent is
 # readable on two screens of different size, and a page whose sign-in has ended has a
 # button to sign in again.
 appVersion: "0.9.19"

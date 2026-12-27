@@ -38,9 +38,9 @@ env:
   # Chart repos carry ONLY charts; images live at their own plain name.
   IMAGE: ghcr.io/openova-io/agenity
   # The commit of the public agenity source that the Containerfile builds, never
-  # a branch. This one is agenity 0.14.0 (tag v0.14.0); chart/Chart.yaml says at
+  # a branch. This one is agenity 0.14.1 (tag v0.14.1); chart/Chart.yaml says at
   # appVersion what it brings. Overridable via the workflow_dispatch input.
-  AGENITY_REF: e5ca007ebb2e791ad01d53f6af0a7a991ac43fa6
+  AGENITY_REF: 9cbc6ba6a9df0611afa9243ac4f48232797ee26c
 
 permissions:
   contents: read
