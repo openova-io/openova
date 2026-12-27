@@ -159,6 +159,26 @@ describe('LaunchingStep', () => {
     unmount(page);
   });
 
+  it('says that it no longer follows once its token is refused, and follows again after a sign-in in another tab', async () => {
+    localStorage.clear();
+    ended = 'tok-hand';
+    const page = mount(LaunchingStep, { target: document.body });
+    await settle();
+    Source.all[0].send(READY);
+    await settle();
+    expect(text()).toContain('no longer follows your launch');
+    localStorage.setItem('org-token', 'tok-3');
+    answers[PROV] = { status: 'provisioning', steps: [{ name: 'Deploying WordPress', status: 'running' }] };
+    window.dispatchEvent(new StorageEvent('storage', { key: 'org-token', oldValue: null, newValue: 'tok-3' }));
+    await settle();
+    Source.all[Source.all.length - 1].send(READY);
+    await settle();
+    expect(bearerOf(PROV).at(-1)).toBe('Bearer tok-3');
+    expect(text()).toContain('Deploying WordPress');
+    expect(text()).not.toContain('no longer follows your launch');
+    unmount(page);
+  });
+
   it('keeps the newest status when two reads answer out of order', async () => {
     const page = mount(LaunchingStep, { target: document.body });
     await settle();
