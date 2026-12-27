@@ -13,8 +13,10 @@ import (
 // HandleDelete serves the deletion of Organization {id} when its tenant is
 // deleted, the only way the provisioning service removes what a tenant owns:
 //
-//	DELETE /api/v1/internal/organizations/{id}
+//	DELETE /api/v1/internal/organizations/{id}?organization=<id in the tenant service>
 //
+// It acts only for the id the Organization's label carries, and never on the
+// platform's own Organization (owned, owner.go).
 // The Organization's file and its Environments' files are deleted in one
 // commit as the console deletes an Organization (intent.DeleteOrganization; a
 // live Organization without a file is adopted first), and the Organization
@@ -40,6 +42,9 @@ func (rt *Route) HandleDelete(w http.ResponseWriter, r *http.Request) {
 	d, err := intent.OrganizationsReady(r.Context(), rt.orgs)
 	if err != nil {
 		intent.WriteRefusal(w, err)
+		return
+	}
+	if !rt.owned(w, r, d, slug) {
 		return
 	}
 	out, err := intent.DeleteOrganization(r.Context(), d, slug, gitwrite.Identity{}, gitwrite.ViaEvent)

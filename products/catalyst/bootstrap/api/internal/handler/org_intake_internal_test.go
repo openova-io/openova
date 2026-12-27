@@ -479,9 +479,15 @@ func TestInternalOrgCreate_EveryProductOfTheCatalogueIsInTheTable(t *testing.T) 
 	}
 }
 
-// day2 serves a day-2 change of product in Organization slug through the
-// routes as cmd/api registers them.
+// day2 serves a day-2 change of product in Organization slug, with the id
+// order gives it, through the routes as cmd/api registers them.
 func (f *intakeFixture) day2(t *testing.T, method, slug, product, auth string, body []byte) (int, map[string]any) {
+	t.Helper()
+	return f.day2As(t, method, slug, "tenant-"+slug, product, auth, body)
+}
+
+// day2As is day2 with the given id; an empty id is not sent.
+func (f *intakeFixture) day2As(t *testing.T, method, slug, id, product, auth string, body []byte) (int, map[string]any) {
 	t.Helper()
 	r := chi.NewRouter()
 	r.Post("/api/v1/internal/organizations/{id}/applications", f.rt.HandleApplications)
@@ -493,7 +499,7 @@ func (f *intakeFixture) day2(t *testing.T, method, slug, product, auth string, b
 	} else if body == nil {
 		body = intakeJSON(t, map[string]any{"product": product})
 	}
-	req := httptest.NewRequest(method, path, bytes.NewReader(body))
+	req := httptest.NewRequest(method, path+idQuery(id), bytes.NewReader(body))
 	if auth != "" {
 		req.Header.Set("Authorization", auth)
 	}

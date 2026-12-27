@@ -1005,11 +1005,12 @@ type orgUpdate struct {
 // an update may not change, and "" when it changes none. A value equal to the
 // stored one passes, so a client may send the whole object back.
 //
-// The slug is the Organization's identity in every other service: provisioning
-// installs, uninstalls and deletes by it, and none of them compares an owner.
-// An owner who could write another Organization's slug here would act on that
-// Organization, so the slug is fixed at creation, where CreateOrg checks its
-// form, the reserved names and that it is free.
+// The slug names the Organization in every other service: its files, its
+// namespace, its addresses. So it is fixed at creation, where CreateOrg checks
+// its form, the reserved names and that no other record has it. That check sees
+// this service's own records only; whether a change may act on the Organization
+// of that slug is decided by catalyst-api, which compares the record's id with
+// the id the Organization was created with.
 func fixedOrgField(t *store.Tenant, body orgUpdate) string {
 	switch {
 	case body.Subdomain != nil && *body.Subdomain != t.Subdomain:

@@ -219,6 +219,9 @@ func (f *fake) api(t *testing.T) *httptest.Server {
 			}
 			w.WriteHeader(f.orgCreate)
 		case r.Method == http.MethodDelete && r.URL.Path == "/api/v1/internal/organizations/proof-r1":
+			if id := r.URL.Query().Get("organization"); id != "proof-r1" {
+				t.Errorf("the deletion carries the id %q, want the one of the order", id)
+			}
 			f.deletes++
 			if f.busy < 0 || f.deletes <= f.busy {
 				w.WriteHeader(http.StatusServiceUnavailable)

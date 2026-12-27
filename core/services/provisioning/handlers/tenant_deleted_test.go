@@ -60,8 +60,33 @@ func TestTenantDeleted_RemovedOnlyAfterTheOrganizationIsDeleted(t *testing.T) {
 		t.Fatalf("after the deletion: %d tenant_removed, want 1", n)
 	}
 	calls := api.calls()
-	if len(calls) != 2 || calls[1].method != http.MethodDelete || calls[1].path != "/api/v1/internal/organizations/acme" {
-		t.Fatalf("calls %v, want two DELETEs of /api/v1/internal/organizations/acme", calls)
+	if len(calls) != 2 || calls[1].method != http.MethodDelete || calls[1].path != "/api/v1/internal/organizations/acme?organization=org-a" {
+		t.Fatalf("calls %v, want two DELETEs of /api/v1/internal/organizations/acme with the id org-a", calls)
+	}
+}
+
+// TestTenantDeleted_RefusedLeavesTheWaitsAlone — a deletion catalyst-api
+// refuses cancels no day-2 wait registered under that slug and reports nothing
+// removed; a deletion that is done cancels them.
+func TestTenantDeleted_RefusedLeavesTheWaitsAlone(t *testing.T) {
+	for _, c := range []struct {
+		answer   answer
+		canceled bool
+	}{
+		{answer{http.StatusConflict, `{"error":"not-the-organization"}`}, false},
+		{answer{http.StatusAccepted, `{}`}, true},
+	} {
+		a, _ := sequenceClient(t, c.answer)
+		pub := &recordingPublisher{}
+		h := &Handler{OrganizationAPI: a, Producer: pub}
+		ctx, cancel := h.day2Cancels.Register(context.Background(), "acme", "job-1")
+		if err := h.handleTenantDeleted(context.Background(), tenantDeletedEvent(t, time.Now())); err != nil {
+			t.Fatal(err)
+		}
+		if got := ctx.Err() != nil; got != c.canceled || (removedEvents(pub) == 1) != c.canceled {
+			t.Errorf("catalyst-api answered %d: canceled %v, %d tenant_removed; want canceled %v", c.answer.status, got, removedEvents(pub), c.canceled)
+		}
+		cancel()
 	}
 }
 

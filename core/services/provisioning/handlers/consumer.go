@@ -212,7 +212,7 @@ func (h *Handler) runDay2Job(ctx context.Context, data appChangeData, op string,
 //
 // Preemption (issue #99): the async waiter registers its cancel func in
 // h.day2Cancels under the tenant slug. handleTenantDeleted calls
-// CancelAllFor(slug) at the top of teardown so in-flight waits for a doomed
+// CancelAllFor(slug) once the Organization is deleted so in-flight waits for a doomed
 // tenant stop immediately instead of polling a terminating namespace.
 func (h *Handler) runInstallJob(ctx context.Context, data appChangeData) error {
 	return h.runDay2Job(ctx, data, "install", h.newInstallJob(ctx, data), map[string]any{
@@ -479,12 +479,15 @@ type tenantDeletedData struct {
 // handleTenantDeleted removes what a deleted tenant owns, then reports it
 // removed:
 //
-//  1. Preempt the in-flight day-2 waits of the tenant (issue #99).
-//  2. Delete the Organization through catalyst-api's internal route
+//  1. Delete the Organization through catalyst-api's internal route
 //     (deleteOrganization), the path that owns it: its file and its
 //     Environments' files go in one commit, and the Organization controller
 //     removes the `<slug>` namespace, the vCluster and the Applications.
-//  3. Only when catalyst-api answered done (or absent), emit
+//     The call carries the record's id; catalyst-api refuses it when the
+//     Organization of that slug has another id.
+//  2. When catalyst-api answered done (or absent), preempt the in-flight
+//     day-2 waits of the tenant (issue #99).
+//  3. Only then, emit
 //     provision.tenant_removed: the tenant service hard-deletes the record on
 //     that event, never before.
 //
@@ -506,20 +509,11 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 	}
 	slog.Info("tenant.deleted received — tearing down", "tenant_id", data.ID, "slug", data.Slug)
 
-	// Preempt any in-flight day-2 waits for this tenant (issue #99). A wait
-	// polling a terminating namespace would just burn 10 min returning its
-	// own "not ready" error; canceling lets those goroutines exit right away
-	// and marks their jobs as canceled rather than silently timed-out.
-	if n := h.day2Cancels.CancelAllFor(data.Slug); n > 0 {
-		slog.Info("teardown: preempted in-flight day-2 jobs",
-			"slug", data.Slug, "canceled", n)
-	}
-
 	if h.OrganizationAPI == nil {
 		slog.Error("teardown: tenant not removed: the catalyst-api client is not configured", "slug", data.Slug)
 		return errors.New("tenant.deleted: the catalyst-api client is not configured")
 	}
-	if err := h.OrganizationAPI.deleteOrganization(ctx, data.Slug); err != nil {
+	if err := h.OrganizationAPI.deleteOrganization(ctx, data.Slug, data.ID); err != nil {
 		if transientChange(err) && time.Since(event.Timestamp) < Day2GiveUpAfter {
 			slog.Warn("teardown: catalyst-api did not delete the Organization yet; the event comes again", "slug", data.Slug, "error", err)
 			return err
@@ -530,6 +524,17 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 		}
 		slog.Error("teardown: tenant not removed, its record stays", "slug", data.Slug, "reason", reason)
 		return nil
+	}
+
+	// Preempt the in-flight day-2 waits for this tenant (issue #99). A wait
+	// polling a terminating namespace would just burn 10 min returning its
+	// own "not ready" error; canceling lets those goroutines exit right away
+	// and marks their jobs as canceled rather than silently timed-out. Only
+	// after the deletion: the waits are registered by slug, and a refused
+	// deletion leaves the Organization's work alone.
+	if n := h.day2Cancels.CancelAllFor(data.Slug); n > 0 {
+		slog.Info("teardown: preempted in-flight day-2 jobs",
+			"slug", data.Slug, "canceled", n)
 	}
 
 	h.publishEvent(ctx, "provision.tenant_removed", data.ID, map[string]string{
