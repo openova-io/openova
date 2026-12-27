@@ -162,3 +162,46 @@ func TestAdminRelaunch_OfAStuckOneNotAnnounced(t *testing.T) {
 		t.Errorf("%d, status %q, reason %q, want 503, failed and why", rec.Code, s.t.Status, s.reason)
 	}
 }
+
+// Provisioning refuses the launch again too: its refusal carries the mark of
+// that launch and ends it. The refusal of the first launch, sent once more,
+// ends nothing.
+func TestLaunchedAgain_ItsOwnRefusalEndsIt(t *testing.T) {
+	h := &Handler{Producer: &recordingProducer{}}
+	s := refusedLaunch(t, h)
+	press(t, h, s)
+	if err := onOrgCreateFailed(context.Background(), s, ended("provision.org_create_failed",
+		`{"reason":"the plan has no quota"}`)); err != nil || s.t.Status != statusProvisioning {
+		t.Fatalf("the refusal of the first launch: status %q (%v), want provisioning", s.t.Status, err)
+	}
+	data, err := json.Marshal(map[string]string{"reason": "the name is taken", "launch_run": s.t.LaunchRun})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := onOrgCreateFailed(context.Background(), s, ended("provision.org_create_failed", string(data))); err != nil {
+		t.Fatal(err)
+	}
+	if s.t.Status != statusFailed || s.reason != "the name is taken" {
+		t.Errorf("status %q, reason %q, want failed with the reason of this launch", s.t.Status, s.reason)
+	}
+}
+
+// Two administrators saw "failed" and both press: one launch, and the second
+// is told that the status changed.
+func TestAdminRelaunch_TheSecondOfTwoPressesIsRefused(t *testing.T) {
+	prod := &recordingProducer{}
+	h := &Handler{Producer: prod}
+	s := refusedLaunch(t, h)
+	prod.published = nil
+	press(t, h, s)
+	mark := s.t.LaunchRun
+	time.Sleep(2 * time.Millisecond)
+	rec := httptest.NewRecorder()
+	h.adminRelaunch(rec, httptest.NewRequest(http.MethodPut, "/", nil), s, "t-1", statusFailed)
+	if rec.Code != http.StatusConflict || s.t.LaunchRun != mark {
+		t.Errorf("the second press = %d, mark %q, want 409 and the mark %q", rec.Code, s.t.LaunchRun, mark)
+	}
+	if n := len(eventsByType(prod.published, "tenant.created")); n != 1 {
+		t.Errorf("%d launches announced, want 1", n)
+	}
+}
