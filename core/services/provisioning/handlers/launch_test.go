@@ -233,6 +233,16 @@ func TestLaunchedAgain_StartsItsWorkflowOnce(t *testing.T) {
 	}
 }
 
+// A delivery repeated after the workflow ended starts no second one.
+func TestLaunchedAgain_ALateRepeatStartsNothing(t *testing.T) {
+	h, _, pub := apiHarness(t, http.StatusCreated, `{}`)
+	h.completeProvision(context.Background(), running(t, h, run1), orderPayload.ID, "acme")
+	deliver(t, h, launchedAgain(run1))
+	if n := countType(pub, "provision.started"); n != 0 {
+		t.Errorf("%d workflows started, want 0", n)
+	}
+}
+
 func TestLaunchedAgain_EndsReadyWithItsMark(t *testing.T) {
 	h, _, pub := apiHarness(t, http.StatusCreated, `{}`)
 	h.completeProvision(context.Background(), running(t, h, run1), orderPayload.ID, "acme")
