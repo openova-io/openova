@@ -56,7 +56,7 @@ func (e *Enforcer) Suspend(ctx context.Context, customerID, reason, source, acto
 		source = store.SuspendSourceOperator
 	}
 	rec := store.Suspension{CustomerID: c.ID, Action: "suspend", Source: source, Reason: reason, Actor: actor, OK: true}
-	if c.Kind == "organization" {
+	if c.BillsOrganization() {
 		if perr := e.platform().SuspendOrganization(ctx, orgSlug(c), reason); perr != nil {
 			// The platform refused or is unreachable: recorded as a failed
 			// attempt, the customer's OWN status still flips so collection
@@ -94,7 +94,7 @@ func (e *Enforcer) Resume(ctx context.Context, customerID, reason, source, actor
 		source = store.SuspendSourceOperator
 	}
 	rec := store.Suspension{CustomerID: c.ID, Action: "resume", Source: source, Reason: reason, Actor: actor, OK: true}
-	if c.Kind == "organization" && c.PlatformSuspendedAt != nil {
+	if c.BillsOrganization() && c.PlatformSuspendedAt != nil {
 		if perr := e.platform().ResumeOrganization(ctx, orgSlug(c)); perr != nil {
 			rec.OK, rec.Error = false, perr.Error()
 			slog.Warn("enforcement: platform resume failed", "customer", c.Slug, "source", source, "error", perr)

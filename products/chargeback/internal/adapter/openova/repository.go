@@ -45,6 +45,15 @@ type Repository interface {
 	// synced the Sovereign's own Organization as into a plain external
 	// customer and its openova-org source into the internal source.
 	RetireOrganizationCustomer(ctx context.Context, customerID string) error
+	// The Organization's identity on its billing record (DESIGN.md §4.2):
+	// Adopt writes it, MarkOrganizationUndecided asks the sovereign-admin
+	// whose record it is, MarkOrganizationDeleted suspends the record of that
+	// Organization and no other, CloseOrganizationCustomer ends the record of
+	// an earlier one and frees the name.
+	AdoptOrganizationIdentity(ctx context.Context, c store.Customer, l store.OrganizationIdentity) error
+	MarkOrganizationUndecided(ctx context.Context, c store.Customer, l store.OrganizationIdentity) error
+	MarkOrganizationDeleted(ctx context.Context, c store.Customer, l store.OrganizationIdentity) (bool, error)
+	CloseOrganizationCustomer(ctx context.Context, customerID string) error
 	// UpsertRoleBinding grants a role at a scope, idempotently (DESIGN.md
 	// §10). The sync uses it to make the Organization's owner the
 	// customer-owner of its customer; it never revokes anything.

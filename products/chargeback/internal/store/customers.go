@@ -23,7 +23,9 @@ const customerColumns = `c.id, c.slug, c.name, c.admin_email, c.kind, c.org_slug
 	(SELECT count(*) FROM cost_sources s WHERE s.customer_id = c.id AND s.layer = 'platform'),
 	(SELECT max(s.last_collected_at) FROM cost_sources s WHERE s.customer_id = c.id),
 	(SELECT to_char(max(st.period_start), 'YYYY-MM') FROM statements st WHERE st.customer_id = c.id),
-	c.party_kind, c.partner_id, COALESCE(pn.name, '')`
+	c.party_kind, c.partner_id, COALESCE(pn.name, ''),
+	c.org_tenant_id, c.org_uid, c.org_since, c.org_deleted_at, c.org_closed_at, c.org_former_slug,
+	c.org_candidate_tenant_id, c.org_candidate_uid, c.org_candidate_since`
 
 // customerFrom is the FROM every customer query shares: the partner join
 // gives the directory the partner's name (DESIGN.md §13).
@@ -37,6 +39,7 @@ func scanCustomer(row interface{ Scan(...any) error }) (Customer, error) {
 	var taxRate, lowBalance, extBalance sql.NullString
 	var exemptionExpires sql.NullTime
 	var platformSuspended, extBalanceAt sql.NullTime
+	var orgSince, orgDeleted, orgClosed, candidateSince sql.NullTime
 	var balance, credit string
 	var partner sql.NullString
 	err := row.Scan(&c.ID, &c.Slug, &c.Name, &c.AdminEmail, &c.Kind, &orgSlug, &pb, &c.BillingMode, &c.Status, &start, &c.PlanSlug,
@@ -46,13 +49,16 @@ func scanCustomer(row interface{ Scan(...any) error }) (Customer, error) {
 		&platformSuspended, &c.SuspensionReason, &c.SuspensionSource, &extBalance, &extBalanceAt, &c.CreatedAt, &c.UpdatedAt,
 		&balance, &credit,
 		&c.SourceCount, &c.VerifiedSourceCount, &c.CloudSourceCount, &c.PlatformSourceCount, &lastCollected, &lastPeriod,
-		&c.PartyKind, &partner, &c.PartnerName)
+		&c.PartyKind, &partner, &c.PartnerName,
+		&c.OrgTenantID, &c.OrgUID, &orgSince, &orgDeleted, &orgClosed, &c.OrgFormerSlug,
+		&c.OrgCandidateTenantID, &c.OrgCandidateUID, &candidateSince)
 	if err != nil {
 		return c, mapErr(err)
 	}
 	c.PartnerID = strPtr(partner)
 	c.Balance, c.AvailableCredit = Decimal(balance), Decimal(credit)
 	c.OrgSlug = strPtr(orgSlug)
+	c.OrgSince, c.OrgDeletedAt, c.OrgClosedAt, c.OrgCandidateSince = timePtr(orgSince), timePtr(orgDeleted), timePtr(orgClosed), timePtr(candidateSince)
 	c.PriceBookID = strPtr(pb)
 	c.TaxRate = decPtr(taxRate)
 	c.TaxExemptionExpiresOn = datePtr(exemptionExpires)
@@ -141,6 +147,9 @@ type CustomerInput struct {
 	AutoApplyCredit     bool
 	LowBalanceThreshold *Decimal
 	SuspendAtZero       bool
+	// Organization is the identity of the Organization the record is created
+	// for; the zero value when none exists yet.
+	Organization OrganizationIdentity
 }
 
 // decPtr reads a nullable numeric column.
@@ -205,9 +214,11 @@ func (s *Store) CreateCustomer(ctx context.Context, in CustomerInput) (Customer,
 	err = tx.QueryRowContext(ctx, `INSERT INTO customers (slug, name, admin_email, kind, org_slug, billing_mode, start_date, plan_slug,
 		charging, payment_model, payment_method, gateway_name, po_reference, payment_terms_days, external_account_id,
 		tax_registration_number, tax_exempt, tax_exempt_reason, tax_rate, auto_apply_credit, low_balance_threshold, suspend_at_zero,
-		tax_country, tax_region, tax_business, tax_exemption_number, tax_exemption_expires_on, tax_exemption_scan_ref)
+		tax_country, tax_region, tax_business, tax_exemption_number, tax_exemption_expires_on, tax_exemption_scan_ref,
+			org_tenant_id, org_uid, org_since)
 		VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19::numeric, $20, $21::numeric, $22,
-		$23, $24, $25, $26, $27::date, $28) RETURNING id`,
+		$23, $24, $25, $26, $27::date, $28, $29, $30,
+			CASE WHEN EXISTS (SELECT 1 FROM customers x WHERE x.org_former_slug = $1) THEN $31::timestamptz END) RETURNING id`,
 		strings.ToLower(strings.TrimSpace(in.Slug)), strings.TrimSpace(in.Name), strings.ToLower(strings.TrimSpace(in.AdminEmail)), in.Kind,
 		nullStr(&in.OrgSlug), com.BillingMode(), nullStr(&in.StartDate), NormalizePlanSlug(in.PlanSlug),
 		com.Charging, nullStr(&com.PaymentModel), nullStr(&com.PaymentMethod), com.GatewayName,
@@ -215,7 +226,8 @@ func (s *Store) CreateCustomer(ctx context.Context, in CustomerInput) (Customer,
 		strings.TrimSpace(in.Tax.TaxRegistrationNumber), in.Tax.TaxExempt, strings.TrimSpace(in.Tax.TaxExemptReason), nullDec(in.Tax.TaxRate),
 		in.AutoApplyCredit, nullDec(in.LowBalanceThreshold), in.SuspendAtZero,
 		strings.ToUpper(strings.TrimSpace(in.Tax.TaxCountry)), strings.TrimSpace(in.Tax.TaxRegion), in.Tax.TaxBusiness,
-		strings.TrimSpace(in.Tax.TaxExemptionNumber), nullIfEmpty(in.Tax.TaxExemptionExpiresOn), strings.TrimSpace(in.Tax.TaxExemptionScanRef)).Scan(&id)
+		strings.TrimSpace(in.Tax.TaxExemptionNumber), nullIfEmpty(in.Tax.TaxExemptionExpiresOn), strings.TrimSpace(in.Tax.TaxExemptionScanRef),
+		in.Organization.TenantID, in.Organization.UID, nullTime(&in.Organization.CreatedAt)).Scan(&id)
 	if err != nil {
 		return Customer{}, mapErr(err)
 	}
@@ -292,8 +304,9 @@ func (s *Store) UpdateCustomer(ctx context.Context, id string, p CustomerPatch) 
 	defer tx.Rollback()
 	var cur Commercial
 	var partyKind string
-	if err := tx.QueryRowContext(ctx, `SELECT charging, COALESCE(payment_model, ''), COALESCE(payment_method, ''), gateway_name, party_kind
-		FROM customers WHERE id = $1 FOR UPDATE`, id).Scan(&cur.Charging, &cur.PaymentModel, &cur.PaymentMethod, &cur.GatewayName, &partyKind); err != nil {
+	var closed bool
+	if err := tx.QueryRowContext(ctx, `SELECT charging, COALESCE(payment_model, ''), COALESCE(payment_method, ''), gateway_name, party_kind, org_closed_at IS NOT NULL
+		FROM customers WHERE id = $1 FOR UPDATE`, id).Scan(&cur.Charging, &cur.PaymentModel, &cur.PaymentMethod, &cur.GatewayName, &partyKind, &closed); err != nil {
 		return Customer{}, mapErr(err)
 	}
 	if p.PartnerID != nil && partyKind != PartyKindCustomer {
@@ -346,6 +359,9 @@ func (s *Store) UpdateCustomer(ctx context.Context, id string, p CustomerPatch) 
 		add("start_date", nullStr(p.StartDate))
 	}
 	if p.OrgSlug != nil {
+		if closed && *p.OrgSlug != "" {
+			return Customer{}, fmt.Errorf("%w: this is the closed record of an earlier Organization; it belongs to no Organization again", ErrInvalid)
+		}
 		add("org_slug", nullStr(p.OrgSlug))
 	}
 	if p.PlanSlug != nil {

@@ -257,7 +257,7 @@ func (b *BillingHook) bearer() (string, error) {
 // is load-bearing: only an Organization has an order, so an external
 // customer is never debited.
 func applies(c store.Customer) bool {
-	return c.Kind == "organization" &&
+	return c.BillsOrganization() &&
 		c.Charging == store.ChargingBilled &&
 		c.PaymentMethod == store.PaymentMethodGateway &&
 		(c.GatewayName == settle.GatewayWallet || c.GatewayName == store.GatewayStripe)

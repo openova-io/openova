@@ -21,6 +21,7 @@ import { BudgetsPanel } from '../panels/BudgetsPanel'
 import { ContractPanel } from '../panels/ContractPanel'
 import { CostCentresPanel } from '../panels/CostCentresPanel'
 import { DiscountsPanel } from '../panels/DiscountsPanel'
+import { OrganizationIdentityNotice } from '../panels/OrganizationIdentityNotice'
 import { DeleteCustomerConfirm, SettingsPanel } from '../panels/SettingsPanel'
 import { SourcesPanel } from '../panels/SourcesPanel'
 import { StatementsPanel } from '../panels/StatementsPanel'
@@ -125,7 +126,7 @@ export function CustomerDetail() {
                 {c.status === 'pending' ? 'Invite' : 'Re-invite'}
               </button>
             ) : null}
-            {!canCollect ? null : c.status === 'suspended' ? (
+            {!canCollect || c.org_closed_at ? null : c.status === 'suspended' ? (
               <button onClick={() => setDialog('resume')} disabled={act.busy}>
                 Resume
               </button>
@@ -161,6 +162,7 @@ export function CustomerDetail() {
           <Link to="/collections">Open Collections</Link> to resume once settled.
         </Notice>
       ) : null}
+      <OrganizationIdentityNotice customer={c} canDecide={can(me, 'customers.manage')} onChanged={cust.reload} />
       {/* DESIGN.md §17 — an exemption certificate that has lapsed is not an
           exemption: the rating engine falls back to the standard rate, and
           an issuer that is not told about it carries the liability. */}
