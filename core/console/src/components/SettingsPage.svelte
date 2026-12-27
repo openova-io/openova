@@ -28,8 +28,10 @@
       logoutAllOk = true;
       // Revoking all tokens includes the one we just used — bounce this
       // tab back to sign-in so the user doesn't see a cascade of 401s.
-      setTimeout(() => logout(), 600);
+      await new Promise((done) => setTimeout(done, 600));
+      await logout();
     } catch (e: any) {
+      logoutAllOk = false;
       logoutAllError = e?.message || 'Sign-out failed';
       signingOutAll = false;
     }
@@ -81,7 +83,7 @@
       // Wipe the active-org pointer so the next login doesn't land on a
       // deleted workspace. logout() also clears cart + token.
       localStorage.removeItem('org-active-org');
-      logout();
+      await logout();
     } catch (e: any) {
       deleteError = e.message || 'Delete failed';
       deleting = false;

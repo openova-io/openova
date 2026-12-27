@@ -17,6 +17,19 @@
   } = $props();
 
   let switcherOpen = $state(false);
+  let signingOut = $state(false);
+  let signOutError = $state('');
+
+  async function handleSignOut() {
+    signingOut = true;
+    signOutError = '';
+    try {
+      await logout();
+    } catch (e: any) {
+      signOutError = e.message;
+      signingOut = false;
+    }
+  }
 
   const nav = [
     { id: 'dashboard', label: 'Dashboard', href: path(''), icon: 'M3 12l2-2m0 0l7-7 7 7M5 10v10a1 1 0 001 1h3m10-11l2 2m-2-2v10a1 1 0 01-1 1h-3m-6 0a1 1 0 001-1v-4a1 1 0 011-1h2a1 1 0 011 1v4a1 1 0 001 1m-6 0h6' },
@@ -106,8 +119,11 @@
       </div>
       <div class="min-w-0 flex-1">
         <p class="truncate text-xs font-medium text-[var(--color-text)]">{user.name || user.email}</p>
-        <button onclick={logout} class="text-[10px] text-[var(--color-text-dimmer)] hover:text-[var(--color-danger)]">Sign out</button>
+        <button onclick={handleSignOut} disabled={signingOut} class="text-[10px] text-[var(--color-text-dimmer)] hover:text-[var(--color-danger)]">Sign out</button>
       </div>
     </div>
+    {#if signOutError}
+      <p role="alert" class="mt-2 text-xs text-[var(--color-danger)]">{signOutError}</p>
+    {/if}
   </div>
 </aside>
