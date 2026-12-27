@@ -708,8 +708,10 @@ controllers:
     # Organization. Applications of an Organization get their sign-in address
     # from that realm. false stops the making and the keeping only: the status
     # then says RealmDisabled, applications that need a sign-in stay closed,
-    # and a realm that exists is left alone. A mothership (global.sovereignMode
-    # mothership) has no Organizations' realms and renders false.
+    # and a realm that exists is left alone until its Organization is deleted:
+    # it is then removed with its accounts, also while this is false. A
+    # mothership (global.sovereignMode mothership) has no Organizations' realms
+    # and renders false.
     perOrgRealmEnabled: true
     # PR #3700 §4.3 (deferred half of #3687) — per-Org vCluster Flux loop.
     # On Organization-CR creation the org-controller now find-or-creates a

@@ -15,9 +15,11 @@
 // (CATALYST_PER_ORG_REALM_ENABLED): applications of a customer's Organization
 // then have no sign-in and say so.
 //
-// Finalizer: `orgs.openova.io/per-org-realm` is added on first observation and
-// removed only after DeleteRealm succeeded, so the accounts of an Organization
-// that is deleted are erased before the Organization is gone.
+// Finalizer: `orgs.openova.io/per-org-realm` is added before the realm is made
+// and removed only after DeleteRealm succeeded, so the accounts of an
+// Organization that is deleted are erased before the Organization is gone (the
+// right to erasure). The finalizer alone decides that. PerOrgRealmEnabled does
+// not: it stops the making and the keeping, never the removal.
 
 package controller
 
@@ -39,8 +41,9 @@ import (
 )
 
 // PerOrgRealmFinalizer is the K8s finalizer added to every Organization
-// CR (when the per-Org-realm feature is enabled) so DeleteRealm runs
-// before the CR tombstones. Scoped to the orgs.openova.io API group per
+// CR before its realm is made, so DeleteRealm runs before the CR tombstones,
+// also when PerOrgRealmEnabled was turned off since. Scoped to the
+// orgs.openova.io API group per
 // the finalizer-naming convention, parallel to IacBootstrapFinalizer.
 const PerOrgRealmFinalizer = "orgs.openova.io/per-org-realm"
 
@@ -90,12 +93,10 @@ func (r *Reconciler) reconcilePerOrgRealm(ctx context.Context, org *orgapi.Organ
 // teardownPerOrgRealm runs OrganizationRealms.DeleteRealm when the Organization is
 // being deleted. Returns the error so the finalizer flow can requeue on
 // failure; nil means the finalizer can be removed. Absent-as-success is
-// handled by DeleteRealm itself.
+// handled by DeleteRealm itself. It is called for an Organization that carries
+// the finalizer and does not ask PerOrgRealmEnabled: a realm that was made
+// holds people's accounts whatever the switch says today.
 func (r *Reconciler) teardownPerOrgRealm(ctx context.Context, org *orgapi.Organization) error {
-	if !r.PerOrgRealmEnabled {
-		// Nothing to undo if the feature never ran.
-		return nil
-	}
 	if org.Spec.Slug == "" {
 		// Defensive: Reconcile enforces metadata.name == slug, but guard
 		// against a malformed CR tripping the DeleteRealm empty-slug path.

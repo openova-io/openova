@@ -120,13 +120,12 @@ func main() {
 	// ADR-0050: every Organization has a realm of its own, kept by this
 	// controller with the client CATALYST_KC_REALMS_CLIENT_ID of realm master,
 	// whose secret is the mounted file CATALYST_KC_REALMS_SECRET_FILE. The chart
-	// sets all three; without the switch no realm is made and the status says so.
+	// sets all three. Without the switch no realm is made and the status says so;
+	// the client is needed all the same, because a realm made earlier is removed
+	// with its Organization.
 	perOrgRealmEnabled := envBoolDefaultFalse("CATALYST_PER_ORG_REALM_ENABLED")
 	realmsClientID := envOr("CATALYST_KC_REALMS_CLIENT_ID", "organization-realms")
-	realmsSecretFile := ""
-	if perOrgRealmEnabled {
-		realmsSecretFile = mustEnv("CATALYST_KC_REALMS_SECRET_FILE", log)
-	}
+	realmsSecretFile := mustEnv("CATALYST_KC_REALMS_SECRET_FILE", log)
 
 	hostCluster := mustEnv("CATALYST_HOST_CLUSTER", log)
 	// Issue #4077 — seed values for the single region of the Environment CR

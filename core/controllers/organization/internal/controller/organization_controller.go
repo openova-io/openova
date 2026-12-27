@@ -601,10 +601,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		// Per-Org realm teardown (#3084 Part 2): delete the realm AFTER
 		// the iac-bootstrap teardown so the auth boundary is the last
-		// artifact removed. DeleteRealm is absent-as-success.
+		// artifact removed. DeleteRealm is absent-as-success. The finalizer
+		// decides, not PerOrgRealmEnabled (teardownPerOrgRealm).
 		if containsFinalizer(org.Finalizers, PerOrgRealmFinalizer) {
 			if err := r.teardownPerOrgRealm(ctx, &org); err != nil {
 				log.Error(err, "per-org-realm teardown")
+				r.noteTeardown(ctx, &org, "WaitingForRealm",
+					"the Organization's sign-in realm with its people's accounts is not removed yet: "+err.Error())
 				return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 			}
 			if _, uerr := r.writeFinalizers(ctx, &org, removePerOrgRealmFinalizer); uerr != nil {

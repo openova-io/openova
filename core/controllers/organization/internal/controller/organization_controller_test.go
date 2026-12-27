@@ -1652,6 +1652,61 @@ func TestReconcile_PerOrgRealm_FinalizerTeardown(t *testing.T) {
 	}
 }
 
+// TestReconcile_PerOrgRealm_RemovedWithTheSwitchOff: the realm holds people's
+// accounts, so an Organization that is deleted takes it along whatever
+// PerOrgRealmEnabled says that day, and stays, with the reason in its status,
+// for as long as Keycloak does not remove it.
+func TestReconcile_PerOrgRealm_RemovedWithTheSwitchOff(t *testing.T) {
+	t.Parallel()
+	ctx, key := context.Background(), client.ObjectKey{Name: "acme"}
+	r, _, kc := makeReconciler(t, sampleOrg())
+	r.PerOrgRealmEnabled = true
+	reconcileTwice(t, r, "acme")
+	if !kc.realms["acme"] {
+		t.Fatalf("precondition: realm should exist before delete, got %v", kc.realms)
+	}
+
+	r.PerOrgRealmEnabled = false
+	kc.realmDeleteErr = errors.New("keycloak does not answer")
+	var got orgapi.Organization
+	if err := r.Get(ctx, key, &got); err != nil {
+		t.Fatalf("get: %v", err)
+	}
+	if err := r.Delete(ctx, &got); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	reconcile := func() {
+		t.Helper()
+		if _, err := r.Reconcile(ctx, ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}}); err != nil {
+			t.Fatalf("delete reconcile: %v", err)
+		}
+	}
+
+	reconcile()
+	got = orgapi.Organization{}
+	if err := r.Get(ctx, key, &got); err != nil {
+		t.Fatalf("the Organization went before its realm: %v", err)
+	}
+	var said string
+	for _, c := range got.Status.Conditions {
+		if c.Type == TeardownConditionType && c.Reason == "WaitingForRealm" {
+			said = c.Message
+		}
+	}
+	if !strings.Contains(said, "keycloak does not answer") {
+		t.Errorf("the status does not say what the removal waits for: %+v", got.Status.Conditions)
+	}
+
+	kc.realmDeleteErr = nil
+	reconcile()
+	if kc.realms["acme"] {
+		t.Error("the realm stayed after its Organization was deleted")
+	}
+	if err := r.Get(ctx, key, &orgapi.Organization{}); err == nil {
+		t.Error("the Organization stayed after its realm was removed")
+	}
+}
+
 // TestReconcileTenantConsoleTLS_IssuesCertAndAppendsListener covers
 // issues #4075/#4241: when an Org picks a free-subdomain hostname under a
 // pool parent zone, reconcileTenantConsoleTLS MUST (1) issue a cert-manager

@@ -10,7 +10,9 @@
 #      controller is told to read;
 #   4. no environment variable of any workload takes that secret, and no other
 #      workload mounts it;
-#   5. a mothership renders no reader for it.
+#   5. a mothership renders no reader for it;
+#   6. with the switch off the controller still has the secret: it removes the
+#      realm of an Organization that is deleted (the right to erasure).
 set -euo pipefail
 CHART_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 REPO="$(cd "$CHART_DIR/../../.." && pwd)"
@@ -77,4 +79,15 @@ echo "ok   only the organization-controller takes the secret, never as an enviro
 m="$(yq ea -N 'select(.kind == "ExternalSecret" and .metadata.name == "organization-realms") | .metadata.name' "$TMP/m.yaml")"
 [ -z "$m" ] || fail "a mothership renders a reader of the secret"
 echo "ok   a mothership renders no reader"
+
+# 6. the switch off
+helm template catalyst "$CHART_DIR" --namespace catalyst-system \
+  --set global.sovereignFQDN=example.test --set controllers.organization.perOrgRealmEnabled=false > "$TMP/off.yaml"
+[ "$(env_of "$TMP/off.yaml" CATALYST_PER_ORG_REALM_ENABLED)" = "false" ] \
+  || fail "perOrgRealmEnabled=false does not reach the controller"
+off="$(yq ea -N "$ctrl"' | .spec.template.spec.volumes[] | select(.secret.secretName == "organization-realms") | .name' "$TMP/off.yaml") $(env_of "$TMP/off.yaml" CATALYST_KC_REALMS_SECRET_FILE)"
+[ "$off" = "$vol $file" ] || fail "with the switch off the controller has '$off' of the secret, want '$vol $file'"
+yq ea -N 'select(.kind == "ExternalSecret") | .metadata.name' "$TMP/off.yaml" | grep -qx organization-realms \
+  || fail "with the switch off nothing reads the secret for the controller"
+echo "ok   with the switch off the controller keeps the secret it removes realms with"
 echo "PASS organization-realms-secret-file"
