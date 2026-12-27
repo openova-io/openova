@@ -109,6 +109,8 @@ func (f *scopeFake) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, a
 // fakeBao is a bao command that answers from FAKE_BAO_LOGIN, FAKE_BAO_ARCHIVE
 // and FAKE_BAO_SSO, and checks the token and the jwt it is given.
 const fakeBao = `#!/bin/sh
+# The pod's 8200 is a plain listener: only the TLS listener answers.
+[ "$BAO_ADDR" = "https://127.0.0.1:8202" ] || { echo "http: server gave HTTP response to HTTPS client" >&2; exit 2; }
 answer() {
 	case "$1" in
 	denied) printf 'Error reading %s: Error making API request.\n\nCode: 403. Errors:\n\n* permission denied\n' "$2" >&2; exit 2 ;;

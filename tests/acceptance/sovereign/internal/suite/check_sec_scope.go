@@ -222,7 +222,7 @@ func (c secScopeCheck) openbao(ctx context.Context, region kube.Region, ev Evide
 		return fmt.Errorf("the API server returned no token for %s/%s", saNS, sa)
 	}
 	script := "jwt=" + shellQuote(jwt) + "\nmount=" + shellQuote(mount) + "\nrole=" + shellQuote(role) + "\nkv=" + shellQuote(kv) + "\n" + secScopeScript
-	out, err = c.kubectl(region, ctx, strings.NewReader(script), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
+	out, err = c.kubectl(region, ctx, strings.NewReader(secBaoEnv+script), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
 	if err != nil {
 		return err
 	}

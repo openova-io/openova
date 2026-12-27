@@ -8,6 +8,7 @@ package suite
 // A mode switches one behaviour of the world to the faulty one a test row names.
 
 import (
+	"bytes"
 	"context"
 	"crypto"
 	"crypto/ecdsa"
@@ -370,7 +371,14 @@ func (w *fgfWorld) kubectl(_ kube.Region, _ context.Context, stdin io.Reader, ar
 		w.secrets = append(w.secrets, w.saJWT)
 		return []byte(w.saJWT + "\n"), nil
 	case "-n openbao exec -i openbao-0 -c openbao -- sh -s":
-		return w.bao(stdin)
+		b, err := io.ReadAll(stdin)
+		if err != nil {
+			return nil, err
+		}
+		if err := baoTLS(string(b)); err != nil {
+			return nil, err
+		}
+		return w.bao(bytes.NewReader(b))
 	case "-n " + w.org + " get services -l catalyst.openova.io/blueprint=bp-fingate-sandbox -o json":
 		items := []any{}
 		if w.sandboxUp {
