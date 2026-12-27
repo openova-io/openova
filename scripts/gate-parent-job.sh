@@ -811,9 +811,10 @@ rk_until() { # rk_until REGION WHAT ARGS...: rk until the region answers (rk's c
   done
 }
 
-# The nodes of each region, and the two ConfigMaps from which gate-outside-dial.py takes the address of a region
-# whose nodes state none: which entry of the installation's network registry is the region's own, and the registry.
-# A ConfigMap that is absent or refused is left out: the tool names the region when that leaves it without an address.
+# The nodes of each region, and the three ConfigMaps from which the suite (sovereign-acceptance outside-addresses,
+# the function that NET-G01 and NET-G02 use) takes the address of a region whose nodes state none: the facts of the
+# infrastructure, and the network registry with the name of the region's own entry in it. A ConfigMap that is absent or
+# refused is left out: the suite names the region when that leaves it without an address.
 inner_addresses() {
   local r o list rc=0
   for r in a b; do
@@ -823,7 +824,7 @@ inner_addresses() {
       3) rc=1; break ;;
       *) echo "GATE-ERROR the nodes of region $r ($(region_addr "$r")) could not be read: $RK_ERR"; rc=1; continue ;;
     esac
-    for o in kube-system/cilium-config flux-system/sovereign-network-registry; do
+    for o in catalyst-infra/infrastructure-facts kube-system/cilium-config flux-system/sovereign-network-registry; do
       rk_until "$r" "the ConfigMap $o" -n "${o%/*}" get configmap "${o#*/}" --ignore-not-found -o json
       case "$?" in
         0) printf '%s\n' "$RK_OUT" >> "$SCRATCH/$r.json" ;;
@@ -833,7 +834,7 @@ inner_addresses() {
     done
   done
   if [ "$rc" = 0 ]; then
-    list="$(python3 "$SECRET_DIR/gate-outside-dial.py" addresses "$SCRATCH/a.json" "$SCRATCH/b.json")" || rc=1
+    list="$(sovereign-acceptance outside-addresses "$SCRATCH/a.json" "$SCRATCH/b.json")" || rc=1
     out "list=$list"
   fi
   out "rc=$rc"
@@ -1259,7 +1260,7 @@ case "$a" in
       *) printf '%s' "${STUB_CHAIN:-true||}" ;;
     esac ;;
   *" get nodes "*) r="$(basename "$k" .yaml)"; f="$S/nodes${r#k}.json"; if [ -f "$f" ]; then cat "$f"; else echo '{"items": []}'; fi ;;
-  *" get configmap cilium-config "* | *" get configmap sovereign-network-registry "*)
+  *" get configmap infrastructure-facts "* | *" get configmap cilium-config "* | *" get configmap sovereign-network-registry "*)
     if [ -n "${STUB_NO_RECORD:-}" ]; then echo 'Error from server (Forbidden): configmaps is forbidden' >&2; exit 1; fi
     r="$(basename "$k" .yaml)"; f="${a#* get configmap }"; f="$S/${f%% *}${r#k}.json"; [ ! -f "$f" ] || cat "$f" ;;
   *" create -f "*) f="${a#* create -f }"; f="${f%% *}"; cp "$f" "$S/created-$(basename "$f")"; echo created ;;
@@ -1376,8 +1377,20 @@ STUB
   # applies it. For each: whether the suite ran (with exactly its inputs of today), the state, the commit
   # decision and the result word. The status is the engine's (cutoverreconcile.Decide):
   # cutoverComplete|failedStep|currentStep|autoRetryHalted|autoRetryStep|autoRetryCount|autoRetryLimit|autoRetryNextAt
+  # Its outside-addresses answers from the documents the job wrote: every region file must hold the nodes and the three
+  # ConfigMaps. How an address is chosen is the suite's own, and tested there (outside_address_test.go).
   cat > "$T/bin/sovereign-acceptance" <<'STUB'
 #!/usr/bin/env bash
+if [ "${1:-}" = outside-addresses ]; then
+  shift; [ "$#" = 2 ] || exit 2; list=""
+  for f in "$@"; do
+    r="$(basename "$f" .json)"
+    [ "$(jq -s -c '[.[] | .metadata.name // "nodes"]' "$f")" = '["nodes","infrastructure-facts","cilium-config","sovereign-network-registry"]' ] \
+      || { echo "outside-addresses: no control-plane node of region $r has an ExternalIP address" >&2; exit 2; }
+    list="$list,$(jq -r -s --arg r "$r" '.[1].data["facts.auto.tfvars.json"] | fromjson | .control_plane_public_ips_json | fromjson | .[$r]' "$f")"
+  done
+  echo "${list#,}"; exit 0
+fi
 d=""; p=""; for x in "$@"; do [ "$p" = --record-dir ] && d="$x"; p="$x"; done
 echo "$(env | sed -n 's/^\(ACCEPT_[A-Z0-9_]*\)=.*/\1/p' | sort | paste -sd' ') capabilities=${ACCEPT_CAPABILITIES:-}" > "$STUB_DIR/suite.env"
 echo "ACCEPTANCE run env=$ENV_LABEL result=PASS"
@@ -1554,35 +1567,36 @@ STUB
     && grep -qx 'GATE-OUTPUT rc=1' "$T/w7.out" && ! grep -q 'sec/kb' "$T/calls"
   ok $? "wait: the addresses end at once when a region cannot be read, naming it, without reading the other"
   # Two regions on two providers: the node of region a states its outside address, the node of region b does not,
-  # and the installation's network registry holds it. The tool is this repository's own, as it is in the Job.
+  # and the installation's record holds it.
   reset_stub
-  cp "$TOOLS/scripts/gate-outside-dial.py" "$T/sec/"
   python3 - "$T" <<'PY'
 import json, sys
 t = sys.argv[1]
 def node(*pairs): return {"items": [{"metadata": {"labels": {"catalyst.openova.io/role": "control-plane"}}, "status": {"addresses": [{"type": k, "address": v} for k, v in pairs]}}]}
-def cm(name, data): return {"kind": "ConfigMap", "metadata": {"name": name}, "data": data}
+def cm(ns, name, data): return {"kind": "ConfigMap", "metadata": {"name": name, "namespace": ns}, "data": data}
+facts = {"control_plane_public_ips_json": json.dumps({"a": "203.0.113.1", "b": "192.0.2.44"})}
 reg = {"regions": [{"clusterName": "mesh-" + r, "clusterID": n, "siteTunnel": {"endpoint": e}} for r, n, e in (("a", 1, "203.0.113.1"), ("b", 2, "192.0.2.44"))]}
 w = {"nodesa": node(("InternalIP", "10.0.0.5"), ("ExternalIP", "203.0.113.1")), "nodesb": node(("InternalIP", "10.1.0.5"))}
 for r, n in (("a", "1"), ("b", "2")):
-    w["cilium-config" + r] = cm("cilium-config", {"cluster-name": "mesh-" + r, "cluster-id": n})
-    w["sovereign-network-registry" + r] = cm("sovereign-network-registry", {"NETWORK_REGISTRY_JSON": json.dumps(reg)})
+    w["infrastructure-facts" + r] = cm("catalyst-infra", "infrastructure-facts", {"facts.auto.tfvars.json": json.dumps(dict(facts, region_code=r))})
+    w["cilium-config" + r] = cm("kube-system", "cilium-config", {"cluster-name": "mesh-" + r, "cluster-id": n})
+    w["sovereign-network-registry" + r] = cm("flux-system", "sovereign-network-registry", {"NETWORK_REGISTRY_JSON": json.dumps(reg)})
 for f, d in w.items(): json.dump(d, open("%s/%s.json" % (t, f), "w"), indent=1)
 PY
   ( SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5; inner_setup; inner_addresses ) > "$T/w8.out" 2>&1
-  grep -qx 'GATE-OUTPUT list=192.0.2.44,203.0.113.1' "$T/w8.out" && grep -qx 'GATE-OUTPUT rc=0' "$T/w8.out"
-  ok $? "addresses: both regions of two providers, from the node or else from the network registry"
+  grep -qx 'GATE-OUTPUT list=203.0.113.1,192.0.2.44' "$T/w8.out" && grep -qx 'GATE-OUTPUT rc=0' "$T/w8.out"
+  ok $? "addresses: both regions of two providers, from the node or else from the installation's record"
   ( export STUB_NO_RECORD=1; SECRET_DIR="$T/sec" SCRATCH="$T/scr" SHARED="$T/sh" GATE_WAIT_SECONDS=0 GATE_READ_SECONDS=5
     inner_setup; inner_addresses ) > "$T/w9.out" 2>&1
   grep -q '^gate: the ConfigMap flux-system/sovereign-network-registry of region b (203.0.113.24) could not be read: Error from server (Forbidden)' "$T/w9.out" \
-    && grep -q '^gate-outside-dial: region b: no control-plane node has an ExternalIP address' "$T/w9.out" && grep -qx 'GATE-OUTPUT rc=1' "$T/w9.out"
+    && grep -q '^outside-addresses: no control-plane node of region a has an ExternalIP address' "$T/w9.out" && grep -qx 'GATE-OUTPUT rc=1' "$T/w9.out"
   ok $? "addresses: a region without an outside address is an error that names it"
-  body="$(awk '/^ +for r in a b; do$/ {f = 1; b = ""} f {sub(/^            /, ""); b = b $0 "\n"} f && /gate-outside-dial.py addresses/ {printf "%s", b; exit}' "$wf")"
+  body="$(awk '/^ +for r in a b; do$/ {f = 1; b = ""} f {sub(/^            /, ""); b = b $0 "\n"} f && /sovereign-acceptance outside-addresses/ {printf "%s", b; exit}' "$wf")"
   ( cd "$TOOLS" && d="$T/w10" && mkdir -p "$d" && cp "$T/sec/ka" "$d/a.yaml" && cp "$T/sec/kb" "$d/b.yaml" && export d \
     && bash --noprofile --norc -euo pipefail -c "$body"$'\n''echo "list=$list"' ) > "$T/w10.out" 2>&1
-  [ -n "$body" ] && grep -qx 'list=192.0.2.44,203.0.113.1' "$T/w10.out"
+  [ -n "$body" ] && grep -qx 'list=203.0.113.1,192.0.2.44' "$T/w10.out"
   ok $? "workflow: a run on its own machine reads the same addresses"
-  rm -f "$T"/nodes*.json "$T"/cilium-config*.json "$T"/sovereign-network-registry*.json "$T/sec/gate-outside-dial.py"
+  rm -f "$T"/nodes*.json "$T"/cilium-config*.json "$T"/sovereign-network-registry*.json "$T"/infrastructure-facts*.json
 
   # the manifests
   mkdir -p "$T/tools/scripts" "$T/m"

@@ -22,8 +22,9 @@ name: foundation-gate
 #              of the browser harness (products/catalyst/bootstrap/ui/e2e/gate/self-test/run.sh).
 #   candidate  with candidate_id only: scripts/release-candidate.sh verify; live needs it green.
 #   addresses  environment gate: reads the control-plane addresses of every region with kubectl, from its
-#              nodes or, when they state none, from the installation's network registry
-#              (scripts/gate-outside-dial.py addresses), on its machine or in a Job on the parent;
+#              nodes or, when they state none, from the installation's own record (the suite's
+#              sovereign-acceptance outside-addresses, which NET-G01 and NET-G02 read with too),
+#              on its machine or in a Job on the parent;
 #              in parent execution it first builds or finds the images of the Job.
 #   outside    on a runner hosted by GitHub, whose address is in no list of the Sovereign's
 #              firewall: scripts/gate-outside-dial.py dial opens a TCP connection to port 6443 of
@@ -448,18 +449,22 @@ jobs:
           e="$(bash scripts/gate-parent-job.sh execution "$EXECUTION")"
           echo "execution=$e" >> "$GITHUB_OUTPUT"
           echo "Execution: $e" >> "$GITHUB_STEP_SUMMARY"
-      - name: "Parent execution: check out the commit under test"
-        if: steps.mode.outputs.execution == 'parent'
+      - name: Check out the commit under test
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.candidate.outputs.commit || github.sha }}
           path: candidate
           persist-credentials: false
-      - if: steps.mode.outputs.execution == 'parent'
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.23'
           cache: false
+      - name: Build the suite, which finds the addresses # in parent execution it is in the image of the Job
+        if: steps.mode.outputs.execution != 'parent'
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go -C candidate/tests/acceptance/sovereign build -o "$RUNNER_TEMP/bin/sovereign-acceptance" ./cmd/sovereign-acceptance
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - uses: azure/setup-kubectl@776406bce94f63e41d621b960d78ee25c8b76ede # v4.0.1
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
@@ -515,12 +520,12 @@ jobs:
           else
             for r in a b; do
               kubectl --kubeconfig "$d/$r.yaml" get nodes -o json > "$d/$r.json"
-              for o in kube-system/cilium-config flux-system/sovereign-network-registry; do # for a region whose nodes state no outside address
+              for o in catalyst-infra/infrastructure-facts kube-system/cilium-config flux-system/sovereign-network-registry; do # for a region whose nodes state no outside address
                 kubectl --kubeconfig "$d/$r.yaml" -n "${o%/*}" get configmap "${o#*/}" --ignore-not-found -o json >> "$d/$r.json" \
                   || echo "::warning::the ConfigMap $o of region $r could not be read"
               done
             done
-            list="$(python3 scripts/gate-outside-dial.py addresses "$d/a.json" "$d/b.json")"
+            list="$(sovereign-acceptance outside-addresses "$d/a.json" "$d/b.json")"
           fi
           echo "list=$list" >> "$GITHUB_OUTPUT"
           echo "Control-plane addresses: $list" >> "$GITHUB_STEP_SUMMARY"

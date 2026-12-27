@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net"
-	"sort"
 	"strconv"
 	"strings"
 	"syscall"
@@ -26,13 +25,16 @@ import (
 // an outcome is open, timeout, refused or error (scripts/gate-outside-dial.py
 // dial-peer writes it). The check never dials those ports itself.
 //
-// The addresses are the ExternalIP addresses of the control-plane nodes of
-// every region: the nodes with the label catalyst.openova.io/role=control-plane.
-// For each address:
+// The addresses are the outside addresses of the control plane of every region,
+// which outsideAddresses finds (outside_address.go): the ExternalIP addresses of
+// its control-plane nodes, or the address the installation records for the
+// region where the cloud sets none. For each address:
 //
 //   - a TCP connection to port 6443 from here is accepted. This is the
 //     control: it proves the address is alive, so that a time-out from
 //     outside is the firewall and not an address that cannot be reached;
+//   - when the address is a recorded one, the certificate served there comes
+//     from the region's own authority: an old record fails;
 //   - from outside, port 2379 (the embedded etcd) and port 12379 (the mesh
 //     endpoint) time out. An accepted or a refused connection fails (the
 //     packet got through the firewall), and so does a port that was not
@@ -89,28 +91,13 @@ func (peerPortsCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 			if cc.Deploy == nil || cc.Deploy.PeerPortsOutside == nil {
 				return errors.New("the run was not given the outcome of the dial from outside (--peer-ports-outside)")
 			}
-			nodes, err := region.GetList(ctx, "nodes", "")
+			outsideOf, err := regionOutsideAddresses(ctx, region)
+			addresses := outsideOf.Addresses
+			ev["addresses"] = addresses
 			if err != nil {
 				return err
 			}
-			seen := map[string]bool{}
-			addresses := []string{}
-			for _, node := range nodes {
-				if node.Str("metadata", "labels", peerPortsRoleLabel) != "control-plane" {
-					continue
-				}
-				for _, a := range node.Objects("status", "addresses") {
-					if ip := a.Str("address"); a.Str("type") == "ExternalIP" && ip != "" && !seen[ip] {
-						seen[ip] = true
-						addresses = append(addresses, ip)
-					}
-				}
-			}
-			sort.Strings(addresses)
-			ev["addresses"] = addresses
-			if len(addresses) == 0 {
-				return fmt.Errorf("no control-plane node of region %s has an ExternalIP address", region.ID)
-			}
+			ev["addresses_from"] = outsideOf.From
 			here, outside := map[string]string{}, map[string]string{}
 			failures := []string{}
 			for _, ip := range addresses {
@@ -122,6 +109,8 @@ func (peerPortsCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorde
 				here[control] = peerPortsOutcome(peerPortsDial(ctx, control))
 				if here[control] != "open" {
 					failures = append(failures, fmt.Sprintf("%s is %s from here, so a time-out from outside proves nothing", control, here[control]))
+				} else if foreign := outsideOf.foreignAPI(ctx, region, control); foreign != "" {
+					failures = append(failures, foreign)
 				}
 				for _, port := range peerPortsClosed {
 					target := net.JoinHostPort(ip, strconv.Itoa(port))
