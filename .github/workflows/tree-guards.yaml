@@ -300,6 +300,12 @@ jobs:
       - name: 'secret-guards | G3 no new Secret manifest in a chart template'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: bash scripts/check-no-plain-secret-manifests.sh
+      - name: 'python-shrinks | Set up the Go of tools/guards'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+        with:
+          go-version-file: tools/guards/go.mod
+          cache: false
       - name: 'secret-guards | G4 self-test'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: bash scripts/check-no-derived-credentials.sh --self-test
@@ -405,12 +411,6 @@ jobs:
       - name: 'crossplane-runtime-probes | Every Crossplane Provider and Function runs with probes on a port its runtime serves'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: python3 scripts/check-crossplane-runtime-probes.py
-      - name: 'python-shrinks | Set up the Go of tools/guards'
-        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
-        with:
-          go-version-file: tools/guards/go.mod
-          cache: false
       - name: 'python-shrinks | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./...
