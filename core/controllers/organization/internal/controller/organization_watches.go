@@ -52,6 +52,11 @@ package controller
 //   - HelmRelease <slug>/bp-kagent: an Organization's agent runtime enqueues the
 //     Organization whose slug is its namespace, so AgentRuntimeReady follows it.
 //
+//   - WorkerPool organization-agent-worker-pool-<slug>/kagent-default: the
+//     workers of an Organization's agent runtime enqueue the Organization
+//     <slug> when the number asked for or the number ready changes. This watch
+//     starts with the kit's agent platform (agent_workers_watch.go).
+//
 //   - UserAccess: the grant of an owner, which catalyst-api commits to Git and
 //     Flux applies, carries openova.io/organization=<slug>; its create and its
 //     delete enqueue the Organization <slug>, so OwnerGrantsReady follows the

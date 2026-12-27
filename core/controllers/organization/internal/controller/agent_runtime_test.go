@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
@@ -104,7 +105,8 @@ func TestAgentRuntimeConditionIsReadBack(t *testing.T) {
 		if err != nil {
 			t.Fatalf("reconcile: %v", err)
 		}
-		if awaited := wantReason == "WorkersPending"; (res.RequeueAfter == agentWorkersRequeue) != awaited {
+		// The watch announces the workers; no timer shorter than the safety net does.
+		if res.Requeue || res.RequeueAfter != 0 && res.RequeueAfter < 10*time.Minute {
 			t.Fatalf("%s: the next look comes after %s", wantReason, res.RequeueAfter)
 		}
 		c := storedConditionOf(t, r, "acme", agentRuntimeConditionType)
@@ -307,8 +309,10 @@ func TestAgentWorkerNamespaceCarriesTheControllersGrant(t *testing.T) {
 	}
 	// The Organization controller reads the pool back and writes none.
 	const own = "organization-controller-agent-space"
-	if !kitClusterRoleAllows(t, own, "ate.dev", "workerpools", "get") {
-		t.Errorf("the kit's ClusterRole %s cannot read a WorkerPool", own)
+	for _, verb := range []string{"get", "list", "watch"} {
+		if !kitClusterRoleAllows(t, own, "ate.dev", "workerpools", verb) {
+			t.Errorf("the kit's ClusterRole %s cannot %s WorkerPools", own, verb)
+		}
 	}
 	for _, verb := range []string{"create", "update", "patch", "delete"} {
 		if kitClusterRoleAllows(t, own, "ate.dev", "workerpools", verb) {

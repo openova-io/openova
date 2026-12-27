@@ -46,11 +46,11 @@ const (
 	// (platform/kagent/chart/templates/harness.yaml).
 	agentWorkerPoolName = "kagent-default"
 
-	// agentWorkersPending and agentWorkersUnreadable are the reasons no watch
-	// ends, so the reconcile looks again after agentWorkersRequeue.
+	// agentWorkersPending ends with a change of the WorkerPool, which the watch
+	// announces (agent_workers_watch.go). agentWorkersUnreadable is a failed
+	// read, which nothing announces: the safety net of ten minutes looks again.
 	agentWorkersPending    = "WorkersPending"
 	agentWorkersUnreadable = "WorkersUnreadable"
-	agentWorkersRequeue    = time.Minute
 )
 
 // workerPoolGVK is the Substrate's set of gVisor workers.
@@ -85,6 +85,7 @@ func (r *Reconciler) agentRuntimeInputs(ctx context.Context) (*gitops.AgentRunti
 		}
 		return nil, fmt.Errorf("read the HelmRelease %s: %w", key, err)
 	}
+	r.agentPlatform.mark()
 	v := chartVersionOf(hr)
 	if !gitops.IsExactChartVersion(v) {
 		return nil, fmt.Errorf("the HelmRelease %s names no exact chart version (%q)", key, v)
@@ -181,8 +182,8 @@ func (r *Reconciler) agentRuntimeCondition(ctx context.Context, slug string, in 
 
 // agentWorkers reads the WorkerPool that is meant to run. The pool of the same
 // name in the Organization's own namespace has no replicas by design. The read
-// is not cached: a cache needs list and watch over every pool, and an informer
-// of a kind a Sovereign without the agent platform does not serve never syncs.
+// is not cached: a cached read of a kind that is not served yet would hold the
+// reconcile until it is.
 func (r *Reconciler) agentWorkers(ctx context.Context, slug string) (ready, reason, msg string) {
 	key := client.ObjectKey{Namespace: gitops.AgentWorkerNamespace(slug), Name: agentWorkerPoolName}
 	pool := watchObject(workerPoolGVK)
@@ -199,12 +200,6 @@ func (r *Reconciler) agentWorkers(ctx context.Context, slug string) (ready, reas
 		return "", agentWorkersPending, state
 	}
 	return state, "", ""
-}
-
-// agentWorkersAwaited reports whether c waits for the workers, which no watch
-// announces.
-func agentWorkersAwaited(c orgapi.Condition) bool {
-	return c.Reason == agentWorkersPending || c.Reason == agentWorkersUnreadable
 }
 
 // readyMessage is the message of the Ready condition of a Flux object.

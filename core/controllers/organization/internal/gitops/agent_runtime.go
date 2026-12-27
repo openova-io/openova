@@ -10,7 +10,10 @@
 
 package gitops
 
-import "fmt"
+import (
+	"fmt"
+	"strings"
+)
 
 const (
 	// AgentRuntimeRelease is the release and the HelmRelease of the
@@ -55,6 +58,13 @@ func IsExactChartVersion(v string) bool { return exactChartVersionRE.MatchString
 // Organization's agents run in. It is not the Organization's namespace, which
 // enforces the Pod Security level baseline that refuses such a worker.
 func AgentWorkerNamespace(slug string) string { return agentWorkerNamespacePrefix + slug }
+
+// AgentWorkerNamespaceSlug is the slug of the Organization whose workers run in
+// the namespace, and false when it is no such namespace.
+func AgentWorkerNamespaceSlug(namespace string) (string, bool) {
+	slug, ok := strings.CutPrefix(namespace, agentWorkerNamespacePrefix)
+	return slug, ok && slug != ""
+}
 
 // agentRuntime is what the release adds to the Organization's namespace. Its
 // selectors are always recognised as the platform's (recognisedScope); its
