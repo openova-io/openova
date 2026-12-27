@@ -56,7 +56,7 @@
 #       secret-not-in-env reads as a secret (PASSWORD, TOKEN, KEY, SECRET).
 #   R22 The Job outlasts a first boot, on a Sovereign of one region and of a pair (whose follower
 #       suspends the release in the kit; the chart has no region value): the deadline is at least
-#       4 h, the retries of 300 s each do not end before it, and a changed bound changes the name.
+#       7 days, the retries of 300 s each do not end before it, and a changed bound changes the name.
 # Exit 0 when every rule holds, 1 when one fails.
 set -euo pipefail
 
@@ -471,7 +471,7 @@ check() { # <chart dir>; prints one line per failed rule
   local deadline retries bound
   deadline="$(awk '/^  activeDeadlineSeconds: /{print $2; exit}' <<<"$spec")"
   retries="$(awk '/^  backoffLimit: /{print $2; exit}' <<<"$spec")"
-  if [ "${deadline:-0}" -lt 14400 ] || [ $(( ${retries:-0} * 300 )) -lt "${deadline:-0}" ]; then
+  if [ "${deadline:-0}" -lt 604800 ] || [ $(( ${retries:-0} * 300 )) -lt "${deadline:-0}" ]; then
     echo "FAIL R22: the Job gives up before a first boot is over (activeDeadlineSeconds ${deadline:-unset}, backoffLimit ${retries:-unset})"; fail=1
   fi
   bound="$(mktemp)"

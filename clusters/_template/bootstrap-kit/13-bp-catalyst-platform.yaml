@@ -1865,8 +1865,16 @@ spec:
       # from the ${PROVIDER} cloud-init postBuild substitute. The chart
       # renders it into the catalyst-api env CLOUD_PROVIDER, which
       # cloudprofile.ForSovereign reads. Empty when the substitute is absent.
+      # cloud.installation — the installation document laid over the pack, from
+      # the ${CLOUD_INSTALLATION} substitute that a pack which requires one
+      # writes at first boot (contract C5); env CLOUD_INSTALLATION. The parent
+      # delivers the document itself at the hand-over, as ConfigMap
+      # catalyst-system/cloud-installation-<name>; until then, or from an older
+      # parent, the pack profile alone answers. Empty when the substitute is
+      # absent.
       cloud:
         provider: '${PROVIDER:-}'
+        installation: '${CLOUD_INSTALLATION:-}'
       # defaultStorageClass — the storage class of this Sovereign (CLD-030),
       # from the kit key SOVEREIGN_CNPG_STORAGE_CLASS. No chart template reads
       # it since CTL-207 deleted the provisioning service's renderer; every

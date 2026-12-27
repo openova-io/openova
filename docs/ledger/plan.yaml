@@ -58316,7 +58316,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: SUBSTRATE
   depends_on: []
   after: []
@@ -58484,7 +58484,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "The notification service sends from its own subdomain with SPF, DKIM and DMARC judged from outside, and a bounced message is no longer reported as sent."
+  delivers: "The notification service sends from its own subdomain with SPF, DKIM and DMARC judged from outside, and a bounced message is no longer reported as sent. A notice says that the mail server took it as long as only that is known, and a delivery that fails or waits later shows in its state. Before, the state sent was set when the parent's mail server took the mail, and a mail that waited in the queue for a mailbox it could not reach stood as sent."
 - id: ACC-608
   title: "The sign-in page names what the visitor opens"
   area: ACC
@@ -58741,7 +58741,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: XS
+  size: S
   lane: CHARTS
   depends_on: []
   after: []
@@ -58766,7 +58766,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: RAILS
   depends_on: []
   after: []
@@ -59377,7 +59377,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: XS
+  size: S
   lane: CHARTS
   depends_on: []
   after: []
@@ -59402,7 +59402,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: XS
   lane: CHARTS
   depends_on: []
   after: []
@@ -59787,3 +59787,378 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A parent's own control-plane API offers the notification service to its children from the release, without a step by hand. The manifest that a parent's Flux object applies (api-deployment-kustomize.yaml) takes the service's two addresses from an optional ConfigMap and mounts the service's token; without the ConfigMap nothing is offered, as today. The notification chart takes the namespace of the API as a value instead of the fixed catalyst-system, with a render check. Before, that manifest set both addresses to the empty text and had no token volume, so the offer was put in by hand and the next reconcile takes it away. The kit slot that installs the service itself on a parent is not part of this task: it belongs to the parent's move to Blueprints."
+- id: INF-617
+  title: "The second region takes the address of the origin registry from the parent"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: SUBSTRATE
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Every region of a Sovereign gets ORIGIN_REGISTRY_HOST from the value its parent gives, also when the node image brings defaults of its own. Before, the first-boot template left the key out of the user data whenever the parent's defaults come from the image, so the second region's registry took the image's built-in address, and its Job harbor-registry-projects failed for ever: 'endpoint proxy-vulndb-origin does not point at ...'. A test holds that a parent's value which differs from the image's default reaches every region."
+- id: BSS-603
+  title: "The storefront's first visitor gets the prices"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The control-plane API reads the offer from its start, so the first visitor of the storefront after a start of the API sees the prices. Before, the reader began only at the first request and answered that one with 503, and the storefront said 'Prices are unavailable'."
+- id: SVC-617
+  title: "An installation signs the mail of its own domain"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The setup of a Sovereign's own mail server makes the DKIM signing key of the installation's own mail domain, once, and the installation's own name server publishes its public record, so a receiver can check the signature of a mail that server sends. Before, the setup Job only looked for such a key and went on without one, only the notice domain got keys, and the sign-in codes sent by the installation's own server carried no signature (0 signature headers measured)."
+- id: CTL-613
+  title: "A signed-in viewer reads the installation, or is told what the role may not see"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A person in the default group of a Sovereign opens the sovereign-admin console and sees the installation's real state as far as the viewer role allows; where it does not, the page says so. Before, the API answered such a person 404 'deployment not found' for the Sovereign's own record, jobs, events and logs, and the console showed every component as pending and 'No jobs match'. The three pages that print a refusal raw (Access matrix, Vouchers, RBAC audit) say in words that the role may not see the list, and no longer show an empty list beside it. A session of another owner on a parent still gets 404, so the existence of a record is not told."
+- id: SVC-618
+  title: "A function test that ran before its component was up runs again"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A failed function test of the kit is run again once its component is Ready, and the Pod of the failed try goes, so a red test means a fault. Only the test runs again: no release is upgraded and no Pod of the component is rolled. Before, Flux ran a test once per install or upgrade, and on one pair of regions five tests stayed failed (plane isolation in both regions, the mail server, the Git server, the sign-in server) although each passed when it was run again. A longer wait is not the repair, because it can hold the whole kit."
+- id: CTL-614
+  title: "The console's menu stays on every page, and sign-in returns to the page that was asked for"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Every page of the sovereign-admin console has the menu, the header and the sign-out. Before, they vanished on thirteen pages (/posture, /access, /machine-operations, /migration, /ops, /install, /blueprints/publish, /blueprints/curate, /org/users, /org/roles, /organizations/new, /billing/orders, /billing/revenue), whose layouts do not use the console's frame. A person who opens a page without a session lands on that page after the sign-in, after the silent attempt and after a code; the address goes through the existing check of return addresses. An address that does not exist shows a page of the console that says so and leads back, where a white page with the words 'Not Found' stood."
+- id: ACC-617
+  title: "Sign-out ends the session on the server"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "After a sign-out the control-plane API refuses the session that was ended, on every replica and in every region that accepts it, until the session would have run out by itself. Before, the sign-out only cleared the browser's cookies. A test signs out and then calls the API with the old session, which is refused."
+- id: CTL-616
+  title: "The Resources page shows the cluster's real version and all its workers"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The Resources page of the sovereign-admin console shows the Kubernetes version that the cluster reports, and a worker list that holds every worker the graph beside it counts. Before, the version was a fixed text in the API (v1.30) while the clusters ran another one, and the list had 10 rows beside a graph that said 12 of 12."
+- id: BSS-604
+  title: "The storefront offers only the domains the installation serves"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The add-ons step of the storefront offers the subdomains of the installation's own domain pool, read from the installation. Before, it offered a fixed list of four, so a customer could pick a domain that the installation cannot serve."
+- id: MIG-601
+  title: "The migration page says when migration is not installed"
+  area: MIG
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "On an installation without the migration Blueprint the console says that it is not installed, or does not offer the page. Before, each of its three tabs said 'The list could not be read: The server answered 404', because the resource types of migration are not installed there."
+- id: AIP-618
+  title: "The menu entry of the agent workspace says what is missing on an installation without an Organization"
+  area: AIP
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "On an installation without an Organization the menu entry Agenity says that the agent workspace belongs to an Organization and leads to making one. Before, it opened a page with the words 'Agenity is installed but has no front door yet', because the address holds the Organization's domain and there was none to fill in."
+- id: CTL-615
+  title: "A Git mirror between regions never overwrites a follower that is ahead"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Before the writer's Git server or a controller pushes a repository to a follower region, it is known that the follower holds nothing the writer lacks; a follower that is ahead is left as it is and named as a fault. Before, a push mirror pushed with force on every commit, every eight hours and at every pass of the controllers without that question, so commits that only the follower held could be lost. The backfill that never gives up is SOV-613."
+- id: ACC-618
+  title: "The audit list shows only what happened"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The audit list of access changes returns only recorded events; an empty log gives an empty list, and the console says that nothing is recorded yet. Before, the API added an access grant that never happened, with the present time and the result OK, to an empty log, and an invented switchover, policy change and secret reveal when those kinds were asked for. The same shape, an invented row in place of an empty answer, is searched for in the API and in the consoles, and what is found is removed."
+- id: BSS-605
+  title: "The menu entry Chargeback opens the running chargeback"
+  area: BSS
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The menu entry Chargeback opens chargeback where it runs. Before, it said 'No Blueprint with the id bp-chargeback is available on this Sovereign, so there is nothing to open' while chargeback was running."
+- id: SVC-619
+  title: "The platform's own services reach their neighbours on a new installation"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "On a newly installed Sovereign a customer gets the storefront's sign-in code and can order, and the Operations page loads. The storefront's sign-in service and the notification service beside it send through the installation's own mail server, with the login that its setup Job writes, and the network policy of the API's namespace admits the operation records on port 8081. Before, the chart's defaults fitted only the parent: the mail host was a name that exists only there, so 'Send sign-in code' answered 500 'failed to send email', and the policy had no way out to the operation records. Render tests hold both."

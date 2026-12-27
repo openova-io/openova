@@ -14,11 +14,12 @@ global:
   # The Sovereign's own name: the event source, the public host.
   sovereignFQDN: sovereign.invalid
 
-# The digest names a signed build of core/services/notification from main;
+# The digest names a signed build of core/services/notification from main
+# (c0cf65fd is the build of commit 1ccb896);
 # .github/workflows/build-bp-notification.yaml writes a later one here.
 image:
   repository: ghcr.io/openova-io/openova/services-notification
-  digest: sha256:463b3f52ec0d57effb2ab5538771942bec5476708e16628a5fb14d46a559619c
+  digest: sha256:c0cf65fd6a2e01192c703f127d7e889a0b977c1ee7d230af44a79a0cb167397c
   pullPolicy: IfNotPresent
 
 imagePullSecrets:
