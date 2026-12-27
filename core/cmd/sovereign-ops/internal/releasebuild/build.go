@@ -52,10 +52,13 @@ import (
 	"sigs.k8s.io/yaml"
 )
 
-// defaultValueSets render the kit for one region and for the secondary
-// region of two (the sets of scripts/check-mothership-proxy-image-path.sh).
+// defaultValueSets render the kit for one region, for the secondary region of
+// two, and for one region with the model capabilities a creation may switch on
+// (the sets of scripts/check-mothership-proxy-image-path.sh). Slots whose
+// chart renders nothing until such a key is set give their images only here.
 var defaultValueSets = []string{"tests/fixtures/variables/today.env",
-	"tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env"}
+	"tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env",
+	"tests/fixtures/variables/today.env+tests/fixtures/variables/model-plane.env"}
 
 // registryKeys are the keys of the first value set a build needs.
 var registryKeys = []string{"REGISTRY_PROXY_PROJECTS_JSON", "REGISTRY_HOST", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE",

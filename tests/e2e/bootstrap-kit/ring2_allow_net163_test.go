@@ -1072,7 +1072,7 @@ func TestNetworkPolicies_Ring2(t *testing.T) {
 			if dir == "egress" {
 				// The model hub, where the server of bp-bge (kit slot 42, PRD-208) fetches the
 				// weights of its hf:// models, the rule of vllm.
-				known[`{"toFQDNs":[{"matchName":"huggingface.co"},{"matchPattern":"*.huggingface.co"},{"matchPattern":"*.hf.co"},{"matchPattern":"*.xethub.hf.co"}]}`] = map[string]bool{"443": true}
+				known[`{"toFQDNs":[{"matchName":"huggingface.co"},{"matchPattern":"*.huggingface.co"},{"matchPattern":"**.hf.co"}]}`] = map[string]bool{"443": true}
 			}
 			if dir == "ingress" {
 				known[`{"fromEndpoints":[{"matchLabels":{"app.kubernetes.io/name":"model-meter","io.kubernetes.pod.namespace":"model-gateway"}}]}`] = dialed

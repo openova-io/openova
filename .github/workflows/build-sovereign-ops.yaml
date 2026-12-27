@@ -78,7 +78,12 @@ on:
       - 'scripts/release-tool'
       - 'scripts/tests/check-network-registry/valid-two-regions.json'
       - 'tests/fixtures/release/**'
-      - 'tests/fixtures/variables/today.env'
+      # read by the releasebuild package's tests of the real kit's images
+      # (layers_test.go): the value sets and the charts behind the two model
+      # capabilities.
+      - 'tests/fixtures/variables/**'
+      - 'platform/bge/chart/**'
+      - 'platform/speech/chart/**'
       - 'tests/hermetic/handover/fixtures/ownership-pivot-job.yaml'
       # The guard that renders the first-boot documents the firstboot
       # package's test real_document_test.go reads, and what it reads.

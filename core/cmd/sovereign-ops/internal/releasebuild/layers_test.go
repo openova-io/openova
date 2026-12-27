@@ -287,3 +287,58 @@ func TestTheReleaseListsTheMeshAPIServer(t *testing.T) {
 	}
 	t.Logf("the mesh API server's image: %s", strings.Join(mesh, "; "))
 }
+
+// TestTheReleaseListsTheModelCapabilities: the slots of the two model
+// capabilities a creation may switch on (bp-bge by MODEL_PLANE_EMBEDDINGS,
+// bp-speech by MODEL_PLANE_TRANSCRIPTION), with the charts of this tree, give
+// the build the image of their server. Both charts render nothing until their
+// key is true, so a release built without a value set that holds the keys
+// leaves a Sovereign created with them without the images. The library chart
+// both depend on gives no object: an empty stand-in, so the test downloads
+// nothing.
+func TestTheReleaseListsTheModelCapabilities(t *testing.T) {
+	if _, err := exec.LookPath("helm"); err != nil {
+		t.Fatal("helm is not on PATH: the build renders with it")
+	}
+	k := realKit(t)
+	for name, c := range map[string]struct{ folder, image string }{
+		"bp-bge":    {"bge", "michaelf34/infinity:"},
+		"bp-speech": {"speech", "speaches-ai/speaches:"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			chart := writeTree(t, map[string]string{
+				"charts/common/Chart.yaml": "apiVersion: v2\nname: common\nversion: 0.1.3\ntype: library\n",
+			})
+			if err := copyTree(filepath.Join(realTree, "platform", c.folder, "chart"), chart, "charts"); err != nil {
+				t.Fatal(err)
+			}
+			var j *chartJob
+			for _, s := range k.slots {
+				if strings.Contains(s.where, "(HelmRelease "+name+")") {
+					j = &chartJob{r: s.chart, where: s.where, slots: []*slot{s}}
+				}
+			}
+			if j == nil {
+				t.Fatalf("the kit has no slot of %s", name)
+			}
+			d := deps{
+				fetch: func(_ context.Context, _ ref, dst string) (string, error) {
+					out := filepath.Join(dst, name)
+					return out, copyTree(chart, out, "")
+				},
+				render: helmTemplate("helm"),
+			}
+			images, err := chartImages(context.Background(), d, j, t.TempDir())
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, f := range images {
+				if strings.Contains(f.value, c.image) {
+					t.Logf("%s (%s)", f.value, f.where)
+					return
+				}
+			}
+			t.Errorf("the renderings of %s list no image %s, which a Sovereign created with this capability pulls", j.where, c.image)
+		})
+	}
+}
