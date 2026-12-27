@@ -18,6 +18,7 @@ const (
 	leftoverPrefix = "plat-t1-example-test-0123abcd"
 	ownTag         = "<item><key>plat/deployment</key><value>" + leftoverID + "</value></item>"
 	otherTag       = "<item><key>plat/deployment</key><value>ffff0000ff</value></item>"
+	driverTag      = "<item><key>" + csiClusterTag + "</key><value>true</value></item>"
 )
 
 func leftoverSpec() providers.LeftoverSpec {
@@ -49,7 +50,7 @@ func cleanAccount() map[string]string {
 			"<item><instanceId>i-gone</instanceId><instanceState><name>terminated</name></instanceState><tagSet>"+ownTag+"</tagSet></item>"+
 			"</instancesSet></item>"),
 		"ec2:DescribeVolumes": ec2Answer("DescribeVolumes", "volumeSet",
-			"<item><volumeId>vol-csi</volumeId><status>available</status><tagSet><item><key>"+csiClusterTag+"</key><value>x</value></item></tagSet></item>"+
+			"<item><volumeId>vol-csi</volumeId><status>available</status><tagSet>"+driverTag+otherTag+"</tagSet></item>"+
 				"<item><volumeId>vol-used</volumeId><status>in-use</status></item>"),
 		"ec2:DescribeAddresses": ec2Answer("DescribeAddresses", "addressesSet",
 			"<item><allocationId>eip-free</allocationId></item><item><allocationId>eip-used</allocationId><associationId>a</associationId></item>"),
@@ -169,10 +170,8 @@ func TestAWSLeftoversCleanAccount(t *testing.T) {
 			t.Errorf("%s: limit %v, want %d (named: %t)", k.Kind, k.Limit, limit, has)
 		}
 	}
-	for kind, free := range map[string]string{"volumes": "vol-csi", "addresses": "eip-free"} {
-		if k := kindNamed(t, rep, kind); !slices.Equal(k.NotCounted, []string{free}) || k.Note == "" {
-			t.Errorf("%s: named apart %v (%q), want %s with a note", kind, k.NotCounted, k.Note, free)
-		}
+	if k := kindNamed(t, rep, "addresses"); !slices.Equal(k.NotCounted, []string{"eip-free"}) || k.Note == "" {
+		t.Errorf("addresses: named apart %v (%q), want eip-free with a note", k.NotCounted, k.Note)
 	}
 }
 
@@ -187,6 +186,8 @@ func TestAWSLeftoversNamesEveryKind(t *testing.T) {
 			"<item><instancesSet><item><instanceId>i-1</instanceId>"+tagged+"</item></instancesSet></item>")}},
 		{"volume", "volumes", "vol-1", map[string]string{"ec2:DescribeVolumes": ec2Answer("DescribeVolumes", "volumeSet",
 			"<item><volumeId>vol-1</volumeId><status>available</status>"+tagged+"</item>")}},
+		{"free volume of a storage driver that names no deployment", "volumes", "vol-2", map[string]string{"ec2:DescribeVolumes": ec2Answer("DescribeVolumes", "volumeSet",
+			"<item><volumeId>vol-2</volumeId><status>available</status><tagSet>"+driverTag+"</tagSet></item>")}},
 		{"address", "addresses", "eip-1", map[string]string{"ec2:DescribeAddresses": ec2Answer("DescribeAddresses", "addressesSet",
 			"<item><allocationId>eip-1</allocationId>"+tagged+"</item>")}},
 		{"load balancer", "load_balancers", "c0123-gw", map[string]string{

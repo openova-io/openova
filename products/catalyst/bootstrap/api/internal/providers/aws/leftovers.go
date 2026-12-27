@@ -1,14 +1,13 @@
 // leftovers.go — the read-only leftover lister (providers.LeftoverLister).
-// It lists every kind the module infra/providers/aws creates and names what
-// the wiped deployment left. It makes calls that list or describe, no other.
+// It lists the kinds of ListLeftovers and names what the wiped deployment
+// left. It makes calls that list or describe, no other.
 //
 // A leftover carries the deployment's identity: the module's default tag
 // (<tag key prefix>/deployment = the deployment id), or, for a kind that
 // carries a name, the module's name prefix. The tag finds what the name does
 // not: the node identities and the first-boot bucket have fixed name prefixes.
-// A volume that a cluster's storage driver made carries the driver's tags and
-// neither of the two. When such a volume is free it is named apart
-// (LeftoverKind.NotCounted), as is a free address without the tag.
+// A free volume that a cluster's storage driver made names no deployment: it may
+// be this one's and counts. A free address without the tag is named apart.
 //
 // The kinds are listed in the region LeftoverSpec.CloudRegion, where the
 // module builds everything it builds; the identities are the account's.
@@ -24,6 +23,7 @@ package aws
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"encoding/xml"
@@ -77,31 +77,25 @@ type sweep struct {
 	namePrefix           string
 }
 
-// resource is one listed item. free is set where the item is in nobody's use.
+// resource is one listed item. counts is set where the item may be the
+// deployment's though it names none, free where it is only named apart.
 type resource struct {
 	id, name string
 	tags     map[string]string
-	free     bool
+
+	counts, free bool
 }
 
 // ListLeftovers implements providers.LeftoverLister.
 func (p *Provider) ListLeftovers(ctx context.Context, spec providers.LeftoverSpec) (*providers.LeftoverReport, error) {
-	if len(spec.DeploymentID) < 8 || spec.SovereignFQDN == "" {
-		return nil, errors.New("aws leftovers: the deployment id (at least 8 characters) and the domain of the Sovereign are both needed to name its resources")
-	}
-	if spec.CloudRegion == "" {
-		return nil, errors.New("aws leftovers: the cloud region of the deployment is missing")
+	if len(spec.DeploymentID) < 8 || spec.SovereignFQDN == "" || spec.CloudRegion == "" {
+		return nil, errors.New("aws leftovers: the deployment id (at least 8 characters), the domain of the Sovereign and the cloud region are all needed to find its resources")
 	}
 	c, err := credentialsOf(spec.Creds)
 	if err != nil {
 		return nil, fmt.Errorf("aws leftovers: %w", err)
 	}
-	naming := func(key string) string {
-		if v := spec.Creds.Get(key); v != "" {
-			return v
-		}
-		return defaultNaming
-	}
+	naming := func(key string) string { return cmp.Or(spec.Creds.Get(key), defaultNaming) }
 	s := sweep{
 		p: p, creds: c, region: spec.CloudRegion, deploymentID: spec.DeploymentID,
 		tagKey: naming("tag_key_prefix") + "/deployment",
@@ -115,7 +109,7 @@ func (p *Provider) ListLeftovers(ctx context.Context, spec providers.LeftoverSpe
 		note  string    // what a free item that is named apart is
 	}{
 		{name: "servers", list: s.ec2("DescribeInstances", "reservationSet/item/instancesSet/item", "instanceId", "", "instanceState/name", "terminated", "")},
-		{name: "volumes", list: s.volumes, note: "free volumes of a cluster's storage driver: they name no deployment"},
+		{name: "volumes", list: s.volumes},
 		{name: "addresses", list: s.addresses, quota: [2]string{"ec2", "L-0263D0A3"}, note: "addresses that are in no use and carry no deployment tag"},
 		{name: "load_balancers", list: s.loadBalancers},
 		{name: "networks", list: s.ec2("DescribeVpcs", "vpcSet/item", "vpcId", "", "", "", ""), quota: [2]string{"vpc", "L-F678F1CE"}},
@@ -166,16 +160,12 @@ func (s sweep) judge(kind string, found []resource) (providers.LeftoverKind, err
 			return k, fmt.Errorf("aws leftovers: list %s: the answer names the item %q twice or without an id", kind, r.id)
 		}
 		seen[r.id] = true
-		label := r.id
-		name := r.name
-		if name == "" {
-			name = r.tags["Name"]
-		}
+		label, name := r.id, cmp.Or(r.name, r.tags["Name"])
 		if name != "" && !strings.HasSuffix(r.id, name) {
 			label += " (" + name + ")"
 		}
 		switch {
-		case r.tags[s.tagKey] == s.deploymentID || s.ownsName(name):
+		case r.counts || r.tags[s.tagKey] == s.deploymentID || s.ownsName(name):
 			k.Leftovers = append(k.Leftovers, label)
 		case r.free:
 			k.NotCounted = append(k.NotCounted, label)
@@ -250,7 +240,7 @@ func (s sweep) volumes(ctx context.Context) ([]resource, error) {
 	for _, it := range found {
 		tags := it.tags("tagSet/item", "key", "value")
 		_, driver := tags[csiClusterTag]
-		out = append(out, resource{id: it.text("volumeId"), tags: tags, free: driver && it.text("status") == "available"})
+		out = append(out, resource{id: it.text("volumeId"), tags: tags, counts: driver && tags[s.tagKey] == "" && it.text("status") == "available"})
 	}
 	return out, nil
 }
@@ -473,15 +463,12 @@ func (s sweep) pages(ctx context.Context, c call, q url.Values, tokenParam, item
 func (s sweep) query(ctx context.Context, c call, q url.Values) (node, error) {
 	q.Set("Action", c.action)
 	q.Set("Version", c.version)
-	base, region := "", s.region
+	base, region := leftoverEndpoint(c.service, s.region), s.region
 	switch c.service {
 	case ec2Service:
 		base = s.p.ec2(region)
 	case iamService:
 		region = iamRegion
-		base = leftoverEndpoint(c.service, region)
-	default:
-		base = leftoverEndpoint(c.service, region)
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/", nil)
 	if err != nil {

@@ -78,11 +78,11 @@ capture() {
 
 # place_vars <JSON stream> <id> — the variables documents of the stream, one per provider group of <id>, to
 # ${FLIGHT_DIR}/<id>-vars.json (the first group), <id>-vars.2.json, ...; the stream file goes. Exit 1 when it is no
-# stream of JSON objects (what was kept stays) or a document cannot be written (then none is kept).
+# stream of JSON objects or has fewer than are kept (what was kept stays), or one cannot be written (then none is kept).
 place_vars() {
   local n i out="${FLIGHT_DIR}/${2}-vars"
   n="$(jq -es 'if length > 0 and all(.[]; type == "object") then length else empty end' "$1" 2>/dev/null)" || return 1
-  rm -f "$out.json" "$out".[0-9]*.json
+  kept_vars "$2"; [ "$n" -ge "${#VARS[@]}" ] && rm -f "$out.json" "$out".[0-9]*.json || return 1
   for ((i = n; i > 1; i--)); do
     ( umask 077; jq -s ".[$((i - 1))]" "$1" > "$out.$i.json" ) || { rm -f "$out".[0-9]*.json; return 1; }
   done
@@ -100,8 +100,8 @@ kept_vars() {
 
 # keep_vars <id> — copy the deployment's tofu.auto.tfvars.json, one per provider group (the workdir <id>, then
 # <id>~r<n>), out of the mothership catalyst-api Pod to ${FLIGHT_DIR} (place_vars). A wipe that converges deletes the
-# tofu workdirs that hold them, and `sweep <id>` reads them. All or none: a group without a readable document fails the
-# copy, and a failed copy leaves an earlier copy in place. Exit 1 when no document of <id> is kept.
+# tofu workdirs that hold them, and `sweep <id>` reads them. All or none: a group without a readable document, or fewer
+# groups than are kept, fails the copy; a failed copy leaves an earlier one in place. Exit 1 when no document of <id> is kept.
 keep_vars() {
   local id="$1" apod tmp out="${FLIGHT_DIR}/${1}-vars.json"
   case "$id" in ''|*[!A-Za-z0-9-]*) echo "WARN: '${id}' is not a deployment id; variables document not kept."; return 1 ;; esac
@@ -112,7 +112,7 @@ keep_vars() {
     kept_vars "$id"; echo "kept variables document -> ${VARS[*]}"
   else
     rm -f "$tmp"
-    if [ -s "$out" ]; then echo "WARN: variables document of ${id} not read now; the earlier copy $out stays."
+    if [ -s "$out" ]; then echo "WARN: variables document of ${id} not read whole now; the earlier copy $out stays."
     else echo "WARN: variables document of ${id} not kept; 'sweep ${id}' will report NOT MEASURED and a fire with PREV_ID=${id} will refuse."; return 1; fi
   fi
 }
@@ -750,7 +750,7 @@ writes() {
 
 # --self-test — no network: a stand-in curl answers each call with the next "<HTTP code> <body file>" of a plan
 # (code 000: it prints 000 and exits 7, as curl does when nothing answers) and records each URL; a stand-in kubectl
-# serves the file STUB_KUBECTL_DOC as the variables document, and fails when it is not set.
+# serves the file STUB_KUBECTL_DOC (a folder: runs the command on it as the tofu workdirs), and fails when it is not set.
 self_test() {
   local d failed=0 got
   d="$(mktemp -d)" || return 1
@@ -760,7 +760,7 @@ self_test() {
     'l=$(sed -n "${n}p" "$STUB_PLAN"); [ -n "$l" ] || l=$(tail -n 1 "$STUB_PLAN")' \
     '[ -n "$o" ] && cat "${l#* }" > "$o" 2>/dev/null; printf "%s" "${l%% *}"; [ "${l%% *}" != 000 ] || exit 7' > "$d/bin/curl"
   printf '%s\n' '#!/bin/sh' '[ -n "${STUB_KUBECTL_DOC:-}" ] || exit 1' \
-    'case "$*" in *"get pods"*) echo pod/catalyst-api-0 ;; *exec*) cat "$STUB_KUBECTL_DOC" ;; *) exit 1 ;; esac' > "$d/bin/kubectl"
+    'case "$*" in *"get pods"*) echo pod/catalyst-api-0 ;; *exec*) [ -d "$STUB_KUBECTL_DOC" ] || exec cat "$STUB_KUBECTL_DOC"; for c; do :; done; sh -c "$(printf %s "$c" | sed "s#/var/lib/catalyst/tofu#$STUB_KUBECTL_DOC#")" ;; *) exit 1 ;; esac' > "$d/bin/kubectl"
   # gh: "api" prints the file STUB_GH (for a run, .../actions/runs/<id>, the file STUB_GH_RUN); "run download ... -D <dir>"
   # copies the files of STUB_GH_DIR into <dir>, and fails when it is not set; each call is recorded. go: only on the PATH
   # (the before-the-wipe tools); the sweep is a stand-in.
@@ -926,9 +926,13 @@ self_test() {
   PREV_ID=aa11 FLIGHT_DIR="$d/fl" KEY="$d/key1" case_ "resume-check: the stored flight of two provider groups passes" 0 "" resume_check "$d/st-two" 20261124T100000Z-2222222
   [ "$(cat "$d/fl/aa11-vars.json" "$d/fl/aa11-vars.2.json" 2>/dev/null | jq -cs '[.[] | [.deployment_id, .group]]')" = '[["aa11",null],["aa11",2]]' ] \
     && echo "ok   resume-check: the documents of both provider groups are back" || { echo "FAIL resume-check documents: $(ls "$d/fl")"; failed=1; }
-  STUB_KUBECTL_DOC="$d/doc.json" FLIGHT_DIR="$d/fl" case_ "keep_vars: a document read now replaces the earlier copies" 0 "" keep_vars aa11
-  [ "$(ls "$d/fl")" = aa11-vars.json ] && cmp -s "$d/fl/aa11-vars.json" "$d/doc.json" && echo "ok   keep_vars: no document of an earlier copy stays beside it" \
-    || { echo "FAIL keep_vars earlier copies: $(ls "$d/fl")"; failed=1; }
+  mkdir -p "$d/tofu/aa11" "$d/tofu/aa11~r2"; cp "$d/doc.json" "$d/tofu/aa11/tofu.auto.tfvars.json"
+  echo '{"deployment_id":"aa11","group":3}' > "$d/tofu/aa11~r2/tofu.auto.tfvars.json"
+  STUB_KUBECTL_DOC="$d/tofu" FLIGHT_DIR="$d/fl" case_ "keep_vars: the documents of every provider group read now replace the earlier copies" 0 "" keep_vars aa11
+  rm -rf "$d/tofu/aa11~r2"
+  STUB_KUBECTL_DOC="$d/tofu" FLIGHT_DIR="$d/fl" case_ "keep_vars: a wipe took the workdir of one provider group" 0 "" keep_vars aa11
+  [ "$(cat "$d/fl/aa11-vars.json" "$d/fl/aa11-vars.2.json" 2>/dev/null | jq -cs '[.[] | [.deployment_id, .group]]')" = '[["aa11",null],["aa11",3]]' ] \
+    && echo "ok   keep_vars: fewer documents never replace the kept ones" || { echo "FAIL keep_vars earlier copies: $(ls "$d/fl")"; failed=1; }
   # The certificate budget of the body's FQDN (two regions, two certificates; five for one name set in seven days).
   RULES_NOW="$tin" case_ "certs: the standing deployment 8 days old leaves the budget passes" 0 "200 @certs-ok" certs "$d/body.json"
   RULES_NOW="$tin" case_ "certs: two installs inside the 7 days leave no room for two more certificates fails" 1 "200 @certs-spent" certs "$d/body.json"
