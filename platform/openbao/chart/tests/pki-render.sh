@@ -18,7 +18,9 @@
 #       of partner client certificates only (PRD-504), is mounted before its one
 #       role, and the shared pki/ holds no partner role.
 #   P2  secondary: pki/, its two roles, policy pki-sign-internal and role
-#       cert-manager-pki with the same payloads, and nothing that needs the
+#       cert-manager-pki with the same payloads (the role alone waits, in every
+#       secondary and in no primary, until pki/ serves its default issuer: a
+#       request made earlier waits instead of being refused), and nothing that needs the
 #       primary region's OpenBao: no line of the render names pki-root, and
 #       the Job and policy pki-bootstrap there (SEC-310) hold no PKI step or
 #       grant: the policy is the SSH authority's grant alone.
@@ -288,7 +290,18 @@ common() {
   same "$1: auth role cert-manager-pki" "$d/p/auth.kubernetes.role.cert-manager-pki.json" "$CM_ROLE"
   [ "$(policy_of "$d" pki-sign-internal)" = "$SIGN_POLICY" ] && pass "$1: policy pki-sign-internal" || fail "$1: policy pki-sign-internal is: $(policy_of "$d" pki-sign-internal)"
   before "$d" "secrets-mount sys/mounts/pki" "write pki/roles/internal-server" "$1: pki/ is mounted before its roles"
-  before "$d" "write sys/policies/acl/pki-sign-internal" "write auth/kubernetes/role/cert-manager-pki" "$1: policy pki-sign-internal before role cert-manager-pki"
+  before "$d" "write sys/policies/acl/pki-sign-internal" "write auth/kubernetes/role/cert-manager-pki${2:+ $2}" "$1: policy pki-sign-internal before role cert-manager-pki"
+}
+# The one read of pki/ that answers 200 only when a signed authority is the default issuer, at the
+# address the reconciler itself dials (these renders keep the listener stage plain).
+CA_SERVED="http://openbao.openbao.svc.cluster.local:8200/v1/pki/issuer/default/pem"
+# waits_for_authority <render> <yes|no>: the manifest lines that name role cert-manager-pki or the
+# authority's address are exactly one: the role's, with that address as its probe or without any.
+waits_for_authority() {
+  local got want="write auth/kubernetes/role/cert-manager-pki"
+  [ "$2" = no ] || want+=" $CA_SERVED"
+  got="$(grep -E 'role/cert-manager-pki|/v1/pki/' "$tmp/$1/manifest" || true)"
+  [ "$got" = "$want" ] && pass "$1: role cert-manager-pki waits for the signed authority: $2" || fail "$1: role cert-manager-pki, waits=$2, is: $got"
 }
 
 echo "[bp-openbao] P1: the desired state of the primary region"
@@ -318,7 +331,7 @@ path "pki-partner/roles/*" { capabilities = ["create", "update", "read"] }'
 done
 
 echo "[bp-openbao] P2: the secondary region renders nothing that needs the primary"
-common secondary
+common secondary "$CA_SERVED"
 n="$(grep -c 'pki-root' "$tmp/secondary/render.yaml" || true)"
 [ "$n" = 0 ] && pass "secondary: no line names pki-root" || fail "secondary: $n lines name pki-root"
 [ "$(policy_of "$tmp/secondary" pki-bootstrap)" = "$SSH_BOOT_POLICY" ] && pass "secondary: policy pki-bootstrap is the SSH authority's grant alone" \
@@ -849,6 +862,8 @@ for v in primary2p:primary2nd:pki.domain=:primary2 secondary2p:secondary2nd:pki.
     && pass "$dst ($set): no signing route, login or token, no primary address, policy pki-bootstrap as in $base, the peer push still there" \
     || fail "$dst ($set): $n lines name a signing route, login or token; $a name PRIMARY_ADDR; $k peer-push lines; policy pki-bootstrap: $b"
 done
+for r in primary primary2 primary2p primary2nd; do waits_for_authority "$r" no; done
+for r in secondary secondary2p secondary2nd secondary2x; do waits_for_authority "$r" yes; done
 d="$tmp/secondary2p"
 same "secondary: identity role openbao-pki names this region and lives 5m" "$d/p/identity.oidc.role.openbao-pki.json" '{"key":"openbao-peer-push","client_id":"openbao-pki","ttl":"5m","template":"{\"openova_region\":\"secondary\"}"}'
 c="$(jq -r '.allowed_client_ids | index("openbao-pki") // "none"' "$d/p/identity.oidc.key.openbao-peer-push.json" 2>/dev/null || echo unread)"
