@@ -60388,12 +60388,12 @@ packages:
   dropped: false
   delivers: "The metrics server reaches the kubelet port of every node on every provider, through the provider's firewall or security group and through the policy on the node, so autoscalers work from measured figures. Before, on an installation of one site it read only the control-plane node ('read tcp ...:10250: connection timed out' for each worker) and every autoscaler showed <unknown>; on an installation of two regions the first region had the same fault ('Failed to scrape node, timeout to access kubelet') while the second read 4 of 4 nodes. The port is open between the nodes of one cluster only, never to the outside. Proof on an installation of each provider: kubectl top nodes shows every node, and no autoscaler shows <unknown>."
 - id: SVC-620
-  title: "The control-plane API of a Sovereign has the processor share it needs"
+  title: "The control-plane API of a Sovereign asks for a processor share that every offered worker can hold, and has no autoscaler"
   area: SVC
   epic: null
   type: fix
   wave: W4
-  size: XS
+  size: S
   lane: CHARTS
   depends_on: []
   after: []
@@ -60411,7 +60411,7 @@ packages:
   repeatable: false
   ticket_rev: 0
   dropped: false
-  delivers: "The control-plane API of an installed Sovereign gets a processor request that fits its measured use, so its autoscaler's figure means something. Before, it stood at 1553 % of its target of 80 % with a maximum of one replica: the request and the maximum are set for a toy. The first step reads whether the maximum may rise at all, because the chart says that the API's volume has one writer; if it may not, the request alone is repaired and the text of the chart says why the maximum is one. Proof on an installation: the figure stays below the target in ordinary use."
+  delivers: "The control-plane API of an installed Sovereign no longer carries an autoscaler that can never act. Before, the autoscaler showed 1553 % of a target of 80 % with a maximum of one replica: the API is a single writer (flat files on volumes that attach to one node, no elected leader), so the maximum may not rise and nothing acted on the figure. Now the autoscaler is off by default, switching it off really removes the object, and any minimum or maximum other than one fails the render. The processor request rises from 100m to 250m, a key of the kit sets it, and a test of the chart fails when it passes a quarter of the smallest worker that a provider profile offers. Proof on an installation: no HorizontalPodAutoscaler named catalyst-api exists, the API's Pod runs with a request of 250m on a worker, and it comes back after a restart. What the API uses while idle is the work of SVC-625 and SVC-626."
 - id: INF-621
   title: "The first-boot log of each region reaches the parent as that region's own"
   area: INF
@@ -60443,7 +60443,7 @@ packages:
   epic: null
   type: fix
   wave: W4
-  size: S
+  size: M
   lane: CONTROL
   depends_on: []
   after: []
@@ -61062,3 +61062,328 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "On a new Sovereign of two regions the four certificates of the mesh between the regions were refused in the second region: cert-manager could sign in to the secret store there before the parent had signed that region's certificate authority, and a refused request is asked again only after one hour, then two, so the mesh stood still until someone deleted the requests by hand. The role cert-manager signs in with is now written in a second region only once the region's authority is served. Until then the issuers are not Ready and the requests wait; within minutes of the signing they are issued without a hand. The first region and a single region are unchanged. Found on 27 December by the audit of the hand repairs of the standing pair, before the release that the next pair is created from."
+- id: FND-617
+  title: "The gate's child walk runs only when a gate run asks for it"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A gate run on a Sovereign no longer creates a second Sovereign that nobody asked for. Before, the check SOV-G15 ran in every gate run: on an Independent Sovereign it switches the platform to mothership mode, creates a child on the cloud account, waits for it and leaves it standing. Its worst case is 750 minutes against the 540 minutes that the release gate allows its live job, and a run that is cut off writes no record, so none of its checks counts. Now an input of the foundation gate and of the release gate asks for the walk and is off by default; without it the check fails with its own message before it changes anything, so nothing is recorded as passed. Proof: a test holds the two workflow files, and a gate run without the input ends with its record and without a second Sovereign."
+- id: FND-618
+  title: "The signing step waits until the registry serves what it has just written"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A good image or chart no longer fails its build because the registry serves a new signature or attestation a few seconds late. On 27 December four of eleven service images failed in the step \"Sign, attest and verify\", because the registry answered \"not found\" for the attestation written two seconds before; one such answer stopped a chain of eight builds. After each write the shared signing step now reads its own write back and waits for it, at most 60 seconds and each wait logged. The verification stays strict and runs once, so a wrong key, a wrong type or a tampered entry still fails at once. Proof: the test of the step is red on the state before and holds the runner's copy equal to the action, and a build of all service images ends green without a run by hand."
+- id: SVC-625
+  title: "The compliance model keeps its findings in order instead of sorting all of them per event"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An idle control-plane API no longer spends half of its processor time on sorting. Measured on an installation in 60 seconds: 0.17 cores, 52 % of it in the compliance handler, because each event built the view of the whole cluster once per touched subject and once for the rollups, and sorted every finding each time. The model keeps the findings of a subject in order when a source object changes, and only for that object's subjects. Two earlier readings of the same API showed about 1.5 cores; the profile does not explain them, so the second profile is also read against them. Proof: the tests fail on the state before (95 allocations per finding in the rollups, at most 5 allowed), and on an installation a second profile shows the view below 10 % of the samples."
+- id: SVC-626
+  title: "The API's snapshot of the cluster state writes only the kinds that changed"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Every 60 seconds the control-plane API lists, redacts, encodes and writes every watched kind of every cluster to its volume, changed or not: 7 % of an idle API's processor time (measured, 60 seconds). The informer's events mark a kind as changed and only a marked kind is written. A kind that did not change keeps a file that counts as fresh, because the start of the API refuses an old file and the cleaner removes it by its age. Proof: a test counts the encodes of two rounds without a change (none in the second), a second test starts from a file whose kind did not change for longer than the age limit, and on an installation a profile shows the loop below 1 %."
+- id: FND-619
+  title: "The newest run of a check decides its result"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A check that was run again and is green stays green. Before, the repository's own runner made a result only from the run that posts it: when a whole round ended, it wrote its own older error over the result of a newer run of one check, and a pull request that was ready stood red. Each try now writes its result and the time it began into one ledger, every poster takes the newest try of each check, and a try that has only been queued never hides a newer red result. The change travels with FND-615, which gives the host checks any machine's free place and lets a pull request pay the wait behind light checks once. Proof: a test in which an older error ends after a newer green result leaves the check green, a newer red result stays red, and both are red with the order rule switched off."
+- id: SEC-615
+  title: "The image check sends the parent registry's login to the parent registry only"
+  area: SEC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The login of the parent registry no longer leaves for another registry. The image-path check (tools/guards/cmd/image-path) reads all references with one client: when a registry answers 401, the client sends its login to whatever token address that registry names, also when the reference lies on a public registry of somebody else. The rule against it in the code holds only for redirects. Read in the code, not seen on the wire. Now the login belongs to the one registry it was given for and to the token address of that registry; every other registry is asked without a login. The login used so far is replaced if a list with a foreign registry was ever probed with it. Proof: a test with two registries, in which the second one asks for a token and receives no login, is red on the state before."
+- id: NET-623
+  title: "Port 80 of the shared gateway sends every host to HTTPS before any other rule"
+  area: NET
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A user who types an address of an installation without https reaches the page. Before, only some hosts had a redirect on port 80 (NET-331 did the console host); at the others the service itself answered over plain HTTP, and a rule that names a port but no scheme sent the browser to an address that begins with http and ends in port 443, which no browser can open (measured on the sign-in host's root, 27 December). Now the shared gateway answers plain HTTP for each of its hosts with a permanent redirect to https and hands it to no service. The path of the certificate authority's challenge stays open where an issuer uses it. Proof on an installation: each host of the gateway answers port 80 with a redirect to its own https address, no answer names http together with port 443, and a certificate is renewed."
+- id: ACC-625
+  title: "Sign-out ends the session on the server in the Organization console, the storefront and on the parent"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever signs out is signed out, also where somebody holds a copy of the old session. ACC-617 does it for the control-plane API; the other places only forget the session in the browser. Before: the access token of the Organization services stays good for up to 15 minutes after the sign-out, a refresh token that could not be removed is not reported, the control-plane session of the same browser lives on for up to eight hours, and the parent only clears the cookie. Now the sign-out of the auth service writes the session into the shared record and every service that accepts the token asks that record; a failed removal is an error the user sees; the Organization console, the storefront and the admin page end both sessions; the parent keeps such a record too. Proof on an installation and on the parent: sign out, present the old token and the old cookie again, and both are refused; the tests are red when one of the connections is cut."
+- id: INF-624
+  title: "The first-boot log of every node is kept before a wipe"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "When an installation fails and is wiped, the log of the node that failed is still there to read. Before, the lifecycle script and the release flight save only the installation's one shared log before a wipe, so what a single node of a region wrote is lost with the machine, although the API can give it by the node's name. INF-621 makes the logs of the regions arrive at the parent; this task keeps them. Before a wipe one file is saved for each node that sent a log, with the node's name, and a node without a log is named in the record. Proof: a wipe of an installation with two regions leaves one file per node, and a test of the script fails when only the shared log is saved."
+- id: SVC-627
+  title: "Old failed test Pods go away by themselves, and every check judges the function test by its Job"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "An installation that is updated shows no failed test of a component that works. Since the change of 27 December the function test of a component is a Job that runs again until it passes, but on an installation from before the failed test Pods of the older releases stay until somebody deletes them by hand, and the console and the health reading keep showing them. The migration fixture and the acceptance checks of PostgreSQL and of the swap still read the phase that Flux recorded for the test hook, which stays failed after a late pass. Now the update removes the test Pods of the older form, and these readers judge the Job as SVC-G06 does. Proof on an updated installation: no failed test Pod is left without a hand, and each of the readers is green after a test that passed late and red while it fails."
+- id: SVC-628
+  title: "The Organization services send their mail with the right sender from the first install on"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: CHARTS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The first mail of a new installation comes from the installation's own address. Before, the sender of the Organization services is read while the chart is rendered; on a new installation the value is not there yet, so the chart's fallback stands until the next upgrade, and receivers see a sender that the signature of the domain does not cover. Now the release takes the sender from the installation's settings, or waits for it, and an install without one fails with a message instead of going on with the fallback. Proof: a render without the value fails, and on a new installation the first sign-in code of the storefront carries the installation's own sender before any upgrade."
+- id: FND-620
+  title: "The documents describe the cutover steps that exist"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: XS
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Whoever reads how a Sovereign becomes independent reads the steps that run today. SOV-240 removed the steps that the documents still list, among them crossplane-provider-pivot. The repository's guide, docs/ARCHITECTURE.md, docs/DOD.md, docs/SYSTEM-DESIGN.md and comments in the kit, in the chart's tests, in the gate's browser helpers and in the control-plane API are corrected against the chart of the cutover. Decision records and the chart's history stay as they are. Proof: a search for each removed step finds only the decision records, the history and the test that keeps the steps deleted."
+- id: FND-621
+  title: "A gate run's browser checks run on the installation from our own machines"
+  area: FND
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: RAILS
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "The gate can say yes to an installation again. Eight required checks (ACC-G04, ACC-G07, ACC-G08, ACC-G09, ACC-G10, ACC-G16, ACC-G17 and INF-G12) are recorded as failed in every gate run on our own machines, because the browser step runs only on hosted machines and no other route exists. Now a Job on the parent, the route the other live checks already take, runs the browser harness: its image holds the browser and the test folder by digest, it makes its test users, signs them in, runs the checks, removes the users also after a failure, and returns the results, which the gate puts into its record. A check that did not run is still a failure. Proof: a gate run on our own machines records a real result for each of the eight, and no test user is left behind."
