@@ -183,13 +183,14 @@ func ProbeRoutes(ctx context.Context, dyn dynamic.Interface, prober Prober, name
 	out := make([]Verdict, 0, len(routes))
 	for i := range routes {
 		if ctx.Err() != nil {
-			var left []string
-			for _, rt := range routes[i:] {
-				left = append(left, rt.GetNamespace()+"/"+rt.GetName())
-			}
-			return append(out, notChecked(ctx, strings.Join(left, ", ")))
+			return append(out, notChecked(ctx, routes[i:]...))
 		}
-		out = append(out, ProbeRoute(ctx, dyn, prober, &routes[i], path))
+		v := ProbeRoute(ctx, dyn, prober, &routes[i], path)
+		if ctx.Err() != nil && v.Reason == ReasonServingProbeUnverifiable {
+			// Cut off inside this route: one verdict names it with all later ones.
+			return append(out, notChecked(ctx, routes[i:]...))
+		}
+		out = append(out, v)
 	}
 	return out
 }
@@ -197,9 +198,13 @@ func ProbeRoutes(ctx context.Context, dyn dynamic.Interface, prober Prober, name
 // notChecked is the verdict on routes the caller's time did not suffice for. It
 // judges neither the application nor the gateway: a probe that was cut off has
 // seen neither of them fail.
-func notChecked(ctx context.Context, routes string) Verdict {
+func notChecked(ctx context.Context, routes ...unstructured.Unstructured) Verdict {
+	ids := make([]string, len(routes))
+	for i := range routes {
+		ids[i] = routes[i].GetNamespace() + "/" + routes[i].GetName()
+	}
 	return Verdict{Status: "Unknown", Reason: ReasonServingProbeUnverifiable,
-		Message: fmt.Sprintf("HTTPRoute %s not checked: the time for this answer ran out (%v)", routes, ctx.Err())}
+		Message: fmt.Sprintf("HTTPRoute %s not checked: the time for this answer ran out (%v)", strings.Join(ids, ", "), ctx.Err())}
 }
 
 // ProbeRoute probes one HTTPRoute through its parent gateway.
@@ -248,7 +253,7 @@ func ProbeRoute(ctx context.Context, dyn dynamic.Interface, prober Prober, rt *u
 	target := fmt.Sprintf("%s://%s%s via gateway %s/%s", scheme, p.Host, p.Path, gwNS, gw)
 	code, err := probeGateway(ctx, prober, addrs, port, p)
 	if err != nil && ctx.Err() != nil {
-		return notChecked(ctx, id)
+		return notChecked(ctx, *rt)
 	}
 	var unreachable *UnreachableError
 	if errors.As(err, &unreachable) {

@@ -2,9 +2,11 @@ package controller
 
 import (
 	"context"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -52,5 +54,34 @@ func TestPeerServingHTTP_TheConnectionHasItsOwnShortLimit(t *testing.T) {
 	}
 	if peerServingHTTP.Timeout <= serving.AnswerBudget {
 		t.Fatalf("the client waits %s, the other side may take %s", peerServingHTTP.Timeout, serving.AnswerBudget)
+	}
+}
+
+// The short limit of the connection holds for every question only when every
+// question makes its own connection: a kept one to a region that went down
+// would cost the time of a whole answer.
+func TestPeerServingHTTP_EveryQuestionMakesItsOwnConnection(t *testing.T) {
+	t.Parallel()
+	var opened atomic.Int32
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("{}"))
+	}))
+	srv.Config.ConnState = func(_ net.Conn, s http.ConnState) {
+		if s == http.StateNew {
+			opened.Add(1)
+		}
+	}
+	srv.Start()
+	defer srv.Close()
+	for range 2 {
+		resp, err := peerServingHTTP.Get(srv.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, _ = io.Copy(io.Discard, resp.Body)
+		_ = resp.Body.Close()
+	}
+	if n := opened.Load(); n != 2 {
+		t.Fatalf("%d connections for 2 questions, want 2", n)
 	}
 }

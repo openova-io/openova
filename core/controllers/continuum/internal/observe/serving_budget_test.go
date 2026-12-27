@@ -2,8 +2,11 @@ package observe
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 	"time"
@@ -78,5 +81,73 @@ func TestServingHandler_AGatewayThatNeverAnswersGetsAReasonWithinTheBudget(t *te
 	msg, _ := m["message"].(string)
 	if code != http.StatusOK || m["reason"] != serving.ReasonEndpointNotServing || !strings.Contains(msg, "https://wp") {
 		t.Errorf("code=%d body=%v, want 200 with %s and the address that never answered", code, m, serving.ReasonEndpointNotServing)
+	}
+}
+
+// firstThenHeld gives its first probe the answer (code, err) and holds every
+// later one until the caller's time is over.
+type firstThenHeld struct {
+	code  int
+	err   error
+	first string
+}
+
+func (f *firstThenHeld) Probe(ctx context.Context, p serving.Probe) (int, error) {
+	if f.first == "" {
+		f.first = p.Host
+		return f.code, f.err
+	}
+	<-ctx.Done()
+	return 0, ctx.Err()
+}
+
+// The answer of GET /v1/serving names every route that was not checked when the
+// time ran out: the one that was cut off, those never started, and those of the
+// member's next release. It does so too beside a finding that outranks them.
+func TestServingHandler_TheAnswerNamesEveryRouteItDidNotCheck(t *testing.T) {
+	t.Parallel()
+	member, _ := servingObserver(200)
+	for _, c := range []struct {
+		name           string
+		prober         *firstThenHeld
+		status, reason string
+	}{
+		{"first route serves", &firstThenHeld{code: 200}, "Unknown", serving.ReasonServingProbeUnverifiable},
+		{"first route fails", &firstThenHeld{code: 503}, "False", serving.ReasonEndpointNotServing},
+		{"first route has no way to the gateway", &firstThenHeld{err: &serving.UnreachableError{Addr: "192.0.2.11:443", Err: errors.New("refused")}},
+			"Unknown", serving.ReasonGatewayUnreachable},
+	} {
+		next := &unstructured.Unstructured{Object: map[string]interface{}{
+			"apiVersion": "helm.toolkit.fluxcd.io/v2", "kind": "HelmRelease",
+			"metadata": map[string]interface{}{"name": "wp-next", "namespace": "acme",
+				"labels": map[string]interface{}{LabelApp: "wp", LabelRegion: member.Region}},
+			"spec": map[string]interface{}{"targetNamespace": "acme"},
+		}}
+		nextRoute := secondRoute("wp-next").(*unstructured.Unstructured)
+		nextRoute.SetLabels(map[string]string{"helm.toolkit.fluxcd.io/name": "wp-next"})
+		o, _ := servingObserver(200, secondRoute("wp-api"), secondRoute("wp-files"), next, nextRoute)
+		o.Prober = c.prober
+		ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+		rr := httptest.NewRecorder()
+		ServingHandler(o).ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/v1/serving?namespace=acme&app=wp", nil).WithContext(ctx))
+		cancel()
+		var got ServingResponse
+		if err := json.Unmarshal(rr.Body.Bytes(), &got); err != nil {
+			t.Fatalf("%s: %v in %q", c.name, err, rr.Body.String())
+		}
+		if got.Status != c.status || got.Reason != c.reason {
+			t.Errorf("%s: %+v, want %s/%s", c.name, got.Verdict, c.status, c.reason)
+		}
+		said := map[string]bool{}
+		for _, w := range strings.Fields(got.Message) {
+			said[strings.TrimRight(w, ",;")] = true
+		}
+		// The first label of a route's host is the route's name.
+		checked, _, _ := strings.Cut(c.prober.first, ".")
+		for _, rt := range []string{"wp", "wp-api", "wp-files", "wp-next"} {
+			if want := rt != checked; said["acme/"+rt] != want {
+				t.Errorf("%s: route %s named as not checked = %v, want %v in %q", c.name, rt, said["acme/"+rt], want, got.Message)
+			}
+		}
 	}
 }

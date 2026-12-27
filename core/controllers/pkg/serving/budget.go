@@ -13,7 +13,7 @@ const (
 	AnswerBudget = 8 * time.Second
 	// AskTimeout bounds the whole question on the asking side.
 	AskTimeout = AnswerBudget + 2*time.Second
-	// AskConnectTimeout bounds the connection alone, so that a region that is
-	// down is known as fast as before and does not cost the whole AskTimeout.
+	// AskConnectTimeout bounds the connection alone, so that a region that takes
+	// no connection is known early and does not cost the whole AskTimeout.
 	AskConnectTimeout = 2 * time.Second
 )

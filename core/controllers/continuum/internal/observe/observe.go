@@ -217,7 +217,18 @@ func (o *Observer) ServingOf(ctx context.Context, t Target, path string) serving
 		vs = append(vs, serving.ProbeRoutes(ctx, o.Dyn, o.prober(), ns, hrs[i].GetName(), path)...)
 		vs = append(vs, serving.SyncStandbys(ctx, o.Dyn, ns, releaseName(&hrs[i]), o.Standbys)...)
 	}
-	return serving.Worst(vs)
+	worst := serving.Worst(vs)
+	if ctx.Err() == nil {
+		return worst
+	}
+	// The time ran out. Worst keeps one verdict; the answer also says what was
+	// not checked beside it, in this release or in a later one.
+	for _, v := range vs {
+		if v.Status == "Unknown" && v.Message != worst.Message {
+			worst.Message += "; " + v.Message
+		}
+	}
+	return worst
 }
 
 func (o *Observer) observeOne(ctx context.Context, t Target) transition.MemberStatus {
@@ -510,8 +521,8 @@ type ServingResponse struct {
 // member: GET /v1/serving?namespace=<ns>&app=<app>[&path=<healthPath>]
 // [&helmRelease=<ns>/<name>]. Read-only (lists, gets, one HTTP GET per route
 // through this region's own gateway). It answers within serving.AnswerBudget,
-// which the asking side outwaits: what was not checked by then is Unknown and
-// named in the message.
+// which the asking side outwaits. The message names what was not checked by
+// then, also beside a failure that was found; without one the status is Unknown.
 func ServingHandler(o *Observer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {

@@ -39,8 +39,8 @@ func (f *firstOnly) Probe(ctx context.Context, p Probe) (int, error) {
 }
 
 // A probe the caller's deadline cut off judges neither the application nor the
-// gateway: the route is Unknown and named, a route checked before keeps its
-// verdict, and no further probe starts.
+// gateway: one Unknown verdict names it with the routes that never started, a
+// route checked before keeps its verdict, and no further probe starts.
 func TestProbeRoutes_WhenTheTimeRunsOutTheUncheckedRoutesAreNamed(t *testing.T) {
 	names := []string{"one", "two", "three", "four"}
 	objs := []runtime.Object{gatewayService("kube-system", "cilium-gateway-cilium-gateway", map[string]interface{}{"port": int64(443)})}
@@ -51,19 +51,16 @@ func TestProbeRoutes_WhenTheTimeRunsOutTheUncheckedRoutesAreNamed(t *testing.T) 
 	defer cancel()
 	p := &firstOnly{}
 	vs := ProbeRoutes(ctx, newDyn(objs...), p, "acme", "wp", "/")
-	if len(vs) != 3 || p.calls != 2 {
-		t.Fatalf("%d verdicts after %d probes: %+v, want 3 after 2", len(vs), p.calls, vs)
+	if len(vs) != 2 || p.calls != 2 {
+		t.Fatalf("%d verdicts after %d probes: %+v, want 2 after 2", len(vs), p.calls, vs)
 	}
 	if vs[0].Status != "True" {
 		t.Errorf("the route checked in time = %+v, want True", vs[0])
 	}
-	var said string
-	for _, v := range vs[1:] {
-		if v.Status != "Unknown" || v.Reason != ReasonServingProbeUnverifiable {
-			t.Errorf("a route that was cut off = %+v, want Unknown/%s", v, ReasonServingProbeUnverifiable)
-		}
-		said += v.Message + "\n"
+	if vs[1].Status != "Unknown" || vs[1].Reason != ReasonServingProbeUnverifiable {
+		t.Errorf("the routes that were not checked = %+v, want Unknown/%s", vs[1], ReasonServingProbeUnverifiable)
 	}
+	said := vs[1].Message
 	named := 0
 	for _, n := range names {
 		if strings.Contains(said, "acme/"+n) {

@@ -33,12 +33,15 @@ var peerObserverHTTP = &http.Client{Timeout: 3 * time.Second}
 
 // peerServingHTTP asks for a region's Serving verdict. The region probes its
 // routes for it, so the answer may take serving.AnswerBudget; the connection
-// alone has the short limit of its dialer.
+// alone has the short limit of its dialer. Every question makes its own
+// connection: on a kept one that limit would not apply, and a region that went
+// down since the last question would cost the whole serving.AskTimeout.
 var peerServingHTTP = newPeerServingHTTP(&net.Dialer{Timeout: serving.AskConnectTimeout})
 
 func newPeerServingHTTP(d *net.Dialer) *http.Client {
 	tr := http.DefaultTransport.(*http.Transport).Clone()
 	tr.DialContext = d.DialContext
+	tr.DisableKeepAlives = true
 	return &http.Client{Transport: tr, Timeout: serving.AskTimeout}
 }
 
