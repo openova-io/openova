@@ -57,6 +57,10 @@ on:
         description: Run the gate's discovery checks too.
         type: boolean
         default: false
+      child_walk:
+        description: "Run the child walk of gate check SOV-G15, which creates a second Sovereign. Its worst case (750 minutes) does not fit into this workflow's live_minutes: a run cut off by them writes no record."
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -129,6 +133,7 @@ jobs:
       capabilities: ${{ inputs.capabilities }}
       execution: parent
       discovery: ${{ inputs.discovery }}
+      child_walk: ${{ inputs.child_walk }}
       # store 10 + unit 20 + candidate 60 + addresses 60 + outside 10 + live 540 + end 10 = 710 minutes, inside the
       # runner's 12 hours: past them the runner kills the run and the job end would not shred the parent kubeconfig.
       live_minutes: 540

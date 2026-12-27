@@ -137,6 +137,10 @@ on:
         description: "A discovery run: read the hand-over chain once and run the suite at once, without waiting for the chain to end. Its record is never committed and its result is NOT-MEASURED, whatever the chain's state."
         type: boolean
         default: false
+      child_walk:
+        description: "Run the child walk of gate check SOV-G15: the Sovereign under test creates a second Sovereign of its own on its cloud account (it stays), and the run needs up to 750 minutes more. Off: SOV-G15 fails before it changes anything, and no other check is affected."
+        type: boolean
+        default: false
   workflow_call:
     inputs:
       env:
@@ -170,6 +174,9 @@ on:
         type: string
         default: hosted
       discovery:
+        type: boolean
+        default: false
+      child_walk:
         type: boolean
         default: false
       # The bound of the job live, in minutes. A caller whose runner kills the whole run at a limit (release-gate.yaml:
@@ -573,7 +580,7 @@ jobs:
     # the worst case of gate check SOV-G15, the child walk, from its own budgets (check_child_walk.go,
     # two regions): 45 for mothership mode, 40 for the egress policy and its probe, 240 until the child
     # is Independent, 10 for the checks on the child, 70 for the install, 45 for the node pool and 300
-    # for the cleanup. A machine hosted by GitHub ends any job after 6 hours, whatever this says. A caller may bound it
+    # for the cleanup; only a run with the input child_walk needs those 750. A machine hosted by GitHub ends any job after 6 hours, whatever this says. A caller may bound it
     # lower (the input live_minutes; release-gate.yaml passes 540, which leaves less than that worst case of SOV-G15).
     timeout-minutes: ${{ inputs.live_minutes || 1080 }}
     concurrency: # one live run per Sovereign: two would move the same Primary under each other
@@ -668,8 +675,10 @@ jobs:
           ACCEPT_PEER_PORTS_OUTSIDE: ${{ needs.outside.outputs.peer }}
           # The body of the request for the child of gate check SOV-G15. The path is relative to the
           # checkout of the commit under test, where the suite runs in both executions; the Job on the
-          # parent gets every ACCEPT_* but the listed paths (scripts/gate-parent-job.sh).
-          ACCEPT_CHILD_REQUEST: tests/acceptance/sovereign/fixtures/child-request.json
+          # parent gets every ACCEPT_* but the listed paths (scripts/gate-parent-job.sh). Only a run that
+          # asks for the walk names it: the walk creates a Sovereign on the cloud account of the one under
+          # test, and a run cut off inside it writes no record at all. Without it SOV-G15 fails at once.
+          ACCEPT_CHILD_REQUEST: ${{ inputs.child_walk == true && 'tests/acceptance/sovereign/fixtures/child-request.json' || '' }}
           MORE_CAPABILITIES: ${{ github.event_name == 'schedule' && 'model-simulation' || inputs.capabilities }}
           ENV_LABEL: ${{ env.GATE_ENV }}
           EXECUTION: ${{ steps.mode.outputs.execution }}
