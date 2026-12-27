@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { useSearch, useRouter } from '@tanstack/react-router'
 import { isCatalystZeroURL } from '@/shared/config/urls'
+import { takeWantedPath } from '@/app/auth-gate'
 
 /**
  * AuthCallbackPage — handles the OIDC / Keycloak authorization_code callback.
@@ -15,7 +16,7 @@ import { isCatalystZeroURL } from '@/shared/config/urls'
  *   Keycloak redirects to /auth/callback?code=...&state=... after the
  *   operator authenticates. The page calls handleCallback() to exchange
  *   the code for tokens via the PKCE token endpoint (client-side), then
- *   navigates to /console/dashboard.
+ *   navigates to the page asked for before sign-in, else the dashboard.
  *
  * Catalyst-Zero (console.openova.io):
  *   The PIN flow set the catalyst_session cookie on /auth/pin/verify;
@@ -98,7 +99,12 @@ function SovereignCallbackPage() {
           } catch {
             /* private browsing may throw */
           }
-          window.location.replace(uiBase() + '/login')
+          // The page asked for travels on as `next`, so the person lands
+          // there after typing the code.
+          const wanted = takeWantedPath()
+          window.location.replace(
+            uiBase() + '/login' + (wanted ? '?next=' + encodeURIComponent(wanted) : ''),
+          )
           return
         }
 
@@ -112,9 +118,13 @@ function SovereignCallbackPage() {
         } catch {
           /* private browsing may throw */
         }
-        // Navigate to the console dashboard — replace so the callback
-        // URL doesn't appear in browser history.
-        router.navigate({ to: '/dashboard' as never, replace: true })
+        // Go to the page asked for before sign-in, else the dashboard —
+        // replace so the callback URL doesn't appear in browser history.
+        // `wanted` is relative to the router's basepath and carries its
+        // query, so it goes through the history with the basepath added.
+        const wanted = takeWantedPath()
+        if (wanted) router.history.replace(uiBase() + wanted)
+        else router.navigate({ to: '/dashboard' as never, replace: true })
       } catch (err) {
         setState({
           status: 'error',
