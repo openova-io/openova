@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-27T05:45:04Z` |
+| Last refreshed | `2026-12-27T06:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-27T05:52 | [#11435](https://github.com/openova-io/openova/pull/11435) | #7087 | docs(plan): nine tasks found on 26 and 27 December, with poi |
 | 2026-12-27T04:56 | [#11434](https://github.com/openova-io/openova/pull/11434) | #11425 | fix(secrets-lib): a generated value two regions share is bor |
 | 2026-12-27T04:56 | [#11433](https://github.com/openova-io/openova/pull/11433) | #7087 | fix(catalyst-api): an install that converges after its budge |
 | 2026-12-27T04:55 | [#11432](https://github.com/openova-io/openova/pull/11432) | #7087 | fix(sovereign-ops): seed-repo commits with a fixed summary f |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-26T10:03 | [#11408](https://github.com/openova-io/openova/pull/11408) | #7087 | fix(sovereign-ops): wait for a file a candidate's mirror doe |
 | 2026-12-26T09:27 | [#11407](https://github.com/openova-io/openova/pull/11407) | #11403 | docs(plan): eleven repairs found on 26 December are tasks wi |
 | 2026-12-26T11:24 | [#11406](https://github.com/openova-io/openova/pull/11406) | #11389 | fix(powerdns): no manifest holds a mapping key twice |
-| 2026-12-26T09:08 | [#11405](https://github.com/openova-io/openova/pull/11405) | #7087 | docs(protocol): every merged repair counts as a task of the  |
 
 ---
 
