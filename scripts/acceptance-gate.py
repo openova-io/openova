@@ -1131,7 +1131,7 @@ def self_test():
              "producer": {"kind": "workflow", "workflow": "foundation-gate.yaml", "run_id": "1", "run_attempt": 1},
              "provision": {"provider": "huawei", "created_at": f"2026-11-{day:02d}T08:00:00Z",
                            "ready_at": f"2026-11-{day:02d}T09:30:00Z",
-                           "regions": [{"id": "region-a", "provider": "huawei", "nodes_requested": 3, "nodes_ready": 3}], "fresh": True},
+                           "regions": [{"id": "region-a", "provider": "cloud-a", "nodes_requested": 3, "nodes_ready": 3}], "fresh": True},
              "artifacts": {"charts": [{"region": "region-a", "namespace": "flux-system", "release": "bp-cilium",
                                        "chart": "bp-cilium", "version": "1.4.20", "pinned": "1.4.20"}],
                            "images": [{"region": "region-a", "ref": "ghcr.io/openova-io/openova/catalyst-api:aaaaaaa",
@@ -1357,12 +1357,12 @@ def self_test():
 
     def flown(kinds, at="2026-11-20T05:55:00Z"):
         return dict(wiped, provision=dict(wiped["provision"], preflight={"measured_at": at, "kinds": kinds}))
-    counted = [{"kind": "networks", "provider": p, "used": 1, "allowed": 5, "leftovers": 0} for p in ("huawei", "aws")] + [{"kind": "dns_records"}]
+    counted = [{"kind": "networks", "provider": p, "used": 1, "allowed": 5, "leftovers": 0} for p in ("cloud-a", "cloud-b")] + [{"kind": "dns_records"}]
     r = validate_record(flown(counted), mv)
     check("CONTROL: a record with the numbers of the flight checklist, one kind in two clouds, is valid", r == [], r)
     r = validate_record(flown([]), mv)
     check("record: pre-flight numbers of no kind are refused", has(r, "provision.preflight.kinds: must not be empty"), r)
-    r = validate_record(flown(counted + [{"kind": "networks", "provider": "aws", "leftovers": 0}]), mv)
+    r = validate_record(flown(counted + [{"kind": "networks", "provider": "cloud-b", "leftovers": 0}]), mv)
     check("record: a kind listed twice for one cloud in the pre-flight numbers is refused",
           has(r, "provision.preflight.kinds[3].kind: networks is listed twice"), r)
     r = validate_record(flown([{"kind": "", "leftovers": 0}]), mv)
