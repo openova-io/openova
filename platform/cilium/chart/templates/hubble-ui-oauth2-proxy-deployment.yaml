@@ -44,6 +44,20 @@ Gated by auth=oidc AND enabled AND a resolvable hostname.
 {{- if not $sovFQDN -}}
 {{- fail "catalystOverlay.hubbleUI.auth=oidc requires sovereignFQDN (or a hubble.<fqdn> hostname) so oauth2-proxy can build the OIDC issuer URL" -}}
 {{- end -}}
+# The page the gate shows when somebody does not get in.
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: hubble-ui-oauth2-proxy-pages
+  namespace: {{ $ov.serviceRef.namespace | quote }}
+  labels:
+    app.kubernetes.io/name: bp-cilium
+    app.kubernetes.io/component: hubble-ui-oauth2-proxy
+    catalyst.openova.io/blueprint: bp-cilium
+    catalyst.openova.io/blueprint-version: {{ .Chart.Version | quote }}
+data:
+  error.html: {{ .Files.Get "files/gate-error.html" | quote }}
+---
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -65,6 +79,9 @@ spec:
       labels:
         app.kubernetes.io/name: bp-cilium
         app.kubernetes.io/component: hubble-ui-oauth2-proxy
+      annotations:
+        # The proxy reads its page once, at the start.
+        checksum/pages: {{ .Files.Get "files/gate-error.html" | sha256sum | quote }}
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -117,6 +134,10 @@ spec:
             - --set-xauthrequest=true
             - --reverse-proxy=true
             - --whitelist-domain={{ $hostname }}
+            # The proxy's own limit of 15 minutes is shorter than a code by mail may
+            # take. Whoever still comes too late reads what to do.
+            - --cookie-csrf-expire=1h
+            - --custom-templates-dir=/etc/openova/pages
             # The log holds no request address: its query can carry a one-time code
             # or a token. The first format is the program's default without
             # RequestURI (there is no variable for the path alone). The second
@@ -196,9 +217,17 @@ spec:
             periodSeconds: 30
           resources:
             {{- toYaml $proxy.resources | nindent 12 }}
+          volumeMounts:
+            - name: pages
+              mountPath: /etc/openova/pages
+              readOnly: true
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
             capabilities:
               drop: ["ALL"]
+      volumes:
+        - name: pages
+          configMap:
+            name: hubble-ui-oauth2-proxy-pages
 {{- end -}}

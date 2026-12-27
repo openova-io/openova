@@ -590,7 +590,7 @@ data:
         */ -}},
         {
           "clientId": "grafana",
-          "name": "Grafana (Tier-1 silent-SSO)",
+          "name": "Grafana",
           "description": "G117.5 #2744 — observability UI silent-SSO via catalyst-pin broker.",
           "enabled": true,
           "publicClient": false,
@@ -627,7 +627,7 @@ data:
         },
         {
           "clientId": "gitea",
-          "name": "Gitea (Tier-1 silent-SSO)",
+          "name": "Gitea",
           "description": "G117.5 #2744 — code-host silent-SSO via catalyst-pin broker.",
           "enabled": true,
           "publicClient": false,
@@ -664,7 +664,7 @@ data:
         },
         {
           "clientId": "harbor",
-          "name": "Harbor (Tier-1 silent-SSO)",
+          "name": "Harbor",
           "description": "G117.5 #2744 — registry UI silent-SSO via catalyst-pin broker. EXT_ENDPOINT in Harbor core ConfigMap MUST match the registry.<sov-fqdn> redirectUri.",
           "enabled": true,
           "publicClient": false,
@@ -701,7 +701,7 @@ data:
         },
         {
           "clientId": "openbao",
-          "name": "OpenBao (Tier-1 silent-SSO)",
+          "name": "OpenBao",
           "description": "G117.5 #2744 — secrets-manager UI silent-SSO via catalyst-pin broker. CLI loopback included for `bao login -method=oidc`.",
           "enabled": true,
           "publicClient": false,
@@ -760,7 +760,7 @@ data:
         */ -}},
         {
           "clientId": "guacamole",
-          "name": "Apache Guacamole (Tier-2 silent-SSO)",
+          "name": "Apache Guacamole",
           "description": "G117.5 #2744 — remote-desktop gateway silent-SSO via catalyst-pin broker. Guacamole webapp redirects to /; the client secret is a value generated in the store.",
           "enabled": true,
           "publicClient": false,
@@ -816,7 +816,7 @@ data:
         },
         {
           "clientId": "powerdns-admin",
-          "name": "PowerDNS-Admin (Tier-2 silent-SSO)",
+          "name": "PowerDNS-Admin",
           "description": "#3741/#3852 DNS UI silent-SSO via bp-oidc-gate. Registers BOTH /oauth2/callback (gate) + /oidc/authorized (PDA authlib) — #3741 over-stripped the latter, causing KC 'Invalid parameter: redirect_uri'.",
           "enabled": true,
           "publicClient": false,
@@ -872,7 +872,7 @@ data:
         },
         {
           "clientId": "hubble-ui",
-          "name": "Cilium Hubble UI (Tier-2 silent-SSO)",
+          "name": "Cilium Hubble UI",
           "description": "G117.5 #2744 — network observability UI silent-SSO via catalyst-pin broker. Pre-declared for the planned oauth2-proxy sidecar in front of hubble-ui.",
           "enabled": true,
           "publicClient": false,

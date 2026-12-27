@@ -68,7 +68,8 @@ data:
   client.json: |
     {
       "clientId": {{ $cid | quote }},
-      "name": {{ printf "OIDC gate — %s" $inst.name | quote }},
+      {{- /* The sign-in page shows this name to the person who signs in. */}}
+      "name": {{ $inst.displayName | default ($inst.name | replace "-" " " | title) | quote }},
       "enabled": true,
       "publicClient": false,
       "standardFlowEnabled": true,
@@ -206,6 +207,18 @@ spec:
         property: cookie_secret
 {{- end }}
 ---
+# ── the page the gate shows when somebody does not get in ──────────────
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ printf "%s-pages" $gateName | quote }}
+  namespace: {{ $root.Release.Namespace }}
+  labels:
+    {{- include "bp-oidc-gate.labels" $root | nindent 4 }}
+    catalyst.openova.io/component: {{ $gateName | quote }}
+data:
+  error.html: {{ $root.Files.Get "files/gate-error.html" | quote }}
+---
 # ── oauth2-proxy Deployment ────────────────────────────────────────────
 apiVersion: apps/v1
 kind: Deployment
@@ -230,6 +243,9 @@ spec:
         {{- /* ACC-250: a gate of another region's host, which dials that region's controller through the mesh. */}}
         catalyst.openova.io/peer-gate: {{ $inst.peerGate | quote }}
         {{- end }}
+      annotations:
+        # The proxy reads its page once, at the start.
+        checksum/pages: {{ $root.Files.Get "files/gate-error.html" | sha256sum | quote }}
     spec:
       securityContext:
         runAsNonRoot: true
@@ -277,6 +293,10 @@ spec:
             - --set-xauthrequest=true
             - --reverse-proxy=true
             - --whitelist-domain={{ $hostname }}
+            # The proxy's own limit of 15 minutes is shorter than a code by mail may
+            # take. Whoever still comes too late reads what to do.
+            - --cookie-csrf-expire=1h
+            - --custom-templates-dir=/etc/openova/pages
             # The log holds no request address: its query can carry a one-time code
             # or a token. The first format is the program's default without
             # RequestURI (there is no variable for the path alone). The second
@@ -330,6 +350,14 @@ spec:
               drop: ["ALL"]
           resources:
             {{- toYaml $root.Values.resources | nindent 12 }}
+          volumeMounts:
+            - name: pages
+              mountPath: /etc/openova/pages
+              readOnly: true
+      volumes:
+        - name: pages
+          configMap:
+            name: {{ printf "%s-pages" $gateName | quote }}
 ---
 # ── Service ────────────────────────────────────────────────────────────
 apiVersion: v1

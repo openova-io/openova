@@ -122,6 +122,8 @@ page="$(name="$pages" yq 'select(.kind == "ConfigMap" and .metadata.name == stre
 [ "$page" = "$(cat "$chart_dir/files/gate-error.html")" ] || fail "the ConfigMap $pages does not hold the page of the chart"
 got="$(pod '.spec.template.metadata.annotations["checksum/pages"]')"
 [ "$got" = "$(sha256sum <"$chart_dir/files/gate-error.html" | cut -d' ' -f1)" ] || fail "a changed page does not start the proxy again"
+got="$(yq -p json -o yaml '.name' <<<"$client")"
+[ "$got" = Agenity ] || fail "the sign-in page would name the application '$got', not 'Agenity'"
 
 echo "[gate-proxy-hardening] Case 8: the proxy has no argument that is not known here"
 got="$(sed -n 's/^--\([a-z0-9-]*\).*/\1/p' <<<"$args" | sort -u | xargs)"

@@ -25,6 +25,7 @@ DELETE /api/v1/sovereigns/{id}/k8s/{kind}/{ns}/{name} handler.(*Handler).HandleK
 DELETE /api/v1/sovereigns/{id}/keycloak/groups/{groupId} handler.(*Handler).HandleKeycloakGroupsDelete-fm 3
 DELETE /api/v1/sovereigns/{id}/schedules/{ns}/{name} handler.(*Handler).HandleScheduleDelete-fm 3
 GET /api/v1/actions/executions/{execId}/logs handler.(*Handler).GetExecutionLogs-fm 3
+GET /api/v1/auth/application signinapp.(*Handler).HandleName-fm 1
 GET /api/v1/auth/callback main.(func literal) 1
 GET /api/v1/auth/magic main.(func literal) 1
 GET /api/v1/auth/pin/issue/{requestId} signinmail.HandleLateFailure 1

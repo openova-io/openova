@@ -86,7 +86,7 @@ data:
   client.json: |
     {
       "clientId": {{ $cid | quote }},
-      "name": {{ printf "Agenity SSO gate — %s" $cid | quote }},
+      "name": "Agenity",
       "enabled": true,
       "publicClient": false,
       "standardFlowEnabled": true,
