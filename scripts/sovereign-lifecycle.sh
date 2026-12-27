@@ -12,6 +12,7 @@
 #   * for .github/workflows/release-flight.yaml, whose one rule is that everything that can refuse the fire is checked
 #     before the wipe: standing, target, record, rules, request-body, nodes, certs, preflight, cloudinit-log and store
 #     before it; wipe-result, sweep and fire after it (resume-check first on a resume); wait-ready, kubeconfig(-match)
+#   * requested -> for .github/workflows/foundation-gate.yaml: nodes and providers from the record of an installation
 # The capture relies on the control-plane self-uploading its log (#3132); on
 # kom4dc the log cannot be pulled (no console-output API, no reachable sshd), so
 # this is the only forensic for a Phase-1 failure. Refs #3132.
@@ -746,7 +747,7 @@ nodes() {
   list="$(jq -er '[.regions[].provider] | if length > 0 and all(.[]; type == "string" and test("^[a-z0-9-]+$")) then unique | .[] else error("") end' "$f" 2>/dev/null)" \
     || { echo "NODES NOT MEASURED: a region of the body names no provider" >&2; return 3; }
   while IFS= read -r p; do
-    said="$(pack_nodes "$p")" || { echo "NODES NOT MEASURED: infra/providers/${p} of ${PREFLIGHT_PRODUCT_ROOT:-$REPO_ROOT} does not name one region label, one control-plane count and one worker count" >&2; return 3; }
+    said="$(pack_nodes "$p")" || { echo "NODES NOT MEASURED: the tooling does not know the provider ${p}: infra/providers/${p} of ${PREFLIGHT_PRODUCT_ROOT:-$REPO_ROOT} does not name one region label, one control-plane count and one worker count" >&2; return 3; }
     packs="$(jq -c --arg p "$p" --arg s "$said" '.[$p] = ($s | split(" ") | {pre: .[0], cp: .[1], w: (.[2] | tonumber)})' <<<"$packs")" || return 3
   done <<<"$list"
   jq -er --argjson packs "$packs" '[.regions[] | $packs[.provider] as $m
@@ -762,6 +763,35 @@ providers() {
   local ids
   ids="$(nodes "$@")" || return
   jq -er --arg ids "$ids" '[($ids | split(",")), .regions] | transpose | map("\(.[0] | split("=")[0])=\(.[1].provider)") | join(",")' "$1"
+}
+
+# requested <deployment id> — the gate inputs of nodes and providers from the installation's own record, for a gate run at
+# which nobody gives them: the request the deployment was created from (.request of the record catalyst-api on the parent
+# keeps; every credential in it is redacted before it is stored), read with the kubeconfig GATE_PARENT_KUBECONFIG as
+# scripts/check-zero-change-plan.sh reads it. A region that names no provider has the one of the request. Prints
+# "nodes=<value>" and "providers=<value>". A value given by hand (NODES_REQUESTED, PROVIDERS_REQUESTED) wins, each on its
+# own; with both given the parent is not read. Exit 2: usage; 3: a value that was not given is not measured: it is
+# printed empty, never as zero, and the reason is on standard error.
+requested() {
+  local id="${1:-}" n="${NODES_REQUESTED:-}" p="${PROVIDERS_REQUESTED:-}" t why=""
+  [ "$#" -le 1 ] || { echo "usage: $0 requested <deployment id>" >&2; return 2; }
+  if [ -z "$n" ] || [ -z "$p" ]; then
+    t="$(umask 077; mktemp)" || return 3
+    if [ -z "$id" ]; then why="no deployment id is given"
+    elif ! [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]]; then why="the deployment id is not of the form letters, digits and hyphens"
+    elif [ ! -s "${GATE_PARENT_KUBECONFIG:-}" ]; then why="no kubeconfig of the parent is given (GATE_PARENT_KUBECONFIG)"
+    # shellcheck disable=SC2016 # the Pod expands its own variable and the argument
+    elif ! kubectl --kubeconfig "$GATE_PARENT_KUBECONFIG" --request-timeout=60s -n catalyst exec deploy/catalyst-api -- \
+      sh -c 'cat "${CATALYST_DEPLOYMENTS_DIR:-/var/lib/catalyst/deployments}/$1.json"' sh "$id" 2>/dev/null \
+      | jq -ce '.request | (.provider // "") as $p | {regions: [.regions[] | if (.provider // "") == "" then .provider = $p else . end]}' > "$t" 2>/dev/null; then
+      why="the parent gives no record with a request and its regions for deployment ${id}"
+    elif [ -z "$n" ] && ! n="$(nodes "$t")"; then why="the request of deployment ${id} does not say its nodes"
+    elif [ -z "$p" ] && ! p="$(providers "$t")"; then why="the request of deployment ${id} does not say its regions"
+    fi
+    rm -f "$t"
+  fi
+  printf 'nodes=%s\nproviders=%s\n' "$n" "$p"
+  [ -z "$why" ] || { echo "REQUEST NOT MEASURED: ${why}" >&2; return 3; }
 }
 
 # writes <file> [canon] — every line of <file> that makes a write call, in any form: a method POST, PUT, PATCH or DELETE
@@ -1199,6 +1229,35 @@ self_test() {
     && echo "ok   nodes: the regions of a body on two providers count as their own modules make them" || { echo "FAIL nodes on two providers: $got"; failed=1; }
   jq -c 'del(.regions[1].controlPlaneSize)' "$d/n4.json" > "$d/n5.json"
   PREFLIGHT_PRODUCT_ROOT="$d/root" case_ "nodes: a region without the control-plane size its module needs is not measured" 3 "" nodes "$d/n5.json"
+  # requested: the same values from the record of the deployment. The stand-in for kubectl gives STUB_KUBECTL_DOC.
+  req_() { # req_ <name> <wanted exit> <wanted standard output, the two lines joined by a space> <wanted words on standard error>
+    got="$(PATH="$d/bin:$PATH" PREFLIGHT_PRODUCT_ROOT="$d/root" STUB_KUBECTL_DOC="$d/rec.json" GATE_PARENT_KUBECONFIG="${PK-$d/ka}" requested "${ID-aa11}" 2> "$d/err")"; r=$?
+    if [ "$r" = "$2" ] && [ "${got//$'\n'/ }" = "$3" ] && grep -q -F -- "$4" "$d/err" && { [ "$2" != 0 ] || [ ! -s "$d/err" ]; }; then echo "ok   requested: $1"
+    else echo "FAIL requested: $1: exit $r, $got, $(cat "$d/err")"; failed=1; fi
+  }
+  : > "$d/err"; local r
+  local n1="nodes=px-ra-rtz-prod=7,px-cb-rtz-prod=5" p1="providers=px-ra-rtz-prod=p1,px-cb-rtz-prod=p1"
+  local n4="nodes=px-ra-rtz-prod=7,py-rb-rtz-prod=4,py-rc-rtz-prod=1" p4="providers=px-ra-rtz-prod=p1,py-rb-rtz-prod=p3,py-rc-rtz-prod=p3"
+  jq -c '{id: "aa11", request: .}' "$d/nb.json" > "$d/rec.json"; req_ "the record of an installation on one provider" 0 "$n1 $p1" ""
+  jq -c '{id: "aa11", request: {provider: "p1", regions: [.regions[] | del(.provider)]}}' "$d/nb.json" > "$d/rec.json"
+  req_ "a region that names no provider has the one of the request" 0 "$n1 $p1" ""
+  jq -c '{id: "aa11", request: .}' "$d/n4.json" > "$d/rec.json"; req_ "the record of an installation on two providers, another count per region" 0 "$n4 $p4" ""
+  NODES_REQUESTED="x=9" req_ "the nodes given by hand win, the providers come from the record" 0 "nodes=x=9 $p4" ""
+  PROVIDERS_REQUESTED="x=p9" req_ "the providers given by hand win, the nodes come from the record" 0 "$n4 providers=x=p9" ""
+  PK="" ID="" NODES_REQUESTED="x=9" PROVIDERS_REQUESTED="x=p9" req_ "with both given by hand nothing is read" 0 "nodes=x=9 providers=x=p9" ""
+  ID="" req_ "no deployment id is not measured" 3 "nodes= providers=" "no deployment id is given"
+  ID="../aa11" req_ "an id with a path in it is refused" 3 "nodes= providers=" "not of the form"
+  PK="" NODES_REQUESTED="x=9" req_ "without access to the parent the value given by hand stays" 3 "nodes=x=9 providers=" "no kubeconfig of the parent"
+  jq -c '{id: "aa11", request: .}' "$d/n3.json" > "$d/rec.json"
+  req_ "a provider the tooling does not know is named and gives no number" 3 "nodes= providers=" "the tooling does not know the provider p2"
+  echo '{"id":"aa11"}' > "$d/rec.json"; req_ "a record without a request is not measured" 3 "nodes= providers=" "no record with a request"
+  rm -f "$d/rec.json"; req_ "a record that cannot be read is not measured" 3 "nodes= providers=" "no record with a request"
+  # The gate workflow hands the suite what requested printed, and a value given at dispatch before it.
+  local gate="$REPO_ROOT/.github/workflows/foundation-gate.yaml"
+  if grep -q -F 'bash scripts/sovereign-lifecycle.sh requested "$DEPLOYMENT_ID"' "$gate" \
+    && grep -q -F 'ACCEPT_NODES_REQUESTED: ${{ inputs.nodes_requested || steps.requested.outputs.nodes }}' "$gate" \
+    && grep -q -F 'ACCEPT_PROVIDERS_REQUESTED: ${{ inputs.providers_requested || steps.requested.outputs.providers }}' "$gate"; then
+    echo "ok   requested: the gate workflow hands its values to the suite"; else echo "FAIL requested: the gate workflow does not hand its values to the suite"; failed=1; fi
   # The modules of this tree: a body with one region of each that counts alone gives the same counts, joined.
   local m one="" both="[]" mods=0
   for m in "$REPO_ROOT"/infra/providers/*/main.tf; do
@@ -1269,6 +1328,7 @@ case "${1:-}" in
   preflight)    shift; preflight "$@" ;;
   nodes)        shift; nodes "$@" ;;
   providers)    shift; providers "$@" ;;
+  requested)    shift; requested "$@" ;;
   target)       shift; target "$@" ;;
   record)       shift; record "$@" ;;
   certs)        shift; certs "$@" ;;
@@ -1280,7 +1340,7 @@ case "${1:-}" in
   --self-test) self_test ;;
   *) echo "usage: $0 {fire <subdomain> [pool] | wipe <id> [fqdn [decommission flags]] | capture <id> | sweep <id>"
      echo "          | standing | wipe-result <id> | wait-ready <id> | kubeconfig <id> a|b | kubeconfig-match <id> <a> <b> | --self-test"
-     echo "          | rules week|kept|due|window ... | request-body <subdomain> [pool] | preflight <subdomain> [pool] | nodes <body file> | providers <body file>"
+     echo "          | rules week|kept|due|window ... | request-body <subdomain> [pool] | preflight <subdomain> [pool] | nodes <body file> | providers <body file> | requested <id>"
      echo "          | target flight|resume <id> | record [<id>] | certs <body file> | cloudinit-log <id> [<dir>] | store <dir> | stored <id> <dir>"
      echo "          | resume-check <dir> <candidate id> | unseal <sealed file> <out file>}"
      echo "  fire needs PREV_ID=<last wiped id> with a clean sweep; wipe ALWAYS captures first."; exit 2 ;;

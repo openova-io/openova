@@ -45,10 +45,10 @@ on:
         description: The pre-flight result of the flight, as it printed it.
         default: ''
       nodes_requested:
-        description: The nodes the fire body requested, as the flight printed it.
+        description: "The nodes the fire body requested, as the flight printed it. Empty: read from the record of the deployment."
         default: ''
       providers_requested:
-        description: "The provider the deployment request names, per region id: <regionA>=<provider>,<regionB>=<provider>. An installation in two clouds must state it; empty: every region must report the provider of the first."
+        description: "The provider the deployment request names, per region id: <regionA>=<provider>,<regionB>=<provider>. Empty: read from the record of the deployment; without one every region must report the provider of the first."
         default: ''
       capabilities:
         description: The capabilities the gate run declares (comma-separated).
