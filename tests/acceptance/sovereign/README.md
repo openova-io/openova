@@ -645,3 +645,4 @@ internal/wordpress         installer form, REST writes, anonymous reads, unique 
 ```
 
 Stdlib only, Go 1.23. Unit tests: `cd tests/acceptance/sovereign && go test ./...`.
+With the race detector, in the parts the check round runs: `scripts/acceptance-race.sh <part> 4`.
