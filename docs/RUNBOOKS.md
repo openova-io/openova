@@ -710,7 +710,7 @@ curl -s -u "emrahbaysal:${TOKEN}" -o /dev/null -w "ghcr.io/v2/ HTTP %{http_code}
 
 ### 2.13 SSO operations — 3-hop Tier-3 silent chain (per-Org realm → sovereign realm → catalyst-pin)
 
-For Sovereigns hosting multiple Organizations with per-Org Keycloak realms (G117.5 W2.C4 #2744). Each per-Org realm federates to the central `sovereign` realm via a `sovereign-broker` `keycloak-oidc` IdP, and the sovereign realm itself federates to `catalyst-pin` per G113 #2725. Result: a user who has a PIN-verified Catalyst session lands silently into every Tier-3 app under their Org with NO username/password form anywhere in the chain.
+Every Organization has a Keycloak realm of its own, named after its slug. The organization-controller makes it, puts every piece back that differs, removes it with the Organization, and reports it in `status.perOrgRealm` and in the condition `PerOrgRealmProvisioned` ([ADR-0050](adr/0050-every-organization-has-a-realm-of-its-own-kept-by-the-organization-controller.md)). The realm federates to the central `sovereign` realm via a `sovereign-broker` `keycloak-oidc` IdP, and the sovereign realm itself federates to `catalyst-pin` per G113 #2725. Result: a person of the Organization (its `spec.owners`) with a PIN-verified Catalyst session lands silently in every application of that Organization, with no username/password form anywhere in the chain. Anybody else gets an error page: a realm makes no account at sign-in.
 
 #### Architecture
 
@@ -718,7 +718,7 @@ For Sovereigns hosting multiple Organizations with per-Org Keycloak realms (G117
 |---|---|---|
 | 0 (app start) | `https://<app>.<org>.<sov-fqdn>/<sso-login-path>` | App's OIDC-redirect; configured per-app at chart level |
 | 1 (into Org realm) | `https://auth.<sov-fqdn>/realms/<org>/protocol/openid-connect/auth?client_id=<app>&…` | App's OIDC discovery URL specifies `iss=https://auth.<sov>/realms/<org>` |
-| 2 (Org IDR → broker) | `https://auth.<sov-fqdn>/realms/<org>/broker/sovereign-broker/login?session_code=…&client_id=…&tab_id=…` | Org realm's IDR auto-303s here because `defaultProvider=sovereign-broker` (bp-keycloak 1.4.12 baked) |
+| 2 (Org IDR → broker) | `https://auth.<sov-fqdn>/realms/<org>/broker/sovereign-broker/login?session_code=…&client_id=…&tab_id=…` | Org realm's IDR auto-303s here because `defaultProvider=sovereign-broker` (the flow `organization sign-in`, set by the organization-controller) |
 | 3 (broker → sovereign realm) | `https://auth.<sov-fqdn>/realms/sovereign/protocol/openid-connect/auth?…` | `sovereign-broker` IdP federates to sovereign realm |
 | 4 (sovereign IDR → catalyst-pin) | `https://auth.<sov-fqdn>/realms/sovereign/broker/catalyst-pin/login?session_code=…` | Sovereign realm's IDR auto-303s here because `defaultProvider=catalyst-pin` (PR #2730) |
 | 5 (catalyst-pin → catalyst-api) | `https://api.<sov-fqdn>/oidc/auth?…` | KC's broker call to catalyst-api `/oidc/auth` |
@@ -750,6 +750,11 @@ sequenceDiagram
 ```bash
 SOV=hw86.omani.works
 ORG=acme
+# Hops 3 and 4 read the admin API: ADMIN_TOKEN is the access token of an administrator of the Keycloak.
+
+# Hop 0: what the controller reports of the realm; not True = read the message, it names the piece
+kubectl get organization ${ORG} -o json \
+  | jq '{realm: .status.perOrgRealm, condition: (.status.conditions[] | select(.type=="PerOrgRealmProvisioned"))}'
 
 # Hop 1: confirm Org realm discovery doc is live and issuer points back to itself
 curl -sf "https://auth.${SOV}/realms/${ORG}/.well-known/openid-configuration" | jq .issuer
@@ -758,16 +763,8 @@ curl -sf "https://auth.${SOV}/realms/${ORG}/.well-known/openid-configuration" | 
 # Hop 2: confirm Org realm IDR delegates to sovereign-broker (no login form)
 curl -sk -I "https://auth.${SOV}/realms/${ORG}/protocol/openid-connect/auth?client_id=${ORG}-broker&response_type=code&scope=openid&redirect_uri=https%3A%2F%2Fexample.invalid%2Fcb&state=x"
 # Expect: HTTP 302/303 with `Location` containing `/broker/sovereign-broker/`
-# FAILURE MODE: HTTP 200 with HTML body = IDR config didn't bind. Re-check
-# bp-keycloak 1.4.12 deployed; if needed apply the runtime fix:
-#   ADMIN_TOKEN=$(...mint admin token...)
-#   EXEC_ID=$(curl -sf -H "Authorization: Bearer ${ADMIN_TOKEN}" \
-#     "https://auth.${SOV}/admin/realms/${ORG}/authentication/flows/browser/executions" \
-#     | jq -r '.[] | select(.providerId=="identity-provider-redirector") | .id')
-#   curl -sf -X POST "https://auth.${SOV}/admin/realms/${ORG}/authentication/executions/${EXEC_ID}/config" \
-#     -H "Authorization: Bearer ${ADMIN_TOKEN}" \
-#     -H "Content-Type: application/json" \
-#     -d '{"alias":"sovereign-broker-redirector","config":{"defaultProvider":"sovereign-broker"}}'
+# FAILURE MODE: HTTP 200 with HTML body = the sign-in flow is not the controller's. Nothing is repaired by
+# hand: the condition of hop 0 says why the controller could not write it.
 
 # Hop 3: verify sovereign-broker IdP exists in the Org realm
 curl -sf -H "Authorization: Bearer ${ADMIN_TOKEN}" \
@@ -781,11 +778,6 @@ curl -sf -H "Authorization: Bearer ${ADMIN_TOKEN}" \
   "https://auth.${SOV}/admin/realms/sovereign/clients?clientId=${ORG}-broker" \
   | jq '.[0] | {clientId, redirectUris}'
 # Must show: clientId="<org>-broker", redirectUris=["https://auth.${SOV}/realms/${ORG}/broker/sovereign-broker/endpoint"]
-
-# Hop 5: verify OpenBao path holds the broker secret
-kubectl exec -n openbao openbao-0 -- env VAULT_TOKEN="${ROOT}" \
-  bao kv get -format=json kv/org/${ORG}/keycloak/sovereign-broker-secret \
-  | jq '.data.data | {client_id, redirect_uri, org_slug}'
 
 # Hops 4-6: full headed Playwright probe (driven from bastion or laptop)
 SOV_FQDN=${SOV} ORG_A=acme ORG_B=beta-org \
@@ -806,22 +798,23 @@ JWKS_B=$(curl -sf "https://auth.${SOV}/realms/beta-org/.well-known/openid-config
 
 #### When the chain breaks
 
+The controller reads every piece of the realm once an hour and at every change of the Organization, and writes back what differs. So a piece changed by hand comes back by itself, and a fault that stays is named in the condition.
+
 | Symptom | Likely root cause | Fix |
 |---|---|---|
-| Hop 2 returns 200 with HTML login form | Org realm IDR has no `defaultProvider` config bound | Apply runtime fix above OR re-deploy bp-keycloak 1.4.12+ |
-| Hop 3 returns `IDENTITY_PROVIDER_LOGIN_ERROR error="invalidRequestMessage"` | sovereign-broker IdP `clientSecret` mismatch with sovereign-realm `<org>-broker` Client `secret` | bp-sso-bridge re-tick will re-sync (deterministic helper guarantees same value); or manual PUT both ends with the value from OpenBao `kv/org/<slug>/keycloak/sovereign-broker-secret` |
-| Hop 4 returns HTTP 200 with `Verify Existing Account by Email` | `firstBrokerLoginFlowAlias` not switched to `first broker login auto link` (KC SMTP failure) | Verify Org realm imports the auto-link flow (bp-keycloak 1.4.12 ships it); else POST update via Admin API |
-| id_token has no `groups` claim → app authz fails | `groups` clientScope missing from the per-Org realm | Verify chart 1.4.12 render emits `clientScopes[].name=='groups'`; re-import realm if missing |
-| Org-A token accepted by Org-B app | OIDC issuer-check disabled at the app, OR both Orgs accidentally federated into the same realm | Re-check `kc_oidc_issuer_url` per-app; verify chart `tenantRealms[].slug` are distinct |
+| An application answers "closed" (503) and its Application has `IdentityValues=False` | The realm of the Organization is not Ready, so the application was given no sign-in address | Read `PerOrgRealmProvisioned` of the Organization: `RealmFailed` names the piece and the answer of Keycloak, `RealmDisabled` says the switch `perOrgRealmEnabled` is off |
+| `RealmFailed` with "is not this Organization's" | A realm or a `<org>-broker` client of that name exists that the controller did not make | It is left as it is on purpose. Find out whose it is, then remove or rename it |
+| Hop 2 returns 200 with an HTML login form | The realm's browser flow is not the controller's | Same condition; the next pass binds the flow again |
+| Hop 3 returns `IDENTITY_PROVIDER_LOGIN_ERROR error="invalidRequestMessage"` | The secret of the client `<org>-broker` and the one the identity provider holds differ | The next pass writes the identity provider again from the client |
+| After the PIN the person gets Keycloak's error page in the realm of the Organization | The person is not in `spec.owners` of the Organization. An invitation on the console's Team page is not that list | Add the person to `spec.owners`; the account follows within seconds |
+| id_token has no `groups` claim → app authz fails | The application's client was registered without the scope `groups` | Correct the application's registration (`sso.openova.io/app-registration`); the realm has the scope |
+| The log of the sso-bridge says "no access to realm ... yet; deferring" | The controller has not stored the secret of the realm's client `application-registrar` in OpenBao | Read the condition: the registrar client is the realm's last piece |
 
-#### Adding a new Org at runtime (without operator manual)
+#### Adding a new Organization
 
-For a fresh prov, populate `bp-keycloak`'s `tenantRealms[]` via the per-cluster Sovereign overlay BEFORE bootstrap-kit reconciles. For an existing prov, two paths:
+Nothing is done by hand and no overlay is changed: the realm is made when the Organization is, and removed with it, together with its accounts.
 
-1. **Chart-mediated** (idempotent, recommended): add the entry to the Sovereign overlay's HelmRelease values for `bp-keycloak`, commit + push → Flux reconciles → bp-keycloak emits the new per-Org ConfigMap → bp-sso-bridge picks it up on next tick (≤60s).
-2. **Operator-emergency** (when overlay path is blocked): `kubectl apply` a hand-crafted ConfigMap in the `keycloak` namespace with label `catalyst.openova.io/per-org-realm=true` + label `catalyst.openova.io/org-slug=<slug>` + data `org-realm.json: <full realm import JSON>`. bp-sso-bridge picks it up the same way. (Note: chart re-reconciles will OVERWRITE manual ConfigMaps if the slug is also in `tenantRealms[]` — keep them in sync.)
-
-Reference: G117.5 W2.C4 #2744. Memory: `feedback_g117_per_org_realm_2hop_pitfalls.md` (gotchas + edge cases).
+Reference: ADR-0050; G117.5 W2.C4 #2744.
 
 ### 2.15 Leaked Organization database passwords (2026-05)
 

@@ -138,16 +138,17 @@ type Reconciler struct {
 	// pre-#5364 behavior. Interface for testability + nil-safety.
 	TenantEventPublisher TenantEventPublisher
 
-	// PerOrgRealmEnabled gates the per-Org Keycloak realm auto-wiring
-	// (#3084 Part 2). When true, Reconcile find-or-creates a realm named
-	// after the Org slug (alongside the always-on Sovereign-realm group)
-	// and the finalizer tears it down on Org delete. Defaults to false
-	// (cmd/main.go reads CATALYST_PER_ORG_REALM_ENABLED with
-	// envBoolDefaultFalse: unset == disabled); the unit-test Reconciler
-	// leaves it false unless a test opts in. When false the controller
-	// surfaces status.perOrgRealm.state=Disabled, and an Organization that
-	// asks for a realm profile gets RealmProfileApplied=False, RealmDisabled.
+	// PerOrgRealmEnabled turns the Organization's own realm on (ADR-0050):
+	// Reconcile then keeps the realm named after the slug through Realms, and
+	// the finalizer erases it when the Organization is deleted. When false the
+	// controller surfaces status.perOrgRealm.state=Disabled, and an
+	// Organization that asks for a realm profile gets
+	// RealmProfileApplied=False, RealmDisabled.
 	PerOrgRealmEnabled bool
+
+	// Realms writes and reads back the realms of Organizations. Required when
+	// PerOrgRealmEnabled is true.
+	Realms OrganizationRealms
 
 	// AgentSpaceEnabled says whether the agent-space Deployment
 	// (AgentSpaceReconciler, AIP-204) is installed: the chart passes
@@ -723,12 +724,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return fail("KeycloakGroupMembersFailed", err.Error())
 	}
 
-	// 1b. Per-Org Keycloak realm (#3084 Part 2). Find-or-create a realm
-	// named after the Org slug so Tier-3 per-Org SSO has its own
-	// isolation boundary (distinct from the Sovereign-realm group above).
-	// The realm is auth-critical — a hard failure fails the whole
-	// reconcile so it requeues (unlike iac-bootstrap which is non-fatal).
-	// When the feature flag is off this returns State=Disabled / ok=true.
+	// 1b. The Organization's own realm (ADR-0050), after the members above:
+	// EnsureGroupMembers has created every person of the roster in the
+	// Sovereign realm, whose verified address the realm's sign-in links to.
+	// Applications sign in with the realm, so a failure fails the reconcile,
+	// which is tried again. Switched off, it returns State=Disabled, ok=true.
 	realmStatus, realmOK := r.reconcilePerOrgRealm(ctx, &org)
 	if !realmOK {
 		return fail("PerOrgRealmFailed", realmStatus.LastError)
@@ -1229,8 +1229,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// asking again every 30 seconds. A Ready or observedGeneration change of a
 	// HelmRelease labelled openova.io/organization=<slug> (the vCluster HR) and
 	// a Programmed change of the console Gateway enqueue the Org at once
-	// (organization_watches.go). A steady-state (Ready) Org needs no periodic
-	// requeue: the Organization watch re-triggers on spec changes.
+	// (organization_watches.go). The Organization watch re-triggers on spec
+	// changes. A Ready Org is read again once an hour (realmResync) for its realm
+	// alone: Keycloak announces no change of a realm.
 	//
 	// The requeue below is the safety net, ten minutes, for what no watch
 	// announces: a transient failure of the console-serving trio (#4999) or of
@@ -1251,11 +1252,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// next billing-period start). Nothing else would wake this Org then, so
 	// requeue exactly at it (plus a second, so the clock is past it) and the
 	// next render returns the quota to the grow ceiling.
+	//
+	// Keycloak announces no change of a realm to anybody, so the realm is read
+	// again after realmResync: a setting changed by hand is put back then.
+	var next time.Duration
 	if stopLifts > 0 {
-		return ctrl.Result{RequeueAfter: stopLifts + time.Second}, nil
+		next = stopLifts + time.Second
 	}
-	return ctrl.Result{}, nil
+	if r.PerOrgRealmEnabled && (next == 0 || realmResync < next) {
+		next = realmResync
+	}
+	return ctrl.Result{RequeueAfter: next}, nil
 }
+
+// realmResync is how long a change made by hand in an Organization's realm can
+// stand before the controller puts the desired state back.
+const realmResync = time.Hour
 
 // publishTenantDeleted best-effort emits the canonical `tenant.deleted` domain
 // event so the provisioning service's tenant.deleted consumer runs the SECOND

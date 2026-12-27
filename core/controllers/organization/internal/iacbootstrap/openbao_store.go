@@ -106,20 +106,11 @@ func (s *OpenBaoStore) HasToken(ctx context.Context, robot string) (bool, error)
 	defer resp.Body.Close()
 	switch resp.StatusCode {
 	case http.StatusOK:
-		var body struct {
-			Data struct {
-				CurrentVersion int `json:"current_version"`
-				Versions       map[string]struct {
-					DeletionTime string `json:"deletion_time"`
-					Destroyed    bool   `json:"destroyed"`
-				} `json:"versions"`
-			} `json:"data"`
-		}
-		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&body); err != nil {
+		version, err := liveVersion(resp.Body)
+		if err != nil {
 			return false, fmt.Errorf("openbao-store.HasToken: decode: %w", err)
 		}
-		v, ok := body.Data.Versions[strconv.Itoa(body.Data.CurrentVersion)]
-		return ok && body.Data.CurrentVersion > 0 && v.DeletionTime == "" && !v.Destroyed, nil
+		return version != "", nil
 	case http.StatusNotFound:
 		return false, nil
 	default:
@@ -163,11 +154,39 @@ func (s *OpenBaoStore) DeleteToken(ctx context.Context, robot string) error {
 	}
 }
 
-// call logs in and sends one request to mounted/<kind>/<RobotTokenPath(robot)>.
+// liveVersion reads the metadata answer of a path: the number of its current
+// version, or "" when that version is deleted or destroyed.
+func liveVersion(answer io.Reader) (string, error) {
+	var body struct {
+		Data struct {
+			CurrentVersion int `json:"current_version"`
+			Versions       map[string]struct {
+				DeletionTime string `json:"deletion_time"`
+				Destroyed    bool   `json:"destroyed"`
+			} `json:"versions"`
+		} `json:"data"`
+	}
+	if err := json.NewDecoder(io.LimitReader(answer, 1<<16)).Decode(&body); err != nil {
+		return "", err
+	}
+	current := strconv.Itoa(body.Data.CurrentVersion)
+	v, ok := body.Data.Versions[current]
+	if !ok || body.Data.CurrentVersion <= 0 || v.DeletionTime != "" || v.Destroyed {
+		return "", nil
+	}
+	return current, nil
+}
+
+// call sends one request to mounted/<kind>/<RobotTokenPath(robot)>.
 func (s *OpenBaoStore) call(ctx context.Context, robot, method, kind string, body []byte) (*http.Response, error) {
 	if !validRobot(robot) {
 		return nil, fmt.Errorf("robot name %q is not [a-z0-9-]+", robot)
 	}
+	return s.callPath(ctx, RobotTokenPath(robot), method, kind, body)
+}
+
+// callPath logs in and sends one request to mounted/<kind>/<path>.
+func (s *OpenBaoStore) callPath(ctx context.Context, path, method, kind string, body []byte) (*http.Response, error) {
 	token, err := s.login(ctx)
 	if err != nil {
 		return nil, err
@@ -176,7 +195,7 @@ func (s *OpenBaoStore) call(ctx context.Context, robot, method, kind string, bod
 	if body != nil {
 		rd = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(s.cfg.Addr, "/")+"/v1/mounted/"+kind+"/"+RobotTokenPath(robot), rd)
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(s.cfg.Addr, "/")+"/v1/mounted/"+kind+"/"+path, rd)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
 	}

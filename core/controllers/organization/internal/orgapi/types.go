@@ -240,7 +240,7 @@ type OrganizationCostSource struct {
 	// Kind is the cost-source kind, the kind a chargeback collector serves;
 	// the chargeback application marks a source of any other kind failed.
 	Kind string `json:"kind"`
-	// Region is the cloud region of the project (e.g. me-east-215).
+	// Region is the cloud region of the project, in the words of the cloud.
 	Region string `json:"region"`
 	// ProjectID is the cloud project id metered for this Organization.
 	ProjectID string `json:"projectId"`
@@ -402,14 +402,12 @@ type OrganizationStatus struct {
 	ObservedGeneration int64               `json:"observedGeneration,omitempty"`
 }
 
-// PerOrgRealmStatus surfaces the per-Org Keycloak realm provisioning
-// state (#3084 Part 2). The organization-controller find-or-creates a
-// realm named after the Org slug so Tier-3 per-Org SSO has an isolation
-// boundary distinct from the Sovereign realm (where the Keycloak GROUP
-// lives — see KeycloakGroupStatus). The controller transitions Ready on
-// a successful EnsureRealm, Failed on a hard error (with `lastError`
-// populated + a controller-runtime requeue), or Disabled when the
-// per-Org-realm feature flag is off.
+// PerOrgRealmStatus surfaces the Organization's own Keycloak realm
+// (ADR-0050), which its applications sign in with; it is not the group in the
+// Sovereign realm (KeycloakGroupStatus). Ready means that the controller read
+// the whole realm back as it should be. Failed carries the piece that could
+// not be brought there in `lastError` and is tried again. Disabled means the
+// installation keeps no realms for Organizations.
 //
 // The `realmName` equals the Org slug on success — surfaced so the
 // operator console can deep-link to `auth.<sov>/admin/<realmName>/console`.

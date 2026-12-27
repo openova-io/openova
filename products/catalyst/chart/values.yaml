@@ -702,14 +702,15 @@ controllers:
     # iter-8 Fix #42 root cause). Default matches the qa-fixtures
     # convention at templates/qa-fixtures/useraccess-qa-user1.yaml.
     userAccessNamespace: "catalyst-system"
-    # Organizations Enter-org support model (issue #3378 DoD 6). When true
-    # the org-controller's reconcilePerOrgRealm (#3101) auto-wires a
-    # dedicated Keycloak realm per Organization — the precondition for the
-    # Enter-org support session (impersonation into a sub-org's own realm).
-    # Defaults FALSE: the realm path is merged-dormant until an operator
-    # validates it on a live env and flips this in the per-Sovereign values
-    # overlay. Stays runtime-overridable per Inviolable Principle #4.
-    perOrgRealmEnabled: false
+    # Every Organization has a Keycloak realm of its own, named after its slug
+    # (ADR-0050). The organization-controller makes it, keeps it as described,
+    # reads it back before it reports Ready, and removes it with the
+    # Organization. Applications of an Organization get their sign-in address
+    # from that realm. false stops the making and the keeping only: the status
+    # then says RealmDisabled, applications that need a sign-in stay closed,
+    # and a realm that exists is left alone. A mothership (global.sovereignMode
+    # mothership) has no Organizations' realms and renders false.
+    perOrgRealmEnabled: true
     # PR #3700 §4.3 (deferred half of #3687) — per-Org vCluster Flux loop.
     # On Organization-CR creation the org-controller now find-or-creates a
     # host-cluster Flux GitRepository + Kustomization that reconcile the
@@ -1281,6 +1282,14 @@ catalystApi:
   # Secret catalyst-api-server, mounted as
   # /var/run/secrets/catalyst-api-server/client-secret. The organization
   # controller of this namespace reads the same Secret.
+  #
+  # organization-realms: the client secret of the client in Keycloak's master
+  # realm that makes and keeps the realms of the Organizations (ADR-0050), the
+  # same way (reader copy
+  # openova/apps/catalyst-system/organization-realms/e<epoch>), into the Secret
+  # organization-realms. Only the organization-controller mounts it, as
+  # /var/run/secrets/organization-realms/client-secret; it reads the file each
+  # time it asks for a token.
   generatedSecrets:
     catalyst-pin-broker:
       delivery: synced
@@ -1297,6 +1306,16 @@ catalystApi:
       source: external
       registerId: catalyst-api-server-reader
       writer: "the seed Job of bp-keycloak, as a reader copy of keycloak/catalyst-api-server"
+      epoch: 1
+      template:
+        type: Opaque
+        data:
+          client-secret: "{{ .password }}"
+    organization-realms:
+      delivery: synced
+      source: external
+      registerId: organization-realms-reader
+      writer: "the seed Job of bp-keycloak, as a reader copy of keycloak/organization-realms"
       epoch: 1
       template:
         type: Opaque

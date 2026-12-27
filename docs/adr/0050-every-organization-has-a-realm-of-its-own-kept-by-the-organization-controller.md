@@ -1,0 +1,90 @@
+# ADR-0050 — Every Organization has a Keycloak realm of its own, kept by the organization-controller
+
+Status: Accepted
+Date: 2026-12-27
+
+## Context
+
+- An application that a customer's Organization buys signs its users in with OpenID Connect. The application-controller hands
+  the chart the realm and the issuer address of that Organization, and only when the Organization's status says that the
+  realm is there. No component could make that true, so the application stayed closed.
+- The organization-controller had a switch for "a realm per Organization". It was off, and switched on by hand it answered
+  403 for every Organization: its service account lives in the `sovereign` realm, and Keycloak creates a realm only for a
+  token of the `master` realm that carries the role `create-realm`.
+- Where the call would have worked it made an empty realm, without a way to sign in, and reported it Ready.
+- A second path lay in the sso-bridge. It holds the password of Keycloak's administrator and created the realms of a static
+  list that nothing filled. It read nothing back, removed nothing, and the secret of its identity provider was computed from
+  the Organization's name and stood in a ConfigMap.
+- The sso-bridge registered applications in an Organization's realm with a token of the `sovereign` realm. Keycloak refuses
+  such a token in every other realm.
+- That second path made an account for whoever arrived from the Sovereign's sign-in, so that any user of the Sovereign could
+  have entered any Organization's application.
+
+## Decision
+
+1. **Every Organization has one Keycloak realm, named by its slug.** The Sovereign's Keycloak holds it; no other identity
+   store is added, and no application needs a Keycloak per customer. The realm keeps no password: its one way in is the identity provider
+   `sovereign-broker`, which hands the sign-in to the `sovereign` realm. An Organization of kind `internal` gets the realm
+   too, although its applications use the `sovereign` realm, so that there is one rule and no change of kind leaves a gap.
+2. **The organization-controller is the one owner of that realm.** It makes, repairs and removes the realm, its groups,
+   client scopes, sign-in flows, identity provider, the client of that provider in the `sovereign` realm, the accounts of
+   the Organization's people, and the client with which applications are registered. No other component creates or removes a
+   realm: the sso-bridge's realm path and the static list of the Keycloak chart are removed.
+3. **Ready is what was read back.** A pass over the realm compares every piece with what is wanted and writes only what
+   differs. The realm is Ready when a whole pass had nothing to write. A pass that wrote is followed by a second one, and a
+   piece that still differs then is a failure that names it. The first creation and the repair of a later change are the same
+   code. A failure is on the Organization's status, and its applications stay closed.
+4. **Only people of the Organization get in.** The controller keeps an account in the realm for each person of
+   `spec.owners`, in the group of that person's role, and removes it when the person leaves the list. The first sign-in links
+   the arriving identity to an account that is already there and never makes one; anybody else gets Keycloak's error page.
+5. **The controller creates realms with the narrowest right Keycloak has.** The client `organization-realms` of the realm
+   `master` has a service account with the one role `create-realm`. Keycloak gives the creator of a realm the administration
+   of that realm and of no other. The controller therefore cannot touch the realm `master`, the realm `sovereign` by this
+   client, or a realm that somebody else made: that answers 403, which the status says, and nothing is overwritten. The
+   secret is generated in OpenBao and reaches the controller as a mounted file.
+6. **The sso-bridge registers applications with one client per realm.** The controller makes the confidential client
+   `application-registrar` in each Organization's realm, with the roles to view the realm and to query, view and manage
+   clients and with nothing about people. Its random secret is stored in OpenBao at a path that only the sso-bridge's service
+   account reads. The sso-bridge no longer holds the password of Keycloak's administrator.
+7. **The end of an Organization is the end of its identities.** The finalizer `orgs.openova.io/per-org-realm` removes the
+   realm with every account and session in it, then the provider's client in the `sovereign` realm, then the stored secret of
+   the registrar. Each step may be repeated and counts something already gone as done. A step that fails keeps the finalizer,
+   so that the remains are visible.
+
+**Why the controller and not the bridge:** the realm's life follows one Kubernetes object, the Organization. A finalizer, a
+status and a requeue are what a controller has and a loop over a list has not.
+
+**Why many small calls and not one import:** Keycloak leaves out its own default flows and client scopes when a creation
+request names any. One import would also be a second code path beside the repair of a change.
+
+**Why accounts from `spec.owners` and not at the first sign-in:** the `sovereign` realm holds the people of every
+Organization. Being known there says who somebody is and not where that person belongs.
+
+**Why a secret per realm for the bridge:** one shared secret would open every Organization's realm at once, and the client
+`organization-realms` would let the bridge remove them.
+
+**Patterns.** Bounded context: who belongs to an Organization is decided by the Organization object, Keycloak holds a
+projection of it. Desired state with level-triggered reconciliation and read-back; synchronous calls from the controller to
+Keycloak's administration interface behind one Go interface (dependency inversion, anti-corruption layer); asynchronous
+coupling to the application-controller by a watch on the Organization's status and to the sso-bridge by the stored secret,
+never by a call between them. Every write is idempotent, a failure is tried again after 30 seconds. Least privilege per
+workload. Consistency before availability: while Keycloak cannot be read, the last state is not reported as Ready.
+
+## Consequences
+
+- An application of a customer's Organization gets its realm, its client and its secret without a hand, and opens for the
+  people of that Organization only.
+- The Organization page of `spec.owners` is the list of who may sign in. A person who is only invited on the console's Team
+  page is not in that list and gets no account; the page says so.
+- A changed e-mail address in the `sovereign` realm makes the old account in the Organization's realm go and a new one come
+  once `spec.owners` names the new address.
+- Keycloak puts the administration roles of every realm the client `organization-realms` made into its token. The token grows
+  by about half a kilobyte per Organization. From about a hundred Organizations on one Sovereign the header limit of the
+  Keycloak server has to be raised with the number of Organizations.
+- A realm of an Organization's name that was made by hand or by the earlier path stays closed to the controller and shows as
+  `RealmFailed`. The person who made it removes it, and the next pass creates it.
+- An Organization that came through the signup funnel also runs a Keycloak of its own, for its mail server, its assistant and
+  the sign-in of its console. This record does not remove it. Bought applications no longer sign in there: neither the API
+  nor the application-controller names its address any more. A release that already stores that address keeps it, with the
+  client and the secret of the same server.
+- The names `master` and `sovereign` can never be an Organization's realm.

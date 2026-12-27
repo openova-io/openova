@@ -7,6 +7,7 @@
   } from '../lib/api';
   import { API_BASE, path } from '../lib/config';
   import { latest, openOrgStream } from '../lib/orgStream';
+  import { signInNote } from '../lib/signIn';
   import { getAppStateStore } from '../lib/stores/appState.svelte';
   import DataInstances from './DataInstances.svelte';
   import { type DataInstance } from '../lib/dataInstances';
@@ -26,6 +27,8 @@
   // *purchased*; this tells us whether it actually serves. Without it the card
   // badges INSTALLED over a 503 and offers an Open button onto a dead endpoint.
   let appStatuses = $state<Record<string, AppRuntimeStatus>>({});
+  // Whether the Organization can sign its users in; 'unknown' makes no claim.
+  let signIn = $state('unknown');
 
   // Add/Remove modal state
   let modal = $state<null | {
@@ -115,7 +118,7 @@
   const statusRead = latest();
   function readStatuses(orgId: string) {
     const current = statusRead();
-    getAppStatuses(orgId).then(m => { if (current()) appStatuses = m; }).catch(() => {});
+    getAppStatuses(orgId).then(m => { if (current()) { appStatuses = m.apps; signIn = m.signIn; } }).catch(() => {});
   }
 
   // Affirmative evidence that a workload is NOT serving. Returns false when we
@@ -425,6 +428,10 @@
           Catalog <span class="tab-count">{catalogApps.length}</span>
         </button>
       </div>
+
+      {#if tab === 'installed' && installedApps.length > 0 && signInNote(signIn)}
+        <p class="info-banner" role="status" data-testid="apps-sign-in-note">{signInNote(signIn)}</p>
+      {/if}
 
       <!-- Search -->
       <div class="apps-toolbar">

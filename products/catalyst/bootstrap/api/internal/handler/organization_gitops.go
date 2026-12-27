@@ -302,19 +302,16 @@ spec:
     # which the chart consumes nowhere → WordPress would fall back to the
     # default wordpress.org.local host).
     orgDomain: {{if .IsBYO}}{{.BYODomain}}{{else}}{{.Subdomain}}.{{.ParentDomain}}{{end}}
-    # Canonical OIDC block (chart >= 0.2.0).
+    # Canonical OIDC block (chart >= 0.2.0). No issuer is named here: the
+    # application-controller gives the chart the Organization's realm
+    # (openova.identity, ADR-0050), and an issuer among these values would win
+    # over it.
     oidc:
       enabled: true
-      issuerURL: https://keycloak.{{.Subdomain}}.{{.ParentDomain}}/realms/org-{{.Subdomain}}
       clientId: wordpress
       clientSecretName: wordpress-oidc-client-secret
       defaultRole: subscriber
       identityKey: preferred_username
-    # Legacy alias (chart 0.1.x back-compat). Removed in chart 0.3.0.
-    keycloak:
-      realmURL: https://keycloak.{{.Subdomain}}.{{.ParentDomain}}/realms/org-{{.Subdomain}}
-      clientID: wordpress
-      clientSecretName: wordpress-oidc-client-secret
     adminUser:
       email: {{.AdminEmail}}
       displayName: {{.CompanyName}}

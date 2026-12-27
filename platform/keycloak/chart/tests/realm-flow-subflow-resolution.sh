@@ -86,8 +86,8 @@ for d in docs:
             realms.append((name, k, parsed))
 
 if not realms:
-    # Some render modes legitimately emit zero realm JSONs (e.g. the per-Org
-    # template with tenantRealms:[]). That is not a failure for this guard.
+    # Some render modes legitimately emit zero realm JSONs (a peer region
+    # imports no realm). That is not a failure for this guard.
     print(f'  [{label}] no realm-import JSON emitted — nothing to check')
     sys.exit(0)
 
@@ -144,12 +144,6 @@ check_render "tenant-realm" \
   --set realmConfig.tenant.subdomain=acme \
   --set realmConfig.tenant.adminEmail=admin@acme.example \
   --set gateway.host=keycloak.acme.omantel.omani.works
-
-# Case 3 — per-Org realm fan-out. Declare one Org (key is `slug`) so the
-# per-Org template actually emits a realm JSON to inspect.
-check_render "per-org realms" \
-  --set 'tenantRealms[0].slug=acme' \
-  --set 'tenantRealms[0].displayName=Acme Corp'
 
 # ── Explicit assertions on the #4163 fix itself (sovereign realm) ──────
 echo "[#4163] asserting browser-no-idp now resolves + OTP survives"

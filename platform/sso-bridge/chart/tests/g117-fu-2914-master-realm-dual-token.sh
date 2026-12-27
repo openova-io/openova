@@ -1,20 +1,18 @@
 #!/usr/bin/env bash
-# bp-sso-bridge — G117.5-followup #2914 dual-token KC mint shape test.
+# bp-sso-bridge — no right in Keycloak's administration realm (#2914, ADR-0050).
 #
-# Verifies the chart-side glue for the master-realm admin token path
-# that closes the 403-on-POST-/admin/realms gap:
+# #2914 gave this reconciler the password of Keycloak's administrator, so that it
+# could create the realm of an Organization. ADR-0050 gives that work to the
+# organization-controller. This test holds what replaces the password:
 #
-#   1. SEC-224: the Secret keycloak-admin of this namespace is a reader
-#      copy the seed Job of bp-keycloak writes (templates/generated-secrets.yaml),
-#      no reflected stub; the chart renders no Secret of its own for it.
-#   2. Deployment env vars KC_MASTER_REALM / KC_MASTER_ADMIN_USER /
-#      KC_MASTER_CREDENTIAL_FILE, and an optional volume from keycloak-admin
-#      so the Pod starts on first install before the copy exists.
-#   3. reconciler ConfigMap exports mint_kc_master_admin_token() that
-#      uses grant_type=password against /realms/master/.../token via
-#      admin-cli client.
-#   4. provision_org_realm calls mint_kc_master_admin_token AND uses
-#      KC_MASTER_ADMIN_TOKEN (not KC_ADMIN_TOKEN) for POST /admin/realms.
+#   1. nothing in the render names the administrator's credential, a password
+#      grant, the client admin-cli or the endpoint that creates realms;
+#   2. the chart renders no reflected Secret and declares no copy of
+#      keycloak-admin;
+#   3. the Deployment names the OpenBao role that reads this service account's
+#      own values, and the script takes a token per realm of an Organization.
+#
+# app-registration-owner-guard.sh part (11) executes the token per realm.
 #
 # Refs #2914 #2744.
 set -euo pipefail
@@ -23,82 +21,31 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 cd "$CHART_DIR"
 helm="${HELM_BIN:-helm}"
-
-"$helm" template . > "$TMP/all.yaml"
-
 fail=0
-assert_grep() {
-  local pattern="$1" file="$2" msg="$3"
-  if ! grep -q -- "$pattern" "$file"; then
-    echo "FAIL: $msg"
-    echo "      pattern: $pattern"
-    fail=1
-  fi
-}
+bad() { echo "FAIL: $*"; fail=1; }
 
-# (1) SEC-224: no reflected stub; the keycloak-admin value is declared as a
-# reader copy (source external) in this chart's generatedSecrets. A ConfigMap
-# is left out: the OpenBao listener CA reaches the namespace as a mirrored
-# ConfigMap (SEC-330), never a Secret.
-if yq 'select(.kind != "ConfigMap")' "$TMP/all.yaml" | grep "reflector.v1.k8s.emberstack.com" >/dev/null; then
-  echo "FAIL: (1) the chart still renders a reflected Secret"
-  fail=1
-fi
-if grep -q "catalyst-kc-master-admin-credentials" "$TMP/all.yaml"; then
-  echo "FAIL: (1) the chart still names catalyst-kc-master-admin-credentials"
-  fail=1
-fi
-src="$(yq '.generatedSecrets.keycloak-admin.source' values.yaml)"
-if [ "$src" != "external" ]; then
-  echo "FAIL: (1) generatedSecrets.keycloak-admin.source is '$src', want external"
-  fail=1
-fi
+"$helm" template . --set enabled=true >"$TMP/all.yaml"
 
-# (2) Deployment env vars, and the optional volume from keycloak-admin
-"$helm" template . --set enabled=true --show-only templates/deployment.yaml > "$TMP/deploy.yaml"
-for env in KC_MASTER_REALM KC_MASTER_ADMIN_USER KC_MASTER_CREDENTIAL_FILE; do
-  assert_grep "name: $env" "$TMP/deploy.yaml" "(2) env var $env missing"
+# (1)
+for word in KC_MASTER keycloak-admin catalyst-kc-master-admin-credentials \
+  grant_type=password client_id=admin-cli 'admin/realms"' /realms/master; do
+  if grep -F -- "$word" "$TMP/all.yaml" >/dev/null; then bad "(1) the render still holds $word"; fi
 done
-if ! grep -A3 "secretName: keycloak-admin" "$TMP/deploy.yaml" | grep "optional: true" >/dev/null; then
-  echo "FAIL: (2) the keycloak-admin volume is not optional"
-  fail=1
-fi
 
-# (3) mint_kc_master_admin_token fn + password grant + admin-cli + master realm
-"$helm" template . --show-only templates/configmap-reconciler.yaml > "$TMP/recon.yaml"
-assert_grep "mint_kc_master_admin_token()" "$TMP/recon.yaml" \
-  "(3) mint_kc_master_admin_token fn missing"
-assert_grep "grant_type=password" "$TMP/recon.yaml" \
-  "(3) password grant flow missing from reconciler"
-assert_grep "client_id=admin-cli" "$TMP/recon.yaml" \
-  "(3) admin-cli client_id missing"
-assert_grep 'realms/${KC_MASTER_REALM}/protocol/openid-connect/token' "$TMP/recon.yaml" \
-  "(3) /realms/master/.../token endpoint missing"
-
-# (4) provision_org_realm uses KC_MASTER_ADMIN_TOKEN for POST /admin/realms.
-# Extract the provision_org_realm body by line-range from its declaration
-# down to the next 4-space-indented fn declaration.
-provision_start="$(grep -n "provision_org_realm()" "$TMP/recon.yaml" | sed -n 1p | cut -d: -f1)"
-if [ -z "$provision_start" ]; then
-  echo "FAIL: (4) provision_org_realm() declaration not found"
-  fail=1
-else
-  provision_end="$(awk -v start="$provision_start" 'NR > start && /^    [a-z_]+\(\) \{$/ {print NR; exit}' "$TMP/recon.yaml")"
-  [ -z "$provision_end" ] && provision_end="$(wc -l < "$TMP/recon.yaml")"
-  sed -n "${provision_start},${provision_end}p" "$TMP/recon.yaml" > "$TMP/provision.yaml"
-  assert_grep "mint_kc_master_admin_token" "$TMP/provision.yaml" \
-    "(4) provision_org_realm doesn't call mint_kc_master_admin_token"
-  # POST /admin/realms is on the curl line ending with `"${KC_ADDR%/}/admin/realms"`;
-  # the Auth header is up to 5 lines above (followed by Content-Type + data-binary).
-  # grep -F for the literal URL fragment to avoid regex-anchor escapes.
-  if ! grep -B5 -F 'KC_ADDR%/}/admin/realms"' "$TMP/provision.yaml" | grep "Bearer .*KC_MASTER_ADMIN_TOKEN" >/dev/null; then
-    echo "FAIL: (4) POST /admin/realms not using KC_MASTER_ADMIN_TOKEN"
-    fail=1
-  fi
+# (2) A ConfigMap is left out: the OpenBao listener CA reaches the namespace as a
+# mirrored ConfigMap (SEC-330), never a Secret.
+if yq 'select(.kind != "ConfigMap")' "$TMP/all.yaml" | grep "reflector.v1.k8s.emberstack.com" >/dev/null; then
+  bad "(2) the chart renders a reflected Secret"
 fi
+[ "$(yq '.generatedSecrets | has("keycloak-admin")' values.yaml)" = false ] \
+  || bad "(2) generatedSecrets still declares keycloak-admin"
+
+# (3)
+role="$(yq 'select(.kind == "Deployment") | .spec.template.spec.containers[].env[] | select(.name == "OPENBAO_WORKLOAD_ROLE") | .value' "$TMP/all.yaml")"
+[ "$role" = workload ] || bad "(3) OPENBAO_WORKLOAD_ROLE is '$role', want workload"
+grep -F 'mint_kc_realm_token() {' "$TMP/all.yaml" >/dev/null || bad "(3) mint_kc_realm_token is missing"
 
 if [ "$fail" -ne 0 ]; then
-  echo
   echo "=== g117-fu-2914-master-realm-dual-token: FAIL ==="
   exit 1
 fi

@@ -70,9 +70,8 @@ spec:
           readinessProbe:
             {{- toYaml .Values.probes.readiness | nindent 12 }}
           env:
-            # SEC-224: the address, realm, client id, master realm and admin
-            # user are plain values; the two secret values are FILES
-            # (volumes catalyst-api-server and keycloak-admin below), which
+            # SEC-224: the address, realm and client id are plain values; the
+            # secret value is a FILE (volume catalyst-api-server below), which
             # refresh_kc_credentials() reads at the start of every tick. A
             # mounted Secret is refreshed by the kubelet, so a changed value
             # reaches the long-lived reconciler without a Pod roll (#4437).
@@ -84,23 +83,10 @@ spec:
               value: {{ .Values.keycloak.serviceAccountClientId | quote }}
             - name: KC_SA_CREDENTIAL_FILE
               value: /var/run/secrets/catalyst-api-server/client-secret
-            # G117.5-followup #2914: master-realm admin credentials for
-            # POST /admin/realms in provision_org_realm. The reconciler's
-            # mint_kc_master_admin_token() returns non-zero while the file is
-            # empty, logs a clear warn, and the tick skips per-Org realm
-            # provisioning.
-            - name: KC_MASTER_REALM
-              value: {{ .Values.keycloak.masterRealm | quote }}
-            - name: KC_MASTER_ADMIN_USER
-              value: {{ .Values.keycloak.masterAdminUser | quote }}
-            - name: KC_MASTER_CREDENTIAL_FILE
-              value: /var/run/secrets/keycloak-admin/password
             - name: APP_REG_PLATFORM_NAMESPACES
               value: {{ join " " .Values.appRegistration.platformNamespaces | quote }}
             - name: APP_REG_RELEASE_NAMESPACES
               value: {{ join " " .Values.appRegistration.releaseNamespaces | quote }}
-            - name: APP_REG_REALM_NAMESPACES
-              value: {{ join " " .Values.appRegistration.realmNamespaces | quote }}
             - name: OPENBAO_ADDR
               value: {{ .Values.openbao.addr | default (include "openova.openbao.address" $) | quote }}
             - name: OPENBAO_KV_MOUNT
@@ -115,6 +101,10 @@ spec:
               value: {{ .Values.openbao.producer.role | quote }}
             - name: OPENBAO_PRODUCER_JWT_FILE
               value: /var/run/secrets/openbao/token
+            # ADR-0050: the role with which the reconciler reads the registrar
+            # client of an Organization's realm; the same projected token.
+            - name: OPENBAO_WORKLOAD_ROLE
+              value: {{ .Values.openbao.workloadRole | quote }}
             - name: INTERVAL_SECONDS
               value: {{ .Values.reconcile.intervalSeconds | quote }}
             - name: TIMEOUT_SECONDS
@@ -147,9 +137,6 @@ spec:
             - name: catalyst-api-server
               mountPath: /var/run/secrets/catalyst-api-server
               readOnly: true
-            - name: keycloak-admin
-              mountPath: /var/run/secrets/keycloak-admin
-              readOnly: true
             # SEC-330: every curl to OpenBao trusts only the listener CA,
             # reflected here by bp-openbao (listenerTLS.reflectTo).
             - name: openbao-listener-ca
@@ -160,17 +147,12 @@ spec:
           configMap:
             name: openbao-listener-ca
             optional: true
-        # SEC-224: the Secrets of templates/generated-secrets.yaml. optional,
-        # so the Pod starts before the ExternalSecrets first sync; the
+        # SEC-224: the Secret of templates/generated-secrets.yaml. optional,
+        # so the Pod starts before the ExternalSecret first syncs; the
         # reconciler skips a tick while a file is empty.
         - name: catalyst-api-server
           secret:
             secretName: catalyst-api-server
-            optional: true
-            defaultMode: 0440
-        - name: keycloak-admin
-          secret:
-            secretName: keycloak-admin
             optional: true
             defaultMode: 0440
         - name: reconciler-script

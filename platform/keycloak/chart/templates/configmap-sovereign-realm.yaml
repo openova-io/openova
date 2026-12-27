@@ -15,8 +15,15 @@ SecretProviderClass keycloak-sso-clients, "$(file:UTF-8:/var/run/secrets/openova
 the secret of catalyst-api-server is generatedSecrets.catalyst-api-server,
 which catalyst-api and bp-sso-bridge read through the library's reader copies.
 This template writes no Secret: the earlier catalyst-kc-sa-credentials and
-catalyst-kc-master-admin-credentials are gone; bp-sso-bridge reads the master
-admin password as its reader copy of generatedSecrets.keycloak-admin.
+catalyst-kc-master-admin-credentials are gone, and nobody outside this
+namespace reads the master admin password.
+
+Second import, master-realm.json (ADR-0050): the master realm gets one
+service-account client, organization-realms, whose only right is the realm role
+create-realm. Keycloak lets its holder administer the realms it made itself and
+no other. The import names nothing else of the master realm, so nothing else of
+it changes. The client keeps scope "roles" and the full role mapping: without
+them its token would not carry the rights on the realms it made.
 
 Mutual exclusion with the Organization realm (issue #915, C1): with
 realmConfig.tenant.enabled the Organization realm ConfigMap
@@ -1251,6 +1258,42 @@ data:
               "manage-clients"
             ]
           }
+        }
+      ]
+    }
+  master-realm.json: |
+    {
+      "realm": "master",
+      "clients": [
+        {
+          "clientId": "organization-realms",
+          "name": "Organization realms",
+          "description": "The organization-controller makes, corrects and removes the realm of each Organization with it. Its only right is create-realm.",
+          "enabled": true,
+          "protocol": "openid-connect",
+          "publicClient": false,
+          "standardFlowEnabled": false,
+          "implicitFlowEnabled": false,
+          "directAccessGrantsEnabled": false,
+          "serviceAccountsEnabled": true,
+          "authorizationServicesEnabled": false,
+          "fullScopeAllowed": true,
+          "secret": "$(file:UTF-8:/var/run/secrets/openova/organization-realms)",
+          "redirectUris": [],
+          "webOrigins": [],
+          "defaultClientScopes": ["web-origins", "acr", "profile", "roles", "email"],
+          "optionalClientScopes": ["address", "phone", "offline_access", "microprofile-jwt"],
+          "attributes": {
+            "access.token.lifespan": "300"
+          }
+        }
+      ],
+      "users": [
+        {
+          "username": "service-account-organization-realms",
+          "enabled": true,
+          "serviceAccountClientId": "organization-realms",
+          "realmRoles": ["create-realm"]
         }
       ]
     }

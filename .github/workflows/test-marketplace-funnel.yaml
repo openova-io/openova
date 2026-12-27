@@ -61,6 +61,12 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      # The Organization console's own unit tests (src/lib/*.test.ts) are plain
+      # node tests and ran in no workflow before.
+      - name: Organization console unit tests
+        working-directory: core/console
+        run: node --experimental-strip-types --test src/lib/*.test.ts
+
       # No `|| true`, no `|| echo WARN`. vitest exits non-zero on any failing
       # test and the default shell runs with `set -e`, so a red suite fails the
       # job. Keep it that way — the WARN form is what made catalyst-build's

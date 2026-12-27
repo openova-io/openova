@@ -1,81 +1,12 @@
 {{/*
 _helpers.tpl — named templates shared across this chart's templates.
 
-The client secrets of identity provider catalyst-pin and of the service
-account catalyst-api-server are no longer derived here (SEC-224): they are the
-store values generatedSecrets.catalyst-pin-broker and
-generatedSecrets.catalyst-api-server (values.yaml), read by the realm import
-as files and by catalyst-api and bp-sso-bridge through the library's reader
-copies.
+No client secret is derived here (SEC-224, ADR-0050): those of identity provider
+catalyst-pin and of the service accounts catalyst-api-server and
+organization-realms are the store values of generatedSecrets (values.yaml), read
+by the realm import as files and by their other readers through the library's
+reader copies.
 */}}
-
-{{/*
-bp-keycloak.clientSecretSalt (SEC-060) — the salt of every derived client
-secret below: .Values.sso.tier1ClientSecretSalt, the empty text when unset.
-The one derivation below (the per-Organization broker) appends it to its seed
-when it is non-empty. The seven pre-declared sign-on clients take no derived
-secret since SEC-221, nor the pin broker and the catalyst-api-server service
-account since SEC-224: theirs are generated in the store
-(templates/generated-secrets.yaml).
-
-Bootstrap-kit slot 09 sets it from key KEYCLOAK_CLIENT_SECRET_SALT of the
-Secret flux-system/bootstrap-seed (first boot writes a random salt per
-Sovereign there) and sets sso.requireSalt true. No other chart reads the salt
-since SEC-224. With sso.requireSalt true, an INSTALL of the release by Flux
-without a salt fails here: every secret would be a hash of the release name
-and namespace alone, the same on every Sovereign. "By Flux" is the cluster
-serving helm.toolkit.fluxcd.io/v2, which helm-controller's install sees and a
-render without a cluster (helm template, the kit renderers of CI, which never
-read valuesFrom) does not: such a render never fails here and is unsalted. An
-UPGRADE of a release installed before the salt existed renders without it, so
-that Sovereign keeps the secrets Keycloak already holds (its seed has no such
-key; the valuesFrom is optional). Expects the chart root context.
-*/}}
-{{- define "bp-keycloak.clientSecretSalt" -}}
-{{- $salt := default "" (((.Values).sso).tier1ClientSecretSalt) -}}
-{{- if and (eq $salt "") (((.Values).sso).requireSalt) .Release.IsInstall (.Capabilities.APIVersions.Has "helm.toolkit.fluxcd.io/v2") -}}
-{{- fail "bp-keycloak: sso.requireSalt is true and sso.tier1ClientSecretSalt is empty: an install would derive every Keycloak client secret from the release name and namespace alone (SEC-060). Bootstrap-kit slot 09 reads the salt from key KEYCLOAK_CLIENT_SECRET_SALT of Secret flux-system/bootstrap-seed." -}}
-{{- end -}}
-{{- $salt -}}
-{{- end -}}
-
-{{/*
-G117.5 W2.C4 #2744 — Tier-3 per-Org realm `sovereign-broker` Client secret.
-
-Each per-Org realm (rendered by templates/configmap-per-org-realms.yaml)
-has ONE Identity Provider Redirector executing `sovereign-broker`, a
-keycloak-oidc IdP that federates into the `sovereign` realm. That
-federation requires a per-Org Client in the SOVEREIGN realm with
-clientId `<orgSlug>-broker` whose `secret` matches the IdP config's
-`clientSecret`.
-
-Both ends of the federation (the IdP config in the Org realm AND the
-Client in the sovereign realm — registered later by bp-sso-bridge at
-runtime per W2.C4 scope step 2) MUST share the SAME secret. This
-helper provides the deterministic value used by:
-
-  1. templates/configmap-per-org-realms.yaml — bakes it into the Org
-     realm's identityProviders[].config.clientSecret
-  2. bp-sso-bridge's per-Org-realm reconcile loop — derives the same
-     value (via SHA256 of Release.Name|Release.Namespace|broker-slug)
-     when it POSTs the matching Client into the sovereign realm
-
-The seed incorporates the Org slug so per-Org secrets never collide. Per memory
-feedback_chart_credential_persistence_defense.md: chart-side
-derivation means re-renders are idempotent and KC chart upgrades
-don't rotate per-Org broker secrets.
-*/}}
-{{- define "bp-keycloak.tenantBrokerClientSecret" -}}
-{{- /* Expects a dict: {ctx: ., orgSlug: <string>} */ -}}
-{{- $ctx := .ctx -}}
-{{- $slug := .orgSlug -}}
-{{- $salt := include "bp-keycloak.clientSecretSalt" .ctx -}}
-{{- $seed := printf "%s|%s|tenant-broker|%s" $ctx.Release.Name $ctx.Release.Namespace $slug -}}
-{{- if ne $salt "" -}}
-{{- $seed = printf "%s|%s" $seed $salt -}}
-{{- end -}}
-{{- $seed | sha256sum -}}
-{{- end -}}
 
 {{/*
 bp-keycloak.catalystBackchannel (#6172) — parse `catalystAPIInternalURL`

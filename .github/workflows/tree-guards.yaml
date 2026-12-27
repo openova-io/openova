@@ -699,6 +699,12 @@ jobs:
       - name: 'netpol-render-inputs | Every entry of scripts/netpol-render-inputs.json names a chart of the tree and holds only a set (a non-empty list of strings), a release (a non-empty string) and a why, no key or field written twice'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go run ./cmd/netpol-render-inputs
+      - name: 'route-after-sign-in | Tests of the guard (every rule can fail)'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go test -count=1 ./cmd/route-after-sign-in
+      - name: 'route-after-sign-in | Every installable Blueprint with a public route names the test that proves it is closed until it is installed and its sign-in is set'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/route-after-sign-in
       - name: 'storefront-list | Tests of the generator and guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./cmd/storefront-list

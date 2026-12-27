@@ -361,13 +361,13 @@ export interface AppRuntimeStatus {
  *  yields {} and callers must degrade to "unconfirmed", never to "healthy". */
 export const getAppStatuses = async (
   orgId: string,
-): Promise<Record<string, AppRuntimeStatus>> => {
-  const raw = await request<{ apps: AppRuntimeStatus[] }>(
+): Promise<{ apps: Record<string, AppRuntimeStatus>; signIn: string }> => {
+  const raw = await request<{ apps: AppRuntimeStatus[]; sign_in?: string }>(
     `/organizations/${orgId}/app-statuses`,
   );
   const out: Record<string, AppRuntimeStatus> = {};
   for (const a of raw.apps || []) out[a.id] = a;
-  return out;
+  return { apps: out, signIn: raw.sign_in ?? 'unknown' };
 };
 
 // Types

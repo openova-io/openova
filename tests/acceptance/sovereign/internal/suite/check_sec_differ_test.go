@@ -143,8 +143,6 @@ func TestSecDifferFailsWithoutMeasurement(t *testing.T) {
 		"no region holds a realm import": {differFake{}, "nothing was measured"},
 		"the imports hold no secret": {differFake{regions: map[string][]obj{"region-a": {
 			{"metadata": obj{"name": "keycloak-sovereign-realm-config"}, "data": obj{"sovereign-realm.json": `{"realm":"sovereign","clients":[{"clientId":"catalyst-ui"}]}`}}}}}, "hold no client secret"},
-		"every secret is a placeholder": {differFake{regions: map[string][]obj{"region-a": {
-			{"metadata": obj{"name": "keycloak-sovereign-realm-config"}, "data": obj{"sovereign-realm.json": `{"realm":"sovereign","clients":[{"clientId":"grafana","secret":"$(env:GRAFANA_SECRET)"}]}`}}}}}, "placeholder"},
 		"no import of the realm sovereign": {differFake{regions: map[string][]obj{"region-a": differRealms(differSalt)[1:]}}, "release name is unknown"},
 		"kubectl fails":                    {differFake{regions: map[string][]obj{"region-a": differRealms(differSalt)}, fail: map[string]bool{"region-b": true}}, "the server is unreachable"},
 	}
@@ -159,14 +157,32 @@ func TestSecDifferFailsWithoutMeasurement(t *testing.T) {
 	}
 }
 
+// TestSecDifferPassesPlaceholdersOnly (ADR-0050): imports whose every secret is
+// a placeholder carry no computable secret, and one derived value beside them
+// is still named.
+func TestSecDifferPassesPlaceholdersOnly(t *testing.T) {
+	imports := func(second string) []obj {
+		return []obj{{"metadata": obj{"name": "keycloak-sovereign-realm-config"}, "data": obj{"sovereign-realm.json": `{"realm":"sovereign","clients":[` +
+			`{"clientId":"grafana","secret":"$(env:GRAFANA_SECRET)"},{"clientId":"gitea","secret":"` + second + `"}]}`}}}
+	}
+	if f := failedSteps(runDiffer(t, differFake{regions: map[string][]obj{"region-a": imports("$(env:GITEA_SECRET)")}})); len(f) != 0 {
+		t.Errorf("imports with placeholders only fail: %v", f)
+	}
+	derived := differSeed("keycloak|keycloak|tier1-sso|gitea", "")
+	f := failedSteps(runDiffer(t, differFake{regions: map[string][]obj{"region-a": imports(derived)}}))
+	if len(f) != 1 || !strings.Contains(f[0], "client:gitea is the SHA-256 of") {
+		t.Errorf("a derived secret beside a placeholder is not named: %v", f)
+	}
+}
+
 // TestSecDifferRealChart renders the realm imports of bp-keycloak with helm,
-// as slot 09 installs it, and gives them to the check. Nine client secrets are
-// placeholders of a value the secrets library generates: the seven sign-on
-// clients (SEC-221), catalyst-api-server and the catalyst-pin broker (SEC-224).
-// The check counts them and does not judge them. The broker secret of each
-// Organization is still derived from constants: without the salt the check
-// names it, with a salt it passes. It proves that the seed forms of the check
-// are those of the chart.
+// as slot 09 installs it, and gives them to the check. Every secret in them is
+// a placeholder of a value the secrets library generates: the seven sign-on
+// clients (SEC-221), catalyst-api-server and the catalyst-pin broker (SEC-224),
+// and the client that keeps the realms of the Organizations (ADR-0050). The
+// check counts them and has none to judge: the chart derives no secret from
+// constants any more. The realm of an Organization is no import; the
+// organization-controller makes it, with secrets Keycloak draws.
 func TestSecDifferRealChart(t *testing.T) {
 	helm, err := exec.LookPath("helm")
 	if err != nil {
@@ -188,64 +204,32 @@ func TestSecDifferRealChart(t *testing.T) {
 	if out, err := exec.Command(helm, "package", "../../../../../platform/secrets-lib/chart", "-d", filepath.Join(chart, "charts")).CombinedOutput(); err != nil { //nolint:gosec // G204: the helm of PATH, with arguments of the test
 		t.Fatalf("helm package of platform/secrets-lib: %v\n%s", err, out)
 	}
-	render := func(salt string) []kube.Object {
+	render := func() []kube.Object {
 		args := []string{"template", "keycloak", chart, "--namespace", "keycloak",
-			"--set", "sovereignFQDN=hw00.omani.works", "--set", "tenantRealms[0].slug=acme",
+			"--set", "sovereignFQDN=hw00.omani.works",
 			"--set", "keycloak.postgresql.enabled=false", "--set", "keycloak.externalDatabase.host=pg.test",
 			"--set", "keycloak.externalDatabase.existingSecret=keycloak-database-secret",
-			"--set", "sso.tier1ClientSecretSalt=" + salt,
-			"--show-only", "templates/configmap-sovereign-realm.yaml", "--show-only", "templates/configmap-per-org-realms.yaml"}
+			"--show-only", "templates/configmap-sovereign-realm.yaml"}
 		out, err := exec.Command(helm, args...).CombinedOutput() //nolint:gosec // G204: the helm of PATH, with arguments of the test
 		if err != nil {
 			t.Fatalf("helm template: %v\n%s", err, out)
 		}
 		return differConfigMaps(t, string(out))
 	}
-	unsalted := collectRealmImports(render(""))
+	imports := collectRealmImports(render())
 	ev := Evidence{}
-	err = judgeRealmSecrets(unsalted, ev)
-	if err == nil {
-		t.Fatal("the check passes the realm imports of a render without the salt")
+	if err := judgeRealmSecrets(imports, ev); err != nil {
+		t.Fatalf("the check fails the realm imports of the chart: %v", err)
 	}
-	// The broker of each Organization (configmap-per-org-realms.yaml) is the
-	// secret still derived from constants: the check must name it.
-	const broker = "acme/idp:sovereign-broker is the SHA-256 of keycloak|keycloak|tenant-broker|acme"
-	if !strings.Contains(err.Error(), broker) {
-		t.Errorf("without the salt the check does not say %q: %v", broker, err)
-	}
-	// The secrets the library generates render as placeholders, which the
-	// check counts and does not judge.
 	generated := []string{"client:grafana", "client:gitea", "client:harbor", "client:openbao", "client:guacamole",
-		"client:powerdns-admin", "client:hubble-ui", "client:catalyst-api-server", "idp:catalyst-pin"}
-	if ev["placeholders"] != len(generated) {
-		t.Errorf("without the salt the check counts %v placeholders, want the %d generated secrets %v", ev["placeholders"], len(generated), generated)
+		"client:powerdns-admin", "client:hubble-ui", "client:catalyst-api-server", "idp:catalyst-pin",
+		"client:organization-realms"}
+	if len(imports.secrets) != len(generated) || ev["placeholders"] != len(generated) {
+		t.Errorf("the imports hold %d client secrets, %v of them placeholders; want the %d generated secrets %v, all placeholders",
+			len(imports.secrets), ev["placeholders"], len(generated), generated)
 	}
-	judged, _ := ev["secret_sha256_prefix"].(map[string]string)
-	if len(judged) != len(unsalted.secrets)-len(generated) {
-		t.Errorf("the check judges %d of the %d client secrets, want all but the %d placeholders", len(judged), len(unsalted.secrets), len(generated))
-	}
-	for _, g := range generated {
-		if strings.Contains(err.Error(), "/"+g+" ") {
-			t.Errorf("without the salt the check names %s, whose secret is a placeholder: %v", g, err)
-		}
-		for where := range judged {
-			if strings.HasSuffix(where, "/"+g) {
-				t.Errorf("the check judges %s, whose secret is a placeholder", where)
-			}
-		}
-	}
-	if n := strings.Count(err.Error(), " is the SHA-256 of "); n != len(judged) {
-		t.Errorf("without the salt %d of the %d secrets that are not placeholders are named derived", n, len(judged))
-	}
-	salted := collectRealmImports(render(differSalt))
-	sev := Evidence{}
-	if err := judgeRealmSecrets(salted, sev); err != nil {
-		t.Fatalf("the check fails the realm imports of a render with a salt: %v", err)
-	}
-	if len(salted.secrets) < 10 || len(salted.secrets) != len(unsalted.secrets) || sev["placeholders"] != len(generated) {
-		t.Errorf("the render with a salt holds %d client secrets (%v placeholders), want the %d of the render without:"+
-			" the eight clients, the pin broker and one Organization broker, the %d generated ones as placeholders",
-			len(salted.secrets), sev["placeholders"], len(unsalted.secrets), len(generated))
+	if judged, _ := ev["secret_sha256_prefix"].(map[string]string); len(judged) != 0 {
+		t.Errorf("the chart writes %d client secrets as values, want none: %v", len(judged), judged)
 	}
 }
 

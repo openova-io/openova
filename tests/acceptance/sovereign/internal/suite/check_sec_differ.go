@@ -14,12 +14,14 @@ import (
 )
 
 // Check SEC-G06, no Keycloak client secret is computable. bp-keycloak
-// (bootstrap-kit slot 09, release keycloak in namespace keycloak) derives each
-// client secret of its realms as the SHA-256 of a seed. Without a salt the
+// (bootstrap-kit slot 09, release keycloak in namespace keycloak) once derived
+// each client secret of its realms as the SHA-256 of a seed. Without a salt the
 // seed is the release name, the namespace and a constant, so it is the same
 // on every Sovereign and anyone who reads the chart computes it. Since
-// SEC-060 every seed ends in the random salt of the Sovereign (key
-// KEYCLOAK_CLIENT_SECRET_SALT of Secret flux-system/bootstrap-seed).
+// SEC-060 every seed ended in the random salt of the Sovereign, and since
+// ADR-0050 the chart derives no secret at all: each one is a random value. The
+// check stays, so that no derived secret comes back and a Sovereign that still
+// holds an old one is found.
 //
 // In every region the check lists the ConfigMaps of namespace keycloak and
 // reads each realm import of bp-keycloak in them (a data value that is a JSON
@@ -192,7 +194,9 @@ func unsaltedSeeds(release string, ids, orgs []string) map[string]string {
 	return out
 }
 
-// judgeRealmSecrets passes when the imports hold a secret and none is a seed without the salt.
+// judgeRealmSecrets passes when the imports hold a secret and none is a seed
+// without the salt. Imports that hold placeholders only pass: they carry no
+// secret as a value, which is the state the chart is meant to be in (ADR-0050).
 func judgeRealmSecrets(imp realmImports, ev Evidence) error {
 	ev["realm_imports"] = imp.maps
 	if imp.release == "" {
@@ -216,9 +220,6 @@ func judgeRealmSecrets(imp realmImports, ev Evidence) error {
 		}
 	}
 	ev["secrets"], ev["placeholders"], ev["secret_sha256_prefix"] = len(imp.secrets), placeholders, hashes
-	if len(hashes) == 0 {
-		return fmt.Errorf("every client secret of the realm imports is a placeholder (%d): nothing was measured", placeholders)
-	}
 	if len(derived) > 0 {
 		sort.Strings(derived)
 		return errors.New("client secrets are derived from constants, without the salt of the Sovereign: " + strings.Join(derived, "; "))

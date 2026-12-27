@@ -12,7 +12,7 @@ import (
 // The per-Organization console derives its INSTALLED badge and its Open button
 // from the Organization record's Apps list. That list records what the customer
 // *purchased* — it says nothing about whether the workload actually serves. On
-// hw290 four applications (listmonk, umami, uptime-kuma, vaultwarden) were
+// one installation four applications (listmonk, umami, uptime-kuma, vaultwarden) were
 // badged INSTALLED with live Open buttons while every one of them returned 503
 // with zero Service endpoints.
 //
@@ -82,7 +82,7 @@ func (h *Handler) ListAppStatuses(w http.ResponseWriter, r *http.Request) {
 
 	installed := selectOpenableApps(org.Apps, byID)
 	if len(installed) == 0 {
-		respond.OK(w, map[string]any{"apps": []AppStatus{}})
+		respond.OK(w, map[string]any{"apps": []AppStatus{}, "sign_in": "unknown"})
 		return
 	}
 
@@ -90,9 +90,9 @@ func (h *Handler) ListAppStatuses(w http.ResponseWriter, r *http.Request) {
 	for _, a := range installed {
 		slugs = append(slugs, a.Slug)
 	}
-	statuses := h.fetchPodStatuses(r.Context(), org.Subdomain, slugs)
+	statuses, signIn := h.fetchPodStatuses(r.Context(), org.Subdomain, slugs)
 
-	respond.OK(w, map[string]any{"apps": buildAppStatusRows(installed, statuses)})
+	respond.OK(w, map[string]any{"apps": buildAppStatusRows(installed, statuses), "sign_in": signIn})
 }
 
 // selectOpenableApps narrows the Organization's Apps list to the applications

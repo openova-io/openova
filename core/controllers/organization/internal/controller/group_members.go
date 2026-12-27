@@ -116,19 +116,23 @@ func (k *LiveKeycloak) groupMembers(ctx context.Context, tok, realm, groupID str
 }
 
 // ensureUser returns the id of the account with this e-mail and creates the
-// account when there is none.
-func (k *LiveKeycloak) ensureUser(ctx context.Context, tok, realm, email string) (string, error) {
+// account when there is none, as a member of the named groups from the start.
+func (k *LiveKeycloak) ensureUser(ctx context.Context, tok, realm, email string, groups ...string) (string, error) {
 	id, err := k.userIDByEmail(ctx, tok, realm, email)
 	if err != nil || id != "" {
 		return id, err
 	}
-	_, createErr := k.adminDo(ctx, tok, http.MethodPost, realm+"/users", map[string]any{
+	account := map[string]any{
 		"username":        email,
 		"email":           email,
 		"emailVerified":   true,
 		"enabled":         true,
 		"requiredActions": []string{},
-	})
+	}
+	if len(groups) > 0 {
+		account["groups"] = groups
+	}
+	_, createErr := k.adminDo(ctx, tok, http.MethodPost, realm+"/users", account)
 	// Read back in both cases: the create answers no body, and a refused one
 	// may have lost to a sign-in that created the same account.
 	id, err = k.userIDByEmail(ctx, tok, realm, email)

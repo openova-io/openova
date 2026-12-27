@@ -66,6 +66,7 @@ type fakeKeycloak struct {
 	realms           map[string]bool // realm name -> exists
 	realmEnsureCalls int
 	realmDeleteCalls int
+	realmWant        OrganizationRealm
 	realmEnsureErr   error // when set, EnsureRealm returns it
 	realmDeleteErr   error // when set, DeleteRealm returns it
 
@@ -115,18 +116,19 @@ func (f *fakeKeycloak) ApplyRealmProfile(ctx context.Context, realm string, p Re
 	return nil
 }
 
-func (f *fakeKeycloak) EnsureRealm(ctx context.Context, slug string) (string, error) {
+func (f *fakeKeycloak) EnsureRealm(ctx context.Context, want OrganizationRealm) (string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.realmEnsureCalls++
+	f.realmWant = want
 	if f.realmEnsureErr != nil {
 		return "", f.realmEnsureErr
 	}
 	if f.realms == nil {
 		f.realms = map[string]bool{}
 	}
-	f.realms[slug] = true
-	return slug, nil
+	f.realms[want.Slug] = true
+	return want.Slug, nil
 }
 
 func (f *fakeKeycloak) DeleteRealm(ctx context.Context, slug string) error {
@@ -606,6 +608,7 @@ func makeReconciler(t *testing.T, objs ...client.Object) (*Reconciler, *giteaSer
 		Client:                    cl,
 		Log:                       logr.Discard(),
 		Keycloak:                  kc,
+		Realms:                    kc,
 		GiteaClient:               gitea.New(gs.URL(), "test-token"),
 		GitWriter:                 gw,
 		HostCluster:               "ct-eu-mgt-prod",

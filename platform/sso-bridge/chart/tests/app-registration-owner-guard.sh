@@ -22,8 +22,9 @@
 #   (9) the lists of platform namespaces are closed by the schema;
 #  (10) a HelmRelease gets a client only from a namespace of the platform's
 #       releases, and the ids of these releases are reserved;
-#  (11) an Organization's realm is created only from the realm namespace and only
-#       under the Organization's own name;
+#  (11) a registration in an Organization's realm uses that realm's own token
+#       (ADR-0050), never the sovereign realm's, and waits without a write
+#       while the realm's client or its token is not to be had;
 #  (12) every client of a registration is sent with fullScopeAllowed false: new,
 #       adopted, and an owned one on the next tick; a registration may state
 #       the field only as false;
@@ -65,7 +66,6 @@ done
 rendered() { grep -A1 "name: $1\$" "${TMP}/render.yaml" | sed -n 's/^ *value: "\(.*\)"$/\1/p'; }
 PLATFORM_NS="$(rendered APP_REG_PLATFORM_NAMESPACES)"
 RELEASE_NS="$(rendered APP_REG_RELEASE_NAMESPACES)"
-REALM_NS="$(rendered APP_REG_REALM_NAMESPACES)"
 
 cat >"${TMP}/overrides.sh" <<'EOF'
 sovereign_fqdn() { echo sov.example.test; }
@@ -82,7 +82,6 @@ mint_kc_token() { :; }
 openbao_login() { :; }
 refresh_kc_credentials() { :; }
 operator_email() { :; }
-mint_kc_master_admin_token() { KC_MASTER_ADMIN_TOKEN=t; }
 sleep() { [ "$1" != "${INTERVAL_SECONDS}" ] || exit 0; }
 EOF
 sed -n '/^# ─── main loop/,$p' "${TMP}/reconcile.sh" >>"${TMP}/loop.sh"
@@ -91,7 +90,7 @@ mkdir -p "${TMP}/bin"
 cat >"${TMP}/bin/kubectl" <<'EOF'
 #!/bin/sh
 # A cluster in files: ${T_DIR}/cluster/ns-<name>.json, org-<name>.json, cms.json,
-# realms.json (ConfigMaps of Organization realms), hrs.json (HelmReleases).
+# hrs.json (HelmReleases).
 case "$*" in
   *"get namespace "*|*"get organizations.orgs.openova.io "*)
     kind=ns; prev=""
@@ -104,7 +103,6 @@ case "$*" in
     done
     cat "${T_DIR}/cluster/${kind}-${name}.json" 2>/dev/null || exit 1 ;;
   *"get hr -A"*) cat "${T_DIR}/cluster/hrs.json" 2>/dev/null || exit 1 ;;
-  *"get configmaps -A"*per-org-realm*) cat "${T_DIR}/cluster/realms.json" ;;
   *"get externalsecrets"*) echo '{"items":[]}' ;;
   *"get configmaps -A"*) cat "${T_DIR}/cluster/cms.json" ;;
   *"create -f -"*)
@@ -124,13 +122,20 @@ cat >"${TMP}/bin/curl" <<'EOF'
 # KC_LIST=fail fails the lookup by clientId; KC_POST=409 answers a POST so;
 # KC_DELETE=fail fails a DELETE, KC_PUT=fail a PUT. As Keycloak, a PUT removes the
 # secret of a public client and mints one for a confidential client without one.
-method=GET; data=""; wfmt=""; u=""
+# As Keycloak, a realm answers only its own token: t in the sovereign realm,
+# tok-<realm> elsewhere; each token used is a line "<realm> <token>" in
+# ${T_DIR}/tokens. OpenBao holds the registrar client of each realm named in
+# ${T_DIR}/registrars; REGISTRAR=fail fails that read, REGISTRAR=other answers with
+# the client of another realm, KC_TOKEN=none gives the client no token.
+method=GET; data=""; wfmt=""; u=""; bearer=""
 while [ $# -gt 0 ]; do
   case "$1" in
     -X) method="$2"; shift 2 ;;
     -w) wfmt="$2"; shift 2 ;;
     --data-binary) data="$2"; shift 2 ;;
-    --max-time|--connect-timeout|-H|-o|--cacert|-d) shift 2 ;;
+    -K) bearer="${bearer}$(sed -n 's/.*Authorization: Bearer \([^"]*\).*/\1/p' "$2")"; shift 2 ;;
+    -H) case "$2" in "Authorization: Bearer "*) bearer="${2#Authorization: Bearer }" ;; esac; shift 2 ;;
+    --max-time|--connect-timeout|-o|--cacert|-d) shift 2 ;;
     -*) shift ;;
     *) u="$1"; shift ;;
   esac
@@ -142,19 +147,27 @@ case "${data}" in
   @*) cat "${data#@}" >"${body}" ;;
 esac
 case "${u}" in
+  */v1/auth/*/login) echo '{"auth":{"client_token":"bao"}}'; exit 0 ;;
+  */v1/mounted/data/sso-bridge/sa/sso-bridge-reconciler/realm-registrar-*/e1)
+    r="${u##*/realm-registrar-}"; r="${r%/e1}"
+    if [ "${REGISTRAR:-}" = fail ]; then printf '{}\n503'; exit 0; fi
+    if ! grep -x "${r}" "${T_DIR}/registrars" >/dev/null; then printf '{}\n404'; exit 0; fi
+    [ "${REGISTRAR:-}" = other ] && r=globex
+    printf '{"data":{"data":{"client_id":"application-registrar","client_secret":"s","realm":"%s"}}}\n200' "${r}"; exit 0 ;;
+  */realms/*/protocol/openid-connect/token)
+    [ "${KC_TOKEN:-}" = none ] && exit 22
+    r="${u#*/realms/}"; printf '{"access_token":"tok-%s"}' "${r%%/*}"; exit 0 ;;
   */v1/*/data/*)
     code=404; grep -qx "${u##*/data/}" "${T_DIR}/bao" 2>/dev/null && code=200
     [ "${BAO:-}" = fail ] && code=503
     printf '%s' "${code}"; exit 0 ;;
 esac
-case "${u}" in
-  */admin/realms)
-    printf '%s %s\n' "${method}" "${u}" >>"${T_DIR}/writes"
-    echo '[]' >"${T_DIR}/kc/$(jq -r .realm "${body}").json"; printf 201; exit 0 ;;
-esac
 rest="${u#*/admin/realms/}"
 realm="${rest%%/*}"
 db="${T_DIR}/kc/${realm}.json"
+printf '%s %s\n' "${realm}" "${bearer}" >>"${T_DIR}/tokens"
+want="tok-${realm}"; [ "${realm}" = sovereign ] && want=t
+if [ "${bearer}" != "${want}" ]; then [ -z "${wfmt}" ] || printf 403; exit 22; fi
 [ "${method}" = GET ] || printf '%s %s\n' "${method}" "${u}" >>"${T_DIR}/writes"
 case "${method}" in
   POST|PUT) jq -c --arg m "${method}" '{method: $m, client: .}' "${body}" >>"${T_DIR}/bodies" ;;
@@ -196,7 +209,8 @@ new_case() {
   N=$((N + 1))
   T_DIR="${TMP}/case-${N}"
   mkdir -p "${T_DIR}/tmp" "${T_DIR}/kc" "${T_DIR}/cluster" "${T_DIR}/events" "${T_DIR}/sa"
-  : >"${T_DIR}/requests"; : >"${T_DIR}/writes"; : >"${T_DIR}/openbao"; : >"${T_DIR}/applied"; : >"${T_DIR}/bao"; : >"${T_DIR}/bodies"; : >"${T_DIR}/bundles"
+  : >"${T_DIR}/requests"; : >"${T_DIR}/writes"; : >"${T_DIR}/openbao"; : >"${T_DIR}/applied"; : >"${T_DIR}/bao"; : >"${T_DIR}/bodies"; : >"${T_DIR}/bundles"; : >"${T_DIR}/tokens"
+  printf '%s\n' acme globex >"${T_DIR}/registrars"
   local r o n
   for r in sovereign master acme globex; do echo '[]' >"${T_DIR}/kc/${r}.json"; done
   for o in acme globex hq; do
@@ -206,7 +220,7 @@ new_case() {
   for n in kube-system oidc-gate stray flux-system keycloak; do
     jq -nc --arg n "${n}" '{metadata: {name: $n, labels: {}}}' >"${T_DIR}/cluster/ns-${n}.json"
   done
-  for n in cms realms hrs; do echo '{"items":[]}' >"${T_DIR}/cluster/${n}.json"; done
+  for n in cms hrs; do echo '{"items":[]}' >"${T_DIR}/cluster/${n}.json"; done
   echo t >"${T_DIR}/sa/token"
 }
 add() {
@@ -232,15 +246,6 @@ release() {
       spec: ({values: {sso: $sso}} + (if $t == "" then {} else {targetNamespace: $t} end))}]' \
     "${T_DIR}/cluster/hrs.json" >"${T_DIR}/hrs.new" && mv "${T_DIR}/hrs.new" "${T_DIR}/cluster/hrs.json"
 }
-org_realm() {
-  # $1 = namespace, $2 = slug of the label, $3 = .realm of the realm JSON
-  jq -nc --arg ns "$1" --arg s "$2" --arg r "$3" '{items: [{
-    metadata: {name: "keycloak-org-realm-test-config", namespace: $ns,
-      labels: {"catalyst.openova.io/per-org-realm": "true", "catalyst.openova.io/org-slug": $s}},
-    data: {"org-realm.json": ({realm: $r, enabled: true,
-      identityProviders: [{alias: "sovereign-broker", config: {clientSecret: "broker-secret"}}]} | tojson)}}]}' \
-    >"${T_DIR}/cluster/realms.json"
-}
 have() {
   # $1 = realm, $2 = clientId, $3 = owner or "" — a client that is there already
   jq -c --arg c "$2" --arg o "${3:-}" '. + [{id: ("id-" + $c), clientId: $c, redirectUris: ["https://first.example.test/cb"],
@@ -255,18 +260,19 @@ kc_id() { jq -r --arg c "$2" '.[] | select(.clientId == $c) | .id' "${T_DIR}/kc/
 bridge() {
   # $1 = tick.sh or loop.sh; the rest: VAR=value
   local script="$1"; shift
-  env -u APP_REG_RELEASE_CIDS PATH="${TMP}/bin:${PATH}" T_DIR="${T_DIR}" "$@" \
-    KC_REALM=sovereign KC_MASTER_REALM=master KC_ADDR=http://kc.test KC_ADMIN_TOKEN=t \
-    APP_REG_PLATFORM_NAMESPACES="${PLATFORM_NS}" APP_REG_RELEASE_NAMESPACES="${RELEASE_NS}" APP_REG_REALM_NAMESPACES="${REALM_NS}" \
+  env -u APP_REG_RELEASE_CIDS PATH="${TMP}/bin:${PATH}" T_DIR="${T_DIR}" \
+    KC_REALM=sovereign KC_ADDR=http://kc.test KC_ADMIN_TOKEN=t \
+    APP_REG_PLATFORM_NAMESPACES="${PLATFORM_NS}" APP_REG_RELEASE_NAMESPACES="${RELEASE_NS}" \
     OPENBAO_ADDR=https://bao.test OPENBAO_KV_MOUNT=openova OPENBAO_K8S_AUTH_PATH=k OPENBAO_K8S_AUTH_ROLE=r OPENBAO_TOKEN=t \
+    OPENBAO_WORKLOAD_ROLE=workload OPENBAO_PRODUCER_JWT_FILE="${T_DIR}/sa/token" \
     INTERVAL_SECONDS=77 TIMEOUT_SECONDS=600 SOVEREIGN_FQDN_CM_NS=n SOVEREIGN_FQDN_CM_NAME=n \
     SOVEREIGN_FQDN_ORG_EMAIL_KEY=k SOVEREIGN_FQDN_SOVEREIGN_FQDN_KEY=k \
     KUBERNETES_SERVICE_HOST=127.0.0.1 KUBERNETES_SERVICE_PORT=1 \
-    bash "${TMP}/${script}" >"${T_DIR}/log" 2>&1
+    "$@" bash "${TMP}/${script}" >"${T_DIR}/log" 2>&1
 }
 # The registration ConfigMaps alone, with the releases listed and none found.
 tick() { bridge tick.sh APP_REG_RELEASE_CIDS= "$@"; }
-# One pass of the main loop: releases, realms, registrations.
+# One pass of the main loop: releases, registrations.
 full_tick() { bridge loop.sh "$@"; }
 show() { grep -m5 -E 'REFUSED|WARN|updated existing|line [0-9]+' "${T_DIR}/log" | sed 's/^/         /'; }
 owner() { jq -r --arg c "$2" '.[] | select(.clientId == $c) | .attributes["bp-sso-bridge.owner-namespace"] // "none"' "${T_DIR}/kc/$1.json"; }
@@ -276,6 +282,7 @@ served() {
     pass "$1"
   else fail "$1: not served (owner=$(owner "$4" "$3"))"; show; fi
 }
+served_quiet() { [ "$(owner "$3" "$2")" = "$1" ] && grep -x "sso/$3/$2" "${T_DIR}/openbao" >/dev/null && ! grep REFUSED "${T_DIR}/log" >/dev/null; }
 nothing_written() { [ ! -s "${T_DIR}/writes" ] && [ ! -s "${T_DIR}/openbao" ] && [ ! -s "${T_DIR}/applied" ] && [ -z "$(find "${T_DIR}/tmp" -type f ! -name sso-bridge-last-tick)" ]; }
 refused() {
   # $1 = what, $2 = namespace, $3 = kind and $4 = name of the refused object
@@ -479,8 +486,8 @@ echo "(9) the chart value"
 [ "${PLATFORM_NS}" = "kube-system oidc-gate" ] && pass "the Pod gets the two platform namespaces" || fail "the Pod gets \"${PLATFORM_NS}\""
 helm template sso-bridge "${CHART_DIR}" --set enabled=true --set 'appRegistration.platformNamespaces={kube-system,acme}' >/dev/null 2>&1 \
   && fail "the schema accepts another namespace" || pass "the schema accepts no other namespace"
-[ "${RELEASE_NS}|${REALM_NS}" = "flux-system|keycloak" ] && pass "the Pod gets the namespaces of releases and realms" || fail "the Pod gets \"${RELEASE_NS}|${REALM_NS}\""
-for list in 'releaseNamespaces={flux-system,acme}' 'realmNamespaces={keycloak,acme}'; do
+[ "${RELEASE_NS}" = flux-system ] && pass "the Pod gets the namespace of the platform's releases" || fail "the Pod gets \"${RELEASE_NS}\""
+for list in 'releaseNamespaces={flux-system,acme}' 'realmNamespaces={keycloak}'; do
   helm template sso-bridge "${CHART_DIR}" --set enabled=true --set "appRegistration.${list}" >/dev/null 2>&1 \
     && fail "the schema accepts ${list}" || pass "the schema refuses ${list}"
 done
@@ -524,28 +531,40 @@ served "a release outside the list reserves no client id" hq langfuse sovereign
 new_case; mv "${T_DIR}/cluster/hrs.json" "${T_DIR}/gone"; add hq langfuse sovereign; full_tick
 deferred "an internal Organization while the releases are not listed"
 
-echo "(11) the realm of an Organization"
-new_case; org_realm keycloak newco newco; full_tick
-[ -f "${T_DIR}/kc/newco.json" ] && [ "$(kc_id sovereign newco-broker)" = id-newco-broker ] \
-  && grep -qx org/newco/keycloak/sovereign-broker-secret "${T_DIR}/openbao" && ! grep -q REFUSED "${T_DIR}/log" \
-  && pass "the platform's ConfigMap creates the realm and its broker client" || { fail "the realm is not created"; show; }
-while IFS='|' read -r what ns slug realm; do
-  new_case; org_realm "${ns}" "${slug}" "${realm}"; full_tick
-  refused "${what}" "${ns}" ConfigMap keycloak-org-realm-test-config
-  [ -s "${T_DIR}/requests" ] && fail "${what}: a request was made"
-done <<'EOF'
-from an Organization's namespace|acme|newco|newco
-from its own Organization's namespace|acme|acme|acme
-from a namespace on no list|stray|newco|newco
-from the namespace of the platform's releases|flux-system|newco|newco
-the administration realm|keycloak|master|master
-the platform's realm|keycloak|sovereign|sovereign
-a name with a slash|keycloak|acme/x|acme/x
-a name with a dot|keycloak|..|..
-a realm that is not the one of the label|keycloak|newco|sovereign
-EOF
-new_case; org_realm keycloak newco newco; mv "${T_DIR}/cluster/ns-keycloak.json" "${T_DIR}/gone"; full_tick
-deferred "a failed read of the namespace"
+echo "(11) the token in an Organization's realm"
+new_case; add acme wordpress acme; tick
+if served_quiet acme wordpress acme && [ "$(sort -u "${T_DIR}/tokens")" = "acme tok-acme" ]; then
+  pass "the registration in acme's realm uses the token of acme's realm alone"
+else fail "tokens used: $(sort -u "${T_DIR}/tokens" | tr '
+' ';')"; show; fi
+new_case; add acme wordpress acme; add globex wordpress globex; add oidc-gate powerdns-admin sovereign; add hq langfuse sovereign; tick
+if served_quiet acme wordpress acme && served_quiet globex wordpress globex && served_quiet hq langfuse sovereign \
+  && served_quiet oidc-gate powerdns-admin sovereign \
+  && [ "$(sort -u "${T_DIR}/tokens" | tr '
+' ';')" = "acme tok-acme;globex tok-globex;sovereign t;" ]; then
+  pass "realms of one tick keep their tokens apart, and the platform's own is back afterwards"
+else fail "tokens used: $(sort -u "${T_DIR}/tokens" | tr '
+' ';')"; show; fi
+waits() {
+  # $1 = what, $2 = the reason in the log: nothing written, no request to the realm
+  deferred "$1"
+  grep -F -- "$2" "${T_DIR}/log" >/dev/null && [ ! -s "${T_DIR}/tokens" ] && pass "$1: the log says why, and the realm got no request" \
+    || { fail "$1: the log does not say \"$2\", or the realm got a request"; show; }
+}
+new_case; : >"${T_DIR}/registrars"; add acme wordpress acme; tick
+waits "a realm that the organization-controller has not finished" "has stored no registrar client for it yet"
+new_case; add acme wordpress acme; tick REGISTRAR=fail
+waits "a failed read of the registrar client" "code=503"
+new_case; add acme wordpress acme; tick REGISTRAR=other
+waits "a registrar client of another realm" "does not hold the registrar client of this realm"
+new_case; add acme wordpress acme; tick KC_TOKEN=none
+waits "a realm that gives its client no token" "gives its registrar client no token"
+new_case; add acme wordpress acme; tick OPENBAO_WORKLOAD_ROLE=
+waits "a Pod without the reading role" "no workload role or no readable token file"
+new_case; echo globex >"${T_DIR}/registrars"; add acme wordpress acme; add globex wordpress globex; tick
+served_quiet globex wordpress globex && [ -z "$(kc_id acme wordpress)" ] \
+  && pass "one Organization's missing realm does not hold another's registration" \
+  || { fail "a missing realm holds another Organization's registration"; show; }
 
 echo "(12) the scope of a client's tokens"
 narrow() {
