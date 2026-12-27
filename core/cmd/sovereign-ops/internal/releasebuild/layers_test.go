@@ -288,29 +288,43 @@ func TestTheReleaseListsTheMeshAPIServer(t *testing.T) {
 	t.Logf("the mesh API server's image: %s", strings.Join(mesh, "; "))
 }
 
-// TestTheReleaseListsTheModelCapabilities: the slots of the two model
-// capabilities a creation may switch on (bp-bge by MODEL_PLANE_EMBEDDINGS,
-// bp-speech by MODEL_PLANE_TRANSCRIPTION), with the charts of this tree, give
-// the build the image of their server. Both charts render nothing until their
-// key is true, so a release built without a value set that holds the keys
-// leaves a Sovereign created with them without the images. The library chart
-// both depend on gives no object: an empty stand-in, so the test downloads
-// nothing.
-func TestTheReleaseListsTheModelCapabilities(t *testing.T) {
+// TestTheReleaseListsTheCapabilitiesOfACreation: the slots of the capabilities
+// a creation may switch on (bp-bge by MODEL_PLANE_EMBEDDINGS, bp-speech by
+// MODEL_PLANE_TRANSCRIPTION, bp-keycloak by KEYCLOAK_OPEN_BANKING), with the
+// charts of this tree, give the build the image the capability runs. The first
+// two charts render nothing until their key is true, the third no open-banking
+// init container, so a release built without a value set that holds the keys
+// leaves a Sovereign created with them without the images. The test downloads
+// nothing: the library chart of the first two gives no object and is an empty
+// stand-in, the dependencies of the third lie in this tree (own).
+func TestTheReleaseListsTheCapabilitiesOfACreation(t *testing.T) {
 	if _, err := exec.LookPath("helm"); err != nil {
 		t.Fatal("helm is not on PATH: the build renders with it")
 	}
 	k := realKit(t)
-	for name, c := range map[string]struct{ folder, image string }{
-		"bp-bge":    {"bge", "michaelf34/infinity:"},
-		"bp-speech": {"speech", "speaches-ai/speaches:"},
+	for name, c := range map[string]struct {
+		folder, image string
+		own           bool
+	}{
+		"bp-bge":      {"bge", "michaelf34/infinity:", false},
+		"bp-speech":   {"speech", "speaches-ai/speaches:", false},
+		"bp-keycloak": {"keycloak", "openova-io/openova/keycloak-fapi-consent:", true},
 	} {
 		t.Run(name, func(t *testing.T) {
-			chart := writeTree(t, map[string]string{
+			standIn, skip := map[string]string{
 				"charts/common/Chart.yaml": "apiVersion: v2\nname: common\nversion: 0.1.3\ntype: library\n",
-			})
-			if err := copyTree(filepath.Join(realTree, "platform", c.folder, "chart"), chart, "charts"); err != nil {
+			}, "charts"
+			if c.own {
+				standIn, skip = map[string]string{"charts/.keep": ""}, "charts/secrets-lib"
+			}
+			chart := writeTree(t, standIn)
+			if err := copyTree(filepath.Join(realTree, "platform", c.folder, "chart"), chart, skip); err != nil {
 				t.Fatal(err)
+			}
+			if c.own {
+				if err := copyTree(filepath.Join(realTree, "platform", "secrets-lib", "chart"), filepath.Join(chart, "charts", "secrets-lib"), "tests"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			var j *chartJob
 			for _, s := range k.slots {

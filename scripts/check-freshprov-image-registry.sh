@@ -421,8 +421,8 @@ echo "Fresh-prov bootstrap-kit chart set: ${#CHART_DIR[@]} charts resolved." >&2
 # site tunnel is on: slot 26c renders nothing without SITE_TUNNEL_ENABLED, so
 # neither the image list nor a guard that reads KIT_RENDER_DIR would see its
 # Pod. The tunnel list stays empty: the Pod is the same without an entry. The
-# third set lays model-plane.env over the primary: the two model capabilities a
-# creation may switch on, whose slots (42, 85) render nothing without their key.
+# third set lays model-plane.env over the primary: the capabilities a creation
+# may switch on, whose slots (09, 42, 85) render their images only with their key.
 # A release whose chart cannot be rendered leaves the list incomplete: exit 2.
 # KIT_IMAGE_ORIGINS: a file that receives the same refs with the kit file whose
 # release names each, "<file><TAB><ref>" (a caller that judges a ref names it).

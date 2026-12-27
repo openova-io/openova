@@ -556,6 +556,10 @@ jobs:
           cd tools/guards
           go run ./cmd/kit-policies -kyverno "$RUNNER_TEMP/kyverno-cli/kyverno" -vars tests/fixtures/variables/today.env -vars tests/fixtures/variables/two-region-primary.env
           go run ./cmd/kit-policies -kyverno "$RUNNER_TEMP/kyverno-cli/kyverno" -vars tests/fixtures/variables/today.env -vars tests/fixtures/variables/two-region-secondary.env
+      # The slots of the capabilities a creation may switch on render their workloads only with their keys.
+      - name: 'kit-policies | The same with the capabilities a creation may switch on'
+        if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
+        run: cd tools/guards && go run ./cmd/kit-policies -kyverno "$RUNNER_TEMP/kyverno-cli/kyverno" -vars tests/fixtures/variables/today.env -vars tests/fixtures/variables/model-plane.env
       # kit-spc-depends renders every kit (the shared kit and each pack's own) at the values of
       # each pack that applies it, in both region roles, under the same Helm and on the same
       # dependency builds; it refuses a release that renders a SecretProviderClass without an edge
