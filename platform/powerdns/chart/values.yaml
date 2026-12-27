@@ -877,7 +877,8 @@ delegatedZone:
 # the release renders. The edgeAddress of the writer's entry (regions[0]
 # when `writer` names no region of `json`), the public address that serves
 # port 53, is the writer's address unless `writerAddress` is set, and every
-# regions[].edgeAddress is an entry address.
+# regions[].edgeAddress is an entry address. An item of dnsItems with
+# `door: console` points to regions[].consoleAddress instead.
 # The zone-bootstrap Job, a Helm hook, waits for nothing of another region.
 # What needs one is an ordinary Job without a deadline: powerdns-zone-writer
 # in the writer region (the transfer key, the referral) and

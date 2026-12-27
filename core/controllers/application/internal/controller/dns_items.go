@@ -269,15 +269,8 @@ func (r *Reconciler) syncDNSItems(ctx context.Context, owner string, want []dnsI
 	if !r.writesDNSItems() {
 		return nil
 	}
-	repoOwner, repoName := r.Cfg.SovereignRegionRepoOwner, r.Cfg.SovereignRegionRepo
-	if repoOwner == "" {
-		repoOwner = "openova"
-	}
-	if repoName == "" {
-		repoName = "sovereign-regions"
-	}
 	scope := gitwrite.FleetRendered(fqdn)
-	repo := gitwrite.Repo{Owner: repoOwner, Name: repoName, Branch: platformBranch}
+	repo := r.dnsItemsRepo()
 	path := dnsItemsPath(fqdn)
 
 	data, sha, err := r.Git.Read(ctx, scope, repo, path)
@@ -309,7 +302,7 @@ func (r *Reconciler) syncDNSItems(ctx context.Context, owner string, want []dnsI
 	if owner != "" {
 		msg += " of " + owner
 	}
-	err = r.commitFiles(ctx, scope, repoOwner, repoName, platformBranch, msg, []gitwrite.FileChange{
+	err = r.commitFiles(ctx, scope, repo.Owner, repo.Name, platformBranch, msg, []gitwrite.FileChange{
 		{Path: path, Op: gitwrite.OpUpsert, Content: next, IfMatch: sha},
 	})
 	if gitwrite.IsConflict(err) {
@@ -389,6 +382,50 @@ func (r *Reconciler) regionsWithoutDoor(ctx context.Context, placed []string) ([
 		}
 	}
 	return missing, nil
+}
+
+// dnsItemsHoldNames says whether DNS items answer for the names of want: they
+// will be written (every region of placed has its address), or one stands
+// already, of this Application or of another. Otherwise no item answers, and
+// the names keep the writer they have.
+func (r *Reconciler) dnsItemsHoldNames(ctx context.Context, want []dnsItem, placed []string) (bool, error) {
+	if len(want) == 0 || !r.writesDNSItems() {
+		return false, nil
+	}
+	if missing, err := r.regionsWithoutDoor(ctx, placed); err == nil && len(missing) == 0 {
+		return true, nil
+	}
+	repo := r.dnsItemsRepo()
+	data, _, err := r.Git.Read(ctx, gitwrite.FleetRendered(r.Cfg.SovereignFQDN), repo, dnsItemsPath(r.Cfg.SovereignFQDN))
+	if errors.Is(err, gitwrite.ErrNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("read %s: %w", dnsItemsPath(r.Cfg.SovereignFQDN), err)
+	}
+	cur, _ := parseDNSItems(data) // a file that does not parse holds no name
+	names := map[string]bool{}
+	for _, it := range want {
+		names[it.Hostname] = true
+	}
+	for _, o := range cur {
+		if names[o.item.Hostname] {
+			return true, nil
+		}
+	}
+	return false, nil
+}
+
+// dnsItemsRepo is the fleet repository that holds the file of DNS items.
+func (r *Reconciler) dnsItemsRepo() gitwrite.Repo {
+	repo := gitwrite.Repo{Owner: r.Cfg.SovereignRegionRepoOwner, Name: r.Cfg.SovereignRegionRepo, Branch: platformBranch}
+	if repo.Owner == "" {
+		repo.Owner = "openova"
+	}
+	if repo.Name == "" {
+		repo.Name = "sovereign-regions"
+	}
+	return repo
 }
 
 // syncAppDNSItems writes the items of the Application owner, or takes them

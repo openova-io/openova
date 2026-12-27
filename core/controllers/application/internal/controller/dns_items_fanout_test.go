@@ -73,6 +73,22 @@ func moveApp(t *testing.T, r *Reconciler, next *unstructured.Unstructured) {
 	}
 }
 
+// releasesWithDNSWriter counts the committed releases of the Application whose
+// routes external-dns is told to skip, and all of them.
+func releasesWithDNSWriter(fg *fakeGitea) (marked, all int) {
+	fg.mu.Lock()
+	defer fg.mu.Unlock()
+	for _, branches := range fg.repos {
+		for _, files := range branches {
+			for _, data := range files {
+				all += strings.Count(string(data), "\nkind: HelmRelease\n")
+				marked += strings.Count(string(data), "external-dns.alpha.kubernetes.io/controller: bp-powerdns-zone-bootstrap")
+			}
+		}
+	}
+	return marked, all
+}
+
 // TestFanoutApplicationHasOneDNSItem: an Application installed region by
 // region has one item, its Primary first, at the console door; it is taken
 // away with the second region and with the Application.
@@ -89,6 +105,9 @@ func TestFanoutApplicationHasOneDNSItem(t *testing.T) {
 				!strings.HasPrefix(got[0].item.Hostname, "grafana.") || !reflect.DeepEqual(got[0].item.Regions, []string{tc.first, tc.second}) {
 				t.Fatalf("items = %#v, want one item with the regions %s, %s", got, tc.first, tc.second)
 			}
+			if marked, all := releasesWithDNSWriter(fg); marked == 0 || marked != all {
+				t.Fatalf("%d of %d releases leave the name to the item's writer, want all", marked, all)
+			}
 		})
 	}
 	t.Run("one region has none", func(t *testing.T) {
@@ -96,6 +115,9 @@ func TestFanoutApplicationHasOneDNSItem(t *testing.T) {
 		reconcileAndApplyAll(t, r, fg, "acme", "obs")
 		if got := dnsFile(t, fg); len(got) != 0 {
 			t.Fatalf("items = %#v, want none", got)
+		}
+		if marked, all := releasesWithDNSWriter(fg); marked != 0 || all == 0 {
+			t.Fatalf("%d of %d releases are marked, want none: no item answers for the name", marked, all)
 		}
 	})
 	t.Run("the second region goes, then the item goes", func(t *testing.T) {
@@ -134,6 +156,9 @@ func TestFanoutApplicationWithoutAnAddress(t *testing.T) {
 			if got := dnsFile(t, fg); len(got) != 0 {
 				t.Fatalf("items = %#v, want none", got)
 			}
+			if marked, all := releasesWithDNSWriter(fg); marked != 0 || all == 0 {
+				t.Fatalf("%d of %d releases are marked, want none: no item answers for the name", marked, all)
+			}
 			phase, _, msg := readPhaseAndReason(t, readApp(t, r, "acme", "obs"))
 			if phase == PhaseFailed || !strings.Contains(msg, "the address of the Application is not written") || !strings.Contains(msg, tc.says) {
 				t.Fatalf("phase %s, message %q does not say %q", phase, msg, tc.says)
@@ -154,6 +179,9 @@ func TestFanoutApplicationWithoutAnAddress(t *testing.T) {
 		}
 		if got := dnsFile(t, fg); len(got) != 1 || !reflect.DeepEqual(got[0].item, standing) {
 			t.Fatalf("items = %#v, want the standing one", got)
+		}
+		if held, err := r.dnsItemsHoldNames(ctx, moved, []string{testRegionB, testRegionA}); err != nil || !held {
+			t.Fatalf("held %v, err %v: the standing item still answers for the name", held, err)
 		}
 	})
 }
