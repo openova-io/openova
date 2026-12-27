@@ -9,7 +9,8 @@
 // Git and Flux applies it. The role is read from the same object the change is
 // written to, inside the change itself, so a right in one Organization never
 // carries over to another and a role withdrawn a moment ago is already withdrawn
-// here.
+// here. An Organization without a file, as while it is set up or removed, is
+// read and not changed: this route never writes the file anew.
 package orgsettings
 
 import (
@@ -40,8 +41,12 @@ const DisplayNameMax = 128
 
 var environmentTypes = []string{"prod", "stg", "uat", "dev", "poc"}
 
-// errNotOwner: the person is not an owner of the Organization being changed.
-var errNotOwner = errors.New("not an owner of this Organization")
+var (
+	// errNotOwner: the person is not an owner of the Organization being changed.
+	errNotOwner = errors.New("not an owner of this Organization")
+	// errNoFile: the Organization runs and has no file in Git.
+	errNoFile = errors.New("this Organization has no file in Git")
+)
 
 // Route serves both routes.
 type Route struct {
@@ -83,6 +88,9 @@ func (c *change) check() (code, detail string) {
 		name := strings.TrimSpace(*c.DisplayName)
 		if name == "" || utf8.RuneCountInString(name) > DisplayNameMax || strings.ContainsFunc(name, unicode.IsControl) {
 			return "invalid-display-name", fmt.Sprintf("the name has 1 to %d characters on one line", DisplayNameMax)
+		}
+		if strings.Contains(name, "$(") || strings.Contains(name, "${") {
+			return "invalid-display-name", "the name does not contain $( or ${"
 		}
 		c.DisplayName = &name
 	}
@@ -137,21 +145,21 @@ func MayChange(obj *unstructured.Unstructured, claims *auth.Claims) bool {
 }
 
 // read is the Organization as its file in Git holds it, so a person
-// sees a change at once, or as it runs when it has no file yet.
-func (rt *Route) read(ctx context.Context, d intent.Deps, tenant store.TenantRegistration) (*unstructured.Unstructured, error) {
+// sees a change at once, or as it runs, with recorded false, when it has none.
+func (rt *Route) read(ctx context.Context, d intent.Deps, tenant store.TenantRegistration) (obj *unstructured.Unstructured, recorded bool, err error) {
 	for _, name := range rt.Records().ObjectNames(tenant) {
 		obj, _, err := intent.ReadOrganization(ctx, d, name)
 		if err == nil {
-			return obj, nil
+			return obj, true, nil
 		}
 		if !errors.Is(err, gitwrite.ErrNotFound) {
-			return nil, err
+			return nil, false, err
 		}
 		if live := liveOrg(d, name); live != nil {
-			return live, nil
+			return live, false, nil
 		}
 	}
-	return nil, gitwrite.ErrNotFound
+	return nil, false, gitwrite.ErrNotFound
 }
 
 func liveOrg(d intent.Deps, name string) *unstructured.Unstructured {
@@ -173,12 +181,14 @@ func (rt *Route) Get(w http.ResponseWriter, r *http.Request) {
 		intent.WriteRefusal(w, err)
 		return
 	}
-	obj, err := rt.read(r.Context(), d, tenant)
+	obj, recorded, err := rt.read(r.Context(), d, tenant)
 	if err != nil {
 		rt.refuse(w, tenant, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, settingsOf(obj, auth.ClaimsFromContext(r.Context())))
+	s := settingsOf(obj, auth.ClaimsFromContext(r.Context()))
+	s.CanEdit = s.CanEdit && recorded
+	writeJSON(w, http.StatusOK, s)
 }
 
 // Put — PUT /api/v1/org/settings
@@ -201,28 +211,26 @@ func (rt *Route) Put(w http.ResponseWriter, r *http.Request) {
 		intent.WriteRefusal(w, err)
 		return
 	}
-	current, err := rt.read(ctx, d, tenant)
-	if err == nil && !MayChange(current, claims) {
+	current, recorded, err := rt.read(ctx, d, tenant)
+	switch {
+	case err != nil:
+	case !MayChange(current, claims):
 		err = errNotOwner
+	case !recorded:
+		err = errNoFile
 	}
 	if err != nil {
 		rt.refuse(w, tenant, err)
 		return
 	}
-	update := func() (intent.Outcome, error) {
-		return intent.UpdateOrganization(ctx, d, current.GetName(), "", func(obj *unstructured.Unstructured) error {
-			if !MayChange(obj, claims) {
-				return errNotOwner
-			}
-			return wanted.applyTo(obj)
-		}, author(claims), gitwrite.ViaAPI)
-	}
-	out, err := update()
-	if errors.Is(err, gitwrite.ErrNotFound) {
-		// It runs but has no file yet: the file is made from it first.
-		if _, err = intent.AdoptOrganizations(ctx, d, []*unstructured.Unstructured{current}); err == nil {
-			out, err = update()
+	out, err := intent.UpdateOrganization(ctx, d, current.GetName(), "", func(obj *unstructured.Unstructured) error {
+		if !MayChange(obj, claims) {
+			return errNotOwner
 		}
+		return wanted.applyTo(obj)
+	}, author(claims), gitwrite.ViaAPI)
+	if errors.Is(err, gitwrite.ErrNotFound) {
+		err = errNoFile // removed since it was read
 	}
 	if err != nil {
 		rt.refuse(w, tenant, err)
@@ -254,6 +262,11 @@ func (rt *Route) refuse(w http.ResponseWriter, tenant store.TenantRegistration, 
 		writeJSON(w, http.StatusForbidden, map[string]string{
 			"error":  "org-owner-required",
 			"detail": "only an owner of this Organization changes its settings",
+		})
+	case errors.Is(err, errNoFile):
+		writeJSON(w, http.StatusConflict, map[string]string{
+			"error":  "org-settings-not-editable",
+			"detail": "this Organization is being set up or removed; its settings cannot be changed now",
 		})
 	case errors.Is(err, gitwrite.ErrNotFound):
 		writeJSON(w, http.StatusNotFound, map[string]string{

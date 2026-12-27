@@ -135,7 +135,7 @@ export interface OrgSettings {
   address?: string
   kind?: string
   tier?: string
-  /** The session's role in the Organization; '' when its record names none. */
+  /** The session's role in the Organization; 'member' when its record names none. */
   role: string
   canEdit: boolean
 }

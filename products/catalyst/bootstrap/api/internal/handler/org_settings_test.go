@@ -13,7 +13,9 @@ import (
 
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
+	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgaccess"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/orgsettings"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/store"
@@ -34,7 +36,7 @@ func settingsOrg(slug, title, owner string, others ...map[string]any) *unstructu
 }
 
 // settingsHandler has the two Organizations of twoOrgsHandler, each with a
-// record on the installation and none in Git yet.
+// record on the installation and its file in Git.
 func settingsHandler(t *testing.T) (*Handler, *orgFluxSim) {
 	t.Helper()
 	h := twoOrgsHandler(t, workspaceUI)
@@ -89,10 +91,10 @@ func TestOrgSettings_OwnerReadsAndChanges(t *testing.T) {
 	h, sim := settingsHandler(t)
 	owner := acmeSession("Owner@Acme.example")
 	got := readSettings(t, settingsCall(h, http.MethodGet, acmeHost, "", owner))
-	want := orgsettings.Settings{Slug: "org-acme", DisplayName: "Acme", DefaultEnvironmentType: "prod", Address: got.Address,
+	want := orgsettings.Settings{Slug: "org-acme", DisplayName: "Acme", DefaultEnvironmentType: "prod", Address: "acme.homes.example",
 		Kind: "customer", Tier: "org", Role: "owner", CanEdit: true}
-	if got != want || !strings.Contains(got.Address, "acme.homes.example") {
-		t.Fatalf("got %+v, want %+v with its own address", got, want)
+	if got != want {
+		t.Fatalf("got %+v, want %+v", got, want)
 	}
 
 	if w := settingsCall(h, http.MethodPut, acmeHost, `{"displayName":" Acme Trading ","defaultEnvironmentType":"dev"}`, owner); w.Code/100 != 2 {
@@ -166,18 +168,71 @@ func TestOrgSettings_OtherOrganization(t *testing.T) {
 func TestOrgSettings_RoleWithdrawnInGit(t *testing.T) {
 	h, sim := settingsHandler(t)
 	owner := acmeSession("owner@acme.example")
-	if w := settingsCall(h, http.MethodPut, acmeHost, `{"displayName":"Acme One"}`, owner); w.Code/100 != 2 {
-		t.Fatalf("PUT: %d %s", w.Code, w.Body.String())
+	if got := readSettings(t, settingsCall(h, http.MethodGet, acmeHost, "", owner)); !got.CanEdit {
+		t.Fatalf("the owner before the withdrawal: %+v", got)
 	}
 	file := sim.orgFile(t, "org-acme")
 	if err := unstructured.SetNestedSlice(file.Object, []any{map[string]any{"email": "owner@acme.example", "role": "viewer"}}, "spec", "owners"); err != nil {
 		t.Fatal(err)
 	}
-	if orgsettings.MayChange(file, owner) {
-		t.Error("a viewer in the file may change it")
+	b, err := intent.Serialize(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	sim.Put(intent.OfferRepo, intent.OrganizationPath(orgSimFQDN, "org-acme"), b)
+
+	if got := readSettings(t, settingsCall(h, http.MethodGet, acmeHost, "", owner)); got.Role != "viewer" || got.CanEdit {
+		t.Errorf("read after the withdrawal: %+v", got)
+	}
+	wantAnswer(t, settingsCall(h, http.MethodPut, acmeHost, `{"displayName":"Mine"}`, owner), http.StatusForbidden, "org-owner-required")
+	if n := len(sim.Commits()); n != 0 {
+		t.Errorf("%d commits after a refused change", n)
 	}
 	if orgsettings.MayChange(file, &auth.Claims{}) || orgsettings.MayChange(file, nil) {
 		t.Error("a session without a person may change it")
+	}
+}
+
+// TestOrgSettings_NoFileInGit: an Organization that still runs while its file
+// is gone, as after its deletion, is read and not changed; the change never
+// writes the file again.
+func TestOrgSettings_NoFileInGit(t *testing.T) {
+	h, sim := settingsHandler(t)
+	owner := acmeSession("owner@acme.example")
+	d, err := sim.deps(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	sim.off = true // the deletion is committed and not applied yet
+	if _, err := intent.DeleteOrganization(context.Background(), d, "org-acme", intent.Author("root@otech.example"), gitwrite.ViaAPI); err != nil {
+		t.Fatal(err)
+	}
+	if d.Cache.Get(d.ClusterID, "organization", "", "org-acme") == nil || sim.orgFile(t, "org-acme") != nil {
+		t.Fatal("want an Organization that runs without a file")
+	}
+	before := len(sim.Commits())
+
+	got := readSettings(t, settingsCall(h, http.MethodGet, acmeHost, "", owner))
+	if got.DisplayName != "Acme" || got.Role != "owner" || got.CanEdit {
+		t.Errorf("got %+v, want the settings without the right to change them", got)
+	}
+	wantAnswer(t, settingsCall(h, http.MethodPut, acmeHost, `{"displayName":"Acme Again"}`, owner), http.StatusConflict, "org-settings-not-editable")
+	wantAnswer(t, settingsCall(h, http.MethodPut, acmeHost, `{"displayName":"Mine"}`, acmeSession("viewer@acme.example")), http.StatusForbidden, "org-owner-required")
+	if sim.orgFile(t, "org-acme") != nil || len(sim.Commits()) != before {
+		t.Error("a refused change brought the deleted Organization back into Git")
+	}
+}
+
+// TestOrgSettings_NameWithADollar: a dollar sign alone is a character like
+// every other one.
+func TestOrgSettings_NameWithADollar(t *testing.T) {
+	h, _ := settingsHandler(t)
+	owner := acmeSession("owner@acme.example")
+	if w := settingsCall(h, http.MethodPut, acmeHost, `{"displayName":"Cash $ Carry (Acme) {1}"}`, owner); w.Code/100 != 2 {
+		t.Fatalf("PUT: %d %s", w.Code, w.Body.String())
+	}
+	if got := readSettings(t, settingsCall(h, http.MethodGet, acmeHost, "", owner)); got.DisplayName != "Cash $ Carry (Acme) {1}" {
+		t.Errorf("got %+v", got)
 	}
 }
 
@@ -188,6 +243,9 @@ func TestOrgSettings_InvalidChange(t *testing.T) {
 		`{"displayName":"   "}`: "invalid-display-name",
 		`{"displayName":"` + strings.Repeat("a", orgsettings.DisplayNameMax+1) + `"}`: "invalid-display-name",
 		`{"displayName":"a\nb"}`:            "invalid-display-name",
+		`{"displayName":"Acme $(x)"}`:       "invalid-display-name",
+		`{"displayName":"Acme ${x}"}`:       "invalid-display-name",
+		`{"displayName":"$$(x"}`:            "invalid-display-name",
 		`{"defaultEnvironmentType":"live"}`: "invalid-environment-type",
 	} {
 		wantAnswer(t, settingsCall(h, http.MethodPut, acmeHost, body, acmeSession("owner@acme.example")), http.StatusBadRequest, code)

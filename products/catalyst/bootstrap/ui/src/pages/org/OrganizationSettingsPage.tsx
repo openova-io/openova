@@ -29,8 +29,8 @@ const FIELD =
   'w-full rounded-md border border-[var(--color-border)] bg-[var(--color-input)] px-3 py-2 text-sm'
 const DIM = 'text-sm text-[var(--color-text-dim)]'
 
-/** The part of `change` the Organization does not carry yet. */
-function notYetApplied(change: OrgSettingsChange | null, now: OrgSettings | undefined): boolean {
+/** Whether the settings as read lack a part of `change`. */
+function notYetRead(change: OrgSettingsChange | null, now: OrgSettings | undefined): boolean {
   if (!change || !now) return false
   return (
     (change.displayName !== undefined && change.displayName !== now.displayName) ||
@@ -57,6 +57,9 @@ export function OrganizationSettingsPage() {
   const client = useQueryClient()
   const [draft, setDraft] = useState<OrgSettingsChange>({})
   const [accepted, setAccepted] = useState<OrgSettingsChange | null>(null)
+  // The settings are read from the record, which is ahead of the installation:
+  // only the answer to the change says whether it is in effect.
+  const [inEffect, setInEffect] = useState(false)
 
   const settings = useLiveQuery({
     queryKey: KEY,
@@ -68,6 +71,7 @@ export function OrganizationSettingsPage() {
     mutationFn: putOrgSettings,
     onSuccess: (applied, change) => {
       setAccepted(change)
+      setInEffect(applied !== null)
       if (!applied) return client.invalidateQueries({ queryKey: KEY })
       client.setQueryData(KEY, applied)
       setDraft({})
@@ -92,7 +96,7 @@ export function OrganizationSettingsPage() {
   const change: OrgSettingsChange = {}
   if (displayName.trim() !== now.displayName) change.displayName = displayName.trim()
   if (environmentType !== now.defaultEnvironmentType) change.defaultEnvironmentType = environmentType
-  const applying = notYetApplied(accepted, now)
+  const applying = notYetRead(accepted, now)
   const ready = Object.keys(change).length > 0 && displayName.trim() !== '' && !save.isPending && !applying
 
   function submit(e: FormEvent) {
@@ -129,6 +133,11 @@ export function OrganizationSettingsPage() {
                 </option>
               ))}
             </select>
+            {change.defaultEnvironmentType ? (
+              <span className={DIM} data-testid="org-settings-environment-type-hint">
+                Your Organization gets an environment of this type if it has none. The one it has stays.
+              </span>
+            ) : null}
           </label>
           <div>
             <button
@@ -146,18 +155,20 @@ export function OrganizationSettingsPage() {
             </p>
           ) : applying ? (
             <p role="status" className={DIM} data-testid="org-settings-applying">
-              The change is recorded and is being applied. This page shows it as soon as it is in effect.
+              The change is recorded and is being applied.
             </p>
           ) : accepted ? (
             <p role="status" className={DIM} data-testid="org-settings-saved">
-              Saved.
+              {inEffect ? 'Saved.' : 'Saved. The change takes effect within a few minutes.'}
             </p>
           ) : null}
         </form>
       ) : (
         <>
           <p className={DIM} data-testid="org-settings-read-only">
-            Only an owner of this Organization changes its settings.
+            {now.role === 'owner'
+              ? 'This Organization is being set up or removed. Its settings cannot be changed now.'
+              : 'Only an owner of this Organization changes its settings.'}
           </p>
           <dl className="flex flex-col gap-4">
             <Fact id="display-name-value" label="Name of the Organization">

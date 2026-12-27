@@ -23,14 +23,14 @@ interface Answer {
   body: unknown
 }
 
-function renderWith(read: Answer, write: Answer = { status: 500, body: {} }) {
+function renderWith(read: Answer, write: Answer = { status: 500, body: {} }, after?: Answer) {
   const calls: { method: string; url: string; body: unknown }[] = []
   vi.stubGlobal(
     'fetch',
     vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
       const method = init?.method ?? 'GET'
       calls.push({ method, url: String(url), body: init?.body ? JSON.parse(String(init.body)) : null })
-      const a = method === 'PUT' ? write : read
+      const a = method === 'PUT' ? write : after && calls.some((c) => c.method === 'PUT') ? after : read
       return new Response(JSON.stringify(a.body), { status: a.status, headers: { 'Content-Type': 'application/json' } })
     }),
   )
@@ -75,6 +75,32 @@ describe('OrganizationSettingsPage', () => {
     fireEvent.click(saveButton())
     expect(await screen.findByTestId('org-settings-applying')).toBeTruthy()
     expect(saveButton().disabled).toBe(true)
+  })
+
+  it('does not claim that a recorded change is in effect once it reads the new values', async () => {
+    renderWith(
+      { status: 200, body: ACME },
+      { status: 202, body: { changeId: 'c1' } },
+      { status: 200, body: { ...ACME, displayName: 'Acme Books' } },
+    )
+    fireEvent.change(await nameField(), { target: { value: 'Acme Books' } })
+    fireEvent.click(saveButton())
+    await waitFor(() => expect(screen.getByTestId('org-settings-saved').textContent).toContain('takes effect'))
+    expect(screen.queryByTestId('org-settings-applying')).toBeNull()
+  })
+
+  it('says what another environment type brings, only when one is chosen', async () => {
+    renderWith({ status: 200, body: ACME })
+    await nameField()
+    expect(screen.queryByTestId('org-settings-environment-type-hint')).toBeNull()
+    fireEvent.change(screen.getByTestId('org-settings-environment-type'), { target: { value: 'dev' } })
+    expect(screen.getByTestId('org-settings-environment-type-hint').textContent).toContain('stays')
+  })
+
+  it('says why an owner cannot change an Organization that is being set up or removed', async () => {
+    renderWith({ status: 200, body: { ...ACME, canEdit: false } })
+    expect((await screen.findByTestId('org-settings-read-only')).textContent).toContain('set up or removed')
+    expect(screen.queryByTestId('org-settings-save')).toBeNull()
   })
 
   it('says why a change is refused and keeps what was typed', async () => {
