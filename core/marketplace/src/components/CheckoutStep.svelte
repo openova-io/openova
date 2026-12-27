@@ -5,7 +5,7 @@
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
-  import { ATTEMPT_STRINGS, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, saysAlreadyPaid, unansweredCheckout, type CheckoutAttempt } from '../lib/checkoutAttempt';
+  import { ATTEMPT_STRINGS, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt } from '../lib/checkoutAttempt';
   import { creditCoversOrder, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
   import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
   import PinInput6 from './PinInput6.svelte';
@@ -400,13 +400,17 @@
         openOrganization(attempt.tenant);
         return;
       }
-      if (provesNoOrder(e?.status ?? 0, repeated)) {
+      // Without its Organization a kept order can never be answered: billing
+      // refuses everybody but the owner, before it looks at the key.
+      const gone = repeated && e?.status === 403 && await organizationGone(attempt.tenant.id);
+      if (gone || (attempt.asksOnly ? saysNotPlaced(e) : provesNoOrder(e?.status ?? 0, repeated))) {
         endCheckoutAttempt(userId, attempt.key);
         unanswered = unansweredCheckout(userId);
       } else {
-        unanswered = attempt;
+        // As it is stored: a session that ended meanwhile took the code out.
+        unanswered = unansweredCheckout(userId) ?? attempt;
       }
-      throw e;
+      throw gone ? new Error(ATTEMPT_STRINGS.organizationGone) : e;
     }
     // Only billing's own "paid" is the answer. A 200 that does not say so (a
     // proxy's page, an empty body) leaves the order kept.
@@ -452,6 +456,15 @@
     redirectToConsole(tenant.slug);
   }
 
+  // An unreadable list proves nothing.
+  async function organizationGone(id: string): Promise<boolean> {
+    try {
+      return !(await getMyOrgs()).some((o) => o.id === id && o.status !== 'deleted');
+    } catch {
+      return false;
+    }
+  }
+
   async function readMyOrgs() {
     try {
       return await getMyOrgs();
@@ -483,7 +496,7 @@
       return;
     } catch (e: any) {
       if (unanswered?.key !== attempt.key) {
-        provisionError = ATTEMPT_STRINGS.neverPlaced;
+        provisionError = e?.message === ATTEMPT_STRINGS.organizationGone ? e.message : ATTEMPT_STRINGS.neverPlaced;
         balanceReads += 1;
       } else if (e instanceof RateLimitError) {
         provisionError = e.message;

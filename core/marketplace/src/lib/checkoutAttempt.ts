@@ -6,9 +6,10 @@
 // after a reload, the voucher is used up by the order itself, the Organization
 // list may not be readable. So the whole order is kept with its key before it is
 // sent, and as long as it has no answer exactly that is sent again, before any
-// other order. It outlives a lost connection, a gateway error, a reload and a
-// sign-out (then without a voucher order's content, see forgetVoucherCodes); it
-// is offered to the customer who sent it and to nobody else.
+// other order. It outlives a lost connection, a gateway error, a reload, a
+// sign-out and an expired session (after these two without a voucher order's
+// content, see forgetVoucherCodes); it is offered to the customer who sent it
+// and to nobody else.
 
 import type { CheckoutRequest } from './api';
 
@@ -55,12 +56,12 @@ export function endCheckoutAttempt(userId: string, key: string): void {
 }
 
 /**
- * At sign-out: whoever reads a voucher code can redeem it, so no code stays in
- * the browser. Of a voucher order only its key and its Organization stay, as a
- * question that can never pay. Billing looks the key up first: when it has paid
- * an order it answers 422 (saysAlreadyPaid). Otherwise it refuses with 400,
- * because a spend limit belongs to grow mode only (checkOverage in
- * core/services/billing): the order was not placed.
+ * When the session ends (sign-out, or a 401 that no refresh repairs): whoever
+ * reads a voucher code can redeem it, so no code stays in the browser. Of a
+ * voucher order only its key and its Organization stay, as a question that never
+ * pays (`asks_only`). Billing answers 422 when the key has paid an order
+ * (saysAlreadyPaid). Otherwise it closes the key and says so (saysNotPlaced):
+ * also the order itself, should it arrive later, is then refused.
  */
 export function forgetVoucherCodes(): void {
   const names = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i) ?? '');
@@ -78,7 +79,10 @@ export function forgetVoucherCodes(): void {
       tenant: attempt.tenant,
       asksOnly: true,
       purchase: {
-        plan_id: '-', package_sku: '-', apps: [], addons: [], tenant_id: attempt.tenant.id, spend_limit_month: '0',
+        plan_id: '-', package_sku: '-', apps: [], addons: [], tenant_id: attempt.tenant.id, asks_only: true,
+        // A billing that does not know `asks_only` refuses this one: a spend
+        // limit belongs to grow mode only.
+        spend_limit_month: '0',
       },
     };
     localStorage.setItem(name, JSON.stringify(question));
@@ -89,12 +93,26 @@ export function forgetVoucherCodes(): void {
  * Is this refusal billing's "the key has paid an order, with another content"?
  * It says so only for a key that paid, so the order went through.
  */
-export function saysAlreadyPaid(e: { status?: number; body?: string }): boolean {
-  if (e?.status !== 422) return false;
+export function saysAlreadyPaid(e: Refusal): boolean {
+  return e?.status === 422 && codeOf(e) === 'idempotency-key-reused';
+}
+
+/**
+ * Is this refusal billing's "nothing was paid under this key, and nothing will
+ * be"? Only this ends a question: any other refusal may come from a billing that
+ * did not close the key, while the order itself is still on its way.
+ */
+export function saysNotPlaced(e: Refusal): boolean {
+  return e?.status === 409 && codeOf(e) === 'order-not-placed';
+}
+
+type Refusal = { status?: number; body?: string };
+
+function codeOf(e: Refusal): unknown {
   try {
-    return JSON.parse(e.body ?? '')?.code === 'idempotency-key-reused';
+    return JSON.parse(e.body ?? '')?.code;
   } catch {
-    return false;
+    return undefined; // not billing's answer
   }
 }
 
@@ -114,10 +132,11 @@ export function provesNoOrder(status: number, repeated: boolean): boolean {
 export const ATTEMPT_STRINGS = {
   title: 'Your order was sent, but its answer did not arrive',
   detail: 'Ask for the answer below. The same order is sent again, and you pay for it once, also if the first one went through. If it went through, your Organization starts by itself, also if you never press.',
-  signedOut: 'You signed out before the answer arrived, so the voucher code was removed from this browser. If the order went through, your Organization starts by itself, also if you never press. Ask below to see it. If the order was not placed, you did not pay and can then enter the code again.',
+  signedOut: 'Your session ended before the answer arrived, so the voucher code was removed from this browser. If the order went through, your Organization starts by itself, also if you never press. Ask below to see it. If the order was not placed, you did not pay and can then enter the code again.',
   button: 'Ask for my order',
   settledElsewhere: 'Your orders changed in another tab. Please check this page and press again.',
   neverPlaced: 'Your earlier order was not placed and you did not pay for it. Please check this order and press again.',
+  organizationGone: 'The Organization of your earlier order no longer exists. Please check this order and press again.',
   stillNoAnswer: 'There is still no answer. Your order is kept: please try again in a moment.',
   orgsUnread: 'We could not read your Organizations. Nothing was sent. Please try again.',
 } as const;

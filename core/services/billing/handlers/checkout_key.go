@@ -23,6 +23,12 @@ import (
 //   - the same key and another content: 422 with the code
 //     idempotency-key-reused, nothing written; the key has paid an order
 //   - a key whose attempt was refused or failed: runs as if it were new
+//   - a question (asks_only), for a client that no longer holds the content or
+//     must not pay again: 422 as above when the key has paid. Otherwise the key
+//     is closed and the answer is 409 with the code order-not-placed; so is the
+//     answer to every later request under the key, the first one included when
+//     it arrives late. "Not placed" is therefore final, and the customer can
+//     order anew without paying twice
 //   - no key: a repeat of the same content within unkeyedCheckoutKept is the
 //     same order
 const (
@@ -80,9 +86,10 @@ func (req checkoutRequest) checkoutKey(sent, topology string) (*store.CheckoutKe
 	return &store.CheckoutKey{Key: "sent:" + sent, Fingerprint: fingerprint, Keep: sentCheckoutKeyKept}, nil
 }
 
-// answerRepeatedCheckout answers a request whose key already paid an order and
-// reports whether err was that. The first request published the order and
-// started the Organization, so a repeat does neither.
+// answerRepeatedCheckout answers a request whose key already paid an order or
+// was closed without one, and reports whether err was one of these. The first
+// request published the order and started the Organization, so a repeat does
+// neither.
 func answerRepeatedCheckout(w http.ResponseWriter, err error) bool {
 	var repeated *store.RepeatedCheckoutError
 	switch {
@@ -94,6 +101,12 @@ func answerRepeatedCheckout(w http.ResponseWriter, err error) bool {
 		respond.JSON(w, http.StatusUnprocessableEntity, map[string]string{
 			"error": "this Idempotency-Key was already used for another order",
 			"code":  "idempotency-key-reused",
+		})
+	case errors.Is(err, store.ErrCheckoutKeyClosed):
+		slog.Info("checkout: key closed without an order")
+		respond.JSON(w, http.StatusConflict, map[string]string{
+			"error": "the order under this Idempotency-Key was not placed; nothing was paid",
+			"code":  "order-not-placed",
 		})
 	default:
 		return false

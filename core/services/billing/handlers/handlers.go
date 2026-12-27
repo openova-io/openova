@@ -187,6 +187,9 @@ type checkoutRequest struct {
 	OverageMode     string              `json:"overage_mode"`
 	GrowCeiling     *events.GrowCeiling `json:"grow_ceiling"`
 	SpendLimitMonth string              `json:"spend_limit_month"`
+	// AsksOnly makes the request a question about its Idempotency-Key: it
+	// never pays, and it closes a key that has not paid (checkout_key.go).
+	AsksOnly bool `json:"asks_only,omitempty"`
 }
 
 // pricing builds the pricing request from the body.
@@ -204,6 +207,18 @@ type checkoutResponse struct {
 	// The priced lines the order row persisted (#6971) — price_source,
 	// package_sku, lines, amount_baisa — so the receipt shows what was billed.
 	*QuoteResponse
+}
+
+// checkoutCustomer finds the caller's customer row, or makes it.
+func (h *Handler) checkoutCustomer(ctx context.Context, userID, tenantID string) (*store.Customer, error) {
+	cust, err := h.Store.GetCustomerByUserID(ctx, userID)
+	if err != nil || cust != nil {
+		return cust, err
+	}
+	claims, _ := middleware.ClaimsFromContext(ctx)
+	email, _ := claims["email"].(string)
+	cust = &store.Customer{UserID: userID, TenantID: tenantID, Email: email}
+	return cust, h.Store.CreateCustomer(ctx, cust)
 }
 
 // Checkout creates an order the wallet's credit covers in full, or refuses.
@@ -234,6 +249,10 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	sentKey, err := sentCheckoutKey(r)
 	if err != nil {
 		respond.Error(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if req.AsksOnly && sentKey == "" {
+		respond.Error(w, http.StatusBadRequest, "asks_only needs an Idempotency-Key")
 		return
 	}
 
@@ -305,6 +324,18 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	if req.AsksOnly {
+		cust, err := h.checkoutCustomer(ctx, userID, req.TenantID)
+		if err == nil {
+			err = h.Store.CloseCheckout(ctx, cust.ID, req.TenantID, key)
+		}
+		if !answerRepeatedCheckout(w, err) {
+			slog.Error("checkout: answer question", "error", err)
+			respond.Error(w, http.StatusInternalServerError, "failed to look up the order")
+		}
+		return
+	}
+
 	priced, err := h.priceOrder(ctx, req.pricing(topology))
 	if err != nil {
 		status, body := pricingErrorResponse(err)
@@ -319,23 +350,11 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	totalOMR := priced.WholeOMR()
 	quote := priced.response(req.PlanID)
 
-	cust, err := h.Store.GetCustomerByUserID(ctx, userID)
+	cust, err := h.checkoutCustomer(ctx, userID, req.TenantID)
 	if err != nil {
-		slog.Error("checkout: get customer", "error", err)
+		slog.Error("checkout: customer", "error", err)
 		respond.Error(w, http.StatusInternalServerError, "failed to look up customer")
 		return
-	}
-
-	claims, _ := middleware.ClaimsFromContext(ctx)
-	email, _ := claims["email"].(string)
-
-	if cust == nil {
-		cust = &store.Customer{UserID: userID, TenantID: req.TenantID, Email: email}
-		if err := h.Store.CreateCustomer(ctx, cust); err != nil {
-			slog.Error("checkout: create customer", "error", err)
-			respond.Error(w, http.StatusInternalServerError, "failed to create customer")
-			return
-		}
 	}
 
 	appsJSON, _ := json.Marshal(req.Apps)

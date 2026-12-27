@@ -95,8 +95,8 @@ func expectLockedBalance(mock sqlmock.Sqlmock, custID string, micro int64) {
 // expectNewCheckoutKey is the look-up of the checkout's key under the lock: no
 // earlier order was paid under it.
 func expectNewCheckoutKey(mock sqlmock.Sqlmock) {
-	mock.ExpectQuery(regexp.QuoteMeta("SELECT fingerprint, answer FROM checkout_keys")).
-		WillReturnRows(sqlmock.NewRows([]string{"fingerprint", "answer"}))
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT fingerprint, answer, order_id IS NULL FROM checkout_keys")).
+		WillReturnRows(sqlmock.NewRows([]string{"fingerprint", "answer", "closed"}))
 }
 
 // expectKeyKeptAndCommit closes a paid checkout: the key and the answer are

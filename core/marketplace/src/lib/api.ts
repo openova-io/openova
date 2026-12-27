@@ -252,12 +252,16 @@ function isAuthRejection(status: number): boolean {
 function clearAuthTokens(): void {
   localStorage.removeItem('org-token');
   localStorage.removeItem('org-refresh-token');
+  forgetVoucherCodes(); // the session is over, as at sign-out
   notifyAuthChanged();
 }
 
 async function tryRefresh(): Promise<void> {
   const rt = localStorage.getItem('org-refresh-token');
-  if (!rt) return;
+  if (!rt) {
+    forgetVoucherCodes(); // refused and nothing to renew it with: over as well
+    return;
+  }
   try {
     const res = await fetch(`${API_BASE}/auth/refresh`, {
       method: 'POST',
@@ -725,6 +729,8 @@ export interface CheckoutRequest {
   overage_mode?: 'capped' | 'grow';
   grow_ceiling?: GrowCeilingBody;
   spend_limit_month?: string;
+  // Asks what became of the Idempotency-Key and never pays.
+  asks_only?: boolean;
 }
 
 /** A grow ceiling on the wire: each ≥ the package's allowance, ≤ its grow ceiling. */
