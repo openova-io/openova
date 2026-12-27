@@ -1,0 +1,20 @@
+{{- if and .Values.ingress .Values.ingress.marketplace .Values.ingress.marketplace.enabled -}}
+# The caller check of the organizations service's internal routes (SEC-620).
+# /tenant/internal/ admits only billing: the service posts the caller's
+# projected token to the TokenReview API and accepts the account billing.
+# Creating a TokenReview needs system:auth-delegator; that is the whole grant.
+# The token the service calls with is the projected volume kube-api-access of
+# organization.yaml.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: org-services-organizations-tokenreview
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: system:auth-delegator
+subjects:
+  - kind: ServiceAccount
+    name: organizations
+    namespace: org-services
+{{- end }}

@@ -19,6 +19,7 @@ import (
 	"github.com/openova-io/openova/core/services/shared/middleware"
 	"github.com/openova-io/openova/core/services/shared/orgpool"
 	"github.com/openova-io/openova/core/services/shared/respond"
+	"github.com/openova-io/openova/core/services/shared/tokenreview"
 	"github.com/openova-io/openova/core/services/tenant/catalog"
 	"github.com/openova-io/openova/core/services/tenant/store"
 )
@@ -81,6 +82,14 @@ func validTenantSlug(s string) bool {
 // Handler holds dependencies for tenant HTTP handlers.
 type Handler struct {
 	Store *store.Store
+	// InternalReviewer judges the bearer of the internal routes with a
+	// TokenReview (internal_caller.go). A nil reviewer refuses every token.
+	InternalReviewer tokenreview.TokenReviewer
+	// InternalTokenlessUntil: before this moment an internal call that carries
+	// no Authorization header at all is admitted. The chart sets it only in
+	// the upgrade that first gives billing its token, because the billing Pod
+	// of the release before still answers then. Zero: a token is demanded.
+	InternalTokenlessUntil time.Time
 	// Producer is the broker publisher used to emit tenant lifecycle
 	// events (tenant.created, tenant.deleted, tenant.app_install_requested,
 	// tenant.app_uninstall_requested). Type is the BrokerPublisher

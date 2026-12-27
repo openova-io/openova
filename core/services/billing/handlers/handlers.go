@@ -103,6 +103,9 @@ type Handler struct {
 	// Redpanda leg is intentionally nil because no Redpanda exists.
 	Producer  events.BrokerPublisher
 	TenantURL string // internal URL to tenant service (to dispatch provisioning without broker)
+	// TenantTokenFile is the projected service-account token every call to
+	// TenantURL carries (tenant_caller.go). Empty sends none.
+	TenantTokenFile string
 
 	// Packages reads the committed commerce offer every order is priced
 	// from; nil, unconfigured or unreadable answers 503 "offer-unavailable".
@@ -1467,7 +1470,7 @@ func (h *Handler) launchTenant(ctx context.Context, order *store.Order) error {
 		return fmt.Errorf("build launch request for tenant %s: %w", tenantID, err)
 	}
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := h.callTenant(req)
 	if err != nil {
 		return fmt.Errorf("tenant launch call for %s failed: %w", tenantID, err)
 	}
@@ -1498,7 +1501,7 @@ func (h *Handler) lookupTenantAppConfigs(tenantID string) map[string]map[string]
 	if err != nil {
 		return nil
 	}
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := h.callTenant(req)
 	if err != nil {
 		slog.Warn("lookupTenantAppConfigs: tenant fetch", "tenant_id", tenantID, "error", err)
 		return nil
