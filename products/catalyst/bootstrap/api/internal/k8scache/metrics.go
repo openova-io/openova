@@ -87,8 +87,8 @@ var (
 	}, []string{"cluster", "kind"})
 
 	// snapshot_writes_total — counts disk-snapshot writes per
-	// (cluster, kind). Increments once per snapshot interval per
-	// (cluster, kind).
+	// (cluster, kind). Increments only when the kind changed since its
+	// last write; an unchanged kind only gets a new file time.
 	metricSnapshotWrites = promauto.NewCounterVec(prometheus.CounterOpts{
 		Namespace: "catalyst",
 		Subsystem: "k8scache",
