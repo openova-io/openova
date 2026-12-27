@@ -50,7 +50,15 @@ metadata:
   name: organizations
   namespace: org-services
 spec:
+  # One Pod, and the old one stops before the new one starts. The service lets
+  # the changes of one Organization's records wait for each other inside its
+  # own process, because its document database does not hold a condition under
+  # overlap (core/services/tenant/store/organization_lock.go). A second Pod,
+  # also for the moment of a roll, is a second writer without that lock.
+  # tests/organization-one-writer.sh keeps both lines.
   replicas: 1
+  strategy:
+    type: Recreate
   selector:
     matchLabels:
       app: org-organizations

@@ -184,7 +184,7 @@ func (h *Handler) launchTenantRun(ctx context.Context, t *store.Tenant, run stri
 //
 // Idempotent: the pending_payment→provisioning transition is a conditional
 // store call, so settlement dispatches that follow each other launch once (two
-// in the same moment: store.LaunchTenant). A tenant already past pending_payment is a benign 200 no-op.
+// in the same moment too: store.LaunchTenant). A tenant already past pending_payment is a benign 200 no-op.
 // The downstream tenant.created (409 AlreadyExists) + cart-install
 // (idempotency-key) dedups are the defence-in-depth backstop.
 //

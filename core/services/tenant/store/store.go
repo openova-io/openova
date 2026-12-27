@@ -137,7 +137,8 @@ type Member struct {
 
 // Store provides CRUD operations against a FerretDB (MongoDB wire protocol) database.
 type Store struct {
-	db *mongo.Database
+	db    *mongo.Database
+	locks organizationLocks
 }
 
 // New creates a Store backed by the given database.
@@ -170,12 +171,24 @@ func (s *Store) CreateTenant(ctx context.Context, t *Tenant) error {
 
 // ReplaceUnpaidTenant replaces the record t.ID with t, but only while it still
 // has the status `unpaid` and the same owner. It returns false when the record
-// is no longer in that state: the settlement of the order won. The condition is
-// no lock (see LaunchTenant).
+// is no longer in that state: the settlement of the order won.
 func (s *Store) ReplaceUnpaidTenant(ctx context.Context, t *Tenant, unpaid string) (bool, error) {
+	o, err := s.lockOrganization(ctx, t.ID)
+	if err != nil {
+		return false, err
+	}
+	defer o.Release()
+	return o.ReplaceUnpaidTenant(ctx, t, unpaid)
+}
+
+// ReplaceUnpaidTenant is Store.ReplaceUnpaidTenant under the held lock.
+func (o *LockedOrganization) ReplaceUnpaidTenant(ctx context.Context, t *Tenant, unpaid string) (bool, error) {
+	if err := o.holds(t.ID); err != nil {
+		return false, err
+	}
 	t.UpdatedAt = time.Now().UTC()
 	t.fillEmptyLists()
-	res, err := s.tenants().ReplaceOne(ctx, unpaidFilter(t, unpaid), t)
+	res, err := o.store.tenants().ReplaceOne(ctx, unpaidFilter(t, unpaid), t)
 	if err != nil {
 		return false, fmt.Errorf("store: replace unpaid tenant %s: %w", t.ID, err)
 	}
@@ -318,15 +331,25 @@ func launchUpdate(c Commerce, to string, now time.Time) bson.D {
 // nothing was written. A settlement repeated after this call therefore
 // launches nothing (#4956), and status and contents are written together.
 //
-// The condition is no lock. The deployed document database reads and filters
-// the record first and then writes the whole record back by its id, in two
-// steps. So every conditional call in this file holds against a repeated and
-// against a late caller, and not against another write of the same record
-// within the same moment: that one can be overwritten, and both callers can be
-// told that they were first.
+// Of two calls in the same moment one gets the record and the other nil: the
+// condition alone would not give that (organization_lock.go), so both take the
+// lock of the Organization.
 func (s *Store) LaunchTenant(ctx context.Context, id, from, to, run string, c Commerce) (*Tenant, error) {
+	o, err := s.lockOrganization(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	defer o.Release()
+	return o.LaunchTenant(ctx, id, from, to, run, c)
+}
+
+// LaunchTenant is Store.LaunchTenant under the held lock.
+func (o *LockedOrganization) LaunchTenant(ctx context.Context, id, from, to, run string, c Commerce) (*Tenant, error) {
+	if err := o.holds(id); err != nil {
+		return nil, err
+	}
 	var t Tenant
-	err := s.tenants().FindOneAndUpdate(ctx,
+	err := o.store.tenants().FindOneAndUpdate(ctx,
 		launchFilter(id, from, run),
 		withLaunchRun(launchUpdate(c, to, time.Now().UTC()), run),
 		options.FindOneAndUpdate().SetReturnDocument(options.After)).Decode(&t)
@@ -343,10 +366,22 @@ func (s *Store) LaunchTenant(ctx context.Context, id, from, to, run string, c Co
 // tenant gets the status `to` and the reason it did not succeed ("" when it
 // did). false: the tenant has another status (it runs, has failed already or
 // was deleted) or is in another launch, and keeps what it says. The same call
-// a second time therefore changes nothing. A delete in the same moment can be
-// overwritten (see LaunchTenant).
+// a second time therefore changes nothing.
 func (s *Store) EndLaunch(ctx context.Context, id, from, run, to, reason string) (bool, error) {
-	res, err := s.tenants().UpdateOne(ctx, endLaunchFilter(id, from, run), endLaunchUpdate(to, reason, time.Now().UTC()))
+	o, err := s.lockOrganization(ctx, id)
+	if err != nil {
+		return false, err
+	}
+	defer o.Release()
+	return o.EndLaunch(ctx, id, from, run, to, reason)
+}
+
+// EndLaunch is Store.EndLaunch under the held lock.
+func (o *LockedOrganization) EndLaunch(ctx context.Context, id, from, run, to, reason string) (bool, error) {
+	if err := o.holds(id); err != nil {
+		return false, err
+	}
+	res, err := o.store.tenants().UpdateOne(ctx, endLaunchFilter(id, from, run), endLaunchUpdate(to, reason, time.Now().UTC()))
 	if err != nil {
 		return false, fmt.Errorf("store: end the launch of tenant %s (%s to %s): %w", id, from, to, err)
 	}
