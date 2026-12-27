@@ -43,6 +43,8 @@ type jobStore interface {
 	GetJobByIdempotencyKey(ctx context.Context, key string) (*store.Job, error)
 	ClaimJob(ctx context.Context, id string, seen time.Time) (bool, error)
 	UpdateJob(ctx context.Context, id string, j *store.Job) error
+	EndJob(ctx context.Context, id string, j *store.Job, out store.Outgoing) error
+	ClearOutgoing(ctx context.Context, p store.Pending) error
 	UpdateJobStep(ctx context.Context, jobID string, stepIndex int, step store.JobStep) error
 	ListJobsByTenant(ctx context.Context, tenantID string, limit int) ([]store.Job, error)
 }
@@ -179,13 +181,21 @@ func (h *Handler) markJobStep(ctx context.Context, job *store.Job, idx int, stat
 	}
 }
 
-// finalizeJob sets the job-level Status and Progress in a single write. Pass
-// "succeeded" or "failed". The caller is responsible for marking all step
-// rows before calling this.
+// finalizeJob ends a Job that announces nothing, in a single write. An end that
+// is announced goes through endJob. Pass "succeeded" or "failed". The caller is
+// responsible for marking all step rows before calling this.
 func (h *Handler) finalizeJob(ctx context.Context, job *store.Job, status, message string) {
 	if job == nil || job.ID == "" {
 		return
 	}
+	closeJob(job, status, message)
+	if err := h.jobs().UpdateJob(ctx, job.ID, job); err != nil {
+		slog.Error("update job", "job_id", job.ID, "error", err)
+	}
+}
+
+// closeJob sets the job-level Status and Progress.
+func closeJob(job *store.Job, status, message string) {
 	job.Status = status
 	job.Progress = 100
 	if status == "failed" {
@@ -203,9 +213,6 @@ func (h *Handler) finalizeJob(ctx context.Context, job *store.Job, status, messa
 				break
 			}
 		}
-	}
-	if err := h.jobs().UpdateJob(ctx, job.ID, job); err != nil {
-		slog.Error("update job", "job_id", job.ID, "error", err)
 	}
 }
 

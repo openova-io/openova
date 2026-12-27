@@ -102,13 +102,13 @@ type applicationRequest struct {
 func (h *Handler) handleTenantCreated(ctx context.Context, event *events.Event) error {
 	var data tenantCreatedPayload
 	if err := json.Unmarshal(event.Data, &data); err != nil {
-		// Poison pill: ack it, and say so.
+		// Poison pill: say so, then ack it.
 		slog.Error("tenant.created consumer: malformed payload", "tenant_id", event.TenantID, "event_id", event.ID, "error", err)
-		h.publishEvent(ctx, "provision.org_create_failed", event.TenantID, map[string]string{
+		failed, err := events.NewEvent("provision.org_create_failed", "provisioning", event.TenantID, map[string]string{
 			"event_id": event.ID,
 			"error":    fmt.Sprintf("malformed tenant.created payload: %v", err),
 		})
-		return nil
+		return h.reply(ctx, event.ID, failed, err)
 	}
 	return h.createOrganization(ctx, event.ID, data)
 }
@@ -118,10 +118,10 @@ func (h *Handler) handleTenantCreated(ctx context.Context, event *events.Event) 
 func (h *Handler) createOrganization(ctx context.Context, eventID string, data tenantCreatedPayload) error {
 	slug := strings.TrimSpace(data.Slug)
 	if !validTenantSlug(slug) {
-		return h.failOrgCreate(ctx, data.ID, slug, fmt.Sprintf("invalid slug %q (must match [a-z][a-z0-9-]{2,30})", slug))
+		return h.failOrgCreate(ctx, eventID, data.ID, slug, fmt.Sprintf("invalid slug %q (must match [a-z][a-z0-9-]{2,30})", slug))
 	}
 	if strings.TrimSpace(data.OwnerEmail) == "" {
-		return h.failOrgCreate(ctx, data.ID, slug, "missing owner_email — cannot create an Organization without an owner")
+		return h.failOrgCreate(ctx, eventID, data.ID, slug, "missing owner_email — cannot create an Organization without an owner")
 	}
 	// The plan is never guessed and never looked up: the tenant service stores
 	// the slug of a plan package of the committed offer (the sku without
@@ -157,7 +157,9 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 		if err := h.recordRefusedApplications(ctx, data, answer); err != nil {
 			return err
 		}
-		h.publishEvent(ctx, "provision.org_created", data.ID, map[string]string{
+		// Not published: the order comes again, and catalyst-api answers it
+		// with "already-accepted".
+		created, err := events.NewEvent("provision.org_created", "provisioning", data.ID, map[string]string{
 			"slug":          slug,
 			"tier":          body.Tier,
 			"plan_slug":     plan,
@@ -166,9 +168,9 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 			"parent_domain": parentDomain,
 			"sovereign":     h.SovereignFQDN,
 		})
-		return nil
+		return h.reply(ctx, eventID, created, err)
 	case http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-		return h.failOrgCreate(ctx, data.ID, slug, fmt.Sprintf("catalyst-api refused the Organization (%d %v): %v", status, answer["error"], answer["detail"]))
+		return h.failOrgCreate(ctx, eventID, data.ID, slug, fmt.Sprintf("catalyst-api refused the Organization (%d %v): %v", status, answer["error"], answer["detail"]))
 	default:
 		slog.Warn("tenant.created consumer: the Organization is not complete — the order is sent again", "slug", slug, "status", status, "answer", answer)
 		return fmt.Errorf("create Organization %s: catalyst-api answered %d: %v", slug, status, answer["detail"])
@@ -477,14 +479,15 @@ func resolveOrgParentDomain(appsParentDomain string, poolDomains []string, paylo
 	return pick
 }
 
-// failOrgCreate logs and publishes `provision.org_create_failed` and returns
-// nil so the broker acks: the input is refused and a new delivery cannot
-// change that. The slug may be empty when the slug itself was refused.
-func (h *Handler) failOrgCreate(ctx context.Context, tenantID, slug, reason string) error {
+// failOrgCreate logs and publishes `provision.org_create_failed`. Published, it
+// returns nil so the broker acks: the input is refused and a new delivery
+// cannot change that. Not published, it returns the error and the order comes
+// again. The slug may be empty when the slug itself was refused.
+func (h *Handler) failOrgCreate(ctx context.Context, eventID, tenantID, slug, reason string) error {
 	slog.Error("tenant.created consumer: Organization create rejected", "tenant_id", tenantID, "slug", slug, "reason", reason)
-	h.publishEvent(ctx, "provision.org_create_failed", tenantID, map[string]string{
+	failed, err := events.NewEvent("provision.org_create_failed", "provisioning", tenantID, map[string]string{
 		"slug":   slug,
 		"reason": reason,
 	})
-	return nil
+	return h.reply(ctx, eventID, failed, err)
 }

@@ -13,6 +13,8 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/openova-io/openova/core/services/provisioning/store"
 	"github.com/openova-io/openova/core/services/shared/events"
 )
@@ -196,9 +198,19 @@ func (h *Handler) runDay2Job(ctx context.Context, data appChangeData, op string,
 		reason = fmt.Sprintf("catalyst-api did not commit the change in the %v after it was asked for; its last answer: %s", Day2GiveUpAfter, reason)
 	}
 	h.markJobStep(ctx, job, 0, "failed", reason)
-	h.finalizeJob(ctx, job, "failed", reason)
 	failed["error"] = reason
-	h.publishEvent(ctx, "provision.app_failed", data.TenantID, failed)
+	event, err := events.NewEvent("provision.app_failed", "provisioning", data.TenantID, failed)
+	end, err := h.endJob(job, "failed", reason, event, err)
+	if err != nil {
+		return err
+	}
+	if err := end.record(ctx); err != nil {
+		// Neither the end nor its event is stored: the Job is still open, and
+		// the change comes again.
+		return fmt.Errorf("record the end of Job %s: %w", job.ID, err)
+	}
+	end.record = nil
+	h.announce(ctx, end)
 	return nil
 }
 
@@ -266,27 +278,26 @@ func (h *Handler) waitAndFinalizeInstall(ctx context.Context, data appChangeData
 			}
 			slog.Error("day-2 install: pod not ready", "tenant", data.TenantSlug, "app", slug, "error", err)
 			h.markJobStep(ctx, job, 1, "failed", err.Error())
-			h.finalizeJob(ctx, job, "failed", err.Error())
-			h.publishEvent(ctx, "provision.app_failed", data.TenantID, map[string]any{
+			failed, buildErr := events.NewEvent("provision.app_failed", "provisioning", data.TenantID, map[string]any{
 				"app_slug":   slug,
 				"app_id":     data.AppID,
 				"deploy_ids": data.DeployIDs,
 				"action":     "install",
 				"error":      err.Error(),
 			})
+			h.finishJob(ctx, job, "failed", err.Error(), failed, buildErr)
 			return
 		}
 	}
 	h.markJobStep(ctx, job, 1, "completed", "ok")
 	h.markJobStep(ctx, job, 2, "completed", "ok")
-	job.Status = "succeeded"
-	h.finalizeJob(ctx, job, "succeeded", "")
-	h.publishEvent(ctx, "provision.app_ready", data.TenantID, map[string]any{
+	ready, err := events.NewEvent("provision.app_ready", "provisioning", data.TenantID, map[string]any{
 		"app_slug":   data.AppSlug,
 		"app_id":     data.AppID,
 		"deploy_ids": data.DeployIDs,
 		"action":     "install",
 	})
+	h.finishJob(ctx, job, "succeeded", "", ready, err)
 
 	slog.Info("day-2 install completed (async)", "tenant", data.TenantSlug, "app", data.AppSlug)
 }
@@ -367,13 +378,12 @@ func (h *Handler) waitAndFinalizeUninstall(ctx context.Context, data appChangeDa
 		h.markJobStep(ctx, job, 1, "completed", "ok")
 	}
 	h.markJobStep(ctx, job, 2, "completed", "ok")
-	job.Status = "succeeded"
-	h.finalizeJob(ctx, job, "succeeded", "")
-	h.publishEvent(ctx, "provision.app_removed", data.TenantID, map[string]any{
+	removed, err := events.NewEvent("provision.app_removed", "provisioning", data.TenantID, map[string]any{
 		"app_slug": data.AppSlug,
 		"app_id":   data.AppID,
 		"action":   "uninstall",
 	})
+	h.finishJob(ctx, job, "succeeded", "", removed, err)
 	slog.Info("day-2 uninstall completed (async)", "tenant", data.TenantSlug, "app", data.AppSlug)
 }
 
@@ -532,10 +542,17 @@ func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) 
 		return nil
 	}
 
-	h.publishEvent(ctx, "provision.tenant_removed", data.ID, map[string]string{
+	// The tenant service removes its record on this event alone. When the broker
+	// does not take it, tenant.deleted comes again: catalyst-api answers a
+	// second deletion with "absent", and the event is sent then.
+	removed, err := events.NewEvent("provision.tenant_removed", "provisioning", data.ID, map[string]string{
 		"id":   data.ID,
 		"slug": data.Slug,
 	})
+	if err := h.reply(ctx, event.ID, removed, err); err != nil {
+		slog.Warn("teardown: the Organization is deleted, its removal is not announced yet; the event comes again", "slug", data.Slug, "error", err)
+		return err
+	}
 	slog.Info("teardown: tenant removed", "slug", data.Slug)
 	return nil
 }
@@ -555,11 +572,12 @@ func (h *Handler) handleOrderPlaced(ctx context.Context, event *events.Event) er
 		slog.Error("order.placed rejected — invalid subdomain",
 			"tenant_id", data.TenantID, "subdomain", data.Subdomain,
 			"expected", "[a-z][a-z0-9-]{2,30}")
-		h.publishEvent(ctx, "provision.tenant_failed", data.TenantID, map[string]string{
+		// Acked once the refusal is published; redelivery won't help a bad payload.
+		refused, err := events.NewEvent("provision.tenant_failed", "provisioning", data.TenantID, map[string]string{
 			"tenant_id": data.TenantID,
 			"error":     "invalid subdomain: must match [a-z][a-z0-9-]{2,30}",
 		})
-		return nil // Acked; redelivery won't help a bad payload.
+		return h.reply(ctx, event.ID, refused, err)
 	}
 	slog.Info("received order.placed event",
 		"tenant_id", data.TenantID,
@@ -612,6 +630,7 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 	steps := buildProvisionSteps(depSlugs, apps, appNames)
 
 	provision := &store.Provision{
+		ID:        uuid.New().String(),
 		TenantID:  tenantID,
 		OrderID:   orderID,
 		PlanID:    planID,
@@ -635,7 +654,19 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 	// double-fire → single-provision semantics are unit-testable without Mongo.
 	// The helper also folds in the #3898 stale-in-flight reap so a crashed/rolled
 	// provisioning Pod can't permanently wedge a tenant out of the #3376 funnel.
-	result, err := dedupProvisionCreate(ctx, h.Store, provision, tenantID)
+	//
+	// The record is inserted with its provision.started, so a second trigger
+	// that finds the record needs not announce it.
+	event, err := events.NewEvent("provision.started", "provisioning", tenantID, map[string]string{
+		"provision_id": provision.ID,
+		"plan_id":      planID,
+	})
+	started, err := newAnnouncement(provision.ID, store.ProvisionOutgoingStart, event, err)
+	if err != nil {
+		return nil, err
+	}
+	provision.OutgoingStart = &started.pending.Event
+	result, err := dedupProvisionCreate(ctx, h.provisions(), provision, tenantID)
 	if err != nil {
 		slog.Error("provision-create dedup failed", "tenant_id", tenantID, "error", err)
 		return nil, err
@@ -650,10 +681,7 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 		return result.provision, nil
 	}
 
-	h.publishEvent(ctx, "provision.started", tenantID, map[string]string{
-		"provision_id": provision.ID,
-		"plan_id":      planID,
-	})
+	h.announce(ctx, started)
 
 	go h.runProvisioningWorkflow(provision.ID, tenantID, subdomain, depSlugs, appSlugs, len(steps))
 
@@ -755,7 +783,7 @@ func dedupProvisionCreate(ctx context.Context, st provisionDedupStore, provision
 func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain string, depSlugs, appSlugs []string, totalSteps int) {
 	ctx := context.Background()
 
-	prov, err := h.Store.GetProvision(ctx, provisionID)
+	prov, err := h.provisions().GetProvision(ctx, provisionID)
 	if err != nil || prov == nil {
 		slog.Error("failed to load provision for workflow", "provision_id", provisionID, "error", err)
 		return
@@ -899,20 +927,12 @@ func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain strin
 	}
 	h.completeStep(ctx, provisionID, tenantID, healthStepIdx, prov.Steps[healthStepIdx].Name, totalSteps)
 
-	p, err := h.Store.GetProvision(ctx, provisionID)
-	if err != nil || p == nil {
-		slog.Error("failed to get provision for completion", "error", err)
-		return
-	}
-	p.Status = "completed"
-	p.Progress = 100
-	if err := h.Store.UpdateProvision(ctx, provisionID, p); err != nil {
-		slog.Error("failed to mark provision as completed", "error", err)
-		return
-	}
-
-	h.publishEvent(ctx, "provision.completed", tenantID, map[string]string{
+	completed, err := events.NewEvent("provision.completed", "provisioning", tenantID, map[string]string{
 		"provision_id": provisionID,
+	})
+	h.finishProvision(ctx, provisionID, completed, err, func(p *store.Provision) {
+		p.Status = "completed"
+		p.Progress = 100
 	})
 
 	slog.Info("provisioning completed", "provision_id", provisionID, "tenant", subdomain)
@@ -926,7 +946,7 @@ func (h *Handler) markStep(ctx context.Context, provisionID string, idx int, nam
 		Status:    status,
 		StartedAt: time.Now().UTC(),
 	}
-	if err := h.Store.UpdateStep(ctx, provisionID, idx, step); err != nil {
+	if err := h.provisions().UpdateStep(ctx, provisionID, idx, step); err != nil {
 		slog.Error("failed to update step", "step", idx, "status", status, "error", err)
 	}
 }
@@ -942,13 +962,13 @@ func (h *Handler) completeStepWithMessage(ctx context.Context, provisionID, tena
 		Message: message,
 		DoneAt:  time.Now().UTC(),
 	}
-	if err := h.Store.UpdateStep(ctx, provisionID, idx, step); err != nil {
+	if err := h.provisions().UpdateStep(ctx, provisionID, idx, step); err != nil {
 		slog.Error("failed to complete step", "step", idx, "error", err)
 	}
 
 	// Compute progress as completed-steps / total, so parallel completions
 	// roll up correctly.
-	p, err := h.Store.GetProvision(ctx, provisionID)
+	p, err := h.provisions().GetProvision(ctx, provisionID)
 	if err == nil && p != nil {
 		completed := 0
 		for _, s := range p.Steps {
@@ -959,7 +979,7 @@ func (h *Handler) completeStepWithMessage(ctx context.Context, provisionID, tena
 		progress := (completed * 100) / totalSteps
 		h.updateProgress(ctx, provisionID, progress)
 
-		h.publishEvent(ctx, "provision.step", tenantID, map[string]string{
+		h.publishStep(ctx, tenantID, map[string]string{
 			"provision_id": provisionID,
 			"step_index":   fmt.Sprintf("%d", idx),
 			"step_name":    name,
@@ -990,7 +1010,7 @@ func (h *Handler) failStep(ctx context.Context, provisionID, tenantID string, id
 		Message: customerFacingMessage(message),
 		DoneAt:  time.Now().UTC(),
 	}
-	if err := h.Store.UpdateStep(ctx, provisionID, idx, step); err != nil {
+	if err := h.provisions().UpdateStep(ctx, provisionID, idx, step); err != nil {
 		slog.Error("failed to mark step as failed", "step", idx, "error", err)
 	}
 	slog.Error("provisioning step failed", "provision_id", provisionID, "step", name, "error", message)
@@ -999,21 +1019,11 @@ func (h *Handler) failStep(ctx context.Context, provisionID, tenantID string, id
 // failProvision marks a provision and its current step as failed, publishes
 // provision.failed so downstream services can react.
 func (h *Handler) failProvision(ctx context.Context, provisionID, tenantID string, stepIndex int, message string) {
-	p, err := h.Store.GetProvision(ctx, provisionID)
-	if err != nil || p == nil {
-		slog.Error("failed to get provision for failure", "error", err)
-		return
-	}
-
-	markProvisionFailed(p, stepIndex, message)
-	if err := h.Store.UpdateProvision(ctx, provisionID, p); err != nil {
-		slog.Error("failed to mark provision as failed", "error", err)
-	}
-
-	h.publishEvent(ctx, "provision.failed", tenantID, map[string]string{
+	failed, err := events.NewEvent("provision.failed", "provisioning", tenantID, map[string]string{
 		"provision_id": provisionID,
 		"error":        message,
 	})
+	h.finishProvision(ctx, provisionID, failed, err, func(p *store.Provision) { markProvisionFailed(p, stepIndex, message) })
 
 	slog.Error("provisioning failed", "provision_id", provisionID, "step", stepIndex, "error", message)
 }
@@ -1037,25 +1047,12 @@ func completedStepProgress(steps []store.ProvisionStep) int {
 }
 
 func (h *Handler) updateProgress(ctx context.Context, provisionID string, progress int) {
-	p, err := h.Store.GetProvision(ctx, provisionID)
+	p, err := h.provisions().GetProvision(ctx, provisionID)
 	if err != nil || p == nil {
 		return
 	}
 	p.Progress = progress
-	_ = h.Store.UpdateProvision(ctx, provisionID, p)
-}
-
-func (h *Handler) publishEvent(_ context.Context, eventType, tenantID string, data any) {
-	event, err := events.NewEvent(eventType, "provisioning", tenantID, data)
-	if err != nil {
-		slog.Error("failed to create event", "type", eventType, "error", err)
-		return
-	}
-	pubCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-	defer cancel()
-	if err := h.Producer.Publish(pubCtx, topicProvisionEvents, event); err != nil {
-		slog.Error("failed to publish event", "type", eventType, "error", err)
-	}
+	_ = h.provisions().UpdateProvision(ctx, provisionID, p)
 }
 
 // buildProvisionSteps returns the provisioning timeline exactly as the funnel

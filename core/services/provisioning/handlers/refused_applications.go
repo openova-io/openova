@@ -17,7 +17,10 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/openova-io/openova/core/services/provisioning/store"
+	"github.com/openova-io/openova/core/services/shared/events"
 )
 
 // refusedApplication is one Application catalyst-api refused for good.
@@ -98,24 +101,33 @@ func (h *Handler) recordRefusedApplications(ctx context.Context, data tenantCrea
 		job.Steps[0].Status = "failed"
 		job.Steps[0].Message = sentence + " Reason: " + reason
 		job.Steps[0].StartedAt, job.Steps[0].DoneAt = now, now
-		err := h.jobs().CreateJobIfAbsent(ctx, job)
-		if errors.Is(err, store.ErrJobExists) {
-			continue // recorded by an earlier delivery of the same order
-		}
-		if err != nil {
-			return fmt.Errorf("record the refused Application %s of %s: %w", r.Name, data.Slug, err)
-		}
 		deployIDs := []string{}
 		if job.AppID != "" {
 			deployIDs = append(deployIDs, job.AppID)
 		}
-		h.publishEvent(ctx, "provision.app_failed", data.ID, map[string]any{
+		job.ID = uuid.New().String()
+		event, err := events.NewEvent("provision.app_failed", "provisioning", data.ID, map[string]any{
 			"app_slug":   product,
 			"app_id":     job.AppID,
 			"deploy_ids": deployIDs,
 			"action":     "install",
 			"error":      sentence,
 		})
+		end, err := newAnnouncement(job.ID, store.JobOutgoing, event, err)
+		if err != nil {
+			return err
+		}
+		// The Job is created with its event: a later delivery of the order that
+		// finds the Job needs not announce it.
+		job.Outgoing = &end.pending.Event
+		err = h.jobs().CreateJobIfAbsent(ctx, job)
+		if errors.Is(err, store.ErrJobExists) {
+			continue // recorded by an earlier delivery of the same order
+		}
+		if err != nil {
+			return fmt.Errorf("record the refused Application %s of %s: %w", r.Name, data.Slug, err)
+		}
+		h.announce(ctx, end)
 	}
 	return nil
 }

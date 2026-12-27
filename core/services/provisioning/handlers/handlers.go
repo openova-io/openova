@@ -53,6 +53,9 @@ type Handler struct {
 	// Jobs keeps the day-2 Jobs (jobs.go). nil: Store.
 	Jobs jobStore
 
+	// Provisions keeps the provisions (outgoing.go). nil: Store.
+	Provisions provisionStore
+
 	// TenantURL is the tenant service, which says who may change an
 	// Organization (caller.go). Empty: DefaultTenantURL.
 	TenantURL string

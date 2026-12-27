@@ -157,6 +157,8 @@ func main() {
 	consumerCtx, consumerCancel := context.WithCancel(context.Background())
 	defer consumerCancel()
 	go func() {
+		// First what the last run stored and did not get out. One read, no poll.
+		h.SendLeftovers(consumerCtx)
 		if err := h.StartConsumer(consumerCtx, subscriber); err != nil {
 			slog.Error("event consumer stopped", "error", err)
 		}

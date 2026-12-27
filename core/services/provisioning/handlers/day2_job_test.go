@@ -9,6 +9,7 @@ package handlers
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"strings"
 	"sync"
@@ -24,6 +25,8 @@ import (
 type memJobs struct {
 	mu    sync.Mutex
 	byKey map[string]*store.Job
+	// endErrs is how many calls of EndJob fail before one succeeds.
+	endErrs int
 }
 
 func newMemJobs() *memJobs { return &memJobs{byKey: map[string]*store.Job{}} }
@@ -31,6 +34,10 @@ func newMemJobs() *memJobs { return &memJobs{byKey: map[string]*store.Job{}} }
 func copyJob(j *store.Job) *store.Job {
 	c := *j
 	c.Steps = append([]store.JobStep(nil), j.Steps...)
+	if j.Outgoing != nil {
+		out := *j.Outgoing
+		c.Outgoing = &out
+	}
 	return &c
 }
 
@@ -85,8 +92,31 @@ func (m *memJobs) UpdateJob(_ context.Context, id string, j *store.Job) error {
 	defer m.mu.Unlock()
 	if old := m.find(id); old != nil {
 		c := copyJob(j)
-		c.CreatedAt, c.UpdatedAt = old.CreatedAt, time.Now().UTC()
+		c.CreatedAt, c.UpdatedAt, c.Outgoing = old.CreatedAt, time.Now().UTC(), old.Outgoing
 		m.byKey[old.IdempotencyKey] = c
+	}
+	return nil
+}
+
+func (m *memJobs) EndJob(ctx context.Context, id string, j *store.Job, out store.Outgoing) error {
+	m.mu.Lock()
+	if m.endErrs > 0 {
+		m.endErrs--
+		m.mu.Unlock()
+		return errors.New("the database is away")
+	}
+	if old := m.find(id); old != nil {
+		old.Outgoing = &out
+	}
+	m.mu.Unlock()
+	return m.UpdateJob(ctx, id, j)
+}
+
+func (m *memJobs) ClearOutgoing(_ context.Context, p store.Pending) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if j := m.find(p.RecordID); j != nil && j.Outgoing != nil && j.Outgoing.ID == p.Event.ID {
+		j.Outgoing = nil
 	}
 	return nil
 }

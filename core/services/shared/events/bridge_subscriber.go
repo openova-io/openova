@@ -312,7 +312,7 @@ func (m *MultiSubscriber) runNATS(ctx context.Context, handler func(*Event) erro
 			return fmt.Errorf("events: create consumer %s on %s: %w", durable, subj, err)
 		}
 		cc, err := cons.Consume(func(msg jetstream.Msg) {
-			handleNATSMsg(ctx, msg, handler, m.group, subj)
+			handleNATSMsg(ctx, msg, handler, m.group, subj, m.maxDeliver)
 		})
 		if err != nil {
 			for _, started := range startedCtxs {
@@ -340,8 +340,9 @@ func (m *MultiSubscriber) runNATS(ctx context.Context, handler func(*Event) erro
 // and dispatches it. Handler errors trigger Nak with a 5-second backoff
 // so transient downstream blips don't hot-loop; success acks. Malformed
 // payloads are ack'd-skipped (logged at ERROR) so the consumer never
-// hot-loops on a poison pill.
-func handleNATSMsg(ctx context.Context, msg jetstream.Msg, handler func(*Event) error, group, subject string) {
+// hot-loops on a poison pill. The failure of the last delivery the broker
+// makes (maxDeliver) is an ERROR line: nothing brings the event back.
+func handleNATSMsg(ctx context.Context, msg jetstream.Msg, handler func(*Event) error, group, subject string, maxDeliver int) {
 	var event Event
 	if err := json.Unmarshal(msg.Data(), &event); err != nil {
 		slog.Error("multi-subscriber: malformed NATS envelope — ack to skip",
@@ -377,6 +378,15 @@ func handleNATSMsg(ctx context.Context, msg jetstream.Msg, handler func(*Event) 
 		// still recover fast (first retry still ~5s) while a sustained refusal
 		// decays to minutes instead of hammering. Capped so redelivery stays
 		// well inside any operator's patience for a real transient.
+		if md, mdErr := msg.Metadata(); mdErr == nil && maxDeliver > 0 && md.NumDelivered >= uint64(maxDeliver) {
+			slog.Error("multi-subscriber: the last delivery failed — the event is given up and is not delivered again",
+				"group", group, "subject", subject,
+				"event_id", event.ID, "event_type", event.Type, "tenant_id", event.TenantID,
+				"deliveries", md.NumDelivered, "stream_sequence", md.Sequence.Stream,
+				"error", err)
+			_ = msg.Term()
+			return
+		}
 		delay := nakBackoff(msg)
 		slog.Warn("multi-subscriber: handler returned error — nak for retry",
 			"group", group, "subject", subject,
