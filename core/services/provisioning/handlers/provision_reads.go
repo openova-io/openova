@@ -4,10 +4,10 @@ package handlers
 //
 // The storefront's waiting page reads the provision of a customer who has no
 // session yet, so both reads answer without a sign-in. What such a caller gets
-// is what that page shows: the state, and each step with its state, and the
-// message of a step that failed. The rest of the record (its order, plan,
-// Applications, subdomain and times) goes to a member of the Organization and
-// to the superadmin role.
+// is the state, and each step's name and state, never a free text: a step's
+// message can name the Organization or quote an answer of the cluster. The
+// messages and the rest of the record (its order, plan, Applications, subdomain
+// and times) go to a member of the Organization and to the superadmin role.
 
 import (
 	"context"
@@ -50,19 +50,14 @@ type publicProvision struct {
 }
 
 type publicStep struct {
-	Name    string `json:"name"`
-	Status  string `json:"status"`
-	Message string `json:"message,omitempty"`
+	Name   string `json:"name"`
+	Status string `json:"status"`
 }
 
 func publicView(p *store.Provision) publicProvision {
 	view := publicProvision{Status: p.Status, Steps: make([]publicStep, 0, len(p.Steps))}
 	for _, s := range p.Steps {
-		step := publicStep{Name: s.Name, Status: s.Status}
-		if s.Status == "failed" {
-			step.Message = s.Message
-		}
-		view.Steps = append(view.Steps, step)
+		view.Steps = append(view.Steps, publicStep{Name: s.Name, Status: s.Status})
 	}
 	return view
 }

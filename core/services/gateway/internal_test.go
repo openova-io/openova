@@ -48,14 +48,14 @@ func TestInternalPathsAreNotServed(t *testing.T) {
 		billing: upstream.URL, domain: upstream.URL, notification: upstream.URL,
 	}
 	routes := apiRoutes(u)
-	proxy := NewProxyHandler(routes, secret, nil)
+	gateway := newMux(NewProxyHandler(routes, secret, nil), http.NotFoundHandler(), NewRateLimiter(nil, 1, 1, 1, nil), "*")
 	ask := func(method, target, bearer string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(method, target, nil)
 		if bearer != "" {
 			req.Header.Set("Authorization", "Bearer "+bearer)
 		}
 		rec := httptest.NewRecorder()
-		proxy.ServeHTTP(rec, req)
+		gateway.ServeHTTP(rec, req)
 		return rec
 	}
 	unknown := ask(http.MethodGet, "/api/no-such-service/x", token)
@@ -143,18 +143,12 @@ func TestAnotherSpellingIsNotServed(t *testing.T) {
 		auth: upstream.URL, catalog: upstream.URL, tenant: upstream.URL, provisioning: upstream.URL,
 		billing: upstream.URL, domain: upstream.URL, notification: upstream.URL,
 	}), secret, nil)
-	gateway := httptest.NewServer(proxy)
+	gateway := httptest.NewServer(newMux(proxy, http.NotFoundHandler(), NewRateLimiter(nil, 1, 1, 1, nil), "*"))
 	defer gateway.Close()
-	// The same routes behind a ServeMux, which is how the gateway mounts them:
-	// the mux may answer an unclean path with a redirect of its own.
-	mux := http.NewServeMux()
-	mux.Handle("/api/", proxy)
-	mounted := httptest.NewServer(mux)
-	defer mounted.Close()
 
-	ask := func(server *httptest.Server, target string) (int, string) {
+	ask := func(target string) (int, string) {
 		t.Helper()
-		conn, err := net.Dial("tcp", server.Listener.Addr().String())
+		conn, err := net.Dial("tcp", gateway.Listener.Addr().String())
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -173,7 +167,7 @@ func TestAnotherSpellingIsNotServed(t *testing.T) {
 		}
 		return res.StatusCode, string(body)
 	}
-	unknownCode, unknownBody := ask(gateway, "/api/no-such-service/x")
+	unknownCode, unknownBody := ask("/api/no-such-service/x")
 	if unknownCode != http.StatusNotFound {
 		t.Fatalf("an unknown path answers %d, want 404", unknownCode)
 	}
@@ -231,17 +225,11 @@ func TestAnotherSpellingIsNotServed(t *testing.T) {
 		"/api/tenant/internal/tenants/" + strings.Repeat("a", 16<<10) + "/launch",
 		"/api/tenant/" + strings.Repeat("x/%2e%2e/", 2<<10) + "internal/tenants/ID/launch",
 	} {
-		if code, body := ask(gateway, target); code != unknownCode || body != unknownBody {
+		if code, body := ask(target); code != unknownCode || body != unknownBody {
 			t.Errorf("POST %.120s: answered %d %s, want the unknown path's %d %s", target, code, body, unknownCode, unknownBody)
 		}
 		if got := take(); len(got) != 0 {
 			t.Errorf("POST %.120s reached a service as %.200v", target, got)
-		}
-		if code, _ := ask(mounted, target); code < 300 || code == http.StatusBadGateway {
-			t.Errorf("POST %.120s behind the mux: answered %d", target, code)
-		}
-		if got := take(); len(got) != 0 {
-			t.Errorf("POST %.120s behind the mux reached a service as %.200v", target, got)
 		}
 	}
 }
@@ -254,10 +242,10 @@ func TestTheJudgedPathIsForwarded(t *testing.T) {
 		got = append(got, r.RequestURI)
 	}))
 	defer upstream.Close()
-	proxy := NewProxyHandler([]Route{
+	gateway := newMux(NewProxyHandler([]Route{
 		{PathPrefix: "/api/a/open/", Upstream: upstream.URL, StripPrefix: "/api", Public: true},
 		{PathPrefix: "/api/a/", Upstream: upstream.URL, StripPrefix: "/api"},
-	}, []byte("s"), nil)
+	}, []byte("s"), nil), http.NotFoundHandler(), NewRateLimiter(nil, 1, 1, 1, nil), "*")
 	for _, c := range []struct {
 		target, forwarded string
 		code              int
@@ -265,13 +253,16 @@ func TestTheJudgedPathIsForwarded(t *testing.T) {
 		{"/api/a/open/x", "/a/open/x", http.StatusOK},
 		{"/api/a/open/x/?q=%2F", "/a/open/x/?q=%2F", http.StatusOK},
 		{"/api/a/open/x%20y", "/a/open/x%20y", http.StatusOK},
-		{"/api/a/open/x%2Fy", "/a/open/x/y", http.StatusOK},
-		{"/api/a/open/%2e%2e/open/x", "/a/open/x", http.StatusOK},
-		{"/api/a/open/..%2Fclosed", "", http.StatusUnauthorized},
+		{"/api/a/open/../open/x", "/a/open/x", http.StatusOK},
+		{"/api//a/open/x", "/a/open/x", http.StatusOK},
+		{"/api/a/open/../closed", "", http.StatusUnauthorized},
+		{"/api/a/open/x%2Fy", "", http.StatusNotFound},
+		{"/api/a/open/%2e%2e/open/x", "", http.StatusNotFound},
+		{"/api/a/open/..%2Fclosed", "", http.StatusNotFound},
 	} {
 		got = nil
 		rec := httptest.NewRecorder()
-		proxy.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, c.target, nil))
+		gateway.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, c.target, nil))
 		if rec.Code != c.code || strings.Join(got, " ") != c.forwarded {
 			t.Errorf("GET %s: answered %d, forwarded %v, want %d and %q", c.target, rec.Code, got, c.code, c.forwarded)
 		}

@@ -59,7 +59,7 @@ func TestProvisionReads_TheRecordOnlyForAMember(t *testing.T) {
 		},
 	}
 	const short = `{"status":"failed","steps":[{"name":"Create the Organization","status":"completed"},` +
-		`{"name":"Install","status":"failed","message":"why it failed"}]}`
+		`{"name":"Install","status":"failed"}]}`
 
 	for _, path := range []string{"/provisioning/status/p1", "/provisioning/tenant/org-a"} {
 		for _, c := range []struct {
@@ -93,7 +93,7 @@ func TestProvisionReads_TheRecordOnlyForAMember(t *testing.T) {
 			switch {
 			case c.full:
 				var got store.Provision
-				if err := json.Unmarshal([]byte(body), &got); err != nil || got.OrderID != p.OrderID || got.Subdomain != p.Subdomain || len(got.Steps) != 2 {
+				if err := json.Unmarshal([]byte(body), &got); err != nil || got.OrderID != p.OrderID || got.Subdomain != p.Subdomain || len(got.Steps) != 2 || got.Steps[1].Message != "why it failed" {
 					t.Errorf("%s, %s: answered %s, want the record", path, c.name, body)
 				}
 			case c.status == http.StatusOK && body != short:

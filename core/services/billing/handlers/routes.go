@@ -54,6 +54,7 @@ func (h *Handler) Routes() http.Handler {
 	// POST /billing/checkout via the existing `promo_code` field.
 	mux.HandleFunc("POST /billing/vouchers/issue", h.IssueVoucher)
 	mux.HandleFunc("GET /billing/vouchers/list", h.ListVouchers)
+	mux.HandleFunc("POST /billing/vouchers/revoke", h.RevokeVoucherByBody)
 	mux.HandleFunc("DELETE /billing/vouchers/revoke/{code}", h.RevokeVoucher)
 	mux.HandleFunc("POST /billing/vouchers/redeem-preview", h.RedeemVoucherPreview)
 

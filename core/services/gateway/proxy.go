@@ -5,7 +5,6 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
-	"path"
 	"sort"
 	"strings"
 
@@ -67,77 +66,14 @@ func NewProxyHandler(routes []Route, jwtSecret []byte, trustedProxies []*net.IPN
 	}
 }
 
-// maxPathDecodings bounds how often notServed decodes a path again. No client
-// of ours encodes a path twice; one that is still encoded after this many
-// rounds is refused, so the work per request stays bounded.
-const maxPathDecodings = 4
-
-// notServed: p, the decoded path of a request, names a path that is for another
-// service and not for a caller from outside: /api/<service>/internal of any
-// service, /api/provisioning/backing-services, or a path below one of them. The
-// service that needs such a path calls its owner by the Service name; the
-// gateway carries only callers from outside, so it serves none of them.
-//
-// The path is walked segment by segment with its dot segments resolved, and the
-// answer is true as soon as the walk stands on such a path: the path as it came
-// and its cleaned form are both judged. For the judgement alone the spelling is
-// folded (a second encoding, a backslash, letter case, a parameter or a dot
-// behind a name), because a server behind the gateway may fold it.
-func notServed(p string) bool {
-	for round := 0; ; round++ {
-		decoded, err := url.PathUnescape(p)
-		if err != nil || decoded == p {
-			break
-		}
-		if round == maxPathDecodings {
-			return true
-		}
-		p = decoded
-	}
-	var walked []string
-	for _, segment := range strings.Split(strings.ReplaceAll(strings.ToLower(p), `\`, "/"), "/") {
-		if cut := strings.IndexAny(segment, ";?#"); cut >= 0 {
-			segment = segment[:cut]
-		}
-		switch segment {
-		case "", ".":
-			continue
-		case "..":
-			if len(walked) > 0 {
-				walked = walked[:len(walked)-1]
-			}
-			continue
-		}
-		walked = append(walked, strings.TrimRightFunc(segment, func(c rune) bool { return c == '.' || c <= ' ' }))
-		if len(walked) == 3 && walked[0] == "api" &&
-			(walked[2] == "internal" || walked[1] == "provisioning" && walked[2] == "backing-services") {
-			return true
-		}
-	}
-	return false
-}
-
-// cleanPath is p, a decoded path, without empty and dot segments. A slash at
-// its end stays.
-func cleanPath(p string) string {
-	cleaned := path.Clean("/" + p)
-	if strings.HasSuffix(p, "/") && cleaned != "/" {
-		cleaned += "/"
-	}
-	return cleaned
-}
-
-// ServeHTTP matches the request path to a route and proxies the request. A path
-// that is not served answers as an unknown one, with or without a token.
+// ServeHTTP matches the request path, which is the canonical one
+// (withCanonicalPath), to a route and proxies the request. A path that is not
+// served answers as an unknown one, with or without a token.
 func (ph *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if notServed(r.URL.Path) {
 		respond.Error(w, http.StatusNotFound, "no route matched")
 		return
 	}
-	// The path that is judged is the path that is forwarded: the route, its
-	// token check and the service all read this one form, never the caller's own
-	// encoding of it.
-	r.URL.Path, r.URL.RawPath = cleanPath(r.URL.Path), ""
 	for _, route := range ph.routes {
 		if !strings.HasPrefix(r.URL.Path, route.PathPrefix) {
 			continue
@@ -160,11 +96,6 @@ func (ph *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			// Forward the Authorization header so upstream services can validate if needed.
 		}
 
-		// Strip prefix from path before forwarding.
-		if route.StripPrefix != "" {
-			r.URL.Path = strings.TrimPrefix(r.URL.Path, route.StripPrefix)
-		}
-
 		// Propagate client IP to upstreams via X-Forwarded-For, but only
 		// after stripping any forged value (clientIP consults the header
 		// only when the direct peer is a trusted proxy).
@@ -173,8 +104,9 @@ func (ph *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		// X-Request-ID is already set by the RequestID middleware.
 
+		// The service gets the path that was judged, without the prefix.
 		proxy := ph.proxies[route.Upstream]
-		proxy.ServeHTTP(w, r)
+		proxy.ServeHTTP(w, requestAt(r, strings.TrimPrefix(r.URL.Path, route.StripPrefix)))
 		return
 	}
 
