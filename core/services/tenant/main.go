@@ -94,7 +94,6 @@ func main() {
 		Offer:           catalog.NewOffer(billingURL),
 		ProvisioningURL: provisioningURL,
 		Pool:            pool,
-		DayTwoLocks:     handlers.NewTenantLocks(),
 	}
 	slog.Info("catalog client configured", "url", catalogURL)
 	slog.Info("provisioning URL configured", "url", provisioningURL)

@@ -1,0 +1,79 @@
+package store
+
+import (
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"os"
+	"strings"
+	"testing"
+)
+
+// collectionWrites are the calls of the driver that change documents.
+var collectionWrites = map[string]bool{
+	"InsertOne": true, "InsertMany": true,
+	"UpdateOne": true, "UpdateMany": true, "UpdateByID": true,
+	"ReplaceOne": true, "DeleteOne": true, "DeleteMany": true,
+	"FindOneAndUpdate": true, "FindOneAndReplace": true, "FindOneAndDelete": true,
+	"BulkWrite": true,
+}
+
+// Every write of an Organization's records is a method of LockedOrganization
+// that first asks whether it holds the Organization. A new write anywhere else
+// in this package is one that overlaps with the others.
+func TestOnlyAHeldOrganizationIsWritten(t *testing.T) {
+	entries, err := os.ReadDir(".")
+	if err != nil {
+		t.Fatal(err)
+	}
+	held := 0
+	for _, e := range entries {
+		if !strings.HasSuffix(e.Name(), ".go") || strings.HasSuffix(e.Name(), "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(token.NewFileSet(), e.Name(), nil, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, d := range file.Decls {
+			fn, ok := d.(*ast.FuncDecl)
+			if !ok || fn.Body == nil || !calls(fn, collectionWrites) {
+				continue
+			}
+			if receiver(fn) != "LockedOrganization" || !calls(fn, map[string]bool{"holds": true}) {
+				t.Errorf("%s: %s writes without asking for the held Organization", e.Name(), fn.Name.Name)
+				continue
+			}
+			held++
+		}
+	}
+	if held == 0 {
+		t.Error("no write found: this test looks for the wrong calls")
+	}
+}
+
+func receiver(fn *ast.FuncDecl) string {
+	if fn.Recv == nil {
+		return ""
+	}
+	star, ok := fn.Recv.List[0].Type.(*ast.StarExpr)
+	if !ok {
+		return ""
+	}
+	name, ok := star.X.(*ast.Ident)
+	if !ok {
+		return ""
+	}
+	return name.Name
+}
+
+func calls(fn *ast.FuncDecl, names map[string]bool) bool {
+	found := false
+	ast.Inspect(fn.Body, func(n ast.Node) bool {
+		if sel, ok := n.(*ast.SelectorExpr); ok && names[sel.Sel.Name] {
+			found = true
+		}
+		return !found
+	})
+	return found
+}

@@ -105,16 +105,21 @@ type Handler struct {
 	// can be made in. The storefront offers exactly these (the
 	// chart renders both from the same values) and CreateOrg refuses any other.
 	Pool orgpool.Pool
-
-	// DayTwoLocks serializes day-2 install/uninstall on a given tenant so
-	// concurrent callers see consistent tenant.Apps reads. Issue #110.
-	// Callers MUST pre-populate via NewTenantLocks(); nil is not safe.
-	DayTwoLocks *tenantLocks
 }
 
-// NewTenantLocks returns a fresh tenantLocks for Handler.DayTwoLocks.
-// Exposed so main.go can wire it at construction.
-func NewTenantLocks() *tenantLocks { return newTenantLocks() }
+// lockOrganization holds the Organization id for a request that reads its
+// record and then decides what to write. The caller defers Release and changes
+// the records only through the value. It is called after the request body is
+// read, so that a slow client holds nobody up. false: the answer is written.
+func (h *Handler) lockOrganization(w http.ResponseWriter, r *http.Request, id string) (*store.LockedOrganization, bool) {
+	org, err := h.Store.LockOrganization(r.Context(), id)
+	if err != nil {
+		slog.Warn("the request ended while it waited for another change of the Organization", "tenant_id", id, "error", err)
+		respond.Error(w, http.StatusServiceUnavailable, "another change of this organization is still running, try again")
+		return nil, false
+	}
+	return org, true
+}
 
 // requireMembership checks that the calling user is a member of the tenant
 // and returns the role. Returns empty string and writes an error response if
@@ -402,7 +407,12 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 
 	if parked != nil {
 		tenant.ID, tenant.CreatedAt = parked.ID, parked.CreatedAt
-		won, err := takeUpUnpaidOrder(r.Context(), h.Store, tenant)
+		org, ok := h.lockOrganization(w, r, tenant.ID)
+		if !ok {
+			return
+		}
+		defer org.Release()
+		won, err := takeUpUnpaidOrder(r.Context(), org, tenant)
 		if err != nil {
 			slog.Error("CreateOrg: the unpaid order was not taken up", "tenant_id", tenant.ID, "error", err)
 			respond.Error(w, http.StatusServiceUnavailable, orderNotSaved)
@@ -671,6 +681,19 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	var body orgUpdate
+	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
+		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
+		return
+	}
+
+	// The whole record is written back, so it is held from the read on.
+	org, ok := h.lockOrganization(w, r, id)
+	if !ok {
+		return
+	}
+	defer org.Release()
+
 	existing, err := h.Store.GetTenant(r.Context(), id)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to get organization")
@@ -681,17 +704,11 @@ func (h *Handler) UpdateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var body orgUpdate
-	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		respond.Error(w, http.StatusBadRequest, "invalid JSON body")
-		return
-	}
-
 	// A refused update answers here and the store is never written.
 	if !h.applyOrgUpdate(r.Context(), w, existing, body) {
 		return
 	}
-	if err := h.Store.UpdateTenant(r.Context(), id, existing); err != nil {
+	if err := org.UpdateTenant(r.Context(), id, existing); err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
 		return
 	}
@@ -780,6 +797,12 @@ func (h *Handler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	org, ok := h.lockOrganization(w, r, id)
+	if !ok {
+		return
+	}
+	defer org.Release()
+
 	existing, err := h.Store.GetTenant(r.Context(), id)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to get organization")
@@ -792,7 +815,7 @@ func (h *Handler) DeleteOrg(w http.ResponseWriter, r *http.Request) {
 
 	// Soft delete: set status to "deleted".
 	existing.Status = "deleted"
-	if err := h.Store.UpdateTenant(r.Context(), id, existing); err != nil {
+	if err := org.UpdateTenant(r.Context(), id, existing); err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to delete organization")
 		return
 	}
@@ -890,8 +913,14 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	org, ok := h.lockOrganization(w, r, id)
+	if !ok {
+		return
+	}
+	defer org.Release()
+
 	// Check the target's role — cannot remove the owner.
-	targetRole, err := h.Store.GetMemberRole(r.Context(), id, targetUserID)
+	targetRole, err := org.GetMemberRole(r.Context(), id, targetUserID)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to check member role")
 		return
@@ -905,7 +934,7 @@ func (h *Handler) RemoveMember(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.Store.RemoveMember(r.Context(), id, targetUserID); err != nil {
+	if err := org.RemoveMember(r.Context(), id, targetUserID); err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to remove member")
 		return
 	}
@@ -1014,6 +1043,13 @@ func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// The whole record is written back, so it is held from the read on.
+	org, ok := h.lockOrganization(w, r, id)
+	if !ok {
+		return
+	}
+	defer org.Release()
+
 	tenant, err := h.Store.GetTenant(r.Context(), id)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to get tenant")
@@ -1025,12 +1061,12 @@ func (h *Handler) AdminUpdateStatus(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if body.Status == statusProvisioning && relaunchable(tenant.Status) {
-		h.adminRelaunch(w, r, h.Store, id, tenant.Status)
+		h.adminRelaunch(w, r, org, id, tenant.Status)
 		return
 	}
 
 	tenant.Status = body.Status
-	if err := h.Store.UpdateTenant(r.Context(), id, tenant); err != nil {
+	if err := org.UpdateTenant(r.Context(), id, tenant); err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to update tenant status")
 		return
 	}
@@ -1046,6 +1082,12 @@ func (h *Handler) AdminDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	id := r.PathValue("id")
+	org, ok := h.lockOrganization(w, r, id)
+	if !ok {
+		return
+	}
+	defer org.Release()
+
 	tenant, err := h.Store.GetTenant(r.Context(), id)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to get tenant")
@@ -1066,7 +1108,7 @@ func (h *Handler) AdminDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	tenant.Status = "deleted"
-	if err := h.Store.UpdateTenant(r.Context(), id, tenant); err != nil {
+	if err := org.UpdateTenant(r.Context(), id, tenant); err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to delete tenant")
 		return
 	}

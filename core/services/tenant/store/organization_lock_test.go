@@ -15,7 +15,7 @@ func TestOrganizationLockLetsOneChangeInAtATime(t *testing.T) {
 	inside := 0 // unguarded on purpose: the race detector is the second judge
 	for range 50 {
 		wg.Go(func() {
-			o, err := s.lockOrganization(context.Background(), "a")
+			o, err := s.LockOrganization(context.Background(), "a")
 			if err != nil {
 				t.Error(err)
 				return
@@ -35,14 +35,14 @@ func TestOrganizationLockLetsOneChangeInAtATime(t *testing.T) {
 
 func TestOrganizationLockKeepsNobodyElseWaiting(t *testing.T) {
 	s := &Store{}
-	a, err := s.lockOrganization(context.Background(), "a")
+	a, err := s.LockOrganization(context.Background(), "a")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer a.Release()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
-	b, err := s.lockOrganization(ctx, "b")
+	b, err := s.LockOrganization(ctx, "b")
 	if err != nil {
 		t.Fatalf("another Organization waits: %v", err)
 	}
@@ -53,7 +53,7 @@ func TestOrganizationLockKeepsNobodyElseWaiting(t *testing.T) {
 func TestOrganizationLockEndsTheWaitWithTheCaller(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		s := &Store{}
-		first, err := s.lockOrganization(context.Background(), "a")
+		first, err := s.LockOrganization(context.Background(), "a")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -69,7 +69,7 @@ func TestOrganizationLockEndsTheWaitWithTheCaller(t *testing.T) {
 			t.Fatalf("the caller has gone and got %v", err)
 		}
 		first.Release()
-		next, err := s.lockOrganization(context.Background(), "a")
+		next, err := s.LockOrganization(context.Background(), "a")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -83,7 +83,7 @@ func TestOrganizationLockEndsTheWaitWithTheCaller(t *testing.T) {
 // The held value changes its own Organization only, and only until Release.
 func TestLockedOrganizationRefusesWhatItDoesNotHold(t *testing.T) {
 	s := &Store{}
-	o, err := s.lockOrganization(context.Background(), "a")
+	o, err := s.LockOrganization(context.Background(), "a")
 	if err != nil {
 		t.Fatal(err)
 	}

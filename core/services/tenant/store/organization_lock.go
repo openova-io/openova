@@ -80,10 +80,12 @@ type LockedOrganization struct {
 	release func()
 }
 
-// lockOrganization waits for the lock of the Organization id. The caller
-// defers Release and, until then, changes the records of this Organization
-// only through the value it got: a method of Store would wait for its caller.
-func (s *Store) lockOrganization(ctx context.Context, id string) (*LockedOrganization, error) {
+// LockOrganization waits for the lock of the Organization id, for a change that
+// first reads the record and then decides what to write. The caller defers
+// Release and, until then, changes the records of this Organization only
+// through the value it got: a method of Store would wait for its own caller.
+// Reads take no lock.
+func (s *Store) LockOrganization(ctx context.Context, id string) (*LockedOrganization, error) {
 	release, err := s.locks.acquire(ctx, id)
 	if err != nil {
 		return nil, err
@@ -106,4 +108,9 @@ func (o *LockedOrganization) holds(id string) error {
 		return fmt.Errorf("%w: %q", errNotHeld, id)
 	}
 	return nil
+}
+
+// GetMemberRole is Store.GetMemberRole, a read.
+func (o *LockedOrganization) GetMemberRole(ctx context.Context, tenantID, userID string) (string, error) {
+	return o.store.GetMemberRole(ctx, tenantID, userID)
 }

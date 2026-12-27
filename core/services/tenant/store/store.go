@@ -158,11 +158,24 @@ func (s *Store) CreateTenant(ctx context.Context, t *Tenant) error {
 	if t.ID == "" {
 		t.ID = uuid.New().String()
 	}
+	o, err := s.LockOrganization(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.CreateTenant(ctx, t)
+}
+
+// CreateTenant is Store.CreateTenant under the held lock.
+func (o *LockedOrganization) CreateTenant(ctx context.Context, t *Tenant) error {
+	if err := o.holds(t.ID); err != nil {
+		return err
+	}
 	now := time.Now().UTC()
 	t.CreatedAt = now
 	t.UpdatedAt = now
 	t.fillEmptyLists()
-	_, err := s.tenants().InsertOne(ctx, t)
+	_, err := o.store.tenants().InsertOne(ctx, t)
 	if err != nil {
 		return fmt.Errorf("store: create tenant: %w", err)
 	}
@@ -173,7 +186,7 @@ func (s *Store) CreateTenant(ctx context.Context, t *Tenant) error {
 // has the status `unpaid` and the same owner. It returns false when the record
 // is no longer in that state: the settlement of the order won.
 func (s *Store) ReplaceUnpaidTenant(ctx context.Context, t *Tenant, unpaid string) (bool, error) {
-	o, err := s.lockOrganization(ctx, t.ID)
+	o, err := s.LockOrganization(ctx, t.ID)
 	if err != nil {
 		return false, err
 	}
@@ -335,7 +348,7 @@ func launchUpdate(c Commerce, to string, now time.Time) bson.D {
 // condition alone would not give that (organization_lock.go), so both take the
 // lock of the Organization.
 func (s *Store) LaunchTenant(ctx context.Context, id, from, to, run string, c Commerce) (*Tenant, error) {
-	o, err := s.lockOrganization(ctx, id)
+	o, err := s.LockOrganization(ctx, id)
 	if err != nil {
 		return nil, err
 	}
@@ -368,7 +381,7 @@ func (o *LockedOrganization) LaunchTenant(ctx context.Context, id, from, to, run
 // was deleted) or is in another launch, and keeps what it says. The same call
 // a second time therefore changes nothing.
 func (s *Store) EndLaunch(ctx context.Context, id, from, run, to, reason string) (bool, error) {
-	o, err := s.lockOrganization(ctx, id)
+	o, err := s.LockOrganization(ctx, id)
 	if err != nil {
 		return false, err
 	}
@@ -443,6 +456,19 @@ func endLaunchUpdate(to, reason string, now time.Time) bson.D {
 
 // SetAppState sets AppStates[appID] = state on the given tenant.
 func (s *Store) SetAppState(ctx context.Context, tenantID, appID, state string) error {
+	o, err := s.LockOrganization(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.SetAppState(ctx, tenantID, appID, state)
+}
+
+// SetAppState is Store.SetAppState under the held lock.
+func (o *LockedOrganization) SetAppState(ctx context.Context, tenantID, appID, state string) error {
+	if err := o.holds(tenantID); err != nil {
+		return err
+	}
 	if tenantID == "" || appID == "" {
 		return nil
 	}
@@ -450,7 +476,7 @@ func (s *Store) SetAppState(ctx context.Context, tenantID, appID, state string) 
 		{Key: "app_states." + appID, Value: state},
 		{Key: "updated_at", Value: time.Now().UTC()},
 	}}}
-	_, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: tenantID}}, update)
+	_, err := o.store.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: tenantID}}, update)
 	if err != nil {
 		return fmt.Errorf("store: set app state %s/%s: %w", tenantID, appID, err)
 	}
@@ -459,6 +485,19 @@ func (s *Store) SetAppState(ctx context.Context, tenantID, appID, state string) 
 
 // ClearAppState removes AppStates[appID] from the given tenant.
 func (s *Store) ClearAppState(ctx context.Context, tenantID, appID string) error {
+	o, err := s.LockOrganization(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.ClearAppState(ctx, tenantID, appID)
+}
+
+// ClearAppState is Store.ClearAppState under the held lock.
+func (o *LockedOrganization) ClearAppState(ctx context.Context, tenantID, appID string) error {
+	if err := o.holds(tenantID); err != nil {
+		return err
+	}
 	if tenantID == "" || appID == "" {
 		return nil
 	}
@@ -466,7 +505,7 @@ func (s *Store) ClearAppState(ctx context.Context, tenantID, appID string) error
 		{Key: "$unset", Value: bson.D{{Key: "app_states." + appID, Value: ""}}},
 		{Key: "$set", Value: bson.D{{Key: "updated_at", Value: time.Now().UTC()}}},
 	}
-	_, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: tenantID}}, update)
+	_, err := o.store.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: tenantID}}, update)
 	if err != nil {
 		return fmt.Errorf("store: clear app state %s/%s: %w", tenantID, appID, err)
 	}
@@ -475,6 +514,19 @@ func (s *Store) ClearAppState(ctx context.Context, tenantID, appID string) error
 
 // RemoveAppFromTenant pulls appID from the apps array and clears its AppStates entry.
 func (s *Store) RemoveAppFromTenant(ctx context.Context, tenantID, appID string) error {
+	o, err := s.LockOrganization(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.RemoveAppFromTenant(ctx, tenantID, appID)
+}
+
+// RemoveAppFromTenant is Store.RemoveAppFromTenant under the held lock.
+func (o *LockedOrganization) RemoveAppFromTenant(ctx context.Context, tenantID, appID string) error {
+	if err := o.holds(tenantID); err != nil {
+		return err
+	}
 	if tenantID == "" || appID == "" {
 		return nil
 	}
@@ -483,7 +535,7 @@ func (s *Store) RemoveAppFromTenant(ctx context.Context, tenantID, appID string)
 		{Key: "$unset", Value: bson.D{{Key: "app_states." + appID, Value: ""}}},
 		{Key: "$set", Value: bson.D{{Key: "updated_at", Value: time.Now().UTC()}}},
 	}
-	_, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: tenantID}}, update)
+	_, err := o.store.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: tenantID}}, update)
 	if err != nil {
 		return fmt.Errorf("store: remove app %s/%s: %w", tenantID, appID, err)
 	}
@@ -492,9 +544,22 @@ func (s *Store) RemoveAppFromTenant(ctx context.Context, tenantID, appID string)
 
 // UpdateTenant updates a tenant by _id, setting updated_at.
 func (s *Store) UpdateTenant(ctx context.Context, id string, t *Tenant) error {
+	o, err := s.LockOrganization(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.UpdateTenant(ctx, id, t)
+}
+
+// UpdateTenant is Store.UpdateTenant under the held lock.
+func (o *LockedOrganization) UpdateTenant(ctx context.Context, id string, t *Tenant) error {
+	if err := o.holds(id); err != nil {
+		return err
+	}
 	t.UpdatedAt = time.Now().UTC()
 	update := bson.D{{Key: "$set", Value: t}}
-	res, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
+	res, err := o.store.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
 	if err != nil {
 		return fmt.Errorf("store: update tenant %s: %w", id, err)
 	}
@@ -504,16 +569,25 @@ func (s *Store) UpdateTenant(ctx context.Context, id string, t *Tenant) error {
 	return nil
 }
 
-// AtomicAppendApps atomically adds newAppIDs to tenant.apps via $addToSet and
-// merges app_states entries via $set on dotted keys. Fixes the lost-update
-// race where 3 concurrent InstallApp calls on the same tenant all read the
-// same tenant.apps, append their own id, and overwrite each other — net
-// result: only one or two of the three apps end up recorded. Found by
-// dod-chaos scenario7 (concurrent-day2). Issue discovered 2026-04-20.
-//
-// $addToSet is idempotent so the 'already installed' fast-path in the
-// handler remains correct even if two concurrent callers race past it.
+// AtomicAppendApps adds newAppIDs to tenant.apps and merges their app_states
+// entries. It writes only what it adds, so that a caller with an older copy of
+// the record cannot take another app away; that two of these changes do not
+// overwrite each other is the work of the lock, not of the operators (see
+// organization_lock.go). An id that is already there is not added twice.
 func (s *Store) AtomicAppendApps(ctx context.Context, id string, newAppIDs []string, appStates map[string]string) error {
+	o, err := s.LockOrganization(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.AtomicAppendApps(ctx, id, newAppIDs, appStates)
+}
+
+// AtomicAppendApps is Store.AtomicAppendApps under the held lock.
+func (o *LockedOrganization) AtomicAppendApps(ctx context.Context, id string, newAppIDs []string, appStates map[string]string) error {
+	if err := o.holds(id); err != nil {
+		return err
+	}
 	setFields := bson.D{{Key: "updated_at", Value: time.Now().UTC()}}
 	for k, v := range appStates {
 		setFields = append(setFields, bson.E{Key: "app_states." + k, Value: v})
@@ -524,7 +598,7 @@ func (s *Store) AtomicAppendApps(ctx context.Context, id string, newAppIDs []str
 		}},
 		{Key: "$set", Value: setFields},
 	}
-	res, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
+	res, err := o.store.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
 	if err != nil {
 		return fmt.Errorf("store: atomic append apps %s: %w", id, err)
 	}
@@ -538,6 +612,19 @@ func (s *Store) AtomicAppendApps(ctx context.Context, id string, newAppIDs []str
 // tenant.apps (idempotent — noop if already removed) and $set writes the
 // target app's app_states entry. Mirrors AtomicAppendApps for day-2 uninstall.
 func (s *Store) AtomicRemoveApp(ctx context.Context, id, appID, appState string) error {
+	o, err := s.LockOrganization(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.AtomicRemoveApp(ctx, id, appID, appState)
+}
+
+// AtomicRemoveApp is Store.AtomicRemoveApp under the held lock.
+func (o *LockedOrganization) AtomicRemoveApp(ctx context.Context, id, appID, appState string) error {
+	if err := o.holds(id); err != nil {
+		return err
+	}
 	update := bson.D{
 		{Key: "$pull", Value: bson.D{{Key: "apps", Value: appID}}},
 		{Key: "$set", Value: bson.D{
@@ -545,7 +632,7 @@ func (s *Store) AtomicRemoveApp(ctx context.Context, id, appID, appState string)
 			{Key: "app_states." + appID, Value: appState},
 		}},
 	}
-	res, err := s.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
+	res, err := o.store.tenants().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
 	if err != nil {
 		return fmt.Errorf("store: atomic remove app %s/%s: %w", id, appID, err)
 	}
@@ -612,11 +699,24 @@ func (s *Store) ListTenantsByOwner(ctx context.Context, ownerID string) ([]Tenan
 //     the consumer commits the offset. DeleteMany on an empty set is a
 //     no-op, which is the entire cascade — idempotent by construction.
 func (s *Store) DeleteTenant(ctx context.Context, id string) error {
-	if _, err := s.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: id}}); err != nil {
+	o, err := s.LockOrganization(ctx, id)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.DeleteTenant(ctx, id)
+}
+
+// DeleteTenant is Store.DeleteTenant under the held lock.
+func (o *LockedOrganization) DeleteTenant(ctx context.Context, id string) error {
+	if err := o.holds(id); err != nil {
+		return err
+	}
+	if _, err := o.store.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: id}}); err != nil {
 		return fmt.Errorf("store: delete members for tenant %s: %w", id, err)
 	}
 
-	res, err := s.tenants().DeleteOne(ctx, bson.D{{Key: "_id", Value: id}})
+	res, err := o.store.tenants().DeleteOne(ctx, bson.D{{Key: "_id", Value: id}})
 	if err != nil {
 		return fmt.Errorf("store: delete tenant %s: %w", id, err)
 	}
@@ -694,13 +794,26 @@ func (s *Store) SearchTenants(ctx context.Context, query string) ([]Tenant, erro
 
 // AddMember inserts a new member. If ID is empty, a UUID is generated.
 func (s *Store) AddMember(ctx context.Context, m *Member) error {
+	o, err := s.LockOrganization(ctx, m.TenantID)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.AddMember(ctx, m)
+}
+
+// AddMember is Store.AddMember under the held lock.
+func (o *LockedOrganization) AddMember(ctx context.Context, m *Member) error {
+	if err := o.holds(m.TenantID); err != nil {
+		return err
+	}
 	if m.ID == "" {
 		m.ID = uuid.New().String()
 	}
 	if m.JoinedAt.IsZero() {
 		m.JoinedAt = time.Now().UTC()
 	}
-	_, err := s.members().InsertOne(ctx, m)
+	_, err := o.store.members().InsertOne(ctx, m)
 	if err != nil {
 		return fmt.Errorf("store: add member: %w", err)
 	}
@@ -725,11 +838,24 @@ func (s *Store) ListMembers(ctx context.Context, tenantID string) ([]Member, err
 
 // RemoveMember removes a member by tenant ID and user ID.
 func (s *Store) RemoveMember(ctx context.Context, tenantID, userID string) error {
+	o, err := s.LockOrganization(ctx, tenantID)
+	if err != nil {
+		return err
+	}
+	defer o.Release()
+	return o.RemoveMember(ctx, tenantID, userID)
+}
+
+// RemoveMember is Store.RemoveMember under the held lock.
+func (o *LockedOrganization) RemoveMember(ctx context.Context, tenantID, userID string) error {
+	if err := o.holds(tenantID); err != nil {
+		return err
+	}
 	filter := bson.D{
 		{Key: "tenant_id", Value: tenantID},
 		{Key: "user_id", Value: userID},
 	}
-	res, err := s.members().DeleteOne(ctx, filter)
+	res, err := o.store.members().DeleteOne(ctx, filter)
 	if err != nil {
 		return fmt.Errorf("store: remove member %s from %s: %w", userID, tenantID, err)
 	}
@@ -746,10 +872,23 @@ func (s *Store) RemoveMember(ctx context.Context, tenantID, userID string) error
 //
 // Idempotent: an already-empty match set returns (0, nil).
 func (s *Store) DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, error) {
+	o, err := s.LockOrganization(ctx, tenantID)
+	if err != nil {
+		return 0, err
+	}
+	defer o.Release()
+	return o.DeleteMembersByTenant(ctx, tenantID)
+}
+
+// DeleteMembersByTenant is Store.DeleteMembersByTenant under the held lock.
+func (o *LockedOrganization) DeleteMembersByTenant(ctx context.Context, tenantID string) (int64, error) {
+	if err := o.holds(tenantID); err != nil {
+		return 0, err
+	}
 	if tenantID == "" {
 		return 0, nil
 	}
-	res, err := s.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: tenantID}})
+	res, err := o.store.members().DeleteMany(ctx, bson.D{{Key: "tenant_id", Value: tenantID}})
 	if err != nil {
 		return 0, fmt.Errorf("store: delete members for tenant %s: %w", tenantID, err)
 	}

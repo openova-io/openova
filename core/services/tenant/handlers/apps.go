@@ -34,16 +34,6 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireOwnerOrAdmin(w, r, tenantID); !ok {
 		return
 	}
-	// Serialize day-2 writes per-tenant so concurrent install calls see
-	// consistent tenant.Apps. Storage-layer $addToSet is the primary defense,
-	// this in-process mutex is belt-and-braces against FerretDB 1.24 edge
-	// cases observed in dod-chaos scenario7 where 3 concurrent installs
-	// ended up with only 2 ids recorded. Issue #110.
-	if h.DayTwoLocks != nil {
-		release := h.DayTwoLocks.acquire(tenantID)
-		defer release()
-	}
-
 	if h.Catalog == nil {
 		respond.Error(w, http.StatusNotImplemented, "catalog client not configured — day-2 installs unavailable")
 		return
@@ -61,6 +51,14 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, "slug is required")
 		return
 	}
+
+	// "Already installed" and the capacity of the plan are decided from the
+	// record as it is read here, so no other change of it comes in between.
+	org, ok := h.lockOrganization(w, r, tenantID)
+	if !ok {
+		return
+	}
+	defer org.Release()
 
 	tenant, err := h.Store.GetTenant(r.Context(), tenantID)
 	if err != nil || tenant == nil {
@@ -134,23 +132,17 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 	// Commit: append to tenant.Apps and mark each as installing so the
 	// console UI can render a progress state until provisioning confirms
 	// readiness (via provision.app_ready event).
-	//
-	// Atomic $addToSet + $set avoids the lost-update race where N concurrent
-	// InstallApp calls on the same tenant all read the same tenant.Apps,
-	// append, and overwrite each other. dod-chaos scenario7 reproduces it:
-	// 3 concurrent installs → only 2 recorded. Issue discovered 2026-04-20.
 	appStates := make(map[string]string, len(toDeploy))
 	for _, id := range toDeploy {
 		appStates[id] = "installing"
 	}
-	if err := h.Store.AtomicAppendApps(r.Context(), tenantID, toDeploy, appStates); err != nil {
+	if err := org.AtomicAppendApps(r.Context(), tenantID, toDeploy, appStates); err != nil {
 		slog.Error("install: atomic append failed", "tenant_id", tenantID, "error", err)
 		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
 		return
 	}
-	// Re-read to get the definitive post-update Apps list — other concurrent
-	// callers may have appended their ids too, and the payload / event need
-	// to reflect reality.
+	// Read the record again: the payload, the event and the answer carry the
+	// app list and the app states as they are stored.
 	fresh, err := h.Store.GetTenant(r.Context(), tenantID)
 	if err == nil && fresh != nil {
 		tenant = fresh
@@ -191,7 +183,7 @@ func (h *Handler) InstallApp(w http.ResponseWriter, r *http.Request) {
 		// Nothing carries the change: undo the mark, so the retry the 503
 		// asks for is not answered "already_installed" without an event.
 		for _, id := range toDeploy {
-			if undoErr := h.Store.RemoveAppFromTenant(context.Background(), tenantID, id); undoErr != nil {
+			if undoErr := org.RemoveAppFromTenant(context.Background(), tenantID, id); undoErr != nil {
 				slog.Error("install: undo the installing mark", "error", undoErr, "tenant_id", tenantID, "app_id", id)
 			}
 		}
@@ -217,16 +209,16 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	if _, ok := h.requireOwnerOrAdmin(w, r, tenantID); !ok {
 		return
 	}
-	// Same per-tenant serialization as InstallApp. Issue #110.
-	if h.DayTwoLocks != nil {
-		release := h.DayTwoLocks.acquire(tenantID)
-		defer release()
-	}
-
 	if h.Catalog == nil {
 		respond.Error(w, http.StatusNotImplemented, "catalog client not configured — day-2 removals unavailable")
 		return
 	}
+
+	org, ok := h.lockOrganization(w, r, tenantID)
+	if !ok {
+		return
+	}
+	defer org.Release()
 
 	tenant, err := h.Store.GetTenant(r.Context(), tenantID)
 	if err != nil || tenant == nil {
@@ -286,10 +278,8 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	// renders a "Removing…" state instead of misleading the user into
 	// thinking the workload is already gone.
 	//
-	// SetAppState writes only the single app_states.<id> entry, so a
-	// sibling install / uninstall on a different app can't trample us.
-	// Matches the race fix landed in InstallApp above.
-	if err := h.Store.SetAppState(r.Context(), tenantID, target.ID, "uninstalling"); err != nil {
+	// SetAppState changes only the single app_states.<id> entry.
+	if err := org.SetAppState(r.Context(), tenantID, target.ID, "uninstalling"); err != nil {
 		slog.Error("uninstall: set app state failed", "tenant_id", tenantID, "error", err)
 		respond.Error(w, http.StatusInternalServerError, "failed to update organization")
 		return
@@ -322,9 +312,9 @@ func (h *Handler) UninstallApp(w http.ResponseWriter, r *http.Request) {
 	if err := h.queueDayTwo(r.Context(), uninstallEvent, "/provisioning/apps/uninstall", r.Header.Get("Authorization"), tenantID, payload); err != nil {
 		slog.Error("uninstall: the change is not queued", "error", err, "tenant_id", tenantID)
 		// Nothing carries the change: put the state back as it was read.
-		undo := h.Store.ClearAppState(context.Background(), tenantID, target.ID)
+		undo := org.ClearAppState(context.Background(), tenantID, target.ID)
 		if prev := tenant.AppStates[target.ID]; prev != "" {
-			undo = h.Store.SetAppState(context.Background(), tenantID, target.ID, prev)
+			undo = org.SetAppState(context.Background(), tenantID, target.ID, prev)
 		}
 		if undo != nil {
 			slog.Error("uninstall: undo the uninstalling mark", "error", undo, "tenant_id", tenantID, "app_id", target.ID)
