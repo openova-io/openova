@@ -380,8 +380,11 @@ spec:
                 }
                 {{- end }}
                 {{- if include "bp-wordpress-tenant.rolesFromIdentity" . }}
-                /* openova-role-from-groups: at every sign-in, before the
-                   session exists, the role follows the Organization's record.
+                /* openova-role-from-groups: at every sign-in through the
+                   Organization's realm, before the session exists, the role
+                   follows the Organization's record. Between two sign-ins the
+                   site keeps the stored role; openova-realm-only below makes
+                   that realm the only sign-in.
                    Its realm puts owners and admins into org-admins. Anyone
                    else, also a sign-in without the claim, is no
                    administrator. Other roles are the site's own to give. */
@@ -395,6 +398,26 @@ spec:
                     }
                     $default = (string) get_option('default_role');
                     $user->set_role($admin ? 'administrator' : ($default === 'administrator' ? 'subscriber' : $default));
+                  },
+                );
+                /* openova-realm-only: a password of the site signs nobody in
+                   (login page, XML-RPC), and application passwords are off.
+                   The answer is the same for a right and a wrong password.
+                   The realm's sign-in does not pass this filter; without a
+                   name and a password WordPress reads the open session. */
+                $GLOBALS['wp_filter']['authenticate'][PHP_INT_MAX]['openova_realm_only'] = array(
+                  'accepted_args' => 3,
+                  'function' => function ($user, $name, $password) {
+                    if ((string) $name === '' && (string) $password === '') {
+                      return $user;
+                    }
+                    return new WP_Error('openova_realm_only', 'Please sign in with your organization account.');
+                  },
+                );
+                $GLOBALS['wp_filter']['wp_is_application_passwords_available'][PHP_INT_MAX]['openova_realm_only'] = array(
+                  'accepted_args' => 0,
+                  'function' => function () {
+                    return false;
                   },
                 );
                 {{- end }}
