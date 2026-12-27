@@ -148,11 +148,11 @@ func sealedRig(t *testing.T, streams map[string][]string, seal func(m *recording
 		}
 		return m
 	}
-	b, _, err := recording.Seal(ctx, st, signer, recPrefix, "", manifest(), retain)
+	b, _, err := recording.Seal(ctx, st, signer, recPrefix, "", nil, manifest(), retain)
 	if !errors.Is(err, recording.ErrUnrecorded) {
 		t.Fatalf("Seal: %v", err)
 	}
-	if _, _, err := recording.Seal(ctx, st, signer, recPrefix, recording.Digest(b), manifest(), retain); err != nil {
+	if _, _, err := recording.Seal(ctx, st, signer, recPrefix, recording.Digest(b), nil, manifest(), retain); err != nil {
 		t.Fatalf("Seal: %v", err)
 	}
 	g := newRig(t)

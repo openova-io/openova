@@ -357,11 +357,11 @@ func seal(t testing.TB, st recording.Store) string {
 		Target: recording.Target{Name: "shell", Kind: "pod", DisplayName: "Shell"}, Subject: "alice",
 		CreatedAt: "2026-11-20T09:00:00Z", EndReason: "user", KeyVersion: 1}
 	sv := recordingtest.NewSigner()
-	b, _, err := recording.Seal(ctx, st, sv, tPrefix, "", m, tRetain)
+	b, _, err := recording.Seal(ctx, st, sv, tPrefix, "", nil, m, tRetain)
 	if !errors.Is(err, recording.ErrUnrecorded) {
 		t.Fatalf("the first seal: %v", err)
 	}
-	if _, _, err := recording.Seal(ctx, st, sv, tPrefix, recording.Digest(b), m, tRetain); err != nil {
+	if _, _, err := recording.Seal(ctx, st, sv, tPrefix, recording.Digest(b), nil, m, tRetain); err != nil {
 		t.Fatal(err)
 	}
 	return recording.Digest(b)

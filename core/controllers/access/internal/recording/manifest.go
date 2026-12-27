@@ -138,10 +138,13 @@ type SignVerifier interface {
 
 // IntegrityError says a recording is not what its manifest and chain say.
 // Tampered says the store holds a manifest or a signature the seal did not
-// write.
+// write. Short says the store's list lacks a chunk: a list alone proves no
+// loss, as a store that restarts may answer one empty or short and no error,
+// so only a later list decides.
 type IntegrityError struct {
 	Detail   string
 	Tampered bool
+	Short    bool
 }
 
 func (e *IntegrityError) Error() string { return "integrity-failed: " + e.Detail }
@@ -152,14 +155,19 @@ func tampered(format string, a ...any) error {
 	return &IntegrityError{Detail: "tampered: " + fmt.Sprintf(format, a...), Tampered: true}
 }
 
+func short(format string, a ...any) error {
+	return &IntegrityError{Detail: fmt.Sprintf(format, a...), Short: true}
+}
+
 // ErrUnrecorded says the manifest Seal built is not the one whose digest the
 // caller recorded: the caller records Digest of the bytes Seal gave and
 // seals again. Nothing was written.
 var ErrUnrecorded = errors.New("the digest of the manifest built is not recorded yet")
 
-// ErrNothingRecorded says the store holds no chunk and no manifest of the
-// recording: there is nothing to seal. Nothing was written.
-var ErrNothingRecorded = errors.New("the store holds no chunk of the recording")
+// ErrNothingRecorded says the store lists no chunk and no manifest of the
+// recording, and the caller knows of none. Nothing was written. One such list
+// is no proof (IntegrityError.Short): the caller asks once more, later.
+var ErrNothingRecorded = errors.New("the store lists no chunk of the recording")
 
 // Digest is the SHA-256 of a manifest's bytes, in hex.
 func Digest(b []byte) string {
@@ -212,11 +220,27 @@ func parse(prefix string, objs []Object) (layout, error) {
 		sort.Slice(l.streams[name], func(i, j int) bool { return l.streams[name][i].Key < l.streams[name][j].Key })
 		for i, n := range s {
 			if n != i+1 {
-				return l, broken("stream %s has no chunk %d", name, i+1)
+				return l, short("stream %s has no chunk %d", name, i+1)
 			}
 		}
 	}
 	return l, nil
+}
+
+// holds says whether the list has every chunk of stored, the count of chunks
+// of each stream the caller knows to be stored.
+func (l layout) holds(stored map[string]int64) error {
+	names := make([]string, 0, len(stored))
+	for n := range stored {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	for _, n := range names {
+		if got := int64(len(l.streams[n])); got < stored[n] {
+			return short("the store lists %d of the %d chunks stored of stream %s", got, stored[n], n)
+		}
+	}
+	return nil
 }
 
 func (l layout) names() []string {
@@ -250,6 +274,10 @@ func read(ctx context.Context, st Store, o Object, limit int64) ([]byte, map[str
 // bytes and the chain value the last one carries. A recording without a chunk
 // is not sealed (ErrNothingRecorded).
 //
+// stored is the count of chunks of each stream the store acknowledged, as far
+// as the caller knows. Seal writes and signs only over a list that has them
+// all without a gap; any other list is an IntegrityError with Short set.
+//
 // digest is the Digest the caller recorded of the manifest it built, before
 // any manifest was written. When the manifest built here does not have it,
 // Seal writes nothing and gives the bytes with ErrUnrecorded: the caller
@@ -260,13 +288,16 @@ func read(ctx context.Context, st Store, o Object, limit int64) ([]byte, map[str
 // key version and the transit key accepts it over those bytes. Anything else
 // in their place is a tampered recording: Seal signs nothing and gives an
 // IntegrityError with Tampered set.
-func Seal(ctx context.Context, st Store, sv SignVerifier, prefix, digest string, m *Manifest, lockUntil time.Time) ([]byte, string, error) {
+func Seal(ctx context.Context, st Store, sv SignVerifier, prefix, digest string, stored map[string]int64, m *Manifest, lockUntil time.Time) ([]byte, string, error) {
 	objs, err := st.List(ctx, prefix)
 	if err != nil {
 		return nil, "", err
 	}
 	l, err := parse(prefix, objs)
 	if err != nil {
+		return nil, "", err
+	}
+	if err := l.holds(stored); err != nil {
 		return nil, "", err
 	}
 	var b []byte

@@ -149,10 +149,11 @@ func TestSessionSSH_CloseBesideTheTarget(t *testing.T) {
 		t.Fatal(err)
 	}
 	rig.deletes = nil
-	for range 6 {
+	for range 9 { // nothing was recorded: closed at the second empty list, sealRetry after the first
 		if err := rig.c.Get(ctx, sessKey, &accessv1.AccessSession{}); apierrors.IsNotFound(err) {
 			break
 		}
+		rig.now = rig.now.Add(closeWait / 2)
 		rig.reconcile(t)
 	}
 	// The passes after the pod, up to the seal, remove the gone class and policy again: the order is in the first three.
@@ -176,10 +177,11 @@ func TestSessionSSH_DeletedBeforeThePod(t *testing.T) {
 	if err := rig.c.Delete(ctx, rig.session(t)); err != nil {
 		t.Fatal(err)
 	}
-	for range 6 {
+	for range 9 { // nothing was recorded: closed at the second empty list, sealRetry after the first
 		if err := rig.c.Get(ctx, sessKey, &accessv1.AccessSession{}); apierrors.IsNotFound(err) {
 			break
 		}
+		rig.now = rig.now.Add(closeWait / 2)
 		rig.reconcile(t)
 	}
 	if err := rig.c.Get(ctx, sessKey, &accessv1.AccessSession{}); !apierrors.IsNotFound(err) || len(rig.existsAt(sshKey)) != 0 {
