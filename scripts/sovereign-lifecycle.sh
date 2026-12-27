@@ -777,10 +777,10 @@ requested() {
   [ "$#" -le 1 ] || { echo "usage: $0 requested <deployment id>" >&2; return 2; }
   if [ -z "$n" ] || [ -z "$p" ]; then
     t="$(umask 077; mktemp)" || return 3
+    # shellcheck disable=SC2016 # the Pod expands its own variable and the argument
     if [ -z "$id" ]; then why="no deployment id is given"
     elif ! [[ "$id" =~ ^[A-Za-z0-9][A-Za-z0-9-]{0,62}$ ]]; then why="the deployment id is not of the form letters, digits and hyphens"
     elif [ ! -s "${GATE_PARENT_KUBECONFIG:-}" ]; then why="no kubeconfig of the parent is given (GATE_PARENT_KUBECONFIG)"
-    # shellcheck disable=SC2016 # the Pod expands its own variable and the argument
     elif ! kubectl --kubeconfig "$GATE_PARENT_KUBECONFIG" --request-timeout=60s -n catalyst exec deploy/catalyst-api -- \
       sh -c 'cat "${CATALYST_DEPLOYMENTS_DIR:-/var/lib/catalyst/deployments}/$1.json"' sh "$id" 2>/dev/null \
       | jq -ce '.request | (.provider // "") as $p | {regions: [.regions[] | if (.provider // "") == "" then .provider = $p else . end]}' > "$t" 2>/dev/null; then
@@ -1232,7 +1232,7 @@ self_test() {
   # requested: the same values from the record of the deployment. The stand-in for kubectl gives STUB_KUBECTL_DOC.
   req_() { # req_ <name> <wanted exit> <wanted standard output, the two lines joined by a space> <wanted words on standard error>
     got="$(PATH="$d/bin:$PATH" PREFLIGHT_PRODUCT_ROOT="$d/root" STUB_KUBECTL_DOC="$d/rec.json" GATE_PARENT_KUBECONFIG="${PK-$d/ka}" requested "${ID-aa11}" 2> "$d/err")"; r=$?
-    if [ "$r" = "$2" ] && [ "${got//$'\n'/ }" = "$3" ] && grep -q -F -- "$4" "$d/err" && { [ "$2" != 0 ] || [ ! -s "$d/err" ]; }; then echo "ok   requested: $1"
+    if [ "$r" = "$2" ] && [ "${got//$'\n'/ }" = "$3" ] && if [ "$2" = 0 ]; then [ ! -s "$d/err" ]; else grep -q -F -- "$4" "$d/err"; fi; then echo "ok   requested: $1"
     else echo "FAIL requested: $1: exit $r, $got, $(cat "$d/err")"; failed=1; fi
   }
   : > "$d/err"; local r

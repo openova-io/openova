@@ -208,6 +208,11 @@ on:
       - 'tools/guards/cmd/zero-change-judge/**' # the judge of that script
       - 'scripts/gate-parent-job.sh'
       - '.github/workflows/foundation-gate.yaml'
+      # The step that reads the requested nodes and providers runs the first of these, which reads the other three.
+      - 'scripts/sovereign-lifecycle.sh'
+      - 'scripts/flight-sweep.sh'
+      - 'scripts/prov-preflight.sh'
+      - '.github/workflows/release-flight.yaml'
       - 'products/catalyst/bootstrap/ui/e2e/gate/**'
       - 'core/marketplace/e2e/gate/**'
       - 'docs/ledger/uat-row-map.csv'
