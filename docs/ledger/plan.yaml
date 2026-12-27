@@ -60662,3 +60662,178 @@ packages:
   ticket_rev: 0
   dropped: false
   delivers: "A change made in the Sovereign's own Git to one of its root objects stays. Before, it was undone within five minutes: decision record 0017 says 'After that, Git wins', but nothing ends the first-boot root. It and the Git-driven root both hold the Kustomizations bootstrap-kit, bootstrap-kit-crs and sovereign-tls, and in the first region infrastructure-providers; the first-boot root runs every 5 minutes and the Git-driven one every 10, so the first-boot root takes the objects back each time. Measured in both regions: taken by Git, and taken back two seconds later. The acceptance check SOV-G01 can pass by luck between two runs. Repaired: the first-boot root creates the four objects once and then leaves them alone, the seed commits them without the first-boot root's marks, and the check requires that Git still owns them after a later run of the first-boot root. The record gets one sentence that says how the first-boot root ends. Proof on an installation: a harmless change of one of the four in Git is still there after two runs of the first-boot root, in each region."
+- id: SVC-622
+  title: "The sign-in code mail and the notification mail are written the way a receiving server expects"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A person's sign-in code and an Organization's notifications arrive as ordinary mail of the installation and are not judged as forged. Before, the sign-in service of the Organization services greeted the receiving server with one fixed name on every installation, neither mail had a Message-ID, the code mail had no MIME header, and the certificate of a mail server without a mounted login was not checked. Now the greeting and the Message-ID carry the domain of the sender, both mails carry MIME and Auto-Submitted headers, and the certificate of a relay outside the cluster is checked. Three things remain in this task: the notification service still greets as 'localhost'; on the parent the certificate of the mail Service inside the cluster is not checked; and a subject with letters outside ASCII has not been examined. Proof on an installation: the source of a received code mail and of a received notification shows the greeting, the Message-ID and the headers with the sender's own domain."
+- id: INF-622
+  title: "A cancelled machine scan leaves no work folder on the machine"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A person who cancels the scan of a machine finds nothing of it left there. Read in the code: at the cancel the scan's session is closed and the call returns at once, while the scanner may still run on the machine; the cleanup removes the work folder without first ending the scanner or waiting for it, so the scanner can write its result into the folder again. The test that cancels a scan failed once in a check round for this reason (the folder stayed with 'sbom.cdx.json') and passed on the next run. The cleanup now ends the scanner, waits until it is gone and only then removes the folder, for the inventory and for the hardening scan, which use the same session. The test holds the order of the steps instead of a time, so it cannot fail by chance. Proof: the test passes in a long repetition under the race detector, and on an installation a scan cancelled while the scanner runs leaves neither a process nor a folder."
+- id: SVC-623
+  title: "The control-plane API publishes an installation's mail records, and the mail namespace holds no key of the name server"
+  area: SVC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Follow-up of SVC-617. An installation's mail records stay right without a copied key. With SVC-617 a setup Job in the mail namespace writes the SPF, DKIM and DMARC records with a copy of the name server's API key, and that key opens every zone. The control-plane API already publishes the records of the notification domain, so it publishes these too, and then the copy of the key, its network edge and its Role go. Until then the setup Job has its own ServiceAccount, and its edges are only as wide as the Job needs. The SPF record and the public keys are written again when an egress address changes and when the mail volume was lost, because otherwise mail is signed with a key that nobody can look up. Egress addresses of IPv6 are part of the SPF record. Proof on an installation: the mail namespace holds no key of the name server; after a change of an egress address and after a new mail volume the public records match the server again without a hand, and a mail passes SPF and DKIM at the receiver."
+- id: ACC-622
+  title: "Only an administrator of an Organization creates, deletes or lists its users"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A member who may only read cannot give anybody access to the Organization or take it away. Read in the code: the control-plane API's user calls for an Organization ('/api/v1/org/users') ask only whether the signed-in person belongs to the Organization and never for the role, so a plain member can create and delete users today, and since ACC-619 the list also shows the owners' addresses. The glossary gives the managing of users to the administrator of the Organization. The API now refuses creating and deleting to every other member with a plain sentence, gives such a member no addresses of others, and the console does not offer the page's actions to a person who may not use them. The function that reads a person's role exists already. Proof on an installation: a plain member's create and delete are refused by the API itself, not only hidden in the page, and the owner's create and delete work."
+- id: ACC-623
+  title: "An Organization has its own settings page, and every page it is offered is its own"
+  area: ACC
+  epic: null
+  type: fix
+  wave: W4
+  size: M
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Follow-up of ACC-619. The owner of an Organization changes the Organization's own settings on a page of its own, and every tab and address he can open shows his Organization or is not offered to him. Open after ACC-619 are the settings page; the tabs Resources, Logs, Endpoints, Members and Compliance of an application; and the addresses '/rbac/*', '/blueprints/publish' and '/billing'. For each the task decides whether it is the Organization's own, and then the API answers it for this Organization alone, or whether it belongs to the administrator of the installation, and then the console neither offers nor opens it. Proof on an installation: an owner opens every tab and every address above; each shows the data of his Organization or leads back with a plain sentence, none ends in an error or an empty page, and the API refuses him the data of another Organization."
+- id: CTL-621
+  title: "Removing an application removes it, and a delete by hand is answered with the right way"
+  area: CTL
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "A person who removes an application knows that it is gone. Measured on an installation: an Application object deleted by hand is back within a minute, because the Organization's Git still holds it, and the admission policy only warns; only the remove action of the console is lasting. The task decides which of two ways holds: the policy refuses the delete with a sentence that names the right way, or the remove action of the console is the documented and tested only way. The switch of the policy's applications stage to refusing is story CTL-178 and stays there; this task holds the sentence, the documentation and the test of the remove. Proof on an installation: an application removed in the console is gone from Git and from the cluster and stays gone over several reconciles, and a delete by hand gets the sentence that names this way."
+- id: INF-623
+  title: "The release's image check reads each layer, and a repeated copy repairs a blob the registry only remembers"
+  area: INF
+  epic: null
+  type: fix
+  wave: W4
+  size: S
+  lane: CONTROL
+  depends_on: []
+  after: []
+  touches: []
+  resources: []
+  flips: []
+  implements: []
+  proven_by: null
+  precondition: null
+  acceptance: []
+  rollback: revert
+  adr: null
+  due: null
+  budget: null
+  repeatable: false
+  ticket_rev: 0
+  dropped: false
+  delivers: "Follow-up of INF-616. A release that passes its check can be pulled in full. Two notes of the reader of INF-616 remain. A registry may answer the question whether a layer exists (a HEAD request) from its cache although the content is gone, so the check now reads the layer's content and compares its digest. And a repeated copy skips a blob that the registry wrongly remembers, so it repairs nothing; the copy now sends such a blob again, or says that it could not. Proof: a test registry that answers the HEAD request for a missing layer makes the check fail with the name of the image and the layer, and after the repeated copy the same check passes."
