@@ -2388,8 +2388,9 @@ PYEOF
 #     only on the writer;
 #   - the sync fence names the OTHER region's member and no local instance, on
 #     either half: a confirmed write is in both regions. peerLost (the other
-#     region is lost) and mode=async render no fence; without the contract, and
-#     on one region, the render keeps its shape;
+#     region is lost) names no one, so CNPG takes a local instance, and renders
+#     no fence where there is only one instance; mode=async renders none;
+#     without the contract, and on one region, the render keeps its shape;
 #   - the consumer aliases `shared-pg-mesh` / `-mesh-rw` follow the primary:
 #     the non-writer region publishes a zero-local-backend stub selecting the
 #     writer's member, so consumer writes and DNS move with the render;
@@ -2439,6 +2440,8 @@ render23 c23-a-back     "$A23" "$A23" TOK-B
 render23 c23-a-peerlost "$A23" "$A23" "" database.topology.peerLost=true
 render23 c23-b-peerlost "$B23" "$B23" "" database.topology.peerLost=true
 render23 c23-a-peerback "$A23" "$A23" "" database.topology.peerLost=false
+render23 c23-a-lostone  "$A23" "$A23" "" database.topology.peerLost=true,topology.haInstances=1
+render23 c23-b-lostone  "$B23" "$B23" "" database.topology.peerLost=true,topology.haInstances=1
 render23 c23-a-async    "$A23" "$A23" "" topology.replication.mode=async
 render23 c23-b-async    "$B23" "$B23" "" topology.replication.mode=async
 # More than one synchronous standby cannot be met by the one other member.
@@ -2515,18 +2518,27 @@ check('c23-a-demoting', P, {'self': P, 'primary': R, 'source': R}, False, B, R)
 check('c23-b-promote',  R, {'self': R, 'primary': R, 'source': P, 'promotionToken': 'TOK-A'}, True, B, R)
 check('c23-a-back',     P, {'self': P, 'primary': P, 'source': R, 'promotionToken': 'TOK-B'}, True, A, P)
 check('c23-a-peerback', P, {'self': P, 'primary': P, 'source': R}, True, A, P)
-# The other region is lost, or the installation chose async: the same writer, no fence.
-for n, name in (('c23-a-peerlost', P), ('c23-b-peerlost', R), ('c23-a-async', P), ('c23-b-async', R)):
+# The other region is lost: the same writer, with a synchronous standby among its
+# own instances (CNPG lists those when no name is given).
+LOCAL = {'method': 'first', 'number': 1, 'dataDurability': 'required'}
+for n, name in (('c23-a-peerlost', P), ('c23-b-peerlost', R)):
     c = cluster(n)
     pg = c['spec']['postgresql']
     assert c['metadata']['name'] == name and c['spec']['replica']['primary'] == name, (n, c['spec']['replica'])
-    assert 'synchronous' not in pg and 'synchronous_commit' not in pg['parameters'], (n, 'a write would wait for the lost region', pg)
+    assert c['spec']['instances'] > 1 and pg.get('synchronous') == LOCAL, (n, 'a write must wait for a local standby, not for the lost region', pg)
+    assert pg['parameters'].get('synchronous_commit') == 'remote_apply', (n, pg['parameters'])
+# Lost with no second instance here, or async chosen: the same writer, no fence.
+for n, name in (('c23-a-lostone', P), ('c23-b-lostone', R), ('c23-a-async', P), ('c23-b-async', R)):
+    c = cluster(n)
+    pg = c['spec']['postgresql']
+    assert c['metadata']['name'] == name and c['spec']['replica']['primary'] == name, (n, c['spec']['replica'])
+    assert 'synchronous' not in pg and 'synchronous_commit' not in pg['parameters'], (n, 'a write would wait for a standby that does not exist', pg)
 # No contract: nobody could release a pin on the other region, so there is none.
 syn = cluster('c23-legacy')['spec']['postgresql'].get('synchronous')
-assert syn == {'method': 'first', 'number': 1, 'dataDurability': 'required'}, ('c23-legacy', syn)
+assert syn == LOCAL, ('c23-legacy', syn)
 pg = cluster('c23-one')['spec'].get('postgresql') or {}
 assert 'synchronous' not in pg and 'synchronous_commit' not in (pg.get('parameters') or {}), ('c23-one', pg)
-print("  PASS (pinned members · distributed topology both halves · token only on the promoted member · fence/roles/write alias on the writer only · the fence names the other region's member, none when it is lost · consumer aliases follow the primary · applied annotation · no actors, no chart Continuum, no demoted re-clone · no pins = no change)")
+print("  PASS (pinned members · distributed topology both halves · token only on the promoted member · fence/roles/write alias on the writer only · the fence names the other region's member, a local instance when that is lost · consumer aliases follow the primary · applied annotation · no actors, no chart Continuum, no demoted re-clone · no pins = no change)")
 PYEOF
 
 # ── Case 23b: CTL-810 — no DR actor under the openova.topology contract ──────

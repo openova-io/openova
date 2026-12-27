@@ -250,7 +250,7 @@ spec:
       wal_level: "logical"
       {{- if and $writer (eq (include "bp-postgres.syncOn" .) "true") }}
       synchronous_commit: {{ default "remote_apply" .Values.topology.replication.sync.commit | quote }}
-    # This half writes: the standby is the other region's member.
+    # This half writes. Its standby: `bp-postgres.synchronous` in _helpers.tpl.
     synchronous:
       {{- include "bp-postgres.synchronous" . | nindent 6 }}
       {{- end }}

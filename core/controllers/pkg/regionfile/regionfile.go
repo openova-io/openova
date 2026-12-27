@@ -222,7 +222,8 @@ type TransitionFields struct {
 	// demotion token the new primary replays to before promoting.
 	PromotionToken string
 	// PeerLost is `database.topology.peerLost` — the other region is lost, so
-	// this region's writer confirms a write without the other region's copy.
+	// this region's writer confirms a write without the other region's copy
+	// (the chart takes a standby of this region instead).
 	// Without it a synchronous writer waits for a standby that cannot answer.
 	PeerLost bool
 }

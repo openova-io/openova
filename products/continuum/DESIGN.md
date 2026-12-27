@@ -46,7 +46,8 @@ Continuum commits `database.topology.peerLost: true` to the writer's file: in
 steady state as a commit of its own, after a loss in the same commit as the
 promotion of step 2. It is removed when the member in that region answers,
 applied the writer's name, and its database is a Ready standby; a planned move
-drops it too. Only the holder of the writer lease commits it, so a writer
+drops it too. Until then the chart takes the standby from the surviving region's
+own instances. Only the holder of the writer lease commits it, so a writer
 that is cut off and about to be replaced never drops the requirement.
 
 Each phase has a deadline (`phaseTimeoutSeconds`, default 900). Past it the

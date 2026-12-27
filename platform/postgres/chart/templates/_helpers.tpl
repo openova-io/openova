@@ -614,7 +614,8 @@ MAPPING onto the existing shapes — no second vocabulary:
                                    home), so DNS/traffic move with the render
   database.topology.promotionToken spec.replica.promotionToken on the member
                                    being promoted
-  database.topology.peerLost       true = the writer waits for no standby (see
+  database.topology.peerLost       true = the other region is lost: the writer waits
+                                   for a standby of its own region instead (see
                                    bp-postgres.synchronous)
 
 UNDER THE CONTRACT the imperative seams stay OFF: the topology.demoted /
@@ -669,12 +670,18 @@ promotionToken: {{ $tok | quote }}
 {{- end }}
 {{- end -}}
 
+{{- /* "true" when Continuum has recorded the other region as lost. Without the
+     contract nothing records it, so the key has no effect there. */ -}}
+{{- define "bp-postgres.peerLost" -}}
+{{- if and (dig "database" "topology" "peerLost" false (.Values | toJson | fromJson)) (eq (include "bp-postgres.contractActive" .) "true") -}}true{{- end -}}
+{{- end -}}
+
 {{- /* "true" when THIS release's writer replicates synchronously: the mode is
-     sync, and Continuum has not recorded the other region as lost. Without the
-     contract nothing records a lost region, so the key has no effect there. */ -}}
+     sync, and a standby exists. With the other region lost that is a second
+     instance of this region; a member of one instance then has none. */ -}}
 {{- define "bp-postgres.syncOn" -}}
-{{- $lost := dig "database" "topology" "peerLost" false (.Values | toJson | fromJson) -}}
-{{- if and (eq (default "sync" .Values.topology.replication.mode) "sync") (not (and $lost (eq (include "bp-postgres.contractActive" .) "true"))) -}}true{{- end -}}
+{{- $noStandby := and (eq (include "bp-postgres.peerLost" .) "true") (lt (int (default 3 .Values.topology.haInstances)) 2) -}}
+{{- if and (eq (default "sync" .Values.topology.replication.mode) "sync") (not $noStandby) -}}true{{- end -}}
 {{- end -}}
 
 {{- /* The writer's `spec.postgresql.synchronous` body (CNPG-native; the raw
@@ -691,7 +698,8 @@ promotionToken: {{ $tok | quote }}
      returns when the other region has it: the consistency side of CAP and of
      PACELC (docs/adr/0004). While the other region does not answer, writes
      wait. When it is LOST, Continuum commits database.topology.peerLost to this
-     region's file and the fence is not rendered (bp-postgres.syncOn).
+     region's file: the name goes, and CNPG lists the instances of this region
+     again, so a confirmed write is still on two machines.
 
      WITHOUT the contract the body is unchanged: nothing there could release the
      fence when the other region is lost. */ -}}
@@ -704,10 +712,12 @@ dataDurability: required
 {{- if ne $num 1 }}
 {{- fail (printf "bp-postgres: topology.replication.sync.numSync is %d, but the other region has one member: with the openova.topology contract it must be 1, or no write is ever confirmed" $num) }}
 {{- end }}
+{{- if ne (include "bp-postgres.peerLost" .) "true" }}
 {{- $t := include "openova.topology.get" . | fromJson }}
 maxStandbyNamesFromCluster: 0
 standbyNamesPre:
   - {{ include "bp-postgres.memberName" (dict "ctx" . "region" (first $t.peers)) | quote }}
+{{- end }}
 {{- end }}
 {{- end -}}
 

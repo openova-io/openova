@@ -65,7 +65,8 @@ Each `databases[]` entry: `name` (isolated DB), `owner` (login role),
   answer, writes WAIT (consistency before availability). Once it is lost for
   longer than `regionLossSeconds` (default 300), Continuum commits
   `database.topology.peerLost: true` to the writer's region file and writes go
-  on without it; the value is removed when the peer's database follows again
+  on with a synchronous standby inside the surviving region (none, if it runs
+  one instance). The value is removed when the peer's database follows again
   and is Ready. A peer region that answers while only its database is broken
   is not a lost region: writes keep waiting. An instance in one region keeps
   its standby inside the region.

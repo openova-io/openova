@@ -10,7 +10,8 @@ import (
 // answer. That is the promise while the region is only away. Once it is LOST
 // (longer than Policy.RegionLoss) the survivor must take writes again
 // (ADR-0027 R1): Continuum records it in the WRITER's region file
-// (database.topology.peerLost) and the chart stops waiting for the standby.
+// (database.topology.peerLost) and the chart takes the standby from the
+// writer's own region until the other one is back.
 //
 // Only the holder of the writer lease commits, and no other region is promoted
 // while the lease is held, so the requirement is never dropped by a writer that
