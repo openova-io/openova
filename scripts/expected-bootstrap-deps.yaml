@@ -642,8 +642,8 @@ slots:
     depends_on: [bp-llm-gateway]
     wave: W2.K4
   # Slot 42 — bp-bge, embeddings and reranking of the model plane (PRD-208).
-  # storage-ready (slot 15b): its weights claim binds a volume of the default
-  # class. It keeps no database, so not bp-cnpg.
+  # storage-ready (slot 15b): the last step of the region's foundation; the
+  # release itself binds no volume. It keeps no database, so not bp-cnpg.
   - slot: 42
     name: bp-bge
     depends_on: [storage-ready]
@@ -978,8 +978,8 @@ slots:
 
   # ---- Slot 85 — bp-speech, transcription of the model plane (PRD-306).
   # bp-bge creates and owns the Namespace model-serving, which this chart does
-  # not render; storage-ready (slot 15b): its weights claim binds a volume of
-  # the default class.
+  # not render; storage-ready (slot 15b): the last step of the region's
+  # foundation. The release itself binds no volume.
   - slot: 85
     name: bp-speech
     depends_on: [bp-bge, storage-ready]

@@ -1318,7 +1318,8 @@ egressTest:
     # and rolls a REPRESENTATIVE SAMPLE rather than all ~130 workloads: every
     # candidate in representativeNamespaces (the stateful-PVC / gitops / auth /
     # registry / observability classes: flux-system, gitea, harbor, keycloak,
-    # grafana) plus a top-up of other candidate Deployments to at least
+    # grafana; and model-serving, the models of the model plane) plus a top-up
+    # of other candidate Deployments to at least
     # minRepresentativesPerRegion x <node-region-count>. Image locality for
     # everything NOT rolled stays HARD-gated by the #4975 pre-hold completeness
     # HEAD gate (every workload image HEADed against local Harbor) + the #5026
@@ -1360,6 +1361,9 @@ egressTest:
       - "harbor"
       - "keycloak"
       - "grafana"
+      # The servers of the model plane, where it is on: they start again with
+      # the model site closed, so their models come from the local registry.
+      - "model-serving"
     # ── #5091 rule c: exclude stateful RWO-EVS singletons from the ROLL set ─
     # The #5081 minimal roll-set (rules a/b) correctly excludes the infra
     # namespaces + infra DaemonSets, but a REPRESENTATIVE-namespace stateful
@@ -1624,6 +1628,8 @@ egressTest:
       - "https://github.com/openova-io"
       - "https://ghcr.io/v2/"
       - "https://harbor.openova.io/v2/"
+      # The public model site: the models are images of the local registry.
+      - "https://huggingface.co/"
   # #3695 — the host GitOps loop MUST be healthy for cutoverComplete=true.
   # On hw150 the cutover's OWN step-10 awk injector corrupted
   # 13b-bp-sso-bridge.yaml (duplicate `values:` key) → bootstrap-kit went
@@ -1722,6 +1728,9 @@ egressTest:
     # the upstream xpkg host and break the proof. Under default-deny this
     # is blocked by omission from the allow-list.
     - "xpkg.upbound.io"
+    # huggingface.co: the public model site. The model plane's models are
+    # images of the release, copied into the local registry by step 03.
+    - "huggingface.co"
 
 # Status sentinel ConfigMap — initial state machine state. catalyst-api
 # updates the per-step fields as each Job completes.

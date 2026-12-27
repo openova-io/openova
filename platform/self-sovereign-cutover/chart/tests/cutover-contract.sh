@@ -1304,9 +1304,17 @@ if ! grep -A1 'name: FRESH_PULL_MIN_REPS_PER_REGION' "$TMP/render.yaml" | grep_q
   exit 1
 fi
 _reps_env=$(grep -A1 'name: FRESH_PULL_REPRESENTATIVE_NAMESPACES' "$TMP/render.yaml" | tail -1)
-for _ns in flux-system gitea harbor keycloak grafana; do
+for _ns in flux-system gitea harbor keycloak grafana model-serving; do
   if ! grep -q "$_ns" <<<"$_reps_env"; then
     echo "FAIL: FRESH_PULL_REPRESENTATIVE_NAMESPACES default must span $_ns (#5065)" >&2
+    exit 1
+  fi
+done
+# The public model site is closed like the other outside sites: the hold names
+# it, and the active call-home check dials it.
+for _env in UPSTREAM_HOSTS CALL_HOME_HOSTS; do
+  if ! grep -A1 "name: $_env\$" "$TMP/render.yaml" | grep_q 'huggingface.co'; then
+    echo "FAIL: step 08's $_env must name the public model site huggingface.co" >&2
     exit 1
   fi
 done
@@ -1346,6 +1354,8 @@ if [ "$3" = "-A" ]; then
       printf 'deployment kube-system hubble-ui-oauth2-proxy=quay.io/oauth2_proxy/oauth2-proxy:v7.6 \n'
       printf 'deployment catalyst some-operator=registry.t99.omani.works/openova-io/op:1.0 \n'
       printf 'deployment orgapp web=registry.t99.omani.works/proxy-dockerhub/library/nginx:1.27 \n'
+      printf 'deployment model-serving bge=registry.t99.omani.works/proxy-dockerhub/michaelf34/infinity:0.0.78-cpu \n'
+      printf 'deployment model-serving speech=registry.t99.omani.works/proxy-ghcr/speaches-ai/speaches:0.8.3-cpu \n'
       ;;
     daemonsets)
       printf 'daemonset huawei-evs-csi csi-evs-node=harbor.openova.io/proxy-swr/csi-evs:v2.1 \n'
@@ -1376,7 +1386,7 @@ _run56() { # $1 = FRESH_PULL_ROLL_SET_MODE
     export FRESH_PULL_INFRA_NAMESPACES="kube-system huawei-evs-csi catalyst"
     export FRESH_PULL_INFRA_ALLOWLIST=""
     export FRESH_PULL_MIN_REPS_PER_REGION="12"
-    export FRESH_PULL_REPRESENTATIVE_NAMESPACES="flux-system gitea harbor keycloak grafana"
+    export FRESH_PULL_REPRESENTATIVE_NAMESPACES="flux-system gitea harbor keycloak grafana model-serving"
     . "$_c56/rwo.sh"
     . "$_c56/sweep.sh"
     roll_and_check_workload() { echo "ROLLED $1 $2/$3"; return 0; }
@@ -1386,7 +1396,7 @@ _run56() { # $1 = FRESH_PULL_ROLL_SET_MODE
 # (i) minimal mode — infra excluded by RULE, representative sample rolled.
 _min_out=$(_run56 minimal)
 grep -q 'RC=0' <<<"$_min_out" || { printf 'FAIL: minimal-mode sweep did not PASS; output:\n%s\n' "$_min_out" >&2; exit 1; }
-for _want in 'ROLLED deployment gitea/gitea' 'ROLLED deployment flux-system/source-controller' 'ROLLED deployment harbor/harbor-core' 'ROLLED statefulset keycloak/keycloak' 'ROLLED deployment orgapp/web'; do
+for _want in 'ROLLED deployment gitea/gitea' 'ROLLED deployment flux-system/source-controller' 'ROLLED deployment harbor/harbor-core' 'ROLLED statefulset keycloak/keycloak' 'ROLLED deployment orgapp/web' 'ROLLED deployment model-serving/bge' 'ROLLED deployment model-serving/speech'; do
   grep -qF "$_want" <<<"$_min_out" || { printf 'FAIL: minimal mode did not roll the representative workload (%s); output:\n%s\n' "$_want" "$_min_out" >&2; exit 1; }
 done
 for _never in 'ROLLED daemonset huawei-evs-csi/csi-evs-node' 'ROLLED daemonset kube-system/hcloud-csi-node' 'ROLLED deployment kube-system/hubble-ui-oauth2-proxy' 'ROLLED deployment catalyst/some-operator' 'ROLLED daemonset falco/falco'; do
