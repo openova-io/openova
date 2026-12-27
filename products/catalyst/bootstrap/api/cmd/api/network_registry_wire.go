@@ -107,7 +107,7 @@ func setK8sCache(log *slog.Logger, h *handler.Handler, ended *endedsessions.Reco
 	orgIntakeIntent.set(orgs.get)
 	go orgs.start(context.Background())
 	go newEnvironmentIntent(log, f, apps.deps, handler.ControlPlaneIntent, os.Getenv("CLOUD_PROVIDER")).start(context.Background())
-	access := newAccessIntent(log, f, endingSessions(apps.deps, ended))
+	access := newAccessIntent(log, f, endingSessions(log, apps.deps, ended))
 	h.SetAccessIntent(access.get)
 	go access.start(context.Background())
 	go runBakeTimeOwnerSeed(context.Background(), log, access.get)
