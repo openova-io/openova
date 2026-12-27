@@ -88,7 +88,23 @@ func expectLockedBalance(mock sqlmock.Sqlmock, custID string, micro int64) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM customers WHERE id = $1 FOR UPDATE")).
 		WithArgs(custID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(custID))
+	expectNewCheckoutKey(mock)
 	expectBalance(mock, custID, micro)
+}
+
+// expectNewCheckoutKey is the look-up of the checkout's key under the lock: no
+// earlier order was paid under it.
+func expectNewCheckoutKey(mock sqlmock.Sqlmock) {
+	mock.ExpectQuery(regexp.QuoteMeta("SELECT fingerprint, answer FROM checkout_keys")).
+		WillReturnRows(sqlmock.NewRows([]string{"fingerprint", "answer"}))
+}
+
+// expectKeyKeptAndCommit closes a paid checkout: the key and the answer are
+// written in the order's transaction, which then commits.
+func expectKeyKeptAndCommit(mock sqlmock.Sqlmock) {
+	mock.ExpectExec(regexp.QuoteMeta("DELETE FROM checkout_keys")).WillReturnResult(sqlmock.NewResult(0, 0))
+	mock.ExpectExec(regexp.QuoteMeta("INSERT INTO checkout_keys")).WillReturnResult(sqlmock.NewResult(0, 1))
+	mock.ExpectCommit()
 }
 
 // Plan M + optional backup → 4.490 + 1.500 = 5.990, from one document.
@@ -296,7 +312,7 @@ func TestCheckout_PackageM_WithBackup_CreditOnly_PersistsProvenance(t *testing.T
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
 	)).WithArgs("cust-bss", int64(-5990000), "order-payment", "order-bss").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
+	expectKeyKeptAndCommit(mock)
 
 	rec := postCheckout(t, h, checkoutRequest{
 		PlanID: "m", PackageSKU: "plan.m", TenantID: "org-bss", Addons: []string{"addon.backup"},
@@ -387,7 +403,7 @@ func TestCheckout_ExactBalance_CoversSubOMRTotal(t *testing.T) {
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
 	)).WithArgs("cust-exact", int64(-5990000), "order-payment", "order-exact").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
+	expectKeyKeptAndCommit(mock)
 
 	rec := postCheckout(t, h, checkoutRequest{
 		PlanID: "m", PackageSKU: "plan.m", TenantID: "org-exact", Addons: []string{"addon.backup"},

@@ -1,0 +1,384 @@
+package handlers
+
+import (
+	"bytes"
+	"context"
+	"database/sql"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/openova-io/openova/core/services/billing/store"
+)
+
+func TestSentCheckoutKey(t *testing.T) {
+	for _, tc := range []struct {
+		name, header string
+		refused      bool
+	}{
+		{"none", "", false},
+		{"a made key", "3f0c1a52-9b1e-4a55-8a3e-2f7f5a0b7c11", false},
+		{"longest", strings.Repeat("k", 255), false},
+		{"too long", strings.Repeat("k", 256), true},
+		{"a space inside", "one two", true},
+		{"not ASCII", "schlüssel", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/billing/checkout", nil)
+			r.Header.Set(idempotencyKeyHeader, tc.header)
+			got, err := sentCheckoutKey(r)
+			if (err != nil) != tc.refused {
+				t.Fatalf("err = %v, want refused %v", err, tc.refused)
+			}
+			if !tc.refused && got != tc.header {
+				t.Errorf("key = %q, want %q", got, tc.header)
+			}
+		})
+	}
+}
+
+// Every field a client can send makes another content; two spellings of the
+// same order do not.
+func TestCheckoutKey_FingerprintIsTheContent(t *testing.T) {
+	base := checkoutRequest{PlanID: "xl", TenantID: "org-fp"}
+	of := func(req checkoutRequest) string {
+		t.Helper()
+		topology, err := normalizeTopology(req.Topology)
+		if err != nil {
+			t.Fatal(err)
+		}
+		key, err := req.checkoutKey("k", topology)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return key.Fingerprint
+	}
+	same := base
+	same.Apps, same.Addons, same.Topology = []string{}, []string{}, topologySingleRegion
+	if of(same) != of(base) {
+		t.Error("an empty list and the default topology must be the same content as leaving them out")
+	}
+	var changed checkoutRequest
+	fields := reflect.TypeOf(changed)
+	for i := 0; i < fields.NumField(); i++ {
+		tag := fields.Field(i).Tag.Get("json")
+		body := map[string]any{"plan_id": "xl", "tenant_id": "org-fp"}
+		switch fields.Field(i).Type.Kind() {
+		case reflect.String:
+			body[tag] = "other"
+		case reflect.Slice:
+			body[tag] = []string{"other"}
+		default:
+			body[tag] = map[string]any{}
+		}
+		if tag == "topology" {
+			body[tag] = topologyActiveHotStandby
+		}
+		raw, _ := json.Marshal(body)
+		changed = checkoutRequest{}
+		if err := json.Unmarshal(raw, &changed); err != nil {
+			t.Fatalf("%s: %v", tag, err)
+		}
+		if of(changed) == of(base) {
+			t.Errorf("another %s is the same content", tag)
+		}
+	}
+}
+
+// ---- Postgres ----
+
+// keyShop is a billing service on a real database with one customer who holds
+// 100 OMR and owns two Organizations; plan XL costs 13.990.
+type keyShop struct {
+	*testing.T
+	h        *Handler
+	db       *sql.DB
+	user     string
+	stranger string
+	prod     *capturingProducer
+	launches *atomic.Int32
+}
+
+func newKeyShop(t *testing.T) *keyShop {
+	t.Helper()
+	_, db, _ := pgWallet(t, 100_000_000)
+	s := &keyShop{T: t, db: db, prod: &capturingProducer{}}
+	s.h = &Handler{Store: store.New(db), Packages: offerClient(t, readOfferTree(t)), Producer: s.prod}
+	s.scan(&s.user, `SELECT user_id FROM customers`)
+	s.stranger = s.user + "-other"
+	srv, launches := tenantStandIn(t, map[string]map[string]string{
+		"org-a": {s.user: "owner", s.stranger: "owner"},
+		"org-b": {s.user: "owner"},
+	})
+	s.h.TenantURL, s.launches = srv.URL, launches
+	s.exec(`DELETE FROM orders`)
+	return s
+}
+
+func (s *keyShop) scan(into any, q string, args ...any) {
+	s.Helper()
+	if err := s.db.QueryRow(q, args...).Scan(into); err != nil {
+		s.Fatalf("%s: %v", q, err)
+	}
+}
+
+func (s *keyShop) exec(q string, args ...any) {
+	s.Helper()
+	if _, err := s.db.Exec(q, args...); err != nil {
+		s.Fatalf("%s: %v", q, err)
+	}
+}
+
+// request builds a checkout of the user as the owner of the Organization.
+func (s *keyShop) request(key, user string, req checkoutRequest) *http.Request {
+	s.Helper()
+	body, err := json.Marshal(req)
+	if err != nil {
+		s.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/billing/checkout", bytes.NewReader(body))
+	if key != "" {
+		r.Header.Set(idempotencyKeyHeader, key)
+	}
+	r = withCustomerClaims(r, user, user+"@example.com")
+	r.Header.Set("Authorization", bearerOf(user))
+	return r
+}
+
+func (s *keyShop) post(key string, req checkoutRequest) *httptest.ResponseRecorder {
+	s.Helper()
+	r := s.request(key, s.user, req)
+	rec := httptest.NewRecorder()
+	s.h.Checkout(rec, r)
+	return rec
+}
+
+// paid asserts how many orders and order debits there are.
+func (s *keyShop) paid(orders int) {
+	s.Helper()
+	var gotOrders, debits, placed int
+	s.scan(&gotOrders, `SELECT count(*) FROM orders`)
+	s.scan(&debits, `SELECT count(*) FROM credit_ledger WHERE reason = 'order-payment'`)
+	for _, typ := range s.prod.types() {
+		if typ == "order.placed" {
+			placed++
+		}
+	}
+	if gotOrders != orders || debits != orders || placed != orders {
+		s.Errorf("orders %d, debits %d, order.placed %d; want %d of each", gotOrders, debits, placed, orders)
+	}
+	if got := int(s.launches.Load()); got != orders {
+		s.Errorf("%d launches asked of the tenant service, want %d", got, orders)
+	}
+}
+
+func (s *keyShop) sameAnswer(first, second *httptest.ResponseRecorder) {
+	s.Helper()
+	if first.Code != http.StatusOK || second.Code != http.StatusOK {
+		s.Fatalf("status %d (%s), then %d (%s); want 200 twice", first.Code, first.Body, second.Code, second.Body)
+	}
+	if first.Body.String() != second.Body.String() {
+		s.Errorf("answers differ:\n%s\n%s", first.Body, second.Body)
+	}
+	var got checkoutResponse
+	if err := json.Unmarshal(first.Body.Bytes(), &got); err != nil || got.OrderID == "" || !got.PaidByCredit {
+		s.Errorf("answer = %s (%v), want a paid order", first.Body, err)
+	}
+}
+
+func xlFor(org string) checkoutRequest { return checkoutRequest{PlanID: "xl", TenantID: org} }
+
+func TestCheckoutKey_SameRequestTwice_OneOrderOneDebitSameAnswer(t *testing.T) {
+	for _, key := range []string{"attempt-1", ""} {
+		t.Run("key="+key, func(t *testing.T) {
+			s := newKeyShop(t)
+			first := s.post(key, xlFor("org-a"))
+			s.sameAnswer(first, s.post(key, xlFor("org-a")))
+			s.paid(1)
+		})
+	}
+}
+
+// Both requests are inside the handler before either has written: the test
+// holds the customer row until the database shows two of them waiting for it.
+func TestCheckoutKey_TwoAtOnce_OneOrderOneDebitSameAnswer(t *testing.T) {
+	for _, key := range []string{"attempt-1", ""} {
+		t.Run("key="+key, func(t *testing.T) {
+			s := newKeyShop(t)
+			ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
+			defer cancel()
+			hold, err := s.db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = hold.Rollback() }()
+			if _, err := hold.ExecContext(ctx, `SELECT id FROM customers WHERE user_id = $1 FOR UPDATE`, s.user); err != nil {
+				t.Fatal(err)
+			}
+			reqs := []*http.Request{s.request(key, s.user, xlFor("org-a")), s.request(key, s.user, xlFor("org-a"))}
+			done := make(chan *httptest.ResponseRecorder, len(reqs))
+			for _, r := range reqs {
+				go func() {
+					rec := httptest.NewRecorder()
+					s.h.Checkout(rec, r)
+					done <- rec
+				}()
+			}
+			for waiting := 0; waiting < len(reqs); {
+				if err := s.db.QueryRowContext(ctx,
+					`SELECT count(*) FROM pg_stat_activity
+					  WHERE datname = current_database() AND wait_event_type = 'Lock' AND query LIKE 'SELECT id FROM customers%'`,
+				).Scan(&waiting); err != nil {
+					t.Fatalf("two requests never waited for the customer row: %v", err)
+				}
+				time.Sleep(10 * time.Millisecond)
+			}
+			if err := hold.Rollback(); err != nil {
+				t.Fatal(err)
+			}
+			s.sameAnswer(<-done, <-done)
+			s.paid(1)
+		})
+	}
+}
+
+// The first two requests of a user who has no customer row yet make one.
+func TestCreateCustomer_SecondForTheSameUserIsTheFirst(t *testing.T) {
+	s := newKeyShop(t)
+	first := &store.Customer{UserID: "new-user", TenantID: "org-a", Email: "a@example.com"}
+	second := &store.Customer{UserID: "new-user", TenantID: "org-b", Email: "b@example.com"}
+	for _, c := range []*store.Customer{first, second} {
+		if err := s.h.Store.CreateCustomer(context.Background(), c); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if first.ID == "" || first.ID != second.ID {
+		t.Errorf("ids %q and %q, want one customer", first.ID, second.ID)
+	}
+	var org string
+	s.scan(&org, `SELECT tenant_id FROM customers WHERE user_id = 'new-user'`)
+	if org != "org-a" {
+		t.Errorf("tenant_id = %q: the second request changed the first one's row", org)
+	}
+}
+
+func TestCheckoutKey_SameKeyOtherContent_422NothingWritten(t *testing.T) {
+	s := newKeyShop(t)
+	s.post("attempt-1", xlFor("org-a"))
+	other := xlFor("org-a")
+	other.PlanID = "m"
+	rec := s.post("attempt-1", other)
+	if rec.Code != http.StatusUnprocessableEntity {
+		t.Fatalf("status %d (%s), want 422", rec.Code, rec.Body)
+	}
+	if strings.Contains(rec.Body.String(), "order_id") {
+		t.Errorf("the refusal carries the first answer: %s", rec.Body)
+	}
+	s.paid(1)
+}
+
+// The first attempt is refused for want of credit; the same key pays once
+// there is enough.
+func TestCheckoutKey_FailedAttemptMayRunAgain(t *testing.T) {
+	s := newKeyShop(t)
+	s.exec(`UPDATE credit_ledger SET amount_micro_omr = 1000000`)
+	if rec := s.post("attempt-1", xlFor("org-a")); rec.Code != http.StatusPaymentRequired {
+		t.Fatalf("status %d (%s), want 402", rec.Code, rec.Body)
+	}
+	s.paid(0)
+	s.exec(`UPDATE credit_ledger SET amount_micro_omr = 100000000`)
+	s.sameAnswer(s.post("attempt-1", xlFor("org-a")), s.post("attempt-1", xlFor("org-a")))
+	s.paid(1)
+}
+
+func TestCheckoutKey_TwoKeysAreTwoOrders(t *testing.T) {
+	s := newKeyShop(t)
+	for _, key := range []string{"attempt-1", "attempt-2"} {
+		if rec := s.post(key, xlFor("org-a")); rec.Code != http.StatusOK {
+			t.Fatalf("%s: status %d (%s)", key, rec.Code, rec.Body)
+		}
+	}
+	s.paid(2)
+}
+
+func TestCheckoutKey_VoucherIsRedeemedOnce(t *testing.T) {
+	s := newKeyShop(t)
+	s.exec(`INSERT INTO promo_codes (code, credit_omr, active, max_redemptions) VALUES ('WELCOME', 14, true, 5)`)
+	req := xlFor("org-a")
+	req.PromoCode = "WELCOME"
+	s.sameAnswer(s.post("attempt-1", req), s.post("attempt-1", req))
+	s.paid(1)
+	var used, redemptions int
+	s.scan(&used, `SELECT times_redeemed FROM promo_codes WHERE code = 'WELCOME'`)
+	s.scan(&redemptions, `SELECT count(*) FROM promo_redemptions`)
+	if used != 1 || redemptions != 1 {
+		t.Errorf("times_redeemed %d, redemptions %d, want 1 and 1", used, redemptions)
+	}
+}
+
+// A key finds an answer only for the customer and the Organization it was
+// used for: the same key is a new order for another of either.
+func TestCheckoutKey_IsScopedToCallerAndOrganization(t *testing.T) {
+	s := newKeyShop(t)
+	first := s.post("shared", xlFor("org-a"))
+	otherOrg := s.post("shared", xlFor("org-b"))
+	if otherOrg.Code != http.StatusOK || otherOrg.Body.String() == first.Body.String() {
+		t.Fatalf("another Organization: %d %s; first %s", otherOrg.Code, otherOrg.Body, first.Body)
+	}
+	s.paid(2)
+
+	rec := httptest.NewRecorder()
+	s.h.Checkout(rec, s.request("shared", s.stranger, xlFor("org-a")))
+	if rec.Code != http.StatusPaymentRequired || strings.Contains(rec.Body.String(), "order_id") {
+		t.Fatalf("another caller without credit: %d %s, want his own 402", rec.Code, rec.Body)
+	}
+	s.paid(2)
+}
+
+// A repeat is answered from the kept answer, also when the offer is gone.
+func TestCheckoutKey_RepeatNeedsNoOffer(t *testing.T) {
+	s := newKeyShop(t)
+	first := s.post("attempt-1", xlFor("org-a"))
+	s.h.Packages = nil
+	s.sameAnswer(first, s.post("attempt-1", xlFor("org-a")))
+	s.paid(1)
+}
+
+// A sent key is kept 24 hours, a request without one is a repeat for two
+// minutes. An expired key is ignored and removed at the customer's next order.
+func TestCheckoutKey_KeepingTime(t *testing.T) {
+	for _, tc := range []struct {
+		key  string
+		keep time.Duration
+	}{{"attempt-1", 24 * time.Hour}, {"", 2 * time.Minute}} {
+		t.Run("key="+tc.key, func(t *testing.T) {
+			s := newKeyShop(t)
+			s.post(tc.key, xlFor("org-a"))
+			var kept int
+			s.scan(&kept, `SELECT EXTRACT(EPOCH FROM expires_at - created_at)::int FROM checkout_keys`)
+			if got := time.Duration(kept) * time.Second; got != tc.keep {
+				t.Fatalf("kept %s, want %s", got, tc.keep)
+			}
+
+			s.exec(`UPDATE checkout_keys SET expires_at = now() + interval '5 seconds'`)
+			s.post(tc.key, xlFor("org-a"))
+			s.paid(1)
+
+			s.exec(`UPDATE checkout_keys SET expires_at = now() - interval '1 second'`)
+			if rec := s.post(tc.key, xlFor("org-a")); rec.Code != http.StatusOK {
+				t.Fatalf("after the keeping time: %d %s", rec.Code, rec.Body)
+			}
+			s.paid(2)
+			var rows int
+			s.scan(&rows, `SELECT count(*) FROM checkout_keys`)
+			if rows != 1 {
+				t.Errorf("%d keys, want the expired one removed", rows)
+			}
+		})
+	}
+}

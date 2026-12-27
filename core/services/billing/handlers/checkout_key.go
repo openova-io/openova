@@ -1,0 +1,106 @@
+package handlers
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"log/slog"
+	"net/http"
+	"time"
+
+	"github.com/openova-io/openova/core/services/billing/store"
+	"github.com/openova-io/openova/core/services/shared/respond"
+)
+
+// A checkout reaches this service at least once: a customer presses the button
+// twice, or a client repeats a request whose answer was lost. Checkout is
+// therefore an idempotent receiver. A client names its attempt in the header
+// Idempotency-Key; the key is kept with the order and the debit in one
+// transaction (store/checkout_key.go), for the caller and the Organization.
+//
+//   - the same key and the same content: the first answer again, no second order
+//   - the same key and another content: 422, nothing written
+//   - a key whose attempt was refused or failed: runs as if it were new
+//   - no key: a repeat of the same content within unkeyedCheckoutKept is the
+//     same order
+const (
+	idempotencyKeyHeader = "Idempotency-Key"
+	maxIdempotencyKey    = 255
+
+	// sentCheckoutKeyKept is how long a client may repeat a request it sent
+	// with a key.
+	sentCheckoutKeyKept = 24 * time.Hour
+	// unkeyedCheckoutKept is how long the same content without a key counts as
+	// a repeat: long enough for a double click and a client's retry after a
+	// timeout, short enough that ordering the same again stays possible.
+	unkeyedCheckoutKept = 2 * time.Minute
+)
+
+var errIdempotencyKey = errors.New("Idempotency-Key must be 1 to 255 visible ASCII characters")
+
+// sentCheckoutKey reads the client's key; "" when it sent none.
+func sentCheckoutKey(r *http.Request) (string, error) {
+	key := r.Header.Get(idempotencyKeyHeader)
+	if len(key) > maxIdempotencyKey {
+		return "", errIdempotencyKey
+	}
+	for i := 0; i < len(key); i++ {
+		if key[i] <= ' ' || key[i] > '~' {
+			return "", errIdempotencyKey
+		}
+	}
+	return key, nil
+}
+
+// checkoutKey is the key this request is paid under. The fingerprint covers
+// every field of the body, with an absent list equal to an empty one and the
+// topology in its canonical form. The prefix keeps a key a client sends apart
+// from one made here.
+func (req checkoutRequest) checkoutKey(sent, topology string) (*store.CheckoutKey, error) {
+	req.Topology = topology
+	if req.Apps == nil {
+		req.Apps = []string{}
+	}
+	if req.Addons == nil {
+		req.Addons = []string{}
+	}
+	content, err := json.Marshal(req)
+	if err != nil {
+		return nil, err
+	}
+	sum := sha256.Sum256(content)
+	fingerprint := hex.EncodeToString(sum[:])
+	if sent == "" {
+		return &store.CheckoutKey{Key: "same:" + fingerprint, Fingerprint: fingerprint, Keep: unkeyedCheckoutKept}, nil
+	}
+	return &store.CheckoutKey{Key: "sent:" + sent, Fingerprint: fingerprint, Keep: sentCheckoutKeyKept}, nil
+}
+
+// answerRepeatedCheckout answers a request whose key already paid an order and
+// reports whether err was that. The first request published the order and
+// started the Organization, so a repeat does neither.
+func answerRepeatedCheckout(w http.ResponseWriter, err error) bool {
+	var repeated *store.RepeatedCheckoutError
+	switch {
+	case errors.As(err, &repeated):
+		slog.Info("checkout: repeated request, first answer given again")
+		writeCheckoutAnswer(w, repeated.Answer)
+	case errors.Is(err, store.ErrCheckoutKeyReused):
+		slog.Warn("checkout: key reused with another content")
+		respond.Error(w, http.StatusUnprocessableEntity, "this Idempotency-Key was already used for another order")
+	default:
+		return false
+	}
+	return true
+}
+
+// writeCheckoutAnswer writes the answer of a paid checkout, byte for byte the
+// one kept with its key.
+func writeCheckoutAnswer(w http.ResponseWriter, answer []byte) {
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(http.StatusOK)
+	if _, err := w.Write(answer); err != nil {
+		slog.Warn("checkout: write answer", "error", err)
+	}
+}

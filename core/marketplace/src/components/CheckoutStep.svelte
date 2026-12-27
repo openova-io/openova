@@ -5,6 +5,7 @@
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
+  import { checkoutAttemptKey, endCheckoutAttempt } from '../lib/checkoutAttempt';
   import { creditCoversOrder, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
   import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
   import PinInput6 from './PinInput6.svelte';
@@ -382,6 +383,9 @@
 
   async function handleCheckout() {
     if (!user) return;
+    // The second press of a double click arrives before the button is redrawn
+    // as disabled: the first one is already ordering.
+    if (checkoutLoading) return;
     provisionError = '';
     // The cart is read again at the moment of ordering (another tab, the back
     // button or a cart stored before the storefront read the offer may have
@@ -444,7 +448,7 @@
       // clear the stash so a future signup does not silently carry over
       // somebody else's voucher.
       const trimmedPromo = voucher?.kind === 'usable' ? voucher.code : promoCode.trim();
-      const billing = await createCheckout({
+      const purchase = {
         plan_id: order.planId,
         apps: cart.apps,
         addons: cart.addons,
@@ -459,7 +463,11 @@
         ...overageFieldsFor(cart),
         tenant_id: tenant.id,
         promo_code: trimmedPromo || undefined,
-      });
+      };
+      // The same purchase pressed again after an answer that never arrived
+      // carries the same key, so billing answers it with the first order.
+      const billing = await createCheckout(purchase, checkoutAttemptKey(user.id, purchase));
+      endCheckoutAttempt();
       if (trimmedPromo) {
         try { localStorage.removeItem('org-pending-voucher'); } catch (_) {}
       }

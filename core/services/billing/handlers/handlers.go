@@ -217,6 +217,9 @@ type checkoutResponse struct {
 // {"error":"insufficient-credit","missing_micro":n}, n the exact shortfall in
 // micro-OMR, and the transaction rolls back: no order, no debit, and the
 // voucher is not redeemed.
+//
+// A repeated request is paid once and gets the first one's answer
+// (checkout_key.go).
 func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	var req checkoutRequest
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -225,6 +228,12 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.PlanID == "" || req.TenantID == "" {
 		respond.Error(w, http.StatusBadRequest, "plan_id and tenant_id are required")
+		return
+	}
+
+	sentKey, err := sentCheckoutKey(r)
+	if err != nil {
+		respond.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
 
@@ -278,6 +287,24 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		respond.Error(w, http.StatusBadRequest, err.Error())
 		return
 	}
+
+	// A repeat of a paid checkout is answered before the offer is read again.
+	key, err := req.checkoutKey(sentKey, topology)
+	if err != nil {
+		slog.Error("checkout: build key", "error", err)
+		respond.Error(w, http.StatusInternalServerError, "failed to read the order")
+		return
+	}
+	if sentKey != "" {
+		if err := h.Store.FindCheckout(ctx, userID, req.TenantID, key); err != nil {
+			if !answerRepeatedCheckout(w, err) {
+				slog.Error("checkout: find key", "error", err)
+				respond.Error(w, http.StatusInternalServerError, "failed to look up the order")
+			}
+			return
+		}
+	}
+
 	priced, err := h.priceOrder(ctx, req.pricing(topology))
 	if err != nil {
 		status, body := pricingErrorResponse(err)
@@ -337,8 +364,23 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		OverageMode: priced.OverageMode, GrowCeiling: priced.growCeilingJSON(), SpendLimitMonth: priced.SpendLimitMonth,
 		PrepaidBaisa: priced.PrepaidBaisa,
 	}
-	balanceAfter, err := h.Store.CreditOnlyCheckout(ctx, order)
+	// credit_balance is the whole-OMR view of what is left after the debit,
+	// read under the customer lock, rounded down.
+	var answer []byte
+	key.Answer = func(orderID string, balanceAfterMicro int64) ([]byte, error) {
+		var err error
+		answer, err = json.Marshal(checkoutResponse{
+			OrderID: orderID, PaidByCredit: true,
+			CreditBalance: int(store.FloorDiv(balanceAfterMicro, store.MicroPerOMR)),
+			QuoteResponse: quote,
+		})
+		return answer, err
+	}
+	balanceAfter, err := h.Store.CreditOnlyCheckout(ctx, order, key)
 	if err != nil {
+		if answerRepeatedCheckout(w, err) {
+			return
+		}
 		var invalid *store.PromoCodeError
 		if errors.As(err, &invalid) {
 			slog.Info("checkout: promo not redeemed",
@@ -367,13 +409,7 @@ func (h *Handler) Checkout(w http.ResponseWriter, r *http.Request) {
 		"total_baisa", priced.TotalBaisa, "credit_after_micro_omr", balanceAfter,
 		"promo_code", req.PromoCode)
 
-	// credit_balance is the whole-OMR view of what is left after the debit,
-	// read under the customer lock, rounded down.
-	respond.OK(w, checkoutResponse{
-		OrderID: order.ID, PaidByCredit: true,
-		CreditBalance: int(store.FloorDiv(balanceAfter, store.MicroPerOMR)),
-		QuoteResponse: quote,
-	})
+	writeCheckoutAnswer(w, answer)
 }
 
 // ---------------------------------------------------------------------------

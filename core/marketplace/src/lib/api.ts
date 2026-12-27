@@ -76,6 +76,7 @@ export function setActiveOrgConsoleHost(host: string): void {
 async function request<T>(path: string, opts?: RequestInit): Promise<T> {
   const token = localStorage.getItem('org-token');
   const headers: Record<string, string> = {
+    ...(opts?.headers as Record<string, string> | undefined),
     'Content-Type': 'application/json',
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
   };
@@ -89,7 +90,7 @@ async function request<T>(path: string, opts?: RequestInit): Promise<T> {
     const newToken = localStorage.getItem('org-token');
     if (newToken && newToken !== token) {
       const retryHeaders: Record<string, string> = {
-        'Content-Type': 'application/json',
+        ...headers,
         Authorization: `Bearer ${newToken}`,
       };
       const retry = await fetch(`${API_BASE}${path}`, { ...opts, headers: retryHeaders });
@@ -372,6 +373,7 @@ export async function logout(): Promise<void> {
   localStorage.removeItem('org-cart');
   localStorage.removeItem('org-checkout-tenant');
   localStorage.removeItem('org-checkout-tenant-slug');
+  localStorage.removeItem('org-checkout-attempt'); // lib/checkoutAttempt.ts
   for (let i = localStorage.length - 1; i >= 0; i--) {
     const k = localStorage.key(i);
     if (k && k.startsWith('org-tenant:')) localStorage.removeItem(k);
@@ -403,10 +405,13 @@ export const checkSlug = (slug: string) =>
   request<{ available: boolean }>(`/tenant/check-slug/${encodeURIComponent(slug)}`);
 
 // Billing
-export const createCheckout = async (data: CheckoutRequest): Promise<CheckoutResponse> => {
+// `idempotencyKey` names the checkout attempt (lib/checkoutAttempt.ts): billing
+// pays a request once per key and gives a repeat the first one's answer.
+export const createCheckout = async (data: CheckoutRequest, idempotencyKey?: string): Promise<CheckoutResponse> => {
   if (!packageSkuOf(data)) throw new Error(NO_PACKAGE_MESSAGE);
   return request<CheckoutResponse>('/billing/checkout', {
     method: 'POST',
+    ...(idempotencyKey ? { headers: { 'Idempotency-Key': idempotencyKey } } : {}),
     body: JSON.stringify(data),
   });
 };

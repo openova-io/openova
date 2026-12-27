@@ -12,6 +12,30 @@ billing asks the tenant service with the caller's own bearer before it
 prices or writes anything (`handlers/caller.go`). A foreign and a nonexistent
 Organization both answer 403; an unreachable tenant service answers 502.
 
+### A repeated checkout is paid once
+
+A client delivers a checkout at least once: a double click, or a repeat after
+an answer that never arrived. Billing is the idempotent receiver. The client
+names the attempt in the header `Idempotency-Key` (1 to 255 visible ASCII
+characters; the storefront makes one per purchase,
+`core/marketplace/src/lib/checkoutAttempt.ts`), and the table `checkout_keys`
+keeps the key, a fingerprint of the content and the answer, written in the same
+PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
+
+- **Same key, same content:** 200 with the first answer, byte for byte. No
+  second order, debit, redemption, event or launch. Two at the same moment are
+  judged one after the other under the customer's row lock.
+- **Same key, other content:** 422, nothing is written.
+- **A refused or failed attempt** leaves no key: the same key may run again.
+- **Two keys** are two orders.
+- **Scope:** a key belongs to one customer and one Organization; the ownership
+  check runs first, also for a repeat.
+- **Keeping time:** 24 hours. A request without the header is a repeat when the
+  same customer sent the same content without a header in the last 2 minutes;
+  a client that wants two equal orders at once sends two keys.
+
+A repeat counts against the checkout rate limit like any other request.
+
 One Go module (`go test ./...` from this directory); `handlers/` is the HTTP
 surface, `store/` the PostgreSQL store and migrations, `packages/` the
 committed-offer client. Deployed by `products/catalyst/chart/templates/org-services/billing.yaml`

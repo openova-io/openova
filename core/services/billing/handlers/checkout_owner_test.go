@@ -112,7 +112,7 @@ func TestCheckout_OwnerAndAdminAreDebitedOnce(t *testing.T) {
 			mock.ExpectExec(regexp.QuoteMeta("INSERT INTO credit_ledger")).
 				WithArgs("cust-own", int64(-13990000), "order-payment", "order-own").
 				WillReturnResult(sqlmock.NewResult(0, 1))
-			mock.ExpectCommit()
+			expectKeyKeptAndCommit(mock)
 
 			rec := postCheckout(t, h, checkoutRequest{PlanID: "xl", TenantID: "org-own"}, user)
 			if rec.Code != http.StatusOK {

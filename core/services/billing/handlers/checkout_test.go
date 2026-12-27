@@ -93,7 +93,7 @@ func TestCheckout_VoucherCoversFullTotal_PaidByCredit(t *testing.T) {
 		WithArgs(sqlmock.AnyArg(), "catalyst.wallet.credited.v1",
 			[]byte(`{"orderIds":["order-acme-1"],"amountMicro":14000000,"balanceAfterMicro":10000,"cause":"voucher"}`)).
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
+	expectKeyKeptAndCommit(mock)
 
 	body, _ := json.Marshal(checkoutRequest{
 		PlanID:    "xl",
@@ -165,7 +165,7 @@ func TestCheckout_PreExistingCreditCoversTotal_PaidByCredit(t *testing.T) {
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
 	)).WithArgs("cust-acme-2", int64(-13990000), "order-payment", "order-acme-2").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
+	expectKeyKeptAndCommit(mock)
 
 	body, _ := json.Marshal(checkoutRequest{
 		PlanID:   "xl",
@@ -302,6 +302,7 @@ func expectLockThenRedeem(mock sqlmock.Sqlmock, custID, code string, credit int)
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM customers WHERE id = $1 FOR UPDATE")).
 		WithArgs(custID).WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow(custID))
+	expectNewCheckoutKey(mock)
 	expectRedeem(mock, custID, code, credit)
 }
 
@@ -358,7 +359,7 @@ func TestCheckout_BalanceEqualToTotal_PaidLeavesZero(t *testing.T) {
 		"INSERT INTO credit_ledger (customer_id, amount_omr, amount_micro_omr, reason, order_id)",
 	)).WithArgs("cust-equal", int64(-13990000), "order-payment", "order-equal").
 		WillReturnResult(sqlmock.NewResult(0, 1))
-	mock.ExpectCommit()
+	expectKeyKeptAndCommit(mock)
 
 	rec := postXLCheckout(t, h, "user-equal", "cust-equal", "")
 	if rec.Code != http.StatusOK {
@@ -473,6 +474,7 @@ func TestCheckout_UsedUpVoucher_400WritesNothing(t *testing.T) {
 	mock.ExpectBegin()
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT id FROM customers WHERE id = $1 FOR UPDATE")).
 		WithArgs("cust-used").WillReturnRows(sqlmock.NewRows([]string{"id"}).AddRow("cust-used"))
+	expectNewCheckoutKey(mock)
 	mock.ExpectQuery(regexp.QuoteMeta("SELECT credit_omr, active, max_redemptions, times_redeemed, deleted_at")).
 		WithArgs("USEDUP").
 		WillReturnRows(sqlmock.NewRows([]string{"credit_omr", "active", "max_redemptions", "times_redeemed", "deleted_at"}).

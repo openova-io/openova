@@ -53,8 +53,11 @@ let balance: Answer;
 let preview: Answer;
 let checkout: Answer;
 let start: Answer;
+let connectionLost: boolean; // the checkout request leaves, its answer never arrives
+let tokenExpired: boolean; // the checkout answers 401 to the session's first token
 let calls: string[];
 let bodies: Record<string, any>; // the last JSON body sent to each path
+let checkoutKeys: (string | null)[]; // the Idempotency-Key of each checkout request
 
 function quoteFor(init?: RequestInit) {
   const req = JSON.parse(String(init?.body ?? '{}'));
@@ -85,6 +88,7 @@ function answerFor(path: string, init?: RequestInit): Answer {
   }
   if (path === '/api/tenant/orgs') return ok([]);
   if (path === '/api/billing/checkout') return checkout;
+  if (path === '/api/auth/refresh') return ok({ token: 'tok-2', refresh_token: 'ref-2' });
   if (path === '/api/provisioning/start') return start;
   return { status: 404, body: { error: 'not found' } };
 }
@@ -135,14 +139,24 @@ beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   calls = [];
   bodies = {};
+  checkoutKeys = [];
   balance = ok({ credit_baisa: 0, entries: [] });
   preview = { status: 404, body: { error: 'voucher not valid' } };
   checkout = { status: 500, body: { error: 'unexpected checkout' } };
   start = { status: 404, body: { error: 'not found' } };
+  connectionLost = false;
+  tokenExpired = false;
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = new URL(input, 'https://x').pathname;
     calls.push(path);
     if (init?.body) bodies[path] = JSON.parse(String(init.body));
+    if (path === '/api/billing/checkout') {
+      checkoutKeys.push(new Headers(init?.headers).get('Idempotency-Key'));
+      if (connectionLost) throw new TypeError('Failed to fetch');
+      if (tokenExpired && new Headers(init?.headers).get('Authorization') === 'Bearer tok-1') {
+        return new Response('{"error":"unauthorized"}', { status: 401 });
+      }
+    }
     const a = answerFor(path, init);
     return new Response(JSON.stringify(a.body), { status: a.status, headers: { 'Content-Type': 'application/json' } });
   });
@@ -371,5 +385,58 @@ describe('checkout — the order is placed and paid', () => {
     expect(calls.filter((c) => c === '/api/billing/checkout')).toHaveLength(1);
     expect(localStorage.getItem('org-cart') ?? '').not.toContain('demo-co');
     vi.restoreAllMocks();
+  });
+});
+
+describe('checkout — one purchase is paid once (Idempotency-Key)', () => {
+  const paid = ok({ paid_by_credit: true, order_id: 'order-1' });
+  const press = async () => {
+    purchaseButton()!.click();
+    await settle();
+  };
+
+  beforeEach(() => {
+    balance = ok({ credit_baisa: 9_000, entries: [] });
+    start = ok({ id: 'prov-1' });
+  });
+
+  it('a double click sends one checkout, with a key', async () => {
+    checkout = paid;
+    await render();
+    const button = purchaseButton()!;
+    button.click();
+    button.click();
+    await settle();
+    expect(checkoutKeys).toHaveLength(1);
+    expect(checkoutKeys[0]).toMatch(/^[0-9a-f]{32}$/);
+    expect(calls.filter((c) => c === '/api/provisioning/start')).toHaveLength(1);
+  });
+
+  it('pressed again after a lost connection, also on a reloaded page: the same key', async () => {
+    connectionLost = true;
+    await render();
+    await press();
+    await press();
+    unmount(component!);
+    document.body.innerHTML = '';
+    connectionLost = false;
+    checkout = paid;
+    await render();
+    await press();
+    expect(checkoutKeys).toHaveLength(3);
+    expect(checkoutKeys[0]).toBeTruthy();
+    expect(new Set(checkoutKeys).size).toBe(1);
+    // The purchase was answered: the next one is a new attempt.
+    expect(localStorage.getItem('org-checkout-attempt')).toBeNull();
+  });
+
+  it('the repeat after a refreshed session token carries the same key', async () => {
+    tokenExpired = true;
+    checkout = paid;
+    await render();
+    await press();
+    expect(checkoutKeys).toHaveLength(2);
+    expect(checkoutKeys[0]).toBeTruthy();
+    expect(checkoutKeys[1]).toBe(checkoutKeys[0]);
   });
 });
