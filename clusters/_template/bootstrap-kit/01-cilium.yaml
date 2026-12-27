@@ -433,6 +433,8 @@ spec:
           # cilium-gateway/kube-system; this overlay matches.
           name: cilium-gateway
           namespace: kube-system
+          # The https listener only (NET-623).
+          port: ${SOVEREIGN_GATEWAY_HTTPS_PORT:=443}
         # G117.5 #2744 (2026-06-03): default flipped `none` → `oidc` now
         # that bp-cilium 1.4.0 ships the oauth2-proxy enforcement sidecar
         # AND bp-keycloak's sovereign realm-import codifies the
@@ -519,7 +521,7 @@ spec:
 # `sovereign-wildcard-tls` is referenced by the Gateway listener.
 #
 # Cross-namespace HTTPRoute attachment (route admission by owner, NET-190):
-# every listener admits HTTPRoutes only from the kit namespaces that own a
+# every https listener admits HTTPRoutes only from the kit namespaces that own a
 # route (allowedRoutes.namespaces.from=Selector on the namespace name). An
 # Organization's routes attach to its own listeners on the console Gateway,
 # never to these. The namespace list is the one of
@@ -636,31 +638,16 @@ spec:
                   - openbao
                   - powerdns
                   - powerdns-admin
+    # NET-623: plain HTTP is answered with a redirect to https and reaches no
+    # service, so this listener admits only the Gateway's own namespace, where
+    # that redirect lives (sovereign-tls/console-http-redirect.yaml).
     - name: http
       port: ${SOVEREIGN_GATEWAY_HTTP_PORT:=80}
       protocol: HTTP
       hostname: "*.${SOVEREIGN_FQDN}"
       allowedRoutes:
         namespaces:
-          from: Selector
-          selector:
-            matchExpressions:
-              - key: kubernetes.io/metadata.name
-                operator: In
-                values:
-                  - catalyst-system
-                  - chargeback
-                  - gitea
-                  - grafana
-                  - harbor
-                  - keycloak
-                  - kube-system
-                  - model-gateway
-                  - notification
-                  - oidc-gate
-                  - openbao
-                  - powerdns
-                  - powerdns-admin
+          from: Same
     - name: apex-https
       port: ${SOVEREIGN_GATEWAY_HTTPS_PORT:=443}
       protocol: HTTPS

@@ -212,6 +212,27 @@ got=$(shared_ports "$TMP/sharedport.yaml")
   echo "$got" >&2
   exit 1
 }
+# NET-623: a plain-HTTP listener admits only the Gateway's own namespace, an
+# https one the route namespaces, and the redirect is told the plain port.
+shared_admission() {
+  python3 - "$1" "$2" <<'PY'
+import json, sys, yaml
+data = next(d for d in yaml.safe_load_all(open(sys.argv[1])) if d and d["kind"] == "ConfigMap")["data"]
+seen = {"HTTP": 0, "HTTPS": 0}
+for l in json.loads(data["PARENT_DOMAINS_LISTENERS_YAML"]):
+    seen[l["protocol"]] += 1
+    want = "Same" if l["protocol"] == "HTTP" else "Selector"
+    got = l["allowedRoutes"]["namespaces"]["from"]
+    if got != want:
+        sys.exit(f"FAIL: listener {l['name']} ({l['protocol']}) admits routes from {got}, want {want}")
+if seen != {"HTTP": 3, "HTTPS": 3}:
+    sys.exit(f"FAIL: want 3 plain and 3 https listeners, got {seen}")
+if data.get("SHARED_GATEWAY_HTTP_PORT") != sys.argv[2]:
+    sys.exit(f"FAIL: SHARED_GATEWAY_HTTP_PORT is {data.get('SHARED_GATEWAY_HTTP_PORT')!r}, want {sys.argv[2]!r}")
+PY
+}
+shared_admission "$TMP/shareddefault.yaml" 80
+shared_admission "$TMP/sharedport.yaml" 8081
 console_ports=$(grep -E '^  CONSOLE_LISTENERS_YAML: ' "$TMP/sharedport.yaml" | grep -oE '\\"port\\":[0-9]+' | sort -u | paste -sd ' ')
 [ "$console_ports" = '\"port\":443 \"port\":80' ] || {
   echo "FAIL: sharedGateway moved the console listeners too; they keep consoleGateway 443 / 80, got: $console_ports" >&2

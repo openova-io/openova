@@ -334,7 +334,13 @@ def listener_copies(repo, names):
         if isinstance(d, dict) and d.get("kind") == "Gateway":
             for l in (d.get("spec") or {}).get("listeners") or []:
                 listeners += 1
-                if l.get("allowedRoutes") != want:
+                if l.get("protocol") == "HTTP":
+                    # A plain listener redirects to https and reaches no service (NET-623).
+                    if l.get("allowedRoutes") != {"namespaces": {"from": "Same"}}:
+                        problems.append(f"{SLOT_COPY}: plain-HTTP listener {l.get('name')} of Gateway "
+                                        f"{(d.get('metadata') or {}).get('name')} admits more than the "
+                                        "Gateway's own namespace: a service would answer over plain HTTP")
+                elif l.get("allowedRoutes") != want:
                     problems.append(f"{SLOT_COPY}: listener {l.get('name')} of Gateway "
                                     f"{(d.get('metadata') or {}).get('name')} does not admit exactly "
                                     f"the namespaces of {ALLOWLIST}")
@@ -623,6 +629,13 @@ def self_test():
             "          from: Selector\n", "          from: Same\n"))
         case("G4: a kit listener that admits by another rule turns the check red", g4, 1,
              "listener https of Gateway gw does not admit exactly")
+        plain = "    - name: http\n      protocol: HTTP\n      allowedRoutes:\n        namespaces:\n          from: Same\n"
+        both = kit_hr.format(ns="rt") + kit_gw.format(vals=vals(["lit", "rt"], " " * 18))
+        put(SLOT_COPY, both + plain)
+        case("G4: a kit plain-HTTP listener for the Gateway's own namespace passes", g4, 0)
+        put(SLOT_COPY, both + plain.replace("from: Same", "from: All"))
+        case("G4: a kit plain-HTTP listener that admits a service turns the check red", g4, 1,
+             "plain-HTTP listener http of Gateway gw admits more than")
         put(SLOT_COPY, kit_hr.format(ns="rt"))
         case("G4: a kit slot file without a Gateway listener turns the check red", g4, 1,
              "no Gateway listener found")
