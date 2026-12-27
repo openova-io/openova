@@ -57,6 +57,7 @@ func TestLateRegionReportsInAfterTheHandover(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	locked(dep, func() { dep.Status = "ready" })
 	h.fireHandover(dep)
 
 	for _, region := range []string{"", "fsn1", "fsn1-0", "hel1", "hel1-1", "hel1-2", "nbg1", "nbg1-0", "nbg1-1"} {

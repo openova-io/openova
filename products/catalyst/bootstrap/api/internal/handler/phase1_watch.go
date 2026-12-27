@@ -219,15 +219,10 @@ const DefaultFluxCRDProbeBudget = 15 * time.Minute
 // CRD-presence probe poll cadence (#5042).
 const DefaultFluxCRDProbePollInterval = 15 * time.Second
 
-// handoverCertWaitTimeoutEnv — env var override for how long the
-// handover auto-fire waits for the new Sovereign's wildcard TLS
-// cert (`sovereign-wildcard-tls` in `kube-system`) to reach
-// Ready=True before emitting the handoverURL anyway. Issue #780:
-// Phase-1 ready does NOT imply the cert has issued — DNS-01 with
-// PowerDNS typically takes 30s-3min after Phase-1 terminates.
-// Without this gate the wizard renders the redirect button at a
-// console URL that fails TLS for ~90s, breaking the operator's
-// first impression.
+// handoverCertWaitTimeoutEnv — env var override for how long the hand-over
+// waits for the new Sovereign's wildcard TLS certificate. Phase-1 ready does
+// not imply that it was issued: DNS-01 typically takes 30s-3min more, and
+// until then the console's address fails TLS. Issue #780.
 const handoverCertWaitTimeoutEnv = "CATALYST_HANDOVER_CERT_WAIT_TIMEOUT"
 
 // handoverCertPollIntervalEnv — env var override for the cadence
@@ -1355,7 +1350,7 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 			// OutcomeReady terminal block skip fireHandover +
 			// runAutoEstablishClusterMesh + the spine/state-delivery/policy hooks,
 			// and BOTH heal paths (clusterMeshReconcileStatusGate,
-			// shouldConvergedLateRescue) structurally excluded the
+			// convergedLateCandidate) structurally excluded the
 			// failed+OutcomeReady shape — so a fully-converged primary never
 			// meshed, region-b never converged (no mesh → no CNPG-pair flip →
 			// hub secrets never sync → keycloak + the SSO charts wedge). On
@@ -1432,7 +1427,7 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 	//       `HandoverFiredAt` stays nil and the ENTIRE post-handover
 	//       producer chain (spine Applications, state delivery, ClusterMesh)
 	//       is permanently inert, with NO level-triggered heal
-	//       (`runConvergedLateRescue` + `shouldStartupSpineReconcile` both
+	//       (`convergedLateLoop` + `shouldStartupSpineReconcile` both
 	//       gate on `HandoverFiredAt != nil`). A single-region-up
 	//       multi-region prov could never enroll even its degraded spine.
 	//       The honest, self-healing outcome is to STAY `ready`, fire the
@@ -1709,9 +1704,8 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		// cluster level with 0/0 mesh forever. Kick the level-trigger
 		// for timeouts too: its first attempts may fail while the
 		// cluster catches up (warn-and-retry is the loop's design) and
-		// it converges exactly when the env does. Handover and the job
-		// sweep stay ready-only — this rescues the TOPOLOGY, not the
-		// lifecycle.
+		// it converges exactly when the env does. This rescues the
+		// TOPOLOGY; the hand-over follows from convergedLateLoop below.
 		//
 		// #6040 folds OutcomeFailed into the SAME arm. A component-census
 		// failure means Phase 1 ran and WATCHED every component to a terminal
@@ -1740,6 +1734,10 @@ func (h *Handler) markPhase1Done(dep *Deployment, finalStates map[string]string,
 		// deferred stopSecondaries clears the watcher map the moment
 		// markPhase1Done returns.
 		h.runSecondaryBridgeBackfill(dep)
+	}
+	// The budget ended, the cluster did not: ask it until it has converged.
+	if lateHandoverDue(h, dep) {
+		h.spawnPostHandoverHook(convergedLateLoop(h, dep).Run)
 	}
 }
 
@@ -2356,57 +2354,23 @@ func (h *Handler) runClusterMeshSteadyStateHeal(dep *Deployment, wake <-chan str
 }
 
 // fireHandover proves that this parent can sign the owner in, persists the
-// time of the hand-over onto the deployment record, and emits a typed SSE
-// event `event: handover-ready` so the wizard's provision page can render
-// the "Open your Sovereign console →" button + auto-redirect immediately
-// (issues #764 + #768). The link itself is minted per reader
-// (mintHandoverLink), never stored.
+// time of the hand-over onto the deployment record, and emits the SSE event
+// `handover-ready`, on which the wizard shows "Open your Sovereign console"
+// and redirects (issues #764, #768). The link itself is minted per reader
+// (mintHandoverLink), never stored. The Signer is the one of the manual
+// POST /deployments/{id}/mint-handover-token (claims: internal/handoverjwt).
 //
-// The mint goes through h.handoverSigner — the same Signer that backs
-// the manual POST /deployments/{id}/mint-handover-token endpoint
-// (handover_jwt.go). Token claims contract is documented on
-// internal/handoverjwt/signer.go (RS256, 5-minute TTL,
-// aud=https://console.<sovereignFqdn>). The same private key the
-// manual endpoint uses signs the auto-fire token, so Sovereign-side
-// /auth/handover (already live on every otech9X provision) accepts it
-// without any new key distribution.
+// Idempotent: Result.HandoverFiredAt is checked under dep.mu, so a second
+// terminal event of a re-attached watch fires nothing.
 //
-// Idempotency: the function checks dep.Result.HandoverFiredAt ==
-// nil under dep.mu before minting, so a double-fire from a helmwatch
-// flake (informer disconnect + reattach + re-emit terminal event)
-// does NOT mint a second JWT. The first mint wins; the second call
-// returns silently without emitting a duplicate SSE event.
-//
-// Issue #780 — before minting, fireHandover blocks on the new
-// Sovereign's `sovereign-wildcard-tls` Certificate reaching
-// Ready=True via waitForWildcardCert. Phase-1 ready means 38/38
-// HRs are installed but the cert's DNS-01 challenge is a separate
-// downstream watch — it can take 30s-3min to land. Without the
-// gate, the handoverURL points at https://console.<fqdn> while
-// TLS is still self-signed/issuing, and the operator's first
-// click on their new Sovereign hits a browser security warning.
-//
-// Failure modes:
-//   - h.handoverSigner is nil — log + skip. Production catalyst-api
-//     always has a wired Signer (cmd/api/main.go LoadOrGenerate's the
-//     keypair on first boot); a nil Signer is the test-only or
-//     misconfigured-CI path. The wizard falls back to the manual
-//     mint-handover-token endpoint that the operator can hit via the
-//     existing "Open Sovereign console" button on the AdminPage.
-//   - dep.Request.SovereignFQDN empty — log + skip. Same fallback.
-//   - h.handoverSigner.MintToken returns an error — log + skip. The
-//     UI's status=ready + handoverURL=="" branch renders a manual-
-//     mint button so the operator is never silently stranded.
-//   - sovereign-wildcard-tls never reaches Ready=True within
-//     DefaultHandoverCertWaitTimeout — log + emit a warn event +
-//     proceed with the mint. Per issue #780 spec we'd rather emit a
-//     handoverURL the operator can retry than leave them stuck with
-//     status=ready and no redirect at all.
-//
-// Per docs/INVIOLABLE-PRINCIPLES.md #10 the JWT itself is NEVER logged
-// — only the deployment id + the post-mint expiry timestamp lands in
-// structured logs.
-func (h *Handler) fireHandover(dep *Deployment) {
+// It waits for the wildcard certificate first (waitForWildcardCert, #780) and
+// goes on with a warn event when that wait runs out. Without a Signer, without
+// a SovereignFQDN or when the mint fails it logs and fires nothing: the manual
+// mint endpoint stays. The JWT is never logged (INVIOLABLE-PRINCIPLES.md #10).
+func (h *Handler) fireHandover(dep *Deployment) { fireHandoverOf(h, dep, holdsRecord(h, dep)) }
+
+// fireHandoverOf: held = this parent has to hold the record still when it fires.
+func fireHandoverOf(h *Handler, dep *Deployment, held bool) {
 	if h.handoverSigner == nil {
 		h.log.Warn("handover auto-fire: signer not configured; skipping mint",
 			"id", dep.ID,
@@ -2449,21 +2413,8 @@ func (h *Handler) fireHandover(dep *Deployment) {
 		return
 	}
 
-	// Issue #780 — block the mint until the new Sovereign's wildcard
-	// TLS cert (`sovereign-wildcard-tls` in `kube-system`) reaches
-	// Ready=True. Phase-1 ready means 38/38 HRs are installed, but
-	// the DNS-01 challenge for the wildcard cert is a separate
-	// downstream watch — it can take 30s-3min to land after Phase-1
-	// terminates. Without this gate the wizard renders the redirect
-	// button at a console URL whose TLS handshake fails for ~90s,
-	// making the operator's first contact with their new Sovereign a
-	// browser security warning.
-	//
-	// Bounded timeout (DefaultHandoverCertWaitTimeout, 10m): if the
-	// cert never lands, we emit the handoverURL anyway with a warn
-	// event. The operator can retry the redirect in their browser
-	// once TLS settles. This is the lesser evil vs leaving the
-	// deployment stuck with status=ready but no redirect URL.
+	// Bounded: a certificate that never lands delays the hand-over, it does
+	// not stop it (#780).
 	h.waitForWildcardCert(dep)
 
 	// The hand-over fires only when this parent can sign the owner in. The
@@ -2485,6 +2436,13 @@ func (h *Handler) fireHandover(dep *Deployment) {
 	// below returns early: the hand-over is complete from here on, and
 	// the wipe route then asks for confirmation (internal/lifecycle).
 	dep.mu.Lock()
+	if dep.Status != "ready" || dep.wipeAskedAt != nil || (held && !holdsRecord(h, dep)) || (dep.Result != nil && dep.Result.HandoverFiredAt != nil) {
+		// The certificate wait took minutes: a retry, a wipe, a deletion or
+		// another run of this function came first. Writing now would undo it.
+		dep.mu.Unlock()
+		h.log.Warn("handover auto-fire: the record changed during the certificate wait; nothing is handed over", "id", depID)
+		return
+	}
 	completed := dep.Result != nil
 	if completed {
 		dep.Result.HandoverFiredAt = &now
@@ -3044,36 +3002,17 @@ var certificateGVR = schema.GroupVersionResource{
 	Resource: "certificates",
 }
 
-// waitForWildcardCert polls the new Sovereign's apiserver for the
-// `sovereign-wildcard-tls` Certificate's status.conditions[type=Ready]
-// = True before the handover auto-fire mints the JWT. Returns when
-// the cert is Ready OR when the timeout elapses (whichever first).
+// waitForWildcardCert returns when the new Sovereign's `sovereign-wildcard-tls`
+// Certificate is Ready, or when the timeout elapses, whichever comes first: the
+// hand-over never waits for ever; on the timeout it goes on with a log line and
+// a warn event (#780).
 //
-// The function NEVER blocks the handover indefinitely — the timeout
-// is bounded (DefaultHandoverCertWaitTimeout = 10 minutes by default)
-// and on timeout we log + emit a warn event but proceed with the
-// mint. Per issue #780 spec: "If cert doesn't land in 5 min, log +
-// emit handoverURL anyway (operator can retry)".
+// Without a readable kubeconfig or a dynamic client the wait is skipped. A
+// certificate that is not there yet and a transient apiserver error are looked
+// at again: bp-catalyst-platform's templates may land seconds after Phase-1.
 //
-// Graceful degradation when the cert can't be queried:
-//
-//   - dep.Result.KubeconfigPath empty / unreadable → skip the wait.
-//     Sovereign-side / test paths that don't drive a real Sovereign
-//     cluster fall through here. The mint proceeds immediately.
-//   - dynamic client construction fails → log + skip. Same fallback.
-//   - cert not found (404 / NotFound) → keep polling. The cert
-//     resource may not have been applied yet — bp-catalyst-platform's
-//     templates land it once the chart is installed but we may
-//     observe Phase-1 Ready a few seconds before the apply completes.
-//   - apiserver transient error → keep polling. Single-shot blips
-//     (informer disconnect mid-poll) are recovered by the next tick.
-//
-// Per docs/INVIOLABLE-PRINCIPLES.md #4 timeout + poll cadence are
-// runtime-configurable via CATALYST_HANDOVER_CERT_WAIT_TIMEOUT and
-// CATALYST_HANDOVER_CERT_POLL_INTERVAL. Tests inject sub-second
-// values via Handler.handoverCertWaitTimeout +
-// Handler.handoverCertPollInterval so the wait path is exercised
-// deterministically.
+// Timeout and cadence come from CATALYST_HANDOVER_CERT_WAIT_TIMEOUT and
+// CATALYST_HANDOVER_CERT_POLL_INTERVAL; tests set the Handler's fields.
 func (h *Handler) waitForWildcardCert(dep *Deployment) {
 	timeout := h.handoverCertWaitTimeout
 	if timeout == 0 {

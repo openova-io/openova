@@ -150,7 +150,7 @@ func makeCertWaitDeployment(t *testing.T, id string) *Deployment {
 	t.Helper()
 	dep := &Deployment{
 		ID:        id,
-		Status:    "phase1-watching",
+		Status:    "ready",
 		StartedAt: time.Now(),
 		eventsCh:  make(chan provisioner.Event, 256),
 		done:      make(chan struct{}),
@@ -316,7 +316,7 @@ func TestFireHandover_NoKubeconfigSkipsCertWait(t *testing.T) {
 
 	dep := &Deployment{
 		ID:        "cert-wait-no-kubeconfig",
-		Status:    "phase1-watching",
+		Status:    "ready",
 		StartedAt: time.Now(),
 		eventsCh:  make(chan provisioner.Event, 256),
 		done:      make(chan struct{}),
