@@ -257,6 +257,17 @@ func orgAccess(h *Handler) orgaccess.Records {
 // of scope, and answers the request when they may not.
 func admitToOrg(h *Handler, w http.ResponseWriter, r *http.Request, scope orgaccess.Scope, email string) bool {
 	status, code, detail := orgAccess(h).RefusalOf(r.Context(), scope, email)
+	return answersAdmission(w, status, code, detail)
+}
+
+// admitUserManager is admitToOrg for a change of the Organization's users.
+func admitUserManager(h *Handler, w http.ResponseWriter, r *http.Request, t store.TenantRegistration) bool {
+	status, code, detail := orgAccess(h).RefusalOfUserManager(r.Context(), auth.ClaimsFromContext(r.Context()), t)
+	return answersAdmission(w, status, code, detail)
+}
+
+// answersAdmission answers a refusal; status 0 is none.
+func answersAdmission(w http.ResponseWriter, status int, code, detail string) bool {
 	if status == 0 {
 		return true
 	}
