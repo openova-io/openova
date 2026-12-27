@@ -116,6 +116,8 @@ jobs:
 
       # ── #4118 post-build smoke gate — fail before push if stale/incomplete ─
       # Asserts, against the freshly-BUILT image bytes (not a re-pull):
+      #   (0) the image runs as its own user and not as root, and all probes run as
+      #       that user;
       #   (a) the agent runtime is present (node + /usr/bin/claude + opencode) — the
       #       original #4118 cache-miss shipped an agent-less image GREEN. OpenCode
       #       starts, is the version we chose, and is the program for every
@@ -134,17 +136,28 @@ jobs:
           # ("unknown shorthand flag: 'c'") and the gate crashes on its own
           # invocation before testing anything. Every probe MUST override the
           # entrypoint with `--entrypoint`.
+          # Each probe runs as the image's own user and with the rights that the
+          # chart leaves it: none.
+          run=(docker run --rm --cap-drop ALL --security-opt no-new-privileges)
+          echo "::group::the user of the image"
+          who="$("${run[@]}" --entrypoint sh "$IMG" -c 'echo "$(id -u):$(id -g)"')"
+          [ "$who" = 1000:1000 ] || { echo "FAIL: the image runs as ${who}, not as its user 1000:1000"; exit 1; }
+          "${run[@]}" --entrypoint sh "$IMG" -c 'touch "$HOME/.local/state/chepherd/try" "$HOME/try"' \
+            || { echo "FAIL: the user of the image cannot write in its home"; exit 1; }
+          "${run[@]}" --entrypoint sh "$IMG" -c '! test -w /opt/agent-tools && ! test -w "$(readlink -f /usr/bin/claude)"' \
+            || { echo "FAIL: an agent could change its own programs"; exit 1; }
+          echo "::endgroup::"
           echo "::group::agent runtime (node + claude-code)"
-          docker run --rm --entrypoint sh "$IMG" -c 'node --version && /usr/bin/claude --version'
+          "${run[@]}" --entrypoint sh "$IMG" -c 'node --version && /usr/bin/claude --version'
           echo "::endgroup::"
           echo "::group::agent runtime (opencode)"
           want="$(sed -nE 's|^.*"@opencode/cli-linux-x64-baseline": "([^"]+)".*$|\1|p' products/agenity/agent-tools/package.json)"
-          got="$(docker run --rm --entrypoint sh "$IMG" -c 'HOME=/tmp/try opencode --version')" \
+          got="$("${run[@]}" --entrypoint sh "$IMG" -c 'HOME=/tmp/try opencode --version')" \
             || { echo "FAIL: opencode does not start in the image"; exit 1; }
           echo "opencode ${got}"
           grep -qxF -e "$want" -e "opencode v$want" <<<"$got" \
             || { echo "FAIL: the image has opencode '${got}', chosen is ${want}"; exit 1; }
-          program="$(docker run --rm --entrypoint sh "$IMG" -c 'readlink -f "$(command -v opencode)"')"
+          program="$("${run[@]}" --entrypoint sh "$IMG" -c 'readlink -f "$(command -v opencode)"')"
           case "$program" in
             */cli-linux-x64-baseline/bin/opencode) ;;
             *) echo "FAIL: opencode is ${program}, not the program for every processor"; exit 1 ;;
@@ -158,12 +171,12 @@ jobs:
           # Dashboard.*.js ALSO matched — so a build that built the new
           # dashboard at /v0.9.4 but left /app wired to the old one passed
           # GREEN (the exact #4180 bug). Require the `ws` suffix explicitly.
-          docker run --rm --entrypoint grep "$IMG" \
+          "${run[@]}" --entrypoint grep "$IMG" \
             -qE '_astro/Dashboardws\.[A-Za-z0-9_-]+\.js' /app/web/dist/app/index.html \
             || { echo "FAIL: /app/index.html does NOT mount the workspaces Dashboardws bundle — /app is still wired to the ARCHAIC single-column dashboard (#4180)"; exit 1; }
           # And the archaic single-column Dashboard.*.js must NOT be what /app
           # loads (belt-and-suspenders against a regression that re-wires it).
-          docker run --rm --entrypoint sh "$IMG" \
+          "${run[@]}" --entrypoint sh "$IMG" \
             -c '! grep -qE "_astro/Dashboard\.[A-Za-z0-9_-]+\.js" /app/web/dist/app/index.html' \
             || { echo "FAIL: /app/index.html references the archaic Dashboard.*.js single-column bundle (#4180)"; exit 1; }
           echo "::endgroup::"
@@ -171,7 +184,7 @@ jobs:
           # The dist MUST also carry the #745-era routes the OLD (pre-#745,
           # archaic) dashboard did NOT have. A cache-served old web layer fails
           # HERE, before push.
-          docker run --rm --entrypoint sh "$IMG" \
+          "${run[@]}" --entrypoint sh "$IMG" \
             -c 'test -d /app/web/dist/v0.9.4' \
             || { echo "FAIL: built /app dist is missing the #745 dashboard route (v0.9.4) — a cache-served ARCHAIC dashboard layer shipped"; exit 1; }
           echo "::endgroup::"
