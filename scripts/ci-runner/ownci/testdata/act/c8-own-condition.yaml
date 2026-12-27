@@ -1,0 +1,42 @@
+name: own-condition
+on: push
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: fails
+        run: exit 1
+  # Its own condition is false on a push: skipped, whatever build did.
+  publish:
+    needs: build
+    if: github.event_name == 'pull_request' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo publish ran
+  # Its own condition is true: only the red build keeps it from running.
+  deploy:
+    needs: build
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo deploy ran
+  # Its condition asks what the red build says.
+  announce:
+    needs: build
+    if: needs.build.result == 'success'
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo announce ran
+  # It needs the skipped job: with a green build it would be skipped too.
+  after:
+    needs: publish
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo after ran
+  # It runs unless a job is red: with a green build it would run.
+  summary:
+    needs: [build, publish]
+    if: ${{ !failure() }}
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo summary ran

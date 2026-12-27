@@ -90,7 +90,7 @@ func latestResults(path string) ([]result, error) {
 	return out, nil
 }
 
-// passed is true for a state that is no failure: success (a skip is written success).
+// passed is true for a state that is no failure: success, or skipped (the job did not run, by its own condition).
 func passed(state string) bool { return state == "success" || state == "skipped" }
 
 // runResults prints the latest results of a run (latestResults), of one workflow with -workflow;

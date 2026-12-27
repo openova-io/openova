@@ -224,5 +224,5 @@ func TestTheRepositorysRunnerRunsIt(t *testing.T) {
 	}
 	same(t, "the lines of push-run.txt that run release-key-resign.yaml", runs, 1)
 	same(t, "the lines of push-run.txt that say why release-key-resign.yaml is not run", notRun, 0)
-	same(t, "the loops of run-push.sh over push-run.txt", strings.Count(read("run-push.sh"), `done < "$here/push-run.txt"`), 1)
+	same(t, "the loops of run-push.sh over push-run.txt", strings.Count(read("run-push.sh"), `done < "$LISTS/push-run.txt"`), 1)
 }

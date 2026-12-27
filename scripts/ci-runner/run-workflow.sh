@@ -23,21 +23,22 @@ HOME="${HOME:-/root}"
 export HOME
 # This machine's own limits (for example the light machine: OWNCI_MAX_LIGHT=14).
 if [ -f /etc/ownci/machine.env ]; then . /etc/ownci/machine.env; fi
+. "$here/instance.sh"
 . "$run/head.env"
 stem="${wf%.y*ml}"
 file="$run/src/.github/workflows/$wf"
 # The event act plays: pull_request (run-pr.sh), push or workflow_dispatch (run-push.sh, the
 # runner's push mode, which releases).
 EVENT="${OWNCI_EVENT:-pull_request}"
-heavy_others="$(awk -v wf="$wf" '$1 == wf {print $2; exit}' "$here/heavy-workflows.txt" 2> /dev/null)"
+heavy_others="$(awk -v wf="$wf" '$1 == wf {print $2; exit}' "$LISTS/heavy-workflows.txt" 2> /dev/null)"
 case "$EVENT" in pull_request | push | workflow_dispatch) ;; *) echo "run-workflow: unknown event $EVENT"; exit 2 ;; esac
 
 # Steps left out (step-drop.txt), and in push mode whole jobs (job-drop-push.txt): the workflow
 # runs from a copy without them.
-drops="$(awk -v wf="$wf" '$1 == wf {print}' "$here/step-drop.txt")"
+drops="$(awk -v wf="$wf" '$1 == wf {print}' "$LISTS/step-drop.txt")"
 jdrops=""
-if [ "$EVENT" != pull_request ]; then jdrops="$(awk -v wf="$wf" '$1 == wf {print $2}' "$here/job-drop-push.txt")"; fi
-maps="$(awk '$1 !~ /^#/ && NF >= 2 {print $1, $2}' "$here/uses-map.txt" | while read -r from to; do
+if [ "$EVENT" != pull_request ]; then jdrops="$(awk -v wf="$wf" '$1 == wf {print $2}' "$LISTS/job-drop-push.txt")"; fi
+maps="$(awk '$1 !~ /^#/ && NF >= 2 {print $1, $2}' "$LISTS/uses-map.txt" | while read -r from to; do
   grep -q -F "uses: $from" "$file" && echo "$from $to"
 done || true)"
 # Every run plays its own copy of the workflow, named after the pull request, the head and this
@@ -112,12 +113,13 @@ if [ "$EVENT" != pull_request ]; then
     git -C "$run/src" checkout -q -B main HEAD
     git -C "$run/src" branch -q --set-upstream-to=origin/main main 2> /dev/null || true
   fi
-  if ! cmp -s /etc/ownci/release-cosign.pub "$run/src/keys/release-cosign.pub"; then
+  # The release key and the signing action are this repository's own: no other checkout gets them.
+  if [ "$REPO" = "$PLATFORM_REPO" ] && ! cmp -s /etc/ownci/release-cosign.pub "$run/src/keys/release-cosign.pub"; then
     cp /etc/ownci/release-cosign.pub "$run/src/keys/release-cosign.pub"
     echo "run-workflow: keys/release-cosign.pub of this checkout is not the runner's release key: the rotated public half (pull request 9494) is put in the run folder's checkout"
   fi
   act_action="$run/src/.github/actions/sign-and-attest/action.yaml"
-  if [ -f "$act_action" ] && ! grep -q 'ACTIONS_ID_TOKEN_REQUEST_URL' "$act_action"; then
+  if [ "$REPO" = "$PLATFORM_REPO" ] && [ -f "$act_action" ] && ! grep -q 'ACTIONS_ID_TOKEN_REQUEST_URL' "$act_action"; then
     cp "$here/shims/sign-and-attest.action.yaml" "$act_action"
     echo "run-workflow: the signing action of this checkout has no release-key-only path: the action of pull request 9492 is put in the run folder's checkout"
   fi
@@ -126,7 +128,7 @@ fi
 
 onhost=false
 [ "$mode" != host ] || onhost=true
-if [ "$mode" != host ] && awk -v wf="$wf" '$1 == wf && $3 == "bind" {f = 1} END {exit !f}' "$here/host-jobs.txt"; then
+if [ "$mode" != host ] && awk -v wf="$wf" '$1 == wf && $3 == "bind" {f = 1} END {exit !f}' "$LISTS/host-jobs.txt"; then
   onhost=true
   echo "run-workflow: $wf mounts files its job makes into containers: it runs on the machine (host-jobs.txt bind), queued as a light workflow"
 fi
@@ -134,6 +136,22 @@ if [ "$onhost" = true ]; then
   platforms="-P ubuntu-latest=-self-hosted -P ubuntu-24.04=-self-hosted -P ubuntu-22.04=-self-hosted"
 else
   platforms="-P ubuntu-latest=$RUNNER_IMAGE -P ubuntu-24.04=$RUNNER_IMAGE -P ubuntu-22.04=$RUNNER_IMAGE"
+fi
+
+# A pull request of another repository (instance.sh) plays code nobody has read, on a machine whose
+# source, lists and results judge the next pull request. Its jobs get no Docker socket (with it a
+# job is root on the machine) and no container option or mount that reaches the machine (play), and
+# a cache of their own pull request, as GitHub scopes one. A workflow that would run on the machine
+# itself is refused.
+isolated=false
+cache_path=/var/lib/ci/cache
+if [ "$REPO" != "$PLATFORM_REPO" ] && [ "$EVENT" = pull_request ]; then
+  isolated=true
+  cache_path="/var/lib/ci/cache/pr-$PR"
+  if [ "$onhost" = true ]; then
+    echo "run-workflow: $wf would run on the machine itself (host-jobs.txt): refused for a pull request of another repository"
+    exit 2
+  fi
 fi
 
 # The secrets of this workflow (job-secrets.txt; push-secrets.txt in push mode): act reads each one named by -s NAME from its
@@ -145,7 +163,7 @@ fi
 secret_flags=""
 leak_pairs=""
 token_src="${OWNCI_DEFAULT_JOB_TOKEN:--}"
-plan="$(ownci secrets -file "$here/$( [ "$EVENT" = pull_request ] && echo job-secrets.txt || echo push-secrets.txt )" -workflow "$wf" -event "$run/event.json")" || exit 2
+plan="$(ownci secrets -file "$LISTS/$( [ "$EVENT" = pull_request ] && echo job-secrets.txt || echo push-secrets.txt )" -workflow "$wf" -event "$run/event.json")" || exit 2
 while read -r name src; do
   [ -n "$name" ] || continue
   if [ "$name" = GITHUB_TOKEN ]; then
@@ -169,12 +187,12 @@ fi
 # per workflow, the machine's variables file holds the values (ownci vars). A pull request gets
 # none: ownci vars prints nothing for its event. A workflow that names one refuses to start when
 # the file or the value is missing (exit 2). act gets each as one --var NAME=value argument.
-vars_plan="$(ownci vars -list "$here/push-vars.txt" -file "${OWNCI_VARS_FILE:-/etc/ownci/vars}" -workflow "$wf" -event-name "$EVENT")" || exit 2
+vars_plan="$(ownci vars -list "$LISTS/push-vars.txt" -file "${OWNCI_VARS_FILE:-/etc/ownci/vars}" -workflow "$wf" -event-name "$EVENT")" || exit 2
 
 # How long the whole run may take before timeout(1) ends it: the machine's limit
 # (OWNCI_WORKFLOW_TIMEOUT, 4h), or on a push or dispatch run the timeout=<n><s|m|h|d> that
 # push-run.txt states on this workflow's line (ownci timeout), for this workflow only.
-wf_timeout="$(ownci timeout -list "$here/push-run.txt" -workflow "$wf" -event-name "$EVENT" -default "${OWNCI_WORKFLOW_TIMEOUT:-4h}")" || exit 2
+wf_timeout="$(ownci timeout -list "$LISTS/push-run.txt" -workflow "$wf" -event-name "$EVENT" -default "${OWNCI_WORKFLOW_TIMEOUT:-4h}")" || exit 2
 
 # The time each job may run (ownci watch ends the run past it, with error "timed out on the
 # runner"): its timeout-minutes, or 90 minutes when it sets none or an expression.
@@ -196,6 +214,15 @@ play() {
   set -- --env "GITHUB_WORKFLOW=$WF_NAME" --env "GITHUB_WORKFLOW_REF=$REPO/.github/workflows/$wf@$ref" \
     --env "GITHUB_RUN_ID=$(date +%s)$$"
   copts="--label $label"
+  if [ "$REPO" != "$PLATFORM_REPO" ]; then
+    # act reads github.repository from the checkout's origin; of a path it makes "nektos/act".
+    set -- "$@" --env "GITHUB_REPOSITORY=$REPO" --env "GITHUB_REPOSITORY_OWNER=${REPO%%/*}"
+  fi
+  if [ "$isolated" = true ]; then
+    # "-" mounts no socket; restrict refuses privileged, added capabilities, devices, the machine's
+    # process or user namespace and its folders in a workflow's own container options and volumes.
+    set -- "$@" --container-daemon-socket - --container-options-policy restrict
+  fi
   if [ "$EVENT" != pull_request ]; then
     # gh workflow run is recorded here for the runner (image/gh-dispatch.sh).
     if [ "$onhost" = true ]; then
@@ -228,7 +255,8 @@ EOF
   # shellcheck disable=SC2086 # $platforms and $secret_flags are lists of flags
   timeout --kill-after=60 "$wf_timeout" \
     ownci watch -select "$run/selection.tsv" -results "$run/results.tsv" -workflow "$wf" -logdir "$work" -sha "$HEAD_SHA" -repo "$REPO" -dry="${OWNCI_DRY:-false}" \
-    -timeouts "$run/timeouts-$stem.txt" -attempt "${attempt:-1}" -try "$((${OWNCI_DISK_REQUEUE:-0} * 2 + ${attempt:-1}))" -- \
+    -timeouts "$run/timeouts-$stem.txt" -attempt "${attempt:-1}" -try "$((${OWNCI_DISK_REQUEUE:-0} * 2 + ${attempt:-1}))" \
+    -event "$EVENT" -event-file "${EVENT_FILE:-$run/event.json}" -- \
     act "$EVENT" \
     -C "${SRC:-$run/src}" \
     -W "$file" \
@@ -249,7 +277,7 @@ EOF
     --artifact-server-port 0 \
     --cache-server-addr "${SERVE_ADDR:-127.0.0.1}" \
     --network "${ACT_NETWORK:-host}" \
-    --cache-server-path /var/lib/ci/cache \
+    --cache-server-path "$cache_path" \
     --action-cache-path /var/lib/ci/actions \
     --use-new-action-cache \
     --container-options "$copts"
@@ -324,7 +352,7 @@ metrics_pid=""
 # (GitHub's merge commit is of an older main, run-pr.sh), such a workflow keeps GitHub's merge
 # commit, in a copy of the checkout, with its event's base.
 EVENT_FILE="$run/event.json"
-if [ -n "${GH_MERGE_SHA:-}" ] && awk -v wf="$wf" '$1 == wf && $3 == "install" {f = 1} END {exit !f}' "$here/host-jobs.txt"; then
+if [ -n "${GH_MERGE_SHA:-}" ] && awk -v wf="$wf" '$1 == wf && $3 == "install" {f = 1} END {exit !f}' "$LISTS/host-jobs.txt"; then
   rm -rf "$run/src-$stem"
   cp -a "$run/src" "$run/src-$stem"
   SRC="$run/src-$stem"

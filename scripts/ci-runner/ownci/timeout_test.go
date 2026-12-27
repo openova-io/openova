@@ -155,7 +155,7 @@ func TestRunWorkflowTakesTheWorkflowsLimit(t *testing.T) {
 	}
 	s := string(b)
 	for _, want := range []string{
-		`wf_timeout="$(ownci timeout -list "$here/push-run.txt" -workflow "$wf" -event-name "$EVENT" -default "${OWNCI_WORKFLOW_TIMEOUT:-4h}")" || exit 2`,
+		`wf_timeout="$(ownci timeout -list "$LISTS/push-run.txt" -workflow "$wf" -event-name "$EVENT" -default "${OWNCI_WORKFLOW_TIMEOUT:-4h}")" || exit 2`,
 		`timeout --kill-after=60 "$wf_timeout" \`,
 	} {
 		if !strings.Contains(s, want) {

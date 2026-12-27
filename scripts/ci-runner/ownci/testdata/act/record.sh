@@ -5,7 +5,9 @@
 # workflow of this folder it names, with act's --env FLIP=<value>, as <recording>.jsonl, and act's
 # exit code as <recording>.exit. The watcher's evidence tests read these files: they hold only
 # lines act printed. cleanup-error.jsonl is not recorded here: it is act's own output of a run on
-# ci-runner-1 (pull request 9475, test-bootstrap-kit.yaml), without the jobs' own output.
+# ci-runner-1 (pull request 9475, test-bootstrap-kit.yaml), without the jobs' own output. In
+# own-condition.jsonl the scratch folder of the recording and the address of act's cache server are
+# replaced by /tmp and 127.0.0.1; nothing else in it is changed.
 set -u
 act="$1"; out="$2"; shift 2
 here="$(cd "$(dirname "$0")" && pwd)"

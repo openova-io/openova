@@ -58,7 +58,7 @@ for pair in "$@"; do
 done
 n="$(wc -l < "$tmp/files")"
 if [ "$hits" -gt 0 ]; then
-  ownci status -repo "$REPO" -sha "$HEAD_SHA" -context "ownci secret-leak" -state failure \
+  ownci status -dry="${OWNCI_DRY:-false}" -repo "$REPO" -sha "$HEAD_SHA" -context "ownci secret-leak" -state failure \
     -description "a secret value of $wf is in $hits file(s) on the runner; see out-$stem.txt"
   exit 1
 fi

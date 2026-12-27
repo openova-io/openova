@@ -120,6 +120,8 @@ type watcher struct {
 	diskFull []string
 	// tag names the run and this machine in the name of every log it writes (attemptTag).
 	tag string
+	// facts is what is known of the event act plays: a skipped job's own condition is judged by it.
+	facts runFacts
 }
 
 // exitRunAgain is the exit code of ownci watch that asks run-workflow.sh to run the workflow
@@ -229,6 +231,8 @@ func runWatch(args []string) error {
 	try := fs.Int("try", 0, "the number of this run of the workflow in the run folder, higher for each later one (default: -attempt)")
 	minFree := fs.Float64("min-free-gb", 5, "a job that ends unsuccessfully with less free space on / is written error 'runner disk full' and the workflow is queued again (exit 76)")
 	runID := fs.String("run", "", "the run, named in every log's name with this machine (default: the run folder of -results, run-<time>-<pid>)")
+	event := fs.String("event", "", "the event act plays (github.event_name): with -event-file it tells a job skipped by its own if from one a red job kept from running")
+	eventFile := fs.String("event-file", "", "the event's payload, as act gets it")
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -240,6 +244,10 @@ func runWatch(args []string) error {
 	if err != nil {
 		return err
 	}
+	facts, err := readFacts(*event, *eventFile)
+	if err != nil {
+		return err
+	}
 	if *results == "" {
 		*results = filepath.Join(*logdir, "results.tsv")
 	}
@@ -248,7 +256,7 @@ func runWatch(args []string) error {
 	}
 	w := &watcher{p: newPoster(*repo, *sha, *tokenFile, *dry), logdir: *logdir, results: *results, workflow: *wfFile, runner: *runner,
 		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}, limits: readLimits(*timeouts), attempt: *attempt, try: *try,
-		minFree: *minFree, free: func() float64 { return freeGB("/") }, tag: attemptTag(*runID, *runner)}
+		minFree: *minFree, free: func() float64 { return freeGB("/") }, tag: attemptTag(*runID, *runner), facts: facts}
 	files := map[string]map[string]bool{}
 	for i := range all {
 		j := &all[i]
@@ -456,13 +464,19 @@ func (w *watcher) inRetry(ids []string) bool {
 }
 
 // failedNeeds names the jobs j needs that did not end as success or skipped (a run of one, a
-// combination of its matrix, failed, did not end, or never had a line).
+// combination of its matrix, failed, did not end, or never had a line). Behind a need that was
+// skipped by its own condition it names that one's: GitHub's status functions ask all of them.
 func (w *watcher) failedNeeds(j *selJob) []string {
+	return w.failedBehind(j, map[string]bool{})
+}
+
+func (w *watcher) failedBehind(j *selJob, visited map[string]bool) []string {
 	var bad []string
 	for _, n := range j.Needs {
-		if w.jobs[n] == nil {
+		if w.jobs[n] == nil || visited[n] {
 			continue
 		}
+		visited[n] = true
 		ok, any := true, false
 		for _, k := range w.order {
 			e := w.entries[k]
@@ -474,11 +488,46 @@ func (w *watcher) failedNeeds(j *selJob) []string {
 				ok = false
 			}
 		}
-		if !ok || !any {
+		switch {
+		case !ok || !any:
 			bad = append(bad, n)
+		case w.wasSkipped(n):
+			bad = append(bad, w.failedBehind(w.jobs[n], visited)...)
 		}
 	}
 	return bad
+}
+
+// wasSkipped is true for a job act skipped (every combination of its matrix).
+func (w *watcher) wasSkipped(id string) bool {
+	any := false
+	for _, k := range w.order {
+		if e := w.entries[k]; e.job.ID == id {
+			any = true
+			if e.result != "skipped" {
+				return false
+			}
+		}
+	}
+	return any
+}
+
+// skippedAnyway is true when act's line names an if that is false whatever the red jobs did: by the
+// event, or because a job it needs was skipped (success() is false then). The line alone does not
+// say so: act names the same if for a job that only a red job kept from running.
+func (w *watcher) skippedAnyway(j *selJob, msg string) bool {
+	_, expr, _ := strings.Cut(strings.TrimSpace(msg), "' due to '")
+	expr, ok := strings.CutSuffix(expr, "'")
+	if !ok {
+		return false
+	}
+	success := tUnknown
+	for _, n := range j.Needs {
+		if w.wasSkipped(n) {
+			success = isFalse
+		}
+	}
+	return ownCondition(expr, w.facts, success) == isFalse
 }
 
 // entryOf is the entry of a job, or of one combination of its matrix, made at its first line;
@@ -524,14 +573,16 @@ func (w *watcher) handle(b []byte) {
 	}
 	// act's own decision that it skipped the job: the one evidence on which a job is written
 	// skipped. act skips a job whose needed job failed the same way (its implicit if success()
-	// is false): such a job is written error "not run, needs X which failed", never success.
+	// is false): such a job is written error "not run, needs X which failed", never success. A job
+	// that would have been skipped with every needed job green too (skippedAnyway) is skipped, as at
+	// GitHub: it waits for no repair and no run again.
 	if l.JobResult == "skipped" {
 		e := w.entryOf(j, l.Matrix, false)
 		if e.result == "" {
 			if e.log != nil {
 				_, _ = e.log.WriteString("[act] " + strings.TrimSpace(l.Msg) + "\n")
 			}
-			if bad := w.failedNeeds(j); len(bad) > 0 {
+			if bad := w.failedNeeds(j); len(bad) > 0 && !w.skippedAnyway(j, l.Msg) {
 				// A need that failed in a setup step on the first attempt is waiting for the run
 				// again: the job is judged there, not now (no status, no line).
 				if w.attempt < 2 && w.inRetry(bad) {
@@ -665,7 +716,13 @@ func (w *watcher) complete(e *entry, res, note string) {
 	// The log by its name in the head folder (/var/lib/ci/<pr>/<sha>/, known from the pull
 	// request and the head): the whole path cut the name off at GitHub's 140 characters.
 	d += "; log " + filepath.Base(e.logPath)
-	w.result(e.job.ID, e.context, state, e.seconds, e.logPath)
+	recorded := state
+	if res == "skipped" {
+		// The status of a skipped job is green, as at GitHub; the record says that it did not run,
+		// so that whoever sums up a run does not count it as a check that passed.
+		recorded = res
+	}
+	w.result(e.job.ID, e.context, recorded, e.seconds, e.logPath)
 	w.report(e, state, d)
 }
 
@@ -750,6 +807,8 @@ func (w *watcher) finish(code int, rawPath string) error {
 		for _, n := range j.Needs {
 			if w.outcome(n, done, seen, map[string]bool{}, code) == "failure" {
 				bad = append(bad, n)
+			} else if done[n] == "skipped" {
+				bad = append(bad, w.failedNeeds(w.jobs[n])...)
 			}
 		}
 		e.needsFailed = strings.Join(bad, ", ")
@@ -920,6 +979,9 @@ func (w *watcher) outcome(id string, done map[string]string, seen, visiting map[
 		case "failure":
 			return "failure"
 		case "skipped":
+			if seen[n] && len(w.failedNeeds(w.jobs[n])) > 0 {
+				return "failure" // skipped by its own condition, with a red job behind it
+			}
 			skipped = true
 		}
 	}
