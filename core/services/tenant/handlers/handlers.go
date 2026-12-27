@@ -402,13 +402,13 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 
 	if parked != nil {
 		tenant.ID, tenant.CreatedAt = parked.ID, parked.CreatedAt
-		won, err := h.Store.ReplaceUnpaidTenant(r.Context(), tenant, statusPendingPayment)
+		won, err := takeUpUnpaidOrder(r.Context(), h.Store, tenant)
 		if err != nil {
-			respond.Error(w, http.StatusInternalServerError, "failed to update organization")
+			slog.Error("CreateOrg: the unpaid order was not taken up", "tenant_id", tenant.ID, "error", err)
+			respond.Error(w, http.StatusServiceUnavailable, orderNotSaved)
 			return
 		}
 		if !won {
-			// Paid in the meantime: the Organization is launching.
 			respond.Error(w, http.StatusConflict, slugTaken)
 			return
 		}
@@ -421,21 +421,10 @@ func (h *Handler) CreateOrg(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := h.Store.CreateTenant(r.Context(), tenant); err != nil {
-		respond.Error(w, http.StatusInternalServerError, "failed to create organization")
+	if err := createOwned(r.Context(), h.Store, tenant); err != nil {
+		slog.Error("CreateOrg: the Organization was not created", "slug", tenant.Slug, "error", err)
+		respond.Error(w, http.StatusServiceUnavailable, orderNotSaved)
 		return
-	}
-
-	// Add the creator as owner member.
-	member := &store.Member{
-		TenantID: tenant.ID,
-		UserID:   userID,
-		Role:     "owner",
-		JoinedAt: time.Now().UTC(),
-	}
-	if err := h.Store.AddMember(r.Context(), member); err != nil {
-		slog.Error("failed to add owner as member", "tenant_id", tenant.ID, "error", err)
-		// Tenant was created; don't fail the response, but log the error.
 	}
 
 	// #4956 — fire the provisioning triggers (tenant.created → Organization CR,
