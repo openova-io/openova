@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-27T15:30:04Z` |
+| Last refreshed | `2026-12-27T15:45:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,10 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-27T15:42 | [#11475](https://github.com/openova-io/openova/pull/11475) | #7087 | fix(acceptance): an install answered with 202 is an accepted |
+| 2026-12-27T15:31 | [#11474](https://github.com/openova-io/openova/pull/11474) | #7087 | fix(api): the compliance model keeps its findings in order i |
+| 2026-12-27T15:31 | [#11473](https://github.com/openova-io/openova/pull/11473) | #7087 | fix(network-policy): a new installation's model gateway can  |
+| 2026-12-27T15:31 | [#11472](https://github.com/openova-io/openova/pull/11472) | #7087 | fix(acceptance): check ACC-G14 creates the session pod that  |
 | 2026-12-27T15:02 | [#11471](https://github.com/openova-io/openova/pull/11471) | #7087 | docs(plan): sixteen tasks found this evening, and SVC-620 sa |
 | 2026-12-27T14:36 | [#11469](https://github.com/openova-io/openova/pull/11469) | #7087 | fix(openbao): a second region's certificate requests wait fo |
 | 2026-12-27T14:31 | [#11467](https://github.com/openova-io/openova/pull/11467) | #7087 | docs(plan): 22 more merged repairs carry their merge commit |
@@ -333,10 +337,6 @@ flowchart LR
 | 2026-12-27T07:15 | [#11444](https://github.com/openova-io/openova/pull/11444) | #7087 | fix(network-policies): let the instances of one database clu |
 | 2026-12-27T06:48 | [#11443](https://github.com/openova-io/openova/pull/11443) | #7087 | docs(plan): fifteen repairs found on 27 December, with point |
 | 2026-12-27T07:14 | [#11442](https://github.com/openova-io/openova/pull/11442) | #7087 | fix(handover): a Sovereign gets its cloud installation docum |
-| 2026-12-27T10:22 | [#11441](https://github.com/openova-io/openova/pull/11441) | #7087 | fix(machine-ops): the nightly scan of the nodes gets its ima |
-| 2026-12-27T06:50 | [#11440](https://github.com/openova-io/openova/pull/11440) | #7087 | fix(bootstrap-kit): a first-boot Job waits for a late neighb |
-| 2026-12-27T06:41 | [#11439](https://github.com/openova-io/openova/pull/11439) | #11423 | fix(notification): the chart pins the image with the repaire |
-| 2026-12-27T06:22 | [#11438](https://github.com/openova-io/openova/pull/11438) | #7087 | docs(plan): three repairs found on a standing pair on 27 Dec |
 
 ---
 
