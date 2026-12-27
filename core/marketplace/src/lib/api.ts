@@ -12,6 +12,7 @@ import {
   type Voucher,
   type VoucherProblem,
 } from './checkoutPaymentGate';
+import { refusedCodeMessage } from './checkoutSignIn';
 
 const API_BASE = '/api';
 
@@ -325,11 +326,19 @@ export const sendMagicLink = (email: string) =>
     body: JSON.stringify({ email }),
   });
 
-export const verifyMagicLink = (email: string, code: string) =>
-  request<AuthResponse>('/auth/verify', {
-    method: 'POST',
-    body: JSON.stringify({ email, code }),
-  });
+// A refused code reaches the customer as a sentence; any other failure keeps its text.
+export const verifyMagicLink = async (email: string, code: string): Promise<AuthResponse> => {
+  try {
+    return await request<AuthResponse>('/auth/verify', {
+      method: 'POST',
+      body: JSON.stringify({ email, code }),
+    });
+  } catch (e) {
+    const sentence = e instanceof RequestError && e.status === 401 ? refusedCodeMessage(e.body) : null;
+    if (sentence) throw new RequestError(sentence, 401, (e as RequestError).body);
+    throw e;
+  }
+};
 
 export const getMe = async (): Promise<User> => {
   const data = await request<{ user: User }>('/auth/me');
