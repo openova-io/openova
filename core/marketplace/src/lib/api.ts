@@ -12,6 +12,7 @@ import {
   type Voucher,
   type VoucherProblem,
 } from './checkoutPaymentGate';
+import { forgetVoucherCodes } from './checkoutAttempt';
 
 const API_BASE = '/api';
 
@@ -374,7 +375,9 @@ export async function logout(): Promise<void> {
   localStorage.removeItem('org-checkout-tenant');
   localStorage.removeItem('org-checkout-tenant-slug');
   // An order without an answer stays (lib/checkoutAttempt.ts, kept per customer):
-  // forgotten here, the same customer would pay it again after signing in.
+  // forgotten here, the same customer would pay it again after signing in. A
+  // voucher code does not stay.
+  forgetVoucherCodes();
   for (let i = localStorage.length - 1; i >= 0; i--) {
     const k = localStorage.key(i);
     if (k && k.startsWith('org-tenant:')) localStorage.removeItem(k);

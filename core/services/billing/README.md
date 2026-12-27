@@ -25,16 +25,23 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
 - **Same key, same content:** 200 with the first answer, byte for byte. No
   second order, debit, redemption, event or launch. Two at the same moment are
   judged one after the other under the customer's row lock.
-- **Same key, other content:** 422, nothing is written.
+- **Same key, other content:** 422 with the code `idempotency-key-reused`,
+  nothing is written. A key is kept only with a paid order, so this answer means
+  that the key has paid one.
 - **A refused or failed attempt** leaves no key: the same key may run again.
 - **Two keys** are two orders, also for one Organization. So a client keeps what
   it sent, with its key, and repeats exactly that until it has an answer; it
-  never builds the order again. The storefront does so, also over a reload.
+  never builds the order again. The storefront does so, also over a reload
+  and a sign-out. At sign-out it drops the content of a voucher order, because a
+  code is a bearer value, and asks with the key alone: 422 means paid, 400 (a
+  spend limit on a capped order) means never placed.
 - **Scope:** a key belongs to one customer and one Organization; the ownership
   check runs first, also for a repeat.
-- **Keeping time:** 24 hours. A request without the header is a repeat when the
-  same customer sent the same content without a header in the last 2 minutes;
-  a client that wants two equal orders at once sends two keys.
+- **Keeping time:** 365 days, one row per paid checkout. The customer's next paid
+  checkout removes that customer's older keys; nothing else does. A request
+  without the header is a repeat when the same customer sent the same content
+  without a header in the last 2 minutes; a client that wants two equal orders
+  at once sends two keys.
 
 A repeat counts against the checkout rate limit like any other request.
 

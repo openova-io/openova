@@ -19,7 +19,7 @@ const CART = {
 };
 
 let orgs: { id: string; slug: string; status: string }[];
-let orders: { id: string; key: string | null; tenant: string; promo?: string }[];
+let orders: { id: string; key: string | null; tenant: string; promo?: string; body: string; at: number }[];
 let balance: number;
 let vouchers: Record<string, { omr: number; left: number }>;
 let redeemed: Set<string>;
@@ -27,6 +27,11 @@ let loseCheckoutAnswer: boolean;
 let networkDown: boolean;
 let orgsFailOnce = false;
 let refuseNext: number | null = null;
+let serverNow = 0; // hours on billing's own clock
+let raw200: string | null = null; // the next checkout is answered 200 with this text by something before billing
+let reused = false; // billing reads the content of a stored key differently
+let loseCreateAnswer = false;
+let holdCheckout: Promise<void> | null = null;
 let sent: { key: string | null; body: any }[] = [];
 
 function server(path: string, method: string, body: any, key: string | null): { status: number; body: unknown } {
@@ -57,8 +62,13 @@ function server(path: string, method: string, body: any, key: string | null): { 
   if (path === '/api/billing/checkout') {
     sent.push({ key, body });
     if (refuseNext) { const status = refuseNext; refuseNext = null; return { status, body: { error: 'x' } }; }
-    const known = orders.find((o) => o.key === key && o.tenant === body.tenant_id);
+    const known = orders.find((o) => o.key === key && o.tenant === body.tenant_id && serverNow - o.at < 365 * 24);
+    if (known && (reused || known.body !== JSON.stringify(body))) {
+      return { status: 422, body: { error: 'this Idempotency-Key was already used for another order', code: 'idempotency-key-reused' } };
+    }
     if (known) return ok({ paid_by_credit: true, order_id: known.id });
+    // overage_mode is capped when absent (checkOverage in core/services/billing).
+    if (body.spend_limit_month && body.overage_mode !== 'grow') return { status: 400, body: { error: 'spend_limit_month applies only in grow mode' } };
     let b = balance;
     if (body.promo_code) {
       if (redeemed.has(body.promo_code)) return { status: 400, body: { error: 'invalid promo code: promo code already redeemed by this customer' } };
@@ -67,7 +77,7 @@ function server(path: string, method: string, body: any, key: string | null): { 
     if (b < TOTAL) return { status: 402, body: { error: 'insufficient-credit', missing_micro: (TOTAL - b) * 1000 } };
     if (body.promo_code) { redeemed.add(body.promo_code); vouchers[body.promo_code].left -= 1; }
     balance = b - TOTAL;
-    orders.push({ id: `order-${orders.length + 1}`, key, tenant: body.tenant_id, promo: body.promo_code });
+    orders.push({ id: `order-${orders.length + 1}`, key, tenant: body.tenant_id, promo: body.promo_code, body: JSON.stringify(body), at: serverNow });
     return ok({ paid_by_credit: true, order_id: orders[orders.length - 1].id });
   }
   if (path === '/api/provisioning/start') return ok({ id: 'prov-1' });
@@ -104,17 +114,37 @@ async function press() {
   button()!.click();
   await settle();
 }
+// Pressed, paid, and the answer lost.
+async function lost() {
+  balance = 20_000;
+  loseCheckoutAnswer = true;
+  await load();
+  await press();
+  loseCheckoutAnswer = false;
+  expect(orders).toHaveLength(1);
+}
 
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   orgs = []; orders = []; balance = 0; vouchers = {}; redeemed = new Set();
   loseCheckoutAnswer = false; networkDown = false; orgsFailOnce = false; refuseNext = null; sent = [];
+  serverNow = 0; raw200 = null; reused = false; loseCreateAnswer = false; holdCheckout = null;
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     if (networkDown) throw new TypeError('Failed to fetch');
     const path = new URL(input, 'https://x').pathname;
+    if (path === '/api/billing/checkout' && raw200 !== null) {
+      const text = raw200;
+      raw200 = null;
+      return new Response(text, { status: 200 });
+    }
     const a = server(path, (init?.method ?? 'GET').toUpperCase(), init?.body ? JSON.parse(String(init.body)) : null,
       new Headers(init?.headers).get('Idempotency-Key'));
     if (path === '/api/billing/checkout' && loseCheckoutAnswer) throw new TypeError('Failed to fetch');
+    if (path === '/api/billing/checkout' && holdCheckout) await holdCheckout;
+    if (path === '/api/tenant/orgs' && init?.method === 'POST' && loseCreateAnswer) {
+      loseCreateAnswer = false;
+      throw new TypeError('Failed to fetch');
+    }
     return new Response(JSON.stringify(a.body), { status: a.status, headers: { 'Content-Type': 'application/json' } });
   });
   localStorage.setItem('org-token', 'tok-1');
@@ -122,6 +152,7 @@ beforeEach(() => {
   localStorage.setItem('org-cart', JSON.stringify(CART));
 });
 afterEach(() => {
+  vi.restoreAllMocks();
   if (component) unmount(component);
   component = null;
   vi.unstubAllGlobals();
@@ -305,43 +336,117 @@ describe('checkout — an order whose answer was lost is paid once', () => {
     expect(unansweredCheckout('user-2')).not.toBeNull();
   });
 
-  describe('older than billing remembers a key: nothing is sent again, the Organization tells', () => {
-    async function aged() {
-      balance = 20_000;
-      loseCheckoutAnswer = true;
+  // What billing answers when the key HAS paid an order whose content reads
+  // different now (a release of billing that reads one more field).
+  it('a repeat answered "this key is used" was paid: its console opens, nothing says otherwise', async () => {
+    await lost();
+    reused = true;
+    await press();
+    expect(error()).toBe('');
+    expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+    expect(unansweredCheckout('user-1')).toBeNull();
+    expect(orders).toHaveLength(1);
+  });
+
+  it.each(['{}', 'null', '{"paid_by_credit":false}', '<html>sign in</html>'])('a repeat answered 200 with %s is no answer: the order stays kept', async (text) => {
+    await lost();
+    raw200 = text;
+    await press();
+    expect(error()).toBe(ATTEMPT_STRINGS.stillNoAnswer);
+    await load();
+    await press();
+    expect(orders).toHaveLength(1);
+    expect(unansweredCheckout('user-1')).toBeNull();
+  });
+
+  describe('asked again however late, and whatever the clock of the browser says', () => {
+    const HOUR = 3600e3;
+    it.each([
+      // browser clock when sent, browser clock and hours at billing when asked
+      ['a day and more later', 0, 25 * HOUR, 25],
+      ['half a year later', 0, 4380 * HOUR, 4380],
+      ['the clock was ten days ahead when it was sent', 240 * HOUR, 25 * HOUR, 25],
+      ['the clock jumped two days ahead after it was sent', 0, 48 * HOUR, 0],
+    ])('%s: one order', async (_name, clockSent, clockAsked, hours) => {
+      const real = Date.now();
+      const clock = vi.spyOn(Date, 'now').mockReturnValue(real + clockSent);
+      await lost(); // paid; its Organization still waits for the start
+      clock.mockReturnValue(real + clockAsked);
+      serverNow = hours;
       await load();
+      await press();
+      expect(sent[1]).toEqual(sent[0]);
+      expect(orders).toHaveLength(1);
+      expect(unansweredCheckout('user-1')).toBeNull();
+    });
+  });
+
+  it('the late answer of one order does not forget the unanswered order of another tab', async () => {
+    balance = 20_000;
+    let answer = () => {};
+    holdCheckout = new Promise((r) => { answer = r; });
+    await load();
+    await press();
+    const other = keepCheckoutAttempt('user-1', { plan_id: 'l', apps: [], addons: [], package_sku: 'plan.l', tenant_id: 'tenant-2' },
+      { id: 'tenant-2', slug: 'two' });
+    answer();
+    await settle();
+    expect(unansweredCheckout('user-1')).toEqual(other);
+  });
+
+  it('the answer to the creation of the Organization is lost: one debit', async () => {
+    balance = 20_000;
+    loseCreateAnswer = true;
+    await load();
+    await press();
+    expect(orders).toHaveLength(0);
+    await press();
+    expect(orders).toHaveLength(1);
+  });
+
+  it('the page says that a paid order starts by itself, also without a press', async () => {
+    await lost();
+    expect(panel()?.textContent).toContain('your Organization starts by itself, also if you never press');
+  });
+
+  describe('signed out with a voucher order that has no answer', () => {
+    async function signedOutAndIn() {
+      await load();
+      await type('GIFT');
       await press();
       loseCheckoutAnswer = false;
-      const entry = 'org-checkout-attempt:user-1';
-      const kept = JSON.parse(localStorage.getItem(entry)!);
-      localStorage.setItem(entry, JSON.stringify({ ...kept, sentAt: kept.sentAt - 24 * 3600 * 1000 }));
+      await logout();
+      const left = Object.keys(localStorage).map((k) => k + '=' + localStorage.getItem(k)).join('\n');
+      expect(left).not.toContain('GIFT');
+      localStorage.setItem('org-token', 'tok-1');
+      localStorage.setItem('org-cart', JSON.stringify(CART));
       await load();
+      expect(panel()?.textContent).toContain(ATTEMPT_STRINGS.signedOut);
     }
 
-    it('paid: its console opens', async () => {
-      await aged();
-      orgs[0].status = 'active';
+    it('paid: the code has left the browser, and the next press opens the order instead of paying again', async () => {
+      vouchers.GIFT = { omr: 20, left: 5 }; // what is left of it would pay three more
+      loseCheckoutAnswer = true;
+      await signedOutAndIn();
       await press();
-      expect(sent).toHaveLength(1);
+      expect(sent[1].key).toBe(sent[0].key);
+      expect(orders).toHaveLength(1);
       expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
       expect(unansweredCheckout('user-1')).toBeNull();
     });
 
-    it('waiting for its payment: the order is free to be placed', async () => {
-      await aged();
+    it('never paid: the page says so, takes nothing from the balance, and the code is typed again', async () => {
+      balance = 20_000; // would pay the order without the voucher
+      vouchers.GIFT = { omr: 20, left: 5 };
+      refuseNext = 503;
+      await signedOutAndIn();
       await press();
-      expect(sent).toHaveLength(1);
-      expect(panel()).toBeNull();
       expect(error()).toBe(ATTEMPT_STRINGS.neverPlaced);
-    });
-
-    it('the list cannot be read: kept, try again', async () => {
-      await aged();
-      orgsFailOnce = true;
+      expect(panel()).toBeNull();
+      expect(orders).toHaveLength(0);
+      await type('GIFT');
       await press();
-      expect(sent).toHaveLength(1);
-      expect(error()).toBe(ATTEMPT_STRINGS.orgsUnread);
-      expect(panel()).not.toBeNull();
+      expect(orders).toMatchObject([{ promo: 'GIFT' }]);
     });
   });
 });
