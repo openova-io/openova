@@ -2,7 +2,7 @@
 Function test of bp-cnpg-pair (docs/RUNBOOKS.md section 4.5). `helm test` runs it.
 
 It is the replication probe the chart carried as templates/tests/test-replication.yaml,
-with the same image and assertions. In the primary region's namespace it passes when:
+with the same assertions. In the primary region's namespace it passes when:
   1. the primary CNPG Cluster reports the condition Ready True;
   2. the CNPG-managed Service <fullname>-primary-mesh exists, so the replica
      region's externalCluster.host resolves;
@@ -15,8 +15,17 @@ It renders only when cnpgPair.enabled on side=primary: every object it judges
 exists only in the primary region (chart 0.2.0 side-gating). It asks the Ready
 condition every 5 seconds until 60 seconds before its bound T,
 functionTest.timeoutSeconds (default 300), the Pod's activeDeadlineSeconds.
-The image is the PostgreSQL image of the Cluster, for pg_isready; the probe also
-runs kubectl and ends with "the image has no kubectl" when the image lacks it.
+
+The probe needs two tools and no image of the chart holds both: pg_isready is in
+the PostgreSQL image of the Cluster, kubectl is not. So the init container copies
+the kubectl binary (one static file) from the image the kit's other function tests
+run in (functionTest.image overrides it) into an emptyDir, and the probe runs in
+the image of the Cluster with that folder first on its PATH. A missing tool ends
+the test with a line that names it.
+
+The primary's own NetworkPolicy (templates/networkpolicy.yaml) admits port 5432
+from named peers only, so the test brings a policy of its own that admits its Pod.
+It renders only beside that policy: alone it would close the primary to everyone else.
 */ -}}
 {{- if and .Values.cnpgPair.enabled (include "cnpg-pair.isPrimarySide" .) }}
 {{- $ft := .Values.functionTest | default dict }}
@@ -73,6 +82,34 @@ roleRef:
   name: {{ .Release.Name }}-function-test
   apiGroup: rbac.authorization.k8s.io
 ---
+{{- if .Values.cnpgPair.networkPolicy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ .Release.Name }}-function-test
+  namespace: {{ .Release.Namespace }}
+  labels:
+    {{- include "cnpg-pair.labels" . | nindent 4 }}
+  annotations:
+    helm.sh/hook: test
+    helm.sh/hook-weight: "-10"
+    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+spec:
+  podSelector:
+    matchLabels:
+      cnpg.io/cluster: {{ include "cnpg-pair.primaryName" . }}
+  policyTypes: ["Ingress"]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels:
+              app.kubernetes.io/instance: {{ .Release.Name }}
+              catalyst.openova.io/function-test: "true"
+      ports:
+        - port: 5432
+          protocol: TCP
+---
+{{- end }}
 apiVersion: v1
 kind: Pod
 metadata:
@@ -88,11 +125,31 @@ spec:
   restartPolicy: Never
   activeDeadlineSeconds: {{ $bound }}
   serviceAccountName: {{ .Release.Name }}-function-test
-  containers:
-    - name: function-test
+  initContainers:
+    - name: tools
       # The harbor-proxy-pull prefix (kyverno glob `*/proxy-*/*`), so a hardened
       # cluster admits the Pod.
-      image: harbor.openova.io/proxy-ghcr/cloudnative-pg/postgresql:16.4-1
+      image: {{ $ft.image | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" | quote }}
+      imagePullPolicy: IfNotPresent
+      resources:
+        requests: {cpu: "10m", memory: "32Mi"}
+        limits: {cpu: "100m", memory: "128Mi"}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 65532
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: {drop: ["ALL"]}
+      volumeMounts: [{name: tools, mountPath: /tools}]
+      command: ["/bin/sh", "-c"]
+      args:
+        - |
+          set -u
+          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+          cp "$(command -v kubectl)" /tools/kubectl || fail "the tools image has no kubectl"
+  containers:
+    - name: function-test
+      image: {{ include "cnpg-pair.imageRef" . | quote }}
       imagePullPolicy: IfNotPresent
       resources:
         requests: {cpu: "10m", memory: "32Mi"}
@@ -104,14 +161,16 @@ spec:
           value: {{ include "cnpg-pair.primaryName" . | quote }}
         - name: MESH
           value: {{ include "cnpg-pair.replicationServiceName" . | quote }}
-      volumeMounts: [{name: tmp, mountPath: /tmp}]
+      volumeMounts: [{name: tmp, mountPath: /tmp}, {name: tools, mountPath: /tools, readOnly: true}]
       command: ["/bin/bash", "-c"]
       args:
         - |
           set -u
           fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+          export PATH="/tools:${PATH}"
+          [ -x /tools/kubectl ] || fail "the init container left no /tools/kubectl"
+          command -v pg_isready >/dev/null 2>&1 || fail "the PostgreSQL image has no pg_isready"
           {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 10 }}
-          command -v kubectl >/dev/null 2>&1 || fail "the image has no kubectl"
           NS="$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace)"
           echo "[function-test] waiting for the primary Cluster ${PRIMARY} to report Ready True ..."
           ready=""
@@ -129,5 +188,5 @@ spec:
           [ "${ann}" = "true" ] || fail "the Service ${MESH} does not carry service.cilium.io/global=true (got '${ann}')"
           pg_isready -h "${PRIMARY}-rw.${NS}.svc.cluster.local" -p 5432 -t 30 >/tmp/answer 2>&1 || fail "pg_isready against ${PRIMARY}-rw.${NS}.svc.cluster.local:5432 failed: $(tr '\n' ' ' </tmp/answer | cut -c1-160)"
           echo "FUNCTION-TEST pass {{ .Chart.Name }} the primary Cluster ${PRIMARY} is Ready, its global Service ${MESH} exists and its -rw endpoint accepts connections"
-  volumes: [{name: tmp, emptyDir: {}}]
+  volumes: [{name: tmp, emptyDir: {}}, {name: tools, emptyDir: {}}]
 {{- end }}
