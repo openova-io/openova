@@ -109,7 +109,9 @@ spec:
 {{- /*
 Every region but the primary: the Service model-gateway alone, ClusterIP,
 published to the mesh with the ports of the primary's. It has no local
-endpoint, so Cilium sends its callers to the primary region's gateway.
+endpoint, so Cilium sends its callers to the primary region's gateway. While
+the gateway is published, the HTTPRoute of this region (httproute.yaml) reaches
+the listener children through its second port.
 */}}
 apiVersion: v1
 kind: Service
@@ -129,6 +131,12 @@ spec:
       port: 8080
       targetPort: 8080
       protocol: TCP
+    {{- if .Values.publish.enabled }}
+    - name: children
+      port: 8081
+      targetPort: 8081
+      protocol: TCP
+    {{- end }}
   selector:
     {{- include "model-gateway.proxyLabel" . | nindent 4 }}
 {{- end }}

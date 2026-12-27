@@ -26,6 +26,7 @@ import (
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite/fake"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/auth"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/provisioner"
 )
 
 const testFQDN = "t1.example.org"
@@ -1059,6 +1060,34 @@ func TestRevokeAndCheck(t *testing.T) {
 	}
 	if _, _, ok := h.registry(t, org); ok || len(h.git.Commits()) != 4 {
 		t.Fatalf("the registry file outlived its last entry (%d commits)", len(h.git.Commits()))
+	}
+}
+
+// TestWipeAfterTheOfferWentOff: with the route's own issuer, revoker and
+// checker, a child that is wiped while the offer is off (AIP-623) leaves no
+// registered key, and a parent without a registry is told apart by
+// provisioner.ErrNoModelKeyRegistry.
+func TestWipeAfterTheOfferWentOff(t *testing.T) {
+	ctx := context.Background()
+	const id = "0123456789abcdef"
+	h := newHarness(t)
+	provisioner.SetModelKeyRevoker(h.route.Revoke)
+	t.Cleanup(func() { provisioner.SetModelKeyRevoker(nil) })
+	t.Setenv("CATALYST_TOFU_WORKDIR", t.TempDir())
+	key, err := h.route.Issue(ctx, childFQDN, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("CATALYST_MODEL_GATEWAY_URL", "")
+	if err := provisioner.RevokeModelKey(ctx, provisioner.Request{SovereignFQDN: childFQDN, DeploymentID: id}); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := h.route.Check(ctx, childFQDN, id, key); ok || err != nil {
+		t.Fatalf("the wiped child's key after the wipe: registered %v, %v; want false", ok, err)
+	}
+	h.route.Intent = func() (intent.Deps, error) { return intent.Deps{}, errors.New("no cluster of its own") }
+	if err := h.route.Revoke(ctx, childFQDN, id); !errors.Is(err, provisioner.ErrNoModelKeyRegistry) || !strings.Contains(err.Error(), "no cluster of its own") {
+		t.Fatalf("Revoke without a registry = %v, want ErrNoModelKeyRegistry and its reason", err)
 	}
 }
 

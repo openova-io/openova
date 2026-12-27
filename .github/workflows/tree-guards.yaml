@@ -517,6 +517,7 @@ jobs:
       # edge-hosts renders the kit twice more, with the value set of each control plane of a
       # two-region install, under the same Helm; the dependency builds of the render above stay
       # in the checkout (charts/ of each chart, ignored by git), so each render only templates.
+      # Both have the offer of the model gateway on, which adds a public hostname (AIP-623).
       - name: 'edge-hosts | Tests of the guard (every rule can fail)'
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: cd tools/guards && go test -count=1 ./cmd/edge-hosts
@@ -524,9 +525,9 @@ jobs:
         if: ${{ !cancelled() && github.event_name != 'workflow_dispatch' }}
         run: |
           mkdir "$RUNNER_TEMP/edge-primary" "$RUNNER_TEMP/edge-secondary"
-          KIT_VALUE_SETS=tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-primary.env \
+          KIT_VALUE_SETS=tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-primary.env+tests/fixtures/variables/model-plane-offer.env \
             KIT_RENDER_DIR="$RUNNER_TEMP/edge-primary" bash scripts/check-freshprov-image-registry.sh --list-images > /dev/null
-          KIT_VALUE_SETS=tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env \
+          KIT_VALUE_SETS=tests/fixtures/variables/today.env+tests/fixtures/variables/two-region-secondary.env+tests/fixtures/variables/model-plane-offer.env \
             KIT_RENDER_DIR="$RUNNER_TEMP/edge-secondary" bash scripts/check-freshprov-image-registry.sh --list-images > /dev/null
           cd tools/guards && go run ./cmd/edge-hosts -primary "$RUNNER_TEMP/edge-primary" -secondary "$RUNNER_TEMP/edge-secondary"
       # kit-policies renders the kit once more, under the same Helm and on the same dependency

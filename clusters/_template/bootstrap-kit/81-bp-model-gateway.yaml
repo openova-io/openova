@@ -24,7 +24,8 @@
 # Every region installs it. The primary region runs the gateway, the meter and
 # the stub; every other region renders only the Service model-gateway
 # (secondary renders "true" there from SECONDARY_HR_SUSPEND), published to the
-# mesh, which reaches the primary's gateway: one model plane per Sovereign.
+# mesh, which reaches the primary's gateway: one model plane per Sovereign. While
+# the offer below is on, every region also renders the route to it.
 #
 # The values below are the alias document. A change of back end or alias is a
 # commit to this file (the switch-over to self-hosted serving is one).
@@ -203,8 +204,9 @@ spec:
       natsURL: nats://nats-jetstream.nats-system.svc.cluster.local:4222
       eventSource: model-gateway/${SOVEREIGN_FQDN}/${SOVEREIGN_REGION_KEY:-}
     # The route that publishes this gateway to this Sovereign's children. The
-    # same key gives catalyst-api the address in slot 13 (ADR-0051), so the
-    # route and the virtual keys come and go together.
+    # same key gives catalyst-api the address in slot 13 (ADR-0051). Every region
+    # has the route, so the key is set in every region. Off closes the route and
+    # ends the issue of keys; it does not revoke the keys already given.
     publish:
       enabled: ${MODEL_PLANE_OFFER:=false}
       hostname: models.${SOVEREIGN_FQDN}
