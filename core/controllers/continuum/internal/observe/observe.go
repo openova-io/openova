@@ -449,8 +449,8 @@ func (p Peers) Fetch(ctx context.Context, region string, targets []Target) (map[
 	return body.Members, body.Reboot, nil
 }
 
-// peerStandbyWait bounds one peer lookup made inside GET /v1/serving: the
-// asking application-controller waits 3 s for the whole answer.
+// peerStandbyWait bounds one peer lookup made inside GET /v1/serving, whose
+// whole answer has serving.AnswerBudget.
 const peerStandbyWait = 2 * time.Second
 
 // Standbys is this region's serving.StandbyLookup: a named synchronous
@@ -509,7 +509,9 @@ type ServingResponse struct {
 // ServingHandler serves this region's functional Serving verdict for one
 // member: GET /v1/serving?namespace=<ns>&app=<app>[&path=<healthPath>]
 // [&helmRelease=<ns>/<name>]. Read-only (lists, gets, one HTTP GET per route
-// through this region's own gateway).
+// through this region's own gateway). It answers within serving.AnswerBudget,
+// which the asking side outwaits: what was not checked by then is Unknown and
+// named in the message.
 func ServingHandler(o *Observer) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method != http.MethodGet {
@@ -533,8 +535,10 @@ func ServingHandler(o *Observer) http.Handler {
 			http.Error(w, "path must start with /", http.StatusBadRequest)
 			return
 		}
+		ctx, cancel := context.WithTimeout(r.Context(), serving.AnswerBudget)
+		defer cancel()
 		w.Header().Set("Content-Type", "application/json")
-		_ = json.NewEncoder(w).Encode(ServingResponse{Region: o.Region, Verdict: o.ServingOf(r.Context(), t, path)})
+		_ = json.NewEncoder(w).Encode(ServingResponse{Region: o.Region, Verdict: o.ServingOf(ctx, t, path)})
 	})
 }
 

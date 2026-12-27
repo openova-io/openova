@@ -4,10 +4,13 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/openova-io/openova/core/controllers/pkg/serving"
 )
 
 // DefaultPeerObserverURLTemplate — each region's Continuum serves its view of
@@ -25,7 +28,19 @@ type peerClusterStatus struct {
 	Phase   string `json:"phase"`
 }
 
+// peerObserverHTTP asks for one Cluster's state, a single read over there.
 var peerObserverHTTP = &http.Client{Timeout: 3 * time.Second}
+
+// peerServingHTTP asks for a region's Serving verdict. The region probes its
+// routes for it, so the answer may take serving.AnswerBudget; the connection
+// alone has the short limit of its dialer.
+var peerServingHTTP = newPeerServingHTTP(&net.Dialer{Timeout: serving.AskConnectTimeout})
+
+func newPeerServingHTTP(d *net.Dialer) *http.Client {
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.DialContext = d.DialContext
+	return &http.Client{Transport: tr, Timeout: serving.AskTimeout}
+}
 
 // observeStandbyInPeers asks every peer region's Continuum observer for the
 // named Cluster. A synchronous standby of a two-region pair lives in the
