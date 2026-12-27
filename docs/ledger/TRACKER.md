@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-27T15:00:02Z` |
+| Last refreshed | `2026-12-27T15:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-27T15:02 | [#11471](https://github.com/openova-io/openova/pull/11471) | #7087 | docs(plan): sixteen tasks found this evening, and SVC-620 sa |
 | 2026-12-27T14:36 | [#11469](https://github.com/openova-io/openova/pull/11469) | #7087 | fix(openbao): a second region's certificate requests wait fo |
 | 2026-12-27T14:31 | [#11467](https://github.com/openova-io/openova/pull/11467) | #7087 | docs(plan): 22 more merged repairs carry their merge commit |
 | 2026-12-27T14:30 | [#11466](https://github.com/openova-io/openova/pull/11466) | #7087 | docs(plan): nine tasks found today and the right size of thi |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-27T06:50 | [#11440](https://github.com/openova-io/openova/pull/11440) | #7087 | fix(bootstrap-kit): a first-boot Job waits for a late neighb |
 | 2026-12-27T06:41 | [#11439](https://github.com/openova-io/openova/pull/11439) | #11423 | fix(notification): the chart pins the image with the repaire |
 | 2026-12-27T06:22 | [#11438](https://github.com/openova-io/openova/pull/11438) | #7087 | docs(plan): three repairs found on a standing pair on 27 Dec |
-| 2026-12-27T06:25 | [#11437](https://github.com/openova-io/openova/pull/11437) | #7087 | fix(catalyst-api): a new Sovereign keeps the links between i |
 
 ---
 
