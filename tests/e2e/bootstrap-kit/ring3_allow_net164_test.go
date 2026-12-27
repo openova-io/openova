@@ -287,7 +287,16 @@ var n164Edges = []n164Edge{
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 443},
 	{from: "catalyst-system", to: "entity:kube-apiserver", port: 6443},
 	{from: "catalyst-system", to: "entity:remote-node", port: 6443},
+	// The serving probes of the Application controller and of the continuum
+	// observer dial the gateway at the load balancer addresses in its Service's
+	// status, a node's address among them, on either listener port
+	// (core/controllers/pkg/serving/gateway_address.go).
 	{from: "catalyst-system", to: "entity:ingress", port: 443},
+	{from: "catalyst-system", to: "entity:ingress", port: 8443},
+	{from: "catalyst-system", to: "entity:host", port: 443},
+	{from: "catalyst-system", to: "entity:host", port: 8443},
+	{from: "catalyst-system", to: "entity:remote-node", port: 443},
+	{from: "catalyst-system", to: "entity:remote-node", port: 8443},
 	{from: "catalyst-system", to: "dns:pool.openova.io", port: 443},
 	{from: "catalyst-system", to: "dns:mail." + n164FQDN, port: 587},
 	{from: "catalyst-system", to: "platform", port: 587},
