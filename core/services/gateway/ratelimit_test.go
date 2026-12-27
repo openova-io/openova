@@ -58,7 +58,8 @@ func TestClientIP_TrustedPeerHonoursXForwardedFor(t *testing.T) {
 	}
 }
 
-func TestClientIP_TrustedPeerPrefersXRealIP(t *testing.T) {
+// The platform's gateway passes X-Real-IP on as the client sent it.
+func TestClientIP_TrustedPeerIgnoresXRealIP(t *testing.T) {
 	trusted := parseTrustedProxies("10.42.0.0/16")
 
 	req := httptest.NewRequest(http.MethodGet, "/", nil)
@@ -67,8 +68,49 @@ func TestClientIP_TrustedPeerPrefersXRealIP(t *testing.T) {
 	req.Header.Set("X-Forwarded-For", "192.0.2.1")
 
 	got := clientIP(req, trusted)
-	if got != "203.0.113.10" {
-		t.Fatalf("X-Real-IP should take precedence: got %q, want %q", got, "203.0.113.10")
+	if got != "192.0.2.1" {
+		t.Fatalf("X-Real-IP is the client's own word: got %q, want %q", got, "192.0.2.1")
+	}
+
+	req.Header.Del("X-Forwarded-For")
+	if got := clientIP(req, trusted); got != "10.42.0.174" {
+		t.Fatalf("X-Real-IP alone: got %q, want the peer", got)
+	}
+}
+
+// Header lines of one name are one list: the line a client sent comes first.
+func TestClientIP_ReadsEveryXForwardedForLine(t *testing.T) {
+	trusted := parseTrustedProxies("10.42.0.0/16")
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	req.RemoteAddr = "10.42.0.174:54321"
+	req.Header.Add("X-Forwarded-For", "203.0.113.10")
+	req.Header.Add("X-Forwarded-For", "192.0.2.1")
+
+	if got := clientIP(req, trusted); got != "192.0.2.1" {
+		t.Fatalf("two header lines: got %q, want the last hop %q", got, "192.0.2.1")
+	}
+}
+
+// What an upstream counts by is the address the gateway found, never one the
+// client wrote.
+func TestProxyHandsOnOnlyTheAddressItVouchesFor(t *testing.T) {
+	var got http.Header
+	upstream := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { got = r.Header }))
+	defer upstream.Close()
+	ph := NewProxyHandler([]Route{{PathPrefix: "/api/auth/", Upstream: upstream.URL, Public: true}}, nil, parseTrustedProxies("10.42.0.0/16"))
+
+	req := httptest.NewRequest(http.MethodPost, "/api/auth/send-code", nil)
+	req.RemoteAddr = "10.42.0.174:54321"
+	req.Header.Set("X-Real-IP", "203.0.113.10")
+	req.Header.Set("X-Forwarded-For", "203.0.113.11, 192.0.2.1")
+	ph.ServeHTTP(httptest.NewRecorder(), req)
+
+	if xff := got.Get("X-Forwarded-For"); xff != "192.0.2.1, 10.42.0.174" {
+		t.Errorf("X-Forwarded-For at the upstream = %q", xff)
+	}
+	if xri := got.Get("X-Real-IP"); xri != "" {
+		t.Errorf("X-Real-IP at the upstream = %q, want none", xri)
 	}
 }
 

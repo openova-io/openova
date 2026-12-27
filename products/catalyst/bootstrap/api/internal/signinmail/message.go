@@ -88,7 +88,7 @@ func Send(to, pin string) error {
 	}
 	mail, notice := wayOf(context.Background(), to)
 	if notice {
-		return sendPinNotice(to, pin)
+		return sendPinNotice(to, pin, "")
 	}
 	if mail.Refused != nil {
 		return fmt.Errorf("sign-in mail: refused: %w", mail.Refused)
@@ -121,7 +121,8 @@ var ErrNotCarried = errors.New("no notification service carries codes to this ad
 // SendNotice sends the code through the notification service, on the way Send
 // takes, and answers ErrNotCarried where Send would use the mail server. It is
 // for a caller with a mail text of its own (internal/signinrelay): Send's mail
-// names the page of the console.
+// names the page of the console. Its codes count against the storefront's own
+// allowance at the service, so a crowd there leaves the console's alone.
 func SendNotice(to, pin string) error {
 	if len(pin) != 6 {
 		return errors.New("sign-in mail: pin must be 6 digits")
@@ -129,7 +130,7 @@ func SendNotice(to, pin string) error {
 	if _, notice := wayOf(context.Background(), to); !notice {
 		return ErrNotCarried
 	}
-	return sendPinNotice(to, pin)
+	return sendPinNotice(to, pin, "storefront")
 }
 
 // wayOf says whether the notification service carries a code to this address,

@@ -104,6 +104,8 @@ func (ph *ProxyHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if xff := clientIP(r, ph.trustedProxies); xff != "" {
 			r.Header.Set("X-Forwarded-For", xff)
 		}
+		// The client's own word about its address goes no further.
+		r.Header.Del("X-Real-IP")
 		// X-Request-ID is already set by the RequestID middleware.
 
 		proxy := ph.proxies[route.Upstream]

@@ -30,14 +30,14 @@ func main() {
 	redeemRateLimit := getEnvInt("REDEEM_RATE_LIMIT", 5)
 	redeemRateWindow := getEnvInt("REDEEM_RATE_WINDOW_SEC", 10)
 	// Trusted proxy CIDRs are consulted when deciding whether to honour
-	// X-Forwarded-For / X-Real-IP headers. Defaults to the k3s pod CIDR so
-	// Traefik (which sits in that subnet) is trusted but direct callers
-	// from outside the cluster are not.
+	// X-Forwarded-For. Defaults to the pod range of the first region, where the
+	// platform's gateway answers from; direct callers from outside the cluster
+	// are not trusted.
 	trustedProxies := parseTrustedProxies(getEnv("GATEWAY_TRUSTED_PROXIES", "10.42.0.0/16"))
 	if len(trustedProxies) == 0 {
 		log.Printf("warning: GATEWAY_TRUSTED_PROXIES empty — forwarded-IP headers will be ignored for all callers")
 	} else {
-		log.Printf("gateway: trusting X-Forwarded-For / X-Real-IP from %d CIDR(s)", len(trustedProxies))
+		log.Printf("gateway: trusting X-Forwarded-For from %d CIDR(s)", len(trustedProxies))
 	}
 
 	// Service URLs (all in same K8s namespace).

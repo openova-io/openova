@@ -55,4 +55,9 @@ is "mounts" "$ctr.volumeMounts | to_json(0)" '[{"name":"catalyst-api-token","mou
 is "token file" "$ctr.env[] | select(.name == \"CATALYST_API_TOKEN_FILE\") | .value" "/var/run/secrets/catalyst-api/token" gw.yaml
 is "catalyst-api" "$ctr.env[] | select(.name == \"CATALYST_API_URL\") | .value" "http://catalyst-api.catalyst-system.svc.cluster.local:8080" gw.yaml
 
+echo "[gateway-org-stream] Case 6: the proxy of every region is believed about the client's address"
+# Region i has the pod range 10.(42+i).0.0/16 (infra/providers). A proxy outside
+# the list counts as the client itself: all customers would share one limit.
+is "trusted proxies" "$ctr.env[] | select(.name == \"GATEWAY_TRUSTED_PROXIES\") | .value" "10.40.0.0/13" gw.yaml
+
 echo "PASS: only the gateway pods of org-services reach catalyst-api, on TCP 8080 only, with the token they read"

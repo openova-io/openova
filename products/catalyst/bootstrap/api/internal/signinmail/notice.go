@@ -59,7 +59,10 @@ type signinNoticeValues struct {
 // wait. ErrUnconfirmed is an unknown outcome. Any other error is definite: the
 // service refused the request or says that the notice failed, or nothing was
 // sent. No error text holds the code or the address.
-func sendPinNotice(to, pin string) error {
+//
+// allowance names the share of this Sovereign's limit at the service that the
+// code counts against, "" = the common one.
+func sendPinNotice(to, pin, allowance string) error {
 	client := notifycallers.FromEnv(os.Getenv)
 	if client == nil {
 		return fmt.Errorf("sign-in notice: MAIL_MODE is parent and %s is not set", notifycallers.EnvURL)
@@ -83,12 +86,12 @@ func sendPinNotice(to, pin string) error {
 	// was sent; with one the service may have taken the notice, whatever error
 	// followed. net/http may repeat a request by itself, which counts too.
 	var conns atomic.Int32
-	status, answer, err := postSigninNotice(client, key, body, &conns)
+	status, answer, err := postSigninNotice(client, key, allowance, body, &conns)
 	if err != nil {
 		// The same key makes the repeat safe: the service sends one mail. It must
 		// not wait on the connection that did not answer.
 		client.HTTP.CloseIdleConnections()
-		status, answer, err = postSigninNotice(client, key, body, &conns)
+		status, answer, err = postSigninNotice(client, key, allowance, body, &conns)
 		if err != nil {
 			err = fmt.Errorf("sign-in notice: %w", err)
 			if conns.Load() > 0 {
@@ -101,7 +104,7 @@ func sendPinNotice(to, pin string) error {
 }
 
 // postSigninNotice does one POST and reads the whole answer.
-func postSigninNotice(client *notifycallers.Client, key string, body []byte, conns *atomic.Int32) (int, []byte, error) {
+func postSigninNotice(client *notifycallers.Client, key, allowance string, body []byte, conns *atomic.Int32) (int, []byte, error) {
 	token, err := client.Token()
 	if err != nil {
 		return 0, nil, err
@@ -121,6 +124,9 @@ func postSigninNotice(client *notifycallers.Client, key string, body []byte, con
 	req.Header.Set("Authorization", "Bearer "+token)
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Prefer", fmt.Sprintf("wait=%d", int(signinNoticeWait.Seconds())))
+	if allowance != "" {
+		req.Header.Set("Notice-Allowance", allowance)
+	}
 	resp, err := client.HTTP.Do(req)
 	if err != nil {
 		return 0, nil, err

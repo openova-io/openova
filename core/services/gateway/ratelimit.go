@@ -170,17 +170,21 @@ func remoteIP(r *http.Request) net.IP {
 
 // clientIP returns the originating client IP for rate-limiting / logging.
 //
-// Security model: X-Forwarded-For / X-Real-IP are trivially forged by any
-// caller that can reach the gateway directly. Honoring them unconditionally
-// lets an attacker rotate a fresh rate-limit bucket per request by setting
-// a random header value. Therefore the forwarded headers are ONLY consulted
-// when r.RemoteAddr belongs to a trusted-proxy CIDR (e.g. the Traefik pod
-// subnet). Otherwise we fall back to the transport-level RemoteAddr.
+// Security model: X-Forwarded-For is trivially forged by any caller that can
+// reach the gateway directly. Honoring it unconditionally lets an attacker
+// rotate a fresh rate-limit bucket per request by setting a random header
+// value. Therefore it is ONLY consulted when r.RemoteAddr belongs to a
+// trusted-proxy CIDR (the pod range the platform's gateway answers from).
+// Otherwise we fall back to the transport-level RemoteAddr.
+//
+// X-Real-IP is never read: the platform's gateway does not write it, it passes
+// on what the client sent.
 //
 // When XFF is trusted, we walk the list right-to-left and return the first
 // address that is NOT itself a trusted proxy — that is the untrusted-most hop
 // and is what a legitimate reverse-proxy chain would consider the true client.
-// This is the same algorithm Traefik, nginx, and Go's httputil use.
+// The platform's gateway appends the address it saw, so what a client wrote
+// itself stands further left, in the same header line or in one before it.
 func clientIP(r *http.Request, trustedProxies []*net.IPNet) string {
 	rip := remoteIP(r)
 
@@ -193,14 +197,8 @@ func clientIP(r *http.Request, trustedProxies []*net.IPNet) string {
 		return r.RemoteAddr
 	}
 
-	// Direct peer is a trusted proxy. Consider X-Real-IP first (single value,
-	// simpler) then X-Forwarded-For (chain).
-	if xri := strings.TrimSpace(r.Header.Get("X-Real-IP")); xri != "" {
-		if ip := net.ParseIP(xri); ip != nil {
-			return ip.String()
-		}
-	}
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
+	// Direct peer is a trusted proxy.
+	if xff := strings.Join(r.Header.Values("X-Forwarded-For"), ","); xff != "" {
 		parts := strings.Split(xff, ",")
 		// Walk right-to-left: each entry is a hop closer to the client.
 		for i := len(parts) - 1; i >= 0; i-- {
@@ -217,7 +215,7 @@ func clientIP(r *http.Request, trustedProxies []*net.IPNet) string {
 			}
 		}
 		// All hops were trusted proxies — use the left-most entry as a best
-		// effort (matches Traefik/nginx behaviour).
+		// effort.
 		first := strings.TrimSpace(parts[0])
 		if ip := net.ParseIP(first); ip != nil {
 			return ip.String()
