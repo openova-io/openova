@@ -174,17 +174,15 @@ spec:
               mountPath: /var/run/secrets/organizations-db
               readOnly: true
       volumes:
-        # The login CNPG writes for the owner of the bundled Cluster, the one billing, auth and
-        # FerretDB use. Optional: the pod starts without it, and the kubelet adds the files later.
+        # The login of the database's own role, not the one billing, auth and FerretDB share
+        # (organizations-database.yaml). The kubelet waits with the pod until OpenBao holds it;
+        # during an upgrade the running pod serves on until then.
         - name: organizations-db
-          secret:
-            secretName: {{ .Values.orgPostgres.credentialSecret | default (printf "%s-app" (.Values.orgPostgres.cluster.name | default "org-pg")) }}
-            optional: true
-            items:
-              - key: username
-                path: username
-              - key: password
-                path: password
+          csi:
+            driver: secrets-store.csi.k8s.io
+            readOnly: true
+            volumeAttributes:
+              secretProviderClass: organizations-db
           {{- end }}
 ---
 apiVersion: v1
