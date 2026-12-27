@@ -153,11 +153,9 @@ func admitUnowned(h *Handler, w http.ResponseWriter, r *http.Request, id string)
 	return false
 }
 
-// readableHere asks the owner check for a read on a parent, which holds the
-// records of many owners. A Sovereign holds its own alone, and whoever its
-// session middleware and OrgScopeGuard let through may read it, a viewer too.
-// Never for a write, a credential or a raw machine log: those ask
-// checkOwnership (or a tier) on a Sovereign as well.
+// readableHere admits a read: on a parent, which holds many owners' records,
+// the owner; on a Sovereign whoever OrgScopeGuard let through, a viewer too.
+// A write, a credential or a raw machine log asks checkOwnership instead.
 func readableHere(h *Handler, w http.ResponseWriter, r *http.Request, dep *Deployment) bool {
 	return isChroot() || h.checkOwnership(w, r, dep)
 }

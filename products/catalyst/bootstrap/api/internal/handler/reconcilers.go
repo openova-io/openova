@@ -63,11 +63,9 @@ const (
 )
 
 // resolveReconcilerDeployment loads the deployment for a reconciler request
-// and asks admit: readableHere for a read, checkOwnership for an action.
-// Returns the Deployment, or nil after having already written the 404/403
-// response. Mirrors the RetryJob lookup
-// (chrootEnsureDeployment first so the Sovereign-side catalyst-api serves
-// its imported deployment by id).
+// and asks admit: readableHere for a read, checkOwnership for an action. Nil
+// means the 404/403 is written. Mirrors the RetryJob lookup: a Sovereign's
+// catalyst-api serves its imported deployment by id (chrootEnsureDeployment).
 func (h *Handler) resolveReconcilerDeployment(w http.ResponseWriter, r *http.Request, depID string,
 	admit func(*Handler, http.ResponseWriter, *http.Request, *Deployment) bool) *Deployment {
 	dep := h.chrootEnsureDeployment(depID)

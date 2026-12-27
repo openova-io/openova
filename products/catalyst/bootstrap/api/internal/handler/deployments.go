@@ -2054,9 +2054,8 @@ func (h *Handler) GetDeployment(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "deployment not found", http.StatusNotFound)
 		return
 	}
-	// Issue #689 — on a parent the owner alone reads it: 404 (not 403) on
-	// mismatch, so the existence of someone else's deployment is never leaked.
-	// On a Sovereign every signed-in viewer reads the installation (CTL-613).
+	// Issue #689 — on a parent another owner gets 404 (not 403), so existence
+	// is never leaked. On a Sovereign every signed-in viewer reads (CTL-613).
 	if !readableHere(h, w, r, dep) {
 		return
 	}
@@ -2129,9 +2128,8 @@ func (h *Handler) StreamLogs(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "deployment not found", http.StatusNotFound)
 		return
 	}
-	// Issue #689 — ownership check BEFORE any SSE bytes are written. Once
-	// the response is hijacked into text/event-stream mode the helper's
-	// JSON 404 path can't fire, so this MUST happen before the SSE headers.
+	// Issue #689 — this MUST happen before the SSE headers: once the response
+	// is in text/event-stream mode the helper's JSON 404 path can't fire.
 	if !readableHere(h, w, r, dep) {
 		return
 	}
