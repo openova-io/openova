@@ -47,7 +47,8 @@
 #     (an Organization's namespace);
 #   - the Substrate controller (ate-controller) keeps cluster-wide reads; its
 #     writes of Deployments, ServiceAccounts, NetworkPolicies, Pods and
-#     WorkerPools are granted per Organization namespace only.
+#     WorkerPools are granted per Organization only: in its namespace and in
+#     the namespace of its workers.
 #
 # No NodePort: every Service of the Substrate is ClusterIP (upstream).
 ---
@@ -331,7 +332,8 @@ spec:
               metadata:
                 name: k8s-credential-provider-secret-reader
           # The Substrate controller keeps cluster-wide reads; its writes are
-          # bound per Organization namespace (ate-controller-agent-space-writer).
+          # bound per Organization, in its namespace and its workers' namespace
+          # (ate-controller-agent-space-writer).
           # The rules of a ClusterRole have no merge key: this list replaces
           # upstream's whole.
           - patch: |
@@ -944,8 +946,10 @@ subjects:
     name: catalyst-organization-controller
     namespace: catalyst-system
 ---
-# The Substrate controller's writes, bound by the Organization controller in an
-# Organization's namespace only (RoleBinding ate-controller-agent-space).
+# The Substrate controller's writes, bound per Organization only (RoleBinding
+# ate-controller-agent-space): by the Organization controller in the
+# Organization's namespace, and beside the namespace of its workers in the
+# region file that controller renders and Flux applies.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -977,7 +981,8 @@ rules:
 ---
 # The Organization controller's rights over an Organization's agent space:
 # the two RoleBindings in each Organization's namespace, and nothing it could
-# bind beyond the two roles named.
+# bind beyond the two roles named. It reads a WorkerPool to say whether the
+# Organization's workers run, and writes none.
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
@@ -996,6 +1001,9 @@ rules:
       - k8s-credential-provider-secret-reader
   - apiGroups: [""]
     resources: [namespaces]
+    verbs: [get]
+  - apiGroups: [ate.dev]
+    resources: [workerpools]
     verbs: [get]
 ---
 apiVersion: rbac.authorization.k8s.io/v1

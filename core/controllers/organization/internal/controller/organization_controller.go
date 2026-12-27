@@ -1205,7 +1205,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		conds = append(conds, ownCond)
 	}
 	// The agent runtime is read back from its release and is no part of Ready.
-	conds = append(conds, r.agentRuntimeCondition(ctx, org.Spec.Slug, runtimeInputs))
+	runtimeCond := r.agentRuntimeCondition(ctx, org.Spec.Slug, runtimeInputs)
+	conds = append(conds, runtimeCond)
 	desired := orgapi.OrganizationStatus{
 		VCluster: vclusterStatusFor(org.Spec.Slug, r.HostCluster, vcPhase),
 		KeycloakGroup: orgapi.KeycloakGroupStatus{
@@ -1251,6 +1252,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	// the Org converges to Ready=True once the artifacts are genuinely there.
 	// A pending owner grant sets no timer: the create of the grant Flux
 	// applies enqueues the Organization (organization_watches.go).
+	//
+	// The workers of the agent runtime are looked at again after a minute while
+	// they are awaited: a watch of WorkerPools would keep the controller from
+	// starting on a Sovereign whose kit does not serve that kind. Nothing is
+	// asked once they are ready.
+	if agentWorkersAwaited(runtimeCond) {
+		after := agentWorkersRequeue
+		if stopLifts > 0 {
+			after = min(after, stopLifts+time.Second)
+		}
+		return ctrl.Result{RequeueAfter: after}, nil
+	}
 	if !vcReady || consoleServingDegraded ||
 		!postconditions.complete() || len(postconditions.Unverifiable) > 0 {
 		return ctrl.Result{RequeueAfter: 10 * time.Minute}, nil

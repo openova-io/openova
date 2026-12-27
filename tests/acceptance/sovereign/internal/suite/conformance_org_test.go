@@ -2,6 +2,7 @@ package suite
 
 import (
 	"context"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -131,6 +132,28 @@ func TestConformanceOrg_StopsTheCheck(t *testing.T) {
 		rec, ran, _, _ := conformanceRun(t, aipG22ID, conformanceKubectl(t, object, object), map[string][]string{fixtureList: {conformanceDone}})
 		if ran != 0 || len(rec.errs) != 1 || !strings.Contains(rec.errs[0], want) {
 			t.Errorf("ran %d, errors %v, want %q", ran, rec.errs, want)
+		}
+	}
+}
+
+// The run of the checks makes the Organization in the cloud: without a console
+// session its step fails and the check does not run. Elsewhere the check runs
+// as it is.
+func TestConformanceOrg_ARunInTheCloudMakesItFirst(t *testing.T) {
+	for _, id := range []string{aipG04ID, aipG08ID} {
+		for in, want := range map[RunIn]int{RunInCloud: 0, RunInSelf: 1} {
+			ran := 0
+			r := &runner{out: io.Discard, run: &Run{Mode: "run"}}
+			cc := &CheckContext{RunIn: in}
+			r.runChecks(context.Background(), &Manifest{Checks: []ManifestCheck{entry(id, StateRequired, "cloud")}},
+				[]Check{conformanceInner{id: id, ran: &ran}}, cc, true)
+			if ran != want || len(r.run.Steps) != 1 {
+				t.Fatalf("%s in %s: the check ran %d times, want %d; %d steps", id, in, ran, want, len(r.run.Steps))
+			}
+			first := r.run.Steps[0].Name
+			if made := strings.Contains(first, "the Organization "+aipG07Org+" exists"); made != (in == RunInCloud) {
+				t.Errorf("%s in %s: the first step is %q", id, in, first)
+			}
 		}
 	}
 }

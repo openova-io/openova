@@ -63,8 +63,8 @@ func AgentWorkerNamespace(slug string) string { return agentWorkerNamespacePrefi
 var agentRuntime = retiringRelease{
 	Release: AgentRuntimeRelease,
 	Scope: platformScopeSelectors{
-		InstanceReleases:    []string{AgentRuntimeRelease},
-		CNPGClusterSuffixes: []string{"kagent-postgres"},
+		InstanceReleases: []string{AgentRuntimeRelease},
+		CNPGClusters:     []string{"kagent-postgres"},
 	},
 	Stack: []platformStackWorkload{
 		{

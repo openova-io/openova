@@ -47,7 +47,7 @@ Once per cluster, in `ate-system`: the kagent and Substrate CRDs (kept when the 
 | `auth.mode` | the mode of the controller's API: `trusted-proxy` (default) or `insecure`, which also admits `ate-system` on 8083 |
 | `auth.trustedProxy` | `{namespace, podLabels}` of the verifier, the one user-facing caller admitted on 8083 in `trusted-proxy` mode; none by default, and then no user-facing caller is admitted (fail closed) |
 | `workerPool.replicas` | the workers of the pool, 1 to 10 |
-| `workerPool.namespace` | the namespace the workers run in; empty (default) = the release's own. The Organization controller gives a namespace of its own to each Organization's workers, because the gVisor worker needs capabilities and host paths that the Pod Security level of an Organization's namespace refuses. The release does not make the namespace |
+| `workerPool.namespace` | the namespace the workers run in; empty (default) = the release's own. The Organization controller gives a namespace of its own to each Organization's workers, because the gVisor worker needs capabilities and host paths that the Pod Security level of an Organization's namespace refuses. The release does not make the namespace: the Organization controller renders it together with the RoleBinding that lets the Substrate controller write in it, and the Organization's runtime is Ready only when the WorkerPool there reports its replicas |
 | `conformanceProbe.alias` | the probe's alias, one of `aliases` |
 | `networkPolicy.enabled` | the two CiliumNetworkPolicies, `true` by default |
 | `substrate.*`, `substrate-atelet.*`, `substrate-podcert.*` | the upstream charts' values for the cluster release, those of spike AIP-031 |

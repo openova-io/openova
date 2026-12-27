@@ -437,10 +437,11 @@ func (r *Reconciler) reconcilePerOrgFlux(ctx context.Context, org *orgapi.Organi
 		if err != nil {
 			return err
 		}
-		// The workers' namespace lies here and not in the host-apps tree, whose
-		// Kustomization puts everything into the Organization's namespace.
+		// The workers' namespace and the Substrate controller's grant in it lie
+		// here and not in the host-apps tree, whose Kustomization puts
+		// everything into the Organization's namespace.
 		if runtimeInputs != nil && region == r.perOrgHomeRegion() {
-			objs = append(objs, agentWorkerNamespace(slug))
+			objs = append(objs, agentWorkerNamespace(slug), agentWorkerGrant(slug))
 		}
 		data, err := marshalDocs(objs)
 		if err != nil {

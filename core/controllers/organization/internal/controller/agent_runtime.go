@@ -8,7 +8,9 @@ package controller
 // Organization's Keycloak (CTL-208). A Sovereign whose kit does not carry it
 // has no Substrate to run agents on: its Organizations are made without a
 // runtime, and their condition AgentRuntimeReady says so. The condition never
-// holds an Organization back and is no part of Ready.
+// holds an Organization back and is no part of Ready. Only a kit release that
+// cannot be read, or that names no exact version, stops the reconcile: writing
+// the tree without the runtime would make Flux remove one that runs.
 
 import (
 	"context"
@@ -19,6 +21,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
+	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -38,7 +41,20 @@ const (
 	// gives an Organization's members their role in every namespace that carries
 	// that label, and this namespace admits privileged pods.
 	agentWorkersOfLabel = "openova.io/agent-workers-of"
+
+	// agentWorkerPoolName is the WorkerPool of the release, in both namespaces
+	// (platform/kagent/chart/templates/harness.yaml).
+	agentWorkerPoolName = "kagent-default"
+
+	// agentWorkersPending and agentWorkersUnreadable are the reasons no watch
+	// ends, so the reconcile looks again after agentWorkersRequeue.
+	agentWorkersPending    = "WorkersPending"
+	agentWorkersUnreadable = "WorkersUnreadable"
+	agentWorkersRequeue    = time.Minute
 )
+
+// workerPoolGVK is the Substrate's set of gVisor workers.
+var workerPoolGVK = schema.GroupVersionKind{Group: "ate.dev", Version: "v1", Kind: "WorkerPool"}
 
 // uncached is the reader for one object of the kit: the API server when the
 // controller has such a reader, else the client. Nil when it has neither.
@@ -95,9 +111,38 @@ func agentWorkerNamespace(slug string) *unstructured.Unstructured {
 	}}
 }
 
+// agentWorkerGrant lets the Substrate controller drive the Organization's
+// WorkerPool: it makes the workers' Deployment, ServiceAccount and NetworkPolicy
+// and writes the pool's status, and its ClusterRole holds no write right. It is
+// the grant of the Organization's own namespace (agentSpaceRoleBindings) without
+// the Secret reader's, which has nothing to read here. It lies in the same file
+// as the namespace, so Flux applies and prunes the two together.
+func agentWorkerGrant(slug string) *unstructured.Unstructured {
+	return &unstructured.Unstructured{Object: map[string]any{
+		"apiVersion": "rbac.authorization.k8s.io/v1",
+		"kind":       "RoleBinding",
+		"metadata": map[string]any{
+			"name":      agentSpaceControllerBinding,
+			"namespace": gitops.AgentWorkerNamespace(slug),
+			"labels":    map[string]any{agentSpaceManagedByLabel: agentSpaceManagedByValue},
+		},
+		"roleRef": map[string]any{
+			"apiGroup": "rbac.authorization.k8s.io",
+			"kind":     "ClusterRole",
+			"name":     agentSpaceControllerRole,
+		},
+		"subjects": []any{map[string]any{
+			"kind":      "ServiceAccount",
+			"name":      agentSpaceControllerSA,
+			"namespace": AgentSpaceNamespace,
+		}},
+	}}
+}
+
 // agentRuntimeCondition reads the runtime back from the cluster. True says that
-// the installed release is Ready at the version the kit names: its objects are
-// applied and its deployments run. It does not say that an agent answers.
+// the installed release is Ready at the version the kit names and that the
+// WorkerPool in the workers' namespace, the one that is meant to run, reports
+// its replicas ready. It does not say that an agent answers.
 func (r *Reconciler) agentRuntimeCondition(ctx context.Context, slug string, in *gitops.AgentRuntimeInputs) orgapi.Condition {
 	if in == nil {
 		return statusCondition(agentRuntimeConditionType, "AgentPlatformAbsent",
@@ -123,11 +168,43 @@ func (r *Reconciler) agentRuntimeCondition(ctx context.Context, slug string, in 
 		}
 		return statusCondition(agentRuntimeConditionType, "NotReady", msg)
 	}
+	workers, reason, msg := r.agentWorkers(ctx, slug)
+	if reason != "" {
+		return statusCondition(agentRuntimeConditionType, reason, msg)
+	}
 	return orgapi.Condition{
 		Type: agentRuntimeConditionType, Status: "True", Reason: "ReleaseReady",
-		Message:            "the HelmRelease " + key.String() + " is Ready at chart version " + in.ChartVersion,
+		Message:            "the HelmRelease " + key.String() + " is Ready at chart version " + in.ChartVersion + " and " + workers,
 		LastTransitionTime: metav1.NewTime(time.Now()),
 	}
+}
+
+// agentWorkers reads the WorkerPool that is meant to run. The pool of the same
+// name in the Organization's own namespace has no replicas by design. The read
+// is not cached: a cache needs list and watch over every pool, and an informer
+// of a kind a Sovereign without the agent platform does not serve never syncs.
+func (r *Reconciler) agentWorkers(ctx context.Context, slug string) (ready, reason, msg string) {
+	key := client.ObjectKey{Namespace: gitops.AgentWorkerNamespace(slug), Name: agentWorkerPoolName}
+	pool := watchObject(workerPoolGVK)
+	if err := r.uncached().Get(ctx, key, pool); err != nil {
+		if apierrors.IsNotFound(err) {
+			return "", agentWorkersPending, "the WorkerPool " + key.String() + " does not exist yet"
+		}
+		return "", agentWorkersUnreadable, "read the WorkerPool " + key.String() + ": " + err.Error()
+	}
+	want, _, _ := unstructured.NestedInt64(pool.Object, "spec", "replicas")
+	have, _, _ := unstructured.NestedInt64(pool.Object, "status", "readyReplicas")
+	state := fmt.Sprintf("the WorkerPool %s reports %d of %d workers ready", key, have, want)
+	if want < 1 || have < want {
+		return "", agentWorkersPending, state
+	}
+	return state, "", ""
+}
+
+// agentWorkersAwaited reports whether c waits for the workers, which no watch
+// announces.
+func agentWorkersAwaited(c orgapi.Condition) bool {
+	return c.Reason == agentWorkersPending || c.Reason == agentWorkersUnreadable
 }
 
 // readyMessage is the message of the Ready condition of a Flux object.

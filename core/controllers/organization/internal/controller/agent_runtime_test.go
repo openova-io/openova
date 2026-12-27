@@ -9,9 +9,11 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -98,8 +100,12 @@ func TestAgentRuntimeConditionIsReadBack(t *testing.T) {
 	req := ctrl.Request{NamespacedName: types.NamespacedName{Name: "acme"}}
 	step := func(wantStatus, wantReason, wantInMessage string) {
 		t.Helper()
-		if _, err := r.Reconcile(ctx, req); err != nil {
+		res, err := r.Reconcile(ctx, req)
+		if err != nil {
 			t.Fatalf("reconcile: %v", err)
+		}
+		if awaited := wantReason == "WorkersPending"; (res.RequeueAfter == agentWorkersRequeue) != awaited {
+			t.Fatalf("%s: the next look comes after %s", wantReason, res.RequeueAfter)
 		}
 		c := storedConditionOf(t, r, "acme", agentRuntimeConditionType)
 		if c.Status != wantStatus || c.Reason != wantReason || !strings.Contains(c.Message, wantInMessage) {
@@ -140,6 +146,32 @@ func TestAgentRuntimeConditionIsReadBack(t *testing.T) {
 
 	ready(2, "True", "installed")
 	if err := r.Update(ctx, hr); err != nil {
+		t.Fatal(err)
+	}
+	// A Ready release says that its objects are applied, not that a worker runs.
+	step("False", "WorkersPending", "acme/kagent-default does not exist yet")
+
+	workerPool := func(namespace string, replicas int64) *unstructured.Unstructured {
+		p := &unstructured.Unstructured{Object: map[string]any{"spec": map[string]any{"replicas": replicas}}}
+		p.SetGroupVersionKind(workerPoolGVK)
+		p.SetNamespace(namespace)
+		p.SetName("kagent-default")
+		return p
+	}
+	// The pool of the same name in the Organization's namespace has no worker.
+	if err := r.Create(ctx, workerPool("acme", 0)); err != nil {
+		t.Fatal(err)
+	}
+	step("False", "WorkersPending", "does not exist yet")
+
+	pool := workerPool(gitops.AgentWorkerNamespace("acme"), 1)
+	if err := r.Create(ctx, pool); err != nil {
+		t.Fatal(err)
+	}
+	step("False", "WorkersPending", "reports 0 of 1 workers ready")
+
+	pool.Object["status"] = map[string]any{"replicas": int64(1), "readyReplicas": int64(1)}
+	if err := r.Update(ctx, pool); err != nil {
 		t.Fatal(err)
 	}
 	step("True", "ReleaseReady", pin)
@@ -214,6 +246,99 @@ func TestAgentWorkerNamespaceInTheHomeRegionOnly(t *testing.T) {
 			t.Errorf("kit release present %v: %d workers' namespaces, want %d", withKit, found, want)
 		}
 	}
+}
+
+// The Substrate controller holds no write right of its own, so the namespace of
+// the workers carries its grant, in the same file: one RoleBinding for that one
+// ServiceAccount, in the home region only, to a ClusterRole the kit declares
+// with the writes a WorkerPool needs.
+func TestAgentWorkerNamespaceCarriesTheControllersGrant(t *testing.T) {
+	kit, _ := kitKagentRelease(t)
+	org := sampleOrg()
+	r, _, _ := makeReconciler(t, org, kit)
+	r.GiteaInClusterURL = "http://gitea.example"
+	r.FluxGiteaSecretRef = "openova-org-tenants-git-auth"
+	fg := ensureTestRegionWiring(r)
+	if err := r.reconcilePerOrgFlux(context.Background(), org); err != nil {
+		t.Fatal(err)
+	}
+	var grants []*unstructured.Unstructured
+	for _, region := range r.Regions.IDs() {
+		for _, o := range regionFileDocs(t, r, fg, org, region) {
+			if o.GetKind() != "RoleBinding" && o.GetKind() != "ClusterRoleBinding" {
+				continue
+			}
+			subjects, _, _ := unstructured.NestedSlice(o.Object, "subjects")
+			for _, s := range subjects {
+				if s.(map[string]any)["name"] == "ate-controller" {
+					if region != r.perOrgHomeRegion() {
+						t.Errorf("region %s has the grant", region)
+					}
+					grants = append(grants, o)
+				}
+			}
+		}
+	}
+	if len(grants) != 1 {
+		t.Fatalf("%d grants for the Substrate controller, want 1", len(grants))
+	}
+	g := grants[0]
+	if g.GetKind() != "RoleBinding" || g.GetNamespace() != gitops.AgentWorkerNamespace(org.Spec.Slug) {
+		t.Errorf("the grant is a %s in %q", g.GetKind(), g.GetNamespace())
+	}
+	subjects, _, _ := unstructured.NestedSlice(g.Object, "subjects")
+	if want := []any{map[string]any{"kind": "ServiceAccount", "name": "ate-controller", "namespace": "ate-system"}}; !reflect.DeepEqual(subjects, want) {
+		t.Errorf("subjects %v, want %v", subjects, want)
+	}
+	roleKind, _, _ := unstructured.NestedString(g.Object, "roleRef", "kind")
+	role, _, _ := unstructured.NestedString(g.Object, "roleRef", "name")
+	if roleKind != "ClusterRole" {
+		t.Errorf("roleRef kind %q", roleKind)
+	}
+	for _, need := range [][3]string{
+		{"ate.dev", "workerpools/status", "update"},
+		{"apps", "deployments", "create"},
+		{"", "serviceaccounts", "create"},
+		{"networking.k8s.io", "networkpolicies", "create"},
+	} {
+		if !kitClusterRoleAllows(t, role, need[0], need[1], need[2]) {
+			t.Errorf("the kit's ClusterRole %s does not allow %s %s", role, need[2], need[1])
+		}
+	}
+	// The Organization controller reads the pool back and writes none.
+	const own = "organization-controller-agent-space"
+	if !kitClusterRoleAllows(t, own, "ate.dev", "workerpools", "get") {
+		t.Errorf("the kit's ClusterRole %s cannot read a WorkerPool", own)
+	}
+	for _, verb := range []string{"create", "update", "patch", "delete"} {
+		if kitClusterRoleAllows(t, own, "ate.dev", "workerpools", verb) {
+			t.Errorf("the kit's ClusterRole %s may %s a WorkerPool", own, verb)
+		}
+	}
+}
+
+// kitClusterRoleAllows reports whether the ClusterRole the kit file declares
+// allows the verb. A ClusterRole the file does not declare is an error.
+func kitClusterRoleAllows(t *testing.T, name, group, res, verb string) bool {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.FromSlash(kitKagentFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, part := range strings.Split("\n"+string(raw), "\n---") {
+		var role rbacv1.ClusterRole
+		if yaml.Unmarshal([]byte(part), &role) != nil || role.Kind != "ClusterRole" || role.Name != name {
+			continue
+		}
+		for _, rule := range role.Rules {
+			if slices.Contains(rule.APIGroups, group) && slices.Contains(rule.Resources, res) && slices.Contains(rule.Verbs, verb) {
+				return true
+			}
+		}
+		return false
+	}
+	t.Fatalf("%s declares no ClusterRole %s", kitKagentFile, name)
+	return false
 }
 
 // A version change of the kit's release wakes every Organization; an

@@ -209,6 +209,22 @@ func TestAgentRuntime_ChargedToThePlatform(t *testing.T) {
 	}
 }
 
+// TestAgentRuntime_ItsDatabaseByItsExactName: a customer's database whose name
+// only ends like the runtime's is the customer's, for the table and the policy.
+func TestAgentRuntime_ItsDatabaseByItsExactName(t *testing.T) {
+	t.Parallel()
+	for name, want := range map[string]bool{"kagent-postgres": true, "shop-kagent-postgres": false} {
+		if got := recognisedScope.matches(map[string]string{"cnpg.io/cluster": name}); got != want {
+			t.Errorf("cluster %s is the platform's: %v, want %v", name, got, want)
+		}
+	}
+	policy := string(renderPlan(t, "s")["vcluster/"+platformScopePolicyDoc])
+	if !strings.Contains(policy, "variables.labels[?'cnpg.io/cluster'].orValue('') in ['kagent-postgres']") ||
+		strings.Contains(policy, "endsWith('kagent-postgres')") {
+		t.Error("the policy does not select the runtime's database by its exact name")
+	}
+}
+
 // TestAgentRuntime_RowsPinnedToTheChart: the figures and names are the chart's.
 func TestAgentRuntime_RowsPinnedToTheChart(t *testing.T) {
 	t.Parallel()

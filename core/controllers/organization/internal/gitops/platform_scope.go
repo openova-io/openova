@@ -167,6 +167,9 @@ func (s platformScopeSelectors) matches(labels map[string]string) bool {
 		return true
 	}
 	c := labels["cnpg.io/cluster"]
+	if in(c, s.CNPGClusters) {
+		return true
+	}
 	for _, suffix := range s.CNPGClusterSuffixes {
 		if c != "" && strings.HasSuffix(c, suffix) {
 			return true
@@ -213,6 +216,9 @@ type platformScopeSelectors struct {
 	// CNPGClusterSuffixes — a database pod (and its initdb Job pod) that
 	// carries only cnpg.io/cluster=<fullname><suffix>.
 	CNPGClusterSuffixes []string
+	// CNPGClusters — the same label where the name is fixed: a customer's
+	// database whose name only ends so is the customer's.
+	CNPGClusters []string
 	// ExcludeComponents — app.kubernetes.io/component values that are the
 	// customer's usage even under a platform release (they apply to every
 	// clause, as the Policy's not-the-customers-usage condition).
@@ -342,6 +348,7 @@ var recognisedScope = func() platformScopeSelectors {
 		s.ChartNames = append(s.ChartNames, r.Scope.ChartNames...)
 		s.Blueprints = append(s.Blueprints, r.Scope.Blueprints...)
 		s.CNPGClusterSuffixes = append(s.CNPGClusterSuffixes, r.Scope.CNPGClusterSuffixes...)
+		s.CNPGClusters = append(s.CNPGClusters, r.Scope.CNPGClusters...)
 		s.ExcludeComponents = append(s.ExcludeComponents, r.Scope.ExcludeComponents...)
 	}
 	return s
@@ -796,7 +803,8 @@ spec:
       expression: >-
         variables.labels[?'app.kubernetes.io/instance'].orValue('') in [{{ celList .Scope.InstanceReleases }}] ||
         variables.labels[?'app.kubernetes.io/name'].orValue('') in [{{ celList .Scope.ChartNames }}] ||
-        variables.labels[?'catalyst.openova.io/blueprint'].orValue('') in [{{ celList .Scope.Blueprints }}] ||{{ range .Scope.CNPGClusterSuffixes }}
+        variables.labels[?'catalyst.openova.io/blueprint'].orValue('') in [{{ celList .Scope.Blueprints }}] ||{{ if .Scope.CNPGClusters }}
+        variables.labels[?'cnpg.io/cluster'].orValue('') in [{{ celList .Scope.CNPGClusters }}] ||{{ end }}{{ range .Scope.CNPGClusterSuffixes }}
         variables.labels[?'cnpg.io/cluster'].orValue('').endsWith('{{ . }}') ||{{ end }}
         variables.labels[?'app'].orValue('') == '{{ .Scope.ControlPlaneApp }}'
   mutations:

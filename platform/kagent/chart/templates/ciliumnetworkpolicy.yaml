@@ -225,7 +225,9 @@ spec:
 {{- $name := "kagent-postgres" }}
 ---
 # The database admits its one client, its operator, the metrics collector and,
-# with more than one instance, its own replicas; nothing else in the cluster.
+# with more than one instance, its own replicas. This rule admits nothing else;
+# what the Organization's baseline admits to every Pod of its namespace is added
+# to it, because network policies add up.
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
 metadata:

@@ -270,7 +270,7 @@ func withoutClusterDNSPeers(t *testing.T, out map[string][]byte) map[string][]by
 // policy: its release among the instance labels, and its database's clusters.
 var agentRuntimeScope = [][2]string{
 	{", 'bp-kagent'] ||", "] ||"},
-	{"        variables.labels[?'cnpg.io/cluster'].orValue('').endsWith('kagent-postgres') ||\n", ""},
+	{"        variables.labels[?'cnpg.io/cluster'].orValue('') in ['kagent-postgres'] ||\n", ""},
 }
 
 // withoutAgentRuntimeScope returns a copy of out with those two edits undone.

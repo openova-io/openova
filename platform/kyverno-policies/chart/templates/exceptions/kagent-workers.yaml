@@ -9,7 +9,10 @@ a namespace the Organization controller made for one Organization's workers
 namespace does not carry openova.io/organization, because the UserAccess
 controller gives an Organization's members their role in every namespace with
 that label, so the policies' own exclusion of Organization namespaces does not
-apply. The engine honours an exception only in this namespace
+apply. An Organization's own namespace is its slug, at most 32 characters, and a
+workers' namespace is longer (31 characters and a slug of at least three), so
+the length keeps out an Organization whose slug begins like the prefix. The
+engine honours an exception only in this namespace
 (namespace-exceptions.yaml).
 */ -}}
 apiVersion: policies.kyverno.io/v1
@@ -28,4 +31,4 @@ spec:
       kind: ValidatingPolicy
   matchConditions:
     - name: scope
-      expression: "object.metadata.?namespace.orValue('').startsWith('organization-agent-worker-pool-') && object.kind == 'Deployment' && 'ate.dev/worker-pool' in object.spec.template.metadata.?labels.orValue({})"
+      expression: "object.metadata.?namespace.orValue('').startsWith('organization-agent-worker-pool-') && size(object.metadata.namespace) > 32 && object.kind == 'Deployment' && 'ate.dev/worker-pool' in object.spec.template.metadata.?labels.orValue({})"

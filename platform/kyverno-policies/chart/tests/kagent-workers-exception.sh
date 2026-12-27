@@ -8,7 +8,9 @@
 #      exception is needed);
 #   K2 with it neither refuses that Deployment;
 #   K3 with it both still refuse a Deployment without the Substrate's label in
-#      the same namespace, and the worker's label in another namespace.
+#      the same namespace, and the worker's label in another namespace, also
+#      in an Organization's own namespace whose name begins like the workers'
+#      (a slug has at most 32 characters, a workers' namespace has more).
 #
 # Usage: bash kagent-workers-exception.sh [<chart>]
 #   With no argument a missing kyverno is an error. The workflow Chart tests
@@ -54,6 +56,7 @@ EOF
 deployment worker organization-agent-worker-pool-acme ate.dev/worker-pool
 deployment other organization-agent-worker-pool-acme app
 deployment elsewhere example ate.dev/worker-pool
+deployment orgsown organization-agent-worker-pool-x ate.dev/worker-pool
 
 failed=0
 # expect <case> <refused|admitted> <policy> <deployment> [kyverno args]
@@ -79,6 +82,7 @@ for policy in probes-present flux-managed; do
   expect "K2 the worker" admitted "$policy" worker --exception "$TMP/exception.yaml"
   expect "K3 another Deployment in the workers' namespace" refused "$policy" other --exception "$TMP/exception.yaml"
   expect "K3 the worker's label in another namespace" refused "$policy" elsewhere --exception "$TMP/exception.yaml"
+  expect "K3 the worker's label in an Organization's own namespace" refused "$policy" orgsown --exception "$TMP/exception.yaml"
 done
 [ "$failed" = 0 ] || { echo "FAIL: kagent-workers-exception"; exit 1; }
 echo "PASS: kagent-workers-exception"

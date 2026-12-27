@@ -23,7 +23,9 @@
 //   - the clients the Pod Certificate signer admits to the Organizations'
 //     agent databases (agent_database_clients.go);
 //   - the two RoleBindings in the Organization's namespace that are the only
-//     write and Secret-read rights the Substrate controllers hold there.
+//     write and Secret-read rights the Substrate controllers hold there (the
+//     namespace of the Organization's workers has its own grant, rendered
+//     beside it: agentWorkerGrant in agent_runtime.go).
 //
 // Design note.
 //
