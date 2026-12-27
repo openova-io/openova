@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-27T09:00:02Z` |
+| Last refreshed | `2026-12-27T09:15:03Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,6 +307,7 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-27T09:02 | [#11461](https://github.com/openova-io/openova/pull/11461) | #7087 | docs(plan): seven repairs named by the readers of today's ch |
 | 2026-12-27T08:33 | [#11452](https://github.com/openova-io/openova/pull/11452) | #7087 | fix(bootstrap): after the seed only the Git root writes the  |
 | 2026-12-27T08:03 | [#11451](https://github.com/openova-io/openova/pull/11451) | #7087 | docs(plan): twenty repairs found by a customer's order and a |
 | 2026-12-27T08:23 | [#11450](https://github.com/openova-io/openova/pull/11450) | #7087 | docs(plan): 24 merged repairs carry their merge commit |
@@ -336,7 +337,6 @@ flowchart LR
 | 2026-12-27T04:55 | [#11425](https://github.com/openova-io/openova/pull/11425) | #7087 | fix(powerdns): the zone Jobs read a transfer key before they |
 | 2026-12-26T12:51 | [#11424](https://github.com/openova-io/openova/pull/11424) | #11233 | feat(model-gateway): opus, fable, sonnet and haiku by name,  |
 | 2026-12-26T12:33 | [#11423](https://github.com/openova-io/openova/pull/11423) | #7087 | fix(notification): the sign-in mail says who asked, for what |
-| 2026-12-27T04:55 | [#11422](https://github.com/openova-io/openova/pull/11422) | #7087 | fix(cnpg-pair): the function test has kubectl and reaches th |
 
 ---
 
