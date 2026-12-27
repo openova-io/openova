@@ -24,11 +24,11 @@ echo "[function-test] Case 1: the primary region's render carries the test"
 render > "$TMP/primary.yaml"
 python3 "$CHECK" --chart bp-axon --release axon < "$TMP/primary.yaml"
 render --show-only "$TEST" > "$TMP/test.yaml"
-pod() { yq "select(.kind == \"Pod\") | $1" "$TMP/test.yaml"; }
-[ "$(pod '.spec.containers[0].env[] | select(.name == "BASE_URL") | .value')" = "http://axon.axon.svc.cluster.local:3000/v1" ] || fail "the test does not ask Axon's Service"
-[ "$(pod '.spec.containers[0].env[] | select(.name == "MODELS") | .value')" = '["sim-default","sim-fable","sim-fast","sim-haiku","sim-opus","sim-sonnet"]' ] || fail "the test does not ask for the models of axon.modelMap"
-[ "$(pod '.spec.containers[0].image')" = "$(yq '.image.repository + "@" + .image.digest' values.yaml)" ] || fail "the test does not run in Axon's own image"
-[ "$(pod '.metadata.labels["app.kubernetes.io/name"]')" = "axon-function-test" ] || fail "the Service or the policy of Axon would take the test Pod for its own"
+pod() { yq "select(.kind == \"Job\") | $1" "$TMP/test.yaml"; }
+[ "$(pod '.spec.template.spec.containers[0].env[] | select(.name == "BASE_URL") | .value')" = "http://axon.axon.svc.cluster.local:3000/v1" ] || fail "the test does not ask Axon's Service"
+[ "$(pod '.spec.template.spec.containers[0].env[] | select(.name == "MODELS") | .value')" = '["sim-default","sim-fable","sim-fast","sim-haiku","sim-opus","sim-sonnet"]' ] || fail "the test does not ask for the models of axon.modelMap"
+[ "$(pod '.spec.template.spec.containers[0].image')" = "$(yq '.image.repository + "@" + .image.digest' values.yaml)" ] || fail "the test does not run in Axon's own image"
+[ "$(pod '.spec.template.metadata.labels["app.kubernetes.io/name"]')" = "axon-function-test" ] || fail "the Service or the policy of Axon would take the test Pod for its own"
 
 echo "[function-test] Case 2: a region without Axon has no test"
 render --set secondary=true > "$TMP/secondary.yaml"
@@ -42,7 +42,7 @@ cnp() { N="$1" yq "select(.kind == \"CiliumNetworkPolicy\" and .metadata.name ==
 [ "$(yq -N 'select(.kind == "CiliumNetworkPolicy") | .metadata.annotations["helm.sh/hook"]' "$TMP/test.yaml" | tr '\n' ' ')" = "test test " ] || fail "a policy of the test would stay after it"
 
 echo "[function-test] Against a stand-in for Axon: the rendered script judges the answers"
-pod '.spec.containers[0].args[0]' > "$TMP/script.mjs"
+pod '.spec.template.spec.containers[0].args[0]' > "$TMP/script.mjs"
 if grep -q -F '$$' "$TMP/script.mjs"; then fail "the script writes two dollar signs in a row"; fi
 # Loaded before the script. Axon answers 503 for the first LATE requests, then lists LISTED; it refuses the first FULL
 # files with 429; the file comes back with ADDED after it, it is lost LOST times (404), and DELETED is the status of its

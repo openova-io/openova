@@ -24,6 +24,7 @@ import (
 	"github.com/google/cel-go/cel"
 	admissionv1 "k8s.io/api/admissionregistration/v1"
 	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -251,7 +252,7 @@ func TestChartObjects(t *testing.T) {
 		"ClusterRole/vm-migration-controller",
 		"ClusterRoleBinding/vm-migration-controller",
 		"Deployment/vm-migration-controller",
-		"Pod/vm-migration-function-test",
+		"Job/vm-migration-function-test",
 		"Role/vm-migration-controller",
 		"Role/vm-migration-function-test",
 		"RoleBinding/vm-migration-controller",
@@ -289,15 +290,16 @@ func TestChartObjects(t *testing.T) {
 	}
 }
 
-// TestChartFunctionTestRunsTheControllerAsTheFunctionTest reads the Pod of
+// TestChartFunctionTestRunsTheControllerAsTheFunctionTest reads the Job of
 // `helm test`: it runs the controller's own image with the arguments of
 // functiontest.go, which the binary accepts and turns into the chart's pass
 // and fail lines, under a service account that may do exactly what the test
 // does.
 func TestChartFunctionTestRunsTheControllerAsTheFunctionTest(t *testing.T) {
 	docs := mustRender(t, "")
-	var pod corev1.Pod
-	docs.decode(t, "Pod/vm-migration-function-test", &pod)
+	var job batchv1.Job
+	docs.decode(t, "Job/vm-migration-function-test", &job)
+	pod := job.Spec.Template
 	if len(pod.Spec.Containers) != 1 || len(pod.Spec.InitContainers) != 0 {
 		t.Fatalf("containers %d, init containers %d; want 1 and 0", len(pod.Spec.Containers), len(pod.Spec.InitContainers))
 	}

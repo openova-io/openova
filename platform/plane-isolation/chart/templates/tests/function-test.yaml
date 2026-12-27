@@ -36,8 +36,7 @@ target that is down cannot pass the test. Another release delivers the target
 isolation policies behind the identity service, so on a fresh install the test
 runs before the target is up: it reads the Endpoints again every 5 seconds
 until 60 seconds before its bound T, and fails naming the target Service when
-it has no ready address by then. T is functionTest.timeoutSeconds, the Pod's
-activeDeadlineSeconds: the kit states the install timeout of its release
+it has no ready address by then. T is functionTest.timeoutSeconds, the test timeout of the release: the kit states the install timeout of its release
 there, no shorter than the target release's (docs/RUNBOOKS.md section 4.5);
 without it T is 300. Then it connects to the first ready address on the
 port. It passes only when no connection is made within 5 seconds (curl exit
@@ -96,7 +95,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -109,7 +108,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 rules:
   - apiGroups: [""]
     resources: ["endpoints"]
@@ -131,7 +130,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 subjects:
   - kind: ServiceAccount
     name: {{ .Release.Name }}-function-test
@@ -153,7 +152,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
   endpointSelector:
     matchLabels:
@@ -183,8 +182,8 @@ spec:
             k8s:io.kubernetes.pod.namespace: {{ $targetNamespace }}
 {{- end }}
 ---
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   namespace: {{ $testNamespace }}
@@ -194,80 +193,92 @@ metadata:
     catalyst.openova.io/function-test: "true"
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: {{ $bound }}
-  serviceAccountName: {{ .Release.Name }}-function-test
-  containers:
-    - name: function-test
-      image: {{ $image | quote }}
-      imagePullPolicy: IfNotPresent
-      resources:
-        requests:
-          cpu: "10m"
-          memory: "32Mi"
-        limits:
-          cpu: "100m"
-          memory: "128Mi"
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1001
-        runAsGroup: 1001
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: [ALL]
-        seccompProfile:
-          type: RuntimeDefault
-      env:
-        - name: HOME
-          value: /tmp
-        - name: TEST_NAMESPACE
-          value: {{ $testNamespace | quote }}
-        - name: TARGET_NAMESPACE
-          value: {{ $targetNamespace | quote }}
-        - name: TARGET_SERVICE
-          value: {{ $targetService | quote }}
-        - name: TARGET_PORT
-          value: {{ $targetPort | quote }}
-      volumeMounts:
+  # The Job runs the test until it passes: a component that comes up late is
+  # tested then, without a hand. Flux waits for it at most the test timeout of
+  # the release and goes on; seven days end a test that never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Chart.Name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ .Release.Name }}-function-test
+      containers:
+        - name: function-test
+          terminationMessagePolicy: FallbackToLogsOnError
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              cpu: "100m"
+              memory: "128Mi"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: HOME
+              value: /tmp
+            - name: TEST_NAMESPACE
+              value: {{ $testNamespace | quote }}
+            - name: TARGET_NAMESPACE
+              value: {{ $targetNamespace | quote }}
+            - name: TARGET_SERVICE
+              value: {{ $targetService | quote }}
+            - name: TARGET_PORT
+              value: {{ $targetPort | quote }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 14 }}
+              fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              # The policy types, then after ";" the labels and expressions of its podSelector: none means every Pod.
+              deny="$(kubectl --request-timeout=15s -n "${TARGET_NAMESPACE}" get networkpolicy {{ $targetPolicy }} -o jsonpath='{.spec.policyTypes[*]};{.spec.podSelector.matchLabels}{.spec.podSelector.matchExpressions}' 2>/tmp/error)" || fail "the NetworkPolicy ${TARGET_NAMESPACE}/{{ $targetPolicy }} cannot be read, so nothing denies the namespace's ingress: $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
+              case " ${deny%%;*} " in
+                *" Ingress "*) ;;
+                *) fail "the NetworkPolicy ${TARGET_NAMESPACE}/{{ $targetPolicy }} has the policy types '${deny%%;*}', not Ingress, so it denies no ingress" ;;
+              esac
+              [ -z "${deny#*;}" ] || fail "the NetworkPolicy ${TARGET_NAMESPACE}/{{ $targetPolicy }} selects only the Pods ${deny#*;}, not every Pod of the namespace"
+              ready=""
+              while [ "${SECONDS}" -lt {{ $wait }} ]; do
+                ready="$(kubectl --request-timeout=15s -n "${TARGET_NAMESPACE}" get endpoints "${TARGET_SERVICE}" -o jsonpath='{.subsets[*].addresses[*].ip}' 2>/tmp/error)" && [ -n "${ready}" ] && break
+                sleep 5
+              done
+              [ -n "${ready}" ] || fail "the Service ${TARGET_NAMESPACE}/${TARGET_SERVICE} has no ready address within {{ $wait }} seconds, so the test cannot judge: $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
+              address="${ready%% *}"
+              target="${TARGET_SERVICE}.${TARGET_NAMESPACE} Pod ${address} port ${TARGET_PORT}"
+              # time_connect is the time to the completed TCP connection, 0 when none was made: any digit but 0 means connected.
+              connect="$(curl -sS --connect-timeout 5 --max-time 10 -o /dev/null -w '%{time_connect}' "http://${address}:${TARGET_PORT}/" 2>/tmp/error)"
+              rc=$?
+              if [ -n "$(printf '%s' "${connect}" | tr -d '0.')" ]; then
+                fail "a Pod in ${TEST_NAMESPACE} connected to ${target} (curl exit code ${rc}): the namespace ${TARGET_NAMESPACE} is not isolated"
+              fi
+              case "${rc}" in
+                28) ;;
+                7) fail "the connection to ${target} was refused or found no host (curl exit code 7): the packet passed every policy and reached the Pod, so the namespace ${TARGET_NAMESPACE} is not shown to be isolated: $(tr '\n' ' ' < /tmp/error | cut -c1-160)" ;;
+                *) fail "the connection to ${target} ended with curl exit code ${rc}: $(tr '\n' ' ' < /tmp/error | cut -c1-160)" ;;
+              esac
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} a Pod in ${TEST_NAMESPACE} could not connect to ${target} (curl exit code ${rc}), a ready address"
+      volumes:
         - name: tmp
-          mountPath: /tmp
-      command: ["/bin/bash", "-c"]
-      args:
-        - |
-          set -u
-          {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 10 }}
-          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
-          # The policy types, then after ";" the labels and expressions of its podSelector: none means every Pod.
-          deny="$(kubectl --request-timeout=15s -n "${TARGET_NAMESPACE}" get networkpolicy {{ $targetPolicy }} -o jsonpath='{.spec.policyTypes[*]};{.spec.podSelector.matchLabels}{.spec.podSelector.matchExpressions}' 2>/tmp/error)" || fail "the NetworkPolicy ${TARGET_NAMESPACE}/{{ $targetPolicy }} cannot be read, so nothing denies the namespace's ingress: $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
-          case " ${deny%%;*} " in
-            *" Ingress "*) ;;
-            *) fail "the NetworkPolicy ${TARGET_NAMESPACE}/{{ $targetPolicy }} has the policy types '${deny%%;*}', not Ingress, so it denies no ingress" ;;
-          esac
-          [ -z "${deny#*;}" ] || fail "the NetworkPolicy ${TARGET_NAMESPACE}/{{ $targetPolicy }} selects only the Pods ${deny#*;}, not every Pod of the namespace"
-          ready=""
-          while [ "${SECONDS}" -lt {{ $wait }} ]; do
-            ready="$(kubectl --request-timeout=15s -n "${TARGET_NAMESPACE}" get endpoints "${TARGET_SERVICE}" -o jsonpath='{.subsets[*].addresses[*].ip}' 2>/tmp/error)" && [ -n "${ready}" ] && break
-            sleep 5
-          done
-          [ -n "${ready}" ] || fail "the Service ${TARGET_NAMESPACE}/${TARGET_SERVICE} has no ready address within {{ $wait }} seconds, so the test cannot judge: $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
-          address="${ready%% *}"
-          target="${TARGET_SERVICE}.${TARGET_NAMESPACE} Pod ${address} port ${TARGET_PORT}"
-          # time_connect is the time to the completed TCP connection, 0 when none was made: any digit but 0 means connected.
-          connect="$(curl -sS --connect-timeout 5 --max-time 10 -o /dev/null -w '%{time_connect}' "http://${address}:${TARGET_PORT}/" 2>/tmp/error)"
-          rc=$?
-          if [ -n "$(printf '%s' "${connect}" | tr -d '0.')" ]; then
-            fail "a Pod in ${TEST_NAMESPACE} connected to ${target} (curl exit code ${rc}): the namespace ${TARGET_NAMESPACE} is not isolated"
-          fi
-          case "${rc}" in
-            28) ;;
-            7) fail "the connection to ${target} was refused or found no host (curl exit code 7): the packet passed every policy and reached the Pod, so the namespace ${TARGET_NAMESPACE} is not shown to be isolated: $(tr '\n' ' ' < /tmp/error | cut -c1-160)" ;;
-            *) fail "the connection to ${target} ended with curl exit code ${rc}: $(tr '\n' ' ' < /tmp/error | cut -c1-160)" ;;
-          esac
-          echo "FUNCTION-TEST pass {{ .Chart.Name }} a Pod in ${TEST_NAMESPACE} could not connect to ${target} (curl exit code ${rc}), a ready address"
-  volumes:
-    - name: tmp
-      emptyDir: {}
+          emptyDir: {}
 {{- end }}

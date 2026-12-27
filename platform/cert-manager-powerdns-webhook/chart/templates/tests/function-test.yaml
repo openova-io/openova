@@ -14,7 +14,7 @@ The kit installs this release without waiting for its workloads
 up and the API server answers ServiceUnavailable: it asks again every 5
 seconds until 60 seconds before its bound T, and fails naming the API group
 when the group is not served by then. T is functionTest.timeoutSeconds, the
-Pod's activeDeadlineSeconds: the kit states the install timeout of its release
+test timeout of the release: the kit states the install timeout of its release
 there (docs/RUNBOOKS.md section 4.5); without it T is 300.
 
 Every authenticated user may read discovery documents, so the ServiceAccount
@@ -39,10 +39,10 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 ---
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   namespace: {{ .Release.Namespace }}
@@ -52,59 +52,71 @@ metadata:
     catalyst.openova.io/function-test: "true"
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: {{ $bound }}
-  serviceAccountName: {{ .Release.Name }}-function-test
-  containers:
-    - name: function-test
-      image: {{ $image | quote }}
-      imagePullPolicy: IfNotPresent
-      resources:
-        requests:
-          cpu: "10m"
-          memory: "32Mi"
-        limits:
-          cpu: "100m"
-          memory: "128Mi"
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1001
-        runAsGroup: 1001
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: [ALL]
-        seccompProfile:
-          type: RuntimeDefault
-      env:
-        - name: HOME
-          value: /tmp
-        - name: GROUP_VERSION
-          value: {{ printf "%s/v1alpha1" $group | quote }}
-      volumeMounts:
+  # The Job runs the test until it passes: a component that comes up late is
+  # tested then, without a hand. Flux waits for it at most the test timeout of
+  # the release and goes on; seven days end a test that never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Chart.Name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ .Release.Name }}-function-test
+      containers:
+        - name: function-test
+          terminationMessagePolicy: FallbackToLogsOnError
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              cpu: "100m"
+              memory: "128Mi"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: HOME
+              value: /tmp
+            - name: GROUP_VERSION
+              value: {{ printf "%s/v1alpha1" $group | quote }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 14 }}
+              fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              ok=""
+              while [ "${SECONDS}" -lt {{ $wait }} ]; do
+                if kubectl --request-timeout=10s get --raw "/apis/${GROUP_VERSION}" > /tmp/answer 2>/tmp/error; then
+                  ok="yes"
+                  break
+                fi
+                sleep 5
+              done
+              [ -n "${ok}" ] || fail "the API group ${GROUP_VERSION} is not served within {{ $wait }} seconds: GET /apis/${GROUP_VERSION} failed: $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
+              grep -q -E "\"groupVersion\" *: *\"${GROUP_VERSION}\"" /tmp/answer || fail "the answer names another group version: $(tr '\n' ' ' < /tmp/answer | cut -c1-160)"
+              grep -q -E '"kind" *: *"ChallengePayload"' /tmp/answer || fail "the API group serves no ChallengePayload: $(tr '\n' ' ' < /tmp/answer | cut -c1-160)"
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} the webhook serves the API group ${GROUP_VERSION}"
+      volumes:
         - name: tmp
-          mountPath: /tmp
-      command: ["/bin/bash", "-c"]
-      args:
-        - |
-          set -u
-          {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 10 }}
-          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
-          ok=""
-          while [ "${SECONDS}" -lt {{ $wait }} ]; do
-            if kubectl --request-timeout=10s get --raw "/apis/${GROUP_VERSION}" > /tmp/answer 2>/tmp/error; then
-              ok="yes"
-              break
-            fi
-            sleep 5
-          done
-          [ -n "${ok}" ] || fail "the API group ${GROUP_VERSION} is not served within {{ $wait }} seconds: GET /apis/${GROUP_VERSION} failed: $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
-          grep -q -E "\"groupVersion\" *: *\"${GROUP_VERSION}\"" /tmp/answer || fail "the answer names another group version: $(tr '\n' ' ' < /tmp/answer | cut -c1-160)"
-          grep -q -E '"kind" *: *"ChallengePayload"' /tmp/answer || fail "the API group serves no ChallengePayload: $(tr '\n' ' ' < /tmp/answer | cut -c1-160)"
-          echo "FUNCTION-TEST pass {{ .Chart.Name }} the webhook serves the API group ${GROUP_VERSION}"
-  volumes:
-    - name: tmp
-      emptyDir: {}
+          emptyDir: {}
 {{- end }}

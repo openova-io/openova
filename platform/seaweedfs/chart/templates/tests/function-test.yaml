@@ -37,8 +37,8 @@ install it runs right after the chart is applied.
 {{- $bound := int ($ft.timeoutSeconds | default 300) }}
 {{- $wait := sub $bound 60 }}
 {{- $image := $ft.image | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" }}
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   namespace: {{ .Release.Namespace }}
@@ -48,80 +48,92 @@ metadata:
     catalyst.openova.io/function-test: "true"
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: {{ $bound }}
-  automountServiceAccountToken: false
-  containers:
-    - name: function-test
-      image: {{ $image | quote }}
-      imagePullPolicy: IfNotPresent
-      resources:
-        requests:
-          cpu: "10m"
-          memory: "64Mi"
-        limits:
-          cpu: "500m"
-          memory: "256Mi"
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1001
-        runAsGroup: 1001
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: [ALL]
-        seccompProfile:
-          type: RuntimeDefault
-      env:
-        - name: HOME
-          value: /tmp
-        - name: AWS_CONFIG_FILE
-          value: /tmp/aws-config
-        - name: S3_ENDPOINT
-          value: {{ printf "http://%s.%s.svc.cluster.local:%v" $service .Release.Namespace ($s3.port | default 8333) | quote }}
-      volumeMounts:
+  # The Job runs the test until it passes: a component that comes up late is
+  # tested then, without a hand. Flux waits for it at most the test timeout of
+  # the release and goes on; seven days end a test that never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Chart.Name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      containers:
+        - name: function-test
+          terminationMessagePolicy: FallbackToLogsOnError
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "64Mi"
+            limits:
+              cpu: "500m"
+              memory: "256Mi"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: HOME
+              value: /tmp
+            - name: AWS_CONFIG_FILE
+              value: /tmp/aws-config
+            - name: S3_ENDPOINT
+              value: {{ printf "http://%s.%s.svc.cluster.local:%v" $service .Release.Namespace ($s3.port | default 8333) | quote }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+            - name: s3
+              mountPath: /etc/function-test/s3
+              readOnly: true
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              oneline() { tr '\n' ' ' < "$1" | cut -c1-200; }
+              AWS_ACCESS_KEY_ID="$(cat /etc/function-test/s3/access-key)" || fail "cannot read the S3 access key"
+              AWS_SECRET_ACCESS_KEY="$(cat /etc/function-test/s3/secret-key)" || fail "cannot read the S3 secret key"
+              export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
+              printf '[default]\nregion = us-east-1\ns3 =\n    addressing_style = path\n' > "${AWS_CONFIG_FILE}"
+              s3() { aws --endpoint-url "${S3_ENDPOINT}" s3api "$@" > /tmp/out 2> /tmp/error; }
+              until aws --endpoint-url "${S3_ENDPOINT}" --cli-connect-timeout 5 --cli-read-timeout 10 s3api list-buckets > /tmp/out 2> /tmp/error; do
+                [ "${SECONDS}" -lt {{ $wait }} ] || fail "list-buckets on ${S3_ENDPOINT} did not succeed within {{ $wait }} seconds: $(oneline /tmp/error)"
+                sleep 5
+              done
+              bucket="function-test-$(date +%s)-${RANDOM}"
+              printf 'function test object %s\n' "${bucket}" > /tmp/object
+              s3 create-bucket --bucket "${bucket}" || fail "create-bucket ${bucket} on ${S3_ENDPOINT} failed: $(oneline /tmp/error)"
+              # After the bucket exists every failure removes what it made, then fails.
+              undo() { s3 delete-object --bucket "${bucket}" --key probe; s3 delete-bucket --bucket "${bucket}"; fail "$1"; }
+              s3 put-object --bucket "${bucket}" --key probe --body /tmp/object || undo "put-object failed: $(oneline /tmp/error)"
+              s3 get-object --bucket "${bucket}" --key probe /tmp/object-read || undo "get-object failed: $(oneline /tmp/error)"
+              [ "$(cat /tmp/object-read)" = "$(cat /tmp/object)" ] || undo "the object read back differs from the object written"
+              s3 delete-object --bucket "${bucket}" --key probe || undo "delete-object failed: $(oneline /tmp/error)"
+              s3 delete-bucket --bucket "${bucket}" || fail "delete-bucket ${bucket} failed: $(oneline /tmp/error)"
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} created bucket ${bucket}, put, got and deleted one object, and deleted the bucket through ${S3_ENDPOINT}"
+      volumes:
         - name: tmp
-          mountPath: /tmp
+          emptyDir: {}
         - name: s3
-          mountPath: /etc/function-test/s3
-          readOnly: true
-      command: ["/bin/bash", "-c"]
-      args:
-        - |
-          set -u
-          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
-          oneline() { tr '\n' ' ' < "$1" | cut -c1-200; }
-          AWS_ACCESS_KEY_ID="$(cat /etc/function-test/s3/access-key)" || fail "cannot read the S3 access key"
-          AWS_SECRET_ACCESS_KEY="$(cat /etc/function-test/s3/secret-key)" || fail "cannot read the S3 secret key"
-          export AWS_ACCESS_KEY_ID AWS_SECRET_ACCESS_KEY
-          printf '[default]\nregion = us-east-1\ns3 =\n    addressing_style = path\n' > "${AWS_CONFIG_FILE}"
-          s3() { aws --endpoint-url "${S3_ENDPOINT}" s3api "$@" > /tmp/out 2> /tmp/error; }
-          until aws --endpoint-url "${S3_ENDPOINT}" --cli-connect-timeout 5 --cli-read-timeout 10 s3api list-buckets > /tmp/out 2> /tmp/error; do
-            [ "${SECONDS}" -lt {{ $wait }} ] || fail "list-buckets on ${S3_ENDPOINT} did not succeed within {{ $wait }} seconds: $(oneline /tmp/error)"
-            sleep 5
-          done
-          bucket="function-test-$(date +%s)-${RANDOM}"
-          printf 'function test object %s\n' "${bucket}" > /tmp/object
-          s3 create-bucket --bucket "${bucket}" || fail "create-bucket ${bucket} on ${S3_ENDPOINT} failed: $(oneline /tmp/error)"
-          # After the bucket exists every failure removes what it made, then fails.
-          undo() { s3 delete-object --bucket "${bucket}" --key probe; s3 delete-bucket --bucket "${bucket}"; fail "$1"; }
-          s3 put-object --bucket "${bucket}" --key probe --body /tmp/object || undo "put-object failed: $(oneline /tmp/error)"
-          s3 get-object --bucket "${bucket}" --key probe /tmp/object-read || undo "get-object failed: $(oneline /tmp/error)"
-          [ "$(cat /tmp/object-read)" = "$(cat /tmp/object)" ] || undo "the object read back differs from the object written"
-          s3 delete-object --bucket "${bucket}" --key probe || undo "delete-object failed: $(oneline /tmp/error)"
-          s3 delete-bucket --bucket "${bucket}" || fail "delete-bucket ${bucket} failed: $(oneline /tmp/error)"
-          echo "FUNCTION-TEST pass {{ .Chart.Name }} created bucket ${bucket}, put, got and deleted one object, and deleted the bucket through ${S3_ENDPOINT}"
-  volumes:
-    - name: tmp
-      emptyDir: {}
-    - name: s3
-      secret:
-        secretName: {{ printf "%s-s3-secret" $fullname | quote }}
-        items:
-          - key: admin_access_key_id
-            path: access-key
-          - key: admin_secret_access_key
-            path: secret-key
+          secret:
+            secretName: {{ printf "%s-s3-secret" $fullname | quote }}
+            items:
+              - key: admin_access_key_id
+                path: access-key
+              - key: admin_secret_access_key
+                path: secret-key
 {{- end }}

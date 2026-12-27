@@ -49,7 +49,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
   endpointSelector:
     matchLabels:
@@ -85,8 +85,12 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
+  # The policy stays after the test (a late test needs it), so it only adds
+  # its allow: without this field it would deny every other caller of these Pods.
+  enableDefaultDeny:
+    ingress: false
   endpointSelector:
     matchLabels:
       app.kubernetes.io/name: bp-oidc-gate
@@ -101,8 +105,8 @@ spec:
               protocol: TCP
 ---
 {{- end }}
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   namespace: {{ .Release.Namespace }}
@@ -111,66 +115,77 @@ metadata:
     catalyst.openova.io/function-test: "true"
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: 300
-  automountServiceAccountToken: false
-  containers:
-    - name: function-test
-      image: {{ $image | quote }}
-      imagePullPolicy: IfNotPresent
-      resources:
-        requests:
-          cpu: "10m"
-          memory: "32Mi"
-        limits:
-          cpu: "100m"
-          memory: "128Mi"
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1001
-        runAsGroup: 1001
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: [ALL]
-        seccompProfile:
-          type: RuntimeDefault
-      env:
-        - name: HOME
-          value: /tmp
-        - name: TEST_NAMESPACE
-          value: {{ .Release.Namespace | quote }}
-        - name: GATES
-          value: {{ join " " $gates | quote }}
-        - name: LOGIN_URL
-          value: {{ $loginURL | quote }}
-      volumeMounts:
+  # The Job runs the test until it passes: a component that comes up late is
+  # tested then, without a hand. Flux waits for it at most the test timeout of
+  # the release and goes on; seven days end a test that never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      containers:
+        - name: function-test
+          terminationMessagePolicy: FallbackToLogsOnError
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              cpu: "100m"
+              memory: "128Mi"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: HOME
+              value: /tmp
+            - name: TEST_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: GATES
+              value: {{ join " " $gates | quote }}
+            - name: LOGIN_URL
+              value: {{ $loginURL | quote }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              for gate in ${GATES}; do
+                url="http://${gate}.${TEST_NAMESPACE}.svc.cluster.local/catalyst-function-test"
+                answer=""
+                for attempt in 1 2 3 4 5 6; do
+                  answer="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code} %{redirect_url}' "${url}" 2>/tmp/error)" && [ "${answer%% *}" = "302" ] && break
+                  sleep 5
+                done
+                code="${answer%% *}"
+                location="${answer#* }"
+                [ "${code}" = "302" ] || fail "the gate ${gate} answered '${code}', not 302: $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
+                case "${location}" in
+                  "${LOGIN_URL}"*) ;;
+                  *) fail "the gate ${gate} redirected to '$(printf '%s' "${location}" | cut -c1-160)', not to ${LOGIN_URL}" ;;
+                esac
+              done
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} every gate (${GATES}) redirected an unauthenticated request to ${LOGIN_URL}"
+      volumes:
         - name: tmp
-          mountPath: /tmp
-      command: ["/bin/bash", "-c"]
-      args:
-        - |
-          set -u
-          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
-          for gate in ${GATES}; do
-            url="http://${gate}.${TEST_NAMESPACE}.svc.cluster.local/catalyst-function-test"
-            answer=""
-            for attempt in 1 2 3 4 5 6; do
-              answer="$(curl -sS --max-time 10 -o /dev/null -w '%{http_code} %{redirect_url}' "${url}" 2>/tmp/error)" && [ "${answer%% *}" = "302" ] && break
-              sleep 5
-            done
-            code="${answer%% *}"
-            location="${answer#* }"
-            [ "${code}" = "302" ] || fail "the gate ${gate} answered '${code}', not 302: $(tr '\n' ' ' < /tmp/error | cut -c1-160)"
-            case "${location}" in
-              "${LOGIN_URL}"*) ;;
-              *) fail "the gate ${gate} redirected to '$(printf '%s' "${location}" | cut -c1-160)', not to ${LOGIN_URL}" ;;
-            esac
-          done
-          echo "FUNCTION-TEST pass {{ .Chart.Name }} every gate (${GATES}) redirected an unauthenticated request to ${LOGIN_URL}"
-  volumes:
-    - name: tmp
-      emptyDir: {}
+          emptyDir: {}
 {{- end }}

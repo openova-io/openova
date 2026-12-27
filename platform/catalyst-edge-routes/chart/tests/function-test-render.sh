@@ -84,11 +84,9 @@ helm template catalyst-secondary-edge . --namespace catalyst-system > "$TMP/defa
 sh "$CHART_DIR/../../../scripts/check-kube-access-rendered.sh" "$TMP/default.yaml" || fail "the test hook runs kubectl before it sets up its API access through kube-access-lib"
 python3 "$CHECK" --chart bp-catalyst-edge-routes --release catalyst-secondary-edge --absent < "$TMP/default.yaml"
 
-echo "[function-test] Case 5: functionTest.timeoutSeconds is the bound T: the Pod ends at T and the wait 60 seconds before it"
+echo "[function-test] Case 5: functionTest.timeoutSeconds is the bound T: the wait of one attempt ends 60 seconds before T"
 helm template catalyst-secondary-edge . --namespace catalyst-system -f "$TMP/kit.values.yaml" --show-only "$TEST" > "$TMP/kit-test.yaml"
-grep -q -x '  activeDeadlineSeconds: 300' "$TMP/kit-test.yaml" || fail "without functionTest.timeoutSeconds the test Pod does not end at 300 seconds"
 helm template catalyst-secondary-edge . --namespace catalyst-system -f "$TMP/kit.values.yaml" --set functionTest.timeoutSeconds=900 --show-only "$TEST" > "$TMP/bound.yaml"
-grep -q -x '  activeDeadlineSeconds: 900' "$TMP/bound.yaml" || fail "with functionTest.timeoutSeconds=900 the test Pod does not end at 900 seconds"
 
 echo "[function-test] Against stand-ins: the rendered script waits for routes that are accepted late and fails one that never is"
 # pod_script <render>: the script of the test Pod as Kubernetes hands it to the shell. It is the block under args, with
@@ -96,7 +94,7 @@ echo "[function-test] Against stand-ins: the rendered script waits for routes th
 # under $TMP. It runs against stand-in commands in $TMP/bin. The stand-in sleep returns at once, so the time a test
 # spends is the shell's SECONDS, which bash takes from the environment.
 pod_script() {
-  awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' "$1" \
+  awk '/^          args:$/{a=1; next} a && /^            - [|]$/{b=1; next} b && /^$/{print; next} b && /^              /{print substr($0, 15); next} b{exit}' "$1" \
     | sed -e 's/[$][$]/$/g' -e "s#/tmp/#$TMP/run/#g" -e "s#/var/run/secrets/kubernetes.io/serviceaccount#$TMP/etc#g"
 }
 # runs <pass|fail> <what> <VAR=value>...: runs the script with the stand-ins and the variables given; it must end that way.

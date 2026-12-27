@@ -101,7 +101,7 @@ plugin) are selected by no pod policy; the entities `host` and
   folder, the refusals of the helper, and a self-test that proves each rule
   can fail.
 - `chart/tests/function-test-render.sh` and `chart/templates/tests/function-test.yaml`:
-  the `helm test` Pod, which proves on a running cluster that the metadata
+  the `helm test` Job, which proves on a running cluster that the metadata
   address is denied.
 - Gate check NET-G06 (`tests/acceptance/sovereign/internal/suite/check_policy_dials.go`)
   dials every row of `tests/acceptance/sovereign/policy-dials.yaml` from a pod

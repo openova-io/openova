@@ -12,7 +12,7 @@ nothing reaches a back end. It sends no credential and writes nothing.
 The meter is ready only after bp-catalyst-platform has brought the definition
 of the Organization objects, so the test waits: it asks every 5 seconds until
 60 seconds before its bound T, and fails naming the address that did not
-answer. T is functionTest.timeoutSeconds, the Pod's activeDeadlineSeconds; the
+answer. T is functionTest.timeoutSeconds, the test timeout of the release; the
 kit states the install timeout of its release there; without it T is 300. The
 script never writes two dollar signs in a row: Kubernetes turns them into one
 in a container's args before the shell reads them.
@@ -36,7 +36,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
   endpointSelector:
     matchLabels:
@@ -77,8 +77,12 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
+  # The policy stays after the test (a late test needs it), so it only adds
+  # its allow: without this field it would deny every other caller of these Pods.
+  enableDefaultDeny:
+    ingress: false
   endpointSelector:
     matchLabels:
       {{- include "model-gateway.selectorLabels" (dict "name" "model-meter" "ctx" .) | nindent 6 }}
@@ -91,8 +95,8 @@ spec:
             - port: "9090"
               protocol: TCP
 ---
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ $test }}
   namespace: {{ .Release.Namespace }}
@@ -101,66 +105,77 @@ metadata:
     catalyst.openova.io/function-test: "true"
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: {{ $bound }}
-  automountServiceAccountToken: false
-  enableServiceLinks: false
-  containers:
-    - name: function-test
-      image: {{ printf "%s/%s" (splitList "/" .Values.proxy.image.registry | first) (required "functionTest.image is required" $ft.image) | quote }}
-      imagePullPolicy: IfNotPresent
-      resources:
-        requests:
-          cpu: 10m
-          memory: 32Mi
-        limits:
-          cpu: 100m
-          memory: 128Mi
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1001
-        runAsGroup: 1001
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: [ALL]
-        seccompProfile:
-          type: RuntimeDefault
-      env:
-        - name: HOME
-          value: /tmp
-        - name: METER_URL
-          value: {{ printf "http://model-meter.%s.svc.cluster.local:9090/readyz" .Release.Namespace | quote }}
-        - name: GATEWAY_URL
-          value: {{ printf "http://model-gateway.%s.svc.cluster.local:8080/v1/chat/completions" .Release.Namespace | quote }}
-      volumeMounts:
+  # The Job runs the test until it passes: a component that comes up late is
+  # tested then, without a hand. Flux waits for it at most the test timeout of
+  # the release and goes on; seven days end a test that never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        {{- include "model-gateway.labels" (dict "name" "model-gateway-function-test" "ctx" .) | nindent 8 }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      enableServiceLinks: false
+      containers:
+        - name: function-test
+          terminationMessagePolicy: FallbackToLogsOnError
+          image: {{ printf "%s/%s" (splitList "/" .Values.proxy.image.registry | first) (required "functionTest.image is required" $ft.image) | quote }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: 10m
+              memory: 32Mi
+            limits:
+              cpu: 100m
+              memory: 128Mi
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: HOME
+              value: /tmp
+            - name: METER_URL
+              value: {{ printf "http://model-meter.%s.svc.cluster.local:9090/readyz" .Release.Namespace | quote }}
+            - name: GATEWAY_URL
+              value: {{ printf "http://model-gateway.%s.svc.cluster.local:8080/v1/chat/completions" .Release.Namespace | quote }}
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              step="the start"
+              trap 'fail "the test was stopped during ${step}"' TERM
+              # answers <code> <url> [<curl argument>...]: asks until the url answers the code.
+              answers() {
+                local want=$1 url=$2 code=""
+                shift 2
+                step="the wait for ${url}"
+                while [ "${SECONDS}" -lt {{ $wait }} ]; do
+                  code="$(curl -sS --max-time 10 -o /tmp/answer -w '%{http_code}' "$@" "${url}" 2>/tmp/error)" && [ "${code}" = "${want}" ] && return 0
+                  sleep 5
+                done
+                fail "${url} did not answer ${want} within {{ $wait }} seconds (last: ${code:-none} $(cat /tmp/error /tmp/answer 2>/dev/null | tr '\n' ' ' | head -c 200))"
+              }
+              answers 200 "${METER_URL}"
+              answers 401 "${GATEWAY_URL}" -H 'Content-Type: application/json' -d '{"model":"conformance-echo","messages":[{"role":"user","content":"function test"}]}'
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} the meter is ready and the gateway refuses a request without a credential"
+      volumes:
         - name: tmp
-          mountPath: /tmp
-      command: ["/bin/bash", "-c"]
-      args:
-        - |
-          set -u
-          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
-          step="the start"
-          trap 'fail "the bound of {{ $bound }} seconds ended during ${step}"' TERM
-          # answers <code> <url> [<curl argument>...]: asks until the url answers the code.
-          answers() {
-            local want=$1 url=$2 code=""
-            shift 2
-            step="the wait for ${url}"
-            while [ "${SECONDS}" -lt {{ $wait }} ]; do
-              code="$(curl -sS --max-time 10 -o /tmp/answer -w '%{http_code}' "$@" "${url}" 2>/tmp/error)" && [ "${code}" = "${want}" ] && return 0
-              sleep 5
-            done
-            fail "${url} did not answer ${want} within {{ $wait }} seconds (last: ${code:-none} $(cat /tmp/error /tmp/answer 2>/dev/null | tr '\n' ' ' | head -c 200))"
-          }
-          answers 200 "${METER_URL}"
-          answers 401 "${GATEWAY_URL}" -H 'Content-Type: application/json' -d '{"model":"conformance-echo","messages":[{"role":"user","content":"function test"}]}'
-          echo "FUNCTION-TEST pass {{ .Chart.Name }} the meter is ready and the gateway refuses a request without a credential"
-  volumes:
-    - name: tmp
-      emptyDir:
-        sizeLimit: 16Mi
+          emptyDir:
+            sizeLimit: 16Mi
 {{- end }}

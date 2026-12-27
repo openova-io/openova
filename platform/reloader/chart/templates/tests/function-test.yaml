@@ -34,7 +34,7 @@ the test therefore waits for a ready replica of Reloader's own Deployment
 on deployments) until 125 seconds before its bound T, and fails naming it when
 none is ready by then. It gives Reloader 5 seconds to list what it watches,
 changes the ConfigMap and judges for 60 seconds, so it ends by 60 seconds
-before T. T is functionTest.timeoutSeconds, the Pod's activeDeadlineSeconds:
+before T. T is functionTest.timeoutSeconds, the test timeout of the release:
 the kit states the install timeout of its release there (docs/RUNBOOKS.md
 section 4.5); without it T is 300.
 
@@ -64,7 +64,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -77,7 +77,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 rules:
   - apiGroups: [""]
     resources: ["configmaps"]
@@ -97,7 +97,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 subjects:
   - kind: ServiceAccount
     name: {{ .Release.Name }}-function-test
@@ -107,8 +107,8 @@ roleRef:
   name: {{ .Release.Name }}-function-test
   apiGroup: rbac.authorization.k8s.io
 ---
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   namespace: {{ .Release.Namespace }}
@@ -118,105 +118,117 @@ metadata:
     catalyst.openova.io/function-test: "true"
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: {{ $bound }}
-  serviceAccountName: {{ .Release.Name }}-function-test
-  containers:
-    - name: function-test
-      image: {{ $image | quote }}
-      imagePullPolicy: IfNotPresent
-      resources:
-        requests:
-          cpu: "10m"
-          memory: "32Mi"
-        limits:
-          cpu: "100m"
-          memory: "128Mi"
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 1001
-        runAsGroup: 1001
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities:
-          drop: [ALL]
-        seccompProfile:
-          type: RuntimeDefault
-      env:
-        - name: HOME
-          value: /tmp
-        - name: TEST_NAMESPACE
-          value: {{ .Release.Namespace | quote }}
-        - name: PROBE
-          value: {{ printf "%s-function-test-probe" .Release.Name | trunc 63 | trimSuffix "-" | quote }}
-        - name: PROBE_IMAGE
-          value: {{ $image | quote }}
-        - name: RELOADER
-          value: {{ $reloader | quote }}
-        - name: POD_NAME
-          valueFrom:
-            fieldRef:
-              fieldPath: metadata.name
-        - name: POD_UID
-          valueFrom:
-            fieldRef:
-              fieldPath: metadata.uid
-      volumeMounts:
+  # The Job runs the test until it passes: a component that comes up late is
+  # tested then, without a hand. Flux waits for it at most the test timeout of
+  # the release and goes on; seven days end a test that never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        app.kubernetes.io/name: {{ .Chart.Name }}
+        app.kubernetes.io/instance: {{ .Release.Name }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ .Release.Name }}-function-test
+      containers:
+        - name: function-test
+          terminationMessagePolicy: FallbackToLogsOnError
+          image: {{ $image | quote }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests:
+              cpu: "10m"
+              memory: "32Mi"
+            limits:
+              cpu: "100m"
+              memory: "128Mi"
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 1001
+            runAsGroup: 1001
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities:
+              drop: [ALL]
+            seccompProfile:
+              type: RuntimeDefault
+          env:
+            - name: HOME
+              value: /tmp
+            - name: TEST_NAMESPACE
+              value: {{ .Release.Namespace | quote }}
+            - name: PROBE
+              value: {{ printf "%s-function-test-probe" .Release.Name | trunc 63 | trimSuffix "-" | quote }}
+            - name: PROBE_IMAGE
+              value: {{ $image | quote }}
+            - name: RELOADER
+              value: {{ $reloader | quote }}
+            - name: POD_NAME
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.name
+            - name: POD_UID
+              valueFrom:
+                fieldRef:
+                  fieldPath: metadata.uid
+          volumeMounts:
+            - name: tmp
+              mountPath: /tmp
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 14 }}
+              k() { kubectl --request-timeout=15s -n "${TEST_NAMESPACE}" "$@"; }
+              oneline() { tr '\n' ' ' < "$1" | cut -c1-200; }
+              cleanup() {
+                k delete deployment "${PROBE}" --ignore-not-found --wait=false > /dev/null 2>&1
+                k delete configmap "${PROBE}" --ignore-not-found --wait=false > /dev/null 2>&1
+              }
+              fail() { cleanup; echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              owner='"ownerReferences":[{"apiVersion":"v1","kind":"Pod","name":"'"${POD_NAME}"'","uid":"'"${POD_UID}"'"}]'
+              meta='"name":"'"${PROBE}"'","namespace":"'"${TEST_NAMESPACE}"'","labels":{"app.kubernetes.io/name":"{{ .Chart.Name }}","app.kubernetes.io/instance":"{{ .Release.Name }}","app.kubernetes.io/component":"function-test-probe"}'
+              cleanup
+              gone=no
+              for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
+                if ! k get deployment "${PROBE}" -o name > /dev/null 2>&1 && ! k get configmap "${PROBE}" -o name > /dev/null 2>&1; then
+                  gone=yes
+                  break
+                fi
+                sleep 2
+              done
+              [ "${gone}" = yes ] || fail "a scratch object of an earlier run is still there after 30 seconds"
+              printf '%s' '{"apiVersion":"v1","kind":"ConfigMap","metadata":{'"${meta}"','"${owner}"'},"data":{"probe":"before"}}' \
+                | k create -f - > /dev/null 2>/tmp/error || fail "the scratch ConfigMap was not created: $(oneline /tmp/error)"
+              probe='{"exec":{"command":["true"]},"periodSeconds":30}'
+              printf '%s' '{"apiVersion":"apps/v1","kind":"Deployment","metadata":{'"${meta}"','"${owner}"',"annotations":{"helm.sh/hook":"test","configmap.reloader.stakater.com/reload":"'"${PROBE}"'"}},"spec":{"replicas":0,"selector":{"matchLabels":{"app.kubernetes.io/instance":"'"${PROBE}"'"}},"template":{"metadata":{"labels":{"app.kubernetes.io/instance":"'"${PROBE}"'","policy.cilium.io/enforced":"true"},"annotations":{"catalyst.openova.io/function-test-probe":"true"}},"spec":{"automountServiceAccountToken":false,"containers":[{"name":"probe","image":"'"${PROBE_IMAGE}"'","command":["sleep","3600"],"resources":{"requests":{"cpu":"10m","memory":"16Mi"},"limits":{"cpu":"50m","memory":"32Mi"}},"livenessProbe":'"${probe}"',"readinessProbe":'"${probe}"',"securityContext":{"runAsNonRoot":true,"runAsUser":1001,"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}},"envFrom":[{"configMapRef":{"name":"'"${PROBE}"'"}}]}]}}}}' \
+                | k create -f - > /dev/null 2>/tmp/error || fail "the scratch Deployment was not created: $(oneline /tmp/error)"
+              while :; do
+                ready="$(k get deployment "${RELOADER}" -o jsonpath='{.status.readyReplicas}' 2>/tmp/error)" || ready=""
+                case "${ready}" in
+                  "" | 0 | *[!0-9]*) ;;
+                  *) break ;;
+                esac
+                [ "${SECONDS}" -lt {{ $ready }} ] || fail "the Deployment ${RELOADER} of Reloader has no ready replica within {{ $ready }} seconds (readyReplicas '${ready}'): $(oneline /tmp/error)"
+                sleep 5
+              done
+              sleep 5
+              k patch configmap "${PROBE}" --type merge -p '{"data":{"probe":"after"}}' > /dev/null 2>/tmp/error || fail "the scratch ConfigMap was not changed: $(oneline /tmp/error)"
+              deadline=$(( $(date +%s) + 60 ))
+              while :; do
+                reloaded="$(k get deployment "${PROBE}" -o jsonpath='{.spec.template.metadata.annotations.reloader\.stakater\.com/last-reloaded-from}' 2>/tmp/error)" || reloaded=""
+                case "${reloaded}" in
+                  *"\"${PROBE}\""*) break ;;
+                esac
+                [ "$(date +%s)" -lt "${deadline}" ] || fail "Reloader did not roll the scratch Deployment within 60 seconds of the ConfigMap change (last-reloaded-from: '$(printf '%s' "${reloaded}" | cut -c1-120)')"
+                sleep 2
+              done
+              cleanup
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} a change of the scratch ConfigMap rolled the scratch Deployment within 60 seconds"
+      volumes:
         - name: tmp
-          mountPath: /tmp
-      command: ["/bin/bash", "-c"]
-      args:
-        - |
-          set -u
-          {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 10 }}
-          k() { kubectl --request-timeout=15s -n "${TEST_NAMESPACE}" "$@"; }
-          oneline() { tr '\n' ' ' < "$1" | cut -c1-200; }
-          cleanup() {
-            k delete deployment "${PROBE}" --ignore-not-found --wait=false > /dev/null 2>&1
-            k delete configmap "${PROBE}" --ignore-not-found --wait=false > /dev/null 2>&1
-          }
-          fail() { cleanup; echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
-          owner='"ownerReferences":[{"apiVersion":"v1","kind":"Pod","name":"'"${POD_NAME}"'","uid":"'"${POD_UID}"'"}]'
-          meta='"name":"'"${PROBE}"'","namespace":"'"${TEST_NAMESPACE}"'","labels":{"app.kubernetes.io/name":"{{ .Chart.Name }}","app.kubernetes.io/instance":"{{ .Release.Name }}","app.kubernetes.io/component":"function-test-probe"}'
-          cleanup
-          gone=no
-          for attempt in 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15; do
-            if ! k get deployment "${PROBE}" -o name > /dev/null 2>&1 && ! k get configmap "${PROBE}" -o name > /dev/null 2>&1; then
-              gone=yes
-              break
-            fi
-            sleep 2
-          done
-          [ "${gone}" = yes ] || fail "a scratch object of an earlier run is still there after 30 seconds"
-          printf '%s' '{"apiVersion":"v1","kind":"ConfigMap","metadata":{'"${meta}"','"${owner}"'},"data":{"probe":"before"}}' \
-            | k create -f - > /dev/null 2>/tmp/error || fail "the scratch ConfigMap was not created: $(oneline /tmp/error)"
-          probe='{"exec":{"command":["true"]},"periodSeconds":30}'
-          printf '%s' '{"apiVersion":"apps/v1","kind":"Deployment","metadata":{'"${meta}"','"${owner}"',"annotations":{"helm.sh/hook":"test","configmap.reloader.stakater.com/reload":"'"${PROBE}"'"}},"spec":{"replicas":0,"selector":{"matchLabels":{"app.kubernetes.io/instance":"'"${PROBE}"'"}},"template":{"metadata":{"labels":{"app.kubernetes.io/instance":"'"${PROBE}"'","policy.cilium.io/enforced":"true"},"annotations":{"catalyst.openova.io/function-test-probe":"true"}},"spec":{"automountServiceAccountToken":false,"containers":[{"name":"probe","image":"'"${PROBE_IMAGE}"'","command":["sleep","3600"],"resources":{"requests":{"cpu":"10m","memory":"16Mi"},"limits":{"cpu":"50m","memory":"32Mi"}},"livenessProbe":'"${probe}"',"readinessProbe":'"${probe}"',"securityContext":{"runAsNonRoot":true,"runAsUser":1001,"allowPrivilegeEscalation":false,"readOnlyRootFilesystem":true,"capabilities":{"drop":["ALL"]}},"envFrom":[{"configMapRef":{"name":"'"${PROBE}"'"}}]}]}}}}' \
-            | k create -f - > /dev/null 2>/tmp/error || fail "the scratch Deployment was not created: $(oneline /tmp/error)"
-          while :; do
-            ready="$(k get deployment "${RELOADER}" -o jsonpath='{.status.readyReplicas}' 2>/tmp/error)" || ready=""
-            case "${ready}" in
-              "" | 0 | *[!0-9]*) ;;
-              *) break ;;
-            esac
-            [ "${SECONDS}" -lt {{ $ready }} ] || fail "the Deployment ${RELOADER} of Reloader has no ready replica within {{ $ready }} seconds (readyReplicas '${ready}'): $(oneline /tmp/error)"
-            sleep 5
-          done
-          sleep 5
-          k patch configmap "${PROBE}" --type merge -p '{"data":{"probe":"after"}}' > /dev/null 2>/tmp/error || fail "the scratch ConfigMap was not changed: $(oneline /tmp/error)"
-          deadline=$(( $(date +%s) + 60 ))
-          while :; do
-            reloaded="$(k get deployment "${PROBE}" -o jsonpath='{.spec.template.metadata.annotations.reloader\.stakater\.com/last-reloaded-from}' 2>/tmp/error)" || reloaded=""
-            case "${reloaded}" in
-              *"\"${PROBE}\""*) break ;;
-            esac
-            [ "$(date +%s)" -lt "${deadline}" ] || fail "Reloader did not roll the scratch Deployment within 60 seconds of the ConfigMap change (last-reloaded-from: '$(printf '%s' "${reloaded}" | cut -c1-120)')"
-            sleep 2
-          done
-          cleanup
-          echo "FUNCTION-TEST pass {{ .Chart.Name }} a change of the scratch ConfigMap rolled the scratch Deployment within 60 seconds"
-  volumes:
-    - name: tmp
-      emptyDir: {}
+          emptyDir: {}

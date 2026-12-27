@@ -17,7 +17,7 @@ import (
 func proofsHR(namespace, name, chart string, hooks map[string]string) obj {
 	testHooks := obj{}
 	for hook, phase := range hooks {
-		testHooks[hook] = obj{"phase": phase}
+		testHooks[hook] = obj{"phase": phase, "lastStarted": "2026-12-20T04:00:00Z"}
 	}
 	return obj{
 		"metadata": obj{"namespace": namespace, "name": name, "generation": 2},
@@ -74,23 +74,28 @@ var proofsSlots = map[string]string{
 }
 
 func init() {
-	hr := " " + hrResource
+	hr, jobs := " "+hrResource, " jobs.batch"
 	base := kubeList(proofsCilium, proofsSealed, proofsShared, proofsOtelOp, proofsShop)
 	with := func(extra ...obj) string {
 		return kubeList(append([]obj{proofsSealed, proofsShared, proofsOtelOp, proofsShop}, extra...)...)
 	}
-	fakeAnswers["proofs-pass"] = map[string]string{"*" + hr: base}
-	fakeAnswers["proofs-cilium-failed"] = map[string]string{"a" + hr: base, "b" + hr: with(proofsCilFail)}
-	fakeAnswers["proofs-cilium-awaiting"] = map[string]string{"a" + hr: base,
+	fakeAnswers["proofs-pass"] = map[string]string{"*" + hr: base, "*" + jobs: kubeList()}
+	// A failed test that has not passed since: its Job still runs.
+	fakeAnswers["proofs-cilium-failed"] = map[string]string{"a" + hr: base, "b" + hr: with(proofsCilFail),
+		"*" + jobs: kubeList(proofsJob("", ""))}
+	fakeAnswers["proofs-cilium-late"] = map[string]string{"a" + hr: base, "b" + hr: with(proofsCilFail),
+		"a" + jobs: kubeList(), "b" + jobs: kubeList(proofsJob("Complete", "2026-12-20T18:30:00Z"))}
+	fakeAnswers["proofs-cilium-jobs-unread"] = map[string]string{"a" + jobs: kubeList(), "a" + hr: base, "b" + hr: with(proofsCilFail)}
+	fakeAnswers["proofs-cilium-awaiting"] = map[string]string{"*" + jobs: kubeList(), "a" + hr: base,
 		"b" + hr: with(proofsWith(proofsCilium, proofsNoHooks("Unknown", "")))}
 	fakeAnswers["proofs-cilium-other-ring"] = map[string]string{"a" + hr: base,
-		"b" + hr: with(proofsWith(proofsCilFail, func(o obj) { o["metadata"].(obj)["labels"] = obj{ringLabel: "provider"} }))}
-	fakeAnswers["proofs-labelled-foundation"] = map[string]string{"a" + hr: base, "b" + hr: kubeList(proofsCilium, proofsSealed, proofsShared, proofsShop,
+		"b" + hr: with(proofsWith(proofsCilFail, func(o obj) { o["metadata"].(obj)["labels"] = obj{ringLabel: "provider"} })), "*" + jobs: kubeList()}
+	fakeAnswers["proofs-labelled-foundation"] = map[string]string{"*" + jobs: kubeList(), "a" + hr: base, "b" + hr: kubeList(proofsCilium, proofsSealed, proofsShared, proofsShop,
 		proofsWith(proofsOtelOp, func(o obj) { o["metadata"].(obj)["labels"] = obj{ringLabel: "foundation"} }))}
-	fakeAnswers["proofs-sealed-failed"] = map[string]string{"a" + hr: base, "b" + hr: kubeList(proofsCilium, proofsShared, proofsOtelOp, proofsShop,
+	fakeAnswers["proofs-sealed-failed"] = map[string]string{"*" + jobs: kubeList(), "a" + hr: base, "b" + hr: kubeList(proofsCilium, proofsShared, proofsOtelOp, proofsShop,
 		proofsHR("flux-system", "bp-sealed-secrets", "bp-sealed-secrets", map[string]string{"t": "Failed"}))}
-	fakeAnswers["proofs-no-foundation"] = map[string]string{"a" + hr: base, "b" + hr: kubeList(proofsOtelOp, proofsShop)}
-	fakeAnswers["proofs-region-b-unreachable"] = map[string]string{"a" + hr: base}
+	fakeAnswers["proofs-no-foundation"] = map[string]string{"*" + jobs: kubeList(), "a" + hr: base, "b" + hr: kubeList(proofsOtelOp, proofsShop)}
+	fakeAnswers["proofs-region-b-unreachable"] = map[string]string{"*" + jobs: kubeList(), "a" + hr: base}
 	// A follower region suspends the releases that live only in the primary
 	// (run of 15 November 2026: bp-catalyst-platform and six more in region b).
 	// A suspended release runs no test and is not judged; one that is not
@@ -101,8 +106,8 @@ func init() {
 			o["spec"].(obj)["test"] = obj{"enable": false}
 		})
 	}
-	fakeAnswers["proofs-follower-suspended"] = map[string]string{"a" + hr: base, "b" + hr: with(suspended(proofsCilFail))}
-	fakeAnswers["proofs-follower-not-suspended"] = map[string]string{"a" + hr: base,
+	fakeAnswers["proofs-follower-suspended"] = map[string]string{"*" + jobs: kubeList(), "a" + hr: base, "b" + hr: with(suspended(proofsCilFail))}
+	fakeAnswers["proofs-follower-not-suspended"] = map[string]string{"*" + jobs: kubeList(), "a" + hr: base,
 		"b" + hr: with(proofsWith(proofsCilFail, func(o obj) { o["spec"].(obj)["test"] = obj{"enable": false} }))}
 }
 
@@ -118,6 +123,63 @@ func TestProofsSuspendedReleaseIsNotJudged(t *testing.T) {
 	got := proofsRun(t, "proofs-follower-not-suspended").run.Checks[0]
 	if got.Status != Fail || !strings.Contains(got.Reason, "flux-system/bp-cilium (bp-cilium) none: spec.test.enable is not true") {
 		t.Errorf("a release that is not suspended is still judged: want FAIL, got %+v", got)
+	}
+}
+
+// proofsJob is the function-test Job of proofsCilium with one condition, or a
+// Job that still runs.
+func proofsJob(condition, completed string) obj {
+	status := obj{"active": 1}
+	if condition != "" {
+		status = obj{"conditions": kubeConditions(condition, "True")}
+	}
+	if completed != "" {
+		status["completionTime"] = completed
+	}
+	return obj{"metadata": obj{"namespace": "flux-system", "name": "bp-cilium-function-test"}, "status": status}
+}
+
+// TestProofsLatePass: a test that failed before its component was up and
+// passed since is a pass; the recorded phase of the hook stays Failed.
+func TestProofsLatePass(t *testing.T) {
+	r := proofsRun(t, "proofs-cilium-late")
+	if got := r.run.Checks[0]; got.Status != Pass {
+		t.Fatalf("the Job completed after the hook failed: want PASS, got %+v", got)
+	}
+	ev := r.run.Steps[2].Evidence
+	if late, _ := ev["passed_late"].([]string); len(late) != 1 || late[0] != "flux-system/bp-cilium" {
+		t.Errorf("the late pass is recorded: %+v", ev)
+	}
+	if got := ev[ProofsKey].(map[string]ChartProof)["region-b/flux-system/bp-cilium"]; got.FunctionTest != proofPass {
+		t.Errorf("the record holds pass: got %+v", got)
+	}
+	if got := proofsRun(t, "proofs-cilium-jobs-unread").run.Checks[0]; got.Status != Fail || !strings.Contains(got.Reason, "kubectl get jobs.batch") {
+		t.Errorf("Jobs that cannot be read are no pass: got %+v", got)
+	}
+	var hr kube.Object
+	b, _ := json.Marshal(proofsCilFail)
+	_ = json.Unmarshal(b, &hr)
+	for name, c := range map[string]struct {
+		job  obj
+		want string
+	}{
+		"completed since":           {proofsJob("Complete", "2026-12-20T18:30:00Z"), ""},
+		"no Job":                    {nil, "there is no function-test Job flux-system/bp-cilium-function-test"},
+		"still running":             {proofsJob("", ""), "Job flux-system/bp-cilium-function-test is not complete"},
+		"gave up":                   {proofsJob("Failed", ""), "Job flux-system/bp-cilium-function-test failed (Fixture)"},
+		"of an earlier revision":    {proofsJob("Complete", "2026-12-20T03:00:00Z"), "Job flux-system/bp-cilium-function-test did not complete after the hook was started"},
+		"complete without its time": {proofsJob("Complete", ""), "Job flux-system/bp-cilium-function-test did not complete after the hook was started"},
+	} {
+		jobs := map[string]kube.Object{}
+		if c.job != nil {
+			var job kube.Object
+			b, _ := json.Marshal(c.job)
+			_ = json.Unmarshal(b, &job)
+			jobs["flux-system/bp-cilium-function-test"] = job
+		}
+		if got := strings.Join(proofsLate(hr, jobs), "; "); got != c.want {
+			t.Errorf("%s: got %q, want %q", name, got, c.want)
+		}
 	}
 }
 
@@ -153,7 +215,7 @@ func TestProofsCheck(t *testing.T) {
 		t.Errorf("results: got %v, want %v", ev["results"], want)
 	}
 	for name, c := range map[string]struct{ scenario, want string }{
-		"a foundation test failed":           {"proofs-cilium-failed", "1 of 2 foundation HelmReleases have no passing function test: flux-system/bp-cilium (bp-cilium) fail: test hook bp-cilium-function-test failed"},
+		"a foundation test failed":           {"proofs-cilium-failed", "1 of 2 foundation HelmReleases have no passing function test: flux-system/bp-cilium (bp-cilium) fail: test hook bp-cilium-function-test failed and has not passed since: Job flux-system/bp-cilium-function-test is not complete"},
 		"a foundation test has not finished": {"proofs-cilium-awaiting", "flux-system/bp-cilium (bp-cilium) pending: no test hook is recorded and TestSuccess is Unknown (Fixture)"},
 		"a ring label that says foundation":  {"proofs-labelled-foundation", "flux-system/bp-opentelemetry-operator (bp-opentelemetry-operator) fail"},
 		"no foundation release":              {"proofs-no-foundation", "no HelmRelease of the foundation ring was found: nothing was measured"},

@@ -12,7 +12,7 @@
 #    contract of docs/RUNBOOKS.md section 4.5 (scripts/check-function-test.py).
 # 3: the node-patch-config loop writes a file only when it differs.
 # 4: the function test passes and fails when it should, against a stub kubectl.
-# 5: functionTest.timeoutSeconds is the bound T: the Pod ends at T, the test
+# 5: functionTest.timeoutSeconds is the bound T: one run of the test
 #    waits for a DaemonSet that is ready late and gives up 60 seconds before T.
 # 6: the reboot span of the default render is the night span 01:00 to 05:00,
 #    and the kit slot 04b falls back to the same span when the variables
@@ -136,7 +136,7 @@ for name in ("default", "set", "released"):
     terms = spec.get("affinity", {}).get("nodeAffinity", {}).get("requiredDuringSchedulingIgnoredDuringExecution", {}).get("nodeSelectorTerms")
     assert terms == CP, "%s render: kured can run on a control-plane node and restart it: nodeSelectorTerms %r" % (name, terms)
 assert "affinity" not in npc and npc["nodeSelector"] == {"kubernetes.io/os": "linux"}, "node-patch-config does not run on every node: %r" % npc.get("affinity")
-open(tmp + "/test.sh", "w").write(one(ds, "Pod", "bp-kured-function-test")["spec"]["containers"][0]["args"][0])
+open(tmp + "/test.sh", "w").write(one(ds, "Job", "bp-kured-function-test")["spec"]["template"]["spec"]["containers"][0]["args"][0])
 PY
 
 echo "[kured] case 3: the node-patch-config loop"
@@ -193,17 +193,15 @@ run_test "3 3" 1 0 239
 grep -q -F 'node n1 has no file /etc/apt/apt.conf.d/52unattended-upgrades-catalyst' "$TMP/out.txt" || fail "a missing file is not named"
 cp "$TMP/config/52unattended-upgrades-catalyst" "$TMP/host/"
 
-echo "[kured] case 5: functionTest.timeoutSeconds is the bound T: the Pod ends at T and the wait 60 seconds before it"
+echo "[kured] case 5: functionTest.timeoutSeconds is the bound T: the wait of one attempt ends 60 seconds before it"
 TEST=templates/tests/function-test.yaml
 helm template bp-kured . --namespace kube-system --set nodePatchConfig.image=example/shell:1 --show-only "$TEST" > "$TMP/default-test.yaml"
-grep -q -x '  activeDeadlineSeconds: 300' "$TMP/default-test.yaml" || fail "without functionTest.timeoutSeconds the test Pod does not end at 300 seconds"
 helm template bp-kured . --namespace kube-system --set nodePatchConfig.image=example/shell:1 --set functionTest.timeoutSeconds=900 \
   --show-only "$TEST" > "$TMP/bound.yaml" || fail "the render with functionTest.timeoutSeconds=900 errored"
-grep -q -x '  activeDeadlineSeconds: 900' "$TMP/bound.yaml" || fail "with functionTest.timeoutSeconds=900 the test Pod does not end at 900 seconds"
 # pod_script <render>: the block under args of the test Pod, as the shell reads it. On the default render it must equal
 # the script case 2 read with PyYAML, so the bound render is read the same way.
 pod_script() {
-  awk '/^      args:$/{a=1; next} a && /^        - [|]$/{b=1; next} b && /^$/{print; next} b && /^          /{print substr($0, 11); next} b{exit}' "$1"
+  awk '/^          args:$/{a=1; next} a && /^            - [|]$/{b=1; next} b && /^$/{print; next} b && /^              /{print substr($0, 15); next} b{exit}' "$1"
 }
 pod_script "$TMP/default-test.yaml" > "$TMP/default-test.sh"
 cmp -s "$TMP/default-test.sh" "$TMP/test.sh" || fail "the script read from the default render differs from the one case 2 read"

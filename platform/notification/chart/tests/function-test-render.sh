@@ -33,13 +33,12 @@ render "${PARENT[@]}" > "$TMP/parent.yaml"
 python3 "$CHECK" --chart bp-notification --release notification < "$TMP/parent.yaml"
 render --show-only "$TEST" > "$TMP/test.yaml"
 render "${PARENT[@]}" --show-only "$TEST" > "$TMP/test-parent.yaml"
-pod() { yq "select(.kind == \"Pod\") | $2" "$TMP/$1.yaml"; }
-[ "$(pod test '.spec.containers[0].env[] | select(.name == "READY_URL") | .value')" = "http://notification.notification.svc.cluster.local:8080/readyz" ] || fail "the test does not ask the service's /readyz"
-[ "$(pod test '.metadata.labels["app.kubernetes.io/name"]')" = "notification-function-test" ] || fail "a Service or a policy of the chart would take the test Pod for its own"
+pod() { yq "select(.kind == \"Job\") | $2" "$TMP/$1.yaml"; }
+[ "$(pod test '.spec.template.spec.containers[0].env[] | select(.name == "READY_URL") | .value')" = "http://notification.notification.svc.cluster.local:8080/readyz" ] || fail "the test does not ask the service's /readyz"
+[ "$(pod test '.spec.template.metadata.labels["app.kubernetes.io/name"]')" = "notification-function-test" ] || fail "a Service or a policy of the chart would take the test Pod for its own"
 
 echo "[function-test] Case 2: functionTest.timeoutSeconds is the bound T"
 render --set functionTest.timeoutSeconds=3600 --show-only "$TEST" > "$TMP/bound.yaml"
-[ "$(pod bound '.spec.activeDeadlineSeconds')" = "3600" ] || fail "with functionTest.timeoutSeconds=3600 the test Pod does not end at 3600 seconds"
 grep -q -F 'within 3540 seconds' "$TMP/bound.yaml" || fail "under T 3600 the wait does not end 60 seconds before it"
 
 echo "[function-test] Case 3: the policies of the test open the one port it asks and no other"
@@ -50,7 +49,7 @@ cnp() { N="$1" yq "select(.kind == \"CiliumNetworkPolicy\" and .metadata.name ==
 
 echo "[function-test] Against a stand-in curl: the rendered script judges the answers"
 for t in test test-parent; do
-  pod "$t" '.spec.containers[0].args[0]' | sed -e "s#/tmp/#$TMP/run/#g" > "$TMP/$t.sh"
+  pod "$t" '.spec.template.spec.containers[0].args[0]' | sed -e "s#/tmp/#$TMP/run/#g" > "$TMP/$t.sh"
   if grep -q -F '$$' "$TMP/$t.sh"; then fail "the script writes two dollar signs in a row"; fi
 done
 mkdir -p "$TMP/bin"

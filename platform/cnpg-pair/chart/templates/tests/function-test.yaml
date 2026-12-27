@@ -14,7 +14,7 @@ The cross-region pg_stat_wal_receiver assertion runs on the replica cluster
 It renders only when cnpgPair.enabled on side=primary: every object it judges
 exists only in the primary region (chart 0.2.0 side-gating). It asks the Ready
 condition every 5 seconds until 60 seconds before its bound T,
-functionTest.timeoutSeconds (default 300), the Pod's activeDeadlineSeconds.
+functionTest.timeoutSeconds (default 300), the test timeout of the release.
 
 The probe needs two tools and no image of the chart holds both: pg_isready is in
 the PostgreSQL image of the Cluster, kubectl is not. So the init container copies
@@ -41,7 +41,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 ---
 apiVersion: rbac.authorization.k8s.io/v1
 kind: Role
@@ -53,7 +53,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 rules:
   - apiGroups: ["postgresql.cnpg.io"]
     resources: ["clusters"]
@@ -72,7 +72,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 subjects:
   - kind: ServiceAccount
     name: {{ .Release.Name }}-function-test
@@ -93,7 +93,7 @@ metadata:
   annotations:
     helm.sh/hook: test
     helm.sh/hook-weight: "-10"
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
   podSelector:
     matchLabels:
@@ -110,8 +110,8 @@ spec:
           protocol: TCP
 ---
 {{- end }}
-apiVersion: v1
-kind: Pod
+apiVersion: batch/v1
+kind: Job
 metadata:
   name: {{ .Release.Name }}-function-test
   namespace: {{ .Release.Namespace }}
@@ -120,73 +120,84 @@ metadata:
     catalyst.openova.io/function-test: "true"
   annotations:
     helm.sh/hook: test
-    helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded
+    helm.sh/hook-delete-policy: before-hook-creation
 spec:
-  restartPolicy: Never
-  activeDeadlineSeconds: {{ $bound }}
-  serviceAccountName: {{ .Release.Name }}-function-test
-  initContainers:
-    - name: tools
-      # The harbor-proxy-pull prefix (kyverno glob `*/proxy-*/*`), so a hardened
-      # cluster admits the Pod.
-      image: {{ $ft.image | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" | quote }}
-      imagePullPolicy: IfNotPresent
-      resources:
-        requests: {cpu: "10m", memory: "32Mi"}
-        limits: {cpu: "100m", memory: "128Mi"}
-      securityContext:
-        runAsNonRoot: true
-        runAsUser: 65532
-        allowPrivilegeEscalation: false
-        readOnlyRootFilesystem: true
-        capabilities: {drop: ["ALL"]}
-      volumeMounts: [{name: tools, mountPath: /tools}]
-      command: ["/bin/sh", "-c"]
-      args:
-        - |
-          set -u
-          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
-          cp "$(command -v kubectl)" /tools/kubectl || fail "the tools image has no kubectl"
-  containers:
-    - name: function-test
-      image: {{ include "cnpg-pair.imageRef" . | quote }}
-      imagePullPolicy: IfNotPresent
-      resources:
-        requests: {cpu: "10m", memory: "32Mi"}
-        limits: {cpu: "100m", memory: "128Mi"}
-      env:
-        - name: HOME
-          value: /tmp
-        - name: PRIMARY
-          value: {{ include "cnpg-pair.primaryName" . | quote }}
-        - name: MESH
-          value: {{ include "cnpg-pair.replicationServiceName" . | quote }}
-      volumeMounts: [{name: tmp, mountPath: /tmp}, {name: tools, mountPath: /tools, readOnly: true}]
-      command: ["/bin/bash", "-c"]
-      args:
-        - |
-          set -u
-          fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
-          export PATH="/tools:${PATH}"
-          [ -x /tools/kubectl ] || fail "the init container left no /tools/kubectl"
-          command -v pg_isready >/dev/null 2>&1 || fail "the PostgreSQL image has no pg_isready"
-          {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 10 }}
-          NS="$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace)"
-          echo "[function-test] waiting for the primary Cluster ${PRIMARY} to report Ready True ..."
-          ready=""
-          while [ "${SECONDS}" -lt {{ $wait }} ]; do
-            ready="$(kubectl -n "${NS}" get cluster.postgresql.cnpg.io "${PRIMARY}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
-            [ "${ready}" = "True" ] && break
-            sleep 5
-          done
-          if [ "${ready}" != "True" ]; then
-            kubectl -n "${NS}" describe cluster.postgresql.cnpg.io "${PRIMARY}" 2>&1 | tail -40
-            fail "the primary Cluster ${PRIMARY} did not report Ready True within {{ $wait }} seconds (last '${ready}')"
-          fi
-          kubectl -n "${NS}" get service "${MESH}" >/dev/null 2>&1 || fail "the Service ${MESH} is missing: managed.services.additional did not take effect"
-          ann="$(kubectl -n "${NS}" get service "${MESH}" -o jsonpath='{.metadata.annotations.service\.cilium\.io/global}' 2>/dev/null)"
-          [ "${ann}" = "true" ] || fail "the Service ${MESH} does not carry service.cilium.io/global=true (got '${ann}')"
-          pg_isready -h "${PRIMARY}-rw.${NS}.svc.cluster.local" -p 5432 -t 30 >/tmp/answer 2>&1 || fail "pg_isready against ${PRIMARY}-rw.${NS}.svc.cluster.local:5432 failed: $(tr '\n' ' ' </tmp/answer | cut -c1-160)"
-          echo "FUNCTION-TEST pass {{ .Chart.Name }} the primary Cluster ${PRIMARY} is Ready, its global Service ${MESH} exists and its -rw endpoint accepts connections"
-  volumes: [{name: tmp, emptyDir: {}}, {name: tools, emptyDir: {}}]
+  # The Job runs the test until it passes: a component that comes up late is
+  # tested then, without a hand. Flux waits for it at most the test timeout of
+  # the release and goes on; seven days end a test that never passes.
+  activeDeadlineSeconds: 604800
+  backoffLimit: 2100
+  template:
+    metadata:
+      labels:
+        {{- include "cnpg-pair.labels" . | nindent 8 }}
+        catalyst.openova.io/function-test: "true"
+    spec:
+      restartPolicy: OnFailure
+      serviceAccountName: {{ .Release.Name }}-function-test
+      initContainers:
+        - name: tools
+          # The harbor-proxy-pull prefix (kyverno glob `*/proxy-*/*`), so a hardened
+          # cluster admits the Pod.
+          image: {{ $ft.image | default "harbor.openova.io/proxy-dockerhub/alpine/k8s:1.31.4" | quote }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests: {cpu: "10m", memory: "32Mi"}
+            limits: {cpu: "100m", memory: "128Mi"}
+          securityContext:
+            runAsNonRoot: true
+            runAsUser: 65532
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: {drop: ["ALL"]}
+          volumeMounts: [{name: tools, mountPath: /tools}]
+          command: ["/bin/sh", "-c"]
+          args:
+            - |
+              set -u
+              fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              cp "$(command -v kubectl)" /tools/kubectl || fail "the tools image has no kubectl"
+      containers:
+        - name: function-test
+          terminationMessagePolicy: FallbackToLogsOnError
+          image: {{ include "cnpg-pair.imageRef" . | quote }}
+          imagePullPolicy: IfNotPresent
+          resources:
+            requests: {cpu: "10m", memory: "32Mi"}
+            limits: {cpu: "100m", memory: "128Mi"}
+          env:
+            - name: HOME
+              value: /tmp
+            - name: PRIMARY
+              value: {{ include "cnpg-pair.primaryName" . | quote }}
+            - name: MESH
+              value: {{ include "cnpg-pair.replicationServiceName" . | quote }}
+          volumeMounts: [{name: tmp, mountPath: /tmp}, {name: tools, mountPath: /tools, readOnly: true}]
+          command: ["/bin/bash", "-c"]
+          args:
+            - |
+              set -u
+              fail() { echo "FUNCTION-TEST fail {{ .Chart.Name }} $1"; exit 1; }
+              export PATH="/tools:${PATH}"
+              [ -x /tools/kubectl ] || fail "the init container left no /tools/kubectl"
+              command -v pg_isready >/dev/null 2>&1 || fail "the PostgreSQL image has no pg_isready"
+              {{- include "kube-access-lib.in-cluster-kubeconfig" . | nindent 14 }}
+              NS="$(cat /var/run/secrets/kubernetes.io/serviceaccount/namespace)"
+              echo "[function-test] waiting for the primary Cluster ${PRIMARY} to report Ready True ..."
+              ready=""
+              while [ "${SECONDS}" -lt {{ $wait }} ]; do
+                ready="$(kubectl -n "${NS}" get cluster.postgresql.cnpg.io "${PRIMARY}" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null)"
+                [ "${ready}" = "True" ] && break
+                sleep 5
+              done
+              if [ "${ready}" != "True" ]; then
+                kubectl -n "${NS}" describe cluster.postgresql.cnpg.io "${PRIMARY}" 2>&1 | tail -40
+                fail "the primary Cluster ${PRIMARY} did not report Ready True within {{ $wait }} seconds (last '${ready}')"
+              fi
+              kubectl -n "${NS}" get service "${MESH}" >/dev/null 2>&1 || fail "the Service ${MESH} is missing: managed.services.additional did not take effect"
+              ann="$(kubectl -n "${NS}" get service "${MESH}" -o jsonpath='{.metadata.annotations.service\.cilium\.io/global}' 2>/dev/null)"
+              [ "${ann}" = "true" ] || fail "the Service ${MESH} does not carry service.cilium.io/global=true (got '${ann}')"
+              pg_isready -h "${PRIMARY}-rw.${NS}.svc.cluster.local" -p 5432 -t 30 >/tmp/answer 2>&1 || fail "pg_isready against ${PRIMARY}-rw.${NS}.svc.cluster.local:5432 failed: $(tr '\n' ' ' </tmp/answer | cut -c1-160)"
+              echo "FUNCTION-TEST pass {{ .Chart.Name }} the primary Cluster ${PRIMARY} is Ready, its global Service ${MESH} exists and its -rw endpoint accepts connections"
+      volumes: [{name: tmp, emptyDir: {}}, {name: tools, emptyDir: {}}]
 {{- end }}
