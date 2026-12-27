@@ -69,6 +69,14 @@ func (w *auditWorld) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		if w.fault != "volatile" && w.fault != "in-process" {
 			w.stream = append(w.stream, ev)
 		}
+		switch w.fault {
+		case "accepted":
+			answer(http.StatusAccepted, map[string]any{"changeId": "c-1", "state": "committed", "targets": []map[string]string{{"kind": "UserAccess", "name": "rbac-x"}}})
+			return
+		case "accepted-nameless":
+			answer(http.StatusAccepted, map[string]any{"changeId": "c-1", "state": "committed"})
+			return
+		}
 		answer(http.StatusCreated, map[string]any{"applied": "created", "userAccess": map[string]string{"name": "rbac-x"}})
 	case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/sovereigns/dep/audit/rbac"):
 		if w.closed > 0 || w.deleted {
@@ -86,6 +94,10 @@ func (w *auditWorld) ServeHTTP(rw http.ResponseWriter, r *http.Request) {
 		w.calls = append(w.calls, "DELETE")
 		if w.fault == "kept" {
 			answer(http.StatusInternalServerError, map[string]string{"error": "delete-failed"})
+			return
+		}
+		if w.fault == "accepted" {
+			answer(http.StatusAccepted, map[string]string{"changeId": "c-2", "state": "committed"})
 			return
 		}
 		rw.WriteHeader(http.StatusNoContent)
@@ -168,19 +180,21 @@ func auditRun(t *testing.T, w *auditWorld) (CheckResult, []*Step) {
 func TestAuditSurvivesRestartCheck(t *testing.T) {
 	const all = "POST,kubectl delete,kubectl rollout,DELETE"
 	for fault, want := range map[string]struct{ reason, calls string }{
-		"":             {"", all}, // the event is on the stream and is listed again
-		"slow-gateway": {"", all}, // two 503 answers after the restart, then the listing
-		"volatile":     {"was listed before the restart and is not listed after it", all},
-		"in-process":   {`the transport of the audit is "in-process"`, "POST,DELETE"},
-		"no-id":        {"holds no rbac-grant-created event of UserAccess rbac-x with an id", "POST,DELETE"},
-		"forbidden":    {"HTTP 403", "POST"},
-		"no-op":        {`applied "no-op"`, "POST"}, // a grant the run did not create is not removed
-		"nowhere":      {"no region runs a pod of Deployment catalyst-system/catalyst-api", "POST,DELETE"},
-		"survives":     {"pod api-0 was not replaced", all},
-		"stuck":        {"timed out waiting for the condition", all},
-		"not-ready":    {"these are not Ready: api-1", all},
-		"gateway-down": {"HTTP 503", all},
-		"kept":         {"the UserAccess rbac-x may be left behind", all},
+		"":                  {"", all}, // the event is on the stream and is listed again
+		"slow-gateway":      {"", all}, // two 503 answers after the restart, then the listing
+		"accepted":          {"", all}, // 202 to the grant and to its removal: both are in Git
+		"accepted-nameless": {`HTTP 202, applied "", UserAccess ""`, "POST"},
+		"volatile":          {"was listed before the restart and is not listed after it", all},
+		"in-process":        {`the transport of the audit is "in-process"`, "POST,DELETE"},
+		"no-id":             {"holds no rbac-grant-created event of UserAccess rbac-x with an id", "POST,DELETE"},
+		"forbidden":         {"HTTP 403", "POST"},
+		"no-op":             {`applied "no-op"`, "POST"}, // a grant the run did not create is not removed
+		"nowhere":           {"no region runs a pod of Deployment catalyst-system/catalyst-api", "POST,DELETE"},
+		"survives":          {"pod api-0 was not replaced", all},
+		"stuck":             {"timed out waiting for the condition", all},
+		"not-ready":         {"these are not Ready: api-1", all},
+		"gateway-down":      {"HTTP 503", all},
+		"kept":              {"the UserAccess rbac-x may be left behind", all},
 	} {
 		t.Run("fault="+fault, func(t *testing.T) {
 			w := &auditWorld{fault: fault}
@@ -198,7 +212,7 @@ func TestAuditSurvivesRestartCheck(t *testing.T) {
 			if last.ID != "CTL-G07.4" || last.Evidence["event_id_after"] != "01JCDZ8A0000000000000000AB" {
 				t.Errorf("step %s has evidence %v", last.ID, last.Evidence)
 			}
-			if attempts := map[string]int{"": 1, "slow-gateway": 3}[fault]; last.Evidence["attempts"] != attempts {
+			if attempts := map[string]int{"": 1, "accepted": 1, "slow-gateway": 3}[fault]; last.Evidence["attempts"] != attempts {
 				t.Errorf("step 4 asked %v times, want %d", last.Evidence["attempts"], attempts)
 			}
 			if steps[1].Evidence["event_id_before"] != "01JCDZ8A0000000000000000AB" || steps[1].Evidence["transport"] != "jetstream:CATALYST_ORG" {
