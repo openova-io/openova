@@ -254,10 +254,12 @@ run "pinned_the_control_plane_boots_the_image_of_the_pinned_digest" {
     error_message = "The control plane does not render the image form of the pinned version."
   }
 
-  # The image carries the parent's six constants; the values carry the token.
+  # The values always carry the parent's API address, the origin registry's host
+  # and the token; the pull user and the values equal to contract C5's defaults
+  # are the image's.
   assert {
-    condition     = alltrue([for code, r in local.control_plane_render : alltrue([for f in yamldecode(r).write_files : !contains(keys(jsondecode(f.content)), "catalyst_api_url") && !contains(keys(jsondecode(f.content)), "registry_pull_user") && contains(keys(jsondecode(f.content)), "ghcr_pull_token") && length(setintersection(keys(jsondecode(f.content).variables), ["ORIGIN_REGISTRY_HOST", "GITOPS_REPO_URL", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"])) == 0 if f.path == "/var/lib/node-firstboot/values.json"])])
-    error_message = "The values of the image form carry a constant of the parent, or lack ghcr_pull_token."
+    condition     = alltrue([for code, r in local.control_plane_render : alltrue([for f in yamldecode(r).write_files : try(jsondecode(f.content).catalyst_api_url, "") == var.catalyst_api_url && try(jsondecode(f.content).variables.ORIGIN_REGISTRY_HOST, "") == var.variables.ORIGIN_REGISTRY_HOST && !contains(keys(jsondecode(f.content)), "registry_pull_user") && contains(keys(jsondecode(f.content)), "ghcr_pull_token") && length(setintersection(keys(jsondecode(f.content).variables), ["GITOPS_REPO_URL", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"])) == 0 if f.path == "/var/lib/node-firstboot/values.json"])])
+    error_message = "The values of the image form lack the parent's API address, its origin registry host or ghcr_pull_token, or carry a value the image holds."
   }
 }
 

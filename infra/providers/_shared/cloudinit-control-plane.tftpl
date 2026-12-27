@@ -5,7 +5,7 @@
 # Sovereign: ${sovereign_fqdn}
 # Provider:  ${provider}
 # Region:    ${region}
-# Provisioned by: catalyst-provisioner (https://console.openova.io/sovereign)
+# Provisioned by: catalyst-provisioner
 #
 # ─────────────────────────────────────────────────────────────────────────────
 # THIS IS THE ONE Kubernetes-bootstrap template for EVERY cloud (#3145).
@@ -1346,17 +1346,22 @@ runcmd:
   # program installs it with, and seal_volume_device the volume the program
   # puts the seal folder on (empty: none). The failure mark is the program's
   # own path, so no command for it is here. When parent_defaults_from_image is
-  # true, the six constants of the parent (its API address, the origin
-  # registry's host, the pull user, the GitOps repository's address and the
-  # two registry paths of the charts and the release) are left out: the
-  # program reads them from the defaults file the image carries. The seed
-  # then carries no GHCR_PULL_DOCKERCONFIGJSON, whose account name is such a
-  # constant: ghcr_pull_token, its secret part, is in the values instead.
+  # true, a constant the image's defaults file also holds is left out only
+  # where the parent has the same value: the pull user always (one literal in
+  # every pack), and the GitOps repository's address and the two registry
+  # paths of the charts and the release while they equal what the file holds
+  # (the defaults of contract C5). The parent's API address and the origin
+  # registry's host are always here: they are the parent's own settings, and
+  # the regions of one installation, of which another may not read the
+  # image's file, must agree on them. The seed then
+  # carries no GHCR_PULL_DOCKERCONFIGJSON, whose account name is the pull
+  # user: ghcr_pull_token, its secret part, is in the values instead.
   - path: /var/lib/node-firstboot/values.json
     permissions: '0600'
     content: |
       ${jsonencode(merge({
         bcp_topology                      = bcp_topology,
+        catalyst_api_url                  = catalyst_api_url,
         cluster_cidr                      = cluster_cidr,
         cluster_mesh_id                   = cluster_mesh_id,
         cluster_mesh_name                 = cluster_mesh_name,
@@ -1415,10 +1420,13 @@ runcmd:
           K3S_UPGRADE_CONCURRENCY = "1", CLOUD_CREDENTIAL_ROTATION_SCHEDULE = "0 2 1 * *",
           CLOUD_CREDENTIAL_ROTATION_NONCE = "", KURED_START_TIME = "01:00", KURED_END_TIME = "05:00",
           KURED_TIME_ZONE = ""
-        }, k, null) != v && !(parent_defaults_from_image && contains(["ORIGIN_REGISTRY_HOST", "GITOPS_REPO_URL", "REGISTRY_PATH_CHARTS", "REGISTRY_PATH_RELEASE"], k)) },
+        }, k, null) != v && !(parent_defaults_from_image && lookup({
+          GITOPS_REPO_URL       = "http://gitea-http.gitea.svc.cluster.local:3000/openova/provider-pack",
+          REGISTRY_PATH_CHARTS  = "openova-io",
+          REGISTRY_PATH_RELEASE = "openova-io/release"
+        }, k, null) == v) },
         wildcard_cert_issuer              = wildcard_cert_issuer,
-        }, { for k, v in { catalyst_api_url = catalyst_api_url } : k => v if !parent_defaults_from_image },
-        { for k, v in { ghcr_pull_token = ghcr_pull_token } : k => v if parent_defaults_from_image },
+        }, { for k, v in { ghcr_pull_token = ghcr_pull_token } : k => v if parent_defaults_from_image },
         { for k, v in firstboot_sources : k => v if !(parent_defaults_from_image && k == "registry_pull_user") }))}
 
 runcmd:
