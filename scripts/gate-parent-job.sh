@@ -850,11 +850,12 @@ inner_update() { # the update of the standing environment through the release ro
   out "rc=$rc"
 }
 
-kc() { # kcadm.sh inside region A's identity provider; the password never leaves the Pod
+kc() { # kcadm.sh inside region A's identity provider; the password never leaves the Pod, whose own variable names its file
   kubectl --kubeconfig "$KA" -n keycloak exec keycloak-0 -c keycloak -- sh -c '
     c=/tmp/kcadm-gate.config; k=/opt/bitnami/keycloak/bin/kcadm.sh
+    p="$(cat "$KC_BOOTSTRAP_ADMIN_PASSWORD_FILE")" || exit 1
     "$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user admin \
-      --password "$(cat /opt/bitnami/keycloak/secrets/admin-password)" >/dev/null || exit 1
+      --password "$p" >/dev/null || exit 1
     exec "$k" "$@" --config "$c"' sh "$@"
 }
 
