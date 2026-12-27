@@ -235,20 +235,25 @@ dns() {
   fi
 }
 
-# The closest zone that holds the domain.
-zone="${SOVEREIGN_FQDN}"
-while :; do
-  dns GET "/zones/${zone}.?rrsets=false"
+# The zones that can hold the domain, the closest first: the domain itself and
+# each parent of at least two labels.
+parent="${SOVEREIGN_FQDN}"
+candidates="${parent}"
+while [ "${parent#*.*.}" != "${parent}" ]; do
+  parent="${parent#*.}"
+  candidates="${candidates} ${parent}"
+done
+# The first of them that the name server holds; each is asked for once.
+zone=""
+for candidate in ${candidates}; do
+  dns GET "/zones/${candidate}.?rrsets=false"
   case "${code}" in
-    200) break ;;
+    200) zone="${candidate}"; break ;;
     404|422) ;;
-    *) log "the name server answered HTTP ${code} for zone ${zone}; the Job retries"; exit 1 ;;
-  esac
-  case "${zone}" in
-    *.*.*) zone="${zone#*.}" ;;
-    *) log "the name server holds no zone for ${SOVEREIGN_FQDN}; the Job retries"; exit 1 ;;
+    *) log "the name server answered HTTP ${code} for zone ${candidate}; the Job retries"; exit 1 ;;
   esac
 done
+if [ -z "${zone}" ]; then log "the name server holds no zone for ${SOVEREIGN_FQDN}; the Job retries"; exit 1; fi
 
 # read_txt <name> <file>: its TXT values, one per line, as the API writes them:
 # strings in \"...\", a value over 255 characters in several of them.

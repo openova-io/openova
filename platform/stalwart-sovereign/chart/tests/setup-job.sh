@@ -7,7 +7,7 @@
 #        bash setup-job.sh --self-test      show that every rule below can fail
 #
 # The chart is rendered with helm from a copy whose Chart.yaml has no dependencies block, so
-# no chart repository is needed. Rules R1 to R8 read the render. Rules R9 to R12 and R24 to R28 run the Job's
+# no chart repository is needed. Rules R1 to R8 read the render. Rules R9 to R12, R24 to R28 and R30 run the Job's
 # script, taken from the render, under sh against a stand-in for curl that this file writes
 # into a temporary folder; no network and no cluster is used.
 #   R1  No rendered object is a Helm hook: Helm always waits for a hook, and a hook Job that
@@ -67,6 +67,8 @@
 #       zone and read back; another TXT value of the domain stays; exit 1 when one is not there.
 #   R28 The key of the name server's API is no argument of a process and is not printed.
 #   R29 The network rule, the volume and the right to read the registry exist only with dns.publish.
+#   R30 The records go into the closest zone the name server holds, the domain's own or a parent's.
+#       Each candidate is asked for once; no zone at all, or an error, ends the run with exit 1.
 # Exit 0 when every rule holds, 1 when one fails.
 set -euo pipefail
 
@@ -115,6 +117,7 @@ write_fake_curl() { # <file>: a stand-in for curl that answers from files under 
 #   txt/<name>         the TXT values the name server holds, as its API writes them
 #   dns-write          HTTP code for every write of a TXT record
 #   dns-lost, dns-down, no-zone   a write is not kept, the API is down, no zone holds the domain
+#   zone               the one zone the name server holds; without this file it is example.test.
 #   no-registry        the network registry does not exist
 # Every call is one line of $FAKE/calls: <method> <path>. $FAKE/args holds the arguments.
 method=GET; url=""; w=0; f=0; data=""; out=""; login=""
@@ -194,7 +197,7 @@ case "$method $path" in
     zone="${path#*/zones/}"; zone="${zone%%\?*}"
     if [ "$login" != 'header = "X-API-Key: standin-ns-key"' ]; then code=401
     elif [ -e "$FAKE/dns-down" ]; then code=500
-    elif [ "$zone" != "example.test." ] || [ -e "$FAKE/no-zone" ]; then code=404; answer '{"error":"Not Found"}'
+    elif [ "$zone" != "$(cat "$FAKE/zone" 2>/dev/null || echo example.test.)" ] || [ -e "$FAKE/no-zone" ]; then code=404; answer '{"error":"Not Found"}'
     elif [ "$method" = PATCH ]; then
       if [ -e "$FAKE/dns-write" ]; then code="$(cat "$FAKE/dns-write")"
       else
@@ -307,7 +310,7 @@ behaviour() { # <rendered file>; prints one line per failed rule
     echo "FAIL R10: the Job's script cannot be read from the render"
     echo "FAIL R11: the Job's script cannot be read from the render"
     echo "FAIL R12: the Job's script cannot be read from the render"
-    echo "FAIL R24: the Job's script cannot be read from the render, so R25 to R28 are not checked"
+    echo "FAIL R24: the Job's script cannot be read from the render, so R25 to R28 and R30 are not checked"
     rm -rf "$w"; return 1
   fi
 
@@ -453,6 +456,27 @@ PY
       echo "FAIL R27: with $f the run does not end with exit 1 (exit $rc)"; fail=1
     fi
   done
+
+  # R30: <state of the name server>|<exit code>|<zones asked for, in order>|<what the run says>.
+  local state want asked said
+  while IFS='|' read -r state want asked said; do
+    fresh "$w"
+    case "$state" in
+      own-zone) printf '%s.' "$fqdn" > "$w/fake/zone" ;;
+      parent-zone) printf 'example.test.' > "$w/fake/zone" ;;
+      *) : > "$w/fake/$state" ;;
+    esac
+    rc="$(run_job "$w")"
+    first="$(sed -n 's#^GET .*/zones/\(.*\)\.?rrsets=false$#\1#p' "$w/fake/calls" | tr '\n' ' ')"
+    if [ "$rc" != "$want" ] || [ "$first" != "$asked " ] || ! grep -q -F "$said" "$w/out"; then
+      echo "FAIL R30: with $state the run ends with exit $rc after asking for the zones ${first:-none}: $(tail -1 "$w/out")"; fail=1
+    fi
+  done <<ZONES
+own-zone|0|$fqdn|are in zone $fqdn
+parent-zone|0|$fqdn example.test|are in zone example.test
+no-zone|1|$fqdn example.test|the name server holds no zone for $fqdn
+dns-down|1|$fqdn|the name server answered HTTP 500 for zone $fqdn
+ZONES
 
   rm -rf "$w"
   return "$fail"
@@ -715,6 +739,9 @@ PY
   mutate R27 mail-domain.yaml '  if [ "$(joined /tmp/dns-have)" != "$(joined /tmp/dns-want)" ]; then' '  if false; then'
   mutate R28 mail-domain.yaml 'dns_login | curl -sS -m 20 -K -' 'dns_login | curl -sS -m 20 -H "$(dns_login)"'
   mutate R29 mail-domain.yaml '{{- if and .Values.dns.publish.enabled (include' '{{- if and true (include'
+  mutate R30 mail-domain.yaml '    200) zone="${candidate}"; break ;;' '    200) zone="${candidate}" ;;'
+  mutate R30 mail-domain.yaml '  candidates="${candidates} ${parent}"' '  :'
+  mutate R30 mail-domain.yaml 'if [ -z "${zone}" ]; then log' 'if false; then log'
   return "$rc"
 }
 
