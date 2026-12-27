@@ -15,6 +15,20 @@ import (
 // The checkout asks the tenant service whether the address of the order can be
 // made, before it reads the customer or takes any money (BSS-604).
 
+// ownedBy is the tenant service of an Organization that userID owns: it answers
+// the member list like the real one, and everything else with next. A checkout
+// that asks who owns the Organization is then judged by what these tests are
+// about, not by the missing answer.
+func ownedBy(userID string, next http.HandlerFunc) http.HandlerFunc {
+	return func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, "/members") {
+			_, _ = w.Write([]byte(`[{"user_id":"` + userID + `","role":"owner"}]`))
+			return
+		}
+		next(w, r)
+	}
+}
+
 func TestCheckout_StopsBeforeThePaymentWhenTheAddressCannotBeMade(t *testing.T) {
 	const reason = `Addresses under \"works.example\" cannot be made here. Choose one of: homes.example.`
 	for _, tc := range []struct {
@@ -52,7 +66,7 @@ func TestCheckout_StopsBeforeThePaymentWhenTheAddressCannotBeMade(t *testing.T) 
 				t.Fatal(err)
 			}
 			defer func() { _ = db.Close() }()
-			tenant := httptest.NewServer(tc.answer)
+			tenant := httptest.NewServer(ownedBy("user-a", tc.answer))
 			defer tenant.Close()
 			bss := growBSS(t)
 			defer bss.Close()

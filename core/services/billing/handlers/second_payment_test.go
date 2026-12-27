@@ -24,7 +24,7 @@ func TestCheckout_OneOrganizationPaidTwice(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer func() { _ = db.Close() }()
-	tenant := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	tenant := httptest.NewServer(ownedBy("user-a", func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(`{"id":"org-a","subdomain":"acme"}`))
 	}))
 	defer tenant.Close()
