@@ -104,6 +104,16 @@ func (s *OpenBaoStore) HasToken(ctx context.Context, robot string) (bool, error)
 		return false, fmt.Errorf("openbao-store.HasToken: %w", err)
 	}
 	defer resp.Body.Close()
+	has, err := holdsValue(resp)
+	if err != nil {
+		return false, fmt.Errorf("openbao-store.HasToken: %w", err)
+	}
+	return has, nil
+}
+
+// holdsValue reads the answer of a metadata read: whether the current
+// version is there, not deleted and not destroyed.
+func holdsValue(resp *http.Response) (bool, error) {
 	switch resp.StatusCode {
 	case http.StatusOK:
 		var body struct {
@@ -116,14 +126,14 @@ func (s *OpenBaoStore) HasToken(ctx context.Context, robot string) (bool, error)
 			} `json:"data"`
 		}
 		if err := json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&body); err != nil {
-			return false, fmt.Errorf("openbao-store.HasToken: decode: %w", err)
+			return false, fmt.Errorf("decode: %w", err)
 		}
 		v, ok := body.Data.Versions[strconv.Itoa(body.Data.CurrentVersion)]
 		return ok && body.Data.CurrentVersion > 0 && v.DeletionTime == "" && !v.Destroyed, nil
 	case http.StatusNotFound:
 		return false, nil
 	default:
-		return false, fmt.Errorf("openbao-store.HasToken: %s", status(resp))
+		return false, errors.New(status(resp))
 	}
 }
 
@@ -172,19 +182,27 @@ func (s *OpenBaoStore) call(ctx context.Context, robot, method, kind string, bod
 	if err != nil {
 		return nil, err
 	}
+	return send(ctx, s.cfg.HTTPClient, s.cfg.Addr, token, method, "mounted/"+kind+"/"+RobotTokenPath(robot), body)
+}
+
+// send sends one request to /v1/<path> of the store at addr. An empty token
+// is a call without identity (a login).
+func send(ctx context.Context, hc *http.Client, addr, token, method, path string, body []byte) (*http.Response, error) {
 	var rd io.Reader
 	if body != nil {
 		rd = bytes.NewReader(body)
 	}
-	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(s.cfg.Addr, "/")+"/v1/mounted/"+kind+"/"+RobotTokenPath(robot), rd)
+	req, err := http.NewRequestWithContext(ctx, method, strings.TrimRight(addr, "/")+"/v1/"+path, rd)
 	if err != nil {
 		return nil, fmt.Errorf("build request: %w", err)
 	}
-	req.Header.Set("X-Vault-Token", token)
+	if token != "" {
+		req.Header.Set("X-Vault-Token", token)
+	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	return s.cfg.HTTPClient.Do(req)
+	return hc.Do(req)
 }
 
 // login exchanges the projected service-account token for an OpenBao token.
