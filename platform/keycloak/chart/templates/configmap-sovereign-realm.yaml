@@ -23,7 +23,11 @@ service-account client, organization-realms, whose only right is the realm role
 create-realm. Keycloak lets its holder administer the realms it made itself and
 no other. The import names nothing else of the master realm, so nothing else of
 it changes. The client keeps scope "roles" and the full role mapping: without
-them its token would not carry the rights on the realms it made.
+them its token would not carry the rights on the realms it made. Those rights
+are some 470 bytes for each realm, and Keycloak refuses a request whose header
+passes 64 KiB: with 136 realms every call of the controller would end with HTTP
+431. So the client's tokens are lightweight ones: they name the client, and
+Keycloak looks its rights up at each call.
 
 Mutual exclusion with the Organization realm (issue #915, C1): with
 realmConfig.tenant.enabled the Organization realm ConfigMap
@@ -1292,7 +1296,8 @@ data:
           "defaultClientScopes": ["web-origins", "acr", "profile", "roles", "email"],
           "optionalClientScopes": ["address", "phone", "offline_access", "microprofile-jwt"],
           "attributes": {
-            "access.token.lifespan": "300"
+            "access.token.lifespan": "300",
+            "client.use.lightweight.access.token.enabled": "true"
           }
         }
       ],
