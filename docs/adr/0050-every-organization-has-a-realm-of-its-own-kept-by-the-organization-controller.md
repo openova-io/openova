@@ -22,7 +22,8 @@ Date: 2026-12-27
 
 ## Decision
 
-1. **Every Organization has one Keycloak realm, named by its slug.** The Sovereign's Keycloak holds it; no other identity
+1. **Every Organization has one Keycloak realm, named by its slug.** The names of the platform's own realms and namespaces
+   are refused where an Organization is made, and the controller never touches such a realm. The Sovereign's Keycloak holds it; no other identity
    store is added, and no application needs a Keycloak per customer. The realm keeps no password: its one way in is the identity provider
    `sovereign-broker`, which hands the sign-in to the `sovereign` realm. An Organization of kind `internal` gets the realm
    too, although its applications use the `sovereign` realm, so that there is one rule and no change of kind leaves a gap.
@@ -37,8 +38,14 @@ Date: 2026-12-27
 4. **Only people of the Organization get in.** The controller keeps an account in the realm for each person of
    `spec.owners`, in the group of that person's role, and removes it when the person leaves the list. The first sign-in links
    the arriving identity to an account that is already there and never makes one; anybody else gets Keycloak's error page.
-   Every pass compares the list with all accounts of the realm, not only with those in a group, and puts an account into its
-   new group before it takes it out of the old one, so a pass that was cut short leaves nobody behind.
+   Every pass compares the list with all accounts the controller made, not only with those in a group, and puts an account
+   into its new group before it takes it out of the old one, so a pass that was cut short leaves nobody behind.
+   The controller knows its accounts by a mark, the attribute `openova.organization`, which only an administrator of the realm
+   can see or change. An account without the mark belongs to an application of the Organization, for example a bank's customer:
+   it is never removed, never taken over, and never stays in a member group. In a realm made before the mark existed, which
+   the missing mark of the realm itself tells, membership in one of the three groups is the evidence, once. An account there
+   in no group cannot be told from a customer's and is left alone: a wrong removal cannot be undone.
+   What is refused to one person holds nobody else: removals run first, in every pass, and the refusal stands in the status.
    An e-mail address is what joins a person of the list to an account, so it has to be proven: in the `sovereign` realm and
    in the Organization's realm only an administrator can change it, and an account of the `sovereign` realm whose address is
    not verified is never taken for a person of the list. The Organization then is not Ready and its status names the address.

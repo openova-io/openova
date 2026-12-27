@@ -485,9 +485,18 @@ func TestIntegrationOrganizationRealm(t *testing.T) {
 			"registrar roles": func() {
 				e.grantClientRoles(slug, registrarClientID, "realm-management", "manage-users")
 			},
-			"stored registrar secret":           func() { delete(e.secrets.version, slug) },
-			"address editable by its holder":    func() { setEmailEditors(a, "admin", "user") },
-			"account that is not on the roster": func() { e.personIn(slug, "stranger@evil.example", password) },
+			"stored registrar secret":        func() { delete(e.secrets.version, slug) },
+			"address editable by its holder": func() { setEmailEditors(a, "admin", "user") },
+			"marked account that is not on the roster": func() {
+				e.personIn(slug, "stranger@evil.example", password)
+				a.edit("users/"+e.account(t, slug, "stranger@evil.example").ID, func(user map[string]any) {
+					user["attributes"] = map[string]any{organizationAttribute: []string{slug}}
+				})
+			},
+			"customer in a member group": func() {
+				e.personIn(slug, "customer@evil.example", password)
+				e.joinsGroup(slug, e.account(t, slug, "customer@evil.example").ID, realmGroupOps)
+			},
 			"account whose address is not verified": func() {
 				a.raw(http.MethodPut, "users/"+a.id("users?exact=true&email=dev@acme.example"), map[string]any{"emailVerified": false})
 			},
