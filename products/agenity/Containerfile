@@ -37,11 +37,13 @@
 # the choice is explained; change both together.
 ARG AGENITY_REF=5d91d7d443199b541254005e6a5490946a03dc07
 
-# Whatever comes from outside is pinned by what it IS, not only by its name: the base
-# images by digest, the Node archive by checksum, the programs of the agents by
-# agent-tools/package-lock.json and the Python tool by agent-tools/requirements.txt. A
-# download that is not the one we chose makes the build red. To raise one, change its name
-# and its digest together; chart/tests/image-parts-are-pinned.sh holds all of it.
+# These parts are pinned by what they ARE, not only by their name: the base images by
+# digest, the agenity source by its commit, the Node archive by checksum, the programs of
+# the agents by agent-tools/package-lock.json and the Python tool by
+# agent-tools/requirements.txt. One that is not the one we chose makes the build red. To
+# raise one, change its name and its digest together; chart/tests/image-parts-are-pinned.sh
+# holds it. Not pinned: the packages that apt-get installs from Ubuntu's signed archive, in
+# the version of the day of the build.
 
 # ─── Stage 0: fetch the PUBLIC agenity (chepherd daemon) source ────────────
 # git is the pin mechanism. AGENITY_REF may be a tag, a branch, OR a bare

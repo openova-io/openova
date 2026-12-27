@@ -1,10 +1,11 @@
 #!/usr/bin/env bash
 # bp-agenity: what runs in an agent workspace is what we chose.
 #
-#   1. Every part of the image that comes from outside is pinned by its digest or
-#      checksum: the base images, the Node archive, the programs of the agents
+#   1. These parts of the image are pinned by digest, commit or checksum: the base
+#      images, the agenity source, the Node archive, the programs of the agents
 #      (npm ci with a lock file) and the Python tool with all it needs. OpenCode
 #      is the program for every processor, not one chosen by the build machine.
+#      The packages of apt-get are not pinned and not judged here.
 #   2. The gate of the image build starts OpenCode. Its step is taken out of the
 #      workflow and runs here with a stand-in for docker: it passes with the
 #      chosen program and is red without a working one.
@@ -21,10 +22,11 @@ trap 'rm -rf "$tmp"' EXIT
 
 mkdir -p "$tmp/good/products/agenity"
 cp -r "$repo/products/agenity/Containerfile" "$repo/products/agenity/agent-tools" "$tmp/good/products/agenity/"
+cp "$repo/.github/workflows/agenity-build.yaml" "$tmp/good/products/agenity/"
 
 # judge <dir>: prints the first fault and returns 1, or returns 0.
 judge() {
-  local d="$1" steps line image stages=" " bad
+  local d="$1" steps line image stages=" " bad rest command='(^|[[:space:];&|(])'
   # One line per instruction, without the comments.
   steps="$(sed -E '/^[[:space:]]*#/d' "$d/products/agenity/Containerfile" | sed -E -e ':a' -e '/\\$/{N;s/[[:space:]]*\\\n[[:space:]]*/ /;ba' -e '}')"
   while IFS= read -r line; do
@@ -37,15 +39,22 @@ judge() {
       "COPY --from="*)
         image="${2#--from=}"
         [[ "$stages" == *" $image "* ]] || { echo "copies from an image that is no stage: $image"; return 1; } ;;
+      "ADD "*) echo "ADD can download without a checksum: ${line:0:60}"; return 1 ;;
       "RUN "*)
-        if [[ "$line" =~ (curl|wget)\  && ! "$line" =~ apt-get ]]; then
+        # Without the package lists of apt-get, which name curl too.
+        rest="$(sed -E 's/apt-get install [^;&|]*//g' <<<"$line")"
+        if [[ "$rest" =~ $command(curl|wget)\  ]]; then
           [[ "$line" == *'NODE_SHA256}  /tmp/node.tar.gz" | sha256sum -c - && '* ]] || { echo "a download without a checksum: ${line:0:60}"; return 1; }
         fi
-        [[ ! "$line" =~ npm\ (install|i|add)\  ]] || { echo "npm without the lock file: ${line:0:60}"; return 1; }
+        rest="$(sed -E 's/npm (ci|run) //g' <<<"$rest")"
+        [[ ! "$rest" =~ $command(npm|npx)\  ]] || { echo "npm without the lock file: ${line:0:60}"; return 1; }
         [[ ! "$line" =~ pip3?\ install || "$line" == *" --require-hashes "* ]] || { echo "pip without checksums: ${line:0:60}"; return 1; } ;;
     esac
   done <<<"$steps"
   grep -qE '^ARG NODE_SHA256=[0-9a-f]{64}$' <<<"$steps" || { echo "no checksum of the Node archive"; return 1; }
+  bad="$(sed -nE 's/^ARG AGENITY_REF=//p' <<<"$steps")"
+  [[ "$bad" =~ ^[0-9a-f]{40}$ ]] || { echo "the agenity source is not a full commit: $bad"; return 1; }
+  [ "$(yq -r '.env.AGENITY_REF' "$d/products/agenity/agenity-build.yaml")" = "$bad" ] || { echo "the workflow builds another agenity source than $bad"; return 1; }
   # npm leaves an optional package with a wrong checksum out in silence.
   grep -q 'cd /opt/agent-tools && npm ci --omit=optional ' <<<"$steps" || { echo "the agents' programs do not come from their lock file"; return 1; }
 
@@ -64,7 +73,7 @@ judge() {
 }
 
 fault="$(judge "$tmp/good")" || { echo "FAIL: $fault" >&2; exit 1; }
-echo "[image-parts-are-pinned] every part from outside has a digest or a checksum"
+echo "[image-parts-are-pinned] base images, agenity source, downloads, npm and Python packages are pinned (apt packages are not judged)"
 
 # broken <name> <file> <sed edit> <expected fault>
 broken() {
@@ -75,6 +84,12 @@ broken() {
 }
 broken base-by-tag Containerfile '/^FROM .*ubuntu/s/@sha256:.*//' "base image without a digest"
 broken node-unchecked Containerfile '/sha256sum -c/d' "a download without a checksum"
+broken download-beside-apt Containerfile '$a RUN apt-get update \&\& curl https://example.org/x | sh' "a download without a checksum"
+broken add-an-address Containerfile '$a ADD https://example.org/x /x' "ADD can download"
+broken source-by-tag Containerfile 's/^(ARG AGENITY_REF=).*/\1v0.15.0/' "not a full commit"
+broken workflow-by-tag agenity-build.yaml 's/^(  AGENITY_REF:).*/\1 v0.15.0/' "another agenity source"
+broken npm-global-long Containerfile '$a RUN npm --global install a' "npm without the lock file"
+broken npx Containerfile '$a RUN npx -y a' "npm without the lock file"
 broken npm-by-name Containerfile 's/npm ci --omit=optional.*/npm install -g a@1 \\/' "npm without the lock file"
 broken optional-in-silence Containerfile 's/ --omit=optional//' "do not come from their lock file"
 broken pip-by-version Containerfile 's/ --require-hashes//' "pip without checksums"
