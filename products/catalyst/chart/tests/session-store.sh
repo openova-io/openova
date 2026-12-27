@@ -64,8 +64,8 @@ for svc in auth billing catalog domain gateway notification organization provisi
   helm template smoke "$chart_dir" --set global.sovereignFQDN=sov.example.test --set ingress.marketplace.enabled=true --show-only "templates/org-services/$svc.yaml" > "$tmp/all-svc.yaml"
   yq 'select(.kind == "Deployment")' "$tmp/all-svc.yaml" > "$tmp/svc.yaml"
   is "$svc: containers with the key and without the address" \
-    '[.spec.template.spec.containers[] | select(([.env[].name] | contains(["JWT_SECRET"])) and ([.env[].name] | contains(["VALKEY_ADDR"]) | not))] | length' "0" svc.yaml
-  is "$svc: containers with the key" '[.spec.template.spec.containers[] | select([.env[].name] | contains(["JWT_SECRET"]))] | length' "1" svc.yaml
+    '[.spec.template.spec.containers[] | select([.env[] | select(.name == "JWT_SECRET")] | length > 0) | select([.env[] | select(.name == "VALKEY_ADDR")] | length == 0)] | length' "0" svc.yaml
+  is "$svc: containers with the key" '[.spec.template.spec.containers[] | select([.env[] | select(.name == "JWT_SECRET")] | length > 0)] | length' "1" svc.yaml
 done
 
 echo "PASS: catalyst-api and the services of the Organizations have the record of ended sessions, and of catalyst-system catalyst-api alone may dial it"
