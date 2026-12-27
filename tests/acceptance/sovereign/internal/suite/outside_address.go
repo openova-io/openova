@@ -11,6 +11,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -19,10 +20,12 @@ import (
 )
 
 // The outside address of a region: where its Kubernetes API is reached from
-// the Internet. Checks NET-G01 and NET-G02 judge it, and the gate workflow
-// dials it from a second machine. Both take it from outsideAddresses, the
-// checks through regionOutsideAddresses and the workflow through the
-// subcommand outside-addresses, so the two cannot disagree.
+// the Internet. Checks NET-G01 and NET-G02 judge it, NET-G19, SOV-G19 and
+// NET-G14 ask a name server at it where the delegation names it, NET-G13 and
+// NET-G15 dial it beside the other nodes, and the gate workflow dials it from a
+// second machine. All take it from outsideAddresses, the checks through
+// regionOutsideAddresses and the workflow through the subcommand
+// outside-addresses, so they cannot disagree.
 //
 //   - The Node object states it on a cloud whose cloud controller sets it: the
 //     ExternalIP addresses of the nodes with the label
@@ -38,7 +41,8 @@ import (
 // A region without any of them is an error that says which address is missing.
 // A recorded address may be old, so a check that uses one also calls
 // foreignAPI: the address must answer with a certificate of this region's own
-// authority.
+// authority. An old address that still reaches the same region's API passes
+// that test; the evidence of each check says when a record was the source.
 
 const (
 	outsideFactsNS     = "catalyst-infra"
@@ -194,23 +198,92 @@ func outsideEndpoint(maps []kube.Object) (string, error) {
 	return "", nil
 }
 
+// configMapsIn lists the ConfigMaps of one namespace of a region.
+type configMapsIn func(namespace string) ([]kube.Object, error)
+
+// configMapsOf reads the ConfigMaps of a region the run can read.
+func configMapsOf(ctx context.Context, region kube.Region) configMapsIn {
+	return func(namespace string) ([]kube.Object, error) { return region.GetList(ctx, "configmaps", namespace) }
+}
+
+// recorded are the ConfigMaps outsideAddresses may take an address from.
+func (list configMapsIn) recorded() ([]kube.Object, error) {
+	var all []kube.Object
+	for _, namespace := range []string{"kube-system", outsideRegistryNS, outsideFactsNS} {
+		maps, err := list(namespace)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, maps...)
+	}
+	return all, nil
+}
+
 // regionOutsideAddresses are outsideAddresses of a region the run can read.
 func regionOutsideAddresses(ctx context.Context, region kube.Region) (outsideAddress, error) {
 	nodes, err := region.GetList(ctx, "nodes", "")
 	if err != nil {
 		return outsideAddress{Addresses: []string{}}, err
 	}
-	return outsideAddresses(region.ID, nodes, func() ([]kube.Object, error) {
-		var all []kube.Object
-		for _, namespace := range []string{"kube-system", outsideRegistryNS, outsideFactsNS} {
-			maps, err := region.GetList(ctx, "configmaps", namespace)
-			if err != nil {
-				return nil, err
+	return outsideAddresses(region.ID, nodes, configMapsOf(ctx, region).recorded)
+}
+
+// nodesOutsideAddresses are the addresses a check dials that must find nothing
+// open on any of nodes: the ExternalIP of every node that states one, and the
+// recorded address of the control plane when no control-plane node states one.
+// The nodes whose outside address nobody states are named in ev: no probe
+// reached them. A control plane whose address is nowhere, or whose record is
+// old, is an error: a closed port on another machine proves nothing.
+func nodesOutsideAddresses(ctx context.Context, region string, nodes []kube.Object, list configMapsIn, ev Evidence) ([]string, error) {
+	addresses, silent, controlPlanes := []string{}, []string{}, []string{}
+	for _, node := range nodes {
+		stated := false
+		for _, a := range node.Objects("status", "addresses") {
+			if ip := a.Str("address"); a.Str("type") == "ExternalIP" && ip != "" {
+				addresses, stated = append(addresses, ip), true
 			}
-			all = append(all, maps...)
 		}
-		return all, nil
-	})
+		switch {
+		case stated:
+		case node.Str("metadata", "labels", peerPortsRoleLabel) == "control-plane":
+			controlPlanes = append(controlPlanes, node.Name())
+		default:
+			silent = append(silent, node.Name())
+		}
+	}
+	if len(controlPlanes) > 0 {
+		outsideOf, err := outsideAddresses(region, nodes, list.recorded)
+		if err != nil {
+			return nil, err
+		}
+		if outsideOf.Recorded {
+			for _, address := range outsideOf.Addresses {
+				target := net.JoinHostPort(address, strconv.Itoa(peerPortsControlPort))
+				if why := outsideOf.foreign(ctx, region, target, list); why != "" {
+					return nil, errors.New(why)
+				}
+			}
+			outsideOf.evidence(ev)
+			addresses = append(addresses, outsideOf.Addresses...)
+		} else {
+			silent = append(silent, controlPlanes...)
+		}
+	}
+	if len(silent) > 0 {
+		sort.Strings(silent)
+		ev["nodesWithoutOutsideAddress"] = silent
+	}
+	sort.Strings(addresses)
+	return slices.Compact(addresses), nil
+}
+
+// evidence records in ev which source gave the addresses, and for a recorded
+// address what the check cannot know.
+func (o outsideAddress) evidence(ev Evidence) {
+	ev["addresses_from"] = o.From
+	if o.Recorded {
+		ev["addresses_note"] = "taken from the installation's record (" + o.From + "), not from the Node: an old address that still reaches this region's API is not detected"
+	}
 }
 
 // foreignAPI says why the API that answers at target is not the one of
@@ -218,19 +291,24 @@ func regionOutsideAddresses(ctx context.Context, region kube.Region) (outsideAdd
 // older than the cloud, and an address that now belongs to another machine
 // must not pass for the region's.
 func (o outsideAddress) foreignAPI(ctx context.Context, region kube.Region, target string) string {
+	return o.foreign(ctx, region.ID, target, configMapsOf(ctx, region))
+}
+
+// foreign is foreignAPI with the region's ConfigMaps from list.
+func (o outsideAddress) foreign(ctx context.Context, region, target string, list configMapsIn) string {
 	if !o.Recorded {
 		return ""
 	}
-	maps, err := region.GetList(ctx, "configmaps", "default")
+	maps, err := list("default")
 	if err != nil {
 		return err.Error()
 	}
 	authority := outsideMap(maps, "default", "kube-root-ca.crt").Str("data", "ca.crt")
 	if authority == "" {
-		return fmt.Sprintf("%s is a recorded address, and region %s has no ConfigMap default/kube-root-ca.crt to compare its certificate with", target, region.ID)
+		return fmt.Sprintf("%s is a recorded address, and region %s has no ConfigMap default/kube-root-ca.crt to compare its certificate with", target, region)
 	}
 	if err := outsideAPIServes(ctx, target, authority); err != nil {
-		return fmt.Sprintf("%s, recorded in %s, does not serve the API of region %s, so the record is old or wrong: %v", target, o.From, region.ID, err)
+		return fmt.Sprintf("%s, recorded in %s, does not serve the API of region %s, so the record is old or wrong: %v", target, o.From, region, err)
 	}
 	return ""
 }

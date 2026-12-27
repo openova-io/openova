@@ -20,20 +20,20 @@ import (
 // (SOV-310).
 //
 // The parent writes, in its own zone, the NS set of the Sovereign's zone, one
-// name server per region, and the glue of each, the ExternalIP of the region's
-// primary control-plane node (products/catalyst/bootstrap/api/internal/
-// provisioner/delegation.go); the Sovereign's PowerDNS serves the zone.
+// name server per region, and the glue of each: the region's edge address where
+// the name servers run on the edge pool, else the outside address of its
+// control plane (products/catalyst/bootstrap/api/internal/provisioner/
+// delegation.go); the Sovereign's PowerDNS serves the zone.
 // From the gate run's machine, outside every network of the Sovereign:
 //
-//   - each region's name-server address (the ExternalIP of its control-plane
-//     nodes, as check NET-G19 reads them) answers the SOA of the zone and its
-//     probe record, console.<zone> A, with authority: the Sovereign's own
-//     answer;
+//   - each region's name-server address (as check NET-G19 reads it,
+//     nameServersAddresses) answers the SOA of the zone and its probe record,
+//     console.<zone> A, with authority: the Sovereign's own answer;
 //   - the public resolvers 1.1.1.1 and 9.9.9.9 (the two the gate Job's
 //     NetworkPolicy admits on port 53, scripts/gate-parent-job.sh) each
 //     return, within 60 seconds: the referral as they resolve it, an NS set
-//     of one name per region whose addresses are one control-plane ExternalIP
-//     of each region; the SOA equal to the Sovereign's own (the serial aside,
+//     of one name per region whose addresses are one name-server address of
+//     each region; the SOA equal to the Sovereign's own (the serial aside,
 //     which a resolver may hold for the SOA's TTL); the probe record equal to
 //     the Sovereign's own answer.
 //
@@ -93,13 +93,13 @@ func (zoneDelegatedCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 		regions := map[string][]string{}
 		own := map[string]bool{}
 		ownProbe := ""
-		for _, region := range cc.Regions {
-			addresses, err := controlPlaneExternalIPs(ctx, region)
+		sources := map[string]Evidence{}
+		ev["nameServers"] = sources
+		for i, region := range cc.Regions {
+			sources[region.ID] = Evidence{}
+			addresses, err := nameServersAddresses(ctx, cc.Regions, i, sources[region.ID])
 			if err != nil {
 				return err
-			}
-			if len(addresses) == 0 {
-				return fmt.Errorf("no control-plane node of region %s has an ExternalIP address: not measured", region.ID)
 			}
 			regions[region.ID] = addresses
 			soa, err := askRecords(ctx, addresses[0], zone, dnsTypeSOA, true)
@@ -116,7 +116,7 @@ func (zoneDelegatedCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 			}
 			ownProbe = got
 		}
-		ev["controlPlaneAddresses"], ev["ownProbe"] = regions, ownProbe
+		ev["ownProbe"] = ownProbe
 		deadline := time.Now().Add(zoneDelegatedWithin)
 		var failures []string
 		for {
@@ -230,28 +230,6 @@ func ownSignedUpdate(solver kube.Object, ev Evidence) error {
 	return nil
 }
 
-// controlPlaneExternalIPs are the ExternalIP addresses of the nodes labelled
-// as control plane, sorted, each once.
-func controlPlaneExternalIPs(ctx context.Context, region kube.Region) ([]string, error) {
-	nodes, err := region.GetList(ctx, "nodes", "")
-	if err != nil {
-		return nil, err
-	}
-	seen, out := map[string]bool{}, []string{}
-	for _, node := range nodes {
-		if node.Str("metadata", "labels", peerPortsRoleLabel) != "control-plane" {
-			continue
-		}
-		for _, a := range node.Objects("status", "addresses") {
-			if ip := a.Str("address"); a.Str("type") == "ExternalIP" && ip != "" && !seen[ip] {
-				seen[ip], out = true, append(out, ip)
-			}
-		}
-	}
-	sort.Strings(out)
-	return out, nil
-}
-
 // resolverView asks one resolver for the zone's NS set and the address of each
 // of its names, its SOA and the probe record, and judges them.
 func resolverView(ctx context.Context, resolver, zone, probe string, regions map[string][]string, own map[string]bool, ownProbe string) (map[string]any, error) {
@@ -306,7 +284,7 @@ func resolverView(ctx context.Context, resolver, zone, probe string, regions map
 	view["glue"] = glue
 	for id := range regions {
 		if owner[id] == "" {
-			return view, fmt.Errorf("no name server of %s is at a control-plane address of region %s (%v; the NS set's addresses are %v)", zone, id, regions[id], glue)
+			return view, fmt.Errorf("no name server of %s is at the name-server address of region %s (%v; the NS set's addresses are %v)", zone, id, regions[id], glue)
 		}
 	}
 	return view, nil

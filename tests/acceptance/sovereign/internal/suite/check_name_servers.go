@@ -10,7 +10,6 @@ import (
 	"io"
 	"math"
 	"net"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -30,10 +29,11 @@ import (
 //     address of the network registry (flux-system/sovereign-network-registry,
 //     the entry of the region in the registry's order of the regions): the
 //     region balancer's 53 listeners in front of the edge pool;
-//   - the switch "false" or absent: the addresses are the ExternalIP addresses
-//     of the region's nodes with the label catalyst.openova.io/role=control-plane,
-//     as checks NET-G01 and NET-G02 read them (the output
-//     control_plane_ips_per_region of every provider module);
+//   - the switch "false" or absent: the addresses are the outside addresses of
+//     the region's control plane, as checks NET-G01 and NET-G02 read them
+//     (outsideAddresses; the output control_plane_ips_per_region of every
+//     provider module). One that comes from the installation's record must
+//     serve the region's own Kubernetes API first;
 //   - any other value fails the region's step.
 //
 // The queries leave the gate run's machine, which is outside every network of
@@ -53,7 +53,7 @@ import (
 // evidence holds, per query, the address, the transport, the rcode, the
 // flags and the milliseconds, and the value of the switch. A region with no
 // address to ask (no edge address in the registry with the switch on, no
-// control-plane ExternalIP with it off) fails as not measured, and so does a
+// outside address with it off) fails as not measured, and so does a
 // run that did not learn the Sovereign's name. The check creates nothing.
 const nameServersID = "NET-G19"
 
@@ -147,9 +147,10 @@ func (nameServersCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecor
 
 // nameServersAddresses are the addresses the delegation names for region i of
 // regions, sorted: its edge address when the deployment's switch is on, the
-// ExternalIP addresses of its control-plane nodes when it is off. The switch
-// and the edge addresses come from the first region, as check NET-G13 reads
-// them. The evidence records the switch and the addresses.
+// outside addresses of its control plane when it is off. The switch and the
+// edge addresses come from the first region, as check NET-G13 reads them. The
+// evidence records the switch, the addresses and their source. Checks SOV-G19
+// and NET-G14 take the name servers from here too.
 func nameServersAddresses(ctx context.Context, regions []kube.Region, i int, ev Evidence) ([]string, error) {
 	region := regions[i]
 	vars, err := bornLocalVariables(ctx, regions[0])
@@ -168,7 +169,7 @@ func nameServersAddresses(ctx context.Context, regions []kube.Region, i int, ev 
 		if len(edges) > i {
 			addresses = append(addresses, edges[i])
 		}
-		ev["addresses"] = addresses
+		ev["addresses"], ev["addresses_from"] = addresses, "edgeAddress of flux-system/sovereign-network-registry"
 		if len(addresses) == 0 {
 			return nil, fmt.Errorf("%s is true and the network registry lists no edge address for region %s: not measured", nameServersSwitch, region.ID)
 		}
@@ -177,28 +178,18 @@ func nameServersAddresses(ctx context.Context, regions []kube.Region, i int, ev 
 	default:
 		return nil, fmt.Errorf("%s of flux-system/sovereign-variables is %q, neither true nor false", nameServersSwitch, value)
 	}
-	nodes, err := region.GetList(ctx, "nodes", "")
+	outsideOf, err := regionOutsideAddresses(ctx, region)
+	ev["addresses"] = outsideOf.Addresses
 	if err != nil {
 		return nil, err
 	}
-	seen := map[string]bool{}
-	for _, node := range nodes {
-		if node.Str("metadata", "labels", peerPortsRoleLabel) != "control-plane" {
-			continue
-		}
-		for _, a := range node.Objects("status", "addresses") {
-			if ip := a.Str("address"); a.Str("type") == "ExternalIP" && ip != "" && !seen[ip] {
-				seen[ip] = true
-				addresses = append(addresses, ip)
-			}
+	outsideOf.evidence(ev)
+	for _, address := range outsideOf.Addresses {
+		if why := outsideOf.foreignAPI(ctx, region, net.JoinHostPort(address, strconv.Itoa(peerPortsControlPort))); why != "" {
+			return nil, errors.New(why)
 		}
 	}
-	sort.Strings(addresses)
-	ev["addresses"] = addresses
-	if len(addresses) == 0 {
-		return nil, fmt.Errorf("no control-plane node of region %s has an ExternalIP address: not measured", region.ID)
-	}
-	return addresses, nil
+	return outsideOf.Addresses, nil
 }
 
 // askNameServer sends one query of class IN over transport ("udp" or "tcp")

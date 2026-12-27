@@ -83,6 +83,95 @@ func init() {
 	} {
 		fakeAnswers[name] = map[string]string{"a nodes": nodesA, "b nodes": kubeList(outsideInside), "b configmaps": kubeList(maps...)}
 	}
+	// The scenarios of the other checks with region b as in outside-facts and
+	// as in outside-none, and with the name servers on the edge pool.
+	for _, base := range []string{"name-servers", "zone-delegated", "entry-failover", "edge-listeners"} {
+		for suffix, change := range map[string]map[string]string{
+			"-recorded":   {"b configmaps": fakeAnswers["outside-facts"]["b configmaps"]},
+			"-no-address": {"b configmaps": fakeAnswers["outside-none"]["b configmaps"]},
+			"-on-edge":    {"a configmaps flux-system": efMaps("true", efEdgeA, efEdgeB)},
+		} {
+			m := map[string]string{}
+			for _, from := range []map[string]string{fakeAnswers[base], {"b nodes": kubeList(edgeNode("b-edge1", "InternalIP", "10.30.0.9"), outsideInside)}, change} {
+				for k, v := range from {
+					m[k] = v
+				}
+			}
+			fakeAnswers[base+suffix] = m
+		}
+	}
+}
+
+// outsideNowhere is what each check says of a region whose outside address
+// neither a Node nor a record states.
+const outsideNowhere = "no control-plane node of region region-b has an ExternalIP address, and the installation records no outside address for the region"
+
+// The other checks that dial a region from outside judge a region whose Node
+// states no ExternalIP by the same record: green when the record is right, red
+// when it is old and when there is none, and never by the control plane's
+// address where the name servers run on the edge pool.
+func TestOutsideAddressOfTheOtherChecks(t *testing.T) {
+	saved := outsideAPIServes
+	defer func() { outsideAPIServes = saved }()
+	onEdge := zdServers(func(m map[string]*zdServer) {
+		m[efEdgeA], m[efEdgeB] = m["203.0.113.1"], m["203.0.113.2"]
+		delete(m, "203.0.113.1")
+		delete(m, "203.0.113.2")
+		for _, resolver := range []string{"1.1.1.1", "9.9.9.9"} {
+			m[resolver].records["ns1.sov.test. 1"], m[resolver].records["ns2.sov.test. 1"] = []string{efEdgeA}, []string{efEdgeB}
+		}
+	})
+	entry := efServers(efEdgeA, efEdgeA)
+	entryOnEdge := map[string]*zdServer{efEdgeA: entry["203.0.113.1"], efEdgeB: entry["203.0.113.2"]}
+	zone := func(servers map[string]*zdServer) func(*testing.T) {
+		return func(t *testing.T) { fakeZoneServers(t, servers) }
+	}
+	failover := func(servers map[string]*zdServer) func(*testing.T) {
+		return func(t *testing.T) { fakeZoneServers(t, servers); fakeEdges(t, efEdgeA, efEdgeB) }
+	}
+	names := func(t *testing.T) { fakeNameServers(t, nil) }
+	listeners := func(open ...string) func(*testing.T) {
+		return func(t *testing.T) { fakeEdgeNet(t, edgesAnswer(nil), open...) }
+	}
+	old := errors.New("x509: certificate signed by unknown authority")
+	const isOld = "recorded in catalyst-infra/infrastructure-facts, does not serve the API of region region-b, so the record is old or wrong: x509"
+	for _, c := range []struct {
+		scenario string
+		check    Check
+		net      func(*testing.T)
+		serves   error
+		want     string // "" = PASS, else a part of the reason of the FAIL
+	}{
+		{"name-servers-recorded", nameServersCheck{}, names, nil, ""},
+		{"name-servers-recorded", nameServersCheck{}, names, old, isOld},
+		{"name-servers-no-address", nameServersCheck{}, names, nil, outsideNowhere},
+		{"zone-delegated-recorded", zoneDelegatedCheck{}, zone(zdServers(nil)), nil, ""},
+		{"zone-delegated-recorded", zoneDelegatedCheck{}, zone(zdServers(nil)), old, isOld},
+		{"zone-delegated-no-address", zoneDelegatedCheck{}, zone(zdServers(nil)), nil, outsideNowhere},
+		{"zone-delegated-on-edge", zoneDelegatedCheck{}, zone(onEdge), nil, ""},
+		{"zone-delegated-on-edge", zoneDelegatedCheck{}, zone(zdServers(nil)), nil, efEdgeA},
+		{"entry-failover-recorded", entryFailoverCheck{}, failover(entry), nil, ""},
+		{"entry-failover-recorded", entryFailoverCheck{}, failover(entry), old, isOld},
+		{"entry-failover-no-address", entryFailoverCheck{}, failover(entry), nil, outsideNowhere},
+		{"entry-failover-on-edge", entryFailoverCheck{}, failover(entryOnEdge), nil, ""},
+		{"entry-failover-on-edge", entryFailoverCheck{}, failover(entry), nil, efEdgeA},
+		{"edge-listeners-recorded", edgeListenersCheck{}, listeners(), nil, ""},
+		{"edge-listeners-recorded", edgeListenersCheck{}, listeners("203.0.113.2:443"), nil, "203.0.113.2 answers on port 443 over tcp from outside"},
+		{"edge-listeners-recorded", edgeListenersCheck{}, listeners(), old, isOld},
+		{"edge-listeners-no-address", edgeListenersCheck{}, listeners(), nil, outsideNowhere},
+	} {
+		t.Run(c.scenario+" "+c.want, func(t *testing.T) {
+			c.net(t)
+			outsideAPIServes = func(context.Context, string, string) error { return c.serves }
+			got := runCheck(t, c.scenario, c.check, &CheckContext{}, discovered()...).run.Checks[0]
+			if c.want == "" && got.Status != Pass {
+				t.Errorf("want PASS, got %+v", got)
+			}
+			if c.want != "" && (got.Status != Fail || !strings.Contains(got.Reason, c.want)) {
+				t.Errorf("want FAIL with %q, got %+v", c.want, got)
+			}
+		})
+	}
 }
 
 // Both checks take a region's address from the Node or else from the record,
@@ -127,6 +216,10 @@ func TestOutsideAddressChecks(t *testing.T) {
 			}
 			if from := r.run.Steps[len(r.run.Steps)-1].Evidence["addresses_from"]; c.from != "" && from != c.from {
 				t.Errorf("%s: %s: the evidence names %v as the source, want %s", name, id, from, c.from)
+			}
+			note, _ := r.run.Steps[len(r.run.Steps)-1].Evidence["addresses_note"].(string)
+			if want := c.from != "" && c.from != outsideFromNode; c.want == "" && strings.Contains(note, "taken from the installation's record ("+c.from+"), not from the Node") != want {
+				t.Errorf("%s: %s: the evidence says of its source %q", name, id, note)
 			}
 		}
 		for _, a := range asked {

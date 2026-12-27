@@ -26,9 +26,9 @@ import (
 // zone-bootstrap-job.yaml). From the gate run's machine:
 //
 //   - ENTRY-1: the registry lists the edge address of two or more regions,
-//     and the name server of each region (the first ExternalIP of its
-//     control-plane nodes, as check SOV-G19 reads them) answers the apex and a
-//     name only the wildcard covers with authority and one edge address;
+//     and the name server of each region (at the address check NET-G19 reads,
+//     nameServersAddresses) answers the apex and a name only the wildcard
+//     covers with authority and one edge address;
 //   - ENTRY-2: within 60 seconds every region's name server answers both
 //     names with the edge address of the first region, in registry order,
 //     whose port 443 accepts a connection from the gate run's machine.
@@ -84,13 +84,13 @@ func (entryFailoverCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 			return fmt.Errorf("the network registry lists %d edge address: entry has no region to fail over to", len(edges))
 		}
 		answers := map[string]string{}
-		for _, region := range cc.Regions {
-			addresses, err := controlPlaneExternalIPs(ctx, region)
+		sources := map[string]Evidence{}
+		ev["nameServers"] = sources
+		for i, region := range cc.Regions {
+			sources[region.ID] = Evidence{}
+			addresses, err := nameServersAddresses(ctx, cc.Regions, i, sources[region.ID])
 			if err != nil {
 				return err
-			}
-			if len(addresses) == 0 {
-				return fmt.Errorf("no control-plane node of region %s has an ExternalIP address: not measured", region.ID)
 			}
 			servers = append(servers, addresses[0])
 			for _, name := range names {

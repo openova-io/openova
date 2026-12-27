@@ -16,13 +16,18 @@ import (
 
 const efEdgeA, efEdgeB = "198.51.100.1", "198.51.100.2"
 
-func efRegistry(edges ...string) string {
+// efRegistry are the first region's ConfigMaps of flux-system with the edges
+// and with the name servers' switch "false": they answer on the control plane.
+func efRegistry(edges ...string) string { return efMaps("false", edges...) }
+
+func efMaps(edgeOnly string, edges ...string) string {
 	regions := []string{}
 	for _, e := range edges {
 		regions = append(regions, `{"cloudRegion":"x","edgeAddress":"`+e+`"}`)
 	}
-	return kubeList(obj{"metadata": obj{"name": "sovereign-network-registry", "namespace": "flux-system"},
-		"data": obj{"NETWORK_REGISTRY_JSON": `{"regions":[` + strings.Join(regions, ",") + `]}`}})
+	return kubeList(obj{"metadata": obj{"name": "sovereign-variables", "namespace": "flux-system"}, "data": obj{nameServersSwitch: edgeOnly}},
+		obj{"metadata": obj{"name": "sovereign-network-registry", "namespace": "flux-system"},
+			"data": obj{"NETWORK_REGISTRY_JSON": `{"regions":[` + strings.Join(regions, ",") + `]}`}})
 }
 
 func init() {

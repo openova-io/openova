@@ -60,7 +60,7 @@ func (apiPortCheck) Run(ctx context.Context, cc *CheckContext, rec StepRecorder)
 			if err != nil {
 				return err
 			}
-			ev["addresses_from"] = outsideOf.From
+			outsideOf.evidence(ev)
 			here, outside := map[string]string{}, map[string]string{}
 			failures := []string{}
 			for _, ip := range addresses {

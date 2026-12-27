@@ -28,6 +28,7 @@ type wafFake struct {
 	pastOK, futureNo           bool   // admission accepts the past date, refuses the future one
 	benign                     int    // the answer to GET /
 	logs                       []string
+	nodes, maps                []obj // nil: one node with an ExternalIP, and no ConfigMap
 }
 
 func (f *wafFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, args ...string) ([]byte, error) {
@@ -52,6 +53,10 @@ func (f *wafFake) kubectl(r kube.Region, _ context.Context, stdin io.Reader, arg
 			obj{"metadata": obj{"namespace": "web"}, "spec": obj{"parentRefs": []any{obj{"name": "gw"}}, "hostnames": []any{"a.example", "*.wild.example"}}},
 			obj{"metadata": obj{"namespace": "apps"}, "spec": obj{"parentRefs": []any{obj{"name": "gw", "namespace": "web"}}, "hostnames": []any{"b.example"}}},
 			obj{"metadata": obj{"namespace": "apps"}, "spec": obj{"parentRefs": []any{obj{"name": "gw"}}, "hostnames": []any{"c.example"}}})), nil
+	case q == "get nodes -o json" && f.nodes != nil:
+		return []byte(kubeList(f.nodes...)), nil
+	case strings.HasPrefix(q, "get configmaps -n ") && f.maps != nil:
+		return []byte(kubeList(f.maps...)), nil
 	case q == "get nodes -o json":
 		return []byte(kubeList(obj{"status": obj{"addresses": []any{obj{"type": "InternalIP", "address": "10.0.0.5"},
 			obj{"type": "ExternalIP", "address": "192.0.2.10"}}}})), nil
@@ -121,6 +126,10 @@ func TestWAFCheck(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(bad, wafCorpus, "x.txt"), []byte("# a comment\n{\"rule\":1,\"method\":\"GET\",\"target\":\"get\"}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	inside, recorded := []obj{outsideInside}, []obj{outsideCA, outsideFactsOf("203.0.113.2")}
+	saved := outsideAPIServes
+	defer func() { outsideAPIServes = saved }()
+	outsideAPIServes = func(context.Context, string, string) error { return nil }
 	for name, c := range map[string]struct {
 		f          *wafFake
 		root, want string // want: "failed step names|text of their errors"; "" passes
@@ -137,6 +146,9 @@ func TestWAFCheck(t *testing.T) {
 		"no log reader":               {&wafFake{impl: "native", ports: []any{443}}, repo, `WAF-3|implementation "native": the check reads the log of implementation coraza only`},
 		"internal port reachable":     {&wafFake{impl: "coraza", connects: "198.51.100.7:18443"}, repo, "WAF-4|198.51.100.7:18443 connected"},
 		"listener on a public port":   {&wafFake{impl: "coraza", ports: []any{18443, 443}}, repo, "WAF-4|a listener of the Gateway is on port 80 or 443"},
+		"recorded address, closed":    {&wafFake{impl: "coraza", nodes: inside, maps: recorded}, repo, ""},
+		"recorded address, reachable": {&wafFake{impl: "coraza", nodes: inside, maps: recorded, connects: "203.0.113.2:18443"}, repo, "WAF-4|203.0.113.2:18443 connected"},
+		"address recorded nowhere":    {&wafFake{impl: "coraza", nodes: inside, maps: []obj{outsideCA}}, repo, "WAF-4|" + strings.ReplaceAll(outsideNowhere, "region-b", "region-a")},
 		"past expiry accepted":        {&wafFake{impl: "coraza", pastOK: true}, repo, "WAF-5|expired yesterday was accepted"},
 		"every expiry refused":        {&wafFake{impl: "coraza", futureNo: true}, repo, "WAF-5|not shown to be about the date"},
 		"empty corpus":                {&wafFake{impl: "coraza"}, t.TempDir(), "the check could run|the corpus tests/waf/corpus holds no request"},

@@ -174,12 +174,14 @@ func (c wafCheck) object(ctx context.Context, cc *CheckContext, rec StepRecorder
 		} else if impl == "coraza" && len(internal) < len(ports) {
 			bad = append(bad, "a listener of the Gateway is on port 80 or 443, in front of the firewall")
 		}
-		for _, node := range nodes {
-			for _, a := range node.Objects("status", "addresses") {
-				if a.Str("type") == "ExternalIP" {
-					add(a.Str("address"), nodePorts...)
-				}
-			}
+		outside, err := nodesOutsideAddresses(ctx, region.ID, nodes, func(namespace string) ([]kube.Object, error) {
+			return c.list(ctx, region, "configmaps", "-n", namespace)
+		}, ev)
+		if err != nil {
+			return err
+		}
+		for _, address := range outside {
+			add(address, nodePorts...)
 		}
 		for _, h := range hosts {
 			addrs, err := c.lookup(ctx, h)

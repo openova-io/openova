@@ -31,9 +31,12 @@ import (
 //     host port 53 over UDP and one over TCP (the balancer forwards to every
 //     edge node);
 //   - from the gate run's machine, outside every network of the Sovereign,
-//     the ExternalIP of every node that is no edge node gets no reply to a
-//     query on port 53 over UDP and accepts no connection on a public port
-//     over TCP: the general security group keeps them closed.
+//     the outside address of every node that is no edge node gets no reply to
+//     a query on port 53 over UDP and accepts no connection on a public port
+//     over TCP: the general security group keeps them closed. The address is
+//     the node's ExternalIP; for a control plane without one it is the
+//     recorded address (nodesOutsideAddresses). The evidence names the nodes
+//     whose outside address nobody states: they are judged by their Pods only.
 //
 // A last step reads the edge addresses of the network registry
 // (flux-system/sovereign-network-registry, as check ENTRY reads them): each
@@ -101,27 +104,24 @@ func (edgeListenersCheck) Run(ctx context.Context, cc *CheckContext, rec StepRec
 			}
 			edges := []string{}
 			isEdge := map[string]bool{}
-			others := []string{}
-			seen := map[string]bool{}
+			rest := []kube.Object{}
 			for _, node := range nodes {
 				if node.Str("metadata", "labels", edgeLabel) == "edge" {
 					isEdge[node.Name()] = true
 					edges = append(edges, node.Name())
 					continue
 				}
-				for _, a := range node.Objects("status", "addresses") {
-					if ip := a.Str("address"); a.Str("type") == "ExternalIP" && ip != "" && !seen[ip] {
-						seen[ip] = true
-						others = append(others, ip)
-					}
-				}
+				rest = append(rest, node)
 			}
 			sort.Strings(edges)
-			sort.Strings(others)
 			ev["edgeNodes"] = edges
-			ev["otherAddresses"] = others
 			if len(edges) == 0 {
 				return fmt.Errorf("region %s has no node labelled %s=edge: not measured", region.ID, edgeLabel)
+			}
+			others, err := nodesOutsideAddresses(ctx, region.ID, rest, configMapsOf(ctx, region), ev)
+			ev["otherAddresses"] = others
+			if err != nil {
+				return err
 			}
 			pods, err := region.GetList(ctx, "pods", "")
 			if err != nil {
