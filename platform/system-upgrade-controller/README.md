@@ -2,7 +2,8 @@
 
 Kubernetes upgrades: the Rancher system-upgrade-controller moves k3s on every
 node of a cluster to the version the Sovereign chose, the control-plane nodes
-first, one node at a time, and only inside the upgrade window.
+first, one node at a time, and only inside the upgrade window. It also installs
+the security updates of the operating system on standing nodes (ADR-0046).
 
 ## Role in Catalyst
 
@@ -41,6 +42,17 @@ the window below). The measurements behind the choice are in
   default reboot span (01:00 to 05:00) starts, which the acceptance check
   INF-G01 asserts. A window must name days: the controller never opens a
   window whose day list is empty.
+- The Plan `node-packages`, rendered only when `nodePackages.version` is set:
+  every node of the region, one at a time, control-plane nodes included. Before
+  each drain it waits until every other node is Ready; then it drains the node,
+  installs the security packages, restarts the node when the system asks for it,
+  and gives it back only when it is Ready with its network agent Ready.
+  Slot 04a reads the version from the key `NODE_PACKAGES_VERSION`, which the
+  sovereign-admin sets with `PUT /api/v1/sovereign/kit-keys/NODE_PACKAGES_VERSION`.
+  Any new short name, such as a date, starts one roll. The window is 05:30 to
+  22:00 in the time zone of the Sovereign, between kured's reboot span and the
+  window of k3s. Name one region in the call, and the next one when its roll has
+  ended: each region's controller sees only its own nodes.
 - Why `kube-system`: the upgrade Jobs the controller writes carry no resource
   requests and a Plan cannot give them any, so the admission rule
   `resourceRequests` would refuse them in a namespace it covers.
@@ -54,6 +66,12 @@ the window below). The measurements behind the choice are in
   the version: the first Plans come with the first version change, and stay.
   The chart reads the cluster only when Flux installs or upgrades it, that
   is when a value changes.
+- A roll of `node-packages` that stops leaves its node cordoned, and no other
+  node is taken. `kubectl -n kube-system get jobs` shows the Job; the last lines
+  of its Pod name the step. A disruption budget that never allows an eviction
+  ends the drain after `nodePackages.drain.timeout`, with the same result. The
+  controller makes the Job again on the same node, so the roll goes on by itself
+  when the cause is gone.
 - An upgrade Job Pod is privileged and mounts the host's root; kured does not
   reboot a node while one runs on it.
 - `bash platform/system-upgrade-controller/chart/tests/render.sh
