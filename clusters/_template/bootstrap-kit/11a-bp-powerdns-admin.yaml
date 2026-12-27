@@ -55,7 +55,15 @@ metadata:
   namespace: flux-system
   labels:
     catalyst.openova.io/ring: operations
+    catalyst.openova.io/region-role: primary
 spec:
+  # One page per installation, beside its writable database. The page reads
+  # its settings from the database on every request; from the other region each
+  # read crosses the regions, "/" outlasts the probes, and the release never
+  # became ready there. The gate of the other region reaches this page through
+  # the stub Service of slot 13e. At a promotion the writer region's value
+  # turns this line and the stub's around.
+  suspend: ${SECONDARY_HR_SUSPEND:=false}
   releaseName: powerdns-admin
   targetNamespace: powerdns-admin
   interval: 15m
@@ -237,6 +245,9 @@ spec:
         region: '${SOVEREIGN_REGION_CANONICAL_LABEL:-}'
       cluster:
         enabled: ${SOVEREIGN_PDA_PG_OWN_CLUSTER:=true}
+    # Publishes the page's Service to the other region's gate (stub: slot 13e).
+    multiRegion:
+      enabled: ${SOVEREIGN_ENABLE_HOT_STANDBY:-false}
     databaseSecret:
       name: ${SOVEREIGN_PDA_PG_SECRET:=pda-pg-app}
     sharedDatabase:

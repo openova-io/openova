@@ -147,7 +147,8 @@ var n164Edges = []n164Edge{
 	{from: "entity:ingress", to: "oidc-gate", port: 4180},
 	{from: "entity:host", to: "oidc-gate", port: 4180},
 	{from: "entity:remote-node", to: "oidc-gate", port: 4180},
-	{from: "oidc-gate", to: "powerdns-admin", port: 80},
+	// The name servers' admin page: its own gate alone, of either region.
+	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-powerdns-admin", to: "powerdns-admin", port: 80, peer: true},
 	{from: "oidc-gate", to: "chargeback", port: 8080, peer: true},
 	// ACC-107: the guacamole gate alone, to the access controller, of either
 	// region: on a pair of regions (ACC-250) it dials the global Service whose
@@ -351,6 +352,7 @@ var n164EgressOnly = []n164Edge{
 // leg from a plain pod of a target's namespace, from a session pod of the peer
 // region and on another port (ACC-132: the session label of this region's
 // cluster alone reaches it from outside guacamole); a pod
+// of the sign-on gate but the page's own, to the name servers' admin page; a pod
 // of the sign-on gate but the guacamole ones, to the access controller, the
 // gate of a region's own host from the peer region, and a peer gate of another
 // name (ACC-250: only the gate of another region's host crosses the mesh); and
@@ -387,6 +389,8 @@ var n164Unconfigured = []n164Edge{
 	{from: "acme", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443},
 	{from: "acme/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 8443, peer: true},
 	{from: "acme/access.openova.io/session=true", to: "catalyst-system/app.kubernetes.io/instance=k8s-ws-proxy", port: 22},
+	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-chargeback", to: "powerdns-admin", port: 80},
+	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-chargeback", to: "powerdns-admin", port: 80, peer: true},
 	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-chargeback", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080},
 	{from: "oidc-gate/catalyst.openova.io/component=oidc-gate-guacamole-region", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},
 	{from: "oidc-gate/catalyst.openova.io/peer-gate=chargeback", to: "guacamole/app.kubernetes.io/name=access-controller", port: 8080, peer: true},

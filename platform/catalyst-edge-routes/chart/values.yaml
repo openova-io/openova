@@ -71,6 +71,14 @@ services:
     namespace: chargeback
     service: chargeback
     port: 8080
+  # The name servers' admin page (bp-powerdns-admin, slot 11a) runs in the
+  # primary region only, and region-b's oidc-gate serves pdns-admin.<fqdn>:
+  # the same stub (service-powerdns-admin.yaml). Empty/false → no-op.
+  powerdnsAdmin:
+    enabled: false
+    namespace: powerdns-admin
+    release: powerdns-admin
+    port: 80
   # ADR-0044: the notice service (bp-notification, kit slot 13g) runs in the
   # primary region only. The other region's console API reaches it through this
   # global Service. publicHost makes the public route here too, so the public

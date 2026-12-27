@@ -127,7 +127,8 @@
 # ACC-107: the sign-on gate of guacamole.<fqdn>, that instance's pod alone, reaches the access controller's broker.
   {"name": "gate-to-access-controller", "from": {"namespace": "oidc-gate", "labels": {"catalyst.openova.io/component": "oidc-gate-guacamole"}}, "to": {"namespace": "guacamole", "service": "access-controller", "port": 8080}, "expect": "allow"},
   {"name": "velero-to-api", "from": {"namespace": "velero"}, "to": {"namespace": "default", "service": "kubernetes", "port": 443}, "expect": "allow"},
-  {"name": "gate-to-pdns-admin", "from": {"namespace": "oidc-gate"}, "to": {"namespace": "powerdns-admin", "service": "powerdns-admin-bp-powerdns-admin", "port": 80}, "expect": "allow"},
+# The page's own sign-on gate alone reaches it; default-to-pdns-admin and other-gate-to-pdns-admin are the denied callers.
+  {"name": "gate-to-pdns-admin", "from": {"namespace": "oidc-gate", "labels": {"catalyst.openova.io/component": "oidc-gate-powerdns-admin"}}, "to": {"namespace": "powerdns-admin", "service": "powerdns-admin-bp-powerdns-admin", "port": 80}, "expect": "allow"},
   {"name": "default-to-registry", "from": {"namespace": "default"}, "to": {"namespace": "harbor", "service": "harbor-core", "port": 80}, "expect": "deny"},
   {"name": "default-to-bus", "from": {"namespace": "default"}, "to": {"namespace": "nats-system", "service": "nats-jetstream", "port": 4222}, "expect": "deny"},
   {"name": "default-to-cache", "from": {"namespace": "default"}, "to": {"namespace": "valkey", "service": "valkey-primary", "port": 6379}, "expect": "deny"},
@@ -144,6 +145,7 @@
   {"name": "default-to-billing-engine", "from": {"namespace": "default"}, "to": {"namespace": "chargeback", "service": "chargeback", "port": 8080}, "expect": "deny"},
   {"name": "default-to-velero", "from": {"namespace": "default"}, "to": {"namespace": "velero", "service": "velero", "port": 8085}, "expect": "deny"},
   {"name": "default-to-pdns-admin", "from": {"namespace": "default"}, "to": {"namespace": "powerdns-admin", "service": "powerdns-admin-bp-powerdns-admin", "port": 80}, "expect": "deny"},
+  {"name": "other-gate-to-pdns-admin", "from": {"namespace": "oidc-gate", "labels": {"catalyst.openova.io/component": "oidc-gate-chargeback"}}, "to": {"namespace": "powerdns-admin", "service": "powerdns-admin-bp-powerdns-admin", "port": 80}, "expect": "deny"},
 # PRD-212: model-serving joins ring 2. Like vllm it renders no Service while
 # its back ends are off (the default), so it has no allow row here: its one
 # allowed flow, the meter of model-gateway to each Service of the namespace,
