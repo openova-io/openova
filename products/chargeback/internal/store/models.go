@@ -296,6 +296,24 @@ type Customer struct {
 	// partner per customer; a party row never carries one.
 	PartnerID   *string `json:"partner_id,omitempty"`
 	PartnerName string  `json:"partner_name,omitempty"`
+	// The identity of the Organization the record belongs to (DESIGN.md
+	// §4.2): its tenant id and uid, and when its deletion was seen.
+	OrgTenantID  string     `json:"-"`
+	OrgUID       string     `json:"-"`
+	OrgDeletedAt *time.Time `json:"-"`
+	// OrgSince is set when this Organization took over a name an earlier one
+	// had: nothing from before it is this customer's.
+	OrgSince *time.Time `json:"org_since,omitempty"`
+	// OrgClosedAt and OrgFormerSlug mark the kept record of an earlier
+	// Organization whose name was given to another one.
+	OrgClosedAt   *time.Time `json:"org_closed_at,omitempty"`
+	OrgFormerSlug string     `json:"org_former_slug,omitempty"`
+	// The Organization that has this record's name now and could not be shown
+	// to be the record's own. While the uid is set nothing is metered or
+	// charged: the sovereign-admin decides (DecideOrganizationIdentity).
+	OrgCandidateTenantID string     `json:"-"`
+	OrgCandidateUID      string     `json:"org_candidate_uid,omitempty"`
+	OrgCandidateSince    *time.Time `json:"org_candidate_since,omitempty"`
 }
 
 // Party kinds of a customers row.
@@ -349,7 +367,7 @@ type CostSource struct {
 	// ScopeToken narrows a project-scoped source to ONE deployment's
 	// resources (#6855). A Huawei project can hold shared infrastructure and
 	// more than one Sovereign, and without this the customer is billed for
-	// all of it — measured on hw307, `bastion-openova` was on the statement.
+	// all of it — measured: a shared machine of the project was on the statement.
 	// Empty = no filtering, which is the pre-#6855 behaviour: billing too much
 	// is a bug, but silently dropping a customer's own resources because a
 	// scope was never configured would be a worse one.
