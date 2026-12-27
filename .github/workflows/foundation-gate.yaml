@@ -69,8 +69,8 @@ name: foundation-gate
 #              whose implementation is a folder of products/catalyst/bootstrap/ui/e2e/gate/ or
 #              core/marketplace/e2e/gate/, expected-fail or required, listed by the harness's own
 #              selector e2e/gate/checks.ts). On the hosted machine it creates three users in the realm
-#              sovereign of region A, gate-<run id>-run@ (sovereign-admins and sovereign-viewers),
-#              gate-<run id>-second@ (sovereign-admins) and gate-<run id>-viewer@ (sovereign-viewers),
+#              sovereign of region A, gate-<run id>-run@ and gate-<run id>-second@ (sovereign-admins
+#              and sovereign-viewers) and gate-<run id>-viewer@ (sovereign-viewers),
 #              mints a session for each with the Sovereign's own signer, runs the harness of the
 #              candidate (e2e/gate/run.sh, one project and one result file per check), deletes the
 #              users in a step that always runs, and adds each result with merge-check. In parent

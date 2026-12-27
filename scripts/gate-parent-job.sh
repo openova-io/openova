@@ -1301,7 +1301,8 @@ browser_prepare() { # the three users of the run and their sessions; on a failur
   BROWSER_WHY="the groups of the realm could not be listed"
   groups="$(kc get groups -r sovereign -q search=sovereign- --limit 1000 --fields id,name --format csv --noquotes < /dev/null)" || return 1
   for role in run second viewer; do
-    case "$role" in run) want="sovereign-admins sovereign-viewers" ;; second) want="sovereign-admins" ;; viewer) want="sovereign-viewers" ;; esac
+    # the realm puts every new user into its default group sovereign-viewers
+    case "$role" in run) want="sovereign-admins sovereign-viewers" ;; second) want="sovereign-admins sovereign-viewers" ;; viewer) want="sovereign-viewers" ;; esac
     user="gate-$GATE_RUN-$role@$BROWSER_FQDN"
     BROWSER_WHY="the user gate-$GATE_RUN-$role could not be created"
     uid="$(kc create users -r sovereign -s "username=$user" -s "email=$user" -s enabled=true -s emailVerified=true -i < /dev/null)" || return 1
@@ -2233,7 +2234,9 @@ sys.exit(0 if c == {"gate": {"requests": {"cpu": "250m", "memory": "256Mi"}, "li
             id="$(printf '20000000-0000-0000-0000-%012d' "$(grep -c '^create' "$B/log/kc")")"
             f="${a#*username=}"; echo "${f%% *}" > "$B/users/$id"; echo "$id" ;;
           "update users/"*) id="${a#update users/}"; echo "${id#*/groups/}" >> "$B/log/groups-${id%%/*}" ;;
-          "get users/"*) id="${a#get users/}"; sed -e 's/ .*//' -e 's/^1.*1$/sovereign-admins/' -e 's/^1.*2$/sovereign-viewers/' "$B/log/groups-${id%%/*}" ;;
+          "get users/"*) # the groups joined, and the realm's default group, which every new user has
+            id="${a#get users/}"
+            { echo sovereign-viewers; sed -e 's/ .*//' -e 's/^1.*1$/sovereign-admins/' -e 's/^1.*2$/sovereign-viewers/' "$B/log/groups-${id%%/*}"; } | sort -u ;;
           "delete users/"*) id="${a#delete users/}"; rm "$B/users/${id%% *}" ;;
           *) return 3 ;;
         esac
