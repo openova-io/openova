@@ -24,6 +24,7 @@ on:
       - 'infra/providers/_contract/**'
       - '.github/workflows/infra-huawei-tofu.yaml'
       - 'tools/guards/cmd/vpc-cidr-overlap/**'
+      - 'tools/guards/internal/huaweitestjobs/**'
       - 'tools/guards/go.mod'
       - 'scripts/check-network-registry.py'
       - 'scripts/tests/check-network-registry/**'
@@ -37,6 +38,7 @@ on:
       - '.github/workflows/infra-huawei-tofu.yaml'
       - 'scripts/check-tofu-flux-envsubst.sh'
       - 'tools/guards/cmd/vpc-cidr-overlap/**'
+      - 'tools/guards/internal/huaweitestjobs/**'
       - 'tools/guards/go.mod'
       - 'scripts/check-network-registry.py'
       - 'scripts/tests/check-network-registry/**'
@@ -46,9 +48,9 @@ jobs:
   validate-and-test:
     name: validate + fmt + test
     runs-on: ubuntu-latest
-    # 20, not 10: each day2 module step runs its own tofu init (a provider
-    # download) and its tests; with day2/virtualmachine added the job ran out
-    # of 10 minutes on the runner.
+    # The root module only: each day2 folder is tested in a job of its own
+    # below. One after another in this job, seven folders took 20 minutes on a
+    # loaded machine and a correct change was refused at the limit (FND-616).
     timeout-minutes: 20
     defaults:
       run:
@@ -107,6 +109,10 @@ jobs:
           go test -count=1 ./cmd/vpc-cidr-overlap
           go run ./cmd/vpc-cidr-overlap -main-tf ../../infra/providers/huawei/main.tf
 
+      - name: every tested folder has a job, and so a time limit, of its own (FND-616)
+        working-directory: ${{ github.workspace }}/tools/guards
+        run: go test -count=1 ./internal/huaweitestjobs
+
       # NET-100: the module test compares output network_registry with the
       # documents under scripts/tests/check-network-registry/; this self-test
       # proves those documents pass the registry check and that each rule's
@@ -124,60 +130,51 @@ jobs:
         # label, mirroring the Hetzner sibling).
         run: tofu test
 
-      # CLD-174: the unit module day2/nodepool is its own root module.
-      - name: tofu validate and test of day2/nodepool (mocked providers)
-        working-directory: ${{ github.workspace }}/infra/providers/huawei/day2/nodepool
-        run: |
-          tofu init -backend=false -input=false -no-color
-          tofu validate -no-color
-          tofu test -no-color
+  # Each unit module under day2 is its own root module, and its tests mock the
+  # cloud. One job per folder, each with its own limit, so a new folder never
+  # takes time from another one (FND-616).
+  day2:
+    name: validate + test day2/${{ matrix.unit }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        unit:
+          # CLD-174.
+          - nodepool
+          # CLD-221: bucket, scoped key and the binding written to OpenBao
+          # (mocked as well).
+          - objectbucket
+          # CLD-222: the managed PostgreSQL server, its databases and roles, and
+          # one binding per database written to OpenBao (mocked as well); the
+          # random passwords come from the real provider, which calls nothing.
+          - postgresinstance
+          # NET-256: the cloud's native web application firewall in front of the
+          # region's gateway load balancer, a member of its port 80 pool.
+          - waf
+          # The tests hold the machine's sshd drop-in (the principals file of the
+          # platform's SSH authority is set globally, before the Match block).
+          - virtualmachine
+          # INF-470: an image of the machine's system disk, taken before a patch;
+          # the tests hold the image name, the retention tag and the time it was
+          # taken.
+          - virtualmachinesnapshot
+    defaults:
+      run:
+        working-directory: infra/providers/huawei/day2/${{ matrix.unit }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
 
-      # CLD-221: the unit module day2/objectbucket (bucket, scoped key and the
-      # binding written to OpenBao) is its own root module; its tests mock the
-      # cloud and OpenBao.
-      - name: tofu validate and test of day2/objectbucket (mocked providers)
-        working-directory: ${{ github.workspace }}/infra/providers/huawei/day2/objectbucket
-        run: |
-          tofu init -backend=false -input=false -no-color
-          tofu validate -no-color
-          tofu test -no-color
+      - name: Install OpenTofu
+        uses: opentofu/setup-opentofu@9d84900f3238fab8cd84ce47d658d25dd008be2f # v1.0.8
+        with:
+          # The version of the job above.
+          tofu_version: 1.11.6
+          tofu_wrapper: false
 
-      # CLD-222: the unit module day2/postgresinstance (the managed PostgreSQL
-      # server, its databases and roles, and one binding per database written to
-      # OpenBao) is its own root module; its tests mock the cloud and OpenBao,
-      # and the random passwords come from the real provider, which calls nothing.
-      - name: tofu validate and test of day2/postgresinstance (mocked providers)
-        working-directory: ${{ github.workspace }}/infra/providers/huawei/day2/postgresinstance
-        run: |
-          tofu init -backend=false -input=false -no-color
-          tofu validate -no-color
-          tofu test -no-color
-
-      # NET-256: the unit module day2/waf (the cloud's native web application
-      # firewall in front of the region's gateway load balancer, a member of its
-      # port 80 pool) is its own root module; its tests mock the cloud.
-      - name: tofu validate and test of day2/waf (mocked providers)
-        working-directory: ${{ github.workspace }}/infra/providers/huawei/day2/waf
-        run: |
-          tofu init -backend=false -input=false -no-color
-          tofu validate -no-color
-          tofu test -no-color
-
-      # The unit module day2/virtualmachine is its own root module; its tests mock
-      # the cloud and hold the machine's sshd drop-in (the principals file of the
-      # platform's SSH authority is set globally, before the Match block).
-      - name: tofu validate and test of day2/virtualmachine (mocked providers)
-        working-directory: ${{ github.workspace }}/infra/providers/huawei/day2/virtualmachine
-        run: |
-          tofu init -backend=false -input=false -no-color
-          tofu validate -no-color
-          tofu test -no-color
-
-      # INF-470: the unit module day2/virtualmachinesnapshot (an image of the
-      # machine's system disk, taken before a patch); its tests mock the cloud
-      # and hold the image name, the retention tag and the time it was taken.
-      - name: tofu validate and test of day2/virtualmachinesnapshot (mocked providers)
-        working-directory: ${{ github.workspace }}/infra/providers/huawei/day2/virtualmachinesnapshot
+      - name: tofu validate and test (mocked providers)
         run: |
           tofu init -backend=false -input=false -no-color
           tofu validate -no-color
