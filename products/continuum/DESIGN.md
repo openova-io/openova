@@ -101,7 +101,9 @@ the loss of data from the last line the survivor holds. Both exceed the truth by
 up to the 20 s between two lines, one tick and the timeouts of the calls. All
 times come from the survivor's clock. When the survivor holds no line of the
 drill, its copy may have stopped long before: the record then carries no bound
-for the loss of data, and the gate check says so.
+for the loss of data, and the gate check says so. One case is not an upper bound:
+a region that returns for less than 20 s, between two lines, and is lost again
+is not seen, and the loss of data is then too small by at most that time.
 
 The drill runs only where the writer lease does (`writer.witnessURL`). To the
 survivor a broken link between the regions looks like a loss; the lease, not the
