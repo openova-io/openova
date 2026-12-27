@@ -1052,10 +1052,7 @@ func (j *isoJourney) install(ctx context.Context) {
 		}
 		ev["http"] = res.Status
 		j.app.created = res.Status >= 200 && res.Status < 300
-		if res.Status != 201 {
-			return fmt.Errorf("HTTP %d (want 201): %s", res.Status, trunc(string(res.Body), 300))
-		}
-		return nil
+		return installAccepted(res)
 	})
 }
 

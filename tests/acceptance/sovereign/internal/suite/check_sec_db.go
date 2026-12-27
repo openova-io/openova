@@ -425,7 +425,7 @@ func (c secDBCheck) bao(ctx context.Context, region kube.Region, ev Evidence, ns
 		return nil, fmt.Errorf("the API server returned no token for %s/%s", ns, sa)
 	}
 	script := "jwt=" + shellQuote(jwt) + "\nrole=" + shellQuote(role) + "\nop=" + op + "\npath=" + shellQuote(path) + "\n" + secDBBaoScript
-	out, err = c.kubectl(region, ctx, strings.NewReader(script), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
+	out, err = c.kubectl(region, ctx, strings.NewReader(secBaoEnv+script), "-n", secScopeBaoNS, "exec", "-i", pods[0], "-c", secScopeBaoTarget, "--", "sh", "-s")
 	if err != nil {
 		return nil, err
 	}

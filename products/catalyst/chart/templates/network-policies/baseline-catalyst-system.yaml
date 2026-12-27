@@ -448,4 +448,31 @@ spec:
               protocol: TCP
             - port: "8443"
               protocol: TCP
+specs:
+  # The signer key set of agent tokens. The controller of the model gateway
+  # (Deployment agentgateway of namespace model-gateway, kit slot 81a) fetches
+  # GET /api/v1/auth/signers.jwks from catalyst-api (auth.jwksURL of
+  # bp-model-gateway) and hands the keys to the gateway's proxy, which fetches
+  # nothing itself. Without this rule the fetch times out, the token policy of
+  # the gateway stays PartiallyValid and every agent token is answered 401.
+  # It is a rule of its own, not an entry of $allowedIngressNs: that list opens
+  # every pod and port of catalyst-system to a whole namespace, and the fetch
+  # needs one workload reaching one workload on one port. Test:
+  # tests/model-gateway-signers-ingress.sh.
+  - description: "model-gateway/agentgateway -> catalyst-api:8080, the signer key set of agent tokens."
+    endpointSelector:
+      matchLabels:
+        app.kubernetes.io/name: catalyst-api
+    ingress:
+      - fromEndpoints:
+          - matchLabels:
+              k8s:io.kubernetes.pod.namespace: model-gateway
+              k8s:app.kubernetes.io/name: agentgateway
+            matchExpressions:
+              - key: io.cilium.k8s.policy.cluster
+                operator: Exists
+        toPorts:
+          - ports:
+              - port: "8080"
+                protocol: TCP
 {{- end }}

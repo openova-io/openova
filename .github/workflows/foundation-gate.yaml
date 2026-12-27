@@ -235,6 +235,8 @@ on:
       # The transcription sample (PRD) and the conformance Job (the report test).
       - 'platform/speech/chart/**'
       - 'platform/conformance/chart/**'
+      # The mail Blueprint publishes the address BSS-G01 asks (TestAppHostLabelMirrorsTheMailBlueprint).
+      - 'platform/stalwart-tenant/blueprint.yaml'
       # The CRDs of the platform chart (CTL intent, lock and rebuild); its other files change with every release bump.
       - 'products/catalyst/chart/crds/**'
       # The Flux values (CTL rebuild), the metadata deny policy, the claim XRDs (CLD-G18, WAF, INF-G03), the capability probe (CLD-G18/G19).

@@ -3,7 +3,7 @@ kind: Blueprint
 metadata:
   name: bp-dragonfly
 spec:
-  version: 0.1.8
+  version: 0.1.9
   card:
     title: Dragonfly
     description: >-
