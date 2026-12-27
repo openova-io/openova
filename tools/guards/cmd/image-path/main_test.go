@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http/httptest"
 	"os"
@@ -45,11 +46,16 @@ func originStub(t *testing.T, opt stubOptions) (*stub, string, string) {
 
 func runWith(t *testing.T, env map[string]string, stdin string, args ...string) (int, string) {
 	t.Helper()
+	return runIn(context.Background(), t, env, stdin, args...)
+}
+
+func runIn(ctx context.Context, t *testing.T, env map[string]string, stdin string, args ...string) (int, string) {
+	t.Helper()
 	for k, v := range env {
 		t.Setenv(k, v)
 	}
 	var out, errb bytes.Buffer
-	rc := run(args, strings.NewReader(stdin), &out, &errb)
+	rc := run(ctx, args, strings.NewReader(stdin), &out, &errb)
 	return rc, out.String() + errb.String()
 }
 
@@ -395,7 +401,7 @@ func TestOriginHas(t *testing.T) {
 	rc, out = runWith(t, env, "ghcr.io/openova-io/openova/sovereign-ops:fe65309\n", "origin-has", "-origin", staleIdx, "-ghcr", ghcrIdx.URL)
 	want(t, "an index on ghcr, another image at the origin", rc, 1, out, `(?m)^MISSING AT THE ORIGIN ghcr.io/openova-io/openova/sovereign-ops:fe65309: .* carries sha256:[0-9a-f]+, ghcr has sha256:[0-9a-f]+ \(the linux/amd64 image a node pulls\)$`)
 
-	rc, out = runWith(t, env, "ghcr.io/openova-io/openova/catalyst-api:1\n", "origin-has", "-origin", "http://127.0.0.1:1", "-ghcr", ghcr.URL, "-retry-pause", "1ms")
+	rc, out = runWith(t, env, "ghcr.io/openova-io/openova/catalyst-api:1\n", "origin-has", "-origin", "http://127.0.0.1:1", "-ghcr", ghcr.URL, "-retry-pause", "0s")
 	want(t, "the origin cannot be reached", rc, 2, out, `(?m)^ORIGIN-HAS CANNOT READ 1/1`)
 
 	env["ORIGIN_TOKEN"] = ""

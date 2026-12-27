@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -46,7 +47,7 @@ func TestOriginHasRetries(t *testing.T) {
 	t.Cleanup(ghcr.Close)
 	refs := "ghcr.io/openova-io/openova/catalyst-api:1\nghcr.io/openova-io/agenity:1\n"
 	has := func(base string, more ...string) (int, string) {
-		return runWith(t, retryEnv(), refs, append([]string{"origin-has", "-origin", base, "-ghcr", ghcr.URL, "-retry-pause", "1ms"}, more...)...)
+		return runWith(t, retryEnv(), refs, append([]string{"origin-has", "-origin", base, "-ghcr", ghcr.URL, "-retry-pause", "0s"}, more...)...)
 	}
 	layer, config := "/blobs/"+stubLayer1, "/blobs/"+stubConfig
 	for _, c := range []struct {
@@ -104,7 +105,7 @@ func TestDeadRegistry(t *testing.T) {
 	dead := httptest.NewServer(http.NotFoundHandler())
 	dead.Close()
 	refs := "ghcr.io/openova-io/openova/a:1\nghcr.io/openova-io/openova/b:1\nghcr.io/openova-io/openova/c:1\n"
-	rc, out := runWith(t, retryEnv(), refs, "origin-has", "-origin", dead.URL, "-ghcr", ghcr.URL, "-retry-pause", "1ms", "-parallel", "1")
+	rc, out := runWith(t, retryEnv(), refs, "origin-has", "-origin", dead.URL, "-ghcr", ghcr.URL, "-retry-pause", "0s", "-parallel", "1")
 	want(t, "a dead registry", rc, 2, out, `(?m)^ORIGIN-HAS CANNOT READ 3/3 `)
 	if five, one := strings.Count(out, "after 5 tries"), strings.Count(out, "after 1 try\n"); five != 1 || one != 2 {
 		t.Errorf("a dead registry: %d image(s) tried five times and %d once, want 1 and 2:\n%s", five, one, out)
@@ -120,11 +121,55 @@ func TestDeadRegistry(t *testing.T) {
 	t.Cleanup(hangs.Close)
 	t.Cleanup(func() { close(release) })
 	start := time.Now()
-	rc, out = runWith(t, retryEnv(), "ghcr.io/openova-io/openova/a:1\n", "origin-has", "-origin", hangs.URL, "-ghcr", ghcr.URL, "-image-limit", "300ms", "-retry-pause", "1ms")
+	rc, out = runWith(t, retryEnv(), "ghcr.io/openova-io/openova/a:1\n", "origin-has", "-origin", hangs.URL, "-ghcr", ghcr.URL, "-image-limit", "300ms", "-retry-pause", "0s")
 	want(t, "the time limit of an image", rc, 2, out, `(?m)^CANNOT READ .* after 1 try \(the 300ms for this image are over\)$`)
 	if d := time.Since(start); d > 10*time.Second {
 		t.Errorf("the time limit of 300ms ended after %s", d)
 	}
+}
+
+// TestCancelledRun: a cancelled run ends inside a pause of an hour, the one
+// before a retry and the one between two reads of a layer that settles.
+func TestCancelledRun(t *testing.T) {
+	ghcr := httptest.NewServer(newStub(stubOptions{}))
+	t.Cleanup(ghcr.Close)
+	const ref = "ghcr.io/openova-io/openova-mcp:1"
+	ends := func(label string, rc int, line string, base string, ctx context.Context, args ...string) {
+		t.Helper()
+		start := time.Now()
+		got, out := runIn(ctx, t, retryEnv(), ref+"\n", append(args, "-origin", base, "-ghcr", ghcr.URL, "-image-limit", "9h", "-settle", "9h")...)
+		want(t, label, got, rc, out, line)
+		if d := time.Since(start); d > 10*time.Second {
+			t.Errorf("%s: the run ended after %s", label, d)
+		}
+	}
+	fakeSkopeo(t, "exit 1")
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	base, _ := failing(t, newStub(stubOptions{user: retryUser, password: retryPw}), "HEAD", "/blobs/"+stubLayer1, 1000, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusServiceUnavailable)
+		time.AfterFunc(20*time.Millisecond, cancel)
+	})
+	ends("cancelled before a retry", 2, `(?m)^CANNOT READ `+ref+`: .*: http=503 after 1 try \(the run was cancelled\)$`, base, ctx, "origin-copy", "-retry-pause", "1h")
+
+	ctx, cancel = context.WithCancel(context.Background())
+	defer cancel()
+	// The layer is served whole by GET and never kept.
+	var heads atomic.Int32
+	st := newStub(stubOptions{user: retryUser, password: retryPw})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead && r.Header.Get("Authorization") != "" && strings.Contains(r.URL.Path, stubLayer1) {
+			if heads.Add(1) == 2 {
+				time.AfterFunc(20*time.Millisecond, cancel)
+			}
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		st.ServeHTTP(w, r)
+	}))
+	t.Cleanup(srv.Close)
+	ends("cancelled while a layer settles", 1, `(?m)^COPY FAILED `+ref+`: .* could not be read again: context canceled$`, srv.URL, ctx, "origin-copy", "-settle-every", "1h")
 }
 
 // TestTokenRenewed: a cached token the registry no longer takes is asked for
@@ -163,7 +208,7 @@ func TestTokenRenewed(t *testing.T) {
 			st.ServeHTTP(w, r)
 		}))
 		t.Cleanup(srv.Close)
-		rc, out := runWith(t, retryEnv(), "ghcr.io/openova-io/openova/a:1\n", "origin-has", "-origin", srv.URL, "-ghcr", ghcr.URL, "-retry-pause", "1ms")
+		rc, out := runWith(t, retryEnv(), "ghcr.io/openova-io/openova/a:1\n", "origin-has", "-origin", srv.URL, "-ghcr", ghcr.URL, "-retry-pause", "0s")
 		want(t, c.label, rc, c.rc, out, c.line)
 		if tokens.Load() != 2 {
 			t.Errorf("%s: %d tokens asked for, want 2", c.label, tokens.Load())
@@ -192,7 +237,7 @@ func TestFillRetries(t *testing.T) {
 		fakeSkopeo(t, "exit 1")
 		base, n := failing(t, newStub(stubOptions{user: retryUser, password: retryPw, noLayer: map[string]bool{"openova-io/openova-mcp": true}}),
 			"GET", "/blobs/"+stubLayer1, c.times, c.fail)
-		rc, out := runWith(t, retryEnv(), ref+"\n", "origin-copy", "-origin", base, "-ghcr", ghcr.URL, "-settle-every", "10ms", "-retry-pause", "1ms")
+		rc, out := runWith(t, retryEnv(), ref+"\n", "origin-copy", "-origin", base, "-ghcr", ghcr.URL, "-settle-every", "10ms", "-retry-pause", "0s")
 		want(t, c.label, rc, c.rc, out, c.line)
 		if n.Load() != c.asked {
 			t.Errorf("%s: the layer was asked for %d time(s), want %d", c.label, n.Load(), c.asked)

@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
@@ -67,7 +68,7 @@ func TestOriginCopy(t *testing.T) {
 			t.Errorf("%s: the credentials file: %v, %v, want mode 0600", c.label, st, err)
 		}
 		// The digest copied is the one ghcr serves under the tag.
-		have, err := pull(newClient(0, "", ""), ghcr.URL, name+c.image, "920753e")
+		have, err := pull(newClient(context.Background(), 0, "", ""), ghcr.URL, name+c.image, "920753e")
 		digest := have.index
 		if digest == "" {
 			digest = have.image
@@ -85,7 +86,7 @@ func TestOriginCopy(t *testing.T) {
 	want(t, "another digest under the tag is never overwritten", rc, 0, out, `(?m)^LEFT .*catalyst-ui:1: the origin's tag carries another digest`)
 	rc, out = runWith(t, env, firstParty+"unpublished:1\n", args...)
 	want(t, "an image ghcr lacks", rc, 0, out, `(?m)^LEFT .*unpublished:1: ghcr does not serve it whole`)
-	rc, out = runWith(t, env, firstParty+"catalyst-api:1\n", "origin-copy", "-origin", "http://127.0.0.1:1", "-ghcr", ghcr.URL, "-retry-pause", "1ms")
+	rc, out = runWith(t, env, firstParty+"catalyst-api:1\n", "origin-copy", "-origin", "http://127.0.0.1:1", "-ghcr", ghcr.URL, "-retry-pause", "0s")
 	want(t, "an origin that cannot be reached", rc, 2, out, `(?m)^CANNOT READ `)
 	rc, out = runWith(t, env, "docker.io/library/busybox:1\n", args...)
 	want(t, "an image that is not first-party", rc, 2, out, `(?m)^CANNOT READ docker.io/library/busybox:1: not a first-party image`)

@@ -135,11 +135,14 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/signal"
 	"regexp"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -271,6 +274,7 @@ func resolve(ref string, mirrors map[string]mirror) resolved {
 // ---- the client: Bearer and Basic challenges, redirects, a token cache
 
 type client struct {
+	ctx    context.Context // the caller's: its end ends every request and every pause
 	http   *http.Client
 	user   string
 	pass   string
@@ -278,7 +282,6 @@ type client struct {
 	tries  int           // how often one request is sent when it fails in passing (0: once)
 	pause  time.Duration // the pause before the second try, doubled before each further one
 	limit  time.Duration // the time this client has, for the sentence that says it is over
-	until  time.Time     // when that time is over (zero: never)
 }
 
 // shared is what the copies of one client have in common.
@@ -288,8 +291,9 @@ type shared struct {
 	silent map[string]bool // hosts that gave no answer to every try of a request
 }
 
-func newClient(timeout time.Duration, user, pass string) *client {
+func newClient(ctx context.Context, timeout time.Duration, user, pass string) *client {
 	return &client{
+		ctx: ctx,
 		http: &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 			return http.ErrUseLastResponse
 		}},
@@ -312,10 +316,24 @@ func (c *client) patient(pause time.Duration) *client {
 }
 
 // within is c with all its requests, tries and pauses ending in limit from now.
-func (c *client) within(limit time.Duration) *client {
+func (c *client) within(limit time.Duration) (*client, context.CancelFunc) {
 	d := *c
-	d.limit, d.until = limit, time.Now().Add(limit)
-	return &d
+	var cancel context.CancelFunc
+	d.limit = limit
+	d.ctx, cancel = context.WithTimeout(c.ctx, limit)
+	return &d, cancel
+}
+
+// rest waits for d, or until the caller's context ends, and then says why.
+func (c *client) rest(d time.Duration) error {
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-c.ctx.Done():
+		return c.ctx.Err()
+	case <-t.C:
+		return nil
+	}
 }
 
 // anonymous is c without its login.
@@ -376,12 +394,12 @@ func (c *client) raw(method, u string, header http.Header, limit int64) reply {
 			return r
 		}
 		wait := max(pause/2+rand.N(pause/2+1), retryAfter(r.header)) //nolint:gosec // G404: jitter, no secret
-		over := !c.until.IsZero() && time.Until(c.until) <= wait
-		if n < tries && !over {
-			time.Sleep(wait)
+		end, limited := c.ctx.Deadline()
+		over := limited && time.Until(end) <= wait
+		if n < tries && !over && c.rest(wait) == nil {
 			continue
 		}
-		if r.status == 0 {
+		if r.status == 0 && !errors.Is(c.ctx.Err(), context.Canceled) {
 			c.setSilent(host, true)
 		}
 		if r.err == nil {
@@ -392,7 +410,10 @@ func (c *client) raw(method, u string, header http.Header, limit int64) reply {
 			word = "try"
 		}
 		r.err = fmt.Errorf("%w after %d %s", r.err, n, word)
-		if over && n < tries {
+		switch {
+		case errors.Is(c.ctx.Err(), context.Canceled):
+			r.err = fmt.Errorf("%w (the run was cancelled)", r.err)
+		case over && n < tries:
 			r.err = fmt.Errorf("%w (the %s for this image are over)", r.err, c.limit)
 		}
 		return r
@@ -407,13 +428,7 @@ func (c *client) setSilent(host string, silent bool) {
 
 // once sends one request, one time.
 func (c *client) once(method, u string, header http.Header, limit int64) reply {
-	ctx := context.Background()
-	if !c.until.IsZero() {
-		var cancel context.CancelFunc
-		ctx, cancel = context.WithDeadline(ctx, c.until)
-		defer cancel()
-	}
-	req, err := http.NewRequestWithContext(ctx, method, u, nil)
+	req, err := http.NewRequestWithContext(c.ctx, method, u, nil)
 	if err != nil {
 		return reply{err: err}
 	}
@@ -761,12 +776,16 @@ func short(d string) string {
 // reread reads the missing blobs through the node path again, at once when
 // now is set and then every `every`, until none is missing or `bound` has
 // passed since `since`. It returns the blobs still missing and, for each
-// blob that became readable, how long after `since` it was first read.
+// blob that became readable, how long after `since` it was first read. This is
+// a poll, bounded by `bound`: the origin fills such a blob by itself, and a
+// registry offers no watch.
 func (c *client) reread(base, repo string, missing []string, since time.Time, bound, every time.Duration, now bool) ([]string, map[string]time.Duration, error) {
 	after := map[string]time.Duration{}
 	for len(missing) > 0 && time.Since(since) < bound {
 		if !now {
-			time.Sleep(every)
+			if err := c.rest(every); err != nil {
+				return nil, nil, err
+			}
 		}
 		now = false
 		still, err := c.heads(base, repo, missing)
@@ -1125,7 +1144,7 @@ func readRefs(in io.Reader) ([]string, error) {
 	return refs, sc.Err()
 }
 
-func runProbe(args []string, in io.Reader, stdout, stderr io.Writer) int {
+func runProbe(ctx context.Context, args []string, in io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	parallel := fs.Int("parallel", 4, "images walked at once")
@@ -1169,7 +1188,7 @@ func runProbe(args []string, in io.Reader, stdout, stderr io.Writer) int {
 			origin, hostOf(origin), p)
 		return 2
 	}
-	c := newClient(*timeout, user, token)
+	c := newClient(ctx, *timeout, user, token)
 	fillDesc := ", no fill: PROBE_ORIGIN names no origin"
 	if origin != "" {
 		cfg.fill = &filler{c: c, origin: origin, max: *fillMax, state: map[string]*fillState{}}
@@ -1404,7 +1423,7 @@ func originHas(src, dst *client, ghcr, base, ref string) (string, int) {
 	return fmt.Sprintf("PRESENT %s %s", ref, want.image), 0
 }
 
-func runOriginHas(args []string, in io.Reader, stdout, stderr io.Writer) int {
+func runOriginHas(ctx context.Context, args []string, in io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("origin-has", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	origin := fs.String("origin", "", "the origin registry, scheme and host (https://harbor.openova.io)")
@@ -1426,12 +1445,16 @@ func runOriginHas(args []string, in io.Reader, stdout, stderr io.Writer) int {
 		sayln(stdout, "ORIGIN-HAS CANNOT READ: no first-party image to check")
 		return 2
 	}
-	src := newClient(*timeout, os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN")).patient(*pause)
-	dst := newClient(*timeout, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN")).patient(*pause)
+	src := newClient(ctx, *timeout, os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN")).patient(*pause)
+	dst := newClient(ctx, *timeout, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN")).patient(*pause)
 	base := strings.TrimRight(*origin, "/")
 	lines, codes := make([]string, len(refs)), make([]int, len(refs))
 	each(len(refs), *parallel, func(i int) {
-		lines[i], codes[i] = originHas(src.within(*limit), dst.within(*limit), strings.TrimRight(*ghcr, "/"), base, refs[i])
+		s, stop := src.within(*limit)
+		defer stop()
+		d, done := dst.within(*limit)
+		defer done()
+		lines[i], codes[i] = originHas(s, d, strings.TrimRight(*ghcr, "/"), base, refs[i])
 	})
 	var missing, unread int
 	for i, line := range lines {
@@ -1617,18 +1640,18 @@ func runResolve(args []string, stdout, stderr io.Writer) int {
 	return 0
 }
 
-func run(args []string, in io.Reader, stdout, stderr io.Writer) int {
+func run(ctx context.Context, args []string, in io.Reader, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		sayln(stderr, "usage: image-path probe|origin-has|origin-copy|resolve|subst|stub ...")
 		return 2
 	}
 	switch args[0] {
 	case "probe":
-		return runProbe(args[1:], in, stdout, stderr)
+		return runProbe(ctx, args[1:], in, stdout, stderr)
 	case "origin-has":
-		return runOriginHas(args[1:], in, stdout, stderr)
+		return runOriginHas(ctx, args[1:], in, stdout, stderr)
 	case "origin-copy":
-		return runOriginCopy(args[1:], in, stdout, stderr)
+		return runOriginCopy(ctx, args[1:], in, stdout, stderr)
 	case "resolve":
 		return runResolve(args[1:], stdout, stderr)
 	case "subst":
@@ -1641,7 +1664,15 @@ func run(args []string, in io.Reader, stdout, stderr io.Writer) int {
 }
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr))
+	ctx, stop := context.Background(), func() {}
+	if len(os.Args) > 1 && slices.Contains([]string{"probe", "origin-has", "origin-copy"}, os.Args[1]) {
+		// These read registries for minutes: a cancelled run ends its request, its
+		// pause or its copy at once and still says what it did not read.
+		ctx, stop = signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
+	}
+	rc := run(ctx, os.Args[1:], os.Stdin, os.Stdout, os.Stderr)
+	stop()
+	os.Exit(rc)
 }
 
 // say and sayln write a line of the report; a failed write to the report has

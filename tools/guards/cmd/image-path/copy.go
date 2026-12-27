@@ -18,6 +18,7 @@ import (
 
 // copier holds what every copy of one origin-copy run shares.
 type copier struct {
+	ctx          context.Context
 	src, dst     *client
 	whole        *client // dst with the time of a whole copy, to read a layer
 	ghcr, origin *url.URL
@@ -66,7 +67,7 @@ func writeAuthfile(dir string, logins map[string][2]string) (string, error) {
 	return file, os.WriteFile(file, b, 0o600)
 }
 
-func runOriginCopy(args []string, in io.Reader, stdout, stderr io.Writer) int {
+func runOriginCopy(ctx context.Context, args []string, in io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("origin-copy", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	origin := fs.String("origin", "", "the origin registry, scheme and host")
@@ -86,7 +87,7 @@ func runOriginCopy(args []string, in io.Reader, stdout, stderr io.Writer) int {
 		sayln(stdout, "ORIGIN-COPY CANNOT READ: no origin credential (ORIGIN_USER and ORIGIN_TOKEN): nothing is copied")
 		return 2
 	}
-	c := copier{copyLimit: *copyLimit, limit: *limit, settle: *settle, settleEvery: *settleEvery}
+	c := copier{ctx: ctx, copyLimit: *copyLimit, limit: *limit, settle: *settle, settleEvery: *settleEvery}
 	var err error
 	if c.origin, err = registryURL(*origin); err == nil {
 		c.ghcr, err = registryURL(*ghcr)
@@ -115,9 +116,9 @@ func runOriginCopy(args []string, in io.Reader, stdout, stderr io.Writer) int {
 		return 2
 	}
 
-	c.src = newClient(*timeout, os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN")).patient(*pause)
-	c.dst = newClient(*timeout, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN")).patient(*pause)
-	c.whole = newClient(*copyLimit, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN")).patient(*pause)
+	c.src = newClient(ctx, *timeout, os.Getenv("GHCR_USER"), os.Getenv("GHCR_TOKEN")).patient(*pause)
+	c.dst = newClient(ctx, *timeout, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN")).patient(*pause)
+	c.whole = newClient(ctx, *copyLimit, os.Getenv("ORIGIN_USER"), os.Getenv("ORIGIN_TOKEN")).patient(*pause)
 	results := make([]copied, len(refs))
 	each(len(refs), *parallel, func(i int) { results[i] = c.one(refs[i]) })
 
@@ -154,7 +155,9 @@ func (c *copier) one(ref string) copied {
 	if !ok {
 		return copied{line: fmt.Sprintf("CANNOT READ %s: not a first-party image (%s...)", ref, firstParty), code: 2}
 	}
-	have, err := pull(c.src.within(c.limit), c.ghcr.String(), p.ghcr, p.reference)
+	src, stop := c.src.within(c.limit)
+	defer stop()
+	have, err := pull(src, c.ghcr.String(), p.ghcr, p.reference)
 	switch {
 	case err != nil:
 		return copied{line: fmt.Sprintf("CANNOT READ %s: ghcr: %v", ref, err), code: 2}
@@ -167,7 +170,9 @@ func (c *copier) one(ref string) copied {
 	if have.index != "" {
 		digest = have.index
 	}
-	dst := c.dst.within(c.limit).reader(c.origin.String(), p)
+	dst, done := c.dst.within(c.limit)
+	defer done()
+	dst = dst.reader(c.origin.String(), p)
 	got, err := pull(dst, c.origin.String(), p.origin, p.reference)
 	switch {
 	case err != nil:
@@ -188,7 +193,7 @@ func (c *copier) one(ref string) copied {
 			return copied{}
 		}
 		if p.through {
-			return c.fill(ref, p, dst, gone, digest)
+			return c.fill(ref, p, dst.pass == "", gone, digest)
 		}
 		// ghcr's own image, without a blob of it: copy it again.
 	default:
@@ -204,16 +209,17 @@ func (c *copier) one(ref string) copied {
 // fill has the origin's pull-through project fetch and keep the layers it
 // lacks: each is read whole through it, then asked for by HEAD until it is
 // there. A config the project does not serve is beyond it: reading it was
-// already asking for it.
-func (c *copier) fill(ref string, p place, dst *client, gone lost, digest string) copied {
+// already asking for it. anonymous: the project refuses the login.
+func (c *copier) fill(ref string, p place, anonymous bool, gone lost, digest string) copied {
 	failed := func(format string, a ...any) copied {
 		return copied{line: fmt.Sprintf("COPY FAILED %s: the origin's pull-through project ", ref) + fmt.Sprintf(format, a...), code: 1}
 	}
 	if gone.config != "" {
 		return failed("does not serve %s: its cached copy has to be deleted there", gone)
 	}
-	whole := c.whole.within(c.copyLimit)
-	if dst.pass == "" {
+	whole, stop := c.whole.within(c.copyLimit)
+	defer stop()
+	if anonymous {
 		whole = whole.anonymous()
 	}
 	for _, b := range gone.layers {
@@ -227,7 +233,12 @@ func (c *copier) fill(ref string, p place, dst *client, gone lost, digest string
 			return failed("served layer %s with other bytes (%s)", short(b), short(r.sum))
 		}
 	}
-	left, _, err := dst.within(c.settle+c.limit).reread(c.origin.String(), p.origin, gone.layers, time.Now(), c.settle, c.settleEvery, true)
+	dst, done := c.dst.within(c.settle + c.limit)
+	defer done()
+	if anonymous {
+		dst = dst.anonymous()
+	}
+	left, _, err := dst.reread(c.origin.String(), p.origin, gone.layers, time.Now(), c.settle, c.settleEvery, true)
 	switch {
 	case err != nil:
 		return failed("could not be read again: %v", err)
@@ -253,7 +264,7 @@ func (c *copier) skopeo(path, reference, digest string) (string, error) {
 		fmt.Sprintf("--dest-tls-verify=%t", c.origin.Scheme == "https"),
 		fmt.Sprintf("docker://%s/%s@%s", c.ghcr.Host, path, digest),
 		fmt.Sprintf("docker://%s/%s%s%s", c.origin.Host, path, sep, reference)}
-	out, err := exec.CommandContext(context.Background(), "skopeo", args...).CombinedOutput() //nolint:gosec // G204: no shell; the refs are read from this repository's own charts
+	out, err := exec.CommandContext(c.ctx, "skopeo", args...).CombinedOutput() //nolint:gosec // G204: no shell; the refs are read from this repository's own charts
 	if err != nil {
 		return lastWords(string(out)), err
 	}
