@@ -61,21 +61,3 @@ func TestInOrganization(t *testing.T) {
 		}
 	}
 }
-
-func TestHostBelongsTo(t *testing.T) {
-	for _, x := range []struct {
-		host, domain string
-		want         bool
-	}{
-		{"agenity.a.homes.example", "a.homes.example", true},
-		{"A.homes.example", "a.homes.example", true},
-		{"agenity.b.homes.example", "a.homes.example", false},
-		{"agenity.ba.homes.example", "a.homes.example", false},
-		{"monitoring.otech.example", "a.homes.example", false},
-		{"monitoring.otech.example", "", false},
-	} {
-		if got := HostBelongsTo(x.host, x.domain); got != x.want {
-			t.Errorf("%s under %q: %v", x.host, x.domain, got)
-		}
-	}
-}

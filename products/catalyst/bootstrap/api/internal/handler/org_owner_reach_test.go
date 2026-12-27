@@ -230,6 +230,15 @@ func TestOrgOwner_InstallationRoutesStayClosed(t *testing.T) {
 		{http.MethodPost, "/catalyst/v1/apps/agenity/launch-url"},
 		{http.MethodDelete, "/catalyst/v1/apps/agenity/launch-url"},
 		{http.MethodGet, "/catalyst/v1/apps/agenity/x/launch-url"},
+		{http.MethodGet, "/catalyst/v1/apps/agenity/launch-url/"},
+		{http.MethodGet, "/catalyst/v1/apps/agenity/launch-url/x"},
+		{http.MethodGet, "/x/catalyst/v1/apps/agenity/launch-url"},
+		{http.MethodPost, "/catalyst/v1/apps/agenity/openbao-sso-init"},
+		{http.MethodGet, "/api/v1/sovereign/settings"},
+		{http.MethodPut, "/api/v1/sovereign/settings"},
+		{http.MethodGet, "/api/v1/sovereign/parent-domains"},
+		{http.MethodGet, "/api/v1/deployments/dep-1"},
+		{http.MethodPost, "/api/v1/sovereigns/dep-1/blueprints/publish"},
 	} {
 		wantAnswer(t, guarded(h, reached, c.method, c.path, acmeHost, acmeSession("owner@acme.example")), http.StatusForbidden, "org-scoped-forbidden")
 	}

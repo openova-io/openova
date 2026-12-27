@@ -55,6 +55,8 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 	"k8s.io/client-go/dynamic"
+
+	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/launchapp"
 )
 
 // orgDomainFromOrgCR derives the Organization's domain suffix from a single
@@ -93,38 +95,6 @@ func nestedString(obj map[string]any, fields ...string) string {
 	return s
 }
 
-// orgCRMatchesSlug reports whether an Organization CR is the one identified by
-// `slug`. The Application's `catalyst.openova.io/organization` label carries
-// the slug, but legacy Application CRs fall back to the NAMESPACE name
-// (launchapp.OrgOf) — which for a host-namespace Org is the slug and for a
-// vcluster-tier Org is `org-<tenant-id>`. Match on spec.slug, the CR name, and
-// the `openova.io/tenant-id` label so every one of those addresses resolves.
-func orgCRMatchesSlug(obj *unstructured.Unstructured, slug string) bool {
-	if obj == nil || slug == "" {
-		return false
-	}
-	want := strings.ToLower(strings.TrimSpace(slug))
-	cands := []string{
-		nestedString(obj.Object, "spec", "slug"),
-		obj.GetName(),
-		obj.GetLabels()["openova.io/tenant-id"],
-	}
-	for _, c := range cands {
-		if strings.ToLower(strings.TrimSpace(c)) == want {
-			return true
-		}
-	}
-	// `org-<tenant-id>` / `org-<slug>` namespace form.
-	if trimmed := strings.TrimPrefix(want, "org-"); trimmed != want && trimmed != "" {
-		for _, c := range cands {
-			if strings.ToLower(strings.TrimSpace(c)) == trimmed {
-				return true
-			}
-		}
-	}
-	return false
-}
-
 // resolveOrgDomain answers the `{OrgDomain}` token for an Organization slug.
 //
 //   - slug == ""            → "" (a Sovereign-singleton app; its template must
@@ -134,21 +104,26 @@ func orgCRMatchesSlug(obj *unstructured.Unstructured, slug string) bool {
 //     <slug>.<sovereignFQDN>, the Sovereign apex-wildcard host that IS what the
 //     pre-#5389 `{OrgSlug}.{SovereignFQDN}` composition produced.
 //
-// The fallback is deliberately never empty when a slug is known: an empty
+// Which object the slug names is launchapp.OrgRecord's to say. Two that could be
+// meant give no domain and launchapp.ErrAmbiguous; a list that could not be read
+// gives its error beside the fallback. confined is a request of one
+// Organization: its slug is never read as the namespace form org-<slug>.
+//
+// The fallback is deliberately never empty when one slug is known: an empty
 // OrgDomain would make the resolver fail loud (see resolveHostnameTemplate) and
 // dark the Open button for every single-domain Org, trading one broken link for
 // a missing control.
-func (h *Handler) resolveOrgDomain(ctx context.Context, client dynamic.Interface, slug string) string {
+func (h *Handler) resolveOrgDomain(ctx context.Context, client dynamic.Interface, slug string, confined bool) (string, error) {
 	slug = strings.ToLower(strings.TrimSpace(slug))
 	if slug == "" {
-		return ""
+		return "", nil
 	}
 	fallback := ""
 	if fqdn := strings.TrimSpace(h.endpointSovereignFQDN()); fqdn != "" {
 		fallback = slug + "." + strings.ToLower(fqdn)
 	}
 	if client == nil {
-		return fallback
+		return fallback, nil
 	}
 	list, err := client.Resource(OrganizationGVR()).List(ctx, metav1.ListOptions{})
 	if err != nil {
@@ -157,17 +132,15 @@ func (h *Handler) resolveOrgDomain(ctx context.Context, client dynamic.Interface
 				"falling back to the Sovereign apex host",
 				"org", slug, "fallback", fallback, "error", err.Error())
 		}
-		return fallback
+		return fallback, err
 	}
-	for i := range list.Items {
-		if !orgCRMatchesSlug(&list.Items[i], slug) {
-			continue
-		}
-		if d := orgDomainFromOrgCR(&list.Items[i]); d != "" {
-			return d
-		}
-		// Org exists but is single-domain — apex wildcard is correct.
-		return fallback
+	record, err := launchapp.OrgRecord(list.Items, slug, !confined)
+	if err != nil {
+		return "", err
 	}
-	return fallback
+	if d := orgDomainFromOrgCR(record); d != "" {
+		return d, nil
+	}
+	// No object, or a single-domain Organization: the apex wildcard.
+	return fallback, nil
 }

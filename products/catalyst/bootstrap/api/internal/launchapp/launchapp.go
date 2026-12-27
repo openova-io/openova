@@ -94,14 +94,6 @@ func InOrganization(ctx context.Context, c dynamic.Interface, apps schema.GroupV
 	return Target{Blueprint: chartBlueprint(release), Org: org, Name: chartBlueprint(release)}, nil
 }
 
-// HostBelongsTo reports whether host lies under the Organization's own domain.
-// A Blueprint may name an address of the installation (monitoring.<sovereign>);
-// that one is not an Organization's to open.
-func HostBelongsTo(host, orgDomain string) bool {
-	host, orgDomain = strings.ToLower(host), strings.ToLower(strings.TrimSpace(orgDomain))
-	return orgDomain != "" && (host == orgDomain || strings.HasSuffix(host, "."+orgDomain))
-}
-
 func listIn(ctx context.Context, c dynamic.Interface, gvr schema.GroupVersionResource, namespace string) ([]unstructured.Unstructured, error) {
 	list, err := c.Resource(gvr).Namespace(namespace).List(ctx, metav1.ListOptions{})
 	if apierrors.IsNotFound(err) {

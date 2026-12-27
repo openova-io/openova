@@ -320,6 +320,21 @@ func launchNamespace(h *Handler, r *http.Request) string {
 	return ""
 }
 
+// refuseConfinedLaunch answers a launch request of one Organization that has no
+// address: 404 in the same words for every reason but a failed read, 503.
+func refuseConfinedLaunch(h *Handler, w http.ResponseWriter, uid, org string, err error) {
+	if errors.Is(err, launchapp.ErrNotFound) || errors.Is(err, launchapp.ErrAmbiguous) {
+		h.log.Info("launch-url: no address inside the Organization", "org", org, "err", err)
+		writeAppNotFound(w, uid, launchapp.ErrNotFound)
+		return
+	}
+	h.log.Error("launch-url: the Organization's applications could not be read", "org", org, "err", err)
+	writeJSON(w, http.StatusServiceUnavailable, map[string]string{
+		"code":    "applications-unavailable",
+		"message": "the applications of this Organization could not be read; try again",
+	})
+}
+
 // ── HTTP handlers ───────────────────────────────────────────────────
 
 // HandleListAppEndpoints — GET /catalyst/v1/apps/{id}/endpoints
@@ -389,16 +404,8 @@ func (h *Handler) HandleGetLaunchURL(w http.ResponseWriter, r *http.Request) {
 	scopedOrg, scoped := h.orgScopeForRequest(r)
 	if scoped {
 		target, appErr = launchapp.InOrganization(r.Context(), client, ApplicationGVR(), scopedOrg, launchNamespace(h, r), uid)
-		if errors.Is(appErr, launchapp.ErrNotFound) {
-			writeAppNotFound(w, uid, appErr)
-			return
-		}
 		if appErr != nil {
-			h.log.Error("launch-url: the Organization's applications could not be read", "org", scopedOrg, "err", appErr)
-			writeJSON(w, http.StatusServiceUnavailable, map[string]string{
-				"code":    "applications-unavailable",
-				"message": "the applications of this Organization could not be read; try again",
-			})
+			refuseConfinedLaunch(h, w, uid, scopedOrg, appErr)
 			return
 		}
 	} else if app, err := launchapp.Find(r.Context(), client, ApplicationGVR(), uid); err == nil {
@@ -444,7 +451,11 @@ func (h *Handler) HandleGetLaunchURL(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	orgDomain := h.resolveOrgDomain(r.Context(), client, org)
+	orgDomain, domainErr := h.resolveOrgDomain(r.Context(), client, org, scoped)
+	if scoped && domainErr != nil {
+		refuseConfinedLaunch(h, w, uid, scopedOrg, domainErr)
+		return
+	}
 	hostname, hostErr := resolveHostnameTemplate(ep.HostnameTemplate, hostnameVars{
 		SovereignFQDN: h.endpointSovereignFQDN(),
 		OrgSlug:       org,
@@ -471,10 +482,7 @@ func (h *Handler) HandleGetLaunchURL(w http.ResponseWriter, r *http.Request) {
 		writeAppNotFound(w, uid, launchapp.ErrNotFound)
 		return
 	}
-	tls := true
-	if ep.TLS != nil {
-		tls = *ep.TLS
-	}
+	tls := scoped || ep.TLS == nil || *ep.TLS
 	var urlStr string
 	if shim := buildSSOShimURL(h.endpointSovereignFQDN(), uid); ep.SSOShim && shim != "" && !scoped {
 		// #3226 — return the server-side shim URL (catalyst-api origin)
@@ -1429,6 +1437,7 @@ func (h *Handler) resolveEndpoints(ctx context.Context, client dynamic.Interface
 	org := launchapp.OrgOf(app)
 	appName := app.GetName()
 	fqdn := h.endpointSovereignFQDN()
+	orgDomain, _ := h.resolveOrgDomain(ctx, client, org, false)
 	vars := hostnameVars{
 		SovereignFQDN: fqdn,
 		OrgSlug:       org,
@@ -1436,7 +1445,7 @@ func (h *Handler) resolveEndpoints(ctx context.Context, client dynamic.Interface
 		// #5389 — the Organization's own domain. Resolved once per request,
 		// not per endpoint: every endpoint of one Application belongs to the
 		// same Org.
-		OrgDomain: h.resolveOrgDomain(ctx, client, org),
+		OrgDomain: orgDomain,
 	}
 	for _, ep := range bp.Endpoints {
 		tls := true
