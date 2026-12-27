@@ -1,6 +1,6 @@
 # ADR-0049 — Organization records live in PostgreSQL, and every change is one transaction
 
-Status: Proposed
+Status: Accepted
 Date: 2026-12-28
 
 ## Context
