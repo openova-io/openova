@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"sort"
 	"strings"
 
@@ -54,10 +55,16 @@ func NewProxyHandler(routes []Route, jwtSecret []byte, trustedProxies []*net.IPN
 			pr.SetURL(target)
 			pr.Out.Host = pr.In.Host
 			for name, values := range pr.In.Header {
-				if isIdentityHeader(name) || name == "X-Forwarded-For" {
+				if isIdentityHeader(name) {
 					pr.Out.Header[name] = values
 				}
 			}
+			// The caller's address, then the peer that brought the request.
+			chain := pr.In.Header.Values("X-Forwarded-For")
+			if peer, _, err := net.SplitHostPort(pr.In.RemoteAddr); err == nil {
+				chain = append(slices.Clone(chain), peer)
+			}
+			pr.Out.Header.Set("X-Forwarded-For", strings.Join(chain, ", "))
 		}}
 	}
 

@@ -103,8 +103,8 @@ func TestOnlyTheGatewaySaysWhoTheCallerIs(t *testing.T) {
 				t.Errorf("%s, %s: the service got id %q, role %q, email %q, want %q, %q and none", c.name, kind,
 					h.Get("X-User-ID"), h.Get("X-User-Role"), h.Get("X-User-Email"), c.id, c.role)
 			}
-			if got := h.Values("X-Forwarded-For"); len(got) != 1 || got[0] != address {
-				t.Errorf("%s, %s: the service got the address %q, want %q", c.name, kind, got, address)
+			if got := h.Values("X-Forwarded-For"); len(got) != 1 || got[0] != address+", 127.0.0.1" {
+				t.Errorf("%s, %s: the service got the chain %q, want the caller %q, then the peer", c.name, kind, got, address)
 			}
 		}
 	}
