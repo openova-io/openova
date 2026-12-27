@@ -185,7 +185,7 @@ func routes(h *handlers.Handler, jwtSecret []byte, corsOrigin string, ready *ato
 		// shipped an empty subdomain into order.placed, which
 		// provisioning then rejected as "invalid subdomain". The
 		// gateway answers 404 to /api/<service>/internal/* (gateway
-		// internalPath), so a caller from outside does not reach these
+		// notServed), so a caller from outside does not reach these
 		// paths; this service itself asks an in-cluster caller for no
 		// identity.
 		if strings.HasPrefix(r.URL.Path, "/tenant/check-slug/") ||
