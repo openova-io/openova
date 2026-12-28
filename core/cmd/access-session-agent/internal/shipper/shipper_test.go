@@ -28,12 +28,12 @@ type ingest struct {
 	calls   []call
 }
 
-type call struct{ method, path, sum, body string }
+type call struct{ method, path, sum, prev, body string }
 
 func (in *ingest) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	b, _ := io.ReadAll(r.Body)
 	in.mu.Lock()
-	in.calls = append(in.calls, call{r.Method, r.URL.Path, r.Header.Get("X-Chunk-SHA256"), string(b)})
+	in.calls = append(in.calls, call{r.Method, r.URL.Path, r.Header.Get("X-Chunk-SHA256"), r.Header.Get("X-Chunk-Prev"), string(b)})
 	status := in.answers[0]
 	if len(in.answers) > 1 {
 		in.answers = in.answers[1:]
@@ -61,7 +61,7 @@ func TestReadyRetriesUntilTaken(t *testing.T) {
 	if err := c.Ready(context.Background(), "01:02:ab", ""); err != nil {
 		t.Fatal(err)
 	}
-	want := call{"POST", "/internal/v1/sessions/" + uid + "/ready", "", `{"credentialID":"01:02:ab"}`}
+	want := call{"POST", "/internal/v1/sessions/" + uid + "/ready", "", "", `{"credentialID":"01:02:ab"}`}
 	if got := in.seen(); len(got) != 3 || got[2] != want {
 		t.Fatalf("got %+v, want 3 attempts, the last %+v", got, want)
 	}
@@ -74,12 +74,12 @@ func TestAccessorIsSent(t *testing.T) {
 	if err := c.Ready(context.Background(), "v-user", "Xy7.ab-3"); err != nil {
 		t.Fatal(err)
 	}
-	if err := c.Closed(context.Background(), "user", "Xy7.ab-3"); err != nil {
+	if err := c.Closed(context.Background(), "user", "Xy7.ab-3", nil); err != nil {
 		t.Fatal(err)
 	}
 	base := "/internal/v1/sessions/" + uid
-	want := []call{{"POST", base + "/ready", "", `{"credentialID":"v-user","tokenAccessor":"Xy7.ab-3"}`},
-		{"POST", base + "/closed", "", `{"reason":"user","tokenAccessor":"Xy7.ab-3"}`}}
+	want := []call{{"POST", base + "/ready", "", "", `{"credentialID":"v-user","tokenAccessor":"Xy7.ab-3"}`},
+		{"POST", base + "/closed", "", "", `{"reason":"user","tokenAccessor":"Xy7.ab-3"}`}}
 	if got := in.seen(); !slices.Equal(got, want) {
 		t.Fatalf("got %+v, want %+v", got, want)
 	}
@@ -88,7 +88,7 @@ func TestAccessorIsSent(t *testing.T) {
 func TestRefusalIsNotRetried(t *testing.T) {
 	c, in := client(t, 403)
 	var refused *Refused
-	if err := c.Closed(context.Background(), "user", ""); !errors.As(err, &refused) || refused.Status != 403 {
+	if err := c.Closed(context.Background(), "user", "", nil); !errors.As(err, &refused) || refused.Status != 403 {
 		t.Fatalf("got %v, want the refusal 403", err)
 	}
 	if n := len(in.seen()); n != 1 {
@@ -99,7 +99,7 @@ func TestRefusalIsNotRetried(t *testing.T) {
 func TestChunkGivesUp(t *testing.T) {
 	c, in := client(t, 503)
 	start := time.Now()
-	if err := c.Chunk(context.Background(), "screen-1", 1, []byte("x"), 200*time.Millisecond); err == nil {
+	if err := c.Chunk(context.Background(), "screen-1", 1, seed(uid, "screen-1"), []byte("x"), 200*time.Millisecond); err == nil {
 		t.Fatal("a chunk the controller never took was delivered")
 	}
 	if took, n := time.Since(start), len(in.seen()); took < 200*time.Millisecond || n < 2 {
@@ -127,10 +127,11 @@ func appendTo(t *testing.T, path, text string) {
 }
 
 // chunks are the chunks of one stream, in the order they arrived; each must
-// carry the SHA-256 of its body.
+// carry the SHA-256 of its body and the chain value before it.
 func chunks(t *testing.T, calls []call, stream string) []string {
 	t.Helper()
 	prefix, out := "/internal/v1/sessions/"+uid+"/streams/"+stream+"/chunks/", []string{}
+	chain := seed(uid, stream)
 	for _, c := range calls {
 		if seq, ok := strings.CutPrefix(c.path, prefix); ok {
 			if sum := sha256.Sum256([]byte(c.body)); c.method != "PUT" || c.sum != hex.EncodeToString(sum[:]) {
@@ -139,6 +140,10 @@ func chunks(t *testing.T, calls []call, stream string) []string {
 			if want := strconv.Itoa(len(out) + 1); seq != want {
 				t.Fatalf("chunk %s of %s has the number %s", want, stream, seq)
 			}
+			if c.prev != hex.EncodeToString(chain[:]) {
+				t.Fatalf("chunk %s of %s comes after %s, want %x", seq, stream, c.prev, chain)
+			}
+			chain = next(chain, sha256.Sum256([]byte(c.body)))
 			out = append(out, c.body)
 		}
 	}
@@ -172,6 +177,57 @@ func TestRecorderSealsBySizeByTimeAndAtTheEnd(t *testing.T) {
 	}
 	if len(failures) != 0 {
 		t.Fatalf("the recording failed: %+v", <-failures)
+	}
+}
+
+// TestChainIsTheControllers: the values are those of the controller's own test
+// (core/controllers/access/internal/recording/chain_test.go).
+func TestChainIsTheControllers(t *testing.T) {
+	s := seed(uid, "typescript-0")
+	c1 := next(s, sha256.Sum256([]byte("hello ")))
+	c2 := next(c1, sha256.Sum256([]byte("world")))
+	for i, got := range [][32]byte{s, c1, c2} {
+		want := []string{"0e8a0b908b39d5328d0695a948508badd86994e9882f3301d9435b7dd5921717",
+			"da4a0b5fbede34b74a4510ce62f0a4ea6a13fef01b0daca6bafa98a9854305c6",
+			"a5df03b4ccc0cfdc7eac2a8cfe44c8ec886e73039144f5ddcc5664f9295a3840"}[i]
+		if hex.EncodeToString(got[:]) != want {
+			t.Errorf("chain value %d is %x, want %s", i, got, want)
+		}
+	}
+}
+
+// TestRecorded: what the recorder states at the end is what the controller
+// took, and nothing while a stream ships or after a part was given up.
+func TestRecorded(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		answers []int
+		whole   bool
+	}{{"every chunk taken", []int{204}, true}, {"an answer lost on the way", []int{503, 204}, true},
+		{"the last chunk refused", []int{204, 409}, false}, {"the last chunk never answered", []int{204, 503}, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			c, _ := client(t, tc.answers...)
+			dir := t.TempDir()
+			r := recorder(c, dir, 0.1)
+			if got := r.Recorded(); got == nil || len(got) != 0 {
+				t.Fatalf("before the first connection: %+v, want an empty statement", got)
+			}
+			conn, err := r.Follow(context.Background(), 1, func(Failure) {})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := r.Recorded(); got != nil {
+				t.Fatalf("while the streams ship: %+v, want nothing said", got)
+			}
+			appendTo(t, filepath.Join(dir, "screen-1"), "0123456789abc")
+			conn.Stop()
+			chain := next(seed(uid, "screen-1"), sha256.Sum256([]byte("0123456789")))
+			chain = next(chain, sha256.Sum256([]byte("abc")))
+			want := []Stream{{Name: "screen-1", Chunks: 2, Bytes: 13, Chain: hex.EncodeToString(chain[:])}}
+			if got := r.Recorded(); tc.whole != (got != nil) || (tc.whole && !slices.Equal(got, want)) {
+				t.Fatalf("stated %+v, want %+v only if whole (%t)", got, want, tc.whole)
+			}
+		})
 	}
 }
 
