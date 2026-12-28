@@ -4,7 +4,7 @@ Regenerated every 15 min by `/home/openova/bin/refresh-dod-dashboard.sh`. Every 
 
 |  |  |
 |---|---|
-| Last refreshed | `2026-12-28T22:45:04Z` |
+| Last refreshed | `2026-12-28T23:00:04Z` |
 | Deploy cron (#799) | ✓ deploy-cron healthy (image-reroll last ran 9m ago) |
 | Open issues | 100 |
 | Open DoD gates | 0 / 41 |
@@ -307,9 +307,12 @@ flowchart LR
 
 | Merged | PR | Issue closed | Title |
 |---|---|---|---|
+| 2026-12-28T22:58 | [#11750](https://github.com/openova-io/openova/pull/11750) | #7087 | docs(plan): the tasks merged in the early hours of 29 Decemb |
+| 2026-12-28T22:53 | [#11749](https://github.com/openova-io/openova/pull/11749) | #7087 | docs(plan): the row for a Sovereign on one server names its  |
 | 2026-12-28T22:00 | [#11748](https://github.com/openova-io/openova/pull/11748) | #7087 | docs(plan): the tasks merged in the early hours of 29 Decemb |
 | 2026-12-28T21:02 | [#11747](https://github.com/openova-io/openova/pull/11747) | #7087 | docs(plan): rows for a second cloud, the cutover's proof, th |
 | 2026-12-28T20:23 | [#11746](https://github.com/openova-io/openova/pull/11746) | #7087 | docs(plan): the tasks merged in the night of 28 December car |
+| 2026-12-28T22:58 | [#11745](https://github.com/openova-io/openova/pull/11745) | #7087 | fix(node-content): a new content version for the first-boot  |
 | 2026-12-28T21:07 | [#11744](https://github.com/openova-io/openova/pull/11744) | #7087 | fix(cutover): the cutover of a Sovereign on two clouds hands |
 | 2026-12-28T19:00 | [#11743](https://github.com/openova-io/openova/pull/11743) | #7087 | docs(plan): the tasks merged on the evening of 28 December c |
 | 2026-12-28T18:27 | [#11741](https://github.com/openova-io/openova/pull/11741) | #7087 | docs(plan): the tasks merged on the evening of 28 December c |
@@ -334,9 +337,6 @@ flowchart LR
 | 2026-12-28T09:23 | [#11716](https://github.com/openova-io/openova/pull/11716) | #7087 | docs(plan): faults of a pair's install, reader rows and an A |
 | 2026-12-28T09:48 | [#11713](https://github.com/openova-io/openova/pull/11713) | #7087 | docs(plan): the tasks merged on 28 December carry their merg |
 | 2026-12-28T10:52 | [#11712](https://github.com/openova-io/openova/pull/11712) | #7087 | fix(reflector): a new namespace never waits long for its cop |
-| 2026-12-28T15:07 | [#11710](https://github.com/openova-io/openova/pull/11710) | #7087 | fix(handover): store the custody bundle in parts with an ind |
-| 2026-12-28T21:02 | [#11708](https://github.com/openova-io/openova/pull/11708) | #7087 | fix(ci): the build of a kit image ends with its copy in the  |
-| 2026-12-28T11:17 | [#11703](https://github.com/openova-io/openova/pull/11703) | #7087 | fix(powerdns): the zone Jobs keep their account through an u |
 
 ---
 
