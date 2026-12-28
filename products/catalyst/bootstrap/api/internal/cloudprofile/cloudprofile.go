@@ -323,9 +323,32 @@ type Seal struct {
 
 // Identity is how a Sovereign on the pack gets a cloud key of its own at
 // the ownership pivot: Mode minted (the adapter mints it) or supplied (the
-// owner writes it).
+// owner writes it). OwnKey and Console are set for every pack of mode
+// supplied.
 type Identity struct {
-	Mode string `json:"mode"`
+	Mode    string           `json:"mode"`
+	OwnKey  *OwnKey          `json:"ownKey,omitempty"`
+	Console *IdentityConsole `json:"console,omitempty"`
+}
+
+// OwnKey says whether the identity of a supplied key can make and end a key
+// of its own: API caller (the pack's adapter is a providers.OwnKeyManager) or
+// none. KeyIDField and KeySecretField name the credential fields of the key's
+// two parts; KeyIDField is empty where the cloud's key has no id.
+type OwnKey struct {
+	API             string `json:"api"`
+	KeysPerIdentity int    `json:"keysPerIdentity"`
+	KeyIDField      string `json:"keyIdField"`
+	KeySecretField  string `json:"keySecretField"`
+}
+
+// IdentityConsole is the page of the cloud's console on which its owner makes
+// and deletes a key: the address, how it takes a sign-in (none, saml, oidc)
+// and the steps there.
+type IdentityConsole struct {
+	AccessKeysURL string   `json:"accessKeysURL"`
+	SignIn        string   `json:"signIn"`
+	Steps         []string `json:"steps"`
 }
 
 // Registry holds the registry mirror of an installation.

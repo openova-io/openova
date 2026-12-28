@@ -55,6 +55,16 @@ spec:
     loadBalancer: {mode: controller}
   seal: {kind: static-node-file}
   bootstrap: {userDataLimitBytes: 32768}
-  identity: {mode: supplied}
+  identity:
+    mode: supplied
+    # The key of this cloud is a token of one project; no call makes or ends one.
+    ownKey: {api: none, keysPerIdentity: 0, keyIdField: "", keySecretField: hcloud_token}
+    console:
+      accessKeysURL: https://console.hetzner.cloud/projects
+      signIn: none
+      steps:
+        - Sign in to the cloud's console and open the project of this installation.
+        - Open "Security", then "API tokens", choose "Generate API token", give it the permission "Read & Write" and copy it.
+        - Enter the token here. Leave the old one as it is until this page says that you can delete it.
   capabilities: {multiRegion: false, multiCloudRegion: true}
   day2: {contracts: []}

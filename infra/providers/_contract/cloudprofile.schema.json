@@ -185,7 +185,30 @@
           "required": ["mode"],
           "description": "Required. How a Sovereign on this pack gets a cloud key of its own at the ownership pivot.",
           "properties": {
-            "mode": {"enum": ["minted", "supplied"], "description": "minted: the pack's adapter makes the Sovereign's identity and a second key of it (provider-identity mint and rotate); supplied: the owner writes a key of the owner's own account. The default of the kit key CLOUD_CREDENTIAL_MODE of a Sovereign on this pack; supplied is always allowed. minted exactly when the adapter mints identities. Reader: TestProviderPacks (SOV-410)."}
+            "mode": {"enum": ["minted", "supplied"], "description": "minted: the pack's adapter makes the Sovereign's identity and a second key of it (provider-identity mint and rotate); supplied: the owner writes a key of the owner's own account. The default of the kit key CLOUD_CREDENTIAL_MODE of a Sovereign on this pack; supplied is always allowed. minted exactly when the adapter mints identities. Reader: TestProviderPacks (SOV-410)."},
+            "ownKey": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["api", "keysPerIdentity", "keyIdField", "keySecretField"],
+              "description": "Required of a pack of mode supplied. Whether the identity of a supplied key can make, switch off and delete a key of its own, so that the Sovereign replaces the key it was created with by itself. Readers: sovereign-ops rotate-credential, TestProviderPacks (SOV-675).",
+              "properties": {
+                "api": {"enum": ["caller", "none"], "description": "caller: the pack's adapter has every own-key verb of provider-identity, the time of last use included; none: it has none, and the console asks the owner for a new key. caller exactly when the adapter is a providers.OwnKeyManager."},
+                "keysPerIdentity": {"type": "integer", "minimum": 0, "description": "How many keys the cloud lets one identity hold; 0 when it is not known or has no limit."},
+                "keyIdField": {"type": "string", "description": "The field of spec.credentials that holds the key's id; empty where the cloud's key has none."},
+                "keySecretField": {"type": "string", "minLength": 1, "description": "The field of spec.credentials that holds the key's secret part."}
+              }
+            },
+            "console": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["accessKeysURL", "signIn", "steps"],
+              "description": "Required of a pack of mode supplied. What the notice shows that asks the owner for a new key. Reader: catalyst-api, the notice of the cloud key (SOV-675).",
+              "properties": {
+                "accessKeysURL": {"type": "string", "pattern": "^(https://[^ ]+)?$", "description": "The page of the cloud's console on which a key is made and deleted; empty where the address belongs to the installation (CLOUD_ACCESS_KEYS_URL)."},
+                "signIn": {"enum": ["none", "saml", "oidc"], "description": "How that console takes the sign-in of an identity provider; none: the owner signs in there with an account of the cloud."},
+                "steps": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}, "description": "What the owner does on that page, one sentence each, in order."}
+              }
+            }
           }
         },
         "registry": {
