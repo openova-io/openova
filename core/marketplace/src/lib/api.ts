@@ -189,6 +189,27 @@ export class RequestError extends Error {
   }
 }
 
+/** The platform cannot use the address that was typed; `message` is the sentence for the customer. */
+export class AddressRefusedError extends Error {
+  readonly status = 400;
+  constructor(message: string) {
+    super(message);
+    this.name = 'AddressRefusedError';
+  }
+}
+
+/** The sentence of a 400 `email-invalid` answer, or null when the body is anything else. */
+function addressRefusalOf(body: string): string | null {
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(body);
+  } catch {
+    return null;
+  }
+  const { error, detail } = (parsed ?? {}) as { error?: unknown; detail?: unknown };
+  return error === 'email-invalid' && typeof detail === 'string' && detail ? detail : null;
+}
+
 const INVALID_PROMO_PREFIX = 'invalid promo code: ';
 
 /** Why billing refused the code, from its 400 body; null when the 400 is about anything else. */
@@ -232,6 +253,8 @@ function requestError(status: number, body: string, headers?: HeaderBag): Error 
   if (missing !== null) return new InsufficientCreditError(message, missing);
   const problem = status === 400 ? voucherProblemOf(body) : null;
   if (problem !== null) return new VoucherRefusedError(message, problem);
+  const refusal = status === 400 ? addressRefusalOf(body) : null;
+  if (refusal !== null) return new AddressRefusedError(refusal);
   return new RequestError(message, status, body);
 }
 
@@ -324,6 +347,12 @@ export const sendMagicLink = (email: string) =>
     method: 'POST',
     body: JSON.stringify({ email }),
   });
+
+/** What the sign-in page says when the code was not sent. */
+export function sendCodeProblem(e: unknown): string {
+  if (e instanceof RateLimitError || e instanceof AddressRefusedError) return e.message;
+  return 'We could not send the code. Please try again in a minute.';
+}
 
 export const verifyMagicLink = (email: string, code: string) =>
   request<AuthResponse>('/auth/verify', {
