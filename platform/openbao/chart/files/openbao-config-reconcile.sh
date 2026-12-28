@@ -20,7 +20,11 @@
 #   role that names it is written (#5829 ordering lesson).
 # - An op with a probe URL is skipped (and retried next tick) while the probe
 #   does not answer — a peer region not reachable yet never blocks the rest.
-# - The login token is reused while auth/token/lookup-self accepts it.
+# - The login token is reused while auth/token/lookup-self accepts it and at
+#   least LOGIN_MARGIN_SECONDS of its life are left. That life is checked again
+#   before every op: a tick that outlasts its token logs in anew on its way.
+#   An op refused because the store ended the login itself (a revoked token) is
+#   sent once more with a new one; every other refusal is reported as it is.
 # POSIX sh + curl (the curl image; the tests too); every call to the store
 # checks its listener against BAO_CACERT (SEC-330). A probe checks an in-cluster
 # name against BAO_CACERT too, and every other name against the system roots:
@@ -36,6 +40,9 @@ WHY="${WHY_FILE:-${PAYLOAD}.why}"
 CALL_SECONDS="${CALL_SECONDS:-20}"
 MAX_TICKS="${MAX_TICKS:-0}"
 BAO_TOKEN=""
+# Longer than one op takes: its calls after the check end within CALL_SECONDS each.
+LOGIN_MARGIN_SECONDS=120
+token_end=0  # when the token ends (seconds since 1970); 0 = the login named no end
 
 log() { printf '%s | %s\n' "$(date -u +%FT%TZ)" "$*"; }
 # request <curl arguments>: one call to OpenBao, at most CALL_SECONDS long. The
@@ -82,22 +89,40 @@ probe_answers() {
   esac
   [ "${probe_rc}" -eq 0 ]
 }
+token_lasts() {
+  [ -n "${BAO_TOKEN}" ] || return 1
+  [ "${token_end}" -eq 0 ] || [ $((token_end - $(date +%s))) -ge "${LOGIN_MARGIN_SECONDS}" ]
+}
 login() {
-  if [ -n "${BAO_TOKEN}" ] && get auth/token/lookup-self >/dev/null; then return 0; fi
   sa="$(cat "${SA_TOKEN_FILE}" 2>/dev/null)"
-  BAO_TOKEN="$(printf '{"role":"%s","jwt":"%s"}' "${BAO_ROLE}" "${sa}" \
+  asked="$(date +%s)"
+  granted="$(printf '{"role":"%s","jwt":"%s"}' "${BAO_ROLE}" "${sa}" \
     | request -H 'Content-Type: application/json' --data @- \
-    "${BAO_ADDR%/}/v1/auth/${BAO_K8S_AUTH_PATH}/login" \
-    | sed -n 's/.*"client_token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
-  [ -n "${BAO_TOKEN}" ]
+    "${BAO_ADDR%/}/v1/auth/${BAO_K8S_AUTH_PATH}/login" | tr -d '\n')"
+  BAO_TOKEN="$(printf '%s' "${granted}" | sed -n 's/.*"client_token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+  life="$(printf '%s' "${granted}" | sed -n 's/.*"auth"[[:space:]]*:.*"lease_duration"[[:space:]]*:[[:space:]]*\([0-9][0-9]*\).*/\1/p')"
+  granted=""
+  token_end=0
+  if [ "${life:-0}" -gt 0 ]; then token_end=$((asked + life)); fi
+  [ -n "${BAO_TOKEN}" ] && return 0
+  log "WARN: login as role ${BAO_ROLE} on auth/${BAO_K8S_AUTH_PATH} failed (auth-bootstrap has not bound it yet?): $(why)"
+  return 1
+}
+
+# apply <api-path> <payload file>: one op. HTTP 403 has two causes: the login has
+# ended (lookup-self refuses it too: log in and send the op once more), or the
+# role may not do this (lookup-self answers: the refusal stands, WHY keeps it).
+apply() {
+  post "$1" "$2" && return 0
+  refusal="$(why)"
+  case "${refusal}" in "HTTP 403:"*) ;; *) return 1 ;; esac
+  if get auth/token/lookup-self >/dev/null; then printf '%s' "${refusal}" > "${WHY}"; return 1; fi
+  login && post "$1" "$2"
 }
 
 # tick — one pass over the manifest. 0 = fully converged, 1 = something left.
 tick() {
-  if ! login; then
-    log "WARN: login as role ${BAO_ROLE} on auth/${BAO_K8S_AUTH_PATH} failed (auth-bootstrap has not bound it yet?): $(why)"
-    return 1
-  fi
+  if ! token_lasts || ! get auth/token/lookup-self >/dev/null; then login || return 1; fi
   if ! mounts="$(get sys/auth)"; then
     log "WARN: cannot list auth mounts: $(why)"; BAO_TOKEN=""; return 1
   fi
@@ -120,6 +145,7 @@ tick() {
       fi
       pending=1; continue
     fi
+    token_lasts || login || return 1
     if grep -q AUTH_ACCESSOR_ "${key}" 2>/dev/null; then
       cp "${key}" "${PAYLOAD}" || return 1
       if grep -q AUTH_ACCESSOR_KUBERNETES "${PAYLOAD}"; then
@@ -137,7 +163,7 @@ tick() {
       mount)
         m="${path#sys/auth/}"
         case "${mounts}" in *"\"${m}/\""*) continue ;; esac
-        if post "${path}" "${key}"; then
+        if apply "${path}" "${key}"; then
           log "enabled auth mount ${m}/"; n=$((n+1))
           if relisted="$(get sys/auth)"; then mounts="${relisted}"; fi
         else log "WARN: enable ${m}/ failed: $(why)"; pending=1; fi
@@ -145,10 +171,10 @@ tick() {
       secrets-mount)
         m="${path#sys/mounts/}"
         case "${smounts}" in *"\"${m}/\""*) continue ;; esac
-        if post "${path}" "${key}"; then log "enabled secrets mount ${m}/"; n=$((n+1)); else log "WARN: enable secrets mount ${m}/ failed: $(why)"; pending=1; fi
+        if apply "${path}" "${key}"; then log "enabled secrets mount ${m}/"; n=$((n+1)); else log "WARN: enable secrets mount ${m}/ failed: $(why)"; pending=1; fi
         ;;
       write)
-        if post "${path}" "${key}"; then
+        if apply "${path}" "${key}"; then
           n=$((n+1))
         else
           log "WARN: write ${path} failed: $(why)"; pending=1

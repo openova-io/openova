@@ -119,8 +119,16 @@
 #       valid true for a/x's signature over the record and valid false over
 #       another input; b/x's peer token, of another namespace, logs in to B
 #       and is refused a/x's public key.
+#   L15 a pass that lasts longer than its login's token (a role with a token
+#       life of 5 s, three ops that each wait about 3 s for their probe)
+#       converges: every op is applied and none is refused;
+#   L16 a login that the store itself ends inside a pass (a token of four uses:
+#       two listings and two ops): the third op is sent once more with a new
+#       login and the pass converges;
+#   L17 an op that the role may not do is sent once, reported with its cause, and
+#       asks for no new login.
 #
-# The ONLY stand-ins (L1 to L10, L12 to L14): the reconciler and the B-side ESO log in through a
+# The ONLY stand-ins (L1 to L10, L12 to L17): the reconciler and the B-side ESO log in through a
 # `jwt` mount (`login-jwt`) instead of Kubernetes TokenReview (there is no
 # apiserver here; the login request shape is identical). For L8, L9, L13 and L14 a
 # stand-in role per generic role carries the same policies and maps the token's
@@ -404,6 +412,58 @@ got = call("sys/policies/acl/accessor-test")["data"]["policy"]
 want = 'path "secret/data/{{identity.entity.aliases.%s.metadata.service_account_namespace}}/*" { capabilities = ["read"] }' % acc
 assert acc and got == want, (got, want)
 PYEOF
+
+# ── L15 to L17 the login of a pass, on A ──
+# A curl in front of the real one: it waits 3 s before a probe that says so, and
+# notes the address of every call (never a token: that is on standard input).
+mkdir "$TMP/slow-bin"
+printf '#!/bin/sh\nfor url; do :; done\necho "$url" >> "%s"\ncase "$url" in *slow=*) sleep 3 ;; esac\nexec "%s" "$@"\n' \
+  "$TMP/calls" "$(command -v curl)" > "$TMP/slow-bin/curl"
+chmod +x "$TMP/slow-bin/curl"
+config_role_login() {  # $1 token_ttl $2 token_max_ttl $3 token_num_uses (0 = no limit)
+  BAO_TOKEN=root timeout 20 bao write auth/login-jwt/role/openbao-config-admin role_type=jwt user_claim=sub \
+    bound_audiences=openbao-live bound_subject=system:serviceaccount:openbao:openbao-config \
+    token_policies=openbao-config-admin token_ttl="$1" token_max_ttl="$2" token_num_uses="$3" >/dev/null
+}
+one_pass() {  # $1 desired dir → pass_rc, $TMP/pass.log, $TMP/calls
+  local from; from=$(( $(wc -l < "$TMP/reconcile-$PA.log") + 1 ))
+  : > "$TMP/calls"; pass_rc=0
+  PATH="$TMP/slow-bin:$PATH" run_reconciler "$PA" "$1" || pass_rc=$?
+  tail -n "+$from" "$TMP/reconcile-$PA.log" > "$TMP/pass.log"
+}
+policies() { BAO_TOKEN=root timeout 20 bao policy list | grep -c "^$1-" || true; }
+mkdir "$TMP/desired-long" "$TMP/desired-ended" "$TMP/desired-refused"
+for i in 1 2 3; do
+  echo "write sys/policies/acl/long-pass-$i http://127.0.0.1:$PA/v1/sys/health?slow=$i" >> "$TMP/desired-long/manifest"
+  echo "write sys/policies/acl/ended-pass-$i" >> "$TMP/desired-ended/manifest"
+  echo '{"policy":"path \"secret/data/long-pass\" { capabilities = [\"read\"] }"}' \
+    | tee "$TMP/desired-long/sys.policies.acl.long-pass-$i.json" > "$TMP/desired-ended/sys.policies.acl.ended-pass-$i.json"
+done
+echo "write secret/data/refused" > "$TMP/desired-refused/manifest"
+echo '{"data":{"k":"v"}}' > "$TMP/desired-refused/secret.data.refused.json"
+
+config_role_login 5s 5s 0
+one_pass "$TMP/desired-long"
+if [ "$pass_rc" = 0 ] && [ "$(policies long-pass)" = 3 ] && ! grep -q WARN "$TMP/pass.log"; then
+  pass "L15 a pass longer than the life of its token keeps its login to its end"
+else
+  fail "L15 a pass longer than the life of its token: $(policies long-pass) of 3 ops applied"; tail -n 5 "$TMP/pass.log"
+fi
+config_role_login 1h 0 4
+one_pass "$TMP/desired-ended"
+if [ "$pass_rc" = 0 ] && [ "$(policies ended-pass)" = 3 ] && ! grep -q WARN "$TMP/pass.log" && [ "$(grep -c '/login$' "$TMP/calls")" = 2 ]; then
+  pass "L16 a login that the store ends inside a pass is replaced and the refused op sent once more"
+else
+  fail "L16 a login that the store ends inside a pass: $(policies ended-pass) of 3 ops applied"; tail -n 5 "$TMP/pass.log"
+fi
+config_role_login 1h 0 0
+one_pass "$TMP/desired-refused"
+if [ "$pass_rc" != 0 ] && grep -q 'WARN: write secret/data/refused failed: HTTP 403: .*permission denied' "$TMP/pass.log" \
+   && [ "$(grep -c '/login$' "$TMP/calls")" = 1 ] && [ "$(grep -c '/secret/data/refused$' "$TMP/calls")" = 1 ]; then
+  pass "L17 an op refused for another reason is sent once and reported with its cause"
+else
+  fail "L17 an op refused for another reason was hidden or sent again"; tail -n 5 "$TMP/pass.log" "$TMP/calls"
+fi
 
 # ── L6 peer trust: a B-minted token writes into A ──
 export BAO_ADDR="http://127.0.0.1:$PB" BAO_TOKEN=root
