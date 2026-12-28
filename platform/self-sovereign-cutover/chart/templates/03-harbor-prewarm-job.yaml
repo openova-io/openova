@@ -36,8 +36,8 @@ data:
     set -eu
     : "${HARBOR_USERNAME:=admin}"
     {{- /* An older sovereign-ops pin lacks the closure copy this step runs: it stops here, before anything is copied or deleted (tests/step03-closure-copy.sh). */}}
-    if ! /ops/sovereign-ops closure-copy --help 2>&1 | grep -q -- '-candidate-kit'; then
-      echo "[harbor-prewarm] FATAL: the image {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "pre" "Values" .Values) }} lacks the command sovereign-ops closure-copy --candidate-kit, so step 3 stops before it copies or deletes anything."
+    if ! /ops/sovereign-ops closure-copy --help 2>&1 | grep -q -- '-proxy-projects'; then
+      echo "[harbor-prewarm] FATAL: the image {{ include "bp-self-sovereign-cutover.image" (dict "repository" .Values.images.sovereignOps.repository "tag" .Values.images.sovereignOps.tag "cutoverPhase" "pre" "Values" .Values) }} lacks the command sovereign-ops closure-copy --proxy-projects, so step 3 stops before it copies or deletes anything."
       exit 1
     fi
     {{- /* Unless a delivery names its release, step 3 copies the running one alone: any other, or none known, would leave the nodes and Flux on registries without it. */}}
@@ -769,6 +769,7 @@ data:
       --release-path "${REGISTRY_PATH_RELEASE}" \
       --auth-file /tmp/auth.json --to-login-dir /tmp/login --version "${_cc_version}"
     if [ -n "${RELEASE_CANDIDATE}" ]; then set -- "$@" --candidate "${RELEASE_CANDIDATE}" --candidate-kit "${RELEASE_CANDIDATE_KIT}"; fi
+    if [ -n "${REGISTRY_PROXY_PROJECTS_JSON}" ]; then set -- "$@" --proxy-projects "${REGISTRY_PROXY_PROJECTS_JSON}" --origin-endpoints "${ORIGIN_PROXY_ENDPOINTS_JSON}" --xpkg-path "${REGISTRY_PATH_XPKG}"; fi
     if [ -n "${ORIGIN_REGISTRY_CA_B64}" ]; then printf '%s' "${ORIGIN_REGISTRY_CA_B64}" | base64 -d > /tmp/origin-ca.pem; set -- "$@" --from-ca /tmp/origin-ca.pem; fi
     if [ -n "${LOCAL_REGISTRY_CA_B64}" ]; then printf '%s' "${LOCAL_REGISTRY_CA_B64}" | base64 -d > /tmp/to-ca.pem; set -- "$@" --to-ca /tmp/to-ca.pem; fi
     echo "[harbor-prewarm] closure-copy of release ${_cc_version} from ${ORIGIN_REGISTRY_HOST}/${REGISTRY_PATH_RELEASE}${RELEASE_CANDIDATE:+, candidate ${RELEASE_CANDIDATE} beside ${RELEASE_CANDIDATE_KIT},} into ${HARBOR_HOST}"
@@ -950,18 +951,7 @@ data:
            The release closure-copy copies: where it is signed and published, how
            the two registries are reached and which version (closureCopy, values.yaml).
           */}}
-          - name: ORIGIN_REGISTRY_HOST
-            value: {{ .Values.closureCopy.originHost | quote }}
-          - name: ORIGIN_REGISTRY_SCHEME
-            value: {{ .Values.closureCopy.originScheme | quote }}
-          - name: ORIGIN_REGISTRY_CA_B64
-            value: {{ .Values.closureCopy.originCAB64 | quote }}
-          - name: LOCAL_REGISTRY_SCHEME
-            value: {{ .Values.closureCopy.toScheme | quote }}
-          - name: LOCAL_REGISTRY_CA_B64
-            value: {{ .Values.closureCopy.toCAB64 | quote }}
-          - name: REGISTRY_PATH_RELEASE
-            value: {{ .Values.closureCopy.releasePath | quote }}
+          {{- include "bp-self-sovereign-cutover.closureCopyEnv" . | nindent 10 }}
           - name: RELEASE_VERSION
             value: {{ .Values.closureCopy.version | quote }}
           - {name: RELEASE_CANDIDATE, value: {{ .Values.closureCopy.candidate | quote }}}

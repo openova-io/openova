@@ -12,7 +12,7 @@
 #       environment value for value (each set to a value of its own here);
 #   (c) the secondary-region script runs the same command, its Job runs the same init container
 #       and carries the same values, and its ConfigMap has no skopeo copy either;
-#   (d) both scripts first check that the sovereign-ops image has closure-copy --candidate-kit: run
+#   (d) both scripts first check that the sovereign-ops image has closure-copy --proxy-projects: run
 #       with a stub lacking it they exit 1 with one sentence naming the image, before any kubectl,
 #       curl or copy; with a stub that has it they go on;
 #   (e) the release Jobs list a candidate's charts by the same command and values;
@@ -43,6 +43,9 @@ VALS=(
   LOCAL_REGISTRY_SCHEME=https-local closureCopy.toScheme
   LOCAL_REGISTRY_CA_B64=bG9jYWwtY2E= closureCopy.toCAB64
   REGISTRY_PATH_RELEASE=acme/release-bom closureCopy.releasePath
+  REGISTRY_PROXY_PROJECTS_JSON=p-json closureCopy.proxyProjectsJSON
+  ORIGIN_PROXY_ENDPOINTS_JSON=e-json closureCopy.originProxyEndpointsJSON
+  REGISTRY_PATH_XPKG=acme/xpkg closureCopy.xpkgPath
   RELEASE_VERSION=9.8.7 closureCopy.version
   RELEASE_CANDIDATE=20260102T030405Z-0a1b2c3 closureCopy.candidate
   RELEASE_CANDIDATE_KIT=http://parent.example.test/proxy-ghcr/acme/candidates/catalyst-kit closureCopy.candidateKit
@@ -122,7 +125,7 @@ for f in release-public-key-b64 release-version release-candidate release-candid
     || fail "${f}: step 03 writes it ${n} times, the secondary script reads it ${m} times, want 1 and 1"
 done
 
-echo "[step03-closure-copy] (d) an image without closure-copy --candidate-kit stops the copy at its start"
+echo "[step03-closure-copy] (d) an image without closure-copy --proxy-projects stops the copy at its start"
 mkdir -p "${TMP}/ops"
 stub() { # stub <help line ...>: a sovereign-ops whose closure-copy --help prints these flags
   { echo '#!/bin/sh'; for l in "$@"; do echo "echo '${l}' >&2"; done; echo 'exit 2'; } >"${TMP}/ops/sovereign-ops"
@@ -138,18 +141,18 @@ for s in run.sh sec.sh; do
   fw=$(grep -nE 'kubectl |curl |closure-copy "\$@"' "${TMP}/${s}" | sed -n 1p | cut -d: -f1)
   [ -n "${hc}" ] && [ -n "${fw}" ] && [ "${hc}" -lt "${fw}" ] && pass "${s}: the image check (line ${hc}) runs before any kubectl, curl or copy (line ${fw})" \
     || fail "${s}: the image check is at line '${hc}', the first kubectl, curl or copy at '${fw}'"
-  stub '  -release-path string' '  -list-charts string'
+  stub '  -release-path string' '  -candidate-kit string'
   gate "${TMP}/${s}"; rc=$?
   if [ "${rc}" = 1 ] && [ "$(grep -c . "${TMP}/gate.out")" = 1 ] \
-    && grep -q "FATAL: the image ${OPS_IMAGE} lacks the command sovereign-ops closure-copy --candidate-kit, so .* stops before it copies or deletes anything.\$" "${TMP}/gate.out"; then
-    pass "${s}: an image lacking --candidate-kit exits 1 with one sentence naming ${OPS_IMAGE}"
+    && grep -q "FATAL: the image ${OPS_IMAGE} lacks the command sovereign-ops closure-copy --proxy-projects, so .* stops before it copies or deletes anything.\$" "${TMP}/gate.out"; then
+    pass "${s}: an image lacking --proxy-projects exits 1 with one sentence naming ${OPS_IMAGE}"
   else
-    fail "${s}: an image lacking --candidate-kit gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
+    fail "${s}: an image lacking --proxy-projects gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
   fi
-  stub '  -candidate-kit string' '  -release-path string'
+  stub '  -proxy-projects string' '  -release-path string'
   gate "${TMP}/${s}"; rc=$?
-  [ "${rc}" = 0 ] && grep -qx REACHED-COPY "${TMP}/gate.out" && pass "${s}: an image with --candidate-kit goes on" \
-    || fail "${s}: an image with --candidate-kit gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
+  [ "${rc}" = 0 ] && grep -qx REACHED-COPY "${TMP}/gate.out" && pass "${s}: an image with --proxy-projects goes on" \
+    || fail "${s}: an image with --proxy-projects gave exit ${rc} and: $(paste -sd'|' - <"${TMP}/gate.out")"
 done
 
 echo "[step03-closure-copy] (e) the release Jobs list a candidate's charts by the same command and values"
@@ -184,7 +187,7 @@ asked() { # asked <script> <env assignment ...>: the release arguments the scrip
   local s="$1"; shift
   { echo 'set -eu'; awk '/^_cc_version=/{p=1} /^set -- --from /{p=1} /ORIGIN_REGISTRY_CA_B64/{p=0} p' "${TMP}/${s}"; echo 'echo "$*"'; } >"${TMP}/asked.sh"
   env -i PATH="${PATH}" ORIGIN_REGISTRY_HOST=o ORIGIN_REGISTRY_SCHEME=https HARBOR_HOST=h LOCAL_REGISTRY_SCHEME=https \
-    REGISTRY_PATH_RELEASE=r "$@" sh "${TMP}/asked.sh" 2>&1 | sed 's#^.*--to-login-dir /tmp/login ##'
+    REGISTRY_PATH_RELEASE=r REGISTRY_PROXY_PROJECTS_JSON= "$@" sh "${TMP}/asked.sh" 2>&1 | sed 's#^.*--to-login-dir /tmp/login ##'
 }
 want() { # want <script> <case> <arguments> <env assignment ...>
   local s="$1" c="$2" w="$3" got; shift 3
@@ -205,12 +208,18 @@ for s in run.sh sec.sh; do
     || fail "${s}: --from-ca at '${ca}', the copy at '${cp}'"
   ! grep -q -- '--channel\|RELEASE_CHANNEL' "${TMP}/${s}" && pass "${s}: no channel names the release" || fail "${s}: a channel can still name the release"
   want "${s}" "a version alone" "--version 1.2.3" RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE= RELEASE_CANDIDATE_KIT=
+  want "${s}" "the artifacts of other registries" \
+    '--version 1.2.3 --proxy-projects {"quay.io":"proxy-quay"} --origin-endpoints {"quay.io":"https://p.example"} --xpkg-path proxy-xpkg' \
+    RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE= RELEASE_CANDIDATE_KIT= REGISTRY_PROXY_PROJECTS_JSON='{"quay.io":"proxy-quay"}' \
+    ORIGIN_PROXY_ENDPOINTS_JSON='{"quay.io":"https://p.example"}' REGISTRY_PATH_XPKG=proxy-xpkg
 done
 want run.sh "a delivery on that Sovereign" "--version 1.2.4" \
   CANDIDATE=1.2.4 RELEASE_VERSION=1.2.3 RELEASE_CANDIDATE="${ID}" RELEASE_CANDIDATE_KIT="${KIT}"
 SLOT="${CHART_DIR}/../../../clusters/_template/bootstrap-kit/06a-bp-self-sovereign-cutover.yaml"
 if [ -f "${SLOT}" ]; then
-  for kv in 'version=${RELEASE_RUNNING_VERSION:=}' 'candidate=${RELEASE_VERSION:=}' 'candidateKit=${CATALOG_URL:=}'; do
+  for kv in 'version=${RELEASE_RUNNING_VERSION:=}' 'candidate=${RELEASE_VERSION:=}' 'candidateKit=${CATALOG_URL:=}' \
+    'proxyProjectsJSON=${REGISTRY_PROXY_PROJECTS_JSON:=}' 'originProxyEndpointsJSON=${ORIGIN_PROXY_ENDPOINTS_JSON:=}' \
+    'xpkgPath=${REGISTRY_PATH_XPKG:=proxy-xpkg}'; do
     got=$(yq -r "select(.kind == \"HelmRelease\") | .spec.values.closureCopy.${kv%%=*}" "${SLOT}")
     [ "${got}" = "${kv#*=}" ] && pass "slot 06a sets closureCopy.${kv%%=*} to ${got}" || fail "slot 06a sets closureCopy.${kv%%=*} to '${got}', want ${kv#*=}"
   done
@@ -227,7 +236,7 @@ echo "$*" >>"${CALLS}"
 printf '%s' "${RUNS}"
 EOF
 chmod +x "${TMP}/bin/kubectl"
-stub '  -candidate-kit string'
+stub '  -proxy-projects string'
 # The head of step 03: from its first line to the status re-seed, its first change on the cluster.
 awk '/cutover-status|re-seed|STATUS/{exit} {print}' "${TMP}/run.sh" | sed "s#/ops/sovereign-ops#${TMP}/ops/sovereign-ops#g" >"${TMP}/head.sh"
 echo 'echo REACHED-CHANGE' >>"${TMP}/head.sh"

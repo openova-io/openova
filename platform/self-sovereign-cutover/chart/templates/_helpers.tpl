@@ -241,3 +241,16 @@ affinity:
           matchExpressions:
             - {key: catalyst.openova.io/node-role, operator: NotIn, values: [edge]}
 {{- end -}}
+
+{{/*
+closureCopyEnv: where sovereign-ops closure-copy reads and writes, one env entry per
+key of closureCopy (values.yaml), the same for step 03 and the follower's copy.
+*/}}
+{{- define "bp-self-sovereign-cutover.closureCopyEnv" -}}
+{{- range $name, $key := dict "ORIGIN_REGISTRY_HOST" "originHost" "ORIGIN_REGISTRY_SCHEME" "originScheme" "ORIGIN_REGISTRY_CA_B64" "originCAB64"
+      "LOCAL_REGISTRY_SCHEME" "toScheme" "LOCAL_REGISTRY_CA_B64" "toCAB64" "REGISTRY_PATH_RELEASE" "releasePath" "REGISTRY_PATH_XPKG" "xpkgPath"
+      "REGISTRY_PROXY_PROJECTS_JSON" "proxyProjectsJSON" "ORIGIN_PROXY_ENDPOINTS_JSON" "originProxyEndpointsJSON" }}
+- name: {{ $name }}
+  value: {{ index $.Values.closureCopy $key | quote }}
+{{- end }}
+{{- end -}}
