@@ -35,7 +35,8 @@ var kernelModules = strings.Fields("overlay br_netfilter cls_bpf sch_ingress sch
 
 var neededPrograms = strings.Fields("systemctl modprobe sysctl mount umount swapoff swapon ip iptables curl jq tar gzip sfdisk mkfs.ext4 blockdev blkdiscard udevadm timedatectl")
 
-// clusterPorts are what the cluster listens on, on the machine's own network.
+// What the cluster listens on, on the machine's own network.
+var clusterPortsUDP = []int{53, 8472, 51871}
 var clusterPorts = []int{53, 80, 443, 2379, 2380, 2381, 4240, 4244, 4245, 5001, 6443, 6444, 9878, 9879, 9890, 9891, 9964, 10010, 10248, 10249, 10250, 10256, 10257, 10258, 10259}
 
 var nodeName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$`)
@@ -45,6 +46,7 @@ var nodeName = regexp.MustCompile(`^[a-z0-9]([a-z0-9.-]{0,61}[a-z0-9])?$`)
 func (m *machine) check(ctx context.Context, p machinePlan, rec *record) findings {
 	f := &findings{}
 	m.checkEarlier(f, p, rec)
+	m.checkPlaces(f)
 	m.checkArchitecture(f, p)
 	m.checkControlGroups(f, rec)
 	m.checkModules(ctx, f)
@@ -52,6 +54,7 @@ func (m *machine) check(ctx context.Context, p machinePlan, rec *record) finding
 	m.checkFirewall(ctx, f)
 	m.checkPrograms(ctx, f)
 	m.checkAddress(f, p)
+	m.checkNetworks(ctx, f, p, rec)
 	m.checkNameServers(ctx, f, p)
 	m.checkSwap(f)
 	m.checkRoom(f, p, rec)
@@ -83,8 +86,26 @@ func (m *machine) checkEarlier(f *findings, p machinePlan, rec *record) {
 				"remove that cluster with its own uninstall program, or give a machine without one")
 		}
 	}
+	// What the installation puts there replaces what is there, and its removal
+	// takes the whole place away: so the owner's own must not lie in it.
+	for _, p := range clusterPlaces {
+		if m.filled(p) && !slices.ContainsFunc(clusterTraces, func(t string) bool { return (t == p || below(t, p) || below(p, t)) && m.filled(t) }) {
+			found = true
+			f.add(c, findingRefused, p, "the installation puts its own there and would replace what the machine has", "move it aside (mv "+p+" "+p+".mine), or take away the package it belongs to")
+		}
+	}
 	if !found {
 		f.add(c, findingOK, "", "", "")
+	}
+}
+
+// checkPlaces refuses a data folder that is reached over a link: a mount shows
+// under the real path, and k3s would be held up for one that never comes.
+func (m *machine) checkPlaces(f *findings) {
+	for _, p := range append([]string{"/var", "/var/lib", "/opt", catalystDir}, dataDirs...) {
+		if st, err := os.Lstat(m.path(p)); err == nil && st.Mode()&os.ModeSymlink != 0 {
+			f.add("places", findingRefused, p, "it is a link, and the data disks are mounted there or below it", "make it a folder of its own")
+		}
 	}
 }
 
@@ -126,7 +147,15 @@ func (m *machine) checkControlGroups(f *findings, rec *record) {
 		return
 	}
 	menu, err := m.bootMenu()
-	if rec != nil && rec.MenuBoot != "" && rec.MenuBoot != m.bootID() && m.menuEntry(m.text(menu), true) {
+	if err == nil {
+		// The menu as it is must start this system as it runs: only then is
+		// its layout understood, and a new one can be judged by it.
+		fault := m.menuFault(menu, m.text(menu), false, true)
+		if fault != "" && m.menuFault(menu, m.text(menu), true, true) != "" {
+			err = errors.New(fault)
+		}
+	}
+	if err == nil && rec != nil && rec.MenuBoot != "" && rec.MenuBoot != m.bootID() && m.menuFault(menu, m.text(menu), true, true) == "" {
 		f.add(c, findingRefused, "version 1", "the machine was restarted after its boot menu was written and still runs version 1: it did not start from that menu",
 			"put the word "+kernelWord+" into the kernel line the machine really starts with, and restart it")
 		return
@@ -136,7 +165,7 @@ func (m *machine) checkControlGroups(f *findings, rec *record) {
 			"put the word "+kernelWord+" into the kernel line yourself, and restart the machine")
 		return
 	}
-	f.add(c, findingChange, "version 1", "the word "+kernelWord+" is added to the kernel line; the machine needs one restart", "")
+	f.add(c, findingChange, "version 1", "the word "+kernelWord+" is added to the kernel line in "+menu+", when the new menu differs in nothing else; the machine needs one restart", "")
 }
 
 func (m *machine) bootID() string {
@@ -241,7 +270,7 @@ func (m *machine) checkFirewall(ctx context.Context, f *findings) {
 		return
 	}
 	found := false
-	for _, unit := range []string{"firewalld", "ufw"} {
+	for _, unit := range []string{"firewalld", "ufw", "nftables"} {
 		if m.active(ctx, unit) || m.run(ctx, "systemctl", "is-enabled", "-q", unit) == nil {
 			found = true
 			f.add("firewall", findingRefused, unit, "it removes the rules of the cluster's network", "let the network in front of the machine admit only what is needed (the runbook of one server that exists already names it), then run systemctl disable --now "+unit)
@@ -305,6 +334,89 @@ func (m *machine) checkAddress(f *findings, p machinePlan) {
 	}
 }
 
+// inUse are the networks the machine reaches or stands in, over all its cards
+// and route tables. The way to everywhere is none of them.
+func (m *machine) inUse(ctx context.Context) ([]netip.Prefix, error) {
+	list, err := m.addrs()
+	if err != nil {
+		return nil, err
+	}
+	var out []netip.Prefix
+	for _, ip := range list {
+		if ip.Is4() {
+			out = append(out, netip.PrefixFrom(ip, 32))
+		}
+	}
+	text, err := m.ask(ctx, "ip", "-4", "-o", "route", "show", "table", "all")
+	if err != nil {
+		return nil, err
+	}
+	for _, l := range strings.Split(text, "\n") {
+		for _, w := range strings.Fields(l)[:min(2, len(strings.Fields(l)))] { // "10.0.0.0/8 via ..." or "local 10.0.0.1 dev ..."
+			if ip, err := netip.ParseAddr(w); err == nil {
+				out = append(out, netip.PrefixFrom(ip, 32))
+				break
+			}
+			if n, err := netip.ParsePrefix(w); err == nil {
+				if n.Bits() > 0 {
+					out = append(out, n)
+				}
+				break
+			}
+		}
+	}
+	return out, nil
+}
+
+// freeNetworks names two private networks of 16 bits that meet nothing in use.
+func freeNetworks(used []netip.Prefix) string {
+	var out []string
+	try := func(a, b byte) {
+		n := netip.PrefixFrom(netip.AddrFrom4([4]byte{a, b, 0, 0}), 16)
+		if len(out) < 2 && !slices.ContainsFunc(used, n.Overlaps) {
+			out = append(out, n.String())
+		}
+	}
+	for i := 0; i < 256; i++ {
+		try(10, byte(i+42)) // 10.42 first, round to 10.41
+	}
+	for i := 16; i < 32; i++ {
+		try(172, byte(i))
+	}
+	if len(out) < 2 {
+		return "two private networks that nothing here uses"
+	}
+	return "for instance " + out[0] + " for the Pods and " + out[1] + " for the Services, which nothing here uses"
+}
+
+// checkNetworks keeps the cluster's networks off everything the machine reaches:
+// one that holds the way the owner comes in would cut him off.
+func (m *machine) checkNetworks(ctx context.Context, f *findings, p machinePlan, rec *record) {
+	const c = "networks"
+	if !m.program("ip") || (rec != nil && m.exists("/etc/systemd/system/k3s.service")) {
+		return // the programs' check refuses it; or the routes are the installation's own
+	}
+	used, err := m.inUse(ctx)
+	if err != nil {
+		f.add(c, findingRefused, "", "the machine's routes cannot be read: "+err.Error(), "look at the output of ip -4 route show table all")
+		return
+	}
+	var met []string
+	for _, n := range p.networks() {
+		for _, u := range used {
+			if n.Overlaps(u) {
+				met = append(met, n.String()+" meets "+u.String())
+			}
+		}
+	}
+	if met != nil {
+		slices.Sort(met)
+		f.add(c, findingRefused, strings.Join(slices.Compact(met), ", "), "the machine uses this network already; the cluster would take it over, and perhaps the owner's own way in with it", "choose other networks, "+freeNetworks(used))
+		return
+	}
+	f.add(c, findingOK, "", "", "")
+}
+
 // ownServers are the usable name servers the machine has now, behind the
 // stand-in of systemd-resolved when that runs.
 func (m *machine) ownServers() []string {
@@ -356,7 +468,12 @@ func (m *machine) swapInUse() bool {
 }
 
 func (m *machine) checkSwap(f *findings) {
-	if m.swapInUse() || slices.ContainsFunc(strings.Split(m.text("/etc/fstab"), "\n"), swapLine) {
+	fstab, err := m.read("/etc/fstab")
+	if err != nil {
+		f.add("mount-table", findingRefused, "/etc/fstab", "it cannot be read: "+err.Error(), "look for the fault of the system disk; the program adds lines to this file and must see all of it")
+		return
+	}
+	if m.swapInUse() || slices.ContainsFunc(strings.Split(fstab, "\n"), swapLine) {
 		f.add("swap", findingChange, "", "it is switched off, now and after a restart", "")
 		return
 	}
@@ -392,12 +509,25 @@ func (m *machine) checkPorts(f *findings, rec *record) {
 	if rec != nil && m.exists("/etc/systemd/system/k3s.service") {
 		return // they are the installation's own
 	}
+	list := m.taken("0A", clusterPorts, "/proc/net/tcp", "/proc/net/tcp6")
+	for _, x := range m.taken("07", clusterPortsUDP, "/proc/net/udp", "/proc/net/udp6") {
+		list = append(list, x+"/udp")
+	}
+	if list != nil {
+		f.add("ports", findingRefused, strings.Join(list, " "), "another program listens there, and the cluster needs these ports", "ss -lntup names the program: stop it and take it out of the machine's start")
+		return
+	}
+	f.add("ports", findingOK, "", "", "")
+}
+
+// taken are those of ports that a socket in the given state holds.
+func (m *machine) taken(state string, ports []int, files ...string) []string {
 	resolved := m.text("/run/systemd/resolve/resolv.conf") != ""
 	taken := map[int]bool{}
-	for _, file := range []string{"/proc/net/tcp", "/proc/net/tcp6"} {
+	for _, file := range files {
 		for _, l := range strings.Split(m.text(file), "\n") {
 			w := strings.Fields(l)
-			if len(w) < 4 || w[3] != "0A" {
+			if len(w) < 4 || w[3] != state {
 				continue
 			}
 			addr, hex, _ := strings.Cut(w[1], ":")
@@ -414,16 +544,12 @@ func (m *machine) checkPorts(f *findings, rec *record) {
 		}
 	}
 	var list []string
-	for _, p := range clusterPorts {
+	for _, p := range ports {
 		if taken[p] {
 			list = append(list, strconv.Itoa(p))
 		}
 	}
-	if list != nil {
-		f.add("ports", findingRefused, strings.Join(list, " "), "another program listens there, and the cluster needs these ports", "ss -ltnp names the program: stop it and take it out of the machine's start")
-		return
-	}
-	f.add("ports", findingOK, "", "", "")
+	return list
 }
 
 // disk is a whole disk as the kernel shows it.

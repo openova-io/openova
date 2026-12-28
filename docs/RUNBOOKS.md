@@ -3817,7 +3817,10 @@ offers no such machine.
 
 The numbers of `minimum` are an example. Name each disk as
 `ls -l /dev/disk/by-id` shows it: a name like `/dev/sdb` can mean another disk
-after a restart and is refused. The plan holds no secret.
+after a restart and is refused. A name of `/dev/disk/by-path` is taken too, but
+it names the slot and not the disk: use it only for a disk without an
+identifier. `clusterCIDR` and `serviceCIDR` must not meet each other nor any
+network the machine reaches. The plan holds no secret.
 
 ### 16.3 Look, prepare, remove
 
@@ -3836,14 +3839,17 @@ the act that repairs it:
 
 | Looked at | Refused when |
 |---|---|
-| Earlier cluster | Another cluster, or what is left of one, is on the machine |
+| Earlier cluster | Another cluster, or what is left of one, is on the machine; or a file of yours lies where the installation puts its own, for example your own `helm` |
+| Places | `/var`, `/var/lib`, `/opt` or a data folder is a link |
 | Architecture | It is not the plan's, or the memory pages are not 4096 bytes |
-| Control groups | Version 1, and the boot menu cannot be written safely; a controller is switched off |
+| Control groups | Version 1, and the boot menu is not understood: the entry that starts by default must start the kernel and the kernel line that run now; a controller is switched off |
 | Kernel modules | One the network or the container runtime needs is missing |
 | Security module | SELinux enforces, and the plan does not allow `selinuxPermissive` |
-| Firewall | `firewalld` or `ufw` runs, or would after a restart |
+| Firewall | `firewalld`, `ufw` or `nftables` runs, or would after a restart |
 | Programs, time | A program is missing; no time service keeps the clock |
 | Name and address | The host name cannot name a node; the address is not the machine's |
+| Networks | A network of the cluster meets an address or a route of the machine, perhaps the one you come in by; the refusal names two that are free |
+| Mount table | `/etc/fstab` cannot be read |
 | Name servers | None is usable, one does not answer, or one lies in the cluster's networks |
 | Room, ports | Less than `minimum`; another program listens on a port of the cluster |
 | Disks | Not named by a lasting name, not whole, in use, with partitions, not empty, under 100 GiB |
@@ -3855,11 +3861,20 @@ disk. Name only a disk you do not need.
 **`machine-prepare` looks again** and changes something only when nothing is
 refused. It writes each change into `/var/lib/catalyst/firstboot/machine.json`
 before it makes it. When a run breaks off, run it again: it goes on where it
-stopped. Its last line is one of two:
+stopped. Two runs at once are not possible: the second one is refused. The last
+line is one of two:
 
 - `restart-needed`: the machine ran control groups version 1. Restart it once,
-  then run the same command again.
+  then run the same command again. The new boot menu was taken only because the
+  entry that starts by default differs from the running kernel line in the one
+  added word. If it differs in another word, the run is refused before anything
+  is changed and names the word: write it into `GRUB_CMDLINE_LINUX` in
+  `/etc/default/grub`.
 - `ready`: the first boot can run. It refuses a machine that is not ready.
+
+The old boot menu and the old `/etc/fstab` stay beside the new ones, with the
+ending `.before-kube` (`.before-kube-2` when that name was taken). A machine that
+does not start is repaired from its console with them. A removal deletes them.
 
 If a data disk is missing at a start, the machine still starts and k3s does not:
 it never writes into the empty folder on the system disk instead.
@@ -3873,13 +3888,22 @@ again after a run that broke off.
 
 - **Without `--erase-data`** the volumes of the Applications stay on their disk,
   untouched (file system `kube-volumes`). The record stays too and names the
-  disk. The control plane's store and the images are deleted. A new installation
+  disk. **The key of the secret store stays in `/var/lib/catalyst/seal`: save it
+  with the data, without it nobody can open that store.** The control plane's store and the images are deleted. A new installation
   is refused while kept data is there.
 - **With `--erase-data`** the installation's own disks are written with zeros and
-  are empty again. This cannot be undone and can take hours on a large disk. A
-  disk that is not as the program left it is not touched.
-- Kernel modules stay loaded until the next restart. When the kernel line was
+  are empty again, and the key of the secret store is deleted. This cannot be undone and can take hours on a large disk. A
+  disk that is not as the program left it is not touched; the answer names the
+  command with which you erase it yourself.
+- Kernel modules, kernel settings and the network's policy routes (`ip rule`)
+  stay until the next restart. When the machine has no program `tc`, the
+  network's filters on its card stay until then as well. When the kernel line was
   changed, the old one is used again only after a restart.
+- The uninstall program of k3s, which the removal runs, also deletes network
+  namespaces named `cni-...`, packet rules named `CNI-...` and the routes a
+  Tailscale client announces, also when they are yours.
+- `/var/log/cloud-init-output.log` stays when the machine had one before, with
+  the lines of the first boot in it.
 - A machine without a record is left alone: this program changed nothing there.
 
 ## See also

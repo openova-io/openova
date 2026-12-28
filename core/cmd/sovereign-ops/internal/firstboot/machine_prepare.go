@@ -36,6 +36,11 @@ dns=none
 
 // prepare makes the machine fit, when the check refuses nothing.
 func (m *machine) prepare(ctx context.Context, p machinePlan) ([]string, error) {
+	unlock, err := m.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	rec, err := m.loadRecord()
 	if err != nil {
 		return nil, err
@@ -44,9 +49,10 @@ func (m *machine) prepare(ctx context.Context, p machinePlan) ([]string, error) 
 	if err := f.refusal(); err != nil {
 		return f.lines(), err
 	}
-	if rec == nil {
+	first := rec == nil
+	if first {
 		rec = &record{NodeIP: p.NodeIP}
-		for _, x := range slices.Concat(clusterPlaces, emptiedPlaces) {
+		for _, x := range slices.Concat(clusterPlaces, emptiedPlaces, []string{nodeLog}) {
 			if m.exists(x) {
 				rec.Before = append(rec.Before, x)
 			}
@@ -59,16 +65,20 @@ func (m *machine) prepare(ctx context.Context, p machinePlan) ([]string, error) 
 		name string
 		run  func(context.Context, machinePlan, *record) error
 	}{
+		{"kernel-line", m.prepareKernelLine}, // first: it can still refuse, and then nothing is changed
 		{"kernel", m.prepareKernel},
 		{"name-servers", m.prepareNameServers},
 		{"swap", m.prepareSwap},
 		{"security-module", m.prepareSecurityModule},
 		{"disks", m.prepareDisks},
 		{"mounts", m.prepareMounts},
-		{"kernel-line", m.prepareKernelLine},
 	} {
 		m.logf("%s", s.name)
-		if err := s.run(ctx, p, rec); err != nil {
+		err := s.run(ctx, p, rec)
+		if errors.Is(err, errMenu) && first {
+			return f.lines(), errors.Join(fmt.Errorf("control-groups: %w. Nothing was changed", err), m.clear(catalystDir))
+		}
+		if err != nil {
 			return f.lines(), fmt.Errorf("%s: %w (the next run of machine-prepare continues here)", s.name, err)
 		}
 	}
@@ -106,10 +116,10 @@ func (m *machine) prepareKernel(ctx context.Context, _ machinePlan, rec *record)
 	if !m.active(ctx, "NetworkManager") {
 		return nil
 	}
-	changed, err := m.put(rec, interfacesFile, interfacesText)
-	if err != nil || !changed {
+	if _, err := m.put(rec, interfacesFile, interfacesText); err != nil {
 		return err
 	}
+	// Always: a run may have broken off between the file and this.
 	return m.run(ctx, "systemctl", "reload", "NetworkManager")
 }
 
@@ -150,6 +160,9 @@ func (m *machine) prepareSwap(ctx context.Context, _ machinePlan, rec *record) e
 		if err := m.run(ctx, "swapoff", "-a"); err != nil {
 			return err
 		}
+	}
+	if err := m.keepCopy(rec, "/etc/fstab"); err != nil {
+		return err
 	}
 	_, err := m.edit("/etc/fstab", func(l string) string {
 		if swapLine(l) {
@@ -231,11 +244,19 @@ func (m *machine) ownParts(d disk, parts []recordPart) bool {
 	return true
 }
 
+// reread lets the kernel read the partition table again. While the system
+// still looks at a table that was just written, the disk answers "busy".
 func (m *machine) reread(ctx context.Context, name string) error {
-	if err := m.run(ctx, "blockdev", "--rereadpt", name); err != nil {
+	settle := func() error { return m.run(ctx, "udevadm", "settle", "--timeout=30") }
+	if err := m.again(ctx, func() error {
+		if err := settle(); err != nil {
+			return err
+		}
+		return m.run(ctx, "blockdev", "--rereadpt", name)
+	}); err != nil {
 		return err
 	}
-	return m.run(ctx, "udevadm", "settle", "--timeout=30")
+	return settle()
 }
 
 // prepareDisks claims the disks in the record first. A disk is partitioned
@@ -357,7 +378,10 @@ func (m *machine) mountedPart(kernel string, part recordPart) (bool, error) {
 func (m *machine) prepareMounts(ctx context.Context, _ machinePlan, rec *record) error {
 	var lines string
 	var dirs []string
-	fstab := m.text("/etc/fstab")
+	fstab, err := m.read("/etc/fstab")
+	if err != nil {
+		return err
+	}
 	for _, r := range rec.Disks {
 		for _, p := range r.Parts {
 			dirs = append(dirs, p.Mount)
@@ -426,102 +450,6 @@ func (m *machine) mountPart(ctx context.Context, kernel string, p recordPart, ar
 		return fmt.Errorf("%s is not mounted", p.Mount)
 	}
 	return nil
-}
-
-// menuEntry tells whether the menu text starts the running kernel from the same
-// root and with the same consoles as now, with kernelWord or without it.
-func (m *machine) menuEntry(text string, word bool) bool {
-	release := strings.TrimSpace(m.text("/proc/sys/kernel/osrelease"))
-	var want []string
-	for _, w := range strings.Fields(m.text("/proc/cmdline")) {
-		if strings.HasPrefix(w, "root=") || strings.HasPrefix(w, "console=") {
-			want = append(want, w)
-		}
-	}
-	if release == "" || want == nil || !strings.Contains(text, "initrd") {
-		return false
-	}
-	for _, l := range strings.Split(text, "\n") {
-		w := strings.Fields(l)
-		if len(w) < 2 || !strings.HasPrefix(w[0], "linux") || !strings.HasSuffix(w[1], release) {
-			continue
-		}
-		if slices.Contains(w, kernelWord) != word {
-			return false
-		}
-		return !slices.ContainsFunc(want, func(x string) bool { return !slices.Contains(w, x) })
-	}
-	return false
-}
-
-// writeMenu lets the machine's own program write a new menu beside the old one
-// and puts it in place only when the running kernel is in it as expected.
-func (m *machine) writeMenu(ctx context.Context, menu string, word bool) error {
-	next := menu + ".kube-menu"
-	defer func() { _ = os.Remove(m.path(next)) }()
-	if err := m.run(ctx, m.menuProgram(), "-o", m.path(next)); err != nil {
-		return err
-	}
-	text := m.text(next)
-	if !m.menuEntry(text, word) {
-		return errors.New("the new boot menu does not start the running kernel as it runs now: the old menu stays")
-	}
-	st, err := os.Stat(m.path(menu))
-	if err != nil {
-		return err
-	}
-	return replaceFile(m.path(menu), []byte(text), st.Mode().Perm())
-}
-
-func (m *machine) prepareKernelLine(ctx context.Context, _ machinePlan, rec *record) error {
-	if m.exists("/sys/fs/cgroup/cgroup.controllers") {
-		return nil
-	}
-	menu, err := m.bootMenu()
-	if err != nil {
-		return err
-	}
-	if m.menuEntry(m.text(menu), true) {
-		return nil
-	}
-	if !strings.Contains(m.text("/etc/default/grub"), kernelWord) {
-		rec.KernelLine = true
-	}
-	rec.MenuBoot = m.bootID()
-	if err := m.save(rec); err != nil {
-		return err
-	}
-	if rec.KernelLine {
-		if _, err := m.edit("/etc/default/grub", func(l string) string {
-			if x := grubLine.FindStringSubmatch(l); x != nil && !strings.Contains(l, kernelWord) {
-				return `GRUB_CMDLINE_LINUX="` + x[1] + " " + kernelWord + `"`
-			}
-			return l
-		}); err != nil {
-			return err
-		}
-	}
-	return m.writeMenu(ctx, menu, true)
-}
-
-// undoKernelLine takes the word out again and tells whether it did.
-func (m *machine) undoKernelLine(ctx context.Context, rec *record) (bool, error) {
-	if !rec.KernelLine {
-		return false, nil
-	}
-	if _, err := m.edit("/etc/default/grub", func(l string) string { return strings.Replace(l, " "+kernelWord+`"`, `"`, 1) }); err != nil {
-		return false, err
-	}
-	menu, err := m.bootMenu()
-	if err != nil {
-		return false, err
-	}
-	if m.menuEntry(m.text(menu), true) {
-		if err := m.writeMenu(ctx, menu, false); err != nil {
-			return false, err
-		}
-	}
-	return true, nil
 }
 
 // again runs f until it succeeds, five times, two seconds apart.

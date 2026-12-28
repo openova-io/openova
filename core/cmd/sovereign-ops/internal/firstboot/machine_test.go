@@ -40,6 +40,8 @@ type standIn struct {
 	missing map[string]bool // kernel modules
 	noClock bool
 	rules   string
+	routes  string
+	filters []string // of the traffic control on the card eth0
 	badMenu bool
 	boots   int
 	formats []string
@@ -72,7 +74,9 @@ func (s *standIn) addDisk(name, kernel, dev string, gibs int64) {
 
 func newStandIn(t *testing.T) *standIn {
 	t.Helper()
-	s := &standIn{t: t, root: t.TempDir(), store: t.TempDir(), stopAt: -1, broken: map[string]bool{},
+	s := &standIn{t: t, root: t.TempDir(),
+		routes: "default via 192.0.2.1 dev eth0 proto static\n192.0.2.0/24 dev eth0 proto kernel scope link src 192.0.2.10\nlocal 127.0.0.0/8 dev lo table local proto kernel\n",
+		store:  t.TempDir(), stopAt: -1, broken: map[string]bool{},
 		units: map[string]bool{"NetworkManager": true}, enabled: map[string]bool{}, missing: map[string]bool{}}
 	s.put("/proc/cmdline", "BOOT_IMAGE=/vmlinuz-6.6.0-test root=UUID=aa ro console=tty0\n")
 	s.put("/proc/sys/kernel/osrelease", "6.6.0-test\n")
@@ -88,6 +92,9 @@ func newStandIn(t *testing.T) *standIn {
 	s.put("/etc/sysctl.conf", "net.ipv4.ip_forward=0\nkernel.sysrq=0\n")
 	s.put("/etc/default/grub", "GRUB_TIMEOUT=5\nGRUB_CMDLINE_LINUX=\"console=tty0\"\n")
 	s.put(testMenu, oldMenu)
+	s.put("/boot/vmlinuz-6.6.0-test", "kernel")
+	s.put("/boot/initramfs-6.6.0-test.img", "initrd")
+	s.put("/etc/hosts", "127.0.0.1 localhost\n")
 	s.put("/usr/local/bin/sovereign-ops", "the program")
 	s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/net/eth0"), 0o750))
 	s.must(os.MkdirAll(filepath.Join(s.root, "/sys/class/net/lxcbr0"), 0o750))
@@ -104,6 +111,7 @@ func newStandIn(t *testing.T) *standIn {
 		hostname: func() (string, error) { return "one-server", nil },
 		free:     func(string) (int64, error) { return 100 * gib, nil },
 		answers:  func(context.Context, string) error { return nil },
+		kill:     func(int) error { return nil },
 		sleep:    func(context.Context, time.Duration) error { return nil },
 		uuid:     func() (string, error) { return fmt.Sprintf("uuid-%d", time.Now().UnixNano()), nil }}
 	return s
@@ -201,7 +209,17 @@ func (s *standIn) Run(_ context.Context, c Cmd) ([]byte, error) {
 			text = strings.Replace(text, "root=UUID=aa", "root=UUID=other", 1)
 		}
 		s.put(last, text)
+	case "tc":
+		if args[1] == "show" && slices.Contains(args, "eth0") && last == "ingress" {
+			return []byte(strings.Join(s.filters, "\n")), nil
+		}
+		if args[1] == "del" {
+			s.filters = slices.DeleteFunc(s.filters, func(l string) bool { return strings.Contains(l, " pref "+last+" ") })
+		}
 	case "ip":
+		if args[0] == "-4" {
+			return []byte(s.routes), nil
+		}
 		s.must(os.RemoveAll(filepath.Join(s.root, "/sys/class/net", last)))
 	case "iptables-save":
 		return []byte(s.rules), nil
@@ -311,7 +329,14 @@ func (s *standIn) restart() {
 	}
 	s.boots++
 	s.put("/proc/sys/kernel/random/boot_id", fmt.Sprintf("boot-%d\n", s.boots))
-	if strings.Contains(s.read(testMenu), kernelWord) {
+	entry, err := s.m.defaultEntry(testMenu, s.read(testMenu))
+	s.must(err)
+	for _, l := range entry.lines {
+		if line, ok := strings.CutPrefix(l, "linux "); ok {
+			s.put("/proc/cmdline", "BOOT_IMAGE="+line+"\n")
+		}
+	}
+	if strings.Contains(s.read("/proc/cmdline"), kernelWord) {
 		s.put("/sys/fs/cgroup/cgroup.controllers", "cpuset cpu io memory hugetlb pids\n")
 	}
 	for _, d := range dataDirs {
@@ -456,7 +481,22 @@ func TestEveryUnfitStateIsRefusedAndNothingChanges(t *testing.T) {
 		"disk with partitions":        {"disk", "has partitions", func(s *standIn, _ *machinePlan) { s.put("/sys/class/block/nvme0n1/nvme0n1p1/partition", "1") }},
 		"disk with data at its start": {"disk", "not empty", func(s *standIn, _ *machinePlan) { s.dirty("nvme0n1", 3<<20) }},
 		"disk with data at its end":   {"disk", "not empty", func(s *standIn, _ *machinePlan) { s.dirty("nvme0n1", 1000*gib-1) }},
-		"disks too small":             {"disk", "needs 5000 GiB", with(func(p *machinePlan) { p.Minimum.DisksGiB = 5000 })},
+		"network of a second card":    {"networks", "uses this network", func(s *standIn, _ *machinePlan) { s.routes += "10.42.7.0/24 dev eth1 scope link\n" }},
+		"network behind a route":      {"networks", "uses this network", func(s *standIn, _ *machinePlan) { s.routes += "10.0.0.0/8 via 192.0.2.1 dev eth0\n" }},
+		"routes cannot be read": {"networks", "cannot be read", func(s *standIn, _ *machinePlan) {
+			s.broken["ip -4 -o route show table all"] = true
+		}},
+		"mount table unreadable": {"mount-table", "cannot be read", func(s *standIn, _ *machinePlan) { s.must(os.Chmod(filepath.Join(s.root, "/etc/fstab"), 0)) }},
+		"the owner's helm":       {"earlier-cluster", "would replace", func(s *standIn, _ *machinePlan) { s.put("/usr/local/bin/helm", "x") }},
+		"port of the network taken": {"ports", "another program listens", func(s *standIn, _ *machinePlan) {
+			s.put("/proc/net/udp", "0: 00000000:2118 00000000:0000 07\n")
+		}},
+		"packet rules of a service": {"firewall", "removes the rules", func(s *standIn, _ *machinePlan) { s.enabled["nftables"] = true }},
+		"data folder is a link": {"places", "it is a link", func(s *standIn, _ *machinePlan) {
+			s.must(os.Remove(filepath.Join(s.root, "/opt")))
+			s.must(os.Symlink("srv", filepath.Join(s.root, "/opt")))
+		}},
+		"disks too small": {"disk", "needs 5000 GiB", with(func(p *machinePlan) { p.Minimum.DisksGiB = 5000 })},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -485,7 +525,7 @@ func TestEveryUnfitStateIsRefusedAndNothingChanges(t *testing.T) {
 				t.Errorf("the machine was changed: %v", d)
 			}
 			for _, l := range s.cmds {
-				if !strings.HasPrefix(l, "modprobe -n -q ") && !strings.HasPrefix(l, "systemctl is-") && !strings.HasPrefix(l, "timedatectl show ") {
+				if !strings.HasPrefix(l, "modprobe -n -q ") && !strings.HasPrefix(l, "systemctl is-") && !strings.HasPrefix(l, "timedatectl show ") && !strings.HasPrefix(l, "ip -4 -o route show ") {
 					t.Errorf("a command that is no pure read: %s", l)
 				}
 			}
@@ -728,11 +768,12 @@ func TestAMenuThatWouldNotStartTheMachineIsNotTaken(t *testing.T) {
 	s := newStandIn(t)
 	s.versionOne()
 	s.badMenu = true
+	before := s.state()
 	if _, err := s.m.prepare(context.Background(), testPlan(diskA)); err == nil || !strings.Contains(err.Error(), "old menu stays") {
 		t.Fatalf("%v", err)
 	}
-	if s.read(testMenu) != oldMenu {
-		t.Error("the menu was replaced")
+	if d := diff(before, s.state()); d != nil {
+		t.Errorf("the machine was changed: %v", d)
 	}
 }
 
@@ -793,14 +834,15 @@ func TestMachineActionsAreReachable(t *testing.T) {
 func TestPlanIsReadStrictly(t *testing.T) {
 	good := testPlan(diskA)
 	for name, change := range map[string]func(*machinePlan){
-		"no disk":            func(p *machinePlan) { p.Disks = nil },
-		"three disks":        func(p *machinePlan) { p.Disks = []string{"a", "b", "c"} },
-		"address":            func(p *machinePlan) { p.NodeIP = "one" },
-		"network":            func(p *machinePlan) { p.ServiceCIDR = "10.96.0.1/16" },
-		"loopback resolver":  func(p *machinePlan) { p.NameServers = []string{"127.0.0.53"} },
-		"no minimum":         func(p *machinePlan) { p.Minimum = machineMinimum{} },
-		"four name servers":  func(p *machinePlan) { p.NameServers = []string{"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"} },
-		"line in a resolver": func(p *machinePlan) { p.NameServers = []string{"192.0.2.1\noptions x"} },
+		"no disk":               func(p *machinePlan) { p.Disks = nil },
+		"three disks":           func(p *machinePlan) { p.Disks = []string{"a", "b", "c"} },
+		"address":               func(p *machinePlan) { p.NodeIP = "one" },
+		"network":               func(p *machinePlan) { p.ServiceCIDR = "10.96.0.1/16" },
+		"loopback resolver":     func(p *machinePlan) { p.NameServers = []string{"127.0.0.53"} },
+		"networks that overlap": func(p *machinePlan) { p.ServiceCIDR = "10.42.128.0/20" },
+		"no minimum":            func(p *machinePlan) { p.Minimum = machineMinimum{} },
+		"four name servers":     func(p *machinePlan) { p.NameServers = []string{"192.0.2.1", "192.0.2.2", "192.0.2.3", "192.0.2.4"} },
+		"line in a resolver":    func(p *machinePlan) { p.NameServers = []string{"192.0.2.1\noptions x"} },
 	} {
 		p := good
 		change(&p)

@@ -7,29 +7,37 @@ import (
 	"io/fs"
 	"os"
 	"path"
+	"path/filepath"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
+
+	"golang.org/x/sys/unix"
 )
 
 // clusterPlaces are what the node content, k3s, the network and the first boot
-// put on a machine, beside the files the record keeps. A place that was there
-// before the first change is left alone.
+// put on a machine, beside the files the record keeps. The check refuses a
+// machine that has anything there; a folder that was there and empty is empty again.
 var clusterPlaces = []string{
 	"/etc/rancher", "/etc/cni", "/opt/cni", "/var/lib/cni", "/run/k3s", "/run/flannel", "/run/cilium", "/sys/fs/bpf/cilium",
 	"/usr/local/bin/k3s", "/usr/local/bin/kubectl", "/usr/local/bin/crictl", "/usr/local/bin/ctr", "/usr/local/bin/helm",
 	"/usr/local/bin/k3s-killall.sh", "/usr/local/bin/k3s-uninstall.sh",
 	"/etc/systemd/system/k3s.service", "/etc/systemd/system/k3s.service.env", "/etc/systemd/system/k3s.service.d",
 	"/etc/sysctl.d/99-zzz-override_cilium.conf", "/etc/node-content", "/usr/local/share/node-content",
-	"/var/log/pods", "/var/log/containers", nodeLog, "/root/.kube", "/root/.config/helm", "/root/.cache/helm", "/root/.local/share/helm",
+	"/var/log/pods", "/var/log/containers", "/root/.kube", "/root/.config/helm", "/root/.cache/helm", "/root/.local/share/helm",
 }
 
 // emptiedPlaces are folders that go only when nothing is left in them.
 var emptiedPlaces = []string{rancherDir, kubeletDir, volumesDir, "/etc/systemd/resolved.conf.d"}
 
-// lastPlaces go when also the data on the disks is gone: the record, and this
-// program. The check refuses a machine whose first one holds anything already.
-var lastPlaces = []string{catalystDir, "/usr/local/bin/sovereign-ops"}
+// lastPlaces go when also the data on the disks is gone: this program, and the
+// folder in which only the record is left by then.
+var lastPlaces = []string{"/usr/local/bin/sovereign-ops", catalystDir}
+
+// hostsMarker stands in the one line the cluster keeps in /etc/hosts
+// (internal/nodehosts).
+const hostsMarker = "# managed by bp-self-sovereign-cutover registry-pivot"
 
 // clusterInterface matches the network's own interfaces, never the bridge of
 // another container system of the owner.
@@ -37,6 +45,11 @@ var clusterInterface = regexp.MustCompile(`^(cilium_[a-z0-9]+|lxc_health|lxc[0-9
 
 // remove takes away what the record says and what the cluster made.
 func (m *machine) remove(ctx context.Context, erase bool) ([]string, error) {
+	unlock, err := m.lock()
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	rec, err := m.loadRecord()
 	if err != nil {
 		return nil, err
@@ -65,15 +78,26 @@ func (m *machine) remove(ctx context.Context, erase bool) ([]string, error) {
 	}
 	if len(rec.Disks) > 0 {
 		var names []string
+		seal := ""
+		if m.exists(sealDir) {
+			seal = "; the key that opens the secret store in it is kept in " + sealDir + ": save it with the data, without it nobody can open that store"
+		}
 		for _, d := range rec.Disks {
 			names = append(names, d.Name)
 		}
-		f.add("data", findingStated, strings.Join(names, " "), "the data of the Applications' volumes is still there (file system kube-volumes), and the record "+machineRecord+" names it",
+		f.add("data", findingStated, strings.Join(names, " "), "the data of the Applications' volumes is still there (file system kube-volumes), and the record "+machineRecord+" names it"+seal,
 			"when it is not needed any more: machine-remove --erase-data")
-		if err := m.keepRecordOnly(&record{NodeIP: rec.NodeIP, Before: rec.Before, Disks: rec.Disks, Kept: true}); err != nil {
+		if err := m.keepOnly(&record{NodeIP: rec.NodeIP, Before: rec.Before, Disks: rec.Disks, Kept: true}, true); err != nil {
 			return f.lines(), err
 		}
 		return append(f.lines(), machineRemoved+": the cluster is gone, the data is kept"), nil
+	}
+	if m.exists(sealDir) {
+		f.add("data", findingStated, "", "the key of the secret store ("+sealDir+") is deleted with the data", "")
+	}
+	// The record goes last: a run that breaks off before is continued by it.
+	if err := m.keepOnly(rec, false); err != nil {
+		return f.lines(), err
 	}
 	for _, p := range lastPlaces {
 		if err := m.clear(p); err != nil {
@@ -89,12 +113,8 @@ func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) e
 			return err
 		}
 	}
-	for _, g := range []string{"kubepods.slice", "kubepods"} {
-		if p := "/sys/fs/cgroup/" + g + "/cgroup.kill"; m.exists(p) {
-			if err := os.WriteFile(m.path(p), []byte("1"), 0o600); err != nil {
-				return err
-			}
-		}
+	if err := m.again(ctx, m.endContainers); err != nil {
+		return err
 	}
 	// A volume of an Application is mounted into its Pod's folder. Deleting
 	// the folder while it is would delete the data: so every mount goes
@@ -119,11 +139,21 @@ func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) e
 		return err
 	}
 	for _, p := range clusterPlaces {
-		if !slices.Contains(rec.Before, p) {
-			if err := m.clear(p); err != nil {
+		if slices.Contains(rec.Before, p) {
+			if err := m.empty(p); err != nil {
 				return err
 			}
+		} else if err := m.clear(p); err != nil {
+			return err
 		}
+	}
+	// The first boot writes on in the log of the machine's own cloud-init.
+	if !slices.Contains(rec.Before, nodeLog) {
+		if err := m.clear(nodeLog); err != nil {
+			return err
+		}
+	} else {
+		f.add("log", findingStated, nodeLog, "the machine had this log before; the lines of the first boot stay in it", "")
 	}
 	restart, err := m.undo(ctx, rec)
 	if err != nil {
@@ -136,14 +166,56 @@ func (m *machine) removeCluster(ctx context.Context, f *findings, rec *record) e
 			}
 		}
 	}
-	if left := m.leftovers(rec); left != nil {
+	if left := m.leftovers(ctx, rec); left != nil {
 		return fmt.Errorf("this is left of the cluster: %s", strings.Join(left, ", "))
 	}
-	reason := "kernel modules that were loaded stay in memory until the next restart"
+	reason := "kernel modules that were loaded, kernel settings and the network's policy routes (ip rule) stay in memory until the next restart"
 	if restart {
 		reason += ", and the kernel line is as it was before only from then on"
 	}
 	f.add("restart", findingStated, "", reason, "")
+	return nil
+}
+
+// endContainers kills every process of the Pods, so that nothing holds their
+// mounts, and fails while one lives. It works on every kernel; cgroup.kill
+// came with 5.14 only.
+func (m *machine) endContainers() error {
+	found := 0
+	for _, g := range []string{"kubepods.slice", "kubepods"} {
+		top := m.path("/sys/fs/cgroup/" + g)
+		if err := filepath.WalkDir(top, func(p string, d fs.DirEntry, err error) error {
+			if errors.Is(err, fs.ErrNotExist) {
+				return nil // a group goes with its last process
+			}
+			if err != nil || d.Name() != "cgroup.procs" {
+				return err
+			}
+			data, err := os.ReadFile(p) // #nosec G304 -- the kernel's own list of the Pods' processes
+			if err != nil {
+				if errors.Is(err, fs.ErrNotExist) || errors.Is(err, unix.ENODEV) {
+					return nil
+				}
+				return err
+			}
+			for _, w := range strings.Fields(string(data)) {
+				pid, err := strconv.Atoi(w)
+				if err != nil || pid < 2 {
+					continue
+				}
+				found++
+				if err := m.kill(pid); err != nil && !errors.Is(err, unix.ESRCH) {
+					return err
+				}
+			}
+			return nil
+		}); err != nil {
+			return err
+		}
+	}
+	if found > 0 {
+		return fmt.Errorf("%d processes of the containers are still ending", found)
+	}
 	return nil
 }
 
@@ -202,6 +274,48 @@ func (m *machine) clear(p string) error {
 	return os.RemoveAll(m.path(p))
 }
 
+// empty deletes what is in the folder p and leaves the folder.
+func (m *machine) empty(p string) error {
+	list, err := os.ReadDir(m.path(p))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	for _, e := range list {
+		if err := m.clear(path.Join(p, e.Name())); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// trafficFilter is a program of the cluster's network on a card of the
+// machine; its place on the card is its preference.
+var trafficFilter = regexp.MustCompile(`\bpref (\d+) bpf\b.*\bcil_`)
+
+// trafficFilters are the arguments that name each of them to tc.
+func (m *machine) trafficFilters(ctx context.Context) [][]string {
+	if !m.program("tc") {
+		return nil
+	}
+	var out [][]string
+	list, _ := os.ReadDir(m.path("/sys/class/net"))
+	for _, e := range list {
+		for _, way := range []string{"ingress", "egress"} {
+			// A card without any filter answers with an error.
+			text, _ := m.ask(ctx, "tc", "filter", "show", "dev", e.Name(), way)
+			for _, l := range strings.Split(text, "\n") {
+				if x := trafficFilter.FindStringSubmatch(l); x != nil {
+					out = append(out, []string{"dev", e.Name(), way, "pref", x[1]})
+				}
+			}
+		}
+	}
+	return out
+}
+
 func (m *machine) removeNetwork(ctx context.Context) error {
 	for _, name := range m.interfaces() {
 		// The other end of a pair goes with the first.
@@ -210,6 +324,11 @@ func (m *machine) removeNetwork(ctx context.Context) error {
 		}
 		if err := m.run(ctx, "ip", "link", "delete", name); err != nil {
 			m.logf("%v", err) // what is left is looked for at the end
+		}
+	}
+	for _, x := range m.trafficFilters(ctx) {
+		if err := m.run(ctx, "tc", append([]string{"filter", "del"}, x...)...); err != nil {
+			m.logf("%v", err)
 		}
 	}
 	for _, p := range []string{"iptables", "ip6tables"} {
@@ -265,14 +384,8 @@ func (m *machine) releaseDisks(ctx context.Context, f *findings, rec *record) er
 				if err := m.mountPart(ctx, kernel, *p, "UUID="+p.UUID, m.path(p.Mount)); err != nil {
 					return err
 				}
-				list, err := os.ReadDir(m.path(p.Mount))
-				if err != nil {
+				if err := m.empty(p.Mount); err != nil {
 					return err
-				}
-				for _, e := range list {
-					if err := m.clear(path.Join(p.Mount, e.Name())); err != nil {
-						return err
-					}
 				}
 				p.Cleared = true
 				if err := m.save(rec); err != nil {
@@ -301,19 +414,15 @@ func (m *machine) undo(ctx context.Context, rec *record) (bool, error) {
 			return false, err
 		}
 	}
-	var keep []string
-	fstab := m.text("/etc/fstab")
-	for _, l := range strings.SplitAfter(fstab, "\n") {
-		if !slices.ContainsFunc(rec.Disks, func(d recordDisk) bool {
+	if err := m.dropLines("/etc/fstab", func(l string) bool {
+		return slices.ContainsFunc(rec.Disks, func(d recordDisk) bool {
 			return slices.ContainsFunc(d.Parts, func(p recordPart) bool { return strings.HasPrefix(l, "UUID="+p.UUID+" ") })
-		}) {
-			keep = append(keep, l)
-		}
+		})
+	}); err != nil {
+		return false, err
 	}
-	if next := strings.Join(keep, ""); next != fstab {
-		if err := m.rewrite("/etc/fstab", next); err != nil {
-			return false, err
-		}
+	if err := m.dropLines("/etc/hosts", func(l string) bool { return strings.Contains(l, hostsMarker) }); err != nil {
+		return false, err
 	}
 	for _, k := range rec.Files {
 		if err := m.restore(k); err != nil {
@@ -341,6 +450,11 @@ func (m *machine) undo(ctx context.Context, rec *record) (bool, error) {
 	}
 	if rec.SwapOff && !m.swapInUse() {
 		if err := m.run(ctx, "swapon", "-a"); err != nil {
+			return false, err
+		}
+	}
+	for _, c := range rec.Copies {
+		if err := m.clear(c.Copy); err != nil {
 			return false, err
 		}
 	}
@@ -372,17 +486,23 @@ func (m *machine) restore(k keptFile) error {
 }
 
 // leftovers looks at the machine once more, whatever the steps said.
-func (m *machine) leftovers(rec *record) []string {
+func (m *machine) leftovers(ctx context.Context, rec *record) []string {
 	var out []string
 	for _, p := range slices.Concat(clusterPlaces, dataDirs) {
 		if m.exists(p) && !slices.Contains(rec.Before, p) {
 			out = append(out, p)
 		}
 	}
-	for _, p := range dataDirs {
+	for _, p := range slices.Concat(clusterPlaces, dataDirs) {
 		if slices.Contains(rec.Before, p) && m.filled(p) {
 			out = append(out, p)
 		}
+	}
+	if hosts, err := m.read("/etc/hosts"); err != nil || strings.Contains(hosts, hostsMarker) {
+		out = append(out, "a line in /etc/hosts")
+	}
+	for _, x := range m.trafficFilters(ctx) {
+		out = append(out, "a traffic filter ("+strings.Join(x, " ")+")")
 	}
 	return append(out, m.interfaces()...)
 }
@@ -428,7 +548,7 @@ func (m *machine) eraseDisks(ctx context.Context, f *findings, rec *record) erro
 			}
 			if _, reason, _ := m.unfitDisk(r.Name); reason != "" {
 				if !r.Erasing && !m.ownParts(d, r.Parts) {
-					return fmt.Errorf("%s: it carries something this program did not make, it was not erased", r.Name)
+					return fmt.Errorf("%s: it carries something this program did not make, or a partition table that was not written to its end, so it was not erased. When nothing on it is needed, erase it yourself: blkdiscard --zeroout %s, then run machine-remove again", r.Name, r.Name)
 				}
 				r.Erasing = true
 				if err := m.save(rec); err != nil {
@@ -451,8 +571,9 @@ func (m *machine) eraseDisks(ctx context.Context, f *findings, rec *record) erro
 	return nil
 }
 
-// keepRecordOnly leaves nothing but the record in the program's own folder.
-func (m *machine) keepRecordOnly(rec *record) error {
+// keepOnly leaves nothing in the program's own folder but the record and, with
+// the data, the key that opens the secret store in it.
+func (m *machine) keepOnly(rec *record, seal bool) error {
 	if err := m.save(rec); err != nil {
 		return err
 	}
@@ -462,10 +583,12 @@ func (m *machine) keepRecordOnly(rec *record) error {
 			return err
 		}
 		for _, e := range list {
-			if p := path.Join(dir, e.Name()); p != stateDir && p != machineRecord {
-				if err := m.clear(p); err != nil {
-					return err
-				}
+			p := path.Join(dir, e.Name())
+			if p == stateDir || p == machineRecord || (seal && p == sealDir) {
+				continue
+			}
+			if err := m.clear(p); err != nil {
+				return err
 			}
 		}
 	}

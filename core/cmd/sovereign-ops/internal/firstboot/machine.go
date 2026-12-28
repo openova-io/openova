@@ -88,6 +88,9 @@ func parsePlan(data []byte) (machinePlan, error) {
 			return p, fmt.Errorf("the plan: %s %q is not an IPv4 network", name, c)
 		}
 	}
+	if p.networks()[0].Overlaps(p.networks()[1]) {
+		return p, errors.New("the plan: clusterCIDR and serviceCIDR overlap")
+	}
 	if len(p.Disks) < 1 || len(p.Disks) > 2 {
 		return p, errors.New("the plan: name one or two empty disks for the data")
 	}
@@ -104,6 +107,16 @@ func parsePlan(data []byte) (machinePlan, error) {
 		return p, errors.New("the plan: minimum needs cpus, memoryMiB, rootGiB and disksGiB")
 	}
 	return p, nil
+}
+
+// networks are the Pods' network and the Services' network.
+func (p machinePlan) networks() []netip.Prefix {
+	var out []netip.Prefix
+	for _, c := range []string{p.ClusterCIDR, p.ServiceCIDR} {
+		n, _ := netip.ParsePrefix(c) // parsePlan refused what is none
+		out = append(out, n)
+	}
+	return out
 }
 
 func usableServer(ip netip.Addr) bool {
@@ -180,7 +193,10 @@ type record struct {
 	// MenuBoot the boot of the machine during which the menu was written.
 	KernelLine bool   `json:"kernelLine,omitempty"`
 	MenuBoot   string `json:"menuBoot,omitempty"`
-	Ready      bool   `json:"ready,omitempty"`
+	// Copies are old files the program keeps beside the ones it wrote: those a
+	// machine needs to start, for the owner who has to put one back by hand.
+	Copies []fileCopy `json:"copies,omitempty"`
+	Ready  bool       `json:"ready,omitempty"`
 	// Kept: the cluster is removed, the data on the disks is still there.
 	Kept bool `json:"kept,omitempty"`
 }
@@ -192,6 +208,11 @@ type keptFile struct {
 	Link    string      `json:"link,omitempty"`
 	Mode    os.FileMode `json:"mode,omitempty"`
 	Data    []byte      `json:"data,omitempty"`
+}
+
+type fileCopy struct {
+	Path string `json:"path"`
+	Copy string `json:"copy"`
 }
 
 // recordDisk is a disk the owner named and the program found empty.
@@ -228,11 +249,13 @@ type machine struct {
 	answers  func(ctx context.Context, server string) error
 	sleep    func(context.Context, time.Duration) error
 	uuid     func() (string, error)
+	kill     func(pid int) error
 }
 
 func newMachine(root string, log io.Writer) *machine {
 	return &machine{root: root, r: execRunner{log: log}, log: log, arch: runtime.GOARCH, pageSize: os.Getpagesize(), cpus: runtime.NumCPU(),
-		addrs: machineAddrs, hostname: os.Hostname, free: freeBytes, answers: serverAnswers, sleep: sleepCtx, uuid: newUUID}
+		addrs: machineAddrs, hostname: os.Hostname, free: freeBytes, answers: serverAnswers, sleep: sleepCtx, uuid: newUUID,
+		kill: func(pid int) error { return unix.Kill(pid, unix.SIGKILL) }}
 }
 
 func (m *machine) path(p string) string { return filepath.Join(m.root, p) }
@@ -261,6 +284,34 @@ func (m *machine) active(ctx context.Context, unit string) bool {
 func (m *machine) text(p string) string {
 	data, _ := os.ReadFile(m.path(p)) // #nosec G304 -- fixed files of the machine under its root
 	return string(data)
+}
+
+// read is text for a file that is written anew from what it says: only a
+// missing file is empty, one that cannot be read is an error.
+func (m *machine) read(p string) (string, error) {
+	data, err := os.ReadFile(m.path(p))
+	if errors.Is(err, fs.ErrNotExist) {
+		return "", nil
+	}
+	return string(data), err
+}
+
+func flock(f *os.File) error {
+	return unix.Flock(int(f.Fd()), unix.LOCK_EX|unix.LOCK_NB) // #nosec G115 -- a file descriptor is a small number
+}
+
+// lock lets one run at a time change the machine. It holds the root folder
+// itself, so it makes no file, and it ends with the program.
+func (m *machine) lock() (func(), error) {
+	f, err := os.Open(m.path("/"))
+	if err != nil {
+		return nil, err
+	}
+	if err := flock(f); err != nil {
+		_ = f.Close()
+		return nil, errors.New("another run of this program is at work on this machine, so nothing was changed by this one: wait until that one has ended")
+	}
+	return func() { _ = f.Close() }, nil
 }
 
 // exists tells whether p is there, without following a last link.
@@ -422,7 +473,10 @@ func (m *machine) edit(p string, change func(line string) string) (bool, error) 
 	if err != nil {
 		return false, err
 	}
-	old := m.text(p)
+	old, err := m.read(p)
+	if err != nil {
+		return false, err
+	}
 	lines := strings.Split(old, "\n")
 	for i, l := range lines {
 		lines[i] = change(l)
@@ -441,6 +495,51 @@ func (m *machine) rewrite(p, text string) error {
 		mode = st.Mode().Perm()
 	}
 	return replaceFile(m.path(p), []byte(text), mode)
+}
+
+// dropLines takes lines out of a file of the owner and leaves the rest alone.
+func (m *machine) dropLines(p string, drop func(line string) bool) error {
+	old, err := m.read(p)
+	if err != nil {
+		return err
+	}
+	next := strings.Join(slices.DeleteFunc(strings.SplitAfter(old, "\n"), drop), "")
+	if next == old {
+		return nil
+	}
+	return m.rewrite(p, next)
+}
+
+// keepCopy lays a file beside itself as it is now, once, before the program
+// writes it for the first time.
+func (m *machine) keepCopy(rec *record, p string) error {
+	i := slices.IndexFunc(rec.Copies, func(c fileCopy) bool { return c.Path == p })
+	if i >= 0 && m.exists(rec.Copies[i].Copy) {
+		return nil
+	}
+	st, err := os.Stat(m.path(p))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	data, err := os.ReadFile(m.path(p))
+	if err != nil {
+		return err
+	}
+	if i < 0 {
+		c := fileCopy{Path: p, Copy: p + ".before-kube"}
+		for n := 2; m.exists(c.Copy); n++ { // a copy of somebody else stays
+			c.Copy = fmt.Sprintf("%s.before-kube-%d", p, n)
+		}
+		i = len(rec.Copies)
+		rec.Copies = append(rec.Copies, c)
+		if err := m.save(rec); err != nil {
+			return err
+		}
+	}
+	return replaceFile(m.path(rec.Copies[i].Copy), data, st.Mode().Perm())
 }
 
 func swapLine(l string) bool {
