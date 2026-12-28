@@ -112,6 +112,8 @@ type watcher struct {
 	// its full-disk requeues and the run again); every line it writes to results.tsv carries it,
 	// and the readers of results.tsv judge the latest try only (latestResults).
 	try int
+	// began is when this try started (Unix milliseconds): the ledger's order of the results.
+	began int64
 	// minFree (GB) and free: a job that ends unsuccessfully while the machine's disk has less
 	// than minFree GB left is no failure of the story ("no space left on device" on ci-runner-1,
 	// 3 December): its status is error "runner disk full" and the workflow is queued again.
@@ -246,8 +248,8 @@ func runWatch(args []string) error {
 	if r := filepath.Base(filepath.Dir(*results)); *runID == "" && strings.HasPrefix(r, "run-") {
 		*runID = r
 	}
-	w := &watcher{p: newPoster(*repo, *sha, *tokenFile, *dry), logdir: *logdir, results: *results, workflow: *wfFile, runner: *runner,
-		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}, limits: readLimits(*timeouts), attempt: *attempt, try: *try,
+	w := &watcher{p: newPoster(*repo, *sha, *tokenFile, *dry).withLedger(), logdir: *logdir, results: *results, workflow: *wfFile, runner: *runner,
+		jobs: map[string]*selJob{}, dupNames: map[string]bool{}, entries: map[string]*entry{}, limits: readLimits(*timeouts), attempt: *attempt, try: *try, began: time.Now().UnixMilli(),
 		minFree: *minFree, free: func() float64 { return freeGB("/") }, tag: attemptTag(*runID, *runner)}
 	files := map[string]map[string]bool{}
 	for i := range all {
@@ -801,8 +803,10 @@ func (w *watcher) report(e *entry, state, desc string) {
 		defer func() { _ = syscall.Flock(int(lock.Fd()), syscall.LOCK_UN); _ = lock.Close() }()
 	}
 	base := fileName(e.context)
-	if err := os.WriteFile(filepath.Join(dir, base+"@"+fileName(stem(w.workflow))), []byte(state+"\t"+desc+"\n"), 0o600); err != nil {
-		fmt.Fprintln(os.Stderr, "ownci:", err)
+	w.keepState(e.context, state, desc)
+	mine := []share{{e.context, w.workflow, w.began, state, desc}}
+	if w.p.postNewest(mine, w.localParts, nil) {
+		return
 	}
 	matches, _ := filepath.Glob(filepath.Join(dir, base+"@*"))
 	agg, others := state, []string{}
@@ -845,6 +849,30 @@ func (w *watcher) report(e *entry, state, desc string) {
 	}
 }
 
+// keepState writes this workflow's part of a context for the other watchers of this machine.
+func (w *watcher) keepState(context, state, desc string) {
+	f := filepath.Join(w.logdir, "state", fileName(context)+"@"+fileName(stem(w.workflow)))
+	if err := os.WriteFile(f, []byte(state+"\t"+desc+"\n"), 0o600); err != nil {
+		fmt.Fprintln(os.Stderr, "ownci:", err)
+	}
+}
+
+// localParts names the parts of a context this machine knows, with their states ("": it knows
+// only that the part exists), for a part the ledger does not have.
+func (w *watcher) localParts(context string) map[string]string {
+	out := map[string]string{}
+	for _, f := range w.shared[context] {
+		out[fileName(stem(f))] = ""
+	}
+	base := fileName(context)
+	matches, _ := filepath.Glob(filepath.Join(w.logdir, "state", base+"@*"))
+	for _, m := range matches {
+		b, _ := os.ReadFile(m) //nolint:gosec // G304: a state file of this head's own log folder
+		out[strings.TrimPrefix(filepath.Base(m), base+"@")] = strings.SplitN(strings.TrimSpace(string(b)), "\t", 2)[0]
+	}
+	return out
+}
+
 // runQueue posts pending for every selected job whose name is known before it runs (a matrix
 // job's name is known only when act expands its matrix), so that no check of the head looks
 // green or absent while it waits for a free slot of the machine.
@@ -867,20 +895,38 @@ func runQueue(args []string) error {
 	if err := os.MkdirAll(filepath.Join(*logdir, "state"), 0o750); err != nil {
 		return err
 	}
-	p := newPoster(*repo, *sha, *tokenFile, *dry)
+	queueAll(newPoster(*repo, *sha, *tokenFile, *dry).withLedger(), all, *logdir, *runner, runStart(filepath.Dir(*selPath)))
+	return nil
+}
+
+// queueAll records every named job as pending in one exchange with the ledger and posts them. An
+// entry is as old as its run (began, the selection lies in the run's folder), not as this call:
+// the error of a workflow that never started has the run's time (ownci unrun) and must end it.
+func queueAll(p *poster, all []selJob, logdir, runner string, began int64) {
+	now := time.Now().UTC()
+	var ws []*watcher
+	var parts []share
 	for i := range all {
 		j := &all[i]
 		if len(j.MatrixKeys) > 0 || strings.Contains(j.Name, "${{") {
 			continue
 		}
-		w := &watcher{p: p, logdir: *logdir, workflow: j.File, runner: *runner}
-		w.report(&entry{job: j, context: j.Name}, "pending", fmt.Sprintf("queued on %s since %s UTC (%s)", *runner, time.Now().UTC().Format("15:04"), j.File))
+		w := &watcher{p: p, logdir: logdir, workflow: j.File, runner: runner, began: began}
+		e := share{j.Name, j.File, w.began, "pending", fmt.Sprintf("queued on %s since %s UTC (%s)", runner, now.Format("15:04"), j.File)}
+		w.keepState(e.Context, e.State, e.Desc)
+		ws, parts = append(ws, w), append(parts, e)
 	}
-	return nil
+	if p.postNewest(parts, (&watcher{logdir: logdir}).localParts, nil) {
+		return
+	}
+	for i, w := range ws {
+		w.report(&entry{context: parts[i].Context}, parts[i].State, parts[i].Desc)
+	}
 }
 
 // result appends one line to results.tsv: workflow, context, state, seconds, log, try and the
-// job's id (a matrix combination's line names the id of its job; the start line has none).
+// job's id (a matrix combination's line names the id of its job; the start line has none), and
+// when the try started.
 func (w *watcher) result(job, ctx, state string, secs int, logPath string) {
 	f, err := os.OpenFile(w.results, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600) //nolint:gosec // G304: the results file the caller names
 	if err != nil {
@@ -888,7 +934,7 @@ func (w *watcher) result(job, ctx, state string, secs int, logPath string) {
 	}
 	defer func() { _ = f.Close() }()
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_EX)
-	if _, err := fmt.Fprintf(f, "%s\t%s\t%s\t%d\t%s\t%d\t%s\n", w.workflow, ctx, state, secs, logPath, w.try, job); err != nil {
+	if _, err := fmt.Fprintf(f, "%s\t%s\t%s\t%d\t%s\t%d\t%s\t%d\n", w.workflow, ctx, state, secs, logPath, w.try, job, w.began); err != nil {
 		fmt.Fprintln(os.Stderr, "ownci:", err)
 	}
 	_ = syscall.Flock(int(f.Fd()), syscall.LOCK_UN)
