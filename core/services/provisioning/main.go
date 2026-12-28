@@ -185,8 +185,8 @@ func main() {
 	// Health check — no middleware.
 	mux.HandleFunc("GET /healthz", health.Handler())
 
-	// Provisioning routes: the admin, start and day-2 change endpoints require
-	// a JWT; status and tenant lookups are public (handlers.Serve).
+	// Provisioning routes: the admin, start and day-2 change endpoints and the
+	// reads of one Organization require a JWT (handlers.Serve).
 	mux.Handle("/provisioning/", handlers.Serve(h.Routes(), jwtSecret))
 
 	// Apply global middleware chain.

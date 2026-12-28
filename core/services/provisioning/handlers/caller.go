@@ -24,6 +24,10 @@ package handlers
 //	the tenant service cannot answer              502, nothing runs
 //	owner or admin                                the change runs on the slug
 //	                                              the tenant service gives
+//
+// A read of what this service knows of an Organization (its provision, its
+// backing services) asks the same question with a smaller right: any member of
+// the Organization, or the superadmin role (mayRead).
 
 import (
 	"context"
@@ -43,16 +47,17 @@ import (
 const DefaultTenantURL = "http://organizations.org-services.svc.cluster.local:8083"
 
 // NeedsIdentity: the path is served only to a verified caller (main.go wraps
-// it in middleware.JWTAuth) — the admin and start endpoints and the day-2
-// changes.
+// it in middleware.JWTAuth) — the admin and start endpoints, the day-2 changes
+// and the reads of one Organization.
 func NeedsIdentity(path string) bool {
 	return strings.HasPrefix(path, "/provisioning/admin/") || path == "/provisioning/start" ||
-		path == "/provisioning/apps/install" || path == "/provisioning/apps/uninstall"
+		path == "/provisioning/apps/install" || path == "/provisioning/apps/uninstall" ||
+		path == "/provisioning/jobs" || path == "/provisioning/backing-services" ||
+		strings.HasPrefix(path, "/provisioning/status/") || strings.HasPrefix(path, "/provisioning/tenant/")
 }
 
 // Serve is the /provisioning/ handler main.go mounts: a path NeedsIdentity
-// names passes middleware.JWTAuth(jwtSecret) first; status and tenant lookups
-// stay public (the frontend polls them).
+// names passes middleware.JWTAuth(jwtSecret) first.
 func Serve(routes http.Handler, jwtSecret []byte) http.Handler {
 	gated := middleware.JWTAuth(jwtSecret)(routes)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +69,7 @@ func Serve(routes http.Handler, jwtSecret []byte) http.Handler {
 	})
 }
 
-// callerRefusal is why a day-2 change is refused before it runs.
+// callerRefusal is why a day-2 change or a read is refused before it runs.
 type callerRefusal struct {
 	status int
 	msg    string
@@ -73,47 +78,50 @@ type callerRefusal struct {
 // callerOrganization is the slug of the Organization orgID when the verified
 // caller of r is its owner or admin and bodySlug, when given, is that slug.
 func (h *Handler) callerOrganization(r *http.Request, orgID, bodySlug string) (string, *callerRefusal) {
-	userID := middleware.UserIDFromContext(r.Context())
-	if userID == "" {
-		return "", &callerRefusal{http.StatusUnauthorized, "missing user identity"}
-	}
-	if strings.TrimSpace(orgID) == "" {
-		return "", &callerRefusal{http.StatusBadRequest, "tenant_id is required"}
-	}
-	bearer := r.Header.Get("Authorization")
-	base := strings.TrimRight(h.TenantURL, "/")
-	if base == "" {
-		base = DefaultTenantURL
-	}
-
-	var members []struct {
-		UserID string `json:"user_id"`
-		Role   string `json:"role"`
-	}
-	if refusal := askTenant(r.Context(), base+orgroutes.Path(orgroutes.Members, orgID), bearer, &members); refusal != nil {
+	role, refusal := h.callerRole(r, orgID)
+	if refusal != nil {
 		return "", refusal
-	}
-	role := ""
-	for _, m := range members {
-		if m.UserID == userID {
-			role = m.Role
-		}
 	}
 	if role != "owner" && role != "admin" {
 		return "", &callerRefusal{http.StatusForbidden, "owner or admin role required"}
 	}
+	return h.organizationSlug(r, orgID, bodySlug)
+}
 
+// mayRead refuses a caller who is neither a member of the Organization orgID,
+// in whatever role, nor the superadmin role.
+func (h *Handler) mayRead(r *http.Request, orgID string) *callerRefusal {
+	if middleware.RoleFromContext(r.Context()) == "superadmin" {
+		return nil
+	}
+	_, refusal := h.callerRole(r, orgID)
+	return refusal
+}
+
+// mayReadSlug is mayRead for a request that names the Organization by its slug
+// too: the member's Organization orgID must be the one with that slug.
+func (h *Handler) mayReadSlug(r *http.Request, orgID, slug string) *callerRefusal {
+	if refusal := h.mayRead(r, orgID); refusal != nil || middleware.RoleFromContext(r.Context()) == "superadmin" {
+		return refusal
+	}
+	_, refusal := h.organizationSlug(r, orgID, slug)
+	return refusal
+}
+
+// organizationSlug is the slug the tenant service gives the Organization
+// orgID; a slug the request names, when it names one, must be that slug.
+func (h *Handler) organizationSlug(r *http.Request, orgID, named string) (string, *callerRefusal) {
 	var record struct {
 		Subdomain string `json:"subdomain"`
 	}
-	if refusal := askTenant(r.Context(), base+orgroutes.Path(orgroutes.Organization, orgID), bearer, &record); refusal != nil {
+	if refusal := askTenant(r.Context(), h.tenantBase()+orgroutes.Path(orgroutes.Organization, orgID), r.Header.Get("Authorization"), &record); refusal != nil {
 		return "", refusal
 	}
 	if record.Subdomain == "" {
 		return "", &callerRefusal{http.StatusBadGateway, "the tenant service gave the Organization no subdomain"}
 	}
-	if bodySlug != "" && bodySlug != record.Subdomain {
-		return "", &callerRefusal{http.StatusForbidden, "tenant_slug names another Organization than tenant_id"}
+	if named != "" && named != record.Subdomain {
+		return "", &callerRefusal{http.StatusForbidden, "the slug names another Organization than tenant_id"}
 	}
 	return record.Subdomain, nil
 }
@@ -146,4 +154,37 @@ func askTenant(ctx context.Context, address, bearer string, v any) *callerRefusa
 		return &callerRefusal{http.StatusBadGateway, fmt.Sprintf("the tenant service answer is not read: %v", err)}
 	}
 	return nil
+}
+
+// tenantBase is the address of the tenant service.
+func (h *Handler) tenantBase() string {
+	if base := strings.TrimRight(h.TenantURL, "/"); base != "" {
+		return base
+	}
+	return DefaultTenantURL
+}
+
+// callerRole is the role the verified caller of r has in the Organization
+// orgID, never empty: a caller who is not a member of it is refused.
+func (h *Handler) callerRole(r *http.Request, orgID string) (string, *callerRefusal) {
+	userID := middleware.UserIDFromContext(r.Context())
+	if userID == "" {
+		return "", &callerRefusal{http.StatusUnauthorized, "missing user identity"}
+	}
+	if strings.TrimSpace(orgID) == "" {
+		return "", &callerRefusal{http.StatusBadRequest, "tenant_id is required"}
+	}
+	var members []struct {
+		UserID string `json:"user_id"`
+		Role   string `json:"role"`
+	}
+	if refusal := askTenant(r.Context(), h.tenantBase()+orgroutes.Path(orgroutes.Members, orgID), r.Header.Get("Authorization"), &members); refusal != nil {
+		return "", refusal
+	}
+	for _, m := range members {
+		if m.UserID == userID && m.Role != "" {
+			return m.Role, nil
+		}
+	}
+	return "", &callerRefusal{http.StatusForbidden, "not a member of this organization"}
 }

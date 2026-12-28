@@ -283,8 +283,9 @@ export const listPromoCodes = () => request<PromoCode[]>('/billing/admin/promos'
 export const upsertPromoCode = (p: Partial<PromoCode>) =>
   request<PromoCode>('/billing/admin/promos', { method: 'POST', body: JSON.stringify(p) });
 export const deletePromoCode = (code: string) =>
-  request<{ ok: boolean }>(`/billing/admin/promos/${encodeURIComponent(code)}`, {
-    method: 'DELETE',
+  request<{ ok: boolean }>('/billing/vouchers/revoke', {
+    method: 'POST',
+    body: JSON.stringify({ code }),
   });
 
 // Types
