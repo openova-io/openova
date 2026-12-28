@@ -212,6 +212,7 @@ for a; do
   esac
 done
 [ ! -e "$UNITS/$u" ] || { echo "Unit $u was already loaded" >&2; exit 1; }
+echo "$*" > "$UNITS/.args"
 sh -c "$WORKFLOW" > "$out" 2>&1
 rc=$?
 if [ "$rc" != 0 ] && [ "$collect" = no ]; then
@@ -249,6 +250,7 @@ func TestLightRemoteReturnsHowTheWorkflowEnded(t *testing.T) {
 		name, workflow string
 		leftover       bool
 		code           int
+		mode           string // "" = light
 	}{
 		{name: "it succeeded", workflow: "echo done", code: 0},
 		{name: "it died before it ran", workflow: "echo 'yq: Text file busy'; exit 1", code: 1},
@@ -256,6 +258,8 @@ func TestLightRemoteReturnsHowTheWorkflowEnded(t *testing.T) {
 		{name: "it was killed", workflow: "kill -9 $$", code: 137},
 		{name: "it was stopped there, not with this run", workflow: "kill -15 $$", code: 1},
 		{name: "an earlier run's failed unit has its name", workflow: "echo done", leftover: true, code: 0},
+		{name: "a host workflow", workflow: "echo done", code: 0, mode: "host"},
+		{name: "a host workflow gives its place up there", workflow: "exit 77", code: 77, mode: "host"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			dir := t.TempDir()
@@ -271,7 +275,7 @@ func TestLightRemoteReturnsHowTheWorkflowEnded(t *testing.T) {
 			put(t, filepath.Join(run, "results.tsv"), "", 0o600)
 			put(t, filepath.Join(dir, "opt", "run-workflow.sh"), "echo ran here; exit 99\n", 0o600)
 			if c.leftover {
-				put(t, filepath.Join(units, "ownci-wf-1-0123456789ab-w"), "1 1\n", 0o600)
+				put(t, filepath.Join(units, "ownci-wf-1-0123456789ab-w-1"), "1 1\n", 0o600)
 			}
 			script := slurp(t, "../light-remote.sh")
 			for from, to := range map[string]string{
@@ -286,12 +290,23 @@ func TestLightRemoteReturnsHowTheWorkflowEnded(t *testing.T) {
 				script = strings.ReplaceAll(script, from, to)
 			}
 			put(t, filepath.Join(dir, "opt", "light-remote.sh"), script, 0o600)
-			out, code := runScript("sh '"+filepath.Join(dir, "opt", "light-remote.sh")+"' '"+run+"' w.yaml 1 other-1", bin, "UNITS="+units, "WORKFLOW="+c.workflow)
+			out, code := runScript("sh '"+filepath.Join(dir, "opt", "light-remote.sh")+"' '"+run+"' w.yaml 1 other-1 "+c.mode, bin, "UNITS="+units, "WORKFLOW="+c.workflow,
+				"OWNCI_HOST_SINCE=1700000000", "OWNCI_HOST_REPICK=120")
 			if code != c.code {
 				t.Errorf("exit %d, want %d:\n%s", code, c.code, out)
 			}
 			if !strings.Contains(out, "light-remote: w.yaml ended on other-1") {
 				t.Errorf("output:\n%s", out)
+			}
+			mode := c.mode
+			if mode == "" {
+				mode = "light"
+			}
+			args := slurp(t, filepath.Join(units, ".args"))
+			for _, want := range []string{"run-workflow.sh " + run + " w.yaml " + mode + " 1", "OWNCI_HOST_SINCE=1700000000", "OWNCI_HOST_REPICK=120"} {
+				if !strings.Contains(args, want) {
+					t.Errorf("the unit was started without %q:\n%s", want, args)
+				}
 			}
 			if left, _ := filepath.Glob(filepath.Join(units, "ownci-*")); len(left) != 0 {
 				t.Errorf("the unit is left behind: %v", left)
