@@ -398,6 +398,35 @@ spec:
                           readOnly: true
                           volumeAttributes:
                             secretProviderClass: harbor-core-db
+          # The job service logs in to the same database without a login of its
+          # own: at its start it reads the core's configuration, password
+          # included, over the core's API, opens its connections with it and
+          # never asks again. So it is replaced together with the core: the
+          # same class named on the Deployment, which Reloader follows without
+          # a mount. A job service that starts while an old copy of the core
+          # still answers gets the old password, fails its first ping of the
+          # database and ends; the kubelet starts it again.
+          - target:
+              kind: Deployment
+              name: harbor-jobservice
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: harbor-jobservice
+                annotations:
+                  openova.io/harbor-database: own-cluster-${SOVEREIGN_HARBOR_PG_OWN_CLUSTER:=true}
+          - target:
+              kind: Deployment
+              name: harbor-jobservice
+              annotationSelector: openova.io/harbor-database=own-cluster-false
+            patch: |
+              apiVersion: apps/v1
+              kind: Deployment
+              metadata:
+                name: harbor-jobservice
+                annotations:
+                  secretproviderclass.reloader.stakater.com/reload: harbor-core-db
   # ── Vendor-agnostic Object Storage backend wiring (issue #383 / #425) ──
   #
   # Each entry below pulls a single key from the canonical
