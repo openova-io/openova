@@ -111,7 +111,7 @@ func (s S3) List(ctx context.Context, prefix string) ([]Object, error) {
 
 // ListVersions lists every version under prefix, delete markers too, in the
 // store's order. With Delete it serves the controller's Remover and the
-// subcommand probe-locks.
+// subcommands probe-locks and probe-lock-end.
 func (s S3) ListVersions(ctx context.Context, prefix string) ([]Object, error) {
 	c, bucket, err := s.open()
 	if err != nil {
@@ -134,6 +134,12 @@ func (s S3) Delete(ctx context.Context, key, versionID string) error {
 		return err
 	}
 	return c.RemoveObject(ctx, bucket, key, minio.RemoveObjectOptions{VersionID: versionID})
+}
+
+// Refused says that err is the store's own refusal of a call, as a lock's is,
+// and not a store that failed or did not answer.
+func Refused(err error) bool {
+	return minio.ToErrorResponse(err).StatusCode == http.StatusForbidden
 }
 
 // Get reads the version; its body is streamed, never held whole.
