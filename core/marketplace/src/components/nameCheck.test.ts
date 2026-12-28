@@ -24,6 +24,7 @@ let sessions: Record<string, string>; // token -> user
 let renewed: string | null; // the token a refresh gives
 let orgsFail: boolean;
 let asked: string[];
+let held: { path: string; until: Promise<unknown>; fails?: true }[]; // the next answer on a path comes late
 
 function answer(path: string, token: string | null): Response {
   const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
@@ -65,15 +66,19 @@ async function read(step: typeof CheckoutStep | typeof AddonsStep): Promise<stri
 beforeEach(() => {
   vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
   sessions = { 'token-1': 'user-1' };
-  renewed = null; orgsFail = false; asked = [];
+  renewed = null; orgsFail = false; asked = []; held = [];
   orgs = [{ id: 'tenant-1', slug: 'demo-co', status: 'pending_payment', owner_id: 'user-1', members: ['user-1'] }];
   localStorage.clear();
   localStorage.setItem('org-cart', JSON.stringify(CART));
   localStorage.setItem('org-token', 'token-1');
-  vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => answer(
-    new URL(input, 'https://x').pathname,
-    new Headers(init?.headers).get('Authorization')?.replace('Bearer ', '') ?? null,
-  ));
+  vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
+    const path = new URL(input, 'https://x').pathname;
+    const late = held.find((h) => h.path === path);
+    held = held.filter((h) => h !== late);
+    await late?.until;
+    if (late?.fails) return new Response('{"error":"x"}', { status: 503 });
+    return answer(path, new Headers(init?.headers).get('Authorization')?.replace('Bearer ', '') ?? null);
+  });
 });
 
 afterEach(() => {
@@ -154,6 +159,25 @@ describe('he signs in at the checkout, with the name he typed before', () => {
   it('it is a stranger\'s: the page does not say so', async () => {
     orgs[0] = { ...orgs[0], owner_id: 'user-2', members: ['user-2'] };
     expect(await signsIn()).not.toContain(OWN);
+  });
+
+  it('an older answer that comes after the newer one does not replace it', async () => {
+    let meComes = () => {};
+    let listFails = () => {};
+    held = [
+      { path: '/api/auth/me', until: new Promise<void>((r) => { meComes = r; }) },
+      { path: '/api/tenant/orgs', until: new Promise<void>((r) => { listFails = r; }), fails: true },
+    ];
+    await read(CheckoutStep); // the first check waits for his list
+    expect(held).toEqual([]);
+    meComes(); // the page knows him now and checks again
+    await settle();
+    vi.advanceTimersByTime(500);
+    await settle();
+    expect(document.body.textContent).toContain(OWN);
+    listFails();
+    await settle();
+    expect(document.body.textContent).toContain(OWN);
   });
 });
 

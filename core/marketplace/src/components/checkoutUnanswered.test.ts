@@ -18,8 +18,8 @@ const CART = {
   subdomain: 'demo-co', email: 'demo@example.com', tld: 'example.com',
 };
 
-let orgs: { id: string; slug: string; status: string }[];
-let orders: { id: string; key: string | null; tenant: string; promo?: string; body: string; at: number }[];
+let orgs: { id: string; slug: string; status: string; owner_id: string; stranger?: true }[]; // a stranger's is not in the customer's list
+let orders: { id: string; key: string | null; tenant: string; promo?: string; body: string; at: number; by?: string }[]; // by: another customer
 let balance: number;
 let vouchers: Record<string, { omr: number; left: number }>;
 let redeemed: Set<string>;
@@ -89,6 +89,7 @@ function earlier(body: any) {
   let consented = false;
   const found: { order_id: string; tenant_id: string }[] = [];
   for (const o of [...orders].reverse()) {
+    if (o.by && o.tenant !== body.tenant_id) continue;
     if (found.length || o.tenant !== body.tenant_id) {
       const gone = orgs.find((g) => g.id === o.tenant)?.status === 'deleted' && !unheard.has(o.tenant);
       if (gone || consented || content(JSON.parse(o.body)) !== content(body)) continue;
@@ -122,14 +123,14 @@ function server(path: string, method: string, body: any, key: string | null): { 
   if (path === '/api/tenant/orgs' && method === 'POST') {
     const taken = orgs.find((o) => o.slug === body.slug);
     // The customer's own Organization that nobody paid is his to order.
-    if (taken?.status === 'pending_payment') return { status: 201, body: taken };
+    if (taken?.status === 'pending_payment' && taken.owner_id === 'user-1') return { status: 201, body: taken };
     if (taken) return { status: 409, body: { error: 'slug is already taken' } };
-    const o = { id: `tenant-${++created}`, slug: body.slug, status: 'pending_payment' };
+    const o = { id: `tenant-${++created}`, slug: body.slug, status: 'pending_payment', owner_id: 'user-1' };
     orgs.push(o);
     return { status: 201, body: o };
   }
   if (path === '/api/tenant/orgs' && orgsFailOnce) { orgsFailOnce = false; return { status: 503, body: { error: 'x' } }; }
-  if (path === '/api/tenant/orgs') return ok(orgs);
+  if (path === '/api/tenant/orgs') return ok(orgs.filter((o) => !o.stranger));
   if (path === '/api/billing/checkout' && body.asks_only && !body.tenant_id) {
     questions.push(body);
     if (refuseLookup) return { status: refuseLookup, body: { error: 'x' } };
@@ -721,6 +722,135 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       await press();
       expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
       paidOnce();
+    });
+
+    it('a kept order whose Organization a colleague ordered meanwhile: it opens, and the voucher that was not spent stays', async () => {
+      vouchers.ONCE = { omr: 20, left: 1 };
+      localStorage.setItem('org-pending-voucher', 'ONCE');
+      stall = true;
+      await load();
+      await press();
+      expect(unansweredCheckout('user-1')?.purchase.promo_code).toBe('ONCE');
+      orders.push({ id: 'order-c', key: 'c', tenant: 'tenant-1', body: '{}', at: 0, by: 'user-2' });
+      await press();
+      expect(localStorage.getItem('org-active-org')).toBe('tenant-1');
+      expect(orders).toHaveLength(1);
+      expect(vouchers.ONCE.left).toBe(1);
+      expect(localStorage.getItem('org-pending-voucher')).toBe('ONCE');
+    });
+
+    describe('BSS-626: the second member types the name of a colleague\'s Organization', () => {
+      const colleagues = (status: string, slug = 'demo-co') => {
+        orgs.push({ id: 'tenant-c', slug, status, owner_id: 'user-2' });
+        if (status === 'pending_payment') return;
+        const body = { plan_id: 'm', apps: ['1'], addons: [], package_sku: 'plan.m', tenant_id: 'tenant-c' };
+        orders.push({ id: 'order-c', key: 'c', tenant: 'tenant-c', body: JSON.stringify(body), at: 0, by: 'user-2' });
+      };
+      const own = () => orders.filter((o) => !o.by);
+      const nothingDone = () => {
+        expect(orgs.map((o) => o.id)).not.toContain('tenant-1');
+        expect(own()).toEqual([]);
+        expect(sent).toEqual([]);
+        expect(balance).toBe(20_000);
+      };
+      const oneOwn = (slug: string) => {
+        expect(own()).toHaveLength(1);
+        expect(orgs.find((o) => o.id === own()[0].tenant)?.slug).toBe(slug);
+        expect(balance).toBe(20_000 - TOTAL);
+        expect(localStorage.getItem('org-active-org')).toBe(own()[0].tenant);
+      };
+      beforeEach(() => { balance = 20_000; });
+
+      it.each([['the same apps', ['1']], ['other apps', ['1', '2']]])('it is paid, his cart has %s: he sees it and opens it, nothing is ordered', async (_name, apps) => {
+        colleagues('active');
+        localStorage.setItem('org-cart', JSON.stringify({ ...CART, apps }));
+        await load();
+        await press();
+        nothingDone();
+        expect(ordered()?.textContent).toContain('demo-co');
+        expect(ordered()?.textContent).toContain(ATTEMPT_STRINGS.organizationOrderedTitle);
+        expect(ordered()?.textContent).toContain(ATTEMPT_STRINGS.organizationOrderedDetail);
+        await click(ATTEMPT_STRINGS.openOrdered);
+        expect(localStorage.getItem('org-active-org')).toBe('tenant-c');
+        nothingDone();
+      });
+
+      it('it is not paid yet: he sees that, and there is nothing to open', async () => {
+        colleagues('pending_payment');
+        await load();
+        await press();
+        nothingDone();
+        expect(ordered()?.textContent).toContain('demo-co');
+        expect(ordered()?.textContent).toContain(ATTEMPT_STRINGS.organizationUnpaidTitle);
+        expect(ordered()?.textContent).toContain(ATTEMPT_STRINGS.organizationUnpaidDetail);
+        expect(document.body.textContent).not.toContain(ATTEMPT_STRINGS.openOrdered);
+      });
+
+      it.each(['active', 'pending_payment'])('he wants one more beside it (%s): one Organization and one order of his own', async (status) => {
+        colleagues(status);
+        await load();
+        await press();
+        nothingDone();
+        await click(ATTEMPT_STRINGS.orderOneMore);
+        expect(ordered()).toBeNull();
+        expect(orgs.map((o) => o.slug)).toEqual(['demo-co', 'demo-co-2']);
+        oneOwn('demo-co-2');
+      });
+
+      it('he ordered the same before and types the colleague\'s name: he sees both, then gets one more', async () => {
+        balance = 20_000 + TOTAL;
+        orderElsewhere('mine');
+        colleagues('active');
+        await load();
+        await press();
+        expect(ordered()?.textContent).toContain('mine');
+        await click(ATTEMPT_STRINGS.orderOneMore);
+        expect(ordered()?.textContent).toContain('demo-co');
+        expect(own()).toHaveLength(1);
+        expect(balance).toBe(20_000);
+        await click(ATTEMPT_STRINGS.orderOneMore);
+        expect(ordered()).toBeNull();
+        expect(orgs.map((o) => o.slug)).toEqual(['mine', 'demo-co', 'demo-co-2']);
+        expect(own()).toHaveLength(2);
+        expect(balance).toBe(20_000 - TOTAL);
+      });
+
+      it('the name is a stranger\'s and the next one the colleague\'s: he sees the colleague\'s', async () => {
+        orgs.push({ id: 'tenant-s', slug: 'demo-co', status: 'active', owner_id: 'user-3', stranger: true });
+        colleagues('active', 'demo-co-2');
+        await load();
+        await press();
+        nothingDone();
+        expect(ordered()?.textContent).toContain('demo-co-2');
+      });
+
+      it('his Organizations cannot be read: nothing is created, and the next press shows it', async () => {
+        colleagues('active');
+        await load();
+        orgsFailOnce = true;
+        await press();
+        expect(error()).toBe(ATTEMPT_STRINGS.orgsUnread);
+        nothingDone();
+        await press();
+        expect(ordered()?.textContent).toContain('demo-co');
+        nothingDone();
+      });
+
+      it('the name is a stranger\'s: he gets the next one, and the page does not tell whose it is', async () => {
+        orgs.push({ id: 'tenant-s', slug: 'demo-co', status: 'active', owner_id: 'user-3', stranger: true });
+        await load();
+        await press();
+        expect(ordered()).toBeNull();
+        oneOwn('demo-co-2');
+      });
+
+      it('the colleague\'s Organization was deleted: it is not shown', async () => {
+        colleagues('deleted');
+        await load();
+        await press();
+        expect(ordered()).toBeNull();
+        oneOwn('demo-co-2');
+      });
     });
   });
 

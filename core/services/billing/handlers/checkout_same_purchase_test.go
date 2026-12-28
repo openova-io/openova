@@ -254,6 +254,17 @@ func TestSamePurchase_IsAskedBeforeAnOrganizationExists(t *testing.T) {
 	}
 }
 
+// An order without an Organization is only its own customer's: another one who
+// asks before he has an Organization is not told of it.
+func TestSamePurchase_NoOrganizationIsNotACommonOne(t *testing.T) {
+	s := newKeyShop(t)
+	other := s.colleague()
+	s.postAs(other, "k1", xlFor("org-d"))
+	s.exec(`UPDATE orders SET tenant_id = ''`)
+	s.paid(1)
+	s.saysNew(s.post("", asked("")))
+}
+
 // The refusal keeps the voucher and the key: nothing is written.
 func TestSamePurchase_RefusalWritesNothing(t *testing.T) {
 	s := newKeyShop(t)

@@ -5,7 +5,7 @@
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
-  import { alreadyOrdered, ATTEMPT_STRINGS, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt, type EarlierOrder } from '../lib/checkoutAttempt';
+  import { alreadyOrdered, ATTEMPT_STRINGS, ColleaguesOrganization, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt, type EarlierOrder } from '../lib/checkoutAttempt';
   import { creditCoversOrder, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
   import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
   import PinInput6 from './PinInput6.svelte';
@@ -86,9 +86,19 @@
   // one, the page offers only to ask for its answer: any other order now could
   // be a second payment for the same purchase.
   let unanswered = $state.raw<CheckoutAttempt | null>(null);
-  // The order of this same purchase that billing found: the customer opens its
-  // Organization, or says that he wants one more.
-  let ordered = $state.raw<{ orderId: string; tenant: CheckoutAttempt['tenant']; sameOrganization: boolean } | null>(null);
+  // The Organization that already is what the customer orders: billing found his
+  // order of this same purchase, or the name he typed is a colleague's. He opens
+  // it, or says that he wants one more.
+  type Ordered = {
+    // The earlier order of his that the next one comes on top of, if any.
+    orderId?: string;
+    tenant: CheckoutAttempt['tenant'];
+    sameOrganization: boolean;
+    // Set when it is a colleague's: the name that was typed.
+    askedName?: string;
+    unpaid?: boolean;
+  };
+  let ordered = $state.raw<Ordered | null>(null);
   $effect(() => {
     unanswered = user ? unansweredCheckout(user.id) : null;
     ordered = null;
@@ -182,16 +192,15 @@
     if (s.length < 3) { slugStatus = 'invalid'; slugChecked = s; return; }
     slugStatus = 'checking';
     slugChecked = s;
+    // The answer to an older question says nothing once a newer one was asked,
+    // also when only the customer changed and the name did not.
+    let stale = false;
     slugTimer = setTimeout(async () => {
-      try {
-        const answer = await checkName(s);
-        if (slugChecked !== s) return;
-        slugStatus = answer;
-      } catch {
-        if (slugChecked !== s) return;
-        slugStatus = 'idle';
-      }
+      let answer: typeof slugStatus = 'idle';
+      try { answer = await checkName(s); } catch { /* unknown */ }
+      if (!stale) slugStatus = answer;
     }, 400);
+    return () => { stale = true; };
   });
 
   // Check if already authenticated
@@ -339,7 +348,17 @@
     authLoading = false;
   }
 
-  async function createTenantWithRetry(baseSlug: string, name: string, order: { packageSku: string; planId: string }, content: PurchaseContent): Promise<{ id: string; slug: string; console_host?: string }> {
+  // Billing is not asked about it: for a member who may pay there the question
+  // would be an order. His own list already says whose it is.
+  async function refuseColleaguesName(slug: string, askedName: string) {
+    const theirs = (await readMyOrgs()).find((o) =>
+      o.slug === slug && o.status !== 'deleted' && o.owner_id && o.owner_id !== user?.id);
+    if (theirs) throw new ColleaguesOrganization(theirs, askedName);
+  }
+
+  // "oneMoreThan" is the name for which the customer already saw a colleague's
+  // Organization and asked for another one.
+  async function createTenantWithRetry(baseSlug: string, name: string, order: { packageSku: string; planId: string }, content: PurchaseContent, oneMoreThan?: string): Promise<{ id: string; slug: string; console_host?: string }> {
     // Try the requested slug first, then -2, -3, ... up to -6 on 409.
     let lastErr: any;
     for (let i = 0; i < 6; i++) {
@@ -392,6 +411,9 @@
         // The name may be taken by this very purchase, paid in another tab
         // since it was asked for.
         if (i === 0) await refuseWhenOrdered(content);
+        // Or by a colleague: then the next name would be a second Organization
+        // that nobody asked for.
+        if (oneMoreThan !== baseSlug) await refuseColleaguesName(s, baseSlug);
       }
     }
     throw lastErr || new Error('Organization name is taken — please choose a different subdomain');
@@ -437,7 +459,8 @@
         throw e;
       }
       endCheckoutAttempt(userId, attempt.key);
-      if (paid && attempt.purchase.promo_code) localStorage.removeItem('org-pending-voucher');
+      // Only his own payment spent the code, not the order of a colleague.
+      if (saysAlreadyPaid(e) && attempt.purchase.promo_code) localStorage.removeItem('org-pending-voucher');
       // Billing also answers for an Organization that was deleted meanwhile.
       const gone = repeated && await organizationGone(attempt.tenant.id);
       if (paid && !gone) {
@@ -574,7 +597,7 @@
   }
 
   // "besides" is the earlier order of this purchase that this one comes on top of.
-  async function handleCheckout(besides?: string) {
+  async function handleCheckout(besides?: string, oneMoreThan?: string) {
     if (!user) return;
     // The second press of a double click arrives before the button is redrawn
     // as disabled: the first one is already ordering.
@@ -644,6 +667,7 @@
           orgName || user.email.split('@')[0] + "'s Organization",
           order,
           content,
+          oneMoreThan,
         );
         localStorage.setItem(cartKey, tenant.id);
       }
@@ -664,6 +688,18 @@
       sent = keepCheckoutAttempt(user.id, purchase, tenant);
       await sendAttempt(user.id, sent, false);
     } catch (e: any) {
+      if (e instanceof ColleaguesOrganization) {
+        const { id, slug, console_host, status } = e.tenant;
+        ordered = {
+          orderId: besides,
+          tenant: { id, slug, console_host },
+          sameOrganization: true,
+          askedName: e.askedName,
+          unpaid: status === 'pending_payment',
+        };
+        checkoutLoading = false;
+        return;
+      }
       const earlier = alreadyOrdered(e);
       if (earlier && earlier.orderId !== besides) {
         await showOrdered(earlier, sent?.tenant.id);
@@ -828,9 +864,9 @@
         {:else}
         {#if ordered}
           <div class="mb-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] p-4" role="status" data-testid="checkout-ordered">
-            <p class="text-sm font-medium text-[var(--color-text-strong)]">{ordered.sameOrganization ? ATTEMPT_STRINGS.organizationOrderedTitle : ATTEMPT_STRINGS.orderedTitle}</p>
+            <p class="text-sm font-medium text-[var(--color-text-strong)]">{ordered.unpaid ? ATTEMPT_STRINGS.organizationUnpaidTitle : ordered.sameOrganization ? ATTEMPT_STRINGS.organizationOrderedTitle : ATTEMPT_STRINGS.orderedTitle}</p>
             <p class="mt-2 text-sm text-[var(--color-text)]">Organization: <span class="font-medium">{ordered.tenant.slug}</span></p>
-            <p class="mt-2 text-xs text-[var(--color-text-dim)]">{ordered.sameOrganization ? ATTEMPT_STRINGS.organizationOrderedDetail : ATTEMPT_STRINGS.orderedDetail}</p>
+            <p class="mt-2 text-xs text-[var(--color-text-dim)]">{ordered.unpaid ? ATTEMPT_STRINGS.organizationUnpaidDetail : ordered.sameOrganization ? ATTEMPT_STRINGS.organizationOrderedDetail : ATTEMPT_STRINGS.orderedDetail}</p>
           </div>
         {/if}
         <!-- Workspace details — single source of truth for subdomain is AddonsStep.
@@ -1005,14 +1041,16 @@
           {checkoutLoading ? 'Processing…' : ATTEMPT_STRINGS.button}
         </button>
         {:else if ordered}
+        {#if !ordered.unpaid}
         <button
           onclick={() => ordered && openOrganization(ordered.tenant)}
           class="flex w-full items-center justify-center gap-2 rounded-xl bg-[var(--color-accent)] px-6 py-3.5 text-sm font-semibold text-white transition-colors hover:bg-[var(--color-accent-hover)]"
         >
           {ATTEMPT_STRINGS.openOrdered}
         </button>
+        {/if}
         <button
-          onclick={() => handleCheckout(ordered?.orderId)}
+          onclick={() => handleCheckout(ordered?.orderId, ordered?.askedName)}
           disabled={!quote || creditReading || problem !== null}
           class="mt-3 flex w-full items-center justify-center gap-2 rounded-xl border border-[var(--color-border)] px-6 py-3.5 text-sm font-semibold text-[var(--color-text)] transition-colors hover:bg-[var(--color-bg)] disabled:cursor-not-allowed disabled:opacity-50"
         >
