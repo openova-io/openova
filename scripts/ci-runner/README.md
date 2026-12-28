@@ -227,8 +227,8 @@ chain with a `workflow_dispatch` on `main`'s head: the pipeline's own way to rel
   it: `flight_run=<run> env=<label>`; it refuses a flight store another run began, and a store
   of another flight), each with its own lines of `push-secrets.txt` and a bound of 12 hours.
   So does `release-train.yaml` with `candidate_id=<id>`, for one given candidate: it verifies it,
-  runs the cloud-init size gate, stages its release and signs what it staged, and installs
-  nothing. Without `candidate_id` it cuts nothing: the step that gives a new cut the release
+  runs the cloud-init size gate, stages its release and signs what it staged, asks the cache the
+  machines pull from for every image of its list (the job `fill`), and installs nothing. Without `candidate_id` it cuts nothing: the step that gives a new cut the release
   writer's key is left out (`step-drop.txt`), so the cut refuses before it writes, and a new
   candidate is the dispatch of `cut-release-candidate.yaml`. `publish=true` promotes nothing: the
   jobs `verdict` and `publish` are left out (`job-drop-push.txt`).

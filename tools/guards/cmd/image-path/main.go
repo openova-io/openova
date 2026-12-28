@@ -61,6 +61,17 @@
 //	                        so never filled: when one of its blobs is one only
 //	                        a GET fills, its Pod stays in ImagePullBackOff at
 //	                        the fire). The run says both in its last lines.
+//	still filling           the cache answers a request for a blob it does not
+//	                        hold only once it has fetched the whole blob, so a
+//	                        large layer is answered after minutes. The request
+//	                        is held open until then, up to -fill-wait for one
+//	                        image, never cut and asked again: a cache may drop
+//	                        a fetch whose reader hangs up. Answered later than
+//	                        -timeout is a PASS that says so
+//	STILL FILLING           no answer within -fill-wait: nothing is known to
+//	                        be missing. After the first such image of a run the
+//	                        others wait only -timeout for a blob, so a cache
+//	                        that never answers ends the run
 //	DAMAGED CACHE ENTRY     the origin serves the index but not its linux/amd64
 //	                        child. Only a registry-side repair helps (story
 //	                        SOV-162); this command deletes nothing.
@@ -132,6 +143,7 @@ import (
 	"fmt"
 	"io"
 	"math/rand/v2"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -142,6 +154,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"time"
 )
@@ -312,6 +325,14 @@ const maxTries = 5
 func (c *client) patient(pause time.Duration) *client {
 	d := *c
 	d.tries, d.pause = maxTries, pause
+	return &d
+}
+
+// allowing is c giving one request the time t.
+func (c *client) allowing(t time.Duration) *client {
+	d, h := *c, *c.http
+	h.Timeout = t
+	d.http = &h
 	return &d
 }
 
@@ -773,6 +794,47 @@ func short(d string) string {
 	return d
 }
 
+// unanswered tells whether err is a request the server took and did not answer
+// in the client's time. A connection that never stood is not that.
+func unanswered(err error) bool {
+	var op *net.OpError
+	if errors.As(err, &op) && op.Op == "dial" {
+		return false
+	}
+	var te interface{ Timeout() bool }
+	return errors.As(err, &te) && te.Timeout()
+}
+
+// holding is what held read of one image's blobs.
+type holding struct {
+	missing []string      // answered 404
+	slowest time.Duration // the longest answer
+	unread  int           // blobs without an answer when err ended the read
+	waited  time.Duration // how long the request that err ended was held
+	err     error
+}
+
+// held asks for each blob by HEAD, as heads does, and holds each request open
+// until it is answered or bound has passed since the first: a pull-through
+// cache answers for a blob it does not hold only once it has fetched it whole.
+// Every blob is given at least the client's own timeout.
+func (c *client) held(base, repo string, blobs []string, bound time.Duration) holding {
+	var h holding
+	until := time.Now().Add(bound)
+	for i, b := range blobs {
+		start := time.Now()
+		absent, err := c.allowing(max(time.Until(until), c.http.Timeout)).heads(base, repo, []string{b})
+		took := time.Since(start)
+		if err != nil {
+			h.unread, h.waited, h.err = len(blobs)-i, took, err
+			return h
+		}
+		h.missing = append(h.missing, absent...)
+		h.slowest = max(h.slowest, took)
+	}
+	return h
+}
+
 // reread reads the missing blobs through the node path again, at once when
 // now is set and then every `every`, until none is missing or `bound` has
 // passed since `since`. It returns the blobs still missing and, for each
@@ -1047,6 +1109,9 @@ type probeConfig struct {
 	fillWait  time.Duration
 	fillEvery time.Duration
 	fill      *filler // nil: no origin is named, nothing is filled
+	// unfilled is set by the first image of the run that ends STILL FILLING:
+	// the others then wait no longer than the timeout of one request.
+	unfilled *atomic.Bool
 }
 
 // probe walks one ref and returns its line: PASS, FAIL or SKIP first.
@@ -1082,11 +1147,23 @@ func probe(c *client, cfg probeConfig, ref string) string {
 	case w.stage != "":
 		return fmt.Sprintf("FAIL %s stage=%s http=%d %s %s", ref, w.stage, w.status, where, w.detail)
 	}
-	missing, err := c.heads(res.base, res.repo, w.blobs)
-	if err != nil {
-		return fmt.Sprintf("FAIL %s stage=blob %s %v", ref, where, err)
+	hold := cfg.fillWait
+	if cfg.unfilled.Load() {
+		hold = 0
+	}
+	h := c.held(res.base, res.repo, w.blobs, hold)
+	missing := h.missing
+	if h.err != nil && (proxy || len(missing) == 0) {
+		if !unanswered(h.err) {
+			return fmt.Sprintf("FAIL %s stage=blob %s %v", ref, where, h.err)
+		}
+		cfg.unfilled.Store(true)
+		return stillFilling(ref, where, h.waited, fmt.Sprintf("%d of %d blobs not read", h.unread, len(w.blobs)), h.err)
 	}
 	pass := fmt.Sprintf("PASS %s -> %s child=%s blobs=%d", ref, where, short(orDash(w.child)), len(w.blobs))
+	if h.slowest > c.http.Timeout {
+		pass += fmt.Sprintf(" (was still filling: answered after %s)", h.slowest.Round(time.Second))
+	}
 	if len(missing) == 0 {
 		return pass
 	}
@@ -1105,7 +1182,12 @@ func probe(c *client, cfg probeConfig, ref string) string {
 		o = cfg.fill.fill(res.repo, missing, w.sizes)
 	}
 	asked := missing
-	missing, after, err := c.reread(res.base, res.repo, missing, since, cfg.fillWait, cfg.fillEvery, o.fetched > 0)
+	patient := c.allowing(max(hold, c.http.Timeout))
+	missing, after, err := patient.reread(res.base, res.repo, missing, since, cfg.fillWait, cfg.fillEvery, o.fetched > 0)
+	if err != nil && unanswered(err) {
+		cfg.unfilled.Store(true)
+		return stillFilling(ref, where, time.Since(since), "read again after a 404", err)
+	}
 	if err != nil {
 		return fmt.Sprintf("FAIL %s stage=blob %s %v", ref, where, err)
 	}
@@ -1144,12 +1226,18 @@ func readRefs(in io.Reader) ([]string, error) {
 	return refs, sc.Err()
 }
 
+// stillFilling is the line of an image the cache had not finished fetching.
+func stillFilling(ref, where string, waited time.Duration, read string, err error) string {
+	return fmt.Sprintf("FAIL %s STILL FILLING %s [no answer within %s (%v); %s: the cache is still fetching, nothing is known to be missing; run it again, or give it more time with -fill-wait]",
+		ref, where, waited.Round(time.Second), err, read)
+}
+
 func runProbe(ctx context.Context, args []string, in io.Reader, stdout, stderr io.Writer) int {
 	fs := flag.NewFlagSet("probe", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	parallel := fs.Int("parallel", 4, "images walked at once")
 	timeout := fs.Duration("timeout", 25*time.Second, "timeout of one request")
-	fillWait := fs.Duration("fill-wait", 10*time.Minute, "how long a blob that is not cached yet may take to fill")
+	fillWait := fs.Duration("fill-wait", 10*time.Minute, "how long the blobs of one image may take to fill: a request the cache holds while it fetches, and a blob that is not cached yet")
 	fillEvery := fs.Duration("fill-every", 20*time.Second, "pause between two reads of a blob that is not cached yet")
 	fillMax := fs.Int64("fill-max-bytes", defaultFillMaxBytes, "the most bytes a run reads to fill blobs at the origin (PROBE_ORIGIN)")
 	if fs.Parse(args) != nil || fs.NArg() != 0 || *parallel < 1 || *fillMax < 0 {
@@ -1160,7 +1248,7 @@ func runProbe(ctx context.Context, args []string, in io.Reader, stdout, stderr i
 		sayln(stdout, "IMAGE-PATH FAIL 0/0: no credential (PROBE_USER and PROBE_TOKEN: the registry login a node is given); an anonymous read is not what a node does")
 		return 2
 	}
-	cfg := probeConfig{user: user, fillWait: *fillWait, fillEvery: *fillEvery, proxies: map[string]bool{}}
+	cfg := probeConfig{user: user, unfilled: &atomic.Bool{}, fillWait: *fillWait, fillEvery: *fillEvery, proxies: map[string]bool{}}
 	if err := json.Unmarshal([]byte(os.Getenv("PROBE_MIRRORS")), &cfg.mirrors); err != nil || len(cfg.mirrors) == 0 {
 		sayln(stdout, "IMAGE-PATH FAIL 0/0: PROBE_MIRRORS holds no node registry map")
 		return 2
@@ -1213,7 +1301,7 @@ func runProbe(ctx context.Context, args []string, in io.Reader, stdout, stderr i
 	close(jobs)
 	wg.Wait()
 	sort.Strings(lines)
-	var pass, fail, skip, filled, gotten int
+	var pass, fail, skip, filled, gotten, slow int
 	var fails, skips []string
 	for _, l := range lines {
 		sayln(stdout, l)
@@ -1226,6 +1314,9 @@ func runProbe(ctx context.Context, args []string, in io.Reader, stdout, stderr i
 			if strings.Contains(l, "was not cached yet: filled by a GET") {
 				gotten++
 			}
+			if strings.Contains(l, "(was still filling: ") {
+				slow++
+			}
 		case strings.HasPrefix(l, "SKIP "):
 			skip++
 			skips = append(skips, strings.Fields(l)[1])
@@ -1236,6 +1327,9 @@ func runProbe(ctx context.Context, args []string, in io.Reader, stdout, stderr i
 	}
 	if skip > 0 {
 		say(stdout, "  ⚠ %d ref(s) skipped (a placeholder, a policy glob or a server image, not a pull): %s\n", skip, strings.Join(first(skips, 5), " "))
+	}
+	if slow > 0 {
+		say(stdout, "  ℹ %d image(s) were still filling: the cache answered later than %s, within %s\n", slow, *timeout, *fillWait)
 	}
 	if filled > 0 {
 		say(stdout, "  ℹ %d image(s) were not cached yet at the origin and filled within %s\n", filled, *fillWait)

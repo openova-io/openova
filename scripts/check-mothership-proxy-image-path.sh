@@ -117,6 +117,15 @@
 #          image the list does not hold (never probed: this check passes, and
 #          at the fire its Pod stays in ImagePullBackOff when one of its blobs
 #          is one only a GET fills);
+#        - a blob the cache does not hold yet is answered only when the cache has
+#          fetched it whole: minutes for a large layer. That request is HELD, never
+#          cut and sent again (a cut can throw the fetch away), up to
+#          PROBE_FILL_WAIT an image; the PASS line then says "was still filling".
+#          No answer by then is STILL FILLING, which is not the same as not served:
+#          nothing is known to be missing, run the check again. After the first
+#          such image the others wait only PROBE_TIMEOUT, so a cache that answers
+#          nobody ends the run instead of holding it for hours. A registry that
+#          cannot be reached, and one that answers "not there", are named at once;
 #        - an index served with its linux/amd64 child unknown is a DAMAGED CACHE
 #          ENTRY, the repository named. Only a registry-side repair helps
 #          (story SOV-162); this check deletes nothing;
@@ -134,10 +143,12 @@
 #                                                                     # the list signed with that candidate
 #   scripts/check-mothership-proxy-image-path.sh --list-only --release-list <candidate id> [--root <dir>]
 #                                                                     # the list as the release train signs it
+#   HARBOR_ROBOT_TOKEN=... scripts/check-mothership-proxy-image-path.sh --fill --release <candidate id> --root <dir>
+#                                                                     # no installation yet: see --fill below
 #   scripts/check-mothership-proxy-image-path.sh --resolve <ref>      # the node's resolution of one ref
 #   scripts/check-mothership-proxy-image-path.sh --self-test          # stand-in registry and a fixture kit
 # Needs bash, jq, yq (v4), helm and Go (the list and the probe), curl (self-test).
-# Env: PROBE_PARALLEL (4), PROBE_TIMEOUT (25s), PROBE_FILL_WAIT (10m),
+# Env: PROBE_PARALLEL (4), PROBE_TIMEOUT (25s: an answer later than this was a fill), PROBE_FILL_WAIT (10m),
 #      PROBE_FILL_EVERY (20s), PROBE_FILL_MAX_BYTES (16777216),
 #      ORIGIN_REGISTRY_URL (https://harbor.openova.io),
 #      MIRROR_TF, CLOUDINIT, HARBOR_ROBOT_USER,
@@ -151,6 +162,12 @@
 # that --root stands on. A list that does not is refused (exit 2) and never
 # replaced by one built here. A candidate staged before the train wrote lists has
 # none: the run says so and builds the list, from a tree of that candidate alone.
+# --fill (SOV-639): the same walk before any installation exists, run by the job
+# fill of release-train.yaml. Asking the cache for a layer is what fills it, so a
+# release that was walked once lies ready for the first create. The address is the
+# one the tree of --root gives a new installation (projectRegistry of its Huawei
+# adapter); the variables document is the one of the module's test with that
+# address in it. A name without a proxy at the parent keeps its own registry.
 # Exit: 0 every image resolved whole; 1 at least one failed; 2 nothing could be
 #       judged (no credential, no variables document, a source without image
 #       or with a line that is none, a list that could not be built).
@@ -167,13 +184,14 @@ PROBE_FILL_EVERY="${PROBE_FILL_EVERY:-20s}"
 PROBE_FILL_MAX_BYTES="${PROBE_FILL_MAX_BYTES:-16777216}"
 MIRROR_TF="${MIRROR_TF:-${REPO_ROOT}/infra/providers/huawei/main.tf}"
 MODULE_REL="$(dirname "${MIRROR_TF#"${REPO_ROOT}"/}")"   # the module folder, under the repository root
+CACHE_SOURCE="products/catalyst/bootstrap/api/internal/providers/huawei/origin_registry.go"
 FIRST_PARTY_RE='^(ghcr\.io|[a-z0-9.-]+/proxy-ghcr)/openova-io/'
 # An image reference: [host[:port]/]path[:tag][@sha256:digest]. Each part of the
 # path starts and ends with a letter or a digit, so a YAML document separator,
 # a flow collection or an unfilled placeholder is none.
 IMAGE_REF_RE='^([A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]+)?/)?[a-z0-9]+([._-]+[a-z0-9]+)*(/[a-z0-9]+([._-]+[a-z0-9]+)*)*(:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127})?(@sha256:[0-9a-f]{64})?$'
 
-IMAGES_FILE=""; MODE="probe"; RESOLVE_REF=""; FIRST_PARTY=0; LIST_ROOT="$REPO_ROOT"
+IMAGES_FILE=""; MODE="probe"; RESOLVE_REF=""; FIRST_PARTY=0; FILL=0; LIST_ROOT="$REPO_ROOT"
 LIST_SOURCES="kit raw org k3s phase0"; RELEASE=""; RELEASE_LIST=""
 while [ $# -gt 0 ]; do
   case "$1" in
@@ -181,6 +199,7 @@ while [ $# -gt 0 ]; do
     --parallel) PROBE_PARALLEL="${2:?--parallel needs N}"; shift 2 ;;
     --list-only) MODE="list"; shift ;;
     --first-party) FIRST_PARTY=1; shift ;;
+    --fill) FILL=1; shift ;;
     --root) LIST_ROOT="$(cd "${2:?--root needs a folder}" && pwd)" || exit 2; shift 2 ;;
     --sources) LIST_SOURCES="${2:?--sources needs a list}"; shift 2 ;;
     --release) RELEASE="${2:?--release needs a candidate id}"; shift 2 ;;
@@ -248,6 +267,13 @@ hosted_rewrites() {
        r && /^    "[^"]*" = \{$/ {h = $1; next}
        r && /^      "/ {s = $0; sub(/^ +/, "", s); i = index(s, "\" "); v = substr(s, i + 1); sub(/^ *= */, "", v); print "[" h "," substr(s, 1, i) "," v "]"}' "$1" \
     | jq -s -e 'reduce .[] as $x ({}; .[$x[0]][$x[1]] = $x[2])'
+}
+
+# fill_document <document.json> <address> — the document of a new installation
+# whose machines pull through the cache at <address>.
+fill_document() {
+  jq -e --arg a "$2" '(.ORIGIN_PROXY_ENDPOINTS_JSON | fromjson) as $e | ($e["ghcr.io"] // error("no ghcr.io")) as $parent
+    | .ORIGIN_PROXY_ENDPOINTS_JSON = ($e | with_entries(.value = (if .value == $parent then $a else "https://" + .key end)) | tojson)' "$1"
 }
 
 # node_map <document.json> <main.tf> [1] — the node registry map (`mirrors`)
@@ -538,6 +564,23 @@ if [ "$MODE" = "self-test" ]; then
   expect "  the /v2/ ping the old check trusted answers 200 all the same" 0 0 "^200$" "$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:${fport}/v2/")"
   out="$(pr ghcr.io/filling/app:1)"; rc=$?
   expect "layers not cached yet, then filled -> PASS, and it says so" 0 "$rc" "^PASS ghcr.io/filling/app:1 .*(was not cached yet: filled after" "$out"
+  out="$(PROBE_TIMEOUT=500ms pr ghcr.io/slowfill/app:1)"; rc=$?
+  expect "a layer answered only once the cache fetched it -> held, PASS, and it says so" 0 "$rc" "^PASS ghcr.io/slowfill/app:1 .*(was still filling: answered after" "$out"
+  out="$(PROBE_TIMEOUT=500ms PROBE_FILL_WAIT=1s pr ghcr.io/neveranswer/app:1)"; rc=$?
+  expect "a layer not answered within the fill time -> STILL FILLING" 1 "$rc" "^IMAGE-PATH FAIL 1/1: ghcr.io/neveranswer/app:1 (STILL FILLING)$" "$out"
+  fr="${WORK}/fill-root"; mkdir -p "$fr/$(dirname "$CACHE_SOURCE")"
+  fill() { printf '%s\n' "$@" > "${WORK}/fill-images"
+    env -u HW_TFVARS HARBOR_ROBOT_USER='robot$openova-bot' HARBOR_ROBOT_TOKEN=stub-node-token bash "$0" --fill --root "$fr" --images "${WORK}/fill-images" 2>&1; }
+  echo "const projectRegistry = \"http://127.0.0.1:${fport}\"" > "$fr/$CACHE_SOURCE"
+  out="$(fill ghcr.io/healthy/app:16)"; rc=$?
+  expect "--fill walks the cache the tree names, without a document of an installation" 0 "$rc" "^IMAGE-PATH PASS 1 images" "$out"
+  out="$(fill ghcr.io/healthy/app:16 ghcr.io/openova-io/openova/gone:1)"; rc=$?
+  expect "  an image that the origin lacks is refused and named" 1 "$rc" "^IMAGE-PATH FAIL 1/2: ghcr.io/openova-io/openova/gone:1 (MISSING AT THE ORIGIN)$" "$out"
+  expect "  a name without a proxy at the parent keeps its own registry" 0 0 "^https://xpkg.upbound.io http://c.example.test$" \
+    "$(fill_document "$HWDOC" http://c.example.test | jq -r '.ORIGIN_PROXY_ENDPOINTS_JSON | fromjson | .["xpkg.upbound.io"] + " " + .["quay.io"]')"
+  echo "package huawei" > "$fr/$CACHE_SOURCE"
+  out="$(fill ghcr.io/healthy/app:16)"; rc=$?
+  expect "  a tree that names no cache -> exit 2, no pass" 2 "$rc" "^IMAGE-PATH FAIL 0/0: no address of the cache" "$out"
   out="$(PROBE_FILL_WAIT=2s pr ghcr.io/neverfill/app:1)"; rc=$?
   expect "layers not cached yet and never filled -> FAIL" 1 "$rc" "^IMAGE-PATH FAIL 1/1: ghcr.io/neverfill/app:1 (NEVER FILLED)$" "$out"
   out="$(PROBE_FILL_WAIT=1s pr ghcr.io/getfill/app:1)"; rc=$?
@@ -899,7 +942,7 @@ EOF
   expect "a source that yields no image FAILS the list" 2 "$rc" "^IMAGE-PATH FAIL 0/0: the source 'k3s' yielded no image" "$out"
   echo ""
   if [ "$st_fail" -ne 0 ]; then echo "SELF-TEST FAILED — the image-path check is broken." >&2; exit 1; fi
-  echo "SELF-TEST PASSED — builds the map the modules build, walks index, child, config and every layer with the node's login, waits for a blob that is not cached yet, fills at once by a GET at the origin registry itself a blob only a GET fills (within its byte bound), says what it leaves unfilled by design, and never sends that GET to a registry the origin proxies, names a damaged cache entry and a first-party image missing at the origin, refuses to run without a credential, lists one image of each source, and fails a list that holds a line that is not an image reference, fetches the parts of a chart once for all sets of values, and reads the list signed with a release, refusing one whose signature, candidate or commit does not fit."
+  echo "SELF-TEST PASSED — builds the map the modules build, walks index, child, config and every layer with the node's login, waits for a blob that is not cached yet and holds the request of one the cache is still fetching, walks the cache of a new installation before one exists, fills at once by a GET at the origin registry itself a blob only a GET fills (within its byte bound), says what it leaves unfilled by design, and never sends that GET to a registry the origin proxies, names a damaged cache entry and a first-party image missing at the origin, refuses to run without a credential, lists one image of each source, and fails a list that holds a line that is not an image reference, fetches the parts of a chart once for all sets of values, and reads the list signed with a release, refusing one whose signature, candidate or commit does not fit."
   exit 0
 fi
 
@@ -923,6 +966,14 @@ fi
 # ─── The node's resolution table ──────────────────────────────────────────
 # The map the module builds from the installation's own variables document,
 # in its pre-fire view.
+if [ "$FILL" = "1" ]; then
+  cache="$(sed -n -E 's/^const projectRegistry = "(https?:\/\/[^"\/]+)"$/\1/p' "${LIST_ROOT}/${CACHE_SOURCE}" 2>/dev/null)"
+  [ -n "$cache" ] || { echo "IMAGE-PATH FAIL 0/0: no address of the cache (projectRegistry) in ${CACHE_SOURCE} of the tree given by --root"; exit 2; }
+  tftest_document "$(dirname "$MIRROR_TF")/tests/multi_region.tftest.hcl" > "${WORK}/module-doc.json" \
+    && fill_document "${WORK}/module-doc.json" "$cache" | jq -s -e '{variables: (.[0] | objects)}' > "${WORK}/fill.json" \
+    || { echo "IMAGE-PATH FAIL 0/0: could not build the variables document of a new installation from the module's test"; exit 2; }
+  HW_TFVARS="${WORK}/fill.json"
+fi
 [ -n "${HW_TFVARS:-}" ] && [ -s "${HW_TFVARS}" ] \
   || { echo "IMAGE-PATH FAIL 0/0: no variables document (set HW_TFVARS to the installation's tofu.auto.tfvars.json; the node registry map is built from its .variables)"; exit 2; }
 jq -e '.variables | objects' "$HW_TFVARS" > "${WORK}/variables.json" 2>/dev/null \
