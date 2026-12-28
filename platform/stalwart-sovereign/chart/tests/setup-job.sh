@@ -257,19 +257,13 @@ pin_ok() { # <work dir>: the pin the stand-in holds maps mail.<fqdn> to the Serv
 }
 
 dkim_why() { # <work dir>: prints why the stored public keys are not the ones of the stand-in, or nothing
-  python3 - "$1/fake" <<'PY' || true
-import json, pathlib, sys
-fake, fqdn = pathlib.Path(sys.argv[1]), "render-test.example.test"
-try:
-    got = json.loads(json.loads((fake / "dkim-json").read_text())["data"]["dkim.json"])
-    want = {"domain": fqdn, "records": [
-        {"selector": s, "value": "v=DKIM1; k=%s; h=sha256; p=%s" % (k, (fake / ("key-%s-%s" % (k, fqdn))).read_text())}
-        for k, s in (("rsa", "a"), ("ed25519", "b"))]}
-    if got != want:
-        print("dkim.json holds other records than the two keys of the server")
-except Exception as e:
-    print("dkim.json cannot be read: %s" % type(e).__name__)
-PY
+  local f="$1/fake" d=render-test.example.test
+  jq -e --arg d "$d" --arg rsa "$(cat "$f/key-rsa-$d" 2>/dev/null)" --arg ed "$(cat "$f/key-ed25519-$d" 2>/dev/null)" '
+      (.data["dkim.json"] | fromjson) == {domain: $d, records: [
+        {selector: "a", value: "v=DKIM1; k=rsa; h=sha256; p=\($rsa)"},
+        {selector: "b", value: "v=DKIM1; k=ed25519; h=sha256; p=\($ed)"}]}
+      and $rsa != "" and $ed != ""' "$f/dkim-json" >/dev/null 2>&1 \
+    || echo "dkim.json cannot be read, or holds other records than the two keys of the server"
 }
 
 behaviour() { # <rendered file>; prints one line per failed rule
