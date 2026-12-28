@@ -7,7 +7,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"math/rand/v2"
 	"os"
 	"time"
 
@@ -116,12 +115,7 @@ func (l Loop) Run() {
 // pauseAfter doubles the pause with each hand-over that failed, up to maxPause,
 // and adds up to a fifth so that several records do not come back together.
 func pauseAfter(interval time.Duration, failures int) time.Duration {
-	pause := interval
-	for ; failures > 0 && pause < maxPause; failures-- {
-		pause *= 2
-	}
-	pause = min(pause, maxPause)
-	return pause + rand.N(pause/5+1) //nolint:gosec // spreads retries, guards nothing
+	return lifecycle.Backoff(interval, maxPause, failures)
 }
 
 // Missing applies the bar to one census: every release that is not suspended is
@@ -131,6 +125,19 @@ func Missing(ready, total int) string {
 		return fmt.Sprintf("%d of %d releases are Ready; every one has to be, and at least %d", ready, total, minReady)
 	}
 	return ""
+}
+
+// ResumeInstallation goes on with the delivery of the installation document
+// after a restart, once the cache lists the regions. The caller builds the loop
+// when it runs, not when it is queued: the restore of the records comes before
+// the cluster cache. Without a cache the record keeps what is owed.
+func ResumeInstallation(loop lifecycle.InstallationLoop) {
+	if !loop.HasClusters() {
+		loop.Log.Warn("cloud-installation: this process has no cluster cache; the delivery stays owed", "id", loop.ID)
+		return
+	}
+	AwaitClusters(loop.Clusters.Clusters, loop.ID, len(loop.Request().Regions))
+	loop.Run(nil)
 }
 
 // AwaitClusters waits, at most two minutes, until the cache lists every region

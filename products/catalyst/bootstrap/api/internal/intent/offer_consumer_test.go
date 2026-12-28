@@ -3,12 +3,9 @@ package intent
 import (
 	"context"
 	"encoding/json"
-	"fmt"
 	"io"
 	"log/slog"
-	"net"
 	"os"
-	"os/exec"
 	"strings"
 	"sync"
 	"testing"
@@ -119,24 +116,11 @@ func TestHandleOfferEvent(t *testing.T) {
 	step("version 4", ce, true, "1,3,4", 4)
 }
 
-// startJetStream runs the server of the chart
-// (natstest.Binary) with the stream CATALYST_ORG, and returns its URL.
+// startJetStream runs the server of the chart with the stream CATALYST_ORG, and returns its URL.
 func startJetStream(t *testing.T) string {
 	t.Helper()
-	bin := natstest.Binary(t)
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	url := fmt.Sprintf("nats://%s", l.Addr())
-	port := fmt.Sprint(l.Addr().(*net.TCPAddr).Port)
-	_ = l.Close()
-	srv := &exec.Cmd{Path: bin, Args: []string{bin, "-js", "-a", "127.0.0.1", "-p", port, "-sd", t.TempDir()}}
-	if err := srv.Start(); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = srv.Process.Kill(); _ = srv.Wait() })
-	nc, err := nats.Connect(url, nats.RetryOnFailedConnect(true), nats.Timeout(time.Second))
+	url := natstest.Start(t, t.TempDir()).URL
+	nc, err := nats.Connect(url)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -144,12 +128,7 @@ func startJetStream(t *testing.T) string {
 	js, _ := jetstream.New(nc)
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 	defer cancel()
-	for {
-		if _, err = js.CreateStream(ctx, jetstream.StreamConfig{Name: natsbus.StreamCatalystOrg, Subjects: []string{"catalyst.>"}}); err == nil || ctx.Err() != nil {
-			break
-		}
-	}
-	if err != nil {
+	if _, err = js.CreateStream(ctx, jetstream.StreamConfig{Name: natsbus.StreamCatalystOrg, Subjects: []string{"catalyst.>"}}); err != nil {
 		t.Fatalf("the stream %s: %v", natsbus.StreamCatalystOrg, err)
 	}
 	return url

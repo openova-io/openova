@@ -229,13 +229,14 @@ export async function ticksOf(app: string, since = '5m'): Promise<string[]> {
 
 /**
  * kcadm.sh in the identity provider's Pod of region a (keycloak/keycloak-0), signed in to the master
- * realm with the administrator credential the Pod holds, as the gate workflow's own kc() does. The
- * answer of a get, parsed.
+ * realm with the administrator credential the Pod holds, in the file its KC_BOOTSTRAP_ADMIN_PASSWORD_FILE
+ * names, as the gate workflow's own kc() does. The answer of a get, parsed.
  */
 export async function kcadm<T>(args: string[]): Promise<T> {
   const script = 'c=/tmp/kcadm-gate.config; k=/opt/bitnami/keycloak/bin/kcadm.sh; ' +
+    'p="$(cat "$KC_BOOTSTRAP_ADMIN_PASSWORD_FILE")" || exit 1; ' +
     '"$k" config credentials --config "$c" --server http://localhost:8080 --realm master --user admin ' +
-    '--password "$(cat /opt/bitnami/keycloak/secrets/admin-password)" >/dev/null || exit 1; exec "$k" "$@" --config "$c"'
+    '--password "$p" >/dev/null || exit 1; exec "$k" "$@" --config "$c"'
   const out = await kube('a', ['-n', 'keycloak', 'exec', 'keycloak-0', '-c', 'keycloak', '--', 'sh', '-c', script, 'sh', ...args], 180_000)
   return JSON.parse(out) as T
 }
