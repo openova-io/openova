@@ -2,9 +2,14 @@ package store
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
+	"sort"
 
 	"go.mongodb.org/mongo-driver/v2/bson"
+	"go.mongodb.org/mongo-driver/v2/mongo"
+	"go.mongodb.org/mongo-driver/v2/mongo/options"
 )
 
 // Outgoing is an event that a state change of this service owes the broker.
@@ -22,6 +27,11 @@ type Outgoing struct {
 	// ID is the event's own id. The broker drops a second copy by it, and a
 	// send clears only the event it sent.
 	ID string `bson:"id"`
+	// Org is the Organization the event is about. The events of one
+	// Organization leave in the order of Seq.
+	Org string `bson:"org"`
+	// Seq is the event's place among the Organization's events (NextSequence).
+	Seq int64 `bson:"seq"`
 	// Body is the event as it goes out.
 	Body []byte `bson:"body"`
 }
@@ -38,6 +48,8 @@ const (
 	// It is apart from the start, so that an end never replaces a start that
 	// still waits.
 	ProvisionOutgoingEnd Slot = "outgoing_end"
+	// IncomingAnswer holds the answer to an incoming event (Incoming).
+	IncomingAnswer Slot = "answer"
 )
 
 // Pending is one event that still waits, with the record it waits in.
@@ -46,6 +58,9 @@ type Pending struct {
 	Slot     Slot
 	Event    Outgoing
 }
+
+// ErrNoRecord is returned for a change of a record that does not exist.
+var ErrNoRecord = errors.New("store: the record does not exist")
 
 // withoutOutgoing is what an ordinary update writes: the slots are left out of
 // the write. A record read a moment ago may still carry an event that has
@@ -62,29 +77,81 @@ func (p *Provision) withoutOutgoing() *Provision {
 	return &c
 }
 
-// EndJob writes the Job and, in the same write, the event that announces its end.
-func (s *Store) EndJob(ctx context.Context, id string, j *Job, out Outgoing) error {
-	c := j.withoutOutgoing()
-	c.Outgoing = &out
-	return s.setJob(ctx, id, j, c)
+// NextSequence gives the next number of the Organization's outgoing events.
+// The caller takes it right before the write that stores the event, and lets
+// no other write of that Organization come between.
+func (s *Store) NextSequence(ctx context.Context, org string) (int64, error) {
+	var counter struct {
+		Last int64 `bson:"last"`
+	}
+	err := s.db.Collection("outgoing_sequences").FindOneAndUpdate(ctx,
+		bson.D{{Key: "_id", Value: org}},
+		bson.D{{Key: "$inc", Value: bson.D{{Key: "last", Value: int64(1)}}}},
+		options.FindOneAndUpdate().SetUpsert(true).SetReturnDocument(options.After),
+	).Decode(&counter)
+	if err != nil {
+		return 0, fmt.Errorf("store: next sequence of %s: %w", org, err)
+	}
+	return counter.Last, nil
 }
 
-// EndProvision writes the Provision and, in the same write, the event that
-// announces its end.
+// EndJob writes the Job and, in the same write, the event that announces its
+// end. When the write arrives and only its confirmation is lost, the caller
+// comes again: the Job then remembers the event's id, and nothing is written a
+// second time, also when the event has been sent and cleared since.
+func (s *Store) EndJob(ctx context.Context, id string, j *Job, out Outgoing) error {
+	c := j.withoutOutgoing()
+	c.Outgoing, c.Announced = &out, out.ID
+	c.UpdatedAt = nowUTC()
+	j.UpdatedAt = c.UpdatedAt
+	return endOnce(ctx, s.jobs(), id, out.ID, c)
+}
+
+// EndProvision is EndJob for a Provision.
 func (s *Store) EndProvision(ctx context.Context, id string, p *Provision, out Outgoing) error {
 	c := p.withoutOutgoing()
-	c.OutgoingEnd = &out
-	return s.setProvision(ctx, id, p, c)
+	c.OutgoingEnd, c.Announced = &out, out.ID
+	c.UpdatedAt = nowUTC()
+	p.UpdatedAt = c.UpdatedAt
+	return endOnce(ctx, s.provisions(), id, out.ID, c)
+}
+
+func endOnce(ctx context.Context, col *mongo.Collection, id, eventID string, doc any) error {
+	res, err := col.UpdateOne(ctx,
+		bson.D{{Key: "_id", Value: id}, {Key: "announced", Value: bson.D{{Key: "$ne", Value: eventID}}}},
+		bson.D{{Key: "$set", Value: doc}},
+	)
+	if err != nil {
+		return fmt.Errorf("store: end %s %s: %w", col.Name(), id, err)
+	}
+	if res.MatchedCount > 0 {
+		return nil
+	}
+	n, err := col.CountDocuments(ctx, bson.D{{Key: "_id", Value: id}})
+	if err != nil {
+		return fmt.Errorf("store: end %s %s: %w", col.Name(), id, err)
+	}
+	if n == 0 {
+		return fmt.Errorf("end %s %s: %w", col.Name(), id, ErrNoRecord)
+	}
+	return nil
+}
+
+func (s *Store) slotCollection(slot Slot) *mongo.Collection {
+	switch slot {
+	case JobOutgoing:
+		return s.jobs()
+	case IncomingAnswer:
+		return s.incoming()
+	default:
+		return s.provisions()
+	}
 }
 
 // ClearOutgoing removes a sent event from its record. It names the event, so
 // it never removes another one that took the slot since. No match is no error.
 func (s *Store) ClearOutgoing(ctx context.Context, p Pending) error {
-	col := s.provisions()
-	if p.Slot == JobOutgoing {
-		col = s.jobs()
-	}
-	_, err := col.UpdateOne(ctx,
+	_, err := s.slotCollection(p.Slot).UpdateOne(ctx,
 		bson.D{{Key: "_id", Value: p.RecordID}, {Key: string(p.Slot) + ".id", Value: p.Event.ID}},
 		bson.D{{Key: "$unset", Value: bson.D{{Key: string(p.Slot), Value: ""}}}},
 	)
@@ -94,48 +161,36 @@ func (s *Store) ClearOutgoing(ctx context.Context, p Pending) error {
 	return nil
 }
 
-// ListOutgoing returns every event that still waits. The service reads it once
-// when it starts: an event an earlier process stored and never sent.
-func (s *Store) ListOutgoing(ctx context.Context) ([]Pending, error) {
+// ListOutgoing returns the events of the Organization that still wait, oldest
+// first; an empty org returns those of every Organization. An entry that
+// cannot be read is logged and left out: it must not hold back the others.
+func (s *Store) ListOutgoing(ctx context.Context, org string) ([]Pending, error) {
 	var pending []Pending
-	add := func(id string, slot Slot, out *Outgoing) {
-		if out != nil {
-			pending = append(pending, Pending{RecordID: id, Slot: slot, Event: *out})
+	for _, slot := range []Slot{ProvisionOutgoingStart, ProvisionOutgoingEnd, JobOutgoing, IncomingAnswer} {
+		filter := bson.D{{Key: string(slot), Value: bson.D{{Key: "$exists", Value: true}}}}
+		if org != "" {
+			filter = bson.D{{Key: string(slot) + ".org", Value: org}}
 		}
-	}
-	waits := func(slot Slot) bson.D {
-		return bson.D{{Key: string(slot), Value: bson.D{{Key: "$exists", Value: true}}}}
-	}
-
-	// The start comes before the end of the same Provision.
-	for _, slot := range []Slot{ProvisionOutgoingStart, ProvisionOutgoingEnd} {
-		cursor, err := s.provisions().Find(ctx, waits(slot))
+		cursor, err := s.slotCollection(slot).Find(ctx, filter,
+			options.Find().SetProjection(bson.D{{Key: string(slot), Value: 1}}))
 		if err != nil {
-			return nil, fmt.Errorf("store: list outgoing of provisions: %w", err)
+			return nil, fmt.Errorf("store: list %s events: %w", slot, err)
 		}
-		var provisions []Provision
-		if err := cursor.All(ctx, &provisions); err != nil {
-			return nil, fmt.Errorf("store: decode outgoing of provisions: %w", err)
-		}
-		for i := range provisions {
-			if slot == ProvisionOutgoingStart {
-				add(provisions[i].ID, slot, provisions[i].OutgoingStart)
-			} else {
-				add(provisions[i].ID, slot, provisions[i].OutgoingEnd)
+		for cursor.Next(ctx) {
+			p := Pending{Slot: slot}
+			p.RecordID, _ = cursor.Current.Lookup("_id").StringValueOK()
+			if err := cursor.Current.Lookup(string(slot)).Unmarshal(&p.Event); err != nil || p.RecordID == "" {
+				slog.Error("a stored outgoing event cannot be read; it stays in its record", "record", p.RecordID, "slot", slot, "error", err)
+				continue
 			}
+			pending = append(pending, p)
+		}
+		err = cursor.Err()
+		_ = cursor.Close(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("store: list %s events: %w", slot, err)
 		}
 	}
-
-	cursor, err := s.jobs().Find(ctx, waits(JobOutgoing))
-	if err != nil {
-		return nil, fmt.Errorf("store: list outgoing of jobs: %w", err)
-	}
-	var jobs []Job
-	if err := cursor.All(ctx, &jobs); err != nil {
-		return nil, fmt.Errorf("store: decode outgoing of jobs: %w", err)
-	}
-	for i := range jobs {
-		add(jobs[i].ID, JobOutgoing, jobs[i].Outgoing)
-	}
+	sort.SliceStable(pending, func(i, j int) bool { return pending[i].Event.Seq < pending[j].Event.Seq })
 	return pending, nil
 }

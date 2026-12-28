@@ -10,6 +10,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"strings"
 	"sync"
@@ -92,7 +93,7 @@ func (m *memJobs) UpdateJob(_ context.Context, id string, j *store.Job) error {
 	defer m.mu.Unlock()
 	if old := m.find(id); old != nil {
 		c := copyJob(j)
-		c.CreatedAt, c.UpdatedAt, c.Outgoing = old.CreatedAt, time.Now().UTC(), old.Outgoing
+		c.CreatedAt, c.UpdatedAt, c.Outgoing, c.Announced = old.CreatedAt, time.Now().UTC(), old.Outgoing, old.Announced
 		m.byKey[old.IdempotencyKey] = c
 	}
 	return nil
@@ -105,9 +106,15 @@ func (m *memJobs) EndJob(ctx context.Context, id string, j *store.Job, out store
 		m.mu.Unlock()
 		return errors.New("the database is away")
 	}
-	if old := m.find(id); old != nil {
-		old.Outgoing = &out
+	old := m.find(id)
+	if old == nil || old.Announced == out.ID {
+		m.mu.Unlock()
+		if old == nil {
+			return fmt.Errorf("Job %s: %w", id, store.ErrNoRecord)
+		}
+		return nil
 	}
+	old.Outgoing, old.Announced = &out, out.ID
 	m.mu.Unlock()
 	return m.UpdateJob(ctx, id, j)
 }
@@ -176,7 +183,7 @@ type day2Rig struct {
 func newDay2Rig(t *testing.T, answers ...answer) *day2Rig {
 	a, api := sequenceClient(t, answers...)
 	r := &day2Rig{a: a, api: api, jobs: newMemJobs(), pub: &recordingPublisher{}}
-	r.h = &Handler{OrganizationAPI: a, Jobs: r.jobs, Producer: r.pub}
+	r.h = withOutbox(&Handler{OrganizationAPI: a, Jobs: r.jobs, Producer: r.pub})
 	return r
 }
 

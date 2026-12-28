@@ -116,7 +116,7 @@ func apiHarness(t *testing.T, status int, answer string) (*Handler, *fakeCatalys
 		SovereignFQDN:    "test.omani.works",
 		OrganizationAPI:  &OrganizationAPI{URL: srv.URL, TokenFile: token},
 	}
-	return h, api, pub
+	return withOutbox(h), api, pub
 }
 
 func tenantCreatedEvent(t *testing.T, p tenantCreatedPayload) *events.Event {
@@ -237,7 +237,9 @@ func TestTenantCreated_ThePlanIsNeverGuessed(t *testing.T) {
 		t.Fatalf("a refused plan is acked: %v", err)
 	}
 	p.PlanID = " L "
-	_ = h.handleTenantCreated(context.Background(), tenantCreatedEvent(t, p))
+	second := tenantCreatedEvent(t, p)
+	second.ID = "evt-2"
+	_ = h.handleTenantCreated(context.Background(), second)
 	calls := api.calls()
 	if len(calls) != 2 || calls[0].body["planSlug"] != "8d1f-unknown-uuid" || calls[1].body["planSlug"] != "l" {
 		t.Fatalf("plans sent = %v", calls)
@@ -248,7 +250,7 @@ func TestTenantCreated_ThePlanIsNeverGuessed(t *testing.T) {
 // that fails the rule or no owner: acked with the failure event, no call.
 func TestTenantCreated_RefusedInputMakesNoCall(t *testing.T) {
 	h, api, pub := apiHarness(t, http.StatusCreated, `{}`)
-	if err := h.handleTenantCreated(context.Background(), &events.Event{ID: "e", Type: "tenant.created", Data: json.RawMessage(`{not-json`)}); err != nil {
+	if err := h.handleTenantCreated(context.Background(), &events.Event{ID: "e", Type: "tenant.created", Data: json.RawMessage(`"no object"`)}); err != nil {
 		t.Fatalf("malformed payload: %v", err)
 	}
 	for _, p := range []tenantCreatedPayload{
@@ -257,7 +259,9 @@ func TestTenantCreated_RefusedInputMakesNoCall(t *testing.T) {
 		{ID: "t", Slug: "very-long-slug-" + strings.Repeat("x", 50), OwnerEmail: "o@x.example", PlanID: "s"},
 		{ID: "t", Slug: "acme", OwnerEmail: "", PlanID: "s"},
 	} {
-		if err := h.handleTenantCreated(context.Background(), tenantCreatedEvent(t, p)); err != nil {
+		event := tenantCreatedEvent(t, p)
+		event.ID = "e-" + p.Slug + p.OwnerEmail // another event each
+		if err := h.handleTenantCreated(context.Background(), event); err != nil {
 			t.Fatalf("%+v: %v", p, err)
 		}
 	}

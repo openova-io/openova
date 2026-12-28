@@ -92,10 +92,15 @@ func driveToDeletion(t *testing.T, r *Reconciler) {
 
 // TestReconcile_Delete_PublishesTenantDeleted pins behavior #1: the deletion
 // branch publishes a tenant.deleted event on the canonical subject with the
-// Org slug in both the tenant_id and the {id, slug} payload.
+// Org slug in both the tenant_id and the {id, slug} payload, and with the id of
+// its tenant, which tells it from a new Organization of the same name.
 func TestReconcile_Delete_PublishesTenantDeleted(t *testing.T) {
 	t.Parallel()
 	org := sampleOrg()
+	if org.Labels == nil {
+		org.Labels = map[string]string{}
+	}
+	org.Labels[orgTenantIDLabel] = "org-9c21"
 	r, _, _ := makeReconciler(t, org)
 	fp := &fakeTenantEventPublisher{}
 	r.TenantEventPublisher = fp
@@ -126,14 +131,18 @@ func TestReconcile_Delete_PublishesTenantDeleted(t *testing.T) {
 		t.Errorf("event tenant_id = %q, want acme", ev.TenantID)
 	}
 	var payload struct {
-		ID   string `json:"id"`
-		Slug string `json:"slug"`
+		ID       string `json:"id"`
+		Slug     string `json:"slug"`
+		TenantID string `json:"tenant_id"`
 	}
 	if err := json.Unmarshal(ev.Data, &payload); err != nil {
 		t.Fatalf("unmarshal event data: %v", err)
 	}
 	if payload.Slug != "acme" {
 		t.Errorf("payload.slug = %q, want acme (the provisioning consumer keys teardown off slug)", payload.Slug)
+	}
+	if payload.TenantID != "org-9c21" {
+		t.Errorf("payload.tenant_id = %q, want org-9c21, the Organization's label", payload.TenantID)
 	}
 	if payload.ID == "" {
 		t.Errorf("payload.id must be non-empty (envelope shape parity with tenant-service)")

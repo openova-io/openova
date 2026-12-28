@@ -113,21 +113,23 @@ func (h *Handler) recordRefusedApplications(ctx context.Context, data tenantCrea
 			"action":     "install",
 			"error":      sentence,
 		})
-		end, err := newAnnouncement(job.ID, store.JobOutgoing, event, err)
+		// The Job is created with its event: a later delivery of the order that
+		// finds the Job needs not announce it.
+		end, err := newAnnouncement(data.ID, event, err, func(ctx context.Context, out store.Outgoing) error {
+			job.Outgoing = &out
+			return h.jobs().CreateJobIfAbsent(ctx, job)
+		})
 		if err != nil {
 			return err
 		}
-		// The Job is created with its event: a later delivery of the order that
-		// finds the Job needs not announce it.
-		job.Outgoing = &end.pending.Event
-		err = h.jobs().CreateJobIfAbsent(ctx, job)
+		err = h.record(ctx, end)
 		if errors.Is(err, store.ErrJobExists) {
 			continue // recorded by an earlier delivery of the same order
 		}
 		if err != nil {
 			return fmt.Errorf("record the refused Application %s of %s: %w", r.Name, data.Slug, err)
 		}
-		h.announce(ctx, end)
+		h.send(ctx, data.ID)
 	}
 	return nil
 }

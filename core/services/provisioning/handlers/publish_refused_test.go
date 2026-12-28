@@ -234,10 +234,12 @@ func (r *organizationRecords) has(id string) bool {
 }
 
 // organizationsFake is catalyst-api with a memory: what exists is not created
-// twice and what is gone is not removed twice. The slug "refused" is refused.
+// twice, what is gone is not removed twice, and a removal that names another
+// tenant than the one that holds the slug removes nothing. The slug "refused"
+// is refused.
 type organizationsFake struct {
 	mu       sync.Mutex
-	exists   map[string]bool
+	exists   map[string]string // the tenant that holds each slug
 	created  int
 	removed  int
 	requests int
@@ -249,7 +251,8 @@ func (f *organizationsFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	f.requests++
 	if r.Method == http.MethodDelete {
 		slug := strings.TrimPrefix(r.URL.Path, internalOrganizationsPath+"/")
-		if !f.exists[slug] {
+		holder, held := f.exists[slug]
+		if q := r.URL.Query(); !held || q.Has("tenant") && q.Get("tenant") != holder {
 			_, _ = io.WriteString(w, `{"status":"absent"}`)
 			return
 		}
@@ -259,29 +262,37 @@ func (f *organizationsFake) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var body struct {
-		Slug string `json:"slug"`
+		Slug     string `json:"slug"`
+		TenantID string `json:"tenantID"`
 	}
 	_ = json.NewDecoder(r.Body).Decode(&body)
 	switch {
 	case body.Slug == "refused":
 		w.WriteHeader(http.StatusUnprocessableEntity)
 		_, _ = io.WriteString(w, `{"error":"plan-unknown"}`)
-	case f.exists[body.Slug]:
+	case f.exists[body.Slug] != "":
 		_, _ = io.WriteString(w, `{"status":"already-accepted"}`)
 	default:
-		f.exists[body.Slug] = true
+		f.exists[body.Slug] = body.TenantID
 		f.created++
 		w.WriteHeader(http.StatusCreated)
 		_, _ = io.WriteString(w, `{"status":"committed","complete":true}`)
 	}
 }
 
-func organizationsRig(t *testing.T, b *testBroker, existing ...string) (*Handler, *organizationsFake) {
+func (f *organizationsFake) counts() (created, removed, requests int) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.created, f.removed, f.requests
+}
+
+// organizationsRig: existing holds the tenant of each slug that is taken.
+func organizationsRig(t *testing.T, b *testBroker, existing map[string]string) (*Handler, *organizationsFake) {
 	t.Helper()
 	clearK8sEnv(t)
-	api := &organizationsFake{exists: map[string]bool{}}
-	for _, slug := range existing {
-		api.exists[slug] = true
+	api := &organizationsFake{exists: map[string]string{}}
+	for slug, tenant := range existing {
+		api.exists[slug] = tenant
 	}
 	srv := httptest.NewServer(api)
 	t.Cleanup(srv.Close)
@@ -293,10 +304,10 @@ func organizationsRig(t *testing.T, b *testBroker, existing ...string) (*Handler
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &Handler{
+	return withOutbox(&Handler{
 		Producer: pub, AppsParentDomain: "example.test", SovereignFQDN: "sovereign.example.test",
 		OrganizationAPI: &OrganizationAPI{URL: srv.URL, TokenFile: token}, Jobs: newMemJobs(),
-	}, api
+	}), api
 }
 
 // eventually waits for ok and says whether it came.
@@ -309,13 +320,14 @@ func eventually(limit time.Duration, ok func() bool) bool {
 	return ok()
 }
 
-// TestPublishRefused_TheIncomingEventComesAgain — every event that is answered
-// with an event: while the broker refuses the answer the incoming event is not
-// acknowledged, and when it accepts again the answer leaves once. The removed
-// Organization's record in the tenant service is then gone.
-func TestPublishRefused_TheIncomingEventComesAgain(t *testing.T) {
+// TestPublishRefused_TheAnswerIsKeptAndLeavesOnce — every event that is
+// answered with an event: while the broker refuses the answer it is stored
+// under the incoming event's id, the incoming event does its work once and is
+// acknowledged, and when the broker accepts again the answer leaves once. The
+// removed Organization's record in the tenant service is then gone.
+func TestPublishRefused_TheAnswerIsKeptAndLeavesOnce(t *testing.T) {
 	b := startBroker(t)
-	h, api := organizationsRig(t, b, "acme")
+	h, api := organizationsRig(t, b, map[string]string{"acme": "org-removed"})
 	records := b.tenantService("org-removed")
 
 	accepted, refused := orderPayload, orderPayload
@@ -342,22 +354,22 @@ func TestPublishRefused_TheIncomingEventComesAgain(t *testing.T) {
 		if !eventually(15*time.Second, func() bool { return len(seen.of(id)) > 0 }) {
 			t.Fatalf("%s was never delivered", id)
 		}
-		if seen.of(id)[0] == nil {
-			t.Errorf("%s was acknowledged although the broker refused its answer %q", id, answers[id])
+		if err := seen.of(id)[0]; err != nil {
+			t.Errorf("%s: %v, want it done with its answer stored", id, err)
 		}
+	}
+	if left, err := h.Outbox.ListOutgoing(context.Background(), ""); err != nil || len(left) != len(answers) {
+		t.Errorf("%d answers are stored (%v), want %d", len(left), err, len(answers))
 	}
 	if !records.has("org-removed") {
 		t.Fatal("the record went before the removal was announced")
 	}
 
+	b.run(h.RunSender)
 	b.accept()
 	for id, answer := range answers {
 		if !eventually(12*time.Second, func() bool { return b.stored()[answer] > 0 }) {
 			t.Errorf("%s: %q never left", id, answer)
-			continue
-		}
-		if !eventually(5*time.Second, func() bool { got := seen.of(id); return got[len(got)-1] == nil }) {
-			t.Errorf("%s is still not acknowledged: %v", id, seen.of(id))
 		}
 	}
 	if !eventually(5*time.Second, func() bool { return !records.has("org-removed") }) {
@@ -369,10 +381,8 @@ func TestPublishRefused_TheIncomingEventComesAgain(t *testing.T) {
 			t.Errorf("%s: %q is in the stream %d times, want 1", id, answer, stored[answer])
 		}
 	}
-	api.mu.Lock()
-	defer api.mu.Unlock()
-	if api.created != 1 || api.removed != 1 || api.requests < 6 {
-		t.Errorf("created %d, removed %d Organizations in %d requests, want 1 and 1 in at least 6", api.created, api.removed, api.requests)
+	if created, removed, requests := api.counts(); created != 1 || removed != 1 || requests != 3 {
+		t.Errorf("created %d, removed %d Organizations in %d requests, want 1 and 1 in 3", created, removed, requests)
 	}
 }
 
@@ -416,42 +426,36 @@ func captureLog(t *testing.T) *logLines {
 }
 
 // TestPublishRefused_PastTheLastDelivery — the broker refuses for longer than
-// the redeliveries last. The event is given up with an ERROR line that names
-// it, the Organization's record stays, and deleting the Organization once more
-// finishes the removal.
+// the redeliveries of an event last, and nothing but the service's own store
+// brings the answer back: it still leaves, and the ERROR line meanwhile names
+// the event, its type and its Organization.
 func TestPublishRefused_PastTheLastDelivery(t *testing.T) {
 	t.Setenv("EVENTS_NATS_MAX_DELIVER", "2")
 	lines := captureLog(t)
 	b := startBroker(t)
-	h, api := organizationsRig(t, b, "acme")
+	h, api := organizationsRig(t, b, map[string]string{"acme": "org-removed"})
 	records := b.tenantService("org-removed")
-	removal := map[string]string{"id": "org-removed", "slug": "acme"}
-	b.send("e-first", "tenant.deleted", "org-removed", removal)
+	b.send("e-first", "tenant.deleted", "org-removed", map[string]string{"id": "org-removed", "slug": "acme"})
 
 	b.refuse()
-	seen := b.consume(h)
-	if !eventually(15*time.Second, func() bool {
-		return lines.with("is given up", `"event_id":"e-first"`, "tenant.deleted", "org-removed") != ""
-	}) {
-		t.Errorf("the event is lost without an ERROR line that names it")
+	b.run(h.RunSender)
+	b.consume(h)
+	refused := func() bool {
+		return lines.with("an outgoing event is not delivered yet", "provision.tenant_removed", "org-removed", `"event_id":`) != ""
+	}
+	if !eventually(15*time.Second, refused) {
+		t.Error("no ERROR line names the answer that waits")
+	}
+	<-time.After(12 * time.Second) // longer than both deliveries
+	if !records.has("org-removed") || b.stored()["provision.tenant_removed org-removed"] != 0 {
+		t.Fatal("the removal was announced although the broker refused it")
 	}
 	b.accept()
-	<-time.After(7 * time.Second) // longer than the first redelivery delay
-	if got := seen.of("e-first"); len(got) != 2 {
-		t.Errorf("%d deliveries, want 2: %v", len(got), got)
+	if !eventually(30*time.Second, func() bool { return !records.has("org-removed") }) {
+		t.Error("the record is still in the tenant service: the answer never left")
 	}
-	if !records.has("org-removed") || b.stored()["provision.tenant_removed org-removed"] != 0 {
-		t.Error("the removal was announced after its event was given up")
-	}
-
-	b.send("e-again", "tenant.deleted", "org-removed", removal)
-	if !eventually(10*time.Second, func() bool { return !records.has("org-removed") }) {
-		t.Error("deleting the Organization once more did not finish the removal")
-	}
-	api.mu.Lock()
-	defer api.mu.Unlock()
-	if api.removed != 1 {
-		t.Errorf("the Organization was removed %d times, want 1", api.removed)
+	if _, removed, _ := api.counts(); removed != 1 {
+		t.Errorf("the Organization was removed %d times, want 1", removed)
 	}
 }
 
@@ -503,6 +507,7 @@ func TestPublishRefused_ARefusedChangeIsStillReported(t *testing.T) {
 	if err := r.deliver("k-1"); err != nil {
 		t.Fatal(err)
 	}
+	runSender(t, r.h)
 	pub.arrivesOnce(t, "provision.app_failed")
 	if j := r.jobs.get("k-1"); j == nil || j.Status != "failed" {
 		t.Errorf("the Job is %+v, want failed", j)
@@ -516,10 +521,12 @@ func TestPublishRefused_ARefusedApplicationIsStillReported(t *testing.T) {
 	h.Jobs = newMemJobs()
 	pub := &refusingPublisher{refusals: 1}
 	h.Producer = pub
+	event := tenantCreatedEvent(t, orderPayload)
 	for range 2 {
-		if err := h.handleTenantCreated(context.Background(), tenantCreatedEvent(t, orderPayload)); err != nil {
+		if err := h.handleTenantCreated(context.Background(), event); err != nil {
 			t.Fatal(err)
 		}
 	}
+	runSender(t, h)
 	pub.arrivesOnce(t, "provision.app_failed")
 }

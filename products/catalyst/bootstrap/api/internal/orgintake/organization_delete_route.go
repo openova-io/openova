@@ -1,10 +1,14 @@
 package orgintake
 
 import (
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"strings"
 
 	"github.com/go-chi/chi/v5"
+	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
 
 	"github.com/openova-io/openova/core/controllers/pkg/gitwrite"
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/intent"
@@ -13,7 +17,17 @@ import (
 // HandleDelete serves the deletion of Organization {id} when its tenant is
 // deleted, the only way the provisioning service removes what a tenant owns:
 //
-//	DELETE /api/v1/internal/organizations/{id}
+//	DELETE /api/v1/internal/organizations/{id}?tenant=<tenant id>
+//
+// A name is taken again after its Organization is deleted, so the caller says
+// which one it means: tenant is the id of its tenant, which the Organization
+// carries as the label openova.io/tenant-id. An Organization of another tenant
+// is left alone, and the answer is 200 "absent": the one that was meant is
+// gone. An Organization without the label, asked for by an id, cannot be told
+// apart: 409 organization-without-tenant, so the caller keeps the deletion
+// open and a sovereign-admin deletes it in the console. An empty tenant means
+// the Organization without the label. Without the parameter the name alone
+// decides (a caller of an older release).
 //
 // The Organization's file and its Environments' files are deleted in one
 // commit as the console deletes an Organization (intent.DeleteOrganization; a
@@ -42,7 +56,20 @@ func (rt *Route) HandleDelete(w http.ResponseWriter, r *http.Request) {
 		intent.WriteRefusal(w, err)
 		return
 	}
-	out, err := intent.DeleteOrganization(r.Context(), d, slug, gitwrite.Identity{}, gitwrite.ViaEvent)
+	var is func(*unstructured.Unstructured) error
+	if r.URL.Query().Has("tenant") {
+		is = ofTenant(strings.TrimSpace(r.URL.Query().Get("tenant")))
+	}
+	out, err := intent.DeleteOrganizationIf(r.Context(), d, slug, is, gitwrite.Identity{}, gitwrite.ViaEvent)
+	if errors.Is(err, errOtherTenant) {
+		slog.Warn("delete Organization: the name belongs to another tenant's Organization now, nothing was deleted", "organization", slug, "error", err)
+		writeJSON(w, http.StatusOK, map[string]any{"status": "absent", "organization": slug})
+		return
+	}
+	if errors.Is(err, errNoTenant) {
+		refuse(w, http.StatusConflict, "organization-without-tenant", err.Error())
+		return
+	}
 	if err != nil {
 		intent.WriteRefusal(w, err)
 		return
@@ -52,4 +79,25 @@ func (rt *Route) HandleDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	intent.Answer(w, out, intent.OfferRepo, 0, nil)
+}
+
+var (
+	errOtherTenant = errors.New("the Organization belongs to another tenant")
+	errNoTenant    = errors.New("the Organization names no tenant")
+)
+
+// ofTenant accepts the Organization of the tenant id, and only the one that
+// names no tenant when id is "".
+func ofTenant(id string) func(*unstructured.Unstructured) error {
+	return func(org *unstructured.Unstructured) error {
+		held := strings.TrimSpace(org.GetLabels()[tenantIDLabel])
+		switch {
+		case held == id:
+			return nil
+		case held == "":
+			return fmt.Errorf("%w: the Organization %s has no label %s, so it is not known to be the one of tenant %s; nothing was committed", errNoTenant, org.GetName(), tenantIDLabel, id)
+		default:
+			return fmt.Errorf("%w: %s is of tenant %s, asked for was %q", errOtherTenant, org.GetName(), held, id)
+		}
+	}
 }

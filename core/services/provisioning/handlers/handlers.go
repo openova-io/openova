@@ -13,6 +13,8 @@ import (
 	"strings"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/openova-io/openova/core/services/provisioning/store"
 	"github.com/openova-io/openova/core/services/shared/events"
 	"github.com/openova-io/openova/core/services/shared/respond"
@@ -55,6 +57,12 @@ type Handler struct {
 
 	// Provisions keeps the provisions (outgoing.go). nil: Store.
 	Provisions provisionStore
+
+	// Outbox keeps the events that go out and those that came in (outgoing.go,
+	// incoming.go). nil: Store.
+	Outbox outboxStore
+
+	outbox outbox
 
 	// TenantURL is the tenant service, which says who may change an
 	// Organization (caller.go). Empty: DefaultTenantURL.
@@ -127,7 +135,7 @@ func (h *Handler) Start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	provision, err := h.startProvisioning(r.Context(), req.TenantID, req.OrderID, req.PlanID, req.Apps, req.Subdomain)
+	provision, err := h.startProvisioning(r.Context(), uuid.NewString(), req.TenantID, req.OrderID, req.PlanID, req.Apps, req.Subdomain)
 	if err != nil {
 		respond.Error(w, http.StatusInternalServerError, "failed to start provisioning")
 		return

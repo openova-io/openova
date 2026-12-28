@@ -21,8 +21,9 @@ func TestTenantCreated_ARefusedApplicationEndsWithItsReason(t *testing.T) {
 	h, _, pub := apiHarness(t, http.StatusCreated, refusedAnswer)
 	jobs := newMemJobs()
 	h.Jobs = jobs
+	event := tenantCreatedEvent(t, orderPayload)
 	for delivery := 1; delivery <= 2; delivery++ {
-		if err := h.handleTenantCreated(context.Background(), tenantCreatedEvent(t, orderPayload)); err != nil {
+		if err := h.handleTenantCreated(context.Background(), event); err != nil {
 			t.Fatalf("delivery %d: %v, want an ack: the order can never complete by coming again", delivery, err)
 		}
 	}
@@ -44,8 +45,8 @@ func TestTenantCreated_ARefusedApplicationEndsWithItsReason(t *testing.T) {
 	for _, e := range pub.events() {
 		count[e.Type]++
 	}
-	if count["provision.app_failed"] != 1 || count["provision.org_created"] != 2 || count["provision.org_create_failed"] != 0 {
-		t.Errorf("events = %v, want one app_failed and org_created of each delivery", count)
+	if count["provision.app_failed"] != 1 || count["provision.org_created"] != 1 || count["provision.org_create_failed"] != 0 {
+		t.Errorf("events = %v, want one app_failed and one org_created", count)
 	}
 }
 

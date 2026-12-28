@@ -37,6 +37,9 @@ type Provision struct {
 	// broker (see Outgoing).
 	OutgoingStart *Outgoing `bson:"outgoing_start,omitempty" json:"-"`
 	OutgoingEnd   *Outgoing `bson:"outgoing_end,omitempty" json:"-"`
+	// Announced is the id of the last end that was stored, also after its event
+	// left the slot: the same end is not stored twice.
+	Announced string `bson:"announced,omitempty" json:"-"`
 }
 
 // Store provides CRUD operations against a FerretDB (MongoDB wire protocol) database.
@@ -288,14 +291,8 @@ func (s *Store) GetProvisionByTenant(ctx context.Context, tenantID string) (*Pro
 // UpdateProvision replaces the provision document by ID. A waiting outgoing
 // event stays as it is: EndProvision and ClearOutgoing are its writers.
 func (s *Store) UpdateProvision(ctx context.Context, id string, p *Provision) error {
-	return s.setProvision(ctx, id, p, p.withoutOutgoing())
-}
-
-// setProvision writes doc, a copy of p, and leaves the time of the write in p.
-func (s *Store) setProvision(ctx context.Context, id string, p, doc *Provision) error {
 	p.UpdatedAt = time.Now().UTC()
-	doc.UpdatedAt = p.UpdatedAt
-	update := bson.D{{Key: "$set", Value: doc}}
+	update := bson.D{{Key: "$set", Value: p.withoutOutgoing()}}
 	res, err := s.provisions().UpdateOne(ctx, bson.D{{Key: "_id", Value: id}}, update)
 	if err != nil {
 		return fmt.Errorf("store: update provision %s: %w", id, err)
@@ -386,6 +383,9 @@ type Job struct {
 	UpdatedAt        time.Time `bson:"updated_at" json:"updated_at"`
 	// Outgoing is the event this record still owes the broker (see Outgoing).
 	Outgoing *Outgoing `bson:"outgoing,omitempty" json:"-"`
+	// Announced is the id of the last end that was stored, also after its event
+	// left the slot: the same end is not stored twice.
+	Announced string `bson:"announced,omitempty" json:"-"`
 }
 
 func (s *Store) jobs() *mongo.Collection { return s.db.Collection("jobs") }
@@ -494,16 +494,10 @@ func (s *Store) GetJob(ctx context.Context, id string) (*Job, error) {
 // UpdateJob replaces the Job document by ID. A waiting outgoing event stays as
 // it is: EndJob and ClearOutgoing are its writers.
 func (s *Store) UpdateJob(ctx context.Context, id string, j *Job) error {
-	return s.setJob(ctx, id, j, j.withoutOutgoing())
-}
-
-// setJob writes doc, a copy of j, and leaves the time of the write in j.
-func (s *Store) setJob(ctx context.Context, id string, j, doc *Job) error {
 	j.UpdatedAt = time.Now().UTC()
-	doc.UpdatedAt = j.UpdatedAt
 	res, err := s.jobs().UpdateOne(ctx,
 		bson.D{{Key: "_id", Value: id}},
-		bson.D{{Key: "$set", Value: doc}},
+		bson.D{{Key: "$set", Value: j.withoutOutgoing()}},
 	)
 	if err != nil {
 		return fmt.Errorf("store: update job %s: %w", id, err)

@@ -1267,9 +1267,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 // Contract (all enforced here so callers stay a single line):
 //   - Nil publisher (no NATS / Catalyst-Zero) → silent no-op: the Org-delete
 //     path degrades to its pre-#5364 behavior, never a wedge.
-//   - The payload carries {id, slug} both set to the Org slug. The consumer
-//     keys its teardown off `slug` (a tenant UUID is not required); `id` is set
-//     non-empty so the envelope matches what tenant-service emits.
+//   - The payload carries {id, slug} both set to the Org slug, and tenant_id,
+//     the tenant's own id from the Organization's label ("" when it has none).
+//     The consumer deletes only the Organization of that tenant: the slug may
+//     belong to a new Organization when the event is delivered.
 //   - The publish is BOUNDED (5s ctx) and BEST-EFFORT: a marshal error, a nil
 //     typed publisher, a broker stall, or a Nak all log a warning and RETURN —
 //     the finalizer removal in the caller proceeds regardless, so a NATS hiccup
@@ -1288,11 +1289,13 @@ func (r *Reconciler) publishTenantDeleted(ctx context.Context, org *orgapi.Organ
 	}
 	ev, err := natsbus.NewEvent("tenant.deleted", "organization-controller", slug,
 		map[string]string{
-			// The provisioning consumer unmarshals {id, slug} and keys teardown
-			// off slug (consumer.go handleTenantDeleted). id is set to the slug so
-			// the envelope is non-empty + shape-compatible with tenant-service.
-			"id":   slug,
-			"slug": slug,
+			// id is set to the slug so the envelope is non-empty and
+			// shape-compatible with tenant-service; tenant_id says which
+			// Organization of that name is meant (the provisioning service's
+			// handleTenantDeleted).
+			"id":        slug,
+			"slug":      slug,
+			"tenant_id": strings.TrimSpace(org.Labels[orgTenantIDLabel]),
 		})
 	if err != nil {
 		r.Log.Error(err, "tenant.deleted: build event failed — skipping publish (finalizer proceeds; #5364)",

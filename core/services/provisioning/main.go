@@ -144,9 +144,10 @@ func main() {
 			"tenant.app_uninstall_requested",
 			"order.placed",
 		},
-		// A day-2 change catalyst-api answers transiently is redelivered
-		// until Day2GiveUpAfter has passed (runDay2Job).
-		RedeliverFor: handlers.Day2GiveUpAfter,
+		// The broker brings an event again until this service has stored it or
+		// is done with it, for as long as the stream keeps it. The handlers
+		// bound their own work (Day2GiveUpAfter).
+		RedeliverFor: handlers.RedeliverFor,
 	})
 	if err != nil {
 		slog.Error("failed to create event subscriber", "error", err)
@@ -156,9 +157,10 @@ func main() {
 
 	consumerCtx, consumerCancel := context.WithCancel(context.Background())
 	defer consumerCancel()
+	// Sends again what is stored and not sent yet, by this process or by an
+	// earlier one.
+	go h.RunSender(consumerCtx)
 	go func() {
-		// First what the last run stored and did not get out. One read, no poll.
-		h.SendLeftovers(consumerCtx)
 		if err := h.StartConsumer(consumerCtx, subscriber); err != nil {
 			slog.Error("event consumer stopped", "error", err)
 		}

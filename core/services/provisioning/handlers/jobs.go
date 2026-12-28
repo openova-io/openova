@@ -44,7 +44,6 @@ type jobStore interface {
 	ClaimJob(ctx context.Context, id string, seen time.Time) (bool, error)
 	UpdateJob(ctx context.Context, id string, j *store.Job) error
 	EndJob(ctx context.Context, id string, j *store.Job, out store.Outgoing) error
-	ClearOutgoing(ctx context.Context, p store.Pending) error
 	UpdateJobStep(ctx context.Context, jobID string, stepIndex int, step store.JobStep) error
 	ListJobsByTenant(ctx context.Context, tenantID string, limit int) ([]store.Job, error)
 }

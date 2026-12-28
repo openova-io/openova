@@ -2,8 +2,7 @@
 // The Organization is deleted through catalyst-api's internal route, the path
 // that owns it, and provision.tenant_removed (on which the tenant service
 // hard-deletes the record) is emitted only after that route answered done. A
-// failing step keeps the record and the event comes again (rule of a day-2
-// change: transient answers within Day2GiveUpAfter).
+// failing step keeps the record and the event stays open until it is done.
 
 package handlers
 
@@ -11,18 +10,16 @@ import (
 	"context"
 	"net/http"
 	"testing"
-	"time"
 
 	"github.com/openova-io/openova/core/services/shared/events"
 )
 
-func tenantDeletedEvent(t *testing.T, at time.Time) *events.Event {
+func tenantDeletedEvent(t *testing.T) *events.Event {
 	t.Helper()
 	e, err := events.NewEvent("tenant.deleted", "tenant-service", "org-a", tenantDeletedData{ID: "org-a", Slug: "acme"})
 	if err != nil {
 		t.Fatal(err)
 	}
-	e.Timestamp = at
 	return e
 }
 
@@ -45,8 +42,8 @@ func removedEvents(p *recordingPublisher) int {
 func TestTenantDeleted_RemovedOnlyAfterTheOrganizationIsDeleted(t *testing.T) {
 	a, api := sequenceClient(t, answer{http.StatusServiceUnavailable, `{"error":"intent-not-ready"}`}, answer{http.StatusAccepted, `{"changeId":"c1"}`})
 	pub := &recordingPublisher{}
-	h := &Handler{OrganizationAPI: a, Producer: pub}
-	ev := tenantDeletedEvent(t, time.Now())
+	h := withOutbox(&Handler{OrganizationAPI: a, Producer: pub})
+	ev := tenantDeletedEvent(t)
 	if err := h.handleTenantDeleted(context.Background(), ev); err == nil {
 		t.Fatal("catalyst-api answered 503: handled, want an error so the event comes again")
 	}
@@ -65,26 +62,24 @@ func TestTenantDeleted_RemovedOnlyAfterTheOrganizationIsDeleted(t *testing.T) {
 	}
 }
 
-// TestTenantDeleted_FailingStepKeepsTheRecord — a final refusal, an old
-// catalyst-api past the bound, and catalyst-api not configured report nothing
-// removed; an Organization already absent (200) is removed.
+// TestTenantDeleted_FailingStepKeepsTheRecord — a refusal, an old catalyst-api
+// and catalyst-api not configured report nothing removed and leave the removal
+// open; an Organization already absent (200) is removed.
 func TestTenantDeleted_FailingStepKeepsTheRecord(t *testing.T) {
 	for _, c := range []struct {
 		name    string
 		answer  answer
-		at      time.Time
 		wantErr bool
 		removed int
 	}{
-		{"refused", answer{http.StatusConflict, `{"error":"organization-busy"}`}, time.Now(), false, 0},
-		{"old catalyst-api within the bound", answer{http.StatusNotFound, "404 page not found"}, time.Now(), true, 0},
-		{"old catalyst-api past the bound", answer{http.StatusNotFound, "404 page not found"}, time.Now().Add(-Day2GiveUpAfter - time.Minute), false, 0},
-		{"already absent", answer{http.StatusOK, `{"status":"absent"}`}, time.Now(), false, 1},
+		{"refused", answer{http.StatusConflict, `{"error":"organization-busy"}`}, true, 0},
+		{"old catalyst-api", answer{http.StatusNotFound, "404 page not found"}, true, 0},
+		{"already absent", answer{http.StatusOK, `{"status":"absent"}`}, false, 1},
 	} {
 		a, _ := sequenceClient(t, c.answer)
 		pub := &recordingPublisher{}
-		h := &Handler{OrganizationAPI: a, Producer: pub}
-		err := h.handleTenantDeleted(context.Background(), tenantDeletedEvent(t, c.at))
+		h := withOutbox(&Handler{OrganizationAPI: a, Producer: pub})
+		err := h.handleTenantDeleted(context.Background(), tenantDeletedEvent(t))
 		if (err != nil) != c.wantErr {
 			t.Errorf("%s: error %v, want an error %v", c.name, err, c.wantErr)
 		}
@@ -93,7 +88,7 @@ func TestTenantDeleted_FailingStepKeepsTheRecord(t *testing.T) {
 		}
 	}
 	pub := &recordingPublisher{}
-	if err := (&Handler{Producer: pub}).handleTenantDeleted(context.Background(), tenantDeletedEvent(t, time.Now())); err == nil || removedEvents(pub) != 0 {
+	if err := withOutbox(&Handler{Producer: pub}).handleTenantDeleted(context.Background(), tenantDeletedEvent(t)); err == nil || removedEvents(pub) != 0 {
 		t.Errorf("no catalyst-api client: error %v and %d tenant_removed, want an error and none", err, removedEvents(pub))
 	}
 }

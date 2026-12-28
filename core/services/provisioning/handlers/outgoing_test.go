@@ -8,6 +8,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -19,9 +20,7 @@ import (
 // memProvisions is a provisionStore in memory; inflight is by tenant id.
 type memProvisions struct {
 	*fakeDedupStore
-	jobs *memJobs
-	// listErrs, endErrs: how many more calls fail.
-	listErrs, endErrs int
+	endErrs int // how many more EndProvision calls fail
 }
 
 func newMemProvisions(ps ...*store.Provision) *memProvisions {
@@ -58,7 +57,7 @@ func (m *memProvisions) UpdateProvision(_ context.Context, id string, p *store.P
 	defer m.mu.Unlock()
 	if old := m.byID(id); old != nil {
 		c := *p
-		c.OutgoingStart, c.OutgoingEnd = old.OutgoingStart, old.OutgoingEnd
+		c.OutgoingStart, c.OutgoingEnd, c.Announced = old.OutgoingStart, old.OutgoingEnd, old.Announced
 		m.inflight[p.TenantID] = &c
 	}
 	return nil
@@ -71,9 +70,15 @@ func (m *memProvisions) EndProvision(ctx context.Context, id string, p *store.Pr
 		m.mu.Unlock()
 		return errors.New("the database is away")
 	}
-	if old := m.byID(id); old != nil {
-		old.OutgoingEnd = &out
+	old := m.byID(id)
+	if old == nil || old.Announced == out.ID {
+		m.mu.Unlock()
+		if old == nil {
+			return fmt.Errorf("Provision %s: %w", id, store.ErrNoRecord)
+		}
+		return nil
 	}
+	old.OutgoingEnd, old.Announced = &out, out.ID
 	m.mu.Unlock()
 	return m.UpdateProvision(ctx, id, p)
 }
@@ -100,31 +105,6 @@ func (m *memProvisions) ClearOutgoing(_ context.Context, pending store.Pending) 
 		p.OutgoingEnd = nil
 	}
 	return nil
-}
-
-func (m *memProvisions) ListOutgoing(context.Context) ([]store.Pending, error) {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.listErrs > 0 {
-		m.listErrs--
-		return nil, errors.New("the database is away")
-	}
-	var out []store.Pending
-	for _, p := range m.inflight {
-		if p.OutgoingEnd != nil {
-			out = append(out, store.Pending{RecordID: p.ID, Slot: store.ProvisionOutgoingEnd, Event: *p.OutgoingEnd})
-		}
-	}
-	if m.jobs != nil {
-		m.jobs.mu.Lock()
-		defer m.jobs.mu.Unlock()
-		for _, j := range m.jobs.byKey {
-			if j.Outgoing != nil {
-				out = append(out, store.Pending{RecordID: j.ID, Slot: store.JobOutgoing, Event: *j.Outgoing})
-			}
-		}
-	}
-	return out, nil
 }
 
 // waiting says how many events the provisions still hold.
@@ -157,32 +137,34 @@ func TestOutgoing_AProvisionIsAnnouncedAfterARefusal(t *testing.T) {
 	clearK8sEnv(t)
 	cases := []struct {
 		event, status string
+		refusals      int
 		act           func(*Handler)
 		provisions    *memProvisions
 	}{
-		{"provision.started", "", func(h *Handler) {
-			for range 2 { // the second order.placed finds the first one's Provision
-				if _, err := h.startProvisioning(context.Background(), "org-1", "o-1", "m", nil, "acme"); err != nil {
+		{"provision.started", "", 2, func(h *Handler) {
+			for range 2 { // the second delivery finds the first one's Provision
+				if _, err := h.startProvisioning(context.Background(), "prov-1", "org-1", "o-1", "m", nil, "acme"); err != nil {
 					t.Error(err)
 				}
 			}
 		}, newMemProvisions()},
-		{"provision.completed", "completed", func(h *Handler) {
+		{"provision.completed", "completed", 1, func(h *Handler) {
 			e, err := events.NewEvent("provision.completed", "provisioning", "org-1", map[string]string{})
-			h.finishProvision(context.Background(), "prov-1", e, err, setCompleted)
+			h.finishProvision(context.Background(), "org-1", "prov-1", e, err, setCompleted)
 		}, newMemProvisions(runningProvision())},
-		{"provision.failed", "failed", func(h *Handler) {
+		{"provision.failed", "failed", 1, func(h *Handler) {
 			h.failProvision(context.Background(), "prov-1", "org-1", 0, "the reason")
 		}, newMemProvisions(runningProvision())},
 	}
 	for _, c := range cases {
 		t.Run(c.event, func(t *testing.T) {
-			pub := &refusingPublisher{refusals: 1}
-			h := &Handler{Producer: pub, Provisions: c.provisions, Jobs: newMemJobs()}
+			pub := &refusingPublisher{refusals: c.refusals}
+			h := withOutbox(&Handler{Producer: pub, Provisions: c.provisions, Jobs: newMemJobs()})
 			c.act(h)
 			if c.provisions.waiting() != 1 {
 				t.Errorf("%d events are stored while the broker refuses, want 1", c.provisions.waiting())
 			}
+			runSender(t, h)
 			pub.arrivesOnce(t, c.event)
 			if !eventually(time.Second, func() bool { return c.provisions.waiting() == 0 }) {
 				t.Error("the sent event is still stored and would leave again at the next start")
@@ -207,9 +189,10 @@ func TestOutgoing_AJobsEndIsAnnouncedAfterARefusal(t *testing.T) {
 			job := day2Fresh("k-1")
 			job.ID = "job-1"
 			jobs.put(job)
-			h := &Handler{Producer: pub, Jobs: jobs}
+			h := withOutbox(&Handler{Producer: pub, Jobs: jobs})
 			e, err := events.NewEvent(event, "provisioning", "t-1", map[string]string{})
 			h.finishJob(context.Background(), job, status, "", e, err)
+			runSender(t, h)
 			pub.arrivesOnce(t, event)
 			if !eventually(time.Second, func() bool { return jobs.get("k-1").Outgoing == nil }) {
 				t.Error("the sent event is still stored")
@@ -242,7 +225,7 @@ func TestOutgoing_TheDatabaseIsAway(t *testing.T) {
 
 	provisions, pub := newMemProvisions(runningProvision()), &refusingPublisher{}
 	provisions.endErrs = 1
-	h := &Handler{Producer: pub, Provisions: provisions}
+	h := withOutbox(&Handler{Producer: pub, Provisions: provisions})
 	h.failProvision(context.Background(), "prov-1", "org-1", 0, "the reason")
 	if len(pub.events()) != 0 {
 		t.Error("the end was announced before it was written")
@@ -250,10 +233,10 @@ func TestOutgoing_TheDatabaseIsAway(t *testing.T) {
 	pub.arrivesOnce(t, "provision.failed")
 }
 
-// TestOutgoing_TheNextProcessSendsWhatIsLeft — SendLeftovers, with the
-// database away at first.
+// TestOutgoing_TheNextProcessSendsWhatIsLeft — one pass over what is stored,
+// with the database away at first.
 func TestOutgoing_TheNextProcessSendsWhatIsLeft(t *testing.T) {
-	stored := func(eventType, id string) *store.Outgoing {
+	stored := func(eventType, id string, seq int64) *store.Outgoing {
 		e, err := events.NewEvent(eventType, "provisioning", "org-1", map[string]string{})
 		if err != nil {
 			t.Fatal(err)
@@ -263,19 +246,24 @@ func TestOutgoing_TheNextProcessSendsWhatIsLeft(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		return &store.Outgoing{ID: id, Body: body}
+		return &store.Outgoing{ID: id, Org: "org-1", Seq: seq, Body: body}
 	}
 	jobs, p, job := newMemJobs(), runningProvision(), day2Fresh("k-1")
-	p.OutgoingEnd = stored("provision.completed", "e-provision")
-	job.ID, job.Outgoing = "job-1", stored("provision.app_ready", "e-job")
+	p.OutgoingEnd = stored("provision.completed", "e-provision", 1)
+	job.ID, job.Outgoing = "job-1", stored("provision.app_ready", "e-job", 2)
 	jobs.put(job)
-	provisions := newMemProvisions(p)
-	provisions.jobs, provisions.listErrs = jobs, 1
 
 	pub := &refusingPublisher{}
-	h := &Handler{Producer: pub, Provisions: provisions, Jobs: jobs}
-	h.SendLeftovers(context.Background())
-	h.SendLeftovers(context.Background()) // a second start sends nothing more
+	h := withOutbox(&Handler{Producer: pub, Provisions: newMemProvisions(p), Jobs: jobs})
+	h.Outbox.(*memOutbox).listErrs = 1
+	if err := h.sendAll(context.Background()); err == nil {
+		t.Error("the pass says nothing of a database that is away, so it would wait a whole minute")
+	}
+	for range 2 { // the second pass sends nothing more
+		if err := h.sendAll(context.Background()); err != nil {
+			t.Error(err)
+		}
+	}
 	pub.arrivesOnce(t, "provision.completed")
 	pub.arrivesOnce(t, "provision.app_ready")
 	if e := pub.byType("provision.app_ready"); e == nil || e.ID != "e-job" {
@@ -304,14 +292,17 @@ func (p *confirmationLost) Publish(ctx context.Context, topic string, e *events.
 // and the broker keeps one.
 func TestOutgoing_TheConfirmationIsLost(t *testing.T) {
 	b := startBroker(t)
-	h, _ := organizationsRig(t, b, "acme")
+	h, _ := organizationsRig(t, b, map[string]string{"acme": "org-a"})
 	h.Producer = &confirmationLost{BrokerPublisher: h.Producer}
-	event := tenantDeletedEvent(t, time.Now())
+	event := tenantDeletedEvent(t)
 	event.ID = "e-removed"
-	if err := h.handleTenantDeleted(context.Background(), event); err == nil {
-		t.Fatal("the event was acknowledged without a confirmation")
-	}
 	if err := h.handleTenantDeleted(context.Background(), event); err != nil {
+		t.Fatal(err)
+	}
+	if left, _ := h.Outbox.ListOutgoing(context.Background(), ""); len(left) != 1 {
+		t.Fatalf("%d answers are stored after the confirmation was lost, want 1", len(left))
+	}
+	if err := h.sendAll(context.Background()); err != nil {
 		t.Fatal(err)
 	}
 	if n := b.stored()["provision.tenant_removed org-a"]; n != 1 {
@@ -323,9 +314,9 @@ func TestOutgoing_TheConfirmationIsLost(t *testing.T) {
 // was removed.
 func TestOutgoing_TheRecordIsGone(t *testing.T) {
 	lines, pub := captureLog(t), &refusingPublisher{}
-	h := &Handler{Producer: pub, Provisions: newMemProvisions()}
+	h := withOutbox(&Handler{Producer: pub, Provisions: newMemProvisions()})
 	h.failProvision(context.Background(), "prov-gone", "org-1", 0, "the reason")
-	if lines.with("its record does not exist", "prov-gone") == "" || len(pub.events()) != 0 {
+	if lines.with("are not stored yet", store.ErrNoRecord.Error(), "prov-gone") == "" || len(pub.events()) != 0 {
 		t.Error("want an ERROR line that names the record, and no event")
 	}
 }

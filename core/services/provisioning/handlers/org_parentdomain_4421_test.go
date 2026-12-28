@@ -152,7 +152,7 @@ func TestCreateOrganization_HonorsServedPick_NoFail_4999(t *testing.T) {
 		PlanID:       "s",
 		ParentDomain: "omani.rest", // customer's served funnel pick — now honored
 	}
-	if err := h.createOrganization(context.Background(), "evt-4999", data); err != nil {
+	if _, err := h.createOrganization(context.Background(), "evt-4999", data); err != nil {
 		t.Fatal(err)
 	}
 	if c := api.calls(); len(c) != 1 || c[0].body["parentDomain"] != "omani.rest" {

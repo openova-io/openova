@@ -210,6 +210,18 @@ func UpdateOrganization(ctx context.Context, d Deps, slug, ifMatch string, mutat
 // finalizers hold them while the Organization is torn down, longer than
 // SyncWait.
 func DeleteOrganization(ctx context.Context, d Deps, slug string, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
+	return DeleteOrganizationIf(ctx, d, slug, nil, author, via)
+}
+
+// DeleteOrganizationIf is DeleteOrganization for a caller that means one
+// Organization and not whichever holds the name slug now: is judges the
+// Organization that holds it, its file or, without a file, its live object,
+// and an error of is ends the deletion with nothing written. The deletion is
+// bound to the file that was judged: a file that changed or was created
+// afterwards is a conflict, never deleted. Without a file and without an
+// object there is nothing to judge, and is is not called. A nil is accepts
+// every Organization.
+func DeleteOrganizationIf(ctx context.Context, d Deps, slug string, is func(*unstructured.Unstructured) error, author gitwrite.Identity, via gitwrite.Via) (Outcome, error) {
 	if err := organizationDeps(d); err != nil {
 		return Outcome{}, err
 	}
@@ -217,10 +229,30 @@ func DeleteOrganization(ctx context.Context, d Deps, slug string, author gitwrit
 		return Outcome{}, fmt.Errorf("%w: DeleteOrganization needs a name", ErrInvalid)
 	}
 	scope, path := gitwrite.FleetIntent(d.FQDN), OrganizationPath(d.FQDN, slug)
+	judged := ""
+	if is != nil {
+		held, sha, err := ReadOrganization(ctx, d, slug)
+		if err != nil && !errors.Is(err, gitwrite.ErrNotFound) {
+			return Outcome{}, err
+		}
+		if err != nil {
+			held, sha = d.Cache.Get(d.ClusterID, "organization", "", slug), gitwrite.AbsentSHA
+		}
+		if held != nil {
+			if err := is(held); err != nil {
+				return Outcome{}, err
+			}
+		}
+		judged = sha
+	}
 	if live := d.Cache.Get(d.ClusterID, "organization", "", slug); live != nil && live.GetDeletionTimestamp() == nil {
 		_, _, err := d.Git.Read(ctx, scope, OfferRepo, path)
 		if errors.Is(err, gitwrite.ErrNotFound) {
 			_, err = adoptOrganizations(ctx, d, []*unstructured.Unstructured{live}, true)
+			if err == nil && is != nil {
+				// The file is the object that was judged above.
+				_, judged, err = ReadOrganization(ctx, d, slug)
+			}
 		}
 		if err != nil {
 			return Outcome{}, err
@@ -236,7 +268,7 @@ func DeleteOrganization(ctx context.Context, d Deps, slug string, author gitwrit
 	}
 	targets := append(append([]Target{{APIVersion: "orgs.openova.io/v1", Kind: "Organization", Name: slug, Path: path}}, envs...), grants...)
 	d.Cache = deleting{d.Cache}
-	return Submit(ctx, d, scope, OfferRepo, nil, targets, nil, organizationSummary("Delete", slug), author, via, "", nil)
+	return Submit(ctx, d, scope, OfferRepo, nil, targets, nil, organizationSummary("Delete", slug), author, via, judged, nil)
 }
 
 // AdoptOrganizations records what is live: it writes the file of every live

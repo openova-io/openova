@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"sync"
 	"time"
 
 	"github.com/google/uuid"
@@ -14,20 +15,26 @@ import (
 	"github.com/openova-io/openova/core/services/shared/events"
 )
 
-// How an event leaves this service. Delivery is at-least-once, and nothing is
-// done with before the broker has accepted what it owes:
+// How an event leaves this service: a transactional outbox, at-least-once.
 //
-//   - A handler that only reacts (it asks catalyst-api, or refuses the input,
-//     and writes nothing of its own) answers with `reply` and returns its
-//     error. The incoming event is then not acknowledged, the broker delivers
-//     it again after a delay, and the handler answers again.
-//   - A state change of a Job or a Provision has no incoming event to fall back
-//     on: the event was acknowledged long ago, or its second delivery is
-//     dropped because the record is already final. There the outgoing event is
-//     stored in the record's own document, in the write that changes the
-//     state (store.Outgoing), and `announce` sends it until the broker
-//     accepts it. What a process leaves behind, the next one sends when it
-//     starts (SendLeftovers).
+// An event is stored in the document of the record it speaks about, in the
+// write that changes the record (store.Outgoing): the end of a Job, the start
+// and end of a Provision, the answer to an incoming event (incoming.go). `send`
+// takes the stored events of one Organization to the broker, in the order in
+// which they were written, and clears each one when the broker has accepted
+// it. It stops at the first one that is refused: a later event never passes an
+// earlier one. A late `app_ready` after an `app_removed` would put the removed
+// Application back.
+//
+// `send` runs right after each write. RunSender runs it again for whatever
+// still waits, also for what an earlier or a parallel process of this service
+// stored: a retry of this service's own outbox in its own database. It asks no
+// other service anything.
+//
+// The number that gives the order is taken under a lock of this process. Two
+// processes run side by side for the moments of a rolling update: two events of
+// one Organization written by both within the same milliseconds may then leave
+// in either order.
 //
 // Only `provision.step` is sent once and may be lost (publishStep).
 
@@ -36,6 +43,10 @@ const (
 	recordTimeout  = 10 * time.Second
 	resendFirst    = 5 * time.Second
 	resendLast     = 5 * time.Minute
+	// senderIdle is the pause of RunSender while nothing waits.
+	senderIdle = time.Minute
+	// sendersAtOnce bounds how many Organizations RunSender serves at a time.
+	sendersAtOnce = 16
 )
 
 // provisionStore is the part of the store the provisioning of an order uses.
@@ -45,8 +56,6 @@ type provisionStore interface {
 	UpdateProvision(ctx context.Context, id string, p *store.Provision) error
 	EndProvision(ctx context.Context, id string, p *store.Provision, out store.Outgoing) error
 	UpdateStep(ctx context.Context, provisionID string, stepIndex int, step store.ProvisionStep) error
-	ClearOutgoing(ctx context.Context, p store.Pending) error
-	ListOutgoing(ctx context.Context) ([]store.Pending, error)
 }
 
 func (h *Handler) provisions() provisionStore {
@@ -56,39 +65,94 @@ func (h *Handler) provisions() provisionStore {
 	return h.Store
 }
 
-// publish sends one event and says whether the broker accepted it. It does not
-// use the caller's deadline or cancellation: the wait of a cancelled day-2 Job
-// still has its outcome to announce.
+// outboxStore is the part of the store that holds the events: those that still
+// go out and those that came in.
+type outboxStore interface {
+	NextSequence(ctx context.Context, org string) (int64, error)
+	ListOutgoing(ctx context.Context, org string) ([]store.Pending, error)
+	ClearOutgoing(ctx context.Context, p store.Pending) error
+	TakeIncoming(ctx context.Context, in store.Incoming) (store.Incoming, error)
+	EndIncoming(ctx context.Context, id string, answer *store.Outgoing) error
+	OpenIncoming(ctx context.Context, before time.Time) ([]store.Incoming, error)
+	ReceivedFor(ctx context.Context, org, eventType string) (bool, error)
+	ForgetIncoming(ctx context.Context, before time.Time) error
+}
+
+func (h *Handler) outboxStore() outboxStore {
+	if h.Outbox != nil {
+		return h.Outbox
+	}
+	return h.Store
+}
+
+// outbox is what the sending needs in memory. The zero value is ready to use.
+type outbox struct {
+	writing  keyedLocks // the number of an event and its write are one step
+	sending  keyedLocks // one sender per Organization
+	handling keyedLocks // one incoming event per Organization (handleOnce)
+	accepted sync.Map   // ids the broker accepted and the store did not clear yet
+	watched  sync.Map   // provisions whose workflow runs in this process
+	once     sync.Once
+	wake     chan struct{}
+}
+
+func (o *outbox) wakeup() chan struct{} {
+	o.once.Do(func() { o.wake = make(chan struct{}, 1) })
+	return o.wake
+}
+
+// keyedLocks is one mutex per key, kept only while somebody uses it.
+type keyedLocks struct {
+	mu   sync.Mutex
+	held map[string]*keyedLock
+}
+
+type keyedLock struct {
+	sync.Mutex
+	users int
+}
+
+// lock takes the key's mutex and returns its release.
+func (k *keyedLocks) lock(key string) func() {
+	k.mu.Lock()
+	l := k.held[key]
+	if l == nil {
+		if k.held == nil {
+			k.held = map[string]*keyedLock{}
+		}
+		l = &keyedLock{}
+		k.held[key] = l
+	}
+	l.users++
+	k.mu.Unlock()
+	l.Lock()
+	return func() {
+		l.Unlock()
+		k.mu.Lock()
+		defer k.mu.Unlock()
+		if l.users--; l.users == 0 {
+			delete(k.held, key)
+		}
+	}
+}
+
+// detached is a context for a write or a send that must not end with the
+// caller: the wait of a cancelled day-2 Job still has its outcome to announce.
+func detached(ctx context.Context, d time.Duration) (context.Context, context.CancelFunc) {
+	return context.WithTimeout(context.WithoutCancel(ctx), d)
+}
+
+// publish sends one event and says whether the broker accepted it.
 func (h *Handler) publish(ctx context.Context, event *events.Event) error {
 	if h.Producer == nil {
 		return fmt.Errorf("publish %s: no broker is configured", event.Type)
 	}
-	pubCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), publishTimeout)
+	ctx, cancel := detached(ctx, publishTimeout)
 	defer cancel()
-	if err := h.Producer.Publish(pubCtx, topicProvisionEvents, event); err != nil {
+	if err := h.Producer.Publish(ctx, topicProvisionEvents, event); err != nil {
 		return fmt.Errorf("publish %s: %w", event.Type, err)
 	}
 	return nil
-}
-
-// reply publishes the answer to the incoming event `cause`. The handler returns
-// the error, so the incoming event comes again instead of being acknowledged
-// with its answer lost.
-//
-// The answer's id follows from the incoming event and the answer's type. When
-// the broker stored the answer and only its confirmation was lost, the second
-// one carries the same id and the broker drops it.
-//
-// Here and below, buildErr is the error of the events.NewEvent that built the
-// event: the call stands at the caller, where its literal type can be found.
-func (h *Handler) reply(ctx context.Context, cause string, event *events.Event, buildErr error) error {
-	if buildErr != nil {
-		return fmt.Errorf("build the answer to %s: %w", cause, buildErr)
-	}
-	if cause != "" {
-		event.ID = uuid.NewSHA1(uuid.NameSpaceOID, []byte(cause+"/"+event.Type)).String()
-	}
-	return h.publish(ctx, event)
 }
 
 // publishStep sends `provision.step` once. It is the one event that may be
@@ -104,76 +168,70 @@ func (h *Handler) publishStep(ctx context.Context, tenantID string, data any) {
 	}
 }
 
-// errRecordGone ends an announcement whose record no longer exists.
-var errRecordGone = errors.New("the record does not exist")
-
-// announcement is an event on its way out, with the record that holds it.
-type announcement struct {
-	event   *events.Event
-	pending store.Pending
-	// record writes the state change together with the event. nil: written.
-	record func(ctx context.Context) error
-	sent   bool
+// derivedID is an event id that follows from its cause: the same cause gives
+// the same id, and the broker drops the second copy.
+func derivedID(cause, what string) string {
+	return uuid.NewSHA1(uuid.NameSpaceOID, []byte(cause+"/"+what)).String()
 }
 
-// newAnnouncement ties an event to the record recordID, whose state change it
-// announces.
-func newAnnouncement(recordID string, slot store.Slot, event *events.Event, buildErr error) (*announcement, error) {
+// announcement is an event together with the write that stores it.
+type announcement struct {
+	event *events.Event
+	out   store.Outgoing
+	write func(ctx context.Context, out store.Outgoing) error
+}
+
+// newAnnouncement prepares the event of the Organization org. buildErr is the
+// error of the events.NewEvent that built the event: that call stands at the
+// caller, where its literal type can be found.
+func newAnnouncement(org string, event *events.Event, buildErr error, write func(ctx context.Context, out store.Outgoing) error) (*announcement, error) {
 	if buildErr != nil {
-		return nil, fmt.Errorf("build the event of %s: %w", recordID, buildErr)
+		return nil, fmt.Errorf("build an event of %s: %w", org, buildErr)
 	}
 	body, err := json.Marshal(event)
 	if err != nil {
 		return nil, fmt.Errorf("build %s: %w", event.Type, err)
 	}
-	return &announcement{event: event, pending: store.Pending{
-		RecordID: recordID, Slot: slot, Event: store.Outgoing{ID: event.ID, Body: body},
-	}}, nil
+	if org == "" { // about no Organization: it waits for nothing but itself
+		org = event.ID
+	}
+	return &announcement{event: event, out: store.Outgoing{ID: event.ID, Org: org, Body: body}, write: write}, nil
 }
 
-// attempt takes the announcement as far as it goes: record it, send it, clear
-// it. A later attempt goes on where this one stopped.
-func (h *Handler) attempt(ctx context.Context, a *announcement) error {
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), recordTimeout)
+// record gives the event its number and stores it with the change it announces.
+func (h *Handler) record(ctx context.Context, a *announcement) error {
+	ctx, cancel := detached(ctx, recordTimeout)
 	defer cancel()
-	if a.record != nil {
-		if err := a.record(ctx); err != nil {
-			return err
-		}
-		a.record = nil
+	defer h.outbox.writing.lock(a.out.Org)()
+	seq, err := h.outboxStore().NextSequence(ctx, a.out.Org)
+	if err != nil {
+		return err
 	}
-	if !a.sent {
-		if err := h.publish(ctx, a.event); err != nil {
-			return err
-		}
-		a.sent = true
-	}
-	if a.pending.Slot == store.JobOutgoing {
-		return h.jobs().ClearOutgoing(ctx, a.pending)
-	}
-	return h.provisions().ClearOutgoing(ctx, a.pending)
+	a.out.Seq = seq
+	return a.write(ctx, a.out)
 }
 
-// announce makes one attempt now. When it fails, a goroutine goes on until the
-// broker has accepted the event, and every failure is an ERROR line.
+// announce records the event and sends it. When the store does not take it, a
+// goroutine goes on: nobody else knows of the change yet.
 func (h *Handler) announce(ctx context.Context, a *announcement) {
-	err := h.attempt(ctx, a)
-	if err == nil || h.givenUp(a, err) {
+	try := func() bool {
+		err := h.record(ctx, a)
+		if err == nil {
+			h.send(ctx, a.out.Org)
+			return true
+		}
+		slog.Error("a state change and its event are not stored yet",
+			"type", a.event.Type, "event_id", a.event.ID, "tenant_id", a.out.Org, "error", err)
+		return errors.Is(err, store.ErrNoRecord) // nothing to write it to
+	}
+	if try() {
 		return
 	}
 	go func() {
 		wait := resendFirst
-		for n := 1; ; n++ {
-			slog.Error("an outgoing event is not delivered yet; it is sent again",
-				"type", a.event.Type, "event_id", a.event.ID, "tenant_id", a.event.TenantID, "record", a.pending.RecordID,
-				"recorded", a.record == nil, "accepted", a.sent, "attempts", n, "next_in", wait.String(), "error", err)
+		for {
 			<-time.After(wait)
-			if err = h.attempt(ctx, a); err == nil {
-				slog.Info("an outgoing event is delivered after all",
-					"type", a.event.Type, "event_id", a.event.ID, "record", a.pending.RecordID, "attempts", n+1)
-				return
-			}
-			if h.givenUp(a, err) {
+			if try() {
 				return
 			}
 			wait = min(2*wait, resendLast)
@@ -181,53 +239,139 @@ func (h *Handler) announce(ctx context.Context, a *announcement) {
 	}()
 }
 
-func (h *Handler) givenUp(a *announcement, err error) bool {
-	if !errors.Is(err, errRecordGone) {
-		return false
+// send takes the stored events of the Organization to the broker. What it
+// cannot send stays stored, and RunSender comes back to it.
+func (h *Handler) send(ctx context.Context, org string) {
+	if err := h.sendStored(ctx, org); err != nil {
+		select {
+		case h.outbox.wakeup() <- struct{}{}:
+		default:
+		}
 	}
-	slog.Error("an outgoing event is not sent: its record does not exist",
-		"type", a.event.Type, "event_id", a.event.ID, "tenant_id", a.event.TenantID, "record", a.pending.RecordID)
-	return true
 }
 
-// SendLeftovers sends, once, the events that an earlier process of this
-// service stored and did not get out. main calls it at the start.
-func (h *Handler) SendLeftovers(ctx context.Context) {
-	wait := resendFirst
-	pending, err := h.provisions().ListOutgoing(ctx)
-	for err != nil {
-		slog.Error("the outgoing events of the last run cannot be read; asked again", "next_in", wait.String(), "error", err)
-		select {
-		case <-ctx.Done():
-			return
-		case <-time.After(wait):
-		}
-		wait = min(2*wait, resendLast)
-		pending, err = h.provisions().ListOutgoing(ctx)
+func (h *Handler) sendStored(ctx context.Context, org string) error {
+	defer h.outbox.sending.lock(org)()
+	listCtx, cancel := detached(ctx, recordTimeout)
+	defer cancel()
+	pending, err := h.outboxStore().ListOutgoing(listCtx, org)
+	if err != nil {
+		slog.Error("the stored outgoing events cannot be read; asked again", "tenant_id", org, "error", err)
+		return err
 	}
-	for _, p := range pending {
+	for i, p := range pending {
 		var event events.Event
 		if err := json.Unmarshal(p.Event.Body, &event); err != nil {
 			slog.Error("a stored outgoing event cannot be read; it stays in its record",
-				"event_id", p.Event.ID, "record", p.RecordID, "slot", p.Slot, "error", err)
+				"event_id", p.Event.ID, "tenant_id", org, "record", p.RecordID, "slot", p.Slot, "error", err)
 			continue
 		}
-		slog.Info("sending an event the last run did not get out", "type", event.Type, "event_id", event.ID, "record", p.RecordID)
-		h.announce(ctx, &announcement{event: &event, pending: p})
+		if err := h.sendOne(ctx, p, &event); err != nil {
+			slog.Error("an outgoing event is not delivered yet; it is sent again, and the later ones of its Organization wait for it",
+				"type", event.Type, "event_id", event.ID, "tenant_id", org, "record", p.RecordID,
+				"since", event.Timestamp, "waiting", len(pending)-i, "error", err)
+			return err
+		}
+	}
+	return nil
+}
+
+func (h *Handler) sendOne(ctx context.Context, p store.Pending, event *events.Event) error {
+	if _, done := h.outbox.accepted.Load(p.Event.ID); !done {
+		if err := h.publish(ctx, event); err != nil {
+			return err
+		}
+		h.outbox.accepted.Store(p.Event.ID, true)
+	}
+	ctx, cancel := detached(ctx, recordTimeout)
+	defer cancel()
+	if err := h.outboxStore().ClearOutgoing(ctx, p); err != nil {
+		return err
+	}
+	h.outbox.accepted.Delete(p.Event.ID)
+	return nil
+}
+
+// RunSender sends what is stored and not sent until ctx ends, and beside it
+// goes on with the incoming events the broker no longer brings (resumeOpen).
+// main starts it.
+func (h *Handler) RunSender(ctx context.Context) {
+	go repeat(ctx, nil, h.resumeOpen)
+	repeat(ctx, h.outbox.wakeup(), h.sendAll)
+}
+
+// repeat runs pass until ctx ends: after senderIdle, soon after a wake, and
+// after a growing pause as long as pass fails.
+func repeat(ctx context.Context, wake <-chan struct{}, pass func(context.Context) error) {
+	pause := func(d time.Duration, wake <-chan struct{}) {
+		select {
+		case <-ctx.Done():
+		case <-wake:
+			select {
+			case <-ctx.Done():
+			case <-time.After(resendFirst):
+			}
+		case <-time.After(d):
+		}
+	}
+	wait := resendFirst
+	for ctx.Err() == nil {
+		if pass(ctx) == nil {
+			wait = resendFirst
+			pause(senderIdle, wake)
+			continue
+		}
+		pause(wait, nil)
+		wait = min(2*wait, resendLast)
 	}
 }
 
-// endJob closes the Job and returns the announcement of its end. The Job and
-// the event are written together, by the first attempt that reaches the store.
+// sendAll sends the stored events of every Organization, a few Organizations
+// at a time. It returns an error when some event is still not sent.
+func (h *Handler) sendAll(ctx context.Context) error {
+	pending, err := h.outboxStore().ListOutgoing(ctx, "")
+	if err != nil {
+		slog.Error("the stored outgoing events cannot be read; asked again", "error", err)
+		return err
+	}
+	var (
+		wg     sync.WaitGroup
+		mu     sync.Mutex
+		failed error
+		seen   = map[string]bool{}
+		free   = make(chan struct{}, sendersAtOnce)
+	)
+	for _, p := range pending {
+		org := p.Event.Org
+		if seen[org] || org == "" {
+			continue
+		}
+		seen[org] = true
+		free <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() { <-free; wg.Done() }()
+			if err := h.sendStored(ctx, org); err != nil {
+				mu.Lock()
+				failed = err
+				mu.Unlock()
+			}
+		}()
+	}
+	wg.Wait()
+	return failed
+}
+
+// endJob closes the Job and returns the announcement of its end, which writes
+// both together.
 func (h *Handler) endJob(job *store.Job, status, message string, event *events.Event, buildErr error) (*announcement, error) {
-	a, err := newAnnouncement(job.ID, store.JobOutgoing, event, buildErr)
+	a, err := newAnnouncement(job.TenantID, event, buildErr, func(ctx context.Context, out store.Outgoing) error {
+		return h.jobs().EndJob(ctx, job.ID, job, out)
+	})
 	if err != nil {
 		return nil, err
 	}
 	closeJob(job, status, message)
-	a.record = func(ctx context.Context) error {
-		return h.jobs().EndJob(ctx, job.ID, job, a.pending.Event)
-	}
 	return a, nil
 }
 
@@ -244,23 +388,26 @@ func (h *Handler) finishJob(ctx context.Context, job *store.Job, status, message
 }
 
 // finishProvision reads the Provision, lets end change it and writes it with
-// the event that announces the end.
-func (h *Handler) finishProvision(ctx context.Context, provisionID string, event *events.Event, buildErr error, end func(*store.Provision)) {
-	a, err := newAnnouncement(provisionID, store.ProvisionOutgoingEnd, event, buildErr)
-	if err != nil {
-		slog.Error("the end of a provision cannot be announced", "provision_id", provisionID, "error", err)
-		return
+// the event that announces the end. The event's id follows from the provision:
+// two workflows that watched the same one announce one end.
+func (h *Handler) finishProvision(ctx context.Context, tenantID, provisionID string, event *events.Event, buildErr error, end func(*store.Provision)) {
+	if event != nil {
+		event.ID = derivedID(provisionID, event.Type)
 	}
-	a.record = func(ctx context.Context) error {
+	a, err := newAnnouncement(tenantID, event, buildErr, func(ctx context.Context, out store.Outgoing) error {
 		p, err := h.provisions().GetProvision(ctx, provisionID)
 		if err != nil {
 			return err
 		}
 		if p == nil {
-			return errRecordGone
+			return fmt.Errorf("end provision %s: %w", provisionID, store.ErrNoRecord)
 		}
 		end(p)
-		return h.provisions().EndProvision(ctx, provisionID, p, a.pending.Event)
+		return h.provisions().EndProvision(ctx, provisionID, p, out)
+	})
+	if err != nil {
+		slog.Error("the end of a provision cannot be announced", "provision_id", provisionID, "error", err)
+		return
 	}
 	h.announce(ctx, a)
 }

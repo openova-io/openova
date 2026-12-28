@@ -13,8 +13,6 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/google/uuid"
-
 	"github.com/openova-io/openova/core/services/provisioning/store"
 	"github.com/openova-io/openova/core/services/shared/events"
 )
@@ -77,27 +75,37 @@ const staleProvisionTimeout = 30 * time.Minute
 func (h *Handler) StartConsumer(ctx context.Context, consumer events.BrokerSubscriber) error {
 	slog.Info("starting provisioning event consumer")
 	return consumer.Subscribe(ctx, func(event *events.Event) error {
-		switch event.Type {
-		case "order.placed":
-			return h.handleOrderPlaced(ctx, event)
-		case "tenant.created":
-			// TBD-C16 (#1722): voucher-accept → Organization CR.
-			// organization-controller fans out vCluster + Keycloak
-			// group + Gitea org + UserAccess from the CR. Closes the
-			// D29 zero-touch convergence gap that left orgs in a
-			// stuck "tenant row exists, no controller artefacts" state.
-			return h.handleTenantCreated(ctx, event)
-		case "tenant.app_install_requested":
-			return h.handleAppInstallRequested(ctx, event)
-		case "tenant.app_uninstall_requested":
-			return h.handleAppUninstallRequested(ctx, event)
-		case "tenant.deleted":
-			return h.handleTenantDeleted(ctx, event)
-		default:
-			slog.Debug("ignoring event", "type", event.Type)
+		err := h.handle(ctx, event)
+		if errors.Is(err, errResumed) {
+			return nil // resumeOpen goes on with it
 		}
-		return nil
+		return err
 	})
+}
+
+// handle routes one incoming event to its handler. A payload that cannot be
+// read is logged and acknowledged: it reads no better the next time.
+func (h *Handler) handle(ctx context.Context, event *events.Event) error {
+	switch event.Type {
+	case "order.placed":
+		return h.handleOrderPlaced(ctx, event)
+	case "tenant.created":
+		// TBD-C16 (#1722): voucher-accept → Organization CR.
+		// organization-controller fans out vCluster + Keycloak
+		// group + Gitea org + UserAccess from the CR. Closes the
+		// D29 zero-touch convergence gap that left orgs in a
+		// stuck "tenant row exists, no controller artefacts" state.
+		return h.handleTenantCreated(ctx, event)
+	case "tenant.app_install_requested":
+		return h.handleAppInstallRequested(ctx, event)
+	case "tenant.app_uninstall_requested":
+		return h.handleAppUninstallRequested(ctx, event)
+	case "tenant.deleted":
+		return h.handleTenantDeleted(ctx, event)
+	default:
+		slog.Debug("ignoring event", "type", event.Type)
+	}
+	return nil
 }
 
 // day-2 events share a small shape; keeping them in one struct.
@@ -127,8 +135,8 @@ type appChangeData struct {
 func (h *Handler) handleAppInstallRequested(ctx context.Context, event *events.Event) error {
 	var data appChangeData
 	if err := json.Unmarshal(event.Data, &data); err != nil {
-		slog.Error("failed to unmarshal app_install_requested data", "error", err)
-		return err
+		slog.Error("app_install_requested dropped: its payload cannot be read", "event_id", event.ID, "error", err)
+		return nil
 	}
 	if !validTenantSlug(data.TenantSlug) {
 		slog.Error("app_install_requested rejected — invalid tenant_slug",
@@ -179,6 +187,7 @@ func (h *Handler) runDay2Job(ctx context.Context, data appChangeData, op string,
 	if drop {
 		slog.Info("day-2 change: duplicate of a completed Job dropped", "op", op, "tenant", data.TenantSlug, "app", data.AppSlug,
 			"idempotency_key", data.IdempotencyKey, "job_id", job.ID, "status", job.Status)
+		h.send(ctx, data.TenantID)
 		return nil
 	}
 	err = h.changeApplications(ctx, data, op)
@@ -204,13 +213,11 @@ func (h *Handler) runDay2Job(ctx context.Context, data appChangeData, op string,
 	if err != nil {
 		return err
 	}
-	if err := end.record(ctx); err != nil {
-		// Neither the end nor its event is stored: the Job is still open, and
-		// the change comes again.
+	if err := h.record(ctx, end); err != nil {
+		// The Job is still open, and the change comes again.
 		return fmt.Errorf("record the end of Job %s: %w", job.ID, err)
 	}
-	end.record = nil
-	h.announce(ctx, end)
+	h.send(ctx, data.TenantID)
 	return nil
 }
 
@@ -223,8 +230,8 @@ func (h *Handler) runDay2Job(ctx context.Context, data appChangeData, op string,
 // a second attempt of the same change is no second install.
 //
 // Preemption (issue #99): the async waiter registers its cancel func in
-// h.day2Cancels under the tenant slug. handleTenantDeleted calls
-// CancelAllFor(slug) at the top of teardown so in-flight waits for a doomed
+// h.day2Cancels under the tenant id. handleTenantDeleted calls
+// CancelAllFor(id) at the top of teardown so in-flight waits for a doomed
 // tenant stop immediately instead of polling a terminating namespace.
 func (h *Handler) runInstallJob(ctx context.Context, data appChangeData) error {
 	return h.runDay2Job(ctx, data, "install", h.newInstallJob(ctx, data), map[string]any{
@@ -240,10 +247,10 @@ func (h *Handler) runInstallJob(ctx context.Context, data appChangeData) error {
 // Applications. Detached from the caller ctx so the consumer ack can happen
 // immediately; registered in day2Cancels so handleTenantDeleted can preempt.
 func (h *Handler) launchInstallWaitTail(data appChangeData, job *store.Job) {
-	waitCtx, cancel := h.day2Cancels.Register(context.Background(), data.TenantSlug, job.ID)
+	waitCtx, cancel := h.day2Cancels.Register(context.Background(), data.TenantID, job.ID)
 	go func() {
 		defer cancel()
-		defer h.day2Cancels.Unregister(data.TenantSlug, job.ID)
+		defer h.day2Cancels.Unregister(data.TenantID, job.ID)
 		h.waitAndFinalizeInstall(waitCtx, data, job)
 	}()
 }
@@ -305,8 +312,8 @@ func (h *Handler) waitAndFinalizeInstall(ctx context.Context, data appChangeData
 func (h *Handler) handleAppUninstallRequested(ctx context.Context, event *events.Event) error {
 	var data appChangeData
 	if err := json.Unmarshal(event.Data, &data); err != nil {
-		slog.Error("failed to unmarshal app_uninstall_requested data", "error", err)
-		return err
+		slog.Error("app_uninstall_requested dropped: its payload cannot be read", "event_id", event.ID, "error", err)
+		return nil
 	}
 	if !validTenantSlug(data.TenantSlug) {
 		slog.Error("app_uninstall_requested rejected — invalid tenant_slug",
@@ -338,10 +345,10 @@ func (h *Handler) runUninstallJob(ctx context.Context, data appChangeData) error
 		"action":   "uninstall",
 	}, func(job *store.Job) {
 		// Steps 1-2 ASYNC: pod-gone wait + terminal event publish.
-		waitCtx, cancel := h.day2Cancels.Register(context.Background(), data.TenantSlug, job.ID)
+		waitCtx, cancel := h.day2Cancels.Register(context.Background(), data.TenantID, job.ID)
 		go func() {
 			defer cancel()
-			defer h.day2Cancels.Unregister(data.TenantSlug, job.ID)
+			defer h.day2Cancels.Unregister(data.TenantID, job.ID)
 			h.waitAndFinalizeUninstall(waitCtx, data, job)
 		}()
 	})
@@ -482,8 +489,22 @@ func (h *Handler) waitForVclusterAppGone(ctx context.Context, namespace, appSlug
 }
 
 type tenantDeletedData struct {
-	ID   string `json:"id"`
-	Slug string `json:"slug"`
+	ID       string `json:"id"`
+	Slug     string `json:"slug"`
+	TenantID string `json:"tenant_id"`
+}
+
+// ownID is the tenant id of the deleted Organization. The Organization
+// controller names it in tenant_id and puts the slug into id; the tenant
+// service puts it into id. "" says the Organization has none.
+func (d tenantDeletedData) ownID() string {
+	if d.TenantID != "" {
+		return d.TenantID
+	}
+	if d.ID != d.Slug {
+		return d.ID
+	}
+	return ""
 }
 
 // handleTenantDeleted removes what a deleted tenant owns, then reports it
@@ -493,101 +514,95 @@ type tenantDeletedData struct {
 //  2. Delete the Organization through catalyst-api's internal route
 //     (deleteOrganization), the path that owns it: its file and its
 //     Environments' files go in one commit, and the Organization controller
-//     removes the `<slug>` namespace, the vCluster and the Applications.
+//     removes the `<slug>` namespace, the vCluster and the Applications. The
+//     deletion names the tenant's own id beside the slug: the name may belong
+//     to a new Organization by now, and that one is never touched.
 //  3. Only when catalyst-api answered done (or absent), emit
 //     provision.tenant_removed: the tenant service hard-deletes the record on
 //     that event, never before.
 //
-// A transient answer (transientChange: catalyst-api down, old, 5xx) returns
-// the error, so the event is not acknowledged and comes again with backoff,
-// until Day2GiveUpAfter has passed since the deletion was asked for. A final
-// refusal, or the bound reached, keeps the record and logs the reason; no
-// tenant_removed is emitted for an Organization that is still there.
+// The deletion is done once per event (handleOnce). Any other answer of
+// catalyst-api, a refusal too, leaves the event open: it is asked for again
+// with a growing pause, with an ERROR line each time, until the Organization
+// is gone. The member rows are purged by then, so nobody but this service
+// could ask for it again.
 func (h *Handler) handleTenantDeleted(ctx context.Context, event *events.Event) error {
 	var data tenantDeletedData
 	if err := json.Unmarshal(event.Data, &data); err != nil {
-		slog.Error("failed to unmarshal tenant.deleted data", "error", err)
-		return err
+		slog.Error("tenant.deleted dropped: its payload cannot be read", "event_id", event.ID, "error", err)
+		return nil
 	}
 	if !validTenantSlug(data.Slug) {
 		slog.Warn("tenant.deleted rejected — missing or malformed slug",
 			"tenant_id", data.ID, "slug", data.Slug)
 		return nil // #105
 	}
-	slog.Info("tenant.deleted received — tearing down", "tenant_id", data.ID, "slug", data.Slug)
-
-	// Preempt any in-flight day-2 waits for this tenant (issue #99). A wait
-	// polling a terminating namespace would just burn 10 min returning its
-	// own "not ready" error; canceling lets those goroutines exit right away
-	// and marks their jobs as canceled rather than silently timed-out.
-	if n := h.day2Cancels.CancelAllFor(data.Slug); n > 0 {
-		slog.Info("teardown: preempted in-flight day-2 jobs",
-			"slug", data.Slug, "canceled", n)
+	id := data.ownID()
+	org := id
+	if org == "" {
+		org = data.Slug
 	}
+	return h.handleOnce(ctx, event, org, func(ctx context.Context) (*events.Event, error) {
+		slog.Info("tenant.deleted received — tearing down", "tenant_id", id, "slug", data.Slug)
 
-	if h.OrganizationAPI == nil {
-		slog.Error("teardown: tenant not removed: the catalyst-api client is not configured", "slug", data.Slug)
-		return errors.New("tenant.deleted: the catalyst-api client is not configured")
-	}
-	if err := h.OrganizationAPI.deleteOrganization(ctx, data.Slug); err != nil {
-		if transientChange(err) && time.Since(event.Timestamp) < Day2GiveUpAfter {
-			slog.Warn("teardown: catalyst-api did not delete the Organization yet; the event comes again", "slug", data.Slug, "error", err)
-			return err
+		// Preempt any in-flight day-2 waits for this tenant (issue #99). A wait
+		// polling a terminating namespace would just burn 10 min returning its
+		// own "not ready" error; canceling lets those goroutines exit right away
+		// and marks their jobs as canceled rather than silently timed-out.
+		if id != "" {
+			if n := h.day2Cancels.CancelAllFor(id); n > 0 {
+				slog.Info("teardown: preempted in-flight day-2 jobs",
+					"tenant_id", id, "slug", data.Slug, "canceled", n)
+			}
 		}
-		reason := fmt.Sprintf("catalyst-api refused the deletion: %v", err)
-		if transientChange(err) {
-			reason = fmt.Sprintf("catalyst-api did not delete the Organization in the %s after it was asked for; its last answer: %v", Day2GiveUpAfter, err)
+		if h.OrganizationAPI == nil {
+			slog.Error("teardown: tenant not removed: the catalyst-api client is not configured", "slug", data.Slug)
+			return nil, errors.New("tenant.deleted: the catalyst-api client is not configured")
 		}
-		slog.Error("teardown: tenant not removed, its record stays", "slug", data.Slug, "reason", reason)
-		return nil
-	}
-
-	// The tenant service removes its record on this event alone. When the broker
-	// does not take it, tenant.deleted comes again: catalyst-api answers a
-	// second deletion with "absent", and the event is sent then.
-	removed, err := events.NewEvent("provision.tenant_removed", "provisioning", data.ID, map[string]string{
-		"id":   data.ID,
-		"slug": data.Slug,
+		if err := h.OrganizationAPI.deleteOrganization(ctx, data.Slug, id); err != nil {
+			slog.Error("teardown: tenant not removed, its record stays; catalyst-api is asked again",
+				"tenant_id", id, "slug", data.Slug, "event_id", event.ID, "error", err)
+			return nil, err
+		}
+		slog.Info("teardown: the Organization is deleted", "tenant_id", id, "slug", data.Slug)
+		return events.NewEvent("provision.tenant_removed", "provisioning", data.ID, map[string]string{
+			"id":   data.ID,
+			"slug": data.Slug,
+		})
 	})
-	if err := h.reply(ctx, event.ID, removed, err); err != nil {
-		slog.Warn("teardown: the Organization is deleted, its removal is not announced yet; the event comes again", "slug", data.Slug, "error", err)
-		return err
-	}
-	slog.Info("teardown: tenant removed", "slug", data.Slug)
-	return nil
 }
 
 func (h *Handler) handleOrderPlaced(ctx context.Context, event *events.Event) error {
 	var data orderPlacedData
 	if err := json.Unmarshal(event.Data, &data); err != nil {
-		slog.Error("failed to unmarshal order.placed data", "error", err)
-		return err
+		slog.Error("order.placed dropped: its payload cannot be read", "event_id", event.ID, "error", err)
+		return nil
 	}
-	// Reject empty or malformed subdomain at the boundary. Without this guard,
-	// an empty slug produces git paths like `.../tenants//namespace.yaml` and
-	// GitHub's tree API rejects the whole commit with
-	//   "tree.path contains a malformed path component" (HTTP 422).
-	// Seen in production 2026-04-20, provision_id e13cbbd2. Issue #105.
-	if !validTenantSlug(data.Subdomain) {
-		slog.Error("order.placed rejected — invalid subdomain",
-			"tenant_id", data.TenantID, "subdomain", data.Subdomain,
-			"expected", "[a-z][a-z0-9-]{2,30}")
-		// Acked once the refusal is published; redelivery won't help a bad payload.
-		refused, err := events.NewEvent("provision.tenant_failed", "provisioning", data.TenantID, map[string]string{
-			"tenant_id": data.TenantID,
-			"error":     "invalid subdomain: must match [a-z][a-z0-9-]{2,30}",
-		})
-		return h.reply(ctx, event.ID, refused, err)
-	}
-	slog.Info("received order.placed event",
-		"tenant_id", data.TenantID,
-		"order_id", data.OrderID,
-		"plan_id", data.PlanID,
-		"apps", data.Apps,
-		"app_configs_keys", appConfigsKeys(data.AppConfigs),
-	)
-	_, err := h.startProvisioning(ctx, data.TenantID, data.OrderID, data.PlanID, data.Apps, data.Subdomain)
-	return err
+	return h.handleOnce(ctx, event, data.TenantID, func(ctx context.Context) (*events.Event, error) {
+		// Reject empty or malformed subdomain at the boundary. Without this guard,
+		// an empty slug produces git paths like `.../tenants//namespace.yaml` and
+		// GitHub's tree API rejects the whole commit with
+		//   "tree.path contains a malformed path component" (HTTP 422).
+		// Seen in production 2026-04-20, provision_id e13cbbd2. Issue #105.
+		if !validTenantSlug(data.Subdomain) {
+			slog.Error("order.placed rejected — invalid subdomain",
+				"tenant_id", data.TenantID, "subdomain", data.Subdomain,
+				"expected", "[a-z][a-z0-9-]{2,30}")
+			return events.NewEvent("provision.tenant_failed", "provisioning", data.TenantID, map[string]string{
+				"tenant_id": data.TenantID,
+				"error":     "invalid subdomain: must match [a-z][a-z0-9-]{2,30}",
+			})
+		}
+		slog.Info("received order.placed event",
+			"tenant_id", data.TenantID,
+			"order_id", data.OrderID,
+			"plan_id", data.PlanID,
+			"apps", data.Apps,
+			"app_configs_keys", appConfigsKeys(data.AppConfigs),
+		)
+		_, err := h.startProvisioning(ctx, derivedID(event.ID, "provision"), data.TenantID, data.OrderID, data.PlanID, data.Apps, data.Subdomain)
+		return nil, err
+	})
 }
 
 // appConfigsKeys returns the sorted list of app slugs present in the
@@ -608,7 +623,11 @@ func appConfigsKeys(m map[string]map[string]any) []string {
 
 // startProvisioning creates the provision record and kicks off the workflow
 // goroutine. Steps are laid out up front so the UI knows what to render.
-func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, planID string, apps []string, subdomain string) (*store.Provision, error) {
+//
+// order.placed gives the provision an id that follows from the event. When it
+// comes again before it was done, the record is found by that id: no second
+// one is made, and its workflow starts if the process that ran it is gone.
+func (h *Handler) startProvisioning(ctx context.Context, provisionID, tenantID, orderID, planID string, apps []string, subdomain string) (*store.Provision, error) {
 	appNames := h.resolveAppNames(ctx)
 	appSlugs := h.resolveAppSlugs(ctx, apps)
 
@@ -630,7 +649,7 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 	steps := buildProvisionSteps(depSlugs, apps, appNames)
 
 	provision := &store.Provision{
-		ID:        uuid.New().String(),
+		ID:        provisionID,
 		TenantID:  tenantID,
 		OrderID:   orderID,
 		PlanID:    planID,
@@ -657,17 +676,44 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 	//
 	// The record is inserted with its provision.started, so a second trigger
 	// that finds the record needs not announce it.
+	watch := func(p *store.Provision) (*store.Provision, error) {
+		h.send(ctx, tenantID)
+		if p.Status == "provisioning" {
+			if _, running := h.outbox.watched.LoadOrStore(p.ID, true); !running {
+				go func() {
+					defer h.outbox.watched.Delete(p.ID)
+					h.runProvisioningWorkflow(p.ID, tenantID, subdomain, depSlugs, appSlugs, len(steps))
+				}()
+			}
+		}
+		return p, nil
+	}
+	own, err := h.provisions().GetProvision(ctx, provisionID)
+	if err != nil {
+		return nil, err
+	}
+	if own != nil {
+		return watch(own)
+	}
 	event, err := events.NewEvent("provision.started", "provisioning", tenantID, map[string]string{
 		"provision_id": provision.ID,
 		"plan_id":      planID,
 	})
-	started, err := newAnnouncement(provision.ID, store.ProvisionOutgoingStart, event, err)
+	var result dedupDecision
+	started, err := newAnnouncement(tenantID, event, err, func(ctx context.Context, out store.Outgoing) error {
+		provision.OutgoingStart = &out
+		var err error
+		result, err = dedupProvisionCreate(ctx, h.provisions(), provision, tenantID)
+		return err
+	})
 	if err != nil {
 		return nil, err
 	}
-	provision.OutgoingStart = &started.pending.Event
-	result, err := dedupProvisionCreate(ctx, h.provisions(), provision, tenantID)
-	if err != nil {
+	if err := h.record(ctx, started); err != nil {
+		// The answer of the store may be lost and the record be there.
+		if own, readErr := h.provisions().GetProvision(ctx, provisionID); readErr == nil && own != nil {
+			return watch(own)
+		}
 		slog.Error("provision-create dedup failed", "tenant_id", tenantID, "error", err)
 		return nil, err
 	}
@@ -678,14 +724,10 @@ func (h *Handler) startProvisioning(ctx context.Context, tenantID, orderID, plan
 		// self-race that marked stranger redeems failed.
 		slog.Info("duplicate provision dispatch — not forking a second workflow",
 			"tenant_id", tenantID, "provision_id", result.provision.ID)
+		h.send(ctx, tenantID)
 		return result.provision, nil
 	}
-
-	h.announce(ctx, started)
-
-	go h.runProvisioningWorkflow(provision.ID, tenantID, subdomain, depSlugs, appSlugs, len(steps))
-
-	return provision, nil
+	return watch(provision)
 }
 
 // provisionDedupStore is the narrow store surface dedupProvisionCreate needs.
@@ -930,7 +972,7 @@ func (h *Handler) runProvisioningWorkflow(provisionID, tenantID, subdomain strin
 	completed, err := events.NewEvent("provision.completed", "provisioning", tenantID, map[string]string{
 		"provision_id": provisionID,
 	})
-	h.finishProvision(ctx, provisionID, completed, err, func(p *store.Provision) {
+	h.finishProvision(ctx, tenantID, provisionID, completed, err, func(p *store.Provision) {
 		p.Status = "completed"
 		p.Progress = 100
 	})
@@ -1023,7 +1065,7 @@ func (h *Handler) failProvision(ctx context.Context, provisionID, tenantID strin
 		"provision_id": provisionID,
 		"error":        message,
 	})
-	h.finishProvision(ctx, provisionID, failed, err, func(p *store.Provision) { markProvisionFailed(p, stepIndex, message) })
+	h.finishProvision(ctx, tenantID, provisionID, failed, err, func(p *store.Provision) { markProvisionFailed(p, stepIndex, message) })
 
 	slog.Error("provisioning failed", "provision_id", provisionID, "step", stepIndex, "error", message)
 }

@@ -97,31 +97,73 @@ type applicationRequest struct {
 	Product string `json:"product"`
 }
 
-// handleTenantCreated is the consumer of `tenant.created`. A returned error
-// naks the event, so the broker delivers the same order again.
+// handleTenantCreated is the consumer of `tenant.created`: it creates the
+// Organization once per event (handleOnce). A returned error naks the event,
+// so the broker delivers the same order again.
 func (h *Handler) handleTenantCreated(ctx context.Context, event *events.Event) error {
 	var data tenantCreatedPayload
-	if err := json.Unmarshal(event.Data, &data); err != nil {
-		// Poison pill: say so, then ack it.
-		slog.Error("tenant.created consumer: malformed payload", "tenant_id", event.TenantID, "event_id", event.ID, "error", err)
-		failed, err := events.NewEvent("provision.org_create_failed", "provisioning", event.TenantID, map[string]string{
-			"event_id": event.ID,
-			"error":    fmt.Sprintf("malformed tenant.created payload: %v", err),
-		})
-		return h.reply(ctx, event.ID, failed, err)
+	malformed := json.Unmarshal(event.Data, &data)
+	org := strings.TrimSpace(data.ID)
+	if org == "" {
+		org = event.TenantID
 	}
-	return h.createOrganization(ctx, event.ID, data)
+	return h.handleOnce(ctx, event, org, func(ctx context.Context) (*events.Event, error) {
+		if malformed != nil {
+			// Poison pill: say so, then ack it.
+			slog.Error("tenant.created consumer: malformed payload", "tenant_id", event.TenantID, "event_id", event.ID, "error", malformed)
+			return events.NewEvent("provision.org_create_failed", "provisioning", event.TenantID, map[string]string{
+				"event_id": event.ID,
+				"error":    fmt.Sprintf("malformed tenant.created payload: %v", malformed),
+			})
+		}
+		// An Organization that was deleted stays deleted, however late its
+		// creation comes: nobody would own a new one, its record is gone.
+		if gone, err := h.deletedMeanwhile(ctx, org, data.Slug); gone || err != nil {
+			return nil, err
+		}
+		answer, err := h.createOrganization(ctx, event.ID, data)
+		if err != nil {
+			return nil, err
+		}
+		// The deletion may have come to another process during the create and
+		// have found nothing to delete.
+		gone, err := h.deletedMeanwhile(ctx, org, data.Slug)
+		if err != nil {
+			return nil, err
+		}
+		if gone {
+			return nil, h.OrganizationAPI.deleteOrganization(ctx, strings.TrimSpace(data.Slug), org)
+		}
+		return answer, nil
+	})
+}
+
+// deletedMeanwhile reports whether this service has received the deletion of
+// the Organization with the tenant id org.
+func (h *Handler) deletedMeanwhile(ctx context.Context, org, slug string) (bool, error) {
+	if org == "" {
+		return false, nil
+	}
+	gone, err := h.outboxStore().ReceivedFor(ctx, org, "tenant.deleted")
+	if err != nil {
+		return false, fmt.Errorf("read whether the Organization %s was deleted: %w", slug, err)
+	}
+	if gone {
+		slog.Warn("tenant.created consumer: the Organization was deleted meanwhile, it is not created", "slug", slug, "tenant_id", org)
+	}
+	return gone, nil
 }
 
 // createOrganization asks catalyst-api to create the Organization of data,
-// delivered by the event eventID.
-func (h *Handler) createOrganization(ctx context.Context, eventID string, data tenantCreatedPayload) error {
+// delivered by the event eventID, and returns the event that reports the
+// outcome. An error: there is no outcome yet, ask again.
+func (h *Handler) createOrganization(ctx context.Context, eventID string, data tenantCreatedPayload) (*events.Event, error) {
 	slug := strings.TrimSpace(data.Slug)
 	if !validTenantSlug(slug) {
-		return h.failOrgCreate(ctx, eventID, data.ID, slug, fmt.Sprintf("invalid slug %q (must match [a-z][a-z0-9-]{2,30})", slug))
+		return failOrgCreate(data.ID, slug, fmt.Sprintf("invalid slug %q (must match [a-z][a-z0-9-]{2,30})", slug))
 	}
 	if strings.TrimSpace(data.OwnerEmail) == "" {
-		return h.failOrgCreate(ctx, eventID, data.ID, slug, "missing owner_email — cannot create an Organization without an owner")
+		return failOrgCreate(data.ID, slug, "missing owner_email — cannot create an Organization without an owner")
 	}
 	// The plan is never guessed and never looked up: the tenant service stores
 	// the slug of a plan package of the committed offer (the sku without
@@ -143,23 +185,21 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 		body.Commerce = block
 	}
 	if h.OrganizationAPI == nil {
-		return fmt.Errorf("tenant.created %s: the catalyst-api client is not configured", slug)
+		return nil, fmt.Errorf("tenant.created %s: the catalyst-api client is not configured", slug)
 	}
 	status, answer, err := h.OrganizationAPI.create(ctx, body)
 	if err != nil {
 		slog.Error("tenant.created consumer: catalyst-api not reached — the order is sent again", "slug", slug, "tenant_id", data.ID, "error", err)
-		return fmt.Errorf("create Organization %s: %w", slug, err)
+		return nil, fmt.Errorf("create Organization %s: %w", slug, err)
 	}
 	switch status {
 	case http.StatusOK, http.StatusCreated:
 		slog.Info("tenant.created consumer: Organization committed by catalyst-api", "slug", slug, "tenant_id", data.ID,
 			"order_id", data.OrderID, "plan_slug", plan, "status", answer["status"])
 		if err := h.recordRefusedApplications(ctx, data, answer); err != nil {
-			return err
+			return nil, err
 		}
-		// Not published: the order comes again, and catalyst-api answers it
-		// with "already-accepted".
-		created, err := events.NewEvent("provision.org_created", "provisioning", data.ID, map[string]string{
+		return events.NewEvent("provision.org_created", "provisioning", data.ID, map[string]string{
 			"slug":          slug,
 			"tier":          body.Tier,
 			"plan_slug":     plan,
@@ -168,12 +208,11 @@ func (h *Handler) createOrganization(ctx context.Context, eventID string, data t
 			"parent_domain": parentDomain,
 			"sovereign":     h.SovereignFQDN,
 		})
-		return h.reply(ctx, eventID, created, err)
 	case http.StatusBadRequest, http.StatusConflict, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
-		return h.failOrgCreate(ctx, eventID, data.ID, slug, fmt.Sprintf("catalyst-api refused the Organization (%d %v): %v", status, answer["error"], answer["detail"]))
+		return failOrgCreate(data.ID, slug, fmt.Sprintf("catalyst-api refused the Organization (%d %v): %v", status, answer["error"], answer["detail"]))
 	default:
 		slog.Warn("tenant.created consumer: the Organization is not complete — the order is sent again", "slug", slug, "status", status, "answer", answer)
-		return fmt.Errorf("create Organization %s: catalyst-api answered %d: %v", slug, status, answer["detail"])
+		return nil, fmt.Errorf("create Organization %s: catalyst-api answered %d: %v", slug, status, answer["detail"])
 	}
 }
 
@@ -188,8 +227,7 @@ func (a *OrganizationAPI) create(ctx context.Context, body organizationRequest) 
 // catalyst-api rolls, or is down, is asked again on every redelivery of its
 // event until catalyst-api commits it; only a change still open this long
 // after it was asked for ends failed, with the last answer as its reason. The
-// subscriber keeps redelivering for at least this long
-// (events.MultiSubscriberConfig.RedeliverFor).
+// subscriber keeps redelivering for longer (RedeliverFor).
 const Day2GiveUpAfter = 6 * time.Hour
 
 // changeError is a day-2 change catalyst-api did not commit. transient: the
@@ -232,13 +270,16 @@ func (a *OrganizationAPI) changeApplication(ctx context.Context, op, slug, produ
 	return changeAnswer(fmt.Sprintf("%s %s in %s", op, product, slug), status, answer, err)
 }
 
-// deleteOrganization removes the Organization slug, with its Environments and
-// the Applications they hold, through catalyst-api's internal route, the path
-// that owns them: one call. nil: catalyst-api committed the deletion, or the
-// Organization was already absent (200 absent). Any other answer, or none, is
-// a *changeError classified like a day-2 change (transientChange).
-func (a *OrganizationAPI) deleteOrganization(ctx context.Context, slug string) error {
-	status, answer, err := a.call(ctx, http.MethodDelete, internalOrganizationsPath+"/"+url.PathEscape(slug), nil)
+// deleteOrganization removes the Organization slug of the tenant tenantID,
+// with its Environments and the Applications they hold, through catalyst-api's
+// internal route, the path that owns them: one call. nil: catalyst-api
+// committed the deletion, or that Organization was already absent (200
+// absent), also when the name belongs to another tenant's Organization by now.
+// An empty tenantID names an Organization that carries no tenant id. Any other
+// answer, or none, is a *changeError.
+func (a *OrganizationAPI) deleteOrganization(ctx context.Context, slug, tenantID string) error {
+	status, answer, err := a.call(ctx, http.MethodDelete,
+		internalOrganizationsPath+"/"+url.PathEscape(slug)+"?tenant="+url.QueryEscape(tenantID), nil)
 	return changeAnswer("delete the Organization "+slug, status, answer, err)
 }
 
@@ -479,15 +520,13 @@ func resolveOrgParentDomain(appsParentDomain string, poolDomains []string, paylo
 	return pick
 }
 
-// failOrgCreate logs and publishes `provision.org_create_failed`. Published, it
-// returns nil so the broker acks: the input is refused and a new delivery
-// cannot change that. Not published, it returns the error and the order comes
-// again. The slug may be empty when the slug itself was refused.
-func (h *Handler) failOrgCreate(ctx context.Context, eventID, tenantID, slug, reason string) error {
+// failOrgCreate logs a refused order and returns its
+// `provision.org_create_failed`: the input is refused, and a new delivery
+// cannot change that. The slug may be empty when the slug itself was refused.
+func failOrgCreate(tenantID, slug, reason string) (*events.Event, error) {
 	slog.Error("tenant.created consumer: Organization create rejected", "tenant_id", tenantID, "slug", slug, "reason", reason)
-	failed, err := events.NewEvent("provision.org_create_failed", "provisioning", tenantID, map[string]string{
+	return events.NewEvent("provision.org_create_failed", "provisioning", tenantID, map[string]string{
 		"slug":   slug,
 		"reason": reason,
 	})
-	return h.reply(ctx, eventID, failed, err)
 }

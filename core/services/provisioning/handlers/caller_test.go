@@ -88,7 +88,7 @@ func TestDay2Change_CallerOwnsTheOrganization(t *testing.T) {
 		{"the owner, honest slug", "/provisioning/apps/uninstall", "u-owner", map[string]any{"tenant_id": "org-a", "tenant_slug": "acme", "app_slug": "wordpress", "idempotency_key": "k"}, http.StatusAccepted, 1},
 	} {
 		a, api := sequenceClient(t, answer{http.StatusCreated, `{}`})
-		h := &Handler{OrganizationAPI: a, Jobs: newMemJobs(), Producer: &recordingPublisher{}, TenantURL: tenant.URL}
+		h := withOutbox(&Handler{OrganizationAPI: a, Jobs: newMemJobs(), Producer: &recordingPublisher{}, TenantURL: tenant.URL})
 		body, _ := json.Marshal(c.body)
 		req := httptest.NewRequest(http.MethodPost, c.path, bytes.NewReader(body))
 		switch {
@@ -130,7 +130,7 @@ func TestDay2Change_CallerOwnsTheOrganization(t *testing.T) {
 func TestDay2Change_HandlerRefusesWithoutIdentity(t *testing.T) {
 	tenant := tenantFake(t)
 	a, api := sequenceClient(t, answer{http.StatusCreated, `{}`})
-	h := &Handler{OrganizationAPI: a, Jobs: newMemJobs(), Producer: &recordingPublisher{}, TenantURL: tenant.URL}
+	h := withOutbox(&Handler{OrganizationAPI: a, Jobs: newMemJobs(), Producer: &recordingPublisher{}, TenantURL: tenant.URL})
 	body, _ := json.Marshal(map[string]any{"tenant_id": "org-a", "tenant_slug": "acme", "app_slug": "wordpress", "idempotency_key": "k"})
 	req := httptest.NewRequest(http.MethodPost, "/provisioning/apps/install", bytes.NewReader(body))
 	req.Header.Set("Authorization", "Bearer x.y.z")
