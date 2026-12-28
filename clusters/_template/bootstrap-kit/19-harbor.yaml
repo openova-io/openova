@@ -644,10 +644,13 @@ spec:
         scheme: ${ORIGIN_REGISTRY_SCHEME:=https}
     # SOV-161: the pull robot's login goes into the pull Secret named by
     # REGISTRY_PULL_SECRET, under this region's registry host. Without
-    # LOCAL_REGISTRY_HOST the chart renders no Job.
+    # LOCAL_REGISTRY_HOST the chart renders no Job. Once the region consumes
+    # its own registry the Job runs again and writes the login for the
+    # first-party images' public name too (SOV-677).
     pullRobot:
       host: "${LOCAL_REGISTRY_HOST:=}"
       originHost: "${ORIGIN_REGISTRY_HOST:=}"
+      consume: "${SOVEREIGN_CONSUME:=origin}"
       secretName: ${REGISTRY_PULL_SECRET:=ghcr-pull}
       regionKey: "${SOVEREIGN_REGION_KEY:=}"
     harbor:

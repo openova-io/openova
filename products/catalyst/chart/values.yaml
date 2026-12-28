@@ -768,8 +768,8 @@ controllers:
     fluxGiteaSecretRef: "openova-org-tenants-git-auth"
     # MIRROR-EVERYTHING (#3760, Refs #3376 #3754 — hw158 funnel blocker)
     # ---------------------------------------------------------------------
-    # The Sovereign-local Harbor host the per-Org vCluster images pull
-    # through (proxy-cache). vcluster 0.33.x renders TWO ghcr.io images in
+    # The registry host the per-Org vCluster images pull through until the
+    # cutover (proxy-cache). vcluster 0.33.x renders TWO ghcr.io images in
     # the StatefulSet initContainers — the `loft-sh/kubernetes` k8s distro
     # AND the `loft-sh/vcluster-oss` syncer — both of which the
     # harbor-proxy-pull Kyverno ClusterPolicy (Enforce) DENIES because they
@@ -778,9 +778,10 @@ controllers:
     # platform's own bp-dmz/mgmt/rtz-vcluster charts (proven live: without
     # this the StatefulSet is blocked at `/spec/template/spec/initContainers/
     # 0/image/` and the customer's purchased app never runs). Default
-    # `harbor.openova.io` for bootstrap; cutover Step-04 (ADR-0002) flips a
-    # per-Sovereign overlay to `harbor.<sovereign-fqdn>` post-handover. Per
-    # Inviolable Principle #4 it stays operator-overridable.
+    # `harbor.openova.io`, the origin's. After the cutover the controllers and
+    # the API take the Sovereign's own host from flux-system/sovereign-variables
+    # whatever stands here; nothing changes this value. Per Inviolable
+    # Principle #4 it stays operator-overridable.
     vclusterImageRegistry: "harbor.openova.io"
     # The exact version of the bp-vcluster chart of every per-Org vCluster HelmRelease
     # (env CATALYST_VCLUSTER_CHART_VERSION). Never a range: a range lets each

@@ -1,0 +1,145 @@
+apiVersion: helm.toolkit.fluxcd.io/v2
+kind: HelmRelease
+metadata:
+  labels:
+    app.kubernetes.io/managed-by: flux
+    openova.io/host-cluster: sovereign.example
+    openova.io/managed-by: flux
+    openova.io/organization: acme
+    openova.io/sovereign: sovereign.example
+    openova.io/vcluster: acme
+  name: vcluster
+  namespace: acme
+spec:
+  chart:
+    spec:
+      chart: vcluster
+      sourceRef:
+        kind: HelmRepository
+        name: loft
+        namespace: vcluster-system
+      version: 0.33.*
+  install:
+    remediation:
+      retries: -1
+  interval: 10m
+  timeout: 10m
+  upgrade:
+    remediation:
+      retries: -1
+  values:
+    vcluster:
+      controlPlane:
+        backingStore:
+          database:
+            embedded:
+              enabled: true
+        coredns:
+          deployment:
+            image: registry.sovereign.example/proxy-dockerhub/coredns/coredns:1.11.3
+            resources:
+              limits:
+                cpu: 1000m
+                memory: 170Mi
+              requests:
+                cpu: 20m
+                memory: 64Mi
+        distro:
+          k8s:
+            enabled: true
+            image:
+              registry: registry.sovereign.example
+              repository: proxy-ghcr/loft-sh/kubernetes
+            resources:
+              limits:
+                cpu: 200m
+                memory: 256Mi
+              requests:
+                cpu: 200m
+                memory: 256Mi
+        service:
+          enabled: true
+          spec:
+            type: ClusterIP
+        statefulSet:
+          image:
+            registry: registry.sovereign.example
+            repository: proxy-ghcr/loft-sh/vcluster-oss
+          persistence:
+            volumeClaim:
+              size: 5Gi
+          resources:
+            limits:
+              cpu: 500m
+              memory: 1Gi
+            requests:
+              cpu: 500m
+              memory: 1Gi
+      experimental:
+        deploy:
+          vcluster:
+            manifests: |
+              apiVersion: apiextensions.k8s.io/v1
+              kind: CustomResourceDefinition
+              metadata:
+                name: httproutes.gateway.networking.k8s.io
+                annotations:
+                  api-approved.kubernetes.io: "https://github.com/kubernetes-sigs/gateway-api/pull/1111"
+                  catalyst.openova.io/managed-by: org-controller
+              spec:
+                group: gateway.networking.k8s.io
+                scope: Namespaced
+                names:
+                  kind: HTTPRoute
+                  listKind: HTTPRouteList
+                  plural: httproutes
+                  singular: httproute
+                versions:
+                  - name: v1
+                    served: true
+                    storage: true
+                    schema:
+                      openAPIV3Schema:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+                  - name: v1beta1
+                    served: true
+                    storage: false
+                    schema:
+                      openAPIV3Schema:
+                        type: object
+                        x-kubernetes-preserve-unknown-fields: true
+      exportKubeConfig:
+        additionalSecrets:
+        - context: vcluster
+          insecure: false
+          name: tenant-acme-kubeconfig
+          server: https://vcluster.acme:443
+        context: vcluster
+        insecure: false
+        server: https://vcluster.acme:443
+      networking:
+        replicateServices:
+          fromHost:
+          - from: keycloak/keycloak
+            to: keycloak/keycloak
+          - from: model-gateway/model-gateway
+            to: model-gateway/model-gateway
+          - from: catalyst-system/openova-mcp-bp-openova-mcp
+            to: openova-mcp/openova-mcp
+          - from: catalyst-system/catalyst-api
+            to: catalyst-api/catalyst-api
+      sync:
+        fromHost:
+          ingressClasses:
+            enabled: true
+        toHost:
+          customResources:
+            httproutes.gateway.networking.k8s.io:
+              enabled: true
+          ingresses:
+            enabled: false
+          networkPolicies:
+            enabled: true
+          services:
+            enabled: true

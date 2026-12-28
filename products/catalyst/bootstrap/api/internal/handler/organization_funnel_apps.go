@@ -109,6 +109,9 @@ func funnelApplicationsFromOverlay(files map[string]string) ([]funnelApplication
 
 // RenderTenantOverlay renders the values of the initial Applications.
 func (w DefaultOrganizationGitOpsWriter) RenderTenantOverlay(rec store.OrganizationProvisionRecord) (map[string]string, error) {
+	if w.ImageRegistry != nil {
+		return renderOrganizationOverlayFor(rec, w.ChartVersions, w.ImageRegistry)
+	}
 	return renderOrganizationOverlay(rec, w.ChartVersions)
 }
 

@@ -57,6 +57,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"net/url"
 	"regexp"
 	"slices"
@@ -632,6 +633,52 @@ type mirror struct {
 	Rewrite  map[string]string `json:"rewrite,omitempty"`
 }
 
+// hostedRules reads hostedRewrites, a YAML or JSON object from a registry name
+// to a rewrite map; each name must be a key of ProxyProjects. Both renderings
+// for a node, RegistriesYAML and HostedHosts, take the rules from here.
+func (v Variables) hostedRules(hostedRewrites []byte) (map[string]map[string]string, error) {
+	rules := map[string]map[string]string{}
+	if len(bytes.TrimSpace(hostedRewrites)) > 0 {
+		if err := yaml.UnmarshalStrict(hostedRewrites, &rules); err != nil {
+			return nil, fmt.Errorf("upstream: hostedRewrites: %w", err)
+		}
+	}
+	for n := range rules {
+		if _, ok := v.ProxyProjects[n]; !ok {
+			return nil, fmt.Errorf("upstream: hostedRewrites names %q, which is not a key of REGISTRY_PROXY_PROJECTS_JSON", n)
+		}
+	}
+	return rules, nil
+}
+
+// HostedHosts renders, for each name of hostedRewrites, the block of the local
+// registry in containerd's certs.d/<name>/hosts.toml with that name's rewrite
+// rules: the same rules RegistriesYAML writes for the name, in the form k3s
+// gives them when it turns registries.yaml into hosts.toml at its start. A
+// program that writes hosts.toml on a running node, where k3s does not, puts
+// the block in as it is. The local registry's certificate is not checked, as in
+// every other block of those files.
+func (v Variables) HostedHosts(hostedRewrites []byte) (map[string][]byte, error) {
+	if v.LocalRegistryHost == "" {
+		return nil, fmt.Errorf("upstream: LOCAL_REGISTRY_HOST is empty")
+	}
+	rules, err := v.hostedRules(hostedRewrites)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string][]byte, len(rules))
+	for n, rewrite := range rules {
+		var b bytes.Buffer
+		host := fmt.Sprintf("host.%q", "https://"+v.LocalRegistryHost+"/v2")
+		fmt.Fprintf(&b, "[%s]\n  capabilities = [\"pull\", \"resolve\"]\n  skip_verify = true\n  [%s.rewrite]\n", host, host)
+		for _, pattern := range slices.Sorted(maps.Keys(rewrite)) {
+			fmt.Fprintf(&b, "    %q = %q\n", pattern, rewrite[pattern])
+		}
+		out[n] = b.Bytes()
+	}
+	return out, nil
+}
+
 // RegistriesYAML renders the mirrors map of the node file
 // /etc/rancher/k3s/registries.yaml. dragonflyProxy is empty when the slot is
 // off.
@@ -669,16 +716,9 @@ func (v Variables) RegistriesYAML(dragonflyProxy string, hostedRewrites []byte) 
 	if v.Consume != "origin" && v.Consume != "local" {
 		return nil, fmt.Errorf("upstream: SOVEREIGN_CONSUME is %q, not origin or local", v.Consume)
 	}
-	rewrites := map[string]map[string]string{}
-	if len(bytes.TrimSpace(hostedRewrites)) > 0 {
-		if err := yaml.UnmarshalStrict(hostedRewrites, &rewrites); err != nil {
-			return nil, fmt.Errorf("upstream: hostedRewrites: %w", err)
-		}
-	}
-	for n := range rewrites {
-		if _, ok := v.ProxyProjects[n]; !ok {
-			return nil, fmt.Errorf("upstream: hostedRewrites names %q, which is not a key of REGISTRY_PROXY_PROJECTS_JSON", n)
-		}
+	rewrites, err := v.hostedRules(hostedRewrites)
+	if err != nil {
+		return nil, err
 	}
 	local := "https://" + v.LocalRegistryHost
 	originDefault := v.OriginRegistryScheme + "://" + v.OriginRegistryHost

@@ -165,6 +165,7 @@ func TestBaseKeepsSecretsInTheStore(t *testing.T) {
 			t.Errorf("Git file %s lacks the annotation %s: disabled: %s", f, substituteKey, b)
 		}
 	}
+	wantConsumeLocal(t, first)
 	kz, _, err := first.repo.Read(context.Background(), scope, repoFix, rootFix+"kustomization.yaml")
 	must(t, err)
 	for _, f := range append([]string{"namespace.yaml"}, baseFiles...) {

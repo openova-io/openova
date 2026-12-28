@@ -1063,7 +1063,9 @@ registryPivot:
   # registry as their one endpoint. hostedRewrites is the rewrite of the names
   # whose images the local registry holds in a hosted project (step 03 copies
   # ghcr.io/openova-io/openova/* to <local>/openova-io/openova/*); every other
-  # name rewrites to its proxy project. It is the same map the born node file
+  # name rewrites to its proxy project. The same container renders these rules a
+  # second time, as the block pivot.sh puts into containerd's hosts.toml, the file
+  # in force on a running node (SOV-677). It is the same map the born node file
   # carries on Huawei (infra/providers/huawei/main.tf, #4049): containerd
   # applies a rewrite map in map order, so the two ghcr.io rules are mutually
   # exclusive.
