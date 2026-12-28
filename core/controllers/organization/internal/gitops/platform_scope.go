@@ -23,7 +23,7 @@ import (
 //
 // Until this split they shared ONE ResourceQuota sized plan + control plane +
 // stack, and the transients rode "the plan's unconsumed slack". Measured on
-// hw307 acmewalk307 (plan M, 2026-11-08): the customer's purchase took that
+// one Organization (plan M, 2026-11-08): the customer's purchase took that
 // slack (Stalwart 500m + webmail + WordPress + its database + a synced
 // bookstack pod), plan-quota sat at requests.cpu 5205m / 4694m, and the
 // post-upgrade hook `bp-keycloak-keycloak-config-cli` (250m / 256Mi) was
@@ -44,7 +44,7 @@ import (
 //     platform pod at CREATE — the long-running stack, its hook Jobs, its
 //     CronJob runs, its surge replicas and its CNPG
 //     pods alike. A mutating admission policy is used, not chart values,
-//     because the hook that wedged hw307 is the bitnami subchart's
+//     because the hook that was refused is the bitnami subchart's
 //     keycloak-config-cli Job, whose template has NO priorityClassName knob
 //     (bitnami/keycloak 25.2.0 keycloak-config-cli-job.yaml), and Helm 3 runs
 //     no post-renderer over hooks — so no values change and no Flux
@@ -84,8 +84,8 @@ import (
 // hard cap every reconcile (Inputs.ClasslessPlatformCredit, computed by the
 // controller from the namespace's pods) and shrinks to zero as those pods are
 // replaced — each replacement is stamped and charged to platform-quota. There
-// is NO unscoped transitional quota: #7078 shipped one, and on hw307
-// acmewalk307 it stayed over hard (requests.memory 9808Mi of 9286Mi), refused
+// is NO unscoped transitional quota: #7078 shipped one, and on a live
+// Organization it stayed over hard (requests.memory 9808Mi of 9286Mi), refused
 // the keycloak-config-cli hook, and would have refused a platform pod
 // restarted to obtain the class — a deadlock. With the credit, every new
 // platform pod is admitted against platform-quota from the first render.
@@ -733,7 +733,7 @@ spec:
 // PreemptLowerPriority for a classless pod); it is re-invoked after the
 // webhook mutates the pod, and it refuses a pod whose provided figures differ
 // from the ones it computes from the class name ("the integer value of
-// priority (0) must not be provided in pod spec" — proven on the hw307-A
+// priority (0) must not be provided in pod spec" — proven on a live
 // apiserver 2026-11-08 with a name-only patch). Removing both lets the
 // re-invoked plugin compute them from catalyst-org-platform. Where the plugin
 // is NOT re-invoked (the first preflight run on kind + Kyverno 3.8.0: the pod
@@ -819,7 +819,7 @@ metadata:
     policies.kyverno.io/title: Pods synced out of the Organization vCluster stay in the customer scope
     policies.kyverno.io/description: >-
       Refuses a pod synced out of the vCluster that claims PriorityClass
-      {{ .PlatformPriorityClass }}.
+      {{ .PlatformPriorityClass }} or {{ .AgentPriorityClass }}.
 spec:
   validationActions: [Deny]
   autogen:
@@ -838,11 +838,11 @@ spec:
     - name: synced-out-of-the-vcluster
       expression: "'vcluster.loft.sh/managed-by' in object.metadata.?labels.orValue({})"
   validations:
-    - expression: "object.spec.?priorityClassName.orValue('') != '{{ .PlatformPriorityClass }}'"
+    - expression: "!(object.spec.?priorityClassName.orValue('') in ['{{ .PlatformPriorityClass }}', '{{ .AgentPriorityClass }}'])"
       message: >-
         A pod synced out of the Organization vCluster is the customer's and is
         admitted against {{ .ResourceQuotaName }}; it may not carry PriorityClass
-        {{ .PlatformPriorityClass }}.
+        {{ .PlatformPriorityClass }} or {{ .AgentPriorityClass }}.
 `
 
 // platformScopeRBACTemplate lets the org-controller read this namespace's pods

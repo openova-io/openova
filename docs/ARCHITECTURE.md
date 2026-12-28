@@ -639,6 +639,20 @@ rule, so the request side never refuses a purchase whose limits fit. Usage above
 is billed in arrears by BSS. The ResourceQuota and LimitRange carry
 `openova.io/overage-mode` and, in grow, `openova.io/grow-ceiling`.
 
+**Agent Pods: a ceiling inside the plan** (ADR-0051, CTL-826). An agent Pod
+counts in `plan-quota` like every Pod of the customer, and also in
+`agent-quota`, scoped `PriorityClass In [catalyst-org-agent]`: half of the
+plan as sold (headline on limits, guaranteed share on requests) and one Pod per
+GiB of the plan's memory: S 2, M 4, L 8, XL 16. So a full ceiling stops agents
+only, and the other half stays with the customer's Applications. The figures
+follow from the package's shape, never from the overage mode, and change with
+the plan. A Pod above the ceiling is refused at creation (`exceeded quota:
+agent-quota`) and its starter tries again; a smaller plan ends no running
+agent. The class has the value -1, below every Application, and never
+preempts; the admission policy of agent Pods refuses an agent without it, and
+`org-platform-scope-synced-pods` refuses it on a Pod out of the vCluster
+(`core/controllers/organization/internal/gitops/agent_ceiling.go`).
+
 **Disk.** The host `plan-quota` carries no storage term in either mode: the
 per-Organization platform stack's database volume (keycloak PostgreSQL)
 and the vCluster's own data volume live in the host `<slug>`

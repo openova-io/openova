@@ -2901,6 +2901,11 @@ type renderView struct {
 	PlatformScopePolicy   string
 	Scope                 platformScopeSelectors
 	PlatformScopeReadRole string
+	// CTL-826: the agent Pods' class, quota and ceiling (agent_ceiling.go).
+	AgentPriorityClass string
+	AgentPriorityValue int
+	AgentQuotaName     string
+	AgentCeiling       agentCeiling
 	// CreditText states the classless platform credit on plan-quota.
 	CreditText string
 	// IncludedText states what plan-quota holds for the applications every
@@ -3093,6 +3098,10 @@ func Render(in Inputs) (map[string][]byte, error) {
 		CoreDNSText:           podOverheadText(corednsOverhead),
 		VClusterPodText:       podOverheadText(vclusterPodOverhead),
 
+		AgentPriorityClass: OrgAgentPriorityClassName,
+		AgentPriorityValue: orgAgentPriorityValue,
+		AgentQuotaName:     AgentResourceQuotaName,
+
 		AgentPlane:          agentPlaneServices,
 		FenceExemptions:     fenceExemptions(in.OrgFenceAllowNamespaces),
 		AgentRuntimeCallers: agentRuntimeCallers,
@@ -3150,6 +3159,7 @@ func Render(in Inputs) (map[string][]byte, error) {
 		view.Hard, view.CreditText = planQuotaHardWithCredit(limitsQuota, in)
 		view.IncludedText = includedCreditFor(quota).String()
 		view.PlatformHard = platformQuotaHardFor(quota, in)
+		view.AgentCeiling = agentCeilingOf(quota)
 		view.TransientText = overheadText(th)
 		view.EffectiveOverageMode = OverageModeCapped
 		if grow {
@@ -3192,6 +3202,9 @@ func Render(in Inputs) (map[string][]byte, error) {
 		files["vcluster/"+platformScopePolicyDoc] = platformScopePolicyTemplate
 		files["vcluster/"+platformScopeRBACDoc] = platformScopeRBACTemplate
 		res = append(res, platformQuotaDoc, priorityClassDoc, platformScopePolicyDoc, platformScopeRBACDoc)
+		// CTL-826: the ceiling of the agent Pods inside plan-quota.
+		files["vcluster/"+agentCeilingDoc] = agentCeilingTemplate
+		res = append(res, agentCeilingDoc)
 	}
 	files["vcluster/vcluster.yaml"] = vclusterTemplate
 	res = append(res, "vcluster.yaml")

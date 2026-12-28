@@ -72,7 +72,7 @@ const (
 	privilege = "an agent Pod has no privilege: not privileged, no privilege escalation, not root, all capabilities dropped and none added"
 	started   = "the containers, debug containers and tolerations of a started agent Pod never change"
 	limits    = "every container of an agent Pod has a limit for cpu, memory and ephemeral-storage, and for nothing else"
-	node      = "an agent Pod sets no nodeName, tolerates no taint of a reserved node and takes no priority class"
+	node      = "an agent Pod sets no nodeName, tolerates no taint of a reserved node and has the priority class catalyst-org-agent"
 )
 
 var (
@@ -262,7 +262,7 @@ func agentPod() *corev1.Pod {
 		},
 		Spec: corev1.PodSpec{
 			RestartPolicy: corev1.RestartPolicyNever, ServiceAccountName: "default",
-			AutomountServiceAccountToken: &no, EnableServiceLinks: &no,
+			AutomountServiceAccountToken: &no, EnableServiceLinks: &no, PriorityClassName: "catalyst-org-agent",
 			SecurityContext: &corev1.PodSecurityContext{RunAsNonRoot: &yes, RunAsUser: &id, RunAsGroup: &id, FSGroup: &id,
 				SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault}},
 			Containers: []corev1.Container{{
@@ -464,6 +464,8 @@ func rows() []row {
 
 		// Node.
 		{name: "a named node", req: create(func(p *corev1.Pod) { p.Spec.NodeName = "control-plane-1" }), want: node},
+		// Without the class no quota counts it as an agent: it would take the whole plan.
+		{name: "no priority class", req: create(func(p *corev1.Pod) { p.Spec.PriorityClassName = "" }), want: node},
 		{name: "a priority of the system", req: create(func(p *corev1.Pod) { p.Spec.PriorityClassName = "system-node-critical" }), want: node},
 		// The first leaves the customer's plan-quota for the platform's, the second may evict ordinary Pods.
 		{name: "the platform's priority class in an Organization", req: create(func(p *corev1.Pod) { p.Spec.PriorityClassName = "catalyst-org-platform" }), want: node},
