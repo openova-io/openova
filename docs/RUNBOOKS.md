@@ -1321,10 +1321,22 @@ The reason `bootstrap-key-in-use` says that both keys are one key, or share one 
 
 The engine looks again every few minutes and goes on by itself. "Check now" on the card, or `POST /api/v1/sovereign/cutover/start`, looks at once. On a Sovereign whose catalyst-api has `CATALYST_FIRE_CUTOVER_ON_HANDOVER=false` nothing looks by itself: use "Check now" after each act.
 
-**The node DaemonSet of the first cloud's disk driver.** `csi-evs-node` in namespace `huawei-evs-csi` updates OnDelete. Its chart states that a replaced node Pod drops the stage mount of every volume attached to its node (`platform/huawei-evs-csi/chart/templates/node-daemonset.yaml`, the comment on `updateStrategy`). The step therefore never deletes those Pods; it names the nodes whose Pod still runs on the old key. For each named node, one at a time:
+**The node DaemonSet of the first cloud's disk driver.** `csi-evs-node` in namespace `huawei-evs-csi` updates OnDelete. Its chart states that a replaced node Pod drops the stage mount of every volume attached to its node (`platform/huawei-evs-csi/chart/templates/node-daemonset.yaml`, the comment on `updateStrategy`). The step therefore never deletes those Pods; it names the nodes whose Pod still runs on the old key.
+
+`sovereign-ops roll-storage-nodes` replaces them, in every region, one node at a time. It runs in a Pod under the ServiceAccount `sovereign-ops` of the cutover chart, with the peer regions' kubeconfigs mounted at `/secondary-kubeconfigs`. For each node it takes the lock kured takes before a reboot, sets the annotation `catalyst.openova.io/storage-roll` and the cordon in one write, evicts the Pods through the eviction API, waits until no volume of the driver is attached and until the driver's node roll (`csi-evs-node-roll`, README "Upgrading the node plugin") has replaced the Pod, reads back that the new Pod is Ready and started on the new key, and uncordons. A pack whose driver takes a changed key by itself has no DaemonSet to roll: the command says so and changes nothing. No step of the cutover starts the command yet.
+
+| Exit code | Meaning | What follows |
+|---|---|---|
+| 0 | Every node runs on the new key | Nothing |
+| 75 | Come back: the node the run was on is left, the lock is held by another, a node is not Ready or was cordoned by somebody else, or the new key has not reached the driver's Secret or its DaemonSet yet | Run it again; the Pod must be able to land on another node |
+| 1 | A node cannot be emptied, or a condition needs a look | The error says which. A line `held: region <r> node <n>: <reason>` in the evidence names the node and the Pod or volume that holds it |
+
+A node is cordoned for at most 14 minutes (10 to empty it, 4 for the Pod's replacement) and is uncordoned at the end of every run, also of one that is stopped. After a crash the next run first uncordons each node that carries the annotation, at the latest when the dead run's lock has ended (5 minutes). It never uncordons a node that was cordoned without the annotation.
+
+The usual reason of `held` is a database with one instance whose PodDisruptionBudget forbids the eviction. Remove the cause (give the database a second instance, or agree with the owner of the Application on a time and move it), then run the command again. The way by hand stays for a node the command cannot do. For the named node:
 
 1. `kubectl cordon <node>`, then `kubectl drain <node> --ignore-daemonsets --delete-emptydir-data`.
-2. Wait for the Event `NodePodReplaced` of the node roll on DaemonSet `csi-evs-node` (the chart's `csi-evs-node-roll`, README "Upgrading the node plugin").
+2. Wait for the Event `NodePodReplaced` of the node roll on DaemonSet `csi-evs-node`.
 3. `kubectl uncordon <node>`.
 
 Then run the hand-over again: the step goes on from where it stopped and sets `release.bringUpPropagatedAt` in the cutover's status ConfigMap. In mode supplied, delete the bootstrap key in the cloud's console only after that.

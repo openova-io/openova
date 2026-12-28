@@ -158,7 +158,8 @@ bootstrap-seed (get, update: the hand-over and each rotation write the own key
 there, package bringup; Flux renders object-storage from the seed, so a write of
 object-storage itself would be undone) in flux-system, the
 infrastructure facts in catalyst-infra, and the Gitea token, one Secret by
-name. It writes no other Secret and no other object.
+name. It writes no other Secret and no other object, but for the storage roll
+at the end of this file.
 */}}
 {{- $pivot := .Values.ownershipPivot.serviceAccountName }}
 ---
@@ -184,6 +185,8 @@ imagePullSecrets:
     (dict "apiGroups" (list "") "resources" (list "configmaps") "resourceNames" (list "infrastructure-facts") "verbs" (list "get"))))
   (dict "ns" $.Values.gitRepositorySecretRef.patSourceNamespace "suffix" "gitea-token" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list $.Values.gitRepositorySecretRef.patSourceSecretName) "verbs" (list "get"))))
+  (dict "ns" "kube-system" "suffix" "storage-roll" "rules" (list
+    (dict "apiGroups" (list "apps") "resources" (list "daemonsets") "resourceNames" (list "kured") "verbs" (list "get" "patch"))))
   (dict "ns" "kube-system" "suffix" "parent-access" "rules" (list
     (dict "apiGroups" (list "") "resources" (list "serviceaccounts") "resourceNames" (list "parent-bootstrap") "verbs" (list "get" "delete"))
     (dict "apiGroups" (list "") "resources" (list "secrets") "resourceNames" (list "parent-bootstrap-token") "verbs" (list "get" "delete")) (dict "apiGroups" (list "") "resources" (list "configmaps") "resourceNames" (list "cloud-controller-status") "verbs" (list "get")))) }}
@@ -239,4 +242,34 @@ metadata:
   labels:
     {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
 roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ $pivot }}-parent-release}
+subjects: [{kind: ServiceAccount, name: {{ $pivot }}, namespace: {{ .Release.Namespace }}}]
+{{- /*
+roll-storage-nodes (ADR-0060) runs under the same ServiceAccount after the cloud
+key has changed: it marks and cordons one node and uncordons it (nodes get,
+patch), empties it through the eviction API (pods/eviction create, so every
+PodDisruptionBudget holds; it has no right to delete a Pod), waits until no
+volume is attached (volumeattachments list) and holds the lock of the reboot
+agent, an annotation of the DaemonSet kube-system/kured (the Role storage-roll
+above). What it lists besides, the ClusterRole parent-release grants. In a peer
+region it acts with that region's own credential.
+*/}}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $pivot }}-storage-roll
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+rules:
+  - {apiGroups: [""], resources: ["nodes"], verbs: ["get", "patch"]}
+  - {apiGroups: [""], resources: ["pods/eviction"], verbs: ["create"]}
+  - {apiGroups: ["storage.k8s.io"], resources: ["volumeattachments"], verbs: ["list"]}
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $pivot }}-storage-roll
+  labels:
+    {{- include "bp-self-sovereign-cutover.labels" . | nindent 4 }}
+roleRef: {apiGroup: rbac.authorization.k8s.io, kind: ClusterRole, name: {{ $pivot }}-storage-roll}
 subjects: [{kind: ServiceAccount, name: {{ $pivot }}, namespace: {{ .Release.Namespace }}}]

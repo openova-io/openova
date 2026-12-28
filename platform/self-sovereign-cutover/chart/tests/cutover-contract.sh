@@ -2774,9 +2774,22 @@ if [ "$c96_rules" != "$c96_want" ]; then
   exit 1
 fi
 c96_writes="$(yq 'select((.kind == "Role" or .kind == "ClusterRole") and (.metadata.name | test("^sovereign-ops"))) | .rules[] | select(.verbs[] | test("^(create|update|patch|delete|deletecollection)$")) | (.resources | join(",")) + "|" + ((.resourceNames // []) | join(",")) + "|" + (.verbs | join(","))' "$TMP/render.yaml" | grep -vx -- --- | sort -u || true)"
-c96_writes_want="$(printf '%s\n' 'clusterrolebindings|parent-bootstrap|get,delete' 'configmaps|self-sovereign-cutover-status|get,patch' 'secrets|cloud-credentials,bootstrap-seed|get,update' 'secrets|parent-bootstrap-token|get,delete' 'serviceaccounts|parent-bootstrap|get,delete' | sort -u)"
+c96_writes_want="$(printf '%s\n' 'clusterrolebindings|parent-bootstrap|get,delete' 'configmaps|self-sovereign-cutover-status|get,patch' 'daemonsets|kured|get,patch' 'nodes||get,patch' 'pods/eviction||create' 'secrets|cloud-credentials,bootstrap-seed|get,update' 'secrets|parent-bootstrap-token|get,delete' 'serviceaccounts|parent-bootstrap|get,delete' | sort -u)"
 if [ "$c96_writes" != "$c96_writes_want" ]; then
-  echo "FAIL: the sovereign-ops Roles write '$c96_writes', want only the status ConfigMap, the parent's bootstrap access and update on cloud-credentials and bootstrap-seed" >&2
+  echo "FAIL: the sovereign-ops Roles write '$c96_writes', want only the status ConfigMap, the parent's bootstrap access, update on cloud-credentials and bootstrap-seed, and what roll-storage-nodes writes: nodes, evictions and the DaemonSet kured" >&2
+  exit 1
+fi
+# roll-storage-nodes (ADR-0060): exactly these rights, bound to the same account.
+c96_roll="$(yq 'select((.kind == "Role" or .kind == "ClusterRole") and .metadata.name == "sovereign-ops-storage-roll") | (.kind + "|" + (.metadata.namespace // "")) as $o | .rules[] | $o + "|" + (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + ((.resourceNames // []) | join(",")) + "|" + (.verbs | join(","))' "$TMP/render.yaml" | grep -vx -- --- | sort || true)"
+c96_roll_want="$(printf '%s\n' 'ClusterRole|||nodes||get,patch' 'ClusterRole|||pods/eviction||create' 'ClusterRole||storage.k8s.io|volumeattachments||list' 'Role|kube-system|apps|daemonsets|kured|get,patch' | sort)"
+if [ "$c96_roll" != "$c96_roll_want" ]; then
+  echo "FAIL: roll-storage-nodes has the rights '$c96_roll', want exactly '$c96_roll_want'" >&2
+  exit 1
+fi
+c96_roll_bound="$(yq 'select((.kind == "RoleBinding" or .kind == "ClusterRoleBinding") and .metadata.name == "sovereign-ops-storage-roll") | .kind + "|" + (.metadata.namespace // "") + "|" + .roleRef.kind + "|" + .roleRef.name + "|" + (.subjects | map(.kind + "/" + .namespace + "/" + .name) | join(","))' "$TMP/render.yaml" | grep -vx -- --- | sort || true)"
+c96_roll_bound_want="$(printf '%s\n' "ClusterRoleBinding||ClusterRole|sovereign-ops-storage-roll|ServiceAccount/${c96_sa_ns}/${c96_sa}" "RoleBinding|kube-system|Role|sovereign-ops-storage-roll|ServiceAccount/${c96_sa_ns}/${c96_sa}" | sort)"
+if [ "$c96_roll_bound" != "$c96_roll_bound_want" ]; then
+  echo "FAIL: the rights of roll-storage-nodes are bound as '$c96_roll_bound', want '$c96_roll_bound_want'" >&2
   exit 1
 fi
 c96_reads="$(yq 'select(.kind == "ClusterRole" and .metadata.name == "sovereign-ops-parent-release") | .rules[] | (.apiGroups | join(",")) + "|" + (.resources | join(",")) + "|" + (.verbs | join(","))' "$TMP/render.yaml" | grep -vx -- --- || true)"
@@ -2804,7 +2817,7 @@ if [ -z "$c96_sa_ns" ] || [ "$c96_binding" != "sovereign-ops-credentials|Service
   echo "FAIL: RoleBinding flux-system/sovereign-ops-credentials is '$c96_binding', want the Role bound to ServiceAccount ${c96_sa_ns:-<none>}/${c96_sa} that runs the step (SOV-420)" >&2
   exit 1
 fi
-echo "  PASS (SOV-420: the ownership-pivot podSpec mounts no Secret but the peer regions' kubeconfigs, CONTROL proves an added secret volume is caught; it passes both flux-system Secrets by namespace/name; Role flux-system/sovereign-ops-credentials grants get on object-storage and get and update on cloud-credentials and bootstrap-seed, the Secret writes of sovereign-ops, bound to ${c96_sa_ns}/${c96_sa}; the bring-up wait reads by list only)"
+echo "  PASS (SOV-420: the ownership-pivot podSpec mounts no Secret but the peer regions' kubeconfigs, CONTROL proves an added secret volume is caught; it passes both flux-system Secrets by namespace/name; Role flux-system/sovereign-ops-credentials grants get on object-storage and get and update on cloud-credentials and bootstrap-seed, the Secret writes of sovereign-ops, bound to ${c96_sa_ns}/${c96_sa}; the bring-up wait reads by list only; roll-storage-nodes may get and patch nodes, create evictions, list volumeattachments and get and patch the DaemonSet kured, and no more)"
 
 echo "[cutover-contract] Case 97: every step that runs a sovereign-ops command which reaches the peer regions' APIs carries their kubeconfigs"
 # A command reaches the peers' APIs when it reads the folder of the flag
