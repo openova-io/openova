@@ -120,6 +120,15 @@ got="$(push "$TMP/c2o.yaml" | grep -e '-db-copy-' || true)"
 [ "$got" = "$HO $HO vault-region1,vault-b username>$HK#username password>$HK#password" ] \
   && pass "C2 across regions the owner writes the copy into every region's store at the consumer's key" || fail "C2 across regions the owner's copy PushSecrets: $got"
 
+# C2, a release of an Organization's Application (SEC-632): vault-region1 serves
+# no namespace of an Organization, so this region's store is the namespace's own.
+ownstore() { one "$1" 'select(.kind == "PushSecret") | [.spec.secretStoreRefs[] | .kind + "/" + .name] | join(",")' | sort -u | tr '\n' ' '; }
+render shared-data --set cluster=shared-pg --set-json "static=[$HB]" --set-json 'peers=["region2"]' --set openova.application.name=shop > "$TMP/c2app.yaml"
+render shared-data --set cluster=shared-pg --set-json "static=[$HB]" --set-json "regions=$(reg a a b)" --set openova.application.name=shop > "$TMP/c2appo.yaml"
+got="$(ownstore "$TMP/c2app.yaml")/ $(ownstore "$TMP/c2appo.yaml")"
+[ "$got" = "ClusterSecretStore/vault-region2 SecretStore/openbao / SecretStore/openbao,ClusterSecretStore/vault-b " ] \
+  && pass "C2 in an Organization the push goes through the namespace's SecretStore openbao, a peer's through its peer store" || fail "C2 in an Organization the PushSecrets name: $got"
+
 # C3: mode, peers, entries -> copy identities, generators, copy PushSecrets.
 LOC='{"serviceAccount":"hub","database":"hub","role":"hub_app"}'
 count() { printf '%s %s %s' \

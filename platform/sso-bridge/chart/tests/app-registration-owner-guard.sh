@@ -323,6 +323,30 @@ hq|langfuse|sovereign|.attributes["post.logout.redirect.uris"] = "+"|
 hq|fingate-portal|sovereign|${PUB} * {attributes: {"access.token.signed.response.alg": "PS256"}}|
 EOF
 
+echo "(1b) the sign-in values of an Organization's registration lie under its own prefix"
+# The store of an Organization's namespace opens openova/apps/<namespace>/ only.
+MINE='{"name":"app-oidc","namespace":"NS","secretKey":"client-secret","property":"client_secret"}'
+while read -r ns cid realm; do
+  new_case; add "${ns}" "${cid}" "${realm}" . "${MINE/NS/${ns}}"; tick
+  copy="openova/apps/${ns}/sso/${realm}/${cid}"
+  if [ "$(sort -u "${T_DIR}/openbao" | tr '\n' ' ')" = "${copy} sso/${realm}/${cid} " ] \
+    && [ "$(jq -cs 'map(.bundle) | unique | length' "${T_DIR}/bundles")" = 1 ]; then
+    pass "${ns}: the bundle of ${cid} is also under the prefix of ${ns}, the same values"
+  else fail "${ns}: written for ${cid}: $(tr '\n' ' ' <"${T_DIR}/openbao")"; show; fi
+  grep -q "key: ${copy}\$" "${T_DIR}/applied" && grep -q '^    name: openbao$' "${T_DIR}/applied" \
+    && grep -q '^    kind: SecretStore$' "${T_DIR}/applied" && ! grep -q vault-region1 "${T_DIR}/applied" \
+    && pass "${ns}: its ExternalSecret reads that copy through the store of the namespace" \
+    || fail "${ns}: its ExternalSecret does not read the copy through the store of the namespace"
+done <<EOF
+acme agenity-acme sovereign
+acme wordpress acme
+hq langfuse sovereign
+EOF
+new_case; add kube-system hubble-ui sovereign . "${ES}"; tick
+[ "$(cat "${T_DIR}/openbao")" = sso/sovereign/hubble-ui ] && grep -q '^    name: vault-region1$' "${T_DIR}/applied" \
+  && pass "a platform namespace: one path, and the store of the platform" \
+  || fail "a platform namespace: written $(tr '\n' ' ' <"${T_DIR}/openbao")"
+
 echo "(2) the realm"
 new_case; add acme librechat globex; tick
 refused "the realm of another Organization" acme
@@ -616,7 +640,7 @@ while IFS='|' read -r ns cid realm; do
   tick
   [ "$(sent)" = "POST PUT" ] && quiet && pass "${ns}: the second tick is one update and no warning" || { fail "${ns}: sent $(sent)"; show; }
   bundle_is "${ns}: the path still holds no secret" "sso/${realm}/${cid}" "${NO_SECRET}"
-  [ "$(wc -l <"${T_DIR}/openbao")" = 2 ] && ! grep -q client-secret "${T_DIR}/requests" \
+  [ "$(grep -c '^sso/' "${T_DIR}/openbao")" = 2 ] && ! grep -q client-secret "${T_DIR}/requests" \
     && pass "${ns}: Keycloak is never asked for a secret" || fail "${ns}: Keycloak was asked for a secret"
 done <<'EOF'
 acme|reader|acme
@@ -731,8 +755,9 @@ for t in first second; do
   grep -q 'app-registration\[reader\]: updated existing client in realm acme (kc_id=id-old)' "${T_DIR}/log" && quiet \
     && pass "the measured client, ${t} tick: updated and no warning" || { fail "the measured client, ${t} tick: a warning, or no update"; show; }
 done
-[ "$(sent)" = "PUT PUT" ] && [ "$(wc -l <"${T_DIR}/openbao")" = 2 ] && pass "one update and one write of the path at each tick" \
-  || fail "the measured client: sent $(sent), OpenBao=$(wc -l <"${T_DIR}/openbao")"
+[ "$(sent)" = "PUT PUT" ] && [ "$(sort "${T_DIR}/openbao" | uniq -c | awk '{printf "%s %s;", $1, $2}')" = "2 openova/apps/acme/sso/acme/reader;2 sso/acme/reader;" ] \
+  && pass "one update, one write of the path and one of the namespace's copy at each tick" \
+  || fail "the measured client: sent $(sent), OpenBao=$(tr '\n' ' ' <"${T_DIR}/openbao")"
 bundle_is "the path of the measured client holds no secret" sso/acme/reader "${NO_SECRET}"
 
 # A registration that changes publicClient, by the owner: one update in place.

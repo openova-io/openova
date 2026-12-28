@@ -156,7 +156,7 @@ build). Each release renders **only its own half**:
   every member's `clientCASecret`) and `<cnpgClusterName>-app-credentials`
   (basic-auth: the DB owner). The CA is pulled from
   `database.topology.sharedSecrets.externalSecret.storeRef` (default
-  `vault-region1`) at `<prefix>/replication-ca`; the owner credentials are the
+  the namespace's SecretStore `openbao`) at `<prefix>/replication-ca`; the owner credentials are the
   store value of `templates/generated-secrets.yaml` since SEC-213 (above); see
   §Shared secrets for who writes the CA.
 - **Traffic follows the primary**: WordPress cannot serve against a read-only
@@ -205,8 +205,8 @@ build). Each release renders **only its own half**:
 Who creates the two shared Secrets:
 
 - **Every region** renders the ExternalSecret that reads the CA from
-  `externalSecret.storeRef` (default the platform's OpenBao store
-  `vault-region1`) at `<prefix>/replication-ca` (the owner password: SEC-213, above).
+  `externalSecret.storeRef` (default the namespace's own store, the
+  SecretStore `openbao`) at `<prefix>/replication-ca` (the owner password: SEC-213, above).
   `<prefix>` defaults to `openova/apps/<namespace>/<cnpgClusterName>`, the pair
   identity. It is the same in every region; the release name is not, because
   each region's HelmRelease is named `<app>-<cluster>`.

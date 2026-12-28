@@ -18,9 +18,7 @@ import (
 	"strings"
 	"testing"
 
-	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/apis/meta/v1/unstructured"
-	"k8s.io/apimachinery/pkg/labels"
 	utilyaml "k8s.io/apimachinery/pkg/util/yaml"
 )
 
@@ -115,13 +113,8 @@ func TestKitExternalSecretsAdmitted(t *testing.T) {
 	pol, bind := renderDefault(t)
 	empty, _ := renderEmptyMap(t)
 
-	nsObj := find(t, yamlDocs(t, repoRoot+"/clusters/_template/bootstrap-kit/64-bp-machine-operations.yaml"), "Namespace", "", infraNS)
-	sel, err := metav1.LabelSelectorAsSelector(bind.Spec.MatchResources.NamespaceSelector)
-	if err != nil {
-		t.Fatalf("the binding's namespace selector: %v", err)
-	}
-	if !sel.Matches(labels.Set(nsObj.GetLabels())) {
-		t.Fatalf("the binding does not judge namespace %s (labels %v): the rule would not see the hand-over inputs", infraNS, nsObj.GetLabels())
+	if bind.Spec.MatchResources != nil {
+		t.Fatalf("the binding leaves out some namespaces (%+v): the rule might not see the hand-over inputs", bind.Spec.MatchResources)
 	}
 
 	var cases []evalCase

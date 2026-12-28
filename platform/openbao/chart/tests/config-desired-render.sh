@@ -213,7 +213,7 @@ LEGACY_POLICIES = {
                                    "secret/metadata/catalyst/tofu-phase0-archive": ["deny"]}),
     "external-secrets-push": (set(), {"secret/data/catalyst/newapi/admin-token": RW, "secret/metadata/catalyst/newapi/admin-token": RW,
                                    "secret/data/openova/apps/*": RW, "secret/metadata/openova/apps/*": RW}),
-    "sso-bridge-write": (set(), {"secret/data/sso/*": ["create", "delete", "list", "read", "update"], "secret/metadata/sso/*": ["delete", "list", "read"]}),
+    "sso-bridge-write": (set(), {"secret/data/sso/*": ["create", "delete", "list", "read", "update"], "secret/metadata/sso/*": ["delete", "list", "read"], "secret/data/openova/apps/+/sso/*": ["create", "update"]}),
     "sso-configure-admin": (set(), {"sys/auth": R, "sys/auth/oidc": ["create", "delete", "sudo", "update"],
                                  "sys/auth/oidc/*": ["create", "delete", "list", "read", "sudo", "update"],
                                  "auth/oidc/*": ["create", "delete", "list", "read", "update"],

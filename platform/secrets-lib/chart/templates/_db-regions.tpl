@@ -20,8 +20,7 @@ the store of the region where the database is primary. Every region renders:
   Fake generator and PushSecret <name>-db-region-view: External Secrets writes
            this region's view, {primary: <its primary>}, at
            openova/apps/<ns>/db.regions/<name>/<self> of the kv mount secret,
-           into its own store (ClusterSecretStore vault-region1) and into each
-           peer's (vault-<peer>, the peer mount of decision record 0015): the
+           into its own store (openova.dbOwnStore) and into each peer's (vault-<peer>, the peer mount of decision record 0015): the
            existing push to the peer, not a second one
   CronJob openbao-db-rotate-<hash> (static entries only), every 10 minutes,
            openova.dbRotatorScript below, as the binder's identity
@@ -81,6 +80,21 @@ users this region's store issues)}. Input: dict "in" (the binder's input),
 {{- end -}}
 {{- end -}}
 
+{{- /* openova.dbOwnStore: the store of this region that a push of the library
+names, as JSON {kind, name}. In a release of an Organization's Application
+(openova.application.name, which application-controller sets) it is the
+SecretStore openbao of the namespace, because vault-region1 serves no namespace
+of an Organization (SEC-632); elsewhere it is the ClusterSecretStore
+vault-region1. Input: the root context. */ -}}
+{{- define "openova.dbOwnStore" -}}
+{{- $app := (.Values.openova | default dict).application | default dict -}}
+{{- if $app.name -}}
+{"kind":"SecretStore","name":"openbao"}
+{{- else -}}
+{"kind":"ClusterSecretStore","name":"vault-region1"}
+{{- end -}}
+{{- end -}}
+
 {{- /* openova.dbRegionsObjects: the objects across regions (see the head of
 this file). Input: dict ctx, ns, cluster, rg (openova.dbRegions), sa (the
 binder's ServiceAccount), roles (the binder's map of OpenBao role name to its
@@ -98,8 +112,8 @@ JSON entry), image, addr. */ -}}
 {{- $e := index $.roles $n | fromJson -}}
 {{- if hasKey $e "role" }}{{ $static = append $static (dict "n" $n "e" $e) }}{{ else }}{{ $dynamic = true }}{{ end -}}
 {{- end -}}
-{{- $stores := list "vault-region1" -}}
-{{- range $rg.peers }}{{ $stores = append $stores (printf "vault-%s" .) }}{{ end -}}
+{{- $stores := list (include "openova.dbOwnStore" $ctx | fromJson) -}}
+{{- range $rg.peers }}{{ $stores = append $stores (dict "kind" "ClusterSecretStore" "name" (printf "vault-%s" .)) }}{{ end -}}
 {{- $labels := dict "app.kubernetes.io/name" "openbao-db-regions" "secrets.openova.io/library" "secrets-lib" "secrets.openova.io/db-pair" $rg.name -}}
 {{- if $static }}
 ---
@@ -127,8 +141,8 @@ spec:
   deletionPolicy: None
   secretStoreRefs:
 {{- range $stores }}
-    - kind: ClusterSecretStore
-      name: {{ . }}
+    - kind: {{ .kind }}
+      name: {{ .name }}
 {{- end }}
   selector:
     generatorRef:
@@ -311,8 +325,8 @@ spec:
   deletionPolicy: None
   secretStoreRefs:
 {{- range .stores }}
-    - kind: ClusterSecretStore
-      name: {{ . }}
+    - kind: {{ .kind }}
+      name: {{ .name }}
 {{- end }}
   selector:
     generatorRef:

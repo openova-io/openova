@@ -18,13 +18,15 @@
 #       identity `openova/apps/<ns>/<cnpgClusterName>`;
 #   S4  the seed writes exactly the keys/properties the ExternalSecrets read;
 #   S5  swapped primary: the seed moves to B, A renders none;
-#   S6  default fan-out (0.6.1): the seed pushes into storeRef (vault-region1)
+#   S6  default fan-out (0.6.1): the seed pushes into storeRef (SecretStore
+#       openbao, the namespace's own: vault-region1 serves no Organization, SEC-632)
 #       AND vault-<peer> for every openova.topology.peers entry — A primary ⇒
-#       [vault-region1, vault-<B>], B primary ⇒ [vault-region1, vault-<A>];
+#       [openbao, vault-<B>], B primary ⇒ [openbao, vault-<A>];
 #       an explicit seed.secretStoreRefs replaces the list verbatim;
 #   S7  storeRef.name="" ⇒ neither seed nor ExternalSecret; seed.enabled=false
 #       ⇒ ExternalSecrets only; contract absent ⇒ none of it;
-#   S8  every store the seed pushes into is a ClusterSecretStore that
+#   S8  every store the seed pushes into is the namespace's SecretStore openbao
+#       (organization-controller renders it) or a ClusterSecretStore that
 #       bp-external-secrets-stores actually renders in that region (rendered
 #       from the same region registry), so the default needs no values.
 #
@@ -157,16 +159,16 @@ elif mode == "default-fanout":          # S6 default: self + one per topology pe
         refs = p["spec"]["secretStoreRefs"]
         names = [s["name"] for s in refs]
         ok(names == want, f"S6 {p['metadata']['name']} stores {names}, want {want}")
-        ok(all(s["kind"] == "ClusterSecretStore" for s in refs), f"S6 {p['metadata']['name']} store kinds")
+        ok([s["kind"] for s in refs] == ["SecretStore"] + ["ClusterSecretStore"] * (len(refs) - 1), f"S6 {p['metadata']['name']} store kinds")
 elif mode == "stores-exist":            # S8: arg = that region's bp-external-secrets-stores render
     have = {d["metadata"]["name"] for d in yaml.safe_load_all(open(arg)) if d and d.get("kind") == "ClusterSecretStore"}
     ps = kind("PushSecret")
     ok(ps, "S8 no PushSecret to check")
     for p in ps:
         for s in p["spec"]["secretStoreRefs"]:
-            ok(s["name"] in have, f"S8 {p['metadata']['name']} pushes into {s['name']}, which the region's stores chart does not render (has {sorted(have)})")
+            ok((s["kind"], s["name"]) == ("SecretStore", "openbao") or (s["kind"] == "ClusterSecretStore" and s["name"] in have), f"S8 {p['metadata']['name']} pushes into {s['name']}, which the region's stores chart does not render (has {sorted(have)})")
     for e in kind("ExternalSecret"):
-        ok(e["spec"]["secretStoreRef"]["name"] in have, f"S8 reader store {e['spec']['secretStoreRef']['name']} not rendered")
+        ok(e["spec"]["secretStoreRef"] == {"kind": "SecretStore", "name": "openbao"}, f"S8 {e['metadata']['name']} reads through {e['spec']['secretStoreRef']}, not the namespace's own store")
 elif mode == "none":                    # S7
     for k in SEED_KINDS + ("ExternalSecret",):
         ok(not kind(k), f"S7 rendered {k}")
@@ -192,9 +194,9 @@ must_not "S2 vacuity: the primary render has a seed"        noseed-replica "$TMP
 must     "S5 swapped: B primary renders the seed"           seed "$TMP/b-primary.yaml"
 must     "S5 swapped: A replica renders none"               noseed-replica "$TMP/a-replica.yaml"
 must     "S6 explicit seed.secretStoreRefs is used verbatim" fanout "$TMP/fanout.yaml"
-must     "S6 default: A primary pushes to self + vault-B"   default-fanout "$TMP/a-primary.yaml" "vault-region1,vault-$B"
-must     "S6 default: B primary pushes to self + vault-A"   default-fanout "$TMP/b-primary.yaml" "vault-region1,vault-$A"
-must_not "S6 vacuity: A's fan-out is not B's"               default-fanout "$TMP/a-primary.yaml" "vault-region1,vault-$A"
+must     "S6 default: A primary pushes to self + vault-B"   default-fanout "$TMP/a-primary.yaml" "openbao,vault-$B"
+must     "S6 default: B primary pushes to self + vault-A"   default-fanout "$TMP/b-primary.yaml" "openbao,vault-$A"
+must_not "S6 vacuity: A's fan-out is not B's"               default-fanout "$TMP/a-primary.yaml" "openbao,vault-$A"
 must     "S8 A's push targets exist in A's stores render"   stores-exist "$TMP/a-primary.yaml" "$TMP/stores-a.yaml"
 must     "S8 B's push targets exist in B's stores render"   stores-exist "$TMP/b-primary.yaml" "$TMP/stores-b.yaml"
 must_not "S8 vacuity: A's targets vs a single-region stores render" stores-exist "$TMP/a-primary.yaml" "$TMP/stores-single.yaml"

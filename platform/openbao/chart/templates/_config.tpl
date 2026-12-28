@@ -78,6 +78,12 @@ path "{{ .kv }}/data/sso/*" {
 path "{{ .kv }}/metadata/sso/*" {
   capabilities = ["read", "list", "delete"]
 }
+# The copy of the sign-in values of an Organization's own registration, under
+# the prefix of that Organization's namespace, from where the namespace's store
+# `openbao` reads it. Written only, never read back.
+path "{{ .kv }}/data/{{ .apps }}/+/sso/*" {
+  capabilities = ["create", "update"]
+}
 {{ end -}}
 
 {{- /* G91.openbao #2655 + #3150 — the sso-configure reconciler's grant. */ -}}

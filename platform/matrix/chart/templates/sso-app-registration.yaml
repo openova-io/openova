@@ -5,7 +5,8 @@ bp-sso-bridge reconciler watches ConfigMaps labelled
 `sso.openova.io/app-registration=<client-id>` and mints the matching
 OIDC client in the per-Org Keycloak realm (named by `org.slug`) at
 Application install time. The client's `client_secret` is then PUT to
-OpenBao at `secret/sso/<org-slug>/matrix-synapse` where the companion
+OpenBao at `secret/sso/<org-slug>/matrix-synapse`, and as a copy under
+`secret/openova/apps/<namespace>/sso/<org-slug>/`, where the companion
 ExternalSecret (sso-externalsecret.yaml) reads it.
 
 The realm name is the Org slug (lower-case alnum + hyphens; matches the

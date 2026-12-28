@@ -1564,6 +1564,18 @@ data:
         && log "app-registration[${cid}]: $([ "${public}" = "true" ] && printf 'client without a secret' || printf 'secret') persisted to OpenBao ${OPENBAO_KV_MOUNT}/data/sso/${realm}/${cid}" \
         || { warn "app-registration[${cid}]: OpenBao PUT failed"; return 1; }
 
+      # An Organization's namespace reads through its own store, the
+      # SecretStore `openbao`, which opens only the prefix
+      # openova/apps/<namespace>/ (docs/SECURITY.md section 3). So the bundle of
+      # an Organization's registration is also written there, every tick. The
+      # path above stays the one that a tick compares with; this is a copy.
+      local es_path="sso/${realm}/${cid}" es_store="vault-region1" es_store_kind="ClusterSecretStore"
+      if [ "${APP_REG_BASIS:-platform}" != "platform" ]; then
+        es_path="openova/apps/${cm_ns}/sso/${realm}/${cid}" es_store="openbao" es_store_kind="SecretStore"
+        openbao_put "${es_path}" "${bundle}" \
+          || { warn "app-registration[${cid}]: OpenBao PUT of the copy for namespace ${cm_ns} failed"; return 1; }
+      fi
+
       # #3374 (2026-06-14) — OPTIONAL chart-declared ExternalSecret.
       # Some AppRegistration consumers (notably bp-cilium's hubble-ui
       # oauth2-proxy) live in a chart that installs BEFORE bp-external-
@@ -1595,8 +1607,9 @@ data:
       # `data` wins when present; otherwise the single-key fields are used, so
       # every pre-#5416 declaration renders a byte-identical ExternalSecret.
       #
-      # The remoteRef key is ALWAYS the canonical sso/<realm>/<cid> this
-      # function just wrote — callers never override the storage path.
+      # The remoteRef key is ALWAYS a path this function just wrote:
+      # sso/<realm>/<cid>, and for an Organization's namespace the copy under
+      # that namespace's own prefix, read through its own store — callers never override the storage path.
       local es_decl
       es_decl="$(printf '%s' "${cm_json}" | jq -r '.data["externalSecret.json"] // empty')"
       if [ -n "${es_decl}" ]; then
@@ -1609,7 +1622,7 @@ data:
         es_summary=""
         while IFS=$'\t' read -r es_key es_prop; do
           [ -z "${es_key}" ] && continue
-          es_data_yaml="${es_data_yaml}$(printf '    - secretKey: %s\n      remoteRef:\n        key: sso/%s/%s\n        property: %s' "${es_key}" "${realm}" "${cid}" "${es_prop}")"$'\n'
+          es_data_yaml="${es_data_yaml}$(printf '    - secretKey: %s\n      remoteRef:\n        key: %s\n        property: %s' "${es_key}" "${es_path}" "${es_prop}")"$'\n'
           es_summary="${es_summary}${es_key}<-${es_prop} "
         done <<< "${es_pairs}"
         if [ -z "${es_name}" ] || [ -z "${es_ns}" ] || [ -z "${es_data_yaml}" ]; then
@@ -1640,14 +1653,14 @@ data:
             "spec:" \
             "  refreshInterval: 1h" \
             "  secretStoreRef:" \
-            "    name: vault-region1" \
-            "    kind: ClusterSecretStore" \
+            "    name: ${es_store}" \
+            "    kind: ${es_store_kind}" \
             "  target:" \
             "    name: ${es_name}" \
             "    creationPolicy: Owner" \
             "  data:"; printf '%s' "${es_data_yaml}"; } \
             | kubectl --request-timeout=15s apply -f - >/dev/null 2>&1; then
-            log "app-registration[${cid}]: applied ExternalSecret ${es_ns}/${es_name} (${es_summary}from sso/${realm}/${cid})"
+            log "app-registration[${cid}]: applied ExternalSecret ${es_ns}/${es_name} (${es_summary}from ${es_path})"
           else
             warn "app-registration[${cid}]: ExternalSecret apply ${es_ns}/${es_name} failed (CRD not ready yet? retry next tick)"
           fi

@@ -58,13 +58,13 @@ Acceptance: `mail.<domain>/` → HTTP 200/302 serving the SnappyMail login UI (n
 
 The Stalwart mail server authenticates IMAP/SMTP/JMAP users against the Organization's per-vcluster Keycloak realm — **NOT** the otech-level Keycloak. (The bundled SnappyMail webmail proxies username/password to Stalwart's IMAP/SMTP; OIDC bearer-token login flows are validated by Stalwart's OIDC directory.)
 
-The OIDC client `stalwart` is registered in the Org realm at vcluster provisioning time (handled by [#804](https://github.com/openova-io/openova/issues/804) — tenant provisioning pipeline). The client secret is written to OpenBao at the canonical path:
+The OIDC client `stalwart` is registered in the Org realm at vcluster provisioning time (handled by [#804](https://github.com/openova-io/openova/issues/804) — tenant provisioning pipeline). The client secret is written to OpenBao under the prefix of the namespace of this release:
 
 ```
-sovereign/<sovereign-fqdn>/stalwart/<tenant>/oidc → property OIDC_CLIENT_SECRET
+openova/apps/<namespace>/stalwart/oidc → property OIDC_CLIENT_SECRET
 ```
 
-The chart's `oidc-externalsecret.yaml` pulls it down into the Org namespace.
+The chart's `oidc-externalsecret.yaml` pulls it down into the Org namespace through that namespace's own store, the SecretStore `openbao`, which opens this prefix and no other.
 
 Per-user mailbox provisioning is **event-driven** (per [ADR-0003 §3](../../docs/adr/0003-rbac-newapi-user-create-hook.md)): when the Org admin creates a user via the unified-rbac console, the unified-rbac service POSTs Stalwart's `/api/principal` admin API to create the mailbox. This chart ships only the bootstrap admin principal in the post-install Job — it does **not** loop on the NATS subject by default. Per-Organization overlays may flip `mailboxProvisioner.natsSubscriber.enabled=true` once the Org vcluster's NATS subject is wired.
 
@@ -125,7 +125,7 @@ keycloak:
   clientSecretName: "stalwart-oidc"
   oidcExternalSecret:
     remoteRef:
-      key: "sovereign/omantel.omani.works/stalwart/acme/oidc"
+      key: "openova/apps/acme/stalwart/oidc"
 
 dns:
   powerdns:

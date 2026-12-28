@@ -19,7 +19,8 @@ ClusterSecretStore reference by label selector or without a name could reach
 that store too, so it is refused there as well. The store's spec.conditions
 (clustersecretstore-vault-region1.yaml) serve the same namespaces, through the
 helper externalSecretsStores.storeNamespaces below. The peer stores
-vault-<peer> are not fenced.
+vault-<peer> serve every namespace and only write; the first validation keeps
+each namespace under its own prefix there.
 
 The policy has no parameter. Helm writes values.legacyKeyMap into the
 variable legacyMap as a CEL map literal, keys in sorted order. An earlier
@@ -28,10 +29,15 @@ binding never found that ConfigMap, although it existed, and the rule
 refused every request ("no params found for policy binding"). The map now
 changes with a chart upgrade, like the rule itself.
 
-Namespaces with the label openova.io/organization are not judged. They are
-created at run time, and their keys carry the Organization's name, which no
-static list can hold. The store serves them by a namespace selector on that
-label.
+Every namespace is judged, a namespace of an Organization too (SEC-632). An
+Organization namespace is created at run time and stands in no list, so it has
+its own prefix and no other, and it uses its own SecretStore openbao. That
+store is the limit itself: its OpenBao policy (eso-ns) reads the caller's own
+prefix alone. This rule refuses the same references earlier, with a message.
+
+An update that leaves the spec as it is passes unjudged. So an object from
+before the rule can still be labelled, and its finalizer can be removed. It
+gains nothing: the store refuses the read.
 
 failurePolicy Fail: when the rule cannot be evaluated, the request is
 refused, never let through.
@@ -121,6 +127,9 @@ spec:
         apiVersions: ["*"]
         operations: ["CREATE", "UPDATE"]
         resources: ["externalsecrets", "pushsecrets"]
+  matchConditions:
+    - name: spec-is-new-or-changed
+      expression: "request.operation != 'UPDATE' || !has(object.spec) || !has(oldObject.spec) || object.spec != oldObject.spec"
   variables:
     - name: ns
       expression: "object.metadata.namespace"
@@ -161,8 +170,3 @@ metadata:
 spec:
   policyName: {{ $name | quote }}
   validationActions: ["Deny"]
-  matchResources:
-    namespaceSelector:
-      matchExpressions:
-        - key: openova.io/organization
-          operator: DoesNotExist
