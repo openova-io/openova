@@ -35,8 +35,9 @@ import (
 //   - another key, or none, for a purchase the customer already ordered
 //     (store/same_purchase.go): two tabs, a second device or a browser whose
 //     storage was cleared do not know the key of the first sending. 409 with the
-//     code already-ordered, the order and its Organization; nothing written. A
-//     customer who wants one more sends besides_order with the order named here
+//     code already-ordered, the newest order whose Organization is not deleted
+//     and that Organization, and the older ones; nothing written. A customer who
+//     wants one more sends besides_order with the order named here
 //   - a question (asks_only) without an Organization: 409 as above when the
 //     caller already ordered this purchase, else 200 {"already_ordered":false}.
 //     A client asks it before it creates an Organization that the order would
@@ -122,12 +123,16 @@ func answerRepeatedCheckout(w http.ResponseWriter, err error) bool {
 		})
 	case errors.As(err, &ordered):
 		slog.Info("checkout: purchase already ordered", "order_id", ordered.OrderID)
-		respond.JSON(w, http.StatusConflict, map[string]string{
+		body := map[string]any{
 			"error":     "you already ordered this; nothing was paid again",
 			"code":      "already-ordered",
 			"order_id":  ordered.OrderID,
 			"tenant_id": ordered.TenantID,
-		})
+		}
+		if len(ordered.Older) > 0 {
+			body["older"] = ordered.Older
+		}
+		respond.JSON(w, http.StatusConflict, body)
 	default:
 		return false
 	}

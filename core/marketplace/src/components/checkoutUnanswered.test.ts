@@ -36,6 +36,7 @@ let sent: { key: string | null; body: any }[] = [];
 let created = 0; // Organizations ever made: an id is never given twice
 let questions: any[] = []; // "did I order this before?", which names no Organization
 let closed = new Set<string | null>(); // keys a question closed
+let unheard = new Set<string>(); // deleted Organizations billing has not heard of
 let stall = false; // the next checkout is on its way for longer than the browser waits
 let late: (() => unknown) | null = null; // ... and this lets it arrive
 let notOwner = false;
@@ -79,19 +80,25 @@ function watchKeptOrders() {
   });
 }
 
-// The customer's newest order of the same purchase, or any for the same
-// Organization (refuseSamePurchase in core/services/billing).
+// The customer's newest order of the same purchase that he still has, or any for
+// the same Organization, and the older ones (refuseSamePurchase in
+// core/services/billing). Billing hears of a deletion by an event, which may
+// not have arrived: "unheard" holds those Organizations.
 const content = (b: any) => JSON.stringify([b.plan_id, b.package_sku, [...b.apps].sort(), [...b.addons].sort(), b.topology ?? 'single-region']);
 function earlier(body: any) {
   let consented = false;
+  const found: { order_id: string; tenant_id: string }[] = [];
   for (const o of [...orders].reverse()) {
-    if (o.tenant !== body.tenant_id) {
-      if (consented || content(JSON.parse(o.body)) !== content(body)) continue;
-      if (o.id === body.besides_order) { consented = true; continue; }
+    if (found.length || o.tenant !== body.tenant_id) {
+      const gone = orgs.find((g) => g.id === o.tenant)?.status === 'deleted' && !unheard.has(o.tenant);
+      if (gone || consented || content(JSON.parse(o.body)) !== content(body)) continue;
+      if (!found.length && o.id === body.besides_order) { consented = true; continue; }
     }
-    return { status: 409, body: { error: 'already ordered', code: 'already-ordered', order_id: o.id, tenant_id: o.tenant } };
+    found.push({ order_id: o.id, tenant_id: o.tenant });
   }
-  return null;
+  const [named, ...older] = found;
+  if (!named) return null;
+  return { status: 409, body: { error: 'already ordered', code: 'already-ordered', ...named, ...(older.length ? { older } : {}) } };
 }
 
 function server(path: string, method: string, body: any, key: string | null): { status: number; body: unknown } {
@@ -214,7 +221,7 @@ beforeEach(() => {
   answers = new Map(); ended = []; endedUnanswered = [];
   hideAnswer = null; otherTab = null; starts = [];
   watchKeptOrders();
-  closed = new Set(); stall = false; late = null; notOwner = false; sessionOver = false;
+  closed = new Set(); unheard = new Set(); stall = false; late = null; notOwner = false; sessionOver = false;
   serverNow = 0; raw200 = null; reused = false; loseCreateAnswer = false; holdCheckout = null;
   vi.stubGlobal('fetch', async (input: string, init?: RequestInit) => {
     const path = new URL(input, 'https://x').pathname;
@@ -626,15 +633,57 @@ describe('checkout — an order whose answer was lost is paid once', () => {
       expect(orders).toHaveLength(2);
     });
 
-    it('the Organization of the earlier order is gone: the new one is ordered at once', async () => {
+    it.each([['knows it', false], ['has not heard of it', true]])('the Organization of the earlier order is gone, billing %s: the new one is ordered at once', async (_name, late) => {
       balance = 20_000;
       await load();
       await press();
       orgs[0].status = 'deleted';
+      if (late) unheard.add('tenant-1');
       await anotherDevice({ subdomain: 'demo-two' });
       await press();
+      expect(ordered()).toBeNull();
       expect(orders).toHaveLength(2);
-      expect(sent.at(-1)!.body.besides_order).toBe('order-1');
+      expect(sent.at(-1)!.body.besides_order).toBe(late ? 'order-1' : undefined);
+    });
+
+    it.each([['knows it', false], ['has not heard of it', true]])('the newest of two Organizations is gone, billing %s: the older one is shown, nothing is paid', async (_name, late) => {
+      balance = 20_000;
+      await load();
+      await press();
+      await anotherDevice();
+      await press();
+      await click(ATTEMPT_STRINGS.orderOneMore);
+      expect(orders).toHaveLength(2);
+      orgs[1].status = 'deleted';
+      if (late) unheard.add('tenant-2');
+      await anotherDevice({ subdomain: 'demo-three' });
+      await press();
+      expect(ordered()?.textContent).toContain(orgs[0].slug);
+      expect(ordered()?.textContent).toContain(ATTEMPT_STRINGS.orderedDetail);
+      expect(orders).toHaveLength(2);
+      expect(orgs).toHaveLength(2);
+      expect(balance).toBe(20_000 - 2 * TOTAL);
+      // One more beside it is still his to order.
+      await click(ATTEMPT_STRINGS.orderOneMore);
+      expect(ordered()).toBeNull();
+      expect(orders.map((o) => o.tenant)).toEqual(['tenant-1', 'tenant-2', 'tenant-3']);
+    });
+
+    it.each([['other apps', { apps: ['1', '2'] }], ['the same apps', {}]])('the same Organization with %s: the page says that it was ordered before', async (_name, cart) => {
+      balance = 20_000;
+      await load();
+      await press();
+      // The browser still knows the Organization of this address.
+      localStorage.setItem('org-cart', JSON.stringify({ ...CART, ...cart }));
+      const known = Object.keys(localStorage).filter((k) => localStorage.getItem(k) === 'tenant-1' && k !== 'org-active-org');
+      expect(known).toHaveLength(1);
+      await load();
+      await press();
+      expect(ordered()?.textContent).toContain('demo-co');
+      expect(ordered()?.textContent).toContain(ATTEMPT_STRINGS.organizationOrderedTitle);
+      expect(ordered()?.textContent).toContain(ATTEMPT_STRINGS.organizationOrderedDetail);
+      expect(ordered()?.textContent).not.toContain('same apps');
+      paidOnce();
     });
 
     it('the earlier order is found and the Organizations cannot be read: nothing is ordered', async () => {

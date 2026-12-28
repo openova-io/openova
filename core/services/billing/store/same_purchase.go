@@ -9,12 +9,43 @@ import (
 	"slices"
 )
 
+// PlacedOrder is a paid order and the Organization it was made for.
+type PlacedOrder struct {
+	OrderID  string `json:"order_id"`
+	TenantID string `json:"tenant_id"`
+}
+
 // AlreadyOrderedError reports a checkout whose purchase the customer has
-// already ordered. Nothing was written.
-type AlreadyOrderedError struct{ OrderID, TenantID string }
+// already ordered. Nothing was written. Older holds his other orders of the
+// purchase, newest first: a client that knows the Organization of the named
+// order to be gone, while this service was not told yet, shows one of those.
+type AlreadyOrderedError struct {
+	PlacedOrder
+	Older []PlacedOrder
+}
 
 func (e *AlreadyOrderedError) Error() string {
 	return "the customer already ordered this purchase: order " + e.OrderID
+}
+
+// deletedOrganizationsTable records the Organizations that are gone, as the
+// event tenant.deleted reports them: the ids alone, nothing of the customer. An
+// order outlives its Organization as the record of what was bought, but it is
+// not a purchase the customer still has. A table of its own and no column of the
+// orders, so it also holds for an order written after the event was handled.
+const deletedOrganizationsTable = `CREATE TABLE IF NOT EXISTS deleted_organizations (
+			tenant_id TEXT PRIMARY KEY,
+			deleted_at TIMESTAMPTZ NOT NULL DEFAULT now()
+		)`
+
+// MarkOrganizationDeleted records that an Organization is gone. Repeating it
+// changes nothing.
+func (s *Store) MarkOrganizationDeleted(ctx context.Context, tenantID string) error {
+	if _, err := s.db.ExecContext(ctx,
+		`INSERT INTO deleted_organizations (tenant_id) VALUES ($1) ON CONFLICT DO NOTHING`, tenantID); err != nil {
+		return fmt.Errorf("store: record deleted organization %s: %w", tenantID, err)
+	}
+	return nil
 }
 
 // purchase is what makes two orders of one customer the same purchase: what was
@@ -55,13 +86,14 @@ func asSet(list []string) []string {
 }
 
 // refuseSamePurchase returns an AlreadyOrderedError that names the customer's
-// newest paid order of the same purchase, or any for the same Organization,
-// which is launched once and never needs a second order.
+// newest paid order of the same purchase that he still has, whatever its age, or
+// any for the same Organization, which is launched once and never needs a second
+// order. An order whose Organization is deleted is not one he still has.
 //
 // The customer may want the purchase once more, for another Organization: the
-// request then names, in besides, the order he was shown. Because that must be
-// his newest order of the purchase, two requests that consent beside the same
-// one make one more, not two.
+// request then names, in besides, the order named here. Because that must be the
+// newest one he still has, two requests that consent beside the same one make
+// one more, not two, and a consent beside a deleted one is none.
 //
 // For a checkout q is the transaction that holds the customer's row lock, so of
 // several at once each sees the order of the one before it.
@@ -73,13 +105,16 @@ func refuseSamePurchase(ctx context.Context, q queryer, order *Order, besides st
 	rows, err := q.QueryContext(ctx,
 		`SELECT id, tenant_id, plan_id, COALESCE(package_sku, ''), apps, addons, topology,
 		        COALESCE(overage_mode, ''), grow_ceiling, COALESCE(spend_limit_month, '')
-		   FROM orders WHERE customer_id = $1 AND status = 'completed'
-		  ORDER BY created_at DESC, id`, order.CustomerID)
+		   FROM orders o WHERE customer_id = $1 AND status = 'completed'
+		    AND (tenant_id = $2 OR NOT EXISTS (
+		         SELECT 1 FROM deleted_organizations d WHERE d.tenant_id = o.tenant_id))
+		  ORDER BY created_at DESC, id`, order.CustomerID, order.TenantID)
 	if err != nil {
 		return fmt.Errorf("read the customer's orders: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	consented := false
+	var found *AlreadyOrderedError
 	for rows.Next() {
 		var o Order
 		var apps, addons, ceiling []byte
@@ -88,19 +123,30 @@ func refuseSamePurchase(ctx context.Context, q queryer, order *Order, besides st
 			return fmt.Errorf("read the customer's orders: %w", err)
 		}
 		o.Apps, o.Addons, o.GrowCeiling = apps, addons, ceiling
-		if o.TenantID != order.TenantID {
+		if found != nil || o.TenantID != order.TenantID {
 			// A row whose lists do not read is not the purchase that was asked for.
 			if was, err := purchaseOf(&o); consented || err != nil || !reflect.DeepEqual(was, asked) {
 				continue
 			}
-			if o.ID == besides {
+			if found == nil && o.ID == besides {
 				consented = true
 				continue
 			}
 		}
-		return &AlreadyOrderedError{OrderID: o.ID, TenantID: o.TenantID}
+		placed := PlacedOrder{OrderID: o.ID, TenantID: o.TenantID}
+		if found == nil {
+			found = &AlreadyOrderedError{PlacedOrder: placed}
+		} else {
+			found.Older = append(found.Older, placed)
+		}
 	}
-	return rows.Err()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("read the customer's orders: %w", err)
+	}
+	if found != nil {
+		return found
+	}
+	return nil
 }
 
 // queryer is the database or a transaction on it.

@@ -1,11 +1,11 @@
 <script lang="ts">
-  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, askWhetherOrdered, createCheckout, getQuote, startProvisioning, checkSlug, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type CheckoutRequest, type PurchaseContent, type User, type QuoteResponse } from '../lib/api';
+  import { sendMagicLink, verifyMagicLink, getMe, createTenant, getMyOrgs, askWhetherOrdered, createCheckout, getQuote, startProvisioning, checkSlug, getCreditBalance, redeemVoucherPreview, setAuthTokens, setActiveOrg, setActiveOrgSlug, setActiveOrgConsoleHost, NO_PACKAGE_MESSAGE, InsufficientCreditError, RateLimitError, VoucherRefusedError, type CheckoutRequest, type PurchaseContent, type Tenant, type User, type QuoteResponse } from '../lib/api';
   import { readCart, clearCart, cartForOrder, settleCart, tenantCacheKey, CART_STRINGS } from '../lib/cart';
   import { formatOMR } from '../lib/currency';
   import { overageFieldsFor, overageSummary, quoteRequestFor, quoteable, topologyFor, QUOTE_STRINGS } from '../lib/quote';
   import { documentOf, loadPublicPackages, packageForCart, PACKAGE_STRINGS, type PublicPackages } from '../lib/packages';
   import { consoleHandoffHref, consoleLaunchHref } from '../lib/config';
-  import { alreadyOrdered, ATTEMPT_STRINGS, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt } from '../lib/checkoutAttempt';
+  import { alreadyOrdered, ATTEMPT_STRINGS, endCheckoutAttempt, keepCheckoutAttempt, provesNoOrder, questionAbout, refusesRepeat, saysAlreadyPaid, saysNotPlaced, unansweredCheckout, type CheckoutAttempt, type EarlierOrder } from '../lib/checkoutAttempt';
   import { creditCoversOrder, paymentProblem, voucherNeededMessage, voucherTooSmallMessage, type Voucher } from '../lib/checkoutPaymentGate';
   import { codeExpiryNotice, needsFreshCode } from '../lib/checkoutSignIn';
   import PinInput6 from './PinInput6.svelte';
@@ -88,7 +88,7 @@
   let unanswered = $state.raw<CheckoutAttempt | null>(null);
   // The order of this same purchase that billing found: the customer opens its
   // Organization, or says that he wants one more.
-  let ordered = $state.raw<{ orderId: string; tenant: CheckoutAttempt['tenant'] } | null>(null);
+  let ordered = $state.raw<{ orderId: string; tenant: CheckoutAttempt['tenant']; sameOrganization: boolean } | null>(null);
   $effect(() => {
     unanswered = user ? unansweredCheckout(user.id) : null;
     ordered = null;
@@ -504,19 +504,28 @@
     }
   }
 
-  // Billing found the same purchase: show it. An Organization that no longer
-  // exists is no reason to refuse a new one, so then the order goes on by itself.
-  async function showOrdered(earlier: { orderId: string; tenantId: string }) {
-    let tenant;
+  // Billing found the same purchase: show the newest one the customer still has.
+  // Only when none of their Organizations exists is there no reason to refuse a
+  // new one, so then the order goes on by itself. "asked" is the Organization
+  // this order was for, if it had one.
+  async function showOrdered(earlier: EarlierOrder, asked?: string) {
+    let tenant: Tenant | undefined;
     try {
-      tenant = (await readMyOrgs()).find((o) => o.id === earlier.tenantId && o.status !== 'deleted');
+      const living = (await readMyOrgs()).filter((o) => o.status !== 'deleted');
+      for (const id of [earlier.tenantId, ...earlier.olderTenantIds]) tenant ??= living.find((o) => o.id === id);
     } catch (e: any) {
       provisionError = e.message;
       checkoutLoading = false;
       return;
     }
     checkoutLoading = false;
-    if (tenant) ordered = { orderId: earlier.orderId, tenant: { id: tenant.id, slug: tenant.slug, console_host: tenant.console_host } };
+    if (tenant) {
+      ordered = {
+        orderId: earlier.orderId,
+        tenant: { id: tenant.id, slug: tenant.slug, console_host: tenant.console_host },
+        sameOrganization: tenant.id === asked,
+      };
+    }
     else await handleCheckout(earlier.orderId);
   }
 
@@ -656,7 +665,7 @@
     } catch (e: any) {
       const earlier = alreadyOrdered(e);
       if (earlier && earlier.orderId !== besides) {
-        await showOrdered(earlier);
+        await showOrdered(earlier, sent?.tenant.id);
         return;
       }
       // The panel of the unanswered order says what happened and what to do.
@@ -818,9 +827,9 @@
         {:else}
         {#if ordered}
           <div class="mb-6 rounded-xl border border-[var(--color-border)] bg-[var(--color-bg)] p-4" role="status" data-testid="checkout-ordered">
-            <p class="text-sm font-medium text-[var(--color-text-strong)]">{ATTEMPT_STRINGS.orderedTitle}</p>
+            <p class="text-sm font-medium text-[var(--color-text-strong)]">{ordered.sameOrganization ? ATTEMPT_STRINGS.organizationOrderedTitle : ATTEMPT_STRINGS.orderedTitle}</p>
             <p class="mt-2 text-sm text-[var(--color-text)]">Organization: <span class="font-medium">{ordered.tenant.slug}</span></p>
-            <p class="mt-2 text-xs text-[var(--color-text-dim)]">{ATTEMPT_STRINGS.orderedDetail}</p>
+            <p class="mt-2 text-xs text-[var(--color-text-dim)]">{ordered.sameOrganization ? ATTEMPT_STRINGS.organizationOrderedDetail : ATTEMPT_STRINGS.orderedDetail}</p>
           </div>
         {/if}
         <!-- Workspace details — single source of truth for subdomain is AddonsStep.

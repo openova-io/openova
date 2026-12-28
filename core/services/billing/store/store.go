@@ -387,6 +387,7 @@ func (s *Store) Migrate(ctx context.Context) error {
 		`CREATE INDEX IF NOT EXISTS event_outbox_due_idx
 		   ON event_outbox (created_at) WHERE published_at IS NULL`,
 		checkoutKeysTable,
+		deletedOrganizationsTable,
 	}
 
 	for _, q := range queries {

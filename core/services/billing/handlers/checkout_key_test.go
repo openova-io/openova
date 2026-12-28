@@ -116,6 +116,7 @@ func newKeyShop(t *testing.T) *keyShop {
 	srv, launches := tenantStandIn(t, map[string]map[string]string{
 		"org-a": {s.user: "owner", s.stranger: "owner"},
 		"org-b": {s.user: "owner"},
+		"org-c": {s.user: "owner"},
 	})
 	s.h.TenantURL, s.launches = srv.URL, launches
 	s.exec(`DELETE FROM orders`)

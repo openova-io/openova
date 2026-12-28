@@ -43,11 +43,15 @@ PostgreSQL transaction as the order and its debit (`store/checkout_key.go`).
   plan, package, applications, add-ons, topology and overage answer is the same
   purchase, whatever the Organization, the order of the lists or the voucher;
   and one Organization is ordered once. The answer is 409 with the code
-  `already-ordered`, `order_id` and `tenant_id` of the newest such order, and
-  nothing is written.
+  `already-ordered`, `order_id` and `tenant_id` of the newest such order the
+  customer still has, and nothing is written. An order whose Organization is
+  deleted (event `tenant.deleted`, table `deleted_organizations`) is not one he
+  still has, so an older one that lives is named instead; with none left the
+  purchase is a new one. `older` lists the other such orders, newest first, for a
+  client that knows of a deletion before billing does.
 - **One more on purpose:** the customer who was shown that order and wants another
-  one sends its id as `besides_order`. Only the newest order counts, so two such
-  requests at once are one order more, not two. It is an order for another
+  one sends its id as `besides_order`. Only the order named in `order_id` counts,
+  so two such requests at once are one order more, not two. It is an order for another
   Organization: one that has its order gets no second one, also not this way.
 - **Ask before creating:** `asks_only` without `tenant_id` asks whether the caller
   already ordered this purchase: 409 `already-ordered` as above, or 200

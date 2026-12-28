@@ -1,6 +1,7 @@
 package handlers
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -170,5 +171,94 @@ func TestSamePurchase_RefusalWritesNothing(t *testing.T) {
 	s.scan(&keys, `SELECT count(*) FROM checkout_keys`)
 	if used != 0 || keys != 1 {
 		t.Errorf("times_redeemed %d, keys %d, want 0 and 1", used, keys)
+	}
+}
+
+// deleted lets billing handle the deletion of an Organization.
+func (s *keyShop) deleted(tenant string) {
+	s.Helper()
+	c := &TenantConsumer{Store: s.h.Store}
+	if err := c.handleTenantDeleted(context.Background(), mkTenantDeletedEvent(tenant, tenant)); err != nil {
+		s.Fatal(err)
+	}
+}
+
+// oneMore orders the purchase for org-a and then, on purpose, for org-b.
+func (s *keyShop) oneMore() (first, second string) {
+	s.Helper()
+	s.post("k1", xlFor("org-a"))
+	first = s.saysOrdered(s.post("k2", xlFor("org-b")), "org-a")
+	more := xlFor("org-b")
+	more.BesidesOrder = first
+	if rec := s.post("k3", more); rec.Code != http.StatusOK {
+		s.Fatalf("one more: status %d %s", rec.Code, rec.Body)
+	}
+	return first, s.saysOrdered(s.post("k4", xlFor("org-c")), "org-b")
+}
+
+// The newest order went with its Organization and an older one lives: the
+// customer still has the purchase, so the older order is named, also to a client
+// that consents beside the newest one.
+func TestSamePurchase_NamesTheOrderThatStillLives(t *testing.T) {
+	noCheckoutLimit(t)
+	s := newKeyShop(t)
+	first, second := s.oneMore()
+	s.deleted("org-b")
+	s.deleted("org-b") // delivered at least once
+	for i, besides := range []string{second, ""} {
+		more := xlFor("org-c")
+		more.BesidesOrder = besides
+		rec := s.post(fmt.Sprintf("device-%d", i), more)
+		s.paid(2)
+		if got := s.saysOrdered(rec, "org-a"); got != first {
+			t.Errorf("the checkout beside %q names %s, want %s", besides, got, first)
+		}
+		if got := s.saysOrdered(s.post("", asked(besides)), "org-a"); got != first {
+			t.Errorf("the question beside %q names %s, want %s", besides, got, first)
+		}
+	}
+	// Shown the order that lives, the customer may still want one more.
+	more := xlFor("org-c")
+	more.BesidesOrder = first
+	if rec := s.post("on-purpose", more); rec.Code != http.StatusOK {
+		t.Errorf("one more beside the living order: status %d %s", rec.Code, rec.Body)
+	}
+	s.paid(3)
+}
+
+// With no Organization of the purchase left there is nothing to go back to: the
+// customer orders again without a consent. The deleted Organization itself gets
+// no second order.
+func TestSamePurchase_OfADeletedOrganizationIsOrderedAgain(t *testing.T) {
+	s := newKeyShop(t)
+	s.post("k1", xlFor("org-a"))
+	s.deleted("org-a")
+	s.saysOrdered(s.post("k2", xlFor("org-a")), "org-a")
+	s.paid(1)
+	s.saysNew(s.post("", asked("")))
+	if rec := s.post("k3", xlFor("org-b")); rec.Code != http.StatusOK {
+		t.Errorf("status %d %s", rec.Code, rec.Body)
+	}
+	s.paid(2)
+}
+
+// Billing may not know of a deletion yet. The refusal therefore also lists the
+// older orders of the purchase, newest first, for a client that knows better.
+func TestSamePurchase_ListsTheOlderOrders(t *testing.T) {
+	s := newKeyShop(t)
+	first, _ := s.oneMore()
+	var body struct {
+		Older []struct {
+			OrderID  string `json:"order_id"`
+			TenantID string `json:"tenant_id"`
+		} `json:"older"`
+	}
+	rec := s.post("", asked(""))
+	s.saysOrdered(rec, "org-b")
+	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if len(body.Older) != 1 || body.Older[0].OrderID != first || body.Older[0].TenantID != "org-a" {
+		t.Errorf("older = %+v, want the one order %s of org-a", body.Older, first)
 	}
 }

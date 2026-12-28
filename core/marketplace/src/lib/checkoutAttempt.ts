@@ -147,11 +147,19 @@ export function refusesRepeat(e: Refusal): boolean {
   return status >= 400 && status < 500 && ![401, 408, 429].includes(status) && !saysAlreadyPaid(e) && !saysNotPlaced(e);
 }
 
+export interface EarlierOrder {
+  /** The order billing names: the one that "one more" is ordered beside. */
+  orderId: string;
+  tenantId: string;
+  /** The Organizations of the other such orders, newest first. */
+  olderTenantIds: string[];
+}
+
 /** The customer's earlier order of the same purchase, if that is why billing refused. */
-export function alreadyOrdered(e: Refusal): { orderId: string; tenantId: string } | null {
+export function alreadyOrdered(e: Refusal): EarlierOrder | null {
   if (e?.status !== 409 || codeOf(e) !== 'already-ordered') return null;
-  const { order_id: orderId, tenant_id: tenantId } = JSON.parse(e.body ?? '');
-  return { orderId, tenantId };
+  const { order_id: orderId, tenant_id: tenantId, older } = JSON.parse(e.body ?? '');
+  return { orderId, tenantId, olderTenantIds: (older ?? []).map((o: { tenant_id: string }) => o.tenant_id) };
 }
 
 export const ATTEMPT_STRINGS = {
@@ -167,6 +175,8 @@ export const ATTEMPT_STRINGS = {
   ordersUnread: 'We could not look up your earlier orders. Nothing was sent. Please try again.',
   orderedTitle: 'You already have this order',
   orderedDetail: 'You ordered the same package with the same apps before, maybe in another tab or on another device. You did not pay again. Open it below, or order one more: that is a second Organization with its own address, and you pay for it as well.',
+  organizationOrderedTitle: 'This Organization is already ordered',
+  organizationOrderedDetail: 'You ordered this Organization before, and an Organization is ordered once. This order was not placed and you did not pay for it. Open the Organization below, or order what is in your cart as one more: that is a second Organization with its own address, and you pay for it as well.',
   openOrdered: 'Open my Organization',
   orderOneMore: 'Order one more',
 } as const;
