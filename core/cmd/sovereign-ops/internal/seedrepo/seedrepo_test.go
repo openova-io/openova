@@ -43,7 +43,7 @@ func newCluster() *fakeCluster {
 			"generation": int64(2), "finalizers": []interface{}{"finalizers.fluxcd.io"},
 			"managedFields": []interface{}{map[string]interface{}{"manager": "kubectl"}},
 			"labels":        map[string]interface{}{"kustomize.toolkit.fluxcd.io/name": "sovereign-root", "kustomize.toolkit.fluxcd.io/namespace": "flux-system"},
-			"annotations":   map[string]interface{}{"kubectl.kubernetes.io/last-applied-configuration": "{}", "kustomize.toolkit.fluxcd.io/ssa": "IfNotPresent"}}
+			"annotations":   map[string]interface{}{"kubectl.kubernetes.io/last-applied-configuration": "{}", "kustomize.toolkit.fluxcd.io/ssa": "IfNotPresent", "catalyst.openova.io/wiring-requested": "0123456789abcdef"}}
 	}
 	ks := func(name string) map[string]interface{} {
 		return map[string]interface{}{"apiVersion": "kustomize.toolkit.fluxcd.io/v1", "kind": "Kustomization", "metadata": meta(name),
@@ -97,7 +97,7 @@ func TestSeedRepoWritesOnceThenNoop(t *testing.T) {
 		}
 	}
 	for _, s := range []string{"status", "uid", "resourceVersion", "generation", "finalizers", "managedFields", "last-applied",
-		"kustomize.toolkit.fluxcd.io/ssa", "kustomize.toolkit.fluxcd.io/name"} {
+		"kustomize.toolkit.fluxcd.io/ssa", "kustomize.toolkit.fluxcd.io/name", "wiring-requested"} {
 		if strings.Contains(v+k, s) || !strings.HasSuffix(k, "path: ./clusters/_template/bootstrap-kit\n  postBuild: {}\n  prune: true\n") {
 			t.Fatalf("a committed object holds %q or lost its spec:\n%s\n%s", s, v, k)
 		}

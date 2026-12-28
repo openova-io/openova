@@ -82,12 +82,14 @@ var secretNameExceptions = []string{"RELEASE_PUBLIC_KEY_B64", "SOVEREIGN_REGION_
 // server, a client or the first-boot root writes. They never go into Git. The
 // annotation ssa: IfNotPresent tells the first-boot root to let go of an
 // object that exists; in Git it would make Flux skip the committed object as
-// well. The two labels name the Kustomization that applied the live object,
+// well. wiring-requested says which wiring the Sovereign's API last asked a
+// Kustomization to reconcile for; in Git it would put an old answer back. The
+// two labels name the Kustomization that applied the live object,
 // which is not the one that applies the committed object.
 var dropMetadata = []string{"managedFields", "resourceVersion", "uid", "creationTimestamp", "generation",
 	"selfLink", "finalizers", "ownerReferences", "deletionTimestamp", "deletionGracePeriodSeconds"}
 var dropAnnotations = []string{"kubectl.kubernetes.io/last-applied-configuration", "reconcile.fluxcd.io/requestedAt",
-	"kustomize.toolkit.fluxcd.io/ssa"}
+	"kustomize.toolkit.fluxcd.io/ssa", "catalyst.openova.io/wiring-requested"}
 var dropLabels = []string{"kustomize.toolkit.fluxcd.io/name", "kustomize.toolkit.fluxcd.io/namespace"}
 
 // Cluster reads one object of the region's cluster. It returns nil and no
