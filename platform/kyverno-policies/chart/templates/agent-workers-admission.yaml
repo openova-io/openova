@@ -1,5 +1,9 @@
 {{/*
-K28 — agent-workers-only (SEC-636).
+agent-workers-admission.yaml - agent-workers-only (SEC-636): what starts in the
+namespace of an Organization's agent workers. A native admission policy with one
+binding (as decision-admission.yaml): the API server judges it itself, so it
+holds for every object of the namespace and while the policy engine is down.
+tests/agent-workers-admission.sh holds that form.
 
 The gVisor workers of an Organization's agent runtime run in a namespace of
 their own, organization-agent-worker-pool-<slug>, that the Organization
@@ -19,7 +23,6 @@ tests/agent-worker-digest.sh fails when the two differ.
 
 THE LIMIT. The policy narrows what can be started, it does not make a worker
 harmless: a worker holds SYS_ADMIN and the folder of the sandboxes on its node.
-It judges no command and demands no runtime class.
 
 An update that changes neither the Pod's spec nor its worker label is admitted
 (for the other kinds: that leaves the Pod template as it is). So a worker of an
@@ -28,15 +31,9 @@ digest moved; a new Pod is judged always. While one release replaces another,
 this chart and the agent runtime's arrive minutes apart: a worker that starts in
 between with the other digest is refused, and its controller tries again.
 
-The verdict compares with the digest of the release at admission, so background
-is off: a scan would report a worker of the older release that was admitted
-lawfully.
-
-WHY THE ACTION IS A FIXED Deny (NOT the bootstrap-window helper)
-================================================================
-The namespace exists only after an Organization does, and the bootstrap kit
-starts nothing in it, so there is nothing to let pass while the Sovereign
-bootstraps. The template does not read an action value.
+The action is a fixed Deny and the template reads no action value: the namespace
+exists only after an Organization does, and the bootstrap kit starts nothing in
+it, so there is nothing to let pass while the Sovereign bootstraps.
 
 A workers' namespace is longer than 32 characters and an Organization's own
 namespace, its slug, is not, so an Organization whose slug begins like the
@@ -47,32 +44,15 @@ prefix is not matched (as in templates/exceptions/kagent-workers.yaml).
 {{- if not (regexMatch "^sha256:[0-9a-f]{64}$" $digest) -}}
 {{- fail "compliancePolicies.agentWorkersOnly.workerImageDigest must be sha256: and 64 hexadecimal digits" -}}
 {{- end -}}
-apiVersion: policies.kyverno.io/v1
-kind: ValidatingPolicy
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
 metadata:
   name: agent-workers-only
   labels:
-    app.kubernetes.io/name: bp-kyverno
-    app.kubernetes.io/component: compliance-policy
-    catalyst.openova.io/policy-tier: compliance
-    catalyst.openova.io/policy-domain: security
-  annotations:
-    policies.kyverno.io/title: Only the platform's workers start in an Organization's agent worker namespace
-    policies.kyverno.io/category: catalyst-security-invariant
-    policies.kyverno.io/severity: high
-    policies.kyverno.io/subject: Pod
-    policies.kyverno.io/description: >-
-      In the namespace of an Organization's agent workers only a Pod starts
-      that carries the worker's label, runs the worker image of the release,
-      uses no path of the host but /var/lib/ate and asks for no more rights
-      than a worker needs. The policy narrows what can be started; it does not
-      make a worker harmless.
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: agent-workers
 spec:
-  # HARDCODED Deny — NOT the bootstrap-window helper. See the header comment.
-  validationActions: [Deny]
-  evaluation:
-    background:
-      enabled: false
+  failurePolicy: Fail
   matchConstraints:
     resourceRules:
       - apiGroups: [""]
@@ -164,4 +144,15 @@ spec:
         A container of this Pod asks for more rights than an agent worker needs:
         it is not privileged, sets allowPrivilegeEscalation to false and adds no
         capability beyond the nine of a worker.
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: agent-workers-only
+  labels:
+    app.kubernetes.io/name: bp-kyverno-policies
+    app.kubernetes.io/component: agent-workers
+spec:
+  policyName: agent-workers-only
+  validationActions: ["Deny"]
 {{- end -}}

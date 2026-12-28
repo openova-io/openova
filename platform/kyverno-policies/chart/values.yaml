@@ -510,12 +510,13 @@ compliancePolicies:
   baseWorkspaceMaintenanceWindow:
     enabled: true
 
-  # SEC-636 — templates/baseline/28-agent-workers-only.yaml admits in the
-  # namespace of an Organization's agent workers only what is shaped like the
-  # platform's worker. The action is a fixed Deny (the template reads no
-  # action). workerImageDigest is the worker image of this release: it equals
-  # workerPool.image.digest of platform/kagent/chart/values.yaml and moves in
-  # the same change (tests/agent-worker-digest.sh).
+  # SEC-636 — templates/agent-workers-admission.yaml, a native admission policy
+  # the API server judges itself, admits in the namespace of an Organization's
+  # agent workers only what is shaped like the platform's worker. The action is
+  # a fixed Deny (the template reads no action). workerImageDigest is the worker
+  # image of this release: it equals workerPool.image.digest of
+  # platform/kagent/chart/values.yaml and moves in the same change
+  # (tests/agent-worker-digest.sh).
   agentWorkersOnly:
     enabled: true
     workerImageDigest: sha256:ba3b63e1d307f7dc5e5191d586811c8736bd3f69ec6209f5f4ea061fed5ffeee

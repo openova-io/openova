@@ -17,7 +17,7 @@ export LC_ALL=C
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../../.." && pwd)"
 CHART="${1:-$ROOT/platform/kyverno-policies/chart}"
 KAGENT="$ROOT/platform/kagent/chart"
-TEMPLATE=templates/baseline/28-agent-workers-only.yaml
+TEMPLATE=templates/agent-workers-admission.yaml
 fail() { echo "FAIL: agent-worker-digest: $1" >&2; exit 1; }
 
 runs="$(awk '/^[^ #]/ {top = $1} top == "workerPool:" && $1 == "digest:" {print $2}' "$KAGENT/values.yaml")"

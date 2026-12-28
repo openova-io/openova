@@ -52,7 +52,6 @@ functionTest.image overrides it.
   "baseline/25-useraccess-boundary.yaml"
   "baseline/26-image-signature.yaml"
   "baseline/27-base-workspace-maintenance-window.yaml"
-  "baseline/28-agent-workers-only.yaml"
   "mutate/00-stamp-cilium-enforced-label.yaml"
   "mutate/01-inject-gitea-source-secretref.yaml" }}
 {{- $names := list }}

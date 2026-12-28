@@ -41,6 +41,7 @@ SHELL_TESTS=(
   kagent-workers-exception.sh
   agent-worker-digest.sh
   agent-workers-update.sh
+  agent-workers-admission.sh
 )
 
 # step <label> <command...>

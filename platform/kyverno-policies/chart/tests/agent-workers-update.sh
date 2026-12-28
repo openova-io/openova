@@ -25,7 +25,7 @@ if ! command -v kyverno > /dev/null; then
 fi
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-helm template kyverno-policies "$CHART" --show-only templates/baseline/28-agent-workers-only.yaml |
+helm template kyverno-policies "$CHART" --show-only templates/agent-workers-admission.yaml |
   sed -e 's/oldObject != null/has(object.old)/g' -e 's/oldObject\./object.old./g' > "$TMP/policy.yaml"
 if grep -q oldObject "$TMP/policy.yaml"; then echo "FAIL: agent-workers-update: an oldObject was not replaced" >&2; exit 1; fi
 

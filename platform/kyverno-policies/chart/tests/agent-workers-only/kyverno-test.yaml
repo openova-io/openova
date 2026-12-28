@@ -1,5 +1,5 @@
 # Suite of the policy agent-workers-only
-# (templates/baseline/28-agent-workers-only.yaml), SEC-636.
+# (templates/agent-workers-admission.yaml), SEC-636.
 #
 # The worker's Pod, its Deployment and its ReplicaSet pass. A Pod that differs
 # from the worker in one thing fails, and so does every other kind that starts
@@ -20,25 +20,25 @@ resources:
   - resources.yaml
 results:
   - policy: agent-workers-only
-    isValidatingPolicy: true
+    isValidatingAdmissionPolicy: true
     kind: Pod
     resources:
       - organization-agent-worker-pool-acme/worker
     result: pass
   - policy: agent-workers-only
-    isValidatingPolicy: true
+    isValidatingAdmissionPolicy: true
     kind: Deployment
     resources:
       - organization-agent-worker-pool-acme/worker
     result: pass
   - policy: agent-workers-only
-    isValidatingPolicy: true
+    isValidatingAdmissionPolicy: true
     kind: ReplicaSet
     resources:
       - organization-agent-worker-pool-acme/worker
     result: pass
   - policy: agent-workers-only
-    isValidatingPolicy: true
+    isValidatingAdmissionPolicy: true
     kind: Pod
     resources:
       - organization-agent-worker-pool-acme/other-image
@@ -59,49 +59,49 @@ results:
       - organization-agent-worker-pool-acme/other-capability
     result: fail
   - policy: agent-workers-only
-    isValidatingPolicy: true
+    isValidatingAdmissionPolicy: true
     kind: Deployment
     resources:
       - organization-agent-worker-pool-acme/other-image
     result: fail
   - policy: agent-workers-only
-    isValidatingPolicy: true
+    isValidatingAdmissionPolicy: true
     kind: ReplicaSet
     resources:
       - organization-agent-worker-pool-acme/other-host-path
     result: fail
   - policy: agent-workers-only
-    isValidatingPolicy: true
+    isValidatingAdmissionPolicy: true
     kind: StatefulSet
     resources:
       - organization-agent-worker-pool-acme/stateful-set
     result: fail
   - policy: agent-workers-only
-    isValidatingPolicy: true
+    isValidatingAdmissionPolicy: true
     kind: DaemonSet
     resources:
       - organization-agent-worker-pool-acme/daemon-set
     result: fail
   - policy: agent-workers-only
-    isValidatingPolicy: true
+    isValidatingAdmissionPolicy: true
     kind: Job
     resources:
       - organization-agent-worker-pool-acme/job
     result: fail
   - policy: agent-workers-only
-    isValidatingPolicy: true
+    isValidatingAdmissionPolicy: true
     kind: CronJob
     resources:
       - organization-agent-worker-pool-acme/cron-job
     result: fail
   - policy: agent-workers-only
-    isValidatingPolicy: true
+    isValidatingAdmissionPolicy: true
     kind: ReplicationController
     resources:
       - organization-agent-worker-pool-acme/replication-controller
     result: fail
   - policy: agent-workers-only
-    isValidatingPolicy: true
+    isValidatingAdmissionPolicy: true
     kind: Pod
     resources:
       - example/outside

@@ -205,22 +205,6 @@ checks:
       Set the base Workspace's managementPolicies back to [Observe], or open a
       maintenance window of at most 8 hours with POST
       /api/v1/sovereign/infrastructure/base/window.
-  - id: agent-workers-only
-    title: Only the platform's workers start in an Organization's agent worker namespace
-    source: kyverno
-    axis: hardening
-    severity: high
-    ownerSide: sovereign
-    valuesKey: agentWorkersOnly
-    description: >-
-      In the namespace of an Organization's agent workers only a Pod starts
-      that carries the worker's label, runs the worker image of the release,
-      uses no path of the host but /var/lib/ate and asks for no more rights
-      than a worker needs. The policy narrows what can be started; it does not
-      make a worker harmless.
-    remediation: >-
-      Run the workload in the Organization's own namespace, and leave the
-      workers' namespace to the agent runtime.
   # supply-chain (run)
   - id: harbor-proxy-pull
     title: Container images must pull through the Sovereign Harbor proxy

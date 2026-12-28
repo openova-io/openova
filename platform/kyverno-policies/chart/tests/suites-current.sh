@@ -1,16 +1,16 @@
 #!/usr/bin/env bash
-# suites-current.sh - each ValidatingPolicy and MutatingPolicy suite of the policy chart judges
-# the policy as the chart renders it, not a stale copy of it (CMP-062).
+# suites-current.sh - each ValidatingPolicy, MutatingPolicy and ValidatingAdmissionPolicy suite
+# of the policy chart judges the policy as the chart renders it, not a stale copy of it (CMP-062).
 #
 # A policy suite tests/<name>/ holds a COPY of its policy (policy.yaml):
 # `kyverno test` reads a file, never the chart. A copy that no longer equals
 # its template would keep the suite green while the real admission changed.
 # For every suite of the list SUITES below this test fails when
 #   C1 policy.yaml is missing, or the template does not render;
-#   C2 the render holds no ValidatingPolicy or MutatingPolicy named like the suite;
+#   C2 the render holds no policy of these kinds named like the suite;
 #   C3 policy.yaml is not the render of the template with the chart defaults;
 # and it fails when
-#   C4 a suite under tests/ holds a ValidatingPolicy or a MutatingPolicy and is not in SUITES,
+#   C4 a suite under tests/ holds a policy of these kinds and is not in SUITES,
 #      unless it is in ELSEWHERE and the test named there exists and names it.
 # A policy rewritten to the new kind adds its suite to SUITES.
 #
@@ -61,7 +61,7 @@ SUITES=(
   "forbid-nodeport-service baseline/24-forbid-nodeport-service.yaml"
   "useraccess-boundary baseline/25-useraccess-boundary.yaml"
   "base-workspace-maintenance-window baseline/27-base-workspace-maintenance-window.yaml"
-  "agent-workers-only baseline/28-agent-workers-only.yaml"
+  "agent-workers-only agent-workers-admission.yaml"
 )
 
 # A suite whose copy holds more than one policy is kept current by its own
@@ -86,8 +86,8 @@ check_suite() {
     return 1
   fi
   grep -v '^# Source:' "$render.raw" | sed '1{/^---$/d}' > "$render"
-  if ! grep -q -x -E 'kind: (ValidatingPolicy|MutatingPolicy)' "$render" || ! grep -q -x "  name: $name" "$render"; then
-    echo "$TAG FAIL C2 $name: the render of templates/$template holds no ValidatingPolicy or MutatingPolicy $name"
+  if ! grep -q -x -E 'kind: (ValidatingPolicy|MutatingPolicy|ValidatingAdmissionPolicy)' "$render" || ! grep -q -x "  name: $name" "$render"; then
+    echo "$TAG FAIL C2 $name: the render of templates/$template holds no ValidatingPolicy, MutatingPolicy or ValidatingAdmissionPolicy $name"
     return 1
   fi
   if ! diff -u "$copy" "$render" > "$TMP/diff"; then
@@ -99,13 +99,13 @@ check_suite() {
 }
 
 # check_listed <chart>: C4. Prints one line per suite that holds a
-# ValidatingPolicy or a MutatingPolicy and is neither in SUITES nor in ELSEWHERE with a test that
+# policy of these kinds and is neither in SUITES nor in ELSEWHERE with a test that
 # exists and names it. Returns 1 when there is one.
 check_listed() {
   local chart="$1" copy name entry listed rc=0
   for copy in "$chart"/tests/*/policy.yaml; do
     [ -f "$copy" ] || continue
-    grep -q -x -E 'kind: (ValidatingPolicy|MutatingPolicy)' "$copy" || continue
+    grep -q -x -E 'kind: (ValidatingPolicy|MutatingPolicy|ValidatingAdmissionPolicy)' "$copy" || continue
     name="$(basename "$(dirname "$copy")")"
     listed=0
     for entry in "${SUITES[@]}"; do
@@ -118,7 +118,7 @@ check_listed() {
       fi
     done
     if [ "$listed" -eq 0 ]; then
-      echo "$TAG FAIL C4 $name: the suite holds a ValidatingPolicy or a MutatingPolicy and is not in SUITES of this file"
+      echo "$TAG FAIL C4 $name: the suite holds a ValidatingPolicy, a MutatingPolicy or a ValidatingAdmissionPolicy and is not in SUITES of this file"
       rc=1
     fi
   done
@@ -153,7 +153,7 @@ st_case() {
 }
 
 self_test() {
-  local doc legacy mutating
+  local doc legacy mutating native
   ST_TMP="$(mktemp -d)"
   trap 'rm -rf "$ST_TMP" "$TMP"' EXIT
   mkdir -p "$ST_TMP/chart/tests/s1" "$ST_TMP/chart/tests/s2" "$ST_TMP/chart/tests/s3"
@@ -205,7 +205,15 @@ self_test() {
   printf '%s\n' "${mutating/s1/s2}" > "$ST_TMP/chart/tests/s2/policy.yaml"
   st_case "12 C4 a suite with a MutatingPolicy that is not listed fails" 1 check_listed "$ST_TMP/chart"
 
-  echo "self-test: 12 cases passed"
+  native="${mutating/policies.kyverno.io/admissionregistration.k8s.io}"
+  native="${native/MutatingPolicy/ValidatingAdmissionPolicy}"
+  printf '%s\n' "$native" > "$ST_TMP/render"
+  printf '%s\n' "$native" > "$ST_TMP/chart/tests/s1/policy.yaml"
+  st_case "13 C2 a copy equal to a ValidatingAdmissionPolicy render passes" 0 check_suite "$ST_TMP/chart" s1 t.yaml
+  printf '%s\n' "${native/s1/s2}" > "$ST_TMP/chart/tests/s2/policy.yaml"
+  st_case "14 C4 a suite with a ValidatingAdmissionPolicy that is not listed fails" 1 check_listed "$ST_TMP/chart"
+
+  echo "self-test: 14 cases passed"
 }
 
 TMP="$(mktemp -d)"
