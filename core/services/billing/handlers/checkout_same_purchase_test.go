@@ -107,7 +107,7 @@ func TestSamePurchase_OneMoreWhenTheCustomerWantsIt(t *testing.T) {
 	s.paid(2)
 }
 
-// An Organization is ordered once, whatever the second cart holds.
+// A customer orders an Organization once, whatever the second cart holds.
 func TestSamePurchase_OneOrganizationIsOrderedOnce(t *testing.T) {
 	s := newKeyShop(t)
 	s.post("k1", xlFor("org-a"))

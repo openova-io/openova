@@ -176,7 +176,7 @@ export const ATTEMPT_STRINGS = {
   orderedTitle: 'You already have this order',
   orderedDetail: 'You ordered the same package with the same apps before, maybe in another tab or on another device. You did not pay again. Open it below, or order one more: that is a second Organization with its own address, and you pay for it as well.',
   organizationOrderedTitle: 'This Organization is already ordered',
-  organizationOrderedDetail: 'You ordered this Organization before, and an Organization is ordered once. This order was not placed and you did not pay for it. Open the Organization below, or order what is in your cart as one more: that is a second Organization with its own address, and you pay for it as well.',
+  organizationOrderedDetail: 'You ordered this Organization before, and you order an Organization only once. This order was not placed and you did not pay for it. Open the Organization below, or order what is in your cart as one more: that is a second Organization with its own address, and you pay for it as well.',
   openOrdered: 'Open my Organization',
   orderOneMore: 'Order one more',
 } as const;
