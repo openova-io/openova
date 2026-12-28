@@ -26,6 +26,7 @@ yq -r '.containers[] | select(.name == "egress-block-test") | .args[0]' "${TMP}/
 S="${TMP}/step.sh"
 {
   awk '/# cloud-opening BEGIN/ {f=1} f {print} /# cloud-opening END/ {exit}' "${S}"
+  awk '/# egress-ways BEGIN/ {f=1} f {print} /# egress-ways END/ {exit}' "${S}"
   # The manifest writer of the default-deny branch.
   awk '/^    \{$/ && !d {f=1} f {print} f && /^    \} >\/work\/egress-deny\.yaml$/ {d=1; exit}' "${S}"
   awk '/# cloud-opening-primary BEGIN/ {f=1} f {print} /# cloud-opening-primary END/ {exit}' "${S}"
@@ -60,6 +61,8 @@ if [ -n "${REFUSED:-}" ]; then
   echo '{"command":"cloud-opening","result":"failed","evidence":[],"error":"region second (eu-x): its variables name no cloud API"}'
   exit 1
 fi
+# The ways out of other policies: tests/egress-hold-is-true.sh.
+if [ "$1" = egress-ways ]; then echo '{"command":"egress-ways","result":"success","evidence":["port-53-everywhere"],"error":""}'; exit 0; fi
 out=""
 while [ $# -gt 0 ]; do
   [ "$1" != "--out" ] || out=$2
@@ -77,6 +80,8 @@ cat >"${TMP}/run.sh" <<'EOF'
 set -eu
 step_fail() { echo "STEP_FAIL: $1"; exit 1; }
 secondary_policy_teardown() { :; }
+status_record() { :; }
+RUN_ID=1; POLICY_APPLIED=yes
 getent() { :; }
 ENFORCE_CIDR_BLOCK=true; DEFAULT_DENY_EGRESS=true
 ALLOW_CIDRS="10.40.0.0/13 10.96.0.0/12"; SECONDARY_EXTRA_ALLOW_CIDRS="192.0.2.0/24"

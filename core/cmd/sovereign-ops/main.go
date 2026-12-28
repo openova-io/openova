@@ -19,9 +19,11 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/capools"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/closure"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/cloudopening"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/egressways"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/fileplace"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/firstboot"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/flip"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/imagehosts"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/listenerca"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/nodehosts"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/noderegistries"
@@ -32,6 +34,7 @@ import (
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/release"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasebuild"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releaselogin"
+	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releaseowners"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/releasesync"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/restore"
 	"github.com/openova-io/openova/core/cmd/sovereign-ops/internal/seedrepo"
@@ -56,8 +59,10 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"cloud-opening":      cloudopening.Main,
 	"decommission":       restore.DecommissionMain,
 	"decommission-check": restore.CheckMain,
+	"egress-ways":        egressways.Main,
 	"file-place":         fileplace.Main,
 	"firstboot":          firstboot.Main,
+	"image-hosts":        imagehosts.Main,
 	"independence-begin": proof.BeginMain,
 	"independence-proof": proof.Main,
 	"listener-ca":        listenerca.Main,
@@ -71,6 +76,7 @@ var subcommands = map[string]func(ctx context.Context, args []string, stderr io.
 	"release-build":      releasebuild.Main,
 	"release-chart":      releasebuild.ChartCheck,
 	"release-login":      releaselogin.Main,
+	"release-owners":     releaseowners.Main,
 	"release-refs":       releasebuild.KitRefs,
 	"release-sync":       releasesync.Main,
 	"restore-drill":      restore.Main,
