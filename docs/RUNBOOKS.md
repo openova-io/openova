@@ -27,6 +27,7 @@ This file consolidates five prior runbook documents (`BLUEPRINT-AUTHORING.md`, `
 - [§13 — Rules of engagement for light testing](#13--rules-of-engagement-for-light-testing)
 - [§14 — Trust-root migration of an existing cluster](#14--trust-root-migration-of-an-existing-cluster)
 - [§15 — Virtual-machine migration](#15--virtual-machine-migration)
+- [§16 — One server that exists already](#16--one-server-that-exists-already)
 
 ---
 
@@ -3768,6 +3769,118 @@ The order is fixed: the target is stopped (`StoppingTarget`), the source gets it
 **No measured run**, from [`docs/ledger/gates.yaml`](ledger/gates.yaml): MIG-G01, MIG-G02, MIG-G09 and MIG-G10 have a test and are `expected-fail`; MIG-G03 to MIG-G08 and MIG-G11 are `not-built`. No copy speed, no downtime and no rollback time has been measured, so promise none to an Organization.
 
 ---
+
+## §16 — One server that exists already
+
+A machine its owner has already, for example one strong server, can carry a
+whole Sovereign: control plane, worker and every part of the kit. No cloud is
+asked for anything. Three actions of `sovereign-ops firstboot` make the machine
+fit and clean it again (`core/cmd/sovereign-ops/internal/firstboot/machine.go`,
+contract `core/cmd/sovereign-ops/internal/firstboot/given-machine.schema.json`).
+
+**What works today:** the three actions below, on the machine. The provider pack
+that takes the address and the key in the console, sends these actions to the
+machine and starts the first boot there is not built. Until it is, the console
+offers no such machine.
+
+### 16.1 What one machine means
+
+- **When the machine is lost, the installation is lost up to its last backup.**
+  The same is true when a data disk without a mirror is lost. There is no second
+  machine that takes over. Keep the backups outside the machine.
+- Two named disks are not a mirror: the first holds the control plane's store
+  and the images, the second the Pods' files and the volumes. Losing either one
+  is a loss. For a mirror let the disk controller make one and name its disk.
+- A restart of the machine is an outage of the whole installation.
+- Some kernels have no WireGuard. One machine sends nothing to another one, so
+  this is stated and not refused. A second machine cannot join while it is so.
+- The machine's own firewall must be off, because it removes the rules of the
+  cluster's network. **The network in front of the machine is then the only
+  guard:** admit 80 and 443, port 53 (TCP and UDP) only when the installation
+  answers for its own DNS zone, and SSH from your own addresses. Close the rest;
+  6443 above all.
+
+### 16.2 The plan
+
+```json
+{
+  "architecture": "arm64",
+  "nodeIP": "192.0.2.10",
+  "clusterCIDR": "10.42.0.0/16",
+  "serviceCIDR": "10.96.0.0/16",
+  "disks": ["/dev/disk/by-id/nvme-EXAMPLE"],
+  "nameServers": ["192.0.2.53"],
+  "selinuxPermissive": false,
+  "minimum": {"cpus": 16, "memoryMiB": 65536, "rootGiB": 60, "disksGiB": 500}
+}
+```
+
+The numbers of `minimum` are an example. Name each disk as
+`ls -l /dev/disk/by-id` shows it: a name like `/dev/sdb` can mean another disk
+after a restart and is refused. The plan holds no secret.
+
+### 16.3 Look, prepare, remove
+
+Put only the program on the machine first (`/usr/local/bin/sovereign-ops`), not
+the node content: its files would count as an earlier cluster. Run as root:
+
+```bash
+sovereign-ops firstboot machine-check --plan plan.json
+sovereign-ops firstboot machine-prepare --plan plan.json
+sovereign-ops firstboot machine-remove
+sovereign-ops firstboot machine-remove --erase-data
+```
+
+**`machine-check` changes nothing.** It names every reason at once, each with
+the act that repairs it:
+
+| Looked at | Refused when |
+|---|---|
+| Earlier cluster | Another cluster, or what is left of one, is on the machine |
+| Architecture | It is not the plan's, or the memory pages are not 4096 bytes |
+| Control groups | Version 1, and the boot menu cannot be written safely; a controller is switched off |
+| Kernel modules | One the network or the container runtime needs is missing |
+| Security module | SELinux enforces, and the plan does not allow `selinuxPermissive` |
+| Firewall | `firewalld` or `ufw` runs, or would after a restart |
+| Programs, time | A program is missing; no time service keeps the clock |
+| Name and address | The host name cannot name a node; the address is not the machine's |
+| Name servers | None is usable, one does not answer, or one lies in the cluster's networks |
+| Room, ports | Less than `minimum`; another program listens on a port of the cluster |
+| Disks | Not named by a lasting name, not whole, in use, with partitions, not empty, under 100 GiB |
+
+"Empty" is read, not assumed: the first and the last 64 MiB and 64 places
+between them must all be zero. It is no proof that no byte is anywhere on the
+disk. Name only a disk you do not need.
+
+**`machine-prepare` looks again** and changes something only when nothing is
+refused. It writes each change into `/var/lib/catalyst/firstboot/machine.json`
+before it makes it. When a run breaks off, run it again: it goes on where it
+stopped. Its last line is one of two:
+
+- `restart-needed`: the machine ran control groups version 1. Restart it once,
+  then run the same command again.
+- `ready`: the first boot can run. It refuses a machine that is not ready.
+
+If a data disk is missing at a start, the machine still starts and k3s does not:
+it never writes into the empty folder on the system disk instead.
+
+### 16.4 What a removal leaves
+
+`machine-remove` stops the cluster, takes every mount away before it deletes
+anything, deletes what the cluster made, puts the owner's files and settings back
+and looks once more. It fails and names what is left when anything is. Run it
+again after a run that broke off.
+
+- **Without `--erase-data`** the volumes of the Applications stay on their disk,
+  untouched (file system `kube-volumes`). The record stays too and names the
+  disk. The control plane's store and the images are deleted. A new installation
+  is refused while kept data is there.
+- **With `--erase-data`** the installation's own disks are written with zeros and
+  are empty again. This cannot be undone and can take hours on a large disk. A
+  disk that is not as the program left it is not touched.
+- Kernel modules stay loaded until the next restart. When the kernel line was
+  changed, the old one is used again only after a restart.
+- A machine without a record is left alone: this program changed nothing there.
 
 ## See also
 
