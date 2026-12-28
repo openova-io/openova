@@ -265,6 +265,20 @@ jobs:
       - name: test-run-push.sh
         run: OWNCI_BIN="$RUNNER_TEMP/bin/ownci" sh scripts/ci-runner/test-run-push.sh
 
+  # The queue of one check machine (queue.sh) and the choice of the machine for a host workflow
+  # (pick-host.sh, host-run.sh), the real scripts on scratch folders that stand in for the
+  # machines. Together about three minutes, most of it the waits the scripts themselves make.
+  runner-queue:
+    name: sh test — scripts/ci-runner (queue and host place)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: test-queue.sh
+        run: sh scripts/ci-runner/test-queue.sh
+      - name: test-host-place.sh
+        run: sh scripts/ci-runner/test-host-place.sh
+
   # The runner's tool as its deploy builds it. deploy-runner.sh takes scripts/ci-runner of the
   # commit alone (git archive into /opt/ownci/releases/<commit>.stage/src) and runs go vet, go test
   # and go build in src/ownci; the go-modules entry above tests the same module inside the whole
