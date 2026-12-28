@@ -27,7 +27,7 @@ or the proof FAILS — a region-A-only hold certified hw288 sovereign
 while region-B still pulled github/ghcr/quay (false-positive cc=true).
 Per-region verdicts land as step.egress-block-test.region.<key>.* on
 the status ConfigMap. Teardown covers every region on pass, fail, and
-trap paths, and is read back; the catalyst-api #5014 backstop reaps the secondary
+trap paths, and is read back; the catalyst-api #5014 backstop reaps the
 policies too (reapSecondaryCutoverEgressPolicies) on SIGKILL/watch-loss.
 The region-A fresh-pull/call-home proofs stay region-A-scoped; the
 region-B node-image pivot (step-04 leg) is the remaining #5359
@@ -1404,20 +1404,9 @@ data:
                 {{- /*
                  Server-side: a client-side apply writes the whole object into an annotation
                  of at most 262144 bytes, and the closings grow with the Organizations.
-                 Capture stdout+stderr ONCE so the FATAL branch can name the
-                 actual apiserver refusal (a 403 on the patch reads
-                 `is forbidden: User "system:serviceaccount:…" cannot patch
-                 resource "ciliumclusterwidenetworkpolicies"`). Re-running the
-                 apply just to print its error would be a second, different
-                 attempt — it can succeed and contradict the verdict.
-
-                 The assignment MUST sit in an `if` condition. This script runs
-                 `set -eu` (line 390): a BARE `_x=$(cmd)` whose substitution
-                 fails is a simple command with a non-zero status, so errexit
-                 fires there and the FATAL below would never print — the job
-                 would die with the raw kubectl error and no diagnosis. An `if`
-                 condition suspends errexit, which is exactly why the pre-fix
-                 `if kubectl apply …; then` shape reached its WARN branch at all.
+                 The output is captured once: a second apply only to print the refusal could
+                 succeed. It sits in an `if`, because under `set -eu` a bare assignment that
+                 fails ends the script before the FATAL line below.
                 */}}
                 if _eb_apply_out=$(kubectl apply -f /work/egress-deny.yaml --server-side 2>&1); then
                   _eb_apply_rc=0
@@ -1430,18 +1419,9 @@ data:
                   echo "[egress-block-test] egressDeny applied (default-deny=${DEFAULT_DENY_EGRESS}) — hidden runtime tethers will now surface as NotReady"
                 else
                   {{- /*
-                   ── #6309: WAS `WARN — assertion-only fallback (fail-safe)`. ──
-                   That fallback was not fail-SAFE, it was fail-QUIET: it left
-                   POLICY_APPLIED empty, which SKIPS the #3678 call-home
-                   assertion and the #3647 fresh-pull proof (both gated on
-                   POLICY_APPLIED=yes) — and the survival loop then ran anyway
-                   and printed "sovereignty proof PASSED" at the end. So "I could
-                   not apply the hold" and "the hold held" produced the SAME
-                   verdict and the SAME cutoverComplete=true. ADR-0002 allows no
-                   cutover claim without the egress-block proof, so a hold that
-                   could not be applied is a FAILED proof, never a quieter one.
-                   The #5359 secondary leg below was already FATAL on this exact
-                   condition; region A — the primary — was the lenient one.
+                   #6309: a hold that could not be applied is a FAILED proof (ADR-0002). A
+                   warning here left POLICY_APPLIED empty, which skips the call-home and the
+                   fresh-pull proof, and the step still printed "PASSED".
                   */}}
                   echo "[egress-block-test] FATAL: could not apply the deny-egress hold 'cutover-egress-block' (CiliumClusterwideNetworkPolicy, from /work/egress-deny.yaml) on region A — kubectl apply exited ${_eb_apply_rc}. Without an applied hold there is no isolation window to survive, the call-home and fresh-pull proofs cannot run, and a PASS would certify sovereignty that was never measured (#6309). Refusing to continue; cutoverComplete stays false." >&2
                   exit 1
