@@ -28,6 +28,13 @@
 #
 # The local provider pack does not install this slot: a container node has
 # no k3s binary of its own to replace.
+#
+# valuesFrom: the optional ConfigMap provider-values-bp-system-upgrade-controller,
+# which the overlay of the Sovereign's provider pack applies
+# (clusters/_template/providers/<pack>/values/). A pack whose object storage
+# signs with a credential of the cloud switches the Plan etcd-snapshot-key on
+# there; without the document the chart's default leaves it out. The values below
+# win over it.
 ---
 apiVersion: helm.toolkit.fluxcd.io/v2
 kind: HelmRelease
@@ -51,7 +58,14 @@ spec:
         kind: HelmRepository
         name: bp-flux
         namespace: flux-system
+  valuesFrom:
+    - kind: ConfigMap
+      name: provider-values-bp-system-upgrade-controller
+      valuesKey: values.yaml
+      optional: true
   values:
+    global:
+      openbaoListenerStage: "${OPENBAO_LISTENER_STAGE:=both-clients-plain}"
     k3s:
       version: "${K3S_VERSION:=}"
       agentConcurrency: "${K3S_UPGRADE_CONCURRENCY:=1}"
