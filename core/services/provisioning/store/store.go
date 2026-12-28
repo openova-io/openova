@@ -89,7 +89,7 @@ var inFlightProvisionStatuses = []string{"pending", "provisioning", "running"}
 // main.go) — does NOT implement partialFilterExpression, so creating that index
 // hard-fails store init ("Index option \"partialFilterExpression\" is not
 // implemented yet") and CrashLoops the whole provisioning service → /provisioning/*
-// 502 → zero Organizations provisioned (caught live on hw173).
+// 502 → zero Organizations provisioned.
 //
 // A plain unique+sparse index on tenant_id (the EnsureJobIndexes shape) does
 // NOT substitute here: every provision row has a tenant_id, so a sparse-unique

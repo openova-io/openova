@@ -574,10 +574,7 @@ func (h *Handler) HandlePinIssue(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if refusal := orgname.CheckAddress(email); refusal != "" {
-		writeJSON(w, http.StatusBadRequest, map[string]string{
-			"error":  "email-invalid",
-			"detail": refusal,
-		})
+		writeBadRequest(w, "email-invalid", refusal)
 		return
 	}
 
