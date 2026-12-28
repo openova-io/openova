@@ -6,24 +6,20 @@ The command is parent-release of the platform's sovereign-ops image
 before egress-block-test, and ends the parent's hold on the Sovereign in four
 sub-steps it records in the cutover's status ConfigMap (release.<name>: done):
 
-  credential-revoke  the plan gate and a probe of the own key. In mode supplied
-                     nothing is moved and no key is ended: the step reads that
-                     every region's bootstrap Secret holds a key of the
-                     Sovereign. In mode minted the own key goes into every
-                     region's bootstrap Secret, the step waits for the bring-up
-                     drivers (package bringup), the bootstrap key is revoked and
-                     a probe with it must be rejected.
+  credential-revoke  the plan gate and a probe of the own key. Mode supplied ends
+                     no key and reads one of the Sovereign in every region's
+                     bootstrap Secret. Mode minted puts the own key there, waits
+                     for the drivers (bringup) and revokes the bootstrap key.
   access-revoke      the parent-bootstrap ServiceAccount, its token and its
                      ClusterRoleBinding are deleted in every region, and the
                      handover-peer token of each peer region is issued anew and
                      stored in this region's OpenBao.
-  release-call       one call to the parent's finalise endpoint with the
-                     release token of the custody bundle, made only when the
-                     bundle holds the state of every cloud; the parent's custody
-                     report it answers is stored in OpenBao, and a key the
-                     parent goes on knowing is marked as shared.
-  custody-proof      in mode minted the bootstrap key is rejected; in every mode
-                     the parent's ServiceAccount is absent in every region, the parent's report holds
+  release-call       one call to the parent's finalise endpoint with the custody
+                     bundle's release token, once the bundle holds every cloud's
+                     state; the custody report it answers is stored in OpenBao
+                     and a key the parent goes on knowing is marked as shared.
+  custody-proof      the bootstrap key is rejected (mode minted), the parent's
+                     ServiceAccount is absent in every region, its report holds
                      nothing and no Secret of any region carries a parent
                      credential. Only then is custodyHolder: self written. The
                      custody bundle is kept: the cutover's retry and its

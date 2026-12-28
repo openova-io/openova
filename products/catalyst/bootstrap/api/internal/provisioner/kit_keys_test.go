@@ -142,7 +142,7 @@ func TestTheMarkTravelsWithItsKey(t *testing.T) {
 	} {
 		req := cpsRequest()
 		req.Provider, req.CloudCredentialShared, req.CloudCredentialFingerprint = "huawei", tc.mark, tc.keys
-		doc, err := childVariables(req, "https://console.openova.io/sovereign")
+		doc, err := childVariables(req, "https://console.parent.example/sovereign")
 		if err != nil || doc["CLOUD_CREDENTIAL_SHARED"] != tc.want || doc["CLOUD_CREDENTIAL_FINGERPRINT"] != tc.key {
 			t.Errorf("%s: %q %q %v", tc.name, doc["CLOUD_CREDENTIAL_SHARED"], doc["CLOUD_CREDENTIAL_FINGERPRINT"], err)
 		}
