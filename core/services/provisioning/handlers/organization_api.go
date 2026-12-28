@@ -117,9 +117,15 @@ func (h *Handler) handleTenantCreated(ctx context.Context, event *events.Event) 
 			})
 		}
 		// An Organization that was deleted stays deleted, however late its
-		// creation comes: nobody would own a new one, its record is gone.
-		if gone, err := h.deletedMeanwhile(ctx, org, data.Slug); gone || err != nil {
+		// creation comes: nobody would own a new one, its record is gone. An
+		// earlier delivery of this event may have created it all the same and
+		// have failed to delete it again.
+		gone, err := h.deletedMeanwhile(ctx, org, data.Slug)
+		if err != nil {
 			return nil, err
+		}
+		if gone {
+			return nil, h.removeCreated(ctx, org, data.Slug)
 		}
 		answer, err := h.createOrganization(ctx, event.ID, data)
 		if err != nil {
@@ -127,12 +133,12 @@ func (h *Handler) handleTenantCreated(ctx context.Context, event *events.Event) 
 		}
 		// The deletion may have come to another process during the create and
 		// have found nothing to delete.
-		gone, err := h.deletedMeanwhile(ctx, org, data.Slug)
+		gone, err = h.deletedMeanwhile(ctx, org, data.Slug)
 		if err != nil {
 			return nil, err
 		}
 		if gone {
-			return nil, h.OrganizationAPI.deleteOrganization(ctx, strings.TrimSpace(data.Slug), org)
+			return nil, h.removeCreated(ctx, org, data.Slug)
 		}
 		return answer, nil
 	})
@@ -152,6 +158,20 @@ func (h *Handler) deletedMeanwhile(ctx context.Context, org, slug string) (bool,
 		slog.Warn("tenant.created consumer: the Organization was deleted meanwhile, it is not created", "slug", slug, "tenant_id", org)
 	}
 	return gone, nil
+}
+
+// removeCreated deletes what a creation of the deleted Organization org left.
+// It may run any number of times: catalyst-api answers success when nothing is
+// left or when the name belongs to another Organization.
+func (h *Handler) removeCreated(ctx context.Context, org, slug string) error {
+	slug = strings.TrimSpace(slug)
+	if !validTenantSlug(slug) {
+		return nil // createOrganization refuses such a name
+	}
+	if h.OrganizationAPI == nil {
+		return fmt.Errorf("tenant.created %s: the catalyst-api client is not configured", slug)
+	}
+	return h.OrganizationAPI.deleteOrganization(ctx, slug, org)
 }
 
 // createOrganization asks catalyst-api to create the Organization of data,

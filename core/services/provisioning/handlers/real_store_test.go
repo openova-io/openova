@@ -9,10 +9,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -403,6 +406,144 @@ func TestStored_AnEventPastItsDeliveriesIsGoneOnWith(t *testing.T) {
 		}
 		if _, _, after := api.counts(); after != before {
 			t.Error("the removal ran again after it was done")
+		}
+	})
+}
+
+// TestStored_ACreationWhoseRemovalFailedOnceLeavesNothing — the deletion comes
+// to another process during the create, and the delete that makes up for it
+// fails once: the next delivery of the creation deletes, and one more finds
+// nothing to do.
+func TestStored_ACreationWhoseRemovalFailedOnceLeavesNothing(t *testing.T) {
+	eachStore(t, func(t *testing.T, s testStore) {
+		ctx := context.Background()
+		one, two := s.process(&refusingPublisher{}), s.process(&refusingPublisher{})
+		api := organizations(t, one, nil)
+
+		var posts, deletes atomic.Int32
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			switch {
+			case r.Method == http.MethodPost && posts.Add(1) == 1:
+				if err := two.handle(ctx, deletedEvent(t, "e-del", "org-new", "globex")); err != nil {
+					t.Errorf("the deletion: %v", err)
+				}
+			case r.Method == http.MethodDelete && deletes.Add(1) == 2:
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+			api.ServeHTTP(w, r)
+		}))
+		t.Cleanup(srv.Close)
+		one.OrganizationAPI = &OrganizationAPI{URL: srv.URL, TokenFile: one.OrganizationAPI.TokenFile}
+		two.OrganizationAPI = one.OrganizationAPI
+
+		creation := createdEvent(t, "e-new", "org-new", "globex")
+		if err := one.handle(ctx, creation); err == nil {
+			t.Fatal("the creation is done although its removal failed")
+		}
+		if err := one.handle(ctx, creation); err != nil {
+			t.Fatalf("the second delivery: %v", err)
+		}
+		if got := api.holder("globex"); got != "" {
+			t.Errorf("globex still belongs to %q, whose deletion is done", got)
+		}
+		_, _, before := api.counts()
+		if err := one.handle(ctx, creation); err != nil {
+			t.Fatalf("the third delivery: %v", err)
+		}
+		if _, _, after := api.counts(); after != before {
+			t.Error("the third delivery asked catalyst-api again")
+		}
+	})
+}
+
+// TestStored_ARefusedEventHoldsBackTheLaterOnes — the first event of an
+// Organization is refused once: none of the later ones leaves before it.
+func TestStored_ARefusedEventHoldsBackTheLaterOnes(t *testing.T) {
+	eachStore(t, func(t *testing.T, s testStore) {
+		ctx := context.Background()
+		old := s.process(&refusingPublisher{refusals: 1 << 30})
+		if err := old.handle(ctx, incomingEvent(t, "e-1", "order.placed", "t-1",
+			map[string]string{"tenant_id": "t-1", "order_id": "o", "subdomain": "Not a name"})); err != nil {
+			t.Fatal(err)
+		}
+		endAJob(t, old, "job-1", "provision.app_ready")
+		endAJob(t, old, "job-2", "provision.app_removed")
+
+		pub := &refusingPublisher{refusals: 1}
+		h := s.process(pub)
+		if err := h.sendAll(ctx); err == nil {
+			t.Error("the pass with the refused event says that all is sent")
+		}
+		if got := arrivals(pub); len(got) != 0 {
+			t.Errorf("%v passed the refused event", got)
+		}
+		if err := h.sendAll(ctx); err != nil {
+			t.Fatal(err)
+		}
+		if got, want := arrivals(pub), []string{"tenant_failed", "app_ready", "app_removed"}; !slices.Equal(got, want) {
+			t.Errorf("the events left as %v, want %v", got, want)
+		}
+	})
+}
+
+// oneDelivery is a subscriber that delivers its event, if it has one, once.
+type oneDelivery struct {
+	event    *events.Event
+	returned error
+}
+
+func (d *oneDelivery) Subscribe(ctx context.Context, fn func(*events.Event) error) error {
+	if d.event != nil {
+		d.returned = fn(d.event)
+		return nil
+	}
+	<-ctx.Done()
+	return nil
+}
+
+func (d *oneDelivery) Close() {}
+
+// TestStored_TheNextProcessGoesOnWithWhatIsLeft — an old removal that still
+// fails is acknowledged to the broker. The next process, to which the broker
+// delivers nothing, ends that removal and sends the event that was refused.
+func TestStored_TheNextProcessGoesOnWithWhatIsLeft(t *testing.T) {
+	eachStore(t, func(t *testing.T, s testStore) {
+		old := s.process(&refusingPublisher{refusals: 1 << 30})
+		api := organizations(t, old, map[string]string{"globex": "org-first"})
+		works := old.OrganizationAPI
+		old.OrganizationAPI = &OrganizationAPI{URL: "http://127.0.0.1:1", TokenFile: works.TokenFile}
+		deliver := func() error {
+			d := &oneDelivery{event: deletedEvent(t, "e-del", "org-first", "globex")}
+			if err := old.StartConsumer(context.Background(), d); err != nil {
+				t.Fatal(err)
+			}
+			return d.returned
+		}
+		if deliver() == nil {
+			t.Fatal("a young removal that failed is acknowledged")
+		}
+		s.backdate(t, "e-del", Day2GiveUpAfter+time.Hour)
+		if err := deliver(); err != nil {
+			t.Errorf("an old removal: %v, want it acknowledged", err)
+		}
+		endAJob(t, old, "job-1", "provision.app_ready")
+
+		pub := &refusingPublisher{}
+		h := s.process(pub)
+		h.OrganizationAPI = works
+		ctx, cancel := context.WithCancel(context.Background())
+		done := make(chan struct{})
+		go func() { defer close(done); h.Run(ctx, &oneDelivery{}) }()
+		t.Cleanup(func() { cancel(); <-done })
+		if !eventually(10*time.Second, func() bool { return slices.Contains(arrivals(pub), "app_ready") }) {
+			t.Error("the refused event never left")
+		}
+		if !eventually(10*time.Second, func() bool { return slices.Contains(arrivals(pub), "tenant_removed") }) {
+			t.Error("the removal was never announced")
+		}
+		if got := api.holder("globex"); got != "" {
+			t.Errorf("globex still belongs to %q", got)
 		}
 	})
 }

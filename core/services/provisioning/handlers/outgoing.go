@@ -33,8 +33,8 @@ import (
 //
 // The number that gives the order is taken under a lock of this process. Two
 // processes run side by side for the moments of a rolling update: two events of
-// one Organization written by both within the same milliseconds may then leave
-// in either order.
+// one Organization written by both within the same milliseconds may then take
+// the same number and leave in either order.
 //
 // Only `provision.step` is sent once and may be lost (publishStep).
 
@@ -388,8 +388,8 @@ func (h *Handler) finishJob(ctx context.Context, job *store.Job, status, message
 }
 
 // finishProvision reads the Provision, lets end change it and writes it with
-// the event that announces the end. The event's id follows from the provision:
-// two workflows that watched the same one announce one end.
+// the event that announces the end. The event's id follows from the provision
+// and the event's type: two workflows that saw the same end announce it once.
 func (h *Handler) finishProvision(ctx context.Context, tenantID, provisionID string, event *events.Event, buildErr error, end func(*store.Provision)) {
 	if event != nil {
 		event.ID = derivedID(provisionID, event.Type)

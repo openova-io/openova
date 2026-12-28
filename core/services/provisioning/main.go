@@ -157,14 +157,7 @@ func main() {
 
 	consumerCtx, consumerCancel := context.WithCancel(context.Background())
 	defer consumerCancel()
-	// Sends again what is stored and not sent yet, by this process or by an
-	// earlier one.
-	go h.RunSender(consumerCtx)
-	go func() {
-		if err := h.StartConsumer(consumerCtx, subscriber); err != nil {
-			slog.Error("event consumer stopped", "error", err)
-		}
-	}()
+	go h.Run(consumerCtx, subscriber)
 	slog.Info("event consumer started",
 		"nats_subjects", []string{
 			"catalyst.tenant.created",

@@ -65,6 +65,21 @@ const topicProvisionEvents = "org.provision.events"
 // human would notice the tenant wedged out of the funnel.
 const staleProvisionTimeout = 30 * time.Minute
 
+// Run is the event side of this service until ctx ends: it consumes the events
+// subscriber delivers, and sends and goes on with what is stored and not done
+// yet, by this process or by an earlier one.
+func (h *Handler) Run(ctx context.Context, subscriber events.BrokerSubscriber) {
+	consumed := make(chan struct{})
+	go func() {
+		defer close(consumed)
+		if err := h.StartConsumer(ctx, subscriber); err != nil {
+			slog.Error("event consumer stopped", "error", err)
+		}
+	}()
+	h.RunSender(ctx)
+	<-consumed
+}
+
 // StartConsumer listens for tenant + order events and routes them to the
 // per-event handlers. The subscriber argument is whatever transport the
 // service was wired with — a NATS-backed MultiSubscriber (subjects

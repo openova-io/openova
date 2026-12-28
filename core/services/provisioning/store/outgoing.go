@@ -79,7 +79,9 @@ func (p *Provision) withoutOutgoing() *Provision {
 
 // NextSequence gives the next number of the Organization's outgoing events.
 // The caller takes it right before the write that stores the event, and lets
-// no other write of that Organization come between.
+// no other write of that Organization come between. The installed document
+// store does not make the increment atomic between two clients: two processes
+// that ask at once can get the same number, or an error to try again.
 func (s *Store) NextSequence(ctx context.Context, org string) (int64, error) {
 	var counter struct {
 		Last int64 `bson:"last"`

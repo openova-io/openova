@@ -263,6 +263,25 @@ func TestDeleteOrganizationKeepsTheGrantsOfOthers(t *testing.T) {
 	}
 }
 
+// The delete is bound to the file that was judged: a file that is written
+// after the judgement is a conflict and stays.
+func TestDeleteOrganizationIfNeverDeletesAFileItDidNotJudge(t *testing.T) {
+	f, _, d := newTest(t)
+	putOrgFile(t, f, organization("acme"))
+	next := organization("acme")
+	next.SetLabels(map[string]string{"openova.io/tenant-id": "t-next"})
+	_, err := DeleteOrganizationIf(context.Background(), d, "acme", func(*unstructured.Unstructured) error {
+		putOrgFile(t, f, next)
+		return nil
+	}, testUser, gitwrite.ViaAPI)
+	if !gitwrite.IsConflict(err) {
+		t.Errorf("err %v; want a conflict", err)
+	}
+	if held, _ := orgFileOf(t, f, "acme"); held.GetLabels()["openova.io/tenant-id"] != "t-next" {
+		t.Errorf("labels %v; want the later file untouched", held.GetLabels())
+	}
+}
+
 // The organization-controller's finalizers hold a deleted Organization while
 // it is torn down: the delete is applied once the object is marked.
 func TestDeleteOrganizationIsAppliedOnceTheObjectIsMarkedForDeletion(t *testing.T) {
