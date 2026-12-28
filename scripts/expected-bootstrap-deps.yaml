@@ -320,9 +320,8 @@ slots:
     # cluster default; it waits at most 10 minutes, then Flux retries. It
     # starts after the release that brings the class: the slot names it by the
     # variable STORAGE_DRIVER_RELEASE, whose value each provider pack states.
-    # Listed here are the values of all packs that the kit's slot files define
-    # (the local pack's own release, local-path, is no slot).
-    depends_on: [bp-flux, bp-aws-ebs-csi, bp-hcloud-csi, bp-huawei-evs-csi]
+    # check-bootstrap-deps.sh puts the value of every pack here.
+    depends_on: [bp-flux, "${STORAGE_DRIVER_RELEASE}"]
     wave: W2.K1
   - slot: 15b
     name: bp-secrets-store-csi

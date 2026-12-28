@@ -235,23 +235,27 @@ if [[ ${#ACTUAL_NAMES[@]} -eq 0 ]]; then
   exit 3
 fi
 
-# A dependency written ${NAME:=default} is a release the provider pack names
-# (SOV-642: storage-ready waits for ${STORAGE_DRIVER_RELEASE}). It stands for
-# the value of NAME in every pack's variables/provider-variables.yaml: a release
-# of this folder, or a release of the pack's own files (providers/<pack>/kit),
-# which is no slot and is left out of the graph. A pack without the key, or a
-# value that is no release, is an error: that dependency is never Ready.
+# A dependency written ${NAME:=default} (${NAME} in the expected DAG) is a
+# release the provider pack names (SOV-642: storage-ready waits for
+# ${STORAGE_DRIVER_RELEASE}). It stands for the value of NAME in every pack's
+# variables/provider-variables.yaml: a release of this folder, or a release of
+# the pack's own files (providers/<pack>/kit), which is no slot and is left out
+# of the graph. A pack without the key, or a value that is no release, is an
+# error: that dependency is never Ready.
 OVERLAY_ROOT="${KIT_DIR}/../providers"
-for name in "${ACTUAL_NAMES[@]}"; do
-  [[ "${ACTUAL_DEPS[${name}]}" == *'${'* ]] || continue
-  resolved=()
-  for dep in ${ACTUAL_DEPS[${name}]}; do
+
+# _pack_names <release> <its deps>: sets RESOLVED to the deps with each such
+# name replaced by the releases it stands for, sorted.
+_pack_names() {
+  local name="$1" dep var vars pack value own f packs
+  local -a out=()
+  for dep in $2; do
     if [[ "${dep}" != '${'* ]]; then
-      resolved+=("${dep}")
+      out+=("${dep}")
       continue
     fi
     if [[ ! "${dep}" =~ ^\$\{([A-Z][A-Z0-9_]*)(:=[^}]*)?\}$ ]]; then
-      _err "${ACTUAL_FILE[${name}]}: '${name}' depends on '${dep}', which is no \${NAME:=default}"
+      _err "'${name}' depends on '${dep}', which is no \${NAME:=default}"
       exit 3
     fi
     var="${BASH_REMATCH[1]}"
@@ -259,23 +263,23 @@ for name in "${ACTUAL_NAMES[@]}"; do
     for vars in "${OVERLAY_ROOT}"/*/variables/provider-variables.yaml; do
       [[ -f "${vars}" ]] || continue
       packs=$((packs + 1))
-      pack_dir="$(dirname "$(dirname "${vars}")")"
+      pack="$(dirname "$(dirname "${vars}")")"
       value="$(yq -r "select(.kind == \"ConfigMap\") | .data.${var} // \"\"" "${vars}")"
       if [[ -z "${value}" ]]; then
-        _err "'${name}' depends on \${${var}}, which the provider pack '$(basename "${pack_dir}")' does not set"
+        _err "'${name}' depends on \${${var}}, which the provider pack '$(basename "${pack}")' does not set"
         exit 3
       fi
       if [[ -n "${ACTUAL_FILE[${value}]+x}" ]]; then
-        resolved+=("${value}")
+        out+=("${value}")
         continue
       fi
       own=""
-      for f in "${pack_dir}"/kit/*.yaml; do
+      for f in "${pack}"/kit/*.yaml; do
         [[ -f "${f}" ]] || continue
         own+=" $(yq -r 'select(.kind == "HelmRelease") | .metadata.name' "${f}" | tr '\n' ' ')"
       done
       if [[ " ${own} " != *" ${value} "* ]]; then
-        _err "'${name}' depends on \${${var}}, which the provider pack '$(basename "${pack_dir}")' sets to '${value}': no release of the kit and none of the pack"
+        _err "'${name}' depends on \${${var}}, which the provider pack '$(basename "${pack}")' sets to '${value}': no release of the kit and none of the pack"
         exit 3
       fi
     done
@@ -284,7 +288,18 @@ for name in "${ACTUAL_NAMES[@]}"; do
       exit 3
     fi
   done
-  ACTUAL_DEPS["${name}"]="$(printf '%s\n' "${resolved[@]}" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+  RESOLVED="$(printf '%s\n' "${out[@]}" | sort -u | tr '\n' ' ' | sed 's/ $//')"
+}
+
+for name in "${ACTUAL_NAMES[@]}"; do
+  [[ "${ACTUAL_DEPS[${name}]}" == *'${'* ]] || continue
+  _pack_names "${name}" "${ACTUAL_DEPS[${name}]}"
+  ACTUAL_DEPS["${name}"]="${RESOLVED}"
+done
+for name in "${EXPECTED_NAMES[@]}"; do
+  [[ "${EXPECTED_DEPS[${name}]}" == *'${'* ]] || continue
+  _pack_names "${name}" "${EXPECTED_DEPS[${name}]}"
+  EXPECTED_DEPS["${name}"]="${RESOLVED}"
 done
 
 echo "  Parsed ${#ACTUAL_NAMES[@]} HelmRelease(s) across ${#HR_FILES[@]} file(s)"
