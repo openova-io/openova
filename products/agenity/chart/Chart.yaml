@@ -410,7 +410,8 @@ version: 0.5.47
 # neither program updates itself in a running workspace.
 # 0.9.21: the image runs as its user chepherd and not as root, and no install script of a
 # package runs as root while it is built.
-appVersion: "0.9.21"
+# 0.9.22: the files of the Node runtime belong to root, like everything else that runs there.
+appVersion: "0.9.22"
 keywords:
   - agenity
   - agent-runtime

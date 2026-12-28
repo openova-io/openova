@@ -59,7 +59,9 @@ judge() {
         if [[ "$rest" =~ $command(curl|wget)\  ]]; then
           [[ "$line" == *'NODE_SHA256}  /tmp/node.tar.gz" | sha256sum -c - && '* ]] || { echo "a download without a checksum: ${line:0:60}"; return 1; }
         fi
-        [[ ! "$rest" =~ $command'tar '-?[A-Za-z-]*x || "$rest" == *' --no-same-owner '* ]] || { echo "an archive keeps its owner: ${line:0:60}"; return 1; }
+        # Each tar that unpacks, wherever its options stand; one in the line does not speak for the next.
+        bad="$(sed -E 's/(^|[[:space:];&|(])tar ([^;&|]* )?--no-same-owner( [^;&|]*)?/\1/g' <<<"$rest")"
+        [[ ! "$bad" =~ $command'tar '([A-Za-z]*x|([^\;\&\|]*\ )?(-[A-Za-z]*x|--extract|--get)) ]] || { echo "an archive keeps its owner: ${line:0:60}"; return 1; }
         # A stage starts as root until its own USER line.
         [[ ! "$rest" =~ $command'npm ci ' || ! "$user" =~ ^(root|0)(:|$) ]] || { echo "install scripts run as root: ${line:0:60}"; return 1; }
         rest="$(sed -E 's/npm (ci|run) //g' <<<"$rest")"
@@ -119,6 +121,9 @@ broken page-of-the-agents-user Containerfile '/^COPY .*web-builder .*\/app\/web/
 broken programs-of-another-user Containerfile '/^COPY .*=agent-tools /s/--chown=0:0 //' "not root's: COPY --from=agent-tools"
 broken page-given-to-the-agents Containerfile '/^COPY .*web-builder .*\/app\/web/s/0:0/1000:1000/' "not root's: COPY --chown=1000:1000"
 broken runtime-of-the-archives-owner Containerfile 's/ --no-same-owner / /' "an archive keeps its owner"
+broken folder-before-the-archive Containerfile 's/tar -xzf ([^ ]+) --no-same-owner -C ([^ ]+)/tar -C \2 -xzf \1/' "an archive keeps its owner"
+broken long-option Containerfile 's/tar -xzf ([^ ]+) --no-same-owner/tar --gzip --extract --file \1/' "an archive keeps its owner"
+broken second-archive-in-the-line Containerfile 's/^( && rm \/tmp\/node.tar.gz) \\$/ \&\& tar -xf \/x.tar -C \/opt \\\n\1 \\/' "an archive keeps its owner"
 broken copy-from-elsewhere Containerfile '$a COPY --chown=0:0 --from=example.org/x /x /x' "an image that is no stage"
 broken pip-by-version Containerfile 's/ --require-hashes//' "pip without checksums"
 broken lock-without-checksum agent-tools/package-lock.json '0,/"integrity"/s/"integrity"/"other"/' "no checksum in the lock file"
@@ -137,10 +142,11 @@ cat >"$tmp/bin/docker" <<'STUB'
 [[ "$*" == "run --rm --cap-drop ALL --security-opt no-new-privileges --entrypoint "* ]] || { echo "a probe with more rights than the chart gives: $*" >&2; exit 125; }
 case "$*" in
   *"id -u"*) echo "$IMAGE_USER" ;;
-  # As find does, it names the loose file only when the gate looks at the folder it is in.
-  *"--entrypoint find "*" ( ! -user 0 -o ! -type l -writable ) "*)
+  # The whole command, word for word: one more option can make find skip a folder. As find
+  # does, it names the loose file only when the gate looks at the folder it is in.
+  *"--entrypoint find stand-in:stand-in /opt /app /usr/local/bin ( ! -user 0 -o ! -type l -writable ) -print -quit")
     for folder in "$@"; do [[ "$folder" != /* || "$LOOSE" != "$folder"/* ]] || { echo "$LOOSE"; break; }; done ;;
-  *"--entrypoint find "*) echo "the gate does not look for every owner: $*" >&2; exit 1 ;;
+  *"--entrypoint find "*) echo "the gate does not look at every file and owner: $*" >&2; exit 1 ;;
   *"readlink -f"*opencode*) echo "/opt/agent-tools/node_modules/@opencode/$OPENCODE_PACKAGE/bin/opencode" ;;
   *"opencode --version"*) [ -n "$OPENCODE_SAYS" ] || { echo "sh: opencode: not found" >&2; exit 127; }; echo "$OPENCODE_SAYS" ;;
 esac
@@ -164,4 +170,17 @@ red a-page-that-agents-can-change "opencode v$want" cli-linux-x64-baseline "an a
 red a-program-that-agents-can-change "opencode v$want" cli-linux-x64-baseline "an agent could change /opt/agent-tools/package.json" "" /opt/agent-tools/package.json
 red a-runtime-of-another-user "opencode v$want" cli-linux-x64-baseline "an agent could change /opt/node/bin/node" "" /opt/node/bin/node
 red a-daemon-that-agents-can-change "opencode v$want" cli-linux-x64-baseline "an agent could change /usr/local/bin/chepherd" "" /usr/local/bin/chepherd
+# blind <name> <sed edit of the gate>: a gate that leaves files out is red with a good image.
+cp "$tmp/gate.sh" "$tmp/gate.good"
+blind() {
+  sed -E "$2" "$tmp/gate.good" >"$tmp/gate.sh"
+  ! cmp -s "$tmp/gate.good" "$tmp/gate.sh" || { echo "FAIL: $1 changes nothing in the gate" >&2; exit 1; }
+  red "$1" "opencode v$want" cli-linux-x64-baseline "the gate does not look at every file and owner"
+  cp "$tmp/gate.good" "$tmp/gate.sh"
+}
+blind a-look-that-skips-the-runtime 's|(/opt /app /usr/local/bin) |\1 -path /opt/node -prune -o |'
+blind a-look-at-the-folders-alone 's|(/opt /app /usr/local/bin) |\1 -maxdepth 0 |'
+blind a-look-at-a-part-of-the-page 's|/opt /app /usr/local/bin |/opt /app/web /usr/local/bin |'
+blind a-look-without-the-runtime 's|/opt /app /usr/local/bin |/opt/agent-tools /app /usr/local/bin |'
+blind a-look-without-the-owner 's/! -user 0 -o //'
 echo "[image-parts-are-pinned] PASS"
