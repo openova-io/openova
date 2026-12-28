@@ -213,6 +213,8 @@ path "$kv/data/$apps/*" { capabilities = ["read"] }
 path "$kv/metadata/$apps/*" { capabilities = ["read", "list"] }
 path "$kv/data/catalyst/tofu-phase0-archive" { capabilities = ["deny"] }
 path "$kv/metadata/catalyst/tofu-phase0-archive" { capabilities = ["deny"] }
+path "$kv/data/catalyst/tofu-phase0-archive/*" { capabilities = ["deny"] }
+path "$kv/metadata/catalyst/tofu-phase0-archive/*" { capabilities = ["deny"] }
 EOF
   ob_in policy write external-secrets-push - >/dev/null <<EOF
 path "$kv/data/catalyst/newapi/admin-token" { capabilities = ["create", "update", "read"] }
