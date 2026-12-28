@@ -11,7 +11,7 @@ name: foundation-gate
 #              every step of FND-G07 with its browser probe, so no session minted from the
 #              Sovereign's signer leaves the Job. The Job runs the suite image of the commit under
 #              test and a probe image, both by digest; the region kubeconfigs travel in a Secret of
-#              the run; the Job's Pods reach TCP 6443 and 443 of the install's own addresses only
+#              the run; the Job's Pods reach TCP 6443, 443, 80, 8080, 8443 and port 53 of the install's own addresses only
 #              (gate-parent-job.sh targets: the API servers of the kubeconfigs and the console and
 #              gateway hosts in the DNS, read on the hosted machine), through a NetworkPolicy of the
 #              run; the Job, its Secrets and that policy are deleted whatever happened. The outside dials of
@@ -22,8 +22,11 @@ name: foundation-gate
 #              of the browser harness (products/catalyst/bootstrap/ui/e2e/gate/self-test/run.sh).
 #   candidate  with candidate_id only: scripts/release-candidate.sh verify; live needs it green.
 #   addresses  environment gate: reads the control-plane addresses of every region with kubectl, from its
-#              nodes or, when they state none, from the installation's network registry
-#              (scripts/gate-parent-job.sh region-addresses), on its machine or in a Job on the parent;
+#              nodes or, when they state none, from the installation's own record (the suite's
+#              sovereign-acceptance outside-addresses, which NET-G01 and NET-G02 read with too; a
+#              candidate older than that subcommand: from its nodes or its network registry
+#              (scripts/gate-parent-job.sh region-addresses), and the summary says so), on its
+#              machine or in a Job on the parent;
 #              in parent execution it first builds or finds the images of the Job.
 #   outside    on a runner hosted by GitHub, whose address is in no list of the Sovereign's
 #              firewall: scripts/gate-outside-dial.py dial opens a TCP connection to port 6443 of
@@ -448,18 +451,22 @@ jobs:
           e="$(bash scripts/gate-parent-job.sh execution "$EXECUTION")"
           echo "execution=$e" >> "$GITHUB_OUTPUT"
           echo "Execution: $e" >> "$GITHUB_STEP_SUMMARY"
-      - name: "Parent execution: check out the commit under test"
-        if: steps.mode.outputs.execution == 'parent'
+      - name: Check out the commit under test
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           ref: ${{ needs.candidate.outputs.commit || github.sha }}
           path: candidate
           persist-credentials: false
-      - if: steps.mode.outputs.execution == 'parent'
-        uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
+      - uses: actions/setup-go@40f1582b2485089dde7abd97c1529aa768e1baff # v5.6.0
         with:
           go-version: '1.23'
           cache: false
+      - name: Build the suite, which finds the addresses # in parent execution it is in the image of the Job
+        if: steps.mode.outputs.execution != 'parent'
+        run: |
+          set -euo pipefail
+          CGO_ENABLED=0 go -C candidate/tests/acceptance/sovereign build -o "$RUNNER_TEMP/bin/sovereign-acceptance" ./cmd/sovereign-acceptance
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
       - uses: azure/setup-kubectl@776406bce94f63e41d621b960d78ee25c8b76ede # v4.0.1
       - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
@@ -506,24 +513,25 @@ jobs:
             o="$RUNNER_TEMP/parent-addresses"
             # The install's addresses, read here (kubeconfigs and DNS): the Job's Pods may reach these only.
             targets="$(GATE_KUBECONFIG_A="$d/a.yaml" GATE_KUBECONFIG_B="$d/b.yaml" bash scripts/gate-parent-job.sh targets --env "$ENV_LABEL")"
-            echo "Addresses the Job may reach on TCP 6443 and 443: $targets" >> "$GITHUB_STEP_SUMMARY"
+            echo "Addresses the Job may reach on TCP 6443, 443, 80, 8080 and 8443 and port 53: $targets" >> "$GITHUB_STEP_SUMMARY"
             GATE_PARENT_KUBECONFIG="$RUNNER_TEMP/parent/parent.yaml" GATE_KUBECONFIG_A="$d/a.yaml" GATE_KUBECONFIG_B="$d/b.yaml" \
               GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$GH_TOKEN" GATE_RUN="$GITHUB_RUN_ID" \
               bash scripts/gate-parent-job.sh run --mode addresses --out "$o" --targets "$targets" --job-image "$JOB_IMAGE"
             grep -qx 'rc=0' "$o/outputs" || { echo "::error::The Job on the parent could not read the addresses."; exit 1; }
-            list="$(sed -n 's/^list=//p' "$o/outputs")"
           else
             for r in a b; do
               kubectl --kubeconfig "$d/$r.yaml" get nodes -o json > "$d/$r.json"
-              for o in kube-system/cilium-config flux-system/sovereign-network-registry; do # for a region whose nodes state no outside address
+              for o in catalyst-infra/infrastructure-facts kube-system/cilium-config flux-system/sovereign-network-registry; do # for a region whose nodes state no outside address
                 kubectl --kubeconfig "$d/$r.yaml" -n "${o%/*}" get configmap "${o#*/}" --ignore-not-found -o json >> "$d/$r.json" \
                   || echo "::warning::the ConfigMap $o of region $r could not be read"
               done
             done
-            list="$(bash scripts/gate-parent-job.sh region-addresses "$d/a.json" "$d/b.json" | python3 scripts/gate-outside-dial.py addresses)"
+            o="$d" # the program of an older candidate does not know the subcommand: then region-addresses, named in way=
+            bash scripts/gate-parent-job.sh outside-addresses "$d/a.json" "$d/b.json" > "$o/outputs"
           fi
+          list="$(sed -n 's/^list=//p' "$o/outputs")"
           echo "list=$list" >> "$GITHUB_OUTPUT"
-          echo "Control-plane addresses: $list" >> "$GITHUB_STEP_SUMMARY"
+          echo "Control-plane addresses: $list, found by $(sed -n 's/^way=//p' "$o/outputs")" >> "$GITHUB_STEP_SUMMARY"
       - name: "Parent execution: delete the Job and its Secrets"
         if: always() && steps.mode.outputs.execution == 'parent'
         run: |
@@ -720,7 +728,7 @@ jobs:
             targets="$(GATE_KUBECONFIG_A="$ACCEPT_KUBECONFIG_A" GATE_KUBECONFIG_B="$ACCEPT_KUBECONFIG_B" \
               bash "$GITHUB_WORKSPACE/scripts/gate-parent-job.sh" targets --env "$ENV_LABEL")" \
               || { echo "::error::The addresses of the install could not be read; no Job was created."; exit 1; }
-            echo "Addresses the Job may reach on TCP 6443 and 443: $targets,$CONTROL_PLANE" >> "$GITHUB_STEP_SUMMARY"
+            echo "Addresses the Job may reach on TCP 6443, 443, 80, 8080 and 8443 and port 53: $targets,$CONTROL_PLANE" >> "$GITHUB_STEP_SUMMARY"
             GATE_PARENT_KUBECONFIG="$RUNNER_TEMP/parent/parent.yaml" GATE_KUBECONFIG_A="$ACCEPT_KUBECONFIG_A" \
               GATE_KUBECONFIG_B="$ACCEPT_KUBECONFIG_B" GATE_PULL_USER="$GITHUB_ACTOR" GATE_PULL_TOKEN="$GH_TOKEN" \
               CANDIDATE_COMMIT="$GITHUB_SHA" \
