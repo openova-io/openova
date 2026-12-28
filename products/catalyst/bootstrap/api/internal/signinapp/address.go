@@ -12,6 +12,14 @@ import (
 // repaired. What follows the first slash is not used.
 var origin = regexp.MustCompile(`^(https://(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)+[a-z](?:[a-z0-9-]*[a-z0-9])?(?::[1-9][0-9]{0,4})?)(?:/.*)?$`)
 
+// ownMachine reads the address of a program on a person's own machine, such as a
+// command line that waits for the answer of the sign-in. It is no page.
+var ownMachine = regexp.MustCompile(`^http://(?:localhost|127\.0\.0\.1)(?::[1-9][0-9]{0,4})?(?:/.*)?$`)
+
+// brokerStep reads the step at which one realm hands a sign-in on to another. Its
+// host is the identity server, whose start page belongs to its administrators.
+var brokerStep = regexp.MustCompile(`/realms/[^/]+/broker/[^/]+/endpoint`)
+
 // address returns the page of the application behind these registered redirect
 // addresses, or nothing. A registered path is a step of the sign-in and no page,
 // so the link goes to the start page of the host.
@@ -19,16 +27,16 @@ var origin = regexp.MustCompile(`^(https://(?:[a-z0-9](?:[a-z0-9-]*[a-z0-9])?\.)
 // An application registers several addresses, one for each step. They give a
 // link only when they all name one host. With several hosts, or with a wildcard
 // for a host, the realm does not say which of them the person came from, and a
-// link to the wrong one leads to somebody else's page. Addresses that are not
-// https belong to programs on a person's own machine and do not count.
+// link to the wrong one leads to somebody else's page. Only an address of the
+// person's own machine may stand beside it; any other one ends in no link.
 func address(registered []string) string {
 	page := ""
 	for _, uri := range registered {
-		if !strings.HasPrefix(uri, "https:") {
+		if ownMachine.MatchString(uri) {
 			continue
 		}
 		found := origin.FindStringSubmatch(uri)
-		if found == nil {
+		if found == nil || brokerStep.MatchString(uri) {
 			return ""
 		}
 		start := strings.TrimSuffix(found[1], ":443") + "/"

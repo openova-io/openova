@@ -83,7 +83,7 @@ for (const width of [1280, 390]) {
       )
       const next = `/oidc/auth?state=made-up-state&redirect_uri=${encodeURIComponent('https://foreign.example.test/')}`
       const outside = await openSignIn(page, `?next=${encodeURIComponent(next)}`)
-      const back = page.getByRole('link', { name: 'Back to Agenity', exact: true })
+      const back = page.getByRole('link', { name: 'Back to Agenity (app.example.test)', exact: true })
       await expect(back).toBeVisible()
       await expect(page.getByRole('link')).toHaveCount(1)
       expect((await back.boundingBox())!.height).toBeGreaterThanOrEqual(24)
@@ -100,6 +100,23 @@ for (const width of [1280, 390]) {
       await page.keyboard.press('Enter')
       await expect(page.getByRole('heading', { name: 'The application' })).toBeVisible()
       expect(page.url()).toBe('https://app.example.test/')
+    })
+
+    test('shows the whole host of the way back, also a long one', async ({ page }) => {
+      // No hyphen: a browser breaks a line at a hyphen by itself.
+      const host = `${'a'.repeat(60)}.${'b'.repeat(60)}.example.test`
+      await page.route('**/api/v1/auth/application?*', (route) =>
+        route.fulfill({ json: { name: 'Agenity', address: `https://${host}/` } }),
+      )
+      await openSignIn(page, `?next=${encodeURIComponent('/oidc/auth?state=made-up-state')}`)
+      const back = page.getByRole('link', { name: host })
+      await expect(back).toBeVisible()
+      // The box of the link never grows past the form, so its text is measured.
+      expect(await back.evaluate((link) => link.scrollWidth - link.clientWidth)).toBeLessThanOrEqual(0)
+      const overflow = await page.evaluate(
+        () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+      )
+      expect(overflow).toBe(0)
     })
 
     test('has no way back without a registered address', async ({ page }) => {

@@ -212,14 +212,18 @@ describe('LoginPage — the return address is never shown', () => {
   }
 
   it.each([
-    ['with its name', { name: 'Agenity', address: 'https://app.example.test/' }, 'Back to Agenity'],
-    ['without a name', { name: '', address: 'https://app.example.test/' }, 'Back to the application'],
+    ['with its name', { name: 'Agenity', address: 'https://app.example.test/' }, 'Back to Agenity (app.example.test)'],
+    ['without a name', { name: '', address: 'https://app.example.test/' }, 'Back to the application (app.example.test)'],
+    ['with a port', { name: 'Agenity', address: 'https://app.example.test:8443/' }, 'Back to Agenity (app.example.test:8443)'],
+    ['whose name is another host', { name: 'console.example.test', address: 'https://app.example.test/' }, 'Back to console.example.test (app.example.test)'],
   ])('leads back to the registered page of the application, %s', async (_name, body, text) => {
     await renderAnswered(body)
     const links = screen.getAllByRole('link')
     expect(links).toHaveLength(1)
     expect(links[0]!.textContent).toBe(text)
-    expect(links[0]!.getAttribute('href')).toBe('https://app.example.test/')
+    expect(links[0]!.getAttribute('href')).toBe(body.address)
+    // The address of this page holds the state of the sign-in.
+    expect(links[0]!.getAttribute('referrerpolicy')).toBe('no-referrer')
   })
 
   it.each([

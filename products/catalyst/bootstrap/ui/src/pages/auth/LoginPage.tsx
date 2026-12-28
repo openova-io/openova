@@ -213,7 +213,8 @@ export function LoginPage() {
             can write a link to this page, so text taken from it would be
             text a stranger chose. It decides whether the sentence above
             appears. The name in it and the target of the way back below are
-            the ones the application is registered with, from the server.
+            the ones the application is registered with, from the server; the
+            link shows its host, because a name alone proves nothing.
           */}
         </div>
 
@@ -266,10 +267,11 @@ export function LoginPage() {
         {request !== null && application.address && (
           <a
             href={application.address}
+            referrerPolicy="no-referrer"
             data-testid="login-back"
-            className="inline-flex min-h-6 items-center self-center text-[15px] text-[var(--color-text-dim)] underline underline-offset-4 hover:text-[var(--color-text-strong)]"
+            className="inline-flex min-h-6 max-w-full items-center self-center text-center text-[15px] [overflow-wrap:anywhere] text-[var(--color-text-dim)] underline underline-offset-4 hover:text-[var(--color-text-strong)]"
           >
-            Back to {application.name || 'the application'}
+            Back to {application.name || 'the application'} ({new URL(application.address).host})
           </a>
         )}
       </motion.div>

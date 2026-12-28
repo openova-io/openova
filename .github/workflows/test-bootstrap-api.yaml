@@ -163,6 +163,7 @@ on:
       - 'platform/machine-operations/chart/**'
       - 'platform/object-bucket/**'
       - 'platform/self-sovereign-cutover/**'
+      - 'platform/sso-bridge/chart/templates/configmap-reconciler.yaml'
       - 'platform/wordpress-tenant/**'
       - 'products/catalyst/bootstrap/ui/src/pages/sovereign/posture/history-answer.json'
       - 'products/catalyst/chart/templates/api-deployment-kustomize.yaml'

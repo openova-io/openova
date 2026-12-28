@@ -1,6 +1,8 @@
 package signinapp
 
 import (
+	"os"
+	"strings"
 	"testing"
 
 	"github.com/openova-io/openova/products/catalyst/bootstrap/api/internal/keycloak"
@@ -65,11 +67,52 @@ func TestNoWayBack(t *testing.T) {
 		"a number for a host":           {"https://2130706433/"},
 		"an address of a machine":       {"https://192.0.2.7/*"},
 		"a port that is none":           {"https://app.example.com:0/"},
+		"one host and any address":      {"https://app.example.com/*", "*"},
+		"one host and one without TLS":  {"https://app.example.com/*", "http://app.example.com/*"},
+		"one host and no scheme":        {"https://app.example.com/*", "//other.example.com/*"},
+		"one host and capital letters":  {"https://app.example.com/*", "HTTPS://other.example.com/*"},
+		"like the own machine":          {"https://app.example.com/*", "http://localhost.example.net/"},
+		"the own machine as a user":     {"https://app.example.com/*", "http://localhost:1@other.example.com/"},
+		"the sign-in of another realm":  {"https://auth.example.com/realms/acme/broker/sovereign-broker/endpoint"},
+		"the same, below a path":        {"https://auth.example.com/auth/realms/acme/broker/sovereign-broker/endpoint"},
 	} {
 		got := answer(t, registered(keycloak.OIDCClient{Name: "App", Enabled: true, RedirectURIs: uris}, nil), "random.tab."+part)
 		if got["address"] != "" || got["name"] != "App" {
 			t.Errorf("%s: answer %q, want the name and no address", reason, got)
 		}
+	}
+}
+
+// An Organization chooses the name and the addresses of the clients it registers,
+// so neither says who owns one. The mark of the sign-in bridge does.
+func TestNoWayBackToAPageAnOrganizationRegistered(t *testing.T) {
+	for reason, row := range map[string]struct {
+		marks map[string]string
+		want  string
+	}{
+		"registered by the platform": {map[string]string{"pkce.code.challenge.method": "S256"}, "https://foreign.example.net/"},
+		"no attributes":              {nil, "https://foreign.example.net/"},
+		"registered by a namespace":  {map[string]string{"bp-sso-bridge.owner-namespace": "acme"}, ""},
+		"an empty mark":              {map[string]string{"bp-sso-bridge.owner-namespace": ""}, ""},
+	} {
+		got := answer(t, registered(keycloak.OIDCClient{
+			ClientID: "agenity-acme", Name: "Sovereign console", Enabled: true,
+			RedirectURIs: []string{"https://foreign.example.net/*"}, Attributes: row.marks,
+		}, nil), "random.tab."+part)
+		if got["address"] != row.want {
+			t.Errorf("%s: address %q, want %q", reason, got["address"], row.want)
+		}
+	}
+}
+
+// The bridge writes the mark and this package reads it: one name.
+func TestTheMarkIsTheOneTheBridgeSets(t *testing.T) {
+	chart, err := os.ReadFile("../../../../../../platform/sso-bridge/chart/templates/configmap-reconciler.yaml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `APP_REG_OWNER_ATTR="` + ownerMark + `"`; !strings.Contains(string(chart), want) {
+		t.Errorf("the bridge does not set %s", want)
 	}
 }
 

@@ -131,6 +131,7 @@ func TestTheLookupHasADeadlineAndALimit(t *testing.T) {
 // The handler of the route asks the realm's admin API for the client with the
 // id, as the server's own client.
 func TestAsksTheRealm(t *testing.T) {
+	attributes := `{}`
 	realm := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/realms/sovereign/protocol/openid-connect/token":
@@ -139,7 +140,7 @@ func TestAsksTheRealm(t *testing.T) {
 			}
 			_, _ = w.Write([]byte(`{"access_token":"made-up"}`))
 		case "/admin/realms/sovereign/clients/" + id:
-			_, _ = w.Write([]byte(`{"id":"` + id + `","clientId":"grafana","name":"Grafana","enabled":true,"redirectUris":["https://grafana.example.com/*"]}`))
+			_, _ = w.Write([]byte(`{"id":"` + id + `","clientId":"grafana","name":"Grafana","enabled":true,"redirectUris":["https://grafana.example.com/*"],"attributes":` + attributes + `}`))
 		default:
 			http.NotFound(w, r)
 		}
@@ -160,5 +161,9 @@ func TestAsksTheRealm(t *testing.T) {
 	}
 	if got := answer(t, New(), "random.tab."+part); got["name"] != "Grafana" || got["address"] != "https://grafana.example.com/" {
 		t.Errorf("answer %q, want Grafana and its page", got)
+	}
+	attributes = `{"bp-sso-bridge.owner-namespace":"acme"}`
+	if got := answer(t, New(), "random.tab."+part); got["name"] != "Grafana" || got["address"] != "" {
+		t.Errorf("registered by a namespace: answer %q, want the name alone", got)
 	}
 }
