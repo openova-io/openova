@@ -502,8 +502,9 @@ func (h *Handler) chrootSeedCutoverActivity(ctx context.Context, dep *Deployment
 	// the order-bearing branch was unreachable. What shipped instead was
 	// listStepNamesFromStatus's sort.Strings output — a ConfigMap's data
 	// is an unordered map, so that source cannot carry a sequence — which
-	// made every projected dependsOn edge alphabetical. On a live installation that put
-	// the step-08 deny-egress sovereignty proof third in the tree.
+	// made every projected dependsOn edge alphabetical. On a live
+	// installation that put the step-08 deny-egress sovereignty proof
+	// third in the tree.
 	//
 	// mergeCutoverStepOrder takes the sequence from the ConfigMap order
 	// labels and still surfaces any step present only in the durable
