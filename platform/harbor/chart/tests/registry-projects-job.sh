@@ -55,7 +55,7 @@ print("%s | %s | %s | %s | %s" % (job["metadata"]["name"], env["PUBLIC_PROJECTS"
 PY
 }
 
-PUBLIC_DEFAULT="proxy-dockerhub proxy-ecr proxy-gcr proxy-ghcr proxy-k8s proxy-quay"
+PUBLIC_DEFAULT="nvidia proxy-dockerhub proxy-ecr proxy-gcr proxy-ghcr proxy-k8s proxy-quay proxy-xpkg"
 PRIVATE_DEFAULT="node-artifacts openova-io tofu-providers"
 
 echo "[registry-projects] Case 1: default render"
@@ -65,10 +65,19 @@ r1="$(inspect "$TMP/1.yaml")"
 render > "$TMP/1b.yaml"
 [ "$(inspect "$TMP/1b.yaml")" = "$r1" ] || fail "two renders of the same values differ"
 
-echo "[registry-projects] Case 2: createXpkgProject=true"
-render --set registryProjects.createXpkgProject=true > "$TMP/2.yaml"
+echo "[registry-projects] Case 2: a child's map, which serves the Crossplane packages at the root"
+cat > "$TMP/2-values.yaml" <<'EOF'
+registryProjects:
+  proxyProjectsJSON: '{"quay.io":"proxy-quay","registry.parent.example.test":"","xpkg.upbound.io":""}'
+  releasePaths: [team/app]
+EOF
+render -f "$TMP/2-values.yaml" > "$TMP/2.yaml"
 r2="$(inspect "$TMP/2.yaml")"
-[ "${r2#* | }" = "$PUBLIC_DEFAULT proxy-xpkg | $PRIVATE_DEFAULT |  | " ] || fail "with createXpkgProject: $r2"
+[ "${r2#* | }" = "proxy-quay proxy-xpkg team | $PRIVATE_DEFAULT |  | " ] || fail "from a child's map: $r2"
+# A path below a private project never makes that project public.
+render -f "$TMP/2-values.yaml" --set registryProjects.xpkgPath=openova-io/xpkg > "$TMP/2b.yaml"
+r2b="$(inspect "$TMP/2b.yaml")"
+[ "${r2b#* | }" = "proxy-quay team | $PRIVATE_DEFAULT |  | " ] || fail "Crossplane packages below a private project: $r2b"
 
 echo "[registry-projects] Case 3: proxyProjectsJSON as a JSON string"
 cat > "$TMP/3-values.yaml" <<'EOF'
@@ -77,7 +86,7 @@ registryProjects:
 EOF
 render -f "$TMP/3-values.yaml" > "$TMP/3.yaml"
 r3="$(inspect "$TMP/3.yaml")"
-[ "${r3#* | }" = "proxy-chainguard proxy-quay | $PRIVATE_DEFAULT |  | " ] || fail "from the JSON string: $r3"
+[ "${r3#* | }" = "nvidia proxy-chainguard proxy-quay proxy-xpkg | $PRIVATE_DEFAULT |  | " ] || fail "from the JSON string: $r3"
 [ "${r3%% | *}" != "${r1%% | *}" ] || fail "the Job name did not change with its projects"
 
 echo "[registry-projects] Case 4: proxyProjectsJSON that is not a JSON object"

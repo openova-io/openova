@@ -1142,6 +1142,11 @@ spec:
       version: "${RELEASE_RUNNING_VERSION:=}"
       candidate: "${RELEASE_VERSION:=}"
       candidateKit: "${CATALOG_URL:=}"
+      # Where the copy reads the artifacts of other registries: the keys the
+      # nodes' own registry rule has. Quoted, so that each stays a string.
+      proxyProjectsJSON: '${REGISTRY_PROXY_PROJECTS_JSON:=}'
+      originProxyEndpointsJSON: '${ORIGIN_PROXY_ENDPOINTS_JSON:=}'
+      xpkgPath: "${REGISTRY_PATH_XPKG:=proxy-xpkg}"
     sovereign:
       fqdn: ${SOVEREIGN_FQDN}
       harborInternalURL: http://harbor-core.harbor.svc.cluster.local
