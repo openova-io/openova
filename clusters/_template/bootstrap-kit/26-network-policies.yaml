@@ -144,8 +144,8 @@ spec:
   # kube-system have their allow files too and are NOT in the list below
   # either: NET-166 enforces them after the same audit run, kube-system last.
   # The three values below are read by the allow files of rings 3 and 4 only.
-  # providerAPICIDRs: the address ranges of the cloud's own API, the list slot
-  # 06a gives the deny-egress hold (PROVIDER_API_CIDRS_YAML): the allow files
+  # providerAPICIDRs: the address ranges of the cloud's own API, the list the
+  # deny-egress hold of slot 06a reads (PROVIDER_API_CIDRS_YAML): the allow files
   # of catalyst-system, cluster-autoscaler, the disk driver and kube-system
   # (the VPC route reconciler) let the cloud's clients reach them on 443.
   # parentDomains: the parent domains of the Sovereign (PARENT_DOMAINS_YAML,
